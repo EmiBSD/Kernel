@@ -346,6 +346,8 @@
 //!   frees and its frame-at-a-time callback (two deviations) are gone with it.
 //! - The page provider of `hal::mem::kmbuf::KmBuf` ([`page_memory`]) is implemented here and
 //!   passed down as a value.
+//! - N8's last rows: [`request_pages`], the wired pages where a request's array waits while a lock
+//!   is held that a page fault of a process may not meet (`/dev/pf`, `net.key.sadb_dump`).
 //! - `pmap_update` is nothing on both machines (every pmap call does its own TLB work), so it
 //!   is not called.
 //! - N3.5 S1: the C's four map pointers (`kernel_map`, `kmem_map`, `exec_map`, `phys_map`,
@@ -425,7 +427,7 @@ use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg};
 #[cfg(target_arch = "aarch64")]
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
-use hal::mem::kmbuf::{PageKind, PageMemory};
+use hal::mem::kmbuf::{KmBuf, PageKind, PageMemory};
 use hal::mem::mapped::MappedBytes;
 use hal::mem::pool::PoolArc;
 use hal::sync::once::OnceStatic;
@@ -2057,6 +2059,27 @@ pub const fn page_memory() -> &'static dyn PageMemory {
     &KM_PAGE_MEMORY
 }
 
+/// Zeroed pages for `len` bytes that a request stages in the kernel, so that no memory of a
+/// process is touched while a lock is held (at least one page). `ENOMEM` at once when they are
+/// more than half of the free ones, or there are none: a request may ask for any length, and it
+/// neither sleeps for memory that may never come nor takes what everybody else counts on. Wired
+/// memory of the kernel map's, not `malloc(9)`'s: a large one must not fill `kmem_map`.
+pub(crate) fn request_pages(len: usize) -> Result<KmBuf, Errno> {
+    #[cfg(not(test))]
+    let (mem, free) = (page_memory(), UVMEXP.free.load(Ordering::Relaxed));
+    #[cfg(test)]
+    let (mem, free) = (crate::testutil::page_memory(), i32::MAX);
+    let sz = request_size(len, free).ok_or(Errno::ENOMEM)?;
+    KmBuf::alloc_wired(mem, sz, false).ok_or(Errno::ENOMEM)
+}
+
+/// The whole pages for `len` bytes of a request, in bytes, when they are no more than half of the
+/// `free` ones.
+fn request_size(len: usize, free: i32) -> Option<usize> {
+    let pages = len.div_ceil(PAGE_SIZE).max(1);
+    (pages <= usize::try_from(free / 2).ok()?).then_some(pages * PAGE_SIZE)
+}
+
 /// `exec_map`'s pages as `KmBuf` takes them: `execve(2)`'s argument buffer
 /// (`km_alloc(NCARGS, &kv_exec, &kp_pageable, &kd_waitok)`), a provider passed as a value.
 pub const fn exec_memory() -> &'static dyn PageMemory {
@@ -2533,6 +2556,33 @@ mod tests {
         // Pageable memory needs an MMU (module deviations).
         assert!(KmBuf::alloc_pageable(page_memory(), PAGE_SIZE).is_none());
         assert_eq!(page_memory().page_size(), PAGE_SIZE);
+    }
+
+    /// A request's pages are whole, one at least, and never more than half of the free ones: a
+    /// table of pf's default limit (200,000 addresses of 52 bytes) fits in a machine with 20 MB
+    /// free, and its replace by another with 40.
+    #[test]
+    fn a_request_has_no_more_than_half_of_the_free_pages() {
+        for (len, free, want) in [
+            (0, 2, Some(1)),
+            (1, 2, Some(1)),
+            (PAGE_SIZE, 2, Some(1)),
+            (PAGE_SIZE + 1, 4, Some(2)),
+            (PAGE_SIZE + 1, 3, None),
+            (0, 1, None),
+            (0, 0, None),
+            (0, -5, None),
+            (usize::MAX, i32::MAX, None),
+        ] {
+            let pages = want.map(|n: usize| n * PAGE_SIZE);
+            assert_eq!(request_size(len, free), pages, "{len} {free}");
+        }
+        let table = 200_000 * size_of::<sysdefs::net::pfvar::PfrAddr>();
+        assert_eq!(table, 10_400_000);
+        let pages = |mb: usize| ((mb << 20) / PAGE_SIZE) as i32;
+        assert!(request_size(table, pages(20)).is_some());
+        assert!(request_size(2 * table, pages(40)).is_some());
+        assert!(request_size(2 * table, pages(39)).is_none());
     }
 
     /// `n` pages of the buffer cache's for the dummy object `obj` (`buf_alloc_pages`), and

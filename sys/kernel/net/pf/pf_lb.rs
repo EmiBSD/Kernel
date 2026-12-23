@@ -1482,9 +1482,7 @@ mod tests {
     use crate::net::pf::pf_table_ioctl::testtable::{
         self, add_addrs, addr4, cost4, del_tables, locked, made_table, pf4, pf6, table,
     };
-    use crate::net::pf::pf_table_ioctl::{
-        PfrBuf, pfr_attach_table, pfr_del_addrs, pfr_detach_table,
-    };
+    use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_del_addrs, pfr_detach_table};
     use crate::net::pf::pfvar::{
         M_PF, PF_SN_ITEM_PL, PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfSnItem, PfiDynaddr,
         PfrKtableRef, pf_rule_link,
@@ -2060,10 +2058,7 @@ mod tests {
         let t = table("t", "", 0);
         locked(|w| {
             let mut v = [1, 2, 8].map(|n| addr4([10, 0, 0, n], 32, false));
-            assert_eq!(
-                pfr_del_addrs(w, &mut { t }, &mut PfrBuf::Kernel(&mut v), 3, 0),
-                Ok(3)
-            );
+            assert_eq!(pfr_del_addrs(w, &mut { t }, &mut v[..], 3, 0), Ok(3));
         });
         for opts in [
             PF_POOL_RANDOM,
@@ -2424,10 +2419,7 @@ mod tests {
         teststate::insert(&st, key(1), key(5)).unwrap();
         locked(|w| {
             let mut v = [addr4([10, 0, 0, 1], 32, false)];
-            assert_eq!(
-                pfr_del_addrs(w, &mut { t }, &mut PfrBuf::Kernel(&mut v), 1, 0),
-                Ok(1)
-            );
+            assert_eq!(pfr_del_addrs(w, &mut { t }, &mut v[..], 1, 0), Ok(1));
         });
         assert_eq!(st.src_nodes().count(), 1);
         let (a, new) = one(5);

@@ -169,9 +169,7 @@ use crate::net::pf::pf_ruleset::{
     dpfprintf, pf_find_or_create_ruleset, pf_remove_if_empty_ruleset,
 };
 use crate::net::pf::pf_table::{pfr_dynaddr_update, pfr_match_addr};
-use crate::net::pf::pf_table_ioctl::{
-    PfrBuf, pfr_attach_table, pfr_detach_table, pfr_set_table_addrs,
-};
+use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_detach_table, pfr_set_table_addrs};
 use crate::net::pf::pfvar::{
     M_PF, PF_PART_RUN, PFI_ADDR_PL, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiDynaddr,
     PfiDynaddrRef, PfiKif, PfiKifRef, PfiKifRun, PfrKtable, cstr, made, pf_match_addr,
@@ -754,7 +752,7 @@ pub(crate) fn pfi_table_update(
     }
 
     let n = buf.cnt;
-    let addrs = &mut PfrBuf::Kernel(&mut buf.addrs[..n]);
+    let addrs = &mut buf.addrs[..n];
     // The table's own name, lent, in form since it was made: all that `pfr_validate_table`
     // could refuse is one that is empty, which a raw ioctl's operand gives.
     let set = if kt.name().is_empty() {

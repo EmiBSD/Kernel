@@ -106,8 +106,9 @@ use core::sync::atomic::Ordering;
 
 use hal::ds::pin::pin_static;
 use hal::ds::pinlist::PinList;
+use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::{M_WAITOK, MBox};
-use hal::mem::pod::{view, view_mut};
+use hal::mem::pod::{self, view, view_mut};
 use hal::mem::pool::PoolArc;
 use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::user::{UserPtr, bytes_of, zeroed};
@@ -162,7 +163,7 @@ use crate::net::pf::pf_syncookies::{
     pf_syncookies_getwats, pf_syncookies_init, pf_syncookies_setmode, pf_syncookies_setwats,
 };
 use crate::net::pf::pf_table::pfr_initialize;
-use crate::net::pf::pf_table_ioctl::{pfr_ina_begin, pfr_ina_commit, pfr_ina_rollback};
+use crate::net::pf::pf_table_ioctl::{PfrArray, pfr_ina_begin, pfr_ina_commit, pfr_ina_rollback};
 use crate::net::pf::pf_test::pf_test_attach;
 use crate::net::pf::pfvar::{
     M_PF, PF_ANCHORS, PF_POOL_LIMITS, PF_STATUS, PfAnchor, PfAnchorRef, PfName, PfRuleEntries,
@@ -177,6 +178,7 @@ use crate::net::pf::rule::{
 use crate::net::pf::tag::pf_tag_init;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::{gettime, getuptime};
+use crate::vm::km::request_pages;
 
 /// Whether one of `pfioctl`'s two filters lets a command by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -413,6 +415,132 @@ pub(super) fn under_net<R>(f: impl FnOnce(&mut PfWrite, &NetHeld<'_>) -> R) -> R
         kpanic(format_args!("pf: the net lock is not the net lock"));
     };
     f(&mut pf_lock(), &net)
+}
+
+/// What an answer gets for a start, before it is known under the locks how many elements there
+/// are: 64 KB of them.
+pub(super) const fn first_room<T>() -> usize {
+    64 * 1024 / size_of::<T>()
+}
+
+/// An ioctl's array while the locks are held: `n` elements in pages of the kernel's
+/// ([`request_pages`]), zeros at first. The memory of a process is read before [`under_net`] and
+/// written after it, never inside: a fault there on a page of a file reads it in, which the net
+/// lock may not be held for (`uvn_io`).
+pub(super) struct Staged<T> {
+    mem: KmBuf,
+    n: usize,
+    elements: PhantomData<T>,
+}
+
+impl<T: AbiPod> Staged<T> {
+    /// Room for `n` elements; `ENOMEM` without the pages for them.
+    pub(super) fn new(n: usize) -> Result<Self, Errno> {
+        let len = n.checked_mul(size_of::<T>()).ok_or(Errno::ENOMEM)?;
+        let (mem, elements) = (request_pages(len)?, PhantomData);
+        Ok(Self { mem, n, elements })
+    }
+
+    /// How many elements it has.
+    pub(super) fn len(&self) -> usize {
+        self.n
+    }
+
+    /// The bytes of its first `n` elements to the process's array at `to`.
+    fn copyout(&self, n: usize, to: usize) -> Result<(), Errno> {
+        UserPtr::<u8>::new(to).copyout_slice(&self.mem[..n * size_of::<T>()])
+    }
+}
+
+impl<T: AbiPod> PfrArray<T> for Staged<T> {
+    fn get(&self, i: usize) -> Option<T> {
+        if i >= self.n {
+            return None;
+        }
+        pod::at(&self.mem, i * size_of::<T>())
+    }
+
+    fn set(&mut self, i: usize, x: &T) -> bool {
+        i < self.n && pod::put(&mut self.mem, i * size_of::<T>(), x)
+    }
+}
+
+/// How many of the elements `0..n` can be copied: all of them when `whole` says so, else as many
+/// as `one` copies.
+fn copied(n: usize, whole: Result<(), Errno>, mut one: impl FnMut(usize) -> bool) -> usize {
+    match whole {
+        Ok(()) => n,
+        Err(_) => (0..n).take_while(|&i| one(i)).count(),
+    }
+}
+
+/// The array at a user address, copied in ([`Staged`]).
+pub(super) struct UserArray<T> {
+    at: UserPtr<T>,
+    /// The elements, for the locks' holder.
+    pub(super) v: Staged<T>,
+}
+
+impl<T: AbiPod> UserArray<T> {
+    /// The `n` elements at `from`, up to the first that cannot be read: a request meets `EFAULT`
+    /// at that one, as the C, which copies each when it comes to it. With `back` the request
+    /// answers in the array: every element is written back as it is, and one that cannot be
+    /// ends the array too, so that nothing is changed for an answer that has no place.
+    pub(super) fn copyin(from: usize, n: usize, back: bool) -> Result<Self, Errno> {
+        let at = UserPtr::<T>::new(from);
+        let mut v = Staged::<T>::new(n)?;
+        let whole = UserPtr::<u8>::new(from).copyin_slice(&mut v.mem[..n * size_of::<T>()]);
+        v.n = copied(n, whole, |i| {
+            let x = at.checked_add(i).and_then(|p| p.copyin().ok());
+            x.is_some_and(|x| v.set(i, &x))
+        });
+        if back {
+            let whole = v.copyout(v.n, from);
+            v.n = copied(v.n, whole, |i| {
+                let to = at.checked_add(i).zip(v.get(i));
+                to.is_some_and(|(p, x)| p.copyout(&x).is_ok())
+            });
+        }
+        Ok(Self { at, v })
+    }
+
+    /// The first `n` elements back to the process.
+    pub(super) fn copyout(&self, n: usize) -> Result<(), Errno> {
+        self.v.copyout(n.min(self.v.n), self.at.addr())
+    }
+}
+
+/// An array that an ioctl answers with, at the user address `to`, which has room for `room`
+/// elements. `fill` runs [`under_net`]: it says how many there are, and has written them when
+/// they fit the array it is given; when they do not and the process has room for them it is
+/// called again with a longer one. How many there are, copied out unless they are more than
+/// `room`.
+///
+/// With `once` the request changes something too when it answers: it is counted first, and the
+/// place of the answer is written with zeros before the change, which is not made (`EFAULT`)
+/// when that fails, as the C, which copies first.
+pub(super) fn answer_array<T: AbiPod>(
+    to: usize,
+    room: usize,
+    once: bool,
+    mut fill: impl FnMut(&mut PfWrite, &mut Staged<T>) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let first = if once { 0 } else { first_room::<T>() };
+    let mut v = Staged::<T>::new(room.min(first))?;
+    loop {
+        let n = under_net(|w, _| fill(w, &mut v))?;
+        if n > room {
+            return Ok(n);
+        }
+        if n <= v.len() {
+            v.copyout(n, to)?;
+            return Ok(n);
+        }
+        v = Staged::new(n)?;
+        if once {
+            v.copyout(n, to)?;
+        }
+    }
 }
 
 /// `pfioctl` past its filters, with `pfioctl_rw` held (`ioc`): the ioctl `cmd` of the opener

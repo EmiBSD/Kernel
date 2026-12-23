@@ -100,10 +100,15 @@
 //! - A buffer and flags that disagree (a kernel one with `PFR_FLAG_USERIOCTL`, a user one
 //!   without) are `EFAULT`, and so is an element past a kernel buffer's end or past the end of
 //!   the address space: the C copies there.
+//! - A process's array is copied in before the locks and out after them, in `ioctl_state.rs`,
+//!   which says what of it can be seen.
 //!
 //! ## Redesign
 //! - `pfrio_buffer`, copied by `copyin(9)` or `bcopy(9)` as `PFR_FLAG_USERIOCTL` says, is a
-//!   [`PfrBuf`]: a user address or a kernel slice, read and written an element at a time.
+//!   [`PfrBuf`] in the two requests that take the locks themselves, a user address or a kernel
+//!   slice, read and written an element at a time; every other one runs with the locks held and
+//!   has a [`PfrArray`], the kernel's, so that no page fault of a process's memory falls
+//!   inside them.
 //! - The `int *` results are what each function returns; on an error the caller's stay as they
 //!   were, as in the C.
 //! - `pfr_add_tables` makes its tables before the locks. Their queues are bound to a lock of
@@ -151,8 +156,8 @@ use crate::time::tc::gettime;
 /// `NO_ADDRESSES`: a shadow's `pfrkt_cnt` when its definition came without addresses.
 const NO_ADDRESSES: i32 = -1;
 
-/// A request's array (`pfrio_buffer`): what `COPYIN` and `COPYOUT` choose by
-/// `PFR_FLAG_USERIOCTL`.
+/// The array (`pfrio_buffer`) of the two requests that take the locks themselves and copy with
+/// none held: what `COPYIN` and `COPYOUT` choose by `PFR_FLAG_USERIOCTL`.
 pub enum PfrBuf<'a, T: AbiPod> {
     /// Of an ioctl: a user address.
     User(UserPtr<T>),
@@ -180,6 +185,41 @@ impl<T: AbiPod> PfrBuf<'_, T> {
             }
             _ => Err(Errno::EFAULT),
         }
+    }
+}
+
+/// The array of a request that runs with the locks held: the kernel's own, a slice
+/// (`pfi_table_update`) or a process's copied in (`pf_ioctl::Staged`). It names no address of a
+/// process.
+pub(crate) trait PfrArray<T> {
+    /// The element `i`, if the array has it.
+    fn get(&self, i: usize) -> Option<T>;
+    /// `x` in the element `i`; whether the array has it.
+    fn set(&mut self, i: usize, x: &T) -> bool;
+}
+
+impl<T: AbiPod> PfrArray<T> for [T] {
+    fn get(&self, i: usize) -> Option<T> {
+        <[T]>::get(self, i).copied()
+    }
+
+    fn set(&mut self, i: usize, x: &T) -> bool {
+        self.get_mut(i).map(|to| *to = *x).is_some()
+    }
+}
+
+/// `COPYIN(v + i, ..)` with the locks held: an array ends where the caller's could be read no
+/// further.
+fn at<T>(v: &(impl PfrArray<T> + ?Sized), i: usize) -> Result<T, Errno> {
+    PfrArray::get(v, i).ok_or(Errno::EFAULT)
+}
+
+/// `COPYOUT(.., v + i)` with the locks held.
+fn put<T>(v: &mut (impl PfrArray<T> + ?Sized), i: usize, x: &T) -> Result<(), Errno> {
+    if v.set(i, x) {
+        Ok(())
+    } else {
+        Err(Errno::EFAULT)
     }
 }
 
@@ -465,7 +505,7 @@ fn pfr_add_feedback(
 pub(crate) fn pfr_del_addrs(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -480,7 +520,7 @@ pub(crate) fn pfr_del_addrs(
         pfr_mark_addrs(w, &kt);
     } else {
         for i in steps(size, flags) {
-            let ad = pfr_validate_addr(addr.get(i, flags)?).ok_or(Errno::EINVAL)?;
+            let ad = pfr_validate_addr(at(addr, i)?).ok_or(Errno::EINVAL)?;
             if let Some(p) = pfr_lookup_addr(&kt, &ad, true) {
                 p.set_mark(false);
             }
@@ -493,7 +533,7 @@ pub(crate) fn pfr_del_addrs(
     }
     workq.clear(&mut **w);
     if r.is_err() && feedback(flags) {
-        pfr_reset_feedback(addr, size, flags);
+        clear_feedback(addr, size);
     }
     r
 }
@@ -502,14 +542,14 @@ pub(crate) fn pfr_del_addrs(
 fn pfr_del_step(
     w: &mut PfWrite,
     kt: &PfrKtable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     workq: &PfrKentryq,
     flags: i32,
 ) -> Result<i32, Errno> {
     let mut xdel = 0;
     for i in steps(size, flags) {
-        let ad = pfr_validate_addr(addr.get(i, flags)?).ok_or(Errno::EINVAL)?;
+        let ad = pfr_validate_addr(at(addr, i)?).ok_or(Errno::EINVAL)?;
         let p = pfr_lookup_addr(kt, &ad, true);
         let fb = match &p {
             None => PFR_FB_NONE,
@@ -523,7 +563,7 @@ fn pfr_del_step(
             xdel += 1;
         }
         if feedback(flags) {
-            addr.put(i, &ad.with_fback(fb), flags)?;
+            put(addr, i, &ad.with_fback(fb))?;
         }
     }
     Ok(xdel)
@@ -547,7 +587,7 @@ pub(crate) struct PfrSetAddrs {
 pub(crate) fn pfr_set_addrs(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     size2: &mut i32,
     flags: i32,
@@ -563,7 +603,7 @@ pub(crate) fn pfr_set_addrs(
 pub(super) fn pfr_set_table_addrs(
     w: &mut PfWrite,
     tbl: &PfrTable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     size2: &mut i32,
     flags: i32,
@@ -583,7 +623,7 @@ pub(super) fn pfr_set_table_addrs(
             if *size2 != 0 && *size2 < all {
                 r = Ok(None);
             } else if *size2 != 0
-                && let Err(e) = pfr_set_feedback(w, addr, size, &q.delq, flags)
+                && let Err(e) = pfr_set_feedback(w, addr, size, &q.delq)
             {
                 r = Err(e);
             }
@@ -605,7 +645,7 @@ pub(super) fn pfr_set_table_addrs(
         q.changeq.clear(&mut **w);
     }
     if !set && feedback(flags) {
-        pfr_reset_feedback(addr, size, flags);
+        clear_feedback(addr, size);
     }
     r
 }
@@ -623,7 +663,7 @@ fn pfr_set_step(
     w: &mut PfWrite,
     kt: &PfrKtable,
     tmpkt: &PfrKtable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     q: &PfrSetq,
     flags: i32,
@@ -634,7 +674,7 @@ fn pfr_set_step(
         nchange: 0,
     };
     for i in steps(size, flags) {
-        let mut ad = pfr_validate_addr(addr.get(i, flags)?).ok_or(Errno::EINVAL)?;
+        let mut ad = pfr_validate_addr(at(addr, i)?).ok_or(Errno::EINVAL)?;
         let fb = match pfr_lookup_addr(kt, &ad, true) {
             Some(p) if p.is_marked() => PFR_FB_DUPLICATE,
             Some(p) => {
@@ -670,7 +710,7 @@ fn pfr_set_step(
             }
         };
         if feedback(flags) {
-            addr.put(i, &ad.with_fback(fb), flags)?;
+            put(addr, i, &ad.with_fback(fb))?;
         }
     }
     Ok(n)
@@ -679,17 +719,16 @@ fn pfr_set_step(
 /// `pfr_set_addrs`' deleted entries, after the `size` elements the request gave.
 fn pfr_set_feedback(
     w: &PfWrite,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     delq: &PfrKentryq,
-    flags: i32,
 ) -> Result<(), Errno> {
     for (i, p) in delq.iter(&**w).enumerate() {
         let mut ad = pfr_copyout_addr(w, Some(p));
         ad.pfra_fback = PFR_FB_DELETED;
         // A negative count has no element before the array.
         let at = usize::try_from(size).ok().and_then(|n| n.checked_add(i));
-        addr.put(at.ok_or(Errno::EFAULT)?, &ad, flags)?;
+        put(addr, at.ok_or(Errno::EFAULT)?, &ad)?;
     }
     Ok(())
 }
@@ -699,7 +738,7 @@ fn pfr_set_feedback(
 pub(crate) fn pfr_tst_addrs(
     w: &PfWrite,
     tbl: &mut PfrTable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -708,7 +747,7 @@ pub(crate) fn pfr_tst_addrs(
     let kt = pfr_active_table(w, tbl, false)?;
     let mut xmatch = 0;
     for i in steps(size, flags) {
-        let ad = pfr_validate_addr(addr.get(i, flags)?).ok_or(Errno::EINVAL)?;
+        let ad = pfr_validate_addr(at(addr, i)?).ok_or(Errno::EINVAL)?;
         if ad.is_network() {
             return Err(Errno::EINVAL);
         }
@@ -724,17 +763,17 @@ pub(crate) fn pfr_tst_addrs(
             out = pfr_copyout_addr(w, p.as_deref());
             out.pfra_fback = fb;
         }
-        addr.put(i, &out, flags)?;
+        put(addr, i, &out)?;
     }
     Ok(xmatch)
 }
 
 /// `pfr_get_addrs`: the addresses of `tbl` to `addr` when `size` elements hold them all; how
-/// many there are. The C copies out whatever the flags say: only a process asks.
+/// many there are.
 pub(crate) fn pfr_get_addrs(
     w: &PfWrite,
     tbl: &mut PfrTable,
-    addr: UserPtr<PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -742,9 +781,7 @@ pub(crate) fn pfr_get_addrs(
     pfr_validate_table(tbl, 0, false)?;
     let kt = pfr_active_table(w, tbl, false)?;
     let image = |ke: &PfrKentry| pfr_copyout_addr(w, Some(ke));
-    pfr_copy_kentries(&kt, size, "pfr_get_addrs", image, |i, ad| {
-        addr.checked_add(i).ok_or(Errno::EFAULT)?.copyout(ad)
-    })
+    pfr_copy_kentries(&kt, size, "pfr_get_addrs", image, |i, ad| put(addr, i, ad))
 }
 
 /// `pfr_get_astats`: as [`pfr_get_addrs`], with each address's counters; with
@@ -752,7 +789,7 @@ pub(crate) fn pfr_get_addrs(
 pub(crate) fn pfr_get_astats(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
-    addr: &mut PfrBuf<'_, PfrAstats>,
+    addr: &mut (impl PfrArray<PfrAstats> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -762,9 +799,7 @@ pub(crate) fn pfr_get_astats(
     let cnt = kt.pfrkt_cnt.load(Ordering::Relaxed);
     let pf = &*w;
     let image = |ke: &PfrKentry| pfr_astats_image(pf, ke);
-    let r = pfr_copy_kentries(&kt, size, "pfr_get_astats", image, |i, st| {
-        addr.put(i, st, flags)
-    });
+    let r = pfr_copy_kentries(&kt, size, "pfr_get_astats", image, |i, st| put(addr, i, st));
     // After the walk, a miscounted one too; not when a copy failed or there was no room.
     let walked = cnt <= size && !matches!(r, Err(Errno::EFAULT));
     if walked && flags & PFR_FLAG_CLSTATS != 0 {
@@ -847,7 +882,7 @@ fn pfr_copy_kentries<T>(
 pub(crate) fn pfr_clr_astats(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -861,7 +896,7 @@ pub(crate) fn pfr_clr_astats(
     }
     workq.clear(&mut **w);
     if r.is_err() && feedback(flags) {
-        pfr_reset_feedback(addr, size, flags);
+        clear_feedback(addr, size);
     }
     r
 }
@@ -870,14 +905,14 @@ pub(crate) fn pfr_clr_astats(
 fn pfr_clr_step(
     w: &mut PfWrite,
     kt: &PfrKtable,
-    addr: &mut PfrBuf<'_, PfrAddr>,
+    addr: &mut (impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     workq: &PfrKentryq,
     flags: i32,
 ) -> Result<i32, Errno> {
     let mut xzero = 0;
     for i in steps(size, flags) {
-        let ad = pfr_validate_addr(addr.get(i, flags)?).ok_or(Errno::EINVAL)?;
+        let ad = pfr_validate_addr(at(addr, i)?).ok_or(Errno::EINVAL)?;
         let p = pfr_lookup_addr(kt, &ad, true);
         if feedback(flags) {
             let fb = if p.is_some() {
@@ -885,7 +920,7 @@ fn pfr_clr_step(
             } else {
                 PFR_FB_NONE
             };
-            addr.put(i, &ad.with_fback(fb), flags)?;
+            put(addr, i, &ad.with_fback(fb))?;
         }
         if let Some(p) = p {
             workq.push(&mut **w, &p);
@@ -907,6 +942,25 @@ fn pfr_reset_feedback(addr: &mut PfrBuf<'_, PfrAddr>, size: i32, flags: i32) {
             return;
         }
     }
+}
+
+/// [`pfr_reset_feedback`] with the locks held.
+fn clear_feedback(addr: &mut (impl PfrArray<PfrAddr> + ?Sized), size: i32) {
+    for i in 0..usize::try_from(size).unwrap_or(0) {
+        let Some(ad) = addr.get(i) else { break };
+        let pfra_fback = PFR_FB_NONE;
+        addr.set(i, &PfrAddr { pfra_fback, ..ad });
+    }
+}
+
+/// How many addresses the table that `tbl` names has, so at most how many a replace takes out;
+/// none for a name that the request will refuse.
+pub(super) fn pfr_addrs_there(w: &PfWrite, tbl: &mut PfrTable) -> usize {
+    if pfr_validate_table(tbl, 0, true).is_err() {
+        return 0;
+    }
+    let cnt = pfr_lookup_table(w, tbl).map(|kt| kt.pfrkt_cnt.load(Ordering::Relaxed));
+    cnt.and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
 }
 
 /// `pfr_clr_tables`: the active tables of `filter`'s ruleset off, but the reserved anchor's;
@@ -1083,7 +1137,7 @@ fn pfr_set_root(kt: &PfrKtable, root: PfrKtableRef) {
 /// `pfr_del_tables`: the tables `tbl` names off; how many were active.
 pub(crate) fn pfr_del_tables(
     w: &mut PfWrite,
-    tbl: &PfrBuf<'_, PfrTable>,
+    tbl: &(impl PfrArray<PfrTable> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -1105,7 +1159,7 @@ pub(crate) fn pfr_del_tables(
 /// unless `PFR_FLAG_DUMMY`. On an error nothing changed.
 fn pfr_change_ktables(
     w: &mut PfWrite,
-    tbl: &PfrBuf<'_, PfrTable>,
+    tbl: &(impl PfrArray<PfrTable> + ?Sized),
     size: i32,
     flags: i32,
     no_reserved: bool,
@@ -1124,7 +1178,7 @@ fn pfr_change_ktables(
 /// [`pfr_change_ktables`]' loop alone.
 fn pfr_collect_ktables(
     w: &mut PfWrite,
-    tbl: &PfrBuf<'_, PfrTable>,
+    tbl: &(impl PfrArray<PfrTable> + ?Sized),
     size: i32,
     flags: i32,
     no_reserved: bool,
@@ -1132,7 +1186,7 @@ fn pfr_collect_ktables(
     mut each: impl FnMut(&mut PfWrite, &PfrKtableq, &PfrKtableRef),
 ) -> Result<(), Errno> {
     for i in steps(size, flags) {
-        let mut key = tbl.get(i, flags)?;
+        let mut key = at(tbl, i)?;
         pfr_validate_table(&mut key, 0, no_reserved)?;
         if let Some(p) = pfr_lookup_table(w, &key) {
             each(w, workq, &p);
@@ -1146,12 +1200,12 @@ fn pfr_collect_ktables(
 pub(crate) fn pfr_get_tables(
     w: &PfWrite,
     filter: &mut PfrTable,
-    tbl: &mut PfrBuf<'_, PfrTable>,
+    tbl: &mut (impl PfrArray<PfrTable> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
     pfr_copy_ktables(w, filter, size, flags, "pfr_get_tables", |i, kt| {
-        tbl.put(i, &pfr_ktable_image(kt), flags)
+        put(tbl, i, &pfr_ktable_image(kt))
     })
 }
 
@@ -1159,12 +1213,12 @@ pub(crate) fn pfr_get_tables(
 pub(crate) fn pfr_get_tstats(
     w: &PfWrite,
     filter: &mut PfrTable,
-    tbl: &mut PfrBuf<'_, PfrTstats>,
+    tbl: &mut (impl PfrArray<PfrTstats> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
     pfr_copy_ktables(w, filter, size, flags, "pfr_get_tstats", |i, kt| {
-        tbl.put(i, &pfr_tstats_image(w, kt), flags)
+        put(tbl, i, &pfr_tstats_image(w, kt))
     })
 }
 
@@ -1229,7 +1283,7 @@ fn pfr_tstats_image(w: &PfWrite, kt: &PfrKtable) -> PfrTstats {
 /// their entries, back to 0; how many elements named a table.
 pub(crate) fn pfr_clr_tstats(
     w: &mut PfWrite,
-    tbl: &PfrBuf<'_, PfrTable>,
+    tbl: &(impl PfrArray<PfrTable> + ?Sized),
     size: i32,
     flags: i32,
 ) -> Result<i32, Errno> {
@@ -1255,7 +1309,7 @@ pub(crate) fn pfr_clr_tstats(
 /// nothing else to keep them.
 pub(crate) fn pfr_set_tflags(
     w: &mut PfWrite,
-    tbl: &PfrBuf<'_, PfrTable>,
+    tbl: &(impl PfrArray<PfrTable> + ?Sized),
     size: i32,
     setflag: u32,
     clrflag: u32,
@@ -1336,7 +1390,7 @@ fn pfr_close_ruleset(w: &mut PfWrite, rs: PfAnchorRef) {
 pub(crate) fn pfr_ina_define(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
-    addr: &PfrBuf<'_, PfrAddr>,
+    addr: &(impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     ticket: u32,
     flags: i32,
@@ -1427,14 +1481,14 @@ fn pfr_define_addrs(
     w: &mut PfWrite,
     kt: &PfrKtable,
     shadow: &PfrKtable,
-    addr: &PfrBuf<'_, PfrAddr>,
+    addr: &(impl PfrArray<PfrAddr> + ?Sized),
     size: i32,
     addrq: &PfrKentryq,
     flags: i32,
 ) -> Result<i32, Errno> {
     let mut xaddr = 0;
     for i in steps(size, flags) {
-        let mut ad = pfr_validate_addr(addr.get(i, flags)?).ok_or(Errno::EINVAL)?;
+        let mut ad = pfr_validate_addr(at(addr, i)?).ok_or(Errno::EINVAL)?;
         if pfr_lookup_addr(shadow, &ad, true).is_some() {
             continue;
         }
@@ -1970,9 +2024,8 @@ pub(super) mod testtable {
 
     /// `pfr_del_tables` of `t`.
     pub(crate) fn del_tables(t: &[PfrTable]) -> Result<i32, Errno> {
-        let mut t = t.to_vec();
         let n = t.len() as i32;
-        locked(|w| pfr_del_tables(w, &PfrBuf::Kernel(&mut t), n, 0))
+        locked(|w| pfr_del_tables(w, t, n, 0))
     }
 
     /// The entries of `kt` in its trees' order.
@@ -2012,12 +2065,13 @@ mod tests {
 
     use hal::arch::host::copy::{USER_BASE, USER_LEN};
     use hal::mem::pool::PR_WAITOK;
-    use hal::user::bytes_of;
+    use hal::user::{bytes_of, zeroed};
     use sysdefs::net::if_::IFNAMSIZ;
     use sysdefs::net::socket::{AF_INET, AF_INET6};
 
     use super::testtable::*;
     use super::*;
+    use crate::net::pf::ioctl_state::table_ioctl;
     use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_ruleset::pf_find_anchor;
     use crate::net::pf::pf_table::{
@@ -2126,7 +2180,7 @@ mod tests {
             addr4([10, 9, 9, 9], 32, false),
             addr4([1, 2, 3, 4], 32, false),
         ];
-        let n = locked(|w| pfr_tst_addrs(w, &mut tbl, &mut PfrBuf::Kernel(&mut v), 3, 0));
+        let n = locked(|w| pfr_tst_addrs(w, &mut tbl, &mut v[..], 3, 0));
         assert_eq!(n, Ok(1));
         assert_eq!(
             v.map(|a| a.pfra_fback),
@@ -2138,15 +2192,15 @@ mod tests {
             addr4([1, 2, 3, 4], 32, false),
         ];
         let n = locked(|w| {
-            let mut b = PfrBuf::Kernel(&mut v);
-            pfr_tst_addrs(w, &mut tbl, &mut b, 2, PFR_FLAG_REPLACE)
+            let b = &mut v[..];
+            pfr_tst_addrs(w, &mut tbl, b, 2, PFR_FLAG_REPLACE)
         });
         assert_eq!(n, Ok(1));
         assert_eq!((brief(&v[0]).0, v[0].pfra_net), ([10, 0, 0, 0], 8));
         assert_eq!((brief(&v[1]).0, v[1].pfra_af), ([0; 4], 0));
         // Networks cannot be tested.
         let mut v = [addr4([10, 0, 0, 0], 8, false)];
-        let n = locked(|w| pfr_tst_addrs(w, &mut tbl, &mut PfrBuf::Kernel(&mut v), 1, 0));
+        let n = locked(|w| pfr_tst_addrs(w, &mut tbl, &mut v[..], 1, 0));
         assert_eq!(n, Err(Errno::EINVAL));
 
         let mut v = [
@@ -2154,8 +2208,8 @@ mod tests {
             addr4([1, 1, 1, 1], 32, false),
         ];
         let n = locked(|w| {
-            let mut b = PfrBuf::Kernel(&mut v);
-            pfr_del_addrs(w, &mut tbl, &mut b, 2, PFR_FLAG_FEEDBACK)
+            let b = &mut v[..];
+            pfr_del_addrs(w, &mut tbl, b, 2, PFR_FLAG_FEEDBACK)
         });
         assert_eq!(n, Ok(1));
         assert_eq!(v.map(|a| a.pfra_fback), [PFR_FB_DELETED, PFR_FB_NONE]);
@@ -2170,8 +2224,7 @@ mod tests {
             addr4([10, 0, 0, 0], 8, false),
             addr4([172, 16, 0, 0], 12, false),
         ];
-        let r =
-            locked(|w| pfr_set_addrs(w, &mut tbl, &mut PfrBuf::Kernel(&mut v), 2, &mut 0, 0, 0));
+        let r = locked(|w| pfr_set_addrs(w, &mut tbl, &mut v[..], 2, &mut 0, 0, 0));
         let done = PfrSetAddrs {
             nadd: 1,
             ndel: 2,
@@ -2243,8 +2296,8 @@ mod tests {
         // pfr_get_tables with an anchor filter, its flags those of now.
         let mut out = [PfrTable::zeroed(); 2];
         let n = locked(|w| {
-            let mut b = PfrBuf::Kernel(&mut out);
-            pfr_get_tables(w, &mut table("", "//an", 0), &mut b, 2, 0)
+            let b = &mut out[..];
+            pfr_get_tables(w, &mut table("", "//an", 0), b, 2, 0)
         });
         assert_eq!(n, Ok(1));
         assert_eq!(cstr(&out[0].pfrt_name), b"t2");
@@ -2277,9 +2330,9 @@ mod tests {
         flags: i32,
     ) -> Result<(i32, i32), Errno> {
         let mut t = t;
-        let mut v = addrs.to_vec();
+        let v = addrs.to_vec();
         let n = v.len() as i32;
-        pfr_ina_define(w, &mut t, &PfrBuf::Kernel(&mut v), n, ticket, flags)
+        pfr_ina_define(w, &mut t, &v[..], n, ticket, flags)
     }
 
     #[test]
@@ -2393,8 +2446,8 @@ mod tests {
             assert_eq!(PFR_KTABLE_CNT.get(), 0);
 
             let mut back = t;
-            let mut v = [good];
-            let r = pfr_ina_define(w, &mut back, &PfrBuf::Kernel(&mut v), 1, ticket, too);
+            let v = [good];
+            let r = pfr_ina_define(w, &mut back, &v[..], 1, ticket, too);
             assert_eq!(r, Ok((1, 1)));
             assert_eq!(back.pfrt_flags, PFR_TFLAG_INACTIVE, "userland sees it");
             assert_eq!(PFR_KTABLE_CNT.get(), 2);
@@ -2472,15 +2525,15 @@ mod tests {
         locked(|w| {
             let mut t = table("ov", "", 0);
             pfr_insert_limiter_kentry(&kt, AF_INET, &a, 32, 0).unwrap();
-            let mut b = PfrBuf::Kernel(&mut v);
-            assert_eq!(pfr_del_addrs(w, &mut t, &mut b, 1, PFR_FLAG_DUMMY), Ok(1));
+            let b = &mut v[..];
+            assert_eq!(pfr_del_addrs(w, &mut t, b, 1, PFR_FLAG_DUMMY), Ok(1));
             let ke = pfr_lookup_addr(&kt, &pfr_validate_addr(ad).unwrap(), true);
             assert!(ke.is_some_and(|ke| ke.is_marked()));
             pfr_remove_limiter_kentry(w, &kt, AF_INET, &a, 32);
             assert_eq!(cnt(&kt), 0);
 
             pfr_insert_limiter_kentry(&kt, AF_INET, &a, 32, 0).unwrap();
-            pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, &mut 0, 0, 0).unwrap();
+            pfr_set_addrs(w, &mut t, &mut v[..], 1, &mut 0, 0, 0).unwrap();
             pfr_remove_limiter_kentry(w, &kt, AF_INET, &a, 32);
             assert_eq!(cnt(&kt), 1);
         });
@@ -2725,8 +2778,8 @@ mod tests {
                             .filter(|m| want.contains(m))
                             .collect();
                         let r = locked(|w| {
-                            let mut b = PfrBuf::Kernel(&mut v);
-                            pfr_del_addrs(w, &mut { named }, &mut b, n, 0)
+                            let b = &mut v[..];
+                            pfr_del_addrs(w, &mut { named }, b, n, 0)
                         });
                         assert_eq!(r, Ok(gone.len() as i32));
                         model.retain(|m| !gone.contains(m));
@@ -2742,8 +2795,8 @@ mod tests {
                             nchange: new.iter().filter(turned).count() as i32,
                         };
                         let r = locked(|w| {
-                            let mut b = PfrBuf::Kernel(&mut v);
-                            pfr_set_addrs(w, &mut { named }, &mut b, n, &mut 0, 0, 0)
+                            let b = &mut v[..];
+                            pfr_set_addrs(w, &mut { named }, b, n, &mut 0, 0, 0)
                         });
                         assert_eq!(r, Ok(Some(done)));
                         model = new;
@@ -2784,8 +2837,8 @@ mod tests {
                         let dummy = locked(|w| {
                             pfr_insert_limiter_kentry(&kt, AF_INET, &pf4(e.a), e.net, 0).unwrap();
                             let mut v = [Model { not: false, ..e }.addr()];
-                            let mut b = PfrBuf::Kernel(&mut v);
-                            let r = pfr_del_addrs(w, &mut { named }, &mut b, 1, PFR_FLAG_DUMMY);
+                            let b = &mut v[..];
+                            let r = pfr_del_addrs(w, &mut { named }, b, 1, PFR_FLAG_DUMMY);
                             pfr_remove_limiter_kentry(w, &kt, AF_INET, &pf4(e.a), e.net);
                             r
                         });
@@ -2814,8 +2867,8 @@ mod tests {
                     missed += u64::from(!want);
                     let mut v = [addr4(x, 32, false)];
                     let r = locked(|w| {
-                        let mut b = PfrBuf::Kernel(&mut v);
-                        pfr_tst_addrs(w, &mut { named }, &mut b, 1, PFR_FLAG_REPLACE)
+                        let b = &mut v[..];
+                        pfr_tst_addrs(w, &mut { named }, b, 1, PFR_FLAG_REPLACE)
                     });
                     assert_eq!(r, Ok(i32::from(want)));
                     let fb = match found {
@@ -2906,7 +2959,7 @@ mod tests {
     fn addresses_reach_a_process_when_they_fit() {
         let _g = setup();
         let kt = made_table("get", 0);
-        let mut t = table("get", "", 0);
+        let t = table("get", "", 0);
         let v = [
             addr4([10, 0, 0, 0], 8, true),
             cost4([10, 0, 0, 1], "vio7", 5),
@@ -2914,38 +2967,37 @@ mod tests {
         ];
         assert_eq!(add_with(&t, &v, 0).unwrap().0, 3);
         let p = UserPtr::<PfrAddr>::new(USER);
-        let user = PFR_FLAG_USERIOCTL;
         let mark = addr4([7, 7, 7, 7], 32, false);
         p.copyout(&mark).unwrap();
-        locked(|w| {
-            assert_eq!(pfr_get_addrs(w, &mut t, p, 2, user), Ok(3), "no room");
-            assert_eq!(brief(&p.copyin().unwrap()).0, [7, 7, 7, 7]);
-            assert_eq!(pfr_get_addrs(w, &mut t, p, 5, user), Ok(3));
-            let got: Vec<PfrAddr> = (0..3)
-                .map(|i| p.checked_add(i).unwrap().copyin().unwrap())
-                .collect();
-            assert_eq!((got[0].pfra_net, got[0].pfra_not), (8, 1));
-            assert_eq!((got[1].pfra_type, got[1].pfra_weight), (PFRKE_COST, 5));
-            assert_eq!(cstr(&got[1].pfra_ifname), b"vio7");
-            assert_eq!((got[2].pfra_af, got[2].pfra_u), (AF_INET6, v[2].pfra_u));
-            // No memory there, and a flag it does not take.
-            let bad = UserPtr::<PfrAddr>::new(8);
-            assert_eq!(pfr_get_addrs(w, &mut t, bad, 3, user), Err(Errno::EFAULT));
-            let r = pfr_get_addrs(w, &mut t, p, 3, user | PFR_FLAG_FEEDBACK);
-            assert_eq!(r, Err(Errno::EINVAL));
+        let ask = |cmd, t: &PfrTable, at, size, flags| {
+            let mut io: PfiocTable = zeroed();
+            (io.pfrio_table, io.pfrio_buffer, io.pfrio_size) = (*t, at, size);
+            io.pfrio_flags = flags;
+            table_ioctl(cmd, &mut io).map(|()| io.pfrio_size)
+        };
+        assert_eq!(ask(DIOCRGETADDRS, &t, USER, 2, 0), Ok(3), "no room");
+        assert_eq!(brief(&p.copyin().unwrap()).0, [7, 7, 7, 7]);
+        assert_eq!(ask(DIOCRGETADDRS, &t, USER, 5, 0), Ok(3));
+        let mut got = v;
+        p.copyin_slice(&mut got).unwrap();
+        assert_eq!((got[0].pfra_net, got[0].pfra_not), (8, 1));
+        assert_eq!((got[1].pfra_type, got[1].pfra_weight), (PFRKE_COST, 5));
+        assert_eq!(cstr(&got[1].pfra_ifname), b"vio7");
+        assert_eq!((got[2].pfra_af, got[2].pfra_u), (AF_INET6, v[2].pfra_u));
+        // No memory there, and a flag it does not take.
+        assert_eq!(ask(DIOCRGETADDRS, &t, 8, 3, 0), Err(Errno::EFAULT));
+        let r = ask(DIOCRGETADDRS, &t, USER, 3, PFR_FLAG_FEEDBACK);
+        assert_eq!(r, Err(Errno::EINVAL));
 
-            // The same through the other arrays: a process's table list and counters.
-            let mut b = PfrBuf::User(UserPtr::<PfrTstats>::new(USER));
-            assert_eq!(
-                pfr_get_tstats(w, &mut table("", "", 0), &mut b, 1, user),
-                Ok(1)
-            );
-            let ts = b.get(0, user).unwrap();
-            assert_eq!(cstr(&ts.pfrts_t.pfrt_name), b"get");
-            assert_eq!(ts.pfrts_t.pfrt_flags, PFR_TFLAG_ACTIVE);
-            assert_eq!((ts.pfrts_cnt, ts.pfrts_refcnt), (3, [0, 0]));
-            assert_eq!(ts.pfrts_tzero, kt.run.get(&**w).pfrkt_tzero.get());
-        });
+        // The same through the other arrays: a process's table list and counters.
+        let all = table("", "", 0);
+        assert_eq!(ask(DIOCRGETTSTATS, &all, USER, 1, 0), Ok(1));
+        let ts = UserPtr::<PfrTstats>::new(USER).copyin().unwrap();
+        assert_eq!(cstr(&ts.pfrts_t.pfrt_name), b"get");
+        assert_eq!(ts.pfrts_t.pfrt_flags, PFR_TFLAG_ACTIVE);
+        assert_eq!((ts.pfrts_cnt, ts.pfrts_refcnt), (3, [0, 0]));
+        let tzero = locked(|w| kt.run.get(&**w).pfrkt_tzero.get());
+        assert_eq!(ts.pfrts_tzero, tzero);
         assert_eq!(del_tables(&[t]), Ok(1));
         assert_eq!(kifs(&["vio7"]), [false], "the entry's interface went");
     }
@@ -2963,46 +3015,46 @@ mod tests {
         fn t() -> PfrTable {
             table("nope", "", 0)
         }
-        fn none<T: AbiPod>() -> PfrBuf<'static, T> {
-            PfrBuf::Kernel(&mut [])
+        fn none<T: AbiPod>() -> [T; 0] {
+            []
         }
         let asks: [(&str, i32, Ask); 17] = [
             ("clr_tables", D | ALL, |w, f| {
                 pfr_clr_tables(w, &mut table("", "", 0), f).err()
             }),
             ("del_tables", D, |w, f| {
-                pfr_del_tables(w, &none(), 0, f).err()
+                pfr_del_tables(w, &none()[..], 0, f).err()
             }),
             ("get_tables", ALL, |w, f| {
-                pfr_get_tables(w, &mut t(), &mut none(), 0, f).err()
+                pfr_get_tables(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("get_tstats", ALL, |w, f| {
-                pfr_get_tstats(w, &mut t(), &mut none(), 0, f).err()
+                pfr_get_tstats(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("clr_tstats", D | TOO, |w, f| {
-                pfr_clr_tstats(w, &none(), 0, f).err()
+                pfr_clr_tstats(w, &none()[..], 0, f).err()
             }),
             ("set_tflags", D, |w, f| {
-                pfr_set_tflags(w, &none(), 0, 0, 0, f).err()
+                pfr_set_tflags(w, &none()[..], 0, 0, 0, f).err()
             }),
             ("clr_addrs", D, |w, f| pfr_clr_addrs(w, &mut t(), f).err()),
             ("del_addrs", D | FB, |w, f| {
-                pfr_del_addrs(w, &mut t(), &mut none(), 0, f).err()
+                pfr_del_addrs(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("set_addrs", D | FB, |w, f| {
-                pfr_set_addrs(w, &mut t(), &mut none(), 0, &mut 0, f, 0).err()
+                pfr_set_addrs(w, &mut t(), &mut none()[..], 0, &mut 0, f, 0).err()
             }),
             ("get_addrs", 0, |w, f| {
-                pfr_get_addrs(w, &mut t(), UserPtr::new(0), 0, f).err()
+                pfr_get_addrs(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("get_astats", PFR_FLAG_ALLMASK, |w, f| {
-                pfr_get_astats(w, &mut t(), &mut none(), 0, f).err()
+                pfr_get_astats(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("clr_astats", D | FB, |w, f| {
-                pfr_clr_astats(w, &mut t(), &mut none(), 0, f).err()
+                pfr_clr_astats(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("tst_addrs", PFR_FLAG_REPLACE, |w, f| {
-                pfr_tst_addrs(w, &mut t(), &mut none(), 0, f).err()
+                pfr_tst_addrs(w, &mut t(), &mut none()[..], 0, f).err()
             }),
             ("ina_begin", D, |w, f| pfr_ina_begin(w, &t(), f).err()),
             ("ina_rollback", D, |w, f| {
@@ -3012,7 +3064,7 @@ mod tests {
                 pfr_ina_commit(w, &t(), u32::MAX, f).err()
             }),
             ("ina_define", D | TOO, |w, f| {
-                pfr_ina_define(w, &mut t(), &none(), 0, u32::MAX, f).err()
+                pfr_ina_define(w, &mut t(), &none()[..], 0, u32::MAX, f).err()
             }),
         ];
         for (who, takes, ask) in asks {
@@ -3027,9 +3079,9 @@ mod tests {
         }
         // The two that take the locks.
         for bit in (0..7).map(|b| 1 << b) {
-            let e = pfr_add_tables(&none(), 0, bit).err();
+            let e = pfr_add_tables(&PfrBuf::Kernel(&mut []), 0, bit).err();
             assert_eq!(e.is_some(), bit != D, "add_tables {bit:#x}");
-            let e = pfr_add_addrs(&mut t(), &mut none(), 0, bit).err();
+            let e = pfr_add_addrs(&mut t(), &mut PfrBuf::Kernel(&mut []), 0, bit).err();
             let want = if bit & (D | FB) != 0 {
                 Errno::ESRCH
             } else {
@@ -3114,10 +3166,10 @@ mod tests {
         assert_eq!(add_with(&t, &v, 0).err(), Some(Errno::EPERM));
         locked(|w| {
             let mut v = v;
-            let mut b = PfrBuf::Kernel(&mut v);
-            let r = pfr_del_addrs(w, &mut t, &mut b, 1, 0);
+            let b = &mut v[..];
+            let r = pfr_del_addrs(w, &mut t, b, 1, 0);
             assert_eq!(r, Err(Errno::EPERM));
-            let r = pfr_set_addrs(w, &mut t, &mut b, 1, &mut 0, 0, 0);
+            let r = pfr_set_addrs(w, &mut t, b, 1, &mut 0, 0, 0);
             assert_eq!(r, Err(Errno::EPERM));
             assert_eq!(pfr_clr_addrs(w, &mut t, 0), Err(Errno::EPERM));
         });
@@ -3139,11 +3191,11 @@ mod tests {
             let mut v = [addr4([10, 0, 0, 2], 32, false); 2];
             let fb = PFR_FLAG_FEEDBACK;
             let r = locked(|w| {
-                let mut b = PfrBuf::Kernel(&mut v);
+                let b = &mut v[..];
                 match op {
-                    0 => pfr_del_addrs(w, &mut t, &mut b, 3, fb).err(),
-                    1 => pfr_set_addrs(w, &mut t, &mut b, 3, &mut 0, fb, 0).err(),
-                    _ => pfr_clr_astats(w, &mut t, &mut b, 3, fb).err(),
+                    0 => pfr_del_addrs(w, &mut t, b, 3, fb).err(),
+                    1 => pfr_set_addrs(w, &mut t, b, 3, &mut 0, fb, 0).err(),
+                    _ => pfr_clr_astats(w, &mut t, b, 3, fb).err(),
                 }
             });
             assert_eq!(r, Some(Errno::EFAULT), "{op}");
@@ -3192,7 +3244,7 @@ mod tests {
                     } else {
                         let mut v = new.to_vec();
                         let n = v.len() as i32;
-                        let b = &mut PfrBuf::Kernel(&mut v);
+                        let b = &mut v[..];
                         let r = pfr_set_addrs(w, &mut { t }, b, n, &mut 0, 0, 0).unwrap();
                         assert_eq!(r.unwrap().nchange, changed);
                     }
@@ -3201,8 +3253,7 @@ mod tests {
                 assert_eq!(not, want, "commit {commit}");
                 let mut st = std::vec![PfrAstats::default(); want.len()];
                 let n = want.len() as i32;
-                let r =
-                    locked(|w| pfr_get_astats(w, &mut { t }, &mut PfrBuf::Kernel(&mut st), n, 0));
+                let r = locked(|w| pfr_get_astats(w, &mut { t }, &mut st[..], n, 0));
                 assert_eq!(r, Ok(n));
                 for (st, turned) in st.iter().zip(want) {
                     let fb = if *turned == 1 {
@@ -3243,9 +3294,7 @@ mod tests {
         let mut set = |size2: i32, flags| {
             let mut v = [new[0], new[1], new[2], new[3], blank, blank];
             let mut n = size2;
-            let r = locked(|w| {
-                pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 4, &mut n, flags, 0)
-            });
+            let r = locked(|w| pfr_set_addrs(w, &mut t, &mut v[..], 4, &mut n, flags, 0));
             (r, n, v.map(|a| brief(&a)))
         };
         // Two go: six elements. One too few, and the smallest a request can give.
@@ -3297,7 +3346,7 @@ mod tests {
         // No elements, and a negative count of them, with addresses to tell.
         let r = locked(|w| {
             let mut n = 8;
-            let r = pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut []), -1, &mut n, fb, 0);
+            let r = pfr_set_addrs(w, &mut t, &mut [][..], -1, &mut n, fb, 0);
             (r, n)
         });
         assert_eq!(r, (Err(Errno::EFAULT), 8));
@@ -3409,7 +3458,7 @@ mod tests {
         for (count, filled) in [(1, 1), (3, 2)] {
             kt.pfrkt_cnt.store(count, Ordering::Relaxed);
             let mut st = [PfrAstats::default(); 4];
-            let r = locked(|w| pfr_get_astats(w, &mut t, &mut PfrBuf::Kernel(&mut st), 4, 0));
+            let r = locked(|w| pfr_get_astats(w, &mut t, &mut st[..], 4, 0));
             assert_eq!(r, Err(Errno::ENOTTY), "{count}");
             let got = st.iter().filter(|a| a.pfras_a.pfra_af != 0).count();
             assert_eq!(got, filled, "{count}");
@@ -3457,8 +3506,8 @@ mod tests {
         let (an, main) = (table("r", "an", 0), table("r", "", 0));
         let pair = [table("r", "an", persist), table("r", "", persist)];
         let unpersist = |v: &[PfrTable]| {
-            let mut v = v.to_vec();
-            locked(|w| pfr_set_tflags(w, &PfrBuf::Kernel(&mut v), 2, 0, persist, 0))
+            let v = v.to_vec();
+            locked(|w| pfr_set_tflags(w, &v[..], 2, 0, persist, 0))
         };
         let clear = || locked(|w| pfr_clr_tables(w, &mut table("", "", 0), PFR_FLAG_ALLRSETS));
         type Request<'a> = &'a dyn Fn() -> i32;
@@ -3558,11 +3607,11 @@ mod tests {
         assert_eq!(info(), (3, 1, 9));
         locked(|w| {
             let mut d = [v[1], v[2]];
-            let r = pfr_del_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut d), 2, 0);
+            let r = pfr_del_addrs(w, &mut t, &mut d[..], 2, 0);
             assert_eq!(r, Ok(2));
             assert_eq!(info(), (1, 6, 6));
             let mut s = [v[0], v[1]];
-            pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut s), 2, &mut 0, 0, 0).unwrap();
+            pfr_set_addrs(w, &mut t, &mut s[..], 2, &mut 0, 0, 0).unwrap();
             // Removing nothing works the weights out again; the count is one too many.
             assert_eq!(info(), (3, 3, 9), "the C's double count");
         });
@@ -3588,7 +3637,7 @@ mod tests {
         );
         let count = |w: &mut PfWrite, t: &mut PfrTable| {
             let mut st = [PfrAstats::default()];
-            pfr_get_astats(w, t, &mut PfrBuf::Kernel(&mut st), 1, 0).unwrap();
+            pfr_get_astats(w, t, &mut st[..], 1, 0).unwrap();
             (
                 st[0].pfras_packets[0][PFR_OP_PASS],
                 st[0].pfras_a.pfra_fback,
@@ -3598,16 +3647,16 @@ mod tests {
             assert_eq!(count(w, &mut t), (1, PFR_FB_NONE));
             let mut v = [a, a, addr4([9, 9, 9, 9], 32, false)];
             let fb = PFR_FLAG_FEEDBACK;
-            let r = pfr_clr_astats(w, &mut t, &mut PfrBuf::Kernel(&mut v), 3, fb);
+            let r = pfr_clr_astats(w, &mut t, &mut v[..], 3, fb);
             assert_eq!(r, Ok(2));
             let codes = v.map(|a| a.pfra_fback);
             assert_eq!(codes, [PFR_FB_CLEARED, PFR_FB_CLEARED, PFR_FB_NONE]);
             assert_eq!(count(w, &mut t), (0, PFR_FB_NOCOUNT));
             let mut ts = [t, t];
-            let b = PfrBuf::Kernel(&mut ts);
-            assert_eq!(pfr_clr_tstats(w, &b, 2, PFR_FLAG_DUMMY), Ok(2));
+            let b = &mut ts[..];
+            assert_eq!(pfr_clr_tstats(w, b, 2, PFR_FLAG_DUMMY), Ok(2));
             assert_eq!(kt.pfrkt_packets[0][PFR_OP_PASS].load(Ordering::Relaxed), 1);
-            assert_eq!(pfr_clr_tstats(w, &b, 2, PFR_FLAG_ADDRSTOO), Ok(2));
+            assert_eq!(pfr_clr_tstats(w, b, 2, PFR_FLAG_ADDRSTOO), Ok(2));
             assert_eq!(kt.pfrkt_packets[0][PFR_OP_PASS].load(Ordering::Relaxed), 0);
         });
         assert_eq!(del_tables(&[t, t]), Ok(1), "deleted once, counted once");
@@ -3634,8 +3683,8 @@ mod tests {
             let mut st = [PfrAstats::default()];
             for (size, n) in [(0, 0), (1, 40), (1, 0)] {
                 st[0].pfras_bytes[1][PFR_OP_BLOCK] = 0;
-                let mut b = PfrBuf::Kernel(&mut st);
-                let r = pfr_get_astats(w, &mut t, &mut b, size, PFR_FLAG_CLSTATS);
+                let b = &mut st[..];
+                let r = pfr_get_astats(w, &mut t, b, size, PFR_FLAG_CLSTATS);
                 assert_eq!(r, Ok(1));
                 assert_eq!(st[0].pfras_bytes[1][PFR_OP_BLOCK], n);
             }
@@ -3702,8 +3751,8 @@ mod tests {
 
         // The user's flags: a persistent table that loses them all but is a root stays.
         let ask = |w: &mut PfWrite, set, clr| {
-            let mut v = [table("s", "", 0); 2];
-            pfr_set_tflags(w, &PfrBuf::Kernel(&mut v), 2, set, clr, 0)
+            let v = [table("s", "", 0); 2];
+            pfr_set_tflags(w, &v[..], 2, set, clr, 0)
         };
         locked(|w| {
             let (p, c) = (PFR_TFLAG_PERSIST, PFR_TFLAG_COUNTERS);
@@ -3776,7 +3825,7 @@ mod tests {
         for (list, want) in [(&hit, true), (&miss, false)] {
             for ad in list {
                 let mut v = [*ad];
-                let n = locked(|w| pfr_tst_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, 0));
+                let n = locked(|w| pfr_tst_addrs(w, &mut t, &mut v[..], 1, 0));
                 assert_eq!(n, Ok(i32::from(want)), "{ad:?}");
                 assert_eq!(pfr_match_addr(&kt, &ad.pfra_u, ad.pfra_af), want);
             }

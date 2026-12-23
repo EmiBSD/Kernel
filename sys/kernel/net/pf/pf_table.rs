@@ -1419,7 +1419,7 @@ mod tests {
     use super::*;
     use crate::net::pf::pf_table_ioctl::testtable::*;
     use crate::net::pf::pf_table_ioctl::{
-        PfrBuf, pfr_clr_addrs, pfr_clr_astats, pfr_clr_tstats, pfr_del_addrs, pfr_get_astats,
+        pfr_clr_addrs, pfr_clr_astats, pfr_clr_tstats, pfr_del_addrs, pfr_get_astats,
     };
     use crate::net::pf::pfvar::{PFI_ADDR_PL, PFR_KTABLE_PL, PfrKtableRef};
     use crate::net::pf::pfvar_priv::testpf;
@@ -1428,7 +1428,7 @@ mod tests {
     /// `pfr_get_astats` of `t`, whose entries are `n`.
     fn astats(t: &PfrTable, n: usize) -> Vec<PfrAstats> {
         let mut st = std::vec![PfrAstats::default(); n];
-        let b = &mut PfrBuf::Kernel(&mut st);
+        let b = &mut st[..];
         let got = locked(|w| pfr_get_astats(w, &mut { *t }, b, n as i32, 0));
         assert_eq!(got, Ok(n as i32));
         st
@@ -1438,7 +1438,7 @@ mod tests {
     fn clr_astats(t: &PfrTable, v: &[PfrAddr]) -> Result<i32, Errno> {
         let mut v = v.to_vec();
         let n = v.len() as i32;
-        locked(|w| pfr_clr_astats(w, &mut { *t }, &mut PfrBuf::Kernel(&mut v), n, 0))
+        locked(|w| pfr_clr_astats(w, &mut { *t }, &mut v[..], n, 0))
     }
 
     #[test]
@@ -1503,7 +1503,7 @@ mod tests {
         });
 
         // Table counters cleared.
-        let r = locked(|w| pfr_clr_tstats(w, &PfrBuf::Kernel(&mut [t]), 1, 0));
+        let r = locked(|w| pfr_clr_tstats(w, &[t][..], 1, 0));
         assert_eq!(r, Ok(1));
         assert_eq!(packets(PFR_DIR_OUT, PFR_OP_PASS), 0);
         assert_eq!((kt.pfrkt_match.get(), kt.pfrkt_nomatch.get()), (0, 0));
@@ -1607,7 +1607,7 @@ mod tests {
         assert_eq!(turns4(&pool(&kt), 4), [0, 1, 0, 1]);
         let r = locked(|w| {
             let mut v = [addr4([10, 0, 0, 1], 32, false)];
-            pfr_del_addrs(w, &mut table("n", "", 0), &mut PfrBuf::Kernel(&mut v), 1, 0)
+            pfr_del_addrs(w, &mut table("n", "", 0), &mut v[..], 1, 0)
         });
         assert_eq!(r, Ok(1));
         assert_eq!(turns4(&pool(&kt), 4), [0, 1, 0, 1]);
@@ -1642,7 +1642,7 @@ mod tests {
         }
         let r = locked(|w| {
             let mut v = halves.map(|a| addr4(a, 1, false));
-            pfr_del_addrs(w, &mut { t }, &mut PfrBuf::Kernel(&mut v), 2, 0)
+            pfr_del_addrs(w, &mut { t }, &mut v[..], 2, 0)
         });
         assert_eq!(r, Ok(2));
         // Its last address is given, then its first.
@@ -1916,8 +1916,7 @@ mod tests {
                 end.wait();
                 let blocks = PFR_KCOUNTERS_PL.nout() - before;
                 let mut st = std::vec![PfrAstats::default(); 64];
-                let _ =
-                    locked(|w| pfr_get_astats(w, &mut { t }, &mut PfrBuf::Kernel(&mut st), 64, 0));
+                let _ = locked(|w| pfr_get_astats(w, &mut { t }, &mut st[..], 64, 0));
                 let sum = |f: fn(&PfrAstats) -> u64| st.iter().map(f).sum::<u64>();
                 let packets = sum(|a| a.pfras_packets[1][PFR_OP_PASS]);
                 let bytes = sum(|a| a.pfras_bytes[1][PFR_OP_PASS]);
@@ -1926,7 +1925,7 @@ mod tests {
                 let cleared = clr_astats(&t, &nets);
                 let kept = PFR_KCOUNTERS_PL.nout() - before;
                 let zero = locked(|w| {
-                    let b = &mut PfrBuf::Kernel(&mut st);
+                    let b = &mut st[..];
                     pfr_get_astats(w, &mut { t }, b, 64, 0).and(pfr_clr_addrs(w, &mut { t }, 0))
                 });
                 let counted = st.iter().any(|a| a.pfras_packets[1][PFR_OP_PASS] != 0);

@@ -108,6 +108,9 @@
 //!   overload table with it, unless somebody else wants it there ([`pf_source_untable`];
 //!   decision 68, `docs/OPENBSD_BUGS.md` 830, 832). The C forgets the source and leaves the
 //!   address, which nothing takes out any more.
+//! - `DIOCGETSOURCE` and `DIOCGETNSOURCE` copy the sources out when the locks are free, in one
+//!   piece ([`answer_array`]): `ENOMEM` when there are no pages to hold them, and `EMSGSIZE` for
+//!   room that ends inside an entry comes after those before it, as in the C.
 //! - The limiters' `kstat(4)` is absent (`NKSTAT` 0).
 //!
 //! ## Redesign
@@ -147,10 +150,10 @@ use crate::dev::rnd::arc4random;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::limiter::{pf_source_untable, pf_sourcelim_find, pf_statelim_find};
 use crate::net::pf::pf_if::pfi_update_status;
-use crate::net::pf::pf_ioctl::under_net;
+use crate::net::pf::pf_ioctl::{answer_array, under_net};
 use crate::net::pf::pf_norm::pf_frag_lock;
 use crate::net::pf::pf_ruleset::pf_main_ruleset;
-use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_detach_table};
+use crate::net::pf::pf_table_ioctl::{PfrArray, pfr_attach_table, pfr_detach_table};
 use crate::net::pf::pfvar::{PF_STATUS, PfAnchorRef, PfName, cstr};
 use crate::net::pf::pfvar_priv::{
     PF_SOURCE_GC, PF_SOURCELIM_ID_TREE_ACTIVE, PF_SOURCELIM_ID_TREE_INACTIVE,
@@ -626,7 +629,8 @@ fn source_entry(w: &PfWrite, sr: &PfSource) -> PfiocSourceEntry {
 /// `pf_source_get` (`DIOCGETSOURCE`, `DIOCGETNSOURCE`): the sources of the limiter `ioc.id` from
 /// the one of the entry at `ioc.key` on, or with `next` from the first that is not before it, as
 /// many as `ioc.entries` has room for. `ESRCH` without the limiter, `ENOENT` without the source;
-/// `EMSGSIZE` when the room is less than an entry, or ends inside the next one.
+/// `EMSGSIZE` when the room is less than an entry, or ends inside the next one, those before it
+/// given all the same.
 pub(crate) fn pf_source_get(ioc: &mut PfiocSource, next: bool) -> Result<(), Errno> {
     PfName::new(&ioc.name)?;
     if ioc.entry_size != size_of::<PfiocSourceEntry>() {
@@ -638,42 +642,41 @@ pub(crate) fn pf_source_get(ioc: &mut PfiocSource, next: bool) -> Result<(), Err
     }
     let key = UserPtr::<PfiocSourceEntry>::new(ioc.key).copyin()?;
 
-    let _net = NETLOCK.write();
-    let pf = pf_lock();
-    let w = &pf;
-    let lim = pf_sourcelim_find(w, ioc.id).ok_or(Errno::ESRCH)?;
-
     // A source's routing domain has 16 bits: the key's others are dropped, as the C's store.
     let order = |e: &PfSource| pf_source_ioc_order(key.af, key.rdomain as u16, &key.addr, e);
-    let first = if next {
-        lim.pfsrlim_ioc_sources.nfind_by(&**w, order)
-    } else {
-        lim.pfsrlim_ioc_sources.find_by(&**w, order)
-    };
-    let mut sr = first.ok_or(Errno::ENOENT)?;
-    let mut to = UserPtr::<PfiocSourceEntry>::new(ioc.entries);
-    let mut used = 0;
-    loop {
-        to.copyout(&source_entry(w, sr))?;
-        used += size_of::<PfiocSourceEntry>();
-        if used == len {
-            break;
-        }
-        let Some(s) = lim.pfsrlim_ioc_sources.next(&**w, sr) else {
-            break;
+    let room = len / size_of::<PfiocSourceEntry>();
+    let mut limits = (0, 0, 0);
+    let mut inside = false;
+    let n = answer_array(ioc.entries, room, false, |w, v| {
+        let lim = pf_sourcelim_find(w, ioc.id).ok_or(Errno::ESRCH)?;
+        let sources = &lim.pfsrlim_ioc_sources;
+        let first = if next {
+            sources.nfind_by(&**w, order)
+        } else {
+            sources.find_by(&**w, order)
         };
-        if len - used < size_of::<PfiocSourceEntry>() {
-            return Err(Errno::EMSGSIZE);
+        let mut sr = Some(first.ok_or(Errno::ENOENT)?);
+        let mut n = 0;
+        while let Some(s) = sr.filter(|_| n < room) {
+            v.set(n, &source_entry(w, s));
+            n += 1;
+            sr = sources.next(&**w, s);
         }
-        sr = s;
-        to = to.checked_add(1).ok_or(Errno::EFAULT)?;
+        // There is another, and room for a part of it.
+        inside = sr.is_some() && !len.is_multiple_of(size_of::<PfiocSourceEntry>());
+        let run = lim.run.get(&**w);
+        limits = (
+            run.pfsrlim_ipv4_prefix.get(),
+            run.pfsrlim_ipv6_prefix.get(),
+            run.pfsrlim_limit.get(),
+        );
+        Ok(n)
+    })?;
+    if inside {
+        return Err(Errno::EMSGSIZE);
     }
-
-    let run = lim.run.get(&**w);
-    ioc.inet_prefix = run.pfsrlim_ipv4_prefix.get();
-    ioc.inet6_prefix = run.pfsrlim_ipv6_prefix.get();
-    ioc.limit = run.pfsrlim_limit.get();
-    ioc.entrieslen = used;
+    (ioc.inet_prefix, ioc.inet6_prefix, ioc.limit) = limits;
+    ioc.entrieslen = n * size_of::<PfiocSourceEntry>();
     Ok(())
 }
 
@@ -792,7 +795,7 @@ mod tests {
     use crate::net::pf::limiter::{pf_source_purge, pf_source_rele, pf_source_used, testlim};
     use crate::net::pf::pf_table::pfr_insert_kentry;
     use crate::net::pf::pf_table_ioctl::testtable::{self, locked, main_tables, pf4, pf6};
-    use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_del_addrs, pfr_set_addrs};
+    use crate::net::pf::pf_table_ioctl::{pfr_del_addrs, pfr_set_addrs};
     use crate::net::pf::pfvar::{PFR_KTABLE_PL, PfiKifRef, PfrKtable};
     use crate::net::pf::pfvar_priv::{
         PF_SOURCE_PL, PF_STATE_LINK_PL, PF_STATE_PL, PfSourceRef, PfState, PfStateConf,
@@ -1297,6 +1300,19 @@ mod tests {
             f(&mut ioc);
             assert_eq!(pf_source_get(&mut ioc, true), Err(*want), "{n}");
         }
+        // Without the memory for them there are none, and the caller's numbers stay.
+        let mut ioc = base;
+        crate::testutil::fail_pages(0, 1);
+        assert_eq!(pf_source_get(&mut ioc, true), Err(Errno::ENOMEM));
+        assert_eq!((ioc.entrieslen, ioc.limit), (ONE, 0));
+        // Those before the one there is no room for are the caller's all the same.
+        UserPtr::<PfiocSourceEntry>::new(USER)
+            .copyout(&zero)
+            .unwrap();
+        ioc.entrieslen = 2 * ONE + 1;
+        assert_eq!(pf_source_get(&mut ioc, true), Err(Errno::EMSGSIZE));
+        let got = UserPtr::<PfiocSourceEntry>::new(USER).copyin().unwrap();
+        same(std::vec![got], &srcs[..1]);
         drop(srcs);
         commit();
     }
@@ -1436,7 +1452,7 @@ mod tests {
         locked(|w| {
             let mut t = testtable::table("over", "", 0);
             let mut v = [testtable::addr4(NET, 24, false)];
-            pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, &mut 0, flags, 0).unwrap();
+            pfr_set_addrs(w, &mut t, &mut v[..], 1, &mut 0, flags, 0).unwrap();
         });
     }
 
@@ -1445,7 +1461,7 @@ mod tests {
         locked(|w| {
             let mut t = testtable::table("over", "", 0);
             let mut v = [testtable::addr4(NET, 24, false)];
-            pfr_del_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, flags).unwrap();
+            pfr_del_addrs(w, &mut t, &mut v[..], 1, flags).unwrap();
         });
     }
 
