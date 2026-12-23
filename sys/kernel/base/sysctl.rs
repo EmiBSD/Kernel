@@ -711,7 +711,7 @@ static BYTE_ORDER: AtomicI32 = AtomicI32::new(BYTE_ORDER_C);
 /// variable is the kernel's. The others (`maxvnodes`, `maxproc`, `maxfiles`, `nfiles`,
 /// `ttycount`, ...) are their subsystems' table ([`register_kern_vars`]), searched after this
 /// one: the C's one array in two pieces, the same lookup.
-static KERN_VARS: [SysctlBoundedArgs; 16] = [
+static KERN_VARS: [SysctlBoundedArgs; 17] = [
     SysctlBoundedArgs::readonly(KERN_ARGMAX, &ARG_MAX_VAR),
     SysctlBoundedArgs::readonly(KERN_POSIX1, &POSIX_VERSION),
     SysctlBoundedArgs::readonly(KERN_NGROUPS, &NGROUPS_MAX_VAR),
@@ -725,6 +725,12 @@ static KERN_VARS: [SysctlBoundedArgs; 16] = [
     SysctlBoundedArgs::readonly(KERN_SYSVSHM, &INT_ZERO),
     SysctlBoundedArgs::readonly(KERN_CCPU, &CCPU),
     SysctlBoundedArgs::readonly(KERN_NPROCS, &crate::proc::fork::NPROCESSES),
+    SysctlBoundedArgs::new(
+        KERN_NOSUIDCOREDUMP,
+        &crate::proc::coredump::NOSUIDCOREDUMP,
+        0,
+        3,
+    ),
     SysctlBoundedArgs::new(KERN_WXABORT, &crate::vm::mmap::UVM_WXABORT, 0, 1),
     SysctlBoundedArgs::readonly(KERN_NETLIVELOCKS, &INT_ZERO),
     // KERN_GLOBAL_PTRACE: PTRACE is not configured.

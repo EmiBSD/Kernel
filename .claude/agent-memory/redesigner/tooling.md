@@ -829,3 +829,5 @@ metadata:
 - A script that waits for the machine lock sets its `EXIT` trap after its `mkdir` succeeds: stopped while it waits, it must not remove the owner's lock (N8.3).
 - A `pub(crate)` function called only under a feature that is off warns `dead_code` in the kernel that boots, and only there: before handing back, `just cargo check -p kernel` with no feature besides the tests' ones (N8.5j).
 - The pre-commit hook runs `lz check` on the worktree before the Bash command that commits starts: an edit in the same command is not seen by it, and a new file without its `lineage.toml` row blocks every commit, also one that does not add the file (N8.5g2).
+- The guard hook reads the whole command: a heredoc that writes a script naming the C reference tree beside any `>` is refused; let the script call a recipe that sets the path itself (`just test-ref`) (N8.9d).
+- An `inherited` file's comment that a slice makes stale stays stale: one changed line makes it `adapted`; say it in the module that closed the gap instead (N8.9d).

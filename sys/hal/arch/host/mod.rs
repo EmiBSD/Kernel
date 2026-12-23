@@ -64,6 +64,10 @@ pub(crate) mod pmap;
 #[cfg(feature = "qemu")]
 #[forbid(unsafe_code)]
 pub(crate) mod qemu;
+/// arm64's `<machine/reg.h>`: the host double's threads have arm64's register sets
+/// (`hal::cpu::thread::read_regs`).
+#[path = "../arm64/include/reg.rs"]
+pub mod reg;
 pub mod sig;
 /// The SMCCC conduit's double: a per-thread fake firmware (`hal::cpu::smccc`).
 pub(crate) mod smccc;

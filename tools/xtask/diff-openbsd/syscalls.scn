@@ -117,3 +117,22 @@ $ difftest syscalls execlim
 $ difftest syscalls unveil
 ! cd /
 ! rm -rf /mnt/unveil
+
+## core
+# Core dumps (N8.9d): a child killed by a signal and its core, read back by difftest itself:
+# the ELF header, the notes (the signal, the ids, the auxiliary vectors' ids, the registers
+# against the pattern they were loaded with, the pointer authentication mask), and for a page
+# of each kind of mapping whether the file has it and what it says (holes, memory shared with
+# the parent, MAP_CONCEAL, PROT_NONE, read-only, a file private, written, shared and past its
+# end, the text, the signal trampoline); the order of three threads' notes; RLIMIT_CORE 0;
+# a pledged and an unveiled process; what stands at the core's name (a symbolic link, a second
+# name, a directory, a file others may read, another user's, an older core); and
+# kern.nosuidcoredump 0 to 3 for a process that changed its ids, put back at the end. No
+# address and no count of segments is printed. A set of its own at the end, so no step id of
+# expected.toml moves.
+! mkdir /mnt/crash
+! cd /mnt/crash
+$ difftest syscalls core
+$ ls -1a
+! cd /
+! rm -rf /mnt/crash
