@@ -148,7 +148,9 @@
 //!   the copy maps nothing.
 //! - `pmap_remove` and `pmap_protect` step over an absent level-1 or level-2 table (and a
 //!   level-0 one) to the next entry's first address (docs/OPENBSD_BUGS.md, row 1005); the C
-//!   looks up every page of the range, 134 million of an unmapped 512 GB, under `pm_mtx`.
+//!   looks up every page of the range, 134 million of an unmapped 512 GB, under `pm_mtx`. Both
+//!   end at once in a user pmap that holds no descriptor; a level-3 table stays until the
+//!   pmap's last drop, as in the C, so one that was used once still costs its 512 entries.
 //! - Stricter than OpenBSD's arm64, whose kernel leaves may execute (`ap_bits_kern[PROT_EXEC]`
 //!   carries no `ATTR_PXN`, `pmap.c`) and whose tables carry no `PXNTable`, though nothing
 //!   asks a kernel page to: the kernel pmap refuses `PROT_EXEC` (`pmap_enter`,
@@ -1036,10 +1038,21 @@ fn pmap_enter(pm: &Pmap, va: usize, pa: usize, prot: VmProt, flags: i32) -> Resu
     Ok(())
 }
 
+/// Whether no slot of `pm` holds a descriptor. `mapped` changes with the slots under `pm_mtx`
+/// (`locked`), so it is exact here; a kernel pmap's descriptors are not counted, and it never
+/// says so.
+fn pmap_empty(pm: &Pmap, locked: &Locked<'_>) -> bool {
+    locked.check(pm);
+    !pm.is_kernel() && pm.md.mapped.load(Ordering::Relaxed) == 0
+}
+
 /// `pmap_remove`: remove the given range of mapping entries (an absent table is stepped over
-/// whole).
+/// whole, and nothing is looked for once the pmap holds no descriptor).
 fn pmap_remove(pm: &Pmap, sva: usize, eva: usize) {
     let mut locked = pmap_lock(pm);
+    if pmap_empty(pm, &locked) {
+        return;
+    }
     for l3 in vp::positions(pm, &locked, sva, eva) {
         let Some(pted) = l3.pted(&locked) else {
             continue;
@@ -1051,6 +1064,9 @@ fn pmap_remove(pm: &Pmap, sva: usize, eva: usize) {
         }
         if pted_valid(pted) {
             pmap_remove_pted(pm, &mut locked, l3);
+            if pmap_empty(pm, &locked) {
+                break;
+            }
         }
     }
 }
@@ -1303,6 +1319,9 @@ fn pmap_protect(pm: &Pmap, sva: usize, eva: usize, prot: VmProt) {
         return;
     }
     let locked = pmap_lock(pm);
+    if pmap_empty(pm, &locked) {
+        return;
+    }
     for l3 in vp::positions(pm, &locked, sva, eva) {
         // Every VA needs a pted, even unmanaged ones.
         if let Some(pted) = l3.pted(&locked) {

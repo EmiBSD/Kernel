@@ -588,6 +588,16 @@ mod tests {
             .count();
             assert_eq!((got, asked), (pages, pages + absent));
         }
+        // The last tables of the address space absent: the walk ends there, it does not begin
+        // again at address 0.
+        let mut asked = 0;
+        let absent = vp_range(top, last, |_| {
+            asked += 1;
+            assert!(asked <= 2, "past the last table");
+            Err::<usize, usize>(1)
+        });
+        assert_eq!(absent.count(), 0);
+        assert_eq!(asked, 2);
         assert_eq!(vp_range(l2, l2, find).count(), 0);
         assert_eq!(vp_range(l2 + PAGE_SIZE, l2, find).count(), 0);
     }

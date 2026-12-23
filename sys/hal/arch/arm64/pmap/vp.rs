@@ -220,7 +220,7 @@ impl<'a> Locked<'a> {
     }
 
     /// Panics unless this witness is `owner`'s (a level-3 position's pmap).
-    fn check(&self, owner: *const Pmap) {
+    pub(super) fn check(&self, owner: *const Pmap) {
         if !ptr::eq(self.pm, owner) {
             hal_panic(format_args!("pmap: a slot read under another pmap's lock"));
         }
