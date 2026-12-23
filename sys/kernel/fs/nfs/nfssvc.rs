@@ -130,6 +130,17 @@
 //!   its pass at the first record `nfs_getreq` refuses (`nfs_syscalls.c:371`), and each pass
 //!   moves all that the socket holds into `ns_rec`, so the records behind a refused one stay
 //!   queued, more at each pass, with nothing that bounds them.
+//! - The stream sockets are at most a quarter of `maxfiles` ([`max_streams`]; the C has no
+//!   limit). Each holds a file for as long as its client keeps the connection, before any
+//!   check of who asks, and nfsd(8)'s master ends when its accept(2) finds no file left, as
+//!   any open(2) of the machine fails then. At the limit the idlest one is dropped for the
+//!   newest ([`drop_idlest`]): a connection that has asked for nothing but a ping first, the
+//!   oldest of them, then the one whose last request is the oldest. Its client sees the
+//!   connection closed, connects again and sends again what has no answer, as after a
+//!   restart of the server.
+//! - While the mbufs are short (`sbchecklowmem`) each pass of an nfsd that receives drops the
+//!   idlest connection that holds the beginning of a record: what waits for the rest of a
+//!   record is bounded for each connection (`NFS_MAXPACKET`), not for all of them.
 //!
 //! ## Redesign
 //! - LZ's `nfssvc_sock` and `nfsd` were `malloc(9)` blocks cast to `&'static` (two `unsafe`
@@ -164,7 +175,7 @@
 
 use core::mem::size_of;
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
 
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
@@ -195,12 +206,13 @@ use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;
 use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, MbufList, m_get, m_prepend};
 use crate::net::proto::PR_CONNREQUIRED;
-use crate::net::sockbuf::{PSOCK, SB_NOINTR};
+use crate::net::sockbuf::{PSOCK, SB_NOINTR, sbchecklowmem};
 use crate::net::socket::{Socket, SocketRef, solock_shared, soreserve, sosetopt, soshutdown};
 use crate::net::syscalls::{getsock, sockargs};
 use crate::netinet::in_::in_nam2sin;
 use crate::proc::cred::UcredCell;
 use crate::proc::{ProcGlue, Thread, suser};
+use crate::time::tc::getuptime;
 use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{AF_INET, SHUT_RDWR, SO_KEEPALIVE, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET};
 use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP};
@@ -297,6 +309,9 @@ pub struct NfssvcSock<G: ProcGlue> {
     pub ns_solock: AtomicI32,
     /// `ns_sref`: # of refs to this struct.
     pub ns_sref: AtomicU32,
+    /// The uptime at which the last request that is no ping was served, 0 before the first
+    /// (native: which connection is the idlest, [`drop_idlest`]).
+    pub ns_used: AtomicI64,
 }
 
 hal::pin_adapter!(
@@ -322,6 +337,7 @@ impl<G: ProcGlue> NfssvcSock<G> {
             ns_flag: AtomicI32::new(0),
             ns_solock: AtomicI32::new(0),
             ns_sref: AtomicU32::new(0),
+            ns_used: AtomicI64::new(0),
         }
     }
 
@@ -578,11 +594,62 @@ fn set_mtod_one(m: &mut Mbuf) {
     }
 }
 
+/// The stream sockets the server may hold at a time: a quarter of `maxfiles`, so that three
+/// quarters are left for everything else (1,757 connections by default, and a client has one
+/// for each file system it mounts).
+fn max_streams<G: ProcGlue>() -> usize {
+    usize::try_from(G::FileGlue::maxfiles() / 4)
+        .unwrap_or(0)
+        .max(1)
+}
+
+/// The stream sockets that serve, one step of the list each (the server's list has no count,
+/// and a connection's handshake costs more than the walk).
+fn streams<G: ProcGlue>() -> usize {
+    let t = &vfs::<G>().nfsrv;
+    let r = klock::reader();
+    t.nfssvc_sockhead
+        .iter(&r)
+        .filter(|s| s.flag() & SLP_VALID != 0 && s.sotype() == SOCK_STREAM)
+        .count()
+}
+
+/// Drops the idlest connection that no nfsd serves (with `holding`, of those that hold the
+/// beginning of a record), and says whether there was one: the first of the list, so the
+/// oldest, of those that have asked for nothing yet, else the one whose last request is the
+/// oldest.
+fn drop_idlest<G: ProcGlue>(holding: bool) -> bool {
+    let idlest = {
+        let r = klock::reader();
+        vfs::<G>()
+            .nfsrv
+            .nfssvc_sockhead
+            .iter(&r)
+            .filter(|s| {
+                s.flag() & SLP_VALID != 0
+                    && s.sotype() == SOCK_STREAM
+                    && s.ns_sref.load(Ordering::Relaxed) == 0
+                    && (!holding || s.ns_rcv.update(|q| q.ns_cc > 0 || q.ns_fraglen > 0))
+            })
+            .min_by_key(|s| s.ns_used.load(Ordering::Relaxed))
+            .and_then(|s| s.ns_k.get(&r).ns_self.clone())
+    };
+    let Some(slp) = idlest else {
+        return false;
+    };
+    slp.ns_sref.fetch_add(1, Ordering::Relaxed);
+    nfsrv_zapsock(&slp);
+    nfsrv_slpderef(slp);
+    true
+}
+
 /// `nfssvc_addsock(fp, mynam)`: adds a socket to the list for servicing by nfsds: the one
 /// datagram socket (`EPERM` while it serves one already) or a connected stream with its
 /// client's address `mynam`; IPv4 UDP and TCP only (`EINVAL`). Its buffers are reserved for
 /// `NFS_MAXPACKET`, a stream's keep-alive and `TCP_NODELAY` set, its receives and sends made
-/// uninterruptible and without a time limit, and an nfsd woken for it.
+/// uninterruptible and without a time limit, and
+/// an nfsd woken for it. A stream past [`max_streams`] takes the place of the idlest one;
+/// `ENFILE` when an nfsd serves each of the others.
 pub fn nfssvc_addsock<G: ProcGlue>(
     fp: &FileRef<G::FileGlue>,
     mynam: Option<MbufBox>,
@@ -657,6 +724,11 @@ pub fn nfssvc_addsock<G: ProcGlue>(
         drop(mynam);
         slp
     } else {
+        while streams::<G>() >= max_streams::<G>() {
+            if !drop_idlest::<G>(false) {
+                return Err(Errno::ENFILE);
+            }
+        }
         let nam = mynam.as_deref().and_then(|m| NfsNam::new(m.data()));
         let Some(slp) = MArc::new(M_NFSSVC, M_WAITOK, NfssvcSock::new(nam)) else {
             return Err(Errno::ENOMEM);
@@ -797,6 +869,10 @@ pub fn nfsd_step<G: ProcGlue>(
                     nfsrv_rcv(&so, &slp, M_WAIT);
                 }
                 nfs_sndunlock(&slp.ns_solock);
+                // This socket is counted (`ns_sref`), so it is never the one dropped.
+                if sbchecklowmem() {
+                    let _ = drop_idlest::<G>(true);
+                }
             }
             if slp.flag() & SLP_DISCONN != 0 {
                 nfsrv_zapsock(&slp);
@@ -857,6 +933,9 @@ pub fn nfsd_step<G: ProcGlue>(
                     req.nd_procnum
                 ));
             };
+            if req.nd_procnum != 0 {
+                slp.ns_used.store(getuptime(), Ordering::Relaxed);
+            }
             let (m, err) = proc_fn(&mut req, &slp, p);
             mreq = m;
             if mreq.is_none() {
@@ -1437,6 +1516,39 @@ mod tests {
             let _ = soclose(so, 0);
         }
 
+        /// A connection to the server's port from a client on `port`: the listener's descriptor
+        /// and socket, the client's socket, and the server's end at a descriptor of its own
+        /// (nfsd(8)'s accept).
+        fn accepted(fx: &Fixture, port: u16) -> (i32, SocketRef<G>, SocketRef<G>, i32) {
+            let lfd = bound(fx, SOCK_STREAM, PORT);
+            let l = sock_of(fx, lfd);
+            {
+                let mut w = solock(&l);
+                solisten(&l, &mut w, 5).expect("listen");
+            }
+            let c = client(fx, SOCK_STREAM, port);
+            {
+                let mut w = solock(&c);
+                soconnect(&c, &mut w, &name(&lo_sin(PORT))).expect("connect");
+            }
+            for _ in 0..4 {
+                pump(fx.lo);
+            }
+            // The server's end of the connection, at a descriptor of its own (nfsd(8)'s
+            // accept), then added with the client's address.
+            UserPtr::<u32>::new(UARGS + 0x200)
+                .copyout(&16)
+                .expect("user memory");
+            let afd = crate::net::syscalls::sys_accept(
+                fx.user,
+                lfd,
+                UserPtr::new(UARGS + 0x100),
+                UserPtr::new(UARGS + 0x200),
+            )
+            .expect("a connection");
+            (lfd, l, c, afd)
+        }
+
         /// A fresh nfsd of the test's thread.
         fn nfsd(fx: &Fixture) -> MBox<Nfsd<G>> {
             MBox::new(M_NFSD, M_WAITOK, Nfsd::new(fx.user.p_tid.get())).expect("an nfsd")
@@ -1702,32 +1814,7 @@ mod tests {
         #[test]
         fn stream_records_are_answered_with_their_marks_to_the_connections_client() {
             let fx = server();
-            let lfd = bound(&fx, SOCK_STREAM, PORT);
-            let l = sock_of(&fx, lfd);
-            {
-                let mut w = solock(&l);
-                solisten(&l, &mut w, 5).expect("listen");
-            }
-            let c = client(&fx, SOCK_STREAM, 701);
-            {
-                let mut w = solock(&c);
-                soconnect(&c, &mut w, &name(&lo_sin(PORT))).expect("connect");
-            }
-            for _ in 0..4 {
-                pump(fx.lo);
-            }
-            // The server's end of the connection, at a descriptor of its own (nfsd(8)'s
-            // accept), then added with the client's address.
-            UserPtr::<u32>::new(UARGS + 0x200)
-                .copyout(&16)
-                .expect("user memory");
-            let afd = crate::net::syscalls::sys_accept(
-                fx.user,
-                lfd,
-                UserPtr::new(UARGS + 0x100),
-                UserPtr::new(UARGS + 0x200),
-            )
-            .expect("a connection");
+            let (lfd, l, c, afd) = accepted(&fx, 701);
             let acc = sock_of(&fx, afd);
             let peer = lo_sin(701);
             assert_eq!(addsock(&fx, afd, Some(&peer)), Ok(()));
@@ -1824,6 +1911,105 @@ mod tests {
             assert_eq!(sys_close(fx.user, afd), Ok(()));
             drop(l);
             assert_eq!(sys_close(fx.user, lfd), Ok(()));
+        }
+
+        /// Whether the socket of record `slp` serves.
+        fn serves(slp: &NfssvcSockRef<G>) -> bool {
+            slp.flag() & SLP_VALID != 0
+        }
+
+        #[test]
+        fn a_connection_past_the_limit_takes_the_place_of_the_idlest() {
+            let fx = server();
+            let fds: Vec<i32> = (0..6)
+                .map(|i| bound(&fx, SOCK_STREAM, PORT + 10 + i))
+                .collect();
+            let add = |i: usize| -> NfssvcSockRef<G> {
+                assert_eq!(addsock(&fx, fds[i], None), Ok(()));
+                record(&sock_of(&fx, fds[i]))
+            };
+            // A quarter of twelve files.
+            crate::testutil::set_test_maxfiles(12);
+            assert_eq!(max_streams::<G>(), 3);
+            let (a, b, c) = (add(0), add(1), add(2));
+            a.ns_used.store(7, Ordering::Relaxed);
+            b.ns_used.store(3, Ordering::Relaxed);
+            assert!(serves(&a) && serves(&b) && serves(&c));
+            // The one that has asked for nothing goes first, though it came last.
+            let d = add(3);
+            assert_eq!(streams::<G>(), 3);
+            assert!(serves(&a) && serves(&b) && !serves(&c) && serves(&d));
+            // Then the one whose last request is the oldest.
+            d.ns_used.store(9, Ordering::Relaxed);
+            let e = add(4);
+            assert_eq!(streams::<G>(), 3);
+            assert!(serves(&a) && !serves(&b) && serves(&d) && serves(&e));
+            // One an nfsd serves is never dropped: with all three served the newest is refused.
+            for s in [&a, &d, &e] {
+                s.ns_sref.fetch_add(1, Ordering::Relaxed);
+            }
+            assert_eq!(addsock(&fx, fds[5], None), Err(Errno::ENFILE));
+            assert!(serves(&a) && serves(&d) && serves(&e));
+            for s in [&a, &d, &e] {
+                s.ns_sref.fetch_sub(1, Ordering::Relaxed);
+            }
+            // The datagram socket is no connection: it is added past the limit.
+            let udp = bound(&fx, SOCK_DGRAM, PORT);
+            assert_eq!(addsock(&fx, udp, None), Ok(()));
+            assert_eq!(streams::<G>(), 3);
+
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            nfsd_leave(&n);
+            drop((a, b, c, d, e));
+            crate::testutil::set_test_maxfiles(4096);
+            for fd in fds.into_iter().chain([udp]) {
+                assert_eq!(sys_close(fx.user, fd), Ok(()));
+            }
+        }
+
+        #[test]
+        fn an_unfinished_record_is_dropped_while_the_mbufs_are_short() {
+            let fx = server();
+            let fds: Vec<i32> = (0..4)
+                .map(|i| bound(&fx, SOCK_STREAM, PORT + 10 + i))
+                .collect();
+            let slps: Vec<NfssvcSockRef<G>> = fds
+                .iter()
+                .map(|fd| {
+                    assert_eq!(addsock(&fx, *fd, None), Ok(()));
+                    record(&sock_of(&fx, *fd))
+                })
+                .collect();
+            // The last three wait for no nfsd; two of them hold the beginning of a record.
+            for (s, used) in slps[1..].iter().zip([5, 2, 0]) {
+                s.clear_flags(SLP_DOREC | SLP_NEEDQ);
+                s.ns_used.store(used, Ordering::Relaxed);
+            }
+            slps[1].ns_rcv.update(|r| r.ns_cc = 4);
+            slps[2].ns_rcv.update(|r| r.ns_fraglen = 4);
+
+            // A pass that receives on the first (never connected: it goes), with the mbufs over
+            // their limit: the idlest of the two that hold something goes too, the one that
+            // holds nothing stays.
+            let limit = crate::net::mbuf::nmbclust();
+            crate::net::mbuf::nmbclust_update(1).expect("a limit");
+            assert!(sbchecklowmem());
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            let res = nfsd_step(&n, fx.user, &PROCS, &mut frame);
+            crate::net::mbuf::nmbclust_update(limit).expect("the limit");
+            assert!(!sbchecklowmem());
+            assert_eq!(res, Ok(()));
+            let left: Vec<bool> = slps.iter().map(serves).collect();
+            assert_eq!(left, [false, true, false, true]);
+
+            nfsd_leave(&n);
+            drop((n, slps));
+            for fd in fds {
+                assert_eq!(sys_close(fx.user, fd), Ok(()));
+            }
         }
 
         #[test]
