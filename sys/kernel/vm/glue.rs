@@ -120,7 +120,9 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::vm::mman::PROT_WRITE;
 
-use super::fault::{FaultMap, FaultMapGuard, VM_FAULT_INVALID, uvm_fault, uvm_fault_mapped};
+use super::fault::{
+    FaultEntry, FaultMap, FaultMapGuard, VM_FAULT_INVALID, uvm_fault, uvm_fault_mapped,
+};
 use super::init::machine;
 use super::km::{KD_WAITOK, KP_ZERO, KmemVaMode, KvMap, PhysWindow, dma_memory, km_alloc, km_free};
 use super::map::{VmMap, uvm_map_pageable};
@@ -212,10 +214,17 @@ impl Pins {
     }
 
     /// Pins what `[start, end)` maps, under the locks of the pages' owners. False, with nothing
-    /// pinned, when an address maps no page of its entry's any more, or, for a transfer that
-    /// writes to memory, one that another address space reads as its own copy: somebody who
-    /// shares the memory came between the fault and this, and a new fault puts it right. The
-    /// map is locked; there is room for the range.
+    /// pinned, when somebody came between the fault and this without changing the map's
+    /// version, and a new fault puts it right: an address maps no page of its entry's any
+    /// more; or, for a transfer that writes to memory (`writes`), its page is not this
+    /// mapping's to write, as another address space reads it as its own copy (a sharer has
+    /// forked) or it is the object's, seen through a private mapping (`madvise(MADV_FREE)`
+    /// took the copy the fault had made, and a read brought the object's page back). The map
+    /// is locked; there is room for the range.
+    ///
+    /// A page of some other owner than the entry's anon and object is refused at every try:
+    /// there is none today. A pager that maps pages of its own (a device's, `udv_fault`) has
+    /// to say here what a transfer may do with them when it is ported.
     fn pin(
         &mut self,
         guard: &<VmMap as FaultMap>::Guard<'_>,
@@ -225,13 +234,14 @@ impl Pins {
     ) -> bool {
         let Self { small, big, n } = self;
         let frames = big.as_deref_mut().unwrap_or(small);
-        uvm_fault_mapped(guard, start, end, |va, pa, page, _| {
+        uvm_fault_mapped(guard, start, end, |va, pa, page, entry| {
             if va != start + ptoa(*n) {
                 return; // one before it is missing
             }
             match page {
                 Some((pg, Owner::None)) if pg.has_owner() => return,
                 Some((_, Owner::Anon(a))) if writes && a.refs() > 1 => return,
+                Some((_, Owner::Object(_))) if writes && entry.is_copyonwrite() => return,
                 Some((pg, _)) => pg.pin(),
                 None => {}
             }
@@ -472,13 +482,21 @@ pub fn default_limits() -> Limits {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::ptr;
+
+    use sysdefs::base::types::Vsize;
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ};
 
     use super::*;
     use crate::testutil;
+    use crate::vm::aobj::uao_create;
     use crate::vm::map::tests::{setup, user_vmspace};
-    use crate::vm::map::{uvm_map_inherit, uvm_mapanon, uvmspace_fork, uvmspace_free};
-    use crate::vm::page::VmPage;
+    use crate::vm::map::{
+        uvm_map, uvm_map_clean, uvm_map_inherit, uvm_mapanon, uvmspace_fork, uvmspace_free,
+    };
+    use crate::vm::object::ObjRef;
+    use crate::vm::page::{VmPage, uvm_pagelookup};
+    use crate::vm::pager::PGO_FREE;
     use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
 
     #[test]
@@ -535,6 +553,60 @@ mod tests {
         assert!(!first.is_held(), "the first page is let go");
         uvmspace_free(sharer);
         uvmspace_free(vm);
+    }
+
+    /// The page of `uobj`'s first offset.
+    fn object_page(uobj: &ObjRef) -> &'static VmPage {
+        let _w = uobj.lock().write();
+        uvm_pagelookup(&**uobj, 0).expect("a page")
+    }
+
+    #[test]
+    fn a_device_never_writes_to_the_object_behind_a_private_mapping() {
+        // One process maps privately what it may only read. A transfer's write fault makes its
+        // copy; madvise(MADV_FREE) of another thread, at work since before, takes it away, and
+        // a third reads there, which maps the object's own page. The version has not changed.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (mut va, len) = (0x4600_0000, PAGE_SIZE);
+        let rw = PROT_READ | PROT_WRITE;
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        let flags = flags | UVM_FLAG_COPYONW;
+        uvm_map(map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        let fault = |access| uvm_fault(map, va, VM_FAULT_INVALID, access, None).expect("a fault");
+        let mapped = || PHYS_TO_VM_PAGE(map.pmap().extract(Vaddr::new(va)).expect("mapped"));
+        let pins = |writes| {
+            let g = FaultMap::lock(map, RwMode::Read);
+            Pins::room(1).expect("room").pin(&g, va, va + len, writes)
+        };
+
+        fault(PROT_WRITE);
+        let copy = mapped().expect("a page");
+        assert!(!ptr::eq(copy, object_page(&uobj)));
+        assert_eq!((pins(true), pins(false)), (true, true));
+
+        uvm_map_clean(map, va, va + len, PGO_FREE).expect("MADV_FREE");
+        assert!(!copy.has_owner(), "nobody holds the copy yet");
+        map.pmap().remove(Vaddr::new(va), Vaddr::new(va + len)); // the host keeps it
+        fault(PROT_READ);
+        let file = mapped().expect("a page");
+        assert!(ptr::eq(file, object_page(&uobj)));
+        assert_eq!((pins(true), pins(false)), (false, true));
+
+        // The whole call takes the fault again and gets a copy; a transfer out of memory
+        // reads the object's page.
+        let lock = uvm_vslock_device(map, va, len, PROT_READ, None).expect("held");
+        assert!(file.is_held());
+        drop(lock);
+        let lock = uvm_vslock_device(map, va, len, rw, None).expect("held");
+        assert!(!file.is_held() && mapped().is_some_and(VmPage::is_held));
+        drop(lock);
+        uvmspace_free(vm);
+        assert_eq!(uobj.refs(), 1);
+        uobj.detach();
     }
 
     #[test]

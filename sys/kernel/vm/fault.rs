@@ -2423,9 +2423,9 @@ where
     let pmap = guard.map().pmap();
     // we assume that the area we are unwiring has actually been wired in the first place.
     // this means that we should be able to extract the PAs from the pmap.
-    uvm_fault_mapped(guard, start, end, |va, _, page, wired| {
+    uvm_fault_mapped(guard, start, end, |va, _, page, entry| {
         // if the entry is no longer wired, tell the pmap.
-        if !wired {
+        if !entry.is_wired() {
             pmap.unwire(Vaddr::new(va));
         }
 
@@ -2446,13 +2446,13 @@ where
 
 /// `uvm_fault_unwire_locked`'s walk: calls `f` for each address of `[start, end)` that the
 /// map's pmap maps, in order, with the frame there, its page (if it has one) and the page's
-/// owner, and whether the entry is wired. The entry's amap and object are locked for writing
+/// owner, and the entry. The entry's amap and object are locked for writing
 /// meanwhile, so the page stays where it is during the call. The map is locked, `guard`.
 pub(super) fn uvm_fault_mapped<G>(
     guard: &G,
     start: usize,
     end: usize,
-    mut f: impl FnMut(usize, Paddr, Option<(&'static VmPage, Owner<'_>)>, bool),
+    mut f: impl FnMut(usize, Paddr, Option<(&'static VmPage, Owner<'_>)>, &G::Entry),
 ) where
     G: FaultMapGuard,
     G::Map: FaultMap<Entry = G::Entry>,
@@ -2492,7 +2492,6 @@ pub(super) fn uvm_fault_mapped<G>(
             aref.as_ref().map(|a| a.amap.lock()),
             uobj.as_ref().map(FaultObject::vmobjlock),
         );
-        let wired = entry.is_wired();
         let estart = entry.start();
         let seg_end = end.min(entry.end());
         while va < seg_end {
@@ -2502,7 +2501,7 @@ pub(super) fn uvm_fault_mapped<G>(
                     let owner = entry_page_owner(aref.as_ref(), &locks, uobj.as_ref(), off, pg);
                     (pg, owner)
                 });
-                f(va, pa, page, wired);
+                f(va, pa, page, entry);
             }
             va += PAGE_SIZE;
         }
