@@ -116,6 +116,10 @@
 //!   stack uninitialised (docs/OPENBSD_BUGS.md 643).
 //! - A set-id exec builds the new credentials as a value and places a copy where the C edits
 //!   a fresh `crcopy` in place; the ids that result are the C's.
+//! - An exec works with the credentials its process has once its other threads have stopped
+//!   ([`ExecTurn::take`]). The C's are those its thread cached when the system call started,
+//!   before it waited for the kernel lock: a sibling's `setuid(2)` meanwhile is undone, and
+//!   the new program has the privilege back (docs/OPENBSD_BUGS.md 1027).
 //! - Closed (LZ's): a set-id program started with descriptor 0, 1 or 2 closed gets `/dev/null`
 //!   there; LZ had no `getnulldev` and killed it.
 //!
@@ -199,6 +203,7 @@ use crate::proc::{
 };
 use crate::sched::wakeup_n;
 use crate::sig::{execsigs, psignal, single_thread_clear, single_thread_set};
+use crate::syscall::refreshcreds;
 use crate::time::clock::Timespec;
 use crate::time::tc::timekeep_object;
 use crate::vm::aobj::{uao_create, uao_reference};
@@ -436,9 +441,13 @@ struct ExecTurn<'a, P: ProcGlue>(&'a Thread<P>);
 impl<'a, P: ProcGlue> ExecTurn<'a, P> {
     /// Get other threads to stop, if contested return `ERESTART`, so the syscall is restarted
     /// after halting in userret.
+    ///
+    /// The thread's credentials are the process's from here on: those that could change them
+    /// have stopped at the kernel's edge. Nothing of an exec reads them before this.
     fn take(p: &'a Thread<P>) -> Result<Self, Errno> {
         single_thread_set(p, SINGLE_UNWIND | SINGLE_DEEP).map_err(|_| Errno::ERESTART)?;
         p.process().ps_flags.fetch_or(PS_INEXEC, Ordering::Relaxed);
+        refreshcreds(p);
         Ok(ExecTurn(p))
     }
 
@@ -1548,7 +1557,9 @@ mod tests {
         self, B, F, TEST_NULLDEV, TestGlue, UBUF, UBUF_LEN, set_attr, set_contents, up,
     };
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
+    use crate::proc::chgproccnt;
     use crate::proc::exec_elf::testelf::static_pie;
+    use crate::proc::prot::sys_setresuid;
     use crate::proc::resource::RLIMIT_STACK;
     use crate::testutil;
 
@@ -2247,6 +2258,59 @@ mod tests {
         attr.va_mode = 0o755;
         assert_eq!(set_ids(fx.p, &attr), Ok(()));
         assert_eq!(ids(fx.p), (5, 100, 5, 100));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1027, fixed: a sibling's `setresuid(2)` that lands while the exec
+    /// waits is the new program's, and `PS_SUGID` goes as for any other program; the process
+    /// is counted for the user its exit takes it from. The C's program has the old ids back.
+    #[test]
+    fn an_exec_has_the_ids_its_process_was_left_with() {
+        const NOBODY: u32 = 1000;
+        let fx = Fx::new();
+        let (p, pr) = (fx.p, fx.p.process());
+        let counted = |uid| chgproccnt::<TestGlue>(uid, 0);
+        let mut attr = Vattr::new();
+        attr.va_mode = 0o755;
+        let root = p.ucred().cr_ruid.get();
+        assert_ne!(root, NOBODY);
+        chgproccnt::<TestGlue>(root, 1); // the process itself
+        let base = (counted(root), counted(NOBODY));
+
+        // Alone: the credentials are not touched.
+        let word = pr.ucred_word();
+        let turn = ExecTurn::take(p).ok().unwrap();
+        assert_eq!(set_ids(p, &attr), Ok(()));
+        drop(turn);
+        assert_eq!(pr.ucred_word(), word);
+
+        // The exec has begun, with the thread's copy of before.
+        let sibling = crate::proc::thread_alloc::<TestGlue>(p.process_ref(), ());
+        drop(sibling.set_cred(pr.ucred()));
+        assert_eq!(sys_setresuid(&sibling, NOBODY, NOBODY, NOBODY), Ok(()));
+        assert!(p.cred_stale() && p.ucred().cr_uid.get() == root);
+        let word = pr.ucred_word();
+        let turn = ExecTurn::take(p).ok().unwrap();
+        assert_eq!(
+            p.ucred().cr_uid.get(),
+            NOBODY,
+            "what the file is checked with"
+        );
+        assert_eq!(set_ids(p, &attr), Ok(()));
+        drop(turn);
+        assert_eq!(pr.ucred_word(), word, "written over");
+        assert_eq!(pr.ps_flags.load(Ordering::Relaxed) & PS_SUGID, 0);
+        assert_eq!((counted(root), counted(NOBODY)), (base.0 - 1, base.1 + 1));
+        chgproccnt::<TestGlue>(pr.ucred().cr_ruid.get(), -1);
+        assert_eq!((counted(root), counted(NOBODY)), (base.0 - 1, base.1));
+
+        // execve(2) itself takes its turn before it looks the file up.
+        let cred = CredRef::new(Ucred::new());
+        drop(pr.set_ucred(cred));
+        assert!(p.cred_stale());
+        let argv = User::new().vector(&[b"b"]);
+        let path = up(0, b"/none");
+        assert!(execve(p, path, argv, UserPtr::new(0)).is_err());
+        assert!(!p.cred_stale());
     }
 
     /// Closed (LZ's gap): a set-id program finds descriptors 0, 1 and 2 open, `/dev/null` in
