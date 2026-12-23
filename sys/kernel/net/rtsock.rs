@@ -1511,7 +1511,7 @@ fn rtm_output(
                         if let Some(ifp) = ifp {
                             r.rt_ifidx.set(ifp.if_index.get());
                             // the new interface's link state decides RTF_UP again
-                            let _ = rt_if_linkstate_change(r, ifp, tableid);
+                            let _ = rt_if_linkstate_change(r, ifp, tableid, &net);
                         }
                     }
                     drop(nw);
@@ -1589,7 +1589,11 @@ fn rtm_output_change(
         rt.rt_labelid.set(rtlabel_name2id(name));
     }
     if let Some(dst) = info.rti_info[RTAX_DST] {
-        if_group_routechange(dst.bytes(), info.rti_info[RTAX_NETMASK].map(|m| m.bytes()));
+        if_group_routechange(
+            dst.bytes(),
+            info.rti_info[RTAX_NETMASK].map(|m| m.bytes()),
+            &net,
+        );
     }
     let locks = rt.rt_locks();
     locks.set(locks.get() & !rtm.rtm_inits);

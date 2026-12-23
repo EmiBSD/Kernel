@@ -68,6 +68,10 @@
 //!   under the net lock; `enc_max_rdomain`/`enc_max_unit` are their lengths minus one.
 //! - `enc_output` and `enc_ioctl` are `unsafe fn`s, the signatures of `if_output` and
 //!   `if_ioctl` (`net/if_var.rs`).
+//! - `enc_clone_create` joins `enc0` to its group under the net lock, which the C (`if_addgroup`
+//!   after `if_attach`, if_enc.c:94-96) does not take there: `if_addgroup` wants the lock's
+//!   proof. Nothing sees the difference: unit 0 is made at boot, on
+//!   one CPU with one thread, and cannot be destroyed.
 
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -200,7 +204,9 @@ pub fn enc_clone_create(ifc: &'static IfClone, unit: i32) -> Result<(), Errno> {
 
     if_attach(ifp);
     if unit == 0 {
-        let _ = if_addgroup(ifp, ifc.ifc_name);
+        net_lock();
+        let _ = hal::sync::netlock::lend_detached(|net| if_addgroup(ifp, ifc.ifc_name, net));
+        net_unlock();
     }
     // enc(4) does not have a link-layer address but rtrequest() wants an ifa for every route
     // entry. So let's setup a fake and empty ifa of type AF_LINK for this purpose.

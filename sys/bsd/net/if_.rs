@@ -597,7 +597,8 @@ pub unsafe fn ifaof_ifpforaddr(addr: *const Sockaddr, ifp: &Ifnet) -> Option<Ifa
 pub unsafe fn if_group_routechange(dst: *const Sockaddr, mask: *const Sockaddr) {
     // SAFETY: the caller's contract.
     let (dst, mask) = unsafe { (sa_bytes(dst), (!mask.is_null()).then(|| sa_bytes(mask))) };
-    kernel::net::if_::if_group_routechange(dst, mask);
+    let lend = net_held("if_group_routechange");
+    kernel::net::if_::if_group_routechange(dst, mask, lend.net());
 }
 
 /// `niq_enqueue`: network stack input queues: queues the packet and schedules its software

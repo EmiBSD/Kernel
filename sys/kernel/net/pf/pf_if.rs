@@ -1864,7 +1864,7 @@ mod tests {
     /// `ifp` in the group `name`, pf told as `if_addgroup` tells it (the tests' pf legs do
     /// nothing).
     fn join(net: &NetHeld<'_>, ifp: &'static Ifnet, name: &[u8]) -> IfgRef {
-        if_addgroup(ifp, name).unwrap();
+        if_addgroup(ifp, name, net).unwrap();
         let ifg = ifp.groups().refs().last().unwrap().clone();
         if ifg.refcnt() == 1 {
             pfi_attach_ifgroup(&ifg);
@@ -1875,7 +1875,7 @@ mod tests {
 
     /// `ifp` out of the group `ifg`, as [`join`].
     fn leave(net: &NetHeld<'_>, ifp: &Ifnet, ifg: &IfgRef) {
-        if_delgroup(ifp, &ifg.ifg_group).unwrap();
+        if_delgroup(ifp, &ifg.ifg_group, net).unwrap();
         pfi_group_delmember(net, &ifg.ifg_group);
         if ifg.refcnt() == 0 {
             pfi_detach_ifgroup(ifg);

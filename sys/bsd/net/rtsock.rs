@@ -336,7 +336,7 @@ mod tests {
         // As in C, deleting the default route leaves the egress group until the next rebuild;
         // rebuild it now (empty) so no group of this test outlives its memory.
         net_lock();
-        crate::net::if_::if_group_egress_build().expect("egress");
+        hal::sync::netlock::lend_detached(crate::net::if_::if_group_egress_build).expect("egress");
         net_unlock();
         assert!(
             kernel::net::if_::ifg_head()
@@ -642,7 +642,7 @@ mod tests {
 
         send(a, &request(RTM_DELETE, 17, 0, &changed)).expect("RTM_DELETE");
         net_lock();
-        crate::net::if_::if_group_egress_build().expect("egress");
+        hal::sync::netlock::lend_detached(crate::net::if_::if_group_egress_build).expect("egress");
         net_unlock();
         soclose(a, 0).expect("close");
         soclose(b, 0).expect("close");

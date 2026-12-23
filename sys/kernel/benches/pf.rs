@@ -633,7 +633,7 @@ fn rule_rows(
             fail("the net lock is not held");
         };
         pfi_attach_ifnet(&net, ifp);
-        if if_addgroup(ifp, b"bench").is_err() {
+        if if_addgroup(ifp, b"bench", &net).is_err() {
             fail("no group");
         }
         for g in ifp.groups().refs() {

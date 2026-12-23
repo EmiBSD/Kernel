@@ -1316,6 +1316,8 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
+    use hal::sync::netlock::{NETLOCK, NetHeld};
+
     use super::*;
     use crate::net::if_::tests::{setup_net, test_ifnet};
     use crate::net::if_::{if_addgroup, if_attach};
@@ -1447,8 +1449,12 @@ mod tests {
         let lo = test_ifnet(b"tmatchlo0");
         lo.if_flags.set(IFF_LOOPBACK);
         if_attach(lo);
-        assert_eq!(if_addgroup(ifp, b"tmgrp"), Ok(()));
-        assert_eq!(if_addgroup(other, b"tmother"), Ok(()));
+        {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            assert_eq!(if_addgroup(ifp, b"tmgrp", &net), Ok(()));
+            assert_eq!(if_addgroup(other, b"tmother", &net), Ok(()));
+        }
         pf_lock();
 
         let kif = kif_of(ifp.if_pf_kif.get_mut()).expect("attached");

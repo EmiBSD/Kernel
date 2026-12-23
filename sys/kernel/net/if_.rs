@@ -150,7 +150,7 @@
 //! | `if_detach` (:1265-1375) | `NET_LOCK` + `splnet` around the protocols' detach, the groups, the link name and the left addresses | the same, `if_deactivate`'s `NET_LOCK` before it; `splnet` ends before the groups (review 1's S2: removing a member allocates the group's smaller array `M_WAITOK`, which needs `IPL_NONE`; no interrupt handler reads the groups, the link name or the address list), so one `splnet` pair as the C's |
 //! | `if_get`/`if_put` (:1984-2024) | one SMR read section, two loads, a count each way | the same |
 //! | `if_input_process` (:1031-1093) | `NET_LOCK_SHARED` around the batch | the same |
-//! | `if_addgroup`/`if_delgroup` (:3068-3167) | none (the caller's `NET_LOCK`) | none: each changed list is one `ReadMostly` claim (a compare-and-swap) |
+//! | `if_addgroup`/`if_delgroup` (:3068-3167) | none (the caller's `NET_LOCK`) | none: each changed list is one `ReadMostly` claim (a compare-and-swap); the caller's lock is an argument, its proof (`&NetHeld`) |
 //! | `if_clone_create`/`_destroy` (:1408-1475) | `if_cloners_lock`, then `NET_LOCK` inside | the same |
 //! | `ifpromisc`, `ifsetlro`, `ifnewlladdr` (:3478-3650) | the caller's locks, `splnet` in `ifsetlro` | the same |
 //! | `ifioctl(SIOCSIFFLAGS)` (:2193-2208, :2318-2340) | `KERNEL_LOCK`, then `NET_LOCK` around the flags, the driver's `if_ioctl` and `if_up`/`if_down` (`splnet` there) | the same: the kernel lock, then the net lock as a detached holding (`hal::sync::netlock::lock`), one `splnet` pair when `IFF_UP` changes |
@@ -1827,15 +1827,13 @@ fn ifp_counters(ifp: &Ifnet) -> &IfCounterArray {
 /// the interface in group "all", nd6's and pf's state, its index published in the map, its
 /// timers and tasks set (the first `if_slowtimo` after the map insert here, since the timer
 /// finds the interface by index, D-N6.3a-7), and the routing socket told.
-fn if_attachsetup(ifp: &'static Ifnet) {
-    net_assert_locked();
-
-    let _ = if_addgroup(ifp, IFG_ALL);
+fn if_attachsetup(ifp: &'static Ifnet, net: &NetHeld<'_>) {
+    let _ = if_addgroup(ifp, IFG_ALL, net);
 
     crate::netinet6::nd6::nd6_ifattach(ifp);
 
     if let Some(pf) = pf() {
-        pf.attach_ifnet(ifp);
+        pf.attach_ifnet(ifp, net);
     }
 
     if_idxmap_insert(ifp);
@@ -1893,18 +1891,18 @@ pub fn if_free_sadl(ifp: &Ifnet) {
 /// `if_attachhead(ifp)`: as [`if_attach`], at the head of `ifnetlist` (`lo0`).
 pub fn if_attachhead(ifp: &'static Ifnet) {
     if_attach_common(ifp);
-    let _net = NETLOCK.write();
+    let net = NETLOCK.write();
     IFNETLIST.insert_head(ifp);
-    if_attachsetup(ifp);
+    if_attachsetup(ifp, &net_held(&net));
 }
 
 /// `if_attach(ifp)`: a network interface (a driver's `struct ifnet` with its name, its
 /// `if_softc`, flags and driver) attached to the system.
 pub fn if_attach(ifp: &'static Ifnet) {
     if_attach_common(ifp);
-    let _net = NETLOCK.write();
+    let net = NETLOCK.write();
     IFNETLIST.insert_tail(ifp);
-    if_attachsetup(ifp);
+    if_attachsetup(ifp, &net_held(&net));
 }
 
 /// `if_attach_ifq(ifp, newops, args)`: only the first send queue's conditioner is switched:
@@ -2287,7 +2285,7 @@ pub fn if_detach(ifp: &'static Ifnet) {
         crate::netinet::in_::in_ifdetach(ifp, &net_held(&net));
         crate::netinet6::in6_ifattach::in6_ifdetach(ifp, &net_held(&net));
         if let Some(pf) = pf() {
-            pf.detach_ifnet(ifp);
+            pf.detach_ifnet(ifp, &net_held(&net));
         }
         // splnet ends here (the C's ends with the block): removing a member allocates the
         // group's smaller array `M_WAITOK`, which needs IPL_NONE, and no interrupt handler
@@ -2300,7 +2298,7 @@ pub fn if_detach(ifp: &'static Ifnet) {
             let Some(name) = first else {
                 break;
             };
-            if if_delgroup(ifp, &name).is_err() {
+            if if_delgroup(ifp, &name, &net_held(&net)).is_err() {
                 break;
             }
         }
@@ -2424,7 +2422,7 @@ pub fn if_clone_create(name: &[u8], rdomain: i32) -> Result<(), Errno> {
 
     // Detached: if_setrdomain calls the driver (SIOCSIFRDOMAIN), which may let the lock go.
     net_locked(|| {
-        let _ = if_addgroup(ifp, ifc.name());
+        let _ = hal::sync::netlock::lend_detached(|net| if_addgroup(ifp, ifc.name(), net));
         if rdomain != 0 {
             let _ = if_setrdomain(ifp, rdomain);
         }
@@ -3310,7 +3308,7 @@ fn ifioctl_ifp<G: ProcGlue>(
             suser(p)?;
             net_locked(|| {
                 let group = *req_view::<Ifgroupreq>(req)?.ifgr_group();
-                if_addgroup(ifp, &group)?;
+                hal::sync::netlock::lend_detached(|net| if_addgroup(ifp, &group, net))?;
                 match if_ioctl(ifp, cmd, req_arg(req, cmd)) {
                     Err(Errno::ENOTTY) => Ok(()),
                     error => error,
@@ -3327,7 +3325,7 @@ fn ifioctl_ifp<G: ProcGlue>(
                 }
                 // The group's name read after the driver's call, as the C reads it.
                 let group = *req_view::<Ifgroupreq>(req)?.ifgr_group();
-                if_delgroup(ifp, &group)
+                hal::sync::netlock::lend_detached(|net| if_delgroup(ifp, &group, net))
             })
         }
 
@@ -3724,7 +3722,7 @@ fn ifconf(req: &mut [u8]) -> Result<(), Errno> {
 }
 
 /// The proof the running code holds the net lock, from its witness `w`.
-fn net_held<W: hal::sync::rwlock::Witness>(w: &W) -> NetHeld<'_> {
+pub(crate) fn net_held<W: hal::sync::rwlock::Witness>(w: &W) -> NetHeld<'_> {
     match NetHeld::of(w) {
         Some(h) => h,
         None => kpanic(format_args!("not a witness of the net lock")),
@@ -4030,8 +4028,8 @@ fn ifg_find(groupname: &[u8]) -> Option<IfgRef> {
 
 /// `if_addgroup(ifp, groupname)`: `ifp` joins the group (made if it is new): `EINVAL` for an
 /// empty or too long name or one ending in a digit, `EEXIST` for a group it is in, `ENOMEM`.
-/// Under the net lock.
-pub fn if_addgroup(ifp: &'static Ifnet, groupname: &[u8]) -> Result<(), Errno> {
+/// Under the net lock, whose proof pf reads the members' addresses with.
+pub fn if_addgroup(ifp: &'static Ifnet, groupname: &[u8], net: &NetHeld<'_>) -> Result<(), Errno> {
     let groupname = cstr(groupname);
     let namelen = groupname.len();
     if namelen == 0 || namelen >= IFNAMSIZ || groupname[namelen - 1].is_ascii_digit() {
@@ -4071,15 +4069,15 @@ pub fn if_addgroup(ifp: &'static Ifnet, groupname: &[u8]) -> Result<(), Errno> {
     drop(ifp.if_groups.replace(groups));
 
     if let Some(pf) = pf() {
-        pf.group_addmember(groupname);
+        pf.group_addmember(groupname, net);
     }
 
     Ok(())
 }
 
 /// `if_delgroup(ifp, groupname)`: `ifp` leaves the group (freed with its last member);
-/// `ENOENT` for a group it is not in. Under the net lock.
-pub fn if_delgroup(ifp: &Ifnet, groupname: &[u8]) -> Result<(), Errno> {
+/// `ENOENT` for a group it is not in. Under the net lock, as [`if_addgroup`].
+pub fn if_delgroup(ifp: &Ifnet, groupname: &[u8], net: &NetHeld<'_>) -> Result<(), Errno> {
     let Some(ifg) = ifp
         .groups()
         .refs()
@@ -4097,7 +4095,7 @@ pub fn if_delgroup(ifp: &Ifnet, groupname: &[u8]) -> Result<(), Errno> {
     drop(ifg.ifg_members.replace(members));
 
     if let Some(pf) = pf() {
-        pf.group_delmember(cstr(groupname));
+        pf.group_delmember(cstr(groupname), net);
     }
 
     kassert!(ifg.refcnt() != 0);
@@ -4268,7 +4266,7 @@ fn if_getgrouplist(req: &mut [u8]) -> Result<(), Errno> {
 
 /// `if_group_routechange(dst, mask)`: a route changed: the egress group is built again when
 /// it is a default route (`0.0.0.0/0` or `::/0`; `mask` `None` or of length 0 counts).
-pub fn if_group_routechange(dst: &[u8], mask: Option<&[u8]>) {
+pub fn if_group_routechange(dst: &[u8], mask: Option<&[u8]>, net: &NetHeld<'_>) {
     let zero = |sa: &[u8], r: core::ops::Range<usize>| {
         sa.get(r).is_some_and(|b| b.iter().all(|&c| c == 0))
     };
@@ -4277,14 +4275,14 @@ pub fn if_group_routechange(dst: &[u8], mask: Option<&[u8]>) {
         Some(AF_INET)
             if zero(dst, 4..8) && mask.is_some_and(|m| m.first() == Some(&0) || zero(m, 4..8)) =>
         {
-            let _ = if_group_egress_build();
+            let _ = if_group_egress_build(net);
         }
         // sin6_addr at 8..24 of a sockaddr_in6
         Some(AF_INET6)
             if zero(dst, 8..24)
                 && mask.is_some_and(|m| m.first() == Some(&0) || zero(m, 8..24)) =>
         {
-            let _ = if_group_egress_build();
+            let _ = if_group_egress_build(net);
         }
         _ => {}
     }
@@ -4292,7 +4290,7 @@ pub fn if_group_routechange(dst: &[u8], mask: Option<&[u8]>) {
 
 /// `if_group_egress_build()`: the egress group made again of the interfaces of the default
 /// routes of table 0 that are not rejects or black holes, IPv4's then IPv6's.
-pub fn if_group_egress_build() -> Result<(), Errno> {
+pub fn if_group_egress_build(net: &NetHeld<'_>) -> Result<(), Errno> {
     if let Some(ifg) = ifg_find(IFG_EGRESS) {
         // TAILQ_FOREACH_SAFE over the members, each leaving: the first one until none is left.
         loop {
@@ -4301,7 +4299,7 @@ pub fn if_group_egress_build() -> Result<(), Errno> {
             let Some(ifp) = first else {
                 break;
             };
-            if if_delgroup(ifp, IFG_EGRESS).is_err() {
+            if if_delgroup(ifp, IFG_EGRESS, net).is_err() {
                 break;
             }
         }
@@ -4320,7 +4318,7 @@ pub fn if_group_egress_build() -> Result<(), Errno> {
             if !r.rt_flags.isset(RTF_REJECT | RTF_BLACKHOLE)
                 && let Some(ifp) = IfRef::get(r.rt_ifidx.get())
             {
-                let _ = if_addgroup(ifp.ifp(), IFG_EGRESS);
+                let _ = if_addgroup(ifp.ifp(), IFG_EGRESS, net);
             }
             rt = rtable::rtable_iterate(r);
         }
@@ -4863,17 +4861,29 @@ pub(crate) mod tests {
         if_put(Some(if_get(ifidx).expect("published")));
 
         {
-            let _net = NETLOCK.write();
-            assert_eq!(if_addgroup(ifp, b"grp"), Ok(()));
-            assert_eq!(if_addgroup(ifp, b"grp"), Err(Errno::EEXIST));
-            assert_eq!(if_addgroup(ifp, b"grp1"), Err(Errno::EINVAL));
-            assert_eq!(if_addgroup(ifp, b""), Err(Errno::EINVAL));
-            assert_eq!(if_delgroup(ifp, b"none"), Err(Errno::ENOENT));
+            let w = NETLOCK.write();
+            let net = &net_held(&w);
+            // pf hears of a join once, under the caller's lock; a refused one it does not.
+            crate::net::pf_hooks::testpf::register();
+            crate::net::pf_hooks::testpf::groups_told();
+            assert_eq!(if_addgroup(ifp, b"grp", net), Ok(()));
+            assert_eq!(if_addgroup(ifp, b"grp", net), Err(Errno::EEXIST));
+            assert_eq!(if_addgroup(ifp, b"grp1", net), Err(Errno::EINVAL));
+            assert_eq!(if_addgroup(ifp, b"", net), Err(Errno::EINVAL));
+            assert_eq!(if_delgroup(ifp, b"none", net), Err(Errno::ENOENT));
         }
+        assert_eq!(
+            crate::net::pf_hooks::testpf::groups_told(),
+            [(true, b"grp".to_vec())]
+        );
         assert_eq!(groups_of(ifp), [b"all".to_vec(), b"grp".to_vec()]);
         assert_eq!(group(b"grp"), Some((1, std::vec![ifidx])));
 
         with_smr_thread(|| detach_locked(ifp));
+        assert_eq!(
+            crate::net::pf_hooks::testpf::groups_told(),
+            [(false, b"all".to_vec()), (false, b"grp".to_vec())]
+        );
         assert!(if_get(ifidx).is_none());
         let listed: Vec<u32> = IFNETLIST.iter().map(|i| i.if_index.get()).collect();
         assert_eq!(listed, [other.if_index.get()]);
@@ -5430,16 +5440,18 @@ pub(crate) mod tests {
         let _g = setup();
         let (ifp, _) = fresh_ifnet(b"tst0");
         if_attach(ifp);
-        let _net = NETLOCK.write();
-        assert_eq!(if_addgroup(ifp, IFG_EGRESS), Ok(()));
+        let w = NETLOCK.write();
+        let net = &net_held(&w);
+        assert_eq!(if_addgroup(ifp, IFG_EGRESS, net), Ok(()));
         // Not a default route: nothing changes.
         if_group_routechange(
             &bytes(sin([10, 0, 0, 0])),
             Some(&bytes(sin([255, 0, 0, 0]))),
+            net,
         );
         assert!(group(IFG_EGRESS).is_some());
         // 0.0.0.0/0: built again, from no route (no routing registered).
-        if_group_routechange(&bytes(sin([0; 4])), Some(&[0u8][..]));
+        if_group_routechange(&bytes(sin([0; 4])), Some(&[0u8][..]), net);
         assert_eq!(group(IFG_EGRESS), None);
         assert_eq!(groups_of(ifp), [b"all".to_vec()]);
     }

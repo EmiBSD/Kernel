@@ -10371,12 +10371,20 @@ impl kernel::net::pf_hooks::Pf for BsdPf {
     }
 
     /// `if_attachsetup`'s `pfi_attach_ifnet(ifp)`.
-    fn attach_ifnet(&self, ifp: &'static crate::net::if_var::Ifnet) {
+    fn attach_ifnet(
+        &self,
+        ifp: &'static crate::net::if_var::Ifnet,
+        _net: &hal::sync::netlock::NetHeld<'_>,
+    ) {
         crate::net::pf_if::pfi_attach_ifnet(ifp);
     }
 
     /// `if_detach`'s `pfi_detach_ifnet(ifp)`.
-    fn detach_ifnet(&self, ifp: &'static crate::net::if_var::Ifnet) {
+    fn detach_ifnet(
+        &self,
+        ifp: &'static crate::net::if_var::Ifnet,
+        _net: &hal::sync::netlock::NetHeld<'_>,
+    ) {
         crate::net::pf_if::pfi_detach_ifnet(ifp);
     }
 
@@ -10391,12 +10399,12 @@ impl kernel::net::pf_hooks::Pf for BsdPf {
     }
 
     /// `if_addgroup`'s `pfi_group_addmember(name)`.
-    fn group_addmember(&self, name: &[u8]) {
+    fn group_addmember(&self, name: &[u8], _net: &hal::sync::netlock::NetHeld<'_>) {
         crate::net::pf_if::pfi_group_addmember(name);
     }
 
     /// `if_delgroup`'s `pfi_group_delmember(name)`.
-    fn group_delmember(&self, name: &[u8]) {
+    fn group_delmember(&self, name: &[u8], _net: &hal::sync::netlock::NetHeld<'_>) {
         crate::net::pf_if::pfi_group_delmember(name);
     }
 }

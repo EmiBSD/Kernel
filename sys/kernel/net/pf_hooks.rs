@@ -41,6 +41,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal::bridges::AlreadyRegistered;
 use hal::mem::pool::AnyArc;
+use hal::sync::netlock::NetHeld;
 use hal::sync::once::OnceStatic;
 
 use sysdefs::base::errno::Errno;
@@ -81,18 +82,18 @@ pub trait Pf: Sync {
     }
     /// `pf_pkt_addr_changed(m)`: the packet's addresses changed (its state key forgotten).
     fn pkt_addr_changed(&self, _m: &Mbuf) {}
-    /// `pfi_attach_ifnet(ifp)`.
-    fn attach_ifnet(&self, _ifp: &'static Ifnet) {}
-    /// `pfi_detach_ifnet(ifp)`.
-    fn detach_ifnet(&self, _ifp: &'static Ifnet) {}
+    /// `pfi_attach_ifnet(ifp)`, under the net lock.
+    fn attach_ifnet(&self, _ifp: &'static Ifnet, _net: &NetHeld<'_>) {}
+    /// `pfi_detach_ifnet(ifp)`, under the net lock.
+    fn detach_ifnet(&self, _ifp: &'static Ifnet, _net: &NetHeld<'_>) {}
     /// `pfi_attach_ifgroup(ifg)`: pf's kif of a new group (`ifg_pf_kif`).
     fn attach_ifgroup(&self, _ifg: &IfgGroup) {}
     /// `pfi_detach_ifgroup(ifg)`: the group's kif let go, before the group goes.
     fn detach_ifgroup(&self, _ifg: &IfgGroup) {}
-    /// `pfi_group_addmember(name)`: an interface joined the group `name`.
-    fn group_addmember(&self, _name: &[u8]) {}
-    /// `pfi_group_delmember(name)`: an interface left the group `name`.
-    fn group_delmember(&self, _name: &[u8]) {}
+    /// `pfi_group_addmember(name)`: an interface joined the group `name`, under the net lock.
+    fn group_addmember(&self, _name: &[u8], _net: &NetHeld<'_>) {}
+    /// `pfi_group_delmember(name)`: an interface left the group `name`, under the net lock.
+    fn group_delmember(&self, _name: &[u8], _net: &NetHeld<'_>) {}
 
     /// `pf_test(af, dir, ifp, &m)`: pf's verdict on the packet `m` of family `af` going in
     /// direction `dir` (`PF_IN`, `PF_OUT`, `PF_FWD`) on `ifp`, and the packet as pf left it:
@@ -255,7 +256,9 @@ pub(crate) mod testpf {
     use std::boxed::Box;
     use std::cell::{Cell, RefCell};
     use std::sync::OnceLock;
+    use std::vec::Vec;
 
+    use hal::sync::netlock::NetHeld;
     use sysdefs::base::types::SaFamily;
 
     use super::{PF_PASS, Pf, PfKey, PfSlot};
@@ -271,6 +274,21 @@ pub(crate) mod testpf {
         static VERDICT: RefCell<Option<Verdict>> = const { RefCell::new(None) };
         /// How many packets this thread told pf the addresses of had changed.
         static ADDR_CHANGED: Cell<u32> = const { Cell::new(0) };
+        /// The groups this thread told pf an interface joined (`true`) or left, in order.
+        static GROUPS: RefCell<Vec<(bool, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The groups this thread told pf an interface joined (`true`) or left, since the last call
+    /// of this. pf read the net cells under each one's proof, as `pfi_kif_update` does.
+    pub(crate) fn groups_told() -> Vec<(bool, Vec<u8>)> {
+        GROUPS.take()
+    }
+
+    /// Records a group's change, with the witness pf's walk of its members takes: `panic(9)`
+    /// when the caller holds no net lock, or its cells' writer is out.
+    fn tell(joined: bool, name: &[u8], net: &NetHeld<'_>) {
+        let _cells = net.reader();
+        GROUPS.with(|g| g.borrow_mut().push((joined, name.to_vec())));
     }
 
     /// `pkt_addr_changed`'s calls of this thread since the last one of this.
@@ -310,6 +328,12 @@ pub(crate) mod testpf {
                 Some(verdict) => verdict(af, dir, ifp, m),
                 None => (PF_PASS, Some(m)),
             })
+        }
+        fn group_addmember(&self, name: &[u8], net: &NetHeld<'_>) {
+            tell(true, name, net);
+        }
+        fn group_delmember(&self, name: &[u8], net: &NetHeld<'_>) {
+            tell(false, name, net);
         }
         fn pkt_addr_changed(&self, _: &Mbuf) {
             ADDR_CHANGED.set(ADDR_CHANGED.get() + 1);

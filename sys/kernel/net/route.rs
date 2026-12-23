@@ -1925,7 +1925,7 @@ fn rtrequest_add(
     }
     if_rtrequest(ifp, req, &rt, net);
 
-    if_group_routechange(dst.bytes(), mask.map(|m| m.bytes()));
+    if_group_routechange(dst.bytes(), mask.map(|m| m.bytes()), net);
 
     if let Some(r) = ret_nrt {
         *r = Some(rt);
@@ -2779,7 +2779,7 @@ pub fn rt_if_track(ifp: &'static Ifnet, net: &NetHeld<'_>) -> Result<(), Errno> 
             loop {
                 let mut rt = None;
                 error = rtable_walk(rtableid, i, Some(&mut rt), |r, id| {
-                    rt_if_linkstate_change(r, ifp, id)
+                    rt_if_linkstate_change(r, ifp, id, net)
                 });
                 if let Some(r) = &rt
                     && error == Err(Errno::EEXIST)
@@ -2811,7 +2811,12 @@ pub fn rt_if_track(ifp: &'static Ifnet, net: &NetHeld<'_>) -> Result<(), Errno> 
 /// `rt_if_linkstate_change(rt, ifp, id)`: route `rt` of `ifp` up when the link is up and the
 /// interface up, down otherwise (its priority moved by `RTP_DOWN`); `EEXIST` for a cloned or
 /// dynamic route to delete on a down interface; the egress group and the generation updated.
-pub fn rt_if_linkstate_change(rt: &Rtentry, ifp: &Ifnet, id: u32) -> Result<(), Errno> {
+pub fn rt_if_linkstate_change(
+    rt: &Rtentry,
+    ifp: &Ifnet,
+    id: u32,
+    net: &NetHeld<'_>,
+) -> Result<(), Errno> {
     if rt.rt_ifidx.get() != ifp.if_index.get() {
         return Ok(());
     }
@@ -2861,7 +2866,7 @@ pub fn rt_if_linkstate_change(rt: &Rtentry, ifp: &Ifnet, id: u32) -> Result<(), 
     };
     let mut sa_mask = SaCopy::zeroed();
     let mask = rt_plen2mask(rt, &mut sa_mask);
-    if_group_routechange(rt.dest(), mask.map(|m| m.bytes()));
+    if_group_routechange(rt.dest(), mask.map(|m| m.bytes()), net);
 
     RTGENERATION.fetch_add(1, Ordering::Release);
 
