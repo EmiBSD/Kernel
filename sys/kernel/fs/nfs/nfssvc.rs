@@ -126,6 +126,10 @@
 //!   the system calls waiting on "nfsd init": the C makes it after (`nfs_syscalls.c:571`,
 //!   then `:577`), while its `malloc(M_WAITOK)` may sleep, so a woken `NFSSVC_ADDSOCK` of a
 //!   datagram socket reads `nfs_udpsock`, the record `nfsrv_init(1)` has just freed.
+//! - An nfsd takes the socket's next record until one is a request (`next_request`): the C ends
+//!   its pass at the first record `nfs_getreq` refuses (`nfs_syscalls.c:371`), and each pass
+//!   moves all that the socket holds into `ns_rec`, so the records behind a refused one stay
+//!   queued, more at each pass, with nothing that bounds them.
 //!
 //! ## Redesign
 //! - LZ's `nfssvc_sock` and `nfsd` were `malloc(9)` blocks cast to `&'static` (two `unsafe`
@@ -758,6 +762,22 @@ pub fn nfsd_leave<G: ProcGlue>(nfsd: &MBox<Nfsd<G>>) {
     }
 }
 
+/// The next request of `slp`: [`nfsrv_dorec`], called again past a record that is no request
+/// (`nfs_getreq`'s error; `nfsrv_dorec` freed the record), so that no such record stays queued
+/// behind this one. At most the records queued at the call are taken: those another nfsd adds
+/// while this one gives the CPU up are for that nfsd's own pass. `ENOBUFS` when the socket holds
+/// no record or is not valid any more; the last record's error when none was a request.
+fn next_request<G: ProcGlue>(slp: &NfssvcSock<G>) -> Result<PoolBox<NfsrvDescript>, Errno> {
+    let mut left = slp.ns_rcv.update(|r| r.ns_rec.len());
+    loop {
+        match nfsrv_dorec(slp) {
+            Err(e) if e != Errno::ENOBUFS && left > 1 => left -= 1,
+            res => return res,
+        }
+        crate::sched::sched_pause::<G>();
+    }
+}
+
 /// One pass of `nfssvc_nfsd`'s loop, from its `loop:` to its next `goto loop`: `Err` is its
 /// `goto done` with the error the nfsd ends with.
 pub fn nfsd_step<G: ProcGlue>(
@@ -782,7 +802,7 @@ pub fn nfsd_step<G: ProcGlue>(
             if slp.flag() & SLP_DISCONN != 0 {
                 nfsrv_zapsock(&slp);
             }
-            match nfsrv_dorec(&slp) {
+            match next_request(&slp) {
                 Ok(n) => frame.nd = Some(n),
                 Err(e) => error = Err(e),
             }
@@ -879,7 +899,7 @@ pub fn nfsd_step<G: ProcGlue>(
     }
     drop(req);
 
-    if let Ok(n) = nfsrv_dorec(&slp) {
+    if let Ok(n) = next_request(&slp) {
         frame.nd = Some(n);
         frame.cur = Some(slp);
     } else {
@@ -1539,6 +1559,75 @@ mod tests {
             assert_eq!(sys_close(fx.user, fd2), Ok(()));
         }
 
+        /// The descriptors in use of the server's pool.
+        fn descripts() -> u64 {
+            vfs::<G>().nfsrv.nfsrv_descript_pl.nout()
+        }
+
+        /// A record long enough for a call's header that is none (its message type is 7).
+        fn no_call() -> Vec<u8> {
+            let mut b = call(99, 1);
+            b[7] = 7;
+            b
+        }
+
+        #[test]
+        fn a_datagram_request_behind_records_that_are_none_is_served_in_the_same_pass() {
+            const N: usize = 20;
+            let fx = server();
+            let fd = bound(&fx, SOCK_DGRAM, PORT);
+            assert_eq!(addsock(&fx, fd, None), Ok(()));
+            let so = sock_of(&fx, fd);
+            let udp = record(&so);
+            let c = client(&fx, SOCK_DGRAM, 700);
+            let to = name(&lo_sin(PORT));
+            let before = descripts();
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+
+            // Behind N of them, a request; behind the request, N more.
+            for _ in 0..N {
+                send(&c, Some(&to), &no_call());
+            }
+            send(&c, Some(&to), &call(41, 1));
+            for _ in 0..N {
+                send(&c, Some(&to), &no_call());
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(700));
+            let idle = |frame: &NfsdFrame<G>| {
+                assert!(frame.cur.is_none() && frame.nd.is_none());
+                assert_eq!(udp.ns_rcv.update(|r| r.ns_rec.len()), 0);
+                assert_eq!(udp.ns_sref.load(Ordering::Relaxed), 0);
+                assert_eq!(n.flag() & NFSD_REQINPROG, 0);
+                assert_eq!(descripts(), before);
+                assert_eq!(udp.flag() & (SLP_VALID | SLP_NEEDQ), SLP_VALID);
+            };
+            idle(&frame);
+            pump(fx.lo);
+            let r = recv(&c).expect("a reply");
+            assert_eq!(&r[..4], &41u32.to_be_bytes());
+
+            // None of them a request: nothing stays queued.
+            for _ in 0..N {
+                send(&c, Some(&to), &no_call());
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), None);
+            idle(&frame);
+            pump(fx.lo);
+            assert!(recv(&c).is_none());
+
+            nfsd_leave(&n);
+            drop(n);
+            drop((udp, so));
+            abort(&c);
+            assert_eq!(sys_close(fx.user, fd), Ok(()));
+        }
+
         #[test]
         fn stream_records_are_answered_with_their_marks_to_the_connections_client() {
             let fx = server();
@@ -1620,6 +1709,28 @@ mod tests {
                 pump(fx.lo);
             }
             let got = recv(&c).expect("the replies");
+            // Records that are no request, then one that is: served in the pass that finds
+            // them, and none stays.
+            let mut s = Vec::new();
+            for b in (0..20).map(|_| no_call()).chain([call(23, 1)]) {
+                s.extend((0x8000_0000u32 | b.len() as u32).to_be_bytes());
+                s.extend(&b);
+            }
+            send(&c, None, &s);
+            for _ in 0..4 {
+                pump(fx.lo);
+            }
+            nfsrv_rcv(&acc, &slp, crate::net::mbuf::M_DONTWAIT);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(701));
+            assert!(frame.cur.is_none() && frame.nd.is_none());
+            assert_eq!(slp.ns_rcv.update(|r| r.ns_rec.len()), 0);
+            assert_eq!(slp.ns_sref.load(Ordering::Relaxed), 0);
+            for _ in 0..3 {
+                pump(fx.lo);
+            }
+            let r = recv(&c).expect("the reply");
+            assert_eq!(&r[4..8], &23u32.to_be_bytes());
             // Two records, each with its mark (last fragment) and the procedure's word.
             let len1 = u32::from_be_bytes(got[..4].try_into().unwrap());
             assert_ne!(len1 & 0x8000_0000, 0);
