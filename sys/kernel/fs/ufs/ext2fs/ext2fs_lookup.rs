@@ -114,6 +114,10 @@
 //!   panicked on a zero length of a read-write mount, `ufs_dirbad`, and checks the rest only
 //!   under `dirchk`).
 //! - `dirchk` is `ufs_lookup.rs`'s [`DIRCHK`], the C's `extern int dirchk`.
+//! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
+//!   directory unlocked ([`lookup_dotdot`]), as every other lookup of `..` does; the C locks
+//!   the parent with the directory held, against the order of every other lookup
+//!   (docs/OPENBSD_BUGS.md, row 1032).
 //!
 //! ## Redesign
 //! - N5.6c2: LZ's functions over `bsd`'s `VopLookupArgs`/`VopReaddirArgs`, lent buffers
@@ -155,7 +159,7 @@ use crate::fs::bio::brelse;
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
 use crate::fs::getcwd::M_TEMP;
-use crate::fs::lookup::DotdotGuard;
+use crate::fs::lookup::{DotdotGuard, lookup_dotdot};
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
     RENAME, SAVENAME, WANTPARENT,
@@ -558,7 +562,12 @@ pub fn ext2fs_lookup<G: ProcGlue>(
             *vpp = Some(vdp);
             return Ok(());
         }
-        let tdp = VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get()))?;
+        let ino = u64::from(dp.i_ino.get());
+        let tdp = if flags & ISDOTDOT != 0 {
+            lookup_dotdot(vdp, cnp, || VFS_VGET(vmount(vdp), ino))?
+        } else {
+            VFS_VGET(vmount(vdp), ino)?
+        };
         // If directory is "sticky", then user must own the directory, or the file in it,
         // else she may not delete it (unless she's root). This implements append-only
         // directories.
@@ -588,7 +597,12 @@ pub fn ext2fs_lookup<G: ProcGlue>(
         if dp.i_number == dp.i_ino.get() {
             return Err(Errno::EISDIR);
         }
-        let tdp = VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get()))?;
+        let ino = u64::from(dp.i_ino.get());
+        let tdp = if flags & ISDOTDOT != 0 {
+            lookup_dotdot(vdp, cnp, || VFS_VGET(vmount(vdp), ino))?
+        } else {
+            VFS_VGET(vmount(vdp), ino)?
+        };
         *vpp = Some(tdp);
         cnp.cn_flags |= SAVENAME;
         if !lockparent {

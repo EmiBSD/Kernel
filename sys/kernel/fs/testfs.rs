@@ -2454,7 +2454,7 @@ pub(crate) mod races {
     struct Case {
         /// What makes the tree.
         make: &'static [Call],
-        /// The rename.
+        /// The rename (or, for a path that ends in `..`, another call that writes).
         rename: Call,
         /// The other process's calls.
         other: &'static [Call],
@@ -2593,6 +2593,26 @@ pub(crate) mod races {
             rename: Rename("/a", "/a/b/c"),
             other: &[],
             ends: &["EINVAL: a/b=a/b a=a"],
+        },
+        // A path that ends in `..` looks up from below: the parent is waited for with nothing
+        // held, and the directory below it may be gone or elsewhere by then (row 1032).
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Rename("/d/e/..", "/x"),
+            other: &[Rmdir("/d/e"), Rmdir("/d")],
+            ends: &["EINVAL ok ok:", "ENOENT ok ok:"],
+        },
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/d"), Mkdir("/d/e")],
+            rename: Rename("/a", "/d/e/.."),
+            other: &[Rmdir("/d/e"), Rmdir("/d")],
+            ends: &["EINVAL ok ok: a=a", "ENOENT ok ok: a=a"],
+        },
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Rmdir("/d/e/.."),
+            other: &[Rename("/d/e", "/x")],
+            ends: &["ENOENT ok: d=d x=d/e", "refused ok: d=d x=d/e"],
         },
         // The names that cannot be renamed.
         Case {

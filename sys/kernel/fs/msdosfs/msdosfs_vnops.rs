@@ -1544,8 +1544,9 @@ pub fn msdosfs_rmdir<G: ProcGlue>(
     let mut dvp_held = true;
     let error: Result<(), Errno> = 'out: {
         // Verify the directory is empty (and valid). (Rmdir ".." won't be valid since ".."
-        // will contain a reference to the current directory and thus be non-empty.)
-        if !dosdirempty(&ip) || ip.de_flag.get() & DE_RENAME != 0 {
+        // will contain a reference to the current directory and thus be non-empty: said here,
+        // since the lookup let go of the current directory, which may be elsewhere by now.)
+        if cnp.cn_flags & ISDOTDOT != 0 || !dosdirempty(&ip) || ip.de_flag.get() & DE_RENAME != 0 {
             break 'out Err(Errno::ENOTEMPTY);
         }
 

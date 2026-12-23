@@ -70,6 +70,9 @@
 //!   relative path) `namei` fails with `ENOENT`, where the C cannot get there (`main`
 //!   panics first when it cannot mount root) (LZ's).
 //! - `KTRACE` is not configured; `NAMEI_DIAGNOSTIC` neither (LZ's).
+//! - [`lookup_dotdot`] is not in the C, whose file systems lock the parent with the directory
+//!   held when a path that ends in `..` is to be removed or renamed (docs/OPENBSD_BUGS.md,
+//!   row 1032).
 //! - [`vfs_rename_source`] and [`vfs_rename_target`] are not in the C: its file systems'
 //!   renames call `vfs_relookup` themselves and use what `namei` found before they slept, or
 //!   panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016 and 1017).
@@ -1087,6 +1090,32 @@ pub fn vfs_relookup<G: ProcGlue>(
     Ok(())
 }
 
+/// `get`s, locked, the parent that `..` names in `dvp`, for a lookup that answers with both
+/// locked (the path's last name, to be removed or renamed). A directory above is never waited
+/// for with one below it held, so `dvp`, which is locked, is let go meanwhile; it may be gone
+/// or elsewhere when it is locked again, and what the file system read in it is stale. With an
+/// error, `PDIRUNLOCK` says that `dvp` could not be locked again.
+pub(crate) fn lookup_dotdot<G: ProcGlue>(
+    dvp: &'static Vnode<G>,
+    cnp: &mut Componentname<'_, G>,
+    get: impl FnOnce() -> Result<&'static Vnode<G>, Errno>,
+) -> Result<&'static Vnode<G>, Errno> {
+    let _ = vop_unlock(dvp);
+    cnp.cn_flags |= PDIRUNLOCK;
+    let got = get();
+    let retry = if got.is_err() { LK_RETRY } else { 0 };
+    let locked = vn_lock(dvp, LK_EXCLUSIVE | retry);
+    if locked.is_ok() {
+        cnp.cn_flags &= !PDIRUNLOCK;
+    }
+    let vp = got?;
+    if let Err(e) = locked {
+        vput(vp);
+        return Err(e);
+    }
+    Ok(vp)
+}
+
 /// [`vfs_relookup`] of one name of a rename, `dvp` and its child left locked: the child has a
 /// reference of its own, `dvp`'s are what they were, with an error too.
 fn rename_relookup<G: ProcGlue>(
@@ -1117,21 +1146,24 @@ fn rename_relookup<G: ProcGlue>(
 /// system call again from its start (nfsd runs its body again).
 ///
 /// The caller holds references to both, `fcnp`'s starting directory's among them
-/// (`SAVESTART`), and no vnode lock; its references are the same on every exit. `fcnp` is not
-/// `..` and `fvp` is of `fdvp`'s mount: the lookup does not cross mounts, and a mount point
-/// would never match.
+/// (`SAVESTART`), and no vnode lock; its references are the same on every exit. `fvp` is of
+/// `fdvp`'s mount: the lookup does not cross mounts, and a mount point would never match.
+/// `EINVAL` for `..`, which cannot be looked up again.
 pub(crate) fn vfs_rename_source<G: ProcGlue>(
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
     fcnp: &mut Componentname<'_, G>,
 ) -> Result<(), Errno> {
+    if fcnp.cn_flags & ISDOTDOT != 0 {
+        return Err(Errno::EINVAL);
+    }
     let vp = rename_relookup(fdvp, DELETE, fcnp)?;
     rename_match(fdvp, vp, Some(fvp))
 }
 
 /// [`vfs_rename_source`] for the name a rename gives (`tcnp` in `tdvp`), which `namei` found
 /// as `hint` (`None`: no such name). `Ok`: `tdvp` is locked, and `hint` too when there is
-/// one, and the name is still `hint`'s. `EINVAL` for `..`, which cannot be looked up again.
+/// one, and the name is still `hint`'s. `EINVAL` for `..` as well.
 pub(crate) fn vfs_rename_target<G: ProcGlue>(
     tdvp: &'static Vnode<G>,
     hint: Option<&'static Vnode<G>>,

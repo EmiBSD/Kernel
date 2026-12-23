@@ -116,6 +116,10 @@
 //!   held (docs/OPENBSD_BUGS.md, row 1019).
 //! - The `MSDOSFS_DEBUG` `printf`s are left out: the option is not in GENERIC and has no
 //!   feature here.
+//! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
+//!   directory unlocked ([`lookup_dotdot`]), as every other lookup of `..` does; the C locks
+//!   the parent with the directory held, against the order of every other lookup
+//!   (docs/OPENBSD_BUGS.md, row 1032).
 //!
 //! ## Redesign
 //! - LZ's lent buffers and its `unsafe fn bdata` view of `b_data` (ten `unsafe`) -> `fs::bio`'s
@@ -142,7 +146,7 @@ use crate::base::prf::printf;
 use crate::fs::bio::{bread, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
-use crate::fs::lookup::DotdotGuard;
+use crate::fs::lookup::{DotdotGuard, lookup_dotdot};
 use crate::fs::msdosfs::bpb::getushort;
 use crate::fs::msdosfs::denode::{Denode, DenodeRef, MSDOSFSROOT_OFS, de_externalize, vtode};
 use crate::fs::msdosfs::direntry::{
@@ -345,8 +349,12 @@ pub fn msdosfs_lookup<G: ProcGlue>(
             *vpp = Some(vdp);
             return Ok(());
         }
-        let tdp = deget(pmp, cluster, blkoff)?;
-        *vpp = Some(tdp.detov());
+        let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
+        *vpp = Some(if flags & ISDOTDOT != 0 {
+            lookup_dotdot(vdp, cnp, get)?
+        } else {
+            get()?
+        });
         if !lockparent {
             let _ = vop_unlock(vdp);
             cnp.cn_flags |= PDIRUNLOCK;
@@ -369,8 +377,12 @@ pub fn msdosfs_lookup<G: ProcGlue>(
             return Err(Errno::EISDIR);
         }
 
-        let tdp = deget(pmp, cluster, blkoff)?;
-        *vpp = Some(tdp.detov());
+        let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
+        *vpp = Some(if flags & ISDOTDOT != 0 {
+            lookup_dotdot(vdp, cnp, get)?
+        } else {
+            get()?
+        });
         cnp.cn_flags |= SAVENAME;
         if !lockparent {
             let _ = vop_unlock(vdp);
