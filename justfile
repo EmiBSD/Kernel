@@ -1100,12 +1100,17 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # down, which empties the receive rings), and no TCP connection counted half open at the end.
 # Both set keepidle and keepintvl to 2 s, so that a closed connection whose peer cannot reach
 # it any more leaves FIN_WAIT_2 during the settle.
-# Both set keepinittime to 5 s, so that a connect whose SYNs were lost to a reload gives up
-# and its load goes on to the next connection instead of waiting out the backoff.
-# Why they are lost so often is not known.  The times suggest one churn step that each new SYN
-# meets again (inferred, not proven); replacing the table does not explain it by itself, since
-# "pass" admits what "pass in from <t>" no longer matches.  Both print at the end their
-# packets blocked on vio1.
+# Both set keepinittime to 5 s, so that a connect whose SYN is lost gives up and its load goes
+# on. A SYN is lost when either VM has its flows and SAs flushed, about a sixth of the time
+# (measured): without its flow the sender lets it out in the clear by the default route, and a
+# receiver without the SA drops it. That is OpenBSD's behaviour, and so is what follows: TCP
+# sends the SYN again 6 s later, then 12, 24 and 48 s after that (tcp_subr.c:450, tcp_timer.c:262).
+# A turn of the churn takes 3 to 10 s, so the next SYN may meet a later flush, and the
+# default of 75 s let one connect hold its load for most of the churn. Nothing remembers a
+# lost SYN: with flushes placed at 0, 6 and 18 s a connect takes 42 s on this kernel, on the
+# one before the flip and on OpenBSD 8.0, while pings cross the tunnel in between.
+# Both print at the end their packets blocked on vio1. B's are the RSTs by which A, its NAT
+# states flushed, answers B's segments; pf wants an exact sequence number of an RST.
 # For a red run to say why, VM A prints after the churn a line per run of each load, the send
 # queues of its tcpbench connections every 5 s, and each churn step's start and time.
 # A run still going 200 s after its churn began prints ps(1). `kernel=<ELF>` (or the path
