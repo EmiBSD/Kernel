@@ -42,6 +42,7 @@ pub mod pf_table_ioctl;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod purge;
+pub mod route;
 pub mod rule;
 pub mod rule_aux;
 pub mod src_node;
