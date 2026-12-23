@@ -4839,7 +4839,7 @@ mod tests {
     fn both_copies_take_the_same_rules() {
         use hal::mem::pool::PR_WAITOK;
         use hal::user::{pod_from_bytes, pod_to_bytes};
-        use kernel::net::pf::{ioctl_rule as native, pfvar, tag};
+        use kernel::net::pf::{ioctl_rule as native, pf_if, pfvar, tag};
         use sysdefs::net::pfvar::PfRuleWire;
 
         fn name<const N: usize>(s: &[u8]) -> [u8; N] {
@@ -4856,6 +4856,7 @@ mod tests {
 
         let _g = setup();
         pfvar::pf_pools_init().unwrap();
+        pf_if::pfi_initialize();
         // EBUSY of a test before this one: the pool stays.
         let _ = tag::pf_tag_init();
         assert_ne!(pf_qname2qid(&name::<PF_QNAME_SIZE>(b"q"), true), 0);
