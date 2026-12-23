@@ -154,6 +154,13 @@
 //! - `uvm_swapisfull` reads the two swap counters without `uvm_swap_data_lock` (`uvm_swap`'s,
 //!   `bsd`'s until N3.5): nothing writes them while `swapctl(2)` is `sys_nosys` at the pin, as
 //!   `bsd`'s copy says. With no swap configured it answers true (0 >= 0), as the C.
+//! - The C's fault, when the pager answers `VM_PAGER_AGAIN` (the file's vnode lock is
+//!   another's), pauses 5 ms and tries again for ever. A thread that came here from a copy
+//!   made under a vnode lock keeps that lock all the while, so two of them on crossed files
+//!   wait for each other for ever, and neither can be killed (docs/OPENBSD_BUGS.md, row
+//!   1004). [`uvm_fault_with`] takes [`FaultWait::BackOut`] for such a thread: the fault ends
+//!   with [`FaultError::WouldWait`], holding nothing, and the caller drops its lock before it
+//!   waits. Every other fault ([`uvm_fault`]) keeps the C's pause.
 //!
 //! ## Redesign
 //! - LZ's `UvmFaultinfo { map: *const VmMap, entry: *const VmMapEntry, .. }` with
@@ -251,8 +258,8 @@ use super::page::{
     uvm_pageunwire, uvm_pagewait, uvm_pagewire,
 };
 use super::pager::{
-    PGO_DEACTIVATE, PGO_LOCKED, PGO_SYNCIO, PageSlot, VM_PAGER_AGAIN, VM_PAGER_ERROR, VM_PAGER_OK,
-    VM_PAGER_PEND,
+    PGO_DEACTIVATE, PGO_LOCKED, PGO_NOWAIT, PGO_SYNCIO, PageSlot, VM_PAGER_AGAIN, VM_PAGER_ERROR,
+    VM_PAGER_OK, VM_PAGER_PEND,
 };
 use super::pmemrange::uvm_wait;
 use super::types::{MADV_MASK, PROT_MASK, UVM_PGA_ZERO, VmFault, VmProt, Voff};
@@ -266,6 +273,26 @@ pub const VM_FAULT_INVALID: VmFault = 0x0;
 pub const VM_FAULT_PROTECT: VmFault = 0x1;
 /// `VM_FAULT_WIRE`: wire mapping.
 pub const VM_FAULT_WIRE: VmFault = 0x2;
+
+/// What a fault does when its pager cannot go on without waiting for another thread
+/// (`VM_PAGER_AGAIN`: the file's vnode lock is another's).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FaultWait {
+    /// The C's: a pause of 5 ms ("fltagain2"), and the fault again, until it is served.
+    Sleep,
+    /// The fault gives up holding nothing ([`FaultError::WouldWait`]): for a thread that
+    /// holds a vnode lock across its copy, which must let it go before it waits.
+    BackOut,
+}
+
+/// Why [`uvm_fault_with`] did not serve the fault.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FaultError {
+    /// The fault cannot be served.
+    Errno(Errno),
+    /// It could be, by waiting for another thread; only with [`FaultWait::BackOut`].
+    WouldWait,
+}
 
 /*
  * The lower layer, as the fault sees it: the kernel's objects and pagers
@@ -704,6 +731,11 @@ struct FaultCtx {
     upper: RwMode,
     /// `lower_lock_type`: the mode the object's lock is (to be) taken in.
     lower: RwMode,
+    /// Not the C's: the caller asked for [`FaultWait::BackOut`].
+    backout: bool,
+    /// Not the C's: the pager would have waited, and `backout` says to give up
+    /// ([`uvm_fault_lower_io`] sets it, holding nothing).
+    would_wait: bool,
 }
 
 /// `MSEC_TO_NSEC(5)`: `uvm_fault_lower_io`'s pause before it retries a pager's `AGAIN`.
@@ -1110,6 +1142,7 @@ fn uvmfault_update_stats<M: FaultMap>(ufi: &FaultInfo<'_, M>) {
 /// - MUST NEVER BE CALLED IN INTERRUPT CONTEXT
 /// - `ru` is `curproc->p_ru`, the faulting thread's counters (`ru_minflt`, `ru_majflt`,
 ///   `ru_maxrss`); `None` when no thread's are to count.
+#[inline]
 pub fn uvm_fault<M: FaultMap>(
     orig_map: &M,
     vaddr: usize,
@@ -1117,6 +1150,34 @@ pub fn uvm_fault<M: FaultMap>(
     access_type: VmProt,
     ru: Option<&Rusage>,
 ) -> Result<(), Errno> {
+    match uvm_fault_with(
+        orig_map,
+        vaddr,
+        fault_type,
+        access_type,
+        ru,
+        FaultWait::Sleep,
+    ) {
+        Ok(()) => Ok(()),
+        Err(FaultError::Errno(e)) => Err(e),
+        Err(FaultError::WouldWait) => {
+            kpanic(format_args!("uvm_fault: backed out of a fault that waits"))
+        }
+    }
+}
+
+/// [`uvm_fault`] with a say in what happens when the pager cannot have the file's vnode lock
+/// at once (`wait`). With [`FaultWait::BackOut`] the fault neither sleeps nor polls for
+/// another thread there: [`FaultError::WouldWait`], every lock of the fault released and
+/// nothing mapped.
+pub fn uvm_fault_with<M: FaultMap>(
+    orig_map: &M,
+    vaddr: usize,
+    fault_type: VmFault,
+    access_type: VmProt,
+    ru: Option<&Rusage>,
+    wait: FaultWait,
+) -> Result<(), FaultError> {
     counters_inc(UvmExpCounters::Faults);
     // TRACEPOINT(uvm, fault, ...): dt is not configured.
 
@@ -1135,6 +1196,8 @@ pub fn uvm_fault<M: FaultMap>(
         // shared lock for now (amd64, arm64)
         upper: RwMode::Read,
         lower: RwMode::Read,
+        backout: wait == FaultWait::BackOut,
+        would_wait: false,
     };
 
     loop {
@@ -1160,7 +1223,11 @@ pub fn uvm_fault<M: FaultMap>(
         };
         if !matches!(error, Err(Errno::ERESTART)) {
             kassert!(ufi.guard.is_none());
-            return error;
+            return error.map_err(FaultError::Errno);
+        }
+        if flt.would_wait {
+            kassert!(ufi.guard.is_none());
+            return Err(FaultError::WouldWait);
         }
     }
 }
@@ -2089,6 +2156,11 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
     counters_inc(UvmExpCounters::FltGet);
     let mut gotpages = 1;
     let mut pgs = [PageSlot::Empty];
+    let flags = if flt.backout {
+        PGO_SYNCIO | PGO_NOWAIT
+    } else {
+        PGO_SYNCIO
+    };
     // The pager returns without the object's lock (`lw` is consumed).
     let result = uobj.get_sync(
         lw,
@@ -2098,7 +2170,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
         0,
         access_type,
         advice,
-        PGO_SYNCIO,
+        flags,
     );
     let mut pg = pgs[0];
     let mut uobj = Some(uobj);
@@ -2108,6 +2180,11 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
         kassert!(result != VM_PAGER_PEND);
 
         if result == VM_PAGER_AGAIN {
+            if flt.backout {
+                // The caller holds a vnode lock: it waits once it has let it go.
+                flt.would_wait = true;
+                return Err(Errno::ERESTART);
+            }
             let _ = tsleep_nsec(ptr::from_ref(&NOWAKE), PVM, "fltagain2", FLTAGAIN_NSEC);
             return Err(Errno::ERESTART);
         }
@@ -2478,7 +2555,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::sync::MutexGuard;
-    use std::sync::atomic::{AtomicI32, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize};
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -2564,6 +2641,8 @@ mod tests {
         meanwhile: RefCell<Option<Box<dyn FnMut()>>>,
         gets: AtomicUsize,
         sync_gets: AtomicUsize,
+        /// Whether the last `get_sync` was told not to wait (`PGO_NOWAIT`).
+        nowait: AtomicBool,
         flushes: RefCell<Vec<(Voff, Voff, i32)>>,
         dropswaps: RefCell<Vec<i32>>,
     }
@@ -2605,6 +2684,7 @@ mod tests {
             meanwhile: RefCell::new(None),
             gets: AtomicUsize::new(0),
             sync_gets: AtomicUsize::new(0),
+            nowait: AtomicBool::new(false),
             flushes: RefCell::new(Vec::new()),
             dropswaps: RefCell::new(Vec::new()),
         })))
@@ -2675,7 +2755,10 @@ mod tests {
             flags: i32,
         ) -> i32 {
             assert_eq!(w.lock_id(), self.0.lock.id());
-            assert_eq!(flags, PGO_SYNCIO);
+            assert_eq!(flags & !PGO_NOWAIT, PGO_SYNCIO);
+            self.0
+                .nowait
+                .store(flags & PGO_NOWAIT != 0, Ordering::Relaxed);
             assert_eq!(self.0.lock.status(), RW_WRITE);
             self.0.sync_gets.fetch_add(1, Ordering::Relaxed);
             let scripted = self.0.script.borrow_mut().pop_front();
@@ -3713,6 +3796,70 @@ mod tests {
             "the fltagain2 pause"
         );
         assert_eq!((o.gets(), o.sync_gets()), (2, 2));
+        assert_eq!(map.pa(VA), o.page(0).map(VmPage::phys_addr));
+        assert!(map.is_free());
+        assert_eq!(o.0.lock.status(), 0);
+    }
+
+    /// Row 1004: a fault that is to back out does not pause and try again when the pager
+    /// would wait: it ends with an answer of its own, holding nothing and with nothing
+    /// mapped; the same fault, told to wait, is then served.
+    #[test]
+    fn a_fault_that_backs_out_does_not_wait_for_its_pager() {
+        let _g = setup();
+        let o = obj();
+        let x = amap(1);
+        let mut e = FakeEntry::with_object(VA, 1, &o);
+        e.cow = true;
+        *e.aref.borrow_mut() = Some((x.clone(), 0));
+        let map = map_of(vec![e]);
+        // A second AGAIN is there for a fault that tries again by mistake.
+        o.0.script
+            .borrow_mut()
+            .extend([VM_PAGER_AGAIN, VM_PAGER_AGAIN]);
+
+        let fault =
+            |wait| uvm_fault_with(map, VA, VM_FAULT_INVALID, PROT_READ, Some(&map.ru), wait);
+        assert_eq!(fault(FaultWait::BackOut), Err(FaultError::WouldWait));
+        assert_eq!(o.sync_gets(), 1, "one question to the pager, no retry");
+        assert!(o.0.nowait.load(Ordering::Relaxed), "asked not to wait");
+        assert_eq!(map.pa(VA), None);
+        assert!(map.is_free());
+        assert_eq!((o.0.lock.status(), x.lock().status()), (0, 0));
+
+        assert_eq!(fault(FaultWait::Sleep), Ok(()));
+        assert_eq!(o.sync_gets(), 3, "the second AGAIN, then the page");
+        assert!(!o.0.nowait.load(Ordering::Relaxed), "the C's flags");
+        assert_eq!(map.pa(VA), o.page(0).map(VmPage::phys_addr));
+        assert!(map.is_free());
+        assert_eq!((o.0.lock.status(), x.lock().status()), (0, 0));
+    }
+
+    /// A fault that may back out answers a real error as any other, and is served when its
+    /// pager has no one to wait for.
+    #[test]
+    fn a_fault_that_may_back_out_is_otherwise_the_same() {
+        let _g = setup();
+        let o = obj();
+        let map = map_of(vec![FakeEntry::with_object(VA, 1, &o)]);
+        o.0.script.borrow_mut().push_back(VM_PAGER_ERROR);
+        let fault = |va| {
+            uvm_fault_with(
+                map,
+                va,
+                VM_FAULT_INVALID,
+                PROT_READ,
+                Some(&map.ru),
+                FaultWait::BackOut,
+            )
+        };
+        assert_eq!(fault(VA), Err(FaultError::Errno(Errno::EIO)));
+        assert_eq!(
+            fault(VA + PAGE_SIZE),
+            Err(FaultError::Errno(Errno::EFAULT)),
+            "no entry there"
+        );
+        assert_eq!(fault(VA), Ok(()));
         assert_eq!(map.pa(VA), o.page(0).map(VmPage::phys_addr));
         assert!(map.is_free());
         assert_eq!(o.0.lock.status(), 0);
