@@ -680,6 +680,18 @@ fn in_force<G: ProcGlue>(pr: &Process<G>) -> u64 {
     pr.ps_pledge.load(Ordering::Relaxed)
 }
 
+/// Holds `p`, for the rest of its system call, to the promises its process has now, where the
+/// call's own check took those of when it started. For a caller that waited until the
+/// process's other threads stopped (`single_thread_set`, under `ps_mtx`, as each of them did):
+/// nobody is inside a `pledge(2)`, so the flag and the promises are of one piece without the
+/// lock. A process that pledged nothing is left alone.
+pub(super) fn pledge_refresh<G: ProcGlue>(p: &Thread<G>) {
+    let pr = p.process();
+    if pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
+        p.p_pledge.set(Some(pr.ps_pledge.load(Ordering::Relaxed)));
+    }
+}
+
 /// `parsepledges`: the flags of the promises at the user address `promises`; `EINVAL` for a
 /// name that is no promise, and `copyinstr(9)`'s errors.
 fn parsepledges(promises: UserPtr<u8>) -> Result<u64, Errno> {
