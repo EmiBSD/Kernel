@@ -12114,6 +12114,28 @@ mod tests {
             s
         }
 
+        /// Which of the three ways this copy mistakes the packet `pay` of family `af` for one of
+        /// the client's, if it does: a reply of an af-to state of a protocol that is not TCP, of
+        /// a sloppy connection, or a SYN that is challenged or whose state is over.
+        fn reply_taken_for_a_request(&self, af: u8, proto: u8, pay: &[u8]) -> Option<&'static str> {
+            let k = |i: usize| self.lz.key[i].get().unwrap().af.get();
+            if k(0) == k(1) || k(0) == af {
+                return None;
+            }
+            let states = [&self.lz.src, &self.lz.dst].map(|p| p.state.get());
+            if proto != 6 {
+                Some("simple")
+            } else if matches!(states[0], PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST) {
+                None
+            } else if pay[13] & (TH_SYN | TH_ACK) == TH_SYN
+                && states.iter().all(|&s| i32::from(s) >= TCPS_ESTABLISHED)
+            {
+                Some("challenge")
+            } else {
+                (self.lz.state_flags.get() & PFSTATE_SLOPPY != 0).then_some("sloppy")
+            }
+        }
+
         /// The numbers of the two peers and the timeout, of this copy's state and the
         /// kernel's.
         fn words(&self) -> [Vec<u32>; 2] {
@@ -12168,6 +12190,10 @@ mod tests {
     /// another protocol; translated, to the other family too, or not. The verdict, its reason,
     /// the peers' numbers, the timeout, the packet and what pf sends are the same. A modulator
     /// that would be random is not left to choose.
+    ///
+    /// One difference (docs/OPENBSD_BUGS.md, 857): this copy, as the C, takes a reply of an
+    /// af-to state for its client's packet wherever the full TCP tracking is not reached. Its
+    /// state is turned round for such a packet, and must then do all that the kernel's does.
     #[test]
     fn diff_pf_test_state() {
         use kernel::net::pf::pfvar as kv;
@@ -12204,6 +12230,7 @@ mod tests {
         let mut r = DiffRng(16);
         let mut verdicts = std::collections::BTreeMap::<(u8, u16), u32>::new();
         let (mut answers, mut reused) = (0, 0);
+        let mut turned = std::collections::BTreeMap::<&str, u32>::new();
         for round in 0..40_000 {
             let af = [AF_INET, AF_INET6][round % 2];
             let other = if af == AF_INET { AF_INET6 } else { AF_INET };
@@ -12247,9 +12274,14 @@ mod tests {
                 (kd.nsaddr, kd.ndaddr) = (pd.nsaddr, pd.ndaddr);
                 let what = std::format!("round {round} step {step}: {af} {proto} {afto} {flags}");
 
+                if let Some(what) = sts.reply_taken_for_a_request(af, proto, &pay) {
+                    *turned.entry(what).or_default() += 1;
+                    sts.lz.direction.set(PF_OUT);
+                }
                 refcnt_take(&sts.lz.refcnt);
                 let (mut lz_st, mut lz_why) = (Some(sts.lz), 0);
                 let lz = pf_test_state(&mut pd, &mut lz_st, &mut lz_why);
+                sts.lz.direction.set(dir);
                 let lz_sent = diff_sent();
                 let (mut st, mut why) = (Some(sts.ours.clone()), 0);
                 let ours = ours_test(&mut kd, &mut st, &mut why);
@@ -12291,6 +12323,9 @@ mod tests {
             assert!(verdicts.get(&k).is_some_and(|&n| n > 100), "{verdicts:?}");
         }
         assert!(answers > 1000 && reused > 100, "{answers} {reused}");
+        for k in ["simple", "sloppy", "challenge"] {
+            assert!(turned.get(k).is_some_and(|&n| n > 10), "{turned:?}");
+        }
     }
 
     /// The network test lock with fresh memory, the process tables and pf attached, and one
