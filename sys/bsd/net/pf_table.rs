@@ -4723,6 +4723,7 @@ mod tests {
         use hal::arch::host::copy::USER_BASE;
         use hal::user::{UserPtr, bytes_of, pod_from_bytes};
         use kernel::net::pf::pf_if as kif;
+        use kernel::net::pf::pf_lb as kl;
         use kernel::net::pf::pf_ruleset as kr;
         use kernel::net::pf::pf_table as kt;
         use kernel::net::pf::pf_table_ioctl as ki;
@@ -4735,9 +4736,11 @@ mod tests {
 
         use super::*;
         use crate::net::pf_if::PFI_ADDR_PL;
+        use crate::net::pf_lb::pf_map_addr;
         use crate::net::pf_ruleset::pf_find_or_create_ruleset;
         use crate::net::pfvar::{
-            PF_IN, PfAbi, pf_abi_bytes, pf_abi_read, pf_pool_get, pf_pool_put,
+            PF_IN, PF_POOL_LEASTSTATES, PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_SN_MAX, PF_SN_NAT,
+            PfAbi, PfPoolhashkey, PfRule, pf_abi_bytes, pf_abi_read, pf_pool_get, pf_pool_put,
         };
 
         /// xorshift64*, from its seed, and whether the addresses may have a cost.
@@ -4758,7 +4761,7 @@ mod tests {
         }
 
         /// What must have been done, each at least once.
-        const DONE: [&str; 40] = [
+        const DONE: [&str; 41] = [
             "add_tables",
             "add_tables, a process's",
             "del_tables",
@@ -4796,6 +4799,7 @@ mod tests {
             "detach_table",
             "match_addr",
             "pool_get",
+            "map_addr",
             "states_increase",
             "states_decrease",
             "dynaddr_update",
@@ -5187,6 +5191,7 @@ mod tests {
                 }
             }
             dynaddrs(r, bt, &kt_);
+            picks(r, bt, &kt_);
             for af in [AF_INET, AF_INET6] {
                 let bp = rr_pool(bt);
                 let kp = kv::PfPool::new(kv::PfAddrHandle::Tbl(kt_.clone()), None, 0);
@@ -5215,6 +5220,69 @@ mod tests {
                     k(|l| kp.run.get(&**l).counter.set(c));
                 }
             }
+        }
+
+        /// The addresses pools over the table give, by each type that draws none at random,
+        /// with the pool's place after each: `pf_map_addr` of both (`net/pf_lb.rs`).
+        fn picks(r: &mut Rng, bt: &'static PfrKtable, kt_: &kv::PfrKtableRef) {
+            // The requests after it are those there would be without it.
+            let s = r.s;
+            let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
+            for opts in [PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_POOL_LEASTSTATES] {
+                for af in [AF_INET, AF_INET6] {
+                    let mut wire = w::PfRuleWire::zeroed();
+                    wire.nat.addr.type_ = PF_ADDR_TABLE;
+                    wire.nat.opts = opts;
+                    wire.nat.key.key8 = core::array::from_fn(|_| r.below(256) as u8);
+                    let lz: &'static PfRule = Box::leak(Box::new(PfRule::zeroed()));
+                    lz.nat.addr.type_.set(PF_ADDR_TABLE);
+                    lz.nat.addr.set_tbl(Some(bt));
+                    lz.nat.opts.set(opts);
+                    let key8 = wire.nat.key.key8;
+                    lz.nat.key.set(PfPoolhashkey { key8 });
+                    // A pool of weight 0 divides by it in this file
+                    // (`docs/OPENBSD_BUGS.md` 734).
+                    lz.nat.weight.set(1);
+                    let handles = kv::PfRuleHandles {
+                        src: kv::PfAddrHandle::None,
+                        dst: kv::PfAddrHandle::None,
+                        nat: kv::PfPool::new(kv::PfAddrHandle::Tbl(kt_.clone()), None, 1),
+                        rdr: none(),
+                        route: none(),
+                        kif: None,
+                        rcv_kif: None,
+                        anchor: None,
+                        overload_tbl: None,
+                    };
+                    let rule = kv::PF_RULE_PL
+                        .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
+                        .unwrap();
+                    for turn in 0..4 {
+                        let (_, src) = r.host();
+                        let mut naddr = PfAddr::zeroed();
+                        let sns = &mut [None; PF_SN_MAX];
+                        let hit =
+                            pf_map_addr(af, lz, &src, &mut naddr, None, sns, &lz.nat, PF_SN_NAT);
+                        k(|l| {
+                            let what = std::format!("pool {opts}, {af}, turn {turn}");
+                            let (sns, sel) = (&mut kl::PfSns::default(), kl::PfPoolSel::Nat);
+                            let ours = kl::pf_map_addr(l, af, &rule, &src, None, sns, sel);
+                            assert_eq!(ours.ok(), hit.then_some(naddr), "{what}");
+                            let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
+                            assert_eq!(kif, lz.nat.kif().map(|k| k.pfik_name), "{what}");
+                            let (run, was) = (rule.nat.run.get(&**l), &lz.nat);
+                            assert_eq!(run.counter.get(), was.counter.get(), "{what}");
+                            assert_eq!(run.tblidx.get(), was.tblidx.get(), "{what}");
+                            assert_eq!(run.states.get(), was.states.get(), "{what}");
+                            assert_eq!(run.weight.get(), was.weight.get(), "{what}");
+                            let cur = i32::from(run.curweight.get());
+                            assert_eq!(cur, was.curweight.get(), "{what}");
+                        });
+                        r.did("map_addr", hit);
+                    }
+                }
+            }
+            r.s = s;
         }
 
         /// What an interface's operand (`(vio0)`) takes from its table.
