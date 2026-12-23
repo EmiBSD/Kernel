@@ -267,7 +267,7 @@ fn is_data(m: &Mbuf) -> bool {
 }
 
 /// The storage `m` takes: `MSIZE`, plus its cluster.
-fn mbcnt(m: &Mbuf) -> u64 {
+pub(crate) fn mbcnt(m: &Mbuf) -> u64 {
     let mut n = MSIZE as u64;
     if m.flags() & M_EXT != 0 {
         n += u64::from(m.ext().map_or(0, Ext::ext_size));

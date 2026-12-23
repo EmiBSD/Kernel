@@ -764,6 +764,15 @@ impl Drop for Fixture {
         if std::thread::panicking() {
             return;
         }
+        #[cfg(feature = "nfsserver")]
+        assert_eq!(
+            crate::fs::subr::vfs::<G>()
+                .nfsrv
+                .nfsrv_queued
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "every reply that waited accounted for"
+        );
         let rcv = self.lo.if_rcv();
         for _ in 0..16 {
             if crate::net::ifq::ifiq_len(rcv) == 0 {

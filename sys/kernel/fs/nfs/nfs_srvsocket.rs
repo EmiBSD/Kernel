@@ -135,7 +135,7 @@ use super::nfsproto::{
 };
 use super::nfssvc::{
     ND_NFSV3, NFSD_CHECKSLP, NFSD_WAITING, NfsrvDescript, NfssvcSock, NsRcv, SLP_DISCONN,
-    SLP_DOREC, SLP_GETSTREAM, SLP_LASTFRAG, SLP_NEEDQ, SLP_VALID, nd_reader,
+    SLP_DOREC, SLP_GETSTREAM, SLP_LASTFRAG, SLP_NEEDQ, SLP_ROOM, SLP_VALID, nd_reader, reply_fits,
 };
 use super::rpcv2::{
     AUTH_REJECTCRED, RPC_GARBAGE, RPC_PROCUNAVAIL, RPC_PROGMISMATCH, RPC_PROGUNAVAIL, RPC_VER2,
@@ -488,7 +488,8 @@ fn getreq(nd: &mut NfsrvDescript, has_header: bool) -> Result<(), Errno> {
 /// `nfsrv_rcv(so, arg, waitflag)`: the socket upcall routine of the nfsd sockets, and the
 /// nfsds' own call with `M_WAIT`. Essentially do as much as possible non-blocking, else
 /// punt and it will be called with `M_WAIT` from an nfsd: the upcall (`M_DONTWAIT`) only
-/// marks the socket `SLP_NEEDQ` and wakes an nfsd; an nfsd's call receives what the socket
+/// marks the socket `SLP_NEEDQ` and wakes an nfsd (on a connection with replies that wait for
+/// room, only when the first one fits: it is the upcall for room too); an nfsd's call receives what the socket
 /// holds, cuts a stream into records or queues each datagram with its sender, and marks the
 /// socket `SLP_DISCONN` when the connection is gone.
 pub fn nfsrv_rcv<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
@@ -516,6 +517,14 @@ fn rcv<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
     if waitflag == M_DONTWAIT {
         // Defer soreceive() to an nfsd.
         slp.set_flags(SLP_NEEDQ);
+        // While a reply waits for room no nfsd takes the connection, until that reply fits;
+        // then one does, once.
+        if slp.need() != 0 {
+            if slp.flag() & SLP_ROOM != 0 || !reply_fits(so, slp.need()) {
+                return;
+            }
+            slp.set_flags(SLP_ROOM);
+        }
     } else if so.so_type() == SOCK_STREAM {
         rcv_stream(so, slp, waitflag);
     } else {
