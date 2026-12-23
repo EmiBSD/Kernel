@@ -173,6 +173,10 @@ use hal::sync::rwlock::{ExclGuarded, LockId, Rwlocked};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
 use sysdefs::net::if_::IFNAMSIZ;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pfvar.h's constants and structures, named as the C names them"
+)]
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 

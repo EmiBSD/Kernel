@@ -145,7 +145,7 @@ impl PfTagTable {
         // The first gap in the ids from 1, and the entry it sits before.
         let mut new_tagid: u16 = 1;
         let mut before = SecondaryRef::<PfTagLink>::new();
-        for p in self.list.iter() {
+        for p in &self.list {
             if p.tag != new_tagid {
                 before.set(Some(p));
                 break;
@@ -197,7 +197,7 @@ impl PfTagTable {
             None => return,
         };
         let mut found = SecondaryRef::<PfTagLink>::new();
-        for p in self.list.iter() {
+        for p in &self.list {
             if p.tag == tag {
                 p.refs.set(p.refs.get() - 1);
                 if p.refs.get() == 0 && !first {

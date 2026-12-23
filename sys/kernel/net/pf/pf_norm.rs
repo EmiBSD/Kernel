@@ -197,6 +197,10 @@ struct PfFrent {
 }
 
 /// The part of a [`PfFrent`] an overlap changes.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pf_frent's fe_* names so the C can be grepped"
+)]
 struct PfFrentRun {
     /// `fe_off`: fragment offset.
     fe_off: u16,
@@ -252,6 +256,10 @@ hal::pin_adapter!(
 
 /// What tells one [`PfFrnode`] from another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pf_frnode's fn_* names so the C can be grepped"
+)]
 struct PfFrnodeKey {
     /// `fn_src`: ip source address.
     fn_src: PfAddr,
@@ -340,6 +348,10 @@ struct PfFragment {
 }
 
 /// The part of a [`PfFragment`] that follows its queue.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pf_fragment's fr_* names so the C can be grepped"
+)]
 struct PfFragmentRun {
     /// `fr_firstoff[PF_FRAG_ENTRY_POINTS]`: the first fragment of each entry point.
     fr_firstoff: [Option<PfFrentRef>; PF_FRAG_ENTRY_POINTS],
@@ -406,6 +418,10 @@ enum Unfit {
 /// `struct pf_fragment_tag`: what `pf_reassemble6` leaves on a datagram it joined
 /// (`PACKET_TAG_PF_REASSEMBLED`) for [`pf_refragment6`] to split it as it came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pf_fragment_tag's ft_* names so the C can be grepped"
+)]
 struct PfFragmentTag {
     /// `ft_hdrlen`: header length of reassembled pkt.
     ft_hdrlen: u16,
@@ -586,6 +602,7 @@ fn pf_free_fragment(g: &mut FragHeld<'_>, frag: PfFragRef) {
     }
     // The list's reference; the caller's handle is the last, and the node's goes with it.
     drop(PoolArc::drop_parked(&*frag));
+    drop(frag);
 }
 
 /// `pf_find_fragment`: the datagram `id` of the node of `key`, the newest of the list from
@@ -647,6 +664,8 @@ fn pf_free_frent(g: &mut FragHeld<'_>, frent: PfFrentRef) {
     kassert!(PoolArc::count(&frent) == 1);
     let n = &PF_STATUS.fragments;
     n.set(n.get().wrapping_sub(1));
+    // The last reference: the entry goes back to its pool.
+    drop(frent);
 }
 
 /// Takes the first fragment off the queue of a datagram that is being joined or freed: its

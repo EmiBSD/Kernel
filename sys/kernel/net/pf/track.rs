@@ -257,38 +257,36 @@ pub fn pf_find_state<I: PfInp>(
         }
         _ => None,
     };
-    let st = match by_inp {
-        Some(st) => st,
-        None => {
-            let reverse = pkt_sk
-                .as_ref()
-                .and_then(|k| k.sk_reverse.get(&**rd))
-                .filter(|k| pf_state_key_isvalid(Some(k)));
-            let sk = match reverse {
-                Some(sk) => sk,
-                None => {
-                    let Some(sk) = PF_STATETBL.find_by(&**rd, |e| key.order(e)) else {
-                        if let Some(k) = pkt_sk {
-                            hdr.put_statekey(k);
-                        }
-                        if let Some(inp) = inp {
-                            hdr.put_inp(ThinArc::new(inp));
-                        }
-                        return None;
-                    };
-                    if let Some(pkt_sk) = &pkt_sk
-                        && !pf_compare_state_keys(pkt_sk, sk, pd.kif, pd.dir)
-                        && let Some(sk) = PoolArc::from_ref(sk)
-                    {
-                        pf_state_key_link_reverse(&**rd, &sk, pkt_sk);
-                    } else if let Some(inp) = &inp {
-                        pf_state_key_link_inpcb(sk, &**inp);
-                    }
-                    sk
+    let st = if let Some(st) = by_inp {
+        st
+    } else {
+        let reverse = pkt_sk
+            .as_ref()
+            .and_then(|k| k.sk_reverse.get(&**rd))
+            .filter(|k| pf_state_key_isvalid(Some(k)));
+        let sk = if let Some(sk) = reverse {
+            sk
+        } else {
+            let Some(sk) = PF_STATETBL.find_by(&**rd, |e| key.order(e)) else {
+                if let Some(k) = pkt_sk {
+                    hdr.put_statekey(k);
                 }
+                if let Some(inp) = inp {
+                    hdr.put_inp(ThinArc::new(inp));
+                }
+                return None;
             };
-            state_of(rd, sk, pd).cloned()
-        }
+            if let Some(pkt_sk) = &pkt_sk
+                && !pf_compare_state_keys(pkt_sk, sk, pd.kif, pd.dir)
+                && let Some(sk) = PoolArc::from_ref(sk)
+            {
+                pf_state_key_link_reverse(&**rd, &sk, pkt_sk);
+            } else if let Some(inp) = &inp {
+                pf_state_key_link_inpcb(sk, &**inp);
+            }
+            sk
+        };
+        state_of(rd, sk, pd).cloned()
     };
 
     // remove firewall data from outbound packet
