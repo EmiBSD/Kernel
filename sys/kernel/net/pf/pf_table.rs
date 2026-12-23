@@ -1230,9 +1230,10 @@ pub fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
         };
         // The current weight of a weighted round robin goes down once a turn.
         if idx == 0 && use_counter && kt.pfrkt_refcntcost.load(Ordering::Relaxed) > 0 {
-            let cur = run.curweight.get().saturating_sub(kt.pfrkt_gcdweight.get());
+            let gcd = i32::from(kt.pfrkt_gcdweight.get());
+            let cur = run.curweight.get().wrapping_sub(gcd);
             run.curweight.set(if cur < 1 {
-                kt.pfrkt_maxweight.get()
+                i32::from(kt.pfrkt_maxweight.get())
             } else {
                 cur
             });

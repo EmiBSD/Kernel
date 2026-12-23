@@ -4883,11 +4883,11 @@ mod tests {
             r.rdr.port_op = if bad() { PF_OP_RRG } else { 0 };
             r.label = if bad() { [b'x'; _] } else { name(b"l") };
             r.ifname = if bad() { [b'x'; _] } else { name(b"em0") };
-            r.rcv_ifname = if bad() { [b'x'; _] } else { [0; _] };
+            r.rcv_ifname = if bad() { [b'x'; _] } else { name(b"em1") };
             r.qname = if bad() { name(b"none") } else { name(b"q") };
             r.pqname = if bad() { name(b"none") } else { [0; _] };
             r.tagname = if bad() { [b'x'; _] } else { name(b"t") };
-            r.match_tagname = if bad() { [b'x'; _] } else { [0; _] };
+            r.match_tagname = if bad() { [b'x'; _] } else { name(b"mark") };
             r.overload_tblname = if bad() { [b'x'; _] } else { [0; _] };
             r.rtableid = if bad() { 200 } else { -1 };
             r.onrdomain = if bad() { -2 } else { 255 };
@@ -4925,7 +4925,7 @@ mod tests {
                     p._pad1 = [0; 4];
                 }
                 (r.anchor_relative, r.anchor_wildcard) = (0, 0);
-                (r.tag, r.match_tag, r.qid, r.pqid) = (0, 0, 0, 0);
+                (r.tag, r.match_tag, r.qid, r.pqid) = (0, 0x1234, 0, 0);
                 r.pktrate.last = 0;
                 for a in [
                     &mut r.src.addr,
