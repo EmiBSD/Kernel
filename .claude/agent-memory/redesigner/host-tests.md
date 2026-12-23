@@ -697,3 +697,6 @@ metadata:
 - (N8, diag fixtures) A flake of isolation is reproduced by many copies of the test binary at once with a two-test filter, one of them the test that starts the thread; under the machine lock, since it loads every core.
 - (N8, no-stop) A test that writes a page of a mapped object through the direct map sets `PG_BUSY` around it: `map_direct` panics "page is not a busy page"; a mutant that dies of the same panic proves nothing, so read the assertion of each mutant that dies.
 - (N8, no-stop) A cost bug is tested by counting steps, not time: a `cfg(test)` `thread_local!` counter bumped in the primitive (`amap::tests::STEPS`, tty's `ECHOES`), or a closure that counts its questions (`vp_range`), and a bound against the size of the range.
+- (N8, no-stop) A tty made by hand with `ttymalloc` needs `set_t_cflag(TTYDEF_CFLAG)`: without `CREAD` `ttyinput` drops every key and the test measures nothing.
+- (N8, no-stop) A host test whose pager writes a cluster needs its frames to follow each other (`map_frames` refuses others without an MMU), and `uvm_pagealloc` hands a magazine's frames out in one direction, often down: fault two pages apart first to learn it, then the cluster's in that order.
+- (N8, no-stop) A mutant is run beside its clean test: a test that fails clean "kills" every mutant, and one that times out proves nothing.
