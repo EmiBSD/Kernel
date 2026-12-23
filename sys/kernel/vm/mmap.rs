@@ -75,6 +75,8 @@
 //! - A shared anonymous mapping counts against RLIMIT_DATA from `mmap(2)` on, `PROT_NONE` or
 //!   not: the C checks its size each time and never adds it (docs/OPENBSD_BUGS.md row 1007;
 //!   `super::map`'s `vm_dused`).
+//! - A soft RLIMIT_MEMLOCK of 0 lets `uvm_mmaplock` wire nothing (`ENOMEM`), as `mlock(2)`:
+//!   the C takes that 0 for no limit there (`uvm_mmap.c:957`; docs/OPENBSD_BUGS.md row 1035).
 //! - `pmap_wired_count` exists on both machines, so the `suser` branches of `mlock(2)` and
 //!   friends are not compiled, as in the C.
 //!
@@ -122,8 +124,7 @@ use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::user::UserPtr;
-use hal::vm::param::{atop, ptoa, round_page, trunc_page};
-use hal::vm::uvmexp::UVMEXP;
+use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
 use sysdefs::fs::mount::MNT_WXALLOWED;
@@ -143,7 +144,7 @@ use super::map::{
     data_limit_ok, uvm_map, uvm_map_advice, uvm_map_checkprot, uvm_map_clean, uvm_map_hint,
     uvm_map_immutable, uvm_map_inherit, uvm_map_mquery, uvm_map_pageable, uvm_map_pageable_all,
     uvm_map_pageable_locked, uvm_map_protect, uvm_mapanon, uvm_unmap, uvm_unmap_detach,
-    uvm_unmap_remove,
+    uvm_unmap_remove, wire_limits_ok,
 };
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_SYNCIO};
 use super::proc::{BOGO_PC, KbindSlot, LOG_NOTICE, RLIMIT_DATA, RLIMIT_MEMLOCK};
@@ -849,18 +850,6 @@ pub fn sys_madvise(vm: &Vmspace, addr: usize, size: usize, advice: i32) -> Resul
     }
 }
 
-/// `mlock(2)`'s and `uvm_mmaplock`'s limits: `EAGAIN` from `mlock` (`uvm_mmaplock` turns it
-/// into `ENOMEM`) when `size` more wired bytes would pass the system's `wiredmax` or the
-/// process's `locklimit` (0: none) beside what `wired` (the map's pmap) holds already.
-fn wire_limits_ok(size: usize, wired: i64, locklimit: u64) -> bool {
-    let sys_wired = i64::from(UVMEXP.wired.load(Ordering::Relaxed));
-    let wiredmax = i64::from(UVMEXP.wiredmax.load(Ordering::Relaxed));
-    if atop(size) as i64 + sys_wired > wiredmax {
-        return false;
-    }
-    !(locklimit != 0 && (size + ptoa(wired.max(0) as usize)) as u64 > locklimit)
-}
-
 /// `sys_mlock`: memory lock.
 pub fn sys_mlock<G: ProcGlue>(
     p: &Thread<G>,
@@ -876,9 +865,7 @@ pub fn sys_mlock<G: ProcGlue>(
     // pmap_wired_count exists on both machines: the limit is lim_cur(RLIMIT_MEMLOCK) itself
     // (an infinite one is a limit no wiring passes).
     let limit = p.lim_cur(RLIMIT_MEMLOCK as usize);
-    if !wire_limits_ok(size, 0, 0)
-        || (size + ptoa(map.pmap().wired_count().max(0) as usize)) as u64 > limit
-    {
+    if !wire_limits_ok(size, map.pmap().wired_count(), limit) {
         return Err(Errno::EAGAIN);
     }
 
@@ -1299,6 +1286,9 @@ pub fn sys_kbind<G: ProcGlue>(
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use hal::vm::param::ptoa;
+    use hal::vm::uvmexp::UVMEXP;
+
     use super::*;
 
     #[test]
@@ -1573,6 +1563,43 @@ mod tests {
         let _ = super::super::map::uvmspace_free(vm);
     }
 
+    /// Rows 1006 and 1035: under `mlockall(MCL_FUTURE)`, `mmap(2)` and `mprotect(2)` out of a
+    /// reservation both keep to `RLIMIT_MEMLOCK`, and 0 is a limit to both, as to `mlock(2)`.
+    #[test]
+    fn a_wired_map_keeps_to_the_lock_limit_of_zero() {
+        let _g = crate::vm::map::tests::setup();
+        let vm = crate::vm::map::tests::user_vmspace();
+        let p = crate::vm::map::tests::thread(98);
+        let anon = MAP_ANON | MAP_PRIVATE;
+        let mmap = |prot| sys_mmap(p, &vm, args(0, PAGE_SIZE, prot, anon, -1, 0));
+        let wired = UVMEXP.wired.load(Ordering::Relaxed);
+        let max = UVMEXP.wiredmax.swap(wired + 100, Ordering::Relaxed);
+        limit(p, RLIMIT_MEMLOCK as u32, 0);
+        assert_eq!(sys_mlockall(p, &vm, MCL_FUTURE), Ok(()));
+        let size = vm.vm_map.size();
+        let rw = PROT_READ | PROT_WRITE;
+        let opened = mmap(rw);
+        let a = mmap(PROT_NONE);
+        let protected = a.and_then(|a| sys_mprotect(p, &vm, a, PAGE_SIZE, rw));
+        let locked = a.and_then(|a| sys_mlock(p, &vm, a, PAGE_SIZE));
+        let after = (vm.vm_map.size(), UVMEXP.wired.load(Ordering::Relaxed));
+        limit(p, RLIMIT_MEMLOCK as u32, PAGE_SIZE as u64);
+        let within = mmap(rw);
+        let one = UVMEXP.wired.load(Ordering::Relaxed);
+        let _ = super::super::map::uvmspace_free(vm);
+        UVMEXP.wiredmax.store(max, Ordering::Relaxed);
+        assert_eq!(opened, Err(Errno::ENOMEM), "mmap");
+        assert_eq!(protected, Err(Errno::ENOMEM), "mprotect");
+        assert_eq!(locked, Err(Errno::EAGAIN), "mlock");
+        assert_eq!(
+            after,
+            (size + PAGE_SIZE, wired),
+            "the reservation alone stays"
+        );
+        assert!(within.is_ok(), "a page within the limit");
+        assert_eq!(one, wired + 1);
+    }
+
     /// `kbind(2)` into a private `PROT_NONE` reservation: the write fails, but the extract
     /// gave the page's chunk its amap. `munmap(2)` takes off what was counted then and the
     /// count is 0, not below it.
@@ -1747,7 +1774,11 @@ mod tests {
         let wiredmax = UVMEXP.wiredmax.load(Ordering::Relaxed);
         let wired = UVMEXP.wired.load(Ordering::Relaxed);
         if wiredmax > wired + 4 {
-            assert!(wire_limits_ok(PAGE_SIZE, 0, 0));
+            assert!(
+                wire_limits_ok(PAGE_SIZE, 0, u64::MAX),
+                "no limit of its own"
+            );
+            assert!(!wire_limits_ok(PAGE_SIZE, 0, 0), "a limit of 0 is a limit");
             assert!(
                 !wire_limits_ok(PAGE_SIZE, 1, PAGE_SIZE as u64),
                 "the lock limit"
@@ -1755,7 +1786,7 @@ mod tests {
             assert!(wire_limits_ok(PAGE_SIZE, 1, 2 * PAGE_SIZE as u64));
         }
         let over = ptoa((wiredmax - wired + 1).max(1) as usize);
-        assert!(!wire_limits_ok(over, 0, 0), "wiredmax");
+        assert!(!wire_limits_ok(over, 0, u64::MAX), "wiredmax");
     }
 }
 /* </TESTS> */

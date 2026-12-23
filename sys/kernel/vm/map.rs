@@ -347,6 +347,10 @@
 //!   mapping is still checked against the limit, as in the C, and not counted
 //!   (docs/OPENBSD_BUGS.md row 1007, decision 72). Kept as the C: no limit on the number of
 //!   entries, and the pages a private mapping of a file copies are not counted.
+//! - `mprotect` out of `PROT_NONE` in a map that wires what it maps (`mlockall(MCL_FUTURE)`)
+//!   is `ENOMEM`, with nothing changed, over `wiredmax` or RLIMIT_MEMLOCK, which the C does not
+//!   ask there; and an entry it closes is unwired, whose pages the C leaves wired for ever
+//!   (docs/OPENBSD_BUGS.md row 1006, decision 72).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
 //!   nor drop its pmap (`pmap_destroy`, uvm_map.c:3996: the pmap is the map's `[I]` field,
 //!   which lives with the block): a map made by [`uvm_map_create`] is a leaked `M_VMMAP`
@@ -541,7 +545,7 @@ use super::km::{
 use super::object::ObjRef;
 use super::page::{Owner, PQ_ANON, uvm_pagedeactivate};
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE};
-use super::proc::RLIMIT_DATA;
+use super::proc::{RLIMIT_DATA, RLIMIT_MEMLOCK};
 use super::types::{
     PROT_MASK, UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_HOLE, UVM_FLAG_NOFAULT,
     UVM_FLAG_NOMERGE, UVM_FLAG_OVERLAY, UVM_FLAG_QUERY, UVM_FLAG_SIGALTSTACK, UVM_FLAG_STACK,
@@ -2756,6 +2760,17 @@ fn dused_move(map: &VmMap, start: usize, end: usize, before: bool, after: bool) 
 pub(super) fn data_limit_ok(limit: Rlim, size: usize, dused: i32) -> bool {
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     usize::try_from(dused).is_ok_and(|d| limit >= size && limit - size >= ptoa(d))
+}
+
+/// The limits of a wiring (`mlock(2)`, `uvm_mmaplock`, `uvm_map_protect`): whether `size`
+/// more wired bytes keep to the system's `wiredmax` and to the process's `locklimit`
+/// (`RLIMIT_MEMLOCK`; a limit of 0 lets nothing in) beside the `wired` pages of the map's
+/// pmap.
+pub(super) fn wire_limits_ok(size: usize, wired: i64, locklimit: Rlim) -> bool {
+    let sys_wired = i64::from(UVMEXP.wired.load(Mem::Relaxed));
+    let wiredmax = i64::from(UVMEXP.wiredmax.load(Mem::Relaxed));
+    atop(size) as i64 + sys_wired <= wiredmax
+        && (size + ptoa(wired.max(0) as usize)) as u64 <= locklimit
 }
 
 /// `uvm_map_entrybyaddr`: find the entry describing the given address.
@@ -5249,8 +5264,9 @@ pub fn uvm_map_init() {
 /// - set_max means set max_protection.
 /// - map must be unlocked.
 /// - `p` is the calling thread (the C's `curproc`): its `RLIMIT_DATA` bounds what a
-///   `PROT_NONE` range made accessible may add to the data size, and its `p_ru` counts a
-///   `VM_MAP_WIREFUTURE` wiring's faults.
+///   `PROT_NONE` range made accessible may add to the data size, its `RLIMIT_MEMLOCK` what a
+///   `VM_MAP_WIREFUTURE` map wires of it, and its `p_ru` counts that wiring's faults. Over
+///   either limit it is `ENOMEM` and nothing changed.
 #[allow(clippy::too_many_arguments)] // the C's signature
 pub fn uvm_map_protect<G: ProcGlue>(
     p: &Thread<G>,
@@ -5309,6 +5325,8 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
     checkimmutable: bool,
 ) -> (MapWriteGuard<'a>, Result<(), Errno>, i32) {
     let mut dused = 0;
+    let mut wiring = 0; // the bytes the second pass wires (VM_MAP_WIREFUTURE)
+    let wirefuture = map.flags() & VM_MAP_WIREFUTURE != 0;
     let mut error = Ok(());
 
     // Set up first and last.
@@ -5345,6 +5363,15 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
             {
                 dused += uvmspace_dused(map, start.max(e.start()), end.min(e.end()));
             }
+            if wirefuture
+                && !vm_mapent_iswired(e)
+                && old_prot == PROT_NONE
+                && new_prot != PROT_NONE
+                && !set_max
+            // which leaves a closed entry closed
+            {
+                wiring += end.min(e.end()) - start.max(e.start());
+            }
 
             if uvm_et_issubmap(e) {
                 error = Err(Errno::EINVAL);
@@ -5375,6 +5402,15 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
             p.lim_cur(RLIMIT_DATA as usize),
             ptoa(dused),
             map.vm().vm_dused.load(Mem::Relaxed),
+        )
+    {
+        return (g, Err(Errno::ENOMEM), etype);
+    }
+    if wiring > 0
+        && !wire_limits_ok(
+            wiring,
+            map.pmap().wired_count(),
+            p.lim_cur(RLIMIT_MEMLOCK as usize),
         )
     {
         return (g, Err(Errno::ENOMEM), etype);
@@ -5443,13 +5479,11 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
 
                         // update pmap
                         if e.protection() & mask == PROT_NONE && vm_mapent_iswired(e) {
-                            // TODO(ariane) this is stupid. wired_count is 0 if not wired,
-                            // otherwise anything larger than 0 (incremented once each time
-                            // wire is called). Mostly to be able to undo the damage on
-                            // failure. Not the actually be a wired refcounter...
-                            // Originally: iter->wired_count--;
-                            // (don't we have to unwire this in the pmap as well?)
+                            // The entry's mappings go below: its pages are unwired while
+                            // they are there to be found, as munmap does (the C forgets
+                            // them, and they stay wired for ever).
                             e.set_wired_count(ew, 0);
+                            unwire_held(map, st, ew, e.start(), e.end());
                         }
                         let h = e.handles(ew.witness()).clone();
                         let locks = uvm_map_lock_entry(&h);
@@ -8277,6 +8311,126 @@ pub(crate) mod tests {
             uvmspace_free(vm);
         }
         drop(uobj);
+    }
+
+    /// `p`'s limits: `RLIMIT_MEMLOCK` at `lock` bytes, the others none.
+    fn lock_limit(p: &Thread<crate::file::event::tests::Kg>, lock: u64) {
+        let mut l = crate::proc::resource::Plimit::new();
+        for r in &mut l.pl_rlimit {
+            r.rlim_cur = u64::MAX;
+        }
+        l.pl_rlimit[RLIMIT_MEMLOCK as usize].rlim_cur = lock;
+        drop(
+            p.process()
+                .set_limit(crate::proc::resource::PlimitRef::new(l)),
+        );
+    }
+
+    /// `uvmexp.wiredmax` raised for a test that wires, put back at its end.
+    struct WiredMax(i32);
+
+    impl WiredMax {
+        fn set(max: i32) -> Self {
+            Self(UVMEXP.wiredmax.swap(max, Mem::Relaxed))
+        }
+    }
+
+    impl Drop for WiredMax {
+        fn drop(&mut self) {
+            UVMEXP.wiredmax.store(self.0, Mem::Relaxed);
+        }
+    }
+
+    #[test]
+    fn opening_a_reservation_that_is_wired_keeps_to_the_lock_limits() {
+        // Row 1006: under mlockall(MCL_FUTURE) an mprotect out of PROT_NONE wires the range,
+        // so it asks what mmap asks; refused, no protection changes and no page is wired.
+        let _g = setup();
+        let p = thread(211);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 4 * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let max = WiredMax::set(wired + 100);
+        uvm_map_pageable_all(map, MCL_FUTURE, 0, None).expect("mlockall(MCL_FUTURE)");
+        // Two reservations, so the refusal may not leave the first one open.
+        anon_at(map, va, 2 * PAGE_SIZE, PROT_NONE, false);
+        anon_at(map, va + 2 * PAGE_SIZE, 2 * PAGE_SIZE, PROT_NONE, true);
+        let before = dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+        let refused = |why: &str| {
+            assert_eq!(mprotect(p, &vm, va, len, RW), Err(Errno::ENOMEM), "{why}");
+            assert_eq!(
+                dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS),
+                before,
+                "{why}"
+            );
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired, "{why}");
+            assert_eq!(dused(&vm), 2, "{why}: the shared one's");
+        };
+        lock_limit(p, 3 * PAGE_SIZE as u64);
+        refused("RLIMIT_MEMLOCK of three pages");
+        lock_limit(p, 0);
+        refused("a limit of 0 is a limit");
+        lock_limit(p, 4 * PAGE_SIZE as u64);
+        UVMEXP.wiredmax.store(wired + 3, Mem::Relaxed);
+        refused("wiredmax");
+        UVMEXP.wiredmax.store(wired + 100, Mem::Relaxed);
+
+        mprotect(p, &vm, va, len, RW).expect("within both");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 4);
+        // What is wired already counts: one page more is over (the host's pmap counts no
+        // wired mapping, so the system's limit shows it; wire_limits_ok's test has both).
+        UVMEXP.wiredmax.store(wired + 4, Mem::Relaxed);
+        anon_at(map, va + len, PAGE_SIZE, PROT_NONE, false);
+        assert_eq!(
+            mprotect(p, &vm, va + len, PAGE_SIZE, PROT_READ),
+            Err(Errno::ENOMEM)
+        );
+        // Open already, or nothing to open: no wiring, no limit.
+        mprotect(p, &vm, va, len, PROT_READ).expect("nothing new is wired");
+        uvm_unmap(map, va, va + len + PAGE_SIZE);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        drop(max);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn closing_a_locked_range_unwires_its_pages() {
+        // Row 1006, the other way: mlock, mprotect(PROT_NONE), munmap leave no page wired,
+        // of anonymous memory or of an object that outlives the process.
+        let _g = setup();
+        let p = thread(212);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let len = 2 * PAGE_SIZE;
+        let (anon, mut obj) = (0x4600_0000, 0x4700_0000);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        anon_at(map, anon, len, RW, false);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let flags = uvm_mapflag(RW, RWX, MAP_INHERIT_SHARE, MADV_NORMAL, UVM_FLAG_FIXED);
+        uvm_map(map, &mut obj, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        for va in [anon, obj] {
+            uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+            let pg = PHYS_TO_VM_PAGE(extract(map, va).expect("mapped")).expect("managed");
+            assert_eq!(pg.wire_count(), 1);
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 2);
+            // Half of it first: the clip leaves the other half wired.
+            mprotect(p, &vm, va, PAGE_SIZE, PROT_NONE).expect("close half");
+            assert_eq!(pg.wire_count(), 0, "{va:#x}: unwired with its mapping");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 1);
+            mprotect(p, &vm, va, len, PROT_NONE).expect("close");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            uvm_unmap(map, va, va + len);
+            assert_eq!(pg.wire_count(), 0);
+            assert_eq!(
+                UVMEXP.wired.load(Mem::Relaxed),
+                wired,
+                "as before the mlock"
+            );
+        }
+        drop(uobj);
+        uvmspace_free(vm);
     }
 
     /// `uvm_map_inentry` with `uvm_map_inentry_sp`: a stack pointer in a `MAP_STACK` entry

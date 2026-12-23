@@ -142,6 +142,11 @@
 //!   structure in place: the new limits are built as a value and placed by
 //!   `lim_write_commit` ([`PlimitRef::new`]), so a published `plimit` is never written; one
 //!   pool item per `setrlimit(2)` call, the same limits for userland.
+//! - `setrlimit(2)` that raises RLIMIT_STACK answers `ENOMEM`, and the limit stays, when the
+//!   new part of the stack cannot be opened: under `mlockall(MCL_FUTURE)` opening it wires it,
+//!   and that would pass RLIMIT_MEMLOCK or `wiredmax`. The C ignores `uvm_map_protect`'s error
+//!   and raises the limit alone (docs/OPENBSD_BUGS.md row 1036, decision 72). Its other errors
+//!   are ignored, as in the C.
 //!
 //! ## Redesign
 //! - `struct plimit` handed around as LZ's `&'static Plimit` (`lim_copy` returns it,
@@ -1252,7 +1257,7 @@ pub fn dosetrlimit<G: ProcGlue>(p: &Thread<G>, which: u32, lim: Rlimit) -> Resul
             };
             let addr = trunc_page(addr);
             let size = round_page(size);
-            let _ = crate::vm::map::uvm_map_protect(
+            let moved = crate::vm::map::uvm_map_protect(
                 p,
                 &vm.vm_map,
                 addr,
@@ -1262,6 +1267,11 @@ pub fn dosetrlimit<G: ProcGlue>(p: &Thread<G>, which: u32, lim: Rlimit) -> Resul
                 false,
                 false,
             );
+            // Only this error is the caller's to know: the stack it asks for would be wired
+            // past RLIMIT_MEMLOCK (mlockall(MCL_FUTURE)), so the limit stays with it.
+            if moved == Err(Errno::ENOMEM) {
+                return Err(Errno::ENOMEM);
+            }
         }
     }
 
@@ -1380,6 +1390,64 @@ mod tests {
         assert_eq!(l.pl_rlimit[RLIMIT_RSS].rlim_max, 1 << 30);
         assert_eq!(l.pl_rlimit[RLIMIT_MEMLOCK].rlim_max, 64 * 1024 * 4096);
         assert_eq!(l.pl_rlimit[RLIMIT_MEMLOCK].rlim_cur, 64 * 1024 * 4096 / 3);
+    }
+
+    /// Row 1036: under `mlockall(MCL_FUTURE)` a stack limit raised past `RLIMIT_MEMLOCK` is
+    /// `ENOMEM`: neither the limit nor the stack's protection changes. Within it, both do.
+    #[test]
+    fn a_stack_that_may_not_be_wired_keeps_its_limit() {
+        use crate::vm::map::{
+            UVM_ET_STACK, uvm_map_checkprot, uvm_map_pageable_all, uvm_map_protect, uvm_mapanon,
+            uvmspace_free,
+        };
+        use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_STACK, uvm_mapflag};
+        use hal::vm::uvmexp::UVMEXP;
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, MCL_FUTURE};
+        const PAGE: usize = 4096;
+        let _g = crate::vm::map::tests::setup();
+        let vm = crate::vm::map::tests::user_vmspace();
+        let p = crate::vm::map::tests::thread(213);
+        let rw = PROT_READ | PROT_WRITE;
+        let limits = |stack: usize, lock: usize| {
+            let mut l = lim_startup(7030, 1 << 30, 4096);
+            l.pl_rlimit[RLIMIT_STACK].rlim_cur = (stack * PAGE) as u64;
+            l.pl_rlimit[RLIMIT_MEMLOCK].rlim_cur = (lock * PAGE) as u64;
+            drop(p.process().set_limit(PlimitRef::new(l)));
+        };
+        // A stack as exec leaves one: the whole of it closed, the soft limit's part open.
+        let top = vm.vm_minsaddr.load(Ordering::Relaxed);
+        let mut base = top - 16 * PAGE;
+        let how = UVM_FLAG_FIXED | UVM_FLAG_STACK | UVM_FLAG_COPYONW;
+        let flags = uvm_mapflag(PROT_NONE, rw, MAP_INHERIT_COPY, MADV_NORMAL, how);
+        uvm_mapanon(&vm.vm_map, &mut base, 16 * PAGE, 0, flags).expect("the stack");
+        let (map, open) = (&vm.vm_map, top - 4 * PAGE);
+        uvm_map_protect(p, map, open, top, rw, UVM_ET_STACK, false, false).expect("open");
+        drop(p.set_vmspace(Some(vm.clone())));
+        uvm_map_pageable_all(map, MCL_FUTURE, 0, None).expect("mlockall(MCL_FUTURE)");
+        let wired = UVMEXP.wired.load(Ordering::Relaxed);
+        let max = UVMEXP.wiredmax.swap(wired + 100, Ordering::Relaxed);
+
+        let is_open = |pages: usize| {
+            let g = map.lock_read();
+            uvm_map_checkprot(&g, top - pages * PAGE, top, rw)
+        };
+        let raise = |pages: usize| {
+            let mut l = p.process().limit().expect("limits").pl_rlimit[RLIMIT_STACK];
+            l.rlim_cur = (pages * PAGE) as u64;
+            dosetrlimit(p, RLIMIT_STACK as u32, l)
+        };
+        limits(4, 3);
+        let refused = (raise(8), p.lim_cur(RLIMIT_STACK), is_open(4), is_open(5));
+        limits(4, 4);
+        let raised = (raise(8), p.lim_cur(RLIMIT_STACK), is_open(8), is_open(9));
+        let lowered = (raise(4), p.lim_cur(RLIMIT_STACK), is_open(4), is_open(5));
+        drop(p.set_vmspace(None));
+        uvmspace_free(vm);
+        UVMEXP.wiredmax.store(max, Ordering::Relaxed);
+        let four = (4 * PAGE) as u64;
+        assert_eq!(refused, (Err(Errno::ENOMEM), four, true, false));
+        assert_eq!(raised, (Ok(()), 2 * four, true, false));
+        assert_eq!(lowered, (Ok(()), four, true, false));
     }
 
     #[test]
