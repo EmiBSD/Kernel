@@ -305,6 +305,23 @@ pub(crate) fn smoke2(boot: &Boot<'_>, mut plan: Plan) -> Result<()> {
     }
 }
 
+/// The `--reject` lines that end a run as soon as either VM prints one: the machine that did
+/// is gone, and the other would wait for it until the time limit.
+const FATAL: [&str; 2] = ["panic:", "splassert:"];
+
+/// How long a run goes on after a [`FATAL`] line, for the console to print the rest.
+const TRACE_GRACE: Duration = Duration::from_secs(10);
+
+/// The [`FATAL`] lines of `rejects` that `serial` holds.
+fn fatal<'a>(serial: &str, rejects: &[&'a str]) -> Vec<&'a str> {
+    let fatal: Vec<&str> = rejects
+        .iter()
+        .copied()
+        .filter(|r| FATAL.contains(r))
+        .collect();
+    boot::rejected(serial, &fatal)
+}
+
 /// How many times [`smoke2`] boots its two VMs when QEMU finds a link port taken.
 /// [`free_udp_ports`] releases the ports it found before QEMU binds them, so another process
 /// (another `smoke2` of `smoke-all`, or any program asking for an ephemeral port) may take one
@@ -408,6 +425,8 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
     // Poll both VMs until both are done, one failed or the time is up.
     let mut failure: Option<String> = None;
     let mut heartbeat = boot::Heartbeat::new();
+    let rejects: Vec<&str> = plan.rejects.iter().map(String::as_str).collect();
+    let mut died: Option<(Instant, String)> = None;
     loop {
         let bytes: usize = vms
             .iter()
@@ -458,6 +477,22 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
                 ));
             }
         }
+        if died.is_none() {
+            died = vms.iter().find_map(|vm| {
+                let seen = fatal(&String::from_utf8_lossy(&vm.snapshot()), &rejects);
+                (!seen.is_empty()).then(|| {
+                    let lines = seen.join(" | ");
+                    let what = format!("vm {}: REJECTED line(s) seen: {lines}", vm.tag);
+                    (Instant::now(), what)
+                })
+            });
+        }
+        if died
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= TRACE_GRACE)
+        {
+            break;
+        }
         if failure.is_some() || vms.iter().all(|v| v.done_at.is_some()) {
             break;
         }
@@ -479,7 +514,10 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
 
     kill_all(&mut vms);
     let elapsed = started.elapsed().as_secs_f32();
-    let rejects: Vec<&str> = plan.rejects.iter().map(String::as_str).collect();
+    // The line that killed a machine says more than what followed from it.
+    if let Some((_, what)) = died {
+        failure = Some(what);
+    }
     let mut outputs: Vec<(String, String)> = Vec::new();
     for vm in &mut vms {
         drop(vm.stdin.take());
@@ -708,6 +746,20 @@ mod tests {
             "dgram,id=n1,local.type=inet,local.host=127.0.0.1,local.port=1111,\
              remote.type=inet,remote.host=127.0.0.1,remote.port=2222"
         );
+    }
+
+    #[test]
+    fn fatal_lines_are_the_rejected_ones_that_kill_a_machine() {
+        let rejects = ["uptime went backwards", "panic:", "splassert:"];
+        for (serial, want) in [
+            ("boot\nok\n", vec![]),
+            ("uptime went backwards by 1 ns\n", vec![]),
+            ("x\npanic: attempt to add with overflow\n", vec!["panic:"]),
+            ("splassert: yield: want 0 have 4\n", vec!["splassert:"]),
+        ] {
+            assert_eq!(fatal(serial, &rejects), want, "{serial}");
+        }
+        assert!(fatal("panic: x\n", &[]).is_empty());
     }
 
     #[test]
