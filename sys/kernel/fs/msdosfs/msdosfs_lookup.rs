@@ -111,7 +111,9 @@
 //!   `None`) and sets it to `None` when `deget` fails, as `deget` NULLs it in the C.
 //! - `dosdirempty` returns `bool` (the C's 1 and 0).
 //! - `doscheckpath`'s `DIAGNOSTIC` check that both denodes are on one file system is behind
-//!   feature `diagnostic`.
+//!   feature `diagnostic`. Of a target in a cycle of `..` entries (a damaged or a crafted disk)
+//!   it is `EINVAL` with a line on the console; the C walks for ever, with the kernel lock
+//!   held (docs/OPENBSD_BUGS.md, row 1019).
 //! - The `MSDOSFS_DEBUG` `printf`s are left out: the option is not in GENERIC and has no
 //!   feature here.
 //!
@@ -140,6 +142,7 @@ use crate::base::prf::printf;
 use crate::fs::bio::{bread, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
+use crate::fs::lookup::DotdotGuard;
 use crate::fs::msdosfs::bpb::getushort;
 use crate::fs::msdosfs::denode::{Denode, DenodeRef, MSDOSFSROOT_OFS, de_externalize, vtode};
 use crate::fs::msdosfs::direntry::{
@@ -886,6 +889,7 @@ pub fn doscheckpath<G: ProcGlue>(source: &Denode<G>, target: DenodeRef<G>) -> Re
             break 'out Ok(());
         }
 
+        let mut guard = DotdotGuard::new(target.de_StartCluster.get());
         loop {
             let Some(d) = dep.as_ref() else {
                 break 'out Ok(());
@@ -929,6 +933,9 @@ pub fn doscheckpath<G: ProcGlue>(source: &Denode<G>, target: DenodeRef<G>) -> Re
             }
             if let Some(b) = bp.take() {
                 brelse(b);
+            }
+            if let Err(e) = guard.step(scn) {
+                break 'out Err(e);
             }
             // NOTE: deget() clears dep on error
             match deget(&pmp, scn, 0) {

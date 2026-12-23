@@ -94,10 +94,25 @@
 //!   `NOCRED`/`FSCRED` where the C would follow a bad pointer.
 //! - `getblk(..., 0, INFSLP)` "never fails" in C; here it is `bio::getblk_wait`, which
 //!   repeats the call until it yields the buffer.
-//! - The `goto`s of `msdosfs_create`, `msdosfs_write`, `msdosfs_rename`, `msdosfs_mkdir`,
-//!   `msdosfs_rmdir` and `msdosfs_readdir` are labeled blocks; `msdosfs_rename`'s `bad`,
-//!   `bad1` and `out` are the [`RenameExit`] its body ends with, `abortit` is the UFS
-//!   layer's `rename_abortit` (the same label).
+//! - The `goto`s of `msdosfs_create`, `msdosfs_write`, `msdosfs_mkdir`, `msdosfs_rmdir` and
+//!   `msdosfs_readdir` are labeled blocks; `msdosfs_rename`'s `abortit` is the UFS layer's
+//!   `rename_abortit` (the same label).
+//! - [`msdosfs_rename`] is safe against other threads, where the C's is not
+//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1033). The C locks the source with
+//!   the target locked, and then the source's directory with the target's locked, whichever is
+//!   above; it uses the target's vnode and slot as `namei` found them, though it slept with
+//!   the directory unlocked; and it removes the target before it knows whether the source is
+//!   still there. So another process's timing hangs the machine, panics it ("lost dir entry"),
+//!   writes over an entry made meanwhile, or loses the target of a rename that is not made.
+//!   Here:
+//!   - a rename across directories holds the mount's rename lock, and locks the directory
+//!     above first ([`rename_order`]); the target is let go before the source is locked;
+//!   - both names are looked up again under those locks, which are held until the last write:
+//!     a name that is another vnode's by then makes the whole call again (`ERESTART`) and a
+//!     source that is gone is `ENOENT` (the C answers 0), nothing written in both;
+//!   - the root of a file system mounted in the source's directory is `EINVAL`;
+//!   - the `..` entries above the target are read for a plain file as well, to learn that
+//!     order; so a damaged one fails such a rename too (`ENOTDIR`, `EIO`).
 //! - `msdosfs_readdir` copies the `struct dirent` out as its bytes (`fs::subr`'s
 //!   `dirent_uiomove`, the same layout and the same `d_reclen` bytes as `uiomove(&dirbuf,
 //!   dirbuf.d_reclen, uio)`; cd9660's `readdir` shares it since N5.8c2).
@@ -146,12 +161,15 @@
 //!   wrap at 32 bits where the C's `uint32_t` does (`cn + 1`, `de_FileSize - offset`, the
 //!   readdir and read sizes `min`ed as `u_int`); `msdosfs_bmaparray` divides `MAXBSIZE` by the
 //!   mount's `f_iosize`, as the C (a mount's statistics are set before any `bmap`).
+//! - The C's one body of `msdosfs_rename` is [`rename_source`], [`rename_order`],
+//!   [`rename_locked`], [`rename_target`] and [`rename_entries`], each of which undoes its own
+//!   locks on every return, where the C's labels do; the four references go at the one end.
 //! - Cost against the C: the same calls in the same order; no lock and no spl of its own but
-//!   `msdosfs_strategy`'s `biodone`. 0 `unsafe` (LZ: 8).
+//!   `msdosfs_strategy`'s `biodone`. A rename makes two more lookups and, across directories,
+//!   takes the rename lock and walks up from the target once more. 0 `unsafe` (LZ: 8).
 
 use core::marker::PhantomData;
 
-use hal::mem::malloc::MArc;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, DT_REG, Dirent, MAXNAMLEN, dirent_size};
@@ -181,7 +199,8 @@ use crate::fs::bio::{
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
-use crate::fs::lookup::vfs_relookup;
+use crate::fs::lookup::{vfs_rename_lock, vfs_rename_source, vfs_rename_target};
+use crate::fs::mount::vfs_rename_enter;
 use crate::fs::msdosfs::bpb::{getulong, getushort, putushort};
 use crate::fs::msdosfs::denode::{
     DE_ACCESS, DE_CREATE, DE_MODIFIED, DE_RENAME, DE_UPDATE, Denode, DenodeRef, FC_LASTFC,
@@ -204,15 +223,15 @@ use crate::fs::msdosfs::msdosfs_lookup::{
     uniqdosname, winentry_at,
 };
 use crate::fs::msdosfs::msdosfsmount::{
-    cntobn, de_clcount, de_cluster, de_cn2bn, de_cn2off, roottobn, vfstomsdosfs,
+    cntobn, de_clcount, de_cluster, de_cn2bn, de_cn2off, roottobn,
 };
-use crate::fs::namei::{ISDOTDOT, LOCKLEAF, LOCKPARENT, MODMASK, SAVESTART};
-use crate::fs::subr::{dirent_uiomove, vaccess, vflushbuf, vput, vrele};
+use crate::fs::namei::{ISDOTDOT, SAVESTART};
+use crate::fs::subr::{dirent_uiomove, vaccess, vflushbuf, vput, vref, vrele};
 use crate::fs::ufs::ufs::ufs_lookup::vmount;
 use crate::fs::ufs::ufs::ufs_vnops::{Abort, pnbuf_free, rdonly, rename_abortit, ucred};
 use crate::fs::vnode::{
-    IO_APPEND, IO_SYNC, IO_UNIT, LK_EXCLUSIVE, LK_RETRY, LK_RWFLAGS, VA_UTIMES_CHANGE,
-    VA_UTIMES_NULL, VBLK, VCHR, VDIR, VN_KNOTE, VNON, VNOVAL, VREG, VWRITE, Vattr, Vnode, vn_lock,
+    IO_APPEND, IO_SYNC, IO_UNIT, LK_RWFLAGS, VA_UTIMES_CHANGE, VA_UTIMES_NULL, VBLK, VCHR, VDIR,
+    VN_KNOTE, VNON, VNOVAL, VREG, VROOT, VWRITE, Vattr, Vnode,
 };
 use crate::fs::vnops::vn_fsizechk;
 use crate::fs::vops::{
@@ -226,17 +245,6 @@ use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
 
 /// `sizeof(struct direntry)`.
 const DIRENTRY_SIZE: u32 = Direntry::SIZE as u32;
-
-/// How `msdosfs_rename` leaves its body: the C's labels it jumps to (or falls into).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RenameExit {
-    /// `bad:`: unlock the source, release its directory, then `bad1`.
-    Bad,
-    /// `bad1:`: release the target (if still held) and the target directory, then `out`.
-    Bad1,
-    /// `out:`: clear `DE_RENAME` and release the source.
-    Out,
-}
 
 /// `msdosfs_vops`: the vnode operations vector of msdos vnodes (the glue's
 /// `MsdosfsTables::vops`, one address).
@@ -1044,10 +1052,10 @@ pub fn msdosfs_link<G: ProcGlue>(dvp: &'static Vnode<G>, cnp: &mut Cn<'_, G>) ->
 /// On entry: source's parent directory is unlocked; source file or directory is unlocked;
 /// destination's parent directory is locked; destination file or directory is locked if it
 /// exists. On exit: all denodes should be released.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the C's one function, its labels kept as the exits of one body"
-)]
+///
+/// A denode's identity is its directory slot, so nothing is written until both directories and
+/// both files are locked and each name is still its file's ([`rename_locked`], the module's
+/// `## Deviations`).
 pub fn msdosfs_rename<G: ProcGlue>(
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
@@ -1056,11 +1064,6 @@ pub fn msdosfs_rename<G: ProcGlue>(
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
 ) -> Result<(), Errno> {
-    let mut tvp = tvp;
-    let a_fvp = fvp;
-    let mut fvp = fvp;
-    let mut doingdirectory = false;
-    let mut newparent = false;
     // `goto abortit`: abort both lookups, release every vnode, return the error.
     macro_rules! abortit {
         ($e:expr) => {
@@ -1078,8 +1081,6 @@ pub fn msdosfs_rename<G: ProcGlue>(
         };
     }
 
-    let pmp = vfstomsdosfs(vmount(fdvp));
-
     #[cfg(feature = "diagnostic")]
     if tcnp.cn_flags & crate::fs::namei::HASBUF == 0
         || fcnp.cn_flags & crate::fs::namei::HASBUF == 0
@@ -1093,288 +1094,331 @@ pub fn msdosfs_rename<G: ProcGlue>(
     {
         abortit!(Err(Errno::EXDEV));
     }
+    // The root of a mounted file system: its name is in the directory it covers, of another
+    // file system, and everything the target is in is below it.
+    if fmp != fdvp.mount().map(core::ptr::from_ref) {
+        abortit!(Err(Errno::EINVAL));
+    }
 
     // If source and dest are the same, do nothing.
     if tvp.is_some_and(|t| core::ptr::eq(t, fvp)) {
         abortit!(Ok(()));
     }
 
-    if let Err(e) = vn_lock(fvp, LK_EXCLUSIVE | LK_RETRY) {
-        abortit!(Err(e));
-    }
-    let dp = vtode(fdvp);
-    let ip = vtode(fvp);
+    // Let the target go: from here on nothing is locked but what each step locks. The rename
+    // lock is for any two directories, since both are locked at once.
+    let crossing = !core::ptr::eq(fdvp, tdvp);
+    let unlock = || {
+        if let Some(t) = tvp
+            && !core::ptr::eq(t, tdvp)
+        {
+            let _ = vop_unlock(t);
+        }
+        let _ = vop_unlock(tdvp);
+    };
+    let _moving = if crossing {
+        Some(vfs_rename_enter(vmount(tdvp), unlock))
+    } else {
+        unlock();
+        None
+    };
 
+    let mut tvp = tvp;
+    let done = match rename_source(fdvp, fvp, fcnp, tcnp, crossing) {
+        Ok((ip, from)) => {
+            let done = rename_order(&ip, &from, fdvp, tdvp, crossing).and_then(|source_first| {
+                rename_locked(&ip, source_first, fdvp, fvp, fcnp, tdvp, &mut tvp, tcnp)
+            });
+            ip.clr_flag(DE_RENAME);
+            done
+        }
+        Err(e) => Err(e),
+    };
+    // out:
+    for vp in [Some(fvp), Some(fdvp), tvp, Some(tdvp)]
+        .into_iter()
+        .flatten()
+    {
+        vrele(vp);
+    }
+    done
+}
+
+/// The source's checks of [`msdosfs_rename`]: `fvp` is still the name's vnode and may be
+/// renamed, and a directory is marked `DE_RENAME`: `rmdir` and another rename refuse it from
+/// here on. `fdvp` and `fvp` are locked for it and unlocked on every return. The denodes of
+/// both.
+fn rename_source<G: ProcGlue>(
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    fcnp: &mut Cn<'_, G>,
+    tcnp: &mut Cn<'_, G>,
+    crossing: bool,
+) -> Result<(DenodeRef<G>, DenodeRef<G>), Errno> {
     // Be sure we are not renaming ".", "..", or an alias of ".". This leads to a crippled
     // directory tree. It's pretty tough to do a "ls" or "pwd" with the "." directory entry
     // missing, and "cd .." doesn't work if the ".." entry is missing.
-    if ip.de_Attributes.get() & ATTR_DIRECTORY != 0 {
-        // Avoid ".", "..", and aliases of "." for obvious reasons.
-        if (fcnp.namelen() == 1 && fcnp.name().first() == Some(&b'.'))
-            || MArc::ptr_eq(&dp, &ip)
-            || fcnp.cn_flags & ISDOTDOT != 0
-            || tcnp.cn_flags & ISDOTDOT != 0
-            || ip.de_flag.get() & DE_RENAME != 0
-        {
-            let _ = vop_unlock(fvp);
-            abortit!(Err(Errno::EINVAL));
-        }
-        ip.set_flag(DE_RENAME);
-        doingdirectory = true;
+    if core::ptr::eq(fdvp, fvp)
+        || (fcnp.namelen() == 1 && fcnp.name() == b".")
+        || fcnp.cn_flags & ISDOTDOT != 0
+    {
+        return Err(Errno::EINVAL);
     }
-    VN_KNOTE(fdvp, NOTE_WRITE); // XXX right place?
+    vfs_rename_source(fdvp, fvp, fcnp)?;
 
-    // When the target exists, both the directory and target vnodes are returned locked.
-    let mut dp = vtode(tdvp);
-    let mut xp: Option<DenodeRef<G>> = tvp.map(vtode);
-    // Remember direntry place to use for destination
-    let to_diroffset = dp.de_fndoffset.get();
-    let to_count = dp.de_fndcnt.get();
+    let ip = vtode(fvp);
+    let done = 'checks: {
+        if ip.de_Attributes.get() & ATTR_DIRECTORY != 0 {
+            if tcnp.cn_flags & ISDOTDOT != 0 || ip.de_flag.get() & DE_RENAME != 0 {
+                break 'checks Err(Errno::EINVAL);
+            }
+            // Also the user must have write permission in the source so as to be able to
+            // change "..".
+            if crossing && let Err(e) = vop_access(fvp, VWRITE, tcnp.cn_cred, tcnp.proc()) {
+                break 'checks Err(e);
+            }
+            ip.set_flag(DE_RENAME);
+        }
+        VN_KNOTE(fdvp, NOTE_WRITE); // XXX right place?
+        Ok(())
+    };
+    let from = vtode(fdvp);
+    let _ = vop_unlock(fvp);
+    let _ = vop_unlock(fdvp);
+    done.map(|()| (ip, from))
+}
 
+/// Whether [`rename_locked`] locks the source's directory (`from`, of `fdvp`) before the
+/// target's: the one above the other comes first, as in a lookup; `EINVAL` when the target is
+/// below the source itself. The rename lock keeps the answer true.
+fn rename_order<G: ProcGlue>(
+    ip: &DenodeRef<G>,
+    from: &DenodeRef<G>,
+    fdvp: &'static Vnode<G>,
+    tdvp: &'static Vnode<G>,
+    crossing: bool,
+) -> Result<bool, Errno> {
+    if !crossing {
+        return Ok(false);
+    }
     // If ".." must be changed (ie the directory gets a new parent) then the source directory
     // must not be in the directory hierarchy above the target, as this would orphan
-    // everything below the source directory. Also the user must have write permission in the
-    // source so as to be able to change "..". We must repeat the call to namei, as the parent
-    // directory is unlocked by the call to doscheckpath().
-    let mut error = vop_access(fvp, VWRITE, tcnp.cn_cred, tcnp.proc());
-    let _ = vop_unlock(fvp);
-    if vtode(fdvp).de_StartCluster.get() != vtode(tdvp).de_StartCluster.get() {
-        newparent = true;
+    // everything below the source directory.
+    if ip.de_Attributes.get() & ATTR_DIRECTORY != 0 {
+        rename_checkpath(ip, tdvp)?;
     }
-    vrele(fdvp);
+    // doscheckpath() ends at the root without comparing it.
+    if fdvp.flag() & VROOT != 0 {
+        return Ok(true);
+    }
+    match rename_checkpath(from, tdvp) {
+        Ok(()) => Ok(false),
+        Err(Errno::EINVAL) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
 
-    let exit: RenameExit = 'body: {
-        if doingdirectory && newparent {
-            if error.is_err() {
-                // write access check above
-                break 'body RenameExit::Bad1;
-            }
-            if xp.is_some()
-                && let Some(t) = tvp
-            {
-                vput(t);
-            }
-            // doscheckpath() vput()'s dp, so we have to do a relookup afterwards
-            error = doscheckpath(&ip, dp);
-            if error.is_err() {
-                break 'body RenameExit::Out;
-            }
-            if tcnp.cn_flags & SAVESTART == 0 {
-                kpanic(format_args!("msdosfs_rename: lost to startdir"));
-            }
-            let mut ntvp = None;
-            error = vfs_relookup(tdvp, &mut ntvp, tcnp);
-            if error.is_err() {
-                break 'body RenameExit::Out;
-            }
-            tvp = ntvp;
-            dp = vtode(tdvp);
-            xp = tvp.map(vtode);
+/// [`doscheckpath`] of `tdvp`, unlocked before and after, its reference kept: `ENOENT` when
+/// the directory was removed, whatever the walk made of it.
+fn rename_checkpath<G: ProcGlue>(source: &Denode<G>, tdvp: &'static Vnode<G>) -> Result<(), Errno> {
+    vfs_rename_lock(tdvp)?;
+    let dp = vtode(tdvp);
+    if dp.de_refcnt.get() == 0 {
+        let _ = vop_unlock(tdvp);
+        return Err(Errno::ENOENT);
+    }
+    // doscheckpath() vput()'s it.
+    vref(tdvp);
+    match doscheckpath(source, dp.clone()) {
+        Err(_) if dp.de_refcnt.get() == 0 => Err(Errno::ENOENT),
+        done => done,
+    }
+}
+
+/// Locks both directories, the target and the source, in that order but for the source's
+/// directory when it is above the target's (`source_first`); looks both names up again,
+/// makes the target's checks and moves the entry. All are unlocked on every return. `tvp` is
+/// taken when its entry is removed, and released there.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the C's arguments of VOP_RENAME, the source's denode and the order"
+)]
+fn rename_locked<G: ProcGlue>(
+    ip: &DenodeRef<G>,
+    source_first: bool,
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    fcnp: &mut Cn<'_, G>,
+    tdvp: &'static Vnode<G>,
+    tvp: &mut Option<&'static Vnode<G>>,
+    tcnp: &mut Cn<'_, G>,
+) -> Result<(), Errno> {
+    if source_first {
+        vfs_rename_lock(fdvp)?;
+    }
+    let done = 'locked: {
+        if let Err(e) = vfs_rename_target(tdvp, *tvp, tcnp) {
+            break 'locked Err(e);
         }
-
+        // Remember direntry place to use for destination: the source's lookup may be in the
+        // same directory.
+        let dp = vtode(tdvp);
+        let to = (dp.de_fndoffset.get(), dp.de_fndcnt.get());
         VN_KNOTE(tdvp, NOTE_WRITE);
 
-        if let Some(x) = xp.take() {
-            // Target must be empty if a directory and have no links to it. Also, ensure
-            // source and target are compatible (both directories, or both not directories).
-            if x.de_Attributes.get() & ATTR_DIRECTORY != 0 {
-                if !dosdirempty(&x) {
-                    error = Err(Errno::ENOTEMPTY);
-                    xp = Some(x);
-                    break 'body RenameExit::Bad1;
-                }
-                if !doingdirectory {
-                    error = Err(Errno::ENOTDIR);
-                    xp = Some(x);
-                    break 'body RenameExit::Bad1;
-                }
-                cache_purge(tdvp);
-            } else if doingdirectory {
-                error = Err(Errno::EISDIR);
-                xp = Some(x);
-                break 'body RenameExit::Bad1;
-            }
-            error = removede(&dp, &x);
-            if error.is_err() {
-                xp = Some(x);
-                break 'body RenameExit::Bad1;
-            }
-            let t = x.detov();
-            drop(x);
-            VN_KNOTE(t, NOTE_DELETE);
-            vput(t);
+        // With no name written yet, a source that is gone or another's changes nothing.
+        let mut done = rename_target(ip, *tvp);
+        if done.is_ok() {
+            done = vfs_rename_source(fdvp, fvp, fcnp);
         }
-
-        // Convert the filename in tcnp into a dos filename. We copy this into the denode and
-        // directory entry for the destination file/directory.
-        let mut toname = [0u8; 11];
-        error = uniqdosname(&vtode(tdvp), tcnp, &mut toname);
-        if error.is_err() {
-            break 'body RenameExit::Bad1;
+        if done.is_ok() {
+            done = rename_entries(ip, fdvp, fvp, tdvp, tvp, tcnp, to);
+            let _ = vop_unlock(fvp);
+            let _ = vop_unlock(fdvp);
         }
-
-        // Since from wasn't locked at various places above, have to do a relookup here.
-        fcnp.cn_flags &= !MODMASK;
-        fcnp.cn_flags |= LOCKPARENT | LOCKLEAF;
-        if fcnp.cn_flags & SAVESTART == 0 {
-            kpanic(format_args!("msdosfs_rename: lost from startdir"));
+        if let Some(t) = *tvp {
+            let _ = vop_unlock(t);
         }
-        if !newparent {
-            let _ = vop_unlock(tdvp);
-        }
-        let mut nfvp = None;
-        let _ = vfs_relookup(fdvp, &mut nfvp, fcnp);
-        let Some(nfvp) = nfvp else {
-            // From name has disappeared.
-            if doingdirectory {
-                kpanic(format_args!("rename: lost dir entry"));
-            }
-            vrele(a_fvp);
-            if newparent {
-                let _ = vop_unlock(tdvp);
-            }
-            vrele(tdvp);
-            return Ok(());
-        };
-        fvp = nfvp;
-        let x = vtode(fvp);
-        let zp = vtode(fdvp);
-        let from_diroffset = zp.de_fndoffset.get();
-
-        // Ensure that the directory entry still exists and has not changed till now. If the
-        // source is a file the entry may have been unlinked or renamed. In either case there
-        // is no further work to be done. If the source is a directory then it cannot have
-        // been rmdir'ed or renamed; this is prohibited by the DE_RENAME flag.
-        if MArc::ptr_eq(&x, &ip) {
-            vrele(fvp);
-
-            // First write a new entry in the destination directory and mark the entry in the
-            // source directory as deleted. Then move the denode to the correct hash chain for
-            // its new location in the filesystem. And, if we moved a directory, then update
-            // its .. entry to point to the new parent directory.
-            let oldname = ip.name();
-            ip.set_name(&toname); // update denode
-            dp.de_fndoffset.set(to_diroffset);
-            dp.de_fndcnt.set(to_count);
-            error = createde(&ip, &dp, None, tcnp);
-            if error.is_err() {
-                ip.set_name(&oldname);
-                if newparent {
-                    let _ = vop_unlock(fdvp);
-                }
-                break 'body RenameExit::Bad;
-            }
-            ip.de_refcnt.set(ip.de_refcnt.get().wrapping_add(1));
-            zp.de_fndoffset.set(from_diroffset);
-            error = removede(&zp, &ip);
-            if error.is_err() {
-                // XXX should really panic here, fs is corrupt
-                if newparent {
-                    let _ = vop_unlock(fdvp);
-                }
-                break 'body RenameExit::Bad;
-            }
-
-            cache_purge(fvp);
-
-            if !doingdirectory {
-                let mut dirclust = ip.de_dirclust.get();
-                error = pcbmap(
-                    &dp,
-                    de_cluster(&pmp, to_diroffset),
-                    None,
-                    Some(&mut dirclust),
-                    None,
-                );
-                ip.de_dirclust.set(dirclust);
-                if error.is_err() {
-                    // XXX should really panic here, fs is corrupt
-                    if newparent {
-                        let _ = vop_unlock(fdvp);
-                    }
-                    break 'body RenameExit::Bad;
-                }
-                ip.de_diroffset.set(to_diroffset);
-                if ip.de_dirclust.get() != MSDOSFSROOT {
-                    ip.de_diroffset.set(ip.de_diroffset.get() & pmp.pm_crbomask);
-                }
-            }
-            reinsert(ip.as_pin());
-            if newparent {
-                let _ = vop_unlock(fdvp);
-            }
-        } else {
-            if doingdirectory {
-                kpanic(format_args!("rename: lost dir entry"));
-            }
-            vrele(a_fvp);
-            if newparent {
-                let _ = vop_unlock(fdvp);
-            }
-        }
-
-        // If we moved a directory to a new parent directory, then we must fixup the ".."
-        // entry in the moved directory.
-        if doingdirectory && newparent {
-            let cn = ip.de_StartCluster.get();
-            if cn == MSDOSFSROOT {
-                // this should never happen
-                kpanic(format_args!(
-                    "msdosfs_rename: updating .. in root directory?"
-                ));
-            }
-            let bn = cntobn(&pmp, cn);
-            let (mut bp, r) = bread(&pmp.pm_devvp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32);
-            if let Err(e) = r {
-                // XXX should really panic here, fs is corrupt
-                error = Err(e);
-                brelse(bp);
-                break 'body RenameExit::Bad;
-            }
-            let dotdot = Direntry::SIZE;
-            let mut dot = entry_at(bp.bytes(), 0);
-            let mut dd = entry_at(bp.bytes(), dotdot);
-            putushort(&mut dot.deStartCluster, cn as u16);
-            let mut pcl = dp.de_StartCluster.get();
-            if fat32(&pmp) && pcl == pmp.pm_rootdirblk {
-                pcl = 0;
-            }
-            putushort(&mut dd.deStartCluster, pcl as u16);
-            if fat32(&pmp) {
-                putushort(&mut dot.deHighClust, (cn >> 16) as u16);
-                putushort(&mut dd.deHighClust, (pcl >> 16) as u16);
-            }
-            entry_put(bp.data(), 0, &dot);
-            entry_put(bp.data(), dotdot, &dd);
-            error = bwrite(bp);
-            if error.is_err() {
-                // XXX should really panic here, fs is corrupt
-                break 'body RenameExit::Bad;
-            }
-        }
-
-        VN_KNOTE(fvp, NOTE_RENAME);
-        RenameExit::Bad
+        let _ = vop_unlock(tdvp);
+        done
     };
+    if source_first {
+        let _ = vop_unlock(fdvp);
+    }
+    done
+}
 
-    if exit == RenameExit::Bad {
-        // bad:
-        let _ = vop_unlock(fvp);
-        vrele(fdvp);
-    }
-    if exit != RenameExit::Out {
-        // bad1:
-        if xp.is_some()
-            && let Some(t) = tvp
-        {
-            vput(t);
+/// Target must be empty if a directory and have no links to it. Also, ensure source and
+/// target are compatible (both directories, or both not directories). An empty directory is
+/// not above the source's either, so that one may be locked after it.
+fn rename_target<G: ProcGlue>(ip: &Denode<G>, tvp: Option<&'static Vnode<G>>) -> Result<(), Errno> {
+    let Some(tvp) = tvp else {
+        return Ok(());
+    };
+    let doingdirectory = ip.de_Attributes.get() & ATTR_DIRECTORY != 0;
+    let x = vtode(tvp);
+    if x.de_Attributes.get() & ATTR_DIRECTORY != 0 {
+        if !dosdirempty(&x) {
+            return Err(Errno::ENOTEMPTY);
         }
-        vput(tdvp);
+        if !doingdirectory {
+            return Err(Errno::ENOTDIR);
+        }
+    } else if doingdirectory {
+        return Err(Errno::EISDIR);
     }
-    // out:
-    ip.clr_flag(DE_RENAME);
-    vrele(fvp);
-    error
+    Ok(())
+}
+
+/// The writes of [`msdosfs_rename`], both directories and both files locked: the target's
+/// entry goes, the source's is written at `to` (the target's slot and its long name entries)
+/// and then removed where it was, the denode moves to its new slot, and a directory's `..`
+/// follows.
+fn rename_entries<G: ProcGlue>(
+    ip: &DenodeRef<G>,
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    tdvp: &'static Vnode<G>,
+    tvp: &mut Option<&'static Vnode<G>>,
+    tcnp: &mut Cn<'_, G>,
+    to: (u32, i32),
+) -> Result<(), Errno> {
+    let pmp = &ip.de_pmp;
+    let dp = vtode(tdvp);
+    let zp = vtode(fdvp);
+    let (to_diroffset, to_count) = to;
+    let from_diroffset = zp.de_fndoffset.get();
+    let doingdirectory = ip.de_Attributes.get() & ATTR_DIRECTORY != 0;
+
+    if let Some(t) = *tvp {
+        if doingdirectory {
+            cache_purge(tdvp);
+        }
+        dp.de_fndoffset.set(to_diroffset);
+        removede(&dp, &vtode(t))?;
+        VN_KNOTE(t, NOTE_DELETE);
+        *tvp = None;
+        vput(t);
+    }
+
+    // Convert the filename in tcnp into a dos filename. We copy this into the denode and
+    // directory entry for the destination file/directory.
+    let mut toname = [0u8; 11];
+    uniqdosname(&dp, tcnp, &mut toname)?;
+
+    // First write a new entry in the destination directory and mark the entry in the source
+    // directory as deleted. Then move the denode to the correct hash chain for its new
+    // location in the filesystem. And, if we moved a directory, then update its .. entry to
+    // point to the new parent directory.
+    let oldname = ip.name();
+    ip.set_name(&toname); // update denode
+    dp.de_fndoffset.set(to_diroffset);
+    dp.de_fndcnt.set(to_count);
+    if let Err(e) = createde(ip, &dp, None, tcnp) {
+        ip.set_name(&oldname);
+        return Err(e);
+    }
+    ip.de_refcnt.set(ip.de_refcnt.get().wrapping_add(1));
+    zp.de_fndoffset.set(from_diroffset);
+    // XXX should really panic when any of the following fails, fs is corrupt
+    removede(&zp, ip)?;
+
+    cache_purge(fvp);
+
+    if !doingdirectory {
+        let mut dirclust = ip.de_dirclust.get();
+        let mapped = pcbmap(
+            &dp,
+            de_cluster(pmp, to_diroffset),
+            None,
+            Some(&mut dirclust),
+            None,
+        );
+        ip.de_dirclust.set(dirclust);
+        mapped?;
+        ip.de_diroffset.set(to_diroffset);
+        if ip.de_dirclust.get() != MSDOSFSROOT {
+            ip.de_diroffset.set(ip.de_diroffset.get() & pmp.pm_crbomask);
+        }
+    }
+    reinsert(ip.as_pin());
+
+    // If we moved a directory to a new parent directory, then we must fixup the ".." entry in
+    // the moved directory.
+    if doingdirectory && !core::ptr::eq(fdvp, tdvp) {
+        let cn = ip.de_StartCluster.get();
+        if cn == MSDOSFSROOT {
+            // this should never happen
+            kpanic(format_args!(
+                "msdosfs_rename: updating .. in root directory?"
+            ));
+        }
+        let bn = cntobn(pmp, cn);
+        let (mut bp, r) = bread(&pmp.pm_devvp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32);
+        if let Err(e) = r {
+            brelse(bp);
+            return Err(e);
+        }
+        let dotdot = Direntry::SIZE;
+        let mut dot = entry_at(bp.bytes(), 0);
+        let mut dd = entry_at(bp.bytes(), dotdot);
+        putushort(&mut dot.deStartCluster, cn as u16);
+        let mut pcl = dp.de_StartCluster.get();
+        if fat32(pmp) && pcl == pmp.pm_rootdirblk {
+            pcl = 0;
+        }
+        putushort(&mut dd.deStartCluster, pcl as u16);
+        if fat32(pmp) {
+            putushort(&mut dot.deHighClust, (cn >> 16) as u16);
+            putushort(&mut dd.deHighClust, (pcl >> 16) as u16);
+        }
+        entry_put(bp.data(), 0, &dot);
+        entry_put(bp.data(), dotdot, &dd);
+        bwrite(bp)?;
+    }
+
+    VN_KNOTE(fvp, NOTE_RENAME);
+    Ok(())
 }
 
 /// `msdosfs_mkdir` (`vop_mkdir`): make a directory: a cluster with its "." and ".." entries,
@@ -2608,6 +2652,7 @@ mod tests {
         };
         use crate::fs::testfs::{TestGlue, UBUF, up};
         use crate::fs::ufs::ffs::testffs::{disk, unmount_root};
+        use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, vn_lock};
         use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
         use crate::fs::vops::{
             vop_access, vop_getattr, vop_islocked, vop_pathconf, vop_readdir, vop_setattr,
@@ -3153,6 +3198,33 @@ mod tests {
                 Err(Errno::EISDIR)
             );
             unmount_root(p, mp);
+        }
+
+        /// Renames against another process's calls: what ffs's answer (`ufs_vnops.rs`), on a
+        /// FAT whose root is a fixed place and on one whose root is clusters.
+        #[test]
+        fn a_rename_and_another_process_s_calls_leave_a_whole_tree() {
+            use crate::fs::testfs::races;
+            let dotdot = |dir: &'static Vnode<TestGlue>, parent: &'static Vnode<TestGlue>| {
+                let (dep, pcl) = (vtode(dir), vtode(parent).de_StartCluster.get());
+                let pmp = dep.pmp();
+                let bn = Daddr::from(cntobn(pmp, dep.de_StartCluster.get()));
+                let (mut bp, r) = bread(&pmp.pm_devvp.bufs, bn, pmp.pm_bpcluster as i32);
+                r.expect("bread");
+                let mut dd = entry_at(bp.bytes(), Direntry::SIZE);
+                putushort(&mut dd.deStartCluster, pcl as u16);
+                entry_put(bp.data(), Direntry::SIZE, &dd);
+                bwrite(bp).expect("bwrite");
+                cache_purge(dir);
+            };
+            for params in [mkfat::FAT16_4M, mkfat::FAT32_1M] {
+                let (_g, p, mp) = setup_root(Image::new(params).finish());
+                let w = races::World::across(p, mp);
+                races::check_all(&w, false);
+                races::check_mount_point(&w);
+                races::check_cycle(&w, dotdot);
+                unmount_root(p, mp);
+            }
         }
 
         #[test]

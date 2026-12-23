@@ -23703,6 +23703,11 @@ native = ["sys/kernel/fs/ufs/ufs/ufs_vnops.rs::rename_abortit"]
 kind = "merged"
 
 [[module.fn]]
+lz = "sys/msdosfs/msdosfs_vnops.rs::RenameExit"
+native = ["msdosfs_rename"]
+kind = "merged"
+
+[[module.fn]]
 lz = "sys/msdosfs/msdosfs_vnops.rs::getblk_wait"
 native = ["sys/kernel/fs/bio.rs::getblk_wait"]
 kind = "merged"
