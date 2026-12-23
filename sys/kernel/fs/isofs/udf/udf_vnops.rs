@@ -96,6 +96,9 @@
 //! - The C's NULL slots of `udf_vops` (`kqfilter` among them: udf has no filters) and its
 //!   `eopnotsupp` `remove` are the `Vnops` trait's defaults, which answer `EOPNOTSUPP` as the
 //!   C's dispatch of a NULL slot and `eopnotsupp` do.
+//! - `udf_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
+//!   (docs/OPENBSD_BUGS.md, row 998), and takes one over 2^31 - 1 for the directory's end; the
+//!   C cuts it to an `int`, so that 2^31 is a place before the directory's first extent.
 //!
 //! ## Redesign
 //! - LZ's `UDF_VOPS` (a `bsd` `Vops` of function pointers over argument structures) ->
@@ -873,6 +876,10 @@ pub fn udf_readdir<G: ProcGlue>(
     };
     let mut error: Result<(), Errno> = Ok(());
 
+    if uio.uio_offset < 0 {
+        return Err(Errno::EINVAL);
+    }
+
     // if asked to start at SELF_OFFSET or PARENT_OFFSET, search for the parent ref
     let mut mode = if uio.uio_offset == SELF_OFFSET {
         uio.uio_offset = 0;
@@ -886,7 +893,9 @@ pub fn udf_readdir<G: ProcGlue>(
 
     // Iterate through the file id descriptors. Give the parent dir entry special attention.
     meta_enter(ump);
-    let mut ds = udf_opendir::<G>(uio.uio_offset as i32, letoh64(up.fe.inf_len) as i32);
+    // An offset over 2^31 - 1 is past the end of any directory (the deviations).
+    let start = i32::try_from(uio.uio_offset).unwrap_or(i32::MAX);
+    let mut ds = udf_opendir::<G>(start, letoh64(up.fe.inf_len) as i32);
 
     let mut last_off = ds.offset.wrapping_add(ds.off);
     while let Some(fid) = udf_getfid(&mut ds, &up) {

@@ -1755,6 +1755,21 @@ mod tests {
             Err(Errno::ERESTART)
         );
         assert_eq!(eof, 0);
+        // An offset before the directory is refused; one past what an `int` holds is its end.
+        for (off, want) in [
+            (-1, Err(Errno::EINVAL)),
+            (-2048, Err(Errno::EINVAL)),
+            (i64::MIN, Err(Errno::EINVAL)),
+            (1 << 31, Ok(())),
+            ((1 << 32) - 2048, Ok(())),
+            (i64::MAX, Ok(())),
+        ] {
+            let mut uio = Uio::kernel_read(&mut iov, &mut buf[..], Some(p));
+            uio.uio_offset = off;
+            assert_eq!(vop_readdir(rvp, &mut uio, Cred::NOCRED, &mut eof), want);
+            assert_eq!(uio.uio_resid, 8, "{off}: nothing listed");
+        }
+        assert_eq!(eof, 1);
         let mut uio = Uio::kernel_read(&mut iov, &mut buf[..], Some(p));
         assert_eq!(
             ops.readlink(rvp, &mut uio, Cred::NOCRED),
