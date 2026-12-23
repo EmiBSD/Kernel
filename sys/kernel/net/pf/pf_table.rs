@@ -1411,6 +1411,7 @@ mod tests {
     use sysdefs::net::pfvar::{PF_SN_ROUTE, PFR_FB_NOCOUNT, PfrAstats, PfrTable};
 
     use super::*;
+    use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_table_ioctl::testtable::*;
     use crate::net::pf::pf_table_ioctl::{
         PfrBuf, pfr_clr_addrs, pfr_clr_astats, pfr_clr_tstats, pfr_del_addrs, pfr_get_astats,
@@ -1945,6 +1946,37 @@ mod tests {
         let packets = kt.pfrkt_packets[PFR_DIR_OUT][PFR_OP_PASS].load(Ordering::Relaxed);
         assert_eq!(packets, all * ROUNDS as u64);
         assert_eq!(del_tables(&[t]), Ok(1));
+    }
+
+    /// `pfr_insert_kentries` stops at an entry its tree refuses (here one already there): that
+    /// one and every one queued behind it are destroyed, each giving back its count on its
+    /// interface (OPENBSD_BUGS 506: the C leaves the rest to nobody).
+    #[test]
+    fn a_refused_insert_frees_the_rest_of_its_queue() {
+        let _g = setup();
+        let out = || PFR_KENTRY_PL.iter().map(|p| p.nout()).sum::<u64>();
+        let before = out();
+        let kt = made_table("q", 0);
+        let t = table("q", "", 0);
+        let known = |n: &str| locked(|w| pfi_kif_find(w, n.as_bytes()).is_some());
+        locked(|w| {
+            let workq = PfrKentryq::new();
+            // The queue is taken from its last push: .2, .1, .1 again (refused), .4.
+            for (a, ifname) in [(4, "vio3"), (1, "vio1"), (1, "vio0"), (2, "vio2")] {
+                let mut ad = pfr_validate_addr(cost4([10, 0, 0, a], ifname, 1)).unwrap();
+                let ke = pfr_create_kentry(w, &mut ad).unwrap();
+                workq.push(&mut **w, &ke);
+            }
+            pfr_insert_kentries(w, &kt, &workq, 0);
+        });
+        assert_eq!((cnt(&kt), entries(&kt).len(), out() - before), (2, 2, 2));
+        assert_eq!(
+            ["vio0", "vio1", "vio2", "vio3"].map(known),
+            [true, false, true, false]
+        );
+        assert_eq!(del_tables(&[t]), Ok(1));
+        drop(kt);
+        assert_eq!(out(), before);
     }
 }
 /* </TESTS> */
