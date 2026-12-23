@@ -25159,7 +25159,7 @@ rust = "sys/kernel/fs/syscalls.rs"
 crate = "kernel"
 lz = ["sys/kern/vfs_syscalls.rs"]
 status = "redesigned"
-notes = "N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: unveil(2) and unmount call kernel::fs::unveil (unveil_add, unveil_removevnode, Process::ps_uvdone); N5.4: vfs_syscalls.c: its 64 system calls (mount, unmount, sync, the statfs family, chdir, fchdir, chroot, unveil, __realpath, open, openat, __pledge_open, getfh, fhopen, fhstat, fhstatfs, the mknod, mkfifo, link, symlink, unlink, rename, mkdir and rmdir families, lseek, access, the stat family, pathconf, readlink, the chflags, chmod, chown and utimes families, truncate, ftruncate, fsync, revoke, getdents, umask, quotactl) over Result<T, Errno> and typed user pointers; the mount arguments copied into an MArray of vfc_datasize; dounmount's nested mounts on a hal::ds::list (ByDounmount); bsd's sys/kern/vfs_syscalls.rs is its adapter"
+notes = "hardening: unveil_alone, sys_unveil from single_thread_set on, takes the credentials and the promises and asks ps_uvdone again there (OPENBSD_BUGS 1048); N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: unveil(2) and unmount call kernel::fs::unveil (unveil_add, unveil_removevnode, Process::ps_uvdone); N5.4: vfs_syscalls.c: its 64 system calls (mount, unmount, sync, the statfs family, chdir, fchdir, chroot, unveil, __realpath, open, openat, __pledge_open, getfh, fhopen, fhstat, fhstatfs, the mknod, mkfifo, link, symlink, unlink, rename, mkdir and rmdir families, lseek, access, the stat family, pathconf, readlink, the chflags, chmod, chown and utimes families, truncate, ftruncate, fsync, revoke, getdents, umask, quotactl) over Result<T, Errno> and typed user pointers; the mount arguments copied into an MArray of vfc_datasize; dounmount's nested mounts on a hal::ds::list (ByDounmount); bsd's sys/kern/vfs_syscalls.rs is its adapter"
 
 [[module.fn]]
 lz = "sys/kern/vfs_syscalls.rs::queued"
@@ -28144,7 +28144,7 @@ rust = "sys/kernel/file/descrip.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_descrip.rs", "sys/sys/filedesc.rs", "sys/kern/sys_generic.rs"]
 status = "redesigned"
-notes = "N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.3: kern_descrip.c and sys_generic.c's read/write/ioctl/utrace over a Filedesc<G> in fdescpl (FdRef): the slots and flags in fd_fplock's Mutexed, the bitmaps and marks in fd_lock's Rwlocked (FdGuard), the arrays filedesc0's or owned MArrays; fd_refcnt the processes sharing it, the last fdfree empties it; N5.3: fd_cdir and fd_rdir kernel vnodes (SyncLink), referenced through fs::subr; fstat into hal's Stat; N8.8b: FiledescDev, its row of the device switch (filedescopen beside dupfdopen)"
+notes = "hardening: fdcopy_dirs, the half of fdcopy that gives the directories, in the hold that lists the child (OPENBSD_BUGS 1023, 1026); N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.3: kern_descrip.c and sys_generic.c's read/write/ioctl/utrace over a Filedesc<G> in fdescpl (FdRef): the slots and flags in fd_fplock's Mutexed, the bitmaps and marks in fd_lock's Rwlocked (FdGuard), the arrays filedesc0's or owned MArrays; fd_refcnt the processes sharing it, the last fdfree empties it; N5.3: fd_cdir and fd_rdir kernel vnodes (SyncLink), referenced through fs::subr; fstat into hal's Stat; N8.8b: FiledescDev, its row of the device switch (filedescopen beside dupfdopen)"
 
 [[module.fn]]
 lz = "sys/sys/filedesc.rs::Process::fd"
