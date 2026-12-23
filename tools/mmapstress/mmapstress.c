@@ -31,6 +31,7 @@
  *
  * usage: mmapstress file [rounds]
  *        mmapstress limits file
+ *        mmapstress forks
  * prints "mmapstress: ok <file> rounds=N" or "mmapstress: FAILED ..."
  * and exits 0 or 1.
  *
@@ -39,6 +40,12 @@
  * ways around them (reservations opened later, shared PROT_NONE mappings,
  * touched memory closed, files closed, mlockall(MCL_FUTURE)): each must be
  * ENOMEM. Start it with small ones: ulimit -d 65536; ulimit -l 4096.
+ *
+ * The third form shares memory with a sibling, has minherit(2) give the
+ * children of three forks a copy of it, and has everybody write: the parent
+ * and the sibling go on seeing each other's writes, and each child sees the
+ * memory as it was at its fork. Then again with the memory locked by the
+ * parent, and by the sibling.
  */
 
 #include <sys/types.h>
@@ -106,11 +113,11 @@ rss_negative(pid_t pid, const char *who)
 	return 0;
 }
 
-/* Reports a step of the limits mode that did not go as it must. */
+/* Reports a step of the limits or forks mode that did not go as it must. */
 static void
 failed(const char *what)
 {
-	printf("mmapstress: FAILED limits %s: %s\n", what, strerror(errno));
+	printf("mmapstress: FAILED at %s: %s\n", what, strerror(errno));
 	exit(1);
 }
 
@@ -275,6 +282,124 @@ limits(const char *file)
 	return 0;
 }
 
+/* What the pages of the forks mode hold, and who writes to which. */
+#define AT_FORK		1		/* everywhere, before the forks */
+#define BY_PARENT	2		/* page 0, after them */
+#define BY_SIBLING	3		/* page 1, after them */
+#define BY_CHILD	4		/* page 2, in each child's copy */
+#define FORKS		3
+
+/* Waits until the shared step reaches n. */
+static void
+await(volatile int *step, int n)
+{
+	while (*step < n)
+		usleep(1000);
+}
+
+/* The sibling: 0 when it saw what it must. */
+static int
+sibling(volatile int *step, volatile int *pg[], int locks)
+{
+	/* A writable mapping of its own, which the forks must take away. */
+	pg[1][0] = AT_FORK;
+	if (locks && mlock((void *)pg[0], 3 * pagesz) == -1)
+		return 2;
+	*step = 1;
+	await(step, 2);
+	pg[1][0] = BY_SIBLING;
+	*step = 3;
+	await(step, 4);
+	return pg[0][0] != BY_PARENT;
+}
+
+/* A child of a fork that copies: 0 when it saw what it must. */
+static int
+copy(volatile int *step, volatile int *pg[])
+{
+	int i;
+
+	await(step, 4);
+	for (i = 0; i < 3; i++)
+		if (pg[i][0] != AT_FORK)
+			return 1;
+	pg[2][0] = BY_CHILD;
+	return pg[2][0] != BY_CHILD;
+}
+
+/* One round; lock: 0 nobody, 1 the parent, 2 the sibling. */
+static void
+fork_round(int lock)
+{
+	volatile int *step, *pg[3];
+	char *p;
+	pid_t pid[FORKS + 1];
+	int i, status, bad = 0;
+
+	step = (volatile int *)must_map("step", pagesz, RW,
+	    MAP_SHARED | MAP_ANON, -1);
+	p = must_map("shared", 3 * pagesz, RW, MAP_SHARED | MAP_ANON, -1);
+	for (i = 0; i < 3; i++) {
+		pg[i] = (volatile int *)(p + i * pagesz);
+		pg[i][0] = AT_FORK;
+	}
+
+	must("fork the sibling", pid[0] = fork());
+	if (pid[0] == 0)
+		_exit(sibling(step, pg, lock == 2));
+	await(step, 1);
+	if (lock == 1)
+		must("mlock", mlock(p, 3 * pagesz));
+
+	must("minherit", minherit(p, 3 * pagesz, MAP_INHERIT_COPY));
+	for (i = 1; i <= FORKS; i++) {
+		must("fork", pid[i] = fork());
+		if (pid[i] == 0)
+			_exit(copy(step, pg));
+	}
+
+	pg[0][0] = BY_PARENT;
+	*step = 2;
+	await(step, 3);
+	if (pg[1][0] != BY_SIBLING) {
+		printf("mmapstress: FAILED forks lock %d: the parent no longer "
+		    "shares\n", lock);
+		bad = 1;
+	}
+	*step = 4;
+	for (i = 0; i <= FORKS; i++) {
+		must("waitpid", waitpid(pid[i], &status, 0));
+		if (status != 0) {
+			printf("mmapstress: FAILED forks lock %d: %s %d: "
+			    "status %#x\n", lock, i == 0 ? "sibling" : "child",
+			    i, status);
+			bad = 1;
+		}
+	}
+	if (pg[0][0] != BY_PARENT || pg[2][0] != AT_FORK) {
+		printf("mmapstress: FAILED forks lock %d: the parent sees a "
+		    "copy's write\n", lock);
+		bad = 1;
+	}
+	if (bad)
+		exit(1);
+	must("unmap", munmap(p, 3 * pagesz));
+	must("unmap step", munmap((void *)step, pagesz));
+}
+
+static int
+forks(void)
+{
+	int lock;
+
+	/* A step that never comes ends everybody. */
+	alarm(60);
+	for (lock = 0; lock < 3; lock++)
+		fork_round(lock);
+	printf("mmapstress: ok forks\n");
+	return 0;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -287,12 +412,17 @@ main(int argc, char *argv[])
 
 	if (argc < 2 || argc > 3) {
 		fprintf(stderr, "usage: mmapstress file [rounds]\n"
-		    "       mmapstress limits file\n");
+		    "       mmapstress limits file\n"
+		    "       mmapstress forks\n");
 		return 2;
 	}
 	if (argc == 3 && strcmp(argv[1], "limits") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);
 		return limits(argv[2]);
+	}
+	if (argc == 2 && strcmp(argv[1], "forks") == 0) {
+		pagesz = sysconf(_SC_PAGESIZE);
+		return forks();
 	}
 	rounds = argc == 3 ? atoi(argv[2]) : 200;
 	pagesz = sysconf(_SC_PAGESIZE);

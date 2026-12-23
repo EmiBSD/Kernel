@@ -3072,7 +3072,8 @@ abi_steps := "--expect 'abi: 331 syscalls, 192 native' " + \
 # loop; on tmpfs, then on the ramdisk's FFS root. Each round checks both resident set sizes are
 # not negative; the mapping and the file must hold the last round's pattern. MP, `{{smp}}`.
 # Then its `limits` mode under a small `ulimit -d` and `-l`: each way around RLIMIT_DATA and
-# RLIMIT_MEMLOCK (docs/OPENBSD_BUGS.md, rows 1006, 1007 and 1035 to 1037) must be ENOMEM.
+# RLIMIT_MEMLOCK (docs/OPENBSD_BUGS.md, rows 1006, 1007 and 1035 to 1037) must be ENOMEM. Then its
+# `forks` mode: shared memory that three forks copy (row 1043), which panicked at the second.
 smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }
@@ -3086,9 +3087,11 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--send-after '# ' --send 'mount_tmpfs tmpfs /tmp && mmapstress /tmp/m 1000 && echo mmap-tmpfs-$((40+2))\\n' " + \
     "--send-after 'mmap-tmpfs-42' --send 'mount -uw / && mmapstress /root/m 1000 && rm /root/m && echo mmap-ffs-$((40+2))\\n' " + \
     "--send-after 'mmap-ffs-42' --send '(ulimit -d 65536; ulimit -l 4096; mmapstress limits /tmp/l) && echo mmap-limits-$((40+2))\\n' " + \
+    "--send-after 'mmap-limits-42' --send 'mmapstress forks && echo mmap-forks-$((40+2))\\n' " + \
     "--expect 'mmapstress: ok /tmp/m rounds=1000' --expect 'mmap-tmpfs-42' " + \
     "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42' " + \
-    "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42'"
+    "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42' " + \
+    "--expect 'mmapstress: ok forks' --expect 'mmap-forks-42'"
 
 # M13: the date comes from the RTC. Each arch boots single user from the ramdisk (`-s`) and
 # ksh(1) compares `date +%s` right after boot with the host's clock ({host-ms}, hwopts.rs):

@@ -351,6 +351,14 @@
 //!   is `ENOMEM`, with nothing changed, over `wiredmax` or RLIMIT_MEMLOCK, which the C does not
 //!   ask there; and an entry it closes is unwired, whose pages the C leaves wired for ever
 //!   (docs/OPENBSD_BUGS.md row 1006, decision 72).
+//! - A parent whose entry shares its amap (it is not copy-on-write, as `mmap(MAP_SHARED |
+//!   MAP_ANON)` leaves it, or other maps hold the amap, `AMAP_SHARED`) is not marked
+//!   needs_copy when `minherit(MAP_INHERIT_COPY)` gives the child a copy
+//!   ([`uvm_mapent_forkcopy`]). The C marks it: its next write then took a private amap, and
+//!   what it shared with others stopped being shared; and a second `fork` met an entry
+//!   needs_copy and not copy-on-write, which is `panic(9)`. The child's copy is also safe
+//!   from the writes of the others that share, whose mappings the C leaves writable
+//!   (docs/OPENBSD_BUGS.md row 1043, decision 72).
 //! - `mlockall(MCL_CURRENT)` takes a RLIMIT_MEMLOCK of 0 for a limit, as `mlock` does, where
 //!   the C takes it for none; and over a limit it is `ENOMEM` with nothing changed, where the
 //!   C leaves `MCL_FUTURE`'s wiring on (row 1037, decision 72).
@@ -534,8 +542,9 @@ use super::addr::{
     uvm_addr_init, uvm_addr_invoke,
 };
 use super::amap::{
-    AMAP_REFALL, AMAP_SHARED, AmapRef, CopyOutcome, UVM_AMAP_CHUNK, UVM_AMAP_LARGE, amap_alloc,
-    amap_copy_from, amap_cow_now, amap_lookup, amap_ref, amap_splitref, amap_unadd, amap_unref,
+    AMAP_REFALL, AMAP_SHARED, AmapRef, CopyOutcome, CowNow, UVM_AMAP_CHUNK, UVM_AMAP_LARGE,
+    amap_alloc, amap_copy_from, amap_cow_now, amap_lookup, amap_ref, amap_splitref, amap_unadd,
+    amap_unref,
 };
 use super::anon::uvm_anfree;
 use super::fault::{
@@ -5975,10 +5984,18 @@ fn uvm_mapent_forkcopy(
     //    to call amap_cow_now to avoid page faults in the parent process. since
     //    amap_cow_now requires "needs_copy" to be clear we might as well clear it here as
     //    well.
+    //
+    // 3. the old entry has an amap and is not copy-on-write: it shares it by contract, with
+    //    or without anybody else at the moment.
+    //
+    // in cases 1 and 3 (`sharing`) the parent must go on using that amap, so it is not marked
+    // needs_copy below either.
+    let sharing =
+        o.handles.amap.as_ref().is_some_and(|amap| {
+            o.etype & UVM_ET_COPYONWRITE == 0 || amap.flags() & AMAP_SHARED != 0
+        });
     let mut held = Held::none(new.map);
-    let ne = if let Some(old_amap) = &o.handles.amap
-        && (old_amap.flags() & AMAP_SHARED != 0 || o.wired)
-    {
+    let ne = if sharing || (o.handles.amap.is_some() && o.wired) {
         // XXXCDC: M_WAITOK ... ok? (the entry is held across the copy, which changes the
         // child's map through its write lock)
         held.set(Some(ne));
@@ -5993,14 +6010,23 @@ fn uvm_mapent_forkcopy(
     // we can't write protect the old entry. in this case we resolve all copy-on-write
     // faults now, using amap_cow_now. note that we have already allocated any needed amap
     // (above).
+    //
+    // with no memory for that amap the child still needs a copy and holds the parent's own:
+    // there is nothing to resolve in it (it sees the parent's writes until its first one).
+    let copied = !uvm_et_isneedscopy(ne);
     if o.wired {
         // resolve all copy-on-write faults now (note that there is nothing to do if the
         // old mapping does not have an amap).
-        if o.handles.amap.is_some()
-            && let Some(amap) = &ne.handles(new.ew.witness()).amap
-        {
+        if copied && let Some(amap) = &ne.handles(new.ew.witness()).amap {
             // the child's map is write-locked (amap_cow_now(new_map, new_entry)).
-            amap_cow_now(amap);
+            amap_cow_now(amap, CowNow::All);
+        }
+    } else if sharing {
+        // the child has its own amap over the parent's anons. write-protect their pages in
+        // every map that has them, the parent's among them, so that a write by anybody copies
+        // the page into the amap it writes through (the child's pmap has nothing yet).
+        if copied && let Some(amap) = &ne.handles(new.ew.witness()).amap {
+            amap_cow_now(amap, CowNow::Wired);
         }
     } else {
         let protect_child = if o.handles.amap.is_some() {
@@ -7666,7 +7692,7 @@ pub(crate) mod tests {
     use crate::vm::fault::{
         VM_FAULT_INVALID, uvm_fault, uvm_fault_unwire, uvm_fault_wire, uvmfault_init,
     };
-    use crate::vm::page::{PG_BUSY, PG_CLEAN, PG_FAKE, PHYS_TO_VM_PAGE};
+    use crate::vm::page::{PG_BUSY, PG_CLEAN, PG_FAKE, PHYS_TO_VM_PAGE, VmPage};
 
     const RW: VmProt = PROT_READ | PROT_WRITE;
     const RWX: VmProt = PROT_READ | PROT_WRITE | PROT_EXEC;
@@ -8239,13 +8265,6 @@ pub(crate) mod tests {
         uvmspace_free(vm);
     }
 
-    /// Whether every mapping of `[start, end)` is copy-on-write.
-    fn all_private(map: &VmMap, start: usize, end: usize) -> bool {
-        let g = map.lock_read();
-        let mut held = g.state().addr.iter().filter(|e| e.start() != e.end());
-        held.all(|e| e.end() <= start || e.start() >= end || uvm_et_iscopyonwrite(e))
-    }
-
     #[test]
     fn the_data_size_is_the_sum_after_any_sequence() {
         // mmap, mprotect, munmap, touch, extract, minherit and fork drawn at random over a
@@ -8296,13 +8315,7 @@ pub(crate) mod tests {
                     }
                     _ => {
                         let inherit = [MAP_INHERIT_SHARE, MAP_INHERIT_COPY, MAP_INHERIT_ZERO];
-                        let mut inherit = inherit[draw(3)];
-                        // Not drawn: a shared anonymous mapping forked as a copy. The first
-                        // fork leaves the parent's entry needs_copy and not copy-on-write,
-                        // and the next one panics on it, in the C too (uvm_map.c:3662, 3763).
-                        if inherit == MAP_INHERIT_COPY && !all_private(&vm.vm_map, va, va + len) {
-                            inherit = MAP_INHERIT_SHARE;
-                        }
+                        let inherit = inherit[draw(3)];
                         match uvm_map_inherit(&vm.vm_map, va, va + len, inherit) {
                             Ok(()) => {}
                             // Zeroing what may not be written is refused, as in the C.
@@ -9590,6 +9603,206 @@ pub(crate) mod tests {
 
     fn extract(map: &VmMap, va: usize) -> Option<sysdefs::base::types::Paddr> {
         map.pmap().extract(Vaddr::new(va))
+    }
+
+    /// A write fault of `vm` at `va`, and the anon it writes to.
+    fn write(vm: &Vmspace, va: usize) -> AnonRef {
+        uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+        anon_of(vm, va).expect("an anon")
+    }
+
+    /// The anons of the `n` pages at `va` as `vm` sees them.
+    fn sees(vm: &Vmspace, va: usize, n: usize) -> Vec<AnonRef> {
+        (0..n)
+            .map(|i| anon_of(vm, va + i * PAGE_SIZE).expect("an anon"))
+            .collect()
+    }
+
+    /// What a write to each page in turn of `[va, va + n pages)` by `vm` does: `with`, who
+    /// share the memory, see the same new contents, and `apart` see what they saw.
+    fn writes_reach(vm: &Vmspace, va: usize, n: usize, with: &[&Vmspace], apart: &[&Vmspace]) {
+        let before: Vec<_> = apart.iter().map(|v| sees(v, va, n)).collect();
+        for i in 0..n {
+            let now = write(vm, va + i * PAGE_SIZE);
+            for v in with {
+                let seen = anon_of(v, va + i * PAGE_SIZE).expect("an anon");
+                assert!(
+                    same(&seen, &now),
+                    "page {i}: a sharer does not see the write"
+                );
+            }
+        }
+        for (v, old) in apart.iter().zip(&before) {
+            let now = sees(v, va, n);
+            for (i, (a, b)) in old.iter().zip(&now).enumerate() {
+                assert!(same(a, b), "page {i}: a copy sees another's write");
+            }
+        }
+    }
+
+    /// Whether the entry at `va` is marked needs_copy.
+    fn marked(vm: &Vmspace, va: usize) -> bool {
+        entry_holding(&vm.vm_map, va).is_some_and(|e| e.3 & UVM_ET_NEEDSCOPY != 0)
+    }
+
+    #[test]
+    fn a_parent_that_shares_goes_on_sharing_when_its_children_get_copies() {
+        // Row 1043: shared memory inherited as a copy. The parent's entry is never marked (the
+        // second fork would panic on it, and its next write would stop its sharing); each child
+        // gets the contents of its fork; a write reaches those who share, and nobody else.
+        let _g = setup();
+        const N: usize = 3;
+        let (va, len) = (0x4600_0000, N * PAGE_SIZE);
+        // Shared by mmap (not copy-on-write), or private memory shared by minherit; with a
+        // sibling that shares it, or alone.
+        for (shared, with_sibling) in [(true, true), (true, false), (false, true)] {
+            let vm = user_vmspace();
+            let map = &vm.vm_map;
+            anon_at(map, va, len, RW, shared);
+            uvm_map_inherit(map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+            for i in 0..N {
+                write(&vm, va + i * PAGE_SIZE);
+            }
+            let sibling = with_sibling.then(|| uvmspace_fork(&vm));
+            uvm_map_inherit(map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+
+            let mut kids: Vec<VmspaceRef> = Vec::new();
+            for fork in 1..=3 {
+                let kid = uvmspace_fork(&vm);
+                assert!(!marked(&vm, va), "fork {fork}: the parent is not marked");
+                sane(map);
+                sane(&kid.vm_map);
+                assert_eq!(dused(&kid), dused(&vm));
+                // The child starts with what the parent has.
+                for (a, b) in sees(&vm, va, N).iter().zip(&sees(&kid, va, N)) {
+                    assert!(same(a, b), "fork {fork}: the child's contents");
+                }
+                kids.push(kid);
+                let copies: Vec<&Vmspace> = kids.iter().map(|k| &**k).collect();
+                let sharers: Vec<&Vmspace> = sibling.iter().map(|s| &**s).collect();
+
+                writes_reach(&vm, va, N, &sharers, &copies);
+                // Once more, now with one reference: the same anons.
+                let one = sees(&vm, va, N);
+                writes_reach(&vm, va, N, &sharers, &copies);
+                assert!(sees(&vm, va, N).iter().zip(&one).all(|(a, b)| same(a, b)));
+            }
+            if let Some(sib) = &sibling {
+                // A fork leaves anons with two references; then the sibling writes first.
+                kids.push(uvmspace_fork(&vm));
+                let copies: Vec<&Vmspace> = kids.iter().map(|k| &**k).collect();
+                writes_reach(sib, va, N, &[&vm], &copies);
+            }
+            for i in 0..kids.len() {
+                let mut others: Vec<&Vmspace> = sibling.iter().map(|s| &**s).collect();
+                others.push(&vm);
+                others.extend(kids.iter().enumerate().filter(|k| k.0 != i).map(|k| &**k.1));
+                writes_reach(&kids[i], va, N, &[], &others);
+            }
+            for kid in kids {
+                uvmspace_free(kid);
+            }
+            if let Some(sib) = sibling {
+                writes_reach(&vm, va, N, &[&sib], &[]);
+                uvmspace_free(sib);
+            }
+            uvmspace_free(vm);
+        }
+    }
+
+    #[test]
+    fn a_child_s_copy_of_wired_shared_memory_is_made_at_the_fork() {
+        // Row 1043 with the memory wired, by the parent or by a sibling: the pages stay
+        // wired where they are and their anons stay the sharers' alone, so no write of theirs
+        // faults. mlock between two forks of memory that is not wired yet does no harm.
+        let _g = setup();
+        const N: usize = 2;
+        let (va, len) = (0x4600_0000, N * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        for (by_sibling, fork_first) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let vm = user_vmspace();
+            anon_at(&vm.vm_map, va, len, RW, true);
+            for i in 0..N {
+                write(&vm, va + i * PAGE_SIZE);
+            }
+            let sibling = uvmspace_fork(&vm);
+            uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+            let first = fork_first.then(|| uvmspace_fork(&vm));
+            let at_first = first.as_ref().map(|k| sees(k, va, N));
+
+            let locker = if by_sibling { &sibling } else { &vm };
+            uvm_map_pageable(&locker.vm_map, va, va + len, false, None).expect("mlock");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + N as i32);
+            let held = sees(&vm, va, N);
+
+            let kid = uvmspace_fork(&vm);
+            assert!(!marked(&vm, va));
+            sane(&vm.vm_map);
+            sane(&kid.vm_map);
+            for (i, a) in sees(&kid, va, N).iter().enumerate() {
+                assert!(!same(a, &held[i]), "page {i} is copied at the fork");
+                assert_eq!((a.refs(), held[i].refs()), (1, 1));
+                assert_eq!(a.page().map(VmPage::wire_count), Some(0));
+                assert_eq!(held[i].page().map(VmPage::wire_count), Some(1));
+            }
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + N as i32);
+
+            // The other sharer writes: no new page, and both see it.
+            let other = if by_sibling { &vm } else { &sibling };
+            writes_reach(other, va, N, &[locker], &[&kid]);
+            for (a, b) in sees(&vm, va, N).iter().zip(&held) {
+                assert!(same(a, b), "a wired page stays where it is");
+            }
+            if let (Some(k), Some(old)) = (&first, &at_first) {
+                assert!(sees(k, va, N).iter().zip(old).all(|(a, b)| same(a, b)));
+            }
+
+            uvm_map_pageable(&locker.vm_map, va, va + len, true, None).expect("munlock");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            drop((held, at_first));
+            for v in [Some(kid), first, Some(sibling), Some(vm)]
+                .into_iter()
+                .flatten()
+            {
+                uvmspace_free(v);
+            }
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        }
+    }
+
+    #[test]
+    fn a_child_s_copy_of_a_shared_object_is_a_private_mapping_of_it() {
+        // MAP_SHARED of an object with MAP_INHERIT_COPY has no amap to share: the parent goes
+        // on with the object, unmarked, and the child reads the object until it writes, as a
+        // MAP_PRIVATE mapping does. As the C, before and after row 1043.
+        let _g = setup();
+        let vm = user_vmspace();
+        let (mut va, len) = (0x4700_0000, PAGE_SIZE);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let flags = uvm_mapflag(RW, RWX, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        uvm_map(&vm.vm_map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        let fault = |vm: &Vmspace, prot| {
+            uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, prot, None).expect("a fault");
+            extract(&vm.vm_map, va).expect("mapped")
+        };
+        let page = fault(&vm, PROT_WRITE);
+        let kids = [uvmspace_fork(&vm), uvmspace_fork(&vm)];
+        assert!(!marked(&vm, va));
+        for kid in &kids {
+            assert!(marked(kid, va), "a private mapping that has no amap yet");
+            assert_eq!(fault(kid, PROT_READ), page, "the object's page");
+            assert_ne!(fault(kid, PROT_WRITE), page, "a page of its own");
+            assert_eq!(fault(&vm, PROT_WRITE), page, "the parent's is the object's");
+        }
+        for kid in kids {
+            uvmspace_free(kid);
+        }
+        uvmspace_free(vm);
+        assert_eq!(uobj.refs(), 1);
+        uobj.detach();
     }
 
     #[test]
