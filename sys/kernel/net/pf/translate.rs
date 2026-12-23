@@ -65,8 +65,9 @@
 //!   and the segment's length with them. The C adds 2 to the length for the SACK-permitted
 //!   option and writes `th_off = tlen >> 2` (`pf.c:3658-3661, 3727`): the header of the SYN
 //!   pf rebuilds from a cookie (`pf_syncookies.c:370`, its one caller with `sack`) ends
-//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498).
-//!   Fixed by the user's decision 61: it is seen on the wire, from N8.7 on.
+//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498,
+//!   decision 61). Latent there: no cookie of its own asks for the option, and that SYN is only
+//!   judged, never sent.
 //! - `pf_translate_af` and `pf_change_icmp_af` fail when the new header cannot be written for
 //!   want of an mbuf, and `pf_translate_af` also when the protocol header cannot be copied
 //!   back; the C ignores that last failure and sends the packet with the old header under a
