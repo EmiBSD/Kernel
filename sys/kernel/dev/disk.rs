@@ -188,7 +188,9 @@
 //!   `*devp`; `getdisk` likewise.
 //! - `setroot` joins the network boot interface to `netboot` under the net lock, which the C's
 //!   `if_addgroup` (subr_disk.c:1624) does without: `if_addgroup` takes the lock's proof.
-//!   Nothing sees the difference: `diskconf` runs in `main()`, before init and the other CPUs.
+//!   Nothing sees the difference: `diskconf` runs in `main()` once init is forked and the
+//!   deferred threads run, but on the one CPU there is (`cpu_boot_secondary_processors` comes
+//!   later, init waits for `start_init_exec`), and the C's `if_addgroup` does not sleep.
 //!
 //! ## Redesign
 //! - N7.1d: `struct disk` was LZ's `Disk` of `Cell`s embedded in each zeroed softc, with a

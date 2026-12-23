@@ -4740,8 +4740,9 @@ mod tests {
 
     /// The same rules of userland, seeded, their checked members from small sets and the rest any
     /// bytes, copied in and checked by this copy's functions and the kernel's, which replace them
-    /// at N8.7: the same errno, the same image, the same ids out of the one table of names, and
-    /// the same bytes into the checksum.
+    /// at N8.7: the same errno, the same image with the same queue ids, and the same bytes into
+    /// the checksum. The tag ids of a linked rule are compared by
+    /// [`diff_pfioctl_rules_and_settings`]: the kernel's are not in the image before.
     #[test]
     fn both_copies_take_the_same_rules() {
         use hal::mem::pool::PR_WAITOK;
@@ -4893,10 +4894,10 @@ mod tests {
         assert!(taken > 1000 && known > 100, "{taken} {known}");
     }
 
-    /// What only one of the two copies can know of a rule read back: its own ids and clock, the
-    /// halves of pointers that the C leaves in the image (`docs/OPENBSD_BUGS.md` 838).
+    /// What only one of the two copies can know of a rule read back: its own clock's reading and
+    /// the halves of pointers that the C leaves in the image (`docs/OPENBSD_BUGS.md` 838). Not
+    /// the ids of its tags and queues: both copies take them from one table.
     fn same_image(r: &mut sysdefs::net::pfvar::PfRuleWire) {
-        (r.tag, r.match_tag, r.qid, r.pqid) = (0, 0, 0, 0);
         r.pktrate.last = 0;
         for skip in &mut r.skip {
             *skip = u64::from(*skip as u32);
@@ -4915,8 +4916,9 @@ mod tests {
 
     /// `/dev/pf` of this copy and of the kernel's, which replaces it at N8.7: the same ioctls of
     /// rules, transactions, settings, limits and status on both, with the same errno and the
-    /// same argument after each, but for the tickets. Seeded; the anchors, tables, labels and
-    /// tags come from small sets, so that they meet.
+    /// same argument after each, but for the tickets: a rule read back has the same tag and
+    /// queue ids from both. Seeded; the anchors, tables, labels, tags and queues come from small
+    /// sets, so that they meet.
     #[test]
     fn diff_pfioctl_rules_and_settings() {
         use crate::kern::proc_glue::BsdProcGlue as G;
@@ -4972,6 +4974,9 @@ mod tests {
         let _g = setup();
         let p = thread();
         native::pfattach::<G>(1);
+        for queue in ["q", "child"] {
+            assert_ne!(pf_qname2qid(&name(queue), true), 0);
+        }
 
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut any = |n: u32| {
@@ -4995,6 +5000,8 @@ mod tests {
         assert_eq!(one(DIOCCLRSTATUS, &mut none, p), Ok(()));
         assert_eq!(one(DIOCSETSYNCOOKIES, &mut 0u8, p), Ok(()));
 
+        // The rules read back whose two tags, and whose two queues, are different and not 0.
+        let (mut tags, mut queues) = (0, 0);
         // The tickets of the last beginning of each anchor's rules, a copy each.
         let mut tickets = [[0u32; 2]; ANCHORS.len()];
         let mut taken = [0; 16];
@@ -5042,6 +5049,9 @@ mod tests {
                     r.label = name(["", "l", "m"][any(3) as usize]);
                     r.ifname = name(["", "em0", "egress"][any(3) as usize]);
                     r.tagname = name(["", "t"][any(2) as usize]);
+                    r.match_tagname = name(["", "t", "mark"][any(3) as usize]);
+                    r.qname = name(["", "q", "child"][any(3) as usize]);
+                    r.pqname = name(["", "q", "child"][any(3) as usize]);
                     r.overload_tblname = name(["", "", "", "over"][any(4) as usize]);
                     (r.pktrate.limit, r.pktrate.seconds) = (any(3), 1);
                     r.return_icmp = if any(16) == 0 { 0xffff } else { 0x0301 };
@@ -5158,6 +5168,11 @@ mod tests {
                         let walks = [pr.ticket, ours.ticket];
                         while r.is_ok() {
                             r = both(DIOCGETRULE, &mut *pr, &mut *ours, p);
+                            if r.is_ok() {
+                                let x = &pr.rule;
+                                tags += u32::from(![0, x.match_tag].contains(&x.tag));
+                                queues += u32::from(![0, x.pqid].contains(&x.qid));
+                            }
                             let (mut a, mut b) = (pr.clone(), ours.clone());
                             for pr in [&mut a, &mut b] {
                                 pr.ticket = 0;
@@ -5200,6 +5215,7 @@ mod tests {
         }
         // Each kind of ioctl was taken at least once.
         assert!(taken[..14].iter().all(|&n| n != 0), "{taken:?}");
+        assert!(tags > 0 && queues > 0, "{tags} {queues}");
 
         // Both as they were: no rule, no limit of ours, no timeout. An anchor stays while the
         // transaction of its tables is open, so those end first.
