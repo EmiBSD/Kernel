@@ -137,7 +137,12 @@
 //!   newest ([`drop_idlest`]): a connection that has asked for nothing but a ping first, the
 //!   oldest of them, then the one whose last request is the oldest. Its client sees the
 //!   connection closed, connects again and sends again what has no answer, as after a
-//!   restart of the server.
+//!   restart of the server; what the server had done for a reply that was lost it does again,
+//!   since the duplicate request cache answers no connection (the C's, `nfs_srvcache.c:140`):
+//!   a `REMOVE` may then say `ENOENT`, a `CREATE` `EEXIST`.
+//! - A connection the server drops itself with replies its client has not taken ends with a
+//!   reset ([`nfsrv_dropsock`]), and with a line in the log, one in ten seconds at most: an
+//!   orderly close keeps them for as long as the client answers TCP's probes.
 //! - While the mbufs are short (`sbchecklowmem`) each pass of an nfsd that receives drops the
 //!   idlest connection that holds the beginning of a record: what waits for the rest of a
 //!   record is bounded for each connection (`NFS_MAXPACKET`), not for all of them.
@@ -181,10 +186,12 @@ use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
 
+use hal::cpu::intr::IPL_NONE;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox};
 use hal::sync::klock;
+use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Guarded;
 use hal::sync::sleep::{INFSLP, PCATCH, tsleep_nsec, wakeup};
 use hal::sync::slot::LoanSlot;
@@ -205,6 +212,7 @@ use super::nfsproto::{
     NFS_MAXDATA, NFS_MAXDGRAMDATA, NFS_MAXPACKET, NFS_NPROCS, NFS_V2MAXDATA, NFSX_UNSIGNED,
 };
 use crate::assert::kpanic;
+use crate::base::log::LOG_NOTICE;
 use crate::file::descrip::closef;
 use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;
@@ -213,13 +221,18 @@ use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::sockbuf::{PSOCK, SB_NOINTR, sbchecklowmem};
 use crate::net::socket::{Socket, SocketRef, solock_shared, soreserve, sosetopt, soshutdown};
 use crate::net::syscalls::{getsock, sockargs};
+use crate::netinet::if_ether::InAddrFmt;
 use crate::netinet::in_::in_nam2sin;
 use crate::proc::cred::UcredCell;
+use crate::proc::fork::ratecheck;
 use crate::proc::{ProcGlue, Thread, suser};
+use crate::time::clock::Timespec;
 use crate::time::tc::getuptime;
 use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
-use sysdefs::net::socket::{AF_INET, SHUT_RDWR, SO_KEEPALIVE, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET};
-use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP};
+use sysdefs::net::socket::{
+    AF_INET, SHUT_RDWR, SO_KEEPALIVE, SO_LINGER, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+};
+use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP, InAddr};
 use sysdefs::netinet::tcp::TCP_NODELAY;
 
 /// `M_NFSSVC`: NFS server structures (`<sys/malloc.h>`'s 50, "NFS srvsock").
@@ -623,6 +636,40 @@ fn streams<G: ProcGlue>() -> usize {
         .count()
 }
 
+/// `ratecheck`'s state of [`nfsrv_dropsock`]'s message, and its interval.
+static LAST_DROP: Mutexed<Timespec> = Mutexed::new(IPL_NONE, Timespec::ZERO);
+/// One message in ten seconds (as `fork_tfmrate`).
+const DROP_RATE: Timespec = Timespec::new(10, 0);
+
+/// [`nfsrv_zapsock`] of a connection the server ends itself, `why` in the log. With replies
+/// its client has not taken the close sends a reset (`SO_LINGER` with 0): an orderly one
+/// keeps them until the client reads, which it may never do.
+fn nfsrv_dropsock<G: ProcGlue>(slp: &NfssvcSock<G>, why: &str) {
+    if ratecheck(&mut LAST_DROP.lock(), &DROP_RATE) {
+        // `satosin(nam)->sin_addr`.
+        let from = slp
+            .ns_nam
+            .as_ref()
+            .and_then(|n| n.bytes().get(4..)?.first_chunk::<4>())
+            .map_or(0, |b| u32::from_ne_bytes(*b));
+        G::log(
+            LOG_NOTICE,
+            format_args!(
+                "nfsd: connection of {} dropped: {why}\n",
+                InAddrFmt(InAddr { s_addr: from })
+            ),
+        );
+    }
+    if let Some(so) = so_of(slp)
+        && so.so_snd.cc() != 0
+    {
+        let w = solock_shared(&so);
+        so.set_options(&w, SO_LINGER, true);
+        so.set_linger(0);
+    }
+    nfsrv_zapsock(slp);
+}
+
 /// Drops the idlest connection that no nfsd serves (with `holding`, of those that hold the
 /// beginning of a record), and says whether there was one: the first of the list, so the
 /// oldest, of those that have asked for nothing yet, else the one whose last request is the
@@ -647,7 +694,14 @@ fn drop_idlest<G: ProcGlue>(holding: bool) -> bool {
         return false;
     };
     slp.ns_sref.fetch_add(1, Ordering::Relaxed);
-    nfsrv_zapsock(&slp);
+    nfsrv_dropsock(
+        &slp,
+        if holding {
+            "the mbufs are short"
+        } else {
+            "too many connections"
+        },
+    );
     nfsrv_slpderef(slp);
     true
 }
@@ -1184,9 +1238,7 @@ pub fn nfsrv_init<G: ProcGlue>(terminating: bool) {
         .fetch_and(!NFSD_CHECKSLP, Ordering::Relaxed);
 
     if !terminating {
-        let _ = t
-            .nfsrv_descript_pl
-            .init(hal::cpu::intr::IPL_NONE, PR_WAITOK, "ndscpl");
+        let _ = t.nfsrv_descript_pl.init(IPL_NONE, PR_WAITOK, "ndscpl");
     }
 }
 
@@ -1371,7 +1423,7 @@ mod tests {
         use crate::fs::nfs::nfs_srvsocket::nfs_rephead;
         use crate::fs::nfs::nfsm_subs::test_bytes;
         use crate::fs::nfs::testnfs::{self, Fixture, G, lo_sin, name, pump};
-        use crate::net::mbuf::{M_WAIT, MHLEN, MT_DATA, m_gethdr, mclget};
+        use crate::net::mbuf::{M_WAIT, MBUFPL, MHLEN, MT_DATA, m_gethdr, mclget};
         use crate::net::socket::{
             sobind, soclose, soconnect, socreate, solisten, solock, soreceive, sosend,
         };
@@ -2026,6 +2078,65 @@ mod tests {
             }
         }
 
+        /// Sends from `acc` until neither its buffer nor its client's, which reads nothing,
+        /// has room for four bytes more.
+        fn fill(fx: &Fixture, acc: &SocketRef<G>) {
+            let put = |len: u32| {
+                let mut m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
+                if len > 4 {
+                    mclget(&mut m, M_WAIT);
+                }
+                m.m_len().set(len);
+                m.m_pkthdr().len.set(len as i32);
+                m.data_mut().expect("room").fill(0);
+                sosend(acc, None, None, Some(m), None, MSG_DONTWAIT)
+            };
+            for _ in 0..64 {
+                let mut sent = 0;
+                while put(2048).is_ok() {
+                    sent += 1;
+                }
+                if sent == 0 {
+                    while put(4).is_ok() {}
+                    return;
+                }
+                for _ in 0..4 {
+                    pump(fx.lo);
+                }
+            }
+            panic!("the client's window never closed");
+        }
+
+        #[test]
+        fn a_dropped_connection_gives_back_what_its_client_never_read() {
+            let fx = server();
+            let (lfd, l, c, afd) = accepted(&fx, 702);
+            let acc = sock_of(&fx, afd);
+            assert_eq!(addsock(&fx, afd, Some(&lo_sin(702))), Ok(()));
+            let slp = record(&acc);
+            fill(&fx, &acc);
+            let full = MBUFPL.nout();
+            assert!(drop_idlest::<G>(false));
+            assert!(!serves(&slp));
+            // nfsd(8) has closed its descriptor long ago.
+            assert_eq!(sys_close(fx.user, afd), Ok(()));
+            assert!(
+                !acc.has_pcb(),
+                "TCP keeps the connection for its client to read"
+            );
+            drop((slp, acc));
+            for _ in 0..4 {
+                pump(fx.lo);
+            }
+            assert_eq!(c.error(), Some(Errno::ECONNRESET));
+            let left = MBUFPL.nout();
+            assert!(left + 20 < full, "{left} mbufs of {full} left");
+
+            abort(&c);
+            drop(l);
+            assert_eq!(sys_close(fx.user, lfd), Ok(()));
+        }
+
         #[test]
         fn a_client_that_reads_no_reply_is_dropped() {
             let fx = server();
@@ -2042,48 +2153,7 @@ mod tests {
             let mut s = (0x8000_0000u32 | r1.len() as u32).to_be_bytes().to_vec();
             s.extend(&r1);
             send(&c, None, &s);
-            let mut full = false;
-            for _ in 0..64 {
-                let mut sent = 0;
-                loop {
-                    let mut m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
-                    mclget(&mut m, M_WAIT);
-                    m.m_len().set(2048);
-                    m.m_pkthdr().len.set(2048);
-                    m.data_mut().expect("room").fill(0);
-                    match sosend(&acc, None, None, Some(m), None, MSG_DONTWAIT) {
-                        Ok(()) => sent += 1,
-                        Err(e) => {
-                            assert_eq!(e, Errno::EWOULDBLOCK);
-                            break;
-                        }
-                    }
-                }
-                if sent == 0 {
-                    full = true;
-                    break;
-                }
-                for _ in 0..4 {
-                    pump(fx.lo);
-                }
-            }
-            assert!(full, "the client's window never closed");
-            // Room for less than a reply.
-            while sosend(
-                &acc,
-                None,
-                None,
-                Some({
-                    let m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
-                    m.m_len().set(4);
-                    m.m_pkthdr().len.set(4);
-                    m
-                }),
-                None,
-                MSG_DONTWAIT,
-            )
-            .is_ok()
-            {}
+            fill(&fx, &acc);
 
             nfsrv_rcv(&acc, &slp, crate::net::mbuf::M_DONTWAIT);
             let n = nfsd(&fx);
