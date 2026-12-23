@@ -116,9 +116,9 @@
 //! - `UVM_PAGE_OWN` is not configured; the `DEBUG` printfs are compiled out as in C.
 //! - `uvn_io` lets go of the net lock only when `NET_LOCK()` took it (a detached holding,
 //!   `hal::sync::netlock::held_detached`): one held through a witness cannot be released behind its
-//!   owner, so it is `panic(9)` until N6.2 gives kernel code that holds the lock across a user
-//!   copy its own answer (the witness's `unlocked`); the C releases the lock whatever holds it.
-//!   Every holder today is `bsd`'s `NET_LOCK()`, which the pager releases as the C does.
+//!   owner, so it is `panic(9)`; the C releases the lock whatever holds it. No kernel code
+//!   copies to or from a process with such a holding, as `hal::user` asserts in every copy
+//!   under `diagnostic`: what is copied is copied in before the lock and out after it.
 //!
 //! ## Redesign
 //! - The vnode (`struct vnode *u_vnode`, `vp->v_uvm`, and the `VOP_*`, `vget`, `vref`,
@@ -1302,9 +1302,9 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
         if netunlocked {
             hal::sync::netlock::unlock();
         } else if hal::sync::netlock::write_held() {
-            // Held through a witness, which cannot be let go behind its owner: until N6.2
-            // gives such a holder its own answer, a panic rather than a silent deadlock with
-            // the vnode lock (the C releases it whatever holds it).
+            // Held through a witness, which cannot be let go behind its owner (the C releases
+            // it whatever holds it). No user copy is made with such a holding, as `hal::user`
+            // asserts: a panic here rather than a silent deadlock with the vnode lock.
             kpanic(format_args!(
                 "uvn_io: the net lock held through a witness across a page fault"
             ));

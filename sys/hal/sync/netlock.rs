@@ -276,10 +276,11 @@
 //!   `bsd`'s (`kern/subr_prf.rs`), out of `hal`'s reach; `bsd`'s three wrappers
 //!   (`sys/sys/systm.rs`) make the C's tests over [`status`] and report through them. The
 //!   kernel's first caller (N6.2) decides their shape.
-//! - The vnode pager lets go of a *detached* write holding only ([`held_detached`]): a holding
-//!   a witness owns cannot be released behind it. Today every holder is `bsd`'s (detached),
-//!   as the C's; kernel code that holds a witness across a user copy (N6.2) needs its own
-//!   answer (the witness's `unlocked`).
+//! - The vnode pager lets go of a *detached* write holding only ([`held_detached`]), where the C
+//!   lets go of any: a holding that a witness owns cannot be released behind it. So nobody
+//!   copies to or from a process with such a holding ([`held_by_witness`], which every user
+//!   copy asserts, `hal::user`): what a process gives is copied in before the lock is taken,
+//!   and what it gets is copied out after, and the pager panics on one that does.
 //!
 //! ## Redesign
 //! - LZ's `pub static NETLOCK: Rwlock` in `sys/net/if_.rs` (`bsd`'s `rwlock(9)`), reached by
@@ -544,6 +545,13 @@ pub fn write_held() -> bool {
 #[inline]
 pub fn held_detached() -> bool {
     DETACHED_WRITER.load(Ordering::Acquire) == rw_self() && write_held()
+}
+
+/// The running process holds the net lock for writing through a witness, which a page fault on a
+/// file cannot let go: no process's memory may be copied then.
+#[inline]
+pub fn held_by_witness() -> bool {
+    write_held() && !held_detached()
 }
 
 /// `NET_LOCK()`: waits for the net lock and takes it for writing, detached (no witness), until
