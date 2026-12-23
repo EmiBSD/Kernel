@@ -821,6 +821,12 @@ metadata:
 - `cargo clippy -p kernel --tests` stops at another crate's errors; `--no-deps` lints the kernel's tests alone; `just clippy` lints no test (N8.5i).
 - A hold of the machine lock is a runner that ends itself: the script in its own process group, killed after ten minutes without output in any of its logs, the lock freed in a `finally`; and only what has passed alone without the lock is queued (N8.5i, a hung test held it for 19 minutes).
 - The counts line of `docs/OPENBSD_BUGS.md` drifts when each merge adds to the last: at a merge count the Status column (split on ` | ` not preceded by a backslash, first word of the sixth field) instead (N8.4b's merge: five rows off).
+- Run `hal-check`, `abi-check`, `entry-check` and `unsafe-report --check` before queueing for the machine lock: they need no hold, and a finding that changes a type wastes the one you waited for (N8.5h).
+- The pre-commit hook runs `lz check` on the worktree before the Bash command that commits starts: an edit in the same command is not seen by it, and a new file without its `lineage.toml` row blocks every commit, also one that does not add the file (N8.5g2).
+- The guard hook reads a whole Bash command: one that writes anywhere (heredoc, `>`) and also names a path under the C tree is refused; make the scratch script with Write, and run it alone (N8.5h).
+- When two runs of a slice each open a row for the same C bug in `docs/OPENBSD_BUGS.md`, the run that fixes it keeps its row; grep the tree and HANDOFF.md for the other number before deleting it (N8.5h, 893 was 905).
+- The guard hook's reading of the whole command also catches `> log` of a test loop beside a `sed -n` of the C: one Bash call reads the C, another runs and writes (N8.5h, three times).
+- Prefer `run_in_background` for a cargo run and `tail` its own log: a foreground call is cut at two minutes, and a wait loop over a log that an earlier run left reads the old result: remove the log first (N8.5h).
 - A waiter that polls the machine lock every 5 s loses it to one that polls every second, twice in a row: poll at 1 s (N8.6c1b).
 - "Do not merge branch X" holds until the coordinator lifts it, also once X is on main and a merge of main would bring it: ask, and go on with what was asked meanwhile (N8.6c1b).
 - A merge commit and a new test in one working tree: resolve and `git add` the conflicts, commit the index alone, then add the test, so the merge holds nothing but the merge (N8.6c1b).

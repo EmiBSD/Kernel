@@ -1434,7 +1434,7 @@ fn kern_sysctl_dirs_locked<G: ProcGlue>(
 }
 
 /// `physmem`, in pages (0 before the machine registered it).
-fn physmem() -> i64 {
+pub(crate) fn physmem() -> i64 {
     PHYSMEM
         .get()
         .map_or(0, |v| v.load(Ordering::Relaxed) as i64)

@@ -190,7 +190,9 @@ use crate::net::if_pfsync::{
 };
 use crate::net::if_var::{IfCounters, counters_pkt};
 use crate::net::mbuf::{MbufBox, m_adj, m_pullup};
-use crate::net::pf::export::{PFSYNC_SI_PFSYNC, pf_state_import, pf_state_peer_ntoh};
+use crate::net::pf::export::{
+    PFSYNC_SI_PFSYNC, pf_state_image_ok, pf_state_import, pf_state_peer_ntoh,
+};
 use crate::net::pf::pf_if::pfi_kif_find;
 use crate::net::pf::pf_norm::pf_state_scrub_get;
 use crate::net::pf::pf_ruleset::dpfprintf;
@@ -495,24 +497,12 @@ fn peers_ok(timeout: u8, src: &PfsyncStatePeer, dst: &PfsyncStatePeer) -> bool {
         && dst.state <= PF_TCPS_PROXY_DST
 }
 
-/// Whether a state is one that may be here: the checks of a peer's insert.
-fn image_ok(sp: &PfsyncState) -> bool {
-    let known = |af| af == AF_INET || af == AF_INET6;
-    let key = sp.key;
-    let (af1, af2) = (key[0].af, key[1].af);
-
-    peers_ok(sp.timeout, &{ sp.src }, &{ sp.dst })
-        && sp.direction <= PF_OUT
-        && ((af1 == 0 && af2 == 0) || (known(af1) && known(af2)))
-        && known(sp.af)
-}
-
 /// `pfsync_in_ins(sc, buf, len, count)`: a peer's new states.
 fn pfsync_in_ins(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
     let mut pf = pf_lock();
     for sp in msgs.iter::<PfsyncState>() {
         // check for invalid values
-        if !image_ok(&sp) {
+        if !pf_state_image_ok(&sp) {
             pfsyncstat_inc(PfsyncCounters::PfsyncsBadval);
             continue;
         }
@@ -618,7 +608,7 @@ fn pfsync_in_upd(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
         }
 
         // insert the update: the C asks less of it than of an insert (row 767).
-        if !image_ok(&sp) {
+        if !pf_state_image_ok(&sp) {
             pfsyncstat_inc(PfsyncCounters::PfsyncsBadval);
             continue;
         }

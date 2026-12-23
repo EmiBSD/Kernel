@@ -1161,13 +1161,16 @@ pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
 /// `pf_source_ioc_cmp`: the family, the routing domain, then the address's four words in
 /// network order, first to last (the order `DIOCGETSOURCE`'s walk shows).
 pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
-    let words = |s: &PfSource| -> [u32; 4] {
-        core::array::from_fn(|i| u32::from_be(s.pfsr_addr.addr32(i)))
-    };
-    a.pfsr_af
-        .cmp(&b.pfsr_af)
-        .then(a.pfsr_rdomain.cmp(&b.pfsr_rdomain))
-        .then_with(|| words(a).cmp(&words(b)))
+    pf_source_ioc_order(a.pfsr_af, a.pfsr_rdomain, &a.pfsr_addr, b)
+}
+
+/// `pf_source_ioc_cmp`'s order of a key that is not a source against the source `e`, for a
+/// lookup by what userland names.
+pub fn pf_source_ioc_order(af: SaFamily, rdomain: u16, addr: &PfAddr, e: &PfSource) -> CmpOrdering {
+    let words = |a: &PfAddr| -> [u32; 4] { core::array::from_fn(|i| u32::from_be(a.addr32(i))) };
+    af.cmp(&e.pfsr_af)
+        .then(rdomain.cmp(&e.pfsr_rdomain))
+        .then_with(|| words(addr).cmp(&words(&e.pfsr_addr)))
 }
 
 /// `pfattach`'s `pool_init`s of the state's pools and the limiters' (`IPL_SOFTNET`), and
