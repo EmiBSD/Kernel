@@ -138,8 +138,10 @@ stores at its removal.
 ## pf's walks and operations against the C (N8.5a)
 
 The containers above as pf's data model uses them (`sys/kernel/net/pf/`), against
-`pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf.rs` at 30409e148
-(`pf.purge.scan-1k`, `pf.test.state-hit`, `pf.test.rules-32`); a cost kept goes to N12.
+`pf.c`. Measured before N8's close (2026-12-23, release, the best of three runs) against
+`sys/bsd/benches/legacy_pf.rs` at 30409e148: `pf.purge.scan-1k` 5,488.6 -> 4,753.0 ns,
+`pf.test.state-hit.in` 239.3 -> 157.3, `.out` 243.8 -> 159.1, `pf.test.rules-32` 444.6 -> 477.5
+(+7 %, kept: N12's).
 
 | Walk or lookup | C | Here | Order and extra |
 |---|---|---|---|
