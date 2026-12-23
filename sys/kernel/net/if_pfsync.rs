@@ -2516,16 +2516,19 @@ pub fn pfsync_test_reset() {
 #[cfg(test)]
 pub(crate) mod tests {
     use core::ptr;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Instant;
     use std::vec;
     use std::vec::Vec;
 
+    use hal::mem::pool::PR_NOWAIT;
     use hal::user::bytes_of_mut;
     use sysdefs::base::endian::{htonl, ntohl};
     use sysdefs::base::pod::AbiPod;
     use sysdefs::net::if_::IFF_CANTCHANGE;
-    use sysdefs::net::socket::AF_INET6;
+    use sysdefs::net::pfvar::{PF_SK_STACK, PfAddr};
+    use sysdefs::net::socket::{AF_INET, AF_INET6};
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
 
     use super::*;
@@ -2535,9 +2538,9 @@ pub(crate) mod tests {
     use crate::net::if_pfsync_input::pfsync_input4;
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pfvar::PF_STATUS;
-    use crate::net::pf::pfvar_priv::pf_lock;
-    use crate::net::pf::purge::teststate;
+    use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer};
+    use crate::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PF_STATE_PL, PfStateKey, pf_lock, testpf};
+    use crate::net::pf::purge::{pf_free_state, pf_remove_state, teststate};
     use crate::net::pf::rule::pf_default_rule_init;
     use crate::netinet::in_pcb::testinet::{self, InetDriver};
     use crate::netinet::ip_ipsp::testipsec::{self, put, su};
@@ -3229,6 +3232,999 @@ pub(crate) mod tests {
         delete(&v[3]);
         drop(v);
         assert_eq!(TDB_POOL.nout(), items);
+    }
+
+    /// The creator of the tests' states.
+    const CREATOR: u32 = 0x0000_c0de;
+
+    /// `pfsync0` up over `em9`, its bulk update over, and no state anywhere.
+    pub(crate) struct States {
+        pub(crate) sc: &'static Pfsync,
+        pub(crate) d: &'static InetDriver,
+        kif: testpf::TreeKif,
+        rule: PfRuleRef,
+        nout: u64,
+        _held: Held,
+    }
+
+    pub(crate) fn states() -> States {
+        let held = setup_pf();
+        let (sc, _, d) = synced();
+        assert_eq!(up(sc), Ok(()));
+        evt(sc, E::BusStart);
+        evt(sc, E::BusEnd);
+        States {
+            sc,
+            d,
+            kif: testpf::TreeKif::new("em0"),
+            rule: testpf::rule(),
+            nout: PF_STATE_PL.nout(),
+            _held: held,
+        }
+    }
+
+    /// A datagram's messages, by subheader: the action, and the bytes of each.
+    type Said = Vec<(u8, Vec<Vec<u8>>)>;
+
+    /// The last datagram that left, whose headers and lengths are as they must be.
+    pub(crate) fn said(d: &InetDriver) -> Said {
+        let b = d.last.lock().expect("the datagram").clone();
+        assert_eq!(b[2..4], (b.len() as u16).to_be_bytes());
+        assert_eq!(b[8..10], [255, 240]);
+        assert_eq!(b[20..22], [6, 0]);
+        assert_eq!(b[22..24], (b.len() as u16 - 20).to_be_bytes());
+        assert_eq!(b[24..40], [0; 16]);
+        let mut v = Vec::new();
+        let mut p = &b[40..];
+        while !p.is_empty() {
+            let (act, mlen) = (p[0], usize::from(p[1]) * 4);
+            let len = mlen * usize::from(u16::from_be_bytes([p[2], p[3]]));
+            assert_ne!(len, 0);
+            v.push((
+                act,
+                p[4..4 + len].chunks(mlen).map(<[u8]>::to_vec).collect(),
+            ));
+            p = &p[4 + len..];
+        }
+        v
+    }
+
+    /// `f` between the end of `PFSYNCIF` and that of the rest: the interface goes down.
+    pub(crate) fn going_down<R>(sc: &'static Pfsync, f: impl FnOnce() -> R) -> R {
+        let old = PFSYNCIF.take(&PFSYNCIF_LK.lock());
+        with_smr_thread(|| {
+            drop(old);
+            smr::barrier(false);
+        });
+        let r = f();
+        let entry = sc.entry.get().cloned();
+        assert!(PFSYNCIF.store(&PFSYNCIF_LK.lock(), entry).is_none());
+        r
+    }
+
+    /// `st->sync_state`.
+    pub(crate) fn mark(st: &PfState) -> u8 {
+        st.sync.state.load(Ordering::Relaxed)
+    }
+
+    fn set_mark(st: &PfState, to: u8) {
+        st.sync.state.store(to, Ordering::Relaxed);
+    }
+
+    /// The id and the creator of the state `n`, as the wire has them.
+    fn name(n: u16) -> Vec<u8> {
+        [
+            &u64::from(n).to_be_bytes()[..],
+            &htonl(CREATOR).to_ne_bytes(),
+        ]
+        .concat()
+    }
+
+    /// The state as an `INS` or an `UPD` says it.
+    pub(crate) fn whole(st: &PfState) -> Vec<u8> {
+        let mut sp = PfsyncState::default();
+        pf_state_export(&mut sp, st);
+        bytes_of(core::slice::from_ref(&sp)).to_vec()
+    }
+
+    /// One side of a state as an `UPD_C` says it, with its scrub part.
+    fn side(p: &PfStatePeer) -> Vec<u8> {
+        [
+            &[0; 8][..],
+            &p.seqlo.get().to_be_bytes(),
+            &p.seqhi.get().to_be_bytes(),
+            &p.seqdiff.get().to_be_bytes(),
+            &p.max_win.get().to_be_bytes(),
+            &p.mss.get().to_be_bytes(),
+            &[p.state.get(), p.wscale.get(), 0, 0, 0, 0, 0, 0],
+        ]
+        .concat()
+    }
+
+    /// The state as an `UPD_C` says it.
+    fn changes(st: &PfState) -> Vec<u8> {
+        [
+            &st.id.get().to_ne_bytes()[..],
+            &side(&st.src),
+            &side(&st.dst),
+            &st.creatorid.get().to_ne_bytes(),
+            &[0; 4],
+            &[st.timeout(), 0, 0, 0],
+        ]
+        .concat()
+    }
+
+    impl States {
+        /// The state `n`, of slice `n % 2`, which no peer spoke of for a while, and its key.
+        fn fresh(&self, n: u16) -> (PfStateRef, PfStateKeyRef) {
+            let st = teststate::state(&self.kif, &self.rule, None, &[], 1000);
+            st.id.set(u64::from(n).to_be());
+            st.creatorid.set(htonl(CREATOR));
+            st.sync.time.set(getuptime() - 10);
+            for (i, p) in [&st.src, &st.dst].into_iter().enumerate() {
+                let x = u32::from(n) << 8 | i as u32;
+                p.seqlo.set(x << 8 | 1);
+                p.seqhi.set(x << 8 | 2);
+                p.seqdiff.set(x << 8 | 3);
+                p.max_win.set(n << 8 | 4);
+                p.mss.set(n << 8 | 5);
+                p.state.set(4);
+                p.wscale.set(6);
+            }
+            (st, testpf::key(A, n, B, 80, n))
+        }
+
+        /// The state `n` with its key, on none of pf's indexes.
+        fn bare(&self, n: u16) -> PfStateRef {
+            let (st, key) = self.fresh(n);
+            assert!(st.key[PF_SK_STACK].set(key.clone()).is_ok());
+            assert!(st.key[PF_SK_WIRE].set(key).is_ok());
+            st
+        }
+
+        fn bares(&self, n: impl Iterator<Item = u16>) -> Vec<PfStateRef> {
+            n.map(|n| self.bare(n)).collect()
+        }
+
+        /// The state `n` put in pf's table, and pfsync told of it.
+        pub(crate) fn insert(&self, n: u16) -> PfStateRef {
+            let (st, key) = self.fresh(n);
+            assert_eq!(teststate::insert(&st, key.clone(), key), Ok(()));
+            #[cfg(not(feature = "pfsync"))]
+            pfsync_insert_state(&st);
+            st
+        }
+
+        /// The states `1..=n` put in pf's table, which the peers know.
+        fn inserted(&self, n: u16) -> Vec<PfStateRef> {
+            let v = (1..=n).map(|n| self.insert(n)).collect();
+            self.settle();
+            v
+        }
+
+        /// The state is over and pfsync told of it, as the purge ends one: off the list, but
+        /// for one that the bulk update needs.
+        pub(crate) fn purge(&self, st: &PfStateRef) {
+            #[cfg(not(feature = "pfsync"))]
+            pfsync_delete_state(st);
+            let mut links = PF_STATE_LIST_RWL.write();
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            pf_remove_state(&mut w, st);
+            #[cfg(not(feature = "pfsync"))]
+            if pfsync_state_in_use(st) {
+                return;
+            }
+            pf_free_state(w.pf_mut(), &mut links, st);
+        }
+
+        /// The softnets have nothing left to do; how many datagrams left.
+        pub(crate) fn softnet(&self) -> u32 {
+            let before = sent(self.d);
+            for s in &self.sc.sc_slices {
+                let tq = s.softnet();
+                while !worklist_is_empty(tq) {
+                    run_next_by_hand(tq);
+                }
+            }
+            sent(self.d) - before
+        }
+
+        /// What is queued is sent, and forgotten.
+        pub(crate) fn settle(&self) {
+            secs(2);
+            self.softnet();
+            assert_eq!((self.queue(0), self.queue(1)), (vec![], vec![]));
+        }
+
+        /// What slice `i` has queued, the queue and the id of each, in the datagram's order.
+        /// The slice's length is that datagram's, and it will be sent.
+        pub(crate) fn queue(&self, i: usize) -> Vec<(u8, u64)> {
+            let s = &self.sc.sc_slices[i];
+            let mut v = Vec::new();
+            let mut len = 40;
+            let m = s.s_mtx.lock();
+            for (q, mlen) in [(0u8, 12), (1, 84), (2, 12), (3, 264), (4, 264)] {
+                let n = v.len();
+                for st in s.s_qs[usize::from(q)].iter(&m) {
+                    assert_eq!(mark(&st), q);
+                    v.push((q, u64::from_be(st.id.get())));
+                }
+                if v.len() != n {
+                    len += 4 + mlen * (v.len() - n);
+                }
+            }
+            assert_eq!(m.s_len, len);
+            assert!(len <= self.sc.sc_if.if_mtu.get() as usize);
+            assert!(v.is_empty() || s.s_tmo.pending() || s.s_task.pending());
+            v
+        }
+
+        /// The interface goes down, and no state is left out of its pool.
+        pub(crate) fn end(self) {
+            if self.sc.running() {
+                assert_eq!(down(self.sc), Ok(()));
+            }
+            teststate::end_all();
+            assert_eq!(PF_STATE_PL.nout(), self.nout);
+        }
+    }
+
+    const NONE: u8 = PFSYNC_S_NONE;
+    const IACK: u8 = PFSYNC_S_IACK;
+    const UPD_C: u8 = PFSYNC_S_UPD_C;
+    const DEL: u8 = PFSYNC_S_DEL;
+    const INS: u8 = PFSYNC_S_INS;
+    const UPD: u8 = PFSYNC_S_UPD;
+    const SYNC: u8 = PFSYNC_S_SYNC;
+    const PFSYNC: u8 = PFSYNC_S_PFSYNC;
+    const DEAD: u8 = PFSYNC_S_DEAD;
+
+    /// Every (hook, mark) of the C's four switches: the queue or the mark after, or its panic.
+    #[test]
+    fn what_each_hook_does_to_a_state() {
+        const FROM: [u8; 9] = [NONE, SYNC, PFSYNC, IACK, UPD_C, DEL, INS, UPD, DEAD];
+        const PANIC: u8 = 0;
+        // No hook ends on the queue of the acks but the one that acks.
+        const ACKS: u8 = 1 << 7 | IACK;
+        type Hook = fn(&'static Pfsync, &PfStateRef);
+        let g = states();
+        let hooks: [(&str, Hook, [u8; 9]); 4] = [
+            (
+                "insert",
+                |_, st| pfsync_insert_state(st),
+                [INS, ACKS, NONE, PANIC, INS, PANIC, PANIC, PANIC, DEAD],
+            ),
+            (
+                "update",
+                |_, st| pfsync_update_state(st),
+                [UPD_C, PANIC, PANIC, UPD_C, UPD_C, DEL, INS, UPD, DEAD],
+            ),
+            (
+                "delete",
+                |_, st| pfsync_delete_state(st),
+                [DEL, PANIC, PANIC, DEL, DEL, DEL, NONE, DEL, DEAD],
+            ),
+            (
+                "request",
+                pfsync_update_state_req,
+                [UPD, PANIC, PANIC, UPD, UPD, DEL, INS, UPD, DEAD],
+            ),
+        ];
+        for (hook, f, want) in hooks {
+            for (from, want) in FROM.into_iter().zip(want) {
+                let st = g.bare(6);
+                let s = &g.sc.sc_slices[0];
+                if usize::from(from) < PFSYNC_S_COUNT {
+                    pfsync_q_ins(s, &mut s.s_mtx.lock(), &st, from);
+                } else {
+                    set_mark(&st, from);
+                }
+                let r = catch_unwind(AssertUnwindSafe(|| f(g.sc, &st)));
+
+                let what = std::format!("{hook} {from:#x}");
+                assert_eq!(r.is_err(), want == PANIC, "{what}");
+                let after = match want {
+                    PANIC => from,
+                    ACKS => IACK,
+                    q => q,
+                };
+                assert_eq!(mark(&st), after, "{what}");
+                let queued = usize::from(after) < PFSYNC_S_COUNT;
+                let on = if queued { vec![(after, 6)] } else { vec![] };
+                assert_eq!((g.queue(0), g.queue(1)), (on, vec![]), "{what}");
+                assert_eq!(PoolArc::count(&st), 1 + usize::from(queued), "{what}");
+                // The peer waits for an ack, and for what it asked for.
+                let now = want == ACKS || (hook == "request" && want != PANIC);
+                assert_eq!(s.s_task.pending(), now, "{what}");
+
+                let _ = task_del(s.softnet(), &s.s_task);
+                pfsync_slice_drop(s, &mut s.s_mtx.lock());
+                assert_eq!(PoolArc::count(&st), 1, "{what}");
+            }
+        }
+
+        // One that is not told of, whatever its mark.
+        for from in [NONE, SYNC] {
+            let st = g.bare(6);
+            st.new_state_flags(PFSTATE_NOSYNC, 0);
+            set_mark(&st, from);
+            pfsync_insert_state(&st);
+            pfsync_update_state(&st);
+            pfsync_delete_state(&st);
+            assert_eq!((mark(&st), g.queue(0)), (from, vec![]));
+        }
+        g.end();
+    }
+
+    #[test]
+    fn a_state_starts_by_how_it_came() {
+        let g = states();
+        let (nosync, ack) = (PFSTATE_NOSYNC, PFSTATE_ACK);
+        let other = 0x0008;
+        for (proto, flags, how, want, left) in [
+            (6, other, 0, NONE, other),
+            (6, ack, 0, NONE, ack),
+            (6, 0, PFSYNC_SI_IOCTL, NONE, 0),
+            (6, ack, PFSYNC_SI_IOCTL | PFSYNC_SI_PFSYNC, NONE, ack),
+            (6, other, PFSYNC_SI_PFSYNC, PFSYNC, other),
+            (6, other | ack, PFSYNC_SI_PFSYNC, SYNC, other),
+            (6, nosync, 0, DEAD, nosync),
+            (6, nosync | ack, PFSYNC_SI_PFSYNC, DEAD, nosync | ack),
+            // pfsync's own datagrams.
+            (240, other, 0, DEAD, other | nosync),
+            (240, 0, PFSYNC_SI_IOCTL, DEAD, nosync),
+            (240, ack, PFSYNC_SI_PFSYNC, DEAD, ack | nosync),
+        ] {
+            let (st, _) = g.fresh(1);
+            st.new_state_flags(flags, 0);
+            let key = PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
+                PfStateKey::new([PfAddr::default(); 2], [1, 2], 0, 0, AF_INET, proto)
+            });
+            pfsync_init_state(&st, &key.expect("a key"), how);
+            assert_eq!(
+                (mark(&st), st.state_flags()),
+                (want, left),
+                "{proto} {flags:#x} {how:#x}"
+            );
+        }
+        g.end();
+    }
+
+    /// One of each message, in the order of the queues; and each slice's datagram apart.
+    #[test]
+    fn a_second_later_the_peers_know_the_states() {
+        let g = states();
+        let v = g.bares((2..=12).step_by(2));
+        let [ins, upd_c, del, iack, second, dead] = &v[..] else {
+            panic!("six");
+        };
+        pfsync_insert_state(ins);
+        pfsync_update_state(upd_c);
+        pfsync_delete_state(del);
+        set_mark(iack, SYNC);
+        pfsync_insert_state(iack);
+        pfsync_update_state(second);
+        // Its peers never heard of it.
+        pfsync_insert_state(dead);
+        pfsync_delete_state(dead);
+        let odd = g.bares([1, 3].into_iter());
+        pfsync_delete_state(&odd[0]);
+        pfsync_insert_state(&odd[1]);
+
+        assert_eq!(
+            g.queue(0),
+            [(IACK, 8), (UPD_C, 4), (UPD_C, 10), (DEL, 6), (INS, 2)]
+        );
+        assert_eq!(g.queue(1), [(DEL, 1), (INS, 3)]);
+        assert_eq!(mark(dead), NONE);
+
+        // What is sent is what they are then.
+        upd_c.src.seqlo.set(0x0102_0304);
+        ins.dst.state.set(9);
+        upd_c.mtx_enter().update_timeout(3);
+        let opackets = stat(PfsyncCounters::PfsyncsOpackets);
+        // The ack does not wait.
+        assert_eq!(g.softnet(), 1);
+        assert_eq!(
+            said(g.d),
+            [
+                (PFSYNC_ACT_INS_ACK, vec![name(8)]),
+                (PFSYNC_ACT_UPD_C, vec![changes(upd_c), changes(second)]),
+                (PFSYNC_ACT_DEL_C, vec![name(6)]),
+                (PFSYNC_ACT_INS, vec![whole(ins)]),
+            ]
+        );
+        assert_eq!(g.queue(0), []);
+        assert!(!g.sc.sc_slices[0].s_tmo.pending());
+        assert_eq!(g.queue(1).len(), 2);
+        secs(2);
+        assert_eq!(g.softnet(), 1);
+        assert_eq!(
+            said(g.d),
+            [
+                (PFSYNC_ACT_DEL_C, vec![name(1)]),
+                (PFSYNC_ACT_INS, vec![whole(&odd[1])]),
+            ]
+        );
+        assert_eq!(stat(PfsyncCounters::PfsyncsOpackets), opackets + 2);
+
+        // Nothing is said of a state after its end.
+        let marks = [ins, upd_c, del, iack, second, &odd[0], &odd[1]].map(|st| mark(st));
+        assert_eq!(marks, [NONE, NONE, DEAD, NONE, NONE, DEAD, NONE]);
+        for st in v.iter().chain(&odd) {
+            assert_eq!(PoolArc::count(st), 1);
+        }
+        pfsync_update_state(del);
+        pfsync_delete_state(del);
+        secs(2);
+        assert_eq!(g.softnet(), 0);
+
+        // The last reference of a state may be the queue's.
+        pfsync_delete_state(ins);
+        let out = PF_STATE_PL.nout();
+        drop((odd, v));
+        assert_eq!(PF_STATE_PL.nout(), out - 7);
+        secs(2);
+        assert_eq!(g.softnet(), 1);
+        assert_eq!(said(g.d), [(PFSYNC_ACT_DEL_C, vec![name(2)])]);
+        assert_eq!(PF_STATE_PL.nout(), out - 8);
+        g.end();
+    }
+
+    /// 1,460 bytes of messages: 5 whole states, 17 that changed, 121 that ended.
+    #[test]
+    fn a_datagram_that_is_full_goes_first() {
+        let g = states();
+        for (hook, act, n) in [
+            (pfsync_insert_state as fn(&PfStateRef), PFSYNC_ACT_INS, 5),
+            (pfsync_update_state, PFSYNC_ACT_UPD_C, 17),
+            (pfsync_delete_state, PFSYNC_ACT_DEL_C, 121),
+        ] {
+            let v = g.bares((0..=n).map(|i| 2 + 2 * i));
+            let (last, rest) = v.split_last().expect("some");
+            for st in rest {
+                hook(st);
+            }
+            assert_eq!(g.softnet(), 0);
+            assert_eq!(g.queue(0).len(), rest.len());
+            hook(last);
+            assert_eq!(g.queue(0).len(), 1);
+            assert_eq!(g.softnet(), 1);
+            let [(a, msgs)] = &said(g.d)[..] else {
+                panic!("one subheader");
+            };
+            assert_eq!((*a, msgs.len()), (act, rest.len()));
+            for (st, m) in rest.iter().zip(msgs) {
+                assert_eq!(m[..8], st.id.get().to_ne_bytes());
+            }
+            g.settle();
+        }
+        g.end();
+    }
+
+    #[test]
+    fn a_state_that_changes_much_is_sent_at_once() {
+        let g = states();
+        let s = &g.sc.sc_slices[0];
+        for maxupdates in [3, 3, 1, 0, 255] {
+            let r = Pfsyncreq {
+                pfsyncr_maxupdates: maxupdates,
+                ..syncdev(b"em9")
+            };
+            assert_eq!(set(g.sc, &r), Ok(()));
+            let st = g.bare(2);
+            for _ in 0..maxupdates.max(1) {
+                pfsync_update_state(&st);
+                assert!(!s.s_task.pending());
+            }
+            pfsync_update_state(&st);
+            assert!(s.s_task.pending(), "{maxupdates}");
+            assert_eq!(g.softnet(), 1);
+            assert_eq!((mark(&st), PoolArc::count(&st)), (NONE, 1));
+        }
+
+        // Whose packets say nothing of its state: never but by its peers.
+        let (udp, _) = g.fresh(2);
+        let key = PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
+            PfStateKey::new([PfAddr::default(); 2], [1, 2], 0, 0, AF_INET, 17)
+        });
+        assert!(udp.key[PF_SK_WIRE].set(key.expect("a key")).is_ok());
+        for _ in 0..600 {
+            pfsync_update_state(&udp);
+        }
+        assert!(!s.s_task.pending());
+
+        // Both see its packets: they tell each other at once.
+        for (ago, now) in [(2, false), (1, true), (0, true)] {
+            udp.sync.time.set(getuptime() - ago);
+            pfsync_update_state(&udp);
+            assert_eq!(s.s_task.pending(), now, "{ago}");
+            g.softnet();
+        }
+        drop(udp);
+        g.end();
+    }
+
+    #[test]
+    fn a_datagram_of_states_that_no_mbuf_holds_is_forgotten() {
+        let g = states();
+        let onomem = stat(PfsyncCounters::PfsyncsOnomem);
+        let v = g.bares([2, 4, 6].into_iter());
+        pfsync_insert_state(&v[0]);
+        pfsync_update_state(&v[1]);
+        pfsync_delete_state(&v[2]);
+        secs(2);
+        fail_pool("mbufpl", 1);
+        assert_eq!(g.softnet(), 0);
+        fail_pool("", 0);
+        assert_eq!(stat(PfsyncCounters::PfsyncsOnomem), onomem + 1);
+        assert_eq!(g.queue(0), []);
+        assert!(!g.sc.sc_slices[0].s_tmo.pending());
+        for st in &v {
+            assert_eq!((mark(st), PoolArc::count(st)), (NONE, 1));
+        }
+
+        // A full one: the state that did not fit is the first of the next.
+        let v = g.bares((0..6).map(|i| 2 + 2 * i));
+        fail_pool("mcl2k", 1);
+        for st in &v {
+            pfsync_insert_state(st);
+        }
+        fail_pool("", 0);
+        assert_eq!(stat(PfsyncCounters::PfsyncsOnomem), onomem + 2);
+        assert_eq!(g.queue(0), [(INS, 12)]);
+        assert_eq!(g.softnet(), 0);
+        drop(v);
+        g.end();
+    }
+
+    /// The hooks in any order: a state is on the queue its mark says, once, with one
+    /// reference, and the slices' lengths are their datagrams'.
+    #[test]
+    fn the_queues_hold_what_the_marks_say() {
+        const N: usize = 24;
+        let g = states();
+        let mut r = Rng(0x05f5);
+        for bytes in [1500, 700, 308] {
+            assert_eq!(mtu(g.sc, bytes), Ok(()));
+            let mut v = g.bares(0..N as u16);
+            for step in 0..3000 {
+                let i = r.below(N);
+                let st = &v[i];
+                match r.below(16) {
+                    0..=3 if matches!(mark(st), NONE | UPD_C) => pfsync_insert_state(st),
+                    0..=7 => pfsync_update_state(st),
+                    8..=10 => pfsync_delete_state(st),
+                    11 | 12 => pfsync_update_state_req(g.sc, st),
+                    13 if r.below(8) == 0 => secs(1),
+                    _ => {
+                        if g.softnet() != 0 {
+                            said(g.d);
+                        }
+                    }
+                }
+                let queued = g.queue(0).len() + g.queue(1).len();
+                let refs: usize = v.iter().map(PoolArc::count).sum();
+                assert_eq!(refs, N + queued, "{bytes} {step}");
+                for (n, st) in v.iter_mut().enumerate() {
+                    if mark(st) == DEAD {
+                        *st = g.bare(n as u16);
+                    }
+                }
+            }
+            g.settle();
+        }
+        g.end();
+    }
+
+    #[test]
+    fn down_forgets_what_is_queued() {
+        let g = states();
+        // Both slices: a full datagram that waits, and something of each queue.
+        let v = g.bares(0..32);
+        for st in &v[..12] {
+            pfsync_insert_state(st);
+        }
+        for (i, st) in v[12..].iter().enumerate() {
+            match i / 2 % 4 {
+                0 => pfsync_update_state(st),
+                1 => pfsync_delete_state(st),
+                2 => pfsync_update_state_req(g.sc, st),
+                _ => {
+                    set_mark(st, SYNC);
+                    pfsync_insert_state(st);
+                }
+            }
+        }
+        for s in &g.sc.sc_slices {
+            assert!(s.s_tmo.pending() && s.s_task.pending() && s.s_send.pending());
+            assert_ne!(mq_len(&s.s_sendq), 0);
+        }
+        // The datagrams that wait are sent by their task, or freed when it is taken off.
+        for s in &g.sc.sc_slices {
+            assert!(task_del(s.softnet(), &s.s_send));
+        }
+        let before = sent(g.d);
+        let out = MBUFPL.nout();
+        assert_eq!(down(g.sc), Ok(()));
+        assert_eq!(sent(g.d), before);
+        assert!(MBUFPL.nout() < out);
+        for (i, s) in g.sc.sc_slices.iter().enumerate() {
+            assert_eq!(g.queue(i), []);
+            assert!(!s.s_tmo.pending() && !s.s_task.pending() && !s.s_send.pending());
+            assert_eq!(mq_len(&s.s_sendq), 0);
+        }
+        for st in &v {
+            assert_eq!((mark(st), PoolArc::count(st)), (NONE, 1));
+        }
+        // And nothing more comes.
+        for st in &v {
+            pfsync_update_state(st);
+            pfsync_delete_state(st);
+            assert_eq!(PoolArc::count(st), 1);
+        }
+        drop(v);
+        g.end();
+    }
+
+    #[test]
+    fn a_state_a_peer_inserts_while_it_goes_down() {
+        let g = states();
+        let v = g.bares([2, 4, 6].into_iter());
+        for (st, from) in v.iter().zip([PFSYNC, SYNC, NONE]) {
+            set_mark(st, from);
+        }
+        going_down(g.sc, || v.iter().for_each(pfsync_insert_state));
+        for st in &v {
+            assert_eq!((mark(st), PoolArc::count(st)), (NONE, 1));
+        }
+        // Up again: the C panics at the first two.
+        for st in &v {
+            pfsync_update_state(st);
+        }
+        assert_eq!(g.queue(0), [(UPD_C, 2), (UPD_C, 4), (UPD_C, 6)]);
+        drop(v);
+        g.end();
+    }
+
+    #[test]
+    fn a_peer_asks_for_a_state() {
+        let g = states();
+        let st = g.bare(2);
+        // It waits for nothing, and says all of it, also when a change was to be sent.
+        for first in [false, true] {
+            if first {
+                pfsync_update_state(&st);
+            }
+            pfsync_update_state_req(g.sc, &st);
+            assert_eq!(g.softnet(), 1);
+            assert_eq!(said(g.d), [(PFSYNC_ACT_UPD, vec![whole(&st)])]);
+        }
+        // Its end is on its way, and then said: the C panics at the second.
+        pfsync_delete_state(&st);
+        pfsync_update_state_req(g.sc, &st);
+        assert_eq!(g.softnet(), 1);
+        assert_eq!(said(g.d), [(PFSYNC_ACT_DEL_C, vec![name(2)])]);
+        pfsync_update_state_req(g.sc, &st);
+        assert_eq!(g.softnet(), 0);
+        assert_eq!((mark(&st), PoolArc::count(&st)), (DEAD, 1));
+        drop(st);
+        g.end();
+    }
+
+    #[test]
+    fn the_peers_forget_the_states_too() {
+        let g = states();
+        let clear = |name: &[u8]| {
+            // What the next mbuf had before.
+            let m = crate::net::mbuf::tests::packet(&[100]);
+            let mut m = Some(m);
+            if let Some(b) = m.as_mut().and_then(|m| m.data_mut()) {
+                b.fill(0xa5);
+            }
+            drop(m);
+            let before = sent(g.d);
+            net_locked(|net| pfsync_clear_states(0x1234_5678, name, net));
+            sent(g.d) - before
+        };
+        for (name, want) in [
+            (&b""[..], [0; 16]),
+            (b"em0", *b"em0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            (b"em0\0secret", *b"em0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            (b"abcdefghijklmnop", *b"abcdefghijklmno\0"),
+        ] {
+            assert_eq!(clear(name), 1);
+            let msg = [&want[..], &0x1234_5678u32.to_ne_bytes()].concat();
+            assert_eq!(said(g.d), [(PFSYNC_ACT_CLR, vec![msg])]);
+        }
+        let refs = g.sc.sc_refs.read();
+        fail_pool("mbufpl", 2);
+        net_locked(|net| pfsync_clear_states(1, b"", net));
+        fail_pool("", 0);
+        assert_eq!(g.sc.sc_refs.read(), refs);
+        assert_eq!(down(g.sc), Ok(()));
+        assert_eq!(clear(b""), 0);
+        g.end();
+    }
+
+    /// A peer asks for all the states; how many datagrams that sent.
+    fn ask(g: &States) -> u32 {
+        let before = sent(g.d);
+        net_locked(|net| pfsync_bulk_snd_start(g.sc, net));
+        sent(g.d) - before
+    }
+
+    /// The handler of the bulk update's timeout, when its time is over.
+    fn bulk_due(sc: &'static Pfsync) -> Option<impl FnOnce() + use<>> {
+        (0..5).find_map(|_| {
+            timeout::tick_once();
+            timeout::take_due_proc(&sc.snd_tmo)
+        })
+    }
+
+    /// The bulk update's next datagram, once its time is over.
+    fn again(g: &States) -> u32 {
+        let before = sent(g.d);
+        bulk_due(g.sc).expect("armed")();
+        sent(g.d) - before
+    }
+
+    /// The last datagram, one of a bulk update: `S` and `E` for its start and its end, and the
+    /// states by their id.
+    fn bulk_said(g: &States) -> std::string::String {
+        let mut v = Vec::new();
+        for (act, msgs) in said(g.d) {
+            for m in msgs {
+                v.push(match act {
+                    PFSYNC_ACT_BUS => {
+                        assert_eq!(m[..4], PF_STATUS.hostid.get().to_ne_bytes());
+                        assert_eq!((m.len(), &m[4..8], &m[9..]), (12, &[0; 4][..], &[0; 3][..]));
+                        match m[8] {
+                            PFSYNC_BUS_START => "S".into(),
+                            PFSYNC_BUS_END => "E".into(),
+                            other => std::format!("{other}?"),
+                        }
+                    }
+                    PFSYNC_ACT_UPD => {
+                        let id = u64::from_be_bytes(*m.first_chunk().expect("an id"));
+                        std::format!("{id}")
+                    }
+                    other => std::format!("act {other}"),
+                });
+            }
+        }
+        v.join(" ")
+    }
+
+    /// The ids of the update's next and last states; whether a packet is still to come.
+    fn sending(sc: &Pfsync) -> (Option<u64>, Option<u64>, bool) {
+        let snd = sc.sc_bulk_snd.read();
+        let id = |st: &Option<PfStateRef>| st.as_ref().map(|st| u64::from_be(st.id.get()));
+        (id(&snd.next), id(&snd.tail), sc.snd_tmo.pending())
+    }
+
+    const IDLE: (Option<u64>, Option<u64>, bool) = (None, None, false);
+
+    #[test]
+    fn a_bulk_update_goes_packet_by_packet() {
+        let g = states();
+        assert_eq!(ask(&g), 1);
+        assert_eq!(bulk_said(&g), "E", "no state");
+        assert_eq!(sending(g.sc), IDLE);
+
+        for (bytes, n, want) in [
+            (1500, 1, &["S 1 E"][..]),
+            (1500, 5, &["S 1 2 3 4 5 E"]),
+            (1500, 6, &["S 1 2 3 4 5", "6 E"]),
+            (1500, 12, &["S 1 2 3 4 5", "6 7 8 9 10", "11 12 E"]),
+            // No room for the end behind the last state.
+            (1374, 9, &["S 1 2 3 4", "5 6 7 8 9", "E"]),
+            (324, 2, &["S 1", "2 E"]),
+            // Nor for a state behind the start.
+            (323, 2, &["S", "1", "2", "E"]),
+            (308, 2, &["S", "1", "2", "E"]),
+        ] {
+            let v = g.inserted(n);
+            assert_eq!(mtu(g.sc, bytes), Ok(()));
+            for (i, want) in want.iter().enumerate() {
+                assert_eq!(if i == 0 { ask(&g) } else { again(&g) }, 1);
+                assert_eq!(bulk_said(&g), *want, "{bytes} {n}");
+            }
+            assert_eq!(sending(g.sc), IDLE);
+            // Each state whole.
+            if bytes == 1500 && n == 1 {
+                assert_eq!(said(g.d)[1], (PFSYNC_ACT_UPD, vec![whole(&v[0])]));
+            }
+            assert_eq!(mtu(g.sc, 1500), Ok(()));
+            v.iter().for_each(|st| g.purge(st));
+            g.settle();
+        }
+
+        // Asked again meanwhile, it goes on; with only its end left to say it starts again.
+        let v = g.inserted(9);
+        assert_eq!(mtu(g.sc, 1374), Ok(()));
+        assert_eq!((ask(&g), ask(&g)), (1, 0));
+        assert_eq!(sending(g.sc), (Some(5), Some(9), true));
+        assert_eq!(again(&g), 1);
+        assert_eq!(sending(g.sc), (None, Some(9), true));
+        assert_eq!(ask(&g), 1);
+        assert_eq!(bulk_said(&g), "S 1 2 3 4");
+        assert_eq!((again(&g), again(&g)), (1, 1));
+        assert_eq!(bulk_said(&g), "E");
+        assert_eq!(sending(g.sc), IDLE);
+        assert_eq!(mtu(g.sc, 1500), Ok(()));
+        drop(v);
+        g.end();
+    }
+
+    #[test]
+    fn an_mtu_too_small_for_a_bulk_update() {
+        let g = states();
+        let errors = || stat(PfsyncCounters::PfsyncsOerrors);
+        let first = errors();
+        // The start or the end is 16 bytes, a state with its subheader 268.
+        for (bytes, said) in [(41, 0), (55, 0), (56, 1)] {
+            assert_eq!(mtu(g.sc, bytes), Ok(()));
+            assert_eq!(ask(&g), said, "{bytes}");
+        }
+        assert_eq!(errors(), first + 2);
+        assert_eq!(mtu(g.sc, 1500), Ok(()));
+        let v = g.inserted(7);
+        for bytes in [41, 55, 56, 307] {
+            let before = errors();
+            assert_eq!(mtu(g.sc, bytes), Ok(()));
+            assert_eq!(ask(&g), 0, "{bytes}");
+            assert_eq!((errors(), sending(g.sc)), (before + 1, IDLE));
+        }
+        // One that gets smaller on the way: before a state, and before the end.
+        for (bytes, packets, small) in [(1500, 1, 307), (308, 8, 55)] {
+            assert_eq!(mtu(g.sc, bytes), Ok(()));
+            assert_eq!(ask(&g), 1);
+            for _ in 1..packets {
+                assert_eq!(again(&g), 1);
+            }
+            let before = errors();
+            assert_eq!(mtu(g.sc, small), Ok(()));
+            assert_eq!(again(&g), 0);
+            assert_eq!((errors(), sending(g.sc)), (before + 1, IDLE));
+        }
+        assert_eq!(mtu(g.sc, 1500), Ok(()));
+        drop(v);
+        g.end();
+    }
+
+    #[test]
+    fn a_bulk_update_without_an_mbuf() {
+        let g = states();
+        let v = g.inserted(7);
+        for pool in ["mbufpl", "mcl2k"] {
+            fail_pool(pool, 1);
+            assert_eq!(ask(&g), 0);
+            fail_pool("", 0);
+            // The C answers nobody after this.
+            assert_eq!(sending(g.sc), IDLE);
+            assert_eq!(ask(&g), 1);
+            assert_eq!(bulk_said(&g), "S 1 2 3 4 5");
+
+            for _ in 0..3 {
+                let late = bulk_due(g.sc).expect("armed");
+                fail_pool(pool, 1);
+                let before = sent(g.d);
+                late();
+                fail_pool("", 0);
+                assert_eq!(sent(g.d), before);
+                assert_eq!(sending(g.sc), (Some(6), Some(7), true), "later");
+            }
+            assert_eq!(again(&g), 1);
+            assert_eq!(bulk_said(&g), "6 7 E");
+            assert_eq!(sending(g.sc), IDLE);
+        }
+        drop(v);
+        g.end();
+    }
+
+    /// The states an update goes on from and ends with stay on the list when they end; the
+    /// others go, and one that comes later is not of it.
+    #[test]
+    fn the_purge_leaves_a_bulk_update_s_states() {
+        let g = states();
+        let mut v = g.inserted(12);
+        assert_eq!(ask(&g), 1);
+        assert_eq!(sending(g.sc), (Some(6), Some(12), true));
+        v.push(g.insert(13));
+
+        let in_use = |v: &[PfStateRef]| -> Vec<u64> {
+            let used = v.iter().filter(|st| pfsync_state_in_use(st));
+            used.map(|st| u64::from_be(st.id.get())).collect()
+        };
+        assert_eq!(in_use(&v), [6, 12]);
+        for n in [1, 6, 8, 12] {
+            g.purge(&v[n - 1]);
+        }
+        let on = |n: usize| v[n - 1].entry_list.is_linked();
+        assert_eq!([1, 6, 8, 12].map(on), [false, true, false, true]);
+        assert_eq!(again(&g), 1);
+        assert_eq!(bulk_said(&g), "6 7 9 10 11");
+        assert_eq!(in_use(&v), [12]);
+        assert_eq!(again(&g), 1);
+        assert_eq!(bulk_said(&g), "12 E");
+        assert_eq!(in_use(&v), [0; 0]);
+        for n in [6, 12] {
+            g.purge(&v[n - 1]);
+        }
+        assert_eq!([6, 12].map(on), [false; 2]);
+        g.settle();
+
+        // While the interface goes down the purge takes them all the same: the update ends,
+        // where the C reads what was freed.
+        let live = teststate::listed();
+        assert_eq!(live.len(), 9);
+        assert_eq!(ask(&g), 1);
+        assert_eq!(bulk_said(&g), "S 2 3 4 5 7");
+        assert_eq!(sending(g.sc), (Some(9), Some(13), true));
+        let late = bulk_due(g.sc).expect("armed");
+        going_down(g.sc, || {
+            assert_eq!(in_use(&live), [0; 0]);
+            live.iter().for_each(|st| g.purge(st));
+        });
+        teststate::none();
+        let before = sent(g.d);
+        late();
+        assert_eq!((sent(g.d), sending(g.sc)), (before, IDLE));
+        drop((live, v));
+        g.end();
+    }
+
+    /// The last state alone was purged: what is left is sent, and the update has no end to say.
+    #[test]
+    fn a_bulk_update_whose_last_state_went() {
+        let g = states();
+        let v = g.inserted(8);
+        assert_eq!(ask(&g), 1);
+        let late = bulk_due(g.sc).expect("armed");
+        going_down(g.sc, || g.purge(&v[7]));
+        let before = sent(g.d);
+        late();
+        assert_eq!(sent(g.d), before + 1);
+        assert_eq!(bulk_said(&g), "6 7");
+        assert_eq!(sending(g.sc), IDLE);
+        drop(v);
+        g.end();
+    }
+
+    #[test]
+    fn down_ends_a_bulk_update() {
+        let g = states();
+        let v = g.inserted(12);
+        let refs = || v.iter().map(PoolArc::count).collect::<Vec<_>>();
+        let before = refs();
+        assert_eq!(ask(&g), 1);
+        assert_ne!(refs(), before);
+        assert_eq!(down(g.sc), Ok(()));
+        assert_eq!(sending(g.sc), IDLE);
+        assert!(bulk_due(g.sc).is_none());
+        assert_eq!(refs(), before);
+
+        // The handler had started, and waited for the lock while pfsync_down had it. Without
+        // an mbuf it does not come back; with one it says the end (row 768, the C's).
+        assert_eq!(up(g.sc), Ok(()));
+        for (mbuf, packets) in [(false, 0), (true, 1)] {
+            assert_eq!(ask(&g), 1);
+            let late = bulk_due(g.sc).expect("armed");
+            g.sc.sc_bulk_snd.write().done();
+            let before = sent(g.d);
+            if !mbuf {
+                fail_pool("mbufpl", 1);
+            }
+            late();
+            fail_pool("", 0);
+            assert_eq!(sent(g.d), before + packets);
+            assert_eq!(sending(g.sc), IDLE);
+        }
+        assert_eq!(bulk_said(&g), "E");
+        drop(v);
+        g.end();
     }
 
     #[test]
