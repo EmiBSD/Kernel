@@ -4829,10 +4829,10 @@ mod tests {
             let mut a: Box<PfRuleWire> = Box::new(pod_from_bytes(pf_abi_bytes(&*to)).unwrap());
             let mut b = Box::new(*new.wire());
             // The first rule taken names `t` before `mark`, so they are 1 and 2 for good: this
-            // copy's rules are never freed here. No parent queue is the queue itself.
-            for r in [&a, &b] {
-                assert_eq!((r.tag, r.match_tag, r.qid, r.pqid), (1, 2, 1, 1), "{step}");
-            }
+            // copy's rules are never freed here. No parent queue is the queue itself. The
+            // kernel's rule holds its tags beside the image until it is linked.
+            assert_eq!((a.tag, a.match_tag, a.qid, a.pqid), (1, 2, 1, 1), "{step}");
+            assert_eq!((b.tag, b.match_tag, b.qid, b.pqid), (0, 0, 1, 1), "{step}");
             for r in [&mut a, &mut b] {
                 // The kernel's keeps these beside the image, or sets them later; each copy has
                 // its own clock's reading. The ids are blanked: the rule made below from the
