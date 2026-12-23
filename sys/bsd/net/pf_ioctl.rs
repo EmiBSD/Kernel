@@ -4973,5 +4973,376 @@ mod tests {
         }
         assert!(taken > 1000 && known > 100, "{taken} {known}");
     }
+
+    /// What only one of the two copies can know of a rule read back: its own ids and clock, the
+    /// halves of pointers that the C leaves in the image (`docs/OPENBSD_BUGS.md` 838).
+    fn same_image(r: &mut sysdefs::net::pfvar::PfRuleWire) {
+        (r.tag, r.match_tag, r.qid, r.pqid) = (0, 0, 0, 0);
+        r.pktrate.last = 0;
+        for skip in &mut r.skip {
+            *skip = u64::from(*skip as u32);
+        }
+        for a in [
+            &mut r.src.addr,
+            &mut r.dst.addr,
+            &mut r.nat.addr,
+            &mut r.rdr.addr,
+            &mut r.route.addr,
+        ] {
+            a.p = u64::from(a.p as u32);
+            a._pad = [0; 6];
+        }
+    }
+
+    /// `/dev/pf` of this copy and of the kernel's, which replaces it at N8.7: the same ioctls of
+    /// rules, transactions, settings, limits and status on both, with the same errno and the
+    /// same argument after each, but for the tickets. Seeded; the anchors, tables, labels and
+    /// tags come from small sets, so that they meet.
+    #[test]
+    fn diff_pfioctl_rules_and_settings() {
+        use crate::kern::proc_glue::BsdProcGlue as G;
+        use hal::arch::host::copy::USER_BASE;
+        use hal::ds::pin::pin_static;
+        use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
+        use kernel::dev::conf::CharDevice;
+        use kernel::net::pf::pf_ioctl::{self as native, PfDev};
+        use kernel::net::pf::purge;
+        use sysdefs::base::pod::AbiPod;
+        use sysdefs::net::pfvar::{
+            PfStatusWire, PfiocIface, PfiocLimit, PfiocRule, PfiocRuleset, PfiocSynflwats, PfiocTm,
+            PfiocTrans, PfiocTransE,
+        };
+
+        /// Both copies' arguments, then what both answered.
+        fn both<T: AbiPod>(cmd: u64, a: &mut T, b: &mut T, p: &Proc) -> Result<(), Errno> {
+            use core::slice::from_mut;
+            let theirs = ioctl(cmd, bytes_of_mut(from_mut(a)), p);
+            let dev = PfDev::<G>::NEW;
+            let ours = dev.ioctl(DEV, cmd, bytes_of_mut(from_mut(b)), FREAD | FWRITE, p);
+            assert_eq!(ours, theirs, "{cmd:#x}");
+            ours
+        }
+        fn image<T: AbiPod>(v: &T) -> &[u8] {
+            bytes_of(core::slice::from_ref(v))
+        }
+        /// The same argument to both, which must be the same after it.
+        fn one<T: AbiPod + Copy>(cmd: u64, arg: &mut T, p: &Proc) -> Result<(), Errno> {
+            let mut b = Box::new(*arg);
+            let r = both(cmd, arg, &mut *b, p);
+            assert_eq!(image(arg), image(&*b), "{cmd:#x}");
+            r
+        }
+        fn name<const N: usize>(s: &str) -> [u8; N] {
+            let mut n = [0; N];
+            n[..s.len()].copy_from_slice(s.as_bytes());
+            n
+        }
+        const ANCHORS: [&str; 4] = ["", "a", "a/b", "c"];
+        /// Each copy's array of transactions, in user memory.
+        const ARRAYS: [usize; 2] = [USER_BASE + 0x2_8000, USER_BASE + 0x2_a000];
+        let elem = |copy: usize, i: usize| {
+            let array = UserPtr::<PfiocTransE>::new(ARRAYS[copy]);
+            array.checked_add(i).unwrap()
+        };
+        let io = |copy: usize, size: usize| PfiocTrans {
+            size: size as i32,
+            esize: size_of::<PfiocTransE>() as i32,
+            array: ARRAYS[copy],
+        };
+
+        let _g = setup();
+        let p = thread();
+        native::pfattach::<G>(1);
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut any = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u32 % n
+        };
+
+        // The same start: stopped, with no rule, no interface and no count.
+        let limits: Vec<u32> = (0..PF_LIMIT_MAX as i32)
+            .map(|index| {
+                let mut pl = PfiocLimit { index, limit: 0 };
+                assert_eq!(one(DIOCGETLIMIT, &mut pl, p), Ok(()));
+                pl.limit
+            })
+            .collect();
+        let _ = both(DIOCSTOP, &mut 0u32, &mut 0u32, p);
+        let mut none = PfiocIface::default();
+        assert_eq!(one(DIOCSETSTATUSIF, &mut none, p), Ok(()));
+        assert_eq!(one(DIOCCLRSTATUS, &mut none, p), Ok(()));
+        assert_eq!(one(DIOCSETSYNCOOKIES, &mut 0u8, p), Ok(()));
+
+        // The tickets of the last beginning of each anchor's rules, a copy each.
+        let mut tickets = [[0u32; 2]; ANCHORS.len()];
+        let mut taken = [0; 16];
+        for step in 0..6000 {
+            let which = any(ANCHORS.len() as u32) as usize;
+            let anchor = ANCHORS[which];
+            let what = if step < ANCHORS.len() { 0 } else { any(16) };
+            let r = match what {
+                // The rules of some anchors, or of all of them, and one time in eight a table's.
+                0 | 1 => {
+                    let anchors: Vec<usize> = match what {
+                        0 => (0..ANCHORS.len()).collect(),
+                        _ => vec![which],
+                    };
+                    let types: Vec<i32> =
+                        (anchors.iter()).map(|_| i32::from(any(8) == 0)).collect();
+                    for copy in [0, 1] {
+                        for (i, (&a, &type_)) in anchors.iter().zip(&types).enumerate() {
+                            let mut e = Box::new(zeroed::<PfiocTransE>());
+                            (e.type_, e.anchor) = (type_, name(ANCHORS[a]));
+                            elem(copy, i).copyout(&e).unwrap();
+                        }
+                    }
+                    let n = anchors.len();
+                    let r = both(DIOCXBEGIN, &mut io(0, n), &mut io(1, n), p);
+                    for (i, (&a, &type_)) in anchors.iter().zip(&types).enumerate() {
+                        for copy in [0, 1] {
+                            if type_ == PF_TRANS_RULESET {
+                                tickets[a][copy] = elem(copy, i).copyin().unwrap().ticket;
+                            }
+                        }
+                    }
+                    r
+                }
+                2..=6 => {
+                    let mut pr = Box::new(zeroed::<PfiocRule>());
+                    pr.anchor = name(anchor);
+                    pr.anchor_call = name(["", "", "c", "/a/b", "none/x"][any(5) as usize]);
+                    let r = &mut pr.rule;
+                    (r.rtableid, r.onrdomain) = (-1, -1);
+                    (r.action, r.direction) = (any(4) as u8, any(3) as u8);
+                    (r.quick, r.keep_state) = (any(2) as u8, any(3) as u8);
+                    r.proto = [0, 6, 17][any(3) as usize];
+                    r.af = [0, AF_INET, AF_INET6, 9][any(4).min(any(4)) as usize];
+                    r.label = name(["", "l", "m"][any(3) as usize]);
+                    r.ifname = name(["", "em0", "egress"][any(3) as usize]);
+                    r.tagname = name(["", "t"][any(2) as usize]);
+                    r.overload_tblname = name(["", "", "", "over"][any(4) as usize]);
+                    (r.pktrate.limit, r.pktrate.seconds) = (any(3), 1);
+                    r.return_icmp = if any(16) == 0 { 0xffff } else { 0x0301 };
+                    r.rt = u8::from(any(16) == 0);
+                    for (a, port) in [&mut r.src, &mut r.dst].into_iter().zip([80, 443u16]) {
+                        a.addr.type_ = [
+                            PF_ADDR_ADDRMASK,
+                            PF_ADDR_ADDRMASK,
+                            PF_ADDR_TABLE,
+                            PF_ADDR_RTLABEL,
+                            PF_ADDR_NOROUTE,
+                            PF_ADDR_NONE,
+                        ][any(6) as usize];
+                        match a.addr.type_ {
+                            PF_ADDR_TABLE => a.addr.v.tblname_mut()[..2].copy_from_slice(b"tb"),
+                            PF_ADDR_RTLABEL => a.addr.v.tblname_mut()[..2].copy_from_slice(b"rl"),
+                            _ => {}
+                        }
+                        (a.port_op, a.port[0]) = (any(3) as u8, port.to_be());
+                    }
+                    let mut theirs = pr.clone();
+                    if what < 5 {
+                        // One time in eight, a ticket that is not good.
+                        let off = u32::from(any(8) == 0);
+                        pr.ticket = tickets[which][0].wrapping_add(off);
+                        theirs.ticket = tickets[which][1].wrapping_add(off);
+                        both(DIOCADDRULE, &mut *pr, &mut *theirs, p)
+                    } else {
+                        for pr in [&mut pr, &mut theirs] {
+                            pr.action = PF_CHANGE_GET_TICKET;
+                        }
+                        let r = both(DIOCCHANGERULE, &mut *pr, &mut *theirs, p);
+                        let (action, nr) = (any(8), any(5));
+                        for pr in [&mut pr, &mut theirs] {
+                            (pr.action, pr.nr) = (action, nr);
+                        }
+                        r.and_then(|()| both(DIOCCHANGERULE, &mut *pr, &mut *theirs, p))
+                    }
+                }
+                // What the last beginning opened, or a part of it.
+                7 => {
+                    let n = any(ANCHORS.len() as u32 + 1) as usize;
+                    both(DIOCXCOMMIT, &mut io(0, n), &mut io(1, n), p)
+                }
+                8 => {
+                    let n = 1 + any(2) as usize;
+                    both(DIOCXROLLBACK, &mut io(0, n), &mut io(1, n), p)
+                }
+                9 => {
+                    let mut pt = PfiocTm {
+                        timeout: any(PFTM_MAX as u32 + 1) as i32,
+                        seconds: 100 + any(1000) as i32,
+                    };
+                    // The purge's own time would let it run in one copy alone (892).
+                    if pt.timeout == PFTM_INTERVAL as i32 {
+                        pt.seconds = -1;
+                    }
+                    one(DIOCSETTIMEOUT, &mut pt, p)
+                }
+                10 => match any(5) {
+                    0 => one(DIOCSETDEBUG, &mut any(8), p),
+                    1 => one(DIOCSETHOSTID, &mut (1 + any(1000)), p),
+                    2 => one(DIOCSETREASS, &mut any(4), p),
+                    3 => {
+                        let mut pi = PfiocIface::default();
+                        pi.pfiio_name = name(["", "em0", "all"][any(3) as usize]);
+                        one(DIOCSETSTATUSIF, &mut pi, p)
+                    }
+                    _ => {
+                        let mut io = PfiocSynflwats {
+                            hiwat: any(9),
+                            lowat: any(5),
+                        };
+                        let r = one(DIOCSETSYNFLWATS, &mut io, p);
+                        assert_eq!(one(DIOCGETSYNFLWATS, &mut io, p), Ok(()));
+                        r
+                    }
+                },
+                11 => {
+                    let index = any(PF_LIMIT_MAX as u32 + 1);
+                    let mut pl = PfiocLimit {
+                        index: index as i32,
+                        limit: 5000 + any(1000),
+                    };
+                    // The kernel has no pool of delayed packets yet (N8.5g2's run 4).
+                    if index as usize != PF_LIMIT_PKTDELAY_PKTS {
+                        assert_eq!(
+                            one(DIOCSETLIMIT, &mut pl, p).is_ok(),
+                            (index as usize) < PF_LIMIT_MAX
+                        );
+                    }
+                    one(DIOCGETLIMIT, &mut pl, p)
+                }
+                12 => match any(4) {
+                    0 => both(DIOCSTOP, &mut 0u32, &mut 0u32, p),
+                    1 => one(DIOCCLRSTATUS, &mut PfiocIface::default(), p),
+                    _ => both(DIOCSTART, &mut 0u32, &mut 0u32, p),
+                },
+                13 => {
+                    let mut rs = Box::new(zeroed::<PfiocRuleset>());
+                    rs.path = name(["", "/", "a", "c", "none"][any(5) as usize]);
+                    let r = one(DIOCGETRULESETS, &mut *rs, p);
+                    rs.nr = any(4);
+                    r.and_then(|()| one(DIOCGETRULESET, &mut *rs, p))
+                }
+                // The rules in force, whole.
+                _ => {
+                    let mut pr = Box::new(zeroed::<PfiocRule>());
+                    pr.anchor = name(anchor);
+                    let mut ours = pr.clone();
+                    let mut r = both(DIOCGETRULES, &mut *pr, &mut *ours, p);
+                    assert_eq!(ours.nr, pr.nr);
+                    if r.is_ok() {
+                        let walks = [pr.ticket, ours.ticket];
+                        while r.is_ok() {
+                            r = both(DIOCGETRULE, &mut *pr, &mut *ours, p);
+                            let (mut a, mut b) = (pr.clone(), ours.clone());
+                            for pr in [&mut a, &mut b] {
+                                pr.ticket = 0;
+                                same_image(&mut pr.rule);
+                            }
+                            assert!(
+                                image(&*a) == image(&*b),
+                                "{step}\n{:?}\n{:?}",
+                                a.rule,
+                                b.rule
+                            );
+                        }
+                        let [mut a, mut b] = walks;
+                        assert_eq!(both(DIOCXEND, &mut a, &mut b, p), Ok(()));
+                    }
+                    r
+                }
+            };
+            taken[what as usize] += i32::from(r.is_ok());
+
+            let mut pfs = Box::new(PfStatusWire::zeroed());
+            let mut ours = pfs.clone();
+            assert_eq!(both(DIOCGETSTATUS, &mut *pfs, &mut *ours, p), Ok(()));
+            for s in [&mut pfs, &mut ours] {
+                (s.since, s.stateid, s.lcounters) = (0, 0, [0; _]);
+                // Each drew its own at the start; those of `DIOCSETHOSTID` are small.
+                if s.hostid > 1000 {
+                    s.hostid = 0;
+                }
+            }
+            assert!(image(&*pfs) == image(&*ours), "{step}\n{pfs:?}\n{ours:?}");
+            for timeout in 0..PFTM_MAX as i32 {
+                let mut pt = PfiocTm {
+                    timeout,
+                    seconds: 0,
+                };
+                assert_eq!(one(DIOCGETTIMEOUT, &mut pt, p), Ok(()));
+            }
+        }
+        // Each kind of ioctl was taken at least once.
+        assert!(taken[..14].iter().all(|&n| n != 0), "{taken:?}");
+
+        // Both as they were: no rule, no limit of ours, no timeout.
+        for anchor in ANCHORS {
+            for copy in [0, 1] {
+                let mut e = Box::new(zeroed::<PfiocTransE>());
+                e.anchor = name(anchor);
+                elem(copy, 0).copyout(&e).unwrap();
+            }
+            for cmd in [DIOCXBEGIN, DIOCXCOMMIT] {
+                assert_eq!(both(cmd, &mut io(0, 1), &mut io(1, 1), p), Ok(()));
+            }
+        }
+        let mut rs = Box::new(zeroed::<PfiocRuleset>());
+        assert_eq!(one(DIOCGETRULESETS, &mut *rs, p), Ok(()));
+        assert_eq!(rs.nr, 0);
+        for (index, limit) in (0..).zip(limits) {
+            if index != PF_LIMIT_PKTDELAY_PKTS as i32 {
+                let mut pl = PfiocLimit { index, limit };
+                assert_eq!(one(DIOCSETLIMIT, &mut pl, p), Ok(()));
+            }
+        }
+        let _ = both(DIOCSTOP, &mut 0u32, &mut 0u32, p);
+        timeout_del(&PF_PURGE_STATES_TO);
+        timeout_del(&PF_PURGE_TO);
+        let _ = pin_static(&purge::PF_PURGE_STATES_TO).del();
+        let _ = pin_static(&purge::PF_PURGE_TO).del();
+    }
+
+    /// The two filters of both copies: what each command answers an opener that reads, at each
+    /// `securelevel`.
+    #[test]
+    fn diff_pfioctl_filters() {
+        use kernel::net::pf::pf_ioctl::{PF_IOCTLS, pf_ioctl_permitted};
+
+        let _g = setup();
+        let p = thread();
+        let was = SECURELEVEL.load(AtomicOrdering::Relaxed);
+        let cmds = PF_IOCTLS.iter().map(|p| p.cmd);
+        for cmd in cmds.chain([0, DIOCSTOP + 1]) {
+            for dummy in [0, 1u8] {
+                for (level, flags) in [(0, FREAD), (2, FREAD), (2, FREAD | FWRITE)] {
+                    let mut data = vec![0u8; size_of::<PfiocRule>()];
+                    if dummy != 0 {
+                        // `pfrio_flags`, and `action` for the command that reads that.
+                        data[0] = dummy;
+                        let at = core::mem::offset_of!(PfiocTable, pfrio_flags);
+                        data[at..at + 4].copy_from_slice(&PFR_FLAG_DUMMY.to_ne_bytes());
+                    }
+                    let want = pf_ioctl_permitted(cmd, &data, level, flags);
+                    SECURELEVEL.store(level, AtomicOrdering::Relaxed);
+                    let got = pfioctl(DEV, cmd, &mut data, flags, p);
+                    SECURELEVEL.store(was, AtomicOrdering::Relaxed);
+                    match want {
+                        Err(e) => assert_eq!(got, Err(e), "{cmd:#x} {level} {flags}"),
+                        Ok(()) => assert!(
+                            !matches!(got, Err(Errno::EPERM | Errno::EACCES)),
+                            "{cmd:#x} {level} {flags} {got:?}"
+                        ),
+                    }
+                }
+            }
+        }
+        assert_eq!(pfclose(DEV, 0, 0, Some(p)), Ok(()));
+    }
 }
 /* </TESTS> */

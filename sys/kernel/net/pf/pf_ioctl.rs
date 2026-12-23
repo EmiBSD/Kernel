@@ -1115,18 +1115,29 @@ pub fn pfattach<G: ProcGlue>(_num: i32) {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::slice::{from_mut, from_ref};
+    use core::sync::atomic::AtomicU32;
     use std::boxed::Box;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::string::String;
+    use std::sync::{MutexGuard, PoisonError};
+    use std::vec;
     use std::vec::Vec;
 
-    use hal::user::{bytes_of, bytes_of_mut, zeroed};
+    use hal::arch::host::copy::{USER_BASE, USER_LEN, user_bytes};
+    use hal::user::bytes_of_mut;
     use sysdefs::base::types::makedev;
     use sysdefs::file::fcntl::FREAD;
 
     use super::*;
+    use crate::base::task::task_del;
+    use crate::net::pf::ioctl_rule::pf_ioctl_test_reset;
+    use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pfvar::{PF_ANCHOR_PL, PF_RULE_PL, PFI_KIF_PL, PFR_KTABLE_PL};
     use crate::net::pf::pfvar_priv::testpf;
+    use crate::net::pf::purge::PF_PURGE_STATES_TASK;
+    use crate::net::pf::rule::testrule;
+    use crate::net::unix::tests::G;
+    use crate::time::timeout;
 
     const RW: i32 = FREAD | FWRITE;
 
@@ -1377,6 +1388,1006 @@ mod tests {
         );
         assert_eq!(dev.close(unit, RW, 0, Some(p)), Ok(()));
         assert_eq!(dev.close(unit, RW, 0, None), Ok(()));
+    }
+
+    /// The user memory of these tests, under the memory lock.
+    const USER: usize = USER_BASE + 0x2_8000;
+    /// Another opener.
+    const OTHER: u32 = 8 << CLONE_SHIFT;
+    const WHO: PfCaller = PfCaller { uid: 1000, pid: 42 };
+
+    /// pf attached, with no anchor, no rule and no transaction there, and stopped. The end puts
+    /// back every setting of the process, and the pools have the items they had.
+    struct Fix {
+        limits: [(u32, u32); PF_LIMIT_MAX],
+        timeouts: [u32; PFTM_MAX],
+        words: [u32; 4],
+        since: i64,
+        stateid: u64,
+        ifname: [u8; IFNAMSIZ],
+        wats: (u32, u32),
+        out: [i64; 4],
+        _setup: testrule::Setup,
+        _wheel: MutexGuard<'static, ()>,
+    }
+
+    /// `running`, `debug`, `hostid` and `reass`.
+    fn words() -> [&'static AtomicCell<u32>; 4] {
+        let s = &PF_STATUS;
+        [&s.running, &s.debug, &s.hostid, &s.reass]
+    }
+
+    fn nout() -> [i64; 4] {
+        [
+            PF_RULE_PL.nout(),
+            PFI_KIF_PL.nout(),
+            PFR_KTABLE_PL.nout(),
+            PF_ANCHOR_PL.nout(),
+        ]
+        .map(|n| i64::try_from(n).unwrap())
+    }
+
+    /// Nothing of pf's purge waits to run.
+    fn purges_off() {
+        for to in [&PF_PURGE_TO, &PF_PURGE_STATES_TO] {
+            let _ = pin_static(to).del();
+        }
+        for task in [&PF_PURGE_TASK, &PF_PURGE_STATES_TASK] {
+            let _ = task_del(&SYSTQMP, task);
+        }
+    }
+
+    fn setup() -> Fix {
+        let wheel = timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        timeout::startup(100, 10_000, 10_000_000);
+        let setup = testrule::setup();
+        pf_ioctl_test_reset();
+        let limits = PF_POOL_LIMITS.each_ref().map(|l| {
+            let read = |v: &AtomicU32| v.load(Ordering::Relaxed);
+            (read(&l.limit), read(&l.limit_new))
+        });
+        let s = &PF_STATUS;
+        let mut fix = Fix {
+            limits,
+            timeouts: PF_DEFAULT_TIMEOUT.each_ref().map(AtomicCell::get),
+            words: words().map(AtomicCell::get),
+            since: s.since.get(),
+            stateid: s.stateid(),
+            ifname: s.ifname.get(),
+            wats: pf_syncookies_getwats(),
+            out: [0; 4],
+            _setup: setup,
+            _wheel: wheel,
+        };
+        pfattach::<G>(1);
+        PF_STATUS.running.set(0);
+        assert!(PF_ANCHORS.is_empty(&*pf_lock()));
+        clear("");
+        fix.out = nout();
+        fix
+    }
+
+    impl Drop for Fix {
+        fn drop(&mut self) {
+            // A test that failed may hold the locks.
+            if std::thread::panicking() {
+                return;
+            }
+            purges_off();
+            for (l, (limit, new)) in PF_POOL_LIMITS.iter().zip(self.limits) {
+                l.limit.store(limit, Ordering::Relaxed);
+                l.limit_new.store(new, Ordering::Relaxed);
+                if let Some(pp) = l.pp.get() {
+                    pp.set_hardlimit(u32::MAX).unwrap();
+                }
+            }
+            let w = pf_lock();
+            for (i, t) in self.timeouts.into_iter().enumerate() {
+                pf_default_timeout_set(&w, i, t);
+            }
+            for (word, was) in words().into_iter().zip(self.words) {
+                word.set(was);
+            }
+            PF_STATUS.since.set(self.since);
+            PF_STATUS.set_stateid(&w, self.stateid);
+            PF_STATUS.ifname.set(self.ifname);
+            pf_syncookies_setwats(self.wats.0, self.wats.1).unwrap();
+            assert!(PF_ANCHORS.is_empty(&*w));
+            drop(w);
+            PF_IOCTL.write().trans_set.reset();
+            assert_eq!(nout(), self.out);
+        }
+    }
+
+    /// The ioctl `cmd` of the opener `unit`, past the filters.
+    fn on<T: AbiPod>(unit: u32, cmd: u64, arg: &mut T) -> Result<(), Errno> {
+        let data = bytes_of_mut(from_mut(arg));
+        pfioctl_locked(&mut PF_IOCTL.write(), unit, cmd, data, &WHO)
+    }
+
+    fn run<T: AbiPod>(cmd: u64, arg: &mut T) -> Result<(), Errno> {
+        on(UNIT, cmd, arg)
+    }
+
+    fn name<const N: usize>(s: &str) -> [u8; N] {
+        let mut n = [0; N];
+        n[..s.len()].copy_from_slice(s.as_bytes());
+        n
+    }
+
+    fn text(s: &[u8]) -> String {
+        String::from_utf8(cstr(s).to_vec()).unwrap()
+    }
+
+    /// Where element `i` of the transactions' array is in user memory.
+    fn elem(i: usize) -> UserPtr<PfiocTransE> {
+        UserPtr::new(USER).checked_add(i).unwrap()
+    }
+
+    fn put(i: usize, type_: i32, anchor: &str, ticket: u32) {
+        let mut e = Box::new(zeroed::<PfiocTransE>());
+        (e.type_, e.anchor, e.ticket) = (type_, name(anchor), ticket);
+        elem(i).copyout(&e).unwrap();
+    }
+
+    fn ticket(i: usize) -> u32 {
+        elem(i).copyin().unwrap().ticket
+    }
+
+    /// The argument that names the first `n` elements.
+    fn array(n: usize) -> PfiocTrans {
+        PfiocTrans {
+            size: n as i32,
+            esize: size_of::<PfiocTransE>() as i32,
+            array: USER,
+        }
+    }
+
+    /// A transaction on each of the rulesets `anchors`; the tickets, which are in the array too.
+    fn begin(anchors: &[&str]) -> Vec<u32> {
+        for (i, a) in anchors.iter().enumerate() {
+            put(i, PF_TRANS_RULESET, a, 0);
+        }
+        assert_eq!(run(DIOCXBEGIN, &mut array(anchors.len())), Ok(()));
+        (0..anchors.len()).map(ticket).collect()
+    }
+
+    /// `pass all` for the ruleset `anchor`, labelled.
+    fn rule(anchor: &str, ticket: u32, label: &str) -> Box<PfiocRule> {
+        let mut pr = data();
+        (pr.anchor, pr.ticket) = (name(anchor), ticket);
+        (pr.rule.rtableid, pr.rule.onrdomain) = (-1, -1);
+        pr.rule.action = PF_PASS;
+        pr.rule.label = name(label);
+        pr
+    }
+
+    /// The rules `labels` in force in the ruleset `anchor`.
+    fn load(anchor: &str, labels: &[&str]) {
+        let t = begin(&[anchor])[0];
+        for l in labels {
+            assert_eq!(run(DIOCADDRULE, &mut *rule(anchor, t, l)), Ok(()));
+        }
+        assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Ok(()));
+    }
+
+    /// No rule in the ruleset `anchor`, which goes with its last.
+    fn clear(anchor: &str) {
+        load(anchor, &[]);
+    }
+
+    /// `DIOCGETRULES` of the ruleset `anchor`.
+    fn walk(unit: u32, anchor: &str) -> Result<Box<PfiocRule>, Errno> {
+        let mut pr = data();
+        pr.anchor = name(anchor);
+        on(unit, DIOCGETRULES, &mut *pr).map(|()| pr)
+    }
+
+    fn end(unit: u32, ticket: u32) -> Result<(), Errno> {
+        on(unit, DIOCXEND, &mut { ticket })
+    }
+
+    /// The labels of the rules in force in the ruleset `anchor`, whose numbers are their places.
+    fn labels(anchor: &str) -> Vec<String> {
+        let mut pr = walk(UNIT, anchor).unwrap();
+        let (n, ticket) = (pr.nr, pr.ticket);
+        let mut out = Vec::new();
+        let last = loop {
+            match run(DIOCGETRULE, &mut *pr) {
+                Ok(()) => {
+                    assert_eq!(pr.nr as usize, out.len());
+                    assert_eq!((pr.rule.cuid, pr.rule.cpid), (WHO.uid, WHO.pid));
+                    out.push(text(&pr.rule.label));
+                }
+                Err(e) => break e,
+            }
+        };
+        assert_eq!((last, n as usize), (Errno::ENOENT, out.len()));
+        assert_eq!(end(UNIT, ticket), Ok(()));
+        let w = pf_lock();
+        let rs = pf_find_ruleset(&w, anchor.as_bytes()).unwrap();
+        let rcount = rs.ruleset.rules.get(&*w).active.rcount.get();
+        assert_eq!(usize::try_from(rcount).unwrap(), out.len());
+        out
+    }
+
+    /// Rules go in by a transaction and come out by a walk; anchors are listed under their
+    /// parent, and leave with their last rule.
+    #[test]
+    fn rulesets_load_and_read_back() {
+        let _fix = setup();
+        let t = begin(&["", "a/b", "a/c"]);
+        for (anchor, t, l) in [
+            ("", t[0], "one"),
+            ("", t[0], "two"),
+            ("a/b", t[1], "in b"),
+            ("a/c", t[2], "in c"),
+        ] {
+            assert_eq!(run(DIOCADDRULE, &mut *rule(anchor, t, l)), Ok(()));
+        }
+        assert!(labels("").is_empty() && labels("a/b").is_empty());
+        assert_eq!(run(DIOCXCOMMIT, &mut array(3)), Ok(()));
+        assert_eq!(labels(""), ["one", "two"]);
+        assert_eq!(
+            (labels("a/b"), labels("/a/c")),
+            (vec!["in b".into()], vec!["in c".into()])
+        );
+        assert!(labels("a").is_empty());
+
+        let mut rs = Box::new(zeroed::<PfiocRuleset>());
+        for (path, want) in [("", &["a"][..]), ("a", &["b", "c"]), ("a/b", &[])] {
+            rs.path = name(path);
+            assert_eq!(run(DIOCGETRULESETS, &mut *rs), Ok(()));
+            assert_eq!(rs.nr as usize, want.len());
+            for (nr, want) in (0..).zip(want) {
+                (rs.nr, rs.name) = (nr, name(""));
+                assert_eq!(run(DIOCGETRULESET, &mut *rs), Ok(()));
+                assert_eq!(text(&rs.name), *want);
+            }
+            (rs.nr, rs.name) = (want.len() as u32, name(""));
+            assert_eq!(run(DIOCGETRULESET, &mut *rs), Err(Errno::EBUSY));
+            // The caller's own name, as in the C.
+            rs.name = name("mine");
+            assert_eq!(run(DIOCGETRULESET, &mut *rs), Ok(()));
+            assert_eq!(text(&rs.name), "mine");
+        }
+        rs.path = name("none");
+        assert_eq!(run(DIOCGETRULESETS, &mut *rs), Err(Errno::EINVAL));
+        assert_eq!(run(DIOCGETRULESET, &mut *rs), Err(Errno::EINVAL));
+        rs.name.fill(b'x');
+        assert_eq!(run(DIOCGETRULESET, &mut *rs), Err(Errno::ENAMETOOLONG));
+        assert_eq!(run(DIOCGETRULESETS, &mut *rs), Err(Errno::EINVAL));
+        rs.path.fill(b'x');
+        assert_eq!(run(DIOCGETRULESETS, &mut *rs), Err(Errno::ENAMETOOLONG));
+
+        // A reader may clear nothing, a writer the counters of the rule it reads.
+        let mut pr = walk(UNIT, "a/b").unwrap();
+        let first = {
+            let w = pf_lock();
+            let rs = pf_find_ruleset(&w, b"a/b").unwrap();
+            let active = &rs.ruleset.rules.get(&*w).active;
+            queue(&rs, active).first(&*w).and_then(PoolArc::from_ref)
+        };
+        let first = first.unwrap();
+        let evaluations = || first.run.get(&*pf_lock()).evaluations.get();
+        first.run.get(&*pf_lock()).evaluations.set(9);
+        pr.action = PF_GET_CLR_CNTR;
+        assert_eq!(run(DIOCGETRULE, &mut *pr), Ok(()));
+        assert_eq!(pr.rule.evaluations, 9);
+        assert_eq!(evaluations(), 0);
+        drop(first);
+        assert_eq!(end(UNIT, pr.ticket), Ok(()));
+
+        clear("a/b");
+        assert_eq!(walk(UNIT, "a/b").err(), Some(Errno::EINVAL));
+        clear("a/c");
+        assert_eq!(walk(UNIT, "a").err(), Some(Errno::EINVAL));
+        clear("");
+    }
+
+    /// What spoils a rule's argument, and what for.
+    type Spoil = (fn(&mut PfiocRule), Errno);
+
+    /// `cmd` with `good` spoilt by each of `spoils` alone, and by it and all that come after it:
+    /// the first thing wrong is the answer.
+    fn refused_for_the_first(cmd: u64, good: &PfiocRule, spoils: &[Spoil]) {
+        for (i, (spoil, errno)) in spoils.iter().enumerate() {
+            let mut pr = Box::new(*good);
+            spoil(&mut pr);
+            assert_eq!(run(cmd, &mut *pr), Err(*errno), "{i} alone");
+            let mut pr = Box::new(*good);
+            // The one under test last: two of them may spoil the same member.
+            for (later, _) in spoils[i..].iter().rev() {
+                later(&mut pr);
+            }
+            assert_eq!(run(cmd, &mut *pr), Err(*errno), "{i} and the rest");
+        }
+    }
+
+    #[test]
+    fn a_rule_to_add_is_refused_for_the_first_thing_wrong() {
+        let _fix = setup();
+        let t = begin(&[""])[0];
+        let good = rule("", t, "good");
+        refused_for_the_first(
+            DIOCADDRULE,
+            &good,
+            &[
+                (|pr| pr.anchor.fill(b'x'), Errno::ENAMETOOLONG),
+                (|pr| pr.anchor_call.fill(b'x'), Errno::ENAMETOOLONG),
+                // The copy-in's.
+                (|pr| pr.rule.rtableid = 200, Errno::EBUSY),
+                (
+                    |pr| pr.rule.return_icmp = (u16::from(ICMP_MAXTYPE) + 1) << 8,
+                    Errno::EINVAL,
+                ),
+                (|pr| pr.rule.rule_flag |= PFRULE_AFTO, Errno::EPFNOSUPPORT),
+                (|pr| pr.rule.src.addr.type_ = PF_ADDR_NONE, Errno::EINVAL),
+                (|pr| pr.rule.dst.addr.type_ = PF_ADDR_NONE, Errno::EINVAL),
+                (|pr| pr.rule.rt = PF_ROUTETO, Errno::EINVAL),
+                (|pr| pr.anchor = name("none"), Errno::EINVAL),
+                (|pr| pr.ticket = pr.ticket.wrapping_add(1), Errno::EBUSY),
+                // The setup's: there is no such place.
+                (|pr| pr.anchor_call = name("../x"), Errno::EINVAL),
+            ],
+        );
+        let mut pr = Box::new(*good);
+        assert_eq!(run(DIOCADDRULE, &mut *pr), Ok(()));
+        assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Ok(()));
+        assert_eq!(labels(""), ["good"]);
+        clear("");
+    }
+
+    #[test]
+    fn a_rule_to_change_is_refused_for_the_first_thing_wrong() {
+        let _fix = setup();
+        load("", &["a"]);
+        let mut good = rule("", 0, "good");
+        good.action = PF_CHANGE_GET_TICKET;
+        assert_eq!(run(DIOCCHANGERULE, &mut *good), Ok(()));
+        good.action = PF_CHANGE_ADD_BEFORE;
+        refused_for_the_first(
+            DIOCCHANGERULE,
+            &good,
+            &[
+                (|pr| pr.anchor.fill(b'x'), Errno::ENAMETOOLONG),
+                (|pr| pr.anchor_call.fill(b'x'), Errno::ENAMETOOLONG),
+                (|pr| pr.action = PF_CHANGE_NONE, Errno::EINVAL),
+                (|pr| pr.action = PF_CHANGE_GET_TICKET + 1, Errno::EINVAL),
+                // Before the copy-in here.
+                (
+                    |pr| pr.rule.return_icmp = (u16::from(ICMP_MAXTYPE) + 1) << 8,
+                    Errno::EINVAL,
+                ),
+                (|pr| pr.rule.rtableid = 200, Errno::EBUSY),
+                (|pr| pr.rule.rule_flag |= PFRULE_AFTO, Errno::EPFNOSUPPORT),
+                (|pr| pr.rule.rt = PF_ROUTETO, Errno::EINVAL),
+                (|pr| pr.anchor = name("none"), Errno::EINVAL),
+                (|pr| pr.ticket = pr.ticket.wrapping_add(1), Errno::EINVAL),
+                (|pr| pr.anchor_call = name("../x"), Errno::EINVAL),
+                (|pr| pr.nr = 1, Errno::EINVAL),
+            ],
+        );
+        for (action, anchor) in [(PF_CHANGE_GET_TICKET, "none"), (PF_CHANGE_REMOVE, "none")] {
+            let mut pr = Box::new(*good);
+            (pr.action, pr.anchor) = (action, name(anchor));
+            assert_eq!(run(DIOCCHANGERULE, &mut *pr), Err(Errno::EINVAL));
+        }
+        // What is refused changes nothing, the ticket neither; a removal looks at no rule.
+        assert_eq!(labels(""), ["a"]);
+        let mut pr = Box::new(*good);
+        (pr.action, pr.rule.rtableid) = (PF_CHANGE_REMOVE, 200);
+        assert_eq!(run(DIOCCHANGERULE, &mut *pr), Ok(()));
+        assert!(labels("").is_empty());
+    }
+
+    /// One change of the rules in force in the ruleset `anchor`, with a ticket of its own.
+    fn change(anchor: &str, action: u32, nr: u32, label: &str) -> Result<(), Errno> {
+        let mut pr = rule(anchor, 0, label);
+        pr.action = PF_CHANGE_GET_TICKET;
+        run(DIOCCHANGERULE, &mut *pr)?;
+        // An address of no kind is not refused here.
+        pr.rule.src.addr.type_ = PF_ADDR_NONE;
+        (pr.action, pr.nr) = (action, nr);
+        run(DIOCCHANGERULE, &mut *pr)?;
+        // The ticket is good for one change.
+        assert_eq!(run(DIOCCHANGERULE, &mut *pr), Err(Errno::EINVAL));
+        Ok(())
+    }
+
+    #[test]
+    fn rules_change_in_place() {
+        let _fix = setup();
+        // On nothing: at either end, but by no rule.
+        for action in [PF_CHANGE_ADD_HEAD, PF_CHANGE_ADD_TAIL] {
+            assert_eq!(change("", action, 7, "a"), Ok(()));
+            assert_eq!(labels(""), ["a"]);
+            assert_eq!(change("", PF_CHANGE_REMOVE, 0, ""), Ok(()));
+        }
+        for action in [PF_CHANGE_ADD_BEFORE, PF_CHANGE_ADD_AFTER, PF_CHANGE_REMOVE] {
+            assert_eq!(change("", action, 0, "a"), Err(Errno::EINVAL));
+        }
+        load("a", &["1", "2", "3"]);
+        for (action, nr, label, want) in [
+            (PF_CHANGE_ADD_HEAD, 9, "h", &["h", "1", "2", "3"][..]),
+            (PF_CHANGE_ADD_TAIL, 9, "t", &["h", "1", "2", "3", "t"]),
+            (
+                PF_CHANGE_ADD_BEFORE,
+                0,
+                "b",
+                &["b", "h", "1", "2", "3", "t"],
+            ),
+            (
+                PF_CHANGE_ADD_BEFORE,
+                3,
+                "m",
+                &["b", "h", "1", "m", "2", "3", "t"],
+            ),
+            (
+                PF_CHANGE_ADD_AFTER,
+                6,
+                "e",
+                &["b", "h", "1", "m", "2", "3", "t", "e"],
+            ),
+            (
+                PF_CHANGE_REMOVE,
+                1,
+                "",
+                &["b", "1", "m", "2", "3", "t", "e"],
+            ),
+            (
+                PF_CHANGE_ADD_AFTER,
+                0,
+                "h",
+                &["b", "h", "1", "m", "2", "3", "t", "e"],
+            ),
+            (
+                PF_CHANGE_REMOVE,
+                7,
+                "",
+                &["b", "h", "1", "m", "2", "3", "t"],
+            ),
+            (PF_CHANGE_REMOVE, 0, "", &["h", "1", "m", "2", "3", "t"]),
+        ] {
+            assert_eq!(change("a", action, nr, label), Ok(()), "{want:?}");
+            assert_eq!(labels("a"), want);
+        }
+        for action in [PF_CHANGE_ADD_BEFORE, PF_CHANGE_ADD_AFTER, PF_CHANGE_REMOVE] {
+            assert_eq!(change("a", action, 6, "x"), Err(Errno::EINVAL));
+        }
+        // A walk stops at a change.
+        let mut pr = walk(UNIT, "a").unwrap();
+        assert_eq!(run(DIOCGETRULE, &mut *pr), Ok(()));
+        for _ in 0..6 {
+            assert_eq!(change("a", PF_CHANGE_REMOVE, 0, ""), Ok(()));
+        }
+        assert_eq!(run(DIOCGETRULE, &mut *pr), Err(Errno::EBUSY));
+        // The anchor left with its last rule: the walk held no more than its memory.
+        assert!(PF_ANCHORS.is_empty(&*pf_lock()));
+        assert_eq!(end(UNIT, pr.ticket), Ok(()));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 890: a ticket for a change, a walk, then a commit: the version is
+    /// the walk's again, and its rule is gone.
+    #[test]
+    fn a_walk_does_not_read_a_rule_a_commit_freed() {
+        let _fix = setup();
+        for action in [PF_GET_NONE, PF_GET_CLR_CNTR] {
+            load("", &["old", "older"]);
+            let mut pr = rule("", 0, "");
+            pr.action = PF_CHANGE_GET_TICKET;
+            assert_eq!(run(DIOCCHANGERULE, &mut *pr), Ok(()));
+            let version = pr.ticket;
+            let mut pr = walk(UNIT, "").unwrap();
+            assert_eq!(run(DIOCGETRULE, &mut *pr), Ok(()));
+            load("", &["new"]);
+            {
+                let w = pf_lock();
+                let rs = pf_find_ruleset(&w, b"").unwrap();
+                let now = rs.ruleset.rules.get(&*w).active.version.get();
+                assert_eq!(now, version, "the case");
+            }
+            pr.action = action;
+            assert_eq!(run(DIOCGETRULE, &mut *pr), Err(Errno::EBUSY));
+            assert_eq!(end(UNIT, pr.ticket), Ok(()));
+        }
+        clear("");
+    }
+
+    /// A walk is its opener's, of 512 at most; the close ends them all. One refused keeps no
+    /// hold of the anchor (`docs/OPENBSD_BUGS.md` 891).
+    #[test]
+    fn an_opener_has_its_own_transactions() {
+        let _fix = setup();
+        load("a", &["1"]);
+        let anchor = pf_find_ruleset(&pf_lock(), b"a").unwrap();
+        let counts = || PoolArc::count(&anchor);
+        let held = counts();
+        let mut walks = Vec::new();
+        for _ in 0..512 {
+            walks.push(walk(UNIT, "a").unwrap());
+        }
+        assert_eq!(counts(), held + 512);
+        for _ in 0..3 {
+            assert_eq!(walk(UNIT, "a").err(), Some(Errno::EBUSY));
+        }
+        assert_eq!(counts(), held + 512);
+        let tickets: BTreeSet<u32> = walks.iter().map(|pr| pr.ticket).collect();
+        assert_eq!(tickets.len(), 512);
+
+        let theirs = walk(OTHER, "a").unwrap();
+        for (unit, pr) in [(UNIT, &theirs), (OTHER, &walks[0])] {
+            let mut pr = Box::new(**pr);
+            assert_eq!(on(unit, DIOCGETRULE, &mut *pr), Err(Errno::ENXIO));
+            assert_eq!(end(unit, pr.ticket), Err(Errno::ENXIO));
+        }
+        assert_eq!(end(UNIT, walks[7].ticket), Ok(()));
+        assert_eq!(end(UNIT, walks[7].ticket), Err(Errno::ENXIO));
+        assert!(walk(UNIT, "a").is_ok());
+        pf_close_trans(UNIT);
+        assert_eq!(counts(), held + 1);
+        assert_eq!(run(DIOCGETRULE, &mut *walks[0]), Err(Errno::ENXIO));
+        assert_eq!(on(OTHER, DIOCGETRULE, &mut *Box::new(*theirs)), Ok(()));
+        pf_close_trans(OTHER);
+        clear("a");
+        assert_eq!(counts(), 1);
+        drop(anchor);
+
+        let mut pr = data();
+        pr.anchor.fill(b'x');
+        assert_eq!(run(DIOCGETRULES, &mut *pr), Err(Errno::ENAMETOOLONG));
+        assert_eq!(walk(UNIT, "a").err(), Some(Errno::EINVAL));
+    }
+
+    const TRANS: [u64; 3] = [DIOCXBEGIN, DIOCXROLLBACK, DIOCXCOMMIT];
+
+    /// What the three ioctls over an array ask of it: its elements' size first, then one element
+    /// after another.
+    #[test]
+    fn an_array_of_transactions_is_checked_an_element_at_a_time() {
+        let _fix = setup();
+        let wild = [0, usize::MAX, USER_BASE + USER_LEN - 8, usize::MAX - 2000];
+        for cmd in TRANS {
+            for esize in [0, -1, size_of::<PfiocTransE>() as i32 - 1] {
+                let mut io = PfiocTrans {
+                    esize,
+                    array: 0,
+                    ..array(1)
+                };
+                assert_eq!(run(cmd, &mut io), Err(Errno::ENODEV));
+            }
+            for size in [0, -1, i32::MIN] {
+                let mut io = PfiocTrans {
+                    size,
+                    array: 0,
+                    ..array(1)
+                };
+                assert_eq!(run(cmd, &mut io), Ok(()), "no element, no address");
+            }
+            for at in wild {
+                let mut io = PfiocTrans {
+                    size: i32::MAX,
+                    array: at,
+                    ..array(1)
+                };
+                assert_eq!(run(cmd, &mut io), Err(Errno::EFAULT), "{at:#x}");
+            }
+            let mut e = Box::new(zeroed::<PfiocTransE>());
+            (e.type_, e.anchor) = (9, [b'x'; _]);
+            elem(0).copyout(&e).unwrap();
+            assert_eq!(run(cmd, &mut array(1)), Err(Errno::ENAMETOOLONG));
+            for type_ in [2, 3, -1] {
+                put(0, type_, "", 0);
+                assert_eq!(run(cmd, &mut array(1)), Err(Errno::EINVAL));
+            }
+        }
+        // What is before the bad one has begun, and has its ticket.
+        let was = begin(&[""])[0];
+        put(1, 9, "", 0);
+        assert_eq!(run(DIOCXBEGIN, &mut array(2)), Err(Errno::EINVAL));
+        assert_eq!(ticket(0), was + 1);
+        assert_eq!(run(DIOCXROLLBACK, &mut array(1)), Ok(()));
+    }
+
+    /// The commit is of all or of none, by the tickets of open transactions; a rollback of
+    /// another's ticket is no error, and ends nothing.
+    #[test]
+    fn a_commit_asks_every_ticket_first() {
+        let _fix = setup();
+        load("", &["main"]);
+        load("a", &["in a"]);
+        let t = begin(&["", "a"]);
+        assert_eq!(run(DIOCADDRULE, &mut *rule("", t[0], "new")), Ok(()));
+        for (anchor, ticket) in [("a", t[1] + 1), ("a", t[1] - 1), ("none", t[1])] {
+            put(1, PF_TRANS_RULESET, anchor, ticket);
+            assert_eq!(run(DIOCXCOMMIT, &mut array(2)), Err(Errno::EBUSY));
+            assert_eq!(run(DIOCXROLLBACK, &mut array(2)), Ok(()));
+            put(0, PF_TRANS_RULESET, "", 0);
+            let again = begin(&[""])[0];
+            assert_eq!(run(DIOCADDRULE, &mut *rule("", again, "new")), Ok(()));
+        }
+        assert_eq!(
+            (labels(""), labels("a")),
+            (vec!["main".into()], vec!["in a".into()])
+        );
+
+        // Rolled back: the ticket is no longer good for anything.
+        let old = ticket(0);
+        assert_eq!(run(DIOCXROLLBACK, &mut array(1)), Ok(()));
+        assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Err(Errno::EBUSY));
+        // As in the C, a rule is still taken for it: it goes with the next beginning.
+        assert_eq!(run(DIOCADDRULE, &mut *rule("", old, "lost")), Ok(()));
+        // And one committed is not committed twice.
+        clear("a");
+        clear("");
+        assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Err(Errno::EBUSY));
+        assert!(labels("").is_empty());
+    }
+
+    /// The tables of a ruleset have a transaction and a ticket of their own.
+    #[test]
+    fn tables_and_rules_commit_together() {
+        let _fix = setup();
+        put(0, PF_TRANS_TABLE, "", 0);
+        put(1, PF_TRANS_RULESET, "", 0);
+        assert_eq!(run(DIOCXBEGIN, &mut array(2)), Ok(()));
+        let (tables, rules) = (ticket(0), ticket(1));
+        put(0, PF_TRANS_TABLE, "", tables.wrapping_add(1));
+        assert_eq!(run(DIOCXCOMMIT, &mut array(2)), Err(Errno::EBUSY));
+        put(0, PF_TRANS_TABLE, "none", tables);
+        assert_eq!(run(DIOCXCOMMIT, &mut array(2)), Err(Errno::EBUSY));
+        put(0, PF_TRANS_TABLE, "", tables);
+        assert_eq!(run(DIOCADDRULE, &mut *rule("", rules, "r")), Ok(()));
+        assert_eq!(run(DIOCXCOMMIT, &mut array(2)), Ok(()));
+        assert_eq!(labels(""), ["r"]);
+        assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Err(Errno::EBUSY));
+
+        assert_eq!(run(DIOCXBEGIN, &mut array(1)), Ok(()));
+        assert_eq!(run(DIOCXROLLBACK, &mut array(1)), Ok(()));
+        assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Err(Errno::EBUSY));
+        clear("");
+    }
+
+    /// The timeout `t` in force.
+    fn in_force(t: usize) -> i32 {
+        let mut pt = PfiocTm {
+            timeout: t as i32,
+            seconds: 0,
+        };
+        assert_eq!(run(DIOCGETTIMEOUT, &mut pt), Ok(()));
+        pt.seconds
+    }
+
+    /// `DIOCSETTIMEOUT`, which answers the one in force.
+    fn stage(t: usize, seconds: i32) {
+        let mut pt = PfiocTm {
+            timeout: t as i32,
+            seconds,
+        };
+        assert_eq!(run(DIOCSETTIMEOUT, &mut pt), Ok(()));
+        assert_eq!(pt.seconds, in_force(t));
+    }
+
+    fn status() -> Box<PfStatusWire> {
+        let mut pfs = Box::new(PfStatusWire::zeroed());
+        assert_eq!(run(DIOCGETSTATUS, &mut *pfs), Ok(()));
+        pfs
+    }
+
+    /// The settings wait for the commit, and stay staged after it until the next beginning.
+    #[test]
+    fn settings_wait_for_the_commit() {
+        let _fix = setup();
+        let commit = || assert_eq!(run(DIOCXCOMMIT, &mut array(0)), Ok(()));
+        // Before any beginning, a commit changes nothing.
+        let before = status();
+        let timeouts: Vec<i32> = (0..PFTM_MAX).map(in_force).collect();
+        commit();
+        assert_eq!((0..PFTM_MAX).map(in_force).collect::<Vec<_>>(), timeouts);
+
+        begin(&[]);
+        let mut pi = PfiocIface {
+            pfiio_name: name("em0"),
+            ..PfiocIface::default()
+        };
+        assert_eq!(run(DIOCSETSTATUSIF, &mut pi), Ok(()));
+        assert_eq!(run(DIOCSETDEBUG, &mut 7u32), Ok(()));
+        assert_eq!(run(DIOCSETHOSTID, &mut 0x1234u32), Ok(()));
+        assert_eq!(run(DIOCSETREASS, &mut 0u32), Ok(()));
+        stage(PFTM_TCP_ESTABLISHED, 3600);
+        stage(PFTM_INTERVAL, 0);
+        let seen = |s: &PfStatusWire| (text(&s.ifname), s.debug, s.hostid, s.reass);
+        assert_eq!(seen(&status()), seen(&before));
+        assert_eq!(
+            in_force(PFTM_TCP_ESTABLISHED),
+            timeouts[PFTM_TCP_ESTABLISHED]
+        );
+
+        let new = ("em0".into(), 7, 0x1234, 0);
+        commit();
+        assert_eq!(seen(&status()), new);
+        assert_eq!(in_force(PFTM_TCP_ESTABLISHED), 3600);
+        assert_eq!(in_force(PFTM_INTERVAL), 1, "a second at the least");
+        // Still staged: a commit without a beginning asks for them again.
+        PF_STATUS.debug.set(2);
+        commit();
+        assert_eq!(seen(&status()), new);
+        begin(&[]);
+        PF_STATUS.debug.set(2);
+        commit();
+        assert_eq!(seen(&status()), ("em0".into(), 2, 0x1234, 0));
+
+        // No interface: at once.
+        pi.pfiio_name = name("");
+        assert_eq!(run(DIOCSETSTATUSIF, &mut pi), Ok(()));
+        assert_eq!(status().ifname, [0; IFNAMSIZ]);
+        // No id: one of pf's choice.
+        assert_eq!(run(DIOCSETHOSTID, &mut 0u32), Ok(()));
+        commit();
+        assert_ne!(status().hostid, 0x1234);
+
+        pi.pfiio_name.fill(b'x');
+        for cmd in [DIOCSETSTATUSIF, DIOCCLRSTATUS] {
+            assert_eq!(run(cmd, &mut pi), Err(Errno::ENAMETOOLONG));
+        }
+        for (timeout, seconds) in [(-1, 1), (PFTM_MAX as i32, 1), (i32::MAX, 1), (0, -1)] {
+            let mut pt = PfiocTm { timeout, seconds };
+            assert_eq!(run(DIOCSETTIMEOUT, &mut pt), Err(Errno::EINVAL));
+            if seconds > 0 {
+                assert_eq!(run(DIOCGETTIMEOUT, &mut pt), Err(Errno::EINVAL));
+            }
+        }
+    }
+
+    /// A shorter interval does not wait for the longer one's end; no other timeout moves the
+    /// purge (`docs/OPENBSD_BUGS.md` 892).
+    #[test]
+    fn a_shorter_interval_purges_at_once() {
+        let _fix = setup();
+        let purges = || (PF_PURGE_TASK.pending(), PF_PURGE_TO.pending());
+        let commit = |t, seconds| {
+            begin(&[]);
+            stage(t, seconds);
+            assert_eq!(run(DIOCXCOMMIT, &mut array(0)), Ok(()));
+        };
+        commit(PFTM_INTERVAL, 100);
+        assert_eq!(purges(), (false, false));
+        assert_eq!(run(DIOCSTART, &mut 0u32), Ok(()));
+        assert_eq!(purges(), (false, true));
+        // A timeout whose new value is the interval's number, and a longer interval.
+        commit(PFTM_TCP_CLOSED, PFTM_INTERVAL as i32);
+        commit(PFTM_INTERVAL, 200);
+        assert_eq!(purges(), (false, true));
+        commit(PFTM_INTERVAL, 50);
+        assert_eq!(purges(), (true, false));
+        purges_off();
+        // Nothing waits: nothing to bring forward.
+        commit(PFTM_INTERVAL, 20);
+        assert_eq!(purges(), (false, false));
+        assert_eq!(run(DIOCSTOP, &mut 0u32), Ok(()));
+    }
+
+    #[test]
+    fn pf_starts_stops_and_counts() {
+        let _fix = setup();
+        PF_STATUS.set_stateid(&pf_lock(), 0);
+        assert_eq!(run(DIOCSTOP, &mut 0u32), Err(Errno::ENOENT));
+        assert_eq!(run(DIOCSTART, &mut 0u32), Ok(()));
+        let s = status();
+        assert_eq!((s.running, s.since), (1, PF_STATUS.since.get()));
+        assert_eq!(PF_STATUS.stateid() as u32, 0, "a time in the high half");
+        assert!(PF_PURGE_STATES_TO.pending() && PF_PURGE_TO.pending());
+        assert_eq!(run(DIOCSTART, &mut 0u32), Err(Errno::EEXIST));
+
+        let s = &PF_STATUS;
+        let set = || {
+            s.counters[1].set(5);
+            s.scounters[1].set(6);
+            s.ncounters[1].set(7);
+            s.lcounters[1].set(8);
+        };
+        let seen = || {
+            let s = status();
+            [
+                s.counters[1],
+                s.scounters[1],
+                s.ncounters[1],
+                s.lcounters[1],
+            ]
+        };
+        set();
+        // Of an interface there is not: nothing.
+        let mut pi = PfiocIface {
+            pfiio_name: name("none0"),
+            ..PfiocIface::default()
+        };
+        assert_eq!(run(DIOCCLRSTATUS, &mut pi), Ok(()));
+        assert_eq!(seen(), [5, 6, 7, 8]);
+        pi.pfiio_name = name("");
+        s.since.set(-1);
+        assert_eq!(run(DIOCCLRSTATUS, &mut pi), Ok(()));
+        assert_eq!(seen(), [0, 0, 0, 8], "the limits' stay, as in the C");
+        assert_ne!(s.since.get(), -1);
+        s.lcounters[1].set(0);
+
+        assert_eq!(run(DIOCSTOP, &mut 0u32), Ok(()));
+        assert_eq!(status().running, 0);
+        assert_eq!(run(DIOCSTOP, &mut 0u32), Err(Errno::ENOENT));
+
+        let mut pfs = Box::new(PfStatusWire::zeroed());
+        pfs.ifname.fill(b'x');
+        assert_eq!(run(DIOCGETSTATUS, &mut *pfs), Err(Errno::ENAMETOOLONG));
+    }
+
+    #[test]
+    fn limits_are_set_at_once() {
+        let _fix = setup();
+        let get = |i: usize| {
+            let mut pl = PfiocLimit {
+                index: i as i32,
+                limit: 0,
+            };
+            assert_eq!(run(DIOCGETLIMIT, &mut pl), Ok(()));
+            pl.limit
+        };
+        let set = |i: usize, limit| {
+            let mut pl = PfiocLimit {
+                index: i as i32,
+                limit,
+            };
+            run(DIOCSETLIMIT, &mut pl)
+        };
+        for i in 0..PF_LIMIT_MAX {
+            let was = get(i);
+            // The pool of the delayed packets comes with N8.5g2's run 4.
+            let there = PF_POOL_LIMITS[i].pp.get().is_some();
+            assert_eq!(there, i != PF_LIMIT_PKTDELAY_PKTS);
+            let answer = if there { Ok(()) } else { Err(Errno::ENOSYS) };
+            assert_eq!(set(i, 1000), answer, "{i}");
+            assert_eq!(get(i), if there { 1000 } else { was });
+        }
+        let clusters = u32::try_from(nmbclust()).unwrap();
+        assert_eq!(set(PF_LIMIT_FRAGS, clusters + 1), Err(Errno::EINVAL));
+        assert_eq!(get(PF_LIMIT_FRAGS), 1000);
+        assert_eq!(set(PF_LIMIT_FRAGS, clusters), Ok(()));
+
+        // Two anchors, `a` and `a/b`; the main ruleset is none.
+        load("a/b", &["1"]);
+        assert_eq!(set(PF_LIMIT_ANCHORS, 1), Err(Errno::EBUSY));
+        assert_eq!(get(PF_LIMIT_ANCHORS), 1000);
+        assert_eq!(set(PF_LIMIT_ANCHORS, 2), Ok(()));
+        put(0, PF_TRANS_RULESET, "c", 0);
+        assert_eq!(run(DIOCXBEGIN, &mut array(1)), Err(Errno::EINVAL));
+        assert_eq!(set(PF_LIMIT_ANCHORS, 3), Ok(()));
+        clear("c");
+        clear("a/b");
+
+        for index in [-1, PF_LIMIT_MAX as i32, i32::MIN] {
+            for cmd in [DIOCGETLIMIT, DIOCSETLIMIT] {
+                let mut pl = PfiocLimit { index, limit: 1 };
+                assert_eq!(run(cmd, &mut pl), Err(Errno::EINVAL));
+            }
+        }
+    }
+
+    #[test]
+    fn syn_cookies_have_their_marks() {
+        let _fix = setup();
+        let mut io = PfiocSynflwats {
+            hiwat: 200,
+            lowat: 100,
+        };
+        assert_eq!(run(DIOCSETSYNFLWATS, &mut io), Ok(()));
+        (io.hiwat, io.lowat) = (1, 2);
+        assert_eq!(run(DIOCSETSYNFLWATS, &mut io), Err(Errno::EINVAL));
+        assert_eq!(run(DIOCGETSYNFLWATS, &mut io), Ok(()));
+        assert_eq!((io.hiwat, io.lowat), (200, 100));
+        assert_eq!(
+            run(DIOCSETSYNCOOKIES, &mut (PF_SYNCOOKIES_MODE_MAX + 1)),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            run(DIOCSETSYNCOOKIES, &mut PF_SYNCOOKIES_ADAPTIVE.clone()),
+            Ok(())
+        );
+        assert_eq!(status().syncookies_mode, PF_SYNCOOKIES_ADAPTIVE);
+        assert_eq!(
+            run(DIOCSETSYNCOOKIES, &mut PF_SYNCOOKIES_NEVER.clone()),
+            Ok(())
+        );
+    }
+
+    /// What `pfattach` leaves: every pool with its limit, the settings the C starts with, and a
+    /// purge ready to be started.
+    #[test]
+    fn the_device_attaches_with_the_defaults() {
+        let _fix = setup();
+        let limit = |i: usize| PF_POOL_LIMITS[i].limit.load(Ordering::Relaxed);
+        assert_eq!(i64::from(limit(PF_LIMIT_FRAGS)), nmbclust() / 16);
+        assert!(
+            [PFR_KENTRY_HIWAT, PFR_KENTRY_HIWAT_SMALL].contains(&limit(PF_LIMIT_TABLE_ENTRIES))
+        );
+        assert_eq!(in_force(PFTM_INTERVAL), PFTM_INTERVAL_VAL as i32);
+        assert_eq!(
+            in_force(PFTM_TCP_ESTABLISHED),
+            PFTM_TCP_ESTABLISHED_VAL as i32
+        );
+        let s = status();
+        assert_eq!((s.running, s.reass), (0, PF_REASS_ENABLED));
+        assert!(PF_PURGE_STATES_TASK.work().is_some());
+        // Again: what is there stays.
+        load("", &["r"]);
+        pfattach::<G>(1);
+        assert_eq!(labels(""), ["r"]);
+        clear("");
+    }
+
+    #[test]
+    fn kern_pfstatus_is_the_status() {
+        let _fix = setup();
+        const LEN: usize = size_of::<PfStatusWire>();
+        let ask = |oldp, mut len: usize, newp| {
+            let mut req = SysctlReq {
+                oldp,
+                oldlenp: &mut len,
+                newp,
+                newlen: 4,
+            };
+            pf_sysctl(&mut req).map(|()| len)
+        };
+        assert_eq!(ask(0, 0, 0), Ok(LEN));
+        assert_eq!(ask(USER, LEN - 1, 0), Err(Errno::ENOMEM));
+        assert_eq!(ask(USER, LEN, USER), Err(Errno::EPERM));
+        assert_eq!(ask(USER, LEN + 9, 0), Ok(LEN));
+        let bytes = user_bytes(USER, LEN).unwrap();
+        assert_eq!(bytes, bytes_of(from_ref(&*status())));
+    }
+
+    /// Any bytes as an argument: an answer, never a panic, and nothing left behind.
+    #[test]
+    fn no_argument_is_too_wild() {
+        let _fix = setup();
+        let mut rng = Rng(0x5a3);
+        let mut taken = BTreeMap::new();
+        let cmds = PF_IOCTLS.map(|p| p.cmd);
+        for step in 0..20_000 {
+            let cmd = cmds[rng.below(cmds.len())];
+            let mut data = data();
+            let bytes = bytes_of_mut(from_mut(&mut *data));
+            let dirty = if rng.below(4) == 0 {
+                bytes.len()
+            } else {
+                rng.below(24)
+            };
+            for b in &mut bytes[..dirty] {
+                *b = rng.next() as u8;
+            }
+            if TRANS.contains(&cmd) {
+                let io: &mut PfiocTrans = arg(bytes).unwrap();
+                io.array |= 1 << 63;
+                if rng.below(2) == 0 {
+                    io.esize = size_of::<PfiocTransE>() as i32;
+                }
+            } else if rng.below(2) == 0 {
+                // A small number where the action, the index or the name is.
+                bytes[..4].copy_from_slice(&(rng.below(9) as u32).to_ne_bytes());
+            }
+            let short = rng.below(50) == 0;
+            let bytes = if short { &mut bytes[..1] } else { bytes };
+            let r = pfioctl_locked(&mut PF_IOCTL.write(), UNIT, cmd, bytes, &WHO);
+            if r.is_ok() {
+                *taken.entry(cmd).or_insert(0) += 1;
+            }
+            if step % 64 == 0 {
+                pf_close_trans(UNIT);
+            }
+        }
+        assert!(taken.len() > 10, "{taken:x?}");
+        pf_close_trans(UNIT);
+        let _ = run(DIOCSTOP, &mut 0u32);
+        clear("");
     }
 }
 /* </TESTS> */
