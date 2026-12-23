@@ -76,14 +76,15 @@
 //!   value is the interval's index (OPENBSD_BUGS 892).
 //! - `DIOCCLRSTATUS` clears the limits' counters with the others; the C leaves them
 //!   (OPENBSD_BUGS 874, decision 68).
+//! - `DIOCXBEGIN` of the main ruleset forgets the limiters and the queues of a transaction
+//!   nobody ended; the C keeps them for the next (OPENBSD_BUGS 836, decision 68).
 //! - `kern.pfstatus` tests no name (OPENBSD_BUGS 831).
 //! - Kept as the C: a transaction's ticket has 64 bits and the ioctls hold 32 of it, so after
 //!   2^32 of them none is found; `DIOCXEND` is refused above `securelevel` 1 though
 //!   `DIOCGETRULES` is not; `DIOCSTART` runs pf without the queues that could not be made;
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
-//!   what a transaction loaded of limiters and queues outlives it (OPENBSD_BUGS 836), and so
-//!   does the anchor its rules made (873); above `securelevel` 1 the ioctls of settings answer
+//!   the anchor a transaction's rules made outlives it (873); above `securelevel` 1 the ioctls of settings answer
 //!   0 and stage what no commit may apply (875); `DIOCCHANGERULE` takes an operand of no kind
 //!   (876).
 //!
@@ -889,14 +890,14 @@ impl TransElem {
     }
 
     /// `DIOCXBEGIN` of the element: its transaction opened, its ticket in it.
-    fn begin(&mut self, w: &mut PfWrite) -> Result<(), Errno> {
+    fn begin(&mut self, w: &mut PfWrite, net: &NetHeld<'_>) -> Result<(), Errno> {
         match self.e.type_ {
             PF_TRANS_TABLE => {
                 if let (Some(ticket), _) = pfr_ina_begin(w, &self.table, 0)? {
                     self.e.ticket = ticket;
                 }
             }
-            PF_TRANS_RULESET => self.e.ticket = pf_begin_rules(w, &self.e.anchor)?,
+            PF_TRANS_RULESET => self.e.ticket = pf_begin_rules(w, net, &self.e.anchor)?,
             _ => return Err(Errno::EINVAL),
         }
         Ok(())
@@ -949,7 +950,7 @@ fn trans_begin(ioc: &mut PfIoctl, io: &mut PfiocTrans) -> Result<(), Errno> {
     under_net(|_, _| ioc.trans_set.reset());
     for i in 0..io.size {
         let at = elem.fetch(io, i)?;
-        under_net(|w, _| elem.begin(w))?;
+        under_net(|w, net| elem.begin(w, net))?;
         at.copyout(&elem.e).map_err(|_| Errno::EFAULT)?;
     }
     Ok(())
