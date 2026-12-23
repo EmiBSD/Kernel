@@ -677,7 +677,7 @@ mod tests {
         // the index, no back-links and no free list's entry: InMulti 112 -> 80 (block 96),
         // In6Multi 112 -> 80 (block 96, the C's in6_multi 80); InIfaddr's `ia_allhosts` is a
         // `ReadMostly` of the membership's handle (16 where the Link was 8): 192 -> 200 (block
-        // 216, the same 256 bucket).
+        // 216, the same 256 bucket). N8.7: enc(4)'s address has no links to storage (72 -> 24).
         let sizes = [
             size_of::<Ifaddr>(),
             size_of::<IfaddrRef>(),
@@ -691,7 +691,7 @@ mod tests {
             size_of::<crate::net::route::Rtentry>(),
         ];
         assert_eq!(sizes[..3], [16, 16, 16]);
-        assert_eq!(sizes[3], 72, "IfaddrLinked");
+        assert_eq!(sizes[3], 24, "IfaddrLinked");
         assert_eq!((sizes[4], sizes[5]), (200, 312), "InIfaddr, In6Ifaddr");
         assert_eq!(sizes[6..9], [40, 80, 80], "Ifmaddr, InMulti, In6Multi");
         assert_eq!(

@@ -239,9 +239,8 @@ under one hold of the three locks a call, as the C.
 
 ## IPsec's walks and operations against the C (N8.6b1)
 
-`sys/kernel/netinet/ip_ipsp.rs`, unwired until N8.7, against `ip_ipsp.c`. The host row is
-`ipsec.gettdb` (`sys/kernel/benches/net.rs`, `sys/bsd/benches/legacy_ipsec.rs`), measured at N8's
-close.
+`sys/kernel/netinet/ip_ipsp.rs` against `ip_ipsp.c`. The host row is `ipsec.gettdb`
+(`sys/kernel/benches/net.rs`), measured at N8's close.
 
 | Walk or lookup | C | Here | Order and extra |
 |---|---|---|---|
@@ -264,7 +263,7 @@ close.
 | the bundle test of an output | a load of `tdb_onext` | a relaxed load of `bundled` | none without a bundle; with one, `tdb_mtx` once |
 
 The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2, unwired until N8.7) against
-`ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same two files.
+`ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same file.
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|

@@ -124,14 +124,13 @@
 //! - The table's entries are the kernel's IP, UDP, TCP, raw IP, ICMP, IGMP, divert and the raw
 //!   wildcard ([`IpProtocol`], [`UdpProtocol`] since N6.6b0, [`TcpProtocol`] since N6.6a5,
 //!   [`IcmpProtocol`], [`IgmpProtocol`], [`RipProtocol`] and [`DivertProtocol`] since N6.6b1)
-//!   and `bsd`'s IP-in-IP, IPsec and pfsync rows (`bsd`'s `inetsw[]` rows through the
-//!   `Protocol` bridge impl, their sockets served by the kernel's raw requests: `pr_rip`) in
-//!   the C's order; `bsd` assembles the slice and records it ([`inetsw_set`],
-//!   `sys/kern/uipc_domain.rs`), until those rows move (N8). The kernel's rows of IP in IP
-//!   and IPsec are written (N8.6c2b: [`EncapProtocol`]) and take their place at N8.7.
-//!   `IPSEC` is configured (AH, ESP and IPComp after IGMP, `bsd`'s), `NPFSYNC` (pfsync's
-//!   entry, `bsd`'s; the kernel's own, [`PfsyncProtocol`], takes its place at N8.7) and `NPF`
-//!   (divert's, the kernel's); `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and, with
+//!   and IP in IP's and IPsec's since N8.7 ([`EncapProtocol`]), and `bsd`'s pfsync row
+//!   (`bsd`'s `inetsw[]` through the `Protocol` bridge impl, its sockets served by the kernel's
+//!   raw requests: `pr_rip`) in the C's order; `bsd` assembles the slice and records it
+//!   ([`inetsw_set`], `sys/bsd/kern/uipc_domain.rs`).
+//!   `IPSEC` is configured (AH, ESP and IPComp after IGMP), `NPFSYNC` (pfsync's
+//!   entry, `bsd`'s; the kernel's own, [`PfsyncProtocol`], takes its place at N8.7's pf step)
+//!   and `NPF` (divert's, the kernel's); `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and, with
 //!   `INET6`, `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and `NETHERIP` are not configured,
 //!   their entries absent as LZ's. `SMALL_KERNEL` is not set: the sysctl handlers are in the
 //!   table.

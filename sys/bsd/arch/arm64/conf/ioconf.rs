@@ -88,7 +88,6 @@ use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::net::bpf::bpfilterattach;
-use crate::net::if_enc::encattach;
 use crate::net::if_loop::loopattach;
 use crate::net::if_pflog::pflogattach;
 use crate::net::if_pflow::pflowattach;
@@ -157,6 +156,7 @@ use kernel::dev::vnd::vndattach;
 use kernel::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
+use kernel::net::if_enc::encattach;
 use kernel::net::if_vlan::vlanattach;
 use kernel::net::if_wg::wgattach;
 use kernel::tty::pty::ptyattach;

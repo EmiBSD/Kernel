@@ -118,26 +118,30 @@ Four tiers. Every change lands with the tier it belongs to.
    more than one of these locks takes them in one order, the clock's
    (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', then
    `testutil::memory()` (`testutil::MEMORY`, which is pf's turn too and which the thread that
-   holds it may take again: `testpf::setup` and the network fixtures each take it), IPsec's
-   (`testipsec::setup`); (N8.7) the kernel's `pfi_test_reset` (`kernel::net::pf::pf_if`: the
+   holds it may take again: `testpf::setup` and the network fixtures each take it); IPsec has no lock of
+   its own since N8.7 (below); (N8.7) the kernel's `pfi_test_reset` (`kernel::net::pf::pf_if`: the
    records of interfaces and groups that an earlier test's memory left on the tree forgotten,
    `all`'s kept and cleared), called by `testpf::setup`, by the
    interface tests' `fresh` and `ioctl_setup` and by `testinet::setup`; what pf sent is in the process's send queues and in the test's own
    memory, so the test that made it send takes it (`testrules::sent`);
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
-   log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
-   tests' turn, and by `bsd`'s differential tests under `testutil::MEMORY`: (N8.6c2b)
-   `ipsec_diff` of `ipsec_input.rs`, (N8.6d) `pfkey_diff`; a test that also takes a pf tag takes
-   the tags' turn before both (`Fix::tagged` of `pfkeyv2`'s tests, or `testipsec::clock()` and
-   then `pf_tag_test_setup`);
+   log emptied), called by `testipsec::setup`, which every IPsec test uses, and by its `Turn`'s
+   drop. Since N8.7 every packet asks the SA tables and the policies, so an IPsec test's turn is
+   the memory's lock, `testutil::MEMORY`, which every fixture that sends or receives a packet
+   holds: a policy of one test never refuses another's packet. `testipsec::setup()` takes that
+   lock for a test with no other fixture; one with a fixture that holds it (`testinet::setup`,
+   `testtcp::setup`, `testudp::setup`, ip_input's) calls `testipsec::setup_held(&guard)` after
+   it; and the `Turn` either gives empties the tables, the policies and the protocols' switches
+   (`net.inet.esp.enable` and its kin) when it is dropped, a failed test's too, before the lock
+   goes. So the order is the clock's, the wheel's, the tags', pf's, the memory's and, after it,
+   `testutil::crypto_serial`; a test that also takes a pf tag takes the tags' turn before
+   (`Fix::tagged` of `pfkeyv2`'s tests, or `testipsec::clock()` and then `pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
-   `testipsec::setup` before `tdb_test_reset` and (N8.6d) by `bsd`'s `pfkey_diff` before and after
-   each test, `pub` under `doubles` for it; ip_spd's tests take the timeouts' lock
+   `testipsec::setup` before `tdb_test_reset`; ip_spd's tests take the timeouts' lock
    (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
-   tests assert that the wheel is empty; and (N8.6c2b) by `bsd`'s `ipsec_diff` of
-   `ipsec_input.rs`, whose policies ask for no SA, before and after its own;
+   tests assert that the wheel is empty;
    (N8.6d) a test of IPsec's whole path (PF_KEY's SA and flow, the packet, the answer) takes
    its memory and its locks once (pfkeyv2_spd's `Proc`) and then calls the `fresh()` of the
    fixtures it needs (`kernel::net::if_::tests`, `kernel::net::route::tests`,
@@ -157,9 +161,9 @@ Four tiers. Every change lands with the tier it belongs to.
    `testtable::setup` after `testpf::setup` under pf's turn;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
-   process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
-   `bsd`'s `ip_esp` and `pfkeyv2` tests, which then hold the kernel lock around `swcr_init` and
-   the transforms, as their real callers do (since N8.3 softraid's tests are the kernel's);
+   process), called under `kernel::testutil::crypto_serial` by the kernel's crypto,
+   softraid, `ip_esp` and `pfkeyv2` tests, which then hold the kernel lock around `swcr_init` and
+   the transforms, as their real callers do;
    (N8.5j) the kernel's `pfsync_test_reset` (`kernel::net::if_pfsync`: `PFSYNCIF`'s record, the
    running interface, forgotten, never freed), called by if_pfsync's test `setup` (which
    if_pfsync_input's tests use) and when that fixture is dropped, under the clock's, the
@@ -169,7 +173,7 @@ Four tiers. Every change lands with the tier it belongs to.
    `if_pfsync::tests::turns` before their own setup and hold its `Deferring`, whose start and
    drop call this reset; the pool `pfdefer` is made once for the process; a test that needs SAs too
    calls `testipsec::clock()` before them (it takes the clock's lock to set the time, once)
-   and `testipsec::setup()` after them;
+   and `testipsec::setup_held` after them;
    (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item
    of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
    and only writes the default timeouts back at a later one, so a test that changes a timeout
@@ -179,8 +183,8 @@ Four tiers. Every change lands with the tier it belongs to.
    their pools are the process's), called by its tests' `setup` under the pf tests' lock;
    (N8.6d) the kernel's `pfkey_test_reset` (`kernel::net::pfkeyv2`: the `PF_KEY` sockets a
    test that panicked left open off the list, forgotten, not freed, and the registered and
-   promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new` and
-   by `bsd`'s `pfkey_diff`, both under `testutil::MEMORY`;
+   promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new`
+   under `testutil::MEMORY`;
    (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
    has no reset: it is made once for the process (`cookie_init`, whose later calls answer
    `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it

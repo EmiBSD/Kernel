@@ -95,12 +95,6 @@
 //! (`kernel::netinet::in_pcb::Inpcb`).
 //!
 //! ## Deviations
-//! - IPsec (`#ifdef IPSEC`, configured): until N8.7 `ip6_output` calls `bsd`'s copies of
-//!   `ip6_output_ipsec_lookup` and `ip6_output_ipsec_send`, reached through the `Ipsec`
-//!   bridge's `ip6_output_lookup` and `ip6_output_send` legs (`kernel::net::ipsec_hooks`) at
-//!   the C's points: they read `bsd`'s SAs (D-18 of N6.5, N6.4a's R10 shape). Before the
-//!   bridge is registered `ip6_output` runs as the C without `IPSEC`. The kernel's own two,
-//!   over its SAs, are here since N8.6c2c and nothing calls them yet.
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and into the peer's
 //!   own route when an SA in transport mode finds the way too small (docs/OPENBSD_BUGS.md,
 //!   rows 706 and 707).
@@ -136,7 +130,7 @@
 //!   the C passes one pointer (named for N12, measured by the `ip6.output.lo` bench row). The
 //!   C's `goto freehdrs`/`bad` (free) and `goto done` (consumed) are the same `return` here,
 //!   the packet and the extension headers dropped by their owner if they still have one; the
-//!   interface reference is an `IfRef`, the SA's a `TdbHold`, `iproute`'s route its `Route`.
+//!   interface reference is an `IfRef`, the SA's a `PoolArc`, `iproute`'s route its `Route`.
 //!   `NET_ASSERT_LOCKED()` is the `net` proof parameter; `bsd`'s importers keep LZ's
 //!   signature through a wrapper in `sys/netinet6/ip6_output.rs` (`unpark`, the proof
 //!   through the `SaToken`). `make_exthdr`'s three `unsafe` reads of option words and its
@@ -196,7 +190,7 @@
 //! net lock (any mode), no lock of its own; the route cache hit reads the route's validity
 //! (`rtisvalid`), the gateway route's `ReadMostly` read when there is one (two atomics, the
 //! C's two words); `if_get`/`if_put` one reference count each, as the C; the IPsec send keeps
-//! the C's `KERNEL_LOCK()` around `ipsp_process_packet` inside `bsd`; the multicast loopback
+//! the C's `KERNEL_LOCK()` around `ipsp_process_packet`; the multicast loopback
 //! takes `if_maddrlock` for reading once, as `in6_hasmulti`. No spl change but that of
 //! `ip6_randomid`'s mutex, once per packet that is fragmented: the C has none (row 957).
 //! The socket options: `sosetopt`/`sogetopt` hold the socket lock around `ip6_ctloutput`, as
@@ -206,7 +200,7 @@
 //!
 //! | operation | the C's locks | the kernel's | above the C |
 //! |---|---|---|---|
-//! | `ip6_output` | the caller's net lock; `KERNEL_LOCK` around `ipsp_process_packet` (:2813) and `ip6_mforward` (:497) | `net: &NetHeld`; the kernel lock inside the `Ipsec` leg; `MROUTING` not configured | none |
+//! | `ip6_output` | the caller's net lock; `KERNEL_LOCK` around `ipsp_process_packet` (:2813) and `ip6_mforward` (:497) | `net: &NetHeld`; the kernel lock around `ipsp_process_packet`; `MROUTING` not configured | none |
 //! | `ip6_ctloutput`, `ip6_setmoptions` | the socket lock (the caller's) | the same; the pcb's option cells lent under its check | none (two atomics per loan) |
 //! | the transports' `ip6_output` calls (`bsd`'s) | none for the options | the options lent (`InpLoan`) for the call | two atomics per loan (N12) |
 
@@ -258,7 +252,6 @@ use crate::assert::kpanic;
 use crate::crypto::idgen::Idgen32Ctx;
 use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso};
 use crate::net::if_var::Ifnet;
-use crate::net::ipsec_hooks::{IpsecLevel, SpdError, TdbHold, ipsec};
 use crate::net::mbuf::{
     M_BCAST, M_COPYALL, M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
     M_TCP_TSO, M_UDP_CSUM_OUT, M_WAIT, MAX_LINKHDR, MCLBYTES, MLEN, MT_DATA, MT_HEADER, Mbuf,
@@ -275,9 +268,9 @@ use crate::netinet::in_pcb::{
     IN6P_AUTOFLOWLABEL, IN6P_DSTOPTS, IN6P_HIGHPORT, IN6P_HOPLIMIT, IN6P_HOPOPTS, IN6P_LOWPORT,
     IN6P_MTU, IN6P_PKTINFO, IN6P_RECVDSTPORT, IN6P_RTHDR, IN6P_TCLASS, Inpcb, in_pcbset_rtableid,
 };
-use crate::netinet::ip_ipsp::Tdb;
+use crate::netinet::ip_ipsp::{IPSEC_IN_USE, IpsecLevel, Tdb};
 use crate::netinet::ip_output::in_ifcap_cksum;
-use crate::netinet::ip_spd::ipsp_spd_lookup;
+use crate::netinet::ip_spd::{SpdError, ipsp_spd_lookup};
 use crate::netinet::ip_var::ip_mtudisc;
 use crate::netinet::ipsec_output::{
     ipsec_adjust_mtu, ipsec_out_apply, ipsec_out_done, ipsec_out_dropped, ipsec_out_exceeds,
@@ -466,16 +459,14 @@ pub fn ip6_output(
         }
     }
 
-    let mut tdb: Option<TdbHold> = None;
-    if let Some(legs) = ipsec()
-        && (legs.in_use() || seclevel.is_some())
-    {
-        match legs.ip6_output_lookup(&m, seclevel) {
+    let mut tdb: Option<PoolArc<Tdb>> = None;
+    if IPSEC_IN_USE.load(Ordering::Relaxed) != 0 || seclevel.is_some() {
+        match ip6_output_ipsec_lookup(&m, seclevel, net) {
             // -EINVAL: the packet should be silently dropped, typically because we've asked
             // key management for an SA.
             Err(SpdError::Drop) => return Ok(()),
             Err(SpdError::Errno(e)) => return Err(e),
-            Ok(t) => tdb = t.map(|t| TdbHold::new(legs, t)),
+            Ok(t) => tdb = t,
         }
     }
 
@@ -630,9 +621,7 @@ pub fn ip6_output(
             // XXX what should we do if ip6_hlim == 0 and the packet gets tunneled? Callee
             // frees mbuf.
             store(&mut m, &ip6)?;
-            return t
-                .legs()
-                .ip6_output_send(t.tdb(), m, r, orig_rtableid, false);
+            return ip6_output_ipsec_send(t, m, r, orig_rtableid, false, net);
         }
 
         if mcast {
@@ -891,10 +880,8 @@ pub fn ip6_output(
 
         if dontfrag && tlen > i.if_mtu.get() {
             // case 2-b
-            if ip_mtudisc.load(Ordering::Relaxed) != 0
-                && let Some(legs) = ipsec()
-            {
-                legs.adjust_mtu(&m, mtu as u32);
+            if ip_mtudisc.load(Ordering::Relaxed) != 0 {
+                ipsec_adjust_mtu(&m, mtu as u32, net);
             }
             return Err(Errno::EMSGSIZE);
         }

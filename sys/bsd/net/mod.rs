@@ -37,16 +37,12 @@ pub mod if_;
 #[forbid(unsafe_code)]
 pub mod if_arp;
 pub mod if_dl;
-pub mod if_enc;
 pub mod if_ethersubr;
 pub mod if_loop;
 pub mod if_media;
 #[forbid(unsafe_code)]
 pub mod if_types;
 pub mod if_var;
-pub mod pfkeyv2;
-pub mod pfkeyv2_convert;
-pub mod pfkeyv2_parsemessage;
 pub mod route;
 pub mod rtable;
 pub mod rtsock;

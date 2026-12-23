@@ -120,15 +120,11 @@
 //!
 //! IP, ICMP, UDP, TCP, raw IP, IP-in-IP, IGMP, AH, ESP and IPComp, in the C's order. Since
 //! N6.4c2 the domain and `ip_protox[]` are the kernel's (`kernel::netinet::in_proto`), and so
-//! are the IP, ICMP and IGMP entries, which have no row here since N6.5d (`bsd`'s
-//! `pffindproto`, the last reader of their data-only rows, went with `bsd`'s `ip6_init`),
-//! and TCP's since N6.6a5 (`kernel::netinet::in_proto::TcpProtocol`), UDP's since N6.6b0
-//! (`UdpProtocol`), raw IP's, divert's and the raw wildcard's since N6.6b1 (`RipProtocol`,
-//! `DivertProtocol`); the rows left here (IP-in-IP, IPsec, pfsync) are raw sockets served by
-//! the kernel's raw requests and options (`pr_rip`, D-2 of N6.6b; their own inputs, control
-//! inputs and sysctls are `bsd`'s until N8);
-//! `bsd`'s `sys/kern/uipc_domain.rs` hands the kernel the table of its entries and the
-//! kernel's.
+//! are the entries: IP's, ICMP's and IGMP's (N6.5d), TCP's (N6.6a5), UDP's (N6.6b0), raw IP's,
+//! divert's and the raw wildcard's (N6.6b1), IP-in-IP's and IPsec's (N8.7). The row left here,
+//! pfsync's, is a raw socket served by the kernel's raw requests and options (`pr_rip`, D-2 of
+//! N6.6b) until pf's step of N8.7; `bsd`'s `sys/kern/uipc_domain.rs` hands the kernel the
+//! table of its entries and the kernel's.
 //!
 //! Status: `ported` (M7b). The licence block carries the NRL notice with its advertising
 //! clause, accepted as BSD-4 (`.claude/rules/scope-and-stubs.md`).
@@ -136,93 +132,25 @@
 //! ## Deviations
 //! - IGMP's entry (the kernel's) has the functions of `netinet/igmp.rs`; its `pr_ctloutput`
 //!   and `pr_usrreqs` are the raw ones, as in C.
-//! - `IPSEC` is configured (M9c): AH, ESP and IPComp come after IGMP, as in C.
-//! - `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4`, and with `INET6`, feature `inet6`,
-//!   `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and `NETHERIP` are not configured: their
-//!   entries are comments. The length of `inetsw[]` counts the `INET6` entry. `NPFSYNC` is:
-//!   `IPPROTO_PFSYNC` goes to `pfsync_input4` (`net/if_pfsync.rs`); so is `NPF`:
-//!   `IPPROTO_DIVERT` (`netinet/ip_divert.c`) has its entry, the kernel's.
+//! - `MPLS`, `NGIF`, `NGRE`, `NCARP` and `NETHERIP` are not configured: their entries are
+//!   comments. `NPFSYNC` is: `IPPROTO_PFSYNC` goes to `pfsync_input4` (`net/if_pfsync.rs`).
 //!   `SMALL_KERNEL` is not set, so the sysctl handlers are in the table.
-//! - `ip_protox[]` holds atomics (`ip_init` writes it once, every input reads it).
 
 use core::mem::{offset_of, size_of};
 
 use crate::net::if_pfsync::{pfsync_input4, pfsync_sysctl};
-#[cfg(feature = "inet6")]
-use crate::netinet::in_::IPPROTO_IPV6;
-use crate::netinet::in_::{
-    IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPV4, IPPROTO_PFSYNC, SockaddrIn,
-};
+use crate::netinet::in_::{IPPROTO_PFSYNC, SockaddrIn};
 use crate::netinet::in_pcb::in_init;
-use crate::netinet::ip_ipip::{ipip_init, ipip_input, ipip_sysctl};
-use crate::netinet::ipsec_input::{
-    ah_sysctl, ah4_ctlinput, ah46_input, esp_sysctl, esp4_ctlinput, esp46_input, ipcomp_sysctl,
-    ipcomp46_input,
-};
 use crate::sys::domain::Domain;
 use crate::sys::protosw::{PR_ADDR, PR_ATOMIC, PR_MPSYSCTL, Protosw};
 use crate::sys::socket::{AF_INET, SOCK_RAW};
 
-/// `inetsw[]`'s rows that are `bsd`'s, in the C's order (the other entries are the kernel's:
-/// `sys/kern/uipc_domain.rs`'s `INET_PROTOS` is the whole table). Each is a raw socket
-/// protocol whose requests and options are the kernel's raw IP's (`pr_rip`).
-pub static INETSW: [Protosw; 5 + cfg!(feature = "inet6") as usize] = [
-    // IP, UDP, TCP: the kernel's (kernel::netinet::in_proto's IpProtocol, UdpProtocol,
-    // TcpProtocol).
-    // RAW: the kernel's (kernel::netinet::in_proto::RipProtocol::RAW, N6.6b1).
-    // ICMP: the kernel's (kernel::netinet::in_proto::IcmpProtocol).
-    Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: IPPROTO_IPV4 as i16,
-        pr_flags: PR_ATOMIC | PR_ADDR | PR_MPSYSCTL,
-        // NGIF > 0: in_gif_input; not configured.
-        pr_input: Some(ipip_input),
-        pr_rip: true,
-        pr_sysctl: Some(ipip_sysctl),
-        pr_init: Some(ipip_init),
-        ..Protosw::new(&INETDOMAIN)
-    },
-    #[cfg(feature = "inet6")]
-    Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: IPPROTO_IPV6 as i16,
-        pr_flags: PR_ATOMIC | PR_ADDR,
-        // NGIF > 0: in_gif_input; not configured.
-        pr_input: Some(ipip_input),
-        pr_rip: true, // XXX
-        ..Protosw::new(&INETDOMAIN)
-    },
-    // MPLS && NGIF > 0: IPPROTO_MPLS through in_gif_input; not configured.
-    // IGMP: the kernel's (kernel::netinet::in_proto::IgmpProtocol).
-    Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: IPPROTO_AH as i16,
-        pr_flags: PR_ATOMIC | PR_ADDR | PR_MPSYSCTL,
-        pr_input: Some(ah46_input),
-        pr_ctlinput: Some(ah4_ctlinput),
-        pr_rip: true,
-        pr_sysctl: Some(ah_sysctl),
-        ..Protosw::new(&INETDOMAIN)
-    },
-    Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: IPPROTO_ESP as i16,
-        pr_flags: PR_ATOMIC | PR_ADDR | PR_MPSYSCTL,
-        pr_input: Some(esp46_input),
-        pr_ctlinput: Some(esp4_ctlinput),
-        pr_rip: true,
-        pr_sysctl: Some(esp_sysctl),
-        ..Protosw::new(&INETDOMAIN)
-    },
-    Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: IPPROTO_IPCOMP as i16,
-        pr_flags: PR_ATOMIC | PR_ADDR | PR_MPSYSCTL,
-        pr_input: Some(ipcomp46_input),
-        pr_rip: true,
-        pr_sysctl: Some(ipcomp_sysctl),
-        ..Protosw::new(&INETDOMAIN)
-    },
+/// `inetsw[]`'s row that is `bsd`'s (the other entries are the kernel's:
+/// `sys/kern/uipc_domain.rs`'s `INET_PROTOS` is the whole table): a raw socket protocol whose
+/// requests and options are the kernel's raw IP's (`pr_rip`).
+pub static INETSW: [Protosw; 1] = [
+    // IP, UDP, TCP, RAW, ICMP, IPV4, IPV6, IGMP, AH, ESP, IPCOMP: the kernel's
+    // (kernel::netinet::in_proto).
     // NGRE > 0: IPPROTO_GRE; NCARP > 0: IPPROTO_CARP; neither configured.
     Protosw {
         pr_type: SOCK_RAW as i16,

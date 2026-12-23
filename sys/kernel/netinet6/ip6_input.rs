@@ -118,8 +118,7 @@
 //! - `ip6_init`'s protocol switch (`ip6_protox[]` from `inet6sw[]`, IPv6's raw entry for
 //!   the rest) is `kernel::netinet6::in6_proto::inet6sw_init`, the table's (N6.5d).
 //! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_IN, ..)` and `pf_ouraddr` are
-//!   `kernel::net::pf`'s, called directly (N8.7). `IPSEC` is configured: `ipsec_in_use` and `ipsec_forward_check`
-//!   are the `Ipsec` bridge's (`bsd`'s until N8).
+//!   `kernel::net::pf`'s, called directly (N8.7). `IPSEC` is configured.
 //! - Not configured, each a comment at its site: `NCARP` (`carp_lsdrop`,
 //!   `carp_strict_addr_chk`) and `MROUTING` (`ip6_mforward`, `ip6_mrouter_active`,
 //!   `mrt6_init`; the `mrt` sysctls answer `EOPNOTSUPP` as the C's `#else` does). The
@@ -220,7 +219,6 @@ use crate::base::sysctl::{SYSCTL_LOCK, SysctlReq, bounded_arr, int_bounded, rdst
 use crate::base::task::{Task, task_add};
 use crate::net::if_::{niq_enqueue, sysctl_niq};
 use crate::net::if_var::{Ifnet, Netstack, Niqueue, niq_dequeue};
-use crate::net::ipsec_hooks::ipsec;
 use crate::net::mbuf::{
     M_BCAST, M_DONTWAIT, M_EXT, M_LOOP, M_MCAST, M_PKTHDR, MLEN, MT_DATA, Mbuf, MbufBox,
     PACKET_TAG_IP6_OFFNXT, PF_TAG_PROCESSED, PF_TAG_TRANSLATE_LOCALHOST, m_adj, m_copyback,
@@ -238,7 +236,9 @@ use crate::netinet::in_pcb::{
     IN6P_DSTOPTS, IN6P_HOPLIMIT, IN6P_HOPOPTS, IN6P_PKTINFO, IN6P_RTHDR, IN6P_TCLASS, Inpcb,
 };
 use crate::netinet::ip_input::ip_deliver;
+use crate::netinet::ip_ipsp::IPSEC_IN_USE;
 use crate::netinet::ip_var::Ipoffnxt;
+use crate::netinet::ipsec_input::ipsec_forward_check;
 use crate::netinet6::frag6::frag6_init;
 use crate::netinet6::icmp6::{ICMP6_MTUDISC_TIMEOUT_Q, icmp6_error};
 use crate::netinet6::in6::in6_hasmulti;
@@ -869,9 +869,8 @@ pub fn ip6_input_if<G: ProcGlue>(
             break 'bad;
         };
         // IPSEC
-        if let Some(i) = ipsec()
-            && i.in_use()
-            && i.forward_check(&m, *offp, i32::from(AF_INET6))
+        if IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+            && ipsec_forward_check(&m, *offp, i32::from(AF_INET6), net).is_err()
         {
             ip6stat_inc(Ip6statCounters::Ip6sCantforward);
             break 'bad;

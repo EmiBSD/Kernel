@@ -411,8 +411,9 @@ paid_by = "N9"
 # inet6sw[] keep IP-in-IP, IPsec and pfsync (inet6: IPsec and IP-in-IP), raw rows whose
 # requests and options are the kernel's raw IP's (bsd's Protosw's pr_rip, D-2 of N6.6b: their
 # sockets are the kernel's, legacy() false), their inputs, control inputs and sysctls
-# bsd's. Paid when pfkeyv2's domain (its legacy implementer, the last) and inetsw[]'s and
-# inet6sw[]'s AH/ESP/IPCOMP/IPIP/pfsync entries move (N8); route's flip was at N6.3b.
+# bsd's; route's flip was at N6.3b. N8.7: PF_KEY's domain (the last legacy implementer) and
+# IPsec's and IP-in-IP's entries are the kernel's (PfkeyDomain, EncapProtocol, Encap6Protocol);
+# bsd's one row is pfsync's (inetsw[]; inet6sw[] is gone). Paid when it moves (pf's step of N8.7).
 # kernel::net::proto::Protocol
 [[bridge]]
 trait = "Protocol"
@@ -432,8 +433,8 @@ paid_by = "N8"
 # the call through sys/net/route.rs's as_static). N7.3b: the first native hardware implementer, vio(4)'s VioCore
 # (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
 # CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
-# Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, wg, pflow, enc),
-# go at N8; amd64's dc, fxp, pcn, ne (IfnetLegacy/LegacyNetDriver, with LegacyMedia) at N10.
+# Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, pflow; wg went at
+# N8.4b and enc at N8.7), go with pf at N8.7; amd64's dc, fxp, pcn, ne (IfnetLegacy/LegacyNetDriver, with LegacyMedia) at N10.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"
@@ -510,61 +511,6 @@ paid_by = "N10"
 trait = "Inet"
 for = ["sys/kernel/net/if_.rs", "sys/kernel/netinet6/nd6.rs"]
 paid_by = "N9"
-
-# bsd: what the kernel's network code asks of IPsec (N8): enc_getifa for rtsock.c's
-# rtm_getifa (the enc(4) address a route to a PF_KEY destination uses, #ifdef IPSEC; N6.5e: a
-# counted kernel::net::if_var::IfaddrRef::Linked handle, held by the request); N6.4a:
-# ip_output's #ifdef IPSEC points, in_use (ipsec_in_use), ip_output_lookup and
-# ip_output_send (ip_output.c's ip_output_ipsec_lookup and ip_output_ipsec_send with its
-# pmtu update, which stay bsd's sys/netinet/ip_output.rs: they read the SA and call TCP's
-# software TSO and ICMP's route cloning), tdb_unref (the SA as an opaque TdbRef) and
-# adjust_mtu (ipsec_adjust_mtu). Implemented by sys/net/if_enc.rs (BsdIpsec) and registered by
-# bsd's ifinit beside the interface layer's legs; before registration the legs answer as the
-# C without IPSEC.
-# N6.4c2: ip_input.c's #ifdef IPSEC points, forward_check (ipsec_forward_check), local_check
-# (ipsec_local_check), init (ipsec_init, from ip_init) and sysctl (ipsec_sysctl, ip_sysctl's
-# IPsec names).
-# N6.5c: ip6_output.c's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send
-# (ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, which stay bsd's
-# sys/netinet6/ip6_output.rs, D-18; N6.5d's ip6_forward calls the same two).
-# N6.5d: ip6_input.c's #ifdef IPSEC point (forward_check of ip6_input_if) and ip6_forward.c's
-# (the two output legs above).
-# N6.6a0, for the kernel's TCP (its callers from N6.6a2/a4): spd_check_in (tcp_input's #ifdef
-# IPSEC block: ipsec_in_use, then sys/netinet/ipsec_input.rs's ipsec_input_check, the inner-most
-# tag's gettdb, ipsp_spd_lookup in, tdb_unref; UDP's is spd_check_in_flow, N6.6b0, which
-# also reads the SA's id_flow), tcp_signature_tdb
-# (gettdbbysrcdst over two whole sockaddr_unions, IPPROTO_TCP) and tdb_amxkey (the SA's MD5 key
-# lent to a closure by sys/netinet/tcp_subr.rs's tdb_amxkey_lend, never copied out; the
-# TCP_SIGNATURE xform's five functions stay bsd's, D-10).
-# N6.6b0, for the kernel's UDP (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block:
-# ipsec_in_use, then sys/netinet/ipsec_input.rs's ipsec_input_check_flow, the inner-most
-# tag's gettdb, ipsp_spd_lookup in, the SA's tdb_ids->id_flow read before tdb_unref; a second
-# leg so TCP's spd_check_in reads no ids), udpencap_input (espstat_inc(esps_udpencin), then
-# ipsec_common_input(.., IPPROTO_ESP, 1, ns) over the parked packet, the inner protocol's
-# packet handed back as Protosw::input does) and udpencap_ctlinput (bsd's udpencap_ctlinput,
-# re-signed safe over the ICMP message's bytes, each length checked); udpencap_enable and
-# esp_enable are kernel atomics beside udpencap_port (kernel::net::ipsec_hooks), bsd
-# re-exporting them. The `for` list also names the kernel's TCP files that call the legs
-# since N6.6a (tcp_input's spd_check_in, tcp_subr's, tcp_output's and tcp_syncache's
-# signature SA and key).
-# kernel::net::ipsec_hooks::Ipsec
-[[bridge]]
-trait = "Ipsec"
-for = ["sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs"]
-paid_by = "N8"
-
-# bsd: a cloning interface (struct if_clone: ifc_name, ifc_create, ifc_destroy), implemented by
-# bsd's IfClone tables themselves (sys/net/if_var.rs: impl Cloner for IfClone over their two
-# functions; only enc is left) and handed to the kernel by their
-# if_clone_attach at boot. A value the kernel receives (if_clone_attach's argument), a row
-# while bsd implements it (decision 39). lo left at N6.3c2 (kernel::net::if_loop's
-# LoopCloner, the first native implementer), wg at N8.4b (kernel::net::if_wg's
-# WgCloner), pflog, pfsync and pflow with pf at N8.7; enc goes with bsd's IPsec, so paid by N8.
-# kernel::net::if_var::Cloner
-[[bridge]]
-trait = "Cloner"
-for = ["sys/kernel/net/if_.rs"]
-paid_by = "N8"
 
 # bsd: a driver's two media callbacks (ifm_change_cb, ifm_stat_cb), implemented by bsd's
 # LegacyMedia (sys/net/if_media.rs: one leaked M_DEVBUF box per ifmedia_init over the driver's

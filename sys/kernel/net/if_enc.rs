@@ -59,9 +59,7 @@
 //! Upstream: sys/net/if_enc.c @ 3ce1f3f79392
 //! LZ: sys/net/if_enc.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its `encattach`
-//! and `Ipsec::enc_getifa` leg are this module's callers then. The header a bpf(4) tap reads
-//! (`struct enchdr`, `ENC_HDRLEN`) is `sysdefs::net::if_enc`'s.
+//! The header a bpf(4) tap reads (`struct enchdr`, `ENC_HDRLEN`) is `sysdefs::net::if_enc`'s.
 //!
 //! ## Deviations
 //! - A destroyed interface's softc is not freed (the C frees it, if_enc.c:160), nor is one

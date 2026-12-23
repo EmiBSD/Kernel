@@ -59,20 +59,18 @@
 //! `kernel::net::proto::Usrreqs` here (the `Protocol` row of `bridges.toml`), each method
 //! calling the table's entry with the C's arguments; a NULL entry answers what the C's
 //! `pru_*` wrapper answers (`EOPNOTSUPP`, 0), and an entry the C calls unchecked is
-//! `panic(9)` when NULL, as the C's call through NULL. A raw row (`pr_rip`: the IP-in-IP,
-//! IPsec and pfsync rows, whose C entries name `rip_usrreqs` and `rip_ctloutput` or the IPv6
-//! pair) answers `usrreqs`, `legacy` and `ctloutput` with the kernel's raw IP of its family
+//! `panic(9)` when NULL, as the C's call through NULL. A raw row (`pr_rip`: pfsync's, the last
+//! row of `bsd` since N8.7, whose C entry names `rip_usrreqs` and `rip_ctloutput`) answers `usrreqs`, `legacy` and `ctloutput` with the kernel's raw IP of its family
 //! (N6.6b1, D-2: its sockets are the kernel's, held by a witness). [`NET_DOMAINS`] is the kernel's
 //! `domains[]` (the UNIX domain is the kernel's own), which [`domaininit`] hands over.
 //!
 //! ## Deviations
 //! - `domains[]` is a slice without the C's NULL terminator. It holds `inetdomain` and
 //!   `inet6domain` (the kernel's `InetDomain` and `Inet6Domain`, their tables `inetsw[]` and
-//!   `inet6sw[]` assembled here of the kernel's entries and `bsd`'s rows of
-//!   `netinet/in_proto.rs` and `netinet6/in6_proto.rs`), `unixdomain` and `routedomain` (the
-//!   kernel's), with `pfkeydomain` (`net/pfkeyv2.rs`, `IPSEC`) first and `inet6domain`
-//!   (`INET6`: the `inet6` feature) before `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments,
-//!   and so are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW`
+//!   `inet6sw[]` assembled here of the kernel's entries and `bsd`'s row of
+//!   `netinet/in_proto.rs`), `unixdomain` and `routedomain` (the kernel's), with `pfkeydomain`
+//!   (the kernel's, `IPSEC`) first and `inet6domain` (`INET6`: the `inet6` feature) before
+//!   `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments, and so are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW`
 //!   goes to `pflow_sysctl`; so is `NBPFILTER`: `PF_BPF` goes to `bpf_sysctl`.
 //! - `pffinddomain`, `pffindtype`, `pffindproto` and `pfctlinput` are the kernel's
 //!   (`kernel::net::domain`, over its `domains[]`; `bsd`'s finders over its own tables went
@@ -85,16 +83,17 @@ use core::ptr;
 
 use kernel::net::domain::Domain as KDomain;
 use kernel::net::mbuf::MbufBox;
+use kernel::net::pfkeyv2::PfkeyDomain;
 use kernel::net::proto::{CtlArg, Protocol, SockaddrView, Usrreqs};
 use kernel::net::socket::SoLocked;
 use kernel::netinet::in_proto::{
-    DivertProtocol, IcmpProtocol, IgmpProtocol, InetDomain, IpProtocol, RipProtocol, TcpProtocol,
-    UdpProtocol,
+    DivertProtocol, EncapProtocol, IcmpProtocol, IgmpProtocol, InetDomain, IpProtocol, RipProtocol,
+    TcpProtocol, UdpProtocol,
 };
 #[cfg(feature = "inet6")]
 use kernel::netinet6::in6_proto::{
-    Dest6Protocol, Divert6Protocol, Frag6Protocol, Icmp6Protocol, Inet6Domain, Ip6Protocol,
-    Rip6Protocol, Route6Protocol, Tcp6Protocol, Udp6Protocol,
+    Dest6Protocol, Divert6Protocol, Encap6Protocol, Frag6Protocol, Icmp6Protocol, Inet6Domain,
+    Ip6Protocol, Rip6Protocol, Route6Protocol, Tcp6Protocol, Udp6Protocol,
 };
 
 use crate::kern::kern_sysctl::sysctl_vslock;
@@ -102,10 +101,9 @@ use crate::kern::proc_glue::BsdProcGlue as G;
 use crate::kern::subr_prf::panic;
 use crate::net::bpf::bpf_sysctl;
 use crate::net::ifq::net_ifiq_sysctl;
-use crate::net::pfkeyv2::{PFKEYDOMAIN, PFKEYSW};
 use crate::netinet::in_proto::{INETDOMAIN, INETSW};
 #[cfg(feature = "inet6")]
-use crate::netinet6::in6_proto::{INET6DOMAIN, INET6SW};
+use crate::netinet6::in6_proto::INET6DOMAIN;
 use crate::sys::domain::Domain;
 use crate::sys::errno::Errno;
 use crate::sys::mbuf::{Mbuf, lend, park, unpark};
@@ -119,11 +117,11 @@ use crate::sys::stat::Stat;
 use sysdefs::netinet::in_::IPPROTO_DONE;
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
 
-/// `domains[]` as the kernel's socket layer sees it, in the C's order: `bsd`'s pfkey table
-/// through the traits, and the kernel's IPv6, internet, UNIX and route domains.
+/// `domains[]` as the kernel's socket layer sees it, in the C's order: the kernel's key
+/// management, IPv6, internet, UNIX and route domains.
 pub static NET_DOMAINS: &[&dyn KDomain<G>] = &[
     // MPLS: &mplsdomain, not configured.
-    &PFKEYDOMAIN,
+    &PfkeyDomain::<G>::NEW,
     #[cfg(feature = "inet6")]
     &Inet6Domain::<G>::NEW,
     &InetDomain::<G>::NEW,
@@ -132,14 +130,9 @@ pub static NET_DOMAINS: &[&dyn KDomain<G>] = &[
     // NAF_FRAME: &framedomain, not configured.
 ];
 
-/// The entries of a protocol table, as the kernel's protocols.
-macro_rules! protocols {
-    ($sw:ident; $($i:literal)*) => { [$(&$sw[$i] as &dyn Protocol<G>),*] };
-}
-
 /// `inetsw[]` as the kernel's protocols, in the C's order: the kernel's IP, UDP, TCP, raw IP,
-/// ICMP, IGMP, divert and raw wildcard entries (`kernel::netinet::in_proto`), `bsd`'s rows for
-/// the rest (IP-in-IP, IPsec, pfsync: `pr_rip`).
+/// ICMP, IP-in-IP, IGMP, IPsec, divert and raw wildcard entries (`kernel::netinet::in_proto`),
+/// and `bsd`'s row for pfsync (`pr_rip`).
 #[cfg(not(feature = "inet6"))]
 pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 13] = [
     &IpProtocol::<G>::NEW,
@@ -147,18 +140,18 @@ pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 13] = [
     &TcpProtocol::<G>::NEW,
     &RipProtocol::<G>::RAW,
     &IcmpProtocol::<G>::NEW,
-    &INETSW[0],
+    &EncapProtocol::<G>::IPV4,
     &IgmpProtocol::<G>::NEW,
-    &INETSW[1],
-    &INETSW[2],
-    &INETSW[3],
-    &INETSW[4],
+    &EncapProtocol::<G>::AH,
+    &EncapProtocol::<G>::ESP,
+    &EncapProtocol::<G>::IPCOMP,
+    &INETSW[0],
     &DivertProtocol::<G>::NEW,
     &RipProtocol::<G>::WILD,
 ];
 /// `inetsw[]` as the kernel's protocols, in the C's order: the kernel's IP, UDP, TCP, raw IP,
-/// ICMP, IGMP, divert and raw wildcard entries (`kernel::netinet::in_proto`), `bsd`'s rows for
-/// the rest (IP-in-IP, IPsec, pfsync: `pr_rip`).
+/// ICMP, IP-in-IP, IGMP, IPsec, divert and raw wildcard entries (`kernel::netinet::in_proto`),
+/// and `bsd`'s row for pfsync (`pr_rip`).
 #[cfg(feature = "inet6")]
 pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 14] = [
     &IpProtocol::<G>::NEW,
@@ -166,21 +159,20 @@ pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 14] = [
     &TcpProtocol::<G>::NEW,
     &RipProtocol::<G>::RAW,
     &IcmpProtocol::<G>::NEW,
-    &INETSW[0],
-    &INETSW[1],
+    &EncapProtocol::<G>::IPV4,
+    &EncapProtocol::<G>::IPV6,
     &IgmpProtocol::<G>::NEW,
-    &INETSW[2],
-    &INETSW[3],
-    &INETSW[4],
-    &INETSW[5],
+    &EncapProtocol::<G>::AH,
+    &EncapProtocol::<G>::ESP,
+    &EncapProtocol::<G>::IPCOMP,
+    &INETSW[0],
     &DivertProtocol::<G>::NEW,
     &RipProtocol::<G>::WILD,
 ];
 
 /// `inet6sw[]` as the kernel's protocols, in the C's order: the kernel's IPv6, UDP, TCP, raw
-/// IPv6, ICMPv6, destination options, routing header, fragment header, divert and raw wildcard
-/// entries (`kernel::netinet6::in6_proto`), `bsd`'s rows for the rest (IPsec, IP-in-IP:
-/// `pr_rip`).
+/// IPv6, ICMPv6, destination options, routing header, fragment header, IPsec, IP-in-IP, divert
+/// and raw wildcard entries (`kernel::netinet6::in6_proto`).
 #[cfg(feature = "inet6")]
 pub(crate) static INET6_PROTOS: [&dyn Protocol<G>; 15] = [
     &Ip6Protocol::<G>::NEW,
@@ -191,16 +183,14 @@ pub(crate) static INET6_PROTOS: [&dyn Protocol<G>; 15] = [
     &Dest6Protocol::<G>::NEW,
     &Route6Protocol::<G>::NEW,
     &Frag6Protocol::<G>::NEW,
-    &INET6SW[0],
-    &INET6SW[1],
-    &INET6SW[2],
-    &INET6SW[3],
-    &INET6SW[4],
+    &Encap6Protocol::<G>::AH,
+    &Encap6Protocol::<G>::ESP,
+    &Encap6Protocol::<G>::IPCOMP,
+    &Encap6Protocol::<G>::IPV4,
+    &Encap6Protocol::<G>::IPV6,
     &Divert6Protocol::<G>::NEW,
     &Rip6Protocol::<G>::WILD,
 ];
-/// `pfkeysw[]` as the kernel's protocols.
-static PFKEY_PROTOS: [&dyn Protocol<G>; 1] = protocols!(PFKEYSW; 0);
 
 /// `domaininit`: the kernel's domains (`bsd`'s tables and the UNIX domain) and their
 /// protocols initialised, the protocol timeouts started (`kernel::net::domain`).
@@ -252,9 +242,6 @@ impl KDomain<G> for Domain {
         #[cfg(feature = "inet6")]
         if ptr::eq(self, &INET6DOMAIN) {
             return &INET6_PROTOS;
-        }
-        if ptr::eq(self, &PFKEYDOMAIN) {
-            return &PFKEY_PROTOS;
         }
         &[]
     }
@@ -894,7 +881,7 @@ mod tests {
         assert!(pffinddomain::<G>(i32::from(AF_UNIX)).is_some());
         assert!(pffinddomain::<G>(i32::from(PF_UNSPEC)).is_none());
 
-        // ICMP's entry is the kernel's; bsd's rows are its INETSW itself.
+        // ICMP's entry is the kernel's; bsd's row, pfsync's, is its INETSW itself.
         let icmp = pffindproto::<G>(f, IPPROTO_ICMP, SOCK_RAW).expect("icmp");
         assert_eq!(i32::from(icmp.protocol()), IPPROTO_ICMP);
         assert!(
@@ -916,17 +903,33 @@ mod tests {
             assert!(INETSW.iter().all(|r| !ptr::addr_eq(pr, r)), "the kernel's");
             assert!(!pr.legacy() && pr.usrreqs().is_some() && pr.has_ctloutput());
         }
-        // So is divert's (N6.6b1); bsd's rows left (IPsec, IP-in-IP, pfsync) are raw sockets
-        // served by the kernel's raw requests and options (pr_rip): no longer legacy.
+        // So is divert's (N6.6b1).
         let div =
             pffindproto::<G>(f, crate::netinet::in_::IPPROTO_DIVERT, SOCK_RAW).expect("divert");
         assert!(INETSW.iter().all(|r| !ptr::addr_eq(div, r)), "the kernel's");
         assert!(!div.legacy() && div.has_sysctl());
-        let esp = pffindproto::<G>(f, crate::netinet::in_::IPPROTO_ESP, SOCK_RAW).expect("ESP");
-        assert!(INETSW.iter().any(|r| ptr::addr_eq(esp, r)), "bsd's row");
-        assert!(!esp.legacy() && esp.usrreqs().is_some() && esp.has_ctloutput());
-        assert!(esp.has_sysctl());
-        assert!(INETSW.iter().all(|r| r.pr_rip && r.pr_usrreqs.is_none()));
+        // And so are IPsec's and IP-in-IP's (N8.7), whose sockets are raw IP's; IP-in-IP's have
+        // no sysctls of their own but IPv4's.
+        for (n, sysctl) in [
+            (crate::netinet::in_::IPPROTO_IPV4, true),
+            (crate::netinet::in_::IPPROTO_IPV6, false),
+            (crate::netinet::in_::IPPROTO_AH, true),
+            (crate::netinet::in_::IPPROTO_ESP, true),
+            (crate::netinet::in_::IPPROTO_IPCOMP, true),
+        ] {
+            let pr = pffindproto::<G>(f, n, SOCK_RAW).expect("an entry");
+            assert_eq!(i32::from(pr.protocol()), n);
+            assert!(INETSW.iter().all(|r| !ptr::addr_eq(pr, r)), "the kernel's");
+            assert!(!pr.legacy() && pr.usrreqs().is_some() && pr.has_ctloutput());
+            assert_eq!(pr.has_sysctl(), sysctl, "{n}");
+        }
+        // bsd's row left, pfsync's, is a raw socket served by the kernel's raw requests and
+        // options (pr_rip).
+        let sync = pffindproto::<G>(f, crate::netinet::in_::IPPROTO_PFSYNC, SOCK_RAW);
+        let sync = sync.expect("pfsync");
+        assert!(ptr::addr_eq(sync, &INETSW[0]), "bsd's row");
+        assert!(!sync.legacy() && sync.usrreqs().is_some() && sync.has_ctloutput());
+        assert!(INETSW[0].pr_rip && INETSW[0].pr_usrreqs.is_none());
         let dgram = pffindtype::<G>(f, SOCK_DGRAM).expect("a datagram protocol");
         assert!(ptr::addr_eq(dgram, udp), "UDP, the first SOCK_DGRAM entry");
         // TCP's entry is the kernel's (N6.6a5): its sockets held by a witness of so_lock.
@@ -943,7 +946,7 @@ mod tests {
     /// over it.
     #[cfg(feature = "inet6")]
     #[test]
-    fn the_inet6_table_is_the_kernel_s_entries_among_bsd_s_rows() {
+    fn the_inet6_table_is_the_kernel_s() {
         use crate::netinet::in_::{
             IPPROTO_DIVERT, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_ICMPV6, IPPROTO_IPV6,
             IPPROTO_ROUTING,
@@ -963,8 +966,8 @@ mod tests {
             ("inet6", 28, 8, 128)
         );
         // Every entry sockets can be made of is served by the kernel's requests (N6.6b1: TCP's,
-        // UDP's, raw IPv6's and divert's own, ICMPv6's and bsd's raw rows raw IPv6's): held by
-        // a witness of `so_lock`, none legacy.
+        // UDP's, raw IPv6's and divert's own, ICMPv6's, IPsec's and IP in IPv6's raw IPv6's):
+        // held by a witness of `so_lock`, none legacy.
         assert!(
             dom.protocols()
                 .iter()
@@ -1006,21 +1009,9 @@ mod tests {
             ]
         );
 
-        // bsd's rows are its table's own.
-        let is = |a: Option<&'static dyn Protocol<G>>, b: &'static Protosw| {
-            a.is_some_and(|a| ptr::addr_eq(a, b))
-        };
         let udp6 = kfindproto::<G>(f, IPPROTO_UDP, SOCK_DGRAM).expect("UDP");
-        assert!(
-            INET6SW.iter().all(|r| !ptr::addr_eq(udp6, r)),
-            "the kernel's"
-        );
         assert!(!udp6.legacy() && udp6.domain().family() == f && udp6.has_sysctl());
         let tcp6 = kfindtype::<G>(f, SOCK_STREAM).expect("TCP");
-        assert!(
-            INET6SW.iter().all(|r| !ptr::addr_eq(tcp6, r)),
-            "the kernel's"
-        );
         assert!(!tcp6.legacy() && tcp6.domain().family() == f);
         // Raw IPv6, divert and the raw wildcard are the kernel's (N6.6b1).
         let raw6 = kfindproto::<G>(f, IPPROTO_RAW, SOCK_RAW).expect("raw IPv6");
@@ -1028,17 +1019,27 @@ mod tests {
         let wild6 = kfindproto::<G>(f, 200, SOCK_RAW).expect("the raw wildcard");
         assert_eq!((wild6.ty(), wild6.protocol()), (SOCK_RAW as i16, 0));
         for pr in [raw6, div6, wild6] {
-            assert!(INET6SW.iter().all(|r| !ptr::addr_eq(pr, r)), "the kernel's");
             assert!(!pr.legacy() && pr.has_ctloutput());
         }
         assert!(raw6.has_sysctl() && !div6.has_sysctl() && !wild6.has_sysctl());
-        // bsd's rows: raw sockets of the kernel's raw IPv6 requests (pr_rip).
-        let esp6 = kfindproto::<G>(f, crate::netinet::in_::IPPROTO_ESP, SOCK_RAW).expect("ESP");
-        assert!(is(Some(esp6), &INET6SW[1]));
-        assert!(!esp6.legacy() && esp6.usrreqs().is_some() && esp6.has_ctloutput());
+        // IPsec's and IPv4 and IPv6 in IPv6 (N8.7): raw sockets of the raw IPv6 requests.
+        let encap = [
+            crate::netinet::in_::IPPROTO_AH,
+            crate::netinet::in_::IPPROTO_ESP,
+            crate::netinet::in_::IPPROTO_IPCOMP,
+            crate::netinet::in_::IPPROTO_IPV4,
+            IPPROTO_IPV6,
+        ];
+        for n in encap {
+            let pr = kfindproto::<G>(f, n, SOCK_RAW).expect("an entry");
+            assert_eq!(i32::from(pr.protocol()), n);
+            assert!(
+                !pr.legacy() && pr.usrreqs().is_some() && pr.has_ctloutput(),
+                "{n}"
+            );
+        }
         // ICMPv6's entry is the kernel's, the raw sockets' requests and options its own.
         let icmp6 = kfindproto::<G>(f, IPPROTO_ICMPV6, SOCK_RAW).expect("ICMPv6");
-        assert!(INET6SW.iter().all(|r| !ptr::addr_eq(icmp6, r)));
         assert_eq!(icmp6.flags(), PR_ATOMIC | PR_ADDR | PR_MPSYSCTL);
         assert!(icmp6.usrreqs().is_some() && icmp6.has_ctloutput());
         assert_eq!(icmp6.domain().family(), f);
@@ -1047,7 +1048,10 @@ mod tests {
         // the raw protocol for the rest.
         inet6sw_init::<G>();
         assert!(inet6_protocol::<G>(IPPROTO_UDP).is_some_and(|p| ptr::addr_eq(p, udp6)));
-        assert!(is(inet6_protocol::<G>(IPPROTO_IPV6), &INET6SW[4]));
+        for n in encap {
+            let pr = inet6_protocol::<G>(n).expect("an entry");
+            assert_eq!((pr.ty(), i32::from(pr.protocol())), (SOCK_RAW as i16, n));
+        }
         let other = inet6_protocol::<G>(99).expect("the raw entry");
         assert_eq!(
             (other.ty(), i32::from(other.protocol())),
@@ -1061,7 +1065,6 @@ mod tests {
         ] {
             let pr = inet6_protocol::<G>(n).expect("an entry");
             assert_eq!(i32::from(pr.protocol()), n);
-            assert!(INET6SW.iter().all(|r| !ptr::addr_eq(pr, r)), "the kernel's");
         }
 
         crate::netinet::in_pcb::tests::teardown();

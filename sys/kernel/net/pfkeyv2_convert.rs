@@ -117,8 +117,7 @@
 //! Upstream: sys/net/pfkeyv2_convert.c @ 3ce1f3f79392
 //! LZ: sys/net/pfkeyv2_convert.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet: nothing calls it until N8.7's flip
-//! (`docs/SCAFFOLDING.md`). N8.6a wrote the writer, the buffer and the address and flow
+//! N8.6a wrote the writer, the buffer and the address and flow
 //! conversions; N8.6b3 the ones bound to an SA (a [`Tdb`]: its algorithms and flags,
 //! lifetimes, identities, keys, tag, interfaces and counters).
 //!

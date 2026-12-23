@@ -3556,7 +3556,6 @@ lz = ["sys/ddb/db_command.rs"]
 status = "redesigned"
 unsafe_left = [
     { item = "db_addr_as", paid_by = "N9" },
-    { item = "db_tdb_walk", paid_by = "N9" },
     { item = "DB_LAST_COMMAND", paid_by = "N9" },
 ]
 notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register, through kern_subr's take_token; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
@@ -3566,6 +3565,12 @@ lz = "sys/ddb/db_command.rs::DbFncallFn"
 native = []
 kind = "dropped"
 reason = "U28: the type db_fncall transmuted the operator's address into; the call goes through hal::cpu::trap::DbCallToken::call, which calls the address with the same ten words, so nothing casts it any more (userland sees no difference)"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_tdb_walk"
+native = []
+kind = "dropped"
+reason = "the unsafe walk of a pool's items: show tdb and show all tdbs are the kernel's db_show_tdb, which reads the SAs of its table"
 
 [[module]]
 rust = "sys/bsd/ddb/db_expr.rs"
@@ -12626,12 +12631,6 @@ status = "adapted"
 adapted_by = ["sys/lib/sysdefs/net/if_.rs"]
 
 [[module]]
-rust = "sys/bsd/net/if_enc.rs"
-lz = ["sys/net/if_enc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_enc.rs"]
-
-[[module]]
 rust = "sys/bsd/net/if_ethersubr.rs"
 lz = ["sys/net/if_ethersubr.rs"]
 status = "adapted"
@@ -12665,17 +12664,11 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs"]
 
 [[module]]
-rust = "sys/bsd/net/pfkeyv2.rs"
-lz = ["sys/net/pfkeyv2.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs", "sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/pf/tag.rs"]
-
-[[module]]
 rust = "sys/kernel/net/pfkeyv2.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs are pfkeyv2_sa.rs's (run B) and the policies and ACQUIRE pfkeyv2_spd.rs's (run C); pfkey_init makes the policies' pools too (spd_init) and registers IPsec's upcalls; pfkeyv2_sysctl dumps the SAs and the policies"
+notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs are pfkeyv2_sa.rs's (run B) and the policies and ACQUIRE pfkeyv2_spd.rs's (run C); pfkey_init makes the policies' pools too (spd_init) and registers IPsec's upcalls; pfkeyv2_sysctl dumps the SAs and the policies; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::Pkptable"
@@ -12843,12 +12836,17 @@ native = []
 kind = "dropped"
 reason = "the drop of the guard Pkpcb::keylock returns (LockedPcb)"
 
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkey_reset"
+native = ["pfkey_test_reset"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_sa.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of pfkeyv2.rs's pfkeyv2_sysctl; pfkeyv2_expire, which ip_ipsp calls through pfkeyv2_spd.rs's PfkeyEvents; FLUSH of every type takes the policies first, in the same hold of the lock (run C)"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of pfkeyv2.rs's pfkeyv2_sysctl; pfkeyv2_expire, which ip_ipsp calls through pfkeyv2_spd.rs's PfkeyEvents; FLUSH of every type takes the policies first, in the same hold of the lock (run C); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
@@ -12920,12 +12918,17 @@ lz = "sys/net/pfkeyv2.rs::PFKEYV2_AUTHENTICATION_KEY"
 native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dump_walker"
+native = ["pfkeyv2_dump_sa"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_spd.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; an existing flow found by its address and its mask (OPENBSD_BUGS 791); SADB_X_ASKPOLICY; pfkeyv2_acquire and PfkeyEvents, the object pfkey_init registers for ip_ipsp's KeyEvents; the dump of the policies for pfkeyv2.rs's pfkeyv2_sysctl, whole messages alone (OPENBSD_BUGS 790); each message's extensions one list run twice over an ExtSink"
+notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; an existing flow found by its address and its mask (OPENBSD_BUGS 791); SADB_X_ASKPOLICY; pfkeyv2_acquire and PfkeyEvents, the object pfkey_init registers for ip_ipsp's KeyEvents; the dump of the policies for pfkeyv2.rs's pfkeyv2_sysctl, whole messages alone (OPENBSD_BUGS 790); each message's extensions one list run twice over an ExtSink; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
@@ -12958,69 +12961,52 @@ native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/net/pfkeyv2_convert.rs"
-lz = ["sys/net/pfkeyv2_convert.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "export_sa", paid_by = "N8" },
-    { item = "export_lifetime", paid_by = "N8" },
-    { item = "import_flow", paid_by = "N8" },
-    { item = "export_encap", paid_by = "N8" },
-    { item = "export_flow", paid_by = "N8" },
-    { item = "import_address", paid_by = "N8" },
-    { item = "export_address", paid_by = "N8" },
-    { item = "import_identity", paid_by = "N8" },
-    { item = "id_size", paid_by = "N8" },
-    { item = "import_identities", paid_by = "N8" },
-    { item = "export_identity", paid_by = "N8" },
-    { item = "export_identities", paid_by = "N8" },
-    { item = "import_key", paid_by = "N8" },
-    { item = "export_key", paid_by = "N8" },
-    { item = "put_adv", paid_by = "N8" },
-    { item = "export_udpencap", paid_by = "N8" },
-    { item = "export_replay", paid_by = "N8" },
-    { item = "export_mtu", paid_by = "N8" },
-    { item = "export_rdomain", paid_by = "N8" },
-    { item = "import_tag", paid_by = "N8" },
-    { item = "export_tag", paid_by = "N8" },
-    { item = "export_tap", paid_by = "N8" },
-    { item = "export_iface", paid_by = "N8" },
-    { item = "export_satype", paid_by = "N8" },
-    { item = "export_counter", paid_by = "N8" },
-]
-notes = "N8.6a2 (the user's decision 60 of 2026-12-21, OPENBSD_BUGS 490): export_address borrows the SockaddrUnion (LZ: a *const Sockaddr of sa_len readable bytes, an over-read of the 28-byte union for a longer sa_len) and writes at most its 28 bytes, zeros to the end of the slot; redesigned under U34, not forbid, its remaining unsafe listed; before it was adapted (route, cryptodev); deleted at N8.7"
-
-[[module]]
 rust = "sys/kernel/net/pfkeyv2_convert.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2). N8.6b3: the 24 conversions bound to an SA (import_sa .. export_counter) over ip_ipsp's Tdb: an import reads its extension from Headers and takes the exclusive net lock's witness, an export either holding's; PFKEYV2_LIFETIME_* and PFKEYV2_*_KEY are LifetimeSlot and KeySlot; keys lent from the message to IpsecInit and from SaKey to the sink, never copied here; import_identities answers the counted IdsRef; import_tag over a bounded copy of the name (OPENBSD_BUGS 631, 632), import_iface's flag under tdb_mtx (OPENBSD_BUGS 630); compared byte by byte with bsd's running copy (diff_sa_conversions, in that file's TESTS)"
+notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2). N8.6b3: the 24 conversions bound to an SA (import_sa .. export_counter) over ip_ipsp's Tdb: an import reads its extension from Headers and takes the exclusive net lock's witness, an export either holding's; PFKEYV2_LIFETIME_* and PFKEYV2_*_KEY are LifetimeSlot and KeySlot; keys lent from the message to IpsecInit and from SaKey to the sink, never copied here; import_identities answers the counted IdsRef; import_tag over a bounded copy of the name (OPENBSD_BUGS 631, 632), import_iface's flag under tdb_mtx (OPENBSD_BUGS 630); compared byte by byte with bsd's running copy (diff_sa_conversions, in that file's TESTS); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_convert.rs::put_adv"
 native = ["ExtWriter::ext"]
 kind = "merged"
 
-[[module]]
-rust = "sys/bsd/net/pfkeyv2_parsemessage.rs"
-lz = ["sys/net/pfkeyv2_parsemessage.rs"]
-status = "redesigned"
-unsafe_left = [{ item = "get", paid_by = "N8" }]
-notes = "N8.6a: a <TESTS> zone of its own, the differential test against the kernel's parser (the same verdict and offsets over 10,000 generated messages and the check table, the same four tables); N8.6a2 (the user's decision 60 of 2026-12-21, OPENBSD_BUGS 490): a family-0 address whose sa_len is above sizeof(union sockaddr_union) is EINVAL, as in the kernel's parser; redesigned under U34, not forbid, its remaining unsafe listed; before it was adapted (proc, proc_glue, the kernel's parser); deleted at N8.7"
+[[module.fn]]
+lz = "sys/net/pfkeyv2_convert.rs::id_size"
+native = ["sys/kernel/netinet/ip_ipsp.rs::IpsecId::new"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_parsemessage.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); N8.6a2: one refusal not the C's, FamilyZeroSaLen, a family-0 address longer than the union (OPENBSD_BUGS 490, decision 60); a seeded message generator (testmsg) shared with bsd's differential test"
+notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); N8.6a2: one refusal not the C's, FamilyZeroSaLen, a family-0 address longer than the union (OPENBSD_BUGS 490, decision 60); a seeded message generator (testmsg) shared with bsd's differential test; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_parsemessage.rs::get"
 native = []
 kind = "dropped"
 reason = "LZ's unsafe unaligned read of a header from the message is hal::mem::pod::at (bounds-checked copy, no alignment condition), called by Headers' getters and the parser"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_parsemessage.rs::dprintf"
+native = []
+kind = "dropped"
+reason = "DPRINTF of option ENCDEBUG, which GENERIC does not configure: the kernel's IPsec prints nothing, each refusal an errno and a counter (the modules' Deviations)"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_parsemessage.rs::BITMAP_SENSITIVITY"
+native = []
+kind = "dropped"
+reason = "the C defines it and no table uses it, and LZ kept it under allow(dead_code)"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_parsemessage.rs::_"
+native = []
+kind = "dropped"
+reason = "the offset of sadb_ext_type, asserted for a raw read of it: the parser reads a header as sysdefs's abi_pod SadbExt, whose layout is asserted there"
 
 [[module]]
 rust = "sys/bsd/net/route.rs"
@@ -13102,25 +13088,6 @@ lz = ["sys/netinet/ip6.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/netinet/ip_ah.rs"
-lz = ["sys/netinet/ip_ah.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ah.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/ip_esp.rs"
-lz = ["sys/netinet/ip_esp.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "esp_savekey", paid_by = "N8" },
-    { item = "esp_freekey", paid_by = "N8" },
-    { item = "esp_input", paid_by = "N8" },
-    { item = "esp_strip_header", paid_by = "N8" },
-    { item = "esp_output", paid_by = "N8" },
-]
-notes = "N8.6c1a: checkreplaywindow forgets no number inside the window (rows 563 and 564 of docs/OPENBSD_BUGS.md), as the kernel's copy; the rest is LZ's port until N8.7; N8.6c1b: <TESTS> gains ipsec_diff, the kernel's ESP and IPComp beside the running ones"
-
-[[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
 lz = ["sys/netinet/ip_icmp.rs"]
 status = "adapted"
@@ -13133,185 +13100,240 @@ status = "adapted"
 adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/kernel/netinet/if_ether.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet/ip_icmp.rs", "sys/kernel/netinet/in_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/raw_ip.rs"]
 
 [[module]]
-rust = "sys/bsd/netinet/ip_ipcomp.rs"
-lz = ["sys/netinet/ip_ipcomp.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ipcomp.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/ip_ipip.rs"
-lz = ["sys/netinet/ip_ipip.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/lib/sysdefs/netinet/ip_ipip.rs"]
-
-[[module]]
 rust = "sys/kernel/netinet/ip_ipsp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync"
+notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
-native = ["IpsecIdsNew", "sys/bsd/netinet/ip_ipsp.rs::IpsecIds::new"]
+native = ["IpsecIdsNew"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecPolicy::default"
-native = ["IpsecPolicy::new", "sys/bsd/netinet/ip_ipsp.rs::IpsecPolicy::default"]
+native = ["IpsecPolicy::new"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::Tdb::set_flags"
-native = ["TdbGuard::set_flags", "sys/bsd/netinet/ip_ipsp.rs::Tdb::set_flags"]
+native = ["TdbGuard::set_flags"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::Tdb::clr_flags"
-native = ["TdbGuard::clr_flags", "sys/bsd/netinet/ip_ipsp.rs::Tdb::clr_flags"]
+native = ["TdbGuard::clr_flags"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::Tdb::tdb_amxkey"
-native = ["SaKey", "sys/bsd/netinet/ip_ipsp.rs::Tdb::tdb_amxkey"]
+native = ["SaKey"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::Tdb::tdb_emxkey"
-native = ["SaKey", "sys/bsd/netinet/ip_ipsp.rs::Tdb::tdb_emxkey"]
+native = ["SaKey"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::Tdb::default"
-native = ["Tdb::new", "sys/bsd/netinet/ip_ipsp.rs::Tdb::default"]
+native = ["Tdb::new"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::TdbCrypto"
-native = ["TdbN", "sys/bsd/netinet/ip_ipsp.rs::TdbCrypto"]
+native = ["TdbN"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::XfInitFn"
-native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfInitFn"]
+native = ["IpsecXform"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::XfInputFn"
-native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfInputFn"]
+native = ["IpsecXform"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::XfOutputFn"
-native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfOutputFn"]
+native = ["IpsecXform"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::Xformsw"
-native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::Xformsw"]
+native = ["IpsecXform"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecFlows"
-native = ["IdsFlow", "sys/bsd/netinet/ip_ipsp.rs::IpsecFlows"]
+native = ["IdsFlow"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IPSEC_FLOWS"
-native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::IPSEC_FLOWS"]
+native = ["IPSEC_FLOWS_MTX"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::flows"
-native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::flows"]
+native = ["IPSEC_FLOWS_MTX"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::TDB_SADB_MTX"
-native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::TDB_SADB_MTX"]
+native = ["TDB_SADB"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::TDB_TABLES"
-native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::TDB_TABLES"]
+native = ["TDB_SADB"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::tables"
-native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::tables"]
+native = ["TDB_SADB"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::random_siphash_key"
-native = ["sys/kernel/fs/subr.rs::siphash_key", "sys/bsd/netinet/ip_ipsp.rs::random_siphash_key"]
+native = ["sys/kernel/fs/subr.rs::siphash_key"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::TdbTables::tdb_hash"
-native = ["TdbTables::hash", "sys/bsd/netinet/ip_ipsp.rs::TdbTables::tdb_hash"]
+native = ["TdbTables::hash"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::sa_prefix_eq"
-native = ["su_matches", "sys/bsd/netinet/ip_ipsp.rs::sa_prefix_eq"]
+native = ["su_matches"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::tdb_of"
-native = ["tdb_expired", "sys/bsd/netinet/ip_ipsp.rs::tdb_of"]
+native = ["tdb_expired"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::TdbTables::tdb_rehash"
-native = ["tdb_rehash", "sys/bsd/netinet/ip_ipsp.rs::TdbTables::tdb_rehash"]
+native = ["tdb_rehash"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::tdb_unlink"
-native = ["tdb_unlink_locked", "sys/bsd/netinet/ip_ipsp.rs::tdb_unlink"]
+native = ["tdb_unlink_locked"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::tdb_chain_unlink"
-native = ["tdb_unlink_locked", "sys/bsd/netinet/ip_ipsp.rs::tdb_chain_unlink"]
+native = ["tdb_unlink_locked"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::tdb_free"
-native = ["TdbN::drop", "sys/bsd/netinet/ip_ipsp.rs::tdb_free"]
+native = ["TdbN::drop"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::ipsp_address"
-native = ["IpspAddress", "sys/bsd/netinet/ip_ipsp.rs::ipsp_address"]
+native = ["IpspAddress"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::ipsec_id_size"
-native = ["IpsecId::new", "sys/bsd/netinet/ip_ipsp.rs::ipsec_id_size"]
+native = ["IpsecId::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::ipsp_ids_free"
-native = ["IdsRef::drop", "sys/bsd/netinet/ip_ipsp.rs::ipsp_ids_free"]
+native = ["IdsRef::drop"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::ipsp_id_cmp"
-native = ["IpsecId::cmp", "sys/bsd/netinet/ip_ipsp.rs::ipsp_id_cmp"]
+native = ["IpsecId::cmp"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::ipsp_reset"
-native = ["tdb_test_reset", "sys/bsd/netinet/ip_ipsp.rs::ipsp_reset"]
+native = ["tdb_test_reset"]
 kind = "renamed"
 
-[[module]]
-rust = "sys/bsd/netinet/ip_ipsp.rs"
-lz = ["sys/netinet/ip_ipsp.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/netinet/ip_ipsp.rs", "sys/kernel/crypto/xform.rs", "sys/kernel/net/pf/tag.rs"]
-notes = "N6.7b1: ipo_nodes went with the SPD's move onto the kernel's radix tree; ipo_addr_key and ipo_mask_key give the key's and the mask's bytes (copied into the tree) instead of pointers the tree kept"
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsec_dprintf"
+native = []
+kind = "dropped"
+reason = "DPRINTF of option ENCDEBUG, which GENERIC does not configure: the kernel's IPsec prints nothing, each refusal an errno and a counter (the modules' Deviations)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecPolicy::ipo_addr_key"
+native = []
+kind = "dropped"
+reason = "the key's bytes are the address's as_bytes at the tree's call (ip_spd.rs, ipsec_policy_insert)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecPolicy::ipo_mask_key"
+native = []
+kind = "dropped"
+reason = "the mask's bytes are the mask's as_bytes at the tree's call (ip_spd.rs, ipsec_policy_insert)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbIdent::read"
+native = []
+kind = "dropped"
+reason = "a tag's bytes are a TdbIdent through sysdefs's abi_pod, with no raw copy"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbIdent::write"
+native = []
+kind = "dropped"
+reason = "a TdbIdent is a tag's bytes through sysdefs's abi_pod, with no raw copy"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbIdent::of"
+native = ["Tdb::ident"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IPSEC_POLICY_HEAD"
+native = []
+kind = "dropped"
+reason = "the C links every policy on ipsec_policy_head and no code walks it: a policy is found and walked by its domain's tree (ip_spd.rs, spd_walktree)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::PolicyListHead"
+native = []
+kind = "dropped"
+reason = "the type of IPSEC_POLICY_HEAD, dropped with it"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdbptr"
+native = ["ptr_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_ref"
+native = []
+kind = "dropped"
+reason = "a reference is a clone of the SA's PoolArc"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_unref"
+native = []
+kind = "dropped"
+reason = "a reference goes with the drop of the SA's PoolArc, whose last one frees the SA (TdbN's drop)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_ids_cmp"
+native = ["IPSEC_IDS_TREE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_ids_flow_cmp"
+native = ["IPSEC_IDS_FLOWS"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/netinet/ip_output.rs"
@@ -13324,99 +13346,98 @@ rust = "sys/kernel/netinet/ip_spd.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_spd.rs"]
 status = "redesigned"
-notes = "N8.6b2: the policy database beside bsd's running copy, unwired until N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept until N8.6d (decision 62), 628 kept"
-
-[[module.fn]]
-lz = "sys/netinet/ip_spd.rs::SpdError"
-native = ["sys/kernel/net/ipsec_hooks.rs::SpdError", "sys/bsd/netinet/ip_spd.rs::SpdError"]
-kind = "moved"
+notes = "N8.6b2: the policy database beside bsd's running copy, unwired until N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept until N8.6d (decision 62), 628 kept; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::IPO_TDB_MTX"
-native = ["sys/kernel/netinet/ip_ipsp.rs::IPO_TDB_MTX", "sys/bsd/netinet/ip_spd.rs::IPO_TDB_MTX"]
+native = ["sys/kernel/netinet/ip_ipsp.rs::IPO_TDB_MTX"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::IPSEC_ACQUIRE_MTX"
-native = ["sys/kernel/netinet/ip_ipsp.rs::IPSEC_ACQUIRE_MTX", "sys/bsd/netinet/ip_spd.rs::IPSEC_ACQUIRE_MTX"]
+native = ["sys/kernel/netinet/ip_ipsp.rs::IPSEC_ACQUIRE_MTX"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::SpdTable"
-native = ["SpdTables", "sys/bsd/netinet/ip_spd.rs::SpdTable"]
+native = ["SpdTables"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::spd_tables"
-native = ["SPD_TABLES", "sys/bsd/netinet/ip_spd.rs::spd_tables"]
+native = ["SPD_TABLES"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::spd_tables_mut"
-native = ["SPD_TABLES", "sys/bsd/netinet/ip_spd.rs::spd_tables_mut"]
+native = ["SPD_TABLES"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::AcquireListHead"
-native = ["IPSEC_ACQUIRE_HEAD", "sys/bsd/netinet/ip_spd.rs::AcquireListHead"]
+native = ["IPSEC_ACQUIRE_HEAD"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::offset_of_sen_type"
-native = ["SEN_TYPE_OFF", "sys/bsd/netinet/ip_spd.rs::offset_of_sen_type"]
+native = ["SEN_TYPE_OFF"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsp_spd_lookup"
-native = ["ipsp_spd_lookup", "spd_flow", "flow_ports", "Match::output", "Match::input", "Match::search", "CacheHold::replace", "no_peer", "no_source", "sys/bsd/netinet/ip_spd.rs::ipsp_spd_lookup"]
+native = ["ipsp_spd_lookup", "spd_flow", "flow_ports", "Match::output", "Match::input", "Match::search", "CacheHold::replace", "no_peer", "no_source"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipa_of"
-native = ["ipsp_delete_acquire_timer", "sys/bsd/netinet/ip_spd.rs::ipa_of"]
+native = ["ipsp_delete_acquire_timer"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsp_delete_acquire"
-native = ["ipsp_unlink_acquire", "sys/bsd/netinet/ip_spd.rs::ipsp_delete_acquire"]
+native = ["ipsp_unlink_acquire"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsp_delete_acquire_locked"
-native = ["ipsp_unlink_acquire", "sys/bsd/netinet/ip_spd.rs::ipsp_delete_acquire_locked"]
+native = ["ipsp_unlink_acquire"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsec_unref_acquire"
-native = ["ipsec_get_acquire", "sys/bsd/netinet/ip_spd.rs::ipsec_unref_acquire"]
+native = ["ipsec_get_acquire"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsp_unref_acquire_locked"
-native = ["ipsp_unlink_acquire", "sys/bsd/netinet/ip_spd.rs::ipsp_unref_acquire_locked"]
+native = ["ipsp_unlink_acquire"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsp_acquire_sa"
-native = ["ipsp_acquire_sa", "acquire_flow", "sys/bsd/netinet/ip_spd.rs::ipsp_acquire_sa"]
+native = ["ipsp_acquire_sa", "acquire_flow"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::spd_reset"
-native = ["spd_test_reset", "sys/bsd/netinet/ip_spd.rs::spd_reset"]
+native = ["spd_test_reset"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::ipsec_policy_of"
-native = ["SpdTree", "sys/bsd/netinet/ip_spd.rs::SpdTree"]
+native = ["SpdTree"]
 kind = "merged"
 
-[[module]]
-rust = "sys/bsd/netinet/ip_spd.rs"
-lz = ["sys/netinet/ip_spd.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/radix.rs"]
-notes = "N6.7b1: the SPD on the kernel's radix tree (SpdTree, kernel::net::radix::RadixTree of the policies, 48-byte keys from sen_type): spd_tables holds the trees in malloc(M_RTABLE) boxes, spd_table_get lends one shared, spd_table_mut exclusively (the exclusive net lock), spd_table_walk is the tree's cursor fetched again at each step (spd_walktree); ipsec_policy_of (the leaf-to-policy cast) went with the node pairs, the route's value being the policy"
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::SpdError::from"
+native = []
+kind = "dropped"
+reason = "each site wraps its errno (SpdError::Errno), so a drop is never made by a conversion"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::_"
+native = ["SEN_TYPE_OFF"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/netinet/ip_var.rs"
@@ -13424,25 +13445,6 @@ lz = ["sys/netinet/ip_var.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/netinet/ip_var.rs", "sys/lib/sysdefs/netinet/ip_var.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet/raw_ip.rs"]
 notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the counters and ip_output flags from kernel::netinet::ip_var; ipqent, ipq, ipoffnxt and LZ's mtod_ip (safe now, over hal::mem::pod::at) and mtod_ip_store stay until their slices; N6.4c1: ip_moptions the kernel's, re-exported; N6.4c2: ipqent, ipq and ipoffnxt the kernel's (re-exported), mtod_ip and mtod_ip_store stay for bsd's own readers (pf, the transports)"
-
-[[module]]
-rust = "sys/bsd/netinet/ipsec_input.rs"
-lz = ["sys/netinet/ipsec_input.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ipsec_input.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/ipsec_output.rs"
-lz = ["sys/netinet/ipsec_output.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/crypto/xform.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/tcp_subr.rs"
-lz = ["sys/netinet/tcp_subr.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/tcp_tso.rs", "sys/kernel/net/mbuf.rs"]
-notes = "N6.6a5: TCP is the kernel's (sys/kernel/netinet/tcp_subr.rs and the other kernel TCP modules); what stays is IPsec's XF_TCPSIGNATURE transform (tcp_signature_tdb_attach, _init, _zeroize, _input, _output), tdb_amxkey_lend (the Ipsec leg's key loan) and the software TSO adapter over parked mbufs for bsd's IPsec output halves (tcp_softtso_chop, from bsd's tcp_output.rs), until IPsec moves at N8"
 
 [[module]]
 rust = "sys/bsd/netinet6/icmp6.rs"
@@ -15065,13 +15067,19 @@ reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the ker
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database. N8.6c2c: struct tdb_ident (TdbIdent, abi_pod!, its layout checked), the data of the IPSEC_IN_DONE and IPSEC_OUT_DONE tags, for the kernel's IPsec; bsd keeps its own copy, with its three methods, until N8.7"
+notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database. N8.6c2c: struct tdb_ident (TdbIdent, abi_pod!, its layout checked), the data of the IPSEC_IN_DONE and IPSEC_OUT_DONE tags, for the kernel's IPsec; bsd keeps its own copy, with its three methods, until N8.7; N8.7: bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::copy_from_sa"
 native = []
 kind = "dropped"
 reason = "an unsafe fn copying a socket address from a raw pointer, with no caller in the tree; sysdefs holds no unsafe, and its safe equivalent is a slice copy into SockaddrUnion::as_bytes_mut (N8.6a)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::as_sockaddr_ptr"
+native = []
+kind = "dropped"
+reason = "the union as a raw struct sockaddr pointer, whose last caller was bsd's IPsec output (ip6_output's path MTU check); the kernel reads the union by its views (N8.7)"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::as_sockaddr_mut_ptr"
@@ -15081,7 +15089,7 @@ reason = "the union as a writable raw struct sockaddr pointer, with no caller in
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"
-native = ["sys/kernel/net/ipsec_hooks.rs::IpsecLevel"]
+native = ["sys/kernel/netinet/ip_ipsp.rs::IpsecLevel"]
 kind = "moved"
 reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-exports it, and a re-export is no item once a sysdefs module lists the LZ file (N8.0d)"
 
@@ -15089,37 +15097,37 @@ reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-ex
 rust = "sys/lib/sysdefs/net/if_enc.rs"
 lz = ["sys/net/if_enc.rs"]
 status = "redesigned"
-notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them"
+notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipipstat_counters, and its sysctl names IPIPCTL_*, moved from bsd's ip_ipip.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipipstat_counters, and its sysctl names IPIPCTL_*, moved from bsd's ip_ipip.rs, which re-exports them; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too"
+notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them; N8.6c2c: AH_FLENGTH the same way"
+notes = "N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them; N8.6c2c: AH_FLENGTH the same way; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_esp.h>'s struct espstat (abi_pod!, compile-time layout checks verified against the C header) and enum espstat_counters, and its sysctl names ESPCTL_*, moved from bsd's ip_esp.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_esp.h>'s struct espstat (abi_pod!, compile-time layout checks verified against the C header) and enum espstat_counters, and its sysctl names ESPCTL_*, moved from bsd's ip_esp.rs, which re-exports them; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland constants moved from bsd's pfkeyv2.rs, which re-exports them; every structure abi_pod! with compile-time layout checks (LP64 literals, verified against the C header); SADB_X_GETSPROTO and the _KERNEL PFKEYV2_* constants stay in bsd"
+notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland constants moved from bsd's pfkeyv2.rs, which re-exports them; every structure abi_pod! with compile-time layout checks (LP64 literals, verified against the C header); SADB_X_GETSPROTO and the _KERNEL PFKEYV2_* constants stay in bsd; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_wg.rs"
@@ -16177,7 +16185,52 @@ rust = "sys/kernel/net/if_enc.rs"
 crate = "kernel"
 lz = ["sys/net/if_enc.rs"]
 status = "redesigned"
-notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
+notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed; N8.7: the image runs it and bsd's copy is gone"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::EncSoftc"
+native = ["Enc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::EncIfs"
+native = ["EncTables"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::ENC_IFS"
+native = ["ENC_TABLES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::enc_ifs"
+native = ["ENC_TABLES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::enc_softc"
+native = ["enc_lookup", "enc_of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::enc_output"
+native = ["Enc::output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::enc_setif"
+native = ["EncTables::set"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::enc_unsetif"
+native = ["EncTables::unset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_enc.rs::enc_reset"
+native = ["enc_test_reset"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/if_pflog.rs"
@@ -20147,11 +20200,6 @@ lz = "sys/net/rtsock.rs::tmem_bytes"
 native = []
 kind = "dropped"
 reason = "the walk's buffer is an MArray<u8> (Walkarg::w_tmem), lent as a slice of the length rtm_msg2 built for the copy-out"
-[[extra]]
-rust = "sys/kernel/net/ipsec_hooks.rs"
-crate = "kernel"
-reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP; N8.6c2c: AH_ENABLE and IPCOMP_ENABLE (ah_enable, ipcomp_enable: ipsec_input.c's globals, their `moved` rows under sys/kernel/netinet/ipsec_input.rs; bsd re-exports both), for the kernel's ipsp_process_packet; N8.6c2b: the other thirteen variables of ipsec_input.c (ENCDEBUG, IPSEC_REQUIRE_PFS, the lifetimes and the three default algorithms; `moved` rows in the same place), for PF_KEY's proposals and the kernel's sysctls"
-
 [[module]]
 rust = "sys/kernel/net/if_wg.rs"
 crate = "kernel"
@@ -25573,7 +25621,7 @@ reason = "hal runtime, written new: KASSERT(9) and panic(9) for the crate that n
 [[extra]]
 rust = "sys/hal/ds/link.rs"
 crate = "hal"
-reason = "hal runtime, written new (N3.3): Link<T>, a settable reference to a 'static target over an atomic pointer, the one deref of the intrusive List and Tree; docs/IDIOMS.md; N5.3: SyncLink<T>, a Link that is Sync whatever T is (its target lent only where T: Sync), for a link whose target's auto traits would be an inductive cycle (Filedesc's cdir and rdir, Session's ttyvp); N6.3a: SaLink, the sockaddr of an interface address whose storage bsd owns, published only with the one SaToken bsd's boot takes as a typed &'static Cell<T> (address and size one pair under a sequence) and read by the kernel as a copy of its sa_len bytes cut at the storage, given a hal::sync::netlock::NetHeld proof of the net lock (a witness's, or the token holder's check: review 2's S-a; review 1's B2; the trust.rs premise; removed at N6.4/N6.5); N6.4a: SaWords, a socket address's storage the kernel owns as atomic words (an in_ifaddr's ia_addr), linked by SaLink::set_words with no token beside a typed Link to it and copied by atomic loads (no new unsafe), the IPv4 half of that removal; N6.4b: TaggedLink<T>, the one word two owners share (a route's rt_llinfo): tagged, the PoolBox of a Tagged type (Pooled, and the static mutex its slots are written under as a const, StaticMutex) given up to the word through the box's crate-private raw form (its pool checked; never the public park: review 1's B1, a lent 'static reference could be unparked), lent under that mutex's guard (whole or part 0) and given back to the whole guard borrowed mutably; untagged, bsd nd6's legacy address, stored and returned, never followed; is_typed for rt_refcnt (two unsafe: the owned item's reference, the box's from_raw); N6.5b (D-5): TaggedLink<A, B>, two typed kinds (tags 01 and 10, each with its own pool and lock, the tag and the type paired by one private Kind impl, the kinds excluding each other by the exchange from null; 4-aligned items), get_a/get_b, set_a/set_b, take_a/take_b, is_a/is_b; move_b_to_head, nd6_resolve's LRU move of the record the word owns on its pinned list in one call (the lent item borrows the witness the list change needs mutably); the owned item lent pinned (the same two unsafe, their SAFETY extended to the kinds and to Pin); N6.5e: SaWords::read, a record's own socket address copied as SaLink::read copies linked words (SaLink::read's words leg now calls it); N6.5e review 1 (B1): SaToken::net_held (a NetHeld<'static> by check of rw_status, which another process's read holding satisfied) replaced by SaToken::lend_net, a hal::sync::netlock::NetLend guard (exact); SaLink::read's SAFETY rests on exact proofs only; N6.5e (5e1): SaLink::set_words, the link's words member and SaWords::as_ptr removed with their last user (the multicast records' unread ifma_addr): an SaLink names a storage bsd owns only (enc(4)'s address); 5e1's review (N3): SaLink::get removed, no caller since bsd's raw readers of the internet records' links went (9085f600); N6.7b1 D1: SyncLink::set_if_none, one compare-and-exchange from null (no unsafe), for pf's first-use counter block (pfrke_counters)"
+reason = "hal runtime, written new (N3.3): Link<T>, a settable reference to a 'static target over an atomic pointer, the one deref of the intrusive List and Tree; docs/IDIOMS.md; N5.3: SyncLink<T>, a Link that is Sync whatever T is (its target lent only where T: Sync), for a link whose target's auto traits would be an inductive cycle (Filedesc's cdir and rdir, Session's ttyvp); N6.3a: SaLink, the sockaddr of an interface address whose storage bsd owns, published only with the one SaToken bsd's boot takes as a typed &'static Cell<T> (address and size one pair under a sequence) and read by the kernel as a copy of its sa_len bytes cut at the storage, given a hal::sync::netlock::NetHeld proof of the net lock (a witness's, or the token holder's check: review 2's S-a; review 1's B2; the trust.rs premise; removed at N6.4/N6.5); N6.4a: SaWords, a socket address's storage the kernel owns as atomic words (an in_ifaddr's ia_addr), linked by SaLink::set_words with no token beside a typed Link to it and copied by atomic loads (no new unsafe), the IPv4 half of that removal; N6.4b: TaggedLink<T>, the one word two owners share (a route's rt_llinfo): tagged, the PoolBox of a Tagged type (Pooled, and the static mutex its slots are written under as a const, StaticMutex) given up to the word through the box's crate-private raw form (its pool checked; never the public park: review 1's B1, a lent 'static reference could be unparked), lent under that mutex's guard (whole or part 0) and given back to the whole guard borrowed mutably; untagged, bsd nd6's legacy address, stored and returned, never followed; is_typed for rt_refcnt (two unsafe: the owned item's reference, the box's from_raw); N6.5b (D-5): TaggedLink<A, B>, two typed kinds (tags 01 and 10, each with its own pool and lock, the tag and the type paired by one private Kind impl, the kinds excluding each other by the exchange from null; 4-aligned items), get_a/get_b, set_a/set_b, take_a/take_b, is_a/is_b; move_b_to_head, nd6_resolve's LRU move of the record the word owns on its pinned list in one call (the lent item borrows the witness the list change needs mutably); the owned item lent pinned (the same two unsafe, their SAFETY extended to the kinds and to Pin); N6.5e: SaWords::read, a record's own socket address copied as SaLink::read copies linked words (SaLink::read's words leg now calls it); N6.5e review 1 (B1): SaToken::net_held (a NetHeld<'static> by check of rw_status, which another process's read holding satisfied) replaced by SaToken::lend_net, a hal::sync::netlock::NetLend guard (exact); SaLink::read's SAFETY rests on exact proofs only; N6.5e (5e1): SaLink::set_words, the link's words member and SaWords::as_ptr removed with their last user (the multicast records' unread ifma_addr): an SaLink names a storage bsd owns only (enc(4)'s address); 5e1's review (N3): SaLink::get removed, no caller since bsd's raw readers of the internet records' links went (9085f600); N6.7b1 D1: SyncLink::set_if_none, one compare-and-exchange from null (no unsafe), for pf's first-use counter block (pfrke_counters); N8.7: SaLink, its read and its token's set removed with enc(4)'s address, the last storage bsd owned (one unsafe block less); the token is left for lend_net"
 
 [[module]]
 rust = "sys/hal/ds/list.rs"
@@ -26463,7 +26511,7 @@ reason = "hal runtime, written new: the console primitive (cnputc, cngetc, cnpol
 [[extra]]
 rust = "sys/hal/mem/trust.rs"
 crate = "hal"
-reason = "hal runtime, written new: the trust boundary of the memory bridges (alignment and size checks, the diagnostic probe); docs/ZERO_UNSAFE.md decision 30; N6.3a: the premise of hal::ds::link::SaLink (a socket address lent by an interface address: the SaToken holder's contract and the readers' shared holding, review 1's B2); N6.5e: the token holder's proofs are lent (SaToken::lend_net, N6.5e review 1), exact, so the contract's proof-by-check clause is gone; N6.5e (5e1): the internet records read their own words (counted handles), so the SaLink boundary is enc(4)'s address alone; N7.0: the device mappings (hal::dev::mmio::Mmio): what map_device checks (no managed frame, never executable) and what stays the token holder's word (the virtual range its own, the physical range a device's registers, not RAM outside the managed pages); N7.0: the DMA memory provider's contract (hal::dev::dma::DmaMemory: mapped kernel memory holding no Rust object, the segment's frames, the caller's alone until free) and what DmaBuf::alloc checks; N7.2b0: the bootloader's device tree (hal::mem::fdtblob): the machine's boot names it first, mapped and never written for the run, its frames outside every usable region (arm64's initarm checks), one mutable view (with_boot_mut) before adopt for boot(8)'s softraid wipe, the seal set first by hal_bridges_register, stand's FDT_COPY static"
+reason = "hal runtime, written new: the trust boundary of the memory bridges (alignment and size checks, the diagnostic probe); docs/ZERO_UNSAFE.md decision 30; N6.3a: the premise of hal::ds::link::SaLink (a socket address lent by an interface address: the SaToken holder's contract and the readers' shared holding, review 1's B2); N6.5e: the token holder's proofs are lent (SaToken::lend_net, N6.5e review 1), exact, so the contract's proof-by-check clause is gone; N6.5e (5e1): the internet records read their own words (counted handles), so the SaLink boundary is enc(4)'s address alone; N7.0: the device mappings (hal::dev::mmio::Mmio): what map_device checks (no managed frame, never executable) and what stays the token holder's word (the virtual range its own, the physical range a device's registers, not RAM outside the managed pages); N7.0: the DMA memory provider's contract (hal::dev::dma::DmaMemory: mapped kernel memory holding no Rust object, the segment's frames, the caller's alone until free) and what DmaBuf::alloc checks; N7.2b0: the bootloader's device tree (hal::mem::fdtblob): the machine's boot names it first, mapped and never written for the run, its frames outside every usable region (arm64's initarm checks), one mutable view (with_boot_mut) before adopt for boot(8)'s softraid wipe, the seal set first by hal_bridges_register, stand's FDT_COPY static; N8.7: the SaLink boundary is gone"
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
@@ -27110,10 +27158,6 @@ reason = "decision 43: host microbenchmarks of the legacy timeout(9) adapter's p
 [[extra]]
 rust = "sys/bsd/benches/legacy_sched.rs"
 reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setrunqueue, remrunqueue, a sleep_setup and unsleep trip) over the host machine double and the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_ipsec.rs"
-reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)'s requests (esp.out: esp_output of a 1,400-byte packet with AES-256-GCM to the software driver's completion; esp.in: the matching esp_input; crypto.getreq-2: crypto_getreq(2) and crypto_freereq) over bsd's IPsec, crypto(9) and swcr on host memory and the kernel crate's doubles, with an interface of the file's own (a NetDriver that captures the packets), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_sec.rs"
@@ -29898,26 +29942,100 @@ rust = "sys/kernel/netinet/ip_ah.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); a differential test in bsd's <TESTS>; N8.6c1c: the transform, AhXform (IpsecXform: the packet taken and given back), a row of XFORMSW: one request function for both directions, struct ah the bytes that go on the wire, the bytes counted after the authenticator (750), the SA written once its session is made (754), a number after the last refused to a peer with a window (758), the headers put back in clusters of the packet's own (493), the payload alone counted on input (821); kept as the C: 822; differential tests in bsd's ip_esp.rs <TESTS>"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); a differential test in bsd's <TESTS>; N8.6c1c: the transform, AhXform (IpsecXform: the packet taken and given back), a row of XFORMSW: one request function for both directions, struct ah the bytes that go on the wire, the bytes counted after the authenticator (750), the SA written once its session is made (754), a number after the last refused to a peer with a window (758), the headers put back in clusters of the packet's own (493), the payload alone counted on input (821); kept as the C: 822; differential tests in bsd's ip_esp.rs <TESTS>; N8.7: the image runs it and bsd's copy is gone"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ah.rs::Ah"
+native = []
+kind = "dropped"
+reason = "struct ah's fields are read and written at their offsets (AH_HL, AH_RPL, AH_FLENGTH)"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ah.rs::IPSECZEROES"
+native = ["ah_input", "ah_output"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ah.rs::ah_attach"
+native = []
+kind = "dropped"
+reason = "the body returned 0 and nothing calls it: a transform is a row of the kernel's XFORMSW, with no attach step"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ah.rs::ip6hdr_from_bytes"
+native = ["massage_ip6"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ah.rs::ip6hdr_to_bytes"
+native = ["massage_ip6"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ah.rs::ah_replay_check"
+native = ["drop_replay", "sys/kernel/netinet/ip_esp.rs::ipsec_check_replay"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_esp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>; N8.6c1c: ipsec_hmac, the HMACs ESP and AH share, and ipsec_next_seq refuses the number after the last to a peer with a window (758)"
+notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>; N8.6c1c: ipsec_hmac, the HMACs ESP and AH share, and ipsec_next_seq refuses the number after the last to a peer with a window (758); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_esp.rs::esp_strip_header"
-native = ["ipsec_strip_header", "sys/bsd/netinet/ip_esp.rs::esp_strip_header"]
+native = ["ipsec_strip_header"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_attach"
+native = []
+kind = "dropped"
+reason = "the body returned 0 and nothing calls it: a transform is a row of the kernel's XFORMSW, with no attach step"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_savekey"
+native = ["sys/kernel/netinet/ip_ipsp.rs::SaKey::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_freekey"
+native = ["sys/kernel/netinet/ip_ipsp.rs::SaKey::drop"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_replay_check"
+native = ["ipsec_check_replay"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::SEEN_SIZE"
+native = ["checkreplaywindow"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_ipcomp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753; N8.6c1c: the next protocol is the byte at protoff (755) and a payload that saves no more than the header goes out as it was (756), decision 67; differential tests in bsd's ip_esp.rs <TESTS>"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753; N8.6c1c: the next protocol is the byte at protoff (755) and a payload that saves no more than the header goes out as it was (756), decision 67; differential tests in bsd's ip_esp.rs <TESTS>; N8.7: the image runs it and bsd's copy is gone"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipcomp.rs::Ipcomp"
+native = ["ipcomp_header"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipcomp.rs::ipcomp_attach"
+native = []
+kind = "dropped"
+reason = "the body returned 0 and nothing calls it: a transform is a row of the kernel's XFORMSW, with no attach step"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipcomp.rs::ipcomp_zeroize"
+native = ["IpcompXform::zeroize"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_id.rs"
@@ -29978,7 +30096,7 @@ reason = "tcp_respond takes the segment's first mbuf's data (Mbuf::data), the C'
 
 [[module.fn]]
 lz = "sys/netinet/tcp_input.rs::sa_from_sin6"
-native = ["TcpInputState::sa_pair", "sig_union"]
+native = ["TcpInputState::sa_pair"]
 kind = "merged"
 
 [[module.fn]]
@@ -30135,23 +30253,29 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_init"
-native = ["TcpSignatureXform::init", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_init"]
+native = ["TcpSignatureXform::init"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_zeroize"
-native = ["TcpSignatureXform::zeroize", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_zeroize"]
+native = ["TcpSignatureXform::zeroize"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_input"
-native = ["TcpSignatureXform::input", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_input"]
+native = ["TcpSignatureXform::input"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_output"
-native = ["TcpSignatureXform::output", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_output"]
+native = ["TcpSignatureXform::output"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_attach"
+native = []
+kind = "dropped"
+reason = "the body returned 0 and nothing calls it: a transform is a row of the kernel's XFORMSW, with no attach step"
 
 [[module]]
 rust = "sys/kernel/netinet/tcp_syncache.rs"
@@ -31088,6 +31212,12 @@ lz = "sys/netinet6/in6_proto.rs::RIP6_RECVSPACE"
 native = ["sys/kernel/netinet6/raw_ip6.rs::RIP6_RECVSPACE"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/netinet6/in6_proto.rs::INET6SW"
+native = []
+kind = "dropped"
+reason = "each row is a Protocol of the kernel's (this module), and the table is sys/bsd/kern/uipc_domain.rs's INET6_PROTOS"
+
 [[module]]
 rust = "sys/kernel/netinet6/raw_ip6.rs"
 crate = "kernel"
@@ -31324,121 +31454,200 @@ rust = "sys/kernel/netinet/ip_ipip.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
-notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; N8.6c2c: ipip_output over the kernel's Tdb (a function per outer family, one refusal path) and XF_IP4's row of xformsw, Ipe4 (ipe4_init, ipe4_zeroize, ipe4_input as its methods; ipe4_attach has no successor), unwired too: bsd's copy serves the image, so the rows of the renamed items come with its deletion at N8.7"
+notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; N8.6c2c: ipip_output over the kernel's Tdb (a function per outer family, one refusal path) and XF_IP4's row of xformsw, Ipe4 (ipe4_init, ipe4_zeroize, ipe4_input as its methods; ipe4_attach has no successor), unwired too: bsd's copy serves the image, so the rows of the renamed items come with its deletion at N8.7; N8.7: the image runs it and bsd's copy is gone"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::InnerSrc"
+native = ["is_local"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::IP4_DEFAULT_TTL"
+native = []
+kind = "dropped"
+reason = "a constant of ip_ipip.h that no C file and nothing here uses"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::IP4_SAME_TTL"
+native = []
+kind = "dropped"
+reason = "a constant of ip_ipip.h that no C file and nothing here uses"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::IPIPCOUNTERS"
+native = ["IPIPSTAT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::ipip_init"
+native = []
+kind = "dropped"
+reason = "ipip_init allocates ipipcounters: the per-CPU counters are a static (IPIPSTAT), and LZ's body was empty"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::ipe4_attach"
+native = []
+kind = "dropped"
+reason = "the body returned 0 and nothing calls it: a transform is a row of the kernel's XFORMSW, with no attach step"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::ipe4_init"
+native = ["Ipe4::init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::ipe4_zeroize"
+native = ["Ipe4::zeroize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipip.rs::ipe4_input"
+native = ["Ipe4::input"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/netinet/ipsec_input.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "redesigned"
-notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them), ipsec_common_input and its callback, the input entries, the ICMP errors (rows 710 to 712 of OPENBSD_BUGS fixed), the inbound policy checks (ipsec_forward_check, ipsec_local_check, tcp_input's and udp_input's blocks: bsd's ipsec_input_check and ipsec_input_check_flow); the functions unwired until N8.7"
+notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them), ipsec_common_input and its callback, the input entries, the ICMP errors (rows 710 to 712 of OPENBSD_BUGS fixed), the inbound policy checks (ipsec_forward_check, ipsec_local_check, tcp_input's and udp_input's blocks: bsd's ipsec_input_check and ipsec_input_check_flow); the functions unwired until N8.7; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::AH_ENABLE"
-native = ["sys/kernel/net/ipsec_hooks.rs::AH_ENABLE"]
+lz = "sys/netinet/ipsec_input.rs::SIZEOF_TCPHDR"
+native = ["fix_transport_cksum"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::TH_SUM_OFFSET"
+native = ["fix_transport_cksum"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ESPS_NCOUNTERS"
+native = ["sys/kernel/netinet/ip_esp.rs::ESPS_NCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPCOMP_ENABLE"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPCOMP_ENABLE"]
+lz = "sys/netinet/ipsec_input.rs::AHS_NCOUNTERS"
+native = ["sys/kernel/netinet/ip_ah.rs::AHS_NCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::ESP_ENABLE"
-native = ["sys/kernel/net/ipsec_hooks.rs::ESP_ENABLE"]
+lz = "sys/netinet/ipsec_input.rs::IPCOMPS_NCOUNTERS"
+native = ["sys/kernel/netinet/ip_ipcomp.rs::IPCOMPS_NCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_EXPIRE_ACQUIRE"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXPIRE_ACQUIRE"]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_NCOUNTERS"
+native = ["sys/kernel/netinet/ip_ipsp.rs::IPSEC_NCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_KEEP_INVALID"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_KEEP_INVALID"]
+lz = "sys/netinet/ipsec_input.rs::ESPCOUNTERS"
+native = ["sys/kernel/netinet/ip_esp.rs::ESPCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::ENCDEBUG"
-native = ["sys/kernel/net/ipsec_hooks.rs::ENCDEBUG"]
+lz = "sys/netinet/ipsec_input.rs::AHCOUNTERS"
+native = ["sys/kernel/netinet/ip_ah.rs::AHCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_DEF_AUTH"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_DEF_AUTH"]
+lz = "sys/netinet/ipsec_input.rs::IPCOMPCOUNTERS"
+native = ["sys/kernel/netinet/ip_ipcomp.rs::IPCOMPCOUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_DEF_COMP"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_DEF_COMP"]
+lz = "sys/netinet/ipsec_input.rs::IPSECCOUNTERS"
+native = ["sys/kernel/netinet/ip_ipsp.rs::IPSEC_COUNTERS"]
 kind = "moved"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_DEF_ENC"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_DEF_ENC"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::IpsecSysctlAlgorithm"
+native = ["Algorithm"]
+kind = "renamed"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_ALLOCATIONS"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_ALLOCATIONS"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SYSCTL_ENC_ALGS"
+native = ["ENC_ALGS"]
+kind = "renamed"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_BYTES"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_BYTES"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SYSCTL_AUTH_ALGS"
+native = ["AUTH_ALGS"]
+kind = "renamed"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_FIRST_USE"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_FIRST_USE"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SYSCTL_COMP_ALGS"
+native = ["COMP_ALGS"]
+kind = "renamed"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_TIMEOUT"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_TIMEOUT"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::ipsec_sysctl_algorithm"
+native = ["algorithm_sysctl"]
+kind = "renamed"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_REQUIRE_PFS"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_REQUIRE_PFS"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::counters_bytes"
+native = ["stats_sysctl"]
+kind = "merged"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_ALLOCATIONS"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_ALLOCATIONS"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::esp_sysctl_espstat"
+native = ["stats_sysctl"]
+kind = "merged"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_BYTES"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_BYTES"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::ah_sysctl_ahstat"
+native = ["stats_sysctl"]
+kind = "merged"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_FIRST_USE"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_FIRST_USE"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::ipcomp_sysctl_ipcompstat"
+native = ["stats_sysctl"]
+kind = "merged"
 
 [[module.fn]]
-lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_TIMEOUT"
-native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_TIMEOUT"]
-kind = "moved"
+lz = "sys/netinet/ipsec_input.rs::ipsec_sysctl_ipsecstat"
+native = ["stats_sysctl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::pf_diverted"
+native = ["ipsec46_input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ICMP_IP_OFFSET"
+native = ["icmp_too_big"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ICMP_NEXTMTU_OFFSET"
+native = ["ICMP_NEXTMTU"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::icmp_nextmtu"
+native = ["icmp_too_big"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ipsec_protoff6"
+native = ["ipsec_protoff"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::tagged_tdb"
+native = ["ipsec_in_tdb"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/netinet/ipsec_output.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_output.rs"]
 status = "redesigned"
-notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, unwired until N8.7 (bsd's copy serves the image); LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz answers None for the C's -1"
-
-[[module.fn]]
-lz = "sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE"
-native = ["sys/kernel/net/ipsec_hooks.rs::UDPENCAP_ENABLE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/netinet/ipsec_output.rs::UDPENCAP_PORT"
-native = ["sys/kernel/net/ipsec_hooks.rs::UDPENCAP_PORT"]
-kind = "moved"
+notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, unwired until N8.7 (bsd's copy serves the image); LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz answers None for the C's -1; N8.7: the image runs it and bsd's copy is gone"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_output.rs"

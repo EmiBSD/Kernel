@@ -436,18 +436,16 @@ pub fn if_sadl_ptr(ifp: &Ifnet) -> *const SockaddrDl {
         .map_or(core::ptr::null(), core::ptr::from_ref)
 }
 
-/// `hal`'s one `SaToken` (`hal::ds::link::SaLink::set`'s), for the internet protocols that publish
-/// their interface addresses' storage (`ifa->ifa_addr = sintosa(&ia->ia_addr)`, N6.3a).
+/// `hal`'s one `SaToken`, which lends `bsd`'s adapters the proof of the net lock they hold
+/// C-style (`SaToken::lend_net`).
 static SA_TOKEN: OnceStatic<&'static SaToken> = OnceStatic::new();
 
 /// How long [`sa_token_take`] waits for a concurrent first taker's store before it calls the
 /// token stolen.
 const SA_TOKEN_TAKE_SPINS: u32 = 1 << 20;
 
-/// Takes `hal`'s one `SaToken` for `bsd`'s internet protocols. `hal_bridges_register` calls it
-/// in the boot, before any code of the kernel or ABI crates runs, so none of them can make an
-/// interface address name a storage (the token's contract, `sys/hal/mem/trust.rs`); another call
-/// keeps what is held. `panic(9)` when the token is gone and was not stored here: someone
+/// Takes `hal`'s one `SaToken` for `bsd`. `hal_bridges_register` calls it in the boot, before
+/// any code of the kernel or ABI crates runs; another call keeps what is held. `panic(9)` when the token is gone and was not stored here: someone
 /// else took it.
 pub fn sa_token_take() {
     if SA_TOKEN.get().is_some() {
@@ -466,7 +464,7 @@ pub fn sa_token_take() {
         core::hint::spin_loop();
     }
     panic(format_args!(
-        "SaLink: hal's token was taken outside bsd's boot"
+        "SaToken: hal's token was taken outside bsd's boot"
     ));
 }
 
@@ -479,7 +477,7 @@ pub fn sa_token() -> &'static SaToken {
     sa_token_take();
     match SA_TOKEN.get() {
         Some(t) => t,
-        None => panic(format_args!("SaLink: no token")),
+        None => panic(format_args!("SaToken: no token")),
     }
 }
 

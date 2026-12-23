@@ -181,7 +181,6 @@ use crate::kern::subr_prf::panic;
 use crate::net::if_::net_held;
 use crate::net::route::{Rtentry, as_static};
 use crate::netinet::in_::{InAddr, SockaddrIn};
-use crate::netinet::ip_ipsp::SockaddrUnion;
 #[cfg(feature = "inet6")]
 use crate::netinet6::in6_pcb::{in6_pcbset_addr, in6_setpeeraddr, in6_setsockaddr};
 use crate::sys::errno::Errno;
@@ -191,6 +190,7 @@ use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
 use crate::sys::socket::AF_INET6;
 use crate::sys::socketvar::Socket;
+use sysdefs::netinet::ip_ipsp::SockaddrUnion;
 
 pub use kernel::netinet::in_pcb::{
     Addr6, BADDYNAMICPORTS, Baddynamicports, DEFBADDYNAMICPORTS_TCP, DEFBADDYNAMICPORTS_UDP,

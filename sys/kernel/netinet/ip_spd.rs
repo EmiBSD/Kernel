@@ -53,8 +53,6 @@
 //! `ip_ipsp.rs`'s: the net lock, `tdb_sadb_mtx`, `ipo_tdb_mtx`. An SA's last handle never goes
 //! under `ipo_tdb_mtx` ([`CacheHold`]): its free may take the kernel lock.
 //!
-//! Nothing calls this module yet: the running IPsec is `bsd`'s until N8.7.
-//!
 //! ## Redesign
 //! - `spd_tables`/`spd_table_max` (LZ: a `Vec` in a `StaticCell`, lent as `&'static` by two
 //!   `unsafe` functions) -> one net cell, [`SPD_TABLES`]: a tree is lent only for as long as the
@@ -138,15 +136,15 @@ use sysdefs::netinet::ip6::Ip6Hdr;
 use sysdefs::netinet6::in6::{IN6MASK128, In6Addr, SockaddrIn6, in6_is_addr_unspecified};
 
 use crate::assert::{kassert, kpanic};
-use crate::net::ipsec_hooks::{IPSEC_EXPIRE_ACQUIRE, IpsecLevel, SpdError};
 use crate::net::mbuf::{Mbuf, m_copydata};
 use crate::net::radix::RadixTree;
 use crate::net::rtable::{M_RTABLE, rtable_l2};
 use crate::netinet::ip_ipsp::{
     IPO_TDB_MTX, IPSEC_ACQUIRE_MTX, IPSEC_IN_USE, IPSEC_LAST_ADDED, IdsRef, IpaNext, IpoN,
-    IpsecAcquire, IpsecPolicy, Tdb, gettdbbydst, gettdbbysrc, ipsp_aux_match, ipsp_ids_match,
-    ipsp_is_unspecified, key_events, su_matches, tdb_inext,
+    IpsecAcquire, IpsecLevel, IpsecPolicy, Tdb, gettdbbydst, gettdbbysrc, ipsp_aux_match,
+    ipsp_ids_match, ipsp_is_unspecified, key_events, su_matches, tdb_inext,
 };
+use crate::netinet::ipsec_input::IPSEC_EXPIRE_ACQUIRE;
 use crate::netinet6::in6_src::in6_recoverscope;
 use crate::time::tc::getuptime;
 use crate::time::timeout::KCLOCK_NONE;
@@ -160,6 +158,16 @@ pub type SpdTree = RadixTree<PoolArc<IpsecPolicy>, SENT_LEN>;
 /// `spd_tables`: the SPD of each routing domain, its index; an empty tree, which has allocated
 /// nothing, where the C has `NULL`.
 type SpdTables = MArray<SpdTree>;
+
+/// The SPD's refusal of a packet (`ipsp_spd_lookup`'s error): the C's `-EINVAL`, a silent
+/// drop, or an error the caller returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpdError {
+    /// The C's `-EINVAL`: silently drop the packet.
+    Drop,
+    /// Drop the packet and return this error.
+    Errno(Errno),
+}
 
 /// What the SPD reads of a packet.
 struct Flow {
@@ -1034,10 +1042,9 @@ pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolA
 }
 
 /// The database as after [`spd_init`], for the tests (testing.md): the trees, the policies and
-/// the acquires an earlier test left are unlinked and forgotten, never freed. `bsd`'s
-/// differential tests (`PF_KEY`'s and IPsec's input's) call it too.
-#[cfg(any(test, feature = "doubles"))]
-pub fn spd_test_reset() {
+/// the acquires an earlier test left are unlinked and forgotten, never freed.
+#[cfg(test)]
+pub(crate) fn spd_test_reset() {
     let mut a = IPSEC_ACQUIRE_MTX.lock();
     while let Some(ipa) = IPSEC_ACQUIRE_HEAD.first(&a).and_then(PoolArc::from_ref) {
         core::mem::forget(ipsp_unlink_acquire(&mut a, &ipa));
@@ -1094,14 +1101,14 @@ mod tests {
     /// The wheel is the process's, and tests of others look whether it is empty: these arm
     /// timeouts, so they take its lock, first as everybody does; then the mbufs' memory, then
     /// IPsec's turn.
-    fn setup() -> [MutexGuard<'static, ()>; 3] {
+    fn setup() -> (testipsec::Turn, [MutexGuard<'static, ()>; 2]) {
         testipsec::clock();
         let wheel = timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
         let memory = crate::net::mbuf::tests::setup();
-        [testipsec::setup(), memory, wheel]
+        (testipsec::setup_held(&memory), [memory, wheel])
     }
 
     /// `f` with the exclusive net lock's writer.

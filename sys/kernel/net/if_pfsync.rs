@@ -2913,6 +2913,14 @@ pub(crate) mod tests {
         _locks: [MutexGuard<'static, ()>; 4],
     }
 
+    impl Held {
+        /// The memory's lock, the last taken.
+        pub(crate) fn memory(&self) -> &MutexGuard<'static, ()> {
+            let [.., memory] = &self._locks;
+            memory
+        }
+    }
+
     impl Drop for Held {
         fn drop(&mut self) {
             // A test that fails under the net lock or the kernel lock lets them go: no guard
@@ -3173,14 +3181,14 @@ pub(crate) mod tests {
         sc: &'static Pfsync,
         s: &'static PfsyncSlice,
         d: &'static InetDriver,
-        _turn: MutexGuard<'static, ()>,
+        _turn: testipsec::Turn,
         _held: Held,
     }
 
     fn sas() -> Sas {
         testipsec::clock();
         let held = setup();
-        let turn = testipsec::setup();
+        let turn = testipsec::setup_held(held.memory());
         let (sc, _, d) = synced();
         assert_eq!(up(sc), Ok(()));
         evt(sc, E::BusStart);

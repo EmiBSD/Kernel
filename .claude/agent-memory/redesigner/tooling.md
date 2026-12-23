@@ -851,3 +851,5 @@ metadata:
 - The commit hook checks the tree as it is before the command runs: a fix and its `git commit` in one Bash call are refused; two calls (N8.7 P).
 - Taking out a whole subsystem's copy: list the names of the deleted files as a set and scan the tree by words once; a `\b` search per item over the tree does not end (N8.7 P).
 - A layout of a wire image is checked against the C in a minute: `_Static_assert(offsetof(..))` written from the Rust asserts, DevTools' clang `--target=aarch64-unknown-openbsd -fsyntax-only` with `-ivfsoverlay` for `machine/`; the file is written in one command and the headers named in the next, or the guard refuses it (N8.7 P).
+- The guard hook refuses a whole command that reads the C tree and also writes (a redirect, a mode change): read first, write in the next one. A `bsd` copy deleted on the branch is read with `git show <commit before>:sys/bsd/<file>`, never through the LZ clone (N8.7).
+- `cargo check --tests` alone hides an import that only the tests use now: check the lib without `--tests` (or the aarch64 target) too after a line goes from kernel code (N8.7).

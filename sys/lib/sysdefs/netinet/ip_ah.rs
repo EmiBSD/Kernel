@@ -100,10 +100,8 @@
 //!
 //! ## Redesign
 //! - N8.0d: `struct ahstat` and the indices of its per-CPU counters (`enum ahstat_counters`), and
-//!   the sysctl names `AHCTL_*` moved here from `bsd`'s `sys/bsd/netinet/ip_ah.rs`, which
-//!   re-exports them under LZ's path, so that the kernel's IPsec (N8.6) and `bsd`'s speak one ABI.
-//!   Nothing was renamed and no size, offset or value changed; the rest of the header stays in
-//!   `bsd`'s file.
+//!   the sysctl names `AHCTL_*` moved here from `bsd`'s `sys/bsd/netinet/ip_ah.rs`, gone
+//!   since N8.7. Nothing was renamed and no size, offset or value changed.
 //! - N8.6c2c: `AH_FLENGTH` too, which `ipsec_hdrsz` and the transform read.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.

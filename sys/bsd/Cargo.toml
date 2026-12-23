@@ -36,15 +36,6 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmarks of ESP and crypto(9)'s requests (decision 43; U16, N8.0c;
-# benches/legacy_ipsec.rs) over bsd's IPsec and software crypto driver on host memory and the
-# kernel crate's doubles, never a kernel image:
-# `cargo bench -p bsd --bench legacy_ipsec [--profile dev]`.
-[[bench]]
-name = "legacy_ipsec"
-path = "benches/legacy_ipsec.rs"
-harness = false
-
 # Host microbenchmark of pledge(2)'s system call check (decision 43; U16, N8.0c;
 # benches/legacy_sec.rs) over bsd's kern_pledge on host memory and the kernel crate's doubles,
 # never a kernel image (exec's rows are the kernel's `proc` and `fs` benches' since N8.9b,
@@ -81,7 +72,6 @@ ntfs = []         # OpenBSD `option NTFS`    -> the read-only NTFS file system (
 fuse = ["kernel/fuse"] # OpenBSD `option FUSE`    -> FUSE and /dev/fuse0: the kernel's fs::fuse (N5.9f2; vfsconflist[] and arm64's cdevsw[92]/pdevinit name it)
 syscall_debug = [] # OpenBSD `option SYSCALL_DEBUG` -> scdebug_call/scdebug_ret print system calls
 qemu = ["kernel/qemu"] # QEMU-only exits (isa-debug-exit; semihosting, hal's since N7.boot9, which this forwards through the kernel's) and shortcuts
-encdebug = []     # OpenBSD `option ENCDEBUG` -> the IPsec DPRINTF messages (net.inet.ip.encdebug)
 tcp_sack_debug = ["kernel/tcp_sack_debug"] # OpenBSD `option TCP_SACK_DEBUG` -> tcp_print_holes in tcp_output (bsd's and, since N6.6a3, the kernel's)
 wdcdebug = []     # OpenBSD `option WDCDEBUG` -> wdc(4)/wd(4) debug messages (WDCDEBUG_PRINT) and the event trace ring (wdcevent.h, wdc_log, ATAIOGETTRACE)
 multiprocessor = [] # OpenBSD `option MULTIPROCESSOR` -> the kernel lock, the spinning mutex, the APs (M11a), the TSC sync test (M11b), the audited MP paths (M11e); a default since decision 40 (2026-10-17): the one kernel every recipe, smoke (`smoke-up` on one processor), image and host test builds, as GENERIC.MP; lib.rs refuses a build without it (the uniprocessor branches still in bsd's inherited and adapted modules are not maintained and go when N4 redesigns them; hal, kernel and abi have no such option: they are MULTIPROCESSOR code only)

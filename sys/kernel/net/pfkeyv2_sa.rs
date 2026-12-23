@@ -143,8 +143,6 @@
 //! type must have (`SADB_EXTS_REQUIRED_IN`), whole and of their length. One that is missing
 //! all the same is `EINVAL`, where the C would read through `NULL`.
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
-//!
 //! ## Deviations
 //! - The user's decision 68, each a row of docs/OPENBSD_BUGS.md:
 //!   - The answer to a `SADB_GETSPI` says the SA is larval, which it is until its
@@ -157,24 +155,29 @@
 //!     its protocol is `EEXIST` and changes nothing; the C makes the two (`:1400-1410`; row
 //!     785).
 //!   - A `SADB_UPDATE` of a mature SA that was used already starts again its lifetimes counted
-//!     from the first use, for what is left of them ([`tdb_update_firstuse`]); the C arms only
-//!     the two that count from now (`:1399`; row 581).
+//!     from the first use, for what is left of them ([`tdb_update_timeouts`]); the C arms only
+//!     the other two (`:1399`; row 581).
 //!   - The tables of what may go out let the C's own answers out (rows 780 and 781:
 //!     `pfkeyv2_parsemessage.rs`).
+//! - The user's decision 70, each a row too:
+//!   - The lifetimes counted from an SA's establishment run out when the two say, however often
+//!     a `SADB_UPDATE` changes it: only those the message brings start again, for what is left
+//!     of them. The C starts both whole at every update (`:1399`; row 878).
+//!   - An SA added, or made mature, by a message that says when it was first used starts its
+//!     lifetimes counted from that time ([`tdb_addtimeouts`]); the C never does (row 964).
+//!   - The last SPI of a range that a `SADB_GETSPI` asks for is tried too (row 879).
+//!   - A `SADB_DUMP` cut short by a want of memory is the `write(2)`'s `ENOMEM` or `ENOBUFS`,
+//!     as that of any other message; the C answers it with the request echoed, which says
+//!     nothing of the SAs that are missing (`:1728`; row 783).
 //! - A new SA with a flow is refused with `ENOMEM` when there is no memory for the flow's
 //!   masked addresses, which go back in the answer: the C masks them where they lie, in the
 //!   message it read (`import_flow`), which is only lent here.
 //!
-//! Kept as the C, though a key manager can see it: a `SADB_DUMP` cut short by a want of memory
-//! ends with the request echoed, and no error says that SAs are missing; nor does one say so of
-//! the messages that found the socket's receive buffer full (8,192 bytes unless `SO_RCVBUF`
-//! says more), which a reader that writes the request and only then reads loses, the one
-//! numbered 0 among them (both row 783); a
-//! `SADB_UPDATE` starts a mature SA's lifetimes counted from now again, whole, whatever it
-//! changes (row 878); one whose message says that it was used already never starts those
-//! counted from its first use (row 964); the last SPI of a range is never tried (row 879); an
-//! SA added without a source is not found by one (row 965); a routing table that is no domain
-//! passes for one (row 966).
+//! Kept as the C, though a key manager can see it: no error says that a dump's messages found
+//! the socket's receive buffer full (8,192 bytes unless `SO_RCVBUF` says more), which a reader
+//! that writes the request and only then reads loses, the one numbered 0 among them (row 783);
+//! an SA added without a source is not found by one (row 965); a routing table that is no
+//! domain passes for one (row 966).
 //!
 //! ## Redesign
 //! - The arms of `pfkeyv2_dosend`'s `switch` are functions of the request, the routing domain
@@ -223,10 +226,9 @@ use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPIP, IPPROTO_TCP};
 use sysdefs::netinet::ip_ipsp::{
     IPSP_IPSEC_USE, SockaddrUnion, TDBF_FIRSTUSE, TDBF_IFACE, TDBF_INVALID, TDBF_SOFT_FIRSTUSE,
-    XF_AH, XF_ESP, XF_IP4, XF_IPCOMP, XF_TCPSIGNATURE,
+    TDBF_SOFT_TIMER, TDBF_TIMER, XF_AH, XF_ESP, XF_IP4, XF_IPCOMP, XF_TCPSIGNATURE,
 };
 
-use super::ipsec_hooks::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE};
 use super::pfkeyv2::{Mode, Pkpcb, Reply, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
     ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_counter, export_flow,
@@ -242,9 +244,11 @@ use super::pfkeyv2_spd::pfkeyv2_policy_flush;
 use crate::assert::kpanic;
 use crate::netinet::ip_ipsp::{
     IpsecInit, Tdb, gettdb, puttdb, reserve_spi, tdb_addtimeouts, tdb_alloc, tdb_bundle,
-    tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_update_firstuse, tdb_walk,
+    tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_update_timeouts, tdb_walk,
 };
 use crate::netinet::ip_spd::spd_table_walk;
+use crate::netinet::ipsec_input::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE};
+use crate::netinet::ipsec_output::UDPENCAP_ENABLE;
 use crate::proc::ProcGlue;
 
 /// The lifetimes a request sets, in the C's order.
@@ -697,17 +701,19 @@ pub(super) fn pfkeyv2_update<'a>(
         import_tap(net, &tdb, request);
         import_iface(net, &tdb, request);
 
-        tdb_addtimeouts(net, &tdb);
-        // And those counted from the first use, which the message brings with the lifetime they
-        // are part of (docs/OPENBSD_BUGS.md row 581).
+        // Those the message brings, and all of them when it says anew when the SA was
+        // established and first used (docs/OPENBSD_BUGS.md rows 581, 878 and 964).
+        const HARD: u32 = TDBF_TIMER | TDBF_FIRSTUSE;
+        const SOFT: u32 = TDBF_SOFT_TIMER | TDBF_SOFT_FIRSTUSE;
         let given = [
-            (LifetimeSlot::Hard, TDBF_FIRSTUSE),
-            (LifetimeSlot::Soft, TDBF_SOFT_FIRSTUSE),
+            (LifetimeSlot::Hard, HARD),
+            (LifetimeSlot::Soft, SOFT),
+            (LifetimeSlot::Current, HARD | SOFT),
         ]
         .into_iter()
         .filter(|(which, _)| request.lifetime(*which).is_some())
         .fold(0, |given, (_, flag)| given | flag);
-        tdb_update_firstuse(net, &tdb, given);
+        tdb_update_timeouts(net, &tdb, given);
 
         if src.is_some() || dst.is_some() {
             tdb_readdress(net, &tdb, src.as_ref(), dst.as_ref());
@@ -807,8 +813,7 @@ fn pfkeyv2_sa_flush(net: &NetWriter<'_>, tdb: &Tdb, satype: u8) {
 /// `SADB_DUMP`: every SA of `rdomain`, or those of the type that the request `msg` asks for,
 /// each in a message of its own to the socket `kp` alone, and then no answer. They are numbered
 /// as the request but for the last, which says 0; without an SA to tell, `msg` alone says it. A
-/// failure stops it, the messages sent so far staying sent; the request is then answered as any
-/// other (`ENOMEM`: with itself).
+/// failure stops it, the messages sent so far staying sent, and is the request's own.
 pub(super) fn pfkeyv2_dump<G: ProcGlue>(
     kp: &Pkpcb<G>,
     rdomain: u32,
@@ -1285,10 +1290,10 @@ pub(crate) mod tests {
         assert_eq!(spis(0), [0x2000]);
         empty(0);
 
-        // A range: each number in it once, but for the last, which is never tried (row 879); a
-        // hundred tries do not miss one of three.
+        // A range: each number in it once, the last one too (docs/OPENBSD_BUGS.md row 879); a
+        // hundred tries do not miss one of four.
         let mut got = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             let m = ask(TCP, 0x3000, 0x3003).build();
             assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
             let a = drain(&p.f, &p.so).remove(0);
@@ -1298,8 +1303,17 @@ pub(crate) mod tests {
         }
         p.answered(ask(TCP, 0x3000, 0x3003), error(TCP, E_EXIST));
         got.sort_unstable();
-        assert_eq!(got, [0x3000, 0x3001, 0x3002]);
+        assert_eq!(got, [0x3000, 0x3001, 0x3002, 0x3003]);
         assert_eq!(spis(0), got);
+        empty(0);
+        // The range may end at the last number there is.
+        p.answered(
+            ask(TCP, u32::MAX, u32::MAX),
+            p.answer(SADB_GETSPI, 0, TCP, &told(u32::MAX)),
+        );
+        let m = ask(TCP, 0, u32::MAX).build();
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+        assert_eq!(drain(&p.f, &p.so).len(), 1);
         empty(0);
         // The reserved numbers of a range are passed over: 256 is the one left of 0 to 256.
         p.answered(ask(TCP, 0, 256), p.answer(SADB_GETSPI, 0, TCP, &told(256)));
@@ -1929,10 +1943,72 @@ pub(crate) mod tests {
         p.done();
     }
 
+    /// The seconds a timeout has left; the tests' clock does not tick.
+    fn left(to: &Timeout) -> Option<i32> {
+        let ticks = to.time().wrapping_sub(ticks());
+        to.pending().then(|| (ticks - 1) / timeout::hz())
+    }
+
+    /// An SA whose message says when it was first used starts the lifetimes counted from that
+    /// time, added whole or made mature; one that was not used leaves them to its first packet
+    /// (docs/OPENBSD_BUGS.md row 964).
+    #[test]
+    fn a_new_sa_that_was_used_already_runs_out_by_its_first_use() {
+        const NOW: i64 = 1_700_000_000;
+        testipsec::clock();
+        let _tc = tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = Proc::new();
+        tc::tc_setrealtimeclock(&Timespec::new(NOW, 0));
+        let out = TDB_POOL.nout();
+        // [established, first used] and what is left of [600, 300, 90, 40] seconds: the hard and
+        // the soft lifetime from the establishment, whole for a new SA, then from the first use.
+        for (current, want) in [
+            (None, [Some(600), Some(300), None, None]),
+            (Some([NOW, 0]), [Some(600), Some(300), None, None]),
+            (
+                Some([NOW - 60, NOW - 50]),
+                [Some(600), Some(300), Some(40), Some(0)],
+            ),
+            (
+                Some([NOW - 200, NOW - 100]),
+                [Some(600), Some(300), Some(0), Some(0)],
+            ),
+            (
+                Some([NOW, NOW + 1000]),
+                [Some(600), Some(300), Some(90), Some(40)],
+            ),
+        ] {
+            for larval in [false, true] {
+                let mut b = add(&p, TCP, 0x1000);
+                if larval {
+                    net_locked(|net| reserve_spi(net, 0, 0x1000, 0x1000, &su(A), &su(B), 6))
+                        .expect("a reserved SPI");
+                    b = update(&p, TCP, 0x1000);
+                }
+                if let Some(c) = current {
+                    let [e, f] = c.map(i64::cast_unsigned);
+                    b = lifetime(b, SADB_EXT_LIFETIME_CURRENT, [0, 0, e, f]);
+                }
+                let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [0, 0, 600, 90]);
+                let b = lifetime(b, SADB_EXT_LIFETIME_SOFT, [0, 0, 300, 40]);
+                p.stripped(key(b, SADB_EXT_KEY_AUTH, b"secret"), &KEYS);
+                let tdb = found(0, TCP, 0x1000, B).expect("the new SA");
+                let got = testipsec::timeouts(&tdb).map(left);
+                assert_eq!(got, want, "{current:?} {larval}");
+                drop(tdb);
+                empty(0);
+                assert_eq!(TDB_POOL.nout(), out);
+            }
+        }
+        p.done();
+    }
+
     /// The lifetimes counted from an SA's first use: a `SADB_UPDATE` of one that was used gives
     /// them what is left of the new ones (docs/OPENBSD_BUGS.md row 581), and one of an SA that
-    /// was not leaves them to its first packet. Those counted from now start whole at every
-    /// update (row 878).
+    /// was not leaves them to its first packet. Those counted from its establishment get what is
+    /// left too, and an update that brings none leaves them alone (row 878).
     #[test]
     fn a_used_sa_s_lifetimes_follow_its_update() {
         const NOW: i64 = 1_700_000_000;
@@ -1945,11 +2021,6 @@ pub(crate) mod tests {
         tc::tc_setrealtimeclock(&Timespec::new(NOW, 0));
         let out = TDB_POOL.nout();
         let tdb = put_sa(0, ESP, 0x1000, B);
-        // The seconds a timeout has left; the clock's tick does not come.
-        let left = |to: &Timeout| {
-            let ticks = to.time().wrapping_sub(ticks());
-            to.pending().then(|| (ticks - 1) / timeout::hz())
-        };
         let timeouts = testipsec::timeouts(&tdb);
         let first = || (left(timeouts[2]), left(timeouts[3]));
         let now = || (left(timeouts[0]), left(timeouts[1]));
@@ -1984,17 +2055,49 @@ pub(crate) mod tests {
         p.echoed(update(&p, ESP, 0x1000));
         assert_eq!(first(), (Some(50), Some(20)));
 
-        // The two that count from now, and an update that names no lifetime, as iked's of an
-        // address: whole again.
+        // The two that count from the establishment, a hundred seconds ago.
+        net_locked(|net| tdb.n.get_mut(net).tdb_established = NOW);
+        tc::tc_setrealtimeclock(&Timespec::new(NOW + 100, 0));
         bound([600, 0], [300, 0]);
-        assert_eq!(now(), (Some(600), Some(300)));
+        assert_eq!(now(), (Some(500), Some(200)));
         assert_eq!(PoolArc::count(&tdb), 6, "the tables', four timeouts', ours");
-        // Ten seconds of ticks, which no wheel runs.
+        // Ten seconds of ticks, which no wheel runs, and an update that names no lifetime, as
+        // iked's of an address: they run on.
         TICKS.fetch_add(1000, Ordering::Relaxed);
-        assert_eq!(now(), (Some(590), Some(290)));
         p.echoed(update(&p, ESP, 0x1000));
-        assert_eq!(now(), (Some(600), Some(300)));
+        assert_eq!(now(), (Some(490), Some(190)));
         TICKS.fetch_sub(1000, Ordering::Relaxed);
+        // The hard one alone: the soft one runs on.
+        let hard = |secs: u64| {
+            lifetime(
+                update(&p, ESP, 0x1000),
+                SADB_EXT_LIFETIME_HARD,
+                [0, 0, secs, 0],
+            )
+        };
+        p.echoed(hard(1100));
+        assert_eq!(now(), (Some(1000), Some(200)));
+        // A lifetime past already runs out at the next tick, by its own handler.
+        bound([100, 0], [50, 0]);
+        assert_eq!(now(), (Some(0), Some(0)));
+        // A message that says anew when the SA was established and first used starts all four
+        // from there, though it brings no bound; one that says it was not used, the first two.
+        bound([600, 90], [300, 80]);
+        let since = |established: i64, first: i64| {
+            let was = [established, first].map(i64::cast_unsigned);
+            let b = lifetime(
+                update(&p, ESP, 0x1000),
+                SADB_EXT_LIFETIME_CURRENT,
+                [0, 0, was[0], was[1]],
+            );
+            p.echoed(b);
+        };
+        since(NOW + 60, NOW + 70);
+        assert_eq!(now(), (Some(560), Some(260)));
+        assert_eq!(first(), (Some(60), Some(50)));
+        since(NOW + 80, 0);
+        assert_eq!(now(), (Some(580), Some(280)));
+        assert_eq!(first(), (Some(60), Some(50)), "as they were armed");
 
         drop(tdb);
         empty(0);
@@ -2515,31 +2618,32 @@ pub(crate) mod tests {
         assert_eq!(dump(TCP), want(TCP, &|spi| spi >= 0x1002));
         assert_eq!(dump(9), [end(9)]);
 
-        // Short of memory the dump stops where it is, and the request is echoed to every
-        // socket, as in the C; the write says ENOMEM only when it was its own buffer.
+        // Short of memory the dump stops where it is, and the write says so, whatever it was
+        // that found none: the reader knows that SAs may be missing (row 783). Nobody else is
+        // told of it.
         let m = p.msg(SADB_DUMP, 0).build();
-        let mut stopped = 0;
+        let mut told = 0;
         for skip in 0.. {
             fail_pages(skip, 1);
             let r = send(p.f.p, &p.so, &m, 0);
             fail_pages(0, 0);
-            let mut got = drain(&p.f, &p.so);
+            let got = drain(&p.f, &p.so);
+            assert!(drain(&p.f, &other).is_empty(), "{skip}");
             quiet();
             p.f.no_buffers();
-            if r.is_err() {
-                assert_eq!(r, Err(Errno::ENOMEM));
-                assert!(got.is_empty(), "{skip}");
-                continue;
-            }
-            if got == all {
+            if r.is_ok() {
+                assert_eq!(got, all, "{skip}");
                 break;
             }
-            stopped += 1;
-            let echo = got.pop().expect("the echo");
-            assert_eq!(echo, m, "{skip}");
+            assert!(
+                matches!(r, Err(Errno::ENOMEM | Errno::ENOBUFS)),
+                "{skip}: {r:?}"
+            );
+            assert!(got.len() < all.len(), "{skip}");
             assert_eq!(got, all[..got.len()], "{skip}");
+            told += usize::from(!got.is_empty());
         }
-        assert!(stopped > 0, "no allocation of the dump failed");
+        assert!(told > 0, "no dump stopped after its first message");
 
         // An SA that cannot be told ends the dump with its error.
         net_locked(|net| {
