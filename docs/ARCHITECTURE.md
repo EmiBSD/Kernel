@@ -1526,11 +1526,10 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   also scans `sys/dev`), `reboot`, `utrace` (no `KTRACE`: it succeeds and records nothing),
   `setrtable`/`getrtable` and `sendsyslog` are OpenBSD's. `option ACCOUNTING` is configured,
   as in GENERIC: `kern_acct.c` is whole and the generator takes the `#ifdef ACCOUNTING`
-  branch of `syscalls.master`, so `init`'s `acct(NULL)` succeeds. `pledge(2)` parses and
-  records the promises but sets neither `PS_PLEDGE` nor `PS_EXECPLEDGE`: the enforcement
-  (`pledge_syscall`, `pledge_namei`, `pledge_ioctl`, ...) is not ported, and `init(8)` and
-  `ksh(1)` pledge early. `unveil(2)` (`kern_unveil.c`) and `profil(2)` beyond its checks are
-  reported. Without `syslogd(8)` (no log device, no sockets) `sendsyslog` writes a
+  branch of `syscalls.master`, so `init`'s `acct(NULL)` succeeds. `pledge(2)` is enforced, by
+  `sys/bsd/kern/kern_pledge.rs` until the kernel crate's (`sys/kernel/proc/pledge.rs`, N8.9c)
+  is wired in its place, and so is `unveil(2)` (`sys/kernel/fs/unveil.rs`, N8.9a); `profil(2)`
+  beyond its checks is reported. Without `syslogd(8)` (no log device, no sockets) `sendsyslog` writes a
   `LOG_CONS` message to the console and answers `ENOTCONN`, the rest goes to the log stash;
   `ypconnect` answers `EAFNOSUPPORT` without a YP domain. The stand-in `init` forks children
   and waits for them, one of which makes a system call from an unpinned site and dies of
