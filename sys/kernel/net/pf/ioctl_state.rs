@@ -83,8 +83,9 @@
 //! - `DIOCKILLSTATES` says how many it killed, 0 too, in its three forms, and the one of a
 //!   connection looks at the label. The C leaves the caller's number there when it killed none,
 //!   but in the third, and takes the connection's states whatever the label (904, decision 68).
-//! - Kept as the C, each marked where it is: a queue's id
-//!   is never given back (906); `DIOCKILLSRCNODES` takes nodes of either family (907).
+//! - `DIOCKILLSRCNODES` takes the nodes of the family it is given, or of either for 0; the C
+//!   never looks at it (907, decision 68).
+//! - Kept as the C (decision 68), marked where it is: a queue's id is never given back (906).
 //!
 //! ## Redesign
 //! - Each arm of `pfioctl` is a function of its argument. The three forms of `DIOCKILLSTATES`
@@ -558,12 +559,13 @@ pub(super) fn src_nodes_clear() {
 }
 
 /// `DIOCKILLSRCNODES`: the nodes whose source is one of `psnk_src` and whose translation is one
-/// of `psnk_dst` go, and no state counts in them any more. `psnk_af` is not looked at, as in the
-/// C (docs/OPENBSD_BUGS.md 907).
+/// of `psnk_dst` go, of the family `psnk_af` or, for 0, of either, and no state counts in them
+/// any more.
 pub(super) fn src_nodes_kill(psnk: &mut PfiocSrcNodeKill) {
     let killed = under_net(|pf, _| {
         let matches = |w: &PfWrite, sn: &PfSrcNode| {
-            is_addr(&psnk.psnk_src, &sn.addr, sn.af)
+            (psnk.psnk_af == 0 || psnk.psnk_af == sn.af)
+                && is_addr(&psnk.psnk_src, &sn.addr, sn.af)
                 && is_addr(&psnk.psnk_dst, &sn.run.get(&**w).raddr.get(), sn.af)
         };
         let from = |w: &PfWrite, sn: Option<&PfSrcNode>| -> Option<PfSrcNodeRef> {
@@ -1840,18 +1842,23 @@ mod tests {
             1
         );
         assert_eq!(left(), [(one(2), 1), (v6(1), 0)]);
-        // Not that one: every other; the family is nobody's (`docs/OPENBSD_BUGS.md` 907).
+        // Not that one: every other, of the family alone (`docs/OPENBSD_BUGS.md` 907).
         let mut not = host(one(2), 0);
         not.neg = 1;
-        assert_eq!(kill_(not, any, AF_INET), 1);
+        for (af, n) in [(AF_INET, 0), (77, 0), (AF_INET6, 1)] {
+            assert_eq!(kill_(not, any, af), n, "{af}");
+        }
         assert_eq!(left(), [(one(2), 1)]);
         // The state is there, and counts itself in one.
         let st = &teststate::listed()[0];
         assert!(is_linked(st));
         assert_eq!(st.src_nodes().count(), 1);
 
+        // `pfctl -K 0.0.0.0/0` leaves the IPv6 nodes; no family is either.
         drop(there(2));
-        assert_eq!(kill_(any, any, AF_INET), 3);
+        assert_eq!(kill_(any, any, AF_INET), 2);
+        assert_eq!(left(), [(v6(1), 0)]);
+        assert_eq!(kill_(any, any, 0), 1);
         assert_eq!(left(), []);
         drop(there(3));
         assert_eq!(run(DIOCCLRSRCNODES, &mut 0u64), Ok(()));
@@ -1864,7 +1871,7 @@ mod tests {
         );
         assert_eq!(states.len(), 3);
         drop(states);
-        assert_eq!(kill_(any, any, AF_INET), 0);
+        assert_eq!(kill_(any, any, 0), 0);
         teststate::end_all();
     }
 
