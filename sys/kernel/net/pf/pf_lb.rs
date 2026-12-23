@@ -3449,10 +3449,10 @@ mod tests {
                     w.rule_flag |= PFRULE_IFBOUND;
                 }
             };
-            let redirect = pass()
-                .state(PF_STATE_NORMAL)
-                .rdr([10, 0, 0, 1], 4000)
-                .with(|w| w.af = AF_INET);
+            let redirect = |port| {
+                let to = pass().state(PF_STATE_NORMAL).rdr([10, 0, 0, 1], port);
+                to.with(|w| w.af = AF_INET).with(flag)
+            };
             let (yes, no) = (
                 (PF_AFRT, PFRES_MATCH, true),
                 (PF_DROP, PFRES_TRANSLATE, false),
@@ -3464,8 +3464,11 @@ mod tests {
                 ([4000, 4000], &k.kif, no, no),
                 ([4000, 4001], &k.kif, yes, no),
                 ([4000, 4002], &k.kif, yes, yes),
+                // Each its own port, and the first one's is the connection's.
+                ([0, 0], &k.kif, no, yes),
             ] {
-                load(b"", &[redirect.clone().with(flag), af_to(ports).with(flag)]);
+                let port = if ports == [0; 2] { 1025 } else { 4000 };
+                load(b"", &[redirect(port), af_to(ports).with(flag)]);
                 let got = judge(&k.kif, PF_IN, &come_in);
                 assert_eq!(got, (PF_PASS, PFRES_MATCH, true));
                 assert_eq!(judge(kif, PF_IN, &out(1)), first, "{bound} {ports:?}");
