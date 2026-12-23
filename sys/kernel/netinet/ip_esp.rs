@@ -1059,13 +1059,15 @@ const _: () = assert!(size_of::<Espstat>() == ESPS_NCOUNTERS * size_of::<u64>())
 /// crypto driver, the SAs' tables, enc(4), and a bpf(4) descriptor that listens on it.
 #[cfg(test)]
 pub(crate) mod testxform {
-    use std::sync::{MutexGuard, PoisonError};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::vec;
     use std::vec::Vec;
 
-    use hal::sync::klock;
+    use hal::mem::pool::PoolArc;
+    use hal::sync::klock::{self, KernelWitness};
     use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
     use hal::sync::percpu::Counters;
+    use sysdefs::base::errno::Errno;
     use sysdefs::base::types::{Dev, makedev};
     use sysdefs::net::bpf::{
         BIOCGBLEN, BIOCIMMEDIATE, BIOCSBLEN, BIOCSETIF, BpfHdr, bpf_wordalign,
@@ -1073,7 +1075,10 @@ pub(crate) mod testxform {
     use sysdefs::netinet::ip_ipsp::SockaddrUnion;
     use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
 
-    use crate::crypto::crypto::crypto_test_reset;
+    use crate::crypto::crypto::{crypto_get_driverid, crypto_register, crypto_test_reset};
+    use crate::crypto::cryptodev::{
+        CRYPTO_ALG_FLAG_SUPPORTED, CRYPTO_ALGORITHM_MAX, CrpData, CryptoDriver, Cryptoini, Cryptop,
+    };
     use crate::crypto::cryptosoft::swcr_init;
     use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
     use crate::fs::spec::CLONE_SHIFT;
@@ -1085,7 +1090,8 @@ pub(crate) mod testxform {
     use crate::net::mbuf::tests::packet;
     use crate::net::mbuf::{M_DONTWAIT, MbufBox, m_copyback};
     use crate::net::unix::tests::G;
-    use crate::netinet::ip_ipsp::testipsec;
+    use crate::netinet::ip_esp::checkreplaywindow;
+    use crate::netinet::ip_ipsp::{Tdb, testipsec};
     use crate::proc::Thread;
     use crate::testutil::{USER_BASE, crypto_serial, user_bytes};
     use crate::time::timeout;
@@ -1166,6 +1172,65 @@ pub(crate) mod testxform {
         let mut addr = [0; 16];
         addr[15] = a;
         SockaddrUnion::from_sin6(&SockaddrIn6::with_addr(In6Addr::new(addr)))
+    }
+
+    /// A card that has every algorithm and leaves a packet as it is, so that any authenticator
+    /// is good. While it is at work another CPU may be done with a copy of the same packet.
+    pub(crate) struct Slow {
+        /// The SA whose number 1 that CPU takes, once.
+        copy: Mutex<Option<PoolArc<Tdb>>>,
+    }
+
+    impl Slow {
+        /// The card, attached: the sessions made from here on are on it.
+        pub(crate) fn attach() -> &'static Self {
+            static SLOW: Slow = Slow {
+                copy: Mutex::new(None),
+            };
+            let hid = crypto_get_driverid(0).expect("an id");
+            let algs = [CRYPTO_ALG_FLAG_SUPPORTED; CRYPTO_ALGORITHM_MAX + 1];
+            crypto_register(hid, &algs, &SLOW).expect("registered");
+            &SLOW
+        }
+
+        /// The next packet has a copy of number 1, on the SA `tdb`.
+        pub(crate) fn beside_a_copy(&self, tdb: &PoolArc<Tdb>) {
+            *self.copy() = Some(PoolArc::clone(tdb));
+        }
+
+        fn copy(&self) -> MutexGuard<'_, Option<PoolArc<Tdb>>> {
+            self.copy.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    impl CryptoDriver for Slow {
+        fn newsession(
+            &self,
+            _w: &mut KernelWitness,
+            _hid: u32,
+            _cri: &[Cryptoini<'_>],
+        ) -> Result<u32, Errno> {
+            Ok(1)
+        }
+
+        fn process(
+            &self,
+            _w: &mut KernelWitness,
+            _crp: &mut Cryptop,
+            _d: &mut CrpData<'_>,
+        ) -> Result<(), Errno> {
+            if let Some(tdb) = self.copy().take() {
+                let mut g = tdb.lock();
+                let w = &mut *g;
+                let first = checkreplaywindow(false, &mut w.tdb_rpl, &mut w.tdb_seen, 1, true);
+                assert_eq!(first, Ok(0), "the copy is the first");
+            }
+            Ok(())
+        }
+
+        fn freesession(&self, _w: &mut KernelWitness, _sid: u64) -> Result<(), Errno> {
+            Ok(())
+        }
     }
 
     /// `enc<unit>`, made in routing domain 0, and a descriptor that listens on it.
@@ -1911,7 +1976,7 @@ mod tests {
             SockaddrUnion, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES, XF_AH,
         };
 
-        use super::testxform::{chain, counted, enc_tapped, net, setup, shared, su6};
+        use super::testxform::{Slow, chain, counted, enc_tapped, net, setup, shared, su6};
         use super::*;
         use crate::crypto::crypto::{crypto_get_driverid, crypto_unregister};
         use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_ALGORITHM_MAX};
@@ -2522,6 +2587,28 @@ mod tests {
 
         /// Without a window (`tdb_wnd` 0) every packet that verifies is taken, however old, and
         /// the extended numbers count for nothing.
+        /// Two CPUs with a copy each of one packet: both find its number free, and it is good on
+        /// both. One takes it; the window is asked again once the authenticator is known.
+        #[test]
+        fn a_number_taken_while_a_packet_is_opened_is_not_taken_again() {
+            let _t = setup();
+            let slow = Slow::attach();
+            for s in [AES_SHA256, GCM, ONLY_SHA1, NULL_ALONE] {
+                for copy in [false, true] {
+                    let (tx, rx) = (esp(s, false), esp(s, false));
+                    let sealed = send(&tx, packet(&[60]), 20).expect("sent");
+                    if copy {
+                        slow.beside_a_copy(&rx);
+                    }
+                    let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, sealed, 20));
+                    assert_eq!(got.is_some(), !copy, "{s:?}: {moved:?}");
+                    assert_eq!(moved.contains(&(REPLAY, 1)), copy, "{s:?}: {moved:?}");
+                    assert_eq!(rx.lock().tdb_rpl, 1);
+                }
+            }
+            all_back();
+        }
+
         #[test]
         fn an_sa_without_a_window_takes_a_packet_twice() {
             let _t = setup();
@@ -2640,6 +2727,8 @@ mod tests {
                     (&[20, 40], false),
                     (&[20, 1400, 200], false),
                     (&[1500], true),
+                    // Without a cipher nothing writes in the shared cluster.
+                    (&[20, 1400, 200], true),
                 ] {
                     let clear = pattern(lens.iter().sum());
                     for pool in ["mbufpl", "mcl2k", "cryptop"] {
@@ -2653,6 +2742,12 @@ mod tests {
                             fail_pool(pool, 0);
                             if let Some(other) = &other {
                                 assert_eq!(contents(other), clear);
+                                // The rest of the sender may write in the packet: it is its own.
+                                let mut next = got.as_deref().ok();
+                                while let Some(m) = next {
+                                    assert!(!m.is_readonly());
+                                    next = m.m_next().get();
+                                }
                             }
                             match got {
                                 Ok(m) => {

@@ -1290,7 +1290,7 @@ mod tests {
         use crate::crypto::cryptodev::{CRYPTO_ALGORITHM_MAX, CRYPTO_SHA1_HMAC};
         use crate::net::mbuf::tests::pattern;
         use crate::netinet::ip_esp::testxform::{
-            chain, counted, enc_tapped, net, setup, shared, su6,
+            Slow, chain, counted, enc_tapped, net, setup, shared, su6,
         };
         use crate::netinet::ip_ipsp::testipsec::{expired, keys_dropped, put, sa, su};
         use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_init};
@@ -1886,6 +1886,29 @@ mod tests {
 
         /// Without a window (`tdb_wnd` 0) every packet that verifies is taken, however old, and
         /// the extended numbers count for nothing.
+        /// Two CPUs with a copy each of one packet: both find its number free, and it is good on
+        /// both. One takes it; the window is asked again once the authenticator is known.
+        #[test]
+        fn a_number_taken_while_a_packet_is_verified_is_not_taken_again() {
+            let _t = setup();
+            let slow = Slow::attach();
+            for s in &shapes() {
+                for copy in [false, true] {
+                    let (tx, rx) = (ah(SHA256, s, false), ah(SHA256, s, false));
+                    let m = send(&tx, s, chain(&[&s.packet(&pattern(40))])).expect("sent");
+                    let m = chain(&[&s.arrived(&contents(&m))]);
+                    if copy {
+                        slow.beside_a_copy(&rx);
+                    }
+                    let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                    assert_eq!(got.is_some(), !copy, "{}: {moved:?}", s.name);
+                    assert_eq!(moved.contains(&(REPLAY, 1)), copy, "{}: {moved:?}", s.name);
+                    assert_eq!(rx.lock().tdb_rpl, 1);
+                }
+            }
+            all_back();
+        }
+
         #[test]
         fn an_sa_without_a_window_takes_a_packet_twice() {
             let _t = setup();
@@ -2051,6 +2074,8 @@ mod tests {
                     // The headers in two mbufs.
                     (1400, s.skip() - 2, false),
                     (1400, 0, true),
+                    // The headers in an mbuf of their own, before the shared cluster.
+                    (1400, s.skip(), true),
                 ] {
                     let payload = pattern(len);
                     let clear = s.packet(&payload);
@@ -2063,6 +2088,12 @@ mod tests {
                         fed();
                         if let Some(other) = other {
                             assert!(contents(&other) == clear);
+                            // The rest of the sender may write in the packet: it is its own.
+                            let mut next = got.as_deref().ok();
+                            while let Some(m) = next {
+                                assert!(!m.is_readonly());
+                                next = m.m_next().get();
+                            }
                         }
                         let e = match got {
                             Ok(m) => {
