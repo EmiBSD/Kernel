@@ -514,9 +514,10 @@ fn append_chain(raw: &mut OwnedSlist<MNext>, m: MbufBox) {
 /// `nfsrv_getstream(slp, waitflag)`: tries and extracts RPC requests from the mbuf data
 /// list received on a stream socket (`st`, the socket's stream taken out by `nfsrv_rcv`):
 /// each record mark read, a record too long for NFS refused, whether one fragment says so or
-/// its fragments add up to it (`EPERM`: the connection is dropped), each fragment cut off the stream and joined to its record, each record whose
-/// last fragment came queued on `st.ns_rec`. `waitflag` says whether a cut may sleep
-/// (`EWOULDBLOCK` when it may not and no mbuf is to be had).
+/// its fragments add up to it (`EPERM`: the connection is dropped), each fragment cut off the
+/// stream and joined to its record, each record whose last fragment came queued on
+/// `st.ns_rec`. `waitflag` says whether a cut may sleep (`EWOULDBLOCK` when it may not and no
+/// mbuf is to be had).
 pub fn nfsrv_getstream<G: ProcGlue>(
     slp: &NfssvcSock<G>,
     st: &mut NsRcv,
