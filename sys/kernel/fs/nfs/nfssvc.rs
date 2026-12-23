@@ -166,7 +166,6 @@ use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use hal::ds::owned::OwnedSlist;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox};
@@ -183,7 +182,7 @@ use super::nfs_socket::{nfs_send, nfs_sndlock, nfs_sndunlock};
 use super::nfs_srvcache::{
     RC_DOIT, RC_DROPIT, RC_REPLY, nfsrv_cleancache, nfsrv_getcache, nfsrv_updatecache,
 };
-use super::nfs_srvsocket::{nfsrv_dorec, nfsrv_rcv, nfsrv_wakenfsd};
+use super::nfs_srvsocket::{MbufStream, nfsrv_dorec, nfsrv_rcv, nfsrv_wakenfsd};
 use super::nfs_subs::NFSSTATS;
 use super::nfsm_subs::XdrReader;
 use super::nfsmount::NfsNam;
@@ -194,7 +193,7 @@ use crate::assert::kpanic;
 use crate::file::descrip::closef;
 use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;
-use crate::net::mbuf::{M_WAIT, MNext, Mbuf, MbufBox, MbufList, m_get, m_prepend};
+use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, MbufList, m_get, m_prepend};
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::sockbuf::{PSOCK, SB_NOINTR};
 use crate::net::socket::{Socket, SocketRef, solock_shared, soreserve, sosetopt, soshutdown};
@@ -251,9 +250,9 @@ pub type NfssvcSockRef<G> = MArc<NfssvcSock<G>>;
 #[derive(Default)]
 pub struct NsRcv {
     /// `ns_raw`, `ns_rawend`: the stream's bytes not yet parsed into records.
-    pub ns_raw: OwnedSlist<MNext>,
+    pub ns_raw: MbufStream,
     /// `ns_frag`: the fragments of the record being assembled.
-    pub ns_frag: OwnedSlist<MNext>,
+    pub ns_frag: MbufStream,
     /// The bytes in `ns_frag` (native: the record's bound, `nfsrv_getstream`).
     pub ns_fraglen: usize,
     /// `ns_rec`, `ns_recend`: queued RPC records (a datagram's begins with its sender's
