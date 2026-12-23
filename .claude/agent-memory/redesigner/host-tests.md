@@ -598,3 +598,6 @@ metadata:
 - A fix found by reading needs a test of its own even when it cannot be reproduced: a reference held across a sleep shows to a second thread that polls the count while the call sleeps in `with_smr_thread`'s barrier (N8.5j, row 744).
 - A reset (`x = 0` when something is queued again or taken down) is held only by a test that goes round twice with the same limit, or reads the field after a round that had moved it: three of 44 mutants of a slice whose 39 tests passed were such resets (N8.5j).
 - What a softnet's worker races to do in `with_smr_thread` hides the cleanup behind it: take the task off by hand (`task_del`) before the call, and only the cleanup is left (N8.5j).
+- N8.5j B: test locks have one order: clock, wheel, pf's turn, network, and IPsec's turn before pf's (the tag tests); so a fixture after the network's lock takes IPsec's turn or has pf's, never both: two fixtures of the same device, one per subject.
+- N8.5j B: `fail_pool("mbufpl", n)` also fails the datagram that the test itself makes: `fail_pool_after("mbufpl", 1, n)` spares it.
+- N8.5j B: a hook that the pf code calls under a feature is called by hand in the fixture under `#[cfg(not(feature = ..))]`, so that the same tests hold with the feature and without it.
