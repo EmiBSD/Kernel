@@ -4869,6 +4869,9 @@ mod tests {
             flows: (u64, u64),
         }
 
+        /// The rows that [`mended`] tells.
+        const MENDED: [u16; 1] = [911];
+
         /// The policies and the acquires the kernel's pools lend.
         fn flows_out() -> (u64, u64) {
             let acquires = kspd::IPSEC_ACQUIRE_POOL.nout();
@@ -4930,6 +4933,24 @@ mod tests {
                     "{what}: {m:02x?} from socket {i}"
                 );
                 said
+            }
+
+            /// `m` written on the first socket of each side, whose answers may differ: what each
+            /// `write(2)` or its answer's `sadb_msg_errno` says, this side's first.
+            #[track_caller]
+            fn apart(&self, m: &[u8]) -> [Result<i32, Errno>; 2] {
+                let b = (send(self.bsd[0], m), drain(self.bsd[0]));
+                let k = (send(&self.kernel[0], m), drain(&self.kernel[0]));
+                for so in &self.bsd[1..] {
+                    drain(so);
+                }
+                for so in &self.kernel[1..] {
+                    drain(so);
+                }
+                [b, k].map(|(r, v)| {
+                    assert_eq!(v.len(), usize::from(r.is_ok()));
+                    r.map(|()| i32::from(v[0][2]))
+                })
             }
 
             /// The policies of both sides deleted, and their SAs, larval ones too, which no flush
@@ -5123,14 +5144,39 @@ mod tests {
             there
         }
 
-        /// Whether the two copies should answer `m` alike: not when the kernel has no transform
+        /// The row of OPENBSD_BUGS that `h`, written on socket `i`, meets among the ones of the
+        /// flows that decision 69 mends in the kernel and not here; the flows are the same on
+        /// both sides before it. A static request that changes a flow leaves it static there
+        /// (911).
+        fn mended(i: usize, h: &parser::Headers<'_>) -> Option<u16> {
+            let ftype = h.protocol(parser::ProtocolSlot::FlowType)?;
+            if !(1..=2).contains(&ftype.sadb_protocol_direction) {
+                return None;
+            }
+            let flow = native_convert::import_flow(h).ok()??;
+            if h.msg().sadb_msg_type != SADB_X_ADDFLOW {
+                return None;
+            }
+            let rdomain = h
+                .rdomain()
+                .map_or(TABLES[i], |r| r.sadb_x_rdomain_dom1.into());
+            let shared = NETLOCK.read();
+            let held = NetHeld::of(&shared).expect("the net lock");
+            kspd::spd_table_get(&held.reader(), rdomain)?
+                .lookup(flow.flow.as_bytes(), Some(flow.flowmask.as_bytes()))?;
+            (ftype.sadb_protocol_flags & SADB_X_POLICYFLAGS_POLICY != 0).then_some(911)
+        }
+
+        /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the kernel has no transform
         /// for the SA yet (AH's), when the SPI is drawn at random, when two SAs would have one
         /// name ([`makes_a_twin`]), or when the C's bug is mended here
         /// (OPENBSD_BUGS rows 583, a lifetime that stops the kernel, 631, a tag's name without
         /// its end, and 784, an SA given an interface while it is on the tables, which damages
         /// this side's; the flows that row 791 is about have a test of their own,
-        /// [`two_flows_of_one_address`], and no generated message makes one).
-        fn comparable(m: &[u8]) -> bool {
+        /// [`two_flows_of_one_address`], and no generated message makes one; those of
+        /// [`mended`] have theirs too, and [`the_same_answers_to_generated_messages`] counts the
+        /// ones it leaves out).
+        fn comparable(i: usize, m: &[u8]) -> bool {
             let Ok(h) = parser::pfkeyv2_parsemessage(m, PID) else {
                 return true;
             };
@@ -5144,7 +5190,8 @@ mod tests {
             match h.msg().sadb_msg_type {
                 SADB_REGISTER | SADB_ACQUIRE | SADB_EXPIRE | SADB_X_PROMISC | SADB_X_SPDDUMP
                 | SADB_DELETE | SADB_GET | SADB_DUMP | SADB_X_GRPSPIS | SADB_FLUSH
-                | SADB_X_ADDFLOW | SADB_X_DELFLOW | SADB_X_ASKPOLICY => true,
+                | SADB_X_ASKPOLICY => true,
+                SADB_X_ADDFLOW | SADB_X_DELFLOW => mended(i, &h).is_none(),
                 SADB_GETSPI => h.spirange().is_some_and(|s| {
                     let (min, max) = (s.sadb_spirange_min, s.sadb_spirange_max);
                     min > max || min.max(256) >= max
@@ -5739,14 +5786,6 @@ mod tests {
             teardown();
         }
 
-        /// What a socket's answer to `m` says: `sadb_msg_errno` of the first message, which
-        /// `write(2)` accepted.
-        #[track_caller]
-        fn told(o: &(Result<(), Errno>, Vec<Vec<u8>>)) -> i32 {
-            assert_eq!(o.0, Ok(()));
-            i32::from(o.1[0][2])
-        }
-
         /// The dump of the flows of domain 0 on each side, whole: this side's and the kernel's.
         fn spd_dumps() -> [Vec<u8>; 2] {
             [0, 1].map(|side| {
@@ -5797,16 +5836,8 @@ mod tests {
                     let to =
                         |ty: u8, f: AFlow| f.on(Builder::new(ty, SADB_SATYPE_ESP, PID)).build();
                     let ask = |ty: u8, f: AFlow| {
-                        let m = to(ty, f);
-                        let b = (send(p.bsd[0], &m), drain(p.bsd[0]));
-                        let k = (send(&p.kernel[0], &m), drain(&p.kernel[0]));
-                        for so in &p.bsd[1..] {
-                            drain(so);
-                        }
-                        for so in &p.kernel[1..] {
-                            drain(so);
-                        }
-                        (told(&b), told(&k))
+                        let [b, k] = p.apart(&to(ty, f)).map(|r| r.expect("an answer"));
+                        (b, k)
                     };
                     const GONE: i32 = Errno::ESRCH as i32;
                     // The dumped flows' types by the length of their masks.
@@ -5840,6 +5871,40 @@ mod tests {
                     p.close();
                 }
             }
+            teardown();
+        }
+
+        /// The request of type `ty` about `f`, for SAs of ESP.
+        fn about(ty: u8, f: AFlow) -> Vec<u8> {
+            f.on(Builder::new(ty, SADB_SATYPE_ESP, PID)).build()
+        }
+
+        /// A flow changed by a static request, whether it was static or not: this side then lets
+        /// any request delete it, the kernel only a static one (OPENBSD_BUGS row 911).
+        #[test]
+        fn a_flow_changed_by_a_static_request() {
+            let _g = both();
+            let p = Pair::open();
+            let gone = Errno::ESRCH as i32;
+            let of = |ftype: u8, flags: u8| AFlow {
+                ftype,
+                flags,
+                ..AFlow::of(2)
+            };
+            for first in [SADB_X_POLICYFLAGS_POLICY, 0] {
+                let changed = about(SADB_X_ADDFLOW, of(3, SADB_X_POLICYFLAGS_POLICY));
+                assert_eq!(p.apart(&about(SADB_X_ADDFLOW, of(1, first))), [Ok(0); 2]);
+                assert_eq!(p.apart(&changed), [Ok(0); 2]);
+                let [ours, native] = spd_dumps();
+                assert_eq!((native[16 + 4], &ours), (3, &native));
+
+                assert_eq!(p.apart(&about(SADB_X_DELFLOW, of(3, 0))), [Ok(0); 2]);
+                assert_eq!(spd_dumps(), [vec![], native]);
+                let end = about(SADB_X_DELFLOW, of(3, SADB_X_POLICYFLAGS_POLICY));
+                assert_eq!(p.apart(&end), [Ok(gone), Ok(0)]);
+                assert_eq!(spd_dumps(), [vec![], vec![]]);
+            }
+            p.close();
             teardown();
         }
 
@@ -5906,11 +5971,12 @@ mod tests {
                     0 => about_an_sa(&mut r),
                     _ => about_a_flow(&mut r),
                 };
-                if m[1] == SADB_FLUSH || !comparable(&m) {
+                let i = r.below(4) as usize;
+                if m[1] == SADB_FLUSH || !comparable(i, &m) {
                     continue;
                 }
                 n += 1;
-                let _ = p.send(r.below(4) as usize, &m, "a generated message");
+                let _ = p.send(i, &m, "a generated message");
             }
             for name in [
                 &[][..],
@@ -6116,6 +6182,7 @@ mod tests {
                 let mut r = Rng(seed);
                 let (mut answered, mut refused, mut n) = (0, 0, 0);
                 let mut done = [0; SADB_MAX as usize + 1];
+                let mut left = std::collections::BTreeMap::new();
                 while n < 6_000 {
                     let m = match r.below(10) {
                         0 => handled(&mut r),
@@ -6123,11 +6190,15 @@ mod tests {
                         3 | 4 => about_a_flow(&mut r),
                         _ => about_an_sa(&mut r),
                     };
-                    if !comparable(&m) {
+                    let i = r.below(4) as usize;
+                    if !comparable(i, &m) {
+                        let h = parser::pfkeyv2_parsemessage(&m, PID).expect("a request");
+                        if let Some(row) = mended(i, &h) {
+                            *left.entry(row).or_insert(0) += 1;
+                        }
                         continue;
                     }
                     n += 1;
-                    let i = r.below(4) as usize;
                     let o = p.send(i, &m, "a generated message");
                     match o.0 {
                         Ok(()) => answered += 1,
@@ -6157,6 +6228,8 @@ mod tests {
                 ] {
                     assert!(done[usize::from(ty)] >= 40, "type {ty}: {done:?}");
                 }
+                // Each mended bug of the flows was met, and only those were left out for one.
+                assert!(left.keys().eq(&MENDED), "{left:?}");
                 p.close();
             }
             teardown();

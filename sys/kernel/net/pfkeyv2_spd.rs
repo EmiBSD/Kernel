@@ -165,9 +165,12 @@
 //! it for anybody, whose message then ends in zeros and tells their length
 //! (docs/OPENBSD_BUGS.md row 910, decision 69).
 //!
-//! A flow that is there loses its mark of a static rule when it is changed, by a request that
-//! has the mark too (docs/OPENBSD_BUGS.md row 911), and it is deleted when the request that
-//! changes it is refused for its type of flow or its identities (row 912), as in the C. So is
+//! A flow that is changed is a static one if the request says so, as a new one: the C forgets it,
+//! so a static flow changed by a static request may then be changed or deleted by any
+//! (docs/OPENBSD_BUGS.md row 911, decision 69).
+//!
+//! A flow that is there is deleted when the request that changes it is refused for its type of
+//! flow or its identities (docs/OPENBSD_BUGS.md row 912), as in the C. So is
 //! a `SADB_X_ADDFLOW` for TCP signatures whose addresses are of family 0 taken for the flow of
 //! every packet of its routing domain, in and out, that no other flow matches; while that one is
 //! there, no dump of the flows gets to its end (row 913).
@@ -372,8 +375,7 @@ pub(super) fn pfkeyv2_flow<'a>(
         };
         match requested_policy(request, satype) {
             Ok(n) => {
-                // The flags too are what a new search starts from (row 911).
-                *ipo.n.get_mut(net) = IpoN { ipo_flags: 0, ..n };
+                *ipo.n.get_mut(net) = n;
                 ipsec_policy_changed(net, &ipo);
                 Ok(())
             }
@@ -1090,15 +1092,18 @@ mod tests {
         p.echoed(ask.del(&p));
         assert_eq!(policies(0), [policy(USE, IPSP_POLICY_STATIC)]);
 
-        // Changed by a static one, it is static no more (docs/OPENBSD_BUGS.md row 911).
-        p.echoed(ask.of_type(REQUIRE).with(STATIC).add(&p));
-        assert_eq!(policies(0), [policy(REQUIRE, 0)]);
-        p.echoed(ask.del(&p));
-        assert!(policies(0).is_empty());
-
-        p.echoed(ask.with(STATIC).add(&p));
-        p.echoed(ask.with(STATIC).del(&p));
-        assert!(policies(0).is_empty());
+        // Changed by a static one, it is static still (docs/OPENBSD_BUGS.md row 911), and one that
+        // was not is from then on.
+        for first in [STATIC, 0] {
+            p.echoed(ask.with(first).add(&p));
+            p.echoed(ask.of_type(REQUIRE).with(STATIC).add(&p));
+            assert_eq!(policies(0), [policy(REQUIRE, IPSP_POLICY_STATIC)]);
+            p.echoed(ask.add(&p));
+            p.echoed(ask.del(&p));
+            assert_eq!(policies(0), [policy(REQUIRE, IPSP_POLICY_STATIC)]);
+            p.echoed(ask.with(STATIC).del(&p));
+            assert!(policies(0).is_empty());
+        }
         p.done();
     }
 
