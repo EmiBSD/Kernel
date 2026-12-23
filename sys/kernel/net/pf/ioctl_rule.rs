@@ -91,7 +91,8 @@
 //! - `pf_validate_range` takes the ports in host order; its callers know which theirs are.
 //! - `struct pf_trans`, a type tag over a union, is an enum in its list's node; its drop is
 //!   `pf_free_trans` with `pf_cleanup_tgetrule`, and an unknown type cannot exist. The rule a
-//!   walk goes on from is a handle, so it is never freed memory.
+//!   walk goes on from is a handle, so it is never freed memory; that one and the anchor's
+//!   have their types erased, or the pinned items' types would pin the node with them.
 //! - `pfioctl_rw`, the list, the counts and the next ticket are one [`PF_IOCTL`]: the lock owns
 //!   what it guards.
 
@@ -99,7 +100,7 @@ use core::sync::atomic::Ordering;
 
 use ::crypto::hash::md5::Md5Ctx;
 use hal::mem::malloc::{M_WAITOK, MBox};
-use hal::mem::pool::{PR_WAITOK, PoolArc};
+use hal::mem::pool::{AnyArc, PR_WAITOK, PoolArc};
 use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::Rwlocked;
 use libkern::string::strlcpy::strlcpy;
@@ -132,8 +133,8 @@ use crate::net::pf::pf_ruleset::{
 };
 use crate::net::pf::pf_table_ioctl::pfr_attach_table;
 use crate::net::pf::pfvar::{
-    M_PF, PF_QUEUES_INACTIVE, PF_RULE_PL, PF_STATUS, PfAddrHandle, PfAnchorRef, PfName, PfPool,
-    PfRule, PfRuleHandles, PfRuleRef, PfRuleset, PfiKifRef, cstr, pf_rule_link,
+    M_PF, PF_QUEUES_INACTIVE, PF_RULE_PL, PF_STATUS, PfAddrHandle, PfAnchor, PfAnchorRef, PfName,
+    PfPool, PfRule, PfRuleHandles, PfRuleRef, PfRuleset, PfiKifRef, cstr, pf_rule_link,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
 use crate::net::pf::rule::{pf_calc_skip_steps, pf_rm_rule, pf_tbladdr_copyout, pf_tbladdr_setup};
@@ -568,7 +569,7 @@ pub fn pf_rule_append(w: &mut PfWrite, rs: &PfAnchorRef, rule: &PfRuleRef) {
 /// anchor is not where the rule's `../` say.
 pub fn pf_rule_copyout(
     w: &PfWrite,
-    rs: &PfAnchorRef,
+    rs: &PfAnchor,
     rule: &PfRule,
     clear: bool,
     pr: &mut PfiocRule,
@@ -792,15 +793,55 @@ pub fn pf_calc_chksum(w: &PfWrite, rs: &PfRuleset) {
 
 /// What a transaction of `/dev/pf` is (`pft_type` and the union it tells apart).
 pub enum PfTransKind {
-    /// `PF_TRANS_GETRULE`: a walk of `DIOCGETRULE`.
-    GetRule {
-        /// `pftgr_anchor`: whose rules, the main ruleset's anchor included.
-        anchor: PfAnchorRef,
-        /// `pftgr_version`: `rules.active.version` when the walk began.
-        version: u32,
-        /// `pftgr_rule`: the rule the next call answers; `None` after the last one.
-        rule: Option<PfRuleRef>,
-    },
+    /// `PF_TRANS_GETRULE`.
+    GetRule(PfRuleWalk),
+}
+
+/// A walk of `DIOCGETRULE` over the active rules of a ruleset. Its handles have their types
+/// erased: a typed one of a pinned item would pin the transaction it is in, which its list
+/// (`MBox`es, each owning the next) has to change.
+pub struct PfRuleWalk {
+    /// `pftgr_anchor`: whose rules, the main ruleset's anchor included.
+    anchor: AnyArc,
+    /// `pftgr_version`: `rules.active.version` when the walk began.
+    version: u32,
+    /// `pftgr_rule`: the rule the next call answers; `None` after the last one.
+    rule: Option<AnyArc>,
+}
+
+impl PfRuleWalk {
+    /// `pf_init_tgetrule`: a walk of the rules of `anchor`, of the version `version`, from
+    /// `rule` on.
+    pub fn new(anchor: PfAnchorRef, version: u32, rule: Option<PfRuleRef>) -> Self {
+        Self {
+            anchor: PoolArc::erase(anchor),
+            version,
+            rule: rule.map(PoolArc::erase),
+        }
+    }
+
+    /// The anchor whose rules these are.
+    pub fn anchor(&self) -> &PfAnchor {
+        match self.anchor.downcast_ref() {
+            Some(anchor) => anchor,
+            None => kpanic(format_args!("pf: a walk of no anchor")),
+        }
+    }
+
+    /// The version of the rules when the walk began.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// The rule the next call answers.
+    pub fn rule(&self) -> Option<&PfRule> {
+        self.rule.as_ref()?.downcast_ref()
+    }
+
+    /// The walk goes on from `rule`.
+    pub fn set_rule(&mut self, rule: Option<PfRuleRef>) {
+        self.rule = rule.map(PoolArc::erase);
+    }
 }
 
 /// `struct pf_trans`. Its drop is `pf_free_trans`.
@@ -814,9 +855,6 @@ pub struct PfTrans {
     /// `pft_type` and its union.
     pub kind: PfTransKind,
 }
-
-// Nothing is pinned in a transaction: its handles name items that are, elsewhere.
-impl Unpin for PfTrans {}
 
 /// Transactions, the latest first. The drop takes them one by one: 512 of them do not nest.
 pub struct PfTransList(Option<MBox<PfTrans>>);
@@ -955,8 +993,8 @@ pub fn pf_close_trans(unit: u32) {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `bsd`'s `both_copies_take_the_same_rules` and `both_copies_hash_the_same_rules` compare
-    // the copy-in, the checks and the checksum with the running copy's.
+    // `bsd`'s `both_copies_take_the_same_rules` compares the copy-in, the checks and the
+    // checksum with the running copy's.
 
     use std::boxed::Box;
     use std::vec::Vec;
@@ -1115,7 +1153,7 @@ mod tests {
         of
     }
 
-    fn copyout(rs: &PfAnchorRef, r: &PfRule, clear: bool) -> Result<Box<PfiocRule>, Errno> {
+    fn copyout(rs: &PfAnchor, r: &PfRule, clear: bool) -> Result<Box<PfiocRule>, Errno> {
         let mut pr = Box::new(zeroed::<PfiocRule>());
         pf_rule_copyout(&pf_lock(), rs, r, clear, &mut pr).map(|()| pr)
     }
@@ -1502,13 +1540,9 @@ mod tests {
         let (a, b) = (3 << CLONE_SHIFT, 5 << CLONE_SHIFT);
         let rs = pf_find_or_create_ruleset(&mut pf_lock(), b"walked").unwrap();
         add(&rs, &pass(), b"");
-        let walk = |rule| PfTransKind::GetRule {
-            anchor: rs.clone(),
-            version: 1,
-            rule,
-        };
+        let walk = || PfTransKind::GetRule(PfRuleWalk::new(rs.clone(), 1, None));
         let count = PoolArc::count(&rs);
-        let open = |unit| PF_IOCTL.write().open_trans(unit, walk(None));
+        let open = |unit| PF_IOCTL.write().open_trans(unit, walk());
 
         let (ta, tb) = (open(a).unwrap(), open(b).unwrap());
         assert_eq!(tb, ta + 1);
@@ -1516,12 +1550,13 @@ mod tests {
         {
             let mut g = PF_IOCTL.write();
             assert!(g.find_trans(b, ta).is_none());
-            let PfTransKind::GetRule { version, rule, .. } = &mut g.find_trans(a, ta).unwrap().kind;
-            assert_eq!(*version, 1);
+            let PfTransKind::GetRule(walk) = &mut g.find_trans(a, ta).unwrap().kind;
+            assert!(core::ptr::eq(walk.anchor(), &*rs) && walk.rule().is_none());
+            assert_eq!(walk.version(), 1);
             // The walk goes on where the last call left it.
             let w = pf_lock();
             let q = &rs.ruleset.queues[1];
-            *rule = PoolArc::from_ref(q.first(&*w).unwrap());
+            walk.set_rule(PoolArc::from_ref(q.first(&*w).unwrap()));
             drop(w);
             assert!(!g.rollback_trans(b, ta));
             assert!(g.rollback_trans(b, tb));
@@ -1532,8 +1567,8 @@ mod tests {
         let v = pf_begin_rules(&mut pf_lock(), b"walked").unwrap();
         {
             let mut g = PF_IOCTL.write();
-            let PfTransKind::GetRule { rule, .. } = &g.find_trans(a, ta).unwrap().kind;
-            let rule = rule.as_ref().unwrap();
+            let PfTransKind::GetRule(walk) = &g.find_trans(a, ta).unwrap().kind;
+            let rule = walk.rule().unwrap();
             assert!(!rule.entries.is_linked());
             assert_eq!(rule.nr.get(), u32::MAX);
         }

@@ -17842,7 +17842,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_init_tgetrule"
-native = ["PfIoctl::open_trans", "PfTransKind", "sys/bsd/net/pf_ioctl.rs::pf_init_tgetrule"]
+native = ["PfIoctl::open_trans", "PfRuleWalk::new", "sys/bsd/net/pf_ioctl.rs::pf_init_tgetrule"]
 kind = "merged"
 
 [[module.fn]]

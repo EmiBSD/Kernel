@@ -425,7 +425,7 @@ fn join(base: &[u8], name: &[u8]) -> Option<MArray<u8>> {
 /// into `call`, as [`pf_anchor_setup`] was given it; empty when it calls none. `EBUSY`, the
 /// errno the C's caller gives its 1, when the anchor is not where the rule's `../` say.
 pub fn pf_anchor_copyout(
-    rs: &PfAnchorRef,
+    rs: &PfAnchor,
     r: &PfRule,
     call: &mut [u8; PATH_MAX],
 ) -> Result<(), Errno> {
