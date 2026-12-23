@@ -863,3 +863,5 @@ metadata:
 - (N8.7 P) An "overflow evaluating" or a compiler panic after a deep generic chain is wired into the image: `#![recursion_limit = "256"]` goes into every bench and test root as well as the crate's, since each is its own crate; and an incremental cache made before can keep the panic (`rm` that crate's incremental directory).
 - (N8.7 P) Killing `cargo` leaves its `rustc` (parent 1) at work: end it too, after `lsof -a -p PID -d cwd` says it is your worktree's.
 - Try a hold's script before its turn with a lock directory of its own and stand-ins for each program (one that hangs, one that fails, one mutant that lives): the limits, the trap and the count are then known to work. (N8.9c, `hold2.sh`)
+- `EMIBSD_CPU=neoverse-n2,sve=off` boots a CPU with pointer authentication (EPAC2, FPAC, GPI) and BTI; the default cortex-a72 has neither, so a green smoke says nothing of them. (N8 PAuth keys)
+- An on-image mutant should leave the system able to log in, or it proves only that the boot dies: break the generic key (no program of the image uses `PACGA`), not the instruction key that signs every return. (N8 PAuth keys)

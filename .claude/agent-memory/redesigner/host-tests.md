@@ -716,3 +716,5 @@ metadata:
 - (N8.7 P) Taking away a `#[cfg(feature)] { .. }` block takes away a scope too: a handle it dropped now lives to the end of the test, and the count at the end is one too high.
 - A test that a thread waits for a lock sends on a channel when the thread starts, sleeps, and asserts `!thread.is_finished()` before the stores: without both, a thread that starts late passes with the lock removed. (N8.9c)
 - A function whose sleeps hide a race is easier to test split where the race lands (`process_copy`, `process_show`): the test does the sibling's call between the halves, with no second thread. (N8.9c)
+- A test that needs `hw_vendor` or `hw_prod` set races the tests that read them: split the decision into a function that takes them as arguments (`mask_pauth`). (N8 PAuth keys)
+- A pmap of the recorded pool gives no `get_mut`: what its drop does is tested as a private method on a `ManuallyDrop<Pmap>` of no pool. (N8 PAuth keys)
