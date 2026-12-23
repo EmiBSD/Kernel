@@ -83,8 +83,10 @@
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
 //!   the anchor a transaction's rules made outlives it (873); above `securelevel` 1 the ioctls of settings answer
-//!   0 and stage what no commit may apply (875); `DIOCCHANGERULE` takes an operand of no kind
-//!   (876).
+//!   0 and stage what no commit may apply (875, decision 71).
+//! - `DIOCCHANGERULE` refuses a rule whose source or destination is of no kind (`PF_ADDR_NONE`),
+//!   as `DIOCADDRULE` does; the C's takes it, and it matches every address (OPENBSD_BUGS 876,
+//!   decision 71).
 //!
 //! ## Redesign
 //! - The two lists of commands `pfioctl` opens with are one table, a row per command.
@@ -582,10 +584,17 @@ fn answer_exists(rule: &PfRuleWire) -> Result<(), Errno> {
 }
 
 /// What `DIOCADDRULE` and `DIOCCHANGERULE` ask of a rule copied in: families pf can match and
-/// translate, and a direction when it routes.
+/// translate, a source and a destination of some kind (the C's `DIOCCHANGERULE` does not ask,
+/// OPENBSD_BUGS 876), and a direction when it routes.
 fn makes_sense(new: &PfRuleNew) -> Result<(), Errno> {
     let rule = new.wire();
     pf_rule_checkaf(rule)?;
+    if [&rule.src, &rule.dst]
+        .iter()
+        .any(|a| a.addr.type_ == PF_ADDR_NONE)
+    {
+        return Err(Errno::EINVAL);
+    }
     if rule.rt != 0 && rule.direction == 0 {
         return Err(Errno::EINVAL);
     }
@@ -600,13 +609,6 @@ fn rule_add(who: &PfCaller, pr: &mut PfiocRule) -> Result<(), Errno> {
     let mut new = pf_rule_copyin(&pr.rule)?;
     answer_exists(&pr.rule)?;
     makes_sense(&new)?;
-    let rule = new.wire();
-    if [&rule.src, &rule.dst]
-        .iter()
-        .any(|a| a.addr.type_ == PF_ADDR_NONE)
-    {
-        return Err(Errno::EINVAL);
-    }
     new.set_owner(who.uid, who.pid);
 
     under_net(|w, net| {
@@ -1838,6 +1840,8 @@ mod tests {
                 ),
                 (|pr| pr.rule.rtableid = 200, Errno::EBUSY),
                 (|pr| pr.rule.rule_flag |= PFRULE_AFTO, Errno::EPFNOSUPPORT),
+                (|pr| pr.rule.src.addr.type_ = PF_ADDR_NONE, Errno::EINVAL),
+                (|pr| pr.rule.dst.addr.type_ = PF_ADDR_NONE, Errno::EINVAL),
                 (|pr| pr.rule.rt = PF_ROUTETO, Errno::EINVAL),
                 (|pr| pr.anchor = name("none"), Errno::EINVAL),
                 (|pr| pr.ticket = pr.ticket.wrapping_add(1), Errno::EINVAL),
@@ -1863,8 +1867,16 @@ mod tests {
         let mut pr = rule(anchor, 0, label);
         pr.action = PF_CHANGE_GET_TICKET;
         run(DIOCCHANGERULE, &mut *pr)?;
-        // An address of no kind is not refused here (`docs/OPENBSD_BUGS.md` 876).
-        pr.rule.src.addr.type_ = PF_ADDR_NONE;
+        // An address of no kind is refused with nothing changed, but by a removal, which looks
+        // at no rule (`docs/OPENBSD_BUGS.md` 876).
+        if action != PF_CHANGE_REMOVE {
+            let before = labels(anchor);
+            (pr.action, pr.nr) = (action, nr);
+            let kind = core::mem::replace(&mut pr.rule.src.addr.type_, PF_ADDR_NONE);
+            assert_eq!(run(DIOCCHANGERULE, &mut *pr), Err(Errno::EINVAL));
+            pr.rule.src.addr.type_ = kind;
+            assert_eq!(labels(anchor), before);
+        }
         (pr.action, pr.nr) = (action, nr);
         run(DIOCCHANGERULE, &mut *pr)?;
         // The ticket is good for one change.
