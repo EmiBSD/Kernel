@@ -15,11 +15,11 @@ tables, queues, normaliser, states, interfaces and fingerprints (5a-5f), its rul
 SYN cookies and tracking (5g2), `/dev/pf` (5h), pflog and pflow (5i), pfsync whole (5j); IPsec whole: SAs,
 policies, ESP, AH, IPComp, enc(4), input and output (6b, 6c), PF_KEY (6a, 6d). More smokes of both (0b2).
 C bugs found: OPENBSD_BUGS 472-951.
-Next: under way 5g2's ICMP and `pf_test`, decision 69's fixes (NAT, PF_KEY, core dumps), N8.7's first steps
+Next: under way 5g2's ICMP and `pf_test`, decision 69's fixes (NAT, PF_KEY; core dumps in), N8.7's first steps
 (T, K, R on `n8/7-flip`). Then N8.7 (the flip), 9c (pledge), the close. Up to eight agents at once.
 Decisions 60 to 69 settle the C's bugs.
 Owed at the N8 close: the IDIOMS line for the dev-only inline, the dev image size against N7,
-`tcpbench` with pf enabled, `namei.unveil-3`'s OPS, `kernel` in the diagnostic test recipe, clippy's
+`tcpbench` with pf enabled, `namei.unveil-3`'s OPS, `kernel` in the diagnostic test recipe (77 fixtures of fs and net::radix fail there), clippy's
 findings in merged files. Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE
 0.2); a lineage form for C-only files; acpibtn(4); `nfs.timer.16q`; N12's `nullsys` items.
 <!-- lz:begin -->
