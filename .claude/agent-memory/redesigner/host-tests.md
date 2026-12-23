@@ -717,3 +717,5 @@ metadata:
 - A test that a thread waits for a lock sends on a channel when the thread starts, sleeps, and asserts `!thread.is_finished()` before the stores: without both, a thread that starts late passes with the lock removed. (N8.9c)
 - A function whose sleeps hide a race is easier to test split where the race lands (`process_copy`, `process_show`): the test does the sibling's call between the halves, with no second thread. (N8.9c)
 - When a double that always answered yes gives way to the real check, a test's set-up can break the rule itself (exec's test unveiled a path after pledging to "exec"), and a state that the double did not set shows (UF_PLEDGED on a descriptor made under `with_pledge`): look at each test's set-up, not only at its assertions. (N8.9c)
+- A test that lowers `testutil::set_test_maxfiles` to reach a limit derived from it opens its files first: the same number bounds the open files (ENFILE from the next kqueue). (N8h.L)
+- A connection a test takes from `queued_first()` is still on its listener's queue: `testtcp::close` cannot free it, and what its buffers count stays; `soqremque(&child, Onq::Q)` first, as accept(2) does. (N8h.L)
