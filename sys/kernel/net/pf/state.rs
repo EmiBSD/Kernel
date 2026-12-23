@@ -930,7 +930,9 @@ pub(crate) enum PfKeyFree {
     Yes,
     /// Of one of them, and not of another.
     Some,
-    /// Of none.
+    /// Of none, which only the insertion minds.
+    Refused,
+    /// An answer to it would belong to another state.
     No,
 }
 
@@ -970,12 +972,13 @@ pub(crate) fn pf_state_key_free<W: Witness + ?Sized>(
             {
                 refused |= 1 << i;
             }
-            all != 0 && refused == all
+            false
         }
     });
     match refused {
         _ if taken => PfKeyFree::No,
         0 => PfKeyFree::Yes,
+        _ if refused == all => PfKeyFree::Refused,
         _ => PfKeyFree::Some,
     }
 }

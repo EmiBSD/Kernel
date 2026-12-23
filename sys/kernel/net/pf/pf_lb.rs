@@ -178,10 +178,10 @@
 //!   still where the search has no port to choose, under `static-port` and in a protocol
 //!   without ports, and for one port of a `match` rule. That rule cannot know whether the state
 //!   will be of the packet's interface alone (`if-bound`) or of any: of more ports it gives one
-//!   that is free for both, or else the first that is free for either, which the insertion may
-//!   still refuse, and none when each is refused for both. There, with a last rule that makes no
-//!   state, the C passes the packet or answers it, and this drops it. Of `af-to` a `match` rule asks the same,
-//!   for one port too. A last rule that keeps no state asks nothing of the insertion.
+//!   that is free for both, or else the first that is free for either, or else the C's, which
+//!   the insertion alone minds: a later rule may translate the packet again, or make no state.
+//!   Of `af-to` a `match` rule asks more: a port that the insertion refuses for both is none, as
+//!   for the last rule. A last rule that keeps no state asks nothing of the insertion.
 //! - `least-states` passes over a network of its table whole and goes on to the next entry
 //!   (decision 70, `docs/OPENBSD_BUGS.md` 990): only the entry of an address itself counts
 //!   states, so a network gives none. In the C it looks like the least loaded and ends the pick
@@ -1085,8 +1085,9 @@ fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCo
 /// the routing domain `rdomain`, network order: from one at random up, then from there down. The
 /// packet's own port, if it is free, without a range. A state has a port when an answer from
 /// `far` would reach it, or when the insertion of the packet's state would find it in the way
-/// ([`pf_state_key_free`]); a port that only one of the two states a `match` rule's packet may get
-/// can have is the last choice. [`PfNoAddr`] when no address can have a port of the range, since
+/// ([`pf_state_key_free`]). For a `nat-to` of a `match` rule, whose packet may get one of two
+/// states, or none, or another translation, a port that only one of the two can have is the second
+/// choice, and one that neither can the last. [`PfNoAddr`] when no address can have a port of the range, since
 /// dynamic use may take none of them (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
@@ -1152,7 +1153,8 @@ fn free_port(
         key.hash = pf_pkt_hash(key.af, key.proto, a, b, ap, bp);
         pf_state_key_free(&*states, &key, dir, kifs, pd.dir)
     };
-    let mut alone = |port| Ok((free(port) != PfKeyFree::No).then_some(port));
+    let mut alone =
+        |port| Ok(matches!(free(port), PfKeyFree::Yes | PfKeyFree::Some).then_some(port));
     let (low, high) = match ports {
         None => return alone(pd.nsport),
         Some((low, high)) if low == high => return alone(htons(low)),
@@ -1163,6 +1165,9 @@ fn free_port(
     let mut any = false;
     // The first that one of the two interfaces of a `match` rule's state could have.
     let mut perhaps = None;
+    // The first that neither could: the one the C gives, whose insertion then refuses the state,
+    // unless a later rule gives the packet another source or makes none.
+    let mut refused = None;
     let port = (cut..=high).chain((low..cut).rev()).find(|&port| {
         let kept = in_baddynamic(port, u16::from(pd.proto));
         any |= !kept;
@@ -1170,11 +1175,12 @@ fn free_port(
         match free(htons(port)) {
             PfKeyFree::Yes => return !kept,
             PfKeyFree::Some if !kept => perhaps = perhaps.or(Some(port)),
-            PfKeyFree::Some | PfKeyFree::No => {}
+            PfKeyFree::Refused if by_match && !afto && !kept => refused = refused.or(Some(port)),
+            _ => {}
         }
         false
     });
-    match port.or(perhaps) {
+    match port.or(perhaps).or(refused) {
         // Another address has the same range (`docs/OPENBSD_BUGS.md` 731).
         None if !any => Err(PfNoAddr),
         port => Ok(port.map(htons)),
@@ -3732,14 +3738,13 @@ mod tests {
 
     /// The same for `match .. nat-to` over two ports (`docs/OPENBSD_BUGS.md` 992): the rule that
     /// makes the state comes later and says whether it is of the interface alone. A port that is
-    /// free for both comes first, one that is free for either is given, which only the insertion
-    /// can tell, and none when both are refused for both.
+    /// free for both comes first, then one that is free for either, then the C's: whether it will
+    /// do only the insertion can tell.
     #[test]
     fn a_match_rule_gives_a_port_free_for_either_state() {
         let k = World::new();
-        let (yes, no, late) = (
+        let (yes, late) = (
             (PF_PASS, PFRES_MATCH, true),
-            (PF_DROP, PFRES_TRANSLATE, false),
             (PF_DROP, PFRES_STATEINS, false),
         );
         let keep = |bound: bool| {
@@ -3761,7 +3766,7 @@ mod tests {
             (&[(4000, em0), (4000, any), (4001, any)], yes, late),
             (&[(4000, em0), (4001, em0)], late, yes),
             (&[(4000, any), (4001, any)], yes, late),
-            (&all[..], no, no),
+            (&all[..], late, late),
         ] {
             for (dir, last, want) in [
                 (PF_OUT, em0, bound),
@@ -3787,6 +3792,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a `match .. nat-to` gives is no reason to drop a packet that needs none of it
+    /// (`docs/OPENBSD_BUGS.md` 992): with both ports refused, a later rule that translates the
+    /// packet to another address passes it with a state, and one that makes none passes it as it
+    /// is or blocks it for its own reason. A port that an answer would find taken is not given,
+    /// as in the C, whatever comes later.
+    #[test]
+    fn a_match_rule_s_port_waits_for_the_last_rule() {
+        let k = World::new();
+        let to = [8, 8, 8, 8];
+        let keep = || pass().state(PF_STATE_NORMAL);
+        for dir in [PF_OUT, PF_IN] {
+            for (what, last, want) in [
+                (
+                    "nat-to another",
+                    keep().nat([10, 0, 0, 3], 0),
+                    (PF_PASS, PFRES_MATCH, true),
+                ),
+                ("no state", pass(), (PF_PASS, PFRES_MATCH, false)),
+                ("block", block(), (PF_DROP, PFRES_MATCH, false)),
+                ("a state", keep(), (PF_DROP, PFRES_STATEINS, false)),
+            ] {
+                for (i, port) in (5000..).zip([4000, 4001]) {
+                    let own = datagram(pf4([10, 0, 0, 1]), pf4(to), AF_INET, [port, 53]);
+                    let other = keep().nat([10, 0, 0, 2], 0);
+                    load(b"", &[other.with(|w| w.nat.proxy_port = [i; 2])]);
+                    assert_eq!(judge(&k.kif, dir, &own), (PF_PASS, PFRES_MATCH, true));
+                    unload(b"");
+                }
+                load(b"", &[nat_to(matching(), [4000, 4001]), last]);
+                assert_eq!(judge(&k.kif, dir, &asks(1, to)), want, "{what} {dir}");
+                teststate::end_all();
+                unload(b"");
+            }
+        }
+        // Both have an answer of another state's: no translation, whatever comes later.
+        for port in [4000, 4001] {
+            take(&k.kif, 1, port);
+        }
+        load(b"", &[nat_to(matching(), [4000, 4001]), pass()]);
+        let got = judge(&k.kif, PF_OUT, &asks(1, to));
+        assert_eq!(got, (PF_DROP, PFRES_TRANSLATE, false));
+        teststate::end_all();
+        unload(b"");
     }
 
     /// `docs/OPENBSD_BUGS.md` 970: a rule whose `rtable` is of another routing domain finds a port
