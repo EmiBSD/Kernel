@@ -18126,6 +18126,16 @@ lz = "sys/net/pf.rs::pf_anchor_stack_top"
 native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_top"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/pf.rs::bound_iface"
+native = ["new_state", "sys/bsd/net/pf.rs::bound_iface"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::state_inc_counters"
+native = ["fill_state", "sys/bsd/net/pf.rs::state_inc_counters"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/net/pf/hdr.rs"
 crate = "kernel"

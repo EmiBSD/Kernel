@@ -155,7 +155,7 @@ use crate::time::tc::getuptime;
 const MAXACKWINDOW: i32 = 0xffff + 1500;
 
 /// The TCP header's fields in [`PfPdescHdr::Tcp`](crate::net::pf::pd::PfPdescHdr::Tcp).
-const TH_SEQ: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_seq) as u8);
+pub(super) const TH_SEQ: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_seq) as u8);
 /// `th_ack`.
 const TH_ACKNO: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_ack) as u8);
 
@@ -1123,7 +1123,7 @@ pub fn pf_test_state(pd: &mut PfPdesc<'_>, stp: &mut Option<PfStateRef>, reason:
 }
 
 /// The protocol header of `pd` written back into the packet; `None` without an mbuf for it.
-fn write_back(pd: &mut PfPdesc<'_>) -> Option<()> {
+pub(super) fn write_back(pd: &mut PfPdesc<'_>) -> Option<()> {
     if pd.hdrlen == 0 {
         return Some(());
     }

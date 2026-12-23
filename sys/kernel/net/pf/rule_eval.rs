@@ -100,6 +100,18 @@
 //!   to its caller (`docs/OPENBSD_BUGS.md` 931).
 //! - A packet with no kif matches no rule and is dropped: the C reads through the null pointer.
 //!   pf_test drops such a packet before this.
+//! - There is one reason to drop, the caller's own: the C leaves the reasons found after the
+//!   walk in a variable of its own, and pflog's record says "match" (`docs/OPENBSD_BUGS.md` 932).
+//! - The keys of a state that is not made are given back: the C leaks them
+//!   (`docs/OPENBSD_BUGS.md` 937).
+//! - A state has its `match` rules and its tag before it is in the table; the C writes them
+//!   after, when another CPU may have found it (`docs/OPENBSD_BUGS.md` 936).
+//! - A translated packet whose first mbuf cannot be made writable, or its header not written
+//!   back, for want of memory is dropped (`PFRES_MEMORY`), its state kept: the C ignores what
+//!   `m_copyback` answers and lets the packet go half translated.
+//! - pfsync(4)'s two calls, for a new state and to hold its packet back until the other
+//!   firewall has it, are written behind the crate's `pfsync` feature, off until N8.5j's last
+//!   run has the functions.
 //!
 //! ## Redesign
 //! - A `match` rule that translates changes the source nodes, the pools and perhaps the rules'
@@ -116,60 +128,103 @@
 //!   from the frame below, and no jump target is needed. It is left empty at the end, so that
 //!   it keeps no rule alive.
 //! - `arsm` and `aruleset`, which the C sets and never reads, are gone.
+//! - A state is made in steps that each own what they took ([`pf_create_state`]): a failure
+//!   drops the state and its keys with their handles, and one place gives back what the
+//!   limiters and the source nodes counted, as the C's `csfailed`.
+//! - What [`pf_test_rule`] finds is a value ([`PfTestOut`]) of handles, not four pointers
+//!   written through: its caller reads them after `PF_LOCK` is given back.
+//! - The answer of `synproxy` is in one function; the C has it twice, and the second copy is
+//!   never reached.
 
 use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
-use hal::ds::owned::{OwnedEntry, OwnedList};
+use hal::ds::owned::{Member, OwnedEntry, OwnedList, SecondaryEntry};
 use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::rwlock::Guarded;
 use hal::sync::smr;
+use sysdefs::base::endian::{htonl, ntohl, ntohs};
 use sysdefs::base::types::SaFamily;
 #[cfg(feature = "pflog")]
 use sysdefs::net::pfvar::PF_LOG_MATCHES;
 use sysdefs::net::pfvar::{
-    PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_NOROUTE, PF_ADDR_RANGE, PF_ADDR_RTLABEL,
-    PF_ADDR_TABLE, PF_ADDR_URPFFAILED, PF_ANCHOR_STACK_MAX, PF_IN, PF_LIMITER_BLOCK, PF_MATCH,
-    PF_OSFP_ANY, PF_PRIO_ZERO, PF_SKIP_AF, PF_SKIP_DIR, PF_SKIP_DST_ADDR, PF_SKIP_DST_PORT,
-    PF_SKIP_IFP, PF_SKIP_PROTO, PF_SKIP_RDOM, PF_SKIP_SRC_ADDR, PF_SKIP_SRC_PORT,
-    PF_SOURCELIM_ID_NONE, PF_STATELIM_ID_NONE, PFRES_MATCH, PFRES_MAXSTATES, PFRES_MEMORY,
-    PFRES_SRCLIMIT, PFRES_TRANSLATE, PFRULE_AFTO, PFRULE_FRAGMENT, PFRULE_ONCE, PFRULE_STATESLOPPY,
-    PfAddr, PfAddrWrapWire, PfRuleLimiter,
+    LCNT_STATES, PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_NOROUTE, PF_ADDR_RANGE,
+    PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_ADDR_URPFFAILED, PF_AFRT, PF_ANCHOR_STACK_MAX, PF_DROP,
+    PF_IN, PF_LIMITER_BLOCK, PF_LOG_ALL, PF_LOG_FORCE, PF_MATCH, PF_OSFP_ANY, PF_PASS, PF_PEER_DST,
+    PF_PEER_SRC, PF_PRIO_ZERO, PF_SK_STACK, PF_SK_WIRE, PF_SKIP_AF, PF_SKIP_DIR, PF_SKIP_DST_ADDR,
+    PF_SKIP_DST_PORT, PF_SKIP_IFP, PF_SKIP_PROTO, PF_SKIP_RDOM, PF_SKIP_SRC_ADDR, PF_SKIP_SRC_PORT,
+    PF_SN_NONE, PF_SOURCELIM_ID_NONE, PF_STATE_MODULATE, PF_STATE_SYNPROXY, PF_STATELIM_ID_NONE,
+    PF_SYNPROXY_DROP, PF_TCPS_PROXY_SRC, PF_WSCALE_MASK, PFOTHERS_NO_TRAFFIC, PFOTHERS_SINGLE,
+    PFRES_CONGEST, PFRES_IPOPTIONS, PFRES_MATCH, PFRES_MAXSTATES, PFRES_MEMORY, PFRES_NOROUTE,
+    PFRES_PROTCKSUM, PFRES_SRCLIMIT, PFRES_STATEINS, PFRES_SYNPROXY, PFRES_TRANSLATE, PFRULE_AFTO,
+    PFRULE_FRAGMENT, PFRULE_IFBOUND, PFRULE_NOSYNC, PFRULE_ONCE, PFRULE_PFLOW, PFRULE_RETURN,
+    PFRULE_RETURNICMP, PFRULE_RETURNRST, PFRULE_SRCTRACK, PFRULE_STATESLOPPY, PFSTATE_ALLOWOPTS,
+    PFSTATE_NOSYNC, PFSTATE_PFLOW, PFSTATE_SCRUB_TCP, PFSTATE_SLOPPY, PFTM_ICMP_FIRST_PACKET,
+    PFTM_OTHER_FIRST_PACKET, PFTM_TCP_FIRST_PACKET, PFTM_UDP_FIRST_PACKET, PFUDPS_NO_TRAFFIC,
+    PFUDPS_SINGLE, PfAddr, PfAddrWrapWire, PfRuleLimiter,
 };
-use sysdefs::netinet::icmp6::ND_NEIGHBOR_ADVERT;
+#[cfg(feature = "pfsync")]
+use sysdefs::net::pfvar::{PF_DEFER, PF_OUT};
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::netinet::icmp6::{ICMP6_ECHO_REQUEST, ND_NEIGHBOR_ADVERT, ND_REDIRECT};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
+use sysdefs::netinet::ip_icmp::icmp_infotype;
+use sysdefs::netinet::tcp::{TH_ACK, TH_FIN, TH_RST, TH_SYN};
+use sysdefs::netinet::tcp_fsm::{TCPS_CLOSED, TCPS_SYN_SENT};
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
-use crate::dev::rnd::arc4random_uniform;
-use crate::net::if_::if_get_smr;
+use crate::base::log::{LOG_ERR, LOG_NOTICE};
+use crate::dev::rnd::{arc4random, arc4random_uniform};
+use crate::net::if_::{if_congested, if_get_smr};
 #[cfg(feature = "pflog")]
 use crate::net::if_pflog::pflog_packet;
 use crate::net::mbuf::Mbuf;
+use crate::net::pf::cksum::pf_patch_32;
 use crate::net::pf::hdr::{pf_routable, pf_rtlabel_match};
-use crate::net::pf::limiter::{pf_source_find, pf_source_key, pf_sourcelim_find, pf_statelim_find};
-use crate::net::pf::pd::{PF_VPROTO_FRAGMENT, PfPdesc, reason_set};
+use crate::net::pf::limiter::{
+    pf_source_find, pf_source_key, pf_source_rele, pf_source_used, pf_sourcelim_find,
+    pf_statelim_find,
+};
+use crate::net::pf::pd::{PF_VPROTO_FRAGMENT, PfLoc, PfPdesc, reason_set};
 use crate::net::pf::pf_if::{pfi_kif_match, pfi_match_addr};
-use crate::net::pf::pf_lb::{PfSns, pf_get_transaddr, pf_translates};
+use crate::net::pf::pf_lb::{PfSns, pf_get_transaddr, pf_set_rt_ifp, pf_translates};
+use crate::net::pf::pf_norm::{pf_normalize_tcp_init, pf_normalize_tcp_stateful};
 use crate::net::pf::pf_osfp::{pf_osfp_fingerprint, pf_osfp_match};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_table::{pf_azero, pfr_match_addr};
 #[cfg(feature = "pflog")]
 use crate::net::pf::pfvar::PfAnchor;
 use crate::net::pf::pfvar::{
-    PF_MAIN_ANCHOR, PF_RULE_ITEM_PL, PfAddrHandle, PfAnchorRef, PfRule, PfRuleItem, PfRuleRef,
-    PfRuleSlist, PfiKif, pf_match_addr,
+    PF_MAIN_ANCHOR, PF_RULE_ITEM_PL, PF_SN_ITEM_PL, PF_STATUS, PFI_ALL, PfAddrHandle, PfAnchorRef,
+    PfRule, PfRuleItem, PfRuleRef, PfRuleSlist, PfSnItem, PfiKif, pf_match_addr,
 };
 use crate::net::pf::pfvar_priv::{
-    PF_LOCK, PfLimiterCounters, PfSource, PfSourceRef, PfSourcelim, PfSourcelimRef, PfStatelim,
-    PfStatelimRef, PfWrite,
+    PF_LOCK, PF_SOURCE_GC, PF_SOURCE_PL, PF_STATE_LINK_PL, PF_STATE_LINK_TYPE_SOURCELIM,
+    PF_STATE_LINK_TYPE_STATELIM, PF_STATE_PL, PfLimiterCounters, PfSource, PfSourceRef,
+    PfSourcelim, PfSourcelimRef, PfState, PfStateConf, PfStateHandles, PfStateLink, PfStateLinkage,
+    PfStateRef, PfStatelim, PfStatelimRef, PfWrite,
 };
-use crate::net::pf::rule::{pf_match_addr_range, pf_match_gid, pf_match_port, pf_match_uid};
-use crate::net::pf::rule_aux::{PfRuleActions, pf_match_tag, pf_rule_to_actions, pf_socket_lookup};
-use crate::net::pf::src_node::{pf_add_threshold, pf_check_threshold};
+use crate::net::pf::rule::{
+    PF_DEFAULT_RULE, pf_match_addr_range, pf_match_gid, pf_match_port, pf_match_uid,
+};
+use crate::net::pf::rule_aux::{
+    PfRuleActions, pf_calc_mss, pf_check_tcp_cksum, pf_get_mss, pf_get_wscale, pf_match_tag,
+    pf_rule_to_actions, pf_socket_lookup, pf_tcp_iss, pf_translate,
+};
+use crate::net::pf::src_node::{
+    count, pf_add_threshold, pf_check_threshold, pf_insert_src_node, pf_remove_src_node,
+    pf_src_tree_remove_state,
+};
+use crate::net::pf::state::{pf_set_protostate, pf_state_insert, pf_state_key_setup};
+use crate::net::pf::tag::pf_tag_ref;
+use crate::net::pf::track::{TH_SEQ, write_back};
+use crate::net::pf::translate::{PfTcpSeg, pf_icmp_mapping, pf_send_icmp, pf_send_tcp};
+use crate::net::pf_hooks::pf_tag_packet;
+use crate::net::rtable::rtable_l2;
+use crate::netinet::tcp_subr::TCP_MSSDFLT;
 use crate::proc::ProcGlue;
-use crate::time::tc::{getnsecuptime, gettime};
+use crate::time::tc::{getnsecuptime, gettime, getuptime};
 
 /// A counted handle of a thing pf's trees or lists lend: every one is an item of its pool.
 fn handle<T: Homed>(e: &T) -> PoolArc<T> {
@@ -347,6 +402,8 @@ pub struct PfTestCtx<'p, 'k> {
     pub icmp_dir: u8,
     /// `state_icmp`: the message keeps no state of its own.
     pub state_icmp: bool,
+    /// `virtual_type`: the type of the message's query, in network order.
+    pub virtual_type: u16,
     /// `tag`: the packet's pf tag; -1 until a rule asks for it or sets one.
     pub tag: i32,
     /// `rules`: the `match` rules that matched, the first one first.
@@ -374,6 +431,7 @@ impl<'p, 'k> PfTestCtx<'p, 'k> {
             icmpcode: 0,
             icmp_dir: 0,
             state_icmp: false,
+            virtual_type: 0,
             tag: -1,
             rules: OwnedList::new(),
             nr: None,
@@ -1038,5 +1096,739 @@ pub fn pf_match_rule<G: ProcGlue>(
     };
     walk.end(w);
     rv
+}
+
+/// What [`pf_test_rule`] tells its caller beside the verdict.
+#[derive(Default)]
+pub struct PfTestOut {
+    /// `*rm`: the rule that decided; none for the default rule.
+    pub r: Option<PfRuleRef>,
+    /// `*am`: the rule that calls the anchor `r` is in; none in the main ruleset.
+    pub a: Option<PfRuleRef>,
+    /// `*rsm`: the anchor whose ruleset `r` is in; none for the main ruleset.
+    pub ruleset: Option<PfAnchorRef>,
+    /// `*sm`: the state the packet made.
+    pub st: Option<PfStateRef>,
+}
+
+/// `pf_test_rule`: the verdict of the rules on the packet `pd`, which has no state (`PF_*`),
+/// and what it takes: the packet translated, tagged and logged, a state made for the packets
+/// to come, an answer sent for one that is refused. `reason` gets why, counted.
+///
+/// `nr`: the reader of the net cells that lends the packet's kif.
+pub fn pf_test_rule<G: ProcGlue>(
+    w: &mut PfWrite,
+    net: &NetHeld<'_>,
+    nr: &NetReader<'_>,
+    pd: &mut PfPdesc<'_>,
+    reason: &mut u16,
+) -> (u8, PfTestOut) {
+    let mut ctx = PfTestCtx::new(pd, reason);
+    if ctx.pd.dir == PF_IN && if_congested() {
+        ctx.reason_set(PFRES_CONGEST);
+        return (PF_DROP, PfTestOut::default());
+    }
+    ctx.map_icmp();
+
+    let rv = pf_match_rule::<G>(w, net, nr, &mut ctx);
+    let found = ctx.found.take();
+    let mut st = None;
+    let action = match rv {
+        PfTestRv::Fail => PF_DROP,
+        PfTestRv::Ok | PfTestRv::Quick => {
+            apply_rule::<G>(w, net, &mut ctx, found.as_ref(), &mut st)
+        }
+    };
+    let out = match found {
+        Some(f) => PfTestOut {
+            r: Some(f.r),
+            a: f.a,
+            ruleset: f.ruleset,
+            st,
+        },
+        None => PfTestOut {
+            st,
+            ..PfTestOut::default()
+        },
+    };
+    (action, out)
+}
+
+impl PfTestCtx<'_, '_> {
+    /// An ICMP or ICMPv6 message has its identifier and its query's type for ports, as in the
+    /// keys of its state.
+    fn map_icmp(&mut self) {
+        let pd = &mut *self.pd;
+        if !matches!(i32::from(pd.virtual_proto), IPPROTO_ICMP | IPPROTO_ICMPV6) {
+            return;
+        }
+        // Both headers begin with the type and the code.
+        self.icmptype = pd.ld8(PfLoc::Hdr(0));
+        self.icmpcode = pd.ld8(PfLoc::Hdr(1));
+        let map = pf_icmp_mapping(pd, self.icmptype);
+        self.state_icmp = map.other_state;
+        self.icmp_dir = map.icmp_dir;
+        self.virtual_type = map.virtual_type;
+        let (sport, dport) = if map.icmp_dir == PF_IN {
+            (map.virtual_id, map.virtual_type)
+        } else {
+            (map.virtual_type, map.virtual_id)
+        };
+        (pd.osport, pd.nsport) = (sport, sport);
+        (pd.odport, pd.ndport) = (dport, dport);
+    }
+}
+
+/// The second half of `pf_test_rule`: the rules are over, `found` is the last that matched (none:
+/// the default rule stands), and this does what it says.
+fn apply_rule<G: ProcGlue>(
+    w: &mut PfWrite,
+    net: &NetHeld<'_>,
+    ctx: &mut PfTestCtx<'_, '_>,
+    found: Option<&PfFound>,
+    st: &mut Option<PfStateRef>,
+) -> u8 {
+    let Some(r) = found.map(|f| &f.r).or(PF_DEFAULT_RULE.get()) else {
+        // pf is not attached.
+        return PF_DROP;
+    };
+
+    // apply actions for last matching pass/block rule
+    pf_rule_to_actions(r, &mut ctx.act);
+    if flag(r, PFRULE_AFTO) {
+        ctx.pd.naf = r.wire.naf;
+    }
+    if pf_get_transaddr(w, r, ctx.pd, &mut ctx.sns, &mut ctx.nr).is_err() {
+        ctx.reason_set(PFRES_TRANSLATE);
+        return PF_DROP;
+    }
+    ctx.reason_set(PFRES_MATCH);
+    #[cfg(feature = "pflog")]
+    {
+        let a = found.and_then(|f| f.a.as_deref());
+        let anchor = found.and_then(|f| f.ruleset.as_deref());
+        if r.wire.log != 0 {
+            pflog_packet::<G>(net, ctx.pd, PFRES_MATCH as u8, r, a, anchor, None);
+        }
+        if ctx.act.log & PF_LOG_MATCHES != 0 {
+            pf_log_matches::<G>(net, ctx.pd, r, a, anchor, &ctx.rules);
+        }
+    }
+
+    if r.wire.action == PF_DROP {
+        answer_refused(net, ctx, r);
+        return PF_DROP;
+    }
+
+    let rtableid = ctx.act.rtableid;
+    if let Some(m) = ctx.pd.m.as_deref() {
+        pf_tag_packet(m, ctx.tag, rtableid);
+    }
+    if rtableid >= 0 && rtable_l2(rtableid as u32) != u32::from(ctx.pd.rdomain) {
+        ctx.pd.destchg = 1;
+    }
+
+    if r.wire.action == PF_PASS && ctx.pd.badopts != 0 && r.wire.allow_opts == 0 {
+        ctx.reason_set(PFRES_IPOPTIONS);
+        if cfg!(feature = "pflog") {
+            ctx.pd.pflog |= PF_LOG_FORCE;
+        }
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!("dropping packet with ip/ipv6 options in pf_test_rule()"),
+        );
+        return PF_DROP;
+    }
+
+    if ctx.pd.virtual_proto == PF_VPROTO_FRAGMENT || ctx.state_icmp || r.wire.keep_state == 0 {
+        return PF_PASS;
+    }
+    keep_state(w, net, ctx, r, found, st)
+}
+
+/// The rule `r` keeps state: the packet's is made, and the packet leaves as the state says.
+fn keep_state(
+    w: &mut PfWrite,
+    net: &NetHeld<'_>,
+    ctx: &mut PfTestCtx<'_, '_>,
+    r: &PfRuleRef,
+    found: Option<&PfFound>,
+    out: &mut Option<PfStateRef>,
+) -> u8 {
+    if flag(r, PFRULE_SRCTRACK) {
+        let src = ctx.pd.ld_addr(ctx.pd.src);
+        let node = &mut ctx.sns[PF_SN_NONE];
+        if !pf_insert_src_node(w, node, r, PF_SN_NONE, ctx.pd.af, &src, None, None) {
+            ctx.reason_set(PFRES_SRCLIMIT);
+            return PF_DROP;
+        }
+    }
+    if r.wire.max_states != 0 && r.states_cur() >= r.wire.max_states {
+        count(&PF_STATUS.lcounters[LCNT_STATES]);
+        ctx.reason_set(PFRES_MAXSTATES);
+        return PF_DROP;
+    }
+
+    let mut rewrite = false;
+    let Some(st) = pf_create_state(w, ctx, r, found, &mut rewrite) else {
+        return PF_DROP;
+    };
+    let st = &*out.insert(st);
+
+    let pd = &mut *ctx.pd;
+    let tcp = i32::from(pd.proto) == IPPROTO_TCP;
+    if tcp && r.wire.keep_state == PF_STATE_SYNPROXY && pd.dir == PF_IN {
+        let action = pf_synproxy_ack(net, r, pd, st, &ctx.act, ctx.reason);
+        if action != PF_PASS {
+            return action; // PF_SYNPROXY_DROP
+        }
+    }
+
+    let (Some(skw), Some(sks)) = (st.key[PF_SK_WIRE].get(), st.key[PF_SK_STACK].get()) else {
+        kpanic(format_args!("pf_test_rule: a state without its keys"));
+    };
+    if !PoolArc::ptr_eq(sks, skw) {
+        // The packet goes on with the addresses of the far side.
+        let sk = if pd.dir == PF_IN { sks } else { skw };
+        let (s, d) = (usize::from(pd.sidx), usize::from(pd.didx));
+        let (s, d) = if pd.af == pd.naf { (s, d) } else { (d, s) };
+        if pd.make_writable().is_err() {
+            ctx.reason_set(PFRES_MEMORY);
+            return PF_DROP;
+        }
+        rewrite |= pf_translate(
+            pd,
+            &sk.addr[s],
+            sk.port[s],
+            &sk.addr[d],
+            sk.port[d],
+            ctx.virtual_type,
+            ctx.icmp_dir,
+        ) != 0;
+    }
+    let action = if rewrite && skw.af != sks.af {
+        PF_AFRT
+    } else {
+        PF_PASS
+    };
+
+    // copy back packet headers if needed
+    if rewrite && write_back(pd).is_none() {
+        ctx.reason_set(PFRES_MEMORY);
+        return PF_DROP;
+    }
+
+    #[cfg(feature = "pfsync")]
+    if st.state_flags() & PFSTATE_NOSYNC == 0
+        && pd.dir == PF_OUT
+        && crate::net::if_pfsync::pfsync_is_up()
+        // The state is wanted, but the packet waits until the partner firewall knows of it, so
+        // that the replies get through that one too.
+        && crate::net::if_pfsync::pfsync_defer(st, &mut pd.m)
+    {
+        return PF_DEFER;
+    }
+    action
+}
+
+/// The answer to a packet that the rule `r` refuses with one (`return`, `return-rst`,
+/// `return-icmp`): a RST to a TCP segment, an ICMP error to another packet, but to an ICMP
+/// error itself. None to a fragment.
+fn answer_refused(net: &NetHeld<'_>, ctx: &mut PfTestCtx<'_, '_>, r: &PfRule) {
+    let pd = &mut *ctx.pd;
+    if pd.virtual_proto == PF_VPROTO_FRAGMENT
+        || !flag(r, PFRULE_RETURNRST | PFRULE_RETURNICMP | PFRULE_RETURN)
+    {
+        return;
+    }
+    let proto = i32::from(pd.proto);
+    if proto == IPPROTO_TCP
+        && flag(r, PFRULE_RETURNRST | PFRULE_RETURN)
+        && pd.tcp().th_flags & TH_RST == 0
+    {
+        let len = (pd.tot_len as u32).wrapping_sub(pd.off);
+        let Some(m) = pd.m.as_deref() else {
+            return;
+        };
+        if pf_check_tcp_cksum(m, pd.off, len, pd.af) {
+            ctx.reason_set(PFRES_PROTCKSUM);
+            return;
+        }
+        let th = pd.tcp();
+        // A SYN and a FIN are one octet each.
+        let marks = u32::from(th.th_flags & TH_SYN != 0) + u32::from(th.th_flags & TH_FIN != 0);
+        let ack = ntohl(th.th_seq).wrapping_add(pd.p_len).wrapping_add(marks);
+        let rst = PfTcpSeg {
+            af: pd.af,
+            saddr: pd.ld_addr(pd.dst),
+            daddr: pd.ld_addr(pd.src),
+            sport: th.th_dport,
+            dport: th.th_sport,
+            seq: ntohl(th.th_ack),
+            ack,
+            flags: TH_RST | TH_ACK,
+            ttl: r.wire.return_ttl,
+            tag: true,
+            rdom: u32::from(pd.rdomain),
+            ..PfTcpSeg::default()
+        };
+        pf_send_tcp(Some(r), &rst, Some(&mut *ctx.reason));
+        return;
+    }
+    let what = match pd.af {
+        AF_INET if proto != IPPROTO_ICMP || icmp_infotype(ctx.icmptype) => r.wire.return_icmp,
+        AF_INET6
+            if proto != IPPROTO_ICMPV6
+                || (ctx.icmptype >= ICMP6_ECHO_REQUEST && ctx.icmptype != ND_REDIRECT) =>
+        {
+            r.wire.return_icmp6
+        }
+        _ => 0,
+    };
+    if what != 0
+        && let Some(m) = pd.m.as_deref_mut()
+    {
+        let [type_, code] = what.to_be_bytes();
+        let rdomain = u32::from(pd.rdomain);
+        pf_send_icmp(m, type_, code, 0, pd.af, Some(r), rdomain, net);
+    }
+}
+
+/// `pf_create_state`: the state of the packet of `ctx`, which `r` passes, in the state table;
+/// `found` as [`apply_rule`]'s. `rewrite` is set when the packet's header changed with it. None,
+/// with the reason, when the packet is dropped instead: then nothing is left of the state but
+/// what the marked places below say.
+fn pf_create_state(
+    w: &mut PfWrite,
+    ctx: &mut PfTestCtx<'_, '_>,
+    r: &PfRuleRef,
+    found: Option<&PfFound>,
+    rewrite: &mut bool,
+) -> Option<PfStateRef> {
+    let made = new_state(ctx, r, found);
+    if let Some(st) = &made {
+        let mut limits = found.map(PfFound::limits).unwrap_or_default();
+        if fill_state(w, ctx, r, st, &mut limits, rewrite).is_some() {
+            return made;
+        }
+        undo_limits(w, st, &limits);
+        pf_src_tree_remove_state(w, st);
+    } else {
+        ctx.reason_set(PFRES_MEMORY);
+    }
+    for sn in ctx.sns.iter().flatten() {
+        pf_remove_src_node(w, sn);
+    }
+    None
+}
+
+/// The limiters a state counts in, and its source in the second.
+#[derive(Default)]
+struct Limits {
+    statelim: Option<PfStatelimRef>,
+    sourcelim: Option<PfSourcelimRef>,
+    source: Option<PfSourceRef>,
+}
+
+impl PfFound {
+    /// The limiters of a state of this rule.
+    fn limits(&self) -> Limits {
+        Limits {
+            statelim: self.statelim.clone(),
+            sourcelim: self.sourcelim.clone(),
+            source: self.source.clone(),
+        }
+    }
+}
+
+/// A state as the rule and the packet's direction have it, in no table; its first packet's
+/// `match` rules are its own from here on. None without memory.
+fn new_state(
+    ctx: &mut PfTestCtx<'_, '_>,
+    r: &PfRuleRef,
+    found: Option<&PfFound>,
+) -> Option<PfStateRef> {
+    let (pd, act) = (&*ctx.pd, &ctx.act);
+    let mut flags = act.flags;
+    for (on, f) in [
+        (r.wire.allow_opts != 0, PFSTATE_ALLOWOPTS),
+        (flag(r, PFRULE_STATESLOPPY), PFSTATE_SLOPPY),
+        (flag(r, PFRULE_PFLOW), PFSTATE_PFLOW),
+        (flag(r, PFRULE_NOSYNC), PFSTATE_NOSYNC),
+    ] {
+        if on {
+            flags |= f;
+        }
+    }
+    // Return traffic is routed normally.
+    let mut rtableid = [-1; 2];
+    rtableid[usize::from(pd.didx)] = act.rtableid;
+    let timeout = match i32::from(pd.proto) {
+        IPPROTO_TCP => PFTM_TCP_FIRST_PACKET,
+        IPPROTO_UDP => PFTM_UDP_FIRST_PACKET,
+        IPPROTO_ICMP | IPPROTO_ICMPV6 => PFTM_ICMP_FIRST_PACKET,
+        _ => PFTM_OTHER_FIRST_PACKET,
+    };
+    let now = getuptime() as i32;
+    let conf = PfStateConf {
+        direction: pd.dir,
+        creation: now,
+        rtableid,
+        qid: act.qid,
+        pqid: act.pqid,
+        tag: u16::try_from(ctx.tag).unwrap_or(0),
+        log: act.log & PF_LOG_ALL,
+        min_ttl: act.min_ttl,
+        set_tos: act.set_tos,
+        set_prio: act.set_prio,
+        max_mss: act.max_mss,
+        delay: act.delay,
+        statelim: found
+            .and_then(|f| f.statelim.as_ref())
+            .map_or(0, |l| l.pfstlim_id as u8),
+        sourcelim: found
+            .and_then(|f| f.sourcelim.as_ref())
+            .map_or(0, |l| l.pfsrlim_id as u8),
+    };
+    // A packet in evaluation has its kif ([`level`]).
+    let kif = match PFI_ALL.get() {
+        Some(all) if !flag(r, PFRULE_IFBOUND) => all.clone(),
+        _ => handle(pd.kif?),
+    };
+    let (natrule, rules) = (&ctx.nr, &mut ctx.rules);
+    let st = PF_STATE_PL.get_homed(PR_NOWAIT, || {
+        let h = PfStateHandles {
+            rule: r.clone(),
+            anchor: found.and_then(|f| f.a.clone()),
+            natrule: natrule.clone(),
+            kif,
+            match_rules: core::mem::replace(rules, OwnedList::new()),
+        };
+        PfState::new(conf, h, timeout as u8, flags)
+    })?;
+    st.expire.set(now);
+    Some(st)
+}
+
+/// The TCP numbers of a connection from its first segment, `pd`, which `modulate state` gives
+/// another sequence number.
+fn begin_tcp(w: &mut PfWrite, pd: &mut PfPdesc<'_>, r: &PfRule, st: &PfState, rewrite: &mut bool) {
+    let th = pd.tcp();
+    let (flags, seq, win) = (th.th_flags, ntohl(th.th_seq), ntohs(th.th_win));
+    let mut seqhi = seq.wrapping_add(pd.p_len).wrapping_add(1);
+    st.src.seqlo.set(seq);
+    if flags & (TH_SYN | TH_ACK) == TH_SYN && r.wire.keep_state == PF_STATE_MODULATE {
+        let diff = match pf_tcp_iss(w, pd).wrapping_sub(seq) {
+            0 => 1,
+            diff => diff,
+        };
+        st.src.seqdiff.set(diff);
+        pf_patch_32(pd, TH_SEQ, htonl(seq.wrapping_add(diff)));
+        *rewrite = true;
+    }
+    if flags & TH_SYN != 0 {
+        seqhi = seqhi.wrapping_add(1);
+        st.src.wscale.set(pf_get_wscale(pd));
+    }
+    // The window of the first segment is not scaled: as the scaled ones will be, rounded up.
+    let scale = st.src.wscale.get() & PF_WSCALE_MASK;
+    let win = (u32::from(win.max(1)) + (1 << scale) - 1) >> scale;
+    st.src.max_win.set(win as u16);
+    if flags & TH_FIN != 0 {
+        seqhi = seqhi.wrapping_add(1);
+    }
+    st.src.seqhi.set(seqhi);
+    st.dst.seqhi.set(1);
+    st.dst.max_win.set(1);
+    pf_set_protostate(st, PF_PEER_SRC, TCPS_SYN_SENT as u8);
+    pf_set_protostate(st, PF_PEER_DST, TCPS_CLOSED as u8);
+}
+
+/// Fills the state `st`, just made, from the packet, and puts it into the table; None, the
+/// reason set, where a step fails. `limits` gets the source the state counts in, when that is
+/// new too.
+fn fill_state(
+    w: &mut PfWrite,
+    ctx: &mut PfTestCtx<'_, '_>,
+    r: &PfRuleRef,
+    st: &PfStateRef,
+    limits: &mut Limits,
+    rewrite: &mut bool,
+) -> Option<()> {
+    match i32::from(ctx.pd.proto) {
+        IPPROTO_TCP => {
+            begin_tcp(w, ctx.pd, r, st, rewrite);
+            // As the C, before the steps that can fail, which do not give it back: only a state
+            // in the table does (`pf_set_protostate`). To count what is in the table alone, this
+            // line goes after `pf_state_insert` below (`docs/OPENBSD_BUGS.md` 930, open).
+            PF_STATUS.states_halfopen.fetch_add(1, Ordering::Relaxed);
+            normalize_first(ctx, st, rewrite)?;
+        }
+        IPPROTO_UDP => {
+            pf_set_protostate(st, PF_PEER_SRC, PFUDPS_SINGLE);
+            pf_set_protostate(st, PF_PEER_DST, PFUDPS_NO_TRAFFIC);
+        }
+        IPPROTO_ICMP | IPPROTO_ICMPV6 => {}
+        _ => {
+            pf_set_protostate(st, PF_PEER_SRC, PFOTHERS_SINGLE);
+            pf_set_protostate(st, PF_PEER_DST, PFOTHERS_NO_TRAFFIC);
+        }
+    }
+
+    let Ok([skw, sks]) = pf_state_key_setup(ctx.pd, ctx.act.rtableid) else {
+        return ctx.refuse(PFRES_MEMORY);
+    };
+    let src = ctx.pd.ld_addr(ctx.pd.src);
+    match pf_set_rt_ifp(w, r, &src, skw.af, &mut ctx.sns) {
+        Ok(Some(rt)) => st.set_rt(rt),
+        Ok(None) => {}
+        Err(_) => return ctx.refuse(PFRES_NOROUTE),
+    }
+    count_in_nodes(w, ctx, st)?;
+    if !count_in_statelim(w, st, limits) || !count_in_source(w, ctx.pd, st, limits) {
+        return ctx.refuse(PFRES_MEMORY);
+    }
+
+    #[cfg(feature = "pfsync")]
+    crate::net::if_pfsync::pfsync_init_state(st, &skw, 0);
+
+    if pf_state_insert(w, skw, sks, st).is_err() {
+        return ctx.refuse(PFRES_STATEINS);
+    }
+
+    // STATE_INC_COUNTERS
+    for rule in core::iter::once(&st.rule).chain(&st.anchor) {
+        rule.states_inc(w);
+        let tot = &rule.run.get(&**w).states_tot;
+        tot.set(tot.get().wrapping_add(1));
+    }
+    for ri in &st.match_rules {
+        ri.r.states_inc(w);
+    }
+    if st.conf.tag != 0 {
+        pf_tag_ref(st.conf.tag);
+    }
+    Some(())
+}
+
+impl PfTestCtx<'_, '_> {
+    /// The reason `x`, set and counted, and no state.
+    fn refuse(&mut self, x: u16) -> Option<()> {
+        self.reason_set(x);
+        None
+    }
+}
+
+/// The first segment through the normaliser, when the rule asks for `scrub (reassemble tcp)`.
+fn normalize_first(ctx: &mut PfTestCtx<'_, '_>, st: &PfState, rewrite: &mut bool) -> Option<()> {
+    if st.state_flags() & PFSTATE_SCRUB_TCP == 0 {
+        return Some(());
+    }
+    if pf_normalize_tcp_init(ctx.pd, &st.src).is_err() {
+        return ctx.refuse(PFRES_MEMORY);
+    }
+    if st.src.scrub.is_set()
+        && pf_normalize_tcp_stateful(ctx.pd, ctx.reason, st, &st.src, &st.dst, rewrite) != PF_PASS
+    {
+        // This really shouldn't happen!!!
+        dpfprintf(
+            LOG_ERR,
+            format_args!("pf_create_state: tcp normalize failed on first pkt"),
+        );
+        return None;
+    }
+    Some(())
+}
+
+/// The state counts in the packet's source nodes.
+fn count_in_nodes(w: &PfWrite, ctx: &mut PfTestCtx<'_, '_>, st: &PfState) -> Option<()> {
+    let mut nodes = OwnedList::new();
+    let mut all = true;
+    for sn in ctx.sns.iter().flatten() {
+        let Some(sni) = PF_SN_ITEM_PL.get(PR_NOWAIT, || PfSnItem::new(sn.clone())) else {
+            all = false;
+            break;
+        };
+        nodes.push(sni);
+        let states = &sn.run.get(&**w).states;
+        states.set(states.get().wrapping_add(1));
+    }
+    // Those counted, all or not: `pf_src_tree_remove_state` gives them back.
+    st.set_src_nodes(nodes);
+    if all {
+        Some(())
+    } else {
+        ctx.refuse(PFRES_MEMORY)
+    }
+}
+
+/// A link of `st`, on its own list, and its membership of a limiter's.
+fn link_state(w: &mut PfWrite, st: &PfStateRef, type_: u32) -> Option<Member<PfStateLinkage>> {
+    let pfl = PF_STATE_LINK_PL.get(PR_NOWAIT, || PfStateLink {
+        pfl_linkage: OwnedEntry::new(),
+        pfl_link: SecondaryEntry::new(),
+        pfl_state: st.clone(),
+        pfl_type: type_,
+    })?;
+    let links = st.linkage.get_mut(&mut **w);
+    links.push(pfl);
+    links.last().map(Member::counted)
+}
+
+/// The state counts in its state limiter, if it has one; `false` without memory.
+fn count_in_statelim(w: &mut PfWrite, st: &PfStateRef, limits: &Limits) -> bool {
+    let Some(lim) = &limits.statelim else {
+        return true;
+    };
+    let Some(link) = link_state(w, st, PF_STATE_LINK_TYPE_STATELIM) else {
+        return false;
+    };
+    let run = lim.run.get(&**w);
+    bump(&run.pfstlim_counters.admitted);
+    run.pfstlim_inuse
+        .set(run.pfstlim_inuse.get().wrapping_add(1));
+    let ts = &run.pfstlim_rate_ts;
+    ts.set(ts.get().wrapping_add(run.pfstlim_rate_token.get()));
+    lim.pfstlim_states.get_mut(&mut **w).push_tail(link);
+    true
+}
+
+/// The state counts in its source limiter, if it has one, and in the packet's source there,
+/// which is made when it is the first of that source; `false` without memory.
+fn count_in_source(
+    w: &mut PfWrite,
+    pd: &PfPdesc<'_>,
+    st: &PfStateRef,
+    limits: &mut Limits,
+) -> bool {
+    let Some(lim) = &limits.sourcelim else {
+        return true;
+    };
+    if limits.source.is_none() {
+        limits.source = new_source(w, pd, lim);
+    }
+    let Some(sr) = &limits.source else {
+        return false;
+    };
+    let Some(link) = link_state(w, st, PF_STATE_LINK_TYPE_SOURCELIM) else {
+        return false;
+    };
+    pf_source_used(w, sr);
+    bump(&sr.run.get(&**w).pfsr_counters.admitted);
+    let counters = &lim.run.get(&**w).pfsrlim_counters;
+    bump(&counters.inuse);
+    bump(&counters.admitted);
+    sr.pfsr_states.get_mut(&mut **w).push_tail(link);
+    true
+}
+
+/// The source of the packet `pd`, new in the limiter `lim`: with no state yet, it waits to be
+/// purged like one whose states are gone.
+fn new_source(w: &mut PfWrite, pd: &PfPdesc<'_>, lim: &PfSourcelimRef) -> Option<PfSourceRef> {
+    let key = pf_source_key(w, lim, pd.af, pd.rdomain, &pd.ld_addr(pd.src));
+    let made = PF_SOURCE_PL.get_homed(PR_NOWAIT, || {
+        PfSource::new(lim.clone(), key.af, key.rdomain, key.addr)
+    });
+    let counters = &lim.run.get(&**w).pfsrlim_counters;
+    let Some(sr) = made else {
+        bump(&counters.addrnomem);
+        return None;
+    };
+    bump(&counters.addrallocs);
+    let collided = lim.pfsrlim_sources.insert(&mut **w, sr.as_pin()).is_some()
+        || lim
+            .pfsrlim_ioc_sources
+            .insert(&mut **w, sr.as_pin())
+            .is_some();
+    if collided {
+        kpanic(format_args!(
+            "pf_create_state: source pool {} insert collision",
+            lim.pfsrlim_id
+        ));
+    }
+    // The trees' reference.
+    PoolArc::park(&sr);
+    sr.run.get(&**w).pfsr_empty_ts.set(getuptime());
+    PF_SOURCE_GC.insert_tail(&mut **w, sr.as_pin());
+    let n = &lim.run.get(&**w).pfsrlim_nsources;
+    n.set(n.get().wrapping_add(1));
+    Some(sr)
+}
+
+/// The state `st`, which did not get into the table, counts in its limiters no more, and gives
+/// back what it took of their rates.
+fn undo_limits(w: &mut PfWrite, st: &PfState, limits: &Limits) {
+    let mut links = core::mem::take(st.linkage.get_mut(&mut **w));
+    while let Some(pfl) = links.first() {
+        match (pfl.pfl_type, &limits.statelim, &limits.source) {
+            (PF_STATE_LINK_TYPE_STATELIM, Some(lim), _) => {
+                let run = lim.run.get(&**w);
+                run.pfstlim_inuse
+                    .set(run.pfstlim_inuse.get().wrapping_sub(1));
+                let ts = &run.pfstlim_rate_ts;
+                ts.set(ts.get().wrapping_sub(run.pfstlim_rate_token.get()));
+                drop(lim.pfstlim_states.get_mut(&mut **w).remove(pfl));
+            }
+            (PF_STATE_LINK_TYPE_SOURCELIM, _, Some(sr)) => {
+                let lim = sr.pfsr_parent.run.get(&**w);
+                let inuse = &lim.pfsrlim_counters.inuse;
+                inuse.set(inuse.get().wrapping_sub(1));
+                let ts = &sr.run.get(&**w).pfsr_rate_ts;
+                ts.set(ts.get().wrapping_sub(lim.pfsrlim_rate_token.get()));
+                pf_source_rele(w, sr);
+                drop(sr.pfsr_states.get_mut(&mut **w).remove(pfl));
+            }
+            (t, ..) => kpanic(format_args!("pf_create_state: unexpected link type {t}")),
+        }
+        drop(links.pop());
+    }
+}
+
+/// `pf_synproxy_ack`: pf itself answers the SYN `pd` that made the state `st`, for the host
+/// behind it (`synproxy state`), with a sequence number of its own and the segment size the
+/// routes to both ends allow. `PF_PASS`, and nothing is done, for another segment than a SYN.
+fn pf_synproxy_ack(
+    net: &NetHeld<'_>,
+    r: &PfRule,
+    pd: &PfPdesc<'_>,
+    st: &PfState,
+    act: &PfRuleActions,
+    reason: &mut u16,
+) -> u8 {
+    let th = pd.tcp();
+    if th.th_flags & (TH_SYN | TH_ACK) != TH_SYN {
+        return PF_PASS;
+    }
+    let rtid = if act.rtableid >= 0 {
+        act.rtableid
+    } else {
+        i32::from(pd.rdomain)
+    };
+    pf_set_protostate(st, PF_PEER_SRC, PF_TCPS_PROXY_SRC as u8);
+    let seq = arc4random();
+    st.src.seqhi.set(seq);
+    let (src, dst) = (pd.ld_addr(pd.src), pd.ld_addr(pd.dst));
+    let mssdflt = TCP_MSSDFLT.load(Ordering::Relaxed) as u16;
+    let mss = pf_get_mss(pd, mssdflt);
+    let mss = pf_calc_mss(&src, pd.af, rtid, mss, mssdflt, net);
+    let mss = pf_calc_mss(&dst, pd.af, rtid, mss, mssdflt, net);
+    st.src.mss.set(mss);
+    let syn_ack = PfTcpSeg {
+        af: pd.af,
+        saddr: dst,
+        daddr: src,
+        sport: th.th_dport,
+        dport: th.th_sport,
+        seq,
+        ack: ntohl(th.th_seq).wrapping_add(1),
+        flags: TH_SYN | TH_ACK,
+        mss,
+        tag: true,
+        rdom: u32::from(pd.rdomain),
+        ..PfTcpSeg::default()
+    };
+    pf_send_tcp(Some(r), &syn_ack, Some(&mut *reason));
+    reason_set(Some(reason), PFRES_SYNPROXY);
+    PF_SYNPROXY_DROP
 }
 /* </CODE> */
