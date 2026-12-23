@@ -118,6 +118,16 @@ $ difftest syscalls unveil
 ! cd /
 ! rm -rf /mnt/unveil
 
+## devfd
+# N8.0b2: fdesc's /dev/fd/N: a write through it, and through a descriptor opened read-only.
+$ echo to-fd1 > /dev/fd/1
+$ sh -c 'echo to-fd2 > /dev/fd/2' 2>&1
+$ sh -c 'exec 3</etc/protocols; echo y > /dev/fd/3' >/dev/null 2>&1; echo rc=$?
+! echo read-through-fd3 >/tmp/dfd
+$ sh -c 'exec 3</tmp/dfd; cat /dev/fd/3' 2>&1; echo rc=$?
+! rm -f /tmp/dfd
+$ sh -c 'exec 3>&-; cat /dev/fd/3' >/dev/null 2>&1; echo rc=$?
+
 ## core
 # Core dumps (N8.9d): a child killed by a signal and its core, read back by difftest itself:
 # the ELF header, the notes (the signal, the ids, the auxiliary vectors' ids, the registers

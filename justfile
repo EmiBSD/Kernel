@@ -193,7 +193,7 @@ run-arm64: _makefs-arm64 efiboot-images-arm64
 # alone still builds what it needs and runs in target/.
 jobs := env("JOBS", "4")
 smokes := "smoke-boot smoke-shell smoke-login smoke-net smoke-route smoke-diag smoke-link " + \
-    "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-ipcomp smoke-https smoke-tcp " + \
+    "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-ipcomp smoke-https smoke-tcp " + \
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
     "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
@@ -767,7 +767,7 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
         --expect "block drop quick inet proto icmp from any to <smoke>" --expect "table-blocked-10" \
         --expect "1/1 addresses deleted." --expect "0/1 addresses match." --expect "table-miss-12" \
         --expect "table-pass-14" \
-        --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}}
+        --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}} {{pf3_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
         --send-after "# " --send 'pfctl -si\n' \
@@ -795,7 +795,19 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
         --expect "block drop quick inet proto icmp from any to <smoke>" --expect "table-blocked-10" \
         --expect "1/1 addresses deleted." --expect "0/1 addresses match." --expect "table-miss-12" \
         --expect "table-pass-14" \
-        --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}}
+        --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}} {{pf3_steps}}
+
+# N8.0b2: after `pf2_steps`. One bounded read of /dev/klog (`klog-64`), pf's pool names in
+# `vmstat -m`, `sysctl kern.pfstatus` and net.pflow, then, last since it cannot be undone,
+# kern.securelevel raised to 2: a ruleset load is refused, a table change still allowed
+# (`sl-load-1`, `sl-table-14`).
+pf3_steps := "--send-after '# ' --send 'n=$(dd if=/dev/klog bs=64 count=1 2>/dev/null | wc -c); echo klog-$((n))\\n' " + \
+    "--send-after '# ' --send 'vmstat -m | grep \"^pf[a-z_]* \"; sysctl kern.pfstatus net.pflow; echo vm-done-$((4+4))\\n' " + \
+    "--send-after '# ' --send 'sysctl kern.securelevel=2\\n' " + \
+    "--send-after '# ' --send 'pfctl -f /etc/pf.conf; echo sl-load-$((0+$?))\\n' " + \
+    "--send-after '# ' --send 'pfctl -t smoke -T add 10.9.9.9 && echo sl-table-$((7+7))\\n' " + \
+    "--expect 'klog-64' --expect 'pfstate ' --expect 'pfstkey ' --expect 'pfstitem ' --expect 'pfrule ' " + \
+    "--expect 'vm-done-8' --expect 'kern.securelevel: 1 -> 2' --expect 'sl-load-1' --expect 'sl-table-14'"
 
 # N8.0b: `smoke-pf`'s second ruleset, after `pfctl -d`. The file is written one line at a time
 # through the variables q (the root queue's name) and f (the file), so that the typed lines
@@ -816,7 +828,9 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # (pf_normalize_mss; `scrub-mss-13`). Last `pfctl -sq -v`, with a marker only if the fq_codel
 # class `fl` counted packets (`fl-queued-11`), `-ss` and `-si` (the baseline). The long
 # helpers are split over several sends: the arm64 console can drop characters of a long
-# line under load (see `esp_keys`). `synproxy state` acts on inbound SYNs only, which one
+# line under load (see `esp_keys`). Then, under a plain
+# `pass` that filters lo0 too, a connected UDP pair: nc(1) `-u` on both ends, a line each
+# way (`udp-c-4`, `udp-s-2`), and the state `-ss` shows. `synproxy state` acts on inbound SYNs only, which one
 # VM cannot send itself (on lo0 the passive end's SYN-ACK comes in on the same interface and
 # matches no state): `smoke-tcp` covers it between two VMs (`tcpsyn_a`, `tcpsyn_b`).
 pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $q on vio0 bandwidth 10M max 10M\" >$f\\n' " + \
@@ -842,7 +856,13 @@ pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $
     "--send-after '# ' --send 'pfctl -ss; pfctl -si; echo pf2-done-$((2+2))\\n' " + \
     "--expect 'queue rootq on vio0 bandwidth 10M, max 10M' --expect 'queue std parent rootq bandwidth 8M default' " + \
     "--expect 'queue fl parent rootq flows 64 bandwidth 1M' --expect 'nat-ok-6' --expect ' (10.77.1.1:' " + \
-    "--expect 'pf-rdr-14' --expect 'scrub-mss-13' --expect 'fl-queued-11' --expect 'pf2-done-4'"
+    "--expect 'pf-rdr-14' --expect 'scrub-mss-13' --expect 'fl-queued-11' --expect 'pf2-done-4' " + \
+    "--send-after '# ' --send 'echo pass >/tmp/up.conf; pfctl -f /tmp/up.conf\\n' " + \
+    "--send-after '# ' --send 's(){ sleep 3; echo udp-s-$((1+1)); sleep 3; }\\n' " + \
+    "--send-after '# ' --send 's | nc -u -l 127.0.0.1 7031 >/tmp/us & l=$!; sleep 1\\n' " + \
+    "--send-after '# ' --send '(echo udp-c-$((2+2)); sleep 5) | nc -u -w 3 127.0.0.1 7031 >/tmp/uc\\n' " + \
+    "--send-after '# ' --send 'kill $l; cat /tmp/us /tmp/uc; pfctl -ss | grep 7031; echo udp-done-$((3+4))\\n' " + \
+    "--expect 'udp-c-4' --expect 'udp-s-2' --expect 'udp 127.0.0.1:7031' --expect 'udp-done-7'"
 
 # M9c: OpenBSD's ipsecctl(8) loads a static ESP tunnel through PF_KEY and reads it back.
 # Logged in as root (`smoke-login`'s sends), the session writes the keys and an ipsec.conf(5)
@@ -891,7 +911,7 @@ smoke-ipsec: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
 smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-esp: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
         {{esp_both}} \
         --a-send-after "# " --a-send 'ifconfig vio1 inet 192.168.77.1/24\n' \
         --a-send-after "# " --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.1.1/32\n' \
@@ -899,10 +919,10 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
         --b-send-after "# " --b-send 'ifconfig vio1 inet 192.168.77.2/24\n' \
         --b-send-after "# " --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.2.1/32\n' \
         {{esp_b}} \
-        {{esp2_a}} {{esp2_b}} {{esp2_expect}} \
+        {{esp2_a}} {{esp2_b}} {{esp2_expect}} {{esp3_a}} {{esp3_b}} {{esp3_expect}} \
         --a-expect "bytes from 192.168.77.2" --a-expect "bytes from 10.77.2.1" \
         --b-expect "bytes from 192.168.77.1" --b-expect "bytes from 10.77.1.1"
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
         {{esp_both}} \
         --a-send-after "# " --a-send 'ifconfig vio1 inet 192.168.77.1/24\n' \
         --a-send-after "# " --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.1.1/32\n' \
@@ -910,9 +930,135 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
         --b-send-after "# " --b-send 'ifconfig vio1 inet 192.168.77.2/24\n' \
         --b-send-after "# " --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.2.1/32\n' \
         {{esp_b}} \
-        {{esp2_a}} {{esp2_b}} {{esp2_expect}} \
+        {{esp2_a}} {{esp2_b}} {{esp2_expect}} {{esp3_a}} {{esp3_b}} {{esp3_expect}} \
         --a-expect "bytes from 192.168.77.2" --a-expect "bytes from 10.77.2.1" \
         --b-expect "bytes from 192.168.77.1" --b-expect "bytes from 10.77.1.1"
+
+# N8.0b2: what of pf(4) needs a peer and a second interface, recorded on `bsd`'s pf before
+# N8.7's flip. VM A (192.168.77.1) is the client, VM B (192.168.77.2) the pf box, with its
+# inner addresses on lo1. Phase 1: B's ruleset has `set syncookies always`, with `set skip on
+# lo` since B is the destination itself (the proxy's SYN goes to it over lo0, which strips
+# PF_TAG_GENERATED, and would be answered with another cookie); A sends a line to
+# B's port 7075 and B shows it, the SYN pf rebuilt from the cookie on pflog0 and `-si -v`,
+# whose "syncookies validated" counter is not 0 (`cookie-ok-9`).
+# Phase 2 (`set syncookies never`: pfctl(8) sets the mode only when the ruleset names it, so
+# `always` would outlive the reload): B loads one ruleset with a state and a source limiter,
+# max-src-states, max-src-conn with its overload table (and a `block quick` of that table), a
+# round-robin rdr-to with sticky-address, reply-to, max-pkt-rate, IP options (blocked
+# without `allow-opts`; a plain ping passes the same rule) and af-to (`inet from (vio0)`, the
+# form of pf.conf(5); A's ping6 of 64:ff9b::10.0.2.2 leaves B's vio0 as IPv4). A loads route-to, dup-to and
+# nat-to and forwards (replies to 10.89.0.1, on lo1, arrive on vio1, and ip_input drops a
+# packet for another interface's address when it does not), then pings, traceroutes and
+# connects twice to each limited port (`cnPORT-0`, then `cnPORT-1`). B is traceroute's
+# destination (hop 1) and its ICMP error comes back through the nat; the `sleep 2` before it
+# lets B's net.inet.icmp.errppslimit, spent by the redirects of the dup-to pings, open again.
+# The two VMs wait for each other with one-shot listeners on B (7998, 7999) that send "ready"
+# (a connection alone proves nothing while B answers every SYN with a cookie) and A's last
+# line to 7997. B ends with `-s Sources`, the overload table, `-si -v` and `-ss`. Part of
+# `smoke`.
+# Also: 3000-byte echoes, IPv4 and IPv6, fragmented through both pfs (`3008 bytes from`);
+# B's inet6 rules block port 7060 and pass 7061 (`cn7060-1`, `cn7061-0`); and, through A's
+# nat-to, B's two ICMP errors: a TTL of 1 towards an address B would forward (hop 1 is B)
+# and a DF echo longer than the MTU of 1000 B sets on its vio0.
+smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+    @test {{ramdisks}} || \
+        { echo "smoke-pfx: no ramdisk image; run just userland first"; exit 1; }
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
+        {{tcpdump_both}} {{pfx_a}} {{pfx_b}} {{pfx_expect}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
+        {{tcpdump_both}} {{pfx_a}} {{pfx_b}} {{pfx_expect}}
+
+# `smoke-pfx`'s sends (after `tcpdump_both`'s login) and expectations.
+pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; ifconfig vio1 inet6 fd00:79::1 prefixlen 64\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.89.0.1/32\\n' " + \
+    "--a-send-after '# ' --a-send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
+    "--a-send-after '# ' --a-send 'g(){ nc -w 2 192.168.77.2 $1 </dev/null 2>/dev/null | grep -q ready; }; wb(){ rt 120 g $1; }\\n' " + \
+    "--a-send-after '# ' --a-send 'c(){ nc -z -w 3 192.168.77.2 $1 >/dev/null 2>&1; echo cn$1-$?; }\\n' " + \
+    "--a-send-after '# ' --a-send 'wb 7998; echo sync-cookie-$((1+1)) | nc -N -w 10 192.168.77.2 7075\\n' " + \
+    "--a-send-after '# ' --a-send 'wb 7999; echo phase2-$((2+2))\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass\" >/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass out inet proto icmp to 10.88.0.1 route-to 192.168.77.2\" >>/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass out inet proto icmp from 10.89.0.1 to 10.88.0.2 route-to 192.168.77.2\" >>/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass out inet proto icmp from 192.168.77.1 to 192.168.77.2 dup-to 192.168.77.2\" >>/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass out on vio1 inet from 10.89.0.1 to 10.90.0.1 nat-to (vio1:0)\" >>/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'route -qn add -host 10.90.0.1 192.168.77.2; route -qn add -inet6 -net 64:ff9b:: -prefixlen 96 fd00:79::2\\n' " + \
+    "--a-send-after '# ' --a-send 'route -qn add -host 10.88.0.3 192.168.77.2; route -qn add -host 10.88.0.4 192.168.77.2\\n' " + \
+    "--a-send-after '# ' --a-send 't=\"{ 10.90.0.9 10.0.2.99 }\"\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass out on vio1 inet from 10.89.0.1 to $t nat-to (vio1:0)\" >>/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'route -qn add -host 10.90.0.9 192.168.77.2; route -qn add -host 10.0.2.99 192.168.77.2\\n' " + \
+    "--a-send-after '# ' --a-send 'sysctl net.inet.ip.forwarding=1\\n' " + \
+    "--a-send-after '# ' --a-send 'pfctl -e -f /tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 2 -w 2 -I 192.168.77.1 10.88.0.1\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 2 -w 2 -I 10.89.0.1 10.88.0.2\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 3 -w 2 192.168.77.2\\n' " + \
+    "--a-send-after '# ' --a-send 'sleep 2; traceroute -n -q 1 -w 2 -m 3 -s 10.89.0.1 10.90.0.1\\n' " + \
+    "--a-send-after '# ' --a-send 'ping6 -c 3 -w 2 64:ff9b::10.0.2.2\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -q -R -c 1 -w 2 10.88.0.4 >/tmp/o 2>&1; grep -q \" 0 packets rec\" /tmp/o && echo opts-blocked-$((3+3))\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 1 -w 2 10.88.0.4; ping -q -c 3 -w 1 10.88.0.3\\n' " + \
+    "--a-send-after '# ' --a-send 'c 7051; c 7051; c 7053; c 7053; c 7054; c 7054\\n' " + \
+    "--a-send-after '# ' --a-send 'sleep 15 | nc 192.168.77.2 7052 & sleep 2; c 7052; sleep 1; c 7052\\n' " + \
+    "--a-send-after '# ' --a-send 'nc -z -w 2 192.168.77.2 7055; echo st1-$?; nc -z -w 2 192.168.77.2 7055; echo st2-$?\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 1 -w 3 -s 3000 10.88.0.4; ping6 -c 1 -w 3 -s 3000 fd00:79::2\\n' " + \
+    "--a-send-after '# ' --a-send 'k(){ nc -6 -z -w 3 fd00:79::2 $1 >/dev/null 2>&1; echo cn$1-$?; }\\n' " + \
+    "--a-send-after '# ' --a-send 'k 7060; k 7061\\n' " + \
+    "--a-send-after '# ' --a-send 'sleep 2; traceroute -n -q 1 -w 2 -m 1 -s 10.89.0.1 10.90.0.9\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -v -D -s 1400 -c 1 -w 2 -I 10.89.0.1 10.0.2.99\\n' " + \
+    "--a-send-after '# ' --a-send 'pfctl -ss; echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997; echo a-end-$((6+6))\\n'"
+pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; ifconfig vio1 inet6 fd00:79::2 prefixlen 64\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vio0 mtu 1000\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.88.0.1/32\\n' " + \
+    "--b-send-after '# ' --b-send 'for h in 2 3 4; do ifconfig lo1 inet 10.88.0.$h/32 alias; done\\n' " + \
+    "--b-send-after '# ' --b-send 'for h in 1 2 3; do ifconfig lo1 inet 10.90.0.$h/32 alias; done\\n' " + \
+    "--b-send-after '# ' --b-send 'sysctl net.inet.ip.forwarding=1 net.inet6.ip6.forwarding=1\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig pflog0 create; ifconfig pflog0 up\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"set syncookies always\" >/tmp/c.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"set skip on lo\" >>/tmp/c.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass\" >>/tmp/c.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in log on vio1 proto tcp to port 7075\" >>/tmp/c.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -l -v -c 1 -i pflog0 tcp and port 7075 >/tmp/pl 2>&1 & t=$!\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 7075 >/tmp/ck </dev/null & l=$!; sleep 2; pfctl -e -f /tmp/c.pf; while :; do echo ready | nc -N -l 7998 >/dev/null 2>&1; sleep 1; done & wait $l\\n' " + \
+    "--b-send-after '# ' --b-send 'sleep 2; kill $t 2>/dev/null; wait $t; cat /tmp/ck; cat /tmp/pl; pfctl -si -v | grep -i -A3 syncook; pfctl -si -v | grep -q \"syncookies validated  *[1-9]\" && echo cookie-ok-$((6+3))\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"set syncookies never\" >/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"table <bad> persist\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"state limiter \\\"t\\\" id 1 limit 1\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"source limiter \\\"s\\\" id 1 entries 10 limit 1\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block return in on vio1 proto tcp to port { 7051 7053 7054 }\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block return in quick on vio1 proto tcp from <bad> to port 7052\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 proto tcp to port 7051 keep state (max-src-states 1)\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 proto tcp to port 7052 keep state (max-src-conn 1, overload <bad> flush)\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 proto tcp to port 7053 state limiter \\\"t\\\"\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 proto tcp to port 7054 source limiter \\\"s\\\"\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'p=10.90.0\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 proto tcp to port 7055 rdr-to { $p.2 $p.3 } round-robin sticky-address\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.2 reply-to 192.168.77.1\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block in on vio1 inet proto icmp to 10.88.0.3\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.3 max-pkt-rate 1/30 no state\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block in on vio1 inet proto icmp to 10.88.0.4\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.4\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block return in on vio1 inet6 proto tcp to port 7060\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'a=\"af-to inet from (vio0)\"\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet6 proto icmp6 from fd00:79::1 to 64:ff9b::/96 $a\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -f /tmp/b.pf; pfctl -sr\\n' " + \
+    "--b-send-after '# ' --b-send 'for p in 7051 7052 7053 7054 7055; do nc -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
+    "--b-send-after '# ' --b-send 'for p in 7060 7061; do nc -6 -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -l -c 1 -i vio1 icmp and dst host 10.88.0.1 >/tmp/rt 2>&1 &\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; while :; do echo ready | nc -N -l 7999 >/dev/null 2>&1; sleep 1; done & wait $l\\n' " + \
+    "--b-send-after '# ' --b-send 'cat /tmp/done; cat /tmp/rt; pfctl -s Sources\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -t bad -T show; pfctl -si -v; pfctl -ss; echo b-end-$((5+5))\\n'"
+pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.2' " + \
+    "--a-expect 'duplicates' --a-expect ' 1  10.90.0.1' " + \
+    "--a-expect 'bytes from 64:ff9b::a00:202' --a-expect 'opts-blocked-6' " + \
+    "--a-expect '3008 bytes from 10.88.0.4' --a-expect '3008 bytes from fd00:79::2' " + \
+    "--a-expect 'cn7060-1' --a-expect 'cn7061-0' " + \
+    "--a-expect ' 1  192.168.77.2' --a-expect 'frag needed and DF set (MTU 1000)' " + \
+    "--a-expect 'bytes from 10.88.0.4' --a-expect '3 packets transmitted, 1 packets received' " + \
+    "--a-expect 'cn7051-0' --a-expect 'cn7051-1' --a-expect 'cn7052-0' --a-expect 'cn7052-1' " + \
+    "--a-expect 'cn7053-0' --a-expect 'cn7053-1' --a-expect 'cn7054-0' --a-expect 'cn7054-1' " + \
+    "--a-expect 'st1-0' --a-expect 'st2-0' " + \
+    "--b-expect 'sync-cookie-2' --b-expect 'cookie-ok-9' " + \
+    "--b-expect '192.168.77.1 rdr-to 10.90.0.' --b-expect '   192.168.77.1' --b-expect 'a-done-8' " + \
+    "--a-expect 'a-end-12' --b-expect 'b-end-10' --b-expect '192.168.77.2.7075: S'"
 
 # M9 (pfsync/pflow, the user's decision of 2026-10-03): pfsync(4) and pflow(4) between the two
 # VMs of `smoke-link`. Both bring up pfsync0 on vio1 (the 224.0.0.240 group, IPPROTO_PFSYNC);
@@ -929,9 +1075,9 @@ smoke-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
     @test {{ramdisks}} || \
         { echo "smoke-pfsync: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
-        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{syncgone_b}}
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{pflow5_a}} {{pflow5_b}} {{syncgone_b}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
-        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{syncgone_b}}
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{pflow5_a}} {{pflow5_b}} {{syncgone_b}}
 
 # `smoke-pfsync`'s sends and expectations.
 pfsync_both := "--both-send-after 'login:' --both-send 'root\\n' --both-send-after 'Password:' --both-send 'emibsd\\n'"
@@ -977,6 +1123,21 @@ tdbsync_b := "--b-send-after '# ' --b-send 'v(){ until case $(ipsecctl -sa -v) i
     "--b-send-after '# ' --b-send 'v; ipsecctl -sa -v; echo tdb-synced-$((9+9))\\n' " + \
     "--b-expect 'esp tunnel from 192.168.77.1 to 192.168.77.9 spi 0x00001003 auth hmac-sha2-256 enc aes' " + \
     "--b-expect 'tdb-synced-18'"
+
+# N8.0b2: NetFlow version 5. After the TDB steps A sets pflow0 to version 5 and pings B and
+# clears its states (each clear exports the flows) until B says, on port 7996, that it has
+# one (at most 90 times); B captures one datagram to port 9995 whose version word is 5
+# (`v5-seen-12`; `-T cnfp` prints it).
+pflow5_a := "--a-send-after '# ' --a-send 'ifconfig pflow0 pflowproto 5; ifconfig pflow0\\n' " + \
+    "--a-send-after '# ' --a-send 'nc -l 7996 >/tmp/v </dev/null &\\n' " + \
+    "--a-send-after '# ' --a-send 'e(){ ping -c 1 192.168.77.2; pfctl -F states; sleep 2; }\\n' " + \
+    "--a-send-after '# ' --a-send 'i=0; until grep -q got /tmp/v || [ $i -ge 90 ]; do e; i=$((i+1)); done\\n' " + \
+    "--a-send-after '# ' --a-send 'echo a-loop-$((5+5))\\n' " + \
+    "--a-expect 'version: 5' --a-expect 'a-loop-10'"
+pflow5_b := "--b-send-after '# ' --b-send 'f=\"udp dst port 9995 and udp[8:2]=5\"\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -l -T cnfp -c 1 -i vio1 $f && echo v5-seen-$((7+5))\\n' " + \
+    "--b-send-after '# ' --b-send 'echo got | nc -N -w 5 192.168.77.1 7996\\n' " + \
+    "--b-expect 'v5-seen-12'"
 
 # N8.5i: pfsync(4)'s sync interface destroyed while pfsync0 runs. Last on B, once it has all it
 # waits for: pfsync0 moves to vlan7 on vio1, vlan7 is destroyed, and its detach hook
@@ -1032,6 +1193,73 @@ esp2_sa := "--send-after '# ' --send 'a=\"ah tunnel from 192.168.77.1 to 192.168
     "--send-after '# ' --send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
     "--send-after '# ' --send 'w4(){ rt 60 ping -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; }\\n' " + \
     "--send-after '# ' --send 'p(){ w4 $1 $2; ping -c 2 -I $1 $2; }\\n'"
+# N8.0b2: `smoke-esp`'s third load, after the second. Each VM adds two inner addresses (lo4:
+# 10.81.x.1, lo5: 10.82.x.1) and a third address on vio1 (192.168.77.21 on A, .22 on B) and
+# a pf ruleset: a queue on vio1, `match` rules on enc0 that scrub, log and queue, and on
+# enc0 a block for the other side's 10.81 network except what is `tagged dtag`. ipsecctl(8)
+# loads the flows only; the SAs between the third addresses are added with `difftest
+# pfkey-sa`, with a replay window of 64 and the pf tag `dtag`, which ipsecctl cannot set, so
+# the pings between the 10.81 addresses get through only if the decapsulated packets carry
+# the tag. A second tunnel, 10.82 inside 10.81 (ipsecctl's manual SAs), is nested in it. Each
+# VM pings both, then shows the log on pflog0 (`enclog-12`), the SAs' `replay 64`
+# (`replay-64`), the queue's counters (`ipq-9`), the tagged rule and the replay counters.
+esp3_a := "--a-send-after '# ' --a-send 'ifconfig lo4 create; ifconfig lo4 inet 10.81.1.1/32\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig lo5 create; ifconfig lo5 inet 10.82.1.1/32\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.21/32 alias; ifconfig pflog0 create; ifconfig pflog0 up\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"queue rq on vio1 bandwidth 100M max 100M\" >p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"queue std parent rq bandwidth 90M default\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"queue ipq parent rq bandwidth 10M\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"match on enc0 scrub (no-df)\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"match log on enc0\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"match out on enc0 set queue ipq\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"block in on enc0 from 10.81.2.0/24\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass in on enc0 from 10.81.2.0/24 tagged dtag keep state\" >>p3\\n' " + \
+    "--a-send-after '# ' --a-send 'pfctl -e -f p3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo flow esp from 10.81.1.0/24 to 10.81.2.0/24 peer 192.168.77.22 >f3\\n' " + \
+    "--a-send-after '# ' --a-send 'echo flow esp from 10.82.1.0/24 to 10.82.2.0/24 peer 10.81.2.1 >>f3\\n' " + \
+    "--a-send-after '# ' --a-send 'a=\"esp tunnel from 10.81.1.1 to 10.81.2.1 spi 0x1009:0x100a\"; b=\"authkey file ak:ak\"\\n' " + \
+    "--a-send-after '# ' --a-send 'echo $a auth hmac-sha2-256 enc aes $b enckey file ek:ek >>f3; ipsecctl -f f3\\n' " + \
+    "--a-send-after '# ' --a-send 'difftest pfkey-sa 192.168.77.21 192.168.77.22 0x1007 64 ak ek dtag\\n' " + \
+    "--a-send-after '# ' --a-send 'difftest pfkey-sa 192.168.77.22 192.168.77.21 0x1008 64 ak ek dtag\\n' " + \
+    "--a-send-after '# ' --a-send 'tcpdump -n -e -l -i pflog0 -c 1 >pl3 2>/dev/null &\\n' " + \
+    "--a-send-after '# ' --a-send 'w4 10.81.1.1 10.81.2.1; ping -c 3 -I 10.81.1.1 10.81.2.1\\n' " + \
+    "--a-send-after '# ' --a-send 'w4 10.82.1.1 10.82.2.1; ping -c 2 -I 10.82.1.1 10.82.2.1\\n' " + \
+    "--a-send-after '# ' --a-send 'cat pl3; grep -q \"on enc0\" pl3 && echo enclog-$((6+6))\\n' " + \
+    "--a-send-after '# ' --a-send 'ipsecctl -sa -v | grep -c \"replay 64\"; ipsecctl -sa -v | grep -q \"replay 64\" && echo replay-$((8*8))\\n' " + \
+    "--a-send-after '# ' --a-send 'pfctl -sq -v | grep -A1 \"^queue ipq\" >qq; grep -Eq \"pkts: *[1-9]\" qq && echo ipq-$((3*3))\\n' " + \
+    "--a-send-after '# ' --a-send 'pfctl -vsr | grep -A3 tagged; netstat -s -p esp | grep -i replay; echo esp-end-$((2*9))\\n'"
+esp3_b := "--b-send-after '# ' --b-send 'ifconfig lo4 create; ifconfig lo4 inet 10.81.2.1/32\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig lo5 create; ifconfig lo5 inet 10.82.2.1/32\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.22/32 alias; ifconfig pflog0 create; ifconfig pflog0 up\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"queue rq on vio1 bandwidth 100M max 100M\" >p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"queue std parent rq bandwidth 90M default\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"queue ipq parent rq bandwidth 10M\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"match on enc0 scrub (no-df)\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"match log on enc0\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"match out on enc0 set queue ipq\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block in on enc0 from 10.81.1.0/24\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on enc0 from 10.81.1.0/24 tagged dtag keep state\" >>p3\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -e -f p3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo flow esp from 10.81.2.0/24 to 10.81.1.0/24 peer 192.168.77.21 >f3\\n' " + \
+    "--b-send-after '# ' --b-send 'echo flow esp from 10.82.2.0/24 to 10.82.1.0/24 peer 10.81.1.1 >>f3\\n' " + \
+    "--b-send-after '# ' --b-send 'a=\"esp tunnel from 10.81.1.1 to 10.81.2.1 spi 0x1009:0x100a\"; b=\"authkey file ak:ak\"\\n' " + \
+    "--b-send-after '# ' --b-send 'echo $a auth hmac-sha2-256 enc aes $b enckey file ek:ek >>f3; ipsecctl -f f3\\n' " + \
+    "--b-send-after '# ' --b-send 'difftest pfkey-sa 192.168.77.21 192.168.77.22 0x1007 64 ak ek dtag\\n' " + \
+    "--b-send-after '# ' --b-send 'difftest pfkey-sa 192.168.77.22 192.168.77.21 0x1008 64 ak ek dtag\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -e -l -i pflog0 -c 1 >pl3 2>/dev/null &\\n' " + \
+    "--b-send-after '# ' --b-send 'w4 10.81.2.1 10.81.1.1; ping -c 3 -I 10.81.2.1 10.81.1.1\\n' " + \
+    "--b-send-after '# ' --b-send 'w4 10.82.2.1 10.82.1.1; ping -c 2 -I 10.82.2.1 10.82.1.1\\n' " + \
+    "--b-send-after '# ' --b-send 'cat pl3; grep -q \"on enc0\" pl3 && echo enclog-$((6+6))\\n' " + \
+    "--b-send-after '# ' --b-send 'ipsecctl -sa -v | grep -c \"replay 64\"; ipsecctl -sa -v | grep -q \"replay 64\" && echo replay-$((8*8))\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -sq -v | grep -A1 \"^queue ipq\" >qq; grep -Eq \"pkts: *[1-9]\" qq && echo ipq-$((3*3))\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -vsr | grep -A3 tagged; netstat -s -p esp | grep -i replay; echo esp-end-$((2*9))\\n'"
+esp3_expect := "--a-expect 'bytes from 10.81.2.1' --a-expect 'bytes from 10.82.2.1' " + \
+    "--b-expect 'bytes from 10.81.1.1' --b-expect 'bytes from 10.82.1.1' " + \
+    "--both-expect 'pfkey-sa 0x1007: 0' --both-expect 'pfkey-sa 0x1008: 0' " + \
+    "--both-expect 'replay-64' --both-expect 'enclog-12' --both-expect 'ipq-9' --both-expect 'esp-end-18'"
+
 # The marker steps of `esp2_*`, the same on both VMs.
 esp2_count := "--send-after '# ' --send 'netstat -s -p esp >/tmp/es; grep UDP /tmp/es\\n' " + \
     "--send-after '# ' --send 'grep -Eq \"[1-9][0-9]* output UDP encap\" /tmp/es && echo udpenc-out-$((4+5))\\n' " + \
@@ -1328,8 +1556,12 @@ tcpdump_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 u
     "--b-send-after '# ' --b-send 'r=\"block log quick on vio1 proto tcp to port 7002\"\\n' " + \
     "--b-send-after '# ' --b-send 'echo $r | pfctl -e -f -\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -e -ttt -i pflog0 -c 1\\n' " + \
-    "--b-send-after '# ' --b-send 'echo pflog-done-$((5+5))\\n'"
-tcpdump_expect := "--b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10'"
+    "--b-send-after '# ' --b-send 'echo pflog-done-$((5+5))\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass out log (user) proto tcp to port 7003\" >/tmp/u; pfctl -f /tmp/u\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -e -v -l -ttt -i pflog0 -c 1 >/tmp/u2 2>/dev/null & t=$!; sleep 2\\n' " + \
+    "--b-send-after '# ' --b-send 'j=0; while [ $j -lt 5 ]; do nc -z -w 1 192.168.77.1 7003; sleep 1; j=$((j+1)); done\\n' " + \
+    "--b-send-after '# ' --b-send 'kill $t 2>/dev/null; wait $t; cat /tmp/u2\\n'"
+tcpdump_expect := "--a-expect 'syn-done-8' --b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10' --b-expect 'out on vio1: [uid 0, pid '"
 
 # N7.8d: vlan(4) and svlan(4) between the two VMs of `smoke-link`. Each VM brings vio1 up and
 # makes two interfaces on it, vlan0 (802.1Q tag 5, 192.168.78.0/24) and svlan0 (802.1ad tag 6,
@@ -3620,6 +3852,11 @@ mouse_check := "--usb-mouse --usb-tablet --usb-wacom-tablet --expect-ramdisk --u
     "--expect 'uhid1 at uhidev2 reportid 3: input=0, output=0, feature=1' " + \
     "--expect 'uhid2 at uhidev2 reportid 99: input=7, output=0, feature=0' " + \
     "--expect 'mouseWSMN0-bytes-48' --expect 'mouseWSMN1-bytes-48' --expect 'mouseWSMN2-bytes-48'"
+# N8.0b2: then, once the per-unit reads are over (`wait`), one read of the mux, /dev/wsmouse
+# (wsmux(4) 0, which holds every mouse), with a second move of the USB mouse (`mux-bytes-24`).
+mouse_mux := "--send-after '# ' --send 'wait; (n=$(dd if=/dev/wsmouse bs=24 count=1 2>/dev/null | wc -c); echo mux-bytes-$((n))) & sleep 2; echo mux-ready-$((41+2))\\n' " + \
+    "--monitor-after 'mux-ready-43' --monitor 'mouse_set MOUSE' --monitor-after 'mux-ready-43' --monitor 'mouse_move 7 4' " + \
+    "--expect 'mux-bytes-24'"
 # The units: on amd64 (M16d) pms0 takes wsmouse0, so the USB pointers are wsmouse1 to 3, as on
 # OpenBSD 8.0 with the same devices (diff-openbsd probe E); arm64 has no PS/2 mouse.
 mouse_amd64 := replace(replace(replace(replace(replace(replace(replace(mouse_check, "MOUSE", "3"), "TABLET", "4"), "WACOM", "5"), "MICELIST", "1 2 3"), "WSMN0", "1"), "WSMN1", "2"), "WSMN2", "3")
@@ -3627,9 +3864,9 @@ mouse_arm64 := replace(replace(replace(replace(replace(replace(replace(mouse_che
 smoke-mouse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-mouse: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{mouse_amd64}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{mouse_amd64}} {{replace(mouse_mux, "MOUSE", "3")}} \
         --expect 'wsmouse0 at pms0 mux 0'
-    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(mouse_arm64, "--expect-ramdisk", "--expect-root")}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(mouse_arm64, "--expect-ramdisk", "--expect-root")}} {{replace(mouse_mux, "MOUSE", "1")}} \
         {{xhci_arm64}}
 
 # M16b: ugen(4), both archs. QEMU's `usb-ccid` smart card reader (`--usb-ccid`, devices.rs) on a
