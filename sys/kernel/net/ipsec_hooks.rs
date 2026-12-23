@@ -440,6 +440,235 @@ impl Drop for TdbHold {
         self.legs.tdb_unref(t);
     }
 }
+
+/// IPsec's legs over the kernel's own IPsec, for the host tests of a whole path (a packet from
+/// the wire through its SA and its policy, and the answer back): `ip_input`, `ip_output`, TCP
+/// and UDP reach IPsec only through [`Ipsec`] until N8.7 has them call it, and the legs of the
+/// tests' process are a double (`testtcp::SigLegs`), which hands every call to these on a
+/// thread that asked for them ([`on`](testlegs::on)). They go with the trait, not the tests.
+///
+/// The legs are told no proof of the net lock, so a test that uses them holds it detached and
+/// takes its proof from [`net`](testlegs::net): a share read again inside the call would wait
+/// for ever behind another test's writer.
+#[cfg(test)]
+pub(crate) mod testlegs {
+    use core::sync::atomic::Ordering;
+
+    use std::boxed::Box;
+    use std::cell::Cell;
+    use std::sync::Mutex;
+
+    use hal::mem::pool::PoolArc;
+    use hal::sync::netlock::{self, NETLOCK, NetHeld};
+    use sysdefs::netinet::in_::IPPROTO_TCP;
+    use sysdefs::netinet::ip_ipsp::SockaddrUnion;
+
+    use super::*;
+    use crate::net::if_enc::enc_getifa;
+    use crate::netinet::ip_ipsp::{IPSEC_IN_USE, Tdb, gettdbbysrcdst};
+    use crate::netinet::ip_output::{ip_output_ipsec_lookup, ip_output_ipsec_send};
+    use crate::netinet::{ipsec_input, ipsec_output};
+    use crate::netinet6::ip6_output::{ip6_output_ipsec_lookup, ip6_output_ipsec_send};
+
+    std::thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// This thread's calls into IPsec reach the kernel's while it lives.
+    pub(crate) struct On(());
+
+    impl Drop for On {
+        fn drop(&mut self) {
+            ON.set(false);
+        }
+    }
+
+    /// The kernel's IPsec behind the legs, for this thread.
+    pub(crate) fn on() -> On {
+        crate::netinet::tcp_subr::testtcp::sig_legs();
+        assert!(!ON.replace(true), "asked for twice");
+        On(())
+    }
+
+    /// The legs, given the registrant's key, on a thread that asked for them.
+    pub(crate) fn legs(key: Option<&&'static TdbKey>) -> Option<KernelLegs> {
+        ON.get().then(|| KernelLegs {
+            key: key.expect("registered"),
+        })
+    }
+
+    /// `f` with the proof of the net lock: taken as a reader, or on a thread that uses the
+    /// kernel's legs detached and written, so that they can have a proof of it too.
+    pub(crate) fn net<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+        if !ON.get() {
+            let w = NETLOCK.read();
+            return f(&NetHeld::of(&w).expect("the net lock"));
+        }
+        netlock::lock();
+        let r = netlock::lend_detached(f);
+        netlock::unlock();
+        r
+    }
+
+    /// The SA behind a [`TdbRef`]: the handle the lookup gave, until `tdb_unref` takes it. The
+    /// box is never freed.
+    struct Held(Mutex<Option<PoolArc<Tdb>>>);
+
+    pub(crate) struct KernelLegs {
+        key: &'static TdbKey,
+    }
+
+    impl KernelLegs {
+        fn give(&self, tdb: PoolArc<Tdb>) -> TdbRef {
+            TdbRef::new(self.key, Box::leak(Box::new(Held(Mutex::new(Some(tdb))))))
+        }
+
+        fn held(&self, tdb: &TdbRef) -> &'static Held {
+            let sa: &'static dyn core::any::Any = tdb.get(self.key);
+            sa.downcast_ref().expect("one of ours")
+        }
+
+        fn sa(&self, tdb: &TdbRef) -> PoolArc<Tdb> {
+            let sa = self.held(tdb).0.lock().expect("no panic").clone();
+            sa.expect("not given back yet")
+        }
+    }
+
+    impl Ipsec for KernelLegs {
+        fn enc_getifa(&self, rtableid: u32, unit: u32) -> Option<IfaddrRef> {
+            netlock::lend_detached(|net| enc_getifa(&net.reader(), rtableid, unit))
+        }
+
+        fn in_use(&self) -> bool {
+            IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+        }
+
+        fn ip_output_lookup(
+            &self,
+            m: &Mbuf,
+            hlen: i32,
+            seclevel: Option<&IpsecLevel>,
+            ipsecflowinfo: u32,
+        ) -> Result<Option<TdbRef>, SpdError> {
+            netlock::lend_detached(|net| {
+                ip_output_ipsec_lookup(m, hlen, seclevel, ipsecflowinfo, net)
+            })
+            .map(|t| t.map(|t| self.give(t)))
+        }
+
+        fn ip_output_send(
+            &self,
+            tdb: &TdbRef,
+            m: MbufBox,
+            ro: &mut Route,
+            rtableid: u32,
+            fwd: bool,
+        ) -> Result<(), Errno> {
+            let sa = self.sa(tdb);
+            netlock::lend_detached(|net| ip_output_ipsec_send(&sa, m, ro, rtableid, fwd, net))
+        }
+
+        fn ip6_output_lookup(
+            &self,
+            m: &Mbuf,
+            seclevel: Option<&IpsecLevel>,
+        ) -> Result<Option<TdbRef>, SpdError> {
+            netlock::lend_detached(|net| ip6_output_ipsec_lookup(m, seclevel, net))
+                .map(|t| t.map(|t| self.give(t)))
+        }
+
+        fn ip6_output_send(
+            &self,
+            tdb: &TdbRef,
+            m: MbufBox,
+            ro: &mut Route,
+            rtableid: u32,
+            fwd: bool,
+        ) -> Result<(), Errno> {
+            let sa = self.sa(tdb);
+            netlock::lend_detached(|net| ip6_output_ipsec_send(&sa, m, ro, rtableid, fwd, net))
+        }
+
+        fn tdb_unref(&self, tdb: TdbRef) {
+            let sa = self.held(&tdb).0.lock().expect("no panic").take();
+            assert!(sa.is_some(), "given back twice");
+        }
+
+        fn adjust_mtu(&self, m: &Mbuf, mtu: u32) {
+            netlock::lend_detached(|net| ipsec_output::ipsec_adjust_mtu(m, mtu, net));
+        }
+
+        fn forward_check(&self, m: &Mbuf, hlen: i32, af: i32) -> bool {
+            netlock::lend_detached(|net| ipsec_input::ipsec_forward_check(m, hlen, af, net))
+                .is_err()
+        }
+
+        fn local_check(&self, m: &Mbuf, hlen: i32, proto: i32, af: i32) -> bool {
+            netlock::lend_detached(|net| ipsec_input::ipsec_local_check(m, hlen, proto, af, net))
+                .is_err()
+        }
+
+        fn spd_check_in(
+            &self,
+            m: &Mbuf,
+            af: i32,
+            hlen: i32,
+            seclevel: Option<&IpsecLevel>,
+        ) -> Result<(), SpdError> {
+            netlock::lend_detached(|net| ipsec_input::spd_check_in(m, af, hlen, seclevel, net))
+        }
+
+        fn spd_check_in_flow(
+            &self,
+            m: &Mbuf,
+            af: i32,
+            hlen: i32,
+            seclevel: Option<&IpsecLevel>,
+        ) -> Result<u32, SpdError> {
+            netlock::lend_detached(|net| ipsec_input::spd_check_in_flow(m, af, hlen, seclevel, net))
+        }
+
+        fn udpencap_input(
+            &self,
+            mp: &mut Option<MbufBox>,
+            skip: i32,
+            _protoff: i32,
+            af: i32,
+            _ns: Option<&mut Netstack>,
+        ) -> i32 {
+            netlock::lend_detached(|net| ipsec_input::udpencap_input(mp, skip, af, net))
+        }
+
+        fn udpencap_ctlinput(&self, rdomain: u32, icmp: &[u8]) {
+            netlock::lend_detached(|net| ipsec_input::udpencap_ctlinput(rdomain, icmp, net));
+        }
+
+        fn tcp_signature_tdb(
+            &self,
+            rdomain: u32,
+            src: &[u8; SOCKADDR_UNION_LEN],
+            dst: &[u8; SOCKADDR_UNION_LEN],
+        ) -> Option<TdbRef> {
+            let su = |b: &[u8; SOCKADDR_UNION_LEN]| {
+                let mut su = SockaddrUnion::new();
+                *su.as_bytes_mut() = *b;
+                su
+            };
+            let (src, dst) = (su(src), su(dst));
+            netlock::lend_detached(|net| {
+                gettdbbysrcdst(&net.reader(), rdomain, 0, &src, &dst, IPPROTO_TCP as u8)
+            })
+            .map(|t| self.give(t))
+        }
+
+        fn tdb_amxkey(&self, tdb: &TdbRef, f: &mut dyn FnMut(&[u8])) {
+            let sa = self.sa(tdb);
+            netlock::lend_detached(|net| {
+                f(sa.n.get(&net.reader()).tdb_amxkey.as_deref().unwrap_or(&[]));
+            });
+        }
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */

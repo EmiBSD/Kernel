@@ -3263,13 +3263,19 @@ mod tests {
 
     // tcp_dooptions and tcp_pulloutofband (N6.6a4).
 
-    use sysdefs::netinet::in_::{IPPROTO_TCP, InAddr};
+    use hal::mem::pool::PoolArc;
+    use hal::sync::netlock::NetWriter;
+    use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_TCP, InAddr};
+    use sysdefs::netinet::ip_ipsp::XF_TCPSIGNATURE;
     use sysdefs::netinet::tcp::{TCPOLEN_SACK, TH_ACK};
 
+    use crate::net::ipsec_hooks::testlegs;
     use crate::net::mbuf::{M_COPYALL, MT_DATA, MbufBox, m_clget, m_copym, m_gethdr};
+    use crate::netinet::ip_ipsp::{IpsecInit, Tdb, puttdb, tdb_delete, tdb_init, testipsec};
     use crate::netinet::tcp_fsm::{
         TCPS_CLOSED, TCPS_ESTABLISHED, TCPS_SYN_RECEIVED, TCPS_SYN_SENT,
     };
+    use crate::netinet::tcp_output::tcp_output;
     use crate::netinet::tcp_subr::testtcp::{SIG_KEY, SIG_NET, stat};
     use crate::netinet::tcp_var::{TCPOOB_HADDATA, TcpstatCounters as C};
     use ::crypto::hash::md5::Md5Ctx;
@@ -3319,10 +3325,21 @@ mod tests {
     /// over the bytes (an MD5 of its own, not `tcp_signature`'s): the pseudo header, the TCP
     /// header with a zero checksum, the data, the key.
     fn digest4(src: [u8; 4], dst: [u8; 4], th: &Tcphdr, thlen: usize, data: &[u8]) -> [u8; 16] {
+        digest4_by(SIG_KEY, [src, dst], th, thlen, data)
+    }
+
+    /// [`digest4`] under `key`, of a segment between `ends` (source, destination).
+    fn digest4_by(
+        key: &[u8],
+        ends: [[u8; 4]; 2],
+        th: &Tcphdr,
+        thlen: usize,
+        data: &[u8],
+    ) -> [u8; 16] {
         let mut ctx = Md5Ctx::new();
         let mut pseudo = [0u8; 12];
-        pseudo[..4].copy_from_slice(&src);
-        pseudo[4..8].copy_from_slice(&dst);
+        pseudo[..4].copy_from_slice(&ends[0]);
+        pseudo[4..8].copy_from_slice(&ends[1]);
         pseudo[9] = IPPROTO_TCP as u8;
         pseudo[10..].copy_from_slice(&((thlen + data.len()) as u16).to_be_bytes());
         ctx.update(&pseudo);
@@ -3333,7 +3350,7 @@ mod tests {
         assert!(hal::mem::pod::put(&mut h, 0, &th0));
         ctx.update(&h);
         ctx.update(data);
-        ctx.update(SIG_KEY);
+        ctx.update(key);
         let mut digest = [0; 16];
         ctx.finalize(&mut digest);
         digest
@@ -3803,12 +3820,9 @@ mod tests {
     /// `ip_input`'s delivery of `m` (a 20-byte IPv4 header, or a 40-byte IPv6 one for
     /// `AF_INET6`) to `tcp_input`, without a softnet's stack, under the shared net lock.
     fn deliver_af(m: MbufBox, af: i32) {
-        let w = NETLOCK.read();
-        let net = NetHeld::of(&w).expect("the net lock");
         let mut off = if af == AF_INET6_I32 { 40 } else { 20 };
         let mut mp = Some(m);
-        let r = tcp_input::<G>(&mut mp, &mut off, IPPROTO_TCP, af, None, &net);
-        drop(w);
+        let r = testlegs::net(|net| tcp_input::<G>(&mut mp, &mut off, IPPROTO_TCP, af, None, net));
         assert_eq!(r, IPPROTO_DONE);
         assert!(mp.is_none(), "the segment consumed");
     }
@@ -4642,6 +4656,97 @@ mod tests {
         assert_eq!(received(&so), b"signed");
         assert_eq!(stat(C::TcpsRcvbadsig), badc + 2);
         assert_eq!(peek(&inp, |st| st.rcv_nxt), 5006);
+        testtcp::close(so, inp);
+    }
+
+    /// RFC 2385 between two hosts with an SA for each direction, as bgpd(8) has them: a segment
+    /// is signed, and checked, with the key of the TCP signature SA from its source to its
+    /// destination, not with another protocol's or the other direction's.
+    #[test]
+    fn a_connection_is_signed_with_the_keys_of_its_sas() {
+        const OURS: &[u8] = b"the key of what we send";
+        const THEIRS: &[u8] = b"the key of what they send";
+
+        testipsec::clock();
+        let (_g, _p) = testtcp::setup();
+        let _turn = testipsec::setup();
+        let (so, inp, d) = estab(b"tias", 73);
+        let _legs = testlegs::on();
+        let (us, peer) = ([10, 9, 73, 1], [10, 9, 73, 2]);
+        let writing = |f: &mut dyn FnMut(&mut NetWriter<'_>)| {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            f(&mut net.writer());
+        };
+        let mut sas = std::vec::Vec::new();
+        let su = |a: [u8; 4]| testipsec::su(u32::from_be_bytes(a));
+        for (spi, src, dst, proto, key) in [
+            (0x1000, us, peer, IPPROTO_ESP, &b"not a key of TCP's"[..]),
+            (0x1001, us, peer, IPPROTO_TCP, OURS),
+            (0x1002, peer, us, IPPROTO_TCP, THEIRS),
+        ] {
+            writing(&mut |w| {
+                let tdb = testipsec::sa(w, spi, su(src), su(dst), proto);
+                if proto == IPPROTO_TCP {
+                    let ii = IpsecInit {
+                        ii_authkey: key,
+                        ..IpsecInit::default()
+                    };
+                    assert_eq!(tdb_init(w, &tdb, XF_TCPSIGNATURE, &ii), Ok(()));
+                }
+                puttdb(w, &tdb);
+                sas.push(tdb);
+            });
+        }
+        let held =
+            |sas: &[PoolArc<Tdb>]| sas.iter().map(PoolArc::count).collect::<std::vec::Vec<_>>();
+        let before = held(&sas);
+
+        // Ours.
+        let data = pattern(100);
+        queue(&so, &data);
+        let sends = |inp: &Inpcb<G>| testtcp::with_tp(inp, |mut tp| (tcp_output(&mut tp), None));
+        testtcp::with_tp(&inp, |tp| {
+            tp.st.sack_enable = 0;
+            tp.st.set_flags(TF_SIGNATURE);
+            ((), None)
+        });
+        let n = sent(d);
+        assert_eq!(sends(&inp), Ok(()));
+        assert_eq!(sent(d), n + 1);
+        let (_, th, opts, payload) = last(d);
+        assert_eq!(payload, data);
+        assert_eq!(opts, sig_opt(&digest4_by(OURS, [us, peer], &th, 40, &data)));
+
+        // Theirs, then one under our key, which is not theirs.
+        let (good, bad) = (stat(C::TcpsRcvgoodsig), stat(C::TcpsRcvbadsig));
+        let mut seq = 5000;
+        for (key, data, want) in [(THEIRS, b"signed", 6), (OURS, b"forged", 0)] {
+            let th = peer_th(TH_ACK, seq, 1000, 65535);
+            let sig = sig_opt(&digest4_by(key, [peer, us], &th, 40, data));
+            deliver(csum_ok(seg4(peer, us, th, &sig, data)));
+            seq += want;
+            assert_eq!(peek(&inp, |st| st.rcv_nxt), seq);
+        }
+        assert_eq!(received(&so), b"signed");
+        let now = (stat(C::TcpsRcvgoodsig), stat(C::TcpsRcvbadsig));
+        assert_eq!(now, (good + 1, bad + 1));
+        // Every lookup's reference is given back.
+        assert_eq!(held(&sas), before);
+
+        // Without the SA to the peer nothing leaves, though ESP's is there.
+        writing(&mut |w| tdb_delete(w, &sas[1]));
+        queue(&so, &data);
+        let n = sent(d);
+        let r = testtcp::with_tp(&inp, |mut tp| {
+            tp.st.snd_nxt = tp.st.snd_una;
+            (tcp_output(&mut tp), None)
+        });
+        assert_eq!((r, sent(d)), (Err(Errno::EPERM), n));
+        for i in [0, 2] {
+            writing(&mut |w| tdb_delete(w, &sas[i]));
+        }
+        assert_eq!(held(&sas), [1; 3]);
         testtcp::close(so, inp);
     }
 

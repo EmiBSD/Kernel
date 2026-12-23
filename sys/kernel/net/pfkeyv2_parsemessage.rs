@@ -105,6 +105,11 @@
 //!   extension, and its importers then copy up to 255 bytes over the 28 of the TDB's union.
 //!   `AF_INET` and `AF_INET6` addresses are held to their exact sizes by the C's own checks,
 //!   so no address of an accepted message is longer than the union.
+//! - [`SADB_EXTS_ALLOWED_OUT`] lets out what the C's table holds back though the kernel itself
+//!   puts it in the answer (the user's decision 68): the three extensions about the next SA of
+//!   a bundle in a `SADB_GET`'s (`:225`; `docs/OPENBSD_BUGS.md` row 780), and in a `SADB_ADD`'s
+//!   and a `SADB_UPDATE`'s, which are the request, the counters that
+//!   [`SADB_EXTS_ALLOWED_IN`] lets in (`:219`, `:221`; row 781).
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here: every refusal is a
 //!   [`Refusal`] naming the C's check, which [`pfkeyv2_parsemessage`] answers as the C's
 //!   `EINVAL`; printing them under `net.inet.ip.encdebug` comes with the socket side (N8.6d).
@@ -400,7 +405,8 @@ pub static SADB_EXTS_REQUIRED_IN: [u64; SADB_MAX + 1] = [
     0,
 ];
 
-/// `sadb_exts_allowed_out`: the extensions a reply of each message type may carry.
+/// `sadb_exts_allowed_out`: the extensions a reply of each message type may carry. The rows of
+/// `SADB_UPDATE`, `SADB_ADD` and `SADB_GET` have more than the C's (`## Deviations`).
 pub static SADB_EXTS_ALLOWED_OUT: [u64; SADB_MAX + 1] = [
     // RESERVED
     !0,
@@ -417,6 +423,8 @@ pub static SADB_EXTS_ALLOWED_OUT: [u64; SADB_MAX + 1] = [
         | BITMAP_X_TAG
         | BITMAP_X_TAP
         | BITMAP_X_RDOMAIN
+        | BITMAP_X_COUNTER
+        | BITMAP_X_REPLAY
         | BITMAP_X_IFACE,
     // ADD
     BITMAP_SA
@@ -425,9 +433,12 @@ pub static SADB_EXTS_ALLOWED_OUT: [u64; SADB_MAX + 1] = [
         | BITMAP_IDENTITY
         | BITMAP_X_FLOW
         | BITMAP_X_UDPENCAP
+        | BITMAP_X_LIFETIME_LASTUSE
         | BITMAP_X_TAG
         | BITMAP_X_TAP
         | BITMAP_X_RDOMAIN
+        | BITMAP_X_COUNTER
+        | BITMAP_X_REPLAY
         | BITMAP_X_IFACE,
     // DELETE
     BITMAP_SA | BITMAP_ADDRESS_SRC | BITMAP_ADDRESS_DST | BITMAP_X_RDOMAIN,
@@ -445,6 +456,9 @@ pub static SADB_EXTS_ALLOWED_OUT: [u64; SADB_MAX + 1] = [
         | BITMAP_X_FLOW_TYPE
         | BITMAP_X_SRC_FLOW
         | BITMAP_X_DST_FLOW
+        | BITMAP_X_SA2
+        | BITMAP_X_DST2
+        | BITMAP_X_SATYPE2
         | BITMAP_X_TAG
         | BITMAP_X_TAP
         | BITMAP_X_COUNTER
@@ -2844,7 +2858,8 @@ mod tests {
     }
 
     /// The tables are the C's, row for row (`pfkeyv2_parsemessage.c:140-283`; the row of
-    /// `SADB_X_SPDDUMP` past the C's initializers is 0).
+    /// `SADB_X_SPDDUMP` past the C's initializers is 0), but for what decision 68 lets out:
+    /// `bsd`'s `same_tables` holds them to that.
     #[test]
     fn tables_rows() {
         assert_eq!(SADB_EXTS_ALLOWED_IN[0], u64::MAX);

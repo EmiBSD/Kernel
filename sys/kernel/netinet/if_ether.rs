@@ -1512,7 +1512,7 @@ const _: () = {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of ARP over a test Ethernet interface (an `Arpcom` with a driver that keeps
     // what it is given on its send queue) with 10.0.2.15/24 configured through `in_ioctl`:
     // LZ's two (an entry made, resolved, answered and aged; the RARP client), and the brief's
@@ -1540,10 +1540,10 @@ mod tests {
     use crate::net::route::{RtAddrinfo, rtrequest};
     use crate::time::tc::TIME_UPTIME;
 
-    const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
-    const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];
-    const ADDR: [u8; 4] = [10, 0, 2, 15];
-    const GATEWAY: [u8; 4] = [10, 0, 2, 2];
+    pub(crate) const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+    pub(crate) const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];
+    pub(crate) const ADDR: [u8; 4] = [10, 0, 2, 15];
+    pub(crate) const GATEWAY: [u8; 4] = [10, 0, 2, 2];
 
     /// The routing tests' fixture and ARP's entries for the test glue; the uptime past 0 (a
     /// route cloned at 0 would read as a permanent entry), under the timecounter tests' lock,
@@ -1563,7 +1563,7 @@ mod tests {
     /// An Ethernet interface `name` (a zeroed `struct arpcom` with a test driver that leaves
     /// its frames queued), up and running, with `ADDR`/24 (its local route's announcement
     /// taken off the queue and returned).
-    fn ether(name: &[u8]) -> (&'static Ifnet, Vec<Vec<u8>>) {
+    pub(crate) fn ether(name: &[u8]) -> (&'static Ifnet, Vec<Vec<u8>>) {
         ether_at(name, ADDR)
     }
 
@@ -1596,7 +1596,7 @@ mod tests {
     }
 
     /// The frames the interface was given since the last call, as bytes.
-    fn sent(ifp: &'static Ifnet) -> Vec<Vec<u8>> {
+    pub(crate) fn sent(ifp: &'static Ifnet) -> Vec<Vec<u8>> {
         let mut v = Vec::new();
         while let Some(m) = ifq_dequeue(ifp.if_snd()) {
             let mut b = std::vec![0u8; m.m_pkthdr().len.get() as usize];
@@ -1607,7 +1607,13 @@ mod tests {
     }
 
     /// An ARP packet of `op` from `sha`/`spa` to `tha`/`tpa`, as bytes.
-    fn arp_bytes(op: u16, sha: [u8; 6], spa: [u8; 4], tha: [u8; 6], tpa: [u8; 4]) -> [u8; 28] {
+    pub(crate) fn arp_bytes(
+        op: u16,
+        sha: [u8; 6],
+        spa: [u8; 4],
+        tha: [u8; 6],
+        tpa: [u8; 4],
+    ) -> [u8; 28] {
         let ea = EtherArp {
             ea_hdr: Arphdr {
                 ar_hrd: ARPHRD_ETHER.to_be(),
@@ -1632,7 +1638,7 @@ mod tests {
 
     /// `ARP` packet bytes received on `ifp` (the Ethernet header trimmed, as `ether_input`
     /// hands them on) processed as `arpintr` does, under the exclusive net lock.
-    fn receive(ifp: &'static Ifnet, pkt: &[u8]) {
+    pub(crate) fn receive(ifp: &'static Ifnet, pkt: &[u8]) {
         let m = m_devget(pkt, 0).expect("an mbuf");
         m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
         let m = arppullup(m).expect("a valid ARP packet");

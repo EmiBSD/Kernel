@@ -167,13 +167,15 @@
 //!   lifetime behind a soft one never ran out (decision 61; `docs/OPENBSD_BUGS.md`, 581).
 //!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
 //!   first-use lifetime (`pfkeyv2.c:1382-1398`), but [`tdb_addtimeouts`] arms again only the
-//!   two counted from the establishment, so an SA already in use is deleted at the lifetime it
-//!   had when it was first used, however long the update made it. PF_KEY's `SADB_UPDATE`
-//!   (`net/pfkeyv2_sa.rs`) does as the C until the user settles whether it arms them again.
+//!   two counted from the establishment, so an SA already in use would be deleted at the
+//!   lifetime it had when it was first used, however long the update made it. So that request
+//!   also calls [`tdb_update_firstuse`], which the C does not have (decision 68, the same
+//!   row): what is left of the new lifetime, counted from the first use.
 //! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
 //!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
 //!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
-//!   tables' mutex: it says so.
+//!   tables' mutex, or while somebody waits for the net lock (to let go of it then would wake
+//!   him from inside ddb): it says that they are held.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
 //! - An SA is taken off the chains it is on, whatever its flags say since; one that
@@ -1747,11 +1749,16 @@ fn ptr_of<T: ?Sized>(r: Option<&T>) -> *const u8 {
 /// ddb's `show tdb[/f] addr` (`at`) and `show all tdbs[/f]` (`None`): the SA at the address
 /// `at`, or every one, looked for on the tables and printed as [`tdb_printit`] does.
 ///
-/// For a kernel that is stopped: it waits for no lock and takes no memory, and `at` is only
-/// compared, never followed.
+/// For a kernel that is stopped: it waits for no lock, wakes nobody and takes no memory, and
+/// `at` is only compared, never followed.
 pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
     // The process ddb stopped may be the writer: asking for the lock again would be panic(9).
-    let w = (!write_held()).then(|| NETLOCK.try_read()).flatten();
+    // And letting go of a lock that somebody waits for wakes him.
+    let w = if write_held() || NETLOCK.has_waiters() {
+        None
+    } else {
+        NETLOCK.try_read()
+    };
     let Some(net) = w.as_ref().and_then(NetHeld::of) else {
         return pr.write_str("net lock held\n");
     };
@@ -2224,6 +2231,26 @@ pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     {
         return;
     }
+    tdb_addtimeouts_firstuse(net, tdb, 0);
+}
+
+/// The lifetimes that a `SADB_UPDATE` gave `tdb` and that count from its first use, when it was
+/// used already: each runs out that long after that use, at once when that is past. One that is
+/// not used yet starts them with its first packet ([`tdb_arm_firstuse`]).
+///
+/// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
+pub fn tdb_update_firstuse(net: &NetWriter<'_>, tdb: &Tdb) {
+    let first = tdb.tdb_first_use.load(Ordering::Relaxed);
+    if first != 0 {
+        // A first use in the future (the message's, or a clock set back) counts as now.
+        let used = gettime().saturating_sub(first).max(0).cast_unsigned();
+        tdb_addtimeouts_firstuse(net, tdb, used);
+    }
+}
+
+/// Starts the lifetimes counted from the SA's first use, `used` seconds ago, when
+/// `TDBF_FIRSTUSE` and `TDBF_SOFT_FIRSTUSE` say it has them.
+fn tdb_addtimeouts_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb, used: u64) {
     if !tdb.has_flags(TDBF_FIRSTUSE | TDBF_SOFT_FIRSTUSE) {
         return;
     }
@@ -2235,7 +2262,7 @@ pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
             &mut m,
             |t| &t.tdb_first_tmo,
             tdb_firstuse,
-            n.tdb_exp_first_use,
+            n.tdb_exp_first_use.saturating_sub(used),
         );
     }
     if m.has_flags(TDBF_SOFT_FIRSTUSE) {
@@ -2243,7 +2270,7 @@ pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
             &mut m,
             |t| &t.tdb_sfirst_tmo,
             tdb_soft_firstuse,
-            n.tdb_soft_first_use,
+            n.tdb_soft_first_use.saturating_sub(used),
         );
     }
 }
@@ -2556,6 +2583,7 @@ pub(crate) mod testipsec {
     use super::{IpsecPolicy, KEY_EVENTS, KeyEvents, PoolArc, TDB_POOL, Tdb, puttdb, tdb_alloc};
     use crate::netinet::ip_spd::{IPSEC_ACQUIRE_POOL, IPSEC_POLICY_POOL, spd_test_reset};
     use crate::time::clock::Timespec;
+    use crate::time::timeout::Timeout;
 
     /// An SA asked of key management, as `pfkeyv2_acquire` got it.
     #[derive(Debug, PartialEq, Eq)]
@@ -2629,6 +2657,17 @@ pub(crate) mod testipsec {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::time::tc::tc_setrealtimeclock(&Timespec::new(1_700_000_000, 0));
         }
+    }
+
+    /// The timeouts of `tdb`'s lifetimes: the hard and the soft one counted from its
+    /// establishment, then the two from its first use.
+    pub(crate) fn timeouts(tdb: &Tdb) -> [&Timeout; 4] {
+        [
+            &tdb.tdb_timer_tmo,
+            &tdb.tdb_stimer_tmo,
+            &tdb.tdb_first_tmo,
+            &tdb.tdb_sfirst_tmo,
+        ]
     }
 
     /// The upcalls are the double's in every test of the process: called too before
@@ -4075,6 +4114,17 @@ mod tests {
 
         // A lock that somebody has is said, not waited for, and one that was had is let go.
         net(|_| assert_eq!(once(None, false), "net lock held\n"));
+        // Nor is one that is only read, while somebody waits to write it.
+        std::thread::scope(|s| {
+            let read = NETLOCK.read();
+            let writer = s.spawn(|| drop(NETLOCK.write()));
+            while !NETLOCK.has_waiters() {
+                std::thread::yield_now();
+            }
+            assert_eq!(once(None, false), "net lock held\n");
+            assert!(!writer.is_finished());
+            drop(read);
+        });
         // The table's lock is let go between two tries: who has the net lock may want it.
         let locked = free(&|| {
             let _g = TDB_SADB.lock();

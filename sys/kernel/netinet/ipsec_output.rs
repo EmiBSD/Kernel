@@ -373,7 +373,7 @@ fn ip6_transport_offset(m: &Mbuf) -> Result<(i32, i32), Errno> {
 /// `ipsp_process_done(m, tdb)`: what follows the transform: the UDP encapsulation if the SA
 /// asks for it, the outer length, the record of what was done, and the next SA of the bundle
 /// or the wire. `r` is the reader the SA was applied with, gone before the packet is sent.
-fn ipsp_process_done(
+pub fn ipsp_process_done(
     mut m: MbufBox,
     tdb: &Tdb,
     r: NetReader<'_>,
@@ -2001,7 +2001,7 @@ mod tests {
             u16,
             Option<usize>,
         );
-        let rows: [Row; 13] = [
+        let rows: [Row; 14] = [
             (IPPROTO_IPIP, None, None, 0, Some(0)),
             (IPPROTO_ESP, None, None, 0, None),
             (IPPROTO_ESP, None, Some(&SHA1), 0, None),
@@ -2039,6 +2039,8 @@ mod tests {
             (IPPROTO_AH, None, Some(&SHA1), 0, Some(8 + 4 + 12)),
             (IPPROTO_AH, None, Some(&SHA2_256), 0, Some(8 + 4 + 16)),
             (IPPROTO_IPCOMP, Some(&AES), Some(&SHA1), 8, None),
+            // Of no protocol of IPsec's.
+            (99, None, None, 0, None),
         ];
         let mut other = su(GW);
         other.set_sa_family(99);
