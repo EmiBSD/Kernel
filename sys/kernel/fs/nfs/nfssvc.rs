@@ -141,6 +141,10 @@
 //! - While the mbufs are short (`sbchecklowmem`) each pass of an nfsd that receives drops the
 //!   idlest connection that holds the beginning of a record: what waits for the rest of a
 //!   record is bounded for each connection (`NFS_MAXPACKET`), not for all of them.
+//! - The sends of a stream socket have a time limit of [`STREAM_SEND_NSECS`] (the C: none),
+//!   and a reply that finds no room for so long drops the connection: a client that reads no
+//!   reply held an nfsd for each request it sent, for ever, with pings alone, which any port
+//!   may send.
 //!
 //! ## Redesign
 //! - LZ's `nfssvc_sock` and `nfsd` were `malloc(9)` blocks cast to `&'static` (two `unsafe`
@@ -253,6 +257,11 @@ pub const ND_NFSV3: i32 = 0x08;
 
 /// `NFSD_CHECKSLP`: a bit of `nfsd_head_flag`.
 pub const NFSD_CHECKSLP: i32 = 0x01;
+
+/// How long a reply may wait for room in a stream's send buffer, in nanoseconds: thirty
+/// seconds, more than TCP takes to send a segment again after four losses in a row, so that
+/// a client on a poor network is kept and one that does not read is not.
+const STREAM_SEND_NSECS: u64 = 30 * 1_000_000_000;
 
 /// A counted handle to a server socket.
 pub type NfssvcSockRef<G> = MArc<NfssvcSock<G>>;
@@ -647,7 +656,7 @@ fn drop_idlest<G: ProcGlue>(holding: bool) -> bool {
 /// datagram socket (`EPERM` while it serves one already) or a connected stream with its
 /// client's address `mynam`; IPv4 UDP and TCP only (`EINVAL`). Its buffers are reserved for
 /// `NFS_MAXPACKET`, a stream's keep-alive and `TCP_NODELAY` set, its receives and sends made
-/// uninterruptible and without a time limit, and
+/// uninterruptible and without a time limit (a stream's sends with [`STREAM_SEND_NSECS`]), and
 /// an nfsd woken for it. A stream past [`max_streams`] takes the place of the idlest one;
 /// `ENFILE` when an nfsd serves each of the others.
 pub fn nfssvc_addsock<G: ProcGlue>(
@@ -715,7 +724,11 @@ pub fn nfssvc_addsock<G: ProcGlue>(
         drop(rcv);
         let mut snd = so.so_snd.lock();
         snd.clear_flags(SB_NOINTR);
-        snd.set_timeo_nsecs(INFSLP);
+        snd.set_timeo_nsecs(if sotype == SOCK_STREAM {
+            STREAM_SEND_NSECS
+        } else {
+            INFSLP
+        });
     }
 
     // A connected socket's record keeps its client's address; the datagram socket's never
@@ -990,7 +1003,8 @@ pub fn nfsd_step<G: ProcGlue>(
 /// `nfssvc_nfsd`'s `RC_REPLY` case: the reply `m` sized (`panic(9)` for an empty one or one
 /// past `NFS_MAXPACKET`, as the C), a Sun RPC record mark prepended on a stream, sent to the
 /// request's sender (under the socket's send lock when it is connected) unless the socket is
-/// no longer valid (`EPIPE`), the request's mbufs freed, the socket zapped on `EPIPE`.
+/// no longer valid (`EPIPE`), the request's mbufs freed, the socket zapped on `EPIPE` and, a
+/// stream, on `EWOULDBLOCK`: its client made no room for the reply ([`STREAM_SEND_NSECS`]).
 fn nfsrv_send_reply<G: ProcGlue>(
     slp: &NfssvcSock<G>,
     so: &Socket<G>,
@@ -1042,7 +1056,7 @@ fn nfsrv_send_reply<G: ProcGlue>(
     };
     req.nd_nam2 = None;
     req.nd_mrep = None;
-    if error == Err(Errno::EPIPE) {
+    if error == Err(Errno::EPIPE) || (sotype == SOCK_STREAM && error == Err(Errno::EWOULDBLOCK)) {
         nfsrv_zapsock(slp);
     }
     if connected {
@@ -2010,6 +2024,86 @@ mod tests {
             for fd in fds {
                 assert_eq!(sys_close(fx.user, fd), Ok(()));
             }
+        }
+
+        #[test]
+        fn a_client_that_reads_no_reply_is_dropped() {
+            let fx = server();
+            let (lfd, l, c, afd) = accepted(&fx, 701);
+            let acc = sock_of(&fx, afd);
+            assert_eq!(addsock(&fx, afd, Some(&lo_sin(701))), Ok(()));
+            let slp = record(&acc);
+            // The wait for room has a limit; a short one here.
+            assert_eq!(acc.so_snd.timeo_nsecs(), STREAM_SEND_NSECS);
+            acc.so_snd.lock().set_timeo_nsecs(10_000_000);
+
+            // The client asks and reads nothing: its buffer and the server's fill.
+            let r1 = call(21, 1);
+            let mut s = (0x8000_0000u32 | r1.len() as u32).to_be_bytes().to_vec();
+            s.extend(&r1);
+            send(&c, None, &s);
+            let mut full = false;
+            for _ in 0..64 {
+                let mut sent = 0;
+                loop {
+                    let mut m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
+                    mclget(&mut m, M_WAIT);
+                    m.m_len().set(2048);
+                    m.m_pkthdr().len.set(2048);
+                    m.data_mut().expect("room").fill(0);
+                    match sosend(&acc, None, None, Some(m), None, MSG_DONTWAIT) {
+                        Ok(()) => sent += 1,
+                        Err(e) => {
+                            assert_eq!(e, Errno::EWOULDBLOCK);
+                            break;
+                        }
+                    }
+                }
+                if sent == 0 {
+                    full = true;
+                    break;
+                }
+                for _ in 0..4 {
+                    pump(fx.lo);
+                }
+            }
+            assert!(full, "the client's window never closed");
+            // Room for less than a reply.
+            while sosend(
+                &acc,
+                None,
+                None,
+                Some({
+                    let m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
+                    m.m_len().set(4);
+                    m.m_pkthdr().len.set(4);
+                    m
+                }),
+                None,
+                MSG_DONTWAIT,
+            )
+            .is_ok()
+            {}
+
+            nfsrv_rcv(&acc, &slp, crate::net::mbuf::M_DONTWAIT);
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(701));
+            assert!(!serves(&slp), "the connection stays, unread");
+            assert!(frame.cur.is_none());
+            assert_eq!(streams::<G>(), 0);
+
+            abort(&c);
+            for _ in 0..3 {
+                pump(fx.lo);
+            }
+            nfsd_leave(&n);
+            drop((n, slp, acc));
+            assert_eq!(sys_close(fx.user, afd), Ok(()));
+            drop(l);
+            assert_eq!(sys_close(fx.user, lfd), Ok(()));
         }
 
         #[test]
