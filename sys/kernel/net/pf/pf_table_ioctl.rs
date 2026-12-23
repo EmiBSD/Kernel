@@ -75,10 +75,13 @@
 //! - A table that a request queued and that went with another of the same request (the main
 //!   ruleset's table, left by the last anchored one that named it) is passed over: the C
 //!   reads and writes it after its `pool_put` (`docs/OPENBSD_BUGS.md` 511).
-//! - An anchored table outlives its root when one request made it and activated the root,
-//!   whose new flags `pfr_add_tables` reads before the root is an anchor's (kept). What the C
-//!   then does with the root after its `pool_put` is nothing here: the anchored table's handle
-//!   keeps it, off the tree and empty (`docs/OPENBSD_BUGS.md` 552).
+//! - Whether a table is the root of an anchored one (`PFR_TFLAG_REFDANCHOR`) is read when a
+//!   request's new flags are written, not when they are worked out: the C writes back what an
+//!   earlier table of the same request has changed since. There a root keeps the flag of its
+//!   last anchored table, gone just before it, and stays though the request counted it as
+//!   deleted (`docs/OPENBSD_BUGS.md` 511, decision 71); and one made active by the request that
+//!   makes its first anchored table loses the flag, goes before that table and is used after
+//!   its `pool_put` (552, decision 71).
 //! - A table given twice to `pfr_clr_tstats` is cleared once and counted twice: the C makes its
 //!   work list a ring and never leaves it (`docs/OPENBSD_BUGS.md` 509).
 //! - A replace or a commit that changes the negation of some addresses turns those entries and
@@ -88,10 +91,8 @@
 //!   the changed ones after it (`docs/OPENBSD_BUGS.md` 514, pending the user's word: pfctl shows
 //!   the difference).
 //! - Kept as in the C: `pfr_set_addrs` and `pfr_ina_define` count a cost entry they make, and
-//!   its insertion counts it again (`docs/OPENBSD_BUGS.md` 505); a table queued with its
-//!   anchored one (`pfr_clr_tables`, `pfr_del_tables`, `pfr_set_tflags`) and not destroyed with
-//!   it gets flags read before it lost its last anchor (511); the reserved anchor with a slash
-//!   before it passes `pfr_validate_table` (513).
+//!   its insertion counts it again (`docs/OPENBSD_BUGS.md` 505); the reserved anchor with a
+//!   slash before it passes `pfr_validate_table` (513).
 //! - The entries of an inactive table that a commit replaces are freed: the C frees the trees
 //!   alone and leaks them (`docs/OPENBSD_BUGS.md` 551).
 //! - `pfr_get_tstats` has no clearing half: the C refuses `PFR_FLAG_CLSTATS` ("disabled") a few
@@ -1644,12 +1645,15 @@ fn pfr_insert_ktable(w: &mut PfWrite, kt: &PfrKtableRef) {
 }
 
 /// `pfr_setflags_ktables`: the queue's tables take their `pfrkt_nflags`, but one that went with
-/// an earlier one of the queue.
+/// an earlier one of the queue. Whether a table is a root is no request's to say, and the tables
+/// that came or went since the flags were worked out may have changed it: that flag stays as it
+/// is (`docs/OPENBSD_BUGS.md` 511, 552).
 fn pfr_setflags_ktables(w: &mut PfWrite, workq: &PfrKtableq) {
     while let Some(p) = workq.pop(&mut **w) {
         if p.pfrkt_tree.is_linked() {
             let nflags = p.run.get(&**w).pfrkt_nflags.get() as u32;
-            pfr_setflags_ktable(w, &p, nflags);
+            let root = p.pfrkt_flags.get() & PFR_TFLAG_REFDANCHOR;
+            pfr_setflags_ktable(w, &p, nflags & !PFR_TFLAG_REFDANCHOR | root);
         }
     }
 }
@@ -1672,9 +1676,7 @@ pub(super) fn pfr_setflags_ktable(w: &mut PfWrite, kt: &PfrKtableRef, mut newf: 
             let refs = &root.run.get(&**w).pfrkt_refcnt[PFR_REFCNT_ANCHOR];
             let n = refs.get() - 1;
             refs.set(n);
-            // A root that went before its last anchored table is off the tree already
-            // (`docs/OPENBSD_BUGS.md` 552); the handle kept it.
-            if n == 0 && root.pfrkt_tree.is_linked() {
+            if n == 0 {
                 // One level: a root has no root.
                 pfr_setflags_ktable(w, root, root.pfrkt_flags.get() & !PFR_TFLAG_REFDANCHOR);
             }
@@ -3441,11 +3443,11 @@ mod tests {
         assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 511, the half kept as the C: a root queued with its anchored
-    /// table, that one first, keeps `PFR_TFLAG_REFDANCHOR` with no anchored table left; the
-    /// other way round it goes, as it is counted to.
+    /// `docs/OPENBSD_BUGS.md` 511: a root queued with its anchored table goes, as it is counted
+    /// to, whichever of the two is first; the C's keeps `PFR_TFLAG_REFDANCHOR`, and stays, when
+    /// the anchored one is.
     #[test]
-    fn a_root_queued_behind_its_table_keeps_the_anchors_flag() {
+    fn a_root_goes_with_its_last_table_whichever_is_first() {
         let _g = setup();
         let persist = PFR_TFLAG_PERSIST;
         let (an, main) = (table("r", "an", 0), table("r", "", 0));
@@ -3454,39 +3456,40 @@ mod tests {
             let mut v = v.to_vec();
             locked(|w| pfr_set_tflags(w, &PfrBuf::Kernel(&mut v), 2, 0, persist, 0))
         };
-        // The queue is taken from its end. Both go, says the count, either way.
-        assert_eq!(add_tables(&pair), 2);
-        assert_eq!(unpersist(&[an, main]), Ok((0, 2)));
-        assert_eq!(PFR_KTABLE_CNT.get(), 0, "the root first: both went");
-
-        type Request<'a> = &'a dyn Fn() -> i32;
-        let left = PFR_TFLAG_ACTIVE | PFR_TFLAG_REFDANCHOR;
         let clear = || locked(|w| pfr_clr_tables(w, &mut table("", "", 0), PFR_FLAG_ALLRSETS));
-        let requests: [(Request<'_>, u32); 3] = [
-            (&|| unpersist(&[main, an]).unwrap().1, left),
-            (&|| del_tables(&[main, an]).unwrap(), PFR_TFLAG_REFDANCHOR),
-            (&|| clear().unwrap(), PFR_TFLAG_REFDANCHOR),
+        type Request<'a> = &'a dyn Fn() -> i32;
+        let requests: [Request<'_>; 5] = [
+            &|| unpersist(&[an, main]).unwrap().1,
+            // The queue is taken from its end: the anchored one first.
+            &|| unpersist(&[main, an]).unwrap().1,
+            &|| del_tables(&[an, main]).unwrap(),
+            &|| del_tables(&[main, an]).unwrap(),
+            &|| clear().unwrap(),
         ];
-        for (i, (request, flags)) in requests.iter().enumerate() {
+        for (i, request) in requests.iter().enumerate() {
             assert_eq!(add_tables(&pair), 2);
             assert_eq!(request(), 2, "{i}");
-            assert!(lookup(&an).is_none(), "{i}");
-            let root = lookup(&main).unwrap();
-            assert_eq!(root.pfrkt_flags.get(), *flags, "{i}");
-            // Nothing a request says takes that flag off again.
-            assert_eq!(del_tables(&[main]), Ok(i32::from(i == 0)), "{i}");
-            assert_eq!(root.pfrkt_flags.get(), PFR_TFLAG_REFDANCHOR, "{i}");
-            locked(|w| pfr_setflags_ktable(w, &root, 0));
+            assert!(lookup(&an).is_none() && lookup(&main).is_none(), "{i}");
+            assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0), "{i}");
         }
+
+        // With another anchored table left it stays, for that one.
+        let other = table("r", "other", persist);
+        assert_eq!(add_tables(&[pair[0], pair[1], other]), 3);
+        assert_eq!(del_tables(&[main, an]), Ok(2));
+        let root = lookup(&main).unwrap();
+        assert_eq!(root.pfrkt_flags.get(), PFR_TFLAG_REFDANCHOR);
+        drop(root);
+        assert_eq!(del_tables(&[table("r", "other", 0)]), Ok(1));
         assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
         locked(|w| assert!(PF_ANCHORS.is_empty(&**w)));
     }
 
     /// `docs/OPENBSD_BUGS.md` 552: a request that activates a root and makes its first anchored
-    /// table leaves the root without `PFR_TFLAG_REFDANCHOR`, as the C; the root then goes first,
-    /// and the anchored table goes after it.
+    /// table leaves the root `PFR_TFLAG_REFDANCHOR`, which the C's loses: it stays, inactive,
+    /// while it is that table's root, and goes with it.
     #[test]
-    fn an_anchored_table_goes_after_a_root_that_lost_its_flag() {
+    fn a_root_made_active_with_its_first_table_stays_its_root() {
         let _g = setup();
         let persist = PFR_TFLAG_PERSIST;
         let (an, main) = (table("r", "an", 0), table("r", "", 0));
@@ -3499,20 +3502,26 @@ mod tests {
         assert_eq!(rule.pfrkt_flags.get(), PFR_TFLAG_REFERENCED);
         assert_eq!(add_tables(&pair), 1);
         let active = PFR_TFLAG_ACTIVE | persist;
-        assert_eq!(rule.pfrkt_flags.get(), active | PFR_TFLAG_REFERENCED);
+        let root = PFR_TFLAG_REFDANCHOR;
+        assert_eq!(rule.pfrkt_flags.get(), active | PFR_TFLAG_REFERENCED | root);
         add_with(&main, &[addr4([10, 0, 0, 1], 32, false)], 0).unwrap();
 
         assert_eq!(del_tables(&[main]), Ok(1));
         locked(|w| pfr_detach_table(w, &rule));
         drop(rule);
-        assert!(lookup(&main).is_none(), "gone with its rule");
-        // The anchored one is there, and inactive it finds nothing in the root it had.
+        let kt = lookup(&main).unwrap();
+        assert_eq!(kt.pfrkt_flags.get(), root, "an anchored table's");
+        drop(kt);
+        // Defined again it is the one an anchored table that is not active looks in.
+        assert_eq!(add_tables(&pair[..1]), 0);
+        add_with(&main, &[addr4([10, 0, 0, 1], 32, false)], 0).unwrap();
         let kt = lookup(&an).unwrap();
         assert_eq!(kt.pfrkt_flags.get(), active);
         kt.pfrkt_flags.set(PFR_TFLAG_REFERENCED);
-        assert!(!pfr_match_addr(&kt, &pf4([10, 0, 0, 1]), AF_INET));
+        assert!(pfr_match_addr(&kt, &pf4([10, 0, 0, 1]), AF_INET));
         kt.pfrkt_flags.set(active);
         drop(kt);
+        assert_eq!(del_tables(&[main]), Ok(1));
         assert_eq!(del_tables(&[an]), Ok(1));
         assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
         locked(|w| assert!(PF_ANCHORS.is_empty(&**w)));
