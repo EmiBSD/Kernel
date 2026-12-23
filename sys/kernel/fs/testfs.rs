@@ -56,7 +56,8 @@ use sysdefs::fs::mount::{Fid, MNT_LOCAL, Statfs};
 use super::cache::{cache_enter, cache_lookup};
 use super::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_alloc, vfs_unbusy};
 use super::namei::{
-    CREATE, Componentname, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, PDIRUNLOCK, RENAME, SAVENAME,
+    CREATE, Componentname, HASBUF, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
+    RENAME, SAVENAME, SAVESTART, pathbuf_get,
 };
 use super::spec::{D_CLONE, Devsw, register_devsw};
 use super::subr::{getnewvnode, vfs_test_reset, vget};
@@ -1698,6 +1699,23 @@ pub static TEST_PTC: crate::tty::pty::PtcDev<TestGlue> = crate::tty::pty::PtcDev
 /// The device switch.
 pub static TEST_DEVSW: TestDevsw = TestDevsw;
 
+/// `cnp`'s component `name` as `namei` hands it to an operation: in a pathname buffer of
+/// `namei_pool`, which goes back with `cnp`, and `HASBUF`. Namei sets that flag after the
+/// lookup when the name was to be saved (`SAVENAME`, which a file system's lookup asks for
+/// when it makes or removes an entry, or `SAVESTART`); a test that makes the lookup and the
+/// operation with one `cnp` has it from the start, and a plain `LOOKUP` never.
+pub fn name_in_buffer(cnp: &mut Componentname<'_, TestGlue>, name: &[u8]) {
+    let Some(mut buf) = pathbuf_get::<TestGlue>() else {
+        std::panic!("testfs: no namei pool");
+    };
+    buf[..name.len()].copy_from_slice(name);
+    cnp.set_pnbuf(buf);
+    cnp.set_name_at(0, name.len());
+    if cnp.cn_nameiop != LOOKUP || cnp.cn_flags & (SAVENAME | SAVESTART) != 0 {
+        cnp.cn_flags |= HASBUF;
+    }
+}
+
 /// The VFS tables of this test thread made afresh: the doubles, the kernel lock (the VOPs
 /// run under it, as the system calls that reach them take it), `vfsinit` of the test file
 /// system, the device switch; the old lists and the buffer cache forgotten. The guard of the
@@ -1865,7 +1883,7 @@ pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlu
 /// `unveil(path, permissions)` of the existing `path` (not the root) for `p`'s process, with
 /// no user memory: `sys_unveil`'s lookup and `unveil_add`.
 pub fn unveil(p: &Thread<TestGlue>, path: &[u8], permissions: &[u8]) {
-    use super::namei::{FOLLOW, LOOKUP, NiDirp, WANTPARENT};
+    use super::namei::{FOLLOW, NiDirp, WANTPARENT};
     let flags = FOLLOW | WANTPARENT | SAVENAME;
     let mut nd = super::lookup::ndinit(LOOKUP, flags, NiDirp::Sys(path), p);
     nd.ni_pledge = sysdefs::proc::pledge::PLEDGE_UNVEIL;

@@ -526,7 +526,7 @@ pub fn cn<'a>(
     name: &'static [u8],
 ) -> Componentname<'a, TestGlue> {
     let mut c = Componentname::new(op, flags | ISLASTCN, p, Cred::real(cred));
-    c.set_name_lit(name);
+    crate::fs::testfs::name_in_buffer(&mut c, name);
     c
 }
 
