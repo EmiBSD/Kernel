@@ -98,8 +98,8 @@
 //! - A flow changed by a second `SADB_X_ADDFLOW` forgets the SA it had cached; the C keeps it,
 //!   and goes on answering it for a flow changed to bypass and accepting what comes in through
 //!   it (625, decision 62).
-//! - A policy without a gateway at all (an address of no family, not 0.0.0.0) is taken as one
-//!   that names a peer, as in the C (627: kept until N8.6d's run C, which fixes it, decision 62).
+//! - A policy without a gateway at all (`peer any`: an address of no family) names no peer, as
+//!   0.0.0.0 does; the C takes its empty address for one (627, decision 62).
 //! - A packet in is taken through the SA the policy caches without a look at where that SA is
 //!   from, as in the C: a policy that names no peer takes any host's of the flow through the SA
 //!   of the last one, and drops the same packet when that SA is not cached (628: kept, the
@@ -125,7 +125,7 @@ use hal::sync::mutex::MutexedGuard;
 use hal::sync::netlock::{NetReader, NetWriter};
 use hal::sync::rwlock::{Guarded, Witness};
 use sysdefs::base::errno::Errno;
-use sysdefs::net::socket::{AF_INET, AF_INET6, PF_KEY};
+use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC, PF_KEY};
 use sysdefs::netinet::in_::{
     INADDR_ANY, INADDR_BROADCAST, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_TCP, IPPROTO_UDP,
     IPSEC_LEVEL_AVAIL, IPSEC_LEVEL_BYPASS, InAddr, SockaddrIn,
@@ -738,8 +738,9 @@ fn bytes_at<const N: usize>(header: &[u8], off: usize) -> [u8; N] {
     b
 }
 
-/// Whether a policy with gateway `dst` names no peer: any address, or all ones. One without a
-/// gateway at all (no family) is not among them, as in the C (`## Deviations`).
+/// Whether a policy with gateway `dst` names no peer: any address, all ones, or no gateway at
+/// all (no family: `peer any`), which the C does not count among them (`## Deviations`). Only
+/// for the gateway: a local address of no family is one, empty ([`no_source`]).
 fn no_peer(dst: &SockaddrUnion) -> bool {
     match dst.sa_family() {
         AF_INET => matches!(dst.sin_addr().s_addr, INADDR_ANY | INADDR_BROADCAST),
@@ -747,6 +748,7 @@ fn no_peer(dst: &SockaddrUnion) -> bool {
             let addr = dst.sin6_addr();
             in6_is_addr_unspecified(&addr) || addr == IN6MASK128
         }
+        AF_UNSPEC => true,
         _ => false,
     }
 }
@@ -1661,10 +1663,16 @@ mod tests {
         let bypass = Some(level(IPSEC_LEVEL_BYPASS));
         assert_eq!(letter(&lookup(OUT, None, bypass, None)), 'd');
         // The packet's destination is the gateway; any is; a network of them is not.
-        for (gw, want) in [(DST, 'n'), (0, 'n'), (u32::MAX, 'n'), (PEER, 'd')] {
-            net(|net| change(net, &ipo, |n| n.ipo_dst = su(gw)));
-            assert_eq!(letter(&lookup(OUT, None, bypass, None)), want, "{gw:x}");
-            assert_eq!(letter(&lookup(OUT, None, None, None)), 'd', "{gw:x}");
+        for (gw, want) in [
+            (su(DST), 'n'),
+            (su(0), 'n'),
+            (su(u32::MAX), 'n'),
+            (SockaddrUnion::new(), 'n'),
+            (su(PEER), 'd'),
+        ] {
+            net(|net| change(net, &ipo, |n| n.ipo_dst = gw));
+            assert_eq!(letter(&lookup(OUT, None, bypass, None)), want);
+            assert_eq!(letter(&lookup(OUT, None, None, None)), 'd');
         }
         net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
     }
@@ -1673,9 +1681,9 @@ mod tests {
     fn a_policy_without_a_peer_serves_the_sa_of_each_host() {
         let _t = setup();
         let before = nout();
-        for gw in [0, u32::MAX] {
+        for gw in [su(0), su(u32::MAX), SockaddrUnion::new()] {
             let (ipo, a, b) = net(|net| {
-                let ipo = policy_of(flow(OUT), IPSP_IPSEC_REQUIRE, su(gw));
+                let ipo = policy_of(flow(OUT), IPSP_IPSEC_REQUIRE, gw);
                 ipsec_policy_insert(net, ipo.clone()).unwrap();
                 let a = put(net, 1, HERE, DST, IPPROTO_ESP);
                 (ipo, a, put(net, 2, HERE, PEER, IPPROTO_ESP))
@@ -1705,18 +1713,18 @@ mod tests {
     fn a_policy_without_a_peer_takes_a_packet_from_its_own_source() {
         let _t = setup();
         let before = nout();
-        for gw in [0, u32::MAX] {
+        for gw in [su(0), su(u32::MAX), SockaddrUnion::new()] {
             let (ipo, own, other) = net(|net| {
-                let ipo = policy_of(flow(IN), IPSP_IPSEC_REQUIRE, su(gw));
+                let ipo = policy_of(flow(IN), IPSP_IPSEC_REQUIRE, gw);
                 ipsec_policy_insert(net, ipo.clone()).unwrap();
                 // From the packet's own source, and from 192.0.2.9.
                 let own = put(net, 1, SRC, HERE, IPPROTO_ESP);
                 (ipo, own, put(net, 2, 0xc000_0209, HERE, IPPROTO_ESP))
             });
             for _ in 0..2 {
-                assert_eq!(letter(&lookup(IN, Some(&other), None, None)), 'd', "{gw:x}");
+                assert_eq!(letter(&lookup(IN, Some(&other), None, None)), 'd');
                 assert!(same(cached(&ipo).as_ref(), &own), "found for its source");
-                assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n', "{gw:x}");
+                assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n');
                 assert!(same(cached(&ipo).as_ref(), &own));
                 assert_eq!(letter(&lookup(IN, None, None, None)), 'd', "in the clear");
                 assert_eq!(last_searched(&ipo), 0);
@@ -1728,7 +1736,7 @@ mod tests {
             uncache(&ipo);
             let m = packet(SRC + 1, DST, IPPROTO_ICMP, &[]);
             let v = lookup_of(&m, (INET, 20), IN, Some(&own), None);
-            assert_eq!(letter(&v), 'd', "{gw:x}");
+            assert_eq!(letter(&v), 'd');
             assert!(cached(&ipo).is_none());
             let asked = acquired();
             assert_eq!((asked.len(), asked[0].gw), (1, su(SRC + 1)));
@@ -2031,47 +2039,6 @@ mod tests {
         let tdb = sa_of_no_pool();
         assert!(matches!(ipsp_spd_inp(None, Some(&tdb), false), Ok(None)));
         let _ = ipsp_spd_inp(None, Some(&tdb), true);
-    }
-
-    #[test]
-    fn a_policy_of_no_gateway_takes_what_its_hash_bucket_has_as_in_the_c() {
-        let _t = setup();
-        let nowhere = SockaddrUnion::new();
-        let ipo = net(|net| policy(net, IPSP_IPSEC_REQUIRE, OUT));
-        net(|net| change(net, &ipo, |n| n.ipo_dst = nowhere));
-        for _ in 0..2 {
-            assert_eq!(letter(&lookup(OUT, None, None, None)), 'd');
-        }
-        let asked = acquired();
-        assert_eq!((asked.len(), asked[0].gw), (1, nowhere));
-
-        // docs/OPENBSD_BUGS.md, 627: the SA to a host that has nothing to do with the packet, if
-        // it is in the bucket of the empty address.
-        let t = net(|net| {
-            (1..2000).find_map(|i| {
-                let t = put(net, i, HERE, PEER + i, IPPROTO_ESP);
-                let esp = IPPROTO_ESP as u8;
-                if gettdbbydst(net, 0, &nowhere, esp, None, None, None).is_none() {
-                    tdb_delete(net, &t);
-                    return None;
-                }
-                Some(t)
-            })
-        })
-        .unwrap();
-        for _ in 0..2 {
-            assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
-        }
-        // An incoming one is refused whatever it came through.
-        let ipo_in = net(|net| policy(net, IPSP_IPSEC_REQUIRE, IN));
-        net(|net| change(net, &ipo_in, |n| n.ipo_dst = nowhere));
-        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'd');
-        net(|net| {
-            tdb_delete(net, &t);
-            for ipo in [&ipo, &ipo_in] {
-                ipsec_delete_policy(net, ipo).unwrap();
-            }
-        });
     }
 
     #[test]
