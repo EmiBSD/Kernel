@@ -73,12 +73,16 @@
 //! - A core in the working directory is the real user's from the lookup on (row 807; decision
 //!   69): the C looks up and creates as the effective user, then wants a file of the real one
 //!   and refuses its own, which stays, empty. Of the processes whose ids differ, only one
-//!   that is root by its effective id, under `kern.nosuidcoredump` 0, has its core there. A
-//!   file system that gives every file an owner of its own (msdosfs) still refuses it and
-//!   keeps the empty file, as the C.
+//!   that is root by its effective id, under `kern.nosuidcoredump` 0, has its core there. It
+//!   is stricter in one case: over a core the real user already owns, but in a directory he
+//!   may not search or of a mode that keeps him from writing it (0400), the C writes, since
+//!   root opened it, and here the answer is `EACCES`. msdosfs, where every file has the
+//!   mount's owner and mask, still refuses the new file and keeps it, empty, as the C, when
+//!   that owner is not the real user or the mask lets others read or write.
 //! - An older core that cannot be cut to nothing ends the dump and stays as it was (row 808;
 //!   decision 69): the C ignores the error and writes over it, and what was longer follows
-//!   the new core.
+//!   the new core. The error may be the disk's, or `ENOSYS` from a fuse(4) file system
+//!   without setattr: a core there that is not empty is never replaced.
 //! - A dump under `/var/crash` says in its first note which effective ids the process had
 //!   (row 806; decision 69): the C makes the notes once the thread is root and says 0.
 //! - `SMALL_KERNEL`: not configured. `PMAP_CHECK_COPYIN` (amd64's alone: `check_copyin_count`
@@ -249,9 +253,9 @@ fn core_name(name: &mut [u8], place: CorePlace, comm: &[u8], pid: Pid) -> Result
     Ok(len)
 }
 
-/// Whom the core file is looked up, made and written as. The normal case uses the real UID. If the sugid case is
-/// going to write into the controlled directory, we do so as root, from the system's root
-/// directory: the process's own is given up.
+/// Whom the core file is looked up, made and written as. The normal case uses the real UID.
+/// If the sugid case is going to write into the controlled directory, we do so as root, from
+/// the system's root directory: the process's own is given up.
 fn core_cred<G: ProcGlue>(p: &Thread<G>, place: CorePlace) -> CredRef {
     let mut cred = p.ucred().clone();
     if !place.in_crash() {
@@ -321,7 +325,7 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     // A thread that runs user code has an address space.
     let vm = G::user_vmspace(p).ok_or(Errno::EINVAL)?;
 
-    // Most often there is no core at all: say so before anything is looked at.
+    // A limit of 0 is no core, whatever its size would be: the map is not walked for it.
     let limit = p.lim_cur(RLIMIT_CORE);
     if limit == 0 {
         return Err(Errno::EFBIG);

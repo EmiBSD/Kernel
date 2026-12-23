@@ -479,11 +479,11 @@ The test image's root password is in docs/SETUP.md ("The test image's login").
 - `#![no_std]`, stable Rust only. No `static mut`. Every `unsafe` block has a `// SAFETY:` comment.
 - Gaps are explicit: `unported!()` yields `ENOSYS` and says so on the console. No `todo!()`.
 
-Against a real OpenBSD (`just diff-openbsd`, beside `just ci`): the same 102 steps (291 system
-call probes, file-system operations through OpenBSD's own utilities) on EmiBSD and on the
-OpenBSD 8.0 snapshot nearest the pin, on both archs: 99 equal, 3 expected differences
-(fifofs, core dumps, branding); core dumps are written since N8.9d, whose two fixed bugs of
-OpenBSD's (docs/OPENBSD_BUGS.md, rows 806 and 807) are the third difference now.
+Against a real OpenBSD (`just diff-openbsd`, beside `just ci`): the same steps (system call
+probes, file-system operations through OpenBSD's own utilities) on EmiBSD and on the OpenBSD
+8.0 snapshot nearest the pin: all equal but the expected differences of
+`tools/xtask/diff-openbsd/expected.toml`, which are fifofs, branding and two bugs of OpenBSD's
+core dumps that are fixed here (docs/OPENBSD_BUGS.md, rows 806 and 807).
 
 Details, boot flow and deviations: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

@@ -153,6 +153,9 @@
 //!   three it was of: there is one computation of each offset, asserted against the file's.
 //! - The arrays can be refused for want of memory (`ENOMEM`) from about 30,000 segments or
 //!   2,000 threads on, sooner than the C's exact ones.
+//! - A dump that fails while its notes are made (`ENOMEM`; `EIO`, a thread whose registers
+//!   cannot be read) leaves no file, and an older core as it was: the C made or cut the file
+//!   before, and leaves it empty.
 //! - `PT_WCOOKIE`: sparc64's alone. `SMALL_KERNEL`: not configured.
 //!
 //! ## Redesign
@@ -165,9 +168,8 @@
 //!   written.
 //! - The offsets are a pure function of the two sizes ([`core_layout`]).
 //! - The headers and the notes are made before there is a file ([`CoreImage`]), so the notes
-//!   have the process's own ids whatever the file is written as (row 806), and a process whose
-//!   threads cannot be read, or whose arrays there is no memory for, leaves no empty file.
-//!   What they say of the pending signals is of that moment, a little sooner than in the C.
+//!   have the process's own ids whatever the file is written as (row 806). What they say
+//!   of the pending signals is of that moment, a little sooner than in the C.
 //! - A thread's registers are read only once it left its CPU (`hal::cpu::thread::read_regs`),
 //!   which the C trusts a comment for: a thread is counted as stopped a few instructions
 //!   before it stops, and the dump waits for those ([`thread_notes`]).
