@@ -273,7 +273,7 @@ pub(crate) mod testpf {
 
     use super::{PF_PASS, Pf, PfKey, PfSlot};
     use crate::net::if_var::Ifnet;
-    use crate::net::mbuf::{MbufBox, PkthdrPf};
+    use crate::net::mbuf::{Mbuf, MbufBox, PkthdrPf};
 
     /// What answers `pf_test` for a test.
     pub(crate) type Verdict =
@@ -298,6 +298,8 @@ pub(crate) mod testpf {
         pub(crate) unlinks: AtomicU32,
         /// `pf_inp_unlink` calls that found a state key.
         pub(crate) inp_unlinks: AtomicU32,
+        /// `pf_inp_link` calls.
+        pub(crate) inp_links: AtomicU32,
         /// `pf_remove_divert_state` calls.
         pub(crate) divert_removals: AtomicU32,
         /// The last state key word `pf_inp_unlink` took out of a pcb.
@@ -344,6 +346,10 @@ pub(crate) mod testpf {
         fn inp_remove_divert_state(&self, _slot: &PfSlot) {
             self.divert_removals.fetch_add(1, Ordering::Relaxed);
         }
+        fn inp_link(&self, m: &Mbuf, _inp: &(dyn core::any::Any + Sync)) {
+            self.inp_links.fetch_add(1, Ordering::Relaxed);
+            self.mbuf_unlink_state_key(&m.m_pkthdr().pf);
+        }
         fn inp_unlink(&self, slot: &PfSlot) {
             let w = slot.get();
             if w != 0 {
@@ -359,6 +365,7 @@ pub(crate) mod testpf {
         links: AtomicU32::new(0),
         unlinks: AtomicU32::new(0),
         inp_unlinks: AtomicU32::new(0),
+        inp_links: AtomicU32::new(0),
         divert_removals: AtomicU32::new(0),
         last_unlinked: AtomicUsize::new(0),
     };

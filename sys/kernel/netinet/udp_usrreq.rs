@@ -125,6 +125,10 @@
 //!   the encapsulation block is skipped and the datagram goes to the sockets, and
 //!   `udp_ctlinput`'s path MTU block (`udpencap_pmtu`) is not taken: the control input goes
 //!   on to the socket lookup; the kernel registers them at boot.
+//! - pf's state key is linked to the pcb of a connected socket under its `so_lock`, tried and not
+//!   waited for, and only while the datagram's source is the pcb's peer ([`pf_link`]). The C links
+//!   under the net lock shared alone, which a close or a `connect(2)` holds shared too, so that a
+//!   socket could keep the key of a connection it had left (docs/OPENBSD_BUGS.md, 865).
 //! - The UDP encapsulation of ESP moves the IP header over the UDP header in the first mbuf,
 //!   which `m_pullup` gives back as it was when it already holds `skip` bytes; the C's
 //!   `bcopy` writes into it whatever its storage. Here a first mbuf whose storage is
@@ -148,7 +152,7 @@
 //!   `in_pcballoc`'s handle; `udp_detach` (and `udp_disconnect`'s detach of a socket without
 //!   a file) takes it out and hands it to `in_pcbdetach`, so a request after the close finds
 //!   no pcb (`udp_send`'s `EINVAL`).
-//! - Input holds no socket lock, as the C (`soassertlocked_readonly` is `NET_ASSERT_LOCKED`
+//! - Input holds no socket lock but for pf's link, as the C (`soassertlocked_readonly` is `NET_ASSERT_LOCKED`
 //!   for an internet socket, which the caller's proof `net` is; the append under the receive
 //!   buffer's mutex): it reads the pcb's atomic members and the socket's options only. The pcb
 //!   is the lookup's or the walk's counted handle (the C's `in_pcbref`), or pf's ([`InpHold`]).
@@ -196,7 +200,7 @@
 //! | input, multicast | per pcb one iterator step, per match a count pair and the mutex dropped | the same (`step_over`, O(1) a step) |
 //! | input, the upcall (wg) | an indirect call | the same (`InpUpcall`'s one method) |
 //! | input, every datagram | the IP or IPv6 header and the UDP header read through pointers into the packet | each copied (`ip_load`/`ip6_load` and the `Udphdr`: 28 or 48 bytes) |
-//! | input to a connected socket, send from one | `pf_inp_link`, `pf_mbuf_link_inpcb` called directly | a dynamic call each to `Pf::inp_link`, `Pf::mbuf_link_inpcb_of` (`udp6_output`'s too) |
+//! | input to a connected socket, send from one | `pf_inp_link`, `pf_mbuf_link_inpcb` called directly | a dynamic call each to `Pf::inp_link`, `Pf::mbuf_link_inpcb_of` (`udp6_output`'s too); + one try of `so_lock` for the datagram that links the two (865) |
 //! | input, ESP in UDP | `ipsec_common_input` called | a dynamic call to `Ipsec::udpencap_input`, and `bsd`'s park and unpark of the packet (`sys/net/if_enc.rs`'s leg, N8) |
 //! | `setsockopt`/`getsockopt` at a protocol level | the exclusive net lock | + one uncontended `so_lock` pair (`solock` of a kernel protocol's socket, N6.6a0's D-1) |
 
@@ -646,11 +650,13 @@ pub fn udp_input<G: ProcGlue>(
     }
 
     // NPF > 0
-    if inp.socket().has_state(SS_ISCONNECTED)
-        && let Some(pf) = pf()
-    {
-        let a: &(dyn core::any::Any + Sync) = &*inp;
-        pf.inp_link(&m, a);
+    if inp.socket().has_state(SS_ISCONNECTED) {
+        let from = match (&ip, &ip6) {
+            (_, Some(ip6)) => Faddr::V6(ip6.ip6_src),
+            (Some(ip), None) => Faddr::V4(ip.ip_src),
+            (None, None) => return IPPROTO_DONE,
+        };
+        pf_link(&m, &inp, &from, uh.uh_sport);
     }
 
     // PIPEX: pipex_l2tp_lookup_session and pipex_l2tp_input; not configured.
@@ -669,6 +675,50 @@ pub fn udp_input<G: ProcGlue>(
     // in_pcbunref(inp)
     drop(inp);
     IPPROTO_DONE
+}
+
+/// The source of a datagram.
+enum Faddr {
+    V4(InAddr),
+    V6(In6Addr),
+}
+
+/// `udp_input`'s `pf_inp_link`: the state key that the datagram `m` matched is linked to the pcb of
+/// the connected socket that takes it, for the next ones of the connection.
+///
+/// Under `so_lock`, while the pcb is attached and `from`:`fport` its peer: a close, or a
+/// `connect(2)` to another peer, unlinks the pcb first, and a link made after that would keep the
+/// old connection's key with a pcb that has no more to do with it. The C holds the net lock shared
+/// alone, as they do (docs/OPENBSD_BUGS.md, 865). No wait for the lock: the next datagram links.
+/// A pcb that is linked, or a datagram that pf did not see, costs none.
+fn pf_link<G: ProcGlue>(m: &Mbuf, inp: &Inpcb<G>, from: &Faddr, fport: u16) {
+    let Some(pf) = pf() else {
+        return;
+    };
+    let hdr = &m.m_pkthdr().pf;
+    if hdr.raw_statekey() == 0 {
+        return;
+    }
+    let so = inp.socket();
+    let held = if inp.inp_pf_sk.get() == 0 {
+        so.so_lock_legacy().lock().try_write()
+    } else {
+        None
+    };
+    let peers = || {
+        inp.inp_fport.get() == fport
+            && match from {
+                Faddr::V4(a) => inp.inp_faddr.get().s_addr == a.s_addr,
+                Faddr::V6(a) => in6_are_addr_equal(&inp.inp_faddr6.get::<In6Addr>(), a),
+            }
+    };
+    if held.is_some() && so.legacy_pcb() != 0 && so.has_state(SS_ISCONNECTED) && peers() {
+        let a: &(dyn core::any::Any + Sync) = inp;
+        pf.inp_link(m, a);
+    } else {
+        // The key has finished finding the pcb.
+        pf.mbuf_unlink_state_key(hdr);
+    }
 }
 
 /// `udp_input`'s broadcast and multicast delivery: a copy of `m` to every matching socket of
@@ -1918,6 +1968,7 @@ mod tests {
     };
     use super::*;
     use crate::net::mbuf::{M_WAIT, m_get, ml_dequeue};
+    use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, Protocol};
     use crate::net::socket::socantrcvmore;
     use crate::netinet::in_pcb::{InpUpcall, in_baddynamic, sotoinpcb, testinet};
@@ -2753,6 +2804,72 @@ mod tests {
             &raw
         ));
         assert_eq!(legs.udpencap_ctl.load(Ordering::Relaxed), before + 1);
+    }
+
+    /// pf's state key is linked to the pcb of the datagram's connection and to no other: not
+    /// once the socket has another peer or is closed, nor while somebody holds its lock
+    /// (docs/OPENBSD_BUGS.md, 865). The datagram never keeps the key.
+    #[test]
+    fn a_state_key_is_linked_to_the_datagram_s_own_connection() {
+        let (_g, _p) = testudp::setup();
+        let pf = testpf::register();
+        let n = 207;
+        let (_ifp, _d) = testinet::iface(b"udpl0", [10, 9, n, 1]);
+        let links = || pf.inp_links.load(Ordering::Relaxed);
+        let peer = |h: u8| nam(&sin([10, 9, n, h], 53));
+        let so = testudp::socket(&UdpProto);
+        locked(&so, |w| udp_connect(&so, w, &peer(2))).expect("connect");
+        let inp = sotoinpcb(&so).expect("its pcb");
+        let lport = u16::from_be(inp.inp_lport.get());
+        let keyed = || {
+            let m = dgram4([10, 9, n, 2], 53, [10, 9, n, 1], lport, b"x", None, None);
+            m.m_pkthdr().pf.set_raw_statekey(testpf::key(), 0x4000);
+            m
+        };
+
+        // One datagram each time, delivered whether it links or not.
+        let before = links();
+        input(keyed(), 20, AF_INET_I32);
+        assert_eq!((links() - before, records(&so).len()), (1, 1));
+        input(
+            dgram4([10, 9, n, 2], 53, [10, 9, n, 1], lport, b"x", None, None),
+            20,
+            AF_INET_I32,
+        );
+        assert_eq!((links() - before, records(&so).len()), (1, 2));
+        {
+            let _busy = so.so_lock_legacy().lock().try_write().expect("free");
+            std::thread::scope(|s| {
+                s.spawn(|| input(keyed(), 20, AF_INET_I32));
+            });
+        }
+        assert_eq!((links() - before, records(&so).len()), (1, 3));
+        inp.inp_pf_sk.set(testpf::key(), 0x3000);
+        input(keyed(), 20, AF_INET_I32);
+        assert_eq!((links() - before, records(&so).len()), (1, 4));
+        inp.inp_pf_sk.set(testpf::key(), 0);
+
+        // The datagram found the pcb, and then the socket went on to another peer, and closed.
+        let late = |port: u16| {
+            let m = keyed();
+            let from = InAddr {
+                s_addr: u32::from_ne_bytes([10, 9, n, 2]),
+            };
+            pf_link(&m, &inp, &Faddr::V4(from), port.to_be());
+            assert_eq!(m.m_pkthdr().pf.raw_statekey(), 0);
+            links() - before
+        };
+        assert_eq!(late(54), 1, "another port");
+        assert_eq!(late(53), 2);
+        locked(&so, |w| udp_disconnect(&so, w)).expect("disconnect");
+        assert_eq!(late(53), 2);
+        locked(&so, |w| udp_connect(&so, w, &peer(3))).expect("connect");
+        assert_eq!(late(53), 2);
+        locked(&so, |w| udp_disconnect(&so, w)).expect("disconnect");
+        locked(&so, |w| udp_connect(&so, w, &peer(2))).expect("connect");
+        assert_eq!(late(53), 3);
+        close(so);
+        assert_eq!(late(53), 3);
     }
 
     #[test]
