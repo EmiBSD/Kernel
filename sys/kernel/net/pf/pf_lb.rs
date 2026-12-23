@@ -178,8 +178,9 @@
 //!   still where the search has no port to choose, under `static-port` and in a protocol
 //!   without ports, and for one port of a `match` rule. That rule cannot know whether the state
 //!   will be of the packet's interface alone (`if-bound`) or of any: of more ports it gives one
-//!   that is free for both, or else the first that is free for either, or else the C's, which
-//!   the insertion alone minds: a later rule may translate the packet again, or make no state.
+//!   that is free for both, or else the first that is free for either, or else, when no other
+//!   address of its pool has any of these, the C's, which the insertion alone minds: a later rule
+//!   may translate the packet again, or make no state.
 //!   Of `af-to` a `match` rule asks more: a port that the insertion refuses for both is none, as
 //!   for the last rule. A last rule that keeps no state asks nothing of the insertion.
 //! - `least-states` passes over a network of its table whole and goes on to the next entry
@@ -976,6 +977,9 @@ struct PfFar {
 /// may depend on the source found, once for each; `rdomain` is the routing domain that the
 /// state's key has there.
 ///
+/// A port that the insertion would refuse a `match` rule's state is given only when no address of
+/// the pool has another, in a second round of it (`docs/OPENBSD_BUGS.md` 992).
+///
 /// The caller holds `PF_LOCK` and not the state lock, which this takes, shared, once for each
 /// address.
 fn pf_get_sport(
@@ -985,6 +989,35 @@ fn pf_get_sport(
     rdomain: u16,
     sns: &mut PfSns,
     counted: &mut PfCounted,
+) -> Result<(PfAddr, u16, PfFar), PfNoAddr> {
+    // A pool of one address has no other to look at first.
+    let mut refused = next_type(r.wire.nat.opts).then_some(false);
+    let found = pool_sport(w, pd, r, rdomain, sns, counted, refused.as_mut());
+    if found.is_ok() || refused != Some(true) {
+        return found;
+    }
+    counted.give_back(w, PfPoolSel::Nat);
+    pool_sport(w, pd, r, rdomain, sns, counted, None)
+}
+
+/// Whether a pool of these options has a next address for a search for a port.
+fn next_type(opts: u8) -> bool {
+    matches!(
+        opts & PF_POOL_TYPEMASK,
+        PF_POOL_RANDOM | PF_POOL_ROUNDROBIN | PF_POOL_LEASTSTATES
+    )
+}
+
+/// One round of the pool for [`pf_get_sport`]. `refused` becomes true when an address is left that
+/// has only ports the insertion would refuse; without it such a port is as good as any.
+fn pool_sport(
+    w: &mut PfWrite,
+    pd: &PfPdesc<'_>,
+    r: &PfRuleRef,
+    rdomain: u16,
+    sns: &mut PfSns,
+    counted: &mut PfCounted,
+    mut refused: Option<&mut bool>,
 ) -> Result<(PfAddr, u16, PfFar), PfNoAddr> {
     // The redirect's pool that gives no address says nothing, as in the C.
     let failed = |_: &PfNoAddr| {
@@ -1014,18 +1047,26 @@ fn pf_get_sport(
     loop {
         let far = far(w, pd, r, &naddr, sns, counted)?;
         let port = free_port(pd, r, &naddr, &far, rdomain, ports).inspect_err(failed)?;
-        if let Some(port) = port {
-            return Ok((naddr, port, far));
+        match (port, refused.as_deref_mut()) {
+            (PfPort::Free(port), _) | (PfPort::Refused(port), None) => {
+                return Ok((naddr, port, far));
+            }
+            (PfPort::Refused(_), Some(refused)) => *refused = true,
+            (PfPort::None, _) => {}
         }
         leave_far(w, r, sns, counted);
         counted.give_back(w, nat);
-        naddr = match r.wire.nat.opts & PF_POOL_TYPEMASK {
-            PF_POOL_RANDOM | PF_POOL_ROUNDROBIN | PF_POOL_LEASTSTATES => {
-                pf_map_addr(w, af, r, src, Some(&mut turn), sns, nat)
-            }
-            _ => Err(PfNoAddr),
+        naddr = if next_type(r.wire.nat.opts) {
+            pf_map_addr(w, af, r, src, Some(&mut turn), sns, nat)
+        } else {
+            Err(PfNoAddr)
         }
-        .inspect_err(failed)?;
+        .inspect_err(|e| {
+            // There is another round.
+            if refused.as_deref() != Some(&true) {
+                failed(e);
+            }
+        })?;
         counted.hold(w, r, nat, af, &naddr);
     }
 }
@@ -1081,14 +1122,25 @@ fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCo
     }
 }
 
-/// A port of `ports` (host order, both ends in it) that no state has from `naddr` to `far` in
-/// the routing domain `rdomain`, network order: from one at random up, then from there down. The
-/// packet's own port, if it is free, without a range. A state has a port when an answer from
-/// `far` would reach it, or when the insertion of the packet's state would find it in the way
+/// What [`free_port`] finds on an address, network order.
+#[derive(Clone, Copy)]
+enum PfPort {
+    /// A port for the packet.
+    Free(u16),
+    /// One that no answer would find taken, but that the insertion of a state would refuse
+    /// whichever the state is of: the C's, for a `match` rule.
+    Refused(u16),
+    None,
+}
+
+/// A port of `ports` (host order, both ends in it) that no state has from `naddr` to `far` in the
+/// routing domain `rdomain`, network order: from one at random up, then from there down. The
+/// packet's own port, if it is free, without a range. A state has a port when an answer from `far`
+/// would reach it, or when the insertion of the packet's state would find it in the way
 /// ([`pf_state_key_free`]). For a `nat-to` of a `match` rule, whose packet may get one of two
 /// states, or none, or another translation, a port that only one of the two can have is the second
-/// choice, and one that neither can the last. [`PfNoAddr`] when no address can have a port of
-/// the range, since dynamic use may take none of them (`in_baddynamic`).
+/// choice, and one that neither can the last ([`PfPort::Refused`]). [`PfNoAddr`] when no address
+/// can have a port of the range, since dynamic use may take none of them (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
     r: &PfRule,
@@ -1096,7 +1148,7 @@ fn free_port(
     far: &PfFar,
     rdomain: u16,
     ports: Option<(u16, u16)>,
-) -> Result<Option<u16>, PfNoAddr> {
+) -> Result<PfPort, PfNoAddr> {
     // The state would be found from the other side. One of `af-to` has its far key the other
     // way round (`pf_state_key_setup`), as a connection from here has both of its.
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
@@ -1153,8 +1205,10 @@ fn free_port(
         key.hash = pf_pkt_hash(key.af, key.proto, a, b, ap, bp);
         pf_state_key_free(&*states, &key, dir, kifs, pd.dir)
     };
-    let mut alone =
-        |port| Ok(matches!(free(port), PfKeyFree::Yes | PfKeyFree::Some).then_some(port));
+    let mut alone = |port| match free(port) {
+        PfKeyFree::Yes | PfKeyFree::Some => Ok(PfPort::Free(port)),
+        PfKeyFree::Refused | PfKeyFree::No => Ok(PfPort::None),
+    };
     let (low, high) = match ports {
         None => return alone(pd.nsport),
         Some((low, high)) if low == high => return alone(htons(low)),
@@ -1180,10 +1234,12 @@ fn free_port(
         }
         false
     });
-    match port.or(perhaps).or(refused) {
+    match (port.or(perhaps), refused) {
         // Another address has the same range (`docs/OPENBSD_BUGS.md` 731).
-        None if !any => Err(PfNoAddr),
-        port => Ok(port.map(htons)),
+        _ if !any => Err(PfNoAddr),
+        (Some(port), _) => Ok(PfPort::Free(htons(port))),
+        (None, Some(port)) => Ok(PfPort::Refused(htons(port))),
+        (None, None) => Ok(PfPort::None),
     }
 }
 
@@ -3288,7 +3344,7 @@ mod tests {
         let far = far.unwrap();
         let naddr = pf4([10, 0, 0, 1]);
         let port = free_port(&echo(AF_INET6, v6), &r([0; 2]), &naddr, &far, 0, used);
-        assert_eq!(port, Ok(None));
+        assert!(matches!(port, Ok(PfPort::None)));
         teststate::end_all();
     }
 
@@ -3837,6 +3893,72 @@ mod tests {
         assert_eq!(got, (PF_DROP, PFRES_TRANSLATE, false));
         teststate::end_all();
         unload(b"");
+    }
+
+    /// Two addresses (`docs/OPENBSD_BUGS.md` 992): one whose ports the insertion refuses is left
+    /// for the other, whichever comes first, and gives one of them, as in the C, only when the
+    /// other has no port at all.
+    #[test]
+    fn a_match_rule_looks_at_the_whole_pool_before_a_refused_port() {
+        #[derive(Clone, Copy, Debug)]
+        enum Has {
+            Free,
+            Refused,
+            Taken,
+        }
+        use Has::{Free, Refused, Taken};
+        let k = World::new();
+        let (yes, late, none) = (
+            (PF_PASS, PFRES_MATCH, true),
+            (PF_DROP, PFRES_STATEINS, false),
+            (PF_DROP, PFRES_TRANSLATE, false),
+        );
+        let keep = || pass().state(PF_STATE_NORMAL);
+        let types = [
+            PF_POOL_ROUNDROBIN,
+            PF_POOL_ROUNDROBIN | PF_POOL_STICKYADDR,
+            PF_POOL_RANDOM,
+            PF_POOL_LEASTSTATES,
+        ];
+        for (held, want) in [
+            ([Refused, Free], yes),
+            ([Free, Refused], yes),
+            ([Refused, Taken], late),
+            ([Taken, Refused], late),
+            ([Refused, Refused], late),
+            ([Taken, Taken], none),
+        ] {
+            for opts in types.into_iter().cycle().take(16) {
+                for (n, has) in [2, 3].into_iter().zip(held) {
+                    for port in [4000, 4001] {
+                        match has {
+                            Free => {}
+                            Taken => take(&k.kif, n, port),
+                            Refused => {
+                                // The connection of 10.0.0.`n` itself, from another address.
+                                let (from, to) = (pf4([10, 0, 0, n]), pf4([8, 8, 8, 8]));
+                                let own = datagram(from, to, AF_INET, [port, 53]);
+                                let other = keep().nat([10, 0, 0, 9], 0);
+                                let out = [1000 * u16::from(n) + port; 2];
+                                load(b"", &[other.with(|w| w.nat.proxy_port = out)]);
+                                assert_eq!(judge(&k.kif, PF_OUT, &own), yes, "{held:?}");
+                                unload(b"");
+                            }
+                        }
+                    }
+                }
+                let pool = nat_to(matching(), [4000, 4001]).with(|w| {
+                    w.nat.addr.v.set_addr(&pf4([10, 0, 0, 2]));
+                    w.nat.addr.v.set_mask(&pf4([255, 255, 255, 254]));
+                    w.nat.opts = opts;
+                });
+                load(b"", &[pool, keep()]);
+                let got = judge(&k.kif, PF_OUT, &asks(1, [8, 8, 8, 8]));
+                assert_eq!(got, want, "{held:?} {opts:#x}");
+                teststate::end_all();
+                unload(b"");
+            }
+        }
     }
 
     /// `docs/OPENBSD_BUGS.md` 970: a rule whose `rtable` is of another routing domain finds a port
