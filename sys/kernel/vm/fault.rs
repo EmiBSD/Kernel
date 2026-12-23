@@ -240,7 +240,7 @@ use hal::vm::pmap::{PMAP_CANFAIL, PMAP_WC, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::{UVMEXP, UvmExpCounters, counters_inc};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr};
-use sysdefs::vm::mman::{MADV_NORMAL, MADV_SEQUENTIAL, PROT_NONE, PROT_WRITE};
+use sysdefs::vm::mman::{MADV_NORMAL, MADV_SEQUENTIAL, PROT_WRITE};
 
 use super::amap::{
     AMAP_SHARED, Amap, AmapRef, amap_add, amap_chunk_alloc, amap_lookup, amap_lookups,
@@ -255,7 +255,7 @@ use super::object::ObjRef;
 use super::page::{
     Owner, PG_BUSY, PG_CLEAN, PG_FAKE, PG_RELEASED, PG_WANTED, PHYS_TO_VM_PAGE, PQ_ANON, PQ_AOBJ,
     VmPage, uvm_pageactivate, uvm_pagealloc, uvm_pagecopy, uvm_pagedeactivate, uvm_pagefree,
-    uvm_pageunwire, uvm_pagewait, uvm_pagewire,
+    uvm_pageunmap, uvm_pageunwire, uvm_pagewait, uvm_pagewire,
 };
 use super::pager::{
     PGO_DEACTIVATE, PGO_LOCKED, PGO_SYNCIO, PageSlot, VM_PAGER_AGAIN, VM_PAGER_ERROR, VM_PAGER_OK,
@@ -1997,7 +1997,7 @@ fn uvm_fault_lower<'v, M: FaultMap>(
 
             // promote to shared amap? make sure all sharing procs see it
             if aref.amap.flags() & AMAP_SHARED != 0 {
-                hal::vm::pmap::page_protect(&src.mdpage, PROT_NONE);
+                uvm_pageunmap(src, uobj.map_or(Owner::None, FaultObject::owner));
                 old = None; // ours too
             }
             // MULTIPROCESSOR && !__HAVE_PMAP_MPSAFE_ENTER_COW: both machines define the latter.

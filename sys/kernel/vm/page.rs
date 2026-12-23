@@ -1531,6 +1531,19 @@ pub fn uvm_pageunwire(pg: &VmPage, owner: Owner<'_>) {
     }
 }
 
+/// `pmap_page_protect(pg, PROT_NONE)` of a page that another takes the place of in a shared
+/// amap: it leaves every map, and the wirings of the entries that mapped it go with their
+/// mappings. Each of those entries wires what it maps there next (`vm::fault`'s
+/// `uvm_fault_pagewire`), the new page or, for one that kept its own copy, this one again.
+/// The caller holds the owner's lock for writing.
+pub fn uvm_pageunmap(pg: &VmPage, owner: Owner<'_>) {
+    hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
+    if pg.wire_count() != 0 {
+        pg.set_wire_count(1);
+        uvm_pageunwire(pg, owner);
+    }
+}
+
 /// `uvm_pagedeactivate`: deactivates the page (unless wired). The caller holds the owner's
 /// lock.
 pub fn uvm_pagedeactivate(pg: &VmPage, owner: Owner<'_>) {

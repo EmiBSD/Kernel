@@ -79,6 +79,8 @@
 //! - [`amap_cow_now`] also serves a child whose parent goes on sharing its amap
 //!   ([`CowNow::Wired`]): the C has no such walk, and its parent stopped sharing or was left
 //!   as an entry the next `fork` panics on (docs/OPENBSD_BUGS.md row 1043).
+//! - [`amap_add`] takes the wirings off a page it replaces in a shared amap, with its mappings
+//!   ([`uvm_pageunmap`]); the C leaves them on it (docs/OPENBSD_BUGS.md row 1053).
 //!
 //! ## Redesign
 //! - LZ's `amap_alloc() -> &'static VmAmap` (a pool item cast and written by hand, freed by
@@ -148,7 +150,8 @@ use sysdefs::vm::mman::PROT_NONE;
 
 use super::anon::{AnonRef, uvm_analloc, uvm_anfree, uvm_anon_pagein};
 use super::page::{
-    Owner, PG_BUSY, PG_FAKE, VmPage, uvm_pageactivate, uvm_pagealloc, uvm_pagecopy, uvm_pagewait,
+    Owner, PG_BUSY, PG_FAKE, VmPage, uvm_pageactivate, uvm_pagealloc, uvm_pagecopy, uvm_pageunmap,
+    uvm_pagewait,
 };
 use super::pmemrange::uvm_wait;
 use crate::assert::{kassert, kpanic};
@@ -954,10 +957,9 @@ pub fn amap_cow_now(amap: &Amap, which: CowNow) {
                 // Out of every map that has the page, the parent's and those it shares the amap
                 // with: the next write there faults, finds two references and puts its copy in
                 // the shared amap ([`amap_add`]), away from this child's. PROT_NONE and not
-                // read-only: that lowers the mappings under the page's lock alone, while
-                // another CPU's fault may be giving one of them its write access back
-                // (`pmap_fault_fixup`, under the pmap's lock); the removal takes each pmap's
-                // lock.
+                // read-only: a pmap may lower the mappings under the page's lock alone, while
+                // another CPU's fault gives one of them its write access back under the pmap's
+                // (docs/OPENBSD_BUGS.md row 1052); the removal takes each pmap's lock.
                 if which == CowNow::Wired && pg.wire_count() == 0 {
                     hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
                     continue;
@@ -1406,8 +1408,9 @@ pub fn amap_add(
         if let Some(opg) = oanon.page()
             && shared
         {
-            hal::vm::pmap::page_protect(&opg.mdpage, PROT_NONE);
-            // XXX: suppose page is supposed to be wired somewhere?
+            // Whoever wired it wires the new one when they map it (the C's "XXX: suppose page
+            // is supposed to be wired somewhere?").
+            uvm_pageunmap(opg, Owner::Anon(&*oanon));
         }
         chunk.anons[slot] = Some(anon);
         Ok(Some(oanon))

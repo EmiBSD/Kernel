@@ -9929,6 +9929,104 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_locked_page_a_sharer_replaces_gives_its_wiring_to_the_new_one() {
+        // Row 1053: a sharer's write takes a page others map and wired out of the amap and of
+        // every map. Its wirings go with the mappings, and whoever had one wires the page it
+        // maps next.
+        let _g = setup();
+        let p = thread(215);
+        let (va, len) = (0x4600_0000, PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        let now_wired = || UVMEXP.wired.load(Mem::Relaxed) - wired;
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let lock = |vm: &Vmspace, on: bool| {
+            uvm_map_pageable(&vm.vm_map, va, va + len, !on, None).expect("mlock");
+        };
+        // What a write by `vm` takes out of every pmap, `from` among them (the host keeps the
+        // mappings: they go here).
+        let replace = |vm: &Vmspace, old: &VmPage, from: &[&Vmspace]| {
+            let gone = hal::arch::current::pages_unmapped(|| {
+                write(vm, va);
+            });
+            assert_eq!(gone, [ptr::from_ref(&old.mdpage).addr()]);
+            for v in from {
+                v.vm_map.pmap().remove(Vaddr::new(va), Vaddr::new(va + len));
+            }
+        };
+
+        // Anonymous memory, or an object's page that no one has copied yet.
+        for object in [false, true] {
+            let vm = user_vmspace();
+            if object {
+                map_object(&vm, va, len, &uobj, RW, true);
+            } else {
+                anon_at(&vm.vm_map, va, len, RW, false);
+            }
+            uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+            let sharer = uvmspace_fork(&vm);
+            let old = if object {
+                read(&vm, va)
+            } else {
+                write(&vm, va);
+                page_at(&vm, va)
+            };
+            uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+            let kid = uvmspace_fork(&vm);
+            // The sharer and the child's copy lock what they can only read: the one page.
+            for v in [&sharer, &kid] {
+                mprotect(p, v, va, len, PROT_READ).expect("read-only");
+                lock(v, true);
+                assert!(ptr::eq(page_at(v, va), old));
+            }
+            assert_eq!((old.wire_count(), now_wired()), (2, 1));
+
+            replace(&vm, old, &[&sharer, &kid]);
+            let new = page_at(&vm, va);
+            assert!(!ptr::eq(new, old));
+            assert_eq!((old.wire_count(), new.wire_count()), (0, 0));
+            assert_eq!(now_wired(), 0, "nobody maps it, nobody wires it");
+
+            // Each wires what it finds there: the sharer the new page, the child its own.
+            assert!(ptr::eq(read(&sharer, va), new));
+            assert_eq!((old.wire_count(), new.wire_count()), (0, 1));
+            assert!(ptr::eq(read(&kid, va), old));
+            assert_eq!((old.wire_count(), new.wire_count()), (1, 1));
+            lock(&sharer, false);
+            lock(&kid, false);
+            assert_eq!((old.wire_count(), new.wire_count()), (0, 0));
+            assert_eq!(now_wired(), 0);
+
+            // munlock before the next touch finds nothing to take off, and leaves nothing.
+            let kid2 = uvmspace_fork(&vm);
+            lock(&sharer, true);
+            replace(&vm, new, &[&sharer]);
+            lock(&sharer, false);
+            assert_eq!(now_wired(), 0);
+
+            // Wired for I/O in an entry that is not locked: the page that took its place has no
+            // wiring to give back.
+            let kid3 = uvmspace_fork(&vm);
+            let held = page_at(&vm, va);
+            uvm_fault_wire(&sharer.vm_map, va, va + len, PROT_READ, None).expect("vslock");
+            assert_eq!(held.wire_count(), 1);
+            replace(&vm, held, &[&sharer]);
+            let page = read(&sharer, va);
+            uvm_fault_unwire(&sharer.vm_map, va, va + len);
+            assert_eq!(
+                (held.wire_count(), page.wire_count(), now_wired()),
+                (0, 0, 0)
+            );
+
+            for v in [kid, kid2, kid3, sharer, vm] {
+                uvmspace_free(v);
+            }
+            assert_eq!(now_wired(), 0);
+        }
+        uobj.detach();
+    }
+
+    #[test]
     fn a_child_s_copy_waits_for_its_memory() {
         // Row 1043 with no chunk at hand for the child's amap, which a large shared mapping
         // makes as it fills: the child has its own copy all the same, whoever wired what.
