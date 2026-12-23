@@ -82,6 +82,9 @@
 //!   `pf_rule_copyin` refuses such a rule, and as the kernel's copy does
 //!   (`kernel::net::pf::export`); the C takes it, and the state's packets then index their
 //!   interface's queues by it (`docs/OPENBSD_BUGS.md` 658).
+//! - `pf_state_insert` hands back the stack key that the state has. The C hands back the one it
+//!   was given, which `pf_state_key_attach` freed if the table had an equal one, and
+//!   `pf_test_rule` translates the packet by it (`docs/OPENBSD_BUGS.md` 943).
 //! - `pf_test`'s `struct mbuf **m0` is `&mut Option<&'static Mbuf>`, as `ip_input_if` passes
 //!   its packet; the action is returned as `u8` (`PF_PASS`, `PF_DROP`, ...).
 //! - The `STATE_INC_COUNTERS`, `BOUND_IFACE` and `REASON_SET` macros are functions.
@@ -1398,10 +1401,14 @@ pub fn pf_state_insert(
             sks = pf_state_key_ref(skw);
         }
         st.key[PF_SK_STACK].set(Some(sks));
-    } else if pf_state_key_attach(sks, st, PF_SK_STACK).is_none() {
-        pf_state_key_detach(st, PF_SK_WIRE);
-        pf_state_exit_write();
-        return false;
+    } else {
+        // It might have swapped sks too: the one given is freed then (`docs/OPENBSD_BUGS.md` 943).
+        let Some(attached) = pf_state_key_attach(sks, st, PF_SK_STACK) else {
+            pf_state_key_detach(st, PF_SK_WIRE);
+            pf_state_exit_write();
+            return false;
+        };
+        sks = attached;
     }
 
     if st.id.get() == 0 && st.creatorid.get() == 0 {
@@ -12609,6 +12616,122 @@ mod tests {
         let other = ip6_packet(peer, local, icmp6, &echo6(129, 0x9999));
         assert_eq!(test6(PF_IN, ifp, &other), PF_DROP);
 
+        unload(p);
+    }
+
+    /// Every state ended and freed.
+    fn end_states() {
+        crate::sys::systm::net_lock();
+        rw_enter_write(&PF_STATE_LIST.pfs_rwl);
+        crate::net::pfvar_priv::pf_lock();
+        while let Some(st) = PF_STATE_LIST.pfs_list.first() {
+            pf_remove_state(st);
+            pf_free_state(st);
+        }
+        crate::net::pfvar_priv::pf_unlock();
+        rw_exit_write(&PF_STATE_LIST.pfs_rwl);
+        crate::sys::systm::net_unlock();
+    }
+
+    /// `pf_test(AF_INET6, dir, ifp)` on a TCP segment with `flags` from `src` to `dst`, which
+    /// passes; the two addresses it goes on with.
+    fn segment6(
+        (dir, ifp): (u8, &'static Ifnet),
+        flags: u8,
+        (src, dst): (PfAddr, PfAddr),
+        ports: [u16; 2],
+        (seq, ack): (u32, u32),
+    ) -> [[u8; 16]; 2] {
+        let mut th = std::vec![0u8; 20];
+        th[..2].copy_from_slice(&ports[0].to_be_bytes());
+        th[2..4].copy_from_slice(&ports[1].to_be_bytes());
+        th[4..8].copy_from_slice(&seq.to_be_bytes());
+        th[8..12].copy_from_slice(&ack.to_be_bytes());
+        (th[12], th[13]) = (5 << 4, flags);
+        th[14..16].copy_from_slice(&8192u16.to_be_bytes());
+        let mut m = Some(test_packet(&ip6_packet(src, dst, IPPROTO_TCP as u8, &th)));
+        assert_eq!(pf_test(AF_INET6, dir, ifp, &mut m), PF_PASS, "{flags:#x}");
+        let b = diff_bytes(m.unwrap());
+        crate::kern::uipc_mbuf::m_freem(m);
+        [8, 24].map(|at| b[at..at + 16].try_into().unwrap())
+    }
+
+    /// `pass in quick inet6 proto tcp to dst rdr-to to keep state`, with `flags` of the rule.
+    fn redirect6(dst: PfAddr, to: PfAddr, flags: u32) -> Box<PfiocRule> {
+        let any = PfAddr::zeroed();
+        let pr = rule6(PF_PASS, PF_IN, IPPROTO_TCP as u8, any, any, true);
+        let ones = PfAddr { addr8: [0xff; 16] };
+        for (at, a) in [(&pr.rule.dst.addr, dst), (&pr.rule.rdr.addr, to)] {
+            at.type_.set(PF_ADDR_ADDRMASK);
+            let mut v = at.v.get();
+            v.set_addr(&a);
+            v.set_mask(&ones);
+            at.v.set(v);
+        }
+        pr.rule.rule_flag.set(flags);
+        pr
+    }
+
+    /// A state whose translated key another state has already is translated by that key, not by
+    /// the one that was freed for it (docs/OPENBSD_BUGS.md, 943): one connection that comes in
+    /// by two interfaces, with `if-bound` states.
+    #[test]
+    fn a_connection_on_two_interfaces_is_redirected_on_both() {
+        let (_g, _t, ifp) = setup();
+        let p = thread();
+        let second = test_ifnet(b"pf6test1");
+        if_attach(second);
+        let [c, v, s] = [5, 1, 9].map(|n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]));
+        load(&mut [redirect6(v, s, PFRULE_IFBOUND)], p);
+        let before = PF_STATUS.states.get();
+        for ifp in [ifp, second] {
+            let syn = |port| segment6((PF_IN, ifp), TH_SYN, (c, v), [port, 80], (7000, 0));
+            for port in [1024, 1025] {
+                assert_eq!(syn(port), [c.addr8, s.addr8], "{port}");
+            }
+        }
+        assert_eq!(PF_STATUS.states.get(), before + 4);
+        end_states();
+        unload(p);
+    }
+
+    /// The same for a connection closed and opened again, from the same port, to another
+    /// address of the same server: the new state takes the place of the closed one.
+    #[test]
+    fn a_connection_opened_again_to_another_address_is_redirected() {
+        let (_g, _t, ifp) = setup();
+        let p = thread();
+        let [c, v, w, s] = [5, 1, 2, 9].map(|n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]));
+        load(&mut [redirect6(v, s, 0), redirect6(w, s, 0)], p);
+        let before = PF_STATUS.states.get();
+        let (up, down) = ((PF_IN, ifp), (PF_OUT, ifp));
+        for (way, flags, numbers) in [
+            (up, TH_SYN, (7000, 0)),
+            (down, TH_SYN | TH_ACK, (100, 7001)),
+            (up, TH_ACK, (7001, 101)),
+            (up, TH_FIN | TH_ACK, (7001, 101)),
+            (down, TH_FIN | TH_ACK, (101, 7002)),
+            (up, TH_ACK, (7002, 102)),
+        ] {
+            let (hosts, ports, on) = if way.0 == PF_IN {
+                ((c, v), [1024, 80], [c, s])
+            } else {
+                ((s, c), [80, 1024], [v, c])
+            };
+            assert_eq!(
+                segment6(way, flags, hosts, ports, numbers),
+                on.map(|a| a.addr8)
+            );
+        }
+        let old = PF_STATE_LIST.pfs_list.first().unwrap();
+        let closed = [&old.src, &old.dst].map(|p| i32::from(p.state.get()));
+        assert_eq!(closed, [TCPS_FIN_WAIT_2; 2]);
+        assert_eq!(PF_STATUS.states.get(), before + 1);
+
+        let on = segment6(up, TH_SYN, (c, w), [1024, 80], (9000, 0));
+        assert_eq!(on, [c.addr8, s.addr8]);
+        assert_eq!(PF_STATUS.states.get(), before + 2);
+        end_states();
         unload(p);
     }
 

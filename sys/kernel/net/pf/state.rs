@@ -92,6 +92,8 @@
 //!   [`PfState::uncount_half_open`]). The C counts it before the steps that may fail, never
 //!   counts an image in, and takes out by the creator alone (`docs/OPENBSD_BUGS.md` 908,
 //!   930).
+//! - `pf_state_insert` gives its caller no key back: it reads the state's. The C gives back a
+//!   stack key that it freed when the table had an equal one (`docs/OPENBSD_BUGS.md` 943).
 //!
 //! ## Redesign
 //! - The references are the indices' own: the state list and the key tree each hold one

@@ -2176,6 +2176,7 @@ mod tests {
     use sysdefs::netinet::ip::IP_MF;
     use sysdefs::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY, ICMP_UNREACH};
     use sysdefs::netinet::tcp::{TH_PUSH, TH_URG};
+    use sysdefs::netinet::tcp_fsm::TCPS_FIN_WAIT_2;
 
     use super::testrules::*;
     use super::*;
@@ -3539,6 +3540,60 @@ mod tests {
                 teststate::end_all();
                 unload(b"");
             }
+        }
+    }
+
+    /// A state whose translated key is another state's already translates its packet by that key:
+    /// one connection that comes in by two interfaces, with `if-bound` states, and one closed and
+    /// opened again, from the same port, through another address (`docs/OPENBSD_BUGS.md` 943).
+    #[test]
+    fn a_key_that_was_there_already_translates_the_packet() {
+        let k = World::new();
+        let em1 = TreeKif::new("em1");
+        let server = [10, 0, 0, 9];
+        let rule = |a, flags| {
+            let s = pass().state(PF_STATE_NORMAL).rdr(server, 8080);
+            s.with(|w| {
+                w.af = AF_INET;
+                to(w, a);
+                w.rule_flag = flags;
+            })
+        };
+        let syn_to = |last: u8| {
+            let mut b = tcp(TH_SYN, &[], b"");
+            b[19] = last;
+            b
+        };
+        for (flags, packets) in [
+            (PFRULE_IFBOUND, [(&k.kif, 1), (&em1, 1)]),
+            (0, [(&k.kif, 1), (&k.kif, 2)]),
+        ] {
+            load(
+                b"",
+                &[rule([10, 0, 0, 1], flags), rule([10, 0, 0, 2], flags)],
+            );
+            let [one, two] = packets.map(|(kif, last)| {
+                let mut pd = describe(kif, PF_IN, &syn_to(last));
+                let got = judge(&mut pd);
+                assert_eq!((got.action, got.reason), (PF_PASS, PFRES_MATCH), "{flags}");
+                let has = contents(pd.m.as_ref().unwrap());
+                assert_eq!(has[12..20], [&A[..4], &server].concat(), "{flags} {last}");
+                assert_eq!(
+                    has[20..24],
+                    [PA.to_be_bytes(), 8080u16.to_be_bytes()].concat()
+                );
+                let st = got.st.unwrap();
+                for peer in [&st.src, &st.dst] {
+                    // Closed, for the second packet to take its place.
+                    peer.state.set(TCPS_FIN_WAIT_2 as u8);
+                }
+                st
+            });
+            let key = |st: &PfStateRef| st.key[PF_SK_STACK].get().unwrap().clone();
+            assert!(PoolArc::ptr_eq(&key(&one), &key(&two)), "{flags}");
+            drop((one, two));
+            teststate::end_all();
+            unload(b"");
         }
     }
 
