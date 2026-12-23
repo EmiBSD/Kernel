@@ -1437,7 +1437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_address_is_efault_and_nothing_changes() {
+    fn a_wrong_address_is_efault_and_only_a_good_number_is_set() {
         let _g = setup();
         // No memory of the process is there.
         const BAD: usize = 8;
@@ -1467,13 +1467,18 @@ mod tests {
             let (none, good) = ((0, 0), (NEW, new.len()));
             for (old, new) in [
                 ((BAD, room), none),
-                ((BAD, room), good),
                 (none, (BAD, new.len())),
                 ((OLD, room), (BAD, new.len())),
             ] {
                 assert_eq!(call(node, mib, old, new), Err(Errno::EFAULT), "{mib}");
                 assert_eq!(var.load(Ordering::Relaxed), was, "{mib}");
             }
+            // As the C: a number is set before the old one goes out, "although user gets error"
+            // (kern_sysctl.c:1286-1289); a name after.
+            let r = call(node, mib, (BAD, room), good);
+            assert_eq!(r, Err(Errno::EFAULT), "{mib}");
+            let set = var.swap(was, Ordering::Relaxed) != was;
+            assert_eq!(set, new.len() == 4, "{mib}");
             // The same with the right ones is taken.
             assert_eq!(call(node, mib, (OLD, room), good), Ok(()), "{mib}");
             assert_ne!(var.swap(was, Ordering::Relaxed), was, "{mib}");
