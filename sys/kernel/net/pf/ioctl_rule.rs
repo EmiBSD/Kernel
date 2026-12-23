@@ -141,7 +141,6 @@ use crate::net::pf::rule::{pf_calc_skip_steps, pf_rm_rule, pf_tbladdr_copyout, p
 use crate::net::pf::tag::{pf_qname2qid, pf_tag_unref, pf_tagname2tag};
 use crate::net::route::{rtlabel_id2name, rtlabel_name2id};
 use crate::net::rtable::rtable_exists;
-use crate::time::tc::getuptime;
 
 /// `M_TEMP` (`<sys/malloc.h>`): a new rule's image.
 const M_TEMP: i32 = 127;
@@ -311,12 +310,12 @@ pub fn pf_rule_copyin(from: &PfRuleWire) -> Result<PfRuleNew, Errno> {
     to.max_src_states = from.max_src_states;
     to.max_src_conn = from.max_src_conn;
     to.max_src_conn_rate = from.max_src_conn_rate;
-    // `pf_init_threshold`.
+    // The ioctl's numbers: the rule's own cells start from them (`PfRule::new`).
     to.pktrate = PfThreshold {
-        limit: from.pktrate.limit.wrapping_mul(PF_THRESHOLD_MULT),
+        limit: from.pktrate.limit,
         seconds: from.pktrate.seconds,
         count: 0,
-        last: getuptime() as u32,
+        last: 0,
     };
 
     if to.qname[0] != 0 {
@@ -544,7 +543,6 @@ pub fn pf_rule_setup(
     };
     let run = rule.run.get(&**w);
     run.states_tot.set(rule.wire.states_tot);
-    run.pktrate_last.set(rule.wire.pktrate.last);
 
     if let Err(e) = error {
         pf_rm_rule(w, None, &rule);
@@ -587,9 +585,10 @@ pub fn pf_rule_copyout(
     to.states_cur = rule.states_cur();
     to.states_tot = run.states_tot.get();
     to.src_nodes = run.src_nodes.get();
-    to.pktrate.limit /= PF_THRESHOLD_MULT;
-    to.pktrate.count = run.pktrate_count.get();
-    to.pktrate.last = run.pktrate_last.get();
+    // The limit the rule runs with, which is not the one given when that wrapped.
+    to.pktrate.limit = rule.pktrate.limit.get() / PF_THRESHOLD_MULT;
+    to.pktrate.count = rule.pktrate.count.get();
+    to.pktrate.last = rule.pktrate.last.get();
     for (p, pool) in [
         (&mut to.rdr, &rule.rdr),
         (&mut to.nat, &rule.nat),

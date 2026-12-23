@@ -4940,6 +4940,8 @@ mod tests {
                 r.sourcelim._pad = [0; 3];
                 r.divert._pad = 0;
             }
+            // The kernel's image keeps the limit as given: the rule's cell has the fixed point.
+            b.pktrate.limit = b.pktrate.limit.wrapping_mul(PF_THRESHOLD_MULT);
             assert!(a == b, "{step}\n{a:?}\n{b:?}");
 
             let families = pf_rule_checkaf(&to);
