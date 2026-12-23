@@ -2263,7 +2263,7 @@ mod ipsec_diff {
         let discovery = ip_mtudisc.load(Ordering::Relaxed);
 
         let mut taught = [0; 3];
-        for i in 0..8_000 {
+        for i in 0..16_000 {
             for (a, b) in &sas {
                 vary(&mut rnd, a, b, [1, 2]);
                 a.tdb_mtu.set(0);
@@ -2434,7 +2434,7 @@ mod ipsec_diff {
         // Let in, dropped in silence, refused; and with the number of its identities.
         let mut said = [0; 4];
         let mut cached = 0;
-        for i in 0..20_000 {
+        for i in 0..24_000 {
             let v6 = rnd(2) as usize;
             let af = [INET, INET6][v6];
             let mine = &sas[3 * v6..][..3];
@@ -2658,7 +2658,7 @@ mod ipsec_diff {
         .collect();
 
         let (mut done, mut changed) = (0, 0);
-        for i in 0..40_000 {
+        for i in 0..100_000 {
             let node = rnd(4) as usize;
             let (legacy, new) = NODES[node];
             // `net.inet.ip` has IPsec's names from 12 to 27.
@@ -2687,13 +2687,12 @@ mod ipsec_diff {
                     v
                 }
             };
+            // Always memory of the process or none: `bsd`'s host `copyout` faults for real.
             let newp = match rnd(16) {
-                0 => 8, // No memory of the process.
                 n if n < 9 => 0,
                 _ => NEW,
             };
             let oldp = match rnd(16) {
-                0 => 8,
                 n if n < 4 => 0,
                 _ => OLD,
             };

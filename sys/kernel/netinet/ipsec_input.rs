@@ -1242,6 +1242,7 @@ mod tests {
     use crate::net::mbuf::{
         M_COPYALL, MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
     };
+    use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
     use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRC_UNREACH_PORT, Protocol};
     use crate::net::rtable::{rtable_add, rtable_l2set};
@@ -1252,7 +1253,7 @@ mod tests {
     use crate::netinet::ip_ipsp::testipsec::{self, su};
     use crate::netinet::ip_ipsp::{
         IdsRef, IpsecId, IpsecIdsNew, IpsecInit, TdbN, ipsp_ids_insert, puttdb, tdb_alloc,
-        tdb_bundle, tdb_delete,
+        tdb_bundle, tdb_delete, tdb_set_tag,
     };
     use crate::netinet::ip_spd::ipsec_delete_policy;
     use crate::netinet::ip_var::{IPCOUNTERS, IpstatCounters};
@@ -2469,6 +2470,61 @@ mod tests {
             writing(|w| tdb_delete(w, &tdb));
         }
         assert_eq!(MBUFPL.nout(), mbufs, "every packet is freed");
+    }
+
+    #[test]
+    fn pf_finds_the_sa_s_tag_and_no_state_of_the_sealed_packet() {
+        let _g = setup();
+        let _tags = pf_tag_test_setup();
+        let (ifp, _) = wire(1500);
+        enc(0);
+        let mut name = [0; sysdefs::net::pfvar::PF_TAG_NAME_SIZE];
+        name[..3].copy_from_slice(b"vpn");
+        // A reference of the test's, and one for each time the SA has the tag.
+        let named = || pf_tagname2tag(&name, true);
+        let tag = named();
+        assert!(tag != 0 && tag != 3);
+        for (af, sproto) in FAMILIES.iter().flat_map(|f| PROTOCOLS.map(|p| (*f, p))) {
+            let tdb = sa_in(af, sproto, 0xab, |_| {});
+            let (b, skip, protoff) = sealed(af, None, &[], (sproto, 0xab, OTHER), &[1; 16]);
+            for tunnel in [false, true] {
+                if tunnel {
+                    tdb.lock().set_flags(TDBF_TUNNELING);
+                }
+                // An SA without a tag leaves the packet's; its own goes in that one's place.
+                for want in [3, tag] {
+                    let own = if want == tag { named() } else { 0 };
+                    writing(|w| tdb_set_tag(w, &tdb, own));
+                    // In transport mode pf is told before it is asked.
+                    let asked = Rc::new(RefCell::new(Vec::new()));
+                    let asks = Rc::clone(&asked);
+                    testpf::answer(Some(Box::new(move |_, _, _, m| {
+                        let tag = m.m_pkthdr().pf.tag.get();
+                        asks.borrow_mut().push((tag, testpf::addr_changed()));
+                        (PF_PASS, Some(m))
+                    })));
+                    testpf::addr_changed();
+                    let m = packet(&b);
+                    m.m_pkthdr().pf.tag.set(3);
+                    // Where an IPComp packet stays: pf is asked on it.
+                    m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+                    let (r, m) = input(m, (skip, protoff), af, sproto, false);
+                    assert_eq!(r, i32::from(OTHER));
+                    let left = testpf::addr_changed();
+                    testpf::answer(None);
+                    assert_eq!(m.expect("a packet").m_pkthdr().pf.tag.get(), want);
+                    let asked = core::mem::take(&mut *asked.borrow_mut());
+                    if tunnel {
+                        assert_eq!((asked, left), (std::vec![], 1));
+                    } else {
+                        assert_eq!((asked, left), (std::vec![(want, 1)], 0));
+                    }
+                    writing(|w| tdb_set_tag(w, &tdb, 0));
+                }
+            }
+            writing(|w| tdb_delete(w, &tdb));
+        }
+        pf_tag_unref(tag);
     }
 
     #[test]

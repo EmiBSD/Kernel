@@ -615,3 +615,8 @@ metadata:
 - A whole `net::pf::` run that stalls: `sample <pid>` names every waiting test and its lock. It was a table test that took `testutil::MEMORY` before pf's turn; the order is clock, wheel, pf's turn, memory (N8.5g2)
 - A test that flips one bit of a number must start from the right number as the packet carries it (`5001 ^ 1 << bit`, not `5000 ^ ..`): one flip gave the right one back and read as a hole in the cookie's check (N8.5g2)
 - LZ's `let th = *pd.tcp()` is a copy where the C's `th` points into `pd->hdr`: after `pf_patch_32` the two differ, so a differential test that disagrees there is settled by the C's pointer, not by LZ (N8.5g2)
+- `bsd`'s host `copyout`/`copyin` are a plain copy to the address: a wrong user address is a segfault of the test binary, not `EFAULT`; a comparison of both trees asks for `EFAULT` on the kernel's side alone (N8.6c2b)
+- A comparison that runs `bsd`'s `*_input` gets the packet after `ipsec_common_input_cb` (the IPv4 length and checksum written again); the kernel's `IpsecXform::input` gives it back before: compare the headers with that in mind (N8.6c2b)
+- A random comparison asserts how often each outcome came up; when a count is short, run more rounds or make the outcome likelier, never lower the count (N8.6c2b)
+- `ip_input::tests::cksum` wants an even length; a routing table is not a domain until `rtable_l2set`; `m_pullup` copies a short packet, so a test that wants one mbuf looks at the first one's length (N8.6c2b)
+- A mutant that survives in a call of a `Pf` leg means that `testpf`'s double keeps the trait's empty default: record the call there, per thread (`testpf::addr_changed`) (N8.6c2b)
