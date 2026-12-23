@@ -6157,8 +6157,8 @@ mod tests {
         assert!(taken.iter().all(|&n| n != 0), "{taken:?}");
         assert!(met.iter().all(|&n| n != 0), "{met:?}");
 
-        // Both as they were: no state, queue, table or flag. The TCP states loaded half open were
-        // never counted as such, and each copy takes them off all the same.
+        // Both as they were: no state, queue, table or flag. The TCP states loaded half open this
+        // copy never counts as such, and takes off all the same; the kernel's counts them.
         let mut psk = [zeroed::<PfiocStateKill>(); 2];
         assert_eq!(alike(DIOCCLRSTATES, &mut psk, p), Ok(()));
         assert!(states(p).is_empty());

@@ -67,6 +67,10 @@
 //!   pf rebuilds from a cookie (`pf_syncookies.c:370`, its one caller with `sack`) ends
 //!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498).
 //!   Fixed by the user's decision 61: it is seen on the wire, from N8.7 on.
+//! - `pf_build_tcp` gives an IPv6 segment the hop limit its caller asks for, as an IPv4 one its
+//!   time to live. The C sends every IPv6 one with `IPV6_DEFHLIM` (`pf.c:3716`), so that
+//!   pf.conf(5)'s `return-rst (ttl N)` is lost (`docs/OPENBSD_BUGS.md` 939). Fixed: a peer
+//!   sees it, from N8.7 on.
 //! - `pf_translate_af` and `pf_change_icmp_af` fail when the new header cannot be written for
 //!   want of an mbuf, and `pf_translate_af` also when the protocol header cannot be copied
 //!   back; the C ignores that last failure and sends the packet with the old header under a
@@ -862,9 +866,10 @@ pub fn pf_build_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) 
         ip.set_ip_hl((IP_LEN >> 2) as u8);
         data[..hlen].copy_from_slice(bytes_of(&[ip]));
     } else {
-        // The hop limit is the default whatever `ttl` says, as the C's
-        // (`docs/OPENBSD_BUGS.md` 939, open).
-        let ip6 = new_ip6(0, tlen as u32, 0, TCP, &t.saddr, &t.daddr);
+        let mut ip6 = new_ip6(0, tlen as u32, 0, TCP, &t.saddr, &t.daddr);
+        if t.ttl != 0 {
+            ip6.ip6_hlim = t.ttl;
+        }
         data[..hlen].copy_from_slice(bytes_of(&[ip6]));
     }
     data[hlen..].copy_from_slice(&seg[..tlen]);
@@ -1619,7 +1624,7 @@ mod tests {
                     assert_eq!((&b[12..16], &b[16..20]), (&C.addr8[..4], &D.addr8[..4]));
                     20
                 } else {
-                    assert_eq!((b[0], b[6], b[7]), (0x60, TCP, IPV6_DEFHLIM));
+                    assert_eq!((b[0], b[6], b[7]), (0x60, TCP, 9));
                     assert_eq!((&b[8..24], &b[24..40]), (&C.addr8[..], &D.addr8[..]));
                     40
                 };
@@ -1643,20 +1648,23 @@ mod tests {
                 assert_eq!(cksum(&m, af, TCP, off), 0);
             }
         }
-        // Neither the system's time to live nor a rule given.
-        let m = pf_build_tcp(
-            None,
-            &PfTcpSeg {
-                ttl: 0,
-                tag: false,
-                ..seg
-            },
-            None,
-        )
-        .unwrap();
-        assert_eq!(contents(&m)[8], IP_DEFTTL.load(Ordering::Relaxed) as u8);
-        assert_eq!(m.m_pkthdr().pf.flags.get() & PF_TAG_GENERATED, 0);
-        assert_eq!(m.m_pkthdr().pf.qid.get(), 0);
+        // The time to live the caller asks for, above the default too, or the system's; and no
+        // rule given (`docs/OPENBSD_BUGS.md` 939).
+        let ip4 = IP_DEFTTL.load(Ordering::Relaxed) as u8;
+        for (af, at, default) in [(AF_INET, 8, ip4), (AF_INET6, 7, IPV6_DEFHLIM)] {
+            for (ttl, want) in [(0, default), (1, 1), (33, 33), (255, 255)] {
+                let t = PfTcpSeg {
+                    af,
+                    ttl,
+                    tag: false,
+                    ..seg
+                };
+                let m = pf_build_tcp(None, &t, None).unwrap();
+                assert_eq!(contents(&m)[at], want, "{af} {ttl}");
+                assert_eq!(m.m_pkthdr().pf.flags.get() & PF_TAG_GENERATED, 0);
+                assert_eq!(m.m_pkthdr().pf.qid.get(), 0);
+            }
+        }
     }
 
     /// The challenge ACK goes from the packet's destination to its source with the state's
