@@ -84,9 +84,9 @@
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
 //!   what a transaction loaded of limiters and queues outlives it (OPENBSD_BUGS 836), and so
-//!   does the anchor its rules made (873);
-//!   above `securelevel` 1 the ioctls of settings answer 0 and stage what no commit may apply
-//!   (875); `DIOCCHANGERULE` takes an operand of no kind (876).
+//!   does the anchor its rules made (873); above `securelevel` 1 the ioctls of settings answer
+//!   0 and stage what no commit may apply (875); `DIOCCHANGERULE` takes an operand of no kind
+//!   (876).
 //!
 //! ## Redesign
 //! - The two lists of commands `pfioctl` opens with are one table, a row per command.

@@ -822,3 +822,5 @@ metadata:
 - The counts line of `docs/OPENBSD_BUGS.md` drifts when each merge adds to the last: at a merge count the Status column (split on ` | ` not preceded by a backslash, first word of the sixth field) instead (N8.4b's merge: five rows off).
 - Run `hal-check`, `abi-check`, `entry-check` and `unsafe-report --check` before queueing for the machine lock: they need no hold, and a finding that changes a type wastes the one you waited for (N8.5h).
 - The pre-commit hook runs `lz check` on the worktree before the Bash command that commits starts: an edit in the same command is not seen by it, and a new file without its `lineage.toml` row blocks every commit, also one that does not add the file (N8.5g2).
+- The guard hook reads a whole Bash command: one that writes anywhere (heredoc, `>`) and also names a path under the C tree is refused; make the scratch script with Write, and run it alone (N8.5h).
+- When two runs of a slice each open a row for the same C bug in `docs/OPENBSD_BUGS.md`, the run that fixes it keeps its row; grep the tree and HANDOFF.md for the other number before deleting it (N8.5h, 893 was 905).
