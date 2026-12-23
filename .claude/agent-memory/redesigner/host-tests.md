@@ -641,7 +641,7 @@ metadata:
 - A test that flips one bit of a number must start from the right number as the packet carries it (`5001 ^ 1 << bit`, not `5000 ^ ..`): one flip gave the right one back and read as a hole in the cookie's check (N8.5g2)
 - LZ's `let th = *pd.tcp()` is a copy where the C's `th` points into `pd->hdr`: after `pf_patch_32` the two differ, so a differential test that disagrees there is settled by the C's pointer, not by LZ (N8.5g2)
 - What pf sends goes to the process's IPv4 and IPv6 send queues from the test's own memory: a test that does not take it leaves "km_free: unmanaged page" to a later test. Removing a state in `PF_TCPS_PROXY_DST` sends a RST too (N8.5g1)
-- The pf tags' lock is taken last, after pf's turn and `testutil::MEMORY`, as the IPsec fixtures do; `rule.rs`'s fixture had it first, an inversion that only a parallel run shows (N8.5g1)
+- The pf tags' lock is taken first, before the clock's, the wheel's, pf's turn, the memory's and IPsec's, by every fixture (N8.5j's order; N8.5g1 had it last for a while): a fixture with another order hangs only in a parallel run, sometimes
 - The first failure of a fixture with shared rulesets fails the tests after it: run each failing test alone (`<binary> --exact <name>`) before reading its message; most of 58 failures were one state left behind (N8.5g1)
 - `test_ifnet` attaches but does not list: `if_detach` of it panics ("on no list"); leave it to the next `if_test_reset` (N8.5g1)
 - A pf state of id 0 and creator 0 has no id yet, so a test alone in its process needs the ids started as `DIOCSTART` does; `pf_test_reset` does it (N8.5g1)
@@ -653,3 +653,5 @@ metadata:
 - A fixture holds its object by a count that nothing under test gives back: `testpf::TreeKif` held `set skip`'s count, so a `DIOCCLRIFFLAG` of the test took it, the kif stayed on the tree and 27 tests of another module failed. A fixture's drop asserts that its count is still there (N8.5h).
 - A test that puts something on a process-wide table (a state, a kif) takes it off and asserts the table empty at its end; the one that needs the table empty asserts it at its start, so the failure names the culprit (N8.5h).
 - A new purge or walk of a process-wide list in a `bsd` test meets what every other module's tests left there, in memory that is gone, and a test that dies with the net lock hangs the next `setup_net`: run the whole package once (`just cargo test -p bsd`), not the module's filter (N8.5h).
+- A differential test can fail because the running copy reads freed memory: when the bytes that differ change from run to run, or are 0xdeadbeef or a pool's link, look for the free in the C before the kernel's copy (pf's row 943, N8.5g1)
+- Run a new test module by its own filter once, besides the subsystem's: a fixture that leans on a table another module's test made (`udp_init`) passes in the wide run and fails alone (N8.5g1)
