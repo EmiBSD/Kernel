@@ -1783,7 +1783,8 @@ mod tests {
         // numbers: the same bytes on the wire where nothing is random in them, each side's
         // packets received by the other, and the same verdict, packet, counters and window for
         // damaged ones. The differences are the ones decided for N8.6c1: a forged packet's bytes
-        // are not counted (U1, row 750 of `docs/OPENBSD_BUGS.md`), and rows 756 and 758.
+        // are not counted (U1, row 750 of `docs/OPENBSD_BUGS.md`), AH counts the payload of a
+        // received packet and not 8 bytes more (row 821), and rows 756 and 758.
 
         use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -2407,6 +2408,7 @@ mod tests {
                 for (esn, rpl) in [(false, 1), (true, 0x2_ffff_fff8)] {
                     let tx = Pair::new(IPPROTO_AH, a, esn, rpl);
                     let rx = Pair::new(IPPROTO_AH, a, esn, rpl.saturating_sub(1).max(1));
+                    let mut received = 0;
                     for (options, len) in OPTIONS.into_iter().zip([1usize, 40, 0, 1300]) {
                         let payload = rng.bytes(len);
                         let p = optioned(options, &payload);
@@ -2423,11 +2425,14 @@ mod tests {
                             assert!(a1.is_none() && m2.0 == [(AH_BADAUTH, 1)]);
                         } else {
                             assert!(a1 == Some((IPPROTO_UDP as u8, payload)));
-                            assert_eq!(m1, m2);
+                            assert_eq!(payload_counted(m1), m2);
+                            received += len as u64;
                         }
                     }
                     let [here, there] = tx.state();
                     assert_eq!(here, there);
+                    // The bytes of the three payloads.
+                    assert_eq!(rx.state()[1].1, received);
                     tx.end();
                     rx.end();
                 }
@@ -2436,6 +2441,16 @@ mod tests {
 
         const AH_IBYTES: usize = AhstatCounters::AhsIbytes as usize;
         const AH_BADAUTH: usize = AhstatCounters::AhsBadauth as usize;
+
+        /// What this side counted for a packet it took, less the 8 bytes that are not of its
+        /// payload (row 821 of `docs/OPENBSD_BUGS.md`, decision 68).
+        fn payload_counted((mut own, noxform): Moved) -> Moved {
+            for (c, n) in &mut own {
+                *n -= if *c == AH_IBYTES { 8 } else { 0 };
+            }
+            own.retain(|(_, n)| *n != 0);
+            (own, noxform)
+        }
 
         /// Packets as they were sent, sent again, late, and damaged in every way, the IP header
         /// and its options too: the same verdict and the same packet of both.
@@ -2454,7 +2469,8 @@ mod tests {
                             tx.send_there(&optioned(OPTIONS[i % 3], &rng.bytes(len)))
                         })
                         .collect();
-                    let mut forged = 0;
+                    // The bytes that only this side counts.
+                    let mut more = 0;
                     for _ in 0..400 {
                         let mut p = sealed[rng.below(sealed.len())].clone();
                         let hlen = hlen(&p);
@@ -2479,16 +2495,19 @@ mod tests {
                         assert!(here == there, "{a:?} esn {esn}: {p:x?}");
                         // U1: the C counts the bytes of a packet before it verifies it.
                         if here.is_none() {
-                            forged += moved_here
+                            more += moved_here
                                 .0
                                 .iter()
                                 .map(|(c, n)| if *c == AH_IBYTES { *n } else { 0 })
                                 .sum::<u64>();
                             moved_here.0.retain(|(c, _)| *c != AH_IBYTES);
+                        } else {
+                            more += 8;
+                            moved_here = payload_counted(moved_here);
                         }
                         assert_eq!(moved_here, moved_there, "{a:?}: {p:x?}");
                         let [here, there] = rx.state();
-                        assert_eq!(here, (there.0, there.1 + forged), "{a:?}");
+                        assert_eq!(here, (there.0, there.1 + more), "{a:?}");
                         for (c, _) in moved_there.0 {
                             *verdicts.entry(c).or_insert(0u32) += 1;
                         }
