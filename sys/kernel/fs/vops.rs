@@ -995,7 +995,7 @@ pub fn vop_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Er
         kpanic(format_args!("mutex {:p} held in VOP_LOCK", &VNODE_MTX));
     }
     #[cfg(test)]
-    super::testfs::lock_wanted(vp.addr());
+    super::testfs::lock_wanted(vp.addr(), flags);
     vp.ops().lock(vp, flags)?;
     #[cfg(test)]
     super::testfs::lock_had(vp.addr());

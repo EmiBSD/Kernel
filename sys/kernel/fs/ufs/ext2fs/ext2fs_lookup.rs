@@ -190,6 +190,17 @@ pub(super) fn has_ftype(fs: &Ext2Superblock) -> bool {
     fs.e2fs_rev() > E2FS_REV0 && fs.e2fs_features_incompat() & EXT2F_INCOMPAT_FTYPE != 0
 }
 
+/// Whether the directory `dp` is "sticky" and keeps `cred` from deleting `ip`'s name: then user
+/// must own the directory, or the file in it, else she may not delete it (unless she's root).
+/// This implements append-only directories.
+pub(super) fn ext2fs_sticky<G: ProcGlue>(dp: &Inode<G>, ip: &Inode<G>, cred: Cred<'_>) -> bool {
+    let uid = ucred(cred).cr_uid.get();
+    u32::from(dp.i_e2din().i_e2fs_mode()) & ISVTX != 0
+        && uid != 0
+        && uid != dp.i_e2din().i_e2fs_uid.get()
+        && ip.i_e2din().i_e2fs_uid.get() != uid
+}
+
 /// `ext2fs_dirconv2ffs`: the `struct dirent` of the on-disk entry at `off` in `b`, written
 /// into `ffsdir` (all of it: the C's `memset` first); returns its `d_reclen`.
 ///
@@ -568,15 +579,7 @@ pub fn ext2fs_lookup<G: ProcGlue>(
         } else {
             VFS_VGET(vmount(vdp), ino)?
         };
-        // If directory is "sticky", then user must own the directory, or the file in it,
-        // else she may not delete it (unless she's root). This implements append-only
-        // directories.
-        let uid = ucred(cred).cr_uid.get();
-        if u32::from(dp.i_e2din().i_e2fs_mode()) & ISVTX != 0
-            && uid != 0
-            && uid != dp.i_e2din().i_e2fs_uid.get()
-            && vtoi(tdp).i_e2din().i_e2fs_uid.get() != uid
-        {
+        if ext2fs_sticky(&dp, &vtoi(tdp), cred) {
             vput(tdp);
             return Err(Errno::EPERM);
         }

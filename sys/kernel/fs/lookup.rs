@@ -73,9 +73,10 @@
 //! - [`lookup_dotdot`] is not in the C, whose file systems lock the parent with the directory
 //!   held when a path that ends in `..` is to be removed or renamed (docs/OPENBSD_BUGS.md,
 //!   row 1032).
-//! - [`vfs_rename_source`] and [`vfs_rename_target`] are not in the C: its file systems'
-//!   renames call `vfs_relookup` themselves and use what `namei` found before they slept, or
-//!   panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016 and 1017).
+//! - [`vfs_rename_source`], [`vfs_rename_target`] and [`vfs_rename_target_with`] are not in the
+//!   C: its file systems' renames call `vfs_relookup` themselves and use what `namei` found
+//!   before they slept, or panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016,
+//!   1017 and 1030).
 //!
 //! ## Redesign
 //! - The pathname buffer is the componentname's own ([`super::namei::PathBuf`]): the walk is
@@ -120,7 +121,9 @@ use super::namei::{
 };
 use super::subr::{vput, vref, vrele};
 use super::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
-use super::vnode::{LK_EXCLUSIVE, LK_RETRY, VBAD, VDIR, VLNK, VREG, VROOT, Vnode, vn_lock};
+use super::vnode::{
+    LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, VBAD, VDIR, VLNK, VREG, VROOT, Vnode, vn_lock,
+};
 use super::vops::{Cred, VFS_ROOT, vop_lookup, vop_readlink, vop_unlock};
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -1146,9 +1149,10 @@ fn rename_relookup<G: ProcGlue>(
 /// system call again from its start (nfsd runs its body again).
 ///
 /// The caller holds references to both, `fcnp`'s starting directory's among them
-/// (`SAVESTART`), and no vnode lock; its references are the same on every exit. `fvp` is of
-/// `fdvp`'s mount: the lookup does not cross mounts, and a mount point would never match.
-/// `EINVAL` for `..`, which cannot be looked up again.
+/// (`SAVESTART`), and no vnode lock but `fdvp`'s or both's, which it keeps (`Ok` locks them once
+/// more); its references are the same on every exit. `fvp` is of `fdvp`'s mount: the lookup does
+/// not cross mounts, and a mount point would never match. `EINVAL` for `..`, which cannot be
+/// looked up again.
 pub(crate) fn vfs_rename_source<G: ProcGlue>(
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
@@ -1174,6 +1178,48 @@ pub(crate) fn vfs_rename_target<G: ProcGlue>(
     }
     let vp = rename_relookup(tdvp, RENAME, tcnp)?;
     rename_match(tdvp, vp, hint)
+}
+
+/// [`vfs_rename_target`], and the locks of `also` with it: what the caller must find unchanged
+/// when the target's name is written, the source's directory above all. `Ok`: `tdvp`, `hint` and
+/// each of `also` are locked, once more if one of them is another. Any error leaves nothing
+/// locked: the lookup's, or `ENOENT` when a forced unmount reclaimed one of `also`.
+///
+/// The order of a lookup says nothing of the source's directory against the target's, so none of
+/// `also` is waited for with a lock held: when one is in use every lock is let go, that one is
+/// waited for alone, and the target is looked up again. A vnode that nobody else has locked is
+/// had at the first try, so a round is repeated only when another thread was in the way.
+pub(crate) fn vfs_rename_target_with<G: ProcGlue>(
+    tdvp: &'static Vnode<G>,
+    hint: Option<&'static Vnode<G>>,
+    tcnp: &mut Componentname<'_, G>,
+    also: &[&'static Vnode<G>],
+) -> Result<(), Errno> {
+    loop {
+        vfs_rename_target(tdvp, hint, tcnp)?;
+        let mut had = 0;
+        let mut busy = None;
+        let mut gone = false;
+        for &vp in also {
+            if vn_lock(vp, LK_EXCLUSIVE | LK_NOWAIT).is_err() {
+                busy = Some(vp);
+                break;
+            }
+            had += 1;
+            gone |= vp.vtype() == VBAD;
+        }
+        if busy.is_none() && !gone {
+            return Ok(());
+        }
+        for vp in also.iter().take(had).copied().chain(hint).chain([tdvp]) {
+            let _ = vop_unlock(vp);
+        }
+        let Some(vp) = busy else {
+            return Err(Errno::ENOENT);
+        };
+        let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+        let _ = vop_unlock(vp);
+    }
 }
 
 /// Locks a vnode a rename holds a reference to but let go of: `ENOENT` when a forced unmount
@@ -1615,8 +1661,24 @@ mod tests {
         vfs_rename_lock(fvp).unwrap();
         assert_ne!(vop_islocked(fvp), 0);
         let _ = vop_unlock(fvp);
+        // With the target's lookup, each of the others is locked once more than it was.
+        let (fdvp, tdvp) = (f.ni_dvp.unwrap(), t.ni_dvp.unwrap());
+        t.ni_cnd.cn_flags &= !ISDOTDOT;
+        vfs_rename_target_with(tdvp, None, &mut t.ni_cnd, &[fdvp, tdvp]).unwrap();
+        for vp in [fdvp, tdvp, tdvp] {
+            assert_ne!(vop_islocked(vp), 0);
+            let _ = vop_unlock(vp);
+        }
+        assert!(!any_locked());
         crate::fs::subr::vgone(fvp);
         assert_eq!(vfs_rename_lock(fvp), Err(Errno::ENOENT));
+        let held = usecounts();
+        assert_eq!(
+            vfs_rename_target_with(tdvp, None, &mut t.ni_cnd, &[fdvp, fvp]),
+            Err(Errno::ENOENT)
+        );
+        assert!(!any_locked());
+        assert_eq!(usecounts(), held);
         rename_done((f, t));
     }
 

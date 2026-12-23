@@ -1138,7 +1138,7 @@ pub fn VN_KNOTE<G: ProcGlue>(vp: &Vnode<G>, b: u32) {
 /// its lock was taken (unlocked again first); `LK_RETRY` tries again until the lock is had.
 pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Errno> {
     #[cfg(test)]
-    super::testfs::lock_wanted(vp.addr());
+    super::testfs::lock_wanted(vp.addr(), flags);
     loop {
         let error;
         let mut g = VNODE_MTX.lock();

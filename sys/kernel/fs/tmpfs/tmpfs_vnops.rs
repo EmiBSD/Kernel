@@ -3149,6 +3149,7 @@ mod tests {
         let w = races::World::across(p, mp, true);
         races::check_all(&w, false);
         races::check_mount_point(&w, Errno::EXDEV);
+        w.end();
         crate::fs::ufs::ffs::testffs::unmount_root(p, mp);
     }
 

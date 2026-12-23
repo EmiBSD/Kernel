@@ -3224,6 +3224,7 @@ mod tests {
                 races::check_all(&w, false);
                 races::check_mount_point(&w, Errno::EINVAL);
                 races::check_cycle(&w, dotdot);
+                w.end();
                 unmount_root(p, mp);
             }
         }

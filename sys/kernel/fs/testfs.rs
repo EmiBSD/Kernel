@@ -621,9 +621,43 @@ pub(crate) fn on_lock(f: impl FnMut() + 'static) {
     LOCKS.with(|l| l.borrow_mut().before = Some(Box::new(f)));
 }
 
-/// A vnode's lock is about to be asked for (`vn_lock`, `VOP_LOCK`).
+/// Another process has `vp` locked until this thread waits for that lock, or [`busy_over`]. It
+/// is a host thread of its own: a lock's owner is the host's thread here.
 #[cfg(test)]
-pub(super) fn lock_wanted(vp: usize) {
+fn busy(vp: &'static Vnode<TestGlue>) {
+    let (had, locked) = std::sync::mpsc::channel();
+    let (hold, over) = std::sync::mpsc::channel::<()>();
+    let t = std::thread::spawn(move || {
+        vp.ops().lock(vp, super::vnode::LK_EXCLUSIVE).unwrap();
+        had.send(()).unwrap();
+        // Until `hold` is dropped.
+        let _ = over.recv();
+        vp.ops().unlock(vp).unwrap();
+    });
+    locked.recv().unwrap();
+    let end = Box::new(move || {
+        drop(hold);
+        t.join().unwrap();
+    });
+    let old = LOCKS.with(|l| l.borrow_mut().busy.replace((vp.addr(), end)));
+    assert!(old.is_none(), "one vnode in use at a time");
+}
+
+/// The process of [`busy`] lets its vnode go, whoever waits for it.
+#[cfg(test)]
+fn busy_over() {
+    if let Some((_, end)) = LOCKS.with(|l| l.borrow_mut().busy.take()) {
+        end();
+    }
+}
+
+/// A vnode's lock is about to be waited for (`vn_lock`, `VOP_LOCK`): not with `LK_NOWAIT`, nor
+/// with `LK_DRAIN`, the lock of a vnode that is being reclaimed, which no one else can have.
+#[cfg(test)]
+pub(super) fn lock_wanted(vp: usize, flags: i32) {
+    if flags & (super::vnode::LK_NOWAIT | super::vnode::LK_DRAIN) != 0 {
+        return;
+    }
     let hook = LOCKS.with(|l| {
         let l = &mut *l.borrow_mut();
         if !l.on {
@@ -644,6 +678,9 @@ pub(super) fn lock_wanted(vp: usize) {
             l.on = true;
             l.before.get_or_insert(hook);
         });
+    }
+    if LOCKS.with(|l| l.borrow().busy.as_ref().is_some_and(|(at, _)| *at == vp)) {
+        busy_over();
     }
 }
 
@@ -863,6 +900,8 @@ struct LockWatch {
     pairs: Vec<(usize, usize)>,
     /// What runs before a lock is asked for with none held ([`on_lock`]).
     before: Option<Box<dyn FnMut()>>,
+    /// The vnode another process has locked, and what makes it let go ([`busy`]).
+    busy: Option<(usize, Box<dyn FnOnce()>)>,
 }
 
 #[cfg(test)]
@@ -2031,7 +2070,8 @@ pub fn up(i: usize, s: &[u8]) -> UserPtr<u8> {
 
 /// Renames against another process's system calls, on the mounted root of any file system: the
 /// other calls are made at every point where the rename holds no vnode and is about to wait for
-/// one, which is where another thread may do anything ([`on_lock`]).
+/// one, which is where another thread may do anything ([`on_lock`]); a vnode that the rename asks
+/// for without waiting is in use there ([`busy`]).
 ///
 /// After each run the tree is checked as `fsck` would (each directory has one name, its `..`
 /// and its link count are right, a file's link count is the number of its names), no reference
@@ -2048,9 +2088,12 @@ pub(crate) mod races {
 
     use sysdefs::base::errno::Errno;
     use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
+    use sysdefs::file::stat::UF_IMMUTABLE;
     use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
 
-    use super::{TestGlue, lock_pairs, mount_on, on_lock, up, watch_locks};
+    use super::{
+        TestGlue, another_thread, busy, busy_over, lock_pairs, mount_on, on_lock, up, watch_locks,
+    };
     use crate::file::descrip::sys_close;
     use crate::file::uio::{Iovec, Uio, UioRw};
     use crate::fs::cache::cache_purge;
@@ -2059,12 +2102,14 @@ pub(crate) mod races {
     use crate::fs::namei::{FOLLOW, LOOKUP, NOFOLLOW, NiDirp};
     use crate::fs::subr::vrele;
     use crate::fs::syscalls::{
-        dounmount, sys_link, sys_mkdir, sys_open, sys_rename, sys_rmdir, sys_unlink,
+        dounmount, sys_chflags, sys_chmod, sys_link, sys_mkdir, sys_open, sys_rename, sys_rmdir,
+        sys_unlink,
     };
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
     use crate::fs::vnops::{RdwrBuf, vn_rdwr};
     use crate::fs::vops::{Cred, vop_getattr, vop_readdir, vop_unlock};
+    use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
 
     /// The test's thread.
@@ -2085,9 +2130,16 @@ pub(crate) mod races {
         Create(&'static str),
         /// `link(file, name)`.
         Link(&'static str, &'static str),
+        /// `chmod(path, mode)`.
+        Chmod(&'static str, u32),
+        /// `chflags(path, uchg)`: from then on not even root writes to it.
+        Immutable(&'static str),
+        /// Not a call that ends: another process has the vnode of the path locked until the
+        /// rename waits for it ([`busy`]).
+        Busy(&'static str),
     }
 
-    use Call::{Create, Link, Mkdir, Rename, Rmdir, Unlink};
+    use Call::{Busy, Chmod, Create, Immutable, Link, Mkdir, Rename, Rmdir, Unlink};
 
     impl Call {
         /// Makes the call, its paths in the user slots `slot` and `slot + 1`.
@@ -2101,6 +2153,14 @@ pub(crate) mod races {
                 Link(file, name) => sys_link(p, path(0, file), path(1, name)),
                 Create(s) => sys_open(p, path(0, s), O_CREAT | O_EXCL | O_WRONLY, 0o644)
                     .and_then(|fd| sys_close(p, fd)),
+                Chmod(s, mode) => sys_chmod(p, path(0, s), mode),
+                Immutable(s) => sys_chflags(p, path(0, s), UF_IMMUTABLE),
+                Busy(s) => {
+                    let vp = node(p, s, NOFOLLOW).ok_or(Errno::ENOENT)?;
+                    busy(vp);
+                    vrele(vp);
+                    Ok(())
+                }
             }
         }
 
@@ -2279,8 +2339,10 @@ pub(crate) mod races {
 
     /// A mounted root and its file system's own names.
     pub(crate) struct World {
-        /// The thread that makes every call.
+        /// The thread that makes every call but, in a case of its own, the rename: root's.
         p: P,
+        /// Another user's thread.
+        user: P,
         /// The mount.
         mp: &'static Mount<TestGlue>,
         /// The names the image came with.
@@ -2288,17 +2350,17 @@ pub(crate) mod races {
         /// The root's link count but its subdirectories; `None` for a file system without link
         /// counts (msdosfs).
         base: Option<u32>,
-        /// Whether a rename locks two directories at once (msdosfs, tmpfs).
+        /// Whether a rename waits for one directory with another locked (msdosfs, tmpfs).
         both: bool,
     }
 
     impl World {
-        /// The root file system `mp` of `p`, whose renames lock one directory at a time.
+        /// The root file system `mp` of `p`, whose renames wait for one directory at a time.
         pub(crate) fn new(p: P, mp: &'static Mount<TestGlue>) -> Self {
             World::made(p, mp, true, false)
         }
 
-        /// [`World::new`] of a file system whose renames lock both directories, and which has
+        /// [`World::new`] of a file system whose renames wait for both directories, and which has
         /// link counts or not (msdosfs).
         #[cfg(any(feature = "msdosfs", feature = "tmpfs"))]
         pub(crate) fn across(p: P, mp: &'static Mount<TestGlue>, links: bool) -> Self {
@@ -2313,12 +2375,24 @@ pub(crate) mod races {
             let base = links.then(|| nlink(p, root) - own);
             vrele(root);
             let skip = t.paths.into_iter().map(|(path, _)| path).collect();
+            let user = another_thread(2);
+            let mut ids = Ucred::new();
+            ids.cr_uid.set(1000);
+            drop(user.set_cred(CredRef::new(ids)));
             World {
                 p,
+                user,
                 mp,
                 skip,
                 base,
                 both,
+            }
+        }
+
+        /// The end of it, for the root to be unmounted: the user leaves the current directory.
+        pub(crate) fn end(self) {
+            if let Some(cdir) = self.user.fd().replace_cdir(None) {
+                vrele(cdir);
             }
         }
 
@@ -2355,7 +2429,8 @@ pub(crate) mod races {
         /// One run: `make` builds the tree; `rename` runs, and each of `other` at the point of
         /// that rename whose number `at` gives (past the last: after it), or at the next one
         /// where no rename lock is held if it is a rename itself, which would wait for it.
-        fn run(&self, make: &[Call], rename: Call, other: &[Call], at: &[usize]) -> Run {
+        /// `by` is the thread that renames.
+        fn run(&self, by: P, make: &[Call], rename: Call, other: &[Call], at: &[usize]) -> Run {
             let p = self.p;
             let mut kept: Vec<(&'static str, &'static Vnode<TestGlue>)> = Vec::new();
             for c in make {
@@ -2401,7 +2476,10 @@ pub(crate) mod races {
                             r = call.run(p, 2);
                         }
                         self.done.push(result(call, r));
-                        self.states.borrow_mut().push(now());
+                        // The look would wait for the vnode, and changes nothing.
+                        if !matches!(call, Busy(_)) {
+                            self.states.borrow_mut().push(now());
+                        }
                     }
                     self.point += 1;
                 }
@@ -2415,9 +2493,14 @@ pub(crate) mod races {
             let (o2, mp) = (Rc::clone(&o), self.mp);
             let mut rounds = 0;
             watch_locks(&[]);
-            on_lock(move || o2.borrow_mut().go(p, false, || vfs_rename_busy(mp), now));
+            on_lock(move || {
+                TestGlue::set_curproc(Some(p));
+                o2.borrow_mut().go(p, false, || vfs_rename_busy(mp), now);
+                TestGlue::set_curproc(Some(by));
+            });
+            TestGlue::set_curproc(Some(by));
             let r = loop {
-                match rename.run(p, 0) {
+                match rename.run(by, 0) {
                     Err(Errno::ERESTART) => {
                         rounds += 1;
                         assert!(
@@ -2428,11 +2511,14 @@ pub(crate) mod races {
                     r => break r,
                 }
             };
+            TestGlue::set_curproc(Some(p));
+            busy_over();
             let pairs = lock_pairs();
             assert!(!vfs_rename_busy(self.mp), "the rename lock was left held");
             let mut o = o.borrow_mut();
             let points = o.point;
             o.go(p, true, || false, now);
+            busy_over();
 
             let after = self.tree();
             states.borrow_mut().push(now());
@@ -2476,6 +2562,11 @@ pub(crate) mod races {
             for (_, vp) in kept {
                 vrele(vp);
             }
+            if other.iter().any(|c| matches!(c, Immutable(_))) {
+                for (path, _) in &after.paths {
+                    assert_eq!(sys_chflags(p, up(0, path.as_bytes()), 0), Ok(()));
+                }
+            }
             for (path, vp) in after.paths.iter().rev() {
                 let path = up(0, path.as_bytes());
                 let r = if vp.vtype() == VDIR {
@@ -2489,17 +2580,12 @@ pub(crate) mod races {
         }
 
         /// Every way `rename` and the calls of `other`, made at any of its points, may end.
-        pub(crate) fn outcomes(
-            &self,
-            make: &[Call],
-            rename: Call,
-            other: &[Call],
-        ) -> BTreeSet<String> {
-            let points = self.run(make, rename, &[], &[]).points;
+        fn outcomes(&self, by: P, make: &[Call], rename: Call, other: &[Call]) -> BTreeSet<String> {
+            let points = self.run(by, make, rename, &[], &[]).points;
             let mut all = BTreeSet::new();
             let mut at = std::vec![0; other.len()];
             loop {
-                all.insert(self.run(make, rename, other, &at).outcome);
+                all.insert(self.run(by, make, rename, other, &at).outcome);
                 // The next non-decreasing choice of points.
                 let Some(i) = at.iter().rposition(|&a| a < points) else {
                     return all;
@@ -2705,16 +2791,127 @@ pub(crate) mod races {
         },
     ];
 
+    /// The source's directory may not be written to any more, or not its names taken away, at any
+    /// point of a rename: it is not begun then, and there is one name (row 1030). A case with a
+    /// [`Chmod`] is another user's rename.
+    const REFUSED: &[Case] = &[
+        // A directory, to another one: both names would be on the disk.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/a"), Mkdir("/e")],
+            rename: Rename("/d/a", "/e/a"),
+            other: &[Immutable("/d")],
+            ends: &["EPERM ok: d/a=d/a d=d e=e", "ok ok: d=d e/a=d/a e=e"],
+        },
+        // In its own.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/a")],
+            rename: Rename("/d/a", "/d/b"),
+            other: &[Immutable("/d")],
+            ends: &["EPERM ok: d/a=d/a d=d", "ok ok: d/b=d/a d=d"],
+        },
+        // Over another: it is still there.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/a"), Mkdir("/e"), Mkdir("/e/a")],
+            rename: Rename("/d/a", "/e/a"),
+            other: &[Immutable("/d")],
+            ends: &[
+                "EPERM ok: d/a=d/a d=d e/a=e/a e=e",
+                "ok ok: d=d e/a=d/a e=e",
+            ],
+        },
+        // A file.
+        Case {
+            make: &[Mkdir("/d"), Create("/d/f"), Mkdir("/e"), Create("/e/f")],
+            rename: Rename("/d/f", "/e/f"),
+            other: &[Immutable("/d")],
+            ends: &[
+                "EPERM ok: d/f=d/f d=d e/f=e/f e=e",
+                "ok ok: d=d e/f=d/f e=e",
+            ],
+        },
+        // The target's directory.
+        Case {
+            make: &[Mkdir("/d"), Create("/d/f"), Mkdir("/e")],
+            rename: Rename("/d/f", "/e/f"),
+            other: &[Immutable("/e")],
+            ends: &["EPERM ok: d/f=d/f d=d e=e", "ok ok: d=d e/f=d/f e=e"],
+        },
+        // The source's directory takes no writes of another user's.
+        Case {
+            make: &[
+                Mkdir("/d"),
+                Mkdir("/d/a"),
+                Mkdir("/e"),
+                Chmod("/d", 0o777),
+                Chmod("/d/a", 0o777),
+                Chmod("/e", 0o777),
+            ],
+            rename: Rename("/d/a", "/e/a"),
+            other: &[Chmod("/d", 0o755)],
+            ends: &["EACCES ok: d/a=d/a d=d e=e", "ok ok: d=d e/a=d/a e=e"],
+        },
+        // It is sticky, and the file root's.
+        Case {
+            make: &[
+                Mkdir("/d"),
+                Create("/d/f"),
+                Mkdir("/e"),
+                Chmod("/d", 0o777),
+                Chmod("/e", 0o777),
+            ],
+            rename: Rename("/d/f", "/e/f"),
+            other: &[Chmod("/d", 0o1777)],
+            ends: &["EPERM ok: d/f=d/f d=d e=e", "ok ok: d=d e/f=d/f e=e"],
+        },
+    ];
+
+    /// The source's directory, or the directory to move, is in use when the rename has the target
+    /// locked: it lets the target go, waits for that one alone and starts step 2 again, since the
+    /// other process may want what the rename has. The end is the same, and no lock was waited
+    /// for with another held ([`World::run`]'s check of the order).
+    pub(crate) fn check_busy(w: &World) {
+        let make = &[Mkdir("/d"), Mkdir("/d/a"), Create("/d/f"), Mkdir("/e")];
+        for (rename, held, end) in [
+            (
+                Rename("/d/a", "/e/a"),
+                "/d",
+                "ok ok: d/f=d/f d=d e/a=d/a e=e",
+            ),
+            (
+                Rename("/d/a", "/e/a"),
+                "/d/a",
+                "ok ok: d/f=d/f d=d e/a=d/a e=e",
+            ),
+            (
+                Rename("/d/f", "/e/f"),
+                "/d",
+                "ok ok: d/a=d/a d=d e/f=d/f e=e",
+            ),
+        ] {
+            let quiet = w.run(w.p, make, rename, &[], &[]).points;
+            let mut most = quiet;
+            for at in 0..=quiet {
+                let r = w.run(w.p, make, rename, &[Busy(held)], &[at]);
+                assert_eq!(r.outcome, end, "{rename:?} with {held} in use at {at}");
+                most = most.max(r.points);
+            }
+            assert!(most > quiet, "{rename:?} never waited for {held} alone");
+        }
+    }
+
     /// Runs every case on `w`. With `every`, each outcome is seen as well: ffs's run, which
     /// has a point between any two steps; another file system may take several at once.
     pub(crate) fn check_all(w: &World, every: bool) {
         let mut wrong = Vec::new();
-        for c in CASES {
-            // msdosfs has no links.
+        // msdosfs has no links, no flags and no modes.
+        let refused = if w.base.is_none() { &[] } else { REFUSED };
+        for c in CASES.iter().chain(refused) {
             if w.base.is_none() && c.other.iter().any(|c| matches!(c, Link(..))) {
                 continue;
             }
-            let got = w.outcomes(c.make, c.rename, c.other);
+            let user = c.other.iter().any(|c| matches!(c, Chmod(..)));
+            let by = if user { w.user } else { w.p };
+            let got = w.outcomes(by, c.make, c.rename, c.other);
             let ends: BTreeSet<String> = c.ends.iter().map(ToString::to_string).collect();
             if !got.is_subset(&ends) || (every && got != ends) {
                 wrong.push(format!(

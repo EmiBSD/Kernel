@@ -712,3 +712,5 @@ metadata:
 - A lock-order check needs the tree at every state it went through (after each of the other's calls), not only before and after, and a set of directories per file (hard links): with one parent per vnode the "source before target" mutant of tmpfs survived (hardening R).
 - A loop that waits by `sched::r#yield` panics `curproc: no thread runs on this CPU` in a file system test: read the backtrace as "it would spin here", not as a missing fixture (hardening R).
 - `vop_islocked` of a bare `test_vnode` is 45, its default operations' `EOPNOTSUPP`, not a lock state: assert locks only on vnodes of a mounted double (hardening R).
+- "Another process has this vnode locked" needs a host thread of its own in a test: a lock's owner in the sleep double is the host thread, so `set_curproc` alone makes it a recursion, and a `LK_NOWAIT` never fails (`testfs::busy`, hardening R).
+- A recorder of lock waits skips `LK_NOWAIT` (nothing is waited for) and `LK_DRAIN` (a vnode being reclaimed, which no one else can have): with a second directory kept locked, a `vput` of the last reference otherwise shows up as a wait in the wrong order (hardening R).

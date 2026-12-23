@@ -182,6 +182,18 @@ pub(in crate::fs::ufs) fn buf_alloc<G: ProcGlue>(
     Ok(token(bp, "UFS_BUF_ALLOC"))
 }
 
+/// Whether the directory `dp` is "sticky" and keeps `cred` from deleting `ip`'s name: then user
+/// must own the directory, or the file in it, else she may not delete it (unless she's root).
+/// This implements append-only directories.
+pub(super) fn ufs_sticky<G: ProcGlue>(dp: &Inode<G>, ip: &Inode<G>, cred: Cred<'_>) -> bool {
+    let uid = ucred(cred).cr_uid.get();
+    dp.dip_mode() & ISVTX != 0
+        && uid != 0
+        && uid != dp.dip_uid()
+        && !vnoperm(dp.itov())
+        && ip.dip_uid() != uid
+}
+
 /// The token of a busy buffer an `InodeOps` method returned (the file systems return their
 /// tokens; a lent buffer gives its parked one back).
 fn token(bp: IoBuf, what: &str) -> BufRef {
@@ -559,16 +571,7 @@ pub fn ufs_lookup<G: ProcGlue>(
         } else {
             VFS_VGET(vmount(vdp), ino)?
         };
-        // If directory is "sticky", then user must own the directory, or the file in it,
-        // else she may not delete it (unless she's root). This implements append-only
-        // directories.
-        let uid = ucred(cred).cr_uid.get();
-        if dp.dip_mode() & ISVTX != 0
-            && uid != 0
-            && uid != dp.dip_uid()
-            && !vnoperm(vdp)
-            && vtoi(tdp).dip_uid() != uid
-        {
+        if ufs_sticky(&dp, &vtoi(tdp), cred) {
             vput(tdp);
             return Err(Errno::EPERM);
         }

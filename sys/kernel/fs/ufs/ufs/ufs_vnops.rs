@@ -84,6 +84,12 @@
 //!     removes when both names are the same file's, where the C removes whatever has the name;
 //!   - a directory that changes parent holds the mount's rename lock from before
 //!     [`ufs_checkpath`] to the last entry;
+//!   - whether the old name may be removed is asked before the new one is written, under the
+//!     lock of the source's directory, which is then kept until the old name is gone
+//!     ([`rename_target`]): a chmod(2) or a chflags(2) of that directory is the call's error
+//!     with nothing done, or waits for the call. The C asks when both names are on the disk,
+//!     and leaves both. What can still end step 3 is an I/O error, a mount(2) that makes the
+//!     file system read-only, or root's chown(2) of a plain file in a sticky directory;
 //!   - the root of a file system mounted in the source's directory is `EINVAL`;
 //!   - a plain file whose old name is gone at step 3 is renamed all the same: the C answers
 //!     `ENOENT` for a rename that it did;
@@ -140,6 +146,10 @@
 //!   [`rename_target`], [`rename_unlink`]), each of which releases what it locks on every
 //!   return, where the C's labels do. The C asks for write access to the source twice under
 //!   one lock (before and after step 1); it is asked once.
+//! - Cost of a rename against the C: the source's name looked up twice after `namei`, not once,
+//!   and the target's once, which the C does only for a directory that changes parent; one more
+//!   pair of `VOP_ACCESS` on the source's directory; one try-lock (two for a directory). That
+//!   directory stays locked while step 2 writes; the C's is free then.
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
@@ -176,7 +186,7 @@ use super::ufs_bmap::ufs_bmap;
 use super::ufs_inode::{ufs_inactive, ufs_reclaim};
 use super::ufs_lookup::{
     buf_alloc, bufatoff, ufs_checkpath, ufs_dirempty, ufs_direnter, ufs_dirremove, ufs_dirrewrite,
-    ufs_lookup, ufs_makedirentry, vmount,
+    ufs_lookup, ufs_makedirentry, ufs_sticky, vmount,
 };
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -193,7 +203,7 @@ use crate::fs::buf::{B_CLRBUF, B_ERROR, BufRef};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
-use crate::fs::lookup::{vfs_rename_lock, vfs_rename_source, vfs_rename_target};
+use crate::fs::lookup::{vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
 use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
@@ -951,9 +961,10 @@ pub(crate) fn rename_abortit<G: ProcGlue>(
 ///    parent of the destination is different from the source, patch the ".." entry in the
 ///    directory.
 ///
-/// Each step looks its name up again and holds one directory and its child, as a lookup does;
-/// between two steps nothing is locked but, for a directory that changes parent, the mount's
-/// rename lock (the module's `## Deviations`).
+/// Each step looks its name up again, and waits only for a directory and then its child, as a
+/// lookup does; before each of the first two nothing is locked but, for a directory that changes
+/// parent, the mount's rename lock. Step 2 has the source's directory as well before it writes,
+/// and step 3 has it still (the module's `## Deviations`).
 pub fn ufs_rename<G: ProcGlue>(
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
@@ -1067,7 +1078,7 @@ pub fn ufs_rename<G: ProcGlue>(
             return Err(e);
         }
     };
-    if let Err(e) = rename_target(&ip, tdvp, tvp, tcnp, newparent) {
+    if let Err(e) = rename_target(&ip, fdvp, fcnp, tdvp, tvp, tcnp, newparent) {
         return rename_out(e, fdvp, fvp, &ip);
     }
     rename_unlink(&ip, fdvp, fvp, fcnp, newparent)
@@ -1166,13 +1177,23 @@ fn rename_source<G: ProcGlue>(
 
 /// Step 2 of [`ufs_rename`]: the target's name is given to `ip`, `newparent` set when `ip` is a
 /// directory that gets a new parent. `tdvp` and `tvp`, unlocked, are released on every return.
+/// `Ok`: the source's directory `fdvp` is locked, and `ip` too when it is a directory, since
+/// before the first write, for step 3; an error leaves them unlocked.
 fn rename_target<G: ProcGlue>(
     ip: &InodeRef<G>,
+    fdvp: &'static Vnode<G>,
+    fcnp: &Cn<'_, G>,
     tdvp: &'static Vnode<G>,
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
     newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
+    let fvp = ip.itov();
+    let source: &[&'static Vnode<G>] = if ip.dip_mode() & IFMT == IFDIR {
+        &[fdvp, fvp]
+    } else {
+        &[fdvp]
+    };
     // If ".." must be changed (ie the directory gets a new parent) then the source directory
     // must not be in the directory hierarchy above the target, as this would orphan
     // everything below the source directory. The rename lock keeps the answer true.
@@ -1180,7 +1201,7 @@ fn rename_target<G: ProcGlue>(
         Some(_) => rename_checkpath(ip, tdvp, tcnp.cn_cred),
         None => Ok(()),
     }
-    .and_then(|()| vfs_rename_target(tdvp, tvp, tcnp));
+    .and_then(|()| vfs_rename_target_with(tdvp, tvp, tcnp, source));
     if let Err(e) = locked {
         if let Some(t) = tvp {
             vrele(t);
@@ -1189,8 +1210,13 @@ fn rename_target<G: ProcGlue>(
         return Err(e);
     }
 
-    // tdvp and tvp locked
-    if let Err(e) = rename_enter(ip, tdvp, tvp, tcnp, newparent) {
+    // tdvp and tvp locked, and the source
+    if let Err(e) = rename_source_access(ip, fdvp, fcnp)
+        .and_then(|()| rename_enter(ip, tdvp, tvp, tcnp, newparent))
+    {
+        for &vp in source {
+            let _ = vop_unlock(vp);
+        }
         if let Some(t) = tvp {
             vput(t);
         }
@@ -1202,6 +1228,28 @@ fn rename_target<G: ProcGlue>(
     if let Some(t) = tvp {
         VN_KNOTE(t, NOTE_DELETE);
         vput(t);
+    }
+    Ok(())
+}
+
+/// Whether step 3 may remove the source's name, asked before anything of the target is written:
+/// what the lookup of a name to delete asks of its directory, `fdvp`, whose flags were last read
+/// before it was unlocked. `fdvp` is locked, and stays locked until that name is removed, so the
+/// answer holds. A plain file is not locked, and in a sticky directory its owner may still
+/// change (chown(2) by root).
+fn rename_source_access<G: ProcGlue>(
+    ip: &Inode<G>,
+    fdvp: &'static Vnode<G>,
+    fcnp: &Cn<'_, G>,
+) -> Result<(), Errno> {
+    let dp = vtoi(fdvp);
+    vop_access(fdvp, VEXEC, fcnp.cn_cred, fcnp.proc())?;
+    if vmount(fdvp).flag() & MNT_RDONLY != 0 {
+        return Err(Errno::EROFS);
+    }
+    vop_access(fdvp, VWRITE, fcnp.cn_cred, fcnp.proc())?;
+    if dp.dip_flags() & APPEND != 0 || ufs_sticky(&dp, ip, fcnp.cn_cred) {
+        return Err(Errno::EPERM);
     }
     Ok(())
 }
@@ -1289,13 +1337,7 @@ fn rename_enter<G: ProcGlue>(
     // If the parent directory is "sticky", then the user must own the parent directory, or
     // the destination of the rename, otherwise the destination may not be changed (except by
     // root). This implements append-only directories.
-    let tuid = ucred(tcnp.cn_cred).cr_uid.get();
-    if dp.dip_mode() & S_ISTXT != 0
-        && tuid != 0
-        && tuid != dp.dip_uid()
-        && x.dip_uid() != tuid
-        && !vnoperm(tdvp)
-    {
+    if ufs_sticky(&dp, &x, tcnp.cn_cred) {
         return Err(Errno::EPERM);
     }
     // Target must be empty if a directory and have no links to it. Also, ensure source and
@@ -1340,8 +1382,8 @@ fn rename_enter<G: ProcGlue>(
     Ok(())
 }
 
-/// Step 3 of [`ufs_rename`]: unlink the source. `fdvp` and `fvp`, unlocked, are released, and
-/// `IN_RENAME` cleared, on every return.
+/// Step 3 of [`ufs_rename`]: unlink the source. `fdvp`, and `fvp` when it is a directory, are
+/// locked since step 2; both are released, and `IN_RENAME` cleared, on every return.
 fn rename_unlink<G: ProcGlue>(
     ip: &InodeRef<G>,
     fdvp: &'static Vnode<G>,
@@ -1360,9 +1402,6 @@ fn rename_unlink<G: ProcGlue>(
                 cache_purge(fdvp);
             }
             let done = ufs_dirremove(fdvp, Some(ip), fcnp.cn_flags, 0);
-            if doingdirectory {
-                ip.clr_flag(IN_RENAME);
-            }
             VN_KNOTE(fvp, NOTE_RENAME);
             let _ = vop_unlock(fdvp);
             let _ = vop_unlock(fvp);
@@ -1387,11 +1426,13 @@ fn rename_unlink<G: ProcGlue>(
         }
         Err(e) => Err(e),
     };
+    vput(fdvp);
     if doingdirectory {
         ip.clr_flag(IN_RENAME);
+        vput(fvp);
+    } else {
+        vrele(fvp);
     }
-    vrele(fdvp);
-    vrele(fvp);
     done
 }
 
@@ -2665,8 +2706,10 @@ mod tests {
         let mp = testffs::mount_root(p, 0);
         let w = races::World::new(p, mp);
         races::check_all(&w, true);
+        races::check_busy(&w);
         races::check_mount_point(&w, Errno::EINVAL);
         races::check_cycle(&w, races::ufs_dotdot);
+        w.end();
         testffs::unmount_root(p, mp);
         newfs::check(&testffs::disk(), false);
     }
