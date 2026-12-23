@@ -242,6 +242,7 @@ use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
+use crate::netinet::ip_ah::AhXform;
 use crate::netinet::ip_esp::EspXform;
 use crate::netinet::ip_ipcomp::IpcompXform;
 use crate::netinet::ip_ipip::IPE4;
@@ -1086,14 +1087,9 @@ static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
 pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 
-/// `xformsw`: the transforms, `ip_ah.c`'s from N8.6c1c on.
-static XFORMSW: &[&dyn IpsecXform] = &[
-    &IPE4,
-    // N8.6c1c: XF_AH.
-    &EspXform,
-    &IpcompXform,
-    &TcpSignatureXform,
-];
+/// `xformsw`: the transforms, in the C's order.
+static XFORMSW: &[&dyn IpsecXform] =
+    &[&IPE4, &AhXform, &EspXform, &IpcompXform, &TcpSignatureXform];
 
 /// `struct xformsw`: an IPsec transform. `xf_flags` and `xf_name`, which the C defines and
 /// nothing reads, are not kept.

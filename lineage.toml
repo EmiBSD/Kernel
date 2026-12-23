@@ -2838,7 +2838,7 @@ rust = "sys/kernel/crypto/cryptodev.rs"
 crate = "kernel"
 lz = ["sys/crypto/cryptodev.rs"]
 status = "redesigned"
-notes = "N8.2: a session is a slice of Cryptoini (cri_next gone), a request a 'static Cryptop of pointer-free descriptors with what it borrows lent per call (CrpData, CrpKey), cryptocap's three function members one trait, CryptoDriver, whose methods take the kernel lock's witness"
+notes = "N8.2: a session is a slice of Cryptoini (cri_next gone), a request a 'static Cryptop of pointer-free descriptors with what it borrows lent per call (CrpData, CrpKey), cryptocap's three function members one trait, CryptoDriver, whose methods take the kernel lock's witness; N8.6c1c: Cryptodesc::crd_save, what a compression must save to replace the data (756)"
 
 [[module.fn]]
 lz = "sys/crypto/cryptodev.rs::CcNewsession"
@@ -2987,7 +2987,7 @@ rust = "sys/kernel/crypto/cryptosoft.rs"
 crate = "kernel"
 lz = ["sys/crypto/cryptosoft.rs"]
 status = "redesigned"
-notes = "N8.2: a static driver behind CryptoDriver, its session table a Guarded cell of the kernel lock; a session one M_CRYPTO_DATA array, its contexts blocks of their own that zero themselves; an HMAC and a combined mode's MAC two variants; one walk over the runs of whole blocks for an mbuf and one for a segment; a shared cluster un-shared before it is ciphered in place (OPENBSD_BUGS 492-494)"
+notes = "N8.2: a static driver behind CryptoDriver, its session table a Guarded cell of the kernel lock; a session one M_CRYPTO_DATA array, its contexts blocks of their own that zero themselves; an HMAC and a combined mode's MAC two variants; one walk over the runs of whole blocks for an mbuf and one for a segment; a shared cluster un-shared before it is ciphered in place (OPENBSD_BUGS 492-494); N8.6c1c: with ESN every byte of a combined mode's additional data is hashed (759, decision 67), and a compression that saves less than crd_save asks is not written back (756)"
 
 [[module.fn]]
 lz = "sys/crypto/cryptosoft.rs::SwcrData::drop"
@@ -28087,14 +28087,14 @@ rust = "sys/kernel/netinet/ip_ah.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); the transform is N8.6c1c's; a differential test in bsd's <TESTS>"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); a differential test in bsd's <TESTS>; N8.6c1c: the transform, AhXform (IpsecXform: the packet taken and given back), a row of XFORMSW: one request function for both directions, struct ah the bytes that go on the wire, the bytes counted after the authenticator (750), the SA written once its session is made (754), a number after the last refused to a peer with a window (758), the headers put back in clusters of the packet's own (493); kept as the C: 821, 822; differential tests in bsd's ip_esp.rs <TESTS>"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_esp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>"
+notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>; N8.6c1c: ipsec_hmac, the HMACs ESP and AH share, and ipsec_next_seq refuses the number after the last to a peer with a window (758)"
 
 [[module.fn]]
 lz = "sys/netinet/ip_esp.rs::esp_strip_header"
@@ -28106,7 +28106,7 @@ rust = "sys/kernel/netinet/ip_ipcomp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753, 755, 756; differential tests in bsd's ip_esp.rs <TESTS>"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753; N8.6c1c: the next protocol is the byte at protoff (755) and a payload that saves no more than the header goes out as it was (756), decision 67; differential tests in bsd's ip_esp.rs <TESTS>"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_id.rs"

@@ -2682,13 +2682,15 @@ mod tests {
         use sysdefs::net::pfkeyv2::{
             SADB_X_AALG_SHA2_256, SADB_X_CALG_DEFLATE, SADB_X_EALG_AES, SADB_X_EALG_AESGCM16,
         };
-        use sysdefs::netinet::ip_ipsp::{TDBF_ESN, XF_ESP, XF_IPCOMP};
+        use sysdefs::netinet::ip_ah::AhstatCounters;
+        use sysdefs::netinet::ip_ipsp::{TDBF_ESN, XF_AH, XF_ESP, XF_IPCOMP};
         use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
 
         use super::super::testout::Sent;
         use super::*;
         use crate::crypto::crypto::crypto_test_reset;
         use crate::crypto::cryptosoft::swcr_init;
+        use crate::netinet::ip_ah::AHCOUNTERS;
         use crate::netinet::ip_ipsp::testipsec;
         use crate::netinet::ip_ipsp::{IpsecInit, tdb_init, tdb_unbundle};
         use crate::testutil::crypto_serial;
@@ -2727,8 +2729,30 @@ mod tests {
             Gcm,
             /// ESP with AES-128-CBC and HMAC-SHA2-256.
             CbcSha2,
+            /// AH with HMAC-SHA2-256.
+            AhSha2,
             /// IPComp with deflate.
             Deflate,
+        }
+
+        impl How {
+            /// The protocol of its header.
+            fn proto(self) -> i32 {
+                match self {
+                    Self::Gcm | Self::CbcSha2 => IPPROTO_ESP,
+                    Self::AhSha2 => IPPROTO_AH,
+                    Self::Deflate => IPPROTO_IPCOMP,
+                }
+            }
+
+            /// Its count of the packets with a wrong authenticator.
+            fn badauth(self) -> u64 {
+                if self == Self::AhSha2 {
+                    AHCOUNTERS.read()[AhstatCounters::AhsBadauth as usize]
+                } else {
+                    esp(EspstatCounters::EspsBadauth)
+                }
+            }
         }
 
         /// One end of an SA from us to the gateway, over the outer family `oaf`.
@@ -2739,9 +2763,8 @@ mod tests {
                 (su6("2001:db8::1"), su6("2001:db8::2"))
             };
             let key: [u8; 52] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x5a);
-            let (sproto, alg, ii) = match how {
+            let (alg, ii) = match how {
                 How::Gcm => (
-                    IPPROTO_ESP,
                     XF_ESP,
                     IpsecInit {
                         ii_encalg: SADB_X_EALG_AESGCM16,
@@ -2749,8 +2772,15 @@ mod tests {
                         ..IpsecInit::default()
                     },
                 ),
+                How::AhSha2 => (
+                    XF_AH,
+                    IpsecInit {
+                        ii_authalg: SADB_X_AALG_SHA2_256,
+                        ii_authkey: &key[20..],
+                        ..IpsecInit::default()
+                    },
+                ),
                 How::CbcSha2 => (
-                    IPPROTO_ESP,
                     XF_ESP,
                     IpsecInit {
                         ii_encalg: SADB_X_EALG_AES,
@@ -2761,7 +2791,6 @@ mod tests {
                     },
                 ),
                 How::Deflate => (
-                    IPPROTO_IPCOMP,
                     XF_IPCOMP,
                     IpsecInit {
                         ii_compalg: SADB_X_CALG_DEFLATE,
@@ -2770,7 +2799,7 @@ mod tests {
                 ),
             };
             writing(|w| {
-                let tdb = testipsec::sa(w, SPI, src, dst, sproto);
+                let tdb = testipsec::sa(w, SPI, src, dst, how.proto());
                 tdb.n.get_mut(w).tdb_wnd = 64;
                 if esn {
                     tdb.lock().set_flags(TDBF_ESN);
@@ -2795,10 +2824,19 @@ mod tests {
         }
 
         /// The packet `b` received: the SA that its addresses, protocol and SPI name, and what
-        /// the SA's transform gives back, its IP header with the new length.
+        /// the SA's transform gives back, its IP header with the new length. Its IPv6 extension
+        /// headers are stepped over, as `ip6_deliver` does.
         fn arrive(b: &[u8]) -> Result<Vec<u8>, Refused> {
-            let (skip, protoff) = if b[0] >> 4 == 4 { (20, 9) } else { (40, 6) };
-            let dst = if skip == 20 {
+            let v4 = b[0] >> 4 == 4;
+            let (mut skip, mut protoff) = if v4 { (20, 9) } else { (40, 6) };
+            while !v4
+                && [IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, IPPROTO_ROUTING]
+                    .contains(&i32::from(b[protoff]))
+            {
+                protoff = skip;
+                skip += (usize::from(b[skip + 1]) + 1) * 8;
+            }
+            let dst = if v4 {
                 su(u32::from_be_bytes([b[16], b[17], b[18], b[19]]))
             } else {
                 let addr = core::array::from_fn(|i| b[24 + i]);
@@ -2808,7 +2846,13 @@ mod tests {
             let spi = if i32::from(sproto) == IPPROTO_IPCOMP {
                 u32::from(u16::from_be_bytes([b[skip + 2], b[skip + 3]])).to_be()
             } else {
-                u32::from_ne_bytes([b[skip], b[skip + 1], b[skip + 2], b[skip + 3]])
+                let at = skip
+                    + if i32::from(sproto) == IPPROTO_AH {
+                        4
+                    } else {
+                        0
+                    };
+                u32::from_ne_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
             };
             let m = packet(b, skip);
             let m = sending(|net| {
@@ -2820,14 +2864,14 @@ mod tests {
             })?;
 
             let mut b = bytes(&m);
-            if skip == 20 {
+            if v4 {
                 let len = b.len() as u16;
                 b[2..4].copy_from_slice(&len.to_be_bytes());
                 b[10..12].fill(0);
                 let sum = cksum(&b[..20]);
                 b[10..12].copy_from_slice(&sum.to_be_bytes());
             } else {
-                let len = (b.len() - skip) as u16;
+                let len = (b.len() - 40) as u16;
                 b[4..6].copy_from_slice(&len.to_be_bytes());
             }
             Ok(b)
@@ -2896,12 +2940,15 @@ mod tests {
         }
 
         #[test]
-        fn esp_brings_the_packet_back_and_refuses_an_altered_one() {
+        fn esp_and_ah_bring_the_packet_back_and_refuse_an_altered_one() {
             let _h = host();
             let (_, d) = wire(1500);
             let mut rng = XorShift::new(11);
             let mbufs = MBUFPL.nout();
-            for how in [How::Gcm, How::CbcSha2] {
+            for how in [How::Gcm, How::CbcSha2, How::AhSha2] {
+                let ah = how == How::AhSha2;
+                // Where the SPI is in its header, and the number after it.
+                let spi = if ah { 4 } else { 0 };
                 for esn in [false, true] {
                     for (af, oaf, tunnel) in PATHS {
                         let what = (how, esn, af, oaf, tunnel);
@@ -2912,26 +2959,33 @@ mod tests {
                             let r = process(&p, &tx, af, IPSP_DF_INHERIT);
                             assert_eq!(r, Ok(()), "{what:?}");
                             let s = d.one();
-                            let hdr =
-                                on_the_wire(&s, oaf, IPPROTO_ESP, &[(SPI, IPPROTO_ESP as u8)]);
-                            assert_eq!(s.bytes[hdr..hdr + 4], SPI.to_be_bytes());
-                            assert_eq!(s.bytes[hdr + 4..hdr + 8], seq.to_be_bytes());
+                            let done = [(SPI, how.proto() as u8)];
+                            let hdr = on_the_wire(&s, oaf, how.proto(), &done);
+                            let spi = hdr + spi;
+                            assert_eq!(s.bytes[spi..spi + 4], SPI.to_be_bytes());
+                            assert_eq!(s.bytes[spi + 4..spi + 8], seq.to_be_bytes());
                             if len >= 16 {
+                                // AH hides nothing.
                                 let shown = s.bytes.windows(16).any(|w| *w == payload[..16]);
-                                assert!(!shown, "{what:?}: in the clear");
+                                assert_eq!(shown, ah, "{what:?}: in the clear");
                             }
 
-                            // Each bit of ESP's part, the authenticator's too.
+                            // Each bit after the IP header, the authenticator's too; and of the
+                            // source address, which AH alone covers.
                             let took = || {
                                 let bytes = rx.tdb_cur_bytes.load(Ordering::Relaxed);
                                 (rx.lock().tdb_rpl, bytes)
                             };
                             if len == 64 {
                                 let before = took();
-                                let bad = esp(EspstatCounters::EspsBadauth);
-                                for bit in hdr * 8..s.bytes.len() * 8 {
+                                let bad = how.badauth();
+                                let addr = if hdr == 20 { 12..16 } else { 8..24 };
+                                let addr = if ah { addr } else { 0..0 };
+                                let bits = (addr.start * 8..addr.end * 8)
+                                    .chain(hdr * 8..s.bytes.len() * 8);
+                                for bit in bits {
                                     let got = arrive(&altered(&s.bytes, bit));
-                                    let want = if bit < (hdr + 4) * 8 {
+                                    let want = if (spi * 8..(spi + 4) * 8).contains(&bit) {
                                         Refused::NoSa
                                     } else {
                                         Refused::ByTransform
@@ -2940,8 +2994,8 @@ mod tests {
                                 }
                                 assert_eq!(took(), before, "{what:?}");
                                 // Behind the number, which the window may refuse first.
-                                let covered = (s.bytes.len() - hdr - 8) * 8;
-                                let bad = esp(EspstatCounters::EspsBadauth) - bad;
+                                let covered = (s.bytes.len() - spi - 8 + addr.len()) * 8;
+                                let bad = how.badauth() - bad;
                                 assert!(bad >= covered as u64, "{what:?}: {bad}");
                             }
 
@@ -3012,44 +3066,114 @@ mod tests {
             assert_eq!(MBUFPL.nout(), mbufs);
         }
 
-        /// The bundle that `ipcomp` with `esp` makes: the packet compressed, then encrypted.
+        /// An IPv6 extension header that the hops on the way read stays before what protects the
+        /// packet and names it (for IPComp, row 755 of `docs/OPENBSD_BUGS.md`): the packet comes
+        /// back whole.
         #[test]
-        fn a_compressed_packet_goes_through_esp() {
+        fn an_extension_header_stays_before_what_protects_the_packet() {
             let _h = host();
             let (_, d) = wire(1500);
             let mbufs = MBUFPL.nout();
-            for how in [How::Gcm, How::CbcSha2] {
+            let text = b"the quick brown fox; ".repeat(20);
+            let options = [TCP, 0, 1, 4, 0, 0, 0, 0];
+            let p = [&options[..], &text].concat();
+            let p = v6("2001:db8::2", IPPROTO_HOPOPTS, &p);
+            for how in [How::Gcm, How::CbcSha2, How::AhSha2, How::Deflate] {
+                let proto = how.proto();
+                let (tx, rx) = pair(how, INET6, false);
+                let r = process(&p, &tx, INET6, IPSP_DF_INHERIT);
+                assert_eq!(r, Ok(()), "{how:?}");
+                let s = d.one();
+                assert_eq!(s.done, [(SPI, proto as u8)], "{how:?}");
+                let plen = (s.bytes.len() - 40) as u16;
+                assert_eq!(s.bytes[4..6], plen.to_be_bytes(), "{how:?}");
+                assert_eq!(s.bytes[6], IPPROTO_HOPOPTS as u8, "{how:?}");
+                assert_eq!(s.bytes[40], proto as u8, "{how:?}");
+                assert_eq!(s.bytes[41..48], options[1..], "{how:?}");
+                assert_ne!(s.bytes[48..], p[48..], "{how:?}");
+                assert!(arrive(&s.bytes).expect("received") == p, "{how:?}");
+                writing(|w| tdb_delete(w, &rx));
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        /// Two SAs of one policy, the second over what the first made: compression under ESP or
+        /// AH, and ESP under AH.
+        #[test]
+        fn a_bundle_of_two_is_undone_in_the_other_order() {
+            let _h = host();
+            let (_, d) = wire(1500);
+            let mbufs = MBUFPL.nout();
+            for (first, second) in [
+                (How::Deflate, How::Gcm),
+                (How::Deflate, How::CbcSha2),
+                (How::Deflate, How::AhSha2),
+                (How::Gcm, How::AhSha2),
+            ] {
                 for (af, oaf, tunnel) in PATHS {
-                    let what = (how, af, oaf, tunnel);
-                    let (comp_tx, comp_rx) = pair(How::Deflate, oaf, false);
-                    let (esp_tx, esp_rx) = pair(how, oaf, false);
-                    writing(|w| tdb_bundle(w, &comp_tx, &esp_tx)).expect("a bundle");
+                    let what = (first, second, af, oaf, tunnel);
+                    let (first_tx, first_rx) = pair(first, oaf, false);
+                    let (second_tx, second_rx) = pair(second, oaf, false);
+                    writing(|w| tdb_bundle(w, &first_tx, &second_tx)).expect("a bundle");
                     let p = clear(af, tunnel, &b"the quick brown fox; ".repeat(50));
-                    let r = process(&p, &comp_tx, af, IPSP_DF_INHERIT);
+                    let r = process(&p, &first_tx, af, IPSP_DF_INHERIT);
                     assert_eq!(r, Ok(()), "{what:?}");
                     let s = d.one();
-                    let done = [(SPI, IPPROTO_ESP as u8), (SPI, IPPROTO_IPCOMP as u8)];
-                    let hdr = on_the_wire(&s, oaf, IPPROTO_ESP, &done);
-                    assert!(s.bytes.len() < p.len() / 2, "{what:?}: smaller");
+                    let done = [(SPI, second.proto() as u8), (SPI, first.proto() as u8)];
+                    let hdr = on_the_wire(&s, oaf, second.proto(), &done);
+                    let smaller = s.bytes.len() < p.len() / 2;
+                    assert_eq!(smaller, first == How::Deflate, "{what:?}");
 
                     let bit = (s.bytes.len() - 40) * 8;
                     let got = arrive(&altered(&s.bytes, bit));
                     assert_eq!(got, Err(Refused::ByTransform), "{what:?}");
-                    let inside = arrive(&s.bytes).expect("decrypted");
+                    let inside = arrive(&s.bytes).expect("the second's undone");
                     let at = if hdr == 20 { 9 } else { 6 };
-                    assert_eq!(inside[at], IPPROTO_IPCOMP as u8, "{what:?}");
-                    let got = arrive(&inside).expect("decompressed");
+                    assert_eq!(inside[at], first.proto() as u8, "{what:?}");
+                    let got = arrive(&inside).expect("the first's undone");
                     is_the_packet(&got, &p, af, tunnel, hdr);
 
                     writing(|w| {
-                        tdb_unbundle(&comp_tx);
-                        tdb_unbundle(&esp_tx);
-                        tdb_delete(w, &comp_rx);
-                        tdb_delete(w, &esp_rx);
+                        tdb_unbundle(&first_tx);
+                        tdb_unbundle(&second_tx);
+                        tdb_delete(w, &first_rx);
+                        tdb_delete(w, &second_rx);
                     });
                 }
             }
             assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        /// The MTU an SA is told fits the wire, but for one byte when ESP's padding is the
+        /// longest: kept as the C (row 820 of `docs/OPENBSD_BUGS.md`).
+        #[test]
+        fn a_packet_of_the_mtu_an_sa_is_told_fits_but_for_the_longest_padding() {
+            let _h = host();
+            let (_, d) = wire(9000);
+            for (how, period, longest) in [
+                (How::Gcm, 4, 3),
+                (How::CbcSha2, 16, 11),
+                (How::AhSha2, 1, 1),
+            ] {
+                let (tx, rx) = pair(how, INET, false);
+                let mut over = Vec::new();
+                for mtu in 1400usize..=1500 {
+                    tx.lock().set_flags(TDBF_USEDTUNNEL);
+                    let size = sending(|net| ipsec_hdrsz(&tx, &net.reader())).expect("a size");
+                    let p = clear(INET, true, &vec![7; mtu - size - 20]);
+                    let r = process(&p, &tx, INET, IPSP_DF_INHERIT);
+                    assert_eq!(r, Ok(()), "{how:?}");
+                    let len = d.one().bytes.len();
+                    assert!(len <= mtu + 1, "{how:?}: {len} for {mtu}");
+                    if len > mtu {
+                        over.push(mtu);
+                    }
+                }
+                let want: Vec<usize> = (1400..=1500).filter(|n| n % period == longest).collect();
+                assert_eq!(over, want, "{how:?}");
+                assert_eq!(how == How::AhSha2, over.is_empty());
+                writing(|w| tdb_delete(w, &rx));
+            }
         }
     }
 }
