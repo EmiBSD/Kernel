@@ -153,7 +153,7 @@
 //!   in the message it read, which is only lent here (as `pfkeyv2_sa.rs`'s new SAs).
 //! - The dump of the flows asks whether the whole of a message fits in the room left, its header
 //!   too: `ENOMEM`, and nothing of it written. The C leaves the header out of the question, so
-//!   it writes up to 15 bytes past the room, answers 0 and, its count of what is left having
+//!   it writes up to 16 bytes past the room, answers 0 and, its count of what is left having
 //!   wrapped, writes every flow after it too (docs/OPENBSD_BUGS.md row 790, decision 65).
 //!
 //! A dump of the flows that is cut short always says so: it is the `sysctl(2)`'s own, whose
@@ -163,7 +163,10 @@
 //!
 //! A flow that is there loses its mark of a static rule when it is changed, by a request that
 //! has the mark too (docs/OPENBSD_BUGS.md row 911), and it is deleted when the request that
-//! changes it is refused for its type of flow or its identities (row 912), as in the C.
+//! changes it is refused for its type of flow or its identities (row 912), as in the C. So is
+//! a `SADB_X_ADDFLOW` for TCP signatures whose addresses are of family 0 taken for the flow of
+//! every packet of its routing domain, in and out, that no other flow matches; while that one is
+//! there, no dump of the flows gets to its end (row 913).
 //!
 //! ## Redesign
 //! - The arm that `SADB_X_ADDFLOW` and `SADB_X_DELFLOW` share in `pfkeyv2_dosend`'s `switch` is
@@ -685,6 +688,7 @@ mod tests {
 
     use super::super::pfkeyv2::pfkeyv2_sysctl;
     use super::super::pfkeyv2::tests::{drain, header};
+    use super::super::pfkeyv2_parsemessage::pfkeyv2_parsemessage;
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::super::pfkeyv2_sa::tests::{
         A, B, E_SRCH, ESP, Proc, TCP, UDUMP, addr, addr_ext, empty, ext, put_sa, rdomain, sin, spis,
@@ -694,7 +698,7 @@ mod tests {
     use crate::net::if_::tests::as_user;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
-    use crate::netinet::ip_spd::ipsp_acquire_sa;
+    use crate::netinet::ip_spd::{ipsp_acquire_sa, spd_table_get};
     use crate::testutil::{fail_pages, fail_pool, user_bytes};
 
     const IN: u8 = IPSP_DIRECTION_IN;
@@ -1008,6 +1012,64 @@ mod tests {
         );
         assert_eq!(policies(0).len(), 1);
         p.echoed(ask.del(&p));
+        p.done();
+    }
+
+    /// The parser lets an address of family 0 through in a message about TCP signatures, and
+    /// `import_flow` has no case for it: the flow and its mask are zeros, which is the database's
+    /// default entry (docs/OPENBSD_BUGS.md row 913, kept as the C).
+    #[test]
+    fn a_flow_without_a_family_is_every_packet_s() {
+        let p = Proc::new();
+        let pid = p.f.p.process().ps_pid;
+        let other = Ask::v4(IN, 16);
+        p.echoed(other.add(&p));
+        let none = Ask {
+            src: vec![0; 16],
+            dst: vec![0; 16],
+            mask: vec![0; 16],
+            ..Ask::v4(OUT, 16)
+        };
+        // For any other type of SA the parser refuses the family.
+        p.refused(none.add(&p), Errno::EINVAL);
+        let tcp = |ftype: u8, ty: u8| none.of_type(ftype).on(p.msg(ty, TCP));
+        p.echoed(tcp(USE, SADB_X_ADDFLOW));
+        p.echoed(tcp(REQUIRE, SADB_X_ADDFLOW));
+
+        // Both ways and both families, though the request said out.
+        let found = |ask: &Ask| {
+            let m = ask.add(&p).build();
+            let request = pfkeyv2_parsemessage(&m, pid).expect("a request");
+            let flow = import_flow(&request).expect("a flow").expect("a flow").flow;
+            net_locked(|net| {
+                let ipo = spd_table_get(net, 0)?.matches(flow.as_bytes())?;
+                Some((ipo.ipo_addr.sen_type(), ipo.n.get(net).ipo_type))
+            })
+        };
+        let default = Some((0, IPSP_IPSEC_REQUIRE));
+        for ask in [
+            Ask::v4(OUT, 16),
+            Ask {
+                src: sin(0x0a09_0000),
+                ..Ask::v4(IN, 16)
+            },
+            Ask::v6(OUT, 6),
+            Ask::v6(IN, 6),
+        ] {
+            assert_eq!(found(&ask), default);
+        }
+        // What has a flow of its own keeps it.
+        assert_eq!(found(&other), Some((SENT_IP4, IPSP_IPSEC_USE)));
+
+        // No message tells of it, so no dump of the flows gets to its end.
+        assert_eq!(sysctl(&[SPD], None).0, Err(Errno::EINVAL));
+        assert_eq!(sysctl(&[SPD], Some(4096)).0, Err(Errno::EINVAL));
+
+        p.echoed(tcp(USE, SADB_X_DELFLOW));
+        assert_eq!(found(&Ask::v4(OUT, 16)), None);
+        assert_eq!(sysctl(&[SPD], None).0, Ok(()));
+        assert_eq!(policies(0), [Policy::of(&other, 16)]);
+        p.echoed(other.del(&p));
         p.done();
     }
 
