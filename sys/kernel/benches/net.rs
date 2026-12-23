@@ -306,22 +306,24 @@
 //!     UDP whose flow, of type require and one of 64 on the SPD, has its SA cached, under the
 //!     same reader, and the SA's handle's drop: the headers read, the tree's match,
 //!     `ipo_tdb_mtx`, the cached SA's checks, the reference.
-//!   - `esp.out` (N8.6c1c): ESP's transform (`EspXform`'s `output`) of a 1,400-byte IPv4 UDP
-//!     datagram on an SA of AES-256-GCM, window 64, transport mode: the ESP header, padding
-//!     and trailer, the request of two descriptors and the software driver's encryption of
-//!     the packet in its cluster. The packet is made per op from a template (`m_clget`,
-//!     `m_copyback`) inside the timed loop, as in the "before", and dropped. The net lock's
-//!     reader and the kernel lock are held around the loop. The "before" goes further:
-//!     `bsd`'s `esp_output` ends in `ipsp_process_done` and `ip_output`, and this one gives
-//!     the packet back to the caller that goes on with them. The two rows are the same work
-//!     only from N8.7 on, when a row through `ipsp_process_packet` can be written over the
-//!     wired path; until then this one must be the smaller of the two.
+//!   - `esp.out` (N8.6c1c, whole since N8.6d): ESP's transform (`EspXform`'s `output`) of a
+//!     1,400-byte IPv4 UDP datagram on an SA of AES-256-GCM, window 64, transport mode, then
+//!     `ipsp_process_done` and `ip_output` to an interface that drops it, the "before"'s op:
+//!     the ESP header, padding and trailer, the request of two descriptors and the software
+//!     driver's encryption of the packet in its cluster; the outer length, the packet's
+//!     record of the SA; the route and the header's checksum. The packet is made per op from
+//!     a template (`m_clget`, `m_copyback`) inside the timed loop, as in the "before". The
+//!     net lock's reader and the kernel lock are held around the loop. `ip_output` finds no
+//!     IPsec registered here, where the "before"'s asks its own whether it is in use.
 //!   - `esp.in` (N8.6c1c): the transform's `input` of a packet `esp.out`'s SA sealed: the
 //!     window, the request, the decryption and the tag's check, the window's commit, the
 //!     trailer and the header taken off. As many packets as a repetition has ops are sealed
 //!     before it, untimed, so the numbers advance by one an op; each is made from its bytes
 //!     inside the loop and dropped after. The "before" ends as this one does but for
 //!     `ipsec_common_input_cb`, which fixes the IP header's length and tags the packet.
+//!   - `crypto.getreq-2` (N8.6d): `crypto_getreq(2)` and `crypto_freereq` of the request, what
+//!     ESP asks for each packet: one item of the `cryptop` pool, whose two descriptors are in
+//!     it, as in the C.
 //! - The IPv6 address rows (N6.5a; "before" = `bsd`'s `in6_ifawithscope` over LZ's records at
 //!   the slice's base, in a scratch test; written at N6.5a, run at the N6.5 close, decision
 //!   50): an Ethernet interface with a link-local and a global address (the kernel's records,
@@ -5142,7 +5144,13 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
 }
 
 /// IPsec's rows (the module's doc).
-const IPSEC_ROWS: [&str; 4] = ["ipsec.gettdb", "ipsec.spd-lookup", "esp.out", "esp.in"];
+const IPSEC_ROWS: [&str; 5] = [
+    "ipsec.gettdb",
+    "ipsec.spd-lookup",
+    "esp.out",
+    "esp.in",
+    "crypto.getreq-2",
+];
 
 fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::sync::netlock::NetHeld;
@@ -5297,7 +5305,76 @@ fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     }
 }
 
-/// `esp.out` and `esp.in`, on an SA from `src` to `dst`. IPsec's pools and tables are made.
+/// The interface of `esp.out`: it drops what it is given to send, as a NIC whose ring is always
+/// free.
+struct DropDriver;
+
+impl kernel::net::if_var::NetDriver for DropDriver {
+    fn ioctl(
+        &self,
+        _ifp: &'static kernel::net::if_var::Ifnet,
+        _cmd: u64,
+        _data: &mut [u8],
+    ) -> Result<(), sysdefs::base::errno::Errno> {
+        Ok(())
+    }
+
+    fn output(
+        &self,
+        _ifp: &'static kernel::net::if_var::Ifnet,
+        m: MbufBox,
+        _dst: kernel::net::proto::SockaddrView<'_>,
+        _rt: Option<&kernel::net::route::Rtentry>,
+    ) -> Result<(), sysdefs::base::errno::Errno> {
+        ESP_SENT.with(|n| n.set(n.get() + 1));
+        drop(m);
+        Ok(())
+    }
+}
+
+static DROP_DRIVER: DropDriver = DropDriver;
+
+std::thread_local! {
+    /// The packets [`DropDriver`] was given.
+    static ESP_SENT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// An interface with 10.0.2.1/24, over [`DropDriver`], alone in fresh routing tables.
+fn esp_interface() {
+    use kernel::net::if_::{if_alloc_sadl, if_attach, if_test_reset, test_ifnet_fresh};
+    use kernel::net::route::{route_init, rtlabel_test_reset};
+    use kernel::net::rtable::{RtDom, rtable_init_doms, rtable_test_reset};
+    use sysdefs::net::if_::{IFF_RUNNING, IFF_UP};
+    use sysdefs::net::sockio::SIOCAIFADDR;
+
+    let _ = kernel::net::if_::register_inet(&BENCH_INET);
+    if_test_reset();
+    rtable_test_reset();
+    rtlabel_test_reset();
+    route_init();
+    rtable_init_doms(&[RtDom {
+        family: sysdefs::net::socket::AF_INET,
+        rtoffset: 4,
+        maxplen: 32,
+        sasize: 16,
+    }]);
+    kernel::netinet::ip_id::ip_randomid_init();
+    let ifp = test_ifnet_fresh(b"esp0", &DROP_DRIVER);
+    ifp.if_mtu.set(1500);
+    ifp.if_flags.set(IFF_UP | IFF_RUNNING);
+    if_attach(ifp);
+    if_alloc_sadl(ifp);
+    let mut req = [0u8; 64];
+    req[16..18].copy_from_slice(&[16, 2]);
+    req[20..24].copy_from_slice(&[10, 0, 2, 1]);
+    req[48..50].copy_from_slice(&[16, 2]);
+    req[52..56].copy_from_slice(&[255, 255, 255, 0]);
+    let r = kernel::netinet::in_::in_ioctl(SIOCAIFADDR, &mut req, Some(ifp), true);
+    need(r.ok(), "the address of esp0");
+}
+
+/// `esp.out`, `esp.in` and `crypto.getreq-2`, on an SA from `src` to `dst`. IPsec's pools and
+/// tables are made.
 fn esp_rows(
     src: sysdefs::netinet::ip_ipsp::SockaddrUnion,
     dst: sysdefs::netinet::ip_ipsp::SockaddrUnion,
@@ -5306,11 +5383,12 @@ fn esp_rows(
 ) {
     use hal::sync::klock::{kernel_lock, kernel_unlock};
     use hal::sync::netlock::NetHeld;
-    use kernel::crypto::crypto::crypto_init;
+    use kernel::crypto::crypto::{crypto_freereq, crypto_getreq, crypto_init};
     use kernel::crypto::cryptosoft::swcr_init;
     use kernel::net::mbuf::{m_clget_hdr, m_copyback, m_copydata};
     use kernel::netinet::ip_esp::EspXform;
     use kernel::netinet::ip_ipsp::{IpsecInit, IpsecXform, tdb_alloc, tdb_init};
+    use kernel::netinet::ipsec_output::ipsp_process_done;
     use sysdefs::net::pfkeyv2::SADB_X_EALG_AESGCM16;
     use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_UDP};
     use sysdefs::netinet::ip_ipsp::XF_ESP;
@@ -5325,6 +5403,7 @@ fn esp_rows(
     kernel_lock();
     crypto_init();
     swcr_init();
+    esp_interface();
 
     let key: [u8; 36] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x5a);
     let sa = || {
@@ -5383,15 +5462,17 @@ fn esp_rows(
     need((back == plain).then_some(()), "another packet came back");
 
     if wanted(IPSEC_ROWS[2]) {
-        let mut failed = 0usize;
+        let sent = ESP_SENT.get();
         let row = measure(OPS, || {
             let t = Instant::now();
             for _ in 0..OPS {
-                failed += usize::from(seal().is_err());
+                let done = seal().and_then(|m| ipsp_process_done(m, &tx, held.reader(), &held));
+                let _ = black_box(done);
             }
             t.elapsed()
         });
-        need((failed == 0).then_some(()), "esp.out refused a packet");
+        let all = ESP_SENT.get() - sent == OPS * (REPS + 1);
+        need(all.then_some(()), "esp.out did not send every packet");
         report(IPSEC_ROWS[2], row);
     }
     if wanted(IPSEC_ROWS[3]) {
@@ -5408,6 +5489,17 @@ fn esp_rows(
         });
         need((failed == 0).then_some(()), "esp.in refused a packet");
         report(IPSEC_ROWS[3], row);
+    }
+    if wanted(IPSEC_ROWS[4]) {
+        let row = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                crypto_freereq(black_box(crypto_getreq(black_box(2))));
+            }
+            t.elapsed()
+        });
+        need(crypto_getreq(2), "a request");
+        report(IPSEC_ROWS[4], row);
     }
     kernel_unlock();
 }
