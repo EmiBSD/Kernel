@@ -184,8 +184,8 @@ pub(crate) fn child_return_of(slot: &MachineSlot) -> Option<ChildReturn> {
 
 /// The registers of the thread whose slot is `slot` from now on, for [`regs_of`]
 /// (`hal::cpu::thread::set_thread_regs`).
-pub(crate) fn set_regs(slot: &MachineSlot, regs: (Reg, Fpreg)) {
-    lock(&REGS).insert(core::ptr::from_ref(slot).addr(), regs);
+pub(crate) fn set_regs(slot: &MachineSlot, regs: &(Reg, Fpreg)) {
+    lock(&REGS).insert(core::ptr::from_ref(slot).addr(), *regs);
 }
 
 /// The registers of the thread whose slot is `slot`: what a test set, zeros otherwise (there
