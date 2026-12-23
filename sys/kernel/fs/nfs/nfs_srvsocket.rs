@@ -80,6 +80,8 @@
 //! - The small mbufs of a stream are copied together as they are queued ([`MbufStream`], the
 //!   same row): the C queues each as it came, so a record sent byte by byte holds a cluster for
 //!   each of its bytes.
+//! - A pass takes a socketful of datagrams at most (`rcv_dgram`, row 1009) and leaves the
+//!   socket marked for the next: the C goes on for as long as they come.
 //! - The mbufs a mark leaves empty are freed (the same row): the C keeps them in the stream or
 //!   in the record, where they count for nothing, so marks of length 0 pile them up.
 //! - `nfs_realign` is gone: the server reads every request through `XdrReader`, which copies
@@ -143,8 +145,8 @@ use super::xdr_subs::txdr_unsigned;
 use crate::assert::{kassert, kpanic};
 use crate::fs::subr::vfs;
 use crate::net::mbuf::{
-    M_DONTWAIT, M_WAIT, M_ZEROIZE, MAX_HDR, MHLEN, MLEN, MNext, MT_DATA, MT_SONAME, Mbuf, MbufBox,
-    MbufList, m_copym, m_get, m_gethdr, m_trailingspace, mclget,
+    M_DONTWAIT, M_WAIT, M_ZEROIZE, MAX_HDR, MHLEN, MLEN, MNext, MSIZE, MT_DATA, MT_SONAME, Mbuf,
+    MbufBox, MbufList, m_copym, m_get, m_gethdr, m_trailingspace, mclget,
 };
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::socket::{Socket, soreceive};
@@ -598,8 +600,11 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
 }
 
 /// `nfsrv_rcv` on a datagram socket: each datagram queued as a record, its sender's name
-/// first, until the socket holds none.
+/// first, until the socket holds none or what its buffer may hold was taken (each datagram
+/// counts for an mbuf more than its bytes): then the socket goes to another nfsd, or to the
+/// next that looks for work, for the rest.
 fn rcv_dgram<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>) {
+    let mut room = usize::try_from(so.so_rcv.hiwat()).unwrap_or(usize::MAX);
     loop {
         let mut auio = count_uio::<G>(RCV_ALL, None);
         let mut flags = MSG_DONTWAIT;
@@ -633,6 +638,12 @@ fn rcv_dgram<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>) {
             return;
         }
         if !got {
+            return;
+        }
+        room = room.saturating_sub(RCV_ALL - auio.uio_resid + MSIZE);
+        if room == 0 {
+            slp.set_flags(SLP_NEEDQ);
+            nfsrv_wakenfsd(slp);
             return;
         }
     }

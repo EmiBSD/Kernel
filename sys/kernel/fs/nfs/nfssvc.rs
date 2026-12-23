@@ -1620,6 +1620,78 @@ mod tests {
             pump(fx.lo);
             assert!(recv(&c).is_none());
 
+            // Two nfsds on the socket: the second takes what came while the first had one
+            // request served and one in hand.
+            let n2 = nfsd(&fx);
+            nfsd_enter(&n2);
+            let mut frame2 = NfsdFrame::default();
+            for b in [no_call(), call(51, 1), no_call(), call(52, 1)] {
+                send(&c, Some(&to), &b);
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert!(frame.cur.is_some());
+            for b in [no_call(), no_call(), call(53, 1)] {
+                send(&c, Some(&to), &b);
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n2, fx.user, &PROCS, &mut frame2), Ok(()));
+            assert!(frame2.cur.is_none() && frame2.nd.is_none());
+            assert_eq!(n2.flag() & NFSD_REQINPROG, 0);
+            assert_eq!(udp.ns_sref.load(Ordering::Relaxed), 1, "the first's");
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            idle(&frame);
+            pump(fx.lo);
+            for xid in [51u32, 53, 52] {
+                assert_eq!(&recv(&c).expect("a reply")[..4], &xid.to_be_bytes());
+            }
+            nfsd_leave(&n2);
+            drop(n2);
+
+            nfsd_leave(&n);
+            drop(n);
+            drop((udp, so));
+            abort(&c);
+            assert_eq!(sys_close(fx.user, fd), Ok(()));
+        }
+
+        /// More datagrams than a pass takes: the pass ends with the socket marked, and the next
+        /// takes the rest.
+        #[test]
+        fn a_pass_takes_a_socketful_of_datagrams() {
+            let fx = server();
+            let fd = bound(&fx, SOCK_DGRAM, PORT);
+            assert_eq!(addsock(&fx, fd, None), Ok(()));
+            let so = sock_of(&fx, fd);
+            let udp = record(&so);
+            let c = client(&fx, SOCK_DGRAM, 700);
+            let to = name(&lo_sin(PORT));
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            // A buffer that eight of them fill, as they are counted, and that holds more.
+            let each = no_call().len() as u64 + crate::net::mbuf::MSIZE as u64;
+            {
+                let _l = solock_shared(&so);
+                assert_eq!(soreserve(&so, 4096, 8 * each), Ok(()));
+            }
+            for _ in 0..9 {
+                send(&c, Some(&to), &no_call());
+            }
+            send(&c, Some(&to), &call(61, 1));
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), None);
+            let marked = SLP_VALID | SLP_NEEDQ | SLP_DOREC;
+            assert_eq!(udp.flag() & marked, marked);
+            assert_eq!(udp.ns_sref.load(Ordering::Relaxed), 0);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(700));
+            assert_eq!(udp.flag() & marked, SLP_VALID);
+            assert_eq!(udp.ns_rcv.update(|r| r.ns_rec.len()), 0);
+            pump(fx.lo);
+            assert_eq!(&recv(&c).expect("a reply")[..4], &61u32.to_be_bytes());
+
             nfsd_leave(&n);
             drop(n);
             drop((udp, so));
