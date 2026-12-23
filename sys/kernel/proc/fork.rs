@@ -529,8 +529,10 @@ fn process_new<G: ProcGlue>(
 }
 
 /// `process_new`'s copy of `parent` into `pr`, the memory last: a sibling of the forking thread
-/// may restrict the process at any time before that and write its memory after, so what
-/// restricts the child is not read here ([`process_show`]).
+/// may restrict the process at any time before that and write its memory after, so the promises
+/// of `pledge(2)` and the lock of `unveil(2)` are not read here ([`process_show`]). The
+/// credentials, the root directory, the limits, the routing table and `kbind(2)`'s address are,
+/// as in the C (docs/OPENBSD_BUGS.md 1022 to 1024, open).
 fn process_copy<G: ProcGlue>(
     p: Pin<&Thread<G>>,
     pr: &ProcessRef<G>,
@@ -620,11 +622,11 @@ fn process_copy<G: ProcGlue>(
 /// The end of `process_new`, once `pr` has its memory: what `parent` may do no more, then `pr`
 /// among the others.
 ///
-/// A restriction only ever grows, so one read this late is never too wide: if the memory has
-/// what a sibling wrote after its `pledge(2)` or `unveil(2)` had returned, that restriction is
-/// read here. A `vfork(2)`ed child shares the memory and sees what is written later too; what
-/// holds for it is that no restriction made before this point is missing, and one made later
-/// is, as in the C, its parent's alone.
+/// What `pledge(2)` and `unveil(2)` restrict only grows until an `execve(2)`, which is
+/// single-threaded, so one read this late is never too wide: if the memory has what a sibling
+/// wrote after its call had returned, that restriction is read here. `vfork(2)` copies the
+/// memory as `fork(2)` does (`FORK_SHAREVM` is the kernel threads'), so its child has the same;
+/// what the process writes later reaches a child only through a mapping they share.
 fn process_show<G: ProcGlue>(pr: &ProcessRef<G>, parent: &ProcessRef<G>, flags: i32) {
     pledge_fork(parent, pr);
 
@@ -1302,19 +1304,15 @@ mod tests {
         let pr = crate::proc::process_alloc::<Kg>(pid, ());
         let t = thread_new(p, &pr, UArea::alloc().expect("a u-area"));
         process_copy(t.as_pin(), &pr, parent, flags);
-        assert_eq!(
-            pr.vmspace_word() == parent.vmspace_word(),
-            flags & FORK_SHAREVM != 0,
-            "the memory is made"
-        );
+        assert!(![0, parent.vmspace_word()].contains(&pr.vmspace_word()));
         lands(parent);
         process_show(&pr, parent, flags);
         core::mem::forget(pr);
         std::boxed::Box::leak(std::boxed::Box::new(t))
     }
 
-    /// The two ways to fork: with a copy of the memory, and with the memory itself.
-    const FORKS: [i32; 2] = [FORK_FORK, FORK_VFORK | FORK_PPWAIT | FORK_SHAREVM];
+    /// The flags of `fork(2)` and of `vfork(2)`.
+    const FORKS: [i32; 2] = [FORK_FORK, FORK_VFORK | FORK_PPWAIT];
 
     /// What a child has of `pledge(2)`: its flags, its promises, its execpromises.
     fn promises(p: T) -> (u32, u64, u64) {

@@ -2356,8 +2356,14 @@ pub(crate) mod tests {
         let g = pr.ps_mtx.lock();
         pr.ps_flags
             .fetch_or(PS_PLEDGE | PS_EXECPLEDGE, Ordering::Relaxed);
-        let fork = std::thread::spawn(move || pledge_fork(pr, child));
+        let (started, starts) = std::sync::mpsc::channel();
+        let fork = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            pledge_fork(pr, child);
+        });
+        starts.recv().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!fork.is_finished(), "read without the lock");
         pr.ps_pledge.store(promises, Ordering::Relaxed);
         pr.ps_execpledge.set(exec);
         drop(g);
