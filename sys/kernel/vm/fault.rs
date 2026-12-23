@@ -160,7 +160,8 @@
 //!   is mapped: a file's page stayed wired for ever (docs/OPENBSD_BUGS.md row 1051, decision
 //!   72). While `uvm_map_pageable` is still faulting an entry in, another thread's fault on it
 //!   is an ordinary one ([`FaultMapGuard::wiring`]); and [`uvm_fault_unwire_locked`] passes a
-//!   page nobody has wired, which it meets when a page wired for I/O was replaced meanwhile.
+//!   page nobody has wired, which it meets when a sharer replaced one that was
+//!   (docs/OPENBSD_BUGS.md rows 1053 and 1056).
 //!
 //! ## Redesign
 //! - LZ's `UvmFaultinfo { map: *const VmMap, entry: *const VmMapEntry, .. }` with
@@ -2419,13 +2420,48 @@ where
     G::Map: FaultMap<Entry = G::Entry>,
     G::Entry: FaultEntry<Object = <G::Map as FaultMap>::Object>,
 {
+    let pmap = guard.map().pmap();
+    // we assume that the area we are unwiring has actually been wired in the first place.
+    // this means that we should be able to extract the PAs from the pmap.
+    uvm_fault_mapped(guard, start, end, |va, _, page, wired| {
+        // if the entry is no longer wired, tell the pmap.
+        if !wired {
+            pmap.unwire(Vaddr::new(va));
+        }
+
+        // A page nobody has wired: it took the place of one that was, in an entry that has not
+        // faulted since, or while uvm_map_pageable was at work on it (a sharer's
+        // copy-on-write).
+        if let Some((pg, owner)) = page
+            && pg.wire_count() != 0
+        {
+            // Owner::None only for a page neither the entry's anon at this address nor
+            // its object owns, which a wired mapping of the entry cannot be:
+            // uvm_pageunwire's owner assertion then fails under DIAGNOSTIC, as the C's
+            // KASSERT(uvm_page_owner_locked_p(pg, TRUE)) on such a page.
+            uvm_pageunwire(pg, owner);
+        }
+    });
+}
+
+/// `uvm_fault_unwire_locked`'s walk: calls `f` for each address of `[start, end)` that the
+/// map's pmap maps, in order, with the frame there, its page (if it has one) and the page's
+/// owner, and whether the entry is wired. The entry's amap and object are locked for writing
+/// meanwhile, so the page stays where it is during the call. The map is locked, `guard`.
+pub(super) fn uvm_fault_mapped<G>(
+    guard: &G,
+    start: usize,
+    end: usize,
+    mut f: impl FnMut(usize, Paddr, Option<(&'static VmPage, Owner<'_>)>, bool),
+) where
+    G: FaultMapGuard,
+    G::Map: FaultMap<Entry = G::Entry>,
+    G::Entry: FaultEntry<Object = <G::Map as FaultMap>::Object>,
+{
     let map = guard.map();
     let pmap = map.pmap();
 
     kassert!(!map.is_intrsafe());
-
-    // we assume that the area we are unwiring has actually been wired in the first place.
-    // this means that we should be able to extract the PAs from the pmap.
 
     // find the beginning map entry for the region.
     kassert!(start >= map.min_offset() && end <= map.max_offset());
@@ -2461,24 +2497,12 @@ where
         let seg_end = end.min(entry.end());
         while va < seg_end {
             if let Some(pa) = pmap.extract(Vaddr::new(va)) {
-                // if the entry is no longer wired, tell the pmap.
-                if !wired {
-                    pmap.unwire(Vaddr::new(va));
-                }
-
-                // A page nobody has wired: it took the place of one that uvm_vslock wired in
-                // an entry that is not (a sharer's copy-on-write).
-                if let Some(pg) = PHYS_TO_VM_PAGE(pa)
-                    && pg.wire_count() != 0
-                {
-                    // Owner::None only for a page neither the entry's anon at this address nor
-                    // its object owns, which a wired mapping of the entry cannot be:
-                    // uvm_pageunwire's owner assertion then fails under DIAGNOSTIC, as the C's
-                    // KASSERT(uvm_page_owner_locked_p(pg, TRUE)) on such a page.
-                    let owner =
-                        entry_page_owner(aref.as_ref(), &locks, uobj.as_ref(), va - estart, pg);
-                    uvm_pageunwire(pg, owner);
-                }
+                let page = PHYS_TO_VM_PAGE(pa).map(|pg| {
+                    let off = va - estart;
+                    let owner = entry_page_owner(aref.as_ref(), &locks, uobj.as_ref(), off, pg);
+                    (pg, owner)
+                });
+                f(va, pa, page, wired);
             }
             va += PAGE_SIZE;
         }

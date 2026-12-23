@@ -286,6 +286,10 @@ pub const PQ_MASK: u32 = 0x00ff_0000;
 /// capacity of the segment table; a machine's own limit is its [`SegPolicy::max`].
 pub const MAX_SEGS: usize = 32;
 
+/// In [`VmPage`]'s `pins`: the page was freed while a transfer used it, and the last one to end
+/// gives it back.
+const PIN_FREED: u32 = 1 << 31;
+
 /// `struct vm_page`.
 pub struct VmPage {
     /// \[Q\] LRU or free page queue (\[F\] on a free list).
@@ -306,6 +310,8 @@ pub struct VmPage {
     phys_addr: Paddr,
     /// \[I\] the page's position in the page array (`pg - pagearray`).
     index: u32,
+    /// \[a\] the transfers that use the frame ([`VmPage::pin`]), and [`PIN_FREED`] (not in the C).
+    pins: AtomicU32,
     /// \[F\] free page range size, in pages (relaxed, under `F`).
     pub(super) fpgsz: AtomicUsize,
     /// Pmap-specific data (`struct vm_page_md`).
@@ -327,6 +333,7 @@ impl VmPage {
             wire_count: AtomicU32::new(0),
             phys_addr,
             index,
+            pins: AtomicU32::new(0),
             fpgsz: AtomicUsize::new(0),
             mdpage: PageMd::new(),
         }
@@ -382,6 +389,22 @@ impl VmPage {
     /// `pg->wire_count = n`, under the owner's lock (the buffer cache's pages, a pmap's PTPs).
     pub fn set_wire_count(&self, n: u32) {
         self.wire_count.store(n, Mem::Relaxed);
+    }
+
+    /// Keeps the frame for a transfer to or from it until [`uvm_page_unpin`]: whoever frees the
+    /// page meanwhile (its object truncated, its anon's last reference gone) leaves the frame
+    /// to that. The owner's lock is held, so the page is not being freed now. It says nothing
+    /// of the mappings, as a wiring does (that is `wire_count`); the page daemon, when it comes
+    /// (`uvm_pdaemon.c`), has to pass a page that [`VmPage::is_held`].
+    pub(super) fn pin(&self) {
+        let was = self.pins.fetch_add(1, Mem::Relaxed);
+        kassert!(was < PIN_FREED - 1);
+    }
+
+    /// Whether the page is wired, or a transfer uses it: nobody takes it from its owner's
+    /// maps for another. Under the owner's lock.
+    pub fn is_held(&self) -> bool {
+        self.wire_count() != 0 || self.pins.load(Mem::Relaxed) != 0
     }
 
     /// `pg->pg_version`.
@@ -1432,10 +1455,29 @@ pub fn uvm_pageclean(pg: &VmPage, owner: Owner<'_>) {
 }
 
 /// `uvm_pagefree`: frees `pg` (erases its identity, then gives it to this CPU's page cache or
-/// the free lists); all its valid mappings are gone. `owner` is the page's.
+/// the free lists); all its valid mappings are gone. `owner` is the page's. A frame that a
+/// transfer uses goes there when the transfer ends ([`uvm_page_unpin`]).
 pub fn uvm_pagefree(pg: &VmPage, owner: Owner<'_>) {
     uvm_pageclean(pg, owner);
+    // No pin comes any more: the page has no owner whose lock one could hold.
+    if pg.pins.load(Mem::Acquire) != 0 {
+        if pg.pins.fetch_or(PIN_FREED, Mem::AcqRel) != 0 {
+            return;
+        }
+        pg.pins.store(0, Mem::Relaxed); // the last transfer ended in between
+    }
     pmemrange::uvm_pmr_cache_put(static_of(pg));
+}
+
+/// Ends a transfer's use of the frame ([`VmPage::pin`]), and frees it if its owner did
+/// meanwhile and no other transfer is left. No lock is needed.
+pub(super) fn uvm_page_unpin(pg: &'static VmPage) {
+    let was = pg.pins.fetch_sub(1, Mem::AcqRel);
+    kassert!(was & !PIN_FREED != 0);
+    if was == PIN_FREED | 1 {
+        pg.pins.store(0, Mem::Relaxed);
+        pmemrange::uvm_pmr_cache_put(pg);
+    }
 }
 
 /// `uvm_page_unbusy`: unbusies the pages of `pgs` (`None`s skipped), all of `owner`, whose lock
@@ -2049,6 +2091,32 @@ mod tests {
                 .map(|s| s.avail_end - s.avail_start)
                 .sum::<usize>()
         );
+    }
+
+    #[test]
+    fn a_pinned_page_is_freed_by_whoever_is_last() {
+        let _g = setup();
+        // The next page to be had is the last one freed (this CPU's cache).
+        let next_is = |pg: &VmPage| {
+            let p = uvm_pagealloc(Owner::None, 0, 0).expect("a page");
+            uvm_pagefree(p, Owner::None);
+            ptr::eq(p, pg)
+        };
+        let pg = uvm_pagealloc(Owner::None, 0, 0).expect("a page");
+        // Pinned and let go before it is freed: nothing happens to it.
+        pg.pin();
+        assert!(pg.is_held());
+        uvm_page_unpin(pg);
+        assert!(!pg.is_held() && !next_is(pg));
+        // Freed under two transfers: it goes with the second.
+        pg.pin();
+        pg.pin();
+        uvm_pagefree(pg, Owner::None);
+        assert!(!next_is(pg));
+        uvm_page_unpin(pg);
+        assert!(pg.is_held() && !next_is(pg));
+        uvm_page_unpin(pg);
+        assert!(!pg.is_held() && next_is(pg));
     }
 
     #[test]

@@ -890,8 +890,8 @@ pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) ->
 pub enum CowNow {
     /// All of them: the parent's entry is wired, and no page of it may fault.
     All,
-    /// Those whose page somebody wired. The parent goes on sharing its amap with others, any
-    /// of whom may write to a page: a wired one may not fault, so it is copied; the others
+    /// Those whose page somebody wired, or a transfer uses. The parent goes on sharing its amap
+    /// with others, any of whom may write to a page: such a one has to stay, so it is copied; the others
     /// leave every map, and the first write copies them.
     Wired,
 }
@@ -960,7 +960,7 @@ pub fn amap_cow_now(amap: &Amap, which: CowNow) {
                 // read-only: a pmap may lower the mappings under the page's lock alone, while
                 // another CPU's fault gives one of them its write access back under the pmap's
                 // (docs/OPENBSD_BUGS.md row 1052); the removal takes each pmap's lock.
-                if which == CowNow::Wired && pg.wire_count() == 0 {
+                if which == CowNow::Wired && !pg.is_held() {
                     hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
                     continue;
                 }

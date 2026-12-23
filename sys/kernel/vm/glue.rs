@@ -88,6 +88,9 @@
 //! ## Deviations
 //! - `__HAVE_USPACE_GUARD`'s guard page is not carved out: the carve-out is reported once and
 //!   the u-area has no guard (LZ's, kept visible).
+//! - [`uvm_vslock_device`] pins the pages of the transfer ([`Pins`]) and wires none: a wiring
+//!   keeps a page mapped but not from being freed, or replaced by who shares the memory, and
+//!   the device went on with a frame that was somebody else's (docs/OPENBSD_BUGS.md row 1055).
 //!
 //! ## Redesign
 //! - The functions take the address space (`&Vmspace`, `&VmMap`) instead of a `struct proc
@@ -95,32 +98,35 @@
 //!   are operations on `struct proc` and `struct plimit`, which stay `bsd`'s
 //!   (`sys/kern/vm_bsd.rs`); [`default_limits`] gives `uvm_init_limits` its numbers.
 //! - `uvm_vslock_device`'s result is a [`DeviceLock`]: the map's read guard (held from the
-//!   wiring to [`uvm_vsunlock_device`], as the C keeps the map read-locked across the
+//!   pinning to [`uvm_vsunlock_device`], as the C keeps the map read-locked across the
 //!   transfer) and the bounce buffer, a [`KmBuf`] of DMA-reachable wired pages
 //!   (`vm::km::dma_memory`) instead of `km_alloc(kp_none)`, `uvm_pglistalloc(dma_constraint)`
 //!   and `pmap_kenter_pa` per page: the same pages, mapped, owned, freed by its drop. LZ's five
 //!   `unsafe` blocks (the two `pmap_kenter_pa`/`pmap_kremove` and the two slices over the
-//!   bounce, the `ps_vmspace` deref) are gone. The guard order is the C's: unwire, unlock,
+//!   bounce, the `ps_vmspace` deref) are gone. The guard order is the C's: unpin, unlock,
 //!   then the bounce is freed. The release is the lock's drop (`#[must_use]`), so a
-//!   `DeviceLock` not handed to `uvm_vsunlock_device` still unwires and unlocks.
+//!   `DeviceLock` not handed to `uvm_vsunlock_device` still unpins and unlocks.
 //! - A u-area is a [`Vaddr`] (`bsd` keeps `p_addr`).
 
+use hal::arch::current::param::PAGE_SIZE;
 use hal::arch::current::vmparam::{DFLDSIZ, DFLSSIZ, MAXDSIZ, MAXSSIZ};
 use hal::mem::kmbuf::KmBuf;
 use hal::sync::rwlock::RwMode;
 use hal::user::UserPtr;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
-use hal::vm::pmap::Pmap;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr};
+use sysdefs::vm::mman::PROT_WRITE;
 
-use super::fault::{FaultMap, FaultMapGuard, uvm_fault_unwire_locked, uvm_fault_wire};
+use super::fault::{FaultMap, FaultMapGuard, VM_FAULT_INVALID, uvm_fault, uvm_fault_mapped};
 use super::init::machine;
 use super::km::{KD_WAITOK, KP_ZERO, KmemVaMode, KvMap, PhysWindow, dma_memory, km_alloc, km_free};
 use super::map::{VmMap, uvm_map_pageable};
+use super::page::{Owner, PHYS_TO_VM_PAGE, uvm_page_unpin};
 use super::types::VmProt;
 use crate::base::prf::unported;
+use crate::fs::buf::MAXPHYS;
 use crate::proc::resource::Rusage;
 
 /// The u-area mode (`kv_uarea`): `kernel_map`, `USPACE_ALIGN`ed.
@@ -168,26 +174,83 @@ pub fn uvm_vsunlock(map: &VmMap, addr: usize, len: usize) {
     let _ = uvm_map_pageable(map, start, end, true, None);
 }
 
-/// What [`uvm_vslock_device`] holds until [`uvm_vsunlock_device`]: the map read-locked with
-/// `[start, end)` wired, and the bounce buffer the device uses instead of the user pages
+/// The most pages one transfer touches: `minphys` bounds it to `MAXPHYS` bytes, which may start
+/// inside a page.
+const MAXPINS: usize = atop(MAXPHYS) + 1;
+
+/// The frames of a transfer to or from user memory, in the order of their addresses. Each page
+/// is pinned (`VmPage::pin`): its frame is nobody else's until the drop, whatever becomes of
+/// the mapping, the anon or the object. A frame without a page (a device's) needs none.
+struct Pins {
+    frames: [Paddr; MAXPINS],
+    n: usize,
+}
+
+impl Pins {
+    /// Pins what `[start, end)` maps, under the locks of the pages' owners. `None` when an
+    /// address maps no page of its entry's any more, or, for a transfer that writes to memory,
+    /// one that another address space reads as its own copy: somebody who shares the memory
+    /// came between the fault and this, and a new fault puts it right. The map is locked.
+    fn new(
+        guard: &<VmMap as FaultMap>::Guard<'_>,
+        start: usize,
+        end: usize,
+        writes: bool,
+    ) -> Option<Self> {
+        let mut pins = Self {
+            frames: [Paddr::new(0); MAXPINS],
+            n: 0,
+        };
+        uvm_fault_mapped(guard, start, end, |va, pa, page, _| {
+            if va != start + ptoa(pins.n) {
+                return; // one before it is missing
+            }
+            match page {
+                Some((pg, Owner::None)) if pg.has_owner() => return,
+                Some((_, Owner::Anon(a))) if writes && a.refs() > 1 => return,
+                Some((pg, _)) => pg.pin(),
+                None => {}
+            }
+            pins.frames[pins.n] = pa;
+            pins.n += 1;
+        });
+        (pins.n == atop(end - start)).then_some(pins)
+    }
+
+    /// The frames.
+    fn frames(&self) -> &[Paddr] {
+        &self.frames[..self.n]
+    }
+}
+
+impl Drop for Pins {
+    fn drop(&mut self) {
+        for pg in self.frames().iter().filter_map(|pa| PHYS_TO_VM_PAGE(*pa)) {
+            uvm_page_unpin(pg);
+        }
+    }
+}
+
+/// What [`uvm_vslock_device`] holds until [`uvm_vsunlock_device`]: the map read-locked with the
+/// pages of `[start, end)` pinned, and the bounce buffer the device uses instead of the user pages
 /// when one of them is out of its reach.
 ///
-/// Its drop is `uvm_vsunlock_device`'s work (the bounce copied out to the user, the range
-/// unwired, the map unlocked, the bounce freed, in the C's order): a lock that is not handed
+/// Its drop is `uvm_vsunlock_device`'s work (the bounce copied out to the user, the pages
+/// unpinned, the map unlocked, the bounce freed, in the C's order): a lock that is not handed
 /// to [`uvm_vsunlock_device`] is released all the same, never leaked with the map locked and
-/// the pages wired. That is the C's pairing (physio calls `uvm_vsunlock_device` on every
+/// the pages pinned. That is the C's pairing (physio calls `uvm_vsunlock_device` on every
 /// path after a successful `uvm_vslock_device`), so the drop is the safe choice over a panic.
-#[must_use = "the map stays read-locked and the range wired until the lock is released"]
+#[must_use = "the map stays read-locked and the pages pinned until the lock is released"]
 pub struct DeviceLock<'a> {
     /// The user buffer: `addr`, `len`.
     addr: usize,
     len: usize,
-    /// The wired pages' range.
+    /// The first page's address.
     start: usize,
-    end: usize,
-    /// The map's read lock, held across the transfer; dropped (unlocked) before the bounce
-    /// (the fields' order).
-    guard: <VmMap as FaultMap>::Guard<'a>,
+    /// The pages; dropped, then the map's lock, then the bounce (the fields' order).
+    pins: Pins,
+    /// The map's read lock, held across the transfer.
+    _guard: <VmMap as FaultMap>::Guard<'a>,
     /// The bounce buffer and the user bytes' offset into it (`addr - start`).
     bounce: Option<(KmBuf, usize)>,
 }
@@ -201,13 +264,13 @@ impl DeviceLock<'_> {
             .map(|(buf, off)| Vaddr::new(buf.as_ptr().addr() + off))
     }
 
-    /// `vmapbuf(bp, len)` over the pages this lock wired (physio, when the device reaches the
-    /// user's pages: no bounce): `phys_map` space with each wired page entered, borrowing the
-    /// lock, so it is gone before the pages are unwired. The kernel address of the user's
+    /// `vmapbuf(bp, len)` over the pages this lock pinned (physio, when the device reaches the
+    /// user's pages: no bounce): `phys_map` space with each of them entered, borrowing the
+    /// lock, so it is gone before the pages may be. (The C asks the pmap again here: "unwise
+    /// to expect this in a multithreaded environment", its own comment says.) The kernel address of the user's
     /// first byte is [`DeviceLock::window_addr`] of it (the C's `b_data` after `vmapbuf`).
     pub fn vmapbuf(&self) -> PhysWindow<'_> {
-        let pmap: &Pmap = FaultMap::pmap(self.guard.map());
-        PhysWindow::map(pmap, self.start, self.end)
+        PhysWindow::map(self.start, self.pins.frames())
     }
 
     /// The kernel address of the user's first byte through `w`, a window of this lock
@@ -218,14 +281,13 @@ impl DeviceLock<'_> {
 }
 
 impl Drop for DeviceLock<'_> {
-    /// `uvm_vsunlock_device`: the bounce copied back out to the user, the range unwired; then
-    /// the fields drop: the map's read lock, then the bounce's pages and space.
+    /// `uvm_vsunlock_device`: the bounce copied back out to the user; then the fields drop: the
+    /// pages' pins, the map's read lock, the bounce's pages and space.
     fn drop(&mut self) {
         if let Some((buf, off)) = &self.bounce {
             // The C ignores the copyout's result too: the transfer's error is already known.
             let _ = UserPtr::<u8>::new(self.addr).copyout_slice(&buf[*off..*off + self.len]);
         }
-        uvm_fault_unwire_locked(&self.guard, self.start, self.end);
     }
 }
 
@@ -236,12 +298,13 @@ pub fn paddr_is_dma_reachable(pa: Paddr) -> bool {
     pa >= r.ucr_low && pa < r.ucr_high
 }
 
-/// `uvm_vslock_device`: wire user memory, make sure it's device reachable and bounce if
-/// necessary (physio).
+/// `uvm_vslock_device`: hold user memory for a transfer, make sure it's device reachable and
+/// bounce if necessary (physio). `access_type` has `PROT_WRITE` when the transfer writes to it.
 ///
 /// On success the map stays read-locked until [`uvm_vsunlock_device`] (the [`DeviceLock`]
 /// holds the guard) and the bounce buffer, if any, holds a copy of the `len` user bytes. The
-/// wiring's faults count on `ru`, the caller's `p_ru`.
+/// faults count on `ru`, the caller's `p_ru`. A range of more than `MAXPHYS` bytes, which no
+/// `minphys` lets through, is `EINVAL`.
 pub fn uvm_vslock_device<'a>(
     map: &'a VmMap,
     addr: usize,
@@ -254,74 +317,53 @@ pub fn uvm_vslock_device<'a>(
     };
     let sz = end - start;
     let off = addr - start;
+    if atop(sz) > MAXPINS {
+        return Err(Errno::EINVAL);
+    }
 
-    // Wire, then take the read lock and keep it if no writer came in between (retry: the
-    // C's `mapv != map->timestamp` loop).
+    // Fault the pages in, then take the read lock, and pin them if no writer came in between
+    // and they are all there still (retry: the C's `mapv != map->timestamp` loop, which wires
+    // what it has wired already once more).
     let mut mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read));
-    let guard = loop {
-        uvm_fault_wire(map, start, end, access_type, ru)?;
-        match FaultMap::relock(map, mapv) {
-            Some(g) => break g,
-            None => mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read)),
+    let (guard, pins) = loop {
+        for va in (start..end).step_by(PAGE_SIZE) {
+            uvm_fault(map, va, VM_FAULT_INVALID, access_type, ru)?;
         }
+        if let Some(g) = FaultMap::relock(map, mapv)
+            && let Some(pins) = Pins::new(&g, start, end, access_type & PROT_WRITE != 0)
+        {
+            break (g, pins);
+        }
+        mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read));
     };
 
-    let npages = atop(sz);
-    let error = 'out_unwire: {
-        let mut reachable = true;
-        for i in 0..npages {
-            let Some(pa) = FaultMap::pmap(map).extract(Vaddr::new(start + ptoa(i))) else {
-                break 'out_unwire Errno::EFAULT;
-            };
-            if !paddr_is_dma_reachable(pa) {
-                reachable = false;
-                break;
-            }
-        }
-        if reachable {
-            return Ok(DeviceLock {
-                addr,
-                len,
-                start,
-                end,
-                guard,
-                bounce: None,
-            });
-        }
-
+    let bounce = if pins.frames().iter().all(|pa| paddr_is_dma_reachable(*pa)) {
+        None
+    } else {
         // km_alloc(kv_any, kp_none, kd_nowait) for the space (ENOMEM without), then
         // uvm_pglistalloc(dma_constraint, UVM_PLA_WAITOK) for the pages: km::dma_memory's
-        // order.
+        // order. An error drops the bounce, the pins and the lock.
         let Some(mut buf) = KmBuf::alloc_wired(dma_memory(), sz, true) else {
-            break 'out_unwire Errno::ENOMEM;
+            return Err(Errno::ENOMEM);
         };
-        match UserPtr::<u8>::new(addr).copyin_slice(&mut buf[off..off + len]) {
-            Ok(()) => {
-                return Ok(DeviceLock {
-                    addr,
-                    len,
-                    start,
-                    end,
-                    guard,
-                    bounce: Some((buf, off)),
-                });
-            }
-            // out_unmap: the bounce's pages and space go back with `buf`.
-            Err(e) => e,
-        }
+        UserPtr::<u8>::new(addr).copyin_slice(&mut buf[off..off + len])?;
+        Some((buf, off))
     };
-    // out_unwire:
-    uvm_fault_unwire_locked(&guard, start, end);
-    drop(guard);
-    Err(error)
+    Ok(DeviceLock {
+        addr,
+        len,
+        start,
+        pins,
+        _guard: guard,
+        bounce,
+    })
 }
 
-/// `uvm_vsunlock_device`: unwire user memory wired by [`uvm_vslock_device`], copying the
+/// `uvm_vsunlock_device`: let go the user memory held by [`uvm_vslock_device`], copying the
 /// bounce buffer back out to the user first, and drop the map lock it kept (the lock's drop,
 /// [`DeviceLock`]); `addr` and `len` are the ones it was made for.
 pub fn uvm_vsunlock_device(lock: DeviceLock<'_>, addr: usize, len: usize) {
     crate::assert::kassert!(lock.addr == addr && lock.len == len);
-    crate::assert::kassert!(lock.end > lock.start);
     drop(lock);
 }
 

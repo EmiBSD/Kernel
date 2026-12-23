@@ -6886,8 +6886,8 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
                                 continue;
                             }
 
-                            // skip the page if it's wired
-                            if pg.wire_count() != 0 {
+                            // skip the page if it's wired (or a transfer uses it)
+                            if pg.is_held() {
                                 continue;
                             }
                             let anon = amap_unadd(&amap, &mut w, pageoff, off);
@@ -7739,7 +7739,10 @@ pub(crate) mod tests {
     use crate::vm::fault::{
         VM_FAULT_INVALID, uvm_fault, uvm_fault_unwire, uvm_fault_wire, uvmfault_init,
     };
-    use crate::vm::page::{PG_BUSY, PG_CLEAN, PG_FAKE, PHYS_TO_VM_PAGE, VmPage};
+    use crate::vm::glue::uvm_vslock_device;
+    use crate::vm::page::{
+        PG_BUSY, PG_CLEAN, PG_FAKE, PHYS_TO_VM_PAGE, VmPage, uvm_pagealloc, uvm_pagefree,
+    };
 
     const RW: VmProt = PROT_READ | PROT_WRITE;
     const RWX: VmProt = PROT_READ | PROT_WRITE | PROT_EXEC;
@@ -9977,6 +9980,108 @@ pub(crate) mod tests {
         uvmspace_free(vm);
         uobj.detach();
         assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    /// Whether the next pages to be had have `pg` among them (they are given back).
+    fn is_free(pg: &VmPage) -> bool {
+        let got: Vec<_> = (0..8)
+            .map(|_| uvm_pagealloc(Owner::None, 0, 0).expect("a page"))
+            .collect();
+        for p in got.iter().rev() {
+            uvm_pagefree(p, Owner::None);
+        }
+        got.iter().any(|p| ptr::eq(*p, pg))
+    }
+
+    #[test]
+    fn a_page_replaced_under_a_transfer_is_not_reused_before_its_end() {
+        // Row 1055: a device reads a page that a sharer then replaces, and the last one who
+        // had it goes: the frame is nobody's, and may be nobody else's either.
+        let _g = setup();
+        let (va, len) = (0x4600_0000, PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let vm = user_vmspace();
+        anon_at(&vm.vm_map, va, len, RW, false);
+        write(&vm, va);
+        uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        let sharer = uvmspace_fork(&vm);
+        uvm_map_inherit(&sharer.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+        let kid = uvmspace_fork(&sharer);
+        let old = page_at(&vm, va);
+
+        let lock = uvm_vslock_device(&vm.vm_map, va, len, PROT_READ, None).expect("a write");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired, "nothing is wired");
+        write(&sharer, va);
+        assert!(!ptr::eq(page_at(&sharer, va), old));
+        assert!(old.has_owner(), "the child's");
+        uvmspace_free(kid);
+        assert!(!old.has_owner() && old.is_held());
+        assert!(!is_free(old), "the device still reads it");
+        drop(lock);
+        assert!(!old.is_held() && is_free(old));
+
+        uvmspace_free(sharer);
+        uvmspace_free(vm);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    #[test]
+    fn a_transfer_into_shared_memory_keeps_its_page() {
+        // The other way: a device writes to a page, and a sharer forks and writes meanwhile.
+        // The child gets a copy at once, and what the device writes stays in the shared memory.
+        let _g = setup();
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let vm = user_vmspace();
+        anon_at(&vm.vm_map, va, len, RW, false);
+        write(&vm, va);
+        uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        let sharer = uvmspace_fork(&vm);
+        uvm_map_inherit(&sharer.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+        let early = uvmspace_fork(&sharer);
+        let old = page_at(&vm, va);
+
+        // The page is the early child's too: it is copied before the device gets it.
+        let lock = uvm_vslock_device(&vm.vm_map, va + 8, PAGE_SIZE, RW, None).expect("a read");
+        let pages = [page_at(&vm, va), page_at(&vm, va + PAGE_SIZE)];
+        assert!(!ptr::eq(pages[0], old));
+        assert!(pages.iter().all(|p| p.is_held()) && !old.is_held());
+        let kid = uvmspace_fork(&sharer);
+        write(&sharer, va);
+        assert!(ptr::eq(page_at(&sharer, va), pages[0]));
+        assert!(!ptr::eq(read(&kid, va), pages[0]));
+        drop(lock);
+        assert!(!pages.iter().any(|p| p.is_held()));
+        assert!(ptr::eq(page_at(&vm, va), pages[0]));
+
+        for v in [early, kid, sharer, vm] {
+            uvmspace_free(v);
+        }
+    }
+
+    #[test]
+    fn a_transfer_the_memory_cannot_take_holds_nothing() {
+        let _g = setup();
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        anon_at(map, va, len, RW, false);
+        write(&vm, va);
+        let vslock = |addr, len, access| uvm_vslock_device(map, addr, len, access, None).map(drop);
+        assert_eq!(vslock(va, 0, RW), Err(Errno::EINVAL));
+        assert_eq!(vslock(va, 1 << 20, RW), Err(Errno::EINVAL), "over MAXPHYS");
+        assert_eq!(
+            vslock(va, 3 * PAGE_SIZE, RW),
+            Err(Errno::EFAULT),
+            "past the mapping"
+        );
+        let p = thread(216);
+        mprotect(p, &vm, va + PAGE_SIZE, PAGE_SIZE, PROT_READ).expect("read-only");
+        assert_eq!(vslock(va, len, RW), Err(Errno::EACCES));
+        assert!(!page_at(&vm, va).is_held());
+        assert_eq!(vslock(va, len, PROT_READ), Ok(()));
+        // The map is not left locked.
+        uvm_unmap(map, va, va + len);
+        uvmspace_free(vm);
     }
 
     #[test]

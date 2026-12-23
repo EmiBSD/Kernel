@@ -436,7 +436,7 @@ use hal::vm::param::round_page;
 /// `PMAP_NOCACHE`, the physical-address flag of an uncached mapping: what a display's `mmap`
 /// returns with its frame buffer's pages (simplefb), which the device pager enters.
 pub use hal::vm::pmap::PMAP_NOCACHE;
-use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, Pmap, PmapRef};
+use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
@@ -929,13 +929,13 @@ impl BufSlot {
     }
 }
 
-/// physio's window over a user buffer (`vm_machdep.c`'s `vmapbuf`, `vunmapbuf`): the wired
+/// physio's window over a user buffer (`vm_machdep.c`'s `vmapbuf`, `vunmapbuf`): the pinned
 /// user pages of a range entered in `phys_map`'s space, unmanaged and read-write, so a
 /// driver's transfer reaches them by kernel address (`b_data`). It gives the address, never
 /// a slice: the bytes are shared with user space, which may write them meanwhile (the C's
 /// semantics). The drop removes the entries and gives the space back. Only `vm::glue`'s
-/// `DeviceLock` makes one, over the range it wired, borrowing it (`'l`), so the window is gone
-/// before the pages are unwired.
+/// `DeviceLock` makes one, over the pages it pinned, borrowing it (`'l`), so the window is gone
+/// before the pages may be.
 pub struct PhysWindow<'l> {
     /// The window's first address (page-aligned).
     va: Vaddr,
@@ -950,14 +950,13 @@ pub struct PhysWindow<'l> {
 }
 
 impl<'l> PhysWindow<'l> {
-    /// `vmapbuf`'s work over `[start, end)` (page-aligned) of the user pmap `pmap`, whose
-    /// pages the caller wired: `km_alloc(len, &kv_physwait, &kp_none, &kd_waitok)` for the
-    /// window (it waits for `phys_map` space; only a broken map fails, `panic(9)`), then each
-    /// page found by `pmap_extract` and entered with `pmap_kenter_pa(PROT_READ | PROT_WRITE)`
-    /// (a page not mapped is `panic(9)`: it was wired). Without an MMU, the user address
+    /// `vmapbuf`'s work over the user range at `start` (page-aligned), whose pages, `frames`,
+    /// the caller pinned: `km_alloc(len, &kv_physwait, &kp_none, &kd_waitok)` for the window
+    /// (it waits for `phys_map` space; only a broken map fails, `panic(9)`), then each frame
+    /// entered with `pmap_kenter_pa(PROT_READ | PROT_WRITE)`. Without an MMU, the user address
     /// itself (the host's `vmapbuf`).
-    pub(super) fn map(pmap: &Pmap, start: usize, end: usize) -> PhysWindow<'l> {
-        Self::map_in(PMAP_NOMMU, &KV_PHYSWAIT, pmap, start, end)
+    pub(super) fn map(start: usize, frames: &[Paddr]) -> PhysWindow<'l> {
+        Self::map_in(PMAP_NOMMU, &KV_PHYSWAIT, start, frames)
     }
 
     /// [`PhysWindow::map`] on a machine with (`nommu` false) or without an MMU, the window's
@@ -965,12 +964,11 @@ impl<'l> PhysWindow<'l> {
     fn map_in(
         nommu: bool,
         kv: &'static KmemVaMode,
-        pmap: &Pmap,
         start: usize,
-        end: usize,
+        frames: &[Paddr],
     ) -> PhysWindow<'l> {
-        kassert!(start.is_multiple_of(PAGE_SIZE) && end.is_multiple_of(PAGE_SIZE) && end > start);
-        let len = end - start;
+        kassert!(start.is_multiple_of(PAGE_SIZE) && !frames.is_empty());
+        let len = frames.len() * PAGE_SIZE;
         if nommu {
             return PhysWindow {
                 va: Vaddr::new(start),
@@ -984,16 +982,11 @@ impl<'l> PhysWindow<'l> {
         let Ok(va) = map_va(len, kv, &KP_NONE, &KD_WAITOK) else {
             kpanic(format_args!("vmapbuf: no space in phys_map"));
         };
-        // The region is wired, so pmap_extract finds every page; nothing is mapped where the
-        // window was just allocated (the TLB is flushed when the mapping is removed).
-        for off in (0..len).step_by(PAGE_SIZE) {
-            let Some(pa) = pmap.extract(Vaddr::new(start + off)) else {
-                kpanic(format_args!(
-                    "vmapbuf: user page {:#x} not wired",
-                    start + off
-                ));
-            };
-            token().kenter(Vaddr::new(va.as_usize() + off), pa, PROT_READ | PROT_WRITE);
+        // Nothing is mapped where the window was just allocated (the TLB is flushed when the
+        // mapping is removed).
+        for (i, pa) in frames.iter().enumerate() {
+            let at = Vaddr::new(va.as_usize() + i * PAGE_SIZE);
+            token().kenter(at, *pa, PROT_READ | PROT_WRITE);
         }
         PhysWindow {
             va,
@@ -2654,17 +2647,9 @@ mod tests {
     #[test]
     fn a_physio_window_enters_the_wired_pages_and_gives_its_space_back() {
         let _g = setup();
-        // The "user" page: a frame the kernel pmap maps at an address of the test's own.
         let frame = testutil_frame();
-        let user = testutil::KM_VA_END - 16 * PAGE_SIZE;
-        token().kenter(Vaddr::new(user), frame, PROT_READ);
-        let w = PhysWindow::map_in(
-            false,
-            &KV_EXEC,
-            hal::vm::pmap::kernel(),
-            user,
-            user + PAGE_SIZE,
-        );
+        let user = 0x40_0000;
+        let w = PhysWindow::map_in(false, &KV_EXEC, user, &[frame]);
         assert_eq!(w.va().as_usize(), testutil::KM_EXEC_BASE);
         assert_eq!(w.len(), PAGE_SIZE);
         assert_eq!(extract(w.va().as_usize()), Some(frame));
@@ -2673,19 +2658,12 @@ mod tests {
         // The space went back: the one-page exec map is free again.
         let va = fill_exec_map(&KV_EXEC);
         free_in(false, va, PAGE_SIZE, &KV_EXEC, &KP_NONE);
-        token().kremove(Vaddr::new(user), Vsize::new(PAGE_SIZE));
     }
 
     #[test]
     fn without_an_mmu_a_physio_window_is_the_user_address() {
         let _g = setup();
-        let w = PhysWindow::map_in(
-            true,
-            &KV_PHYSWAIT,
-            hal::vm::pmap::kernel(),
-            0x40_0000,
-            0x40_2000,
-        );
+        let w = PhysWindow::map_in(true, &KV_PHYSWAIT, 0x40_0000, &[Paddr::new(PAGE_SIZE); 2]);
         assert_eq!((w.va().as_usize(), w.len()), (0x40_0000, 2 * PAGE_SIZE));
         drop(w);
     }
