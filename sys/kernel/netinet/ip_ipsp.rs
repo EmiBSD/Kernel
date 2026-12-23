@@ -3286,13 +3286,14 @@ mod tests {
             let t = put(net, 0x1000, A, B, IPPROTO_ESP);
             let r = |net: &mut NetWriter<'_>, s, t| reserve_spi(net, 0, s, t, &su(A), &su(B), ESP);
             assert_eq!(r(net, 0x1000, 0x1000), Err(Errno::EEXIST));
-            // A range of two holds the lower one only: `arc4random_uniform(tspi - sspi)`.
+            assert_eq!(TDB_POOL.nout(), nout + 1, "the refused one was given back");
+            // The upper one of a range of two is free, and tried (docs/OPENBSD_BUGS.md row
+            // 879); then the range is full.
+            let upper = htonl(0x1001);
+            assert_eq!(r(net, 0x1000, 0x1001), Ok(upper));
             assert_eq!(r(net, 0x1000, 0x1001), Err(Errno::EEXIST));
-            assert_eq!(
-                TDB_POOL.nout(),
-                nout + 1,
-                "the refused ones were given back"
-            );
+            tdb_delete(net, &gettdb(net, 0, upper, &su(B), ESP).expect("the SA"));
+            assert_eq!(TDB_POOL.nout(), nout + 1);
             // Without an embryonic life no timer.
             let old = IPSEC_KEEP_INVALID.swap(0, Ordering::Relaxed);
             let spi = r(net, 0x2000, 0x2fff).unwrap();

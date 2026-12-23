@@ -1981,18 +1981,21 @@ pub(crate) mod tests {
             ),
         ] {
             for larval in [false, true] {
-                let mut b = add(&p, TCP, 0x1000);
+                let mut ty = SADB_ADD;
                 if larval {
                     net_locked(|net| reserve_spi(net, 0, 0x1000, 0x1000, &su(A), &su(B), 6))
                         .expect("a reserved SPI");
-                    b = update(&p, TCP, 0x1000);
+                    ty = SADB_UPDATE;
                 }
+                // The extensions in the order of their types, as the answer has them.
+                let mut b = sa(p.msg(ty, TCP), SADB_EXT_SA, 0x1000);
                 if let Some(c) = current {
                     let [e, f] = c.map(i64::cast_unsigned);
                     b = lifetime(b, SADB_EXT_LIFETIME_CURRENT, [0, 0, e, f]);
                 }
                 let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [0, 0, 600, 90]);
                 let b = lifetime(b, SADB_EXT_LIFETIME_SOFT, [0, 0, 300, 40]);
+                let b = addr(addr(b, SADB_EXT_ADDRESS_SRC, A), SADB_EXT_ADDRESS_DST, B);
                 p.stripped(key(b, SADB_EXT_KEY_AUTH, b"secret"), &KEYS);
                 let tdb = found(0, TCP, 0x1000, B).expect("the new SA");
                 let got = testipsec::timeouts(&tdb).map(left);
@@ -2068,14 +2071,13 @@ pub(crate) mod tests {
         assert_eq!(now(), (Some(490), Some(190)));
         TICKS.fetch_sub(1000, Ordering::Relaxed);
         // The hard one alone: the soft one runs on.
-        let hard = |secs: u64| {
-            lifetime(
-                update(&p, ESP, 0x1000),
-                SADB_EXT_LIFETIME_HARD,
-                [0, 0, secs, 0],
-            )
+        let with = |t: u16, addtime: u64, usetime: u64| {
+            let b = sa(p.msg(SADB_UPDATE, ESP), SADB_EXT_SA, 0x1000);
+            let b = lifetime(b, t, [0, 0, addtime, usetime]);
+            let b = addr(b, SADB_EXT_ADDRESS_SRC, A);
+            p.echoed(addr(b, SADB_EXT_ADDRESS_DST, B));
         };
-        p.echoed(hard(1100));
+        with(SADB_EXT_LIFETIME_HARD, 1100, 0);
         assert_eq!(now(), (Some(1000), Some(200)));
         // A lifetime past already runs out at the next tick, by its own handler.
         bound([100, 0], [50, 0]);
@@ -2085,12 +2087,7 @@ pub(crate) mod tests {
         bound([600, 90], [300, 80]);
         let since = |established: i64, first: i64| {
             let was = [established, first].map(i64::cast_unsigned);
-            let b = lifetime(
-                update(&p, ESP, 0x1000),
-                SADB_EXT_LIFETIME_CURRENT,
-                [0, 0, was[0], was[1]],
-            );
-            p.echoed(b);
+            with(SADB_EXT_LIFETIME_CURRENT, was[0], was[1]);
         };
         since(NOW + 60, NOW + 70);
         assert_eq!(now(), (Some(560), Some(260)));
