@@ -16323,7 +16323,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j run A: pfsync(4)'s interface and the bulk update it asks for, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; OPENBSD_BUGS 740-744 fixed, 748 kept"
+notes = "N8.5j runs A and B: pfsync(4)'s interface, the bulk updates it asks for and it answers with, and pf's hooks, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals in run C; OPENBSD_BUGS 740-744, 749, 760-765 fixed, 748, 768, 769 kept"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16360,12 +16360,42 @@ lz = "sys/net/if_pfsync.rs::pfsync_tdb_leave"
 native = ["pfsync_slice_drop", "pfsync_slice_write"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_slice_leave"
+native = ["SliceGuard"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_snd_bus"
+native = ["BulkPkt::bus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_snd_states"
+native = ["BulkPkt::states"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_snd_sub"
+native = ["BulkPkt::states"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_mbuf"
+native = ["BulkPkt::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::bulk_buf"
+native = ["BulkPkt"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/net/if_pfsync_input.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j run A: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with BUS and TDB, the actions on pf's states in run B; OPENBSD_BUGS 745-747 fixed"
+notes = "N8.5j runs A and B: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request and on the SAs, INS_ACK in run C; OPENBSD_BUGS 745-747, 766, 767 fixed"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncInFn"
@@ -16381,6 +16411,16 @@ kind = "merged"
 lz = "sys/net/if_pfsync.rs::pfsync_input"
 native = ["pfsync_input", "pfsync_input_header", "pfsync_input_msgs", "pfsync_subh"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_upd_tcp"
+native = ["pfsync_upd_peer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_upd_req_init"
+native = ["UpdReqs::new"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/art.rs"

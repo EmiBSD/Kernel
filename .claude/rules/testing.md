@@ -137,7 +137,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.5j) the kernel's `pfsync_test_reset` (`kernel::net::if_pfsync`: `PFSYNCIF`'s record, the
    running interface, forgotten, never freed), called by if_pfsync's test `setup` (which
    if_pfsync_input's tests use) and when that fixture is dropped, under the clock's, the
-   wheel's and the network fixture's locks, taken in that order; a test that needs SAs too
+   wheel's and the network fixture's locks, taken in that order; the states' tests' `setup_pf`
+   also takes pf's turn, between the wheel's and the network's, and its fixture's drop sets
+   `PF_STATUS.running` back to 0; a test that needs SAs too
    calls `testipsec::clock()` before them (it takes the clock's lock to set the time, once)
    and `testipsec::setup()` after them;
    (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item

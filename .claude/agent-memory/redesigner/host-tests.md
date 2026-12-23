@@ -602,6 +602,9 @@ metadata:
 - A fix found by reading needs a test of its own even when it cannot be reproduced: a reference held across a sleep shows to a second thread that polls the count while the call sleeps in `with_smr_thread`'s barrier (N8.5j, row 744).
 - A reset (`x = 0` when something is queued again or taken down) is held only by a test that goes round twice with the same limit, or reads the field after a round that had moved it: three of 44 mutants of a slice whose 39 tests passed were such resets (N8.5j).
 - What a softnet's worker races to do in `with_smr_thread` hides the cleanup behind it: take the task off by hand (`task_del`) before the call, and only the cleanup is left (N8.5j).
+- N8.5j B: test locks have one order: clock, wheel, pf's turn, network, and IPsec's turn before pf's (the tag tests); so a fixture after the network's lock takes IPsec's turn or has pf's, never both: two fixtures of the same device, one per subject.
+- N8.5j B: `fail_pool("mbufpl", n)` also fails the datagram that the test itself makes: `fail_pool_after("mbufpl", 1, n)` spares it.
+- N8.5j B: a hook that the pf code calls under a feature is called by hand in the fixture under `#[cfg(not(feature = ..))]`, so that the same tests hold with the feature and without it.
 - A differential test over two hash tables with their own keys: sort a dump's messages and take out the number that depends on which one is last, and beside it count the marks, so that what is taken out is still checked where it is not a matter of order (N8.6d, `pfkey_diff`).
 - A generated differential run proves little if most requests miss: draw from a universe of a few names (two numbers, three addresses, two domains) so that requests meet the objects of the earlier ones, and assert how many of each kind succeeded (N8.6d).
 - A `pool_init` of `bsd` puts its pool on the list of pools: a fixture's part that runs once per seed must not hold one; make the pools beside the test's lock and only empty the tables per seed (N8.6d).
@@ -609,6 +612,8 @@ metadata:
 - (N8.6d) `gettime()` of a test is whatever the clock tests left (1,700,000,000 or 0): a fixture that exports a time sets the field itself, never takes the default.
 - (N8.6d) A test fixture's lookup that takes a reference (`pf_tagname2tag`, `gettdb`) used twice in two asserts leaks one: bind it once, assert, give it back.
 - (N8.6d) A ddb function that wants the net lock asks `netlock::write_held()` before `NETLOCK.try_read()`: the stopped process may be the writer, and `try_read` of one's own write is `panic(9)`, as `try_lock` of one's own mutex.
+- (N8.5j) A test that a `timeout_barrier` waits: give the timeout a slow handler with `set_shared` that also ends when the wait is over, run it on a scoped thread (`tick_once`, or `take_due_proc` and then `timeout::run_proc_barrier` for a `TIMEOUT_PROC` one), and assert that the wait was not over first: right code can never fail it, however slow the machine.
+- (N8.5j) A model of pf's table for random inserts needs `pf_state_key_attach`'s reuse: a TCP state with both sides past `FIN_WAIT_2` makes room for the same connection again.
 - `testpd::setup` holds the memory lock (`net::mbuf::tests::setup`), and so does `testinet::setup`: a pf test that needs a pcb takes `testpf::setup` or `teststate::setup`, then `testinet::setup`, or it waits for itself (N8.5g2).
 - `AtomicSiphashKey::words()` exists only with libkern's `doubles`: a test compares two keys by `hash24` of the same bytes (N8.5g2).
 - A whole `net::pf::` run that stalls: `sample <pid>` names every waiting test and its lock. It was a table test that took `testutil::MEMORY` before pf's turn; the order is clock, wheel, pf's turn, memory (N8.5g2)

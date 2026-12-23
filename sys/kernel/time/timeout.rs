@@ -1351,6 +1351,22 @@ pub fn take_due_proc(to: &Timeout) -> Option<impl FnOnce() + use<>> {
     Some(move || drop(run_taken(WHEEL.lock(), Ctx::Proc, call, addr)))
 }
 
+/// Test hook: a barrier ([`Timeout::barrier`]) first on the `softclock` thread's queue run as
+/// that thread runs it after the timeout it waits for, which a test ran by hand
+/// ([`take_due_proc`]). Another test's timeouts are left where they are: a barrier is the one
+/// whose argument is itself.
+#[cfg(any(test, feature = "doubles"))]
+pub fn run_proc_barrier() {
+    let g = WHEEL.lock();
+    let barrier = QUEUES
+        .proc_q
+        .first(&g)
+        .is_some_and(|to| ptr::eq(to.arg.load(Ordering::Relaxed), ptr::from_ref(to).cast()));
+    if barrier {
+        drop(run_first(g, Ctx::Proc));
+    }
+}
+
 /// Test hook, `timeout_test_reset` (testing.md tier 1): every queued timeout taken off its
 /// queue without running, not pending any more (`tos_pending` follows), as LZ's
 /// `timeout_startup` re-initialised every queue. The host tests share the wheel: a timeout
