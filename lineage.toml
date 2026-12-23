@@ -2260,8 +2260,8 @@ notes = "M2: struct bus_space with single-register accessors, map/unmap/subregio
 rust = "sys/bsd/arch/arm64/include/cpu.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs"]
-notes = "M0: DAIF helpers (restore_daif, enable/disable_irq_daif[_ret], intr_enable/disable/restore); M4: struct cpu_info (the fields the exception and interrupt paths use, in C order), curcpu (tpidr_el1), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING, CPUF_*, CI_DDB_*; the topology fields, the scheduler state, CTL_MACHDEP and the cache helpers come with M4-b/M5; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = trapframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; M11a: struct cpu_info complete (topology, PSCI idle state, opp table/idx/max, cpu supply, capacity, prev_sleep/last_itime; srp hazards, xcall and ci_uvm still out); fields other CPUs touch are atomics (ci_flags, ci_want_resched, ci_opp_idx/max, ci_ddb_paused) or CiPtr (ci_next, ci_curproc, ci_curpm); ci_dev is a *const Device; CPU_IS_RUNNING true without MULTIPROCESSOR, CPU_INFO_UNIT from ci_dev with it; CPU_BUSY_CYCLE; M16d: cpu_rnd_messybits (CNTVCT_EL0 XOR its bit reversal, low 32 bits), machine::Cpu::cpu_rnd_messybits; N4.8a: ci_queue leaves cpu_info (kernel::time::clockintr::CPUS); N7.2c c2: the members only cpu.c named (ci_dev, ci_node, ci_flags, the PSCI idle state, the operating points, ci_capacity, ci_cputype, ci_flush_bp, ci_serror, ci_trampoline_vectors) are the kernel's cpu(4) record, the start's (ci_self, ci_ttbr1, ci_el1_stkend, ci_mpidr, ci_midr) hal's; CPU_IS_RUNNING reads the kernel's flags, CPU_INFO_UNIT is ci_cpuid (the device's unit); OppTable's import goes"
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs", "sys/lib/sysdefs/proc/machdep.rs"]
+notes = "M0: DAIF helpers (restore_daif, enable/disable_irq_daif[_ret], intr_enable/disable/restore); M4: struct cpu_info (the fields the exception and interrupt paths use, in C order), curcpu (tpidr_el1), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING, CPUF_*, CI_DDB_*; the topology fields, the scheduler state, CTL_MACHDEP and the cache helpers come with M4-b/M5; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = trapframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; M11a: struct cpu_info complete (topology, PSCI idle state, opp table/idx/max, cpu supply, capacity, prev_sleep/last_itime; srp hazards, xcall and ci_uvm still out); fields other CPUs touch are atomics (ci_flags, ci_want_resched, ci_opp_idx/max, ci_ddb_paused) or CiPtr (ci_next, ci_curproc, ci_curpm); ci_dev is a *const Device; CPU_IS_RUNNING true without MULTIPROCESSOR, CPU_INFO_UNIT from ci_dev with it; CPU_BUSY_CYCLE; M16d: cpu_rnd_messybits (CNTVCT_EL0 XOR its bit reversal, low 32 bits), machine::Cpu::cpu_rnd_messybits; N4.8a: ci_queue leaves cpu_info (kernel::time::clockintr::CPUS); N7.2c c2: the members only cpu.c named (ci_dev, ci_node, ci_flags, the PSCI idle state, the operating points, ci_capacity, ci_cputype, ci_flush_bp, ci_serror, ci_trampoline_vectors) are the kernel's cpu(4) record, the start's (ci_self, ci_ttbr1, ci_el1_stkend, ci_mpidr, ci_midr) hal's; CPU_IS_RUNNING reads the kernel's flags, CPU_INFO_UNIT is ci_cpuid (the device's unit); OppTable's import goes; N8.9c: CPU_ID_AA64ISAR0 and CPU_ID_AA64ISAR1 re-exported from sysdefs"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/db_machdep.rs"
@@ -20039,6 +20039,20 @@ status = "inherited"
 rust = "sys/bsd/sys/percpu.rs"
 lz = ["sys/sys/percpu.rs"]
 status = "inherited"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/machdep.rs"
+lz = ["sys/arch/arm64/include/cpu.rs"]
+status = "redesigned"
+notes = "N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR0"
+native = ["arm64::CPU_ID_AA64ISAR0"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR1"
+native = ["arm64::CPU_ID_AA64ISAR1"]
+kind = "moved"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/pledge.rs"
