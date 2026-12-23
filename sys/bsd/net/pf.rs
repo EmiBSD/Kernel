@@ -14998,7 +14998,9 @@ mod tests {
         /// - 939: a RST over IPv6 does not have the rule's `ttl`;
         /// - 868: the first packet of an `af-to` state that has no port to change stays in its
         ///   own family; an ICMP message that the other family does not have (a timestamp
-        ///   request) also does, with a state, where the kernel drops it and makes none;
+        ///   request) also does, with a state, where the kernel drops it and makes none; and so
+        ///   does what an `af-to` rule passes without a state, an ICMP error or an answer, a
+        ///   fragment or any packet of a rule that keeps none, which the kernel drops;
         /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
         ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`);
         /// - 958: `nat-to` finds that a port is taken by the states to the packet's destination,
@@ -15040,6 +15042,7 @@ mod tests {
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
             let (mut hopped, mut turned, mut alone, mut own) = (0, 0, 0, 0);
             let (mut families, mut late, mut reused) = (0, 0, 0);
+            let mut stateless_af = 0;
             let mut held_by = BTreeMap::<&str, u32>::new();
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
@@ -15275,6 +15278,22 @@ mod tests {
                     // 868.
                     let turns = pd.af != pd.naf;
                     let request = i32::from(pd.proto) == IPPROTO_ICMP && pd.hdr_bytes()[0] == 13;
+                    let icmp = matches!(i32::from(pd.proto), IPPROTO_ICMP | IPPROTO_ICMPV6);
+                    let stateless = rm.unwrap().keep_state == 0
+                        || pd.virtual_proto == PF_VPROTO_FRAGMENT
+                        || icmp && matches!(pd.hdr_bytes()[0], 0 | 3 | 1 | 129);
+                    if turns && stateless && v == PF_DROP && lz == PF_PASS {
+                        assert!(sent.is_empty() && lz_sent.is_empty(), "{what}");
+                        assert!(got.st.is_none() && sm.is_none(), "{what}");
+                        let now = reasons();
+                        let matched = usize::from(PFRES_MATCH);
+                        assert_eq!(now[1][matched], before[1][matched] + 1, "{what}");
+                        assert_eq!((why, lz_why), (PFRES_MATCH, 0), "{what}");
+                        stateless_af += 1;
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
                     if turns && request && v == PF_DROP && why == PFRES_MATCH {
                         // Before its state's limits are asked, by which this copy may drop it.
                         assert!(sent.is_empty() && got.st.is_none(), "{what}");
@@ -15492,7 +15511,10 @@ mod tests {
                 hopped > 20 && families > 20 && late > 20 && reused > 0,
                 "{hopped} {families} {late} {reused}"
             );
-            assert!(turned > 20 && alone > 5, "{turned} {alone}");
+            assert!(
+                turned > 20 && alone > 5 && stateless_af > 20,
+                "{turned} {alone} {stateless_af}"
+            );
             assert!(
                 held_by.len() == 3 && held_by.values().all(|&n| n > 2),
                 "{held_by:?}"
