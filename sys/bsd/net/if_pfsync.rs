@@ -5025,6 +5025,8 @@ mod tests {
         PF_STATUS.running.set(0);
         NATIVE_STATUS.running.set(0);
         native::pfsync_test_reset();
+        // This copy's too: the next test's states would be told to it.
+        PFSYNCIF.store(ptr::null_mut(), Ordering::Release);
     }
 
     /// The index of the interface `name`.
