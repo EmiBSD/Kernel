@@ -700,3 +700,5 @@ metadata:
 - A server driven by `so_upcall` that must not wait for its client's window: set `SB_UPCALL` on the send buffer under its mutex together with the test for room, and only while something waits; the upcall (kernel lock) and the test then cannot miss each other. A send timeout is no bound: each ACK starts it again.
 - A `sched_pause` puts the thread back at its user priority: before one, list every lock held, a sleeping lock included, and who else waits for it; only the process's own map may stay locked (`map_pmap_remove`, vm/map.rs).
 - A connection the server ends with unread data needs `SO_LINGER` with 0: an orderly close keeps the send buffer for as long as the peer answers the window probes.
+- What gives memory back when it is short runs in none of the threads that may sleep for that memory, and waits for no event a stopped peer would have to cause: nfs's look at the mbufs is a timeout (`nfsrv_timo`), after a first version that ran in the nfsds' receives.
+- "Holds data" is not "makes no progress": an active peer always has data in flight. Compare two looks (all that was in the buffer at the first is gone at the second), as `NsRep::pace`.

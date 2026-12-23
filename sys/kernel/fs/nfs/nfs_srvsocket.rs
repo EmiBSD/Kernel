@@ -152,6 +152,7 @@ use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::socket::{Socket, soreceive};
 use crate::proc::ProcGlue;
 use crate::proc::cred::UcredCell;
+use crate::time::tc::getuptime;
 use sysdefs::base::syslimits::NGROUPS_MAX;
 use sysdefs::net::socket::SOCK_STREAM;
 
@@ -570,16 +571,21 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
     let mut st = slp.ns_rcv.update(|r| NsRcv {
         ns_raw: mem::take(&mut r.ns_raw),
         ns_frag: mem::take(&mut r.ns_frag),
+        since: r.since,
         ns_fraglen: r.ns_fraglen,
         ns_rec: MbufList::new(),
         ns_cc: r.ns_cc,
         ns_reclen: r.ns_reclen,
     });
+    let begins = !st.unfinished();
     st.ns_raw.append_chain(m, waitflag);
     st.ns_cc = st.ns_cc.saturating_add(got);
 
     // Now try and parse record(s) out of the raw stream data.
     let error = nfsrv_getstream(slp, &mut st, waitflag);
+    if begins || !st.ns_rec.is_empty() {
+        st.since = getuptime();
+    }
 
     // Back in the slot with the records cut, unless the socket was zapped meanwhile (it
     // emptied the slot and cleared SLP_VALID): then what the parse held is freed here.
@@ -593,6 +599,7 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
         r.ns_raw = mem::take(&mut st.ns_raw);
         r.ns_frag = mem::take(&mut st.ns_frag);
         r.ns_fraglen = st.ns_fraglen;
+        r.since = st.since;
         r.ns_cc = st.ns_cc;
         r.ns_reclen = st.ns_reclen;
         r.ns_rec.concat(&mut st.ns_rec);

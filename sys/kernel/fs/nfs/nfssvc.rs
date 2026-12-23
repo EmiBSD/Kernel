@@ -143,9 +143,11 @@
 //! - A connection the server drops itself with replies its client has not taken ends with a
 //!   reset ([`nfsrv_dropsock`]), and with a line in the log, one in ten seconds at most: an
 //!   orderly close keeps them for as long as the client answers TCP's probes.
-//! - While the mbufs are short (`sbchecklowmem`) each pass of an nfsd that receives drops the
-//!   idlest connection that holds the beginning of a record or replies its client has not
-//!   taken: both are bounded for each connection (`NFS_MAXPACKET`), not for all of them.
+//! - While the mbufs are short (`sbchecklowmem`) the connections that hold some and have made no
+//!   progress for [`STALLED`] seconds are dropped, the idlest first ([`stalled`]: the beginning
+//!   of a record its client does not finish, or replies it does not take): both are bounded for
+//!   each connection (`NFS_MAXPACKET`), not for all of them. A timeout looks once a second while
+//!   there is a connection ([`nfsrv_timo`]).
 //! - No nfsd waits for a client (docs/OPENBSD_BUGS.md, row 1039): in the C a reply that finds
 //!   no room in a stream's send buffer keeps its nfsd in `sosend`, and those with the next
 //!   replies of that connection in `nfs_sndlock`, for as long as the client reads nothing.
@@ -156,9 +158,11 @@
 //!   reads slowly is served to the end. The queues of all the connections hold [`QUEUED_MAX`]
 //!   bytes together; past them the connection whose first reply has waited longest is dropped.
 //! - A reply longer than the send buffer, which TCP makes smaller while the mbufs are short
-//!   (`tcp_update_sndspace`), makes it as large as `nfssvc_addsock` did; the C's `sosend`
-//!   refuses it (`EMSGSIZE`) and the reply is lost without a word. One that `sosend` refuses
-//!   all the same ends the connection, so that its client asks again.
+//!   (`tcp_update_sndspace`), waits for the buffer to be empty and makes it as large as
+//!   `nfssvc_addsock` did; the C's `sosend` refuses it (`EMSGSIZE`) and the reply is lost
+//!   without a word. One refused because TCP made the buffer smaller meanwhile is the first of
+//!   the queue again; one refused twice with room seen ends the connection, so that its client
+//!   asks again.
 //! - The nfsd that a signal ends gives the socket it had been handed meanwhile to another
 //!   ([`nfsd_leave`]); the C frees the nfsd with it, and the socket waits for the next upcall.
 //!
@@ -193,11 +197,13 @@
 //!   `so_upcall = NULL`, so a socket never names a freed record and the record never keeps
 //!   its socket alive through a cycle once zapped.
 
+use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
+use hal::ds::pin::pin_static;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox};
@@ -231,7 +237,7 @@ use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, MbufList, m_get, m_prepend};
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::sockbuf::{PSOCK, SB_NOINTR, SB_UPCALL, SS_CANTSENDMORE, mbcnt, sbchecklowmem};
 use crate::net::socket::{
-    Socket, SocketRef, solock_shared, soreserve, sosend, sosetopt, soshutdown,
+    Socket, SocketRef, solock_shared, soreserve, sosend_packet, sosetopt, soshutdown,
 };
 use crate::net::syscalls::{getsock, sockargs};
 use crate::netinet::if_ether::InAddrFmt;
@@ -241,6 +247,7 @@ use crate::proc::fork::ratecheck;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::time::clock::Timespec;
 use crate::time::tc::getuptime;
+use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
 use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{
     AF_INET, MSG_DONTWAIT, SHUT_RDWR, SO_KEEPALIVE, SO_LINGER, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
@@ -293,6 +300,16 @@ pub const SLP_ROOM: i32 = 0x40;
 /// four nfsds, while a client that reads leaves none for longer than its network takes.
 const QUEUED_MAX: usize = if cfg!(test) { 64 * 1024 } else { 16 << 20 };
 
+/// The seconds after which a connection that has made no progress is one the server may drop
+/// while the mbufs are short: three segments lost in a row cost TCP seven (1, 2 and 4), and a
+/// client that takes a full send buffer in that time needs no more than 52 kbit/s.
+const STALLED: i64 = 10;
+
+/// The connections one run of [`nfsrv_timo`] drops at most: a full one holds 128 KB in its
+/// socket's buffers, so the mbufs of a machine come back in seconds, while the thread that all
+/// the timeouts of the machine share is kept for no more than 64 walks of the list.
+const RELIEF_MAX: u32 = 64;
+
 /// A counted handle to a server socket.
 pub type NfssvcSockRef<G> = MArc<NfssvcSock<G>>;
 
@@ -313,15 +330,44 @@ pub struct NsRcv {
     pub ns_cc: i32,
     /// `ns_reclen`: length of first queued record fragment.
     pub ns_reclen: i32,
+    /// The uptime since which it holds the beginning of the record it holds now (native).
+    pub since: i64,
 }
 
-/// The replies of a connection that wait for room in its send buffer, in order (native).
+impl NsRcv {
+    /// Whether it holds the beginning of a record.
+    pub(super) fn unfinished(&self) -> bool {
+        self.ns_cc > 0 || self.ns_fraglen > 0
+    }
+}
+
+/// The replies of a connection that wait for room in its send buffer, in order, and how fast
+/// its client takes those that are in it (native).
 #[derive(Default)]
 pub struct NsRep {
     /// Each a packet with its record mark.
     list: MbufList,
     /// The bytes of mbufs they hold, as in the table's `nfsrv_queued`.
     held: usize,
+    /// The bytes of the replies ever put in the send buffer.
+    sent: u64,
+    /// What `sent` was at `since`.
+    mark: u64,
+    /// The uptime at which the client was last seen to have taken all that the buffer held at
+    /// the time before.
+    since: i64,
+}
+
+impl NsRep {
+    /// `len` more bytes go behind the `cc` that the send buffer holds at `now`.
+    fn pace(&mut self, cc: u64, len: u64, now: i64) {
+        let taken = self.sent.saturating_sub(cc);
+        self.sent += len;
+        if taken >= self.mark {
+            self.mark = self.sent;
+            self.since = now;
+        }
+    }
 }
 
 /// The handles of a server socket, under the kernel lock.
@@ -543,6 +589,8 @@ pub struct NfsrvTables<G: ProcGlue> {
     pub nfsrv_descript_pl: BoxPool<NfsrvDescript>,
     /// The bytes of mbufs in the connections' `ns_rep` (native; at most [`QUEUED_MAX`]).
     pub nfsrv_queued: AtomicUsize,
+    /// [`nfsrv_timo`]'s (native), pending while the server has a connection.
+    pub nfsrv_timer: Timeout,
     /// The duplicate request cache (`nfs_srvcache.c`'s globals).
     pub cache: super::nfs_srvcache::NfsrvCacheState,
 }
@@ -560,6 +608,12 @@ impl<G: ProcGlue> NfsrvTables<G> {
             nfsd_waiting: AtomicI32::new(0),
             nfsrv_descript_pl: BoxPool::new(),
             nfsrv_queued: AtomicUsize::new(0),
+            nfsrv_timer: Timeout::new_flags(
+                nfsrv_timo::<G>,
+                ptr::null_mut(),
+                KCLOCK_NONE,
+                TIMEOUT_PROC,
+            ),
             cache: super::nfs_srvcache::NfsrvCacheState::new(),
         }
     }
@@ -750,10 +804,29 @@ fn drop_least<G: ProcGlue>(
     true
 }
 
-/// Drops the idlest connection that no nfsd serves (with `holding`, of those that hold mbufs:
-/// the beginning of a record, or replies their client has not taken), and says whether there
-/// was one: the oldest of those that have asked for nothing yet, else the one whose last
-/// request is the oldest.
+/// Whether `slp` has held mbufs for [`STALLED`] seconds with no progress: the beginning of a
+/// record that its client does not finish, or replies in its send buffer that its client does
+/// not take (what waits for room waits behind them). Data in flight is neither.
+fn stalled<G: ProcGlue>(slp: &NfssvcSock<G>, r: &klock::KernelReader) -> bool {
+    let now = getuptime();
+    if slp
+        .ns_rcv
+        .update(|q| q.unfinished() && now - q.since >= STALLED)
+    {
+        return true;
+    }
+    let Some(cc) = slp.ns_k.get(r).ns_so.as_ref().map(|so| so.so_snd.cc()) else {
+        return false;
+    };
+    slp.ns_rep.update(|q| {
+        q.pace(cc, 0, now);
+        cc != 0 && now - q.since >= STALLED
+    })
+}
+
+/// Drops the idlest connection that no nfsd serves (with `holding`, of those that hold mbufs
+/// and make no progress, [`stalled`]), and says whether there was one: the oldest of those
+/// that have asked for nothing yet, else the one whose last request is the oldest.
 fn drop_idlest<G: ProcGlue>(holding: bool) -> bool {
     let why = if holding {
         "the mbufs are short"
@@ -761,18 +834,24 @@ fn drop_idlest<G: ProcGlue>(holding: bool) -> bool {
         "too many connections"
     };
     drop_least::<G>(why, |s, r| {
-        let holds = || {
-            s.ns_rcv.update(|q| q.ns_cc > 0 || q.ns_fraglen > 0)
-                || s.need() != 0
-                || s.ns_k
-                    .get(r)
-                    .ns_so
-                    .as_ref()
-                    .is_some_and(|so| so.so_snd.cc() != 0)
-        };
-        (s.ns_sref.load(Ordering::Relaxed) == 0 && (!holding || holds()))
+        (s.ns_sref.load(Ordering::Relaxed) == 0 && (!holding || stalled(s, r)))
             .then(|| s.ns_used.load(Ordering::Relaxed))
     })
+}
+
+/// The server's look at the mbufs, each second while it has a connection: while they are short
+/// (`sbchecklowmem`) the stalled connections go, the idlest first. A timeout, for nothing else
+/// comes when no client reads: a blocked connection brings no request, TCP's persist timer
+/// runs no upcall, and the nfsds may all wait for an mbuf.
+fn nfsrv_timo<G: ProcGlue>(_arg: *mut c_void) {
+    for _ in 0..RELIEF_MAX {
+        if !sbchecklowmem() || !drop_idlest::<G>(true) {
+            break;
+        }
+    }
+    if streams::<G>() != 0 {
+        pin_static(&vfs::<G>().nfsrv.nfsrv_timer).add_sec(1);
+    }
 }
 
 /// Drops the connection whose first reply has waited longest for room, whether an nfsd serves
@@ -817,6 +896,22 @@ fn queue_reply<G: ProcGlue>(slp: &NfssvcSock<G>, m: MbufBox) {
     }
 }
 
+/// The reply `m`, just taken off the queue of `slp`, put back at its head: it is the first
+/// since `since`, as before.
+fn requeue_reply<G: ProcGlue>(slp: &NfssvcSock<G>, m: MbufBox, since: i64) {
+    let (len, bytes) = (pktlen(&m), held(&m));
+    slp.ns_rep.update(|r| {
+        r.list.push_head(m);
+        r.held += bytes;
+    });
+    vfs::<G>()
+        .nfsrv
+        .nfsrv_queued
+        .fetch_add(bytes, Ordering::Relaxed);
+    slp.ns_need.store(len, Ordering::Relaxed);
+    slp.ns_since.store(since, Ordering::Relaxed);
+}
+
 /// The first reply that waits on `slp` taken off its queue.
 fn unqueue_reply<G: ProcGlue>(slp: &NfssvcSock<G>) -> Option<MbufBox> {
     let (m, bytes, next) = slp.ns_rep.update(|r| {
@@ -834,46 +929,76 @@ fn unqueue_reply<G: ProcGlue>(slp: &NfssvcSock<G>) -> Option<MbufBox> {
     Some(m)
 }
 
-/// Whether `sosend` takes a reply of `len` bytes on `so` without waiting, or refuses it for
-/// good: there is room, or the connection has ended, or the buffer is smaller than that.
+/// Whether a reply of `len` bytes on `so` can be sent now, or never: there is room, or the
+/// connection has ended. A buffer smaller than the reply has room for it once it is empty,
+/// when it can be made larger ([`send_queued`]).
 pub(super) fn reply_fits<G: ProcGlue>(so: &Socket<G>, len: u32) -> bool {
-    so.so_snd.space_unlocked() >= i64::from(len)
-        || so.so_snd.has_state(SS_CANTSENDMORE)
-        || so.error().is_some()
-        || u64::from(len) > so.so_snd.hiwat()
+    let room = if u64::from(len) > so.so_snd.hiwat() {
+        so.so_snd.cc() == 0
+    } else {
+        so.so_snd.space_unlocked() >= i64::from(len)
+    };
+    room || so.so_snd.has_state(SS_CANTSENDMORE) || so.error().is_some()
 }
 
-/// `nfs_send` of a reply on a connection, without waiting: the errors `nfs_send` keeps to
-/// itself are kept here too, but for a reply that found no room after all.
-fn send_now<G: ProcGlue>(so: &Socket<G>, m: MbufBox) -> Result<(), Errno> {
-    match sosend(so, None, None, Some(m), None, MSG_DONTWAIT) {
-        Err(e @ (Errno::EPIPE | Errno::EWOULDBLOCK | Errno::EMSGSIZE)) => Err(e),
-        _ => Ok(()),
+/// `nfs_send` of a reply on the connection `slp`, without waiting: the errors `nfs_send` keeps
+/// to itself are kept here too. The reply comes back when it found no room after all, since TCP
+/// may make the buffer smaller between the caller's look and `sosend`'s; nothing of it was sent
+/// then, for `sosend` hands it to TCP whole or not at all.
+fn send_now<G: ProcGlue>(
+    slp: &NfssvcSock<G>,
+    so: &Socket<G>,
+    m: MbufBox,
+) -> Result<Option<MbufBox>, Errno> {
+    let (cc, len) = (so.so_snd.cc(), pktlen(&m));
+    match sosend_packet(so, m, MSG_DONTWAIT) {
+        Err((Errno::EWOULDBLOCK | Errno::EMSGSIZE, Some(m))) => {
+            // `sosend` may have slept: a connection dropped meanwhile queues nothing.
+            if slp.flag() & SLP_VALID == 0 {
+                return Err(Errno::EPIPE);
+            }
+            return Ok(Some(m));
+        }
+        Err((e @ (Errno::EPIPE | Errno::EWOULDBLOCK | Errno::EMSGSIZE), _)) => return Err(e),
+        _ => {}
     }
+    slp.ns_rep
+        .update(|r| r.pace(cc, u64::from(len), getuptime()));
+    Ok(None)
 }
 
 /// Sends the replies that wait on `slp` for as long as they fit, in order (the caller holds
 /// its send lock). When one does not, the socket is asked to run the upcall for room: under the
 /// buffer's mutex with the test, so the room an ACK makes is seen here or by the upcall, which
-/// waits for the kernel lock held here.
+/// waits for the kernel lock held here. A reply that `sosend` refuses all the same is the first
+/// again and is looked at once more; refused twice with room seen, it is `EWOULDBLOCK`.
 fn send_queued<G: ProcGlue>(slp: &NfssvcSock<G>, so: &Socket<G>) -> Result<(), Errno> {
     slp.clear_flags(SLP_ROOM);
+    let mut refused = false;
     while slp.need() != 0 {
         {
             let mut snd = so.so_snd.lock();
-            if u64::from(slp.need()) > so.so_snd.hiwat() {
-                let _ = snd.sbreserve(STREAM_SPACE as u64);
-            }
             if !reply_fits(so, slp.need()) {
                 snd.set_flags(SB_UPCALL);
                 return Ok(());
             }
+            if u64::from(slp.need()) > so.so_snd.hiwat() {
+                let _ = snd.sbreserve(STREAM_SPACE as u64);
+            }
             snd.clear_flags(SB_UPCALL);
         }
+        let since = slp.ns_since.load(Ordering::Relaxed);
         let Some(m) = unqueue_reply(slp) else {
             break;
         };
-        send_now(so, m)?;
+        match send_now(slp, so, m)? {
+            None => refused = false,
+            Some(_) if refused => return Err(Errno::EWOULDBLOCK),
+            Some(m) => {
+                requeue_reply(slp, m, since);
+                refused = true;
+            }
+        }
     }
     Ok(())
 }
@@ -904,12 +1029,11 @@ fn no_reply_waits<G: ProcGlue>(slp: &NfssvcSock<G>) -> bool {
 
 /// The reply `m` (with its record mark) sent on the connection `slp`, behind those that wait;
 /// `EPIPE` when it is no longer valid, or its client has gone. The caller holds the send lock,
-/// which is never held for a client: nobody else adds to the send buffer, so the room seen is
-/// there for `sosend`.
+/// which is never held for a client: nobody else adds to the send buffer.
 fn send_in_order<G: ProcGlue>(
     slp: &NfssvcSock<G>,
     so: &Socket<G>,
-    m: MbufBox,
+    mut m: MbufBox,
 ) -> Result<(), Errno> {
     if slp.flag() & SLP_VALID == 0 {
         drop(m);
@@ -917,7 +1041,10 @@ fn send_in_order<G: ProcGlue>(
     }
     let waited = slp.need() != 0;
     if !waited && so.so_snd.space_unlocked() >= i64::from(pktlen(&m)) {
-        return send_now(so, m);
+        let Some(back) = send_now(slp, so, m)? else {
+            return Ok(());
+        };
+        m = back;
     }
     queue_reply(slp, m);
     send_queued(slp, so)?;
@@ -1036,6 +1163,9 @@ pub fn nfssvc_addsock<G: ProcGlue>(
     // held (this record again, for a datagram socket added twice) is not the last handle.
     drop(so.set_upcall(Some(MArc::erase(slp.clone()))));
     slp.ns_flag.store(SLP_VALID | SLP_NEEDQ, Ordering::Relaxed);
+    if sotype == SOCK_STREAM && !t.nfsrv_timer.pending() {
+        pin_static(&t.nfsrv_timer).add_sec(1);
+    }
     nfsrv_wakenfsd(&slp);
     Ok(())
 }
@@ -1167,10 +1297,6 @@ pub fn nfsd_step<G: ProcGlue>(
                     nfsrv_rcv(&so, &slp, M_WAIT);
                 }
                 nfs_sndunlock(&slp.ns_solock);
-                // This socket is counted (`ns_sref`), so it is never the one dropped.
-                if sbchecklowmem() {
-                    let _ = drop_idlest::<G>(true);
-                }
             }
             if slp.flag() & SLP_DISCONN != 0 {
                 nfsrv_zapsock(&slp);
@@ -1575,6 +1701,7 @@ pub(crate) fn nfsrv_test_reset<G: ProcGlue>() {
     t.nfs_numnfsd.store(0, Ordering::Relaxed);
     t.nfsd_waiting.store(0, Ordering::Relaxed);
     t.nfsrv_queued.store(0, Ordering::Relaxed);
+    let _ = t.nfsrv_timer.del();
     super::nfs_srvcache::nfsrv_cache_test_reset::<G>();
 }
 
@@ -1681,6 +1808,7 @@ mod tests {
         use crate::fs::nfs::nfsm_subs::test_bytes;
         use crate::fs::nfs::testnfs::{self, Fixture, G, lo_sin, name, pump};
         use crate::net::mbuf::{M_WAIT, MBUFPL, MHLEN, MT_DATA, m_gethdr, mclget};
+        use crate::net::sockbuf::SB_MAX_VAR;
         use crate::net::socket::{
             sobind, soclose, soconnect, socreate, solisten, solock, soreceive, sosend,
         };
@@ -2340,35 +2468,59 @@ mod tests {
                     record(&sock_of(&fx, *fd))
                 })
                 .collect();
-            // The last three wait for no nfsd; two of them hold the beginning of a record.
-            for (s, used) in slps[1..].iter().zip([5, 2, 0]) {
-                s.clear_flags(SLP_DOREC | SLP_NEEDQ);
+            // Three hold the beginning of a record, one of them for a moment only; the idlest,
+            // the last, holds nothing.
+            for (s, used) in slps.iter().zip([5, 2, 1, 0]) {
                 s.ns_used.store(used, Ordering::Relaxed);
             }
-            slps[1].ns_rcv.update(|r| r.ns_cc = 4);
-            slps[2].ns_rcv.update(|r| r.ns_fraglen = 4);
+            let long_ago = getuptime() - STALLED;
+            slps[0]
+                .ns_rcv
+                .update(|r| (r.ns_cc, r.since) = (4, long_ago));
+            slps[1]
+                .ns_rcv
+                .update(|r| (r.ns_fraglen, r.since) = (4, long_ago));
+            slps[2]
+                .ns_rcv
+                .update(|r| (r.ns_cc, r.since) = (4, getuptime()));
+            let left = || slps.iter().map(serves).collect::<Vec<bool>>();
 
-            // A pass that receives on the first (never connected: it goes), with the mbufs over
-            // their limit: the idlest of the two that hold something goes too, the one that
-            // holds nothing stays.
-            let limit = crate::net::mbuf::nmbclust();
-            crate::net::mbuf::nmbclust_update(1).expect("a limit");
-            assert!(sbchecklowmem());
+            // Nothing goes while there are mbufs.
+            let timer = &vfs::<G>().nfsrv.nfsrv_timer;
+            assert!(timer.del(), "armed with the first connection");
+            nfsrv_timo::<G>(ptr::null_mut());
+            assert_eq!(left(), [true; 4]);
+            while_short(|| {
+                // An nfsd serves the first.
+                slps[0].ns_sref.fetch_add(1, Ordering::Relaxed);
+                nfsrv_timo::<G>(ptr::null_mut());
+                assert_eq!(left(), [true, false, true, true]);
+                slps[0].ns_sref.fetch_sub(1, Ordering::Relaxed);
+                nfsrv_timo::<G>(ptr::null_mut());
+                assert_eq!(left(), [false, false, true, true]);
+            });
+            // It looks again while there is a connection.
+            assert!(timer.pending());
             let n = nfsd(&fx);
             nfsd_enter(&n);
-            let mut frame = NfsdFrame::default();
-            let res = nfsd_step(&n, fx.user, &PROCS, &mut frame);
-            crate::net::mbuf::nmbclust_update(limit).expect("the limit");
-            assert!(!sbchecklowmem());
-            assert_eq!(res, Ok(()));
-            let left: Vec<bool> = slps.iter().map(serves).collect();
-            assert_eq!(left, [false, true, false, true]);
-
             nfsd_leave(&n);
+            assert!(timer.del());
+            nfsrv_timo::<G>(ptr::null_mut());
+            assert!(!timer.pending());
             drop((n, slps));
             for fd in fds {
                 assert_eq!(sys_close(fx.user, fd), Ok(()));
             }
+        }
+
+        /// Runs `f` with the mbufs over their limit.
+        fn while_short(f: impl FnOnce()) {
+            let limit = crate::net::mbuf::nmbclust();
+            crate::net::mbuf::nmbclust_update(1).expect("a limit");
+            assert!(sbchecklowmem());
+            f();
+            crate::net::mbuf::nmbclust_update(limit).expect("the limit");
+            assert!(!sbchecklowmem());
         }
 
         /// Sends from `acc` until neither its buffer nor its client's, which reads nothing,
@@ -2630,6 +2782,149 @@ mod tests {
             nfsd_leave(&n);
             drop((one.acc, one.slp, one.c));
             assert_eq!(sys_close(fx.user, one.afd), Ok(()));
+            drop(l);
+            assert_eq!(sys_close(fx.user, lfd), Ok(()));
+        }
+
+        #[test]
+        fn while_the_mbufs_are_short_a_client_that_takes_its_replies_is_spared() {
+            let fx = server();
+            let (lfd, l) = listening(&fx);
+            let (honest, _) = conn(&fx, lfd, 701, &marked(21, READ), false);
+            let ask: Vec<u8> = (31..35).flat_map(|x| marked(x, READ)).collect();
+            let (holder, _) = conn(&fx, lfd, 702, &ask, false);
+            let both = [&honest, &holder];
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            // Every request that can be taken is served.
+            let mut serve = || {
+                while both.iter().any(|s| s.slp.flag() & SLP_DOREC != 0) || frame.cur.is_some() {
+                    assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+                }
+            };
+            let look = || while_short(|| nfsrv_timo::<G>(ptr::null_mut()));
+
+            // The replies of both are in flight, some of the second one's wait for room.
+            serve();
+            assert!(honest.acc.so_snd.cc() > DATA as u64 && holder.slp.need() != 0);
+            look();
+            assert!(both.iter().all(|s| serves(&s.slp)));
+
+            // The first client reads, the second one does not: its window closes.
+            let mut got = Vec::new();
+            for _ in 0..50 {
+                pump(fx.lo);
+                got.extend(recv(&honest.c).unwrap_or_default());
+                serve();
+            }
+            assert_eq!(honest.acc.so_snd.cc(), 0);
+            assert!(holder.slp.need() != 0);
+            look();
+            assert!(both.iter().all(|s| serves(&s.slp)));
+
+            // Ten seconds later the first is the idlest, and has a reply in flight again.
+            for s in both {
+                s.slp.ns_rep.update(|r| r.since -= STALLED);
+            }
+            send(&honest.c, None, &marked(22, READ));
+            for _ in 0..4 {
+                pump(fx.lo);
+            }
+            serve();
+            assert!(honest.acc.so_snd.cc() > DATA as u64);
+            honest.slp.ns_used.store(1, Ordering::Relaxed);
+            holder.slp.ns_used.store(2, Ordering::Relaxed);
+            look();
+            assert!(serves(&honest.slp) && !serves(&holder.slp));
+            assert_eq!(queued(), 0);
+            for _ in 0..50 {
+                pump(fx.lo);
+                got.extend(recv(&honest.c).unwrap_or_default());
+            }
+            assert_eq!(xids(&got), [21, 22]);
+
+            nfsd_leave(&n);
+            honest.end(&fx);
+            holder.end(&fx);
+            drop(l);
+            assert_eq!(sys_close(fx.user, lfd), Ok(()));
+        }
+
+        #[test]
+        fn a_reply_refused_for_room_keeps_its_place() {
+            let fx = server();
+            let (lfd, l) = listening(&fx);
+            let ask = [marked(21, READ), marked(22, 1)].concat();
+            let (one, junk) = conn(&fx, lfd, 701, &ask, true);
+            let (slp, acc) = (&one.slp, &one.acc);
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            let b = marked(99, 1);
+            let mut m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
+            m.m_len().set(b.len() as u32);
+            m.m_pkthdr().len.set(b.len() as i32);
+            m.data_mut().expect("room").copy_from_slice(&b);
+            queue_reply(slp, m);
+            slp.ns_since.fetch_sub(5, Ordering::Relaxed);
+            let (need, held, since) = (slp.need(), queued(), slp.ns_since.load(Ordering::Relaxed));
+
+            // No room, then a buffer smaller than the reply: it comes back whole.
+            let m = unqueue_reply(slp).expect("the first");
+            assert_eq!(slp.need() as usize, b.len());
+            let Ok(Some(m)) = send_now(slp, acc, m) else {
+                panic!("sent without room");
+            };
+            acc.so_snd.lock().sbreserve(16384).expect("reserve");
+            let Ok(Some(m)) = send_now(slp, acc, m) else {
+                panic!("sent in a buffer smaller than it");
+            };
+            assert_eq!(pktlen(&m), need);
+            requeue_reply(slp, m, since);
+            assert_eq!((slp.need(), queued()), (need, held));
+            assert_eq!(slp.ns_since.load(Ordering::Relaxed), since);
+
+            // No nfsd is told while such a buffer holds a byte.
+            assert!(acc.so_snd.cc() != 0 && !reply_fits(acc, need));
+            nfsrv_rcv(acc, slp, crate::net::mbuf::M_DONTWAIT);
+            assert_eq!(slp.flag() & (SLP_ROOM | SLP_DOREC), 0);
+
+            let mut got = Vec::new();
+            for _ in 0..200 {
+                while slp.flag() & SLP_DOREC != 0 || frame.cur.is_some() {
+                    assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+                }
+                got.extend(recv(&one.c).unwrap_or_default());
+                pump(fx.lo);
+            }
+            assert_eq!(xids(&got[junk..]), [21, 99, 22]);
+            assert_eq!((slp.need(), queued()), (0, 0));
+            nfsd_leave(&n);
+            one.end(&fx);
+            drop(l);
+            assert_eq!(sys_close(fx.user, lfd), Ok(()));
+        }
+
+        #[test]
+        fn a_reply_no_buffer_can_hold_ends_its_connection() {
+            let fx = server();
+            let (lfd, l) = listening(&fx);
+            let (one, _) = conn(&fx, lfd, 701, &marked(21, READ), false);
+            one.acc.so_snd.lock().sbreserve(16384).expect("reserve");
+            // `sb_max` lowered since the connection was added.
+            let max = SB_MAX_VAR.swap(16384, Ordering::Relaxed);
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            let res = nfsd_step(&n, fx.user, &PROCS, &mut frame);
+            SB_MAX_VAR.store(max, Ordering::Relaxed);
+            assert_eq!(res, Ok(()));
+            assert!(!serves(&one.slp));
+            assert_eq!((queued(), one.slp.need()), (0, 0));
+            nfsd_leave(&n);
+            one.end(&fx);
             drop(l);
             assert_eq!(sys_close(fx.user, lfd), Ok(()));
         }

@@ -773,6 +773,8 @@ impl Drop for Fixture {
             0,
             "every reply that waited accounted for"
         );
+        #[cfg(feature = "nfsserver")]
+        let _ = crate::fs::subr::vfs::<G>().nfsrv.nfsrv_timer.del();
         let rcv = self.lo.if_rcv();
         for _ in 0..16 {
             if crate::net::ifq::ifiq_len(rcv) == 0 {
