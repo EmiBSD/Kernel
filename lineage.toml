@@ -16322,7 +16322,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j runs A and B: pfsync(4)'s interface, the bulk updates it asks for and it answers with, and pf's hooks, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals in run C; OPENBSD_BUGS 740-744, 749, 760-765 fixed, 748, 768, 769 kept"
+notes = "N8.5j: pfsync(4)'s interface, the bulk updates it asks for and it answers with, pf's hooks and the first packets it holds back, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals owned by their slice's list (OwnedList), each state's pointer to its own a lent handle (LoanSlot); OPENBSD_BUGS 740-744, 748, 749, 760-765, 768, 769, 921, 922 fixed, 923-925 open"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16389,12 +16389,173 @@ lz = "sys/net/if_pfsync.rs::bulk_buf"
 native = ["BulkPkt"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter"
+native = ["pfsync_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::copyin"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::fill_zero"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::new"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::put"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::put_ip"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_ACK"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_ACK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_CKSUM"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_CKSUM"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_IOCTL"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_IOCTL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_PFSYNC"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_PFSYNC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSlice::arg"
+native = []
+kind = "dropped"
+reason = "a task's argument is the slice itself and a timeout's a counted handle (SliceArg): no void pointer is made"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc::arg"
+native = []
+kind = "dropped"
+reason = "a task's argument is the softc itself and a timeout's its counted record (PfsyncEntry): no void pointer is made"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc::of_arg"
+native = ["pfsync_arg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc::of_ifp"
+native = ["pfsync_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::ifp_counters_inc"
+native = ["pfsync_oerror"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::ifp_counters_pkt"
+native = ["pfsync_sendout", "sys/kernel/net/if_pfsync_input.rs::pfsync_input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::ip_bytes"
+native = []
+kind = "dropped"
+reason = "pfsync_headers builds the IP header's bytes in place with sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::mbuf_bytes"
+native = []
+kind = "dropped"
+reason = "kernel::net::mbuf's Mbuf::data lends the bytes of a packet"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::opt_ptr_eq"
+native = []
+kind = "dropped"
+reason = "pfsync_state_in_use compares two counted handles by identity"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pd_static"
+native = []
+kind = "dropped"
+reason = "a deferral is owned by its slice's list and by nothing else"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::state_static"
+native = []
+kind = "dropped"
+reason = "a queued state is a counted handle of the queue"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_if"
+native = ["PFSYNCIF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_is_up"
+native = ["pfsync_would_defer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_output"
+native = ["Pfsync::output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_start"
+native = ["Pfsync::qstart"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_refcnt_rele_wake"
+native = []
+kind = "dropped"
+reason = "the reference that pfsync_up gives to SMR is PFSYNCIF's counted record, released after a grace period by its own word"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::wire_bytes"
+native = []
+kind = "dropped"
+reason = "sysdefs' and hal's pod functions (bytes_of) do it"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::wire_get"
+native = []
+kind = "dropped"
+reason = "sysdefs' and hal's pod functions (pod::at) do it"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::wire_put"
+native = []
+kind = "dropped"
+reason = "sysdefs' and hal's pod functions (pod::put) do it"
+
 [[module]]
 rust = "sys/kernel/net/if_pfsync_input.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j runs A and B: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request and on the SAs, INS_ACK in run C; OPENBSD_BUGS 745-747, 766, 767 fixed"
+notes = "N8.5j: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request, on the SAs and on the deferrals (INS_ACK); OPENBSD_BUGS 745-747, 766, 767 fixed"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncInFn"

@@ -115,10 +115,10 @@
 //!
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
 //! `pfsyncattach`, its `inetsw[]` row and its pf's hooks are this module's callers then. Of the
-//! C this is the interface itself, the bulk updates it asks for and it answers with, pf's hooks
-//! and what it sends of the states and of the IPsec SAs (the slices, with their queues); what
-//! comes in is `kernel::net::if_pfsync_input`; the deferrals (`pfsync_defer`, `ifconfig pfsync0
-//! defer`) come in N8.5j's run C.
+//! C this is the interface itself, the bulk updates it asks for and it answers with, pf's hooks,
+//! what it sends of the states and of the IPsec SAs (the slices, with their queues) and the
+//! first packets it holds back (`ifconfig pfsync0 defer`); what comes in is
+//! `kernel::net::if_pfsync_input`.
 //! The wire structures, `struct pfsyncreq` and `struct pfsyncstats` are
 //! `sysdefs::net::if_pfsync`'s.
 //!
@@ -173,6 +173,15 @@
 //!   "tdbfree" and marks the SA with `TDBF_PFSYNC_SNAPPED`): the queue holds a reference to
 //!   each SA on it. An SA that is deleted is queued no more; in the C a packet that still has
 //!   it queues it once more, until its last user goes.
+//! - The first packet of a `route-to` state is not held back until pf has its route to give
+//!   ([`PFSYNC_ROUTE`], N8.5g2, before anything calls this): pf sends it at once.
+//! - A first packet that is no packet any more when it is sent goes with its deferral; the C
+//!   keeps both, and the state, for ever (row 921).
+//! - The timeout of the first packets is armed under the slice's mutex, and `pfsync_down` takes
+//!   them off before it stops it, so it is over when the interface is; the C's may be armed
+//!   again by the task it waits for, and run on a softc that is freed (row 922).
+//! - Kept as the C's: the copy of a `dup-to` state's first packet is not sent when it was held
+//!   back (row 924, open), and the header of one with IP options loses them (row 925, open).
 //! - An outgoing SA's replay counter is sent increased by [`RPL_INCR`], as the C means to and
 //!   does not: it marks no SA for it (row 748; decision 68). A peer that takes over numbers its
 //!   packets past what was sent since the last message.
@@ -213,11 +222,19 @@
 //!   MTU's size with the length of what it says, cut to it when it is sent.
 //! - The slice's task reads the address of an SA with no lock; here the SA keeps a copy of what
 //!   is sent of it under its own mutex, made when it is queued ([`TdbSync`]).
+//! - `struct pfsync_deferral`, on the slice's queue and pointed to by its state -> an item that the
+//!   queue owns, inside the slice's mutex; the state's pointer (`PfStateSync::defer`) is a
+//!   counted link of it, with which it is taken from the queue's middle in one step
+//!   (`OwnedList::take`). `s_deferred` is written under the mutex.
+//! - `pfsync_defer`, which `pf_test_rule` gives a packet that `pf_test` then goes on writing ->
+//!   [`pfsync_would_defer`], the question, and [`pfsync_defer`], which takes the packet when pf
+//!   has done with it. `pfsync_is_up`, which pf asks only for that, is the question's part.
+//! - `pf_route` needs the process glue too: [`PFSYNC_ROUTE`], as [`PFSYNC_SUSER`].
 //! - `pfsync_bulk_req_evt`'s nested switches -> one `match` over the state and the event;
 //!   `PFSYNC_BREQ_EVT_DOWN`, which every state takes and which has no net lock, is
 //!   [`pfsync_bulk_req_down`].
 //! - `suser(curproc)` needs the process glue's thread: [`pfsyncattach`] publishes the question
-//!   ([`PFSYNC_SUSER`]), the only thing here that is generic.
+//!   ([`PFSYNC_SUSER`]).
 //!
 //! **Cost against the C**: the same lookups; one small record more for each slice's timeout. A
 //! state on a queue costs its reference taken and given back, as in the C, and its message is
@@ -231,26 +248,32 @@
 //! takes `pfs_mtx` once, to go on from its cursor (the C reads the link with the list's other
 //! lock alone); the purge takes `snd_lock` shared once for each state that it frees while
 //! pfsync is up. The states that a bulk update leaves out cost a look each before its packet
-//! goes, all of them in one hold of the locks if there is nothing else to send. The first packet of a bulk update is sent after the locks of the state list
-//! are let go, not before.
+//! goes, all of them in one hold of the locks if there is nothing else to send. The first packet
+//! of a bulk update is sent after the locks of the state list are let go, not before. A first
+//! packet that waits costs the C's one hold of the slice's mutex to come and one to go; its
+//! task arms its timeout inside that hold, the one time the mutex is over the wheel's in it, as
+//! `pfsync_defer` does.
 
 use core::any::Any;
+use core::cmp::Ordering as CmpOrdering;
 use core::mem::{offset_of, size_of};
 use core::pin::Pin;
 use core::sync::atomic::Ordering;
 
-use hal::cpu::intr::{IPL_NONE, IPL_SOFTNET};
+use hal::cpu::intr::{IPL_MPFLOOR, IPL_NONE, IPL_SOFTNET};
+use hal::ds::owned::{OwnedEntry, OwnedList};
 use hal::ds::pinlist::PinList;
 use hal::ds::pinqueue::Span;
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArc, MBox};
 use hal::mem::pod;
-use hal::mem::pool::{AnyArc, PoolArc};
+use hal::mem::pool::{AnyArc, BoxPool, PR_NOWAIT, PoolArc, PoolBox};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::netlock::{self, NetHeld};
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
 use hal::sync::refcnt::Refcnt;
 use hal::sync::rwlock::{Guarded, Rwlocked, Witness};
+use hal::sync::slot::LoanSlot;
 use hal::sync::smr::{self, SmrArcLink, SmrArcWord, SmrCounted};
 use hal::user::{UserPtr, bytes_of};
 use sysdefs::base::endian::{htobe64, htons};
@@ -269,8 +292,10 @@ use sysdefs::net::if_pfsync::{
 };
 use sysdefs::net::mbuf::MT_DATA;
 use sysdefs::net::pfvar::{
-    PF_LIMIT_STATES, PF_SK_WIRE, PFSTATE_ACK, PFSTATE_NOSYNC, PFTM_MAX, PfsyncState,
+    PF_LIMIT_STATES, PF_PASS, PF_ROUTETO, PF_SK_WIRE, PFSTATE_ACK, PFSTATE_NOSYNC, PFTM_MAX,
+    PfsyncState,
 };
+use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::net::sockio::{
     SIOCDIFPARENT, SIOCGETPFSYNC, SIOCGIFPARENT, SIOCSETPFSYNC, SIOCSIFADDR, SIOCSIFFLAGS,
     SIOCSIFMTU, SIOCSIFPARENT,
@@ -291,20 +316,22 @@ use crate::net::bpf::{bpf_mtap, bpfattach};
 use crate::net::if_::{
     IfRef, M_DEVBUF, clone_name, if_alloc_sadl, if_attach, if_clone_attach, if_counters_alloc,
     if_detach, if_detachhook_add, if_detachhook_del, if_down, if_linkstatehook_add,
-    if_linkstatehook_del, net_tq, net_tq_barriers,
+    if_linkstatehook_del, net_tq, net_tq_barriers, unhandled_af,
 };
 use crate::net::if_var::{
     AtomicCell, Cloner, IfCounters, Ifnet, NetDriver, counters_inc, counters_pkt,
 };
 use crate::net::ifq::{Ifqueue, ifq_purge};
 use crate::net::mbuf::{
-    M_DONTWAIT, MAX_LINKHDR, MHLEN, Mbuf, MbufBox, MbufQueue, m_align, m_gethdr, m_prepend,
-    mclgetl, ml_dequeue, ml_empty, mq_delist, mq_enqueue, mq_purge,
+    M_BCAST, M_DONTWAIT, M_MCAST, MAX_LINKHDR, MHLEN, Mbuf, MbufBox, MbufQueue, PF_TAG_GENERATED,
+    m_align, m_gethdr, m_prepend, mclgetl, ml_dequeue, ml_empty, mq_delist, mq_enqueue, mq_purge,
 };
 use crate::net::pf::export::{
     PFSYNC_SI_IOCTL, PFSYNC_SI_PFSYNC, pf_state_export, pf_state_peer_hton,
 };
-use crate::net::pf::pfvar::{PF_POOL_LIMITS, PF_STATUS, cstr};
+use crate::net::pf::hdr::pf_setup_pdesc;
+use crate::net::pf::pd::PfPdesc;
+use crate::net::pf::pfvar::{PF_POOL_LIMITS, PF_STATUS, cstr, made};
 use crate::net::pf::pfvar_priv::{
     PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATE_LIST_RWL, PfState, PfStateKeyRef, PfStateQueue,
     PfStateRef, PfStateSyncQueue,
@@ -317,8 +344,9 @@ use crate::netinet::ip_id::ip_randomid;
 use crate::netinet::ip_ipsp::{Tdb, TdbGuard, TdbSyncQ};
 use crate::netinet::ip_output::ip_output;
 use crate::netinet::ip_var::{IP_RAWOUTPUT, IpMoptions};
+use crate::netinet6::ip6_output::ip6_output;
 use crate::proc::{ProcGlue, suser};
-use crate::time::tc::getuptime;
+use crate::time::tc::{getnsecuptime, getuptime};
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
 
 /// `enum pfsync_counters`: the indices of [`PFSYNC_COUNTERS`].
@@ -445,6 +473,12 @@ const PFSYNC_SENDQ_LEN: u32 = 16;
 /// `RPL_INCR`: what the replay counter of an outgoing SA is sent increased by.
 const RPL_INCR: u64 = 16384;
 
+/// `PFSYNC_DEFER_NSEC`: how long a state's first packet waits for a peer, in nanoseconds.
+const PFSYNC_DEFER_NSEC: u64 = 20_000_000;
+
+/// `PFSYNC_DEFER_LIMIT`: how many of them wait in a slice; at more the oldest go at once.
+const PFSYNC_DEFER_LIMIT: u32 = 128;
+
 /// `PFSYNC_MAX_BULKTRIES`: how many times a bulk update is asked for.
 const PFSYNC_MAX_BULKTRIES: u32 = 12;
 
@@ -507,10 +541,31 @@ struct PfsyncBulkSnd {
     tail: Option<PfStateRef>,
 }
 
+/// `struct pfsync_deferral`: a new state's first packet, held back until the peers know the
+/// state, since the answer to it may come to one of them.
+pub(crate) struct PfsyncDeferral {
+    /// `pd_entry`.
+    pd_entry: OwnedEntry<PfsyncDeferral>,
+    /// `pd_st`: the state, which points back here (`PfStateSync::defer`) while this is on a
+    /// slice.
+    pd_st: PfStateRef,
+    /// `pd_m`: the packet, taken when it is sent.
+    pd_m: LoanSlot<Option<MbufBox>>,
+    /// `pd_deadline`: the uptime at which it goes in any case, in nanoseconds.
+    pd_deadline: AtomicCell<u64>,
+}
+
+hal::owned_adapter!(
+    /// `struct pfsync_deferrals`, by `pd_entry`: a queue, in the order they came.
+    pub(crate) PfsyncDeferrals: PfsyncDeferral, pd_entry, |_, _| CmpOrdering::Equal
+);
+
 /// What `s_mtx` guards of a slice, besides its queues.
 struct SliceM {
     /// `s_len`: the length of the datagram that what is queued makes, its headers included.
     s_len: usize,
+    /// `s_deferrals`: the packets that wait, the oldest first.
+    s_deferrals: OwnedList<PfsyncDeferrals>,
 }
 
 /// `mtx_enter(&s->s_mtx)`.
@@ -539,6 +594,13 @@ pub(crate) struct PfsyncSlice {
     s_sendq: MbufQueue,
     /// `s_send`: they are sent.
     s_send: Task,
+    /// `s_deferred`: how many packets wait on `s_deferrals`. Written under `s_mtx`, read by the
+    /// timeout without.
+    s_deferred: AtomicCell<u32>,
+    /// `s_deferrals_task`: the ones that waited long enough are sent.
+    s_deferrals_task: Task,
+    /// `s_deferrals_tmo`: `s_deferrals_task`, when the first of them has.
+    s_deferrals_tmo: Timeout,
 }
 
 impl PfsyncSlice {
@@ -550,6 +612,7 @@ impl PfsyncSlice {
                 IPL_SOFTNET,
                 SliceM {
                     s_len: PFSYNC_MINPKT,
+                    s_deferrals: OwnedList::new(),
                 },
             ),
             s_qs: [const { PinList::new() }; PFSYNC_S_COUNT],
@@ -559,6 +622,9 @@ impl PfsyncSlice {
             s_tmo: Timeout::unset(),
             s_sendq: MbufQueue::new(PFSYNC_SENDQ_LEN, IPL_SOFTNET),
             s_send: Task::unset(),
+            s_deferred: AtomicCell::new(),
+            s_deferrals_task: Task::unset(),
+            s_deferrals_tmo: Timeout::unset(),
         }
     }
 
@@ -729,6 +795,17 @@ static PFSYNCIF_LK: Mutexed<()> = Mutexed::new(IPL_NONE, ());
 /// `pfsynccounters`.
 pub static PFSYNC_COUNTERS: Counters<PFSYNCS_NCOUNTERS> = Counters::new();
 
+/// `pfsync_deferrals_pool`, made with the first interface.
+pub(crate) static PFSYNC_DEFERRALS_POOL: BoxPool<PfsyncDeferral> = BoxPool::new();
+
+/// `pf_route` or `pf_route6`, by the packet's family: the packet of a `route-to` state on its
+/// way.
+pub type PfsyncRouteFn = fn(&mut PfPdesc<'_>, &PfState, &NetHeld<'_>);
+
+/// The [`PfsyncRouteFn`] of the kernel's process glue, which pf's functions are generic over:
+/// [`pfsyncattach`]'s to set, once pf has them (N8.5g2).
+static PFSYNC_ROUTE: OnceStatic<PfsyncRouteFn> = OnceStatic::new();
+
 /// `suser(curproc)`, whose thread is the process glue's, once [`pfsyncattach`] has run.
 static PFSYNC_SUSER: OnceStatic<fn() -> Result<(), Errno>> = OnceStatic::new();
 
@@ -825,6 +902,8 @@ fn pfsync_clone_create(unit: i32) -> Result<(), Errno> {
         return Err(Errno::ENXIO);
     }
 
+    made(PFSYNC_DEFERRALS_POOL.init(IPL_MPFLOOR, 0, "pfdefer"))?;
+
     let sc = MBox::new(M_DEVBUF, M_WAITOK | M_CANFAIL, Pfsync::new()).ok_or(Errno::ENOMEM)?;
     // Leaked: the deviation in the module's docs.
     let sc: &'static Pfsync = MBox::leak(sc);
@@ -900,10 +979,14 @@ fn pfsync_slice_init(sc: &'static Pfsync, s: &'static PfsyncSlice, i: u32) {
     let Some(arg) = MArc::new(M_DEVBUF, M_WAITOK, SliceArg { s }) else {
         kpanic(format_args!("pfsync_clone_create: out of memory"));
     };
+    let arg = MArc::erase(arg);
     s.s_tmo
-        .set_shared(pfsync_slice_tmo, MArc::erase(arg), KCLOCK_NONE, 0);
+        .set_shared(pfsync_slice_tmo, arg.clone(), KCLOCK_NONE, 0);
     s.s_task.set_ref(pfsync_slice_task, s);
     s.s_send.set_ref(pfsync_slice_sendq, s);
+    s.s_deferrals_tmo
+        .set_shared(pfsync_deferrals_tmo, arg, KCLOCK_NONE, 0);
+    s.s_deferrals_task.set_ref(pfsync_deferrals_task, s);
 }
 
 /// `pfsync_clone_destroy(ifp)`: taken down if it runs, and detached.
@@ -924,6 +1007,7 @@ fn pfsync_clone_destroy(ifp: &'static Ifnet) {
     sc.snd_tmo.clear();
     for s in &sc.sc_slices {
         s.s_tmo.clear();
+        s.s_deferrals_tmo.clear();
     }
 }
 
@@ -2025,16 +2109,31 @@ fn pfsync_down(sc: &'static Pfsync) {
     };
     drop(snd);
 
+    // Before their timeout is stopped: with none on the slice nothing arms it any more, and
+    // nobody defers one now. The C takes them off after the barriers, and its task may arm the
+    // timeout after it was deleted (row 922).
+    let mut pds = OwnedList::<PfsyncDeferrals>::new();
+    for s in &sc.sc_slices {
+        let mut m = s.s_mtx.lock();
+        while let Some(pd) = pfsync_deferral_first(s, &mut m) {
+            pds.push(pd);
+        }
+    }
+
     for s in &sc.sc_slices {
         s.s_tmo.del();
         let _ = task_del(s.softnet(), &s.s_task);
         let _ = task_del(s.softnet(), &s.s_send);
+
+        s.s_deferrals_tmo.del();
+        let _ = task_del(s.softnet(), &s.s_deferrals_task);
     }
     // The C takes the barrier of one slice's timeout for one of them all; it waits for that
     // timeout alone (row 749). A handler that had started queues its task once more: the
     // softnets' barrier is after these.
     for s in &sc.sc_slices {
         s.s_tmo.barrier();
+        s.s_deferrals_tmo.barrier();
     }
     sc.req_tmo.barrier(); // XXX proc
     sc.snd_tmo.barrier();
@@ -2059,12 +2158,11 @@ fn pfsync_down(sc: &'static Pfsync) {
         if let Some(inm) = inm {
             in_delmulti(inm, net);
         }
-    });
-}
 
-/// `pfsync_is_up()`.
-pub fn pfsync_is_up() -> bool {
-    PFSYNCIF.load(&smr::read()).is_some()
+        while let Some(pd) = pds.pop() {
+            pfsync_defer_output(pd, net);
+        }
+    });
 }
 
 /// `pfsync_sendout(sc, m)`: the datagram `m` out of the sync interface.
@@ -2420,6 +2518,172 @@ pub fn pfsync_state_in_use(st: &PfStateRef) -> bool {
     })
 }
 
+/// Whether the packet `m`, the first of the new state `st`, is to wait until the peers know the
+/// state: `pf_test_rule`'s question for a packet that goes out, and what `pfsync_defer` asks
+/// first in the C. The packet stays pf's, which has not done with it: it is
+/// [`pfsync_defer`]'s when pf would send it.
+pub fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
+    if st.state_flags() & PFSTATE_NOSYNC != 0 || m.m_flags().get() & (M_BCAST | M_MCAST) != 0 {
+        return false;
+    }
+    PFSYNCIF
+        .load(&smr::read())
+        .is_some_and(|e| e.get().sc.sc_defer.get() != 0)
+}
+
+/// `pfsync_defer(st, m)`: the packet `m`, for which [`pfsync_would_defer`] answered yes, waits
+/// until a peer says that it has the state `st` or says anything else of it, for
+/// [`PFSYNC_DEFER_NSEC`] at most. The packet back, to be sent now, when pfsync went down
+/// meanwhile, or without memory.
+pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
+    // pf_route is pf's to give (N8.5g2): until then such a packet does not wait.
+    if st.conf.rt == PF_ROUTETO && !PFSYNC_ROUTE.is_set() {
+        return Err(m);
+    }
+
+    let section = smr::read();
+    let sc = PFSYNCIF.load(&section).map(|e| e.get().sc);
+    let Some(sc) = sc.filter(|sc| sc.sc_defer.get() != 0) else {
+        return Err(m);
+    };
+
+    let mut m = Some(m);
+    let pd = PFSYNC_DEFERRALS_POOL.get(PR_NOWAIT, || PfsyncDeferral {
+        pd_entry: OwnedEntry::new(),
+        pd_st: st.clone(),
+        pd_m: LoanSlot::new(m.take().inspect(|m| {
+            let flags = &m.m_pkthdr().pf.flags;
+            flags.set(flags.get() | PF_TAG_GENERATED);
+        })),
+        pd_deadline: AtomicCell::new(),
+    });
+    let Some(pd) = pd else {
+        return m.map_or(Ok(()), Err);
+    };
+
+    let (s, mut g) = pfsync_slice_enter(sc, st);
+    pd.pd_deadline.set(getnsecuptime() + PFSYNC_DEFER_NSEC);
+    g.s_deferrals.push(pd);
+    let pd = g.s_deferrals.last();
+    st.sync.defer.update(|d| d.set(pd));
+    st.sync.deferred.store(true, Ordering::Relaxed);
+
+    let sched = s.s_deferred.get();
+    s.s_deferred.set(sched + 1);
+    if sched == 0 {
+        Pin::static_ref(&s.s_deferrals_tmo).add_nsec(PFSYNC_DEFER_NSEC);
+    } else if sched >= PFSYNC_DEFER_LIMIT {
+        s.s_deferrals_tmo.del();
+        let _ = task_add(s.softnet(), Pin::static_ref(&s.s_deferrals_task));
+    }
+
+    pfsync_slice_sched(s);
+    Ok(())
+}
+
+/// The slice's oldest deferral, taken off it and off its state, to which it still refers.
+fn pfsync_deferral_first(
+    s: &PfsyncSlice,
+    m: &mut SliceGuard<'_>,
+) -> Option<PoolBox<PfsyncDeferral>> {
+    let st = &m.s_deferrals.first()?.pd_st;
+    st.sync.defer.update(|d| d.set(None));
+    st.sync.deferred.store(false, Ordering::Relaxed);
+    s.s_deferred.set(s.s_deferred.get() - 1);
+    m.s_deferrals.pop()
+}
+
+/// `pfsync_deferred(sc, st)`: a peer has the state: its packet waits no more, if it does.
+pub(super) fn pfsync_deferred(sc: &'static Pfsync, st: &PfStateRef, net: &NetHeld<'_>) {
+    let pd = {
+        let (s, mut m) = pfsync_slice_enter(sc, st);
+        let pd = st.sync.defer.take();
+        pd.is_some().then(|| {
+            st.sync.deferred.store(false, Ordering::Relaxed);
+            s.s_deferred.set(s.s_deferred.get() - 1);
+            m.s_deferrals.take(pd)
+        })
+    };
+
+    if let Some(pd) = pd {
+        pfsync_defer_output(pd, net);
+    }
+}
+
+/// `pfsync_deferrals_tmo(arg)`: the first of the slice's packets waited long enough.
+fn pfsync_deferrals_tmo(v: &AnyArc) {
+    if let Some(SliceArg { s }) = v.downcast_ref::<SliceArg>() {
+        if s.s_deferred.get() > 0 {
+            let _ = task_add(s.softnet(), Pin::static_ref(&s.s_deferrals_task));
+        }
+    }
+}
+
+/// `pfsync_deferrals_task(arg)`: the packets that waited long enough are sent, and the oldest
+/// ones while there are too many.
+fn pfsync_deferrals_task(arg: &'static (dyn Any + Send + Sync)) {
+    let s = pfsync_slice_arg(arg);
+    let mut pds = OwnedList::<PfsyncDeferrals>::new();
+
+    let now = getnsecuptime();
+    {
+        let mut m = s.s_mtx.lock();
+        while let Some(deadline) = m.s_deferrals.first().map(|pd| pd.pd_deadline.get()) {
+            if s.s_deferred.get() < PFSYNC_DEFER_LIMIT && now < deadline {
+                // It was not old enough. Armed with the mutex held, so never after
+                // pfsync_down took them all; the C lets it go first (row 922).
+                Pin::static_ref(&s.s_deferrals_tmo).add_nsec(deadline - now);
+                break;
+            }
+            if let Some(pd) = pfsync_deferral_first(s, &mut m) {
+                pds.push(pd);
+            }
+        }
+    }
+
+    if pds.is_empty() {
+        return;
+    }
+
+    net_locked(|net| {
+        while let Some(pd) = pds.pop() {
+            pfsync_defer_output(pd, net);
+        }
+    });
+}
+
+/// `pfsync_defer_output(pd)`: the packet goes, on the way its state has it. As in the C, a
+/// `dup-to` state's goes without its copy, and `ip_output` takes one with IP options for one it
+/// is to write the header of, whose length is then 20 (docs/OPENBSD_BUGS.md, rows 924 and 925,
+/// kept until the user decides).
+fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
+    let st = &pd.pd_st;
+    let Some(m) = pd.pd_m.take() else {
+        return;
+    };
+    let Some(key) = st.key[PF_SK_WIRE].get() else {
+        kpanic(format_args!("pfsync_defer_output: a state with no key"));
+    };
+
+    if let Some(route) = PFSYNC_ROUTE.get().filter(|_| st.conf.rt == PF_ROUTETO) {
+        let mut reason = 0;
+        let (action, mut pdesc) = pf_setup_pdesc(key.af, st.conf.direction, None, m, &mut reason);
+        // Not ours any more: the packet goes with its descriptor, and the state's reference with
+        // the deferral. The C keeps the three for ever (row 921).
+        if action == PF_PASS {
+            route(&mut pdesc, st, net);
+        }
+        return;
+    }
+
+    // Nobody waits for the answer.
+    let _ = match key.af {
+        AF_INET => ip_output(m, None, None, 0, None, None, 0, net),
+        AF_INET6 => ip6_output(m, None, None, 0, None, None, net),
+        af => unhandled_af(i32::from(af)),
+    };
+}
+
 /// `pfsync_update_state_req(sc, st)`: a peer asked for the state, whole. The C panics when the
 /// state's end was sent meanwhile (row 762): there is nothing to answer then.
 pub(super) fn pfsync_update_state_req(sc: &'static Pfsync, st: &PfStateRef) {
@@ -2572,14 +2836,15 @@ pub(crate) mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use hal::mem::pool::PR_NOWAIT;
     use hal::user::bytes_of_mut;
     use sysdefs::base::endian::{htonl, ntohl};
     use sysdefs::base::pod::AbiPod;
     use sysdefs::net::if_::IFF_CANTCHANGE;
-    use sysdefs::net::pfvar::{PF_SK_STACK, PFSTATE_ALLOWOPTS, PfAddr};
-    use sysdefs::net::socket::{AF_INET, AF_INET6};
+    use sysdefs::net::pfvar::{
+        PF_DUPTO, PF_OUT, PF_REPLYTO, PF_SK_STACK, PFSTATE_ALLOWOPTS, PfAddr,
+    };
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
+    use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
     use super::*;
     use crate::base::task::{run_next_by_hand, worklist_is_empty};
@@ -2589,13 +2854,16 @@ pub(crate) mod tests {
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer};
-    use crate::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PF_STATE_PL, PfStateKey, pf_lock, testpf};
+    use crate::net::pf::pfvar_priv::{
+        PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, pf_lock, testpf,
+    };
     use crate::net::pf::purge::{pf_free_state, pf_remove_state, teststate};
     use crate::net::pf::rule::pf_default_rule_init;
     use crate::netinet::in_pcb::testinet::{self, InetDriver};
     use crate::netinet::ip_ipsp::testipsec::{self, put, su};
     use crate::netinet::ip_ipsp::{TDB_POOL, puttdb, tdb_alloc, tdb_delete, tdb_readdress};
     use crate::netinet::tcp_subr::testtcp;
+    use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::proc::Thread;
     use crate::testutil::fail_pool;
     use crate::time::clock::ticks;
@@ -2610,11 +2878,11 @@ pub(crate) mod tests {
     /// `224.0.0.240`.
     const GROUP: [u8; 4] = [224, 0, 0, 240];
 
-    /// The clock's lock, the timeout wheel's and the network fixture's, in the order they are
+    /// The clock's lock, the timeout wheel's, pf's turn and the network fixture's, in the order they are
     /// taken; no timeout of the test is left on the wheel.
     pub(crate) struct Held {
         p: &'static Thread<G>,
-        _locks: Vec<MutexGuard<'static, ()>>,
+        _locks: [MutexGuard<'static, ()>; 4],
     }
 
     impl Drop for Held {
@@ -2633,32 +2901,25 @@ pub(crate) mod tests {
         }
     }
 
-    fn locked(l: &'static Mutex<()>) -> MutexGuard<'static, ()> {
+    /// `pfsync_is_up()`: whether an interface runs.
+    fn is_up() -> bool {
+        PFSYNCIF.load(&smr::read()).is_some()
+    }
+
+    fn locked<T>(l: &'static Mutex<T>) -> MutexGuard<'static, T> {
         l.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Nothing steps the clock or ticks the wheel beside the test; the interface layer, and no
-    /// pfsync interface.
+    /// pfsync interface; pf's default rule, and no state anywhere. Every test has pf's turn,
+    /// with states or without: the states of another's would be told to this one's `pfsync0`.
+    /// It is taken where pflow(4)'s tests take it, after the wheel's and before the network's.
     pub(crate) fn setup() -> Held {
-        setup_with(|| None)
-    }
-
-    /// As [`setup`], with pf's tests' turn: its default rule, and no state anywhere.
-    pub(crate) fn setup_pf() -> Held {
-        setup_with(|| {
-            let turn = teststate::setup();
-            pf_default_rule_init(&mut pf_lock()).expect("a rule");
-            Some(turn)
-        })
-    }
-
-    /// `pf`'s lock is taken where pflow(4)'s tests take it: after the wheel's, before the
-    /// network's.
-    fn setup_with(pf: impl FnOnce() -> Option<MutexGuard<'static, ()>>) -> Held {
         let clock = locked(&tc::tests::LOCK);
         let wheel = locked(&timeout::tests::LOCK);
         timeout::startup(100, 10_000, 10_000_000);
-        let pf = pf();
+        let pf = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).expect("a rule");
         let (net, p) = testtcp::setup();
         timeout::timeout_test_reset();
         pfsync_test_reset();
@@ -2666,7 +2927,7 @@ pub(crate) mod tests {
         ONCE.call_once(|| pfsyncattach::<G>(1));
         Held {
             p,
-            _locks: [clock, wheel].into_iter().chain(pf).chain([net]).collect(),
+            _locks: [clock, wheel, pf, net],
         }
     }
 
@@ -3316,7 +3577,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn states() -> States {
-        let held = setup_pf();
+        let held = setup();
         let (sc, _, d) = synced();
         assert_eq!(up(sc), Ok(()));
         evt(sc, E::BusStart);
@@ -4562,6 +4823,360 @@ pub(crate) mod tests {
         g.end();
     }
 
+    /// A datagram of 28 bytes from this machine to a neighbour, `n` at its end.
+    pub(crate) fn first_packet(n: u8) -> MbufBox {
+        let mut b = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0];
+        b.extend(SRC);
+        b.extend([10, 0, 3, 9, 0, 1, 0, 2, 0, 8, 0, n]);
+        mbuf(&b)
+    }
+
+    fn mbuf(b: &[u8]) -> MbufBox {
+        let mut m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
+        assert_eq!(m_copyback(&mut m, 0, b, M_DONTWAIT), Ok(()));
+        m
+    }
+
+    /// `ifconfig pfsync0 defer`, or `-defer`.
+    pub(crate) fn defer(sc: &Pfsync, on: bool) {
+        sc.sc_defer.set(on.into());
+    }
+
+    impl States {
+        /// The state `n`'s first packet given to pfsync, which has it from here.
+        fn defer(&self, st: &PfStateRef, n: u8) {
+            let m = first_packet(n);
+            assert!(pfsync_would_defer(st, &m));
+            assert!(pfsync_defer(st, m).is_ok());
+        }
+
+        /// The first packets that wait in slice `i`, by what they end in. What the slice, the
+        /// states and the packets say of them is the same.
+        pub(crate) fn waiting(&self, i: usize) -> Vec<u8> {
+            let s = &self.sc.sc_slices[i];
+            let m = s.s_mtx.lock();
+            let v: Vec<u8> = (m.s_deferrals.iter())
+                .map(|pd| {
+                    assert!(pd.pd_st.sync.deferred.load(Ordering::Relaxed));
+                    assert!(pd.pd_st.sync.defer.update(|d| d.points_to(pd)));
+                    pd.pd_m.update(|m| {
+                        let m = m.as_ref().expect("a packet");
+                        assert_eq!(m.m_pkthdr().pf.flags.get(), PF_TAG_GENERATED);
+                        *m.data().last().expect("its number")
+                    })
+                })
+                .collect();
+            assert_eq!(v.len(), s.s_deferred.get() as usize);
+            v
+        }
+
+        /// The first `n` packets that wait in slice `i` waited long enough.
+        pub(crate) fn age(&self, i: usize, n: usize) {
+            let m = self.sc.sc_slices[i].s_mtx.lock();
+            m.s_deferrals
+                .iter()
+                .take(n)
+                .for_each(|pd| pd.pd_deadline.set(0));
+        }
+
+        /// What the last datagram that left ends in, if it was a first packet.
+        fn went(&self) -> Option<u8> {
+            let b = self.d.last.lock().expect("the datagram");
+            (b.len() == 28 && b[16..20] == [10, 0, 3, 9]).then(|| b[27])
+        }
+    }
+
+    /// The deferrals' work of a slice's softnet, and how many datagrams left by it.
+    fn late(g: &States, i: usize) -> u32 {
+        let s = &g.sc.sc_slices[i];
+        let before = sent(g.d);
+        let _ = task_del(s.softnet(), &s.s_deferrals_task);
+        pfsync_deferrals_task(s);
+        sent(g.d) - before
+    }
+
+    /// Ticks until the slice's deferrals' timeout has run.
+    fn ticks_to_task(s: &'static PfsyncSlice) -> u32 {
+        for n in 1..=10 {
+            timeout::tick_once();
+            if s.s_deferrals_task.pending() {
+                return n;
+            }
+        }
+        panic!("it never ran");
+    }
+
+    #[test]
+    fn a_first_packet_waits_until_a_peer_has_the_state() {
+        let g = states();
+        let out = MBUFPL.nout();
+        let mut m = first_packet(0);
+        let st = g.insert(2);
+
+        // Which packets wait.
+        assert!(!pfsync_would_defer(&st, &m), "not asked for");
+        defer(g.sc, true);
+        assert!(pfsync_would_defer(&st, &m));
+        for flag in [M_BCAST, M_MCAST] {
+            m.m_flags().set(m.m_flags().get() | flag);
+            assert!(!pfsync_would_defer(&st, &m), "{flag:#x}");
+            m = first_packet(0);
+        }
+        let quiet = g.bare(3);
+        quiet.new_state_flags(PFSTATE_NOSYNC, 0);
+        assert!(!pfsync_would_defer(&quiet, &m));
+        going_down(g.sc, || {
+            assert!(!pfsync_would_defer(&st, &m));
+            // Down since pf asked: the packet is pf's again, as it was.
+            m = pfsync_defer(&st, first_packet(0)).expect_err("back");
+            assert_eq!(m.m_pkthdr().pf.flags.get(), 0);
+        });
+        fail_pool("pfdefer", 1);
+        let r = pfsync_defer(&st, m);
+        fail_pool("", 0);
+        drop(r.expect_err("back"));
+        assert_eq!((g.waiting(0), g.waiting(1)), (vec![], vec![]));
+        assert_eq!(MBUFPL.nout(), out);
+
+        // The peers are told of the state at once.
+        let refs = PoolArc::count(&st);
+        assert!(!g.sc.sc_slices[0].s_task.pending());
+        g.defer(&st, 2);
+        assert_eq!((g.waiting(0), g.waiting(1)), (vec![2], vec![]));
+        assert_eq!(PoolArc::count(&st), refs + 1);
+        assert!(g.sc.sc_slices[0].s_deferrals_tmo.pending());
+        assert_eq!(g.softnet(), 1);
+        assert_eq!(said(g.d), [(PFSYNC_ACT_INS, vec![whole(&st)])]);
+
+        // Not this one.
+        let other = g.insert(4);
+        net_locked(|net| pfsync_deferred(g.sc, &other, net));
+        assert_eq!(g.waiting(0), [2]);
+
+        net_locked(|net| pfsync_deferred(g.sc, &st, net));
+        assert_eq!(g.went(), Some(2));
+        assert_eq!(g.waiting(0), []);
+        assert_eq!(
+            PoolArc::count(&st),
+            refs - 1,
+            "off the queue of the INS too"
+        );
+        assert!(!st.sync.deferred.load(Ordering::Relaxed));
+        // Its timeout finds nothing to do.
+        assert!(g.sc.sc_slices[0].s_deferrals_tmo.pending());
+        (0..10).for_each(|_| timeout::tick_once());
+        assert!(!g.sc.sc_slices[0].s_deferrals_task.pending());
+
+        // Told again, it does nothing.
+        let before = sent(g.d);
+        net_locked(|net| pfsync_deferred(g.sc, &st, net));
+        assert_eq!(sent(g.d), before);
+        drop((st, other, quiet));
+        g.end();
+        assert_eq!(MBUFPL.nout(), out);
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+    }
+
+    #[test]
+    fn a_first_packet_waits_twenty_milliseconds() {
+        let g = states();
+        let out = MBUFPL.nout();
+        defer(g.sc, true);
+        let s = &g.sc.sc_slices[0];
+        let v = [2, 4, 6].map(|n| g.insert(n));
+
+        // The first arms the timeout.
+        let now = getnsecuptime();
+        g.defer(&v[0], 2);
+        assert!(s.s_deferrals_tmo.pending());
+        let due = s.s_deferrals_tmo.time();
+        g.defer(&v[1], 4);
+        g.defer(&v[2], 6);
+        assert_eq!(s.s_deferrals_tmo.time(), due);
+        for pd in s.s_mtx.lock().s_deferrals.iter() {
+            assert_eq!(pd.pd_deadline.get(), now + 20_000_000);
+        }
+        // Two ticks of 10 ms, and the one that has begun.
+        assert_eq!(ticks_to_task(s), 3);
+
+        // Too early for all of them: it comes back.
+        assert_eq!(late(&g, 0), 0);
+        assert_eq!(g.waiting(0), [2, 4, 6]);
+        assert_eq!(ticks_to_task(s), 3);
+
+        // Two are due: they go in the order they came, and it comes back for the third.
+        g.age(0, 2);
+        assert_eq!(late(&g, 0), 2);
+        assert_eq!(g.went(), Some(4));
+        assert_eq!(g.waiting(0), [6]);
+        assert_eq!(ticks_to_task(s), 3);
+
+        g.age(0, 1);
+        assert_eq!(late(&g, 0), 1);
+        assert_eq!(g.went(), Some(6));
+        assert!(!s.s_deferrals_tmo.pending());
+        assert_eq!(late(&g, 0), 0);
+
+        // The next one arms it again; one whose state is over by then goes too.
+        g.defer(&v[0], 2);
+        g.purge(&v[0]);
+        drop(v);
+        assert_eq!(ticks_to_task(s), 3);
+        g.age(0, 1);
+        assert_eq!(late(&g, 0), 1);
+        assert_eq!(g.went(), Some(2));
+        g.end();
+        assert_eq!(MBUFPL.nout(), out);
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+    }
+
+    /// At more than 128 the oldest ones go at once, and no more of them than it takes.
+    #[test]
+    fn too_many_first_packets_do_not_wait() {
+        let g = states();
+        let out = MBUFPL.nout();
+        defer(g.sc, true);
+        let s = &g.sc.sc_slices[0];
+        let v: Vec<_> = (1..=130).map(|n| g.insert(2 * n)).collect();
+        for (i, st) in v.iter().take(128).enumerate() {
+            g.defer(st, i as u8);
+        }
+        assert!(s.s_deferrals_tmo.pending() && !s.s_deferrals_task.pending());
+        g.defer(&v[128], 128);
+        assert!(!s.s_deferrals_tmo.pending() && s.s_deferrals_task.pending());
+        g.defer(&v[129], 129);
+
+        assert_eq!(late(&g, 0), 3);
+        assert_eq!(g.went(), Some(2));
+        assert_eq!(g.waiting(0), (3..130).collect::<Vec<u8>>());
+        assert!(s.s_deferrals_tmo.pending());
+
+        // One that a peer has goes from among them.
+        net_locked(|net| pfsync_deferred(g.sc, &v[64], net));
+        assert_eq!(g.went(), Some(64));
+        assert_eq!(g.waiting(0).len(), 126);
+
+        // Down: they all go, in their order, and nothing comes back for them. What tells the
+        // peers of the states goes before.
+        g.softnet();
+        let before = sent(g.d);
+        assert_eq!(down(g.sc), Ok(()));
+        assert_eq!(sent(g.d) - before, 126);
+        assert_eq!(g.went(), Some(129));
+        assert!(!s.s_deferrals_tmo.pending() && !s.s_deferrals_task.pending());
+        assert_eq!(g.waiting(0), []);
+        assert!(!v[3].sync.deferred.load(Ordering::Relaxed));
+        drop(v);
+        g.end();
+        assert_eq!(MBUFPL.nout(), out);
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+    }
+
+    /// The first packets of both slices go when the interface does.
+    #[test]
+    fn a_destroy_lets_the_first_packets_go() {
+        let g = states();
+        let out = MBUFPL.nout();
+        defer(g.sc, true);
+        let v = [g.insert(1), g.insert(2)];
+        g.defer(&v[0], 1);
+        g.defer(&v[1], 2);
+        assert_eq!((g.waiting(0), g.waiting(1)), (vec![2], vec![1]));
+        // What tells the peers of the two states, before.
+        assert_eq!(g.softnet(), 2);
+        let before = sent(g.d);
+        assert_eq!(destroy(), Ok(()));
+        assert_eq!(sent(g.d) - before, 2);
+        assert_eq!(g.went(), Some(1));
+        drop(v);
+        g.end();
+        assert_eq!(MBUFPL.nout(), out);
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+    }
+
+    /// What [`PFSYNC_ROUTE`] was given: the family, the direction, whether there was an
+    /// interface, the state's id.
+    static ROUTED: Mutex<Vec<(u8, u8, bool, u64)>> = Mutex::new(Vec::new());
+
+    fn routed(pd: &mut PfPdesc<'_>, st: &PfState, _net: &NetHeld<'_>) {
+        let seen = (pd.af, pd.dir, pd.kif.is_some(), u64::from_be(st.id.get()));
+        locked(&ROUTED).push(seen);
+    }
+
+    /// The packet of a `route-to` state goes by pf's route; one that is not even a packet any
+    /// more is lost whole, where the C keeps it, its state and its deferral for ever (row 921).
+    /// Another goes by its family's output.
+    #[test]
+    fn a_first_packet_goes_the_way_its_state_says() {
+        let g = states();
+        let (out, states) = (MBUFPL.nout(), PF_STATE_PL.nout());
+        defer(g.sc, true);
+        let of = |id: u64, rt: u8, af: u8| {
+            let conf = PfStateConf {
+                direction: PF_OUT,
+                rt,
+                ..PfStateConf::default()
+            };
+            let h = PfStateHandles {
+                rule: g.rule.clone(),
+                anchor: None,
+                natrule: None,
+                kif: g.kif.clone(),
+                match_rules: OwnedList::new(),
+                src_nodes: OwnedList::new(),
+            };
+            let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
+            let st = st.expect("a state");
+            st.id.set(id.to_be());
+            let key = PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
+                PfStateKey::new([PfAddr::default(); 2], [1, 2], 0, 0, af, 17)
+            });
+            assert!(st.key[PF_SK_WIRE].set(key.expect("a key")).is_ok());
+            st
+        };
+        let six = || {
+            let mut b = [0; 48];
+            (b[0], b[5], b[6], b[7]) = (0x60, 8, 17, 64);
+            (b[8], b[23], b[24], b[39]) = (0xfd, 1, 0xfd, 2);
+            (b[41], b[43], b[45]) = (1, 2, 8);
+            mbuf(&b)
+        };
+        let send = |st: &PfStateRef, m: MbufBox| {
+            assert!(pfsync_would_defer(st, &m));
+            assert!(pfsync_defer(st, m).is_ok());
+            net_locked(|net| pfsync_deferred(g.sc, st, net));
+            assert_eq!(PoolArc::count(st), 1);
+        };
+
+        // pf has no route to give yet: the packet is not taken.
+        if !PFSYNC_ROUTE.is_set() {
+            let st = of(1, PF_ROUTETO, AF_INET);
+            drop(pfsync_defer(&st, first_packet(1)).expect_err("back"));
+        }
+        let _ = PFSYNC_ROUTE.set(routed);
+
+        send(&of(1, PF_ROUTETO, AF_INET), first_packet(1));
+        send(&of(2, PF_ROUTETO, AF_INET6), six());
+        send(&of(3, PF_ROUTETO, AF_INET), mbuf(&[0x45, 0, 0, 28]));
+        let want = [(AF_INET, PF_OUT, false, 1), (AF_INET6, PF_OUT, false, 2)];
+        assert_eq!(*locked(&ROUTED), want);
+
+        // `reply-to` and `dup-to` go by the routes, as in the C (row 924).
+        let noroute = || IP6COUNTERS.read()[Ip6statCounters::Ip6sNoroute as usize];
+        for (rt, id) in [(0, 4), (PF_REPLYTO, 5), (PF_DUPTO, 6)] {
+            let before = (sent(g.d), noroute());
+            send(&of(id.into(), rt, AF_INET), first_packet(id));
+            assert_eq!(g.went(), Some(id));
+            send(&of(id.into(), rt, AF_INET6), six());
+            assert_eq!((sent(g.d), noroute()), (before.0 + 1, before.1 + 1));
+        }
+        assert_eq!(locked(&ROUTED).len(), 2);
+
+        g.end();
+        assert_eq!((MBUFPL.nout(), PF_STATE_PL.nout()), (out, states));
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+    }
+
     #[test]
     fn there_is_one_interface_and_it_starts_down() {
         let _g = setup();
@@ -4576,7 +5191,7 @@ pub(crate) mod tests {
         assert_eq!(ifp.if_mtu.get(), 1500);
         assert_eq!(ifp.if_flags.get() & (IFF_UP | IFF_RUNNING), 0);
         assert_eq!(ifp.if_xflags.get(), IFXF_CLONED | IFXF_MPSAFE);
-        assert!(!pfsync_is_up());
+        assert!(!is_up());
 
         let r = get(sc);
         assert_eq!(r.pfsyncr_syncdev, [0; IFNAMSIZ]);
@@ -4701,7 +5316,7 @@ pub(crate) mod tests {
         let up_errno = |r: &Pfsyncreq| {
             assert_eq!(set(sc, r), Ok(()));
             let r = up(sc);
-            assert!(!sc.running() && !pfsync_is_up());
+            assert!(!sc.running() && !is_up());
             assert_eq!(bulk(sc), (S::None, 0, false, None));
             r
         };
@@ -4750,7 +5365,7 @@ pub(crate) mod tests {
 
         for round in 1..=2u32 {
             assert_eq!(up(sc), Ok(()));
-            assert!(sc.running() && pfsync_is_up());
+            assert!(sc.running() && is_up());
             assert_eq!(sc.sc_refs.read(), 1);
             assert_eq!(d.addmulti.load(Ordering::Relaxed), joined + round);
             assert_eq!(bulk(sc), (S::Sent, 0, true, Some(2)));
@@ -4786,7 +5401,7 @@ pub(crate) mod tests {
             assert_eq!(sent(d), round);
 
             assert_eq!(down(sc), Ok(()));
-            assert!(!sc.running() && !pfsync_is_up());
+            assert!(!sc.running() && !is_up());
             assert_eq!(sc.sc_refs.read(), 0);
             assert_eq!(d.delmulti.load(Ordering::Relaxed), round);
             assert_eq!(bulk(sc), (S::None, 0, false, None));
@@ -4835,7 +5450,7 @@ pub(crate) mod tests {
         let (sc, ifp0, _) = synced();
         assert_eq!(up(sc), Ok(()));
         klocked(|| with_smr_thread(|| if_deactivate(ifp0)));
-        assert!(!sc.running() && !pfsync_is_up());
+        assert!(!sc.running() && !is_up());
         assert_eq!(sc.sc_if.if_flags.get() & IFF_UP, 0);
         assert_eq!(sc.sc_sync_ifidx.get(), 0);
         assert_eq!(bulk(sc), (S::None, 0, false, None));
@@ -4881,7 +5496,7 @@ pub(crate) mod tests {
         let (sc, _, d) = synced();
         assert_eq!(up(sc), Ok(()));
         assert_eq!(destroy(), Ok(()));
-        assert!(!sc.running() && !pfsync_is_up());
+        assert!(!sc.running() && !is_up());
         assert_eq!(d.delmulti.load(Ordering::Relaxed), 1);
         assert!(!sc.req_tmo.pending());
         // PFSYNCIF's and the timeout's references to the record are back.

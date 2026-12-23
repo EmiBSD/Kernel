@@ -115,10 +115,6 @@
 //! table yet.
 //!
 //! ## Deviations
-//! - `INS_ACK` has no row in [`PFSYNC_ACTS`]: its messages are stepped over, as the C steps
-//!   over those of an action it has no function for, and what a peer says of a state does not
-//!   let its first packet go (`pfsync_deferred`). Both come with the deferrals, N8.5j's run C,
-//!   before anything calls this.
 //! - An update of a state that is not here is looked at as an insert is before it is inserted;
 //!   the C lets a direction and an address family by that it refuses in an insert
 //!   (docs/OPENBSD_BUGS.md, row 767).
@@ -169,13 +165,14 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::if_pfsync::{
     PFSYNC_ACT_BUS, PFSYNC_ACT_CLR, PFSYNC_ACT_DEL, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS,
-    PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ,
-    PFSYNC_BUS_END, PFSYNC_BUS_START, PFSYNC_DFLTTL, PFSYNC_VERSION, PfsyncBus, PfsyncClr,
-    PfsyncDelC, PfsyncHeader, PfsyncSubheader, PfsyncTdb, PfsyncUpdC, PfsyncUpdReq,
+    PFSYNC_ACT_INS_ACK, PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C,
+    PFSYNC_ACT_UPD_REQ, PFSYNC_BUS_END, PFSYNC_BUS_START, PFSYNC_DFLTTL, PFSYNC_VERSION, PfsyncBus,
+    PfsyncClr, PfsyncDelC, PfsyncHeader, PfsyncInsAck, PfsyncSubheader, PfsyncTdb, PfsyncUpdC,
+    PfsyncUpdReq,
 };
 use sysdefs::net::pfvar::{
-    PF_OUT, PF_SK_WIRE, PF_TCPS_PROXY_DST, PF_TCPS_PROXY_SRC, PFSTATE_NOSYNC, PFTM_MAX,
-    PfsyncState, PfsyncStatePeer,
+    PF_SK_WIRE, PF_TCPS_PROXY_DST, PF_TCPS_PROXY_SRC, PFSTATE_NOSYNC, PFTM_MAX, PfsyncState,
+    PfsyncStatePeer,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_TCP};
@@ -185,8 +182,8 @@ use sysdefs::netinet::ip_ipsp::{SPI_RESERVED_MAX, SockaddrUnion};
 use crate::base::log::LOG_WARNING;
 use crate::net::if_pfsync::{
     PFSYNC_MINPKT, PFSYNCIF, Pfsync, PfsyncBulkReqEvent, PfsyncCounters, pfsync_bulk_req_evt,
-    pfsync_bulk_snd_start, pfsync_bytes, pfsync_encap, pfsync_mbuf, pfsync_sendout, pfsync_told,
-    pfsync_update_state, pfsync_update_state_req, pfsyncstat_inc,
+    pfsync_bulk_snd_start, pfsync_bytes, pfsync_deferred, pfsync_encap, pfsync_mbuf,
+    pfsync_sendout, pfsync_told, pfsync_update_state, pfsync_update_state_req, pfsyncstat_inc,
 };
 use crate::net::if_var::{IfCounters, counters_pkt};
 use crate::net::mbuf::{MbufBox, m_adj, m_pullup};
@@ -249,6 +246,10 @@ static PFSYNC_ACTS: [Option<PfsyncAct>; PFSYNC_ACT_MAX as usize] = {
     acts[PFSYNC_ACT_CLR as usize] = Some(PfsyncAct {
         input: pfsync_in_clr,
         len: size_of::<PfsyncClr>(),
+    });
+    acts[PFSYNC_ACT_INS_ACK as usize] = Some(PfsyncAct {
+        input: pfsync_in_iack,
+        len: size_of::<PfsyncInsAck>(),
     });
     acts[PFSYNC_ACT_UPD_C as usize] = Some(PfsyncAct {
         input: pfsync_in_upd_c,
@@ -520,6 +521,17 @@ fn pfsync_find_state(id: u64, creatorid: u32) -> Option<PfStateRef> {
     pf_find_state_byid(&*r, id, creatorid).and_then(PoolArc::from_ref)
 }
 
+/// `pfsync_in_iack(sc, buf, len, count)`: a peer has the states we told it of: their first
+/// packets, held back for that, go.
+fn pfsync_in_iack(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    for ia in msgs.iter::<PfsyncInsAck>() {
+        let st = pfsync_find_state(ia.id, ia.creatorid);
+        if let Some(st) = st.filter(|st| st.sync.deferred.load(Ordering::Relaxed)) {
+            pfsync_deferred(sc, &st, net);
+        }
+    }
+}
+
 /// `pfsync_upd_tcp`'s and `pfsync_in_updates`' judgement of one side of a state: what the peer
 /// says of it is taken, or it is stale (`true`). A state never goes backwards, but for a TCP
 /// one out of the SYN proxy (`proxy`, on the side that opened it); neither does the sequence
@@ -541,8 +553,15 @@ fn pfsync_upd_peer(tcp: bool, proxy: bool, ours: &PfStatePeer, theirs: &PfsyncSt
 }
 
 /// `pfsync_in_updates(sc, st, src, dst, timeout)`: what a peer says of a state that is here.
-/// A peer that is behind is told so.
-fn pfsync_in_updates(st: &PfStateRef, src: &PfsyncStatePeer, dst: &PfsyncStatePeer, timeout: u8) {
+/// A peer that is behind is told so. One that speaks of the state has it, so a first packet that
+/// waits for that goes.
+fn pfsync_in_updates(
+    sc: &'static Pfsync,
+    st: &PfStateRef,
+    (src, dst): (&PfsyncStatePeer, &PfsyncStatePeer),
+    timeout: u8,
+    net: &NetHeld<'_>,
+) {
     let peers = [(&st.src, src), (&st.dst, dst)];
 
     // Without the memory a side needs, the update is as if it had not come.
@@ -554,6 +573,10 @@ fn pfsync_in_updates(st: &PfStateRef, src: &PfsyncStatePeer, dst: &PfsyncStatePe
                 return;
             }
         }
+    }
+
+    if st.sync.deferred.load(Ordering::Relaxed) {
+        pfsync_deferred(sc, st, net);
     }
 
     let stale = {
@@ -592,7 +615,7 @@ fn pfsync_in_updates(st: &PfStateRef, src: &PfsyncStatePeer, dst: &PfsyncStatePe
 }
 
 /// `pfsync_in_upd(sc, buf, len, count)`: a peer's states, whole, as they are now.
-fn pfsync_in_upd(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
+fn pfsync_in_upd(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
     for sp in msgs.iter::<PfsyncState>() {
         let (src, dst) = (sp.src, sp.dst);
 
@@ -603,7 +626,7 @@ fn pfsync_in_upd(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
         }
 
         if let Some(st) = pfsync_find_state(sp.id, sp.creatorid) {
-            pfsync_in_updates(&st, &src, &dst, sp.timeout);
+            pfsync_in_updates(sc, &st, (&src, &dst), sp.timeout, net);
             continue;
         }
 
@@ -673,7 +696,7 @@ fn pfsync_in_upd_c(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
         }
 
         if let Some(st) = pfsync_find_state(up.id, up.creatorid) {
-            pfsync_in_updates(&st, &src, &dst, up.timeout);
+            pfsync_in_updates(sc, &st, (&src, &dst), up.timeout, net);
             continue;
         }
 
@@ -803,23 +826,23 @@ mod tests {
     // Datagrams as they come off the wire, whole and hostile, through `inetsw[]`'s function on
     // an interface that is up; and the checks of a subheader by themselves.
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
 
     use hal::user::bytes_of;
     use sysdefs::base::endian::{htobe64, htonl, htons};
-    use sysdefs::net::if_pfsync::{PFSYNC_ACT_EOF, PFSYNC_ACT_INS_ACK, PFSYNC_ACT_OINS};
+    use sysdefs::net::if_pfsync::{PFSYNC_ACT_EOF, PFSYNC_ACT_OINS};
     use sysdefs::net::pfvar::{
-        PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING,
+        PF_OUT, PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING,
         PFTM_TCP_ESTABLISHED, PFTM_UNLINKED, PfsyncStateKey,
     };
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
 
     use super::*;
     use crate::net::if_pfsync::tests::{self as device, Held, States, bulk_state};
-    use crate::net::if_pfsync::{PFSYNC_COUNTERS, PFSYNCS_NCOUNTERS, net_locked};
+    use crate::net::if_pfsync::{PFSYNC_COUNTERS, PFSYNCS_NCOUNTERS, net_locked, pfsync_defer};
     use crate::net::mbuf::tests::packet;
     use crate::net::mbuf::{M_DONTWAIT, MBUFPL, m_copyback};
     use crate::net::pf::pd::testpd::Rng;
@@ -841,7 +864,7 @@ mod tests {
             PFSYNC_ACT_CLR => Some(20),
             PFSYNC_ACT_INS | PFSYNC_ACT_UPD | PFSYNC_ACT_DEL => Some(264),
             PFSYNC_ACT_UPD_C => Some(84),
-            PFSYNC_ACT_UPD_REQ | PFSYNC_ACT_DEL_C | BUS => Some(12),
+            PFSYNC_ACT_INS_ACK | PFSYNC_ACT_UPD_REQ | PFSYNC_ACT_DEL_C | BUS => Some(12),
             TDB => Some(TDBLEN),
             _ => None,
         }
@@ -870,7 +893,7 @@ mod tests {
 
     /// For those that speak of states.
     fn setup_pf() -> Up {
-        start(device::setup_pf(), None)
+        start(device::setup(), None)
     }
 
     fn start(held: Held, sas: Option<MutexGuard<'static, ()>>) -> Up {
@@ -1704,7 +1727,10 @@ mod tests {
         teststate::remove(&st);
         g.settle();
         st.expire.set(-5);
-        pfsync_in_updates(&st, &peer(9, 1), &peer(9, 1), PFTM_TCP_CLOSING as u8);
+        net_locked(|net| {
+            let says = (&peer(9, 1), &peer(9, 1));
+            pfsync_in_updates(g.sc, &st, says, PFTM_TCP_CLOSING as u8, net);
+        });
         assert_eq!((st.src.state.get(), st.dst.state.get()), (9, 9));
         assert_eq!(st.expire.get(), getuptime() as i32);
         assert_eq!(usize::from(st.timeout()), PFTM_UNLINKED);
@@ -2088,8 +2114,9 @@ mod tests {
     /// counted as the C counts it, and leaves nothing behind.
     #[test]
     fn hostile_datagrams() {
-        const STATES: [u8; 7] = [
+        const STATES: [u8; 8] = [
             PFSYNC_ACT_CLR,
+            PFSYNC_ACT_INS_ACK,
             PFSYNC_ACT_INS,
             PFSYNC_ACT_UPD,
             PFSYNC_ACT_UPD_C,
@@ -2106,7 +2133,7 @@ mod tests {
             for _ in 0..r.below(5) {
                 let act = match r.below(4) {
                     0 => [BUS, TDB][r.below(2)],
-                    1 | 2 => STATES[r.below(7)],
+                    1 | 2 => STATES[r.below(8)],
                     _ => r.next() as u8,
                 };
                 let mlen = match r.below(4) {
@@ -2192,11 +2219,13 @@ mod tests {
     }
 
     /// Any messages of two peers about a dozen states, which are here or not: each does to the
-    /// table, and counts, what the C's rules say, in mbufs of any lengths.
+    /// table, and counts, what the C's rules say, in mbufs of any lengths. The first packets of
+    /// some of the states wait for them: an ack or an update of the state lets one go.
     #[test]
     fn a_table_s_life_as_the_peers_tell_it() {
-        const ACTS: [u8; 7] = [
+        const ACTS: [u8; 8] = [
             PFSYNC_ACT_INS,
+            PFSYNC_ACT_INS_ACK,
             PFSYNC_ACT_UPD,
             PFSYNC_ACT_UPD_C,
             PFSYNC_ACT_UPD_REQ,
@@ -2209,15 +2238,29 @@ mod tests {
         let scrubs = PF_STATE_SCRUB_PL.nout();
         let mut r = Rng(0x1dea);
         let mut model: BTreeMap<(u8, u8), Seen> = BTreeMap::new();
-        let mut done = [0; 3];
-        for case in 0..3000 {
+        // Those whose first packet waits, and how many wait of states that ended.
+        let mut waiting: BTreeSet<(u8, u8)> = BTreeSet::new();
+        let mut ended = 0;
+        let mut done = [0; 5];
+        device::defer(g.sc, true);
+        for case in 0..4000 {
+            if r.below(2) == 0 {
+                let at = (1 + r.below(2) as u8, 1 + r.below(6) as u8);
+                let id = u64::from(at.1).to_be();
+                if let Some(st) = pfsync_find_state(id, htonl(at.0.into())) {
+                    if waiting.insert(at) {
+                        assert!(pfsync_defer(&st, device::first_packet(at.1)).is_ok());
+                    }
+                }
+            }
+            let mut went = 0;
             let mut n = [0u64; PFSYNCS_NCOUNTERS];
             n[C::PfsyncsIpackets as usize] = 1;
             let mut bad = |c: PfsyncCounters| n[c as usize] += 1;
             let mut b = Vec::new();
             for _ in 0..=r.below(3) {
                 // A `CLR` ends many at once: seldom.
-                let acts = if r.below(4) == 0 { 7 } else { 6 };
+                let acts = if r.below(4) == 0 { 8 } else { 7 };
                 let act = ACTS[r.below(acts)];
                 let len = shortest(act).expect("one of these");
                 // A newer peer's messages are longer.
@@ -2263,6 +2306,7 @@ mod tests {
                             match ours {
                                 _ if !peers => bad(C::PfsyncsBadval),
                                 Some(ours) if act != PFSYNC_ACT_INS => {
+                                    went += u32::from(waiting.remove(&at));
                                     let (now, stale) = updated(tcp, ours, seen);
                                     model.insert(at, now);
                                     if stale {
@@ -2277,6 +2321,7 @@ mod tests {
                                 // A connection that is over on both sides makes room for
                                 // the same one again (pf_state_key_attach).
                                 Some((o, _)) if tcp && o.iter().all(|o| o.0 >= 9) => {
+                                    ended += usize::from(waiting.remove(&at));
                                     model.insert(at, seen);
                                 }
                                 // Here already, or asked for.
@@ -2287,6 +2332,13 @@ mod tests {
                             } else {
                                 b.extend(bytes_of(&[changes(&sp)]));
                             }
+                        }
+                        PFSYNC_ACT_INS_ACK => {
+                            let acked = waiting.remove(&at);
+                            went += u32::from(acked);
+                            done[3] += usize::from(acked);
+                            let (id, creatorid) = (sp.id, sp.creatorid);
+                            b.extend(bytes_of(&[PfsyncInsAck { id, creatorid }]));
                         }
                         PFSYNC_ACT_UPD_REQ => {
                             if !model.contains_key(&at) {
@@ -2300,6 +2352,7 @@ mod tests {
                                 bad(C::PfsyncsBadstate);
                             } else {
                                 done[1] += 1;
+                                ended += usize::from(waiting.remove(&at));
                             }
                             if act == PFSYNC_ACT_DEL {
                                 b.extend(bytes_of(&[sp]));
@@ -2319,6 +2372,9 @@ mod tests {
                                 w != who || (on != 0 && on != if id <= 3 { 1 } else { 2 })
                             });
                             done[2] += before - model.len();
+                            let before = waiting.len();
+                            waiting.retain(|at| model.contains_key(at));
+                            ended += before - waiting.len();
                             let creatorid = sp.creatorid;
                             b.extend(bytes_of(&[PfsyncClr { ifname, creatorid }]));
                         }
@@ -2331,7 +2387,11 @@ mod tests {
             let lens = pieces(&mut r, b.len());
             // What it says itself is the other tests'.
             let said = C::PfsyncsOpackets as usize;
+            let sent = g.d.sent.load(Ordering::Relaxed);
             let got: Vec<_> = counted(|| recv_on(idx, &b, &lens));
+            let ours = got.iter().find(|&&(c, _)| c == said).map_or(0, |c| c.1);
+            let sent = g.d.sent.load(Ordering::Relaxed) - sent;
+            assert_eq!(sent - ours as u32, went, "{case}");
             let got: Vec<_> = got.into_iter().filter(|&(c, _)| c != said).collect();
             let want: Vec<_> = n.into_iter().enumerate().filter(|&(_, n)| n != 0).collect();
             assert_eq!(got, want, "{case}");
@@ -2343,6 +2403,8 @@ mod tests {
                 };
                 let side = |p: &PfStatePeer| (p.state.get(), p.seqlo.get(), p.scrub.is_set());
                 here.insert((who, id), ([&st.src, &st.dst].map(side), st.timeout()));
+                let waits = st.sync.deferred.load(Ordering::Relaxed);
+                assert_eq!(waits, waiting.contains(&(who, id)), "{case}");
                 assert_eq!(
                     st.kif.pfik_name[..3],
                     *if id <= 3 { b"em7" } else { b"em8" }
@@ -2350,10 +2412,16 @@ mod tests {
             }
             assert_eq!(here, model, "{case}");
             assert_eq!(g.sc.sc_refs.read(), 1, "{case}");
+            let wait = g.waiting(0).len() + g.waiting(1).len();
+            assert_eq!(wait, waiting.len() + ended, "{case}");
 
             // The purge comes now and then.
             if r.below(8) == 0 {
+                (0..2).for_each(|i| g.age(i, usize::MAX));
                 g.settle();
+                assert_eq!((g.waiting(0), g.waiting(1)), (vec![], vec![]));
+                done[4] += waiting.len();
+                (waiting, ended) = (BTreeSet::new(), 0);
                 for st in teststate::listed() {
                     if usize::from(st.timeout()) == PFTM_UNLINKED {
                         g.purge(&st);
@@ -2363,8 +2431,10 @@ mod tests {
                 assert_eq!(teststate::listed().len(), model.len(), "{case}");
             }
         }
-        // Each happened, often.
-        assert!(done.iter().all(|&n| n > 300), "{done:?}");
+        // Each happened, often; an acknowledgement asked for, and one given, less so.
+        let (told, acks) = done.split_at(3);
+        assert!(told.iter().all(|&n| n > 300), "{done:?}");
+        assert!(acks.iter().all(|&n| n > 50), "{done:?}");
         g.end();
         assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs);
     }

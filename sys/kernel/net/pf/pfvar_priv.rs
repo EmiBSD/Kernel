@@ -154,7 +154,7 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU8};
 
 use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
-use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList};
+use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, SecondaryRef};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
@@ -162,6 +162,7 @@ use hal::mem::pool::{AnyArc, ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
+use hal::sync::slot::LoanSlot;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
@@ -170,7 +171,7 @@ use sysdefs::net::pfvar::{
 };
 
 use crate::assert::kassert;
-use crate::net::if_pfsync::PFSYNC_S_NONE;
+use crate::net::if_pfsync::{PFSYNC_S_NONE, PfsyncDeferrals};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef, PfStatePeer,
@@ -412,7 +413,11 @@ pub struct PfStateSync {
     /// `pfsync_time`: the uptime of a peer's last word on it, written under the state's `mtx`,
     /// read with none.
     pub(in crate::net) time: AtomicCell<i64>,
-    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`).
+    /// `sync_defer`: the deferral that holds the state's first packet back, on the slice's
+    /// queue. The slice's mutex guards it.
+    pub(in crate::net) defer: LoanSlot<SecondaryRef<PfsyncDeferrals>>,
+    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`): whether `defer` names one, read with
+    /// no lock.
     pub deferred: AtomicBool,
 }
 
@@ -423,6 +428,7 @@ impl PfStateSync {
             state: AtomicU8::new(PFSYNC_S_NONE),
             updates: AtomicU8::new(0),
             time: AtomicCell::new(),
+            defer: LoanSlot::new(SecondaryRef::new()),
             deferred: AtomicBool::new(false),
         }
     }
