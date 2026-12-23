@@ -111,10 +111,13 @@
 //!   are `EINVAL`.
 //! - `swcr_freesession` refuses the session number `swcr_sesnum`, which the C reads past the
 //!   table (row 494).
-//! - Kept as the C has it, since a peer sees it: with ESN the loop over a combined mode's
-//!   additional data steps over eight bytes after the first block. AES-GCM's and
-//!   ChaCha20-Poly1305's data ends before them; AES-GMAC's does not, and the first four bytes
-//!   of an ESP payload are left out of the hash (row 759, the user's decision).
+//! - With ESN every byte of a combined mode's additional data is hashed. The C's first block
+//!   takes eight bytes of the packet, and its loop then goes on sixteen further: the eight in
+//!   between are left out. AES-GCM's and ChaCha20-Poly1305's data ends before them; AES-GMAC's
+//!   does not, and the first four bytes of an ESP payload were anybody's to change (row 759,
+//!   decision 67). So a system on OpenBSD's software driver and this one refuse each other's
+//!   packets of an SA with AES-GMAC and extended sequence numbers, and of no other. OpenBSD's
+//!   AES-NI driver hashes every byte (`aesni.c:509-535`), so with it the two now agree.
 //! - The `hmac_ipad_buffer` and `hmac_opad_buffer` tables are arrays of the pad byte, and
 //!   `swcr_id`, which only `swcr_init` uses, a local of it.
 
@@ -595,7 +598,7 @@ fn swcr_authenc(crp: &Cryptop, session: &mut [SwcrData], d: &mut CrpData<'_>) ->
         blk[oskip + len..hashsize].fill(0);
         ctx.update(&blk[..hashsize]);
         oskip = 0; // reset initial output offset
-        i += hashsize;
+        i += len;
     }
 
     if exf.has_reinit {
@@ -642,8 +645,9 @@ fn swcr_authenc(crp: &Cryptop, session: &mut [SwcrData], d: &mut CrpData<'_>) ->
 
 /// `swcr_compdec`: apply a compression/decompression algorithm. The (de)compressed data
 /// replaces the `crd_len` bytes at `crd_skip` of the buffer, which is extended or trimmed to
-/// fit; the result is its length. Compressed data that is not shorter than the input is not
-/// written back (the caller sees the length and keeps the original).
+/// fit; the result is its length. Compressed data that is longer than the input, or that saves
+/// less than the caller asked for (`crd_save`), is not written back (the caller sees the length
+/// and keeps the original).
 fn swcr_compdec(crd: &Cryptodesc, cxf: &CompAlgo, buf: &mut CryptoBuf<'_>) -> Result<usize, Errno> {
     let len = crd_len(crd)?;
     let comp = crd.crd_flags & CRD_F_COMP != 0;
@@ -666,7 +670,7 @@ fn swcr_compdec(crd: &Cryptodesc, cxf: &CompAlgo, buf: &mut CryptoBuf<'_>) -> Re
 
     if comp {
         // Check the compressed size when doing compression
-        if result > len {
+        if result + usize::from(crd.crd_save) > len {
             // Compression was useless, we lost time
             return Ok(result);
         }
@@ -2082,6 +2086,44 @@ mod tests {
         assert_eq!(chain_bytes(&m), noise);
     }
 
+    /// A result that saves less than `crd_save` leaves the data as it was, and one that saves
+    /// as much replaces it. With 0 a result of the data's own length does, as in the C.
+    #[test]
+    fn a_result_that_saves_too_little_is_not_written() {
+        let _g = fw();
+        let sid = crypto_newsession(&[ini(CRYPTO_DEFLATE_COMP, &[])], 0).unwrap();
+        let hdr: Vec<u8> = (0..20).collect();
+        let noise: Vec<u8> = (0..100u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let (mut written, mut left) = ([0; 6], [0; 6]);
+        for run in 0..64 {
+            let data = [&noise[..], &vec![7; run]].concat();
+            let small = (comp_algo_deflate.compress)(&data).unwrap();
+            for save in 0..6 {
+                let len = data.len() as i32;
+                let mut d = desc(CRYPTO_DEFLATE_COMP, 20, len, 20, CRD_F_COMP);
+                d.crd_save = save as u8;
+                let packet = [&hdr[..], &data].concat();
+                let mut m = chain(&packet, &[50, packet.len() - 50]);
+                assert_eq!(run_mbuf(sid, &mut m, &[d]), Ok(small.len() as i32));
+                if small.len() + save <= data.len() {
+                    written[save] += 1;
+                    assert_eq!(chain_bytes(&m), [&hdr[..], &small].concat());
+                } else {
+                    left[save] += 1;
+                    assert_eq!(chain_bytes(&m), packet, "a run of {run}, {save} asked");
+                }
+            }
+        }
+        // Each byte asked for leaves some data where it was.
+        assert!(written.is_sorted_by(|a, b| a >= b) && written[5] > 0);
+        assert!(
+            written[0] > written[5] && left[0] > 0,
+            "{written:?} {left:?}"
+        );
+    }
+
     #[test]
     fn deflate_trims_the_iovecs() {
         let _g = fw();
@@ -2207,6 +2249,56 @@ mod tests {
                 run_aad(&[spi, esn, sn].concat(), desc(mac, 0, 12, 0, 0)),
                 "alg {alg}"
             );
+        }
+    }
+
+    /// RFC 4543, 3.3: with extended sequence numbers AES-GMAC covers the SPI, the whole number
+    /// and all that follows, whatever its length. The tag is the one of the same bytes in a row,
+    /// which the published packets hold; and no bit of the packet is left out (the C leaves out
+    /// eight bytes, `docs/OPENBSD_BUGS.md` row 759).
+    #[test]
+    fn gmac_with_the_esn_covers_every_byte_of_the_packet() {
+        let _g = fw();
+        let material = [hex(GCM_KEY), hex(GCM_SALT)].concat();
+        let algs = [CRYPTO_AES_GMAC, CRYPTO_AES_128_GMAC].map(|a| ini(a, &material));
+        let sid = crypto_newsession(&algs, 0).unwrap();
+        let gmac = |data: &[u8], esn: Option<[u8; 4]>| {
+            let n = data.len() as i32;
+            let mut pkt = [data, &[0; 8]].concat();
+            let cuts = [3, pkt.len() - 3];
+            let enc = desc(
+                CRYPTO_AES_GMAC,
+                n + 8,
+                0,
+                n,
+                CRD_F_ENCRYPT | CRD_F_IV_EXPLICIT,
+            );
+            let mut auth = desc(CRYPTO_AES_128_GMAC, 0, n, 0, 0);
+            if let Some(esn) = esn {
+                auth.set_crd_esn(esn);
+                auth.crd_flags |= CRD_F_ESN;
+            }
+            let descs = [auth, with_iv(enc, &hex(GCM_IV))];
+            let mut tag = [0u8; 16];
+            run_iov(sid, &mut pkt, &cuts, &descs, Some(&mut tag)).unwrap();
+            tag
+        };
+
+        let (spi, esn) = ([1u8, 2, 3, 4], [5u8, 6, 7, 8]);
+        // The low half of the number, an IV and a payload, cut at every length.
+        let rest: Vec<u8> = (0..100).map(|i| 0x40 ^ i as u8).collect();
+        for len in 4..=rest.len() {
+            let data = [&spi[..], &rest[..len]].concat();
+            let tag = gmac(&data, Some(esn));
+            let want = gmac(&[&spi[..], &esn, &rest[..len]].concat(), None);
+            assert_eq!(tag, want, "{len} bytes behind the SPI");
+            if len % 16 < 2 {
+                for bit in 0..data.len() * 8 {
+                    let mut other = data.clone();
+                    other[bit / 8] ^= 1 << (bit % 8);
+                    assert_ne!(gmac(&other, Some(esn)), tag, "bit {bit} of {len} bytes");
+                }
+            }
         }
     }
 

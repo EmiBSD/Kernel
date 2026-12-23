@@ -2839,7 +2839,7 @@ rust = "sys/kernel/crypto/cryptodev.rs"
 crate = "kernel"
 lz = ["sys/crypto/cryptodev.rs"]
 status = "redesigned"
-notes = "N8.2: a session is a slice of Cryptoini (cri_next gone), a request a 'static Cryptop of pointer-free descriptors with what it borrows lent per call (CrpData, CrpKey), cryptocap's three function members one trait, CryptoDriver, whose methods take the kernel lock's witness"
+notes = "N8.2: a session is a slice of Cryptoini (cri_next gone), a request a 'static Cryptop of pointer-free descriptors with what it borrows lent per call (CrpData, CrpKey), cryptocap's three function members one trait, CryptoDriver, whose methods take the kernel lock's witness; N8.6c1c: Cryptodesc::crd_save, what a compression must save to replace the data (756)"
 
 [[module.fn]]
 lz = "sys/crypto/cryptodev.rs::CcNewsession"
@@ -2988,7 +2988,7 @@ rust = "sys/kernel/crypto/cryptosoft.rs"
 crate = "kernel"
 lz = ["sys/crypto/cryptosoft.rs"]
 status = "redesigned"
-notes = "N8.2: a static driver behind CryptoDriver, its session table a Guarded cell of the kernel lock; a session one M_CRYPTO_DATA array, its contexts blocks of their own that zero themselves; an HMAC and a combined mode's MAC two variants; one walk over the runs of whole blocks for an mbuf and one for a segment; a shared cluster un-shared before it is ciphered in place (OPENBSD_BUGS 492-494)"
+notes = "N8.2: a static driver behind CryptoDriver, its session table a Guarded cell of the kernel lock; a session one M_CRYPTO_DATA array, its contexts blocks of their own that zero themselves; an HMAC and a combined mode's MAC two variants; one walk over the runs of whole blocks for an mbuf and one for a segment; a shared cluster un-shared before it is ciphered in place (OPENBSD_BUGS 492-494); N8.6c1c: with ESN every byte of a combined mode's additional data is hashed (759, decision 67), and a compression that saves less than crd_save asks is not written back (756)"
 
 [[module.fn]]
 lz = "sys/crypto/cryptosoft.rs::SwcrData::drop"
@@ -16360,7 +16360,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j runs A and B: pfsync(4)'s interface, the bulk updates it asks for and it answers with, and pf's hooks, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals in run C; OPENBSD_BUGS 740-744, 749, 760-765 fixed, 748, 768, 769 kept"
+notes = "N8.5j: pfsync(4)'s interface, the bulk updates it asks for and it answers with, pf's hooks and the first packets it holds back, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals owned by their slice's list (OwnedList), each state's pointer to its own a lent handle (LoanSlot); OPENBSD_BUGS 740-744, 748, 749, 760-765, 768, 769, 921, 922 fixed, 923-925 open"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16427,12 +16427,173 @@ lz = "sys/net/if_pfsync.rs::bulk_buf"
 native = ["BulkPkt"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter"
+native = ["pfsync_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::copyin"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::fill_zero"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::new"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::put"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::MbufWriter::put_ip"
+native = []
+kind = "dropped"
+reason = "the packet's bytes are the slice pfsync_bytes lends, written by sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_ACK"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_ACK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_CKSUM"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_CKSUM"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_IOCTL"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_IOCTL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNC_SI_PFSYNC"
+native = ["sys/kernel/net/pf/export.rs::PFSYNC_SI_PFSYNC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSlice::arg"
+native = []
+kind = "dropped"
+reason = "a task's argument is the slice itself and a timeout's a counted handle (SliceArg): no void pointer is made"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc::arg"
+native = []
+kind = "dropped"
+reason = "a task's argument is the softc itself and a timeout's its counted record (PfsyncEntry): no void pointer is made"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc::of_arg"
+native = ["pfsync_arg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc::of_ifp"
+native = ["pfsync_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::ifp_counters_inc"
+native = ["pfsync_oerror"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::ifp_counters_pkt"
+native = ["pfsync_sendout", "sys/kernel/net/if_pfsync_input.rs::pfsync_input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::ip_bytes"
+native = []
+kind = "dropped"
+reason = "pfsync_headers builds the IP header's bytes in place with sysdefs' pod functions"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::mbuf_bytes"
+native = []
+kind = "dropped"
+reason = "kernel::net::mbuf's Mbuf::data lends the bytes of a packet"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::opt_ptr_eq"
+native = []
+kind = "dropped"
+reason = "pfsync_state_in_use compares two counted handles by identity"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pd_static"
+native = []
+kind = "dropped"
+reason = "a deferral is owned by its slice's list and by nothing else"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::state_static"
+native = []
+kind = "dropped"
+reason = "a queued state is a counted handle of the queue"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_if"
+native = ["PFSYNCIF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_is_up"
+native = ["pfsync_would_defer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_output"
+native = ["Pfsync::output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_start"
+native = ["Pfsync::qstart"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_refcnt_rele_wake"
+native = []
+kind = "dropped"
+reason = "the reference that pfsync_up gives to SMR is PFSYNCIF's counted record, released after a grace period by its own word"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::wire_bytes"
+native = []
+kind = "dropped"
+reason = "sysdefs' and hal's pod functions (bytes_of) do it"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::wire_get"
+native = []
+kind = "dropped"
+reason = "sysdefs' and hal's pod functions (pod::at) do it"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::wire_put"
+native = []
+kind = "dropped"
+reason = "sysdefs' and hal's pod functions (pod::put) do it"
+
 [[module]]
 rust = "sys/kernel/net/if_pfsync_input.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j runs A and B: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request and on the SAs, INS_ACK in run C; OPENBSD_BUGS 745-747, 766, 767 fixed"
+notes = "N8.5j: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request, on the SAs and on the deferrals (INS_ACK); OPENBSD_BUGS 745-747, 766, 767 fixed"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncInFn"
@@ -25773,7 +25934,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
-reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; N8.5b: pfr_update_stats of a packet to that address, the entry's counter block installed (pf.table.stats), the before of the kernel's benches/pf.rs; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; N8.5b: pfr_update_stats of a packet to that address, the entry's counter block installed (pf.table.stats), the before of the kernel's benches/pf.rs; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; N8.5g1: pf_test_rule of a TCP SYN past 32 rules, the same in four anchors, on an interface group and with keep state (pf.rule.*), the before of the kernel's benches/pf.rs; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_ifq.rs"
@@ -25800,7 +25961,7 @@ reason = "decision 43 with U10, N6.0: host microbenchmarks of the network stack'
 [[extra]]
 rust = "sys/kernel/benches/pf.rs"
 crate = "kernel"
-reason = "decision 43, N8.5b: host microbenchmarks of pf's tables on the kernel's shape, unwired until N8.7 (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s; pf.table.stats: pfr_update_stats of a packet to it, the entry's counter block installed), the op names of sys/bsd/benches/legacy_pf.rs, over the doubles and a recycling pool(9) and malloc(9) (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, N8.5b: host microbenchmarks of pf's tables on the kernel's shape, unwired until N8.7 (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s; pf.table.stats: pfr_update_stats of a packet to it, the entry's counter block installed), N8.5g1: the rules against a TCP SYN, 32 that do not match, the same in four anchors, one on an interface group and one that keeps state (pf.rule.walk-32, pf.rule.walk-32.anchors, pf.rule.walk-group, pf.rule.create-state); the op names of sys/bsd/benches/legacy_pf.rs, over the doubles and a recycling pool(9) and malloc(9) (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/bio.rs"
@@ -28566,14 +28727,14 @@ rust = "sys/kernel/netinet/ip_ah.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); the transform is N8.6c1c's; a differential test in bsd's <TESTS>"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); a differential test in bsd's <TESTS>; N8.6c1c: the transform, AhXform (IpsecXform: the packet taken and given back), a row of XFORMSW: one request function for both directions, struct ah the bytes that go on the wire, the bytes counted after the authenticator (750), the SA written once its session is made (754), a number after the last refused to a peer with a window (758), the headers put back in clusters of the packet's own (493); kept as the C: 821, 822; differential tests in bsd's ip_esp.rs <TESTS>"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_esp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>"
+notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>; N8.6c1c: ipsec_hmac, the HMACs ESP and AH share, and ipsec_next_seq refuses the number after the last to a peer with a window (758)"
 
 [[module.fn]]
 lz = "sys/netinet/ip_esp.rs::esp_strip_header"
@@ -28585,7 +28746,7 @@ rust = "sys/kernel/netinet/ip_ipcomp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753, 755, 756; differential tests in bsd's ip_esp.rs <TESTS>"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753; N8.6c1c: the next protocol is the byte at protoff (755) and a payload that saves no more than the header goes out as it was (756), decision 67; differential tests in bsd's ip_esp.rs <TESTS>"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_id.rs"

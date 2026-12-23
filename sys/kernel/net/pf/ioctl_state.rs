@@ -2483,7 +2483,7 @@ mod tests {
         let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
         io.pfrio_flags = PFR_FLAG_ALLRSETS;
         run(DIOCRCLRTABLES, &mut io).unwrap();
-        PF_STATUS.states_halfopen.store(half, Ordering::Relaxed);
+        assert_eq!(PF_STATUS.states_halfopen.load(Ordering::Relaxed), half);
         under_net(|w, net| {
             pf_statelim_rollback(w, net);
             pf_sourcelim_rollback(w, net);

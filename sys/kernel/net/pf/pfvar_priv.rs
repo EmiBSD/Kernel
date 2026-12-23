@@ -154,7 +154,7 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
-use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList};
+use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, SecondaryRef};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
@@ -162,6 +162,7 @@ use hal::mem::pool::{ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
+use hal::sync::slot::LoanSlot;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
@@ -172,7 +173,7 @@ use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 
 use crate::assert::{kassert, kpanic};
-use crate::net::if_pfsync::PFSYNC_S_NONE;
+use crate::net::if_pfsync::{PFSYNC_S_NONE, PfsyncDeferrals};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::link::PfInpLink;
 use crate::net::pf::pfvar::{
@@ -416,7 +417,11 @@ pub struct PfStateSync {
     /// `pfsync_time`: the uptime of a peer's last word on it, written under the state's `mtx`,
     /// read with none.
     pub(in crate::net) time: AtomicCell<i64>,
-    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`).
+    /// `sync_defer`: the deferral that holds the state's first packet back, on the slice's
+    /// queue. The slice's mutex guards it.
+    pub(in crate::net) defer: LoanSlot<SecondaryRef<PfsyncDeferrals>>,
+    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`): whether `defer` names one, read with
+    /// no lock.
     pub deferred: AtomicBool,
 }
 
@@ -427,6 +432,7 @@ impl PfStateSync {
             state: AtomicU8::new(PFSYNC_S_NONE),
             updates: AtomicU8::new(0),
             time: AtomicCell::new(),
+            defer: LoanSlot::new(SecondaryRef::new()),
             deferred: AtomicBool::new(false),
         }
     }
@@ -694,10 +700,16 @@ impl PfState {
     /// once, whoever asks and however often. `pf_set_protostate` asks, and so must whoever
     /// writes the source's `state` in another way (pfsync's updates), after it.
     pub fn uncount_half_open(&self) {
-        if self.half_open.load(Ordering::Relaxed)
-            && !self.is_half_open()
-            && self.half_open.swap(false, Ordering::Relaxed)
-        {
+        if self.half_open.load(Ordering::Relaxed) && !self.is_half_open() {
+            self.end_half_open();
+        }
+    }
+
+    /// Takes the state out of `states_halfopen` whatever its peers are, if it still counts
+    /// there: `pf_remove_state`'s, for a state that is over. A peer's update that had found the
+    /// state may write it half open again as it ends, and nobody looks at it after that.
+    pub(super) fn end_half_open(&self) {
+        if self.half_open.swap(false, Ordering::Relaxed) {
             PF_STATUS.states_halfopen.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -1403,6 +1415,14 @@ pub(crate) mod testpf {
             .unwrap();
         st.id.set(id);
         st
+    }
+
+    /// `st` counts in `states_halfopen`, whatever it is.
+    pub(crate) fn count_half_open(st: &PfState) {
+        super::PF_STATUS
+            .states_halfopen
+            .fetch_add(1, super::Ordering::Relaxed);
+        st.half_open.store(true, super::Ordering::Relaxed);
     }
 
     /// A TCP key from `a`:`pa` to `b`:`pb` (IPv4, routing domain 0, hash `hash`).

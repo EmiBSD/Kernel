@@ -116,14 +116,17 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three); a test that uses the pf
-   tags too takes their lock (`pf_tag_test_setup`) last, after pf's turn and
-   `testutil::MEMORY`; what pf sent is in the process's send queues and in the test's own
+   tags too takes their lock (`pf_tag_test_setup`) before pf's turn: every test that takes
+   more than one of these locks takes them in one order, the clock's
+   (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', pf's
+   (`testpf::TURN`), `testutil::MEMORY`, IPsec's (`testipsec::setup`); what pf sent is in the process's send queues and in the test's own
    memory, so the test that made it send takes it (`testrules::sent`);
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
    tests' turn, and (N8.6d) by `bsd`'s `pfkey_diff` under `testutil::MEMORY`; a test that also
-   takes a pf tag takes pf's turn after it (`pf_tag_test_setup`);
+   takes a pf tag takes the tags' turn before both (`Fix::tagged` of `pfkeyv2`'s tests, or
+   `testipsec::clock()` and then `pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
    `testipsec::setup` before `tdb_test_reset` and (N8.6d) by `bsd`'s `pfkey_diff` before and after
@@ -152,9 +155,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.5j) the kernel's `pfsync_test_reset` (`kernel::net::if_pfsync`: `PFSYNCIF`'s record, the
    running interface, forgotten, never freed), called by if_pfsync's test `setup` (which
    if_pfsync_input's tests use) and when that fixture is dropped, under the clock's, the
-   wheel's and the network fixture's locks, taken in that order; the states' tests' `setup_pf`
-   also takes pf's turn, between the wheel's and the network's, and its fixture's drop sets
-   `PF_STATUS.running` back to 0; a test that needs SAs too
+   wheel's, pf's and the network fixture's locks, taken in that order (with states or without:
+   another test's states would be told to this one's `pfsync0`), and its drop sets
+   `PF_STATUS.running` back to 0; the pool `pfdefer` is made once for the process; a test that needs SAs too
    calls `testipsec::clock()` before them (it takes the clock's lock to set the time, once)
    and `testipsec::setup()` after them;
    (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item

@@ -306,6 +306,22 @@
 //!     UDP whose flow, of type require and one of 64 on the SPD, has its SA cached, under the
 //!     same reader, and the SA's handle's drop: the headers read, the tree's match,
 //!     `ipo_tdb_mtx`, the cached SA's checks, the reference.
+//!   - `esp.out` (N8.6c1c): ESP's transform (`EspXform`'s `output`) of a 1,400-byte IPv4 UDP
+//!     datagram on an SA of AES-256-GCM, window 64, transport mode: the ESP header, padding
+//!     and trailer, the request of two descriptors and the software driver's encryption of
+//!     the packet in its cluster. The packet is made per op from a template (`m_clget`,
+//!     `m_copyback`) inside the timed loop, as in the "before", and dropped. The net lock's
+//!     reader and the kernel lock are held around the loop. The "before" goes further:
+//!     `bsd`'s `esp_output` ends in `ipsp_process_done` and `ip_output`, and this one gives
+//!     the packet back to the caller that goes on with them. The two rows are the same work
+//!     only from N8.7 on, when a row through `ipsp_process_packet` can be written over the
+//!     wired path; until then this one must be the smaller of the two.
+//!   - `esp.in` (N8.6c1c): the transform's `input` of a packet `esp.out`'s SA sealed: the
+//!     window, the request, the decryption and the tag's check, the window's commit, the
+//!     trailer and the header taken off. As many packets as a repetition has ops are sealed
+//!     before it, untimed, so the numbers advance by one an op; each is made from its bytes
+//!     inside the loop and dropped after. The "before" ends as this one does but for
+//!     `ipsec_common_input_cb`, which fixes the IP header's length and tags the packet.
 //! - The IPv6 address rows (N6.5a; "before" = `bsd`'s `in6_ifawithscope` over LZ's records at
 //!   the slice's base, in a scratch test; written at N6.5a, run at the N6.5 close, decision
 //!   50): an Ethernet interface with a link-local and a global address (the kernel's records,
@@ -5126,7 +5142,7 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
 }
 
 /// IPsec's rows (the module's doc).
-const IPSEC_ROWS: [&str; 2] = ["ipsec.gettdb", "ipsec.spd-lookup"];
+const IPSEC_ROWS: [&str; 4] = ["ipsec.gettdb", "ipsec.spd-lookup", "esp.out", "esp.in"];
 
 fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::sync::netlock::NetHeld;
@@ -5275,6 +5291,125 @@ fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
         }
         report(IPSEC_ROWS[1], row);
     }
+
+    if IPSEC_ROWS[2..].iter().any(|n| wanted(n)) {
+        esp_rows(src, dst, wanted, report);
+    }
+}
+
+/// `esp.out` and `esp.in`, on an SA from `src` to `dst`. IPsec's pools and tables are made.
+fn esp_rows(
+    src: sysdefs::netinet::ip_ipsp::SockaddrUnion,
+    dst: sysdefs::netinet::ip_ipsp::SockaddrUnion,
+    wanted: &dyn Fn(&str) -> bool,
+    report: &dyn Fn(&str, (f64, f64, f64)),
+) {
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use hal::sync::netlock::NetHeld;
+    use kernel::crypto::crypto::crypto_init;
+    use kernel::crypto::cryptosoft::swcr_init;
+    use kernel::net::mbuf::{m_clget_hdr, m_copyback, m_copydata};
+    use kernel::netinet::ip_esp::EspXform;
+    use kernel::netinet::ip_ipsp::{IpsecInit, IpsecXform, tdb_alloc, tdb_init};
+    use sysdefs::net::pfkeyv2::SADB_X_EALG_AESGCM16;
+    use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_UDP};
+    use sysdefs::netinet::ip_ipsp::XF_ESP;
+
+    /// Ops per repetition, and the packets sealed ahead of each one of `esp.in`.
+    const OPS: usize = 10_000;
+    const PKT_LEN: usize = 1400;
+
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+    mbinit(&BENCH_NMBCLUST);
+    kernel_lock();
+    crypto_init();
+    swcr_init();
+
+    let key: [u8; 36] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x5a);
+    let sa = || {
+        let tdb = tdb_alloc(0);
+        let w = NETLOCK.write();
+        let held = need(NetHeld::of(&w), "the net lock");
+        let net = &mut held.writer();
+        let n = tdb.n.get_mut(net);
+        n.tdb_spi = 0x1234u32.to_be();
+        n.tdb_sproto = IPPROTO_ESP as u8;
+        (n.tdb_src, n.tdb_dst, n.tdb_wnd) = (src, dst, 64);
+        let ii = IpsecInit {
+            ii_encalg: SADB_X_EALG_AESGCM16,
+            ii_enckey: &key,
+            ..IpsecInit::default()
+        };
+        need(tdb_init(net, &tdb, XF_ESP, &ii).ok(), "an SA of ESP");
+        tdb
+    };
+    let (tx, rx) = (sa(), sa());
+
+    let mut plain = std::vec![0u8; PKT_LEN];
+    plain[0] = 0x45;
+    plain[2..4].copy_from_slice(&(PKT_LEN as u16).to_be_bytes());
+    (plain[8], plain[9]) = (64, IPPROTO_UDP as u8);
+    plain[12..16].copy_from_slice(&[10, 0, 2, 1]);
+    plain[16..20].copy_from_slice(&[10, 0, 2, 15]);
+    for (i, b) in plain[28..].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let packet = |bytes: &[u8]| {
+        let mut m = need(m_clget_hdr(M_DONTWAIT, bytes.len() as u32), "a cluster");
+        need(m_copyback(&mut m, 0, bytes, M_DONTWAIT).ok(), "a packet");
+        m
+    };
+    let contents = |m: &MbufBox| {
+        let mut b = std::vec![0u8; m.m_pkthdr().len.get() as usize];
+        m_copydata(m, 0, &mut b);
+        b
+    };
+
+    let r = NETLOCK.read();
+    let held = need(NetHeld::of(&r), "the net lock");
+    let net = held.reader();
+    let seal = || EspXform.output(packet(black_box(&plain)), &tx, 20, 9, &net);
+    let open = |b: &[u8]| EspXform.input(packet(black_box(b)), &rx, 20, 9, &net);
+
+    // One each way first: what is timed is ESP, and it works.
+    let sealed = contents(&need(seal().ok(), "a sealed packet"));
+    let hidden = !sealed.windows(16).any(|w| *w == plain[100..116]);
+    need(
+        (sealed[9] == IPPROTO_ESP as u8 && hidden).then_some(()),
+        "the packet is not ESP",
+    );
+    let back = contents(&need(open(&sealed), "the packet opened"));
+    need((back == plain).then_some(()), "another packet came back");
+
+    if wanted(IPSEC_ROWS[2]) {
+        let mut failed = 0usize;
+        let row = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                failed += usize::from(seal().is_err());
+            }
+            t.elapsed()
+        });
+        need((failed == 0).then_some(()), "esp.out refused a packet");
+        report(IPSEC_ROWS[2], row);
+    }
+    if wanted(IPSEC_ROWS[3]) {
+        let mut failed = 0usize;
+        let row = measure(OPS, || {
+            let wire: Vec<Vec<u8>> = (0..OPS)
+                .map(|_| contents(&need(seal().ok(), "a sealed packet")))
+                .collect();
+            let t = Instant::now();
+            for b in &wire {
+                failed += usize::from(open(b).is_none());
+            }
+            t.elapsed()
+        });
+        need((failed == 0).then_some(()), "esp.in refused a packet");
+        report(IPSEC_ROWS[3], row);
+    }
+    kernel_unlock();
 }
 
 /// WireGuard's rows (N8.4a), by the names of `legacy_wg.rs`.

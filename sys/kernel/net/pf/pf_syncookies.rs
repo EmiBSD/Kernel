@@ -661,6 +661,7 @@ mod tests {
                 (PF_TAG_SYNCOOKIE_RECREATED, 0, 3)
             );
             let mut again = describe(&contents(&m));
+            assert_eq!(again.ttl, 61, "the client's");
             assert_eq!((again.osport, again.odport), (port(40000), port(80)));
             assert_eq!(again.nsaddr, syn.nsaddr);
             let th = *again.tcp();

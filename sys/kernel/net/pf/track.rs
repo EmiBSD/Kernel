@@ -2059,9 +2059,8 @@ mod tests {
                     "its ACK is the RST's number"
                 );
                 assert_eq!(b[off + 13], TH_RST);
-                if af == AF_INET {
-                    assert_eq!(b[8], 33, "the rule's return-rst ttl");
-                }
+                let ttl = b[if af == AF_INET { 8 } else { 7 }];
+                assert_eq!(ttl, 33, "the rule's return-rst ttl");
             }
         }
     }
