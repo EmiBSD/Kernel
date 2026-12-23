@@ -1574,7 +1574,8 @@ mod tests {
             let left = pr.ps_pledge.load(Ordering::Relaxed);
             let accounted = pr.ps_acflag.get() & APLEDGE != 0;
             let bit = sigmask(SIGABRT);
-            if p.p_siglist.load(Ordering::Relaxed) & bit == 0 {
+            // `psignal` posts to the process, whichever thread takes it.
+            if pr.ps_siglist.load(Ordering::Relaxed) & bit == 0 {
                 assert_eq!((shown.as_str(), accounted, left), ("", false, promises));
                 return r.map_or_else(Refused, |()| Allowed);
             }
@@ -1596,7 +1597,7 @@ mod tests {
                     ""
                 });
 
-            p.p_siglist.fetch_and(!bit, Ordering::Relaxed);
+            pr.ps_siglist.fetch_and(!bit, Ordering::Relaxed);
             pr.ps_acflag.set(pr.ps_acflag.get() & !APLEDGE);
             pr.ps_pledge.store(promises, Ordering::Relaxed);
             Killed(r.unwrap_err(), name)
@@ -2098,6 +2099,7 @@ mod tests {
             "whatever the error was"
         );
         assert!(ignored());
+        assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), 0);
         assert_eq!(p.p_siglist.load(Ordering::Relaxed), 0);
         assert_eq!(pr.ps_acflag.get(), 1);
         assert_eq!(w.shown(), "");
@@ -2118,7 +2120,7 @@ mod tests {
         );
         assert!(!ignored(), "the action is the default one");
         assert_eq!(p.p_sigmask.get() & bit, 0, "and not blocked");
-        assert_ne!(p.p_siglist.load(Ordering::Relaxed) & bit, 0);
+        assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), bit);
         assert_eq!(pr.ps_acflag.get(), 1 | APLEDGE);
         assert_eq!(pr.ps_pledge.load(Ordering::Relaxed), 0);
         assert_eq!(p.p_pledge.get(), PLEDGE_STDIO, "the call's own are kept");
@@ -2135,7 +2137,7 @@ mod tests {
         pr.ps_flags.fetch_and(!PS_CONTROLT, Ordering::Relaxed);
         assert_eq!(pledge_fail(p, Errno::EPERM, 0), Errno::EPERM);
         assert_eq!(w.shown(), "");
-        assert_ne!(p.p_siglist.load(Ordering::Relaxed) & sigmask(SIGABRT), 0);
+        assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGABRT));
         assert_ne!(pr.ps_acflag.get() & APLEDGE, 0);
     }
 
@@ -2158,7 +2160,7 @@ mod tests {
             "at their next return to userland"
         );
         assert_ne!(sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE, 0);
-        assert_ne!(p.p_siglist.load(Ordering::Relaxed) & sigmask(SIGABRT), 0);
+        assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGABRT));
         assert_eq!(sibling.p_siglist.load(Ordering::Relaxed), 0);
     }
 
@@ -2361,7 +2363,7 @@ mod tests {
     // The files.
 
     /// A file of `w`'s thread that is no vnode.
-    fn file(w: &World, ty: i32) -> FileRef<Pf> {
+    fn file(w: &World, ty: i32) -> &'static FileRef<Pf> {
         let fp = fresh_file(w);
         let (ops, _) = <Pf as FileGlue>::vnode_file(test_vnode::<Pg>(VREG, 0));
         fp.install(ty, ops, TestFileData::default());
@@ -2369,18 +2371,19 @@ mod tests {
     }
 
     /// A file of `w`'s thread open on `vp`.
-    fn vnode_file(w: &World, vp: &'static Vnode<Pg>) -> FileRef<Pf> {
+    fn vnode_file(w: &World, vp: &'static Vnode<Pg>) -> &'static FileRef<Pf> {
         let fp = fresh_file(w);
         let (ops, data) = <Pf as FileGlue>::vnode_file(vp);
         fp.install(DTYPE_VNODE, ops, data);
         fp
     }
 
-    /// `fnew` for `w`'s thread, its pool made by the first call.
-    fn fresh_file(w: &World) -> FileRef<Pf> {
+    /// `fnew` for `w`'s thread, its pool made by the first call. Never closed: the pool is the
+    /// process's, and its items lie in the memory of the test that took them.
+    fn fresh_file(w: &World) -> &'static FileRef<Pf> {
         let _ = filedesc_init::<Pf>();
         testutil::set_test_maxfiles(4096);
-        fnew(w.p).unwrap()
+        Box::leak(Box::new(fnew(w.p).unwrap()))
     }
 
     /// sendrecvfd.c's table, with the errors: who has the promise may pass every file but a
@@ -2530,7 +2533,7 @@ mod tests {
 
     /// An open file, and what the C's tests see of it.
     struct Open {
-        fp: FileRef<Pf>,
+        fp: &'static FileRef<Pf>,
         /// `fp->f_type`.
         ty: i32,
         /// `fp->f_ops` is `vnops`.
