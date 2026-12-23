@@ -316,7 +316,7 @@ use crate::file::event::{
     knote_modify, knote_process,
 };
 use crate::file::uio::Uio;
-use crate::fs::spec::{CLONE_SHIFT, chr_major_of, try_devsw};
+use crate::fs::spec::{CLONE_SHIFT, Devsw, chr_major_of, try_devsw};
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::net::bpf_filter::{_bpf_lfilter, BpfOps, bpf_validate};
 use crate::net::if_::ifpromisc;
@@ -1010,7 +1010,7 @@ impl<G: ProcGlue> CharDevice<G> for BpfDev<G> {
 /// tap's listeners.
 pub fn bpfilterattach<G: ProcGlue>(_n: i32) {
     let maj = chr_major_of::<G, BpfDev<G>>()
-        .unwrap_or_else(|| try_devsw::<G>().map_or(0, |sw| sw.nchrdev()));
+        .unwrap_or_else(|| try_devsw::<G>().map_or(0, Devsw::nchrdev));
     let _ = BPF_MAJOR.set(maj);
     let _ = BPF_REVOKE.set(bpf_revoke::<G>);
 }
