@@ -1101,7 +1101,7 @@ fn limit_set(pl: &mut PfiocLimit) -> Result<(), Errno> {
     let i = limit_index(pl.index)?;
     let _w = pf_lock();
     let pool = &PF_POOL_LIMITS[i];
-    // `pf_pools_init` registers every pool before there is a device to open.
+    // `pf_attach_pools` registers every pool before there is a device to open.
     let pp = pool.pp.get().ok_or(Errno::EINVAL)?;
     if pp.nout() > u64::from(pl.limit) {
         return Err(Errno::EBUSY);
@@ -2473,8 +2473,6 @@ mod tests {
             "pfsrclim",
             "pfsrc",
             "pfslink",
-            "hfscclass",
-            "hfscintsc",
             "pfrktable",
             "pfrke_plain",
             "pfrke_route",
@@ -2491,10 +2489,10 @@ mod tests {
         let of = |names: &[&str]| -> Vec<&str> {
             made.iter().copied().filter(|n| names.contains(n)).collect()
         };
-        // hfsc's tests and pf's hold different locks: hfsc's may be made at any time here.
-        let hfsc = |n: &&str| !n.starts_with("hfsc");
-        let want: Vec<&str> = want.into_iter().filter(hfsc).collect();
         assert_eq!(of(&want), want);
+        // hfsc's two are between `pfslink` and `pfrktable` in the C. A test of hfsc's own that
+        // ran before pf's first has made them already, so here their own order alone is certain.
+        assert_eq!(of(&["hfscintsc", "hfscclass"]), ["hfscclass", "hfscintsc"]);
         assert_eq!(of(&["pfikif", "pfiaddrpl"]), ["pfiaddrpl", "pfikif"]);
     }
 
