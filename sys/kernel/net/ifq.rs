@@ -1107,6 +1107,10 @@ pub(crate) fn ifiq_add_data(ifiq: &Ifiqueue, data: &mut IfData) {
 
 /// `ifiq_enqueue_qlim`: queues one packet for the softnet task; with `qlim` nonzero the
 /// packet is dropped when that many already wait. Always `Ok` (the C returns 0).
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the C's int, which its callers pass on"
+)]
 pub(crate) fn ifiq_enqueue_qlim(
     ifiq: &'static Ifiqueue,
     m: MbufBox,

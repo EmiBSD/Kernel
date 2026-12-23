@@ -290,6 +290,10 @@ impl ExtSink for GetSizer {
 const SADB_DUMP_ROOM: usize = 64 * 1024;
 
 /// `struct pfkeyv2_sysctl_walk`: how far the dump that a `sysctl(2)` asked for got.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pfkeyv2_sysctl_walk's w_* names so the C can be grepped"
+)]
 pub(crate) struct SysctlWalk {
     /// `w_where`: the user address that the next message goes to; 0 to count alone.
     pub w_where: usize,
@@ -791,12 +795,12 @@ pub(super) fn pfkeyv2_update<'a>(
 
         // Those the message brings, and all of them when it says anew when the SA was
         // established and first used (docs/OPENBSD_BUGS.md rows 581, 878 and 964).
-        const HARD: u32 = TDBF_TIMER | TDBF_FIRSTUSE;
-        const SOFT: u32 = TDBF_SOFT_TIMER | TDBF_SOFT_FIRSTUSE;
+        let hard = TDBF_TIMER | TDBF_FIRSTUSE;
+        let soft = TDBF_SOFT_TIMER | TDBF_SOFT_FIRSTUSE;
         let given = [
-            (LifetimeSlot::Hard, HARD),
-            (LifetimeSlot::Soft, SOFT),
-            (LifetimeSlot::Current, HARD | SOFT),
+            (LifetimeSlot::Hard, hard),
+            (LifetimeSlot::Soft, soft),
+            (LifetimeSlot::Current, hard | soft),
         ]
         .into_iter()
         .filter(|(which, _)| request.lifetime(*which).is_some())

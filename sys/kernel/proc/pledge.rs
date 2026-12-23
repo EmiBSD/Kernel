@@ -142,7 +142,15 @@ use sysdefs::netinet6::in6_var::{
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
 use sysdefs::proc::machdep::MachdepNames;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pledge.h's promises, named as the C names them"
+)]
 use sysdefs::proc::pledge::*;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "syscall.h's numbers, named as the C names them"
+)]
 use sysdefs::proc::syscall::*;
 use sysdefs::proc::sysctl::{
     CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_NET, CTL_VFS, CTL_VM, HW_MACHINE, HW_NCPU, HW_NCPUONLINE,
@@ -1050,6 +1058,10 @@ pub fn pledge_sysctl<G: ProcGlue>(p: &Thread<G>, mib: &[i32], new: usize) -> Res
 
 /// Whether `pledge` lets a thread read the variable `mib` on the machine whose names of
 /// `CTL_MACHDEP` are `machdep`. No name is in two classes.
+#[allow(
+    clippy::match_same_arms,
+    reason = "one arm for each reader of the names, as the C has them apart"
+)]
 fn sysctl_readable(machdep: &MachdepNames, pledge: u64, mib: &[i32]) -> bool {
     let has = |promises: u64| pledge & promises != 0;
     match *mib {

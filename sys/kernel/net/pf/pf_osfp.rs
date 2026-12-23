@@ -130,6 +130,10 @@ const PART_OSES: u8 = 1;
 /// What identifies a fingerprint: the members of `struct pf_os_fingerprint` that come from a
 /// SYN or from the ioctl.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pf_os_fingerprint's fp_* names so the C can be grepped"
+)]
 pub(crate) struct PfOsfpKey {
     /// `fp_tcpopts`: the kinds of the TCP options, `PF_OSFP_TCPOPT_BITS` each, the last one
     /// lowest; past 21 options the first ones are shifted out.

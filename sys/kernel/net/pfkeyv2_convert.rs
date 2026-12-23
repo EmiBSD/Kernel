@@ -453,6 +453,10 @@ impl PfkeyBuf {
 /// left as sent, and its sockaddr can be shorter than the union (16 bytes in a 24-byte
 /// extension): its unused bytes here are zeros, not the message's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "a flow and its mask, named as import_flow's arguments in the C"
+)]
 pub(crate) struct Flow {
     /// The flow (`tdb_filter`, `encapdst`).
     pub flow: SockaddrEncap,

@@ -242,6 +242,10 @@ impl IdRegs {
 /// pointer authentication is off there, `cpu.c:1748`): what the kernel wants
 /// switched on. `hal` switches each on only where the running CPU has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per feature of the CPU, as the C's tests"
+)]
 pub struct Enable {
     /// Pointer authentication's keys (`SCTLR_EnIA`, `EnDA`, `EnIB`, `EnDB`).
     pub pauth: bool,
@@ -289,6 +293,10 @@ pub struct InitRefused;
 /// What `cpu_init` writes on a CPU: the `SCTLR_EL1` bits to clear and to set, and whether DIT
 /// and SVE's vector length are set ([`init_plan`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one per register the CPU may have, as the C's tests"
+)]
 pub struct InitPlan {
     /// `SCTLR_SPAN` when the CPU has PAN.
     pub sctlr_clear: u64,

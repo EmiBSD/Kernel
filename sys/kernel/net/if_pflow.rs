@@ -290,6 +290,10 @@ static PFLOW_TMPL_IPFIX: PflowIpfixTmpl = PflowIpfixTmpl {
 
 /// `enum pflowstat_counters`: the counters `net.pflow.stats` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the counters keep the C enum's pflow_* names so the C can be grepped"
+)]
 pub(crate) enum PflowstatCounters {
     /// `pflow_flows`: records put in a packet.
     PflowFlows,
