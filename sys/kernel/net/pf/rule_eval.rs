@@ -1136,8 +1136,8 @@ fn pf_match_rule<G: ProcGlue>(
         match walk.run::<G>(w, net, nr, ctx) {
             Run::Done(rv) => break rv,
             Run::Translate(r) => {
-                let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
-                if pf_get_transaddr(w, &r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
+                let (sns, counted, rt) = (&mut ctx.sns, &mut ctx.counted, ctx.act.rtableid);
+                if pf_get_transaddr(w, &r, ctx.pd, rt, sns, counted, &mut ctx.nr).is_err() {
                     ctx.reason_set(PFRES_TRANSLATE);
                     break PfTestRv::Fail;
                 }
@@ -1255,8 +1255,8 @@ fn apply_rule<G: ProcGlue>(
     if flag(r, PFRULE_AFTO) {
         ctx.pd.naf = r.wire.naf;
     }
-    let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
-    if pf_get_transaddr(w, r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
+    let (sns, counted, rt) = (&mut ctx.sns, &mut ctx.counted, ctx.act.rtableid);
+    if pf_get_transaddr(w, r, ctx.pd, rt, sns, counted, &mut ctx.nr).is_err() {
         ctx.reason_set(PFRES_TRANSLATE);
         return PF_DROP;
     }

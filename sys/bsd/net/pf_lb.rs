@@ -1679,7 +1679,7 @@ mod tests {
                     let mut lz_sns = [None; PF_SN_MAX];
                     let lz_ok = pf_get_transaddr(lz, &mut pd, &mut lz_sns, &mut lz_nr);
                     let (sns, held) = (&mut kl::PfSns::default(), &mut kl::PfCounted::default());
-                    let ok = kl::pf_get_transaddr(&mut w, &ours, &mut kd, sns, held, &mut nr);
+                    let ok = kl::pf_get_transaddr(&mut w, &ours, &mut kd, -1, sns, held, &mut nr);
                     let run = |p: &kv::PfPool| p.run.get(&*w).counter.get();
                     for (wire, ours, lz) in [
                         (&wire.nat, &ours.nat, &lz.nat),

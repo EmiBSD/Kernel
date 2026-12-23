@@ -15001,6 +15001,10 @@ mod tests {
         ///   request) also does, with a state, where the kernel drops it and makes none;
         /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
         ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`);
+        /// - 958: `nat-to` finds that a port is taken by the states to the packet's destination,
+        ///   and the kernel's by those to the one `rdr-to` gives it, and also by a state of
+        ///   `af-to` to the same server: one of them refuses it (`translate`) where the other
+        ///   goes on, and the round ends there;
         /// - 738: a state of `af-to` does not name the rule that translates it.
         ///
         /// By chance each gives an ICMP echo whose source it translates an identifier of its
@@ -15036,6 +15040,7 @@ mod tests {
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
             let (mut hopped, mut turned, mut alone, mut own) = (0, 0, 0, 0);
             let (mut families, mut late, mut reused) = (0, 0, 0);
+            let mut held_by = BTreeMap::<&str, u32>::new();
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -15108,6 +15113,76 @@ mod tests {
                         )
                     };
                     let sent = diff_sent();
+
+                    // 958: a port that is taken for one of them. By what: a state of another
+                    // packet with the key that one looked for, on the side of the answers.
+                    let translate = usize::from(PFRES_TRANSLATE);
+                    let refused = {
+                        let now = reasons();
+                        [0, 1].map(|c| now[c][translate] - before[c][translate])
+                    };
+                    let held = |rdr: bool, far: ([u64; 2], u16)| {
+                        let (src, dst) = (usize::from(dir == PF_OUT), usize::from(dir == PF_IN));
+                        let to = |p: &PfPoolWire| (addr(&p.addr.v.addr(), af), p.proxy_port[0]);
+                        let pools = sets.iter().flatten().map(|r| &r.wire).filter(|w| {
+                            let some = |p: &PfPoolWire| p.addr.type_ != PF_ADDR_NONE;
+                            w.af == af && w.naf == 0 && some(&w.nat) && (!rdr || some(&w.rdr))
+                        });
+                        let live =
+                            |st: &&kp::PfStateRef| usize::from(st.timeout()) != PFTM_UNLINKED;
+                        let live: Vec<_> = made.iter().filter(live).collect();
+                        pools.into_iter().any(|w| {
+                            let near = to(&w.nat);
+                            let port = if near.1 == 0 {
+                                pd.osport
+                            } else {
+                                near.1.to_be()
+                            };
+                            // The kernel's looks for the new destination.
+                            let mut far = far;
+                            if rdr && refused == [0, 1] {
+                                let (a, port) = to(&w.rdr);
+                                far = (a, if port == 0 { far.1 } else { port.to_be() });
+                            }
+                            live.iter().any(|st| {
+                                let keys = [0, 1].map(|i| st.key[i].get().unwrap());
+                                let is = keys.map(|k| {
+                                    let end = |i: usize| (addr(&k.addr[i], k.af), k.port[i]);
+                                    (k.af, k.proto) == (af, pd.proto)
+                                        && end(src) == (near.0, port)
+                                        && end(dst) == far
+                                });
+                                let afto = keys[0].af != keys[1].af;
+                                if rdr {
+                                    is[usize::from(dir == PF_IN)]
+                                } else {
+                                    afto && dir == PF_OUT && (is[0] || is[1])
+                                }
+                            })
+                        })
+                    };
+                    let old = (addr(&pd.ndaddr, af), pd.ndport);
+                    let new = (addr(&kd.ndaddr, af), kd.ndport);
+                    let other = match refused {
+                        [1, 0] => held(true, old).then_some("the old destination"),
+                        [0, 1] if kd.naf != kd.af => None,
+                        [0, 1] if held(true, new) => Some("the new destination"),
+                        [0, 1] => held(false, new).then_some("a state of af-to"),
+                        _ => None,
+                    };
+                    if let Some(other) = other {
+                        let (v, st, sent, by) = if refused == [1, 0] {
+                            (lz, sm.is_some(), &lz_sent, "this copy")
+                        } else {
+                            (v, got.st.is_some(), &sent, "the kernel")
+                        };
+                        assert_eq!((v, st, sent.len()), (PF_DROP, false, 0), "{what}: {by}");
+                        *held_by.entry(other).or_insert(0) += 1;
+                        made.extend(got.st.clone());
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
                     made.extend(got.st.clone());
 
                     // Which rule decided: none for the default one.
@@ -15164,6 +15239,9 @@ mod tests {
                         // An answer to it is the state's, on the wire's side or by `af-to`; or
                         // both cannot be in the table.
                         let is = |st: &kp::PfStateRef| {
+                            if usize::from(st.timeout()) == PFTM_UNLINKED {
+                                return false;
+                            }
                             let keys = [0, 1].map(|i| st.key[i].get().unwrap());
                             let [wire, stack] = keys.map(|k| {
                                 let ends = [0, 1].map(|i| (addr(&k.addr[i], k.af), k.port[i]));
@@ -15415,6 +15493,10 @@ mod tests {
                 "{hopped} {families} {late} {reused}"
             );
             assert!(turned > 20 && alone > 5, "{turned} {alone}");
+            assert!(
+                held_by.len() == 3 && held_by.values().all(|&n| n > 2),
+                "{held_by:?}"
+            );
             // By chance an echo keeps its identifier, once in 65,535.
             assert!(own < 4, "{own} of {random}");
         }
