@@ -2498,6 +2498,7 @@ mod tests {
 
     #[test]
     fn enc_counts_it_shows_it_and_becomes_its_interface() {
+        testipsec::clock();
         let (_g, p) = ioctl_setup();
         let _t = testipsec::setup();
         testpf::answer(None);
