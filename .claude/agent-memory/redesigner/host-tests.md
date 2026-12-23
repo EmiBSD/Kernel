@@ -680,3 +680,5 @@ metadata:
 - `testutil::kernel_locked()` holds the kernel lock for a test's scope; `testfs::name_in_buffer` gives a componentname what namei leaves (the buffer and `HASBUF`).
 - `testutil::printf_count_here` counts a line this test thread logged: the way to prove a DIAGNOSTIC log line without another test's output.
 - To find which caller broke an assertion inside `kassert!`/`kpanic`, run the test binary itself: `RUST_BACKTRACE=1 target/debug/deps/kernel-<hash> --exact <test>`; no cargo, no lock.
+- (N8, diag fixtures) A test that asserts a task of `systqmp` is `pending()` races with the queue's thread, which exists once any test of the process called `taskq_init_once`: hold the queue with `base::task::systqmp_hold()` (alone it passes for ever; about 1 failure in 3,000 runs under load, and once in a whole run).
+- (N8, diag fixtures) A flake of isolation is reproduced by many copies of the test binary at once with a two-test filter, one of them the test that starts the thread; under the machine lock, since it loads every core.
