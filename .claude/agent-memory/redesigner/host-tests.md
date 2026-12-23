@@ -608,3 +608,4 @@ metadata:
 - (N8.6d) `gettime()` of a test is whatever the clock tests left (1,700,000,000 or 0): a fixture that exports a time sets the field itself, never takes the default.
 - (N8.6d) A test fixture's lookup that takes a reference (`pf_tagname2tag`, `gettdb`) used twice in two asserts leaks one: bind it once, assert, give it back.
 - (N8.6d) A ddb function that wants the net lock asks `netlock::write_held()` before `NETLOCK.try_read()`: the stopped process may be the writer, and `try_read` of one's own write is `panic(9)`, as `try_lock` of one's own mutex.
+- (N8.6c2b) A fixture that calls `testipsec::setup()` calls `testipsec::clock()` first, before the wheel's lock and `MEMORY`: `nd6::tests::setup` takes the clock's lock and then `MEMORY`, and a filtered run (time still 0) hung on it; the whole suite seldom shows it.

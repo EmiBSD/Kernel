@@ -831,3 +831,4 @@ metadata:
 - `docs/OPENBSD_BUGS.md`'s totals are counted from the Status column (split at a `|` with no backslash before it): the sum of two branches' own lines was one off after two merges (N8.3).
 - A script that waits for the machine lock sets its `EXIT` trap after its `mkdir` succeeds: stopped while it waits, it must not remove the owner's lock (N8.3).
 - A `pub(crate)` function called only under a feature that is off warns `dead_code` in the kernel that boots, and only there: before handing back, `just cargo check -p kernel` with no feature besides the tests' ones (N8.5j).
+- (N8.6c2b) A hold script's stall watch reads the running step's log only (any fresh log hides a hang), ends the tree by `pgrep -P` recursively (a job is not its own process group in a script), frees the lock in a trap on EXIT, INT and TERM, and is tried on a dummy lock before it queues.
