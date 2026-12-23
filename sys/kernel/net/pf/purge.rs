@@ -139,6 +139,7 @@ pub fn pf_remove_state(w: &mut StWrite<'_>, st: &PfStateRef) {
     if stack.is_some_and(|k| i32::from(k.proto) == IPPROTO_TCP) {
         pf_set_protostate(st, PF_PEER_BOTH, TCPS_CLOSED as u8);
     }
+    st.end_half_open();
     pf_unwire_limiters(w.pf_mut(), st);
 
     TREE_ID.remove(&mut **w, st);
@@ -504,6 +505,7 @@ pub(crate) mod teststate {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::AtomicBool;
     use std::vec::Vec;
 
     use sysdefs::net::pfvar::{
@@ -512,7 +514,7 @@ mod tests {
     };
     use sysdefs::net::socket::AF_INET;
     use sysdefs::netinet::ip::IP_MF;
-    use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_TIME_WAIT};
+    use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_SYN_SENT, TCPS_TIME_WAIT};
 
     use super::*;
     use crate::base::task::task_del;
@@ -867,6 +869,64 @@ mod tests {
         drop(PF_PURGE.lock().take());
         drop(rule);
         assert_eq!(nouts(), nout);
+    }
+
+    /// A state counts in `states_halfopen` no more once it is removed, whatever a peer's update
+    /// that had found it writes in it meanwhile (`docs/OPENBSD_BUGS.md` 908).
+    #[test]
+    fn a_removed_state_is_half_open_no_more() {
+        const SYN: u8 = TCPS_SYN_SENT as u8;
+        let _t = setup();
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let none = open();
+        let made = || {
+            let st = state(&kif, &rule, None, &[], 100);
+            st.src.state.set(SYN);
+            insert(&st, key(1), key(2)).unwrap();
+            assert_eq!(open(), none + 1);
+            st
+        };
+
+        // The last word is the peer's.
+        let st = made();
+        st.uncount_half_open();
+        assert_eq!(open(), none + 1);
+        for _ in 0..2 {
+            st.end_half_open();
+            assert_eq!(open(), none);
+        }
+        drop(st);
+        end_all();
+        assert_eq!(open(), none);
+
+        // The updates of a peer, as they come, beside the removal.
+        for _ in 0..200 {
+            let st = made();
+            let over = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let writer = s.spawn(|| {
+                    let mut n = 0;
+                    while !over.load(Ordering::Relaxed) {
+                        let _g = st.mtx_enter();
+                        st.src.state.set(SYN);
+                        st.uncount_half_open();
+                        n += 1;
+                    }
+                    n
+                });
+                for _ in 0..50 {
+                    core::hint::spin_loop();
+                }
+                remove(&st);
+                over.store(true, Ordering::Relaxed);
+                writer.join().unwrap()
+            });
+            assert_eq!(open(), none);
+            drop(st);
+            end_all();
+        }
+        assert_eq!(open(), none);
     }
 
     /// The states against a map: connections come, meet others on either key, close, are

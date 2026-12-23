@@ -88,8 +88,8 @@
 //!   way) compares that key's family as absent where the C would read through NULL; the
 //!   C reaches that read only when the wire test fails, which it does not for such a state.
 //! - A half open TCP state counts in `states_halfopen` from its insertion, however it came,
-//!   until it is established or closed, once ([`PfState::count_half_open`],
-//!   [`PfState::uncount_half_open`]). The C counts it before the steps that may fail, never
+//!   until it is established or closed, or over, once ([`PfState::count_half_open`],
+//!   [`PfState::uncount_half_open`], [`PfState::end_half_open`]). The C counts it before the steps that may fail, never
 //!   counts an image in, and takes out by the creator alone (`docs/OPENBSD_BUGS.md` 908,
 //!   930).
 //!

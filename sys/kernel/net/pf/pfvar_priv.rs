@@ -703,10 +703,16 @@ impl PfState {
     /// once, whoever asks and however often. `pf_set_protostate` asks, and so must whoever
     /// writes the source's `state` in another way (pfsync's updates), after it.
     pub fn uncount_half_open(&self) {
-        if self.half_open.load(Ordering::Relaxed)
-            && !self.is_half_open()
-            && self.half_open.swap(false, Ordering::Relaxed)
-        {
+        if self.half_open.load(Ordering::Relaxed) && !self.is_half_open() {
+            self.end_half_open();
+        }
+    }
+
+    /// Takes the state out of `states_halfopen` whatever its peers are, if it still counts
+    /// there: `pf_remove_state`'s, for a state that is over. A peer's update that had found the
+    /// state may write it half open again as it ends, and nobody looks at it after that.
+    pub(super) fn end_half_open(&self) {
+        if self.half_open.swap(false, Ordering::Relaxed) {
             PF_STATUS.states_halfopen.fetch_sub(1, Ordering::Relaxed);
         }
     }
