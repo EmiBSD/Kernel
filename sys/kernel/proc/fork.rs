@@ -97,7 +97,9 @@
 //!   the directories, before the memory and more sleeps, and the flag comes earlier still. A
 //!   sibling's `chroot(2)` meanwhile leaves a child outside the new root with what was written
 //!   inside it (1023), and a `mount(2)`, which moves every process of that list off a directory
-//!   it covers, leaves one below the mount (1026).
+//!   it covers, leaves one below the mount (1026). So is whether it has its session's
+//!   terminal (`PS_CONTROLT`), which the C reads before the memory: a child kept the terminal
+//!   that a sibling's `TIOCNOTTY` or `setsid(2)` had given up meanwhile (1047).
 //! - A new process gets the limits, the routing table, the nice value and `kbind(2)`'s address
 //!   and cookie that its parent has once the memory is made: the limits and `kbind(2)`'s two
 //!   words in the hold of `ps_mtx` that reads the promises. The C copies them first, and the
@@ -595,7 +597,12 @@ fn process_new<G: ProcGlue>(
 /// `process_new`'s copy of `parent` into `pr`, the memory last: a sibling of the forking thread
 /// may restrict the process at any time before that and write its memory after. So what
 /// restricts it is not read here but in [`process_show`]: the credentials the child has
-/// meanwhile are the forking thread's, and it has no descriptors and no limits.
+/// meanwhile are the forking thread's, and it has no descriptors, no limits and no terminal.
+///
+/// Two restrictions are copied here all the same, since no sibling can add one during a fork:
+/// the names of `unveil(2)`, whose call waits until the forking thread is back at the kernel's
+/// edge (all but `unveil(NULL, NULL)`, whose lock is read in `process_show`), and the pins of
+/// `pinsyscalls(2)`, which refuses a process with a second thread.
 fn process_copy<G: ProcGlue>(
     p: Pin<&Thread<G>>,
     pr: &ProcessRef<G>,
@@ -631,18 +638,8 @@ fn process_copy<G: ProcGlue>(
     // copy unveil if unveil is active: the names now, the vnodes once nothing sleeps any more
     unveil_copy_names(parent, pr);
 
-    // PS_FLAGS_INHERITED_ON_FORK come with what each of them says (process_show).
-    let ctty = {
-        let r = klock::reader();
-        parent.session(&r).is_some_and(|s| !s.ttyvp.is_none())
-    };
-    if ctty {
-        pr.ps_flags.fetch_or(
-            parent.ps_flags.load(Ordering::Relaxed) & PS_CONTROLT,
-            Ordering::Relaxed,
-        );
-    }
-
+    // PS_FLAGS_INHERITED_ON_FORK and PS_CONTROLT come with what each of them says
+    // (process_show).
     drop(pr.ps_pin.replace(PinTable::duplicate(&parent.ps_pin)));
     drop(
         pr.ps_libcpin
@@ -737,7 +734,8 @@ fn process_show<G: ProcGlue>(
     // The directories and the unveils' vnodes, in the hold of the kernel lock that lists the
     // process: a mount replaces the first and an unmount takes the second in every process on
     // allprocess, and must not find this one missing. With them, whether the process is
-    // chrooted and whether its unveils are locked.
+    // chrooted, whether its unveils are locked and whether it has its session's terminal:
+    // nothing sleeps from here until it joins its parent's group, so they are of one session.
     let mut w = klock::witness();
     if flags & FORK_SHAREFILES == 0 {
         fdcopy_dirs(&w, parent.fd(), pr.fd());
@@ -746,6 +744,12 @@ fn process_show<G: ProcGlue>(
         parent.ps_flags.load(Ordering::Relaxed) & PS_CHROOT,
         Ordering::Relaxed,
     );
+    if parent.session(&w).is_some_and(|s| !s.ttyvp.is_none()) {
+        pr.ps_flags.fetch_or(
+            parent.ps_flags.load(Ordering::Relaxed) & PS_CONTROLT,
+            Ordering::Relaxed,
+        );
+    }
     unveil_copy_vnodes(&w, parent, pr);
 
     // Force visibility of all of the above changes
@@ -1776,6 +1780,40 @@ mod tests {
             let child = forked(p, pid + 3, flags | FORK_SHAREFILES, |_| ());
             assert!(ptr::eq(child.fd(), p.fd()) && chrooted(child));
             assert_eq!((above.usecount(), root.usecount()), (2, 3));
+        }
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1047, fixed: a sibling's `TIOCNOTTY` (or `setsid(2)`, which clears
+    /// the same flag) that lands before the memory is made is the child's: it has no terminal.
+    /// The C's child has it still. Without the call the child has its parent's, if the session
+    /// has one.
+    #[test]
+    fn a_child_has_no_terminal_its_process_had_given_up() {
+        let (_g, p) = forking(707);
+        let pr = p.process();
+        let controlt = |t: T| t.process().ps_flags.load(Ordering::Relaxed) & PS_CONTROLT != 0;
+        crate::proc::enternewpgrp(
+            p.process_ref(),
+            crate::proc::pgrp_alloc::<Kg>(()),
+            Some(crate::proc::session_alloc::<Kg>()),
+        );
+        for (i, flags) in FORKS.into_iter().enumerate() {
+            let pid = 860 + 10 * i as Pid;
+            let terminal = |vp| {
+                let r = klock::reader();
+                pr.session(&r).unwrap().ttyvp.set(vp);
+            };
+            pr.ps_flags.fetch_or(PS_CONTROLT, Ordering::SeqCst);
+
+            terminal(None);
+            assert!(!controlt(forked(p, pid, flags, |_| ())), "no terminal");
+            terminal(Some(directory())); // any vnode: nothing uses it
+            assert!(controlt(forked(p, pid + 1, flags, |_| ())), "its parent's");
+            let child = forked(p, pid + 2, flags, |pr| {
+                pr.ps_flags.fetch_and(!PS_CONTROLT, Ordering::SeqCst);
+            });
+            assert!(!controlt(child), "given up");
+            terminal(None);
         }
     }
 
