@@ -201,11 +201,12 @@
 //!   `KernelMapper::map_device` (`sys/hal/dev/mmio.rs`), which refuses managed frames.
 
 use core::ops::Deref;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::current::pmap::{Backend, PmapMd, PvHead};
 use crate::assert::hal_panic;
 use crate::cpu::intr::IPL_VM;
+use crate::cpu::trap::EXEC_SEED_BYTES;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::mmio::DevCache;
 use crate::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -329,7 +330,15 @@ pub struct Pmap {
     pub(crate) pages: OnceStatic<&'static dyn PhysPages>,
     /// The machine's part (`pm_mtx` and the tables, the root's address, arm64's ASID, ...).
     pub(crate) md: PmapMd,
+    /// The process's machine secret (arm64: the pointer authentication keys,
+    /// `pm_ap{ia,da,ib,db,ga}key`, low then high, in the C's order), zero until its exec, the
+    /// kernel pmap's for ever. `Relaxed`: its writer is the process's one thread, and a CPU
+    /// that loads the pmap after it is ordered by the switch.
+    keys: [AtomicU64; EXEC_SEED_WORDS],
 }
+
+/// The words of [`Pmap`]'s machine secret.
+const EXEC_SEED_WORDS: usize = EXEC_SEED_BYTES / 8;
 
 impl Pmap {
     /// The kernel pmap around the backend's `md`, for the backend's static (the provider is
@@ -339,6 +348,7 @@ impl Pmap {
             stats: PmapStatistics::new(),
             pages: OnceStatic::new(),
             md,
+            keys: [const { AtomicU64::new(0) }; EXEC_SEED_WORDS],
         }
     }
 
@@ -362,6 +372,18 @@ impl Pmap {
     /// user pmap of the thread running the EFI call with interrupts off, alive for that call.
     pub fn as_ptr(&self) -> *const Pmap {
         self
+    }
+
+    /// The machine secret's words, for the machine's code that loads them.
+    #[inline]
+    pub(crate) fn exec_keys(&self) -> [u64; EXEC_SEED_WORDS] {
+        core::array::from_fn(|i| self.keys[i].load(Ordering::Relaxed))
+    }
+
+    /// [`Pmap::exec_keys`] for the host's tests: no kernel image can read a process's secret.
+    #[cfg(not(target_os = "none"))]
+    pub fn exec_seed_words(&self) -> [u64; EXEC_SEED_WORDS] {
+        self.exec_keys()
     }
 
     /// The first address this pmap may not map (`VM_MAXUSER_ADDRESS` for a user pmap; arm64's
@@ -1203,6 +1225,7 @@ fn create_with(
         stats,
         pages: OnceStatic::new(),
         md,
+        keys: [const { AtomicU64::new(0) }; EXEC_SEED_WORDS],
     };
     // A fresh cell: the set cannot fail.
     let _ = pmap.pages.set(pages);

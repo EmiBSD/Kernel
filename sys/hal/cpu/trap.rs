@@ -430,6 +430,10 @@ pub(crate) fn have_debugger() -> bool {
     DEBUGGER.is_set()
 }
 
+/// The bytes of a process's machine secret, drawn at each exec: arm64's five pointer
+/// authentication keys of two words.
+pub const EXEC_SEED_BYTES: usize = 80;
+
 /// `PROC_PC(p)` of the running thread: the user program counter of its trap frame
 /// (`pcb_tf`; the instruction after the `svc` during a system call), 0 for a thread with
 /// none. The running thread's alone: no other thread's frame is read from this CPU.
