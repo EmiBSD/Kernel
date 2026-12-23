@@ -579,14 +579,16 @@ fn pfr_gcd(mut m: u16, mut n: u16) -> u16 {
     n
 }
 
-/// `pfr_initialize`: the entries' and the counters' pools (the tables' is made with the
-/// anchors', `pf_pools_init`). A second call leaves them as they are.
-pub fn pfr_initialize() -> Result<(), Errno> {
+/// `pfr_initialize`: the tables', the entries' and the counters' pools. A second call leaves
+/// them as they are.
+pub(crate) fn pfr_initialize() -> Result<(), Errno> {
+    made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
     let names = ["pfrke_plain", "pfrke_route", "pfrke_cost"];
     for (pl, name) in PFR_KENTRY_PL.iter().zip(names) {
         made(pl.init_recorded(IPL_SOFTNET, 0, name))?;
     }
     made(PFR_KCOUNTERS_PL.init(IPL_SOFTNET, 0, "pfrkcounters"))?;
+    pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
     pf_pool_limit_set(
         PF_LIMIT_TABLE_ENTRIES,
         &PFR_KENTRY_PL[usize::from(PFRKE_PLAIN)],

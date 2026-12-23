@@ -343,7 +343,7 @@ pub(crate) fn pf_set_protostate(st: &PfState, which: i32, newstate: u8) {
 
 /// `pf_state_list_insert`: `st` at the state list's tail, the list's reference parked (the
 /// C's `pf_state_ref`), under the list's ends lock (`pfs_mtx`).
-pub fn pf_state_list_insert(st: &PfStateRef) {
+pub(crate) fn pf_state_list_insert(st: &PfStateRef) {
     PoolArc::park(st);
     let mut ends = PF_STATE_LIST_MTX.lock();
     PF_STATE_LIST.insert_tail(&mut ends, st.as_pin());
@@ -353,7 +353,10 @@ pub fn pf_state_list_insert(st: &PfStateRef) {
 /// (`links`, the C's `rw_assert_wrlock`) and its ends lock; the list's reference given
 /// back, the last handle returned when it was the last (the C's `pf_state_unref`), for the
 /// caller to drop once it no longer reads `st`.
-pub fn pf_state_list_remove(links: &mut WriteWitness<'_>, st: &PfState) -> Option<PfStateRef> {
+pub(crate) fn pf_state_list_remove(
+    links: &mut WriteWitness<'_>,
+    st: &PfState,
+) -> Option<PfStateRef> {
     {
         let mut ends = PF_STATE_LIST_MTX.lock();
         PF_STATE_LIST.remove(links, &mut ends, st);
@@ -567,7 +570,7 @@ pub(crate) fn pf_state_key_isvalid(sk: Option<&PfStateKey>) -> bool {
 /// directions, linked to each other, each slot holding a handle of the other, under the
 /// state lock shared (`w`). A slot linked already keeps its key, which must be the one
 /// given (the C's `KASSERT(old_reverse == skrev)` and `== sk`, on the slot's value).
-pub fn pf_state_key_link_reverse<W: Witness + ?Sized>(
+pub(crate) fn pf_state_key_link_reverse<W: Witness + ?Sized>(
     w: &W,
     sk: &PfStateKeyRef,
     skrev: &PfStateKeyRef,

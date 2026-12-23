@@ -253,32 +253,33 @@ pub(crate) static IPSEC_KEEP_INVALID: AtomicI32 =
 
 /// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds
 /// (`net.inet.ip.ipsec-expire-acquire`).
-pub static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
+pub(crate) static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
 
 /// \[a\] `encdebug`: IPsec's messages, of a kernel with `option ENCDEBUG` only
 /// (`net.inet.ip.encdebug`).
 pub(crate) static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
 
 /// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy (`net.inet.ip.ipsec-pfs`).
-pub static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
+pub(crate) static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
 
 /// \[a\] `ipsec_soft_allocations`: flows/SA before renegotiation
 /// (`net.inet.ip.ipsec-soft-allocs`).
-pub static IPSEC_SOFT_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
+pub(crate) static IPSEC_SOFT_ALLOCATIONS: AtomicI32 =
+    AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
 
 /// \[a\] `ipsec_exp_allocations`: num. of flows/SA before it expires
 /// (`net.inet.ip.ipsec-allocs`).
 pub(crate) static IPSEC_EXP_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
 
 /// \[a\] `ipsec_soft_bytes`: bytes/SA before renegotiation (`net.inet.ip.ipsec-soft-bytes`).
-pub static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
+pub(crate) static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
 
 /// \[a\] `ipsec_exp_bytes`: num of bytes/SA before it expires (`net.inet.ip.ipsec-bytes`).
 pub(crate) static IPSEC_EXP_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
 
 /// \[a\] `ipsec_soft_timeout`: seconds/SA before renegotiation
 /// (`net.inet.ip.ipsec-soft-timeout`).
-pub static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
+pub(crate) static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
 
 /// \[a\] `ipsec_exp_timeout`: seconds/SA before it expires (`net.inet.ip.ipsec-timeout`).
 pub(crate) static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);

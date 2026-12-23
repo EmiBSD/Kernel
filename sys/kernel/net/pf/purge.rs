@@ -482,16 +482,20 @@ pub(crate) mod teststate {
         pf_remove_state(&mut pf.state_write(), st);
     }
 
-    /// Ends every state of the list.
-    pub(crate) fn end_all() {
-        for st in listed() {
+    /// Ends every state of the list; how many there were.
+    pub(crate) fn end_all() -> usize {
+        let left = listed();
+        for st in &left {
             let mut links = PF_STATE_LIST_RWL.write();
             let mut pf = pf_lock();
             let mut w = pf.state_write();
-            pf_remove_state(&mut w, &st);
-            pf_free_state(w.pf_mut(), &mut links, &st);
+            pf_remove_state(&mut w, st);
+            pf_free_state(w.pf_mut(), &mut links, st);
         }
+        let n = left.len();
+        drop(left);
         none();
+        n
     }
 }
 /* </CODE> */

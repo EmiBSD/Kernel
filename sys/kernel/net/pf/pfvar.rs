@@ -186,8 +186,12 @@ use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
 use crate::net::pf::delay::PF_PKTDELAY_PL;
 use crate::net::pf::pf_table::PfrRadix;
-use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
+use crate::net::pf::pfvar_priv::{
+    CACHELINESIZE, PF_LOCK, PF_SOURCE_PL, PF_SOURCELIM_PL, PF_STATE_ITEM_PL, PF_STATE_KEY_PL,
+    PF_STATE_LINK_PL, PF_STATE_PL, PF_STATELIM_PL, PfWrite,
+};
 use crate::net::pf::src_node::pf_init_threshold;
+use crate::net::pf::tag::pf_tag_init;
 
 /// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
 pub(super) const M_PF: i32 = 6;
@@ -1599,31 +1603,36 @@ pub(crate) fn made(r: Result<(), Errno>) -> Result<(), Errno> {
     }
 }
 
-/// `pfattach`'s `pool_init`s of this file's pools (the state's are `pfvar_priv`'s, the
-/// tags' `tag`'s, the kifs' `pfi_initialize`'s), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
-/// `pfr_initialize`'s and `pf_normalize_init`'s that the objects here need. A second call
-/// leaves them as they are.
+/// The fifteen `pool_init`s that `pfattach` writes itself (`pf_ioctl.c:203-233`), in its order,
+/// which `vmstat -m` shows: each pool is listed as it was made. Each is at `IPL_SOFTNET`. A
+/// second call leaves them as they are.
 pub fn pf_pools_init() -> Result<(), Errno> {
     made(PF_RULE_PL.init_recorded(IPL_SOFTNET, 0, "pfrule"))?;
     made(PF_SRC_TREE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrctr"))?;
     made(PF_SN_ITEM_PL.init(IPL_SOFTNET, 0, "pfsnitem"))?;
+    made(PF_STATE_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstate", CACHELINESIZE))?;
+    made(PF_STATE_KEY_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstkey", CACHELINESIZE))?;
+    made(PF_STATE_ITEM_PL.init(IPL_SOFTNET, 0, "pfstitem"))?;
     made(PF_RULE_ITEM_PL.init(IPL_SOFTNET, 0, "pfruleitem"))?;
     made(PF_QUEUE_PL.init_recorded(IPL_SOFTNET, 0, "pfqueue"))?;
-    made(PF_ANCHOR_PL.init_recorded(IPL_SOFTNET, 0, "pfanchor"))?;
-    made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
-    made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
-    made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    pf_tag_init()?;
     made(PF_PKTDELAY_PL.init_recorded(IPL_SOFTNET, 0, "pfpktdelay"))?;
+    made(PF_ANCHOR_PL.init_recorded(IPL_SOFTNET, 0, "pfanchor"))?;
+
+    made(PF_STATELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfstlim"))?;
+    made(PF_SOURCELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfsrclim"))?;
+    made(PF_SOURCE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrc"))?;
+    made(PF_STATE_LINK_PL.init(IPL_SOFTNET, 0, "pfslink"))?;
+
+    pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
     pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_NODE_LIMIT);
-    pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
     pf_pool_limit_set(PF_LIMIT_ANCHORS, &PfAnchorLimit);
     pf_pool_limit_set(PF_LIMIT_PKTDELAY_PKTS, &PF_PKTDELAY_PL);
     Ok(())
 }
 
-/// `pf_pool_limits[i].pp`, the C's static initialiser: set once by the pool's owner (this
-/// file's, `pfvar_priv`'s, and the fragments', table entries' and delays' slices); a second
-/// call keeps the first.
+/// `pf_pool_limits[i].pp`, the C's static initialiser: set once by who makes the pool; a
+/// second call keeps the first.
 pub(crate) fn pf_pool_limit_set(i: usize, pp: &'static dyn PfLimitedPool) {
     if PF_POOL_LIMITS[i].pp.set(pp).is_err() {
         // Set already, by an earlier `pfattach` of the tests: the same pool.

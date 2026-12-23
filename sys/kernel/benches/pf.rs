@@ -89,16 +89,17 @@ use kernel::net::pf::hdr::pf_setup_pdesc;
 use kernel::net::pf::link::PfInp;
 use kernel::net::pf::pd::PfPdesc;
 use kernel::net::pf::pf_if::pfi_attach_ifnet;
+use kernel::net::pf::pf_ioctl::pf_attach_pools;
 use kernel::net::pf::pf_ruleset::{pf_init_ruleset, pf_main_ruleset};
 use kernel::net::pf::pf_syncookies::{pf_syncookie_validate, pf_syncookies_init};
-use kernel::net::pf::pf_table::{pfr_initialize, pfr_match_addr, pfr_update_stats};
+use kernel::net::pf::pf_table::{pfr_match_addr, pfr_update_stats};
 use kernel::net::pf::pf_table_ioctl::{PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_lookup_table};
 use kernel::net::pf::pf_test::pf_test;
 use kernel::net::pf::pfvar::{
     PF_RULE_PL, PF_STATUS, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
-    pf_pools_init, pf_rule_link,
+    pf_rule_link,
 };
-use kernel::net::pf::pfvar_priv::{PfStateKey, pf_lock, pf_state_pools_init};
+use kernel::net::pf::pfvar_priv::{PfStateKey, pf_lock};
 use kernel::net::pf::purge::{PF_PURGE_STATES_COLLECT, pf_purge_expired_states};
 use kernel::net::pf::rule::{
     PF_DEFAULT_RULE, pf_calc_skip_steps, pf_default_rule_init, pf_rm_rule,
@@ -348,9 +349,8 @@ fn pf4(a: [u8; 4]) -> PfAddr {
 
 /// One active table of 1,000 /24s, 10.0.0.0/24 .. 10.3.231.0/24, that keeps counters.
 fn fill(mut t: PfrTable) -> Result<i32, Errno> {
-    pf_pools_init()?;
+    pf_attach_pools()?;
     pf_init_ruleset()?;
-    pfr_initialize()?;
     pfr_add_tables(&PfrBuf::Kernel(&mut [t]), 1, 0)?;
     let mut addrs: Vec<PfrAddr> = (0..NETS)
         .map(|i| {
@@ -524,7 +524,7 @@ fn network() -> (&'static Ifnet, PfRuleRef) {
     testutil::kernel_maps_install();
     mbinit(&NMBCLUST);
     if_test_reset();
-    let ready = pf_state_pools_init().and_then(|()| pf_default_rule_init(&mut pf_lock()));
+    let ready = pf_attach_pools().and_then(|()| pf_default_rule_init(&mut pf_lock()));
     if ready.is_err() {
         fail("no pools or no rule");
     }

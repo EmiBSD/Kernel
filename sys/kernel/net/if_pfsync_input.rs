@@ -877,7 +877,9 @@ mod tests {
         shortest(act).unwrap_or(of_none)
     }
 
-    /// pf runs, and lets out what pfsync itself sends: these tests are of what pfsync hears.
+    /// pf runs, and lets out what pfsync itself sends. It judges nothing that pfsync hears
+    /// either: these tests enter at `pfsync_input4`, past `ip_input`'s `pf_test`. The real
+    /// verdict on both is smoke-pfsync's.
     fn pf_runs() {
         testverdict::answer(Some(Box::new(|_, _, _, m| (PF_PASS, Some(m)))));
         PF_STATUS.running.set(1);

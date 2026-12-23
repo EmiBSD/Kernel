@@ -421,6 +421,8 @@ fn pool_recycles() -> bool {
 
 /// Each pool's last high-water mark and whether its cache was asked for, by the pool's name.
 static POOL_KNOBS: Mutex<BTreeMap<&'static str, (u32, bool)>> = Mutex::new(BTreeMap::new());
+/// The names of the pools made, in the order of their first making ([`pools_made`]).
+static POOLS_MADE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 // The registration contract: a fresh block of the pool's size, page-aligned (which covers any
 // item alignment up to a page; `create` refuses more), the caller's alone.
@@ -538,6 +540,15 @@ impl Malloc for TestMalloc {
     }
 }
 
+/// Notes a new pool of the name `wchan`.
+fn pool_made(wchan: &'static str) {
+    lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+    let mut made = lock(&POOLS_MADE);
+    if !made.contains(&wchan) {
+        made.push(wchan);
+    }
+}
+
 /// The pool allocator double.
 struct TestPools;
 
@@ -553,7 +564,7 @@ impl PoolBackend for TestPools {
         if align > TEST_PAGE {
             return None;
         }
-        lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+        pool_made(wchan);
         Some(Box::leak(Box::new(TestPool {
             size: size.max(1),
             nout: AtomicU64::new(0),
@@ -579,7 +590,7 @@ impl PoolBackend for TestPools {
         if align > TEST_PAGE {
             return None;
         }
-        lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+        pool_made(wchan);
         Some(Box::leak(Box::new(TestPool {
             size: size.max(1),
             nout: AtomicU64::new(0),
@@ -1264,6 +1275,12 @@ pub fn pool_knobs(wchan: &str) -> Option<(u32, bool)> {
     lock(&POOL_KNOBS).get(wchan).copied()
 }
 
+/// The names of the process's pools as they were made, each at its first making: the order
+/// `vmstat -m` has on the machine.
+pub fn pools_made() -> Vec<&'static str> {
+    lock(&POOLS_MADE).clone()
+}
+
 /// Makes this thread see `cold || panicstr` as `cold` says (the sleeps' early return).
 pub fn set_cold(cold: bool) {
     COLD.with(|c| c.set(cold));
@@ -1404,10 +1421,11 @@ pub fn km_map_calls() -> u32 {
 /// alone.
 pub static MEMORY: Mutex<()> = Mutex::new(());
 
-/// A test failed while it held [`MEMORY`], since the last [`a_holder_failed`].
+/// A test panicked while it held [`MEMORY`], since the last [`a_holder_failed`]: one that failed,
+/// or a `should_panic` one.
 static A_HOLDER_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a test failed while it held [`MEMORY`] since this was last asked: what it did not put
+/// Whether a test panicked while it held [`MEMORY`] since this was last asked: what it did not put
 /// back (pf's states, on trees that lend no way to forget them) is still there. By the holder.
 #[cfg(test)]
 pub(crate) fn a_holder_failed() -> bool {

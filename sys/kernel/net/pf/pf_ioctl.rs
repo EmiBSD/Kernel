@@ -154,7 +154,7 @@ use crate::net::pf::ioctl_state::{
     states_get, states_kill, table_ioctl,
 };
 use crate::net::pf::pf_if::{pfi_initialize, pfi_update_status, pfi_xcommit};
-use crate::net::pf::pf_norm::{pf_frag_lock, pf_normalize_init};
+use crate::net::pf::pf_norm::{pf_frag_lock, pf_normalize_init, pf_normalize_pools_init};
 use crate::net::pf::pf_osfp::{pf_osfp_add, pf_osfp_flush, pf_osfp_get, pf_osfp_initialize};
 use crate::net::pf::pf_ruleset::{
     dpfprintf, is_main, pf_find_ruleset, pf_init_ruleset, pf_remove_if_empty_ruleset,
@@ -169,13 +169,12 @@ use crate::net::pf::pfvar::{
     M_PF, PF_ANCHORS, PF_POOL_LIMITS, PF_STATUS, PfAnchor, PfAnchorRef, PfName, PfRuleEntries,
     PfRulesetQ, cstr, made, pf_pool_limits_init, pf_pools_init,
 };
-use crate::net::pf::pfvar_priv::{PfWrite, pf_lock, pf_state_pools_init};
+use crate::net::pf::pfvar_priv::{PfWrite, pf_lock};
 use crate::net::pf::purge::{PF_PURGE_STATES_TO, PF_PURGE_TASK, PF_PURGE_TO, pf_purge_init};
 use crate::net::pf::rule::{
     PF_DEFAULT_TIMEOUT, pf_calc_skip_steps, pf_default_rule_init, pf_default_timeout_set,
     pf_rm_rule,
 };
-use crate::net::pf::tag::pf_tag_init;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::{gettime, getuptime};
 use crate::vm::km::request_pages;
@@ -1232,7 +1231,7 @@ fn limit_set(pl: &mut PfiocLimit) -> Result<(), Errno> {
     let i = limit_index(pl.index)?;
     let _w = pf_lock();
     let pool = &PF_POOL_LIMITS[i];
-    // `pf_pools_init` registers every pool before there is a device to open.
+    // `pf_attach_pools` registers every pool before there is a device to open.
     let pp = pool.pp.get().ok_or(Errno::EINVAL)?;
     if pp.nout() > u64::from(pl.limit) {
         return Err(Errno::EBUSY);
@@ -1253,6 +1252,20 @@ pub fn pf_sysctl(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     rdstruct(req, bytes_of(from_ref(&pfs)))
 }
 
+/// `pfattach`'s pools, each made where the C makes it: `vmstat -m` lists the pools in the order
+/// they were made in. A second call leaves them as they are.
+///
+/// It must not be the first call at the same time as another first one (`pfi_initialize`'s rule);
+/// pf's boot and the tests that hold the memory's lock are one thread each.
+pub fn pf_attach_pools() -> Result<(), Errno> {
+    pf_pools_init()?;
+    made(hfsc_initialize())?;
+    pfr_initialize()?;
+    pfi_initialize();
+    pf_osfp_initialize()?;
+    pf_normalize_pools_init()
+}
+
 /// `pfattach`: pf's pools with their limits, its lists' first objects and its settings, once, at
 /// boot, before `/dev/pf` can be opened. A pool that cannot be made is `panic(9)`: nothing here
 /// would work.
@@ -1262,13 +1275,7 @@ pub fn pfattach<G: ProcGlue>(_num: i32) {
             kpanic(format_args!("pfattach: {what}: error {e:?}"));
         }
     };
-    must("pools", pf_pools_init());
-    must("state pools", pf_state_pools_init());
-    must("tag pool", pf_tag_init());
-    must("hfsc", made(hfsc_initialize()));
-    must("tables", pfr_initialize());
-    pfi_initialize();
-    must("fingerprints", pf_osfp_initialize());
+    must("pools", pf_attach_pools());
     pf_syncookies_init();
 
     for i in [PF_LIMIT_STATES, PF_LIMIT_ANCHORS] {
@@ -2581,6 +2588,52 @@ mod tests {
         pfattach::<G>(1);
         assert_eq!(labels(""), ["r"]);
         clear("");
+    }
+
+    /// `vmstat -m` lists the pools as they were made: pf's in the C's order (`pf_ioctl.c:203-239`,
+    /// `pf_table.c:231-240`, `pf_osfp.c:303-306`, `pf_norm.c:155-162`). The interfaces' come
+    /// before them all, since the first interface makes them; here the kifs' has a pool too, which
+    /// the C `malloc`s.
+    #[test]
+    fn the_pools_are_made_in_the_order_of_the_c() {
+        let _t = testpf::setup();
+        let want = [
+            "pfrule",
+            "pfsrctr",
+            "pfsnitem",
+            "pfstate",
+            "pfstkey",
+            "pfstitem",
+            "pfruleitem",
+            "pfqueue",
+            "pftag",
+            "pfpktdelay",
+            "pfanchor",
+            "pfstlim",
+            "pfsrclim",
+            "pfsrc",
+            "pfslink",
+            "pfrktable",
+            "pfrke_plain",
+            "pfrke_route",
+            "pfrke_cost",
+            "pfrkcounters",
+            "pfosfpen",
+            "pfosfp",
+            "pffrent",
+            "pffrnode",
+            "pffrag",
+            "pfstscr",
+        ];
+        let made = crate::testutil::pools_made();
+        let of = |names: &[&str]| -> Vec<&str> {
+            made.iter().copied().filter(|n| names.contains(n)).collect()
+        };
+        assert_eq!(of(&want), want);
+        // hfsc's two are between `pfslink` and `pfrktable` in the C. A test of hfsc's own that
+        // ran before pf's first has made them already, so here their own order alone is certain.
+        assert_eq!(of(&["hfscintsc", "hfscclass"]), ["hfscclass", "hfscintsc"]);
+        assert_eq!(of(&["pfikif", "pfiaddrpl"]), ["pfiaddrpl", "pfikif"]);
     }
 
     #[test]
