@@ -159,6 +159,10 @@ impl<G: ProcGlue> Drop for CoreVnode<G> {
 }
 
 /// `struct coredump_iostate`: a core file being written.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct coredump_iostate's io_* names so the C can be grepped"
+)]
 pub struct CoredumpIostate<'a, G: ProcGlue> {
     /// `io_proc`: the dumping thread.
     io_proc: &'a Thread<G>,
