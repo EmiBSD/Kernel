@@ -1664,7 +1664,8 @@ mod tests {
     }
 
     /// The kernel's `ipsec_protoff` (`kernel::netinet::ipsec_input`, unwired until N8.7)
-    /// against this one: random chains, every offset a caller may ask for.
+    /// against this one: random chains, every offset a caller may ask for. But for a fragment
+    /// header, whose reserved byte this one takes for a length (docs/OPENBSD_BUGS.md, row 950).
     #[test]
     fn the_kernel_s_protoff_does_the_same() {
         let _g = setup();
@@ -1689,6 +1690,12 @@ mod tests {
                     h[1] = rnd(3) as u8;
                 }
             }
+            // Any of these bytes may be read as the number of a header.
+            for b in &mut exts {
+                if i32::from(*b) == IPPROTO_FRAGMENT {
+                    *b = IPPROTO_ESP as u8;
+                }
+            }
             let m = packet(kinds[rnd(3) as usize], &exts);
             for af in [AF_INET, AF_INET6].map(i32::from) {
                 // Up to the last header, behind which the packet has 16 bytes.
@@ -1702,6 +1709,1133 @@ mod tests {
             m_freem(Some(m));
         }
         assert!(found > 500, "{found}");
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "inet6")]
+mod ipsec_diff {
+    // The kernel's input processing (`kernel::netinet::ipsec_input`, unwired until N8.7)
+    // against this file's, which runs the image: the same random packets given to the same
+    // SAs come out as the same bytes, flags and tags, for the same protocol, with the same
+    // counters and marks on the SAs. The transform is a double on both sides, since the real
+    // ones have their own tests. The one difference left in is `ip6_plen` behind extension
+    // headers (docs/OPENBSD_BUGS.md, row 710), undone before the comparison. Then the ICMP
+    // messages, about ESP in UDP and about ESP and AH, the policy checks of what came in, and
+    // the sysctls. Goes with this file.
+
+    use std::cell::Cell;
+    use std::vec::Vec;
+
+    use hal::cpu::intr::IPL_SOFTNET;
+    use hal::mem::pool::{PR_WAITOK, PoolArc};
+    use hal::sync::netlock::{NetReader, NetWriter, lend_detached};
+    use hal::user::UserPtr;
+    use kernel::base::sysctl::SysctlReq;
+    use kernel::net::if_var::{Cloner as _, Ifnet};
+    use kernel::net::ipsec_hooks::SpdError as KSpdError;
+    use kernel::net::mbuf::{self as nm, MBUFPL, MbufBox};
+    use kernel::net::mbuf2::{m_tag_first, m_tag_next};
+    use kernel::net::proto::{CtlArg, Protocol, SockaddrView};
+    use kernel::netinet::ip_ipsp as ki;
+    use kernel::netinet::ip_spd as kspd;
+    use kernel::netinet::ipsec_input as native;
+    use sysdefs::netinet::ip_ipsp::TdbIdent as KTdbIdent;
+
+    use super::*;
+    use crate::crypto::xform::{auth_hash_hmac_sha1_96, enc_xform_aes};
+    use crate::kern::uipc_mbuf::{m_adj, m_copyback, m_freem};
+    use crate::netinet::in_::IPPROTO_HOPOPTS;
+    use crate::netinet::in_proto::INETSW;
+    use crate::netinet::ip_input::tests::bytes;
+    use crate::netinet::ip_ipip::{ipe4_attach, ipe4_init, ipe4_zeroize};
+    use crate::netinet::ip_ipsp::{
+        IPSP_DENY, IPSP_IPSEC_DONTACQ, IPSP_IPSEC_REQUIRE, IPSP_IPSEC_USE, IPSP_PERMIT, IpsecId,
+        IpsecIds, IpsecLevel, IpsecPolicy, SENT_IP4, SENT_IP6, SENT_LEN, SockaddrEncap, XF_ESP,
+        Xformsw, ipsp_reset, puttdb, tdb_alloc,
+    };
+    use crate::netinet::ip_spd::{spd_reset, spd_table_add, spd_table_mut};
+    use crate::netinet::ipsec_output::ipsec_diff::{
+        chain, legacy_marks, legacy_stats, locked, marks, random, since, stats, su4, su6, wire,
+        writing,
+    };
+    use crate::netinet6::in6::tests::a6;
+    use crate::sys::malloc::M_WAITOK;
+    use crate::sys::mbuf::M_DONTWAIT;
+    use crate::sys::socket::PF_KEY;
+
+    const INET: i32 = AF_INET as i32;
+    const INET6: i32 = AF_INET6 as i32;
+
+    std::thread_local! {
+        /// Whether the double refuses its next packet.
+        static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The protocol the eight bytes of the double's header name: the byte ESP has its padding's
+    /// at, for no SPI is there.
+    fn inner(sproto: i32, sec: &[u8; 8]) -> u8 {
+        sec[if sproto == IPPROTO_ESP { 4 } else { 0 }]
+    }
+
+    /// The double as `bsd`'s transform: takes the eight bytes out, writes the protocol they
+    /// name where theirs was named, and like the C's ends in [`ipsec_common_input_cb`].
+    fn double_input(
+        mp: &mut Option<&'static Mbuf>,
+        tdb: &'static Tdb,
+        skip: i32,
+        protoff: i32,
+        ns: Option<&mut Netstack>,
+    ) -> i32 {
+        let m = (*mp).unwrap();
+        if REFUSE.take() {
+            m_freemp(mp);
+            return IPPROTO_DONE;
+        }
+        let (mut head, mut sec) = (std::vec![0; skip as usize], [0; 8]);
+        m_copydata(m, 0, &mut head);
+        m_copydata(m, skip, &mut sec);
+        m_adj(m, 8);
+        m_copyback(m, 0, &head, M_DONTWAIT).unwrap();
+        let prot = inner(tdb.tdb_sproto.get().into(), &sec);
+        m_copyback(m, protoff, &[prot], M_DONTWAIT).unwrap();
+        ipsec_common_input_cb(mp, tdb, skip, protoff, ns)
+    }
+
+    static LEGACY: Xformsw = Xformsw {
+        xf_type: XF_ESP,
+        xf_flags: 0,
+        xf_name: "double",
+        xf_attach: ipe4_attach,
+        xf_init: ipe4_init,
+        xf_zeroize: ipe4_zeroize,
+        xf_input: double_input,
+        xf_output: None,
+    };
+
+    /// The double as the kernel's transform.
+    struct Double;
+
+    static DOUBLE: Double = Double;
+
+    impl ki::IpsecXform for Double {
+        fn xf_type(&self) -> u16 {
+            XF_ESP
+        }
+
+        fn init(
+            &self,
+            _: &mut NetWriter<'_>,
+            _: &ki::Tdb,
+            _: &ki::IpsecInit<'_>,
+        ) -> Result<(), Errno> {
+            Err(Errno::EINVAL)
+        }
+
+        fn zeroize(&self, _: &mut ki::TdbN) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn input(
+            &self,
+            mut m: MbufBox,
+            tdb: &ki::Tdb,
+            skip: i32,
+            protoff: i32,
+            net: &NetReader<'_>,
+        ) -> Option<MbufBox> {
+            if REFUSE.take() {
+                return None;
+            }
+            let (mut head, mut sec) = (std::vec![0; skip as usize], [0; 8]);
+            nm::m_copydata(&m, 0, &mut head);
+            nm::m_copydata(&m, skip, &mut sec);
+            nm::m_adj(&m, 8);
+            nm::m_copyback(&mut m, 0, &head, M_DONTWAIT).unwrap();
+            let prot = inner(tdb.n.get(net).tdb_sproto.into(), &sec);
+            nm::m_copyback(&mut m, protoff, &[prot], M_DONTWAIT).unwrap();
+            Some(m)
+        }
+
+        fn output(
+            &self,
+            _: MbufBox,
+            _: &ki::Tdb,
+            _: i32,
+            _: i32,
+            _: &NetReader<'_>,
+        ) -> Result<MbufBox, Errno> {
+            Err(Errno::EINVAL)
+        }
+    }
+
+    const PROTOCOLS: [i32; 3] = [IPPROTO_ESP, IPPROTO_AH, IPPROTO_IPCOMP];
+    /// The SPI of the SA of each protocol; IPComp's fits its 16 bits.
+    const SPI: u32 = 0x1234;
+
+    /// The far end and this one.
+    fn ends(af: i32) -> [SockaddrUnion; 2] {
+        if af == INET {
+            [su4([10, 0, 2, 2]), su4([10, 0, 2, 15])]
+        } else {
+            [su6(a6("fd00:77::2"), 0), su6(a6("fd00:77::1"), 0)]
+        }
+    }
+
+    /// The same SA on the tables of both sides.
+    fn pair(af: i32, sproto: i32, spi: u32) -> (&'static Tdb, PoolArc<ki::Tdb>) {
+        let [src, dst] = ends(af);
+        let a = tdb_alloc(0);
+        a.tdb_spi.set(spi.to_be());
+        a.tdb_sproto.set(sproto as u8);
+        a.tdb_src.set(src);
+        a.tdb_dst.set(dst);
+        puttdb(a);
+        let b = ki::tdb_alloc(0);
+        writing(|w| {
+            let n = b.n.get_mut(w);
+            n.tdb_spi = spi.to_be();
+            n.tdb_sproto = sproto as u8;
+            n.tdb_src = src;
+            n.tdb_dst = dst;
+            ki::puttdb(w, &b);
+        });
+        (a, b)
+    }
+
+    /// The same random marks, algorithms and flags for both of a [`pair`]; `taps` are the
+    /// units of each side's enc(4).
+    fn vary(rnd: &mut impl FnMut(u64) -> u64, a: &Tdb, b: &ki::Tdb, taps: [u32; 2]) {
+        let mut flags = 0;
+        for (f, n) in [
+            (TDBF_TUNNELING, 3),
+            (TDBF_UDPENCAP, 2),
+            (TDBF_INVALID, 32),
+            (TDBF_IFACE, 32),
+        ] {
+            if rnd(n) == 0 {
+                flags |= f;
+            }
+        }
+        let xf = rnd(32) != 0;
+        let enc = (rnd(3) != 0).then_some(&enc_xform_aes);
+        let auth = (rnd(3) != 0).then_some(&auth_hash_hmac_sha1_96);
+        let tag = [0, 7][rnd(2) as usize];
+        let post = u32::from(rnd(8) == 0);
+        let used = [0, 77][rnd(2) as usize];
+        // Its interface, or the unit of none.
+        let taps = if rnd(3) == 0 { [9; 2] } else { taps };
+
+        a.clr_flags(!0);
+        a.set_flags(flags);
+        a.tdb_xform.set(xf.then_some(&LEGACY));
+        a.tdb_encalgxform.set(enc);
+        a.tdb_authalgxform.set(auth);
+        a.tdb_tag.set(tag);
+        a.tdb_rdomain_post.set(post);
+        a.tdb_tap.set(taps[0]);
+        a.tdb_first_use.set(used as u64);
+        a.tdb_last_used.set(0);
+
+        b.lock().clr_flags(!0);
+        b.lock().set_flags(flags);
+        writing(|w| {
+            ki::tdb_set_tag(w, b, tag);
+            let n = b.n.get_mut(w);
+            n.tdb_xform = xf.then_some(&DOUBLE);
+            n.tdb_encalgxform = enc;
+            n.tdb_authalgxform = auth;
+            n.tdb_rdomain_post = post;
+            n.tdb_tap = taps[1];
+        });
+        b.tdb_first_use.store(used, Ordering::Relaxed);
+        b.tdb_last_used.store(0, Ordering::Relaxed);
+    }
+
+    /// A random packet of `sproto` for the SA `spi`: the bytes, `skip` and `protoff`.
+    fn any_packet(
+        rnd: &mut impl FnMut(u64) -> u64,
+        af: i32,
+        sproto: i32,
+        spi: u32,
+    ) -> (Vec<u8>, i32, i32) {
+        // Larger than IP allows, by little; in these the limit is the C's too: with no
+        // extension headers.
+        let giant = rnd(400) == 0;
+        let host = 15 + u8::from(rnd(16) == 0);
+        let (mut p, protoff);
+        if af == INET {
+            let opts = if giant { 0 } else { 4 * rnd(3) as usize };
+            p = std::vec![0; 20];
+            p[0] = 0x45 + (opts / 4) as u8;
+            p[4..6].copy_from_slice(&(rnd(1 << 16) as u16).to_be_bytes());
+            (p[8], p[9]) = (64, sproto as u8);
+            p[12..16].copy_from_slice(&[10, 0, 2, 2]);
+            p[16..20].copy_from_slice(&[10, 0, 2, host]);
+            p.resize(20 + opts, 1);
+            protoff = 9;
+        } else {
+            p = std::vec![0; 40];
+            (p[0], p[7]) = (0x60, 64);
+            p[8..24].copy_from_slice(&a6("fd00:77::2").s6_addr);
+            p[24..40].copy_from_slice(&a6("fd00:77::").s6_addr);
+            p[39] = host - 14;
+            let mut last = 6;
+            for _ in 0..if giant { 0 } else { rnd(3) } {
+                p[last] = [IPPROTO_HOPOPTS, IPPROTO_DSTOPTS][rnd(2) as usize] as u8;
+                last = p.len();
+                let words = rnd(3);
+                p.extend_from_slice(&[0, words as u8]);
+                p.resize(last + 8 * (words as usize + 1), 0);
+            }
+            p[last] = sproto as u8;
+            protoff = last as i32;
+        }
+        let skip = p.len();
+
+        let spi = if rnd(16) == 0 {
+            rnd(1 << 16) as u32
+        } else {
+            spi
+        };
+        let [a, b, c, d] = spi.to_be_bytes();
+        let prot = [IPPROTO_UDP as u8, IPPROTO_TCP as u8, 99][rnd(3) as usize];
+        p.extend_from_slice(&match sproto {
+            IPPROTO_ESP => [a, b, c, d, prot, 0, 0, 0],
+            IPPROTO_AH => [prot, 4, 0, 0, a, b, c, d],
+            _ => [prot, 0, c, d, 0, 0, 0, 0],
+        });
+        let data = if giant {
+            0xffff - 4 + rnd(9) as usize - if af == INET { 20 } else { 0 }
+        } else {
+            rnd(200) as usize
+        };
+        p.extend((0..data).map(|_| rnd(256) as u8));
+        // Cut anywhere, in a few.
+        if rnd(16) == 0 {
+            p.truncate(rnd(p.len().min(120) as u64 + 1) as usize);
+        }
+        (p, skip as i32, protoff)
+    }
+
+    /// What came out: the bytes, the flags, the tags, pf's tag, the routing table, the flags
+    /// of the checksums, and the interface, as the number of its place in `ifps`.
+    type Out = (
+        Vec<u8>,
+        u16,
+        Vec<(u16, Vec<u8>)>,
+        (u16, u32, u16, Option<usize>),
+    );
+
+    fn out(m: &Mbuf, ifps: [u32; 2]) -> Out {
+        let mut tags = Vec::new();
+        let mut t = m_tag_first(m);
+        while let Some(tag) = t {
+            tags.push((tag.m_tag_id.get(), tag.bytes().to_vec()));
+            t = m_tag_next(m, tag);
+        }
+        let ph = m.m_pkthdr();
+        let ifp = ifps.iter().position(|&i| i == ph.ph_ifidx.get());
+        let what = (
+            ph.pf.tag.get(),
+            ph.ph_rtableid.get(),
+            ph.csum_flags.get(),
+            ifp,
+        );
+        (bytes(m), m.m_flags().get(), tags, what)
+    }
+
+    /// The fixture, an interface, and the enc(4) of each side: units 1 and 2.
+    fn machine() -> (impl Sized, &'static Ifnet, [&'static Ifnet; 2]) {
+        let g = crate::netinet::ip_input::tests::setup();
+        ipsp_reset();
+        // Made once for the process: a later call's EBUSY leaves the pool as it is.
+        let _ = ki::TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
+        ki::tdb_test_reset();
+        assert_eq!(kernel::net::rtable::rtable_add(1), Ok(()));
+        let (ifp, _) = wire();
+        kernel_lock();
+        let made = crate::net::if_enc::enc_clone_create(&crate::net::if_enc::ENC_CLONER, 1);
+        assert_eq!(made, Ok(()));
+        assert_eq!(kernel::net::if_enc::ENC_CLONER.create(2), Ok(()));
+        kernel_unlock();
+        let encs = locked(|| {
+            [
+                enc_getif(0, 1).unwrap(),
+                lend_detached(|net| kernel::net::if_enc::enc_getif(&net.reader(), 0, 2)).unwrap(),
+            ]
+        });
+        (g, ifp, encs)
+    }
+
+    #[test]
+    fn the_same_packets_come_in_through_the_same_sas() {
+        let (_g, ifp, encs) = machine();
+        let wir = ifp.if_index.get();
+        let enc = encs.map(|e| e.if_index.get());
+        let mut rnd = random(0x6c2b);
+        let mut sas = Vec::new();
+        for af in [INET, INET6] {
+            for sproto in PROTOCOLS {
+                sas.push((af, sproto, pair(af, sproto, SPI)));
+            }
+        }
+
+        // How the packets ended: what came out, dropped; and with a checksum made here.
+        let mut ends = [0; 3];
+        let mbufs = MBUFPL.nout();
+        for i in 0..20_000 {
+            let (af, sproto, (a, b)) = &sas[rnd(6) as usize];
+            let (af, sproto) = (*af, *sproto);
+            vary(&mut rnd, a, b, [1, 2]);
+            let (p, skip, protoff) = any_packet(&mut rnd, af, sproto, SPI);
+            let encap = a.has_flags(TDBF_UDPENCAP) != (rnd(16) == 0);
+            let refuse = rnd(32) == 0;
+            let table = u32::from(rnd(16) == 0);
+            let before = if rnd(8) == 0 { M_COMP | M_AUTH } else { 0 };
+            let get = || {
+                let m = chain(&p);
+                m.m_flags().set(m.m_flags().get() | before);
+                m.m_pkthdr().ph_ifidx.set(wir);
+                m.m_pkthdr().ph_rtableid.set(table);
+                m
+            };
+            let what = || {
+                std::format!(
+                    "packet {i}: {} bytes {:02x?} {skip} {protoff} {af} {sproto} {encap} {:#x}",
+                    p.len(),
+                    &p[..p.len().min(120)],
+                    a.tdb_flags.get()
+                )
+            };
+            let passed = |ifp: &Ifnet| (ifp.if_ipackets().get(), ifp.if_ibytes().get());
+            let was = encs.map(passed);
+
+            REFUSE.set(refuse);
+            let counters = legacy_stats();
+            let mut mp = Some(get());
+            let theirs =
+                locked(|| ipsec_common_input(&mut mp, skip, protoff, af, sproto, encap, None));
+            let counted = since(&counters, &legacy_stats());
+            let mut left = mp.map(|m| {
+                let o = out(m, [wir, enc[0]]);
+                m_freem(m);
+                o
+            });
+            if let Some((bytes, ..)) = &mut left
+                && af == INET6
+            {
+                // Row 710: the C's length leaves the extension headers out.
+                let plen = u16::from_be_bytes([bytes[4], bytes[5]]) + (skip - 40) as u16;
+                bytes[4..6].copy_from_slice(&plen.to_be_bytes());
+            }
+
+            REFUSE.set(refuse);
+            let counters = stats();
+            let mut mp = Some(unpark(get()));
+            let ours = locked(|| {
+                lend_detached(|net| {
+                    native::ipsec_common_input(&mut mp, skip, protoff, af, sproto, encap, net)
+                })
+            });
+            REFUSE.set(false);
+            assert_eq!(ours, theirs, "{}", what());
+            assert_eq!(since(&counters, &stats()), counted, "{}", what());
+            let came = mp.map(|m| out(&m, [wir, enc[1]]));
+            assert_eq!(came, left, "{}", what());
+            assert_eq!(marks(b), legacy_marks(a), "{}", what());
+            let now = encs.map(passed);
+            let [x, y] = [0, 1].map(|i| (now[i].0 - was[i].0, now[i].1 - was[i].1));
+            assert_eq!(x, y, "{}", what());
+
+            match &came {
+                Some(_) => {
+                    ends[0] += 1;
+                    let fixed = encap && !a.has_flags(TDBF_TUNNELING) && ours != 99;
+                    ends[2] += u32::from(fixed);
+                }
+                None => ends[1] += 1,
+            }
+        }
+        assert!(
+            ends[0] > 8_000 && ends[1] > 3_000 && ends[2] > 1_000,
+            "{ends:?}"
+        );
+        assert_eq!(MBUFPL.nout(), mbufs, "no packet is kept");
+        close(sas.into_iter().map(|(_, _, pair)| pair).collect());
+    }
+
+    /// The SAs of both sides gone: `bsd`'s are this test's memory, the kernel's go back to the
+    /// process's pool.
+    fn close(sas: Vec<(&'static Tdb, PoolArc<ki::Tdb>)>) {
+        let (used, n) = (ki::TDB_POOL.nout(), sas.len() as u64);
+        writing(|w| {
+            for (_, b) in &sas {
+                ki::tdb_set_tag(w, b, 0);
+                ki::tdb_delete(w, b);
+            }
+        });
+        locked(|| drop(sas));
+        assert_eq!(ki::TDB_POOL.nout() + n, used, "the kernel's SAs went back");
+        ki::tdb_test_reset();
+        ipsp_reset();
+    }
+
+    // Every SA sends to one port, the one the messages are about: `bsd`'s copy asks for none
+    // (docs/OPENBSD_BUGS.md, row 714), and there the kernel's learns nothing of another.
+    #[test]
+    fn the_same_messages_teach_the_same_sas_in_udp() {
+        let _g = machine();
+        let mut rnd = random(0x7c2b);
+        // Five for ESP and one for AH, taken here for what goes out, since the messages are
+        // about what was sent.
+        let sas: Vec<_> = (0..6u32)
+            .map(|i| {
+                let (a, b) = pair(INET, if i == 5 { IPPROTO_AH } else { IPPROTO_ESP }, SPI + i);
+                (a, b)
+            })
+            .collect();
+        let mut learnt = 0;
+        for i in 0..4_000 {
+            // As key management gave it, or `udpencap_port`.
+            let port = [0, 4500, 40000][rnd(3) as usize];
+            writing(|w| {
+                for (_, b) in &sas {
+                    b.n.get_mut(w).tdb_udpencap_port = htons(port);
+                }
+            });
+            let port = if port == 0 { 4500 } else { port };
+            for (a, b) in &sas {
+                vary(&mut rnd, a, b, [1, 2]);
+                a.tdb_mtu.set(0);
+                a.tdb_mtutimeout.set(0);
+                b.tdb_mtu.store(0, Ordering::Relaxed);
+                b.tdb_mtutimeout.store(0, Ordering::Relaxed);
+            }
+            // The message: 8 bytes, then the header it returns and 8 bytes more.
+            let mut icmp = std::vec![3, 4, 0, 0, 0, 0];
+            icmp.extend_from_slice(&(rnd(1500) as u16).to_be_bytes());
+            icmp.extend_from_slice(&[0x45, 0, 0, 0, 0, 0, 0, 0, 64, IPPROTO_UDP as u8, 0, 0]);
+            icmp.extend_from_slice(&[10, 0, 2, 2]);
+            icmp.extend_from_slice(&[10, 0, 2, 15 + u8::from(rnd(8) == 0)]);
+            icmp.extend((0..8).map(|_| rnd(256) as u8));
+            let to = icmp.len() - 6;
+            icmp[to..to + 2].copy_from_slice(&(port ^ 1).to_be_bytes());
+            let rdomain = u32::from(rnd(16) == 0);
+            locked(|| lend_detached(|net| native::udpencap_ctlinput(rdomain, &icmp, net)));
+            for (_, b) in &sas {
+                assert_eq!(b.tdb_mtu.load(Ordering::Relaxed), 0, "another port");
+            }
+            icmp[to..to + 2].copy_from_slice(&port.to_be_bytes());
+            if rnd(8) == 0 {
+                // Cut anywhere but inside the ports, which `bsd`'s does not read.
+                let len = rnd(icmp.len() as u64) as usize;
+                icmp.truncate(if len < to + 2 { len.min(27) } else { len });
+            }
+            locked(|| {
+                udpencap_ctlinput(rdomain, &icmp);
+                lend_detached(|net| native::udpencap_ctlinput(rdomain, &icmp, net));
+            });
+            for (a, b) in &sas {
+                let ours = (
+                    b.tdb_mtu.load(Ordering::Relaxed),
+                    b.tdb_mtutimeout.load(Ordering::Relaxed),
+                );
+                let theirs = (a.tdb_mtu.get(), a.tdb_mtutimeout.get() as i64);
+                assert_eq!(ours, theirs, "message {i}: {rdomain} {icmp:02x?}");
+                learnt += u32::from(ours.0 != 0);
+            }
+        }
+        assert!(learnt > 1_000, "{learnt}");
+        close(sas);
+    }
+
+    /// What an SA of each side learnt from a message: the MTU, and until when.
+    fn learnt(a: &Tdb, b: &ki::Tdb) -> [(u32, i64); 2] {
+        [
+            (a.tdb_mtu.get(), a.tdb_mtutimeout.get() as i64),
+            (
+                b.tdb_mtu.load(Ordering::Relaxed),
+                b.tdb_mtutimeout.load(Ordering::Relaxed),
+            ),
+        ]
+    }
+
+    /// `second` comes in before `first` and goes out after it, on both sides (`SADB_X_GRPSPIS`).
+    fn bundle(first: &(&'static Tdb, PoolArc<ki::Tdb>), second: &(&'static Tdb, PoolArc<ki::Tdb>)) {
+        first.0.tdb_onext.set(tdb_ref(Some(second.0)));
+        second.0.tdb_inext.set(tdb_ref(Some(first.0)));
+        writing(|w| ki::tdb_bundle(w, &first.1, &second.1)).unwrap();
+    }
+
+    // The messages as `pr_ctlinput` gives them, through `bsd`'s row of the protocol. The one
+    // difference is where AH's SPI is read (docs/OPENBSD_BUGS.md, row 711): both of the words
+    // it can be read from hold it.
+    #[test]
+    fn the_same_messages_teach_the_same_sas() {
+        let _g = machine();
+        let mut rnd = random(0x8c2b);
+        let sas = [
+            (IPPROTO_ESP, SPI),
+            (IPPROTO_ESP, SPI + 1),
+            (IPPROTO_AH, SPI),
+            (IPPROTO_AH, SPI + 1),
+            (IPPROTO_IPCOMP, SPI),
+        ]
+        .map(|(sproto, spi)| pair(INET, sproto, spi));
+        // IPComp inside ESP inside AH: what one is told, those before it are.
+        bundle(&sas[4], &sas[0]);
+        bundle(&sas[0], &sas[2]);
+        let discovery = ip_mtudisc.load(Ordering::Relaxed);
+
+        let mut taught = [0; 3];
+        for i in 0..16_000 {
+            for (a, b) in &sas {
+                vary(&mut rnd, a, b, [1, 2]);
+                a.tdb_mtu.set(0);
+                a.tdb_mtutimeout.set(0);
+                b.tdb_mtu.store(0, Ordering::Relaxed);
+                b.tdb_mtutimeout.store(0, Ordering::Relaxed);
+            }
+            let sproto = [IPPROTO_ESP, IPPROTO_AH][rnd(2) as usize];
+            // The message: 8 bytes, the header it returns with its options, and 8 bytes more.
+            let words = 5 + if rnd(3) == 0 { rnd(11) as u8 } else { 0 };
+            let version = if rnd(16) == 0 { 0x60 } else { 0x40 };
+            let mut icmp = std::vec![3, 4, 0, 0, 0, 0];
+            icmp.extend_from_slice(&(rnd(1500) as u16).to_be_bytes());
+            icmp.extend_from_slice(&[version | words, 0, 0, 0, 0, 0, 0, 0, 64, sproto as u8]);
+            icmp.extend_from_slice(&[0, 0, 10, 0, 2, 2]);
+            icmp.extend_from_slice(&[10, 0, 2, 15 + u8::from(rnd(8) == 0)]);
+            icmp.resize(8 + 4 * usize::from(words), 1);
+            let spi = (SPI + rnd(3) as u32).to_be_bytes();
+            icmp.extend_from_slice(&[spi, spi].concat());
+
+            let cmd = if rnd(8) == 0 {
+                rnd(22) as i32
+            } else {
+                PRC_MSGSIZE
+            };
+            let to = if rnd(16) == 0 {
+                su6(a6("fd00:77::1"), 0)
+            } else {
+                su4([10, 0, 2, 15])
+            };
+            let sa = SockaddrView::new(to.sa_bytes()).unwrap();
+            let arg = if rnd(16) == 0 {
+                CtlArg::None
+            } else {
+                CtlArg::Ip(&icmp)
+            };
+            let rdomain = u32::from(rnd(16) == 0);
+            ip_mtudisc.store(i32::from(rnd(16) != 0), Ordering::Relaxed);
+
+            let row = INETSW.iter().find(|p| i32::from(p.pr_protocol) == sproto);
+            let theirs: &dyn Protocol<BsdProcGlue> = row.unwrap();
+            let ours = if sproto == IPPROTO_ESP {
+                native::esp4_ctlinput
+            } else {
+                native::ah4_ctlinput
+            };
+            locked(|| {
+                lend_detached(|net| {
+                    theirs.ctlinput(cmd, sa, rdomain, arg, net);
+                    ours(cmd, sa, rdomain, arg, net);
+                });
+            });
+            let mut n = 0;
+            for (a, b) in &sas {
+                let [x, y] = learnt(a, b);
+                assert_eq!(y, x, "message {i}: {cmd} {sproto} {rdomain} {icmp:02x?}");
+                n += usize::from(x.0 != 0);
+            }
+            taught[n.min(2)] += 1;
+        }
+        ip_mtudisc.store(discovery, Ordering::Relaxed);
+        assert!(taught.iter().all(|&n| n > 400), "{taught:?}");
+        close(sas.into_iter().collect());
+    }
+
+    /// The flow of a policy for the packets of `af` that come in, all or only those of TCP to
+    /// port 22: its addresses and their mask.
+    fn flow(af: i32, ssh: bool) -> [SockaddrEncap; 2] {
+        [false, true].map(|mask| {
+            let mut e = SockaddrEncap::new();
+            e.set_sen_len(SENT_LEN as u8);
+            e.set_sen_family(PF_KEY);
+            let of = |v: u8| if mask { 0xff } else { v };
+            let port = if mask { !0 } else { 22u16.to_be() };
+            if af == INET {
+                e.set_sen_type(SENT_IP4);
+                e.set_sen_direction(of(IPSP_DIRECTION_IN));
+                if ssh {
+                    e.set_sen_proto(of(IPPROTO_TCP as u8));
+                    e.set_sen_dport(port);
+                }
+            } else {
+                e.set_sen_type(SENT_IP6);
+                e.set_sen_ip6_direction(of(IPSP_DIRECTION_IN));
+                if ssh {
+                    e.set_sen_ip6_proto(of(IPPROTO_TCP as u8));
+                    e.set_sen_ip6_dport(port);
+                }
+            }
+            e
+        })
+    }
+
+    /// The same policy in the SPD of both sides, of no type yet.
+    fn policy(af: i32, ssh: bool) -> (&'static IpsecPolicy, PoolArc<ki::IpsecPolicy>) {
+        let [addr, mask] = flow(af, ssh);
+        let a: &'static IpsecPolicy = std::boxed::Box::leak(std::boxed::Box::default());
+        a.ipo_addr.set(addr);
+        a.ipo_mask.set(mask);
+        a.ipo_acquires.init();
+        locked(|| {
+            assert!(spd_table_add(0).is_some());
+            let added =
+                spd_table_mut(0)
+                    .unwrap()
+                    .add(&a.ipo_addr_key(), Some(&a.ipo_mask_key()), a);
+            assert!(added.is_ok());
+        });
+        crate::netinet::ip_ipsp::IPSEC_IN_USE.fetch_add(1, Ordering::Relaxed);
+
+        let n = ki::IpoN {
+            ipo_src: SockaddrUnion::new(),
+            ipo_dst: SockaddrUnion::new(),
+            ipo_flags: 0,
+            ipo_type: 0,
+            ipo_sproto: 0,
+            ipo_ids: None,
+        };
+        let b = kspd::IPSEC_POLICY_POOL
+            .get_homed(PR_WAITOK, || ki::IpsecPolicy::new(addr, mask, 0, n))
+            .unwrap();
+        writing(|w| kspd::ipsec_policy_insert(w, b.clone())).unwrap();
+        (a, b)
+    }
+
+    /// The same identities for both of a [`pair`]: what matters of them here is their number.
+    fn identify((a, b): &(&'static Tdb, PoolArc<ki::Tdb>), who: u8) {
+        let id = |who: &[u8]| ki::IpsecId::new(1, who, M_WAITOK).unwrap();
+        let ids = ki::IpsecIdsNew {
+            id_local: id(b"near"),
+            id_remote: id(&[who]),
+        };
+        let ids = ki::ipsp_ids_insert(ids, M_WAITOK).unwrap();
+        let nobody: &'static IpsecId = std::boxed::Box::leak(std::boxed::Box::default());
+        let theirs = IpsecIds::new(nobody.into(), nobody.into());
+        theirs.id_flow.set(ids.id_flow());
+        a.tdb_ids
+            .set(Some(std::boxed::Box::leak(std::boxed::Box::new(theirs))));
+        writing(|w| b.n.get_mut(w).tdb_ids = Some(ids));
+    }
+
+    /// What a check said, its number if it has one: `None` for a silent drop.
+    type Verdict = Result<u32, Option<Errno>>;
+
+    #[test]
+    fn the_same_policies_let_the_same_packets_in() {
+        let _g = machine();
+        // Made once for the process, as the SAs' pool.
+        let _ = kspd::IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy");
+        let _ = kspd::IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire");
+        kspd::spd_test_reset();
+        locked(spd_reset);
+        let policies = kspd::IPSEC_POLICY_POOL.nout();
+        let mbufs = MBUFPL.nout();
+        let mut rnd = random(0x9c2b);
+
+        // For each family, the SAs of a peer; IPComp's comes with ESP's (a bundle).
+        let sas: Vec<_> = [INET, INET6]
+            .iter()
+            .flat_map(|&af| PROTOCOLS.map(|sproto| pair(af, sproto, SPI)))
+            .collect();
+        for (i, of) in sas.chunks(3).enumerate() {
+            bundle(&of[2], &of[0]);
+            identify(&of[0], i as u8);
+        }
+        let flows = [INET, INET6].map(|af| [policy(af, false), policy(af, true)]);
+
+        // Let in, dropped in silence, refused; and with the number of its identities.
+        let mut said = [0; 4];
+        let mut cached = 0;
+        let (mut v6, mut named) = (0, true);
+        for i in 0..48_000 {
+            // Two packets for the same SAs and policies: the second finds what they remember.
+            let first = i % 2 == 0;
+            if first {
+                v6 = rnd(2) as usize;
+            }
+            let af = [INET, INET6][v6];
+            let mine = &sas[3 * v6..][..3];
+            if first {
+                for (a, b) in mine {
+                    vary(&mut rnd, a, b, [1, 2]);
+                    // `bsd`'s changed policy would keep the SA (docs/OPENBSD_BUGS.md, row 625).
+                    locked(|| crate::netinet::ip_ipsp::tdb_cleanspd(a));
+                }
+                named = true;
+            }
+            let esp_is_valid = !mine[0].0.has_flags(TDBF_INVALID);
+            let peer = |other: bool| match (af, other) {
+                (INET, false) => ends(af)[0],
+                (INET, true) => su4([10, 0, 2, 3]),
+                (_, false) => ends(af)[0],
+                (_, true) => su6(a6("fd00:77::3"), 0),
+            };
+            // The policies of the family, changed as `SADB_X_ADDFLOW` changes one.
+            for (a, b) in flows[v6].iter().filter(|_| first) {
+                // Never one of no family, which names a peer for `bsd` alone (row 627).
+                let gw = match (rnd(6), v6) {
+                    (0, _) => peer(true),
+                    (1, 0) => su4([255; 4]),
+                    (2, 0) => su4([0; 4]),
+                    (1 | 2, _) => su6(a6("::"), 0),
+                    _ => peer(false),
+                };
+                named &=
+                    [peer(true), peer(false)].map(|p| p.sa_bytes() == gw.sa_bytes()) != [false; 2];
+                let sproto = PROTOCOLS[rnd(3) as usize] as u8;
+                // One that requires an SA asks key management for it when there is none: only
+                // where there is one, for that arms a timeout.
+                let there = gw.sa_bytes() == peer(false).sa_bytes()
+                    && i32::from(sproto) == IPPROTO_ESP
+                    && esp_is_valid;
+                let ty = match rnd(8) {
+                    0 => IPSP_PERMIT,
+                    1 => IPSP_DENY,
+                    2 | 3 => IPSP_IPSEC_USE,
+                    4 | 5 => IPSP_IPSEC_DONTACQ,
+                    _ if there => IPSP_IPSEC_REQUIRE,
+                    _ => IPSP_IPSEC_DONTACQ,
+                };
+                a.ipo_dst.set(gw);
+                a.ipo_type.set(ty);
+                a.ipo_sproto.set(sproto);
+                a.ipo_last_searched.set(0);
+                writing(|w| {
+                    let n = b.n.get_mut(w);
+                    (n.ipo_dst, n.ipo_type, n.ipo_sproto) = (gw, ty, sproto);
+                    kspd::ipsec_policy_changed(w, b);
+                });
+            }
+
+            // The packet: its addresses, what follows them, and what opened it.
+            let proto = [
+                IPPROTO_TCP,
+                IPPROTO_UDP,
+                IPPROTO_ESP,
+                IPPROTO_IPV4,
+                IPPROTO_DSTOPTS,
+                99,
+            ][rnd(6) as usize];
+            // Where a policy names no peer, `bsd` takes another host's through the SA it
+            // remembers (row 628).
+            let (src, dst) = (peer(named && rnd(4) == 0), ends(af)[1]);
+            let mut p = if af == INET {
+                let mut p = std::vec![0; 20];
+                (p[0], p[9]) = (0x45, proto as u8);
+                p[12..16].copy_from_slice(&src.sin_addr().s_addr.to_ne_bytes());
+                p[16..20].copy_from_slice(&dst.sin_addr().s_addr.to_ne_bytes());
+                p
+            } else {
+                let mut p = std::vec![0; 40];
+                (p[0], p[6]) = (0x60, proto as u8);
+                p[8..24].copy_from_slice(&src.sin6_addr().s6_addr);
+                p[24..40].copy_from_slice(&dst.sin6_addr().s6_addr);
+                p
+            };
+            let mut hlen = p.len() as i32;
+            p.extend_from_slice(&[0, 80, 0, [22, 80][rnd(2) as usize], 1, 2, 3, 4]);
+            if rnd(16) == 0 {
+                // Never cut inside the addresses: a header is whole when a check is made.
+                p.truncate(hlen as usize + rnd(9) as usize);
+            }
+            if rnd(16) == 0 {
+                hlen = rnd(p.len() as u64 + 8) as i32;
+            }
+            let mut m = unpark(chain(&p));
+            m.m_pkthdr().ph_rtableid.set(u32::from(rnd(16) == 0));
+            if rnd(4) != 0 {
+                let a = mine[rnd(3) as usize].0;
+                let id = KTdbIdent {
+                    spi: a.tdb_spi.get() ^ u32::from(rnd(8) == 0),
+                    dst: a.tdb_dst.get(),
+                    proto: a.tdb_sproto.get(),
+                    _pad: [0; 3],
+                    rdomain: u32::from(rnd(16) == 0),
+                };
+                let len = size_of::<KTdbIdent>() as i32;
+                let mut t =
+                    kernel::net::mbuf2::m_tag_get(PACKET_TAG_IPSEC_IN_DONE, len, M_WAITOK).unwrap();
+                assert!(hal::mem::pod::put(t.data_mut(), 0, &id));
+                kernel::net::mbuf2::m_tag_prepend(&mut m, t);
+            }
+            let mut level = || rnd([1, 2, 5][i % 3]) as u8;
+            let levels = IpsecLevel {
+                sl_auth: level(),
+                sl_esp_trans: level(),
+                sl_esp_network: level(),
+                sl_ipcomp: level(),
+            };
+            let levels = (rnd(3) != 0).then_some(&levels);
+
+            let which = rnd(4);
+            let legacy = |e: SpdError| match e {
+                SpdError::Drop => None,
+                SpdError::Errno(e) => Some(e),
+            };
+            let new = |e: KSpdError| match e {
+                KSpdError::Drop => None,
+                KSpdError::Errno(e) => Some(e),
+            };
+            let theirs: Verdict = locked(|| match which {
+                0 => ipsec_forward_check(&m, hlen, af).map(|()| 0),
+                1 => ipsec_local_check(&m, hlen, proto, af).map(|()| 0),
+                2 => ipsec_input_check(&m, hlen, af, levels).map(|()| 0),
+                _ => ipsec_input_check_flow(&m, hlen, af, levels),
+            })
+            .map_err(legacy);
+            let ours: Verdict = locked(|| {
+                lend_detached(|net| match which {
+                    0 => native::ipsec_forward_check(&m, hlen, af, net).map(|()| 0),
+                    1 => native::ipsec_local_check(&m, hlen, proto, af, net).map(|()| 0),
+                    2 => native::spd_check_in(&m, af, hlen, levels, net).map(|()| 0),
+                    _ => native::spd_check_in_flow(&m, af, hlen, levels, net),
+                })
+            })
+            .map_err(new);
+            let what = std::format!("packet {i}: check {which} {af} {hlen} {p:02x?} {levels:?}");
+            assert_eq!(ours, theirs, "{what}");
+            // Each policy remembers the same SA.
+            for (a, b) in &flows[v6] {
+                let x = a.ipo_tdb.get();
+                let x = x.map(|t| sas.iter().position(|(a, _)| ptr::eq(*a, t)).unwrap());
+                let g = ki::IPO_TDB_MTX.lock();
+                let y = b.ipo_tdb.get(&g);
+                let y = y.map(|t| {
+                    sas.iter()
+                        .position(|(_, b)| ptr::eq(&raw const **b, t))
+                        .unwrap()
+                });
+                assert_eq!(y, x, "{what}");
+                cached += usize::from(x.is_some());
+            }
+            match ours {
+                Ok(id) => {
+                    said[0] += 1;
+                    said[3] += u32::from(id != 0);
+                }
+                Err(None) => said[1] += 1,
+                Err(Some(_)) => said[2] += 1,
+            }
+        }
+        assert!(
+            said.iter().all(|&n| n > 500) && cached > 5_000,
+            "{said:?} {cached}"
+        );
+        assert_eq!(MBUFPL.nout(), mbufs, "no packet is kept");
+
+        writing(|w| {
+            for (_, b) in flows.iter().flatten() {
+                kspd::ipsec_delete_policy(w, b).unwrap();
+            }
+        });
+        locked(|| drop(flows));
+        assert_eq!(kspd::IPSEC_POLICY_POOL.nout(), policies);
+        kspd::spd_test_reset();
+        locked(spd_reset);
+        close(sas);
+    }
+
+    /// A `*_sysctl` of each side, over the same request.
+    type Legacy = fn(&[i32], usize, &mut usize, usize, usize) -> Result<(), Errno>;
+    type Native = fn(&[i32], &mut SysctlReq<'_>) -> Result<(), Errno>;
+
+    const NODES: [(Legacy, Native); 4] = [
+        (ipsec_sysctl, native::ipsec_sysctl),
+        (esp_sysctl, native::esp_sysctl),
+        (ah_sysctl, native::ah_sysctl),
+        (ipcomp_sysctl, native::ipcomp_sysctl),
+    ];
+
+    /// The variables, one set for both sides.
+    fn variables() -> Vec<&'static AtomicI32> {
+        let tables = [
+            &IPSECCTL_VARS[..],
+            &ESPCTL_VARS,
+            &AHCTL_VARS,
+            &IPCOMPCTL_VARS,
+        ];
+        let vars = tables.iter().flat_map(|t| t.iter().map(|v| v.var));
+        vars.chain([&IPSEC_DEF_ENC, &IPSEC_DEF_AUTH, &IPSEC_DEF_COMP])
+            .collect()
+    }
+
+    /// Where the requests' memory is: no other test's.
+    const OLD: usize = kernel::testutil::USER_BASE + 0x3_4000;
+    const NEW: usize = OLD + 0x800;
+
+    #[test]
+    fn the_same_requests_read_and_write_the_same_variables() {
+        let _g = machine();
+        let mut rnd = random(0xac2b);
+        let vars = variables();
+        let read = || -> Vec<i32> { vars.iter().map(|v| v.load(Ordering::Relaxed)).collect() };
+        let write = |to: &[i32]| {
+            for (v, to) in vars.iter().zip(to) {
+                v.store(*to, Ordering::Relaxed);
+            }
+        };
+        let first = read();
+        let names: Vec<&[u8]> = [
+            &IPSEC_SYSCTL_ENC_ALGS[..],
+            &IPSEC_SYSCTL_AUTH_ALGS,
+            &IPSEC_SYSCTL_COMP_ALGS,
+        ]
+        .iter()
+        .flat_map(|t| t.iter().map(|a| a.name))
+        .collect();
+
+        let (mut done, mut changed) = (0, 0);
+        for i in 0..100_000 {
+            let node = rnd(4) as usize;
+            let (legacy, new) = NODES[node];
+            // `net.inet.ip` has IPsec's names from 12 to 27.
+            let leaf = match (node, rnd(16)) {
+                (_, 0) => rnd(40) as i32 - 2,
+                (0, _) => 11 + rnd(18) as i32,
+                _ => rnd(6) as i32,
+            };
+            let name = match rnd(32) {
+                0 => std::vec![],
+                1 => std::vec![leaf, 0],
+                _ => std::vec![leaf],
+            };
+            let value = match rnd(4) {
+                0 => (rnd(5) as i32 - 1).to_ne_bytes().to_vec(),
+                1 => (rnd(1 << 32) as u32).to_ne_bytes().to_vec(),
+                2 => (0..rnd(24)).map(|_| rnd(256) as u8).collect(),
+                // A name, in capitals or not, with its NUL or not.
+                _ => {
+                    let mut v = names[rnd(names.len() as u64) as usize].to_vec();
+                    if rnd(4) == 0 {
+                        v.make_ascii_uppercase();
+                    }
+                    v.resize(v.len() + rnd(3) as usize, 0);
+                    v
+                }
+            };
+            // The beginning of a name is one for `bsd` alone (docs/OPENBSD_BUGS.md, row 713).
+            let given = value.split(|b| *b == 0).next().unwrap();
+            let begins = |n: &&[u8]| {
+                n.get(..given.len())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(given))
+            };
+            let whole = |n: &&[u8]| n.eq_ignore_ascii_case(given);
+            if !given.is_empty() && names.iter().any(begins) && !names.iter().any(whole) {
+                continue;
+            }
+            // Always memory of the process or none: `bsd`'s host `copyout` faults for real.
+            let newp = match rnd(16) {
+                n if n < 9 => 0,
+                _ => NEW,
+            };
+            let oldp = match rnd(16) {
+                n if n < 4 => 0,
+                _ => OLD,
+            };
+            let room = [0, 3, 4, 8, 19, 20, 0x400, rnd(24) as usize][rnd(8) as usize];
+
+            // A structure of counters is each side's own: here only its size.
+            let stats = [13, 4, 2, 2][node];
+            let before = read();
+            let user = UserPtr::<u8>::new(OLD);
+            let ask = |f: &dyn Fn(&mut usize) -> Result<(), Errno>| {
+                write(&before);
+                user.copyout_slice(&[0xa5; 0x400]).unwrap();
+                UserPtr::<u8>::new(NEW).copyout_slice(&value).unwrap();
+                let mut len = room;
+                let r = f(&mut len);
+                let mut old = kernel::testutil::user_bytes(OLD, 0x400).unwrap();
+                if leaf == stats && r.is_ok() && oldp == OLD {
+                    old[..len].fill(0);
+                }
+                (r, len, old, read())
+            };
+            let theirs = ask(&|len| legacy(&name, oldp, len, newp, value.len()));
+            let ours = ask(&|oldlenp| {
+                let mut req = SysctlReq {
+                    oldp,
+                    oldlenp,
+                    newp,
+                    newlen: value.len(),
+                };
+                new(&name, &mut req)
+            });
+            assert_eq!(
+                ours, theirs,
+                "request {i}: {node} {name:?} {oldp:#x} {room} {newp:#x} {value:02x?}"
+            );
+            done += usize::from(ours.0.is_ok());
+            changed += usize::from(ours.3 != before);
+        }
+        write(&first);
+        assert!(done > 10_000 && changed > 2_000, "{done} {changed}");
+    }
+
+    #[test]
+    fn the_counters_are_in_the_same_places() {
+        let _g = machine();
+        let theirs = [
+            &IPSECCOUNTERS[..],
+            &ESPCOUNTERS,
+            &AHCOUNTERS,
+            &IPCOMPCOUNTERS,
+        ];
+        type Add = fn(usize, u64);
+        let ours: [Add; 4] = [
+            |c, n| ki::IPSEC_COUNTERS.add(c, n),
+            |c, n| kernel::netinet::ip_esp::ESPCOUNTERS.add(c, n),
+            |c, n| kernel::netinet::ip_ah::AHCOUNTERS.add(c, n),
+            |c, n| kernel::netinet::ip_ipcomp::IPCOMPCOUNTERS.add(c, n),
+        ];
+        for (node, stats) in [13, 4, 2, 2].into_iter().enumerate() {
+            let (legacy, new) = NODES[node];
+            let read = || {
+                let take = |r: Result<(), Errno>, len: usize| {
+                    assert_eq!((r, len), (Ok(()), 8 * theirs[node].len()));
+                    let b = kernel::testutil::user_bytes(OLD, len).unwrap();
+                    b.chunks(8)
+                        .map(|b| u64::from_ne_bytes(b.try_into().unwrap()))
+                        .collect::<Vec<_>>()
+                };
+                let mut len = 0x400;
+                let r = legacy(&[stats], OLD, &mut len, 0, 0);
+                let a = take(r, len);
+                let mut len = 0x400;
+                let mut req = SysctlReq {
+                    oldp: OLD,
+                    oldlenp: &mut len,
+                    newp: 0,
+                    newlen: 0,
+                };
+                let r = new(&[stats], &mut req);
+                [a, take(r, len)]
+            };
+            for c in 0..theirs[node].len() {
+                let was = read();
+                theirs[node][c].fetch_add(5, Ordering::Relaxed);
+                ours[node](c, 5);
+                let now = read();
+                for (was, now) in was.iter().zip(&now) {
+                    let moved: Vec<_> = (0..was.len()).filter(|&i| now[i] != was[i]).collect();
+                    assert_eq!(moved, [c], "{node}");
+                    assert_eq!(now[c] - was[c], 5, "{node} {c}");
+                }
+            }
+        }
     }
 }
 /* </TESTS> */

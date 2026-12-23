@@ -2016,7 +2016,7 @@ mod tests {
                     let b = bytes(m);
                     m_freem(m);
                     assert_eq!(prot, i32::from(b[9]));
-                    delivered(p, &b)
+                    delivered(p, &b, true)
                 });
                 assert!(got.is_some() || prot == IPPROTO_DONE);
                 (got, moved)
@@ -2039,7 +2039,7 @@ mod tests {
                     let m = park(m);
                     let b = bytes(m);
                     m_freem(m);
-                    delivered(p, &b)
+                    delivered(p, &b, false)
                 });
                 (got, moved)
             }
@@ -2066,10 +2066,25 @@ mod tests {
         }
 
         /// What `b`, the packet a transform gave back for `p`, brought: its headers are as they
-        /// came but for the protocol.
-        fn delivered(p: &[u8], b: &[u8]) -> (u8, Vec<u8>) {
+        /// came but for the protocol and, once `ipsec_common_input_cb` had it (`done`: the
+        /// running transform ends in it, the kernel's gives the packet back before), the length
+        /// and the checksum, which are then the packet's.
+        fn delivered(p: &[u8], b: &[u8], done: bool) -> (u8, Vec<u8>) {
             let hlen = hlen(p);
-            assert!(b[..9] == p[..9] && b[10..hlen] == p[10..hlen]);
+            let mut want = p[..hlen].to_vec();
+            want[9] = b[9];
+            if done {
+                want[2..4].copy_from_slice(&(b.len() as u16).to_be_bytes());
+                want[10..12].fill(0);
+                let words = want.chunks_exact(2);
+                let sum: u32 = words
+                    .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+                    .sum();
+                let sum = (sum & 0xffff) + (sum >> 16);
+                let sum = !((sum & 0xffff) + (sum >> 16)) as u16;
+                want[10..12].copy_from_slice(&sum.to_be_bytes());
+            }
+            assert_eq!(b[..hlen], want);
             (b[9], b[hlen..].to_vec())
         }
 

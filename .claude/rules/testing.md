@@ -124,15 +124,17 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
-   tests' turn, and (N8.6d) by `bsd`'s `pfkey_diff` under `testutil::MEMORY`; a test that also
-   takes a pf tag takes the tags' turn before both (`Fix::tagged` of `pfkeyv2`'s tests, or
-   `testipsec::clock()` and then `pf_tag_test_setup`);
+   tests' turn, and by `bsd`'s differential tests under `testutil::MEMORY`: (N8.6c2b)
+   `ipsec_diff` of `ipsec_input.rs`, (N8.6d) `pfkey_diff`; a test that also takes a pf tag takes
+   the tags' turn before both (`Fix::tagged` of `pfkeyv2`'s tests, or `testipsec::clock()` and
+   then `pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
    `testipsec::setup` before `tdb_test_reset` and (N8.6d) by `bsd`'s `pfkey_diff` before and after
    each test, `pub` under `doubles` for it; ip_spd's tests take the timeouts' lock
    (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
-   tests assert that the wheel is empty;
+   tests assert that the wheel is empty; and (N8.6c2b) by `bsd`'s `ipsec_diff` of
+   `ipsec_input.rs`, whose policies ask for no SA, before and after its own;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
    called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s

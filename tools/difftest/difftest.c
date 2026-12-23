@@ -3303,6 +3303,38 @@ t_raw(void)
 }
 
 /*
+ * A ruleset transaction that fails at its second rule, in the kernel (pfctl
+ * refuses a bad file itself): DIOCXBEGIN, a rule pf takes, one with no source
+ * address type (EINVAL), DIOCXROLLBACK, and the active rules counted again.
+ */
+static void
+pfioc_rollback(int fd)
+{
+	struct pfioc_trans trans;
+	struct pfioc_trans_e te;
+	struct pfioc_rule pr;
+
+	memset(&trans, 0, sizeof(trans));
+	memset(&te, 0, sizeof(te));
+	te.type = PF_TRANS_RULESET;
+	trans.size = 1;
+	trans.esize = sizeof(te);
+	trans.array = &te;
+	R("DIOCXBEGIN", ioctl(fd, DIOCXBEGIN, &trans));
+	memset(&pr, 0, sizeof(pr));
+	pr.ticket = te.ticket;
+	pr.rule.action = PF_PASS;
+	R("DIOCADDRULE good", ioctl(fd, DIOCADDRULE, &pr));
+	pr.rule.src.addr.type = PF_ADDR_NONE;
+	R("DIOCADDRULE no source type", ioctl(fd, DIOCADDRULE, &pr));
+	R("DIOCXROLLBACK", ioctl(fd, DIOCXROLLBACK, &trans));
+	memset(&pr, 0, sizeof(pr));
+	R("DIOCGETRULES after rollback", ioctl(fd, DIOCGETRULES, &pr));
+	printf("rules after rollback: %u\n", pr.nr);
+	R("DIOCXEND", ioctl(fd, DIOCXEND, &pr.ticket));
+}
+
+/*
  * pf(4)'s ioctl gate and a few of its answers (N8.0b, before pf moves): the
  * device opened read-write and read-only, the status, a rule fetched with
  * the ticket DIOCGETRULES gave and with a ticket no transaction has, a table
@@ -3356,6 +3388,7 @@ t_pfioc(void)
 	R("ro DIOCRADDTABLES dummy", ioctl(rfd, DIOCRADDTABLES, &io));
 	printf("dummy nadd: %d\n", io.pfrio_nadd);
 	close(rfd);
+	pfioc_rollback(fd);
 	close(fd);
 }
 
@@ -3762,6 +3795,431 @@ t_execlim(void)
 	write_file("inner", 0755, "#!/bin/sh\necho inner\n");
 	write_file("outer", 0755, "#!./inner\n");
 	R("execve script through a script", execve("outer", argv, envp));
+}
+
+/*
+ * PF_KEY again (N8.0b2, before IPsec moves): what `t_pfkey` does not send.
+ * Only errnos, states, counts and flags are printed.
+ */
+#ifndef IPSP_DIRECTION_OUT
+#define IPSP_DIRECTION_OUT	0x2
+#endif
+
+static struct sadb_sa *
+pk_sa(uint32_t spi, int replay, int flags)
+{
+	struct sadb_sa *sa;
+
+	sa = pk_add(sizeof(*sa));
+	sa->sadb_sa_len = sizeof(*sa) / 8;
+	sa->sadb_sa_exttype = SADB_EXT_SA;
+	sa->sadb_sa_spi = htonl(spi);
+	sa->sadb_sa_state = SADB_SASTATE_MATURE;
+	sa->sadb_sa_auth = SADB_X_AALG_SHA2_256;
+	sa->sadb_sa_encrypt = SADB_X_EALG_AES;
+	sa->sadb_sa_replay = replay;
+	sa->sadb_sa_flags = flags;
+	return sa;
+}
+
+/* Sends the message being built and reads the reply into `buf`; its errno, or -1. */
+static int
+pk_call(int s, char *buf, size_t size, ssize_t *np)
+{
+	struct sadb_msg *m = (struct sadb_msg *)pk.b;
+	ssize_t n;
+
+	m->sadb_msg_len = pk.len / 8;
+	if (write(s, pk.b, pk.len) == -1)
+		return errno;
+	if ((n = pk_wait(s, m->sadb_msg_type, m->sadb_msg_seq, buf, size,
+	    5000)) == 0)
+		return -1;
+	if (np != NULL)
+		*np = n;
+	return ((struct sadb_msg *)buf)->sadb_msg_errno;
+}
+
+static const char *
+pk_errname(int e)
+{
+	return e == 0 ? "0" : e == -1 ? "no reply" : ename(e);
+}
+
+static void
+pk_get(int s, uint32_t spi)
+{
+	char buf[8192];
+	struct sadb_sa *sa;
+	struct sadb_lifetime *lt;
+	ssize_t n;
+	int e;
+
+	pk_begin(SADB_GET, SADB_SATYPE_ESP);
+	pk_sa(spi, 0, 0);
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	e = pk_call(s, buf, sizeof(buf), &n);
+	printf("SADB_GET 0x%x: %s", spi, pk_errname(e));
+	if (e == 0) {
+		sa = (struct sadb_sa *)pk_ext(buf, n, SADB_EXT_SA);
+		if (sa != NULL)
+			printf(" state %d replay %d flags 0x%x", sa->sadb_sa_state,
+			    sa->sadb_sa_replay, sa->sadb_sa_flags);
+		lt = (struct sadb_lifetime *)pk_ext(buf, n,
+		    SADB_EXT_LIFETIME_HARD);
+		if (lt != NULL)
+			printf(" hard add %llu bytes %llu",
+			    (unsigned long long)lt->sadb_lifetime_addtime,
+			    (unsigned long long)lt->sadb_lifetime_bytes);
+		lt = (struct sadb_lifetime *)pk_ext(buf, n,
+		    SADB_EXT_LIFETIME_SOFT);
+		if (lt != NULL)
+			printf(" soft bytes %llu",
+			    (unsigned long long)lt->sadb_lifetime_bytes);
+	}
+	printf("\n");
+}
+
+static void
+pk_lifetime(uint16_t exttype, uint64_t bytes, uint64_t add)
+{
+	struct sadb_lifetime *lt;
+
+	lt = pk_add(sizeof(*lt));
+	lt->sadb_lifetime_len = sizeof(*lt) / 8;
+	lt->sadb_lifetime_exttype = exttype;
+	lt->sadb_lifetime_bytes = bytes;
+	lt->sadb_lifetime_addtime = add;
+}
+
+static void
+pk_update_msg(uint32_t spi, uint64_t hard, int keys)
+{
+	pk_begin(SADB_UPDATE, SADB_SATYPE_ESP);
+	pk_sa(spi, 64, SADB_X_SAFLAGS_TUNNEL);
+	pk_lifetime(SADB_EXT_LIFETIME_HARD, hard, 3600);
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	if (keys) {
+		pk_key(SADB_EXT_KEY_AUTH, 32, 0x5a);
+		pk_key(SADB_EXT_KEY_ENCRYPT, 16, 0xa5);
+	}
+}
+
+static void
+pk_flow(uint8_t type, int plen, const char *peer)
+{
+	struct sadb_protocol *sp;
+	struct in_addr mask;
+	char m[INET_ADDRSTRLEN];
+
+	pk_begin(type, SADB_SATYPE_ESP);
+	sp = pk_add(sizeof(*sp));
+	sp->sadb_protocol_len = sizeof(*sp) / 8;
+	sp->sadb_protocol_exttype = SADB_X_EXT_FLOW_TYPE;
+	sp->sadb_protocol_proto = SADB_X_FLOW_TYPE_REQUIRE;
+	sp->sadb_protocol_direction = IPSP_DIRECTION_OUT;
+	mask.s_addr = htonl(0xffffffffu << (32 - plen));
+	inet_ntop(AF_INET, &mask, m, sizeof(m));
+	pk_addr(SADB_X_EXT_SRC_FLOW, "10.67.0.0");
+	pk_addr(SADB_X_EXT_SRC_MASK, m);
+	pk_addr(SADB_X_EXT_DST_FLOW, "10.68.0.0");
+	pk_addr(SADB_X_EXT_DST_MASK, "255.255.0.0");
+	if (peer != NULL)
+		pk_addr(SADB_EXT_ADDRESS_DST, peer);
+}
+
+static void
+pk_flow_send(int s, const char *what, uint8_t type, int plen)
+{
+	char buf[8192];
+
+	pk_flow(type, plen, type == SADB_X_ADDFLOW ? "192.0.2.9" : NULL);
+	printf("%s /%d: %s\n", what, plen,
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+}
+
+/* One byte short of what the dump needs: the errno, and nothing written past it. */
+static void
+pk_short_dump(const char *name, int op)
+{
+	int mib[5] = { CTL_NET, PF_KEY, PF_KEY_V2, op, 0 };
+	size_t len = 0, i, shortlen;
+	unsigned char *p;
+	int r, past = 0;
+
+	if (sysctl(mib, 5, NULL, &len, NULL, 0) == -1) {
+		printf("%s size: -1 %s\n", name, ename(errno));
+		return;
+	}
+	if (len == 0) {
+		printf("%s: empty\n", name);
+		return;
+	}
+	if ((p = malloc(len + 256)) == NULL)
+		return;
+	memset(p, 0xee, len + 256);
+	shortlen = len - 1;
+	r = sysctl(mib, 5, p, &shortlen, NULL, 0);
+	printf("%s one byte short: %s", name, r == -1 ? ename(errno) : "0");
+	for (i = len - 1; i < len + 256; i++)
+		past += p[i] != 0xee;
+	printf(", past the end %s\n", past ? "written" : "untouched");
+	free(p);
+}
+
+static void
+t_pfkey2(void)
+{
+	struct sadb_spirange *sr;
+	struct sadb_x_policy *pol;
+	struct sadb_protocol *sp;
+	struct sadb_sa *sa;
+	struct sadb_msg *m;
+	struct sockaddr_in sin;
+	char buf[8192];
+	ssize_t n;
+	uint32_t spi = 0;
+	int s, s2, e, i, count, found;
+
+	section("pfkey2");
+	s = socket(PF_KEY, SOCK_RAW, PF_KEY_V2);
+	s2 = socket(PF_KEY, SOCK_RAW, PF_KEY_V2);
+	OK("socket PF_KEY", s >= 0 && s2 >= 0);
+	if (s == -1 || s2 == -1)
+		return;
+
+	/* GET of a mature SA: the replay window and the lifetimes read back. */
+	pk_begin(SADB_ADD, SADB_SATYPE_ESP);
+	pk_sa(0x3101, 64, SADB_X_SAFLAGS_TUNNEL);
+	pk_lifetime(SADB_EXT_LIFETIME_HARD, 1000000, 3600);
+	pk_lifetime(SADB_EXT_LIFETIME_SOFT, 900000, 0);
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	pk_key(SADB_EXT_KEY_AUTH, 32, 0x5a);
+	pk_key(SADB_EXT_KEY_ENCRYPT, 16, 0xa5);
+	printf("SADB_ADD 0x3101 replay 64: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+	pk_get(s, 0x3101);
+	pk_get(s, 0x3999);
+
+	/* UPDATE of a larval SA (from GETSPI), then of the mature one. */
+	pk_begin(SADB_GETSPI, SADB_SATYPE_ESP);
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	sr = pk_add(sizeof(*sr));
+	sr->sadb_spirange_len = sizeof(*sr) / 8;
+	sr->sadb_spirange_exttype = SADB_EXT_SPIRANGE;
+	sr->sadb_spirange_min = 0x3102;
+	sr->sadb_spirange_max = 0x3102;
+	e = pk_call(s, buf, sizeof(buf), &n);
+	if (e == 0 && (sa = (struct sadb_sa *)pk_ext(buf, n, SADB_EXT_SA)))
+		spi = ntohl(sa->sadb_sa_spi);
+	printf("SADB_GETSPI 0x3102: %s spi 0x%x\n", pk_errname(e), spi);
+	pk_get(s, spi);
+	pk_update_msg(spi, 2000000, 1);
+	printf("SADB_UPDATE larval: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+	pk_get(s, spi);
+	pk_update_msg(spi, 3000000, 0);
+	printf("SADB_UPDATE mature: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+	pk_get(s, spi);
+
+	/* DUMP: one message per SA; these two are all there are. */
+	pk_begin(SADB_DUMP, SADB_SATYPE_UNSPEC);
+	m = (struct sadb_msg *)pk.b;
+	m->sadb_msg_len = pk.len / 8;
+	found = 0;
+	if (write(s, pk.b, pk.len) == -1)
+		printf("SADB_DUMP: -1 %s\n", ename(errno));
+	else {
+		for (count = 0; (n = pk_wait(s, SADB_DUMP, 0, buf, sizeof(buf),
+		    500)) != 0; count++) {
+			sa = (struct sadb_sa *)pk_ext(buf, n, SADB_EXT_SA);
+			if (sa != NULL && (ntohl(sa->sadb_sa_spi) == 0x3101 ||
+			    ntohl(sa->sadb_sa_spi) == 0x3102))
+				found++;
+		}
+		printf("SADB_DUMP: %d messages, %d of ours\n", count, found);
+	}
+
+	/* PROMISC: the second socket sees the first one's messages. */
+	pk_begin(SADB_X_PROMISC, 1);
+	printf("SADB_X_PROMISC on: %s\n",
+	    pk_errname(pk_call(s2, buf, sizeof(buf), NULL)));
+	pk_begin(SADB_REGISTER, SADB_SATYPE_ESP);
+	pk_send(s, "SADB_REGISTER seen");
+	n = pk_wait(s2, SADB_X_PROMISC, 0, buf, sizeof(buf), 2000);
+	m = (struct sadb_msg *)(buf + sizeof(struct sadb_msg));
+	printf("promisc copy: %s\n", n >= (ssize_t)(2 * sizeof(*m)) &&
+	    m->sadb_msg_type == SADB_REGISTER ? "a REGISTER" : "none");
+	pk_begin(SADB_X_PROMISC, 0);
+	printf("SADB_X_PROMISC off: %s\n",
+	    pk_errname(pk_call(s2, buf, sizeof(buf), NULL)));
+	close(s2);
+
+	/* GRPSPIS: 0x3101 bundled with 0x3102, then with a missing one. */
+	for (i = 0; i < 2; i++) {
+		pk_begin(SADB_X_GRPSPIS, SADB_SATYPE_ESP);
+		pk_sa(0x3101, 0, 0);
+		sa = pk_sa(i == 0 ? 0x3102 : 0x3999, 0, 0);
+		sa->sadb_sa_exttype = SADB_X_EXT_SA2;
+		pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+		pk_addr(SADB_X_EXT_DST2, "192.0.2.2");
+		sp = pk_add(sizeof(*sp));
+		sp->sadb_protocol_len = sizeof(*sp) / 8;
+		sp->sadb_protocol_exttype = SADB_X_EXT_SATYPE2;
+		sp->sadb_protocol_proto = SADB_SATYPE_ESP;
+		printf("SADB_X_GRPSPIS with %s: %s\n", i == 0 ? "ours" : "none",
+		    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+	}
+
+	pk_begin(SADB_X_ASKPOLICY, SADB_SATYPE_UNSPEC);
+	pol = pk_add(sizeof(*pol));
+	pol->sadb_x_policy_len = sizeof(*pol) / 8;
+	pol->sadb_x_policy_exttype = SADB_X_EXT_POLICY;
+	pol->sadb_x_policy_seq = 0x12345;
+	printf("SADB_X_ASKPOLICY unknown: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+
+	/* A require flow without an SA: a datagram to it, and the ACQUIRE. */
+	pk_flow(SADB_X_ADDFLOW, 16, "192.0.2.9");
+	printf("ADDFLOW require: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+	i = socket(AF_INET, SOCK_DGRAM, 0);
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(9);
+	inet_pton(AF_INET, "10.67.0.1", &sin.sin_addr);
+	OK("bind", bind(i, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	inet_pton(AF_INET, "10.68.0.1", &sin.sin_addr);
+	R("sendto", sendto(i, "x", 1, 0, (struct sockaddr *)&sin, sizeof(sin)));
+	printf("SADB_ACQUIRE: %s\n", pk_wait(s, SADB_ACQUIRE, 0, buf,
+	    sizeof(buf), 3000) != 0 ? "read" : "none");
+	close(i);
+
+	pk_begin(SADB_FLUSH, SADB_SATYPE_UNSPEC);
+	pk_send(s, "SADB_FLUSH");
+	close(s);
+}
+
+/*
+ * `difftest syscalls pfkeyflows` (N8.0b2), apart from `pfkey2` so that a
+ * difference in one does not hide the other: ADDFLOW and DELFLOW with two
+ * flows of one network address, the longer mask first, then the shorter one
+ * again and its deletion (whether DELFLOW matches the mask exactly; real
+ * OpenBSD decides), and the SPD and SADB sysctl dumps one byte short,
+ * with one SA and one flow to dump.
+ */
+static void
+t_pfkeyflows(void)
+{
+	char buf[8192];
+	int s;
+
+	section("pfkeyflows");
+	s = socket(PF_KEY, SOCK_RAW, PF_KEY_V2);
+	OK("socket PF_KEY", s >= 0);
+	if (s == -1)
+		return;
+
+	pk_begin(SADB_ADD, SADB_SATYPE_ESP);
+	pk_sa(0x3101, 64, SADB_X_SAFLAGS_TUNNEL);
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	pk_key(SADB_EXT_KEY_AUTH, 32, 0x5a);
+	pk_key(SADB_EXT_KEY_ENCRYPT, 16, 0xa5);
+	printf("SADB_ADD 0x3101: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+
+	pk_flow_send(s, "ADDFLOW", SADB_X_ADDFLOW, 24);
+	pk_flow_send(s, "ADDFLOW", SADB_X_ADDFLOW, 16);
+	pk_flow_send(s, "ADDFLOW again", SADB_X_ADDFLOW, 16);
+	pk_flow_send(s, "DELFLOW", SADB_X_DELFLOW, 16);
+	pk_short_dump("SPD dump", NET_KEY_SPD_DUMP);
+	pk_short_dump("SADB dump", NET_KEY_SADB_DUMP);
+	pk_flow_send(s, "DELFLOW", SADB_X_DELFLOW, 24);
+	pk_flow_send(s, "DELFLOW gone", SADB_X_DELFLOW, 24);
+
+	pk_begin(SADB_FLUSH, SADB_SATYPE_UNSPEC);
+	pk_send(s, "SADB_FLUSH");
+	close(s);
+}
+
+/*
+ * `difftest pfkey-sa src dst spi replay authfile enckeyfile [tag]` (N8.0b2,
+ * `smoke-esp`): SADB_ADD of an ESP tunnel SA with a replay window, the keys
+ * as hex digits in two files, and optionally a pf tag (SADB_X_EXT_TAG),
+ * which ipsecctl(8) cannot send.
+ */
+static int
+pk_hexkey(uint16_t exttype, const char *path)
+{
+	struct sadb_key *k;
+	unsigned char key[64];
+	char hex[2 * sizeof(key) + 2];
+	unsigned int b;
+	ssize_t n;
+	int fd, i, len;
+
+	if ((fd = open(path, O_RDONLY)) == -1)
+		return -1;
+	n = read(fd, hex, sizeof(hex) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	hex[n] = '\0';
+	for (len = 0; len < (int)sizeof(key) && sscanf(hex + 2 * len, "%2x",
+	    &b) == 1; len++)
+		key[len] = b;
+	k = pk_add(sizeof(*k) + len);
+	k->sadb_key_len = (sizeof(*k) + ((len + 7) & ~7)) / 8;
+	k->sadb_key_exttype = exttype;
+	k->sadb_key_bits = len * 8;
+	for (i = 0; i < len; i++)
+		((unsigned char *)(k + 1))[i] = key[i];
+	return 0;
+}
+
+static int
+pfkey_sa(int argc, char *argv[])
+{
+	struct sadb_x_tag *tag;
+	char buf[8192];
+	size_t len;
+	uint32_t spi;
+	int s, e;
+
+	if (argc != 8 && argc != 9)
+		return 2;
+	if ((s = socket(PF_KEY, SOCK_RAW, PF_KEY_V2)) == -1) {
+		printf("socket PF_KEY: -1 %s\n", ename(errno));
+		return 1;
+	}
+	spi = strtoul(argv[4], NULL, 0);
+	pk_begin(SADB_ADD, SADB_SATYPE_ESP);
+	pk_sa(spi, atoi(argv[5]), SADB_X_SAFLAGS_TUNNEL);
+	pk_addr(SADB_EXT_ADDRESS_SRC, argv[2]);
+	pk_addr(SADB_EXT_ADDRESS_DST, argv[3]);
+	if (pk_hexkey(SADB_EXT_KEY_AUTH, argv[6]) == -1 ||
+	    pk_hexkey(SADB_EXT_KEY_ENCRYPT, argv[7]) == -1) {
+		printf("pfkey-sa: cannot read the keys\n");
+		return 1;
+	}
+	if (argc == 9) {
+		len = strlen(argv[8]) + 1;
+		tag = pk_add(sizeof(*tag) + len);
+		tag->sadb_x_tag_len = (sizeof(*tag) + ((len + 7) & ~7)) / 8;
+		tag->sadb_x_tag_exttype = SADB_X_EXT_TAG;
+		tag->sadb_x_tag_taglen = len;
+		memcpy(tag + 1, argv[8], len);
+	}
+	e = pk_call(s, buf, sizeof(buf), NULL);
+	printf("pfkey-sa 0x%x: %s\n", spi, pk_errname(e));
+	close(s);
+	return e != 0;
 }
 
 /*
@@ -4973,6 +5431,8 @@ static const struct {
 	{ "pledgedev", t_pledgedev },
 	{ "execlim", t_execlim },
 	{ "unveil", t_unveil },
+	{ "pfkey2", t_pfkey2 },
+	{ "pfkeyflows", t_pfkeyflows },
 	{ "core", t_core },
 };
 
@@ -5019,7 +5479,8 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: difftest syscalls [section] | stat path ... | dirents dir |"
-	    " truncate path len | utimes path sec\n");
+	    " truncate path len | utimes path sec |\n"
+	    "    pfkey-sa src dst spi replay authfile enckeyfile [tag]\n");
 	exit(2);
 }
 
@@ -5038,6 +5499,11 @@ main(int argc, char *argv[])
 		printf("setrlimit RLIMIT_CORE: -1 %s\n", ename(errno));
 	if (argc < 2)
 		usage();
+	if (strcmp(argv[1], "pfkey-sa") == 0) {
+		if ((i = pfkey_sa(argc, argv)) == 2)
+			usage();
+		return i;
+	}
 	if (strcmp(argv[1], "syscalls") == 0 && argc <= 3)
 		syscalls(argc == 3 ? argv[2] : NULL);
 	else if (strcmp(argv[1], "stat") == 0 && argc > 2) {

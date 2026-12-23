@@ -50,3 +50,275 @@ $ difftest syscalls pfioc
 ## restore
 ! pfctl -f /etc/pf.conf
 ! rm -f /tmp/dt.pf
+
+## syntax
+# N8.0b2: every rule form pfctl(8) can hand to the ioctls that no set loaded before, shown
+# back: limiters, sticky addresses, max-src limits and overload, max-pkt-rate, allow-opts,
+# route-to, reply-to, dup-to, af-to, user and group, modulate and synproxy state, an OS
+# fingerprint (both systems read OpenBSD's pf.os) and log (user). -vv's counters and ids
+# are normalised to N.
+! echo 'set limit states 5000' >/tmp/dr.pf
+! echo 'state limiter "dtsl" id 1 limit 10' >>/tmp/dr.pf
+! echo 'source limiter "dtsrc" id 1 entries 10 limit 5' >>/tmp/dr.pf
+! echo 'table <dtbad> persist' >>/tmp/dr.pf
+! echo 'pass' >>/tmp/dr.pf
+! echo 'pass in on lo0 proto tcp to port 7001 rdr-to { 127.0.0.2 127.0.0.3 } round-robin sticky-address' >>/tmp/dr.pf
+! echo 'pass in proto tcp to port 7002 keep state (max-src-nodes 5, max-src-states 3)' >>/tmp/dr.pf
+! echo 'pass in proto tcp to port 7003 keep state (max-src-conn 2, max-src-conn-rate 10/5, overload <dtbad> flush global)' >>/tmp/dr.pf
+! echo 'pass in proto tcp to port 7004 state limiter "dtsl"' >>/tmp/dr.pf
+! echo 'pass in proto tcp to port 7005 source limiter "dtsrc"' >>/tmp/dr.pf
+! echo 'pass in proto icmp max-pkt-rate 100/10' >>/tmp/dr.pf
+! echo 'pass in proto icmp allow-opts' >>/tmp/dr.pf
+! echo 'pass out on vio0 proto udp to 192.0.2.9 route-to 10.0.2.2' >>/tmp/dr.pf
+! echo 'pass in on vio0 proto udp to 192.0.2.10 reply-to 10.0.2.2' >>/tmp/dr.pf
+! echo 'pass in on vio0 proto udp to 192.0.2.11 dup-to 10.0.2.2' >>/tmp/dr.pf
+! echo 'pass in on vio0 inet6 proto icmp6 to 64:ff9b::/96 af-to inet from (vio0)' >>/tmp/dr.pf
+! echo 'pass out proto tcp to port 7006 user root group wheel' >>/tmp/dr.pf
+! echo 'pass out proto tcp to port 7007 user { daemon, nobody } group != wheel' >>/tmp/dr.pf
+! echo 'pass in proto tcp to port 7008 modulate state' >>/tmp/dr.pf
+! echo 'pass in proto tcp to port 7009 synproxy state' >>/tmp/dr.pf
+! echo 'block in proto tcp from any os "OpenBSD" to port 7010' >>/tmp/dr.pf
+! echo 'block out log (user) proto udp to port 7011' >>/tmp/dr.pf
+$ pfctl -f /tmp/dr.pf; echo rc=$?
+$ pfctl -sr | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/'
+$[numbers] pfctl -sr -vv | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/'
+$ pfctl -sT | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/'
+$[numbers] pfctl -sI -i lo0 -vv | grep -v Cleared
+$ pfctl -so | grep -c .
+$ pfctl -so | sed -n '1,25p'
+$ sysctl net.pflow | sed 's/=.*/=X/'
+$[numbers] sysctl kern.pfstatus | sed 's/[0-9a-f]\{16,\}/X/g'
+$ pfctl -x debug; echo rc=$?; pfctl -x err; echo rc=$?
+$ pfctl -sa | grep '^[A-Z][A-Z ]*:' | grep -v '^STATES:'
+! echo 'pass' >/tmp/dbad.pf
+! echo 'block in proto tcp to port 7012' >>/tmp/dbad.pf
+! echo 'pass out set queue dtnoq' >>/tmp/dbad.pf
+$ pfctl -f /tmp/dbad.pf; echo rc=$?; pfctl -sr | grep -c .
+! pfctl -f /etc/pf.conf
+! rm -f /tmp/dr.pf /tmp/dbad.pf
+
+## traffic
+# N8.0b2: the same rule forms applied to packets that stay on lo0, each load followed by
+# the connections it must pass or block: user and group of the socket, an OS fingerprint of
+# the SYN, modulate state, max-src-states, max-src-conn-rate with its overload table, the
+# state and source limiters, max-pkt-rate and IP options with and without allow-opts.
+# A connection the rules refuse is answered (block return), so nc(1) fails at once.
+! ifconfig lo0 inet 127.0.0.1/8 up
+! nc -lk 127.0.0.1 7020 </dev/null >/dev/null 2>&1 & echo $! >/tmp/nc.pid
+! sleep 1
+! echo 'pass' >/tmp/dv.pf
+! echo 'block return out proto tcp to port 7020 user root' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'block return out proto tcp to port 7020 user daemon' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'block return out proto tcp to port 7020 group wheel' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'block return out proto tcp to port 7020 group daemon' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'block return in proto tcp from any os "OpenBSD" to port 7020' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'block return in proto tcp from any os "Linux" to port 7020' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'pass in proto tcp to port 7020 modulate state' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'block return in proto tcp to port 7020' >/tmp/dv.pf
+! echo 'pass out' >>/tmp/dv.pf
+! echo 'pass in proto tcp to port 7020 keep state (max-src-states 1)' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+$ pfctl -s Sources | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|'
+! echo 'table <dtbad> persist' >/tmp/dv.pf
+! echo 'pass' >>/tmp/dv.pf
+! echo 'pass in proto tcp to port 7020 keep state (max-src-conn-rate 1/60, overload <dtbad> flush global)' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! sleep 1
+$ pfctl -t dtbad -T show
+$ pfctl -t dtbad -T test 127.0.0.1; echo rc=$?
+$ pfctl -t dtbad -T zero; echo rc=$?
+$ pfctl -t dtbad -T show -v | grep -v Cleared
+! sleep 2
+$ pfctl -t dtbad -T expire 1; echo rc=$?
+$ pfctl -t dtbad -T show; echo rc=$?
+! echo 'state limiter "dtsl" id 1 limit 1' >/tmp/dv.pf
+! echo 'block return in proto tcp to port 7020' >>/tmp/dv.pf
+! echo 'pass out' >>/tmp/dv.pf
+! echo 'pass in proto tcp to port 7020 state limiter "dtsl"' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'source limiter "dtsrc" id 1 entries 10 limit 1' >/tmp/dv.pf
+! echo 'block return in proto tcp to port 7020' >>/tmp/dv.pf
+! echo 'pass out' >>/tmp/dv.pf
+! echo 'pass in proto tcp to port 7020 source limiter "dtsrc"' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7020; echo rc=$?
+! echo 'pass' >/tmp/dv.pf
+! echo 'block in on lo0 inet proto icmp icmp-type echoreq' >>/tmp/dv.pf
+! echo 'pass in on lo0 inet proto icmp icmp-type echoreq max-pkt-rate 1/30 no state' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ ping -q -c 3 -w 1 127.0.0.1 | grep transmitted
+! echo 'pass' >/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ ping -q -R -c 1 -w 2 127.0.0.1 | grep transmitted
+! echo 'pass allow-opts' >/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ ping -q -R -c 1 -w 2 127.0.0.1 | grep transmitted
+! kill $(cat /tmp/nc.pid)
+! pfctl -f /etc/pf.conf
+! rm -f /tmp/dv.pf /tmp/nc.pid
+
+## sticky
+# N8.0b2: a round-robin rdr-to pool with sticky-address: two connections from one source
+# reach the same pool address, which `-s Sources` names. The source nodes come out in the
+# order of their rules' kernel addresses (pf_src_compare), so the rdr-to node is printed last
+# (the ramdisk has no sort(1)).
+! ifconfig lo0 inet 127.0.0.2/32 alias
+! ifconfig lo0 inet 127.0.0.3/32 alias
+! nc -lk 7021 </dev/null >/dev/null 2>&1 & echo $! >/tmp/nc.pid
+! sleep 1
+! echo 'pass' >/tmp/dv.pf
+! echo 'pass in on lo0 proto tcp to port 7021 rdr-to { 127.0.0.2 127.0.0.3 } round-robin sticky-address' >>/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ nc -z -w 2 127.0.0.1 7021; echo rc=$?; nc -z -w 2 127.0.0.1 7021; echo rc=$?
+$ pfctl -s Sources | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|' >/tmp/src; grep -v rdr-to /tmp/src; grep rdr-to /tmp/src
+$ pfctl -s Sources -vv | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|' | sed '$!N;s/\n/ /' >/tmp/src; grep -v rdr-to /tmp/src; grep rdr-to /tmp/src
+$ pfctl -K 127.0.0.1; echo rc=$?
+$ pfctl -s Sources
+! pfctl -f /etc/pf.conf
+! ifconfig lo0 inet 127.0.0.2 delete
+! ifconfig lo0 inet 127.0.0.3 delete
+! kill $(cat /tmp/nc.pid)
+! rm -f /tmp/dv.pf /tmp/nc.pid /tmp/src
+
+## counters
+# N8.0b2: the counts of a fixed traffic, compared as numbers: three echoes on lo0 (vio0 is
+# skipped, so nothing else reaches pf), the states they insert, the icmp rule's packets,
+# bytes and states, and the states a flush removes (counted when the purge, run every
+# second, frees them).
+! ifconfig lo0 inet 127.0.0.1/8 up
+! echo 'set skip on vio0' >/tmp/dc.pf
+! echo 'pass' >>/tmp/dc.pf
+! echo 'pass quick on lo0 inet proto icmp' >>/tmp/dc.pf
+! pfctl -f /tmp/dc.pf
+! pfctl -F states >/dev/null 2>&1
+! sleep 3
+! st() { pfctl -si | sed -n "/^State Table/,/removals/s/^ *$1 *\([0-9]*\).*/\1/p"; }
+! i0=$(st inserts); r0=$(st removals)
+$ ping -q -c 3 -w 1 127.0.0.1 | grep transmitted
+$ echo inserts=$(($(st inserts) - i0))
+$ pfctl -vsr | grep -A1 'proto icmp' | grep -o 'Packets: [0-9]* *Bytes: [0-9]* *States: [0-9]*'
+! pfctl -F states >/dev/null 2>&1
+! sleep 3
+$ echo removals=$(($(st removals) - r0))
+! pfctl -F all >/dev/null 2>&1; pfctl -f /etc/pf.conf
+! rm -f /tmp/dc.pf
+
+## states
+# N8.0b2: the state table listed and emptied, by host, by id and whole.
+! echo 'pass' >/tmp/dv.pf
+$ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
+$ ping -q -c 1 127.0.0.1 | grep transmitted
+$[numbers] pfctl -ss | sed -n '/icmp/p'
+$ pfctl -ss -vv | grep -c 'id:'
+$ pfctl -k 127.0.0.1; echo rc=$?
+$ pfctl -ss | grep -c icmp
+! ping -q -c 1 127.0.0.1
+$ i=$(pfctl -ss -vv | sed -n 's/^ *id: \([0-9a-f]*\) .*/\1/p' | sed -n 1p); test -n "$i"; echo rc=$?; pfctl -k id -k $i >/dev/null 2>&1; echo rc=$?
+! ping -q -c 1 127.0.0.1
+$[numbers] pfctl -F states 2>&1; echo rc=$?
+$[numbers] pfctl -si -v | sed -n '/^State Table/,/removals/p' | sed 's/  */ /g'
+$ pfctl -F all >/dev/null 2>&1; echo rc=$?; pfctl -sr | grep -c .
+! pfctl -f /etc/pf.conf
+! rm -f /tmp/dv.pf
+
+## anchors
+# N8.0b2: a relative call (from an anchor's own rules) and a wildcard call, both applied to
+# connections on lo0.
+! ifconfig lo0 inet 127.0.0.1/8 up
+! nc -lk 127.0.0.1 7022 </dev/null >/dev/null 2>&1 & echo $! >/tmp/nc.pid
+! sleep 1
+! echo 'pass' >/tmp/da.pf
+! echo 'anchor "dtr"' >>/tmp/da.pf
+! echo 'anchor "dtw/*"' >>/tmp/da.pf
+$ pfctl -f /tmp/da.pf; echo rc=$?
+$ echo 'anchor "kid"' | pfctl -a dtr -f -; echo rc=$?
+$ echo 'block return in proto tcp to port 7022' | pfctl -a dtr/kid -f -; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7022; echo rc=$?
+$ pfctl -a dtr/kid -F rules 2>&1; nc -z -w 2 127.0.0.1 7022; echo rc=$?
+$ echo 'block return in proto tcp to port 7022' | pfctl -a dtw/one -f -; echo rc=$?
+$ echo 'pass in proto tcp to port 7023' | pfctl -a dtw/two -f -; echo rc=$?
+$ nc -z -w 2 127.0.0.1 7022; echo rc=$?
+$ pfctl -sA
+$ pfctl -a dtr -sr; pfctl -a 'dtw/*' -sr
+$ pfctl -a '*' -sr
+! pfctl -a dtr -F rules
+! pfctl -a dtw/one -F rules
+! pfctl -a dtw/two -F rules
+! kill $(cat /tmp/nc.pid)
+! pfctl -f /etc/pf.conf
+! rm -f /tmp/da.pf /tmp/nc.pid
+
+## interfaces
+# N8.0b2: rules that name an interface's address, network or group, with the interface
+# changed, destroyed and made again under them, and enc and vlan interfaces created and
+# destroyed while rules name them. pings to lo9's addresses leave on lo0 (or lo9) where the
+# rules match. The `on dtg` rule is met through lo0, put in the group for it.
+! ifconfig lo9 create
+! ifconfig lo9 inet 10.55.0.1/24 group dtg
+! echo 'pass' >/tmp/di.pf
+! echo 'block return out quick inet proto icmp to (lo9)' >>/tmp/di.pf
+$ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
+$ ping -q -c 1 -w 1 10.55.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
+! ifconfig lo9 inet 10.55.0.1 delete
+! ifconfig lo9 inet 10.56.0.1/24
+$ ping -q -c 1 -w 1 10.56.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
+! echo 'pass' >/tmp/di.pf
+! echo 'block return out quick inet proto icmp to (lo9:network)' >>/tmp/di.pf
+$ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
+$ ping -q -c 1 -w 1 10.56.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
+! echo 'pass' >/tmp/di.pf
+! ifconfig lo0 group dtg
+! echo 'block return out quick on dtg inet proto icmp' >>/tmp/di.pf
+! echo 'block return in quick on lo9 inet proto icmp' >>/tmp/di.pf
+$ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
+$ ping -q -c 1 -w 1 10.56.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
+$ ifconfig lo9 destroy; echo rc=$?; pfctl -sr
+! ifconfig lo9 create
+! ifconfig lo9 inet 10.57.0.1/24 group dtg
+$ ping -q -c 1 -w 1 10.57.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
+! ifconfig lo9 destroy
+! ifconfig lo0 -group dtg
+! echo 'pass' >/tmp/di.pf
+! echo 'block return in on enc1 proto udp' >>/tmp/di.pf
+! echo 'block in on vlan9 proto tcp' >>/tmp/di.pf
+! echo 'block in quick from (vlan9) to (vlan9:network)' >>/tmp/di.pf
+$ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
+$ ifconfig enc1 create; echo rc=$?; pfctl -sr | grep enc1
+$ ifconfig vlan9 create; ifconfig vlan9 vnetid 9 parent vio0; echo rc=$?
+! ifconfig vlan9 inet 10.58.0.1/24 up
+$ pfctl -sI -i vlan9 -vv | grep -v -e Cleared -e Packets
+$ ifconfig vlan9 destroy; echo rc=$?; pfctl -sr
+$ pfctl -sI -i vlan9 -vv | grep -v -e Cleared -e Packets
+$ ifconfig enc1 destroy; echo rc=$?; pfctl -sr | grep enc1
+$ ifconfig enc1 create; ifconfig enc1 destroy; echo rc=$?
+$ vmstat -m | grep -o '^pf[a-z_]* '
+! pfctl -f /etc/pf.conf
+! rm -f /tmp/di.pf

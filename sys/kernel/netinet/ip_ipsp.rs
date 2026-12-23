@@ -2500,7 +2500,7 @@ pub fn tdb_init(
 
 /// The database as after [`ipsp_init`], for the tests (testing.md): what an earlier test left
 /// on the tables, the timeouts and the identity trees is unlinked and forgotten, never freed.
-/// `bsd`'s differential test of `PF_KEY` calls it too.
+/// `bsd`'s differential tests call it too.
 #[cfg(any(test, feature = "doubles"))]
 pub fn tdb_test_reset() {
     let mut g = TDB_SADB.lock();
