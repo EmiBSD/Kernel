@@ -278,8 +278,39 @@ impl AsidWidth {
 
 /// `VP_IDX0(va)`..`VP_IDX3(va)`: the index of `va` in its table of `level` (0 to 3).
 pub const fn vp_idx(level: usize, va: usize) -> usize {
-    const POS: [u32; 4] = [VP_IDX0_POS, VP_IDX1_POS, VP_IDX2_POS, VP_IDX3_POS];
-    (va >> POS[level]) & (VP_ENTRIES - 1)
+    (va >> VP_POS[level]) & (VP_ENTRIES - 1)
+}
+
+/// Where the index of each level starts in a virtual address.
+const VP_POS: [u32; 4] = [VP_IDX0_POS, VP_IDX1_POS, VP_IDX2_POS, VP_IDX3_POS];
+
+/// The first address after `va` that another entry of `level` maps: where a walk goes on when
+/// `va`'s entry is absent. `None` past the last address there is.
+pub const fn vp_next(level: usize, va: usize) -> Option<usize> {
+    (va | ((1 << VP_POS[level]) - 1)).checked_add(1)
+}
+
+/// What `find` gives for the pages of `[sva, eva)`, in order: `find(va)` is the level-3
+/// position of `va`, or the level at which its walk met an absent entry, whose whole span is
+/// then stepped over. The C's loops ask for every page (docs/OPENBSD_BUGS.md, row 1005).
+pub fn vp_range<T>(
+    sva: usize,
+    eva: usize,
+    mut find: impl FnMut(usize) -> Result<T, usize>,
+) -> impl Iterator<Item = T> {
+    let mut at = Some(sva);
+    core::iter::from_fn(move || {
+        loop {
+            let va = at.filter(|&va| va < eva)?;
+            match find(va) {
+                Ok(l3) => {
+                    at = va.checked_add(PAGE_SIZE);
+                    return Some(l3);
+                }
+                Err(level) => at = vp_next(level, va),
+            }
+        }
+    })
 }
 
 /// `pmap_enter`'s and `pmap_kenter_pa`'s cache mode: write-back, or the one the physical
@@ -464,6 +495,101 @@ mod tests {
         // The kernel's first address is the last level-0 slot.
         assert_eq!(vp_idx(0, 0xffff_ff80_0000_0000), 511);
         assert_eq!(vp_idx(1, 0xffff_ff80_0000_0000), 0);
+    }
+
+    #[test]
+    fn the_next_entry_starts_after_the_whole_span() {
+        let (l0, l1, l2) = (
+            1usize << VP_IDX0_POS,
+            1usize << VP_IDX1_POS,
+            1usize << VP_IDX2_POS,
+        );
+        for (level, va, want) in [
+            (0, 0, Some(l0)),
+            (1, 0, Some(l1)),
+            (1, l1 - PAGE_SIZE, Some(l1)),
+            (1, l1, Some(2 * l1)),
+            (1, 511 * l1 + 3 * l2, Some(l0)),
+            (2, 5 * l2, Some(6 * l2)),
+            (2, 5 * l2 + 7 * PAGE_SIZE, Some(6 * l2)),
+            (2, l1 - PAGE_SIZE, Some(l1)),
+            (3, 9 * PAGE_SIZE, Some(10 * PAGE_SIZE)),
+            // The last table of the address space: nothing after it, no wrap to 0.
+            (0, usize::MAX - l1, None),
+            (1, usize::MAX & !PAGE_MASK, None),
+            (2, usize::MAX & !PAGE_MASK, None),
+            (3, usize::MAX & !PAGE_MASK, None),
+            (
+                2,
+                0usize.wrapping_sub(l2 + PAGE_SIZE),
+                Some(0usize.wrapping_sub(l2)),
+            ),
+        ] {
+            assert_eq!(vp_next(level, va), want, "level {level}, {va:#x}");
+        }
+    }
+
+    /// The walk of a range gives the pages a page by page one does, whatever tables are absent
+    /// and wherever the range starts and ends, and asks once for an absent entry.
+    #[test]
+    fn a_range_steps_over_absent_tables_and_misses_no_page() {
+        let (l1, l2) = (1usize << VP_IDX1_POS, 1usize << VP_IDX2_POS);
+        // The tables there are, in the first gigabytes and in the last ones: level-2 tables by
+        // gigabyte, level-3 ones by their 2 MB.
+        let top = 0usize.wrapping_sub(2 * l1);
+        let twos = [0, 2 * l1, top + l1];
+        let threes = [
+            0,
+            l2,
+            4 * l2,
+            2 * l1 + 511 * l2,
+            top + l1,
+            0usize.wrapping_sub(l2),
+        ];
+        let find = |va: usize| {
+            if !twos.contains(&(va & !(l1 - 1))) {
+                Err(1)
+            } else if !threes.contains(&(va & !(l2 - 1))) {
+                Err(2)
+            } else {
+                Ok(va)
+            }
+        };
+        let last = usize::MAX & !PAGE_MASK;
+        let edges = [
+            0,
+            PAGE_SIZE,
+            l2 - PAGE_SIZE,
+            l2,
+            3 * l2 + 5 * PAGE_SIZE,
+            4 * l2 + PAGE_SIZE,
+            5 * l2,
+        ];
+        let high = |va: usize| 0usize.wrapping_sub(6 * l2).wrapping_add(va);
+        for (i, &a) in edges.iter().enumerate() {
+            for &b in &edges[i..] {
+                for (sva, eva) in [(a, b), (high(a), high(b)), (high(a), last)] {
+                    let want = (sva..eva).step_by(PAGE_SIZE).filter(|&va| find(va).is_ok());
+                    assert!(vp_range(sva, eva, find).eq(want), "{sva:#x}..{eva:#x}");
+                }
+            }
+        }
+        // A user's whole space: each page of its four level-3 tables, and one question for each
+        // of the 1,020 absent ones and the 510 absent gigabytes; then the last two gigabytes.
+        for (sva, eva, pages, absent) in [
+            (0, 1 << 39, 4 * 512, 1020 + 510),
+            (top, last, 2 * 512 - 1, 510 + 1),
+        ] {
+            let mut asked = 0;
+            let got = vp_range(sva, eva, |va| {
+                asked += 1;
+                find(va)
+            })
+            .count();
+            assert_eq!((got, asked), (pages, pages + absent));
+        }
+        assert_eq!(vp_range(l2, l2, find).count(), 0);
+        assert_eq!(vp_range(l2 + PAGE_SIZE, l2, find).count(), 0);
     }
 
     #[test]

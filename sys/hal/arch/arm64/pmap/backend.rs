@@ -146,6 +146,9 @@
 //!   no low-water mark (`hal::mem::pool`).
 //! - `pmap_copy_page`'s `splbio` (the buffer flipper's interrupt-context use) is not needed:
 //!   the copy maps nothing.
+//! - `pmap_remove` and `pmap_protect` step over an absent level-1 or level-2 table (and a
+//!   level-0 one) to the next entry's first address (docs/OPENBSD_BUGS.md, row 1005); the C
+//!   looks up every page of the range, 134 million of an unmapped 512 GB, under `pm_mtx`.
 //! - Stricter than OpenBSD's arm64, whose kernel leaves may execute (`ap_bits_kern[PROT_EXEC]`
 //!   carries no `ATTR_PXN`, `pmap.c`) and whose tables carry no `PXNTable`, though nothing
 //!   asks a kernel page to: the kernel pmap refuses `PROT_EXEC` (`pmap_enter`,
@@ -1033,13 +1036,11 @@ fn pmap_enter(pm: &Pmap, va: usize, pa: usize, prot: VmProt, flags: i32) -> Resu
     Ok(())
 }
 
-/// `pmap_remove`: remove the given range of mapping entries.
+/// `pmap_remove`: remove the given range of mapping entries (an absent table is stepped over
+/// whole).
 fn pmap_remove(pm: &Pmap, sva: usize, eva: usize) {
     let mut locked = pmap_lock(pm);
-    for va in (sva..eva).step_by(PAGE_SIZE) {
-        let Some(l3) = pmap_vp_lookup(pm, va) else {
-            continue;
-        };
+    for l3 in vp::positions(pm, &locked, sva, eva) {
         let Some(pted) = l3.pted(&locked) else {
             continue;
         };
@@ -1302,11 +1303,8 @@ fn pmap_protect(pm: &Pmap, sva: usize, eva: usize, prot: VmProt) {
         return;
     }
     let locked = pmap_lock(pm);
-    for va in (sva..eva).step_by(PAGE_SIZE) {
+    for l3 in vp::positions(pm, &locked, sva, eva) {
         // Every VA needs a pted, even unmanaged ones.
-        let Some(l3) = pmap_vp_lookup(pm, va) else {
-            continue;
-        };
         if let Some(pted) = l3.pted(&locked) {
             pmap_page_ro(pm, pted, l3.pte(), prot);
         }
