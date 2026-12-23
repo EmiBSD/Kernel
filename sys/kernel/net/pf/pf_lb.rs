@@ -92,7 +92,7 @@
 //! translated source ([`pf_get_sport`]), a packet's addresses and ports as a rule translates
 //! them, within a family and into the other ([`pf_get_transaddr`]), and the states each address
 //! of a `least-states` pool has, which a removed state gives back. [`pf_set_rt_ifp`] is
-//! `pf.c`'s. Until N8.7 `bsd`'s files run.
+//! `pf.c`'s.
 //!
 //! A pool is an address and a mask, the addresses of an interface or a table. The interface's
 //! are a table too, and the types that go over many addresses (`random`, `source-hash`,
@@ -372,7 +372,7 @@ fn least_states(pool: Pool<'_>) -> Option<&PfAddrHandle> {
 
 /// `pf_hash`: the hash of the address `inaddr` under a pool's key, as the number that picks a
 /// table's entry and as an address.
-pub fn pf_hash(inaddr: &PfAddr, key: &PfPoolhashkey, af: SaFamily) -> (u64, PfAddr) {
+fn pf_hash(inaddr: &PfAddr, key: &PfPoolhashkey, af: SaFamily) -> (u64, PfAddr) {
     let word = |at: usize| u64::from_ne_bytes(core::array::from_fn(|i| key.key8[at + i]));
     let key = SiphashKey {
         k0: word(0),
@@ -1343,7 +1343,7 @@ pub fn pf_postprocess_addr(w: &mut PfWrite, st: &PfState) {
 
 /// `pf_pool_states_decrease_addr`: the address `addr` of the pool whose address is `h` has
 /// one state less. A pool of one network counts none.
-pub fn pf_pool_states_decrease_addr(w: &PfWrite, h: &PfAddrHandle, af: SaFamily, addr: &PfAddr) {
+fn pf_pool_states_decrease_addr(w: &PfWrite, h: &PfAddrHandle, af: SaFamily, addr: &PfAddr) {
     let kt = match h {
         PfAddrHandle::Tbl(kt) => kt,
         PfAddrHandle::Dyn(d) => &d.pfid_kt,

@@ -67,9 +67,7 @@
 //! Upstream: sys/net/if_pflow.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pflow.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image; its `pflowattach`,
-//! its `net.pflow` and its pf's `export_pflow` are this module's callers then. The records,
-//! headers and templates, `struct pflowreq` and `struct pflowstats` are
+//! The records, headers and templates, `struct pflowreq` and `struct pflowstats` are
 //! `sysdefs::net::if_pflow`'s.
 //!
 //! ## Deviations
@@ -496,7 +494,7 @@ impl<G: ProcGlue> PflowSockets<G> {
 }
 
 /// `pflow_cloner`.
-pub static PFLOW_CLONER: PflowCloner = PflowCloner;
+static PFLOW_CLONER: PflowCloner = PflowCloner;
 
 /// `pflowif_list`: the interfaces, the newest first.
 static PFLOWIF_LIST: SmrArcWord<PflowEntry, MArc<PflowEntry>> = SmrArcWord::new();
@@ -505,7 +503,7 @@ static PFLOWIF_LIST: SmrArcWord<PflowEntry, MArc<PflowEntry>> = SmrArcWord::new(
 static PFLOWIF_LK: Mutexed<()> = Mutexed::new(IPL_NONE, ());
 
 /// `pflow_counters`.
-pub static PFLOW_COUNTERS: Counters<PFLOW_NCOUNTERS> = Counters::new();
+static PFLOW_COUNTERS: Counters<PFLOW_NCOUNTERS> = Counters::new();
 
 /// The process glue's sockets, once [`pflowattach`] has run.
 static PFLOW_GLUE: OnceStatic<&'static dyn PflowGlue> = OnceStatic::new();
@@ -1523,8 +1521,8 @@ pub fn pflow_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
 
 /// The interfaces an earlier test left listed forgotten, never retired: their records live in
 /// that test's memory (`testing.md`, the test resets).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pflow_test_reset() {
+#[cfg(test)]
+pub(crate) fn pflow_test_reset() {
     let w = PFLOWIF_LK.lock();
     core::mem::forget(PFLOWIF_LIST.take(&w));
 }

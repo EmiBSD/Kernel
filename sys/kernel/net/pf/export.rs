@@ -260,7 +260,7 @@ pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
 
 /// `pf_state_alloc_scrub_memory`: a scrub record for the peer `d` when its image `s` has
 /// one and `d` none yet.
-pub fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Result<(), Errno> {
+fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Result<(), Errno> {
     if s.scrub.scrub_flag != 0 && !d.scrub.is_set() {
         return pf_normalize_tcp_alloc(d);
     }

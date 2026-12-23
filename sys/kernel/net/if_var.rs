@@ -102,7 +102,7 @@
 //!
 //!   | member | type | all zero is |
 //!   |---|---|---|
-//!   | `if_softc`, `if_mcast`, `if_mcast6`, `if_carp`, `if_pf_kif` | `PtrWord` | NULL (an `AtomicPtr`) |
+//!   | `if_softc`, `if_mcast`, `if_mcast6`, `if_carp` | `PtrWord` | NULL (an `AtomicPtr`) |
 //!   | `if_nd` | [`NdIfinfoCell`](crate::netinet6::nd6::NdIfinfoCell) | `nd6_ifattach` not run (two atomics) |
 //!   | `if_bpf` | [`BpfTap`](crate::net::bpf::BpfTap) (`hal::sync::smr::SmrArcWord`) | no tap (an `AtomicPtr`: `hal::sync::smr`'s `an_all_zero_counted_word_is_null`) |
 //!   | `if_xname`, `if_description` | [`AtomicBytes`] | the empty string |
@@ -833,11 +833,10 @@ pub struct IfRt {
     pub(crate) iqs: OnceStatic<MArray<MBox<Ifiqueue>>>,
     /// \[N\] `if_addrlist`: list of addresses per if ([`Ifnet::if_addrlist`]).
     pub(crate) if_addrlist: IfaList,
-    /// \[N\] `if_pf_kif` for the kernel's pf: a handle of the interface's kif, put here by
-    /// pf's attach and taken by its detach, a net cell since every packet reads it under the
-    /// net lock alone ([`Ifnet::pf_kif`]). Empty until N8.7, whose switch deletes
-    /// [`Ifnet::if_pf_kif`] (`docs/SCAFFOLDING.md`).
-    pub(crate) if_pf_kif_n: Guarded<Option<PfiKifRef>>,
+    /// \[N\] `if_pf_kif`: pf interface abstraction, a handle of the interface's kif, put here
+    /// by pf's attach and taken by its detach, a net cell since every packet reads it under the
+    /// net lock alone ([`Ifnet::pf_kif`]).
+    pub(crate) if_pf_kif: Guarded<Option<PfiKifRef>>,
     /// `if_maddrlock`: keeps [`IfRt::if_maddrlist()`] and the `[m]` members of its records, taken
     /// through its witnesses (`rw_enter_write` is [`hal::sync::rwlock::RawRwlock::write`], the
     /// witness's drop `rw_exit_write`); the functions the C calls holding it take the
@@ -901,8 +900,6 @@ pub struct Ifnet {
     pub if_mcast: PtrWord<core::ffi::c_void>,
     /// `if_mcast6`: used by IPv6 multicast code (`struct mif6 *`, not configured).
     pub if_mcast6: PtrWord<core::ffi::c_void>,
-    /// `if_pf_kif`: pf interface abstraction (pf's word).
-    pub if_pf_kif: PtrWord<u8>,
     /// `if_carp` (`if_carp_ptr.carp_s`): carp if list (used by `IFT_ETHER`), its first
     /// pointer.
     pub if_carp: PtrWord<core::ffi::c_void>,
@@ -1001,7 +998,6 @@ impl Ifnet {
             if_bpf: crate::net::bpf::BpfTap::new(),
             if_mcast: PtrWord::new(),
             if_mcast6: PtrWord::new(),
-            if_pf_kif: PtrWord::new(),
             if_carp: PtrWord::new(),
             if_carpdevidx: AtomicCell::new(),
             if_index: AtomicCell::new(),
@@ -1085,11 +1081,10 @@ impl Ifnet {
     }
 
     /// `ifp->if_pf_kif`: the interface's kif, for as long as the reader of the net cells is
-    /// out; `None` while pf does not know the interface (and until N8.7,
-    /// [`IfRt::if_pf_kif_n`]). `panic(9)` before attach.
+    /// out; `None` while pf does not know the interface. `panic(9)` before attach.
     #[inline]
     pub fn pf_kif<'a>(&'a self, nr: &'a NetReader<'_>) -> Option<&'a PfiKif> {
-        self.rt().if_pf_kif_n.get(nr).as_deref()
+        self.rt().if_pf_kif.get(nr).as_deref()
     }
 
     /// `&ifp->if_maddrlist`: the interface's multicast records (in [`IfRt`], keyed to its
@@ -1730,12 +1725,9 @@ pub struct IfgGroup {
     pub ifg_group: [u8; IFNAMSIZ],
     /// \[N\] `ifg_refcnt`: the members, the creator's one counted until the first joins.
     pub(crate) ifg_refcnt: AtomicU32,
-    /// `ifg_pf_kif`: pf's kif of the group (pf's word).
-    pub ifg_pf_kif: PtrWord<u8>,
-    /// `ifg_pf_kif` for the kernel's pf: a handle of the group's kif, under `PF_LOCK` (no
-    /// packet reads it, as one reads its interface's, [`IfRt::if_pf_kif_n`]). Empty until
-    /// N8.7, which leaves it alone here.
-    pub ifg_pf_kif_n: ArcSlot<PfiKif>,
+    /// `ifg_pf_kif`: a handle of the group's kif, under `PF_LOCK` (no packet reads it, as one
+    /// reads its interface's, [`IfRt::if_pf_kif`]).
+    pub ifg_pf_kif: ArcSlot<PfiKif>,
     /// `ifg_carp_demoted`.
     pub ifg_carp_demoted: AtomicCell<i32>,
     /// \[N\] `ifg_members`: the member interfaces, a snapshot replaced whole by each change.

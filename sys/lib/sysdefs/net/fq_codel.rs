@@ -43,8 +43,7 @@
 //!
 //! ## Redesign
 //! - N8.5d: the header's data written here for the kernel's fq_codel
-//!   (`kernel::net::fq_codel`), whose statistics are a value of this type. `bsd`'s fq_codel
-//!   keeps its own copy of the same names until N8.7 deletes the file; its tests compare the two.
+//!   (`kernel::net::fq_codel`), whose statistics are a value of this type.
 //! - The structures are `abi_pod!`: the listed fields are proved at compile time to tile each
 //!   one. Every size and offset is checked below against the literals of the C header on LP64.
 

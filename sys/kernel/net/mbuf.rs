@@ -172,9 +172,8 @@
 //! - `m_freem` of a chain and `m_purge` free mbuf by mbuf as the C does; `m_free` on a chain's
 //!   head frees what its `m_nextpkt` link owns as well (the C forgets it): every packet has
 //!   one owner here, and the owner of a list unlinks a packet before freeing it.
-//! - `m_print` prints pf's two words of a header as `bsd`'s pf wrote them, and 0 for a word
-//!   that holds a counted handle, where the C prints the pointer (N8.5g0, until N8.7: no header
-//!   of the running kernel holds one).
+//! - `m_print` prints 0 for pf's two words of a header, which hold counted handles, where the C
+//!   prints the pointers.
 //!
 //! ## Redesign
 //! - LZ's `&'static Mbuf` from `pool_get` to `pool_put` (every field a `Cell`, the data area

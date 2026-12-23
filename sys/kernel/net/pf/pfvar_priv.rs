@@ -1203,7 +1203,7 @@ pub fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
 }
 
 /// `pf_state_compare_id`: the id, then the creator.
-pub fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
+fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
     pf_state_id_order(a.id.get(), a.creatorid.get(), b)
 }
 
@@ -1218,23 +1218,23 @@ pub fn pf_state_id_order(id: u64, creatorid: u32, e: &PfState) -> CmpOrdering {
 }
 
 /// `pf_statelim_id_cmp`.
-pub fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
     a.pfstlim_id.cmp(&b.pfstlim_id)
 }
 
 /// `pf_statelim_nm_cmp`: `strncmp` of the names.
-pub fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
     let (x, y) = (a.pfstlim_nm.get(), b.pfstlim_nm.get());
     cstr(&x).cmp(cstr(&y))
 }
 
 /// `pf_sourcelim_id_cmp`.
-pub fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
     a.pfsrlim_id.cmp(&b.pfsrlim_id)
 }
 
 /// `pf_sourcelim_nm_cmp`: `strncmp` of the names.
-pub fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
     let (x, y) = (a.pfsrlim_nm.get(), b.pfsrlim_nm.get());
     cstr(&x).cmp(cstr(&y))
 }
@@ -1250,7 +1250,7 @@ pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
 
 /// `pf_source_ioc_cmp`: the family, the routing domain, then the address's four words in
 /// network order, first to last (the order `DIOCGETSOURCE`'s walk shows).
-pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
+fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
     pf_source_ioc_order(a.pfsr_af, a.pfsr_rdomain, &a.pfsr_addr, b)
 }
 

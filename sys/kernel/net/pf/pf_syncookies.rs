@@ -457,8 +457,8 @@ pub fn pf_syncookie_recreate_syn(pd: &PfPdesc<'_>, reason: &mut u16) -> Option<M
 
 /// Gives the module the secrets `keys` (their two words), the slot `oddeven` current, for the
 /// tests that need to know them.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_syncookie_test_keys(keys: [[u64; 2]; 2], oddeven: u32) {
+#[cfg(test)]
+pub(crate) fn pf_syncookie_test_keys(keys: [[u64; 2]; 2], oddeven: u32) {
     for (key, [k0, k1]) in PF_SYNCOOKIE_STATUS.key.iter().zip(keys) {
         key.store(SiphashKey { k0, k1 });
     }

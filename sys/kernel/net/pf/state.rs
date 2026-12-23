@@ -949,8 +949,8 @@ pub fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
 /// to drop their links (a pinned index panics before it lets an element go unlinked), so
 /// every test takes off what it put on, which the fixture checks. And the ids begin somewhere,
 /// as `DIOCSTART` has them begin: a state of id 0 and creator 0 is one that has none yet.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_test_reset() {
     core::mem::forget(crate::net::pf::pfvar_priv::PF_PURGE.lock().take());
     if PF_STATUS.stateid() == 0 {
         PF_STATUS.set_stateid(&crate::net::pf::pfvar_priv::pf_lock(), 1 << 32);

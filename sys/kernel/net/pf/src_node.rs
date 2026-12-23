@@ -143,7 +143,7 @@ pub fn pf_threshold_decayed(seconds: u32, count: u32, last: u32, now: u32) -> u3
 }
 
 /// `pf_add_threshold`'s arithmetic: the count after one event more at `now`.
-pub fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
+fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
     pf_threshold_decayed(seconds, count, last, now).wrapping_add(PF_THRESHOLD_MULT)
 }
 
@@ -165,7 +165,7 @@ pub fn pf_check_threshold(t: &PfThresholdCell) -> bool {
 }
 
 /// `pf_get_src_node`: the state's source node of kind `type_` (`PF_SN_*`).
-pub fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> {
+fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> {
     st.src_nodes().find(|sn| usize::from(sn.type_) == type_)
 }
 

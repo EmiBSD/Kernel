@@ -110,9 +110,8 @@
 //! Upstream: sys/net/if_pfsync.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pfsync.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `inetsw[]`'s pfsync row is `bsd`'s, and
-//! `kernel::netinet::in_proto`'s `PfsyncProtocol`, which calls [`pfsync_input4`], is on no
-//! table yet.
+//! `inetsw[]`'s pfsync row is `kernel::netinet::in_proto`'s `PfsyncProtocol`, which calls
+//! [`pfsync_input4`].
 //!
 //! ## Deviations
 //! - An update of a state that is not here is looked at as an insert is before it is inserted;

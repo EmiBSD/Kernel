@@ -214,7 +214,7 @@ pub fn pf_rtlabel_match(
 }
 
 /// `pf_hdr_limit`: arbitrary limit of the extension headers walked.
-pub static PF_HDR_LIMIT: AtomicI32 = AtomicI32::new(20);
+static PF_HDR_LIMIT: AtomicI32 = AtomicI32::new(20);
 
 /// The first of the header walk's drops: `what` logged, the reason `why` set.
 fn refuse<T>(reason: &mut u16, why: u16, what: &str) -> Option<T> {

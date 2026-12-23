@@ -76,8 +76,6 @@
 //!   second call takes a second id, as the C's comparison against the cut does.
 //!
 //! ## Redesign
-//! - One table for both copies while two exist (N8.7): `bsd`'s pf, IPsec and PF_KEY call these
-//!   functions, so an SA's tag and a rule's are the same id whichever copy made it.
 //! - LZ's lists are `queue.h` TAILQs of pool pointers walked under no lock; here each table is
 //!   an `OwnedList` of `pf_tag_pl` boxes inside the mutex, sorted by id: the C's
 //!   `TAILQ_INSERT_BEFORE` of the first gap and `TAILQ_REMOVE` of the last reference. An
@@ -137,7 +135,7 @@ impl PfTagTable {
     /// `tagname2tag`: the id of `name`, one more reference to it; when it is not there and
     /// `create`, a new entry with the first free id. 0 when it is not there and not `create`,
     /// when every id up to `TAGID_MAX` is taken, or when no item is left.
-    pub fn tagname2tag(&mut self, name: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
+    fn tagname2tag(&mut self, name: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
         let wanted = cstr(name);
         if let Some(t) = self.list.iter().find(|t| cstr(&t.name) == wanted) {
             t.refs.set(t.refs.get() + 1);
@@ -178,7 +176,7 @@ impl PfTagTable {
     }
 
     /// `tag2tagname`: `tagid`'s name into `p`; `p` untouched when the id is not there.
-    pub fn tag2tagname(&self, tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
+    fn tag2tagname(&self, tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
         if let Some(t) = self.list.iter().find(|t| t.tag == tagid) {
             strlcpy(p, &t.name);
         }
@@ -192,7 +190,7 @@ impl PfTagTable {
     }
 
     /// `tag_unref`: one reference less to `tag` (0 is no tag), the entry gone at the last.
-    pub fn tag_unref(&mut self, tag: u16) {
+    fn tag_unref(&mut self, tag: u16) {
         if tag == 0 {
             return;
         }
@@ -257,10 +255,10 @@ impl Default for PfTagTable {
 static PF_TAG_PL: BoxPool<PfTagname> = BoxPool::new();
 
 /// `pf_tags`: the packet tags (D5: behind its own mutex).
-pub static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
+static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
 
 /// `pf_qids`: the queue ids (D5: behind its own mutex).
-pub static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
+static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
 
 /// `pfattach`'s `pool_init(&pf_tag_pl, ..., IPL_SOFTNET, 0, "pftag", NULL)`. A second call
 /// (a test's) leaves the pool as it is.

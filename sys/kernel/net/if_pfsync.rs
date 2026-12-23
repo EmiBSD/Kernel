@@ -113,8 +113,7 @@
 //! Upstream: sys/net/if_pfsync.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pfsync.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
-//! `pfsyncattach`, its `inetsw[]` row and its pf's hooks are this module's callers then. Of the
+//! Of the
 //! C this is the interface itself, the bulk updates it asks for and it answers with, pf's hooks,
 //! what it sends of the states and of the IPsec SAs (the slices, with their queues) and the
 //! first packets it holds back (`ifconfig pfsync0 defer`); what comes in is
@@ -785,7 +784,7 @@ impl SmrCounted for PfsyncEntry {
 pub struct PfsyncCloner;
 
 /// `pfsync_cloner`.
-pub static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
+static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
 
 /// `pfsyncif`: the interface while it runs.
 pub(super) static PFSYNCIF: SmrArcWord<PfsyncEntry, MArc<PfsyncEntry>> = SmrArcWord::new();
@@ -2844,43 +2843,10 @@ pub fn pfsync_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno>
 }
 
 /// Forgets the running interface of an earlier test, whose record lives in that test's memory.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_reset() {
+#[cfg(test)]
+pub(crate) fn pfsync_test_reset() {
     let w = PFSYNCIF_LK.lock();
     core::mem::forget(PFSYNCIF.take(&w));
-}
-
-/// The next packet of the bulk update sent, if its timeout is over: the thread that runs it is
-/// down in the host tests. Whether it was. `bsd`'s differential test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_bulk_again() -> bool {
-    let sc = PFSYNCIF.load(&smr::read()).map(|e| e.get().sc);
-    let due = sc.and_then(|sc| crate::time::timeout::take_due_proc(&sc.snd_tmo));
-    due.map(|run| run()).is_some()
-}
-
-/// First packets are held back from now on (`ifconfig pfsync0 defer`). `bsd`'s differential
-/// test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_defer() {
-    if let Some(e) = PFSYNCIF.load(&smr::read()) {
-        e.get().sc.sc_defer.set(1);
-    }
-}
-
-/// The first packets that wait have waited long enough: the clock stands still in the host
-/// tests. `bsd`'s differential test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_late() {
-    let section = smr::read();
-    for s in PFSYNCIF
-        .load(&section)
-        .iter()
-        .flat_map(|e| &e.get().sc.sc_slices)
-    {
-        let m = s.s_mtx.lock();
-        m.s_deferrals.iter().for_each(|pd| pd.pd_deadline.set(0));
-    }
 }
 /* </CODE> */
 

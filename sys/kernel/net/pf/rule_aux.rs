@@ -381,7 +381,7 @@ pub fn pf_calc_mss(
 
 /// The hash of [`pf_tcp_iss`]: `prefix`, which has absorbed the secret, over the packet's
 /// routing domain, ports and addresses; its first word as the machine reads it.
-pub fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
+fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
     let (sport, dport) = hdr_ports(pd);
     // The C's struct copy: `prefix` holds the secret, so it is copied in place.
     let mut ctx = Sha512Ctx::default();

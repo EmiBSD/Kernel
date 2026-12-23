@@ -171,7 +171,7 @@ pub fn pf_mbuf_link_inpcb<I: PfInp>(pf: &PkthdrPf, inp: &I) {
 }
 
 /// `pf_mbuf_unlink_inpcb`: the packet's pcb, if it names one, let go.
-pub fn pf_mbuf_unlink_inpcb(pf: &PkthdrPf) {
+fn pf_mbuf_unlink_inpcb(pf: &PkthdrPf) {
     drop(pf.take_inp());
 }
 

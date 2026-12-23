@@ -312,7 +312,7 @@ fn handle_neq<T: Send + Sync>(a: Option<&PoolArc<T>>, b: Option<&PoolArc<T>>) ->
 
 /// `pf_addr_wrap_neq`: whether two address operands, each with the object it names, match
 /// different addresses.
-pub fn pf_addr_wrap_neq(
+fn pf_addr_wrap_neq(
     aw1: &PfAddrWrapWire,
     p1: &PfAddrHandle,
     aw2: &PfAddrWrapWire,
@@ -436,7 +436,7 @@ pub fn pf_match_addr_range(b: &PfAddr, e: &PfAddr, a: &PfAddr, af: SaFamily) -> 
 
 /// `pf_match`: whether `p` satisfies `op` over `a1` and `a2` (`PF_OP_*`); an unknown operator
 /// matches nothing.
-pub fn pf_match(op: u8, a1: u32, a2: u32, p: u32) -> bool {
+fn pf_match(op: u8, a1: u32, a2: u32, p: u32) -> bool {
     match op {
         PF_OP_IRG => p > a1 && p < a2,
         PF_OP_XRG => p < a1 || p > a2,
@@ -489,7 +489,7 @@ pub fn pf_tbladdr_setup(
 
 /// `pf_tbladdr_remove`: detaches the table the operand `h` names, if it names one. Once for
 /// each [`pf_tbladdr_setup`].
-pub fn pf_tbladdr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+fn pf_tbladdr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
     if let PfAddrHandle::Tbl(kt) = h {
         pfr_detach_table(w, kt);
     }
@@ -505,7 +505,7 @@ pub fn pf_tbladdr_copyout(h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
 }
 
 /// `pf_rtlabel_remove`: gives back the route label the operand `aw` names, if it names one.
-pub fn pf_rtlabel_remove(aw: &PfAddrWrapWire) {
+fn pf_rtlabel_remove(aw: &PfAddrWrapWire) {
     if aw.type_ == PF_ADDR_RTLABEL {
         // An id: `rtlabel_name2id`'s, 16 bits.
         rtlabel_unref(aw.v.rtlabel() as u16);

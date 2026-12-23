@@ -1193,7 +1193,7 @@ pub fn if_attach_common(ifp: &'static Ifnet) {
         ifqs: OnceStatic::new(),
         iqs: OnceStatic::new(),
         if_addrlist: IfaList::new(),
-        if_pf_kif_n: Guarded::new_net(None),
+        if_pf_kif: Guarded::new_net(None),
         if_maddrlock: RawRwlock::new("maddr"),
         if_maddrlist: OnceStatic::new(),
         if_slowtimo: crate::time::timeout::Timeout::unset(),
@@ -3980,8 +3980,7 @@ fn ifg_new(groupname: &[u8]) -> Option<IfgRef> {
         IfgGroup {
             ifg_group: name_array(groupname),
             ifg_refcnt: AtomicU32::new(1),
-            ifg_pf_kif: hal::ds::link::PtrWord::new(),
-            ifg_pf_kif_n: hal::mem::pool::ArcSlot::new(),
+            ifg_pf_kif: hal::mem::pool::ArcSlot::new(),
             ifg_carp_demoted: AtomicCell::new(),
             ifg_members: ReadMostly::new(IfgMembers::new()),
         },

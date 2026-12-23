@@ -36,7 +36,7 @@ wsemul_no_vt100 = []            # `option WSEMUL_NO_VT100` -> dev::wscons::wsemu
 scsiterse = []                  # `option SCSITERSE` -> dev::scsi::scsi_base prints sense codes as numbers, without the adesc[] table (N7.4a1)
 # pf's three devices, `NPFSYNC`, `NPFLOW` and `NPFLOG` in the C: each gates its device's calls in
 # net::pf, and pfsync's also in IPsec. bsd's default features and the test recipe turn the three on
-# (docs/SCAFFOLDING.md): pflow and pflog since N8.5i, pfsync since N8.5j; N8.7's flip needs them.
+# (docs/SCAFFOLDING.md), as GENERIC configures them.
 pfsync = []                     # `pseudo-device pfsync` -> the calls into pfsync(4) of net::pf and of IPsec (N8.5j)
 pflow = []                      # `pseudo-device pflow` -> net::pf's export of a removed state (N8.5i, N8.5j)
 pflog = []                      # `pseudo-device pflog` -> net::pf's logged flags in a state's image, and the log (N8.5i)

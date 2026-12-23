@@ -72,7 +72,7 @@
 //! A rule calls an anchor by name, absolute (`/a/b`), or relative to its own ruleset (`b`,
 //! `../c`), all the anchors under it when the name ends in `/*`: [`pf_anchor_setup`] finds or
 //! makes the anchor and counts the call, [`pf_anchor_copyout`] gives the name back, and
-//! [`pf_remove_anchor`] is the call's end. Until N8.7 `bsd`'s file runs.
+//! [`pf_remove_anchor`] is the call's end.
 //!
 //! Each call ends exactly once. A rule that took one gives it up in `pf_rm_rule` alone (N8.5e's
 //! run 2), when it is off its queue and its last state and source node are gone, as the C's
@@ -222,7 +222,7 @@ pub fn pf_find_ruleset(w: &PfWrite, path: &[u8]) -> Option<PfAnchorRef> {
 /// rest of the path, which starts at the slash after that prefix. When no component exists it
 /// is the main ruleset and `path` whole, its leading slashes too; when the path exists whole,
 /// its ruleset and the path without them. `None` only before `pfattach`.
-pub fn pf_get_leaf_ruleset<'p>(w: &PfWrite, path: &'p [u8]) -> Option<(PfAnchorRef, &'p [u8])> {
+fn pf_get_leaf_ruleset<'p>(w: &PfWrite, path: &'p [u8]) -> Option<(PfAnchorRef, &'p [u8])> {
     let path = cstr(path);
     let p = skip_slashes(path);
     if let Some(rs) = pf_find_ruleset(w, p) {
@@ -242,7 +242,7 @@ pub fn pf_get_leaf_ruleset<'p>(w: &PfWrite, path: &'p [u8]) -> Option<(PfAnchorR
 /// empty, on both trees. `None` for an empty name, a name of `PF_ANCHOR_NAME_SIZE` bytes or
 /// more, a parent whose path leaves no room, no item, or an anchor of that path already
 /// there. May sleep with `PF_LOCK` held, as the C.
-pub fn pf_create_anchor(
+fn pf_create_anchor(
     w: &mut PfWrite,
     parent: Option<&PfAnchorRef>,
     aname: &[u8],
