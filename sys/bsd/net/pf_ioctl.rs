@@ -4831,5 +4831,145 @@ mod tests {
         assert!(pfvar_priv::PF_STATELIM_ID_TREE_ACTIVE.is_empty(&*w));
         assert!(pfvar_priv::PF_SOURCELIM_ID_TREE_ACTIVE.is_empty(&*w));
     }
+
+    /// The same rules of userland, seeded, their checked members from small sets and the rest any
+    /// bytes, copied in and checked by this copy's functions and the kernel's, which replace them
+    /// at N8.7: the same errno, the same image and the same bytes into the checksum.
+    #[test]
+    fn both_copies_take_the_same_rules() {
+        use hal::mem::pool::PR_WAITOK;
+        use hal::user::{pod_from_bytes, pod_to_bytes};
+        use kernel::net::pf::{ioctl_rule as native, pfvar, tag};
+        use sysdefs::net::pfvar::PfRuleWire;
+
+        fn name<const N: usize>(s: &[u8]) -> [u8; N] {
+            let mut n = [0; N];
+            n[..s.len()].copy_from_slice(s);
+            n
+        }
+        fn md5(f: impl FnOnce(&mut Md5Ctx)) -> [u8; PF_MD5_DIGEST_LENGTH] {
+            let (mut ctx, mut digest) = (Md5Ctx::new(), [0; PF_MD5_DIGEST_LENGTH]);
+            f(&mut ctx);
+            ctx.finalize(&mut digest);
+            digest
+        }
+
+        let _g = setup();
+        pfvar::pf_pools_init().unwrap();
+        // EBUSY of a test before this one: the pool stays.
+        let _ = tag::pf_tag_init();
+        assert_ne!(pf_qname2qid(&name::<PF_QNAME_SIZE>(b"q"), true), 0);
+        assert_ne!(tag::pf_qname2qid(&name(b"q"), true), 0);
+
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut any = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u32 % n
+        };
+        let (mut taken, mut known) = (0, 0);
+        for step in 0..4000 {
+            let mut data = vec![0u8; size_of::<PfRuleWire>()];
+            data.fill_with(|| any(256) as u8);
+            let mut r: Box<PfRuleWire> = Box::new(pod_from_bytes(&data).unwrap());
+            // One time in 24 each check has something to refuse.
+            let mut bad = || any(24) == 0;
+            r.set_prio = if bad() { [0, 8] } else { [7, 0] };
+            for a in [&mut r.src, &mut r.dst] {
+                a.port_op = if bad() { PF_OP_IRG } else { 0 };
+                a.neg &= 1;
+            }
+            r.rdr.port_op = if bad() { PF_OP_RRG } else { 0 };
+            r.label = if bad() { [b'x'; _] } else { name(b"l") };
+            r.ifname = if bad() { [b'x'; _] } else { name(b"em0") };
+            r.rcv_ifname = if bad() { [b'x'; _] } else { [0; _] };
+            r.qname = if bad() { name(b"none") } else { name(b"q") };
+            r.pqname = if bad() { name(b"none") } else { [0; _] };
+            r.tagname = if bad() { [b'x'; _] } else { name(b"t") };
+            r.match_tagname = if bad() { [b'x'; _] } else { [0; _] };
+            r.overload_tblname = if bad() { [b'x'; _] } else { [0; _] };
+            r.rtableid = if bad() { 200 } else { -1 };
+            r.onrdomain = if bad() { -2 } else { 255 };
+            r.statelim.limiter_action = if bad() { 2 } else { 1 };
+            r.sourcelim.limiter_action = i32::from(!bad());
+            (r.af, r.naf) = (
+                [0, AF_INET, AF_INET6, 7][any(4) as usize],
+                [0, AF_INET, AF_INET6][any(3) as usize],
+            );
+            for a in [&mut r.src.addr, &mut r.dst.addr] {
+                a.type_ = any(9) as u8;
+                if any(3) == 0 {
+                    a.v.tblname_mut()[..12].copy_from_slice(b"__automatic_");
+                }
+            }
+            assert!(pod_to_bytes(&*r, &mut data));
+
+            let from = pf_abi_read::<PfRule>(&data);
+            let mut to = pf_abi_zeroed::<PfRule>();
+            let want = pf_rule_copyin(&from, &mut to);
+            let got = native::pf_rule_copyin(&r);
+            assert_eq!(got.as_ref().err(), want.as_ref().err(), "{step}");
+            let Ok(new) = got else { continue };
+            taken += 1;
+
+            let mut a: Box<PfRuleWire> = Box::new(pod_from_bytes(pf_abi_bytes(&*to)).unwrap());
+            let mut b = Box::new(*new.wire());
+            for r in [&mut a, &mut b] {
+                // The kernel's keeps these beside the image, or sets them later; each copy has
+                // its own ids, and its own clock's reading.
+                (r.kif, r.rcv_kif) = (0, 0);
+                for p in [&mut r.nat, &mut r.rdr, &mut r.route] {
+                    p.kif = 0;
+                    p._pad0 = [0; 4];
+                    p._pad1 = [0; 4];
+                }
+                (r.anchor_relative, r.anchor_wildcard) = (0, 0);
+                (r.tag, r.match_tag, r.qid, r.pqid) = (0, 0, 0, 0);
+                r.pktrate.last = 0;
+                for a in [
+                    &mut r.src.addr,
+                    &mut r.dst.addr,
+                    &mut r.nat.addr,
+                    &mut r.rdr.addr,
+                    &mut r.route.addr,
+                ] {
+                    a._pad = [0; 6];
+                }
+                r.statelim._pad = [0; 3];
+                r.sourcelim._pad = [0; 3];
+                r.divert._pad = 0;
+            }
+            assert!(a == b, "{step}\n{a:?}\n{b:?}");
+
+            let families = pf_rule_checkaf(&to);
+            assert_eq!(native::pf_rule_checkaf(new.wire()), families, "{step}");
+            known += u32::from(families.is_ok());
+
+            assert!(pod_to_bytes(&*b, &mut data));
+            let theirs = md5(|ctx| pf_hash_rule(ctx, &pf_abi_read::<PfRule>(&data)));
+            let pool = || pfvar::PfPool::new(pfvar::PfAddrHandle::None, None, 0);
+            let handles = pfvar::PfRuleHandles {
+                src: pfvar::PfAddrHandle::None,
+                dst: pfvar::PfAddrHandle::None,
+                nat: pool(),
+                rdr: pool(),
+                route: pool(),
+                kif: None,
+                rcv_kif: None,
+                anchor: None,
+                overload_tbl: None,
+            };
+            let rule = pfvar::PF_RULE_PL
+                .get_homed(PR_WAITOK, || pfvar::PfRule::new(*b, handles))
+                .unwrap();
+            assert_eq!(
+                md5(|ctx| native::pf_hash_rule(ctx, &rule)),
+                theirs,
+                "{step}"
+            );
+        }
+        assert!(taken > 1000 && known > 100, "{taken} {known}");
+    }
 }
 /* </TESTS> */

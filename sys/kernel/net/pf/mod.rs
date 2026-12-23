@@ -27,6 +27,7 @@ pub mod cksum;
 pub mod export;
 pub mod ioctl_limit;
 pub mod ioctl_queue;
+pub mod ioctl_rule;
 pub mod limiter;
 pub mod link;
 pub mod pd;

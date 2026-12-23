@@ -12719,7 +12719,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 rust = "sys/bsd/net/pf_ioctl.rs"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/pf/ioctl_limit.rs", "sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/kernel/net/pf/ioctl_limit.rs", "sys/kernel/net/pf/ioctl_rule.rs", "sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_lb.rs"
@@ -17821,6 +17821,78 @@ notes = "N8.5h run 1 (unwired until N8.7): pf's queues attached to the interface
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_queue_manager"
 native = ["sys/kernel/net/hfsc.rs::flow_queue", "sys/bsd/net/pf_ioctl.rs::pf_queue_manager"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/pf/ioctl_rule.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5h run 2 (unwired until N8.7): a rule of userland on its way in (PfRuleNew, whose drop gives back what pf_rule_copyin took, the tags too), its setup shared by DIOCADDRULE and DIOCCHANGERULE, and its copy out; a ruleset's begin, rollback and commit with the main one's checksum; the transactions of /dev/pf's openers under pfioctl_rw, which owns them (OPENBSD_BUGS 657, 834; 836 and 837 kept)"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_rule_free"
+native = ["PfRuleNew", "sys/bsd/net/pf_ioctl.rs::pf_rule_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_open_trans"
+native = ["PfIoctl::open_trans", "sys/bsd/net/pf_ioctl.rs::pf_open_trans"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_init_tgetrule"
+native = ["PfIoctl::open_trans", "PfTransKind", "sys/bsd/net/pf_ioctl.rs::pf_init_tgetrule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_find_trans"
+native = ["PfIoctl::find_trans", "sys/bsd/net/pf_ioctl.rs::pf_find_trans"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_rollback_trans"
+native = ["PfIoctl::rollback_trans", "sys/bsd/net/pf_ioctl.rs::pf_rollback_trans"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_free_trans"
+native = ["PfTransList::take", "PfIoctl::rollback_trans", "sys/bsd/net/pf_ioctl.rs::pf_free_trans"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_cleanup_tgetrule"
+native = ["PfTransKind", "sys/bsd/net/pf_ioctl.rs::pf_cleanup_tgetrule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_unit2idx"
+native = ["PfIoctl::count", "sys/bsd/net/pf_ioctl.rs::pf_unit2idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PFIOCTL_RW"
+native = ["PF_IOCTL", "sys/bsd/net/pf_ioctl.rs::PFIOCTL_RW"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_IOCTL_TRANS"
+native = ["PF_IOCTL", "sys/bsd/net/pf_ioctl.rs::PF_IOCTL_TRANS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_TCOUNT"
+native = ["PF_IOCTL", "sys/bsd/net/pf_ioctl.rs::PF_TCOUNT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_ORDER_NET"
+native = ["pf_rule_copyin", "sys/bsd/net/pf_ioctl.rs::PF_ORDER_NET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_ORDER_HOST"
+native = ["pf_rule_copyin", "sys/bsd/net/pf_ioctl.rs::PF_ORDER_HOST"]
 kind = "merged"
 
 [[module]]

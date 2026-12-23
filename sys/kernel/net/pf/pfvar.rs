@@ -83,8 +83,8 @@
 //! `fetch_add`; decision 59's rule), `[I]` immutable once the object is shared (set in the
 //! constructor, plain).
 //! - `pf_rule` ([`PfRule`]): the configuration (every member the ioctl gives) is `wire`, a
-//!   [`PfRuleWire`] never written after `DIOCADDRULE` (`[I]`; N8.5h's `from_wire`/`to_wire`
-//!   patch the counters and the pointer words on the way out); `entries` a `PinEntry` of its
+//!   [`PfRuleWire`] never written after `DIOCADDRULE` (`[I]`; `pf_rule_copyin` makes it, and
+//!   `pf_rule_copyout` puts the counters in the copy that goes out); `entries` a `PinEntry` of its
 //!   ruleset's queue (PF); `skip[]` nine `ExclGuarded<Option<PfRuleRef>>` cells of `PF_LOCK`'s
 //!   part 1, so the rule walk (part 0) and `pf_calc_skip_steps` share one witness through
 //!   `split`, and a jump is one load with no count (the slot keeps the target); the pointers
