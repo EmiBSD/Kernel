@@ -778,9 +778,10 @@ fn bypassed(sl: IpsecLevel) -> bool {
 }
 
 /// The end of `SADB_X_ADDFLOW` for a new flow (`pfkeyv2.c:1991-2007`): `ipo` enters the SPD of
-/// its routing domain, which owns it from here. `EEXIST` when the SPD has a policy of that flow
-/// and mask, `ENOMEM` without memory (the C answers neither: its caller returns 0, 6d's
-/// decision); `ipo` is dropped then.
+/// its routing domain, which owns it from here. `ENOMEM` without memory, which is the request's
+/// answer (docs/OPENBSD_BUGS.md row 791, decision 65: the C's is 0). `EEXIST` when the SPD has a
+/// policy of that flow and mask, which `SADB_X_ADDFLOW` never gets: it looks for one first, under
+/// the same exclusive net lock. `ipo` is dropped then.
 pub fn ipsec_policy_insert(
     net: &mut NetWriter<'_>,
     ipo: PoolArc<IpsecPolicy>,
@@ -811,7 +812,7 @@ pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>
 
 /// `ipsec_delete_policy`: deletes the policy of `ipo`'s flow and mask from the SPD, with its
 /// acquires. `ESRCH` when there is none. The policy is freed with its last handle, here unless
-/// the caller or an acquire being looked at has one.
+/// the caller has one, or an acquire's timer that is giving up on it.
 pub fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result<(), Errno> {
     let ipo = spd_tree_mut(net, rtable_l2(ipo.ipo_rdomain))
         .and_then(|rnh| rnh.delete(ipo.ipo_addr.as_bytes(), Some(ipo.ipo_mask.as_bytes())))
@@ -1019,20 +1020,17 @@ fn ipsp_spd_inp(
     Ok(Some(tdb))
 }
 
-/// `ipsec_get_acquire`: the pending acquire of sequence number `seq` and the policy that wants
-/// it, each with a handle: the timer may give up on it at any time.
+/// `ipsec_get_acquire`: the pending acquire of sequence number `seq`, with a handle: the timer
+/// may give up on it at any time.
 /// XXX Need to use a better data structure.
-pub fn ipsec_get_acquire<W: Witness + ?Sized>(
-    net: &W,
-    seq: u32,
-) -> Option<(PoolArc<IpsecAcquire>, PoolArc<IpsecPolicy>)> {
+pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolArc<IpsecAcquire>> {
     let _ = SPD_TABLES.get(net); // NET_ASSERT_LOCKED()
 
     let a = IPSEC_ACQUIRE_MTX.lock();
-    let ipa = IPSEC_ACQUIRE_HEAD
+    IPSEC_ACQUIRE_HEAD
         .iter(&a)
-        .find(|ipa| *ipa.ipa_seq.get(&a) == seq)?;
-    Some((PoolArc::from_ref(ipa)?, ipa.ipa_policy.get(&a).clone()?))
+        .find(|ipa| *ipa.ipa_seq.get(&a) == seq)
+        .and_then(PoolArc::from_ref)
 }
 
 /// The database as after [`spd_init`], for the tests (testing.md): the trees, the policies and
@@ -2500,9 +2498,15 @@ mod tests {
 
         // Each is found by the number its message had.
         for asked in asked.iter().chain(&second) {
-            let (ipa, of) = shared(|net| ipsec_get_acquire(net, asked.seq)).unwrap();
+            let ipa = shared(|net| ipsec_get_acquire(net, asked.seq)).unwrap();
             assert_eq!(ipa.ipa_addr, asked.gw);
-            assert!(PoolArc::ptr_eq(&of, &ipo));
+            let a = IPSEC_ACQUIRE_MTX.lock();
+            assert!(
+                ipa.ipa_policy
+                    .get(&a)
+                    .as_ref()
+                    .is_some_and(|of| PoolArc::ptr_eq(of, &ipo))
+            );
         }
         assert!(shared(|net| ipsec_get_acquire(net, u32::MAX)).is_none());
 
@@ -2661,8 +2665,8 @@ mod tests {
         // Key management looks at it while the timer, then the deletion, go by.
         for timer in [true, false] {
             let (ipo, ipa, seq) = asked();
-            let (held, of) = shared(|net| ipsec_get_acquire(net, seq)).unwrap();
-            assert!(PoolArc::ptr_eq(&held, &ipa) && PoolArc::ptr_eq(&of, &ipo));
+            let held = shared(|net| ipsec_get_acquire(net, seq)).unwrap();
+            assert!(PoolArc::ptr_eq(&held, &ipa));
             if timer {
                 ipsp_delete_acquire_timer(&arg(&ipa));
                 assert!(shared(|net| ipsec_get_acquire(net, seq)).is_none());
@@ -2670,8 +2674,10 @@ mod tests {
             net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
             gone(&ipo, &ipa);
             drop((ipo, ipa));
-            assert_eq!((held.ipa_addr, of.ipo_addr), (su(PEER), flow(OUT).0));
-            drop((held, of));
+            // It is read after its policy is freed.
+            assert_eq!(IPSEC_POLICY_POOL.nout(), before[1]);
+            assert_eq!(held.ipa_addr, su(PEER));
+            drop(held);
             assert_eq!(nout(), before);
         }
     }

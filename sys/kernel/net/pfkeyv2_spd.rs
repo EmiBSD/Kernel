@@ -417,7 +417,7 @@ pub(super) fn pfkeyv2_askpolicy<'a>(
 ) -> Result<(), Errno> {
     let seq = request.policy().ok_or(Errno::EINVAL)?.sadb_x_policy_seq;
     // An acquire never changes: its handle is enough to read it.
-    let (ipa, _ipo) = net_locked(|net| ipsec_get_acquire(net, seq)).ok_or(Errno::ESRCH)?;
+    let ipa = net_locked(|net| ipsec_get_acquire(net, seq)).ok_or(Errno::ESRCH)?;
 
     let mut size = ExtSizer::new();
     export_acquire(&mut size, &ipa)?;
