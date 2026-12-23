@@ -139,6 +139,12 @@
 //! - `PR_WAITOK`/`M_WAITOK` allocations are checked: `kqueue_alloc` and `kqueue_register`
 //!   answer `ENOMEM` when a pool or `malloc(9)` gives nothing (before registration, or under
 //!   the host tests' failing doubles), where the C cannot fail (LZ's).
+//! - The knotes of an ordinary user are bounded: at most [`UID_KNOTES_PER_FILE`] times
+//!   `kern.maxfiles` on all the kqueues a real user id made, where the C has no limit
+//!   (docs/OPENBSD_BUGS.md, row 1012). The knote over it is refused with `ENOMEM`, the errno
+//!   kevent(2) documents for "no memory to register the event", and a tracked child's with
+//!   `NOTE_TRACKERR`. Root's, and those of the poll kqueues (which `kqpoll_done` bounds, as the
+//!   C), are not counted. The count belongs to who made the kqueue, whoever registers on it.
 //! - `kqpoll_init`, `kqpoll_done` and `kqpoll_exit` take the thread (the C reads `curproc`);
 //!   `filt_procattach` and `filt_sigattach` read it through the glue ([`ProcGlue::curproc`]).
 //! - `filt_procattach` asks the promises that hold the thread for "proc": in a call older than
@@ -230,7 +236,7 @@ use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_SOFTCLOCK};
 use hal::ds::link::Link;
 use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryRef};
 use hal::ds::pinlist::{PinEntry, PinList};
-use hal::mem::malloc::{M_WAITOK, MArray, MBox};
+use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, BoxPool, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool};
 use hal::sync::klock;
 use hal::sync::mutex::{Mutexed, MutexedGuard, SharedMutex};
@@ -253,7 +259,7 @@ use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
 use crate::proc::pledge::{pledge_fail, pledged};
 use crate::proc::{
     I16Word, I64Word, PID_MAX, PS_EXITING, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word,
-    UsizeWord, prfind,
+    UidCounts, UsizeWord, prfind, uid_counts,
 };
 use crate::time::clock::{self, Timespec};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -697,6 +703,13 @@ const PMARK_UNLINK: u8 = 0x02;
 /// `KN_DETACHED`, mirrored for the readers that hold `kqueue_ps_list_lock` without `kq_lock`
 /// (the C: "one of them is enough here").
 const PMARK_DETACHED: u8 = 0x04;
+/// The knote is one of its user's count, which its drop gives back (row 1012). Set before the
+/// knote is on any list, never cleared.
+const PMARK_COUNTED: u8 = 0x08;
+
+/// How many knotes a user may have for each file the system may open (`kern.maxfiles`): one
+/// kqueue watching every file with each of the nine kinds of filter fits, with room to spare.
+const UID_KNOTES_PER_FILE: i64 = 16;
 
 /// `struct knote`.
 ///
@@ -721,7 +734,8 @@ pub struct Knote<G: ProcGlue> {
     pub kn_sdata: I64Word,
     /// `kn_ptr.p_useract`: user event active (`EVFILT_USER`).
     useract: AtomicBool,
-    /// `PMARK_*`: a process klist's work after its walk, and `KN_DETACHED`'s mirror.
+    /// `PMARK_*`: a process klist's work after its walk, `KN_DETACHED`'s mirror, and whether
+    /// the knote is counted for a user.
     pmark: AtomicU8,
     /// `kn_ptr.p_process`: the process an `EVFILT_PROC` or `EVFILT_SIGNAL` knote watches,
     /// counted, under a leaf mutex (set by the attach, cleared by `NOTE_EXIT`).
@@ -738,6 +752,18 @@ pub struct Knote<G: ProcGlue> {
     /// \[o\] `kn_hook` as a counted handle, set once by the attach: `EVFILT_TIMER`'s timer
     /// (`struct filter_timer`), or the object of a filter of another module (a tty).
     hook: OnceStatic<KnHook<G>>,
+}
+
+impl<G: ProcGlue> Drop for Knote<G> {
+    /// `pool_put(&knote_pool, kn)`: a counted knote is given back to its user, whichever path
+    /// freed it.
+    fn drop(&mut self) {
+        if *self.pmark.get_mut() & PMARK_COUNTED != 0
+            && let Some(c) = self.kq.as_ref().and_then(|kq| kq.uidc.as_ref())
+        {
+            c.knotes.sub(1);
+        }
+    }
 }
 
 /// What a knote's counted hook holds: the C's `kn_hook`, typed by its user.
@@ -796,6 +822,21 @@ impl<G: ProcGlue> Knote<G> {
     #[cfg(any(test, feature = "doubles"))]
     pub fn detached() -> Self {
         Self::zeroed(Guarded::new_static_mutexed(&DETACHED_KNOTE_LOCK, 0), None)
+    }
+
+    /// Counts the knote for the user whose kqueue it is made for, before it is attached:
+    /// `ENOMEM` when the user has all the knotes a user may have. A kqueue of nobody's (root's,
+    /// a thread's poll kqueue) counts nothing.
+    fn charge(&self) -> Result<(), Errno> {
+        let Some(c) = self.kq.as_ref().and_then(|kq| kq.uidc.as_ref()) else {
+            return Ok(());
+        };
+        let max = UID_KNOTES_PER_FILE * i64::from(<Files<G> as FileGlue>::maxfiles());
+        if !c.knotes.take(1, max) {
+            return Err(Errno::ENOMEM);
+        }
+        self.pmark.fetch_or(PMARK_COUNTED, Ordering::Relaxed);
+        Ok(())
     }
 
     /// `kn->kn_hook = obj` of a filter outside this module that keeps a counted handle of
@@ -1393,6 +1434,9 @@ pub struct Kqueue<G: ProcGlue> {
     klist: Klist<G>,
     /// \[I\] `kq_fdp`: fd table of this kq.
     fdp: FdRef<Files<G>>,
+    /// \[I\] The counts of the user who made it, whom its knotes are counted for (row 1012);
+    /// `None` for root's kqueues and the threads' poll kqueues.
+    uidc: Option<MArc<UidCounts>>,
     /// `kq_next`: the link in the table's `fd_kqlist`.
     pub next: PinEntry<Kqueue<G>>,
     /// `kq_task`: deferring of activation (a `malloc(M_KEVENT)` block, pinned where the task
@@ -2604,6 +2648,7 @@ pub fn fd_kqlist_insert<G: ProcGlue>(kq: &KqRef<G>) {
 /// the valid range of serials is `p_kq_serial <= x < p_kq_serial + num`.
 pub fn kqpoll_init<G: ProcGlue>(p: &Thread<G>, num: u32) -> Result<(), Errno> {
     if p.p_kq.get().is_none() {
+        // Counted for nobody: kqpoll_done bounds its knotes.
         let kq = kqueue_alloc::<G>(p.process().fd_ref())?;
         p.p_kq_serial.set(u64::from(hal::random::arc4random()));
         fd_kqlist_insert(&kq);
@@ -2664,9 +2709,17 @@ pub fn kqpoll_exit<G: ProcGlue>(p: &Thread<G>) {
     kassert!(kq.lock.lock().nknotes == 0);
 }
 
-/// `kqueue_alloc(fdp)`: a new kqueue on `fdp` with one reference; `ENOMEM` when the pool
-/// or `malloc(9)` gives nothing (see the module's deviations).
+/// `kqueue_alloc(fdp)`: a new kqueue on `fdp` with one reference, its knotes counted for
+/// nobody; `ENOMEM` when the pool or `malloc(9)` gives nothing (see the module's deviations).
 pub fn kqueue_alloc<G: ProcGlue>(fdp: &FdRef<Files<G>>) -> Result<KqRef<G>, Errno> {
+    kqueue_alloc_for(fdp, None)
+}
+
+/// [`kqueue_alloc`] of a kqueue whose knotes are counted for a user, if one is given (row 1012).
+fn kqueue_alloc_for<G: ProcGlue>(
+    fdp: &FdRef<Files<G>>,
+    uidc: Option<MArc<UidCounts>>,
+) -> Result<KqRef<G>, Errno> {
     let task = MBox::new(M_KEVENT, M_WAITOK, Task::unset()).ok_or(Errno::ENOMEM)?;
     G::tables()
         .kq
@@ -2680,6 +2733,7 @@ pub fn kqueue_alloc<G: ProcGlue>(fdp: &FdRef<Files<G>>) -> Result<KqRef<G>, Errn
             knlistsize_word: AtomicI32::new(0),
             klist: Klist::owner(),
             fdp: fdp.clone(),
+            uidc,
             next: PinEntry::new(),
             task,
             home: PoolHome::new(),
@@ -2699,7 +2753,8 @@ pub fn dokqueue<G: ProcGlue>(p: &Thread<G>, flags: i32) -> Result<i32, Errno> {
         0
     };
 
-    let kq = kqueue_alloc::<G>(p.process().fd_ref())?;
+    let uidc = uid_counts::<G>(p.ucred().cr_ruid.get());
+    let kq = kqueue_alloc_for::<G>(p.process().fd_ref(), uidc)?;
 
     let mut g = fdplock(fdp);
     // out: on an error the kqueue, on no list, goes with its reference.
@@ -2942,6 +2997,10 @@ pub fn kqueue_register<G: ProcGlue>(
                 break 'done Err(Errno::ENOENT);
             }
             None => {
+                // A knote more: only now, since a change of one that is there takes nothing.
+                if let Some(Err(error)) = newkn.as_deref().map(Knote::charge) {
+                    break 'done Err(error);
+                }
                 let Some(kn) = newkn.take() else {
                     kpanic(format_args!("kqueue_register: EV_ADD without a new knote"));
                 };
@@ -4184,6 +4243,139 @@ pub(crate) mod tests {
         (fd, kq)
     }
 
+    /// A thread of a new process `pid` whose real user is `uid`, and the user's counts.
+    fn user_thread(pid: i32, uid: u32) -> (T, MArc<UidCounts>) {
+        let p = thread_of(pid);
+        let mut cr = Ucred::new();
+        cr.cr_ruid.set(uid);
+        // Another effective user, as a set-user-ID program has: the real one is counted.
+        cr.cr_uid.set(uid + 1);
+        drop(p.set_cred(CredRef::new(cr)));
+        let c = uid_counts::<Kg>(uid).expect("a user's counts");
+        (p, c)
+    }
+
+    /// `EV_ADD` of a signal's knote: one per signal number and kqueue.
+    fn sig_add(n: usize) -> Kevent {
+        ev_set(n, EVFILT_SIGNAL, EV_ADD, 0, 0, 0)
+    }
+
+    #[test]
+    fn a_user_has_so_many_knotes_and_no_more() {
+        let _root = setup(70);
+        let (p, c) = user_thread(70, 64_020);
+        Kg::set_curproc(Some(p));
+        // Two kqueues of one user, one limit: 16 for each file the system may open, which are
+        // two once every file of the test is open.
+        let (fd1, kq1) = new_kqueue(p);
+        let (fd2, kq2) = new_kqueue(p);
+        let (q, d) = user_thread(71, 64_022);
+        let (_, kq3) = new_kqueue(q);
+        testutil::set_test_maxfiles(2);
+        for n in 1..=20 {
+            assert_eq!(reg(p, &kq1, sig_add(n)), Ok(()));
+        }
+        for n in 1..=12 {
+            assert_eq!(reg(p, &kq2, sig_add(n)), Ok(()));
+        }
+        assert_eq!(c.knotes.get(), 32);
+        let live = Kg::tables().kq.knotepl.nout();
+        assert_eq!(reg(p, &kq2, sig_add(13)), Err(Errno::ENOMEM));
+        assert_eq!(reg(p, &kq1, sig_add(21)), Err(Errno::ENOMEM));
+        assert_eq!(c.knotes.get(), 32, "a refusal takes nothing");
+        assert_eq!(kq2.nknotes(), 12);
+        assert_eq!(Kg::tables().kq.knotepl.nout(), live, "the new knote freed");
+
+        // The knotes that are there can be changed, disabled and enabled at the limit.
+        assert_eq!(reg(p, &kq2, sig_add(12)), Ok(()));
+        for flags in [EV_DISABLE, EV_ENABLE, EV_ADD | EV_DISABLE] {
+            let kev = ev_set(3, EVFILT_SIGNAL, flags, 0, 0, 0);
+            assert_eq!(reg(p, &kq1, kev), Ok(()));
+        }
+
+        // Another user, and root, are not held to it.
+        Kg::set_curproc(Some(q));
+        assert_eq!(reg(q, &kq3, sig_add(1)), Ok(()));
+        assert_eq!((c.knotes.get(), d.knotes.get()), (32, 1));
+
+        // A knote deleted makes room for one, and a registration that fails keeps none.
+        Kg::set_curproc(Some(p));
+        let del = ev_set(5, EVFILT_SIGNAL, EV_DELETE, 0, 0, 0);
+        assert_eq!(reg(p, &kq1, del), Ok(()));
+        assert_eq!(reg(p, &kq1, sig_add(NSIG)), Err(Errno::EINVAL));
+        assert_eq!(c.knotes.get(), 31);
+        assert_eq!(reg(p, &kq2, sig_add(13)), Ok(()));
+        assert_eq!(reg(p, &kq2, sig_add(14)), Err(Errno::ENOMEM));
+
+        // Each kqueue gives back its own when it is closed.
+        drop((kq1, kq2));
+        close_fd(p, fd1);
+        assert_eq!(c.knotes.get(), 13);
+        close_fd(p, fd2);
+        assert_eq!(c.knotes.get(), 0);
+    }
+
+    #[test]
+    fn a_child_past_the_limit_is_a_tracking_error() {
+        let _root = setup(72);
+        let (p, c) = user_thread(72, 64_024);
+        Kg::set_curproc(Some(p));
+        let (fd, kq) = new_kqueue(p);
+        testutil::set_test_maxfiles(1);
+        let child = thread_of(73).process_ref().clone();
+        let track = NOTE_FORK | NOTE_TRACK;
+        let watch = ev_set(73, EVFILT_PROC, EV_ADD, track, 0, 9);
+        assert_eq!(reg(p, &kq, watch), Ok(()));
+        for n in 1..=14 {
+            assert_eq!(reg(p, &kq, sig_add(n)), Ok(()));
+        }
+        // Room for one: the first child's.
+        let mut out = [Kevent::default(); 4];
+        let _first = thread_of(74);
+        knote_processfork(&child, 74);
+        assert_eq!(scan(p, &kq, &mut out), (2, Ok(())));
+        assert_eq!((out[0].ident, out[0].fflags), (74, NOTE_CHILD));
+        assert_eq!((out[1].ident, out[1].fflags), (73, NOTE_FORK));
+        assert_eq!(c.knotes.get(), 16);
+
+        let _second = thread_of(75);
+        knote_processfork(&child, 75);
+        assert_eq!(scan(p, &kq, &mut out), (1, Ok(())));
+        assert_eq!(out[0].fflags, NOTE_FORK | NOTE_TRACKERR);
+        assert_eq!((c.knotes.get(), kq.nknotes()), (16, 16));
+
+        drop(kq);
+        close_fd(p, fd);
+        assert_eq!(c.knotes.get(), 0);
+    }
+
+    #[test]
+    fn root_s_knotes_and_a_poll_kqueue_s_are_counted_for_nobody() {
+        let root = setup(76);
+        let (p, c) = user_thread(77, 64_026);
+        let (_, kq) = new_kqueue(root);
+        let (_, mine) = new_kqueue(p);
+        testutil::set_test_maxfiles(1);
+        Kg::set_curproc(Some(root));
+        for n in 1..=17 {
+            assert_eq!(reg(root, &kq, sig_add(n)), Ok(()));
+        }
+
+        // A user at the limit can still poll(2).
+        Kg::set_curproc(Some(p));
+        for n in 1..=16 {
+            assert_eq!(reg(p, &mine, sig_add(n)), Ok(()));
+        }
+        assert_eq!(kqpoll_init(p, 1), Ok(()));
+        let pollkq = thread_kq(p).clone();
+        for n in 1..=17 {
+            assert_eq!(reg(p, &pollkq, sig_add(n)), Ok(()));
+        }
+        assert_eq!((pollkq.nknotes(), c.knotes.get()), (17, 16));
+        kqueue_purge(Some(p), &pollkq);
+        assert_eq!(c.knotes.get(), 16);
+    }
+
     /// One non-blocking scan: the events, and the scan's error.
     pub(crate) fn scan(p: T, kq: &KqRef<Kg>, out: &mut [Kevent]) -> (usize, Result<(), Errno>) {
         let start = core::pin::pin!(Knote::marker(kq));
@@ -5175,8 +5367,10 @@ pub(crate) mod tests {
         // decision of 2026-10-22: accepted, pinned here). N4.7b: 288 -> 296, the counted
         // hook (one slot for the timer and a tty's erased handle, `KnHook`). N5.5a3: 296 ->
         // 304, the hook's third kind (a vnode, D-N5.5a-14): three pointer variants need a tag
-        // word, where two shared the null niche of `AnyArc`'s first word.
-        assert_eq!(sizes, [304, 336, 88], "knotepl, kqueuepl, kqtimerpl");
+        // word, where two shared the null niche of `AnyArc`'s first word. N8h: the kqueue 336
+        // -> 344, the handle of its user's counts; the knote is still 304 (the count's mark is
+        // a bit of a word it had).
+        assert_eq!(sizes, [304, 344, 88], "knotepl, kqueuepl, kqtimerpl");
     }
 
     #[test]
