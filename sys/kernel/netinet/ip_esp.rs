@@ -107,11 +107,6 @@
 //! Upstream: sys/netinet/ip_esp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_esp.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
-//! `sys/bsd/netinet/ip_esp.rs` hold the two windows, the two strips and the two transforms to
-//! the same results.
-//!
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA
@@ -1100,7 +1095,8 @@ pub(crate) mod testxform {
     /// which the framework calls a transform.
     pub(crate) struct Turn {
         p: &'static Thread<G>,
-        _turns: [MutexGuard<'static, ()>; 4],
+        _sas: testipsec::Turn,
+        _turns: [MutexGuard<'static, ()>; 3],
     }
 
     impl Drop for Turn {
@@ -1120,7 +1116,7 @@ pub(crate) mod testxform {
         timeout::startup(100, 10_000, 10_000_000);
         let (memory, p) = ioctl_setup();
         bpf_test_reset();
-        let sas = testipsec::setup();
+        let sas = testipsec::setup_held(&memory);
         let crypto = crypto_serial();
         crypto_test_reset();
         klock::kernel_lock();
@@ -1128,7 +1124,8 @@ pub(crate) mod testxform {
         crate::net::mbuf::tests::count_from_here();
         Turn {
             p,
-            _turns: [crypto, sas, memory, wheel],
+            _sas: sas,
+            _turns: [crypto, memory, wheel],
         }
     }
 

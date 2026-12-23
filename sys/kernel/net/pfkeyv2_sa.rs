@@ -143,8 +143,6 @@
 //! type must have (`SADB_EXTS_REQUIRED_IN`), whole and of their length. One that is missing
 //! all the same is `EINVAL`, where the C would read through `NULL`.
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
-//!
 //! ## Deviations
 //! - The user's decision 68, each a row of docs/OPENBSD_BUGS.md:
 //!   - The answer to a `SADB_GETSPI` says the SA is larval, which it is until its
@@ -226,7 +224,6 @@ use sysdefs::netinet::ip_ipsp::{
     XF_AH, XF_ESP, XF_IP4, XF_IPCOMP, XF_TCPSIGNATURE,
 };
 
-use super::ipsec_hooks::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE};
 use super::pfkeyv2::{Mode, Pkpcb, Reply, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
     ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_counter, export_flow,
@@ -245,6 +242,8 @@ use crate::netinet::ip_ipsp::{
     tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_update_firstuse, tdb_walk,
 };
 use crate::netinet::ip_spd::spd_table_walk;
+use crate::netinet::ipsec_input::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE};
+use crate::netinet::ipsec_output::UDPENCAP_ENABLE;
 use crate::proc::ProcGlue;
 
 /// The lifetimes a request sets, in the C's order.

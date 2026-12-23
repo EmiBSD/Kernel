@@ -364,9 +364,6 @@ impl kernel::net::if_::Inet for BsdNetLegs {
 /// subsystems registered (a second call, a test's, keeps the first).
 pub fn ifinit() {
     let _ = kernel::net::if_::register_inet(&BSD_NET_LEGS);
-    if let Ok(key) = kernel::net::ipsec_hooks::register_ipsec(&crate::net::if_enc::BSD_IPSEC) {
-        let _ = crate::net::if_enc::BSD_TDB_KEY.set(key);
-    }
     kernel::net::if_::ifinit();
 }
 
@@ -908,7 +905,7 @@ pub(crate) mod tests {
         // Nor the names of its tags and queues (the kernel's tables, both copies' since N8.7).
         kernel::net::pf::tag::pf_tag_test_reset();
         // Nor enc(4) interfaces or bpf(4) taps of interfaces that are gone.
-        crate::net::if_enc::enc_reset();
+        kernel::net::if_enc::enc_test_reset();
         crate::net::bpf::bpf_test_reset();
         // Nor IGMP's router records (N6.4a): a later test that detaches the same index would
         // free an earlier test's record (`rti_delete`) into this test's memory. (The address
@@ -929,8 +926,6 @@ pub(crate) mod tests {
         kernel::netinet::ip_input::ipq_test_reset();
         // Nor vlan(4)'s tag tables (N7.8d): their records live in an earlier test's memory.
         kernel::net::if_vlan::vlan_test_reset();
-        // Nor the kernel's enc(4) tables (N8.6c2a), which the differential tests fill.
-        kernel::net::if_enc::enc_test_reset();
         guard
     }
 
@@ -1082,17 +1077,11 @@ pub(crate) mod tests {
         let ifp = test_ifnet(b"traw0");
         ifp.if_flags.set(IFF_UP);
         if_attach(ifp);
-        // A socket of one of bsd's raw rows (ESP's), whose requests are the kernel's raw IP's
-        // (pr_rip, N6.6b1: raw IP's own row is the kernel's) and whose pru_control is
-        // in_control: named by its type and protocol, not by an index of INETSW.
-        let raw = crate::netinet::in_proto::INETSW
-            .iter()
-            .find(|pr| {
-                i32::from(pr.pr_type) == crate::sys::socket::SOCK_RAW
-                    && i32::from(pr.pr_protocol) == crate::netinet::in_::IPPROTO_ESP
-                    && pr.pr_rip
-            })
-            .expect("bsd's ESP row");
+        // A socket of the raw row that is still bsd's (pfsync's), whose requests are the
+        // kernel's raw IP's (pr_rip, N6.6b1: raw IP's own row is the kernel's) and whose
+        // pru_control is in_control.
+        let [raw] = &crate::netinet::in_proto::INETSW;
+        assert!(raw.pr_rip && i32::from(raw.pr_type) == crate::sys::socket::SOCK_RAW);
         let so = crate::kern::uipc_socket::soalloc(
             raw,
             crate::sys::socket::SOCK_RAW,

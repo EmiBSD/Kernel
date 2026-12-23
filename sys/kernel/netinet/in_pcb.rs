@@ -371,7 +371,6 @@ use crate::base::sysctl::{M_SYSCTL, SECURELEVEL, SysctlReq, structure};
 use crate::fs::subr::{hashinit, siphash_key};
 use crate::net::if_::{IfRef, ifa_ifwithaddr};
 use crate::net::if_var::AtomicCell;
-use crate::net::ipsec_hooks::{IpsecLevel, UDPENCAP_PORT};
 use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
 use crate::net::pf_hooks::{PF_DIVERT_REPLY, PF_DIVERT_TO, PfSlot, pf};
 use crate::net::proto::PR_CONNREQUIRED;
@@ -384,8 +383,10 @@ use crate::net::socket::{
 use crate::net::toeplitz::stoeplitz_ip4port;
 use crate::netinet::in_::{in_broadcast, in_ifp2ia, in_nam2sin};
 use crate::netinet::in_var::ifatoia;
+use crate::netinet::ip_ipsp::IpsecLevel;
 use crate::netinet::ip_output::ip_freemoptions;
 use crate::netinet::ip_var::IpMoptions;
+use crate::netinet::ipsec_output::UDPENCAP_PORT;
 use crate::netinet::tcp_var::Tcpcb;
 use crate::netinet6::in6::in6_nam2sin6;
 use crate::netinet6::in6_pcb::{
@@ -929,7 +930,7 @@ impl SeclevelCell {
 
 /// The capability to drop a count of `bsd`'s ([`Inpcb::legacy_rele`]): one per kernel, taken
 /// by `bsd`'s `in_init` at boot, so no code of the kernel crate can drop a count a `bsd`
-/// `&'static Inpcb` rests on (the `hal::ds::link::SaToken` and `TdbKey` precedents).
+/// `&'static Inpcb` rests on (the `hal::ds::link::SaToken` precedent).
 pub struct LegacyKey(());
 
 /// The one [`LegacyKey`].

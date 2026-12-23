@@ -620,11 +620,6 @@ pub(crate) mod tests {
         m
     }
 
-    /// Runs `ipsend_task` as the softnet thread would: `ip_output` of what `ip_send` queued.
-    pub(crate) fn run_ip_send() {
-        kernel::netinet::ip_input::ip_send_test_run();
-    }
-
     /// The packets `ip_send` queued, freed after `check` looked at each.
     pub(crate) fn sent(mut check: impl FnMut(&[u8], u16)) -> usize {
         let mut ml = kernel::netinet::ip_input::ip_send_test_take();

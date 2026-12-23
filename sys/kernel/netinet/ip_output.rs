@@ -62,12 +62,6 @@
 //! fields and multicast options in its control block (`kernel::netinet::in_pcb::Inpcb`).
 //!
 //! ## Deviations
-//! - IPsec (`#ifdef IPSEC`, configured): until N8.7 `ip_output` calls `bsd`'s copies of the
-//!   C's `ip_output_ipsec_lookup` and `ip_output_ipsec_send`, reached through the `Ipsec`
-//!   bridge (`kernel::net::ipsec_hooks`) at the C's points, with `ipsec_in_use`, `tdb_unref`
-//!   and `ipsec_adjust_mtu`: they read `bsd`'s SAs (the module's redesign, N6.4a's R10).
-//!   Before the bridge is registered `ip_output` runs as the C without `IPSEC`. The kernel's
-//!   own two, over its SAs, are here since N8.6c2c and nothing calls them yet.
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and an SA is told the
 //!   interface's MTU where the route's was too small (docs/OPENBSD_BUGS.md, rows 706 and
 //!   708).
@@ -98,7 +92,7 @@
 //! - LZ's `ip_output(m: &'static Mbuf, ..)` -> [`ip_output`] over the kernel's owned packet
 //!   (`MbufBox`): the C's `goto bad` (free the packet) and `goto done` (it is consumed) are
 //!   the same `return` here, the packet dropped by its owner if it still has one; the
-//!   interface reference is an `IfRef` (`if_put` on drop), the SA's a `TdbHold` (`tdb_unref`
+//!   interface reference is an `IfRef` (`if_put` on drop), the SA's a `PoolArc` (`tdb_unref`
 //!   on drop), `iproute`'s route its `Route` (`rtfree` on drop). `NET_ASSERT_LOCKED()` is the
 //!   `net` proof parameter; `bsd`'s 21 importers keep LZ's signature through a wrapper in
 //!   `sys/netinet/ip_output.rs` (`unpark`, the proof through the `SaToken`).
@@ -162,7 +156,7 @@
 //! net lock (any mode), no lock of its own; the route cache hit reads the route's validity
 //! (`rtisvalid`, the gateway route's `ReadMostly` read, two atomics, N6.3b2) where the C reads
 //! two words; `if_get`/`if_put` one reference count each, as the C; the IPsec send keeps the
-//! C's `KERNEL_LOCK()` around `ipsp_process_packet` inside `bsd`. The multicast loopback
+//! C's `KERNEL_LOCK()` around `ipsp_process_packet`. The multicast loopback
 //! takes `if_maddrlock` for reading once, as `in_hasmulti`. No spl change: the C has none.
 
 use core::convert::Infallible;
@@ -205,7 +199,6 @@ use sysdefs::netinet::udp::Udphdr;
 use crate::assert::kpanic;
 use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso, ifa_ifwithaddr};
 use crate::net::if_var::Ifnet;
-use crate::net::ipsec_hooks::{IpsecLevel, SpdError, TdbHold, ipsec};
 use crate::net::mbuf::{
     M_BCAST, M_DONTWAIT, M_ICMP_CSUM_OUT, M_IPV4_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
     M_TCP_TSO, M_UDP_CSUM_OUT, MAX_LINKHDR, MT_HEADER, MT_SOOPTS, Mbuf, MbufBox, MbufList,
@@ -226,8 +219,8 @@ use crate::netinet::in_var::{InIfaddr, ifatoia};
 use crate::netinet::in4_cksum::in4_cksum;
 use crate::netinet::ip_icmp::icmp_mtudisc_clone;
 use crate::netinet::ip_id::ip_randomid;
-use crate::netinet::ip_ipsp::{Tdb, ipsp_ids_lookup};
-use crate::netinet::ip_spd::ipsp_spd_lookup;
+use crate::netinet::ip_ipsp::{IPSEC_IN_USE, IpsecLevel, Tdb, ipsp_ids_lookup};
+use crate::netinet::ip_spd::{SpdError, ipsp_spd_lookup};
 use crate::netinet::ip_var::{
     IP_ALLOWBROADCAST, IP_DEFTTL, IP_FORWARDING, IP_FORWARDING_IPSEC, IP_MTUDISC, IP_RAWOUTPUT,
     IpMoptions, IpstatCounters, ip_mtudisc, ipstat_add, ipstat_inc,
@@ -366,7 +359,7 @@ pub fn ip_output(
     let mut caller_ro = ro;
     let mut iproute = Route::new();
     let mut ifp: Option<IfRef>;
-    let mut tdb: Option<TdbHold> = None;
+    let mut tdb: Option<PoolArc<Tdb>> = None;
     let mut mtu: u32;
 
     // reroute: pf(4) asks for a new route lookup after it changed the packet.
@@ -453,19 +446,17 @@ pub fn ip_output(
             ifp = Some(i);
         }
 
-        if let Some(legs) = ipsec()
-            && (legs.in_use() || seclevel.is_some())
-        {
+        if IPSEC_IN_USE.load(Ordering::Relaxed) != 0 || seclevel.is_some() {
             // Do we have any pending SAs to apply ? The SPD reads the header in the packet.
             if !ip_store(&mut m, &ip) {
                 ipstat_inc(IpstatCounters::IpsOdropped);
                 return Err(Errno::ENOBUFS);
             }
-            match legs.ip_output_lookup(&m, hlen, seclevel, ipsecflowinfo) {
+            match ip_output_ipsec_lookup(&m, hlen, seclevel, ipsecflowinfo, net) {
                 // Should silently drop packet
                 Err(SpdError::Drop) => return Ok(()),
                 Err(SpdError::Errno(e)) => return Err(e),
-                Ok(t) => tdb = t.map(|t| TdbHold::new(legs, t)),
+                Ok(t) => tdb = t,
             }
             if tdb.is_some() {
                 // If it needs TCP/UDP hardware-checksumming, do the computation now.
@@ -569,15 +560,10 @@ pub fn ip_output(
         }
 
         // Check if the packet needs encapsulation.
-        if let Some(t) = tdb.as_ref() {
+        if let Some(tdb) = &tdb {
             // Callee frees mbuf
-            return t.legs().ip_output_send(
-                t.tdb(),
-                m,
-                ro,
-                orig_rtableid,
-                flags & IP_FORWARDING != 0,
-            );
+            let fwd = flags & IP_FORWARDING != 0;
+            return ip_output_ipsec_send(tdb, m, ro, orig_rtableid, fwd, net);
         }
 
         // Packet filter
@@ -638,10 +624,8 @@ pub fn ip_output(
         // Too large for interface; fragment if possible. Must be able to put at least 8 bytes
         // per fragment. (`ip` is the header `m` holds: nothing changed it since.)
         if ip.ip_off & htons(IP_DF) != 0 {
-            if ip_mtudisc.load(Ordering::Relaxed) != 0
-                && let Some(legs) = ipsec()
-            {
-                legs.adjust_mtu(&m, ifn.if_mtu.get());
+            if ip_mtudisc.load(Ordering::Relaxed) != 0 {
+                ipsec_adjust_mtu(&m, ifn.if_mtu.get(), net);
             }
             // pf changed routing table, use orig rtable for path MTU
             if ro.ro_tableid != orig_rtableid {

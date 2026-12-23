@@ -139,6 +139,10 @@
 //! - `struct pfsync_slice`'s `__aligned(CACHELINESIZE)` is left out: it keeps the slices'
 //!   mutexes on separate cache lines (a performance matter), and `<machine/param.h>`'s
 //!   `CACHELINESIZE` is not ported.
+//! - The SAs' half is cut since N8.7, when the kernel crate's IPsec went into the image: its
+//!   SAs tell `kernel::net::if_pfsync`, which waits for pf's step of N8.7 as this module does.
+//!   So no TDB message leaves (`s_tdb_q`, `pfsync_out_tdb`, `pfsync_update_tdb`,
+//!   `pfsync_delete_tdb`), and one that comes in is checked for its length and skipped.
 //! - The message writers (`struct pfsync_q`'s `write`) and readers (`struct pfsync_act`'s
 //!   `in`) take the message bytes as a slice of the mbuf data instead of a `caddr_t`; the
 //!   readers get all `count` messages of a subheader at once, as in C.
@@ -164,9 +168,7 @@ use crate::kern::kern_rwlock::{
     rw_enter_read, rw_enter_write, rw_exit_read, rw_exit_write, rw_init,
 };
 use crate::kern::kern_smr::{smr_read_enter, smr_read_leave};
-use crate::kern::kern_synch::{
-    msleep_nsec, refcnt_finalize, refcnt_init, refcnt_rele_wake, refcnt_take, wakeup_one,
-};
+use crate::kern::kern_synch::{refcnt_finalize, refcnt_init, refcnt_rele_wake, refcnt_take};
 use crate::kern::kern_sysctl::sysctl_rdstruct;
 use crate::kern::kern_task::{task_add, task_del, task_set};
 use crate::kern::kern_tc::{getnsecuptime, getuptime};
@@ -220,14 +222,10 @@ use crate::netinet::in_::{
 use crate::netinet::in_var::InMulti;
 use crate::netinet::ip::{IP_DF, IPTOS_LOWDELAY, IPVERSION, Ip};
 use crate::netinet::ip_id::ip_randomid;
-use crate::netinet::ip_ipsp::{
-    SPI_RESERVED_MAX, SockaddrUnion, TDBF_PFSYNC, TDBF_PFSYNC_RPL, TDBF_PFSYNC_SNAPPED, Tdb,
-    gettdb, tdb_unref,
-};
 use crate::netinet::ip_output::ip_output;
 use crate::netinet::ip_var::{IP_RAWOUTPUT, IpMoptions};
 use crate::netinet::tcp_seq::seq_gt;
-use crate::sys::endian::{betoh64, htobe64, htonl, htons, ntohl, ntohs};
+use crate::sys::endian::{htobe64, htonl, htons, ntohl, ntohs};
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_CANFAIL, M_DEVBUF, M_WAITOK, M_ZERO};
 use crate::sys::mbuf::{
@@ -235,7 +233,6 @@ use crate::sys::mbuf::{
     PF_TAG_GENERATED, mclgetl, ml_empty, mtod,
 };
 use crate::sys::mutex::{Mutex, mutex_assert_locked, mutex_assert_unlocked};
-use crate::sys::param::PWAIT;
 use crate::sys::pool::{PR_NOWAIT, Pool};
 use crate::sys::queue::{TailqEntry, TailqHead};
 use crate::sys::rwlock::Rwlock;
@@ -245,8 +242,7 @@ use crate::sys::sockio::{
     SIOCDIFPARENT, SIOCGETPFSYNC, SIOCGIFPARENT, SIOCSETPFSYNC, SIOCSIFADDR, SIOCSIFFLAGS,
     SIOCSIFMTU, SIOCSIFPARENT,
 };
-use crate::sys::syslog::LOG_WARNING;
-use crate::sys::systm::{INFSLP, net_assert_locked, net_lock, net_unlock};
+use crate::sys::systm::{net_assert_locked, net_lock, net_unlock};
 use crate::sys::task::{Task, Taskq};
 use crate::sys::timeout::{Timeout, timeout_pending};
 use hal::mem::malloc::MArc;
@@ -366,11 +362,6 @@ crate::queue_adapter!(
     pub PfsyncDeferrals: PfsyncDeferral, pd_entry => TailqEntry<PfsyncDeferral>
 );
 
-crate::queue_adapter!(
-    /// The slices' `TAILQ_HEAD(, tdb)` through `tdb_sync_entry`.
-    pub TdbSyncQueue: Tdb, tdb_sync_entry => TailqEntry<Tdb>
-);
-
 /// `PFSYNC_DEFER_NSEC`.
 const PFSYNC_DEFER_NSEC: u64 = 20_000_000;
 /// `PFSYNC_DEFER_LIMIT`.
@@ -428,8 +419,6 @@ pub struct PfsyncSlice {
 
     /// `s_qs[PFSYNC_S_COUNT]`: the states to send, per `PFSYNC_S_*` message.
     pub s_qs: [TailqHead<PfStateSyncQueue>; PFSYNC_S_COUNT],
-    /// `s_tdb_q`: the TDBs to send.
-    pub s_tdb_q: TailqHead<TdbSyncQueue>,
     /// `s_len`: the length of the packet the queues make.
     pub s_len: Cell<usize>,
     /// `s_ml`.
@@ -745,9 +734,9 @@ static PFSYNC_ACTS: [PfsyncAct; PFSYNC_ACT_MAX as usize] = [
         in_: Some(pfsync_in_upd),
         len: size_of::<PfsyncState>(),
     },
-    // PFSYNC_ACT_TDB
+    // PFSYNC_ACT_TDB: judged by its length and skipped (N8.7, `## Deviations`)
     PfsyncAct {
-        in_: Some(pfsync_in_tdb),
+        in_: None,
         len: size_of::<PfsyncTdb>(),
     },
 ];
@@ -961,7 +950,6 @@ pub fn pfsync_clone_create(_ifc: &'static IfClone, unit: i32) -> Result<(), Errn
         for q in &s.s_qs {
             q.init();
         }
-        s.s_tdb_q.init();
 
         // stupid NET_LOCK
         timeout_set(&s.s_deferrals_tmo, pfsync_deferrals_tmo, s.arg());
@@ -1821,20 +1809,6 @@ fn pfsync_out_del(st: &'static PfState, buf: &mut [u8]) {
     st.sync_state.set(PFSYNC_S_DEAD);
 }
 
-/// `pfsync_tdb_enter`.
-fn pfsync_tdb_enter(tdb: &Tdb) {
-    mtx_enter(&tdb.tdb_mtx);
-}
-
-/// `pfsync_tdb_leave`: wakes `pfsync_delete_tdb` up when the TDB is being freed.
-fn pfsync_tdb_leave(tdb: &Tdb) {
-    let snapped = tdb.tdb_flags.get() & TDBF_PFSYNC_SNAPPED != 0;
-    mtx_leave(&tdb.tdb_mtx);
-    if snapped {
-        wakeup_one(ptr::from_ref(&tdb.tdb_updates));
-    }
-}
-
 /// `pfsync_slice_drop`: empties the slice's queues.
 fn pfsync_slice_drop(_sc: &PfsyncSoftc, s: &PfsyncSlice) {
     for q in &s.s_qs {
@@ -1849,16 +1823,6 @@ fn pfsync_slice_drop(_sc: &PfsyncSoftc, s: &PfsyncSlice) {
             st.sync_state.set(PFSYNC_S_NONE);
             pf_state_unref(Some(state_static(st)));
         }
-    }
-
-    while let Some(tdb) = s.s_tdb_q.first() {
-        // SAFETY: `tdb` is on this queue.
-        unsafe { s.s_tdb_q.remove(tdb) };
-
-        pfsync_tdb_enter(tdb);
-        kassert!(tdb.tdb_flags.get() & TDBF_PFSYNC != 0);
-        tdb.tdb_flags.set(tdb.tdb_flags.get() & !TDBF_PFSYNC);
-        pfsync_tdb_leave(tdb);
     }
 
     let _ = timeout_del(&s.s_tmo);
@@ -1952,38 +1916,6 @@ fn pfsync_slice_write(s: &PfsyncSlice) -> Option<&'static Mbuf> {
             let subh = PfsyncSubheader {
                 action: PFSYNC_QS[q].action,
                 len: (PFSYNC_QS[q].len >> 2) as u8,
-                count: htons(count),
-            };
-            buf.put(subh_off, &subh);
-        }
-
-        if !s.s_tdb_q.is_empty() {
-            let subh_off = off;
-            off += size_of::<PfsyncSubheader>();
-
-            let mut count: u16 = 0;
-            while let Some(tdb) = s.s_tdb_q.first() {
-                // SAFETY: `tdb` is on this queue.
-                unsafe { s.s_tdb_q.remove(tdb) };
-                count += 1;
-
-                pfsync_tdb_enter(tdb);
-                kassert!(tdb.tdb_flags.get() & TDBF_PFSYNC != 0);
-
-                // get a consistent view of the counters
-                let mut msg = [0u8; size_of::<PfsyncTdb>()];
-                pfsync_out_tdb(tdb, &mut msg);
-                buf.copyin(off, &msg);
-
-                tdb.tdb_flags.set(tdb.tdb_flags.get() & !TDBF_PFSYNC);
-                pfsync_tdb_leave(tdb);
-
-                off += size_of::<PfsyncTdb>();
-            }
-
-            let subh = PfsyncSubheader {
-                action: PFSYNC_ACT_TDB,
-                len: (size_of::<PfsyncTdb>() >> 2) as u8,
                 count: htons(count),
             };
             buf.put(subh_off, &subh);
@@ -2837,186 +2769,6 @@ fn pfsync_update_state_req(sc: &'static PfsyncSoftc, st: &'static PfState) {
     pfsync_slice_leave(sc, s);
 }
 
-/// `RPL_INCR`: what an outbound TDB's replay counter is bumped by for the peer.
-const RPL_INCR: u64 = 16384;
-
-/// `pfsync_out_tdb`: the TDB message. Called with the TDB's mutex held.
-fn pfsync_out_tdb(tdb: &Tdb, buf: &mut [u8]) {
-    mutex_assert_locked(&tdb.tdb_mtx, "pfsync_out_tdb");
-
-    let mut ut = PfsyncTdb {
-        spi: tdb.tdb_spi.get(),
-        dst: *tdb.tdb_dst.get().as_bytes(),
-        ..PfsyncTdb::default()
-    };
-    // When a failover happens, the master's rpl is probably above what we see here (we may
-    // be up to a second late), so increase it a bit for outbound tdbs to manage most such
-    // situations.
-    //
-    // For now, just add an offset that is likely to be larger than the number of packets we
-    // can see in one second. The RFC just says the next packet must have a higher seq value.
-    //
-    // XXX What is a good algorithm for this? We could use a rate-determined increase, but to
-    // know it, we would have to extend struct tdb.
-    // XXX pt->rpl can wrap over MAXINT, but if so the real tdb will soon be replaced anyway.
-    // For now, just don't handle this edge case.
-    let incr = if tdb.tdb_flags.get() & TDBF_PFSYNC_RPL != 0 {
-        RPL_INCR
-    } else {
-        0
-    };
-    ut.rpl = htobe64(tdb.tdb_rpl.get().wrapping_add(incr));
-    ut.cur_bytes = htobe64(tdb.tdb_cur_bytes.get());
-    ut.sproto = tdb.tdb_sproto.get();
-    ut.rdomain = htons(tdb.tdb_rdomain.get() as u16);
-
-    wire_put(buf, &ut);
-}
-
-/// `pfsync_slice_enter_tdb`: the slice of a TDB, locked.
-fn pfsync_slice_enter_tdb(sc: &'static PfsyncSoftc, _t: &Tdb) -> &'static PfsyncSlice {
-    // just use the first slice for all ipsec (for now) until it's more obvious what property
-    // (eg, spi) we can distribute tdbs over slices with.
-    let s = &sc.sc_slices[0];
-
-    if !mtx_enter_try(&s.s_mtx) {
-        mtx_enter(&s.s_mtx);
-        s.s_stat_contended.set(s.s_stat_contended.get() + 1);
-    }
-    s.s_stat_locks.set(s.s_stat_locks.get() + 1);
-
-    s
-}
-
-/// `pfsync_tdb_ins`: queues the TDB; a full frame goes out first.
-fn pfsync_tdb_ins(s: &'static PfsyncSlice, tdb: &Tdb) {
-    let mut nlen = size_of::<PfsyncTdb>();
-
-    kassert!(s.s_len.get() >= PFSYNC_MINPKT);
-
-    mutex_assert_locked(&s.s_mtx, "pfsync_tdb_ins");
-    mutex_assert_unlocked(&tdb.tdb_mtx, "pfsync_tdb_ins");
-
-    if s.s_tdb_q.is_empty() {
-        nlen += size_of::<PfsyncSubheader>();
-    }
-
-    if s.s_len.get() + nlen > s.sc().sc_if.if_mtu.get() as usize {
-        let m = pfsync_slice_write(s);
-        if let Some(m) = m {
-            s.s_stat_enqueue.set(s.s_stat_enqueue.get() + 1);
-            if !mq_enqueue(&s.s_sendq, m) {
-                let _ = task_add(s.softnet(), &s.s_send);
-            }
-        }
-
-        nlen = size_of::<PfsyncSubheader>() + size_of::<PfsyncTdb>();
-    }
-
-    s.s_len.set(s.s_len.get() + nlen);
-    // SAFETY: a TDB without `TDBF_PFSYNC` is on no slice's queue; `tdb_free` waits in
-    // `pfsync_delete_tdb` until pfsync let go of it (`TDBF_PFSYNC` cleared), so it stays
-    // valid while queued.
-    unsafe { s.s_tdb_q.insert_tail(tdb) };
-    tdb.tdb_updates.set(0);
-
-    if !timeout_pending(&s.s_tmo) {
-        let _ = timeout_add_sec(&s.s_tmo, 1);
-    }
-}
-
-/// `pfsync_tdb_del`.
-fn pfsync_tdb_del(s: &PfsyncSlice, tdb: &Tdb) {
-    mutex_assert_locked(&s.s_mtx, "pfsync_tdb_del");
-    mutex_assert_unlocked(&tdb.tdb_mtx, "pfsync_tdb_del");
-
-    // SAFETY: the TDB has `TDBF_PFSYNC`, so it is on this (the first) slice's queue.
-    unsafe { s.s_tdb_q.remove(tdb) };
-
-    s.s_len.set(s.s_len.get() - size_of::<PfsyncTdb>());
-    if s.s_tdb_q.is_empty() {
-        s.s_len.set(s.s_len.get() - size_of::<PfsyncSubheader>());
-    }
-}
-
-// the reference that pfsync has to a tdb is accounted for by the TDBF_PFSYNC flag, not by
-// tdb_ref/tdb_unref. tdb_delete_tdb() is called after all other references to a tdb are
-// dropped (with tdb_unref) as part of the tdb_free().
-//
-// tdb_free() needs to wait for pfsync to let go of the tdb though, which would be best
-// handled by a reference count, but tdb_free needs the NET_LOCK which pfsync is already
-// fighting with. instead use the TDBF_PFSYNC_SNAPPED flag to coordinate the pfsync
-// write/drop with tdb_free.
-
-/// `pfsync_update_tdb`: a TDB's replay counter moved (`output` for an outbound SA).
-pub fn pfsync_update_tdb(tdb: &Tdb, output: bool) {
-    mutex_assert_unlocked(&tdb.tdb_mtx, "pfsync_update_tdb");
-    let _ = output;
-
-    smr_read_enter();
-    if let Some(sc) = pfsync_if() {
-        let s = pfsync_slice_enter_tdb(sc, tdb);
-
-        // TDBF_PFSYNC is only changed while the slice mtx is held
-        if tdb.tdb_flags.get() & TDBF_PFSYNC == 0 {
-            mtx_enter(&tdb.tdb_mtx);
-            tdb.tdb_flags.set(tdb.tdb_flags.get() | TDBF_PFSYNC);
-            mtx_leave(&tdb.tdb_mtx);
-
-            pfsync_tdb_ins(s, tdb);
-        } else {
-            tdb.tdb_updates.set(tdb.tdb_updates.get() + 1);
-            if tdb.tdb_updates.get() >= sc.sc_maxupdates.get() {
-                pfsync_slice_sched(s);
-            }
-        }
-
-        // XXX no sync timestamp on tdbs to check
-
-        pfsync_slice_leave(sc, s);
-    }
-    smr_read_leave();
-}
-
-/// `pfsync_delete_tdb`: the TDB is being freed: take it off the queue, and wait for a
-/// write or drop in progress to let go of it.
-pub fn pfsync_delete_tdb(tdb: &Tdb) {
-    mutex_assert_unlocked(&tdb.tdb_mtx, "pfsync_delete_tdb");
-
-    smr_read_enter();
-    if let Some(sc) = pfsync_if() {
-        let s = pfsync_slice_enter_tdb(sc, tdb);
-
-        // TDBF_PFSYNC is only changed while the slice mtx is held
-        if tdb.tdb_flags.get() & TDBF_PFSYNC != 0 {
-            pfsync_tdb_del(s, tdb);
-
-            mtx_enter(&tdb.tdb_mtx);
-            tdb.tdb_flags.set(tdb.tdb_flags.get() & !TDBF_PFSYNC);
-            mtx_leave(&tdb.tdb_mtx);
-        }
-
-        pfsync_slice_leave(sc, s);
-    }
-    smr_read_leave();
-
-    // handle pfsync_slice_drop being called from pfsync_down and the smr/slice access above
-    // won't work.
-
-    mtx_enter(&tdb.tdb_mtx);
-    tdb.tdb_flags.set(tdb.tdb_flags.get() | TDBF_PFSYNC_SNAPPED); // like a thanos snap
-    while tdb.tdb_flags.get() & TDBF_PFSYNC != 0 {
-        let _ = msleep_nsec(
-            ptr::from_ref(&tdb.tdb_updates),
-            &tdb.tdb_mtx,
-            PWAIT,
-            "tdbfree",
-            INFSLP,
-        );
-    }
-    mtx_leave(&tdb.tdb_mtx);
-}
-
 /// `pfsync_in_skip`: a message type nothing reads.
 fn pfsync_in_skip(_sc: &'static PfsyncSoftc, _buf: &[u8], _mlen: usize, _count: usize) {
     // nop
@@ -3616,50 +3368,6 @@ fn pfsync_in_bus(sc: &'static PfsyncSoftc, buf: &[u8], _len: usize, _count: usiz
     }
 }
 
-/// `pfsync_update_net_tdb`: updates an in-kernel tdb. Silently fail if no tdb is found.
-fn pfsync_update_net_tdb(pt: &PfsyncTdb) {
-    net_assert_locked("pfsync_update_net_tdb");
-
-    let mut dst = SockaddrUnion::new();
-    dst.as_bytes_mut().copy_from_slice(&pt.dst);
-
-    // check for invalid values
-    if ntohl(pt.spi) <= SPI_RESERVED_MAX
-        || (dst.sa_family() != AF_INET && dst.sa_family() != AF_INET6)
-    {
-        // bad:
-        crate::dpfprintf!(
-            LOG_WARNING,
-            "pfsync_insert: PFSYNC_ACT_TDB_UPD: invalid value"
-        );
-        pfsyncstat_inc(PfsyncCounters::PfsyncsBadstate);
-        return;
-    }
-
-    if let Some(tdb) = gettdb(u32::from(ntohs(pt.rdomain)), pt.spi, &dst, pt.sproto) {
-        let rpl = betoh64(pt.rpl);
-        let cur_bytes = betoh64(pt.cur_bytes);
-
-        // Neither replay nor byte counter should ever decrease.
-        mtx_enter(&tdb.tdb_mtx);
-        if rpl >= tdb.tdb_rpl.get() && cur_bytes >= tdb.tdb_cur_bytes.get() {
-            tdb.tdb_rpl.set(rpl);
-            tdb.tdb_cur_bytes.set(cur_bytes);
-        }
-        mtx_leave(&tdb.tdb_mtx);
-
-        tdb_unref(Some(tdb));
-    }
-}
-
-/// `pfsync_in_tdb`: TDB: replay counter updates.
-fn pfsync_in_tdb(_sc: &'static PfsyncSoftc, buf: &[u8], len: usize, count: usize) {
-    for i in 0..count {
-        let tp: PfsyncTdb = wire_get(&buf[len * i..]);
-        pfsync_update_net_tdb(&tp);
-    }
-}
-
 /// `pfsync_input4`: the `inetsw[]` input of `IPPROTO_PFSYNC`.
 pub fn pfsync_input4(
     mp: &mut Option<&'static Mbuf>,
@@ -3823,6 +3531,7 @@ mod tests {
             PFSYNC_ACT_INS_F,
             PFSYNC_ACT_DEL_F,
             PFSYNC_ACT_OTDB,
+            PFSYNC_ACT_TDB,
             PFSYNC_ACT_EOF,
         ] {
             assert!(PFSYNC_ACTS[usize::from(a)].in_.is_none(), "{a}");
@@ -4333,9 +4042,11 @@ mod tests {
                         met.all |= m[..12] == [0; 12];
                     }
                     PFSYNC_ACT_TDB => {
-                        let dst = wire_get::<PfsyncTdb>(m).dst;
-                        let want = [(AF_INET, 16), (AF_INET6, 28)];
-                        met.known |= want.iter().any(|w| w.0 == dst[1] && w.1 != dst[0]);
+                        // Only the kernel's looks at what an SA's message says.
+                        let pt: PfsyncTdb = wire_get(m);
+                        let to = (pt.dst[1], pt.dst[0]);
+                        met.known |=
+                            ntohl(pt.spi) <= 255 || ![(AF_INET, 16), (AF_INET6, 28)].contains(&to);
                     }
                     _ => {}
                 }
@@ -4346,13 +4057,20 @@ mod tests {
 
     /// N8.5j's differential test: this copy of pfsync(4), which runs the image, and the
     /// kernel's (`kernel::net::if_pfsync`, unwired until N8.7), each up over an interface of its
-    /// own. The same things happen to both: states loaded, changed and ended here, SAs used,
+    /// own. The same things happen to both: states loaded, changed and ended here,
     /// `pfctl -F states`, a second passed, and the datagrams of a peer, whole and hostile. What
-    /// each sends is the same to the byte but for the `ip_id`, and so are its statistics, every
-    /// state, and the counters of the SAs. A datagram that only this copy mistakes is left out
-    /// ([`Met`]). Nor does a state end while something of it waits to be sent, unless it ends
-    /// here: this copy goes on to send it (docs/OPENBSD_BUGS.md, 920); and no SA is told of as
-    /// used to send, which this copy does not see (748).
+    /// each sends is the same to the byte but for the `ip_id`, and so are its statistics and every
+    /// state. A datagram that only this copy mistakes is left out ([`Met`]). Nor does a state end
+    /// while something of it waits to be sent, unless it ends here: this copy goes on to send it
+    /// (docs/OPENBSD_BUGS.md, 920).
+    ///
+    /// This copy knows no SA since N8.7 (`## Deviations`), so here a peer's messages of them only
+    /// are of the same length for both. What they do, and what is told of an SA, the kernel's
+    /// tests hold: `an_sa_s_counters_only_go_up` and `every_check_counts_what_it_refuses` of
+    /// `if_pfsync_input`; `a_second_later_the_peers_know_the_sas`, `a_datagram_of_sas_goes_round`,
+    /// `an_sa_that_changes_much_is_sent_at_once`, `the_length_is_the_queue_s`,
+    /// `sixteen_full_datagrams_wait_and_no_more` and `a_deleted_sa_leaves_the_queue` of
+    /// `if_pfsync`.
     ///
     /// Both hold back first packets, one for each copy of the same connection, which leave in
     /// the same step and order, by a peer's word or after their time. They are IPv4's, of states
@@ -4382,7 +4100,6 @@ mod tests {
             pf_state_read,
         };
         use kernel::net::pf::{pf_ioctl, purge, state::pf_find_state_byid as native_find};
-        use kernel::netinet::ip_ipsp as ki;
         use kernel::time::tc::TIME_UPTIME;
         use kernel::time::timeout::{hz, tick_once};
         use sysdefs::net::if_::{IfParent, Ifreq};
@@ -4394,7 +4111,6 @@ mod tests {
         use crate::net::pf::{pf_purge_expired_states, pf_remove_state};
         use crate::net::route::route_init;
         use crate::net::rtable::rtable_init;
-        use crate::netinet::ip_ipsp::{ipsp_reset, puttdb, tdb_alloc};
 
         /// How many states each of two systems may have.
         const IDS: u32 = 10;
@@ -4490,12 +4206,9 @@ mod tests {
         sc.sc_defer.set(1);
         native::pfsync_test_defer();
 
-        // The same SAs, to 10.0.0.1 and so on.
-        ipsp_reset();
-        let _ = ki::TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
-        ki::tdb_test_reset();
+        // An SA's address, 10.0.0.1 and so on, for the peer's messages; no SA has it.
         let to = |i: u32| {
-            SockaddrUnion::from_sin(&SockaddrIn {
+            sysdefs::netinet::ip_ipsp::SockaddrUnion::from_sin(&SockaddrIn {
                 sin_len: 16,
                 sin_family: AF_INET,
                 sin_addr: InAddr {
@@ -4504,25 +4217,6 @@ mod tests {
                 ..SockaddrIn::default()
             })
         };
-        let sas: Vec<_> = (0..4u32)
-            .map(|i| {
-                let (a, b) = (tdb_alloc(i % 2), ki::tdb_alloc(i % 2));
-                let spi = htonl(0x1000 + i);
-                a.tdb_spi.set(spi);
-                a.tdb_dst.set(to(i));
-                a.tdb_sproto.set(50);
-                net_lock();
-                puttdb(a);
-                lend_detached(|net| {
-                    let mut w = net.writer();
-                    let n = b.n.get_mut(&mut w);
-                    (n.tdb_spi, n.tdb_dst, n.tdb_sproto) = (spi, to(i), 50);
-                    ki::puttdb(&mut w, &b);
-                });
-                net_unlock();
-                (a, b)
-            })
-            .collect();
 
         // The state `id` of `creator`, of each copy.
         let export = |id: u64, creator: u32| {
@@ -4656,13 +4350,13 @@ mod tests {
         // that were there, and the times that each thing was done.
         let mut sent = [0; PFSYNC_ACT_MAX as usize];
         let (mut left_out, mut there) = (0, 0);
-        let mut done = [0; 12];
+        let mut done = [0; 11];
         // The first packets that left, at once by a peer's word and in all.
         let (mut told, mut left) = (0, 0);
         // Whether something waits to be sent.
         let mut waits = false;
         for step in 0..12_000 {
-            let what = r.any(26);
+            let what = r.any(23);
             let (id, creator) = (u64::from(1 + r.any(IDS)), r.of(&[OURS, PEER]));
             let what = match what {
                 // One loaded, of a rule that says `no-sync` now and then.
@@ -4711,41 +4405,22 @@ mod tests {
                     waits = true;
                     2
                 }
-                // SAs that packets use.
-                10..=12 => {
-                    let (a, b) = &sas[r.any(4) as usize];
-                    let (rpl, bytes) = (u64::from(r.any(1 << 20)), u64::from(r.any(1 << 20)));
-                    a.tdb_rpl.set(rpl);
-                    b.lock().tdb_rpl = rpl;
-                    a.tdb_cur_bytes.set(bytes);
-                    b.tdb_cur_bytes.store(bytes, Ordering::Relaxed);
-                    net_lock();
-                    for _ in 0..r.of(&[1, 1, 130]) {
-                        pfsync_update_tdb(a, false);
-                        lend_detached(|net| {
-                            native::pfsync_update_tdb(&net.reader(), b, false);
-                        });
-                    }
-                    net_unlock();
-                    waits = true;
-                    3
-                }
-                13 | 14 => {
+                10 | 11 => {
                     second();
                     waits = false;
-                    4
+                    3
                 }
-                15 => {
+                12 => {
                     TIME_UPTIME.fetch_add(i64::from(r.any(4)), Ordering::Relaxed);
                     softnets();
-                    5
+                    4
                 }
-                16 => {
+                13 => {
                     bury();
                     waits = true;
-                    6
+                    5
                 }
-                17 if r.any(8) == 0 => {
+                14 if r.any(8) == 0 => {
                     let name = r.of(&[&b"all"[..], b"", b"em0"]);
                     let mut ifname = [0; IFNAMSIZ];
                     ifname[..name.len()].copy_from_slice(name);
@@ -4753,11 +4428,11 @@ mod tests {
                     pfsync_clear_states(OURS, &ifname);
                     lend_detached(|net| native::pfsync_clear_states(OURS, &ifname, net));
                     net_unlock();
-                    7
+                    6
                 }
                 // A peer asks for every state, and none is one that is not to be told of: this
                 // copy sends those too (769).
-                18 if r.any(4) == 0 => {
+                15 if r.any(4) == 0 => {
                     for id in 1..=u64::from(IDS) {
                         for creator in [OURS, PEER] {
                             if no_sync(id, creator) {
@@ -4771,10 +4446,10 @@ mod tests {
                     receive(&datagram(&message(PFSYNC_ACT_UPD_REQ, all.len(), &[all])));
                     second();
                     waits = false;
-                    10
+                    9
                 }
                 // The first packet of a connection, numbered by the step.
-                24 | 25 => {
+                21 | 22 => {
                     let Some((a, b)) = find(id, creator) else {
                         continue;
                     };
@@ -4816,7 +4491,7 @@ mod tests {
                         let m = message(PFSYNC_ACT_INS_ACK, ack.len(), &[ack]);
                         receive(&datagram(&m));
                     }
-                    11
+                    10
                 }
                 // A peer's datagram.
                 _ => {
@@ -4929,7 +4604,7 @@ mod tests {
                         // To its end: a state may be marked before.
                         second();
                     }
-                    if met.ends { 8 } else { 9 }
+                    if met.ends { 7 } else { 8 }
                 }
             };
             done[what] += 1;
@@ -4959,7 +4634,7 @@ mod tests {
             assert_eq!(b2, a2, "{step}: {what}");
             assert_eq!(a2.len() + b2.len(), out.len());
             left += a2.len();
-            told += if matches!(what, 9 | 11) { a2.len() } else { 0 };
+            told += if matches!(what, 8 | 10) { a2.len() } else { 0 };
             for b in &a {
                 let mut p = &b[40..];
                 while let [act, words, n, count, rest @ ..] = p {
@@ -4978,11 +4653,6 @@ mod tests {
                     assert!(a == b, "{step}: {what}: {id} {creator:x}: {a:?} {b:?}");
                 }
             }
-            for (a, b) in &sas {
-                let theirs = (a.tdb_rpl.get(), a.tdb_cur_bytes.get());
-                let ours = (b.lock().tdb_rpl, b.tdb_cur_bytes.load(Ordering::Relaxed));
-                assert_eq!(ours, theirs, "{step}: {what}");
-            }
         }
 
         // Each thing was done, each kind of message sent, and most datagrams were given.
@@ -4996,7 +4666,6 @@ mod tests {
             PFSYNC_ACT_BUS,
             PFSYNC_ACT_INS,
             PFSYNC_ACT_UPD,
-            PFSYNC_ACT_TDB,
         ] {
             assert!(sent[usize::from(act)] > 10, "{act}: {sent:?}");
         }

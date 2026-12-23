@@ -298,7 +298,8 @@
 //!     op, through `ipv4_input`: the first queued (`IPQ`'s mutex, an `ipq` and an `ipqe` from
 //!     their pools), the second completing it (the chain joined, the header rewritten, the
 //!     records freed) and the datagram delivered, then freed.
-//! - IPsec's rows (N8.6b1), whose "before" are `sys/bsd/benches/legacy_ipsec.rs`'s:
+//! - IPsec's rows (N8.6b1), whose "before" were `sys/bsd/benches/legacy_ipsec.rs`'s, deleted
+//!   with `bsd`'s IPsec at N8.7 (the commit before it has them):
 //!   - `ipsec.gettdb`: `gettdb` of one of 1,024 SAs between two hosts and its handle's drop,
 //!     under the shared net lock (its reader made once, as a packet's is): `tdb_sadb_mtx`,
 //!     the hash, the bucket's walk, the reference.

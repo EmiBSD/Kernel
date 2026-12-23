@@ -111,8 +111,8 @@
 //!   (`ip6_savecontrol`, `IPV6_RECVDSTPORT`), `udp_output` (`udp6_output`) and the requests,
 //!   `udb6table`, `udp6_usrreqs` and `udp6_ctlinput`. `NPF` (`pf_inp_lookup`, `pf_inp_link`,
 //!   `pf_mbuf_link_inpcb`, through the `Pf` bridge), `NSTOEPLITZ` (the flow id) and `IPSEC`
-//!   (through the `Ipsec` bridge: the inbound policy and its flow id, the UDP encapsulation of
-//!   ESP and its path MTU) are configured; `PIPEX` is not, a comment at its sites.
+//!   (the inbound policy and its flow id, the UDP encapsulation of ESP and its path MTU) are
+//!   configured; `PIPEX` is not, a comment at its sites.
 //!   `SMALL_KERNEL` is not set: the sysctl handlers are compiled.
 //! - The requests the C reaches through `sotoinpcb(so)` unchecked (`udp_bind`,
 //!   `udp_connect`, `udp_disconnect`, `in_sockaddr`, `in_peeraddr`, `in_flowid`) and
@@ -121,10 +121,6 @@
 //!   reached after the close that detaches it. `pru_rcvd` and `pru_abort`, NULL in the C's
 //!   table and never called for UDP (no `PR_WANTRCVD`, no connection queue), are `panic(9)`,
 //!   as `bsd`'s wrapper of a NULL entry was.
-//! - With the `Ipsec` legs not registered (the C without `IPSEC`, the host tests' default)
-//!   the encapsulation block is skipped and the datagram goes to the sockets, and
-//!   `udp_ctlinput`'s path MTU block (`udpencap_pmtu`) is not taken: the control input goes
-//!   on to the socket lookup; the kernel registers them at boot.
 //! - pf's state key is linked to the pcb of a connected socket under its `so_lock`, tried when it is
 //!   free and not waited for, and only while the pcb's two ends are the datagram's ([`pf_link`]). The C links
 //!   under the net lock shared alone, which a close or a `connect(2)` holds shared too, so that a
@@ -178,7 +174,7 @@
 //!   hands on no shorter quote). The matching socket is locked with `in_pcbsolock` under the
 //!   caller's net lock, as the C.
 //! - Fixed, docs/OPENBSD_BUGS.md row 951: `udp_ctlinput`'s path MTU branch for UDP-encapsulated
-//!   ESP compares `uh_sport` with `htons(udpencap_port)`, then calls the `Ipsec` leg with the
+//!   ESP compares `uh_sport` with `htons(udpencap_port)`, then hands IPsec the
 //!   message. The C leaves the `htons` out, so on a little-endian machine it takes the branch
 //!   for another port and never for its own.
 //! - `inp_upcall` (wg(4)'s `wg_input`) is `InpUpcall`'s one method, its receiver the C's
@@ -198,16 +194,15 @@
 //! |---|---|---|
 //! | send, connected | `so_pcb` loaded; `inp_options`, `inp_route`, `inp_moptions` read | the slot's borrow (a load and a key compare); the options and route loans (two atomics each, N12's D-10) and the multicast options copied (two atomics) |
 //! | send, unconnected | as connected, plus `in_pcbselsrc` and, unbound, `inpt_mtx` | the same |
-//! | input, unicast | `ipsec_in_use` loaded; the lookup's `inpt_mtx` pair and count pair | a dynamic call each to `Pf::inp_lookup` and `Ipsec::spd_check_in_flow` (the latter loads `ipsec_in_use`); the same mutex and count |
+//! | input, unicast | `ipsec_in_use` loaded; the lookup's `inpt_mtx` pair and count pair | a dynamic call to `Pf::inp_lookup`; `ipsec_in_use` loaded; the same mutex and count |
 //! | input, multicast | per pcb one iterator step, per match a count pair and the mutex dropped | the same (`step_over`, O(1) a step) |
 //! | input, the upcall (wg) | an indirect call | the same (`InpUpcall`'s one method) |
 //! | input, every datagram | the IP or IPv6 header and the UDP header read through pointers into the packet | each copied (`ip_load`/`ip6_load` and the `Udphdr`: 28 or 48 bytes) |
 //! | input to a connected socket, send from one | `pf_inp_link`, `pf_mbuf_link_inpcb` called directly | a dynamic call each to `Pf::inp_link`, `Pf::mbuf_link_inpcb_of` (`udp6_output`'s too); + a look at `so_lock` and one try of it for the datagram that links the two (865), measured at the close |
-//! | input, ESP in UDP | `ipsec_common_input` called | a dynamic call to `Ipsec::udpencap_input`, and `bsd`'s park and unpark of the packet (`sys/net/if_enc.rs`'s leg, N8) |
 //! | `setsockopt`/`getsockopt` at a protocol level | the exclusive net lock | + one uncontended `so_lock` pair (`solock` of a kernel protocol's socket, N6.6a0's D-1) |
 
 use core::marker::PhantomData;
-use core::mem::{offset_of, size_of};
+use core::mem::size_of;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::mem::pod;
@@ -243,7 +238,6 @@ use crate::base::sysctl::{SysctlReq, bounded_arr, rdstruct};
 use crate::net::domain::net;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::ipsec_hooks::{ESP_ENABLE, Ipsec, UDPENCAP_ENABLE, UDPENCAP_PORT, ipsec};
 use crate::net::mbuf::{
     M_BCAST, M_COPYALL, M_DONTWAIT, M_FLOWID, M_MCAST, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
     M_UDP_CSUM_OUT, Mbuf, MbufBox, PF_TAG_DIVERTED, m_adj, m_copydata, m_copym, m_prepend,
@@ -270,8 +264,13 @@ use crate::netinet::in_pcb::{
 use crate::netinet::in4_cksum::in4_cksum;
 use crate::netinet::ip_icmp::icmp_error;
 use crate::netinet::ip_input::{INETCTLERRMAP, ip_savecontrol};
+use crate::netinet::ip_ipsp::IPSEC_IN_USE;
 use crate::netinet::ip_output::{ip_ctloutput, ip_load, ip_output};
 use crate::netinet::ip_var::{IP_DEFTTL, ip_mtudisc};
+use crate::netinet::ipsec_input::{
+    ESP_ENABLE, spd_check_in_flow, udpencap_ctlinput, udpencap_input,
+};
+use crate::netinet::ipsec_output::{UDPENCAP_ENABLE, UDPENCAP_PORT};
 use crate::netinet::udp_var::{UDPCOUNTERS, UdpstatCounters, udpstat_inc};
 use crate::netinet6::icmp6::{icmp6_error, icmp6_mtudisc_update};
 use crate::netinet6::in6::{in6_addr2scopeid, in6_control};
@@ -493,14 +492,13 @@ pub fn udp_input<G: ProcGlue>(
     let ph = m.m_pkthdr();
     ph.csum_flags.set(ph.csum_flags.get() & !M_UDP_CSUM_OUT);
 
-    // IPSEC: the UDP encapsulation of ESP (its legs registered: the C with IPSEC).
+    // IPSEC: the UDP encapsulation of ESP.
     if UDPENCAP_ENABLE.load(Ordering::Relaxed) != 0
         && udpencap_port_local != 0
         && ESP_ENABLE.load(Ordering::Relaxed) != 0
         // NPF > 0
         && m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED == 0
         && uh.uh_dport == (udpencap_port_local as u16).to_be()
-        && let Some(legs) = ipsec()
     {
         let mut skip = iphlen + size_of::<Udphdr>() as i32;
 
@@ -530,14 +528,8 @@ pub fn udp_input<G: ProcGlue>(
             m_adj(&m, size_of::<Udphdr>() as i32);
             skip -= size_of::<Udphdr>() as i32;
 
-            // espstat_inc(esps_udpencin): the leg's first step.
-            let protoff = if af == AF_INET_I32 {
-                offset_of!(Ip, ip_p)
-            } else {
-                offset_of!(Ip6Hdr, ip6_nxt)
-            } as i32;
             *mp = Some(m);
-            return legs.udpencap_input(mp, skip, protoff, af, ns);
+            return udpencap_input(mp, skip, af, net);
         }
     }
 
@@ -605,13 +597,12 @@ pub fn udp_input<G: ProcGlue>(
         .map(InpHold::Pcb);
     }
 
-    // IPSEC: while IPsec is in use, the inbound policy (the leg's sequence: the innermost
-    // IPsec tag's SA, ipsp_spd_lookup, the SA's flow id, tdb_unref); a refusal drops the
-    // datagram. The flow id is not modified after the SA's creation.
+    // IPSEC: while IPsec is in use, the inbound policy; a refusal drops the datagram. The
+    // SA's flow id is not modified after its creation.
     let mut ipsecflowinfo: u32 = 0;
-    if let Some(legs) = ipsec() {
+    if IPSEC_IN_USE.load(Ordering::Relaxed) != 0 {
         let seclevel = inp.as_deref().map(|i| i.inp_seclevel.get());
-        if let Ok(flow) = legs.spd_check_in_flow(&m, af, iphlen, seclevel.as_ref()) {
+        if let Ok(flow) = spd_check_in_flow(&m, af, iphlen, seclevel.as_ref(), net) {
             ipsecflowinfo = flow;
         } else {
             udpstat_inc(UdpstatCounters::UdpsNosec);
@@ -1140,7 +1131,7 @@ pub fn udp_ctlinput<G: ProcGlue>(
         return;
     };
     let (uh_sport, uh_dport) = ports_of([b0, b1, b2, b3]);
-    if udpencap_pmtu(ipsec(), cmd, uh_sport, rdomain, msg) {
+    if udpencap_pmtu(cmd, uh_sport, rdomain, msg, net) {
         return;
     }
     let inp = in_pcblookup(
@@ -1162,19 +1153,10 @@ pub fn udp_ctlinput<G: ProcGlue>(
 
 /// `udp_ctlinput`'s `#ifdef IPSEC` block, PMTU discovery for udpencap: a path MTU message
 /// whose returned datagram left from `udpencap_port` (`uh_sport`, in network order; the C
-/// compares it without `htons`, docs/OPENBSD_BUGS.md row 951) goes to IPsec's leg with the ICMP message `msg`, and `true` ends the control input. `false` without the
-/// legs (`legs` is `ipsec()`; the C without `IPSEC` has no such block and goes on to the
-/// socket lookup) or for any other message.
-fn udpencap_pmtu(
-    legs: Option<&dyn Ipsec>,
-    cmd: i32,
-    uh_sport: u16,
-    rdomain: u32,
-    msg: &[u8],
-) -> bool {
-    let Some(legs) = legs else {
-        return false;
-    };
+/// compares it without `htons`, docs/OPENBSD_BUGS.md row 951) goes to
+/// [`udpencap_ctlinput`] with the ICMP message `msg`, and `true` ends the control input;
+/// `false` for any other message.
+fn udpencap_pmtu(cmd: i32, uh_sport: u16, rdomain: u32, msg: &[u8], net: &NetHeld<'_>) -> bool {
     // atomic_load_int(&udpencap_port)
     let udpencap_port_local = UDPENCAP_PORT.load(Ordering::Relaxed);
     if cmd == PRC_MSGSIZE
@@ -1183,7 +1165,7 @@ fn udpencap_pmtu(
         && udpencap_port_local != 0
         && uh_sport == (udpencap_port_local as u16).to_be()
     {
-        legs.udpencap_ctlinput(rdomain, msg);
+        udpencap_ctlinput(rdomain, msg, net);
         return true;
     }
     false
@@ -1966,25 +1948,34 @@ mod tests {
     // with its control messages and errors, the IPsec levels and the encapsulation port,
     // IPv6 input and its port unreachable), the pcb's slot; and N6.6b0's: the multicast
     // fan-out and its stop, the minimum TTL and a locked receiver, both control inputs, ESP in
-    // UDP and the inbound policy on IPsec's test legs (`testtcp::sig_legs`), the upcall, the
+    // UDP and the inbound policy, the upcall, the
     // sysctl names, bounds, statistics and bitmaps.
 
     use std::vec::Vec;
 
+    use hal::mem::malloc::M_WAITOK;
+    use hal::sync::netlock::NETLOCK;
     use sysdefs::netinet::icmp6::Icmp6Hdr;
+    use sysdefs::netinet::in_::IPPROTO_ESP;
+    use sysdefs::netinet::ip_esp::EspstatCounters as E;
     use sysdefs::netinet::ip_icmp::ICMP_UNREACH_PORT;
+    use sysdefs::netinet::ip_ipsp::{IPSP_DENY, IPSP_IDENTITY_FQDN, TDBF_UDPENCAP};
 
     use super::testudp::{
         self, G, Rec, Udp6Proto, UdpProto, cksum4_ok, close, input, locked, nam, pkt, records, sin,
         sin6,
     };
     use super::*;
+    use crate::crypto::xform::enc_xform_null;
     use crate::net::mbuf::{M_WAIT, m_get, ml_dequeue};
     use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, Protocol};
     use crate::net::socket::socantrcvmore;
     use crate::netinet::in_pcb::{InpUpcall, in_baddynamic, sotoinpcb, testinet};
+    use crate::netinet::ip_esp::ESPCOUNTERS;
     use crate::netinet::ip_input::ip_send_test_take;
+    use crate::netinet::ip_ipsp::{IpsecId, IpsecIdsNew, Tdb, ipsp_ids_insert, puttdb, testipsec};
+    use crate::netinet::ipsec_output::testout;
     use crate::netinet::tcp_subr::testtcp::{a6, iface6};
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use hal::user::UserPtr;
@@ -2739,7 +2730,7 @@ mod tests {
         use crate::net::proto::PRC_UNREACH_PORT;
 
         let (_g, _p) = testudp::setup();
-        let legs = crate::netinet::tcp_subr::testtcp::sig_legs();
+        let _turn = testipsec::setup_held(&_g);
         let n = 205;
         let (_ifp, _d) = testinet::iface(b"udpc0", [10, 9, n, 1]);
         let so = testudp::socket(&UdpProto);
@@ -2768,7 +2759,8 @@ mod tests {
 
         // UDP-encapsulated ESP's path MTU: a quote whose source port is udpencap_port. The C
         // compares it without htons and takes port 0x9411 for 4500, 0x1194 (row 951).
-        let before = legs.udpencap_ctl.load(Ordering::Relaxed);
+        let sa = encap_sa([10, 9, n, 1], [10, 9, n, 2]);
+        let mtu = || sa.tdb_mtu.load(Ordering::Relaxed);
         let ours = quote(
             [10, 9, n, 1],
             4500u16.to_be_bytes(),
@@ -2777,11 +2769,10 @@ mod tests {
             1300,
         );
         ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&ours));
-        assert_eq!(
-            legs.udpencap_ctl.load(Ordering::Relaxed),
-            before + 1,
-            "IPsec's leg"
-        );
+        // What an ESP packet of the SA may hold: less than the datagram that fits.
+        let learned = mtu();
+        assert!((1..1300).contains(&learned), "{learned}");
+        sa.tdb_mtu.store(0, Ordering::Relaxed);
         let swapped = quote(
             [10, 9, n, 1],
             4500u16.to_le_bytes(),
@@ -2790,19 +2781,28 @@ mod tests {
             1300,
         );
         ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&swapped));
-        assert_eq!(
-            legs.udpencap_ctl.load(Ordering::Relaxed),
-            before + 1,
-            "another port: the socket lookup instead"
-        );
+        assert_eq!(mtu(), 0, "another port: the socket lookup instead");
 
         close(so);
     }
 
+    /// An ESP SA with UDP encapsulation from `src` to `dst`, whose peer listens on 4500.
+    fn encap_sa(src: [u8; 4], dst: [u8; 4]) -> PoolArc<Tdb> {
+        let [src, dst] = [src, dst].map(|a| testipsec::su(u32::from_be_bytes(a)));
+        let sa = testout::sa(0x100, src, dst, IPPROTO_ESP);
+        sa.lock().set_flags(TDBF_UDPENCAP);
+        testout::writing(|w| {
+            // Without a cipher nothing says what the SA adds, and it learns no MTU.
+            sa.n.get_mut(w).tdb_encalgxform = Some(&enc_xform_null);
+            puttdb(w, &sa);
+        });
+        sa
+    }
+
     #[test]
-    fn the_path_mtu_branch_is_ipsecs_only_with_its_legs() {
+    fn the_path_mtu_message_is_ipsec_s_by_its_port_and_command() {
         let (_g, _p) = testudp::setup();
-        let legs = crate::netinet::tcp_subr::testtcp::sig_legs();
+        let _turn = testipsec::setup_held(&_g);
         let n = 207;
         let msg = quote(
             [10, 9, n, 1],
@@ -2813,21 +2813,21 @@ mod tests {
         );
         // The quote's source port as udp_ctlinput reads it (ports_of: its bytes as they are).
         let sport = 4500u16.to_be();
-        let before = legs.udpencap_ctl.load(Ordering::Relaxed);
-        // Without the legs (the C without IPSEC has no such block): not taken, so
-        // udp_ctlinput goes on to the socket lookup.
-        assert!(!udpencap_pmtu(None, PRC_MSGSIZE, sport, 0, &msg));
-        // With them: IPsec's, once; another message or another port is not.
-        assert!(udpencap_pmtu(ipsec(), PRC_MSGSIZE, sport, 0, &msg));
-        assert!(!udpencap_pmtu(ipsec(), PRC_HOSTDEAD, sport, 0, &msg));
-        assert!(!udpencap_pmtu(
-            ipsec(),
-            PRC_MSGSIZE,
-            sport.swap_bytes(),
-            0,
-            &msg
-        ));
-        assert_eq!(legs.udpencap_ctl.load(Ordering::Relaxed), before + 1);
+        let sa = encap_sa([10, 9, n, 1], [10, 9, n, 2]);
+        let mtu = || sa.tdb_mtu.swap(0, Ordering::Relaxed);
+        let w = NETLOCK.read();
+        let net = NetHeld::of(&w).expect("the net lock");
+        // Another message or another port: udp_ctlinput goes on to the socket lookup.
+        assert!(!udpencap_pmtu(PRC_HOSTDEAD, sport, 0, &msg, &net));
+        let swapped = sport.swap_bytes();
+        assert!(!udpencap_pmtu(PRC_MSGSIZE, swapped, 0, &msg, &net));
+        assert_eq!(mtu(), 0);
+        assert!(udpencap_pmtu(PRC_MSGSIZE, sport, 0, &msg, &net));
+        assert_ne!(mtu(), 0);
+        // The encapsulation off: no message is IPsec's.
+        UDPENCAP_ENABLE.store(0, Ordering::Relaxed);
+        assert!(!udpencap_pmtu(PRC_MSGSIZE, sport, 0, &msg, &net));
+        assert_eq!(mtu(), 0);
     }
 
     /// pf's state key is linked to the pcb of the datagram's connection and to no other: not
@@ -3000,21 +3000,38 @@ mod tests {
     #[test]
     fn esp_in_udp_goes_to_ipsec_unless_its_spi_is_zero() {
         let (_g, _p) = testudp::setup();
-        let legs = crate::netinet::tcp_subr::testtcp::sig_legs();
+        let _turn = testipsec::setup_held(&_g);
         let so = testudp::socket(&UdpProto);
         bind(&so, &nam(&sin([0; 4], 4500))).expect("bind");
         let src = [10, 9, 72, 2];
+        // An SA without a transform: what is for it is counted, and goes no further.
+        let sa = encap_sa(src, [10, 9, 72, 1]);
+        testout::edit(&sa, |n| n.tdb_xform = None);
+        let taken = || {
+            let c = ESPCOUNTERS.read();
+            [E::EspsUdpencin, E::EspsNoxform, E::EspsNotdb].map(|i| c[i as usize])
+        };
+        let before = taken();
+        let grown = || {
+            let now = taken();
+            core::array::from_fn::<u64, 3, _>(|i| now[i] - before[i])
+        };
 
         // A non-zero SPI: the UDP header removed (the IP header moved up over it), the ESP
-        // packet handed to IPsec's leg at the IP header's end, protocol byte at ip_p.
-        let before = legs.udpencap_in.lock().expect("the record").len();
-        input(esp_in_udp(src, &[0, 0, 1, 0, 0xee, 0xee]), 20, AF_INET_I32);
-        let got = legs.udpencap_in.lock().expect("the record")[before..].to_vec();
-        assert_eq!(got.len(), 1, "IPsec's leg");
-        let (skip, protoff, af, head) = got[0].clone();
-        assert_eq!((skip, protoff, af), (20, 9, AF_INET_I32));
-        assert_eq!(head[0], 0x45, "the IP header first");
-        assert_eq!(&head[20..26], &[0, 0, 1, 0, 0xee, 0xee], "the SPI after it");
+        // packet handed to IPsec at the IP header's end: it finds the SA by the header's
+        // destination and by the SPI that is there, and none of another SPI.
+        input(
+            esp_in_udp(src, &[0, 0, 1, 0, 0xee, 0xee, 0, 0]),
+            20,
+            AF_INET_I32,
+        );
+        assert_eq!(grown(), [1, 1, 0]);
+        input(
+            esp_in_udp(src, &[0, 0, 1, 1, 0xee, 0xee, 0, 0]),
+            20,
+            AF_INET_I32,
+        );
+        assert_eq!(grown(), [2, 1, 1]);
         assert!(records(&so).is_empty());
 
         // SPI 0: for the socket.
@@ -3044,44 +3061,54 @@ mod tests {
         input(esp_in_udp(src, &[0, 0, 1, 0, 3]), 20, AF_INET_I32);
         ESP_ENABLE.store(1, Ordering::Relaxed);
         assert_eq!(records(&so).len(), 2);
-        assert_eq!(
-            legs.udpencap_in.lock().expect("the record").len(),
-            before + 1
-        );
+        assert_eq!(grown(), [2, 1, 1]);
 
         close(so);
     }
 
     #[test]
     fn the_inbound_policy_drops_or_gives_its_flow() {
-        use crate::netinet::tcp_subr::testtcp::{SPD_DENY, SPD_FLOW, SPD_FLOW_ID};
+        const DENIED: [u8; 4] = [10, 9, 72, 66];
 
         let (_g, _p) = testudp::setup();
-        let _legs = crate::netinet::tcp_subr::testtcp::sig_legs();
+        let _turn = testipsec::setup_held(&_g);
+        testout::policy_from(testipsec::su(u32::from_be_bytes(DENIED)), IPSP_DENY);
         let so = testudp::socket(&UdpProto);
         bind(&so, &nam(&sin([0; 4], 7003))).expect("bind");
         let d = |src: [u8; 4]| dgram4(src, 6000, [10, 9, 72, 1], 7003, b"p", None, None);
 
         // Refused: counted, dropped.
         let nosec = stat(UdpstatCounters::UdpsNosec);
-        input(d(SPD_DENY), 20, AF_INET_I32);
+        input(d(DENIED), 20, AF_INET_I32);
         assert_eq!(stat(UdpstatCounters::UdpsNosec), nosec + 1);
         assert!(records(&so).is_empty());
 
         // An SA's flow: a control message only for a socket that asked (IP_IPSECFLOWINFO).
-        input(d(SPD_FLOW), 20, AF_INET_I32);
+        let id = |name| IpsecId::new(IPSP_IDENTITY_FQDN, name, M_WAITOK).expect("an identity");
+        let pair = IpsecIdsNew {
+            id_local: id(b"near.udp.example"),
+            id_remote: id(b"far.udp.example"),
+        };
+        let ids = ipsp_ids_insert(pair, M_WAITOK).expect("the identities");
+        let flow = ids.id_flow();
+        assert_ne!(flow, 0);
+        let sa = encap_sa([10, 9, 72, 67], [10, 9, 72, 1]);
+        testout::edit(&sa, |n| n.tdb_ids = Some(ids));
+        let tagged = || {
+            let mut m = d([10, 9, 72, 67]);
+            let id = testout::sending(|net| sa.ident(sa.n.get(&net.reader())));
+            testout::tag_in(&mut m, &id);
+            m
+        };
+        input(tagged(), 20, AF_INET_I32);
         assert!(records(&so)[0].ctl.is_empty());
         sotoinpcb(&so)
             .expect("its pcb")
             .set_flags(INP_IPSECFLOWINFO);
-        input(d(SPD_FLOW), 20, AF_INET_I32);
+        input(tagged(), 20, AF_INET_I32);
         assert_eq!(
             records(&so)[1].ctl,
-            std::vec![(
-                IPPROTO_IP,
-                IP_IPSECFLOWINFO,
-                SPD_FLOW_ID.to_ne_bytes().to_vec()
-            )]
+            std::vec![(IPPROTO_IP, IP_IPSECFLOWINFO, flow.to_ne_bytes().to_vec())]
         );
         // No SA, no flow: nothing.
         input(d([10, 9, 72, 3]), 20, AF_INET_I32);

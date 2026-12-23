@@ -1371,7 +1371,8 @@ pub static MEMORY: Mutex<()> = Mutex::new(());
 /// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the
 /// process's (`kernel::crypto::crypto::crypto_test_reset` forgets them under it). Taken after
 /// [`MEMORY`] by a test that takes both.
-pub fn crypto_serial() -> MutexGuard<'static, ()> {
+#[cfg(test)]
+pub(crate) fn crypto_serial() -> MutexGuard<'static, ()> {
     static CRYPTO: Mutex<()> = Mutex::new(());
     lock(&CRYPTO)
 }

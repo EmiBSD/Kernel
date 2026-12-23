@@ -25,9 +25,9 @@
 //! The modules the kernel's `kernel::netinet` and `sysdefs::netinet::*` absorbed (N6.4a) keep
 //! their LZ paths here as re-exports, for `bsd`'s importers (docs/SCAFFOLDING.md); TCP is the
 //! kernel's since N6.6a5 (`tcp_seq` and `tcp_var` re-exported for pf, the drivers' TSO and
-//! LRO counters and IPsec's output; `tcp_subr` keeps the TCP_SIGNATURE transform, IPsec's,
-//! until N8); UDP since N6.6b0 (`udp` and `udp_var` re-export `sysdefs`'s images for pf,
-//! IPsec, pflow and the tests); raw IP and divert since N6.6b1 (nothing re-exported).
+//! LRO counters); UDP since N6.6b0 (`udp` and `udp_var` re-export `sysdefs`'s images for pf,
+//! pflow and the tests); raw IP and divert since N6.6b1 and IPsec since N8.7 (nothing
+//! re-exported).
 
 pub use kernel::netinet::{
     in_cksum, in_systm, in4_cksum, inet_nat64, ip_ecn, ip_id, tcp_fsm, tcp_seq, tcp_var,
@@ -51,17 +51,8 @@ pub mod in_proto;
 pub mod in_var;
 #[forbid(unsafe_code)]
 pub mod ip6;
-pub mod ip_ah;
-pub mod ip_esp;
 pub mod ip_icmp;
 pub mod ip_input;
-pub mod ip_ipcomp;
-pub mod ip_ipip;
-pub mod ip_ipsp;
 pub mod ip_output;
-pub mod ip_spd;
 pub mod ip_var;
-pub mod ipsec_input;
-pub mod ipsec_output;
-pub mod tcp_subr;
 /* </CODE> */

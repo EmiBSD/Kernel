@@ -53,9 +53,7 @@
 //! Upstream: sys/netinet/ip_ipcomp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ipcomp.rs@e8249449d905
 //!
-//! The two C files carry the same licence, kept once above. Written beside `bsd`'s running copy
-//! and not wired yet (N8.6c1): nothing calls it until N8.7's flip (`docs/SCAFFOLDING.md`);
-//! differential tests in `bsd`'s `sys/bsd/netinet/ip_esp.rs` hold the two to the same results.
+//! The two C files carry the same licence, kept once above.
 //!
 //! ## Deviations
 //! - enc(4) gets an outgoing packet on the interface of the SA's routing domain, as from ESP and

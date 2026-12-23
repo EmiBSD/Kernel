@@ -399,8 +399,8 @@ pub fn crypto_init() {
 /// The framework as a fresh boot has it, the requests' pool made: the drivers' table and the
 /// software driver's sessions are forgotten, never freed (testing.md's reset rule: they may be
 /// an earlier test's memory). The caller holds `testutil::crypto_serial`.
-#[cfg(any(test, feature = "doubles"))]
-pub fn crypto_test_reset() {
+#[cfg(test)]
+pub(crate) fn crypto_test_reset() {
     klock::kernel_lock();
     {
         let mut w = klock::witness();

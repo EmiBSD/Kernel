@@ -68,9 +68,8 @@
 //! ## Deviations
 //! - `NPF` (pf(4)) is configured: `pf_test`, `pf_ouraddr` and `pf_find_divert` are the `Pf`
 //!   bridge's legs, which answer as the C without pf before pf registers.
-//! - `IPSEC` is configured: `ipsec_in_use`, `ipsec_forward_check`, `ipsec_local_check`,
-//!   `ipsec_init` and `ipsec_sysctl` are the `Ipsec` bridge's legs (`bsd`'s until N8); any
-//!   refusal of the checks drops the packet, as the C's non-zero.
+//! - `IPSEC` is configured: any refusal of `ipsec_forward_check` and `ipsec_local_check` drops
+//!   the packet, as the C's non-zero.
 //! - `INET6` is configured: `ip_deliver`'s IPv6 steps (the `ip6stat` counters,
 //!   `ip6_hdrnestlimit`, `ip6_ours_enqueue`) are the kernel's IPv6 input's
 //!   (`kernel::netinet6::ip6_input`, N6.5d); `inet6sw[ip6_protox[nxt]]` is
@@ -189,7 +188,6 @@ use crate::net::if_::{
     if_get, if_put, ifa_ifwithaddr, ifaof_ifpforaddr, net_tq, niq_enqueue, sysctl_niq,
 };
 use crate::net::if_var::{Ifnet, Netstack, Niqueue, niq_dequeue};
-use crate::net::ipsec_hooks::ipsec;
 use crate::net::mbuf::{
     M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_EXT, M_IPV4_CSUM_IN_BAD, M_IPV4_CSUM_IN_OK, M_MCAST,
     M_PKTHDR, MT_DATA, MT_SOOPTS, Mbuf, MbufBox, MbufList, MbufQueue, PACKET_TAG_IP_OFFNXT,
@@ -227,11 +225,15 @@ use crate::netinet::in_proto::{inetsw_init, ip_protocol};
 use crate::netinet::in_var::InIfaddr;
 use crate::netinet::ip_icmp::{IP_MTUDISC_TIMEOUT_Q, icmp_error, iptime};
 use crate::netinet::ip_id::ip_randomid_init;
+use crate::netinet::ip_ipsp::IPSEC_IN_USE;
 use crate::netinet::ip_output::{ip_load, ip_output, ip_store};
 use crate::netinet::ip_var::{
     IP_ALLOWBROADCAST, IP_DEFTTL, IP_FORWARDING, IP_FORWARDING_IPSEC, IP_RAWOUTPUT, IP_REDIRECT,
     IPCOUNTERS, IPMTUDISCTIMEOUT, IPMULTIPATH, IPS_NCOUNTERS, Ipoffnxt, Ipq, IpqList, Ipqent,
     IpqentList, IpstatCounters, ip_mtudisc, ipstat_dec, ipstat_inc,
+};
+use crate::netinet::ipsec_input::{
+    ipsec_forward_check, ipsec_init, ipsec_local_check, ipsec_sysctl,
 };
 use crate::netinet6::in6_proto::inet6_protocol;
 use crate::netinet6::ip6_input::ip6_ours_enqueue;
@@ -430,9 +432,7 @@ pub fn ip_init<G: ProcGlue>() {
     // NETHER > 0
     arpinit::<G>();
     // IPSEC
-    if let Some(i) = ipsec() {
-        i.init();
-    }
+    ipsec_init();
     // MROUTING: mrt_init(); not configured.
 
     let _ = IPV4_INPUT.set(ipv4_input::<G>);
@@ -780,9 +780,8 @@ pub fn ip_input_if<G: ProcGlue>(
             ipstat_inc(IpstatCounters::IpsCantforward);
             break 'bad;
         }
-        if let Some(i) = ipsec()
-            && i.in_use()
-            && i.forward_check(&m, hlen as i32, i32::from(AF_INET))
+        if IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+            && ipsec_forward_check(&m, hlen as i32, i32::from(AF_INET), net).is_err()
         {
             ipstat_inc(IpstatCounters::IpsCantforward);
             break 'bad;
@@ -1072,9 +1071,8 @@ pub fn ip_deliver<G: ProcGlue>(
                 break 'bad;
             }
 
-            if let Some(i) = ipsec()
-                && i.in_use()
-                && i.local_check(m, *offp, nxt, af)
+            if IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+                && ipsec_local_check(m, *offp, nxt, af, net).is_err()
             {
                 ipstat_af(
                     af,
@@ -2163,11 +2161,7 @@ pub fn ip_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
         | IPCTL_IPSEC_FIRSTUSE
         | IPCTL_IPSEC_ENC_ALGORITHM
         | IPCTL_IPSEC_AUTH_ALGORITHM
-        | IPCTL_IPSEC_IPCOMP_ALGORITHM => match ipsec() {
-            Some(i) => i.sysctl(name, req),
-            // The C without IPSEC: no such case, ipctl_vars has none of them.
-            None => bounded_arr(&IPCTL_VARS, name, req),
-        },
+        | IPCTL_IPSEC_IPCOMP_ALGORITHM => ipsec_sysctl(name, req),
         IPCTL_IFQUEUE => sysctl_niq(&name[1..], req, &IPINTRQ),
         IPCTL_ARPQUEUE => sysctl_niq(&name[1..], req, &ARPINQ),
         IPCTL_ARPQUEUED => rdint(req, la_hold_total.load(Ordering::Relaxed) as i32),
@@ -2333,13 +2327,8 @@ pub fn ip_send_raw(m: MbufBox) {
     }
 }
 
-/// The host tests' `ipsend_task`, run by hand (no softnet thread runs it there).
-#[cfg(any(test, feature = "doubles"))]
-pub fn ip_send_test_run() {
-    ip_send_do_dispatch(&IPSEND_MQ, 0);
-}
-
-/// [`ip_send_test_run`] for a test that holds the net lock.
+/// The host tests' `ipsend_task`, run by hand by a test that holds the net lock (no softnet
+/// thread runs it there).
 #[cfg(test)]
 pub(crate) fn ip_send_test_run_held(net: &NetHeld<'_>) {
     ip_send_ml(mq_delist(&IPSEND_MQ), 0, net);
@@ -2388,6 +2377,7 @@ pub(crate) mod tests {
     use hal::sync::netlock::NETLOCK;
     use sysdefs::net::socket::{SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
     use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_RAW, IPPROTO_TCP, IPPROTO_UDP};
+    use sysdefs::netinet::ip_ipsp::Ipsecstat;
 
     use super::*;
     use crate::fs::testfs::TestGlue;
@@ -3125,10 +3115,8 @@ pub(crate) mod tests {
             ip_sysctl(&[IPCTL_MRTSTATS], &mut req),
             Err(Errno::EOPNOTSUPP)
         );
-        assert_eq!(
-            ip_sysctl(&[IPCTL_IPSEC_STATS], &mut req),
-            Err(Errno::EOPNOTSUPP)
-        );
+        assert_eq!(ip_sysctl(&[IPCTL_IPSEC_STATS], &mut req), Ok(()));
+        assert_eq!(*req.oldlenp, size_of::<Ipsecstat>());
         assert_eq!(ip_sysctl(&[999], &mut req), Err(Errno::EOPNOTSUPP));
         assert_eq!(ip_sysctl(&[IPCTL_STATS], &mut req), Ok(()));
         assert_eq!(*req.oldlenp, size_of::<Ipstat>());

@@ -101,11 +101,6 @@
 //! Upstream: sys/netinet/ip_ah.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ah.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
-//! `sys/bsd/netinet/ip_ah.rs` (the headers) and `ip_esp.rs` (the transform) hold the two to the
-//! same packets.
-//!
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA

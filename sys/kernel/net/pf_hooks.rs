@@ -177,8 +177,7 @@ pub struct PfDivert {
 /// The capability to write a [`PfSlot`] and, since N8.5g0, a raw word of a packet header
 /// ([`PkthdrPf::set_raw_statekey`], [`PkthdrPf::set_raw_inp`]): [`register_pf`] gives its one
 /// value to the registrant, once (`bsd`'s pf, which dereferences the words it writes); nothing
-/// else in the kernel can name or make one (a private field, a private static). The `TdbKey`
-/// shape (`kernel::net::ipsec_hooks`).
+/// else in the kernel can name or make one (a private field, a private static).
 pub struct PfKey(());
 
 /// The one [`PfKey`].

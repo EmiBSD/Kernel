@@ -142,8 +142,6 @@
 //! \[s\] the socket's lock. The order is the socket's lock, then `pkp_lk` or `pfkeyv2_mtx`;
 //! the senders take `pkp_lk` with no socket's lock, then each receiver's buffer mutex.
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
-//!
 //! ## Deviations
 //! - The sender's mbuf chain, which holds the keys as `sosend` copied them in, is freed with
 //!   `M_ZEROIZE` whatever the request answers, one with `MSG_OOB` too; the C frees it as it is
@@ -1126,8 +1124,8 @@ impl<G: ProcGlue> Usrreqs<G> for PfkeyUsrreqs<G> {
 
 /// The sockets an earlier test left open (it panicked) off the list and out of the counters:
 /// forgotten, never freed (`testing.md`'s reset rule: they are that test's memory).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfkey_test_reset<G: ProcGlue>() {
+#[cfg(test)]
+pub(crate) fn pfkey_test_reset<G: ProcGlue>() {
     let t = tables::<G>();
     let mut g = t.pkp_lk.write();
     while t.pkp_list.remove_first(&mut g) {}
@@ -1219,7 +1217,8 @@ pub(crate) mod tests {
     /// IPsec's; [`Fix::tagged`] takes the pf tags' turn after the timeouts'.
     pub(crate) struct Fix {
         _tags: Option<MutexGuard<'static, ()>>,
-        _locks: [MutexGuard<'static, ()>; 3],
+        _ipsec: testipsec::Turn,
+        _locks: [MutexGuard<'static, ()>; 2],
         pub(crate) p: &'static Thread<G>,
         held: Held,
     }
@@ -1244,7 +1243,7 @@ pub(crate) mod tests {
             timeout::startup(100, 10_000, 10_000_000);
             let tags = tags();
             let (memory, p) = crate::net::unix::tests::setup();
-            let ipsec = testipsec::setup();
+            let ipsec = testipsec::setup_held(&memory);
             rtable_test_reset();
             crate::net::route::route_init();
             rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
@@ -1257,7 +1256,8 @@ pub(crate) mod tests {
             pfkey_test_reset::<G>();
             Fix {
                 _tags: tags,
-                _locks: [ipsec, memory, wheel],
+                _ipsec: ipsec,
+                _locks: [memory, wheel],
                 p,
                 held: Held::now(),
             }

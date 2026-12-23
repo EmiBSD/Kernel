@@ -38,7 +38,6 @@ pub mod if_;
 #[forbid(unsafe_code)]
 pub mod if_arp;
 pub mod if_dl;
-pub mod if_enc;
 pub mod if_ethersubr;
 pub mod if_loop;
 pub mod if_media;
@@ -60,9 +59,6 @@ pub mod pf_ruleset;
 #[forbid(unsafe_code)]
 pub mod pf_syncookies;
 pub mod pf_table;
-pub mod pfkeyv2;
-pub mod pfkeyv2_convert;
-pub mod pfkeyv2_parsemessage;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod route;

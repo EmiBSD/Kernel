@@ -828,7 +828,6 @@ mod tests {
     // an interface that is up; and the checks of a subheader by themselves.
 
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
 
@@ -880,7 +879,7 @@ mod tests {
     /// `pfsync0` up over `em9` with pf running, and no SA or no state.
     struct Up {
         sc: &'static Pfsync,
-        _sas: Option<MutexGuard<'static, ()>>,
+        _sas: Option<testipsec::Turn>,
         _held: Held,
     }
 
@@ -888,7 +887,7 @@ mod tests {
     fn setup() -> Up {
         testipsec::clock();
         let held = device::setup();
-        let sas = testipsec::setup();
+        let sas = testipsec::setup_held(held.memory());
         start(held, Some(sas))
     }
 
@@ -897,7 +896,7 @@ mod tests {
         start(device::setup(), None)
     }
 
-    fn start(held: Held, sas: Option<MutexGuard<'static, ()>>) -> Up {
+    fn start(held: Held, sas: Option<testipsec::Turn>) -> Up {
         let (sc, _, _) = device::synced();
         assert_eq!(device::up(sc), Ok(()));
         PF_STATUS.running.set(1);

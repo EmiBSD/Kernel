@@ -103,7 +103,7 @@
 //!   operand still holds (`pfi_dynaddr_copyout`, `pf_tbladdr_copyout`).
 //! - The tag and queue-id tables (`tagname2tag`, `tag2tagname`, `tag_unref` and their
 //!   wrappers) are the kernel crate's, `kernel::net::pf::tag`: one table for both copies of pf
-//!   and of IPsec until this one goes.
+//!   until this one goes, and for IPsec.
 //! - `pf_statelim_get`, `pf_sourcelim_get` and `pf_source_get` take the C's lookup function
 //!   (`RBT_FIND` or `RBT_NFIND`) as a `fn` pointer, as the C does.
 
