@@ -72,12 +72,13 @@
 //! - A source is marked as in its limiter's overload table only when it went in. The C marks
 //!   it also when there was no memory for the entry, and so never tries again while the source
 //!   is over the mark (`docs/OPENBSD_BUGS.md` 652).
-//! - The address of a source taken off its limiter leaves the overload table with it
-//!   ([`pf_source_untable`]; decision 68, `docs/OPENBSD_BUGS.md` 830, 832). The step is not the
-//!   C's, and neither is its cost: for a source that was over its mark, two lookups at most in
-//!   each limiter with the same table for each routing domain it has sources in.
-//! - Kept as the C (`docs/OPENBSD_BUGS.md` 839): [`pf_source_rele`] takes the address out under
-//!   the low mark whoever put it there.
+//! - The address of a source taken off its limiter leaves the overload table with it (decision
+//!   68, `docs/OPENBSD_BUGS.md` 830, 832).
+//! - A source under the low mark takes its address out only when nobody else wants it there
+//!   (decision 69, `docs/OPENBSD_BUGS.md` 839), by the same step, [`pf_source_untable`]. The C
+//!   takes it out whoever put it there. The step's cost is not the C's: for a source that was
+//!   over its mark, two lookups at most in each limiter with the same table for each routing
+//!   domain it has sources in, once each time it leaves the table.
 //!
 //! ## Redesign
 //! - The part of `pf_remove_state` that unwires the limiters is [`pf_unwire_limiters`]: the
@@ -100,9 +101,7 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 
 use crate::assert::kpanic;
 use crate::net::if_::unhandled_af;
-use crate::net::pf::pf_table::{
-    cell_get, pfr_insert_limiter_kentry, pfr_remove_kentry, pfr_remove_limiter_kentry,
-};
+use crate::net::pf::pf_table::{cell_get, pfr_insert_limiter_kentry, pfr_remove_limiter_kentry};
 use crate::net::pf::pfvar::{PfrKtableRef, pf_addr_compare};
 use crate::net::pf::pfvar_priv::{
     PF_SOURCE_GC, PF_SOURCELIM_ID_TREE_ACTIVE, PF_SOURCELIM_LIST_ACTIVE,
@@ -232,24 +231,18 @@ pub fn pf_source_used(w: &mut PfWrite, sr: &PfSourceRef) {
     overload.table.set(Some(t));
 }
 
-/// `pf_source_rele`: one state less in `sr`. Under the lower mark it leaves the overload
-/// table; with no state left it waits for [`pf_source_purge`].
+/// `pf_source_rele`: one state less in `sr`. Under the lower mark its address leaves the overload
+/// table, unless somebody else wants it there; with no state left it waits for
+/// [`pf_source_purge`].
 pub fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
     let lim = &sr.pfsr_parent;
     let run = sr.run.get(&**w);
     let used = run.pfsr_inuse.get().wrapping_sub(1);
     run.pfsr_inuse.set(used);
 
-    let overload = &lim.run.get(&**w).pfsrlim_overload;
-    if run.pfsr_intable.get() != 0
-        && used < overload.lwm.get()
-        && let Some(t) = overload.table.take()
-    {
-        let p = pf_source_pfr_addr(w, sr);
-        // `ESRCH`: `pfctl -T delete` took it out first.
-        let _ = pfr_remove_kentry(w, &t, p.pfra_af, &p.pfra_u, p.pfra_net);
-        lim.run.get(&**w).pfsrlim_overload.table.set(Some(t));
-        sr.run.get(&**w).pfsr_intable.set(0);
+    // Never with a low mark of 0: the address stays (pf.conf(5)).
+    if used < lim.run.get(&**w).pfsrlim_overload.lwm.get() {
+        pf_source_untable(w, sr);
     }
 
     if used == 0 {
@@ -260,10 +253,10 @@ pub fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
     }
 }
 
-/// Takes the address of `sr`, a source just off its limiter's trees, out of the overload table
-/// it went in: nothing is left that would (decision 68, `docs/OPENBSD_BUGS.md` 830 and 832). It
-/// stays when somebody else wants it there: another source over its mark, or whoever named the
-/// address besides the limiters.
+/// Takes the address of `sr`, a source under its low mark or just off its limiter's trees, out
+/// of the overload table it went in (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 832 and
+/// 839). It stays when somebody else wants it there: another source over its mark, or whoever
+/// named the address besides the limiters.
 pub fn pf_source_untable(w: &mut PfWrite, sr: &PfSource) {
     if sr.run.get(&**w).pfsr_intable.replace(0) == 0 {
         return;
@@ -524,7 +517,7 @@ mod tests {
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr};
+    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr, pfr_remove_kentry};
     use crate::net::pf::pf_table_ioctl::pfr_detach_table;
     use crate::net::pf::pf_table_ioctl::testtable::{self, pf4};
     use crate::net::pf::pfvar::{PfiKifRef, PfrKtableRef};

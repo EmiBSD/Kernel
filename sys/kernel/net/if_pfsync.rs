@@ -173,8 +173,6 @@
 //!   "tdbfree" and marks the SA with `TDBF_PFSYNC_SNAPPED`): the queue holds a reference to
 //!   each SA on it. An SA that is deleted is queued no more; in the C a packet that still has
 //!   it queues it once more, until its last user goes.
-//! - The first packet of a `route-to` state is not held back until pf has its route to give
-//!   ([`PFSYNC_ROUTE`], which N8.5g2's run 4 sets): pf sends it at once.
 //! - A first packet that waited leaves as it came, its header complete (`IP_RAWOUTPUT`); in
 //!   the C `ip_output` writes the header again: another `ip_id`, no fragment offset, and a
 //!   length of 20 bytes, so that IP options become payload (row 925).
@@ -183,8 +181,6 @@
 //! - The timeout of the first packets is armed under the slice's mutex, and `pfsync_down` takes
 //!   them off before it stops it, so it is over when the interface is; the C's may be armed
 //!   again by the task it waits for, and run on a softc that is freed (row 922).
-//! - Kept as the C's: the copy of a `dup-to` state's first packet is not sent when it was held
-//!   back (row 924, open), and the header of one with IP options loses them (row 925, open).
 //! - An outgoing SA's replay counter is sent increased by [`RPL_INCR`], as the C means to and
 //!   does not: it marks no SA for it (row 748; decision 68). A peer that takes over numbers its
 //!   packets past what was sent since the last message.
@@ -333,7 +329,9 @@ use crate::net::pf::export::{
     PFSYNC_SI_IOCTL, PFSYNC_SI_PFSYNC, pf_state_export, pf_state_peer_hton,
 };
 use crate::net::pf::hdr::pf_setup_pdesc;
+use crate::net::pf::link::PfInp;
 use crate::net::pf::pd::PfPdesc;
+use crate::net::pf::pf_test::pf_route_state;
 use crate::net::pf::pfvar::{PF_POOL_LIMITS, PF_STATUS, cstr, made};
 use crate::net::pf::pfvar_priv::{
     PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATE_LIST_RWL, PfState, PfStateKeyRef, PfStateQueue,
@@ -805,9 +803,8 @@ pub(crate) static PFSYNC_DEFERRALS_POOL: BoxPool<PfsyncDeferral> = BoxPool::new(
 /// way.
 pub type PfsyncRouteFn = fn(&mut PfPdesc<'_>, &PfState, &NetHeld<'_>);
 
-/// The [`PfsyncRouteFn`] of the kernel's process glue, which pf's functions are generic over:
-/// [`pfsyncattach`]'s to set, once pf has them (N8.5g2, run 4). A second set changes nothing.
-/// Read by [`pfsync_route`].
+/// The [`PfsyncRouteFn`] of the kernel's process glue, which pf's functions are generic over, once
+/// [`pfsyncattach`] has run. Read by [`pfsync_route`].
 static PFSYNC_ROUTE: OnceStatic<PfsyncRouteFn> = OnceStatic::new();
 
 /// `suser(curproc)`, whose thread is the process glue's, once [`pfsyncattach`] has run.
@@ -825,8 +822,11 @@ fn suser_curproc<G: ProcGlue>() -> Result<(), Errno> {
 }
 
 /// `pfsyncattach(npfsync)`: the pseudo-device's attach: the cloner registered.
-pub fn pfsyncattach<G: ProcGlue>(_npfsync: i32) {
+///
+/// `I`: the pcb that a packet of a socket names, for pf_route.
+pub fn pfsyncattach<G: ProcGlue, I: PfInp>(_npfsync: i32) {
     let _ = PFSYNC_SUSER.set(suser_curproc::<G>);
+    let _ = PFSYNC_ROUTE.set(pf_route_state::<G, I>);
     if_clone_attach(&PFSYNC_CLONER);
 }
 
@@ -2286,11 +2286,16 @@ fn pfsync_slice_enter(
     sc: &'static Pfsync,
     st: &PfState,
 ) -> (&'static PfsyncSlice, SliceGuard<'static>) {
+    let s = pfsync_slice(sc, st);
+    (s, s.s_mtx.lock())
+}
+
+/// The slice of the state `st`.
+fn pfsync_slice(sc: &'static Pfsync, st: &PfState) -> &'static PfsyncSlice {
     let Some(key) = st.key[PF_SK_WIRE].get() else {
         kpanic(format_args!("pfsync_slice_enter: a state with no key"));
     };
-    let s = &sc.sc_slices[usize::from(key.hash) % PFSYNC_NSLICES];
-    (s, s.s_mtx.lock())
+    &sc.sc_slices[usize::from(key.hash) % PFSYNC_NSLICES]
 }
 
 /// `panic(9)`: a hook found the state on a queue it cannot be on.
@@ -2540,11 +2545,6 @@ pub fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
 /// [`PFSYNC_DEFER_NSEC`] at most. The packet back, to be sent now, when pfsync went down
 /// meanwhile, or without memory.
 pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
-    // pf_route is pf's to give (N8.5g2, run 4): until then such a packet does not wait.
-    if st.rt().rt == PF_ROUTETO && pfsync_route().is_none() {
-        return Err(m);
-    }
-
     let section = smr::read();
     let sc = PFSYNCIF.load(&section).map(|e| e.get().sc);
     let Some(sc) = sc.filter(|sc| sc.sc_defer.get() != 0) else {
@@ -2583,6 +2583,17 @@ pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
 
     pfsync_slice_sched(s);
     Ok(())
+}
+
+/// The peers are told of the new state `st` as soon as they can be, not within the second that a
+/// change may wait: its first packet, for which [`pfsync_would_defer`] answered yes, is one that
+/// pf must not leave here, and an answer to it may come back through a peer. In the C such a
+/// packet waits (docs/OPENBSD_BUGS.md, 953, 954 and 961).
+pub fn pfsync_tell(st: &PfState) {
+    let section = smr::read();
+    if let Some(e) = PFSYNCIF.load(&section) {
+        pfsync_slice_sched(pfsync_slice(e.get().sc, st));
+    }
 }
 
 /// The slice's oldest deferral, taken off it and off its state, to which it still refers.
@@ -2656,12 +2667,11 @@ fn pfsync_deferrals_task(arg: &'static (dyn Any + Send + Sync)) {
     });
 }
 
-/// pf's route for the packet of a `route-to` state, once pf has given it; a test's own in its
-/// place.
+/// pf's route for the packet of a `route-to` state; a test's own in its place.
 fn pfsync_route() -> Option<PfsyncRouteFn> {
     #[cfg(test)]
     if let Some(route) = tests::ROUTE.get() {
-        return route;
+        return Some(route);
     }
     PFSYNC_ROUTE.get().copied()
 }
@@ -2678,7 +2688,10 @@ fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
         kpanic(format_args!("pfsync_defer_output: a state with no key"));
     };
 
-    if let Some(route) = pfsync_route().filter(|_| st.rt().rt == PF_ROUTETO) {
+    if st.rt().rt == PF_ROUTETO {
+        let Some(route) = pfsync_route() else {
+            kpanic(format_args!("pfsync_defer_output: no pfsyncattach"));
+        };
         let mut reason = 0;
         let (action, mut pdesc) = pf_setup_pdesc(key.af, st.conf.direction, None, m, &mut reason);
         // Not ours any more: the packet goes with its descriptor, and the state's reference with
@@ -2898,6 +2911,7 @@ pub(crate) mod tests {
     use crate::net::if_::{if_clone_destroy, if_deactivate, if_ioctl};
     use crate::net::if_pfsync_input::pfsync_input4;
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
+    use crate::net::pf::link::testinp::TestInp;
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer};
     use crate::net::pf::pfvar_priv::{
@@ -2963,19 +2977,86 @@ pub(crate) mod tests {
     /// with states or without: the states of another's would be told to this one's `pfsync0`.
     /// It is taken where pflow(4)'s tests take it, after the wheel's and before the network's.
     pub(crate) fn setup() -> Held {
-        let clock = locked(&tc::tests::LOCK);
-        let wheel = locked(&timeout::tests::LOCK);
-        timeout::startup(100, 10_000, 10_000_000);
+        let [clock, wheel] = turns();
         let pf = teststate::setup();
         pf_default_rule_init(&mut pf_lock()).expect("a rule");
         let (net, p) = testtcp::setup();
-        timeout::timeout_test_reset();
-        pfsync_test_reset();
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| pfsyncattach::<G>(1));
+        start();
         Held {
             p,
             _locks: [clock, wheel, pf, net],
+        }
+    }
+
+    /// The clock's lock and the wheel's, which come before pf's.
+    pub(crate) fn turns() -> [MutexGuard<'static, ()>; 2] {
+        let clock = locked(&tc::tests::LOCK);
+        let wheel = locked(&timeout::tests::LOCK);
+        timeout::startup(100, 10_000, 10_000_000);
+        [clock, wheel]
+    }
+
+    /// No timeout and no pfsync interface, whatever a test before left.
+    fn start() {
+        timeout::timeout_test_reset();
+        pfsync_test_reset();
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| pfsyncattach::<G, TestInp>(1));
+    }
+
+    /// `pfsync0` up over `em9` with `defer`, its bulk update over, for a test of pf's that holds
+    /// [`turns`], pf's and the memory's.
+    #[cfg(feature = "pfsync")]
+    pub(crate) struct Deferring(&'static Pfsync);
+
+    #[cfg(feature = "pfsync")]
+    impl Deferring {
+        pub(crate) fn new() -> Self {
+            start();
+            let (sc, ..) = synced();
+            assert_eq!(up(sc), Ok(()));
+            evt(sc, E::BusStart);
+            evt(sc, E::BusEnd);
+            defer(sc, true);
+            Self(sc)
+        }
+
+        /// The queues that the packets that wait were put in.
+        pub(crate) fn waiting(&self) -> Vec<u32> {
+            let of = |s: &PfsyncSlice| {
+                let m = s.s_mtx.lock();
+                let qid = |m: &Option<MbufBox>| m.as_ref().map_or(0, |m| m.m_pkthdr().pf.qid.get());
+                let v = m.s_deferrals.iter().map(|pd| pd.pd_m.update(|m| qid(m)));
+                v.collect::<Vec<_>>()
+            };
+            self.0.sc_slices.iter().flat_map(of).collect()
+        }
+
+        /// A peer has the state: its packet, if one waits, goes.
+        pub(crate) fn acked(&self, st: &PfStateRef) {
+            net_locked(|net| pfsync_deferred(self.0, st, net));
+        }
+
+        /// Whether a slice was to be sent at once; none is now.
+        pub(crate) fn soon(&self) -> bool {
+            let off = |s: &'static PfsyncSlice| task_del(s.softnet(), &s.s_task);
+            self.0.sc_slices.iter().filter(|s| off(s)).count() != 0
+        }
+
+        /// Whether the change of `st` is to be told.
+        pub(crate) fn tells(&self, st: &PfState) -> bool {
+            mark(st) != PFSYNC_S_NONE
+        }
+    }
+
+    #[cfg(feature = "pfsync")]
+    impl Drop for Deferring {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                assert_eq!(down(self.0), Ok(()));
+            }
+            timeout::timeout_test_reset();
+            pfsync_test_reset();
         }
     }
 
@@ -5143,9 +5224,8 @@ pub(crate) mod tests {
     }
 
     std::thread_local! {
-        /// What [`pfsync_route`] answers this thread, `Some(None)` for a pf that has given no
-        /// route; `None` for what is set.
-        pub(super) static ROUTE: core::cell::Cell<Option<Option<PfsyncRouteFn>>> =
+        /// What [`pfsync_route`] answers this thread; `None` for pf's.
+        pub(super) static ROUTE: core::cell::Cell<Option<PfsyncRouteFn>> =
             const { core::cell::Cell::new(None) };
     }
 
@@ -5203,12 +5283,7 @@ pub(crate) mod tests {
             assert_eq!(PoolArc::count(st), 1);
         };
 
-        // A pf that has given no route: the packet is not taken.
-        ROUTE.set(Some(None));
-        let st = of(1, PF_ROUTETO, AF_INET);
-        drop(pfsync_defer(&st, first_packet(1)).expect_err("back"));
-        drop(st);
-        ROUTE.set(Some(Some(routed)));
+        ROUTE.set(Some(routed));
 
         send(&of(1, PF_ROUTETO, AF_INET), first_packet(1));
         send(&of(2, PF_ROUTETO, AF_INET6), six());
@@ -5914,6 +5989,46 @@ pub(crate) mod tests {
         .collect();
         assert_eq!(c, [0, 10, 15]);
         assert_eq!(PFSYNC_MINPKT, 40);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_queues_numbers_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/if_pfsync.h");
+        let ours = crate::reftest::assert_defines!(defs;
+            PFSYNC_S_IACK, PFSYNC_S_UPD_C, PFSYNC_S_DEL, PFSYNC_S_INS, PFSYNC_S_UPD,
+            PFSYNC_S_COUNT, PFSYNC_S_NONE, PFSYNC_S_SYNC, PFSYNC_S_PFSYNC, PFSYNC_S_DEAD,
+        );
+        crate::reftest::assert_complete(&defs, "PFSYNC_S_", &ours);
+    }
+
+    /// `PFSYNC_ACTIONS`: each action's number has the name of `<net/if_pfsync.h>`.
+    #[test]
+    fn the_actions_names_are_the_c_s() {
+        use sysdefs::net::if_pfsync::*;
+
+        let table = [
+            (PFSYNC_ACT_CLR, "CLR ST"),
+            (PFSYNC_ACT_OINS, "INS ST OLD"),
+            (PFSYNC_ACT_INS_ACK, "INS ST ACK"),
+            (PFSYNC_ACT_OUPD, "UPD ST OLD"),
+            (PFSYNC_ACT_UPD_C, "UPD ST COMP"),
+            (PFSYNC_ACT_UPD_REQ, "UPD ST REQ"),
+            (PFSYNC_ACT_DEL, "DEL ST"),
+            (PFSYNC_ACT_DEL_C, "DEL ST COMP"),
+            (PFSYNC_ACT_INS_F, "INS FR"),
+            (PFSYNC_ACT_DEL_F, "DEL FR"),
+            (PFSYNC_ACT_BUS, "BULK UPD STAT"),
+            (PFSYNC_ACT_OTDB, "UPD TDB OLD"),
+            (PFSYNC_ACT_EOF, "EOF"),
+            (PFSYNC_ACT_INS, "INS ST"),
+            (PFSYNC_ACT_UPD, "UPD ST"),
+            (PFSYNC_ACT_TDB, "UPD TDB"),
+        ];
+        assert_eq!(table.len(), PFSYNC_ACTIONS.len());
+        for (act, name) in table {
+            assert_eq!(PFSYNC_ACTIONS[usize::from(act)], name);
+        }
     }
 }
 /* </TESTS> */

@@ -78,10 +78,6 @@
 //!   [`PfState::or_state_flags`] takes that hold's witness ([`StWrite`]); every other write
 //!   is the creator's, before the state is shared (`pf.c:1829, 5163-5180`,
 //!   `if_pfsync.c:1661, 1677`), through [`PfState::new`] and [`PfState::new_state_flags`].
-//! - `sk_inp`'s half on the pcb (`inp->inp_pf_sk`, cleared with it under `pf_inp_mtx`) joins
-//!   it at N8.5g2, when the flip settles the pcb's handle type (decision 59's D3). Until then
-//!   nothing links a pcb (`pf_state_key_link_inpcb` is 5g2's), so the key's half is the
-//!   whole of what can be found.
 //!
 //! ## Redesign
 //! - `PF_LOCK()`/`PF_UNLOCK()` are [`pf_lock`], which returns the witness [`PfWrite`]; its drop
@@ -162,7 +158,7 @@ use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, Secon
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
-use hal::mem::pool::{AnyArc, ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
+use hal::mem::pool::{ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
@@ -179,6 +175,7 @@ use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 use crate::assert::{kassert, kpanic};
 use crate::net::if_pfsync::{PFSYNC_S_NONE, PfsyncDeferrals};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
+use crate::net::pf::link::PfInpLink;
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
     PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
@@ -360,9 +357,9 @@ pub struct PfStateKey {
     /// `sk_reverse`: linked by `atomic_cas_ptr` under the state lock shared, cleared under it
     /// exclusive (bound to [`PF_STATE_LOCK`] at its first use).
     pub sk_reverse: ArcSlot<PfStateKey>,
-    /// `sk_inp` (\[L\] [`PF_INP`]): the pcb, an erased counted handle until the flip settles
-    /// the pcb's type (decision 59's D3).
-    pub sk_inp: ExclGuarded<Option<AnyArc>>,
+    /// `sk_inp` (\[L\] [`PF_INP`]): the pcb of the connection's socket, an erased counted handle
+    /// (a pcb is `Inpcb<G>`, and pf's objects do not know the glue), with the way to its half.
+    pub sk_inp: ExclGuarded<Option<PfInpLink>>,
     /// Whether `sk_inp` holds a pcb, written under [`PF_INP`]: the C's `READ_ONCE(sk->sk_inp)`
     /// before it takes the mutex.
     pub sk_inp_set: AtomicBool,
@@ -1430,13 +1427,25 @@ pub(crate) mod testpf {
 
     /// A TCP key from `a`:`pa` to `b`:`pb` (IPv4, routing domain 0, hash `hash`).
     pub(crate) fn key(a: u32, pa: u16, b: u32, pb: u16, hash: u16) -> PfStateKeyRef {
+        key_of(a, pa, b, pb, hash, 6)
+    }
+
+    /// As [`key`], of protocol `proto`.
+    pub(crate) fn key_of(a: u32, pa: u16, b: u32, pb: u16, hash: u16, proto: u8) -> PfStateKeyRef {
         let mut x = PfAddr::default();
         let mut y = PfAddr::default();
         x.set_addr32(0, a);
         y.set_addr32(0, b);
         PF_STATE_KEY_PL
             .get_homed(PR_NOWAIT, || {
-                PfStateKey::new([x, y], [pa, pb], 0, hash, sysdefs::net::socket::AF_INET, 6)
+                PfStateKey::new(
+                    [x, y],
+                    [pa, pb],
+                    0,
+                    hash,
+                    sysdefs::net::socket::AF_INET,
+                    proto,
+                )
             })
             .unwrap()
     }

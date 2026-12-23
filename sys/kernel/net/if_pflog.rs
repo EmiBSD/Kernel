@@ -437,7 +437,7 @@ pub fn pflog_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
@@ -489,12 +489,46 @@ mod tests {
         let turn = testpf::setup();
         let (g, p) = testtcp::setup();
         udp_init::<G>();
+        reset();
+        ((turn, g), p)
+    }
+
+    /// No pflog interface, and no listener of bpf's.
+    fn reset() {
         klocked(bpf_test_reset);
         test_revoke_install();
         pflog_test_reset();
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| pflogattach(1));
-        ((turn, g), p)
+    }
+
+    /// `pflog0` with somebody who listens, for a test that holds the turns that [`setup`] takes;
+    /// both go with it.
+    #[cfg(feature = "pflog")]
+    pub(crate) struct Log(Option<Listener>);
+
+    #[cfg(feature = "pflog")]
+    impl Log {
+        pub(crate) fn new(p: &'static Thread<G>) -> Self {
+            reset();
+            create(0);
+            Self(Some(Listener::new(9, b"pflog0", p)))
+        }
+
+        /// The records since the last call.
+        pub(crate) fn read(&self) -> Vec<(Pfloghdr, Vec<u8>)> {
+            self.0.as_ref().map_or_else(Vec::new, Listener::read)
+        }
+    }
+
+    #[cfg(feature = "pflog")]
+    impl Drop for Log {
+        fn drop(&mut self) {
+            self.0 = None;
+            if !std::thread::panicking() {
+                assert_eq!(destroy(0), Ok(()));
+            }
+        }
     }
 
     /// Gives a lock back when it goes, also when a test fails under it: the next test's setup

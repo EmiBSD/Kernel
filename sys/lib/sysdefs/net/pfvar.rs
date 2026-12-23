@@ -4111,44 +4111,92 @@ const _: () = {
     assert!(DIOCGETNSOURCE == 0xc040446c);
     assert!(DIOCCLRSOURCE == 0xc030446d);
 };
-// The wire images of the five structures that are also kernel objects (N8.5a), against the C
-// header on LP64 (the literals of `bsd`'s `layout` test, which clang computed for the C). They
-// are partial: sizes, alignments and the members a later one could shift. The complete check
-// is `bsd`'s `<TESTS>`, each image against its running type field by field, until N8.7; when
-// that test goes with `bsd`'s file, these asserts must become complete, every member's offset
-// (docs/SCAFFOLDING.md, N8.5a).
+// The wire images of the five structures that are also kernel objects (N8.5a) and of the
+// structures inside them, complete: every size and member's offset, padding included, worked out
+// from the declarations of `<net/pfvar.h>` on LP64. The alignment is asserted where it is the
+// C's: `PfAddrWrapV`, `PfPoolhashkey` and `PfRuleDivert` are looser than the C's 4 bytes, which
+// moves no member of what holds them.
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
 
+    assert!(size_of::<PfAddrWrapV>() == 32);
+    assert!(offset_of!(PfAddrWrapV, bytes) == 0);
+
     assert!(size_of::<PfAddrWrapWire>() == 48 && align_of::<PfAddrWrapWire>() == 8);
+    assert!(offset_of!(PfAddrWrapWire, v) == 0);
     assert!(offset_of!(PfAddrWrapWire, p) == 32);
     assert!(offset_of!(PfAddrWrapWire, type_) == 40);
     assert!(offset_of!(PfAddrWrapWire, iflags) == 41);
-    assert!(size_of::<PfRuleAddrWire>() == 56);
+    assert!(offset_of!(PfAddrWrapWire, _pad) == 42);
+
+    assert!(size_of::<PfRuleUid>() == 12 && align_of::<PfRuleUid>() == 4);
+    assert!(offset_of!(PfRuleUid, uid) == 0);
+    assert!(offset_of!(PfRuleUid, op) == 8);
+    assert!(offset_of!(PfRuleUid, _pad) == 9);
+
+    assert!(size_of::<PfRuleGid>() == 12 && align_of::<PfRuleGid>() == 4);
+    assert!(offset_of!(PfRuleGid, gid) == 0);
+    assert!(offset_of!(PfRuleGid, op) == 8);
+    assert!(offset_of!(PfRuleGid, _pad) == 9);
+
+    assert!(size_of::<PfRuleAddrWire>() == 56 && align_of::<PfRuleAddrWire>() == 8);
+    assert!(offset_of!(PfRuleAddrWire, addr) == 0);
     assert!(offset_of!(PfRuleAddrWire, port) == 48);
     assert!(offset_of!(PfRuleAddrWire, neg) == 52);
+    assert!(offset_of!(PfRuleAddrWire, port_op) == 53);
     assert!(offset_of!(PfRuleAddrWire, weight) == 54);
-    assert!(size_of::<PfThreshold>() == 16);
-    assert!(size_of::<PfRuleUid>() == 12 && size_of::<PfRuleGid>() == 12);
-    assert!(size_of::<PfPoolWire>() == 136);
+
+    assert!(size_of::<PfThreshold>() == 16 && align_of::<PfThreshold>() == 4);
+    assert!(offset_of!(PfThreshold, limit) == 0);
+    assert!(offset_of!(PfThreshold, seconds) == 4);
+    assert!(offset_of!(PfThreshold, count) == 8);
+    assert!(offset_of!(PfThreshold, last) == 12);
+
+    assert!(size_of::<PfPoolhashkey>() == 16);
+    assert!(offset_of!(PfPoolhashkey, key8) == 0);
+
+    assert!(size_of::<PfPoolWire>() == 136 && align_of::<PfPoolWire>() == 8);
+    assert!(offset_of!(PfPoolWire, addr) == 0);
     assert!(offset_of!(PfPoolWire, key) == 48);
     assert!(offset_of!(PfPoolWire, counter) == 64);
     assert!(offset_of!(PfPoolWire, ifname) == 80);
     assert!(offset_of!(PfPoolWire, kif) == 96);
     assert!(offset_of!(PfPoolWire, tblidx) == 104);
+    assert!(offset_of!(PfPoolWire, _pad0) == 108);
     assert!(offset_of!(PfPoolWire, states) == 112);
     assert!(offset_of!(PfPoolWire, curweight) == 120);
     assert!(offset_of!(PfPoolWire, weight) == 124);
     assert!(offset_of!(PfPoolWire, proxy_port) == 126);
+    assert!(offset_of!(PfPoolWire, port_op) == 130);
     assert!(offset_of!(PfPoolWire, opts) == 131);
+    assert!(offset_of!(PfPoolWire, _pad1) == 132);
+
+    assert!(size_of::<PfRuleConnRate>() == 8 && align_of::<PfRuleConnRate>() == 4);
+    assert!(offset_of!(PfRuleConnRate, limit) == 0);
+    assert!(offset_of!(PfRuleConnRate, seconds) == 4);
+
+    assert!(size_of::<PfRuleLimiter>() == 8 && align_of::<PfRuleLimiter>() == 4);
+    assert!(offset_of!(PfRuleLimiter, id) == 0);
+    assert!(offset_of!(PfRuleLimiter, _pad) == 1);
+    assert!(offset_of!(PfRuleLimiter, limiter_action) == 4);
+
+    assert!(size_of::<PfRuleDivert>() == 20);
+    assert!(offset_of!(PfRuleDivert, addr) == 0);
+    assert!(offset_of!(PfRuleDivert, port) == 16);
+    assert!(offset_of!(PfRuleDivert, type_) == 18);
+    assert!(offset_of!(PfRuleDivert, _pad) == 19);
 
     assert!(size_of::<PfRuleWire>() == 1360 && align_of::<PfRuleWire>() == 8);
+    assert!(offset_of!(PfRuleWire, src) == 0);
     assert!(offset_of!(PfRuleWire, dst) == 56);
     assert!(offset_of!(PfRuleWire, skip) == 112);
     assert!(offset_of!(PfRuleWire, label) == 184);
     assert!(offset_of!(PfRuleWire, ifname) == 248);
+    assert!(offset_of!(PfRuleWire, rcv_ifname) == 264);
     assert!(offset_of!(PfRuleWire, qname) == 280);
+    assert!(offset_of!(PfRuleWire, pqname) == 344);
     assert!(offset_of!(PfRuleWire, tagname) == 408);
+    assert!(offset_of!(PfRuleWire, match_tagname) == 472);
     assert!(offset_of!(PfRuleWire, overload_tblname) == 536);
     assert!(offset_of!(PfRuleWire, entries) == 568);
     assert!(offset_of!(PfRuleWire, nat) == 584);
@@ -4159,31 +4207,75 @@ const _: () = {
     assert!(offset_of!(PfRuleWire, packets) == 1016);
     assert!(offset_of!(PfRuleWire, bytes) == 1032);
     assert!(offset_of!(PfRuleWire, kif) == 1048);
+    assert!(offset_of!(PfRuleWire, rcv_kif) == 1056);
+    assert!(offset_of!(PfRuleWire, anchor) == 1064);
     assert!(offset_of!(PfRuleWire, overload_tbl) == 1072);
     assert!(offset_of!(PfRuleWire, os_fingerprint) == 1080);
     assert!(offset_of!(PfRuleWire, rtableid) == 1084);
+    assert!(offset_of!(PfRuleWire, onrdomain) == 1088);
     assert!(offset_of!(PfRuleWire, timeout) == 1092);
     assert!(offset_of!(PfRuleWire, states_cur) == 1172);
+    assert!(offset_of!(PfRuleWire, states_tot) == 1176);
+    assert!(offset_of!(PfRuleWire, max_states) == 1180);
+    assert!(offset_of!(PfRuleWire, src_nodes) == 1184);
+    assert!(offset_of!(PfRuleWire, max_src_nodes) == 1188);
+    assert!(offset_of!(PfRuleWire, max_src_states) == 1192);
+    assert!(offset_of!(PfRuleWire, max_src_conn) == 1196);
     assert!(offset_of!(PfRuleWire, max_src_conn_rate) == 1200);
+    assert!(offset_of!(PfRuleWire, qid) == 1208);
+    assert!(offset_of!(PfRuleWire, pqid) == 1212);
+    assert!(offset_of!(PfRuleWire, rt_listid) == 1216);
     assert!(offset_of!(PfRuleWire, nr) == 1220);
+    assert!(offset_of!(PfRuleWire, prob) == 1224);
     assert!(offset_of!(PfRuleWire, cuid) == 1228);
+    assert!(offset_of!(PfRuleWire, cpid) == 1232);
     assert!(offset_of!(PfRuleWire, return_icmp) == 1236);
+    assert!(offset_of!(PfRuleWire, return_icmp6) == 1238);
+    assert!(offset_of!(PfRuleWire, max_mss) == 1240);
+    assert!(offset_of!(PfRuleWire, tag) == 1242);
+    assert!(offset_of!(PfRuleWire, match_tag) == 1244);
+    assert!(offset_of!(PfRuleWire, scrub_flags) == 1246);
+    assert!(offset_of!(PfRuleWire, delay) == 1248);
+    assert!(offset_of!(PfRuleWire, _pad0) == 1250);
     assert!(offset_of!(PfRuleWire, uid) == 1252);
     assert!(offset_of!(PfRuleWire, gid) == 1264);
     assert!(offset_of!(PfRuleWire, rule_flag) == 1276);
     assert!(offset_of!(PfRuleWire, action) == 1280);
+    assert!(offset_of!(PfRuleWire, direction) == 1281);
+    assert!(offset_of!(PfRuleWire, log) == 1282);
+    assert!(offset_of!(PfRuleWire, logif) == 1283);
+    assert!(offset_of!(PfRuleWire, quick) == 1284);
+    assert!(offset_of!(PfRuleWire, ifnot) == 1285);
+    assert!(offset_of!(PfRuleWire, match_tag_not) == 1286);
+    assert!(offset_of!(PfRuleWire, keep_state) == 1287);
     assert!(offset_of!(PfRuleWire, af) == 1288);
+    assert!(offset_of!(PfRuleWire, proto) == 1289);
     assert!(offset_of!(PfRuleWire, type_) == 1290);
+    assert!(offset_of!(PfRuleWire, code) == 1292);
     assert!(offset_of!(PfRuleWire, flags) == 1294);
+    assert!(offset_of!(PfRuleWire, flagset) == 1295);
+    assert!(offset_of!(PfRuleWire, min_ttl) == 1296);
+    assert!(offset_of!(PfRuleWire, allow_opts) == 1297);
+    assert!(offset_of!(PfRuleWire, rt) == 1298);
+    assert!(offset_of!(PfRuleWire, return_ttl) == 1299);
+    assert!(offset_of!(PfRuleWire, tos) == 1300);
+    assert!(offset_of!(PfRuleWire, set_tos) == 1301);
+    assert!(offset_of!(PfRuleWire, anchor_relative) == 1302);
+    assert!(offset_of!(PfRuleWire, anchor_wildcard) == 1303);
     assert!(offset_of!(PfRuleWire, flush) == 1304);
+    assert!(offset_of!(PfRuleWire, prio) == 1305);
+    assert!(offset_of!(PfRuleWire, set_prio) == 1306);
     assert!(offset_of!(PfRuleWire, naf) == 1308);
     assert!(offset_of!(PfRuleWire, rcvifnot) == 1309);
+    assert!(offset_of!(PfRuleWire, _pad1) == 1310);
     assert!(offset_of!(PfRuleWire, statelim) == 1312);
     assert!(offset_of!(PfRuleWire, sourcelim) == 1320);
     assert!(offset_of!(PfRuleWire, divert) == 1328);
+    assert!(offset_of!(PfRuleWire, _pad2) == 1348);
     assert!(offset_of!(PfRuleWire, exptime) == 1352);
 
     assert!(size_of::<PfSrcNodeWire>() == 152 && align_of::<PfSrcNodeWire>() == 8);
+    assert!(offset_of!(PfSrcNodeWire, entry) == 0);
     assert!(offset_of!(PfSrcNodeWire, addr) == 32);
     assert!(offset_of!(PfSrcNodeWire, raddr) == 48);
     assert!(offset_of!(PfSrcNodeWire, rule) == 64);
@@ -4191,38 +4283,79 @@ const _: () = {
     assert!(offset_of!(PfSrcNodeWire, bytes) == 80);
     assert!(offset_of!(PfSrcNodeWire, packets) == 96);
     assert!(offset_of!(PfSrcNodeWire, states) == 112);
+    assert!(offset_of!(PfSrcNodeWire, conn) == 116);
     assert!(offset_of!(PfSrcNodeWire, conn_rate) == 120);
     assert!(offset_of!(PfSrcNodeWire, creation) == 136);
+    assert!(offset_of!(PfSrcNodeWire, expire) == 140);
     assert!(offset_of!(PfSrcNodeWire, af) == 144);
+    assert!(offset_of!(PfSrcNodeWire, naf) == 145);
     assert!(offset_of!(PfSrcNodeWire, type_) == 146);
+    assert!(offset_of!(PfSrcNodeWire, _pad) == 147);
 
     assert!(size_of::<PfiKifWire>() == 256 && align_of::<PfiKifWire>() == 8);
+    assert!(offset_of!(PfiKifWire, pfik_name) == 0);
     assert!(offset_of!(PfiKifWire, pfik_tree) == 16);
     assert!(offset_of!(PfiKifWire, pfik_packets) == 48);
     assert!(offset_of!(PfiKifWire, pfik_bytes) == 112);
     assert!(offset_of!(PfiKifWire, pfik_tzero) == 176);
     assert!(offset_of!(PfiKifWire, pfik_flags) == 184);
+    assert!(offset_of!(PfiKifWire, pfik_flags_new) == 188);
     assert!(offset_of!(PfiKifWire, pfik_ah_cookie) == 192);
     assert!(offset_of!(PfiKifWire, pfik_ifp) == 200);
     assert!(offset_of!(PfiKifWire, pfik_group) == 208);
     assert!(offset_of!(PfiKifWire, pfik_states) == 216);
+    assert!(offset_of!(PfiKifWire, pfik_rules) == 220);
+    assert!(offset_of!(PfiKifWire, pfik_routes) == 224);
+    assert!(offset_of!(PfiKifWire, pfik_srcnodes) == 228);
     assert!(offset_of!(PfiKifWire, pfik_flagrefs) == 232);
+    assert!(offset_of!(PfiKifWire, _pad) == 236);
     assert!(offset_of!(PfiKifWire, pfik_dynaddrs) == 240);
 
     assert!(size_of::<PfStatusWire>() == 520 && align_of::<PfStatusWire>() == 8);
+    assert!(offset_of!(PfStatusWire, counters) == 0);
     assert!(offset_of!(PfStatusWire, lcounters) == 136);
+    assert!(offset_of!(PfStatusWire, fcounters) == 216);
+    assert!(offset_of!(PfStatusWire, scounters) == 240);
+    assert!(offset_of!(PfStatusWire, ncounters) == 264);
     assert!(offset_of!(PfStatusWire, pcounters) == 288);
+    assert!(offset_of!(PfStatusWire, bcounters) == 384);
     assert!(offset_of!(PfStatusWire, stateid) == 416);
+    assert!(offset_of!(PfStatusWire, syncookies_inflight) == 424);
     assert!(offset_of!(PfStatusWire, since) == 440);
     assert!(offset_of!(PfStatusWire, running) == 448);
+    assert!(offset_of!(PfStatusWire, states) == 452);
+    assert!(offset_of!(PfStatusWire, states_halfopen) == 456);
+    assert!(offset_of!(PfStatusWire, src_nodes) == 460);
+    assert!(offset_of!(PfStatusWire, fragments) == 464);
+    assert!(offset_of!(PfStatusWire, debug) == 468);
+    assert!(offset_of!(PfStatusWire, hostid) == 472);
     assert!(offset_of!(PfStatusWire, reass) == 476);
     assert!(offset_of!(PfStatusWire, syncookies_active) == 480);
+    assert!(offset_of!(PfStatusWire, syncookies_mode) == 481);
+    assert!(offset_of!(PfStatusWire, pad) == 482);
     assert!(offset_of!(PfStatusWire, ifname) == 484);
     assert!(offset_of!(PfStatusWire, pf_chksum) == 500);
+    assert!(offset_of!(PfStatusWire, _pad) == 516);
 
-    assert!(size_of::<PfQueueBwspec>() == 16 && size_of::<PfQueueScspec>() == 40);
-    assert!(size_of::<PfQueueFqspec>() == 16);
+    assert!(size_of::<PfQueueBwspec>() == 16 && align_of::<PfQueueBwspec>() == 8);
+    assert!(offset_of!(PfQueueBwspec, absolute) == 0);
+    assert!(offset_of!(PfQueueBwspec, percent) == 8);
+    assert!(offset_of!(PfQueueBwspec, _pad) == 12);
+
+    assert!(size_of::<PfQueueScspec>() == 40 && align_of::<PfQueueScspec>() == 8);
+    assert!(offset_of!(PfQueueScspec, m1) == 0);
+    assert!(offset_of!(PfQueueScspec, m2) == 16);
+    assert!(offset_of!(PfQueueScspec, d) == 32);
+    assert!(offset_of!(PfQueueScspec, _pad) == 36);
+
+    assert!(size_of::<PfQueueFqspec>() == 16 && align_of::<PfQueueFqspec>() == 4);
+    assert!(offset_of!(PfQueueFqspec, flows) == 0);
+    assert!(offset_of!(PfQueueFqspec, quantum) == 4);
+    assert!(offset_of!(PfQueueFqspec, target) == 8);
+    assert!(offset_of!(PfQueueFqspec, interval) == 12);
+
     assert!(size_of::<PfQueuespecWire>() == 320 && align_of::<PfQueuespecWire>() == 8);
+    assert!(offset_of!(PfQueuespecWire, entries) == 0);
     assert!(offset_of!(PfQueuespecWire, qname) == 16);
     assert!(offset_of!(PfQueuespecWire, parent) == 80);
     assert!(offset_of!(PfQueuespecWire, ifname) == 144);
@@ -4232,7 +4365,9 @@ const _: () = {
     assert!(offset_of!(PfQueuespecWire, flowqueue) == 280);
     assert!(offset_of!(PfQueuespecWire, kif) == 296);
     assert!(offset_of!(PfQueuespecWire, flags) == 304);
+    assert!(offset_of!(PfQueuespecWire, qlimit) == 308);
     assert!(offset_of!(PfQueuespecWire, qid) == 312);
+    assert!(offset_of!(PfQueuespecWire, parent_qid) == 316);
 };
 // The seven structures of pf's ioctls that carry a wire image, and the 28 `DIOC*` numbers of
 // them and of `struct pf_status` (N8.5h), complete: every member's offset, the literals of the C
@@ -4331,3 +4466,72 @@ const _: () = {
     assert!(DIOCGETQSTATS == 0xc1584460);
 };
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::base::reftest::defines("sys/net/pfvar.h");
+        let _ = crate::base::reftest::assert_defines!(defs;
+            PF_MD5_DIGEST_LENGTH, PFTM_TCP_FIRST_PACKET_VAL, PFTM_TCP_OPENING_VAL,
+            PFTM_TCP_FIN_WAIT_VAL, PFTM_TCP_CLOSED_VAL, PFTM_UDP_FIRST_PACKET_VAL,
+            PFTM_UDP_SINGLE_VAL, PFTM_UDP_MULTIPLE_VAL, PFTM_ICMP_FIRST_PACKET_VAL,
+            PFTM_ICMP_ERROR_REPLY_VAL, PFTM_OTHER_FIRST_PACKET_VAL, PFTM_OTHER_SINGLE_VAL,
+            PFTM_OTHER_MULTIPLE_VAL, PFTM_FRAG_VAL, PFTM_INTERVAL_VAL, PFTM_SRC_NODE_VAL,
+            PFTM_TS_DIFF_VAL, PF_FRAG_STALE, PF_FRAG_ENTRY_POINTS, PF_FRAG_ENTRY_LIMIT,
+            PF_POOL_IDMASK, PF_POOL_TYPEMASK, PF_POOL_STICKYADDR, PF_WSCALE_FLAG, PF_WSCALE_MASK,
+            PF_LOG, PF_LOG_ALL, PF_LOG_USER, PF_LOG_FORCE, PF_LOG_MATCHES, PF_TABLE_NAME_SIZE,
+            PFI_AFLAG_NETWORK, PFI_AFLAG_BROADCAST, PFI_AFLAG_PEER, PFI_AFLAG_MODEMASK,
+            PFI_AFLAG_NOALIAS, PF_THRESHOLD_MULT, PF_OSFP_EXPANDED, PF_OSFP_GENERIC,
+            PF_OSFP_NODETAIL, PF_OSFP_LEN, PF_OSFP_WSIZE_MOD, PF_OSFP_WSIZE_DC, PF_OSFP_WSIZE_MSS,
+            PF_OSFP_WSIZE_MTU, PF_OSFP_PSIZE_MOD, PF_OSFP_PSIZE_DC, PF_OSFP_WSCALE,
+            PF_OSFP_WSCALE_MOD, PF_OSFP_WSCALE_DC, PF_OSFP_MSS, PF_OSFP_MSS_MOD, PF_OSFP_MSS_DC,
+            PF_OSFP_DF, PF_OSFP_TS0, PF_OSFP_INET6, PF_OSFP_MAXTTL_OFFSET, PF_OSFP_TCPOPT_NOP,
+            PF_OSFP_TCPOPT_WSCALE, PF_OSFP_TCPOPT_MSS, PF_OSFP_TCPOPT_SACK, PF_OSFP_TCPOPT_TS,
+            PF_OSFP_TCPOPT_BITS, PF_ANCHOR_STACK_MAX, PF_ANCHOR_NAME_SIZE, PF_ANCHOR_HIWAT,
+            PF_SKIP_IFP, PF_SKIP_DIR, PF_SKIP_RDOM, PF_SKIP_AF, PF_SKIP_PROTO, PF_SKIP_SRC_ADDR,
+            PF_SKIP_DST_ADDR, PF_SKIP_SRC_PORT, PF_SKIP_DST_PORT, PF_SKIP_COUNT,
+            PF_RULE_LABEL_SIZE, PF_QNAME_SIZE, PF_TAG_NAME_SIZE, PF_STATE_NORMAL,
+            PF_STATE_MODULATE, PF_STATE_SYNPROXY, PF_FLUSH, PF_FLUSH_GLOBAL, PFRULE_DROP,
+            PFRULE_RETURNRST, PFRULE_FRAGMENT, PFRULE_RETURNICMP, PFRULE_RETURN, PFRULE_NOSYNC,
+            PFRULE_SRCTRACK, PFRULE_RULESRCTRACK, PFRULE_SETDELAY, PFRULE_IFBOUND,
+            PFRULE_STATESLOPPY, PFRULE_PFLOW, PFRULE_ONCE, PFRULE_AFTO, PFRULE_EXPIRED,
+            PFSTATE_HIWAT, PFSTATE_ADAPT_START, PFSTATE_ADAPT_END, PF_PKTDELAY_MAXPKTS,
+            PFSNODE_HIWAT, PFSS_TIMESTAMP, PFSS_PAWS, PFSS_PAWS_IDLED, PFSS_DATA_TS,
+            PFSS_DATA_NOTS, PFSTATE_ALLOWOPTS, PFSTATE_SLOPPY, PFSTATE_PFLOW, PFSTATE_NOSYNC,
+            PFSTATE_ACK, PFSTATE_NODF, PFSTATE_SETTOS, PFSTATE_RANDOMID, PFSTATE_SCRUB_TCP,
+            PFSTATE_SETPRIO, PFSTATE_INP_UNLINKED, PFSYNC_SCRUB_FLAG_VALID, PFSYNC_FLAG_SRCNODE,
+            PFSYNC_FLAG_NATSRCNODE, PFR_TFLAG_PERSIST, PFR_TFLAG_CONST, PFR_TFLAG_ACTIVE,
+            PFR_TFLAG_INACTIVE, PFR_TFLAG_REFERENCED, PFR_TFLAG_REFDANCHOR, PFR_TFLAG_COUNTERS,
+            PFR_TFLAG_USRMASK, PFR_TFLAG_SETMASK, PFR_TFLAG_ALLMASK, PFRKE_FLAG_NOT,
+            PFRKE_FLAG_MARK, PFI_IFLAG_SKIP, PFI_IFLAG_ANY, PF_DPORT_RANGE, PF_RPORT_RANGE,
+            PFRES_MATCH, PFRES_BADOFF, PFRES_FRAG, PFRES_SHORT, PFRES_NORM, PFRES_MEMORY, PFRES_TS,
+            PFRES_CONGEST, PFRES_IPOPTIONS, PFRES_PROTCKSUM, PFRES_BADSTATE, PFRES_STATEINS,
+            PFRES_MAXSTATES, PFRES_SRCLIMIT, PFRES_SYNPROXY, PFRES_TRANSLATE, PFRES_NOROUTE,
+            PFRES_MAX, LCNT_STATES, LCNT_SRCSTATES, LCNT_SRCNODES, LCNT_SRCCONN, LCNT_SRCCONNRATE,
+            LCNT_OVERLOAD_TABLE, LCNT_OVERLOAD_FLUSH, LCNT_SYNFLOODS, LCNT_SYNCOOKIES_SENT,
+            LCNT_SYNCOOKIES_VALID, LCNT_MAX, PFUDPS_NO_TRAFFIC, PFUDPS_SINGLE, PFUDPS_MULTIPLE,
+            PFUDPS_NSTATES, PFOTHERS_NO_TRAFFIC, PFOTHERS_SINGLE, PFOTHERS_MULTIPLE,
+            PFOTHERS_NSTATES, FCNT_STATE_SEARCH, FCNT_STATE_INSERT, FCNT_STATE_REMOVALS, FCNT_MAX,
+            SCNT_SRC_NODE_SEARCH, SCNT_SRC_NODE_INSERT, SCNT_SRC_NODE_REMOVALS, SCNT_MAX,
+            NCNT_FRAG_SEARCH, NCNT_FRAG_INSERT, NCNT_FRAG_REMOVALS, NCNT_MAX, PF_REASS_ENABLED,
+            PF_REASS_NODF, PF_SYNCOOKIES_NEVER, PF_SYNCOOKIES_ALWAYS, PF_SYNCOOKIES_ADAPTIVE,
+            PF_SYNCOOKIES_HIWATPCT, PF_PRIO_ZERO, PFQS_FLOWQUEUE, PFQS_ROOTCLASS, PFQS_DEFAULT,
+            PFR_KTABLE_HIWAT, PFR_KENTRY_HIWAT, PFR_KENTRY_HIWAT_SMALL, PFR_FLAG_DUMMY,
+            PFR_FLAG_FEEDBACK, PFR_FLAG_CLSTATS, PFR_FLAG_ADDRSTOO, PFR_FLAG_REPLACE,
+            PFR_FLAG_ALLRSETS, PFR_FLAG_ALLMASK, PFR_FLAG_USERIOCTL, PF_STATELIM_NAME_LEN,
+            PF_STATELIM_DESCR_LEN, PF_STATELIM_ID_NONE, PF_STATELIM_ID_MIN, PF_STATELIM_ID_MAX,
+            PF_STATELIM_LIMIT_MIN, PF_SOURCELIM_NAME_LEN, PF_SOURCELIM_DESCR_LEN,
+            PF_SOURCELIM_ID_NONE, PF_SOURCELIM_ID_MIN, PF_SOURCELIM_ID_MAX,
+        );
+        // Spelled as expressions in the C.
+        assert_eq!(PFTM_TCP_ESTABLISHED_VAL, 24 * 60 * 60);
+        assert_eq!(PFTM_TCP_CLOSING_VAL, 15 * 60);
+        assert_eq!(PF_STATELIM_LIMIT_MAX, 1 << 24);
+    }
+}
+/* </TESTS> */

@@ -3386,5 +3386,15 @@ mod tests {
         drop(held);
         nmbclust_update(256 * 1024).unwrap();
     }
+
+    /// Sixteen entry points of 4,096 bytes: the last offset a fragment may have, 0xfff8, is
+    /// the last one's.
+    #[test]
+    fn an_offset_has_its_entry_point() {
+        for (off, index) in [(0, 0), (4088, 0), (4096, 1), (0xfff8, 15)] {
+            assert_eq!(pf_frent_index(off), index, "{off:#x}");
+        }
+        assert_eq!(PF_FRAG_ENTRY_POINTS, 16);
+    }
 }
 /* </TESTS> */

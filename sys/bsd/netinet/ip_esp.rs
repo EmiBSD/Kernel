@@ -1783,9 +1783,12 @@ mod tests {
         // numbers: the same bytes on the wire where nothing is random in them, each side's
         // packets received by the other, and the same verdict, packet, counters and window for
         // damaged ones. The differences are the ones decided for N8.6c1: a forged packet's bytes
-        // are not counted (U1, row 750 of `docs/OPENBSD_BUGS.md`), and rows 756 and 758.
+        // are not counted (U1, row 750 of `docs/OPENBSD_BUGS.md`), AH counts the payload of a
+        // received packet and not 8 bytes more (row 821), and rows 756 and 758.
 
         use core::sync::atomic::{AtomicU64, Ordering};
+        #[cfg(feature = "inet6")]
+        use std::vec;
 
         use hal::cpu::intr::IPL_SOFTNET;
         use hal::mem::pool::PoolArc;
@@ -1863,6 +1866,9 @@ mod tests {
         /// What a received packet came to: its protocol and its payload, or nothing.
         type Verdict = Option<(u8, Vec<u8>)>;
 
+        /// The packet a transform gave back, as it is.
+        type Given = Option<Vec<u8>>;
+
         fn witness<R>(f: impl FnOnce(&NetReader<'_>) -> R) -> R {
             let r = NETLOCK.read();
             let held = NetHeld::of(&r).expect("the net lock's witness");
@@ -1876,6 +1882,19 @@ mod tests {
             /// An SA from us to the gateway, on no table, with a window and, with `esn`,
             /// extended sequence numbers, the next or the last of which is `rpl`.
             fn new(sproto: i32, a: Algs, esn: bool, rpl: u64) -> Self {
+                let (src, dst) = (sin(ADDR), sin(GATEWAY));
+                let ends = (SockaddrUnion::from_sin(&src), SockaddrUnion::from_sin(&dst));
+                Self::between(ends, sproto, a, esn, rpl)
+            }
+
+            /// The same between two addresses.
+            fn between(
+                (src, dst): (SockaddrUnion, SockaddrUnion),
+                sproto: i32,
+                a: Algs,
+                esn: bool,
+                rpl: u64,
+            ) -> Self {
                 // Made once for the process, as the kernel's own tests do.
                 let _ = native::TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
                 let key = |seed: u8, len: usize| -> Vec<u8> {
@@ -1889,9 +1908,6 @@ mod tests {
                     IPPROTO_AH => (XF_AH, 0),
                     _ => (XF_IPCOMP, SADB_X_CALG_DEFLATE),
                 };
-                let (src, dst) = (sin(ADDR), sin(GATEWAY));
-                let (src, dst) = (SockaddrUnion::from_sin(&src), SockaddrUnion::from_sin(&dst));
-
                 let here = tdb_alloc(0);
                 here.tdb_spi.set(htonl(SPI));
                 here.tdb_sproto.set(sproto as u8);
@@ -1987,6 +2003,19 @@ mod tests {
 
             /// The packet `p`, received on `ifp`, through the running transform.
             fn receive_here(&self, ifp: &'static Ifnet, p: &[u8]) -> (Verdict, Moved) {
+                let (got, moved) = self.take_here(ifp, p, hlen(p), 9);
+                (got.map(|b| delivered(p, &b, true)), moved)
+            }
+
+            /// The same for one with `skip` bytes of headers, the last of which says what
+            /// follows them at `protoff`.
+            fn take_here(
+                &self,
+                ifp: &'static Ifnet,
+                p: &[u8],
+                skip: usize,
+                protoff: usize,
+            ) -> (Given, Moved) {
                 let m = long_packet(p);
                 m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
                 let mut mp = Some(m);
@@ -2000,13 +2029,13 @@ mod tests {
                 };
                 let noxform = || read(&IPSECCOUNTERS)[IpsecCounters::IpsecNoxform as usize];
                 let before = (own(), noxform());
-                let skip = hlen(p) as i32;
+                let (skip, off) = (skip as i32, protoff as i32);
                 let prot = locked(|| {
                     kernel_lock();
                     let prot = match self.sproto {
-                        IPPROTO_ESP => esp_input(&mut mp, self.here, skip, 9, None),
-                        IPPROTO_AH => ah_input(&mut mp, self.here, skip, 9, None),
-                        _ => ipcomp_input(&mut mp, self.here, skip, 9, None),
+                        IPPROTO_ESP => esp_input(&mut mp, self.here, skip, off, None),
+                        IPPROTO_AH => ah_input(&mut mp, self.here, skip, off, None),
+                        _ => ipcomp_input(&mut mp, self.here, skip, off, None),
                     };
                     kernel_unlock();
                     prot
@@ -2015,8 +2044,8 @@ mod tests {
                 let got = mp.map(|m| {
                     let b = bytes(m);
                     m_freem(m);
-                    assert_eq!(prot, i32::from(b[9]));
-                    delivered(p, &b, true)
+                    assert_eq!(prot, i32::from(b[protoff]));
+                    b
                 });
                 assert!(got.is_some() || prot == IPPROTO_DONE);
                 (got, moved)
@@ -2024,6 +2053,11 @@ mod tests {
 
             /// The same through the kernel's.
             fn receive_there(&self, p: &[u8]) -> (Verdict, Moved) {
+                let (got, moved) = self.take_there(p, hlen(p), 9);
+                (got.map(|b| delivered(p, &b, false)), moved)
+            }
+
+            fn take_there(&self, p: &[u8], skip: usize, protoff: usize) -> (Given, Moved) {
                 let m = unpark(long_packet(p));
                 let own = || match self.sproto {
                     IPPROTO_ESP => all(&ip_esp::ESPCOUNTERS),
@@ -2032,14 +2066,14 @@ mod tests {
                 };
                 let noxform = || all(&native::IPSEC_COUNTERS)[IpsecCounters::IpsecNoxform as usize];
                 let before = (own(), noxform());
-                let skip = hlen(p) as i32;
-                let got = witness(|net| self.xform().input(m, &self.there, skip, 9, net));
+                let (skip, off) = (skip as i32, protoff as i32);
+                let got = witness(|net| self.xform().input(m, &self.there, skip, off, net));
                 let moved = (moved(&before.0, &own()), noxform() - before.1);
                 let got = got.map(|m| {
                     let m = park(m);
                     let b = bytes(m);
                     m_freem(m);
-                    delivered(p, &b, false)
+                    b
                 });
                 (got, moved)
             }
@@ -2407,6 +2441,7 @@ mod tests {
                 for (esn, rpl) in [(false, 1), (true, 0x2_ffff_fff8)] {
                     let tx = Pair::new(IPPROTO_AH, a, esn, rpl);
                     let rx = Pair::new(IPPROTO_AH, a, esn, rpl.saturating_sub(1).max(1));
+                    let mut received = 0;
                     for (options, len) in OPTIONS.into_iter().zip([1usize, 40, 0, 1300]) {
                         let payload = rng.bytes(len);
                         let p = optioned(options, &payload);
@@ -2423,11 +2458,14 @@ mod tests {
                             assert!(a1.is_none() && m2.0 == [(AH_BADAUTH, 1)]);
                         } else {
                             assert!(a1 == Some((IPPROTO_UDP as u8, payload)));
-                            assert_eq!(m1, m2);
+                            assert_eq!(payload_counted(m1), m2);
+                            received += len as u64;
                         }
                     }
                     let [here, there] = tx.state();
                     assert_eq!(here, there);
+                    // The bytes of the three payloads.
+                    assert_eq!(rx.state()[1].1, received);
                     tx.end();
                     rx.end();
                 }
@@ -2436,6 +2474,16 @@ mod tests {
 
         const AH_IBYTES: usize = AhstatCounters::AhsIbytes as usize;
         const AH_BADAUTH: usize = AhstatCounters::AhsBadauth as usize;
+
+        /// What this side counted for a packet it took, less the 8 bytes that are not of its
+        /// payload (row 821 of `docs/OPENBSD_BUGS.md`, decision 68).
+        fn payload_counted((mut own, noxform): Moved) -> Moved {
+            for (c, n) in &mut own {
+                *n -= if *c == AH_IBYTES { 8 } else { 0 };
+            }
+            own.retain(|(_, n)| *n != 0);
+            (own, noxform)
+        }
 
         /// Packets as they were sent, sent again, late, and damaged in every way, the IP header
         /// and its options too: the same verdict and the same packet of both.
@@ -2454,7 +2502,8 @@ mod tests {
                             tx.send_there(&optioned(OPTIONS[i % 3], &rng.bytes(len)))
                         })
                         .collect();
-                    let mut forged = 0;
+                    // The bytes that only this side counts.
+                    let mut more = 0;
                     for _ in 0..400 {
                         let mut p = sealed[rng.below(sealed.len())].clone();
                         let hlen = hlen(&p);
@@ -2479,16 +2528,19 @@ mod tests {
                         assert!(here == there, "{a:?} esn {esn}: {p:x?}");
                         // U1: the C counts the bytes of a packet before it verifies it.
                         if here.is_none() {
-                            forged += moved_here
+                            more += moved_here
                                 .0
                                 .iter()
                                 .map(|(c, n)| if *c == AH_IBYTES { *n } else { 0 })
                                 .sum::<u64>();
                             moved_here.0.retain(|(c, _)| *c != AH_IBYTES);
+                        } else {
+                            more += 8;
+                            moved_here = payload_counted(moved_here);
                         }
                         assert_eq!(moved_here, moved_there, "{a:?}: {p:x?}");
                         let [here, there] = rx.state();
-                        assert_eq!(here, (there.0, there.1 + forged), "{a:?}");
+                        assert_eq!(here, (there.0, there.1 + more), "{a:?}");
                         for (c, _) in moved_there.0 {
                             *verdicts.entry(c).or_insert(0u32) += 1;
                         }
@@ -2509,6 +2561,175 @@ mod tests {
                     "{verdicts:?}"
                 );
             }
+        }
+
+        /// An IPv6 address of the documentation's prefix.
+        #[cfg(feature = "inet6")]
+        fn a6(last: u8) -> [u8; 16] {
+            let mut a = [0; 16];
+            a[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+            a[15] = last;
+            a
+        }
+
+        /// A type 0 routing header by three hops, `left` of them still to go.
+        #[cfg(feature = "inet6")]
+        fn route6(left: u8, hops: [u8; 3]) -> Vec<u8> {
+            let mut h = vec![IPPROTO_UDP as u8, 6, 0, left, 0, 0, 0, 0];
+            h.extend(hops.into_iter().flat_map(a6));
+            h
+        }
+
+        /// Over IPv6: what the kernel's transform sends, with what the way makes of it, is taken
+        /// by this side's as by its own; and each packet, damaged anywhere in its headers or
+        /// after them, has the same verdict, comes back the same and is counted the same.
+        #[cfg(feature = "inet6")]
+        #[test]
+        fn the_kernels_ah_over_ipv6_is_judged_as_by_this_one() {
+            use crate::netinet::in_::{IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
+            use crate::netinet6::in6::{In6Addr, SockaddrIn6};
+            use crate::sys::socket::AF_INET6;
+
+            let su6 = |last: u8| {
+                SockaddrUnion::from_sin6(&SockaddrIn6 {
+                    sin6_len: size_of::<SockaddrIn6>() as u8,
+                    sin6_family: AF_INET6,
+                    sin6_addr: In6Addr::new(a6(last)),
+                    ..SockaddrIn6::default()
+                })
+            };
+            // What follows the IPv6 header to send, the first one's number and where the last
+            // one names UDP; and what arrives there with the destination it arrives with.
+            let udp = IPPROTO_UDP as u8;
+            let dstopts = [udp, 0, 1, 4, 9, 9, 9, 9];
+            let mut hop = [[IPPROTO_DSTOPTS as u8, 0, 0x3e, 4, 1, 2, 3, 4], dstopts].concat();
+            let sent = hop.clone();
+            hop[4..8].copy_from_slice(&[5, 6, 7, 8]);
+            let shapes: [(i32, Vec<u8>, usize, Vec<u8>, u8); 4] = [
+                (IPPROTO_UDP, vec![], 6, vec![], 2),
+                (IPPROTO_HOPOPTS, sent, 48, hop, 2),
+                (
+                    IPPROTO_ROUTING,
+                    route6(0, [7, 8, 9]),
+                    40,
+                    route6(0, [7, 8, 9]),
+                    2,
+                ),
+                (
+                    IPPROTO_ROUTING,
+                    route6(2, [7, 8, 9]),
+                    40,
+                    route6(0, [2, 7, 9]),
+                    8,
+                ),
+            ];
+
+            let (_g, _s, ifp) = setup();
+            let mut rng = Rng(14);
+            let (mut taken, mut refused) = (0, 0);
+            for a in AH {
+                for (esn, rpl) in [(false, 1), (true, 0x2_ffff_ffe0)] {
+                    for (nxt, exts, protoff, arrived, dst) in &shapes {
+                        let ends = (su6(1), su6(2));
+                        let tx = Pair::between(ends, IPPROTO_AH, a, esn, rpl);
+                        let first = rpl.saturating_sub(1).max(1);
+                        let rx = Pair::between(ends, IPPROTO_AH, a, esn, first);
+                        let (skip, off) = (40 + exts.len(), *protoff);
+                        let sealed: Vec<Vec<u8>> = (0..40)
+                            .map(|_| {
+                                let len = rng.below(90);
+                                let payload = rng.bytes(len);
+                                let mut p = vec![0x60, 0, 0, 0, 0, 0, *nxt as u8, 64];
+                                p[4..6].copy_from_slice(&((exts.len() + len) as u16).to_be_bytes());
+                                p.extend(a6(1));
+                                p.extend(a6(2));
+                                p.extend(exts);
+                                p.extend(&payload);
+                                let m = unpark(long_packet(&p));
+                                let m = witness(|net| {
+                                    let (skip, off) = (skip as i32, off as i32);
+                                    ip_ah::AhXform.output(m, &tx.there, skip, off, net)
+                                });
+                                let m = park(m.expect("sent"));
+                                let mut b = bytes(m);
+                                m_freem(m);
+                                assert_eq!(b[off], IPPROTO_AH as u8);
+                                let ahlen = 4 * (usize::from(b[skip + 1]) + 2);
+                                assert!(b[skip + ahlen..] == payload);
+
+                                // The caller's length, and the way's changes.
+                                let len = (b.len() - 40) as u16;
+                                b[4..6].copy_from_slice(&len.to_be_bytes());
+                                b[..4].copy_from_slice(&[0x65, 0x43, 0x21, 0x07]);
+                                b[7] = 11;
+                                b[24..40].copy_from_slice(&a6(*dst));
+                                b[40..skip].copy_from_slice(arrived);
+                                b[off] = IPPROTO_AH as u8;
+                                b
+                            })
+                            .collect();
+                        // Of each packet three copies, damaged or not, and then itself, which is
+                        // refused if one of the three was taken for it.
+                        let (mut more, mut fresh) = (0, true);
+                        for i in 0..4 * sealed.len() {
+                            let whole = i % 4 == 3;
+                            fresh |= i % 4 == 0;
+                            let mut p = sealed[i / 4].clone();
+                            match rng.below(5) {
+                                _ if whole => {}
+                                0 if rng.below(4) == 0 => {}
+                                1 | 2 => {
+                                    for _ in 0..=rng.below(2) {
+                                        let at = rng.below(p.len());
+                                        p[at] ^= 1 << rng.below(8);
+                                    }
+                                }
+                                3 => p.truncate(skip + 8 + rng.below(p.len() - skip - 8)),
+                                _ => {
+                                    let n = 1 + rng.below(40);
+                                    p.extend(rng.bytes(n));
+                                }
+                            }
+                            let (here, mut moved_here) = rx.take_here(ifp, &p, skip, off);
+                            let (there, moved_there) = rx.take_there(&p, skip, off);
+                            // The length is the caller's there, and this side's own.
+                            let there = there.map(|mut b| {
+                                let len = (b.len() - skip) as u16;
+                                b[4..6].copy_from_slice(&len.to_be_bytes());
+                                b
+                            });
+                            assert!(here == there, "{a:?} esn {esn} {nxt}: {p:x?}");
+                            if whole {
+                                assert_eq!(there.is_some(), fresh);
+                            }
+                            if let Some(b) = &there {
+                                assert_eq!(b[off], udp);
+                                fresh = false;
+                            }
+                            if here.is_none() {
+                                refused += 1;
+                                for (_, n) in moved_here.0.iter().filter(|c| c.0 == AH_IBYTES) {
+                                    more += n;
+                                }
+                                moved_here.0.retain(|(c, _)| *c != AH_IBYTES);
+                            } else {
+                                taken += 1;
+                                more += 8;
+                                moved_here = payload_counted(moved_here);
+                            }
+                            assert_eq!(moved_here, moved_there, "{a:?}: {p:x?}");
+                            let [here, there] = rx.state();
+                            assert_eq!(here, (there.0, there.1 + more), "{a:?}");
+                        }
+                        tx.end();
+                        rx.end();
+                    }
+                }
+            }
+            assert!(
+                taken == 6 * 2 * 4 * 40 && refused == 3 * taken,
+                "{taken} and {refused}"
+            );
         }
 
         /// IPComp both ways: the same bytes, but for the payloads this one sends compressed

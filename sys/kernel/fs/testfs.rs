@@ -288,6 +288,8 @@ std::thread_local! {
     static LAST_SYNC_FLAGS: core::cell::Cell<Option<i32>> = const { core::cell::Cell::new(None) };
     /// What this thread's next `VOP_CREATE` answers, once ([`set_create_error`]).
     static CREATE_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
+    /// What this thread's next `VOP_SETATTR` answers, once ([`set_setattr_error`]).
+    static SETATTR_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
     /// The error this thread's next `VOP_STRATEGY` gives its buffer, once
     /// ([`set_strategy_error`]).
     static STRATEGY_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
@@ -321,6 +323,11 @@ pub fn set_bdev_strategy(f: Option<fn(super::buf::BufRef)>) {
 /// Makes this thread's next `VOP_CREATE` fail with `e`.
 pub fn set_create_error(e: Errno) {
     CREATE_ERROR.with(|c| c.set(Some(e)));
+}
+
+/// This thread's next `VOP_SETATTR` answers `e` and changes nothing.
+pub fn set_setattr_error(e: Errno) {
+    SETATTR_ERROR.with(|c| c.set(Some(e)));
 }
 
 /// This thread's last `VOP_CREATE`'s, `VOP_MKDIR`'s or `VOP_SYMLINK`'s attributes (taken).
@@ -486,7 +493,7 @@ pub fn contents(idx: usize) -> Option<Vec<u8>> {
 
 /// This thread's file system keeps its files from now on, until the next [`setup`]: a new one
 /// is empty and its creator's, with the mode it was created with, a write puts its bytes in
-/// it, and `VOP_SETATTR` cuts it to a size.
+/// it, `VOP_SETATTR` cuts it to a size and `VOP_GETATTR` answers the size it has.
 pub fn keep_files() {
     KEEP.with(|k| k.set(true));
 }
@@ -808,7 +815,10 @@ impl Vnops<TestGlue> for TestVops {
     ) -> Result<(), Errno> {
         let (mode, uid, nlink) = node_attr(node_of(vp).map_or(usize::MAX, |n| n.idx));
         vap.va_type = vp.vtype();
-        vap.va_size = 512;
+        vap.va_size = node_of(vp)
+            .filter(|_| KEEP.with(core::cell::Cell::get))
+            .and_then(|n| contents(n.idx))
+            .map_or(512, |b| b.len() as u64);
         vap.va_mode = mode;
         vap.va_uid = uid;
         vap.va_gen = 7;
@@ -870,6 +880,9 @@ impl Vnops<TestGlue> for TestVops {
         note_op("setattr", vp, cred, Some(*vap));
         SETATTRS.fetch_add(1, Ordering::SeqCst);
         LAST_SETATTR.with(|c| c.set(Some(*vap)));
+        if let Some(e) = SETATTR_ERROR.with(core::cell::Cell::take) {
+            return Err(e);
+        }
         if KEEP.with(core::cell::Cell::get)
             && vap.va_size != super::vnode::VNOVAL as u64
             && let Some(n) = node_of(vp)
@@ -1734,6 +1747,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     LAST_ACCESS_UID.with(|c| c.set(None));
     LAST_SYNC_FLAGS.with(|c| c.set(None));
     CREATE_ERROR.with(|c| c.set(None));
+    SETATTR_ERROR.with(|c| c.set(None));
     STRATEGY_ERROR.with(|c| c.set(None));
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));

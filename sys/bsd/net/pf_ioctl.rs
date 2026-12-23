@@ -5136,13 +5136,10 @@ mod tests {
                         index: index as i32,
                         limit: 5000 + any(1000),
                     };
-                    // The kernel has no pool of delayed packets yet (N8.5g2's run 4).
-                    if index as usize != PF_LIMIT_PKTDELAY_PKTS {
-                        assert_eq!(
-                            one(DIOCSETLIMIT, &mut pl, p).is_ok(),
-                            (index as usize) < PF_LIMIT_MAX
-                        );
-                    }
+                    assert_eq!(
+                        one(DIOCSETLIMIT, &mut pl, p).is_ok(),
+                        (index as usize) < PF_LIMIT_MAX
+                    );
                     one(DIOCGETLIMIT, &mut pl, p)
                 }
                 12 => match any(4) {
@@ -5238,10 +5235,8 @@ mod tests {
         assert_eq!(one(DIOCGETRULESETS, &mut *rs, p), Ok(()));
         assert_eq!(rs.nr, 0);
         for (index, limit) in (0..).zip(limits) {
-            if index != PF_LIMIT_PKTDELAY_PKTS as i32 {
-                let mut pl = PfiocLimit { index, limit };
-                assert_eq!(one(DIOCSETLIMIT, &mut pl, p), Ok(()));
-            }
+            let mut pl = PfiocLimit { index, limit };
+            assert_eq!(one(DIOCSETLIMIT, &mut pl, p), Ok(()));
         }
         let _ = both(DIOCSTOP, &mut 0u32, &mut 0u32, p);
         timeout_del(&PF_PURGE_STATES_TO);

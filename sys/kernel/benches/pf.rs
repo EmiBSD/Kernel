@@ -36,8 +36,18 @@
 //!   table and two on the entry.
 //! - `pf.purge.scan-1k`: `pf_purge_expired_states(1000, 64)` over 1,000 live states, none
 //!   expired: the whole list walked from its head to its tail, the C's `TAILQ_NEXT` a state
-//!   under the list's read lock, and `pf_state_expires` of each. The states are TCP
-//!   connections made from their images (`pf_state_import`), on `lo0`, of the default rule.
+//!   under the list's read lock, and `pf_state_expires` of each. The states are those of the
+//!   rows below.
+//! - `pf.test.state-hit.in`, `pf.test.state-hit.out`, `pf.test.rules-32` (N8.5g2): `pf_test` of
+//!   the packets, over the states and the rules, that `legacy_pf.rs` describes: an ACK of an
+//!   established connection each way among 1,000 states, made by their SYNs under `pass proto
+//!   tcp keep state`, and a SYN that no state and the last of 32 rules matches. The mbuf is made
+//!   from 40 bytes and freed in every op, as there. The rules are linked as a commit leaves
+//!   them: `/dev/pf`'s requests are N8.5h's.
+//! - `pf.syncookie.validate` (N8.5g2): `pf_syncookie_validate` of an ACK that brings back no
+//!   cookie while some are out, what each packet of an ACK flood costs before the rules: the MAC
+//!   computed and compared. It has no "before" row, as `pf.test.icmp-error` has none: `pf_test`
+//!   of an ICMP error about a packet of the connection of `state-hit`.
 //! - `pf.pflog.packet` (N8.5i): `pflog_packet` of a packet that a rule logs to `pflog0`, with
 //!   no listener on it: the interface found by the rule's number, no record built. It has no
 //!   "before" row. With a listener the record's cost is bpf(4)'s.
@@ -66,49 +76,41 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use hal::mem::pool::{PR_NOWAIT, PageSource, PoolArc, PoolBackend, RawPool};
+use hal::mem::pool::{ArcSlot, PR_NOWAIT, PageSource, PoolBackend, PoolHome, RawPool};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
-use hal::sync::netlock::{NETLOCK, NetHeld, NetReader};
-use kernel::net::if_::{if_addgroup, if_test_reset, test_ifnet, test_packet};
+use hal::sync::netlock::{NETLOCK, NetHeld};
+use kernel::net::if_::{if_test_reset, test_ifnet, test_packet};
 use kernel::net::if_pflog::{PFLOG_CLONER, pflog_packet};
-use kernel::net::if_var::Cloner;
+use kernel::net::if_var::{Cloner, Ifnet};
 use kernel::net::mbuf::{M_DONTWAIT, MbufBox, m_copyback, m_gethdr, mbinit};
-use kernel::net::pf::export::pf_state_import;
 use kernel::net::pf::hdr::pf_setup_pdesc;
+use kernel::net::pf::link::PfInp;
 use kernel::net::pf::pd::PfPdesc;
-use kernel::net::pf::pf_if::{
-    pfi_attach_ifgroup, pfi_attach_ifnet, pfi_group_addmember, pfi_initialize, pfi_kif_get,
-    pfi_kif_ref,
-};
-use kernel::net::pf::pf_ruleset::{
-    pf_anchor_setup, pf_find_or_create_ruleset, pf_init_ruleset, pf_main_ruleset,
-};
+use kernel::net::pf::pf_if::pfi_attach_ifnet;
+use kernel::net::pf::pf_ruleset::{pf_init_ruleset, pf_main_ruleset};
+use kernel::net::pf::pf_syncookies::{pf_syncookie_validate, pf_syncookies_init};
 use kernel::net::pf::pf_table::{pfr_initialize, pfr_match_addr, pfr_update_stats};
 use kernel::net::pf::pf_table_ioctl::{PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_lookup_table};
+use kernel::net::pf::pf_test::pf_test;
 use kernel::net::pf::pfvar::{
-    PF_RULE_PL, PF_STATUS, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfiKif, pf_pools_init,
-    pf_rule_link,
+    PF_RULE_PL, PF_STATUS, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
+    pf_pools_init, pf_rule_link,
 };
-use kernel::net::pf::pfvar_priv::{PF_STATE_LIST_RWL, PfStateRef, pf_lock, pf_state_pools_init};
-use kernel::net::pf::purge::{
-    PF_PURGE_STATES_COLLECT, pf_free_state, pf_purge_expired_states, pf_remove_state,
-};
+use kernel::net::pf::pfvar_priv::{PfStateKey, pf_lock, pf_state_pools_init};
+use kernel::net::pf::purge::{PF_PURGE_STATES_COLLECT, pf_purge_expired_states};
 use kernel::net::pf::rule::{
     PF_DEFAULT_RULE, pf_calc_skip_steps, pf_default_rule_init, pf_rm_rule,
 };
-use kernel::net::pf::rule_eval::{PfTestOut, pf_test_rule};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::mbuf::MT_DATA;
 use sysdefs::net::pfvar::{
-    PF_ADDR_NONE, PF_IN, PF_OP_EQ, PF_PASS, PF_STATE_NORMAL, PFI_KIF_REF_RULE, PFR_TFLAG_COUNTERS,
-    PFTM_TCP_ESTABLISHED, PfAddr, PfRuleWire, PfrAddr, PfrTable, PfsyncState, PfsyncStateKey,
-    PfsyncStatePeer,
+    PF_ADDR_ADDRMASK, PF_ADDR_NONE, PF_IN, PF_OP_EQ, PF_OUT, PF_PASS, PF_STATE_NORMAL,
+    PFR_TFLAG_COUNTERS, PfAddr, PfRuleWire, PfrAddr, PfrTable,
 };
 use sysdefs::net::socket::AF_INET;
-use sysdefs::netinet::in_::IPPROTO_TCP;
+use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_TCP};
 use sysdefs::netinet::tcp::{TH_ACK, TH_SYN};
-use sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED;
 
 kernel::test_file_glue!(BenchFiles, BenchGlue);
 kernel::test_proc_glue!(BenchGlue, BenchFiles);
@@ -116,17 +118,17 @@ kernel::test_proc_glue!(BenchGlue, BenchFiles);
 /// Ops per repetition.
 const OPS: usize = 1_000_000;
 
-/// Ops per repetition of the purge scan (a walk of 1,000 states per op).
-const OPS_PURGE: usize = 20_000;
+/// Ops per repetition of `pf_test`, which costs about a microsecond.
+const OPS_TEST: usize = 200_000;
 
 /// Ops per repetition of the rows of `pf.rule.*`, which cost about a microsecond or more.
 const OPS_RULE: usize = 200_000;
 
-/// The states of the state table, and the ones `pf.rule.create-state` makes in one run.
-const STATES: u16 = 1000;
+/// Ops per repetition of the purge scan (a walk of 1,000 states per op).
+const OPS_PURGE: usize = 20_000;
 
-/// The rules of `pf.rule.walk-32` that do not match.
-const RULES: u16 = 32;
+/// The states of the state table.
+const STATES: u16 = 1000;
 
 /// Repetitions per bench.
 const REPS: usize = 7;
@@ -363,51 +365,275 @@ fn fill(mut t: PfrTable) -> Result<i32, Errno> {
     pfr_add_addrs(&mut t, &mut PfrBuf::Kernel(&mut addrs), NETS as i32, 0)
 }
 
-/// [`STATES`] established connections, 10.0.0.2:40000.. to 10.0.0.1:22, coming in on `lo0`.
-fn connect() -> Result<(), Errno> {
-    pf_state_pools_init()?;
-    pfi_initialize();
-    let mut w = pf_lock();
-    pf_default_rule_init(&mut w)?;
-    for i in 0..STATES {
-        let key = PfsyncStateKey {
-            addr: [pf4([10, 0, 0, 2]), pf4([10, 0, 0, 1])],
-            port: [(40_000 + i).to_be(), 22u16.to_be()],
-            af: AF_INET,
-            ..PfsyncStateKey::default()
-        };
-        let peer = PfsyncStatePeer {
-            state: TCPS_ESTABLISHED as u8,
-            ..PfsyncStatePeer::default()
-        };
-        let mut sp = PfsyncState {
-            id: (u64::from(i) + 1).to_be(),
-            creatorid: 1,
-            key: [key; 2],
-            src: peer,
-            dst: peer,
-            rule: u32::MAX,
-            anchor: u32::MAX,
-            af: AF_INET,
-            proto: IPPROTO_TCP as u8,
-            direction: PF_IN,
-            timeout: PFTM_TCP_ESTABLISHED as u8,
-            ..PfsyncState::default()
-        };
-        sp.ifname[..3].copy_from_slice(b"lo0");
-        pf_state_import(&mut w, &sp, 0)?;
-    }
-    Ok(())
+/// The host side of the connections (pf sees them on `lo0`), their peer, and the ports and the
+/// first sequence numbers of the one that is established.
+const LOCAL: [u8; 4] = [10, 0, 0, 1];
+/// See [`LOCAL`].
+const PEER: [u8; 4] = [10, 0, 0, 2];
+/// See [`LOCAL`].
+const PORTS: (u16, u16) = (40000, 22);
+/// See [`LOCAL`].
+const SEQS: (u32, u32) = (1000, 5000);
+
+/// The rules of `pf.test.rules-32` and of `pf.rule.walk-32`.
+const RULES: u16 = 32;
+
+/// A pcb, which no packet here has.
+struct NoInp {
+    home: PoolHome<NoInp>,
+    inp_pf_sk: ArcSlot<PfStateKey>,
 }
 
-/// What an interface takes: the page system (held until the end), the kernel maps and the
-/// mbufs.
-fn network() -> MutexGuard<'static, ()> {
-    let held = testutil::pages_install(64 << 20);
+hal::pool_home!(NoInp, home);
+
+impl PfInp for NoInp {
+    fn inp_pf_sk(&self) -> &ArcSlot<PfStateKey> {
+        &self.inp_pf_sk
+    }
+}
+
+/// The one's-complement sum of `b` as 16-bit big-endian words, folded.
+fn csum(mut sum: u32, b: &[u8]) -> u32 {
+    for w in b.chunks(2) {
+        let hi = u32::from(w[0]) << 8;
+        sum += hi | w.get(1).map_or(0, |&lo| u32::from(lo));
+    }
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum
+}
+
+/// An IPv4 TCP segment `src:sport -> dst:dport`, no payload, its two checksums right.
+fn tcp4(
+    src: [u8; 4],
+    dst: [u8; 4],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+) -> [u8; 40] {
+    let mut b = [0u8; 40];
+    b[0] = 0x45;
+    b[2..4].copy_from_slice(&40u16.to_be_bytes());
+    b[8] = 64;
+    b[9] = IPPROTO_TCP as u8;
+    b[12..16].copy_from_slice(&src);
+    b[16..20].copy_from_slice(&dst);
+    let ip = !csum(0, &b[..20]) as u16;
+    b[10..12].copy_from_slice(&ip.to_be_bytes());
+    b[20..22].copy_from_slice(&sport.to_be_bytes());
+    b[22..24].copy_from_slice(&dport.to_be_bytes());
+    b[24..28].copy_from_slice(&seq.to_be_bytes());
+    b[28..32].copy_from_slice(&ack.to_be_bytes());
+    b[32] = 5 << 4;
+    b[33] = flags;
+    b[34..36].copy_from_slice(&65535u16.to_be_bytes());
+    let mut pseudo = [0u8; 12];
+    pseudo[..4].copy_from_slice(&src);
+    pseudo[4..8].copy_from_slice(&dst);
+    pseudo[9] = IPPROTO_TCP as u8;
+    pseudo[10..12].copy_from_slice(&20u16.to_be_bytes());
+    let th = !csum(csum(0, &pseudo), &b[20..]) as u16;
+    b[36..38].copy_from_slice(&th.to_be_bytes());
+    b
+}
+
+/// A packet header mbuf of `bytes`, as a driver's receive or the stack's send hands one over.
+fn packet(bytes: &[u8]) -> MbufBox {
+    let Some(mut m) = m_gethdr(M_DONTWAIT, MT_DATA) else {
+        fail("no mbuf");
+    };
+    if m_copyback(&mut m, 0, bytes, M_DONTWAIT).is_err() {
+        fail("m_copyback");
+    }
+    m
+}
+
+/// `pf_test(AF_INET, dir, lo0)` of a packet of `bytes`; the action, the mbuf freed whatever pf
+/// did.
+fn test4(dir: u8, lo0: &'static Ifnet, bytes: &[u8], net: &NetHeld<'_>) -> u8 {
+    let (action, m) = pf_test::<BenchGlue, NoInp>(AF_INET, dir, lo0, packet(bytes), net);
+    drop(m);
+    action
+}
+
+/// `pass [in] proto tcp [to port P] keep state | no state`, as `legacy_pf.rs`'s rule of the same
+/// name.
+fn rule(dir: u8, dport: u16, keep: bool) -> PfRuleRef {
+    let mut w = PfRuleWire::zeroed();
+    (w.action, w.direction) = (PF_PASS, dir);
+    (w.af, w.proto) = (AF_INET, IPPROTO_TCP as u8);
+    if keep {
+        w.keep_state = PF_STATE_NORMAL;
+        (w.flags, w.flagset) = (TH_SYN, TH_SYN | TH_ACK);
+    }
+    (w.rtableid, w.onrdomain) = (-1, -1);
+    for a in [&mut w.src, &mut w.dst] {
+        a.addr.type_ = PF_ADDR_ADDRMASK;
+    }
+    if dport != 0 {
+        (w.dst.port[0], w.dst.port_op) = (dport.to_be(), PF_OP_EQ);
+    }
+    for p in [&mut w.nat, &mut w.rdr, &mut w.route] {
+        p.addr.type_ = PF_ADDR_NONE;
+    }
+    let none = || PfPool::new(PfAddrHandle::None, None, 0);
+    let h = PfRuleHandles {
+        src: PfAddrHandle::None,
+        dst: PfAddrHandle::None,
+        nat: none(),
+        rdr: none(),
+        route: none(),
+        kif: None,
+        rcv_kif: None,
+        anchor: None,
+        overload_tbl: None,
+    };
+    match PF_RULE_PL.get_homed(PR_NOWAIT, || PfRule::new(w, h)) {
+        Some(r) => r,
+        None => fail("no rule"),
+    }
+}
+
+/// `rules` as the main ruleset, in the place of `old`, as a commit leaves them.
+fn load(rules: &[PfRuleRef], old: &[PfRuleRef]) {
+    let mut w = pf_lock();
+    let Some(rs) = pf_main_ruleset() else {
+        fail("no main ruleset");
+    };
+    let at = usize::from(rs.ruleset.rules.get(&*w).active.ptr.get());
+    let q = &rs.ruleset.queues[at];
+    for r in old {
+        pf_rm_rule(&mut w, Some(q), r);
+    }
+    for (n, r) in (0..).zip(rules) {
+        r.nr.set(n);
+        pf_rule_link(&mut w, q, r);
+    }
+    pf_calc_skip_steps(&mut w, q);
+}
+
+/// The network, `lo0` on it, and pf running over the rule `pass proto tcp keep state`; the
+/// interface and the rule.
+fn network() -> (&'static Ifnet, PfRuleRef) {
+    std::mem::forget(testutil::pages_install(64 << 20));
     testutil::kernel_maps_install();
     mbinit(&NMBCLUST);
     if_test_reset();
-    held
+    let ready = pf_state_pools_init().and_then(|()| pf_default_rule_init(&mut pf_lock()));
+    if ready.is_err() {
+        fail("no pools or no rule");
+    }
+    let (lo0, _) = test_ifnet(b"lo0");
+    let w = NETLOCK.write();
+    let Some(net) = NetHeld::of(&w) else {
+        fail("the net lock is not held");
+    };
+    pfi_attach_ifnet(&net, lo0);
+    pf_syncookies_init();
+    let r = rule(0, 0, true);
+    load(std::slice::from_ref(&r), &[]);
+    PF_STATUS.running.set(1);
+    (lo0, r)
+}
+
+/// One established connection, by its handshake, and 999 more states, by a SYN each.
+fn connect(lo0: &'static Ifnet, net: &NetHeld<'_>) {
+    let ((cport, sport), (cseq, sseq)) = (PORTS, SEQS);
+    for (dir, pkt) in [
+        (PF_IN, tcp4(PEER, LOCAL, cport, sport, cseq, 0, TH_SYN)),
+        (
+            PF_OUT,
+            tcp4(LOCAL, PEER, sport, cport, sseq, cseq + 1, TH_SYN | TH_ACK),
+        ),
+        (
+            PF_IN,
+            tcp4(PEER, LOCAL, cport, sport, cseq + 1, sseq + 1, TH_ACK),
+        ),
+    ] {
+        if test4(dir, lo0, &pkt, net) != PF_PASS {
+            fail("the handshake was not passed");
+        }
+    }
+    for i in 1..STATES {
+        let syn = tcp4(PEER, LOCAL, 1024 + i, sport, 7, 0, TH_SYN);
+        if test4(PF_IN, lo0, &syn, net) != PF_PASS {
+            fail("a SYN was not passed");
+        }
+    }
+    if PF_STATUS.states() != u32::from(STATES) {
+        fail(&std::format!("{} states", PF_STATUS.states()));
+    }
+}
+
+/// The row `name`: `pf_test` of the packet `pkt`, going `dir`, each op counted by the rule `by`.
+fn packet_row(
+    name: &str,
+    report: &dyn Fn(&str, (f64, f64, f64)),
+    (lo0, net): (&'static Ifnet, &NetHeld<'_>),
+    (dir, pkt): (u8, &[u8]),
+    by: &PfRule,
+) {
+    let packets = &by.packets[usize::from(dir == PF_OUT)];
+    let before = packets.get();
+    let r = measure(OPS_TEST, || {
+        let t = Instant::now();
+        for _ in 0..OPS_TEST {
+            black_box(test4(dir, lo0, black_box(pkt), net));
+        }
+        t.elapsed()
+    });
+    // The warm-up call of `measure` and its `REPS`.
+    if packets.get() - before != (OPS_TEST * (REPS + 1)) as u64 {
+        fail(&std::format!("{name}: not every op was the rule's"));
+    }
+    if PF_STATUS.states() != u32::from(STATES) {
+        fail(&std::format!("{name}: a packet made or ended a state"));
+    }
+    report(name, r);
+}
+
+/// An ICMP error of a router's about the packet `quoted`, its first 28 bytes.
+fn unreachable(quoted: &[u8]) -> [u8; 56] {
+    let mut b = [0u8; 56];
+    b[..20].copy_from_slice(&tcp4([10, 0, 0, 9], LOCAL, 0, 0, 0, 0, 0)[..20]);
+    (b[3], b[9]) = (56, IPPROTO_ICMP as u8);
+    b[10..12].fill(0);
+    let ip = !csum(0, &b[..20]) as u16;
+    b[10..12].copy_from_slice(&ip.to_be_bytes());
+    (b[20], b[21]) = (3, 1);
+    b[28..].copy_from_slice(&quoted[..28]);
+    let sum = !csum(0, &b[20..]) as u16;
+    b[22..24].copy_from_slice(&sum.to_be_bytes());
+    b
+}
+
+/// The row `name`: an ACK that no cookie of pf's made, while one of each key is out.
+fn syncookie_row(name: &str, report: &dyn Fn(&str, (f64, f64, f64))) {
+    for n in &PF_STATUS.syncookies_inflight {
+        n.set(1);
+    }
+    let kif = PfiKif::new(*b"bnch0\0\0\0\0\0\0\0\0\0\0\0");
+    let ack = tcp4(PEER, LOCAL, 50000, 22, 1, 0x1234_5678, TH_ACK);
+    let mut reason = 0;
+    let (action, pd) = pf_setup_pdesc(AF_INET, PF_IN, Some(&kif), packet(&ack), &mut reason);
+    if action != PF_PASS {
+        fail("the ACK was refused");
+    }
+    let mut valid = false;
+    let r = measure(OPS, || {
+        let t = Instant::now();
+        for _ in 0..OPS {
+            valid |= pf_syncookie_validate(black_box(&pd));
+        }
+        t.elapsed()
+    });
+    if valid {
+        fail("a cookie nobody sent");
+    }
+    report(name, r);
 }
 
 /// The row `name`: a packet logged by a rule of `pflog0`, on which nobody listens.
@@ -416,8 +642,8 @@ fn pflog_row(name: &str, report: &dyn Fn(&str, (f64, f64, f64))) {
     kernel_lock();
     let made = PFLOG_CLONER.create(0);
     kernel_unlock();
-    if made.is_err() || pf_default_rule_init(&mut pf_lock()).is_err() {
-        fail("no pflog0 or no rule");
+    if made.is_err() {
+        fail("no pflog0");
     }
     let Some(rule) = PF_DEFAULT_RULE.get() else {
         fail("no rule");
@@ -445,135 +671,41 @@ fn pflog_row(name: &str, report: &dyn Fn(&str, (f64, f64, f64))) {
     report(name, r);
 }
 
-/// The one's-complement sum of `b` as 16-bit big-endian words, folded.
-fn csum(mut sum: u32, b: &[u8]) -> u32 {
-    for w in b.chunks(2) {
-        let hi = u32::from(w[0]) << 8;
-        sum += hi | w.get(1).map_or(0, |&lo| u32::from(lo));
-    }
-    while sum > 0xffff {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    sum
-}
-
-/// A TCP SYN from 10.0.0.2:`sport` to 10.0.0.1:50, no payload, its two checksums right.
-fn syn(sport: u16) -> [u8; 40] {
-    let mut b = [0u8; 40];
-    b[0] = 0x45;
-    b[2..4].copy_from_slice(&40u16.to_be_bytes());
-    b[8] = 64;
-    b[9] = IPPROTO_TCP as u8;
-    b[12..16].copy_from_slice(&[10, 0, 0, 2]);
-    b[16..20].copy_from_slice(&[10, 0, 0, 1]);
-    let ip = !csum(0, &b[..20]) as u16;
-    b[10..12].copy_from_slice(&ip.to_be_bytes());
-    b[20..22].copy_from_slice(&sport.to_be_bytes());
-    b[22..24].copy_from_slice(&50u16.to_be_bytes());
-    b[24..28].copy_from_slice(&7u32.to_be_bytes());
-    b[32] = 5 << 4;
-    b[33] = TH_SYN;
-    b[34..36].copy_from_slice(&65535u16.to_be_bytes());
-    let mut pseudo = [0u8; 12];
-    pseudo[..8].copy_from_slice(&b[12..20]);
-    pseudo[9] = IPPROTO_TCP as u8;
-    pseudo[10..12].copy_from_slice(&20u16.to_be_bytes());
-    let th = !csum(csum(0, &pseudo), &b[20..]) as u16;
-    b[36..38].copy_from_slice(&th.to_be_bytes());
-    b
-}
-
-/// A packet header mbuf made from `bytes`, as a driver's receive hands one over.
-fn packet(bytes: &[u8]) -> MbufBox {
-    let Some(mut m) = m_gethdr(M_DONTWAIT, MT_DATA) else {
-        fail("no mbuf");
+/// The rows of `pf.rule.*`: rules in anchors and on groups, and `pf_test_rule` alone.
+mod rules {
+    use hal::mem::pool::PoolArc;
+    use hal::sync::netlock::NetReader;
+    use kernel::net::if_::if_addgroup;
+    use kernel::net::pf::pf_if::{
+        pfi_attach_ifgroup, pfi_group_addmember, pfi_kif_get, pfi_kif_ref,
     };
-    if m_copyback(&mut m, 0, bytes, M_DONTWAIT).is_err() {
-        fail("m_copyback");
+    use kernel::net::pf::pf_ruleset::{pf_anchor_setup, pf_find_or_create_ruleset};
+    use kernel::net::pf::pfvar_priv::{PF_STATE_LIST_RWL, PfStateRef};
+    use kernel::net::pf::purge::{pf_free_state, pf_remove_state};
+    use kernel::net::pf::rule_eval::{PfTestOut, pf_test_rule};
+    use sysdefs::net::pfvar::PFI_KIF_REF_RULE;
+
+    use super::*;
+
+    /// The SYN from 10.0.0.2:`sport` to 10.0.0.1:50.
+    fn syn(sport: u16) -> [u8; 40] {
+        tcp4(PEER, LOCAL, sport, 50, 7, 0, TH_SYN)
     }
-    m
-}
 
-/// A rule to load: `pass in proto tcp [to port P] no state` with `dport` 0 for any, or with
-/// `keep` `keep state flags S/SA`; `on` an interface or group, `call` an anchor.
-#[derive(Clone, Copy, Default)]
-struct Spec {
-    dport: u16,
-    keep: bool,
-    on: &'static [u8],
-    call: &'static [u8],
-}
-
-/// The rules `specs` at the end of the ruleset of the anchor `path`, as a commit leaves them.
-fn load(path: &[u8], specs: &[Spec]) {
-    let mut w = pf_lock();
-    let w = &mut w;
-    let rs = if path.is_empty() {
-        pf_main_ruleset().cloned()
-    } else {
-        pf_find_or_create_ruleset(w, path)
-    };
-    let Some(rs) = rs else {
-        fail("no ruleset");
-    };
-    let at = usize::from(rs.ruleset.rules.get(&**w).active.ptr.get());
-    let q = &rs.ruleset.queues[at];
-    let there = q.iter(&**w).count();
-    for (n, s) in (there..).zip(specs) {
-        let Ok(call) = pf_anchor_setup(w, &rs, s.call) else {
-            fail("no anchor");
-        };
-        let mut wire = PfRuleWire::zeroed();
-        (wire.action, wire.direction) = (PF_PASS, PF_IN);
-        (wire.onrdomain, wire.rtableid) = (-1, -1);
-        for p in [&mut wire.nat, &mut wire.rdr, &mut wire.route] {
-            p.addr.type_ = PF_ADDR_NONE;
-        }
-        (wire.anchor_wildcard, wire.anchor_relative) = (call.wildcard, call.relative);
-        if s.call.is_empty() {
-            (wire.af, wire.proto) = (AF_INET, IPPROTO_TCP as u8);
-        }
-        if s.dport != 0 {
-            (wire.dst.port_op, wire.dst.port) = (PF_OP_EQ, [s.dport.to_be(); 2]);
-        }
-        if s.keep {
-            wire.keep_state = PF_STATE_NORMAL;
-            (wire.flags, wire.flagset) = (TH_SYN, TH_SYN | TH_ACK);
-        }
-        let kif = if s.on.is_empty() {
-            None
-        } else {
-            pfi_kif_get(w, s.on)
-        };
-        if let Some(kif) = &kif {
-            pfi_kif_ref(w, kif, PFI_KIF_REF_RULE);
-        }
-        let none = || PfPool::new(PfAddrHandle::None, None, 0);
-        let handles = PfRuleHandles {
-            src: PfAddrHandle::None,
-            dst: PfAddrHandle::None,
-            nat: none(),
-            rdr: none(),
-            route: none(),
-            kif,
-            rcv_kif: None,
-            anchor: call.anchor,
-            overload_tbl: None,
-        };
-        let Some(r) = PF_RULE_PL.get_homed(PR_NOWAIT, || PfRule::new(wire, handles)) else {
-            fail("no rule");
-        };
-        r.nr.set(n as u32);
-        pf_rule_link(w, q, &r);
+    /// A rule to load: `pass in proto tcp [to port P] no state` with `dport` 0 for any, or with
+    /// `keep` `keep state flags S/SA`; `on` an interface or group, `call` an anchor.
+    #[derive(Clone, Copy, Default)]
+    struct Spec {
+        dport: u16,
+        keep: bool,
+        on: &'static [u8],
+        call: &'static [u8],
     }
-    pf_calc_skip_steps(w, q);
-}
 
-/// The rules of the `anchors` gone, and the main ruleset's.
-fn unload(anchors: &[&[u8]]) {
-    let mut w = pf_lock();
-    let w = &mut w;
-    for path in anchors.iter().chain(&[&b""[..]]) {
+    /// The rules `specs` at the end of the ruleset of the anchor `path`, as a commit leaves them.
+    fn load(path: &[u8], specs: &[Spec]) {
+        let mut w = pf_lock();
+        let w = &mut w;
         let rs = if path.is_empty() {
             pf_main_ruleset().cloned()
         } else {
@@ -582,150 +714,215 @@ fn unload(anchors: &[&[u8]]) {
         let Some(rs) = rs else {
             fail("no ruleset");
         };
-        for q in &rs.ruleset.queues {
-            while let Some(r) = q.first(&**w).and_then(PoolArc::from_ref) {
-                pf_rm_rule(w, Some(q), &r);
+        let at = usize::from(rs.ruleset.rules.get(&**w).active.ptr.get());
+        let q = &rs.ruleset.queues[at];
+        let there = q.iter(&**w).count();
+        for (n, s) in (there..).zip(specs) {
+            let Ok(call) = pf_anchor_setup(w, &rs, s.call) else {
+                fail("no anchor");
+            };
+            let mut wire = PfRuleWire::zeroed();
+            (wire.action, wire.direction) = (PF_PASS, PF_IN);
+            (wire.onrdomain, wire.rtableid) = (-1, -1);
+            for p in [&mut wire.nat, &mut wire.rdr, &mut wire.route] {
+                p.addr.type_ = PF_ADDR_NONE;
+            }
+            (wire.anchor_wildcard, wire.anchor_relative) = (call.wildcard, call.relative);
+            if s.call.is_empty() {
+                (wire.af, wire.proto) = (AF_INET, IPPROTO_TCP as u8);
+            }
+            if s.dport != 0 {
+                (wire.dst.port_op, wire.dst.port) = (PF_OP_EQ, [s.dport.to_be(); 2]);
+            }
+            if s.keep {
+                wire.keep_state = PF_STATE_NORMAL;
+                (wire.flags, wire.flagset) = (TH_SYN, TH_SYN | TH_ACK);
+            }
+            let kif = if s.on.is_empty() {
+                None
+            } else {
+                pfi_kif_get(w, s.on)
+            };
+            if let Some(kif) = &kif {
+                pfi_kif_ref(w, kif, PFI_KIF_REF_RULE);
+            }
+            let none = || PfPool::new(PfAddrHandle::None, None, 0);
+            let handles = PfRuleHandles {
+                src: PfAddrHandle::None,
+                dst: PfAddrHandle::None,
+                nat: none(),
+                rdr: none(),
+                route: none(),
+                kif,
+                rcv_kif: None,
+                anchor: call.anchor,
+                overload_tbl: None,
+            };
+            let Some(r) = PF_RULE_PL.get_homed(PR_NOWAIT, || PfRule::new(wire, handles)) else {
+                fail("no rule");
+            };
+            r.nr.set(n as u32);
+            pf_rule_link(w, q, &r);
+        }
+        pf_calc_skip_steps(w, q);
+    }
+
+    /// The rules of the `anchors` gone, and the main ruleset's.
+    fn unload(anchors: &[&[u8]]) {
+        let mut w = pf_lock();
+        let w = &mut w;
+        for path in anchors.iter().chain(&[&b""[..]]) {
+            let rs = if path.is_empty() {
+                pf_main_ruleset().cloned()
+            } else {
+                pf_find_or_create_ruleset(w, path)
+            };
+            let Some(rs) = rs else {
+                fail("no ruleset");
+            };
+            for q in &rs.ruleset.queues {
+                while let Some(r) = q.first(&**w).and_then(PoolArc::from_ref) {
+                    pf_rm_rule(w, Some(q), &r);
+                }
             }
         }
     }
-}
 
-/// One op of `pf.rule.*`: the packet `bytes` on `kif`, with the rule that decided and the state
-/// made.
-fn judge(net: &NetHeld<'_>, nr: &NetReader<'_>, kif: &PfiKif, bytes: &[u8]) -> PfTestOut {
-    let mut reason = 0;
-    let (v, mut pd) = pf_setup_pdesc(AF_INET, PF_IN, Some(kif), packet(bytes), &mut reason);
-    if v != PF_PASS {
-        fail("the packet was not described");
+    /// One op of `pf.rule.*`: the packet `bytes` on `kif`, with the rule that decided and the state
+    /// made.
+    fn judge(net: &NetHeld<'_>, nr: &NetReader<'_>, kif: &PfiKif, bytes: &[u8]) -> PfTestOut {
+        let mut reason = 0;
+        let (v, mut pd) = pf_setup_pdesc(AF_INET, PF_IN, Some(kif), packet(bytes), &mut reason);
+        if v != PF_PASS {
+            fail("the packet was not described");
+        }
+        let (v, out) = pf_test_rule::<BenchGlue>(&mut pf_lock(), net, nr, &mut pd, &mut reason);
+        if v != PF_PASS {
+            fail("the packet was not passed");
+        }
+        out
     }
-    let (v, out) = pf_test_rule::<BenchGlue>(&mut pf_lock(), net, nr, &mut pd, &mut reason);
-    if v != PF_PASS {
-        fail("the packet was not passed");
-    }
-    out
-}
 
-/// The states `made` ended and freed, as `DIOCKILLSTATES` does.
-fn end(made: &mut Vec<PfStateRef>) {
-    let mut links = PF_STATE_LIST_RWL.write();
-    let mut w = pf_lock();
-    let mut w = w.state_write();
-    for st in made.drain(..) {
-        pf_remove_state(&mut w, &st);
-        pf_free_state(w.pf_mut(), &mut links, &st);
+    /// The states `made` ended and freed, as `DIOCKILLSTATES` does.
+    fn end(made: &mut Vec<PfStateRef>) {
+        let mut links = PF_STATE_LIST_RWL.write();
+        let mut w = pf_lock();
+        let mut w = w.state_write();
+        for st in made.drain(..) {
+            pf_remove_state(&mut w, &st);
+            pf_free_state(w.pf_mut(), &mut links, &st);
+        }
     }
-}
 
-/// The rows of `pf.rule.*` that `wanted` names.
-fn rule_rows(
-    names: &[&str],
-    wanted: &dyn Fn(&str) -> bool,
-    report: &dyn Fn(&str, (f64, f64, f64)),
-) {
-    // Its pools are there already when the purge's row ran.
-    if PF_STATUS.states() == 0 && connect().is_err() {
-        fail("the states could not be made");
-    }
-    let (ifp, _) = test_ifnet(b"bnch0");
-    {
-        let w = NETLOCK.write();
+    /// The rows of `pf.rule.*` that `wanted` names.
+    pub fn rule_rows(
+        names: &[&str],
+        wanted: &dyn Fn(&str) -> bool,
+        report: &dyn Fn(&str, (f64, f64, f64)),
+    ) {
+        // The rules of the rows before.
+        unload(&[]);
+        let (ifp, _) = test_ifnet(b"bnch0");
+        {
+            let w = NETLOCK.write();
+            let Some(net) = NetHeld::of(&w) else {
+                fail("the net lock is not held");
+            };
+            pfi_attach_ifnet(&net, ifp);
+            if if_addgroup(ifp, b"bench", &net).is_err() {
+                fail("no group");
+            }
+            for g in ifp.groups().refs() {
+                pfi_attach_ifgroup(g);
+            }
+            pfi_group_addmember(&net, b"bench");
+        }
+        let Some(kif) = pfi_kif_get(&mut pf_lock(), b"bnch0") else {
+            fail("no kif");
+        };
+
+        let w = NETLOCK.read();
         let Some(net) = NetHeld::of(&w) else {
             fail("the net lock is not held");
         };
-        pfi_attach_ifnet(&net, ifp);
-        if if_addgroup(ifp, b"bench", &net).is_err() {
-            fail("no group");
-        }
-        for g in ifp.groups().refs() {
-            pfi_attach_ifgroup(g);
-        }
-        pfi_group_addmember(&net, b"bench");
-    }
-    let Some(kif) = pfi_kif_get(&mut pf_lock(), b"bnch0") else {
-        fail("no kif");
-    };
-
-    let w = NETLOCK.read();
-    let Some(net) = NetHeld::of(&w) else {
-        fail("the net lock is not held");
-    };
-    let nr = net.reader();
-    let any = Spec::default();
-    let ports: Vec<Spec> = (1..=RULES)
-        .map(|i| Spec {
-            dport: 1000 + i,
-            ..any
-        })
-        .collect();
-    let bytes = syn(50_000);
-    // The last rule of the main ruleset decides each op, and makes no state.
-    let walk = |name: &str, last: u32| {
-        let r = measure(OPS_RULE, || {
-            let t = Instant::now();
-            for _ in 0..OPS_RULE {
-                let out = judge(&net, &nr, &kif, black_box(&bytes));
-                if out.st.is_some() || out.r.as_ref().map(|r| r.nr.get()) != Some(last) {
-                    fail("another rule decided");
-                }
-            }
-            t.elapsed()
-        });
-        report(name, r);
-    };
-
-    if wanted(names[0]) {
-        load(b"", &ports);
-        load(b"", &[any]);
-        walk(names[0], u32::from(RULES));
-        unload(&[]);
-    }
-    if wanted(names[1]) {
-        let anchors: [&'static [u8]; 4] = [b"a0", b"a1", b"a2", b"a3"];
-        let calls = anchors.map(|call| Spec { call, ..any });
-        load(b"", &calls);
-        load(b"", &[any]);
-        for (at, rules) in anchors
-            .iter()
-            .zip(ports.chunks(ports.len() / anchors.len()))
-        {
-            load(at, rules);
-        }
-        walk(names[1], anchors.len() as u32);
-        unload(&anchors);
-    }
-    if wanted(names[2]) {
-        load(
-            b"",
-            &[Spec {
-                on: b"bench",
+        let nr = net.reader();
+        let any = Spec::default();
+        let ports: Vec<Spec> = (1..=RULES)
+            .map(|i| Spec {
+                dport: 1000 + i,
                 ..any
-            }],
-        );
-        walk(names[2], 0);
-        unload(&[]);
-    }
-    if wanted(names[3]) {
-        load(b"", &[Spec { keep: true, ..any }]);
-        let syns: Vec<[u8; 40]> = (0..STATES).map(|i| syn(1024 + i)).collect();
-        let mut made: Vec<PfStateRef> = Vec::with_capacity(syns.len());
-        let runs = OPS_RULE / syns.len();
-        let r = measure(runs * syns.len(), || {
-            let mut spent = Duration::ZERO;
-            for _ in 0..runs {
+            })
+            .collect();
+        let bytes = syn(50_000);
+        // The last rule of the main ruleset decides each op, and makes no state.
+        let walk = |name: &str, last: u32| {
+            let r = measure(OPS_RULE, || {
                 let t = Instant::now();
-                for bytes in &syns {
-                    made.extend(judge(&net, &nr, &kif, black_box(bytes)).st);
+                for _ in 0..OPS_RULE {
+                    let out = judge(&net, &nr, &kif, black_box(&bytes));
+                    if out.st.is_some() || out.r.as_ref().map(|r| r.nr.get()) != Some(last) {
+                        fail("another rule decided");
+                    }
                 }
-                spent += t.elapsed();
-                if made.len() != syns.len() {
-                    fail("a SYN made no state");
-                }
-                end(&mut made);
+                t.elapsed()
+            });
+            report(name, r);
+        };
+
+        if wanted(names[0]) {
+            load(b"", &ports);
+            load(b"", &[any]);
+            walk(names[0], u32::from(RULES));
+            unload(&[]);
+        }
+        if wanted(names[1]) {
+            let anchors: [&'static [u8]; 4] = [b"a0", b"a1", b"a2", b"a3"];
+            let calls = anchors.map(|call| Spec { call, ..any });
+            load(b"", &calls);
+            load(b"", &[any]);
+            for (at, rules) in anchors
+                .iter()
+                .zip(ports.chunks(ports.len() / anchors.len()))
+            {
+                load(at, rules);
             }
-            spent
-        });
-        report(names[3], r);
-        unload(&[]);
+            walk(names[1], anchors.len() as u32);
+            unload(&anchors);
+        }
+        if wanted(names[2]) {
+            load(
+                b"",
+                &[Spec {
+                    on: b"bench",
+                    ..any
+                }],
+            );
+            walk(names[2], 0);
+            unload(&[]);
+        }
+        if wanted(names[3]) {
+            load(b"", &[Spec { keep: true, ..any }]);
+            let syns: Vec<[u8; 40]> = (0..STATES).map(|i| syn(1024 + i)).collect();
+            let mut made: Vec<PfStateRef> = Vec::with_capacity(syns.len());
+            let runs = OPS_RULE / syns.len();
+            let r = measure(runs * syns.len(), || {
+                let mut spent = Duration::ZERO;
+                for _ in 0..runs {
+                    let t = Instant::now();
+                    for bytes in &syns {
+                        made.extend(judge(&net, &nr, &kif, black_box(bytes)).st);
+                    }
+                    spent += t.elapsed();
+                    if made.len() != syns.len() {
+                        fail("a SYN made no state");
+                    }
+                    end(&mut made);
+                }
+                spent
+            });
+            report(names[3], r);
+            unload(&[]);
+        }
     }
 }
 
@@ -739,6 +936,11 @@ fn main() {
         "pf.table.stats",
         "pf.purge.scan-1k",
         "pf.pflog.packet",
+        "pf.test.state-hit.in",
+        "pf.test.state-hit.out",
+        "pf.test.icmp-error",
+        "pf.test.rules-32",
+        "pf.syncookie.validate",
         "pf.rule.walk-32",
         "pf.rule.walk-32.anchors",
         "pf.rule.walk-group",
@@ -799,17 +1001,45 @@ fn main() {
                 // What a packet decides is no constant of the call, as in `bsd`'s row.
                 let (af, out, len) = black_box((AF_INET, true, 1500));
                 let (op, notrule) = black_box((PF_PASS, false));
-                pfr_update_stats(&kt, black_box(&inside), af, out, len, op, notrule);
+                pfr_update_stats(&kt, &[(black_box(&inside), af)], out, len, op, notrule);
             }
             t.elapsed()
         });
         report(names[1], r);
     }
-    if wanted(names[2]) {
-        let made = connect();
-        if made.is_err() || PF_STATUS.states() != u32::from(STATES) {
-            fail(&std::format!("the states could not be made ({made:?})"));
+
+    let (lo0, keep) = network();
+    {
+        let w = NETLOCK.write();
+        let Some(net) = NetHeld::of(&w) else {
+            fail("the net lock is not held");
+        };
+        connect(lo0, &net);
+        let ((cport, sport), (cseq, sseq)) = (PORTS, SEQS);
+        let ack_in = tcp4(PEER, LOCAL, cport, sport, cseq + 1, sseq + 1, TH_ACK);
+        let ack_out = tcp4(LOCAL, PEER, sport, cport, sseq + 1, cseq + 1, TH_ACK);
+        let error = unreachable(&ack_out);
+        let on = (lo0, &net);
+        for (name, way) in [
+            (names[4], (PF_IN, &ack_in[..])),
+            (names[5], (PF_OUT, &ack_out[..])),
+            (names[6], (PF_IN, &error[..])),
+        ] {
+            if wanted(name) {
+                packet_row(name, &report, on, way, &keep);
+            }
         }
+        if wanted(names[7]) {
+            let rules: Vec<_> = (1..=RULES).map(|i| rule(PF_IN, 1000 + i, false)).collect();
+            load(&rules, std::slice::from_ref(&keep));
+            let syn = tcp4(PEER, LOCAL, 50000, 1000 + RULES, 9, 0, TH_SYN);
+            packet_row(names[7], &report, on, (PF_IN, &syn), &rules[31]);
+        }
+    }
+    if wanted(names[8]) {
+        syncookie_row(names[8], &report);
+    }
+    if wanted(names[2]) {
         let r = measure(OPS_PURGE, || {
             let t = Instant::now();
             for _ in 0..OPS_PURGE {
@@ -828,13 +1058,11 @@ fn main() {
         }
         report(names[2], r);
     }
-    let on_an_interface = names[3..].iter().any(|n| wanted(n));
-    let _held = on_an_interface.then(network);
     if wanted(names[3]) {
         pflog_row(names[3], &report);
     }
-    if names[4..].iter().any(|n| wanted(n)) {
-        rule_rows(&names[4..], &wanted, &report);
+    if names[9..].iter().any(|n| wanted(n)) {
+        rules::rule_rows(&names[9..], &wanted, &report);
     }
 }
 /* </CODE> */

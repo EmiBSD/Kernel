@@ -50,6 +50,7 @@ use sysdefs::base::types::SaFamily;
 use crate::assert::kpanic;
 use crate::net::if_var::{IfgGroup, Ifnet};
 use crate::net::mbuf::{Mbuf, MbufBox, PkthdrPf};
+use crate::net::pf::link;
 
 /// `PF_IN`: the packet comes in (`pfvar.h`'s direction).
 pub const PF_IN: u8 = 1;
@@ -80,7 +81,7 @@ pub trait Pf: Sync {
         drop(m);
         kpanic(format_args!("pf_delay_pkt({ifidx}): no pf"))
     }
-    /// `pf_pkt_addr_changed(m)`: the packet's addresses changed (its state key forgotten).
+    /// `pf_pkt_addr_changed(m)` for `bsd`'s words, called by [`pf_pkt_addr_changed`] alone.
     fn pkt_addr_changed(&self, _m: &Mbuf) {}
     /// `pfi_attach_ifnet(ifp)`, under the net lock.
     fn attach_ifnet(&self, _ifp: &'static Ifnet, _net: &NetHeld<'_>) {}
@@ -232,6 +233,18 @@ pub(crate) fn pf() -> Option<&'static dyn Pf> {
     PF.get().copied()
 }
 
+/// `pf_pkt_addr_changed(m)`, at every place where the C calls it outside pf: the packet, given to a
+/// driver's queue or addressed anew, names no state key and no pcb any more. The kernel's handles go
+/// here ([`crate::net::pf::link::pf_pkt_addr_changed`]), and until N8.7 `bsd`'s pf clears its own
+/// words by its leg ([`Pf::pkt_addr_changed`], docs/SCAFFOLDING.md).
+#[inline]
+pub(crate) fn pf_pkt_addr_changed(m: &Mbuf) {
+    link::pf_pkt_addr_changed(&m.m_pkthdr().pf);
+    if let Some(pf) = pf() {
+        pf.pkt_addr_changed(m);
+    }
+}
+
 /// `pf_tag_packet(m, tag, rtableid)`: the packet's pf tag, when there is one (`tag > 0`), and
 /// its routing table (`rtableid >= 0`). IPsec's output tags with it whether pf is registered
 /// or not (`ipsp_process_done`, N8.6c2c); pf's own
@@ -310,6 +323,8 @@ pub(crate) mod testpf {
         pub(crate) unlinks: AtomicU32,
         /// `pf_inp_unlink` calls that found a state key.
         pub(crate) inp_unlinks: AtomicU32,
+        /// `pf_inp_link` calls.
+        pub(crate) inp_links: AtomicU32,
         /// `pf_remove_divert_state` calls.
         pub(crate) divert_removals: AtomicU32,
         /// The last state key word `pf_inp_unlink` took out of a pcb.
@@ -365,6 +380,10 @@ pub(crate) mod testpf {
         fn inp_remove_divert_state(&self, _slot: &PfSlot) {
             self.divert_removals.fetch_add(1, Ordering::Relaxed);
         }
+        fn inp_link(&self, m: &Mbuf, _inp: &(dyn core::any::Any + Sync)) {
+            self.inp_links.fetch_add(1, Ordering::Relaxed);
+            self.mbuf_unlink_state_key(&m.m_pkthdr().pf);
+        }
         fn inp_unlink(&self, slot: &PfSlot) {
             let w = slot.get();
             if w != 0 {
@@ -380,6 +399,7 @@ pub(crate) mod testpf {
         links: AtomicU32::new(0),
         unlinks: AtomicU32::new(0),
         inp_unlinks: AtomicU32::new(0),
+        inp_links: AtomicU32::new(0),
         divert_removals: AtomicU32::new(0),
         last_unlinked: AtomicUsize::new(0),
     };

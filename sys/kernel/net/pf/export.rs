@@ -1325,5 +1325,15 @@ mod tests {
         assert_eq!((nouts(), PFI_KIF_PL.nout()), (start, kifs));
         main_rules(&[]);
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_import_flags_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/if_pfsync.h");
+        let ours = crate::reftest::assert_defines!(defs;
+            PFSYNC_SI_IOCTL, PFSYNC_SI_CKSUM, PFSYNC_SI_ACK, PFSYNC_SI_PFSYNC,
+        );
+        crate::reftest::assert_complete(&defs, "PFSYNC_SI_", &ours);
+    }
 }
 /* </TESTS> */
