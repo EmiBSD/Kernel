@@ -132,6 +132,8 @@
 //!   with a negative one (row 746).
 //! - An SA's address is compared up to the 28 bytes a message has, whatever `sa_len` it says
 //!   (row 747).
+//! - Kept as the C's: an update that completes a half open state leaves `states_halfopen` as
+//!   it was, so the count stays one too high (row 908, open).
 //! - The messages of an action that is stepped over are not made contiguous first, so a lack
 //!   of mbufs cannot end the datagram there.
 //!
@@ -532,6 +534,10 @@ fn pfsync_find_state(id: u64, creatorid: u32) -> Option<PfStateRef> {
 /// says of it is taken, or it is stale (`true`). A state never goes backwards, but for a TCP
 /// one out of the SYN proxy (`proxy`, on the side that opened it); neither does the sequence
 /// window of a TCP one.
+///
+/// As in the C, the peer's word is written as it is (`pf_state_peer_ntoh`), not through
+/// `pf_set_protostate`: a half open state of ours that a peer completes is not taken out of
+/// `states_halfopen` (docs/OPENBSD_BUGS.md, row 908, kept until the user decides).
 fn pfsync_upd_peer(tcp: bool, proxy: bool, ours: &PfStatePeer, theirs: &PfsyncStatePeer) -> bool {
     let (o, t) = (ours.state.get(), theirs.state);
     let from_proxy = proxy && o >= PF_TCPS_PROXY_SRC && t < PF_TCPS_PROXY_SRC;
