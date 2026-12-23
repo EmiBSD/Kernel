@@ -608,8 +608,10 @@ struct EntryView<O> {
     offset: Voff,
     protection: VmProt,
     advice: i32,
-    /// The entry is wired, and its pages with it (not while [`FaultMapGuard::wiring`]).
+    /// The entry is wired, and its pages with it.
     wired: bool,
+    /// The entry is being wired ([`FaultMapGuard::wiring`]).
+    wiring: bool,
     wc: bool,
     copyonwrite: bool,
     needscopy: bool,
@@ -634,6 +636,7 @@ impl<O: FaultObject> EntryView<O> {
             protection: e.protection(),
             advice: e.advice(),
             wired: e.is_wired() && !g.wiring(e),
+            wiring: g.wiring(e),
             wc: e.is_wc(),
             copyonwrite: e.is_copyonwrite(),
             needscopy: e.is_needscopy(),
@@ -706,12 +709,24 @@ struct Wiring {
     entry: bool,
     /// The one this fault adds (`VM_FAULT_WIRE`), which its caller takes off again.
     fault: bool,
+    /// None, but `uvm_map_pageable` is wiring the entry: the pmap counts the mapping as wired
+    /// from now on, since the page may have its wiring already.
+    begun: bool,
 }
 
 impl Wiring {
-    /// Whether the mapping is entered as wired.
+    /// Whether this is a wired fault: the page gets a wiring, or keeps it.
     fn any(self) -> bool {
         self.entry || self.fault
+    }
+
+    /// `PMAP_WIRED` if the mapping is entered as wired, 0 if not.
+    fn pmap_flag(self) -> i32 {
+        if self.any() || self.begun {
+            PMAP_WIRED
+        } else {
+            0
+        }
     }
 }
 
@@ -1246,6 +1261,7 @@ fn uvm_fault_check<'v, M: FaultMap>(
         flt.wired = Wiring {
             entry: view.wired,
             fault: fault_type == VM_FAULT_WIRE,
+            begun: view.wiring,
         };
         if flt.wired.any() {
             flt.access_type = flt.enter_prot; // full access for wired
@@ -1707,7 +1723,7 @@ fn uvm_fault_upper<'v, M: FaultMap>(
         ufi.orig_rvaddr,
         pa_with_flags(pg, flt.pa_flags),
         flt.enter_prot,
-        flt.access_type | PMAP_CANFAIL | if flt.wired.any() { PMAP_WIRED } else { 0 },
+        flt.access_type | PMAP_CANFAIL | flt.wired.pmap_flag(),
     )
     .is_err()
     {
@@ -2082,7 +2098,7 @@ fn uvm_fault_lower<'v, M: FaultMap>(
         ufi.orig_rvaddr,
         pa_with_flags(pg, flt.pa_flags),
         flt.enter_prot,
-        flt.access_type | PMAP_CANFAIL | if flt.wired.any() { PMAP_WIRED } else { 0 },
+        flt.access_type | PMAP_CANFAIL | flt.wired.pmap_flag(),
     )
     .is_err()
     {

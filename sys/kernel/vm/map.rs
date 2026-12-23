@@ -4593,11 +4593,19 @@ fn uvm_map_pageable_wire<'a>(
                 iter = st.addr.next(e);
             }
 
-            // decrease counter in the rest of the entries
+            // decrease counter in the rest of the entries, whose mappings the pmap may count
+            // as wired: those before the page that failed (uvm_fault_wire unwired the pages
+            // while the entry said it was wired), and those of other threads' faults. The C
+            // leaves them counted (docs/OPENBSD_BUGS.md row 1054).
             let mut iter = failed;
             while let Some(e) = iter.filter(|e| !end.is(e)) {
                 if !wire_skips(e) {
                     e.set_wired_count(ew, e.wired_count() - 1);
+                    if !vm_mapent_iswired(e) {
+                        for va in (e.start()..e.end()).step_by(PAGE_SIZE) {
+                            map.pmap().unwire(Vaddr::new(va));
+                        }
+                    }
                 }
                 iter = st.addr.next(e);
             }
@@ -9913,6 +9921,9 @@ pub(crate) mod tests {
         let pg = read(&vm, va);
         assert_eq!(pg.wire_count(), 0, "mlock's fault will wire it");
         uvm_fault_wire(map, va, va + len, RW, None).expect("mlock's faults");
+        assert_eq!(map.pmap().wired_count(), 2);
+        read(&vm, va);
+        assert_eq!(map.pmap().wired_count(), 2, "nor does it take mlock's off");
         map.set_wiring(0, 0);
         assert_eq!((page_at(&vm, va).wire_count(), pg.wire_count()), (1, 1));
         read(&vm, va);
@@ -9925,6 +9936,46 @@ pub(crate) mod tests {
         read(&vm, va);
         assert_eq!(pg.wire_count(), 1, "the mark is gone, the page is counted");
         uvmspace_free(vm);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    #[test]
+    fn locking_counts_the_pages_that_are_mapped_already() {
+        // Row 1054: the pmap's count, which RLIMIT_MEMLOCK is compared with, follows the
+        // locking of a page that was touched before (the host's pmap keeps the machines'
+        // contract; arm64's own is not reached here), and a locking that fails leaves none.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        let count = || map.pmap().wired_count();
+        anon_at(map, va, len, RW, false);
+        write(&vm, va);
+        assert_eq!(count(), 0);
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        assert_eq!(count(), 2, "the page touched and the one not");
+        // Wired once more for I/O, and off again.
+        uvm_fault_wire(map, va, va + len, RW, None).expect("wire");
+        uvm_fault_unwire(map, va, va + len);
+        assert_eq!(count(), 2);
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(count(), 0);
+        uvm_unmap(map, va, va + len);
+
+        // The object ends at the first page: the second cannot be wired.
+        let uobj = uao_create(Vsize::new(PAGE_SIZE), 0).expect("an aobj");
+        map_object(&vm, va, len, &uobj, RW, false);
+        for touched in [false, true] {
+            if touched {
+                read(&vm, va);
+            }
+            uvm_map_pageable(map, va, va + len, false, None).expect_err("past the object");
+            assert_eq!((count(), page_at(&vm, va).wire_count()), (0, 0));
+        }
+        uvmspace_free(vm);
+        uobj.detach();
         assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
     }
 

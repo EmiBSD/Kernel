@@ -162,6 +162,9 @@
 //! - `pmap_fault_fixup` holds the page's `pv_mtx` from its test of the mapping to the store of
 //!   the PTE; the C holds `pm_mtx` alone, and gives back a write access that
 //!   `pmap_page_protect` takes away on another CPU meanwhile (docs/OPENBSD_BUGS.md row 1052).
+//! - `pmap_enter` of a mapping that is there already, the same page with the same protection
+//!   and cache, moves its wired bit and the count to what `PMAP_WIRED` asks, as amd64's does;
+//!   the C returns with both as they were (docs/OPENBSD_BUGS.md row 1054).
 //!
 //! ## Redesign
 //! - N4.8d: `pmap_tramp` ([`PMAP_TRAMP`]) is built as the C's: its root stolen with the
@@ -545,6 +548,22 @@ fn pmap_reference_pted(pted: &PteDesc) -> PmapRef {
 /// `PTED_MANAGED(pted)`.
 fn pted_managed(pted: &PteDesc) -> bool {
     pted.va.load(Ordering::Relaxed) & PTED_VA_MANAGED_M as usize != 0
+}
+
+/// `PTED_VA_WIRED_M` of the descriptor `pted` of `pm`, and `pm_stats.wired_count` with it: the
+/// one place that changes either on a mapping that is there, under `pm_mtx`.
+fn pmap_set_wired(pm: &Pmap, pted: &PteDesc, wired: bool) {
+    if pted_wired(pted) == wired {
+        return;
+    }
+    let bit = PTED_VA_WIRED_M as usize;
+    if wired {
+        pted.va.fetch_or(bit, Ordering::Relaxed);
+        add(&pm.stats.wired_count, 1);
+    } else {
+        pted.va.fetch_and(!bit, Ordering::Relaxed);
+        add(&pm.stats.wired_count, -1);
+    }
 }
 
 /// `PTED_WIRED(pted)`.
@@ -961,7 +980,14 @@ fn pmap_enter(pm: &Pmap, va: usize, pa: usize, prot: VmProt, flags: i32) -> Resu
         })
     });
     match (old, l3) {
-        (Some(true), _) => return Ok(()),
+        (Some(true), l) => {
+            // The same mapping, but perhaps not as wired as it was (the C leaves that alone:
+            // docs/OPENBSD_BUGS.md row 1054).
+            if let Some(pted) = l.and_then(|l| l.pted(&locked)) {
+                pmap_set_wired(pm, pted, flags & PMAP_WIRED != 0);
+            }
+            return Ok(());
+        }
         (Some(false), Some(l)) => {
             pmap_remove_pted(pm, &mut locked, l);
             // we lost our pted if it was user
@@ -1046,11 +1072,7 @@ fn pmap_remove(pm: &Pmap, sva: usize, eva: usize) {
         let Some(pted) = l3.pted(&locked) else {
             continue;
         };
-        if pted_wired(pted) {
-            add(&pm.stats.wired_count, -1);
-            pted.va
-                .fetch_and(!(PTED_VA_WIRED_M as usize), Ordering::Relaxed);
-        }
+        pmap_set_wired(pm, pted, false);
         if pted_valid(pted) {
             pmap_remove_pted(pm, &mut locked, l3);
         }
@@ -1066,11 +1088,7 @@ fn pmap_remove_pted(pm: &Pmap, locked: &mut Locked<'_>, l3: L3) {
     };
     add(&pm.stats.resident_count, -1);
 
-    if pted_wired(pted) {
-        add(&pm.stats.wired_count, -1);
-        pted.va
-            .fetch_and(!(PTED_VA_WIRED_M as usize), Ordering::Relaxed);
-    }
+    pmap_set_wired(pm, pted, false);
 
     pmap_pte_remove(pm, pted, l3);
 
@@ -2047,10 +2065,8 @@ impl PmapBackend for Backend {
         let Some(l3) = pmap_vp_lookup(pmap, va.as_usize()) else {
             return;
         };
-        if let Some(pted) = l3.pted(&locked).filter(|t| pted_wired(t)) {
-            add(&pmap.stats.wired_count, -1);
-            pted.va
-                .fetch_and(!(PTED_VA_WIRED_M as usize), Ordering::Relaxed);
+        if let Some(pted) = l3.pted(&locked) {
+            pmap_set_wired(pmap, pted, false);
         }
     }
 
