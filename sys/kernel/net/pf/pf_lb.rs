@@ -1188,6 +1188,8 @@ mod tests {
     };
     use crate::net::pf::purge::teststate;
     use crate::net::pf::state::pf_test_reset;
+    use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPBITS, dp_set};
+    use crate::testutil::MEMORY;
     use crate::time::tc::TIME_UPTIME;
 
     /// The wire key's addresses (1.0.0.1, 1.0.0.2) and the stack key's (2.0.0.1, 2.0.0.2).
@@ -2136,6 +2138,15 @@ mod tests {
     #[test]
     fn a_range_with_no_port_for_anyone_ends_the_search() {
         let _t = setup();
+        // `ip_init` empties this map and fills it again, under this lock: after pf's turn, as
+        // every pf test that needs the memory takes them. The ports, of its defaults, share a
+        // word, which is put back at the end.
+        let _m = MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let word = &BADDYNAMICPORTS.tcp[6000 / DP_MAPBITS];
+        let before = word.load(Ordering::Relaxed);
+        (6000..=6010).for_each(|p| dp_set(&BADDYNAMICPORTS.tcp, p));
         let kt = hosts("t", &[4, 5, 6, 7]);
         let mut pd = udp();
         pd.proto = IPPROTO_TCP as u8;
@@ -2164,6 +2175,7 @@ mod tests {
         let got = pf_get_sport(&mut pf_lock(), &pd, &r, &mut PfSns::default());
         assert_eq!(got.map(|(_, p)| ntohs(p)), Ok(6000));
         assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
+        word.store(before, Ordering::Relaxed);
     }
 
     /// The node of the source of [`udp`] for `r`'s `nat` pool: the last byte of its address.

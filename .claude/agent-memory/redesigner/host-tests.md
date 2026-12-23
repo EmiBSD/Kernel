@@ -609,3 +609,4 @@ metadata:
 - (N8.6d) `gettime()` of a test is whatever the clock tests left (1,700,000,000 or 0): a fixture that exports a time sets the field itself, never takes the default.
 - (N8.6d) A test fixture's lookup that takes a reference (`pf_tagname2tag`, `gettdb`) used twice in two asserts leaks one: bind it once, assert, give it back.
 - (N8.6d) A ddb function that wants the net lock asks `netlock::write_held()` before `NETLOCK.try_read()`: the stopped process may be the writer, and `try_read` of one's own write is `panic(9)`, as `try_lock` of one's own mutex.
+- A test whose premise is a table that an init function fills (`BADDYNAMICPORTS`, by `ip_init`) passes in the whole run and fails in a filtered one: the test sets the entries itself, under the lock the init's callers hold (`testutil::MEMORY`, after pf's turn), and puts them back; run a new test alone before a hold (N8.5g1).
