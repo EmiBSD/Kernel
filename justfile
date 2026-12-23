@@ -1230,12 +1230,13 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'while [ $i -lt 12 ]; do c; h; j; d; sleep 1; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
     "--b-send-after '# ' --b-send 'echo reload-s2-$m2; echo reload-s-$m1; echo reload-sa-$m3\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/s.pf\\n' " + \
-    "--b-send-after '# ' --b-send 'while :; do echo ready | nc -N -l 7999 >/dev/null 2>&1; sleep 1; done & r=$!\\n' " + \
+    "--b-send-after '# ' --b-send 'R(){ echo ready | nc -N -l 7999; sleep 1; }\\n' " + \
+    "--b-send-after '# ' --b-send 'while [ ! -e /tmp/q ]; do R >/dev/null 2>&1; done & r=$!\\n' " + \
     "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null; cat /tmp/l /tmp/done\\n' " + \
     "--b-send-after '# ' --b-send 'P(){ ps -axo pid,ppid,state,wchan,command; }\\n' " + \
     "--b-send-after '# ' --b-send 'X(){ for x; do kill -0 $x 2>/dev/null && return 0; done; return 1; }\\n' " + \
     "--b-send-after '# ' --b-send 'Y(){ i=0; while X $s $n $r && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done; }\\n' " + \
-    "--b-send-after '# ' --b-send 'kill $s $n $r; echo jobs $s $n $r; P\\n' " + \
+    "--b-send-after '# ' --b-send ': >/tmp/q; kill $s $n; kill -TERM -$r; echo jobs $s $n $r; P\\n' " + \
     "--b-send-after '# ' --b-send 'Y; if X $s $n $r; then echo jobs-LE\"\"FT; P; else wait; echo jobs-done-$((1+2)); fi\\n' " + \
     "--b-send-after '# ' --b-send 'F >/dev/null 2>&1; g 2\\n' " + \
     "--b-send-after '# ' --b-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
