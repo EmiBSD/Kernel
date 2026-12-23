@@ -458,10 +458,12 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
         Boot::Link(l) => Some(*l),
         _ => None,
     };
-    let vars = work_dir(root, arch)?.join(match link {
-        Some(l) => format!("openbsd-{}-vars.fd", l.tag),
-        None => "openbsd-vars.fd".to_string(),
-    });
+    // VM B of a `smoke2` keeps its variables beside VM A's image, never in the oracle's
+    // shared `target/diff-openbsd`.
+    let vars = match link {
+        Some(l) => boot::run_dir(root).join(format!("openbsd-{}-{}-vars.fd", arch.name(), l.tag)),
+        None => work_dir(root, arch)?.join("openbsd-vars.fd"),
+    };
     fs::copy(&vars_src, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     let mut cmd = Command::new(arch.qemu());
     let monitor = match mode {
