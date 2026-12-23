@@ -167,8 +167,9 @@
 //!   "tdbfree" and marks the SA with `TDBF_PFSYNC_SNAPPED`): the queue holds a reference to
 //!   each SA on it. An SA that is deleted is queued no more; in the C a packet that still has
 //!   it queues it once more, until its last user goes.
-//! - An outgoing SA's replay counter is sent as it is: the C means to increase it, and marks no
-//!   SA for it (row 748, kept: it is a number on the wire).
+//! - An outgoing SA's replay counter is sent increased by [`RPL_INCR`], as the C means to and
+//!   does not: it marks no SA for it (row 748; decision 68). A peer that takes over numbers its
+//!   packets past what was sent since the last message.
 //!
 //! ## Redesign
 //! - `struct pfsync_softc` cast from `if_softc` -> [`Pfsync`], the interface's [`NetDriver`]
@@ -2136,7 +2137,7 @@ fn pfsync_out_tdb(tdb: &Tdb, m: &TdbGuard<'_>) -> PfsyncTdb {
     // When a failover happens, the master's rpl is probably above what we see here (we may be
     // up to a second late), so increase it a bit for outbound tdbs to manage most such
     // situations: an offset that is likely to be larger than the number of packets we can see
-    // in one second. Nothing marks an outbound SA, in the C neither (OPENBSD_BUGS row 748).
+    // in one second.
     let incr = if m.has_flags(TDBF_PFSYNC_RPL) {
         RPL_INCR
     } else {
@@ -2426,9 +2427,10 @@ fn pfsync_tdb_del(s: &PfsyncSlice, m: &mut SliceGuard<'_>, tdb: &Tdb) {
 }
 
 /// `pfsync_update_tdb(tdb, output)`: a packet changed the SA's counters, which the peers are
-/// told of within a second. Called with the net lock and without the SA's mutex. The C reads
-/// `_output` no more than this does (OPENBSD_BUGS row 748).
-pub fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, _output: bool) {
+/// told of within a second. Called with the net lock and without the SA's mutex. `output` is
+/// whether the packet left, for [`pfsync_out_tdb`]: an SA goes one way, so what it was queued
+/// with holds until it is sent. The C does not read it (OPENBSD_BUGS row 748).
+pub fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, output: bool) {
     let section = smr::read();
     let Some(sc) = PFSYNCIF.load(&section).map(|e| e.get().sc) else {
         return;
@@ -2456,7 +2458,8 @@ pub fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, _output: bool)
             dst: n.tdb_dst,
             sproto: n.tdb_sproto,
         });
-        g.set_flags(TDBF_PFSYNC);
+        g.clr_flags(TDBF_PFSYNC_RPL);
+        g.set_flags(TDBF_PFSYNC | if output { TDBF_PFSYNC_RPL } else { 0 });
     }
     pfsync_tdb_ins(s, &mut m, tdb);
 
@@ -2842,9 +2845,14 @@ pub(crate) mod tests {
         (first..first + n).map(esp).collect()
     }
 
-    /// What a packet does to its SA last.
+    /// What a packet that leaves does to its SA last.
     fn update(tdb: &Tdb) {
         net_locked(|net| pfsync_update_tdb(&net.reader(), tdb, true));
+    }
+
+    /// What a packet that came does.
+    fn update_in(tdb: &Tdb) {
+        net_locked(|net| pfsync_update_tdb(&net.reader(), tdb, false));
     }
 
     fn delete(tdb: &Tdb) {
@@ -2882,7 +2890,12 @@ pub(crate) mod tests {
 
         for (i, tdb) in v.iter().enumerate() {
             assert_eq!(refs(tdb), (2, false));
-            update(tdb);
+            // The odd ones are incoming.
+            if i % 2 == 1 {
+                update_in(tdb);
+            } else {
+                update(tdb);
+            }
             assert_eq!(refs(tdb), (3, true));
             // Again: it is there already.
             update(tdb);
@@ -2914,7 +2927,7 @@ pub(crate) mod tests {
                 } else {
                     *su(B).as_bytes()
                 },
-                rpl: at(i).to_be(),
+                rpl: (at(i) + if i % 2 == 1 { 0 } else { 16384 }).to_be(),
                 cur_bytes: (at(i) << 4).to_be(),
                 sproto: if last { IPPROTO_AH } else { IPPROTO_ESP } as u8,
                 updates: 0,
@@ -2966,7 +2979,8 @@ pub(crate) mod tests {
         PF_STATUS.running.set(0);
 
         for (i, tdb) in v.iter().enumerate() {
-            assert_eq!(tdb.lock().tdb_rpl, 1000 + i as u64);
+            // The peer numbers past what this one may have sent since.
+            assert_eq!(tdb.lock().tdb_rpl, 1000 + 16384 + i as u64);
             let bytes = tdb.tdb_cur_bytes.load(Ordering::Relaxed);
             assert_eq!(bytes, 5000 + i as u64);
         }
@@ -2981,8 +2995,6 @@ pub(crate) mod tests {
         // SADB_UPDATE, while it waits.
         let (src, dst) = (su(B + 1), su(B + 2));
         net_locked(|net| tdb_readdress(&mut net.writer(), &tdb, Some(&src), Some(&dst)));
-        // The bump of an outgoing one's counter, which only a test asks for (row 748).
-        tdb.lock().set_flags(TDBF_PFSYNC_RPL);
         tdb.lock().tdb_rpl = 9;
         secs(2);
         assert_eq!(g.softnet(), 1);
@@ -2999,6 +3011,14 @@ pub(crate) mod tests {
         secs(2);
         assert_eq!(g.softnet(), 1);
         assert_eq!({ g.records()[0].rpl }, 16383u64.to_be());
+
+        // The next message is an incoming SA's (the C's argument, row 748): its counter is the
+        // window's, and a peer that had it larger would drop good packets.
+        tdb.lock().tdb_rpl = 9;
+        update_in(&tdb);
+        secs(2);
+        assert_eq!(g.softnet(), 1);
+        assert_eq!({ g.records()[0].rpl }, 9u64.to_be());
         assert_eq!(down(g.sc), Ok(()));
     }
 
