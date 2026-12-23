@@ -64,8 +64,8 @@
 //!   `#if NPFLOG > 0`: `pf_state_export`'s copy of the state's `log`.
 //! - A state with no key on a side is a `panic(9)` that says so; the C reads through NULL.
 //! - `pf_state_import` is compiled with or without pfsync(4), whose `#if NPFSYNC > 0` the C
-//!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (off
-//!   until N8.5j's run C), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
+//!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (on by
+//!   default since N8.5j), and `DIOCADDSTATE`, which reaches it, keeps the C's condition.
 //! - `pf_state_import` refuses a timeout past `PFTM_MAX` itself, where the C indexes the
 //!   rule's timeouts by it on the strength of its callers' checks (OPENBSD_BUGS 654).
 //! - `pf_state_import` refuses an image that sets a priority past `IFQ_MAXPRIO`, as
