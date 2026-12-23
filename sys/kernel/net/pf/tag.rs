@@ -335,6 +335,13 @@ pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
     pf_tag_test_reset();
     turn
 }
+
+/// The references of the tag `tagid`, for the tests of what takes and gives them back.
+#[cfg(test)]
+pub(crate) fn pf_tag_refs(tagid: u16) -> i32 {
+    let ids = tags().ids();
+    ids.iter().find(|t| t.0 == tagid).map_or(0, |t| t.1)
+}
 /* </CODE> */
 
 /* <TESTS> */

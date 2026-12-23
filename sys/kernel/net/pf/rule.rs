@@ -603,15 +603,16 @@ pub(crate) mod testrule {
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag2tagname, pf_tagname2tag};
     use crate::net::route::{rtlabel_id2name, rtlabel_name2id, rtlabel_test_reset};
 
-    /// The tags' turn, pf's and the memory's (the route labels', and a sent segment's).
+    /// pf's turn, the memory's (the route labels', and a sent segment's) and, the last in every
+    /// test that takes it, the tags'.
     pub(crate) struct Setup(#[allow(dead_code)] [MutexGuard<'static, ()>; 3]);
 
     /// The tables' fixture, with no tag and no route label.
     pub(crate) fn setup() -> Setup {
         let guards = [
-            pf_tag_test_setup(),
             testtable::setup(),
             crate::net::mbuf::tests::setup(),
+            pf_tag_test_setup(),
         ];
         rtlabel_test_reset();
         Setup(guards)

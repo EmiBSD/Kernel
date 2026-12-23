@@ -1037,6 +1037,42 @@ mod tests {
         main_rules(&[]);
     }
 
+    /// A half open connection that comes as an image counts in `states_halfopen` as one made
+    /// here, and goes out of it as one (`docs/OPENBSD_BUGS.md` 908).
+    #[test]
+    fn a_half_open_image_counts_as_a_state_made_here() {
+        use sysdefs::net::pfvar::PF_PEER_SRC;
+        use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_SYN_SENT};
+
+        use crate::net::pf::pfvar::PF_STATUS;
+        use crate::net::pf::state::pf_set_protostate;
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let none = open();
+        let k = |host| wire_key(AF_INET, host, 0);
+        for flags in [PFSYNC_SI_IOCTL, PFSYNC_SI_CKSUM] {
+            for (proto, state, counts) in [(6, TCPS_SYN_SENT, 1), (6, 4, 0), (17, 2, 0)] {
+                for established in [true, false] {
+                    let mut sp = image(k(1), k(2), proto);
+                    sp.src.state = state as u8;
+                    import(&sp, flags).unwrap();
+                    assert_eq!(open(), none + counts);
+                    // The same image again is refused, and counts nothing.
+                    assert_eq!(import(&sp, flags), Err(Errno::EEXIST));
+                    assert_eq!(open(), none + counts);
+                    if established {
+                        let st = teststate::listed().pop().unwrap();
+                        pf_set_protostate(&st, PF_PEER_SRC, TCPS_ESTABLISHED as u8);
+                        assert_eq!(open(), none);
+                    }
+                    teststate::end_all();
+                    assert_eq!(open(), none);
+                }
+            }
+        }
+    }
+
     /// The rule of the image's number is the state's only for the same rules' states, and only
     /// when there is one of that number outside the anchors.
     #[test]
