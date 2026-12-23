@@ -17828,7 +17828,7 @@ rust = "sys/kernel/net/pf/pf_ioctl.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), and the dispatch under pfioctl_rw"
+notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), the dispatch under pfioctl_rw and its arms of rules, rulesets, transactions, settings, status, timeouts and limits, a function each; the staged settings one PfTransSet that pfioctl_rw owns; pfattach and pf_sysctl; run 4's groups are visible stubs (OPENBSD_BUGS 890-892)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfopen"
@@ -17854,6 +17854,91 @@ kind = "merged"
 lz = "sys/net/pf_ioctl.rs::pfioc_rule_action"
 native = ["PfPass::lets", "sys/bsd/net/pf_ioctl.rs::pfioc_rule_action"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PfTransSet::clear"
+native = ["PfTransSet::reset", "sys/bsd/net/pf_ioctl.rs::PfTransSet::clear"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_TRANS_SET"
+native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TRANS_SET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_DEFAULT_RULE_NEW"
+native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_DEFAULT_RULE_NEW"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_TSET_STATUSIF"
+native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_STATUSIF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_TSET_DEBUG"
+native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_DEBUG"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_TSET_HOSTID"
+native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_HOSTID"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_TSET_REASS"
+native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_REASS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_default_rule_copy"
+native = ["PfTransSet::reset", "sys/bsd/net/pf_ioctl.rs::pf_default_rule_copy"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_trans_set_commit"
+native = ["PfTransSet::commit", "sys/bsd/net/pf_ioctl.rs::pf_trans_set_commit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_name_too_long"
+native = ["named", "sys/bsd/net/pf_ioctl.rs::pf_name_too_long"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pod_box"
+native = ["TransElem::new", "sys/bsd/net/pf_ioctl.rs::pod_box"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pod_copyin"
+native = ["TransElem::fetch", "sys/bsd/net/pf_ioctl.rs::pod_copyin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pod_copyout"
+native = ["trans_begin", "sys/bsd/net/pf_ioctl.rs::pod_copyout"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioc_trans_e_in"
+native = ["TransElem::fetch", "sys/bsd/net/pf_ioctl.rs::pfioc_trans_e_in"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_xbegin"
+native = ["trans_begin", "TransElem::begin", "sys/bsd/net/pf_ioctl.rs::pfioctl_xbegin"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_xrollback"
+native = ["trans_rollback", "TransElem::rollback", "sys/bsd/net/pf_ioctl.rs::pfioctl_xrollback"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_xcommit"
+native = ["trans_commit", "TransElem::check", "TransElem::commit", "sys/bsd/net/pf_ioctl.rs::pfioctl_xcommit"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/pf/ioctl_rule.rs"

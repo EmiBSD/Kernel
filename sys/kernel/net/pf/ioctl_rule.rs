@@ -128,6 +128,7 @@ use crate::net::pf::ioctl_queue::{pf_commit_queues, pf_free_queues};
 use crate::net::pf::pf_if::{
     PfiKifNew, pfi_dynaddr_copyout, pfi_dynaddr_setup, pfi_kif_alloc, pfi_kif_insert, pfi_kif_ref,
 };
+use crate::net::pf::pf_ioctl::PfTransSet;
 use crate::net::pf::pf_ruleset::{
     PfAnchorCall, pf_anchor_copyout, pf_anchor_setup, pf_find_or_create_ruleset, pf_find_ruleset,
     pf_remove_if_empty_ruleset,
@@ -894,6 +895,8 @@ pub struct PfIoctl {
     tcount: [u32; CLONE_MAPSZ * 8],
     /// `pf_open_trans`'s `ticket`: the next one.
     ticket: u64,
+    /// `pf_trans_set`: the settings the next commit applies.
+    pub(super) trans_set: PfTransSet,
 }
 
 /// `pfioctl_rw`, every ioctl's lock: one that changes something holds it for writing.
@@ -903,6 +906,7 @@ pub static PF_IOCTL: Rwlocked<PfIoctl> = Rwlocked::new(
         trans: PfTransList::new(),
         tcount: [0; CLONE_MAPSZ * 8],
         ticket: 1,
+        trans_set: PfTransSet::new(),
     },
 );
 

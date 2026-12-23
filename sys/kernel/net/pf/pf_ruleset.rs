@@ -169,7 +169,7 @@ pub fn pf_main_ruleset() -> Option<&'static PfAnchorRef> {
 }
 
 /// Whether `a` is the main ruleset's anchor.
-fn is_main(a: &PfAnchorRef) -> bool {
+pub(super) fn is_main(a: &PfAnchorRef) -> bool {
     pf_main_ruleset().is_some_and(|m| PoolArc::ptr_eq(m, a))
 }
 
