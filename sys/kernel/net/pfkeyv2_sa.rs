@@ -146,9 +146,6 @@
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
 //!
 //! ## Deviations
-//! - Not here yet, a visible `unported!`: a `SADB_FLUSH` of every type
-//!   (`SADB_SATYPE_UNSPEC`), which flushes the policies first (N8.6d's run C). It is answered
-//!   with `ENOSYS` in `sadb_msg_errno`, and nothing was changed.
 //! - The answer to a `SADB_GETSPI` says the SA is mature, though it is larval until its
 //!   `SADB_UPDATE`: the C exports an SA of its own making, all zero but the SPI
 //!   (`pfkeyv2.c:1232-1237`; docs/OPENBSD_BUGS.md row 782).
@@ -230,12 +227,13 @@ use super::pfkeyv2_convert::{
 use super::pfkeyv2_parsemessage::{
     AddrSlot, AddressExt, BITMAP_X_FLOW, Headers, KeySlot, LifetimeSlot, ProtocolSlot, SaSlot,
 };
+use super::pfkeyv2_spd::pfkeyv2_policy_flush;
 use crate::assert::kpanic;
-use crate::base::prf::unported;
 use crate::netinet::ip_ipsp::{
     IpsecInit, Tdb, gettdb, puttdb, reserve_spi, tdb_addtimeouts, tdb_alloc, tdb_bundle,
     tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_walk,
 };
+use crate::netinet::ip_spd::spd_table_walk;
 use crate::proc::ProcGlue;
 
 /// The lifetimes a request sets, in the C's order.
@@ -766,10 +764,8 @@ pub(super) fn pfkeyv2_get_sa<'a>(
 /// its policies and then every SA; `EINVAL` for a type that has none.
 pub(super) fn pfkeyv2_flush(satype: u8, rdomain: u32) -> Result<(), Errno> {
     match satype {
-        // The policies go first (`spd_table_walk(rdomain, pfkeyv2_policy_flush, NULL)`): N8.6d's
-        // run C.
-        SADB_SATYPE_UNSPEC => return Err(unported!("pfkeyv2: SADB_FLUSH of the policies")),
-        SADB_SATYPE_AH
+        SADB_SATYPE_UNSPEC
+        | SADB_SATYPE_AH
         | SADB_SATYPE_ESP
         | SADB_X_SATYPE_IPIP
         | SADB_X_SATYPE_IPCOMP
@@ -777,7 +773,10 @@ pub(super) fn pfkeyv2_flush(satype: u8, rdomain: u32) -> Result<(), Errno> {
         _ => return Err(Errno::EINVAL),
     }
     net_locked(|net| {
-        // As the C, no answer of the walk is looked at: `pfkeyv2_sa_flush` never refuses.
+        // As the C, no answer of a walk is looked at: neither has anything to refuse.
+        if satype == SADB_SATYPE_UNSPEC {
+            let _ = spd_table_walk(net, rdomain, |net, ipo| pfkeyv2_policy_flush(net, ipo));
+        }
         let _ = tdb_walk(net, rdomain, |net, tdb, _last| {
             pfkeyv2_sa_flush(net, tdb, satype);
             Ok(())
@@ -967,11 +966,10 @@ pub(crate) mod tests {
     pub(crate) const TCP: u8 = SADB_X_SATYPE_TCPSIGNATURE;
     pub(crate) const ESP: u8 = SADB_SATYPE_ESP;
 
-    /// `EEXIST`, `ESRCH`, `EOPNOTSUPP` and `ENOSYS` in `sadb_msg_errno`.
+    /// `EEXIST`, `ESRCH` and `EOPNOTSUPP` in `sadb_msg_errno`.
     const E_EXIST: u8 = 17;
     pub(crate) const E_SRCH: u8 = 3;
     const E_OPNOTSUPP: u8 = 45;
-    const E_NOSYS: u8 = 78;
 
     /// A process of routing table 0 with one socket.
     pub(crate) struct Proc {
@@ -1298,13 +1296,12 @@ pub(crate) mod tests {
         p.echoed(p.msg(SADB_FLUSH, ESP));
         p.refused(p.msg(SADB_FLUSH, 3), Errno::EINVAL);
         p.refused(p.msg(SADB_FLUSH, 10), Errno::EINVAL);
-        // The flush of everything waits for the policies': nothing is touched.
-        let one = put_sa(0, ESP, 0x1000, B);
-        p.answered(p.msg(SADB_FLUSH, 0), p.answer(SADB_FLUSH, E_NOSYS, 0, &[]));
-        assert_eq!(spis(0), [0x1000]);
-        net_locked(|net| pfkeyv2_sa_flush(net, &one, 0));
+        // The flush of everything is of all the SAs, whatever their type.
+        for (satype, spi) in [(ESP, 0x1000), (TCP, 0x1001)] {
+            drop(put_sa(0, satype, spi, B));
+        }
+        p.echoed(p.msg(SADB_FLUSH, 0));
         assert!(spis(0).is_empty());
-        drop(one);
         empty(1);
         p.done();
     }

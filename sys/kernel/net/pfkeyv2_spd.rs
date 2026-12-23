@@ -175,7 +175,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pool::PR_NOWAIT;
-use hal::sync::netlock::NetReader;
+use hal::sync::netlock::{NetReader, NetWriter};
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::{
@@ -534,6 +534,16 @@ pub fn pfkeyv2_acquire<G: ProcGlue>(
     pfkeyv2_sendmessage(&wanted, &Mode::<G>::Registered(satype), ipo.ipo_rdomain)
 }
 
+/// `pfkeyv2_policy_flush(ipo, arg, tableid)`, for [`spd_table_walk`]: deletes the policy, and
+/// has the walk start over.
+pub(super) fn pfkeyv2_policy_flush(
+    net: &mut NetWriter<'_>,
+    ipo: &IpsecPolicy,
+) -> Result<(), Errno> {
+    ipsec_delete_policy(net, ipo)?;
+    Err(Errno::EAGAIN)
+}
+
 impl<G: ProcGlue> KeyEvents for PfkeyEvents<G> {
     fn expire(&self, net: &NetReader<'_>, tdb: &Tdb, exttype: u16) {
         let _ = pfkeyv2_expire::<G, _>(net, tdb, exttype);
@@ -565,14 +575,15 @@ mod tests {
 
     use hal::mem::pool::PoolArc;
     use sysdefs::net::pfkeyv2::{
-        SADB_IDENTTYPE_FQDN, SADB_REGISTER, SADB_X_ADDFLOW, SADB_X_ASKPOLICY, SADB_X_DELFLOW,
-        SADB_X_EXT_POLICY, SADB_X_EXT_PROTOCOL, SadbAddress, SadbIdent, SadbXPolicy,
+        SADB_FLUSH, SADB_IDENTTYPE_FQDN, SADB_REGISTER, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
+        SADB_X_DELFLOW, SADB_X_EXT_POLICY, SADB_X_EXT_PROTOCOL, SadbAddress, SadbIdent,
+        SadbXPolicy,
     };
 
     use super::super::pfkeyv2::tests::{drain, header};
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::super::pfkeyv2_sa::tests::{
-        A, B, E_SRCH, ESP, Proc, TCP, addr, addr_ext, empty, ext, put_sa, rdomain, sin,
+        A, B, E_SRCH, ESP, Proc, TCP, addr, addr_ext, empty, ext, put_sa, rdomain, sin, spis,
     };
     use super::*;
     use crate::net::unix::tests::{G, So, send};
@@ -1286,6 +1297,39 @@ mod tests {
             });
         }
         p.done();
+    }
+
+    /// `SADB_FLUSH` of every type takes the policies too, those of its routing domain, static
+    /// ones among them; of one type, no policy.
+    #[test]
+    fn a_flush_of_every_type_takes_the_policies() {
+        let p = Proc::new();
+        let flush = |satype: u8| p.msg(SADB_FLUSH, satype);
+        let fill = || {
+            for ask in [Ask::v4(OUT, 16), Ask::v4(IN, 24), Ask::v6(OUT, 6)] {
+                p.echoed(ask.add(&p));
+                p.echoed(rdomain(ask.add(&p), 1, 0));
+            }
+            p.echoed(Ask::v4(OUT, 24).with(STATIC).add(&p));
+            drop(put_sa(0, ESP, 0x1000, B));
+            drop(put_sa(0, TCP, 0x1001, B));
+        };
+        fill();
+        p.echoed(flush(ESP));
+        assert_eq!((policies(0).len(), spis(0)), (4, vec![0x1001]));
+        p.echoed(flush(0));
+        assert_eq!((policies(0).len(), spis(0)), (0, vec![]));
+        assert_eq!(policies(1).len(), 3);
+        // Nothing to flush is no error.
+        p.echoed(flush(0));
+        // The domain is the socket's.
+        let far = p.f.open(1);
+        let m = flush(0).build();
+        assert_eq!(send(p.f.p, &far, &m, 0), Ok(m.len()));
+        assert_eq!(drain(&p.f, &far), vec![m]);
+        assert!(policies(1).is_empty());
+        let Proc { f, so } = p;
+        f.done(vec![so, far]);
     }
 
     /// Of two flows of one address and two masks each is found by its own, whichever came first
