@@ -704,8 +704,9 @@ pub struct PfSrcNodeRun {
     pub expire: Cell<i32>,
 }
 
-/// `struct pf_threshold` as a source node's `conn_rate` runs it: written with no lock
-/// (`pf_add_threshold` on the packet path), relaxed words.
+/// `struct pf_threshold` as a source node's `conn_rate` and a rule's `pktrate` run it: written
+/// on the packet path (`pf_add_threshold`) with no lock, or under the state lock shared, so
+/// relaxed words; two packets at once may count as one, as in the C.
 #[derive(Default)]
 pub struct PfThresholdCell {
     /// `limit`.

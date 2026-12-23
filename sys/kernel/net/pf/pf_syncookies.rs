@@ -75,9 +75,14 @@
 //! - The recreated SYN's scale is passed as its window, and the SYN carries no window scale
 //!   option, since pf's segment builder has none to write (`pf_syncookies.c:370`): kept
 //!   (docs/OPENBSD_BUGS.md, 851). Only pf reads that SYN.
+//! - The scale is looked up with the flag that says there is one, so every scale is the table's
+//!   last, 8 (`pf_syncookies.c:329-333`): kept (858), for the same reason.
+//! - A new secret is stored before its slot is the current one, and `always` is the mode only
+//!   once there is one; the C draws it into a slot already in use (`pf_syncookies.c:131-133,
+//!   255-258`; 860).
 //! - The mark of a recreated SYN is its pf tag, whose value, 2, is also the id of the second
 //!   tag a ruleset names: such a SYN matches that rule's `tagged`, and a SYN that arrives with
-//!   a tag whose id has that bit is taken for a recreated one (`pf_syncookies.c:177, 373`):
+//!   a tag whose id has that bit is taken for a recreated one (`pf_syncookies.c:162, 372`):
 //!   kept, a verdict (docs/OPENBSD_BUGS.md, 852; asked of the user, U1). Both sites say so.
 //! - The cookies in flight never fall below zero when the timeout forgets them between a
 //!   check's test and its count; the C's counter wraps to 2^64 - 1 and the flood does not end
@@ -202,7 +207,7 @@ const PF_SYNCOOKIE_WSTAB: [u8; 8] = [0, 0, 1, 2, 4, 6, 7, 8];
 
 /// The slot of the current secret.
 fn oddeven() -> usize {
-    (PF_SYNCOOKIE_STATUS.oddeven.load(Ordering::Relaxed) & 1) as usize
+    (PF_SYNCOOKIE_STATUS.oddeven.load(Ordering::Acquire) & 1) as usize
 }
 
 /// `pf_syncookies_init`: at `pfattach`, the water marks and no cookies.
@@ -225,11 +230,12 @@ pub fn pf_syncookies_setmode(mode: u8) -> Result<(), Errno> {
     if PF_STATUS.syncookies_mode.get() == mode {
         return Ok(());
     }
-    PF_STATUS.syncookies_mode.set(mode);
     if mode == PF_SYNCOOKIES_ALWAYS {
+        // Before the mode, which has packets signed at once.
         pf_syncookie_newkey();
         PF_STATUS.syncookies_active.set(1);
     }
+    PF_STATUS.syncookies_mode.set(mode);
     Ok(())
 }
 
@@ -371,12 +377,13 @@ fn pf_syncookie_rotate(_arg: *mut c_void) {
 fn pf_syncookie_newkey() {
     let st = &PF_SYNCOOKIE_STATUS;
     let slot = oddeven() ^ 1;
-    st.oddeven.store(slot as u32, Ordering::Relaxed);
     PF_STATUS.syncookies_inflight[slot].set(0);
     let mut secret = [0u8; SIPHASH_KEY_LENGTH];
     arc4random_buf(&mut secret);
     st.key[slot].store_bytes(&secret);
     explicit_bzero(&mut secret);
+    // Release, with `oddeven`'s Acquire: who signs with this slot reads this secret.
+    st.oddeven.store(slot as u32, Ordering::Release);
     let _ = pin_static(&st.keytimeout).add_sec(PF_SYNCOOKIE_SECRET_LIFETIME);
 }
 
@@ -412,6 +419,7 @@ fn round_down<T: PartialOrd>(tab: &[T], v: T) -> usize {
 fn pf_syncookie_generate(pd: &PfPdesc<'_>, mss: u16) -> u32 {
     let cookie = PfSyncookie::new(
         oddeven(),
+        // Kept (OPENBSD_BUGS 858): with its flag, which is above the whole table.
         round_down(&PF_SYNCOOKIE_WSTAB, pf_get_wscale(pd)),
         round_down(&PF_SYNCOOKIE_MSSTAB, mss),
     );
@@ -656,9 +664,10 @@ mod tests {
                 (th.th_flags, ntohl(th.th_seq), th.th_ack),
                 (TH_SYN, 0xffff_ffff, 0)
             );
-            // 1480 is rounded down; the scale is in the window's place (851).
+            // 1480 is rounded down; the scale is in the window's place (851), and any scale is
+            // the table's last (858).
             assert_eq!(pf_get_mss(&again, 512), 1460);
-            assert_eq!((ntohs(th.th_win), pf_get_wscale(&again)), (6, 0));
+            assert_eq!((ntohs(th.th_win), pf_get_wscale(&again)), (8, 0));
             // That SYN is not answered with another cookie.
             again.m = Some(m);
             assert!(!pf_synflood_check(&again));

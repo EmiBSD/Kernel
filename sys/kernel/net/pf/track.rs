@@ -64,11 +64,10 @@
 //!   (`inp->inp_pf_sk`, `pf.c:1440-1462`, and `pf_state_key_link_inpcb`, `:1474`): the shape of
 //!   the pcb's word waits for the user (BRIEF-N8.7's U3), and with it the links' own run. Until
 //!   then no pcb names a key, and with none the C does what is here: it looks the key up.
-//! - A packet translated, its sequence numbers moved or its options changed, that cannot be
-//!   written for want of an mbuf is dropped, counted as `memory`: the C ignores `m_copyback`'s
-//!   error and sends it with its new addresses and its old ports (docs/OPENBSD_BUGS.md, 855).
-//!   The network header is written into a copy of the packet's own when another mbuf shares
-//!   its cluster, which the C changes under it.
+//! - A header is written into a copy of the packet's own when another mbuf shares its cluster;
+//!   the C changes the shared bytes. So a packet to translate, or whose sequence numbers move,
+//!   can want an mbuf that there is not, and is then dropped, counted as `memory`: the C's
+//!   `m_copyback` over bytes that were just read cannot fail (`pf.c:6252`).
 //! - An af-to state behind `synproxy state` gets the SYN and the ACK of the client's side
 //!   (`pf.c:6022, 6048`: the packet's family over the other family's addresses), and a UDP one
 //!   never sees its replies as replies, so it keeps the timeout of one packet: kept
@@ -1103,7 +1102,7 @@ mod tests {
 
     use hal::ds::owned::OwnedList;
     use hal::mem::pool::PR_NOWAIT;
-    use sysdefs::net::pfvar::{PF_SN_NONE, PFTM_TCP_FIRST_PACKET, PfAddr, PfRuleWire};
+    use sysdefs::net::pfvar::{PF_SN_NONE, PFRES_TS, PFTM_TCP_FIRST_PACKET, PfAddr, PfRuleWire};
     use sysdefs::net::socket::{AF_INET, AF_INET6};
     use sysdefs::netinet::tcp::TH_PUSH;
     use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
@@ -1113,11 +1112,13 @@ mod tests {
     use crate::net::pf::hdr::pf_setup_pdesc;
     use crate::net::pf::link::{pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
     use crate::net::pf::pd::testpd::{self, TCP, UDP, cksum, contents, ip, mbuf, port};
-    use crate::net::pf::pfvar::{PF_SN_ITEM_PL, PfRuleRef, PfSnHead, PfSnItem, PfiKifRef};
+    use crate::net::pf::pfvar::{
+        PF_SN_ITEM_PL, PF_STATE_SCRUB_PL, PfRuleRef, PfSnHead, PfSnItem, PfiKifRef,
+    };
     use crate::net::pf::pfvar_priv::{
         PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKeyRef, pf_lock, pf_state_read, testpf,
     };
-    use crate::net::pf::purge::teststate::{end_all, insert, none, remove};
+    use crate::net::pf::purge::teststate::{self, end_all, insert, none, remove};
     use crate::net::pf::src_node::{pf_insert_src_node, pf_remove_src_node};
     use crate::net::pf::state::{pf_alloc_state_key, pf_test_reset};
     use crate::netinet::in_pcb::testinet;
@@ -1462,7 +1463,8 @@ mod tests {
             (3000, 0)
         );
         let st = state_of(PF_IN, rule.clone(), &em0, 0, OwnedList::new());
-        insert(&st, made(&k), made(&k)).unwrap();
+        let sk = made(&k);
+        insert(&st, sk.clone(), sk).unwrap();
         let bytes = ip(AF_INET, TCP, &A4, &B4, &tcp(PA, PB, T::default()));
         let look = |dir| {
             let (_, mut pd) = pf_setup_pdesc(AF_INET, dir, Some(&em0), mbuf(&bytes, true), &mut 0);
@@ -1485,7 +1487,8 @@ mod tests {
             PFSTATE_INP_UNLINKED,
             OwnedList::new(),
         );
-        insert(&st, made(&k), made(&k)).unwrap();
+        let sk = made(&k);
+        insert(&st, sk.clone(), sk).unwrap();
         assert!(!look(PF_IN) && !look(PF_OUT));
         end_all();
     }
@@ -1495,7 +1498,8 @@ mod tests {
     /// gone once a key is found, and stays when none is.
     #[test]
     fn a_forwarded_packet_finds_its_key_by_the_one_it_came_in_by() {
-        let _s = setup();
+        // The network's fixture brings the mbufs' memory, which `setup` would hold too.
+        let _s = teststate::setup();
         let (_g, _p) = testinet::setup();
         let (em0, em1) = (testpf::TreeKif::new("em0"), testpf::TreeKif::new("em1"));
         let there = key(AF_INET, TCP, &A4, PA, &B4, PB);
@@ -1688,10 +1692,9 @@ mod tests {
             let c = Conn::established(af, 0);
             c.pass(true, fin(ack(1001, 5001)));
             c.pass(false, fin(b(5001, 1001)));
-            assert_eq!((c.tcp(), c.timeout()), ((C, C), PFTM_TCP_FIN_WAIT));
+            // Any ACK is the one of the other's FIN: what it acknowledges is not looked at.
+            assert_eq!((c.tcp(), c.timeout()), ((F, C), PFTM_TCP_FIN_WAIT));
             c.pass(true, ack(1002, 5002));
-            assert_eq!((c.tcp(), c.timeout()), ((C, F), PFTM_TCP_FIN_WAIT));
-            c.pass(false, b(5002, 1002));
             assert_eq!((c.tcp(), c.timeout()), ((F, F), PFTM_TCP_CLOSED));
             assert!(sent().is_empty());
         }
@@ -1847,7 +1850,7 @@ mod tests {
             c.set(TCPS_ESTABLISHED, TCPS_CLOSED);
             let t = T {
                 flags: TH_FIN | TH_ACK,
-                ..far(seq + MAXACKWINDOW as u32)
+                ..far(seq)
             };
             c.pass(true, t);
             assert_eq!(c.tcp(), (TCPS_CLOSING, TCPS_CLOSED));
@@ -1955,6 +1958,71 @@ mod tests {
         }
     }
 
+    /// A state that scrubs TCP keeps a record of each peer from its first segment, and what the
+    /// normaliser refuses is dropped in and out of the window; without memory for a record the
+    /// segment is dropped and the peer has not begun.
+    #[test]
+    fn a_scrubbed_connection_has_its_peers_records() {
+        let _s = setup();
+        let nout = PF_STATE_SCRUB_PL.nout();
+        let c = Conn::new(AF_INET, PFSTATE_SCRUB_TCP);
+        fail_pool("pfstscr", 1);
+        assert_eq!(c.track(false, syn_ack()), (PF_DROP, PFRES_MEMORY));
+        fail_pool("pfstscr", 0);
+        assert!(!c.st.dst.scrub.is_set());
+        assert_eq!(
+            (c.st.dst.seqlo.get(), c.tcp()),
+            (0, (TCPS_SYN_SENT, TCPS_CLOSED))
+        );
+
+        // `pf_create_state` makes the first peer's.
+        pf_normalize_tcp_init(
+            &c.pd(
+                true,
+                T {
+                    flags: TH_SYN,
+                    ..ack(1000, 0)
+                },
+            ),
+            &c.st.src,
+        )
+        .unwrap();
+        // B's timestamp, moved by its record from the next segment on.
+        const TS: [u8; 12] = [1, 1, 8, 10, 0, 0, 1, 0, 0, 0, 0, 0];
+        c.pass(
+            false,
+            T {
+                opts: &TS,
+                ..syn_ack()
+            },
+        );
+        let scrub = c.st.dst.scrub.get().unwrap();
+        assert_eq!((scrub.pfss_ttl.get(), scrub.pfss_tsval0.get()), (64, 256));
+        c.pass(true, ack(1001, 5001));
+        assert_eq!(PF_STATE_SCRUB_PL.nout(), nout + 2);
+
+        // Two timestamps in one segment are refused by the normaliser alone: in the window, and
+        // by the looser test.
+        const TWO: [u8; 20] = [8, 10, 0, 0, 1, 1, 0, 0, 0, 0, 8, 10, 0, 0, 1, 1, 0, 0, 0, 0];
+        let two = T {
+            opts: &TWO,
+            win: 600,
+            ..ack(5001, 1001)
+        };
+        let peers = c.peers();
+        assert_eq!(c.track(false, two), (PF_DROP, PFRES_TS));
+        c.set(TCPS_FIN_WAIT_2, TCPS_ESTABLISHED);
+        let far = T {
+            seq: 5001 + 60_000,
+            data: &[1],
+            ..two
+        };
+        assert_eq!(c.track(false, far), (PF_DROP, PFRES_TS));
+        assert_eq!(c.peers(), peers, "a segment refused moves nothing");
+        drop(c);
+        assert_eq!(PF_STATE_SCRUB_PL.nout(), nout);
+    }
+
     /// Sloppy tracking moves the states by the flags, whatever the numbers, and copes with
     /// seeing one side only.
     #[test]
@@ -1980,13 +2048,22 @@ mod tests {
             }
             assert_eq!(c.peers(), before, "no number is looked at");
         };
+        // A FIN of A's closes both sides: B's numbers are never kept, as if it were not seen
+        // (`pf.c:5949-5956`). One of B's closes its own alone, since A's first are the state's.
         run(&[
             (false, TH_SYN | TH_ACK, (E, S), PFTM_TCP_OPENING),
             (true, TH_ACK, (E, E), PFTM_TCP_ESTABLISHED),
-            (true, FIN, (C, E), PFTM_TCP_CLOSING),
-            (false, TH_ACK, (F, E), PFTM_TCP_CLOSING),
-            (false, FIN, (F, C), PFTM_TCP_FIN_WAIT),
+            (true, FIN, (C, C), PFTM_TCP_FIN_WAIT),
+            (false, TH_ACK, (F, C), PFTM_TCP_FIN_WAIT),
             (true, TH_ACK, (F, F), PFTM_TCP_CLOSED),
+        ]);
+        run(&[
+            (false, TH_SYN | TH_ACK, (E, S), PFTM_TCP_OPENING),
+            (true, TH_ACK, (E, E), PFTM_TCP_ESTABLISHED),
+            (false, FIN, (E, C), PFTM_TCP_CLOSING),
+            (true, TH_ACK, (E, F), PFTM_TCP_CLOSING),
+            (true, FIN, (C, F), PFTM_TCP_FIN_WAIT),
+            (false, TH_ACK, (F, F), PFTM_TCP_CLOSED),
         ]);
         // Only A's side is seen.
         run(&[
