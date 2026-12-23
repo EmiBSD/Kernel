@@ -147,7 +147,9 @@
 //!   progress for [`STALLED`] seconds are dropped, the idlest first ([`stalled`]: the beginning
 //!   of a record its client does not finish, or replies it does not take): both are bounded for
 //!   each connection (`NFS_MAXPACKET`), not for all of them. A timeout looks once a second while
-//!   there is a connection ([`nfsrv_timo`]).
+//!   there is a connection ([`nfsrv_timo`]). It ends them on the `softclock` thread, each under
+//!   its socket's lock and the net lock, so the machine's other timeouts that need a process
+//!   and the kernel lock wait for as many as one run ends: [`RELIEF_MAX`] at most.
 //! - No nfsd waits for a client (docs/OPENBSD_BUGS.md, row 1039): in the C a reply that finds
 //!   no room in a stream's send buffer keeps its nfsd in `sosend`, and those with the next
 //!   replies of that connection in `nfs_sndlock`, for as long as the client reads nothing.
@@ -2521,6 +2523,38 @@ mod tests {
             f();
             crate::net::mbuf::nmbclust_update(limit).expect("the limit");
             assert!(!sbchecklowmem());
+        }
+
+        #[test]
+        fn one_look_at_the_mbufs_ends_no_more_than_its_share() {
+            let fx = server();
+            let some = RELIEF_MAX as usize + 6;
+            let slps: Vec<NfssvcSockRef<G>> = (0..some)
+                .map(|i| {
+                    let fd = bound(&fx, SOCK_STREAM, PORT + 10 + i as u16);
+                    assert_eq!(addsock(&fx, fd, None), Ok(()));
+                    let slp = record(&sock_of(&fx, fd));
+                    // As nfsd(8) does.
+                    assert_eq!(sys_close(fx.user, fd), Ok(()));
+                    slp
+                })
+                .collect();
+            let long_ago = getuptime() - STALLED;
+            for s in &slps {
+                s.ns_rcv.update(|r| (r.ns_cc, r.since) = (4, long_ago));
+            }
+            let left = || slps.iter().filter(|s| serves(s)).count();
+            while_short(|| {
+                let start = std::time::Instant::now();
+                nfsrv_timo::<G>(ptr::null_mut());
+                std::println!("{RELIEF_MAX} connections ended in {:?}", start.elapsed());
+                assert_eq!(left(), 6);
+                nfsrv_timo::<G>(ptr::null_mut());
+                assert_eq!(left(), 0);
+            });
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            nfsd_leave(&n);
         }
 
         /// Sends from `acc` until neither its buffer nor its client's, which reads nothing,
