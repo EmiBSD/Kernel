@@ -12757,7 +12757,7 @@ notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's r
 rust = "sys/bsd/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs", "sys/kernel/netinet/ip_ipsp.rs"]
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2.rs"
@@ -12931,6 +12931,83 @@ lz = "sys/net/pfkeyv2.rs::keyunlock"
 native = []
 kind = "dropped"
 reason = "the drop of the guard Pkpcb::keylock returns (LockedPcb)"
+
+[[module]]
+rust = "sys/kernel/net/pfkeyv2_sa.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of the sysctl, whose pfkeyv2_sysctl is run C's; pfkeyv2_expire, which ip_ipsp's KeyEvents calls once run C implements it; FLUSH of every type (the policies first, run C) is a visible unported! arm"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
+native = ["sadb_x_getsproto"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
+native = ["pfkeyv2_getspi", "pfkeyv2_update", "pfkeyv2_add", "pfkeyv2_delete", "pfkeyv2_get_sa", "pfkeyv2_flush", "pfkeyv2_dump", "pfkeyv2_grpspis"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_newsa"
+native = ["new_sa"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::flow_all_or_none"
+native = ["check_sa_request"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::Pfkeyv2SysctlWalk"
+native = ["SysctlWalk"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sysctl_copyout"
+native = ["SysctlWalk::copyout"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_HARD"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_SOFT"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_CURRENT"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_LASTUSE"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_IDENTITY_SRC"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::IdentSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_IDENTITY_DST"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::IdentSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_ENCRYPTION_KEY"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_AUTHENTICATION_KEY"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"

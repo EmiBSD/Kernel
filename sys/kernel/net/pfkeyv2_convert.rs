@@ -542,7 +542,7 @@ impl Drop for PfkeyBuf {
 
 /// The socket address of an address extension as a `union sockaddr_union` (the C's
 /// `(union sockaddr_union *)(sadb_address + 1)`): its first bytes, at most the union's.
-fn sunion_of(a: &AddressExt<'_>) -> SockaddrUnion {
+pub(super) fn sunion_of(a: &AddressExt<'_>) -> SockaddrUnion {
     let mut u = SockaddrUnion::new();
     let src = a.sockaddr();
     let n = src.len().min(SIZEOF_SOCKADDR_IN6);
