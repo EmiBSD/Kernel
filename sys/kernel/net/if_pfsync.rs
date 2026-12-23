@@ -2527,7 +2527,7 @@ pub(crate) mod tests {
     use sysdefs::base::endian::{htonl, ntohl};
     use sysdefs::base::pod::AbiPod;
     use sysdefs::net::if_::IFF_CANTCHANGE;
-    use sysdefs::net::pfvar::{PF_SK_STACK, PfAddr};
+    use sysdefs::net::pfvar::{PF_SK_STACK, PFSTATE_ALLOWOPTS, PfAddr};
     use sysdefs::net::socket::{AF_INET, AF_INET6};
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
 
@@ -3562,7 +3562,7 @@ pub(crate) mod tests {
     fn a_state_starts_by_how_it_came() {
         let g = states();
         let (nosync, ack) = (PFSTATE_NOSYNC, PFSTATE_ACK);
-        let other = 0x0008;
+        let other = PFSTATE_ALLOWOPTS;
         for (proto, flags, how, want, left) in [
             (6, other, 0, NONE, other),
             (6, ack, 0, NONE, ack),
@@ -3765,6 +3765,7 @@ pub(crate) mod tests {
         for st in &v {
             assert_eq!((mark(st), PoolArc::count(st)), (NONE, 1));
         }
+        drop(v);
 
         // A full one: the state that did not fit is the first of the next.
         let v = g.bares((0..6).map(|i| 2 + 2 * i));
@@ -3842,9 +3843,10 @@ pub(crate) mod tests {
             assert!(s.s_tmo.pending() && s.s_task.pending() && s.s_send.pending());
             assert_ne!(mq_len(&s.s_sendq), 0);
         }
-        // The datagrams that wait are sent by their task, or freed when it is taken off.
+        // The softnets would send them while pfsync_down waits for the readers.
         for s in &g.sc.sc_slices {
             assert!(task_del(s.softnet(), &s.s_send));
+            assert!(task_del(s.softnet(), &s.s_task));
         }
         let before = sent(g.d);
         let out = MBUFPL.nout();
