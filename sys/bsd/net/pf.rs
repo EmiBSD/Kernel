@@ -11945,6 +11945,344 @@ mod tests {
         assert!((500..2_000).contains(&refused), "{refused}");
     }
 
+    /// A state of this copy and the kernel's, with the same numbers, for `diff_pf_test_state`.
+    struct DiffStates {
+        lz: &'static PfState,
+        ours: kernel::net::pf::pfvar_priv::PfStateRef,
+    }
+
+    impl DiffStates {
+        /// Of direction `dir`, `flags` and `rule`, with keys of `afs` (wire, stack), one for
+        /// both sides when `one`.
+        fn new(
+            r: &mut DiffRng,
+            (dir, proto, flags, one): (u8, u8, u16, bool),
+            afs: [SaFamily; 2],
+            rule: (&'static PfRule, &kernel::net::pf::pfvar::PfRuleRef),
+        ) -> Self {
+            use kernel::net::pf::pfvar as kv;
+            use kernel::net::pf::pfvar_priv as kp;
+            let lz = pf_pool_get::<PfState>(&PF_STATE_PL, PR_NOWAIT).unwrap();
+            refcnt_init(&lz.refcnt);
+            lz.rule.set_ptr(Some(rule.0));
+            lz.direction.set(dir);
+            lz.state_flags.set(flags);
+            let conf = kp::PfStateConf {
+                direction: dir,
+                tag: 5,
+                ..kp::PfStateConf::default()
+            };
+            lz.tag.set(5);
+            let kif = kv::PFI_KIF_PL.get_homed(PR_NOWAIT, || kv::PfiKif::new([0; 16]));
+            let h = kp::PfStateHandles {
+                rule: rule.1.clone(),
+                anchor: None,
+                natrule: None,
+                kif: kif.unwrap(),
+                match_rules: hal::ds::owned::OwnedList::new(),
+                src_nodes: hal::ds::owned::OwnedList::new(),
+            };
+            let ours = kp::PF_STATE_PL
+                .get_homed(PR_NOWAIT, || kp::PfState::new(conf, h, 0, flags))
+                .unwrap();
+            // Of another machine: the half-open connections are not theirs to count.
+            lz.creatorid.set(!PF_STATUS.hostid.get());
+            ours.creatorid
+                .set(!kernel::net::pf::pfvar::PF_STATUS.hostid.get());
+
+            let mut last = None;
+            for (i, af) in afs.into_iter().enumerate() {
+                let (sk, k) = match last {
+                    Some((sk, ref k)) if one => (sk, hal::mem::pool::PoolArc::clone(k)),
+                    _ => {
+                        let (addr, port) = ([r.addr(), r.addr()], [r.word(), r.word()]);
+                        let rdomain = (r.next() % 3) as u16;
+                        let sk = pf_alloc_state_key(PR_NOWAIT).unwrap();
+                        for n in 0..2 {
+                            sk.addr[n].set(addr[n]);
+                            sk.port[n].set(port[n]);
+                        }
+                        (sk.af.set(af), sk.proto.set(proto), sk.rdomain.set(rdomain));
+                        let k = kp::PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
+                            kp::PfStateKey::new(addr, port, rdomain, 0, af, proto)
+                        });
+                        (sk, k.unwrap())
+                    }
+                };
+                lz.key[i].set(Some(sk));
+                assert!(ours.key[i].set(k.clone()).is_ok());
+                last = Some((sk, k));
+            }
+
+            let modulated = r.next().is_multiple_of(3);
+            for (n, (l, o)) in [(&lz.src, &ours.src), (&lz.dst, &ours.dst)]
+                .into_iter()
+                .enumerate()
+            {
+                let state = match r.next() % 24 {
+                    0 if n == 0 => PF_TCPS_PROXY_SRC,
+                    1 if n == 0 => PF_TCPS_PROXY_DST,
+                    2..=8 => TCPS_SYN_SENT as u8,
+                    9..=15 => TCPS_ESTABLISHED as u8,
+                    _ => [0, 6, 9, 10, 1, 2][r.next() as usize % 6],
+                };
+                let lo = if r.next().is_multiple_of(6) {
+                    0
+                } else {
+                    r.next() as u32 | 1
+                };
+                let hi = match r.next() % 8 {
+                    0 if n == 0 => 1,
+                    _ => lo.wrapping_add((r.next() % 70_000) as u32).max(2),
+                };
+                let ws = match r.next() % 2 {
+                    0 => 0,
+                    _ => PF_WSCALE_FLAG | (r.next() % 15) as u8,
+                };
+                let diff = if modulated { r.next() as u32 | 1 } else { 0 };
+                let (win, mss) = (r.word(), r.word());
+                (l.state.set(state), o.state.set(state));
+                (l.seqlo.set(lo), o.seqlo.set(lo));
+                (l.seqhi.set(hi), o.seqhi.set(hi));
+                (l.seqdiff.set(diff), o.seqdiff.set(diff));
+                (l.max_win.set(win), o.max_win.set(win));
+                (l.wscale.set(ws), o.wscale.set(ws));
+                (l.mss.set(mss), o.mss.set(mss));
+            }
+            Self { lz, ours }
+        }
+
+        /// A TCP segment of the first peer (`fwd`) or of the other, about the numbers that the
+        /// two have.
+        fn segment(&self, r: &mut DiffRng, fwd: bool) -> Vec<u8> {
+            let (mut src, mut dst) = (&self.lz.src, &self.lz.dst);
+            if !fwd {
+                (src, dst) = (dst, src);
+            }
+            let near = |r: &mut DiffRng| -> u32 {
+                let win = u32::from(src.max_win.get());
+                match r.next() % 10 {
+                    0..=3 => 0,
+                    4 => 1,
+                    5 => 0u32.wrapping_sub(1),
+                    6 => win,
+                    7 => 0u32.wrapping_sub(win),
+                    8 => ((r.next() % 140_000) as u32).wrapping_sub(70_000),
+                    _ => r.next() as u32,
+                }
+            };
+            let opts: &[u8] = match r.next() % 4 {
+                0 => &[1, 1, 5, 10, 1, 2, 3, 4, 5, 6, 7, 8],
+                1 => &[1, 3, 3, 7],
+                _ => &[],
+            };
+            let data = std::vec![7u8; [0, 0, 1, 20][r.next() as usize % 4]];
+            let mut s = diff_segment(r, opts, &data);
+            let from = if r.next().is_multiple_of(4) {
+                src.seqhi.get()
+            } else {
+                src.seqlo.get()
+            };
+            let seq = from.wrapping_add(near(r));
+            // What pf made the other's numbers, or asks to be acknowledged.
+            let to = match r.next() % 4 {
+                0 => dst.seqhi.get().wrapping_add(1),
+                1 => src.seqhi.get().wrapping_add(1),
+                _ => dst.seqlo.get().wrapping_add(dst.seqdiff.get()),
+            };
+            let ack = to.wrapping_add(near(r));
+            s[4..8].copy_from_slice(&seq.to_be_bytes());
+            s[8..12].copy_from_slice(&ack.to_be_bytes());
+            s[13] = match r.next() % 16 {
+                0..=5 => TH_ACK,
+                6..=7 => TH_SYN,
+                8..=9 => TH_SYN | TH_ACK,
+                10..=11 => TH_FIN | TH_ACK,
+                12 => TH_RST,
+                13 => TH_RST | TH_ACK,
+                _ => r.next() as u8 & 0x3f,
+            };
+            s
+        }
+
+        /// The numbers of the two peers and the timeout, of this copy's state and the
+        /// kernel's.
+        fn words(&self) -> [Vec<u32>; 2] {
+            let (mut lz, mut ours) = (Vec::new(), Vec::new());
+            for (l, o) in [
+                (&self.lz.src, &self.ours.src),
+                (&self.lz.dst, &self.ours.dst),
+            ] {
+                lz.extend([l.seqlo.get(), l.seqhi.get(), l.seqdiff.get()]);
+                lz.extend([u32::from(l.max_win.get()), u32::from(l.mss.get())]);
+                lz.extend([l.state.get(), l.wscale.get()].map(u32::from));
+                ours.extend([o.seqlo.get(), o.seqhi.get(), o.seqdiff.get()]);
+                ours.extend([u32::from(o.max_win.get()), u32::from(o.mss.get())]);
+                ours.extend([o.state.get(), o.wscale.get()].map(u32::from));
+            }
+            lz.push(u32::from(self.lz.timeout.get()));
+            ours.push(u32::from(self.ours.timeout()));
+            [lz, ours]
+        }
+
+        fn free(self) {
+            let [a, b] = [0, 1].map(|i| self.lz.key[i].get().unwrap());
+            pf_pool_put(&PF_STATE_KEY_PL, a);
+            if !ptr::eq(a, b) {
+                pf_pool_put(&PF_STATE_KEY_PL, b);
+            }
+            pf_pool_put(&PF_STATE_PL, self.lz);
+        }
+    }
+
+    /// The packets pf sent since the last call, with their marks; an IPv4 id is random.
+    fn diff_sent() -> Vec<(Vec<u8>, u16, u8, u32)> {
+        let mut v = Vec::new();
+        for mut ml in [
+            kernel::netinet::ip_input::ip_send_test_take(),
+            kernel::netinet6::ip6_input::ip6_send_test_take(),
+        ] {
+            while let Some(m) = kernel::net::mbuf::ml_dequeue(&mut ml) {
+                let mut b = diff_bytes(&m);
+                if b[0] >> 4 == 4 {
+                    b[4..6].fill(0);
+                    b[10..12].fill(0);
+                }
+                let h = m.m_pkthdr();
+                v.push((b, h.pf.tag.get(), h.pf.flags.get(), h.ph_rtableid.get()));
+            }
+        }
+        v
+    }
+
+    /// Packets of random states: TCP tracked in full, sloppily and behind synproxy, UDP and
+    /// another protocol; translated, to the other family too, or not. The verdict, its reason,
+    /// the peers' numbers, the timeout, the packet and what pf sends are the same. A modulator
+    /// that would be random is not left to choose.
+    #[test]
+    fn diff_pf_test_state() {
+        use kernel::net::pf::pfvar as kv;
+        use kernel::net::pf::track::pf_test_state as ours_test;
+        let (_g, _t, _ifp) = setup();
+        kv::pf_pools_init().unwrap();
+        kernel::net::pf::pfvar_priv::pf_state_pools_init().unwrap();
+        // Made already by an earlier test.
+        let _ = kv::PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif");
+        kernel::netinet::ip_id::ip_randomid_init();
+        drop(diff_sent());
+
+        let mut wire = sysdefs::net::pfvar::PfRuleWire::zeroed();
+        wire.return_ttl = 33;
+        let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
+        let handles = kv::PfRuleHandles {
+            src: kv::PfAddrHandle::None,
+            dst: kv::PfAddrHandle::None,
+            nat: none(),
+            rdr: none(),
+            route: none(),
+            kif: None,
+            rcv_kif: None,
+            anchor: None,
+            overload_tbl: None,
+        };
+        let rule = kv::PF_RULE_PL
+            .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
+            .unwrap();
+        let mut lz_rule = Box::new(PfRule::zeroed());
+        lz_rule.return_ttl = 33;
+        let lz_rule: &'static PfRule = Box::leak(lz_rule);
+
+        let mut r = DiffRng(16);
+        let mut verdicts = std::collections::BTreeMap::<(u8, u16), u32>::new();
+        let (mut answers, mut reused) = (0, 0);
+        for round in 0..40_000 {
+            let af = [AF_INET, AF_INET6][round % 2];
+            let other = if af == AF_INET { AF_INET6 } else { AF_INET };
+            let proto = [6u8, 6, 6, 6, 6, 6, 17, 47][r.next() as usize % 8];
+            let afto = r.next().is_multiple_of(5);
+            let dir = if afto {
+                PF_IN
+            } else {
+                [PF_IN, PF_OUT][r.next() as usize % 2]
+            };
+            let one = !afto && r.next().is_multiple_of(2);
+            let flags = if r.next().is_multiple_of(4) {
+                PFSTATE_SLOPPY
+            } else {
+                0
+            };
+            let mut afs = [af, af];
+            if afto {
+                afs[r.next() as usize % 2] = other;
+            }
+            let sts = DiffStates::new(&mut r, (dir, proto, flags, one), afs, (lz_rule, &rule));
+            for step in 0..3 {
+                let way = if afto {
+                    PF_IN
+                } else {
+                    [PF_IN, PF_OUT][r.next() as usize % 2]
+                };
+                let fwd = (way == dir) != (afto && afs[0] != af);
+                let mut pay = sts.segment(&mut r, fwd);
+                if proto == 17 {
+                    let len = pay.len() as u16;
+                    pay[4..6].copy_from_slice(&len.to_be_bytes());
+                }
+                let b = diff_packet(&mut r, af, proto, &pay);
+                let Some(mut pd) = diff_lz_pd(&b, af, way) else {
+                    continue;
+                };
+                pd.rdomain = (r.next() % 3) as u16;
+                let mut kd = diff_kernel_pd(&mut pd);
+                (kd.sidx, kd.didx, kd.p_len) = (pd.sidx, pd.didx, pd.p_len);
+                let what = std::format!("round {round} step {step}: {af} {proto} {afto} {flags}");
+
+                refcnt_take(&sts.lz.refcnt);
+                let (mut lz_st, mut lz_why) = (Some(sts.lz), 0);
+                let lz = pf_test_state(&mut pd, &mut lz_st, &mut lz_why);
+                let lz_sent = diff_sent();
+                let (mut st, mut why) = (Some(sts.ours.clone()), 0);
+                let ours = ours_test(&mut kd, &mut st, &mut why);
+                assert_eq!((ours, why), (lz, lz_why), "{what}");
+                assert_eq!(st.is_some(), lz_st.is_some(), "{what}");
+                assert_eq!(diff_sent(), lz_sent, "{what}");
+                let [lz_words, words] = sts.words();
+                assert_eq!(words, lz_words, "{what}");
+                let n = kd.hdr.bytes().len();
+                assert_eq!(kd.hdr.bytes(), &pd.hdr_bytes()[..n], "{what}");
+                assert_eq!((kd.naf, kd.destchg), (pd.naf, pd.destchg), "{what}");
+                assert_eq!((kd.nsaddr, kd.ndaddr), (pd.nsaddr, pd.ndaddr), "{what}");
+                let (m, lz_m) = (kd.m.as_ref().unwrap(), pd.m.unwrap());
+                assert_eq!(diff_bytes(m), diff_bytes(lz_m), "{what}");
+                let table = |m: &Mbuf| m.m_pkthdr().ph_rtableid.get();
+                assert_eq!(table(m), table(lz_m), "{what}");
+                crate::kern::uipc_mbuf::m_freem(Some(lz_m));
+
+                *verdicts.entry((lz, lz_why)).or_default() += 1;
+                answers += lz_sent.len();
+                if lz_st.is_none() {
+                    reused += 1;
+                    break;
+                }
+                let _ = refcnt_rele(&sts.lz.refcnt);
+            }
+            sts.free();
+        }
+        // Each of them was met: the passes, the translations to the other family, the bad
+        // segments and synproxy's drops.
+        for k in [
+            (PF_PASS, 0),
+            (PF_AFRT, 0),
+            (PF_DROP, 0),
+            (PF_DROP, PFRES_BADSTATE),
+            (PF_DROP, PFRES_SYNPROXY),
+            (PF_SYNPROXY_DROP, PFRES_SYNPROXY),
+        ] {
+            assert!(verdicts.get(&k).is_some_and(|&n| n > 100), "{verdicts:?}");
+        }
+        assert!(answers > 1000 && reused > 100, "{answers} {reused}");
+    }
+
     /// The network test lock with fresh memory, the process tables and pf attached, and one
     /// interface `pf6test0` attached to pf.
     fn setup() -> (
