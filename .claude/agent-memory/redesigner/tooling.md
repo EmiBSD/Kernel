@@ -855,3 +855,4 @@ metadata:
 - `cargo check --tests` alone hides an import that only the tests use now: check the lib without `--tests` (or the aarch64 target) too after a line goes from kernel code (N8.7).
 - The guard hook reads a whole command line: `just fmt` beside a `grep` of `reference/` in one Bash call is refused as formatting the reference tree; put them in two calls.
 - docs/OPENBSD_BUGS.md's next free number is a race between open branches: grep every `n8/*` branch's copy (`git show <branch>:docs/OPENBSD_BUGS.md`) before writing it in a commit message, which cannot be amended.
+- Ending one's own hold script: kill the script first, then look for what it left (`ps` by working directory), since a step may start between listing the children and the kill (N8.7).

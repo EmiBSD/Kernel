@@ -598,6 +598,8 @@ pub(crate) mod tests {
     /// from it.
     pub(crate) fn setup_net() -> MutexGuard<'static, ()> {
         let guard = crate::kern::uipc_mbuf::tests::setup();
+        // Before any hash is kept: a pcb's flow, a state's key.
+        kernel::testutil::stoeplitz_key();
         ifinit();
         // A fresh index map, no interfaces or groups from earlier tests (the kernel's), nor pf
         // kifs (pfi_attach_ifgroup).

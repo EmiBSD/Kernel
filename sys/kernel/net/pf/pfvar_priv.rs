@@ -1307,6 +1307,9 @@ pub(crate) mod testpf {
     pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
         let turn = crate::testutil::memory();
         crate::testutil::install();
+        // The states' keys keep their hash: another test's draw between two of them would part
+        // what one key joins.
+        crate::testutil::stoeplitz_key();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
         pfi_test_reset();
