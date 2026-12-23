@@ -104,7 +104,7 @@
 //! What `pfsync(4)` receives: the input half of `net/if_pfsync.c`. A datagram is a header and
 //! a run of subheaders, each with the messages of one action behind it; the checks of the
 //! datagram and of a subheader are here, and what the messages do to this machine's bulk
-//! request and to its IPsec SAs.
+//! request, to pf's states and to its IPsec SAs.
 //!
 //! Upstream: sys/net/if_pfsync.h @ 3ce1f3f79392
 //! Upstream: sys/net/if_pfsync.c @ 3ce1f3f79392
@@ -115,12 +115,18 @@
 //! table yet.
 //!
 //! ## Deviations
-//! - The actions on pf's states (`CLR`, `INS_ACK`, `UPD_C`, `UPD_REQ`, `DEL`, `DEL_C`, `INS`,
-//!   `UPD`) have no row in [`PFSYNC_ACTS`]: their messages are stepped over, as the C steps
-//!   over those of an action it has no function for. The next runs of N8.5j write them, before
-//!   anything calls this.
+//! - `INS_ACK` has no row in [`PFSYNC_ACTS`]: its messages are stepped over, as the C steps
+//!   over those of an action it has no function for, and what a peer says of a state does not
+//!   let its first packet go (`pfsync_deferred`). Both come with the deferrals, N8.5j's run C,
+//!   before anything calls this.
+//! - An update of a state that is not here is looked at as an insert is before it is inserted;
+//!   the C lets a direction and an address family by that it refuses in an insert
+//!   (docs/OPENBSD_BUGS.md, row 767).
+//! - The states a compressed update speaks of that are not here are all asked for, or none
+//!   without memory, which is counted once each; the C may lose the ones it had noted with the
+//!   next one, and counts some lacks of memory twice and one not at all (row 766).
 //! - A bulk update's status without a message (`count` 0) does nothing; the C reads one all the
-//!   same (docs/OPENBSD_BUGS.md, row 745).
+//!   same (row 745).
 //! - A header whose length does not cover the header itself is a bad length; the C goes on
 //!   with a negative one (row 746).
 //! - An SA's address is compared up to the 28 bytes a message has, whatever `sa_len` it says
@@ -136,37 +142,65 @@
 //!   value (nothing on the wire is aligned).
 //! - `pfsync_acts[]` stays an array of plain functions with their message's length, indexed by
 //!   a byte of the wire (docs/ZERO_UNSAFE.md 0.11); an action without a function has no row.
+//! - `pfsync_in_clr`'s walk of the state list for each message, with the interface looked up ->
+//!   one walk, on which each state is held against the messages, the interface by its name.
+//! - `pfsync_in_upd` and `pfsync_in_upd_c`'s judgement of a state's two sides, `pfsync_upd_tcp`
+//!   and the rest of `pfsync_in_updates` -> [`pfsync_upd_peer`], one side.
+//! - The request for states that grows by `m_prepend` -> [`UpdReqs`], a buffer with room for
+//!   all that one datagram may ask, filled from its end: the wire's order is the C's.
 //! - `pfsync_input` returned the packet for its caller to free, or `NULL` -> it takes it.
 //!
 //! **Cost against the C**: the same: per datagram one read section, one reference and at most
-//! one copy a message to make it contiguous; per SA one lookup and its mutex.
+//! one copy a message to make it contiguous; per SA one lookup and its mutex; per state one
+//! lookup under the state lock, as the C's, and its message copied out. `CLR` holds the state
+//! lock over its messages, which the C lets go between two of them, and takes a reference of
+//! each state it ends.
 
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
 
 use hal::mem::pod;
+use hal::mem::pool::PoolArc;
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::smr;
-use sysdefs::base::endian::{betoh64, ntohl, ntohs};
+use sysdefs::base::endian::{betoh64, htons, ntohl, ntohs};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::if_pfsync::{
-    PFSYNC_ACT_BUS, PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_BUS_END, PFSYNC_BUS_START,
-    PFSYNC_DFLTTL, PFSYNC_VERSION, PfsyncBus, PfsyncHeader, PfsyncSubheader, PfsyncTdb,
+    PFSYNC_ACT_BUS, PFSYNC_ACT_CLR, PFSYNC_ACT_DEL, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS,
+    PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ,
+    PFSYNC_BUS_END, PFSYNC_BUS_START, PFSYNC_DFLTTL, PFSYNC_VERSION, PfsyncBus, PfsyncClr,
+    PfsyncDelC, PfsyncHeader, PfsyncSubheader, PfsyncTdb, PfsyncUpdC, PfsyncUpdReq,
+};
+use sysdefs::net::pfvar::{
+    PF_OUT, PF_SK_WIRE, PF_TCPS_PROXY_DST, PF_TCPS_PROXY_SRC, PFSTATE_NOSYNC, PFTM_MAX,
+    PfsyncState, PfsyncStatePeer,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::IPPROTO_DONE;
+use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_TCP};
 use sysdefs::netinet::ip::Ip;
 use sysdefs::netinet::ip_ipsp::{SPI_RESERVED_MAX, SockaddrUnion};
 
 use crate::base::log::LOG_WARNING;
 use crate::net::if_pfsync::{
-    PFSYNCIF, Pfsync, PfsyncBulkReqEvent, PfsyncCounters, pfsync_bulk_req_evt, pfsyncstat_inc,
+    PFSYNC_MINPKT, PFSYNCIF, Pfsync, PfsyncBulkReqEvent, PfsyncCounters, pfsync_bulk_req_evt,
+    pfsync_bulk_snd_start, pfsync_bytes, pfsync_encap, pfsync_mbuf, pfsync_sendout,
+    pfsync_update_state, pfsync_update_state_req, pfsyncstat_inc,
 };
 use crate::net::if_var::{IfCounters, counters_pkt};
 use crate::net::mbuf::{MbufBox, m_adj, m_pullup};
+use crate::net::pf::export::{PFSYNC_SI_PFSYNC, pf_state_import, pf_state_peer_ntoh};
+use crate::net::pf::pf_norm::pf_state_scrub_get;
 use crate::net::pf::pf_ruleset::dpfprintf;
-use crate::net::pf::pfvar::PF_STATUS;
+use crate::net::pf::pfvar::{PF_STATUS, PfStatePeer, cstr};
+use crate::net::pf::pfvar_priv::{
+    PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATE_LIST_RWL, PfStateRef, pf_lock, pf_state_read,
+};
+use crate::net::pf::purge::pf_remove_state;
+use crate::net::pf::state::pf_find_state_byid;
 use crate::netinet::ip_ipsp::gettdb;
+use crate::netinet::tcp_seq::seq_gt;
+use crate::time::tc::getuptime;
 
 /// The messages behind a subheader: `count` of `mlen` bytes each, and no byte more.
 #[derive(Clone, Copy)]
@@ -182,6 +216,11 @@ impl<'a> Msgs<'a> {
     /// is less than `min`.
     fn new(bytes: &'a [u8], mlen: usize, count: usize, min: usize) -> Option<Self> {
         (mlen != 0 && mlen >= min && bytes.len() == mlen * count).then_some(Self { bytes, mlen })
+    }
+
+    /// `count`.
+    fn count(self) -> usize {
+        self.bytes.len() / self.mlen
     }
 
     /// Each message's structure, copied out; what a newer peer says after it is not looked at.
@@ -203,9 +242,37 @@ struct PfsyncAct {
 /// `pfsync_acts[]`, by action.
 static PFSYNC_ACTS: [Option<PfsyncAct>; PFSYNC_ACT_MAX as usize] = {
     let mut acts = [const { None }; PFSYNC_ACT_MAX as usize];
+    acts[PFSYNC_ACT_CLR as usize] = Some(PfsyncAct {
+        input: pfsync_in_clr,
+        len: size_of::<PfsyncClr>(),
+    });
+    acts[PFSYNC_ACT_UPD_C as usize] = Some(PfsyncAct {
+        input: pfsync_in_upd_c,
+        len: size_of::<PfsyncUpdC>(),
+    });
+    acts[PFSYNC_ACT_UPD_REQ as usize] = Some(PfsyncAct {
+        input: pfsync_in_ureq,
+        len: size_of::<PfsyncUpdReq>(),
+    });
+    acts[PFSYNC_ACT_DEL as usize] = Some(PfsyncAct {
+        input: pfsync_in_del,
+        len: size_of::<PfsyncState>(),
+    });
+    acts[PFSYNC_ACT_DEL_C as usize] = Some(PfsyncAct {
+        input: pfsync_in_del_c,
+        len: size_of::<PfsyncDelC>(),
+    });
     acts[PFSYNC_ACT_BUS as usize] = Some(PfsyncAct {
         input: pfsync_in_bus,
         len: size_of::<PfsyncBus>(),
+    });
+    acts[PFSYNC_ACT_INS as usize] = Some(PfsyncAct {
+        input: pfsync_in_ins,
+        len: size_of::<PfsyncState>(),
+    });
+    acts[PFSYNC_ACT_UPD as usize] = Some(PfsyncAct {
+        input: pfsync_in_upd,
+        len: size_of::<PfsyncState>(),
     });
     acts[PFSYNC_ACT_TDB as usize] = Some(PfsyncAct {
         input: pfsync_in_tdb,
@@ -383,6 +450,288 @@ fn pfsync_input(m: MbufBox, ttl: u8, hlen: i32, net: &NetHeld<'_>) {
     sc.sc_refs.rele_wake();
 }
 
+/// `pfsync_in_clr(sc, buf, len, count)`: the states of a creator, on an interface or on any,
+/// are gone, as many as there were when the message was read. Nobody is told of it.
+fn pfsync_in_clr(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    let links = PF_STATE_LIST_RWL.read();
+
+    // get a view of the state list
+    let span = PF_STATE_LIST.span(&links, &mut PF_STATE_LIST_MTX.lock());
+
+    let mut pf = pf_lock();
+    let mut w = pf.state_write();
+    for st in span {
+        let creatorid = st.creatorid.get();
+        let cleared = msgs.iter::<PfsyncClr>().any(|clr| {
+            let name = cstr(&clr.ifname);
+            clr.creatorid == creatorid && (name.is_empty() || name == cstr(&st.kif.pfik_name))
+        });
+        // Every state is an item of `PF_STATE_PL`, which is recorded.
+        if cleared && let Some(st) = PoolArc::from_ref(&*st) {
+            st.or_state_flags(&w, PFSTATE_NOSYNC);
+            pf_remove_state(&mut w, &st);
+        }
+    }
+}
+
+/// Whether the peers of a state are ones that pf has: the checks of a peer's update.
+fn peers_ok(timeout: u8, src: &PfsyncStatePeer, dst: &PfsyncStatePeer) -> bool {
+    usize::from(timeout) < PFTM_MAX
+        && src.state <= PF_TCPS_PROXY_DST
+        && dst.state <= PF_TCPS_PROXY_DST
+}
+
+/// Whether a state is one that may be here: the checks of a peer's insert.
+fn image_ok(sp: &PfsyncState) -> bool {
+    let known = |af| af == AF_INET || af == AF_INET6;
+    let key = sp.key;
+    let (af1, af2) = (key[0].af, key[1].af);
+
+    peers_ok(sp.timeout, &{ sp.src }, &{ sp.dst })
+        && sp.direction <= PF_OUT
+        && ((af1 == 0 && af2 == 0) || (known(af1) && known(af2)))
+        && known(sp.af)
+}
+
+/// `pfsync_in_ins(sc, buf, len, count)`: a peer's new states.
+fn pfsync_in_ins(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    let mut pf = pf_lock();
+    for sp in msgs.iter::<PfsyncState>() {
+        // check for invalid values
+        if !image_ok(&sp) {
+            pfsyncstat_inc(PfsyncCounters::PfsyncsBadval);
+            continue;
+        }
+
+        if pf_state_import(&mut pf, &sp, PFSYNC_SI_PFSYNC) == Err(Errno::ENOMEM) {
+            // drop out, but process the rest of the actions
+            break;
+        }
+    }
+}
+
+/// The state of `id` and `creatorid`, as a peer names it, with a reference.
+fn pfsync_find_state(id: u64, creatorid: u32) -> Option<PfStateRef> {
+    let r = pf_state_read();
+    pf_find_state_byid(&*r, id, creatorid).and_then(PoolArc::from_ref)
+}
+
+/// `pfsync_upd_tcp`'s and `pfsync_in_updates`' judgement of one side of a state: what the peer
+/// says of it is taken, or it is stale (`true`). A state never goes backwards, but for a TCP
+/// one out of the SYN proxy (`proxy`, on the side that opened it); neither does the sequence
+/// window of a TCP one.
+fn pfsync_upd_peer(tcp: bool, proxy: bool, ours: &PfStatePeer, theirs: &PfsyncStatePeer) -> bool {
+    let (o, t) = (ours.state.get(), theirs.state);
+    let from_proxy = proxy && o >= PF_TCPS_PROXY_SRC && t < PF_TCPS_PROXY_SRC;
+    let stale =
+        (o > t && !from_proxy) || (tcp && o == t && seq_gt(ours.seqlo.get(), ntohl(theirs.seqlo)));
+
+    if !stale {
+        pf_state_peer_ntoh(theirs, ours);
+    }
+    stale
+}
+
+/// `pfsync_in_updates(sc, st, src, dst, timeout)`: what a peer says of a state that is here.
+/// A peer that is behind is told so.
+fn pfsync_in_updates(st: &PfStateRef, src: &PfsyncStatePeer, dst: &PfsyncStatePeer, timeout: u8) {
+    let peers = [(&st.src, src), (&st.dst, dst)];
+
+    // Without the memory a side needs, the update is as if it had not come.
+    let mut scrubs = [None, None];
+    for (new, (ours, theirs)) in scrubs.iter_mut().zip(peers) {
+        if theirs.scrub.scrub_flag != 0 && !ours.scrub.is_set() {
+            *new = pf_state_scrub_get();
+            if new.is_none() {
+                return;
+            }
+        }
+    }
+
+    let stale = {
+        let g = st.mtx_enter();
+
+        // attach the scrub memory if needed
+        for (new, (ours, _)) in scrubs.iter_mut().zip(peers) {
+            if let Some(scrub) = new.take() {
+                // One that got it meanwhile keeps it; this goes back without the mutex.
+                *new = ours.scrub.set(scrub).err();
+            }
+        }
+
+        let tcp = st.key[PF_SK_WIRE]
+            .get()
+            .is_some_and(|k| i32::from(k.proto) == IPPROTO_TCP);
+        let stale = [
+            pfsync_upd_peer(tcp, tcp, &st.src, src),
+            pfsync_upd_peer(tcp, false, &st.dst, dst),
+        ];
+
+        let now = getuptime();
+        st.sync.time.set(now);
+        if stale != [true; 2] {
+            st.expire.set(now as i32);
+            g.update_timeout(timeout);
+        }
+
+        stale
+    };
+
+    if stale != [false; 2] {
+        pfsyncstat_inc(PfsyncCounters::PfsyncsStale);
+        pfsync_update_state(st);
+    }
+}
+
+/// `pfsync_in_upd(sc, buf, len, count)`: a peer's states, whole, as they are now.
+fn pfsync_in_upd(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    for sp in msgs.iter::<PfsyncState>() {
+        let (src, dst) = (sp.src, sp.dst);
+
+        // check for invalid values
+        if !peers_ok(sp.timeout, &src, &dst) {
+            pfsyncstat_inc(PfsyncCounters::PfsyncsBadval);
+            continue;
+        }
+
+        if let Some(st) = pfsync_find_state(sp.id, sp.creatorid) {
+            pfsync_in_updates(&st, &src, &dst, sp.timeout);
+            continue;
+        }
+
+        // insert the update: the C asks less of it than of an insert (row 767).
+        if !image_ok(&sp) {
+            pfsyncstat_inc(PfsyncCounters::PfsyncsBadval);
+            continue;
+        }
+        if pf_state_import(&mut pf_lock(), &sp, PFSYNC_SI_PFSYNC).is_err() {
+            pfsyncstat_inc(PfsyncCounters::PfsyncsBadstate);
+        }
+    }
+}
+
+/// The states a peer spoke of that are not here, in the packet that asks it for them. They go
+/// in from the packet's end to its start, as the C's `m_prepend`s put them.
+struct UpdReqs {
+    /// The packet, with room for a request of each state the peer spoke of.
+    m: MbufBox,
+    /// Where the last request put in starts.
+    at: usize,
+}
+
+impl UpdReqs {
+    /// `pfsync_upd_req_init(sc, count)`: a packet with room for `count`, which came in one
+    /// datagram and take less room here; `None` without memory.
+    fn new(count: usize) -> Option<Self> {
+        let len = size_of::<PfsyncSubheader>() + size_of::<PfsyncUpdReq>() * count;
+        let m = pfsync_mbuf(len, PFSYNC_MINPKT)?;
+        Some(Self { m, at: len })
+    }
+
+    /// `v` before what there is.
+    fn prepend<T: AbiPod>(&mut self, v: &T) {
+        self.at -= size_of::<T>();
+        let _ = pod::put(pfsync_bytes(&mut self.m), self.at, v);
+    }
+
+    /// The end of `pfsync_in_upd_c`: they are asked for.
+    fn send(mut self, sc: &Pfsync, net: &NetHeld<'_>) {
+        let len = self.m.m_pkthdr().len.get() as usize - self.at;
+        self.prepend(&PfsyncSubheader {
+            action: PFSYNC_ACT_UPD_REQ,
+            len: (size_of::<PfsyncUpdReq>() >> 2) as u8,
+            count: htons((len / size_of::<PfsyncUpdReq>()) as u16),
+        });
+        m_adj(&self.m, self.at as i32);
+
+        match pfsync_encap(sc, self.m) {
+            Some(m) => pfsync_sendout(sc, m, net),
+            None => pfsyncstat_inc(PfsyncCounters::PfsyncsOnomem),
+        }
+    }
+}
+
+/// `pfsync_in_upd_c(sc, buf, len, count)`: what changed in a peer's states.
+fn pfsync_in_upd_c(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    let mut reqs = None;
+
+    for up in msgs.iter::<PfsyncUpdC>() {
+        let (src, dst) = (up.src, up.dst);
+
+        // check for invalid values
+        if !peers_ok(up.timeout, &src, &dst) {
+            pfsyncstat_inc(PfsyncCounters::PfsyncsBadval);
+            continue;
+        }
+
+        if let Some(st) = pfsync_find_state(up.id, up.creatorid) {
+            pfsync_in_updates(&st, &src, &dst, up.timeout);
+            continue;
+        }
+
+        // We don't have this state. Ask for it.
+        if reqs.is_none() {
+            reqs = UpdReqs::new(msgs.count());
+        }
+        match &mut reqs {
+            Some(reqs) => reqs.prepend(&PfsyncUpdReq {
+                id: up.id,
+                creatorid: up.creatorid,
+            }),
+            None => pfsyncstat_inc(PfsyncCounters::PfsyncsOnomem),
+        }
+    }
+
+    if let Some(reqs) = reqs {
+        reqs.send(sc, net);
+    }
+}
+
+/// `pfsync_in_ureq(sc, buf, len, count)`: a peer asks for states, or for them all (the state 0
+/// of creator 0).
+fn pfsync_in_ureq(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    for ur in msgs.iter::<PfsyncUpdReq>() {
+        if ur.id == 0 && ur.creatorid == 0 {
+            pfsync_bulk_snd_start(sc, net);
+            continue;
+        }
+
+        let st = pfsync_find_state(ur.id, ur.creatorid).filter(|st| {
+            usize::from(st.timeout()) < PFTM_MAX && st.state_flags() & PFSTATE_NOSYNC == 0
+        });
+        match st {
+            Some(st) => pfsync_update_state_req(sc, &st),
+            None => pfsyncstat_inc(PfsyncCounters::PfsyncsBadstate),
+        }
+    }
+}
+
+/// The states a peer says are over, by id and creator, are so here. Nobody is told of it.
+fn pfsync_in_remove(ids: impl Iterator<Item = (u64, u32)>) {
+    let mut pf = pf_lock();
+    let mut w = pf.state_write();
+    for (id, creatorid) in ids {
+        let st = pf_find_state_byid(&*w, id, creatorid).and_then(PoolArc::from_ref);
+        let Some(st) = st else {
+            pfsyncstat_inc(PfsyncCounters::PfsyncsBadstate);
+            continue;
+        };
+
+        st.or_state_flags(&w, PFSTATE_NOSYNC);
+        pf_remove_state(&mut w, &st);
+    }
+}
+
+/// `pfsync_in_del(sc, buf, len, count)`.
+fn pfsync_in_del(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    pfsync_in_remove(msgs.iter::<PfsyncState>().map(|sp| (sp.id, sp.creatorid)));
+}
+
+/// `pfsync_in_del_c(sc, buf, len, count)`.
+fn pfsync_in_del_c(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
+    pfsync_in_remove(msgs.iter::<PfsyncDelC>().map(|sp| (sp.id, sp.creatorid)));
+}
+
 /// `pfsync_in_bus(sc, buf, len, count)`: a peer's bulk update starts or ends.
 fn pfsync_in_bus(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
     // One message a subheader; with none the C reads what follows (row 745).
@@ -473,10 +822,29 @@ mod tests {
     const BUS: u8 = PFSYNC_ACT_BUS;
     const TDBLEN: usize = 52;
 
-    /// `pfsync0` up over `em9` with pf running, and no SA.
+    /// How long a message of `act` is at least, as `net/if_pfsync.h` lays it out; `None` for
+    /// an action this machine has nothing to do for, whose messages it steps over.
+    fn shortest(act: u8) -> Option<usize> {
+        match act {
+            PFSYNC_ACT_CLR => Some(20),
+            PFSYNC_ACT_INS | PFSYNC_ACT_UPD | PFSYNC_ACT_DEL => Some(264),
+            PFSYNC_ACT_UPD_C => Some(84),
+            PFSYNC_ACT_UPD_REQ | PFSYNC_ACT_DEL_C | BUS => Some(12),
+            TDB => Some(TDBLEN),
+            _ => None,
+        }
+    }
+
+    /// The least length of a message of `act` that is understood at all.
+    fn least(act: u8) -> usize {
+        let of_none = if act < PFSYNC_ACT_MAX { 0 } else { usize::MAX };
+        shortest(act).unwrap_or(of_none)
+    }
+
+    /// `pfsync0` up over `em9` with pf running, and no SA or no state.
     struct Up {
         sc: &'static Pfsync,
-        _sas: MutexGuard<'static, ()>,
+        _sas: Option<MutexGuard<'static, ()>>,
         _held: Held,
     }
 
@@ -486,10 +854,20 @@ mod tests {
         }
     }
 
+    /// For the datagrams that speak of SAs, or of neither.
     fn setup() -> Up {
         testipsec::clock();
         let held = device::setup();
         let sas = testipsec::setup();
+        start(held, Some(sas))
+    }
+
+    /// For those that speak of states.
+    fn setup_pf() -> Up {
+        start(device::setup_pf(), None)
+    }
+
+    fn start(held: Held, sas: Option<MutexGuard<'static, ()>>) -> Up {
         let (sc, _, _) = device::synced();
         assert_eq!(device::up(sc), Ok(()));
         PF_STATUS.running.set(1);
@@ -597,15 +975,10 @@ mod tests {
     #[test]
     fn a_subheader_is_judged_by_itself() {
         for act in (0..=17).chain([0x80, 0xff]) {
-            let min = match act {
-                BUS => 12,
-                TDB => TDBLEN,
-                0..PFSYNC_ACT_MAX => 0,
-                _ => usize::MAX,
-            };
+            let min = least(act);
             for words in 0..=255u8 {
                 for count in [0u16, 1, 2, 7, 255, 256, 0x8000, 0xffff] {
-                    for left in [0, 1, 3, 4, 11, 12, 51, 52, 53, 104, 2000, 65511] {
+                    for left in [0, 1, 3, 4, 11, 12, 20, 51, 52, 53, 84, 264, 2000, 65511] {
                         let subh = PfsyncSubheader {
                             action: act,
                             len: words,
@@ -616,7 +989,7 @@ mod tests {
                             Subh::BadAct
                         } else if mlen * n > left {
                             Subh::BadLen
-                        } else if mlen < min || !matches!(act, BUS | TDB) {
+                        } else if mlen < min || shortest(act).is_none() {
                             Subh::Skip { len: mlen * n }
                         } else {
                             Subh::Run {
@@ -786,7 +1159,8 @@ mod tests {
         assert_eq!(say(1, &bus(3)), "sent");
         // Row 745: with no message, the bytes behind the subheader are the next one's.
         assert_eq!(say(0, &[]), "sent");
-        let stale = [0, 0, 0, 0, 0, 0, 0, 0, PFSYNC_BUS_START, 0, 0, 0];
+        // Here three subheaders of an old action, for the C a message that says START.
+        let stale = [1, 0, 0, 0, 1, 0, 0, 0, PFSYNC_BUS_START, 0, 0, 0];
         assert_eq!(say(0, &stale), "sent");
         // Only the first of several is read.
         assert_eq!(say(2, &two), "bulk");
@@ -928,25 +1302,40 @@ mod tests {
                 let (act, mlen) = (p[0], usize::from(p[1]) * 4);
                 let count = usize::from(u16::from_be_bytes([p[2], p[3]]));
                 p = &p[4..];
-                let min = match act {
-                    BUS => 12,
-                    TDB => TDBLEN,
-                    0..PFSYNC_ACT_MAX => 0,
-                    _ => usize::MAX,
-                };
+                let min = least(act);
                 if mlen < min && mlen * count == 0 {
                     return Some(C::PfsyncsBadact);
                 }
                 if mlen * count > p.len() {
                     return Some(C::PfsyncsBadlen);
                 }
-                if act == TDB && mlen >= min {
-                    for i in 0..count {
-                        let t = &p[i * mlen..];
-                        let spi = u32::from_be_bytes([t[0], t[1], t[2], t[3]]);
-                        if spi <= 255 || !matches!(t[5], AF_INET | AF_INET6) {
-                            n[C::PfsyncsBadstate as usize] += 1;
+                if shortest(act).is_some_and(|min| mlen >= min) {
+                    let mut asked = false;
+                    for t in p[..mlen * count].chunks(mlen) {
+                        match act {
+                            TDB => {
+                                let spi = u32::from_be_bytes([t[0], t[1], t[2], t[3]]);
+                                if spi <= 255 || !matches!(t[5], AF_INET | AF_INET6) {
+                                    n[C::PfsyncsBadstate as usize] += 1;
+                                }
+                            }
+                            // There is no state here, and no bytes at random make one.
+                            PFSYNC_ACT_UPD_REQ | PFSYNC_ACT_DEL | PFSYNC_ACT_DEL_C => {
+                                n[C::PfsyncsBadstate as usize] += 1;
+                            }
+                            PFSYNC_ACT_INS | PFSYNC_ACT_UPD => {
+                                n[C::PfsyncsBadval as usize] += 1;
+                            }
+                            // The two peers' states and the timeout.
+                            PFSYNC_ACT_UPD_C if t[32] > 12 || t[64] > 12 || t[80] >= 20 => {
+                                n[C::PfsyncsBadval as usize] += 1;
+                            }
+                            PFSYNC_ACT_UPD_C => asked = true,
+                            _ => {}
                         }
+                    }
+                    if asked {
+                        n[C::PfsyncsOpackets as usize] += 1;
                     }
                 }
                 p = &p[mlen * count..];
@@ -963,7 +1352,16 @@ mod tests {
     /// counted as the C counts it, and leaves nothing behind.
     #[test]
     fn hostile_datagrams() {
-        let g = setup();
+        const STATES: [u8; 7] = [
+            PFSYNC_ACT_CLR,
+            PFSYNC_ACT_INS,
+            PFSYNC_ACT_UPD,
+            PFSYNC_ACT_UPD_C,
+            PFSYNC_ACT_UPD_REQ,
+            PFSYNC_ACT_DEL,
+            PFSYNC_ACT_DEL_C,
+        ];
+        let g = setup_pf();
         let idx = g.sc.sc_sync_ifidx.get();
         let out = MBUFPL.nout();
         let mut r = Rng(0x5a5a);
@@ -971,20 +1369,25 @@ mod tests {
             let mut msgs = Vec::new();
             for _ in 0..r.below(5) {
                 let act = match r.below(4) {
-                    0 => BUS,
-                    1 => TDB,
-                    2 => r.below(16) as u8,
+                    0 => [BUS, TDB][r.below(2)],
+                    1 | 2 => STATES[r.below(7)],
                     _ => r.next() as u8,
                 };
                 let mlen = match r.below(4) {
-                    0 => 12,
-                    1 => TDBLEN,
-                    2 => r.below(20) * 4,
+                    0 | 1 => shortest(act).unwrap_or(12),
+                    2 => r.below(70) * 4,
                     _ => 4,
                 };
                 let count = r.below(4);
                 msgs.extend(sub(act, mlen, count as u16));
-                msgs.extend(r.bytes(mlen * count));
+                let mut b = r.bytes(mlen * count);
+                if act == PFSYNC_ACT_UPD_C && mlen >= 84 {
+                    // Ones that pass, now and then: the state is asked for.
+                    for (i, m) in b.chunks_mut(mlen).enumerate() {
+                        [m[32], m[64], m[80]] = [i as u8, 13 - r.below(3) as u8, 19];
+                    }
+                }
+                msgs.extend(b);
             }
             let mut b = frame(&msgs);
             // One byte in three datagrams of four, any but the IP header's length.

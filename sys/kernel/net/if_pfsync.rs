@@ -1257,7 +1257,7 @@ pub(super) fn pfsync_headers(sc: &Pfsync, len: usize) -> [u8; PFSYNC_MINPKT] {
 }
 
 /// `pfsync_encap(sc, m)`: the headers put before the messages of `m`.
-fn pfsync_encap(sc: &Pfsync, m: MbufBox) -> Option<MbufBox> {
+pub(super) fn pfsync_encap(sc: &Pfsync, m: MbufBox) -> Option<MbufBox> {
     let mut m = m_prepend(m, PFSYNC_MINPKT as i32, M_DONTWAIT)?;
     let len = m.m_pkthdr().len.get() as usize;
 
@@ -2536,6 +2536,9 @@ pub(crate) mod tests {
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pfvar::PF_STATUS;
+    use crate::net::pf::pfvar_priv::pf_lock;
+    use crate::net::pf::purge::teststate;
+    use crate::net::pf::rule::pf_default_rule_init;
     use crate::netinet::in_pcb::testinet::{self, InetDriver};
     use crate::netinet::ip_ipsp::testipsec::{self, put, su};
     use crate::netinet::ip_ipsp::{TDB_POOL, puttdb, tdb_alloc, tdb_delete, tdb_readdress};
@@ -2558,7 +2561,7 @@ pub(crate) mod tests {
     /// taken; no timeout of the test is left on the wheel.
     pub(crate) struct Held {
         p: &'static Thread<G>,
-        _locks: [MutexGuard<'static, ()>; 3],
+        _locks: Vec<MutexGuard<'static, ()>>,
     }
 
     impl Drop for Held {
@@ -2583,9 +2586,25 @@ pub(crate) mod tests {
     /// Nothing steps the clock or ticks the wheel beside the test; the interface layer, and no
     /// pfsync interface.
     pub(crate) fn setup() -> Held {
+        setup_with(|| None)
+    }
+
+    /// As [`setup`], with pf's tests' turn: its default rule, and no state anywhere.
+    pub(crate) fn setup_pf() -> Held {
+        setup_with(|| {
+            let turn = teststate::setup();
+            pf_default_rule_init(&mut pf_lock()).expect("a rule");
+            Some(turn)
+        })
+    }
+
+    /// `pf`'s lock is taken where pflow(4)'s tests take it: after the wheel's, before the
+    /// network's.
+    fn setup_with(pf: impl FnOnce() -> Option<MutexGuard<'static, ()>>) -> Held {
         let clock = locked(&tc::tests::LOCK);
         let wheel = locked(&timeout::tests::LOCK);
         timeout::startup(100, 10_000, 10_000_000);
+        let pf = pf();
         let (net, p) = testtcp::setup();
         timeout::timeout_test_reset();
         pfsync_test_reset();
@@ -2593,7 +2612,7 @@ pub(crate) mod tests {
         ONCE.call_once(|| pfsyncattach::<G>(1));
         Held {
             p,
-            _locks: [clock, wheel, net],
+            _locks: [clock, wheel].into_iter().chain(pf).chain([net]).collect(),
         }
     }
 
