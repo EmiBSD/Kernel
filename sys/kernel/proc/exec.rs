@@ -1554,6 +1554,8 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::ds::pin::pin_static;
+    use hal::mem::pool::PoolBox;
     use sysdefs::proc::pledge::{PLEDGE_ERROR, PLEDGE_STDIO};
     use sysdefs::sig::signal::sigmask;
 
@@ -1569,6 +1571,7 @@ mod tests {
     use crate::proc::pledge::restrict;
     use crate::proc::prot::sys_setresuid;
     use crate::proc::resource::RLIMIT_STACK;
+    use crate::proc::{P_SUSPSINGLE, SSLEEP, SSTOP};
     use crate::testutil;
 
     const W: usize = size_of::<usize>();
@@ -2373,6 +2376,16 @@ mod tests {
             if let Some(promises) = sibling_s {
                 restrict(pr, Some(promises), None).unwrap();
             }
+            // A sibling stopped in a sleep, which the kill's own `single_thread_set`, inside the
+            // exec's, finds stopped and the end of the exec puts back to sleep.
+            let sibling = pin_static(PoolBox::leak(crate::proc::thread_alloc::<TestGlue>(
+                p.process_ref(),
+                (),
+            )));
+            sibling.p_wchan.set(1);
+            sibling.set_stat(SSTOP);
+            pr.ps_threads.insert_tail(&mut pr.ps_mtx.lock(), sibling);
+            pr.ps_threadcnt.set(2);
             let argv = User::new().vector(&[b"b"]);
             let path = up(0, b"/none");
             let got = execve(p, path, argv, UserPtr::new(0));
@@ -2380,6 +2393,9 @@ mod tests {
             assert_eq!(p.p_pledge.get(), copy);
             assert_eq!(abort(), killed, "{at_start:?} {sibling_s:?}");
             assert!(pr.ps_single.get().is_null(), "the siblings go on");
+            assert_eq!(pr.ps_suspendcnt.get(), 0);
+            assert_eq!(sibling.stat(), SSLEEP);
+            assert_eq!(sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE, 0);
             assert_eq!(pr.ps_flags.load(Ordering::Relaxed) & PS_INEXEC, 0);
         }
     }

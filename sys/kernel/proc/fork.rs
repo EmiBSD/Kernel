@@ -1407,6 +1407,14 @@ mod tests {
         p
     }
 
+    /// A second process, `pid`, with the limits of `first`'s: its own are all 0, the CPU time's
+    /// too, whose timer each child would leave in the wheel for a later test's ticks.
+    fn another(first: T, pid: Pid) -> T {
+        let p = furnished(crate::file::event::tests::thread_of(pid));
+        drop(p.process().set_limit(first.process().limit().unwrap()));
+        p
+    }
+
     /// `fork1`'s child `pid` of the process of `p`, up to `allprocess`: `lands` runs once the
     /// memory is made, as a sibling of `p` does while the copy sleeps.
     fn forked(p: T, pid: Pid, flags: i32, lands: impl FnOnce(&Process<Kg>)) -> T {
@@ -1569,9 +1577,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_g, first) = forking(708);
-        let second = furnished(crate::file::event::tests::thread_of(709));
-        let limit = first.process().limit().unwrap();
-        drop(second.process().set_limit(limit));
+        let second = another(first, 709);
         let one = |cur, max| Rlimit {
             rlim_cur: cur,
             rlim_max: max,
@@ -1647,7 +1653,7 @@ mod tests {
     fn a_child_has_the_credentials_its_memory_was_copied_under() {
         const NOBODY: Uid = 1000;
         let (_g, first) = forking(704);
-        let second = furnished(crate::file::event::tests::thread_of(705));
+        let second = another(first, 705);
         for (i, (flags, p)) in FORKS.into_iter().zip([first, second]).enumerate() {
             let (pid, pr) = (760 + 10 * i as Pid, p.process());
             let other = sibling(p);
@@ -1694,6 +1700,7 @@ mod tests {
             assert!(!child.cred_stale() && sugid(child));
             assert_eq!(counted(0), base.0 - 1);
             assert_eq!(counted(NOBODY), base.1 + 2, "the process and its child");
+            assert!(!child.process().ps_rucheck_to.pending());
             reaped(child);
             reaped(p);
             assert_eq!((counted(0), counted(NOBODY)), (base.0 - 1, base.1));
