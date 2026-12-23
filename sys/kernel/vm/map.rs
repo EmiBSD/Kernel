@@ -342,8 +342,11 @@
 //!   locked, however few of them it holds.
 //! - The work on a user's range gives the CPU up when the scheduler asks (`sched_pause`), where
 //!   the C goes on to the end: `pmap_remove` and `pmap_protect` are called for a gibibyte at
-//!   most ([`pmap_pieces`]), so that the pmap's lock is let go between two, and
-//!   `uvm_map_clean` pauses at each entry and at every 16,384 pages of one.
+//!   most ([`pmap_pieces`]), with the pmap's lock, the amap's and the object's let go between
+//!   two; `munmap`, `mprotect` and `fork` pause between two entries, and `uvm_map_clean` at
+//!   each entry and at every 16,384 pages of one. The process's own map stays locked in the
+//!   first three (busy in the last), so whoever reads that map waits for the thread to run
+//!   again: its other threads' faults, and `ps(1)` for its arguments.
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
 //!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
@@ -2896,8 +2899,10 @@ pub fn uvm_map_findspace(
 /// lock (`IPL_VM`) is held for a call, and each table there is costs its 512 entries.
 const PMAP_PIECE: usize = 1 << 30;
 
-/// `[sva, eva)` in pieces of [`PMAP_PIECE`], with a [`sched_pause`] between two of them: the
-/// caller holds nothing but read-write locks, which a thread may sleep with.
+/// `[sva, eva)` in pieces of [`PMAP_PIECE`], with a [`sched_pause`] between two of them. The
+/// caller lets go of the entry's amap and object before it asks for the next piece: a thread
+/// that gives the CPU up here is put back at its own user priority, and others may wait for
+/// those locks (a library's object).
 fn pmap_pieces(sva: usize, eva: usize) -> impl Iterator<Item = (Vaddr, Vaddr)> {
     (sva..eva).step_by(PMAP_PIECE).map(move |va| {
         if va != sva {
@@ -2909,27 +2914,41 @@ fn pmap_pieces(sva: usize, eva: usize) -> impl Iterator<Item = (Vaddr, Vaddr)> {
 }
 
 /// `pmap_remove(map->pmap, sva, eva)`: the kernel pmap through the kernel map's token, a user
-/// pmap through its handle, a piece at a time ([`pmap_pieces`]).
-fn map_pmap_remove(map: &VmMap, sva: usize, eva: usize) {
+/// pmap through its handle, a piece at a time ([`pmap_pieces`]), each with the amap and the
+/// object of `locked` locked, the entry's when the C holds them here. The map's write lock
+/// keeps the entry and its handles from one piece to the next.
+fn map_pmap_remove(map: &VmMap, locked: Option<&Handles>, sva: usize, eva: usize) {
     let pm = map.pmap();
     if pm.is_kernel() {
+        let _locks = locked.map(uvm_map_lock_entry);
         mapper().remove(Vaddr::new(sva), Vaddr::new(eva));
-    } else {
-        for (sva, eva) in pmap_pieces(sva, eva) {
-            pm.remove(sva, eva);
-        }
+        return;
+    }
+    for (sva, eva) in pmap_pieces(sva, eva) {
+        let _locks = locked.map(uvm_map_lock_entry);
+        pm.remove(sva, eva);
     }
 }
 
 /// `pmap_protect(map->pmap, sva, eva, prot)`, as [`map_pmap_remove`].
-fn map_pmap_protect(map: &VmMap, sva: usize, eva: usize, prot: VmProt) {
+fn map_pmap_protect(map: &VmMap, locked: Option<&Handles>, sva: usize, eva: usize, prot: VmProt) {
     let pm = map.pmap();
     if pm.is_kernel() {
+        let _locks = locked.map(uvm_map_lock_entry);
         mapper().protect(Vaddr::new(sva), Vaddr::new(eva), prot);
-    } else {
-        for (sva, eva) in pmap_pieces(sva, eva) {
-            pm.protect(sva, eva, prot);
-        }
+        return;
+    }
+    for (sva, eva) in pmap_pieces(sva, eva) {
+        let _locks = locked.map(uvm_map_lock_entry);
+        pm.protect(sva, eva, prot);
+    }
+}
+
+/// The pause of a walk over the entries of a user's map, from the second on (`later` is set by
+/// the first call), with no amap or object locked.
+fn entry_pause(map: &VmMap, later: &mut bool) {
+    if core::mem::replace(later, true) && !map.pmap().is_kernel() {
+        sched_pause();
     }
 }
 
@@ -4138,7 +4157,8 @@ fn uvm_mapent_mkfree(
 }
 
 /// `uvm_unmap_kill_entry_withlock`: unwire and release referenced amap and object from the
-/// map entry `entry` of `st`'s tree (the entry's amap and object locked when `needlock`).
+/// map entry `entry` of `st`'s tree (the entry's amap and object locked when `needlock`, for
+/// each piece of the work on them).
 fn uvm_unmap_kill_entry_withlock(
     map: &VmMap,
     st: &MapState,
@@ -4157,7 +4177,6 @@ fn uvm_unmap_kill_entry_withlock(
     // The entry's handles, lent: the write lock keeps them (no clone, the C takes no
     // reference here).
     let h = entry.handles(ew.witness());
-    let mut locks = needlock.then(|| uvm_map_lock_entry(h));
 
     // Entry-type specific code.
     if uvm_et_ishole(entry) {
@@ -4193,17 +4212,15 @@ fn uvm_unmap_kill_entry_withlock(
         // taken here (only the kernel map has kernel object entries, and it is killed with
         // needlock).
         let (s, e) = (Vaddr::new(start), Vaddr::new(end));
+        let mut locks = needlock.then(|| uvm_map_lock_entry(h));
         match locks.as_mut().and_then(EntryLocks::lower_mut) {
             Some(w) => uvm_km_pgremove(uobj, w, s, e),
             None => uvm_km_pgremove(uobj, &mut uobj.lock().write(), s, e),
         }
     } else {
         // remove mappings the standard way.
-        map_pmap_remove(map, start, end);
+        map_pmap_remove(map, needlock.then_some(h), start, end);
     }
-
-    // uvm_map_unlock_entry(entry)
-    drop(locks);
 }
 
 /// `uvm_unmap_remove`: remove all entries from start to end of the map `g` write-locks
@@ -4292,11 +4309,13 @@ fn unmap_remove(
     // changes a selector or an area: the owners are computed once.
     let owners = st.owners(map);
     let mut prev_hint: Option<usize> = None;
+    let mut later = false;
     while let Some(key) = iter {
         let e = ent(&st.addr, key, "uvm_unmap_remove");
         if e.start() >= end {
             break;
         }
+        entry_pause(map, &mut later);
         kdassert!(e.start() >= start);
         // `if (entry->end > end || !markfree) UVM_MAP_CLIP_END(map, entry, end)`: the
         // macro's KASSERT(start < end) runs under the C's condition, and the clip splits
@@ -5381,7 +5400,9 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
 
     // Fix protections: the C's pointer, held through the clips and stepped with RBT_NEXT.
     let mut iter = first;
+    let mut later = false;
     loop {
+        entry_pause(map, &mut later);
         // The entry's changes under the write lock; whether to wire it (VM_MAP_WIREFUTURE)
         // after.
         let wire = {
@@ -5447,10 +5468,9 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
                             // (don't we have to unwire this in the pmap as well?)
                             e.set_wired_count(ew, 0);
                         }
-                        let h = e.handles(ew.witness()).clone();
-                        let locks = uvm_map_lock_entry(&h);
-                        map_pmap_protect(map, e.start(), e.end(), e.protection() & mask);
-                        drop(locks);
+                        let h = e.handles(ew.witness());
+                        let prot = e.protection() & mask;
+                        map_pmap_protect(map, Some(h), e.start(), e.end(), prot);
                     }
 
                     // If the map is configured to lock any future mappings, wire this entry
@@ -5973,9 +5993,8 @@ fn uvm_mapent_forkcopy(
             // the child.
             if o.etype & UVM_ET_NEEDSCOPY == 0 {
                 if o.max_protection & PROT_WRITE != 0 {
-                    let locks = uvm_map_lock_entry(o.handles);
-                    map_pmap_protect(old_map, o.start, o.end, o.protection & !PROT_WRITE);
-                    drop(locks);
+                    let prot = o.protection & !PROT_WRITE;
+                    map_pmap_protect(old_map, Some(o.handles), o.start, o.end, prot);
                     // pmap_update(old_map->pmap): nothing to do.
                 }
                 oe.etype_set(oew, UVM_ET_NEEDSCOPY);
@@ -5990,7 +6009,8 @@ fn uvm_mapent_forkcopy(
 
         // protect the child's mappings if necessary
         if protect_child {
-            map_pmap_protect(new.map, ne.start(), ne.end(), ne.protection() & !PROT_WRITE);
+            let prot = ne.protection() & !PROT_WRITE;
+            map_pmap_protect(new.map, None, ne.start(), ne.end(), prot);
         }
     }
 
@@ -6088,11 +6108,13 @@ pub fn uvmspace_fork(vm1: &Vmspace) -> VmspaceRef {
         // follows the links from the entry in hand; the shared case, which changes the
         // parent's map through its write lock, holds its entry across the change.
         let mut iter = old.st.addr.min();
+        let mut later = false;
         while let Some(oe) = iter {
             if oe.start() == oe.end() {
                 iter = old.st.addr.next(oe);
                 continue;
             }
+            entry_pause(old.map, &mut later);
 
             // first, some sanity checks on the old entry
             if uvm_et_issubmap(oe) {
@@ -8950,16 +8972,59 @@ pub(crate) mod tests {
         }
         let resident = || map.pmap().resident_count();
         assert_eq!(resident(), 2);
+
+        // An object everybody maps beside it, and at every pause nobody waits for it, nor for
+        // the amap of the entry in hand.
+        let uobj = uao_create(Vsize::new(PAGE_SIZE), 0).expect("an aobj");
+        let obj_va = va + len;
+        let flags = uvm_mapflag(RW, RWX, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        let mut at = obj_va;
+        uvm_map(
+            map,
+            &mut at,
+            2 * PMAP_PIECE,
+            Some(uobj.clone()),
+            0,
+            0,
+            flags,
+        )
+        .expect("map");
+        let amap = {
+            let g = map.lock_read();
+            let e = g.lookup(va).expect("an entry");
+            e.handles(g.witness()).amap.clone().expect("an amap")
+        };
+        let end = obj_va + 2 * PMAP_PIECE;
+        let hook = {
+            let (uobj, amap) = (uobj.clone(), amap.clone());
+            move || {
+                assert!(!uobj.write_held(), "the object is locked in a pause");
+                assert_eq!(amap.lock().status(), 0, "the amap is locked in a pause");
+            }
+        };
+        testutil::on_sched_pause(Some(std::boxed::Box::new(hook)));
+        let paused = pauses(&mut || uvmspace_free(uvmspace_fork(&vm)));
+        assert!(paused >= 6, "{paused} pauses in fork");
         let paused = pauses(&mut || {
-            uvm_map_protect(&p, map, va, va + len, PROT_READ, 0, false, false).expect("mprotect");
+            uvm_map_protect(&p, map, va, end, PROT_READ, 0, false, false).expect("mprotect");
         });
-        assert!(paused >= 3, "{paused} pauses in mprotect");
+        assert!(paused >= 5, "{paused} pauses in mprotect");
         let paused = pauses(&mut || {
             uvm_map_clean(map, va, va + len, PGO_DEACTIVATE).expect("madvise");
         });
         assert!(paused >= 1, "{paused} pauses in madvise");
-        let paused = pauses(&mut || uvm_unmap(map, va, va + len));
-        assert!(paused >= 3, "{paused} pauses in munmap");
+        let paused = pauses(&mut || uvm_unmap(map, va, end));
+        assert!(paused >= 5, "{paused} pauses in munmap");
+        testutil::on_sched_pause(None);
+
+        // Entries that are small pause between two of them.
+        for i in 0..4 {
+            let mut at = va + 2 * i * PAGE_SIZE;
+            uvm_mapanon(map, &mut at, PAGE_SIZE, 0, anon_flags(UVM_FLAG_FIXED)).expect("mapanon");
+        }
+        let few = va + 8 * PAGE_SIZE;
+        let paused = pauses(&mut || uvm_unmap(map, va, few));
+        assert_eq!(paused, 3, "pauses between four entries");
         assert_eq!(resident(), 0);
         sane(map);
         uvmspace_free(vm);
@@ -9481,7 +9546,7 @@ pub(crate) mod tests {
         for i in 0..8 {
             uvm_fault(map, va + i * PAGE_SIZE, VM_FAULT_INVALID, PROT_WRITE, None).expect("fault");
         }
-        map_pmap_remove(map, va, va + 8 * PAGE_SIZE);
+        map_pmap_remove(map, None, va, va + 8 * PAGE_SIZE);
         assert!(extract(map, va + 4 * PAGE_SIZE).is_none());
 
         // One read fault in the middle maps the MADV_NORMAL window (3 back, 4 ahead) too.
