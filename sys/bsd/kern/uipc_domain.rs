@@ -59,16 +59,15 @@
 //! `kernel::net::proto::Usrreqs` here (the `Protocol` row of `bridges.toml`), each method
 //! calling the table's entry with the C's arguments; a NULL entry answers what the C's
 //! `pru_*` wrapper answers (`EOPNOTSUPP`, 0), and an entry the C calls unchecked is
-//! `panic(9)` when NULL, as the C's call through NULL. A raw row (`pr_rip`: pfsync's, the last
-//! row of `bsd` since N8.7, whose C entry names `rip_usrreqs` and `rip_ctloutput`) answers `usrreqs`, `legacy` and `ctloutput` with the kernel's raw IP of its family
+//! `panic(9)` when NULL, as the C's call through NULL. A raw row (`pr_rip`: the tests'
+//! alone since N8.7, when pfsync's, the last of `bsd`, became the kernel's) answers `usrreqs`, `legacy` and `ctloutput` with the kernel's raw IP of its family
 //! (N6.6b1, D-2: its sockets are the kernel's, held by a witness). [`NET_DOMAINS`] is the kernel's
 //! `domains[]` (the UNIX domain is the kernel's own), which [`domaininit`] hands over.
 //!
 //! ## Deviations
 //! - `domains[]` is a slice without the C's NULL terminator. It holds `inetdomain` and
 //!   `inet6domain` (the kernel's `InetDomain` and `Inet6Domain`, their tables `inetsw[]` and
-//!   `inet6sw[]` assembled here of the kernel's entries and `bsd`'s row of
-//!   `netinet/in_proto.rs`), `unixdomain` and `routedomain` (the kernel's), with `pfkeydomain`
+//!   `inet6sw[]` assembled here of the kernel's entries), `unixdomain` and `routedomain` (the kernel's), with `pfkeydomain`
 //!   (the kernel's, `IPSEC`) first and `inet6domain` (`INET6`: the `inet6` feature) before
 //!   `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments, and so are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW`
 //!   goes to `pflow_sysctl`; so is `NBPFILTER`: `PF_BPF` goes to `bpf_sysctl`.
@@ -82,13 +81,15 @@
 use core::ptr;
 
 use kernel::net::domain::Domain as KDomain;
+use kernel::net::if_pflow::pflow_sysctl;
+use kernel::net::ifq::net_ifiq_sysctl;
 use kernel::net::mbuf::MbufBox;
 use kernel::net::pfkeyv2::PfkeyDomain;
 use kernel::net::proto::{CtlArg, Protocol, SockaddrView, Usrreqs};
 use kernel::net::socket::SoLocked;
 use kernel::netinet::in_proto::{
-    DivertProtocol, EncapProtocol, IcmpProtocol, IgmpProtocol, InetDomain, IpProtocol, RipProtocol,
-    TcpProtocol, UdpProtocol,
+    DivertProtocol, EncapProtocol, IcmpProtocol, IgmpProtocol, InetDomain, IpProtocol,
+    PfsyncProtocol, RipProtocol, TcpProtocol, UdpProtocol,
 };
 #[cfg(feature = "inet6")]
 use kernel::netinet6::in6_proto::{
@@ -100,8 +101,7 @@ use crate::kern::kern_sysctl::sysctl_vslock;
 use crate::kern::proc_glue::BsdProcGlue as G;
 use crate::kern::subr_prf::panic;
 use crate::net::bpf::bpf_sysctl;
-use crate::net::ifq::net_ifiq_sysctl;
-use crate::netinet::in_proto::{INETDOMAIN, INETSW};
+use crate::netinet::in_proto::INETDOMAIN;
 #[cfg(feature = "inet6")]
 use crate::netinet6::in6_proto::INET6DOMAIN;
 use crate::sys::domain::Domain;
@@ -131,8 +131,8 @@ pub static NET_DOMAINS: &[&dyn KDomain<G>] = &[
 ];
 
 /// `inetsw[]` as the kernel's protocols, in the C's order: the kernel's IP, UDP, TCP, raw IP,
-/// ICMP, IP-in-IP, IGMP, IPsec, divert and raw wildcard entries (`kernel::netinet::in_proto`),
-/// and `bsd`'s row for pfsync (`pr_rip`).
+/// ICMP, IP-in-IP, IGMP, IPsec, pfsync, divert and raw wildcard entries
+/// (`kernel::netinet::in_proto`).
 #[cfg(not(feature = "inet6"))]
 pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 13] = [
     &IpProtocol::<G>::NEW,
@@ -145,13 +145,13 @@ pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 13] = [
     &EncapProtocol::<G>::AH,
     &EncapProtocol::<G>::ESP,
     &EncapProtocol::<G>::IPCOMP,
-    &INETSW[0],
+    &PfsyncProtocol::<G>::NEW,
     &DivertProtocol::<G>::NEW,
     &RipProtocol::<G>::WILD,
 ];
 /// `inetsw[]` as the kernel's protocols, in the C's order: the kernel's IP, UDP, TCP, raw IP,
-/// ICMP, IP-in-IP, IGMP, IPsec, divert and raw wildcard entries (`kernel::netinet::in_proto`),
-/// and `bsd`'s row for pfsync (`pr_rip`).
+/// ICMP, IP-in-IP, IGMP, IPsec, pfsync, divert and raw wildcard entries
+/// (`kernel::netinet::in_proto`).
 #[cfg(feature = "inet6")]
 pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 14] = [
     &IpProtocol::<G>::NEW,
@@ -165,7 +165,7 @@ pub(crate) static INET_PROTOS: [&dyn Protocol<G>; 14] = [
     &EncapProtocol::<G>::AH,
     &EncapProtocol::<G>::ESP,
     &EncapProtocol::<G>::IPCOMP,
-    &INETSW[0],
+    &PfsyncProtocol::<G>::NEW,
     &DivertProtocol::<G>::NEW,
     &RipProtocol::<G>::WILD,
 ];
@@ -620,13 +620,7 @@ impl Usrreqs<G> for PrUsrreqs {
 }
 
 /// `net_link_sysctl`: `net.link`.
-fn net_link_sysctl(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
+fn net_link_sysctl(name: &[i32]) -> Result<(), Errno> {
     // All sysctl names at this level are nonterminal.
     if name.len() < 2 {
         return Err(Errno::EISDIR); // overloaded
@@ -634,7 +628,7 @@ fn net_link_sysctl(
     let node = name[0];
 
     match node {
-        NET_LINK_IFRXQ => net_ifiq_sysctl(&name[1..], oldp, Some(oldlenp), newp, newlen),
+        NET_LINK_IFRXQ => net_ifiq_sysctl(&name[1..]),
         _ => Err(Errno::ENOPROTOOPT),
     }
 }
@@ -659,7 +653,7 @@ pub fn net_sysctl(
         return Ok(());
     }
     if family == i32::from(PF_LINK) {
-        return net_link_sysctl(&name[1..], oldp, oldlenp, newp, newlen);
+        return net_link_sysctl(&name[1..]);
     }
     if family == i32::from(PF_UNIX) {
         let mut req = kernel::base::sysctl::SysctlReq {
@@ -674,7 +668,13 @@ pub fn net_sysctl(
         return bpf_sysctl(&name[1..], oldp, oldlenp, newp, newlen);
     }
     if family == i32::from(PF_PFLOW) {
-        return crate::net::if_pflow::pflow_sysctl(&name[1..], oldp, oldlenp, newp, newlen);
+        let mut req = kernel::base::sysctl::SysctlReq {
+            oldp,
+            oldlenp,
+            newp,
+            newlen,
+        };
+        return pflow_sysctl(&name[1..], &mut req);
     }
     // PIPEX (PF_PIPEX), MPLS (PF_MPLS): not configured.
     // The kernel's domains[]: the route and internet domains are the kernel's (routesw's
@@ -881,16 +881,11 @@ mod tests {
         assert!(pffinddomain::<G>(i32::from(AF_UNIX)).is_some());
         assert!(pffinddomain::<G>(i32::from(PF_UNSPEC)).is_none());
 
-        // ICMP's entry is the kernel's; bsd's row, pfsync's, is its INETSW itself.
+        // Every entry is the kernel's.
         let icmp = pffindproto::<G>(f, IPPROTO_ICMP, SOCK_RAW).expect("icmp");
         assert_eq!(i32::from(icmp.protocol()), IPPROTO_ICMP);
-        assert!(
-            INETSW.iter().all(|r| !ptr::addr_eq(icmp, r)),
-            "the kernel's"
-        );
         // UDP's entry is the kernel's (N6.6b0): its sockets held by a witness of so_lock.
         let udp = pffindproto::<G>(f, IPPROTO_UDP, SOCK_DGRAM).expect("UDP");
-        assert!(INETSW.iter().all(|r| !ptr::addr_eq(udp, r)), "the kernel's");
         assert!(!udp.legacy() && udp.usrreqs().is_some() && udp.has_ctloutput());
         assert!(udp.has_sysctl());
         // An unknown raw protocol gets the raw wildcard; IPPROTO_RAW has its own entry: both
@@ -900,13 +895,11 @@ mod tests {
         let raw = pffindproto::<G>(f, IPPROTO_RAW, SOCK_RAW).expect("raw IP");
         assert_eq!(i32::from(raw.protocol()), IPPROTO_RAW);
         for pr in [wild, raw, icmp] {
-            assert!(INETSW.iter().all(|r| !ptr::addr_eq(pr, r)), "the kernel's");
             assert!(!pr.legacy() && pr.usrreqs().is_some() && pr.has_ctloutput());
         }
         // So is divert's (N6.6b1).
         let div =
             pffindproto::<G>(f, crate::netinet::in_::IPPROTO_DIVERT, SOCK_RAW).expect("divert");
-        assert!(INETSW.iter().all(|r| !ptr::addr_eq(div, r)), "the kernel's");
         assert!(!div.legacy() && div.has_sysctl());
         // And so are IPsec's and IP-in-IP's (N8.7), whose sockets are raw IP's; IP-in-IP's have
         // no sysctls of their own but IPv4's.
@@ -919,23 +912,51 @@ mod tests {
         ] {
             let pr = pffindproto::<G>(f, n, SOCK_RAW).expect("an entry");
             assert_eq!(i32::from(pr.protocol()), n);
-            assert!(INETSW.iter().all(|r| !ptr::addr_eq(pr, r)), "the kernel's");
             assert!(!pr.legacy() && pr.usrreqs().is_some() && pr.has_ctloutput());
             assert_eq!(pr.has_sysctl(), sysctl, "{n}");
         }
-        // bsd's row left, pfsync's, is a raw socket served by the kernel's raw requests and
-        // options (pr_rip).
+        // So is pfsync's (N8.7), a raw socket with a sysctl: without its entry the number would
+        // go to the raw wildcard, whose own is 0, and no peer's states would come in.
         let sync = pffindproto::<G>(f, crate::netinet::in_::IPPROTO_PFSYNC, SOCK_RAW);
         let sync = sync.expect("pfsync");
-        assert!(ptr::addr_eq(sync, &INETSW[0]), "bsd's row");
+        assert_eq!(
+            i32::from(sync.protocol()),
+            crate::netinet::in_::IPPROTO_PFSYNC
+        );
         assert!(!sync.legacy() && sync.usrreqs().is_some() && sync.has_ctloutput());
-        assert!(INETSW[0].pr_rip && INETSW[0].pr_usrreqs.is_none());
+        assert!(sync.has_sysctl() && sync.flags() & PR_MPSYSCTL != 0);
+        // in_proto.c's order, with the options of GENERIC.
+        let rows: std::vec::Vec<i32> = pffinddomain::<G>(f)
+            .expect("the domain")
+            .protocols()
+            .iter()
+            .map(|p| i32::from(p.protocol()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                0,
+                IPPROTO_UDP,
+                crate::netinet::in_::IPPROTO_TCP,
+                IPPROTO_RAW,
+                IPPROTO_ICMP,
+                crate::netinet::in_::IPPROTO_IPV4,
+                #[cfg(feature = "inet6")]
+                crate::netinet::in_::IPPROTO_IPV6,
+                crate::netinet::in_::IPPROTO_IGMP,
+                crate::netinet::in_::IPPROTO_AH,
+                crate::netinet::in_::IPPROTO_ESP,
+                crate::netinet::in_::IPPROTO_IPCOMP,
+                crate::netinet::in_::IPPROTO_PFSYNC,
+                crate::netinet::in_::IPPROTO_DIVERT,
+                0,
+            ]
+        );
         let dgram = pffindtype::<G>(f, SOCK_DGRAM).expect("a datagram protocol");
         assert!(ptr::addr_eq(dgram, udp), "UDP, the first SOCK_DGRAM entry");
         // TCP's entry is the kernel's (N6.6a5): its sockets held by a witness of so_lock.
         let tcp = pffindtype::<G>(f, crate::sys::socket::SOCK_STREAM).expect("TCP");
         assert_eq!(i32::from(tcp.protocol()), crate::netinet::in_::IPPROTO_TCP);
-        assert!(INETSW.iter().all(|r| !ptr::addr_eq(tcp, r)), "the kernel's");
         assert!(!tcp.legacy() && tcp.usrreqs().is_some() && tcp.has_ctloutput());
     }
 
@@ -1100,6 +1121,45 @@ mod tests {
         );
         let v = UserPtr::<i32>::new(UNET).copyin().unwrap_or(-9);
         (r, len, v)
+    }
+
+    /// `net.pflow`, `net.link.ifrxq` and `net.inet.pfsync` answer through this tree: each fails
+    /// here if its leg is missing.
+    #[cfg(feature = "inet6")]
+    #[test]
+    fn the_sysctls_of_pflow_pfsync_and_the_receive_queues_are_in_the_tree() {
+        use crate::netinet::in_::IPPROTO_PFSYNC;
+        use crate::sys::socket::NET_LINK_IFRXQ_PRESSURE_RETURN;
+        use sysdefs::net::if_pflow::Pflowstats;
+        use sysdefs::net::if_pfsync::{PFSYNCCTL_STATS, Pfsyncstats};
+        use sysdefs::net::socket::NET_PFLOW_STATS;
+
+        let (_g, _t, p) = crate::netinet::in_pcb::tests::setup();
+        let pflow = |n: i32| [i32::from(PF_PFLOW), n];
+        let pfsync = |n: i32| [i32::from(AF_INET), IPPROTO_PFSYNC, n];
+        let link = |n: i32| [i32::from(PF_LINK), n, NET_LINK_IFRXQ_PRESSURE_RETURN];
+
+        for (name, len) in [
+            (&pflow(NET_PFLOW_STATS)[..], size_of::<Pflowstats>()),
+            (&pfsync(PFSYNCCTL_STATS)[..], size_of::<Pfsyncstats>()),
+        ] {
+            let (r, n, _) = net(p, name, 0, None);
+            assert_eq!((r, n), (Ok(()), len), "{name:?}: the size");
+            let (r, n, v) = net(p, name, len, None);
+            assert_eq!((r, n), (Ok(()), len), "{name:?}: the counters");
+            assert_ne!(v, -7, "{name:?}: written");
+            assert_eq!(net(p, name, len, Some(1)).0, Err(Errno::EPERM));
+        }
+        assert_eq!(net(p, &pflow(99), 4, None).0, Err(Errno::EOPNOTSUPP));
+        assert_eq!(net(p, &pfsync(99), 4, None).0, Err(Errno::ENOPROTOOPT));
+        // The pressure's sysctls are there and turned off, as in the C; no other name is.
+        assert_eq!(
+            net(p, &link(NET_LINK_IFRXQ), 4, None).0,
+            Err(Errno::EOPNOTSUPP)
+        );
+        assert_eq!(net(p, &link(99), 4, None).0, Err(Errno::ENOPROTOOPT));
+
+        crate::netinet::in_pcb::tests::teardown();
     }
 
     /// `net.inet6.*` through the IPv6 domain's table, as the C's `net_sysctl` walks

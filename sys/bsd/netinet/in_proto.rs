@@ -113,58 +113,27 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The TCP/IP protocol family: the protocol switch `inetsw[]`, `ip_protox[]` and
-//! `inetdomain`.
+//! The TCP/IP protocol family: `inetdomain` as `bsd`'s `struct domain`.
 //!
 //! Upstream: sys/netinet/in_proto.c @ 3ce1f3f79392
 //!
-//! IP, ICMP, UDP, TCP, raw IP, IP-in-IP, IGMP, AH, ESP and IPComp, in the C's order. Since
-//! N6.4c2 the domain and `ip_protox[]` are the kernel's (`kernel::netinet::in_proto`), and so
-//! are the entries: IP's, ICMP's and IGMP's (N6.5d), TCP's (N6.6a5), UDP's (N6.6b0), raw IP's,
-//! divert's and the raw wildcard's (N6.6b1), IP-in-IP's and IPsec's (N8.7). The row left here,
-//! pfsync's, is a raw socket served by the kernel's raw requests and options (`pr_rip`, D-2 of
-//! N6.6b) until pf's step of N8.7; `bsd`'s `sys/kern/uipc_domain.rs` hands the kernel the
-//! table of its entries and the kernel's.
+//! Since N6.4c2 the domain and `ip_protox[]` are the kernel's (`kernel::netinet::in_proto`), and
+//! so are the entries of `inetsw[]`, the last one, pfsync's, since N8.7; `bsd`'s
+//! `sys/kern/uipc_domain.rs` hands the kernel their table. What stays is `inetdomain`, for the
+//! rows `bsd`'s tests make sockets of.
 //!
 //! Status: `ported` (M7b). The licence block carries the NRL notice with its advertising
 //! clause, accepted as BSD-4 (`.claude/rules/scope-and-stubs.md`).
 //!
 //! ## Deviations
-//! - IGMP's entry (the kernel's) has the functions of `netinet/igmp.rs`; its `pr_ctloutput`
-//!   and `pr_usrreqs` are the raw ones, as in C.
-//! - `MPLS`, `NGIF`, `NGRE`, `NCARP` and `NETHERIP` are not configured: their entries are
-//!   comments. `NPFSYNC` is: `IPPROTO_PFSYNC` goes to `pfsync_input4` (`net/if_pfsync.rs`).
-//!   `SMALL_KERNEL` is not set, so the sysctl handlers are in the table.
+//! - `inetdomain` has no protocols here: the kernel's `InetDomain` has them.
 
 use core::mem::{offset_of, size_of};
 
-use crate::net::if_pfsync::{pfsync_input4, pfsync_sysctl};
-use crate::netinet::in_::{IPPROTO_PFSYNC, SockaddrIn};
+use crate::netinet::in_::SockaddrIn;
 use crate::netinet::in_pcb::in_init;
 use crate::sys::domain::Domain;
-use crate::sys::protosw::{PR_ADDR, PR_ATOMIC, PR_MPSYSCTL, Protosw};
-use crate::sys::socket::{AF_INET, SOCK_RAW};
-
-/// `inetsw[]`'s row that is `bsd`'s (the other entries are the kernel's:
-/// `sys/kern/uipc_domain.rs`'s `INET_PROTOS` is the whole table): a raw socket protocol whose
-/// requests and options are the kernel's raw IP's (`pr_rip`).
-pub static INETSW: [Protosw; 1] = [
-    // IP, UDP, TCP, RAW, ICMP, IPV4, IPV6, IGMP, AH, ESP, IPCOMP: the kernel's
-    // (kernel::netinet::in_proto).
-    // NGRE > 0: IPPROTO_GRE; NCARP > 0: IPPROTO_CARP; neither configured.
-    Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: IPPROTO_PFSYNC as i16,
-        pr_flags: PR_ATOMIC | PR_ADDR | PR_MPSYSCTL,
-        pr_input: Some(pfsync_input4),
-        pr_rip: true,
-        pr_sysctl: Some(pfsync_sysctl),
-        ..Protosw::new(&INETDOMAIN)
-    },
-    // DIVERT (NPF > 0): the kernel's (kernel::netinet::in_proto::DivertProtocol, N6.6b1).
-    // NETHERIP > 0: IPPROTO_ETHERIP; not configured.
-    // The raw wildcard: the kernel's (kernel::netinet::in_proto::RipProtocol::WILD, N6.6b1).
-];
+use crate::sys::socket::AF_INET;
 
 /// `inetdomain`.
 pub static INETDOMAIN: Domain = Domain {
@@ -173,7 +142,7 @@ pub static INETDOMAIN: Domain = Domain {
     dom_init: Some(in_init),
     dom_externalize: None,
     dom_dispose: None,
-    dom_protosw: &INETSW,
+    dom_protosw: &[],
     dom_sasize: size_of::<SockaddrIn>() as u32,
     dom_rtoffset: offset_of!(SockaddrIn, sin_addr) as u32,
     dom_maxplen: 32,

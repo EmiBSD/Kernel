@@ -99,7 +99,7 @@ pub fn soinit() {
 /// reference parked as [`socreate`]'s.
 #[cfg(test)]
 pub(crate) fn soalloc(
-    prp: &'static crate::sys::protosw::Protosw,
+    prp: &'static dyn kernel::net::proto::Protocol<G>,
     so_type: i32,
     wait: i32,
 ) -> Option<&'static Socket> {

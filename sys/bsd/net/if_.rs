@@ -1071,13 +1071,9 @@ pub(crate) mod tests {
         let ifp = test_ifnet(b"traw0");
         ifp.if_flags.set(IFF_UP);
         if_attach(ifp);
-        // A socket of the raw row that is still bsd's (pfsync's), whose requests are the
-        // kernel's raw IP's (pr_rip, N6.6b1: raw IP's own row is the kernel's) and whose
-        // pru_control is in_control.
-        let [raw] = &crate::netinet::in_proto::INETSW;
-        assert!(raw.pr_rip && i32::from(raw.pr_type) == crate::sys::socket::SOCK_RAW);
+        // A raw socket, whose pru_control is in_control.
         let so = crate::kern::uipc_socket::soalloc(
-            raw,
+            &kernel::netinet::in_proto::PfsyncProtocol::<BsdProcGlue>::NEW,
             crate::sys::socket::SOCK_RAW,
             crate::sys::mbuf::M_WAIT,
         )
