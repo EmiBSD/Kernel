@@ -915,6 +915,10 @@ mod tests {
         b
     }
 
+    /// What an error leaves out of the packet that it quotes, whose header counts it: with less
+    /// a TCP header does not fit, and an IPv6 fragment is taken for one that ends before it.
+    const REST: u8 = 40;
+
     /// A packet as an error quotes it: from `x` to `y`, its headers and 8 bytes.
     fn quote(af: u8, proto: u8, x: &Addr, y: &Addr, head: &[u8]) -> Vec<u8> {
         let mut b = Vec::new();
@@ -923,7 +927,7 @@ mod tests {
                 0x45,
                 0,
                 0,
-                20 + head.len() as u8,
+                20 + head.len() as u8 + REST,
                 0x77,
                 0x88,
                 0,
@@ -936,7 +940,7 @@ mod tests {
             b.extend(&x[..4]);
             b.extend(&y[..4]);
         } else {
-            b.extend([0x60, 0, 0, 0, 0, head.len() as u8, proto, 64]);
+            b.extend([0x60, 0, 0, 0, 0, head.len() as u8 + REST, proto, 64]);
             b.extend(x);
             b.extend(y);
         }
@@ -1015,6 +1019,7 @@ mod tests {
     }
 
     /// The verdict is `v` for `why`, and it is the state `st`'s, or none's.
+    #[track_caller]
     fn judged(got: &(u8, u16, Option<PfStateRef>), v: u8, why: u16, st: Option<&PfStateRef>) {
         assert_eq!((got.0, got.1), (v, why));
         assert_eq!(got.2.is_some(), st.is_some());
@@ -1486,6 +1491,7 @@ mod tests {
         let got = test(&em0, PF_IN, &error(AF_INET, &h.r, &h.b, &q)).0;
         judged(&got, PF_DROP, PFRES_FRAG, None);
         // A header length of 16, and one past the quoted length.
+        q[3] = 28;
         for hl in [0x44, 0x4f] {
             (q[7], q[0]) = (0, hl);
             let got = test(&em0, PF_IN, &error(AF_INET, &h.r, &h.b, &q)).0;
