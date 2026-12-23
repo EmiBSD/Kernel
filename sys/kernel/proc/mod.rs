@@ -2473,6 +2473,8 @@ impl<G: ProcGlue> Thread<G> {
             p_prof_addr: U64Word::new(0),
             p_prof_ticks: U64Word::new(0),
             p_oldmask: U32Word::new(0),
+            // A new thread starts with these empty: the C neither zeroes nor copies them
+            // (OPENBSD_BUGS 940, the range; 941, the signal information).
             p_sisig: I32Word::new(0),
             p_sitrapno: U64Word::new(0),
             p_sicode: I32Word::new(0),
