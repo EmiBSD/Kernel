@@ -848,3 +848,5 @@ metadata:
 - An `inherited` file's comment that a slice makes stale stays stale: one changed line makes it `adapted`; say it in the module that closed the gap instead (N8.9d).
 - `open(p, 'w').write(f(open(p).read()))` empties the file before it is read, and an assert in `f` leaves it empty; read into a variable first. A crate whose module file is empty still builds with a missing-docs warning and `0 passed` (N8.5g1)
 - To check a commit of a series alone without a second worktree: keep the tree's files in the scratchpad, write HEAD's plus the step's over them, run the filter with the same target, commit, put them back; incremental builds make it a minute a step (N8.5g1)
+- The guard hook reads a whole command line: `just fmt` beside a `grep` of `reference/` in one Bash call is refused as formatting the reference tree; put them in two calls.
+- docs/OPENBSD_BUGS.md's next free number is a race between open branches: grep every `n8/*` branch's copy (`git show <branch>:docs/OPENBSD_BUGS.md`) before writing it in a commit message, which cannot be amended.

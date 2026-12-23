@@ -675,3 +675,8 @@ metadata:
 - A differential test can fail because the running copy reads freed memory: when the bytes that differ change from run to run, or are 0xdeadbeef or a pool's link, look for the free in the C before the kernel's copy (pf's row 943, N8.5g1)
 - Run a new test module by its own filter once, besides the subsystem's: a fixture that leans on a table another module's test made (`udp_init`) passes in the wide run and fails alone (N8.5g1)
 - A test that races a thread against the change it checks proves nothing until a mutant without that change fails it: the CPU reads its own last write from its store buffer, so the window never opens there. Build the state the race would leave and check it in one thread (N8.5j).
+- `kernel`'s tests with `diagnostic` (2026-12-23): a filter by path (`fs::`) shows only what the features compile; run it with every feature `just test` gives `kernel` (ext2fs, cd9660, udf, msdosfs, nfsserver), or a third of the failures stay hidden.
+- A fixture's vnode counts under `diagnostic`: `testffs::hold_devvp` stands for the reference `mount(2)`'s namei takes, an inode double must `vref` the device as `ffs_vget` does, and `ni_dvp` after a lookup with neither `LOCKPARENT` nor `WANTPARENT` is no reference.
+- `testutil::kernel_locked()` holds the kernel lock for a test's scope; `testfs::name_in_buffer` gives a componentname what namei leaves (the buffer and `HASBUF`).
+- `testutil::printf_count_here` counts a line this test thread logged: the way to prove a DIAGNOSTIC log line without another test's output.
+- To find which caller broke an assertion inside `kassert!`/`kpanic`, run the test binary itself: `RUST_BACKTRACE=1 target/debug/deps/kernel-<hash> --exact <test>`; no cargo, no lock.
