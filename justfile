@@ -441,9 +441,10 @@ smoke-login: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
 # The pointer authentication keys of each process (arm64; amd64 has none), on a CPU model that
 # has them: the smokes' default, cortex-a72, does not. Logs in as `smoke-login` does, then
 # `difftest syscalls pauth`: every key signs, a child of fork(2) and of vfork(2) computes its
-# parent's signatures, an execve(2) gets other keys; and `difftest syscalls pauth move`: four
-# processes with keys of their own on fewer CPUs, each signing the same again at every turn
-# while it moves between them. `DIFFERS` and `SAME` are difftest's two failures. The programs of
+# parent's signatures, an execve(2) gets other keys, a corrupted signature is SIGILL with
+# ILL_ILLOPC (trap.c:411-415: this CPU has FPAC); and `difftest syscalls pauth move`: twice
+# as many processes as CPUs (four at least), with keys of their own, each signing the same
+# again at every turn while it moves between the CPUs. `DIFFERS` and `SAME` are difftest's two failures. The programs of
 # the image sign their return addresses, so the boot itself needs the copy at fork.
 # `sve=off` as in diff-openbsd's run on this model. Part of `smoke`.
 smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
@@ -458,7 +459,7 @@ smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
         --expect "fork ia equal" --expect "fork da equal" --expect "fork ib equal" --expect "fork db equal" --expect "fork ga equal" \
         --expect "vfork ia equal" --expect "vfork da equal" --expect "vfork ib equal" --expect "vfork db equal" --expect "vfork ga equal" \
         --expect "exec ia new" --expect "exec da new" --expect "exec ib new" --expect "exec db new" --expect "exec ga new" \
-        --expect "move equal" --expect "move cpus 2"
+        --expect "bad: sig 4 code 1" --expect "move equal" --expect "move cpus 2"
 
 # M9a: the routing socket and the `net.route` sysctl from userland. Logs in as `smoke-login`
 # does, then runs OpenBSD's route(8) (`show`: a routing socket, then NET_RT_DUMP through

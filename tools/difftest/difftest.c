@@ -6721,7 +6721,8 @@ t_pledge(void)
 #define PA_GA		4
 #define PA_SIGS		8
 #define PA_NARGS	(2 + PA_KEYS * PA_SIGS)
-#define PA_MOVERS	4
+#define PA_MOVERS	4	/* the fewest at once */
+#define PA_MOVERS_MAX	64
 #define PA_MOVE_MIN	2	/* seconds a mover runs */
 #define PA_MOVE_MAX	20	/* and the most, until it has seen two CPUs */
 #define PA_MOVED	0x20	/* in its exit status, over the keys that failed */
@@ -7025,23 +7026,46 @@ t_pauth(void)
 }
 
 /*
- * `difftest syscalls pauth move`, the smoke's: PA_MOVERS movers at once,
- * more than the CPUs, so every CPU loads one's keys after another's.
+ * How many movers: twice the CPUs in use, PA_MOVERS at least. With one per
+ * CPU each could stay alone on its own, beside the idle thread, which loads
+ * no keys: a load left out would not be seen, nor a mover on two CPUs.
+ */
+static int
+pa_movers(void)
+{
+	int mib[2] = { CTL_HW, HW_NCPUONLINE };
+	int n;
+	size_t len = sizeof(n);
+
+	if (sysctl(mib, 2, &n, &len, NULL, 0) == -1 || n < 1)
+		return -1;
+	if (n > PA_MOVERS_MAX / 2)
+		return PA_MOVERS_MAX;
+	return 2 * n > PA_MOVERS ? 2 * n : PA_MOVERS;
+}
+
+/*
+ * `difftest syscalls pauth move`, the smoke's: more movers at once than
+ * CPUs, so a CPU goes from one to another, whose keys it must load.
  */
 static void
 pauth_move(void)
 {
 #ifdef __aarch64__
-	pid_t pid[PA_MOVERS];
-	int i, r = 0;
+	pid_t pid[PA_MOVERS_MAX];
+	int i, n, r = 0;
 
 	section("pauth move");
-	for (i = 0; i < PA_MOVERS; i++)
+	if ((n = pa_movers()) == -1) {
+		printf("move: hw.ncpuonline: %s\n", ename(errno));
+		return;
+	}
+	for (i = 0; i < n; i++)
 		if ((pid[i] = fork()) == 0) {
 			execlp(pa_self, pa_self, "pauth-move", (char *)NULL);
 			_exit(PA_BROKEN);
 		}
-	for (i = 0; i < PA_MOVERS; i++)
+	for (i = 0; i < n; i++)
 		r |= pa_wait(pid[i]);
 	if (r & PA_BROKEN)
 		printf("move: a child failed\n");
