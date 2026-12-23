@@ -702,9 +702,11 @@ mod tests {
     use super::*;
     use crate::base::sysctl::SysctlReq;
     use crate::net::if_::tests::as_user;
+    use crate::net::mbuf::m_devget;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
-    use crate::netinet::ip_spd::ipsp_acquire_sa;
+    use crate::netinet::ip_ipsp::{IPO_TDB_MTX, ipsp_ids_lookup};
+    use crate::netinet::ip_spd::{ipsp_acquire_sa, ipsp_spd_lookup};
     use crate::testutil::{fail_pages, fail_pool, user_bytes};
 
     const IN: u8 = IPSP_DIRECTION_IN;
@@ -999,8 +1001,8 @@ mod tests {
         p.refused(nobody(&p), Errno::ENOBUFS);
         assert!(policies(0).is_empty());
 
-        // The same requests about a flow there is leave it as it was, all of it, static or not
-        // (docs/OPENBSD_BUGS.md row 912).
+        // The same requests about a flow there is leave it as it was, all of it, static or not,
+        // and the SA it found for its last packet with it (docs/OPENBSD_BUGS.md row 912).
         for flags in [0, STATIC] {
             let ask = ask.of_type(REQUIRE).with(flags);
             let ends = |a: u32, b: u32| {
@@ -1014,12 +1016,28 @@ mod tests {
                 (was.len(), was[0].dst, was[0].ids.is_some()),
                 (1, su(B), true)
             );
+            // A packet of the flow takes an SA of its identities, which the flow then caches.
+            let ipo = the_policy(0);
+            let tdb = put_sa(0, ESP, 0x1000, B);
+            net_locked(|net| {
+                let ids = ipo.n.get(net).ipo_ids.as_ref().expect("the identities");
+                let flow = ids.id_flow();
+                tdb.n.get_mut(net).tdb_ids = ipsp_ids_lookup(flow);
+            });
+            assert!(taken_by(&ipo, &tdb));
             for wrong in [0, 7, 255] {
                 p.refused(ask.of_type(wrong).on(ends(B, A)), Errno::EINVAL);
                 assert_eq!(policies(0), was);
+                assert!(caches(&ipo, &tdb), "after a flow of type {wrong}");
             }
             p.refused(ask.of_type(USE).on(who(0, ends(B, A))), Errno::ENOBUFS);
             assert_eq!(policies(0), was);
+            assert!(caches(&ipo, &tdb), "after identities of no kind");
+            // One that is carried out has the flow look for an SA again.
+            p.echoed(ask.on(who(SADB_IDENTTYPE_FQDN, ends(A, B))));
+            assert!(!caches(&ipo, &tdb));
+            drop((ipo, tdb));
+            empty(0);
             p.echoed(ask.del(&p));
         }
         // A wrong direction names no flow.
@@ -1035,6 +1053,29 @@ mod tests {
         assert_eq!(policies(0).len(), 1);
         p.echoed(ask.del(&p));
         p.done();
+    }
+
+    /// Whether `ipo` caches `tdb`.
+    fn caches(ipo: &IpsecPolicy, tdb: &Tdb) -> bool {
+        let held = IPO_TDB_MTX.lock();
+        ipo.ipo_tdb
+            .get(&held)
+            .is_some_and(|t| core::ptr::eq(t, tdb))
+    }
+
+    /// Whether a packet from 10.1.0.1 to 10.2.0.1, which goes out, takes `tdb`, and `ipo` has
+    /// it from then on.
+    fn taken_by(ipo: &IpsecPolicy, tdb: &Tdb) -> bool {
+        let mut h = vec![
+            0x45, 0, 0, 0, 0, 0, 0, 0, 64, 1, 0, 0, 10, 1, 0, 1, 10, 2, 0, 1,
+        ];
+        h.extend([8, 0, 0, 0]);
+        let m = m_devget(&h, 0).expect("a packet");
+        let found = shared(|net| {
+            let inet = i32::from(AF_INET);
+            ipsp_spd_lookup(net, &m, inet, 20, OUT, None, None, true, None)
+        });
+        matches!(found, Ok(Some(t)) if core::ptr::eq(&*t, tdb)) && caches(ipo, tdb)
     }
 
     /// The parser lets an address of family 0 through in a message about TCP signatures; a flow

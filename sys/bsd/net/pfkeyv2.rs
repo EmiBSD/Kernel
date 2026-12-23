@@ -5182,9 +5182,9 @@ mod tests {
             is_static.then_some(911)
         }
 
-        /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the kernel has no transform
-        /// for the SA yet (AH's), when the SPI is drawn at random, when two SAs would have one
-        /// name ([`makes_a_twin`]), or when the C's bug is mended here
+        /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the
+        /// kernel has no transform for the SA yet (AH's), when the SPI is drawn at random, when
+        /// two SAs would have one name ([`makes_a_twin`]), or when the C's bug is mended here
         /// (OPENBSD_BUGS rows 583, a lifetime that stops the kernel, 631, a tag's name without
         /// its end, and 784, an SA given an interface while it is on the tables, which damages
         /// this side's; the flows that row 791 is about have a test of their own,
