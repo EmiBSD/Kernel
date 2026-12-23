@@ -337,6 +337,9 @@
 //! - Out parameters become return values (`Result`, tuples, `Option`): `uvm_map_findspace`
 //!   yields the first and last entry and the address, `uvm_map_lookup_entry` the entry only
 //!   when it contains the address, `uvm_map_extract` the destination address.
+//! - `uvm_map_clean` goes from one slot in use of an amap to the next (`amap_next_used`,
+//!   docs/OPENBSD_BUGS.md row 1010); the C looks up every page of the range, with the amap
+//!   locked, however few of them it holds.
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
 //!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
@@ -520,7 +523,8 @@ use super::addr::{
 };
 use super::amap::{
     AMAP_REFALL, AMAP_SHARED, AmapRef, CopyOutcome, UVM_AMAP_CHUNK, UVM_AMAP_LARGE, amap_alloc,
-    amap_copy_from, amap_cow_now, amap_lookup, amap_ref, amap_splitref, amap_unadd, amap_unref,
+    amap_copy_from, amap_cow_now, amap_lookup, amap_next_used, amap_ref, amap_splitref, amap_unadd,
+    amap_unref,
 };
 use super::anon::uvm_anfree;
 use super::fault::{
@@ -4001,11 +4005,12 @@ pub fn uvm_map_remap_as_stack(map: &VmMap, addr: usize, sz: usize) -> Result<(),
         UVM_FLAG_STACK | UVM_FLAG_FIXED | UVM_FLAG_UNMAP | UVM_FLAG_COPYONW | UVM_FLAG_SIGALTSTACK,
     );
 
+    // The caller's numbers: the sums wrap as the C's, and the test below refuses the result.
     let mut start = round_page(addr);
-    let end = trunc_page(addr + sz);
+    let end = trunc_page(addr.wrapping_add(sz));
     // MACHINE_STACK_GROWS_UP is not defined.
     if start == addr {
-        start += PAGE_SIZE;
+        start = start.wrapping_add(PAGE_SIZE);
     }
 
     if start < map.min_offset() || end >= map.max_offset() || end < start {
@@ -6712,13 +6717,24 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
                     return Err(Errno::EPERM);
                 }
 
-                let mut cp_start = es.max(start);
-                let cp_end = ee.min(end);
+                // The slots in use of the range, a chunk's at a time (the deviations).
+                let first_slot = pageoff as usize;
+                let mut slot = first_slot + atop(es.max(start) - es);
+                let end_slot = first_slot + atop(ee.min(end) - es);
 
                 let mut w = amap.lock().write();
-                while cp_start != cp_end {
-                    let off = cp_start - es;
-                    cp_start += PAGE_SIZE;
+                let mut chunk = 0;
+                let mut used = 0u16;
+                loop {
+                    if used == 0 {
+                        let Some(next) = amap_next_used(&amap, &w, slot, end_slot) else {
+                            break;
+                        };
+                        (chunk, used) = next;
+                        slot = chunk + UVM_AMAP_CHUNK;
+                    }
+                    let off = ptoa(chunk + used.trailing_zeros() as usize - first_slot);
+                    used &= used - 1;
                     let Some(anon) = amap_lookup(&amap, &w, pageoff, off).cloned() else {
                         continue;
                     };
@@ -7690,6 +7706,36 @@ pub(crate) mod tests {
             "the stack/brk selector"
         );
         drop(g);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_stack_s_address_and_size_wrap_as_the_c_s_and_are_refused() {
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let mut a = 0x5000_0000;
+        uvm_mapanon(map, &mut a, 4 * PAGE_SIZE, 0, anon_flags(UVM_FLAG_FIXED)).expect("a");
+        let last = usize::MAX & !PAGE_MASK;
+        for (addr, sz) in [
+            (a, usize::MAX),
+            (a, usize::MAX - a),
+            (a, last),
+            (a + 1, usize::MAX - PAGE_SIZE),
+            (last, PAGE_SIZE),
+            (last, 4 * PAGE_SIZE),
+            (last + 1, 4 * PAGE_SIZE),
+            (usize::MAX, usize::MAX),
+        ] {
+            assert_eq!(
+                uvm_map_remap_as_stack(map, addr, sz),
+                Err(Errno::EINVAL),
+                "{addr:#x}, {sz:#x}"
+            );
+        }
+        // Within the mapping it is a stack, but for its ends' pages.
+        assert_eq!(uvm_map_remap_as_stack(map, a, 4 * PAGE_SIZE), Ok(()));
+        sane(map);
         uvmspace_free(vm);
     }
 
@@ -8747,6 +8793,72 @@ pub(crate) mod tests {
         uvmspace_free(child);
         uvmspace_free(vm);
         hal::sync::klock::kernel_unlock();
+    }
+
+    /// Row 1010: `madvise` of a large mapping that holds few pages looks at those it holds, and
+    /// treats those of its range alone.
+    #[test]
+    fn cleaning_a_large_mapping_costs_the_pages_it_holds() {
+        use crate::vm::page::PQ_INACTIVE;
+
+        const PAGES: usize = 1 << 20;
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let va = 0x10_0000_0000;
+        let len = PAGES * PAGE_SIZE;
+        let mut addr = va;
+        uvm_mapanon(map, &mut addr, len, 0, anon_flags(UVM_FLAG_FIXED)).expect("mapanon");
+        // One amap for the whole mapping: what a fork makes of one that is shared.
+        uvm_map_inherit(map, va, va + len, MAP_INHERIT_SHARE).expect("inherit");
+        let child = uvmspace_fork(&vm);
+        let held = [0, 15, 16, 1000, PAGES / 2, PAGES - 1];
+        for page in held {
+            let va = va + page * PAGE_SIZE;
+            uvm_fault(map, va, VM_FAULT_INVALID, PROT_READ | PROT_WRITE, None).expect("a page");
+        }
+        let at = |page: usize| anon_of(&vm, va + page * PAGE_SIZE);
+        let inactive = |page: usize| {
+            let anon = at(page).expect("an anon");
+            anon.page().expect("a page").flags() & PQ_INACTIVE != 0
+        };
+        let clean = |from: usize, to: usize, flags: i32| {
+            crate::vm::amap::tests::STEPS.with(|s| s.set(0));
+            uvm_map_clean(map, va + from * PAGE_SIZE, va + to * PAGE_SIZE, flags).expect("clean");
+            crate::vm::amap::tests::STEPS.with(core::cell::Cell::get)
+        };
+
+        // Shared, the pages are deactivated and none is freed; those outside are left.
+        let steps = clean(15, PAGES / 2 + 1, PGO_FREE);
+        assert_eq!(held.map(inactive), [false, true, true, true, true, false]);
+        assert!(
+            steps < PAGES / 100,
+            "{steps} steps for four pages of {PAGES}"
+        );
+        uvmspace_free(child);
+        let steps = clean(0, PAGES, PGO_DEACTIVATE);
+        assert_eq!(held.map(inactive), [true; 6]);
+        assert!(
+            steps < PAGES / 100,
+            "{steps} steps for six pages of {PAGES}"
+        );
+        // Its own, those of the range are freed.
+        clean(16, PAGES / 2 + 1, PGO_FREE);
+        assert_eq!(
+            held.map(|page| at(page).is_some()),
+            [true, true, false, false, false, true]
+        );
+        clean(0, PAGES, PGO_CLEANIT | PGO_FREE);
+        assert!(at(0).is_some() && at(15).is_some() && at(PAGES - 1).is_some());
+        clean(0, PAGES, PGO_FREE);
+        assert!(held.iter().all(|&page| at(page).is_none()));
+        assert_eq!(
+            clean(0, PAGES, PGO_FREE),
+            0,
+            "an amap that holds none is not walked"
+        );
+        sane(map);
+        uvmspace_free(vm);
     }
 
     /// Row 648: exec takes a program's data segment wherever its file puts it when no command

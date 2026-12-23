@@ -126,6 +126,10 @@
 //!   the system calls waiting on "nfsd init": the C makes it after (`nfs_syscalls.c:571`,
 //!   then `:577`), while its `malloc(M_WAITOK)` may sleep, so a woken `NFSSVC_ADDSOCK` of a
 //!   datagram socket reads `nfs_udpsock`, the record `nfsrv_init(1)` has just freed.
+//! - An nfsd takes the socket's next record until one is a request (`next_request`): the C ends
+//!   its pass at the first record `nfs_getreq` refuses (`nfs_syscalls.c:371`), and each pass
+//!   moves all that the socket holds into `ns_rec`, so the records behind a refused one stay
+//!   queued, more at each pass, with nothing that bounds them.
 //!
 //! ## Redesign
 //! - LZ's `nfssvc_sock` and `nfsd` were `malloc(9)` blocks cast to `&'static` (two `unsafe`
@@ -162,7 +166,6 @@ use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use hal::ds::owned::OwnedSlist;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox};
@@ -179,7 +182,7 @@ use super::nfs_socket::{nfs_send, nfs_sndlock, nfs_sndunlock};
 use super::nfs_srvcache::{
     RC_DOIT, RC_DROPIT, RC_REPLY, nfsrv_cleancache, nfsrv_getcache, nfsrv_updatecache,
 };
-use super::nfs_srvsocket::{nfsrv_dorec, nfsrv_rcv, nfsrv_wakenfsd};
+use super::nfs_srvsocket::{MbufStream, nfsrv_dorec, nfsrv_rcv, nfsrv_wakenfsd};
 use super::nfs_subs::NFSSTATS;
 use super::nfsm_subs::XdrReader;
 use super::nfsmount::NfsNam;
@@ -190,7 +193,7 @@ use crate::assert::kpanic;
 use crate::file::descrip::closef;
 use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;
-use crate::net::mbuf::{M_WAIT, MNext, Mbuf, MbufBox, MbufList, m_get, m_prepend};
+use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, MbufList, m_get, m_prepend};
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::sockbuf::{PSOCK, SB_NOINTR};
 use crate::net::socket::{Socket, SocketRef, solock_shared, soreserve, sosetopt, soshutdown};
@@ -247,9 +250,11 @@ pub type NfssvcSockRef<G> = MArc<NfssvcSock<G>>;
 #[derive(Default)]
 pub struct NsRcv {
     /// `ns_raw`, `ns_rawend`: the stream's bytes not yet parsed into records.
-    pub ns_raw: OwnedSlist<MNext>,
+    pub ns_raw: MbufStream,
     /// `ns_frag`: the fragments of the record being assembled.
-    pub ns_frag: OwnedSlist<MNext>,
+    pub ns_frag: MbufStream,
+    /// The bytes in `ns_frag` (native: the record's bound, `nfsrv_getstream`).
+    pub ns_fraglen: usize,
     /// `ns_rec`, `ns_recend`: queued RPC records (a datagram's begins with its sender's
     /// `MT_SONAME` mbuf).
     pub ns_rec: MbufList,
@@ -756,6 +761,22 @@ pub fn nfsd_leave<G: ProcGlue>(nfsd: &MBox<Nfsd<G>>) {
     }
 }
 
+/// The next request of `slp`: [`nfsrv_dorec`], called again past a record that is no request
+/// (`nfs_getreq`'s error; `nfsrv_dorec` freed the record), so that no such record stays queued
+/// behind this one. At most the records queued at the call are taken: those another nfsd adds
+/// while this one gives the CPU up are for that nfsd's own pass. `ENOBUFS` when the socket holds
+/// no record or is not valid any more; the last record's error when none was a request.
+fn next_request<G: ProcGlue>(slp: &NfssvcSock<G>) -> Result<PoolBox<NfsrvDescript>, Errno> {
+    let mut left = slp.ns_rcv.update(|r| r.ns_rec.len());
+    loop {
+        match nfsrv_dorec(slp) {
+            Err(e) if e != Errno::ENOBUFS && left > 1 => left -= 1,
+            res => return res,
+        }
+        crate::sched::sched_pause::<G>();
+    }
+}
+
 /// One pass of `nfssvc_nfsd`'s loop, from its `loop:` to its next `goto loop`: `Err` is its
 /// `goto done` with the error the nfsd ends with.
 pub fn nfsd_step<G: ProcGlue>(
@@ -780,7 +801,7 @@ pub fn nfsd_step<G: ProcGlue>(
             if slp.flag() & SLP_DISCONN != 0 {
                 nfsrv_zapsock(&slp);
             }
-            match nfsrv_dorec(&slp) {
+            match next_request(&slp) {
                 Ok(n) => frame.nd = Some(n),
                 Err(e) => error = Err(e),
             }
@@ -877,7 +898,7 @@ pub fn nfsd_step<G: ProcGlue>(
     }
     drop(req);
 
-    if let Ok(n) = nfsrv_dorec(&slp) {
+    if let Ok(n) = next_request(&slp) {
         frame.nd = Some(n);
         frame.cur = Some(slp);
     } else {
@@ -1537,6 +1558,147 @@ mod tests {
             assert_eq!(sys_close(fx.user, fd2), Ok(()));
         }
 
+        /// The descriptors in use of the server's pool.
+        fn descripts() -> u64 {
+            vfs::<G>().nfsrv.nfsrv_descript_pl.nout()
+        }
+
+        /// A record long enough for a call's header that is none (its message type is 7).
+        fn no_call() -> Vec<u8> {
+            let mut b = call(99, 1);
+            b[7] = 7;
+            b
+        }
+
+        #[test]
+        fn a_datagram_request_behind_records_that_are_none_is_served_in_the_same_pass() {
+            const N: usize = 20;
+            let fx = server();
+            let fd = bound(&fx, SOCK_DGRAM, PORT);
+            assert_eq!(addsock(&fx, fd, None), Ok(()));
+            let so = sock_of(&fx, fd);
+            let udp = record(&so);
+            let c = client(&fx, SOCK_DGRAM, 700);
+            let to = name(&lo_sin(PORT));
+            let before = descripts();
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+
+            // Behind N of them, a request; behind the request, N more.
+            for _ in 0..N {
+                send(&c, Some(&to), &no_call());
+            }
+            send(&c, Some(&to), &call(41, 1));
+            for _ in 0..N {
+                send(&c, Some(&to), &no_call());
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(700));
+            let idle = |frame: &NfsdFrame<G>| {
+                assert!(frame.cur.is_none() && frame.nd.is_none());
+                assert_eq!(udp.ns_rcv.update(|r| r.ns_rec.len()), 0);
+                assert_eq!(udp.ns_sref.load(Ordering::Relaxed), 0);
+                assert_eq!(n.flag() & NFSD_REQINPROG, 0);
+                assert_eq!(descripts(), before);
+                assert_eq!(udp.flag() & (SLP_VALID | SLP_NEEDQ), SLP_VALID);
+            };
+            idle(&frame);
+            pump(fx.lo);
+            let r = recv(&c).expect("a reply");
+            assert_eq!(&r[..4], &41u32.to_be_bytes());
+
+            // None of them a request: nothing stays queued.
+            for _ in 0..N {
+                send(&c, Some(&to), &no_call());
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), None);
+            idle(&frame);
+            pump(fx.lo);
+            assert!(recv(&c).is_none());
+
+            // Two nfsds on the socket: the second takes what came while the first had one
+            // request served and one in hand.
+            let n2 = nfsd(&fx);
+            nfsd_enter(&n2);
+            let mut frame2 = NfsdFrame::default();
+            for b in [no_call(), call(51, 1), no_call(), call(52, 1)] {
+                send(&c, Some(&to), &b);
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert!(frame.cur.is_some());
+            for b in [no_call(), no_call(), call(53, 1)] {
+                send(&c, Some(&to), &b);
+            }
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n2, fx.user, &PROCS, &mut frame2), Ok(()));
+            assert!(frame2.cur.is_none() && frame2.nd.is_none());
+            assert_eq!(n2.flag() & NFSD_REQINPROG, 0);
+            assert_eq!(udp.ns_sref.load(Ordering::Relaxed), 1, "the first's");
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            idle(&frame);
+            pump(fx.lo);
+            for xid in [51u32, 53, 52] {
+                assert_eq!(&recv(&c).expect("a reply")[..4], &xid.to_be_bytes());
+            }
+            nfsd_leave(&n2);
+            drop(n2);
+
+            nfsd_leave(&n);
+            drop(n);
+            drop((udp, so));
+            abort(&c);
+            assert_eq!(sys_close(fx.user, fd), Ok(()));
+        }
+
+        /// More datagrams than a pass takes: the pass ends with the socket marked, and the next
+        /// takes the rest.
+        #[test]
+        fn a_pass_takes_a_socketful_of_datagrams() {
+            let fx = server();
+            let fd = bound(&fx, SOCK_DGRAM, PORT);
+            assert_eq!(addsock(&fx, fd, None), Ok(()));
+            let so = sock_of(&fx, fd);
+            let udp = record(&so);
+            let c = client(&fx, SOCK_DGRAM, 700);
+            let to = name(&lo_sin(PORT));
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            // A buffer that eight of them fill, as they are counted, and that holds more.
+            let each = no_call().len() as u64 + crate::net::mbuf::MSIZE as u64;
+            {
+                let _l = solock_shared(&so);
+                assert_eq!(soreserve(&so, 4096, 8 * each), Ok(()));
+            }
+            for _ in 0..9 {
+                send(&c, Some(&to), &no_call());
+            }
+            send(&c, Some(&to), &call(61, 1));
+            pump(fx.lo);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), None);
+            let marked = SLP_VALID | SLP_NEEDQ | SLP_DOREC;
+            assert_eq!(udp.flag() & marked, marked);
+            assert_eq!(udp.ns_sref.load(Ordering::Relaxed), 0);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(700));
+            assert_eq!(udp.flag() & marked, SLP_VALID);
+            assert_eq!(udp.ns_rcv.update(|r| r.ns_rec.len()), 0);
+            pump(fx.lo);
+            assert_eq!(&recv(&c).expect("a reply")[..4], &61u32.to_be_bytes());
+
+            nfsd_leave(&n);
+            drop(n);
+            drop((udp, so));
+            abort(&c);
+            assert_eq!(sys_close(fx.user, fd), Ok(()));
+        }
+
         #[test]
         fn stream_records_are_answered_with_their_marks_to_the_connections_client() {
             let fx = server();
@@ -1618,6 +1780,28 @@ mod tests {
                 pump(fx.lo);
             }
             let got = recv(&c).expect("the replies");
+            // Records that are no request, then one that is: served in the pass that finds
+            // them, and none stays.
+            let mut s = Vec::new();
+            for b in (0..20).map(|_| no_call()).chain([call(23, 1)]) {
+                s.extend((0x8000_0000u32 | b.len() as u32).to_be_bytes());
+                s.extend(&b);
+            }
+            send(&c, None, &s);
+            for _ in 0..4 {
+                pump(fx.lo);
+            }
+            nfsrv_rcv(&acc, &slp, crate::net::mbuf::M_DONTWAIT);
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            assert_eq!(SEEN.with(Cell::take), Some(701));
+            assert!(frame.cur.is_none() && frame.nd.is_none());
+            assert_eq!(slp.ns_rcv.update(|r| r.ns_rec.len()), 0);
+            assert_eq!(slp.ns_sref.load(Ordering::Relaxed), 0);
+            for _ in 0..3 {
+                pump(fx.lo);
+            }
+            let r = recv(&c).expect("the reply");
+            assert_eq!(&r[4..8], &23u32.to_be_bytes());
             // Two records, each with its mark (last fragment) and the procedure's word.
             let len1 = u32::from_be_bytes(got[..4].try_into().unwrap());
             assert_ne!(len1 & 0x8000_0000, 0);

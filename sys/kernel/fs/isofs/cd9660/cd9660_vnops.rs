@@ -87,6 +87,9 @@
 //!   with it (`cd9660_vfsops.rs`).
 //! - `cd9660_print` prints under `DIAGNOSTIC` or `DEBUG` (features); `VFSLCKDEBUG` is not
 //!   configured.
+//! - `cd9660_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
+//!   (docs/OPENBSD_BUGS.md, row 998); the C reads the disc's blocks before the directory's as
+//!   if they were its own.
 //!
 //! ## Redesign
 //! - LZ's `CD9660_VOPS` and `CD9660_SPECVOPS` (`bsd` `Vops` of function pointers over
@@ -563,6 +566,10 @@ pub fn cd9660_readdir<G: ProcGlue>(
     // idp = malloc(sizeof(*idp), M_TEMP, M_WAITOK): freed on every return (the C's two frees,
     // the early error's and the end's).
     let curroff = uio.uio_offset;
+    if curroff < 0 {
+        // The C reads the blocks before the directory's as the directory (the deviations).
+        return Err(Errno::EINVAL);
+    }
     let idp = Isoreaddir {
         saveent: dirent_zeroed(),
         assocent: dirent_zeroed(),
@@ -1541,6 +1548,11 @@ mod tests {
         assert_eq!(eof, 1);
         assert_eq!(off, 558);
         assert_eq!(ents.last().map(|e| e.1), Some(558));
+        // A negative offset is refused: the blocks before the directory's are not read.
+        for off in [-1, -2048, -4096, i64::MIN] {
+            let (r, ents, left, _) = readdir(p, rvp, off, 4096);
+            assert_eq!((r, ents.len(), left), (Err(Errno::EINVAL), 0, off));
+        }
         let names: Vec<&[u8]> = ents.iter().map(|e| &e.2[..]).collect();
         assert_eq!(names, [&b"."[..], b"..", b"m10c-iso.txt", b"sub"]);
         vput(rvp);

@@ -3030,6 +3030,11 @@ mod tests {
         assert_eq!((r, ents.len(), eof), (Ok(()), 0, 1));
         let (r, _, _, eof) = readdir(p, b"/d", f_seq + 1000, 4096);
         assert_eq!((r, eof), (Err(Errno::EINVAL), 0));
+        // A negative cookie is no entry's either (-1 is the C's TMPFS_DIRSEQ_NONE).
+        for off in [-1, -2, i64::MIN] {
+            let (r, ents, _, eof) = readdir(p, b"/d", off, 4096);
+            assert_eq!((r, ents.len(), eof), (Err(Errno::EINVAL), 0, 0), "{off}");
+        }
         let (r, ents, off, eof) = readdir(p, b"/d", 0, 40);
         assert_eq!(
             (r, ents.len(), off, eof),

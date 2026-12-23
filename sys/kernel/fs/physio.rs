@@ -304,12 +304,12 @@ fn physio_bcount(iov_len: usize) -> i64 {
 }
 
 /// Accounts `done` transferred bytes of the iovec `i` of `uio`: the iovec shrinks and moves
-/// on, the offset grows, the residual count shrinks.
+/// on, the offset grows (past the greatest it wraps, as the C's), the residual count shrinks.
 fn physio_advance<G: ProcGlue>(uio: &mut Uio<'_, G>, i: usize, done: usize) {
     let iov = &mut uio.uio_iov[i];
     iov.iov_len -= done;
     iov.iov_base = iov.iov_base.wrapping_byte_add(done);
-    uio.uio_offset += done as Off;
+    uio.uio_offset = uio.uio_offset.wrapping_add(done as Off);
     uio.uio_resid -= done;
 }
 
@@ -409,6 +409,10 @@ mod tests {
         assert_eq!(uio.uio_iov[1].iov_base.addr(), b + 512);
         assert_eq!(uio.uio_offset, 2048 + 4608);
         assert_eq!(uio.uio_resid, 512);
+
+        uio.uio_offset = Off::MAX - 511;
+        physio_advance(&mut uio, 1, 512);
+        assert_eq!((uio.uio_offset, uio.uio_resid), (Off::MIN, 0));
     }
 
     /// What the test strategy saw of one piece.

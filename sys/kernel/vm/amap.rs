@@ -73,6 +73,9 @@
 //!   which is what LZ's walk answered with no anon on swap (`swapctl` is `sys_nosys` at the
 //!   pin). `AMAP_SWAPOFF` is kept and tested where the C tests it; nothing sets it.
 //! - `UVM_PAGE_OWN` is not configured.
+//! - The `ppref` array is asked for with `M_CANFAIL` (docs/OPENBSD_BUGS.md, row 1003): an amap
+//!   of more slots than `malloc(9)` gives in one piece (67,107,840: 256 GB) goes without it, as
+//!   when memory is short. The C asks with `M_NOWAIT` alone, and `malloc(9)` panics.
 //!
 //! ## Redesign
 //! - LZ's `amap_alloc() -> &'static VmAmap` (a pool item cast and written by hand, freed by
@@ -133,7 +136,7 @@ use core::mem;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, M_WAITOK, MArray};
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, TypedPool};
 use hal::sync::rwlock::{Guarded, RW_WRITE, SharedRwlock, Witness, WriteWitness};
 use sysdefs::base::errno::Errno;
@@ -1010,7 +1013,10 @@ fn amap_pp_establish(amap: &Amap, w: &mut WriteWitness<'_>) {
     let refs = amap.refs();
     let nslot = amap.nslot();
     let st = amap.state.get_mut(w);
-    st.ppref = match MArray::new(M_UVMAMAP, M_NOWAIT, nslot as usize, |_| 0) {
+    // M_CANFAIL: more slots than malloc(9) gives in one piece are a failure too (the module's
+    // deviations).
+    let flags = M_NOWAIT | M_CANFAIL;
+    st.ppref = match MArray::new(M_UVMAMAP, flags, nslot as usize, |_| 0) {
         // Failure - just do not use ppref.
         None => Ppref::Failed,
         Some(mut ppref) => {
@@ -1226,10 +1232,59 @@ pub fn amap_lookup<'a, W: Witness>(
 ) -> Option<&'a AnonRef> {
     let slot = amap_b2slot(offset) + pageoff as usize;
     kassert!(slot < amap.nslot() as usize);
+    #[cfg(test)]
+    tests::step();
 
     let chunk = amap_chunk_find(amap.geom, &amap.state.get(w).tables, slot)?;
 
     chunk.anons[uvm_amap_slotidx(slot)].as_ref()
+}
+
+/// The first chunk of `amap` with a slot in use among the slots `slot..end`: its first slot,
+/// and a bit for each of its slots in use that is one of those (`ac_usedmap`). A walk over a
+/// range goes on at the chunk's end, so it meets the slots in use in order and pays one step
+/// for each chunk there is and for each bucket (`1 << am_hashshift` chunks' worth of slots),
+/// not for each slot.
+///
+/// The amap should be locked by the caller (`w`, either kind).
+pub fn amap_next_used<W: Witness>(
+    amap: &Amap,
+    w: &W,
+    slot: usize,
+    end: usize,
+) -> Option<(usize, u16)> {
+    kassert!(end <= amap.nslot() as usize);
+    let state = amap.state.get(w);
+    if slot >= end || state.nused == 0 {
+        return None;
+    }
+    let used = |c: &Chunk| {
+        #[cfg(test)]
+        tests::step();
+        let first = c.baseslot as usize;
+        if first >= end || first + UVM_AMAP_CHUNK <= slot {
+            return None;
+        }
+        let from = u16::MAX << slot.saturating_sub(first);
+        let to = u16::MAX >> (first + UVM_AMAP_CHUNK).saturating_sub(end);
+        let bits = c.usedmap & from & to;
+        (bits != 0).then_some((first, bits))
+    };
+    match &state.tables {
+        Tables::Small(c) => used(c),
+        // The buckets are in the order of their slots, the chunks of one are not.
+        Tables::Normal { buckets, .. } => buckets
+            [amap.geom.bucket(slot)..=amap.geom.bucket(end - 1)]
+            .iter()
+            .find_map(|head| {
+                #[cfg(test)]
+                tests::step();
+                core::iter::successors(head.as_deref(), |c| c.next.as_deref())
+                    .filter_map(used)
+                    .min_by_key(|&(first, _)| first)
+            }),
+        Tables::Gone => gone(),
+    }
 }
 
 /// `amap_lookups`: look up the anons of `anons.len()` pages from `offset` bytes into the
@@ -1490,13 +1545,24 @@ const _: () = {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::MutexGuard;
 
     use super::*;
     use crate::testutil;
     use crate::vm::anon::{Anon, anons_out, uvm_anon_init};
     use crate::vm::page::PG_CLEAN;
+
+    std::thread_local! {
+        /// The slots looked up, and the chunks and buckets [`amap_next_used`] looked at, on this
+        /// thread.
+        pub(crate) static STEPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more of [`STEPS`].
+    pub(super) fn step() {
+        STEPS.with(|s| s.set(s.get() + 1));
+    }
 
     /// Real page memory, the lock objects, the anon pool and the amap pools.
     fn setup() -> MutexGuard<'static, ()> {
@@ -1615,6 +1681,62 @@ mod tests {
         amap_unref(&lazy, 0, slots, true);
     }
 
+    /// A walk by [`amap_next_used`] meets the slots [`amap_lookup`] finds one by one, in order,
+    /// for every kind of amap, over whole ranges and parts of them.
+    #[test]
+    fn the_slots_in_use_are_met_in_order() {
+        let _g = setup();
+        for (slots, lazy) in [
+            (5, false),
+            (16, false),
+            (300, false),
+            (300, true),
+            (1000, true),
+        ] {
+            let amap = amap_alloc(slots * PAGE_SIZE, M_WAITOK, lazy).expect("an amap");
+            let mut w = amap.lock().write();
+            // Sparse, dense and empty stretches, added from the last slot to the first, so the
+            // chunks of a bucket are not in their order.
+            let put = |s: usize| s % 7 == 3 || (32..48).contains(&s) || s + 1 == slots;
+            for s in (0..slots).rev().filter(|&s| put(s) && s / 64 != 2) {
+                let added = amap_add(&amap, &mut w, 0, s * PAGE_SIZE, anon_for(&amap), false);
+                assert!(added.is_ok());
+            }
+            let edges = [
+                0,
+                1,
+                3,
+                4,
+                15,
+                16,
+                17,
+                40,
+                48,
+                130,
+                191,
+                257,
+                slots - 1,
+                slots,
+            ];
+            for a in edges.into_iter().filter(|&a| a <= slots) {
+                for b in edges.into_iter().filter(|&b| b <= slots) {
+                    let mut got = std::vec::Vec::new();
+                    let mut at = a;
+                    while let Some((first, bits)) = amap_next_used(&amap, &w, at, b) {
+                        got.extend((0..16).filter(|i| bits & (1 << i) != 0).map(|i| first + i));
+                        at = first + UVM_AMAP_CHUNK;
+                    }
+                    let want: std::vec::Vec<usize> = (a..b)
+                        .filter(|s| amap_lookup(&amap, &w, 0, s * PAGE_SIZE).is_some())
+                        .collect();
+                    assert_eq!(got, want, "{slots} slots, lazy {lazy}, {a}..{b}");
+                }
+            }
+            drop(w);
+            amap_unref(&amap, 0, slots, true);
+        }
+    }
+
     #[test]
     fn two_chunks_of_one_bucket_chain_in_order_and_leave_it() {
         let _g = setup();
@@ -1692,6 +1814,36 @@ mod tests {
         amap_unref(&amap, 0, 8, true);
         assert_eq!(amap.refs(), 1);
         amap_unref(&amap, 0, 8, true);
+    }
+
+    /// An amap whose `ppref` array is over what `malloc(9)` gives at once (its `panic(9)`
+    /// without `M_CANFAIL`, the double's too) goes without one, as when memory is short.
+    #[test]
+    fn an_amap_too_large_for_a_ppref_array_goes_without() {
+        let g = setup();
+        testutil::pages_install_held(&g, 1024 * PAGE_SIZE);
+        let largest = testutil::MALLOC_MAX / size_of::<i32>();
+        let sz = (largest + 1) * PAGE_SIZE;
+        let amap = amap_alloc(sz, M_WAITOK, true).expect("an amap");
+        let anon = anon_for(&amap);
+        {
+            let mut w = amap.lock().write();
+            assert!(amap_add(&amap, &mut w, 0, 0, anon.clone(), false).is_ok());
+        }
+        // A second reference to all of it (fork, with the inheritance shared), then each entry
+        // clipped at its first page (munmap).
+        amap_ref(&amap, 0, largest + 1, AMAP_SHARED | AMAP_REFALL);
+        assert_eq!(amap_splitref(&amap, 0, PAGE_SIZE), 1);
+        let w = amap.lock().read();
+        assert!(matches!(amap.state.get(&w).ppref, Ppref::Failed));
+        drop(w);
+        assert_eq!(amap.refs(), 3);
+        // Without the array a part's end frees nothing until the last reference goes.
+        amap_unref(&amap, 0, 1, false);
+        assert_eq!((amap.refs(), anon.refs()), (2, 1));
+        amap_unref(&amap, 1, largest, false);
+        amap_unref(&amap, 0, largest + 1, true);
+        assert_eq!((amap.refs(), anon.refs()), (0, 0));
     }
 
     #[test]

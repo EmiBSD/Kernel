@@ -166,6 +166,13 @@ pub fn nfs_bioblk(offset: Off, biosize: i32) -> (Daddr, i32, Daddr) {
     (lbn, on, bn)
 }
 
+/// Where the read-ahead block `nra` after the block `lbn` starts, in bytes, as `nfs_bioread`
+/// compares it with the file's size: `(lbn + 1 + nra) * biosize` as a `u_quad_t`, which wraps
+/// past the greatest offset (a server may say a size of 2^64 - 1).
+fn nfs_ra_starts(lbn: Daddr, nra: i32, biosize: i32) -> u64 {
+    (lbn + 1 + Daddr::from(nra)).wrapping_mul(Daddr::from(biosize)) as u64
+}
+
 /// The dirty and valid ranges of a buffer after `n` bytes were copied in at `on`:
 /// `(dirtyoff, dirtyend, validoff, validend)` from the old ones (`nfs_write`).
 pub fn nfs_bufranges(old: (i32, i32, i32, i32), on: i32, n: i32) -> (i32, i32, i32, i32) {
@@ -271,8 +278,7 @@ pub fn nfs_bioread<G: ProcGlue>(
                 if NFS_NUMASYNC.load(Ordering::Relaxed) > 0 && readahead > 0 {
                     let mut nra: i32 = 0;
                     while nra < readahead
-                        && (((lbn + 1 + Daddr::from(nra)) * Daddr::from(biosize)) as u64)
-                            < np.n_size.load(Ordering::Relaxed)
+                        && nfs_ra_starts(lbn, nra, biosize) < np.n_size.load(Ordering::Relaxed)
                     {
                         let rabn = (lbn + 1 + Daddr::from(nra)) * Daddr::from(biosize / DEV_BSIZE);
                         if !incore(&vp.bufs, rabn) {
@@ -472,7 +478,8 @@ pub fn nfs_write<G: ProcGlue>(
                     break 'out Err(Errno::EINTR);
                 };
                 np.set(NMODIFIED);
-                let end = uio.uio_offset + Off::from(n);
+                // The C's sum, which wraps past the greatest offset.
+                let end = uio.uio_offset.wrapping_add(Off::from(n));
                 let n_size = np.n_size.load(Ordering::Relaxed);
                 if end as u64 > n_size {
                     np.n_size.store(end as u64, Ordering::Relaxed);
@@ -942,6 +949,17 @@ mod tests {
             assert_eq!(lbn * i64::from(biosize) + i64::from(on), offset);
             assert_eq!(bn * i64::from(DEV_BSIZE), lbn * i64::from(biosize));
         }
+    }
+
+    /// The start of a read-ahead block, compared with a size a server may say to be the
+    /// greatest `u_quad_t`: past the greatest offset it wraps, as the C's.
+    #[test]
+    fn a_read_ahead_past_the_greatest_offset_wraps() {
+        assert_eq!(nfs_ra_starts(0, 0, 8192), 8192);
+        assert_eq!(nfs_ra_starts(2, 3, 8192), 6 * 8192);
+        let (lbn, _, _) = nfs_bioblk(Off::MAX, 32_768);
+        assert_eq!(nfs_ra_starts(lbn, 0, 32_768), 1 << 63);
+        assert_eq!(nfs_ra_starts(lbn, 1, 32_768), (1 << 63) + 32_768);
     }
 
     /// `nfs_write`'s merge of `n` bytes at `on` into a buffer's dirty and valid ranges.

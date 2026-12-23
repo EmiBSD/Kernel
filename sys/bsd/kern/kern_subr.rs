@@ -71,6 +71,8 @@
 //!   holder of `kcopy` onto kernel addresses, taken here) where LZ called the machine's
 //!   `unsafe` `kcopy` with the iovec's raw pointer; the vouching is the same (`struct uio`'s
 //!   contract), now `hal`'s documented trust.
+//! - The offset of a transfer that passes the greatest `off_t` wraps, as the C's does, in
+//!   every profile (a checked sum would panic in the dev one: the offset is `pread(2)`'s).
 
 use core::ptr::{self, NonNull};
 
@@ -151,7 +153,8 @@ pub fn uiomove(cp: &mut [u8], uio: &mut Uio<'_>) -> Result<(), Errno> {
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as Off;
+        // The C's sum, which wraps past the greatest offset.
+        uio.uio_offset = uio.uio_offset.wrapping_add(cnt as Off);
         done += cnt;
         n -= cnt;
     }
@@ -194,7 +197,8 @@ pub fn uiomove_out(cp: &[u8], uio: &mut Uio<'_>) -> Result<(), Errno> {
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as Off;
+        // The C's sum, which wraps past the greatest offset.
+        uio.uio_offset = uio.uio_offset.wrapping_add(cnt as Off);
         done += cnt;
         n -= cnt;
     }
@@ -304,7 +308,7 @@ pub fn ureadc(c: i32, uio: &mut Uio<'_>) -> Result<(), Errno> {
     iov.iov_base = iov.iov_base.wrapping_byte_add(1);
     iov.iov_len -= 1;
     uio.uio_resid -= 1;
-    uio.uio_offset += 1;
+    uio.uio_offset = uio.uio_offset.wrapping_add(1);
     Ok(())
 }
 
@@ -478,6 +482,32 @@ mod tests {
             assert_eq!(ureadc(i32::from(b'z'), &mut u), Err(Errno::EINVAL));
             assert!(b == *b"xy");
             b = [0; 2];
+        }
+    }
+
+    #[test]
+    fn an_offset_past_the_greatest_wraps() {
+        let mut src = *b"abcd";
+        for seg in [UioSeg::UIO_USERSPACE, UioSeg::UIO_SYSSPACE] {
+            // Each mover, from two bytes before the end of the offsets.
+            for mover in 0..3 {
+                let mut a = [0u8; 4];
+                let mut iovs = [iov(&mut a)];
+                let mut u = uio(&mut iovs, seg, UioRw::UIO_READ);
+                u.uio_offset = Off::MAX - 1;
+                match mover {
+                    0 => assert_eq!(uiomove(&mut src, &mut u), Ok(())),
+                    1 if seg == UioSeg::UIO_USERSPACE => continue,
+                    1 => assert_eq!(uiomove_out(&src, &mut u), Ok(())),
+                    _ => {
+                        for &c in &src {
+                            assert_eq!(ureadc(i32::from(c), &mut u), Ok(()));
+                        }
+                    }
+                }
+                assert_eq!((u.uio_resid, u.uio_offset), (0, Off::MIN + 2), "{mover}");
+                assert_eq!(a, src);
+            }
         }
     }
 }

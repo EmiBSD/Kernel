@@ -511,14 +511,25 @@ impl RawPool for TestPool {
     }
 }
 
+/// `MALLOC_MAX` (`<sys/malloc.h>`): the largest request `malloc(9)` takes.
+pub const MALLOC_MAX: usize = 65535 * TEST_PAGE;
+
 /// The `malloc(9)` double.
 struct TestMalloc;
 
 // The registration contract: a zeroed, page-aligned (so `MALLOC_ALIGN`-aligned) block of at
 // least `size` bytes that only the caller references (leaked, never handed out again); the
-// bytes out counted per thread and type.
+// bytes out counted per thread and type. A request over MALLOC_MAX is a panic, or `None` with
+// `M_CANFAIL`, as the kernel's.
 impl Malloc for TestMalloc {
-    fn malloc(&self, size: usize, ty: i32, _flags: i32) -> Option<(NonNull<u8>, usize)> {
+    fn malloc(&self, size: usize, ty: i32, flags: i32) -> Option<(NonNull<u8>, usize)> {
+        if size > MALLOC_MAX {
+            assert!(
+                flags & hal::mem::malloc::M_CANFAIL != 0,
+                "malloc: allocation too large, type = {ty}, size = {size}"
+            );
+            return None;
+        }
         if malloc_fails(ty) || page_fails() {
             return None;
         }
@@ -1006,7 +1017,9 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as sysdefs::base::types::Off;
+        uio.uio_offset = uio
+            .uio_offset
+            .wrapping_add(cnt as sysdefs::base::types::Off);
         done += cnt;
     }
     Ok(())
@@ -1057,7 +1070,9 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as sysdefs::base::types::Off;
+        uio.uio_offset = uio
+            .uio_offset
+            .wrapping_add(cnt as sysdefs::base::types::Off);
         done += cnt;
     }
     Ok(())

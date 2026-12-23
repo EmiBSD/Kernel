@@ -1497,11 +1497,70 @@ pub fn PHYS_TO_VM_PAGE(pa: Paddr) -> Option<&'static VmPage> {
 
 /// `uvm_pagelookup`: the page of `obj` at `off`. The caller holds the object's lock.
 pub fn uvm_pagelookup(obj: &dyn PageObject, off: Voff) -> Option<&'static VmPage> {
+    #[cfg(test)]
+    page_steps::bump();
     let pg = obj.pages().find_by(|p| off.cmp(&p.offset()));
 
     kassert!(pg.is_none() || obj.npages() != 0);
     kassert!(pg.is_none_or(|pg| pg.flags() & PG_RELEASED == 0 || pg.flags() & PG_BUSY != 0));
     pg
+}
+
+/// The first page of `obj` at `start` or after it, before `stop`: one search of the object's
+/// tree, whatever lies between. With [`uvm_page_next`] it walks the pages a range has, where
+/// the C looks up every offset of the range. The caller holds the object's lock.
+pub(super) fn uvm_page_first(
+    obj: &dyn PageObject,
+    start: Voff,
+    stop: Voff,
+) -> Option<&'static VmPage> {
+    if start >= stop {
+        return None;
+    }
+    #[cfg(test)]
+    page_steps::bump();
+    let pg = obj
+        .pages()
+        .nfind_by(|p| start.cmp(&p.offset()))
+        .filter(|p| p.offset() < stop);
+
+    kassert!(pg.is_none() || obj.npages() != 0);
+    kassert!(pg.is_none_or(|pg| pg.flags() & PG_RELEASED == 0 || pg.flags() & PG_BUSY != 0));
+    pg
+}
+
+/// The page after `pg` in its object, before `stop` (`RBT_NEXT`, not asked for when `pg` is
+/// the range's last one). `pg` is in the object and the caller has held the object's lock
+/// since it found `pg`; it asks before it frees `pg`.
+pub(super) fn uvm_page_next(pg: &VmPage, stop: Voff) -> Option<&'static VmPage> {
+    if stop - pg.offset() <= PAGE_SIZE as Voff {
+        return None;
+    }
+    #[cfg(test)]
+    page_steps::bump();
+    let next = Tree::<UvmObjtree>::next(pg).filter(|p| p.offset() < stop);
+
+    kassert!(next.is_none_or(|pg| pg.flags() & PG_RELEASED == 0 || pg.flags() & PG_BUSY != 0));
+    next
+}
+
+/// The host tests' count of the searches and steps in objects' trees (this thread's): what a
+/// flush of a range costs.
+#[cfg(test)]
+pub(super) mod page_steps {
+    std::thread_local! {
+        static N: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// The count so far.
+    pub(crate) fn get() -> usize {
+        N.with(core::cell::Cell::get)
+    }
+
+    /// One more.
+    pub(super) fn bump() {
+        N.with(|n| n.set(n.get() + 1));
+    }
 }
 
 /// `uvm_pagewire`: wires the page, taking it out of the page daemon's reach.

@@ -596,6 +596,24 @@ impl Clist {
         Some(cp)
     }
 
+    /// `f` on each character from place `from` up to `to`, in order, places counted from the
+    /// queue's first one and stopping at its end: a `firstc`/`nextc` walk of that part, under one
+    /// hold of the lock (so `f` never comes back to this queue).
+    pub fn for_range(&self, from: usize, to: usize, mut f: impl FnMut(i32)) {
+        let mut g = self.lock();
+        let r = &mut *g;
+        for i in from..to.min(r.cc as usize) {
+            let at = r.cf + i;
+            let cp = if at >= r.cn as usize {
+                at - r.cn as usize
+            } else {
+                at
+            };
+            let quote = if r.qisset(cp) { TTY_QUOTE } else { 0 };
+            f(i32::from(r.cs()[cp]) | quote);
+        }
+    }
+
     /// `unputc`: remove the last character in the clist and return it; -1 when it is empty.
     pub fn unputc(&self) -> i32 {
         let mut g = self.lock();
@@ -897,6 +915,22 @@ mod tests {
         while cp.is_some() {
             seen.push(c);
             cp = q.nextc(cp, &mut c, &mut cc);
+        }
+        // Any part of it, by place.
+        for (from, to) in [
+            (0, 3),
+            (1, 3),
+            (2, 3),
+            (0, 1),
+            (1, 9),
+            (3, 3),
+            (5, 9),
+            (2, 1),
+        ] {
+            let mut part = Vec::new();
+            q.for_range(from, to, |c| part.push(c));
+            let want = seen.get(from..to.min(3)).unwrap_or(&[]);
+            assert_eq!(part, want, "{from}..{to}");
         }
         assert_eq!(
             seen,
