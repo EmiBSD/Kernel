@@ -1579,6 +1579,10 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_g, first) = forking(708);
         let second = another(first, 709);
+        // A sibling's CPU limit arms its own process's timer too, which a fork sets up.
+        for p in [first, second] {
+            crate::proc::resource::rucheck_init(p.process());
+        }
         let one = |cur, max| Rlimit {
             rlim_cur: cur,
             rlim_max: max,
