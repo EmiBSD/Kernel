@@ -1887,7 +1887,6 @@ mod tests {
                 natrule: None,
                 kif: testpf::kif("em0"),
                 match_rules: OwnedList::new(),
-                src_nodes: OwnedList::new(),
             };
             let st = PF_STATE_PL
                 .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))

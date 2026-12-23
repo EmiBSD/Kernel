@@ -110,7 +110,7 @@ use crate::net::pf::pf_norm::pf_normalize_tcp_alloc;
 use crate::net::pf::pf_ruleset::{dpfprintf, pf_main_ruleset};
 use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer, PfiKifRef, cstr};
 use crate::net::pf::pfvar_priv::{
-    PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKeyRef, PfWrite,
+    PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKeyRef, PfStateRt, PfWrite,
 };
 use crate::net::pf::rule::{PF_DEFAULT_RULE, PF_DEFAULT_TIMEOUT, pf_rule_timeout};
 use crate::net::pf::state::{PfStateKeyCmp, pf_alloc_state_key, pf_state_insert};
@@ -203,8 +203,9 @@ pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
     let name = cstr(&st.kif.pfik_name);
     let n = name.len().min(sp.ifname.len() - 1);
     sp.ifname[..n].copy_from_slice(&name[..n]);
-    sp.rt = conf.rt;
-    sp.rt_addr = conf.rt_addr;
+    let route = st.rt();
+    sp.rt = route.rt;
+    sp.rt_addr = route.addr;
     let now = getuptime();
     // The C's `int32_t` times: the low word of the difference.
     sp.creation = htonl((now - i64::from(conf.creation)) as u32);
@@ -393,7 +394,6 @@ fn state_of_image(
     let rtableid = sp.rtableid;
     let conf = PfStateConf {
         direction: sp.direction,
-        rt_addr: sp.rt_addr,
         creation: (now - i64::from(ntohl(sp.creation))) as i32,
         rtableid: rtableid.map(i32::from_be),
         log: sp.log,
@@ -401,7 +401,6 @@ fn state_of_image(
         set_tos: sp.set_tos,
         set_prio: sp.set_prio,
         max_mss: ntohs(sp.max_mss),
-        rt: sp.rt,
         ..PfStateConf::default()
     };
     let h = PfStateHandles {
@@ -410,7 +409,6 @@ fn state_of_image(
         natrule: None,
         kif,
         match_rules: OwnedList::new(),
-        src_nodes: OwnedList::new(),
     };
     let pool_flags = PR_LIMITFAIL
         | if flags & PFSYNC_SI_IOCTL != 0 {
@@ -423,6 +421,10 @@ fn state_of_image(
             PfState::new(conf, h, sp.timeout, ntohs(sp.state_flags))
         })
         .ok_or(Errno::ENOMEM)?;
+    st.set_rt(PfStateRt {
+        rt: sp.rt,
+        addr: sp.rt_addr,
+    });
     let [skw, sks] = keys_of_image(sp, pool_flags)?;
     let (src, dst) = (sp.src, sp.dst);
     pf_state_alloc_scrub_memory(&src, &st.src)?;
@@ -541,7 +543,6 @@ mod tests {
         rt_addr.addr8 = core::array::from_fn(|i| 0xa0 + i as u8);
         let conf = PfStateConf {
             direction: PF_OUT,
-            rt_addr,
             creation: getuptime() as i32 - 0x0102,
             rtableid: [3, -1],
             log: 0x44,
@@ -549,7 +550,6 @@ mod tests {
             set_tos: 0x66,
             set_prio: [0x71, 0x72],
             max_mss: 0x1234,
-            rt: 0x33,
             ..PfStateConf::default()
         };
         let h = PfStateHandles {
@@ -558,11 +558,16 @@ mod tests {
             natrule: None,
             kif: testpf::kif("em0"),
             match_rules: OwnedList::new(),
-            src_nodes,
         };
-        PF_STATE_PL
+        let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 2, 0x0208))
-            .unwrap()
+            .unwrap();
+        st.set_rt(PfStateRt {
+            rt: 0x33,
+            addr: rt_addr,
+        });
+        st.set_src_nodes(src_nodes);
+        st
     }
 
     /// Every byte of the image: the C's `struct pfsync_state`, field by field in network order

@@ -1264,12 +1264,13 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: nodes,
         };
         let first = PFTM_TCP_FIRST_PACKET as u8;
-        PF_STATE_PL
+        let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, first, flags))
-            .unwrap()
+            .unwrap();
+        st.set_src_nodes(nodes);
+        st
     }
 
     /// A connection from A to B through pf, which sees A's segments come in and B's go out, in

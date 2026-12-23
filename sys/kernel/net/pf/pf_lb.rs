@@ -205,7 +205,7 @@ use crate::net::pf::pfvar::{
     PfAddrHandle, PfPool, PfRule, PfRuleRef, PfSrcNodeRef, PfrKtable, pf_addr_inc, pf_addrcpy,
     pf_match_addr, pf_poolmask,
 };
-use crate::net::pf::pfvar_priv::{PfState, PfWrite, TREE_ID, pf_state_read};
+use crate::net::pf::pfvar_priv::{PfState, PfStateRt, PfWrite, TREE_ID, pf_state_read};
 use crate::net::pf::src_node::{pf_find_src_node, pf_insert_src_node, pf_remove_src_node};
 use crate::net::pf::state::{PfHost, PfStateKeyCmp, pf_find_state_all};
 use crate::netinet::in_::in_mask2len;
@@ -1063,16 +1063,6 @@ fn pf_get_transaddr_af(
     Ok(())
 }
 
-/// `st->rt` and `st->rt_addr`: how a state's packets are routed (`PF_ROUTETO`, ...) and to what
-/// address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PfStateRt {
-    /// `rt`.
-    pub rt: u8,
-    /// `rt_addr`.
-    pub addr: PfAddr,
-}
-
 /// `pf_set_rt_ifp`: where the state of `r` for the source `saddr` sends its packets; `None` when
 /// the rule leaves it to the routing table. The locks are [`pf_map_addr`]'s.
 pub fn pf_set_rt_ifp(
@@ -1125,7 +1115,7 @@ pub fn pf_postprocess_addr(w: &PfWrite, st: &PfState) {
     for (pool, addr) in [
         (natpl, &sk.addr[src]),
         (rdrpl, &sk.addr[1 - src]),
-        (route, &st.conf.rt_addr),
+        (route, &st.rt().addr),
     ] {
         if let Some(h) = pool.and_then(least_states) {
             pf_pool_states_decrease_addr(w, h, sk.af, addr);
@@ -1269,7 +1259,6 @@ mod tests {
         }
         let conf = PfStateConf {
             direction: dir,
-            rt_addr: addr(RT.0, RT.1),
             ..PfStateConf::default()
         };
         let h = PfStateHandles {
@@ -1278,11 +1267,14 @@ mod tests {
             natrule: natrule.cloned(),
             kif: testpf::kif("em0"),
             match_rules,
-            src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL
             .get_homed(PR_WAITOK, || PfState::new(conf, h, 0, 0))
             .unwrap();
+        st.set_rt(PfStateRt {
+            rt: 0,
+            addr: addr(RT.0, RT.1),
+        });
         for (side, net) in [(PF_SK_WIRE, 1), (PF_SK_STACK, 2)] {
             let word = |n| addr(net, n).addr32(0);
             let key = testpf::key(word(1), 10, word(2), 20, 0);
@@ -1949,11 +1941,12 @@ mod tests {
                 natrule: None,
                 kif: own.clone(),
                 match_rules: OwnedList::new(),
-                src_nodes,
             };
-            PF_STATE_PL
+            let st = PF_STATE_PL
                 .get_homed(PR_WAITOK, || PfState::new(PfStateConf::default(), h, 0, 0))
-                .unwrap()
+                .unwrap();
+            st.set_src_nodes(src_nodes);
+            st
         };
         let key = |n| testpf::key(n, 1, n + 1, 2, n as u16);
         teststate::due(&st, 1000);

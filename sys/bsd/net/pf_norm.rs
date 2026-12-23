@@ -2964,7 +2964,6 @@ mod tests {
             natrule: None,
             kif: kif.unwrap(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         let st = kp::PfState::new(kp::PfStateConf::default(), h, 0, 0);
         kp::PF_STATE_PL.get_homed(PR_NOWAIT, || st).unwrap()
