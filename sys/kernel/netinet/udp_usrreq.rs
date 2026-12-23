@@ -171,10 +171,12 @@
 //!   order, the C's `*(uint32_t *)CMSG_DATA(cm)`.
 //! - `udp_ctlinput` takes the ICMP message (`CtlArg::Ip`, from its type byte) and reads the
 //!   returned IP header and the UDP ports after it with their lengths checked (`icmp_input`
-//!   hands on no shorter quote); its path MTU branch for UDP-encapsulated ESP compares
-//!   `uh_sport` with `udpencap_port` **without `htons`, as the C does** (the 16-bit network
-//!   value against the host-order port), then calls the `Ipsec` leg with the message. The
-//!   matching socket is locked with `in_pcbsolock` under the caller's net lock, as the C.
+//!   hands on no shorter quote). The matching socket is locked with `in_pcbsolock` under the
+//!   caller's net lock, as the C.
+//! - Fixed, docs/OPENBSD_BUGS.md row 951: `udp_ctlinput`'s path MTU branch for UDP-encapsulated
+//!   ESP compares `uh_sport` with `htons(udpencap_port)`, then calls the `Ipsec` leg with the
+//!   message. The C leaves the `htons` out, so on a little-endian machine it takes the branch
+//!   for another port and never for its own.
 //! - `inp_upcall` (wg(4)'s `wg_input`) is `InpUpcall`'s one method, its receiver the C's
 //!   `inp_upcall_arg` (N8.4b), called with the packet, the header copies and the softnet's
 //!   stack; it answers the packet back or `None` when it took it.
@@ -1098,9 +1100,8 @@ pub fn udp_ctlinput<G: ProcGlue>(
 }
 
 /// `udp_ctlinput`'s `#ifdef IPSEC` block, PMTU discovery for udpencap: a path MTU message
-/// whose returned datagram left from `udpencap_port` (`uh_sport`, the 16-bit network-order
-/// value, against the host-order variable: the C's comparison, no `htons`) goes to IPsec's
-/// leg with the ICMP message `msg`, and `true` ends the control input. `false` without the
+/// whose returned datagram left from `udpencap_port` (`uh_sport`, in network order; the C
+/// compares it without `htons`, docs/OPENBSD_BUGS.md row 951) goes to IPsec's leg with the ICMP message `msg`, and `true` ends the control input. `false` without the
 /// legs (`legs` is `ipsec()`; the C without `IPSEC` has no such block and goes on to the
 /// socket lookup) or for any other message.
 fn udpencap_pmtu(
@@ -1119,7 +1120,7 @@ fn udpencap_pmtu(
         && ip_mtudisc.load(Ordering::Relaxed) != 0
         && UDPENCAP_ENABLE.load(Ordering::Relaxed) != 0
         && udpencap_port_local != 0
-        && i32::from(uh_sport) == udpencap_port_local
+        && uh_sport == (udpencap_port_local as u16).to_be()
     {
         legs.udpencap_ctlinput(rdomain, msg);
         return true;
@@ -2690,35 +2691,34 @@ mod tests {
         ctl4(PRC_UNREACH_PORT, &peer, CtlArg::Ip(&q[..30]));
         assert_eq!(so.error(), None);
 
-        // UDP-encapsulated ESP's path MTU: the quote's source port compared with
-        // udpencap_port as the C compares it, the 16-bit network value against the host's
-        // (4500 = 0x1194: its bytes as they are in memory match, its network order does not).
+        // UDP-encapsulated ESP's path MTU: a quote whose source port is udpencap_port. The C
+        // compares it without htons and takes port 0x9411 for 4500, 0x1194 (row 951).
         let before = legs.udpencap_ctl.load(Ordering::Relaxed);
-        let raw = quote(
-            [10, 9, n, 1],
-            4500u16.to_ne_bytes(),
-            [10, 9, n, 2],
-            4500,
-            1300,
-        );
-        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&raw));
-        assert_eq!(
-            legs.udpencap_ctl.load(Ordering::Relaxed),
-            before + 1,
-            "IPsec's leg"
-        );
-        let net = quote(
+        let ours = quote(
             [10, 9, n, 1],
             4500u16.to_be_bytes(),
             [10, 9, n, 2],
             4500,
             1300,
         );
-        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&net));
+        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&ours));
         assert_eq!(
             legs.udpencap_ctl.load(Ordering::Relaxed),
             before + 1,
-            "htons(port): the socket lookup instead"
+            "IPsec's leg"
+        );
+        let swapped = quote(
+            [10, 9, n, 1],
+            4500u16.to_le_bytes(),
+            [10, 9, n, 2],
+            4500,
+            1300,
+        );
+        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&swapped));
+        assert_eq!(
+            legs.udpencap_ctl.load(Ordering::Relaxed),
+            before + 1,
+            "another port: the socket lookup instead"
         );
 
         close(so);
@@ -2729,28 +2729,28 @@ mod tests {
         let (_g, _p) = testudp::setup();
         let legs = crate::netinet::tcp_subr::testtcp::sig_legs();
         let n = 207;
-        let raw = quote(
+        let msg = quote(
             [10, 9, n, 1],
-            4500u16.to_ne_bytes(),
+            4500u16.to_be_bytes(),
             [10, 9, n, 2],
             4500,
             1300,
         );
         // The quote's source port as udp_ctlinput reads it (ports_of: its bytes as they are).
-        let sport = 4500u16;
+        let sport = 4500u16.to_be();
         let before = legs.udpencap_ctl.load(Ordering::Relaxed);
         // Without the legs (the C without IPSEC has no such block): not taken, so
         // udp_ctlinput goes on to the socket lookup.
-        assert!(!udpencap_pmtu(None, PRC_MSGSIZE, sport, 0, &raw));
+        assert!(!udpencap_pmtu(None, PRC_MSGSIZE, sport, 0, &msg));
         // With them: IPsec's, once; another message or another port is not.
-        assert!(udpencap_pmtu(ipsec(), PRC_MSGSIZE, sport, 0, &raw));
-        assert!(!udpencap_pmtu(ipsec(), PRC_HOSTDEAD, sport, 0, &raw));
+        assert!(udpencap_pmtu(ipsec(), PRC_MSGSIZE, sport, 0, &msg));
+        assert!(!udpencap_pmtu(ipsec(), PRC_HOSTDEAD, sport, 0, &msg));
         assert!(!udpencap_pmtu(
             ipsec(),
             PRC_MSGSIZE,
-            4500u16.to_be(),
+            sport.swap_bytes(),
             0,
-            &raw
+            &msg
         ));
         assert_eq!(legs.udpencap_ctl.load(Ordering::Relaxed), before + 1);
     }

@@ -104,7 +104,8 @@
 //!   [`Frag6Protocol`]) and `bsd`'s AH, ESP, IPComp, IPv4 and IPv6 in IPv6 rows (`bsd`'s
 //!   `inet6sw[]` rows through the `Protocol` bridge impl, their sockets served by the kernel's
 //!   raw IPv6 requests: `pr_rip`) in the C's order; `bsd` assembles the slice and records it
-//!   ([`inet6sw_set`], `sys/kern/uipc_domain.rs`), until those rows move (N8).
+//!   ([`inet6sw_set`], `sys/kern/uipc_domain.rs`), until those rows move (N8). The kernel's
+//!   are written (N8.6c2b: [`Encap6Protocol`]) and take their place at N8.7.
 //!   `IPSEC` is configured (AH, ESP and IPComp after the fragment header, `bsd`'s); so is
 //!   `NPF` (divert's entry, the kernel's). `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and
 //!   `IPPROTO_IPV6`); `MPLS`, `NCARP`, `NETHERIP` and `NGRE` are not configured, their entries
@@ -169,6 +170,7 @@ use crate::net::proto::{
     PR_SPLICE, PR_WANTRCVD, Protocol, SockaddrView, Usrreqs,
 };
 use crate::net::socket::{SoLocked, Socket};
+use crate::netinet::in_proto::Encap;
 use crate::netinet::tcp_input::tcp_input;
 use crate::netinet::tcp_subr::tcp6_ctlinput;
 use crate::netinet::tcp_usrreq::{TcpUsrreqs, tcp_ctloutput, tcp_sysctl};
@@ -711,6 +713,88 @@ impl<G: ProcGlue> Protocol<G> for Icmp6Protocol<G> {
     }
     fn fasttimo(&self) {
         crate::netinet6::icmp6::icmp6_fasttimo();
+    }
+}
+
+/// `inet6sw[]`'s entries of IP in IP and IPsec (`netinet/in_proto.rs`'s [`Encap`]): the inputs
+/// and the sysctls IPv4's have, raw IPv6's requests and options, no control input. IP in IP has
+/// no sysctl here.
+pub struct Encap6Protocol<G: ProcGlue> {
+    /// Which.
+    kind: Encap,
+    /// The glue.
+    _g: PhantomData<fn() -> G>,
+}
+
+impl<G: ProcGlue> Encap6Protocol<G> {
+    /// `IPPROTO_AH`.
+    pub const AH: Self = Self::of(Encap::Ah);
+    /// `IPPROTO_ESP`.
+    pub const ESP: Self = Self::of(Encap::Esp);
+    /// `IPPROTO_IPCOMP`.
+    pub const IPCOMP: Self = Self::of(Encap::Ipcomp);
+    /// `IPPROTO_IPV4`.
+    pub const IPV4: Self = Self::of(Encap::Ipv4);
+    /// `IPPROTO_IPV6`.
+    pub const IPV6: Self = Self::of(Encap::Ipv6);
+
+    const fn of(kind: Encap) -> Self {
+        Self {
+            kind,
+            _g: PhantomData,
+        }
+    }
+}
+
+impl<G: ProcGlue> Protocol<G> for Encap6Protocol<G> {
+    fn domain(&self) -> &'static dyn Domain<G> {
+        inet6domain::<G>()
+    }
+    fn ty(&self) -> i16 {
+        SOCK_RAW as i16
+    }
+    fn protocol(&self) -> i16 {
+        self.kind.number()
+    }
+    fn flags(&self) -> i16 {
+        let mp = if self.has_sysctl() { PR_MPSYSCTL } else { 0 };
+        PR_ATOMIC | PR_ADDR | mp
+    }
+    /// `rip6_usrreqs`: its sockets are raw ones.
+    fn usrreqs(&self) -> Option<&'static dyn Usrreqs<G>> {
+        Some(&Rip6Usrreqs::<G>::NEW)
+    }
+    fn has_ctloutput(&self) -> bool {
+        true
+    }
+    /// `rip6_ctloutput`.
+    fn ctloutput(
+        &self,
+        op: i32,
+        so: &Socket<G>,
+        w: &mut SoLocked<'_>,
+        level: i32,
+        optname: i32,
+        m: Option<&mut Mbuf>,
+    ) -> Result<(), Errno> {
+        rip6_ctloutput(op, so, w, level, optname, m)
+    }
+    fn input(
+        &self,
+        mp: &mut Option<MbufBox>,
+        offp: &mut i32,
+        proto: i32,
+        af: i32,
+        ns: Option<&mut Netstack>,
+        net: &NetHeld<'_>,
+    ) -> i32 {
+        self.kind.input::<G>(mp, offp, proto, af, ns, net)
+    }
+    fn has_sysctl(&self) -> bool {
+        !matches!(self.kind, Encap::Ipv4 | Encap::Ipv6)
+    }
+    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+        self.kind.sysctl(name, req)
     }
 }
 
@@ -1301,6 +1385,28 @@ mod tests {
         drop(w);
         assert_eq!(nxt, IPPROTO_DONE);
         assert_eq!(short(), s + 1);
+    }
+
+    #[test]
+    fn the_entries_that_carry_a_packet_answer_as_the_c_s_rows() {
+        let _g = setup();
+        type P = Encap6Protocol<G>;
+        let (plain, mp) = (PR_ATOMIC | PR_ADDR, PR_ATOMIC | PR_ADDR | PR_MPSYSCTL);
+        // (the number, the flags), written from in6_proto.c:205-261.
+        let rows: [(&dyn Protocol<G>, i16, i16); 5] = [
+            (&P::AH, 51, mp),
+            (&P::ESP, 50, mp),
+            (&P::IPCOMP, 108, mp),
+            (&P::IPV4, 4, plain),
+            (&P::IPV6, 41, plain),
+        ];
+        for (pr, number, flags) in rows {
+            let row = (i32::from(pr.ty()), pr.protocol(), pr.flags());
+            assert_eq!(row, (SOCK_RAW, number, flags));
+            assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
+            assert!(pr.has_ctloutput() && pr.usrreqs().is_some() && !pr.legacy());
+            assert_eq!(pr.domain().family(), i32::from(AF_INET6));
+        }
     }
 }
 /* </TESTS> */

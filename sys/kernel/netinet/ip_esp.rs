@@ -93,8 +93,10 @@
 //! authenticates the payload of a packet to send, with the padding ([`esp_padding`]) and the
 //! trailer ([`esp_trailer`]) it asks for, and undoes it for a received one that proves to be its
 //! peer's; and ESP's counters. And what the three transforms share, ESP's, AH's and IPComp's:
-//! their crypto sessions ([`ipsec_newsession`], [`ipsec_freesession`]), the anti-replay window ([`checkreplaywindow`], [`ipsec_check_replay`]) and the
-//! number of an outgoing packet ([`ipsec_next_seq`]), the comparison of an authenticator
+//! the HMACs PF_KEY names ([`ipsec_hmac`]), their crypto sessions ([`ipsec_newsession`],
+//! [`ipsec_freesession`]), the anti-replay window ([`checkreplaywindow`],
+//! [`ipsec_check_replay`]) and the number of an outgoing packet ([`ipsec_next_seq`]), the
+//! comparison of an authenticator
 //! ([`ipsec_icv_matches`]), a crypto request run over a packet ([`ipsec_crypt`]) and again when
 //! its session moved ([`ipsec_crypto_invoke`]), the copy of a packet with a shared cluster
 //! ([`ipsec_unshare`]), the room for a header or a trailer ([`ipsec_makespace`]), the removal of
@@ -123,11 +125,14 @@
 //!   session. The C's six loops (`ip_esp.c:508`, `:959` and AH's and IPComp's) retry for ever,
 //!   the kernel lock held, when the migration made none; here the error comes back and the
 //!   transform drops the packet as for any failed request (`docs/OPENBSD_BUGS.md` row 561).
-//! - Kept as the C has it, since a peer sees it: without ESN the sender's 32-bit number goes
-//!   back to 0 after 2^32 - 1 packets, and the SA with it is of no more use (row 758).
-//! - Kept too, a gap in what is authenticated: with AES-GMAC and ESN the software driver
-//!   (`crypto/cryptosoft.rs`) leaves the first four bytes of the payload out of the hash, on
-//!   both sides, so whoever is on the path can change them (row 759, the user's decision).
+//! - An SA with a replay window and without ESN sends 2^32 - 1 packets and no more: the next
+//!   one, whose number on the wire would be 0 again, is refused and counted (`esps_wrap`), as
+//!   RFC 4303 (3.3.3) asks of a sender whose peer checks for replays. The C goes on from 0, and
+//!   the peer drops what comes with no word to anybody (row 758, decision 67). Without a window
+//!   the numbers go round, as in the C. The error is the one of an SA whose bytes are spent.
+//! - With AES-GMAC and ESN the authenticator covers the whole packet, as RFC 4543 has it; the
+//!   C's software driver leaves the first four bytes of the payload out, on both sides, so
+//!   whoever is on the path can change them (row 759, decision 67; `crypto/cryptosoft.rs`).
 //! - The header strip writes a shared cluster only after taking a copy of its own
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
@@ -172,7 +177,8 @@
 //!   and makes the session next, and writes the SA last. A key is a `SaKey`, wiped when it is
 //!   dropped, so no error path has one to remember.
 //! - The two descriptors of a request are built by one function each, for both directions
-//!   (the C writes them four times).
+//!   (the C writes them four times); the list of the HMACs, which `ah_init` has too, is
+//!   [`ipsec_hmac`].
 //! - The authenticator computed for a received packet is compared through a copy that is wiped
 //!   (the C leaves it on the stack): for a forged packet it is the right answer.
 //! - The three bytes `esp_trailer` reads are decrypted plaintext, copied to the caller's stack;
@@ -308,8 +314,14 @@ pub fn ipsec_crypto_invoke(
 /// The anti-replay check of the received packet `m` against the window of its SA, `tdb`, under
 /// the SA's mutex: `off` is where the packet has its 32-bit sequence number, which the caller
 /// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
-/// after it with it.
-pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result<u32, Replay> {
+/// after it with it. pfsync(4) is told of a number taken, with the net lock's witness `net`.
+pub fn ipsec_check_replay(
+    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+    tdb: &Tdb,
+    m: &Mbuf,
+    off: i32,
+    commit: bool,
+) -> Result<u32, Replay> {
     let mut seq = [0u8; 4];
     m_copydata(m, off, &mut seq);
 
@@ -327,23 +339,33 @@ pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result
 
     #[cfg(feature = "pfsync")]
     if commit {
-        crate::net::if_pfsync::pfsync_update_tdb(tdb, false);
+        crate::net::if_pfsync::pfsync_update_tdb(net, tdb, false);
     }
     Ok(seqh)
 }
 
-/// The 64-bit sequence number of the next packet sent on the SA `tdb` (`tdb_rpl++` under its
-/// mutex): the header carries the low half, the authenticator covers the high one with ESN, and
-/// the counter-mode ciphers make their IV of the whole. No two packets of an SA have the same.
-pub fn ipsec_next_seq(tdb: &Tdb) -> u64 {
+/// The 64-bit sequence number of the next packet sent on the SA `tdb`, whose replay window is
+/// `wnd` (`tdb_rpl++` under its mutex): the header carries the low half, the authenticator covers
+/// the high one with ESN, and the counter-mode ciphers make their IV of the whole. No two packets
+/// of an SA have the same. `None`, and none is taken, when the SA has a window and no ESN and the
+/// low half would be 0 again: its numbers are spent. pfsync(4) is told of one taken, with the
+/// net lock's witness `net`.
+pub fn ipsec_next_seq(
+    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+    tdb: &Tdb,
+    wnd: u8,
+) -> Option<u64> {
     let mut g = tdb.lock();
     let seq = g.tdb_rpl;
+    if wnd > 0 && seq > u64::from(u32::MAX) && !g.has_flags(TDBF_ESN) {
+        return None;
+    }
     g.tdb_rpl = seq.wrapping_add(1);
     drop(g);
 
     #[cfg(feature = "pfsync")]
-    crate::net::if_pfsync::pfsync_update_tdb(tdb, true);
-    seq
+    crate::net::if_pfsync::pfsync_update_tdb(net, tdb, true);
+    Some(seq)
 }
 
 /// Whether the authenticator the crypto framework computed, which it left at `off` of `m`, is
@@ -473,7 +495,7 @@ pub fn ipsec_freesession(n: &mut TdbN) -> Result<(), Errno> {
 }
 
 /// The bits of `key`, as crypto(9) counts them. No key is longer than an algorithm's.
-fn klen(key: &[u8]) -> i32 {
+pub(crate) fn klen(key: &[u8]) -> i32 {
     key.len() as i32 * 8
 }
 
@@ -493,8 +515,9 @@ fn esp_cipher(alg: u8) -> Option<&'static EncXform> {
     })
 }
 
-/// The authenticator PF_KEY names `alg`, if ESP has it.
-fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
+/// The HMAC PF_KEY names `alg`: AH's authenticators, all of them, and ESP's but for the ones
+/// of its combined modes.
+pub fn ipsec_hmac(alg: u8) -> Option<&'static AuthHash> {
     Some(match alg {
         SADB_AALG_MD5HMAC => &auth_hash_hmac_md5_96,
         SADB_AALG_SHA1HMAC => &auth_hash_hmac_sha1_96,
@@ -502,11 +525,18 @@ fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
         SADB_X_AALG_SHA2_256 => &auth_hash_hmac_sha2_256_128,
         SADB_X_AALG_SHA2_384 => &auth_hash_hmac_sha2_384_192,
         SADB_X_AALG_SHA2_512 => &auth_hash_hmac_sha2_512_256,
+        _ => return None,
+    })
+}
+
+/// The authenticator PF_KEY names `alg`, if ESP has it.
+fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
+    Some(match alg {
         SADB_X_AALG_AES128GMAC => &auth_hash_gmac_aes_128,
         SADB_X_AALG_AES192GMAC => &auth_hash_gmac_aes_192,
         SADB_X_AALG_AES256GMAC => &auth_hash_gmac_aes_256,
         SADB_X_AALG_CHACHA20POLY1305 => &auth_hash_chacha20_poly1305,
-        _ => return None,
+        _ => return ipsec_hmac(alg),
     })
 }
 
@@ -703,7 +733,7 @@ fn esp_input(
     // Replay window checking, if appropriate -- no value commitment.
     let mut seqh = 0;
     if n.tdb_wnd > 0 {
-        match ipsec_check_replay(tdb, &m, skip + ESP_SEQ, false) {
+        match ipsec_check_replay(net, tdb, &m, skip + ESP_SEQ, false) {
             Ok(h) => seqh = h,
             Err(r) => return drop_input(r.espstat()),
         }
@@ -749,7 +779,7 @@ fn esp_input(
 
     // Replay window checking, if appropriate: the number is taken.
     if n.tdb_wnd > 0
-        && let Err(r) = ipsec_check_replay(tdb, &m, skip + ESP_SEQ, true)
+        && let Err(r) = ipsec_check_replay(net, tdb, &m, skip + ESP_SEQ, true)
     {
         return drop_input(r.espstat());
     }
@@ -817,7 +847,8 @@ fn esp_output(
 
     // Inject and initialize the ESP header. The number is taken once there is room for it.
     let hdr = ipsec_makespace(&mut m, skip, hlen).ok_or_else(no_space)?;
-    let seq = ipsec_next_seq(tdb); // used for both header and ESN
+    let seq = ipsec_next_seq(net, tdb, n.tdb_wnd) // used for both header and ESN
+        .ok_or_else(|| drop_output(EspstatCounters::EspsWrap, Errno::EINVAL))?;
     hdr[..4].copy_from_slice(&n.tdb_spi.to_ne_bytes());
     hdr[4..8].copy_from_slice(&(seq as u32).to_be_bytes());
 
@@ -1718,32 +1749,52 @@ mod tests {
             );
             m
         };
+        let check = |tdb: &Tdb, m: &Mbuf, off, commit| {
+            testxform::shared(|net| ipsec_check_replay(net, tdb, m, off, commit))
+        };
+        let next = || testxform::shared(|net| ipsec_next_seq(net, &tdb, 64));
         let m = with_seq(7);
-        assert_eq!(ipsec_check_replay(&tdb, &m, 24, false), Ok(0));
+        assert_eq!(check(&tdb, &m, 24, false), Ok(0));
         assert_eq!(tdb.lock().tdb_rpl, 1, "only looked at");
-        assert_eq!(ipsec_check_replay(&tdb, &m, 24, true), Ok(0));
+        assert_eq!(check(&tdb, &m, 24, true), Ok(0));
         assert_eq!(tdb.lock().tdb_rpl, 7);
         for commit in [false, true] {
-            assert_eq!(
-                ipsec_check_replay(&tdb, &m, 24, commit),
-                Err(Replay::Duplicate)
-            );
-            assert_eq!(
-                ipsec_check_replay(&tdb, &with_seq(0), 24, commit),
-                Err(Replay::Wrapped)
-            );
+            assert_eq!(check(&tdb, &m, 24, commit), Err(Replay::Duplicate));
+            assert_eq!(check(&tdb, &with_seq(0), 24, commit), Err(Replay::Wrapped));
         }
 
         // With ESN the answer is the high half the packet does not carry.
         tdb.lock().set_flags(TDBF_ESN);
         tdb.lock().tdb_rpl = 0x4_ffff_fff0;
-        assert_eq!(ipsec_check_replay(&tdb, &with_seq(3), 24, true), Ok(5));
+        assert_eq!(check(&tdb, &with_seq(3), 24, true), Ok(5));
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0003);
 
         // Sending: each number once, the counter one past it.
-        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0003);
-        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0004);
+        assert_eq!(next(), Some(0x5_0000_0003));
+        assert_eq!(next(), Some(0x5_0000_0004));
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0005);
+    }
+
+    /// Row 758 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: the last number of 32 bits is
+    /// sent and the one after it is not, however often it is asked for, unless the SA has ESN or
+    /// no window.
+    #[test]
+    fn a_number_never_goes_back_to_0_for_a_peer_with_a_window() {
+        let _t = testxform::setup();
+        let tdb = testxform::net(|net| sa(net, 1, su(1), su(2), IPPROTO_ESP));
+        const LAST: u64 = 0xffff_ffff;
+        let next = |wnd| testxform::shared(|net| ipsec_next_seq(net, &tdb, wnd));
+        for wnd in [1, 64, u8::MAX] {
+            tdb.lock().tdb_rpl = LAST;
+            assert_eq!(next(wnd), Some(LAST));
+            for _ in 0..3 {
+                assert_eq!(next(wnd), None);
+                assert_eq!(tdb.lock().tdb_rpl, LAST + 1, "none taken");
+            }
+        }
+        assert_eq!(next(0), Some(LAST + 1));
+        tdb.lock().set_flags(TDBF_ESN);
+        assert_eq!(next(64), Some(LAST + 2));
     }
 
     #[test]
@@ -1852,6 +1903,7 @@ mod tests {
 
         use ::crypto::aead::chachapoly_vectors::CHACHAPOLY_VECTORS;
         use ::crypto::base::testutil::{XorShift, hex};
+        use ::crypto::mac::gmac::AesGmacCtx;
         use ::crypto::mac::gmac_vectors::GMAC_VECTORS;
         use hal::mem::pool::PoolArc;
         use sysdefs::net::pfkeyv2::{SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT};
@@ -2204,8 +2256,7 @@ mod tests {
 
         /// A bit changed anywhere from the SPI to the authenticator, and the packet cut short:
         /// nothing is delivered, and neither the window nor (U1, row 750 of
-        /// `docs/OPENBSD_BUGS.md`) the SA's count of bytes takes it. The one gap, which is the
-        /// C's, has the next test.
+        /// `docs/OPENBSD_BUGS.md`) the SA's count of bytes takes it.
         #[test]
         fn a_forged_packet_is_dropped_and_leaves_the_sa_as_it_was() {
             let _t = setup();
@@ -2232,9 +2283,6 @@ mod tests {
                         assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                     };
                     for bit in 20 * 8..sealed.len() * 8 {
-                        if s == GMAC && esn && UNCOVERED.contains(&(bit / 8)) {
-                            continue;
-                        }
                         let mut bad = sealed.clone();
                         bad[bit / 8] ^= 1 << (bit % 8);
                         let m = chain(&[&bad[..50], &bad[50..]]);
@@ -2270,38 +2318,48 @@ mod tests {
             all_back();
         }
 
-        /// Where a packet of 20 bytes of IP header, sealed with AES-GMAC and extended sequence
-        /// numbers, is not authenticated: the first four bytes of its payload.
-        const UNCOVERED: core::ops::Range<usize> = 36..40;
-
-        /// Row 759 of `docs/OPENBSD_BUGS.md`, kept as the C has it until the user decides: with
-        /// AES-GMAC and extended sequence numbers the software driver's hash steps over eight
-        /// bytes, the last four of the IV, which the nonce covers, and the first four of the
-        /// payload, which nothing does. Without extended numbers there is no gap, and the other
-        /// combined modes encrypt the payload under the authenticator.
+        /// Row 759 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: with AES-GMAC the tag is
+        /// RFC 4543's over the SPI, the number (whole, with extended ones), the IV and the
+        /// payload with its trailer, and the first four bytes of the payload, which the C's
+        /// driver leaves out with extended numbers, cannot be changed either.
         #[test]
-        fn aes_gmac_with_extended_numbers_leaves_four_bytes_open() {
+        fn aes_gmac_with_extended_numbers_covers_the_whole_packet() {
             let _t = setup();
             for len in [20usize, 28, 36] {
                 let s = suite(SADB_X_EALG_AESGMAC, len, 0, 0);
                 let clear = pattern(20 + 37);
-                for esn in [false, true] {
-                    let sealed = contents(&send(&esp(s, esn), chain(&[&clear]), 20).expect("sent"));
-                    for bit in UNCOVERED.start * 8..UNCOVERED.end * 8 {
-                        let (at, flip) = (bit / 8, 1 << (bit % 8));
+                for (esn, seq) in [(false, 7u64), (true, 0x5_0000_0007)] {
+                    let (tx, rx) = (esp(s, esn), esp(s, esn));
+                    tx.lock().tdb_rpl = seq;
+                    rx.lock().tdb_rpl = seq - 1;
+                    let sealed = contents(&send(&tx, chain(&[&clear]), 20).expect("sent"));
+                    let (covered, tag) = sealed[20..].split_at(sealed.len() - 36);
+
+                    let high = ((seq >> 32) as u32).to_be_bytes();
+                    let high = if esn { &high[..] } else { &[] };
+                    let aad = [&covered[..4], high, &covered[4..]].concat();
+                    let mut lens = [0u8; 16];
+                    lens[4..8].copy_from_slice(&(aad.len() as u32 * 8).to_be_bytes());
+                    let mut ctx = AesGmacCtx::default();
+                    ctx.init();
+                    ctx.setkey(&key(0x11, len)).expect("a key");
+                    ctx.reinit(&covered[8..16]);
+                    ctx.update(&aad);
+                    ctx.update(&lens);
+                    let mut want = [0u8; 16];
+                    ctx.finalize(&mut want);
+                    assert_eq!(tag, want, "{len} bytes of key, esn {esn}");
+
+                    // The payload begins behind the SPI, the number and the IV.
+                    for bit in 36 * 8..40 * 8 {
                         let mut bad = sealed.clone();
-                        bad[at] ^= flip;
-                        let rx = esp(s, esn);
+                        bad[bit / 8] ^= 1 << (bit % 8);
                         let (got, moved) =
                             counted(&ESPCOUNTERS, || receive(&rx, chain(&[&bad]), 20));
-                        if !esn {
-                            assert!(got.is_none() && moved == [(BADAUTH, 1)]);
-                            continue;
-                        }
-                        let mut forged = clear.clone();
-                        forged[at - 16] ^= flip;
-                        assert_eq!(contents(&got.expect("the C takes it")), forged);
+                        assert!(got.is_none() && moved == [(BADAUTH, 1)], "bit {bit}");
                     }
+                    let got = receive(&rx, chain(&[&sealed]), 20).expect("received");
+                    assert_eq!(contents(&got), clear);
                 }
             }
             all_back();
@@ -2437,11 +2495,27 @@ mod tests {
                 }
             }
 
-            // Without them the sender's low half comes to 0, which every window refuses.
+            // Without them an SA sends the last number and then nothing (row 758 of
+            // `docs/OPENBSD_BUGS.md`): not a 0, which every window refuses.
             let (tx, rx) = (esp(AES_SHA256, false), esp(AES_SHA256, false));
+            tx.lock().tdb_rpl = 0xffff_ffff;
+            let sealed = send(&tx, packet(&[60]), 20).expect("the last");
+            assert!(receive(&rx, sealed, 20).is_some());
+            for _ in 0..2 {
+                let (got, moved) = counted(&ESPCOUNTERS, || send(&tx, packet(&[60]), 20));
+                assert_eq!(got.err(), Some(Errno::EINVAL));
+                assert_eq!(moved, [(WRAP, 1), (OUTPUT, 1), (OBYTES, 40)]);
+            }
+
+            // Without a window it goes round, as in the C, for a peer that has none either.
+            let k = |seed, len| key(seed, len);
+            let loose = || keyed(AES_SHA256, &k(0x11, 16), &k(0xa5, 32), su(2), 0, false);
+            let (tx, other) = (loose(), loose());
             tx.lock().tdb_rpl = 1 << 32;
-            let sealed = send(&tx, packet(&[60]), 20).expect("sent");
-            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, sealed, 20));
+            let sealed = contents(&send(&tx, packet(&[60]), 20).expect("sent"));
+            assert_eq!(sealed[24..28], [0; 4]);
+            assert!(receive(&other, chain(&[&sealed]), 20).is_some());
+            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));
             assert!(got.is_none() && moved == [(WRAP, 1)]);
             all_back();
         }

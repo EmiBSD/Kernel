@@ -828,7 +828,7 @@ pub(crate) mod ipsec_diff {
 
     /// A packet as the interface got it.
     #[derive(Debug)]
-    struct Sent {
+    pub(crate) struct Sent {
         bytes: Vec<u8>,
         /// Its tags: their type and data.
         tags: Vec<(u16, Vec<u8>)>,
@@ -838,7 +838,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// The driver of the interface, which keeps what it is given to send.
-    struct Wire(Mutex<Vec<Sent>>);
+    pub(crate) struct Wire(Mutex<Vec<Sent>>);
 
     impl NetDriver for Wire {
         fn ioctl(&self, ifp: &'static Ifnet, _: u64, _: &mut [u8]) -> Result<(), Errno> {
@@ -882,7 +882,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// An interface of MTU 1500 with 10.0.2.15/24 and fd00:77::1/64, and its driver.
-    fn wire() -> (&'static Ifnet, &'static Wire) {
+    pub(crate) fn wire() -> (&'static Ifnet, &'static Wire) {
         let d: &'static Wire = Box::leak(Box::new(Wire(Mutex::default())));
         let ifp = kernel::net::if_::test_ifnet_fresh(b"wir0", d);
         ifp.if_flags.set(IFF_BROADCAST | IFF_MULTICAST);
@@ -1010,7 +1010,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// `f` under the net lock and the kernel lock, as `ip_output` calls IPsec.
-    fn locked<R>(f: impl FnOnce() -> R) -> R {
+    pub(crate) fn locked<R>(f: impl FnOnce() -> R) -> R {
         net_lock();
         kernel_lock();
         let r = f();
@@ -1020,7 +1020,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// `f` with the writer of the net lock's cells.
-    fn writing<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
+    pub(crate) fn writing<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
         locked(|| lend_detached(|net| f(&mut net.writer())))
     }
 
@@ -1135,9 +1135,9 @@ pub(crate) mod ipsec_diff {
     }
 
     /// What a packet leaves on an SA: its flags, times and counters.
-    type Marks = (u32, [i64; 2], u64, Vec<u64>);
+    pub(crate) type Marks = (u32, [i64; 2], u64, Vec<u64>);
 
-    fn legacy_marks(t: &Tdb) -> Marks {
+    pub(crate) fn legacy_marks(t: &Tdb) -> Marks {
         (
             t.tdb_flags.get(),
             [t.tdb_first_use.get() as i64, t.tdb_last_used.get() as i64],
@@ -1149,7 +1149,7 @@ pub(crate) mod ipsec_diff {
         )
     }
 
-    fn marks(t: &ki::Tdb) -> Marks {
+    pub(crate) fn marks(t: &ki::Tdb) -> Marks {
         let counters = [
             TdbCounters::TdbIpackets,
             TdbCounters::TdbOpackets,
@@ -1169,7 +1169,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// The statistics of `bsd`'s IPsec and of the internet.
-    fn legacy_stats() -> [Vec<u64>; 2] {
+    pub(crate) fn legacy_stats() -> [Vec<u64>; 2] {
         let ipsec = [
             &IPSECCOUNTERS[..],
             &ESPCOUNTERS,
@@ -1185,7 +1185,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// The same of the kernel's.
-    fn stats() -> [Vec<u64>; 2] {
+    pub(crate) fn stats() -> [Vec<u64>; 2] {
         [
             [
                 &ki::IPSEC_COUNTERS.read()[..],
@@ -1200,7 +1200,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// What was counted between `was` and `now`.
-    fn since(was: &[Vec<u64>; 2], now: &[Vec<u64>; 2]) -> [Vec<u64>; 2] {
+    pub(crate) fn since(was: &[Vec<u64>; 2], now: &[Vec<u64>; 2]) -> [Vec<u64>; 2] {
         core::array::from_fn(|i| {
             let words = now[i].iter().zip(&was[i]);
             words.map(|(now, was)| now.wrapping_sub(*was)).collect()
@@ -1261,7 +1261,7 @@ pub(crate) mod ipsec_diff {
     }
 
     /// `p` as a chain of mbufs.
-    fn chain(p: &[u8]) -> &'static Mbuf {
+    pub(crate) fn chain(p: &[u8]) -> &'static Mbuf {
         let m = test_packet(&p[..p.len().min(100)]);
         if let Some(rest) = p.get(100..) {
             m_copyback(m, 100, rest, M_DONTWAIT).unwrap();

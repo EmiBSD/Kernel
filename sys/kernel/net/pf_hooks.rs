@@ -253,14 +253,14 @@ pub(crate) mod testpf {
     use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     use std::boxed::Box;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::OnceLock;
 
     use sysdefs::base::types::SaFamily;
 
     use super::{PF_PASS, Pf, PfKey, PfSlot};
     use crate::net::if_var::Ifnet;
-    use crate::net::mbuf::{MbufBox, PkthdrPf};
+    use crate::net::mbuf::{Mbuf, MbufBox, PkthdrPf};
 
     /// What answers `pf_test` for a test.
     pub(crate) type Verdict =
@@ -269,6 +269,13 @@ pub(crate) mod testpf {
     std::thread_local! {
         /// What answers this thread's `pf_test`; none passes every packet.
         static VERDICT: RefCell<Option<Verdict>> = const { RefCell::new(None) };
+        /// How many packets this thread told pf the addresses of had changed.
+        static ADDR_CHANGED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// `pkt_addr_changed`'s calls of this thread since the last one of this.
+    pub(crate) fn addr_changed() -> u32 {
+        ADDR_CHANGED.take()
     }
 
     /// `verdict` answers `pf_test` on this thread, until the next call.
@@ -303,6 +310,9 @@ pub(crate) mod testpf {
                 Some(verdict) => verdict(af, dir, ifp, m),
                 None => (PF_PASS, Some(m)),
             })
+        }
+        fn pkt_addr_changed(&self, _: &Mbuf) {
+            ADDR_CHANGED.set(ADDR_CHANGED.get() + 1);
         }
         fn mbuf_link_state_key(&self, to: &PkthdrPf, from: &PkthdrPf) {
             if from.raw_statekey() != 0 {
