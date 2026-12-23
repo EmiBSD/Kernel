@@ -2286,11 +2286,16 @@ fn pfsync_slice_enter(
     sc: &'static Pfsync,
     st: &PfState,
 ) -> (&'static PfsyncSlice, SliceGuard<'static>) {
+    let s = pfsync_slice(sc, st);
+    (s, s.s_mtx.lock())
+}
+
+/// The slice of the state `st`.
+fn pfsync_slice(sc: &'static Pfsync, st: &PfState) -> &'static PfsyncSlice {
     let Some(key) = st.key[PF_SK_WIRE].get() else {
         kpanic(format_args!("pfsync_slice_enter: a state with no key"));
     };
-    let s = &sc.sc_slices[usize::from(key.hash) % PFSYNC_NSLICES];
-    (s, s.s_mtx.lock())
+    &sc.sc_slices[usize::from(key.hash) % PFSYNC_NSLICES]
 }
 
 /// `panic(9)`: a hook found the state on a queue it cannot be on.
@@ -2578,6 +2583,17 @@ pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
 
     pfsync_slice_sched(s);
     Ok(())
+}
+
+/// The peers are told of the new state `st` as soon as they can be, not within the second that a
+/// change may wait: its first packet, for which [`pfsync_would_defer`] answered yes, is one that
+/// pf must not leave here, and an answer to it may come back through a peer. In the C such a
+/// packet waits (docs/OPENBSD_BUGS.md, 953, 954 and 961).
+pub fn pfsync_tell(st: &PfState) {
+    let section = smr::read();
+    if let Some(e) = PFSYNCIF.load(&section) {
+        pfsync_slice_sched(pfsync_slice(e.get().sc, st));
+    }
 }
 
 /// The slice's oldest deferral, taken off it and off its state, to which it still refers.
@@ -3019,6 +3035,12 @@ pub(crate) mod tests {
         /// A peer has the state: its packet, if one waits, goes.
         pub(crate) fn acked(&self, st: &PfStateRef) {
             net_locked(|net| pfsync_deferred(self.0, st, net));
+        }
+
+        /// Whether a slice was to be sent at once; none is now.
+        pub(crate) fn soon(&self) -> bool {
+            let off = |s: &'static PfsyncSlice| task_del(s.softnet(), &s.s_task);
+            self.0.sc_slices.iter().filter(|s| off(s)).count() != 0
         }
 
         /// Whether the change of `st` is to be told.
@@ -5967,6 +5989,46 @@ pub(crate) mod tests {
         .collect();
         assert_eq!(c, [0, 10, 15]);
         assert_eq!(PFSYNC_MINPKT, 40);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_queues_numbers_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/if_pfsync.h");
+        let ours = crate::reftest::assert_defines!(defs;
+            PFSYNC_S_IACK, PFSYNC_S_UPD_C, PFSYNC_S_DEL, PFSYNC_S_INS, PFSYNC_S_UPD,
+            PFSYNC_S_COUNT, PFSYNC_S_NONE, PFSYNC_S_SYNC, PFSYNC_S_PFSYNC, PFSYNC_S_DEAD,
+        );
+        crate::reftest::assert_complete(&defs, "PFSYNC_S_", &ours);
+    }
+
+    /// `PFSYNC_ACTIONS`: each action's number has the name of `<net/if_pfsync.h>`.
+    #[test]
+    fn the_actions_names_are_the_c_s() {
+        use sysdefs::net::if_pfsync::*;
+
+        let table = [
+            (PFSYNC_ACT_CLR, "CLR ST"),
+            (PFSYNC_ACT_OINS, "INS ST OLD"),
+            (PFSYNC_ACT_INS_ACK, "INS ST ACK"),
+            (PFSYNC_ACT_OUPD, "UPD ST OLD"),
+            (PFSYNC_ACT_UPD_C, "UPD ST COMP"),
+            (PFSYNC_ACT_UPD_REQ, "UPD ST REQ"),
+            (PFSYNC_ACT_DEL, "DEL ST"),
+            (PFSYNC_ACT_DEL_C, "DEL ST COMP"),
+            (PFSYNC_ACT_INS_F, "INS FR"),
+            (PFSYNC_ACT_DEL_F, "DEL FR"),
+            (PFSYNC_ACT_BUS, "BULK UPD STAT"),
+            (PFSYNC_ACT_OTDB, "UPD TDB OLD"),
+            (PFSYNC_ACT_EOF, "EOF"),
+            (PFSYNC_ACT_INS, "INS ST"),
+            (PFSYNC_ACT_UPD, "UPD ST"),
+            (PFSYNC_ACT_TDB, "UPD TDB"),
+        ];
+        assert_eq!(table.len(), PFSYNC_ACTIONS.len());
+        for (act, name) in table {
+            assert_eq!(PFSYNC_ACTIONS[usize::from(act)], name);
+        }
     }
 }
 /* </TESTS> */

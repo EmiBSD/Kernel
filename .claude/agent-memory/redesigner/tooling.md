@@ -846,3 +846,4 @@ metadata:
 - An `inherited` file's comment that a slice makes stale stays stale: one changed line makes it `adapted`; say it in the module that closed the gap instead (N8.9d).
 - `open(p, 'w').write(f(open(p).read()))` empties the file before it is read, and an assert in `f` leaves it empty; read into a variable first. A crate whose module file is empty still builds with a missing-docs warning and `0 passed` (N8.5g1)
 - To check a commit of a series alone without a second worktree: keep the tree's files in the scratchpad, write HEAD's plus the step's over them, run the filter with the same target, commit, put them back; incremental builds make it a minute a step (N8.5g1)
+- A mutant that passes may be no mutant: `grep -v` of a line that rustfmt had joined to another removed nothing, and the test "survived". Make the edit with an assert that it matched once, and read `git diff --stat` before the run (N8.5g2)

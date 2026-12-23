@@ -15172,6 +15172,7 @@ mod tests {
                     if turns && request && v == PF_DROP && why == PFRES_MATCH {
                         // Before its state's limits are asked, by which this copy may drop it.
                         assert!(sent.is_empty() && got.st.is_none(), "{what}");
+                        assert!(matches!(lz, PF_PASS | PF_DROP), "{what}: {lz}");
                         alone += u32::from(lz == PF_PASS);
                         crate::kern::uipc_mbuf::m_freem(pd.m);
                         apart = true;

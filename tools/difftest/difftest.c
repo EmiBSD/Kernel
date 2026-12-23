@@ -4745,13 +4745,12 @@ cr_segv(void)
 	cr_fault();
 }
 
-/* Forks a child that may leave a core, runs `fn` and prints how it ended. */
-static void
-cr_child(const char *name, void (*fn)(void))
+/* Forks a child that may leave a core and runs `fn`: 0, or -1 without a status. */
+static int
+cr_run(void (*fn)(void), int *status)
 {
 	struct rlimit lim = { RLIM_INFINITY, RLIM_INFINITY };
 	pid_t pid;
-	int status;
 
 	fflush(stdout);
 	if ((pid = fork()) == 0) {
@@ -4760,7 +4759,16 @@ cr_child(const char *name, void (*fn)(void))
 		fn();
 		_exit(9);
 	}
-	if (pid == -1 || waitpid(pid, &status, 0) != pid)
+	return pid == -1 || waitpid(pid, status, 0) != pid ? -1 : 0;
+}
+
+/* The same, and prints how it ended. */
+static void
+cr_child(const char *name, void (*fn)(void))
+{
+	int status;
+
+	if (cr_run(fn, &status) == -1)
 		printf("%s: -1 %s\n", name, ename(errno));
 	else if (WIFSIGNALED(status))
 		printf("%s: signal %d%s\n", name, WTERMSIG(status),
@@ -4791,10 +4799,12 @@ static struct {
 	Elf64_Ehdr *eh;
 	Elf64_Phdr *ph;
 	size_t nseg;			/* without the notes' header */
+	char what[PATH_MAX + 32];	/* what cr_load says of it */
 } cf;
 
+/* Reads the core file `path`: whether its parts are where they should be. */
 static int
-cr_read(const char *path)
+cr_load(const char *path)
 {
 	struct stat st;
 	size_t i, off, end = 0;
@@ -4803,7 +4813,8 @@ cr_read(const char *path)
 	free(cf.b);
 	memset(&cf, 0, sizeof(cf));
 	if ((fd = open(path, O_RDONLY)) == -1 || fstat(fd, &st) == -1) {
-		printf("  %s: -1 %s\n", path, ename(errno));
+		snprintf(cf.what, sizeof(cf.what), "%s: -1 %s", path,
+		    ename(errno));
 		if (fd != -1)
 			close(fd);
 		return 0;
@@ -4811,7 +4822,7 @@ cr_read(const char *path)
 	cf.len = st.st_size;
 	if ((cf.b = malloc(cf.len + 1)) == NULL ||
 	    read(fd, cf.b, cf.len) != (ssize_t)cf.len) {
-		printf("  %s: not read\n", path);
+		snprintf(cf.what, sizeof(cf.what), "%s: not read", path);
 		close(fd);
 		return 0;
 	}
@@ -4820,7 +4831,7 @@ cr_read(const char *path)
 	if (cf.len < sizeof(*cf.eh) || !IS_ELF(*cf.eh) ||
 	    cf.eh->e_phnum == 0 || cf.eh->e_phoff > cf.len ||
 	    cf.eh->e_phnum * sizeof(*cf.ph) > cf.len - cf.eh->e_phoff) {
-		printf("  %s: not an ELF file\n", path);
+		snprintf(cf.what, sizeof(cf.what), "%s: not an ELF file", path);
 		return 0;
 	}
 	cf.ph = (Elf64_Phdr *)(cf.b + cf.eh->e_phoff);
@@ -4840,7 +4851,17 @@ cr_read(const char *path)
 		end = cf.ph[i].p_vaddr + cf.ph[i].p_memsz;
 	}
 	ok = ok && off == cf.len;
-	printf("  layout: %s\n", ok ? "ok" : "wrong");
+	snprintf(cf.what, sizeof(cf.what), "layout: %s", ok ? "ok" : "wrong");
+	return ok;
+}
+
+/* The same, and prints it. */
+static int
+cr_read(const char *path)
+{
+	int ok = cr_load(path);
+
+	printf("  %s\n", cf.what);
 	return ok;
 }
 
@@ -4981,9 +5002,46 @@ cr_fpregs(const struct fpreg *f)
 }
 #endif
 
-/* The notes; `threads`: only each thread's x19. */
+/* What cr_notes prints: everything, only each thread's x19, or everything with
+ * an effective id that is the real one or 0 printed as that. */
+enum { CR_ALL, CR_X19, CR_EITHER };
+
 static void
-cr_notes(int threads)
+cr_id(const char *what, uint32_t real, uint32_t effective, uint32_t saved,
+    int either)
+{
+	printf(" %s %u ", what, real);
+	if (either && (effective == real || effective == 0))
+		printf("(the real or 0)");
+	else
+		printf("%u", effective);
+	printf(" %u", saved);
+}
+
+/* Whether the core file read last says that its process had these ids. */
+static int
+cr_ids_are(uid_t ruid, uid_t euid, uid_t svuid, gid_t rgid, gid_t egid,
+    gid_t svgid)
+{
+	struct elfcore_procinfo pi;
+	Elf64_Nhdr nh;
+	char *b = cf.b + cf.ph[cf.nseg].p_offset;
+
+	/* the process's is the first note */
+	if (cf.ph[cf.nseg].p_filesz < sizeof(nh) + 8 + sizeof(pi))
+		return 0;
+	memcpy(&nh, b, sizeof(nh));
+	memcpy(&pi, b + sizeof(nh) + 8, sizeof(pi));
+	return nh.n_type == NT_OPENBSD_PROCINFO && nh.n_namesz == 8 &&
+	    nh.n_descsz == sizeof(pi) && pi.cpi_signo == SIGABRT &&
+	    pi.cpi_ruid == ruid && pi.cpi_euid == euid &&
+	    pi.cpi_svuid == svuid && pi.cpi_rgid == rgid &&
+	    pi.cpi_egid == egid && pi.cpi_svgid == svgid;
+}
+
+/* The notes. */
+static void
+cr_notes(int what)
 {
 	Elf64_Phdr *n = &cf.ph[cf.nseg];
 	char *b = cf.b + n->p_offset, *end = b + n->p_filesz, *name, *desc;
@@ -5006,7 +5064,7 @@ cr_notes(int threads)
 		thread = strncmp(name, "OpenBSD@", 8) == 0;
 		tid = thread ? atoi(name + 8) : 0;
 #ifdef __aarch64__
-		if (threads) {
+		if (what == CR_X19) {
 			struct reg r;
 
 			if (nh.n_type != NT_OPENBSD_REGS)
@@ -5041,12 +5099,13 @@ cr_notes(int threads)
 			    pi.cpi_version, pi.cpi_cpisize, pi.cpi_signo,
 			    code, pi.cpi_sigpend, pi.cpi_sigmask,
 			    pi.cpi_sigignore, pi.cpi_sigcatch);
-			printf("    ppid %s uid %u %u %u gid %u %u %u "
-			    "name %.32s\n",
-			    (pid_t)pi.cpi_ppid == getpid() ? "ok" : "differs",
-			    pi.cpi_ruid, pi.cpi_euid, pi.cpi_svuid,
-			    pi.cpi_rgid, pi.cpi_egid, pi.cpi_svgid,
-			    pi.cpi_name);
+			printf("    ppid %s",
+			    (pid_t)pi.cpi_ppid == getpid() ? "ok" : "differs");
+			cr_id("uid", pi.cpi_ruid, pi.cpi_euid,
+			    pi.cpi_svuid, what == CR_EITHER);
+			cr_id("gid", pi.cpi_rgid, pi.cpi_egid,
+			    pi.cpi_svgid, what == CR_EITHER);
+			printf(" name %.32s\n", pi.cpi_name);
 			printf("    pgrp %s sid %s\n",
 			    (pid_t)pi.cpi_pgrp == getpgrp() ? "ok" : "differs",
 			    (pid_t)pi.cpi_sid == getsid(0) ? "ok" : "differs");
@@ -5274,7 +5333,8 @@ static void
 cr_setid(void)
 {
 	char what[64];
-	int i, old, made;
+	struct stat st;
+	int i, old, made, status;
 
 	if ((old = cr_policy(-1)) == -1) {
 		printf("nosuidcoredump: -1 %s\n", ename(errno));
@@ -5292,8 +5352,18 @@ cr_setid(void)
 		cr_child(what, cr_setuid);
 		cr_stat(CR_NAME);
 		cr_stat("/var/crash/" CR_NAME);
+		/* which of the two its effective ids are is `crashids`' */
 		if (i == 2 && cr_read("/var/crash/" CR_NAME))
-			cr_notes(0);
+			cr_notes(CR_EITHER);
+		unlink(CR_NAME);
+		unlink("/var/crash/" CR_NAME);
+		if (i == 0)
+			continue;	/* below, and the section realcore's */
+		snprintf(what, sizeof(what),
+		    "root by the effective id, policy %d", i);
+		cr_child(what, cr_seteuid);
+		cr_stat(CR_NAME);
+		cr_stat("/var/crash/" CR_NAME);
 		unlink(CR_NAME);
 		unlink("/var/crash/" CR_NAME);
 	}
@@ -5304,10 +5374,21 @@ cr_setid(void)
 	cr_bypid("/var/crash/difftest");
 	rmdir("/var/crash/difftest");
 
-	/* policy 0: root's own go where it stands */
+	/*
+	 * policy 0: root's own go where it stands.  Whether the first leaves a
+	 * core and whose the file is is the section realcore's; the rest of it
+	 * is said here.
+	 */
 	cr_policy(0);
-	cr_child("root by the effective id, policy 0", cr_seteuid);
-	cr_stat(CR_NAME);
+	if (cr_run(cr_seteuid, &status) == -1 || lstat(CR_NAME, &st) == -1)
+		printf("root by the effective id, policy 0: -1 %s\n",
+		    ename(errno));
+	else
+		printf("root by the effective id, policy 0: signal %d, "
+		    "%s %04o nlink %u\n",
+		    WIFSIGNALED(status) ? WTERMSIG(status) : -1,
+		    ftype(st.st_mode), (unsigned)(st.st_mode & 07777),
+		    (unsigned)st.st_nlink);
 	unlink(CR_NAME);
 	cr_child("root with another saved id, policy 0", cr_setsvuid);
 	cr_stat(CR_NAME);
@@ -5319,22 +5400,102 @@ cr_setid(void)
 	R("nosuidcoredump after", cr_policy(-1));
 }
 
-static void
-t_core(void)
+/* What the sections of the core dumps start with. */
+static int
+cr_init(void)
 {
-	char *shared, *big;
-
-	section("core");
 	umask(022);
 	/* so that only the policy keeps another user from a core */
 	if (chmod(".", 0777) == -1)
 		printf("chmod: -1 %s\n", ename(errno));
 	cr = mmap(NULL, CR_PAGE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED,
 	    -1, 0);
-	if (cr == MAP_FAILED) {
+	if (cr == MAP_FAILED)
 		printf("mmap: -1 %s\n", ename(errno));
+	return cr != MAP_FAILED;
+}
+
+/*
+ * Two answers about a process whose ids differ are bugs of OpenBSD's that are
+ * not kept (docs/OPENBSD_BUGS.md, rows 806 and 807).  Each has a section of its
+ * own that says one thing: whether the fixed answer, all of it, is what came.
+ * So a fix that is lost, whole or in part, says "no" as OpenBSD does, and the
+ * expected difference that is no longer one fails the run.  `core` prints the
+ * rest of the same two processes.
+ */
+static void
+cr_fixed(const char *what, int policy, int (*fn)(void))
+{
+	int old, yes;
+
+	if (!cr_init())
+		return;
+	if ((old = cr_policy(policy)) == -1) {
+		printf("nosuidcoredump: -1 %s\n", ename(errno));
 		return;
 	}
+	yes = fn();
+	cr_policy(old);
+	printf("%s: %s\n", what, yes ? "yes" : "no");
+}
+
+static int
+cr_fixed_crashids(void)
+{
+	int made, status, yes;
+
+	made = mkdir("/var/crash", 0770) == 0;
+	yes = cr_run(cr_setuid, &status) == 0 && WIFSIGNALED(status) &&
+	    WCOREDUMP(status) && cr_load("/var/crash/" CR_NAME) &&
+	    cr_ids_are(32767, 32767, 32767, 32767, 32767, 32767);
+	unlink("/var/crash/" CR_NAME);
+	if (made)
+		rmdir("/var/crash");
+	return yes;
+}
+
+static int
+cr_fixed_realcore(void)
+{
+	struct stat st;
+	gid_t rgid, egid, svgid;
+	int status, yes;
+
+	yes = getresgid(&rgid, &egid, &svgid) == 0 &&
+	    cr_run(cr_seteuid, &status) == 0 && WIFSIGNALED(status) &&
+	    WTERMSIG(status) == SIGABRT && WCOREDUMP(status) &&
+	    lstat(CR_NAME, &st) == 0 && S_ISREG(st.st_mode) &&
+	    (st.st_mode & 07777) == 0600 && st.st_nlink == 1 &&
+	    st.st_uid == 32767 && cr_load(CR_NAME) &&
+	    cr_ids_are(32767, 0, 0, rgid, egid, svgid);
+	unlink(CR_NAME);
+	return yes;
+}
+
+static void
+t_crashids(void)
+{
+	section("crashids");
+	cr_fixed("a core under /var/crash has its process's effective ids", 2,
+	    cr_fixed_crashids);
+}
+
+static void
+t_realcore(void)
+{
+	section("realcore");
+	cr_fixed("root by the effective id leaves its real user a core", 0,
+	    cr_fixed_realcore);
+}
+
+static void
+t_core(void)
+{
+	char *shared, *big;
+
+	section("core");
+	if (!cr_init())
+		return;
 	cr_file("file", 2);
 	cr_file("short", 1);
 	/* the parent keeps it, so the child's memory there is both's */
@@ -5347,14 +5508,14 @@ t_core(void)
 	cr_stat(CR_NAME);
 	if (cr_read(CR_NAME)) {
 		cr_header();
-		cr_notes(0);
+		cr_notes(CR_ALL);
 		cr_segments();
 	}
 #ifdef __aarch64__
 	/* over the last one, which was longer or shorter */
 	cr_child("threads", cr_threads);
 	if (cr_read(CR_NAME))
-		cr_notes(1);
+		cr_notes(CR_X19);
 #endif
 	unlink(CR_NAME);
 
@@ -5434,6 +5595,8 @@ static const struct {
 	{ "pfkey2", t_pfkey2 },
 	{ "pfkeyflows", t_pfkeyflows },
 	{ "core", t_core },
+	{ "crashids", t_crashids },
+	{ "realcore", t_realcore },
 };
 
 /*
@@ -5494,7 +5657,7 @@ main(int argc, char *argv[])
 	struct rlimit nocore = { 0, 0 };
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	/* The children killed by signals must not dump core, except in the section of the core dumps. */
+	/* The children killed by signals must not dump core, except in the sections of the core dumps. */
 	if (setrlimit(RLIMIT_CORE, &nocore) == -1)
 		printf("setrlimit RLIMIT_CORE: -1 %s\n", ename(errno));
 	if (argc < 2)

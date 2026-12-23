@@ -18169,7 +18169,7 @@ rust = "sys/kernel/net/pf/pf_test.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869 and 945 fixed"
+notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869, 923, 924, 945, 953, 954 and 961 fixed"
 
 [[module]]
 rust = "sys/kernel/net/pf/route.rs"
@@ -26506,7 +26506,7 @@ rust = "sys/kernel/proc/coredump.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sig.rs"]
 status = "redesigned"
-notes = "N8.9d: coredump, which LZ stopped at unported!, written from the C: where the file goes is a pure function of three facts (core_place, a type for the C's incrash), segflg and isvnode one enum with the address (CoreData), the vnode's reference a guard (CoreVnode); PS_SUGIDEXEC counts as PS_SUGID (decision 66, OPENBSD_BUGS 803); 0 unsafe"
+notes = "N8.9d: coredump, which LZ stopped at unported!, written from the C: where the file goes is a pure function of three facts (core_place, a type for the C's incrash), segflg and isvnode one enum with the address (CoreData), the vnode's reference a guard (CoreVnode); PS_SUGIDEXEC counts as PS_SUGID (decision 66, OPENBSD_BUGS 803); decision 69 (rows 805-808): the limit is the file's size, the notes have the process's ids, the lookup is the real user's, an older core that cannot be cut ends the dump; 0 unsafe"
 
 [[extra]]
 rust = "sys/kernel/proc/coredump_elf.rs"
