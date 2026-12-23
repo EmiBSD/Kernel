@@ -1905,6 +1905,7 @@ mod tests {
 
     #[test]
     fn the_largest_file_follows_the_block_size_and_huge_files() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = Ext2Superblock::new();
         fs.e2fs_bsize.set(1024);
         assert_eq!(

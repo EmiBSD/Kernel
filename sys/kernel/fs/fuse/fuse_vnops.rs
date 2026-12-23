@@ -2113,7 +2113,7 @@ mod tests {
     /// A component name for `name`.
     fn cn(p: P, op: u64, name: &'static [u8], flags: u64) -> Componentname<'static, TestGlue> {
         let mut cnp = Componentname::new(op, flags, p, Cred::real(p.ucred()));
-        cnp.set_name_lit(name);
+        crate::fs::testfs::name_in_buffer(&mut cnp, name);
         cnp
     }
 

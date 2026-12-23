@@ -1952,11 +1952,32 @@ mod tests {
             ex.alloc_subregion(0x101, 0xffff, 0x10, 0x100, 0x8, 0, EX_NOWAIT),
             Ok(0x108)
         );
-        // Only up to subend.
+        // Only up to subend: 0x10 bytes are free from 0x8, but not below 0x10.
+        assert_eq!(ex.alloc_region(0x0, 0x8, EX_NOWAIT), Ok(()));
         assert_eq!(
-            ex.alloc_subregion(0x0, 0xf, 0x20, 1, 0, 0, EX_NOWAIT),
+            ex.alloc_subregion(0x0, 0xf, 0x10, 1, 0, 0, EX_NOWAIT),
             Err(Errno::EAGAIN)
         );
+        assert_eq!(
+            ex.alloc_subregion(0x0, 0x17, 0x10, 1, 0, 0, EX_NOWAIT),
+            Ok(0x8)
+        );
+    }
+
+    /// A size over the subregion's is an argument no caller may give: the C's check of it
+    /// ("bad size", subr_extent.c:634-638) stops a DIAGNOSTIC kernel, and without the option
+    /// it is one more request that does not fit.
+    #[test]
+    fn a_size_over_the_subregion_s_is_a_caller_s_bug() {
+        let _g = setup();
+        let ex = new_extent(0, 0xffff, 0);
+        let alloc = || ex.alloc_subregion(0x0, 0xf, 0x20, 1, 0, 0, EX_NOWAIT);
+        if cfg!(feature = "diagnostic") {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(alloc));
+            assert!(r.is_err(), "bad size");
+        } else {
+            assert_eq!(alloc(), Err(Errno::EAGAIN));
+        }
     }
 
     #[test]

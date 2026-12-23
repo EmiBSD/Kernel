@@ -1192,6 +1192,7 @@ mod tests {
 
     #[test]
     fn dirbadentry_reports_the_first_failed_check_in_the_c_order() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = Ext2Superblock::new();
         fs.e2fs_bsize.set(1024);
         fs.set_e2fs_icount(100);

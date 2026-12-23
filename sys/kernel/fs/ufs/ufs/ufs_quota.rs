@@ -1488,6 +1488,7 @@ mod tests {
 
     #[test]
     fn the_dqblk_words_hold_the_record_whole() {
+        let _locked = crate::testutil::kernel_locked();
         let dq = Dquot::<crate::fs::testfs::TestGlue>::new();
         assert_eq!(dq.dqb(), Dqblk::default());
         let mut b = dqblk(1, 2, 3, 4, 5, 6);

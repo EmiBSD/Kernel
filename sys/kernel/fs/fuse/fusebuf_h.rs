@@ -1311,6 +1311,7 @@ mod tests {
 
     #[test]
     fn op_members_overlap_like_the_c_union() {
+        let _locked = crate::testutil::kernel_locked();
         let op = FusebufOp::new();
         op.set(&FuseOpenIn {
             flags: 0x0202,

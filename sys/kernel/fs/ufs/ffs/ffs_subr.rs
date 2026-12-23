@@ -262,6 +262,7 @@ mod tests {
 
     #[test]
     fn the_block_maps_agree_with_each_other() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         for frag in [1, 2, 4, 8] {
             let fs = fs_of(frag);
@@ -299,6 +300,7 @@ mod tests {
 
     #[test]
     fn fragacct_counts_each_maximal_run_of_free_fragments() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = fs_of(8);
         // The C's vectors: runs of 1 and 3 (0b0111_0001); one run of 7; none in a whole

@@ -273,6 +273,7 @@ mod tests {
 
     #[test]
     fn a_slot_keeps_the_handle_and_its_type() {
+        let _locked = crate::testutil::kernel_locked();
         let s = FufhSlot::default();
         s.fh_id.set(u64::MAX);
         s.fh_type.set(FUFH_INVALID as i32);

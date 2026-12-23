@@ -609,6 +609,7 @@ mod tests {
 
     #[test]
     fn dinode_size_follows_the_revision() {
+        let _locked = crate::testutil::kernel_locked();
         assert_eq!(fs(0, 256).dinode_size(), 128);
         assert_eq!(fs(1, 256).dinode_size(), 256);
         assert_eq!(fs(1, 128).dinode_size(), 128);
@@ -616,6 +617,7 @@ mod tests {
 
     #[test]
     fn load_and_save_copy_the_smaller_of_the_two_sizes() {
+        let _locked = crate::testutil::kernel_locked();
         let mut img = [0u8; 256];
         for (i, b) in img.iter_mut().enumerate() {
             *b = i as u8;
@@ -644,6 +646,7 @@ mod tests {
 
     #[test]
     fn rdev_and_shortlink_overlay_the_block_pointers() {
+        let _locked = crate::testutil::kernel_locked();
         let d = Ext2Inode::new();
         d.set_e2di_shortlink(0, b"/tmp\0");
         assert_eq!(&d.e2di_shortlink()[..5], b"/tmp\0");
@@ -658,6 +661,7 @@ mod tests {
 
     #[test]
     fn every_member_is_read_and_written_at_its_offset() {
+        let _locked = crate::testutil::kernel_locked();
         let d = Ext2Inode::new();
         d.set_i_e2fs_mode(0o100644);
         d.set_i_e2fs_uid_low(0x0201);

@@ -1954,6 +1954,7 @@ mod tests {
 
     #[test]
     fn clusteracct_counts_the_runs_and_lowers_maxcluster() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = small_fs(4);
         // Blocks 0 and 1 free: one run of 2.
         let mut b = cluster_block(0b0000_0011, [0, 0, 1, 0, 0]);
@@ -1988,6 +1989,7 @@ mod tests {
 
     #[test]
     fn mapsearch_finds_the_c_fragment_and_moves_frotor() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = small_fs(0);
         // (free map's 8 bytes, bpref, allocsiz, the fragment found, cg_frotor after).
         let table: [([u8; 8], Daddr, i32, Daddr, u32); 5] = [

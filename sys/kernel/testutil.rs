@@ -597,6 +597,23 @@ pub fn kernel_lock_depth() -> u32 {
     hal::sync::klock::depth()
 }
 
+/// The kernel lock held for a test's scope, as the system call or the kernel thread that
+/// reaches the code under test holds it: released when dropped.
+pub struct KernelLocked(());
+
+/// [`KernelLocked`]: `KERNEL_LOCK()`.
+#[must_use = "the kernel lock is released when this is dropped"]
+pub fn kernel_locked() -> KernelLocked {
+    hal::sync::klock::kernel_lock();
+    KernelLocked(())
+}
+
+impl Drop for KernelLocked {
+    fn drop(&mut self) {
+        hal::sync::klock::kernel_unlock();
+    }
+}
+
 /// The kernel thread double: a thread is a host thread that starts holding the kernel lock
 /// double (as a kernel thread starts under the kernel lock); a deferred creation runs at once
 /// in this crate's tests (the install runs `kthread_run_deferred_queue`) and waits, never run,
