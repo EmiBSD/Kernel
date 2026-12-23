@@ -63,7 +63,7 @@
 //!   also accepts a route out of a carp interface whose parent is the packet's, is left out.
 //! - `pf_routable` of a kif without an interface (a group's) answers that the address is not
 //!   routable when it has a route; the C reads `kif->pfik_ifp->if_type` before it tests
-//!   `pfik_ifp` (`pf.c:7240, 7249`). No packet comes in on one.
+//!   `pfik_ifp` (`pf.c:7240, 7249`; docs/OPENBSD_BUGS.md, 859). No packet comes in on one.
 //! - "IPv6 missing jumbo" drops the packet that has a jumbo option and no payload length, and
 //!   lets the one without the option go on (`pf.c:7946`): kept, a verdict (docs/OPENBSD_BUGS.md,
 //!   850). Only a quoted packet gets there: `pf_pull_hdr` finds one of its own short before.
@@ -1392,7 +1392,7 @@ mod tests {
         assert_eq!(go(ND_REDIRECT, 255, 8), (PASS, 8, 0));
     }
 
-    /// Any bytes: no panic, and a packet that passes has its protocol header inside it.
+    /// Any bytes: no panic, and a packet that passes has the header that was read inside it.
     #[test]
     fn any_packet_is_described_within_its_length() {
         let _s = pd_setup();
@@ -1406,7 +1406,7 @@ mod tests {
             b[0] = if six { 0x60 } else { 0x45 + r.below(3) as u8 };
             let known = [0, 1, 2, 6, 17, 43, 44, 51, 58, 60];
             let at = if six { 6 } else { 9 };
-            if n > 40 {
+            if n > 41 {
                 b[at] = known[r.below(known.len())];
                 let len = if six { n - 40 } else { n } as u16;
                 b[at - if six { 2 } else { 7 }..][..2].copy_from_slice(&len.to_be_bytes());
@@ -1422,7 +1422,10 @@ mod tests {
             assert_eq!(v == PF_PASS, why == 77);
             if v == PF_PASS {
                 passed += 1;
-                assert!(u64::from(pd.off + pd.hdrlen) <= pd.tot_len && pd.tot_len <= n as u64);
+                assert!(pd.tot_len <= n as u64);
+                // An authentication header may say that it ends past the packet: what follows
+                // it is then unread, and pf has no header (`pf.c:7745-7751`).
+                assert!(pd.hdrlen == 0 || u64::from(pd.off + pd.hdrlen) <= pd.tot_len);
             }
         }
         assert!(passed > 1000, "{passed}");
