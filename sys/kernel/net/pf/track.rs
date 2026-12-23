@@ -72,9 +72,10 @@
 //!   (`pf.c:6022, 6048`: the packet's family over the other family's addresses), and a UDP one
 //!   never sees its replies as replies, so it keeps the timeout of one packet: kept
 //!   (docs/OPENBSD_BUGS.md, 856 and 857).
-//! - The RST that answers a mismatch in the handshake of a modulated connection carries the
-//!   other end's own number, not the one its receiver knows (`pf.c:5863`): kept (862). LZ's
-//!   copy, which reads the header before it is changed, sends the receiver's.
+//! - The RST that answers a mismatch in the handshake of a modulated connection carries the ACK
+//!   as its receiver sent it; the C reads it from the header after it moved it (`pf.c:5863`,
+//!   where `th` points into `pd->hdr`), and so sends a number that only the other end knows
+//!   (docs/OPENBSD_BUGS.md, 862; decision 68).
 //!
 //! ## Redesign
 //! - `pf_find_state` gives back a counted handle, taken where the C's callers take theirs
@@ -393,8 +394,10 @@ struct Seg {
     data_end: u32,
     /// `ack`.
     ack: u32,
-    /// `orig_ack`: as sent.
+    /// `orig_ack`: before it is eased.
     orig_ack: u32,
+    /// The ACK as its sender has it, moved back by nothing.
+    sent_ack: u32,
     /// `ackskew`: how far the ACK is behind what the receiver has sent.
     ackskew: i32,
 }
@@ -610,6 +613,7 @@ pub fn pf_tcp_track_full(
         data_end: seq,
         ack: ntohl(th.th_ack),
         orig_ack: 0,
+        sent_ack: ntohl(th.th_ack),
         ackskew: 0,
     };
 
@@ -746,9 +750,7 @@ fn bad_segment(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16, p: &Peers<'_>, 
         // Send RST for state mismatches during handshake
         if s.flags & TH_RST == 0 {
             let t = PfTcpSeg {
-                // As the packet has it now: moved, when the numbers are modulated, to one its
-                // sender does not know (docs/OPENBSD_BUGS.md, 862: the C's, kept).
-                seq: ntohl(pd.tcp().th_ack),
+                seq: s.sent_ack,
                 flags: TH_RST,
                 ttl: st.rule.wire.return_ttl,
                 tag: true,
@@ -1902,10 +1904,10 @@ mod tests {
         }
     }
 
-    /// The same with modulated numbers: the RST has the number the C gives it, the ACK moved to
+    /// The same with modulated numbers: the RST has the number its receiver acknowledged, not
     /// what the other end calls it (docs/OPENBSD_BUGS.md, 862).
     #[test]
-    fn a_mismatch_of_modulated_numbers_is_reset_with_the_moved_one() {
+    fn a_mismatch_of_modulated_numbers_is_reset_with_the_sender_s() {
         let _s = setup();
         const A_MOD: u32 = 0x1000;
         const B_MOD: u32 = 0x0100_0000;
@@ -1919,7 +1921,7 @@ mod tests {
             assert_eq!(sent.len(), 1);
             let b = contents(&sent[0]);
             let off = if af == AF_INET { 20 } else { 40 };
-            assert_eq!(b[off + 4..off + 8], [0, 2, 3, 4]);
+            assert_eq!(b[off + 4..off + 8], [1, 2, 3, 4]);
             assert_eq!(b[off + 13], TH_RST);
         }
     }
