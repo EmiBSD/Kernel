@@ -745,8 +745,10 @@ pub fn ifq_hdatalen(ifq: &Ifqueue) -> i32 {
 }
 
 /// `ifq_init_maxlen`: sets the queue's length limit. This is not MP safe, use only during
-/// attach.
-pub fn ifq_init_maxlen(ifq: &Ifqueue, maxlen: u32) {
+/// attach. The C's drivers call it before if_attach, which makes the queue here and takes the
+/// limit from the driver's `if_snd_maxlen`: only a test sets it later.
+#[cfg(test)]
+pub(crate) fn ifq_init_maxlen(ifq: &Ifqueue, maxlen: u32) {
     ifq.ifq_maxlen.set(maxlen);
 }
 

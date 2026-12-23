@@ -1317,9 +1317,19 @@ pub(crate) mod testpf {
         crate::testutil::stoeplitz_key();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
-        // One test's failure is not the next one's.
+        // One test's failure is not the next one's. The flag is set for a `should_panic` test too:
+        // the harness alone knows which test may panic, and by the time the next one finds the
+        // lock poisoned the panic is over and tells nothing. An earlier test's leak would then
+        // end here unseen, so what ends is said, past the harness's capture, in every run.
         if crate::testutil::a_holder_failed() {
-            crate::net::pf::purge::teststate::end_all();
+            let n = crate::net::pf::purge::teststate::end_all();
+            if n > 0 {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "testpf::setup: {n} pf states left by a test that panicked, or by one before it"
+                );
+            }
         }
         pfi_test_reset();
         turn

@@ -19055,7 +19055,7 @@ rust = "sys/kernel/net/pf/tag.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C; since N8.7 bsd's pf, IPsec and PF_KEY use these tables too, their own gone"
+notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C; since N8.7 these tables are the only ones"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_qid2qname"
@@ -19888,7 +19888,7 @@ rust = "sys/kernel/net/pf/pf_syncookies.rs"
 crate = "kernel"
 lz = ["sys/net/pf_syncookies.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 1 (in the image since N8.7): pf's SYN cookies: the two secrets AtomicSiphashKeys the hash starts from, never copied per packet, the cookie byte a type made whole and read by its parts, the key timeout a constant static; the descriptor only read, the verdicts bool; bsd's copy runs until the flip"
+notes = "N8.5g2 run 1 (in the image since N8.7): pf's SYN cookies: the two secrets AtomicSiphashKeys the hash starts from, never copied per packet, the cookie byte a type made whole and read by its parts, the key timeout a constant static; the descriptor only read, the verdicts bool"
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_oddeven"
@@ -32068,7 +32068,7 @@ rust = "sys/kernel/netinet/ip_output.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_output.rs"]
 status = "redesigned"
-notes = "N6.4a: ip_output.c's output half (ip_output, ip_fragment, ip_insertoptions, ip_optcopy over slices, ip_mloopback, in_hdr_cksum_out, in_cksum_phdr, in_delayed_cksum, in_proto_cksum_out, in_ifcap_cksum) over the kernel's owned mbuf, routes and interfaces; the IP header through hal::mem::pod (ip_load/ip_store); IPsec's half (ip_output_ipsec_lookup/send/pmtu_update) stays bsd's behind the Ipsec bridge's legs until N8, pf_test is the Pf bridge's test leg; the source address and the membership test over the typed IPv4 records (kernel::netinet::in_var InIfaddr/InMulti, in_ifp2ia and in_hasmulti of kernel::netinet::in_, 6478e978); the SA crossing as a keyed, non-Copy TdbRef lent by its TdbHold (review 1); N6.4c1: the socket option half (ip_ctloutput, ip_pcbopts, ip_multicast_if, ip_setmoptions, ip_getmoptions, ip_freemoptions) here over the kernel's pcb: the option values read and the answers written through the option mbuf's slices (LZ's unaligned raw reads and writes), the multicast options an MBox of M_IPMOPTS whose memberships are an MArray (kernel::netinet::ip_var::IpMoptions), lent by Inpcb::moptions under the socket lock check, the socket's inp_options lent by bsd's adapter for the call (R11, until the transports move); tests: every option name set and read back with the C's errnos, the multicast options made, grown and freed, the source route's first hop popped; N8.6c2c: ip_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, in the image since N8.7; tests: fragments, options copied and inserted, the checksums, ip_output's header, source, cache, fragments and refusals over a test interface"
+notes = "N6.4a: ip_output.c's output half (ip_output, ip_fragment, ip_insertoptions, ip_optcopy over slices, ip_mloopback, in_hdr_cksum_out, in_cksum_phdr, in_delayed_cksum, in_proto_cksum_out, in_ifcap_cksum) over the kernel's owned mbuf, routes and interfaces; the IP header through hal::mem::pod (ip_load/ip_store); IPsec's half (ip_output_ipsec_lookup/send/pmtu_update) here since N8.6c2c, called directly, and pf_test too, since N8.7; the source address and the membership test over the typed IPv4 records (kernel::netinet::in_var InIfaddr/InMulti, in_ifp2ia and in_hasmulti of kernel::netinet::in_, 6478e978); the SA crossing as a keyed, non-Copy TdbRef lent by its TdbHold (review 1); N6.4c1: the socket option half (ip_ctloutput, ip_pcbopts, ip_multicast_if, ip_setmoptions, ip_getmoptions, ip_freemoptions) here over the kernel's pcb: the option values read and the answers written through the option mbuf's slices (LZ's unaligned raw reads and writes), the multicast options an MBox of M_IPMOPTS whose memberships are an MArray (kernel::netinet::ip_var::IpMoptions), lent by Inpcb::moptions under the socket lock check, the socket's inp_options lent by bsd's adapter for the call (R11, until the transports move); tests: every option name set and read back with the C's errnos, the multicast options made, grown and freed, the source route's first hop popped; N8.6c2c: ip_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, in the image since N8.7; tests: fragments, options copied and inserted, the checksums, ip_output's header, source, cache, fragments and refusals over a test interface"
 
 [[module.fn]]
 lz = "sys/netinet/ip_output.rs::mtod_int"

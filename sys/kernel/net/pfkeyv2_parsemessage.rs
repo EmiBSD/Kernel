@@ -921,10 +921,9 @@ impl<'m> IdentExt<'m> {
 /// Why a message was refused: one variant per check of `pfkeyv2_parsemessage`, in the C's
 /// order, each naming the line of `net/pfkeyv2_parsemessage.c` that makes it (`DPRINTF`'s
 /// message in the C); [`Refusal::FamilyZeroSaLen`] alone is not the C's. Every one is
-/// `EINVAL`. `pub` because `testmsg::check_table` names it, whose module is (for its `Rng`);
-/// its producer, `pfkeyv2_check`, is `pub(crate)`.
+/// `EINVAL`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
+pub(crate) enum Refusal {
     /// `:294` message too short (shorter than a `struct sadb_msg`).
     MsgTooShort,
     /// `:301` `sadb_msg_len * 8` is not the message's length.

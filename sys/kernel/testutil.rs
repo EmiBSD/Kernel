@@ -1386,10 +1386,11 @@ pub fn km_map_calls() -> u32 {
 /// alone.
 pub static MEMORY: Mutex<()> = Mutex::new(());
 
-/// A test failed while it held [`MEMORY`], since the last [`a_holder_failed`].
+/// A test panicked while it held [`MEMORY`], since the last [`a_holder_failed`]: one that failed,
+/// or a `should_panic` one.
 static A_HOLDER_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a test failed while it held [`MEMORY`] since this was last asked: what it did not put
+/// Whether a test panicked while it held [`MEMORY`] since this was last asked: what it did not put
 /// back (pf's states, on trees that lend no way to forget them) is still there. By the holder.
 #[cfg(test)]
 pub(crate) fn a_holder_failed() -> bool {
