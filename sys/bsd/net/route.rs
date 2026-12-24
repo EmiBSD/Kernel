@@ -180,7 +180,6 @@ use crate::kern::subr_prf::{db_printf, panic};
 use crate::net::if_::net_held;
 use crate::sys::errno::Errno;
 use crate::sys::types::SaFamily;
-use sysdefs::netinet6::in6::In6Addr;
 
 pub use kernel::net::route::{
     LABELID_MAX, RT_RESOLVE, RTCOUNTERS, RTGENERATION, RTS_BADREDIRECT, RTS_DYNAMIC, RTS_NCOUNTERS,
@@ -245,12 +244,7 @@ pub fn sa_of<T: sysdefs::base::pod::AbiPod>(sa: &T) -> &[u8] {
     hal::user::bytes_of(core::slice::from_ref(sa))
 }
 
-/// `rtalloc(dst, flags, rtableid)`: the route to `dst`, its reference parked for [`rtfree`].
-pub fn rtalloc(dst: &[u8], flags: i32, rtableid: u32) -> Option<&'static Rtentry> {
-    kernel::net::route::rtalloc(sa_view(dst), flags, rtableid, net_held("rtalloc").net()).map(park)
-}
-
-/// `rtfree(rt)`: a reference [`rtalloc`] or [`rtref`] parked given back; the last one frees
+/// `rtfree(rt)`: a parked reference given back; the last one frees
 /// the route.
 pub fn rtfree(rt: Option<&Rtentry>) {
     if let Some(rt) = rt {
@@ -282,22 +276,6 @@ pub fn rtrequest(
         }
         None => kernel::net::route::rtrequest(req, info, prio, None, tableid, net.net()),
     }
-}
-
-/// `route6_mpath(ro, dst, src, rtableid)` (`Route::mpath6`): the cached route, lent.
-pub fn route6_mpath(
-    ro: &mut Route,
-    dst: &In6Addr,
-    src: Option<&In6Addr>,
-    rtableid: u32,
-) -> Option<&'static Rtentry> {
-    ro.mpath6(
-        &dst.s6_addr,
-        src.map(|s| &s.s6_addr),
-        rtableid,
-        net_held("route6_mpath").net(),
-    )
-    .map(as_static)
 }
 
 /// ddb's console as a `fmt::Write`.
@@ -339,6 +317,7 @@ pub fn db_show_rtable(af: SaFamily, rtableid: u32) -> Result<(), Errno> {
     }
     Ok(())
 }
+
 /* </CODE> */
 
 /* <TESTS> */

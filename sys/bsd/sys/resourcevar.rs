@@ -61,25 +61,6 @@
 //! - A thread's read reference (`p_limit`) is its own copy of the limits
 //!   (`kernel::proc::resource::LimitCache`), which `lim_read_enter` refreshes and lends.
 
-use crate::kassert;
-use crate::kern::kern_resource::lim_read_enter;
-use crate::sys::types::Rlim;
-use kernel::proc::resource::RLIM_NLIMITS;
-
 pub use kernel::proc::resource::{LimitCache, Plimit, PlimitRef};
 
-/// `lim_read_leave`: finish read access to resource limits.
-pub fn lim_read_leave(_limit: &LimitCache) {
-    // nothing
-}
-
-/// `lim_cur`: get the value of the resource limit in current process.
-pub fn lim_cur(which: usize) -> Rlim {
-    kassert!(which < RLIM_NLIMITS);
-
-    let limit = lim_read_enter();
-    let val = limit.cur(which);
-    lim_read_leave(limit);
-    val
-}
 /* </CODE> */

@@ -51,11 +51,6 @@ pub trait Fdt {
     fn lid_action() -> i32;
 }
 
-/// `lid_action` on the selected machine.
-pub fn lid_action() -> i32 {
-    Machine::lid_action()
-}
-
 /// `fdt_find_cons` on the selected machine.
 pub fn fdt_find_cons(name: &[u8]) -> Option<FdtNode> {
     Machine::fdt_find_cons(name)
@@ -64,11 +59,6 @@ pub fn fdt_find_cons(name: &[u8]) -> Option<FdtNode> {
 /// `stdout_node` on the selected machine.
 pub fn stdout_node() -> i32 {
     Machine::stdout_node()
-}
-
-/// `fdt_cons_bs_tag` on the selected machine.
-pub fn fdt_cons_bs_tag() -> BusSpaceTag {
-    Machine::fdt_cons_bs_tag()
 }
 
 /* </CODE> */

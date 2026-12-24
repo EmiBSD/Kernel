@@ -62,15 +62,11 @@
 //! - The pathname buffer is the componentname's own ([`PathBuf`], `kernel::fs::namei`'s
 //!   notes): the callers that free it (`pool_put(&namei_pool, cnp->cn_pnbuf)`) drop what
 //!   `take_pnbuf` gives, those that lend one (`nfsd`, `__realpath`, `exec`) `set_pnbuf` one
-//!   [`pathbuf_get`] made.
-//! - `cnp->cn_cred->cr_uid` is [`cn_ucred`]`(cnp).cr_uid`: the kernel keeps the credential
-//!   as the opaque `Cred` the vnode operations take.
+//!   `kernel::fs::namei` made.
 //! - `nchinit` is called by the kernel's `vfsinit`, as the C's; `kern.nchstats` reads the
-//!   kernel's counters ([`NCHSTATS`]).
+//!   kernel's counters.
 
-use crate::kern::kern_descrip::VFS_TABLES;
 use crate::kern::proc_glue::BsdProcGlue;
-use kernel::proc::cred::Ucred;
 
 pub use crate::sys::fcntl::AT_FDCWD;
 pub use kernel::fs::cache::{
@@ -97,25 +93,6 @@ pub type Componentname<'a> = kernel::fs::namei::Componentname<'a, BsdProcGlue>;
 /// `struct nameidata` of `bsd`'s threads.
 pub type Nameidata<'a> = kernel::fs::namei::Nameidata<'a, BsdProcGlue>;
 
-/// `nchstats`: the name cache's statistics (the kernel's counters, `kern.nchstats`).
-pub static NCHSTATS: &Nchstats = &VFS_TABLES.nchstats;
-
-/// `pool_get(&namei_pool, PR_WAITOK)`: a pathname buffer, `None` when the pool fails.
-pub fn pathbuf_get() -> Option<PathBuf> {
-    kernel::fs::namei::pathbuf_get::<BsdProcGlue>()
-}
-
-/// `cnp->cn_cred` as the C dereferences it (`cnp->cn_cred->cr_uid`): the credential a
-/// lookup always has (`namei` sets it to the thread's `p_ucred`, nfsd to the request's).
-pub fn cn_ucred<'c>(cnp: &'c Componentname<'_>) -> &'c Ucred {
-    match cnp.cn_cred.ucred() {
-        Some(c) => c,
-        None => crate::kern::subr_prf::panic(format_args!(
-            "cn_ucred: no credential ({:?})",
-            cnp.cn_cred
-        )),
-    }
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -129,23 +106,19 @@ mod tests {
     // N5.3 moved their modules into the kernel, whose own tests run over a glue that copies
     // no kernel byte).
 
-    use core::sync::atomic::Ordering;
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::vfs_init::rootvnode;
     use crate::kern::vfs_subr::tests::setup;
     use crate::kern::vfs_subr::tests::testfs::{
         self, A, ABS, B, C, ETCZ, L, LOCALTIME, LOOP, LT_DIR, LT_LINK, LT_UP, N, ROOT, UTC, ZLINK,
-        any_locked, node_of, usecounts, vget_node, vnode_of,
+        any_locked, node_of, usecounts, vnode_of,
     };
-    use crate::kern::vfs_vops::{VOP_ABORTOP, VOP_ISLOCKED, VOP_UNLOCK};
+    use crate::kern::vfs_vops::{VOP_ABORTOP, VOP_ISLOCKED};
     use crate::sys::errno::Errno;
     use crate::sys::param::MAXPATHLEN;
     use crate::sys::proc::Proc;
-    use crate::sys::vnode::{
-        GETCWD_CHECK_ACCESS, VREG, Vnode, vfs_getcwd_common, vn_isunder, vput, vrele,
-    };
+    use crate::sys::vnode::{VREG, vput, vrele};
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
@@ -417,23 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn realpath_builds_the_canonical_name() {
-        let (_g, p, _mp) = testfs::setup_root();
-        let path: &'static [u8] = b"/a/./c/../abs";
-        let mut nd = ndinit(LOOKUP, FOLLOW | SAVENAME | REALPATH, NiDirp::Sys(path), p);
-        nd.ni_cnd.cn_rpbuf = pathbuf_get();
-        nd.ni_cnd.cn_rpi = 0;
-        namei(&mut nd).unwrap();
-        let vp = nd.ni_vp.unwrap();
-        assert_eq!(node_of(vp), B);
-        let rpbuf = nd.ni_cnd.rpbuf().unwrap();
-        let len = rpbuf.iter().position(|&c| c == 0).unwrap();
-        assert_eq!(&rpbuf[..len], b"/a/b");
-        vrele(vp);
-        drop(nd.ni_cnd.take_pnbuf());
-    }
-
-    #[test]
     fn stripslashes_drops_the_trailing_slashes_first() {
         let (_g, p, _mp) = testfs::setup_root();
         let nd = lookup(p, b"/a/b///", LOOKUP, FOLLOW | STRIPSLASHES).unwrap();
@@ -449,51 +405,6 @@ mod tests {
         assert_eq!(lookup(p, b"/a", LOOKUP, FOLLOW).err(), Some(Errno::ENOENT));
         assert_eq!(lookup(p, b"a", LOOKUP, FOLLOW).err(), Some(Errno::ENOENT));
         assert!(vnode_of(ROOT).is_none());
-    }
-
-    fn cwd(p: &Proc, vp: &'static Vnode) -> std::vec::Vec<u8> {
-        let mut buf = [0u8; 64];
-        let mut bp = buf.len() - 1;
-        let lim = 32;
-        vfs_getcwd_common(
-            vp,
-            None,
-            Some((&mut buf, &mut bp)),
-            lim,
-            GETCWD_CHECK_ACCESS,
-            p,
-        )
-        .unwrap();
-        buf[bp..buf.len() - 1].to_vec()
-    }
-
-    #[test]
-    fn getcwd_by_directory_scan_then_by_cache() {
-        let (_g, p, mp) = testfs::setup_root();
-        let c = vget_node(mp, C).unwrap();
-        let _ = VOP_UNLOCK(c);
-        // Nothing cached: each step looks ".." up and scans it.
-        assert_eq!(cwd(p, c), b"/a/c");
-        assert!(!any_locked());
-
-        // After a lookup the reverse map answers.
-        let mut nd = ndinit(LOOKUP, FOLLOW, NiDirp::Sys(b"/a/c"), p);
-        namei(&mut nd).unwrap();
-        vrele(nd.ni_vp.unwrap());
-        let revhits = NCHSTATS.ncs_revhits.load(Ordering::SeqCst);
-        assert_eq!(cwd(p, c), b"/a/c");
-        assert_eq!(NCHSTATS.ncs_revhits.load(Ordering::SeqCst), revhits + 2);
-
-        let root = rootvnode().unwrap();
-        assert_eq!(cwd(p, root), b"/");
-        assert!(vn_isunder(c, root, p));
-        let a = vget_node(mp, A).unwrap();
-        let _ = VOP_UNLOCK(a);
-        assert!(vn_isunder(c, a, p));
-        assert!(!vn_isunder(a, c, p));
-        vrele(a);
-        vrele(c);
-        assert!(!any_locked());
     }
 }
 /* </TESTS> */

@@ -53,7 +53,6 @@ pub mod kern;
 pub mod machine;
 pub mod net;
 pub mod netinet;
-pub mod netinet6;
 pub mod sys;
 
 #[cfg(test)]

@@ -28,10 +28,9 @@
 //! them only through this module (`docs/ARCHITECTURE.md`, "The device switch").
 //!
 //! The entries are copied out (`Cdevsw` is a handful of function pointers), so a caller
-//! never holds a reference into a table that [`cdevsw_set`] may rewrite at boot. Since N8.8b
+//! never holds a reference into a table. Since N8.8b
 //! `pluartcnattach`'s `cdevsw[maj] = pluartdev` is the lookup's serial slot
-//! (`sys::specdev::serial_row_set`), and nothing calls [`cdevsw_set`] (it goes with the
-//! tables, N9).
+//! (`sys::specdev::serial_row_set`).
 //!
 //! N8.8a: the kernel's switch calls a row through its role (`kernel::dev::conf`):
 //! [`cdev_role`] and [`bdev_role`] answer the machine's native row where its driver has one,
@@ -139,12 +138,6 @@ pub fn cdevsw(maj: u32) -> Cdevsw {
     Machine::cdevsw(maj).unwrap_or(cdev_notdef())
 }
 
-/// `cdevsw[maj] = sw` on the selected machine: only console attachment does it, on the
-/// boot CPU, before the slot is used (no console driver of this tree does since N8.8b).
-pub fn cdevsw_set(maj: u32, sw: Cdevsw) {
-    Machine::cdevsw_set(maj, sw)
-}
-
 /// `nblkdev` on the selected machine.
 pub fn nblkdev() -> u32 {
     Machine::nblkdev()
@@ -194,4 +187,5 @@ pub fn iszerodev(dev: Dev) -> bool {
 pub fn getnulldev() -> Dev {
     Machine::getnulldev()
 }
+
 /* </CODE> */

@@ -74,9 +74,6 @@ use crate::kern::kern_descrip::BsdFileGlue;
 /// `struct filedesc` of `bsd`'s processes.
 pub type Filedesc = kernel::file::descrip::Filedesc<BsdFileGlue>;
 
-/// A counted reference to a `struct filedesc` (`ps_fd`).
-pub type FdRef = kernel::file::descrip::FdRef<BsdFileGlue>;
-
 /// `fdplock(fdp)` held.
 pub type FdGuard<'a> = kernel::file::descrip::FdGuard<'a, BsdFileGlue>;
 
@@ -87,4 +84,5 @@ const _: () = {
     send_sync::<crate::kern::kern_descrip::BsdFileData>();
     send_sync::<kernel::proc::cred::CredRef>();
 };
+
 /* </CODE> */

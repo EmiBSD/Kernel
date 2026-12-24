@@ -100,28 +100,6 @@ pub fn mi_syscall(
     })
 }
 
-/// `mi_syscall_return(p, code, error, retval)`.
-#[inline]
-pub fn mi_syscall_return(
-    p: &Proc,
-    code: Register,
-    error: Result<(), Errno>,
-    retval: &[Register; 2],
-) {
-    kernel::syscall::mi_syscall_return(pinned(p), code, error, retval);
-}
-
-/// `mi_child_return(p)`.
-#[inline]
-pub fn mi_child_return(p: &Proc) {
-    kernel::syscall::mi_child_return(pinned(p));
-}
-
-/// `mi_ast(p, resched)`.
-#[inline]
-pub fn mi_ast(p: &Proc, resched: bool) {
-    kernel::syscall::mi_ast(pinned(p), resched);
-}
 /* </CODE> */
 
 /* <TESTS> */

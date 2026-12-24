@@ -34,8 +34,6 @@ pub mod bpf;
 #[forbid(unsafe_code)]
 pub mod ethertypes;
 pub mod if_;
-#[forbid(unsafe_code)]
-pub mod if_arp;
 pub mod if_loop;
 #[forbid(unsafe_code)]
 pub mod if_types;

@@ -169,7 +169,6 @@
 //!   lists' own check (an element dropped while linked is `panic(9)`).
 //! - The `DIAGNOSTIC` `in_pcbnotifymiss` printfs are not made.
 
-use core::mem::size_of;
 use core::pin::Pin;
 use core::ptr;
 
@@ -179,18 +178,12 @@ use kernel::netinet::in_pcb as k;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::net::if_::net_held;
-use crate::net::route::{Rtentry, as_static};
-use crate::netinet::in_::{InAddr, SockaddrIn};
 #[cfg(feature = "inet6")]
-use crate::netinet6::in6_pcb::{in6_pcbset_addr, in6_setpeeraddr, in6_setsockaddr};
 use crate::sys::errno::Errno;
-use crate::sys::mbuf::{Mbuf, mtod};
-use crate::sys::proc::Proc;
 use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
 use crate::sys::socket::AF_INET6;
 use crate::sys::socketvar::Socket;
-use sysdefs::netinet::ip_ipsp::SockaddrUnion;
 
 pub use kernel::netinet::in_pcb::{
     Addr6, BADDYNAMICPORTS, Baddynamicports, DEFBADDYNAMICPORTS_TCP, DEFBADDYNAMICPORTS_UDP,
@@ -213,10 +206,6 @@ pub type Inpcb = k::Inpcb<BsdProcGlue>;
 pub type Inpcbtable = k::Inpcbtable<BsdProcGlue>;
 /// The table mutex held.
 pub type InpGuard<'a> = k::InpGuard<'a, BsdProcGlue>;
-
-/// The per-pcb hook of `in_pcbnotifyall` and the protocols' `ctlinput`s: the control block
-/// and the errno of the event (`None` for 0).
-pub type InpNotifyFn = fn(&'static Inpcb, Option<Errno>);
 
 /// The [`LegacyKey`] `in_init` took at boot.
 static LEGACY_KEY: OnceStatic<&'static LegacyKey> = OnceStatic::new();
@@ -303,42 +292,6 @@ pub fn in_pcballoc(
     k::in_pcballoc(so, table, wait).map(drop)
 }
 
-/// `in_pcbbind_locked`: binds `inp` to the address in `nam` (or `laddr` and a port picked
-/// here when `nam` is `None`), with the table mutex held (`g`); the kernel's, for both
-/// families.
-pub fn in_pcbbind_locked(
-    g: &mut InpGuard<'_>,
-    inp: &'static Inpcb,
-    nam: Option<&Mbuf>,
-    laddr: &Inpaddru,
-    p: &Proc,
-) -> Result<(), Errno> {
-    k::in_pcbbind_locked(g, inp, nam, laddr, p, net_held("in_pcbbind").net())
-}
-
-/// `in_pcbbind`: binds `inp` to `nam`, or to a port picked here.
-pub fn in_pcbbind(inp: &'static Inpcb, nam: Option<&Mbuf>, p: &Proc) -> Result<(), Errno> {
-    // keep lookup, modification, and rehash in sync
-    let mut g = inp.table().lock();
-    in_pcbbind_locked(&mut g, inp, nam, &ZEROIN46_ADDR, p)
-}
-
-/// `in_pcbconnect`: connects `inp` to the address in `nam`; both address and port must be
-/// specified. If the socket has no local address yet, one is picked. The kernel's, for both
-/// families (it sets the flow id, `NSTOEPLITZ`).
-pub fn in_pcbconnect(inp: &'static Inpcb, nam: &Mbuf) -> Result<(), Errno> {
-    let p = curproc_or_panic("in_pcbconnect");
-    k::in_pcbconnect(inp, nam, p, net_held("in_pcbconnect").net())
-}
-
-/// `curproc`, which the socket requests run as.
-fn curproc_or_panic(func: &str) -> &'static Proc {
-    match crate::machine::cpu::curproc() {
-        Some(p) => p,
-        None => panic(format_args!("{}: no curproc", func)),
-    }
-}
-
 /// `in_pcbdetach`: unlinks `inp` from its socket and its table and drops the socket's
 /// reference.
 pub fn in_pcbdetach(inp: &'static Inpcb) {
@@ -383,141 +336,6 @@ pub fn in_pcb_iterator_abort(
     in_pcbunref(inp);
 }
 
-/// Writes `sin` as the address in `nam`.
-fn set_nam(nam: &Mbuf, sin: SockaddrIn) {
-    nam.m_len().set(size_of::<SockaddrIn>() as u32);
-    // SAFETY: `nam` is an `MT_SONAME` mbuf of `MLEN` bytes, more than a `sockaddr_in`;
-    // written unaligned (mbuf data need not be aligned).
-    unsafe { mtod::<SockaddrIn>(nam).write_unaligned(sin) };
-}
-
-/// `in_setsockaddr`: the local address of `inp` into `nam`.
-pub fn in_setsockaddr(inp: &Inpcb, nam: &Mbuf) {
-    #[cfg(feature = "inet6")]
-    if inp.has_flags(INP_IPV6) {
-        in6_setsockaddr(inp, nam);
-        return;
-    }
-    set_nam(nam, k::in_setsockaddr(inp));
-}
-
-/// `in_setpeeraddr`: the foreign address of `inp` into `nam`.
-pub fn in_setpeeraddr(inp: &Inpcb, nam: &Mbuf) {
-    #[cfg(feature = "inet6")]
-    if inp.has_flags(INP_IPV6) {
-        in6_setpeeraddr(inp, nam);
-        return;
-    }
-    set_nam(nam, k::in_setpeeraddr(inp));
-}
-
-/// `in_pcblookup_local_lock`: the control block of `table` bound to local port `lport` and
-/// address `laddrp` with the fewest wildcards, referenced; `IN_PCBLOCK_GRAB` only (a caller
-/// holding the table mutex calls the kernel's `in_pcblookup_local` with its guard).
-pub fn in_pcblookup_local_lock(
-    table: &Inpcbtable,
-    laddrp: &Inpaddru,
-    lport: u16,
-    flags: i32,
-    rtable: u32,
-    lock: i32,
-) -> Option<&'static Inpcb> {
-    if lock != IN_PCBLOCK_GRAB {
-        panic(format_args!(
-            "in_pcblookup_local_lock: lock {lock} without a guard"
-        ));
-    }
-    // The answer's count taken before the mutex is let go (in_pcb.c's order).
-    let mut g = table.lock();
-    let inp = k::in_pcblookup_local(&mut g, table, laddrp, lport, flags, rtable);
-    let inp = inp.map(|h| legacy_hold(h, &g));
-    drop(g);
-    inp
-}
-
-/// `in_pcbrtentry`: the route to the foreign address of `inp`, from its cache (the kernel's,
-/// for both families).
-pub fn in_pcbrtentry(inp: &Inpcb) -> Option<&'static Rtentry> {
-    crate::kern::uipc_socket2::soassertlocked(inp.socket());
-    // The cache keeps its own handle while `bsd`'s caller uses the route (`as_static`).
-    k::in_pcbrtentry(inp, net_held("in_pcbrtentry").net()).map(|rt| as_static(&rt))
-}
-
-/// `in_pcblookup`: the connected control block for `faddr.fport <-> laddr.lport`,
-/// referenced.
-pub fn in_pcblookup(
-    table: &Inpcbtable,
-    faddr: InAddr,
-    fport: u16,
-    laddr: InAddr,
-    lport: u16,
-    rtable: u32,
-) -> Option<&'static Inpcb> {
-    // The answer's count taken before the mutex is let go (in_pcb.c:1220-1221): a pcb a
-    // concurrent detach and last in_pcbunref would free is still held then.
-    // The hash before the mutex (in_pcb.c:1208-1212).
-    let rdomain = kernel::net::rtable::rtable_l2(rtable);
-    let hash = k::in_pcbhash(table, rdomain, &faddr, fport, &laddr, lport);
-    let mut g = table.lock();
-    let inp = k::in_pcbhash_lookup(&mut g, hash, rdomain, &faddr, fport, &laddr, lport);
-    let inp = inp.map(|h| legacy_hold(h, &g));
-    drop(g);
-    inp
-}
-
-/// `in_pcblookup_listen`: the listening control block for `laddr.lport`, referenced.
-pub fn in_pcblookup_listen(
-    table: &Inpcbtable,
-    laddr: InAddr,
-    lport_arg: u16,
-    m: Option<&Mbuf>,
-    rtable: u32,
-) -> Option<&'static Inpcb> {
-    // pf's divert key before the mutex, the count before it is let go (in_pcb.c:1304-1305).
-    // pf's divert key and the first hash before the mutex (in_pcb.c:1292-1294).
-    let l = k::in_pcblookup_listen_keys(table, laddr, lport_arg, m, rtable)?;
-    let mut g = table.lock();
-    let inp = k::in_pcblookup_listen_held(&mut g, table, &l);
-    let inp = inp.map(|h| legacy_hold(h, &g));
-    drop(g);
-    inp
-}
-
-/// `in_pcbset_addr`: gives `inp` both addresses at once (a connection accepted from a
-/// listener), unless another control block has them.
-pub fn in_pcbset_addr(
-    inp: &'static Inpcb,
-    fsa: &SockaddrUnion,
-    lsa: &SockaddrUnion,
-    rtableid: u32,
-) -> Result<(), Errno> {
-    #[cfg(feature = "inet6")]
-    if inp.has_flags(INP_IPV6) {
-        crate::kassert!(fsa.sa_family() == AF_INET6);
-        crate::kassert!(lsa.sa_family() == AF_INET6);
-        return in6_pcbset_addr(inp, &su_sin6(fsa), &su_sin6(lsa), rtableid);
-    }
-    crate::kassert!(fsa.sa_family() == AF_INET);
-    crate::kassert!(lsa.sa_family() == AF_INET);
-    k::in_pcbset_addr(inp, &fsa.sin(), &lsa.sin(), rtableid)
-}
-
-/// `satosin6_const(sa)` of a generic socket address image, read out of it (`hal::mem::pod`'s copy
-/// of its first `sizeof(struct sockaddr_in6)` bytes).
-#[cfg(feature = "inet6")]
-fn su_sin6(su: &SockaddrUnion) -> sysdefs::netinet6::in6::SockaddrIn6 {
-    match hal::mem::pod::at::<sysdefs::netinet6::in6::SockaddrIn6>(su.as_bytes(), 0) {
-        Some(sin6) => sin6,
-        None => panic(format_args!(
-            "su_sin6: a socket address union shorter than sockaddr_in6"
-        )),
-    }
-}
-
-/// `in_pcbunset_laddr`: forgets both addresses (the local port stays).
-pub fn in_pcbunset_laddr(inp: &'static Inpcb) {
-    k::in_pcbunset_laddr(inp);
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -540,9 +358,10 @@ pub(crate) mod tests {
     use crate::kern::uipc_socket2::{solock, sounlock};
     use crate::machine::Machine;
     use crate::machine::cpu::Cpu;
-    use crate::netinet::in_::IPPROTO_UDP;
+    use crate::netinet::in_::{IPPROTO_UDP, InAddr};
     use crate::sys::endian::htons;
     use crate::sys::mbuf::M_WAIT;
+    use crate::sys::proc::Proc;
     use crate::sys::socket::{AF_INET, SOCK_DGRAM};
     use crate::sys::socketvar::{SS_NOFDREF, soref};
     use crate::sys::sysctl::KinfoFile;

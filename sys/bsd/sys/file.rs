@@ -61,7 +61,7 @@
 //!   constants, and keeps `struct fileops` as `bsd`'s vectors are written (`VNOPS`,
 //!   `SOCKETOPS`, `PIPEOPS`, `KQUEUEOPS`, `CONSFILEOPS`): the kernel calls them through
 //!   [`FileOps`](kernel::file::FileOps), implemented here over the function pointers.
-//!   `FREF`/`FRELE` are [`fref`]/[`frele`] over the handle, and the object of a file is read
+//!   `FRELE` is [`frele`] over the handle, and the object of a file is read
 //!   through [`FileExt`] (a vnode) and the subsystems' own accessors (`fp_socket`,
 //!   `fp_kqueue`, `pipe_of`), by reference: `f_data` is no longer cast.
 
@@ -170,18 +170,9 @@ impl FileExt for File {
     }
 }
 
-/// `FREF(fp)`: one more reference to `fp`.
-pub fn fref(fp: &FileRef) -> FileRef {
-    fp.fref()
-}
-
 /// `FRELE(fp, p)`: gives a reference back; the last one closes the file (`fdrop`).
 pub fn frele<'a>(fp: FileRef, p: impl Into<Option<&'a Proc>>) -> Result<(), Errno> {
     fp.frele(p.into())
 }
 
-/// `foffset(fp)`: the file's offset (the C's read under `f_mtx`; one atomic load).
-pub fn foffset(fp: &File) -> Off {
-    kernel::file::foffset(fp)
-}
 /* </CODE> */

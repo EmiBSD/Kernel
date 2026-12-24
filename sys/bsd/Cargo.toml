@@ -95,8 +95,8 @@ kernel = { path = "../kernel" }
 libkern.workspace = true
 sysdefs.workspace = true
 libz.workspace = true
-# The cryptographic primitives (decision 59, N8.1), re-exported under LZ's paths by
-# sys/bsd/crypto/mod.rs (docs/SCAFFOLDING.md) until IPsec and pf move.
+# The cryptographic primitives (decision 59, N8.1): only siop.rs's test names them (lib.rs's
+# test alias `crypto`, N9.0.5).
 crypto.workspace = true
 
 # The host tests register the kernel crate's doubles of hal's bridges (never the real ones):

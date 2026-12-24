@@ -142,26 +142,6 @@ pub use kernel::fs::mount::{
     mountlist_insert_tail, mountlist_is_empty, mountlist_next, mountlist_remove, mountlist_safe,
 };
 
-/// `BUFPAGES_DEFICIT`: how far the buffer cache is below its low water mark, in pages.
-pub fn bufpages_deficit() -> i64 {
-    use crate::sys::buf::{BCSTATS, BUFLOWPAGES};
-    let d = BUFLOWPAGES.load(core::sync::atomic::Ordering::Relaxed)
-        - BCSTATS
-            .numbufpages
-            .load(core::sync::atomic::Ordering::Relaxed);
-    d.max(0)
-}
-
-/// `BUFPAGES_INACT`: the buffer cache's clean pages above its low water mark.
-pub fn bufpages_inact() -> i64 {
-    use crate::sys::buf::{BCSTATS, BUFLOWPAGES};
-    let d = BCSTATS
-        .numcleanpages
-        .load(core::sync::atomic::Ordering::Relaxed)
-        - BUFLOWPAGES.load(core::sync::atomic::Ordering::Relaxed);
-    d.max(0)
-}
-
 /// The type of `vfs_mount(mp, path, data, ndp, p)`.
 pub type VfsMountFn =
     fn(&'static Mount, &[u8], &mut [u8], &mut Nameidata<'_>, &Proc) -> Result<(), Errno>;
@@ -269,6 +249,7 @@ pub fn VFS_FHTOVP(mp: &'static Mount, fidp: &Fid) -> Result<&'static Vnode, Errn
 pub fn VFS_VPTOFH(vp: &'static Vnode, fidp: &mut Fid) -> Result<(), Errno> {
     kernel::fs::vops::VFS_VPTOFH(vp, fidp)
 }
+
 /* </CODE> */
 
 /* <TESTS> */

@@ -36,8 +36,6 @@ pub use sysdefs::netinet::udp_var;
 pub mod icmp_var;
 pub mod in_;
 pub mod in_pcb;
-#[forbid(unsafe_code)]
-pub mod ip6;
 pub mod ip_icmp;
 pub mod ip_var;
 /* </CODE> */

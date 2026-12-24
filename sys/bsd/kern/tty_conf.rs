@@ -72,7 +72,6 @@
 //!   discipline again from its `t_line` (`kernel::tty::linesw`): one more array index than the
 //!   C's `linesw[tp->t_line]` per received character.
 
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::tty::TtyUio;
 use crate::sys::conf::Linesw;
 use crate::sys::errno::Errno;
@@ -147,10 +146,6 @@ pub fn linesw(tp: &Tty) -> &'static Linesw {
     LINESW.get(usize::from(tp.t_line.get())).unwrap_or(&FORWARD)
 }
 
-/// `nullioctl`: do nothing specific version of line discipline specific ioctl command.
-pub fn nullioctl(tp: &Tty, cmd: u64, data: &mut [u8], flags: i32, p: &Proc) -> Result<bool, Errno> {
-    kernel::tty::nullioctl::<BsdProcGlue>(tp, cmd, data, flags, p)
-}
 /* </CODE> */
 
 /* <TESTS> */

@@ -67,11 +67,8 @@
 //!   `tp.t_cflag()`, `tp.t_dev.get()`, `tp.t_outq.c_cc.get()` keep their meaning. LZ's six
 //!   `unsafe` (`Ptmget`'s and `Itty`'s marker impls, the `Sync` of `Tty` and of the list head,
 //!   the two raw-pointer derefs of `t_pgrp`/`t_session`) are gone with the types.
-//! - `isctty` and `isbackground` are the kernel's, for `bsd`'s `Process`.
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::sys::proc::Process;
-use crate::sys::sysctl::{CTLTYPE_QUAD, CTLTYPE_STRUCT, Ctlname};
 
 pub use kernel::tty::clist::Clist;
 pub use kernel::tty::{
@@ -86,37 +83,5 @@ pub use kernel::tty::{
 
 /// `struct tty` of `bsd`'s glue.
 pub type Tty = kernel::tty::Tty<BsdProcGlue>;
-/// `t_oproc`: start output.
-pub type TOproc = kernel::tty::TOproc<BsdProcGlue>;
-/// `t_param`: set hardware state.
-pub type TParam = kernel::tty::TParam<BsdProcGlue>;
-/// `t_hwiflow`: set hardware flow control; nonzero when it took effect.
-pub type THwiflow = kernel::tty::THwiflow<BsdProcGlue>;
 
-/// `CTL_KERN_TTY_NAMES`.
-pub const CTL_KERN_TTY_NAMES: [Ctlname; KERN_TTY_MAXID] = [
-    Ctlname::NONE,
-    Ctlname::new(b"tk_nin", CTLTYPE_QUAD),
-    Ctlname::new(b"tk_nout", CTLTYPE_QUAD),
-    Ctlname::new(b"tk_rawcc", CTLTYPE_QUAD),
-    Ctlname::new(b"tk_cancc", CTLTYPE_QUAD),
-    Ctlname::new(b"ttyinfo", CTLTYPE_STRUCT),
-    Ctlname::new(b"gap", 0),
-    Ctlname::new(b"gap", 0),
-];
-
-/// `TTYHOG(tp)`: the input queue limit.
-pub fn ttyhog(tp: &Tty) -> i32 {
-    tp.ttyhog()
-}
-
-/// `isctty(pr, tp)`: is `tp` controlling terminal for `pr`? Under the kernel lock.
-pub fn isctty(pr: &Process, tp: &Tty) -> bool {
-    kernel::tty::isctty(pr, tp)
-}
-
-/// `isbackground(pr, tp)`: is `pr` in background of `tp`?
-pub fn isbackground(pr: &Process, tp: &Tty) -> bool {
-    kernel::tty::isbackground(pr, tp)
-}
 /* </CODE> */

@@ -33,8 +33,6 @@
 //! `BusDma` trait that stood here was amd64's alone since N7.14a and left with its tree, frozen
 //! in `sys/frozen/` (N9.0.4); N10 reads it in the history (docs/ROADMAP.md, N10).
 
-use core::cell::Cell;
-
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
 
@@ -151,29 +149,9 @@ pub fn bus_space_unmap(t: BusSpaceTag, h: BusSpaceHandle, size: BusSize) {
     Machine::bus_space_unmap(t, h, size)
 }
 
-/// `bus_space_subregion(9)` on the selected machine.
-pub fn bus_space_subregion(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    size: BusSize,
-) -> Result<BusSpaceHandle, Errno> {
-    Machine::bus_space_subregion(t, h, offset, size)
-}
-
-/// `bus_space_vaddr(9)` on the selected machine.
-pub fn bus_space_vaddr(t: BusSpaceTag, h: BusSpaceHandle) -> *mut u8 {
-    Machine::bus_space_vaddr(t, h)
-}
-
 /// `bus_space_read_1(9)`.
 pub fn bus_space_read_1(t: BusSpaceTag, h: BusSpaceHandle, offset: BusSize) -> u8 {
     Machine::bus_space_read_1(t, h, offset)
-}
-
-/// `bus_space_read_2(9)`.
-pub fn bus_space_read_2(t: BusSpaceTag, h: BusSpaceHandle, offset: BusSize) -> u16 {
-    Machine::bus_space_read_2(t, h, offset)
 }
 
 /// `bus_space_read_4(9)`.
@@ -186,175 +164,9 @@ pub fn bus_space_write_1(t: BusSpaceTag, h: BusSpaceHandle, offset: BusSize, val
     Machine::bus_space_write_1(t, h, offset, value)
 }
 
-/// `bus_space_write_2(9)`.
-pub fn bus_space_write_2(t: BusSpaceTag, h: BusSpaceHandle, offset: BusSize, value: u16) {
-    Machine::bus_space_write_2(t, h, offset, value)
-}
-
 /// `bus_space_write_4(9)`.
 pub fn bus_space_write_4(t: BusSpaceTag, h: BusSpaceHandle, offset: BusSize, value: u32) {
     Machine::bus_space_write_4(t, h, offset, value)
-}
-
-/// `bus_space_write_region_4(9)`: writes the words of `values` to consecutive 4-byte
-/// locations from `offset`. Every architecture's region write is its 4-byte write at each
-/// address in turn (amd64's `x86_bus_space_{io,mem}_write_region_4`, arm64's inline
-/// `bus_space_write_region_4` in its `<machine/bus.h>`), so it is written here once, over
-/// [`bus_space_write_4`].
-pub fn bus_space_write_region_4(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &[u32],
-) {
-    for (i, &v) in values.iter().enumerate() {
-        bus_space_write_4(t, h, offset + i * 4, v);
-    }
-}
-
-/// `bus_space_set_region_4(9)`: writes `value` to `count` consecutive 4-byte locations from
-/// `offset`, as [`bus_space_write_region_4`] does.
-pub fn bus_space_set_region_4(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    value: u32,
-    count: usize,
-) {
-    for i in 0..count {
-        bus_space_write_4(t, h, offset + i * 4, value);
-    }
-}
-
-/// `bus_space_read_region_2(9)`: reads consecutive 2-byte locations from `offset` into
-/// `values`, one [`bus_space_read_2`] per address, as every architecture's region read does
-/// (amd64's `x86_bus_space_{io,mem}_read_region_2`, arm64's inline one). The C's `u_int16_t *`
-/// buffer is a slice of cells, which a backing store shared with other code already is; a
-/// caller with a `&mut [u16]` passes `Cell::from_mut(buf).as_slice_of_cells()`.
-pub fn bus_space_read_region_2(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &[Cell<u16>],
-) {
-    for (i, v) in values.iter().enumerate() {
-        v.set(bus_space_read_2(t, h, offset + i * 2));
-    }
-}
-
-/// `bus_space_write_region_2(9)`: writes `values` to consecutive 2-byte locations from
-/// `offset`, as [`bus_space_read_region_2`] reads them.
-pub fn bus_space_write_region_2(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &[Cell<u16>],
-) {
-    for (i, v) in values.iter().enumerate() {
-        bus_space_write_2(t, h, offset + i * 2, v.get());
-    }
-}
-
-/// `bus_space_set_region_2(9)`: writes `value` to `count` consecutive 2-byte locations from
-/// `offset`, as [`bus_space_set_region_4`] does.
-pub fn bus_space_set_region_2(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    value: u16,
-    count: usize,
-) {
-    for i in 0..count {
-        bus_space_write_2(t, h, offset + i * 2, value);
-    }
-}
-
-/// `bus_space_read_multi_1(9)`: reads `values.len()` bytes from the one location `offset`
-/// (a FIFO port), one [`bus_space_read_1`] each, as `rep insb` does on amd64 and the inline
-/// loop of arm64's `<machine/bus.h>`.
-pub fn bus_space_read_multi_1(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &mut [u8],
-) {
-    for v in values.iter_mut() {
-        *v = bus_space_read_1(t, h, offset);
-    }
-}
-
-/// `bus_space_write_multi_1(9)`: writes `values` to the one location `offset`, one
-/// [`bus_space_write_1`] each (`rep outsb` on amd64).
-pub fn bus_space_write_multi_1(t: BusSpaceTag, h: BusSpaceHandle, offset: BusSize, values: &[u8]) {
-    for &v in values {
-        bus_space_write_1(t, h, offset, v);
-    }
-}
-
-/// `bus_space_read_raw_multi_2(9)`: reads `values.len() / 2` 2-byte words from the one
-/// location `offset` into `values` in the bus's byte order, without swapping (the "raw"
-/// variants move bytes, so on a little-endian host a word lands low byte first).
-pub fn bus_space_read_raw_multi_2(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &mut [u8],
-) {
-    for w in values.as_chunks_mut::<2>().0.iter_mut() {
-        w.copy_from_slice(&bus_space_read_2(t, h, offset).to_ne_bytes());
-    }
-}
-
-/// `bus_space_write_raw_multi_2(9)`: writes the 2-byte words of `values` to the one location
-/// `offset`, as [`bus_space_read_raw_multi_2`] reads them.
-pub fn bus_space_write_raw_multi_2(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &[u8],
-) {
-    for w in values.as_chunks::<2>().0.iter() {
-        bus_space_write_2(t, h, offset, u16::from_ne_bytes(*w));
-    }
-}
-
-/// `bus_space_read_raw_multi_4(9)`: reads `values.len() / 4` 4-byte words from the one
-/// location `offset` into `values` in the bus's byte order, without swapping (`rep insl` on
-/// amd64; wdc(4)'s 32-bit data transfers).
-pub fn bus_space_read_raw_multi_4(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &mut [u8],
-) {
-    for w in values.as_chunks_mut::<4>().0.iter_mut() {
-        w.copy_from_slice(&bus_space_read_4(t, h, offset).to_ne_bytes());
-    }
-}
-
-/// `bus_space_write_raw_multi_4(9)`: writes the 4-byte words of `values` to the one location
-/// `offset`, as [`bus_space_read_raw_multi_4`] reads them.
-pub fn bus_space_write_raw_multi_4(
-    t: BusSpaceTag,
-    h: BusSpaceHandle,
-    offset: BusSize,
-    values: &[u8],
-) {
-    for w in values.as_chunks::<4>().0.iter() {
-        bus_space_write_4(t, h, offset, u32::from_ne_bytes(*w));
-    }
-}
-
-/// `bus_space_copy_2(9)` on the selected machine.
-pub fn bus_space_copy_2(
-    t: BusSpaceTag,
-    h1: BusSpaceHandle,
-    o1: BusSize,
-    h2: BusSpaceHandle,
-    o2: BusSize,
-    count: usize,
-) {
-    Machine::bus_space_copy_2(t, h1, o1, h2, o2, count)
 }
 
 /// `bus_space_barrier(9)`.

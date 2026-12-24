@@ -25,16 +25,15 @@
 //! callers of the contract keep its free functions by name: `pmap_kernel`, `pmap_enter`,
 //! `pmap_page_protect(pg, ..)`, `pmap_activate(p)` and the rest. What changed shape:
 //!
-//! - A user pmap is a [`PmapRef`], `hal`'s counted handle: [`pmap_create`] makes one,
-//!   [`pmap_reference`] clones it, [`pmap_destroy`] drops it (the last drop frees the page
+//! - A user pmap is a [`PmapRef`], `hal`'s counted handle: `PmapRef::create` makes one,
+//!   a clone is the C's `pmap_reference`, a drop its `pmap_destroy` (the last drop frees the page
 //!   tables, and panics while a mapping is left, where the C freed silently). The kernel
 //!   pmap is `PmapRef::Kernel`; [`pmap_kernel`] still answers `&'static MachinePmap`.
 //! - The kernel pmap changes only through `hal::vm::pmap::KernelMapper`, the token
 //!   `pmap_bootstrap` hands out once; [`pmap_bootstrap`] (the machine's boot glue) gives it to
 //!   its owner, the kernel's allocator (`kernel::vm::km::adopt_mapper`, N3.2), which lends it
 //!   back here, to the holder of the one `kernel::vm::km::LegacyLend` (a private static:
-//!   `kernel::vm::km::legacy_mapper` takes it), for [`pmap_enter`]/[`pmap_remove`]/
-//!   [`pmap_protect`] on the kernel pmap and the two legacy `unsafe fn`s
+//!   `kernel::vm::km::legacy_mapper` takes it), for [`pmap_enter`]/[`pmap_remove`] on the kernel pmap and the two legacy `unsafe fn`s
 //!   ([`pmap_kenter_pa`], [`pmap_kremove`], with arm64's [`pmap_kenter_cache`]), whose
 //!   callers keep their `unsafe` blocks until their owners move (N3.5 `uvm_glue`, N4, N7).
 //!   Their bodies hold no `unsafe` block. `pmap_steal_memory`'s wrapper went with its caller,
@@ -64,15 +63,11 @@ use kernel::vm::km::LegacyLend;
 use crate::kern::subr_prf::panic;
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
+use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
-use crate::sys::proc::{Proc, Process};
 use crate::sys::types::{Paddr, Vaddr, Vsize};
-use kernel::vm::map::Vmspace;
-use kernel::vm::page::{PHYS_TO_VM_PAGE, VmPage, vm_page_to_phys};
+use kernel::vm::page::{VmPage, vm_page_to_phys};
 use kernel::vm::types::{UvmConstraintRange, VmProt};
-
-/// `struct vm_page_md`: the pmap's per-page data inside `struct vm_page` (`hal`'s).
-pub type VmPageMd = hal::vm::pmap::PageMd;
 
 /// `struct pmap` (what a `pmap_t` points at; `hal`'s).
 pub type MachinePmap = hal::vm::pmap::Pmap;
@@ -187,27 +182,6 @@ pub fn pmap_kernel() -> &'static MachinePmap {
     hal::vm::pmap::kernel()
 }
 
-/// `pmap_create()`: a new, empty user pmap with one reference; its top-level table maps the
-/// kernel half. The C's `pool_get(PR_WAITOK)` never fails: no pmap is a panic.
-pub fn pmap_create() -> PmapRef {
-    booted();
-    match hal::vm::pmap::create() {
-        Some(pm) => pm,
-        None => panic(format_args!("pmap_create: no pmap")),
-    }
-}
-
-/// `pmap_destroy(pmap)`: drops a reference; the last one frees the page tables and the pmap
-/// itself (the caller removed every mapping: `hal` panics otherwise).
-pub fn pmap_destroy(pmap: PmapRef) {
-    drop(pmap);
-}
-
-/// `pmap_reference(pmap)`: one more reference.
-pub fn pmap_reference(pmap: &PmapRef) -> PmapRef {
-    pmap.clone()
-}
-
 /// `pmap_enter(pmap, va, pa, prot, flags)`: maps `pa` at `va` with `prot`; `flags` carries
 /// `PMAP_WIRED`, `PMAP_CANFAIL` and the access type. Fails with `ENOMEM` only under
 /// `PMAP_CANFAIL`. The kernel pmap through the kernel map's token.
@@ -234,88 +208,9 @@ pub fn pmap_remove(pmap: &MachinePmap, sva: Vaddr, eva: Vaddr) {
     }
 }
 
-/// `pmap_protect(pmap, sva, eva, prot)`: lowers the protection of the mappings in
-/// `[sva, eva)` to `prot`; `PROT_NONE` removes them.
-pub fn pmap_protect(pmap: &MachinePmap, sva: Vaddr, eva: Vaddr, prot: VmProt) {
-    if pmap.is_kernel() {
-        mapper().protect(sva, eva, prot);
-    } else {
-        pmap.protect(sva, eva, prot);
-    }
-}
-
-/// `pmap_wired_count(pmap)`: the number of wired pages in the pmap (`pm_stats`).
-pub fn pmap_wired_count(pmap: &MachinePmap) -> i64 {
-    pmap.wired_count()
-}
-
 /// `pmap_resident_count(pmap)`: the number of resident pages in the pmap (`pm_stats`).
 pub fn pmap_resident_count(pmap: &MachinePmap) -> i64 {
     pmap.resident_count()
-}
-
-/// `pmap_unwire(pmap, va)`: clears the wired bit of the mapping at `va`.
-pub fn pmap_unwire(pmap: &MachinePmap, va: Vaddr) {
-    pmap.unwire(va);
-}
-
-/// `pmap_page_protect(pg, prot)`: lowers every mapping of `pg` to `prot`; `PROT_NONE`
-/// removes them all (what the object layer does before freeing a page).
-pub fn pmap_page_protect(pg: &VmPage, prot: VmProt) {
-    hal::vm::pmap::page_protect(&pg.mdpage, prot);
-}
-
-/// `pmap_clear_modify(pg)`: clears the modified bit of every mapping of `pg`; whether any
-/// was set.
-pub fn pmap_clear_modify(pg: &VmPage) -> bool {
-    hal::vm::pmap::clear_modify(&pg.mdpage)
-}
-
-/// `pmap_clear_reference(pg)`: clears the referenced bit of every mapping of `pg`; whether
-/// any was set.
-pub fn pmap_clear_reference(pg: &VmPage) -> bool {
-    hal::vm::pmap::clear_reference(&pg.mdpage)
-}
-
-/// `pmap_is_modified(pg)`: whether any mapping of `pg` has its modified bit set.
-pub fn pmap_is_modified(pg: &VmPage) -> bool {
-    hal::vm::pmap::is_modified(&pg.mdpage)
-}
-
-/// `pmap_is_referenced(pg)`: whether any mapping of `pg` has its referenced bit set.
-pub fn pmap_is_referenced(pg: &VmPage) -> bool {
-    hal::vm::pmap::is_referenced(&pg.mdpage)
-}
-
-/// `pmap_remove_holes(vm)`: makes the MMU's unmappable holes unavailable in the map
-/// (nothing on amd64 and arm64: the C's `pmap_remove_holes` is empty there).
-pub fn pmap_remove_holes(_vm: &Vmspace) {}
-
-/// `pmap_proc_iflush(pr, va, len)`: makes instructions just written to `[va, va+len)` of
-/// `pr`'s address space visible to instruction fetch (an I-cache sync where the caches are
-/// not coherent).
-pub fn pmap_proc_iflush(pr: &Process, va: Vaddr, len: Vsize) {
-    if let Some(vm) = pr.vmspace_share() {
-        vm.vm_map.pmap().proc_iflush(va, len);
-    }
-}
-
-/// `pmap_zero_page`: zero-fills the page.
-pub fn pmap_zero_page(pg: &VmPage) {
-    booted();
-    hal::vm::pmap::zero_page(vm_page_to_phys(pg));
-}
-
-/// `pmap_copy_page`: copies `src` into `dst`.
-pub fn pmap_copy_page(src: &VmPage, dst: &VmPage) {
-    booted();
-    hal::vm::pmap::copy_page(vm_page_to_phys(src), vm_page_to_phys(dst));
-}
-
-/// `pmap_virtual_space`: the kernel virtual range still free, on machines without
-/// `PMAP_STEAL_MEMORY`.
-pub fn pmap_virtual_space(start: &mut Vaddr, end: &mut Vaddr) {
-    (*start, *end) = hal::vm::pmap::virtual_space();
 }
 
 /// `pmap_kenter_pa`: maps `pa` at `va` in the kernel pmap, wired, with `prot`.
@@ -336,17 +231,6 @@ pub unsafe fn pmap_kenter_pa(va: Vaddr, pa: Paddr, prot: VmProt) {
 /// The range must have been mapped by `pmap_kenter_pa` and nothing may use it afterwards.
 pub unsafe fn pmap_kremove(va: Vaddr, len: Vsize) {
     mapper().kremove(va, len);
-}
-
-/// `pmap_kenter_cache(va, pa, prot, cacheable)` (arm64): as [`pmap_kenter_pa`] with the
-/// memory type `cacheable` (`PMAP_CACHE_*`).
-///
-/// # Safety
-///
-/// As for [`pmap_kenter_pa`].
-#[cfg(target_arch = "aarch64")]
-pub unsafe fn pmap_kenter_cache(va: Vaddr, pa: Paddr, prot: VmProt, cacheable: i32) {
-    mapper().kenter_cache(va, pa, prot, cacheable);
 }
 
 /// `pmap_extract`: the physical address `va` maps to in `pmap`, if any.
@@ -408,10 +292,6 @@ pub fn pmap_map_direct(pg: &VmPage) -> Vaddr {
     hal::vm::pmap::direct_map(vm_page_to_phys(pg))
 }
 
-/// `pmap_unmap_direct`: the page behind a direct-map address.
-pub fn pmap_unmap_direct(va: Vaddr) -> Option<&'static VmPage> {
-    hal::vm::pmap::direct_unmap(va).and_then(PHYS_TO_VM_PAGE)
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -420,12 +300,11 @@ mod tests {
     // The adapter over hal's host backend: the dispatch of the kernel pmap to the token, the
     // counted handles, the page provider over the test's memory.
 
-    use std::assert;
     use std::assert_eq;
 
     use super::*;
     use crate::kern::subr_pool::tests::setup_real_memory;
-    use crate::sys::mman::{PROT_READ, PROT_WRITE};
+    use crate::sys::mman::PROT_READ;
     use crate::sys::param::PAGE_SIZE;
     use hal::vm::pmap::PMAP_WIRED;
 
@@ -438,37 +317,6 @@ mod tests {
         assert_eq!(pmap_extract(pmap_kernel(), va), Some(pa));
         pmap_remove(pmap_kernel(), va, Vaddr::new(va.as_usize() + PAGE_SIZE));
         assert_eq!(pmap_extract(pmap_kernel(), va), None);
-    }
-
-    #[test]
-    fn a_user_pmap_is_counted_and_freed_with_its_last_handle() {
-        let _g = setup_real_memory();
-        let pm = pmap_create();
-        let other = pmap_reference(&pm);
-        assert!(PmapRef::ptr_eq(&pm, &other));
-        let va = Vaddr::new(0x1000_0000);
-        let pa = Paddr::new(0x4000_1000);
-        pmap_enter(&pm, va, pa, PROT_READ | PROT_WRITE, PROT_READ).unwrap();
-        assert_eq!(pmap_extract(&other, va), Some(pa));
-        assert_eq!(pmap_resident_count(&pm), 1);
-        pmap_remove(&pm, va, Vaddr::new(va.as_usize() + PAGE_SIZE));
-        pmap_destroy(other);
-        assert_eq!(pmap_extract(&pm, va), None);
-        pmap_destroy(pm);
-    }
-
-    #[test]
-    fn the_provider_knows_the_managed_pages() {
-        use hal::vm::pmap::PhysPages;
-        let _g = setup_real_memory();
-        let pages = &kernel::vm::page::PHYS_PAGES;
-        let pa = pages.alloc_ptp().expect("a page-table page");
-        let md = pages.md_of(pa).expect("a managed page");
-        assert!(core::ptr::eq(md, &PHYS_TO_VM_PAGE(pa).unwrap().mdpage));
-        assert_eq!(PHYS_TO_VM_PAGE(pa).unwrap().wire_count(), 1);
-        assert!(pages.page_init_done());
-        pages.free_ptp(pa);
-        assert_eq!(pages.md_of(Paddr::new(0)).map(|_| ()), None);
     }
 }
 /* </TESTS> */

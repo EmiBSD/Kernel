@@ -69,7 +69,6 @@
 //!   `tmpfs` (feature `tmpfs`, `option TMPFS`, commented out in GENERIC). `ntfs`'s (`option NTFS`,
 //!   in amd64's GENERIC only) went with the file system to `sys/frozen/ntfs/` until N10 (N9.0.4). A new entry joins as a `Vfsconf::new(...)` line behind a
 //!   cargo feature named after the `option(4)`.
-//! - `vfs_byname` takes the name as bytes (`&[u8]`, NUL or slice end terminated).
 //! - `ffs`'s entry names the kernel's `ffs_vfsops` (`Ffs::<BsdProcGlue>::VFS`, N5.5b2), `mfs`'s
 //!   the kernel's `mfs_vfsops` (`Mfs::<BsdProcGlue>::VFS`, N5.5b3), and `ext2fs`'s (N5.6c3),
 //!   `msdos`'s (N5.7c3), `cd9660`'s (N5.8c2) and `udf`'s (`UdfVfs::<BsdProcGlue>::VFS`,
@@ -171,11 +170,6 @@ const NVFSCONF: usize = cfg!(feature = "ffs") as usize
     + cfg!(feature = "fuse") as usize
     + cfg!(feature = "tmpfs") as usize;
 
-/// `rootvnode`: the root (i.e. "/") vnode, `None` until a root file system is mounted.
-pub fn rootvnode() -> Option<&'static Vnode> {
-    kernel::fs::init::rootvnode::<BsdProcGlue>()
-}
-
 /// `rootvnode = vp`.
 pub fn set_rootvnode(vp: Option<&'static Vnode>) {
     kernel::fs::init::set_rootvnode::<BsdProcGlue>(vp);
@@ -191,13 +185,4 @@ pub fn vfsinit() {
     );
 }
 
-/// `vfs_byname(name)`: the configured type called `name`.
-pub fn vfs_byname(name: &[u8]) -> Option<&'static Vfsconf> {
-    kernel::fs::init::vfs_byname::<BsdProcGlue>(name)
-}
-
-/// `vfs_bytypenum(typenum)`: the configured type numbered `typenum`.
-pub fn vfs_bytypenum(typenum: i32) -> Option<&'static Vfsconf> {
-    kernel::fs::init::vfs_bytypenum::<BsdProcGlue>(typenum)
-}
 /* </CODE> */

@@ -76,12 +76,8 @@ pub use kernel::net::socket::{
 
 /// `struct socket` of `bsd`'s processes.
 pub type Socket = kernel::net::socket::Socket<crate::kern::proc_glue::BsdProcGlue>;
-/// `struct sockbuf` of `bsd`'s processes.
-pub type Sockbuf = kernel::net::sockbuf::Sockbuf<crate::kern::proc_glue::BsdProcGlue>;
 /// A counted socket of `bsd`'s processes.
 pub type SocketRef = kernel::net::socket::SocketRef<crate::kern::proc_glue::BsdProcGlue>;
-/// `struct sosplice` of `bsd`'s processes.
-pub type Sosplice = kernel::net::socket::Sosplice<crate::kern::proc_glue::BsdProcGlue>;
 
 /// `so` as the `&'static Socket` LZ's code keeps (`Inpcb::inp_socket`, the protocols'
 /// arguments): the reference of the holder that lent `so` keeps the socket for as long as
@@ -117,12 +113,6 @@ pub fn sorele(so: &Socket) {
         Some(r) => drop(r),
         None => crate::kern::subr_prf::panic(format_args!("sorele: socket {so:p} not soref'd")),
     }
-}
-
-/// `so->so_pcb` of a socket of one of `bsd`'s domains, the C's pointer (the word
-/// [`set_so_pcb`] stored; NULL for none).
-pub fn so_pcb(so: &Socket) -> *mut core::ffi::c_void {
-    core::ptr::with_exposed_provenance_mut(so.legacy_pcb())
 }
 
 /* </CODE> */

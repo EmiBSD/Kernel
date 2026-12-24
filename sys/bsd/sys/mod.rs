@@ -35,8 +35,6 @@ pub mod device;
 pub use sysdefs::file::dirent;
 pub mod disk;
 pub mod disklabel;
-#[forbid(unsafe_code)]
-pub mod dkio;
 pub use sysdefs::base::endian;
 pub use sysdefs::base::errno;
 #[forbid(unsafe_code)]
@@ -61,8 +59,6 @@ pub mod malloc;
 pub mod mbuf;
 pub use sysdefs::vm::mman;
 pub mod mount;
-#[forbid(unsafe_code)]
-pub mod mplock;
 pub use ::sysdefs::dev::mtio;
 #[forbid(unsafe_code)]
 pub mod mutex;
@@ -72,8 +68,6 @@ pub mod param;
 pub use sysdefs::time::pclock;
 pub mod percpu;
 pub use sysdefs::proc::pledge;
-#[forbid(unsafe_code)]
-pub mod poll;
 pub mod pool;
 pub mod proc;
 pub mod queue;
@@ -84,11 +78,7 @@ pub mod rwlock;
 pub mod sched;
 pub use ::sysdefs::dev::scsiio;
 pub use sysdefs::file::select;
-#[forbid(unsafe_code)]
-pub mod selinfo;
 pub use sysdefs::sig::siginfo;
-#[forbid(unsafe_code)]
-pub mod sigio;
 pub use sysdefs::sig::signal;
 #[forbid(unsafe_code)]
 pub mod signalvar;
@@ -118,7 +108,6 @@ pub mod termios;
 pub mod time;
 #[forbid(unsafe_code)]
 pub mod timeout;
-pub mod timetc;
 pub mod tree;
 #[forbid(unsafe_code)]
 pub mod tty;
@@ -138,4 +127,5 @@ pub use sysdefs::base::uuid;
 pub use sysdefs::vm::vmmeter;
 pub mod vnode;
 pub use sysdefs::proc::wait;
+
 /* </CODE> */
