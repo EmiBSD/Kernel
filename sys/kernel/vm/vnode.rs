@@ -181,7 +181,7 @@
 //! - A write that ends before all of it is written has failed. The C asks only whether anything
 //!   was, and takes the rest for clean: past the writer's `RLIMIT_FSIZE`, which cuts the write
 //!   of a cluster in the middle (`vn_fsizechk`), it is lost without a word (uvm_vnode.c:1255;
-//!   row 1097).
+//!   row 1097). Here it stays dirty while the object lives.
 //! - A page that could not be written stays dirty, and the flush says so: msync(2) answers
 //!   `EIO` (`uvm_map_clean`), an `MS_INVALIDATE` frees no such page, and the next flush, the
 //!   page daemon or the next sync(2) writes it when the file system can ([`uvm_vnp_sync`] keeps
@@ -193,7 +193,9 @@
 //!   that is of, and once. Only at the object's end ([`uvn_detach`] of one that
 //!   may not persist, [`uvm_vnp_terminate`]) is a page that cannot be written dropped, with the
 //!   C's message: nobody is left who could ask for it, and an unmount ends whatever the disk
-//!   answers.
+//!   answers. That last flush is, as every one, under the `RLIMIT_FSIZE` of whoever makes it,
+//!   here who lets go of the object last: what is past his limit is dropped, whoever stored it
+//!   (row 1098, open: the C enforces that limit there too).
 //!
 //!   "Written" is what `VOP_WRITE` answers, no more. A file system that leaves the block in the
 //!   buffer cache (ffs, but for an `IO_SYNC` write) or with its server (NFS) has answered by the
@@ -351,7 +353,8 @@ pub(super) const VM_PAGER_NOSPC: i32 = 101;
 pub(super) const VM_PAGER_SERVED: i32 = 102;
 
 /// Not the C's: a put that failed for a reason that is nobody's but the writer's, or that passes
-/// ([`is_the_writers`]): the same pages may be written by another thread, or later.
+/// ([`is_the_writers`]): the same pages may be written by another thread, or later, unless this
+/// was their object's last flush (`PGO_LAST`), which drops them as after any other error.
 const VM_PAGER_WRITER: i32 = 103;
 
 /// Not the C's, and never seen out of this file: the caller of the put has the vnode locked,
