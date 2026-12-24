@@ -27,7 +27,10 @@
  * - files: two files change places between two directories, each way at the
  *   same time (row 1017);
  * - crossed: two directories are each moved into the other, and moved back
- *   (row 1019).
+ *   (row 1019);
+ * - dotdot: calls that name a directory's "..", which none of them may
+ *   remove, move or replace, while that directory and its parent change
+ *   places (rows 1032 and 1059).
  *
  * A kernel that gets one of these wrong stops: it panics, or the processes
  * wait for each other for ever. After each of them the tree is checked as
@@ -251,12 +254,60 @@ crossed_back(void)
 	may(rename("x/d", "y"), "rename x/d y", ENOENT, EINVAL, 0);
 }
 
+/* dotdot */
+static void
+dotdot_make(void)
+{
+	must(mkdir("d", 0755), "mkdir d");
+	must(mkdir("d/e", 0755), "mkdir d/e");
+	must(mkdir("g", 0755), "mkdir g");
+}
+
+/* EINVAL too: a directory that is being renamed is left alone. */
+static void
+refused(int r, const char *call, int e)
+{
+	if (r != -1) {
+		errno = 0;
+		failed("%s went well", call);
+	}
+	may(-1, call, ENOENT, EINVAL, e, 0);
+}
+
+static void
+dotdot_calls(void)
+{
+	refused(rmdir("d/e/.."), "rmdir d/e/..", ENOTEMPTY);
+	refused(mkdir("d/e/..", 0755), "mkdir d/e/..", EEXIST);
+	refused(rename("d/e/..", "z"), "rename d/e/.. z", 0);
+	refused(rename("g", "d/e/.."), "rename g d/e/..", 0);
+}
+
+static void
+dotdot_swap(void)
+{
+	may(rename("d/e", "e"), "rename d/e e", ENOENT, EINVAL, 0);
+	may(rename("d", "e/d"), "rename d e/d", ENOENT, EINVAL, 0);
+}
+
+static void
+dotdot_back(void)
+{
+	struct stat st;
+
+	may(stat("e/d/..", &st), "stat e/d/..", ENOENT, 0);
+	may(rename("e/d", "d"), "rename e/d d", ENOENT, EINVAL, 0);
+	may(rename("e", "d/e"), "rename e d/e", ENOENT, EINVAL, 0);
+	may(stat("d/e/..", &st), "stat d/e/..", ENOENT, 0);
+}
+
 static const struct race races[] = {
 	{ "replaced", replaced_make,
 	    { replaced_rename, replaced_replace, replaced_remove }, -1 },
 	{ "below", below_make, { below_rename, below_stat, below_read }, 3 },
 	{ "files", files_make, { files_there, files_back, files_again }, -1 },
 	{ "crossed", crossed_make, { crossed_x, crossed_y, crossed_back }, 2 },
+	{ "dotdot", dotdot_make, { dotdot_calls, dotdot_swap, dotdot_back }, 3 },
 };
 
 /*
