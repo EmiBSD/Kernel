@@ -1697,8 +1697,10 @@ mod tests {
         gone(vp, &obj);
     }
 
-    /// A file that nobody has mapped any more keeps its pages too: those past the bound go when
-    /// they fail again, and nobody has to be told. One that a transfer uses meanwhile stays.
+    /// The pages of an object that nobody refers to go too when they fail again, and nobody has to
+    /// be told. (A file that was mapped to be written keeps none by then: `vm::mmap`'s
+    /// `a_file_written_through_a_mapping_keeps_no_page_without_one`.) One that a transfer uses
+    /// meanwhile stays.
     #[test]
     fn what_a_file_nobody_maps_cannot_write_goes_too() {
         let _g = scans();
