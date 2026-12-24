@@ -26200,6 +26200,12 @@ status = "redesigned"
 notes = "N9.2: pool(9)'s per-CPU caches, with subr_percpu.rs's percpu_init for their arrays"
 
 [[extra]]
+rust = "sys/hal/mem/poison.rs"
+crate = "hal"
+reason = "subr_poison.c, which LZ never ported, written here from the C (N9.2): the known text of a free item, filled and looked for by pool(9) under diagnostic, over the item's words lent by its allocator (0 unsafe here)"
+upstream = ["sys/kern/subr_poison.c"]
+
+[[extra]]
 rust = "sys/hal/mem/memhost.rs"
 crate = "hal"
 reason = "hal runtime, written new: MemHost, what pool(9) and malloc(9) ask of the kernel (the page allocators of vm::km, the uptime, yield(), whether a get may wait)"
@@ -26365,15 +26371,13 @@ reason = "a page header is minted whole (PageHdr::mint)"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::POOL_MAGICBIT"
-native = []
-kind = "dropped"
-reason = "it marks a page whose free items are poisoned, option DIAGNOSTIC's: with the poison"
+native = ["MAGICBIT", "page_magic"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::pool_phpoison"
-native = []
-kind = "dropped"
-reason = "as POOL_MAGICBIT"
+native = ["PageHdr::poisoned"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::POOL_CACHE_LIST_MIN"
@@ -26397,27 +26401,23 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::POOL_CACHE_ITEM_NITEMS_MASK"
-native = []
-kind = "dropped"
-reason = "the poison bit of ci_nitems is option DIAGNOSTIC's: with the poison"
+native = ["sys/hal/mem/poolcache.rs::CacheItem::len"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::POOL_CACHE_ITEM_NITEMS_POISON"
-native = []
-kind = "dropped"
-reason = "the poison bit of ci_nitems is option DIAGNOSTIC's: with the poison"
+native = ["sys/hal/mem/poolcache.rs::NITEMS_POISON"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::pool_cache_item_nitems"
-native = []
-kind = "dropped"
-reason = "the poison bit of ci_nitems is option DIAGNOSTIC's: with the poison"
+native = ["sys/hal/mem/poolcache.rs::CacheItem::len"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::pool_cache_item_poisoned"
-native = []
-kind = "dropped"
-reason = "the poison bit of ci_nitems is option DIAGNOSTIC's: with the poison"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::check_poison"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/subr_pool.rs::PoolLockOps"

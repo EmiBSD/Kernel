@@ -115,7 +115,9 @@
 //!   reserve to fall behind. The get yields only for `pool_debug == 2`.
 //! - `PR_ZERO` is not here: a typed pool writes the whole value itself.
 //! - `pool_set_constraints` is not here: the constraint is the page source's.
-//! - `poison_mem`/`poison_check` (`subr_poison.c`) come with this slice's last step.
+//! - Under `diagnostic` a word of a free item that was written is reported with its place from
+//!   the start of the item everywhere; the C's `pool_p_free` counts it from the end of the
+//!   item's header (`docs/OPENBSD_BUGS.md`, 1111).
 //! - The ddb printers (`pool_printit`, `db_show_all_pools`) and `pool_chk` are not here, as in
 //!   LZ: `show pool` and `show all pools` stay ddb's visible stubs.
 //! - `splassert(pp->pr_ipl)` is not made: the guard of a mutex made at that level proves it.
@@ -132,6 +134,8 @@ use crate::ds::list::{List, ListEntry};
 use crate::ds::pinlist::{PinEntry, PinList};
 use crate::ds::tree::{Tree, TreeEntry};
 use crate::mem::memhost::{PoolPages, mem_host};
+#[cfg(feature = "diagnostic")]
+use crate::mem::poison::{self, POISON_SIZE};
 use crate::mem::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PageSource, source_page};
 use crate::mem::poolcache::{CacheList, PoolCache};
 use crate::random::{arc4random, arc4random_buf};
@@ -173,6 +177,11 @@ struct FreeSlot {
 }
 
 const _: () = assert!(size_of::<FreeSlot>() == 16);
+
+/// `POOL_MAGICBIT`: in a page's `ph_magic`, whether its free items are filled with the known
+/// text (`hal::mem::poison`); kept away from the low bits.
+#[cfg(feature = "diagnostic")]
+const MAGICBIT: usize = 1 << 3;
 
 /// `struct pool_page_header`. Its atomics are written by whoever holds the pool's lock, or by
 /// the one thread that has just made the page.
@@ -297,6 +306,55 @@ impl PageHdr {
             self.page,
             self.imagic(addr)
         ))
+    }
+
+    /// A free item's bytes after its [`FreeSlot`], as far as they are filled and looked at.
+    #[cfg(feature = "diagnostic")]
+    fn body<'a>(&'a self, cfg: &'a Cfg, addr: usize) -> &'a [AtomicU32] {
+        let Some(slot) = self.slot(cfg, addr) else {
+            self.stray(cfg, addr)
+        };
+        let len = (cfg.size - size_of::<FreeSlot>()).min(POISON_SIZE) / size_of::<AtomicU32>();
+        // SAFETY: `slot` checked that a `FreeSlot` at `addr` is aligned and inside the items of
+        // this page, whose provenance `p_alloc` exposed; the item is `cfg.size` bytes long, so
+        // the `len` words after the slot are in it, and `slot`'s alignment is more than theirs.
+        // The bytes are the pool's: the item is free, or on its way in or out with its one
+        // handle consumed or not made yet, and the caller has the pool's lock, or is the only
+        // one who names the page (`p_alloc`, `p_free`), for as long as it looks at them. Any
+        // bytes are a valid `AtomicU32`, and what is written here is written through it.
+        unsafe { core::slice::from_raw_parts(slot.add(1).cast(), len) }
+    }
+
+    /// `POOL_PHPOISON(ph)`.
+    #[cfg(feature = "diagnostic")]
+    fn poisoned(&self) -> bool {
+        self.magic & MAGICBIT != 0
+    }
+
+    /// `poison_mem` of a free item, when the page's are filled.
+    #[cfg(feature = "diagnostic")]
+    fn fill(&self, cfg: &Cfg, addr: usize) {
+        if self.poisoned() {
+            poison::fill(addr + size_of::<FreeSlot>(), self.body(cfg, addr));
+        }
+    }
+
+    /// `poison_check` of a free item, when the page's are filled: `panic(9)` for `func` when it
+    /// was written since.
+    #[cfg(feature = "diagnostic")]
+    fn check(&self, cfg: &Cfg, func: &str, addr: usize) {
+        if self.poisoned()
+            && let Some(w) = poison::check(addr + size_of::<FreeSlot>(), self.body(cfg, addr))
+        {
+            hal_panic(format_args!(
+                "{func}: {} free list modified: page {:#x}; item addr {addr:#x}; \
+                 offset {:#x}={:#x}",
+                cfg.wchan,
+                self.page,
+                size_of::<FreeSlot>() + w.offset,
+                w.found
+            ));
+        }
     }
 
     /// `XSIMPLEQ_INSERT_HEAD`.
@@ -490,6 +548,10 @@ impl PoolState {
         if pi.magic != ph.imagic(addr) {
             ph.modified(cfg, "pool_do_get", addr, pi.magic);
         }
+        #[cfg(feature = "diagnostic")]
+        if POOL_DEBUG.load(Ordering::Relaxed) != 0 {
+            ph.check(cfg, "pool_do_get", addr);
+        }
         ph.first.store(pi.next, Ordering::Relaxed);
 
         let missing = ph.nmissing.load(Ordering::Relaxed) + 1;
@@ -546,6 +608,8 @@ impl PoolState {
             ));
         }
         ph.push_head(cfg, addr);
+        #[cfg(feature = "diagnostic")]
+        ph.fill(cfg, addr);
 
         let missing = ph.nmissing.load(Ordering::Relaxed);
         // Wrapping, as the C's: a put of an item that was not out.
@@ -1166,7 +1230,7 @@ impl PoolCore {
                 nmissing: AtomicU32::new(0),
                 colored: (cfg.align * nth as usize) as u32,
                 page: page.as_ptr().expose_provenance(),
-                magic: random_word(),
+                magic: page_magic(),
                 timestamp: AtomicU64::new(0),
             },
         );
@@ -1182,6 +1246,8 @@ impl PoolCore {
             } else {
                 ph.push_head(cfg, addr);
             }
+            #[cfg(feature = "diagnostic")]
+            ph.fill(cfg, addr);
         }
         Some(ph)
     }
@@ -1197,6 +1263,8 @@ impl PoolCore {
             if pi.magic != ph.imagic(addr) {
                 ph.modified(cfg, "pool_p_free", addr, pi.magic);
             }
+            #[cfg(feature = "diagnostic")]
+            ph.check(cfg, "pool_p_free", addr);
         }
         let page = NonNull::new(ptr::with_exposed_provenance_mut::<u8>(ph.page));
         let hdr = NonNull::new(ptr::with_exposed_provenance_mut::<u8>(
@@ -1441,6 +1509,19 @@ pub(super) fn random_word() -> usize {
     let mut w = [0; size_of::<usize>()];
     arc4random_buf(&mut w);
     usize::from_ne_bytes(w)
+}
+
+/// A page's `ph_magic`: random, but for the bit that says whether its free items are filled
+/// (`pool_debug` when the page is made).
+fn page_magic() -> usize {
+    let magic = random_word();
+    #[cfg(feature = "diagnostic")]
+    let magic = if POOL_DEBUG.load(Ordering::Relaxed) != 0 {
+        magic | MAGICBIT
+    } else {
+        magic & !MAGICBIT
+    };
+    magic
 }
 
 /// The pool numbered `serial` (`sysctl_dopool`'s walk).
@@ -1909,6 +1990,63 @@ pub(crate) mod tests {
         let _ = take(p, 2);
     }
 
+    /// A put item is written after its [`FreeSlot`], at the word `word`.
+    #[cfg(feature = "diagnostic")]
+    fn scribble(v: NonNull<u8>, word: usize) {
+        // SAFETY: the page is still the pool's memory; the write is the bug under test.
+        unsafe { v.cast::<u32>().add(word).write(0x4141_4141) };
+    }
+
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    #[should_panic(expected = "; offset 0x2c=0x41414141")]
+    fn a_write_inside_a_free_item_is_seen_by_the_next_get() {
+        let _debug = debug(1);
+        let (p, _) = pool(48, 0, 100);
+        let v = take(p, 1)[0];
+        p.put(v);
+        scribble(v, 11);
+        let _ = p.get(PR_NOWAIT);
+    }
+
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    #[should_panic(expected = "pool_p_free: test free list modified")]
+    fn a_page_given_back_has_the_text_of_its_free_items_checked() {
+        let _debug = debug(1);
+        let (p, _) = pool(48, 0, 100);
+        let v = take(p, 1)[0];
+        p.put(v);
+        scribble(v, 4);
+        p.reclaim();
+    }
+
+    /// The text covers 64 bytes after the header, of pages made while `pool_debug` is not 0,
+    /// and a get looks at it while it still is.
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    fn what_the_text_does_not_cover_is_not_looked_at() {
+        let plain = {
+            let _debug = debug(0);
+            let (p, _) = pool(128, 0, 100);
+            let v = take(p, 1)[0];
+            p.put(v);
+            scribble(v, 8);
+            (p, v)
+        };
+        let _debug = debug(1);
+        assert_eq!(plain.0.get(PR_NOWAIT), Some(plain.1));
+        let (p, _) = pool(128, 0, 100);
+        let v = take(p, 1)[0];
+        p.put(v);
+        scribble(v, (16 + 64) / 4);
+        assert_eq!(p.get(PR_NOWAIT), Some(v));
+        p.put(v);
+        scribble(v, 8);
+        POOL_DEBUG.store(0, Ordering::Relaxed);
+        assert_eq!(p.get(PR_NOWAIT), Some(v));
+    }
+
     #[test]
     #[should_panic(expected = "pr_find_pagehead: test: ")]
     fn a_put_of_an_address_of_no_page_is_seen() {
@@ -1930,9 +2068,11 @@ pub(crate) mod tests {
     }
 
     /// `kern.pool_debug` at `to` until it is dropped, for one test at a time.
-    struct Debug(#[expect(dead_code, reason = "held for its drop")] MutexGuard<'static, ()>);
+    pub(in crate::mem) struct Debug(
+        #[expect(dead_code, reason = "held for its drop")] MutexGuard<'static, ()>,
+    );
 
-    fn debug(to: i32) -> Debug {
+    pub(in crate::mem) fn debug(to: i32) -> Debug {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         POOL_DEBUG.store(to, Ordering::Relaxed);

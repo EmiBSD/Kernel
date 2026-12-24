@@ -460,7 +460,7 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 | `diagnostic` | `option DIAGNOSTIC` | `kassert!` active |
 | `debug` | `option DEBUG` | `kdassert!` active |
 | `kmemstats` | `option KMEMSTATS` | `malloc(9)` statistics and per-type limits |
-| `pool_debug` | `option POOL_DEBUG` | `pool_debug = 1` (poisoning, once `subr_poison.c` is here) |
+| `pool_debug` | `option POOL_DEBUG` | `pool_debug = 1` (with `diagnostic`, free pool items are filled with a known text and checked, `hal::mem::poison`, N9.2) |
 | `ffs` | `option FFS` | the fast file system (`sys/ufs`) and its `vfsconflist[]` entry; default |
 | `ffs2` | `option FFS2` | FFS2 (UFS2 dinodes, the 64 KB super-block) in ffs; default |
 | `qemu` | — | QEMU-only exits (`isa-debug-exit`, semihosting), the boot self-tests, the TSC under TCG and the `uptime went backwards` check |

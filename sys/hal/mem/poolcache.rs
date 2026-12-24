@@ -74,8 +74,8 @@
 //!
 //! ## Redesign
 //! - `struct pool_cache_item`'s fields -> [`CacheItem`], read and written whole at an address
-//!   that this module put on a list; the C's flag of a poisoned item, the top bit of
-//!   `ci_nitems`, waits for the poison (this slice's last step).
+//!   that this module put on a list; the C's flag of a filled item, the top bit of
+//!   `ci_nitems`, is there under `diagnostic` alone.
 //! - `ci_nextl`, a `TAILQ_ENTRY` that the magic words overlay, is one link: the depot is only
 //!   appended to and taken from at its head. The words that seal an item on the depot are not
 //!   erased as in the C: they cover its place in the depot too.
@@ -101,7 +101,11 @@ use crate::assert::hal_panic;
 use crate::cpu::intr::{IPL_NONE, SplGuard, splraise};
 use crate::cpu::{cpu_number, ncpus};
 use crate::mem::memhost::{PoolPages, mem_host};
+#[cfg(feature = "diagnostic")]
+use crate::mem::poison::{self, POISON_SIZE};
 use crate::mem::pool::{PR_RWLOCK, PR_WAITOK};
+#[cfg(feature = "diagnostic")]
+use crate::mem::poolcore::POOL_DEBUG;
 use crate::mem::poolcore::{POOL_WAIT_GC, PoolCore, random_word};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
 use crate::sync::once::OnceStatic;
@@ -123,7 +127,8 @@ const CACHELINESIZE: usize = 64;
 struct CacheItem {
     /// `ci_next`: the next item of the list, 0 for none.
     next: usize,
-    /// `ci_nitems`: the items from here to the list's end.
+    /// `ci_nitems`: the items from here to the list's end; under `diagnostic`, with
+    /// [`NITEMS_POISON`].
     nitems: usize,
     /// `ci_nextl`, or the magic words that overlay it: what seals the two above, and, for the
     /// first item of a list on the depot, the next list.
@@ -131,6 +136,11 @@ struct CacheItem {
 }
 
 const _: () = assert!(size_of::<CacheItem>() == 32);
+
+/// `POOL_CACHE_ITEM_NITEMS_POISON`: the item is filled with the known text
+/// (`hal::mem::poison`).
+#[cfg(feature = "diagnostic")]
+const NITEMS_POISON: usize = 1 << (usize::BITS - 1);
 
 impl CacheItem {
     /// The words of the cached item at `at`.
@@ -153,6 +163,30 @@ impl CacheItem {
         // module's to write: `PoolCache::put` has just been given it, with the one handle to it
         // consumed, or it is on a list whose owner the caller is.
         unsafe { ptr::with_exposed_provenance_mut::<Self>(at).write(ci) }
+    }
+
+    /// `POOL_CACHE_ITEM_NITEMS`: the items from here to the list's end.
+    #[inline]
+    fn len(&self) -> usize {
+        #[cfg(feature = "diagnostic")]
+        return self.nitems & !NITEMS_POISON;
+        #[cfg(not(feature = "diagnostic"))]
+        self.nitems
+    }
+
+    /// The bytes after the words above of the cached item at `at`, `size` long, as far as they
+    /// are filled and looked at.
+    #[cfg(feature = "diagnostic")]
+    fn body<'a>(at: usize, size: usize) -> &'a [AtomicU32] {
+        let len = (size - size_of::<Self>()).min(POISON_SIZE) / size_of::<AtomicU32>();
+        // SAFETY: as in `read` and `write` for the owner, the alignment and the provenance: the
+        // two callers, `PoolCache::put` before the item is on a list and `get` once it is off,
+        // are the only ones who name it, and use the words before anyone else can. The item is
+        // `size` bytes long (the pool's own size, at least a `CacheItem`: `PoolCache::new`), so
+        // the `len` words are in it. Any bytes are a valid `AtomicU32`.
+        unsafe {
+            core::slice::from_raw_parts(ptr::with_exposed_provenance::<Self>(at).add(1).cast(), len)
+        }
     }
 }
 
@@ -271,6 +305,9 @@ pub(super) struct PoolCache {
     wchan: &'static str,
     /// `pr_ipl`.
     ipl: i32,
+    /// `pr_size`.
+    #[cfg(feature = "diagnostic")]
+    size: usize,
     /// `pr_cache`: each CPU's.
     cpus: &'static [&'static CacheCpu],
     /// `pr_cache_magic`.
@@ -375,6 +412,8 @@ impl PoolCache {
         Self {
             wchan,
             ipl,
+            #[cfg(feature = "diagnostic")]
+            size,
             cpus: cpus(wchan),
             magic: [random_word(), random_word()],
             items: AtomicU32::new(LIST_MIN),
@@ -436,6 +475,35 @@ impl PoolCache {
         ))
     }
 
+    /// `poison_mem` of an item that comes in, under `pool_debug`: what its `ci_nitems` says.
+    #[cfg(feature = "diagnostic")]
+    fn fill(&self, at: usize) -> usize {
+        if POOL_DEBUG.load(Ordering::Relaxed) == 0 || self.size <= size_of::<CacheItem>() {
+            return 0;
+        }
+        poison::fill(at + size_of::<CacheItem>(), CacheItem::body(at, self.size));
+        NITEMS_POISON
+    }
+
+    /// `poison_check` of an item that goes out, if it was filled: `panic(9)` when it was
+    /// written since.
+    #[cfg(feature = "diagnostic")]
+    fn check_poison(&self, at: usize, ci: &CacheItem) {
+        if POOL_DEBUG.load(Ordering::Relaxed) != 0
+            && ci.nitems & NITEMS_POISON != 0
+            && let Some(w) =
+                poison::check(at + size_of::<CacheItem>(), CacheItem::body(at, self.size))
+        {
+            hal_panic(format_args!(
+                "pool_cache_get: {} cpu free list modified: item addr {at:#x}+{} {:#x}!={:#x}",
+                self.wchan,
+                size_of::<CacheItem>() + w.offset,
+                w.found,
+                w.poison
+            ));
+        }
+    }
+
     /// `pool_cache_enter`.
     #[inline]
     fn enter(&self) -> Entered {
@@ -489,7 +557,7 @@ impl PoolCache {
         depot.last = at;
         let n = self.nitems.load(Ordering::Relaxed);
         self.nitems
-            .store(n.wrapping_add(ci.nitems as u32), Ordering::Relaxed);
+            .store(n.wrapping_add(ci.len() as u32), Ordering::Relaxed);
     }
 
     /// The depot's first list, off it and sealed as a CPU's.
@@ -504,7 +572,7 @@ impl PoolCache {
         depot.first = list;
         let n = self.nitems.load(Ordering::Relaxed);
         self.nitems
-            .store(n.wrapping_sub(ci.nitems as u32), Ordering::Relaxed);
+            .store(n.wrapping_sub(ci.len() as u32), Ordering::Relaxed);
         self.seal(at, ci.next, ci.nitems);
         Some(at)
     }
@@ -558,8 +626,10 @@ impl PoolCache {
         }
 
         let ci = self.open(at);
+        #[cfg(feature = "diagnostic")]
+        self.check_poison(at, &ci);
         pc.actv.store(ci.next, Ordering::Relaxed);
-        pc.nactv.store(ci.nitems.wrapping_sub(1), Ordering::Relaxed);
+        pc.nactv.store(ci.len().wrapping_sub(1), Ordering::Relaxed);
         count(&pc.nget);
         pc.out(1);
         NonNull::new(ptr::with_exposed_provenance_mut(at))
@@ -568,6 +638,12 @@ impl PoolCache {
     /// `pool_cache_put`: `item`, whose one handle the caller had, is the running CPU's next.
     #[inline]
     pub(super) fn put(&self, item: NonNull<u8>) {
+        let at = item.as_ptr().addr();
+        #[cfg(feature = "diagnostic")]
+        let flag = self.fill(at);
+        #[cfg(not(feature = "diagnostic"))]
+        let flag = 0;
+
         let entered = self.enter();
         let pc = entered.cpu;
 
@@ -583,8 +659,7 @@ impl PoolCache {
             nitems = 0;
         }
 
-        let at = item.as_ptr().addr();
-        self.seal(at, actv, nitems + 1);
+        self.seal(at, actv, (nitems + 1) | flag);
         pc.actv.store(at, Ordering::Relaxed);
         pc.nactv.store(nitems + 1, Ordering::Relaxed);
         count(&pc.nput);
@@ -714,6 +789,8 @@ mod tests {
     use super::*;
     use crate::mem::pool::PR_NOWAIT;
     use crate::mem::poolcore;
+    #[cfg(feature = "diagnostic")]
+    use crate::mem::poolcore::tests::debug;
     use crate::mem::poolcore::tests::pool;
     use crate::testutil::clock_advance;
 
@@ -985,6 +1062,39 @@ mod tests {
 
     fn v_word(v: NonNull<u8>, n: usize) -> *mut usize {
         v.as_ptr().cast::<usize>().wrapping_add(n)
+    }
+
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    #[should_panic(expected = "pool_cache_get: test cpu free list modified: item addr 0x")]
+    fn a_write_inside_a_cached_item_is_seen_by_the_next_get() {
+        let _debug = debug(1);
+        let p = cached(48);
+        let v = p.get(PR_NOWAIT).expect("an item");
+        p.put(v);
+        // SAFETY: the page is still the pool's memory; the write is the bug under test.
+        unsafe { v_word(v, 4).write(7) };
+        let _ = p.get(PR_NOWAIT);
+    }
+
+    /// The flag of a filled item is no part of the counts a list carries.
+    #[cfg(feature = "diagnostic")]
+    #[test]
+    fn a_filled_item_counts_as_any_other() {
+        let _debug = debug(1);
+        let p = cached(48);
+        let c = p.cache().expect("its caches");
+        let v: Vec<_> = (0..40)
+            .map(|_| p.get(PR_NOWAIT).expect("an item"))
+            .collect();
+        for &v in &v {
+            p.put(v);
+        }
+        assert_eq!(c.info().pr_nitems, 24);
+        for _ in &v {
+            assert!(p.get(PR_NOWAIT).is_some());
+        }
+        assert_eq!(c.info().pr_nitems, 0);
     }
 
     #[test]
