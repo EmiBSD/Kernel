@@ -250,6 +250,10 @@ impl Sleep for TestSleep {
     }
 
     fn wakeup(&self, ident: *const ()) {
+        let hook = WAKEUP_HOOK.with(|h| h.borrow().clone());
+        if let Some(f) = hook {
+            f();
+        }
         let mut q = lock(&QUEUES);
         *q.entry(ident.addr()).or_insert(0) += 1;
         WAKE.notify_all();
@@ -1712,6 +1716,7 @@ std::thread_local! {
     static MAXFILES: Cell<i32> = const { Cell::new(1000) };
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
+    static WAKEUP_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static UIOMOVE_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
@@ -1769,6 +1774,12 @@ pub fn pinned_thread<G: ProcGlue>(p: &Thread<G>) -> Option<core::pin::Pin<&'stat
 /// ignored copy errors, N6.7a0); `None` (the default, and after the fault) faults none.
 pub fn set_uiomove_fault(n: Option<usize>) {
     UIOMOVE_FAULT.with(|c| c.set(n));
+}
+
+/// Runs `f` at each `wakeup(9)` of this thread, before anybody wakes; `None` (the default) runs
+/// nothing.
+pub fn set_wakeup_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
+    WAKEUP_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
 /// Runs `f` before each iovec leg the test glues' `uiomove` moves on this thread, where another

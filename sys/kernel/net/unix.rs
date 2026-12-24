@@ -3277,21 +3277,6 @@ pub(crate) mod tests {
         teardown();
     }
 
-    std::thread_local! {
-        /// What [`told`] runs.
-        static TOLD: std::cell::RefCell<Option<std::boxed::Box<dyn Fn()>>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    /// The upcall of the test sockets that have one: the append is done, `sosend` is not.
-    fn told(_: &Socket<G>, _: &hal::mem::pool::AnyArc, _: i32) {
-        TOLD.with(|t| {
-            if let Some(f) = &*t.borrow() {
-                f();
-            }
-        });
-    }
-
     #[test]
     fn a_stream_s_bytes_are_counted_once_from_the_first_moment() {
         let (_g, p) = setup();
@@ -3299,15 +3284,14 @@ pub(crate) mod tests {
         let c = crate::proc::uid_counts::<G>(uid).expect("counts");
         let x = user_sock(p, SOCK_STREAM, uid);
         let ((a, fa), (b, fb)) = connected(SOCK_STREAM, x, sock(p, SOCK_STREAM));
-        crate::net::socket::register_upcall::<G>(told);
-        drop(b.set_upcall(Some(hal::mem::malloc::MArc::erase(c.clone()))));
-        b.so_rcv.lock().set_flags(crate::net::sockbuf::SB_UPCALL);
+        // A reader sleeps on the peer's end: its wakeup finds the append done and `sosend` not.
+        b.so_rcv.lock().set_flags(crate::net::sockbuf::SB_WAIT);
         let seen = std::rc::Rc::new(std::cell::Cell::new(-1));
         let (s, n) = (seen.clone(), c.clone());
-        TOLD.with(|t| *t.borrow_mut() = Some(std::boxed::Box::new(move || s.set(n.sbmem.get()))));
+        testutil::set_wakeup_hook(Some(std::rc::Rc::new(move || s.set(n.sbmem.get()))));
         // In the peer's buffer already, and the write not over: neither twice nor not at all.
         assert_eq!(send(p, &a, &[7; 5000], 0), Ok(5000));
-        TOLD.with(|t| *t.borrow_mut() = None);
+        testutil::set_wakeup_hook(None);
         assert_eq!(seen.get(), b.so_rcv.mbcnt() as i64);
         assert!(seen.get() >= 5000);
         assert_eq!(recv(p, &b, 5000, 0).map(|r| r.0.len()), Ok(5000));
@@ -3317,7 +3301,6 @@ pub(crate) mod tests {
         let m = rights(&[fa]);
         assert_eq!(sendc(p, &a, &[7; 5000], Some(m), 0), Err(Errno::ENOBUFS));
         assert_eq!((b.so_rcv.mbcnt(), c.sbmem.get()), (0, 0));
-        drop(b.set_upcall(None));
         drop((a, b));
         assert_eq!(sys_close(p, fa), Ok(()));
         assert_eq!(sys_close(p, fb), Ok(()));
