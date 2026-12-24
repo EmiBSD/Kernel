@@ -61,7 +61,7 @@ pub enum Zone {
 /// The status the emulator ends with when a CPU takes an exception before its landing
 /// (`start.S`'s `early_trap`, feature `qemu`): not one of `hal::cpu::qemu::ExitStatus`'s, so
 /// that a smoke tells it from a panic.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
 pub(crate) const EARLY_TRAP_STATUS: u64 = 37;
 
 /// The magic of [`BOOT_DIE`], which the image builder looks for in the kernel file
@@ -69,6 +69,7 @@ pub(crate) const EARLY_TRAP_STATUS: u64 = 37;
 #[cfg(any(feature = "qemu", test))]
 const DIE_MAGIC: [u8; 16] = *b"EMIBSD-BOOTDIE\0\0";
 /// Where the mark is in [`BOOT_DIE`], right after the magic.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
 pub(crate) const DIE_SLOT: usize = 16;
 
 /// The zone this image dies in: the magic, then its mark, 0 in every image but one made with
