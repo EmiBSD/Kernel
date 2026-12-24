@@ -3501,7 +3501,8 @@ thrsleep_steps := disk_login + " " + \
 # What one user may take of the kernel's memory (docs/OPENBSD_BUGS.md, rows 1012 and 1014).
 # tools/limits, run by root, forks children of an ordinary user id: one makes knotes until
 # kevent(2) answers ENOMEM at 16 for each of kern.maxfiles (a tracked fork there gives
-# NOTE_TRACKERR), another writes socketpairs until ENOBUFS at half of the mbuf memory; while
+# NOTE_TRACKERR), another writes socketpairs until ENOBUFS at half of the mbuf memory, and a
+# third streams to a listener of another user until the same, at no cost to that user; while
 # each is at its limit root and another user still make a knote and pass data, and afterwards so
 # does the first user. kern.maxfiles is lowered first: 16,000 knotes, not 112,480. Row 1011 (the
 # multicast options) has host tests alone: minutes of joins. MP, `{{smp}}`. Part of `smoke`.
@@ -3515,7 +3516,8 @@ smoke-limits: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 limits_steps := disk_login + " " + \
     "--send-after '# ' --send 'sysctl kern.maxfiles=1000 && limits && echo limits-done-$((40+2))\\n' " + \
     "--expect 'limits: knotes ENOMEM past 16 per file ok' " + \
-    "--expect 'limits: sockets ENOBUFS past half the mbufs ok' --expect 'limits: ok' " + \
+    "--expect 'limits: sockets ENOBUFS past half the mbufs ok' " + \
+    "--expect 'limits: streams counted for who sends ok' --expect 'limits: ok' " + \
     "--expect 'limits-done-42' --reject 'limits: FAILED'"
 
 # M10d: NTFS, read-only, amd64 only (OpenBSD builds ntfs and mount_ntfs(8) for alpha, amd64 and

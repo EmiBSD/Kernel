@@ -30,6 +30,10 @@
  * memory of kern.maxclusters. There a write that may wait is refused
  * too, at once, and a read makes room.
  *
+ * streams: the same through connections to a listener of another user,
+ * who does not read them. They count for the user who writes: the
+ * listener's user still accepts, reads and answers, and has a full share.
+ *
  * Each time, while the child is at its limit, root and another user do
  * the same operation and succeed. A second child of the first user then
  * takes one of each: the first gave everything back.
@@ -46,8 +50,10 @@
 #include <sys/event.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -72,6 +78,7 @@
 #define NFILES		512
 
 static char chunk[CHUNK];
+static struct sockaddr_un listener = { .sun_family = AF_UNIX };
 
 static __dead void
 failed(const char *fmt, ...)
@@ -196,6 +203,18 @@ full:
 	printf("limits: knotes ENOMEM past 16 per file ok\n");
 }
 
+/*
+ * The share counts each CHUNK with its mbuf, and the last chunk of each full
+ * buffer is a shorter one in as large a cluster: less than 1/16 of it is not
+ * data. The write that passes it is the last.
+ */
+static void
+near_share(long long sent, long long share)
+{
+	if (sent < share / 16 * 15 || sent > share + CHUNK)
+		failed("ENOBUFS after %lld bytes, share %lld", sent, share);
+}
+
 static void
 sockets(int in, int out)
 {
@@ -204,7 +223,7 @@ sockets(int in, int out)
 	long long sent = 0, share;
 	ssize_t n;
 
-	share = kern_int(KERN_MAXCLUSTERS) * 2048LL / 2;
+	share = kern_int(KERN_MAXCLUSTERS) * 2048LL / 2;	/* half */
 	for (i = 0; i < NPAIRS; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0,
 		    sv[i]) == -1)
@@ -223,8 +242,7 @@ sockets(int in, int out)
 		failed("no limit after %lld bytes, share %lld", sent, share);
 	if (errno != ENOBUFS)
 		failed("write: %s", strerror(errno));
-	if (sent < share / 2 || sent > share + BUFSIZE)
-		failed("ENOBUFS after %lld bytes, share %lld", sent, share);
+	near_share(sent, share);
 
 	/* One that may wait does not: SIGALRM would end the program. */
 	if (fcntl(sv[i][0], F_SETFL, 0) == -1)
@@ -244,29 +262,96 @@ sockets(int in, int out)
 	printf("limits: sockets ENOBUFS past half the mbufs ok\n");
 }
 
+/* The owner of a listener that another user fills with streams. */
+static void
+victim(int in, int out)
+{
+	char c;
+	int l, s;
+
+	if ((l = socket(AF_UNIX, SOCK_STREAM, 0)) == -1 ||
+	    bind(l, (struct sockaddr *)&listener, sizeof(listener)) == -1 ||
+	    chmod(listener.sun_path, 0666) == -1 || listen(l, 128) == -1)
+		failed("the listener: %s", strerror(errno));
+	meet(in, out);
+
+	/* The streams wait unread in this user's sockets, at no cost here. */
+	one_of_each("the listener's user");
+	if ((s = accept(l, NULL, NULL)) == -1)
+		failed("accept: %s", strerror(errno));
+	if (read(s, &c, 1) != 1 || write(s, "answer", 6) != 6)
+		failed("the listener's end: %s", strerror(errno));
+	one_of_each("the listener's user, connected");
+	meet(in, out);
+}
+
+/* A user who writes to that listener until ENOBUFS. */
+static void
+flood(int in, int out)
+{
+	char buf[8];
+	int bufsize = BUFSIZE, i, s[NPAIRS], sv[2];
+	long long sent = 0;
+	ssize_t n;
+
+	for (i = 0; i < NPAIRS; i++) {
+		if ((s[i] = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK,
+		    0)) == -1 ||
+		    setsockopt(s[i], SOL_SOCKET, SO_SNDBUF, &bufsize,
+		    sizeof(bufsize)) == -1 ||
+		    connect(s[i], (struct sockaddr *)&listener,
+		    sizeof(listener)) == -1)
+			failed("stream %d: %s", i, strerror(errno));
+		while ((n = write(s[i], chunk, sizeof(chunk))) > 0)
+			sent += n;
+		if (errno != EAGAIN)
+			break;
+	}
+	if (i == NPAIRS)
+		failed("no limit to a listener after %lld bytes", sent);
+	if (errno != ENOBUFS)
+		failed("write to a listener: %s", strerror(errno));
+	near_share(sent, kern_int(KERN_MAXCLUSTERS) * 2048LL / 2);
+	meet(in, out);
+
+	/* What the listener's user sends still arrives. */
+	if (read(s[0], buf, sizeof(buf)) != 6)
+		failed("the answer: %s", strerror(errno));
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == -1)
+		failed("socketpair: %s", strerror(errno));
+	if (write(sv[0], "x", 1) != -1 || errno != ENOBUFS)
+		failed("a write over the share: %s", strerror(errno));
+	meet(in, out);
+
+	/* The listener's user has closed: all of it is given back. */
+	one_of_each("a user whose streams were closed");
+	printf("limits: streams counted for who sends ok\n");
+}
+
 static void
 ordinary(int in, int out)
 {
 	one_of_each("another process of a user");
 }
 
-/*
- * `f` in a child of user `uid`. If the child meets its parent, root and
- * another user do their part meanwhile.
- */
-static void
-run(void (*f)(int, int), uid_t uid)
-{
-	int down[2], up[2], status;
+struct child {
 	pid_t pid;
-	char c;
+	int down;	/* lets it go on */
+	int up;		/* tells that it waits */
+};
+
+/* `f` in a child of user `uid`. */
+static void
+start(struct child *ch, void (*f)(int, int), uid_t uid)
+{
+	int down[2], up[2];
 
 	if (pipe(down) == -1 || pipe(up) == -1)
 		failed("pipe: %s", strerror(errno));
 	fflush(stdout);
-	if ((pid = fork()) == -1)
+	if ((ch->pid = fork()) == -1)
 		failed("fork: %s", strerror(errno));
-	if (pid == 0) {
+	if (ch->pid == 0) {
 		close(down[1]);
 		close(up[0]);
 		if (setresuid(uid, uid, uid) == -1)
@@ -277,18 +362,86 @@ run(void (*f)(int, int), uid_t uid)
 	}
 	close(down[0]);
 	close(up[1]);
-	if (read(up[0], &c, 1) == 1) {
-		one_of_each("root");
-		run(ordinary, UID_B);
-		if (write(down[1], &c, 1) != 1)
-			failed("the child is gone");
-	}
-	if (waitpid(pid, &status, 0) != pid)
+	ch->down = down[1];
+	ch->up = up[0];
+}
+
+/* Whether the child meets its parent now, or has ended. */
+static int
+waits(struct child *ch)
+{
+	char c;
+
+	return read(ch->up, &c, 1) == 1;
+}
+
+static void
+go(struct child *ch)
+{
+	if (write(ch->down, "x", 1) != 1)
+		failed("the child is gone");
+}
+
+static void
+finish(struct child *ch)
+{
+	int status;
+
+	if (waitpid(ch->pid, &status, 0) != ch->pid)
 		failed("waitpid: %s", strerror(errno));
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		failed("a child: status 0x%x", status);
-	close(down[1]);
-	close(up[0]);
+	close(ch->down);
+	close(ch->up);
+}
+
+/*
+ * `f` in a child of user `uid`. If the child meets its parent, root and
+ * another user do their part meanwhile.
+ */
+static void
+run(void (*f)(int, int), uid_t uid)
+{
+	struct child ch;
+
+	start(&ch, f, uid);
+	if (waits(&ch)) {
+		one_of_each("root");
+		run(ordinary, UID_B);
+		go(&ch);
+	}
+	finish(&ch);
+}
+
+/* One user's streams to another's listener. */
+static void
+strangers(void)
+{
+	struct child a, b;
+	char dir[] = "/tmp/limits.XXXXXXXXXX";
+
+	if (mkdtemp(dir) == NULL || chmod(dir, 0777) == -1)
+		failed("%s: %s", dir, strerror(errno));
+	snprintf(listener.sun_path, sizeof(listener.sun_path), "%s/s", dir);
+	start(&b, victim, UID_B);
+	if (!waits(&b))
+		failed("no listener");
+	start(&a, flood, UID_A);
+	if (!waits(&a))
+		failed("no streams");
+	one_of_each("root");
+	go(&b);
+	if (!waits(&b))
+		failed("the listener's user is gone");
+	go(&a);
+	if (!waits(&a))
+		failed("the streams are gone");
+	go(&b);
+	finish(&b);
+	go(&a);
+	finish(&a);
+	unlink(listener.sun_path);
+	rmdir(dir);
 }
 
 int
@@ -309,6 +462,7 @@ main(int argc, char *argv[])
 	run(ordinary, UID_A);
 	run(sockets, UID_A);
 	run(ordinary, UID_A);
+	strangers();
 	printf("limits: ok\n");
 	return 0;
 }
