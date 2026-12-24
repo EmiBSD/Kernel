@@ -135,7 +135,7 @@ use super::nfsproto::{
 };
 use super::nfssvc::{
     ND_NFSV3, NFSD_CHECKSLP, NFSD_WAITING, NfsrvDescript, NfssvcSock, NsRcv, SLP_DISCONN,
-    SLP_DOREC, SLP_GETSTREAM, SLP_LASTFRAG, SLP_NEEDQ, SLP_VALID, nd_reader,
+    SLP_DOREC, SLP_GETSTREAM, SLP_LASTFRAG, SLP_NEEDQ, SLP_ROOM, SLP_VALID, nd_reader, reply_fits,
 };
 use super::rpcv2::{
     AUTH_REJECTCRED, RPC_GARBAGE, RPC_PROCUNAVAIL, RPC_PROGMISMATCH, RPC_PROGUNAVAIL, RPC_VER2,
@@ -152,6 +152,7 @@ use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::socket::{Socket, soreceive};
 use crate::proc::ProcGlue;
 use crate::proc::cred::UcredCell;
+use crate::time::tc::getuptime;
 use sysdefs::base::syslimits::NGROUPS_MAX;
 use sysdefs::net::socket::SOCK_STREAM;
 
@@ -488,7 +489,8 @@ fn getreq(nd: &mut NfsrvDescript, has_header: bool) -> Result<(), Errno> {
 /// `nfsrv_rcv(so, arg, waitflag)`: the socket upcall routine of the nfsd sockets, and the
 /// nfsds' own call with `M_WAIT`. Essentially do as much as possible non-blocking, else
 /// punt and it will be called with `M_WAIT` from an nfsd: the upcall (`M_DONTWAIT`) only
-/// marks the socket `SLP_NEEDQ` and wakes an nfsd; an nfsd's call receives what the socket
+/// marks the socket `SLP_NEEDQ` and wakes an nfsd (on a connection with replies that wait for
+/// room, only when the first one fits: it is the upcall for room too); an nfsd's call receives what the socket
 /// holds, cuts a stream into records or queues each datagram with its sender, and marks the
 /// socket `SLP_DISCONN` when the connection is gone.
 pub fn nfsrv_rcv<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
@@ -516,6 +518,14 @@ fn rcv<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
     if waitflag == M_DONTWAIT {
         // Defer soreceive() to an nfsd.
         slp.set_flags(SLP_NEEDQ);
+        // While a reply waits for room no nfsd takes the connection, until that reply fits;
+        // then one does, once.
+        if slp.need() != 0 {
+            if slp.flag() & SLP_ROOM != 0 || !reply_fits(so, slp.need()) {
+                return;
+            }
+            slp.set_flags(SLP_ROOM);
+        }
     } else if so.so_type() == SOCK_STREAM {
         rcv_stream(so, slp, waitflag);
     } else {
@@ -561,16 +571,21 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
     let mut st = slp.ns_rcv.update(|r| NsRcv {
         ns_raw: mem::take(&mut r.ns_raw),
         ns_frag: mem::take(&mut r.ns_frag),
+        since: r.since,
         ns_fraglen: r.ns_fraglen,
         ns_rec: MbufList::new(),
         ns_cc: r.ns_cc,
         ns_reclen: r.ns_reclen,
     });
+    let begins = !st.unfinished();
     st.ns_raw.append_chain(m, waitflag);
     st.ns_cc = st.ns_cc.saturating_add(got);
 
     // Now try and parse record(s) out of the raw stream data.
     let error = nfsrv_getstream(slp, &mut st, waitflag);
+    if begins || !st.ns_rec.is_empty() {
+        st.since = getuptime();
+    }
 
     // Back in the slot with the records cut, unless the socket was zapped meanwhile (it
     // emptied the slot and cleared SLP_VALID): then what the parse held is freed here.
@@ -584,6 +599,7 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
         r.ns_raw = mem::take(&mut st.ns_raw);
         r.ns_frag = mem::take(&mut st.ns_frag);
         r.ns_fraglen = st.ns_fraglen;
+        r.since = st.since;
         r.ns_cc = st.ns_cc;
         r.ns_reclen = st.ns_reclen;
         r.ns_rec.concat(&mut st.ns_rec);

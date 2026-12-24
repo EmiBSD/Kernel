@@ -211,6 +211,9 @@ pub const SB_ASYNC: u16 = 0x0002;
 pub const SB_SPLICE: u16 = 0x0004;
 /// `SB_NOINTR`: operations not interruptible.
 pub const SB_NOINTR: u16 = 0x0008;
+/// Native: the socket's upcall waits for room in this send buffer (`sowwakeup`). No flag of
+/// the C's has the bit, and `sb_flags` leaves the kernel only on ddb's console.
+pub const SB_UPCALL: u16 = 0x8000;
 
 /// `SBL_WAIT`: wait if lock not immediately available.
 pub const SBL_WAIT: i32 = 0x01;
@@ -264,7 +267,7 @@ fn is_data(m: &Mbuf) -> bool {
 }
 
 /// The storage `m` takes: `MSIZE`, plus its cluster.
-fn mbcnt(m: &Mbuf) -> u64 {
+pub(crate) fn mbcnt(m: &Mbuf) -> u64 {
     let mut n = MSIZE as u64;
     if m.flags() & M_EXT != 0 {
         n += u64::from(m.ext().map_or(0, Ext::ext_size));
@@ -738,7 +741,7 @@ impl<G: ProcGlue> Sockbuf<G> {
     /// `sb_notify(sb)`: do we need to notify the other side when I/O is possible?
     pub fn sb_notify(&self) -> bool {
         let _g = self.lock();
-        self.has_flags(SB_WAIT | SB_ASYNC | SB_SPLICE) || !self.klist.is_empty()
+        self.has_flags(SB_WAIT | SB_ASYNC | SB_SPLICE | SB_UPCALL) || !self.klist.is_empty()
     }
 
     /// `knote(&sb->sb_klist, hint)`: the buffer's knotes activated, under its mutex (the

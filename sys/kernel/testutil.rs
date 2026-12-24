@@ -138,6 +138,7 @@ std::thread_local! {
     static POOL_IDLE_YIELD: Cell<bool> = const { Cell::new(false) };
     static POOL_YIELDS: Cell<u32> = const { Cell::new(0) };
     static SCHED_PAUSES: Cell<u32> = const { Cell::new(0) };
+    static SCHED_PAUSE_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static RANDOM: Cell<u64> = const { Cell::new(0x9e37_79b9_7f4a_7c15) };
     static PAGES_OUT: Cell<i64> = const { Cell::new(0) };
     static MALLOC_OUT: RefCell<BTreeMap<i32, i64>> = const { RefCell::new(BTreeMap::new()) };
@@ -274,6 +275,11 @@ impl Sleep for TestSleep {
     /// Counts this thread's pauses ([`sched_pauses`]); never asked to yield.
     fn sched_pause(&self) {
         SCHED_PAUSES.with(|c| c.set(c.get() + 1));
+        SCHED_PAUSE_HOOK.with(|h| {
+            if let Some(f) = &*h.borrow() {
+                f();
+            }
+        });
     }
 }
 
@@ -1347,6 +1353,12 @@ pub fn cold_yields() -> u32 {
 /// How many times this thread called `hal::sync::sleep::sched_pause`.
 pub fn sched_pauses() -> u32 {
     SCHED_PAUSES.with(Cell::get)
+}
+
+/// What this thread's pauses do from now on, beside being counted (`None`: nothing): a test's
+/// checks of what is held there.
+pub fn on_sched_pause(f: Option<Box<dyn Fn()>>) {
+    SCHED_PAUSE_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
 /// Restarts this thread's `arc4random` double at `seed` (not 0).

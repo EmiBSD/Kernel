@@ -741,3 +741,7 @@ metadata:
 - After adding a test for a surviving mutant, run it on the clean binary with a filter that names its module before reading the mutant's failure: a wrong test fails under both and looks like a kill (n8h limits).
 - A host test that flushes two pages of a file at once needs `vm::pager::tests::seed_segments` and frames that follow each other (the allocator hands them out downwards: fault the higher offset first); without the seed the write sleeps for ever on "pagerseg" (n8h limits).
 - A hung host test: `sample <pid> 1` names the sleep in seconds; the alarm alone names only the tests over 60 s (n8h limits).
+- Counting an amap walk's steps needs an amap whose buckets hold many chunks: `UVM_FLAG_OVERLAY` makes one bucket a chunk; `uvm_map_inherit(SHARE)`, fork and free the child makes the lazy one (hashshift up to 5) with one reference again.
+- Mbufs "short of memory" in a test: `nmbclust_update(1)` around a call that asks for no new pool page, then the old limit and one `sbchecklowmem()` to clear its hysteresis flag; the test must hold a cluster, or nothing is over the limit.
+- A member added to `VfsTables` or to a table inside it (`NfsrvTables`, ...) moves `ufs`: `fs::subr`'s `the_ufs_tables_stay_where_they_were_without_msdosfs` fails outside the modules touched; run it with `nfsserver` on, record the growth and its reason there.
+- A mutant that survives may name two conditions of one `if`: mutate each apart (`!waited` and the room test of `send_in_order`); the one no test reaches is a missing test, the other may be redundant by now.

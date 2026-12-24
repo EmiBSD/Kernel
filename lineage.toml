@@ -33240,6 +33240,11 @@ lz = ["sys/uvm/uvm_unix.rs"]
 status = "redesigned"
 notes = "N8.9b review: sys_obreak's old break wraps as the C's sum; N3.5 S1 (live since the flip, S2): sys_obreak(vm, nsize) and uvm_grow(vm, sp) over the vmspace's atomics and VmProc's limits; the core dump walk with &mut dyn FnMut callbacks over CoredumpSeg, each entry copied out (Seg) under a short read lock before any callback runs (the C walks unlocked); N5.0: sys_obreak, uvm_grow and uvm_coredump_walkmap take the thread (its limits, ps_sigcode, ps_timekeep, uprintf to its terminal), the VmProc bridge gone; N8.9d: the walk is one pass under one read guard of the map with one callback, the count its answer (the C's setup callback, second pass and borrowed amap references gone: docs/OPENBSD_BUGS.md rows 800 and 801)"
 [[module.fn]]
+lz = "sys/uvm/uvm_unix.rs::WALK_CHUNK"
+native = []
+kind = "dropped"
+reason = "the walk of an amap goes by the chunks that hold pages (amap_next_used), not thirty-two slots at a time (docs/OPENBSD_BUGS.md row 1040)"
+[[module.fn]]
 lz = "sys/uvm/uvm_unix.rs::noop"
 native = []
 kind = "dropped"

@@ -569,27 +569,19 @@ pub(super) fn enter(
     })
 }
 
-/// Every child table under `t` (a table of `level`), deepest first, each given to `free`
-/// after its own children; the level-3 tables' slots to `slot` first. `pmap_vp_destroy`'s
-/// walk, over the tables of a pmap its caller holds exclusively (the last drop).
-pub(super) fn destroy(
-    t: Table,
-    level: usize,
-    slot: &mut impl FnMut(&'static Link<SlotKind>),
-    free: &mut impl FnMut(Table),
-) {
-    if level == 3 {
-        for i in 0..VP_ENTRIES {
-            slot(t.slot(i));
-        }
-        return;
-    }
+/// Every child table under `t` (a table of `level`, 2 at most), deepest first, each given to
+/// `free` after its own children. `pmap_vp_destroy`'s walk, over the tables of a pmap its
+/// caller holds exclusively (the last drop) and whose level-3 slots hold no descriptor
+/// (`mapped` is 0): they are not read.
+pub(super) fn destroy(t: Table, level: usize, free: &mut impl FnMut(Table)) {
     for i in 0..VP_ENTRIES {
         let Some(c) = t.child(i) else {
             continue;
         };
         t.clear_child(i);
-        destroy(c, level + 1, slot, free);
+        if level < 2 {
+            destroy(c, level + 1, free);
+        }
         free(c);
     }
 }
