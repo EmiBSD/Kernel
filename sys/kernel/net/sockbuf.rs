@@ -138,9 +138,19 @@
 //!   their receive buffers have no room ([`Sockbuf::rcv_space`]): a datagram is dropped as by
 //!   a full buffer, TCP closes its window. In the C nothing charges a user and one process
 //!   takes it all (docs/OPENBSD_BUGS.md, row 1014). `sbspace` itself is the C's for a send
-//!   buffer, whose writers, pollers and splices would wait for a wakeup that never comes. A
-//!   stream already sent (a UNIX pair's, a segment within the window) is still appended: what
-//!   goes over is bounded by that connection's own buffer.
+//!   buffer, whose writers, pollers and splices would wait for a wakeup that never comes.
+//! - Who decides how much is sent pays for it. The bytes of a UNIX domain stream, which go
+//!   into the peer's receive buffer with nothing but the sender's own limit to stop them, are
+//!   counted for the sender ([`SbGuard::set_payer`]), or for the buffer's own user when nobody
+//!   counts the sender (root). A datagram and a TCP segment are the receiver's, whose buffer
+//!   bounds them.
+//! - What a `sosend` is about to take is counted before it allocates ([`SbGuard::reserve`]):
+//!   a write may pass the share, the next one is refused, however many threads write at once.
+//! - An empty receive buffer of a user over their share keeps a little room, so that a reader
+//!   who empties theirs is sent more: with no room at all, two sockets of one user, whose data
+//!   not yet sent is counted too, would wait for each other for ever. That ends at a quarter past
+//!   the share, which only data they have received and not read takes them to. No reader or peer
+//!   is told when other sockets give the user room: a peer learns of it at its next probe.
 //! - While a reader holds the first record out of the buffer for a copy with the mutex
 //!   released (`soreceive`, `somove`: [`SbGuard::take_first_record`]), the senders cannot
 //!   compress into that record's last mbuf, which the C may (`sbcompress` into a tail the
@@ -316,37 +326,103 @@ enum Out {
     },
 }
 
-/// What a buffer holds of its user's share of the mbuf memory (row 1014). The counts a UNIX
+/// The most a user holds for whom an empty receive buffer still keeps a little room: a quarter
+/// more than their share. What they send takes them no further than one write past the share (at
+/// most `SB_MAX`), so whoever is past this has data in receive buffers of theirs, and comes back
+/// under it by reading them.
+#[inline]
+fn rcv_ceiling(share: i64) -> i64 {
+    share / 4 * 5
+}
+
+/// The room an empty receive buffer keeps when its user is over their share, for a datagram or
+/// a routing message: two clusters.
+pub(crate) const RCV_LITTLE: i64 = 2 * MCLBYTES as i64;
+
+/// What a buffer holds of the users' shares of the mbuf memory (row 1014). The counts a UNIX
 /// domain sender mirrors from its peer (`set_cc_mbcnt`) are not in it, so it gives back what
-/// it took and nothing else.
+/// it took and nothing else. `own` is the buffer's own user ([`Sockbuf::counted`]); at every
+/// moment a user's count is the sum of what the buffers hold and have reserved for them.
 struct Charge {
-    /// \[I\] The counts of the user who made the socket; `None` for root's and the kernel's.
-    uid: Option<MArc<UidCounts>>,
-    /// \[m\] The bytes taken.
-    held: AtomicI64,
+    /// Who pays for what is appended, when it is not the buffer's own user.
+    payer: Option<MArc<UidCounts>>,
+    /// The bytes of the buffer's own user. They are in front of `payer`'s.
+    held: i64,
+    /// The bytes of `payer`.
+    held_payer: i64,
+    /// Counted already for whom the next append is, and not in a buffer yet.
+    reserved: i64,
 }
 
 impl Charge {
-    /// `n` bytes more (or less) in the buffer, under its mutex.
+    /// `n` bytes more in the buffer, the reserved ones first.
     #[inline]
-    fn add(&self, n: i64) {
-        if let Some(c) = &self.uid {
-            // One writer at a time: the mutex.
-            self.held
-                .store(self.held.load(Ordering::Relaxed) + n, Ordering::Relaxed);
-            c.sbmem.add(n);
+    fn put(&mut self, own: Option<&UidCounts>, n: i64) {
+        let r = self.reserved.min(n);
+        self.reserved -= r;
+        let who = match &self.payer {
+            Some(p) => {
+                self.held_payer += n;
+                Some(&**p)
+            }
+            None => {
+                self.held += n;
+                own
+            }
+        };
+        if let Some(c) = who
+            && n != r
+        {
+            c.sbmem.add(n - r);
         }
     }
 
-    /// Everything given back.
-    fn settle(&self) {
-        self.add(-self.held.load(Ordering::Relaxed));
+    /// `n` bytes less, from the front.
+    #[inline]
+    fn take(&mut self, own: Option<&UidCounts>, n: i64) {
+        let a = match &self.payer {
+            Some(p) => {
+                let a = self.held.min(n);
+                self.held_payer -= n - a;
+                p.sbmem.sub(n - a);
+                a
+            }
+            None => n,
+        };
+        self.held -= a;
+        if let Some(c) = own
+            && a != 0
+        {
+            c.sbmem.sub(a);
+        }
     }
-}
 
-impl Drop for Charge {
-    fn drop(&mut self) {
-        self.settle();
+    /// What is reserved given back.
+    fn release(&mut self, own: Option<&UidCounts>) {
+        let r = mem::take(&mut self.reserved);
+        if r != 0
+            && let Some(c) = self.payer.as_deref().or(own)
+        {
+            c.sbmem.sub(r);
+        }
+    }
+
+    /// `payer` pays from now on (`None`: the buffer's own user). What the last one paid for and
+    /// nobody has read becomes the buffer's own user's, who may read it.
+    fn set_payer(&mut self, own: Option<&UidCounts>, payer: Option<MArc<UidCounts>>) {
+        if let Some(old) = mem::replace(&mut self.payer, payer) {
+            let n = mem::take(&mut self.held_payer);
+            old.sbmem.sub(n);
+            self.held += n;
+            if let Some(c) = own {
+                c.sbmem.add(n);
+            }
+        }
+    }
+
+    /// Everything in the buffer given back.
+    fn settle(&mut self, own: Option<&UidCounts>) {
+        self.take(own, self.held + self.held_payer);
     }
 }
 
@@ -361,6 +437,8 @@ pub struct SbData {
     tail: Option<MbufBox>,
     /// The reader's record out of the buffer.
     out: Out,
+    /// Whose share of the mbuf memory the buffer uses.
+    charge: Charge,
 }
 
 impl SbData {
@@ -397,6 +475,12 @@ impl SbData {
             last: OwnedSlist::new(),
             tail: None,
             out: Out::None,
+            charge: Charge {
+                payer: None,
+                held: 0,
+                held_payer: 0,
+                reserved: 0,
+            },
         }
     }
 
@@ -624,8 +708,10 @@ pub struct Sockbuf<G: ProcGlue> {
     spliced: AtomicBool,
     /// \[m\] `sb_klist`: list of knotes, under the mutex (`klist_init_mutex`).
     pub(crate) klist: Klist<G>,
-    /// What it holds of its user's share.
-    charge: Charge,
+    /// \[I\] The counts of the user who made the socket; `None` for root's and the kernel's.
+    uid: Option<MArc<UidCounts>>,
+    /// \[m\] Whether another user than `uid` was ever made its payer ([`SbGuard::set_payer`]).
+    paid: AtomicBool,
 }
 
 impl<G: ProcGlue> Sockbuf<G> {
@@ -638,10 +724,8 @@ impl<G: ProcGlue> Sockbuf<G> {
     /// [`Sockbuf::new`] whose mbufs are counted for a user, if one is given (row 1014).
     pub(crate) const fn counted_for(uid: Option<MArc<UidCounts>>) -> Self {
         Self {
-            charge: Charge {
-                uid,
-                held: AtomicI64::new(0),
-            },
+            uid,
+            paid: AtomicBool::new(false),
             sb_lock: RawRwlock::new("sbuf"),
             mtx: Mutexed::new(IPL_MPFLOOR, SbData::new()),
             cc: AtomicU64::new(0),
@@ -792,27 +876,55 @@ impl<G: ProcGlue> Sockbuf<G> {
         self.lock().space()
     }
 
-    /// Whose memory its mbufs are, for the socket a listener makes.
+    /// Its own user's counts: for the socket a listener makes, and for whom a stream sends to.
     pub(crate) fn counted(&self) -> Option<&MArc<UidCounts>> {
-        self.charge.uid.as_ref()
+        self.uid.as_ref()
     }
 
-    /// Whether the user it is counted for holds more than their share: half of the mbuf
-    /// memory of the machine in the buffers of all their sockets. No lock: one load, and
-    /// nothing for root and the kernel.
+    /// Whether its user holds more than their share: half of the mbuf memory of the machine in
+    /// the buffers of all their sockets. No lock: one load, and nothing for root and the
+    /// kernel.
     #[inline]
     pub fn over_share(&self) -> bool {
-        self.charge
-            .uid
+        self.uid
             .as_ref()
             .is_some_and(|c| c.sbmem.get() > uid_share())
     }
 
+    /// Whether the buffer should shrink: the mbufs are short ([`sbchecklowmem`]), or its user
+    /// is past three quarters of their share.
+    pub(crate) fn low_on_memory(&self) -> bool {
+        sbchecklowmem()
+            || self
+                .uid
+                .as_ref()
+                .is_some_and(|c| c.sbmem.get() > uid_share() / 4 * 3)
+    }
+
+    /// Whether its user is a quarter past their share: nothing more is taken for them until they
+    /// read ([`rcv_ceiling`]).
+    pub(crate) fn past_ceiling(&self) -> bool {
+        self.uid
+            .as_ref()
+            .is_some_and(|c| c.sbmem.get() > rcv_ceiling(uid_share()))
+    }
+
     /// The room a receive buffer has for data that arrives: `sbspace`, but none when its user
-    /// is over their share. For a peer to send less or a datagram to be dropped; not for a
-    /// send buffer (see the module's deviations).
-    pub fn rcv_space(&self) -> i64 {
-        self.lock().rcv_space()
+    /// is over their share, or `little` of it if the buffer is empty and they are not a quarter
+    /// past it. For a peer to send less or a datagram to be dropped; not for a send buffer (see
+    /// the module's deviations).
+    pub fn rcv_space(&self, little: i64) -> i64 {
+        self.lock().rcv_space(little)
+    }
+
+    /// [`SbGuard::set_payer`], without the mutex when the buffer's own user pays and always
+    /// did. Under the socket's lock.
+    pub(crate) fn set_payer(&self, sender: Option<&MArc<UidCounts>>) {
+        let own = self.uid.as_ref();
+        let payer = sender.filter(|s| !own.is_some_and(|o| MArc::ptr_eq(o, s)));
+        if payer.is_some() || self.paid.load(Ordering::Relaxed) {
+            self.lock().set_payer(payer.cloned());
+        }
     }
 
     /// `sb->sb_cc = cc; sb->sb_mbcnt = mbcnt` under the socket's lock alone, without
@@ -857,6 +969,16 @@ impl<G: ProcGlue> Sockbuf<G> {
     /// `rw_status(&sb->sb_lock)`: whether `sblock` is held (`sbassertlocked`'s question).
     pub fn sb_lock_status(&self) -> i32 {
         self.sb_lock.status()
+    }
+}
+
+impl<G: ProcGlue> Drop for Sockbuf<G> {
+    /// What it held of the users' shares is given back.
+    fn drop(&mut self) {
+        let own = self.uid.as_deref();
+        let c = &mut self.mtx.get_mut().charge;
+        c.release(own);
+        c.settle(own);
     }
 }
 
@@ -925,23 +1047,73 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
             .store(self.sb.datacc().wrapping_add(n), Ordering::Relaxed);
     }
 
-    /// `sb->sb_mbcnt += n`, for the buffer's user too.
+    /// `sb->sb_mbcnt += n`, for whoever pays too.
     #[inline]
     fn add_mbcnt(&mut self, n: u64) {
         self.sb
             .mbcnt
             .store(self.sb.mbcnt().wrapping_add(n), Ordering::Relaxed);
-        self.sb.charge.add(n as i64);
+        self.g.charge.put(self.sb.uid.as_deref(), n as i64);
+    }
+
+    /// `sb->sb_mbcnt -= n`, given back to who paid.
+    #[inline]
+    fn sub_mbcnt(&mut self, n: u64) {
+        self.sb
+            .mbcnt
+            .store(self.sb.mbcnt().wrapping_sub(n), Ordering::Relaxed);
+        self.g.charge.take(self.sb.uid.as_deref(), n as i64);
     }
 
     /// [`Sockbuf::rcv_space`] under the mutex.
-    pub fn rcv_space(&self) -> i64 {
+    pub fn rcv_space(&self, little: i64) -> i64 {
         let space = self.space();
-        if self.sb.over_share() {
-            space.min(0)
-        } else {
+        let Some(c) = &self.sb.uid else {
+            return space;
+        };
+        if c.sbmem.get() <= uid_share() {
             space
+        } else if self.sb.cc() == 0 && !self.sb.past_ceiling() {
+            space.min(little)
+        } else {
+            space.min(0)
         }
+    }
+
+    /// `n` bytes of the mbufs a send is about to allocate counted for the buffer's user, or
+    /// `false` when they are over their share already: the last write within it passes, and
+    /// every other one sees it. The append takes them ([`SbGuard::hand_over`] for a UNIX
+    /// domain stream), and what it does not take goes with [`SbGuard::release_reserved`].
+    #[inline]
+    pub(crate) fn reserve(&mut self, n: i64) -> bool {
+        let Some(c) = &self.sb.uid else {
+            return true;
+        };
+        if !c.sbmem.take_within(n, uid_share()) {
+            return false;
+        }
+        self.g.charge.reserved += n;
+        true
+    }
+
+    /// What [`SbGuard::reserve`] counted and no append took, given back.
+    #[inline]
+    pub(crate) fn release_reserved(&mut self) {
+        self.g.charge.release(self.sb.uid.as_deref());
+    }
+
+    /// What this send buffer has reserved is for the append to `to`, the receive buffer of its
+    /// peer in a UNIX domain stream, whose payer is this buffer's user.
+    #[inline]
+    pub(crate) fn hand_over(&mut self, to: &mut SbGuard<'_, G>) {
+        to.g.charge.reserved += mem::take(&mut self.g.charge.reserved);
+    }
+
+    /// What is appended from now on is counted for `payer` (`None`: the buffer's own user),
+    /// and what an earlier payer paid for becomes the buffer's own user's.
+    fn set_payer(&mut self, payer: Option<MArc<UidCounts>>) {
+        self.sb.paid.store(true, Ordering::Relaxed);
+        self.g.charge.set_payer(self.sb.uid.as_deref(), payer);
     }
 
     /// `sb->sb_cc -= len; sb->sb_datacc -= len` of data trimmed from an mbuf (`sbdrop`'s
@@ -1051,7 +1223,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
         if is_data(m) {
             self.add_datacc(len.wrapping_neg());
         }
-        self.add_mbcnt(mbcnt(m).wrapping_neg());
+        self.sub_mbcnt(mbcnt(m));
     }
 
     /// `sbwait(sb)`: wait for data to arrive at/drain from a socket buffer, the mutex held
@@ -1118,7 +1290,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
             a.store(0, Ordering::Relaxed);
         }
         self.sb.lowat.store(0, Ordering::Relaxed);
-        self.sb.charge.settle();
+        self.g.charge.settle(self.sb.uid.as_deref());
         m
     }
 
@@ -1221,7 +1393,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
         space += chain(control.as_deref())
             .map(|n| i64::from(n.m_len().get()))
             .sum::<i64>();
-        if space > self.rcv_space() {
+        if space > self.rcv_space(RCV_LITTLE) {
             return Err((m0, control));
         }
         if sa_len > MLEN {
@@ -1277,7 +1449,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
                 }
             }
         }
-        if space > self.rcv_space() {
+        if space > self.space() {
             return Err((m0, control));
         }
         self.close_last();
@@ -1814,6 +1986,92 @@ mod tests {
     /// The mbufs of the buffer.
     fn nmbufs(sb: &Sockbuf<Procs>) -> usize {
         sb.lock().data().mbufs().count()
+    }
+
+    /// Random appends, reads, reservations, handovers, changes of payer and flushes of a
+    /// stream's two buffers: every user's count is at each step what the buffers hold and have
+    /// reserved for them, never less than nothing, and nothing is left at the end.
+    #[test]
+    fn a_charge_gives_back_what_it_took_from_whom() {
+        let _g = setup();
+        crate::proc::procinit::<Procs>(64, 64);
+        let count = |uid| crate::proc::uid_counts::<Procs>(uid).expect("counts");
+        let users = [count(64_080), count(64_081), count(64_082)];
+        let fresh = || Charge {
+            payer: None,
+            held: 0,
+            held_payer: 0,
+            reserved: 0,
+        };
+        let mut seed = 0x2026_1224u64;
+        let mut rnd = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for round in 0..200 {
+            // The receiver is counted or root's, and so is each sender.
+            let own = (round % 4 != 0).then(|| users[0].clone());
+            let own = own.as_deref();
+            let mut sender = 1;
+            let (mut snd, mut rcv) = (fresh(), fresh());
+            rcv.set_payer(own, Some(users[sender].clone()));
+            // The model: what lies in the buffer, from the front, and whose it is.
+            let mut queue = std::collections::VecDeque::<(usize, i64)>::new();
+            for _ in 0..200 {
+                let n = 1 + rnd(5000) as i64;
+                match rnd(8) {
+                    0..=2 => {
+                        // A send: reserved, handed over, appended (more or less than that).
+                        let who = rcv.payer.as_deref().map(|_| sender);
+                        if who.is_some() {
+                            users[sender].sbmem.add(n);
+                            snd.reserved += n;
+                            rcv.reserved += mem::take(&mut snd.reserved);
+                        }
+                        let took = 1 + rnd(5000) as i64;
+                        rcv.put(own, took);
+                        rcv.release(own);
+                        queue.push_back((who.unwrap_or(0), took));
+                    }
+                    3..=5 => {
+                        // A read, across what several paid.
+                        let all: i64 = queue.iter().map(|q| q.1).sum();
+                        let mut n = n.min(all);
+                        rcv.take(own, n);
+                        while n > 0 {
+                            let q = queue.front_mut().expect("more");
+                            let k = q.1.min(n);
+                            q.1 -= k;
+                            n -= k;
+                            if q.1 == 0 {
+                                queue.pop_front();
+                            }
+                        }
+                    }
+                    6 => {
+                        // Another peer: of a user, or root's.
+                        sender = 1 + rnd(2) as usize;
+                        let p = (rnd(3) != 0).then(|| users[sender].clone());
+                        rcv.set_payer(own, p);
+                        queue.iter_mut().for_each(|q| q.0 = 0);
+                    }
+                    _ if rnd(10) == 0 => {
+                        rcv.settle(own);
+                        queue.clear();
+                    }
+                    _ => {}
+                }
+                for (i, u) in users.iter().enumerate() {
+                    let want: i64 = queue.iter().filter(|q| q.0 == i).map(|q| q.1).sum();
+                    let want = if i == 0 && own.is_none() { 0 } else { want };
+                    assert_eq!(u.sbmem.get(), want, "user {i}, round {round}");
+                }
+            }
+            rcv.settle(own);
+            assert!(users.iter().all(|u| u.sbmem.get() == 0));
+        }
     }
 
     #[test]

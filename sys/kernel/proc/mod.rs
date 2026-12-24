@@ -1424,6 +1424,17 @@ impl UidCount {
         self.0.fetch_sub(n, Ordering::Relaxed);
     }
 
+    /// `n` more, unless the count is past `max` already: then it is left as it was and the
+    /// answer is `false`. Of the threads that ask at once, one may pass `max`.
+    #[inline]
+    pub fn take_within(&self, n: i64, max: i64) -> bool {
+        if self.0.fetch_add(n, Ordering::Relaxed) > max {
+            self.sub(n);
+            return false;
+        }
+        true
+    }
+
     /// `n` more, unless the count would pass `max`: then it is left as it was and the answer
     /// is `false`.
     #[inline]
@@ -1443,7 +1454,8 @@ impl UidCount {
 pub struct UidCounts {
     /// The knotes on the kqueues the user made.
     pub knotes: UidCount,
-    /// The bytes of mbufs in the buffers of the sockets the user made.
+    /// The bytes of mbufs in the buffers of the sockets the user made, those their streams
+    /// sent into other buffers and those their sends are filling.
     pub sbmem: UidCount,
 }
 

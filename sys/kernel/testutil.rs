@@ -1712,6 +1712,7 @@ std::thread_local! {
     static MAXFILES: Cell<i32> = const { Cell::new(1000) };
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
+    static UIOMOVE_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with the process of `p` pledged to `promises` and "error", its thread as in a system
@@ -1770,8 +1771,19 @@ pub fn set_uiomove_fault(n: Option<usize>) {
     UIOMOVE_FAULT.with(|c| c.set(n));
 }
 
+/// Runs `f` before each iovec leg the test glues' `uiomove` moves on this thread, where another
+/// thread may run while the page is fetched; `None` (the default) runs nothing. What `f` does
+/// may move other legs, for which it runs again.
+pub fn set_uiomove_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
+    UIOMOVE_HOOK.with(|h| *h.borrow_mut() = f);
+}
+
 /// Whether the leg about to be moved faults ([`set_uiomove_fault`]); counts it down.
 fn uiomove_fault_now() -> bool {
+    let hook = UIOMOVE_HOOK.with(|h| h.borrow().clone());
+    if let Some(f) = hook {
+        f();
+    }
     UIOMOVE_FAULT.with(|c| match c.get() {
         Some(0) => {
             c.set(None);

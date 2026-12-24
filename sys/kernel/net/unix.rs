@@ -144,6 +144,12 @@
 //!
 //! ## Deviations
 //! - `NKCOV` is 0: no kcov descriptors to refuse.
+//! - The bytes of a stream or a sequenced packet socket are counted for the user of the socket
+//!   that sends them, whoever owns the one they lie in (`unp_connect2`'s `set_payer`;
+//!   docs/OPENBSD_BUGS.md, row 1014): a listener's user would pay otherwise for what anybody
+//!   writes to it. A user over their share cannot get back under it by closing: what another
+//!   user has not read stays counted until they read or close. A datagram is counted for who
+//!   receives it.
 //! - `pool_get(PR_WAITOK)` can fail here (see `hal::mem::pool`): `uipc_attach` answers `ENOBUFS`
 //!   as for `PR_NOWAIT`. `unp_externalize`'s `mallocarray(M_WAITOK)` answers `ENOMEM`, and an
 //!   `fdexpand` failing there (it cannot in C) ends the call with its error; in both cases the
@@ -1183,10 +1189,13 @@ fn uipc_send<G: ProcGlue>(
         // sbappend*() should be serialized together with so_snd modification.
         let mut rg = so2.so_rcv.lock();
         let mut sg = so.so_snd.lock();
+        // What `sosend` counted for the sender goes with its mbufs.
+        sg.hand_over(&mut rg);
         if let Some(c) = control.take() {
             if let Err((m0, c)) = rg.sbappendcontrol(m.take(), c) {
                 m = m0;
                 control = Some(c);
+                rg.release_reserved();
                 drop(sg);
                 drop(rg);
                 break 'dispose Err(Errno::ENOBUFS);
@@ -1196,6 +1205,7 @@ fn uipc_send<G: ProcGlue>(
         } else {
             rg.sbappend(m.take());
         }
+        rg.release_reserved();
         sg.set_cc_mbcnt(so2.so_rcv.cc(), so2.so_rcv.mbcnt());
         let dowakeup = so2.so_rcv.cc() > 0;
         drop(sg);
@@ -1694,6 +1704,9 @@ pub fn unp_connect2<G: ProcGlue>(
                 None => st(&unp2, w),
             };
             drop(s2.conn.replace(unp.clone()));
+            // Each end pays for what it sends (row 1014).
+            so2.so_rcv.set_payer(so.so_snd.counted());
+            so.so_rcv.set_payer(so2.so_snd.counted());
             soisconnected(so);
             soisconnected(so2);
         }
@@ -3220,23 +3233,41 @@ pub(crate) mod tests {
         let ((a, fa), (b, fb)) = connected(SOCK_DGRAM, x, user_sock(p, SOCK_DGRAM, uid));
         let over = crate::net::sockbuf::uid_share() + 1;
         c.sbmem.add(over);
+        // An empty buffer takes a small one, which its reader may take away; then no more.
+        let little = crate::net::sockbuf::RCV_LITTLE;
+        assert!(a.so_snd.hiwat() as i64 > little && b.so_rcv.sbspace() > little);
+        let big = vec![1u8; little as usize];
+        assert_eq!(send(p, &a, &big, 0), Err(Errno::ENOBUFS), "and its name");
+        assert_eq!((b.so_rcv.cc(), c.sbmem.get()), (0, over));
+        assert_eq!(b.so_rcv.rcv_space(little), little);
+        // As far as a quarter past the share.
+        let more = (over - 1) / 4 * 5 - over;
+        c.sbmem.add(more);
+        assert_eq!(b.so_rcv.rcv_space(little), little);
+        c.sbmem.add(1);
+        assert_eq!(b.so_rcv.rcv_space(little), 0);
+        c.sbmem.sub(more + 1);
+        assert_eq!(send(p, &a, b"kept", 0), Ok(4));
+        let one = b.so_rcv.mbcnt() as i64;
+        assert_eq!(c.sbmem.get(), over + one, "the receiver's");
         assert_eq!(send(p, &a, b"lost", 0), Err(Errno::ENOBUFS));
         let m = rights(&[fa]);
         assert_eq!(sendc(p, &a, b"lost", Some(m), 0), Err(Errno::ENOBUFS));
-        assert_eq!((b.so_rcv.cc(), c.sbmem.get()), (0, over));
+        assert_eq!(c.sbmem.get(), over + one);
         collect(0);
         // The room a poller or a splice reads is the buffer's own: nothing would wake them.
         assert!(b.so_rcv.sbspace() > 0 && b.so_rcv.space_unlocked() > 0);
-        assert_eq!(b.so_rcv.rcv_space(), 0);
-        c.sbmem.sub(1);
-        assert_eq!(send(p, &a, b"kept", 0), Ok(4));
+        assert_eq!(b.so_rcv.rcv_space(little), 0);
         assert_eq!(recv(p, &b, 16, 0), Ok((b"kept".to_vec(), 0)));
+        c.sbmem.sub(1);
+        assert_eq!(send(p, &a, &big, 0), Ok(big.len()), "at the share");
+        assert_eq!(recv(p, &b, big.len(), 0), Ok((big, 0)));
         c.sbmem.sub(over - 1);
         // An overcommitted buffer stays so: its room is below 0, not 0.
         b.so_rcv.lock().set_cc_mbcnt(1 << 30, 0);
         c.sbmem.add(over);
-        assert_eq!(b.so_rcv.rcv_space(), b.so_rcv.sbspace());
-        assert!(b.so_rcv.rcv_space() < 0);
+        assert_eq!(b.so_rcv.rcv_space(little), b.so_rcv.sbspace());
+        assert!(b.so_rcv.rcv_space(little) < 0);
         c.sbmem.sub(over);
         b.so_rcv.lock().set_cc_mbcnt(0, 0);
         drop((a, b));
@@ -3246,8 +3277,56 @@ pub(crate) mod tests {
         teardown();
     }
 
+    std::thread_local! {
+        /// What [`told`] runs.
+        static TOLD: std::cell::RefCell<Option<std::boxed::Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The upcall of the test sockets that have one: the append is done, `sosend` is not.
+    fn told(_: &Socket<G>, _: &hal::mem::pool::AnyArc, _: i32) {
+        TOLD.with(|t| {
+            if let Some(f) = &*t.borrow() {
+                f();
+            }
+        });
+    }
+
     #[test]
-    fn a_descriptor_for_a_user_over_their_share_finds_the_stream_full() {
+    fn a_stream_s_bytes_are_counted_once_from_the_first_moment() {
+        let (_g, p) = setup();
+        let uid = 64_068;
+        let c = crate::proc::uid_counts::<G>(uid).expect("counts");
+        let x = user_sock(p, SOCK_STREAM, uid);
+        let ((a, fa), (b, fb)) = connected(SOCK_STREAM, x, sock(p, SOCK_STREAM));
+        crate::net::socket::register_upcall::<G>(told);
+        drop(b.set_upcall(Some(hal::mem::malloc::MArc::erase(c.clone()))));
+        b.so_rcv.lock().set_flags(crate::net::sockbuf::SB_UPCALL);
+        let seen = std::rc::Rc::new(std::cell::Cell::new(-1));
+        let (s, n) = (seen.clone(), c.clone());
+        TOLD.with(|t| *t.borrow_mut() = Some(std::boxed::Box::new(move || s.set(n.sbmem.get()))));
+        // In the peer's buffer already, and the write not over: neither twice nor not at all.
+        assert_eq!(send(p, &a, &[7; 5000], 0), Ok(5000));
+        TOLD.with(|t| *t.borrow_mut() = None);
+        assert_eq!(seen.get(), b.so_rcv.mbcnt() as i64);
+        assert!(seen.get() >= 5000);
+        assert_eq!(recv(p, &b, 5000, 0).map(|r| r.0.len()), Ok(5000));
+
+        // A descriptor the peer has no room for takes nothing.
+        b.so_rcv.lock().sbreserve(1000).expect("a small buffer");
+        let m = rights(&[fa]);
+        assert_eq!(sendc(p, &a, &[7; 5000], Some(m), 0), Err(Errno::ENOBUFS));
+        assert_eq!((b.so_rcv.mbcnt(), c.sbmem.get()), (0, 0));
+        drop(b.set_upcall(None));
+        drop((a, b));
+        assert_eq!(sys_close(p, fa), Ok(()));
+        assert_eq!(sys_close(p, fb), Ok(()));
+        collect(0);
+        teardown();
+    }
+
+    #[test]
+    fn a_stream_from_root_is_its_reader_s_and_always_arrives() {
         let (_g, p) = setup();
         let uid = 64_058;
         let c = crate::proc::uid_counts::<G>(uid).expect("counts");
@@ -3256,23 +3335,229 @@ pub(crate) mod tests {
         let ((a, fa), (b, fb)) = connected(SOCK_STREAM, x, user_sock(p, SOCK_STREAM, uid));
         let over = crate::net::sockbuf::uid_share() + 1;
         c.sbmem.add(over);
-        let r = rights(&[fa]);
-        assert_eq!(sendc(p, &a, b"lost", Some(r), 0), Err(Errno::ENOBUFS));
-        assert_eq!((b.so_rcv.cc(), c.sbmem.get()), (0, over));
-        // Bytes alone, which the sender's own buffer had room for, are never lost.
+        // Nobody counts the sender: the reader pays, and what the sender's own buffer had room
+        // for is never lost, a descriptor neither.
         assert_eq!(send(p, &a, b"kept", 0), Ok(4));
         assert_eq!(c.sbmem.get(), over + b.so_rcv.mbcnt() as i64);
         assert_eq!(recv(p, &b, 16, 0), Ok((b"kept".to_vec(), 0)));
-        c.sbmem.sub(1);
-        // At the share, not over it: the descriptor passes.
         let r = rights(&[fa]);
-        assert_eq!(sendc(p, &a, b"kept", Some(r), 0), Ok(4));
-        assert!(b.so_rcv.cc() > 0);
-        c.sbmem.sub(over - 1);
+        assert_eq!(sendc(p, &a, b"fd", Some(r), 0), Ok(2));
+        assert_eq!(c.sbmem.get(), over + b.so_rcv.mbcnt() as i64);
+        assert!(b.so_rcv.mbcnt() > 0);
         drop((a, b));
         assert_eq!(sys_close(p, fa), Ok(()));
         assert_eq!(sys_close(p, fb), Ok(()));
         collect(0);
+        assert_eq!(c.sbmem.get(), over);
+        c.sbmem.sub(over);
+        teardown();
+    }
+
+    /// A listener of user `uid` bound to `path`, and its descriptor.
+    fn user_listener(p: &Thread<G>, path: &[u8], uid: u32) -> (So, i32) {
+        let (l, fl) = user_sock(p, SOCK_STREAM, uid);
+        let mut w = solock_shared(&l);
+        assert_eq!(sobind(&l, &mut w, &sun(path), p), Ok(()));
+        assert_eq!(solisten(&l, &mut w, 5), Ok(()));
+        drop(w);
+        (l, fl)
+    }
+
+    /// `connect(2)` of `c` to `path`, and `accept(2)` on its listener `l`.
+    fn meet(p: &Thread<G>, c: &So, l: &So, path: &[u8]) -> (So, i32) {
+        assert_eq!(soconnect(c, &mut solock_shared(c), &sun(path)), Ok(()));
+        let mut nam = m_get(M_WAIT, MT_SONAME).expect("an mbuf");
+        let (so, r) = soaccept_take(l, solock_shared(l), true, |so, w| soaccept(so, w, &mut nam))
+            .expect("a connection");
+        assert_eq!(r, Ok(()));
+        let f = file(p, DTYPE_SOCKET, Some(so.clone()));
+        (so, f)
+    }
+
+    #[test]
+    fn a_stream_is_counted_for_who_sends_whoever_listens() {
+        let (_g, p) = setup();
+        let (ua, ub) = (64_060, 64_061);
+        let a = crate::proc::uid_counts::<G>(ua).expect("counts");
+        let b = crate::proc::uid_counts::<G>(ub).expect("counts");
+        let share = crate::net::sockbuf::uid_share();
+        for (owner, path) in [(0, &b"/root"[..]), (ub, b"/user")] {
+            let (l, fl) = user_listener(p, path, owner);
+            let (s, fs) = user_sock(p, SOCK_STREAM, ua);
+            // Written before the listener's owner accepts, and after.
+            assert_eq!(soconnect(&s, &mut solock_shared(&s), &sun(path)), Ok(()));
+            assert!(s.so_snd.lock().sbreserve(1 << 20).is_ok());
+            let junk = vec![3u8; 60_000];
+            assert_eq!(send(p, &s, &junk, 0), Ok(junk.len()));
+            let early = a.sbmem.get();
+            assert!(early >= junk.len() as i64, "{early}");
+            let mut nam = m_get(M_WAIT, MT_SONAME).expect("an mbuf");
+            let (so, r) = soaccept_take(&l, solock_shared(&l), true, |so, w| {
+                soaccept(so, w, &mut nam)
+            })
+            .expect("a connection");
+            assert_eq!(r, Ok(()));
+            let f = file(p, DTYPE_SOCKET, Some(so.clone()));
+            assert_eq!(send(p, &s, &junk, 0), Ok(junk.len()));
+            assert_eq!(a.sbmem.get(), so.so_rcv.mbcnt() as i64, "the sender's");
+            assert!(a.sbmem.get() > early);
+            assert_eq!(b.sbmem.get(), 0, "nothing of the listener's");
+
+            // The sender takes their share this way and no more; the listener's owner works.
+            let rest = share + 1 - a.sbmem.get();
+            a.sbmem.add(rest);
+            assert_eq!(send(p, &s, b"more", 0), Err(Errno::ENOBUFS));
+            let y = user_sock(p, SOCK_STREAM, ub);
+            let ((x, fx), (y, fy)) = connected(SOCK_STREAM, y, user_sock(p, SOCK_STREAM, ub));
+            assert_eq!(send(p, &x, b"works", 0), Ok(5));
+            assert_eq!(recv(p, &y, 16, 0), Ok((b"works".to_vec(), 0)));
+            assert_eq!(b.sbmem.get(), 0);
+
+            // The answer is the listener's, or the reader's when nobody counts the listener.
+            let before = a.sbmem.get();
+            assert_eq!(send(p, &so, b"answer", 0), Ok(6));
+            let n = s.so_rcv.mbcnt() as i64;
+            let paid = (a.sbmem.get() - before, b.sbmem.get());
+            assert_eq!(paid, if owner == 0 { (n, 0) } else { (0, n) });
+
+            // What the sender leaves behind is theirs until it is read.
+            drop(s);
+            assert_eq!(sys_close(p, fs), Ok(()));
+            assert_eq!(b.sbmem.get(), 0, "the answer went with its reader");
+            assert_eq!(a.sbmem.get(), rest + so.so_rcv.mbcnt() as i64);
+            assert_eq!(recv(p, &so, 1 << 16, 0).map(|r| r.0.len()), Ok(1 << 16));
+            assert_eq!(a.sbmem.get(), rest + so.so_rcv.mbcnt() as i64);
+            drop((l, so, x, y));
+            for f in [fl, f, fx, fy] {
+                assert_eq!(sys_close(p, f), Ok(()));
+            }
+            assert_eq!((a.sbmem.get(), b.sbmem.get()), (rest, 0));
+            a.sbmem.sub(rest);
+            teardown();
+        }
+    }
+
+    #[test]
+    fn what_a_gone_peer_sent_is_its_reader_s_at_the_next_connection() {
+        let (_g, p) = setup();
+        let count = |uid| crate::proc::uid_counts::<G>(uid).expect("counts");
+        let (me, one, two) = (count(64_062), count(64_063), count(64_064));
+        let now = || (me.sbmem.get(), one.sbmem.get(), two.sbmem.get());
+        let (l1, f1) = user_listener(p, b"/one", 64_063);
+        let (l2, f2) = user_listener(p, b"/two", 64_064);
+        let (s, fs) = user_sock(p, SOCK_STREAM, 64_062);
+        let (so1, fo1) = meet(p, &s, &l1, b"/one");
+        // Too much for the mbuf of the first message to take the second's.
+        assert_eq!(send(p, &so1, &[1; 100], 0), Ok(100));
+        let old = s.so_rcv.mbcnt() as i64;
+        assert_eq!(now(), (0, old, 0));
+        drop(so1);
+        assert_eq!(sys_close(p, fo1), Ok(()));
+        assert_eq!(now(), (0, old, 0), "until its reader reads");
+        // Not left on the first server's account for others to use, nor given to the second.
+        let (so2, fo2) = meet(p, &s, &l2, b"/two");
+        assert_eq!(now(), (old, 0, 0));
+        assert_eq!(send(p, &so2, &[2; 1000], 0), Ok(1000));
+        let new = s.so_rcv.mbcnt() as i64 - old;
+        assert!(new > 0);
+        assert_eq!(now(), (old, 0, new));
+        // Read in order, each gives back its own.
+        assert_eq!(recv(p, &s, 100, 0), Ok((vec![1; 100], 0)));
+        assert_eq!(now(), (0, 0, new));
+        assert_eq!(recv(p, &s, 1000, 0), Ok((vec![2; 1000], 0)));
+        assert_eq!(now(), (0, 0, 0));
+        // Its own user's from here on, if the next peer is one of theirs or root's.
+        assert_eq!(send(p, &so2, &[3; 1000], 0), Ok(1000));
+        drop(so2);
+        assert_eq!(sys_close(p, fo2), Ok(()));
+        s.so_rcv.set_payer(None);
+        assert_eq!(now(), (s.so_rcv.mbcnt() as i64, 0, 0));
+        drop((s, l1, l2));
+        for f in [fs, f1, f2] {
+            assert_eq!(sys_close(p, f), Ok(()));
+        }
+        assert_eq!(now(), (0, 0, 0));
+        teardown();
+    }
+
+    #[test]
+    fn what_a_write_is_about_to_take_is_counted_first() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        let (_g, p) = setup();
+        let uid = 64_066;
+        let c = crate::proc::uid_counts::<G>(uid).expect("counts");
+        let share = crate::net::sockbuf::uid_share();
+        const LEN: usize = 60_000;
+        let mut ends = Vec::new();
+        for _ in 0..4 {
+            let (x, y) = (
+                user_sock(p, SOCK_STREAM, uid),
+                user_sock(p, SOCK_STREAM, uid),
+            );
+            let (x, y) = connected(SOCK_STREAM, x, y);
+            assert!(x.0.so_snd.lock().sbreserve(1 << 20).is_ok());
+            ends.push((x, y));
+        }
+        // Room for two of them. Each write, while it copies its data, lets another thread
+        // write: nothing of the first ones is in a buffer yet.
+        c.sbmem.add(share - 100_000);
+        let log: Rc<RefCell<Vec<(usize, i64, Result<usize, Errno>)>>> = Rc::default();
+        let depth = Rc::new(Cell::new(0));
+        let hook = {
+            let (log, depth, c) = (log.clone(), depth.clone(), c.clone());
+            let socks: Vec<So> = ends.iter().map(|(x, _)| x.0.clone()).collect();
+            move || {
+                let i = depth.get() + 1;
+                if i < socks.len() {
+                    depth.set(i);
+                    let held = c.sbmem.get();
+                    let r = send(p, &socks[i], &[i as u8; LEN], 0);
+                    log.borrow_mut().push((i, held, r));
+                }
+            }
+        };
+        testutil::set_uiomove_hook(Some(Rc::new(hook)));
+        let r = send(p, &ends[0].0.0, &[0; LEN], 0);
+        testutil::set_uiomove_hook(None);
+        assert_eq!(r, Ok(LEN));
+        let one = (crate::net::mbuf::MSIZE + crate::net::mbuf::MAXMCLBYTES) as i64;
+        let base = share - 100_000;
+        // The innermost write answers first. The third found the share passed and copied
+        // nothing, so there is no fourth.
+        assert_eq!(
+            *log.borrow(),
+            [
+                (2, base + 2 * one, Err(Errno::ENOBUFS)),
+                (1, base + one, Ok(LEN))
+            ]
+        );
+        // What is counted now is what the buffers hold: nothing twice, nothing lost.
+        let held: u64 = ends.iter().map(|(_, y)| y.0.so_rcv.mbcnt()).sum();
+        assert_eq!(c.sbmem.get(), base + held as i64);
+        assert_eq!(held as i64, 2 * one);
+
+        // A write that fails in the copy gives back what it counted.
+        c.sbmem.sub(share - 100_000);
+        testutil::set_uiomove_fault(Some(0));
+        assert_eq!(send(p, &ends[3].0.0, &[0; LEN], 0), Err(Errno::EFAULT));
+        testutil::set_uiomove_fault(None);
+        assert_eq!(c.sbmem.get(), held as i64);
+        // And one the peer's end refuses.
+        drop(ends[3].1.0.clone());
+        assert_eq!(sys_close(p, ends[3].1.1), Ok(()));
+        assert_eq!(
+            send(p, &ends[3].0.0, &[0; LEN], MSG_NOSIGNAL),
+            Err(Errno::EPIPE)
+        );
+        assert_eq!(c.sbmem.get(), held as i64);
+        ends[3].1.1 = -1;
+        for ((x, fx), (y, fy)) in ends {
+            drop((x, y));
+            for f in [fx, fy].into_iter().filter(|&f| f != -1) {
+                assert_eq!(sys_close(p, f), Ok(()));
+            }
+        }
         assert_eq!(c.sbmem.get(), 0);
         teardown();
     }

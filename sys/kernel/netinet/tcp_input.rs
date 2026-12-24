@@ -156,9 +156,14 @@
 //!   wraps here, two's complement, where the C's overflow is undefined; the conversions
 //!   between `int`, `u_int` and `u_long` are the C's, in the C's order (`max` and `min` are
 //!   libkern's `u_int` functions, `imin` and `imax` the `int` ones).
-//! - The receive window is 0 while the socket's user is over their share of the mbuf memory
-//!   (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014), as for a full buffer: data within
-//!   the window already offered is still taken, and the peer's probes find the window open again.
+//! - While the socket's user is over their share of the mbuf memory the receive window is 0, as
+//!   for a full buffer, or three segments if the buffer is empty ([`tcp_rcv_little`];
+//!   docs/OPENBSD_BUGS.md, row 1014). Data within the window already offered is still taken,
+//!   up to a quarter past the share (`Sockbuf::past_ceiling`); from there it is dropped as a
+//!   probe of a closed window is, and the peer sends it again: what thousands of connections
+//!   were offered together is more than all the mbufs.
+//!   Nothing is sent when other sockets free the share: the reader's next read tells the peer,
+//!   or the peer's next probe finds the window open.
 //!
 //! ## Redesign
 //! - N6.6a3: these functions are the kernel's, over the kernel's control block
@@ -261,7 +266,7 @@ use crate::netinet::tcp_sack::{
 use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_leq, seq_lt, tcp_rcvseqinit};
 use crate::netinet::tcp_subr::{
     Closed, TCP_ACK_ON_PUSH, TCP_DO_ECN, TCP_DO_RFC3390, TCP_MSSDFLT, sig_sin, sig_sin6, tcp_close,
-    tcp_drop, tcp_free, tcp_respond, tcp_signature, tcp_signature_tdb,
+    tcp_drop, tcp_free, tcp_rcv_little, tcp_respond, tcp_signature, tcp_signature_tdb,
 };
 use crate::netinet::tcp_syncache::{SynCacheGet, syn_cache_add, syn_cache_get, syn_cache_reset};
 use crate::netinet::tcp_timer::{
@@ -1515,7 +1520,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             }
         } else if s.th.th_ack == tp.st.snd_una
             && !tp.st.t_segq.is_some()
-            && i64::from(s.tlen) <= so.so_rcv.rcv_space()
+            && i64::from(s.tlen) <= so.so_rcv.rcv_space(tcp_rcv_little(tp.st.t_maxseg))
         {
             // This is a pure, in-sequence data packet with nothing on the reassembly queue
             // and we have enough buffer space to take it.
@@ -1577,9 +1582,14 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
     // window is amount of space in rcv queue, but not less than advertised window.
     {
         // `int win = sbspace(..)`: the `long` truncated, then `imax` of `int`s.
-        let win = (so.so_rcv.rcv_space() as i32).max(0);
+        let win = (so.so_rcv.rcv_space(tcp_rcv_little(tp.st.t_maxseg)) as i32).max(0);
         let st = &mut *tp.st;
-        st.rcv_wnd = win.max(st.rcv_adv.wrapping_sub(st.rcv_nxt) as i32) as u64;
+        let offered = if so.so_rcv.past_ceiling() {
+            0
+        } else {
+            st.rcv_adv.wrapping_sub(st.rcv_nxt) as i32
+        };
+        st.rcv_wnd = win.max(offered) as u64;
     }
 
     let mut step6 = false;
@@ -5361,7 +5371,7 @@ mod tests {
     }
 
     #[test]
-    fn input_takes_no_data_past_the_window_of_a_user_over_their_share() {
+    fn input_takes_little_past_the_window_of_a_user_over_their_share() {
         use crate::netinet::in_pcb::testinet;
         let (_g, _p) = testtcp::setup();
         let uid = 64_044;
@@ -5380,10 +5390,21 @@ mod tests {
             (received(&so).len(), peek(&inp, |st| st.rcv_nxt))
         };
         testinet::at_share(uid, true, |_| {
-            assert_eq!(data(5000), (0, 5000), "no room, nothing taken");
+            assert_eq!(data(5000), (10, 5010), "a reader with nothing gets some");
+            assert_eq!(data(5010), (10, 5010), "no more until it is read");
             assert_eq!(peek(&inp, |st| st.rcv_wnd), 0, "a closed window");
+            // Read, the next one is taken whole on the way that computes the window too: this
+            // one closes the peer's end.
+            so.so_rcv.lock().sbdrop(10);
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = tp.st.rcv_nxt;
+                ((), None)
+            });
+            let th = peer_th(TH_ACK | TH_FIN, 5010, 1000, 65535);
+            deliver(from_peer(96, th, &[], b"0123456789"));
+            assert_eq!(peek(&inp, |st| st.rcv_wnd), 3 * 1460);
+            assert_eq!((so.so_rcv.cc(), peek(&inp, |st| st.rcv_nxt)), (10, 5021));
         });
-        assert_eq!(data(5000), (10, 5010), "the peer's next try");
         assert!(counts.sbmem.get() > 0, "the segment is counted");
         // Within the share again, and what is queued is counted for the user until it goes.
         testinet::at_share(uid, false, |c| {
@@ -5395,7 +5416,43 @@ mod tests {
     }
 
     #[test]
-    fn a_syn_is_answered_with_no_window_for_a_user_over_their_share() {
+    fn input_takes_what_was_offered_up_to_a_quarter_past_the_share() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_048;
+        let c = crate::proc::uid_counts::<testinet::G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(c.clone()));
+        let (so, inp, _d) = estab(b"ticx", 98);
+        testinet::count_sockets_for(None);
+        // Ten bytes at `at`, with the window of 16 KB offered before.
+        let data = |at: u32| {
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = 5000 + 16384;
+                ((), None)
+            });
+            let th = peer_th(TH_ACK | TH_PUSH, at, 1000, 65535);
+            deliver(from_peer(98, th, &[], b"0123456789"));
+            (received(&so).len(), peek(&inp, |st| st.rcv_nxt))
+        };
+        let top = crate::net::sockbuf::uid_share() / 4 * 5;
+        c.sbmem.add(top + 1);
+        assert_eq!(data(5000), (0, 5000), "past it, not even that");
+        c.sbmem.sub(1);
+        assert_eq!(data(5000), (10, 5010));
+        let one = c.sbmem.get() - top;
+        c.sbmem.sub(one);
+        assert_eq!(
+            data(5010),
+            (20, 5020),
+            "offered, although the buffer is not empty"
+        );
+        c.sbmem.sub(top - one);
+        testtcp::close(so, inp);
+        assert_eq!(c.sbmem.get(), 0);
+    }
+
+    #[test]
+    fn a_syn_is_answered_with_a_little_window_for_a_user_over_their_share() {
         use crate::netinet::in_pcb::testinet;
         let (_g, _p) = testtcp::setup();
         let uid = 64_046;
@@ -5411,7 +5468,8 @@ mod tests {
         };
         testinet::at_share(uid, true, |_| {
             deliver(seg(5555, TH_SYN, 777, 0, &[]));
-            assert_eq!(u16::from_be(last(d).1.th_win), 0);
+            // Three segments of the listener's, which knows no peer: 512 bytes each.
+            assert_eq!(u16::from_be(last(d).1.th_win), 3 * 512);
         });
         deliver(seg(5556, TH_SYN, 777, 0, &[]));
         let (_ip, sa, _opts, _p) = last(d);

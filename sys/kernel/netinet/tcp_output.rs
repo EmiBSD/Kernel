@@ -138,8 +138,9 @@
 //!   (the `SO_DEBUG` trace calls `tcp_trace`, as the C does without it). Configured:
 //!   `TCP_ECN`, `TCP_SIGNATURE`, `NPF` (`pf_mbuf_link_inpcb`,
 //!   pf's leg), `NSTOEPLITZ` (the flow id). `DIAGNOSTIC` is the feature `diagnostic`.
-//! - The window offered is 0 while the socket's user is over their share of the mbuf memory
-//!   (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014).
+//! - While the socket's user is over their share of the mbuf memory the window offered is 0, or
+//!   three segments if the receive buffer is empty ([`tcp_rcv_little`]; docs/OPENBSD_BUGS.md,
+//!   row 1014).
 //!
 //! ## Redesign
 //! - N6.6a3: `tcp_output` is the kernel's, over the kernel's control block held as [`Tp`]
@@ -201,7 +202,7 @@ use crate::netinet::tcp_input::{tcp_mss, tcp_mss_update};
 use crate::netinet::tcp_sack::TCPREXMTTHRESH;
 use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_lt};
 use crate::netinet::tcp_subr::{
-    TCP_DO_ECN, TCP_DO_TSO, put_hdr, sig_sin, sig_sin6, tcp_mtudisc, tcp_signature,
+    TCP_DO_ECN, TCP_DO_TSO, put_hdr, sig_sin, sig_sin6, tcp_mtudisc, tcp_rcv_little, tcp_signature,
     tcp_signature_tdb,
 };
 use crate::netinet::tcp_timer::{
@@ -641,7 +642,10 @@ fn tcp_output_pass<G: ProcGlue>(
 
     let (mut win, rcv_hiwat) = {
         let g = so.so_rcv.lock();
-        (g.rcv_space(), so.so_rcv.hiwat() as i64)
+        (
+            g.rcv_space(tcp_rcv_little(tp.st.t_maxseg)),
+            so.so_rcv.hiwat() as i64,
+        )
     };
 
     'send: {
@@ -1957,7 +1961,8 @@ mod tests {
     }
 
     #[test]
-    fn no_window_is_offered_while_the_user_is_over_their_share() {
+    fn a_little_window_is_offered_while_the_user_is_over_their_share() {
+        use crate::net::mbuf::{M_WAIT, MT_DATA, m_get};
         use crate::netinet::in_pcb::testinet;
         let (_g, _p) = testtcp::setup();
         let uid = 64_042;
@@ -1975,11 +1980,110 @@ mod tests {
         };
         assert_eq!(window(0), 16384);
         testinet::at_share(uid, true, |_| {
-            assert_eq!(window(0), 0);
-            assert_eq!(window(300), 300, "what was offered is not taken back");
+            // Nothing to read: three segments, so that the peer goes on.
+            assert_eq!(window(0), 3 * 1460);
+            assert_eq!(window(5000), 5000, "what was offered is not taken back");
+            let mut m = m_get(M_WAIT, MT_DATA).expect("an mbuf");
+            m.m_len().set(1);
+            m.data_mut().expect("room")[0] = 1;
+            so.so_rcv.lock().sbappendstream(m);
+            assert_eq!(window(0), 0, "something to read first");
+            assert_eq!(window(300), 300);
         });
+        so.so_rcv.lock().sbdrop(1);
         assert_eq!(testinet::at_share(uid, false, |_| window(0)), 16384);
         testtcp::close(so, inp);
+    }
+
+    /// `lo0`, a listener of `port` and a connection to it, every socket counted for `c`, and
+    /// each step's answers taken with no timer: a program that only reads gets every byte that
+    /// another of the same user sent, although the two hold their share between them.
+    fn drains(mtu: u32, chunk: usize, uid: u32, port: u16) {
+        use crate::fs::nfs::testnfs::{self, abort, accept, lo_sin, name, settle};
+        use crate::net::socket::{
+            SocketRef, sobind, soclose, soconnect, socreate_for, solisten, solock, soreceive,
+            soreserve,
+        };
+        use sysdefs::net::socket::{MSG_DONTWAIT, SOCK_STREAM};
+        type N = testnfs::G;
+
+        let fx = testnfs::setup(0);
+        let mtu0 = fx.lo.if_mtu.get();
+        fx.lo.if_mtu.set(mtu);
+        let c = crate::proc::uid_counts::<N>(uid).expect("counts");
+        let make = || {
+            let inet = i32::from(AF_INET);
+            socreate_for(fx.user, inet, SOCK_STREAM, 0, Some(c.clone())).expect("a socket")
+        };
+        let read = |so: &SocketRef<N>| {
+            let mut uio = crate::fs::nfs::nfs_socket::count_uio::<N>(chunk, None);
+            let (mut m, mut flags) = (None, MSG_DONTWAIT);
+            soreceive(so, None, &mut uio, Some(&mut m), None, Some(&mut flags), 0).ok()?;
+            m.as_deref().map(crate::fs::nfs::nfsm_subs::test_bytes)
+        };
+        let l = make();
+        {
+            let mut w = solock(&l);
+            sobind(&l, &mut w, &name(&lo_sin(port)), fx.user).expect("the port");
+            solisten(&l, &mut w, 5).expect("listen");
+        }
+        let a = make();
+        soconnect(&a, &mut solock(&a), &name(&lo_sin(port))).expect("connect");
+        settle(fx.lo);
+        let b = accept(&l).expect("a connection");
+        soreserve(&a, 200_000, 16384).expect("a send buffer");
+
+        // Sent until both buffers are full: the reader has not begun.
+        let mut sent = std::vec::Vec::new();
+        for i in 0..100_000u32 / 1000 {
+            let part: std::vec::Vec<u8> = (0..1000).map(|j| (i * 7 + j) as u8).collect();
+            testnfs::send(&a, None, &part);
+            sent.extend_from_slice(&part);
+            settle(fx.lo);
+        }
+        assert!(a.so_snd.cc() > 40_000 && b.so_rcv.cc() > 0);
+        let held = c.sbmem.get();
+        assert_eq!(held, (a.so_snd.mbcnt() + b.so_rcv.mbcnt()) as i64);
+
+        // The user's other sockets take the rest of the share, and stay as they are.
+        let rest = crate::net::sockbuf::uid_share() + 1_000_000;
+        c.sbmem.add(rest);
+        let before = a.so_snd.cc();
+        testnfs::send(&a, None, b"refused");
+        assert_eq!(a.so_snd.cc(), before);
+
+        let mut got = std::vec::Vec::new();
+        while let Some(part) = read(&b) {
+            got.extend_from_slice(&part);
+            settle(fx.lo);
+        }
+        assert_eq!(got.len(), sent.len(), "mtu {mtu}, {chunk} at a time");
+        assert!(got == sent);
+        assert_eq!(c.sbmem.get(), rest, "and all of it given back");
+        c.sbmem.sub(rest);
+
+        // Within the share again, the connection goes on.
+        testnfs::send(&a, None, b"more");
+        settle(fx.lo);
+        assert_eq!(read(&b).as_deref(), Some(&b"more"[..]));
+        abort(&b);
+        settle(fx.lo);
+        let _ = soclose(&a, 0);
+        let _ = soclose(&l, 0);
+        settle(fx.lo);
+        drop((a, b, l));
+        fx.lo.if_mtu.set(mtu0);
+        assert_eq!(c.sbmem.get(), 0);
+    }
+
+    #[test]
+    fn a_user_over_their_share_reads_all_that_was_sent() {
+        for (i, (mtu, chunk)) in [(1500, 1 << 20), (1500, 700), (32768, 1 << 20), (32768, 700)]
+            .into_iter()
+            .enumerate()
+        {
+            drains(mtu, chunk, 64_070, 6000 + i as u16);
+        }
     }
 
     #[test]

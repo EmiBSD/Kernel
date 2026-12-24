@@ -246,7 +246,7 @@ use crate::net::rtable::{
     M_RTABLE, SaCopy, rtable_add, rtable_exists, rtable_getsource, rtable_l2, rtable_lookup,
     rtable_match, rtable_read, rtable_read_refcnt, rtable_satoplen, rtable_setsource, rtable_walk,
 };
-use crate::net::sockbuf::{SS_CANTRCVMORE, SS_ISCONNECTED};
+use crate::net::sockbuf::{RCV_LITTLE, SS_CANTRCVMORE, SS_ISCONNECTED};
 use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
     soreserve, sorwakeup,
@@ -958,7 +958,7 @@ fn rtm_sendup<G: ProcGlue>(
     };
 
     let mut rg = so.so_rcv.lock();
-    let send_desync = if rg.rcv_space() < (2 * MSIZE) as i64 {
+    let send_desync = if rg.rcv_space(RCV_LITTLE) < (2 * MSIZE) as i64 {
         drop(m);
         true
     } else {
@@ -3490,14 +3490,21 @@ mod tests {
         };
 
         let lost = ROUTECB_FLAG_DESYNC | ROUTECB_FLAG_FLUSH;
-        testinet::at_share(uid, true, |_| {
-            assert_eq!(sendup(&mut w), (Err(Errno::ENOBUFS), 0, lost));
+        let first = testinet::at_share(uid, true, |c| {
+            // An empty buffer takes a small one; the next finds it full.
+            let (r, cc, flags) = sendup(&mut w);
+            assert_eq!((r, flags), (Ok(()), 0));
+            assert!(cc > 0);
+            let one = c.sbmem.get();
+            assert_eq!(sendup(&mut w), (Err(Errno::ENOBUFS), cc, lost));
+            assert_eq!(c.sbmem.get(), one);
+            cc
         });
         // Within the share again, the retry tells the socket.
         rtm_senddesync(&so, rop.as_pin(), &mut w);
         assert_eq!(rop.state(&w).rop_flags, ROUTECB_FLAG_FLUSH);
         let told = so.so_rcv.cc();
-        assert!(told > 0, "RTM_DESYNC");
+        assert!(told > first, "RTM_DESYNC");
         testinet::at_share(uid, false, |c| {
             let over = c.sbmem.get() - crate::net::sockbuf::uid_share();
             assert_eq!(over, so.so_rcv.mbcnt() as i64, "counted for the user");
