@@ -12,8 +12,8 @@ with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
 two shims (`dev/rnd.rs`, `dev/cons.rs`).
 C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
-N9.0.1 to N9.0.3 (the preparation) are in. Next: N9's plan and the user's decisions on it (N9.0, the ABI's headers; the glue's
-bridges `ProcGlue`, `FileGlue`, `Devsw`). At most four agents at once (the user, 2026-12-24).
+N9.0.1 to N9.0.3 (the preparation) are in. Next: N9's slices (decision 74,
+ROADMAP): N9.0.4, N9.2, N9.5 and N9.10 first; N9.1 needs N9.7, N9.8 and N9.11. At most four agents at once (the user, 2026-12-24).
 Owed from N8: `tcpbench` through pf and the rows about +7 % with no reason found (N12); `main` is not pushed
 and N8 has no tag or pre-release: the user's.
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load;
