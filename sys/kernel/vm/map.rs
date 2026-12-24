@@ -10325,6 +10325,7 @@ pub(crate) mod tests {
         // copy-on-write takes page 0 out of every map; another thread touches it, and its fault
         // leaves the wiring to mlock, which has gone past. The page daemon could take the page.
         let _g = setup();
+        let _k = testutil::kernel_locked(); // the vnode's
         let _ = super::super::vnode::uvn_init();
         for replaced in [false, true] {
             let vm: &'static VmspaceRef =
@@ -10357,7 +10358,11 @@ pub(crate) mod tests {
                 (1, 1)
             );
             assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 2);
+            // What RLIMIT_MEMLOCK is held against: the fault that came in between entered its
+            // mapping as wired, for the entry was being wired.
+            assert_eq!(map.pmap().wired_count(), 2);
             uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+            assert_eq!(map.pmap().wired_count(), 0);
             assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
             uvm_unmap(map, va, va + len);
             uobj.detach();
