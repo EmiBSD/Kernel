@@ -551,7 +551,7 @@ fn tcp_setup_ack<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, tiflags: u8, m: Option<&Mb
 /// ACK's processing: a segment without its data would pass for a duplicate ACK there.
 ///
 /// Only a segment that brought data is answered: an ACK repeats the FIN of an end that has sent
-/// one, so two ends that answered each other's early FIN would never stop.
+/// one, so between two such ends the answer to an early FIN would be answered in its turn.
 fn tcp_input_cut<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, s: &mut TcpInputState) {
     if (s.tlen == 0 && s.tiflags & TH_FIN == 0) || tcps_havercvdfin(tp.st.t_state) {
         return;
@@ -5529,6 +5529,14 @@ mod tests {
         // An end with no data costs nothing, and is taken.
         assert_eq!(data(5010, TH_FIN, b""), (10, 5011));
         assert_eq!(peek(&inp, |st| st.t_state), TCPS_CLOSE_WAIT);
+        // In TIME_WAIT nothing is data any more, and nothing is asked for again.
+        testtcp::with_tp(&inp, |tp| {
+            tp.st.t_state = TCPS_TIME_WAIT;
+            ((), None)
+        });
+        let before = sent(d);
+        assert_eq!(data(5011, TH_PUSH, b"0123456789"), (10, 5011));
+        assert_eq!((sent(d), stat(C::TcpsRcvmemdrop) - mem), (before, 4));
         testtcp::close(so, inp);
         assert_eq!(rest(), 0);
     }

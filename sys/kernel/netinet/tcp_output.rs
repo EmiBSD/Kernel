@@ -2264,9 +2264,8 @@ mod tests {
             settle(lo);
         }
         for so in [a, b] {
-            for _ in 0..3 {
-                send(so, None, &[2; 1000]);
-            }
+            // Three whole segments, which Nagle does not keep back.
+            send(so, None, &[2; 3 * 1448]);
         }
         c.sbmem.add(past());
         if fin {
@@ -2275,15 +2274,18 @@ mod tests {
                 crate::net::socket::soshutdown(so, how).expect("the end");
             }
         }
-        // A few answers to the eight segments at most, and never an answer to an answer.
-        let una = [a, b].map(|so| Pair::tcb(so, |st| (st.snd_una, st.snd_max, st.rcv_nxt)));
-        t.exchange(40);
+        let una = [a, b].map(|so| {
+            Pair::tcb(so, |st| {
+                let flying = st.snd_max.wrapping_sub(st.snd_una);
+                assert_eq!(flying, 3 * 1448 + u32::from(fin), "all of it in flight");
+                st.snd_una
+            })
+        });
+        // Each end's data (one large segment over lo0) is answered; no FIN is, nor any answer.
+        assert_eq!(t.exchange(40), if fin { 6 } else { 4 });
         for so in [a, b] {
-            assert_eq!(
-                (so.so_rcv.cc(), so.so_snd.cc()),
-                (1000, 3000),
-                "nothing taken"
-            );
+            let held = (so.so_rcv.cc(), so.so_snd.cc());
+            assert_eq!(held, (1000, 3 * 1448), "nothing taken");
         }
 
         // Each one reads what it has, and gets what the other sends again: the other learns it,
@@ -2292,8 +2294,8 @@ mod tests {
             assert_eq!(Pair::read(rd, 1 << 20).map(|v| v.len()), Some(1000));
             assert!(Pair::wait(wr));
             t.exchange(40);
-            let now = Pair::tcb(wr, |st| st.snd_una).wrapping_sub(una[i].0);
-            assert!(now >= 1000, "{now} bytes of the other's taken");
+            let now = Pair::tcb(wr, |st| st.snd_una).wrapping_sub(una[i]);
+            assert!(now >= 1448, "{now} bytes of the other's taken");
             assert_eq!(rd.so_rcv.cc(), u64::from(now));
         }
         c.sbmem.sub(past());
