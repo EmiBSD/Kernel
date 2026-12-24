@@ -79,6 +79,8 @@
 //! object (`FileGlue::vnode_file`, N8 with `Data`), the device switch (`spec::Devsw`, N7).
 //!
 //! ## Deviations
+//! - `checkdirs` leaves the directories where they are when the new file system's root cannot
+//!   be read, where the C panics ("mount: lost mount"; docs/OPENBSD_BUGS.md, row 1074).
 //! - N4.2 (`kernel::proc::cred`): `access(2)`/`faccessat(2)` give the thread a placed copy of its
 //!   credentials with the real ids as effective ones (`CredRef::new`) for the check and put
 //!   the old ones back after, where the C `crdup`s and edits in place.
@@ -499,8 +501,13 @@ pub fn checkdirs<G: ProcGlue>(olddp: &'static Vnode<G>) {
     if olddp.usecount() == 1 {
         return;
     }
-    let Some(newdp) = olddp.mountedhere().and_then(|mp| VFS_ROOT(mp).ok()) else {
+    let Some(mp) = olddp.mountedhere() else {
         kpanic(format_args!("mount: lost mount"));
+    };
+    // No root directory (a disk error, a damaged file system): the C's panic. They stay on the
+    // covered directory, and a lookup from it finds the error (docs/OPENBSD_BUGS.md, row 1074).
+    let Ok(newdp) = VFS_ROOT(mp) else {
+        return;
     };
     {
         // The walk alone holds the kernel lock's reader: vrele and vput below may sleep, and
@@ -3733,6 +3740,28 @@ mod tests {
         // The mount's covered reference stays; the current directory's moved.
         assert_eq!(a.usecount(), a_uses);
         assert_eq!(crate::fs::mount::mountlist::<Pg>(false).count(), 2);
+    }
+
+    #[test]
+    fn a_mount_whose_root_cannot_be_read_leaves_the_directories() {
+        // docs/OPENBSD_BUGS.md, 1074.
+        let (_g, p) = test_thread();
+        let a = node(A);
+        on_allprocess(p);
+        assert_eq!(sys_chdir(p, path(b"/a")), Ok(()));
+        let a_uses = a.usecount();
+        testfs::set_root_error(Some(Errno::EIO));
+        let data = ubuf(0x900);
+        data.copyout_slice(&[0u8; TEST_DATASIZE]).unwrap();
+        let ty = up(2, b"testfs");
+        assert_eq!(sys_mount(p, ty, path(b"/a"), 0, data.addr()), Ok(()));
+        assert!(ptr::eq(p.fd().cdir().unwrap(), a));
+        assert_eq!(a.usecount(), a_uses + 1, "the mount's");
+        assert_eq!(sys_access(p, path(b"/a"), 0), Err(Errno::EIO));
+        testfs::set_root_error(None);
+        assert_eq!(sys_access(p, path(b"/a"), 0), Ok(()));
+        assert_eq!(sys_unmount(p, path(b"/a"), 0), Ok(()));
+        assert_eq!(a.usecount(), a_uses);
     }
 
     /// `unmount` (vfs_syscalls.c:357-399): suser first (:368); EINVAL for the root file

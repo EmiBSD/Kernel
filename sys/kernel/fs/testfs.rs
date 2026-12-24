@@ -242,6 +242,8 @@ std::thread_local! {
         const { RefCell::new(Vec::new()) };
     /// This thread's mount.
     static MP: RefCell<Option<&'static Mount<TestGlue>>> = const { RefCell::new(None) };
+    /// The error of this thread's `vfs_root`s ([`set_root_error`]).
+    static ROOT_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
     /// Whether this thread's `VOP_ACCESS` refuses ([`set_deny_access`]).
     static DENY_ACCESS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// The access modes `VOP_ACCESS` refuses ([`set_deny_mode`]).
@@ -505,6 +507,12 @@ pub fn last_close() -> Option<(bool, bool)> {
 /// This thread's last `VOP_WRITE` (taken): the bytes it was asked to write and its `ioflag`.
 pub fn last_write() -> Option<(usize, i32)> {
     LAST_WRITE.with(core::cell::Cell::take)
+}
+
+/// The error of this thread's `vfs_root`s from now on, or none (the default, which [`setup`]
+/// restores).
+pub fn set_root_error(e: Option<Errno>) {
+    ROOT_ERROR.with(|c| c.set(e));
 }
 
 /// Makes this thread's `VOP_ACCESS` refuse every request (`EACCES`), or allow it again (the
@@ -1561,6 +1569,9 @@ impl Vfs<TestGlue> for TestFs {
         super::subr::vflush(mp, None, flags)
     }
     fn root(&self, mp: &'static Mount<TestGlue>) -> Result<&'static Vnode<TestGlue>, Errno> {
+        if let Some(e) = ROOT_ERROR.with(core::cell::Cell::get) {
+            return Err(e);
+        }
         vget_node(mp, ROOT)
     }
     fn quotactl(
@@ -1941,6 +1952,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     NODES.with(|n| n.borrow_mut().clear());
     DENY_ACCESS.with(|d| d.set(false));
     DENY_MODE.with(|d| d.set(0));
+    ROOT_ERROR.with(|c| c.set(None));
     CONTENTS.with(|c| c.borrow_mut().clear());
     NODE_ATTR.with(|a| a.borrow_mut().clear());
     KEEP.with(|k| k.set(false));
