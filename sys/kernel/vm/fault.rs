@@ -192,7 +192,9 @@
 //!   72). While `uvm_map_pageable` is still faulting an entry in, another thread's fault on it
 //!   is an ordinary one ([`FaultMapGuard::wiring`]); and [`uvm_fault_unwire_locked`] passes a
 //!   page nobody has wired, which it meets when a sharer replaced one that was
-//!   (docs/OPENBSD_BUGS.md rows 1053 and 1056).
+//!   (docs/OPENBSD_BUGS.md row 1053). When a sharer does that while `uvm_map_pageable` is at
+//!   work, that function wires the pages that took their place at its end
+//!   ([`uvm_fault_wire_replaced`], row 1056).
 //!
 //! ## Redesign
 //! - LZ's `UvmFaultinfo { map: *const VmMap, entry: *const VmMapEntry, .. }` with
@@ -2574,6 +2576,26 @@ where
             // uvm_pageunwire's owner assertion then fails under DIAGNOSTIC, as the C's
             // KASSERT(uvm_page_owner_locked_p(pg, TRUE)) on such a page.
             uvm_pageunwire(pg, owner);
+        }
+    });
+}
+
+/// Wires the pages that the locked entries of `[start, end)` map and nobody has wired, once
+/// each: those that another thread's fault mapped while `uvm_map_pageable` was at work, in the
+/// place of a page it had wired already (docs/OPENBSD_BUGS.md row 1056). The map is locked for
+/// writing, `guard`.
+pub(super) fn uvm_fault_wire_replaced<G>(guard: &G, start: usize, end: usize)
+where
+    G: FaultMapGuard,
+    G::Map: FaultMap<Entry = G::Entry>,
+    G::Entry: FaultEntry<Object = <G::Map as FaultMap>::Object>,
+{
+    uvm_fault_mapped(guard, start, end, |_, _, page, _| {
+        if let Some((pg, owner)) = page
+            && pg.wire_count() == 0
+            && !matches!(owner, Owner::None)
+        {
+            uvm_pagewire(pg, owner);
         }
     });
 }

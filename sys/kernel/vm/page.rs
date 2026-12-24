@@ -1354,7 +1354,7 @@ pub fn uvm_pagealloc_pg(pg: &VmPage, owner: Owner<'_>, off: Voff) {
 /// `uvm_pglistalloc`: allocates the pages of `size` bytes (rounded to pages) within `low` to
 /// `high`, aligned to `alignment`, no segment crossing `boundary` (powers of two; 0: none), in
 /// at most `nsegs` segments, onto the tail of `rlist`. `flags`: `UVM_PLA_NOWAIT` or
-/// `UVM_PLA_WAITOK` (which fails with `ENOMEM` here, module deviations), `UVM_PLA_ZERO`.
+/// `UVM_PLA_WAITOK`, `UVM_PLA_ZERO`.
 #[allow(clippy::too_many_arguments, reason = "the C signature")]
 pub fn uvm_pglistalloc(
     size: usize,
@@ -1753,6 +1753,16 @@ pub fn uvm_pageunwire(pg: &VmPage, owner: Owner<'_>) {
     }
 }
 
+/// How many times [`uvm_pageunmap`] took the wirings off a page.
+static UNWIRED_BY_COPY: AtomicU32 = AtomicU32::new(0);
+
+/// A number that is another one once [`uvm_pageunmap`] has taken wirings off a page: `mlock`
+/// looks at it before and after its faults (docs/OPENBSD_BUGS.md row 1056). Whoever has had
+/// the lock of the page's owner since, or a lock that another took after it, sees it.
+pub(super) fn unwired_by_copy() -> u32 {
+    UNWIRED_BY_COPY.load(Mem::Relaxed)
+}
+
 /// `pmap_page_protect(pg, PROT_NONE)` of a page that another takes the place of in a shared
 /// amap: it leaves every map, and the wirings of the entries that mapped it go with their
 /// mappings. Each of those entries wires what it maps there next (`vm::fault`'s
@@ -1761,6 +1771,7 @@ pub fn uvm_pageunwire(pg: &VmPage, owner: Owner<'_>) {
 pub fn uvm_pageunmap(pg: &VmPage, owner: Owner<'_>) {
     hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
     if pg.wire_count() != 0 {
+        UNWIRED_BY_COPY.fetch_add(1, Mem::Relaxed);
         pg.set_wire_count(1);
         uvm_pageunwire(pg, owner);
     }
