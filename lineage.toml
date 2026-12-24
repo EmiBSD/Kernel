@@ -27251,6 +27251,10 @@ rust = "sys/bsd/benches/legacy_sched.rs"
 reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setrunqueue, remrunqueue, a sleep_setup and unsleep trip) over the host machine double and the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
+rust = "sys/bsd/benches/legacy_mem.rs"
+reason = "decision 43, N9.0.2: host microbenchmarks of bsd's pool(9) (plain, through the bridge, with an off-page header, with a per-CPU cache, at the hard limit, 64 items filled and drained), malloc(9) (a small block, a page, three pages), statclock through its dispatch and uiomove of 4 KiB, the \"before\" of N9.2, N9.3, N9.5 and N9.7, over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
 rust = "sys/kernel/benches/fs.rs"
 crate = "kernel"
 reason = "decision 43, N5.2: host microbenchmarks of the vnode layer on the kernel's shape, the op names of sys/benches/fs.rs (vref/vrele, vget/vput without a lock and over an rrwlock, vn_lock, vhold/vdrop, one VOP dispatch, getnewvnode's recycle, vfinddev, vnode_mtx and the free lists' lock) over the doubles and kernel::fs::testfs (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source; N5.3: the rows of names, files and record locks (namei of cached and uncached paths, a name cache hit and an entry that recycles the LRU head, lf_advlock set and clear, getcwd through the reverse cache, vn_open and vn_close, the name cache's lock) over a bench file system of its own, and proc.rs's recycling pool backend; N5.4: the system calls' rows (open.close, fstat, lseek, stat.3), the op names of sys/benches/fs.rs, over kernel::fs::syscalls with their paths in the double's user memory and a descriptor limit of 512; N8.9a: namei.unveil-3, unveil(2)'s checks of a lookup, over kernel::fs::testfs"
