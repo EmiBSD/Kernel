@@ -67,6 +67,8 @@
 //! less than the address of the first double indirect block to which they point.
 //!
 //! ## Deviations
+//! - An indirect block that the disk's end cuts is an `EIO`, where the C reads its pointers past
+//!   the buffer (docs/OPENBSD_BUGS.md, row 1046).
 //! - `ufs_bmaparray` and `ufs_getlbns` take the `struct indir` array as a slice and its count
 //!   as `Option<&mut i32>` (the C's NULL `ap`/`nump` is `None`); the block pointers in an
 //!   indirect block are read at their index in the buffer's bytes (`inode.rs`,
@@ -248,6 +250,11 @@ fn bmaparray<G: ProcGlue>(
                 return Err(e);
             }
             t = back;
+        }
+        // An indirect block that the disk's end cuts.
+        if t.bytes().len() < mp.iosize() as usize {
+            brelse(t);
+            return Err(Errno::EIO);
         }
 
         let data = t.data();

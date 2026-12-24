@@ -65,6 +65,9 @@
 //! LZ: sys/ufs/ffs/ffs_balloc.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - The buffer the C returns in `*bpp` is the result: every caller asks for it
 //!   (`UFS_BUF_ALLOC` always passes a `bpp`: ufs_lookup.c, ufs_vnops.c, ffs_inode.c,
 //!   ffs_vnops.c), so the C's `bpp == NULL` branches have no caller and the block is always
@@ -102,7 +105,8 @@ use super::fs::{blkoff, blksize, fragroundup, fsbtodb, lblkno, lblktosize};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
 use crate::fs::bio::{
-    bawrite, bdwrite, bread, bread_or_release, brelse, btodb, buf_adjcnt, bwrite,
+    bawrite, bdwrite, bread_or_release, bread_whole, bread_whole_or_release, brelse, btodb,
+    buf_adjcnt, bwrite,
 };
 use crate::fs::buf::{B_CLRBUF, B_SYNC, BufRef};
 #[cfg(feature = "ffs2")]
@@ -188,7 +192,7 @@ fn balloc_direct<G: ProcGlue>(
     if nb != 0 && ip.dip_size() as Off >= lblktosize(fs, lbn + 1) {
         // The block is an already-allocated direct block and the file already extends past
         // this block, thus this must be a whole block. Just read the block.
-        return Some(bread_or_release(&vp.bufs, lbn, bsize));
+        return Some(bread_whole_or_release(&vp.bufs, lbn, bsize));
     }
     let (t, newb) = if nb != 0 {
         // Consider need to reallocate a fragment.
@@ -303,7 +307,7 @@ pub fn ffs1_balloc<G: ProcGlue>(
         // Fetch through the indirect blocks, allocating as necessary.
         let mut i = 1usize;
         let mut bp = loop {
-            let mut bp = match bread_or_release(&vp.bufs, indirs[i].in_lbn, bsize) {
+            let mut bp = match bread_whole_or_release(&vp.bufs, indirs[i].in_lbn, bsize) {
                 Ok(t) => t,
                 Err(e) => break 'fail e,
             };
@@ -371,7 +375,7 @@ pub fn ffs1_balloc<G: ProcGlue>(
         }
         brelse(bp);
         let nbp = if flags & B_CLRBUF != 0 {
-            match bread_or_release(&vp.bufs, lbn, bsize) {
+            match bread_whole_or_release(&vp.bufs, lbn, bsize) {
                 Ok(t) => t,
                 Err(e) => break 'fail e,
             }
@@ -405,7 +409,7 @@ pub fn ffs1_balloc<G: ProcGlue>(
     if let Some(k) = allocib {
         ip.dip_set_ib(k, 0);
     } else if unwindidx >= 0 {
-        let (mut bp, r) = bread(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
+        let (mut bp, r) = bread_whole(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
         if let Err(r) = r {
             kpanic(format_args!(
                 "Could not unwind indirect block, error {}",
@@ -506,7 +510,7 @@ pub fn ffs2_balloc<G: ProcGlue>(
         // Fetch through the indirect blocks, allocating as necessary.
         let mut i = 1usize;
         let mut bp = loop {
-            let mut bp = match bread_or_release(&vp.bufs, indirs[i].in_lbn, bsize) {
+            let mut bp = match bread_whole_or_release(&vp.bufs, indirs[i].in_lbn, bsize) {
                 Ok(t) => t,
                 Err(e) => break 'fail e,
             };
@@ -594,7 +598,7 @@ pub fn ffs2_balloc<G: ProcGlue>(
         brelse(bp);
 
         let nbp = if flags & B_CLRBUF != 0 {
-            match bread_or_release(&vp.bufs, lbn, bsize) {
+            match bread_whole_or_release(&vp.bufs, lbn, bsize) {
                 Ok(t) => t,
                 Err(e) => break 'fail e,
             }
@@ -658,7 +662,7 @@ pub fn ffs2_balloc<G: ProcGlue>(
             }
             ip.set_flag(IN_CHANGE | IN_UPDATE);
         } else {
-            let (mut bp, r) = bread(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
+            let (mut bp, r) = bread_whole(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
             if r.is_err() {
                 kpanic(format_args!("ffs2_balloc: unwind failed"));
             }
@@ -712,6 +716,7 @@ pub fn ffs_balloc<G: ProcGlue>(
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use crate::fs::bio::bread;
     use std::assert_eq;
 
     use super::super::fs::{Superblock, cgdmin, dbtofsb};

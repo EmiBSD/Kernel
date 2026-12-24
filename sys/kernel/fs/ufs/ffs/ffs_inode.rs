@@ -55,6 +55,9 @@
 //! LZ: sys/ufs/ffs/ffs_inode.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - The dinode copies between the inode and its block go through `inode.rs`'s
 //!   `set_dinode1_at` (FFS1) and `set_dinode2_at` (FFS2); the block pointers in an indirect
 //!   block are read and written at their index in the bytes (`BAP`/`BAP_ASSIGN`).
@@ -87,7 +90,7 @@ use super::fs::{
 use crate::assert::kpanic;
 use crate::fs::bio::bwrite;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{BCSTATS, bawrite, bdwrite, biowait, bread, brelse, btodb, buf_adjcnt};
+use crate::fs::bio::{BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, btodb, buf_adjcnt};
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_READ, B_SYNC};
 use crate::fs::getcwd::M_TEMP;
 use crate::fs::subr::vinvalbuf;
@@ -140,7 +143,7 @@ pub fn ffs_update<G: ProcGlue>(ip: &Inode<G>, waitfor: i32) -> Result<(), Errno>
         din.set::<u16>(off + 2, ip.dip_gid() as u16);
     }
 
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, ino_to_fsba(fs, ip.i_number)),
         fs.fs_bsize(),
@@ -510,6 +513,12 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
             *countp = 0;
             return Err(e);
         }
+    }
+    // An indirect block that the disk's end cuts.
+    if t.bytes().len() < bsize as usize {
+        brelse(t);
+        *countp = 0;
+        return Err(Errno::EIO);
     }
 
     // The block pointers: the buffer's, or a copy of them once the buffer is written.

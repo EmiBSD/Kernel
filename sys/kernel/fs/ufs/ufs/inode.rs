@@ -172,7 +172,8 @@ use sysdefs::base::types::{Daddr, Dev, Mode, Off};
 use sysdefs::fs::mount::{Fid, MNT_ASYNC};
 
 use super::dinode::{
-    MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, Ufs1Dinode, Ufs2Dinode, Ufsino,
+    IFDIR, IFMT, MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, Ufs1Dinode, Ufs2Dinode,
+    Ufsino,
 };
 use super::dirhash::Dirhash;
 use super::quota::MAXQUOTAS;
@@ -822,7 +823,7 @@ impl<G: ProcGlue> Inode<G> {
     /// `is_sequential(ip->i_ump, a, b)`: whether `b` follows `a` on the disk.
     #[inline]
     pub fn is_sequential(&self, a: Daddr, b: Daddr) -> bool {
-        b == a + self.seqinc as Daddr
+        b == a.wrapping_add(self.seqinc as Daddr)
     }
 
     /// `ip->i_vtbl`.
@@ -1183,6 +1184,18 @@ pub fn vtoi<G: ProcGlue>(vp: &Vnode<G>) -> InodeRef<G> {
         Some(Some(ip)) => ip,
         _ => kpanic(format_args!("VTOI: vnode {vp:p} has no inode")),
     }
+}
+
+/// Whether an inode of the mode `mode`, as the disk has it, can be of `size` bytes: what an
+/// `off_t` counts, and a `doff_t` for a directory (docs/OPENBSD_BUGS.md, row 1046). An inode
+/// with no mode is free, whatever its size says.
+pub fn size_counts(mode: u32, size: u64) -> bool {
+    let most = if mode & IFMT == IFDIR {
+        i32::MAX as u64
+    } else {
+        i64::MAX as u64
+    };
+    mode == 0 || size <= most
 }
 
 /// `DOINGASYNC(vp)`: the file system is mounted `MNT_ASYNC`.

@@ -1055,6 +1055,22 @@ pub fn disk_strategy(mut t: BufRef) {
         biodone(t);
         return;
     }
+    // The disk's end, as `bounds_check_with_label` has it.
+    let blkno = t.buf().blkno();
+    let blocks = DISK.with(|d| d.borrow().len() / DEV_BSIZE) as Daddr;
+    if !(0..blocks).contains(&blkno) {
+        if blkno != blocks {
+            t.buf().set_error(Some(Errno::EINVAL));
+            t.buf().set(B_ERROR);
+        }
+        t.buf().set_resid(t.buf().bcount() as usize);
+        biodone(t);
+        return;
+    }
+    let left = (blocks - blkno) * DEV_BSIZE as i64;
+    if t.buf().bcount() > left {
+        t.buf().set_bcount(left);
+    }
     {
         let at = t.buf().blkno() as usize * DEV_BSIZE;
         let n = t.buf().bcount() as usize;
@@ -1067,6 +1083,308 @@ pub fn disk_strategy(mut t: BufRef) {
         }
     }
     biodone(t);
+}
+
+/// Crafted disks (docs/OPENBSD_BUGS.md, row 1046): a file system with one number of its
+/// structures changed is mounted and used through the system calls, which may all fail and
+/// must not panic. ffs's and ext2fs's tests share it.
+pub mod crafted {
+    use core::pin::Pin;
+    use std::string::{String, ToString};
+    use std::sync::{Mutex, PoisonError};
+    use std::{assert_eq, eprintln, format, println};
+
+    use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
+    use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE};
+
+    use super::*;
+    use crate::file::descrip::{sys_close, sys_read, sys_write};
+    use crate::fs::syscalls::{
+        sys_fsync, sys_getdents, sys_mkdir, sys_open, sys_readlink, sys_rename, sys_rmdir,
+        sys_symlink, sys_sync, sys_truncate, sys_unlink,
+    };
+    use crate::fs::testfs::{UBUF, UBUF_LEN, up};
+    use crate::time::clock::Timespec;
+
+    /// The file system the disks are of.
+    #[derive(Clone, Copy)]
+    pub struct Kind {
+        /// The fixture's `attach`.
+        pub attach: fn(Vec<u8>) -> (MutexGuard<'static, ()>, &'static Thread<TestGlue>),
+        /// The fixture's mount, with these flags.
+        pub mount: fn(&'static Thread<TestGlue>, i32) -> Result<&'static Mount<TestGlue>, Errno>,
+    }
+
+    /// A change of the disk: its name, and the bytes at an offset.
+    pub struct Edit {
+        /// What it changes, to what.
+        pub what: String,
+        /// Where.
+        pub at: usize,
+        /// The bytes there.
+        pub bytes: Vec<u8>,
+    }
+
+    /// The lengths of the symbolic links [`prepare`] makes: in the inode of both FFS formats,
+    /// of FFS2 alone, of none.
+    const LINKS: [usize; 5] = [5, 59, 61, 119, 200];
+
+    /// The symbolic link of `n` bytes.
+    fn link(n: usize) -> String {
+        format!("/link{n}")
+    }
+
+    /// The clock set to 2023, under its tests' lock, which is taken before the memory's: ext2fs
+    /// marks a deleted inode by the time, and the epoch is no mark.
+    fn clock() -> MutexGuard<'static, ()> {
+        let g = crate::time::tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        crate::testutil::install();
+        crate::time::tc::tc_setrealtimeclock(&Timespec::new(1_700_000_000, 0));
+        g
+    }
+
+    /// `img` with what the edits' uses look at: symbolic links, a directory with a file, a
+    /// file that has an indirect block.
+    pub fn prepare(kind: Kind, img: Vec<u8>) -> Vec<u8> {
+        let _clock = clock();
+        let (_g, p) = (kind.attach)(img);
+        let mp = match (kind.mount)(p, 0) {
+            Ok(mp) => mp,
+            Err(e) => std::panic!("prepare: {e:?}"),
+        };
+        make_root(p, mp);
+        for n in LINKS {
+            let to = "x".repeat(n);
+            sys_symlink(p, up(0, to.as_bytes()), up(1, link(n).as_bytes())).unwrap();
+        }
+        sys_mkdir(p, up(0, b"/dir"), 0o755).unwrap();
+        write(p, b"/dir/old", 100).unwrap();
+        write(p, b"/old", 60_000).unwrap();
+        sys_sync(p).unwrap();
+        unmount_root(p, mp);
+        disk()
+    }
+
+    /// At most 64 buffers of the file at `name`.
+    fn read(p: &Thread<TestGlue>, name: &[u8]) -> Result<(), Errno> {
+        let fd = sys_open(p, up(0, name), O_RDONLY, 0)?;
+        for _ in 0..64 {
+            if !sys_read(p, fd, UBUF, UBUF_LEN).is_ok_and(|n| n > 0) {
+                break;
+            }
+        }
+        sys_close(p, fd)
+    }
+
+    /// At most 64 buffers of the directory at `name`.
+    fn list(p: &Thread<TestGlue>, name: &[u8]) -> Result<(), Errno> {
+        let fd = sys_open(p, up(0, name), O_RDONLY, 0)?;
+        for _ in 0..64 {
+            if !sys_getdents(p, fd, UBUF, UBUF_LEN).is_ok_and(|n| n > 0) {
+                break;
+            }
+        }
+        sys_close(p, fd)
+    }
+
+    /// `len` bytes written at the start of the file at `name`, made if there is none.
+    fn write(p: &Thread<TestGlue>, name: &[u8], len: usize) -> Result<(), Errno> {
+        let fd = sys_open(p, up(0, name), O_RDWR | O_CREAT, 0o644)?;
+        let mut left = len;
+        let mut r = Ok(());
+        while left > 0 {
+            let n = left.min(UBUF_LEN);
+            r = sys_write(p, fd, UBUF, n).map(|_| ());
+            if r.is_err() {
+                break;
+            }
+            left -= n;
+        }
+        let _ = sys_fsync(p, fd);
+        let _ = sys_close(p, fd);
+        r
+    }
+
+    /// Looks up, lists, reads, creates, writes, renames, cuts and frees: every result is as
+    /// good as another.
+    fn use_it(p: &'static Thread<TestGlue>, files: &[&[u8]]) {
+        let _ = list(p, b"/");
+        let _ = list(p, b"/dir");
+        for f in files {
+            let _ = read(p, f);
+        }
+        let _ = read(p, b"/dir/old");
+        let _ = read(p, b"/old");
+        for n in LINKS {
+            let _ = sys_readlink(p, up(0, link(n).as_bytes()), UBUF, 256);
+        }
+        let _ = write(p, b"/new", 20_000);
+        let _ = write(p, b"/dir/new", 700);
+        let _ = write(p, b"/old", 3000);
+        for n in LINKS {
+            let _ = sys_symlink(p, up(0, "y".repeat(n).as_bytes()), up(1, b"/dir/link"));
+            let _ = sys_readlink(p, up(0, b"/dir/link"), UBUF, 256);
+            let _ = sys_unlink(p, up(0, b"/dir/link"));
+            let _ = sys_unlink(p, up(0, link(n).as_bytes()));
+        }
+        let _ = sys_mkdir(p, up(0, b"/dir/sub"), 0o755);
+        let _ = sys_mkdir(p, up(0, b"/top"), 0o755);
+        let _ = sys_rename(p, up(0, b"/new"), up(1, b"/dir/sub/new"));
+        let _ = sys_truncate(Pin::static_ref(p), up(0, b"/old"), 1500);
+        let _ = sys_unlink(p, up(0, b"/dir/sub/new"));
+        let _ = sys_rmdir(p, up(0, b"/dir/sub"));
+        for f in files {
+            let _ = sys_unlink(p, up(0, f));
+        }
+        let _ = sys_unlink(p, up(0, b"/old"));
+        let _ = sys_sync(p);
+    }
+
+    /// The disk mounted with the flags `flags`, used and unmounted by force; the mount's
+    /// error.
+    pub fn mount_and_use(
+        kind: Kind,
+        p: &'static Thread<TestGlue>,
+        flags: i32,
+        files: &[&[u8]],
+    ) -> Result<(), Errno> {
+        let mp = (kind.mount)(p, flags)?;
+        let root = VFS_ROOT(mp).map(vput);
+        if root.is_ok() {
+            make_root(p, mp);
+            use_it(p, files);
+            if let Some(cdir) = p.fd().replace_cdir(None) {
+                vrele(cdir);
+            }
+            if let Some(vp) = rootvnode::<TestGlue>() {
+                set_rootvnode::<TestGlue>(None);
+                vrele(vp);
+            }
+        } else {
+            mountlist_insert_tail(mp);
+        }
+        vfs_busy(mp, VB_WRITE | VB_WAIT).unwrap();
+        // What a disk that lost its end cannot take is lost with it (`MNT_DOOMED`).
+        let _ = dounmount(mp, MNT_FORCE | MNT_DOOMED, p);
+        root
+    }
+
+    /// What the C itself says of a disk whose contents contradict each other, when it writes
+    /// to it (docs/OPENBSD_BUGS.md, row 1070, open): its own checks, before any harm.
+    pub const CONTRADICTIONS: &[&str] = &[
+        "map corrupted",
+        "dup alloc",
+        "freeing free",
+        "ifree: range",
+        "ffs_write: type 0",
+    ];
+
+    /// The [`CONTRADICTIONS`] of an inode's own numbers. The last is the C's wait for a free
+    /// inode that a directory names, for ever: here there is no thread to yield.
+    pub const INODE_CONTRADICTIONS: &[&str] = &[
+        "dup alloc",
+        "freeing free",
+        "ifree: range",
+        "ffs_blkfree: bad size",
+        "bad dir",
+        "ffs_write: type",
+        "ext2fs_write: type",
+        "curproc: no thread runs on this CPU",
+    ];
+
+    /// Each edit of `disk` mounted with the flags `flags` and used; how many mounts were
+    /// refused. Fails with the name of every edit that panics, but for the panics in `known`.
+    pub fn sweep(
+        kind: Kind,
+        flags: i32,
+        files: &'static [&'static [u8]],
+        disk: &[u8],
+        edits: &[Edit],
+        known: &[&str],
+    ) -> usize {
+        let _clock = clock();
+        let at = Mutex::new((0usize, 0usize));
+        let (mut bad, mut contradictions) = (Vec::new(), 0);
+        {
+            let (_g, p) = (kind.attach)(disk.to_vec());
+            assert_eq!(mount_and_use(kind, p, flags, files), Ok(()), "as it was");
+        }
+        while at.lock().unwrap().0 < edits.len() {
+            let from = at.lock().unwrap().0;
+            // A thread of its own: an edit that panics leaves this one's memory.
+            let r = std::thread::scope(|s| {
+                s.spawn(|| {
+                    let (_g, p) = (kind.attach)(disk.to_vec());
+                    for (i, e) in edits.iter().enumerate().skip(from) {
+                        at.lock().unwrap().0 = i;
+                        let mut img = disk.to_vec();
+                        img[e.at..e.at + e.bytes.len()].copy_from_slice(&e.bytes);
+                        set_disk(img);
+                        let r = mount_and_use(kind, p, flags, files);
+                        at.lock().unwrap().1 += usize::from(r.is_err());
+                    }
+                    at.lock().unwrap().0 = edits.len() - 1;
+                })
+                .join()
+            });
+            let mut at = at.lock().unwrap();
+            if let Err(e) = r {
+                let e = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or(e.downcast_ref::<&str>().map(ToString::to_string));
+                let e = e.unwrap_or_default();
+                eprintln!("{}: {e}", edits[at.0].what);
+                if known.iter().any(|c| e.contains(c)) {
+                    contradictions += 1;
+                } else {
+                    bad.push(edits[at.0].what.clone());
+                }
+            }
+            at.0 += 1;
+        }
+        assert!(bad.is_empty(), "{} edits panic: {bad:?}", bad.len());
+        let refused = at.into_inner().unwrap().1;
+        println!(
+            "{} edits, {refused} mounts refused, {contradictions} contradictions",
+            edits.len()
+        );
+        refused
+    }
+
+    /// `word`, a 32-bit member called `what` at `at`, changed to each number that a check or
+    /// its absence can turn on.
+    pub fn words(what: &str, at: usize, word: u32, edits: &mut Vec<Edit>) {
+        let mut seen = vec![word];
+        for v in [
+            0,
+            1,
+            2,
+            7,
+            u32::MAX,
+            i32::MAX as u32,
+            1 << 31,
+            1 << 16,
+            0x0101_0101,
+            word.wrapping_add(1),
+            word.wrapping_sub(1),
+            word.wrapping_mul(2),
+            word / 2,
+            word.wrapping_neg(),
+        ] {
+            if seen.contains(&v) {
+                continue;
+            }
+            seen.push(v);
+            edits.push(Edit {
+                what: format!("{what} {word:#x} -> {v:#x}"),
+                at,
+                bytes: v.to_ne_bytes().to_vec(),
+            });
+        }
+    }
 }
 
 /// A new regular file in the root directory's group: an inode of `ffs_inode_alloc` made

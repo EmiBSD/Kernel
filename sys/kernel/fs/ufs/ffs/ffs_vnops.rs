@@ -57,6 +57,8 @@
 //! LZ: sys/ufs/ffs/ffs_vnops.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - A block that the disk's end cuts is read as far as its buffer goes, where the C copies out
+//!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
 //! - `option FIFO` is in GENERIC but `miscfs/fifofs` is not ported: `ffs_fifovops` and
 //!   `ffsfifo_reclaim` come with it, and `ffs_vinit` refuses fifos meanwhile
 //!   (`ffs_subr.rs`).
@@ -199,7 +201,7 @@ pub fn ffs_read<G: ProcGlue>(
         }
         let lbn = lblkno(fs, uio.uio_offset);
         let nextlbn = lbn + 1;
-        let mut size = i64::from(fs.fs_bsize()); // WAS blksize(fs, ip, lbn);
+        let size = i64::from(fs.fs_bsize()); // WAS blksize(fs, ip, lbn);
         let blkoffset = blkoff(fs, uio.uio_offset);
         let mut xfersize = i64::from(fs.fs_bsize()) - blkoffset;
         if (uio.uio_resid as i64) < xfersize {
@@ -229,7 +231,9 @@ pub fn ffs_read<G: ProcGlue>(
         // We should only get non-zero b_resid when an I/O error has occurred, which should
         // cause us to break above. However, if the short read did not cause an error, then
         // we want to ensure that we do not uiomove bad or uninitialized data.
-        size -= t.buf().resid() as i64;
+        // The bytes that are there past the offset: the disk's end cuts a block that lies
+        // across it, whose buffer is then shorter than the block (row 1046).
+        let size = (t.bytes().len() as i64 - t.buf().resid() as i64 - blkoffset).max(0);
         if size < xfersize {
             if size == 0 {
                 brelse(t);

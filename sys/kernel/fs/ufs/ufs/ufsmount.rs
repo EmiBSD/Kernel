@@ -55,6 +55,8 @@
 //! LZ: sys/ufs/ufs/ufsmount.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - [`UfsmntHold`] has no counterpart in the C: the mounts' arrays whose sizes the disk gives
+//!   take at most half of `malloc(9)`'s arena together (docs/OPENBSD_BUGS.md, row 1046).
 //! - `ufsmount_u` (the super-block pointer of FFS or EXT2FS): FFS's is the structure's own
 //!   since N5.5b1, a `Superblock` (`fs::ufs::ffs::fs`) set once by the kernel's `ffs_mountfs`
 //!   ([`Ufsmount::um_fs`], [`Ufsmount::set_um_fs`]), held inline as the C holds the pointer;
@@ -107,12 +109,13 @@
 //!   checks the variant where it checked the slot (one compare more), `um_e2fs()` the other
 //!   way; the variant is the check of `um_fstype` the C leaves to its callers.
 
-use core::sync::atomic::{AtomicI64, AtomicU8};
+use core::sync::atomic::{AtomicI64, AtomicU8, AtomicUsize, Ordering};
 
 use hal::ds::link::Link;
-use hal::mem::malloc::{M_WAITOK, MArc};
+use hal::mem::malloc::{M_WAITOK, MArc, nkmempages};
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::ReadMostly;
+use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Daddr;
 
@@ -283,6 +286,51 @@ pub fn ufsmnt_fits(bytes: usize, nkmempages: i32) -> bool {
     arena == 0 || bytes < arena / 10 * 6
 }
 
+/// Bytes that every UFS mount's super-block, summaries and group descriptors hold together
+/// ([`UfsmntHold`]).
+static UFSMNT_HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// The part of `M_UFSMNT` that a mount's super-block, summaries and group descriptors take,
+/// whose sizes the disk names, held for as long as they are (docs/OPENBSD_BUGS.md, row 1046).
+/// `malloc(9)` lets a type hold six tenths of its arena (`kmeminit`'s `ks_limit`), and one that
+/// holds more makes the type's next request sleep until something is freed, which a mount
+/// never sees. So the mounts together take at most half of the arena, and what is left over is
+/// for the type's other requests, whose sizes are the kernel's own.
+pub struct UfsmntHold(usize);
+
+impl UfsmntHold {
+    /// Room for these pieces, each counted in whole pages; `ENOMEM` when the mounts would hold
+    /// too much.
+    pub fn new(pieces: &[usize]) -> Result<Self, Errno> {
+        let bytes = pieces.iter().try_fold(0usize, |sum, n| {
+            sum.checked_add(n.checked_next_multiple_of(PAGE_SIZE)?)
+        });
+        match bytes {
+            Some(n) if ufsmnt_reserve(&UFSMNT_HELD, n, nkmempages()) => Ok(Self(n)),
+            _ => Err(Errno::ENOMEM),
+        }
+    }
+}
+
+impl Drop for UfsmntHold {
+    fn drop(&mut self) {
+        UFSMNT_HELD.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// `held` with `bytes` more, if that is at most half of an arena of `nkmempages` pages. No
+/// arena (a host test's) sets no limit.
+fn ufsmnt_reserve(held: &AtomicUsize, bytes: usize, nkmempages: i32) -> bool {
+    let most = match usize::try_from(nkmempages) {
+        Ok(n) if n > 0 => n * PAGE_SIZE / 2,
+        _ => usize::MAX,
+    };
+    held.try_update(Ordering::Relaxed, Ordering::Relaxed, |h| {
+        h.checked_add(bytes).filter(|&h| h <= most)
+    })
+    .is_ok()
+}
+
 /// `UM_UFS1`: filesystem type.
 pub const UM_UFS1: u64 = 1;
 /// `UM_UFS2`.
@@ -317,7 +365,7 @@ pub fn blkptrtodb<G: ProcGlue>(ump: &Ufsmount<G>, b: Daddr) -> Daddr {
 
 /// `is_sequential(ump, a, b)`: whether `b` follows `a` on the disk.
 pub fn is_sequential<G: ProcGlue>(ump: &Ufsmount<G>, a: Daddr, b: Daddr) -> bool {
-    b == a + ump.um_seqinc.get() as Daddr
+    b == a.wrapping_add(ump.um_seqinc.get() as Daddr)
 }
 
 // EXT2FS's in-core super-block is no larger than FFS's, so `ufsmount_u` costs an FFS mount
@@ -333,21 +381,39 @@ mod tests {
     use crate::fs::testfs::TestGlue;
 
     #[test]
-    fn a_mount_asks_for_less_than_its_type_may_hold() {
+    fn the_mounts_together_hold_at_most_half_of_the_arena() {
         let page = PAGE_SIZE;
-        for (bytes, nkmempages, fits) in [
-            (5 * page, 10, true),
-            (6 * page - 1, 10, true),
-            (6 * page, 10, false),
-            (usize::MAX, 10, false),
-            (usize::MAX, 0, true),
-        ] {
-            assert_eq!(
-                ufsmnt_fits(bytes, nkmempages),
-                fits,
-                "{bytes} of {nkmempages}"
-            );
-        }
+        let held = AtomicUsize::new(0);
+        // 10 pages: two crafted disks of 40 % each cannot both be in core (row 1046).
+        assert!(ufsmnt_reserve(&held, 4 * page, 10));
+        assert!(!ufsmnt_reserve(&held, 4 * page, 10));
+        assert_eq!(
+            held.load(Ordering::Relaxed),
+            4 * page,
+            "a refusal holds nothing"
+        );
+        assert!(ufsmnt_reserve(&held, page, 10), "exactly half");
+        assert!(!ufsmnt_reserve(&held, 1, 10));
+        assert!(!ufsmnt_reserve(&held, usize::MAX, 10));
+        assert!(!ufsmnt_reserve(&held, usize::MAX, 0));
+        assert!(ufsmnt_reserve(&held, 1 << 40, 0), "no arena, no limit");
+    }
+
+    #[test]
+    fn what_a_mount_held_comes_back() {
+        // Under the lock of every test that mounts one: the count is the process's.
+        let _g = crate::testutil::memory();
+        let held = || UFSMNT_HELD.load(Ordering::Relaxed);
+        let before = held();
+        let h = UfsmntHold::new(&[1, PAGE_SIZE, PAGE_SIZE + 1]).unwrap();
+        assert_eq!(held(), before + 4 * PAGE_SIZE, "whole pages");
+        assert_eq!(UfsmntHold::new(&[usize::MAX]).err(), Some(Errno::ENOMEM));
+        assert_eq!(
+            UfsmntHold::new(&[usize::MAX / 2, usize::MAX / 2 + 2]).err(),
+            Some(Errno::ENOMEM)
+        );
+        drop(h);
+        assert_eq!(held(), before);
     }
 
     #[test]

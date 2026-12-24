@@ -82,11 +82,13 @@
 //!   held in `struct fs`'s size, as LZ held it; the C's copy would end inside the structure.
 //!   A mount refuses one before (`ffs_validate`, row 1046).
 //! - The memory whose size the super-block gives is asked for with `M_CANFAIL`
-//!   (docs/OPENBSD_BUGS.md, row 1046): more than `malloc(9)` gives in one piece, or than its
-//!   type may hold, is `ENOMEM` for the mount ([`Superblock::new`],
+//!   (docs/OPENBSD_BUGS.md, row 1046): more than `malloc(9)` gives in one piece, or than the
+//!   mounts may hold together (`UfsmntHold`), is `ENOMEM` for the mount ([`Superblock::new`],
 //!   [`Superblock::contigdirs_alloc`]), where the C panics ("allocation too large", "out of
 //!   space in kmem_map") or sleeps; and no fragment size is `EINVAL`, where the C divides by
 //!   zero. `ffs_validate` refuses the sizes that are not what the file system's groups need.
+//! - [`CgView::cg_fits`] has no counterpart in the C, which follows a cylinder group's offsets
+//!   wherever they lead (row 1046); [`freespace`] computes modulo 2^64, whatever the counts.
 //! - The summary area is `fs_cssize` rounded up to whole fragments, where the C `malloc`s
 //!   `fs_cssize` bytes exactly (ffs_vfsops.c:734-738) and then reads whole fragments into
 //!   them (:740-748), past the block when `fs_cssize` is not a multiple of `fs_fsize`. So the
@@ -131,7 +133,7 @@
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 
-use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray, nkmempages};
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::slot::ReadMostly;
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
@@ -144,7 +146,7 @@ use crate::fs::ufs::ufs::dinode::{NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{
     DinField, Inode, words_get, words_read_bytes, words_set, words_write_bytes,
 };
-use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, ufsmnt_fits};
+use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, UfsmntHold};
 use crate::proc::ProcGlue;
 
 pub use super::ffs_tables::{AROUND, FRAGTBL, INSIDE};
@@ -602,6 +604,8 @@ pub struct Superblock {
     /// `fs_contigdirs`: `fs_ncg` counters of `malloc(M_UFSMNT)` on a read-write mount, none
     /// on a read-only one; replaced by a mount update between the two.
     contigdirs: ReadMostly<Option<MArray<AtomicU8>>>,
+    /// The three arrays' part of what the mounts may hold (after them: they go first).
+    _held: UfsmntHold,
 }
 
 impl Superblock {
@@ -634,10 +638,7 @@ impl Superblock {
         let ncsum = csbytes.div_ceil(4);
         let nmaxcluster = if contigsumsize > 0 { ncg } else { 0 };
         // With the copy and fs_contigdirs, which a read-write mount asks for after this.
-        let all = n * 8 + (ncsum + nmaxcluster) * 4 + ncg;
-        if !ufsmnt_fits(all, nkmempages()) {
-            return Err(Errno::ENOMEM);
-        }
+        let held = UfsmntHold::new(&[n * 8, (ncsum + nmaxcluster) * 4, ncg])?;
         let init = |i: usize| AtomicI32::new(if i < ncsum { 0 } else { contigsumsize });
         let flags = M_WAITOK | M_CANFAIL;
         let space = MArray::new(M_UFSMNT, flags, ncsum + nmaxcluster, init).ok_or(Errno::ENOMEM)?;
@@ -647,6 +648,7 @@ impl Superblock {
             ncsum,
             nmaxcluster,
             contigdirs: ReadMostly::new(None),
+            _held: held,
         };
         // fs->fs_csp = space; fs->fs_maxcluster = lp: in-core addresses, 0 here.
         fs.set_fs_csp(0);
@@ -1200,6 +1202,81 @@ impl<'a> CgView<'a> {
                 && get_ne::<i32>(self.b, ocg::CG_MAGIC) == CG_MAGIC)
     }
 
+    /// Whether the group is the file system's group `cg` and every array that the allocator
+    /// reads and writes for it lies in the block, past the header's members
+    /// (docs/OPENBSD_BUGS.md, row 1046): the C takes the offsets and the counts as the disk
+    /// has them. Only what the memory needs, not what newfs(8) writes: the counts of a
+    /// cylinder's free blocks, say, may lie over a map, as in the C.
+    pub fn cg_fits(&self, fs: &Superblock, cg: u32) -> bool {
+        let len = self.b.len() as u64;
+        let header = offset_of!(Cg, cg_sparecon32) as u64;
+        let fits = |off: u64, n: u64| off >= header && off.saturating_add(n) <= len;
+        let new = self.is_cg();
+        let clusters = u64::try_from(fs.fs_contigsumsize()).unwrap_or(0);
+        // The old layout has no cluster map.
+        if self.cg_cgx() != cg || (!new && clusters > 0) {
+            return false;
+        }
+
+        // The inode and the fragment maps, searched by whole bytes.
+        let (iused, free) = if new {
+            (u64::from(self.cg_iusedoff()), u64::from(self.cg_freeoff()))
+        } else {
+            (ocg::CG_IUSED as u64, ocg::CG_FREE as u64)
+        };
+        let mapsize = (fs.fs_fpg().max(0) as u64).div_ceil(8);
+        if !fits(iused, u64::from(fs.fs_ipg()).div_ceil(8)) || !fits(free, mapsize) {
+            return false;
+        }
+
+        // The cluster map, of one bit for each block, and the sums by a cluster's length.
+        if clusters > 0 {
+            let mapsize = mapsize.div_ceil(fs.fs_frag().max(1) as u64);
+            if !fits(u64::from(self.cg_clustersumoff()), (clusters + 1) * 4)
+                || !fits(u64::from(self.cg_clusteroff()), mapsize)
+                || u64::from(self.cg_nclusterblks()) > mapsize * 8
+            {
+                return false;
+            }
+        }
+
+        if fs.fs_magic() == FS_UFS2_MAGIC {
+            // ffs_nodealloccg() initialises the group's inodes, no other's.
+            return self.cg_ffs2_niblk() <= fs.fs_ipg();
+        }
+
+        // FFS1: the free blocks of each cylinder, and by rotational position.
+        let nrpos = fs.fs_nrpos();
+        let skews = 0..=i32::from(u16::MAX); // d_trackskew, d_interleave
+        if fs.fs_spc() < 1
+            || nrpos < 0
+            || (nrpos > 1
+                && (fs.fs_nsect() < 1
+                    || !skews.contains(&fs.fs_trackskew())
+                    || !skews.contains(&fs.fs_interleave())))
+        {
+            return false;
+        }
+        let last = (mapsize * 8 - 1).saturating_mul(1 << fs.fs_fsbtodb()) / fs.fs_spc() as u64;
+        let positions = nrpos.max(1) as u64;
+        let (btot, b, stride) = if new {
+            (
+                u64::from(self.cg_btotoff() as u32),
+                u64::from(self.cg_boff() as u32),
+                nrpos as u64,
+            )
+        } else {
+            (ocg::CG_BTOT as u64, ocg::CG_B as u64, 8)
+        };
+        fits(btot, (last + 1).saturating_mul(4))
+            && fits(
+                b,
+                last.saturating_mul(stride)
+                    .saturating_add(positions)
+                    .saturating_mul(2),
+            )
+    }
+
     /// The bytes from `off` to the end of the block: `panic(9)` for an offset past the
     /// block, where the C would read or write past it (an offset inside the header is the
     /// C's too: it stays inside the block).
@@ -1602,10 +1679,17 @@ pub fn blknum(fs: &Superblock, fsb: Daddr) -> Daddr {
 }
 
 /// `freespace(fs, percentreserved)`: the number of available frags given a percentage to
-/// hold in reserve.
+/// hold in reserve: a count of the disk's own totals, which a damaged one has as large as it
+/// likes (the C's arithmetic, modulo 2^64).
 pub fn freespace(fs: &Superblock, percentreserved: i32) -> i64 {
-    blkstofrags(fs, fs.fs_cstotal_nbfree()) + fs.fs_cstotal_nffree()
-        - (fs.fs_dsize() * i64::from(percentreserved) / 100)
+    blkstofrags(fs, fs.fs_cstotal_nbfree())
+        .wrapping_add(fs.fs_cstotal_nffree())
+        .wrapping_sub(reserve(fs, percentreserved, 100))
+}
+
+/// `fs->fs_dsize * percent / of`: a part of the space, in fragments, with the C's arithmetic.
+pub fn reserve(fs: &Superblock, percent: i32, of: i64) -> i64 {
+    fs.fs_dsize().wrapping_mul(i64::from(percent)) / of
 }
 
 /// `blksize(fs, ip, lbn)`: the size of a file block in the file system: a whole block, or
