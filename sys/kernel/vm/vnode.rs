@@ -1270,7 +1270,7 @@ pub fn uvn_get_locked(
 /// => NOTE: caller must check for released pages!!
 #[allow(clippy::too_many_arguments, reason = "the C's signature")]
 pub fn uvn_get_sync(
-    uvn: &Uvn,
+    uvn: &'static Uvn,
     w: WriteWitness<'_>,
     offset: Voff,
     pps: &mut [PageSlot],
@@ -1331,6 +1331,7 @@ pub fn uvn_get_sync(
                     // goto top of pps while loop
                     continue;
                 };
+                ptmp.set_vnode_object(uvn);
                 // got new page ready for I/O. break pps while loop. pps[lcv] is still empty.
                 break ptmp;
             };
