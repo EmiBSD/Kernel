@@ -3449,6 +3449,9 @@ pub(crate) mod tests {
     #[test]
     fn requests_add_clone_and_delete_with_the_c_counts() {
         let _g = testroutes_setup();
+        // `rttrash` is the process's: the routes earlier tests deleted and still hold are in it.
+        grace();
+        let trash = RTTRASH.load(Ordering::Relaxed);
         let (ifp, d, ifa) = iface([10, 0, 2, 15], [255, 255, 255, 0]);
         let ifa = &ifa;
         let w = NETLOCK.write();
@@ -3515,12 +3518,12 @@ pub(crate) mod tests {
         assert!(host.parent().is_none());
         assert_eq!(d.deletes.load(Ordering::Relaxed), 2);
         assert!(rtable_lookup(0, v(&sin([10, 0, 2, 2])), None, None, RTP_ANY).is_none());
-        assert_eq!(RTTRASH.load(Ordering::Relaxed), 2);
+        assert_eq!(RTTRASH.load(Ordering::Relaxed), trash + 2);
         drop(net);
         drop(w);
         drop((host, gone));
         grace();
-        assert_eq!(RTTRASH.load(Ordering::Relaxed), 0, "both freed");
+        assert_eq!(RTTRASH.load(Ordering::Relaxed), trash, "both freed");
         assert_eq!(ifa.count(), ifa_refs, "the routes' address references");
         assert!(rtable_get(0, AF_INET).is_some());
     }
