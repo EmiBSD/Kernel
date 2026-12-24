@@ -3471,6 +3471,15 @@ pub(crate) mod tests {
     /// may have left some of its own, forgotten with its memory.
     static OUT_AT_SETUP: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 
+    /// The items the running test took and has not given back, in [`items_out`]'s order.
+    fn out_since_setup() -> [u64; 11] {
+        let mut out = items_out();
+        for (n, base) in out.iter_mut().zip(&OUT_AT_SETUP) {
+            *n = n.wrapping_sub(base.load(Ordering::Relaxed));
+        }
+        out
+    }
+
     /// The items out: mbufs, tags, shared clusters, then each cluster pool's.
     pub(crate) fn items_out() -> [u64; 11] {
         let mut out = [
@@ -3605,14 +3614,14 @@ pub(crate) mod tests {
         assert_eq!(h.m_pkthdr().len.get(), 0);
         assert!(h.m_pkthdr().ph_tags.get().is_none());
         assert_eq!(m_trailingspace(&h), MHLEN as i32);
-        assert_eq!(MBUFPL.nout(), 2);
+        assert_eq!(out_since_setup()[0], 2);
 
         let at = PoolBox::as_ptr(&m);
         drop(h.m_next.set(m));
         let next = m_free(h).expect("the next mbuf");
         assert!(core::ptr::eq(PoolBox::as_ptr(&next), at));
         assert!(m_free(next).is_none());
-        assert_eq!(MBUFPL.nout(), 0);
+        assert_eq!(out_since_setup()[0], 0);
 
         let mut c = m_getclr(M_DONTWAIT, MT_DATA).expect("a zeroed mbuf");
         c.m_len().set(MLEN as u32);
@@ -3722,7 +3731,7 @@ pub(crate) mod tests {
             m.ext().map_or(core::ptr::null_mut(), Ext::ext_buf)
         );
         assert!(!m.is_readonly());
-        assert_eq!(cluster_nout()[4], 1);
+        assert_eq!(out_since_setup()[7], 1);
         assert!(MBUF_MEM_ALLOC.load(Ordering::Relaxed) > 0);
         assert!(m_pool_used() < 100);
         drop(m);
@@ -3946,13 +3955,13 @@ pub(crate) mod tests {
         assert_eq!(tail.ext().map(Ext::ext_buf), m.ext().map(Ext::ext_buf));
         assert_eq!(tail.data_raw().addr() - m.data_raw().addr(), 300);
         assert!(m.is_readonly() && tail.is_readonly());
-        assert_eq!(MEXTREFS.nout(), 1);
+        assert_eq!(out_since_setup()[2], 1);
         assert_eq!(m_trailingspace(&m), 0);
         assert_eq!(contents(&m), &data[..300]);
         assert_eq!(contents(&tail), &data[300..]);
-        assert_eq!(cluster_nout()[0], 1);
+        assert_eq!(out_since_setup()[3], 1);
         drop(m);
-        assert_eq!(cluster_nout()[0], 1, "the tail still holds the cluster");
+        assert_eq!(out_since_setup()[3], 1, "the tail still holds the cluster");
         assert!(!tail.is_readonly(), "the last reference is writable again");
         drop(tail);
         all_back();
@@ -4024,7 +4033,7 @@ pub(crate) mod tests {
         assert_eq!(copy.m_flags().get() & M_PKTHDR, M_PKTHDR);
         assert_eq!(copy.m_pkthdr().len.get(), 1250);
         assert_eq!(contents(&copy), data);
-        assert_eq!(cluster_nout()[0], 1, "the cluster is shared");
+        assert_eq!(out_since_setup()[3], 1, "the cluster is shared");
 
         let part = m_copym(&mut m, 50, 200, M_DONTWAIT).expect("a partial copy");
         assert_eq!(part.m_flags().get() & M_PKTHDR, 0);
@@ -4032,7 +4041,7 @@ pub(crate) mod tests {
 
         drop(m);
         drop(part);
-        assert_eq!(cluster_nout()[0], 1);
+        assert_eq!(out_since_setup()[3], 1);
         drop(copy);
         all_back();
     }
@@ -4262,10 +4271,10 @@ pub(crate) mod tests {
         let mut m = packet(&[40]);
         let t = m_tag_get(PACKET_TAG_GRE, 4, M_DONTWAIT).expect("a tag");
         m_tag_prepend(&mut m, t);
-        assert_eq!(MTAGPL.nout(), 1);
+        assert_eq!(out_since_setup()[1], 1);
         let at = m.data_raw();
         m_removehdr(&mut m);
-        assert_eq!(MTAGPL.nout(), 0);
+        assert_eq!(out_since_setup()[1], 0);
         assert_eq!(m.m_flags().get() & M_PKTHDR, 0);
         assert_eq!(m.data_raw(), at, "the data where it was");
         assert_eq!(m.data(), &pattern(40)[..]);
@@ -4327,7 +4336,7 @@ pub(crate) mod tests {
             m.m_pkthdr().ph_tagsset.get(),
             PACKET_TAG_GRE | PACKET_TAG_DLT
         );
-        assert_eq!(MTAGPL.nout(), 3);
+        assert_eq!(out_since_setup()[1], 3);
 
         // newest first
         let first = m_tag_find(&m, PACKET_TAG_GRE, None).expect("found");
@@ -4342,7 +4351,7 @@ pub(crate) mod tests {
         // a duplicate header copies the chain in order
         let mut d = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
         m_dup_pkthdr(&mut d, &m, M_DONTWAIT).expect("duplicated");
-        assert_eq!(MTAGPL.nout(), 6);
+        assert_eq!(out_since_setup()[1], 6);
         let mut ids = Vec::new();
         let mut t = m_tag_first(&d);
         while let Some(tt) = t {
@@ -4354,7 +4363,7 @@ pub(crate) mod tests {
             .expect("the copied data tag");
         assert_eq!(&copied.bytes()[..4], &[1, 2, 3, 4]);
         drop(d);
-        assert_eq!(MTAGPL.nout(), 3);
+        assert_eq!(out_since_setup()[1], 3);
 
         m_tag_delete(&mut m, dlt_at);
         assert_eq!(m.m_pkthdr().ph_tagsset.get(), PACKET_TAG_GRE);
@@ -4477,7 +4486,7 @@ pub(crate) mod tests {
         // mq_enqueue does not: the new one goes.
         assert!(mq_enqueue(&mq, tagged(4)));
         assert_eq!((mq_len(&mq), mq_drops(&mq)), (2, 2));
-        assert_eq!(MBUFPL.nout(), OUT_AT_SETUP[0].load(Ordering::Relaxed) + 2);
+        assert_eq!(out_since_setup()[0], 2);
         assert_eq!(
             [queued(&mq), queued(&mq), queued(&mq)],
             [Some(2), Some(3), None]

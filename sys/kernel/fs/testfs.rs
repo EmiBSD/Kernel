@@ -242,6 +242,8 @@ std::thread_local! {
         const { RefCell::new(Vec::new()) };
     /// This thread's mount.
     static MP: RefCell<Option<&'static Mount<TestGlue>>> = const { RefCell::new(None) };
+    /// The error of this thread's `vfs_root`s ([`set_root_error`]).
+    static ROOT_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
     /// Whether this thread's `VOP_ACCESS` refuses ([`set_deny_access`]).
     static DENY_ACCESS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// The access modes `VOP_ACCESS` refuses ([`set_deny_mode`]).
@@ -509,6 +511,12 @@ pub fn last_close() -> Option<(bool, bool)> {
 /// This thread's last `VOP_WRITE` (taken): the bytes it was asked to write and its `ioflag`.
 pub fn last_write() -> Option<(usize, i32)> {
     LAST_WRITE.with(core::cell::Cell::take)
+}
+
+/// The error of this thread's `vfs_root`s from now on, or none (the default, which [`setup`]
+/// restores).
+pub fn set_root_error(e: Option<Errno>) {
+    ROOT_ERROR.with(|c| c.set(e));
 }
 
 /// Makes this thread's `VOP_ACCESS` refuse every request (`EACCES`), or allow it again (the
@@ -1591,6 +1599,9 @@ impl Vfs<TestGlue> for TestFs {
         super::subr::vflush(mp, None, flags)
     }
     fn root(&self, mp: &'static Mount<TestGlue>) -> Result<&'static Vnode<TestGlue>, Errno> {
+        if let Some(e) = ROOT_ERROR.with(core::cell::Cell::get) {
+            return Err(e);
+        }
         vget_node(mp, ROOT)
     }
     fn quotactl(
@@ -1971,6 +1982,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     NODES.with(|n| n.borrow_mut().clear());
     DENY_ACCESS.with(|d| d.set(false));
     DENY_MODE.with(|d| d.set(0));
+    ROOT_ERROR.with(|c| c.set(None));
     CONTENTS.with(|c| c.borrow_mut().clear());
     NODE_ATTR.with(|a| a.borrow_mut().clear());
     KEEP.with(|k| k.set(false));
@@ -2187,6 +2199,7 @@ pub(crate) mod races {
     use std::vec::Vec;
 
     use sysdefs::base::errno::Errno;
+    use sysdefs::base::types::Daddr;
     use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
     use sysdefs::file::stat::{SF_APPEND, SF_IMMUTABLE};
     use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
@@ -2213,7 +2226,7 @@ pub(crate) mod races {
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
     use crate::fs::vnops::{RdwrBuf, vn_rdwr};
     use crate::fs::vops::{
-        Cred, vop_getattr, vop_lookup, vop_readdir, vop_rename, vop_rmdir, vop_unlock,
+        Cred, vop_bmap, vop_getattr, vop_lookup, vop_readdir, vop_rename, vop_rmdir, vop_unlock,
     };
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
@@ -3312,6 +3325,58 @@ pub(crate) mod races {
                 assert_eq!(Rmdir(path).run(p, 0), Ok(()), "{path}");
             }
         }
+    }
+
+    /// A call whose write of a directory's block fails ends with that error, and what the block
+    /// still names has as many links as names (row 1068). `fail` has the transfers of a disk
+    /// block fail, or none; `more` other names of 60 bytes are in the directory (for ffs to hash
+    /// it).
+    pub(crate) fn check_entry_not_written(w: &World, more: usize, fail: impl Fn(Option<Daddr>)) {
+        let p = w.p;
+        for c in ["/d", "/e", "/d/r", "/d/s"].map(Mkdir) {
+            assert_eq!(c.run(p, 0), Ok(()));
+        }
+        let long: Vec<&'static str> = (0..more).map(|i| &*format!("/d/{i:0>60}").leak()).collect();
+        for c in ["/d/f", "/d/g", "/e/h"]
+            .into_iter()
+            .chain(long.iter().copied())
+        {
+            assert_eq!(Create(c).run(p, 0), Ok(()));
+        }
+        for call in [
+            Rename("/e/h", "/d/f"),
+            Rename("/d/g", "/d/f"),
+            Rename("/d/r", "/d/s"),
+            Unlink("/d/g"),
+            Rmdir("/d/r"),
+            // The new name is on the disk, and the old one stays there.
+            Rename("/d/g", "/e/g"),
+        ] {
+            let d = node(p, "/d", NOFOLLOW).unwrap();
+            // The block in the cache, and where it is on the disk.
+            assert!(names(p, d).len() > more);
+            let mut at = 0;
+            vn_lock(d, LK_EXCLUSIVE).unwrap();
+            vop_bmap(d, 0, None, Some(&mut at), None).unwrap();
+            let _ = vop_unlock(d);
+            fail(Some(at));
+            assert_eq!(call.run(p, 0), Err(Errno::EIO), "{call:?}");
+            fail(None);
+            vrele(d);
+            // Every name is there, by the file system's own lookup, and the counts are theirs.
+            cache_purge(d);
+            let t = w.tree();
+            for path in ["/d/f", "/d/g", "/d/r", "/d/s", "/e/h"] {
+                assert!(t.paths.iter().any(|(s, _)| s == path), "{call:?}: {path}");
+            }
+        }
+        for path in ["/d/f", "/d/g", "/e/g", "/e/h"].into_iter().chain(long) {
+            assert_eq!(Unlink(path).run(p, 0), Ok(()), "{path}");
+        }
+        for path in ["/d/r", "/d/s", "/d", "/e"] {
+            assert_eq!(Rmdir(path).run(p, 0), Ok(()), "{path}");
+        }
+        w.tree();
     }
 
     /// A target whose `..` entries go round for ever, as a damaged disk's may, is `EINVAL`

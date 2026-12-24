@@ -163,10 +163,15 @@
 //!   were offered together is more than all the mbufs. From there a reader with nothing to read
 //!   gets one cluster of the data in sequence, copied into it, and the rest of what arrives is
 //!   dropped for the peer to send again ([`tcp_input_cut`]); a reader that reads always goes on,
-//!   but one that is stopped meanwhile may lose the connection once the peer has sent the same
+//!   but one that is stopped meanwhile, or whose connection still waits for accept(2) (it has no
+//!   reader and gets nothing from there on), may lose the connection once the peer has sent the same
 //!   data twelve times (8.5 minutes at least), where the C had taken it.
 //!   Nothing is sent when other sockets free the share: the reader's next read tells the peer,
 //!   or the peer's next probe finds the window open.
+//! - A segment cut at the end of the window loses its FIN in the header's copy too
+//!   ([`TcpInputState::clear_flags`]): the C clears it in `tiflags` alone, and the data's step
+//!   reads it again from the header, so the end of the file came with the bytes before it
+//!   missing (`docs/OPENBSD_BUGS.md`, 1066).
 //!
 //! ## Redesign
 //! - N6.6a3: these functions are the kernel's, over the kernel's control block
@@ -273,9 +278,9 @@ use crate::netinet::tcp_subr::{
 };
 use crate::netinet::tcp_syncache::{SynCacheGet, syn_cache_add, syn_cache_get, syn_cache_reset};
 use crate::netinet::tcp_timer::{
-    TCP_KEEPIDLE, TCPT_2MSL, TCPT_DELACK, TCPT_KEEP, TCPT_PERSIST, TCPT_REXMT, TCPTV_KEEPCNT,
-    TCPTV_MSL, TCPTV_REXMTMAX, tcp_canceltimers, tcp_delack_msecs, tcp_timer_arm, tcp_timer_disarm,
-    tcp_timer_isarmed, tcpt_rangeset,
+    TCP_KEEPIDLE, TCPT_2MSL, TCPT_DELACK, TCPT_KEEP, TCPT_PERSIST, TCPT_REXMT, TCPTV_MSL,
+    TCPTV_REXMTMAX, tcp_canceltimers, tcp_delack_msecs, tcp_maxidle, tcp_timer_arm,
+    tcp_timer_disarm, tcp_timer_isarmed, tcpt_rangeset,
 };
 use crate::netinet::tcp_usrreq::{tcp_update_rcvspace, tcp_update_sndspace};
 use crate::netinet::tcp_var::{
@@ -546,7 +551,9 @@ fn tcp_setup_ack<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, tiflags: u8, m: Option<&Mb
 /// What is left of the segment `s` for a user a quarter past their share of the mbuf memory
 /// (`Sockbuf::past_ceiling`; docs/OPENBSD_BUGS.md, row 1014): of data in sequence, one cluster
 /// for a reader with nothing to read, in a cluster of its own whatever it came in; of anything
-/// else, nothing, and none waits for a hole to be filled. The peer sends the rest again. Its ACK,
+/// else, nothing, and none waits for a hole to be filled. A connection that waits for accept(2)
+/// has no reader (`SS_NOFDREF`: no file) and takes nothing: no limit on open files bounds how many
+/// of them there are, and who fills them is not who pays. The peer sends the rest again. Its ACK,
 /// its window and its urgent pointer have their effect as ever, which is why this runs after the
 /// ACK's processing: a segment without its data would pass for a duplicate ACK there.
 ///
@@ -558,7 +565,8 @@ fn tcp_input_cut<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, s: &mut TcpInputState) {
     }
 
     let next = s.th.th_seq == tp.st.rcv_nxt;
-    let room = if next && tp.so.so_rcv.cc() == 0 {
+    let reader = !tp.so.has_state(SS_NOFDREF);
+    let room = if next && reader && tp.so.so_rcv.cc() == 0 {
         MCLBYTES as i32
     } else {
         0
@@ -584,9 +592,7 @@ fn tcp_input_cut<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, s: &mut TcpInputState) {
     }
     tcpstat_inc(TcpstatCounters::TcpsRcvmemdrop);
     s.tlen = keep;
-    // The header's copy too: the FIN is read again from it with the data.
-    s.tiflags &= !(TH_PUSH | TH_FIN);
-    s.th.th_flags &= !(TH_PUSH | TH_FIN);
+    s.clear_flags(TH_PUSH | TH_FIN);
 }
 
 /// `tcp_input` (`pr_input`): a TCP segment from IP, its header at `*offp`. Without a softnet
@@ -1130,6 +1136,13 @@ impl TcpInputState {
             reuse: None,
             keep,
         })
+    }
+
+    /// Clears `flags` for good: in `tiflags` and in the header's copy, from which the data's step
+    /// and the reassembly queue read the FIN again.
+    fn clear_flags(&mut self, flags: u8) {
+        self.tiflags &= !flags;
+        self.th.th_flags &= !flags;
     }
 
     /// The segment, while it is held (every path that reads it after consuming it returns).
@@ -1753,7 +1766,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
                 let todrop = s.tlen.wrapping_sub(st.rcv_wnd as i32);
                 m_adj(s.seg(), -todrop);
                 s.tlen = st.rcv_wnd as i32;
-                s.tiflags &= !TH_FIN;
+                s.clear_flags(TH_PUSH | TH_FIN);
                 tcpstat_pkt(
                     TcpstatCounters::TcpsRcvpackafterwin,
                     TcpstatCounters::TcpsRcvbyteafterwin,
@@ -1905,7 +1918,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             }
             m_adj(s.seg(), -todrop);
             s.tlen -= todrop;
-            s.tiflags &= !(TH_PUSH | TH_FIN);
+            s.clear_flags(TH_PUSH | TH_FIN);
         }
 
         // If last ACK falls within this segment's sequence numbers, record its timestamp if
@@ -2293,9 +2306,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
                         // get a FIN we'll hang forever.
                         if so.so_rcv.has_state(SS_CANTRCVMORE) {
                             soisdisconnected(so);
-                            let maxidle =
-                                TCPTV_KEEPCNT.wrapping_mul(TCP_KEEPIDLE.load(Ordering::Relaxed));
-                            tcp_timer_arm(&mut tp, TCPT_2MSL, maxidle as u64);
+                            tcp_timer_arm(&mut tp, TCPT_2MSL, tcp_maxidle() as u64);
                         }
                         tp.st.t_state = TCPS_FIN_WAIT_2;
                     }
@@ -2438,7 +2449,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             tcp_setup_ack(&mut tp, s.tiflags, s.m.as_deref());
             let st = &mut *tp.st;
             st.rcv_nxt = st.rcv_nxt.wrapping_add(s.tlen as u32);
-            // The header's own FIN (`th->th_flags`, not the trimmed `tiflags`), as the C's.
+            // The header's own flags, which a trim clears too (`TcpInputState::clear_flags`).
             s.tiflags = s.th.th_flags & TH_FIN;
             tcpstat_pkt(
                 TcpstatCounters::TcpsRcvpack,
@@ -4902,6 +4913,7 @@ mod tests {
 
     use crate::netinet::in_pcb::INP_IPV6;
     use crate::netinet::tcp_fsm::{TCPS_CLOSING, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2, TCPS_LAST_ACK};
+    use crate::netinet::tcp_timer::TCP_KEEPINTVL;
     use crate::netinet::tcp_var::TF_SENTFIN;
 
     /// The bytes of an IPv6 packet from `src` to `dst` (hop limit 64) carrying the TCP header
@@ -5587,6 +5599,43 @@ mod tests {
     }
 
     #[test]
+    fn past_the_ceiling_a_connection_that_waits_for_accept_takes_nothing() {
+        let (_g, _p) = testtcp::setup();
+        let (so, inp, d, rest) = past_ceiling(b"tiaw", 98, 64_052, 1);
+        // As `sonewconn` leaves it for accept(2).
+        so.st_set(SS_NOFDREF);
+        let bytes = pattern(100);
+        let seg = |flags, seq: usize, b: &[u8]| {
+            let th = peer_th(TH_ACK | flags, seq as u32, 1000, 65535);
+            deliver(from_peer(98, th, &[], b));
+            peek(&inp, |st| (st.rcv_nxt, st.t_state))
+        };
+        let before = sent(d);
+        let est = TCPS_ESTABLISHED;
+        assert_eq!(seg(TH_PUSH | TH_FIN, 5000, &bytes), (5000, est));
+        assert_eq!((so.so_rcv.cc(), so.so_rcv.mbcnt()), (0, 0));
+        assert_eq!(sent(d), before + 1, "asked for again");
+        // Accepted: the reader gets it when it comes again.
+        so.st_clear(SS_NOFDREF);
+        assert_eq!(seg(TH_PUSH | TH_FIN, 5000, &bytes), (5101, TCPS_CLOSE_WAIT));
+        assert_eq!(received(&so), bytes);
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+
+        // An end alone takes no memory: it is heard, accepted or not.
+        let (so, inp, _d, rest) = past_ceiling(b"tiax", 99, 64_053, 1);
+        so.st_set(SS_NOFDREF);
+        let th = peer_th(TH_ACK | TH_FIN, 5000, 1000, 65535);
+        deliver(from_peer(99, th, &[], &[]));
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_state)),
+            (5001, TCPS_CLOSE_WAIT)
+        );
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+    }
+
+    #[test]
     fn past_the_ceiling_the_ack_the_urgent_pointer_and_a_reset_are_as_ever() {
         let (_g, _p) = testtcp::setup();
         let (so, inp, d, rest) = past_ceiling(b"ticz", 100, 64_050, 1);
@@ -5758,6 +5807,76 @@ mod tests {
     }
 
     #[test]
+    fn a_fin_past_the_window_waits_for_the_bytes_before_it() {
+        // docs/OPENBSD_BUGS.md, 1066: 14 bytes and the FIN into a window of ten, in sequence and
+        // through the reassembly queue (FIN_WAIT_2, whose data takes that way).
+        let (_g, _p) = testtcp::setup();
+        for (name, n, state, end) in [
+            (b"tif0", 131, TCPS_ESTABLISHED, TCPS_CLOSE_WAIT),
+            (b"tif1", 132, TCPS_FIN_WAIT_2, TCPS_TIME_WAIT),
+        ] {
+            let (so, inp, _d) = estab(name, n);
+            crate::net::socket::soreserve(&so, 16384, 10).expect("a ten-byte buffer");
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = 5000;
+                tp.st.t_state = state;
+                ((), None)
+            });
+            let bytes = b"0123456789abcd";
+            let seg = |at: usize| {
+                let th = peer_th(TH_ACK | TH_PUSH | TH_FIN, 5000 + at as u32, 1000, 65535);
+                deliver(from_peer(n, th, &[], &bytes[at..]));
+                peek(&inp, |st| (st.rcv_nxt, st.t_state))
+            };
+            assert_eq!(seg(0), (5010, state), "the end is not here yet");
+            assert!(!so.so_rcv.has_state(SS_CANTRCVMORE));
+            assert_eq!(received(&so), bytes[..10]);
+            so.so_rcv.lock().sbdrop(10);
+            assert_eq!(seg(10), (5015, end), "sent again: the rest and the end");
+            assert!(so.so_rcv.has_state(SS_CANTRCVMORE));
+            assert_eq!(received(&so), bytes[10..]);
+            testtcp::close(so, inp);
+        }
+    }
+
+    #[test]
+    fn a_fin_with_a_syn_ack_past_the_window_waits_too() {
+        // The other trim of docs/OPENBSD_BUGS.md, 1066: a SYN-ACK that brings data.
+        let (_g, _p) = testtcp::setup();
+        let n = 133;
+        let (so, inp, _d) = estab(b"tif2", n);
+        crate::net::socket::soreserve(&so, 16384, 10).expect("a ten-byte buffer");
+        testtcp::with_tp(&inp, |tp| {
+            let st = &mut *tp.st;
+            st.t_state = TCPS_SYN_SENT;
+            st.snd_una = 1000;
+            st.snd_nxt = 1001;
+            st.snd_max = 1001;
+            st.irs = 0;
+            st.rcv_nxt = 0;
+            st.rcv_adv = 0;
+            st.rcv_up = 0;
+            ((), None)
+        });
+        let th = peer_th(TH_SYN | TH_ACK | TH_FIN, 7000, 1001, 16384);
+        deliver(from_peer(n, th, &[], b"0123456789abcd"));
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_state)),
+            (7011, TCPS_ESTABLISHED)
+        );
+        assert_eq!(received(&so), b"0123456789");
+        so.so_rcv.lock().sbdrop(10);
+        let th = peer_th(TH_ACK | TH_FIN, 7011, 1001, 16384);
+        deliver(from_peer(n, th, &[], b"abcd"));
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_state)),
+            (7016, TCPS_CLOSE_WAIT)
+        );
+        assert_eq!(received(&so), b"abcd");
+        testtcp::close(so, inp);
+    }
+
+    #[test]
     fn input_reassembles_out_of_order_segments() {
         let (_g, _p) = testtcp::setup();
         let n = 129;
@@ -5861,6 +5980,70 @@ mod tests {
         deliver(from_peer(n, peer_th(TH_ACK, 5001, 1001, 65535), &[], &[]));
         assert!(!has_tcpcb(&inp), "closed");
         assert_eq!(tcpcbs(), cbs - 1);
+        drop((so, inp));
+    }
+
+    /// `net.inet.tcp.keepidle` and `.keepintvl` for a test, in milliseconds, put back by the
+    /// drop.
+    struct Keep(i32, i32);
+
+    impl Keep {
+        fn set(idle: i32, intvl: i32) -> Self {
+            Self(
+                TCP_KEEPIDLE.swap(idle, Ordering::Relaxed),
+                TCP_KEEPINTVL.swap(intvl, Ordering::Relaxed),
+            )
+        }
+    }
+
+    impl Drop for Keep {
+        fn drop(&mut self) {
+            TCP_KEEPIDLE.store(self.0, Ordering::Relaxed);
+            TCP_KEEPINTVL.store(self.1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_closed_connection_waits_for_the_peer_s_fin_as_long_as_its_timer_says() {
+        // docs/OPENBSD_BUGS.md, 1042: the wait is 8 times keepintvl, whatever keepidle is.
+        let (_g, _p) = testtcp::setup();
+        let waits = |name: &[u8], n: u8, msecs: i64| {
+            let (so, inp, _d) = estab(name, n);
+            fin_sent(&inp, TCPS_FIN_WAIT_1, 5000);
+            so.st_set(SS_NOFDREF);
+            so.so_rcv.lock().set_state(SS_CANTRCVMORE);
+            deliver(from_peer(n, peer_th(TH_ACK, 5000, 1001, 65535), &[], &[]));
+            assert_eq!(peek(&inp, |st| st.t_state), TCPS_FIN_WAIT_2);
+            let left = testtcp::timer_msecs(&inp, TCPT_2MSL).expect("the timer");
+            assert!((msecs - 1000..=msecs + 1000).contains(&left), "{left} ms");
+            (so, inp)
+        };
+        let (so, inp) = waits(b"tiw0", 129, 600_000);
+        testtcp::close(so, inp);
+
+        let _k = Keep::set(3_600_000, 20_000);
+        let (so, inp) = waits(b"tiw1", 130, 160_000);
+        // The callout at that time, nothing heard since: the connection goes.
+        let cbs = tcpcbs();
+        let fire = |silent: u64| {
+            testtcp::with_tp(&inp, |tp| {
+                let _ = tp.cb.t_timer[TCPT_2MSL].del();
+                tp.st.t_rcvtime = tcp_now() - silent;
+                ((), None)
+            });
+            crate::netinet::tcp_timer::tcp_timer_2msl::<G>(&PoolArc::erase(inp.clone()));
+        };
+        fire(150_000);
+        assert_eq!(tcpcbs(), cbs, "heard from within the wait");
+        let left = testtcp::timer_msecs(&inp, TCPT_2MSL).expect("the timer again");
+        assert!((19_000..=21_000).contains(&left), "{left} ms");
+        // A longer keepintvl set meanwhile is seen by the callout.
+        TCP_KEEPINTVL.store(75_000, Ordering::Relaxed);
+        fire(160_001);
+        assert_eq!(tcpcbs(), cbs, "within the wait as it is now");
+        TCP_KEEPINTVL.store(20_000, Ordering::Relaxed);
+        fire(160_001);
+        assert_eq!(tcpcbs(), cbs - 1, "closed");
         drop((so, inp));
     }
 

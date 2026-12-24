@@ -409,7 +409,7 @@ pub struct TcpState {
     // smoothed difference.
     /// Time last segment received.
     pub t_rcvtime: u64,
-    /// Time last ack received.
+    /// Time last ack of something new received, or of the user's close if that came after.
     pub t_rcvacktime: u64,
     /// Time last segment sent.
     pub t_sndtime: u64,

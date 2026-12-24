@@ -88,6 +88,9 @@
 //! Neither file has an `$OpenBSD$` line; both keep their FreeBSD notices.
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - The three on-disk structures are `sysdefs::abi_pod!` images (12 bytes each, pinned below),
 //!   little-endian on disk, read in native order as the C reads them in place.
 //! - The prototypes of the header are the functions of the `.c`'s part of this module.
@@ -122,7 +125,7 @@ use sysdefs::base::types::Daddr;
 
 use super::ext2fs::{Ext2Superblock, fsbtodb};
 use super::ext2fs_dinode::{NDADDR, NIADDR};
-use crate::fs::bio::{bread, brelse};
+use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::ufs::ufs::inode::Inode;
 use crate::proc::ProcGlue;
@@ -397,7 +400,7 @@ pub fn ext4_ext_find_extent<'a, G: ProcGlue>(
         if let Some(t) = path.ep_bp.take() {
             brelse(t);
         }
-        let (t, error) = bread(&ip.i_devvp().bufs, fsbtodb(fs, nblk), fs.e2fs_fsize.get());
+        let (t, error) = bread_whole(&ip.i_devvp().bufs, fsbtodb(fs, nblk), fs.e2fs_bsize.get());
         if error.is_err() {
             brelse(t);
             return None;
@@ -559,6 +562,25 @@ mod tests {
             if let Some(t) = t {
                 brelse(t);
             }
+        }
+    }
+
+    #[test]
+    fn a_leaf_that_somebody_read_in_part_is_read_again_whole() {
+        // docs/OPENBSD_BUGS.md, 1046: 80 extents, of which the first disk block holds 41.
+        let mut img = newfs::Image(newfs::image(true));
+        img.eh(EXTLEAF, 0, 80, 84, 0);
+        for i in 0..80 {
+            img.extent(EXTLEAF, 12 + 12 * i as usize, 2 * i, 1, 100 + i);
+        }
+        let (_g, _p) = attach(img.0);
+        let ip = ext_inode();
+        testffs::crafted::read_device(&[EXTLEAF * newfs::B]);
+        let mut path = Ext4ExtentPath::new();
+        let p = ext4_ext_find_extent(ip.i_e2fs(), ip, 120, &mut path).map(|p| p.ext());
+        assert_eq!(p, Some(Some(e(120, 1, 160))));
+        if let Some(t) = path.ep_bp.take() {
+            brelse(t);
         }
     }
 

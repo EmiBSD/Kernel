@@ -882,3 +882,7 @@ metadata:
 - A log watcher is a short Python script, not zsh: an unmatched glob ends a zsh script (`no matches found`), and macOS's `find -newermt '-1 hour'` is an error. (N9.PRE.7)
 - Staging a part of a diff: `git apply --cached --unidiff-zero` puts a hunk that only adds at the new file's line number, not the old one's, when hunks before it are left out: a commit that does not build. Build the file from the index's lines and the chosen hunks, `git hash-object -w --stdin`, `git update-index --cacheinfo`, and check that tree in a copy before the commit. (N9.PRE.7)
 - zsh runs no command kept with its arguments in a variable (`H="python3 x.py"; $H`): use a function. `set -e` does not stop a list after it either, and the commit went without its file. (N9.PRE.7)
+- To split a finished, tested tree into commits: save the files, `git checkout`, then copy back file by file (and register rows one by one with a script that takes rows from the saved OPENBSD_BUGS.md); end by `diff -r` against the saved tree before throwing it away.
+- `cargo clippy -p kernel --no-deps --features <fs>` (50 s) shows only the library's lints; with `--tests` main itself has hundreds, so read only the lines of your files.
+- A waiter with `pgrep -f <script path>` finds itself and never ends: wait for the pid, or for a line in the output file.
+- Mutants of many checks at once: a script that wraps each condition as `(cond && !testutil::mutant(N))`, one build, then a run per `MUT=N` with three processes; never commit the switches (`git checkout -- sys` as soon as the binary is copied).

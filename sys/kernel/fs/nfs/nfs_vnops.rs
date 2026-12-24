@@ -5485,6 +5485,55 @@ mod tests {
         }
     }
 
+    /// The size that a write which backs out puts back is the last the server gave, not the one
+    /// from before the waits of the write itself: here the reply to the WRITE of the block's
+    /// other dirty part tells that another client made the file longer.
+    #[test]
+    fn a_write_that_backs_out_keeps_a_size_that_came_meanwhile() {
+        // The server's size in that reply, and the file's once the write to 250..450 backed out.
+        for (served, want) in [(300, 300), (400, 400), (450, 450), (600, 600)] {
+            let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+            let np = file(&nt, 300);
+            let vp = nfstov(&np);
+            let p = peer(&nt, move |pr, a| match pr as usize {
+                NFSPROC_WRITE => {
+                    let (_, _, data) = write_args(a);
+                    // `wcc_data`: nothing before, the attributes after.
+                    let mut v = vec![0; 4];
+                    let after = fattr3(NFREG as u32, 0o644, served, 3, 1000, 1000);
+                    v.extend(post(Some(after)));
+                    w(&mut v, data.len() as u32);
+                    w(&mut v, NFSV3WRITE_FILESYNC);
+                    v.extend_from_slice(&[1; 8]);
+                    (0, v)
+                }
+                _ => (0, fattr3(NFREG as u32, 0o644, served, 3, 1000, 1000)),
+            });
+            // Apart from what comes now: it is written first.
+            assert_eq!(kwrite(vp, &nt, 0, &[b'a'; 10], 0), Ok(()), "{served}");
+            let mut iov = [Iovec {
+                iov_base: core::ptr::without_provenance_mut(crate::testutil::USER_BASE),
+                iov_len: 200,
+            }];
+            let mut uio = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 250,
+                uio_resid: 200,
+                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_procp: Some(nt.fx.user),
+            };
+            let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));
+            crate::testutil::set_uiomove_busy(0, 1);
+            let r = nfs_write(vp, &mut uio, 0, nt.cred());
+            assert_eq!((r, backout.tripped()), (Err(Errno::EFAULT), true));
+            drop(backout);
+            assert_eq!(np.n_size.load(Ordering::Relaxed), want, "{served}");
+            vput(vp);
+            nt.done(p);
+        }
+    }
+
     /// A WRITE reply that wrote nothing (`rlen <= 0`) is `NFSERR_IO`, the buffer's error: a
     /// synchronous write answers `EIO`.
     #[test]

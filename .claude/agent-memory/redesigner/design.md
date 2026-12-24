@@ -755,3 +755,8 @@ metadata:
 - A mark on an object that means "I am at work on it" says so to everybody: what only the marker may do goes in a flag of its own calls (`PGO_LAST`, `PGO_VNLOCKED`), and the mark is left for the others to keep away. (N9.PRE.7)
 - What an error lets one conclude depends on whom it is about: the thing (count it, act the second time), the asker (`EFBIG`, `EINTR`) or the moment (`ENOMEM`). One list, one function, before any use of the errno. (N9.PRE.7)
 - A claim in `## Deviations` or in the register about what is never lost has to name the object's end too: who makes the last flush, under whose limit and with whose credential. The review found two such claims that held only while the object lives. (N9.PRE.7)
+- State that must be put back if a copy fails is changed (and its old value taken) after the last sleep before the copy, not at the top of the loop: nfs_write recorded the size before two waits, and put an old one back over what a server's reply had said meanwhile.
+- A count that goes with an entry on the disk (a link count) is lowered after the entry's write has succeeded, never before: with the C's order an error leaves the name and takes the link.
+- A timer's two ends (who arms it, who measures when it fires) read one function (`tcp_maxidle`), not two formulas: the C's differed by a variable, 16 hours for 10 minutes.
+- A silence measured by "any segment" never ends against a peer that answers; what bounds a closed connection is the time without progress (`t_rcvacktime`).
+- `b_resid` is not only a read's: a good write to a USB stick may leave one, and what the device's end cuts leaves none (`b_bcount` shrinks). A check of a cached block looks at `B_READ` and at the buffer's length. (N9.PRE.7)

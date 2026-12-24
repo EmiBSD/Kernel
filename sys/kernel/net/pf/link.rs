@@ -443,11 +443,11 @@ mod tests {
     use super::*;
     use crate::net::if_::tests::setup as if_setup;
     use crate::net::if_::{if_enqueue, if_vinput, test_ifnet, test_packet};
-    use crate::net::ifq::{ifiq_len, ifq_len};
+    use crate::net::ifq::{ifiq_len, ifiq_test_take, ifq_dequeue, ifq_len};
     use crate::net::mbuf::tests::setup as mbuf_setup;
     use crate::net::mbuf::{
         M_DONTWAIT, M_PKTHDR, MT_DATA, MbufBox, m_dup_pkthdr, m_get, m_gethdr, m_move_hdr,
-        m_move_pkthdr, m_removehdr, m_resethdr,
+        m_move_pkthdr, m_removehdr, m_resethdr, ml_len,
     };
     use crate::net::pf::pfvar::PFI_ALL;
     use crate::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PfStateRef, testpf};
@@ -851,6 +851,8 @@ mod tests {
         assert_eq!((ifq_len(ifp.if_snd()), counts()), (snd + 1, (1, 1)));
         if_vinput(ifp, packet(), None);
         assert_eq!((ifiq_len(ifp.if_rcv()), counts()), (rcv + 1, (1, 1)));
+        assert!(ifq_dequeue(ifp.if_snd()).is_some());
+        assert_eq!(ml_len(&ifiq_test_take(ifp.if_rcv())), 1);
     }
 }
 /* </TESTS> */

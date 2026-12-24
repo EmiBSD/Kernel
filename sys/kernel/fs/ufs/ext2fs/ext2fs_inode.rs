@@ -98,6 +98,12 @@
 //! LZ: sys/ufs/ufs/inode.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - `ext2fs_inactive` also reclaims an inode with no mode, one that the disk has free though a
+//!   directory names it, as `ufs_inactive` does: the C keeps it, and the next lookup looks for
+//!   it again for ever (docs/OPENBSD_BUGS.md, row 1071).
 //! - The dinode goes to its block through `e2fs_isave` over the buffer's bytes at the
 //!   inode's offset; the block pointers in an indirect block are read and written at their
 //!   index in the bytes, little-endian (`letoh32`). `ext2fs_indirtrunc`'s copy of the block
@@ -140,7 +146,9 @@ use super::ext2fs_balloc::ext2fs_buf_alloc;
 use super::ext2fs_dinode::{EXT2_MAXSYMLINKLEN, NDADDR, NIADDR, e2fs_isave};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{BCSTATS, bawrite, bdwrite, biowait, bread, brelse, btodb, bwrite};
+use crate::fs::bio::{
+    BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, brelse_short, btodb, bwrite, has_bytes,
+};
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_READ, B_SYNC};
 use crate::fs::getcwd::M_TEMP;
 use crate::fs::subr::{vinvalbuf, vrecycle};
@@ -255,7 +263,8 @@ pub fn ext2fs_inactive<G: ProcGlue>(
     // out:
     let _ = vop_unlock(vp);
     // If we are done with the inode, reclaim it so that it can be reused immediately.
-    if ip.din_is_null() || ip.i_e2din().i_e2fs_dtime() != 0 {
+    // So with an inode that was free on the disk, as ufs_inactive() (row 1071).
+    if ip.din_is_null() || ip.i_e2din().i_e2fs_mode() == 0 || ip.i_e2din().i_e2fs_dtime() != 0 {
         drop(ip);
         vrecycle(vp, p);
     }
@@ -281,7 +290,7 @@ pub fn ext2fs_update<G: ProcGlue>(ip: &Inode<G>, waitfor: i32) -> Result<(), Err
     }
     ip.clr_flag(IN_MODIFIED);
     let fs = ip.i_e2fs();
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, Daddr::from(ino_to_fsba(fs, ip.i_number))),
         fs.e2fs_bsize.get(),
@@ -327,6 +336,8 @@ pub fn ext2fs_truncate<G: ProcGlue>(
     flags: i32,
     cred: Cred<'_>,
 ) -> Result<(), Errno> {
+    #[cfg(test)]
+    crate::fs::ufs::ffs::testffs::truncate_fails()?;
     let ovp = oip.itov();
     let d = oip.i_e2din();
 
@@ -594,6 +605,12 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
             return Err(e);
         }
     }
+    // An indirect block that the disk's end cuts.
+    if !has_bytes(&t, bsize as usize) {
+        brelse_short(t);
+        *countp = 0;
+        return Err(Errno::EIO);
+    }
 
     // The block pointers: the buffer's, or a copy of them once the buffer is written.
     let mut copy: Option<MArray<u8>> = None;
@@ -831,6 +848,25 @@ mod tests {
         let mut want = [0u8; ISZ];
         e2fs_isave(ip.i_e2fs(), d, &mut want);
         assert_eq!(disk[at..at + ISZ], want);
+        drop(ip);
+        vput(vp);
+    }
+
+    #[test]
+    fn an_inode_is_written_in_its_whole_block() {
+        // docs/OPENBSD_BUGS.md, 1046: the block came to the cache a disk block at a time.
+        let (_g, _p) = attach(newfs::image(false));
+        let mp = mount(0);
+        let vp = vget(mp, 13).unwrap();
+        let ip = vtoi(vp);
+        let (blk, off) = newfs::Image::ioff(13);
+        assert!(off >= 512);
+        testffs::crafted::read_device(&[blk * B]);
+        ip.i_e2din().set_i_e2fs_mode(0o100600);
+        ip.set_flag(IN_MODIFIED);
+        assert_eq!(ext2fs_update(&ip, 1), Ok(()));
+        let at = blk * B + off;
+        assert_eq!(testffs::disk()[at..at + 2], 0o100600u16.to_le_bytes());
         drop(ip);
         vput(vp);
     }

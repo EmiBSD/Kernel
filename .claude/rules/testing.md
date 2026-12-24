@@ -118,7 +118,8 @@ Four tiers. Every change lands with the tier it belongs to.
    (`testutil::a_holder_failed`, set where the lock is found poisoned), the next
    `testpf::setup` ends the states that are left, once, so that one failure is not
    every later pf test's, and says on the run's standard error how many: in a green run that
-   line is a leak to look for (N8.7); a test that uses the pf
+   line is a leak to look for (N8.7; the one test that leaves a state on purpose counts it in
+   `testpf::MEANT_TO_STAY`, which that line leaves out, N9.PRE.7); a test that uses the pf
    tags too takes their lock (`pf_tag_test_setup`) before pf's turn: every test that takes
    more than one of these locks takes them in one order, the clock's
    (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', then

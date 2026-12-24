@@ -1011,6 +1011,7 @@ mod tests {
     };
     use crate::net::pf::purge::teststate;
     use crate::net::pf::rule::pf_default_rule_init;
+    use crate::net::pf::rule_eval::testrules;
     use crate::net::pf::src_node::pf_insert_src_node;
     use crate::net::pf::state::{pf_detach_state, pf_test_reset};
     use crate::net::pf::tag::pf_tag_test_setup;
@@ -1850,6 +1851,8 @@ mod tests {
             assert_eq!(state_add(&ok), Ok(()), "{n}");
             teststate::end_all();
         }
+        // The end of a proxied connection sends its peer a reset.
+        assert_eq!(testrules::sent().len(), 1);
     }
 
     /// The node of `src`, translated to `to`, for `rule`.

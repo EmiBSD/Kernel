@@ -1272,6 +1272,8 @@ pub(crate) fn pf_source_ioc_order(
 /// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
 #[cfg(test)]
 pub(crate) mod testpf {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
     use hal::ds::owned::OwnedList;
     use hal::mem::pool::{PR_NOWAIT, PoolArc};
     use std::vec::Vec;
@@ -1291,6 +1293,10 @@ pub(crate) mod testpf {
         PfiKif, PfiKifRef, cstr,
     };
 
+    /// How many states a test that is about to panic, holding the turn, leaves on purpose: the
+    /// next [`setup`] says nothing of them, so what it does say is a leak in every run.
+    pub(crate) static MEANT_TO_STAY: AtomicUsize = AtomicUsize::new(0);
+
     /// The host doubles, every pool the tests take items from and the kif of `all`, made once for
     /// the process, under the tests' turn: that of the memory's tests (`testutil::memory`), since
     /// every test with an interface puts kifs on pf's tree, and the pf tests count the pools'
@@ -1307,7 +1313,8 @@ pub(crate) mod testpf {
         // lock poisoned the panic is over and tells nothing. An earlier test's leak would then
         // end here unseen, so what ends is said, past the harness's capture, in every run.
         if crate::testutil::a_holder_failed() {
-            let n = crate::net::pf::purge::teststate::end_all();
+            let meant = MEANT_TO_STAY.swap(0, Ordering::Relaxed);
+            let n = crate::net::pf::purge::teststate::end_all().saturating_sub(meant);
             if n > 0 {
                 use std::io::Write;
                 let _ = writeln!(

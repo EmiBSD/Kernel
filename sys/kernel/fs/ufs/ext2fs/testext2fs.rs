@@ -27,24 +27,22 @@
 //! over testffs's device half: the image is the disk of testfs's block device
 //! (`testffs::attach`, `testffs::disk`, `testffs::sync`).
 
-use core::cell::Cell;
-
 use std::boxed::Box;
 use std::sync::MutexGuard;
 
 use hal::mem::pool::PR_WAITOK;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Daddr;
 use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_EXT2FS, UfsArgs};
 
-use super::ext2fs::{Ext2Superblock, SBLOCK, SBSIZE, e2fs_sbload, nindir};
+use super::ext2fs::{E2fsGroups, Ext2Superblock, SBLOCK, SBSIZE, e2fs_sbload, nindir};
 use super::ext2fs_dinode::{EXT2_ROOTINO, Ext2Inode};
-use super::ext2fs_vfsops::{Ext2fsVfs, e2fs_sbfill, ext2fs_init, ext2fs_mountfs, ext2fs_vget};
-use crate::fs::bio::{biodone, bread, brelse};
-use crate::fs::buf::{B_ERROR, BufRef};
+use super::ext2fs_vfsops::{
+    Ext2fsVfs, e2fs_gdload, e2fs_sbfill, ext2fs_init, ext2fs_mountfs, ext2fs_vget,
+};
+use crate::fs::bio::{bread, brelse};
 use crate::fs::mount::{Mount, Vfsconf};
 use crate::fs::subr::{vfs, vput};
-use crate::fs::testfs::{TestGlue, set_bdev_strategy};
+use crate::fs::testfs::TestGlue;
 use crate::fs::ufs::ffs::testffs;
 use crate::fs::ufs::ufs::dinode::{IFREG, Ufsino};
 use crate::fs::ufs::ufs::inode::{Dinode, Inode, InodeInit, vtoi};
@@ -421,12 +419,6 @@ pub static TEST_EXT2_CONF: Vfsconf<TestGlue> = Vfsconf::new(
     UfsArgs::SIZE,
 );
 
-std::thread_local! {
-    /// The disk block (`b_blkno`, in `DEV_BSIZE` units) whose transfer [`failing_strategy`]
-    /// fails with `EIO`, if any.
-    static FAIL_BLKNO: Cell<Option<Daddr>> = const { Cell::new(None) };
-}
-
 /// A test thread over fresh VFS tables with page memory and a buffer cache, its `uiomove`
 /// copying kernel iovecs, `ext2fs_init` run (the pools, the UFS layer), and `image` as the
 /// disk of testfs's block device (testffs's [`testffs::attach`]): nothing mounted yet.
@@ -435,26 +427,7 @@ pub fn attach(image: std::vec::Vec<u8>) -> (MutexGuard<'static, ()>, &'static Th
     if let Err(e) = ext2fs_init(&TEST_EXT2_CONF) {
         std::panic!("testext2fs: ext2fs_init: {e:?}");
     }
-    FAIL_BLKNO.with(|c| c.set(None));
     r
-}
-
-/// The disk's strategy with one block that answers `EIO` (`blkno`, or none): testffs's
-/// otherwise, installed for this thread's device.
-pub fn fail_block(blkno: Option<Daddr>) {
-    FAIL_BLKNO.with(|c| c.set(blkno));
-    set_bdev_strategy(Some(failing_strategy));
-}
-
-/// testffs's `d_strategy`, except for [`FAIL_BLKNO`]'s block: `B_ERROR`, `EIO`, `biodone`.
-fn failing_strategy(t: BufRef) {
-    if FAIL_BLKNO.with(Cell::get) == Some(t.buf().blkno()) {
-        t.buf().set_error(Some(Errno::EIO));
-        t.buf().set(B_ERROR);
-        biodone(t);
-        return;
-    }
-    testffs::disk_strategy(t);
 }
 
 /// The in-core super-block of the disk, as `ext2fs_mountfs` reads it and fills it
@@ -469,10 +442,22 @@ pub fn superblock() -> Ext2Superblock {
     let fs = Ext2Superblock::new();
     e2fs_sbload(t.bytes(), &fs);
     brelse(t);
-    if let Err(e) = e2fs_sbfill(devvp, &fs) {
-        std::panic!("testext2fs: e2fs_sbfill: {e:?}");
-    }
+    sbfill(&fs);
     fs
+}
+
+/// The in-core values of the super-block in `fs`, with the group descriptors it has on the disk.
+pub fn sbfill(fs: &Ext2Superblock) {
+    let groups = E2fsGroups::new(
+        fs.e2fs_bcount(),
+        fs.e2fs_first_dblock(),
+        fs.e2fs_bpg(),
+        fs.e2fs_log_bsize(),
+    );
+    match e2fs_gdload(testffs::devvp(), &groups) {
+        Ok(gd) => e2fs_sbfill(fs, gd),
+        Err(e) => std::panic!("testext2fs: e2fs_gdload: {e:?}"),
+    }
 }
 
 /// The UFS structure of an ext2fs mount of `fs` on testffs's device, as `ext2fs_mountfs`

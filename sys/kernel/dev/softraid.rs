@@ -146,6 +146,10 @@
 //! - Kept as the C (`docs/OPENBSD_BUGS.md`): [`sr_detach`] leaves softraid registered with
 //!   bio(4); the registry's handle keeps the node and its softc, so a later command finds no
 //!   volume where the C's would use freed memory.
+//! - A bio(4) command sent to a volume's own disk ([`sr_scsi_ioctl`]) needs a descriptor
+//!   open for writing, but for the three that only read (`BIOCINQ`, `BIOCVOL`, `BIOCDISK`):
+//!   `EPERM` without `FWRITE`. The C ignores the flag, so whoever may read the raw disk may
+//!   delete the volume (`docs/OPENBSD_BUGS.md`, 1013). `/dev/bio` is as it was.
 //! - The metadata buffers that can hold a key disk's `SR_OPT_KEYDISK` item, whose mask key
 //!   is in the clear, are wiped before they are freed: [`sr_meta_save`]'s scratch area
 //!   ([`sr_meta_save_chunks`]: the item `sr_crypto_create_key_disk`'s save writes), the
@@ -2869,8 +2873,8 @@ impl ScsiAdapter for SrAdapter {
     }
 
     /// `sr_scsi_ioctl`.
-    fn ioctl(&self, link: &ScsiLink, cmd: u64, data: &mut [u8], _flag: i32) -> Result<(), Errno> {
-        sr_scsi_ioctl(self, link, cmd, data)
+    fn ioctl(&self, link: &ScsiLink, cmd: u64, data: &mut [u8], flag: i32) -> Result<(), Errno> {
+        sr_scsi_ioctl(self, link, cmd, data, flag)
     }
 }
 
@@ -4784,17 +4788,20 @@ pub fn sr_bootkey_wipe() {
 pub type SrBioFn = fn(&DevRef, &SrSoftc, Option<&SdRef>, u64, &mut [u8]) -> Result<(), Errno>;
 
 /// `sr_scsi_ioctl`: a bio(4) command (`IOCGROUP(cmd) == 'B'`) sent to a volume's disk goes
-/// to the bio handler with that volume; the cache ioctls are not supported.
+/// to the bio handler with that volume, the three that only read (`BIOCINQ`, `BIOCVOL`,
+/// `BIOCDISK`) whatever the disk was opened for, any other only with `FWRITE` in `flag`, the
+/// open file's flags (`docs/OPENBSD_BUGS.md`, 1013); the cache ioctls are not supported.
 ///
 /// # Errors
 ///
-/// `ENODEV` (no volume at the link's target), `EOPNOTSUPP` (`DIOCGCACHE`, `DIOCSCACHE`),
-/// `ENOTTY` (anything else), or the handler's.
+/// `ENODEV` (no volume at the link's target), `EPERM` (a command that needs `FWRITE`),
+/// `EOPNOTSUPP` (`DIOCGCACHE`, `DIOCSCACHE`), `ENOTTY` (anything else), or the handler's.
 pub fn sr_scsi_ioctl(
     a: &SrAdapter,
     link: &ScsiLink,
     cmd: u64,
     addr: &mut [u8],
+    flag: i32,
 ) -> Result<(), Errno> {
     let Some(sd) = a.sc.target(usize::from(link.target)) else {
         return Err(Errno::ENODEV);
@@ -4802,6 +4809,9 @@ pub fn sr_scsi_ioctl(
 
     // Pass bio ioctls through to the bio handler.
     if iocgroup(cmd) == u64::from(b'B') {
+        if !matches!(cmd, BIOCINQ | BIOCVOL | BIOCDISK) && flag & FWRITE == 0 {
+            return Err(Errno::EPERM);
+        }
         return (a.bio)(&a.dev, &a.sc, Some(&sd), cmd, addr);
     }
 
@@ -9289,6 +9299,70 @@ mod tests {
             Err(Errno::ENODEV),
             "no volume at the target"
         );
+        sc.lock.write().dis_list.clear();
+    }
+
+    #[test]
+    fn a_volume_s_disk_open_for_reading_only_changes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1013.
+        use sysdefs::base::ioccom::IOCPARM_MAX;
+        use sysdefs::dev::biovar::{BIOCPATROL, Bio};
+        let sd = volume_of(Box::new(TestDis), 1, 1, 1);
+        let (sc, link) = front(&sd, 3);
+        sc.lock.write().dis_list.push(sd.clone());
+        let adapter = &link.bus.adapter;
+        let mut a = std::vec![0u8; IOCPARM_MAX];
+
+        // The commands that only read go to the handler (whose answer is not the point).
+        for (name, cmd) in [("inq", BIOCINQ), ("vol", BIOCVOL), ("disk", BIOCDISK)] {
+            for flag in [0, FREAD, FREAD | FWRITE] {
+                a.fill(0);
+                let r = adapter.ioctl(&link, cmd, &mut a, flag);
+                assert_ne!(r, Err(Errno::EPERM), "{name} {flag}");
+                let st = back::<Bio>(&a).bio_status.bs_status;
+                assert_ne!(st, 0, "{name} {flag}: the handler ran");
+            }
+        }
+        for (name, cmd) in [
+            ("setstate", BIOCSETSTATE),
+            ("createraid", BIOCCREATERAID),
+            ("deleteraid", BIOCDELETERAID),
+            ("discipline", BIOCDISCIPLINE),
+            ("installboot", BIOCINSTALLBOOT),
+            ("alarm", BIOCALARM),
+            ("blink", BIOCBLINK),
+            ("patrol", BIOCPATROL),
+        ] {
+            for flag in [0, FREAD] {
+                a.fill(0);
+                let r = adapter.ioctl(&link, cmd, &mut a, flag);
+                assert_eq!(r, Err(Errno::EPERM), "{name} {flag}");
+                assert!(a.iter().all(|&b| b == 0), "{name}: the handler did not run");
+            }
+        }
+        assert_eq!(
+            sc.lock.read().dis_list.len(),
+            1,
+            "the volume is still there"
+        );
+        assert!(!sd.state.lock().deleted);
+
+        // Open for writing, a command reaches the handler as before.
+        a.fill(0);
+        let r = adapter.ioctl(&link, BIOCALARM, &mut a, FREAD | FWRITE);
+        assert_eq!(r, Ok(()));
+        assert_eq!(
+            back::<Bio>(&a).bio_status.bs_status,
+            BIO_STATUS_SUCCESS,
+            "the handler ran"
+        );
+        let r = adapter.ioctl(&link, BIOCPATROL, &mut a, FREAD | FWRITE);
+        assert_eq!(r, Err(Errno::ENOTTY));
+
+        // No volume comes before the flag, as before.
+        sc.targets.lock()[3] = None;
+        let r = adapter.ioctl(&link, BIOCDELETERAID, &mut a, FREAD);
+        assert_eq!(r, Err(Errno::ENODEV));
         sc.lock.write().dis_list.clear();
     }
 

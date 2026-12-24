@@ -90,6 +90,10 @@
 //! - `cd9660_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
 //!   (docs/OPENBSD_BUGS.md, row 998); the C reads the disc's blocks before the directory's as
 //!   if they were its own.
+//! - A block that the disc's end cuts (docs/OPENBSD_BUGS.md, row 1076) is read up to there
+//!   (`bio::valid_len`), and one of a directory, a descriptor or a Rock Ridge continuation is
+//!   an error (`bio::bread_whole`, here and in the other files of cd9660); the C takes the
+//!   whole of it, whatever the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's `CD9660_VOPS` and `CD9660_SPECVOPS` (`bsd` `Vops` of function pointers over
@@ -146,7 +150,7 @@ use crate::file::event::{
 };
 use crate::file::uio::{Iovec, Uio, UioSeg};
 use crate::file::{FileGlue, foffset};
-use crate::fs::bio::{DEV_BSHIFT, biodone, bread, breadn, brelse};
+use crate::fs::bio::{DEV_BSHIFT, biodone, bread, bread_whole, breadn, brelse, valid_len};
 use crate::fs::buf::{B_ERROR, BufRef};
 use crate::fs::default;
 use crate::fs::isofs::cd9660::cd9660_bmap::cd9660_bmap;
@@ -421,7 +425,8 @@ pub fn cd9660_read<G: ProcGlue>(vp: &'static Vnode<G>, uio: &mut Uio<'_, G>) -> 
             bread(&vp.bufs, lbn, size)
         };
         ip.i_ci_lastr.set(lbn);
-        n = n.min((size as usize).saturating_sub(bp.buf().resid()));
+        // What there is past the offset (docs/OPENBSD_BUGS.md, row 1076).
+        n = n.min(valid_len(&bp).saturating_sub(on));
         if let Err(e) = error {
             brelse(bp);
             return Err(e);
@@ -753,7 +758,7 @@ pub fn cd9660_readlink<G: ProcGlue>(
     // Get parents directory record block that this inode included.
     let number = ip.i_number;
     let blk = Daddr::from(number >> imp.im_bshift) << (imp.im_bshift - DEV_BSHIFT as i32);
-    let (bp, error) = bread(&imp.im_devvp.bufs, blk, imp.logical_block_size);
+    let (bp, error) = bread_whole(&imp.im_devvp.bufs, blk, imp.logical_block_size);
     if error.is_err() {
         brelse(bp);
         return Err(Errno::EINVAL);

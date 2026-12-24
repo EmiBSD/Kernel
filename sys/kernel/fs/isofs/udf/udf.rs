@@ -101,6 +101,9 @@
 //!   of the pool, as the C's (D-N5.7-U5's shim, `udf_vfsops.rs`).
 //! - The prototypes (`udf_allocv`, `udf_hashlookup`, `udf_hashins`, `udf_hashrem`,
 //!   `udf_checktag`) are the functions of `udf_vnops.rs` and `udf_vfsops.rs`.
+//! - Of a block that the disc's end cuts (docs/OPENBSD_BUGS.md, row 1076) only what was read
+//!   is seen ([`lblk_bytes`]): a file's read is short, a descriptor or a directory's extent is
+//!   an error; the C takes the whole of it, whatever the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's `Unode` (`Cell` members of a raw `unode_pool` item hung from `v_data`, reached by
@@ -151,7 +154,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev};
 
 use crate::assert::kpanic;
-use crate::fs::bio::{DEV_BSHIFT, bread, brelse};
+use crate::fs::bio::{DEV_BSHIFT, bread, brelse, valid_len};
 use crate::fs::buf::BufRef;
 use crate::fs::isofs::udf::ecma167_udf::{
     DescTag, ExtfileEntry, FileEntry, IcbTag, LongAd, TAGID_EXTFENTRY, Timestamp,
@@ -646,9 +649,14 @@ pub fn rdsector<G: ProcGlue>(
 }
 
 /// The bytes of a buffer `udf_readlblks` or [`rdsector`] read: none for a buffer of no bytes,
-/// which is not mapped (the C's `NULL` `b_data`; the module's deviations).
+/// which is not mapped (the C's `NULL` `b_data`; the module's deviations); of a block that the
+/// device's end cuts, those that are there (docs/OPENBSD_BUGS.md, row 1076).
 pub fn lblk_bytes(t: &BufRef) -> &[u8] {
-    if t.is_mapped() { t.bytes() } else { &[] }
+    if t.is_mapped() {
+        &t.bytes()[..valid_len(t)]
+    } else {
+        &[]
+    }
 }
 
 /// `udf_readlblks(ump, sector, size, bp)`: read the logical blocks holding `size` bytes from

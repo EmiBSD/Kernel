@@ -659,6 +659,7 @@ mod tests {
             let kif = testpf::TreeKif::new("em0");
             let st = state(&kif, &testpf::rule(), None, &[], 100);
             insert(&st, key(1), key(2)).unwrap();
+            testpf::MEANT_TO_STAY.store(1, Ordering::Relaxed);
             panic!("a test that fails, as this one is asked to");
         });
         assert!(failed.join().is_err());

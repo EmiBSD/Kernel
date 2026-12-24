@@ -82,7 +82,7 @@
 //!   the record's Rock Ridge name (`cd9660_rrip_getname`, whose continuation reads are of the
 //!   device's vnode, another buffer) and across `cd9660_vget_internal`'s use of the record, as
 //!   the C holds `bp`, and released where the C releases it; `cd9660_bufatoff` is
-//!   `bread_or_release` of the directory's vnode.
+//!   `bread_whole_or_release` of the directory's vnode.
 //! - The directory node is `vtoi`'s counted handle (a count pair per lookup, ROADMAP N12's
 //!   row), its offsets words; `iso_nchstats` is a static of the kernel's `Nchstats`; LZ's
 //!   private `vmount` is the UFS layer's shared one (`ufs_lookup.rs`, msdosfs's too). 0
@@ -96,7 +96,7 @@ use sysdefs::base::types::Off;
 use sysdefs::fs::mount::MNT_RDONLY;
 
 use crate::assert::kpanic;
-use crate::fs::bio::{DEV_BSHIFT, bread_or_release, brelse};
+use crate::fs::bio::{DEV_BSHIFT, bread_whole_or_release, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{Nchstats, cache_enter, cache_lookup};
 use crate::fs::isofs::cd9660::cd9660_extern::{ISO_FTYPE_RRIP, blkoff, blksize, lblkno};
@@ -479,7 +479,7 @@ pub fn cd9660_bufatoff<G: ProcGlue>(
     let lbn = lblkno(imp, offset);
     let bsize = blksize(imp);
 
-    let t = bread_or_release(&vp.bufs, lbn, bsize)?;
+    let t = bread_whole_or_release(&vp.bufs, lbn, bsize)?;
     Ok((t, blkoff(imp, offset) as usize))
 }
 /* </CODE> */

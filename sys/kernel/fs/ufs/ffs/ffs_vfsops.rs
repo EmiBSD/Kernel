@@ -98,8 +98,29 @@
 //!   five words from `fs_qbmask`, `fs_maxfilesize`, `ffs1_compat_write`) write only the bytes
 //!   inside the buffer: a member past `fs_sbsize` is a write the C makes past `b_bcount`,
 //!   which never reaches the disk.
-//! - A `ffs_reload` of a changed geometry (`fs_ncg`, `fs_cssize`, `fs_contigsumsize`) panics
-//!   on the summary area's bounds where the C overruns its arrays.
+//! - `ffs_validate` also refuses, with the C's `EINVAL` for a bad super-block, sizes that no
+//!   newfs(8) computes (docs/OPENBSD_BUGS.md, row 1046): the C hands `fs_cssize` and `fs_ncg`
+//!   to `malloc(M_WAITOK)` as the disk has them, so that a crafted image panics or never
+//!   returns, and divides by `fs_fsize`. The number of groups follows from the size of the
+//!   file system, the summaries' size from the number of groups, and the shifts from the sizes.
+//!   The masks, `fs_inopb`, `fs_nindir`, `fs_maxsymlinklen`, `fs_cgsize`, `fs_csaddr`, the
+//!   offsets in a group and `fs_minfree` are the format's or in its bounds too: the C divides,
+//!   masks and indexes by them. No file system of newfs(8), makefs(8), growfs(8) or tunefs(8),
+//!   nor one that fsck(8) leaves clean, is refused.
+//!   What passes and is still more than `malloc(9)` can give is `ENOMEM`.
+//! - A `ffs_reload` of a changed geometry (`ffs_same_shape`: the magic, the groups, the block and
+//!   fragment sizes, what a block and a group hold, the summaries) is `EINVAL`, where the C
+//!   overruns its arrays.
+//! - [`ffs_vget`] answers `EIO` for an inode of no cylinder group and for one whose size no
+//!   `off_t` counts, or no `doff_t` for a directory ([`size_counts`]), and the inodes' and the
+//!   summaries' blocks are read whole (`bread_whole`), where the C reads past the short buffer
+//!   that the disk's end leaves (row 1046).
+//! - `ffs_mountfs` takes an FFS2 super-block only where its `fs_sblockloc` says that it is, as
+//!   fsck(8), dumpfs(8) and tunefs(8) do: the C writes it back wherever the number points
+//!   (row 1046).
+//! - `ffs_unmount` of a file system whose device is gone (`MNT_DOOMED`) goes on after the
+//!   super-block could not be written: the C returns there, and dounmount frees the mount
+//!   with everything it held still attached (docs/OPENBSD_BUGS.md, row 1072).
 //! - `ffs_mountfs`'s super-block search takes a buffer shorter than a super-block (a memory
 //!   file system that ends inside the slot it reads, `mfs_doio`'s clamp) for no super-block
 //!   and tries the next slot, where the C reads `struct fs` past `b_bcount`, out of whatever
@@ -159,8 +180,8 @@ use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Daddr, Dev, Ino, Mode, Off, Uid, major};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::fs::mount::{
-    Fid, MNAMELEN, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_QUOTA, MNT_RDONLY, MNT_RELOAD, MNT_UPDATE,
-    MNT_WAIT, MNT_WANTRDWR, Statfs, UfsArgs,
+    Fid, MNAMELEN, MNT_DOOMED, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_QUOTA, MNT_RDONLY, MNT_RELOAD,
+    MNT_UPDATE, MNT_WAIT, MNT_WANTRDWR, Statfs, UfsArgs,
 };
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
@@ -169,17 +190,17 @@ use super::ffs_balloc::ffs_balloc;
 use super::ffs_inode::{ffs_truncate, ffs_update};
 use super::ffs_subr::{ffs_bufatoff, ffs_vinit};
 use super::fs::{
-    AFPDIR, AVFILESIZ, CgView, FRAGTBL, FS_42INODEFMT, FS_42POSTBLFMT, FS_44INODEFMT,
+    AFPDIR, AVFILESIZ, Cg, CgView, Csum, FRAGTBL, FS_42INODEFMT, FS_42POSTBLFMT, FS_44INODEFMT,
     FS_FLAGS_UPDATED, FS_MAGIC, FS_UFS1_MAGIC, FS_UFS2_MAGIC, FS_UNCLEAN, Fs, MAXFRAG, SBLOCK_UFS2,
-    SBLOCKSEARCH, SBSIZE, Superblock, cgtod, fs_kernmaxfilesize, fsbtodb, ino_to_cg, ino_to_fsba,
-    ino_to_fsbo, nindir,
+    SBLOCKSEARCH, SBSIZE, Superblock, cgtod, freespace, fs_kernmaxfilesize, fsbtodb, ino_to_cg,
+    ino_to_fsba, ino_to_fsbo, nindir,
 };
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, bounded_arr};
 use crate::file::FileGlue;
-use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, brelse, bwrite};
+use crate::fs::bio::getblk_whole;
+use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
 use crate::fs::buf::{B_INVAL, B_NOCACHE, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::lookup::{namei, ndinit};
@@ -190,14 +211,17 @@ use crate::fs::subr::{
     bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_mount_foreach_vnode,
     vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput, vref, vrele,
 };
-use crate::fs::ufs::ufs::dinode::{NDADDR, NIADDR, ROOTINO, Ufsino};
+use crate::fs::ufs::ufs::dinode::{
+    MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, ROOTINO, Ufs1Dinode, Ufs2Dinode, Ufsino,
+};
 use crate::fs::ufs::ufs::dir::MAXNAMLEN;
+#[cfg(feature = "ffs2")]
+use crate::fs::ufs::ufs::inode::Ufs2Din;
+use crate::fs::ufs::ufs::inode::dinode2_at;
 use crate::fs::ufs::ufs::inode::{
     Dinode, IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, InodeOps,
-    Ufid, Ufs1Din, dinode1_at, vtoi,
+    Ufid, Ufs1Din, dinode1_at, size_counts, vtoi,
 };
-#[cfg(feature = "ffs2")]
-use crate::fs::ufs::ufs::inode::{Ufs2Din, dinode2_at};
 use crate::fs::ufs::ufs::quota::{MAXQUOTAS, qsync, quotaoff, ufs_quotactl};
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
 use crate::fs::ufs::ufs::ufs_vfsops::{ufs_fhtovp, ufs_init, ufs_root, ufs_start};
@@ -215,6 +239,7 @@ use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::time::tc::gettime;
+use crate::vm::pager::MAXBSIZE;
 use sysdefs::dev::disk::DM_OPENBLCK;
 
 /// `DEV_BSIZE`.
@@ -285,7 +310,7 @@ pub fn ffs_checkrange<G: ProcGlue>(mp: &'static Mount<G>, ino: u32) -> Result<()
 
     let cg = ino_to_cg(fs, ino);
 
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ump.devvp().bufs,
         fsbtodb(fs, cgtod(fs, cg)),
         fs.fs_cgsize(),
@@ -451,7 +476,9 @@ pub fn ffs_mount<G: ProcGlue>(
                         }
                     }
 
-                    fs.contigdirs_alloc();
+                    if let Err(e) = fs.contigdirs_alloc() {
+                        break 'error_1 Err(e);
+                    }
 
                     ronly = 0;
                 }
@@ -578,6 +605,23 @@ pub fn ffs_mount<G: ProcGlue>(
     error
 }
 
+/// `EIO` when the size of the dinode `idx` of the block `t` is none (`size_counts`): what a
+/// vget and a reload read is checked before it is the inode in core.
+fn disk_inode_counts(ufs2: bool, t: &mut BufRef, idx: usize) -> Result<(), Errno> {
+    let (mode, size) = if ufs2 {
+        let d = dinode2_at(t.data(), idx);
+        (d.di_mode, d.di_size)
+    } else {
+        let d = dinode1_at(t.data(), idx);
+        (d.di_mode, d.di_size)
+    };
+    if size_counts(mode.into(), size) {
+        Ok(())
+    } else {
+        Err(Errno::EIO)
+    }
+}
+
 /// `ffs_reload_vnode`: steps 4 to 6 of [`ffs_reload`] for one vnode.
 fn ffs_reload_vnode<G: ProcGlue>(
     vp: &'static Vnode<G>,
@@ -604,20 +648,21 @@ fn ffs_reload_vnode<G: ProcGlue>(
     // Step 6: re-read inode data for all active vnodes.
     let ip = vtoi(vp);
 
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &devvp.bufs,
         fsbtodb(fs, ino_to_fsba(fs, ip.i_number)),
         fs.fs_bsize(),
     );
-    if let Err(e) = error {
+    let idx = ino_to_fsbo(fs, ip.i_number);
+    let ufs1 = fs.fs_magic() == FS_UFS1_MAGIC;
+    if let Err(e) = error.and_then(|()| disk_inode_counts(!ufs1, &mut t, idx)) {
         brelse(t);
         drop(ip);
         vput(vp);
         return Err(e);
     }
 
-    let idx = ino_to_fsbo(fs, ip.i_number);
-    if fs.fs_magic() == FS_UFS1_MAGIC {
+    if ufs1 {
         ip.ufs1_din().store(&dinode1_at(t.data(), idx));
     } else {
         #[cfg(feature = "ffs2")]
@@ -667,13 +712,13 @@ pub fn ffs_reload<G: ProcGlue>(
         return Err(e);
     }
 
-    let Some(newfs) = pod_from_bytes::<Fs>(t.bytes()) else {
-        kpanic(format_args!(
-            "ffs_reload: a super-block buffer of {} bytes",
-            t.bytes().len()
-        ));
+    // The disk ends inside the super-block, or before it.
+    let newfs = pod_from_bytes::<Fs>(t.bytes()).filter(|_| has_bytes(&t, size_of::<Fs>()));
+    let Some(newfs) = newfs else {
+        brelse(t);
+        return Err(Errno::EIO);
     };
-    if !ffs_validate(&newfs) {
+    if !ffs_validate(&newfs) || !ffs_same_shape(&newfs, fs) {
         brelse(t);
         return Err(Errno::EINVAL);
     }
@@ -715,6 +760,28 @@ pub fn ffs_reload<G: ProcGlue>(
     vfs_mount_foreach_vnode(mountp, &mut |vp| ffs_reload_vnode(vp, fs, p, cred, devvp))
 }
 
+/// Whether the super-block `new` of a reload has the shape of the one in core: its format and
+/// the sizes that the memory held for the mount, the vnodes in core and the `ufsmount`
+/// (`um_fstype`, `um_nindir`, `um_bptrtodb`, `um_seqinc`) were made with, which fsck(8) never
+/// changes (docs/OPENBSD_BUGS.md, row 1046); the C only says that they are unchanged.
+fn ffs_same_shape(new: &Fs, fs: &Superblock) -> bool {
+    let clusters = |contigsumsize: i32| contigsumsize > 0;
+    new.fs_magic == fs.fs_magic()
+        && new.fs_ncg == fs.fs_ncg()
+        && new.fs_cssize == fs.fs_cssize()
+        && new.fs_bsize == fs.fs_bsize()
+        && new.fs_fsize == fs.fs_fsize()
+        && new.fs_frag == fs.fs_frag()
+        && new.fs_fsbtodb == fs.fs_fsbtodb()
+        && new.fs_fpg == fs.fs_fpg()
+        && new.fs_ipg == fs.fs_ipg()
+        && new.fs_nindir == fs.fs_nindir()
+        && new.fs_inopb == fs.fs_inopb()
+        && new.fs_sbsize == fs.fs_sbsize()
+        && (new.fs_magic == FS_UFS1_MAGIC || new.fs_sblockloc == fs.fs_sblockloc())
+        && clusters(new.fs_contigsumsize) == clusters(fs.fs_contigsumsize())
+}
+
 /// The cylinder group summaries (`fs_cssize` bytes at `fs_csaddr`, in whole fragments) read
 /// into the super-block's summary space (`ffs_mountfs`'s and `ffs_reload`'s loop).
 fn read_summary<G: ProcGlue>(fs: &Superblock, devvp: &'static Vnode<G>) -> Result<(), Errno> {
@@ -726,7 +793,7 @@ fn read_summary<G: ProcGlue>(fs: &Superblock, devvp: &'static Vnode<G>) -> Resul
         if i + fs.fs_frag() > blks {
             size = (blks - i) * fs.fs_fsize();
         }
-        let (t, error) = bread(
+        let (t, error) = bread_whole(
             &devvp.bufs,
             fsbtodb(fs, fs.fs_csaddr() + Daddr::from(i)),
             size,
@@ -760,7 +827,7 @@ pub fn ffs_validate(fsp: &Fs) -> bool {
         return false; // Invalid magic
     }
 
-    if fsp.fs_bsize as u32 > crate::vm::pager::MAXBSIZE as u32 {
+    if fsp.fs_bsize as u32 > MAXBSIZE as u32 {
         return false; // Invalid block size
     }
 
@@ -784,7 +851,108 @@ pub fn ffs_validate(fsp: &Fs) -> bool {
         return false; // Invalid max size of short symlink
     }
 
-    true // Super block is okay
+    ffs_geometry(fsp) // Super block is okay
+}
+
+/// Whether the sizes that the mount allocates by, and what it divides, shifts, masks and
+/// indexes by, are the ones that every newfs(8), makefs(8) and growfs(8) computes and that
+/// fsck(8) puts back (`sbin/fsck_ffs/setup.c`; docs/OPENBSD_BUGS.md, row 1046); the C takes
+/// them as the disk has them. What only the allocator reads of a cylinder group's layout is
+/// checked with the group ([`ffs_cgread`](super::ffs_alloc::ffs_cgread)).
+fn ffs_geometry(fsp: &Fs) -> bool {
+    // struct fs whole, or the copy in core has no more than its beginning.
+    if (fsp.fs_sbsize as u32) < size_of::<Fs>() as u32 {
+        return false;
+    }
+
+    // fs_frag fragments to a block, each of a power of two of disk blocks, and the shifts.
+    let fsize = fsp.fs_fsize;
+    if fsize < DEV_BSIZE as i32
+        || fsize.count_ones() != 1
+        || fsize.checked_mul(fsp.fs_frag) != Some(fsp.fs_bsize)
+        || fsp.fs_bshift != fsp.fs_bsize.trailing_zeros() as i32
+        || fsp.fs_fshift != fsize.trailing_zeros() as i32
+        || fsp.fs_fragshift != fsp.fs_frag.trailing_zeros() as i32
+        || !(0..=(MAXBSIZE.trailing_zeros() - DEV_BSHIFT) as i32).contains(&fsp.fs_fsbtodb)
+    {
+        return false;
+    }
+
+    // The masks of a block and of a fragment: the 64-bit ones ffs_oldfscompat() computes for
+    // the formats that did not have them.
+    if fsp.fs_bmask != !(fsp.fs_bsize - 1)
+        || fsp.fs_fmask != !(fsize - 1)
+        || (fsp.fs_inodefmt >= FS_44INODEFMT
+            && (fsp.fs_qbmask != i64::from(fsp.fs_bsize - 1)
+                || fsp.fs_qfmask != i64::from(fsize - 1)))
+    {
+        return false;
+    }
+
+    // What a block holds of inodes and of block pointers, and the longest symbolic link that
+    // an inode holds: the format's.
+    let ufs1 = fsp.fs_magic == FS_UFS1_MAGIC;
+    let (dinode, daddr, maxsymlinklen) = if ufs1 {
+        (
+            size_of::<Ufs1Dinode>(),
+            size_of::<i32>(),
+            MAXSYMLINKLEN_UFS1,
+        )
+    } else {
+        (
+            size_of::<Ufs2Dinode>(),
+            size_of::<i64>(),
+            MAXSYMLINKLEN_UFS2,
+        )
+    };
+    let bsize = fsp.fs_bsize as usize;
+    if fsp.fs_inopb as usize != bsize / dinode
+        || fsp.fs_nindir as usize != bsize / daddr
+        || fsp.fs_maxsymlinklen as usize > maxsymlinklen
+    {
+        return false;
+    }
+
+    // fs_ncg = howmany(fs_size, fs_fpg): the last group begins inside the file system, and
+    // no block of the file system is past it.
+    let (ncg, fpg) = (i64::from(fsp.fs_ncg), i64::from(fsp.fs_fpg));
+    let (size, csaddr) = if ufs1 {
+        (i64::from(fsp.fs_ffs1_size), i64::from(fsp.fs_ffs1_csaddr))
+    } else {
+        (fsp.fs_size, fsp.fs_csaddr)
+    };
+    if ncg < 1
+        || fpg < 1
+        || fsp.fs_ipg < 1
+        || (ncg - 1) * fpg >= size
+        || size > ncg * fpg
+        || !(0..size).contains(&csaddr)
+    {
+        return false;
+    }
+
+    // A cylinder group: no larger than a block, its parts at offsets from its start, and the
+    // part of the space that is kept a percentage.
+    if !(size_of::<Cg>()..=bsize).contains(&(fsp.fs_cgsize as usize))
+        || [
+            fsp.fs_sblkno,
+            fsp.fs_cblkno,
+            fsp.fs_iblkno,
+            fsp.fs_dblkno,
+            fsp.fs_cgoffset,
+        ]
+        .iter()
+        .any(|&at| at < 0)
+        || !(0..=99).contains(&fsp.fs_minfree)
+    {
+        return false;
+    }
+
+    // fs_cssize = fragroundup(fs_ncg * sizeof(struct csum)): a summary for each group and no
+    // more, to the fragment.
+    let need = ncg as usize * size_of::<Csum>();
+    let most = need.next_multiple_of(fsize as usize);
+    usize::try_from(fsp.fs_cssize).is_ok_and(|n| (need..=most).contains(&n))
 }
 
 /// `ffs_mountfs`: common code for mount and mountroot: read and check the super-block on
@@ -843,8 +1011,17 @@ pub fn ffs_mountfs<G: ProcGlue>(
             sbloc = SBTRY[i];
 
             // Do not look for an FFS1 file system at SBLOCK_UFS2. Doing so will find the
-            // wrong super-block for file systems with 64k block size.
-            if !(fs.fs_magic == FS_UFS1_MAGIC && sbloc == SBLOCK_UFS2) && ffs_validate(&fs) {
+            // wrong super-block for file systems with 64k block size. An FFS2 one says where
+            // it is, which every tool checks and the C does not (row 1046): it is written
+            // back there.
+            let there = if fs.fs_magic == FS_UFS1_MAGIC {
+                sbloc != SBLOCK_UFS2
+            } else {
+                fs.fs_sblockloc == i64::from(sbloc)
+            };
+            // One that the disk's end cuts is none (row 1046: it is copied to its fs_sbsize).
+            let whole = usize::try_from(fs.fs_sbsize).is_ok_and(|n| has_bytes(b, n));
+            if there && whole && ffs_validate(&fs) {
                 found = Some(fs);
                 break; // Super block validated
             }
@@ -897,7 +1074,10 @@ pub fn ffs_mountfs<G: ProcGlue>(
         // ump->um_fs = malloc(fs_sbsize); memcpy(ump->um_fs, bp->b_data, fs_sbsize), and
         // its summary space (`fs.rs`).
         let sbsize = bfs.fs_sbsize as usize;
-        let fs = Superblock::new(&b.bytes()[..sbsize]);
+        let fs = match Superblock::new(&b.bytes()[..sbsize]) {
+            Ok(fs) => fs,
+            Err(e) => break 'out e,
+        };
 
         if bfs.fs_magic == FS_UFS1_MAGIC {
             u.um_fstype.set(UM_UFS1);
@@ -956,8 +1136,8 @@ pub fn ffs_mountfs<G: ProcGlue>(
 
         if ronly {
             fs.contigdirs_free();
-        } else {
-            fs.contigdirs_alloc();
+        } else if let Err(e) = fs.contigdirs_alloc() {
+            break 'out e;
         }
 
         // Set FS local "last mounted on" information (NULL pad)
@@ -1131,9 +1311,11 @@ pub fn ffs_unmount<G: ProcGlue>(
     if fs.fs_ronly() == 0 {
         fs.set_fs_clean(i8::from(fs.fs_flags() & FS_UNCLEAN == 0));
         let error = ffs_sbupdate(&ump, MNT_WAIT);
-        // ignore write errors if mounted RW on read-only device
+        // ignore write errors if mounted RW on read-only device, and those of a device that is
+        // gone (row 1072): dounmount() frees the mount whatever this answers.
         if let Err(e) = error
             && e != Errno::EROFS
+            && mntflags & MNT_DOOMED == 0
         {
             fs.set_fs_clean(0);
             return Err(e);
@@ -1210,9 +1392,8 @@ pub fn ffs_statfs<G: ProcGlue>(
     sbp.f_bsize = fs.fs_fsize() as u32;
     sbp.f_iosize = fs.fs_bsize() as u32;
     sbp.f_blocks = fs.fs_dsize() as u64;
-    sbp.f_bfree =
-        (fs.fs_cstotal_nbfree() * i64::from(fs.fs_frag()) + fs.fs_cstotal_nffree()) as u64;
-    sbp.f_bavail = sbp.f_bfree as i64 - (fs.fs_dsize() * i64::from(fs.fs_minfree()) / 100);
+    sbp.f_bfree = freespace(fs, 0) as u64;
+    sbp.f_bavail = freespace(fs, fs.fs_minfree());
     sbp.f_files = u64::from(fs.fs_ncg().wrapping_mul(fs.fs_ipg()).wrapping_sub(ROOTINO));
     sbp.f_ffree = fs.fs_cstotal_nifree() as u64;
     sbp.f_favail = sbp.f_ffree as i64;
@@ -1398,12 +1579,23 @@ pub fn ffs_vget<G: ProcGlue>(mp: &'static Mount<G>, ino: Ino) -> Result<&'static
             return Err(error);
         }
 
-        // Read in the disk contents for the inode, copy into the inode.
-        let (mut t, error) = bread(
+        // Read in the disk contents for the inode, copy into the inode. An inode past the last
+        // cylinder group (a directory entry's) is none of the file system's (row 1046).
+        let (mut t, error) = bread_whole(
             &ump.devvp().bufs,
             fsbtodb(fs, ino_to_fsba(fs, ino)),
             fs.fs_bsize(),
         );
+        let idx = ino_to_fsbo(fs, ino);
+        #[cfg(feature = "ffs2")]
+        let ufs2 = ump.um_fstype.get() == UM_UFS2;
+        #[cfg(not(feature = "ffs2"))]
+        let ufs2 = false;
+        let error = if ino_to_cg(fs, ino) < fs.fs_ncg() {
+            error.and_then(|()| disk_inode_counts(ufs2, &mut t, idx))
+        } else {
+            Err(Errno::EIO)
+        };
         if let Err(e) = error {
             // The inode does not contain anything useful, so it would be misleading to leave
             // it on its hash chain. With mode still zero, it will be unlinked and returned
@@ -1414,11 +1606,6 @@ pub fn ffs_vget<G: ProcGlue>(mp: &'static Mount<G>, ino: Ino) -> Result<&'static
             return Err(e);
         }
 
-        let idx = ino_to_fsbo(fs, ino);
-        #[cfg(feature = "ffs2")]
-        let ufs2 = ump.um_fstype.get() == UM_UFS2;
-        #[cfg(not(feature = "ffs2"))]
-        let ufs2 = false;
         if ufs2 {
             #[cfg(feature = "ffs2")]
             {
@@ -1521,7 +1708,7 @@ pub fn ffs_sbupdate<G: ProcGlue>(mp: &Ufsmount<G>, waitfor: i32) -> Result<(), E
         if i + fs.fs_frag() > blks {
             size = (blks - i) * fs.fs_fsize();
         }
-        let mut t = getblk_wait(
+        let mut t = getblk_whole(
             &devvp.bufs,
             fsbtodb(fs, fs.fs_csaddr() + Daddr::from(i)),
             size,
@@ -1541,7 +1728,7 @@ pub fn ffs_sbupdate<G: ProcGlue>(mp: &Ufsmount<G>, waitfor: i32) -> Result<(), E
     // fail so that the superblock avoids being written out as clean.
     allerror?;
 
-    let mut t = getblk_wait(
+    let mut t = getblk_whole(
         &devvp.bufs,
         fs.fs_sblockloc() >> (fs.fs_fshift() - fs.fs_fsbtodb()),
         fs.fs_sbsize(),
@@ -1791,13 +1978,15 @@ mod tests {
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ffs::fs::{SBLOCK_UFS1, cgtod};
     use crate::fs::ufs::ffs::testffs::newfs::{
-        Din, FFS1_4M, FFS2_4M, Image, Params, check, super_block,
+        Din, FFS1_4M, FFS2_1G_CLUSTERS, FFS2_4M, Image, Params, check, super_block,
     };
     use crate::fs::ufs::ffs::testffs::{
-        attach, devvp, disk, mount, mount_root, new_file, pattern, root, set_disk, setup,
-        unmount_root,
+        attach, crafted, devvp, disk, fail_block, mount, mount_root, new_file, pattern, root,
+        set_disk, setup, unmount_root,
     };
     use crate::fs::ufs::ufs::inode::vtoi;
+    use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
+    use crate::fs::vops::VFS_VGET;
     use crate::testutil::USER_BASE;
 
     /// The path slots: four of 256 bytes.
@@ -1908,7 +2097,11 @@ mod tests {
         for &params in FORMATS {
             let fs = super_block(&Image::new(params).finish(), params.ufs2);
             assert!(ffs_validate(&fs));
-            let cases: [(&str, fn(&mut Fs)); 9] = [
+            // The summaries as many bytes as the groups need, whatever the fragment.
+            fn tight(f: &mut Fs) {
+                f.fs_cssize = f.fs_ncg as i32 * 16;
+            }
+            let cases: [(&str, fn(&mut Fs)); 55] = [
                 ("magic", |f| f.fs_magic = 0x1234),
                 ("bsize past MAXBSIZE", |f| f.fs_bsize = 1 << 17),
                 ("bsize under struct fs", |f| f.fs_bsize = 1024),
@@ -1918,11 +2111,477 @@ mod tests {
                 ("frag without a fragtbl", |f| f.fs_frag = 3),
                 ("4.2BSD inodes", |f| f.fs_inodefmt = FS_42INODEFMT),
                 ("no short symlinks", |f| f.fs_maxsymlinklen = 0),
+                // Not the C's (docs/OPENBSD_BUGS.md, 1046).
+                ("sbsize under struct fs", |f| {
+                    f.fs_sbsize = size_of::<Fs>() as i32 - 1;
+                }),
+                ("no fsize", |f| f.fs_fsize = 0),
+                ("a negative fsize", |f| f.fs_fsize = -f.fs_fsize),
+                ("fsize of another block", |f| {
+                    f.fs_fsize *= 2;
+                    f.fs_fshift += 1;
+                    tight(f);
+                }),
+                ("fsize of no power of two", |f| {
+                    (f.fs_fsize, f.fs_bsize, f.fs_frag) = (1536, 12288, 8);
+                    (f.fs_bshift, f.fs_fshift, f.fs_fragshift) = (12, 9, 3);
+                    tight(f);
+                }),
+                ("fsize under a disk block", |f| {
+                    tight(f);
+                    f.fs_fsize = 256;
+                    f.fs_bsize = 2048;
+                    f.fs_frag = 8;
+                    (f.fs_bshift, f.fs_fshift, f.fs_fragshift) = (11, 8, 3);
+                }),
+                ("bshift", |f| f.fs_bshift += 1),
+                ("fshift", |f| f.fs_fshift = 64),
+                ("fragshift", |f| f.fs_fragshift = -1),
+                ("fsbtodb", |f| f.fs_fsbtodb = 8),
+                ("a negative fsbtodb", |f| f.fs_fsbtodb = -1),
+                ("no group", |f| f.fs_ncg = 0),
+                ("no group and no summary", |f| {
+                    f.fs_ncg = 0;
+                    tight(f);
+                }),
+                ("a group past the end", |f| f.fs_ncg += 1),
+                ("all the groups there are", |f| f.fs_ncg = u32::MAX),
+                ("groups of nothing", |f| f.fs_fpg = 0),
+                ("groups without inodes", |f| f.fs_ipg = 0),
+                ("no size", |f| (f.fs_size, f.fs_ffs1_size) = (0, 0)),
+                ("summaries short of a group", |f| {
+                    f.fs_cssize = f.fs_ncg as i32 * 16 - 1;
+                }),
+                ("a fragment of summaries too many", |f| {
+                    f.fs_cssize += f.fs_fsize;
+                }),
+                ("2 GB of summaries", |f| f.fs_cssize = i32::MAX),
+                ("bmask", |f| f.fs_bmask = !0),
+                ("fmask", |f| f.fs_fmask <<= 1),
+                ("qbmask of a larger block", |f| {
+                    f.fs_qbmask = 2 * i64::from(f.fs_bsize) - 1;
+                }),
+                ("qfmask", |f| f.fs_qfmask = -1),
+                ("no inode in a block", |f| f.fs_inopb = 0),
+                ("half the inodes", |f| f.fs_inopb /= 2),
+                ("twice the inodes", |f| f.fs_inopb *= 2),
+                ("no pointer in a block", |f| f.fs_nindir = 0),
+                ("half the pointers", |f| f.fs_nindir /= 2),
+                ("twice the pointers", |f| f.fs_nindir *= 2),
+                ("a symlink past the inode's pointers", |f| {
+                    f.fs_maxsymlinklen += 1;
+                }),
+                ("a negative symlink", |f| f.fs_maxsymlinklen = -1),
+                ("a fragment past the groups", |f| {
+                    f.fs_size = i64::from(f.fs_ncg) * i64::from(f.fs_fpg) + 1;
+                    f.fs_ffs1_size = f.fs_size as i32;
+                }),
+                ("summaries before the disk", |f| {
+                    (f.fs_csaddr, f.fs_ffs1_csaddr) = (-1, -1);
+                }),
+                ("summaries at the end", |f| {
+                    f.fs_csaddr = f.fs_size.max(i64::from(f.fs_ffs1_size));
+                    f.fs_ffs1_csaddr = f.fs_csaddr as i32;
+                }),
+                ("a group short of struct cg", |f| {
+                    f.fs_cgsize = size_of::<Cg>() as i32 - 1;
+                }),
+                ("a group past its block", |f| f.fs_cgsize = f.fs_bsize + 1),
+                ("a negative group", |f| f.fs_cgsize = -1),
+                ("sblkno", |f| f.fs_sblkno = -1),
+                ("cblkno", |f| f.fs_cblkno = -1),
+                ("iblkno", |f| f.fs_iblkno = -1),
+                ("dblkno", |f| f.fs_dblkno = -1),
+                ("cgoffset", |f| f.fs_cgoffset = -1),
+                ("minfree under 0", |f| f.fs_minfree = -1),
+                ("nothing but the reserve", |f| f.fs_minfree = 100),
             ];
             for (what, f) in cases {
                 let mut bad = fs;
                 f(&mut bad);
                 assert!(!ffs_validate(&bad), "{what}");
+            }
+            // What newfs(8), growfs(8), tunefs(8) and fsck(8) of another year leave.
+            let cases: [(&str, fn(&mut Fs)); 9] = [
+                ("4.3BSD's, without the 64-bit masks", |f| {
+                    f.fs_inodefmt = FS_44INODEFMT - 1;
+                    (f.fs_qbmask, f.fs_qfmask) = (0, 0x0123_4567);
+                }),
+                ("shorter symlinks in the inode", |f| f.fs_maxsymlinklen = 1),
+                ("the whole block for a group", |f| f.fs_cgsize = f.fs_bsize),
+                ("rotated groups", |f| {
+                    (f.fs_cgoffset, f.fs_cgmask) = (64, !31)
+                }),
+                ("minfree 0", |f| f.fs_minfree = 0),
+                ("minfree 99", |f| f.fs_minfree = 99),
+                ("a last group not full", |f| {
+                    (f.fs_size, f.fs_ffs1_size) = (f.fs_size - 100, f.fs_ffs1_size - 100);
+                }),
+                ("clusters", |f| f.fs_contigsumsize = 16),
+                ("no cylinders", |f| {
+                    (f.fs_spc, f.fs_nsect, f.fs_cpg) = (0, 0, 0)
+                }),
+            ];
+            for (what, f) in cases {
+                let mut good = fs;
+                f(&mut good);
+                assert!(ffs_validate(&good), "{what}");
+            }
+        }
+    }
+
+    /// The fixture for [`crafted`]'s disks, and their files.
+    const KIND: crafted::Kind = crafted::Kind { attach, mount };
+    /// See [`KIND`].
+    const FILES: &[&[u8]] = &[b"/motd", b"/big"];
+
+    /// The formats of the crafted disks: one with a cluster map too.
+    const SWEPT: &[Params] = if cfg!(feature = "ffs2") {
+        &[FFS2_4M, FFS1_4M, FFS2_1G_CLUSTERS]
+    } else {
+        FORMATS
+    };
+
+    /// A disk of the format with something of everything.
+    fn full(params: Params) -> Vec<u8> {
+        let mut img = Image::new(params);
+        img.add_file(b"motd", b"hello, world\n");
+        img.add_file(b"big", &pattern(12 * params.bsize as usize, 1));
+        crafted::prepare(KIND, img.finish())
+    }
+
+    /// Every 32-bit word of the super-block but the names, by its offset.
+    fn super_block_edits(d: &[u8], ufs2: bool) -> Vec<crafted::Edit> {
+        let mut edits = Vec::new();
+        let names = offset_of!(Fs, fs_fsmnt)..offset_of!(Fs, fs_fsmnt) + 468 + 32;
+        for off in (0..size_of::<Fs>()).step_by(4) {
+            if !names.contains(&off) {
+                let at = sbloc(ufs2) + off;
+                let word = u32::from_ne_bytes(d[at..at + 4].try_into().unwrap());
+                crafted::words(&std::format!("fs+{off}"), at, word, &mut edits);
+            }
+        }
+        edits
+    }
+
+    #[test]
+    fn a_super_block_with_any_number_changed_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        for &params in SWEPT {
+            let d = full(params);
+            let edits = super_block_edits(&d, params.ufs2);
+            for flags in [0, MNT_RDONLY] {
+                let refused = crafted::sweep(
+                    KIND,
+                    flags | MNT_FORCE,
+                    FILES,
+                    &d,
+                    &edits,
+                    crafted::CONTRADICTIONS,
+                );
+                assert!((100..edits.len() / 2).contains(&refused), "{refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cylinder_group_with_any_number_changed_is_passed_over_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        for &params in SWEPT {
+            let d = full(params);
+            let fs = super_block(&d, params.ufs2);
+            let mut edits = Vec::new();
+            for cg in 0..fs.fs_ncg {
+                let block = i64::from(cg) * i64::from(fs.fs_fpg) + i64::from(fs.fs_cblkno);
+                let at = (block * i64::from(fs.fs_fsize)) as usize;
+                for off in (0..size_of::<Cg>() + 16).step_by(4) {
+                    let at = at + off;
+                    let word = u32::from_ne_bytes(d[at..at + 4].try_into().unwrap());
+                    crafted::words(&std::format!("cg{cg}+{off}"), at, word, &mut edits);
+                }
+            }
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits, crafted::CONTRADICTIONS);
+        }
+    }
+
+    #[test]
+    fn an_inode_with_any_number_changed_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046 and 1070: the inodes of the first block, the root
+        // directory's, the files' and the symbolic links'.
+        for &params in FORMATS {
+            let d = full(params);
+            let fs = super_block(&d, params.ufs2);
+            let at = fs.fs_iblkno as usize * fs.fs_fsize as usize;
+            let size = (fs.fs_bsize / fs.fs_inopb as i32) as usize;
+            let mut edits = Vec::new();
+            for off in (2 * size..12 * size).step_by(4) {
+                let word = u32::from_ne_bytes(d[at + off..at + off + 4].try_into().unwrap());
+                let what = std::format!("ino{}+{}", off / size, off % size);
+                crafted::words(&what, at + off, word, &mut edits);
+            }
+            crafted::sweep(
+                KIND,
+                MNT_FORCE,
+                FILES,
+                &d,
+                &edits,
+                crafted::INODE_CONTRADICTIONS,
+            );
+        }
+    }
+
+    #[test]
+    fn a_disk_that_lost_its_end_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the block that the end cuts comes back short.
+        for &params in SWEPT {
+            let d = full(params);
+            let edits = crafted::cut_edits(&d);
+            for flags in [MNT_FORCE, MNT_RDONLY] {
+                crafted::sweep(KIND, flags, FILES, &d, &edits, crafted::CONTRADICTIONS);
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
+        for &params in SWEPT {
+            crafted::use_beside_a_reader(KIND, FILES, &full(params), &|d| d);
+        }
+    }
+
+    #[test]
+    fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
+        // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
+        const INO: u32 = 5;
+        for &params in FORMATS {
+            let d = full(params);
+            let (_g, p) = attach(d.clone());
+            let mp = mount(p, MNT_RDONLY).unwrap();
+            // The second is in the second group, past everything else that a reload reads.
+            let inos = [INO, params.ipg + INO];
+            let vps = inos.map(|ino| {
+                let vp = VFS_VGET(mp, ino.into()).unwrap();
+                let _ = vop_unlock(vp);
+                vp
+            });
+            let ump = vfstoufs(mp);
+            let fs = ump.um_fs();
+            let end =
+                |blkno: Daddr, n: i32| (blkno * i64::from(fs.fs_fsize()) + i64::from(n)) as usize;
+            let read = inos
+                .map(|ino| end(ino_to_fsba(fs, ino), fs.fs_bsize()))
+                .into_iter()
+                .max()
+                .unwrap()
+                .max(end(fs.fs_csaddr(), fs.fs_cssize()));
+            let group = end(cgtod(fs, 0), fs.fs_cgsize());
+            let reload = || {
+                mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+                let r = ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p);
+                mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+                r
+            };
+            for at in crafted::cuts(&d) {
+                set_disk(d[..at].to_vec());
+                assert_eq!(reload().is_ok(), at >= read, "{at:#x} of {read:#x}");
+                // Which reads the inode's group on FFS2.
+                let known = !params.ufs2 || at >= group;
+                assert_eq!(
+                    ffs_checkrange(mp, INO).is_ok(),
+                    known,
+                    "{at:#x} of {group:#x}"
+                );
+                set_disk(d.clone());
+                assert_eq!(reload(), Ok(()), "whole again, {at:#x}");
+                assert_eq!(ffs_checkrange(mp, INO), Ok(()));
+            }
+            for vp in vps {
+                vrele(vp);
+            }
+            drop(ump);
+            ffs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reload_takes_no_size_that_does_not_count() {
+        // docs/OPENBSD_BUGS.md, 1046: as a vget does not.
+        for &params in FORMATS {
+            let image = |bad: bool| {
+                let mut img = Image::new(params);
+                let ino = img.add_file(b"f", &pattern(100, 1));
+                if bad {
+                    img.with_dinode(ino, |d| match d {
+                        Din::Ufs1(d) => d.di_size = 1 << 63,
+                        Din::Ufs2(d) => d.di_size = 1 << 63,
+                    });
+                }
+                (ino, img.finish())
+            };
+            let (ino, good) = image(false);
+            let (_g, p) = attach(good.clone());
+            let mp = mount(p, MNT_RDONLY).unwrap();
+            let vp = VFS_VGET(mp, ino.into()).unwrap();
+            let _ = vop_unlock(vp);
+            for (disk, want) in [(image(true).1, Err(Errno::EIO)), (good, Ok(()))] {
+                set_disk(disk);
+                mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+                assert_eq!(ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p), want);
+                mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+                assert_eq!(vtoi(vp).dip_size(), 100);
+            }
+            vrele(vp);
+            ffs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_inode_past_the_last_group_is_an_error() {
+        // docs/OPENBSD_BUGS.md, 1046, on a device larger than the file system: a directory
+        // entry's.
+        for &params in FORMATS {
+            let mut d = Image::new(params).finish();
+            let fs = super_block(&d, params.ufs2);
+            d.resize(d.len() + 2 * (fs.fs_fpg * fs.fs_fsize) as usize, 0);
+            let (_g, p, mp) = setup(d);
+            let past = u64::from(fs.fs_ncg) * u64::from(fs.fs_ipg);
+            assert_eq!(VFS_VGET(mp, past).err(), Some(Errno::EIO));
+            vput(VFS_VGET(mp, past - 1).unwrap());
+            ffs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_ffs2_super_block_says_where_it_is() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        for &params in FORMATS.iter().filter(|p| p.ufs2) {
+            let good = Image::new(params).finish();
+            let mut bad = good.clone();
+            let at = offset_of!(Fs, fs_sblockloc);
+            poke(&mut bad, true, at, &i64::from(SBLOCK_UFS1).to_ne_bytes());
+            let (_g, p) = attach(bad.clone());
+            assert_eq!(mount(p, MNT_RDONLY).err(), Some(Errno::EINVAL));
+            set_disk(good);
+            let mp = mount(p, MNT_RDONLY).unwrap();
+            set_disk(bad);
+            mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+            assert_eq!(
+                ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p),
+                Err(Errno::EINVAL)
+            );
+            mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+            ffs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_unmount_of_a_device_that_is_gone_ends() {
+        // docs/OPENBSD_BUGS.md, 1072.
+        for &params in FORMATS {
+            let (_g, p, mp) = setup(Image::new(params).finish());
+            let sb = sbloc(params.ufs2) as Daddr / DEV_BSIZE;
+            fail_block(Some(sb));
+            assert_eq!(
+                ffs_unmount(mp, MNT_FORCE, p),
+                Err(Errno::EIO),
+                "the administrator's stays mounted, as in the C"
+            );
+            assert!(mp.has_node());
+            ffs_unmount(mp, MNT_FORCE | MNT_DOOMED, p).unwrap();
+            assert!(!mp.has_node(), "nothing left for the next mount");
+            assert!(devvp().specmountpoint().is_none());
+            fail_block(None);
+        }
+    }
+
+    #[test]
+    fn the_largest_file_systems_pass_and_their_summaries_fit() {
+        // docs/OPENBSD_BUGS.md, 1046: newfs(8)'s arithmetic (mkfs.c:345-443) for the largest
+        // groups each block size allows (the fragments' map in the group's block with its
+        // inodes'): FFS1 up to what its fields hold, FFS2 up to what malloc(9) gives in one
+        // piece, past which the C panics (13,000,000 groups of 20 bytes: 104 TB of 4 KB blocks,
+        // 1.7 PB of 16 KB ones, 27 PB of 64 KB ones). That is the super-block's side alone: the
+        // mount holds 21 bytes a group, and UfsmntHold lets the mounts hold half of the arena,
+        // so that many groups also need a machine of 18 GB, and one of 1 GB takes 6.3 million.
+        let base = super_block(&Image::new(FORMATS[0]).finish(), FORMATS[0].ufs2);
+        let mut seen = 0;
+        for (bsize, frag) in [(65536, 8), (32768, 8), (16384, 8), (8192, 8), (4096, 8)] {
+            for ufs2 in [false, true] {
+                let fsize = bsize / frag;
+                // The map of fs_fpg bits takes half of the block.
+                let fpg = bsize * 4 / frag * frag;
+                let size = if ufs2 {
+                    13_000_000 * i64::from(fpg)
+                } else {
+                    i64::from(i32::MAX)
+                };
+                let ncg = (size as u64).div_ceil(fpg as u64);
+                let mut f = base;
+                f.fs_magic = if ufs2 { FS_UFS2_MAGIC } else { FS_UFS1_MAGIC };
+                (f.fs_bsize, f.fs_fsize, f.fs_frag) = (bsize, fsize, frag);
+                f.fs_bshift = bsize.trailing_zeros() as i32;
+                f.fs_fshift = fsize.trailing_zeros() as i32;
+                f.fs_fragshift = frag.trailing_zeros() as i32;
+                f.fs_fsbtodb = (fsize / 512).trailing_zeros() as i32;
+                (f.fs_bmask, f.fs_fmask) = (!(bsize - 1), !(fsize - 1));
+                (f.fs_qbmask, f.fs_qfmask) = (i64::from(bsize - 1), i64::from(fsize - 1));
+                let (dinode, daddr) = if ufs2 { (256, 8) } else { (128, 4) };
+                (f.fs_inopb, f.fs_nindir) = ((bsize / dinode) as u32, bsize / daddr);
+                f.fs_maxsymlinklen = if ufs2 { 120 } else { 60 };
+                f.fs_cgsize = bsize;
+                (f.fs_size, f.fs_ffs1_size) = (if ufs2 { size } else { 0 }, size as i32);
+                f.fs_fpg = fpg;
+                f.fs_ipg = 64;
+                f.fs_ncg = ncg as u32;
+                f.fs_cssize = (ncg as u32 * 16).next_multiple_of(fsize as u32) as i32;
+                assert!(ffs_validate(&f), "{bsize} {ufs2}");
+                // fs_csp and fs_maxcluster, in one malloc(9).
+                let bytes = f.fs_cssize as usize + ncg as usize * 4;
+                assert!(bytes < 65535 * PAGE_SIZE, "{bsize} {ufs2}: {bytes}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 10);
+    }
+
+    #[test]
+    fn a_crafted_super_block_is_refused_and_leaves_nothing() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        for &params in FORMATS {
+            let img = Image::new(params).finish();
+            let sbloc = if params.ufs2 {
+                SBLOCK_UFS2
+            } else {
+                SBLOCK_UFS1
+            } as usize;
+            let cases: [(&str, fn(&mut Fs), Errno); 5] = [
+                ("no fsize", |f| f.fs_fsize = 0, Errno::EINVAL),
+                ("summaries", |f| f.fs_cssize = 1 << 30, Errno::EINVAL),
+                ("groups", |f| f.fs_ncg = 1 << 30, Errno::EINVAL),
+                ("a shift", |f| f.fs_fsbtodb = 200, Errno::EINVAL),
+                (
+                    // It says that it is large enough: more than malloc(9) gives.
+                    "a size to match",
+                    |f| {
+                        f.fs_fpg = 1;
+                        f.fs_ncg = 1 << 25;
+                        f.fs_cssize = 1 << 29;
+                        (f.fs_size, f.fs_ffs1_size) = (1 << 25, 1 << 25);
+                    },
+                    Errno::ENOMEM,
+                ),
+            ];
+            for (what, edit, error) in cases {
+                let mut bad = img.clone();
+                let mut fs = super_block(&img, params.ufs2);
+                edit(&mut fs);
+                assert!(hal::user::pod_to_bytes(&fs, &mut bad[sbloc..]));
+                let (_g, p) = attach(bad);
+                let out = crate::testutil::malloc_out(M_UFSMNT);
+                assert_eq!(mount(p, MNT_RDONLY).err(), Some(error), "{what}");
+                assert_eq!(crate::testutil::malloc_out(M_UFSMNT), out, "{what}");
+                assert!(devvp().specmountpoint().is_none(), "{what}");
             }
         }
     }
@@ -2143,6 +2802,99 @@ mod tests {
                 (fs.fs_cstotal_nbfree() * i64::from(fs.fs_frag()) + v) as u64,
                 "statfs again"
             );
+
+            // Another geometry than the arrays in core were made for (row 1046): nothing changes.
+            let good = disk();
+            let whole = super_block(&good, params.ufs2);
+            assert!(ffs_same_shape(&whole, fs));
+            let fields: [(&str, fn(&mut Fs)); 13] = [
+                ("fs_magic", |f| f.fs_magic ^= 1),
+                ("fs_ncg", |f| f.fs_ncg += 1),
+                ("fs_cssize", |f| f.fs_cssize += 16),
+                ("fs_bsize", |f| f.fs_bsize *= 2),
+                ("fs_fsize", |f| f.fs_fsize *= 2),
+                ("fs_frag", |f| f.fs_frag /= 2),
+                ("fs_fsbtodb", |f| f.fs_fsbtodb += 1),
+                ("fs_fpg", |f| f.fs_fpg += 8),
+                ("fs_ipg", |f| f.fs_ipg += 8),
+                ("fs_nindir", |f| f.fs_nindir *= 2),
+                ("fs_inopb", |f| f.fs_inopb *= 2),
+                ("fs_sbsize", |f| f.fs_sbsize += 512),
+                ("fs_contigsumsize", |f| {
+                    f.fs_contigsumsize = if f.fs_contigsumsize > 0 { 0 } else { 4 };
+                }),
+            ];
+            for (field, edit) in fields {
+                let mut new = whole;
+                edit(&mut new);
+                assert!(!ffs_same_shape(&new, fs), "{field}");
+            }
+            // The same on the disk, by super-blocks that a new mount takes.
+            let edits: [(&str, fn(&mut Fs)); 9] = [
+                ("a group less", |f| {
+                    f.fs_ncg -= 1;
+                    f.fs_size = i64::from(f.fs_ncg) * i64::from(f.fs_fpg);
+                    f.fs_ffs1_size = f.fs_size as i32;
+                }),
+                ("one group", |f| {
+                    f.fs_ncg = 1;
+                    f.fs_cssize = 16;
+                    f.fs_size = i64::from(f.fs_fpg);
+                    f.fs_ffs1_size = f.fs_size as i32;
+                }),
+                ("a shorter summary", |f| f.fs_cssize = f.fs_ncg as i32 * 16),
+                ("larger fragments", |f| {
+                    f.fs_fsize *= 2;
+                    f.fs_frag /= 2;
+                    f.fs_fshift += 1;
+                    f.fs_fragshift -= 1;
+                    f.fs_fmask = !(f.fs_fsize - 1);
+                    f.fs_qfmask = i64::from(f.fs_fsize - 1);
+                }),
+                ("smaller blocks", |f| {
+                    f.fs_bsize /= 2;
+                    f.fs_frag /= 2;
+                    f.fs_bshift -= 1;
+                    f.fs_fragshift -= 1;
+                    f.fs_bmask = !(f.fs_bsize - 1);
+                    f.fs_qbmask = i64::from(f.fs_bsize - 1);
+                    f.fs_nindir /= 2;
+                    f.fs_inopb /= 2;
+                    f.fs_cgsize = f.fs_cgsize.min(f.fs_bsize);
+                }),
+                ("shorter groups", |f| {
+                    f.fs_fpg -= f.fs_frag;
+                    f.fs_size = i64::from(f.fs_ncg) * i64::from(f.fs_fpg);
+                    f.fs_ffs1_size = f.fs_size as i32;
+                }),
+                ("more inodes in a group", |f| f.fs_ipg += f.fs_inopb),
+                ("fragments of more disk blocks", |f| f.fs_fsbtodb += 1),
+                ("clusters", |f| {
+                    f.fs_contigsumsize = if f.fs_contigsumsize > 0 { 0 } else { 4 };
+                }),
+            ];
+            for (what, edit) in edits {
+                let mut fs = super_block(&good, params.ufs2);
+                edit(&mut fs);
+                assert!(ffs_validate(&fs), "{what}");
+                let mut img = good.clone();
+                let loc = if params.ufs2 {
+                    SBLOCK_UFS2
+                } else {
+                    SBLOCK_UFS1
+                } as usize;
+                assert!(hal::user::pod_to_bytes(&fs, &mut img[loc..]));
+                set_disk(img);
+                mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+                assert_eq!(
+                    ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p),
+                    Err(Errno::EINVAL),
+                    "{what}"
+                );
+                mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+                assert_eq!(ump.um_fs().fs_cstotal_nffree(), v, "{what}");
+            }
+            set_disk(good);
             drop(ump);
             ffs_unmount(mp, 0, p).unwrap();
         }

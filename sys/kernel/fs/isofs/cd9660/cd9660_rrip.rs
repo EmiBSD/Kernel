@@ -157,7 +157,7 @@ use sysdefs::fs::mount::MNAMELEN;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::{HOSTNAMELEN, MAXHOSTNAMELEN, with_hostname};
-use crate::fs::bio::{DEV_BSHIFT, bread, brelse};
+use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::isofs::cd9660::cd9660_extern::IsoMnt;
 use crate::fs::isofs::cd9660::cd9660_node::{
@@ -1107,7 +1107,7 @@ fn cd9660_rrip_loop<G: ProcGlue>(
         if let Some((t, _)) = cont.take() {
             brelse(t);
         }
-        let (t, error) = bread(&imp.im_devvp.bufs, blk, imp.logical_block_size);
+        let (t, error) = bread_whole(&imp.im_devvp.bufs, blk, imp.logical_block_size);
         if error.is_err() {
             brelse(t);
             break;
@@ -1836,7 +1836,7 @@ mod tests {
         let devvp = imp.im_devvp;
 
         // the record read as cd9660_vget_internal reads it: its block busy meanwhile
-        let (t, e) = bread(&devvp.bufs, 32 << 2, 2048);
+        let (t, e) = crate::fs::bio::bread(&devvp.bufs, 32 << 2, 2048);
         e.expect("read");
         let (ip, _vp) = test_node(&imp, 32 << 11);
         let before = busy();

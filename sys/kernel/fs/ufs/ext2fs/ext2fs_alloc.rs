@@ -60,6 +60,9 @@
 //! LZ: sys/ufs/ext2fs/ext2fs_alloc.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - What a damaged disk makes of the C's arithmetic (docs/OPENBSD_BUGS.md, row 1046): a
+//!   preferred block of no group is none, a freed one before the first group is a "bad block"
+//!   as one past the last is, and a directory of no better group goes to the first.
 //! - `ext2gennumber` is the atomic [`EXT2GENNUMBER`].
 //! - The bitmaps are the buffer's bytes (`char *bbp` in C), searched with `isclr`/`setbit`
 //!   and `skpc` over slices.
@@ -91,7 +94,7 @@ use super::ext2fs_dinode::EXT2_FIRSTINO;
 use crate::assert::kpanic;
 use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
-use crate::fs::bio::{bdwrite, bread, brelse, btodb};
+use crate::fs::bio::{bdwrite, bread_whole, brelse, btodb};
 use crate::fs::ufs::ffs::fs::{clrbit, isclr, setbit};
 use crate::fs::ufs::ufs::dinode::{IFDIR, IFMT, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, le32_at, vtoi};
@@ -155,8 +158,8 @@ pub fn ext2fs_alloc<G: ProcGlue>(
         if uid != 0 && freespace(fs) == 0 {
             break 'nospace;
         }
-        if bpref >= fs.e2fs_bcount() {
-            bpref = 0;
+        if !(fs.e2fs_first_dblock()..fs.e2fs_bcount()).contains(&bpref) {
+            bpref = 0; // or one of no group (row 1046)
         }
         let cg = if bpref == 0 {
             ino_to_cg(fs, ip.i_number)
@@ -287,7 +290,9 @@ fn ext2fs_dirpref(fs: &Ext2Superblock) -> i32 {
             }
         }
     }
-    mincg
+    // -1 when the count of free inodes is more than the groups say (row 1046): the first
+    // group, from which the search goes through all.
+    mincg.max(0)
 }
 
 /// `ext2fs_blkpref`: select the desired position for the next block in a file. The file is
@@ -399,7 +404,7 @@ fn ext2fs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, mut bpref: u32, _size: i3
     if fs.gd_nbfree(cgu) == 0 {
         return 0;
     }
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, Daddr::from(fs.gd_b_bitmap(cgu))),
         fs.e2fs_bsize.get(),
@@ -475,7 +480,7 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
     if fs.gd_nifree(cgu) == 0 {
         return 0;
     }
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, Daddr::from(fs.gd_i_bitmap(cgu))),
         fs.e2fs_bsize.get(),
@@ -524,6 +529,12 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
         kpanic(format_args!("ext2fs_nodealloccg: block not in map"));
     }
     // gotit:
+    // The bits past the group's last inode, in the map's last byte, are no inode's (row 1046:
+    // e2fs_ipg is a multiple of 8 where newfs_ext2fs(8) wrote it).
+    if ipref >= fs.e2fs_ipg() {
+        brelse(t);
+        return 0;
+    }
     setbit(ibp, ipref as usize);
     fs.set_e2fs_ficount(fs.e2fs_ficount().wrapping_sub(1));
     fs.set_gd_nifree(cgu, fs.gd_nifree(cgu).wrapping_sub(1));
@@ -543,13 +554,14 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
 /// The specified block is placed back in the free map.
 pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) {
     let fs = ip.i_e2fs();
-    let cg = dtog(fs, bno) as usize;
-    if bno >= fs.e2fs_bcount() {
+    // Or before the first group's, which the C puts in a group past the last (row 1046).
+    if !(fs.e2fs_first_dblock()..fs.e2fs_bcount()).contains(&bno) {
         printf(format_args!("bad block {}, ino {}\n", bno, ip.i_number));
         ext2fs_fserr(fs, ip.i_e2din().i_e2fs_uid.get(), "bad block");
         return;
     }
-    let (mut t, error) = bread(
+    let cg = dtog(fs, bno) as usize;
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, Daddr::from(fs.gd_b_bitmap(cg))),
         fs.e2fs_bsize.get(),
@@ -591,7 +603,7 @@ pub fn ext2fs_inode_free<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) {
         ));
     }
     let cg = ino_to_cg(fs, ino) as usize;
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &pip.i_devvp().bufs,
         fsbtodb(fs, Daddr::from(fs.gd_i_bitmap(cg))),
         fs.e2fs_bsize.get(),
@@ -692,7 +704,7 @@ mod tests {
 
     use hal::user::pod_to_bytes;
 
-    use super::super::ext2fs::{EXT2_GD_SIZE, Ext2Gd, e2fs_cgload};
+    use super::super::ext2fs::{EXT2_GD_SIZE, Ext2Gd, GroupDescs, e2fs_cgload};
     use super::super::testext2fs::newfs::{self, B, BBITMAP, IBITMAP, NFREE, NIFREE};
     use super::super::testext2fs::{attach, detached, mount, new_file, root, ufsmount};
     use super::*;
@@ -711,7 +723,7 @@ mod tests {
         fs.set_e2fs_first_dblock(1);
         fs.set_e2fs_ipg(32);
         fs.e2fs_ncg.set(ncg);
-        fs.gd_alloc(1, 1024);
+        let gd = GroupDescs::new(1, 1024).unwrap();
         let mut b = vec![0u8; 1024];
         for (i, g) in gds.iter().enumerate() {
             assert!(pod_to_bytes(
@@ -719,7 +731,8 @@ mod tests {
                 &mut b[i * EXT2_GD_SIZE..(i + 1) * EXT2_GD_SIZE]
             ));
         }
-        e2fs_cgload(&b, &fs, 0, 1024);
+        e2fs_cgload(&b, &gd, 0, 1024);
+        fs.set_gd(gd);
         detached(&ufsmount(fs), ino)
     }
 
@@ -901,6 +914,46 @@ mod tests {
             ext2fs_inode_alloc(&rip, IFREG | 0o644, Cred::real(p.ucred())).map(|_| ()),
             Err(Errno::ENOSPC)
         );
+        drop(rip);
+        vput(root);
+    }
+
+    #[test]
+    fn a_map_that_somebody_read_in_part_is_read_again_whole() {
+        // docs/OPENBSD_BUGS.md, 1046: a group larger than the first disk block of its maps.
+        const FAR: u32 = 5000;
+        let (_g, p) = attach(newfs::image(false));
+        let mp = mount(0);
+        let root = root(mp);
+        let rip = vtoi(root);
+        let fs = rip.i_e2fs();
+        let n = 8 * B as u32;
+        fs.set_e2fs_bpg(n);
+        fs.set_e2fs_fpg(n);
+        fs.set_e2fs_bcount(n);
+        fs.set_e2fs_ipg(n);
+        fs.set_e2fs_icount(n);
+        let read = |blk: usize| testffs::crafted::read_device(&[blk * B]);
+        let bit = (FAR - fs.e2fs_first_dblock()) as usize;
+        // The image's maps say "in use" past its end.
+        read(BBITMAP);
+        ext2fs_blkfree(&rip, FAR);
+        testffs::sync(&[]);
+        assert!(!disk_bit(BBITMAP, bit));
+        read(BBITMAP);
+        assert_eq!(ext2fs_alloc(&rip, 0, FAR, Cred::real(p.ucred())), Ok(FAR));
+        testffs::sync(&[]);
+        assert!(disk_bit(BBITMAP, bit));
+
+        let bit = FAR as usize - 1;
+        read(IBITMAP);
+        ext2fs_inode_free(&rip, FAR, IFREG | 0o644);
+        testffs::sync(&[]);
+        assert!(!disk_bit(IBITMAP, bit));
+        read(IBITMAP);
+        assert_eq!(ext2fs_nodealloccg(&rip, 0, FAR, IFREG as i32), FAR);
+        testffs::sync(&[]);
+        assert!(disk_bit(IBITMAP, bit));
         drop(rip);
         vput(root);
     }

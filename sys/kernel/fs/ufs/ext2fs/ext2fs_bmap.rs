@@ -72,6 +72,8 @@
 //! `EXT4_EXTENTS` flag; it is the `vop_bmap` slot of `ext2fs_vops` (`ext2fs_vnops.rs`).
 //!
 //! ## Deviations
+//! - An indirect block that the disk's end cuts is an `EIO`, where the C reads its pointers past
+//!   the buffer (docs/OPENBSD_BUGS.md, row 1046).
 //! - `ext4_bmapext` and `ext2fs_bmaparray` take the `struct indir` array as a slice and its
 //!   count as `Option<&mut i32>`, as `ufs_bmaparray` does; the block pointers of an indirect
 //!   block are read at their index in the buffer's bytes, little-endian (`letoh32`).
@@ -101,7 +103,7 @@ use super::ext2fs_dinode::{EXT4_EXTENTS, NDADDR, NIADDR};
 use super::ext2fs_extents::{Ext4ExtentPath, ext4_ext_find_extent};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{BCSTATS, biowait, brelse, incore};
+use crate::fs::bio::{BCSTATS, biowait, brelse, brelse_short, has_bytes, incore};
 use crate::fs::buf::{B_DELWRI, B_DONE, B_READ, BufRef};
 use crate::fs::ufs::ufs::inode::{Indir, le32_at, u32_at, vtoi};
 use crate::fs::ufs::ufs::ufs_bmap::getlbns;
@@ -288,6 +290,11 @@ pub fn ext2fs_bmaparray<G: ProcGlue>(
                 return Err(e);
             }
             t = back;
+        }
+        // An indirect block that the disk's end cuts.
+        if !has_bytes(&t, mp.iosize() as usize) {
+            brelse_short(t);
+            return Err(Errno::EIO);
         }
 
         let data = t.bytes();

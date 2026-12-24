@@ -151,7 +151,7 @@ use sysdefs::fs::mount::{
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::FileGlue;
-use crate::fs::bio::{DEV_BSHIFT, bread, brelse};
+use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::isofs::cd9660::cd9660_extern::{
@@ -477,7 +477,7 @@ pub fn iso_mountfs<G: ProcGlue>(
         for iso_blknum in 16..100i32 {
             // `(iso_blknum + sess) * btodb(iso_bsize)`, the C's `int` arithmetic.
             let blk = Daddr::from(iso_blknum.wrapping_add(sess).wrapping_mul(VD_DBLOCKS));
-            let (t, error) = bread(&devvp.bufs, blk, iso_bsize);
+            let (t, error) = bread_whole(&devvp.bufs, blk, iso_bsize);
             let t = bp.insert(t);
             if let Err(e) = error {
                 break 'out e;
@@ -595,7 +595,7 @@ pub fn iso_mountfs<G: ProcGlue>(
         if argp.flags & ISOFSMNT_NORRIP == 0 {
             let blk = Daddr::from(isomp.root_extent.wrapping_add(root_eal))
                 << (isomp.im_bshift - DEV_BSHIFT as i32);
-            let (t, error) = bread(&devvp.bufs, blk, isomp.logical_block_size);
+            let (t, error) = bread_whole(&devvp.bufs, blk, isomp.logical_block_size);
             let t = bp.insert(t);
             if let Err(e) = error {
                 break 'out e;
@@ -910,7 +910,7 @@ pub fn cd9660_vget_internal<G: ProcGlue>(
         }
 
         let blk = lbn << (imp.im_bshift - DEV_BSHIFT as i32);
-        let (t, error) = bread(&imp.im_devvp.bufs, blk, imp.logical_block_size);
+        let (t, error) = bread_whole(&imp.im_devvp.bufs, blk, imp.logical_block_size);
         if let Err(e) = error {
             drop(ip);
             vput(vp);
@@ -1215,7 +1215,7 @@ mod tests {
     use crate::file::descrip::{sys_close, sys_read};
     use crate::fs::bio::{NODEV, biodone};
     use crate::fs::buf::B_ERROR;
-    use crate::fs::isofs::cd9660::testcd9660::mkiso::{Iso, record, ucs2};
+    use crate::fs::isofs::cd9660::testcd9660::mkiso::{BS, Iso, record, ucs2};
     use crate::fs::isofs::cd9660::testcd9660::{
         TEST_CD9660_CONF, args, attach_image, attach_sparse, image, mount_root, try_mount,
     };
@@ -1223,7 +1223,7 @@ mod tests {
     use crate::fs::namei::LOCKLEAF;
     use crate::fs::syscalls::{sys_getdents, sys_open, sys_readlink};
     use crate::fs::testfs::{self, Kind, TestGlue, UBUF, set_bdev_strategy, up};
-    use crate::fs::ufs::ffs::testffs::{self, set_disk, unmount_root};
+    use crate::fs::ufs::ffs::testffs::{self, crafted, set_disk, unmount_root};
     use crate::fs::ufs::ufs::testufs::TEST_DEV;
     use crate::fs::vnode::Vattr;
     use crate::fs::vops::vop_getattr;
@@ -1950,6 +1950,78 @@ mod tests {
         assert_eq!(&d, b"01234567");
         strncpy(&mut d, b"xyz");
         assert_eq!(&d, b"xyz\0\0\0\0\0");
+    }
+
+    /// The fixture for [`crafted`]'s discs.
+    const KIND: crafted::Kind = crafted::Kind {
+        attach: attach_image,
+        mount: |p, _| try_mount(p, &mut args(0, 0)),
+    };
+
+    /// A disc with one file, `/F`, of the bytes `data` from block 22 on.
+    fn one_file(data: &[u8]) -> Vec<u8> {
+        let blocks = data.len().div_ceil(BS) as u32;
+        let mut img = Iso::new(22 + blocks);
+        let root = record(20, BS as u32, 2, b"\0", &[]);
+        img.pvd(16, b"CUT", 22 + blocks, &root);
+        img.term(17);
+        let recs = [
+            root,
+            record(20, BS as u32, 2, b"\x01", &[]),
+            record(22, data.len() as u32, 0, b"F.;1", &[]),
+        ];
+        img.dir(20, &recs);
+        img.put(22, 0, data);
+        img.finish()
+    }
+
+    #[test]
+    fn a_disc_that_lost_its_end_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
+        let files: &[&[u8]] = &[b"/f", b"/hello.txt", b"/sub/link", b"/sub"];
+        for d in [image::image_bytes(), one_file(&testffs::pattern(5000, 9))] {
+            crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d), &[]);
+        }
+    }
+
+    #[test]
+    fn a_read_ends_where_the_device_does() {
+        // docs/OPENBSD_BUGS.md, 1076.
+        let data = testffs::pattern(10 * BS + 700, 9);
+        let d = one_file(&data);
+        let (_g, p) = attach_image(d.clone());
+        let (mp, _) = mount_root(p, 0);
+        let at: Vec<usize> = (0..11).map(|b| (22 + b) * BS).collect();
+        crafted::read_where_the_device_ends(p, b"/f", &d, &data, &at, BS);
+        unmount_root(p, mp);
+    }
+
+    #[test]
+    fn a_directory_that_the_device_s_end_cuts_is_an_error() {
+        // docs/OPENBSD_BUGS.md, 1076: it is not taken for one that ends there, nor is what the
+        // cache's memory had taken for its entries.
+        let d = one_file(b"x");
+        let (_g, p) = attach_image(d.clone());
+        let (mp, _) = mount_root(p, 0);
+        for end in (20 * BS..21 * BS).step_by(DEV_BSIZE) {
+            crafted::read_device(&[]);
+            vinvalbuf(
+                crate::fs::init::rootvnode().unwrap(),
+                0,
+                Cred::NOCRED,
+                Some(p),
+                0,
+                INFSLP,
+            )
+            .unwrap();
+            set_disk(d[..end].to_vec());
+            let fd = sys_open(p, up(0, b"/"), O_RDONLY, 0).unwrap();
+            assert_eq!(sys_getdents(p, fd, UBUF, 512), Err(Errno::EIO), "{end:#x}");
+            sys_close(p, fd).unwrap();
+            assert_eq!(read_file(p, b"/f"), Err(Errno::EIO), "{end:#x}");
+        }
+        set_disk(d);
+        unmount_root(p, mp);
     }
 }
 /* </TESTS> */

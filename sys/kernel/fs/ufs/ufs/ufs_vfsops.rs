@@ -60,6 +60,8 @@
 //! LZ: sys/ufs/ufs/ufs_vfsops.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - `ufs_root` refuses a root inode that is no directory (`ENOTDIR`): the C gives it, and
+//!   `checkdirs` makes it a process's directory (docs/OPENBSD_BUGS.md, row 1074).
 //! - `ufs_init`'s `static int done` and the inode hash are the glue's [`UfsTables`] (in its
 //!   VFS tables, `fs::subr::VfsTables::ufs`), so a host test's file systems start afresh
 //!   ([`ufs_test_reset`]). `ufs_init` itself stays `bsd`'s until N5.5a2 (D-N5.5a-13): it
@@ -106,7 +108,7 @@ use crate::fs::ufs::ext2fs::ext2fs_vnops::{Ext2fsSpecVnops, Ext2fsVnops};
 use crate::fs::ufs::ffs::ffs_vfsops::Ffs;
 #[cfg(feature = "mfs")]
 use crate::fs::ufs::mfs::mfs_vnops::MfsVnops;
-use crate::fs::vnode::Vnode;
+use crate::fs::vnode::{VDIR, Vnode};
 use crate::fs::vops::VFS_VGET;
 use crate::proc::{ProcGlue, Thread};
 
@@ -203,9 +205,15 @@ pub fn ufs_start<G: ProcGlue>(
     Ok(())
 }
 
-/// `ufs_root` (`vfs_root`): return the root of a filesystem, referenced and locked.
+/// `ufs_root` (`vfs_root`): return the root of a filesystem, referenced and locked. A damaged
+/// one's that is no directory is `ENOTDIR` (docs/OPENBSD_BUGS.md, row 1074).
 pub fn ufs_root<G: ProcGlue>(mp: &'static Mount<G>) -> Result<&'static Vnode<G>, Errno> {
-    VFS_VGET(mp, u64::from(ROOTINO))
+    let vp = VFS_VGET(mp, u64::from(ROOTINO))?;
+    if vp.vtype() != VDIR {
+        vput(vp);
+        return Err(Errno::ENOTDIR);
+    }
+    Ok(vp)
 }
 
 /// A file handle's error for an inode with no name left (`ufs_ihashget`'s `ENOENT`).

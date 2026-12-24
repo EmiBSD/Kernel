@@ -58,6 +58,9 @@
 //! LZ: sys/ufs/ext2fs/ext2fs_balloc.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - The buffer comes back as the `Ok` value (the C's `*bpp`).
 //! - The block pointers of an indirect block are read and written at their index in the
 //!   buffer's bytes (`bap[i]`), little-endian (`letoh32`/`htole32`).
@@ -82,7 +85,7 @@ use super::ext2fs_alloc::{ext2fs_alloc, ext2fs_blkfree, ext2fs_blkpref};
 use super::ext2fs_dinode::{NDADDR, NIADDR};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{bdwrite, bread, brelse, btodb, bwrite};
+use crate::fs::bio::{bdwrite, bread_whole, brelse, btodb, bwrite};
 use crate::fs::buf::{B_CLRBUF, B_INVAL, B_SYNC, BufRef};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Indir, Inode, le32_at};
 use crate::fs::ufs::ufs::ufs_bmap::getlbns;
@@ -124,7 +127,7 @@ pub fn ext2fs_buf_alloc<G: ProcGlue>(
     if (bn as usize) < NDADDR {
         let nb = u32::from_le(d.i_e2fs_block(bn as usize));
         if nb != 0 {
-            let (t, error) = bread(&vp.bufs, lbn, bsize);
+            let (t, error) = bread_whole(&vp.bufs, lbn, bsize);
             if let Err(e) = error {
                 brelse(t);
                 return Err(e);
@@ -196,7 +199,7 @@ pub fn ext2fs_buf_alloc<G: ProcGlue>(
         // Fetch through the indirect blocks, allocating as necessary.
         let mut i = 1;
         let mut t = loop {
-            let (mut t, error) = bread(&vp.bufs, indirs[i].in_lbn, bsize);
+            let (mut t, error) = bread_whole(&vp.bufs, indirs[i].in_lbn, bsize);
             if let Err(e) = error {
                 brelse(t);
                 break 'fail e;
@@ -263,7 +266,7 @@ pub fn ext2fs_buf_alloc<G: ProcGlue>(
         }
         brelse(t);
         let nbp = if flags & B_CLRBUF != 0 {
-            let (nbp, error) = bread(&vp.bufs, lbn, bsize);
+            let (nbp, error) = bread_whole(&vp.bufs, lbn, bsize);
             if let Err(e) = error {
                 brelse(nbp);
                 break 'fail e;
@@ -293,7 +296,7 @@ pub fn ext2fs_buf_alloc<G: ProcGlue>(
                 d.set_i_e2fs_block(slot, 0);
             }
         } else {
-            let (mut t, r) = bread(&vp.bufs, indirs[unwindidx].in_lbn, bsize);
+            let (mut t, r) = bread_whole(&vp.bufs, indirs[unwindidx].in_lbn, bsize);
             if let Err(r) = r {
                 kpanic(format_args!(
                     "Could not unwind indirect block, error {}",

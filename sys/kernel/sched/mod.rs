@@ -1772,6 +1772,10 @@ pub fn decay_aftersleep(estcpu: u32, slptime: u32) -> u32 {
 /// `yield`: general yield call. Puts the current process back on its run queue and performs
 /// a voluntary context switch.
 pub fn r#yield<G: ProcGlue>() {
+    #[cfg(test)]
+    if tests::yield_double::<G>() {
+        return;
+    }
     with_curproc::<G, _>(|p| {
         let mut h = sched_lock();
         setrunqueue(&mut h, thread_cpu(p.get_ref()), p, p.p_usrpri.get());
@@ -2615,6 +2619,25 @@ pub(crate) mod tests {
     }
 
     pub(crate) type T = Thread<SchedGlue>;
+
+    std::thread_local! {
+        /// How often [`yield_double`] stood for a yield in this test.
+        static YIELDS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+
+    /// [`r#yield`] for a glue that is not [`SchedGlue`]: its tests have no thread that a CPU
+    /// runs, and `hal` admits one thread type in a process, this glue's
+    /// (`hal::cpu::thread::with_current`). There is no other thread, so nothing changes until
+    /// the caller looks again; one that yields for ever fails here.
+    pub(super) fn yield_double<G: ProcGlue>() -> bool {
+        if core::any::TypeId::of::<G>() == core::any::TypeId::of::<SchedGlue>() {
+            return false;
+        }
+        let n = YIELDS.get() + 1;
+        YIELDS.set(n);
+        assert!(n < 100_000, "yield: this test waits for ever");
+        true
+    }
 
     /// The tests' process (process 1 of the glue).
     static PR: Process<SchedGlue> = Process::new(1, ());

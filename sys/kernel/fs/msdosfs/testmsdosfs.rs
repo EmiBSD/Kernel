@@ -332,6 +332,11 @@ pub mod mkfat {
             }
         }
 
+        /// The first cluster of the next chain.
+        pub fn next_cluster(&self) -> u32 {
+            self.next
+        }
+
         /// Allocates a chain of `n` clusters, zeroed; its first cluster.
         pub fn alloc(&mut self, n: u32) -> u32 {
             let first = self.next;

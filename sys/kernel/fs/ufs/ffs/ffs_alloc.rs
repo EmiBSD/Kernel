@@ -67,6 +67,13 @@
 //! LZ: sys/ufs/ffs/ffs_alloc.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - What a damaged disk makes of the C's arithmetic (docs/OPENBSD_BUGS.md, row 1046): a
+//!   cylinder group whose arrays do not lie in its block is taken for one without its magic
+//!   ([`ffs_cgread`]); a preferred block outside the file system for none; a freed one outside
+//!   it, its 64 bits looked at, is the C's "bad block"; a fragment to grow there is `EIO`;
+//!   `fs_maxbpg` 0 is 1 and an unknown `fs_optim` `FS_OPTTIME`, as fsck(8) writes it, where
+//!   the C divides by zero and panics ("bad optim"). The panics that the C raises when a
+//!   group's maps and counts disagree are kept (row 1070).
 //! - `ffs1_blkpref`/`ffs2_blkpref`'s `bap` (the block pointer array the C passes, either the
 //!   dinode's `di_db` or an indirect block's data) is a function that reads entry `i`, or
 //!   `None` for the C's NULL.
@@ -113,7 +120,7 @@ use super::fs::{
     AROUND, Cg, CgView, FRAGTBL, FS_OPTSPACE, FS_OPTTIME, FS_UFS2_MAGIC, INSIDE, Superblock,
     blkmap, blknum, cbtocylno, cbtorpos, cgbase, cgdata, cgmeta, cgtod, clrbit, dtog, dtogd,
     fragnum, fragoff, fragstoblks, freespace, fsbtodb, ino_to_cg, isclr, isset, nindir, numfrags,
-    setbit,
+    reserve, setbit,
 };
 #[cfg(feature = "ffs2")]
 use super::fs::{ino_to_fsba, inopb};
@@ -121,8 +128,8 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
 #[cfg(feature = "ffs2")]
-use crate::fs::bio::{bawrite, getblk};
-use crate::fs::bio::{bdwrite, bread, brelse, btodb, buf_adjcnt};
+use crate::fs::bio::{bawrite, getblk_whole};
+use crate::fs::bio::{bdwrite, bread_at_least, bread_whole, brelse, btodb, buf_adjcnt};
 use crate::fs::buf::{B_DONE, BufRef};
 use crate::fs::ufs::ufs::dinode::{IFDIR, IFMT, NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, vtoi};
@@ -232,7 +239,7 @@ pub fn ffs_alloc<G: ProcGlue>(
 
         // Start allocation in the preferred block's cylinder group or the file's inode's
         // cylinder group if no preferred block was specified.
-        if bpref >= fs.fs_size() {
+        if !(0..fs.fs_size()).contains(&bpref) {
             bpref = 0;
         }
         let cg = if bpref == 0 {
@@ -316,9 +323,13 @@ pub fn ffs_realloccg<G: ProcGlue>(
                 ));
                 kpanic(format_args!("ffs_realloccg: bad bprev"));
             }
+            // A block outside the file system, of no cylinder group (row 1046).
+            if !(0..fs.fs_size()).contains(&bprev) {
+                break 'error Errno::EIO;
+            }
 
             // Allocate the extra space in the buffer.
-            let (t, r) = bread(&ip.itov().bufs, lbprev, fs.fs_bsize());
+            let (t, r) = bread_at_least(&ip.itov().bufs, lbprev, fs.fs_bsize(), osize);
             let t = bp.insert(t);
             if let Err(e) = r {
                 break 'error e;
@@ -343,47 +354,34 @@ pub fn ffs_realloccg<G: ProcGlue>(
                 return Ok((grow(bp, osize, nsize, "ffs_realloccg: small buf"), bno));
             }
             // Allocate a new disk location.
-            if bpref >= fs.fs_size() {
+            if !(0..fs.fs_size()).contains(&bpref) {
                 bpref = 0;
             }
-            let request = match fs.fs_optim() {
-                FS_OPTSPACE => {
-                    // Allocate an exact sized fragment. Although this makes best use of
-                    // space, we will waste time relocating it if the file continues to grow.
-                    // If the fragmentation is less than half of the minimum free reserve, we
-                    // choose to begin optimizing for time.
-                    if !(fs.fs_minfree() < 5
-                        || fs.fs_cstotal_nffree()
-                            > fs.fs_dsize() * i64::from(fs.fs_minfree()) / (2 * 100))
-                    {
-                        fs.set_fs_optim(FS_OPTTIME);
-                    }
-                    nsize
+            let request = if fs.fs_optim() == FS_OPTSPACE {
+                // Allocate an exact sized fragment. Although this makes best use of
+                // space, we will waste time relocating it if the file continues to grow.
+                // If the fragmentation is less than half of the minimum free reserve, we
+                // choose to begin optimizing for time.
+                if !(fs.fs_minfree() < 5
+                    || fs.fs_cstotal_nffree() > reserve(fs, fs.fs_minfree(), 2 * 100))
+                {
+                    fs.set_fs_optim(FS_OPTTIME);
                 }
-                FS_OPTTIME => {
-                    // At this point we have discovered a file that is trying to grow a small
-                    // fragment to a larger fragment. To save time, we allocate a full sized
-                    // block, then free the unused portion. If the file continues to grow,
-                    // the `ffs_fragextend' call above will be able to grow it in place
-                    // without further copying. If aberrant programs cause disk fragmentation
-                    // to grow within 2% of the free reserve, we choose to begin optimizing
-                    // for space.
-                    if fs.fs_cstotal_nffree()
-                        >= fs.fs_dsize() * i64::from(fs.fs_minfree() - 2) / 100
-                    {
-                        fs.set_fs_optim(FS_OPTSPACE);
-                    }
-                    fs.fs_bsize()
+                nsize
+            } else {
+                // Any other value too (the C's panic "bad optim"): the super-block's own,
+                // which fsck(8) puts back to FS_OPTTIME (row 1046).
+                // At this point we have discovered a file that is trying to grow a small
+                // fragment to a larger fragment. To save time, we allocate a full sized
+                // block, then free the unused portion. If the file continues to grow,
+                // the `ffs_fragextend' call above will be able to grow it in place
+                // without further copying. If aberrant programs cause disk fragmentation
+                // to grow within 2% of the free reserve, we choose to begin optimizing
+                // for space.
+                if fs.fs_cstotal_nffree() >= reserve(fs, fs.fs_minfree() - 2, 100) {
+                    fs.set_fs_optim(FS_OPTSPACE);
                 }
-                optim => {
-                    printf(format_args!(
-                        "dev = 0x{:x}, optim = {}, fs = {}\n",
-                        ip.i_dev,
-                        optim,
-                        fs.fsmnt()
-                    ));
-                    kpanic(format_args!("ffs_realloccg: bad optim"));
-                }
+                fs.fs_bsize()
             };
             let bno = ffs_hashalloc(ip, cg, bpref, request, ffs_alloccg::<G>);
             if bno <= 0 {
@@ -710,7 +708,9 @@ pub fn ffs1_blkpref<G: ProcGlue>(
         // If we are allocating the first indirect block, try to place it immediately
         // following the last direct block.
         if indx == -1 && lbn < NDADDR as Daddr + nindir(fs) && ip.dip_db(NDADDR - 1) != 0 {
-            pref = (ip.dip_db(NDADDR - 1) + Daddr::from(fs.fs_frag())) as u32;
+            pref = ip
+                .dip_db(NDADDR - 1)
+                .wrapping_add(Daddr::from(fs.fs_frag())) as u32;
         }
         return Daddr::from(pref as i32);
     }
@@ -738,7 +738,9 @@ pub fn ffs2_blkpref<G: ProcGlue>(
         // If we are allocating the first indirect block, try to place it immediately
         // following the last direct block.
         if indx == -1 && lbn < NDADDR as Daddr + nindir(fs) && ip.dip_db(NDADDR - 1) != 0 {
-            pref = ip.dip_db(NDADDR - 1) + Daddr::from(fs.fs_frag());
+            pref = ip
+                .dip_db(NDADDR - 1)
+                .wrapping_add(Daddr::from(fs.fs_frag()));
         }
         return pref;
     }
@@ -772,7 +774,8 @@ fn blkpref_data<G: ProcGlue>(
     // If we are the beginning of a file, or we have already allocated the maximum number of
     // blocks per cylinder group, or we do not have a block allocated immediately preceding
     // us, then we need to decide where to start allocating new blocks.
-    if indx % fs.fs_maxbpg() == 0 || bap_at(indx - 1) == 0 {
+    let maxbpg = fs.fs_maxbpg().max(1); // a divisor (row 1046)
+    if indx % maxbpg == 0 || bap_at(indx - 1) == 0 {
         // If we are allocating a directory data block, we want to place it in the metadata
         // area.
         if ip.dip_mode() & IFMT == IFDIR {
@@ -785,9 +788,9 @@ fn blkpref_data<G: ProcGlue>(
         }
         // Find a cylinder with greater than average number of unused data blocks.
         let mut startcg = if indx == 0 || bap_at(indx - 1) == 0 {
-            inocg.wrapping_add((lbn / Daddr::from(fs.fs_maxbpg())) as u32)
+            inocg.wrapping_add((lbn / Daddr::from(maxbpg)) as u32)
         } else if ufs2 {
-            dtog(fs, bap_at(indx - 1) + 1)
+            dtog(fs, bap_at(indx - 1).wrapping_add(1))
         } else {
             dtog(fs, bap_at(indx - 1)).wrapping_add(1)
         };
@@ -812,7 +815,7 @@ fn blkpref_data<G: ProcGlue>(
         return 0;
     }
     // Otherwise, we just always try to lay things out contiguously.
-    bap_at(indx - 1) + Daddr::from(fs.fs_frag())
+    bap_at(indx - 1).wrapping_add(Daddr::from(fs.fs_frag()))
 }
 
 /// The allocator `ffs_hashalloc` tries in each cylinder group: the inode, the cylinder
@@ -871,10 +874,12 @@ pub fn ffs_hashalloc<G: ProcGlue>(
 }
 
 /// `ffs_cgread`: the busy buffer of cylinder group `cg`'s block, or `None` when it cannot be
-/// read or is not one (a block shorter than `struct cg`, from a bad `fs_cgsize`, is not one:
-/// the C would read its magic past the block).
+/// read or is not one: nothing is free in it then, and nothing is freed in it. One whose
+/// arrays do not lie in its block is not one (`CgView::cg_fits`, row 1046), where the C reads
+/// and writes past it, and the console is told of the mount's first one; a search position past the maps, which is only a hint, begins again at
+/// their start, as fsck(8) puts it.
 pub fn ffs_cgread<G: ProcGlue>(fs: &Superblock, ip: &Inode<G>, cg: u32) -> Option<BufRef> {
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, cgtod(fs, cg)),
         fs.fs_cgsize(),
@@ -884,7 +889,25 @@ pub fn ffs_cgread<G: ProcGlue>(fs: &Superblock, ip: &Inode<G>, cg: u32) -> Optio
         return None;
     }
 
-    if t.bytes().len() < size_of::<Cg>() || !cgview(&mut t).cg_chkmagic() {
+    let ok = t.bytes().len() >= size_of::<Cg>() && {
+        let mut cgp = cgview(&mut t);
+        if cgp.cg_irotor() >= fs.fs_ipg() {
+            cgp.set_cg_irotor(0);
+        }
+        if cgp.cg_frotor() >= fs.fs_fpg() as u32 {
+            cgp.set_cg_frotor(0);
+        }
+        let magic = cgp.cg_chkmagic();
+        let fits = magic && cgp.cg_fits(fs, cg);
+        if magic && !fits && fs.first_bad_cg() {
+            printf(format_args!(
+                "{}: cylinder group {cg} does not fit in its block, run fsck(8)\n",
+                fs.fsmnt()
+            ));
+        }
+        fits
+    };
+    if !ok {
         brelse(t);
         return None;
     }
@@ -1122,7 +1145,7 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
     // The inode block FFS2 initialises (getblk, filled; written after the group).
     #[cfg(feature = "ffs2")]
     let mut ibp: Option<BufRef> = None;
-    let ok = {
+    let ok = 'alloc: {
         let mut cgp = cgview(&mut t);
         if cgp.cg_cs_nifree() == 0 {
             false
@@ -1189,6 +1212,11 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
             }
 
             // gotit:
+            // The bits past the group's last inode, in the map's last byte, are no inode's
+            // (row 1046: fs_ipg is a multiple of 8 where newfs(8) wrote it).
+            if ipref >= Daddr::from(fs.fs_ipg()) {
+                break 'alloc false;
+            }
             #[cfg(feature = "ffs2")]
             {
                 // For FFS2, check if all inodes in this cylinder group have been used at
@@ -1203,17 +1231,11 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
                     let ino = cg
                         .wrapping_mul(fs.fs_ipg())
                         .wrapping_add(cgp.cg_initediblk());
-                    let mut b = loop {
-                        if let Some(b) = getblk(
-                            &ip.i_devvp().bufs,
-                            fsbtodb(fs, ino_to_fsba(fs, ino)),
-                            fs.fs_bsize(),
-                            0,
-                            hal::sync::sleep::INFSLP,
-                        ) {
-                            break b;
-                        }
-                    };
+                    let mut b = getblk_whole(
+                        &ip.i_devvp().bufs,
+                        fsbtodb(fs, ino_to_fsba(fs, ino)),
+                        fs.fs_bsize(),
+                    );
 
                     let data = b.data();
                     data.fill(0);
@@ -1309,7 +1331,8 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) {
         kpanic(format_args!("ffs_blkfree: bad size"));
     }
     let cg = dtog(fs, bno);
-    if i64::from(bno as u32) >= fs.fs_size() {
+    // All of the number, where the C looks at its low 32 bits (row 1046).
+    if !(0..fs.fs_size()).contains(&bno) {
         printf(format_args!("bad block {}, ino {}\n", bno, ip.i_number));
         ffs_fserr(fs, ip.dip_uid(), "bad block");
         return;
@@ -1404,7 +1427,7 @@ pub fn ffs_inode_free<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) -> R
 /// free map.
 pub fn ffs_freefile<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) -> Result<(), Errno> {
     let fs = pip.i_fs();
-    if ino >= fs.fs_ipg().wrapping_mul(fs.fs_ncg()) {
+    if ino_to_cg(fs, ino) >= fs.fs_ncg() {
         kpanic(format_args!(
             "ffs_freefile: range: dev = 0x{:x}, ino = {}, fs = {}",
             pip.i_dev,
@@ -1787,6 +1810,11 @@ mod tests {
         let mut t = ffs_cgread(fs, &rip, 0).unwrap();
         assert_eq!(CgView::new(t.data()).cg_initediblk(), 2 * inopb);
         brelse(t);
+        // Somebody read the device there, a disk block at a time.
+        let at = fsbtodb(fs, ino_to_fsba(fs, 64));
+        let (t, r) = crate::fs::bio::bread(&rip.i_devvp().bufs, at, 512);
+        assert_eq!((t.bytes().len(), r), (512, Ok(())));
+        brelse(t);
         assert_eq!(ffs_nodealloccg(&rip, 0, 100, IFREG as i32), 100);
         let mut t = ffs_cgread(fs, &rip, 0).unwrap();
         assert_eq!(CgView::new(t.data()).cg_initediblk(), 3 * inopb);
@@ -2060,6 +2088,31 @@ mod tests {
         let rip = vtoi(rootvp);
         assert!(ffs_cgread(rip.i_fs(), &rip, 0).is_none());
         assert_eq!(ffs_alloccg(&rip, 0, 0, fs.fs_bsize), 0);
+        drop(rip);
+        vput(rootvp);
+    }
+
+    #[test]
+    fn the_console_is_told_once_of_a_group_that_does_not_fit() {
+        // docs/OPENBSD_BUGS.md, 1046: the group says that it is another one.
+        let mut img = Image::new(ONE).finish();
+        let fs = super_block(&img, ONE.ufs2);
+        let cg0 = ((Daddr::from(fs.fs_cblkno)) << fs.fs_fsbtodb) as usize * 512;
+        let at = cg0 + core::mem::offset_of!(Cg, cg_cgx);
+        img[at..at + 4].copy_from_slice(&7u32.to_ne_bytes());
+        let told = || {
+            crate::testutil::printf_count_here(
+                "cylinder group 0 does not fit in its block, run fsck(8)",
+            )
+        };
+        let before = told();
+        let (_g, _th, mp) = setup(img);
+        let rootvp = super::super::testffs::root(mp);
+        let rip = vtoi(rootvp);
+        for _ in 0..3 {
+            assert!(ffs_cgread(rip.i_fs(), &rip, 0).is_none());
+        }
+        assert_eq!(told(), before + 1);
         drop(rip);
         vput(rootvp);
     }

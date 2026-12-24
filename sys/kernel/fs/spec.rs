@@ -115,6 +115,9 @@
 //! - `spec_close` counts a terminal's references without those of the `/dev/tty` calls at work
 //!   on it (`vcount_less_ctty`, N8.8c): the C's calls hold none (OPENBSD_BUGS 610), and what
 //!   the close does is what the C's does.
+//! - A block device is read and written up to its end, and through whatever pieces of the
+//!   block the cache holds ([`spec_reach`]): the C takes `bsize` bytes of a buffer that may be
+//!   shorter (docs/OPENBSD_BUGS.md, row 1077).
 //!
 //! ## Redesign
 //! - `struct specinfo`, `malloc(M_VNODE)`ed by `checkalias` and freed by `vgonel`, reached
@@ -180,7 +183,7 @@ use sysdefs::proc::unistd::{
 };
 
 use super::bio::{self, DirtyPick, DirtyScan, NODEV};
-use super::buf::{B_BUSY, B_DELWRI, Buf};
+use super::buf::{B_BUSY, B_DELWRI, Buf, BufRef};
 use super::default;
 use super::mount::Mount;
 use super::subr::{
@@ -933,22 +936,25 @@ pub fn spec_read<G: ProcGlue>(
             loop {
                 let bn = btodb(uio.uio_offset) & !(bscale - 1);
                 let on = (uio.uio_offset % i64::from(bsize)) as usize;
-                let mut n = (bsize as usize - on).min(uio.uio_resid);
                 let lastr = vp
                     .with_specinfo(|si| si.lastr.load(Ordering::Relaxed))
                     .unwrap_or_else(|| kpanic(format_args!("spec_read: no specinfo")));
-                let (mut bp, error) = if lastr + bscale == bn {
+                let (bp, error) = if lastr + bscale == bn {
                     let nextbn = bn + bscale;
                     bio::breadn(&vp.bufs, bn, bsize, &[nextbn], &[bsize])
                 } else {
                     bio::bread(&vp.bufs, bn, bsize)
                 };
                 let _ = vp.with_specinfo(|si| si.lastr.store(bn, Ordering::Relaxed));
-                n = n.min(bsize as usize - bp.buf().resid());
                 if let Err(error) = error {
                     bio::brelse(bp);
                     return Err(error);
                 }
+                // As in the C, no further than this block, whose next may be another buffer.
+                let left = bsize as usize - on;
+                let (mut bp, on) = spec_reach(vp, bp, bn, on, bsize)?;
+                let n = bio::valid_len(&bp).saturating_sub(on);
+                let n = n.min(left).min(uio.uio_resid);
                 let error = <G::FileGlue as FileGlue>::uiomove(&mut bp.data()[on..on + n], uio);
                 bio::brelse(bp);
                 error?;
@@ -1000,27 +1006,65 @@ pub fn spec_write<G: ProcGlue>(
             loop {
                 let bn = btodb(uio.uio_offset) & !(bscale - 1);
                 let on = (uio.uio_offset % i64::from(bsize)) as usize;
-                let mut n = (bsize as usize - on).min(uio.uio_resid);
-                let (mut bp, error) = bio::bread(&vp.bufs, bn, bsize);
-                n = n.min(bsize as usize - bp.buf().resid());
+                let (bp, error) = bio::bread(&vp.bufs, bn, bsize);
                 if let Err(error) = error {
                     bio::brelse(bp);
                     return Err(error);
                 }
+                // As in the C, no further than this block, whose next may be another buffer.
+                let left = bsize as usize - on;
+                let (mut bp, on) = spec_reach(vp, bp, bn, on, bsize)?;
+                let n = bio::valid_len(&bp).saturating_sub(on);
+                let n = n.min(left).min(uio.uio_resid);
+                if n == 0 {
+                    // The device's end.
+                    bio::brelse(bp);
+                    return Ok(());
+                }
                 let error = <G::FileGlue as FileGlue>::uiomove(&mut bp.data()[on..on + n], uio);
-                if n + on == bsize as usize {
+                if n == left || n + on == bp.bytes().len() {
                     bio::bawrite(bp);
                 } else {
                     bio::bdwrite(bp);
                 }
                 error?;
-                if uio.uio_resid == 0 || n == 0 {
+                if uio.uio_resid == 0 {
                     return Ok(());
                 }
             }
         }
 
         _ => kpanic(format_args!("spec_write type")),
+    }
+}
+
+/// Not in the C (docs/OPENBSD_BUGS.md, row 1077): the buffer with the byte `on` of the `size`
+/// bytes at the block `bn`, whose read gave `bp`, and where the byte is in it. A shorter buffer
+/// ends before the byte: a file system on the device reads in blocks of its own, and the next
+/// one is read then; or the device ends there, and the buffer has nothing at the offset.
+fn spec_reach<G: ProcGlue>(
+    vp: &'static Vnode<G>,
+    mut bp: BufRef,
+    mut bn: Daddr,
+    mut on: usize,
+    size: i32,
+) -> Result<(BufRef, usize), Errno> {
+    let mut size = size as usize;
+    loop {
+        let have = bio::valid_len(&bp);
+        if have > on || have == 0 || !have.is_multiple_of(1 << DEV_BSHIFT) {
+            return Ok((bp, on));
+        }
+        bio::brelse(bp);
+        bn += btodb(have as i64);
+        on -= have;
+        size -= have;
+        let (next, error) = bio::bread(&vp.bufs, bn, size as i32);
+        if let Err(error) = error {
+            bio::brelse(next);
+            return Err(error);
+        }
+        bp = next;
     }
 }
 
@@ -1414,10 +1458,16 @@ const _: () = assert!(SPECHSZ.is_power_of_two());
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::vec::Vec;
+    use std::{assert, assert_eq, vec};
+
     use super::*;
+    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::subr::getnewvnode_id;
     use crate::fs::testfs::{TestGlue, setup_root};
-    use crate::fs::vnode::{VT_NON, VopsId};
+    use crate::fs::ufs::ffs::testffs::{self, attach, crafted, devvp, pattern, set_disk};
+    use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VT_NON, VopsId, vn_lock};
+    use crate::fs::vops::vop_unlock;
 
     #[test]
     fn a_cloning_device_s_aliases_share_its_bitmap() {
@@ -1518,6 +1568,125 @@ mod tests {
         assert_eq!(spec_pathconf(_PC_LINK_MAX, &mut r), Ok(()));
         assert_eq!(r, LINK_MAX as Register);
         assert_eq!(spec_pathconf(-1, &mut r), Err(Errno::EINVAL));
+    }
+
+    /// `n` bytes at `off` of testffs's block device by `spec_read`: the result and the bytes.
+    fn bdev_read(off: usize, n: usize) -> (Result<(), Errno>, Vec<u8>) {
+        let mut out = vec![0xa5u8; n];
+        let mut iov = [Iovec::new()];
+        let mut uio = Uio::kernel_read(&mut iov, &mut out, None);
+        uio.uio_offset = off as i64;
+        let vp = devvp();
+        vn_lock(vp, LK_EXCLUSIVE | LK_RETRY).unwrap();
+        let r = spec_read(vp, &mut uio, 0);
+        vop_unlock(vp).unwrap();
+        let got = n - uio.uio_resid;
+        out.truncate(got);
+        (r, out)
+    }
+
+    /// `data` written at `off` of it by `spec_write`: the result and how many bytes went.
+    fn bdev_write(off: usize, data: &[u8]) -> (Result<(), Errno>, usize) {
+        let mut iov = [Iovec {
+            iov_base: data.as_ptr().cast_mut().cast(),
+            iov_len: data.len(),
+        }];
+        let mut uio = Uio {
+            uio_iov: &mut iov,
+            uio_offset: off as i64,
+            uio_resid: data.len(),
+            uio_segflg: UioSeg::UIO_SYSSPACE,
+            uio_rw: UioRw::UIO_WRITE,
+            uio_procp: None,
+        };
+        let vp = devvp();
+        vn_lock(vp, LK_EXCLUSIVE | LK_RETRY).unwrap();
+        let r = spec_write(vp, &mut uio, 0);
+        vop_unlock(vp).unwrap();
+        (r, data.len() - uio.uio_resid)
+    }
+
+    /// The disk blocks that the cache has of the device before a test uses it: none, some
+    /// that begin or cut its blocks, and all.
+    fn cached(size: usize) -> [Vec<usize>; 4] {
+        let all = (0..size).step_by(512);
+        [
+            Vec::new(),
+            all.clone().step_by(3).collect(),
+            all.clone().step_by(8).collect(),
+            all.collect(),
+        ]
+    }
+
+    #[test]
+    fn a_block_device_is_read_to_its_end() {
+        // docs/OPENBSD_BUGS.md, 1077.
+        let (_g, _p) = attach(Vec::new());
+        for sectors in 1..=25 {
+            let disk = pattern(sectors * 512, 5);
+            crafted::read_device(&[]);
+            set_disk(disk.to_vec());
+            for some in cached(disk.len()) {
+                for (off, n) in [(0, disk.len() + 5000), (300, 100), (500, 6000)] {
+                    crafted::read_device(&some);
+                    let want = &disk[off.min(disk.len())..(off + n).min(disk.len())];
+                    let (r, got) = bdev_read(off, n);
+                    assert_eq!(
+                        (r, got.len()),
+                        (Ok(()), want.len()),
+                        "{sectors} {off} {some:?}"
+                    );
+                    assert!(got == want, "{sectors} {off} {some:?}");
+                }
+            }
+            // At the end there is nothing.
+            assert_eq!(
+                bdev_read(disk.len(), 100),
+                (Ok(()), Vec::new()),
+                "{sectors}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_device_is_read_block_by_block_from_a_longer_buffer() {
+        // The cache may have a file system's block of 16 KB and, later, the device's own.
+        let (_g, _p) = attach(pattern(32 << 10, 5).to_vec());
+        crafted::read_device(&[]);
+        let (t, r) = bio::bread(&devvp().bufs, 0, 16 << 10);
+        assert_eq!((t.bytes().len(), r), (16 << 10, Ok(())));
+        bio::brelse(t);
+        assert_eq!(bdev_write(5000, b"new"), (Ok(()), 3));
+        let mut want = pattern(32 << 10, 5);
+        want[5000..5003].copy_from_slice(b"new");
+        let (r, got) = bdev_read(0, 40 << 10);
+        assert_eq!((r, got.len()), (Ok(()), 32 << 10));
+        assert!(got == want[..]);
+    }
+
+    #[test]
+    fn a_block_device_is_written_to_its_end() {
+        // docs/OPENBSD_BUGS.md, 1077.
+        let (_g, _p) = attach(Vec::new());
+        for sectors in 1..=25 {
+            let disk = pattern(sectors * 512, 5);
+            let new = pattern(disk.len() + 5000, 11);
+            for some in cached(disk.len()) {
+                for (off, n) in [(0, new.len()), (300, 100), (500, 6000)] {
+                    crafted::read_device(&[]);
+                    set_disk(disk.to_vec());
+                    crafted::read_device(&some);
+                    let n = n.min(new.len());
+                    let fits = n.min(disk.len().saturating_sub(off));
+                    let r = bdev_write(off, &new[..n]);
+                    assert_eq!(r, (Ok(()), fits), "{sectors} {off} {some:?}");
+                    crafted::read_device(&[]);
+                    let mut want = disk.to_vec();
+                    want[off..off + fits].copy_from_slice(&new[..fits]);
+                    assert!(testffs::disk() == want, "{sectors} {off} {some:?}");
+                }
+            }
+        }
     }
 }
 /* </TESTS> */

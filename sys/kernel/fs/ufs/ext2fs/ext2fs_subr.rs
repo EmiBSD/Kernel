@@ -57,6 +57,9 @@
 //! LZ: sys/ufs/ext2fs/ext2fs_subr.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - `option FIFO` is in GENERIC but `miscfs/fifofs` is not ported: `ext2fs_vinit` refuses a
 //!   fifo with `EOPNOTSUPP`, as a kernel without `FIFO` does (`ffs_vinit`'s too).
 //! - `ext2fs_bufatoff` returns the buffer and the offset of `*res` in its data, as
@@ -80,7 +83,7 @@ use sysdefs::base::types::{Daddr, Dev, Off};
 use super::ext2fs::{blkoff, fsbtodb, lblkno};
 use super::ext2fs_dinode::{EXT2_ROOTINO, EXT4_EXTENTS};
 use super::ext2fs_extents::{Ext4ExtentPath, ext4_ext_find_extent};
-use crate::fs::bio::{bread, brelse};
+use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::mount::Mount;
 use crate::fs::subr::{checkalias, vfs, vgone, vops_id, vrele};
@@ -108,7 +111,7 @@ pub fn ext2fs_bufatoff<G: ProcGlue>(ip: &Inode<G>, offset: Off) -> Result<(BufRe
         if let Some(ep) = ep {
             let pos = lbn - Daddr::from(ep.e_blk)
                 + ((Daddr::from(ep.e_start_hi) << 32) | Daddr::from(ep.e_start_lo));
-            let (t, error) = bread(&ip.i_devvp().bufs, fsbtodb(fs, pos), fs.e2fs_bsize.get());
+            let (t, error) = bread_whole(&ip.i_devvp().bufs, fsbtodb(fs, pos), fs.e2fs_bsize.get());
             if let Err(e) = error {
                 brelse(t);
                 return Err(e);
@@ -118,7 +121,7 @@ pub fn ext2fs_bufatoff<G: ProcGlue>(ip: &Inode<G>, offset: Off) -> Result<(BufRe
     }
 
     // normal:
-    let (t, error) = bread(&vp.bufs, lbn, fs.e2fs_bsize.get());
+    let (t, error) = bread_whole(&vp.bufs, lbn, fs.e2fs_bsize.get());
     if let Err(e) = error {
         brelse(t);
         return Err(e);
@@ -189,6 +192,7 @@ mod tests {
     use super::super::testext2fs::{attach, mount, vget};
     use super::*;
     use crate::fs::subr::vput;
+    use crate::fs::ufs::ffs::testffs::crafted;
     use crate::fs::ufs::ufs::inode::vtoi;
 
     /// The disk address of file system block `b`.
@@ -205,6 +209,8 @@ mod tests {
         let fs = ip.i_e2fs();
         let want = newfs::pattern(newfs::EXT_SIZE, 14);
         for (off, blk) in [(0, 27), (B + 3, 28), (2 * B + 5, 30)] {
+            // Somebody read the device there, a disk block at a time (OPENBSD_BUGS.md, 1046).
+            crafted::read_device(&[blk * B]);
             let (t, res) = ext2fs_bufatoff(&ip, off as Off).unwrap();
             assert_eq!(t.buf().blkno(), blkno(fs, blk), "offset {off}");
             assert_eq!(res, off % B);

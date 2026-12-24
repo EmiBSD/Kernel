@@ -2330,8 +2330,8 @@ mod tests {
 
     /// The operations of the tests' files, by object id: a read moves up to 5 bytes, then
     /// object 2 fails with `EINTR` (after data) and object 3 before any; a write to object 4
-    /// fails with `EPIPE`; an `IOC_OUT` ioctl writes 0xab, any other `ENOTTY`; the close is
-    /// recorded.
+    /// fails with `EPIPE`; an `IOC_OUT` ioctl writes 0xab, any other `ENOTTY`, but any ioctl of
+    /// object 91 fills its buffer and succeeds; the close is recorded.
     struct TOps;
 
     fn id(fp: &File<Files>) -> usize {
@@ -2366,6 +2366,10 @@ mod tests {
         ) -> Result<(), Errno> {
             testutil::file_log_push(format!("ioctl {} {com:#x} {}", id(fp), data.len()));
             if com == FIOASYNC {
+                return Ok(());
+            }
+            if id(fp) == 91 {
+                data.fill(0xcd);
                 return Ok(());
             }
             if com & IOC_OUT != 0 {
@@ -3026,6 +3030,32 @@ mod tests {
         // A length past IOCPARM_MAX.
         let huge = IOC_IN | ((IOCPARM_MAX as u64 + 1) << 16) | (u64::from(b't') << 8) | 9;
         assert_eq!(sys_ioctl(&p, fd, huge, at), Err(Errno::ENOTTY));
+    }
+
+    #[test]
+    fn an_ioctl_that_only_takes_an_argument_copies_nothing_out() {
+        // docs/OPENBSD_BUGS.md, 1015: what a driver writes in the buffer of an `_IOW` command
+        // (`DIOCGPART`'s two kernel addresses) stays in the kernel's copy.
+        let (_pr, p) = thread(17);
+        let fd = open(&p, 91);
+        let at = testutil::USER_BASE + 0x3900;
+        let back = || {
+            let mut got = [0u8; 200];
+            UserPtr::<u8>::new(at).copyin_slice(&mut got).unwrap();
+            got
+        };
+        UserPtr::<u8>::new(at).copyout_slice(&[0x55; 200]).unwrap();
+        for com in [
+            _iow::<[u8; 16]>(b'd', 104),
+            _iow::<[u8; 200]>(b't', 3),
+            IOC_VOID | (u64::from(b't') << 8) | 4,
+        ] {
+            assert_eq!(sys_ioctl(&p, fd, com, at), Ok(()));
+            assert_eq!(back(), [0x55; 200], "{com:#x}");
+        }
+        // The same handler, a command that answers.
+        assert_eq!(sys_ioctl(&p, fd, _iowr::<[u8; 200]>(b't', 5), at), Ok(()));
+        assert_eq!(back(), [0xcd; 200]);
     }
 
     #[test]
