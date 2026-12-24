@@ -123,6 +123,8 @@
 //!   configured.
 //! - `mld6_input` clears and sets `mld_addr`'s embedded scope in a copy of the header, not in
 //!   the packet (which it frees at the end anyway; LZ's).
+//! - A Done names the group that is left (RFC 2710, section 4); the C puts the address it
+//!   sends the Done to there, the all-routers group (docs/OPENBSD_BUGS.md, row 1090).
 //!
 //! ## Redesign
 //! - `ip6_opts` (`static struct ip6_pktopts` pointing at `hbh_buf`, which `mld6_init`
@@ -262,6 +264,7 @@ pub fn mld6_start_listening(
         in6m.in6m_timer
             .set(mld_random_delay(MLD_V1_MAX_RI * PR_FASTHZ as u32));
         pkt.mpi_addr = addr;
+        pkt.mpi_dst = addr;
         pkt.mpi_rdomain = ifp.if_rdomain.get();
         pkt.mpi_ifidx = in6m.in6m_ifidx().get();
         pkt.mpi_type = i32::from(MLD_LISTENER_REPORT);
@@ -297,7 +300,8 @@ pub fn mld6_stop_listening<W: Witness + ?Sized>(
         && !in6_are_addr_equal(&addr, &all_nodes)
         && __ipv6_addr_mc_scope(&addr) > __IPV6_ADDR_SCOPE_INTFACELOCAL
     {
-        pkt.mpi_addr = all_routers;
+        pkt.mpi_addr = addr;
+        pkt.mpi_dst = all_routers;
         pkt.mpi_rdomain = ifp.if_rdomain.get();
         pkt.mpi_ifidx = in6m.in6m_ifidx().get();
         pkt.mpi_type = i32::from(MLD_LISTENER_DONE);
@@ -309,6 +313,7 @@ pub fn mld6_stop_listening<W: Witness + ?Sized>(
 fn queue_report(pktlist: &mut Option<MBox<PktNode>>, ifp: &Ifnet, in6m: &In6Multi) {
     let pkt = Mld6Pktinfo {
         mpi_addr: in6m.in6m_addr(),
+        mpi_dst: in6m.in6m_addr(),
         mpi_rdomain: ifp.if_rdomain.get(),
         mpi_ifidx: in6m.in6m_ifidx().get(),
         mpi_type: i32::from(MLD_LISTENER_REPORT),
@@ -588,7 +593,7 @@ pub fn mld6_sendpkt(pkt: &Mld6Pktinfo, net: &NetHeld<'_>) {
         ip6_nxt: IPPROTO_ICMPV6 as u8,
         // ip6_hlim will be set by im6o.im6o_hlim
         ip6_src: ia6.map_or(IN6ADDR_ANY, ia6_in6),
-        ip6_dst: pkt.mpi_addr,
+        ip6_dst: pkt.mpi_dst,
         ..Ip6Hdr::default()
     };
     ip6.set_ip6_vfc(IPV6_VERSION);
@@ -689,6 +694,73 @@ mod tests {
 
     fn tooshort() -> u64 {
         ICMP6COUNTERS.read()[Icmp6statCounters::Icp6sTooshort as usize]
+    }
+
+    /// RFC 2710, section 4 (docs/OPENBSD_BUGS.md, row 1090): a report goes to the group it
+    /// names, a Done to the all-routers group, and it names the group that is left, without
+    /// the zone this kernel keeps in the address.
+    #[test]
+    fn a_done_names_the_group_that_is_left() {
+        use crate::net::if_::test_ifnet_with;
+        use crate::net::proto::SockaddrView;
+        use crate::netinet::ip_input::tests::bytes;
+        use sysdefs::base::errno::Errno;
+        use sysdefs::net::if_::{IFF_MULTICAST, IFF_RUNNING, IFF_UP, IFT_ETHER};
+
+        /// A driver that keeps what it is given to send.
+        #[derive(Default)]
+        struct Sent(std::sync::Mutex<Vec<Vec<u8>>>);
+        impl crate::net::if_var::NetDriver for Sent {
+            fn ioctl(&self, _: &'static Ifnet, _: u64, _: &mut [u8]) -> Result<(), Errno> {
+                Ok(())
+            }
+            fn output(
+                &self,
+                _ifp: &'static Ifnet,
+                m: MbufBox,
+                _dst: SockaddrView<'_>,
+                _rt: Option<&crate::net::route::Rtentry>,
+            ) -> Result<(), Errno> {
+                self.0.lock().expect("sent").push(bytes(&m));
+                Ok(())
+            }
+        }
+
+        let _g = setup();
+        let d: &'static Sent = std::boxed::Box::leak(std::boxed::Box::default());
+        let ifp = test_ifnet_with(b"tmld9", d);
+        ifp.if_type.set(IFT_ETHER);
+        ifp.if_flags.set(IFF_UP | IFF_RUNNING | IFF_MULTICAST);
+        ifp.if_mtu.set(1500);
+        {
+            let _w = NETLOCK.write();
+            IFNETLIST.insert_tail(ifp);
+        }
+        let idx = ifp.if_index.get();
+        let _ = crate::netinet6::in6::tests::test_ia6(ifp, zoned(a6("fe80::9"), idx), 0);
+        for (g, wire) in [
+            (zoned(a6("ff02::1234"), idx), a6("ff02::1234")),
+            (a6("ff05::7"), a6("ff05::7")),
+        ] {
+            {
+                let w = NETLOCK.write();
+                let net = NetHeld::of(&w).expect("the net lock");
+                let in6m = in6_addmulti(&g, ifp, &net).expect("the join");
+                in6_delmulti(in6m, &net);
+            }
+            // (destination, type, group): the MLD header follows an 8-byte hop-by-hop one.
+            let at = |p: &[u8], o| pod::at::<In6Addr>(p, o).expect("an address");
+            let sent: Vec<_> = (d.0.lock().expect("sent").drain(..))
+                .map(|p| (at(&p, 24), p[48], at(&p, 48 + 8)))
+                .collect();
+            assert_eq!(
+                sent,
+                [
+                    (wire, MLD_LISTENER_REPORT, wire),
+                    (a6("ff02::2"), MLD_LISTENER_DONE, wire)
+                ]
+            );
+        }
     }
 
     #[test]

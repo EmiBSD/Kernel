@@ -1580,9 +1580,9 @@ mod tests {
             [(
                 all_routers,
                 sysdefs::netinet::igmp::IGMP_HOST_LEAVE_MESSAGE,
-                all_routers
+                [239, 1, 2, 3]
             )],
-            "we may have reported last: a leave message"
+            "we may have reported last: a leave message to the routers, of this group"
         );
         assert_eq!(d.delmulti.load(Ordering::Relaxed), 1);
         drop(net);

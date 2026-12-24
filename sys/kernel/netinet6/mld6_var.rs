@@ -78,8 +78,11 @@ pub const MLD_IREPORTEDLAST: u32 = 1;
 /// `mld6_sendpkt` to send (`mpi_ifidx` 0: none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mld6Pktinfo {
-    /// `mpi_addr`: the group.
+    /// `mpi_addr`: the group the message is about.
     pub mpi_addr: In6Addr,
+    /// Where the message goes: a report to its group, a Done to the all-routers group. The C
+    /// has one address for both (docs/OPENBSD_BUGS.md, row 1090).
+    pub mpi_dst: In6Addr,
     /// `mpi_rdomain`.
     pub mpi_rdomain: u32,
     /// `mpi_ifidx`: the interface the message leaves on.
