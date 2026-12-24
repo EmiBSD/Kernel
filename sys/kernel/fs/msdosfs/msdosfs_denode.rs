@@ -115,6 +115,11 @@
 //!   feature `diagnostic`.
 //! - `msdosfs_vops` and `readep`/`readde` come from `msdosfs_vnops.rs` and
 //!   `msdosfs_lookup.rs`.
+//! - `deget` gives a denode back that it could not read from the disk, and its reference of the
+//!   device is taken where `de_devvp` is set. The C returns the error with the vnode locked,
+//!   referenced and hashed: the next lookup of the entry sleeps for ever, and an unmount by
+//!   force gives back a reference of the device that was never taken
+//!   (docs/OPENBSD_BUGS.md, row 1079).
 //! - The cluster whose end `detrunc` clears is `EIO` if the device's end cuts it
 //!   (`bio::bread_whole`, docs/OPENBSD_BUGS.md, row 1076); the C writes past the buffer's count.
 //!
@@ -145,8 +150,8 @@
 //!   counted block (`Denode::alloc`) and hangs a handle from the vnode's typed slot where the
 //!   C sets `v_data`; `msdosfs_reclaim` takes the slot's handle back where the C frees the
 //!   denode, and the last handle frees the block (a handle an operation holds across a sleep
-//!   never dangles). `de_devvp` is set after the insertion, as the C's, and given back by the
-//!   reclaim (`vrele`).
+//!   never dangles). `de_devvp` is set after the insertion, as the C's, with its reference, and
+//!   given back by the reclaim (`vrele`).
 //! - LZ's lent buffers and its `unsafe fn bdata` (five `unsafe`) -> `fs::bio`'s `BufRef`
 //!   tokens: `readep`/`readde` lend the entry's block with the entry's offset, `deupdat`
 //!   writes the entry back with `Direntry::put`, `detrunc` zeroes the cluster's tail in the
@@ -188,8 +193,8 @@ use crate::fs::subr::{
     getnewvnode, hashinit, siphash_key, vfs, vget, vinvalbuf, vput, vrecycle, vref, vrele,
 };
 use crate::fs::vnode::{
-    IO_SYNC, LK_EXCLUSIVE, LK_RETRY, V_SAVE, V_SAVEMETA, VDIR, VREG, VROOT, VT_MSDOSFS, Vnode,
-    vn_lock,
+    IO_SYNC, LK_EXCLUSIVE, LK_RETRY, V_SAVE, V_SAVEMETA, VDIR, VNON, VREG, VROOT, VT_MSDOSFS,
+    Vnode, vn_lock,
 };
 use crate::fs::vops::{Cred, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
@@ -312,7 +317,8 @@ fn msdosfs_hashget<G: ProcGlue>(dev: Dev, dirclust: u32, diroff: u32) -> Option<
         // The walk starts over (the C's `break` back into its `for (;;)`) when `vget` fails
         // or the vnode was recycled meanwhile.
         if vget(vp, LK_EXCLUSIVE).is_ok() {
-            if vpid != vp.id() {
+            // Without a type, `deget` could not read the entry while its lock was waited for.
+            if vpid != vp.id() || vp.vtype() == VNON {
                 vput(vp);
                 continue;
             }
@@ -411,6 +417,7 @@ pub fn deget<G: ProcGlue>(
         }
     };
 
+    vref(pmp.pm_devvp);
     ldep.de_devvp.set(Some(pmp.pm_devvp));
     ldep.de_refcnt.set(1);
     // Copy the directory entry into the denode area of the vnode.
@@ -445,9 +452,17 @@ pub fn deget<G: ProcGlue>(
         ldep.de_MDate.set(ldep.de_CDate.get());
         // leave the other fields as garbage
     } else {
-        let (bp, off) = readep(pmp, dirclust, diroffset)?;
-        de_internalize(&ldep, &entry_at(bp.bytes(), off));
-        brelse(bp);
+        match readep(pmp, dirclust, diroffset) {
+            Ok((bp, off)) => {
+                de_internalize(&ldep, &entry_at(bp.bytes(), off));
+                brelse(bp);
+            }
+            Err(error) => {
+                unread(&ldep, nvp);
+                vput(nvp);
+                return Err(error);
+            }
+        }
     }
 
     // Fill in a few fields of the vnode and finish filling in the denode. Then return the
@@ -463,6 +478,8 @@ pub fn deget<G: ProcGlue>(
                 Err(Errno::E2BIG) => ldep.de_FileSize.set(de_cn2off(pmp, size)),
                 Err(error) => {
                     printf(format_args!("deget(): pcbmap returned {}\n", error as i32));
+                    unread(&ldep, nvp);
+                    vput(nvp);
                     return Err(error);
                 }
                 Ok(()) => {}
@@ -471,8 +488,16 @@ pub fn deget<G: ProcGlue>(
     } else {
         nvp.set_vtype(VREG);
     }
-    vref(pmp.pm_devvp);
     Ok(ldep)
+}
+
+/// `dep`, of the locked vnode `vp`, could not be read from the disk: no lookup finds it from now
+/// on, one that waits for its lock looks again ([`msdosfs_hashget`]), and the last reference
+/// recycles it ([`msdosfs_inactive`]).
+fn unread<G: ProcGlue>(dep: &Denode<G>, vp: &Vnode<G>) {
+    dep.de_refcnt.set(0);
+    dep.de_Name[0].set(SLOT_DELETED);
+    vp.set_vtype(VNON);
 }
 
 /// `deupdat(dep, waitfor)`: write the denode's times, attributes and size back to its
@@ -868,6 +893,62 @@ mod tests {
         let (g, p) = attach(img.finish());
         let mp = try_mount(p, 0).unwrap();
         (g, p, vfstomsdosfs(mp))
+    }
+
+    /// An entry, or the FAT of a directory, that cannot be read is `EIO` each time it is looked
+    /// up, and leaves no denode, no lock and no count of the device behind (row 1079).
+    #[test]
+    fn deget_gives_back_a_denode_it_cannot_read() {
+        use crate::fs::msdosfs::msdosfsmount::vfstomsdosfs;
+        use crate::fs::msdosfs::testmsdosfs::{attach, mkfat, try_mount};
+        use crate::fs::testfs::{lock_pairs, on_lock, watch_locks};
+        use crate::fs::ufs::ffs::testffs::fail_block;
+        for fat in [false, true] {
+            let mut img = mkfat::Image::new(mkfat::FAT12_1M);
+            let root = img.root();
+            let cn = img.mkdir(root, b"D          ", 1);
+            let (_g, p) = attach(img.finish());
+            let pmp = vfstomsdosfs(try_mount(p, 0).unwrap());
+            let devvp = pmp.pm_devvp;
+            let devrefs = devvp.usecount();
+            let at = if fat {
+                Daddr::from(pmp.pm_fatblk)
+            } else {
+                Daddr::from(cntobn(&pmp, cn))
+            };
+            let forget = || {
+                vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY).unwrap();
+                vinvalbuf(devvp, V_SAVE, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
+                vop_unlock(devvp).unwrap();
+            };
+            forget();
+            fail_block(Some(at));
+            for _ in 0..2 {
+                assert_eq!(deget(&pmp, cn, 0).err(), Some(Errno::EIO));
+                assert!(msdosfs_hashget::<TestGlue>(pmp.pm_dev, cn, 0).is_none());
+                assert_eq!(devvp.usecount(), devrefs);
+            }
+            fail_block(None);
+            let dep = deget(&pmp, cn, 0).unwrap();
+            let vp = dep.detov();
+            assert_eq!((vp.vtype(), vp.usecount()), (VDIR, 1));
+            assert_eq!(devvp.usecount(), devrefs + 1);
+            let _ = vop_unlock(vp);
+
+            // One that waits for the lock of a denode that cannot be read looks again.
+            forget();
+            fail_block(Some(at));
+            watch_locks(&[]);
+            on_lock(move || unread(&vtode(vp), vp));
+            assert_eq!(deget(&pmp, cn, 0).err(), Some(Errno::EIO));
+            let _ = lock_pairs();
+            fail_block(None);
+            assert_eq!(vp.usecount(), 1, "the reference taken is given back");
+            drop(dep);
+            vrele(vp);
+            assert!(!vp.has_node(), "recycled");
+            assert_eq!(devvp.usecount(), devrefs);
+        }
     }
 
     /// `reinsert` moves a renamed file's denode to the chain of its new position: `deget`
