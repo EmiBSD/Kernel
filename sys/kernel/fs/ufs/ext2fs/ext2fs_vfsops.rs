@@ -1983,6 +1983,20 @@ mod tests {
     }
 
     #[test]
+    fn an_inode_that_the_disk_has_free_is_looked_up_again() {
+        // docs/OPENBSD_BUGS.md, 1071: the first lookup left it in core and the second, on a
+        // read-write mount, waited for it to go for ever.
+        let (_g, p) = attach(newfs::image(false));
+        let mp = try_mount(p, 0).unwrap();
+        for _ in 0..3 {
+            let vp = VFS_VGET(mp, 20).unwrap();
+            assert_eq!(vtoi(vp).i_e2din().i_e2fs_mode(), 0);
+            vput(vp);
+        }
+        ext2fs_unmount(mp, 0, p).unwrap();
+    }
+
+    #[test]
     fn the_largest_file_systems_pass_and_their_descriptors_fit() {
         // docs/OPENBSD_BUGS.md, 1046: mke2fs(8)'s groups (8 blocks to a byte of the bitmap's
         // block), up to 2^32 - 1 blocks, or to the blocks whose descriptors the first group

@@ -98,6 +98,9 @@
 //! LZ: sys/ufs/ufs/inode.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - `ext2fs_inactive` also reclaims an inode with no mode, one that the disk has free though a
+//!   directory names it, as `ufs_inactive` does: the C keeps it, and the next lookup looks for
+//!   it again for ever (docs/OPENBSD_BUGS.md, row 1071).
 //! - The dinode goes to its block through `e2fs_isave` over the buffer's bytes at the
 //!   inode's offset; the block pointers in an indirect block are read and written at their
 //!   index in the bytes, little-endian (`letoh32`). `ext2fs_indirtrunc`'s copy of the block
@@ -255,7 +258,8 @@ pub fn ext2fs_inactive<G: ProcGlue>(
     // out:
     let _ = vop_unlock(vp);
     // If we are done with the inode, reclaim it so that it can be reused immediately.
-    if ip.din_is_null() || ip.i_e2din().i_e2fs_dtime() != 0 {
+    // So with an inode that was free on the disk, as ufs_inactive() (row 1071).
+    if ip.din_is_null() || ip.i_e2din().i_e2fs_mode() == 0 || ip.i_e2din().i_e2fs_dtime() != 0 {
         drop(ip);
         vrecycle(vp, p);
     }
