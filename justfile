@@ -607,6 +607,8 @@ smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --expect "interrupt                       total     rate" --expect "/pluart0" \
         --expect "bytes per page" --expect "Memory statistics by bucket size" \
         --expect "Memory resource pool statistics" --expect "/dev/sd1a       " \
+        --expect "phpool       112" --expect "mbufpl       256" \
+        --expect "percpumem     16" --expect "plcache      128" \
         --expect "/dev/sd1a on / type ffs (local)" --expect "diag-42" --expect "rc=143" \
         --expect "ctty-42" --expect "/dev/ttyp" --expect "Script done, output file is /dev/null" \
         --expect "terminal device" --expect "  tty00 " \
