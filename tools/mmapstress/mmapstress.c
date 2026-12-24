@@ -194,15 +194,15 @@ vmap(int fd, size_t len)
 	return m;
 }
 
-/* Every byte is one of the two that the files were made of, or the byte c. */
+/* Every byte is one of the two that the files were made of. */
 static void
-vcheck(const char *m, size_t len, int c, const char *what)
+vcheck(const char *m, size_t len, const char *what)
 {
 	size_t i;
 
 	errno = 0;
 	for (i = 0; i < len; i++)
-		if (m[i] != 'A' && m[i] != 'B' && m[i] != c)
+		if (m[i] != 'A' && m[i] != 'B')
 			vfail(what);
 }
 
@@ -212,8 +212,9 @@ vcheck(const char *m, size_t len, int c, const char *what)
  * before it has its own, and one round in VEVERY each copies first a page of
  * v3, a file that is nearly always locked: it waits there with its own file
  * locked, and then so does the other side.  They end after so many rounds or
- * once VMET of the copies have met: the two sides waited for each other, more
- * than half a second, until the kernel had one let go of its file.
+ * once VMET of the copies have met.  A copy that took over half a second is
+ * taken for one: the two sides waited for each other until the kernel had one
+ * let go of its file.
  */
 static void
 vcross(const char *path, char *m, int part, int rounds, int side)
@@ -239,8 +240,11 @@ vcross(const char *path, char *m, int part, int rounds, int side)
 		vsh->begun[side] = r + 1;
 		while (vsh->begun[!side] < r + 1)
 			sched_yield();
-		if (vsh->met >= VMET)
+		if (vsh->met >= VMET) {
+			/* The other side may have looked just before. */
+			vsh->begun[side] = INT_MAX;
 			break;
+		}
 
 		clock_gettime(CLOCK_MONOTONIC, &t);
 		switch (part) {
@@ -284,7 +288,7 @@ vpart(const char *p1, const char *p2, int part, int rounds)
 {
 	char *m1, *m2;
 	pid_t pid;
-	int c, fd1, fd2, status;
+	int fd1, fd2, status;
 
 	memset(vsh, 0, sizeof(*vsh));
 	fd1 = vcreate(p1, VPAGES, 'A');
@@ -301,13 +305,11 @@ vpart(const char *p1, const char *p2, int part, int rounds)
 	if (waitpid(pid, &status, 0) == -1 || status != 0)
 		vfail("the other side");
 	/*
-	 * A block that a write was to fill whole reads as zeros while the
-	 * write that let go of its file is not made again, and the other side
-	 * may copy it then.  Nothing else ever shows a byte of nobody's.
+	 * Also after a write that let go of its file and was made again: the
+	 * other side may have copied the file in between.
 	 */
-	c = part == VWRITE && vsh->met != 0 ? 0 : 'A';
-	vcheck(m1, vlen, c, "bytes of v1");
-	vcheck(m2, vlen, c, "bytes of v2");
+	vcheck(m1, vlen, "bytes of v1");
+	vcheck(m2, vlen, "bytes of v2");
 	printf("mmapstress: vnlock %s: %d copies met\n", vparts[part],
 	    vsh->met);
 	fflush(stdout);
@@ -346,7 +348,7 @@ vrename(const char *p1, const char *p2)
 		vfail("rename");
 	if (waitpid(pid, &status, 0) == -1 || status != 0)
 		vfail("reader");
-	vcheck(m, pagesz * APAGES, 'A', "mapping of a renamed file");
+	vcheck(m, pagesz * APAGES, "mapping of a renamed file");
 	munmap(m, pagesz * APAGES);
 	close(fd1);
 	close(fd2);
