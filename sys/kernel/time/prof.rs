@@ -48,75 +48,60 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Profiling support: `kern/subr_prof.c`.
+//! Profiling support: `kern/subr_prof.c`, the profiling clock's interrupt and `profil(2)`'s
+//! checks.
 //!
 //! Upstream: sys/kern/subr_prof.c @ 3ce1f3f79392
+//! LZ: sys/kern/subr_prof.rs@3c62ede68802
 //!
-//! Status: `wip`. Milestone M5 (part a) ports `profclock_period` and `profclock`, the
-//! clock interrupt handle `sched_init_cpu` binds; `GPROF`/`DDBPROF` are not configured.
-//! `sys_profil`, `addupc_intr`/`addupc_task` and the rest arrive with `struct process`
-//! (part b) and the syscalls (M6). M8: `sys_profil` makes the C's checks (a binary not
-//! linked for profiling gets `EPERM`, a scale above 1.0 `EINVAL`, scale 0 stops profiling)
-//! and reports the rest: `struct uprof` (`ps_prof`), `prof_fork`, `prof_exec`,
-//! `prof_write`, `addupc_intr`/`addupc_task` and `startprofclock`/`stopprofclock`
-//! (`kern_clock.c`) are not ported, so no process ever profiles (`PS_PROFIL` is never set).
+//! `GPROF` and `DDBPROF` are not configured.
+//!
+//! ## Deviations
+//! - Nothing profiles: `struct uprof` (`ps_prof`), `prof_fork`, `prof_exec`, `prof_write`,
+//!   `addupc_intr`/`addupc_task` and `startprofclock`/`stopprofclock` (`kern_clock.c`) are not
+//!   ported, so `PS_PROFIL` is never set and the scheduler never starts the clock.
+//!   [`sys_profil`] makes the C's checks (`EPERM` for a binary not linked for profiling,
+//!   `EINVAL` for a scale above 1.0, scale 0 stops profiling) and reports the rest with
+//!   `ENOSYS`; [`profclock`] reports a tick it cannot record.
+//!
+//! ## Redesign
+//! - N9.5: moved from `bsd` as it was, generic over the process glue; `profclock_period` is
+//!   `kernel::time::clock`'s (N4.8a), with `initclocks`, which sets it.
 
-use core::sync::atomic::Ordering;
-
-use crate::kern::kern_clockintr::clockrequest_advance;
-use crate::machine::Machine;
-use crate::machine::cpu::need_resched;
-use crate::machine::cpu::{Cpu, curcpu};
-use crate::sys::clockintr::Clockrequest;
-use crate::sys::errno::Errno;
-use crate::sys::proc::{PSI_PROFILE, Proc};
-use crate::sys::syscallargs::SysProfilArgs;
-use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::Register;
-use crate::unported;
 use hal::cpu::clock::ClockFrame;
+use sysdefs::base::errno::Errno;
 
-/// `profclock_period`: the kernel's (`kernel::time::clock`, N4.8a; `initclocks` sets it).
-pub use kernel::time::clock::PROFCLOCK_PERIOD;
-
-/// `profclock_period`.
-pub fn profclock_period() -> u64 {
-    PROFCLOCK_PERIOD.load(Ordering::Relaxed)
-}
+use crate::base::prf::unported;
+use crate::proc::{PSI_PROFILE, ProcGlue, Thread};
+use crate::time::clock::profclock_period;
+use crate::time::clockintr::{Clockrequest, clockrequest_advance};
 
 /// `profclock`: the profiling clock interrupt.
 pub fn profclock(cr: &Clockrequest, frame: &ClockFrame) {
-    let p = Machine::ci_curproc(curcpu());
-
     // if (count > ULONG_MAX) count = ULONG_MAX: a no-op on LP64.
     let _count = clockrequest_advance(cr, profclock_period());
 
-    if frame.usermode() || !p.is_null() {
-        // ISSET(p->p_p->ps_flags, PS_PROFIL): addupc_intr(p, CLKF_PC(frame) / PROC_PC(p),
-        // count): struct process (M5-b).
+    if frame.usermode() || crate::sched::curproc_is_set() {
+        // ISSET(p->p_p->ps_flags, PS_PROFIL): addupc_intr(p, CLKF_PC(frame) or PROC_PC(p),
+        // count).
         let _ = unported!("profclock: addupc_intr (struct process, M5-b)");
     }
 }
 
-/// Profiling system call.
-///
-/// The scale factor is a fixed point number with 16 bits of fraction, so that 1.0 is
-/// represented as 0x10000. A scale factor of 0 turns off profiling.
-pub fn sys_profil(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysProfilArgs = sysargs(v);
-    let pr = p.process();
-
+/// `profil(2)`, of whose arguments the checks read only `scale`, a fixed point number with 16
+/// bits of fraction (1.0 is 0x10000); a scale of 0 turns off profiling.
+pub fn sys_profil<G: ProcGlue>(p: &Thread<G>, scale: u32) -> Result<(), Errno> {
     // Only binaries linked for profiling can do profil()
-    if pr.ps_iflags.get() & PSI_PROFILE == 0 {
+    if p.process().ps_iflags.get() & PSI_PROFILE == 0 {
         return Err(Errno::EPERM);
     }
 
-    if uap.scale.get() > (1 << 16) {
+    if scale > 1 << 16 {
         return Err(Errno::EINVAL);
     }
-    if uap.scale.get() == 0 {
+    if scale == 0 {
         // stopprofclock(pr): kern_clock.c's is not ported, and nothing starts profiling.
-        need_resched(curcpu());
+        G::need_resched(hal::cpu::cpu_number());
         return Ok(());
     }
 

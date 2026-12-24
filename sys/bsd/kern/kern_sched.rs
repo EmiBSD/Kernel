@@ -44,8 +44,7 @@
 //! `kernel::sched`'s (N4.5a), kept by CPU number. This module keeps LZ's names for `bsd`'s
 //! callers, which name a CPU by its `struct cpu_info`: `sched_init_cpu` (the scheduler's state,
 //! then the CPU's clock interrupts and its idle thread, which stay `bsd`'s), the idle thread's
-//! creation through `fork1` (`sched_kthreads_create`), and `hw.ncpuonline`, `hw.smt` and
-//! `hw.blockcpu`.
+//! creation through `fork1` (`sched_kthreads_create`), and `hw.ncpuonline`.
 //!
 //! ## Deviations
 //! - `ci->ci_cputype` (`__HAVE_CPU_TOPOLOGY`) is `Cpu::ci_cputype`, whose default is 0 (no
@@ -75,17 +74,15 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::cpu::thread::SchedHold;
 use hal::sync::once::OnceStatic;
+use kernel::time::clock::statclock;
 use kernel::time::itimer::itimer_update;
 
 use crate::kern::init_main::PROC0;
-use crate::kern::kern_clock::statclock;
 use crate::kern::kern_clockintr::clockintr_bind;
 use crate::kern::kern_kthread::kthread_create_deferred;
-use crate::kern::kern_sysctl::{sysctl_int_bounded, sysctl_rdstring, sysctl_string};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::sched_bsd::roundrobin;
 use crate::kern::subr_prf::{panic, snprintf};
-use crate::kern::subr_prof::profclock;
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, CpuInfo, curcpu};
 use crate::sys::clockintr::{Clockintr, Slot};
@@ -93,7 +90,6 @@ use crate::sys::errno::Errno;
 use crate::sys::proc::{
     _MAXCOMLEN, FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, Proc, ProcExt,
 };
-use crate::sys::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P, CPUTYP_SMT};
 
 pub use kernel::sched::{
     SCHED_BLOCKCPU, SCHED_CHOOSE, SCHED_COST_PRIORITY, SCHED_COST_RESIDENT, SCHED_COST_RUNNABLE,
@@ -165,9 +161,12 @@ pub fn sched_init_cpu(ci: &'static CpuInfo) {
     kernel::sched::sched_init_cpu::<G>(n);
 
     clockintr_bind(Clockintr::of(n, Slot::Itimer), itimer_update::<BsdProcGlue>);
-    clockintr_bind(Clockintr::of(n, Slot::Profclock), profclock);
+    clockintr_bind(
+        Clockintr::of(n, Slot::Profclock),
+        kernel::time::prof::profclock,
+    );
     clockintr_bind(Clockintr::of(n, Slot::Roundrobin), roundrobin);
-    clockintr_bind(Clockintr::of(n, Slot::Statclock), statclock);
+    clockintr_bind(Clockintr::of(n, Slot::Statclock), statclock::<G>);
 
     kthread_create_deferred(sched_kthreads_create, idle_arg(n));
 }
@@ -274,71 +273,6 @@ pub fn sched_cpuadjust(newblockcpu: i32) -> Result<(), Errno> {
     kernel::sched::sched_cpuadjust::<G>(newblockcpu);
     Ok(())
 }
-
-/// `sysctl_hwsmt`: emulate hw.smt temporarily.
-pub fn sysctl_hwsmt(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let newsmt = AtomicI32::new(1);
-
-    if SCHED_BLOCKCPU.load(Ordering::Relaxed) & CPUTYP_SMT != 0 {
-        newsmt.store(0, Ordering::Relaxed);
-    }
-    sysctl_int_bounded(oldp, oldlenp, newp, newlen, &newsmt, 0, 1)?;
-    if newp == 0 {
-        return Ok(());
-    }
-    let mut newblockcpu = SCHED_BLOCKCPU.load(Ordering::Relaxed);
-    if newsmt.load(Ordering::Relaxed) != 0 {
-        newblockcpu &= !CPUTYP_SMT;
-    } else {
-        newblockcpu |= CPUTYP_SMT;
-    }
-    sched_cpuadjust(newblockcpu)
-}
-
-/// The `hw.blockcpu` letters, in the C's order.
-const BLOCKCPU_LETTERS: [(u8, i32); 4] = [
-    (b'S', CPUTYP_SMT),
-    (b'P', CPUTYP_P),
-    (b'E', CPUTYP_E),
-    (b'L', CPUTYP_L),
-];
-
-/// `sysctl_hwblockcpu`: the CPU types not to schedule on, as letters (`S`, `P`, `E`, `L`).
-pub fn sysctl_hwblockcpu(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let mut type_ = [0u8; 8];
-    let mut n = 0;
-    let blockcpu = SCHED_BLOCKCPU.load(Ordering::Relaxed);
-
-    for (letter, typ) in BLOCKCPU_LETTERS {
-        if blockcpu & typ != 0 {
-            type_[n] = letter;
-            n += 1;
-        }
-    }
-    if newp == 0 {
-        return sysctl_rdstring(oldp, oldlenp, newp, &type_);
-    }
-
-    sysctl_string(oldp, oldlenp, newp, newlen, &mut type_)?;
-    let mut newblockcpu = 0;
-    for &c in type_.iter().take_while(|&&c| c != 0) {
-        let Some(&(_, typ)) = BLOCKCPU_LETTERS.iter().find(|(l, _)| *l == c) else {
-            return Err(Errno::EINVAL);
-        };
-        newblockcpu |= typ;
-    }
-    sched_cpuadjust(newblockcpu)
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -375,12 +309,6 @@ mod tests {
         assert_eq!(idle_word_cpu(hal::cpu::MAXCPUS + 1), None);
         // The idle thread's address `fork1` passed for CPU 0's NULL (the N4.5a boot panic).
         assert_eq!(idle_word_cpu(0xffff_ff80_465f_ede0), None);
-    }
-
-    #[test]
-    fn blockcpu_letters_keep_the_c_order() {
-        let letters: [u8; 4] = BLOCKCPU_LETTERS.map(|(l, _)| l);
-        assert_eq!(&letters, b"SPEL");
     }
 }
 /* </TESTS> */

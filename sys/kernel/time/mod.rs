@@ -133,6 +133,7 @@
 pub mod clock;
 pub mod clockintr;
 pub mod itimer;
+pub mod prof;
 pub mod tc;
 pub mod timeout;
 

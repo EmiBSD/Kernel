@@ -314,13 +314,13 @@ impl ProcGlue for BsdProcGlue {
         if itimer {
             clockintr_advance(
                 Clockintr::of(n, Slot::Itimer),
-                crate::kern::kern_clock::hardclock_period(),
+                kernel::time::clock::hardclock_period(),
             );
         }
         if profclock {
             clockintr_advance(
                 Clockintr::of(n, Slot::Profclock),
-                crate::kern::subr_prof::profclock_period(),
+                kernel::time::clock::profclock_period(),
             );
         }
     }
@@ -386,7 +386,7 @@ impl ProcGlue for BsdProcGlue {
     }
 
     fn stathz() -> i32 {
-        crate::kern::kern_clock::STATHZ.load(Ordering::Relaxed)
+        kernel::time::clock::STATHZ.load(Ordering::Relaxed)
     }
 
     fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {

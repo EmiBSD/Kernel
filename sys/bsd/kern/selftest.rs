@@ -47,7 +47,6 @@ use alloc::vec::Vec;
 
 use crate::conf::param::HZ;
 use crate::kern::init_main::PROC0;
-use crate::kern::kern_clock::ticks;
 use crate::kern::kern_kthread::{kthread_create, kthread_exit};
 use crate::kern::kern_lock::{mtx_enter, mtx_init, mtx_leave};
 use crate::kern::kern_malloc::{free, malloc};
@@ -120,6 +119,7 @@ use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
 use kernel::proc::fork::NTHREADS;
+use kernel::time::clock::ticks;
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
 #[cfg(machine_x86)]
 use kernel::vm::km::bus_dma_memory;

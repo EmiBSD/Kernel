@@ -85,7 +85,6 @@ use core::sync::atomic::Ordering;
 use hal::user::UserPtr;
 
 use crate::conf::param::MAXFILES;
-use crate::kern::kern_clock::STATHZ;
 use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Proc, Tusage};
@@ -97,6 +96,7 @@ use crate::sys::syscallargs::{
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::time::Timespec;
 use crate::sys::types::{Register, Rlim};
+use kernel::time::clock::STATHZ;
 
 pub use kernel::proc::resource::{
     MAXDMAP, MAXSMAP, dogetrusage, donice, dosetrlimit, lim_copy, lim_cur_proc, lim_fork, lim_free,

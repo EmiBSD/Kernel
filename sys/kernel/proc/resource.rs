@@ -161,7 +161,8 @@
 //!   ([`Word`], [`TimevalWord`], [`TimespecWord`]), so the counters the owning thread bumps and
 //!   `sysctl` reads from another CPU are never a data race and the 20 files that bump them keep
 //!   their calls. `tu_enter`/`tu_leave` and `tuagg_sumup`'s consumer loop keep the C's
-//!   `pc_lock` generation protocol over hal's `PcLock`.
+//!   `pc_lock` generation protocol over `sysdefs`' `PcLock`; its functions ([`sprod_enter`] and
+//!   the others, `kern_lock.c`'s) also serve a CPU's `spc_cp_time` (`kernel::sched`, N9.5).
 
 use crate::time::clock::TimespecExt;
 use core::ffi::c_void;
@@ -704,18 +705,12 @@ impl Tusage {
     /// `tu_enter(tu)` (`pc_sprod_enter`): the one producer starts a change; the generation
     /// goes odd.
     pub fn enter(&self) -> u32 {
-        let g = self.tu_pcl.pcl_gen.load(Ordering::Relaxed).wrapping_add(1);
-        self.tu_pcl.pcl_gen.store(g, Ordering::Relaxed);
-        fence(Ordering::Release); // membar_producer()
-        g
+        sprod_enter(&self.tu_pcl)
     }
 
     /// `tu_leave(tu, gen)` (`pc_sprod_leave`): the change is done; the generation goes even.
     pub fn leave(&self, generation: u32) {
-        fence(Ordering::Release); // membar_producer()
-        self.tu_pcl
-            .pcl_gen
-            .store(generation.wrapping_add(1), Ordering::Relaxed);
+        sprod_leave(&self.tu_pcl, generation);
     }
 
     /// `tuagg_clear`: every counter to zero (the lock is left alone).
@@ -748,8 +743,24 @@ struct TuSnapshot {
     runtime: Timespec,
 }
 
+/// `pc_sprod_enter`: the one producer of what `pcl` covers starts a change; the generation,
+/// now odd, is returned.
+pub(crate) fn sprod_enter(pcl: &PcLock) -> u32 {
+    let g = pcl.pcl_gen.load(Ordering::Relaxed).wrapping_add(1);
+    pcl.pcl_gen.store(g, Ordering::Relaxed);
+    fence(Ordering::Release); // membar_producer()
+    g
+}
+
+/// `pc_sprod_leave`: the change is done; the generation goes even.
+pub(crate) fn sprod_leave(pcl: &PcLock, generation: u32) {
+    fence(Ordering::Release); // membar_producer()
+    pcl.pcl_gen
+        .store(generation.wrapping_add(1), Ordering::Relaxed);
+}
+
 /// `pc_cons_enter`: waits for an even generation of `pcl`; returns it.
-fn cons_enter(pcl: &PcLock) -> u32 {
+pub(crate) fn cons_enter(pcl: &PcLock) -> u32 {
     let mut g = pcl.pcl_gen.load(Ordering::Relaxed);
     while g & 1 != 0 {
         core::hint::spin_loop(); // CPU_BUSY_CYCLE()
@@ -761,7 +772,7 @@ fn cons_enter(pcl: &PcLock) -> u32 {
 
 /// `pc_cons_leave`: `false` when the read since `*g` was consistent; `true`, `*g` the new
 /// even generation, when a producer intervened and the consumer must read again.
-fn cons_leave(pcl: &PcLock, g: &mut u32) -> bool {
+pub(crate) fn cons_leave(pcl: &PcLock, g: &mut u32) -> bool {
     fence(Ordering::Acquire); // membar_consumer()
     let mut now = pcl.pcl_gen.load(Ordering::Relaxed);
     while now & 1 != 0 {

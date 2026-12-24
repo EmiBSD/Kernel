@@ -331,6 +331,12 @@
 //!   `proc_trampoline_mi` unlocks). Here the queues are `PinList`s bound to `SCHED_LOCK`,
 //!   changed only through its hold, and the per-CPU state is a [`SchedCpu`] the scheduler
 //!   allocates when a CPU joins ([`sched_init_cpu`]), reached by the CPU's number.
+//! - `spc_cp_time` with its `pc_lock` and `spc_schedticks` are the CPU's [`SchedCpu`]'s too
+//!   (N9.5; `bsd`'s `schedstate_percpu` until then), written by `kernel::time::clock::statclock`
+//!   on that CPU and read by the `kern.cp_time` family through [`SchedCpu::cp_time`].
+//!   `spc_spinning` is the core's one count (`hal::cpu::spinning`), as the C has one.
+//! - `hw.smt` and `hw.blockcpu` ([`sysctl_hwsmt`], [`sysctl_hwblockcpu`]) are here (N9.5), and
+//!   `kernel::base::sysctl` calls them by name.
 //! - `spc_runtime` is one word of uptime in nanoseconds in the CPU's [`SchedCpu`] (N9.5; the C's
 //!   and LZ's is a `struct timespec`), read and written by the thread that runs on that CPU
 //!   alone, as the C's is: a slice is one load and one store of it, with the one reading of the
@@ -357,8 +363,12 @@ use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PCATCH, PRIMASK, PWAIT};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::sched::CPUSTATES;
+use sysdefs::time::pclock::PcLock;
 
 use crate::assert::{kassert, kpanic};
+use crate::base::sysctl::{self, SysctlReq};
+use crate::proc::resource::{cons_enter, cons_leave, sprod_enter, sprod_leave};
 use crate::proc::{
     P_CPUPEG, P_INSCHED, P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER,
     PS_PROFIL, PS_STOPPING, ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
@@ -531,6 +541,12 @@ pub struct SchedCpu<G: ProcGlue> {
     schedflags: AtomicI32,
     /// \[o\] `spc_runtime`: when curproc's slice began, in nanoseconds of uptime.
     runtime: AtomicU64,
+    /// \[o\] `spc_schedticks`: ticks for `schedclock()`.
+    schedticks: AtomicU32,
+    /// `spc_cp_time_lock`.
+    cp_time_lock: PcLock,
+    /// `spc_cp_time`: CPU state statistics, written by this CPU under `cp_time_lock`.
+    cp_time: [AtomicU64; CPUSTATES],
 }
 
 impl<G: ProcGlue> SchedCpu<G> {
@@ -547,6 +563,9 @@ impl<G: ProcGlue> SchedCpu<G> {
             curpriority: AtomicU8::new(0),
             schedflags: AtomicI32::new(0),
             runtime: AtomicU64::new(0),
+            schedticks: AtomicU32::new(0),
+            cp_time_lock: PcLock::new(),
+            cp_time: [const { AtomicU64::new(0) }; CPUSTATES],
         }
     }
 
@@ -592,6 +611,42 @@ impl<G: ProcGlue> SchedCpu<G> {
         let ran = now.saturating_sub(self.runtime.load(Ordering::Relaxed));
         self.runtime.store(now, Ordering::Relaxed);
         p.p_tu.add_runtime(Timespec::from_nsec(ran));
+    }
+
+    /// `count` ticks of the statistics clock go to the state `state` (`CP_*`): by this CPU's
+    /// `statclock` alone.
+    pub(crate) fn charge_state(&self, state: usize, count: u64) {
+        let g = sprod_enter(&self.cp_time_lock);
+        let t = &self.cp_time[state]; // this CPU is the only writer
+        t.store(
+            t.load(Ordering::Relaxed).wrapping_add(count),
+            Ordering::Relaxed,
+        );
+        sprod_leave(&self.cp_time_lock, g);
+    }
+
+    /// A consistent copy of `spc_cp_time` (`sysctl_ci_cp_time`).
+    pub fn cp_time(&self) -> [u64; CPUSTATES] {
+        let mut g = cons_enter(&self.cp_time_lock);
+        loop {
+            let t = self.cp_time.each_ref().map(|t| t.load(Ordering::Relaxed));
+            if !cons_leave(&self.cp_time_lock, &mut g) {
+                return t;
+            }
+        }
+    }
+
+    /// `(++spc->spc_schedticks & 3) == 0`: [`schedclock`] runs every fourth tick of this CPU's
+    /// `statclock`.
+    pub(crate) fn schedtick(&self) -> bool {
+        let ticks = self.schedticks.load(Ordering::Relaxed).wrapping_add(1);
+        self.schedticks.store(ticks, Ordering::Relaxed);
+        ticks & 3 == 0
+    }
+
+    /// `p == spc->spc_idleproc`.
+    pub(crate) fn idles_in(&self, p: &Thread<G>) -> bool {
+        self.idle_addr() == addr_of(p)
     }
 
     /// `spc_curpriority = prio`.
@@ -645,6 +700,14 @@ impl<G: ProcGlue> SchedTables<G> {
     /// CPU `n`'s state, if it joined.
     pub fn cpu(&self, n: usize) -> Option<&'static SchedCpu<G>> {
         self.cpus.get(n).and_then(|c| c.get().copied())
+    }
+
+    /// The CPUs that joined, with their numbers, in that order (`CPU_INFO_FOREACH`).
+    pub fn cpus(&self) -> impl Iterator<Item = (usize, &'static SchedCpu<G>)> {
+        self.cpus
+            .iter()
+            .enumerate()
+            .filter_map(|(n, c)| Some((n, *c.get()?)))
     }
 
     /// The running CPU's state: `panic(9)` before [`sched_init_cpu`] made it.
@@ -1636,6 +1699,68 @@ pub fn cpu_is_online<G: ProcGlue>(n: usize) -> bool {
     tables::<G>().all_cpus.isset(n)
 }
 
+/// `sysctl_hwsmt`: `hw.smt`, whether SMT CPUs are scheduled on, emulated over
+/// `sched_blockcpu`.
+pub fn sysctl_hwsmt<G: ProcGlue>(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let blocked = SCHED_BLOCKCPU.load(Ordering::Relaxed) & CPUTYP_SMT != 0;
+    let newsmt = AtomicI32::new(i32::from(!blocked));
+
+    sysctl::int_bounded(req, &newsmt, 0, 1)?;
+    if req.newp == 0 {
+        return Ok(());
+    }
+    let blockcpu = SCHED_BLOCKCPU.load(Ordering::Relaxed);
+    sched_cpuadjust::<G>(if newsmt.into_inner() != 0 {
+        blockcpu & !CPUTYP_SMT
+    } else {
+        blockcpu | CPUTYP_SMT
+    });
+    Ok(())
+}
+
+/// The `hw.blockcpu` letters, in the C's order.
+const BLOCKCPU_LETTERS: [(u8, i32); 4] = [
+    (b'S', CPUTYP_SMT),
+    (b'P', CPUTYP_P),
+    (b'E', CPUTYP_E),
+    (b'L', CPUTYP_L),
+];
+
+/// The letters of the types in `blockcpu`, NUL-filled.
+fn blockcpu_letters(blockcpu: i32) -> [u8; 8] {
+    let mut letters = [0u8; 8];
+    let set = BLOCKCPU_LETTERS.iter().filter(|(_, t)| blockcpu & t != 0);
+    for (l, (letter, _)) in letters.iter_mut().zip(set) {
+        *l = *letter;
+    }
+    letters
+}
+
+/// The types `letters` names, up to its NUL; `EINVAL` for a letter that is no type's.
+fn blockcpu_types(letters: &[u8]) -> Result<i32, Errno> {
+    let mut blockcpu = 0;
+    for &c in letters.iter().take_while(|&&c| c != 0) {
+        let Some(&(_, typ)) = BLOCKCPU_LETTERS.iter().find(|(l, _)| *l == c) else {
+            return Err(Errno::EINVAL);
+        };
+        blockcpu |= typ;
+    }
+    Ok(blockcpu)
+}
+
+/// `sysctl_hwblockcpu`: `hw.blockcpu`, the CPU types not to schedule on, as letters (`S`,
+/// `P`, `E`, `L`).
+pub fn sysctl_hwblockcpu<G: ProcGlue>(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let mut letters = blockcpu_letters(SCHED_BLOCKCPU.load(Ordering::Relaxed));
+    if req.newp == 0 {
+        return sysctl::rdstring(req, &letters);
+    }
+
+    sysctl::string(req, &mut letters)?;
+    sched_cpuadjust::<G>(blockcpu_types(&letters)?);
+    Ok(())
+}
+
 /// `sched_cpuadjust(newblockcpu)` (`__HAVE_CPU_TOPOLOGY`): blocks the secondary CPUs whose
 /// type is in `newblockcpu` and lets the others schedule again.
 pub fn sched_cpuadjust<G: ProcGlue>(newblockcpu: i32) {
@@ -2043,13 +2168,11 @@ pub fn setpriority<G: ProcGlue>(h: &SchedHold, p: &Thread<G>, newcpu: u32, nice:
 /// will 90% forget that the process used a lot of CPU time in 5 * loadav seconds. This
 /// causes the system to favor processes which haven't run much recently, and to round-robin
 /// among other processes.
-pub fn schedclock<G: ProcGlue>(p: &Thread<G>, spinning: bool) {
-    let n = hal::cpu::cpu_number();
-    let Some(spc) = tables::<G>().cpu(n) else {
-        return;
-    };
-
-    if addr_of(p) == spc.idle_addr() || spinning {
+///
+/// `spc` is the running CPU's state, which its caller, `statclock`, has at hand; a thread
+/// whose CPU spins for a lock is not charged.
+pub(crate) fn schedclock<G: ProcGlue>(spc: &SchedCpu<G>, p: &Thread<G>) {
+    if spc.idles_in(p) || hal::cpu::curcpu().spinning() != 0 {
         return;
     }
 

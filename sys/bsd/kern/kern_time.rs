@@ -50,7 +50,7 @@
 /* <CODE> */
 //! `kern_time.c`'s ten system calls as the `sysent[]` rows that call `kernel::time`'s, and the
 //! periodic `resettodr`'s start for `main`. The interval timers are `kernel::time::itimer`'s
-//! since N9.5.
+//! since N9.5; `profil(2)`'s row (`subr_prof.c`, `kernel::time::prof`) is here with them.
 //!
 //! Upstream: sys/kern/kern_time.c @ 3ce1f3f79392
 
@@ -60,7 +60,8 @@ use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::{
     SysAdjfreqArgs, SysAdjtimeArgs, SysClockGetresArgs, SysClockGettimeArgs, SysClockSettimeArgs,
-    SysGetitimerArgs, SysGettimeofdayArgs, SysNanosleepArgs, SysSetitimerArgs, SysSettimeofdayArgs,
+    SysGetitimerArgs, SysGettimeofdayArgs, SysNanosleepArgs, SysProfilArgs, SysSetitimerArgs,
+    SysSettimeofdayArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
@@ -148,6 +149,12 @@ pub fn sys_setitimer(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resu
         UserPtr::new(uap.itv.get() as usize),
         UserPtr::new(uap.oitv.get() as usize),
     )
+}
+
+/// `profil(2)`'s `sysent[]` row: the kernel's ([`kernel::time::prof::sys_profil`]).
+pub fn sys_profil(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysProfilArgs = sysargs(v);
+    kernel::time::prof::sys_profil(p, uap.scale.get())
 }
 
 /// `start_periodic_resettodr`: the kernel's.

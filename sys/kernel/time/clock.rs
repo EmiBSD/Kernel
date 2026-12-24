@@ -104,19 +104,21 @@
 //! name them through the clock (N5.0).
 //!
 //! ## Redesign
-//! - `ticks` moved here from `kern_clock.rs`, which re-exports it: the timeout wheel, now in
+//! - `ticks` moved here from `kern_clock.rs`: the timeout wheel, now in
 //!   this crate, reads and moves it.
 //! - N4.8a: `hardclock`, `initclocks`, `sysctl_clockrate`, `tstohz` and the clock statics
 //!   (`stathz`, `profhz`, `profprocs`, `jiffies`, the hardclock, statclock and profclock
-//!   periods; the round-robin period is `kernel::sched`'s) are here, `bsd`'s `kern_clock.rs`
-//!   re-exporting them; `hardclock` takes the typed `hal::cpu::clock::ClockFrame` and does what
-//!   the C's does (the timehands' tick, `ticks`, `jiffies`, the timeout wheel); `statclock`,
-//!   which charges the running thread, stays `bsd`'s until N4.6b. The machine's `cpu_initclocks`,
+//!   periods; the round-robin period is `kernel::sched`'s) are here; `hardclock` takes the typed `hal::cpu::clock::ClockFrame` and does what
+//!   the C's does (the timehands' tick, `ticks`, `jiffies`, the timeout wheel). The machine's `cpu_initclocks`,
 //!   `cpu_startclock`, `setstatclockrate` and `delay(9)` are the [`ClockHardware`] bridge
 //!   (bridges.toml; `bsd`'s machine code until N7), which `initclocks` calls. N7.2b2b:
 //!   arm64's implementation is the kernel's agtimer; the bridge's `early_init` (arm64's
 //!   `agtimer_init` for the kernel's mainbus, N7.2b1b) and `clock_early_init` went, the
 //!   kernel's mainbus calling `agtimer_init` by name as the C.
+//! - N9.5: `statclock` is here, generic over the process glue: the CPU's state is
+//!   `kernel::sched::SchedCpu`'s (`spc_cp_time`, `spc_schedticks`), found once per interrupt
+//!   and lent to `schedclock`, and the running thread's address space comes from the glue
+//!   (LZ: a raw `curproc` dereferenced in `unsafe`).
 //! - `struct timespec` with the `timespecadd`/`timespecsub`/`timespeccmp`/`NSEC_TO_TIMESPEC`
 //!   macros of `<sys/time.h>` is [`Timespec`] with methods and `Ord` (seconds, then
 //!   nanoseconds: `timespeccmp`'s order); the userland `struct timespec` stays `bsd`'s, at the
@@ -144,9 +146,16 @@ use hal::bridges::AlreadyRegistered;
 pub use crate::time::tc::{getnanouptime, nanoboottime, nanotime, nanouptime};
 
 use crate::assert::{kassert, kpanic};
+use crate::proc::resource::{TU_ITICKS, TU_STICKS, TU_UTICKS, UWord};
+use crate::proc::{P_SYSTEM, ProcGlue, Thread};
+use crate::time::clockintr::{Clockrequest, clockrequest_advance, clockrequest_advance_random};
+use hal::arch::current::param::PAGE_SHIFT;
+use hal::cpu::clock::ClockFrame;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::kernel::HZ;
+use sysdefs::base::syslimits::NZERO;
+use sysdefs::proc::sched::{CP_IDLE, CP_INTR, CP_NICE, CP_SPIN, CP_SYS, CP_USER};
 
 /// One second in nanoseconds.
 const NSEC_PER_SEC: i64 = 1_000_000_000;
@@ -495,6 +504,12 @@ pub fn hardclock_period() -> u64 {
     HARDCLOCK_PERIOD.load(Ordering::Relaxed)
 }
 
+/// `profclock_period`.
+#[inline]
+pub fn profclock_period() -> u64 {
+    PROFCLOCK_PERIOD.load(Ordering::Relaxed)
+}
+
 /// The registered clock hardware, once.
 static CLOCK_HW: OnceStatic<&'static dyn ClockHardware> = OnceStatic::new();
 
@@ -615,6 +630,89 @@ pub fn hardclock(_frame: &hal::cpu::clock::ClockFrame) {
 
     // Update the timeout wheel.
     crate::time::timeout::hardclock_update();
+}
+
+/// `statclock`: the statistics clock, `stathz` times a second on average on every CPU: the
+/// ticks since it last ran are charged to what this CPU was doing (`spc_cp_time`) and to the
+/// thread it interrupted (`p_cpticks`, `p_tu`), and `schedclock` runs every fourth.
+pub fn statclock<G: ProcGlue>(cr: &Clockrequest, frame: &ClockFrame) {
+    let count = if STATCLOCK_IS_RANDOMIZED.load(Ordering::Relaxed) {
+        clockrequest_advance_random(
+            cr,
+            STATCLOCK_MIN.load(Ordering::Relaxed),
+            STATCLOCK_MASK.load(Ordering::Relaxed),
+        )
+    } else {
+        clockrequest_advance(cr, STATCLOCK_AVG.load(Ordering::Relaxed))
+    };
+
+    let spc = G::sched().curcpu();
+    G::with_curproc(|p| {
+        // The CPU's state, and which of the thread's ticks count.
+        let (state, ticks) = match p {
+            // Came from user mode; CPU was in user state.
+            Some(p) if frame.usermode() => {
+                let nice = i32::from(p.process().ps_nice.get()) > NZERO;
+                (if nice { CP_NICE } else { CP_USER }, Some(TU_UTICKS))
+            }
+            // Came from kernel mode, so we were spinning on a lock, handling an interrupt,
+            // doing syscall or trap work on behalf of the current user process, or spinning in
+            // the idle loop. Whichever it is, charge the time as appropriate. Interrupts are
+            // charged to the current process, regardless of whether they are "for" that
+            // process, so that we know how much of its real time was spent in "non-process"
+            // (i.e., interrupt) work.
+            _ => {
+                let (state, ticks) = if frame.intr() {
+                    (CP_INTR, Some(TU_ITICKS))
+                } else if p.is_some_and(|p| !spc.idles_in(p)) {
+                    (CP_SYS, Some(TU_STICKS))
+                } else {
+                    (CP_IDLE, None)
+                };
+                let spinning = hal::cpu::curcpu().spinning() != 0;
+                (if spinning { CP_SPIN } else { state }, ticks)
+            }
+        };
+        spc.charge_state(state, count);
+
+        let Some(p) = p else {
+            return;
+        };
+        p.p_cpticks
+            .set(p.p_cpticks.get().wrapping_add(count as u32));
+        if p.p_flag.load(Ordering::Relaxed) & P_SYSTEM == 0
+            && let Some(ticks) = ticks
+        {
+            charge_thread(p, ticks, count);
+        }
+
+        // schedclock() runs every fourth statclock().
+        for _ in 0..count {
+            if spc.schedtick() {
+                crate::sched::schedclock(spc, p);
+            }
+        }
+    });
+}
+
+/// `statclock`'s charge of `count` ticks to `p`, the running thread: its ticks of the kind
+/// `ticks` (`TU_*`) and, except for an interrupt's, the sizes of its address space times them.
+/// `ru_maxrss` is handled by uvm.
+fn charge_thread<G: ProcGlue>(p: &Thread<G>, ticks: usize, count: u64) {
+    let tu = &p.p_tu;
+    let add = |w: &UWord, v: u64| w.set(w.get().wrapping_add(v));
+
+    let g = tu.enter();
+    add(&tu.tu_ticks[ticks], count);
+    if ticks != TU_ITICKS
+        && let Some(vm) = G::user_vmspace(p)
+    {
+        let kb = |pages: i64| ((pages as u64) << (PAGE_SHIFT - 10)).wrapping_mul(count);
+        add(&tu.tu_ixrss, kb(vm.vm_tsize.load(Ordering::Relaxed).into()));
+        add(&tu.tu_idrss, kb(vm.vm_dused.load(Ordering::Relaxed)));
+        add(&tu.tu_isrss, kb(vm.vm_ssize.load(Ordering::Relaxed).into()));
+    }
+    tu.leave(g);
 }
 
 /// `sysctl_clockrate`: `kern.clockrate`, a `struct clockinfo` (tick, hz, profhz, stathz).

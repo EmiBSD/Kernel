@@ -106,7 +106,6 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::dev::consfile::consfile_attach;
 use crate::dev::rnd::{arc4random, random_start};
-use crate::kern::kern_clock::initclocks;
 use crate::kern::kern_clockintr::clockqueue_init;
 use crate::kern::kern_descrip::{fdinit, filedesc_init};
 use crate::kern::kern_kthread::{kthread_create, kthread_run_deferred_queue};
@@ -466,7 +465,7 @@ pub fn main() -> ! {
     vfsinit();
 
     // Start real time and statistics clocks.
-    initclocks();
+    kernel::time::clock::initclocks();
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::clock_requested() {
         crate::kern::selftest::clock_check();

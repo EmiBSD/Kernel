@@ -103,10 +103,6 @@
 //!   generation protocol) holds `AtomicU64`s; relaxed accesses compile to the C's plain loads
 //!   and stores.
 
-use core::cell::Cell;
-use core::sync::atomic::{AtomicU32, AtomicU64};
-
-use crate::sys::pclock::PcLock;
 use crate::sys::proc::Proc;
 
 // The CPU states, `CPUSTATS_ONLINE` and `struct cpustats`, the header's part outside
@@ -123,36 +119,16 @@ pub const SCHED_NQS: usize = 32;
 ///
 /// - o: owned (modified only) by this CPU.
 pub struct SchedstatePercpu {
-    /// \[o\] `spc_schedticks`: ticks for `schedclock()`.
-    pub spc_schedticks: Cell<u32>,
-    /// `spc_cp_time_lock`.
-    pub spc_cp_time_lock: PcLock,
-    /// `spc_cp_time`: CPU state statistics, written by this CPU under `spc_cp_time_lock`.
-    pub spc_cp_time: [AtomicU64; CPUSTATES],
-
     // `spc_itimer`, `spc_profclock`, `spc_roundrobin`, `spc_statclock`: the CPU's slots of
     // `kernel::time::clockintr`'s queue (`Clockintr::of(cpu, Slot::...)`, N4.8a).
-    /// `spc_spinning` (volatile): this cpu is currently spinning.
-    pub spc_spinning: AtomicU32,
     // `spc_deferred`, `spc_ndeferred`, `spc_smrdepth`, `spc_smrexpedite`, `spc_smrgp`: the
     // CPU's state in `hal::sync::smr` (N6.0).
 }
 
-// SAFETY: one CPU's clock state. The `Cell` members are owned by that CPU ([o]: the clock
-// handles under their queue's mutex, `spc_schedticks` by its own clock and
-// switch). Everything other CPUs read without a lock is atomic.
-unsafe impl Sync for SchedstatePercpu {}
-
 impl SchedstatePercpu {
     /// A CPU's scheduler state before `sched_init_cpu`: all zero, as the C's static.
     pub const fn new() -> Self {
-        Self {
-            spc_schedticks: Cell::new(0),
-            spc_cp_time_lock: PcLock::new(),
-            spc_cp_time: [const { AtomicU64::new(0) }; CPUSTATES],
-
-            spc_spinning: AtomicU32::new(0),
-        }
+        Self {}
     }
 }
 

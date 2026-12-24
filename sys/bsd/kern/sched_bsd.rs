@@ -89,8 +89,6 @@ use hal::cpu::thread::SchedHold;
 
 use crate::kern::kern_clockintr::clockrequest_advance;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::Machine;
-use crate::machine::cpu::{Cpu, curcpu};
 use crate::sys::clockintr::Clockrequest;
 use crate::sys::param::FSCALE;
 use crate::sys::proc::{Proc, ProcExt};
@@ -185,15 +183,6 @@ pub fn setrunnable(h: &mut SchedHold, p: &Proc) {
 /// `setpriority`: compute the priority of a process.
 pub fn setpriority(h: &SchedHold, p: &Proc, newcpu: u32, nice: u8) {
     kernel::sched::setpriority(h, p, newcpu, nice);
-}
-
-/// `schedclock`: adjust the priority of the current process as it accumulates CPU time
-/// (`kernel::sched::schedclock`); a spinning CPU's thread is not charged.
-pub fn schedclock(p: &Proc) {
-    let spc = Machine::ci_schedstate(curcpu());
-    let spinning =
-        spc.spc_spinning.load(Ordering::Relaxed) != 0 || hal::cpu::curcpu().spinning() != 0;
-    kernel::sched::schedclock::<G>(p, spinning);
 }
 
 /// `scheduler_start`: start the scheduler's periodic timeouts.
