@@ -133,6 +133,7 @@ use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
+use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::WriteWitness;
 use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, tsleep_nsec, wakeup};
@@ -205,7 +206,7 @@ pub fn uvm_wait(wmsg: &'static str) {
     let daemon = curproc_is_pagedaemon();
     if daemon {
         printf(format_args!("uvm_wait emergency bufbackoff\n"));
-        if bufbackoff(4) >= 4 || bufbackoff_last() > 0 {
+        if bufbackoff(4) >= 4 || clean_buffers() > 0 {
             return;
         }
         // now we have a problem: the pagedaemon wants to go to sleep until it frees more
@@ -240,7 +241,17 @@ fn is_short() -> bool {
 /// Clean buffers below the cache's low water mark, for when nothing else gives memory; the
 /// pages freed.
 fn last_resort() -> i64 {
-    if is_short() { bufbackoff_last() } else { 0 }
+    if is_short() { clean_buffers() } else { 0 }
+}
+
+/// [`bufbackoff_last`] with the kernel lock, which guards a buffer's pages (`uvm_obj_free`) and
+/// which a process's fault comes without. Whoever waits for memory holds no mutex, and the
+/// other locks it may hold (a map's, the net lock) are slept for without this one.
+fn clean_buffers() -> i64 {
+    kernel_lock();
+    let n = bufbackoff_last();
+    kernel_unlock();
+    n
 }
 
 /// Creates the page daemon's thread, `pagedaemon` (`main`, `kern/init_main.c`).
@@ -881,6 +892,23 @@ mod tests {
         uvm_wait("test"); // a deadlock: it pauses, and goes on
         assert!(t.elapsed() >= Duration::from_nanos(DEADLOCK_NSEC));
         testpd::be_the_daemon(false);
+        uvm_pmr_freepageq(&taken);
+    }
+
+    /// A process's fault waits for memory without the kernel lock, which the buffers it then
+    /// takes back need: it has it for them, and not afterwards.
+    #[test]
+    fn a_waiter_without_the_kernel_lock_takes_it_for_the_buffers() {
+        let _g = cache();
+        let taken = take_all_memory();
+        let left = free();
+        let depths = std::thread::spawn(|| {
+            let was = crate::testutil::kernel_lock_depth();
+            uvm_wait("test"); // no daemon answers
+            (was, crate::testutil::kernel_lock_depth())
+        });
+        assert_eq!(depths.join().expect("the waiter"), (0, 0));
+        assert!(free() > left);
         uvm_pmr_freepageq(&taken);
     }
 
