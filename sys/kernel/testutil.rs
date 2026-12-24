@@ -1617,8 +1617,12 @@ pub fn km_map_calls() -> u32 {
 
 /// Serialises the tests that use the page system (`vm::page`, `vm::pmemrange`: one set of
 /// statics); [`pages_reset`], [`pages_setup`] and [`pages_install`] take it. Taken by [`memory`]
-/// alone.
-pub static MEMORY: Mutex<()> = Mutex::new(());
+/// alone, so seen by this module alone: a holder that [`HOLDER`] does not name would let the one
+/// it names, who let go, in beside it.
+static MEMORY: Mutex<()> = Mutex::new(());
+
+/// Who took [`MEMORY`] last, written before anybody else can ask: while it is taken, its holder.
+static HOLDER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
 
 /// A test panicked while it held [`MEMORY`], since the last [`a_holder_failed`]: one that failed,
 /// or a `should_panic` one.
@@ -1634,8 +1638,6 @@ pub(crate) fn a_holder_failed() -> bool {
 /// [`MEMORY`] for this test; one that holds it already (a pf test, whose fixture takes it before
 /// the network's does) goes on, with a guard of nothing.
 pub fn memory() -> MutexGuard<'static, ()> {
-    // Who took MEMORY last, written before anybody else can ask: while MEMORY is taken, its holder.
-    static HOLDER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
     let me = std::thread::current().id();
     loop {
         let mut holder = lock(&HOLDER);
@@ -1644,8 +1646,7 @@ pub fn memory() -> MutexGuard<'static, ()> {
                 return lock(Box::leak(Box::new(Mutex::new(()))));
             }
             Err(std::sync::TryLockError::WouldBlock) => {
-                // Never by a lock of MEMORY: that would be a holder that HOLDER does not name, and
-                // the one it names, who let go, would go on beside the next.
+                // Never by a lock of MEMORY: that would be a holder that HOLDER does not name.
                 drop(holder);
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
@@ -1661,6 +1662,14 @@ pub fn memory() -> MutexGuard<'static, ()> {
             }
         }
     }
+}
+
+/// Whether this test holds [`MEMORY`], for a reset that takes off what the other tests left
+/// running under it.
+pub fn holds_memory() -> bool {
+    let holder = lock(&HOLDER);
+    *holder == Some(std::thread::current().id())
+        && matches!(MEMORY.try_lock(), Err(std::sync::TryLockError::WouldBlock))
 }
 
 /// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the

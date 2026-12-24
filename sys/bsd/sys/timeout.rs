@@ -430,7 +430,7 @@ pub fn timeout_triggered(to: &Timeout) -> bool {
 /// empties the wheel (`timeout_test_reset`), as LZ's re-initialised every queue: the tests
 /// that call it rely on a wheel with nothing left by an earlier test. The reset takes every
 /// queued timeout off, so it runs only while no other test can have one queued: its caller
-/// holds the page system's lock (`kernel::testutil::MEMORY`, every test with real memory:
+/// holds the page system's lock (`kernel::testutil::memory`, every test with real memory:
 /// the network's timers) and the wheel's (`tests::LOCK`, the drivers' and this module's),
 /// in that order. A reset under one of them could take off the live timers of a test under
 /// the other alone (if_'s, uipc_domain's under the memory; pckbc's under the wheel's).
@@ -438,7 +438,11 @@ pub fn timeout_startup() {
     #[cfg(test)]
     {
         test_bridges();
-        tests::assert_held(&kernel::testutil::MEMORY, "kernel::testutil::MEMORY");
+        assert!(
+            kernel::testutil::holds_memory(),
+            "timeout_startup's wheel reset without kernel::testutil::memory() held: it would \
+             take off the timeouts of the tests running under it"
+        );
         tests::assert_held(&tests::LOCK, "kern_timeout::tests::LOCK");
         kernel::time::timeout::timeout_test_reset();
     }
