@@ -886,3 +886,7 @@ metadata:
 - `cargo clippy -p kernel --no-deps --features <fs>` (50 s) shows only the library's lints; with `--tests` main itself has hundreds, so read only the lines of your files.
 - A waiter with `pgrep -f <script path>` finds itself and never ends: wait for the pid, or for a line in the output file.
 - Mutants of many checks at once: a script that wraps each condition as `(cond && !testutil::mutant(N))`, one build, then a run per `MUT=N` with three processes; never commit the switches (`git checkout -- sys` as soon as the binary is copied).
+- Files put back from an archive that keeps mtimes look old to cargo, which takes the artifacts built meanwhile for fresh: a check fails and a test passes on the same tree. `touch` what was restored before any run counts, and compare the test count with the last one (N9.0.1).
+- `cargo xtask lz trace` takes `<LZ path>:<item>` with one colon (`sys/sys/pool.rs:KinfoPool::to_bytes`); with two it says "not found in native" for an item that has its row (N9.0.1).
+- The guard hook reads a whole command, its text included: a write to your own files in the same call as a mention of the read-only trees (the reference tests' `OPENBSD_SRC`) is refused; write in one call, test in another (N9.0.1).
+- Amending is refused even before a push: check a message's columns in a call of its own, before the one that commits (N9.0.1).

@@ -110,39 +110,11 @@ use crate::sys::pclock::PcLock;
 use crate::sys::proc::Proc;
 use crate::sys::time::Timespec;
 
-/*
- * CPU states.
- * XXX Not really scheduler state, but no other good place to put
- * it right now, and it really is per-CPU.
- */
-
-/// `CP_USER`.
-pub const CP_USER: usize = 0;
-/// `CP_NICE`.
-pub const CP_NICE: usize = 1;
-/// `CP_SYS`.
-pub const CP_SYS: usize = 2;
-/// `CP_SPIN`.
-pub const CP_SPIN: usize = 3;
-/// `CP_INTR`.
-pub const CP_INTR: usize = 4;
-/// `CP_IDLE`.
-pub const CP_IDLE: usize = 5;
-/// `CPUSTATES`.
-pub const CPUSTATES: usize = 6;
-
-/// `struct cpustats`: what `kern.cpustats` copies out (`#[repr(C)]`: ABI).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Cpustats {
-    /// `cs_time`: CPU state statistics.
-    pub cs_time: [u64; CPUSTATES],
-    /// `cs_flags`: see below.
-    pub cs_flags: u64,
-}
-
-/// `CPUSTATS_ONLINE`: CPU is schedulable.
-pub const CPUSTATS_ONLINE: u64 = 0x0001;
+// The CPU states, `CPUSTATS_ONLINE` and `struct cpustats`, the header's part outside
+// `_KERNEL`, are `sysdefs::proc::sched`'s (N9.0.1).
+pub use sysdefs::proc::sched::{
+    CP_IDLE, CP_INTR, CP_NICE, CP_SPIN, CP_SYS, CP_USER, CPUSTATES, CPUSTATS_ONLINE, Cpustats,
+};
 
 /// `SCHED_NQS`: 32 run queues.
 pub const SCHED_NQS: usize = 32;

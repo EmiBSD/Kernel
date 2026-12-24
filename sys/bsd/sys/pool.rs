@@ -60,9 +60,6 @@
 //! ## Deviations
 //! - `union pool_lock` is [`PoolLock`], a structure holding both the mutex and the rwlock;
 //!   the pool's lock operations (`pr_lock_ops`, chosen by `PR_RWLOCK`) use one of them.
-//! - `struct kinfo_pool`, `struct kinfo_pool_cache` and `struct kinfo_pool_cache_cpu` are
-//!   copied out through their `to_bytes` (the C layout with its padding zeroed), not as the
-//!   Rust structure's memory.
 //! - `pr_wchan` is a `&'static str`; `pr_alloc` and `pr_crange` are references, `None` before
 //!   `pool_init`. `pr_cache` is the `cpumem` slot array as an atomic pointer (null: no cache),
 //!   read without the lock by every `pool_get`/`pool_put` as the C reads it.
@@ -85,160 +82,12 @@ use crate::sys::rwlock::Rwlock;
 use crate::sys::tree::RbtHead;
 use kernel::vm::km::KmemPaMode;
 
-// sysctls: kern.pool.npools, kern.pool.name.<number>, kern.pool.pool.<number>
-
-/// `KERN_POOL_NPOOLS`.
-pub const KERN_POOL_NPOOLS: i32 = 1;
-/// `KERN_POOL_NAME`.
-pub const KERN_POOL_NAME: i32 = 2;
-/// `KERN_POOL_POOL`.
-pub const KERN_POOL_POOL: i32 = 3;
-/// `KERN_POOL_CACHE`: global pool cache info.
-pub const KERN_POOL_CACHE: i32 = 4;
-/// `KERN_POOL_CACHE_CPUS`: all cpus cache info.
-pub const KERN_POOL_CACHE_CPUS: i32 = 5;
-
-/// `struct kinfo_pool`: what `kern.pool.pool.<serial>` reports about a pool.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct KinfoPool {
-    /// `pr_size`: size of a pool item.
-    pub pr_size: u32,
-    /// `pr_pgsize`: size of a "page".
-    pub pr_pgsize: u32,
-    /// `pr_itemsperpage`: number of items per "page".
-    pub pr_itemsperpage: u32,
-    /// `pr_minpages`: same in page units.
-    pub pr_minpages: u32,
-    /// `pr_maxpages`: maximum # of idle pages to keep.
-    pub pr_maxpages: u32,
-    /// `pr_hardlimit`: hard limit to number of allocated items.
-    pub pr_hardlimit: u32,
-    /// `pr_npages`: # of pages allocated.
-    pub pr_npages: u32,
-    /// `pr_nout`: # items currently allocated.
-    pub pr_nout: u32,
-    /// `pr_nitems`: # items in the pool.
-    pub pr_nitems: u32,
-    /// `pr_nget`: # of successful requests.
-    pub pr_nget: u64,
-    /// `pr_nput`: # of releases.
-    pub pr_nput: u64,
-    /// `pr_nfail`: # of unsuccessful requests.
-    pub pr_nfail: u64,
-    /// `pr_npagealloc`: # of pages allocated.
-    pub pr_npagealloc: u64,
-    /// `pr_npagefree`: # of pages released.
-    pub pr_npagefree: u64,
-    /// `pr_hiwat`: max # of pages in pool.
-    pub pr_hiwat: u32,
-    /// `pr_nidle`: # of idle pages.
-    pub pr_nidle: u64,
-}
-
-impl KinfoPool {
-    /// The structure's bytes in the C layout (LP64: `unsigned long` is 8 bytes), 96 bytes,
-    /// the padding after `pr_nitems` and `pr_hiwat` zeroed ("don't leak padding").
-    pub fn to_bytes(&self) -> [u8; 96] {
-        let mut out = [0u8; 96];
-        let ints = [
-            self.pr_size,
-            self.pr_pgsize,
-            self.pr_itemsperpage,
-            self.pr_minpages,
-            self.pr_maxpages,
-            self.pr_hardlimit,
-            self.pr_npages,
-            self.pr_nout,
-            self.pr_nitems,
-        ];
-        for (i, v) in ints.iter().enumerate() {
-            out[4 * i..4 * i + 4].copy_from_slice(&v.to_ne_bytes());
-        }
-        let longs = [
-            self.pr_nget,
-            self.pr_nput,
-            self.pr_nfail,
-            self.pr_npagealloc,
-            self.pr_npagefree,
-        ];
-        for (i, v) in longs.iter().enumerate() {
-            out[40 + 8 * i..48 + 8 * i].copy_from_slice(&v.to_ne_bytes());
-        }
-        out[80..84].copy_from_slice(&self.pr_hiwat.to_ne_bytes());
-        out[88..96].copy_from_slice(&self.pr_nidle.to_ne_bytes());
-        out
-    }
-}
-
-/// `struct kinfo_pool_cache`: `kern.pool.cache.<serial>`, the pool's global cache state.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct KinfoPoolCache {
-    /// `pr_ngc`: # of times a list has been gc'ed.
-    pub pr_ngc: u64,
-    /// `pr_len`: current target for list len.
-    pub pr_len: u32,
-    /// `pr_nitems`: # of idle items in the depot.
-    pub pr_nitems: u32,
-    /// `pr_contention`: # of times mtx was busy.
-    pub pr_contention: u32,
-}
-
-impl KinfoPoolCache {
-    /// The structure's bytes in the C layout, 24 bytes, the trailing padding zeroed.
-    pub fn to_bytes(&self) -> [u8; 24] {
-        let mut out = [0u8; 24];
-        out[0..8].copy_from_slice(&self.pr_ngc.to_ne_bytes());
-        out[8..12].copy_from_slice(&self.pr_len.to_ne_bytes());
-        out[12..16].copy_from_slice(&self.pr_nitems.to_ne_bytes());
-        out[16..20].copy_from_slice(&self.pr_contention.to_ne_bytes());
-        out
-    }
-}
-
-/// `struct kinfo_pool_cache_cpu`: one CPU's entry of `kern.pool.cache_cpus.<serial>`, which
-/// provides an array of `ncpusfound` of them, not a single struct.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct KinfoPoolCacheCpu {
-    /// `pr_cpu`: which cpu this cache is on.
-    pub pr_cpu: u32,
-    // counters for times items were handled by the cache
-    /// `pr_nget`: # of requests.
-    pub pr_nget: u64,
-    /// `pr_nfail`: # of unsuccessful requests.
-    pub pr_nfail: u64,
-    /// `pr_nput`: # of releases.
-    pub pr_nput: u64,
-    // counters for times the cache interacted with the pool
-    /// `pr_nlget`: # of list requests.
-    pub pr_nlget: u64,
-    /// `pr_nlfail`: # of unsuccessful list requests.
-    pub pr_nlfail: u64,
-    /// `pr_nlput`: # of list releases.
-    pub pr_nlput: u64,
-}
-
-impl KinfoPoolCacheCpu {
-    /// The size of the C structure.
-    pub const SIZE: usize = 56;
-
-    /// The structure's bytes in the C layout, the padding after `pr_cpu` zeroed.
-    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
-        let mut out = [0u8; Self::SIZE];
-        out[0..4].copy_from_slice(&self.pr_cpu.to_ne_bytes());
-        let longs = [
-            self.pr_nget,
-            self.pr_nfail,
-            self.pr_nput,
-            self.pr_nlget,
-            self.pr_nlfail,
-            self.pr_nlput,
-        ];
-        for (i, v) in longs.iter().enumerate() {
-            out[8 + 8 * i..16 + 8 * i].copy_from_slice(&v.to_ne_bytes());
-        }
-        out
-    }
-}
+// The `kern.pool` names and records, the header's part outside `_KERNEL`, are
+// `sysdefs::base::pool`'s (N9.0.1).
+pub use sysdefs::base::pool::{
+    KERN_POOL_CACHE, KERN_POOL_CACHE_CPUS, KERN_POOL_NAME, KERN_POOL_NPOOLS, KERN_POOL_POOL,
+    KinfoPool, KinfoPoolCache, KinfoPoolCacheCpu,
+};
 
 /// `pa_alloc`: gives `pr_pgsize` bytes for the pool; `slowdown` is set when the caller should
 /// yield.
@@ -533,6 +382,7 @@ pub struct PoolRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::sysctl::SysctlPlain;
 
     #[test]
     fn allocator_size_encoding() {
@@ -557,7 +407,7 @@ mod tests {
             pr_nidle: 16,
             ..KinfoPool::default()
         };
-        let b = pi.to_bytes();
+        let b = pi.as_bytes();
         let word = |o: usize| u64::from_ne_bytes(b[o..o + 8].try_into().expect("8 bytes"));
         assert_eq!(u32::from_ne_bytes(b[0..4].try_into().expect("4")), 1);
         assert_eq!(u32::from_ne_bytes(b[32..36].try_into().expect("4")), 9);
@@ -574,8 +424,9 @@ mod tests {
             pr_len: 2,
             pr_nitems: 3,
             pr_contention: 4,
-        }
-        .to_bytes();
+            ..KinfoPoolCache::default()
+        };
+        let kpc = kpc.as_bytes();
         assert_eq!(u64::from_ne_bytes(kpc[0..8].try_into().expect("8")), 1);
         assert_eq!(u32::from_ne_bytes(kpc[16..20].try_into().expect("4")), 4);
         assert_eq!(&kpc[20..24], &[0; 4], "padding");
@@ -585,12 +436,97 @@ mod tests {
             pr_nget: 5,
             pr_nlput: 10,
             ..KinfoPoolCacheCpu::default()
-        }
-        .to_bytes();
+        };
+        let kpcc = kpcc.as_bytes();
         assert_eq!(u32::from_ne_bytes(kpcc[0..4].try_into().expect("4")), 3);
         assert_eq!(&kpcc[4..8], &[0; 4], "padding");
         assert_eq!(u64::from_ne_bytes(kpcc[8..16].try_into().expect("8")), 5);
         assert_eq!(u64::from_ne_bytes(kpcc[48..56].try_into().expect("8")), 10);
+    }
+
+    /// A `u32` member whose four bytes differ, the first being `k`.
+    const fn int(k: u8) -> u32 {
+        0x0403_0200 + k as u32
+    }
+
+    /// A `u64` member whose eight bytes differ, the first being `k`.
+    const fn long(k: u8) -> u64 {
+        0x0807_0605_0403_0200 + k as u64
+    }
+
+    /// The three records byte for byte as `kern.pool` has always given them: the literals are
+    /// what the field-by-field encoders gave before the records became images (N9.0.1).
+    #[test]
+    fn the_records_bytes_are_userlands() {
+        let pi = KinfoPool {
+            pr_size: int(1),
+            pr_pgsize: int(2),
+            pr_itemsperpage: int(3),
+            pr_minpages: int(4),
+            pr_maxpages: int(5),
+            pr_hardlimit: int(6),
+            pr_npages: int(7),
+            pr_nout: int(8),
+            pr_nitems: int(9),
+            pr_nget: long(10),
+            pr_nput: long(11),
+            pr_nfail: long(12),
+            pr_npagealloc: long(13),
+            pr_npagefree: long(14),
+            pr_hiwat: int(15),
+            pr_nidle: long(16),
+            ..KinfoPool::default()
+        };
+        let kinfo_pool: [[u8; 8]; 12] = [
+            [1, 2, 3, 4, 2, 2, 3, 4],
+            [3, 2, 3, 4, 4, 2, 3, 4],
+            [5, 2, 3, 4, 6, 2, 3, 4],
+            [7, 2, 3, 4, 8, 2, 3, 4],
+            [9, 2, 3, 4, 0, 0, 0, 0],
+            [10, 2, 3, 4, 5, 6, 7, 8],
+            [11, 2, 3, 4, 5, 6, 7, 8],
+            [12, 2, 3, 4, 5, 6, 7, 8],
+            [13, 2, 3, 4, 5, 6, 7, 8],
+            [14, 2, 3, 4, 5, 6, 7, 8],
+            [15, 2, 3, 4, 0, 0, 0, 0],
+            [16, 2, 3, 4, 5, 6, 7, 8],
+        ];
+        assert_eq!(pi.as_bytes(), kinfo_pool.as_flattened());
+
+        let kpc = KinfoPoolCache {
+            pr_ngc: long(1),
+            pr_len: int(2),
+            pr_nitems: int(3),
+            pr_contention: int(4),
+            ..KinfoPoolCache::default()
+        };
+        let kinfo_pool_cache: [[u8; 8]; 3] = [
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [2, 2, 3, 4, 3, 2, 3, 4],
+            [4, 2, 3, 4, 0, 0, 0, 0],
+        ];
+        assert_eq!(kpc.as_bytes(), kinfo_pool_cache.as_flattened());
+
+        let kpcc = KinfoPoolCacheCpu {
+            pr_cpu: int(1),
+            pr_nget: long(2),
+            pr_nfail: long(3),
+            pr_nput: long(4),
+            pr_nlget: long(5),
+            pr_nlfail: long(6),
+            pr_nlput: long(7),
+            ..KinfoPoolCacheCpu::default()
+        };
+        let kinfo_pool_cache_cpu: [[u8; 8]; 7] = [
+            [1, 2, 3, 4, 0, 0, 0, 0],
+            [2, 2, 3, 4, 5, 6, 7, 8],
+            [3, 2, 3, 4, 5, 6, 7, 8],
+            [4, 2, 3, 4, 5, 6, 7, 8],
+            [5, 2, 3, 4, 5, 6, 7, 8],
+            [6, 2, 3, 4, 5, 6, 7, 8],
+            [7, 2, 3, 4, 5, 6, 7, 8],
+        ];
+        assert_eq!(kpcc.as_bytes(), kinfo_pool_cache_cpu.as_flattened());
     }
 }
 /* </TESTS> */

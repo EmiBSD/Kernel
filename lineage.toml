@@ -11487,8 +11487,8 @@ notes = "M4: the uniprocessor mutex (__mtx_init, _mtx_init, mtx_init, mtx_init_f
 rust = "sys/bsd/kern/kern_malloc.rs"
 lz = ["sys/kern/kern_malloc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs"]
-notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out through to_bytes; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
+adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs"]
+notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out as their image; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -11972,7 +11972,7 @@ status = "inherited"
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/lib/sysdefs/base/pool.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign; N8.7: pool_walk and its types are gone, the nfs client's ddb printers walk its own lists (kernel::fs::nfs::nfs_debug)"
 
 [[module]]
@@ -14761,7 +14761,7 @@ license = "Intel's EFI notice"
 rust = "sys/bsd/sys/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N4.8a: struct itimerspec is kernel::time's (re-exported); the clock ids and __CLOCK_* helpers stay, 0 unsafe, forbid"
+notes = "N4.8a: struct itimerspec is kernel::time's (re-exported); the clock ids and __CLOCK_* helpers stay, 0 unsafe, forbid; N9.0.1: CLOCKS_PER_SEC and clock_encode are sysdefs::time::_time's, re-exported"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec"
@@ -14772,6 +14772,13 @@ kind = "moved"
 lz = "sys/sys/_time.rs::Itimerspec::new"
 native = ["sys/kernel/time/mod.rs::Itimerspec::new"]
 kind = "moved"
+
+[[module]]
+rust = "sys/lib/sysdefs/time/_time.rs"
+lz = ["sys/sys/_time.rs"]
+status = "redesigned"
+notes = "N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+
 [[module]]
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
@@ -14895,7 +14902,13 @@ notes = "N4.3: the adapter of kernel::file: File/FileRef over BsdFileGlue, the D
 rust = "sys/bsd/sys/filedesc.rs"
 lz = ["sys/sys/filedesc.rs"]
 status = "redesigned"
-notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over BsdFileGlue, the constants and the lock calls re-exported, OFILESIZE, the Send + Sync probe of the members"
+notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over BsdFileGlue, the constants and the lock calls re-exported, OFILESIZE, the Send + Sync probe of the members; N9.0.1: OFILESIZE is sysdefs::file::filedesc's, re-exported"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/filedesc.rs"
+lz = ["sys/sys/filedesc.rs"]
+status = "redesigned"
+notes = "N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
@@ -14958,8 +14971,23 @@ notes = "N5.3: the adapter of kernel::fs::lockf (LockfSlot, LockfState, MAXLOCKS
 [[module]]
 rust = "sys/bsd/sys/malloc.rs"
 lz = ["sys/sys/malloc.rs"]
-status = "inherited"
-notes = "M_* flags and types with INITKMEMNAMES, MINBUCKET/MINALLOCSIZE/MAXALLOCSAVE/MALLOC_MAX, kmemstats/kmemusage/kmembuckets; CTL_KERN_MALLOC_NAMES and the poison_* prototypes (subr_poison.c) later; Kmemstats/Kmembuckets::to_bytes (the C layout kern.malloc copies out); ; Kmemstats is Sync under malloc_mtx (kern_malloc.c, M11a)"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/base/malloc.rs"]
+notes = "M_* flags and types with INITKMEMNAMES, MINBUCKET/MINALLOCSIZE/MAXALLOCSAVE/MALLOC_MAX, kmemstats/kmemusage/kmembuckets; CTL_KERN_MALLOC_NAMES and the poison_* prototypes (subr_poison.c) later; Kmemstats/Kmembuckets::image (the record kern.malloc copies out); Kmemstats is Sync under malloc_mtx (kern_malloc.c, M11a)"
+
+[[module]]
+rust = "sys/lib/sysdefs/base/malloc.rs"
+lz = ["sys/sys/malloc.rs"]
+status = "redesigned"
+notes = "N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemstats::to_bytes"
+native = ["sys/bsd/sys/malloc.rs::Kmemstats::image"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmembuckets::to_bytes"
+native = ["sys/bsd/sys/malloc.rs::Kmembuckets::image"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/sys/mbuf.rs"
@@ -21200,7 +21228,14 @@ notes = "N5.3: the adapter of kernel::fs::namei, lookup and cache at the path of
 [[module]]
 rust = "sys/bsd/sys/param.rs"
 lz = ["sys/sys/param.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/base/param.rs"]
+
+[[module]]
+rust = "sys/lib/sysdefs/base/param.rs"
+lz = ["sys/sys/param.rs"]
+status = "redesigned"
+notes = "N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
 
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
@@ -21241,7 +21276,29 @@ notes = "N4.4: struct pollfd and the POLL* constants are sys/kernel/file/select.
 rust = "sys/bsd/sys/pool.rs"
 lz = ["sys/sys/pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/lib/sysdefs/base/pool.rs"]
+
+[[module]]
+rust = "sys/lib/sysdefs/base/pool.rs"
+lz = ["sys/sys/pool.rs"]
+status = "redesigned"
+notes = "N9.0.1: pool.h outside _KERNEL (KERN_POOL_*, struct kinfo_pool, kinfo_pool_cache and kinfo_pool_cache_cpu), moved out of bsd, whose sys/pool.rs re-exports it; the three records are abi_pod! images, their to_bytes gone"
+[[module.fn]]
+lz = "sys/sys/pool.rs::KinfoPool::to_bytes"
+native = ["KinfoPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/pool.rs::KinfoPoolCache::to_bytes"
+native = ["KinfoPoolCache"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/pool.rs::KinfoPoolCacheCpu::to_bytes"
+native = ["KinfoPoolCacheCpu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/pool.rs::KinfoPoolCacheCpu::SIZE"
+native = ["KinfoPoolCacheCpu"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/sys/proc.rs"
@@ -21269,8 +21326,14 @@ status = "inherited"
 rust = "sys/bsd/sys/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/resource.rs"]
+adapted_by = ["sys/kernel/proc/resource.rs", "sys/lib/sysdefs/proc/resource.rs"]
 notes = "M5: PRIO_*, RUSAGE_*, struct rusage (Cells), RLIMIT_*/RLIM_*, struct rlimit, struct loadavg; dosetrlimit/donice/dogetrusage are kern_resource.c (M6); M7a-3b: Rusage::copy_from (the struct assignment) and to_bytes (the C layout for copyout)"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/resource.rs"
+lz = ["sys/sys/resource.rs"]
+status = "redesigned"
+notes = "N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
 rust = "sys/bsd/sys/resourcevar.rs"
@@ -21288,8 +21351,14 @@ status = "inherited"
 rust = "sys/bsd/sys/sched.rs"
 lz = ["sys/sys/sched.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/ds/list.rs", "sys/kernel/sched/mod.rs", "sys/kernel/time/clockintr.rs", "sys/hal/sync/smr.rs"]
+adapted_by = ["sys/hal/ds/list.rs", "sys/kernel/sched/mod.rs", "sys/kernel/time/clockintr.rs", "sys/hal/sync/smr.rs", "sys/lib/sysdefs/proc/sched.rs"]
 notes = "N4.8a: spc_itimer/profclock/roundrobin/statclock are the CPU's slots of kernel::time::clockintr"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/sched.rs"
+lz = ["sys/sys/sched.rs"]
+status = "redesigned"
+notes = "N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_ONLINE, struct cpustats AbiPod), moved out of bsd, whose sys/sched.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
@@ -21460,7 +21529,7 @@ license = "none"
 rust = "sys/bsd/sys/sysctl.rs"
 lz = ["sys/sys/sysctl.rs"]
 status = "redesigned"
-notes = "N4.6b: an adapter over hal::sys::sysctl (the header re-exported), the sysctlfn prototype of the nodes still in bsd, and SysctlPlain as a safe blanket over hal::user::AbiPod (LZ: an unsafe trait, two unsafe byte views and 12 unsafe impls); struct timeval, clockinfo, diskstats and cpustats AbiPod through hal::abi_pod! here (mbstat in hal::sys::mbuf since N6.1); 0 unsafe (LZ 17), forbid on its mod line; N7.1d: struct diskstats AbiPod in hal::sys::disk, where it moved"
+notes = "N4.6b: an adapter over hal::sys::sysctl (the header re-exported), the sysctlfn prototype of the nodes still in bsd, and SysctlPlain as a safe blanket over hal::user::AbiPod (LZ: an unsafe trait, two unsafe byte views and 12 unsafe impls); struct timeval, clockinfo, diskstats and cpustats AbiPod through hal::abi_pod! here (mbstat in hal::sys::mbuf since N6.1); 0 unsafe (LZ 17), forbid on its mod line; N7.1d: struct diskstats AbiPod in hal::sys::disk, where it moved; N9.0.1: struct cpustats's abi_pod! row went with it to sysdefs::proc::sched"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/sysctl.rs"

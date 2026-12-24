@@ -24,6 +24,8 @@ pub mod dirent;
 #[forbid(unsafe_code)]
 pub mod fcntl;
 #[forbid(unsafe_code)]
+pub mod filedesc;
+#[forbid(unsafe_code)]
 pub mod filio;
 #[forbid(unsafe_code)]
 pub mod select;

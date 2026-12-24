@@ -507,3 +507,10 @@ does.
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | `pledge(2)`'s row function `sys_pledge(p, v, retval)`, which reads `SysPledgeArgs` for the kernel's `kernel::proc::pledge::sys_pledge` | `sys/bsd/kern/kern_xxx.rs` (`sys_pledge`), the row in `sys/bsd/kern/init_sysent.rs` | the system call's row is `bsd`'s `sysent[]` (the `LegacySyscalls` hop) | N9.1 |
+
+## The ABI's names out of `bsd` (N9.0.1)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `pub use sysdefs::..` of the names userland sees that moved into `sysdefs` (`sched.h`'s `CP_*`, `CPUSTATES`, `CPUSTATS_ONLINE`, `Cpustats`; `pool.h`'s `KERN_POOL_*` and `Kinfo*`; `malloc.h`'s `KERN_MALLOC_*`, `M_LAST`, `MINBUCKET`; `param.h`'s `BSD`, `OpenBSD`, `MAXCOMLEN`, `MAXLOGNAME`, `_DEV_BSHIFT`, `dbtob`, `powerof2`; `CLOCKS_PER_SEC` and `clock_encode`; `Loadavg`; `OFILESIZE`) | `sys/bsd/sys/{sched,pool,malloc,param,_time,resource,filedesc}.rs` | `bsd`'s importers name the header by LZ's path (decision 54 has no re-export outside `bsd`) | N9, each with its file, `bsd` at the latest |
+| `Kmemstats::image` and `Kmembuckets::image`: the allocator's live counters (`Cell`s, a list head) read into `sysdefs::base::malloc`'s record of the same name | `sys/bsd/sys/malloc.rs` | the live structures are `bsd`'s `malloc(9)`; the C has one type for both | N9.3, with the allocator |

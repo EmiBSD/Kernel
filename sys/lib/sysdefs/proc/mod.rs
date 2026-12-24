@@ -32,6 +32,10 @@ pub mod pledge;
 #[forbid(unsafe_code)]
 pub mod reboot;
 #[forbid(unsafe_code)]
+pub mod resource;
+#[forbid(unsafe_code)]
+pub mod sched;
+#[forbid(unsafe_code)]
 pub mod syscall;
 #[forbid(unsafe_code)]
 pub mod sysctl;

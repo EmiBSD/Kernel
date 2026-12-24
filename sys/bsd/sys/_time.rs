@@ -58,16 +58,11 @@
 //! ## Redesign
 //! - N4.8a: `struct itimerspec` is the kernel's (`kernel::time::Itimerspec`, `AbiPod` by
 //!   `sysdefs::abi_pod!`), re-exported; the clock ids and the `__CLOCK_*` helpers stay here.
+//! - N9.0.1: `CLOCKS_PER_SEC` and `__CLOCK_ENCODE` are `sysdefs::time::_time`'s, re-exported.
 
 use crate::sys::types::Clockid;
 
-/// `CLOCKS_PER_SEC`.
-pub const CLOCKS_PER_SEC: i32 = 100;
-
-/// `__CLOCK_ENCODE(type, id)`: a clock id for thread `id`'s clock of `type`.
-pub const fn clock_encode(r#type: Clockid, id: i32) -> Clockid {
-    r#type | (id << 12)
-}
+pub use sysdefs::time::_time::{CLOCKS_PER_SEC, clock_encode};
 
 /// `__CLOCK_TYPE(c)`.
 pub const fn clock_type(c: Clockid) -> Clockid {

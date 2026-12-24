@@ -58,8 +58,8 @@
 //!
 //! ## Deviations
 //! - `kmemusage`'s union of `freecnt`/`pagecnt` is one `u16` with two accessor pairs.
-//! - `struct kmemstats` and `struct kmembuckets` hold `Cell`s; `to_bytes` gives the C
-//!   layout `kern.malloc` copies out (LP64 only, as both architectures are).
+//! - `struct kmemstats` and `struct kmembuckets` hold `Cell`s; `image` gives the record
+//!   `kern.malloc` copies out (`sysdefs::base::malloc`'s structure of the same name).
 
 use core::cell::Cell;
 
@@ -67,16 +67,12 @@ use crate::kern::kern_malloc::KfList;
 use crate::sys::param::PAGE_SIZE;
 use crate::sys::queue::XsimpleqHead;
 
-/// `KERN_MALLOC_BUCKETS`.
-pub const KERN_MALLOC_BUCKETS: i32 = 1;
-/// `KERN_MALLOC_BUCKET`.
-pub const KERN_MALLOC_BUCKET: i32 = 2;
-/// `KERN_MALLOC_KMEMNAMES`.
-pub const KERN_MALLOC_KMEMNAMES: i32 = 3;
-/// `KERN_MALLOC_KMEMSTATS`.
-pub const KERN_MALLOC_KMEMSTATS: i32 = 4;
-/// `KERN_MALLOC_MAXID`.
-pub const KERN_MALLOC_MAXID: i32 = 5;
+// The `kern.malloc` names, `M_LAST` and `MINBUCKET` are `sysdefs::base::malloc`'s, with the
+// two records the sysctl copies out (N9.0.1).
+pub use sysdefs::base::malloc::{
+    KERN_MALLOC_BUCKET, KERN_MALLOC_BUCKETS, KERN_MALLOC_KMEMNAMES, KERN_MALLOC_KMEMSTATS,
+    KERN_MALLOC_MAXID, M_LAST, MINBUCKET,
+};
 
 // flags to malloc
 
@@ -255,8 +251,6 @@ pub const M_UDFFID: i32 = 142;
 pub const M_AGP: i32 = 144;
 /// `M_DRM`: Direct Rendering Manager.
 pub const M_DRM: i32 = 145;
-/// `M_LAST`: Must be last type + 1.
-pub const M_LAST: i32 = 146;
 
 /// `INITKMEMNAMES`: the name of each memory type, `None` for the unused numbers.
 pub const INITKMEMNAMES: [Option<&str>; M_LAST as usize] = [
@@ -448,19 +442,19 @@ impl Kmemstats {
 }
 
 impl Kmemstats {
-    /// The structure's bytes as `sysctl_malloc` copies them out: the C layout (`long`s, the
-    /// `u_short` `ks_limblocks` and its padding zeroed), 64 bytes on LP64.
-    pub fn to_bytes(&self) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        out[0..8].copy_from_slice(&self.ks_inuse.get().to_ne_bytes());
-        out[8..16].copy_from_slice(&self.ks_calls.get().to_ne_bytes());
-        out[16..24].copy_from_slice(&self.ks_memuse.get().to_ne_bytes());
-        out[24..26].copy_from_slice(&self.ks_limblocks.get().to_ne_bytes());
-        out[32..40].copy_from_slice(&self.ks_maxused.get().to_ne_bytes());
-        out[40..48].copy_from_slice(&self.ks_limit.get().to_ne_bytes());
-        out[48..56].copy_from_slice(&self.ks_size.get().to_ne_bytes());
-        out[56..64].copy_from_slice(&self.ks_spare.get().to_ne_bytes());
-        out
+    /// The record `sysctl_malloc` copies out, the counters as they are now.
+    pub fn image(&self) -> sysdefs::base::malloc::Kmemstats {
+        sysdefs::base::malloc::Kmemstats {
+            ks_inuse: self.ks_inuse.get(),
+            ks_calls: self.ks_calls.get(),
+            ks_memuse: self.ks_memuse.get(),
+            ks_limblocks: self.ks_limblocks.get(),
+            ks_maxused: self.ks_maxused.get(),
+            ks_limit: self.ks_limit.get(),
+            ks_size: self.ks_size.get(),
+            ks_spare: self.ks_spare.get(),
+            ..Default::default()
+        }
     }
 }
 
@@ -555,23 +549,18 @@ impl Kmembuckets {
 }
 
 impl Kmembuckets {
-    /// The structure's bytes as `sysctl_malloc` copies them out: the C layout on LP64, 72
-    /// bytes, with the freelist head (`XSIMPLEQ_HEAD`: two pointers and a cookie) zeroed as
-    /// the C zeroes it before the copy.
-    pub fn to_bytes(&self) -> [u8; 72] {
-        let mut out = [0u8; 72];
-        let counts = [
-            self.kb_calls.get(),
-            self.kb_total.get(),
-            self.kb_totalfree.get(),
-            self.kb_elmpercl.get(),
-            self.kb_highwat.get(),
-            self.kb_couldfree.get(),
-        ];
-        for (i, c) in counts.iter().enumerate() {
-            out[24 + 8 * i..32 + 8 * i].copy_from_slice(&c.to_ne_bytes());
+    /// The record `sysctl_malloc` copies out, the counters as they are now and the freelist
+    /// head zero, as the C clears it before the copy.
+    pub fn image(&self) -> sysdefs::base::malloc::Kmembuckets {
+        sysdefs::base::malloc::Kmembuckets {
+            kb_calls: self.kb_calls.get(),
+            kb_total: self.kb_total.get(),
+            kb_totalfree: self.kb_totalfree.get(),
+            kb_elmpercl: self.kb_elmpercl.get(),
+            kb_highwat: self.kb_highwat.get(),
+            kb_couldfree: self.kb_couldfree.get(),
+            ..Default::default()
         }
-        out
     }
 }
 
@@ -594,9 +583,6 @@ impl Default for Kmembuckets {
 // Constraints: PAGE_SIZE <= MAXALLOCSAVE <= 2 ** (MINBUCKET + 14), and MAXALLOCSIZE must be a
 // power of two.
 
-/// `MINBUCKET`: 4 => min allocation of 16 bytes.
-pub const MINBUCKET: u32 = 4;
-
 /// `MINALLOCSIZE`.
 pub const MINALLOCSIZE: usize = 1 << MINBUCKET;
 /// `MAXALLOCSAVE`.
@@ -609,6 +595,7 @@ pub const MALLOC_MAX: usize = 65535 * PAGE_SIZE;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::sysctl::SysctlPlain;
 
     #[test]
     fn names_follow_the_numbers() {
@@ -625,7 +612,8 @@ mod tests {
         let kb = Kmembuckets::new();
         kb.kb_calls.set(3);
         kb.kb_couldfree.set(8);
-        let b = kb.to_bytes();
+        let kb = kb.image();
+        let b = kb.as_bytes();
         assert_eq!(&b[..24], &[0; 24], "the freelist head is zeroed");
         assert_eq!(u64::from_ne_bytes(b[24..32].try_into().expect("8")), 3);
         assert_eq!(u64::from_ne_bytes(b[64..72].try_into().expect("8")), 8);
@@ -633,10 +621,60 @@ mod tests {
         let ks = Kmemstats::new();
         ks.ks_limblocks.set(7);
         ks.ks_spare.set(-1);
-        let b = ks.to_bytes();
+        let ks = ks.image();
+        let b = ks.as_bytes();
         assert_eq!(u16::from_ne_bytes(b[24..26].try_into().expect("2")), 7);
         assert_eq!(&b[26..32], &[0; 6], "padding");
         assert_eq!(i64::from_ne_bytes(b[56..64].try_into().expect("8")), -1);
+    }
+
+    /// The two records byte for byte as `kern.malloc` has always given them: the literals are
+    /// what the field-by-field encoders gave before the records became images (N9.0.1).
+    #[test]
+    fn the_records_bytes_are_userlands() {
+        // Eight bytes that differ, the first being `k`.
+        let long = |k: u8| 0x0807_0605_0403_0200 + u64::from(k);
+        let kb = Kmembuckets::new();
+        kb.kb_calls.set(long(1));
+        kb.kb_total.set(long(2));
+        kb.kb_totalfree.set(long(3));
+        kb.kb_elmpercl.set(long(4));
+        kb.kb_highwat.set(long(5));
+        kb.kb_couldfree.set(long(6));
+        let kmembuckets: [[u8; 8]; 9] = [
+            [0; 8],
+            [0; 8],
+            [0; 8],
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [2, 2, 3, 4, 5, 6, 7, 8],
+            [3, 2, 3, 4, 5, 6, 7, 8],
+            [4, 2, 3, 4, 5, 6, 7, 8],
+            [5, 2, 3, 4, 5, 6, 7, 8],
+            [6, 2, 3, 4, 5, 6, 7, 8],
+        ];
+        assert_eq!(kb.image().as_bytes(), kmembuckets.as_flattened());
+
+        let slong = |k: u8| long(k).cast_signed();
+        let ks = Kmemstats::new();
+        ks.ks_inuse.set(slong(1));
+        ks.ks_calls.set(slong(2));
+        ks.ks_memuse.set(slong(3));
+        ks.ks_limblocks.set(0x0204);
+        ks.ks_maxused.set(slong(5));
+        ks.ks_limit.set(slong(6));
+        ks.ks_size.set(slong(7));
+        ks.ks_spare.set(-2);
+        let kmemstats: [[u8; 8]; 8] = [
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [2, 2, 3, 4, 5, 6, 7, 8],
+            [3, 2, 3, 4, 5, 6, 7, 8],
+            [4, 2, 0, 0, 0, 0, 0, 0],
+            [5, 2, 3, 4, 5, 6, 7, 8],
+            [6, 2, 3, 4, 5, 6, 7, 8],
+            [7, 2, 3, 4, 5, 6, 7, 8],
+            [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ];
+        assert_eq!(ks.image().as_bytes(), kmemstats.as_flattened());
     }
 
     #[test]

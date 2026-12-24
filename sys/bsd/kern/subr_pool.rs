@@ -124,6 +124,7 @@ use crate::sys::pool::{
 };
 use crate::sys::queue::{SimpleqHead, TailqEntry, TailqHead, XsimpleqEntry, XsimpleqHead};
 use crate::sys::rwlock::{RW_NOSLEEP, RW_WRITE, Rwlock};
+use crate::sys::sysctl::SysctlPlain;
 use crate::sys::systm::{INFSLP, kernel_lock, kernel_unlock};
 use crate::sys::task::Task;
 use crate::sys::timeout::Timeout;
@@ -1592,12 +1593,13 @@ pub fn sysctl_dopool(name: &[i32], oldp: usize, oldlenp: &mut usize) -> Result<(
                 pr_npagefree: pp.pr_npagefree.get(),
                 pr_hiwat: pp.pr_hiwat.get(),
                 pr_nidle: pp.pr_nidle.get(),
+                ..KinfoPool::default()
             };
             pl_leave(pp, &pp.pr_lock);
 
             pool_cache_pool_info(pp, &mut pi);
 
-            sysctl_rdstruct(oldp, oldlenp, 0, &pi.to_bytes())
+            sysctl_rdstruct(oldp, oldlenp, 0, pi.as_bytes())
         }
         KERN_POOL_CACHE => pool_cache_info(pp, oldp, oldlenp),
         _ => pool_cache_cpus_info(pp, oldp, oldlenp),
@@ -2292,34 +2294,32 @@ pub fn pool_cache_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Result<()
         pr_len: pp.pr_cache_items.load(Ordering::Relaxed),
         pr_nitems: pp.pr_cache_nitems.get(),
         pr_contention: pp.pr_cache_contention.load(Ordering::Relaxed),
+        ..KinfoPoolCache::default()
     };
     pl_leave(pp, &pp.pr_cache_lock);
 
-    sysctl_rdstruct(oldp, oldlenp, 0, &kpc.to_bytes())
+    sysctl_rdstruct(oldp, oldlenp, 0, kpc.as_bytes())
 }
 
 /// `pool_cache_cpus_info`: `kern.pool.cache_cpus.<serial>`, a `struct kinfo_pool_cache_cpu`
 /// per CPU.
 #[cfg(feature = "multiprocessor")]
 pub fn pool_cache_cpus_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Result<(), Errno> {
+    const SIZE: usize = size_of::<KinfoPoolCacheCpu>();
+
     let Some(cm) = pr_cache(pp) else {
         return Err(Errno::EOPNOTSUPP);
     };
-    if !(*oldlenp).is_multiple_of(KinfoPoolCacheCpu::SIZE) {
+    if !(*oldlenp).is_multiple_of(SIZE) {
         return Err(Errno::EINVAL);
     }
 
     let ncpus = ncpusfound();
-    let Some(kpcc) = mallocarray(
-        ncpus,
-        KinfoPoolCacheCpu::SIZE,
-        M_TEMP,
-        M_WAITOK | M_CANFAIL | M_ZERO,
-    ) else {
+    let Some(kpcc) = mallocarray(ncpus, SIZE, M_TEMP, M_WAITOK | M_CANFAIL | M_ZERO) else {
         return Err(Errno::EIO);
     };
 
-    let len = ncpus * KinfoPoolCacheCpu::SIZE;
+    let len = ncpus * SIZE;
     // SAFETY: `len` bytes just allocated, ours until the free below.
     let buf = unsafe { core::slice::from_raw_parts_mut(kpcc.as_ptr(), len) };
 
@@ -2347,6 +2347,7 @@ pub fn pool_cache_cpus_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Resu
                 pr_nlget: pc.pc_nlget.load(Ordering::Relaxed),
                 pr_nlfail: pc.pc_nlfail.load(Ordering::Relaxed),
                 pr_nlput: pc.pc_nlput.load(Ordering::Relaxed),
+                ..KinfoPoolCacheCpu::default()
             };
             fence(Ordering::Acquire);
             if r#gen == pc.pc_gen.load(Ordering::Relaxed) {
@@ -2354,8 +2355,7 @@ pub fn pool_cache_cpus_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Resu
             }
         }
 
-        buf[cpu * KinfoPoolCacheCpu::SIZE..(cpu + 1) * KinfoPoolCacheCpu::SIZE]
-            .copy_from_slice(&info.to_bytes());
+        buf[cpu * SIZE..(cpu + 1) * SIZE].copy_from_slice(info.as_bytes());
     }
 
     if error.is_ok() {
