@@ -871,13 +871,11 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     }
     /// That early return's work: `splhigh`, `splx(safepri)`, the kernel lock bounced.
     fn cold_yield() {}
-    /// `tuagg_add_runtime()` (`kern_resource.c`): the running thread's run time accounted.
-    fn tuagg_add_runtime() {}
     /// The optional clock interrupts of the running CPU stopped (`clockintr_cancel` of
     /// `spc_itimer` and `spc_profclock`, as asked).
     fn clocks_stop(_itimer: bool, _profclock: bool) {}
     /// The optional clock interrupts of the running thread started (`clockintr_advance`, as
-    /// asked) and its start time recorded (`spc_runtime = nanouptime()`).
+    /// asked).
     fn clocks_start(_itimer: bool, _profclock: bool) {}
     /// `assertwaitok()` (`subr_xxx.c`).
     fn assertwaitok() {}
@@ -1006,10 +1004,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn init_exited(xexit: i32, xsig: i32) -> ! {
         kpanic(format_args!("init died (signal {xsig}, exit {xexit})"))
     }
-    /// `curcpu()->ci_schedstate.spc_runtime`: when the running thread's slice began
-    /// (`clock_gettime(2)`'s CPU-time clocks add the running part). Required: a default would
-    /// silently drop the running part from those clocks.
-    fn spc_runtime() -> crate::time::clock::Timespec;
     /// A counted reference to the group `pg` (process 0's `static`, or a `pgrppl` item), for
     /// a holder that keeps a group found under a witness past it (`setpgid(2)`).
     fn pgrp_ref(pg: &Pgrp<Self>) -> PgrpRef<Self> {
@@ -3188,10 +3182,6 @@ mod tests {
         }
         fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
             std::panic!("exit1 of a test thread (signal {xsig})")
-        }
-        /// No per-CPU slice start: the uptime itself (no running part).
-        fn spc_runtime() -> crate::time::clock::Timespec {
-            crate::time::tc::nanouptime()
         }
         fn process_ref(pr: &Process<Self>) -> ProcessRef<Self> {
             StaticOrPooled::Pooled(PoolArc::from_ref(pr).unwrap())

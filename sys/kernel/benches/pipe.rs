@@ -316,10 +316,6 @@ impl ProcGlue for BenchGlue {
         eprintln!("bench: exit1 (signal {xsig})");
         std::process::exit(1)
     }
-    /// No per-CPU slice start: the uptime itself (no running part).
-    fn spc_runtime() -> kernel::time::clock::Timespec {
-        kernel::time::tc::nanouptime()
-    }
     fn process_ref(pr: &Process<Self>) -> proc::ProcessRef<Self> {
         match hal::mem::pool::PoolArc::from_ref(pr) {
             Some(a) => proc::StaticOrPooled::Pooled(a),

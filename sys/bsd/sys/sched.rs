@@ -89,7 +89,7 @@
 //! Status: `ported`. Milestone M5 (part a, the clocks) ports the `CP_*` states, `struct
 //! cpustats`, the `SPCF_*` flags, `SCHED_NQS`/`SCHED_PPQ`/`NICE_WEIGHT`/`ESTCPULIM` and the
 //! members of `struct schedstate_percpu` the clock interrupts use: the four clockintr
-//! handles, `spc_cp_time` with its lock, `spc_schedticks`, `spc_spinning`, `spc_runtime`;
+//! handles, `spc_cp_time` with its lock, `spc_schedticks`, `spc_spinning`;
 //! M11a the SMR members (`spc_deferred`, `spc_ndeferred`, `spc_smrdepth`, `spc_smrexpedite`,
 //! `spc_smrgp`; `hal::sync::smr`'s per-CPU state since N6.0) and `cpu_is_idle`. N4.5a: the scheduler's members
 //! (`spc_qs`, `spc_whichqs`, `spc_nrun`, `spc_idleproc`, `spc_deadproc`, `spc_schedflags`,
@@ -108,7 +108,6 @@ use core::sync::atomic::{AtomicU32, AtomicU64};
 
 use crate::sys::pclock::PcLock;
 use crate::sys::proc::Proc;
-use crate::sys::time::Timespec;
 
 // The CPU states, `CPUSTATS_ONLINE` and `struct cpustats`, the header's part outside
 // `_KERNEL`, are `sysdefs::proc::sched`'s (N9.0.1).
@@ -124,8 +123,6 @@ pub const SCHED_NQS: usize = 32;
 ///
 /// - o: owned (modified only) by this CPU.
 pub struct SchedstatePercpu {
-    /// \[o\] `spc_runtime`: time curproc started running.
-    pub spc_runtime: Cell<Timespec>,
     /// \[o\] `spc_schedticks`: ticks for `schedclock()`.
     pub spc_schedticks: Cell<u32>,
     /// `spc_cp_time_lock`.
@@ -142,7 +139,7 @@ pub struct SchedstatePercpu {
 }
 
 // SAFETY: one CPU's clock state. The `Cell` members are owned by that CPU ([o]: the clock
-// handles under their queue's mutex, `spc_runtime` and `spc_schedticks` by its own clock and
+// handles under their queue's mutex, `spc_schedticks` by its own clock and
 // switch). Everything other CPUs read without a lock is atomic.
 unsafe impl Sync for SchedstatePercpu {}
 
@@ -150,7 +147,6 @@ impl SchedstatePercpu {
     /// A CPU's scheduler state before `sched_init_cpu`: all zero, as the C's static.
     pub const fn new() -> Self {
         Self {
-            spc_runtime: Cell::new(Timespec::new(0, 0)),
             spc_schedticks: Cell::new(0),
             spc_cp_time_lock: PcLock::new(),
             spc_cp_time: [const { AtomicU64::new(0) }; CPUSTATES],

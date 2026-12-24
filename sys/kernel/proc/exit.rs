@@ -220,7 +220,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
     }
 
     // proc is off ps_threads list so update accounting of process now
-    G::tuagg_add_runtime();
+    crate::sched::tuagg_add_runtime(p);
     crate::proc::resource::tuagg_add_process(&pr, p, &g);
 
     if main {

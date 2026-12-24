@@ -63,7 +63,7 @@
 //! functions over a process and the five system calls (N4.6a) are the kernel crate's
 //! (`kernel::proc::resource`). What stays here: the rows of `sysent[]` (`getpriority`,
 //! `setpriority`, `setrlimit`, `getrlimit`, `getrusage`, which decode their arguments for
-//! the kernel's), `tuagg_add_runtime` over the CPU's `spc_runtime` (the clock's, N4.8a),
+//! the kernel's),
 //! `calctsru`/`calcru` at the statistics clock's rate, `lim_startup` with the system's
 //! `maxfiles` and free memory, and `lim_read_enter` of `curproc`.
 //!
@@ -86,9 +86,7 @@ use hal::user::UserPtr;
 
 use crate::conf::param::MAXFILES;
 use crate::kern::kern_clock::STATHZ;
-use crate::kern::kern_tc::nanouptime;
-use crate::machine::Machine;
-use crate::machine::cpu::{Cpu, curcpu, curproc};
+use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Proc, Tusage};
 use crate::sys::resource::RLIMIT_CPU;
@@ -97,33 +95,13 @@ use crate::sys::syscallargs::{
     SysGetpriorityArgs, SysGetrlimitArgs, SysGetrusageArgs, SysSetpriorityArgs, SysSetrlimitArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::time::{Timespec, timespecsub};
+use crate::sys::time::Timespec;
 use crate::sys::types::{Register, Rlim};
 
 pub use kernel::proc::resource::{
     MAXDMAP, MAXSMAP, dogetrusage, donice, dosetrlimit, lim_copy, lim_cur_proc, lim_fork, lim_free,
     ruadd, tuagg_add_process, tuagg_get_proc, tuagg_get_process, tuagg_sumup,
 };
-
-/// `tuagg_add_runtime`: compute the amount of time during which the current process was
-/// running, and add that to its total so far.
-pub fn tuagg_add_runtime() {
-    let spc = Machine::ci_schedstate(curcpu());
-    let Some(p) = curproc() else {
-        return;
-    };
-
-    let ts = nanouptime();
-    let delta = if ts < spc.spc_runtime.get() {
-        // uptime is not monotonic (the C prints this under #if 0)
-        Timespec::new(0, 0)
-    } else {
-        timespecsub(&ts, &spc.spc_runtime.get())
-    };
-    // update spc_runtime
-    spc.spc_runtime.set(ts);
-    p.p_tu.add_runtime(delta);
-}
 
 /// `calctsru`: transform the running time and tick information in a struct tusage into
 /// user, system, and interrupt time usage, at the statistics clock's rate.

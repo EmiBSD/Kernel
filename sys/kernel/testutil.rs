@@ -2546,10 +2546,6 @@ macro_rules! test_proc_glue {
             fn exit1(_p: &$crate::proc::Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
                 std::panic!("exit1 of a test thread (signal {xsig})")
             }
-            /// No per-CPU slice start: the uptime itself (no running part).
-            fn spc_runtime() -> $crate::time::clock::Timespec {
-                $crate::time::tc::nanouptime()
-            }
             fn process_ref(pr: &$crate::proc::Process<Self>) -> $crate::proc::ProcessRef<Self> {
                 match hal::mem::pool::PoolArc::from_ref(pr) {
                     Some(a) => $crate::proc::StaticOrPooled::Pooled(a),

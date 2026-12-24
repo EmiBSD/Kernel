@@ -157,7 +157,7 @@ use kernel::proc::{
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
 use crate::machine::Machine;
-use crate::machine::cpu::{Cpu, curcpu};
+use crate::machine::cpu::Cpu;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
 use crate::sys::syscallargs::{
@@ -295,10 +295,6 @@ impl ProcGlue for BsdProcGlue {
         crate::machine::intr::splx(s);
     }
 
-    fn tuagg_add_runtime() {
-        crate::kern::kern_resource::tuagg_add_runtime();
-    }
-
     /// `clockintr_cancel` of the running CPU's `spc_itimer` and `spc_profclock`, as asked.
     fn clocks_stop(itimer: bool, profclock: bool) {
         use kernel::time::clockintr::{Clockintr, Slot, clockintr_cancel};
@@ -311,11 +307,9 @@ impl ProcGlue for BsdProcGlue {
         }
     }
 
-    /// `clockintr_advance` of the running CPU's `spc_itimer` and `spc_profclock`, as asked,
-    /// and `spc_runtime = nanouptime()`.
+    /// `clockintr_advance` of the running CPU's `spc_itimer` and `spc_profclock`, as asked.
     fn clocks_start(itimer: bool, profclock: bool) {
         use kernel::time::clockintr::{Clockintr, Slot, clockintr_advance};
-        let spc = Machine::ci_schedstate(curcpu());
         let n = hal::cpu::cpu_number();
         if itimer {
             clockintr_advance(
@@ -329,7 +323,6 @@ impl ProcGlue for BsdProcGlue {
                 crate::kern::subr_prof::profclock_period(),
             );
         }
-        spc.spc_runtime.set(crate::kern::kern_tc::nanouptime());
     }
 
     fn assertwaitok() {
@@ -513,11 +506,6 @@ impl ProcGlue for BsdProcGlue {
         }
         #[cfg(not(feature = "qemu"))]
         crate::kern::subr_prf::panic(format_args!("init died (signal {xsig}, exit {xexit})"));
-    }
-
-    /// `curcpu()->ci_schedstate.spc_runtime`.
-    fn spc_runtime() -> kernel::time::clock::Timespec {
-        Machine::ci_schedstate(curcpu()).spc_runtime.get()
     }
 }
 

@@ -330,9 +330,11 @@
 //!   different frames (`mi_switch`'s caller locks, `mi_switch` or the new thread's
 //!   `proc_trampoline_mi` unlocks). Here the queues are `PinList`s bound to `SCHED_LOCK`,
 //!   changed only through its hold, and the per-CPU state is a [`SchedCpu`] the scheduler
-//!   allocates when a CPU joins ([`sched_init_cpu`]), reached by the CPU's number; the
-//!   clock-interrupt handles, the CPU time and `spc_runtime` stay with the clock (`bsd`'s
-//!   `schedstate_percpu` until N4.8).
+//!   allocates when a CPU joins ([`sched_init_cpu`]), reached by the CPU's number.
+//! - `spc_runtime` is one word of uptime in nanoseconds in the CPU's [`SchedCpu`] (N9.5; the C's
+//!   and LZ's is a `struct timespec`), read and written by the thread that runs on that CPU
+//!   alone, as the C's is: a slice is one load and one store of it, with the one reading of the
+//!   clock the C makes.
 //! - The idle thread of a CPU is the one element of the CPU's idle queue, so the scheduler
 //!   reaches it pinned under the hold like any queued thread (the C's `spc_idleproc`
 //!   pointer); its address is kept apart for the unlocked compares (`schedclock`, SMR).
@@ -362,6 +364,8 @@ use crate::proc::{
     PS_PROFIL, PS_STOPPING, ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
 };
 use crate::sig::{self, Sigctx};
+use crate::time::clock::{Timespec, TimespecExt};
+use crate::time::tc::nsecuptime;
 use crate::time::timeout::{TIMEOUT_PROC, Timeout};
 
 /// `TABLESIZE`: we're only looking at 7 bits of the address; everything is aligned to 4,
@@ -525,6 +529,8 @@ pub struct SchedCpu<G: ProcGlue> {
     curpriority: AtomicU8,
     /// `spc_schedflags` (volatile): `SPCF_*`.
     schedflags: AtomicI32,
+    /// \[o\] `spc_runtime`: when curproc's slice began, in nanoseconds of uptime.
+    runtime: AtomicU64,
 }
 
 impl<G: ProcGlue> SchedCpu<G> {
@@ -540,6 +546,7 @@ impl<G: ProcGlue> SchedCpu<G> {
             nrun: AtomicU32::new(0),
             curpriority: AtomicU8::new(0),
             schedflags: AtomicI32::new(0),
+            runtime: AtomicU64::new(0),
         }
     }
 
@@ -576,6 +583,15 @@ impl<G: ProcGlue> SchedCpu<G> {
     /// `spc_curpriority`.
     pub fn curpriority(&self) -> u8 {
         self.curpriority.load(Ordering::Relaxed)
+    }
+
+    /// The time `p`, which runs on this CPU, has run since its slice began is added to its
+    /// total, and a new slice begins (`tuagg_add_runtime`).
+    fn charge_slice(&self, p: &Thread<G>) {
+        let now = nsecuptime();
+        let ran = now.saturating_sub(self.runtime.load(Ordering::Relaxed));
+        self.runtime.store(now, Ordering::Relaxed);
+        p.p_tu.add_runtime(Timespec::from_nsec(ran));
     }
 
     /// `spc_curpriority = prio`.
@@ -966,7 +982,7 @@ pub fn sched_exit<G: ProcGlue>(p: Pin<&Thread<G>>) -> ! {
         spc.deadproc.insert_tail(&mut g, p);
     }
 
-    G::tuagg_add_runtime();
+    spc.charge_slice(p.get_ref());
 
     hal::sync::klock::kernel_assert_locked();
     toidle(Some(p))
@@ -1025,6 +1041,24 @@ fn start_clocks<G: ProcGlue>(spc: &SchedCpu<G>, p: &Thread<G>) {
         spc.set_schedflags(SPCF_PROFCLOCK);
     }
     G::clocks_start(itimer, profclock);
+    spc.runtime.store(nsecuptime(), Ordering::Relaxed);
+}
+
+/// `tuagg_add_runtime()` of `p`, the running thread: the time since its slice began is added to
+/// its total, and a new slice begins. Nothing on a CPU that has no scheduler state.
+pub fn tuagg_add_runtime<G: ProcGlue>(p: &Thread<G>) {
+    if let Some(spc) = tables::<G>().cpu(hal::cpu::cpu_number()) {
+        spc.charge_slice(p);
+    }
+}
+
+/// How long the running thread's slice has lasted at the uptime `now`, which its total does not
+/// have yet (`now - curcpu()->ci_schedstate.spc_runtime`).
+pub fn slice_so_far<G: ProcGlue>(now: Timespec) -> Timespec {
+    match tables::<G>().cpu(hal::cpu::cpu_number()) {
+        Some(spc) => now.sub(Timespec::from_nsec(spc.runtime.load(Ordering::Relaxed))),
+        None => Timespec::ZERO,
+    }
 }
 
 /// `setrunqueue(ci, p, prio)`: puts `p` on the run queue for `prio` of CPU `cpu` (`None`:
@@ -1867,7 +1901,7 @@ pub fn mi_switch<G: ProcGlue>(p: Pin<&Thread<G>>, mut h: SchedHold) {
     };
 
     // Update thread runtime
-    G::tuagg_add_runtime();
+    spc.charge_slice(p.get_ref());
 
     // Stop any optional clock interrupts.
     stop_clocks(spc);
@@ -2592,11 +2626,6 @@ pub(crate) mod tests {
             std::panic!("exit1 of a test thread (signal {xsig})")
         }
 
-        /// No per-CPU slice start: the uptime itself (no running part).
-        fn spc_runtime() -> crate::time::clock::Timespec {
-            crate::time::tc::nanouptime()
-        }
-
         fn process_ref(pr: &Process<Self>) -> crate::proc::ProcessRef<Self> {
             match hal::mem::pool::PoolArc::from_ref(pr) {
                 Some(a) => crate::proc::StaticOrPooled::Pooled(a),
@@ -2876,6 +2905,39 @@ pub(crate) mod tests {
         assert_eq!(sleep_finish::<SchedGlue>(INFSLP, false), Ok(()));
         assert!(!me.p_runq.is_linked());
         assert_eq!(me.p_wchan.get(), 0);
+        hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// A slice's time is added to the thread's total whole, the next slice begins where it
+    /// ended, and a start later than the clock (none is) takes nothing back.
+    #[test]
+    fn a_slice_is_charged_once_and_never_backwards() {
+        let _g = setup();
+        let n = VCPUS[0];
+        let me = thread(35, 50);
+        run_as(n, me);
+        let spc = cpu_of::<SchedGlue>(n);
+        let total = || me.p_tu.tu_runtime.get();
+
+        spc.runtime.store(0, Ordering::Relaxed);
+        tuagg_add_runtime(me.get_ref());
+        let first = spc.runtime.load(Ordering::Relaxed);
+        assert_eq!(total(), Timespec::from_nsec(first));
+        tuagg_add_runtime(me.get_ref());
+        let second = spc.runtime.load(Ordering::Relaxed);
+        assert!(second >= first);
+        assert_eq!(total(), Timespec::from_nsec(second));
+
+        spc.runtime.store(u64::MAX, Ordering::Relaxed);
+        tuagg_add_runtime(me.get_ref());
+        assert_eq!(total(), Timespec::from_nsec(second));
+
+        spc.runtime.store(3_250_000_000, Ordering::Relaxed);
+        let now = Timespec::new(5, 500_000_000);
+        assert_eq!(
+            slice_so_far::<SchedGlue>(now),
+            Timespec::new(2, 250_000_000)
+        );
         hal::cpu::thread::set_current_static::<T>(None);
     }
 

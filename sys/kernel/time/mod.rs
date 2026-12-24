@@ -89,9 +89,8 @@
 //!
 //! The ten system calls (`clock_gettime(2)` .. `setitimer(2)`) are here since N4.8's a6,
 //! generic over the process glue as the other process system calls, and `bsd`'s `sysent[]`
-//! rows (the prologue: pledge, the pinned syscalls, the kernel lock) call them. What they
-//! reach of `bsd`'s goes through [`ProcGlue`]: the running CPU's `spc_runtime`. The interval
-//! timers are [`itimer`]'s (N9.5).
+//! rows (the prologue: pledge, the pinned syscalls, the kernel lock) call them. The interval
+//! timers are [`itimer`]'s (N9.5), and when the running thread's slice began the scheduler's.
 //! `pledge_adjtime` is [`crate::proc::pledge`]'s (N8.9c).
 //!
 //! ## Deviations
@@ -389,13 +388,13 @@ pub fn clock_gettime<G: ProcGlue>(p: &Thread<G>, clock_id: i32) -> Result<Timesp
             let tu = Tusage::new();
             let tp = nanouptime();
             tuagg_get_process(&tu, p.process());
-            Ok(tp.sub(G::spc_runtime()).add(tu.tu_runtime.get()))
+            Ok(crate::sched::slice_so_far::<G>(tp).add(tu.tu_runtime.get()))
         }
         CLOCK_THREAD_CPUTIME_ID => {
             let tu = Tusage::new();
             let tp = nanouptime();
             tuagg_get_proc(&tu, p);
-            Ok(tp.sub(G::spc_runtime()).add(tu.tu_runtime.get()))
+            Ok(crate::sched::slice_so_far::<G>(tp).add(tu.tu_runtime.get()))
         }
         // check for clock from pthread_getcpuclockid()
         _ if clock_type(clock_id) == CLOCK_THREAD_CPUTIME_ID => {
