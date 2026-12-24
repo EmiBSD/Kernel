@@ -1683,6 +1683,16 @@ pub(crate) mod testtcp {
         })
     }
 
+    /// How long until timer `t` of `inp`'s connection comes due, if it runs.
+    pub(crate) fn timer_msecs(inp: &Inpcb<G>, t: usize) -> Option<i64> {
+        with_tp(inp, |tp| {
+            let to = &tp.cb.t_timer[t];
+            let left = to.time().wrapping_sub(crate::time::clock::ticks());
+            let msecs = i64::from(left) * 1000 / i64::from(crate::time::timeout::hz());
+            (to.pending().then_some(msecs), None)
+        })
+    }
+
     /// `tcp_close` and `tcp_free` of `inp`'s connection, the socket let go (no file holds it).
     pub(crate) fn close(so: SocketRef<G>, inp: InpcbRef<G>) {
         so.st_set(SS_NOFDREF);

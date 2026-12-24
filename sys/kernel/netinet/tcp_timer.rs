@@ -101,6 +101,10 @@
 //! - The retransmit timer's path MTU notice (`TF_PMTUD_PEND`) gives the pcb's count back
 //!   when the callout returns (the wheel's clone, D-11), after `icmp_mtudisc` and the walk,
 //!   where the C's `in_pcbunref` runs before them; no interface reports the count.
+//! - The timer of a connection in FIN_WAIT_2 that waits for the peer's FIN is armed with the
+//!   time its callout measures, [`tcp_maxidle`]: the C arms it with `tcp_keepidle` for
+//!   `tcp_keepintvl` in `tcp_usrclosed` and `tcp_input`, 16 hours for 10 minutes
+//!   (`docs/OPENBSD_BUGS.md`, 1042).
 //! - The 2*MSL callout's trace after a close records the closed block's address with no
 //!   snapshot (the C passes `tp`, NULL after `tcp_close`, beside the freed `otp`).
 //! - `TCPT_RANGESET` is the function [`tcpt_rangeset`] (the C macro row of
@@ -342,6 +346,14 @@ pub fn tcp_timer_arm<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, timer: usize, msecs: u
 pub fn tcp_timer_disarm<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, timer: usize) {
     tp.st.clear_flags(TF_TIMER << timer);
     let _ = tp.cb.t_timer[timer].del();
+}
+
+/// The C's `maxidle`: how long a silent peer is waited for once probes are due, or once this end
+/// has closed and only the peer's FIN is missing (`tcp_keepintvl` for each of `TCPTV_KEEPCNT`
+/// probes, 10 minutes by default). Read at each use: `net.inet.tcp.keepintvl` moves it.
+#[inline]
+pub fn tcp_maxidle() -> i32 {
+    TCPTV_KEEPCNT.wrapping_mul(TCP_KEEPINTVL.load(Ordering::Relaxed))
 }
 
 /// `TCP_TIMER_ISARMED(tp, timer)`.
@@ -739,7 +751,7 @@ pub fn tcp_timer_keep<G: ProcGlue>(arg: &AnyArc) {
         {
             let keepidle = TCP_KEEPIDLE.load(Ordering::Relaxed);
             let keepintvl = TCP_KEEPINTVL.load(Ordering::Relaxed);
-            let maxidle = TCPTV_KEEPCNT.wrapping_mul(keepintvl);
+            let maxidle = tcp_maxidle();
             let now = tcp_now();
             // The `uint64_t` idle time against the `int` sum, converted.
             if maxidle > 0
@@ -788,7 +800,7 @@ pub fn tcp_timer_2msl<G: ProcGlue>(arg: &AnyArc) {
         tcp_timer_freesack(tp.st);
 
         let keepintvl = TCP_KEEPINTVL.load(Ordering::Relaxed);
-        let maxidle = TCPTV_KEEPCNT * keepintvl;
+        let maxidle = tcp_maxidle();
         let now = tcp_now();
         // The C compares the `uint64_t` difference with the `int` bound, converted.
         if tp.st.t_state != TCPS_TIME_WAIT

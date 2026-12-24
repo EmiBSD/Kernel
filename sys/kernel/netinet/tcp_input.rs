@@ -273,9 +273,9 @@ use crate::netinet::tcp_subr::{
 };
 use crate::netinet::tcp_syncache::{SynCacheGet, syn_cache_add, syn_cache_get, syn_cache_reset};
 use crate::netinet::tcp_timer::{
-    TCP_KEEPIDLE, TCPT_2MSL, TCPT_DELACK, TCPT_KEEP, TCPT_PERSIST, TCPT_REXMT, TCPTV_KEEPCNT,
-    TCPTV_MSL, TCPTV_REXMTMAX, tcp_canceltimers, tcp_delack_msecs, tcp_timer_arm, tcp_timer_disarm,
-    tcp_timer_isarmed, tcpt_rangeset,
+    TCP_KEEPIDLE, TCPT_2MSL, TCPT_DELACK, TCPT_KEEP, TCPT_PERSIST, TCPT_REXMT, TCPTV_MSL,
+    TCPTV_REXMTMAX, tcp_canceltimers, tcp_delack_msecs, tcp_maxidle, tcp_timer_arm,
+    tcp_timer_disarm, tcp_timer_isarmed, tcpt_rangeset,
 };
 use crate::netinet::tcp_usrreq::{tcp_update_rcvspace, tcp_update_sndspace};
 use crate::netinet::tcp_var::{
@@ -2293,9 +2293,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
                         // get a FIN we'll hang forever.
                         if so.so_rcv.has_state(SS_CANTRCVMORE) {
                             soisdisconnected(so);
-                            let maxidle =
-                                TCPTV_KEEPCNT.wrapping_mul(TCP_KEEPIDLE.load(Ordering::Relaxed));
-                            tcp_timer_arm(&mut tp, TCPT_2MSL, maxidle as u64);
+                            tcp_timer_arm(&mut tp, TCPT_2MSL, tcp_maxidle() as u64);
                         }
                         tp.st.t_state = TCPS_FIN_WAIT_2;
                     }
@@ -4902,6 +4900,7 @@ mod tests {
 
     use crate::netinet::in_pcb::INP_IPV6;
     use crate::netinet::tcp_fsm::{TCPS_CLOSING, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2, TCPS_LAST_ACK};
+    use crate::netinet::tcp_timer::TCP_KEEPINTVL;
     use crate::netinet::tcp_var::TF_SENTFIN;
 
     /// The bytes of an IPv6 packet from `src` to `dst` (hop limit 64) carrying the TCP header
@@ -5861,6 +5860,70 @@ mod tests {
         deliver(from_peer(n, peer_th(TH_ACK, 5001, 1001, 65535), &[], &[]));
         assert!(!has_tcpcb(&inp), "closed");
         assert_eq!(tcpcbs(), cbs - 1);
+        drop((so, inp));
+    }
+
+    /// `net.inet.tcp.keepidle` and `.keepintvl` for a test, in milliseconds, put back by the
+    /// drop.
+    struct Keep(i32, i32);
+
+    impl Keep {
+        fn set(idle: i32, intvl: i32) -> Self {
+            Self(
+                TCP_KEEPIDLE.swap(idle, Ordering::Relaxed),
+                TCP_KEEPINTVL.swap(intvl, Ordering::Relaxed),
+            )
+        }
+    }
+
+    impl Drop for Keep {
+        fn drop(&mut self) {
+            TCP_KEEPIDLE.store(self.0, Ordering::Relaxed);
+            TCP_KEEPINTVL.store(self.1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_closed_connection_waits_for_the_peer_s_fin_as_long_as_its_timer_says() {
+        // docs/OPENBSD_BUGS.md, 1042: the wait is 8 times keepintvl, whatever keepidle is.
+        let (_g, _p) = testtcp::setup();
+        let waits = |name: &[u8], n: u8, msecs: i64| {
+            let (so, inp, _d) = estab(name, n);
+            fin_sent(&inp, TCPS_FIN_WAIT_1, 5000);
+            so.st_set(SS_NOFDREF);
+            so.so_rcv.lock().set_state(SS_CANTRCVMORE);
+            deliver(from_peer(n, peer_th(TH_ACK, 5000, 1001, 65535), &[], &[]));
+            assert_eq!(peek(&inp, |st| st.t_state), TCPS_FIN_WAIT_2);
+            let left = testtcp::timer_msecs(&inp, TCPT_2MSL).expect("the timer");
+            assert!((msecs - 1000..=msecs + 1000).contains(&left), "{left} ms");
+            (so, inp)
+        };
+        let (so, inp) = waits(b"tiw0", 129, 600_000);
+        testtcp::close(so, inp);
+
+        let _k = Keep::set(3_600_000, 20_000);
+        let (so, inp) = waits(b"tiw1", 130, 160_000);
+        // The callout at that time, nothing heard since: the connection goes.
+        let cbs = tcpcbs();
+        let fire = |silent: u64| {
+            testtcp::with_tp(&inp, |tp| {
+                let _ = tp.cb.t_timer[TCPT_2MSL].del();
+                tp.st.t_rcvtime = tcp_now() - silent;
+                ((), None)
+            });
+            crate::netinet::tcp_timer::tcp_timer_2msl::<G>(&PoolArc::erase(inp.clone()));
+        };
+        fire(150_000);
+        assert_eq!(tcpcbs(), cbs, "heard from within the wait");
+        let left = testtcp::timer_msecs(&inp, TCPT_2MSL).expect("the timer again");
+        assert!((19_000..=21_000).contains(&left), "{left} ms");
+        // A longer keepintvl set meanwhile is seen by the callout.
+        TCP_KEEPINTVL.store(75_000, Ordering::Relaxed);
+        fire(160_001);
+        assert_eq!(tcpcbs(), cbs, "within the wait as it is now");
+        TCP_KEEPINTVL.store(20_000, Ordering::Relaxed);
+        fire(160_001);
+        assert_eq!(tcpcbs(), cbs - 1, "closed");
         drop((so, inp));
     }
 

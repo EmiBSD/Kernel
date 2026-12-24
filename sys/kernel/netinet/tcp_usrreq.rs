@@ -245,8 +245,8 @@ use crate::netinet::tcp_subr::{
 use crate::netinet::tcp_syncache::{TCP_SYN_BUCKET_LIMIT, TCP_SYN_CACHE_LIMIT, syn_cache_lock};
 use crate::netinet::tcp_timer::{
     TCP_ALWAYS_KEEPALIVE, TCP_KEEPIDLE, TCP_KEEPIDLE_SEC, TCP_KEEPINIT, TCP_KEEPINIT_SEC,
-    TCP_KEEPINTVL, TCP_KEEPINTVL_SEC, TCP_LINGERTIME, TCPT_2MSL, TCPT_KEEP, TCPTV_KEEPCNT,
-    TCPTV_KEEPIDLE, TCPTV_KEEPINIT, TCPTV_KEEPINTVL, tcp_timer_arm,
+    TCP_KEEPINTVL, TCP_KEEPINTVL_SEC, TCP_LINGERTIME, TCPT_2MSL, TCPT_KEEP, TCPTV_KEEPIDLE,
+    TCPTV_KEEPINIT, TCPTV_KEEPINTVL, tcp_maxidle, tcp_timer_arm,
 };
 use crate::netinet::tcp_var::{
     TCP_RTT_BASE_SHIFT, TCP_RTT_SHIFT, TCP_RTTVAR_SHIFT, TCPCOUNTERS, TCPOOB_HADDATA,
@@ -1169,8 +1169,7 @@ pub fn tcp_usrclosed<'a, 'w, G: ProcGlue>(mut tp: Tp<'a, 'w, G>) -> TpOrClosed<'
         // after a full close, we start a timer to make sure sockets are not left in
         // FIN_WAIT_2 forever.
         if tp.st.t_state == TCPS_FIN_WAIT_2 {
-            let maxidle = TCPTV_KEEPCNT.wrapping_mul(TCP_KEEPIDLE.load(Ordering::Relaxed));
-            tcp_timer_arm(&mut tp, TCPT_2MSL, maxidle as u64);
+            tcp_timer_arm(&mut tp, TCPT_2MSL, tcp_maxidle() as u64);
         }
     }
     TpOrClosed::Open(tp)
@@ -2633,8 +2632,9 @@ mod tests {
         });
         locked(&so, |w| tcp_shutdown(&so, w)).expect("shutdown");
         assert!(so.has_state(crate::net::sockbuf::SS_ISDISCONNECTED));
-        assert!(peek(&inp, |st| st
-            .has_flags(crate::netinet::tcp_var::TF_TMR_2MSL)));
+        // For as long as its callout then waits (docs/OPENBSD_BUGS.md, 1042).
+        let left = testtcp::timer_msecs(&inp, TCPT_2MSL).expect("the timer");
+        assert!((599_000..=601_000).contains(&left), "{left} ms");
         testtcp::close(so, inp);
 
         // SO_LINGER with a zero linger: the disconnect drops (a RST), freeing the block.
