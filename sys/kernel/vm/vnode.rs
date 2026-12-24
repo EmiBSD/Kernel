@@ -114,11 +114,19 @@
 //! - `uvm_vnp_sync(NULL)` is `uvm_vnp_sync(None)`, a mount named by its identity
 //!   ([`VnodeOps::mount_id`]); `uvm_vnp_uncache` returns `bool`.
 //! - `UVM_PAGE_OWN` is not configured; the `DEBUG` printfs are compiled out as in C.
+//! - A thread that holds a vnode lock across a user copy (`fs::vnops::CopyBackout`) never
+//!   waits here: a get with `PGO_NOWAIT`, which only its faults pass, answers
+//!   `VM_PAGER_AGAIN` for a page another thread has busy and for an object whose I/O is being
+//!   waited for (`UVM_VNODE_IOSYNC`). The C sleeps on both (uvm_vnode.c:1047, :1154): the page
+//!   may be msync(2)'s, on its way to a vnode whose lock is held by a third thread that wants
+//!   this one's (row 1028 of docs/OPENBSD_BUGS.md).
 //! - `uvn_io` lets go of the net lock only when `NET_LOCK()` took it (a detached holding,
 //!   `hal::sync::netlock::held_detached`): one held through a witness cannot be released behind its
 //!   owner, so it is `panic(9)` until N6.2 gives kernel code that holds the lock across a user
 //!   copy its own answer (the witness's `unlocked`); the C releases the lock whatever holds it.
-//!   Every holder today is `bsd`'s `NET_LOCK()`, which the pager releases as the C does.
+//!   Since N6 the kernel's network code takes it through witnesses too (`net::if_`'s
+//!   read-only ioctls): a copy to a mapped file's memory made under one would meet that
+//!   panic.
 //!
 //! ## Redesign
 //! - The vnode (`struct vnode *u_vnode`, `vp->v_uvm`, and the `VOP_*`, `vget`, `vref`,
@@ -1099,7 +1107,8 @@ pub fn uvn_get_locked(
 /// locked for writing (`w`) and comes back unlocked.
 ///
 /// => prefer map unlocked (not required)
-/// => flags: PGO_ALLPAGES: get all of the pages
+/// => flags: PGO_ALLPAGES: get all of the pages; PGO_NOWAIT: VM_PAGER_AGAIN rather than wait
+///    for another thread (not the C's: `## Deviations`)
 /// => NOTE: offset is the offset of pps[0], _NOT_ pps[centeridx]
 /// => NOTE: caller must check for released pages!!
 #[allow(clippy::too_many_arguments, reason = "the C's signature")]
@@ -1165,6 +1174,9 @@ pub fn uvn_get_sync(
 
             // page is there, see if we need to wait on it
             if ptmp.flags() & PG_BUSY != 0 {
+                if flags & PGO_NOWAIT != 0 {
+                    return VM_PAGER_AGAIN; // the caller waits once it holds no vnode lock
+                }
                 uvm_pagewait(ptmp, owner, w, "uvn_get");
                 w = lock.write();
                 continue; // goto top of pps while loop
@@ -1186,16 +1198,16 @@ pub fn uvn_get_sync(
         }
 
         // we have a "fake/busy/clean" page that we just allocated. do I/O to fill it with
-        // valid data.
-        let result = uvn_io(
-            uvn,
-            &mut w,
-            &[PageSlot::Page(ptmp)],
-            PGO_SYNCIO | PGO_NOWAIT,
-            UioRw::Read,
-        );
+        // valid data. the vnode's lock is never waited for (LK_NOWAIT); a caller that may not
+        // wait at all does not wait for the object's other I/O or a pager window either.
+        let ioflags = if flags & PGO_NOWAIT != 0 {
+            PGO_NOWAIT
+        } else {
+            PGO_SYNCIO | PGO_NOWAIT
+        };
+        let result = uvn_io(uvn, &mut w, &[PageSlot::Page(ptmp)], ioflags, UioRw::Read);
 
-        // I/O done. because we used syncio the result can not be PEND or AGAIN.
+        // I/O done. AGAIN is the vnode's lock, another's (or, with PGO_NOWAIT, any wait).
         if result != VM_PAGER_OK {
             if ptmp.flags() & PG_WANTED != 0 {
                 wakeup(ptmp.chan());
@@ -1777,6 +1789,81 @@ mod tests {
         vp.fail_io(false);
         uobj.detach();
         teardown();
+    }
+
+    /// Row 1028: a get that may not wait (`PGO_NOWAIT`, a fault made with a vnode lock held)
+    /// answers `VM_PAGER_AGAIN`, with nothing held and nothing left behind, for a busy page,
+    /// for an object whose I/O is being waited for and for a vnode that is locked; the C's
+    /// get waits for the page.
+    #[test]
+    fn a_get_that_may_not_wait_answers_again() {
+        let (_g, vp) = setup(2 * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ).expect("attached");
+        let u = uvn(&uobj);
+        let pg = get(&uobj, 0); // busy, as a page on its way to the file
+        let sync_get = |off: usize, flags: i32| {
+            let mut pps = [PageSlot::Empty; 1];
+            let w = u.object().lock().write();
+            let r = uvn_get_sync(u, w, off as Voff, &mut pps, &mut 1, 0, PROT_READ, 0, flags);
+            assert!(!u.object().lock_held());
+            (r, pps[0].page().is_some())
+        };
+        let nowait = PGO_SYNCIO | PGO_NOWAIT;
+        // The get would sleep on the page for ever: on another thread, with a limit.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| tx.send(sync_get(0, nowait)));
+            let r = rx.recv_timeout(std::time::Duration::from_secs(10));
+            let slept = pg.flags() & PG_WANTED != 0;
+            if r.is_err() {
+                unbusy(&uobj, pg);
+            }
+            assert_eq!(r, Ok((VM_PAGER_AGAIN, false)), "slept on the page: {slept}");
+        });
+        assert!(pg.flags() & PG_BUSY != 0, "still its owner's");
+
+        // Another thread waits for the object's I/O to end (`uvn_flush`'s IOSYNC).
+        let iosync = |on: bool| {
+            let _w = uobj.lock().write();
+            if on {
+                u.or_flags(UVM_VNODE_IOSYNC);
+            } else {
+                u.clear_flags(UVM_VNODE_IOSYNC);
+            }
+        };
+        iosync(true);
+        assert_eq!(sync_get(PAGE_SIZE, nowait), (VM_PAGER_AGAIN, false));
+        iosync(false);
+        assert_eq!(uobj.npages(), 1, "the page made for the read is gone");
+        // The vnode is another's, whichever get it is.
+        vp.refuse_lock(2);
+        assert_eq!(sync_get(PAGE_SIZE, nowait), (VM_PAGER_AGAIN, false));
+        assert_eq!(sync_get(PAGE_SIZE, PGO_SYNCIO), (VM_PAGER_AGAIN, false));
+        assert_eq!((uobj.npages(), u.nio(), vp.refusals()), (1, 0, 0));
+        // Nothing to wait for.
+        assert_eq!(sync_get(PAGE_SIZE, nowait), (VM_PAGER_OK, true));
+
+        // The C's get waits for the page and has it.
+        std::thread::scope(|s| {
+            let t = s.spawn(|| sync_get(0, PGO_SYNCIO));
+            while pg.flags() & PG_WANTED == 0 {
+                assert!(!t.is_finished(), "it did not wait");
+                std::thread::yield_now();
+            }
+            unbusy(&uobj, pg);
+            assert_eq!(t.join().unwrap(), (VM_PAGER_OK, true));
+        });
+        for pg in uobj.pages().iter() {
+            pg.clear_bits(PG_BUSY);
+        }
+        uobj.detach();
+        teardown();
+    }
+
+    /// The page's owner lets it go, waking who waits for it.
+    fn unbusy(obj: &ObjRef, pg: &'static VmPage) {
+        let _w = obj.lock().write();
+        super::super::page::uvm_page_unbusy(&[Some(pg)], Owner::Object(&**obj));
     }
 
     #[test]
