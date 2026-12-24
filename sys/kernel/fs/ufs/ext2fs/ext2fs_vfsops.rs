@@ -1752,7 +1752,7 @@ mod tests {
         // Each check, in the C's order, with its errno and its line (the first whose
         // condition holds is the one reported).
         type Edit = dyn Fn(&mut Ext2fs);
-        let cases: [(&Edit, bool, Errno, &str); 17] = [
+        let cases: [(&Edit, bool, Errno, &str); 18] = [
             (
                 &|s| s.e2fs_magic = 0x1234,
                 true,
@@ -1853,6 +1853,17 @@ mod tests {
             ),
             (
                 &|s| (s.e2fs_bcount, s.e2fs_bpg) = (u32::MAX, 8192),
+                true,
+                Errno::EIO,
+                "ext2fs: 16384 blocks of group descriptors in a group of 8192\n",
+            ),
+            (
+                // Revision 0 has no features: its descriptors are all in the first group.
+                &|s| {
+                    s.e2fs_rev = 0;
+                    s.e2fs_features_incompat |= EXT2F_INCOMPAT_META_BG;
+                    (s.e2fs_bcount, s.e2fs_bpg) = (u32::MAX, 8192);
+                },
                 true,
                 Errno::EIO,
                 "ext2fs: 16384 blocks of group descriptors in a group of 8192\n",

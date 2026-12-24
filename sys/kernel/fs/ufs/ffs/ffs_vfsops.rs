@@ -1968,7 +1968,11 @@ mod tests {
         for &params in FORMATS {
             let fs = super_block(&Image::new(params).finish(), params.ufs2);
             assert!(ffs_validate(&fs));
-            let cases: [(&str, fn(&mut Fs)); 28] = [
+            // The summaries as many bytes as the groups need, whatever the fragment.
+            fn tight(f: &mut Fs) {
+                f.fs_cssize = f.fs_ncg as i32 * 16;
+            }
+            let cases: [(&str, fn(&mut Fs)); 30] = [
                 ("magic", |f| f.fs_magic = 0x1234),
                 ("bsize past MAXBSIZE", |f| f.fs_bsize = 1 << 17),
                 ("bsize under struct fs", |f| f.fs_bsize = 1024),
@@ -1984,8 +1988,18 @@ mod tests {
                 }),
                 ("no fsize", |f| f.fs_fsize = 0),
                 ("a negative fsize", |f| f.fs_fsize = -f.fs_fsize),
-                ("fsize of another block", |f| f.fs_fsize *= 2),
+                ("fsize of another block", |f| {
+                    f.fs_fsize *= 2;
+                    f.fs_fshift += 1;
+                    tight(f);
+                }),
+                ("fsize of no power of two", |f| {
+                    (f.fs_fsize, f.fs_bsize, f.fs_frag) = (1536, 12288, 8);
+                    (f.fs_bshift, f.fs_fshift, f.fs_fragshift) = (12, 9, 3);
+                    tight(f);
+                }),
                 ("fsize under a disk block", |f| {
+                    tight(f);
                     f.fs_fsize = 256;
                     f.fs_bsize = 2048;
                     f.fs_frag = 8;
@@ -1997,6 +2011,10 @@ mod tests {
                 ("fsbtodb", |f| f.fs_fsbtodb = 8),
                 ("a negative fsbtodb", |f| f.fs_fsbtodb = -1),
                 ("no group", |f| f.fs_ncg = 0),
+                ("no group and no summary", |f| {
+                    f.fs_ncg = 0;
+                    tight(f);
+                }),
                 ("a group past the end", |f| f.fs_ncg += 1),
                 ("all the groups there are", |f| f.fs_ncg = u32::MAX),
                 ("groups of nothing", |f| f.fs_fpg = 0),
@@ -2320,8 +2338,15 @@ mod tests {
 
             // Another geometry than the arrays in core were made for (row 1046): nothing changes.
             let good = disk();
-            let edits: [(&str, fn(&mut Fs)); 3] = [
+            let edits: [(&str, fn(&mut Fs)); 5] = [
                 ("a group less", |f| f.fs_ncg -= 1),
+                ("a shorter summary", |f| f.fs_cssize = f.fs_ncg as i32 * 16),
+                ("larger fragments", |f| {
+                    f.fs_fsize *= 2;
+                    f.fs_frag /= 2;
+                    f.fs_fshift += 1;
+                    f.fs_fragshift -= 1;
+                }),
                 ("a summary less", |f| {
                     f.fs_ncg = 1;
                     f.fs_cssize = 16;

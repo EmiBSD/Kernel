@@ -150,6 +150,8 @@ std::thread_local! {
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
     static FULL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
     static NET_WAITS: Cell<u32> = const { Cell::new(0) };
+    /// What `nkmempages` answers ([`set_nkmempages`]).
+    static NKMEMPAGES: core::cell::Cell<i32> = const { core::cell::Cell::new(0) };
     static FAIL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
 
     static KM_MAP_CALLS: Cell<u32> = const { Cell::new(0) };
@@ -567,6 +569,16 @@ impl Malloc for TestMalloc {
     fn free(&self, _ptr: NonNull<u8>, ty: i32, size: usize) {
         MALLOC_OUT.with(|m| *m.borrow_mut().entry(ty).or_insert(0) -= size as i64);
     }
+
+    fn nkmempages(&self) -> i32 {
+        NKMEMPAGES.with(core::cell::Cell::get)
+    }
+}
+
+/// This thread's `malloc(9)` says that its arena has `pages` pages (0, as at first: no arena, so
+/// no limit by it). Nothing more changes: what is asked for is given.
+pub fn set_nkmempages(pages: i32) {
+    NKMEMPAGES.with(|n| n.set(pages));
 }
 
 /// Notes a new pool of the name `wchan`.

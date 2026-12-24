@@ -1943,6 +1943,10 @@ mod tests {
             assert_eq!(got, Err(error), "{what}");
         }
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
+        crate::testutil::set_nkmempages(1);
+        let got = Superblock::new(&sb_bytes(&fs2(), 2048)).map(|_| ());
+        assert_eq!(got, Err(Errno::ENOMEM), "more than the type may hold");
+        crate::testutil::set_nkmempages(0);
         crate::testutil::fail_malloc(M_UFSMNT, 1);
         assert_eq!(fs.contigdirs_alloc(), Err(Errno::ENOMEM));
         assert_eq!(fs.contigdirs_alloc(), Ok(()));

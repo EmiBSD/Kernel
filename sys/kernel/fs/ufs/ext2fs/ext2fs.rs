@@ -1542,6 +1542,13 @@ mod tests {
         // A second block of descriptors goes after the first block's.
         let huge = usize::try_from(i32::MAX).unwrap();
         assert_eq!(fs.gd_alloc(huge, 1024), Err(Errno::ENOMEM));
+        crate::testutil::set_nkmempages(1);
+        assert_eq!(
+            fs.gd_alloc(16, 1024),
+            Err(Errno::ENOMEM),
+            "the type's share"
+        );
+        crate::testutil::set_nkmempages(0);
         fs.gd_alloc(2, 1024).unwrap();
         fs.e2fs_ncg.set(40);
         e2fs_cgload(&img, &fs, 32, 1024);
