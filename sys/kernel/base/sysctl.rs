@@ -2032,7 +2032,7 @@ pub fn fill_kproc<G: ProcGlue>(
         if let Some(vm) = vm.as_deref() {
             ki.p_vm_rssize = vm.vm_rssize.load(Ordering::Relaxed);
             ki.p_vm_tsize = vm.vm_tsize.load(Ordering::Relaxed);
-            ki.p_vm_dsize = vm.vm_dused.load(Ordering::Relaxed);
+            ki.p_vm_dsize = vm.vm_dused.load(Ordering::Relaxed) as i32;
             ki.p_vm_ssize = vm.vm_ssize.load(Ordering::Relaxed);
         }
         ki.p_stat = p.stat() as i8;

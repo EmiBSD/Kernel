@@ -237,11 +237,11 @@ pub fn statclock(cr: &Clockrequest, frame: &ClockFrame) {
 
             // maxrss is handled by uvm
             if tu_tick != TU_ITICKS {
-                let kb = |pages: i32| ((pages as u64) << (PAGE_SHIFT - 10)).wrapping_mul(count);
+                let kb = |pages: i64| ((pages as u64) << (PAGE_SHIFT - 10)).wrapping_mul(count);
                 tu.tu_ixrss.set(
                     tu.tu_ixrss
                         .get()
-                        .wrapping_add(kb(vm.vm_tsize.load(Ordering::Relaxed))),
+                        .wrapping_add(kb(vm.vm_tsize.load(Ordering::Relaxed).into())),
                 );
                 tu.tu_idrss.set(
                     tu.tu_idrss
@@ -251,7 +251,7 @@ pub fn statclock(cr: &Clockrequest, frame: &ClockFrame) {
                 tu.tu_isrss.set(
                     tu.tu_isrss
                         .get()
-                        .wrapping_add(kb(vm.vm_ssize.load(Ordering::Relaxed))),
+                        .wrapping_add(kb(vm.vm_ssize.load(Ordering::Relaxed).into())),
                 );
             }
             tu_leave(tu, generation);

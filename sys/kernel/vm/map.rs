@@ -1028,8 +1028,10 @@ pub struct VmspaceVars {
     pub vm_tsize: AtomicI32,
     /// `vm_dsize`: data size (pages) XXX.
     pub vm_dsize: AtomicI32,
-    /// `vm_dused`: data segment length (pages) XXX.
-    pub vm_dused: AtomicI32,
+    /// `vm_dused`: data segment length (pages) XXX. 64 bits, where the C's `segsz_t` has 32: a
+    /// program may map more than 2^31 pages where the user's addresses have 47 bits, and a
+    /// count that wrapped would let the data limit pass.
+    pub vm_dused: AtomicI64,
     /// \[v\] `vm_ssize`: stack size (pages).
     pub vm_ssize: AtomicI32,
     /// \[I\] `vm_taddr`: user virtual address of text.
@@ -1050,7 +1052,7 @@ impl VmspaceVars {
             vm_swrss: AtomicI32::new(0),
             vm_tsize: AtomicI32::new(0),
             vm_dsize: AtomicI32::new(0),
-            vm_dused: AtomicI32::new(0),
+            vm_dused: AtomicI64::new(0),
             vm_ssize: AtomicI32::new(0),
             vm_taddr: AtomicUsize::new(0),
             vm_daddr: AtomicUsize::new(0),
@@ -1068,7 +1070,8 @@ impl VmspaceVars {
         i(&self.vm_swrss, &other.vm_swrss);
         i(&self.vm_tsize, &other.vm_tsize);
         i(&self.vm_dsize, &other.vm_dsize);
-        i(&self.vm_dused, &other.vm_dused);
+        let dused = other.vm_dused.load(Mem::Relaxed);
+        self.vm_dused.store(dused, Mem::Relaxed);
         i(&self.vm_ssize, &other.vm_ssize);
         u(&self.vm_taddr, &other.vm_taddr);
         u(&self.vm_daddr, &other.vm_daddr);
@@ -1084,8 +1087,8 @@ impl VmspaceVars {
     /// `vm_dused += d` (`d` pages, may be negative). The count is a sum over the map's entries
     /// (`dused_counts`), so it is never below 0: only what an entry added is taken off it.
     fn dused_add(&self, d: isize) {
-        let was = self.vm_dused.fetch_add(d as i32, Mem::Relaxed);
-        kassert!(was as isize + d >= 0);
+        let was = self.vm_dused.fetch_add(d as i64, Mem::Relaxed);
+        kassert!(was + d as i64 >= 0);
     }
 }
 
@@ -2800,7 +2803,7 @@ fn dused_move(map: &VmMap, start: usize, end: usize, before: bool, after: bool) 
 /// The data limit's check: whether `size` bytes more fit under `limit` (`RLIMIT_DATA`)
 /// beside the `dused` pages the process holds. A count below 0, which `dused_add` rules out,
 /// lets nothing in.
-pub(super) fn data_limit_ok(limit: Rlim, size: usize, dused: i32) -> bool {
+pub(super) fn data_limit_ok(limit: Rlim, size: usize, dused: i64) -> bool {
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     usize::try_from(dused).is_ok_and(|d| limit >= size && limit - size >= ptoa(d))
 }
@@ -8128,7 +8131,7 @@ pub(crate) mod tests {
     /// The pages `vm_dused` must count, by the words of `docs/OPENBSD_BUGS.md` row 1007 and
     /// not by the kernel's predicate: anonymous, and accessible or with an amap (no entry of
     /// these tests is in the stack).
-    fn held_pages(vm: &Vmspace) -> i32 {
+    fn held_pages(vm: &Vmspace) -> i64 {
         let g = vm.vm_map.lock_read();
         let mut held = 0;
         for e in g.state().addr.iter() {
@@ -8138,10 +8141,10 @@ pub(crate) mod tests {
                 held += e.end() - e.start();
             }
         }
-        i32::try_from(atop(held)).expect("a small map")
+        i64::try_from(atop(held)).expect("a small map")
     }
 
-    fn dused(vm: &Vmspace) -> i32 {
+    fn dused(vm: &Vmspace) -> i64 {
         vm.vm_dused.load(Mem::Relaxed)
     }
 
@@ -8241,6 +8244,25 @@ pub(crate) mod tests {
         uvmspace_free(vm);
     }
 
+    /// A count that passes 2^32 pages, as one program's segments can make it where the user's
+    /// addresses have 47 bits, is not taken for a small one. The C's `segsz_t` has 32 bits.
+    #[test]
+    fn a_data_size_past_32_bits_of_pages_is_whole() {
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, pages) = (0x10_0000_0000, (1usize << 32) + 4);
+        anon_at(map, va, ptoa(pages), RW, false);
+        assert_eq!(dused(&vm), pages as i64);
+        assert!(!data_limit_ok(1 << 30, PAGE_SIZE, dused(&vm)));
+        uvm_unmap(map, va, va + ptoa(pages - 4));
+        assert_eq!(dused(&vm), 4);
+        uvm_unmap(map, va, va + ptoa(pages));
+        assert_eq!(dused(&vm), 0);
+        sane(map);
+        uvmspace_free(vm);
+    }
+
     #[test]
     fn a_large_reservation_opens_up_to_the_data_limit() {
         // 64 GiB of private PROT_NONE cost nothing under a limit of 1 GiB; opened in parts of
@@ -8320,12 +8342,12 @@ pub(crate) mod tests {
         let kva = uvm_map_extract(map, va, 2 * PAGE_SIZE, UVM_EXTRACT_FIXPROT).expect("extract");
         assert_eq!(
             dused(&vm),
-            UVM_AMAP_CHUNK as i32,
+            UVM_AMAP_CHUNK as i64,
             "the chunk that got an amap"
         );
         sane(map);
         let again = uvm_map_extract(map, va, PAGE_SIZE, 0).expect("extract again");
-        assert_eq!(dused(&vm), UVM_AMAP_CHUNK as i32, "counted once");
+        assert_eq!(dused(&vm), UVM_AMAP_CHUNK as i64, "counted once");
         uvm_unmap(kmap, kva, kva + 2 * PAGE_SIZE);
         uvm_unmap(kmap, again, again + PAGE_SIZE);
         uvm_unmap(map, va, va + pages * PAGE_SIZE);

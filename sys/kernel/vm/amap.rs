@@ -2187,7 +2187,10 @@ pub(crate) mod tests {
         let before = amaps_out();
         for skip in 0..3 {
             for waitf in [M_NOWAIT, M_WAITOK] {
-                src.set_refs(2); // the entry that copies, and another's
+                {
+                    let _w = src.lock().write();
+                    src.set_refs(2); // the entry that copies, and another's
+                }
                 testutil::fail_pool_after("amapchunkpl", skip, 1);
                 let copy = amap_copy_from(&src, 0, slots, waitf);
                 testutil::fail_pool("amapchunkpl", 0);
