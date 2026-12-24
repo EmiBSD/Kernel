@@ -836,6 +836,28 @@ mod tests {
         assert_eq!(cached(), 64);
     }
 
+    /// A round asks the buffer cache for twice what it is to free, and what it writes counts as
+    /// given: the next one frees it.
+    #[test]
+    fn a_round_counts_what_the_cache_gives_and_what_it_writes() {
+        let g = bufcache_install(32 << 20, 2048);
+        uvmpd_tune();
+        assert_eq!(pageout_round(), 2 * ROUND); // nothing is short: the least there is
+        drop(g);
+
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        testpd::be_the_daemon(true);
+        while pageout_round() > 0 {}
+        let (vp, obj, pages) = dirty(1);
+        assert_eq!(pageout_round(), 1);
+        assert_eq!((vp.nwrites(), pages[0].has_owner()), (1, true));
+        assert_eq!(pageout_round(), 1);
+        assert!(!pages[0].has_owner());
+        testpd::be_the_daemon(false);
+        gone(vp, &obj);
+    }
+
     /// Row 1082: with the page daemon waiting too, whoever waits for memory takes clean buffers
     /// back itself after a second, and the daemon does before it says that all is lost.
     #[test]
@@ -1277,6 +1299,21 @@ mod tests {
         assert_eq!(gain(100, 0), both(14, 1));
         gone(vp, &obj);
         gone(their, &other);
+    }
+
+    /// Row 1085: what is written counts at once, so other files' dirty pages stay when it is
+    /// enough. It has to be more than is short, as in the C.
+    #[test]
+    fn a_scan_writes_no_more_files_than_it_needs() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        let files: Vec<_> = (0..4).map(|_| dirty(1)).collect();
+        assert_eq!(gain(1, 0), written(2));
+        let writes: Vec<_> = files.iter().map(|(vp, ..)| vp.nwrites()).collect();
+        assert_eq!(writes, [1, 1, 0, 0]);
+        for (vp, obj, _) in files {
+            gone(vp, &obj);
+        }
     }
 
     /// Row 1084: everybody else lets go of the file while the daemon writes to it, and the last
