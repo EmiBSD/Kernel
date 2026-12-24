@@ -745,3 +745,7 @@ metadata:
 - Mbufs "short of memory" in a test: `nmbclust_update(1)` around a call that asks for no new pool page, then the old limit and one `sbchecklowmem()` to clear its hysteresis flag; the test must hold a cluster, or nothing is over the limit.
 - A member added to `VfsTables` or to a table inside it (`NfsrvTables`, ...) moves `ufs`: `fs::subr`'s `the_ufs_tables_stay_where_they_were_without_msdosfs` fails outside the modules touched; run it with `nfsserver` on, record the growth and its reason there.
 - A mutant that survives may name two conditions of one `if`: mutate each apart (`!waited` and the room test of `send_in_order`); the one no test reaches is a missing test, the other may be redundant by now.
+- Mutants with one build: put `if crate::testutil::mu(n)` switches (an env var read once) in a throwaway copy of the tree, build the test binary once, copy it out, `git checkout` the tree, and run the binary with `MUT=n`; 35 mutants cost one compile and run in parallel.
+- `km::map_direct` in a test wants the page `PG_BUSY` and in no other view: a write "of a device" inside the pager's window needs another moment, or the page marked busy for the write.
+- A std test that locks for real and asserts between lock and unlock inside `thread::scope` hangs instead of failing: unlock first, or bound the other thread's wait.
+- `testfs::setup` holds the kernel lock on the test thread: a second thread that goes through `with_kernel_lock` waits for ever unless the first does `klock::release_all` around its wait (as a sleep would).
