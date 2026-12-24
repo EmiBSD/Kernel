@@ -2125,12 +2125,13 @@ mod tests {
         hal::user::UserPtr::<u8>::new(UB)
             .copyout_slice(&all[..LEG])
             .unwrap();
-        // What the write answers, what is left of it, and where the file's offset is.
+        // What the write answers, what is left of it, and where the file's offset is: the write
+        // is made there, whatever the uio says of it.
         let write = |at: Off| {
             fp.set_offset(at);
             crate::testutil::set_uiomove_served(1, 9);
             let mut iov = [iovs([LEG])[0]; N];
-            let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, at);
+            let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 2 * PIECE);
             let r = VnodeFileOps.write(&fp, &mut uio, 0);
             assert!(!any_locked());
             crate::testutil::set_uiomove_busy(0, 0);
