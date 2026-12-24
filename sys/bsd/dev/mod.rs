@@ -27,14 +27,12 @@
 //! `ic/`, `mii/`, `pci/`, `pv/`) are frozen until N10 in `sys/frozen/dev/`, in no crate
 //! (N9.0.4).
 
-pub mod acpi;
 #[forbid(unsafe_code)]
 pub mod cfdrivers;
 #[forbid(unsafe_code)]
 pub mod cons;
 #[forbid(unsafe_code)]
 pub mod consfile;
-pub mod fdt;
 pub mod gpio;
 pub mod i2c;
 pub mod ic;
@@ -45,7 +43,6 @@ pub mod midi_if;
 pub mod midivar;
 pub mod mii;
 pub mod pci;
-pub mod pv;
 pub mod rd;
 #[forbid(unsafe_code)]
 pub mod rnd;

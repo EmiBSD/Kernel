@@ -345,7 +345,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_prealloc_lowmem_ptps"
-native = ["KernelMapper::prealloc_lowmem_ptps", "sys/bsd/machine/pmap.rs::pmap_prealloc_lowmem_ptps"]
+native = ["KernelMapper::prealloc_lowmem_ptps"]
 kind = "renamed"
 
 [[module.fn]]

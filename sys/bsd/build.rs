@@ -29,15 +29,6 @@
 //!   `just dist-arm64` names a neutral `build@emibsd:/usr/src/sys`).
 //! - Bare-metal builds only: the per-architecture linker script. Host builds (tests,
 //!   `cargo check`, the `sys/arch/host` double) never link a kernel.
-//! - Every build: the per-architecture `option`s and device lines (`ARCH_OPTIONS`), what
-//!   `config(8)` reads from `arch/<arch>/conf/GENERIC` on top of the shared `conf/GENERIC`.
-//!   Their cargo feature (when they have one) says the code may be built; the cfg emitted
-//!   here says this target configures it. Host builds get every one, so the host tests cover
-//!   the code.
-//! - Every build: the per-architecture machine interfaces (`ARCH_MACHINE`), which the
-//!   machine-independent drivers that only some architectures' `files.<arch>` list are
-//!   written against. A bare-metal build of one of those architectures gets the cfg; host
-//!   builds get none, since the host double has none of these interfaces.
 
 use std::env;
 use std::path::Path;
@@ -83,57 +74,13 @@ fn date_string(epoch: i64) -> String {
     )
 }
 
-/// The `option`s and device lines only some architectures' GENERIC sets: (cargo feature,
-/// `None` for a line no feature gates; cfg emitted; the architectures whose GENERIC has it).
-/// - `bsd_machine_clock`: the machine's clock and timecounters are `bsd`'s drivers
-///   (amd64's `isa/clock.c`, lapic and tsc, with the ACPI timers), not the kernel's
-///   (arm64's agtimer(4) since N7.2b2b): the `bsd` side of the `ClockHardware` and
-///   `Timecounter` bridges (`kern/hal_bridges.rs`'s `BsdClockHardware`, `kern/kern_tc.rs`'s
-///   drivers' path, `sys/timetc.rs`'s `TcEntry` link and trait implementation), N7's U14a.
-/// - `bsd_machine_boot`: the machine's `boot(9)` is `bsd`'s machdep (amd64's until N10), not
-///   the kernel's (arm64's `kernel::base::boot` since N7.boot9): the `bsd` side of the
-///   `MachineBoot` bridge (`kern/hal_bridges.rs`'s `BsdMachineBoot` and its registration).
-const ARCH_OPTIONS: &[(Option<&str>, &str, &[&str])] = &[
-    (None, "bsd_machine_clock", &["amd64"]),
-    (None, "bsd_machine_boot", &["amd64"]),
-];
-
-/// The machine interfaces only some architectures have, and the drivers written against
-/// them (cfg emitted, the architectures that have it). (`machine_pci_chipset`, arm64's
-/// `struct machine_pci_chipset` table, went at N7.5d: the host bridges implement the
-/// kernel's `PciChipset`.) `machine_x86`: the x86 machine headers (`struct pic`, `intr_establish`, the inside of
-/// `struct bus_dma_tag` and its `_bus_dma*` functions, the direct map, `bios_memmap`) that
-/// the x86-only `dev/acpi/acpidmar.c` uses directly, and the idle hooks, `cpu_info`
-/// members and `monitor`/`mwait` of `dev/acpi/acpicpu_x86.c`, and the `BUS_DMA_24BIT`,
-/// `<machine/ioctl_fd.h>` and NVRAM of `dev/isa/isadma.c`, `fdc.c` and `fd.c` (M16a)
-/// (`sys/machine/x86.rs`).
-const ARCH_MACHINE: &[(&str, &[&str])] = &[("machine_x86", &["amd64"])];
-
-/// Emits each `ARCH_MACHINE` cfg whose architecture list holds `arch` (`None`: a host
-/// build, which gets none).
-fn arch_machine(arch: Option<&str>) {
-    for (cfg, arches) in ARCH_MACHINE {
-        println!("cargo:rustc-check-cfg=cfg({cfg})");
-        if arch.is_some_and(|a| arches.contains(&a)) {
-            println!("cargo:rustc-cfg={cfg}");
-        }
-    }
-}
-
-/// Emits each `ARCH_OPTIONS` cfg whose feature (if any) is on and whose architecture list
-/// holds `arch` (`None`: a host build, which gets them all).
-fn arch_options(arch: Option<&str>) {
-    for (feature, cfg, arches) in ARCH_OPTIONS {
-        println!("cargo:rustc-check-cfg=cfg({cfg})");
-        let on = feature.is_none_or(|f| {
-            let var = format!("CARGO_FEATURE_{}", f.to_uppercase());
-            env::var_os(&var).is_some()
-        });
-        if on && arch.is_none_or(|a| arches.contains(&a)) {
-            println!("cargo:rustc-cfg={cfg}");
-        }
-    }
-}
+/// The cfgs that said "amd64's" (`machine_x86`: the x86 machine interfaces; `bsd_machine_clock` and
+/// `bsd_machine_boot`: a machine whose clock and `boot(9)` are `bsd`'s, amd64's and the host
+/// double's). amd64's tree is in no crate since N9.0.4 (`sys/frozen/`), so nothing sets them;
+/// what is still written under them is dead text that goes with its file (`kern/hal_bridges.rs`
+/// and `kern/init_main.rs` at N9.14, `kern/selftest.rs` at N9.13, `dev/ipmi.rs` at N9.1), and they are declared
+/// for `unexpected_cfgs` until then.
+const NEVER_SET: [&str; 3] = ["machine_x86", "bsd_machine_clock", "bsd_machine_boot"];
 
 /// An environment variable the build depends on, `default` when unset or empty.
 fn input(name: &str, default: &str) -> String {
@@ -176,21 +123,20 @@ fn main() {
     newvers();
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    for cfg in NEVER_SET {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+    }
     if target_os != "none" {
-        arch_options(None);
-        arch_machine(None);
         return;
     }
     let arch = match env::var("CARGO_CFG_TARGET_ARCH")
         .unwrap_or_default()
         .as_str()
     {
-        "x86_64" => "amd64",
         "aarch64" => "arm64",
-        other => panic!("bsd: unsupported target_arch `{other}`; expected x86_64 or aarch64"),
+        "x86_64" => panic!("bsd: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/"),
+        other => panic!("bsd: unsupported target_arch `{other}`; expected aarch64"),
     };
-    arch_options(Some(arch));
-    arch_machine(Some(arch));
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let ld = format!("{manifest_dir}/arch/{arch}/conf/kernel.ld");
     println!("cargo:rustc-link-arg-bins=-T{ld}");

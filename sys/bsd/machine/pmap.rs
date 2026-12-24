@@ -182,14 +182,6 @@ pub fn pmap_bootstrap(params: &BootstrapParams) -> (Paddr, Vaddr) {
     (b.first_avail, b.virtual_avail)
 }
 
-/// `pmap_prealloc_lowmem_ptps` (amd64, after a boot by boot(8)): the PTPs that map the
-/// first 2 MB in the kernel pmap, taken from the low pages at `first_avail`; the next free
-/// page. The pages are the caller's (reserved in the boot memory map, below 4 GB).
-#[cfg(machine_x86)]
-pub fn pmap_prealloc_lowmem_ptps(first_avail: Paddr) -> Paddr {
-    mapper().prealloc_lowmem_ptps(first_avail)
-}
-
 /// `pmap_kernel()`: the kernel's pmap.
 pub fn pmap_kernel() -> &'static MachinePmap {
     hal::vm::pmap::kernel()

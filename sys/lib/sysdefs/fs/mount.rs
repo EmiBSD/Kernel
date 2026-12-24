@@ -151,7 +151,7 @@
 //!   through [`crate::abi_pod!`], the holes the C compiler leaves named (`_pad0`, ...), and
 //!   its `from_bytes` is `crate::user::pod_from_bytes` (LZ's three `read_unaligned` go); the
 //!   layout asserts came with them. `ntfs_args` and `fusefs_args` lose their `cfg`s here
-//!   (`option_ntfs`, `fuse`): a type costs nothing, and `bsd` builds their readers under
+//!   (ntfs, whose reader waits for N10 in `sys/frozen/ntfs/`, and `fuse`): a type costs nothing, and `bsd` builds their readers under
 //!   them.
 
 /// `struct bcachestats`: buffer cache statistics.
@@ -912,7 +912,7 @@ pub const MSDOSFSMNT_NOWIN95: i32 = 0x04;
 
 /// `struct ntfs_args`: arguments to mount ntfs filesystems. `fspec` is a user address. The
 /// hole after `mode` is named. Defined on every machine (a type costs nothing): `bsd`'s NTFS
-/// is built under `option_ntfs`.
+/// is in `sys/frozen/ntfs/` until N10.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NtfsArgs {
