@@ -163,7 +163,8 @@
 //!   were offered together is more than all the mbufs. From there a reader with nothing to read
 //!   gets one cluster of the data in sequence, copied into it, and the rest of what arrives is
 //!   dropped for the peer to send again ([`tcp_input_cut`]); a reader that reads always goes on,
-//!   but one that is stopped meanwhile may lose the connection once the peer has sent the same
+//!   but one that is stopped meanwhile, or whose connection still waits for accept(2) (it has no
+//!   reader and gets nothing from there on), may lose the connection once the peer has sent the same
 //!   data twelve times (8.5 minutes at least), where the C had taken it.
 //!   Nothing is sent when other sockets free the share: the reader's next read tells the peer,
 //!   or the peer's next probe finds the window open.
@@ -550,7 +551,9 @@ fn tcp_setup_ack<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, tiflags: u8, m: Option<&Mb
 /// What is left of the segment `s` for a user a quarter past their share of the mbuf memory
 /// (`Sockbuf::past_ceiling`; docs/OPENBSD_BUGS.md, row 1014): of data in sequence, one cluster
 /// for a reader with nothing to read, in a cluster of its own whatever it came in; of anything
-/// else, nothing, and none waits for a hole to be filled. The peer sends the rest again. Its ACK,
+/// else, nothing, and none waits for a hole to be filled. A connection that waits for accept(2)
+/// has no reader (`SS_NOFDREF`: no file) and takes nothing: no limit on open files bounds how many
+/// of them there are, and who fills them is not who pays. The peer sends the rest again. Its ACK,
 /// its window and its urgent pointer have their effect as ever, which is why this runs after the
 /// ACK's processing: a segment without its data would pass for a duplicate ACK there.
 ///
@@ -562,7 +565,8 @@ fn tcp_input_cut<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, s: &mut TcpInputState) {
     }
 
     let next = s.th.th_seq == tp.st.rcv_nxt;
-    let room = if next && tp.so.so_rcv.cc() == 0 {
+    let reader = !tp.so.has_state(SS_NOFDREF);
+    let room = if next && reader && tp.so.so_rcv.cc() == 0 {
         MCLBYTES as i32
     } else {
         0
@@ -5590,6 +5594,43 @@ mod tests {
             (8001, TCPS_CLOSE_WAIT, false)
         );
         assert_eq!(received(&so), bytes[2048..3000]);
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+    }
+
+    #[test]
+    fn past_the_ceiling_a_connection_that_waits_for_accept_takes_nothing() {
+        let (_g, _p) = testtcp::setup();
+        let (so, inp, d, rest) = past_ceiling(b"tiaw", 98, 64_052, 1);
+        // As `sonewconn` leaves it for accept(2).
+        so.st_set(SS_NOFDREF);
+        let bytes = pattern(100);
+        let seg = |flags, seq: usize, b: &[u8]| {
+            let th = peer_th(TH_ACK | flags, seq as u32, 1000, 65535);
+            deliver(from_peer(98, th, &[], b));
+            peek(&inp, |st| (st.rcv_nxt, st.t_state))
+        };
+        let before = sent(d);
+        let est = TCPS_ESTABLISHED;
+        assert_eq!(seg(TH_PUSH | TH_FIN, 5000, &bytes), (5000, est));
+        assert_eq!((so.so_rcv.cc(), so.so_rcv.mbcnt()), (0, 0));
+        assert_eq!(sent(d), before + 1, "asked for again");
+        // Accepted: the reader gets it when it comes again.
+        so.st_clear(SS_NOFDREF);
+        assert_eq!(seg(TH_PUSH | TH_FIN, 5000, &bytes), (5101, TCPS_CLOSE_WAIT));
+        assert_eq!(received(&so), bytes);
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+
+        // An end alone takes no memory: it is heard, accepted or not.
+        let (so, inp, _d, rest) = past_ceiling(b"tiax", 99, 64_053, 1);
+        so.st_set(SS_NOFDREF);
+        let th = peer_th(TH_ACK | TH_FIN, 5000, 1000, 65535);
+        deliver(from_peer(99, th, &[], &[]));
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_state)),
+            (5001, TCPS_CLOSE_WAIT)
+        );
         testtcp::close(so, inp);
         assert_eq!(rest(), 0);
     }
