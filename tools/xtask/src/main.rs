@@ -694,9 +694,12 @@ pub(crate) fn lz_flat(rel: &str) -> String {
 /// The native path of an LZ path, [`lz_flat`]'s inverse: LZ's `sys/lib/libsa/`,
 /// `sys/stand/efi/`, `sys/stand/boot/`, `sys/arch/<arch>/stand/efiboot/` and amd64's
 /// `sys/arch/amd64/stand/libsa/` are the loaders' `sys/boot/...`; LZ's `sys/lib/libkern/` and `sys/lib/libz/` stay (the leaf crates, grouped
-/// by purpose since, are found by hand as before); every other `sys/<x>` is the legacy tree's
-/// `sys/bsd/<x>`. A path outside `sys/` (LZ's justfile, `tools/`) is the same in both trees.
-pub(crate) fn native_of_lz(lz: &str) -> String {
+/// by purpose since, are found by hand as before); a file of the frozen tree is `sys/frozen/<x>`,
+/// where `is_file` finds it there, and so is any file of amd64's tree or of ntfs, which freeze
+/// whole, so a file new in LZ lands beside its siblings (N9.0.4); every other `sys/<x>` is the
+/// legacy tree's `sys/bsd/<x>`. A path outside `sys/` (LZ's justfile, `tools/`) is the same in
+/// both trees. `is_file` answers for a native path, relative to the root ([`in_tree`]).
+pub(crate) fn native_of_lz(lz: &str, is_file: &dyn Fn(&str) -> bool) -> String {
     for (native, home) in BOOT_HOMES {
         if let Some(rest) = lz.strip_prefix(home) {
             return format!("{native}{rest}");
@@ -716,7 +719,16 @@ pub(crate) fn native_of_lz(lz: &str) -> String {
     if rest.starts_with("lib/libkern/") || rest.starts_with("lib/libz/") {
         return lz.to_string();
     }
+    let frozen = format!("{FROZEN_DIR}{rest}");
+    if rest.starts_with("arch/amd64/") || rest.starts_with("ntfs/") || is_file(&frozen) {
+        return frozen;
+    }
     format!("sys/bsd/{rest}")
+}
+
+/// [`native_of_lz`]'s `is_file` over the working tree at `root`.
+pub(crate) fn in_tree(root: &Path) -> impl Fn(&str) -> bool + '_ {
+    move |rel| root.join(rel).is_file()
 }
 
 /// Files that are structure, not ports: never need a `ports.toml` entry. `rel` is a native or
@@ -829,6 +841,13 @@ mod tests {
 
     #[test]
     fn native_of_lz_is_lz_flat_inverse() {
+        // Of dev/, only these two are frozen here: the rest is the legacy tree's.
+        let is_file = |rel: &str| {
+            matches!(
+                rel,
+                "sys/frozen/dev/pci/pciide.rs" | "sys/frozen/machine/x86.rs"
+            )
+        };
         for (lz, native) in [
             ("sys/kern/kern_exec.rs", "sys/bsd/kern/kern_exec.rs"),
             ("sys/Cargo.toml", "sys/bsd/Cargo.toml"),
@@ -856,15 +875,29 @@ mod tests {
                 "sys/arch/amd64/stand/efiboot/main.rs",
                 "sys/boot/amd64/main.rs",
             ),
+            // The frozen tree: amd64's and ntfs's whole, a file of another directory where it is.
+            (
+                "sys/arch/amd64/amd64/pmap.rs",
+                "sys/frozen/arch/amd64/amd64/pmap.rs",
+            ),
+            (
+                "sys/arch/amd64/amd64/new_in_lz.S",
+                "sys/frozen/arch/amd64/amd64/new_in_lz.S",
+            ),
+            ("sys/ntfs/ntfs_subr.rs", "sys/frozen/ntfs/ntfs_subr.rs"),
+            ("sys/dev/pci/pciide.rs", "sys/frozen/dev/pci/pciide.rs"),
+            ("sys/machine/x86.rs", "sys/frozen/machine/x86.rs"),
+            ("sys/dev/pci/pciidereg.rs", "sys/bsd/dev/pci/pciidereg.rs"),
+            ("sys/machine/bus.rs", "sys/bsd/machine/bus.rs"),
             ("justfile", "justfile"),
             ("tools/xtask/src/main.rs", "tools/xtask/src/main.rs"),
         ] {
-            assert_eq!(native_of_lz(lz), native, "{lz}");
+            assert_eq!(native_of_lz(lz, &is_file), native, "{lz}");
             assert_eq!(lz_flat(native), lz, "{native}");
         }
         // The leaf crates stay where LZ has them (their groups are found by hand).
         assert_eq!(
-            native_of_lz("sys/lib/libkern/strlcpy.rs"),
+            native_of_lz("sys/lib/libkern/strlcpy.rs", &is_file),
             "sys/lib/libkern/strlcpy.rs"
         );
     }
@@ -874,6 +907,7 @@ mod tests {
         for rel in [
             "sys/bsd/machine/mod.rs",
             "sys/bsd/machine/cpu.rs",
+            "sys/frozen/machine/x86.rs",
             "sys/bsd/arch/host/alloc.rs",
             "sys/bsd/stand/bootarg.rs",
             "sys/boot/loader/cmd.rs",
@@ -888,6 +922,7 @@ mod tests {
             "sys/bsd/kern/kern_exec.rs",
             "sys/boot/libsa/open.rs",
             "sys/boot/arm64/efiboot.rs",
+            "sys/frozen/ntfs/ntfs_subr.rs",
         ] {
             assert!(!is_structural(rel), "{rel}");
         }

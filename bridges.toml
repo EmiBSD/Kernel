@@ -19,7 +19,8 @@
 # implementation over its legacy code before first use. A bridge carries no logic of its own.
 # A trait a crate receives as a value (`hal::vm::pmap::PhysPages`, `kernel::file::uio::UioMove`) is a
 # row only while `bsd` implements it; the row goes when a `kernel` module does, and the trait
-# stays as API (decision 39). N9 requires this file to hold no row.
+# stays as API (decision 39). N9 closes with the frozen rows alone (decision 74): the bridges of
+# amd64 and ntfs, whose implementations wait for N10 in sys/frozen/ (N9.0.4).
 #
 # Schema, one [[bridge]] per trait:
 #   trait   = the trait's name, a bare identifier (its crate and module in the comment above the row)
@@ -27,6 +28,8 @@
 #   paid_by = the milestone whose subsystem moves the implementation in and removes the row:
 #             "N2".."N10" only (`lz check` refuses a slice such as "N5.5b"); the slice that
 #             pays it, when one is meant, goes in the comment above the row
+#   frozen  = true on a row N10 pays, and on no other: nothing on arm64 registers through it,
+#             its implementations are in sys/frozen/, and the trait stays as API of hal or kernel
 # The comment above each row says what implements it today.
 
 # bsd: pool_init/pool_get/pool_put, pr_nout, pr_npages (RawPool::npages, N5.9f2: vfs.fuse's
@@ -162,6 +165,7 @@ paid_by = "N9"
 trait = "TlbCpus"
 for = ["sys/hal/arch/amd64/pmap/tlb.rs", "sys/hal/arch/amd64/pmap/backend.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: the machine's clock hardware (crate::machine::cpu's cpu_initclocks, cpu_startclock,
 # setstatclockrate, delay), implemented by sys/kern/hal_bridges.rs (BsdClockHardware), for
@@ -176,6 +180,7 @@ paid_by = "N10"
 trait = "ClockHardware"
 for = ["sys/kernel/time/clock.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: the machine's boot(9) (machdep's: the sync, the devices' power-down, the halt, power-off
 # or reset), implemented by sys/bsd/kern/hal_bridges.rs (BsdMachineBoot), for
@@ -189,6 +194,7 @@ paid_by = "N10"
 trait = "MachineBoot"
 for = ["sys/kernel/base/reboot.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: the hardware timecounters: the drivers' struct timecounter (sys/sys/timetc.rs:
 # acpitimer, acpihpet; agtimer(4)'s AgtimerTc until N7.2b2b), received by
@@ -203,6 +209,7 @@ paid_by = "N10"
 trait = "Timecounter"
 for = ["sys/kernel/time/tc.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: each CPU's interrupt clock, received by kernel::time::clockintr::clockintr_cpu_init.
 # N10 (U14): amd64's lapic (LAPIC_TIMER_INTRCLOCK); arm64: paid at N7.2b2b (the kernel's
@@ -213,6 +220,7 @@ paid_by = "N10"
 trait = "Intrclock"
 for = ["sys/kernel/time/clockintr.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: struct vops, the operations table of each bsd file system (ntfs
 # and its special-file table: statics of
@@ -235,6 +243,7 @@ paid_by = "N10"
 trait = "Vnops"
 for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: struct vfsops, the operations of each bsd file system type (vfsconflist[]'s entries,
 # kern/vfs_init.rs), implemented on bsd's Vfsops by sys/kern/vfs_vops.rs and held by the
@@ -255,6 +264,7 @@ paid_by = "N10"
 trait = "Vfs"
 for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/init.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: the device switch as the special files call it (cdevsw[]/bdevsw[] of machine::conf,
 # nchrdev, nblkdev, chrtoblk, iskmemdev, iszerodev), implemented by sys/sys/specdev.rs
@@ -403,6 +413,7 @@ paid_by = "N9"
 trait = "NetDriver"
 for = ["sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_var.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: what if.c asks of the internet protocols (netinet, netinet6): arpintr, ipintr and
 # ip6intr for if_netisr, tcp_input_mlist for if_input_process, ipv4_input/ipv6_input and
@@ -488,6 +499,7 @@ paid_by = "N9"
 trait = "MediaCallbacks"
 for = ["sys/kernel/net/if_media.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: the machine's cfdata[]/cfroots[]/mainbus_cd, its device_register, boothowto and rootvp
 # for the kernel's autoconfiguration (N7.1a), implemented by sys/kern/subr_autoconf.rs's
@@ -518,6 +530,7 @@ paid_by = "N9"
 trait = "DriverOps"
 for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N10"
+frozen = true
 
 # bsd: `impl UkcTables for UkcIoconf` in sys/machine/autoconf.rs, handed to user_config by
 # cpu_startup under `boot -c` (N7.1c): ioconf.c's cfdata[]/cfroots[]/pdevinit[] and names as
