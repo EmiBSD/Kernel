@@ -360,15 +360,12 @@ impl Charge {
     fn put(&mut self, own: Option<&UidCounts>, n: i64) {
         let r = self.reserved.min(n);
         self.reserved -= r;
-        let who = match &self.payer {
-            Some(p) => {
-                self.held_payer += n;
-                Some(&**p)
-            }
-            None => {
-                self.held += n;
-                own
-            }
+        let who = if let Some(p) = &self.payer {
+            self.held_payer += n;
+            Some(&**p)
+        } else {
+            self.held += n;
+            own
         };
         if let Some(c) = who
             && n != r
