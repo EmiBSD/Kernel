@@ -3071,6 +3071,9 @@ abi_steps := "--expect 'abi: 331 syscalls, 193 native' " + \
 # lock let go across VOP_WRITE) while its child madvise(MADV_DONTNEED)s and reads it back in a
 # loop; on tmpfs, then on the ramdisk's FFS root. Each round checks both resident set sizes are
 # not negative; the mapping and the file must hold the last round's pattern. MP, `{{smp}}`.
+# Then its `vnlock` mode on the FFS root: crossed reads, writes and appends between two mapped
+# files, a read against a rename of both, and msync(2) against ftruncate(2) (docs/OPENBSD_BUGS.md,
+# rows 1004, 1028 and 1050), any of which hung its processes for ever.
 smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }
@@ -3083,8 +3086,10 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--send-after 'RETURN for sh:' --send '\\n' " + \
     "--send-after '# ' --send 'mount_tmpfs tmpfs /tmp && mmapstress /tmp/m 1000 && echo mmap-tmpfs-$((40+2))\\n' " + \
     "--send-after 'mmap-tmpfs-42' --send 'mount -uw / && mmapstress /root/m 1000 && rm /root/m && echo mmap-ffs-$((40+2))\\n' " + \
+    "--send-after 'mmap-ffs-42' --send 'mmapstress vnlock /root 1000 && echo mmap-vnlock-$((40+2))\\n' " + \
     "--expect 'mmapstress: ok /tmp/m rounds=1000' --expect 'mmap-tmpfs-42' " + \
-    "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42'"
+    "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42' " + \
+    "--expect 'mmapstress: vnlock ok' --expect 'mmap-vnlock-42'"
 
 # M13: the date comes from the RTC. Each arch boots single user from the ramdisk (`-s`) and
 # ksh(1) compares `date +%s` right after boot with the host's clock ({host-ms}, hwopts.rs):
