@@ -2108,8 +2108,8 @@ pub(crate) mod races {
     use crate::fs::cache::cache_purge;
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::mount::{Mount, vfs_busy, vfs_rename_busy};
-    use crate::fs::namei::{FOLLOW, LOOKUP, NOFOLLOW, NiDirp};
-    use crate::fs::subr::vrele;
+    use crate::fs::namei::{Componentname, FOLLOW, ISDOTDOT, LOOKUP, NOFOLLOW, NiDirp, PDIRUNLOCK};
+    use crate::fs::subr::{vput, vrele};
     use crate::fs::syscalls::{
         dounmount, sys_chflags, sys_chmod, sys_link, sys_mkdir, sys_open, sys_rename, sys_rmdir,
         sys_unlink,
@@ -2117,7 +2117,7 @@ pub(crate) mod races {
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
     use crate::fs::vnops::{RdwrBuf, vn_rdwr};
-    use crate::fs::vops::{Cred, vop_getattr, vop_readdir, vop_unlock};
+    use crate::fs::vops::{Cred, vop_getattr, vop_lookup, vop_readdir, vop_unlock};
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
 
@@ -3089,6 +3089,51 @@ pub(crate) mod races {
         dounmount(mp, 0, p).unwrap();
         assert_eq!(Rmdir("/m").run(p, 0), Ok(()));
         w.tree();
+    }
+
+    /// A lookup of `..` in `dvp` by the file system, not the name cache.
+    fn dotdot_of(p: P, dvp: &'static Vnode<TestGlue>) -> Result<(), Errno> {
+        vn_lock(dvp, LK_EXCLUSIVE)?;
+        let mut cnp = Componentname::new(LOOKUP, ISDOTDOT, p, Cred::real(p.ucred()));
+        cnp.set_name_lit(b"..");
+        let mut up = None;
+        let r = vop_lookup(dvp, &mut up, &mut cnp);
+        if cnp.cn_flags & PDIRUNLOCK == 0 {
+            let _ = vop_unlock(dvp);
+        }
+        up.into_iter().for_each(vput);
+        r
+    }
+
+    /// The directory that a rename replaces cannot be emptied, by which time its name is the
+    /// source's: the rename is finished all the same, with one name and its links, and ends with
+    /// that error (row 1058). `broken` has the next truncate fail with `error`.
+    pub(crate) fn check_not_emptied(w: &World, error: Errno, broken: impl Fn()) {
+        let p = w.p;
+        for to in ["/d/b", "/e/b"] {
+            for c in ["/d", "/d/a", "/d/a/x", "/e", to].map(Mkdir) {
+                assert_eq!(c.run(p, 0), Ok(()));
+            }
+            let [source, old] = ["/d/a", to].map(|s| node(p, s, NOFOLLOW).unwrap());
+            broken();
+            assert_eq!(Rename("/d/a", to).run(p, 0), Err(error), "{to}");
+            assert!(node(p, "/d/a", NOFOLLOW).is_none(), "{to}: two names");
+            let now = node(p, to, NOFOLLOW).unwrap();
+            assert_eq!(now.addr(), source.addr(), "{to}");
+            assert_eq!(
+                dotdot_of(p, old),
+                Err(Errno::ENOENT),
+                "{to}: it has no parent"
+            );
+            for vp in [source, now, old] {
+                vrele(vp);
+            }
+            w.tree();
+            let x: &'static str = std::boxed::Box::leak(format!("{to}/x").into_boxed_str());
+            for path in [x, to, "/e", "/d"] {
+                assert_eq!(Rmdir(path).run(p, 0), Ok(()), "{path}");
+            }
+        }
     }
 
     /// A target whose `..` entries go round for ever, as a damaged disk's may, is `EINVAL`

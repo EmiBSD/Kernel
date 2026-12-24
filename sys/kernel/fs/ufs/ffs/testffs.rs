@@ -818,6 +818,12 @@ std::thread_local! {
     static DEVVP: Cell<Option<&'static Vnode<TestGlue>>> = const { Cell::new(None) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// What the next truncate answers instead of its work ([`fail_truncate`]).
+    static TRUNCATE: Cell<Option<Errno>> = const { Cell::new(None) };
+}
+
 /// The fixture's configuration entry: the kernel's ffs as `vfsconflist[]` has it (`"ffs"`,
 /// type 1, `struct ufs_args`).
 pub static TEST_FFS_CONF: Vfsconf<TestGlue> = Vfsconf::new(
@@ -1016,6 +1022,19 @@ pub fn root(mp: &'static Mount<TestGlue>) -> &'static Vnode<TestGlue> {
         Ok(vp) => vp,
         Err(e) => std::panic!("testffs: no root: {e:?}"),
     }
+}
+
+/// The next truncate of an inode fails with `e` and does nothing, as when an indirect block cannot
+/// be read.
+#[cfg(test)]
+pub fn fail_truncate(e: Errno) {
+    TRUNCATE.set(Some(e));
+}
+
+/// [`fail_truncate`]'s error, once.
+#[cfg(test)]
+pub(super) fn truncate_fails() -> Result<(), Errno> {
+    TRUNCATE.take().map_or(Ok(()), Err)
 }
 
 /// The disk's `d_strategy`: the buffer's bytes in or out of the image at `b_blkno`, then

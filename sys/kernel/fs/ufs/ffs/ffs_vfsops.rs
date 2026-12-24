@@ -1719,6 +1719,8 @@ impl<G: ProcGlue> Vfs<G> for Ffs<G> {
 impl<G: ProcGlue> InodeOps<G> for Ffs<G> {
     /// `iv_truncate`: `ffs_truncate`.
     fn truncate(&self, ip: &Inode<G>, off: Off, flags: i32, cred: Cred<'_>) -> Result<(), Errno> {
+        #[cfg(test)]
+        super::testffs::truncate_fails()?;
         ffs_truncate(ip, off, flags, cred)
     }
 

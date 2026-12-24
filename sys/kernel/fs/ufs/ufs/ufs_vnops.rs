@@ -74,10 +74,10 @@
 //! - `ufs_print`'s body is compiled under feature `debug` or `diagnostic`, as `VOP_PRINT`
 //!   calls it only then.
 //! - [`ufs_rename`] is safe against other threads, where the C's is not
-//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1030). The C locks the source with
-//!   the target locked, uses what `namei` found before it slept, and reads the `..` entries
-//!   above the target with nothing to keep them still; so another process's timing hangs the
-//!   machine, panics it ("lost dir entry") or takes a directory off the tree. Here:
+//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1030, 1058). The C locks the source
+//!   with the target locked, uses what `namei` found before it slept, and reads the `..`
+//!   entries above the target with nothing to keep them still; so another process's timing
+//!   hangs the machine, panics it ("lost dir entry") or takes a directory off the tree. Here:
 //!   - the target is let go first, and each step looks its name up again and holds one
 //!     directory and its child, the order of a lookup. A name that is another vnode's by then
 //!     makes the whole call again (`ERESTART`), step 1 undone; so does the source nfsd
@@ -91,6 +91,8 @@
 //!     and leaves both. What can still end step 3 is an I/O error, a mount(2) that makes the
 //!     file system read-only, or root's chown(2) of a plain file in a sticky directory;
 //!   - the root of a file system mounted in the source's directory is `EINVAL`;
+//!   - a directory that was replaced and cannot be emptied is the call's error, as in the C,
+//!     but with the rename done: the C takes the source's link back and leaves both names;
 //!   - a plain file whose old name is gone at step 3 is renamed all the same: the C answers
 //!     `ENOENT` for a rename that it did;
 //!   - a directory whose old entry is gone there (a damaged disk) is `EIO` and a line on the
@@ -1084,10 +1086,10 @@ pub fn ufs_rename<G: ProcGlue>(
             return Err(e);
         }
     };
-    if let Err(e) = rename_target(&ip, fdvp, fcnp, tdvp, tvp, tcnp, newparent) {
-        return rename_out(e, fdvp, fvp, &ip);
+    match rename_target(&ip, fdvp, fcnp, tdvp, tvp, tcnp, newparent) {
+        Ok(emptied) => rename_unlink(&ip, fdvp, fvp, fcnp, newparent).and(emptied),
+        Err(e) => rename_out(e, fdvp, fvp, &ip),
     }
-    rename_unlink(&ip, fdvp, fvp, fcnp, newparent)
 }
 
 /// The flags that keep a rename from replacing `tvp` in `tdvp`: `EPERM`.
@@ -1183,8 +1185,10 @@ fn rename_source<G: ProcGlue>(
 
 /// Step 2 of [`ufs_rename`]: the target's name is given to `ip`, `newparent` set when `ip` is a
 /// directory that gets a new parent. `tdvp` and `tvp`, unlocked, are released on every return.
-/// `Ok`: the source's directory `fdvp` is locked, and `ip` too when it is a directory, since
-/// before the first write, for step 3; an error leaves them unlocked.
+/// `Ok`: the name is written and step 3 must follow, the source's directory `fdvp` locked, and
+/// `ip` too when it is a directory, since before the first write; an error leaves them unlocked.
+/// The answer inside is that of emptying the directory that lost its name, for the rename to end
+/// with.
 fn rename_target<G: ProcGlue>(
     ip: &InodeRef<G>,
     fdvp: &'static Vnode<G>,
@@ -1193,7 +1197,7 @@ fn rename_target<G: ProcGlue>(
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
     newparent: Option<Ufsino>,
-) -> Result<(), Errno> {
+) -> Result<Result<(), Errno>, Errno> {
     let fvp = ip.itov();
     let source: &[&'static Vnode<G>] = if ip.dip_mode() & IFMT == IFDIR {
         &[fdvp, fvp]
@@ -1229,13 +1233,24 @@ fn rename_target<G: ProcGlue>(
         vput(tdvp);
         return Err(e);
     }
+    // Truncate inode. The only stuff left in the directory is "." and "..". The "." reference is
+    // inconsequential since we are quashing it. We have removed the "." reference and the
+    // reference in the parent directory, but there may be other hard links. The new name is
+    // written by now: whatever this answers, the old one goes.
+    let emptied = match tvp {
+        Some(t) if ip.dip_mode() & IFMT == IFDIR => {
+            let x = vtoi(t);
+            x.vtbl().truncate(&x, 0, IO_SYNC, tcnp.cn_cred)
+        }
+        _ => Ok(()),
+    };
     VN_KNOTE(tdvp, NOTE_WRITE);
     vput(tdvp);
     if let Some(t) = tvp {
         VN_KNOTE(t, NOTE_DELETE);
         vput(t);
     }
-    Ok(())
+    Ok(emptied)
 }
 
 /// Whether step 3 may remove the source's name, asked before anything of the target is written:
@@ -1283,7 +1298,8 @@ fn rename_checkpath<G: ProcGlue>(
 
 /// Step 2 of [`ufs_rename`] itself, `tdvp` and `tvp` locked before and after: if the target
 /// doesn't exist, link the target to the source. Otherwise, rewrite the target directory entry
-/// to reference the source inode and expunge the original entry's existence.
+/// to reference the source inode and expunge the original entry's existence. With an error the
+/// target's name is as it was.
 fn rename_enter<G: ProcGlue>(
     ip: &InodeRef<G>,
     tdvp: &'static Vnode<G>,
@@ -1371,12 +1387,6 @@ fn rename_enter<G: ProcGlue>(
             dp.i_effnlink.set(dp.i_effnlink.get() - 1);
         }
         x.i_effnlink.set(x.i_effnlink.get() - 1);
-        // Truncate inode. The only stuff left in the directory is "." and "..". The "."
-        // reference is inconsequential since we are quashing it. We have removed the "."
-        // reference and the reference in the parent directory, but there may be other hard
-        // links. The soft dependency code will arrange to do these operations after the
-        // parent directory entry has been deleted on disk, so when running with that code we
-        // avoid doing them now.
         if newparent.is_none() {
             dp.dip_set_nlink(dp.dip_nlink() - 1);
             dp.set_flag(IN_CHANGE);
@@ -1384,7 +1394,6 @@ fn rename_enter<G: ProcGlue>(
 
         x.dip_set_nlink(x.dip_nlink() - 1);
         x.set_flag(IN_CHANGE);
-        x.vtbl().truncate(&x, 0, IO_SYNC, tcnp.cn_cred)?;
     }
     Ok(())
 }
@@ -2721,6 +2730,7 @@ mod tests {
         races::check_busy(&w);
         races::check_mount_point(&w, Errno::EINVAL);
         races::check_cycle(&w, races::ufs_dotdot);
+        races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
         w.end();
         testffs::unmount_root(p, mp);
         newfs::check(&testffs::disk(), false);
