@@ -174,10 +174,11 @@
 //!   read the file whose lock the copy's thread holds, the two wait for each other for ever, as
 //!   in the C (docs/OPENBSD_BUGS.md, row 1080, open).
 //!
-//!   No vnode's lock is behind the other sleeps: the map's own lock, whose holders let it go before they flush, fault or detach an object
-//!   (`uvm_unmap_detach`, `vm_map_busy`); an amap's and an object's, which are never held
-//!   across a vnode operation (`uvn_io` lets go of the object); and a busy page of an anon or of
-//!   an aobj, busy only while it is filled from memory (there is no swap).
+//!   No vnode's lock is behind the other sleeps: the map's own lock, whose holders let it go
+//!   before they flush, fault or detach an object (`uvm_unmap_detach`, `vm_map_busy`); an
+//!   amap's and an object's, which are never held across a vnode operation (`uvn_io` lets go
+//!   of the object); and a busy page of an anon or of an aobj, busy only while it is filled
+//!   from memory (there is no swap).
 //!
 //!   Nor does it wait for memory: the only pages there are may be dirty ones of the vnode the
 //!   caller holds locked, which the page daemon cannot write until it lets go. It asks for a
