@@ -90,7 +90,8 @@
 //!     with nothing done, or waits for the call. The C asks when both names are on the disk,
 //!     and leaves both. What can still end step 3 is an I/O error, a mount(2) that makes the
 //!     file system read-only, or root's chown(2) of a plain file in a sticky directory;
-//!   - the root of a file system mounted in the source's directory is `EINVAL`;
+//!   - the root of a file system mounted in the source's directory is `EINVAL`, after what the C
+//!     asks of the target and of the source;
 //!   - a directory that was replaced and cannot be emptied is the call's error, as in the C,
 //!     but with the rename done: the C takes the source's link back and leaves both names;
 //!   - a plain file whose old name is gone at step 3 is renamed all the same: the C answers
@@ -211,7 +212,7 @@ use crate::fs::buf::{B_CLRBUF, B_ERROR, BufRef};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
-use crate::fs::lookup::{vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
+use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
 use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
@@ -1012,8 +1013,9 @@ pub fn ufs_rename<G: ProcGlue>(
         abortit!(Errno::EXDEV);
     }
     // The root of a mounted file system: its name is in the directory it covers, of another
-    // file system, and everything the target is in is below it.
-    if fmp != fdvp.mount().map(core::ptr::from_ref) {
+    // file system, and everything the target is in is below it. One of another type has no inode
+    // here; one of this type is refused after what the C asks first ([`rename_source`]).
+    if fmp != fdvp.mount().map(core::ptr::from_ref) && fvp.tag() != fdvp.tag() {
         abortit!(Errno::EINVAL);
     }
 
@@ -1119,9 +1121,12 @@ fn rename_source<G: ProcGlue>(
     tcnp: &mut Cn<'_, G>,
     taccess: Result<(), Errno>,
 ) -> Result<InodeRef<G>, Errno> {
-    // Neither "." nor ".." can be looked up again under its directory, and neither can be
-    // renamed: the checks are those of the directory itself, and end in EINVAL.
-    let dots = core::ptr::eq(fdvp, fvp)
+    // Neither "." nor "..", nor the root of a file system mounted there, can be looked up again
+    // under its directory, and none can be renamed: the checks are those of the source itself,
+    // and end in EINVAL.
+    let mounted = !opt_eq(fvp.mount(), fdvp.mount());
+    let dots = mounted
+        || core::ptr::eq(fdvp, fvp)
         || (fcnp.namelen() == 1 && fcnp.name() == b".")
         || fcnp.cn_flags & ISDOTDOT != 0;
     if dots {
@@ -1139,8 +1144,9 @@ fn rename_source<G: ProcGlue>(
         if ip.dip_nlink() as Nlink >= LINK_MAX {
             break 'checks Err(Errno::EMLINK);
         }
-        // With "..", the directory that names it is not locked, and may have been reclaimed.
-        let gone = fdvp.vtype() == VBAD;
+        // With "..", the directory that names it is not locked, and may have been reclaimed; a
+        // mounted root's is the other file system's.
+        let gone = mounted || fdvp.vtype() == VBAD;
         if ip.dip_flags() & (IMMUTABLE | APPEND) != 0
             || (!gone && vtoi(fdvp).dip_flags() & APPEND != 0)
         {

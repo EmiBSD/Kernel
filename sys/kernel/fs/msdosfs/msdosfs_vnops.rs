@@ -1097,15 +1097,16 @@ pub fn msdosfs_rename<G: ProcGlue>(
     {
         abortit!(Err(Errno::EXDEV));
     }
-    // The root of a mounted file system: its name is in the directory it covers, of another
-    // file system, and everything the target is in is below it.
-    if fmp != fdvp.mount().map(core::ptr::from_ref) {
-        abortit!(Err(Errno::EINVAL));
-    }
 
     // If source and dest are the same, do nothing.
     if tvp.is_some_and(|t| core::ptr::eq(t, fvp)) {
         abortit!(Ok(()));
+    }
+
+    // The root of a mounted file system: its name is in the directory it covers, of another
+    // file system, and everything the target is in is below it.
+    if fmp != fdvp.mount().map(core::ptr::from_ref) {
+        abortit!(Err(Errno::EINVAL));
     }
 
     // Let the target go: from here on nothing is locked but what each step locks. The rename

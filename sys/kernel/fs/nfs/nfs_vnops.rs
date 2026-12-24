@@ -93,6 +93,9 @@
 //!   could not lock the directory again gives the vnode back, where the C's after a hit does
 //!   not. The parent that a rename's target `..` names is waited for with the directory
 //!   unlocked too ([`lookup_dotdot`]; row 1032).
+//! - `nfs_rename` of the root of a file system mounted in a directory of this one is `EINVAL`:
+//!   the C sends the server the names, with the handle of a directory that may be of another
+//!   file system (row 1020).
 //! - The C's `#if 0` `vprint` in `nfs_flush` stays a comment.
 //! - `nfs_print` prints under feature `debug` or `diagnostic`; the C's third condition,
 //!   `VFSLCKDEBUG`, has no feature here. The `DIAGNOSTIC` checks and `printf`s are behind
@@ -2171,6 +2174,10 @@ pub fn nfs_rename<G: ProcGlue>(
     // Check for cross-device rename
     let error = if !same(fvp, tdvp) || tvp.is_some_and(|t| !same(fvp, t)) {
         Err(Errno::EXDEV)
+    } else if !same(fvp, fdvp) {
+        // The root of a mounted file system: the directory that has its name is of this one,
+        // the target's may have no node here.
+        Err(Errno::EINVAL)
     } else {
         // If the tvp exists and is in use, sillyrename it before doing the rename of the new
         // file over it.
@@ -4566,6 +4573,7 @@ mod tests {
     use crate::fs::nfs::nfs_subs::nfs_vfs_init;
     use crate::fs::nfs::nfsproto::{NFDIR, NFLNK, NFREG};
     use crate::fs::nfs::testnfs::{self as tn, Out};
+    use crate::fs::subr::insmntque;
     use crate::fs::testfs::{lock_pairs, watch_locks};
     use crate::net::mbuf::MBUFPL;
     use sysdefs::net::socket::SOCK_DGRAM;
@@ -5958,6 +5966,21 @@ mod tests {
             assert_eq!((from, xstr(a, o).0), (b"a".to_vec(), b"b".to_vec()));
             (Errno::ENOENT as u32, [wcc(), wcc()].concat())
         });
+        // The root of a file system mounted in a directory of this one is refused before a node
+        // is looked for in it (docs/OPENBSD_BUGS.md, row 1020): the directory is told to be of
+        // another mount.
+        let mp = dvp.mount();
+        for vp in [dvp, fvp, fvp] {
+            vref(vp);
+        }
+        let _ = vn_lock(fvp, LK_EXCLUSIVE);
+        insmntque(dvp, None);
+        let mut fc = cn(&nt, DELETE, crate::fs::namei::HASBUF, b"a");
+        let mut tc = cn(&nt, RENAME, crate::fs::namei::HASBUF, b"b");
+        let r = nfs_rename(dvp, fvp, &mut fc, fvp, None, &mut tc);
+        insmntque(dvp, mp);
+        assert_eq!(r, Err(Errno::EINVAL));
+
         let mut fc = cn(&nt, DELETE, crate::fs::namei::HASBUF, b"a");
         let mut tc = cn(&nt, RENAME, crate::fs::namei::HASBUF, b"b");
         let uses = dvp.usecount();

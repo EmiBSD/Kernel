@@ -2108,8 +2108,11 @@ pub(crate) mod races {
     use crate::fs::cache::cache_purge;
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::mount::{Mount, vfs_busy, vfs_rename_busy};
-    use crate::fs::namei::{Componentname, FOLLOW, ISDOTDOT, LOOKUP, NOFOLLOW, NiDirp, PDIRUNLOCK};
-    use crate::fs::subr::{vput, vrele};
+    use crate::fs::namei::{
+        Componentname, DELETE, FOLLOW, ISDOTDOT, LOCKLEAF, LOCKPARENT, LOOKUP, NOCACHE, NOFOLLOW,
+        NiDirp, PDIRUNLOCK, RENAME, SAVESTART, WANTPARENT,
+    };
+    use crate::fs::subr::{insmntque, vput, vref, vrele};
     use crate::fs::syscalls::{
         dounmount, sys_chflags, sys_chmod, sys_link, sys_mkdir, sys_open, sys_rename, sys_rmdir,
         sys_unlink,
@@ -2117,7 +2120,7 @@ pub(crate) mod races {
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
     use crate::fs::vnops::{RdwrBuf, vn_rdwr};
-    use crate::fs::vops::{Cred, vop_getattr, vop_lookup, vop_readdir, vop_unlock};
+    use crate::fs::vops::{Cred, vop_getattr, vop_lookup, vop_readdir, vop_rename, vop_unlock};
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
 
@@ -3085,10 +3088,68 @@ pub(crate) mod races {
         assert_eq!(Mkdir("/m").run(p, 0), Ok(()));
         let mp = mount_on(node(p, "/m", NOFOLLOW).unwrap());
         assert_eq!(Rename("/m", "/m/a/x").run(p, 0), Err(error));
+        // One of its directory's own type: what the C asks of the target and of the source comes
+        // first.
+        if error == Errno::EINVAL && w.base.is_some() {
+            for c in [
+                Mkdir("/d"),
+                Mkdir("/d/r"),
+                Mkdir("/e"),
+                Mkdir("/e/t"),
+                Mkdir("/e/u"),
+                Immutable("/e/u"),
+            ] {
+                assert_eq!(c.run(p, 0), Ok(()));
+            }
+            for (to, want) in [("/e/t", error), ("/e/u", Errno::EPERM), ("/e/new", error)] {
+                assert_eq!(rename_mounted(w, mp, "/d/r", to), Err(want), "{to}");
+            }
+            assert_eq!(Immutable("/d/r").run(p, 0), Ok(()));
+            let got = rename_mounted(w, mp, "/d/r", "/e/t");
+            assert_eq!(got, Err(Errno::EPERM));
+            for path in ["/d/r", "/e/u"] {
+                assert_eq!(sys_chflags(p, up(0, path.as_bytes()), 0), Ok(()));
+            }
+            // Everything as it was: rmdir refuses one that is gone or whose links are not two.
+            for path in ["/d/r", "/d", "/e/t", "/e/u", "/e"] {
+                assert_eq!(Rmdir(path).run(p, 0), Ok(()));
+            }
+        }
         vfs_busy(mp, VB_WRITE | VB_WAIT).unwrap();
         dounmount(mp, 0, p).unwrap();
         assert_eq!(Rmdir("/m").run(p, 0), Ok(()));
         w.tree();
+    }
+
+    /// `rename(from, to)` as if `from` were the root of a file system mounted there, of the type of
+    /// the directory that has its name: that directory, once the names are found, is told to be of
+    /// `mp`.
+    fn rename_mounted(
+        w: &World,
+        mp: &'static Mount<TestGlue>,
+        from: &'static str,
+        to: &'static str,
+    ) -> Result<(), Errno> {
+        let find = |op, flags, path: &'static str| {
+            let path = NiDirp::Sys(path.as_bytes());
+            let mut nd = ndinit(op, flags | SAVESTART, path, w.p);
+            namei(&mut nd).unwrap();
+            nd
+        };
+        let mut f = find(DELETE, WANTPARENT, from);
+        let mut t = find(RENAME, LOCKPARENT | LOCKLEAF | NOCACHE, to);
+        let (dir, vp) = (f.ni_dvp.unwrap(), f.ni_vp.unwrap());
+        vref(dir);
+        insmntque(dir, Some(mp));
+        let tdvp = t.ni_dvp.unwrap();
+        let r = vop_rename(dir, vp, &mut f.ni_cnd, tdvp, t.ni_vp, &mut t.ni_cnd);
+        insmntque(dir, Some(w.mp));
+        vrele(dir);
+        for nd in [&mut f, &mut t] {
+            vrele(nd.ni_startdir.unwrap());
+            drop(nd.ni_cnd.take_pnbuf());
+        }
+        r
     }
 
     /// A lookup of `..` in `dvp` by the file system, not the name cache.

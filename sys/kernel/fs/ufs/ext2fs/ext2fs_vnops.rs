@@ -157,7 +157,7 @@ use crate::file::{FileGlue, LockOwner};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
-use crate::fs::lookup::{vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
+use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
 use crate::fs::namei::{ISDOTDOT, SAVESTART};
 use crate::fs::subr::{vaccess, vflushbuf, vgone, vput, vref, vrele};
@@ -683,8 +683,9 @@ pub fn ext2fs_rename<G: ProcGlue>(
         abortit!(Errno::EXDEV);
     }
     // The root of a mounted file system: its name is in the directory it covers, of another
-    // file system, and everything the target is in is below it.
-    if fmp != fdvp.mount().map(core::ptr::from_ref) {
+    // file system, and everything the target is in is below it. One of another type has no inode
+    // here; one of this type is refused after what the C asks first ([`rename_source`]).
+    if fmp != fdvp.mount().map(core::ptr::from_ref) && fvp.tag() != fdvp.tag() {
         abortit!(Errno::EINVAL);
     }
 
@@ -784,9 +785,12 @@ fn rename_source<G: ProcGlue>(
     tcnp: &mut Cn<'_, G>,
     taccess: Result<(), Errno>,
 ) -> Result<InodeRef<G>, Errno> {
-    // Neither "." nor ".." can be looked up again under its directory, and neither can be
-    // renamed: the checks are those of the directory itself, and end in EINVAL.
-    let dots = core::ptr::eq(fdvp, fvp)
+    // Neither "." nor "..", nor the root of a file system mounted there, can be looked up again
+    // under its directory, and none can be renamed: the checks are those of the source itself,
+    // and end in EINVAL.
+    let mounted = !opt_eq(fvp.mount(), fdvp.mount());
+    let dots = mounted
+        || core::ptr::eq(fdvp, fvp)
         || (fcnp.namelen() == 1 && fcnp.name() == b".")
         || fcnp.cn_flags & ISDOTDOT != 0;
     if dots {
@@ -804,8 +808,9 @@ fn rename_source<G: ProcGlue>(
         if Nlink::from(ip.i_e2din().i_e2fs_nlink()) >= LINK_MAX {
             break 'checks Err(Errno::EMLINK);
         }
-        // With "..", the directory that names it is not locked, and may have been reclaimed.
-        let gone = fdvp.vtype() == VBAD;
+        // With "..", the directory that names it is not locked, and may have been reclaimed; a
+        // mounted root's is the other file system's.
+        let gone = mounted || fdvp.vtype() == VBAD;
         if ip.i_e2din().i_e2fs_flags() & (EXT2_IMMUTABLE | EXT2_APPEND) != 0
             || (!gone && vtoi(fdvp).i_e2din().i_e2fs_flags() & EXT2_APPEND != 0)
         {
