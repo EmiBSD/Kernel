@@ -745,3 +745,7 @@ metadata:
 - A TCP window kept open "a little" needs three segments: after the window scale's rounding the peer sends two, and two read are what `tcp_output` announces at once; with two the drain stops without a timer (mutant 26 of N9.PRE.5).
 - TCP's receive window is never taken back: a limit on what is taken leaves `rcv_wnd` as the C computes it and drops the payload alone, after the ACK's processing (before it, a segment of length 0 counts as a duplicate ACK). Two ends that both refuse and answer never fall silent. (N9.PRE.5)
 - `tcp_input`'s dodata reads the FIN again from `th.th_flags`: clearing it in `tiflags` alone is not enough. (N9.PRE.5)
+- State that must be put back if a copy fails is changed (and its old value taken) after the last sleep before the copy, not at the top of the loop: nfs_write recorded the size before two waits, and put an old one back over what a server's reply had said meanwhile.
+- A count that goes with an entry on the disk (a link count) is lowered after the entry's write has succeeded, never before: with the C's order an error leaves the name and takes the link.
+- A timer's two ends (who arms it, who measures when it fires) read one function (`tcp_maxidle`), not two formulas: the C's differed by a variable, 16 hours for 10 minutes.
+- A silence measured by "any segment" never ends against a peer that answers; what bounds a closed connection is the time without progress (`t_rcvacktime`).
