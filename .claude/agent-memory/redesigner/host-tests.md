@@ -788,3 +788,5 @@ metadata:
 - `#[should_panic]` sees the message and not what was done before it: where the order matters use `catch_unwind` and look at the state after. (N9.PRE.7)
 - A host test that builds a state by hand (`uvn_attach`, dirty, `detach`) shows what the code does in it, not that the system gets there. Before a hang becomes a row, look for who makes the state in every caller, and run the smoke with the fix off: this one ended, since `uvm_mmapfile` keeps the state from arising. (N9.PRE.7)
 - A smoke that needs memory from the page daemon asks for pages of a sparse file, which wait for it. Anonymous memory with no swap ends the process ("Killed") when no page is free at that moment. (N9.PRE.7)
+- A double's one-shot hook (`during_write`) that has to act at the n-th call: a named fn over a `&'static [..]` of turns whose closure calls that fn again (`refuse_in_turn`). A generic closure that registers itself has no finite type. (N9.PRE.7)
+- When a last try is added before something is thrown away, its own answer needs a test too: the mutant that ignored it passed until the second put answered a different kind of error than the first. (N9.PRE.7)
