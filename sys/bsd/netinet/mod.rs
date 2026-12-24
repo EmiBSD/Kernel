@@ -32,19 +32,12 @@ pub use sysdefs::netinet::ip;
 pub use sysdefs::netinet::tcp;
 pub use sysdefs::netinet::udp_var;
 
-pub mod icmp6;
 #[forbid(unsafe_code)]
 pub mod icmp_var;
-pub mod if_ether;
-pub mod igmp;
-#[forbid(unsafe_code)]
-pub mod igmp_var;
 pub mod in_;
 pub mod in_pcb;
-pub mod in_var;
 #[forbid(unsafe_code)]
 pub mod ip6;
 pub mod ip_icmp;
-pub mod ip_input;
 pub mod ip_var;
 /* </CODE> */

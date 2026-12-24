@@ -23,8 +23,6 @@
 //! that the corresponding `.c` file implements live in that file's module (`kern/`), as `impl`
 //! blocks on the types defined here.
 
-#[forbid(unsafe_code)]
-pub mod _time;
 pub use ::kernel::proc::acct;
 pub use ::sysdefs::dev::ataio;
 pub mod buf;
@@ -41,15 +39,12 @@ pub mod disklabel;
 pub mod dkio;
 pub use sysdefs::base::endian;
 pub use sysdefs::base::errno;
-pub mod evcount;
 #[forbid(unsafe_code)]
 pub mod event;
 #[forbid(unsafe_code)]
 pub mod eventvar;
-pub use sysdefs::proc::exec_elf;
-#[forbid(unsafe_code)]
-pub mod extent;
 pub use sysdefs::file::fcntl;
+pub use sysdefs::proc::exec_elf;
 #[forbid(unsafe_code)]
 pub mod file;
 #[forbid(unsafe_code)]
@@ -62,10 +57,6 @@ pub use sysdefs::dev::intrmap;
 pub mod ioctl;
 pub use sysdefs::base::kernel;
 pub use sysdefs::base::limits;
-#[forbid(unsafe_code)]
-pub mod lock;
-#[forbid(unsafe_code)]
-pub mod lockf;
 pub mod malloc;
 pub mod mbuf;
 pub use sysdefs::vm::mman;
@@ -88,7 +79,6 @@ pub mod proc;
 pub mod queue;
 pub use sysdefs::proc::reboot;
 pub mod refcnt;
-pub mod resource;
 pub mod resourcevar;
 pub mod rwlock;
 pub mod sched;
@@ -96,7 +86,6 @@ pub use ::sysdefs::dev::scsiio;
 pub use sysdefs::file::select;
 #[forbid(unsafe_code)]
 pub mod selinfo;
-pub mod sensors;
 pub use sysdefs::sig::siginfo;
 #[forbid(unsafe_code)]
 pub mod sigio;
@@ -138,8 +127,6 @@ pub mod ttycom;
 #[forbid(unsafe_code)]
 pub mod ttydefaults;
 pub use sysdefs::base::types;
-#[forbid(unsafe_code)]
-pub mod ucred;
 
 #[forbid(unsafe_code)]
 pub mod uio;

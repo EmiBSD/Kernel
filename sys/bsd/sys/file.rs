@@ -78,9 +78,9 @@ use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
 use crate::sys::stat::Stat;
 use crate::sys::types::Off;
-use crate::sys::ucred::Ucred;
 use crate::sys::uio::Uio;
 use crate::sys::vnode::Vnode;
+use kernel::proc::cred::Ucred;
 
 /// `struct file` of `bsd`'s descriptors.
 pub type File = kernel::file::File<BsdFileGlue>;

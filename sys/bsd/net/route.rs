@@ -178,9 +178,9 @@ use kernel::net::proto::SockaddrView;
 
 use crate::kern::subr_prf::{db_printf, panic};
 use crate::net::if_::net_held;
-use crate::netinet6::in6::In6Addr;
 use crate::sys::errno::Errno;
 use crate::sys::types::SaFamily;
+use sysdefs::netinet6::in6::In6Addr;
 
 pub use kernel::net::route::{
     LABELID_MAX, RT_RESOLVE, RTCOUNTERS, RTGENERATION, RTS_BADREDIRECT, RTS_DYNAMIC, RTS_NCOUNTERS,

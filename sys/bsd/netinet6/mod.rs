@@ -30,10 +30,9 @@
 //! re-exports, for `bsd`'s importers (docs/SCAFFOLDING.md).
 
 pub use kernel::netinet6::{mld6_var, nd6_nbr};
+pub use sysdefs::netinet6::in6;
 
-pub mod in6;
 pub mod in6_pcb;
 pub mod in6_var;
-pub mod mld6;
 pub mod nd6;
 /* </CODE> */

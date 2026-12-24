@@ -1411,7 +1411,7 @@ mod tests {
         assert_eq!(
             spec_fsync(&mut VopFsyncArgs {
                 a_vp: vp,
-                a_cred: crate::sys::ucred::NOCRED,
+                a_cred: kernel::fs::vops::Cred::NOCRED,
                 a_waitfor: 0,
                 a_p: p,
             }),

@@ -840,7 +840,7 @@ mod tests {
                 .set_limit(kernel::proc::resource::PlimitRef::new(limits)),
         );
         // The record locks' pools (init_main's lf_init).
-        crate::sys::lockf::lf_init();
+        kernel::fs::lockf::lf_init();
         let mp = vfs_mount_alloc(None, tmpfs_conf());
         let mut data = args(1 << 20, 0, 0, 0o755);
         let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(b"/"), p);

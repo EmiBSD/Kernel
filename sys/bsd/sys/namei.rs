@@ -70,7 +70,7 @@
 
 use crate::kern::kern_descrip::VFS_TABLES;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::sys::ucred::Ucred;
+use kernel::proc::cred::Ucred;
 
 pub use crate::sys::fcntl::AT_FDCWD;
 pub use kernel::fs::cache::{

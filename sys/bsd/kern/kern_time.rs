@@ -84,12 +84,10 @@ use crate::kern::kern_clock::hardclock_period;
 use crate::kern::kern_clockintr::clockrequest_advance;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_sig::prsignal;
-use crate::kern::kern_tc::nanouptime;
 use crate::kern::kern_timeout::{timeout_abs_ts, timeout_del};
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, curcpu, curproc, need_resched};
 use crate::machine::intr::IPL_CLOCK;
-use crate::sys::_time::Itimerspec;
 use crate::sys::clockintr::Clockrequest;
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
@@ -109,6 +107,8 @@ use crate::sys::time::{
 use crate::sys::types::{Register, Time};
 use hal::cpu::clock::ClockFrame;
 use hal::user::UserPtr;
+use kernel::time::Itimerspec;
+use kernel::time::tc::nanouptime;
 
 /// `itimer_mtx`: the virtual and profiling interval timers.
 pub static ITIMER_MTX: Mutex = Mutex::new(IPL_CLOCK);

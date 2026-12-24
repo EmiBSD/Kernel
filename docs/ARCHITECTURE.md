@@ -1270,7 +1270,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `mp_*` globals and the x86 attach arguments through the `machine::mpconfig` contract
   (`<machine/mpconfig.h>`; `struct mp_bus`/`struct mp_intr_map` are defined there because
   the generic drivers build them, the MP-spec and I/O APIC constants are associated
-  constants), which arm64 and the host double implement as a machine without I/O APICs.
+  constants), frozen with them (`sys/frozen/machine/mpconfig.rs`, N9.0.5): nothing on arm64
+  or the host reaches it.
 - The kernel lock (M11a, audited in M11e). M11a took it around everything ported against one
   CPU, OpenBSD's own way of bringing code under MP. M11e audited every `MULTIPROCESSOR` site
   and every `KERNEL_LOCK` the port had kept as a comment, module by module, and now the lock

@@ -93,13 +93,13 @@ pub(crate) mod tests {
     use crate::sys::mount::{MNT_UNMOUNT, Mount, VB_NOWAIT, VB_READ, mountlist_insert_tail};
     use crate::sys::proc::Proc;
     use crate::sys::types::{Mode, Uid};
-    use crate::sys::ucred::Ucred;
     use crate::sys::vnode::{
         FORCECLOSE, MAXVNODES, NUMVNODES, VBAD, VBIOONFREELIST, VDIR, VEXEC, VNON, VREAD, VREG,
         VT_NON, VWRITE, Vattr, Vnode, VnodeKind, checkalias, getnewvnode, insmntque, vaccess,
         vattr_null, vdrop, vflush, vfs_busy, vfs_getnewfsid, vfs_getvfs, vfs_isbusy,
         vfs_mount_alloc, vfs_unbusy, vgone, vhold, vput, vref, vrele,
     };
+    use kernel::proc::cred::Ucred;
 
     /// `testfs`: the file system the vfs tests mount as root.
     pub(crate) mod testfs {
@@ -115,7 +115,6 @@ pub(crate) mod tests {
         use crate::kern::vfs_vops::{VOP_UNLOCK, vop_generic_abortop};
         use crate::sys::dirent::{DT_DIR, DT_LNK, DT_REG, Dirent, dirent_recsize};
         use crate::sys::errno::Errno;
-        use crate::sys::lock::{LK_EXCLUSIVE, LK_NOWAIT};
         use crate::sys::mount::mountlist_insert_tail;
         use crate::sys::mount::{MNT_LOCAL, MNT_ROOTFS, Mount, VFS_ROOT, Vfsconf, Vfsops};
         use crate::sys::namei::{
@@ -123,6 +122,7 @@ pub(crate) mod tests {
         };
         use crate::sys::namei::{cache_enter, cache_lookup};
         use crate::sys::proc::Proc;
+        use crate::sys::rwlock::{RW_NOSLEEP as LK_NOWAIT, RW_WRITE as LK_EXCLUSIVE};
         use crate::sys::vnode::vn_lock;
         use crate::sys::vnode::{
             VDIR, VLNK, VREG, VROOT, VT_TMPFS, Vnode, VopAccessArgs, VopGetattrArgs,
@@ -1006,7 +1006,7 @@ pub(crate) mod tests {
         use super::*;
         use crate::sys::mount::ExportArgs;
         use crate::sys::syslimits::NGROUPS_MAX;
-        use crate::sys::ucred::Xucred;
+        use sysdefs::fs::mount::Xucred;
 
         /// Where `args` puts the address and the mask in the host double's user memory
         /// (`USER_BASE + 0x3_0000`, above every other test's buffers).

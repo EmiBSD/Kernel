@@ -352,8 +352,8 @@ mod tests {
     use crate::sys::syslimits::NGROUPS_MAX;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
     use crate::sys::types::{Gid, Uid};
-    use crate::sys::ucred::Xucred;
-    use crate::sys::ucred::{CredRef, Ucred};
+    use kernel::proc::cred::{CredRef, Ucred};
+    use sysdefs::fs::mount::Xucred;
 
     /// Real memory and the process pools and hashes.
     fn setup() -> MutexGuard<'static, ()> {

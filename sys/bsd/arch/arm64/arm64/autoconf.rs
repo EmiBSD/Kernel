@@ -64,13 +64,15 @@ use crate::machine::intr::{spl0, splhigh};
 use crate::net::if_::IFNETLIST;
 #[cfg(feature = "nfsclient")]
 use crate::net::if_types::IFT_ETHER;
-#[cfg(feature = "nfsclient")]
-use crate::netinet::if_ether::{ETHER_ADDR_LEN, arpcom_of};
 use crate::sys::device::{Device, Nam2blk};
 use crate::unported;
 use kernel::dev::device::Aux;
 #[cfg(feature = "nfsclient")]
 use kernel::dev::disk::parsedisk;
+#[cfg(feature = "nfsclient")]
+use kernel::net::if_ethersubr::arpcom_of;
+#[cfg(feature = "nfsclient")]
+use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 
 /// `bootmac`: the MAC address the machine booted from over the network, the device tree's
 /// `openbsd,bootmac` (efiboot's, after a PXE boot; `None` otherwise).

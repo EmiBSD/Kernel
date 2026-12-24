@@ -11904,12 +11904,6 @@ adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvme
 notes = "N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): kern.file, the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; adapted, not redesigned, until kern.file moves (N5/N6): its unsafe blocks (three at N4.6b: the bound address mbuf viewed as a slice, in_pcb_iterator and its abort; two since N6.4c1, DISKLIST's insert and remove, the pcb's gone with the kernel's pcb) keep the file from the forbid a redesigned bsd module needs (lz check, ZERO_UNSAFE section 5); N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
-rust = "sys/bsd/kern/kern_tc.rs"
-lz = ["sys/kern/kern_tc.rs"]
-status = "redesigned"
-notes = "N4.8a: the timecounters are kernel::time::tc's; this path re-exports the readers and setters, keeps tc_init/tc_reset_quality/tc_set_frequency for the drivers' struct timecounter (a fixed table of TcEntry records) and sysctl_tc with kern_sysctl.c's arguments, 0 unsafe (LZ 7), forbid on its mod line; N7 (U14a): the drivers' path (ENTRIES, tc_init, tc_reset_quality, tc_set_frequency) compiled for amd64 and the host only, as its drivers"
-
-[[module]]
 rust = "sys/bsd/kern/kern_time.rs"
 lz = ["sys/kern/kern_time.rs"]
 status = "adapted"
@@ -12619,31 +12613,11 @@ adapted_by = ["sys/lib/sysdefs/net/if_arp.rs"]
 notes = "N6.4b: a re-export of hal::sys::net_if_arp, where LZ's net/if_arp.h constants and struct arphdr moved whole, for bsd's importers"
 
 [[module]]
-rust = "sys/bsd/net/if_dl.rs"
-lz = ["sys/net/if_dl.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/net/if_.rs"]
-
-[[module]]
-rust = "sys/bsd/net/if_ethersubr.rs"
-lz = ["sys/net/if_ethersubr.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/nd6_nbr.rs", "sys/hal/sync/netlock.rs"]
-notes = "N6.3c2: a re-export of kernel::net::if_ethersubr with three adapters: the drivers' raw ether_ioctl (its one unsafe, the request's bytes the kernel reads), the parked-mbuf ether_input of the tests, ether_extract_headers into bsd's pointer view of struct ether_extracted"
-
-[[module]]
 rust = "sys/bsd/net/if_loop.rs"
 lz = ["sys/net/if_loop.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/if_loop.rs"]
 notes = "N6.3c2: a re-export of kernel::net::if_loop (LOMTU, LOOP_CLONER, loop_clone_create, loopattach) for the configurations' pdevinit tables and bsd's tests"
-
-[[module]]
-rust = "sys/bsd/net/if_media.rs"
-lz = ["sys/net/if_media.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_media.rs"]
-notes = "N6.3a2: an adapter: the media words re-exported from hal::sys::net_if_media, struct ifmedia and its functions from kernel::net::if_media; LZ's ifmedia_init (the driver's two fn callbacks wrapped in a LegacyMedia, one leaked M_DEVBUF box per media) and ifmedia_add (void *aux as the driver's word) kept as forwards"
 
 [[module]]
 rust = "sys/bsd/net/if_types.rs"
@@ -13016,40 +12990,10 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/rtable.rs", "sys/kernel/net/route.rs", "sys/hal/sync/netlock.rs"]
 
 [[module]]
-rust = "sys/bsd/net/rtsock.rs"
-lz = ["sys/net/rtsock.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/net/route.rs", "sys/hal/sync/netlock.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/icmp6.rs"
-lz = ["sys/netinet/icmp6.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/netinet/icmp6.rs", "sys/kernel/netinet6/ip6_var.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet/icmp_var.rs"
 lz = ["sys/netinet/icmp_var.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/netinet/icmp_var.rs", "sys/kernel/netinet/icmp_var.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/if_ether.rs"
-lz = ["sys/netinet/if_ether.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/net/if_ethersubr.rs", "sys/lib/sysdefs/netinet/if_ether.rs", "sys/kernel/netinet/if_ether.rs", "sys/hal/sync/netlock.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/igmp.rs"
-lz = ["sys/netinet/igmp.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/in_.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/igmp_var.rs"
-lz = ["sys/netinet/igmp_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet/igmp_var.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/in_.rs"
@@ -13065,12 +13009,6 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
-rust = "sys/bsd/netinet/in_var.rs"
-lz = ["sys/netinet/in_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/in_var.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet/ip6.rs"
 lz = ["sys/netinet/ip6.rs"]
 status = "inherited"
@@ -13080,12 +13018,6 @@ rust = "sys/bsd/netinet/ip_icmp.rs"
 lz = ["sys/netinet/ip_icmp.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/netinet/ip_icmp.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_icmp.rs", "sys/kernel/netinet/in_proto.rs", "sys/hal/sync/netlock.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/ip_input.rs"
-lz = ["sys/netinet/ip_input.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/kernel/netinet/if_ether.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet/ip_icmp.rs", "sys/kernel/netinet/in_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/raw_ip.rs"]
 
 [[module]]
 rust = "sys/kernel/netinet/ip_ipsp.rs"
@@ -13446,12 +13378,6 @@ adapted_by = ["sys/kernel/netinet/ip_var.rs", "sys/lib/sysdefs/netinet/ip_var.rs
 notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the counters and ip_output flags from kernel::netinet::ip_var; ipqent, ipq, ipoffnxt and LZ's mtod_ip (safe now, over hal::mem::pod::at) and mtod_ip_store stay until their slices; N6.4c1: ip_moptions the kernel's, re-exported; N6.4c2: ipqent, ipq and ipoffnxt the kernel's (re-exported), mtod_ip and mtod_ip_store stay for bsd's own readers (pf, the transports)"
 
 [[module]]
-rust = "sys/bsd/netinet6/in6.rs"
-lz = ["sys/netinet6/in6.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/rtsock.rs", "sys/lib/sysdefs/netinet6/in6.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet6/ip6_divert.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet6/in6_pcb.rs"
 lz = ["sys/netinet6/in6_pcb.rs"]
 status = "adapted"
@@ -13462,12 +13388,6 @@ rust = "sys/bsd/netinet6/in6_var.rs"
 lz = ["sys/netinet6/in6_var.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/ip6_output.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet6/mld6.rs"
-lz = ["sys/netinet6/mld6.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/mld6.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet6/in6.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet6/nd6.rs"
@@ -14758,10 +14678,50 @@ status = "inherited"
 license = "Intel's EFI notice"
 
 [[module]]
-rust = "sys/bsd/sys/_time.rs"
+rust = "sys/lib/sysdefs/time/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N4.8a: struct itimerspec is kernel::time's (re-exported); the clock ids and __CLOCK_* helpers stay, 0 unsafe, forbid; N9.0.1: CLOCKS_PER_SEC and clock_encode are sysdefs::time::_time's, re-exported"
+notes = "N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::clock_type"
+native = ["sys/kernel/time/mod.rs::clock_type"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::clock_ptid"
+native = ["sys/kernel/time/mod.rs::clock_ptid"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::CLOCK_REALTIME"
+native = ["sys/kernel/time/mod.rs::CLOCK_REALTIME"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::CLOCK_PROCESS_CPUTIME_ID"
+native = ["sys/kernel/time/mod.rs::CLOCK_PROCESS_CPUTIME_ID"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::CLOCK_MONOTONIC"
+native = ["sys/kernel/time/mod.rs::CLOCK_MONOTONIC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::CLOCK_THREAD_CPUTIME_ID"
+native = ["sys/kernel/time/mod.rs::CLOCK_THREAD_CPUTIME_ID"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::CLOCK_UPTIME"
+native = ["sys/kernel/time/mod.rs::CLOCK_UPTIME"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::CLOCK_BOOTTIME"
+native = ["sys/kernel/time/mod.rs::CLOCK_BOOTTIME"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec"
@@ -14770,14 +14730,20 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec::new"
-native = ["sys/kernel/time/mod.rs::Itimerspec::new"]
-kind = "moved"
+native = ["sys/kernel/time/mod.rs::Itimerspec"]
+kind = "merged"
 
-[[module]]
-rust = "sys/lib/sysdefs/time/_time.rs"
-lz = ["sys/sys/_time.rs"]
-status = "redesigned"
-notes = "N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+[[module.fn]]
+lz = "sys/sys/_time.rs::TIMER_RELTIME"
+native = []
+kind = "dropped"
+reason = "flags of clock_nanosleep and timer_settime, which the kernel does not have: nothing read them"
+
+[[module.fn]]
+lz = "sys/sys/_time.rs::TIMER_ABSTIME"
+native = []
+kind = "dropped"
+reason = "flags of clock_nanosleep and timer_settime, which the kernel does not have: nothing read them"
 
 [[module]]
 rust = "sys/bsd/sys/buf.rs"
@@ -14841,12 +14807,6 @@ lz = ["sys/sys/errno.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/sys/evcount.rs"
-lz = ["sys/sys/evcount.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/evcount.rs"]
-
-[[module]]
 rust = "sys/bsd/sys/event.rs"
 lz = ["sys/sys/event.rs"]
 status = "redesigned"
@@ -14879,13 +14839,6 @@ lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []
 kind = "dropped"
 reason = "PsStrings is AbiPod: hal::user::bytes_of gives its bytes, the holes zero as before"
-
-[[module]]
-rust = "sys/bsd/sys/extent.rs"
-lz = ["sys/sys/extent.rs", "sys/kern/subr_extent.rs"]
-status = "redesigned"
-license = "NetBSD Foundation BSD-2-clause notice"
-notes = "N4.1: the legacy extent(9) API over kernel::base::extent (sys/kernel/base/extent.rs), reached as crate::kern::subr_extent too: the types and constants re-exported, the C-named functions safe over the kernel's methods; extent_create leaks the kernel's MBox for the callers' &'static (extent_destroy frees the regions and unlinks, the block stays: a stated deviation, one arm64 destroy site, ppb_detach); a fixed extent's storage is an ExtentFixed<N> passed as a FixedRegions; a caller's descriptor is a Descr made in advance (extent_descr) and given to the extent"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/fcntl.rs"
@@ -14955,18 +14908,6 @@ rust = "sys/lib/sysdefs/base/limits.rs"
 lz = ["sys/sys/limits.rs"]
 status = "inherited"
 notes = "M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
-
-[[module]]
-rust = "sys/bsd/sys/lock.rs"
-lz = ["sys/sys/lock.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/sys/lockf.rs"
-lz = ["sys/sys/lockf.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/lockf.rs"]
-notes = "N5.3: the adapter of kernel::fs::lockf (LockfSlot, LockfState, MAXLOCKSPERUID, lf_init re-exported; lf_advlock and lf_purgelocks for BsdProcGlue)"
 
 [[module]]
 rust = "sys/bsd/sys/malloc.rs"
@@ -16438,6 +16379,16 @@ lz = "sys/net/if_media.rs::IFMEDIA_MTX"
 native = []
 kind = "dropped"
 reason = "each struct ifmedia's own IPL_NET mutex (kernel::net::if_media, IfmRt's list): the C's one global ifmedia_mtx keeps per-media lists at the same level and no other path takes it"
+
+[[module.fn]]
+lz = "sys/net/if_media.rs::IfmChangeCbT"
+native = ["MediaCallbacks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_media.rs::IfmStatCbT"
+native = ["MediaCallbacks"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/if_pfsync.rs"
@@ -20956,6 +20907,17 @@ native = []
 kind = "dropped"
 reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
 
+[[module.fn]]
+lz = "sys/net/if_dl.rs::lladdr"
+native = ["SockaddrDl::lladdr", "SockaddrDl::lladdr_mut"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_dl.rs::sdltosa"
+native = []
+kind = "dropped"
+reason = "a cast between socket address types: an address is read as a view of its bytes (hal::mem::pod)"
+
 [[module]]
 rust = "sys/lib/sysdefs/net/route.rs"
 lz = ["sys/net/route.rs"]
@@ -21323,13 +21285,6 @@ lz = ["sys/sys/refcnt.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/sys/resource.rs"
-lz = ["sys/sys/resource.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/resource.rs", "sys/lib/sysdefs/proc/resource.rs"]
-notes = "M5: PRIO_*, RUSAGE_*, struct rusage (Cells), RLIMIT_*/RLIM_*, struct rlimit, struct loadavg; dosetrlimit/donice/dogetrusage are kern_resource.c (M6); M7a-3b: Rusage::copy_from (the struct assignment) and to_bytes (the C layout for copyout)"
-
-[[module]]
 rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
@@ -21370,12 +21325,6 @@ rust = "sys/bsd/sys/selinfo.rs"
 lz = ["sys/sys/selinfo.rs"]
 status = "redesigned"
 notes = "N4.4: struct selinfo is sys/kernel/file/select.rs's Selinfo<G> (a kernel-lock Klist), aliased under LZ's path; forbid on its mod line"
-
-[[module]]
-rust = "sys/bsd/sys/sensors.rs"
-lz = ["sys/sys/sensors.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/sysctl.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/sensors.rs"]
 
 [[module]]
 rust = "sys/lib/sysdefs/time/timetc.rs"
@@ -24871,7 +24820,7 @@ kind = "merged"
 [[module]]
 rust = "sys/kernel/fs/vnode.rs"
 crate = "kernel"
-lz = ["sys/sys/vnode.rs", "sys/kern/vfs_vnops.rs"]
+lz = ["sys/sys/vnode.rs", "sys/kern/vfs_vnops.rs", "sys/sys/lock.rs"]
 status = "redesigned"
 notes = "N5.2: struct vnode as Vnode<G>: the [K] words Relaxed atomics behind LZ's accessor names, [V] a Guarded cell of the one vnode_mtx (VNODE_MTX, IPL_BIO), [B] v_holdcnt a cell of the free lists' lock, hal ListEntry links, v_mount/v_uvm Links, v_un a ReadMostly cell holding the Specinfo by value, v_op an id into the registry (VopsId, kind()), v_data an AtomicPtr word, bsd's members (name cache heads, v_socket, si_lockf) the glue's VnodeG; enum vtype/vtagtype, struct vattr, the V*/IO_*/LK_* constants, iftovt/vttoif; vn_lock (vfs_vnops.c) and the Locked guard; N5.3: the name cache's heads (nc, NcHeads<G>, part 1 of NCLOCK) and the device's record locks (speclockf, a LockfSlot) as members of Vnode; N8.8c: ctty_calls, the /dev/tty calls in flight on the vnode"
 
@@ -25416,16 +25365,6 @@ adapted_by = ["sys/kernel/time/clock.rs"]
 notes = "N4.8a: suseconds_t is i64 (a long), the type of kernel::time::clock::Timeval's tv_usec"
 
 [[module]]
-rust = "sys/bsd/sys/ucred.rs"
-lz = ["sys/sys/ucred.rs"]
-status = "redesigned"
-
-[[module.fn]]
-lz = "sys/sys/ucred.rs::Xucred"
-native = ["sys/lib/sysdefs/fs/mount.rs::Xucred"]
-kind = "moved"
-
-[[module]]
 rust = "sys/bsd/sys/uio.rs"
 lz = ["sys/sys/uio.rs"]
 status = "redesigned"
@@ -25462,62 +25401,6 @@ notes = "N5.2: the face of kernel::fs::vnode for the bsd file systems: Vnode the
 rust = "sys/lib/sysdefs/proc/wait.rs"
 lz = ["sys/sys/wait.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/ufs/ffs/ffs_vfsops.rs"
-lz = ["sys/ufs/ffs/ffs_vfsops.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/fs/ufs/ufs/inode.rs", "sys/kernel/fs/ufs/ufs/ufsmount.rs", "sys/kernel/fs/ufs/ufs/ufs_ihash.rs", "sys/kernel/fs/ufs/ufs/ufs_dirhash.rs", "sys/kernel/fs/ufs/ufs/ufs_quota.rs", "sys/kernel/fs/vops.rs", "sys/kernel/fs/ufs/ufs/ufs_vnops.rs", "sys/kernel/fs/ufs/ffs/ffs_vfsops.rs", "sys/kernel/fs/msdosfs/msdosfs_vfsops.rs", "sys/kernel/fs/isofs/cd9660/cd9660_vfsops.rs", "sys/kernel/fs/isofs/udf/udf_vfsops.rs", "sys/kernel/fs/export.rs", "sys/kernel/dev/disk.rs"]
-notes = "N5.5b2: an adapter of no logic but ffs_mountroot over the kernel's (bsd's ROOTDEV and the machine's swapdev until N7), and in its TESTS the fixture bsd's nfs, quota and dirhash tests mount an FFS image with (over the kernel's newfs; mfs's tests are the kernel's since N5.5b3), the export tests (decision 43's ufs bench until N5.5b3, the kernel's benches/fs.rs ffs rows since), since N5.7c3 msdosfs's export test (the kernel's msdosfs over this disk and bsd's glue, VFS_CHECKEXP's MOUNT_MSDOS arm), and since N5.8c2 cd9660's export test (MOUNT_CD9660's arm) and the CD label spoof's test (subr_disk.rs's shell over the kernel's iso_volume_label, through this disk's strategy), and since N5.8u2 udf's two (a_udf_volume_refuses_every_export, MOUNT_UDF's arm; a_udf_volume_gets_a_disk_label, the UDF label spoof's shell over the kernel's udf_volume_id); the file system is the kernel's sys/kernel/fs/ufs/ffs/ffs_vfsops.rs"
-
-[[module]]
-rust = "sys/bsd/ufs/ffs/fs.rs"
-lz = ["sys/ufs/ffs/fs.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/buf.rs", "sys/kernel/fs/ufs/ffs/fs.rs"]
-notes = "N5.5b2: pub use of the kernel's sys/kernel/fs/ufs/ffs/fs.rs under LZ's path, for libsa's layout tests (until N9); bsd's mfs, its other user, is the kernel's since N5.5b3"
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/dinode.rs"
-lz = ["sys/ufs/ufs/dinode.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/ufs/ufs/dinode.rs"]
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/dir.rs"
-lz = ["sys/ufs/ufs/dir.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/ufs/ufs/dir.rs"]
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/dirhash.rs"
-lz = ["sys/ufs/ufs/dirhash.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/ufs/ufs/dirhash.rs"]
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/inode.rs"
-lz = ["sys/ufs/ufs/inode.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/ufs/ufs/inode.rs", "sys/kernel/fs/ufs/ufs/ufsmount.rs", "sys/kernel/fs/ufs/ufs/ufs_quota.rs", "sys/kernel/fs/ufs/ufs/ufs_dirhash.rs", "sys/kernel/fs/vops.rs", "sys/kernel/fs/ufs/ufs/ufs_lookup.rs", "sys/kernel/fs/ufs/ffs/ffs_vfsops.rs", "sys/kernel/fs/ufs/ffs/fs.rs", "sys/kernel/fs/ufs/ext2fs/ext2fs_vfsops.rs"]
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/quota.rs"
-lz = ["sys/ufs/ufs/quota.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/ufs/ufs/quota.rs", "sys/kernel/fs/vops.rs", "sys/kernel/fs/ufs/ufs/ufs_quota.rs", "sys/kernel/fs/ufs/ufs/ufsmount.rs"]
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/ufs_dirhash.rs"
-lz = ["sys/ufs/ufs/ufs_dirhash.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/fs/ufs/ufs/inode.rs", "sys/kernel/fs/ufs/ufs/ufs_dirhash.rs", "sys/kernel/fs/ufs/ffs/ffs_vfsops.rs"]
-
-[[module]]
-rust = "sys/bsd/ufs/ufs/ufs_quota.rs"
-lz = ["sys/ufs/ufs/ufs_quota.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/cred.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/ufs/ufs/inode.rs", "sys/kernel/fs/ufs/ufs/ufsmount.rs", "sys/kernel/fs/ufs/ufs/ufs_quota.rs"]
 
 [[module]]
 rust = "sys/hal/vm/param.rs"
@@ -26839,6 +26722,21 @@ lz = "sys/kern/kern_prot.rs::session_of"
 native = ["sys/bsd/kern/proc_glue.rs::session_of"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/sys/ucred.rs::NOCRED"
+native = ["sys/kernel/fs/vops.rs::Cred::NOCRED"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/ucred.rs::FSCRED"
+native = ["sys/kernel/fs/vops.rs::Cred::FSCRED"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/ucred.rs::Xucred"
+native = ["sys/lib/sysdefs/fs/mount.rs::Xucred"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/proc/mod.rs"
 crate = "kernel"
@@ -27719,6 +27617,46 @@ lz = "sys/sys/extent.rs::extent_fixed_storage_size"
 native = []
 kind = "dropped"
 reason = "a fixed extent's storage is ExtentFixed<N>, sized by its N descriptors (EXTENT_FIXED_STORAGE_SIZE's role); no byte count is computed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_create"
+native = ["Extent::create", "Extent::create_shared"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_alloc_region"
+native = ["Extent::alloc_region"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_alloc_region_with_descr"
+native = ["Extent::alloc_region_with"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_alloc_subregion"
+native = ["Extent::alloc_subregion"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_alloc_subregion_with_descr"
+native = ["Extent::alloc_subregion_with"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_alloc"
+native = ["Extent::alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_alloc_with_descr"
+native = ["Extent::alloc_with"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_extent.rs::extent_print"
+native = ["Extent::print"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/proc/thread.rs"
@@ -31254,6 +31192,12 @@ lz = "sys/netinet6/in6.rs::sin6tosa_const"
 native = []
 kind = "dropped"
 reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
+[[module.fn]]
+lz = "sys/netinet6/in6.rs::sin6tosa"
+native = []
+kind = "dropped"
+reason = "a cast between socket address types: an address is read as a view of its bytes (hal::mem::pod)"
 
 [[module]]
 rust = "sys/kernel/netinet6/in6_var.rs"

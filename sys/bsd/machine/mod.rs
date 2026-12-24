@@ -44,7 +44,6 @@ pub mod db_machdep;
 pub use hal::machine::{exec, param, vmparam};
 pub mod fdt;
 pub mod intr;
-pub mod mpconfig;
 pub mod pmap;
 pub mod proc;
 pub mod signal;
@@ -63,7 +62,6 @@ pub use hal::machine::exec::*;
 pub use hal::machine::param::*;
 pub use hal::machine::vmparam::*;
 pub use intr::*;
-pub use mpconfig::*;
 pub use pmap::*;
 pub use proc::*;
 pub use signal::*;
@@ -88,7 +86,6 @@ const _: () = {
             + Pmap
             + Intr
             + Fdt
-            + MpConfig
             + MachineProc
             + UserCopy
             + MachineExec

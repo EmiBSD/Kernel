@@ -537,7 +537,6 @@ use crate::sys::mount::Mount;
 use crate::sys::param::{USPACE, USPACE_ALIGN};
 use crate::sys::proc::ProcExt;
 use crate::sys::proc::{Proc, Process};
-use crate::sys::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 use crate::sys::resourcevar::Plimit;
 use crate::sys::syscallargs::{
     SysKbindArgs, SysMadviseArgs, SysMimmutableArgs, SysMinheritArgs, SysMlockArgs,
@@ -550,6 +549,7 @@ use crate::sys::types::{Register, Rlim};
 use crate::sys::uio::{Uio, UioRw};
 use crate::sys::vnode::Vnode;
 use crate::{kassert, kprintf};
+use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 
 /// The machine's constants `kernel::vm` reads (`kernel::vm::init::VmMachine`), handed down
 /// by [`uvm_init`].

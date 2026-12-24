@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(ks::SIN_ADDR_OFFSET, offset_of!(SockaddrIn, sin_addr));
         #[cfg(feature = "inet6")]
         {
-            use crate::netinet6::in6::SockaddrIn6;
+            use sysdefs::netinet6::in6::SockaddrIn6;
             assert_eq!(ks::SOCKADDR_IN6_SIZE, size_of::<SockaddrIn6>());
             assert_eq!(ks::SIN_PORT_OFFSET, offset_of!(SockaddrIn6, sin6_port));
         }

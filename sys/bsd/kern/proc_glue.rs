@@ -161,7 +161,6 @@ use kernel::proc::{
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, curcpu};
-use crate::sys::_time::Itimerspec;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
 use crate::sys::syscallargs::{
@@ -172,6 +171,7 @@ use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::time::Timespec;
 use crate::sys::timeout::Timeout;
 use crate::sys::types::{Pid, Register};
+use kernel::time::Itimerspec;
 
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
@@ -395,7 +395,7 @@ impl ProcGlue for BsdProcGlue {
                 crate::kern::subr_prof::profclock_period(),
             );
         }
-        spc.spc_runtime.set(crate::kern::kern_tc::nanouptime());
+        spc.spc_runtime.set(kernel::time::tc::nanouptime());
     }
 
     fn assertwaitok() {
@@ -838,7 +838,7 @@ pub(crate) fn test_proc(pid: Pid, cr: kernel::proc::cred::CredRef) -> &'static P
 /// reads), for `p`'s process, and `p`'s copy forgotten so its next read takes them.
 #[cfg(test)]
 pub(crate) fn test_set_limits(p: &Proc, nofile: sysdefs::base::types::Rlim) {
-    use crate::sys::resource::{RLIM_INFINITY, RLIMIT_NOFILE, Rlimit};
+    use kernel::proc::resource::{RLIM_INFINITY, RLIMIT_NOFILE, Rlimit};
     let mut limit = crate::sys::resourcevar::Plimit::new();
     for l in &mut limit.pl_rlimit {
         *l = Rlimit {
@@ -1109,7 +1109,7 @@ mod tests {
         let q = test_thread(parent);
         let child = |pid: Pid, uid: u32, flags: u32| {
             let pr = test_pooled_process(pid);
-            let mut cr = crate::sys::ucred::Ucred::new();
+            let mut cr = kernel::proc::cred::Ucred::new();
             cr.cr_uid.set(uid);
             cr.cr_ruid.set(uid);
             drop(pr.set_ucred(CredRef::new(cr)));

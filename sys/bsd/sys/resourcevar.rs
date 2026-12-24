@@ -63,8 +63,8 @@
 
 use crate::kassert;
 use crate::kern::kern_resource::lim_read_enter;
-use crate::sys::resource::RLIM_NLIMITS;
 use crate::sys::types::Rlim;
+use kernel::proc::resource::RLIM_NLIMITS;
 
 pub use kernel::proc::resource::{LimitCache, Plimit, PlimitRef};
 

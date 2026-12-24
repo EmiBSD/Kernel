@@ -203,7 +203,8 @@ frozen = true
 # natively), and since U14a (N7) arm64 compiles no implementer: acpitimer and acpihpet are
 # under sys/bsd/build.rs's acpi_x86_timers, as OpenBSD's GENERICs configure them, and
 # timetc.rs's impl, its tc_entry link and kern_tc.rs's tc_init path (ENTRIES) under its
-# bsd_machine_clock (amd64 and the host, both).
+# bsd_machine_clock (amd64 and the host, both). N9.0.5 deletes both files (their drivers are in
+# sys/frozen): bsd implements it no more, and the row waits for N10's drivers.
 # kernel::time::tc::Timecounter
 [[bridge]]
 trait = "Timecounter"
@@ -493,7 +494,8 @@ paid_by = "N9"
 # implements it (decision 39). N7.3b: vio(4)'s VioCore is the first native implementer outside
 # the tests (kernel::dev::pv::if_vio).
 # Paid by N10: LegacyMedia's callers are amd64's dc, fxp, pcn, dp8390/rtl80x9; arm64
-# compiles no implementer.
+# compiles no implementer. N9.0.5 deleted LegacyMedia: every implementer is the kernel's, and the
+# row waits for N10's drivers.
 # kernel::net::if_media::MediaCallbacks
 [[bridge]]
 trait = "MediaCallbacks"

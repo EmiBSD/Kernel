@@ -136,7 +136,6 @@ use crate::kern::kern_lock::{pc_cons_enter, pc_cons_leave};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::kern_prot::suser;
 use crate::kern::kern_sched::{cpu_is_online, sysctl_hwblockcpu, sysctl_hwsmt};
-use crate::kern::kern_tc::{microboottime, nanotime, tc_setrealtimeclock};
 use crate::kern::pipe_glue::pipe_kinfo;
 use crate::kern::proc_glue::{BsdProcGlue, proc_tables, process_ref};
 use crate::kern::socket_glue::fp_socket;
@@ -158,7 +157,6 @@ use crate::sys::fcntl::{FREAD, FWRITE};
 use crate::sys::file::FileExt;
 use crate::sys::file::{DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, File, FileRef, frele};
 use crate::sys::filedesc::{Filedesc, fdplock, fdpunlock};
-use crate::sys::lockf::MAXLOCKSPERUID;
 use crate::sys::param::OpenBSD;
 use crate::sys::proc::{PS_EMBRYO, PS_EXITING, PS_SYSTEM, Proc, Process, ProcessRef};
 use crate::sys::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
@@ -176,7 +174,9 @@ use crate::unported;
 use hal::sync::klock;
 use hal::user::UserPtr;
 use kernel::base::sysctl::{RdString, SysctlNode, SysctlReq};
+use kernel::fs::lockf::MAXLOCKSPERUID;
 use kernel::netinet::in_pcb::in_pcbsolock;
+use kernel::time::tc::{microboottime, nanotime, tc_setrealtimeclock};
 
 /// `MAXPARTITIONS` (`<machine/disklabel.h>`, 16 on amd64 and arm64): number of partitions.
 /// The disklabel headers are not ported.
@@ -817,12 +817,12 @@ fn fill_file_socket(
             kf.inp_ppcb = tcp.map_or(0, |t| t.tcpcb as u64);
         }
         kf.inp_lport = u32::from(inpcb.inp_lport.get());
-        let laddr6: crate::netinet6::in6::In6Addr = inpcb.inp_laddr6.get();
+        let laddr6: sysdefs::netinet6::in6::In6Addr = inpcb.inp_laddr6.get();
         for (i, w) in kf.inp_laddru.iter_mut().enumerate() {
             *w = laddr6.s6_addr32(i);
         }
         kf.inp_fport = u32::from(inpcb.inp_fport.get());
-        let faddr6: crate::netinet6::in6::In6Addr = inpcb.inp_faddr6.get();
+        let faddr6: sysdefs::netinet6::in6::In6Addr = inpcb.inp_faddr6.get();
         for (i, w) in kf.inp_faddru.iter_mut().enumerate() {
             *w = faddr6.s6_addr32(i);
         }
@@ -1566,8 +1566,8 @@ mod tests {
     use crate::kern::proc_glue::{procinit, test_process, test_setsid, test_thread};
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::time::{Clockinfo, Timeval};
-    use crate::sys::ucred::CredRef;
-    use crate::sys::ucred::Ucred;
+    use kernel::proc::cred::CredRef;
+    use kernel::proc::cred::Ucred;
 
     /// A user address for a buffer of the test.
     fn ua<T>(b: &mut T) -> usize {

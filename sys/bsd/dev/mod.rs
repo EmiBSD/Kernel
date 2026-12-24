@@ -46,5 +46,4 @@ pub mod pci;
 pub mod rd;
 #[forbid(unsafe_code)]
 pub mod rnd;
-pub mod usb;
 /* </CODE> */
