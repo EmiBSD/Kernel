@@ -484,6 +484,14 @@ impl IovBuf {
         })
     }
 
+    /// Room for a copy of `iov`, which it holds: a write that may have to be made again gives
+    /// each round its own (`kernel::fs::vnops::vn_write`). `ENOMEM` as [`IovBuf::room`].
+    pub fn copy_of(&mut self, iov: &[Iovec]) -> Result<&mut [Iovec], Errno> {
+        let copy = self.room(iov.len())?;
+        copy.copy_from_slice(iov);
+        Ok(copy)
+    }
+
     /// `copyin(uiov, iov, n * sizeof(struct iovec))` of the `n` iovecs at `uiov` into
     /// [`IovBuf::room`] (none copied for `n` = 0): `sendmsg(2)`'s and `recvmsg(2)`'s copy of a
     /// message's array, which checks neither the count (the caller's `IOV_MAX`) nor the

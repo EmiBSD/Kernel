@@ -69,23 +69,35 @@
 //!   of that copy on a mapped file polls that file's lock for ever: two processes that
 //!   read(2) crossed, mapped files never end, and neither can be killed (row 1004 of
 //!   docs/OPENBSD_BUGS.md). Here the lock's holder arms its thread ([`CopyBackout`]); a fault
-//!   that would wait for another thread fails the copy instead, and the holder drops the
-//!   lock, brings the buffer in holding nothing ([`vn_fault_in`]) and goes on:
+//!   that would wait for another thread asks for one to two seconds, as the C's does, so that
+//!   contention that ends by itself ends as it did; then it fails the copy, and the holder
+//!   drops the lock, brings the buffer in holding nothing ([`vn_fault_in`]) and goes on:
 //!   - a read goes on where it was, under the lock again, so a read that had to back out may
 //!     see a write made in between (in the C it did not end);
 //!   - a write is undone by its file system, as for any copy that fails under `IO_UNIT`, and
-//!     the system call restarted (`ERESTART`), so it stays one write: its offset, its
-//!     `O_APPEND` position and its checks are made again;
+//!     made again whole, so it stays one write: its offset and its `O_APPEND` position are
+//!     read again;
 //!   - `vn_rdwr` of user memory (the core dump) does its operation again.
 //!
 //!   Every page the copy needs has been brought in when it is made again, so it backs out
 //!   again only if somebody took a page away in between (`msync(MS_INVALIDATE)`,
-//!   `ftruncate(2)`). A transfer whose round moved nothing for that reason does not spin: a
-//!   read pauses as the C's fault does and takes its signals there ([`backout_pause`]), a
-//!   restarted call takes them on its way out, and `vn_rdwr` ends at a `SIGKILL`.
+//!   `ftruncate(2)`). A transfer to which that happens does not spin: it pauses as the C's
+//!   fault does, with nothing held, and ends there at a `SIGKILL` or when another thread ends
+//!   the process ([`backed_out_again`]). No other signal ends it, as none does in the C.
 //!
-//!   A write that appends to an NFS or a FUSE file still waits as the C's: neither file
-//!   system can take back the part it wrote. So do block devices, which only root opens.
+//!   What another process can see of it: undoing a write takes back the file's size and the
+//!   call's offset, not the old bytes. So until the write is made again its blocks may be read
+//!   as they are, the ones copied new and the one whose copy failed as zeros if it was to be
+//!   filled whole (`ffs_write`, `ext2fs_write`, `msdosfs_write`), and they stay so if the
+//!   process is killed there or the write made again meets another error. That is the C's for a
+//!   bad address (`EFAULT`). A kqueue(2) `NOTE_WRITE` or `NOTE_EXTEND` tells of the write
+//!   undone and again of the one made. It takes a copy that has waited for its one to two
+//!   seconds: one that hung in the C, or a page that a very slow disk or a server that does
+//!   not answer brings no sooner, where the C's write waits, whole, for as long as it takes.
+//!
+//!   A write that appends to an NFS or a FUSE file still waits as the C's, for ever if it is
+//!   crossed with another: neither file system can take back the part it wrote. So do block
+//!   devices, which only root opens.
 //!
 //! ## Redesign
 //! - `vn_rdwr`'s `caddr_t base, int len, enum uio_seg segflg` (LZ: a raw pointer, a length
@@ -113,7 +125,6 @@ use core::sync::atomic::Ordering;
 use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::sync::klock;
-use hal::sync::sleep::{PCATCH, PVM, tsleep_nsec};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
 use sysdefs::file::fcntl::{
@@ -147,13 +158,16 @@ use super::vops::{
 };
 use crate::assert::{kassert, kpanic};
 use crate::file::event::Knote;
-use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg};
 use crate::file::{FIF_HASLOCK, FO_POSITION, File, FileGlue, FileOps};
 use crate::proc::coredump::core_killed;
 use crate::proc::resource::RLIMIT_FSIZE;
-use crate::proc::{COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_TRIPPED, ProcGlue, Thread};
+use crate::proc::{
+    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_TRIPPED, PS_SINGLEEXIT, ProcGlue, Thread,
+};
 use crate::syscall::uvm_user_fault;
 use crate::tty::termios::TIOCSCTTY;
+use crate::vm::fault::uvm_fault_pause;
 
 /// `vnops`: the file operations of a `DTYPE_VNODE` file.
 pub struct VnodeFileOps;
@@ -484,21 +498,20 @@ pub fn vn_fault_in<G: ProcGlue>(p: &Thread<G>, iov: &[Iovec], rw: UioRw, max: us
     }
 }
 
-/// `MSEC_TO_NSEC(5)`: the C's pause of a fault whose pager is to be asked again.
-const BACKOUT_NSEC: u64 = 5_000_000;
-
-/// The pause of a transfer that backed out though its buffer had just been brought in: another
-/// thread takes the pages away as fast as they come. With no vnode locked; `pri` may hold
-/// `PCATCH`, and a signal then ends the pause and is the answer.
-fn backout_pause(pri: i32) -> Result<(), Errno> {
-    match tsleep_nsec(ptr::from_ref(&BACKOUT_WCHAN), pri, "vnagain", BACKOUT_NSEC) {
-        Err(Errno::EWOULDBLOCK) => Ok(()),
-        r => r,
+/// A transfer that brought its buffer in and had to back out all the same: another thread
+/// takes the pages away as fast as they come. Pauses before the next round, as the C's fault
+/// does, with no vnode locked. `EINTR` when there is to be none: a `SIGKILL` is pending, or
+/// another thread is ending the process. No other signal ends it, as none does in the C: a
+/// write that has backed out has to be made again, or what it was writing over may be lost
+/// (`## Deviations`).
+fn backed_out_again<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
+    core_killed(p)?;
+    if p.process().ps_flags.load(Ordering::Relaxed) & PS_SINGLEEXIT != 0 {
+        return Err(Errno::EINTR);
     }
+    uvm_fault_pause();
+    Ok(())
 }
-
-/// [`backout_pause`]'s channel: nobody wakes it.
-static BACKOUT_WCHAN: u8 = 0;
 
 /// Package up an I/O request on a vnode into a uio and do it: `rw` of the buffer at
 /// `offset`; the bytes not moved in `aresid`, or `EIO` when some were not and no `aresid`
@@ -575,7 +588,7 @@ pub fn vn_rdwr<G: ProcGlue>(
                 if let Err(e) = core_killed(p) {
                     break Err(e);
                 }
-                let _ = backout_pause(PVM);
+                uvm_fault_pause();
             }
             backouts += 1;
             vn_fault_in(p, &[v], rw, v.iov_len);
@@ -650,7 +663,7 @@ pub fn vn_read<G: FileGlue>(
         if again && let Some(p) = p {
             if brought_in
                 && uio.uio_resid == count
-                && let Err(e) = backout_pause(PVM | PCATCH)
+                && let Err(e) = backed_out_again(p)
             {
                 break Err(e);
             }
@@ -690,35 +703,59 @@ pub fn vn_write<G: FileGlue>(
     {
         ioflag |= IO_SYNC;
     }
-    let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
-    if fflags & FO_POSITION == 0 {
-        uio.uio_offset = fp.offset();
-    }
     let count = uio.uio_resid;
     let p = uio.uio_procp;
     // An append to a file system that cannot undo part of it must not be done again.
     let undoes = ioflag & IO_APPEND == 0 || !matches!(vp.tag(), VT_NFS | VT_FUSEFS);
-    let backout = CopyBackout::arm(p.filter(|_| vp.vtype() == VREG && undoes));
-    let error = vop_write(vp, uio, ioflag, cred);
-    let again = error.is_err() && backout.tripped();
-    drop(backout);
-    if again && let Some(p) = p {
-        // Undone by the file system. Nothing was written: no offset moves, and the system
-        // call, which must not take this for a short write, is made again.
-        let _ = vop_unlock(vp);
-        vn_fault_in(p, uio.uio_iov, UioRw::UIO_WRITE, usize::MAX);
-        uio.uio_resid = count;
-        klock::kernel_unlock();
-        return Err(Errno::ERESTART);
-    }
-    if fflags & FO_POSITION == 0 {
-        if ioflag & IO_APPEND != 0 {
-            fp.set_offset(uio.uio_offset);
-        } else {
-            fp.advance_offset((count - uio.uio_resid) as Off);
+
+    // One round, and another after each that had to back out, which its file system has undone:
+    // the whole write again, its offset read again. A copy consumes the iovecs, so each round
+    // has its own.
+    let mut iovs = IovBuf::new();
+    let mut brought_in = false;
+    let error = loop {
+        let uio_iov = match iovs.copy_of(uio.uio_iov) {
+            Ok(iov) => iov,
+            Err(e) => break Err(e),
+        };
+        let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+        let mut round = Uio {
+            uio_iov,
+            uio_offset: if fflags & FO_POSITION == 0 {
+                fp.offset()
+            } else {
+                uio.uio_offset
+            },
+            uio_resid: count,
+            uio_segflg: uio.uio_segflg,
+            uio_rw: uio.uio_rw,
+            uio_procp: p,
+        };
+        let backout = CopyBackout::arm(p.filter(|_| vp.vtype() == VREG && undoes));
+        let error = vop_write(vp, &mut round, ioflag, cred);
+        let again = error.is_err() && backout.tripped();
+        drop(backout);
+        if again && let Some(p) = p {
+            // Nothing was written, so no offset moves.
+            let _ = vop_unlock(vp);
+            if brought_in && let Err(e) = backed_out_again(p) {
+                break Err(e);
+            }
+            vn_fault_in(p, uio.uio_iov, UioRw::UIO_WRITE, usize::MAX);
+            brought_in = true;
+            continue;
         }
-    }
-    let _ = vop_unlock(vp);
+        (uio.uio_offset, uio.uio_resid) = (round.uio_offset, round.uio_resid);
+        if fflags & FO_POSITION == 0 {
+            if ioflag & IO_APPEND != 0 {
+                fp.set_offset(uio.uio_offset);
+            } else {
+                fp.advance_offset((count - uio.uio_resid) as Off);
+            }
+        }
+        let _ = vop_unlock(vp);
+        break error;
+    };
 
     klock::kernel_unlock();
     error
@@ -979,6 +1016,7 @@ mod tests {
         A, F, S, SETATTRS, TestFiles, TestGlue, any_locked, node_of, test_thread, vget_node,
     };
     use crate::testutil::{TestFileData, USER_BASE};
+    use sysdefs::sig::signal::{SIGKILL, SIGTERM, sigmask};
 
     type G = TestGlue;
 
@@ -1359,33 +1397,63 @@ mod tests {
     }
 
     /// A page that is taken away each time it comes in: the read moves nothing more and does
-    /// not spin. It pauses with no vnode locked, where a signal ends it with what it has.
+    /// not spin. It pauses with no vnode locked, where a `SIGKILL` ends it, or another thread
+    /// that ends the process; no other signal does, as in the C.
     #[test]
-    fn a_read_that_gets_nowhere_ends_at_a_signal() {
+    fn a_read_that_gets_nowhere_ends_at_a_kill() {
         let (_g, p) = test_thread();
         let vp = open(p, b"/f", FREAD).unwrap();
         let _ = vop_unlock(vp);
         crate::fs::testfs::set_contents(F, &[7; 200]);
         let (fp, _fd) = file_on(p, vp, FREAD);
         let brought = count_fault_ins(p);
-        crate::testutil::set_uiomove_busy(1, 20);
-        crate::testutil::signal_next_sleep(Errno::EINTR);
-        let mut iov = iovs([50, 70]);
-        let mut uio = user_uio(p, &mut iov, UioRw::UIO_READ, 0);
-        assert_eq!(VnodeFileOps.read(&fp, &mut uio, 0), Err(Errno::EINTR));
-        assert_eq!((uio.uio_resid, fp.offset()), (70, 50), "a short read");
-        assert_eq!(brought.get(), 1, "paused before it tried again");
-        assert!(!any_locked());
+        for (sig, flag, times, want) in [
+            (SIGTERM, 0, 4, (Ok(()), 0, 120, 4)),
+            (SIGKILL, 0, 20, (Err(Errno::EINTR), 70, 50, 1)),
+            (0, PS_SINGLEEXIT, 20, (Err(Errno::EINTR), 70, 50, 1)),
+        ] {
+            let _pending = Pending::set(p, sig, flag);
+            fp.set_offset(0);
+            crate::testutil::set_uiomove_busy(1, times);
+            let mut iov = iovs([50, 70]);
+            let mut uio = user_uio(p, &mut iov, UioRw::UIO_READ, 0);
+            let r = VnodeFileOps.read(&fp, &mut uio, 0);
+            let got = (r, uio.uio_resid, fp.offset(), brought.replace(0));
+            assert_eq!(got, want, "signal {sig}, {times} times");
+            assert!(!any_locked());
+        }
         crate::testutil::set_uiomove_busy(0, 0);
         vn_close(vp, FREAD, Cred::real(p.ucred()), Some(p)).unwrap();
         core::mem::forget(fp);
     }
 
-    /// Row 1004, a write: the copy backs out after its first iovec. Nothing counts as written
-    /// (no short write, no offset moved), the call is to be made again, and made again it is
-    /// the whole write.
+    /// A signal pending for a thread, or a flag of its process, while a test looks at it.
+    struct Pending(&'static Thread<G>, u32);
+
+    impl Pending {
+        fn set(p: &'static Thread<G>, sig: i32, flag: u32) -> Self {
+            let set = if sig == 0 { 0 } else { sigmask(sig) };
+            p.p_siglist.store(set, Ordering::Relaxed);
+            p.process().ps_flags.fetch_or(flag, Ordering::Relaxed);
+            Self(p, flag)
+        }
+    }
+
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            self.0.p_siglist.store(0, Ordering::Relaxed);
+            self.0
+                .process()
+                .ps_flags
+                .fetch_and(!self.1, Ordering::Relaxed);
+        }
+    }
+
+    /// Row 1004, a write: the copy backs out after its first iovec, once and more than once.
+    /// Nothing counts as written, and it is made again whole, from its own offset or the
+    /// file's: one write, whatever signal waits for it.
     #[test]
-    fn a_write_that_backs_out_is_restarted_whole() {
+    fn a_write_that_backs_out_is_made_again_whole() {
         let (_g, p) = test_thread();
         crate::fs::testfs::keep_files();
         crate::fs::testfs::set_contents(F, &[b'-'; 40]);
@@ -1403,22 +1471,65 @@ mod tests {
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, offset);
             crate::file::descrip::dofilewritev(p, fd, &mut uio, flags)
         };
-        crate::testutil::set_uiomove_busy(1, 1);
-        assert_eq!(write(0, 0), Err(Errno::ERESTART), "not a short write");
-        assert_eq!((fp.offset(), brought.get()), (5, 1));
-        assert!(!any_locked());
-        assert_eq!(p.p_copyfault.get(), COPYFAULT_OFF);
-        // The offset of a positioned write is the call's own.
-        crate::testutil::set_uiomove_busy(1, 1);
-        assert_eq!(write(FO_POSITION, 8), Err(Errno::ERESTART));
-        assert_eq!((fp.offset(), brought.get()), (5, 2));
+        let filled = |at: usize| {
+            let mut want = std::vec![b'-'; 40];
+            want[at..at + 30].copy_from_slice(&bytes);
+            Some(want)
+        };
+        for (flags, at, times, offset) in [(0, 5, 1, 35), (0, 5, 3, 35), (FO_POSITION, 8, 2, 5)] {
+            let _pending = Pending::set(p, SIGTERM, 0);
+            crate::fs::testfs::set_contents(F, &[b'-'; 40]);
+            fp.set_offset(5);
+            crate::testutil::set_uiomove_busy(1, times);
+            assert_eq!(write(flags, 8), Ok(30), "not a short write");
+            assert_eq!(fp.offset(), offset);
+            assert_eq!(crate::fs::testfs::contents(F), filled(at));
+            assert_eq!(brought.replace(0), times as usize);
+            assert!(!any_locked());
+            assert_eq!(p.p_copyfault.get(), COPYFAULT_OFF);
+        }
+        assert_eq!(crate::testutil::uiomove_waits(), 0, "no copy waited locked");
 
-        assert_eq!(write(0, 0), Ok(30));
-        assert_eq!(fp.offset(), 35);
-        let mut want = std::vec![b'-'; 40];
-        want[5..35].copy_from_slice(&bytes);
+        // More iovecs than the stack holds, and an append.
+        fp.f_flag.fetch_or(O_APPEND as u32, Ordering::Relaxed);
+        crate::fs::testfs::set_contents(F, &[b'-'; 5]);
+        crate::testutil::set_uiomove_busy(9, 1);
+        let mut iov = iovs([3; 10]);
+        let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
+        assert_eq!(VnodeFileOps.write(&fp, &mut uio, 0), Ok(()));
+        assert_eq!((uio.uio_resid, uio.uio_offset, fp.offset()), (0, 35, 35));
+        let mut want = std::vec![b'-'; 5];
+        want.extend_from_slice(&bytes);
         assert_eq!(crate::fs::testfs::contents(F), Some(want));
-        assert_eq!((brought.get(), crate::testutil::uiomove_waits()), (2, 0));
+        assert_eq!(brought.get(), 1);
+        vn_close(vp, FREAD | FWRITE, Cred::real(p.ucred()), Some(p)).unwrap();
+        core::mem::forget(fp);
+    }
+
+    /// The one end of a write whose pages are taken away each time: its process dies. Nothing
+    /// was written, and no offset moved.
+    #[test]
+    fn a_write_that_gets_nowhere_ends_at_a_kill() {
+        let (_g, p) = test_thread();
+        crate::fs::testfs::keep_files();
+        crate::fs::testfs::set_contents(F, &[b'-'; 40]);
+        let vp = open(p, b"/f", FREAD | FWRITE).unwrap();
+        let _ = vop_unlock(vp);
+        let (fp, _fd) = file_on(p, vp, FREAD | FWRITE);
+        fp.set_offset(5);
+        let brought = count_fault_ins(p);
+        for (sig, flag) in [(SIGKILL, 0), (0, PS_SINGLEEXIT)] {
+            let _pending = Pending::set(p, sig, flag);
+            crate::testutil::set_uiomove_busy(1, 20);
+            let mut iov = iovs([10, 20]);
+            let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
+            let r = VnodeFileOps.write(&fp, &mut uio, 0);
+            assert_eq!((r, uio.uio_resid), (Err(Errno::EINTR), 30));
+            assert_eq!((fp.offset(), brought.replace(0)), (5, 1));
+            assert!(!any_locked());
+        }
+        assert_eq!(crate::fs::testfs::contents(F), Some(std::vec![b'-'; 40]));
+        crate::testutil::set_uiomove_busy(0, 0);
         vn_close(vp, FREAD | FWRITE, Cred::real(p.ucred()), Some(p)).unwrap();
         core::mem::forget(fp);
     }
@@ -1486,11 +1597,11 @@ mod tests {
             assert_eq!(go(UioRw::UIO_WRITE, 0), (Ok(()), 1), "append, {}", t as i32);
             // Positioned, it is not an append: it can be made again.
             let r = go(UioRw::UIO_WRITE, FO_POSITION);
-            assert_eq!(r, (Err(Errno::ERESTART), 0), "pwrite, {}", t as i32);
+            assert_eq!(r, (Ok(()), 0), "pwrite, {}", t as i32);
         }
         assert_eq!(brought.replace(0), 2);
         vp.set_tag(tag);
-        assert_eq!(go(UioRw::UIO_WRITE, 0), (Err(Errno::ERESTART), 0), "append");
+        assert_eq!(go(UioRw::UIO_WRITE, 0), (Ok(()), 0), "append");
         assert_eq!(brought.get(), 1);
         assert!(!any_locked());
         vn_close(vp, FREAD | FWRITE, Cred::real(p.ucred()), Some(p)).unwrap();
@@ -1550,8 +1661,6 @@ mod tests {
     /// The one end of a `vn_rdwr` whose pages are taken away each time: a `SIGKILL`.
     #[test]
     fn rdwr_that_gets_nowhere_ends_at_a_kill() {
-        use core::sync::atomic::Ordering;
-        use sysdefs::sig::signal::{SIGKILL, SIGTERM, sigmask};
         let (_g, p) = test_thread();
         let vp = open(p, b"/f", FREAD).unwrap();
         let _ = vop_unlock(vp);

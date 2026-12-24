@@ -101,7 +101,8 @@
 //!   fault of that copy that would wait for another thread, for ever in the C, ends it
 //!   instead: the lock is dropped, the buffer brought in and the call restarted, with the
 //!   directory's offset where it was (`fs::vnops`'s Deviations, row 1004 of
-//!   docs/OPENBSD_BUGS.md).
+//!   docs/OPENBSD_BUGS.md). Restarted, and not made again here as a write is: nothing has
+//!   changed that a signal's `EINTR` would leave half done.
 //! - Seven pointers the C dereferences without a test are `Option`s here, and their `None`
 //!   answers where the C would fault on NULL: `mount(2)`'s update of a vnode with no
 //!   `v_mount` (`EINVAL`), `unmount(2)`'s (`EINVAL`), `quotactl(2)`'s (`ENOENT`),
