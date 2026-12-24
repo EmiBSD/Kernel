@@ -3229,6 +3229,7 @@ mod tests {
                 let w = races::World::across(p, mp, false);
                 races::check_all(&w, false);
                 races::check_mount_point(&w, Errno::EINVAL);
+                races::check_rmdir_dotdot(&w);
                 races::check_cycle(&w, dotdot);
                 w.end();
                 unmount_root(p, mp);

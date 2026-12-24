@@ -5653,9 +5653,20 @@ mod tests {
             assert!(vop_islocked(dvp) != 0 && vop_islocked(parent) != 0);
             vput(parent);
         }
+        // A hit for a caller that wants the parent alone: the directory, which the name cache let
+        // go, is locked to be asked, and let go again.
+        watch_locks(&[dvp.addr()]);
+        let mut c = cn(&nt, LOOKUP, MAKEENTRY | ISLASTCN | ISDOTDOT, b"..");
+        assert_eq!(nfs_lookup(dvp, &mut vpp, &mut c), Ok(()));
+        assert_eq!(lock_pairs(), []);
+        assert!(vpp.is_some_and(|v| ptr::eq(v, parent)));
+        assert_ne!(c.cn_flags & PDIRUNLOCK, 0);
+        assert!(vop_islocked(dvp) == 0 && vop_islocked(parent) != 0);
+        vput(parent);
+        assert_eq!(vn_lock(dvp, LK_EXCLUSIVE), Ok(()));
         let mut asked = procs(&p);
         asked.retain(|&n| n == NFSPROC_LOOKUP as u32);
-        assert_eq!(asked.len(), 4, "the last one from the cache");
+        assert_eq!(asked.len(), 4, "the last two from the cache");
         vrele(parent);
 
         *answer.lock().unwrap() = ROOTFH;

@@ -2572,6 +2572,7 @@ mod tests {
             races::check_all(&w, true);
             races::check_busy(&w);
             races::check_mount_point(&w, Errno::EINVAL);
+            races::check_rmdir_dotdot(&w);
             races::check_cycle(&w, races::ufs_dotdot);
             w.end();
             unmount_root(p, mp);

@@ -2120,7 +2120,9 @@ pub(crate) mod races {
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
     use crate::fs::vnops::{RdwrBuf, vn_rdwr};
-    use crate::fs::vops::{Cred, vop_getattr, vop_lookup, vop_readdir, vop_rename, vop_unlock};
+    use crate::fs::vops::{
+        Cred, vop_getattr, vop_lookup, vop_readdir, vop_rename, vop_rmdir, vop_unlock,
+    };
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
 
@@ -3118,6 +3120,23 @@ pub(crate) mod races {
         vfs_busy(mp, VB_WRITE | VB_WAIT).unwrap();
         dounmount(mp, 0, p).unwrap();
         assert_eq!(Rmdir("/m").run(p, 0), Ok(()));
+        w.tree();
+    }
+
+    /// A directory that a path's last `..` found is not removed even when it is empty and in the
+    /// parent that is given (row 1032): `ISDOTDOT` alone refuses it, whatever the lookup, which
+    /// let go of the directory it was in, still knows of it.
+    pub(crate) fn check_rmdir_dotdot(w: &World) {
+        let p = w.p;
+        assert_eq!(Mkdir("/d").run(p, 0), Ok(()));
+        assert_eq!(Mkdir("/d/e").run(p, 0), Ok(()));
+        let mut nd = ndinit(DELETE, LOCKPARENT | LOCKLEAF, NiDirp::Sys(b"/d/e"), p);
+        namei(&mut nd).unwrap();
+        nd.ni_cnd.cn_flags |= ISDOTDOT;
+        let (dvp, vp) = (nd.ni_dvp.unwrap(), nd.ni_vp.unwrap());
+        assert_eq!(vop_rmdir(dvp, vp, &mut nd.ni_cnd), Err(Errno::ENOTEMPTY));
+        assert_eq!(Rmdir("/d/e").run(p, 0), Ok(()));
+        assert_eq!(Rmdir("/d").run(p, 0), Ok(()));
         w.tree();
     }
 
