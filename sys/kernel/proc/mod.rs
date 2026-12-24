@@ -167,6 +167,9 @@
 //! - A new session has nothing verified. The C's `enternewpgrp` leaves `s_verauthuid` and
 //!   `s_verauthppid` as the pool item's last session had them (OPENBSD_BUGS 611, fixed:
 //!   [`Session::new`] writes every member).
+//! - A user's entry also counts the knotes and the socket buffer memory of their kqueues and
+//!   sockets ([`UidCounts`]), which the C counts for nobody (docs/OPENBSD_BUGS.md, rows 1012
+//!   and 1014). Root's are not counted.
 //! - `proc_printit`, `db_kill_cmd`, `db_stop_cmd`, `db_show_all_procs` (the real ddb) and
 //!   `pgrpdump` (`DEBUG`) are not ported (LZ's gaps, kept).
 //!
@@ -243,7 +246,7 @@ use hal::cpu::thread::MachineSlot;
 use hal::ds::owned::{OwnedAdapter, OwnedEntry, OwnedTree};
 use hal::ds::pin::{pin_static, project};
 use hal::ds::pinlist::{PinAdapter, PinEntry, PinList};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::{AnyArc, BoxPool, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool};
 use hal::sync::klock::{self, KernelWitness};
 use hal::sync::mutex::Mutexed;
@@ -1402,6 +1405,67 @@ pub fn rusage_item_size() -> Option<usize> {
     RUSAGE_POOL.item_size()
 }
 
+/// What the objects of one user hold of one kernel resource, counted without a lock.
+pub struct UidCount(AtomicI64);
+
+impl UidCount {
+    const fn new() -> Self {
+        Self(AtomicI64::new(0))
+    }
+
+    /// The count (another thread may move it at any time).
+    #[inline]
+    pub fn get(&self) -> i64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// `n` more, whatever the limit (memory the user already holds).
+    #[inline]
+    pub fn add(&self, n: i64) {
+        self.0.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// `n` given back.
+    #[inline]
+    pub fn sub(&self, n: i64) {
+        self.0.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    /// `n` more, unless the count is past `max` already: then it is left as it was and the
+    /// answer is `false`. Of the threads that ask at once, one may pass `max`.
+    #[inline]
+    pub fn take_within(&self, n: i64, max: i64) -> bool {
+        if self.0.fetch_add(n, Ordering::Relaxed) > max {
+            self.sub(n);
+            return false;
+        }
+        true
+    }
+
+    /// `n` more, unless the count would pass `max`: then it is left as it was and the answer
+    /// is `false`.
+    #[inline]
+    pub fn take(&self, n: i64, max: i64) -> bool {
+        if self.0.fetch_add(n, Ordering::Relaxed) + n > max {
+            self.sub(n);
+            return false;
+        }
+        true
+    }
+}
+
+/// What a user holds of the kernel's memory, by kind. An object that counts takes a handle
+/// ([`uid_counts`]) when it is made and moves the counts through it, so no operation on the
+/// object looks a user up or takes a lock; it gives back what it took when it goes, whoever
+/// frees it.
+pub struct UidCounts {
+    /// The knotes on the kqueues the user made.
+    pub knotes: UidCount,
+    /// The bytes of mbufs in the buffers of the sockets the user made, those their streams
+    /// sent into other buffers and those their sends are filling.
+    pub sbmem: UidCount,
+}
+
 /// `struct uidinfo`: a user's process and lock counts.
 pub struct Uidinfo {
     /// \[U\] `ui_hash`.
@@ -1412,6 +1476,8 @@ pub struct Uidinfo {
     pub ui_proccnt: I64Word,
     /// \[U\] `ui_lockcnt`: lockf structs.
     pub ui_lockcnt: I64Word,
+    /// \[I\] What the user's objects hold, shared with them.
+    ui_counts: MArc<UidCounts>,
 }
 
 hal::pin_adapter!(
@@ -1420,14 +1486,19 @@ hal::pin_adapter!(
 );
 
 impl Uidinfo {
-    /// The entry of `uid`, no counts.
-    pub const fn new(uid: Uid) -> Self {
-        Self {
+    /// The entry of `uid`, every count zero; `None` without memory. May sleep.
+    fn new(uid: Uid) -> Option<Self> {
+        let counts = UidCounts {
+            knotes: UidCount::new(),
+            sbmem: UidCount::new(),
+        };
+        Some(Self {
             ui_hash: PinEntry::new(),
             ui_uid: uid,
             ui_proccnt: I64Word::new(0),
             ui_lockcnt: I64Word::new(0),
-        }
+            ui_counts: MArc::new(M_PROC, M_WAITOK, counts)?,
+        })
     }
 }
 
@@ -2668,7 +2739,7 @@ pub fn with_uidinfo<G: ProcGlue, R>(uid: Uid, f: impl FnOnce(&Uidinfo) -> R) -> 
         }
     }
     // malloc(M_WAITOK) may sleep: not under uidinfolk.
-    let Some(nuip) = MBox::new(M_PROC, M_WAITOK, Uidinfo::new(uid)) else {
+    let Some(nuip) = Uidinfo::new(uid).and_then(|u| MBox::new(M_PROC, M_WAITOK, u)) else {
         kpanic(format_args!("uid_find: no memory"));
     };
     let mut w = UIDINFOLK.write();
@@ -2679,6 +2750,13 @@ pub fn with_uidinfo<G: ProcGlue, R>(uid: Uid, f: impl FnOnce(&Uidinfo) -> R) -> 
     let nuip: &'static Uidinfo = MBox::leak(nuip);
     chain.insert_head(&mut w, pin_static(nuip));
     f(nuip)
+}
+
+/// The counts of the objects a thread of real user `uid` makes (rows 1012 and 1014 of
+/// docs/OPENBSD_BUGS.md), to be kept with the object; `None` for root, whom nothing bounds.
+/// Takes `uidinfolk`, which may sleep.
+pub fn uid_counts<G: ProcGlue>(uid: Uid) -> Option<MArc<UidCounts>> {
+    (uid != 0).then(|| with_uidinfo::<G, _>(uid, |uip| uip.ui_counts.clone()))
 }
 
 /// `chgproccnt(uid, diff)`: the threads `uid` has, changed by `diff`; `panic(9)` below 0.
@@ -3404,6 +3482,31 @@ mod tests {
             with_uidinfo::<TestGlue, _>(64_001, |u| u.ui_lockcnt.get()),
             1
         );
+    }
+
+    #[test]
+    fn a_user_s_objects_share_one_set_of_counts_and_root_has_none() {
+        setup();
+        let a = uid_counts::<TestGlue>(64_004).expect("a user's counts");
+        let b = uid_counts::<TestGlue>(64_004).expect("the same");
+        let other = uid_counts::<TestGlue>(64_005).expect("another user's");
+        assert!(uid_counts::<TestGlue>(0).is_none(), "root");
+
+        assert!(a.knotes.take(3, 4));
+        assert_eq!(b.knotes.get(), 3, "one count per user");
+        assert!(!b.knotes.take(2, 4), "past the limit");
+        assert_eq!(a.knotes.get(), 3, "a refusal takes nothing");
+        assert!(b.knotes.take(1, 4), "up to the limit");
+        assert_eq!((other.knotes.get(), a.sbmem.get()), (0, 0));
+
+        // The counts outlive every handle, and what another handle took is given back by any.
+        drop(a);
+        b.knotes.sub(4);
+        b.sbmem.add(100);
+        drop(b);
+        let c = uid_counts::<TestGlue>(64_004).expect("still there");
+        assert_eq!((c.knotes.get(), c.sbmem.get()), (0, 100));
+        c.sbmem.sub(100);
     }
 
     #[test]

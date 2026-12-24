@@ -156,6 +156,17 @@
 //!   wraps here, two's complement, where the C's overflow is undefined; the conversions
 //!   between `int`, `u_int` and `u_long` are the C's, in the C's order (`max` and `min` are
 //!   libkern's `u_int` functions, `imin` and `imax` the `int` ones).
+//! - While the socket's user is over their share of the mbuf memory the receive window is 0, as
+//!   for a full buffer, or three segments if the buffer is empty ([`tcp_rcv_little`];
+//!   docs/OPENBSD_BUGS.md, row 1014). Data within the window already offered is still taken,
+//!   up to a quarter past the share (`Sockbuf::past_ceiling`): what thousands of connections
+//!   were offered together is more than all the mbufs. From there a reader with nothing to read
+//!   gets one cluster of the data in sequence, copied into it, and the rest of what arrives is
+//!   dropped for the peer to send again ([`tcp_input_cut`]); a reader that reads always goes on,
+//!   but one that is stopped meanwhile may lose the connection once the peer has sent the same
+//!   data twelve times (8.5 minutes at least), where the C had taken it.
+//!   Nothing is sent when other sockets free the share: the reader's next read tells the peer,
+//!   or the peer's next probe finds the window open.
 //!
 //! ## Redesign
 //! - N6.6a3: these functions are the kernel's, over the kernel's control block
@@ -225,8 +236,8 @@ use crate::assert::{kassert, kpanic};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::Netstack;
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_MCAST, M_PKTHDR, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, Mbuf, MbufBox,
-    MbufList, m_adj, m_copyback, ml_dequeue, ml_enqueue,
+    M_BCAST, M_DONTWAIT, M_MCAST, M_PKTHDR, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, MCLBYTES, Mbuf,
+    MbufBox, MbufList, m_adj, m_copyback, m_dup_pkt, ml_dequeue, ml_enqueue,
 };
 use crate::net::pf::link::{PfInp, pf_inp_link, pf_inp_lookup, pf_inp_unlink};
 use crate::net::route::Rtentry;
@@ -258,7 +269,7 @@ use crate::netinet::tcp_sack::{
 use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_leq, seq_lt, tcp_rcvseqinit};
 use crate::netinet::tcp_subr::{
     Closed, TCP_ACK_ON_PUSH, TCP_DO_ECN, TCP_DO_RFC3390, TCP_MSSDFLT, sig_sin, sig_sin6, tcp_close,
-    tcp_drop, tcp_free, tcp_respond, tcp_signature, tcp_signature_tdb,
+    tcp_drop, tcp_free, tcp_rcv_little, tcp_respond, tcp_signature, tcp_signature_tdb,
 };
 use crate::netinet::tcp_syncache::{SynCacheGet, syn_cache_add, syn_cache_get, syn_cache_reset};
 use crate::netinet::tcp_timer::{
@@ -530,6 +541,52 @@ fn tcp_setup_ack<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, tiflags: u8, m: Option<&Mb
     } else {
         tcp_timer_arm(tp, TCPT_DELACK, tcp_delack_msecs as u64);
     }
+}
+
+/// What is left of the segment `s` for a user a quarter past their share of the mbuf memory
+/// (`Sockbuf::past_ceiling`; docs/OPENBSD_BUGS.md, row 1014): of data in sequence, one cluster
+/// for a reader with nothing to read, in a cluster of its own whatever it came in; of anything
+/// else, nothing, and none waits for a hole to be filled. The peer sends the rest again. Its ACK,
+/// its window and its urgent pointer have their effect as ever, which is why this runs after the
+/// ACK's processing: a segment without its data would pass for a duplicate ACK there.
+///
+/// Only a segment that brought data is answered: an ACK repeats the FIN of an end that has sent
+/// one, so between two such ends the answer to an early FIN would be answered in its turn.
+fn tcp_input_cut<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, s: &mut TcpInputState) {
+    if (s.tlen == 0 && s.tiflags & TH_FIN == 0) || tcps_havercvdfin(tp.st.t_state) {
+        return;
+    }
+
+    let next = s.th.th_seq == tp.st.rcv_nxt;
+    let room = if next && tp.so.so_rcv.cc() == 0 {
+        MCLBYTES as i32
+    } else {
+        0
+    };
+    let mut keep = s.tlen.min(room);
+    if keep != 0 {
+        // The headers go (`s.th` is a copy), so that what is kept fits a cluster.
+        let m = s.seg();
+        m_adj(m, s.hdroptlen);
+        m_adj(m, keep - s.tlen);
+        match m_dup_pkt(m, 0, M_DONTWAIT) {
+            Some(small) => s.m = Some(small),
+            None => keep = 0,
+        }
+        s.hdroptlen = 0;
+    }
+    if next && keep == s.tlen {
+        return;
+    }
+
+    if s.tlen != 0 {
+        tp.st.set_flags(TF_ACKNOW);
+    }
+    tcpstat_inc(TcpstatCounters::TcpsRcvmemdrop);
+    s.tlen = keep;
+    // The header's copy too: the FIN is read again from it with the data.
+    s.tiflags &= !(TH_PUSH | TH_FIN);
+    s.th.th_flags &= !(TH_PUSH | TH_FIN);
 }
 
 /// `tcp_input` (`pr_input`): a TCP segment from IP, its header at `*offp`. Without a softnet
@@ -1512,7 +1569,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             }
         } else if s.th.th_ack == tp.st.snd_una
             && !tp.st.t_segq.is_some()
-            && i64::from(s.tlen) <= so.so_rcv.sbspace()
+            && i64::from(s.tlen) <= so.so_rcv.rcv_space(tcp_rcv_little(tp.st.t_maxseg))
         {
             // This is a pure, in-sequence data packet with nothing on the reassembly queue
             // and we have enough buffer space to take it.
@@ -1574,7 +1631,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
     // window is amount of space in rcv queue, but not less than advertised window.
     {
         // `int win = sbspace(..)`: the `long` truncated, then `imax` of `int`s.
-        let win = (so.so_rcv.sbspace() as i32).max(0);
+        let win = (so.so_rcv.rcv_window(tcp_rcv_little(tp.st.t_maxseg)) as i32).max(0);
         let st = &mut *tp.st;
         st.rcv_wnd = win.max(st.rcv_adv.wrapping_sub(st.rcv_nxt) as i32) as u64;
     }
@@ -2275,6 +2332,11 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
                 _ => {}
             }
         }
+    }
+
+    // Not in the C: only a user a quarter past their share does not take what they offered.
+    if so.so_rcv.past_ceiling() {
+        tcp_input_cut(&mut tp, s);
     }
 
     // step6:
@@ -5355,6 +5417,295 @@ mod tests {
         assert_eq!(stat(C::TcpsPawsdrop), paws + 2);
         assert_eq!(received(&so), b"new");
         testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn input_takes_little_past_the_window_of_a_user_over_their_share() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_044;
+        let counts = crate::proc::uid_counts::<testinet::G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(counts.clone()));
+        let (so, inp, _d) = estab(b"ticw", 96);
+        testinet::count_sockets_for(None);
+        // An in-sequence segment with nothing of the window offered before.
+        let data = |at: u32| {
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = tp.st.rcv_nxt;
+                ((), None)
+            });
+            let th = peer_th(TH_ACK | TH_PUSH, at, 1000, 65535);
+            deliver(from_peer(96, th, &[], b"0123456789"));
+            (received(&so).len(), peek(&inp, |st| st.rcv_nxt))
+        };
+        testinet::at_share(uid, true, |_| {
+            assert_eq!(data(5000), (10, 5010), "a reader with nothing gets some");
+            assert_eq!(data(5010), (10, 5010), "no more until it is read");
+            assert_eq!(peek(&inp, |st| st.rcv_wnd), 0, "a closed window");
+            // Read, the next one is taken whole on the way that computes the window too: this
+            // one closes the peer's end.
+            so.so_rcv.lock().sbdrop(10);
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = tp.st.rcv_nxt;
+                ((), None)
+            });
+            let th = peer_th(TH_ACK | TH_FIN, 5010, 1000, 65535);
+            deliver(from_peer(96, th, &[], b"0123456789"));
+            assert_eq!(peek(&inp, |st| st.rcv_wnd), 3 * 1460);
+            assert_eq!((so.so_rcv.cc(), peek(&inp, |st| st.rcv_nxt)), (10, 5021));
+        });
+        assert!(counts.sbmem.get() > 0, "the segment is counted");
+        // Within the share again, and what is queued is counted for the user until it goes.
+        testinet::at_share(uid, false, |c| {
+            let over = c.sbmem.get() - crate::net::sockbuf::uid_share();
+            assert_eq!(over, so.so_rcv.mbcnt() as i64);
+        });
+        testtcp::close(so, inp);
+        assert_eq!(counts.sbmem.get(), 0, "given back with the socket");
+    }
+
+    /// `estab(name, n)`'s connection for the user `uid`, who holds in other sockets a quarter
+    /// more than their share and `past` bytes; 16 KB of window offered.
+    fn past_ceiling(
+        name: &[u8],
+        n: u8,
+        uid: u32,
+        past: i64,
+    ) -> (
+        crate::net::socket::SocketRef<G>,
+        InpcbRef<G>,
+        &'static testtcp::Wire,
+        impl Fn() -> i64,
+    ) {
+        use crate::netinet::in_pcb::testinet;
+        let c = crate::proc::uid_counts::<G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(c.clone()));
+        let (so, inp, d) = estab(name, n);
+        testinet::count_sockets_for(None);
+        testtcp::with_tp(&inp, |tp| {
+            tp.st.rcv_adv = 5000 + 16384;
+            ((), None)
+        });
+        let others = crate::net::sockbuf::uid_share() / 4 * 5 + past;
+        c.sbmem.add(others);
+        // What the connection holds; the others' share is given back at the end.
+        (so, inp, d, move || {
+            c.sbmem.sub(others);
+            c.sbmem.get()
+        })
+    }
+
+    #[test]
+    fn input_takes_what_was_offered_up_to_a_quarter_past_the_share() {
+        let (_g, _p) = testtcp::setup();
+        // A quarter past it, not more.
+        let (so, inp, d, rest) = past_ceiling(b"ticx", 98, 64_048, 0);
+        let data = |at: u32, flags, b: &[u8]| {
+            deliver(from_peer(
+                98,
+                peer_th(TH_ACK | flags, at, 1000, 65535),
+                &[],
+                b,
+            ));
+            (received(&so).len(), peek(&inp, |st| st.rcv_nxt))
+        };
+        assert_eq!(data(5000, TH_PUSH, b"0123456789"), (10, 5010));
+        // The first ten are past it: a reader that has not read gets nothing more, and the peer
+        // is told, however often it asks.
+        let mem = stat(C::TcpsRcvmemdrop);
+        for i in 1..5 {
+            let before = sent(d);
+            assert_eq!(data(5010, TH_PUSH, b"0123456789"), (10, 5010));
+            assert_eq!(sent(d), before + 1);
+            let th = last(d).1;
+            assert_eq!(u32::from_be(th.th_ack), 5010);
+            assert_eq!(
+                u16::from_be(th.th_win),
+                16384 - 10,
+                "what was offered stays so"
+            );
+            assert_eq!(stat(C::TcpsRcvmemdrop) - mem, i);
+        }
+        // An end with no data costs nothing, and is taken.
+        assert_eq!(data(5010, TH_FIN, b""), (10, 5011));
+        assert_eq!(peek(&inp, |st| st.t_state), TCPS_CLOSE_WAIT);
+        // In TIME_WAIT nothing is data any more, and nothing is asked for again.
+        testtcp::with_tp(&inp, |tp| {
+            tp.st.t_state = TCPS_TIME_WAIT;
+            ((), None)
+        });
+        let before = sent(d);
+        assert_eq!(data(5011, TH_PUSH, b"0123456789"), (10, 5011));
+        assert_eq!((sent(d), stat(C::TcpsRcvmemdrop) - mem), (before, 4));
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+    }
+
+    #[test]
+    fn past_the_ceiling_a_reader_with_nothing_gets_a_cluster_of_the_next_data() {
+        let (_g, _p) = testtcp::setup();
+        let (so, inp, d, rest) = past_ceiling(b"ticy", 99, 64_049, 1);
+        let bytes = pattern(5000);
+        let seg = |at: u32, flags, n: usize| {
+            let at0 = (at - 5000) as usize;
+            deliver(from_peer(
+                99,
+                peer_th(TH_ACK | flags, at, 1000, 65535),
+                &[],
+                &bytes[at0..at0 + n],
+            ));
+            peek(&inp, |st| (st.rcv_nxt, st.t_state, st.t_segq.is_some()))
+        };
+        let est = TCPS_ESTABLISHED;
+        // Nothing is kept for a hole: data is answered, an early end is not (see
+        // `tcp_input_cut`).
+        let before = sent(d);
+        assert_eq!(seg(5100, 0, 50), (5000, est, false));
+        assert_eq!(sent(d), before + 1);
+        assert_eq!(seg(5100, TH_FIN, 0), (5000, est, false));
+        assert_eq!(sent(d), before + 1);
+
+        // Three thousand bytes and the end, in one large cluster: one small cluster of them, and
+        // the end when the rest comes.
+        assert_eq!(seg(5000, TH_PUSH | TH_FIN, 3000), (7048, est, false));
+        assert_eq!(sent(d), before + 2, "the rest is asked for");
+        assert_eq!(received(&so), bytes[..2048]);
+        assert_eq!(
+            so.so_rcv.mbcnt(),
+            (crate::net::mbuf::MSIZE + MCLBYTES) as u64,
+            "what it came in is free"
+        );
+        so.so_rcv.lock().sbdrop(2048);
+        // Sent again from its start: what is new of it.
+        assert_eq!(
+            seg(5000, TH_PUSH | TH_FIN, 3000),
+            (8001, TCPS_CLOSE_WAIT, false)
+        );
+        assert_eq!(received(&so), bytes[2048..3000]);
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+    }
+
+    #[test]
+    fn past_the_ceiling_the_ack_the_urgent_pointer_and_a_reset_are_as_ever() {
+        let (_g, _p) = testtcp::setup();
+        let (so, inp, d, rest) = past_ceiling(b"ticz", 100, 64_050, 1);
+        queue(&so, &pattern(4000));
+        let r = testtcp::with_tp(&inp, |mut tp| (tcp_output(&mut tp), None));
+        assert_eq!(r, Ok(()));
+        let flying = peek(&inp, |st| st.snd_max) - 1000;
+        assert!(flying >= 2920, "{flying} bytes in flight");
+        let seg = |seq, ack, flags, urp: u16, b: &[u8]| {
+            let mut th = peer_th(TH_ACK | flags, seq, ack, 65535);
+            th.th_urp = urp.to_be();
+            deliver(from_peer(100, th, &[], b));
+        };
+        seg(5000, 1000, 0, 0, b"0123456789");
+        let before = sent(d);
+
+        // The ACK of a peer whose own data was dropped is ahead of what this end has taken: it
+        // is heard, and not answered.
+        seg(5510, 1000 + 1460, 0, 0, b"");
+        let una = |inp: &Inpcb<G>| peek(inp, |st| st.snd_una);
+        assert_eq!(una(&inp), 2460);
+        // Data that is dropped does not make its ACK a repeated one.
+        for _ in 0..4 {
+            seg(5010, 2460, TH_PUSH, 0, &[7; 500]);
+        }
+        assert_eq!(peek(&inp, |st| (st.t_dupacks, st.snd_una)), (0, 2460));
+        // And its ACK counts.
+        seg(5010, 2920, TH_PUSH, 0, &[7; 500]);
+        assert_eq!(una(&inp), 2920);
+        let out = sent(d) - before;
+        assert!(out <= 8, "{out} segments: five answers, and new data");
+
+        // An urgent byte is announced before it is taken, and is taken when it comes again.
+        seg(5010, 2920, TH_URG, 3, b"abcdef");
+        assert_eq!((so.so_rcv.cc(), so.oobmark()), (10, 12));
+        assert_eq!(peek(&inp, |st| (st.rcv_nxt, st.rcv_up)), (5010, 5013));
+        so.so_rcv.lock().sbdrop(10);
+        seg(5010, 2920, TH_URG, 3, b"abcdef");
+        assert_eq!(received(&so), b"abdef");
+        assert_eq!(peek(&inp, |st| (st.rcv_nxt, st.t_iobc)), (5016, b'c'));
+
+        // A reset with data that is not taken.
+        so.st_set(SS_NOFDREF);
+        seg(5016, 2920, TH_RST, 0, b"0123456789");
+        assert_eq!(so.error(), Some(Errno::ECONNRESET));
+        assert!(!has_tcpcb(&inp));
+        drop((so, inp));
+        assert_eq!(rest(), 0);
+    }
+
+    #[test]
+    fn past_the_ceiling_a_hole_is_filled_and_what_waited_is_taken() {
+        let (_g, _p) = testtcp::setup();
+        // Within the ceiling 10 bytes wait behind a hole of 10.
+        let (so, inp, _d, rest) = past_ceiling(b"ticv", 101, 64_051, 0);
+        let bytes = pattern(20);
+        let seg = |at: usize| {
+            let th = peer_th(TH_ACK, 5000 + at as u32, 1000, 65535);
+            deliver(from_peer(101, th, &[], &bytes[at..at + 10]));
+        };
+        seg(10);
+        assert!(peek(&inp, |st| st.t_segq.is_some()));
+        let c = crate::proc::uid_counts::<G>(64_051).expect("counts");
+        c.sbmem.add(1);
+        seg(0);
+        assert_eq!(received(&so), bytes);
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_segq.is_some())),
+            (5020, false)
+        );
+        c.sbmem.sub(1);
+        testtcp::close(so, inp);
+        assert_eq!(rest(), 0);
+    }
+
+    #[test]
+    fn a_syn_is_answered_with_a_little_window_for_a_user_over_their_share() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_046;
+        let counts = crate::proc::uid_counts::<testinet::G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(counts.clone()));
+        let (lso, linp, d) = listener(b"tihw", 97, 80);
+        testinet::count_sockets_for(None);
+        let seg = |port: u16, flags, seq, ack, data: &[u8]| {
+            let mut th = peer_th(flags, seq, ack, 16384);
+            th.th_sport = port.to_be();
+            th.th_dport = 80u16.to_be();
+            csum_ok(seg4([10, 9, 97, 2], [10, 9, 97, 1], th, &[], data))
+        };
+        testinet::at_share(uid, true, |_| {
+            deliver(seg(5555, TH_SYN, 777, 0, &[]));
+            // Three segments of the listener's, which knows no peer: 512 bytes each.
+            assert_eq!(u16::from_be(last(d).1.th_win), 3 * 512);
+        });
+        deliver(seg(5556, TH_SYN, 777, 0, &[]));
+        let (_ip, sa, _opts, _p) = last(d);
+        assert_eq!(u16::from_be(sa.th_win), 16384);
+        // What arrives before accept(2) is the listener's user's.
+        let iss = u32::from_be(sa.th_seq).wrapping_add(1);
+        deliver(seg(5556, TH_ACK, 778, iss, &[]));
+        let child = lso.queued_first().expect("a connection");
+        assert_eq!(counts.sbmem.get(), 0);
+        deliver(seg(5556, TH_ACK | TH_PUSH, 778, iss, b"early"));
+        assert_eq!(received(&child), b"early");
+        assert_eq!(counts.sbmem.get(), child.so_rcv.mbcnt() as i64);
+        assert!(counts.sbmem.get() > 0);
+        let cinp = {
+            let _w = crate::net::socket::solock(&child);
+            sotoinpcb(&child).expect("its pcb")
+        };
+        // Off the listener's queue, as accept(2) takes it.
+        drop(crate::net::socket::soqremque(
+            &child,
+            crate::net::socket::Onq::Q,
+        ));
+        testtcp::close(child, cinp);
+        testtcp::close_listener(lso, linp);
+        assert_eq!(counts.sbmem.get(), 0, "given back with the connection");
     }
 
     #[test]

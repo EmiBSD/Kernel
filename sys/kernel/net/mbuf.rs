@@ -545,7 +545,7 @@ pub const MCLNAMES: [&str; 8] = [
 /// `m_clpool` compares a length with, and every cluster's `ext_size`. Each pool's item is a
 /// `Bytes` of exactly this length, so a cluster lends all of it (`mcl2k2`'s 2050 bytes are a
 /// 2112-byte item, as the C's `ext_size` is its `pr_size`; checked at compile time below).
-const MCL_ITEM: [u32; 8] = {
+pub(crate) const MCL_ITEM: [u32; 8] = {
     let mut item = [0u32; 8];
     let mut i = 0;
     while i < item.len() {

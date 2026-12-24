@@ -1053,8 +1053,9 @@ fn multi_ifreq(addr: InAddr) -> [u8; IFREQ_SIZE] {
 
 /// `in_addmulti(addr, ifp)`: `addr` added to the IP multicast addresses of `ifp` (or a
 /// membership counted on its record if it is there); the joiner's handle of the record,
-/// which `in_delmulti` takes back, or `None` when the driver refuses. The first IGMP report
-/// of a new group is sent under the net lock the caller holds (`net`).
+/// which `in_delmulti` takes back, or `None` when the driver refuses or there is no memory
+/// for a new record (never a wait under the net lock: row 1011). The first IGMP report of a
+/// new group is sent under the net lock the caller holds (`net`).
 pub fn in_addmulti(addr: &InAddr, ifp: &'static Ifnet, net: &NetHeld<'_>) -> Option<MArc<InMulti>> {
     let lock = &ifp.rt().if_maddrlock;
 
@@ -1070,7 +1071,7 @@ pub fn in_addmulti(addr: &InAddr, ifp: &'static Ifnet, net: &NetHeld<'_>) -> Opt
 
     // New address; allocate a new multicast record and link it into the interface's
     // multicast list.
-    let new_inm = in_multi_alloc(ifp);
+    let new_inm = in_multi_alloc(ifp)?;
 
     // Ask the network driver to update its multicast reception filter appropriately for the
     // new address.

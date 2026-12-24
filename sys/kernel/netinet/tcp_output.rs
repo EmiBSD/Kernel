@@ -138,6 +138,9 @@
 //!   (the `SO_DEBUG` trace calls `tcp_trace`, as the C does without it). Configured:
 //!   `TCP_ECN`, `TCP_SIGNATURE`, `NPF` (`pf_mbuf_link_inpcb`,
 //!   pf's leg), `NSTOEPLITZ` (the flow id). `DIAGNOSTIC` is the feature `diagnostic`.
+//! - While the socket's user is over their share of the mbuf memory the window offered is 0, or
+//!   three segments if the receive buffer is empty ([`tcp_rcv_little`]; docs/OPENBSD_BUGS.md,
+//!   row 1014).
 //!
 //! ## Redesign
 //! - N6.6a3: `tcp_output` is the kernel's, over the kernel's control block held as [`Tp`]
@@ -199,7 +202,7 @@ use crate::netinet::tcp_input::{tcp_mss, tcp_mss_update};
 use crate::netinet::tcp_sack::TCPREXMTTHRESH;
 use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_lt};
 use crate::netinet::tcp_subr::{
-    TCP_DO_ECN, TCP_DO_TSO, put_hdr, sig_sin, sig_sin6, tcp_mtudisc, tcp_signature,
+    TCP_DO_ECN, TCP_DO_TSO, put_hdr, sig_sin, sig_sin6, tcp_mtudisc, tcp_rcv_little, tcp_signature,
     tcp_signature_tdb,
 };
 use crate::netinet::tcp_timer::{
@@ -639,7 +642,10 @@ fn tcp_output_pass<G: ProcGlue>(
 
     let (mut win, rcv_hiwat) = {
         let g = so.so_rcv.lock();
-        (g.space(), so.so_rcv.hiwat() as i64)
+        (
+            g.rcv_window(tcp_rcv_little(tp.st.t_maxseg)),
+            so.so_rcv.hiwat() as i64,
+        )
     };
 
     'send: {
@@ -1396,6 +1402,8 @@ mod tests {
     use crate::netinet::tcp_fsm::TCPS_SYN_SENT;
     use crate::netinet::tcp_subr::testtcp::{self, estab, last, pattern, queue, sent, stat};
     use crate::netinet::tcp_var::{TF_NODELAY, TcpstatCounters as C, Tp};
+    use hal::mem::pool::PoolArc;
+    use hal::sync::netlock::NetHeld;
 
     type G = testtcp::G;
 
@@ -1952,6 +1960,352 @@ mod tests {
         assert_eq!(u16::from_be(th.th_win), 16384 >> 2);
         assert_eq!(adv, 5000 + 16384, "rcv_adv unscaled");
         testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn a_little_window_is_offered_while_the_user_is_over_their_share() {
+        use crate::net::mbuf::{M_WAIT, MT_DATA, m_get};
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_042;
+        testinet::count_sockets_for(crate::proc::uid_counts::<testtcp::G>(uid));
+        let (so, inp, d) = estab(b"toutw", 95);
+        testinet::count_sockets_for(None);
+        // An ACK owed, with `adv` bytes of window offered before.
+        let window = |adv: u32| {
+            let prep = |tp: &mut Tp<'_, '_, testtcp::G>| {
+                tp.st.set_flags(TF_ACKNOW);
+                tp.st.rcv_adv = 5000 + adv;
+            };
+            assert_eq!(output(&inp, prep, |_| ()).0, Ok(()));
+            u16::from_be(last(d).1.th_win)
+        };
+        assert_eq!(window(0), 16384);
+        testinet::at_share(uid, true, |_| {
+            // Nothing to read: three segments, so that the peer goes on.
+            assert_eq!(window(0), 3 * 1460);
+            assert_eq!(window(5000), 5000, "what was offered is not taken back");
+            let mut m = m_get(M_WAIT, MT_DATA).expect("an mbuf");
+            m.m_len().set(1);
+            m.data_mut().expect("room")[0] = 1;
+            so.so_rcv.lock().sbappendstream(m);
+            assert_eq!(window(0), 0, "something to read first");
+            assert_eq!(window(300), 300);
+        });
+        so.so_rcv.lock().sbdrop(1);
+        assert_eq!(testinet::at_share(uid, false, |_| window(0)), 16384);
+        testtcp::close(so, inp);
+    }
+
+    type N = crate::fs::nfs::testnfs::G;
+    type So = crate::net::socket::SocketRef<N>;
+
+    /// `lo0` with an MTU of its own, a listener and a connection to it, every socket counted for
+    /// one user, and each step's answers taken by hand.
+    struct Pair {
+        a: So,
+        b: So,
+        l: So,
+        c: hal::mem::malloc::MArc<crate::proc::UidCounts>,
+        mtu0: u32,
+        fx: crate::fs::nfs::testnfs::Fixture,
+    }
+
+    impl Pair {
+        fn new(mtu: u32, uid: u32, port: u16) -> Pair {
+            use crate::fs::nfs::testnfs::{self, accept, lo_sin, name, settle};
+            use crate::net::socket::{
+                sobind, soconnect, socreate_for, solisten, solock, soreserve,
+            };
+            use sysdefs::net::socket::SOCK_STREAM;
+
+            let fx = testnfs::setup(0);
+            let mtu0 = fx.lo.if_mtu.get();
+            fx.lo.if_mtu.set(mtu);
+            let c = crate::proc::uid_counts::<N>(uid).expect("counts");
+            let make = || {
+                let inet = i32::from(AF_INET);
+                socreate_for(fx.user, inet, SOCK_STREAM, 0, Some(c.clone())).expect("a socket")
+            };
+            let l = make();
+            {
+                let mut w = solock(&l);
+                sobind(&l, &mut w, &name(&lo_sin(port)), fx.user).expect("the port");
+                solisten(&l, &mut w, 5).expect("listen");
+            }
+            let a = make();
+            soconnect(&a, &mut solock(&a), &name(&lo_sin(port))).expect("connect");
+            settle(fx.lo);
+            let b = accept(&l).expect("a connection");
+            soreserve(&a, 200_000, 16384).expect("a send buffer");
+            Pair {
+                a,
+                b,
+                l,
+                c,
+                mtu0,
+                fx,
+            }
+        }
+
+        /// What a read of `chunk` bytes finds.
+        fn read(so: &So, chunk: usize) -> Option<std::vec::Vec<u8>> {
+            let mut uio = crate::fs::nfs::nfs_socket::count_uio::<N>(chunk, None);
+            let (mut m, mut flags) = (None, sysdefs::net::socket::MSG_DONTWAIT);
+            crate::net::socket::soreceive(
+                so,
+                None,
+                &mut uio,
+                Some(&mut m),
+                None,
+                Some(&mut flags),
+                0,
+            )
+            .ok()?;
+            m.as_deref().map(crate::fs::nfs::nfsm_subs::test_bytes)
+        }
+
+        /// What `f` answers of `so`'s control block.
+        fn tcb<R>(so: &So, f: impl FnOnce(&mut TcpState) -> R) -> R {
+            let inp = Pair::pcb(so);
+            let w = hal::sync::netlock::NETLOCK.read();
+            let net = NetHeld::of(&w).expect("the net lock");
+            let mut so = crate::netinet::in_pcb::in_pcbsolock(&inp, &net).expect("its socket");
+            let mut il = so.inet().expect("a kernel protocol's socket lock");
+            let tp = crate::netinet::tcp_var::intotcpcb(&inp, &mut il).expect("a control block");
+            f(tp.st)
+        }
+
+        fn pcb(so: &So) -> crate::netinet::in_pcb::InpcbRef<N> {
+            let _w = crate::net::socket::solock(so);
+            crate::netinet::in_pcb::sotoinpcb(so).expect("its pcb")
+        }
+
+        /// The time passes that `so`'s end waits for: its retransmit or persist timer runs, if
+        /// one does.
+        fn wait(so: &So) -> bool {
+            use crate::netinet::tcp_timer::{tcp_timer_persist, tcp_timer_rexmt};
+            let inp = Pair::pcb(so);
+            let w = hal::sync::netlock::NETLOCK.read();
+            let net = NetHeld::of(&w).expect("the net lock");
+            let timer = {
+                let mut so = crate::netinet::in_pcb::in_pcbsolock(&inp, &net).expect("its socket");
+                let mut il = so.inet().expect("a kernel protocol's socket lock");
+                let tp =
+                    crate::netinet::tcp_var::intotcpcb(&inp, &mut il).expect("a control block");
+                [TCPT_REXMT, TCPT_PERSIST].into_iter().find(|&t| {
+                    let armed = tcp_timer_isarmed(tp.st, t);
+                    if armed {
+                        // What the wheel leaves when it runs the callout.
+                        let _ = tp.cb.t_timer[t].del();
+                    }
+                    armed
+                })
+            };
+            drop(w);
+            let arg = PoolArc::erase(inp);
+            match timer {
+                Some(TCPT_REXMT) => tcp_timer_rexmt::<N>(&arg),
+                Some(_) => tcp_timer_persist::<N>(&arg),
+                None => return false,
+            }
+            true
+        }
+
+        /// The segments the two exchange until neither has more to say, no timer running: at
+        /// most `most`.
+        fn exchange(&self, most: u32) -> u32 {
+            use crate::fs::nfs::testnfs::pump;
+            let lo = self.fx.lo;
+            let queued = || {
+                (0..lo.if_niqs())
+                    .map(|i| crate::net::ifq::ifiq_len(lo.ifiq(i)))
+                    .sum::<u32>()
+            };
+            let mut n = 0;
+            loop {
+                let q = queued();
+                if q == 0 {
+                    return n;
+                }
+                n += q;
+                assert!(n <= most, "{n} segments and no end");
+                pump(lo);
+            }
+        }
+
+        fn end(self) {
+            use crate::fs::nfs::testnfs::{abort, settle};
+            abort(&self.b);
+            settle(self.fx.lo);
+            abort(&self.a);
+            let _ = crate::net::socket::soclose(&self.l, 0);
+            settle(self.fx.lo);
+            drop((self.a, self.b, self.l));
+            self.fx.lo.if_mtu.set(self.mtu0);
+            assert_eq!(self.c.sbmem.get(), 0);
+        }
+    }
+
+    /// A program that only reads gets every byte that another of the same user sent, with no
+    /// timer, although the two hold their share between them.
+    fn drains(mtu: u32, chunk: usize, uid: u32, port: u16) {
+        use crate::fs::nfs::testnfs::{send, settle};
+        let t = Pair::new(mtu, uid, port);
+        let (a, b, c, lo) = (&t.a, &t.b, &t.c, t.fx.lo);
+
+        // Sent until both buffers are full: the reader has not begun.
+        let mut sent = std::vec::Vec::new();
+        for i in 0..100_000u32 / 1000 {
+            let part: std::vec::Vec<u8> = (0..1000).map(|j| (i * 7 + j) as u8).collect();
+            send(a, None, &part);
+            sent.extend_from_slice(&part);
+            settle(lo);
+        }
+        assert!(a.so_snd.cc() > 40_000 && b.so_rcv.cc() > 0);
+        let held = c.sbmem.get();
+        assert_eq!(held, (a.so_snd.mbcnt() + b.so_rcv.mbcnt()) as i64);
+
+        // The user's other sockets take the rest of the share, and stay as they are.
+        let rest = crate::net::sockbuf::uid_share() + 1_000_000;
+        c.sbmem.add(rest);
+        let before = a.so_snd.cc();
+        send(a, None, b"refused");
+        assert_eq!(a.so_snd.cc(), before);
+
+        let mut got = std::vec::Vec::new();
+        while let Some(part) = Pair::read(b, chunk) {
+            got.extend_from_slice(&part);
+            settle(lo);
+        }
+        assert_eq!(got.len(), sent.len(), "mtu {mtu}, {chunk} at a time");
+        assert!(got == sent);
+        assert_eq!(c.sbmem.get(), rest, "and all of it given back");
+        c.sbmem.sub(rest);
+
+        // Within the share again, the connection goes on.
+        send(a, None, b"more");
+        settle(lo);
+        assert_eq!(Pair::read(b, chunk).as_deref(), Some(&b"more"[..]));
+        t.end();
+    }
+
+    #[test]
+    fn a_user_over_their_share_reads_all_that_was_sent() {
+        for (i, (mtu, chunk)) in [(1500, 1 << 20), (1500, 700), (32768, 1 << 20), (32768, 700)]
+            .into_iter()
+            .enumerate()
+        {
+            drains(mtu, chunk, 64_070, 6000 + i as u16);
+        }
+    }
+
+    /// More than a quarter past the share, held by sockets nobody reads.
+    fn past() -> i64 {
+        crate::net::sockbuf::uid_share() / 4 * 5 + 1
+    }
+
+    /// Row 1014 of docs/OPENBSD_BUGS.md: what a program wrote before it closed reaches one that
+    /// reads, and the end of it too, however much the rest of its user's sockets hold.
+    #[test]
+    fn past_the_ceiling_a_reader_still_gets_all_that_was_sent_and_its_end() {
+        use crate::fs::nfs::testnfs::{send, settle};
+        for (i, (mtu, chunk)) in [(1500, 1 << 20), (32768, 1 << 20), (32768, 700)]
+            .into_iter()
+            .enumerate()
+        {
+            let t = Pair::new(mtu, 64_071, 6010 + i as u16);
+            let (a, b, c, lo) = (&t.a, &t.b, &t.c, t.fx.lo);
+            let sent: std::vec::Vec<u8> =
+                (0..100_000u32).map(|j| (j * 7 + j / 251) as u8).collect();
+            for part in sent.chunks(1000) {
+                send(a, None, part);
+            }
+            c.sbmem.add(past());
+            crate::net::socket::soshutdown(a, sysdefs::net::socket::SHUT_WR).expect("the end");
+            settle(lo);
+
+            let mut got = std::vec::Vec::new();
+            let mut waits = 0;
+            loop {
+                assert!(
+                    b.so_rcv.mbcnt() <= (crate::net::mbuf::MSIZE + MCLBYTES) as u64,
+                    "one cluster of the user's: {}",
+                    b.so_rcv.mbcnt()
+                );
+                if let Some(part) = Pair::read(b, chunk) {
+                    got.extend_from_slice(&part);
+                } else if b.so_rcv.has_state(crate::net::sockbuf::SS_CANTRCVMORE) {
+                    break;
+                } else {
+                    // The peer sends again what found the buffer full.
+                    waits += 1;
+                    assert!(waits <= 100, "{} bytes of {}", got.len(), sent.len());
+                    assert!(Pair::wait(a), "a timer of the peer's");
+                    assert!(Pair::tcb(a, |st| st.t_rxtshift) <= 2, "it is answered");
+                }
+                settle(lo);
+            }
+            assert!(got == sent, "mtu {mtu}: {} bytes", got.len());
+            c.sbmem.sub(past());
+            t.end();
+        }
+    }
+
+    /// Two ends past the ceiling, with data (and with `fin` their FINs) in flight that neither
+    /// takes: they fall silent, and an end that reads goes on with the ACKs of one that does not.
+    fn both_past(fin: bool, port: u16) {
+        use crate::fs::nfs::testnfs::{send, settle};
+        let t = Pair::new(1500, 64_072, port);
+        let (a, b, c, lo) = (&t.a, &t.b, &t.c, t.fx.lo);
+        crate::net::socket::soreserve(b, 200_000, 16384).expect("a send buffer");
+        for so in [a, b] {
+            send(so, None, &[1; 1000]);
+            settle(lo);
+        }
+        for so in [a, b] {
+            // Three whole segments, which Nagle does not keep back.
+            send(so, None, &[2; 3 * 1448]);
+        }
+        c.sbmem.add(past());
+        if fin {
+            for so in [a, b] {
+                let how = sysdefs::net::socket::SHUT_WR;
+                crate::net::socket::soshutdown(so, how).expect("the end");
+            }
+        }
+        let una = [a, b].map(|so| {
+            Pair::tcb(so, |st| {
+                let flying = st.snd_max.wrapping_sub(st.snd_una);
+                assert_eq!(flying, 3 * 1448 + u32::from(fin), "all of it in flight");
+                st.snd_una
+            })
+        });
+        // Each end's data (one large segment over lo0) is answered; no FIN is, nor any answer.
+        assert_eq!(t.exchange(40), if fin { 6 } else { 4 });
+        for so in [a, b] {
+            let held = (so.so_rcv.cc(), so.so_snd.cc());
+            assert_eq!(held, (1000, 3 * 1448), "nothing taken");
+        }
+
+        // Each one reads what it has, and gets what the other sends again: the other learns it,
+        // although its own data is still ahead of what this one has taken.
+        for (i, (rd, wr)) in [(b, a), (a, b)].into_iter().enumerate() {
+            assert_eq!(Pair::read(rd, 1 << 20).map(|v| v.len()), Some(1000));
+            assert!(Pair::wait(wr));
+            t.exchange(40);
+            let now = Pair::tcb(wr, |st| st.snd_una).wrapping_sub(una[i]);
+            assert!(now >= 1448, "{now} bytes of the other's taken");
+            assert_eq!(rd.so_rcv.cc(), u64::from(now));
+        }
+        c.sbmem.sub(past());
+        t.end();
+    }
+
+    #[test]
+    fn two_ends_past_the_ceiling_fall_silent_and_still_hear_each_other() {
+        both_past(false, 6020);
+        both_past(true, 6021);
     }
 
     #[test]

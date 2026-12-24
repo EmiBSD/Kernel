@@ -1,7 +1,7 @@
 # Status
 
 Milestone: **N8 Security subsystems met on 2026-12-24** (N7 on 2026-12-20); **N9 Close** is in
-progress with its hardening, N9.PRE.0 to N9.PRE.7 (decisions 72 and 73): 0 to 4 are in, 5 under way.
+progress with its hardening, N9.PRE.0 to N9.PRE.7 (decisions 72 and 73): 0 to 5 are in, 6 under way.
 Goal: zero `unsafe` in the kernel: `sys/kernel/` and `sys/abi/` are `#![forbid(unsafe_code)]`,
 `sys/entry/` holds one `unsafe` attribute, `sys/hal/` the only `unsafe` blocks and assembly, `bsd`
 (the LZ tree) is replaced subsystem by subsystem and deleted at N9 (decisions 20-24, 56, 58).

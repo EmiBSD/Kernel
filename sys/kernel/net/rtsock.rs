@@ -114,6 +114,11 @@
 //! - `rtm_proposal` and `route_output`'s `RTM_CHANGE` read the C's pointers that may be NULL
 //!   (`rti_info[RTAX_DNS]`, an `RTF_CACHED` route's gateway) as `panic(9)` and as a family
 //!   mismatch (`EINVAL`) where the C would dereference NULL.
+//! - `route_output`'s answer waits for its buffer with the shared net lock let go, where the
+//!   C's `rtm_report` sleeps in `malloc(M_WAITOK)` holding it (docs/OPENBSD_BUGS.md, row 1011).
+//! - A message for a socket whose user is over their share of the mbuf memory is lost as one
+//!   for a full socket: `RTM_DESYNC` tells it (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row
+//!   1014).
 //!
 //! ## Redesign
 //! - `struct rtpcb` is [`Rtpcb`], an item of the pool `"rtpcb"` held by the socket's protocol
@@ -241,7 +246,7 @@ use crate::net::rtable::{
     M_RTABLE, SaCopy, rtable_add, rtable_exists, rtable_getsource, rtable_l2, rtable_lookup,
     rtable_match, rtable_read, rtable_read_refcnt, rtable_satoplen, rtable_setsource, rtable_walk,
 };
-use crate::net::sockbuf::{SS_CANTRCVMORE, SS_ISCONNECTED};
+use crate::net::sockbuf::{RCV_LITTLE, SS_CANTRCVMORE, SS_ISCONNECTED};
 use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
     soreserve, sorwakeup,
@@ -953,7 +958,7 @@ fn rtm_sendup<G: ProcGlue>(
     };
 
     let mut rg = so.so_rcv.lock();
-    let send_desync = if rg.space() < (2 * MSIZE) as i64 {
+    let send_desync = if rg.rcv_space(RCV_LITTLE) < (2 * MSIZE) as i64 {
         drop(m);
         true
     } else {
@@ -1046,25 +1051,51 @@ impl RouteAddrs {
     }
 }
 
+/// The answer to a request about route `rt` ([`rtm_report`]) under the shared net lock. Its
+/// buffer is had without waiting; when it cannot be, the wait is made with the lock let go
+/// and the answer built again, since the route may have changed (row 1011: no wait for memory
+/// under the net lock).
+fn rtm_answer(rt: &Rtentry, ty: u8, seq: i32, tableid: u32, pid: Pid) -> MArray<u8> {
+    let mut room = None;
+    loop {
+        let nr = NETLOCK.read();
+        let r = rtm_report(rt, ty, seq, tableid, pid, room.take(), &net_held(&nr));
+        drop(nr);
+        match r {
+            Ok(rtm) => return rtm,
+            Err(len) => {
+                room = MArray::new(M_RTABLE, M_WAITOK, len, |_| 0u8);
+                if room.is_none() {
+                    kpanic(format_args!("rtm_report: no memory"));
+                }
+            }
+        }
+    }
+}
+
 /// `rtm_report(rt, type, seq, tableid)`: the message answering a request about route `rt`
-/// (its addresses, flags, priority and metrics), in a new `M_RTABLE` buffer, under the shared
-/// net lock `net`.
+/// (its addresses, flags, priority and metrics), under the shared net lock `net`, in `room`
+/// (zeroed, perhaps longer than the message, whose length its header tells) or, without it, in
+/// a new `M_RTABLE` buffer; `Err` with the length it needs when `room` is too small or there
+/// is no memory without waiting.
 fn rtm_report(
     rt: &Rtentry,
     ty: u8,
     seq: i32,
     tableid: u32,
     pid: Pid,
+    room: Option<MArray<u8>>,
     net: &NetHeld<'_>,
-) -> MArray<u8> {
+) -> Result<MArray<u8>, usize> {
     let mut a = RouteAddrs::of(rt, tableid, true, net);
     let mut info = a.info(rt, true);
     // RTAX_GENMASK, RTAX_AUTHOR, RTAX_SRCMASK ignored
 
     // build new route message
     let len = rtm_msg2(ty, &mut info, None, None);
-    let Some(mut rtm) = MArray::new(M_RTABLE, M_WAITOK, len, |_| 0u8) else {
-        kpanic(format_args!("rtm_report: no memory"));
+    let room = room.or_else(|| MArray::new(M_RTABLE, M_NOWAIT, len, |_| 0u8));
+    let Some(mut rtm) = room.filter(|b| b.len() >= len) else {
+        return Err(len);
     };
     rtm_msg2(ty, &mut info, Some(&mut rtm), None);
     let addrs = info.rti_addrs;
@@ -1080,7 +1111,7 @@ fn rtm_report(
         h.rtm_addrs = addrs;
         // MPLS: rtm_mpls = rti_mpls, not configured.
     });
-    rtm
+    Ok(rtm)
 }
 
 /// `route_output(m, so)`: a message written to the routing socket `so` carried out (the
@@ -1262,10 +1293,7 @@ fn route_output_unlocked<G: ProcGlue>(
                 let Some(r) = rt.as_deref() else {
                     kpanic(format_args!("route_output: no route answered"));
                 };
-                let nr = NETLOCK.read();
-                let report = rtm_report(r, ty, seq, tableid, pid, &net_held(&nr));
-                drop(nr);
-                rtm = report;
+                rtm = rtm_answer(r, ty, seq, tableid, pid);
                 reported = true;
             }
             r
@@ -3185,6 +3213,47 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_waits_for_memory_without_the_net_lock() {
+        use crate::testutil::{full_malloc, malloc_requests, net_waits};
+        let _g = testroutes_setup();
+        let (_ifp, _d, ifa) = iface([10, 0, 2, 15], [255, 255, 255, 0]);
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        rt_ifa_addlocal(&ifa, &net).expect("the local route");
+        let rt = rtalloc(v(&sin([10, 0, 2, 15])), 0, 0, &net).expect("the local route");
+        drop(w);
+
+        let before = malloc_requests(M_RTABLE).0;
+        let easy = rtm_answer(&rt, RTM_GET, 7, 0, 42);
+        assert_eq!(malloc_requests(M_RTABLE).0, before + 1, "one block");
+
+        full_malloc(Some(M_RTABLE));
+        let hard = rtm_answer(&rt, RTM_GET, 7, 0, 42);
+        let waits = net_waits();
+        full_malloc(None);
+        assert_eq!(waits, 0, "the wait is made with the net lock let go");
+        assert_eq!(easy[..], hard[..], "the same answer");
+        assert_eq!(hdr_at(&hard, 0).rtm_seq, 7);
+
+        // Room that is too short is refused with the length it takes; longer room is used.
+        let r = NETLOCK.read();
+        let net = NetHeld::of(&r).expect("the net lock");
+        let room = |n| MArray::new(M_RTABLE, M_WAITOK, n, |_| 0u8);
+        let short = rtm_report(&rt, RTM_GET, 7, 0, 42, room(8), &net);
+        assert_eq!(short.err(), Some(easy.len()));
+        let long = rtm_report(&rt, RTM_GET, 7, 0, 42, room(easy.len() + 64), &net);
+        let long = long.expect("it fits");
+        assert_eq!(long[..easy.len()], easy[..]);
+        drop(r);
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        rt_ifa_purge(&ifa, &net);
+        drop(w);
+        drop(rt);
+        grace();
+    }
+
+    #[test]
     fn sysctl_dumps_the_routes_with_the_c_reference_counts() {
         let _g = testroutes_setup();
         let (ifp, _d, ifa) = iface([10, 0, 2, 15], [255, 255, 255, 0]);
@@ -3380,6 +3449,75 @@ mod tests {
         assert_eq!(sysctl(&[0, NET_RT_SOURCE, 0], 0, 0), (Ok(()), 0));
         let _ = ifa;
         IFNETLIST.remove(ifp);
+    }
+
+    #[test]
+    fn a_message_for_a_user_over_their_share_is_lost_and_the_socket_told() {
+        use crate::net::mbuf::M_WAIT;
+        use crate::net::socket::{SoInit, soalloc_for, soclose};
+        use crate::netinet::in_pcb::testinet;
+        // The retry's timeout is on the wheel that other tests find empty.
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_g, _p) = testinet::setup();
+        let _ = tables::<G>()
+            .rtpcbpl
+            .init_recorded(IPL_SOFTNET, PR_WAITOK, "rtpcb");
+        let uid = 64_048;
+        let init = SoInit {
+            so_type: SOCK_RAW,
+            state: 0,
+            options: 0,
+            linger: 0,
+            timeo: 0,
+            euid: uid,
+            ruid: uid,
+            egid: 0,
+            rgid: 0,
+            cpid: 1,
+        };
+        let counts = crate::proc::uid_counts::<G>(uid);
+        let proto = RouteDomain::<G>::PROTOSW[0];
+        let so = soalloc_for(proto, M_WAIT, init, counts).expect("a socket");
+        let mut w = solock(&so);
+        route_attach(&so, &mut w, 0, M_WAIT).expect("route_attach");
+        let rop = rtpcb_ref(&so).expect("its control block");
+        let mut m = rtm_msg1(RTM_GET, None).expect("a message");
+        let mut sendup = |w: &mut SoLocked<'_>| {
+            let r = rtm_sendup(&so, rop.as_pin(), w, &mut m);
+            (r, so.so_rcv.cc(), rop.state(w).rop_flags)
+        };
+
+        let lost = ROUTECB_FLAG_DESYNC | ROUTECB_FLAG_FLUSH;
+        let first = testinet::at_share(uid, true, |c| {
+            // An empty buffer takes a small one; the next finds it full.
+            let (r, cc, flags) = sendup(&mut w);
+            assert_eq!((r, flags), (Ok(()), 0));
+            assert!(cc > 0);
+            let one = c.sbmem.get();
+            assert_eq!(sendup(&mut w), (Err(Errno::ENOBUFS), cc, lost));
+            assert_eq!(c.sbmem.get(), one);
+            cc
+        });
+        // Within the share again, the retry tells the socket.
+        rtm_senddesync(&so, rop.as_pin(), &mut w);
+        assert_eq!(rop.state(&w).rop_flags, ROUTECB_FLAG_FLUSH);
+        let told = so.so_rcv.cc();
+        assert!(told > first, "RTM_DESYNC");
+        testinet::at_share(uid, false, |c| {
+            let over = c.sbmem.get() - crate::net::sockbuf::uid_share();
+            assert_eq!(over, so.so_rcv.mbcnt() as i64, "counted for the user");
+        });
+        let (r, cc, _) = sendup(&mut w);
+        assert_eq!(r, Ok(()));
+        assert!(cc > told);
+        drop(w);
+        drop(rop);
+        assert_eq!(soclose(&so, 0), Ok(()));
+        drop(so);
+        let left = crate::proc::uid_counts::<G>(uid).expect("counts");
+        assert_eq!(left.sbmem.get(), 0, "given back with the socket");
     }
 
     #[test]

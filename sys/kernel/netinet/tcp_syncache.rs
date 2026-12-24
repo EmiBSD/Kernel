@@ -164,6 +164,8 @@
 //!   (it makes both or fails, and `sonewconn` with it): a `kassert`, and in the other builds
 //!   the child is taken off the listener's queue and aborted by its protocol (`soabort`) and
 //!   the peer reset, where the C reads through NULL.
+//! - A SYN is answered with a small window while the listener's user is over their share of the
+//!   mbuf memory ([`tcp_rcv_little`]; docs/OPENBSD_BUGS.md, row 1014).
 //!
 //! ## Redesign
 //! - An entry is a counted "syncache" item (`PoolArc`, the C's `sc_refcnt`) whose `[S]`
@@ -242,8 +244,8 @@ use crate::netinet::tcp_fsm::{TCPS_LISTEN, TCPS_SYN_RECEIVED};
 use crate::netinet::tcp_input::{tcp_dooptions, tcp_mss, tcp_mss_adv, tcp_mss_update};
 use crate::netinet::tcp_seq::{seq_gt, seq_leq, seq_lt, tcp_rcvseqinit, tcp_sendseqinit};
 use crate::netinet::tcp_subr::{
-    TCP_DO_ECN, TCP_DO_RFC1323, put_hdr, sig_sin, sig_sin6, tcp_drop, tcp_free, tcp_respond,
-    tcp_signature, tcp_signature_tdb, tcp_template,
+    TCP_DO_ECN, TCP_DO_RFC1323, put_hdr, sig_sin, sig_sin6, tcp_drop, tcp_free, tcp_rcv_little,
+    tcp_respond, tcp_signature, tcp_signature_tdb, tcp_template,
 };
 use crate::netinet::tcp_timer::{
     TCP_BACKOFF, TCP_KEEPINIT, TCP_MAXRXTSHIFT, TCPT_KEEP, TCPT_REXMT, TCPTV_MIN, TCPTV_REXMTMAX,
@@ -1194,7 +1196,10 @@ pub fn syn_cache_add<G: ProcGlue>(
     // Note this check is performed in tcp_input() very early on.
 
     // Initialize some local state.
-    let win = so.so_rcv.sbspace().min(i64::from(TCP_MAXWIN));
+    let win = so
+        .so_rcv
+        .rcv_window(tcp_rcv_little(tp.st.t_maxseg))
+        .min(i64::from(TCP_MAXWIN));
 
     // `struct tcpcb tb`, zeroed on the stack: the option parser's view of the listener.
     let mut tb = TcpState::new();

@@ -3181,6 +3181,7 @@ pub(crate) mod testinet {
     use std::boxed::Box;
     use std::sync::{MutexGuard, Once};
 
+    use hal::mem::malloc::MArc;
     use hal::mem::pod;
     use hal::sync::netlock::NETLOCK;
     use sysdefs::net::if_::{IFF_BROADCAST, IFF_MULTICAST};
@@ -3196,7 +3197,8 @@ pub(crate) mod testinet {
     use crate::net::mbuf::MbufBox;
     use crate::net::proto::SockaddrView;
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol, Usrreqs};
-    use crate::net::socket::{SoInit, soalloc};
+    use crate::net::socket::{SoInit, soalloc_for};
+    use crate::proc::UidCounts;
 
     /// The tests' glue: the UNIX domain tests' (a root thread is `curproc`).
     pub(crate) type G = TestGlue;
@@ -3328,7 +3330,7 @@ pub(crate) mod testinet {
     /// root through a set-user-id program (euid 0, ruid [`TEST_RUID`]), so a reader of the
     /// two ids that swaps them (`tcp_ident`) is caught.
     pub(crate) fn pcb(table: &'static Inpcbtable<G>) -> (SocketRef<G>, InpcbRef<G>) {
-        let so = soalloc(
+        let so = soalloc_for(
             &UdpProto,
             M_WAIT,
             SoInit {
@@ -3343,10 +3345,39 @@ pub(crate) mod testinet {
                 rgid: 0,
                 cpid: 1,
             },
+            counted(),
         )
         .expect("a socket");
         let inp = in_pcballoc(&so, table, M_WAIT).expect("in_pcballoc");
         (so, inp)
+    }
+
+    std::thread_local! {
+        /// Whom this thread's new sockets are counted for ([`count_sockets_for`]).
+        static COUNTED: std::cell::RefCell<Option<MArc<UidCounts>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The sockets [`pcb`] and TCP's fixture make from now on, on this thread, are counted for
+    /// the user of `c` (nobody: `None`, as every thread starts).
+    pub(crate) fn count_sockets_for(c: Option<MArc<UidCounts>>) {
+        COUNTED.with(|u| *u.borrow_mut() = c);
+    }
+
+    /// Whom a new socket is counted for.
+    pub(crate) fn counted() -> Option<MArc<UidCounts>> {
+        COUNTED.with(|u| u.borrow().clone())
+    }
+
+    /// The counts of `uid`, over (`true`) or at their share of the mbuf memory as if they had
+    /// other sockets: `f` runs meanwhile, and the count is then back at what `f` left.
+    pub(crate) fn at_share<R>(uid: u32, over: bool, f: impl FnOnce(&MArc<UidCounts>) -> R) -> R {
+        let c = crate::proc::uid_counts::<G>(uid).expect("a user's counts");
+        let n = crate::net::sockbuf::uid_share() + i64::from(over);
+        c.sbmem.add(n);
+        let r = f(&c);
+        c.sbmem.sub(n);
+        r
     }
 
     /// The real user id of [`pcb`]'s sockets.

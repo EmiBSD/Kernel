@@ -148,6 +148,8 @@ std::thread_local! {
     static POOL_WATCH: Cell<Option<(&'static str, u64)>> = const { Cell::new(None) };
     static FAIL_PAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
+    static FULL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
+    static NET_WAITS: Cell<u32> = const { Cell::new(0) };
     static FAIL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
 
     static KM_MAP_CALLS: Cell<u32> = const { Cell::new(0) };
@@ -257,6 +259,10 @@ impl Sleep for TestSleep {
     }
 
     fn wakeup(&self, ident: *const ()) {
+        let hook = WAKEUP_HOOK.with(|h| h.borrow().clone());
+        if let Some(f) = hook {
+            f();
+        }
         let mut q = lock(&QUEUES);
         *q.entry(ident.addr()).or_insert(0) += 1;
         WAKE.notify_all();
@@ -545,7 +551,7 @@ impl Malloc for TestMalloc {
             );
             return None;
         }
-        if malloc_fails(ty) || page_fails() {
+        if malloc_fails(ty) || page_fails() || malloc_refuses(ty, flags) {
             return None;
         }
         let p = pages(size.max(1))?;
@@ -1340,6 +1346,46 @@ pub fn fail_pool_after(wchan: &'static str, skip: u32, n: u32) {
     FAIL_POOL.with(|f| f.set((n != 0).then_some((wchan, skip, n))));
 }
 
+/// Puts the `malloc(9)` type `ty` at its limit (`ks_limit`) for this thread, until
+/// `full_malloc(None)`: a request with `M_NOWAIT` is refused. One that may wait is served, as
+/// if the wait had ended, and counted by [`net_waits`] when the thread holds the net lock,
+/// where the wait would never end. The count starts at 0 again.
+pub fn full_malloc(ty: Option<i32>) {
+    FULL_MALLOC.with(|f| f.set(ty.map(|ty| (ty, 0))));
+    NET_WAITS.with(|n| n.set(0));
+}
+
+/// [`full_malloc`] of a type that reaches its limit after `n` more requests, for the callers
+/// that take more than one block of it.
+pub fn full_malloc_after(ty: i32, n: u32) {
+    full_malloc(Some(ty));
+    FULL_MALLOC.with(|f| f.set(Some((ty, n))));
+}
+
+/// The waits for a type at its limit this thread made with the net lock held since
+/// [`full_malloc`].
+pub fn net_waits() -> u32 {
+    NET_WAITS.with(Cell::get)
+}
+
+/// Whether [`full_malloc`]'s limit refuses this request (and the count of the ones that wait).
+fn malloc_refuses(ty: i32, flags: i32) -> bool {
+    let Some((_, room)) = FULL_MALLOC.with(Cell::get).filter(|&(of, _)| of == ty) else {
+        return false;
+    };
+    if room > 0 {
+        FULL_MALLOC.with(|f| f.set(Some((ty, room - 1))));
+        return false;
+    }
+    if flags & hal::mem::malloc::M_NOWAIT != 0 {
+        return true;
+    }
+    if hal::sync::netlock::NETLOCK.status() != 0 {
+        NET_WAITS.with(|n| n.set(n.get() + 1));
+    }
+    false
+}
+
 /// Makes this thread's next `n` `malloc(9)` blocks of type `ty` fail (`fail_malloc(ty, 0)` clears
 /// it): N8.5g1's counts of a pf state.
 pub fn fail_malloc(ty: i32, n: u32) {
@@ -1808,6 +1854,8 @@ std::thread_local! {
     static UIOMOVE_BUSY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// [`uiomove_waits`]'s count.
     static UIOMOVE_WAITS: Cell<usize> = const { Cell::new(0) };
+    static WAKEUP_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static UIOMOVE_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with the process of `p` pledged to `promises` and "error", its thread as in a system
@@ -1866,8 +1914,25 @@ pub fn set_uiomove_fault(n: Option<usize>) {
     UIOMOVE_FAULT.with(|c| c.set(n));
 }
 
+/// Runs `f` at each `wakeup(9)` of this thread, before anybody wakes; `None` (the default) runs
+/// nothing.
+pub fn set_wakeup_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
+    WAKEUP_HOOK.with(|h| *h.borrow_mut() = f);
+}
+
+/// Runs `f` before each iovec leg the test glues' `uiomove` moves on this thread, where another
+/// thread may run while the page is fetched; `None` (the default) runs nothing. What `f` does
+/// may move other legs, for which it runs again.
+pub fn set_uiomove_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
+    UIOMOVE_HOOK.with(|h| *h.borrow_mut() = f);
+}
+
 /// Whether the leg about to be moved faults ([`set_uiomove_fault`]); counts it down.
 fn uiomove_fault_now() -> bool {
+    let hook = UIOMOVE_HOOK.with(|h| h.borrow().clone());
+    if let Some(f) = hook {
+        f();
+    }
     UIOMOVE_FAULT.with(|c| match c.get() {
         Some(0) => {
             c.set(None);

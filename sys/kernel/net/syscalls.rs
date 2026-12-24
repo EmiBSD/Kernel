@@ -74,6 +74,9 @@
 //! - `m_get(M_WAIT)` and `mallocarray(M_WAITOK)` answer `None` when the pool or the malloc
 //!   type cannot give one (the C's sleep for it): `ENOBUFS` for an mbuf, `ENOMEM` for an
 //!   iovec array (LZ's).
+//! - The sockets made here are counted for the caller's real user id, whose sends past their
+//!   share of the mbuf memory answer `ENOBUFS` (docs/OPENBSD_BUGS.md, row 1014;
+//!   `kernel::net::socket`).
 //! - `dns_portcheck`'s `AF_INET6` arm is not under `INET6`: only a socket of the INET6 domain
 //!   reaches it, and the domain exists only with the option (`bsd`'s `inet6` feature), so the
 //!   arm answers as the C's whether the option is on or not.
@@ -171,11 +174,11 @@ use crate::net::proto::PRCO_SETOPT;
 use crate::net::sockbuf::{PSOCK, SS_CANTRCVMORE, SS_DNS, SS_ISCONNECTED, SS_ISCONNECTING, SS_YP};
 use crate::net::socket::{
     SoLocked, Socket, SocketRef, soaccept, soaccept_take, sobind, soclose, soconnect, soconnect2,
-    socreate, sogetopt, solisten, solock, solock_shared, soreceive, sosend, sosetopt, soshutdown,
-    sosleep_nsec,
+    socreate_for, sogetopt, solisten, solock, solock_shared, soreceive, sosend, sosetopt,
+    soshutdown, sosleep_nsec,
 };
 use crate::proc::pledge::{pledge_fail, pledge_sendit, pledge_socket, pledge_sockopt};
-use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, Thread, suser};
+use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, Thread, suser, uid_counts};
 use crate::time::clock::Timespec;
 
 /// `sizeof(struct sockaddr_in)` (`<netinet/in.h>`).
@@ -260,7 +263,8 @@ pub fn sys_socket<G: ProcGlue>(
     let nonblock = type_ & SOCK_NONBLOCK != 0;
     let fflag = FREAD | FWRITE | if nonblock { FNONBLOCK } else { 0 };
 
-    let so = socreate(p, domain, ty, protocol)?;
+    let uidc = uid_counts::<G>(p.ucred().cr_ruid.get());
+    let so = socreate_for(p, domain, ty, protocol, uidc)?;
 
     let mut g = fdplock(p.fd());
     match falloc(p, &mut g) {
@@ -585,8 +589,9 @@ pub fn sys_socketpair<G: ProcGlue>(
     let nonblock = type_ & SOCK_NONBLOCK != 0;
     let fflag = (FREAD | FWRITE | if nonblock { FNONBLOCK } else { 0 }) as u32;
 
-    let so1 = socreate(p, domain, ty, protocol)?;
-    let so2 = match socreate(p, domain, ty, protocol) {
+    let uidc = uid_counts::<G>(p.ucred().cr_ruid.get());
+    let so1 = socreate_for(p, domain, ty, protocol, uidc.clone())?;
+    let so2 = match socreate_for(p, domain, ty, protocol, uidc) {
         Ok(so2) => so2,
         Err(error) => {
             // free1:
@@ -1433,7 +1438,8 @@ pub fn sys_ypconnect<G: ProcGlue>(p: &Thread<G>, type_: i32) -> Result<i32, Errn
     ypsin[SIN_PORT_OFFSET..SIN_PORT_OFFSET + 2].copy_from_slice(&port);
     ypsin[SIN_ADDR_OFFSET..SIN_ADDR_OFFSET + 4].copy_from_slice(&data[YPB_IN..YPB_IN + 4]);
 
-    let so = socreate(p, i32::from(AF_INET), type_, 0)?;
+    let uidc = uid_counts::<G>(p.ucred().cr_ruid.get());
+    let so = socreate_for(p, i32::from(AF_INET), type_, 0, uidc)?;
 
     let nam = match ypsockargs(&ypsin, MT_SONAME) {
         Ok(nam) => nam,
@@ -1698,6 +1704,37 @@ mod tests {
         for &fd in fds {
             assert_eq!(sys_close(p, fd), Ok(()), "close({fd})");
         }
+    }
+
+    #[test]
+    fn the_sockets_of_a_user_are_counted_for_their_real_id() {
+        use crate::proc::cred::{CredRef, Ucred};
+        use hal::mem::malloc::MArc;
+        let (_g, p) = setup();
+        let uid = 64_056;
+        let mine = uid_counts::<G>(uid).expect("counts");
+        let made = |p: &Thread<G>| {
+            let a = sys_socket(p, i32::from(AF_UNIX), SOCK_DGRAM, 0).expect("a socket");
+            let (b, c) = pair(p, SOCK_STREAM);
+            let whose = [a, b, c].map(|fd| {
+                let (so, _) = sock_at(p, fd);
+                let (r, s) = (so.so_rcv.counted().cloned(), so.so_snd.counted().cloned());
+                assert_eq!(r.is_some(), s.is_some());
+                r.map(|r| s.is_some_and(|s| MArc::ptr_eq(&r, &s)) && MArc::ptr_eq(&r, &mine))
+            });
+            close(p, &[a, b, c]);
+            whose
+        };
+        assert_eq!(made(p), [None; 3], "root's");
+        // A set-user-ID program run by the user: root's effective id, the user's real one.
+        let mut cr = Ucred::new();
+        cr.cr_ruid.set(uid);
+        cr.cr_uid.set(0);
+        let root = p.set_cred(CredRef::new(cr)).expect("root's credential");
+        let whose = made(p);
+        drop(p.set_cred(root));
+        assert_eq!(whose, [Some(true); 3]);
+        teardown();
     }
 
     #[test]

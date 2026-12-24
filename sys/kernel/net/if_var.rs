@@ -1972,7 +1972,7 @@ mod tests {
 
     /// A multicast record of `ifp` for group 224.0.0.`n`, the allocator's one handle.
     fn group_of(ifp: &Ifnet, n: u8) -> MArc<InMulti> {
-        let inm = crate::netinet::in_var::in_multi_alloc(ifp);
+        let inm = crate::netinet::in_var::in_multi_alloc(ifp).expect("an IPv4 record");
         inm.inm_sin.set(sysdefs::netinet::in_::SockaddrIn {
             sin_len: 16,
             sin_family: sysdefs::net::socket::AF_INET,

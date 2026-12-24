@@ -82,6 +82,10 @@
 //!     witness).
 //!   - `socket.create.close.unix`: `socreate` of a UNIX stream socket and `soclose` (the
 //!     socket and its control block taken from and given back to their pools).
+//!   - `sockbuf.append.drop.user`, `unix.socketpair.send.recv.64.user`,
+//!     `socket.create.close.unix.user`: the same rows on sockets counted for a user (row 1014
+//!     of docs/OPENBSD_BUGS.md), as every one an ordinary program makes; the "before" of each
+//!     is the row without `.user`.
 //! - The interface layer's rows (N6.3a, decision 43 with U10), over an interface attached by
 //!   `if_attach` (a `kernel::net::if_::test_ifnet_fresh`: listed, its index, its queues) whose
 //!   driver hands every packet it is given back to the rows (a thread-local stash: no
@@ -1410,7 +1414,7 @@ fn cluster_chain(lens: &[u32]) -> MbufBox {
 }
 
 /// The socket layer's rows (N6.2a).
-const SOCKET_ROWS: [&str; 8] = [
+const SOCKET_ROWS: [&str; 11] = [
     "sockbuf.append.drop",
     "soreceive.4k",
     "soreceive.peek.4k",
@@ -1419,7 +1423,13 @@ const SOCKET_ROWS: [&str; 8] = [
     "socket.create.close.unix",
     "soreceive.peek.1",
     "sockbuf.record.out.in",
+    "sockbuf.append.drop.user",
+    "unix.socketpair.send.recv.64.user",
+    "socket.create.close.unix.user",
 ];
+
+/// The user the `.user` rows' sockets are counted for.
+const BENCH_UID: u32 = 1000;
 
 /// The glue of the socket rows: the doubles' process and file glues.
 type G = kernel::fs::testfs::TestGlue;
@@ -1476,7 +1486,7 @@ fn krecv_flags(so: &kernel::net::socket::Socket<G>, buf: &mut [u8], flags: i32) 
 }
 
 fn socket_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
-    use kernel::net::socket::{soclose, soconnect2, socreate, solock};
+    use kernel::net::socket::{soclose, soconnect2, socreate, socreate_for, solock};
     use sysdefs::net::socket::{AF_UNIX, SOCK_STREAM};
     if !SOCKET_ROWS.iter().any(|n| wanted(n)) {
         return;
@@ -1633,6 +1643,61 @@ fn socket_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
             t.elapsed()
         });
         report(SOCKET_ROWS[5], r);
+    }
+    if !SOCKET_ROWS[8..].iter().any(|n| wanted(n)) {
+        return;
+    }
+    // The same of sockets counted for a user, as every one an ordinary program makes.
+    let user_sock = || {
+        let c = need(kernel::proc::uid_counts::<G>(BENCH_UID), "uid_counts");
+        let so = socreate_for(p, i32::from(AF_UNIX), SOCK_STREAM, 0, Some(c));
+        need(so.ok(), "socreate_for")
+    };
+    let (a, b) = (user_sock(), user_sock());
+    if soconnect2(&a, &b).is_err() {
+        eprintln!("net: soconnect2");
+        std::process::exit(1);
+    }
+    if wanted(SOCKET_ROWS[8]) {
+        let sb = &b.so_rcv;
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let m = need(m_get(M_DONTWAIT, MT_DATA), "no mbuf");
+                m.m_len().set(100);
+                sb.lock().sbappendstream(black_box(m));
+                sb.lock().sbdrop(100);
+            }
+            t.elapsed()
+        });
+        report(SOCKET_ROWS[8], r);
+    }
+    if wanted(SOCKET_ROWS[9]) {
+        let out = [5u8; 64];
+        let mut inb = [0u8; 64];
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                ksend(&a, black_box(&out));
+                krecv(&b, black_box(&mut inb));
+            }
+            t.elapsed()
+        });
+        report(SOCKET_ROWS[9], r);
+    }
+    let _ = soclose(&a, 0);
+    let _ = soclose(&b, 0);
+    if wanted(SOCKET_ROWS[10]) {
+        let n = OPS / 16;
+        let r = measure(n, || {
+            let t = Instant::now();
+            for _ in 0..n {
+                let so = user_sock();
+                let _ = soclose(black_box(&so), 0);
+            }
+            t.elapsed()
+        });
+        report(SOCKET_ROWS[10], r);
     }
 }
 /// The interface layer's rows (N6.3a, decision 43 with U10), the same ops as the "before"

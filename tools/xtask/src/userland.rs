@@ -518,8 +518,9 @@ const AFTERINSTALL_SCRIPTS: &[(&str, &[&str])] = &[(
 /// `tools/thrtest` (LZ 7f3d210b570c) checks `__thrsleep(2)`/`__thrwakeup(2)`, stresses
 /// libpthread and races `fork(2)` and `execve(2)` against `setresuid(2)` and `pledge(2)` (`just
 /// smoke-thrsleep`); `tools/renamerace` runs rename(2) against other processes' calls on the
-/// same names (`just smoke-rename`). Their sources are not OpenBSD's, so the licence report
-/// (which lists only the reference tree's files) does not name them.
+/// same names (`just smoke-rename`); `tools/limits` takes all the knotes and all the socket
+/// buffer memory a user may have (`just smoke-limits`). Their sources are not OpenBSD's, so the
+/// licence report (which lists only the reference tree's files) does not name them.
 const OWN_PROGRAMS: &[&str] = &[
     "tools/sr6create",
     "tools/fusehello",
@@ -528,6 +529,7 @@ const OWN_PROGRAMS: &[&str] = &[
     "tools/bench",
     "tools/thrtest",
     "tools/renamerace",
+    "tools/limits",
 ];
 
 /// Programs whose Makefile embeds their manual page in a generated `manual.c` (`disklabel`'s
