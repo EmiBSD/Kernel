@@ -38,6 +38,9 @@
 //! - `prim.kn-fp`: a filter's `kn->kn_fp` (the slot's counted reference, then its drop).
 //! - `kq.register-user`: `EV_ADD` then `EV_DELETE` of an `EVFILT_USER` knote.
 //! - `kq.register-fd`: `EV_ADD` then `EV_DELETE` of `EVFILT_READ` on descriptor 3.
+//! - `kq.register-fd.user`: the same on a kqueue whose knotes are counted for a user (row
+//!   1012 of docs/OPENBSD_BUGS.md), as every one an ordinary program makes; its "before" is
+//!   `kq.register-fd`.
 //! - `poll.1`, `poll.8`: `doppoll` without the copies: register the pollfds on the poll
 //!   kqueue, one scan, collect, `kqpoll_done`.
 //! - `select.8`: `dopselect` likewise over one word of each fd set.
@@ -61,8 +64,8 @@ use kernel::file::descrip::{falloc, fdinit, fdinsert, fdplock, filedesc_init};
 use kernel::file::event::{
     EV_ADD, EV_DELETE, EVFILT_READ, EVFILT_USER, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops,
     Kevent, Klist, Knote, KqRef, Kqueue, ev_set, fd_kqlist_insert, knote_modify, knote_process,
-    kqpoll_done, kqpoll_init, kqueue_alloc, kqueue_init, kqueue_register, kqueue_scan,
-    kqueue_scan_setup, thread_kq,
+    kqpoll_done, kqpoll_init, kqueue_alloc, kqueue_alloc_for, kqueue_init, kqueue_register,
+    kqueue_scan, kqueue_scan_setup, thread_kq,
 };
 use kernel::file::select::{
     FdMask, POLLIN, Pollfd, ppollcollect, ppollregister, pselcollect, pselregister,
@@ -502,6 +505,12 @@ fn main() {
         std::process::exit(1);
     };
     fd_kqlist_insert(&kq);
+    let counts = proc::uid_counts::<BenchGlue>(1000);
+    let Ok(user_kq) = kqueue_alloc_for::<BenchGlue>(pr.fd_ref(), counts) else {
+        eprintln!("bench: kqueue_alloc_for failed");
+        std::process::exit(1);
+    };
+    fd_kqlist_insert(&user_kq);
     let mut out = [Kevent::default(); 8];
     let own: &'static Klist<BenchGlue> = Box::leak(Box::new(Klist::new()));
     own.init_own();
@@ -550,6 +559,15 @@ fn main() {
         f: Box::new(prim(|| {
             register(p, kq2, ev_set(3, EVFILT_READ, EV_ADD, 0, 0, 0));
             register(p, kq2, ev_set(3, EVFILT_READ, EV_DELETE, 0, 0, 0));
+        })),
+    };
+    let user_kq = &user_kq;
+    let fd_user_bench = Bench {
+        name: "kq.register-fd.user",
+        ops: PRIM,
+        f: Box::new(prim(|| {
+            register(p, user_kq, ev_set(3, EVFILT_READ, EV_ADD, 0, 0, 0));
+            register(p, user_kq, ev_set(3, EVFILT_READ, EV_DELETE, 0, 0, 0));
         })),
     };
     let pl1 = std::cell::RefCell::new([Pollfd {
@@ -639,7 +657,15 @@ fn main() {
     for fd in 3..11 {
         register(p, &kq, ev_set(fd, EVFILT_READ, EV_DELETE, 0, 0, 0));
     }
-    let mut rest = [user_bench, fd_bench, poll1, poll8, select8, klist_own];
+    let mut rest = [
+        user_bench,
+        fd_bench,
+        fd_user_bench,
+        poll1,
+        poll8,
+        select8,
+        klist_own,
+    ];
     for bench in rest.iter_mut() {
         if wanted(bench.name) {
             report(bench.name, measure(bench, reps, target));

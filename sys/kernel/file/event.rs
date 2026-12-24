@@ -2716,7 +2716,7 @@ pub fn kqueue_alloc<G: ProcGlue>(fdp: &FdRef<Files<G>>) -> Result<KqRef<G>, Errn
 }
 
 /// [`kqueue_alloc`] of a kqueue whose knotes are counted for a user, if one is given (row 1012).
-fn kqueue_alloc_for<G: ProcGlue>(
+pub fn kqueue_alloc_for<G: ProcGlue>(
     fdp: &FdRef<Files<G>>,
     uidc: Option<MArc<UidCounts>>,
 ) -> Result<KqRef<G>, Errno> {
