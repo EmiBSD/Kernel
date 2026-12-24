@@ -147,7 +147,7 @@ use super::ext2fs_dinode::{EXT2_MAXSYMLINKLEN, NDADDR, NIADDR, e2fs_isave};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
 use crate::fs::bio::{
-    BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, btodb, bwrite, has_bytes,
+    BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, brelse_short, btodb, bwrite, has_bytes,
 };
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_READ, B_SYNC};
 use crate::fs::getcwd::M_TEMP;
@@ -607,8 +607,7 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
     }
     // An indirect block that the disk's end cuts.
     if !has_bytes(&t, bsize as usize) {
-        t.buf().set(B_INVAL);
-        brelse(t);
+        brelse_short(t);
         *countp = 0;
         return Err(Errno::EIO);
     }

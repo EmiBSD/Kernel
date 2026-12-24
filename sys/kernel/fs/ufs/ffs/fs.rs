@@ -2166,6 +2166,8 @@ mod tests {
 
     #[test]
     fn each_number_of_a_cylinder_group_is_checked() {
+        let _locked = crate::testutil::kernel_locked();
+        testutil::install();
         // docs/OPENBSD_BUGS.md, 1046.
         type Edit = fn(&mut Fs, &mut Cg);
         let fits = |ufs2: bool, edit: Edit| {
@@ -2230,6 +2232,8 @@ mod tests {
 
     #[test]
     fn an_old_cylinder_group_has_no_cluster_map() {
+        let _locked = crate::testutil::kernel_locked();
+        testutil::install();
         // docs/OPENBSD_BUGS.md, 1046: numbers that would do for the new layout's offsets.
         for (clusters, fits) in [(0, true), (7, false)] {
             let mut f = fs2();

@@ -143,7 +143,8 @@
 //! `splx`).
 //!
 //! ## Deviations
-//! - [`bread_whole`], [`bread_whole_or_release`] and `getblk_whole` are not in the C, whose
+//! - [`bread_whole`], [`bread_whole_or_release`], [`has_bytes`], [`brelse_short`] and
+//!   `getblk_whole` are not in the C, whose
 //!   file systems index a block by the size they asked for (docs/OPENBSD_BUGS.md, row 1046).
 //! - `bread`, `breadn` and `bread_cluster` return the buffer's token with the result,
 //!   `(BufRef, Result<(), Errno>)`, instead of filling `*bpp`: the C always fills it.
@@ -1090,8 +1091,24 @@ pub fn bread_or_release(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Resu
 /// Whether a read gave the first `n` bytes of its block. With no error it may have given fewer
 /// (`bounds_check_with_label`): a buffer made shorter for a block that the disk's end cuts, or
 /// one of the same length with nothing read (`b_resid`) for a block that begins at the end.
+/// The residue of a write (`bwrite` clears `B_READ`), which a USB stick may report after a good
+/// one, takes nothing from the buffer.
 pub fn has_bytes(t: &BufRef, n: usize) -> bool {
-    t.bytes().len().saturating_sub(t.buf().resid()) >= n
+    let missed = if t.buf().isset(B_READ) {
+        t.buf().resid()
+    } else {
+        0
+    };
+    t.bytes().len().saturating_sub(missed) >= n
+}
+
+/// `brelse` of a buffer whose read gave less than its caller needs ([`has_bytes`]): it does not
+/// stay in the cache, unless it holds a change not written yet.
+pub fn brelse_short(t: BufRef) {
+    if !t.buf().isset(B_DELWRI) {
+        t.buf().set(B_INVAL);
+    }
+    brelse(t);
 }
 
 /// [`bread`] for a caller that indexes the block by the size it asked for (a file system's
@@ -3067,6 +3084,44 @@ mod tests {
             bwrite(t).unwrap();
         }
         assert_eq!(stat(&BCSTATS.numdirtypages), 0);
+    }
+
+    #[test]
+    fn the_residue_of_a_write_leaves_the_block_whole() {
+        // docs/OPENBSD_BUGS.md, 1046: a USB stick may report one after a good write.
+        let (_g, tv) = setup(256);
+        let vb = &tv.bufs;
+        let size = PAGE_SIZE as i32;
+        let short = |blkno| {
+            tv.short_blk.store(blkno, Mem::Relaxed);
+            tv.short.store(PAGE_SIZE, Mem::Relaxed);
+        };
+        let t = bread(vb, 8, size).0;
+        short(8);
+        assert_eq!(bwrite(t), Ok(()));
+        let t = bread_whole_or_release(vb, 8, size).unwrap();
+        assert_eq!(t.buf().resid(), PAGE_SIZE);
+        assert!(has_bytes(&t, PAGE_SIZE));
+        brelse(t);
+        assert_eq!(tv.reads.load(Mem::Relaxed), 1);
+
+        // A read's counts, and its buffer does not stay.
+        short(16);
+        let t = bread(vb, 16, size).0;
+        assert!(has_bytes(&t, 0) && !has_bytes(&t, 1));
+        brelse_short(t);
+        assert!(!incore(vb, 16));
+
+        // Unless something was written in it since.
+        short(24);
+        bdwrite(bread(vb, 24, size).0);
+        let t = bread(vb, 24, size).0;
+        assert!(!has_bytes(&t, 1));
+        brelse_short(t);
+        assert!(incore(vb, 24));
+        let t = bread(vb, 24, size).0;
+        assert!(t.buf().isset(B_DELWRI));
+        bwrite(t).unwrap();
     }
 
     #[test]
