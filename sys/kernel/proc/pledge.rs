@@ -1511,7 +1511,7 @@ pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::string::{String, ToString};
-    use std::sync::{MutexGuard, PoisonError};
+    use std::sync::MutexGuard;
     use std::vec::Vec;
     use std::{assert, assert_eq, assert_ne, format, vec};
 
@@ -1787,9 +1787,7 @@ pub(crate) mod tests {
 
     /// The tests' turn at the user memory of [`up`].
     fn memory() -> MutexGuard<'static, ()> {
-        testutil::MEMORY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        testutil::memory()
     }
 
     /// `pledge(promises, execpromises)`.

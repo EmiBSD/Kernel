@@ -2618,7 +2618,7 @@ pub(crate) mod testipsec {
 
     /// One IPsec test at a time, and none beside a test that sends or receives a packet: the
     /// tables are the process's, and every packet asks them, so the lock is the memory's
-    /// (`testutil::MEMORY`), which each network fixture holds. What the test put on the tables
+    /// (`testutil::memory`), which each network fixture holds. What the test put on the tables
     /// goes with its turn.
     pub(crate) struct Turn {
         /// The memory's lock, of a test without another fixture that holds it.
@@ -2728,9 +2728,7 @@ pub(crate) mod testipsec {
     /// The host doubles, the pool and empty tables, under the memory's lock.
     pub(crate) fn setup() -> Turn {
         clock();
-        let memory = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let memory = crate::testutil::memory();
         let mut turn = setup_held(&memory);
         turn._memory = Some(memory);
         turn
@@ -2894,6 +2892,34 @@ mod tests {
             self.0 ^= self.0 << 17;
             self.0
         }
+    }
+
+    /// A test's turn at the memory is over when its guard goes: a second fixture of the same test
+    /// waits for the IPsec test that came between. That one took the lock by itself once, unnamed,
+    /// and the first test, the last named, was let in beside it.
+    #[test]
+    fn a_test_between_two_fixtures_is_waited_for() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use std::time::Duration;
+
+        let (let_go, first_over) = channel();
+        let (go_on, between) = channel();
+        let (let_in, second) = channel();
+        let other = std::thread::spawn(move || {
+            drop(testutil::memory());
+            let_go.send(()).expect("the first turn told");
+            between.recv().expect("another's turn");
+            let _memory = testutil::memory();
+            let_in.send(()).expect("the second turn told");
+        });
+        first_over.recv().expect("its first turn");
+        let turn = setup();
+        go_on.send(()).expect("told of this one's");
+        let early = second.recv_timeout(Duration::from_millis(100));
+        drop(turn);
+        assert_eq!(early, Err(RecvTimeoutError::Timeout), "let in meanwhile");
+        assert_eq!(second.recv(), Ok(()), "let in now");
+        other.join().expect("the other test");
     }
 
     #[test]
