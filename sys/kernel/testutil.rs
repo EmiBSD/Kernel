@@ -702,6 +702,8 @@ pub struct MemVnode {
     vtext: std::sync::atomic::AtomicBool,
     nlocked: std::sync::atomic::AtomicU32,
     fail: std::sync::atomic::AtomicBool,
+    /// How many more `LK_NOWAIT` requests for the lock find it another's.
+    refuse: std::sync::atomic::AtomicU32,
     last_read: Mutex<Option<ReadSeen>>,
     /// Run by the next read inside the "VOP_READ", as another process might meanwhile.
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -733,6 +735,17 @@ impl MemVnode {
     /// Makes the reads and writes fail with `EIO` (or work again).
     pub fn fail_io(&self, fail: bool) {
         self.fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// Makes the next `n` requests for the lock with `LK_NOWAIT` answer `EBUSY`, as another
+    /// thread's hold does.
+    pub fn refuse_lock(&self, n: u32) {
+        self.refuse.store(n, Ordering::Relaxed);
+    }
+
+    /// How many of [`refuse_lock`](Self::refuse_lock)'s refusals are left.
+    pub fn refusals(&self) -> u32 {
+        self.refuse.load(Ordering::Relaxed)
     }
 
     /// Sets `VTEXT`.
@@ -810,7 +823,15 @@ impl VnodeOps for MemVnode {
         Ok(())
     }
 
-    fn lock(&'static self, _flags: i32) -> Result<(), Errno> {
+    fn lock(&'static self, flags: i32) -> Result<(), Errno> {
+        if flags & crate::vm::vnode::LK_NOWAIT != 0
+            && self
+                .refuse
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            return Err(Errno::EBUSY);
+        }
         self.nlocked.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -868,6 +889,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         vtext: std::sync::atomic::AtomicBool::new(false),
         nlocked: std::sync::atomic::AtomicU32::new(0),
         fail: std::sync::atomic::AtomicBool::new(false),
+        refuse: std::sync::atomic::AtomicU32::new(0),
         last_read: Mutex::new(None),
         during_read: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),

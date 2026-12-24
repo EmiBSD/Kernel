@@ -72,6 +72,9 @@
 //!   under the kernel lock (LZ's; the list is empty since `__thrsleep(2)` and
 //!   `__thrwakeup(2)` were ported).
 //! - `mi_ast`'s `ADDUPROF` (the profiling clock, `subr_prof.c`) is reported (`unported!`).
+//! - A fault of a copy made with a vnode lock held (`Thread::p_copyfault`) fails instead of
+//!   waiting for another vnode's lock; the C's waits for ever (docs/OPENBSD_BUGS.md, row
+//!   1004; [`uvm_user_fault`]).
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd`'s `sys/sys/syscall_mi.rs` (which stays as the adapter of its callers,
@@ -121,7 +124,11 @@ use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_sigreturn};
 use crate::assert::kpanic;
 use crate::proc::acct::APINSYS;
 use crate::proc::pledge::{pledge_fail_pinned, pledge_syscall};
-use crate::proc::{P_OWEUPC, PS_PLEDGE, PinTable, ProcGlue, SINGLE_DEEP, SINGLE_UNWIND, Thread};
+use crate::proc::{
+    COPYFAULT_OFF, COPYFAULT_TRIPPED, P_OWEUPC, PS_PLEDGE, PinTable, ProcGlue, SINGLE_DEEP,
+    SINGLE_UNWIND, Thread,
+};
+use crate::vm::fault::{FaultError, FaultWait, uvm_fault_with};
 use crate::vm::map::{Vmspace, uvm_map_inentry, uvm_map_inentry_sp};
 
 /// `SY_NOLOCK` (`<sys/systm.h>`): a `sysent[]` row whose body runs without the kernel lock.
@@ -397,6 +404,11 @@ pub(crate) fn user_page_fault<G: ProcGlue>(
 /// `udata_abort`'s and `kdata_abort`'s fault on a process's map for `p`, in its address space
 /// `vm`: `pmap_fault_fixup` (the referenced/modified emulation), then `uvm_fault` and, when it
 /// served the fault, `uvm_grow`.
+///
+/// A thread that holds a vnode lock across the copy that faulted has said so in its
+/// `p_copyfault`: such a fault does not wait for another thread. It fails with `EFAULT`, which
+/// the copy answers as for any address that cannot be reached, and leaves
+/// [`COPYFAULT_TRIPPED`] for the holder to tell the two apart.
 pub(crate) fn uvm_user_fault<G: ProcGlue>(
     p: &Thread<G>,
     vm: &Vmspace,
@@ -412,7 +424,19 @@ pub(crate) fn uvm_user_fault<G: ProcGlue>(
     {
         return Ok(());
     }
-    crate::vm::fault::uvm_fault(map, va, 0, access, Some(&p.p_ru))?;
+    let wait = if p.p_copyfault.get() == COPYFAULT_OFF {
+        FaultWait::Sleep
+    } else {
+        FaultWait::BackOut
+    };
+    match uvm_fault_with(map, va, 0, access, Some(&p.p_ru), wait) {
+        Ok(()) => {}
+        Err(FaultError::Errno(e)) => return Err(e),
+        Err(FaultError::WouldWait) => {
+            p.p_copyfault.set(COPYFAULT_TRIPPED);
+            return Err(Errno::EFAULT);
+        }
+    }
     crate::vm::unix::uvm_grow(p, vm, va);
     Ok(())
 }
@@ -870,6 +894,62 @@ mod tests {
         let sent = hal::cpu::sig::take_sent();
         assert_eq!(sent.len(), 1, "SIGSEGV");
         assert_eq!(sent[0].sig, sysdefs::sig::signal::SIGSEGV);
+    }
+
+    /// Row 1004: a fault on a mapped file whose vnode lock is another thread's. With the
+    /// thread's word off it waits, as the C's, and is served; with the word armed it fails at
+    /// once with `EFAULT` and trips the word, which stays tripped and still does not wait if
+    /// the operation copies again; a fault that has no one to wait for leaves it as it was.
+    #[test]
+    fn an_armed_copy_fault_does_not_wait_for_a_vnode_lock() {
+        use crate::proc::COPYFAULT_ARMED;
+        use crate::vm::map::uvm_map;
+        use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
+        use crate::vm::vnode::{uvn_attach, uvn_init};
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_SHARE, PROT_READ};
+
+        let w = on_stack(4345);
+        let _ = uvn_init();
+        let vm = VG_VM
+            .with(core::cell::Cell::get)
+            .expect("the address space");
+        let vp = testutil::mem_vnode(std::vec![7u8; 3 * PAGE_SIZE]);
+        hal::sync::klock::kernel_lock();
+        let obj = uvn_attach(vp, PROT_READ).expect("attached");
+        hal::sync::klock::kernel_unlock();
+        let mut va = 0x4a00_0000;
+        let flags = uvm_mapflag(
+            PROT_READ,
+            PROT_READ,
+            MAP_INHERIT_SHARE,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED,
+        );
+        uvm_map(&vm.vm_map, &mut va, 3 * PAGE_SIZE, Some(obj), 0, 0, flags).expect("mapped");
+        let word = &w.p.p_copyfault;
+        let fault = |page: usize| uvm_user_fault(&w.p, vm, va + page * PAGE_SIZE, PROT_READ);
+
+        // Off, as a new thread's: two refusals of the lock are waited out.
+        assert_eq!(word.get(), COPYFAULT_OFF);
+        vp.refuse_lock(2);
+        assert_eq!(fault(0), Ok(()));
+        assert_eq!((vp.refusals(), word.get()), (0, COPYFAULT_OFF));
+
+        // Armed: one refusal ends it, and so does the next while the word is tripped.
+        word.set(COPYFAULT_ARMED);
+        vp.refuse_lock(5);
+        assert_eq!(fault(1), Err(Errno::EFAULT));
+        assert_eq!((vp.refusals(), word.get()), (4, COPYFAULT_TRIPPED));
+        assert_eq!(fault(1), Err(Errno::EFAULT));
+        assert_eq!((vp.refusals(), word.get()), (3, COPYFAULT_TRIPPED));
+
+        // Armed, with nothing to wait for: served; an address with no mapping: a plain EFAULT.
+        vp.refuse_lock(0);
+        word.set(COPYFAULT_ARMED);
+        assert_eq!(fault(1), Ok(()));
+        assert_eq!(fault(3), Err(Errno::EFAULT));
+        assert_eq!(word.get(), COPYFAULT_ARMED);
+        word.set(COPYFAULT_OFF);
     }
 
     /// A fault from user mode on a thread with no address space cannot be: `panic(9)`, not a
