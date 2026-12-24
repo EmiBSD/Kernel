@@ -1592,15 +1592,23 @@ mod tests {
         drop(pm);
     }
 
+    /// The tables that still map something are not freed: the panic comes first.
     #[test]
-    #[should_panic(expected = "mappings left")]
     fn the_end_of_an_address_space_with_a_mapping_left_panics() {
         let _ = booted();
         let _s = serial();
         let pm = create().unwrap();
         pm.enter(Vaddr::new(0x1000), Paddr::new(0x5000), PROT_READ, PROT_READ)
             .unwrap();
-        pm.destroy();
+        let paused = testutil::sched_pauses();
+        let end = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| pm.destroy()));
+        let said = end.expect_err("a panic");
+        let said = said.downcast_ref::<std::string::String>();
+        assert!(
+            said.is_some_and(|s| s.contains("mappings left")),
+            "{said:?}"
+        );
+        assert_eq!(testutil::sched_pauses(), paused);
     }
 
     #[test]

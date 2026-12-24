@@ -650,20 +650,26 @@ mod tests {
 
     /// A CPU's state is found by its number, so no two live threads have the same one, however
     /// many threads there have been: one that has a witness of the kernel lock out is not
-    /// taken for another that releases its own.
+    /// taken for another that releases its own. Nor is one taken for a CPU that a test attached.
     #[test]
     fn no_two_live_threads_are_the_same_cpu() {
         use crate::sync::klock::{kernel_lock, kernel_unlock, witness};
         kernel_lock();
         let w = witness();
         let mine = cpu_number();
+        // A number that a thread had and gave back, below those the tests attach.
+        let number = || thread::spawn(cpu_number).join().expect("a thread");
+        let theirs = core::iter::repeat_with(number).find(|&n| n < 100);
+        let theirs = theirs.expect("a number");
+        attach(Box::leak(Box::new(CpuCore::new())), theirs);
         for _ in 0..2 * MAXCPUS {
             let other = thread::spawn(|| {
                 kernel_lock();
                 kernel_unlock();
                 cpu_number()
             });
-            assert_ne!(other.join().expect("its lock is its own"), mine);
+            let other = other.join().expect("its lock is its own");
+            assert!(other != mine && other != theirs, "{other}");
         }
         drop(w);
         kernel_unlock();
