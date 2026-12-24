@@ -1055,7 +1055,7 @@ pub fn disk_strategy(mut t: BufRef) {
 
 /// The disk's strategy as the label code calls it (`crate::dev::disk::Strat`): the transfer,
 /// and the buffer back with its error.
-#[cfg(test)]
+#[cfg(all(test, any(feature = "cd9660", feature = "udf")))]
 pub(crate) fn disk_io(mut t: BufRef) -> (BufRef, Result<(), Errno>) {
     transfer(&mut t);
     let r = if t.buf().isset(B_ERROR) {

@@ -1706,6 +1706,14 @@ mod tests {
         img.add_file(b"quota.user", &file);
         let (_g, p) = attach(img.finish());
         let mp = mount_root(p, 0);
+        if !cfg!(feature = "quota") {
+            // ufs_quota_stub.c's answers, in a kernel without `option QUOTA`.
+            assert_eq!(quotaon(p), Err(Errno::EOPNOTSUPP));
+            assert_eq!(getq(p, USER), Err(Errno::EOPNOTSUPP));
+            assert_eq!(mp.flag() & MNT_QUOTA, 0);
+            unmount_root(p, mp);
+            return;
+        }
         assert_eq!(getq(p, USER), Err(Errno::EINVAL), "not on yet");
         assert_eq!(quotaon(p), Ok(()));
         assert_ne!(mp.flag() & MNT_QUOTA, 0);
