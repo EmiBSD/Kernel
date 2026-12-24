@@ -783,3 +783,4 @@ metadata:
 - A test clock of 0 makes ext2fs free a deleted inode twice (the deletion time is its mark): set the clock (`crafted::clock`) before a test that removes files on ext2fs.
 - A block that ends past the device comes back short with no error: a fixture that cuts its image finds who reads a buffer by the size asked for (`bread_whole` is the answer for metadata).
 - A block that begins exactly at the device's end is another case than one it cuts: the buffer keeps its length and only `b_resid` says that nothing was read, so a check by `bytes().len()` lets old memory through (`fs::bio::has_bytes`). Cut the disk at every block (`crafted::cut_edits`), before the mount and after it.
+- Run the crafted sweeps with `kernel/diagnostic` too: GENERIC has that option, and its checks found a root inode of no type, `checkdirs`' panic (row 1074) and a short block left in the cache that the default build passed over.
