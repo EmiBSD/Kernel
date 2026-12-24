@@ -200,7 +200,7 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
-    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap"
+    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename"
 
 smoke: smoke-build
     cargo xtask smoke-all -j {{jobs}} --just {{quote(just_executable())}} {{smokes}}
@@ -3364,6 +3364,31 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42' " + \
     "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42' " + \
     "--expect 'mmapstress: ok forks' --expect 'mmap-forks-42'"
+
+# The hardening slice between N8 and N9: rename(2) against other processes' calls on the same
+# names (`tools/renamerace`, docs/OPENBSD_BUGS.md rows 1016, 1017, 1019, 1032 and 1059), three
+# processes and 2,000 rounds of each of its five races, on a tmpfs and on an ffs made on a vnd(4) over a file
+# of that tmpfs. The program checks the tree after each race; fsck(8) -fn checks the ffs at the
+# end. A kernel that gets a race wrong panics or hangs, so the limit is what fails the second
+# kind. MP, `{{smp}}`.
+smoke-rename: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+    @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/renamerace" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/renamerace" } else { "" } }} || \
+        { echo "smoke-rename: no renamerace in target/userland; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen --timeout 400 {{rename_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen --timeout 400 {{rename_steps}}
+
+# `smoke-rename`'s session. As in smoke-softraid, `fdisk -f` takes the zeroed disk's own first
+# sector as the boot record: there is no /usr/mdec/mbr in the ramdisk.
+rename_steps := disk_login + " --reject 'panic:' --reject 'renamerace: FAILED' --reject 'lost dir entry' " + \
+    "--send-after '# ' --send 'mount_tmpfs tmpfs /tmp && mkdir /tmp/r && renamerace /tmp/r 2000 && echo rename-tmpfs-$((40+2))\\n' " + \
+    "--send-after 'rename-tmpfs-42' --send 'dd if=/dev/zero of=/tmp/r.img bs=64k count=256 && vnconfig vnd0 /tmp/r.img && echo vnd-$((40+2))\\n' " + \
+    "--send-after 'vnd-42' --send 'fdisk -iy -f /dev/rvnd0c vnd0 >/dev/null && disklabel -w -A vnd0 && newfs -q vnd0a && echo newfs-$((40+2))\\n' " + \
+    "--send-after 'newfs-42' --send 'mount /dev/vnd0a /mnt && renamerace /mnt 2000 && ls -R /mnt && umount /mnt && echo rename-ffs-$((40+2))\\n' " + \
+    "--send-after 'rename-ffs-42' --send 'fsck -fn /dev/vnd0a; echo fsck-f-rc=$?\\n' " + \
+    "--expect 'renamerace: dotdot' --expect 'renamerace: ok /tmp/r rounds=2000' --expect 'rename-tmpfs-42' " + \
+    "--expect 'renamerace: ok /mnt rounds=2000' --expect 'rename-ffs-42' " + \
+    "--expect '** Phase 5 - Check Cyl groups' --expect 'fsck-f-rc=0' " + \
+    "--reject 'UNEXPECTED' --reject 'FILE SYSTEM WAS MODIFIED'"
 
 # M13: the date comes from the RTC. Each arch boots single user from the ramdisk (`-s`) and
 # ksh(1) compares `date +%s` right after boot with the host's clock ({host-ms}, hwopts.rs):

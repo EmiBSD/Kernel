@@ -103,6 +103,9 @@
 //!   (LZ's).
 //! - `cache_revlookup` copies the name into `buf` just before the index `*bpp`, which it moves
 //!   backwards, where the C moves a `char *` inside the buffer (LZ's).
+//! - A `..` found for a caller that wants the directory locked too: neither vnode is waited for
+//!   with the other held ([`lookup_relock`]). The C waits for the directory with the parent held,
+//!   and a rename may have put the first above the second (docs/OPENBSD_BUGS.md, row 1059).
 //!
 //! ## Redesign
 //! - The cache is locked, which the C's "TODO: namecache access should really be locked"
@@ -154,6 +157,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::{Divisible, Guarded, WitnessPart};
 use sysdefs::base::errno::Errno;
 
+use super::lookup::lookup_relock;
 use super::mount::Mount;
 use super::namei::{
     CREATE, Componentname, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, NAMECACHE_MAXLEN, PDIRUNLOCK,
@@ -576,10 +580,7 @@ pub fn cache_lookup<G: ProcGlue>(
         // If the above vget() succeeded and both LOCKPARENT and ISLASTCN is set, lock the
         // directory vnode as well.
         if error.is_ok() && both(cnp.cn_flags) {
-            if let Err(e) = vn_lock(dvp, LK_EXCLUSIVE) {
-                vput(vp);
-                return Err(e);
-            }
+            lookup_relock(dvp, vp)?;
             cnp.cn_flags &= !PDIRUNLOCK;
         }
         error

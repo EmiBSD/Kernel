@@ -98,6 +98,12 @@
 //! - `ext2fs_dirbadentry` takes the super-block its caller holds (the C's
 //!   `VTOI(dp)->i_e2fs`) and returns `false` (the C's 0: it panics on a bad entry);
 //!   `ext2fs_dirempty` returns `bool`.
+//! - [`ext2fs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk)
+//!   is `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
+//!   (docs/OPENBSD_BUGS.md, row 1019). A step of the walk that finds no directory is `ENOTDIR`
+//!   and the C's line, as `ufs_checkpath`'s, not the C's `panic(9)`: a directory above is
+//!   unlocked while the walk sleeps for it, so another process can remove it and use its inode
+//!   for a file.
 //! - `ext2fs_direnter` zeroes the new entry's name padding: the C copies the byte after the
 //!   name (`cn_namelen + 1`) and leaves the rest of its stack `struct ext2fs_direct` as it
 //!   was.
@@ -108,6 +114,16 @@
 //!   panicked on a zero length of a read-write mount, `ufs_dirbad`, and checks the rest only
 //!   under `dirchk`).
 //! - `dirchk` is `ufs_lookup.rs`'s [`DIRCHK`], the C's `extern int dirchk`.
+//! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
+//!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
+//!   the parent with the directory held, against the order of every other lookup
+//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   with the name, neither is waited for with the other held
+//!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
+//!   the parent held, and a rename may have put the first above the second (row 1059).
+//! - A lookup of `..` whose directory is moved or removed by another thread while it waits for the
+//!   parent is made again ([`lookup_settled`]); the C goes on with the parent it read (row 1060).
+//!   A directory with no name left that could not be emptied has no parent (`ENOENT`).
 //!
 //! ## Redesign
 //! - N5.6c2: LZ's functions over `bsd`'s `VopLookupArgs`/`VopReaddirArgs`, lent buffers
@@ -149,6 +165,7 @@ use crate::fs::bio::brelse;
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
 use crate::fs::getcwd::M_TEMP;
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
     RENAME, SAVENAME, WANTPARENT,
@@ -158,8 +175,8 @@ use crate::fs::ufs::ufs::dinode::{ISVTX, ROOTINO, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, vtoi};
 use crate::fs::ufs::ufs::ufs_lookup::{DIRCHK, ufs_dirbad, vmount};
 use crate::fs::ufs::ufs::ufs_vnops::ucred;
-use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, LK_RETRY, VDIR, VEXEC, VWRITE};
-use crate::fs::vnode::{Vnode, vn_lock};
+use crate::fs::vnode::Vnode;
+use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, VDIR, VEXEC, VWRITE};
 use crate::fs::vnops::{RdwrBuf, vn_rdwr};
 use crate::fs::vops::vop_write;
 use crate::fs::vops::{Cred, IoBuf, VFS_VGET, vop_access, vop_bwrite, vop_read, vop_unlock};
@@ -177,6 +194,17 @@ type DirentBytes = [u8; size_of::<Dirent>()];
 /// (e2fs_features_incompat & EXT2F_INCOMPAT_FTYPE)`).
 pub(super) fn has_ftype(fs: &Ext2Superblock) -> bool {
     fs.e2fs_rev() > E2FS_REV0 && fs.e2fs_features_incompat() & EXT2F_INCOMPAT_FTYPE != 0
+}
+
+/// Whether the directory `dp` is "sticky" and keeps `cred` from deleting `ip`'s name: then user
+/// must own the directory, or the file in it, else she may not delete it (unless she's root).
+/// This implements append-only directories.
+pub(super) fn ext2fs_sticky<G: ProcGlue>(dp: &Inode<G>, ip: &Inode<G>, cred: Cred<'_>) -> bool {
+    let uid = ucred(cred).cr_uid.get();
+    u32::from(dp.i_e2din().i_e2fs_mode()) & ISVTX != 0
+        && uid != 0
+        && uid != dp.i_e2din().i_e2fs_uid.get()
+        && ip.i_e2din().i_e2fs_uid.get() != uid
 }
 
 /// `ext2fs_dirconv2ffs`: the `struct dirent` of the on-disk entry at `off` in `b`, written
@@ -319,11 +347,21 @@ pub fn ext2fs_readdir<G: ProcGlue>(
 ///   of path and rewriting (`RENAME` and `LOCKPARENT`), lock target inode and return info to
 ///   allow rewrite; if not at end, add name to cache; if at end and neither creating nor
 ///   deleting, add name to cache
+pub fn ext2fs_lookup<G: ProcGlue>(
+    vdp: &'static Vnode<G>,
+    vpp: &mut Option<&'static Vnode<G>>,
+    cnp: &mut Componentname<'_, G>,
+) -> Result<(), Errno> {
+    lookup_settled(cnp, |cnp| lookup_round(vdp, vpp, cnp))
+}
+
+/// One round of [`ext2fs_lookup`]: `ERESTART` when the directory was moved or removed while
+/// the round waited for the parent.
 #[allow(
     clippy::too_many_lines,
     reason = "the C's one function, its labels kept as the exits of one body"
 )]
-pub fn ext2fs_lookup<G: ProcGlue>(
+fn lookup_round<G: ProcGlue>(
     vdp: &'static Vnode<G>,
     vpp: &mut Option<&'static Vnode<G>>,
     cnp: &mut Componentname<'_, G>,
@@ -525,6 +563,10 @@ pub fn ext2fs_lookup<G: ProcGlue>(
         dp.set_flag(IN_CHANGE | IN_UPDATE);
     }
     brelse(b);
+    // A directory with no name left has no parent, though it could not be emptied.
+    if flags & ISDOTDOT != 0 && dp.i_e2din().i_e2fs_nlink() == 0 {
+        return Err(Errno::ENOENT);
+    }
 
     // Found component in pathname. If the final component of path name, save information in
     // the cache as to where the entry was found.
@@ -551,16 +593,13 @@ pub fn ext2fs_lookup<G: ProcGlue>(
             *vpp = Some(vdp);
             return Ok(());
         }
-        let tdp = VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get()))?;
-        // If directory is "sticky", then user must own the directory, or the file in it,
-        // else she may not delete it (unless she's root). This implements append-only
-        // directories.
-        let uid = ucred(cred).cr_uid.get();
-        if u32::from(dp.i_e2din().i_e2fs_mode()) & ISVTX != 0
-            && uid != 0
-            && uid != dp.i_e2din().i_e2fs_uid.get()
-            && vtoi(tdp).i_e2din().i_e2fs_uid.get() != uid
-        {
+        let ino = u64::from(dp.i_ino.get());
+        let tdp = if flags & ISDOTDOT != 0 {
+            lookup_parent(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
+        } else {
+            VFS_VGET(vmount(vdp), ino)?
+        };
+        if ext2fs_sticky(&dp, &vtoi(tdp), cred) {
             vput(tdp);
             return Err(Errno::EPERM);
         }
@@ -581,7 +620,12 @@ pub fn ext2fs_lookup<G: ProcGlue>(
         if dp.i_number == dp.i_ino.get() {
             return Err(Errno::EISDIR);
         }
-        let tdp = VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get()))?;
+        let ino = u64::from(dp.i_ino.get());
+        let tdp = if flags & ISDOTDOT != 0 {
+            lookup_parent(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
+        } else {
+            VFS_VGET(vmount(vdp), ino)?
+        };
         *vpp = Some(tdp);
         cnp.cn_flags |= SAVENAME;
         if !lockparent {
@@ -605,24 +649,10 @@ pub fn ext2fs_lookup<G: ProcGlue>(
     // hard links other than ".." that point backwards in the directory structure.
     let pdp = vdp;
     if flags & ISDOTDOT != 0 {
-        let _ = vop_unlock(pdp); // race to get the inode
-        cnp.cn_flags |= PDIRUNLOCK;
-        let tdp = match VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get())) {
-            Ok(tdp) => tdp,
-            Err(e) => {
-                if vn_lock(pdp, LK_EXCLUSIVE | LK_RETRY).is_ok() {
-                    cnp.cn_flags &= !PDIRUNLOCK;
-                }
-                return Err(e);
-            }
-        };
-        if lockparent && flags & ISLASTCN != 0 {
-            if let Err(e) = vn_lock(pdp, LK_EXCLUSIVE) {
-                vput(tdp);
-                return Err(e);
-            }
-            cnp.cn_flags &= !PDIRUNLOCK;
-        }
+        let ino = u64::from(dp.i_ino.get());
+        let both = lockparent && flags & ISLASTCN != 0;
+        // race to get the inode
+        let tdp = lookup_parent(vdp, cnp, both, || VFS_VGET(vmount(vdp), ino))?;
         *vpp = Some(tdp);
     } else if dp.i_number == dp.i_ino.get() {
         vref(vdp); // we want ourself, ie "."
@@ -1035,6 +1065,7 @@ pub fn ext2fs_checkpath<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut vp = Some(target.itov());
     let rootino = ROOTINO;
+    let mut guard = DotdotGuard::new(target.i_number);
     let error: Result<(), Errno> = 'out: {
         if target.i_number == source.i_number {
             break 'out Err(Errno::EEXIST);
@@ -1076,6 +1107,9 @@ pub fn ext2fs_checkpath<G: ProcGlue>(
             if ino == rootino {
                 break 'out Ok(());
             }
+            if let Err(e) = guard.step(ino) {
+                break 'out Err(e);
+            }
             let mp = vmount(cur);
             vput(cur);
             match VFS_VGET(mp, u64::from(ino)) {
@@ -1091,7 +1125,6 @@ pub fn ext2fs_checkpath<G: ProcGlue>(
     // out:
     if error == Err(Errno::ENOTDIR) {
         printf(format_args!("checkpath: .. not a directory\n"));
-        kpanic(format_args!("checkpath"));
     }
     if let Some(vp) = vp {
         vput(vp);

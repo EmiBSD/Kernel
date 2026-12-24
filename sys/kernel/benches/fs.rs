@@ -113,6 +113,8 @@
 //! - `ffs.readdir.1blk`: `lseek(fd, 0, SEEK_SET)` and `getdents` of the root's block.
 //! - `ffs.create.remove`: `open("/n", O_CREAT)`, `close` and `unlink`.
 //! - `ffs.stat`: `stat("/f")`.
+//! - `ffs.rename.same_dir`: `rename("/motd", "/m")` and back (two calls; the rename race's
+//!   slice, rows 1016 and 1017 of docs/OPENBSD_BUGS.md, added before it).
 //!
 //! N5.6c3's rows (feature `ext2fs`), the same system calls over the kernel ext2fs's fixture
 //! (`testext2fs`: its one-group image of 1 KiB blocks, mounted at `/` by the kernel's
@@ -819,6 +821,7 @@ fn main() {
         "ffs.readdir.1blk",
         "ffs.create.remove",
         "ffs.stat",
+        "ffs.rename.same_dir",
         #[cfg(feature = "ext2fs")]
         "ext2.lookup.hit.1",
         #[cfg(feature = "ext2fs")]
@@ -2687,7 +2690,7 @@ const FFS_IMAGE: kernel::fs::ufs::ffs::testffs::newfs::Params =
 /// N5.5b3's ffs rows (the module's docs), `names` theirs in order.
 fn ffs_rows(wanted: &dyn Fn(&str) -> bool, names: &[&str], report: &dyn Fn(&str, (f64, f64, f64))) {
     use kernel::file::descrip::sys_close;
-    use kernel::fs::syscalls::{sys_getdents, sys_unlink};
+    use kernel::fs::syscalls::{sys_getdents, sys_rename, sys_unlink};
     use kernel::fs::ufs::ffs::testffs::{self, newfs};
     use kernel::fs::ufs::ufs::inode::vtoi;
     use sysdefs::file::fcntl::{O_CREAT, O_RDWR};
@@ -2714,11 +2717,15 @@ fn ffs_rows(wanted: &dyn Fn(&str) -> bool, names: &[&str], report: &dyn Fn(&str,
     let p_f = UserPtr::<u8>::new(base);
     let p_n = UserPtr::<u8>::new(base + 0x10);
     let p_root = UserPtr::<u8>::new(base + 0x20);
+    let p_motd = UserPtr::<u8>::new(base + 0x30);
+    let p_m = UserPtr::<u8>::new(base + 0x40);
     let ustat = UserPtr::<u8>::new(base + 0x100);
     let udents = base + 0x1000;
     need(p_f.copyout_slice(b"/f\0"), "copyout");
     need(p_n.copyout_slice(b"/n\0"), "copyout");
     need(p_root.copyout_slice(b"/\0"), "copyout");
+    need(p_motd.copyout_slice(b"/motd\0"), "copyout");
+    need(p_m.copyout_slice(b"/m\0"), "copyout");
     let fd_root = need(sys_open(p, p_root, O_RDONLY, 0), "open /");
     let mut nd = ndinit(LOOKUP, FOLLOW, NiDirp::Sys(b"/f"), p);
     need(namei(&mut nd), "namei /f");
@@ -2783,6 +2790,19 @@ fn ffs_rows(wanted: &dyn Fn(&str) -> bool, names: &[&str], report: &dyn Fn(&str,
             measure(|| {
                 rounds(|| {
                     let _ = black_box(sys_stat(p, black_box(p_f), ustat));
+                })
+            }),
+        );
+    }
+    if wanted(names[6]) {
+        need(sys_rename(p, p_motd, p_m), "rename");
+        need(sys_rename(p, p_m, p_motd), "rename");
+        report(
+            names[6],
+            measure(|| {
+                rounds(|| {
+                    let _ = black_box(sys_rename(p, black_box(p_motd), p_m));
+                    let _ = black_box(sys_rename(p, black_box(p_m), p_motd));
                 })
             }),
         );

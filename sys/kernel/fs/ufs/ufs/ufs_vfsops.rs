@@ -208,6 +208,11 @@ pub fn ufs_root<G: ProcGlue>(mp: &'static Mount<G>) -> Result<&'static Vnode<G>,
     VFS_VGET(mp, u64::from(ROOTINO))
 }
 
+/// A file handle's error for an inode with no name left (`ufs_ihashget`'s `ENOENT`).
+pub(crate) fn stale(e: Errno) -> Errno {
+    if e == Errno::ENOENT { Errno::ESTALE } else { e }
+}
+
 /// `ufs_fhtovp`: the generic part of `fhtovp` called after the underlying filesystem has
 /// validated the file handle: the vnode of the handle's inode, referenced and locked,
 /// `ESTALE` when the inode was freed or reused since.
@@ -215,7 +220,7 @@ pub fn ufs_fhtovp<G: ProcGlue>(
     mp: &'static Mount<G>,
     ufhp: &Ufid,
 ) -> Result<&'static Vnode<G>, Errno> {
-    let nvp = VFS_VGET(mp, u64::from(ufhp.ufid_ino))?;
+    let nvp = VFS_VGET(mp, u64::from(ufhp.ufid_ino)).map_err(stale)?;
     let ip = vtoi(nvp);
     if ip.dip_mode() == 0 || ip.dip_gen() != ufhp.ufid_gen {
         drop(ip);
