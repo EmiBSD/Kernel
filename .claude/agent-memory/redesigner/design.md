@@ -761,3 +761,4 @@ metadata:
 - A silence measured by "any segment" never ends against a peer that answers; what bounds a closed connection is the time without progress (`t_rcvacktime`).
 - `b_resid` is not only a read's: a good write to a USB stick may leave one, and what the device's end cuts leaves none (`b_bcount` shrinks). A check of a cached block looks at `B_READ` and at the buffer's length. (N9.PRE.7)
 - A record of the ABI in `sysdefs` cannot show its own bytes (no `unsafe`, no `hal`): size, offsets and the header are tested there, the literal bytes in the crate that copies it out, through `as_bytes`; run the literals against the old encoder first, then remove it (N9.0.1).
+- A bench of "the same loop, before and after" moves to the crate that owns the new code when the old one goes: keep the rows' names and the sizes, and say against which old row each is read (typed get and drop is the old row through `dyn`, not the raw one). (N9.2)

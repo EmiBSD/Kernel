@@ -92,3 +92,5 @@ metadata:
 - `abi_pod!` refuses padding: a C structure with a hole gets it as a named, zeroed member, and the size and offsets stay checked at compile time (N8.9b).
 - A system register behind an architecture extension is written by its encoding (`s3_0_c2_c1_0`): the assembler wants the extension for the name, and `.arch_extension` would change its state for the rest of the unit; `llvm-objdump --mattr=+pauth` prints the names back. (N8 PAuth keys)
 - `disassemble the release image` is also the check of a secret's path: the address filled, lent and wiped must be one, and the words must stay in registers between `ldr` and `msr`; a dev image proves neither. (N8 PAuth keys)
+- Words of memory that another holder may still write (a freed item's fill text) are lent as `&[AtomicU32]`, made in one block where the owner is argued: the code that fills and compares them then needs no `unsafe`. (N9.2)
+- A `static` that holds a whole machine by value goes in a `OnceStatic` set once and is listed by `&'static` only after `set`: made first, reachable later. (N9.2)
