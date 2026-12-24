@@ -105,7 +105,7 @@ use super::fs::{blkoff, blksize, fragroundup, fsbtodb, lblkno, lblktosize};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
 use crate::fs::bio::{
-    bawrite, bdwrite, bread_or_release, bread_whole, bread_whole_or_release, brelse, btodb,
+    bawrite, bdwrite, bread_at_least, bread_whole, bread_whole_or_release, brelse, btodb,
     buf_adjcnt, bwrite,
 };
 use crate::fs::buf::{B_CLRBUF, B_SYNC, BufRef};
@@ -201,9 +201,13 @@ fn balloc_direct<G: ProcGlue>(
         if nsize <= osize {
             // The existing block is already at least as big as we want. Just read the
             // block.
-            return Some(
-                bread_or_release(&vp.bufs, lbn, bsize).inspect(|t| buf_adjcnt(t, i64::from(osize))),
-            );
+            let (t, r) = bread_at_least(&vp.bufs, lbn, bsize, osize);
+            if let Err(e) = r {
+                brelse(t);
+                return Some(Err(e));
+            }
+            buf_adjcnt(&t, i64::from(osize));
+            return Some(Ok(t));
         }
         // The existing block is smaller than we want, grow it.
         let pref = blkpref(ip, lbn, lbn as i32, Some(&db));

@@ -200,7 +200,7 @@ use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, bounded_arr};
 use crate::file::FileGlue;
 use crate::fs::bio::getblk_whole;
-use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, bread_whole, brelse, bwrite};
+use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
 use crate::fs::buf::{B_INVAL, B_NOCACHE, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::lookup::{namei, ndinit};
@@ -693,8 +693,9 @@ pub fn ffs_reload<G: ProcGlue>(
         return Err(e);
     }
 
-    // The disk ends inside the super-block.
-    let Some(newfs) = pod_from_bytes::<Fs>(t.bytes()) else {
+    // The disk ends inside the super-block, or before it.
+    let newfs = pod_from_bytes::<Fs>(t.bytes()).filter(|_| has_bytes(&t, size_of::<Fs>()));
+    let Some(newfs) = newfs else {
         brelse(t);
         return Err(Errno::EIO);
     };
@@ -999,7 +1000,9 @@ pub fn ffs_mountfs<G: ProcGlue>(
             } else {
                 fs.fs_sblockloc == i64::from(sbloc)
             };
-            if there && ffs_validate(&fs) {
+            // One that the disk's end cuts is none (row 1046: it is copied to its fs_sbsize).
+            let whole = usize::try_from(fs.fs_sbsize).is_ok_and(|n| has_bytes(b, n));
+            if there && whole && ffs_validate(&fs) {
                 found = Some(fs);
                 break; // Super block validated
             }
@@ -1973,6 +1976,7 @@ mod tests {
     };
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
+    use crate::fs::vops::VFS_VGET;
     use crate::testutil::USER_BASE;
 
     /// The path slots: four of 256 bytes.
@@ -2306,6 +2310,67 @@ mod tests {
                 &edits,
                 crafted::INODE_CONTRADICTIONS,
             );
+        }
+    }
+
+    #[test]
+    fn a_disk_that_lost_its_end_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the block that the end cuts comes back short.
+        for &params in FORMATS {
+            let d = full(params);
+            let edits = crafted::cut_edits(&d);
+            for flags in [MNT_FORCE, MNT_RDONLY] {
+                crafted::sweep(KIND, flags, FILES, &d, &edits, crafted::CONTRADICTIONS);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
+        // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
+        const INO: u32 = 5;
+        for &params in FORMATS {
+            let d = full(params);
+            let (_g, p) = attach(d.clone());
+            let mp = mount(p, MNT_RDONLY).unwrap();
+            let vp = VFS_VGET(mp, INO.into()).unwrap();
+            let _ = vop_unlock(vp);
+            let reload = || {
+                mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+                let r = ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p);
+                mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+                r
+            };
+            let (mut refused, mut unknown) = (0, 0);
+            let cuts = crafted::cuts(&d);
+            for &at in &cuts {
+                set_disk(d[..at].to_vec());
+                refused += usize::from(reload().is_err());
+                unknown += usize::from(ffs_checkrange(mp, INO).is_err());
+                set_disk(d.clone());
+                assert_eq!(reload(), Ok(()), "whole again, {at:#x}");
+                assert_eq!(ffs_checkrange(mp, INO), Ok(()));
+            }
+            assert!((1..cuts.len()).contains(&refused), "{refused}");
+            assert_eq!(unknown > 0, params.ufs2, "FFS1 reads no group for it");
+            vrele(vp);
+            ffs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_inode_past_the_last_group_is_an_error() {
+        // docs/OPENBSD_BUGS.md, 1046, on a device larger than the file system: a directory
+        // entry's.
+        for &params in FORMATS {
+            let mut d = Image::new(params).finish();
+            let fs = super_block(&d, params.ufs2);
+            d.resize(d.len() + 2 * (fs.fs_fpg * fs.fs_fsize) as usize, 0);
+            let (_g, p, mp) = setup(d);
+            let past = u64::from(fs.fs_ncg) * u64::from(fs.fs_ipg);
+            assert_eq!(VFS_VGET(mp, past).err(), Some(Errno::EIO));
+            vput(VFS_VGET(mp, past - 1).unwrap());
+            ffs_unmount(mp, 0, p).unwrap();
         }
     }
 

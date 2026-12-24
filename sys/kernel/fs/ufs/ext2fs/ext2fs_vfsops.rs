@@ -2265,6 +2265,50 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_lost_its_end_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the block that the end cuts comes back short.
+        for isz in [128, 256] {
+            let d = crafted::prepare(KIND, newfs::mkfs(isz));
+            let edits = crafted::cut_edits(&d);
+            for flags in [0, MNT_RDONLY] {
+                crafted::sweep(KIND, flags, &[], &d, &edits, crafted::CONTRADICTIONS);
+            }
+        }
+        // With extents.
+        let d = newfs::image(true);
+        let files: &[&[u8]] = &[b"/hello.txt", b"/big", b"/ext"];
+        let edits = crafted::cut_edits(&d);
+        crafted::sweep(KIND, MNT_RDONLY, files, &d, &edits, crafted::CONTRADICTIONS);
+    }
+
+    #[test]
+    fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
+        // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
+        let d = newfs::image(false);
+        let (_g, p) = attach(d.clone());
+        let mp = try_mount(p, MNT_RDONLY).unwrap();
+        let vp = VFS_VGET(mp, 12).unwrap();
+        let _ = vop_unlock(vp);
+        let reload = || {
+            mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+            let r = ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p);
+            mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+            r
+        };
+        let mut refused = 0;
+        let cuts = crafted::cuts(&d);
+        for &at in &cuts {
+            set_disk(d[..at].to_vec());
+            refused += usize::from(reload().is_err());
+            set_disk(d.clone());
+            assert_eq!(reload(), Ok(()), "whole again, {at:#x}");
+        }
+        assert!((1..cuts.len()).contains(&refused), "{refused}");
+        vrele(vp);
+        ext2fs_unmount(mp, 0, p).unwrap();
+    }
+
+    #[test]
     fn an_inode_that_the_disk_has_free_is_looked_up_again() {
         // docs/OPENBSD_BUGS.md, 1071: the first lookup left it in core and the second, on a
         // read-write mount, waited for it to go for ever.

@@ -90,7 +90,9 @@ use super::fs::{
 use crate::assert::kpanic;
 use crate::fs::bio::bwrite;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, btodb, buf_adjcnt};
+use crate::fs::bio::{
+    BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, btodb, buf_adjcnt, has_bytes,
+};
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_READ, B_SYNC};
 use crate::fs::getcwd::M_TEMP;
 use crate::fs::subr::vinvalbuf;
@@ -515,7 +517,7 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
         }
     }
     // An indirect block that the disk's end cuts.
-    if t.bytes().len() < bsize as usize {
+    if !has_bytes(&t, bsize as usize) {
         brelse(t);
         *countp = 0;
         return Err(Errno::EIO);

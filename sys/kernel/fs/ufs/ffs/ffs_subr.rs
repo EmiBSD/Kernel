@@ -56,6 +56,8 @@
 //! LZ: sys/ufs/ffs/ffs_subr.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - `ffs_bufatoff` answers `EIO` for a block that the disk's end cuts before the last byte of
+//!   the file in it: the C reads past the short buffer (docs/OPENBSD_BUGS.md, row 1046).
 //! - The userland prototypes (`!_KERNEL`) are left out.
 //! - The maps are byte slices (`u_char *cp` in C); `ffs_fragacct`'s `fraglist` is the
 //!   cylinder group's `cg_frsum`, reached through its [`CgView`].
@@ -80,7 +82,7 @@ use sysdefs::base::types::{Daddr, Dev, Off};
 
 use super::fs::{AROUND, CgView, FRAGTBL, INSIDE, Superblock, blkoff, blksize, lblkno};
 use crate::assert::kpanic;
-use crate::fs::bio::{bread, brelse, buf_adjcnt};
+use crate::fs::bio::{bread_at_least, brelse, buf_adjcnt};
 use crate::fs::buf::BufRef;
 use crate::fs::mount::Mount;
 use crate::fs::subr::{checkalias, vfs, vgone, vops_id, vrele};
@@ -101,7 +103,7 @@ pub fn ffs_bufatoff<G: ProcGlue>(ip: &Inode<G>, offset: Off) -> Result<(BufRef, 
     let lbn = lblkno(fs, offset);
     let bsize = blksize(fs, ip, lbn);
 
-    let (t, error) = bread(&vp.bufs, lbn, fs.fs_bsize());
+    let (t, error) = bread_at_least(&vp.bufs, lbn, fs.fs_bsize(), bsize as i32);
     if let Err(e) = error {
         brelse(t);
         return Err(e);

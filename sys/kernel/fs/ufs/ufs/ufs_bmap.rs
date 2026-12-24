@@ -95,7 +95,7 @@ use super::inode::{Indir, Inode, daddr32_at, daddr64_at, vtoi};
 use super::ufsmount::UM_UFS2;
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{BCSTATS, biowait, brelse, incore};
+use crate::fs::bio::{BCSTATS, biowait, brelse, has_bytes, incore};
 use crate::fs::buf::{B_DELWRI, B_DONE, B_READ, BufRef};
 use crate::fs::vnode::Vnode;
 use crate::fs::vops::{IoBuf, vop_strategy};
@@ -252,7 +252,7 @@ fn bmaparray<G: ProcGlue>(
             t = back;
         }
         // An indirect block that the disk's end cuts.
-        if t.bytes().len() < mp.iosize() as usize {
+        if !has_bytes(&t, mp.iosize() as usize) {
             brelse(t);
             return Err(Errno::EIO);
         }

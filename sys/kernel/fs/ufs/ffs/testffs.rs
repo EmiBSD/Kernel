@@ -1115,7 +1115,8 @@ pub mod crafted {
         pub mount: fn(&'static Thread<TestGlue>, i32) -> Result<&'static Mount<TestGlue>, Errno>,
     }
 
-    /// A change of the disk: its name, and the bytes at an offset.
+    /// A change of the disk: its name, and the bytes at an offset. No bytes: the disk ends
+    /// there, from before its mount and, again, from just after it.
     pub struct Edit {
         /// What it changes, to what.
         pub what: String,
@@ -1243,14 +1244,20 @@ pub mod crafted {
     }
 
     /// The disk mounted with the flags `flags`, used and unmounted by force; the mount's
-    /// error.
+    /// error. With `cut` the disk ends there once it is mounted.
     pub fn mount_and_use(
         kind: Kind,
         p: &'static Thread<TestGlue>,
         flags: i32,
         files: &[&[u8]],
+        cut: Option<usize>,
     ) -> Result<(), Errno> {
         let mp = (kind.mount)(p, flags)?;
+        if let Some(end) = cut {
+            let mut img = disk();
+            img.truncate(end);
+            set_disk(img);
+        }
         let root = VFS_ROOT(mp).map(vput);
         if root.is_ok() {
             make_root(p, mp);
@@ -1309,7 +1316,11 @@ pub mod crafted {
         let (mut bad, mut contradictions) = (Vec::new(), 0);
         {
             let (_g, p) = (kind.attach)(disk.to_vec());
-            assert_eq!(mount_and_use(kind, p, flags, files), Ok(()), "as it was");
+            assert_eq!(
+                mount_and_use(kind, p, flags, files, None),
+                Ok(()),
+                "as it was"
+            );
         }
         while at.lock().unwrap().0 < edits.len() {
             let from = at.lock().unwrap().0;
@@ -1320,9 +1331,14 @@ pub mod crafted {
                     for (i, e) in edits.iter().enumerate().skip(from) {
                         at.lock().unwrap().0 = i;
                         let mut img = disk.to_vec();
+                        let cut = e.bytes.is_empty().then_some(e.at);
+                        if cut.is_some() {
+                            set_disk(disk[..e.at].to_vec());
+                            let _ = mount_and_use(kind, p, flags, files, None);
+                        }
                         img[e.at..e.at + e.bytes.len()].copy_from_slice(&e.bytes);
                         set_disk(img);
-                        let r = mount_and_use(kind, p, flags, files);
+                        let r = mount_and_use(kind, p, flags, files, cut);
                         at.lock().unwrap().1 += usize::from(r.is_err());
                     }
                     at.lock().unwrap().0 = edits.len() - 1;
@@ -1352,6 +1368,25 @@ pub mod crafted {
             edits.len()
         );
         refused
+    }
+
+    /// Where `disk` is cut: before and after each disk block that holds something.
+    pub fn cuts(disk: &[u8]) -> Vec<usize> {
+        let used = |at: usize| disk[at..at + DEV_BSIZE].iter().any(|&b| b != 0);
+        (DEV_BSIZE..disk.len())
+            .step_by(DEV_BSIZE)
+            .filter(|&at| used(at - DEV_BSIZE) || used(at))
+            .collect()
+    }
+
+    /// [`cuts`] as edits.
+    pub fn cut_edits(disk: &[u8]) -> Vec<Edit> {
+        let cut = |at| Edit {
+            what: format!("cut at {at:#x}"),
+            at,
+            bytes: Vec::new(),
+        };
+        cuts(disk).into_iter().map(cut).collect()
     }
 
     /// `word`, a 32-bit member called `what` at `at`, changed to each number that a check or

@@ -1087,6 +1087,13 @@ pub fn bread_or_release(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Resu
     }
 }
 
+/// Whether a read gave the first `n` bytes of its block. With no error it may have given fewer
+/// (`bounds_check_with_label`): a buffer made shorter for a block that the disk's end cuts, or
+/// one of the same length with nothing read (`b_resid`) for a block that begins at the end.
+pub fn has_bytes(t: &BufRef, n: usize) -> bool {
+    t.bytes().len().saturating_sub(t.buf().resid()) >= n
+}
+
 /// [`bread`] for a caller that indexes the block by the size it asked for (a file system's
 /// metadata), which the block may be short of with no error: the disk's end cuts the transfer
 /// (`bounds_check_with_label`), or the cache holds the block in the size of another use of its
@@ -1094,7 +1101,18 @@ pub fn bread_or_release(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Resu
 /// on past the buffer's count. Here a clean short one is read again, once, and one still
 /// short, or that holds a change not written yet, is an `EIO`.
 pub fn bread_whole(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> (BufRef, Result<(), Errno>) {
-    let whole = |t: &BufRef| t.bytes().len() as i64 >= i64::from(size) && t.buf().resid() == 0;
+    bread_at_least(vb, blkno, size, size)
+}
+
+/// [`bread_whole`] for a caller that reads `size` bytes but looks only at the first `need`: a
+/// block whose last fragments are not its file's, which the disk's end may cut.
+pub fn bread_at_least(
+    vb: &'static VnodeBufs,
+    blkno: Daddr,
+    size: i32,
+    need: i32,
+) -> (BufRef, Result<(), Errno>) {
+    let whole = |t: &BufRef| has_bytes(t, need as usize);
     let (t, error) = bread(vb, blkno, size);
     if error.is_err() || whole(&t) {
         return (t, error);

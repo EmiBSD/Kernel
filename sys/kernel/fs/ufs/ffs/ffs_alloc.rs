@@ -129,7 +129,7 @@ use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
 #[cfg(feature = "ffs2")]
 use crate::fs::bio::{bawrite, getblk_whole};
-use crate::fs::bio::{bdwrite, bread, bread_whole, brelse, btodb, buf_adjcnt};
+use crate::fs::bio::{bdwrite, bread_at_least, bread_whole, brelse, btodb, buf_adjcnt};
 use crate::fs::buf::{B_DONE, BufRef};
 use crate::fs::ufs::ufs::dinode::{IFDIR, IFMT, NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, vtoi};
@@ -329,7 +329,7 @@ pub fn ffs_realloccg<G: ProcGlue>(
             }
 
             // Allocate the extra space in the buffer.
-            let (t, r) = bread(&ip.itov().bufs, lbprev, fs.fs_bsize());
+            let (t, r) = bread_at_least(&ip.itov().bufs, lbprev, fs.fs_bsize(), osize);
             let t = bp.insert(t);
             if let Err(e) = r {
                 break 'error e;
