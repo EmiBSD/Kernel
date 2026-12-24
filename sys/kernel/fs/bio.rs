@@ -143,6 +143,8 @@
 //! `splx`).
 //!
 //! ## Deviations
+//! - [`bread_whole`], [`bread_whole_or_release`] and `getblk_whole` are not in the C, whose
+//!   file systems index a block by the size they asked for (docs/OPENBSD_BUGS.md, row 1046).
 //! - `bread`, `breadn` and `bread_cluster` return the buffer's token with the result,
 //!   `(BufRef, Result<(), Errno>)`, instead of filling `*bpp`: the C always fills it.
 //! - `bcstats` is [`BCSTATS`], `struct bcachestats` as atomics with a `snapshot()` for
@@ -1085,6 +1087,44 @@ pub fn bread_or_release(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Resu
     }
 }
 
+/// [`bread`] for a caller that indexes the block by the size it asked for (a file system's
+/// metadata), which the block may be short of with no error: the disk's end cuts the transfer
+/// (`bounds_check_with_label`), or the cache holds the block in the size of another use of its
+/// address, which only a damaged file system or a read of the block device makes. The C reads
+/// on past the buffer's count. Here a clean short one is read again, once, and one still
+/// short, or that holds a change not written yet, is an `EIO`.
+pub fn bread_whole(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> (BufRef, Result<(), Errno>) {
+    let whole = |t: &BufRef| t.bytes().len() as i64 >= i64::from(size) && t.buf().resid() == 0;
+    let (t, error) = bread(vb, blkno, size);
+    if error.is_err() || whole(&t) {
+        return (t, error);
+    }
+    if t.buf().isset(B_DELWRI) {
+        return (t, Err(Errno::EIO));
+    }
+    t.buf().set(B_INVAL);
+    brelse(t);
+    let (t, error) = bread(vb, blkno, size);
+    let error = error.and_then(|()| if whole(&t) { Ok(()) } else { Err(Errno::EIO) });
+    (t, error)
+}
+
+/// [`bread_whole`] with the error path of [`bread_or_release`].
+pub fn bread_whole_or_release(
+    vb: &'static VnodeBufs,
+    blkno: Daddr,
+    size: i32,
+) -> Result<BufRef, Errno> {
+    let (t, error) = bread_whole(vb, blkno, size);
+    match error {
+        Ok(()) => Ok(t),
+        Err(e) => {
+            brelse(t);
+            Err(e)
+        }
+    }
+}
+
 /// [`bread`] for `bsd`'s legacy callers: the buffer with its token parked in it, as a counted
 /// link (no section of the cache's lock of its own for the park).
 pub fn bread_parked(
@@ -1732,6 +1772,19 @@ pub(crate) fn getblk_wait(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Bu
         if let Some(t) = getblk(vb, blkno, size, 0, INFSLP) {
             return t;
         }
+    }
+}
+
+/// [`getblk_wait`] for a caller that writes all of the block's `size` bytes: a cached buffer
+/// that is shorter ([`bread_whole`]) is thrown away, whose every byte is about to be written.
+pub(crate) fn getblk_whole(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> BufRef {
+    loop {
+        let t = getblk_wait(vb, blkno, size);
+        if t.bytes().len() as i64 >= i64::from(size) {
+            return t;
+        }
+        t.buf().set(B_INVAL);
+        brelse(t);
     }
 }
 
@@ -2943,6 +2996,55 @@ mod tests {
         assert!(incore(vb, 24));
         assert_eq!(tv.reads.load(Mem::Relaxed), 3);
         brelse(t);
+    }
+
+    #[test]
+    fn a_block_that_must_be_whole_is_read_again_or_an_error() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        let (_g, tv) = setup(256);
+        let vb = &tv.bufs;
+        let size = PAGE_SIZE as i32;
+        let short = |blkno| {
+            let (t, error) = bread(vb, blkno, DEV_BSIZE as i32);
+            assert_eq!((t.bytes().len(), error), (DEV_BSIZE, Ok(())));
+            t
+        };
+        let reads = || tv.reads.load(Mem::Relaxed);
+
+        // A clean short buffer of another use of the block gives way, once.
+        brelse(short(8));
+        let (t, error) = bread_whole(vb, 8, size);
+        assert_eq!((t.bytes().len(), error), (PAGE_SIZE, Ok(())));
+        assert_eq!((t.bytes()[0], t.bytes()[DEV_BSIZE]), (8, 9));
+        assert_eq!(reads(), 2);
+        brelse(t);
+        // A whole one is a hit, as bread's, also for less of it.
+        brelse(bread_whole_or_release(vb, 8, size).unwrap());
+        brelse(bread_whole_or_release(vb, 8, DEV_BSIZE as i32).unwrap());
+        assert_eq!(reads(), 2);
+
+        // One with a change not written yet keeps it.
+        let mut t = short(24);
+        t.data().fill(0x5a);
+        bdwrite(t);
+        assert_eq!(bread_whole_or_release(vb, 24, size).err(), Some(Errno::EIO));
+        let t = short(24);
+        assert!(t.buf().isset(B_DELWRI) && t.bytes().iter().all(|&b| b == 0x5a));
+        brelse(t);
+
+        // An error is bread's.
+        tv.bad.store(40, Mem::Relaxed);
+        assert_eq!(bread_whole_or_release(vb, 40, size).err(), Some(Errno::EIO));
+
+        // A block about to be written over is as long as it is asked for, whatever was there.
+        brelse(short(48));
+        for blkno in [48, 24, 56] {
+            let mut t = getblk_whole(vb, blkno, size);
+            assert_eq!(t.bytes().len(), PAGE_SIZE, "{blkno}");
+            t.data().fill(1);
+            bwrite(t).unwrap();
+        }
+        assert_eq!(stat(&BCSTATS.numdirtypages), 0);
     }
 
     #[test]
