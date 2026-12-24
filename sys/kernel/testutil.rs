@@ -714,8 +714,17 @@ pub struct MemVnode {
     /// How many more `LK_NOWAIT` requests for the lock find it another's.
     refuse: std::sync::atomic::AtomicU32,
     last_read: Mutex<Option<ReadSeen>>,
+    /// The lock itself, taken when `real` ([`lock_for_real`](Self::lock_for_real)).
+    vlock: hal::sync::rwlock::RecursiveRwlock,
+    real: std::sync::atomic::AtomicBool,
+    /// How many times a thread found the lock another's and waited for it.
+    waits: std::sync::atomic::AtomicU32,
     /// Run by the next read inside the "VOP_READ", as another process might meanwhile.
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run by the next write inside the "VOP_WRITE".
+    during_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run by the next refusal of the lock, before its answer.
+    during_refusal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
     vtype: Mutex<crate::vm::vnode::VType>,
 }
@@ -765,6 +774,27 @@ impl MemVnode {
     /// What the last read saw.
     pub fn last_read(&self) -> Option<ReadSeen> {
         *lock_any(&self.last_read)
+    }
+
+    /// The vnode's lock is a lock from now on, which one thread has at a time and the others
+    /// sleep for; until then it is only counted.
+    pub fn lock_for_real(&self) {
+        self.real.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times a thread has waited for the lock ([`lock_for_real`](Self::lock_for_real)).
+    pub fn lock_waits(&self) -> u32 {
+        self.waits.load(Ordering::SeqCst)
+    }
+
+    /// Runs `f` inside the next write, the pager's page busy and its locks let go.
+    pub fn during_write(&self, f: impl FnOnce() + Send + 'static) {
+        *lock_any(&self.during_write) = Some(Box::new(f));
+    }
+
+    /// Runs `f` inside the next refusal ([`refuse_lock`](Self::refuse_lock)).
+    pub fn during_refusal(&self, f: impl FnOnce() + Send + 'static) {
+        *lock_any(&self.during_refusal) = Some(Box::new(f));
     }
 
     /// Runs `f` inside the next read, the pager's page busy and its locks let go.
@@ -839,7 +869,18 @@ impl VnodeOps for MemVnode {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_ok()
         {
+            let during = lock_any(&self.during_refusal).take();
+            if let Some(f) = during {
+                f();
+            }
             return Err(Errno::EBUSY);
+        }
+        if self.real.load(Ordering::SeqCst) {
+            let nowait = flags & crate::vm::vnode::LK_NOWAIT != 0;
+            if !nowait && self.vlock.depth() == 0 && self.vlock.status() != 0 {
+                self.waits.fetch_add(1, Ordering::SeqCst);
+            }
+            self.vlock.enter(flags & !crate::vm::vnode::LK_RETRY)?;
         }
         self.nlocked.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -847,6 +888,9 @@ impl VnodeOps for MemVnode {
 
     fn unlock(&'static self) {
         self.nlocked.fetch_sub(1, Ordering::Relaxed);
+        if self.real.load(Ordering::SeqCst) {
+            self.vlock.exit();
+        }
     }
 
     fn read(&'static self, off: Voff, buf: &mut [u8], _ioflag: i32) -> Result<usize, Errno> {
@@ -876,6 +920,10 @@ impl VnodeOps for MemVnode {
     }
 
     fn write(&'static self, off: Voff, buf: &[u8], _ioflag: i32) -> Result<usize, Errno> {
+        let during = lock_any(&self.during_write).take();
+        if let Some(f) = during {
+            f();
+        }
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
@@ -900,7 +948,12 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         fail: std::sync::atomic::AtomicBool::new(false),
         refuse: std::sync::atomic::AtomicU32::new(0),
         last_read: Mutex::new(None),
+        vlock: hal::sync::rwlock::RecursiveRwlock::new("memvn"),
+        real: std::sync::atomic::AtomicBool::new(false),
+        waits: std::sync::atomic::AtomicU32::new(0),
         during_read: Mutex::new(None),
+        during_write: Mutex::new(None),
+        during_refusal: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
     }))
 }
