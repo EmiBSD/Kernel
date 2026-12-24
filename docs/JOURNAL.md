@@ -1149,3 +1149,25 @@ of the call, summed; the total from the heads-up on is $1.60.
 - 2026-12-22, second reviewer of 6c1a (the replay window, two calls), $0.036 and $0.090: nothing found.
 - 2026-12-22, second reviewer of 5g0 (`HandleWord`), $0.134, and of 4a (WireGuard's handshake), $0.248: no defect.
 - 2026-12-22, two calls more, $0.284 and $0.207: their briefs were not kept; the ledger has their rows.
+
+## N9.PRE The hardening
+
+Met 2026-12-24, the day it began (decisions 72 and 73). Boundary: from `526e6d028` (the docs of N8's close) to
+`ffca14116`: 216 commits, `sys/` 140 files, 24,887 lines in and 3,406 out. It is not a milestone: no tag, no
+`ci-full` and no benches, which run once, at N9's close.
+
+- What it did: the ways found to stop, exhaust or misuse the machine, most of them OpenBSD's, are fixed; the rows
+  are in `docs/OPENBSD_BUGS.md` and the slices, with their merges, in `docs/ROADMAP.md`. The register has 936 rows:
+  835 fixed, 85 kept, 9 open (6, 7, 8, 871, 1056, 1070, 1092, 1098, 1099), 7 withdrawn. Nothing was reproduced on a
+  running OpenBSD.
+- Checked on `ffca14116`, arm64 (decision 44): `just ci` rc=0, 1,813 s (14,618 host tests, 0 failed; 74 of 94 smokes
+  passed, 20 of amd64 skipped); `just diff-openbsd` rc=0, 171 s, 343 steps, 333 equal, 10 expected, 0 unexpected;
+  `just interop-openbsd` rc=0, 233 s.
+- `cargo xtask lz check`: 1354 modules (330 inherited, 184 adapted, 840 redesigned), 6768 fn rows, 138 extras, 0
+  dropped, 26 bridges open (N10 10, N9 16), 0 errors, 0 warnings. `unsafe`: kernel 0, abi 0, entry 1, hal 280, lib 0,
+  bsd 2360, boot 574: as at N8's close.
+- Found by the last checks and fixed before the close: msdosfs left a denode that it could not read locked and
+  hashed (row 1079), and a rename of a name of a free inode waited for itself (row 1078). Row 1079 showed only with
+  DIAGNOSTIC and msdosfs together, which no line of `just test` ran.
+- Not covered: the mutation check of row 1046 ran 91 of its 139 mutants (72 caught); the page daemon's cost on the
+  hot paths is not measured (N12's row of the ROADMAP).

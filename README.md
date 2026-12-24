@@ -160,7 +160,7 @@ met on 2026-11-26 (tag `n6-network`), after N5 (VFS and file systems) on 2026-11
 (devices: the bus and autoconf glue, the interrupt controllers, PCI, USB, SCSI, storage, network
 and display drivers, rnd and acpi on arm64, in `kernel::dev` over `hal`) met on 2026-12-20;
 N8 (the security subsystems: pf, IPsec, WireGuard, crypto(9), softraid's CRYPTO, pledge, unveil and
-exec, in `kernel` and the leaf crate `crypto`) met on 2026-12-24; N9 (the close: `bsd` deleted) is next. Since decision 44 (2026-10-18) only arm64 is built and tested until N10
+exec, in `kernel` and the leaf crate `crypto`) met on 2026-12-24; N9 (the close: `bsd` deleted) is under way. Since decision 44 (2026-10-18) only arm64 is built and tested until N10
 homologates amd64 (`docs/ZERO_UNSAFE.md` section 10).
 
 | Milestone | Scope | State |
@@ -174,7 +174,7 @@ homologates amd64 (`docs/ZERO_UNSAFE.md` section 10).
 | N6 | Network stack | done |
 | N7 | Devices: bus_space, DMA, the driver model | done |
 | N8 | Security subsystems, last: pf, IPsec, WireGuard, softraid CRYPTO, the crypto framework | done |
-| N9 | Close on arm64: `bsd` deleted, the amd64 tree frozen (decision 44) | next |
+| N9 | Close on arm64: `bsd` deleted, the amd64 tree frozen (decision 44) | under way (its hardening is done) |
 | N10 | amd64 homologation: the frozen tree compiled and its `hal` halves written; the same smokes, installer, diff-openbsd and bench on amd64 | next |
 | N11 | Verification: the semantic unsafe count, the idiomaticity rubric, an organic battery from OpenBSD's regress, hvf for arm64 | next |
 | N12 | Performance: what decision 42 left open, closed on both archs with QEMU profiles | under way (N12.1) |
