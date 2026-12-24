@@ -91,7 +91,10 @@
 //!   by the block whose copy failed, until the server's attributes say otherwise.
 //! - After a copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, row 1004) that
 //!   size is put back too: the write is made again, and until then, or for good if the process
-//!   is killed, the file is read, and must not end in zeros that nobody wrote.
+//!   is killed, the file is read, and must not end in zeros that nobody wrote. For that the
+//!   size is set right before the copy, where the C sets it before it writes a dirty part that
+//!   the new one does not touch: what is put back is what the server last said, even when that
+//!   write's reply said it.
 //!
 //! ## Redesign
 //! - LZ's functions took the vnode and found the node and the mount again (`VTONFS`,
@@ -491,7 +494,7 @@ pub fn nfs_write<G: ProcGlue>(
     let b_proc = p.map_or(0, |p| ptr::from_ref(p).addr());
     let mut extended = false;
     let mut truncated = false;
-    // The size before the block whose copy failed, and the one it was given for it.
+    // The size that the block whose copy failed made greater, and what it made it.
     let mut unmade = None;
     let error: Result<(), Errno> = 'out: {
         loop {
@@ -502,23 +505,12 @@ pub fn nfs_write<G: ProcGlue>(
             let (_lbn, on, bn) = nfs_bioblk(uio.uio_offset, biosize);
             // `n = ulmin(biosize - on, uio->uio_resid)`, an `int`.
             let n = ((biosize - on) as usize).min(uio.uio_resid) as i32;
-            let before = np.n_size.load(Ordering::Relaxed);
             // again:
             loop {
                 let Some(mut t) = nfs_getcacheblk(&nmp, vp, bn, biosize, p) else {
                     break 'out Err(Errno::EINTR);
                 };
                 np.set(NMODIFIED);
-                // The C's sum, which wraps past the greatest offset.
-                let end = uio.uio_offset.wrapping_add(Off::from(n));
-                let n_size = np.n_size.load(Ordering::Relaxed);
-                if end as u64 > n_size {
-                    np.n_size.store(end as u64, Ordering::Relaxed);
-                    uvm_vnp_setsize(vp, end);
-                    extended = true;
-                } else if (end as u64) < n_size {
-                    truncated = true;
-                }
 
                 // If the new write will leave a contiguous dirty area, just update the
                 // b_dirtyoff and b_dirtyend, otherwise force a write rpc of the old dirty area.
@@ -531,14 +523,27 @@ pub fn nfs_write<G: ProcGlue>(
                     continue;
                 }
 
+                // After the last wait before the copy: a reply's attributes may have brought a
+                // greater size meanwhile. The C's sum, which wraps past the greatest offset.
+                let end = uio.uio_offset.wrapping_add(Off::from(n));
+                let n_size = np.n_size.load(Ordering::Relaxed);
+                let grows = end as u64 > n_size;
+                if grows {
+                    np.n_size.store(end as u64, Ordering::Relaxed);
+                    uvm_vnp_setsize(vp, end);
+                    extended = true;
+                } else if (end as u64) < n_size {
+                    truncated = true;
+                }
+
                 // `0 <= on` and `on + n <= biosize`, the block's size.
                 let (o, len) = (on as usize, n as usize);
                 let moved = match t.data().get_mut(o..o + len) {
                     Some(b) => <G::FileGlue as FileGlue>::uiomove(b, uio),
                     None => kpanic(format_args!("nfs_write: {len} bytes at {o} past the block")),
                 };
-                if moved.is_err() {
-                    unmade = Some((before, end as u64));
+                if moved.is_err() && grows {
+                    unmade = Some((n_size, end as u64));
                 }
                 let bp = t.buf();
                 let old = (bp.dirtyoff(), bp.dirtyend(), bp.validoff(), bp.validend());
@@ -612,7 +617,6 @@ pub fn nfs_write<G: ProcGlue>(
     // in bytes that nobody wrote (`## Deviations`).
     if let Some((before, end)) = unmade
         && uio.backed_out()
-        && before < end
         && np.n_size.load(Ordering::Relaxed) == end
     {
         np.n_size.store(before, Ordering::Relaxed);
