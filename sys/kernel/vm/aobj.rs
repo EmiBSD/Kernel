@@ -968,8 +968,8 @@ pub fn uao_flush(
             kpanic(format_args!("uao_flush: weird flags"));
         }
 
-        // XXX skip the page if it's wired
-        if pg.wire_count() != 0 {
+        // XXX skip the page if it's wired (or a transfer uses it)
+        if pg.is_held() {
             continue;
         }
 

@@ -342,6 +342,31 @@
 //!   locked, however few of them it holds.
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
 //!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
+//! - `vm_dused` is the sum of the anonymous entries that are accessible or hold an amap
+//!   (`dused_counts`), moved wherever an entry, its protection or its amap changes. The C
+//!   leaves out every `PROT_NONE` entry, though a shared one's amap is allocated whole and a
+//!   touched one's pages stay, so a process could hold more than RLIMIT_DATA; and it moved the
+//!   count with the protection of a file's mapping, which it never put in. Opening a file's
+//!   mapping is still checked against the limit, as in the C, and not counted
+//!   (docs/OPENBSD_BUGS.md row 1007, decision 72). Kept as the C: no limit on the number of
+//!   entries, and the pages a private mapping of a file copies are not counted.
+//! - `mprotect` out of `PROT_NONE` in a map that wires what it maps (`mlockall(MCL_FUTURE)`)
+//!   is `ENOMEM`, with nothing changed, over `wiredmax` or RLIMIT_MEMLOCK, which the C does not
+//!   ask there; and an entry it closes is unwired, whose pages the C leaves wired for ever
+//!   (docs/OPENBSD_BUGS.md row 1006, decision 72).
+//! - A parent whose entry shares its amap (it is not copy-on-write, as `mmap(MAP_SHARED |
+//!   MAP_ANON)` leaves it, or other maps hold the amap, `AMAP_SHARED`) is not marked
+//!   needs_copy when `minherit(MAP_INHERIT_COPY)` gives the child a copy
+//!   ([`uvm_mapent_forkcopy`]). The C marks it: its next write then took a private amap, and
+//!   what it shared with others stopped being shared; and a second `fork` met an entry
+//!   needs_copy and not copy-on-write, which is `panic(9)`. The child's copy is also safe
+//!   from the writes of all who share, the parent among them: their pages leave every map,
+//!   where the C leaves the others' writable, and the copy waits for its memory, where the C
+//!   gives up and the child then reads what the others write (docs/OPENBSD_BUGS.md row 1043,
+//!   decision 72).
+//! - `mlockall(MCL_CURRENT)` takes a RLIMIT_MEMLOCK of 0 for a limit, as `mlock` does, where
+//!   the C takes it for none; and over a limit it is `ENOMEM` with nothing changed, where the
+//!   C leaves `MCL_FUTURE`'s wiring on (row 1037, decision 72).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
 //!   nor drop its pmap (`pmap_destroy`, uvm_map.c:3996: the pmap is the map's `[I]` field,
 //!   which lives with the block): a map made by [`uvm_map_create`] is a leaked `M_VMMAP`
@@ -510,7 +535,7 @@ use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::PmapRef;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Vaddr;
+use sysdefs::base::types::{Rlim, Vaddr};
 use sysdefs::vm::mman::{
     MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MAP_INHERIT_COPY, MAP_INHERIT_NONE,
     MAP_INHERIT_SHARE, MAP_INHERIT_ZERO, MCL_CURRENT, MCL_FUTURE, PROT_EXEC, PROT_NONE, PROT_READ,
@@ -522,9 +547,9 @@ use super::addr::{
     uvm_addr_init, uvm_addr_invoke,
 };
 use super::amap::{
-    AMAP_REFALL, AMAP_SHARED, AmapRef, CopyOutcome, UVM_AMAP_CHUNK, UVM_AMAP_LARGE, amap_alloc,
-    amap_copy_from, amap_cow_now, amap_lookup, amap_next_used, amap_ref, amap_splitref, amap_unadd,
-    amap_unref,
+    AMAP_REFALL, AMAP_SHARED, AmapRef, CopyOutcome, CowNow, UVM_AMAP_CHUNK, UVM_AMAP_LARGE,
+    amap_alloc, amap_copy_from, amap_cow_now, amap_lookup, amap_next_used, amap_ref, amap_splitref,
+    amap_unadd, amap_unref,
 };
 use super::anon::uvm_anfree;
 use super::fault::{
@@ -537,7 +562,7 @@ use super::km::{
 use super::object::ObjRef;
 use super::page::{Owner, PQ_ANON, uvm_pagedeactivate};
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE};
-use super::proc::RLIMIT_DATA;
+use super::proc::{RLIMIT_DATA, RLIMIT_MEMLOCK};
 use super::types::{
     PROT_MASK, UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_HOLE, UVM_FLAG_NOFAULT,
     UVM_FLAG_NOMERGE, UVM_FLAG_OVERLAY, UVM_FLAG_QUERY, UVM_FLAG_SIGALTSTACK, UVM_FLAG_STACK,
@@ -1056,9 +1081,11 @@ impl VmspaceVars {
         self.copy_startcopy_from(&VmspaceVars::new());
     }
 
-    /// `vm_dused += d` (`d` pages, may be negative).
+    /// `vm_dused += d` (`d` pages, may be negative). The count is a sum over the map's entries
+    /// (`dused_counts`), so it is never below 0: only what an entry added is taken off it.
     fn dused_add(&self, d: isize) {
-        self.vm_dused.fetch_add(d as i32, Mem::Relaxed);
+        let was = self.vm_dused.fetch_add(d as i32, Mem::Relaxed);
+        kassert!(was as isize + d >= 0);
     }
 }
 
@@ -1534,6 +1561,9 @@ pub struct VmMap {
     sserial: AtomicU64,
     /// `size`: virtual size.
     size: AtomicUsize,
+    /// \[v\] The range [`uvm_map_pageable_wire`] is faulting in while the map is busy, empty
+    /// otherwise (not in the C): the wirings of its new entries are not on their pages yet.
+    wiring: [AtomicUsize; 2],
     /// \[a\] `ref_count`: reference count.
     ref_count: AtomicI32,
     /// \[f\] `flags` (the static ones are read without the lock).
@@ -1574,6 +1604,7 @@ impl VmMap {
             pmap: OnceStatic::new(),
             sserial: AtomicU64::new(0),
             size: AtomicUsize::new(0),
+            wiring: [const { AtomicUsize::new(0) }; 2],
             ref_count: AtomicI32::new(0),
             flags: AtomicI32::new(0),
             timestamp: AtomicU32::new(0),
@@ -1597,6 +1628,20 @@ impl VmMap {
     /// `vm_map_max(map)`.
     pub fn max_offset(&self) -> usize {
         self.max_offset.load(Mem::Relaxed)
+    }
+
+    /// Marks `[start, end)` as being wired (`0, 0`: nothing), under the map's write lock.
+    fn set_wiring(&self, start: usize, end: usize) {
+        self.wiring[0].store(start, Mem::Relaxed);
+        self.wiring[1].store(end, Mem::Relaxed);
+    }
+
+    /// Whether [`uvm_map_pageable_wire`] is faulting `e` in for its first wiring (one it had
+    /// before is on its pages already). The map is locked.
+    fn is_wiring(&self, e: &VmMapEntry) -> bool {
+        e.wired_count() == 1
+            && self.wiring[0].load(Mem::Relaxed) <= e.start()
+            && e.end() <= self.wiring[1].load(Mem::Relaxed)
     }
 
     /// `map->flags`.
@@ -2366,6 +2411,10 @@ impl FaultMapGuard for MapGuard<'_> {
         self.handles_of(entry).sub_map()
     }
 
+    fn wiring(&self, entry: &VmMapEntry) -> bool {
+        self.map.is_wiring(entry)
+    }
+
     fn aref(&self, entry: &VmMapEntry) -> Option<(AmapRef, i32)> {
         let h = self.handles_of(entry);
         h.amap.clone().map(|a| (a, h.pageoff))
@@ -2420,6 +2469,10 @@ impl FaultMapGuard for HeldView<'_, '_> {
 
     fn submap(&self, entry: &VmMapEntry) -> Option<&'static VmMap> {
         entry.handles(self.part).sub_map()
+    }
+
+    fn wiring(&self, entry: &VmMapEntry) -> bool {
+        self.map.is_wiring(entry)
     }
 
     fn aref(&self, entry: &VmMapEntry) -> Option<(AmapRef, i32)> {
@@ -2724,6 +2777,43 @@ pub fn uvmspace_dused(map: &VmMap, min: usize, max: usize) -> usize {
     }
 
     sz >> PAGE_SHIFT
+}
+
+/// Whether `vm_dused` counts an entry with the handles `h` and the protection `prot`:
+/// anonymous memory that is accessible, or that holds an amap (its pages stay allocated, and
+/// a shared one's amap is allocated whole). A private reservation `PROT_NONE` nobody touched
+/// holds nothing and is free of charge; a file's mapping is never counted.
+fn dused_counts(h: &Handles, hole: bool, prot: VmProt) -> bool {
+    !hole && h.uvm_obj().is_none() && (prot != PROT_NONE || h.amap.is_some())
+}
+
+/// Moves `map`'s `vm_dused` by the range `[start, end)` of an entry [`dused_counts`] counted
+/// (`before`) and counts now (`after`); the map's write lock is held.
+fn dused_move(map: &VmMap, start: usize, end: usize, before: bool, after: bool) {
+    if before == after {
+        return;
+    }
+    let d = uvmspace_dused(map, start, end) as isize;
+    map.vm().dused_add(if after { d } else { -d });
+}
+
+/// The data limit's check: whether `size` bytes more fit under `limit` (`RLIMIT_DATA`)
+/// beside the `dused` pages the process holds. A count below 0, which `dused_add` rules out,
+/// lets nothing in.
+pub(super) fn data_limit_ok(limit: Rlim, size: usize, dused: i32) -> bool {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    usize::try_from(dused).is_ok_and(|d| limit >= size && limit - size >= ptoa(d))
+}
+
+/// The limits of a wiring (`mlock(2)`, `uvm_mmaplock`, `uvm_map_protect`): whether `size`
+/// more wired bytes keep to the system's `wiredmax` and to the process's `locklimit`
+/// (`RLIMIT_MEMLOCK`; a limit of 0 lets nothing in) beside the `wired` pages of the map's
+/// pmap.
+pub(super) fn wire_limits_ok(size: usize, wired: i64, locklimit: Rlim) -> bool {
+    let sys_wired = i64::from(UVMEXP.wired.load(Mem::Relaxed));
+    let wiredmax = i64::from(UVMEXP.wiredmax.load(Mem::Relaxed));
+    atop(size) as i64 + sys_wired <= wiredmax
+        && (size + ptoa(wired.max(0) as usize)) as u64 <= locklimit
 }
 
 /// `uvm_map_entrybyaddr`: find the entry describing the given address.
@@ -3114,10 +3204,8 @@ fn uvm_mapanon_locked(
 
     // Update map and process statistics.
     map.size.fetch_add(sz, Mem::Relaxed);
-    if prot != PROT_NONE {
-        map.vm()
-            .dused_add(uvmspace_dused(map, *addr, *addr + sz) as isize);
-    }
+    let counts = dused_counts(entry.handles(ew.witness()), false, prot);
+    dused_move(map, *addr, *addr + sz, false, counts);
 
     Ok(())
 }
@@ -3430,9 +3518,9 @@ fn uvm_map_locked(
     // Update map and process statistics.
     if flags & UVM_FLAG_HOLE == 0 {
         map.size.fetch_add(sz, Mem::Relaxed);
-        if map.is_vmspace() && !has_uobj && prot != PROT_NONE {
-            map.vm()
-                .dused_add(uvmspace_dused(map, *addr, *addr + sz) as isize);
+        if map.is_vmspace() {
+            let counts = dused_counts(entry.handles(ew.witness()), false, prot);
+            dused_move(map, *addr, *addr + sz, false, counts);
         }
     }
 
@@ -4310,12 +4398,10 @@ fn unmap_remove(
 
         // Update space usage.
         let (es, ee, hole) = (e.start(), e.end(), uvm_et_ishole(e));
-        if map.is_vmspace()
-            && e.handles(ew.witness()).uvm_obj().is_none()
-            && e.protection() != PROT_NONE
-            && !hole
-        {
-            map.vm().dused_add(-(uvmspace_dused(map, es, ee) as isize));
+        if map.is_vmspace() {
+            // The amap goes with the dead entry (uvm_unmap_detach): it is still here.
+            let counted = dused_counts(e.handles(ew.witness()), hole, e.protection());
+            dused_move(map, es, ee, counted, false);
         }
         if !hole {
             map.size.fetch_sub(ee - es, Mem::Relaxed);
@@ -4446,6 +4532,7 @@ fn uvm_map_pageable_wire<'a>(
     let timestamp_save = map.timestamp();
     let first_key = first.get().map(VmMapEntry::start);
     let mut iter = first;
+    map.set_wiring(start_addr, end_addr);
     let busy = g.into_busy();
 
     let mut error = Ok(());
@@ -4481,6 +4568,7 @@ fn uvm_map_pageable_wire<'a>(
     drop(iter);
 
     let mut g = busy.relock_unbusy();
+    map.set_wiring(0, 0);
 
     if error.is_err() {
         if cfg!(feature = "diagnostic") && timestamp_save != map.timestamp() {
@@ -4509,11 +4597,19 @@ fn uvm_map_pageable_wire<'a>(
                 iter = st.addr.next(e);
             }
 
-            // decrease counter in the rest of the entries
+            // decrease counter in the rest of the entries, whose mappings the pmap may count
+            // as wired: those before the page that failed (uvm_fault_wire unwired the pages
+            // while the entry said it was wired), and those of other threads' faults. The C
+            // leaves them counted (docs/OPENBSD_BUGS.md row 1054).
             let mut iter = failed;
             while let Some(e) = iter.filter(|e| !end.is(e)) {
                 if !wire_skips(e) {
                     e.set_wired_count(ew, e.wired_count() - 1);
+                    if !vm_mapent_iswired(e) {
+                        for va in (e.start()..e.end()).step_by(PAGE_SIZE) {
+                            map.pmap().unwire(Vaddr::new(va));
+                        }
+                    }
                 }
                 iter = st.addr.next(e);
             }
@@ -4743,10 +4839,13 @@ pub fn uvm_map_pageable_all(
         return Ok(());
     }
 
-    if flags & MCL_FUTURE != 0 {
-        map.modflags(VM_MAP_WIREFUTURE, 0);
-    }
+    let future = || {
+        if flags & MCL_FUTURE != 0 {
+            map.modflags(VM_MAP_WIREFUTURE, 0);
+        }
+    };
     if flags & MCL_CURRENT == 0 {
+        future();
         return Ok(());
     }
 
@@ -4761,18 +4860,12 @@ pub fn uvm_map_pageable_all(
         size += iter.end() - iter.start();
     }
 
-    if atop(size) as i64 + i64::from(UVMEXP.wired.load(Mem::Relaxed))
-        > i64::from(UVMEXP.wiredmax.load(Mem::Relaxed))
-    {
-        return Err(Errno::ENOMEM);
-    }
-
     // XXX non-pmap_wired_count case must be handled by caller (pmap_wired_count is defined
     // on amd64 and arm64).
-    let wired = usize::try_from(map.pmap().wired_count()).unwrap_or(0);
-    if limit != 0 && size + ptoa(wired) > limit {
+    if !wire_limits_ok(size, map.pmap().wired_count(), limit as Rlim) {
         return Err(Errno::ENOMEM);
     }
+    future();
 
     // uvm_map_pageable_wire will release lock
     let first = Held::of(map, g.state().addr.min());
@@ -5163,10 +5256,7 @@ pub fn vmspace_validate<W: Witness + ?Sized>(map: &VmMap, st: &MapState, w: &W) 
     for iter in &st.addr {
         let mut imin = iter.start();
 
-        if uvm_et_ishole(iter)
-            || iter.handles(w).uvm_obj().is_some()
-            || iter.protection() == PROT_NONE
-        {
+        if !dused_counts(iter.handles(w), uvm_et_ishole(iter), iter.protection()) {
             continue;
         }
 
@@ -5225,8 +5315,9 @@ pub fn uvm_map_init() {
 /// - set_max means set max_protection.
 /// - map must be unlocked.
 /// - `p` is the calling thread (the C's `curproc`): its `RLIMIT_DATA` bounds what a
-///   `PROT_NONE` range made accessible may add to the data size, and its `p_ru` counts a
-///   `VM_MAP_WIREFUTURE` wiring's faults.
+///   `PROT_NONE` range made accessible may add to the data size, its `RLIMIT_MEMLOCK` what a
+///   `VM_MAP_WIREFUTURE` map wires of it, and its `p_ru` counts that wiring's faults. Over
+///   either limit it is `ENOMEM` and nothing changed.
 #[allow(clippy::too_many_arguments)] // the C's signature
 pub fn uvm_map_protect<G: ProcGlue>(
     p: &Thread<G>,
@@ -5284,13 +5375,17 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
     set_max: bool,
     checkimmutable: bool,
 ) -> (MapWriteGuard<'a>, Result<(), Errno>, i32) {
-    let mut dused = 0;
+    let mut dused = 0; // the pages vm_dused will count from now on
+    let mut opens = false; // whether anything closed becomes accessible
+    let mut wiring = 0; // the bytes the second pass wires (VM_MAP_WIREFUTURE)
+    let wirefuture = map.flags() & VM_MAP_WIREFUTURE != 0;
     let mut error = Ok(());
 
     // Set up first and last.
     // - first will contain first entry at or after start.
     let first = {
         let st = g.state();
+        let w = g.witness();
         let first = entry_at(map, &st.addr, start, "uvm_map_protect");
         let first = if first.end() <= start {
             st.addr.next(first)
@@ -5312,8 +5407,24 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
                 break;
             }
             let old_prot = e.protection();
+            // What becomes accessible has to fit under the data limit, a file's mapping too, as
+            // in the C. A closed entry with an amap is in vm_dused already, perhaps past the
+            // limit (a fork that shares it counts it unasked): nothing to add, but asked for.
             if old_prot == PROT_NONE && new_prot != old_prot {
-                dused += uvmspace_dused(map, start.max(e.start()), end.min(e.end()));
+                let n = uvmspace_dused(map, start.max(e.start()), end.min(e.end()));
+                opens |= n > 0;
+                if !dused_counts(e.handles(w), false, old_prot) {
+                    dused += n;
+                }
+            }
+            if wirefuture
+                && !vm_mapent_iswired(e)
+                && old_prot == PROT_NONE
+                && new_prot != PROT_NONE
+                && !set_max
+            // which leaves a closed entry closed
+            {
+                wiring += end.min(e.end()) - start.max(e.start());
             }
 
             if uvm_et_issubmap(e) {
@@ -5339,13 +5450,24 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
     }
 
     // Check limits.
-    if dused > 0 && map.is_vmspace() {
-        let limit = usize::try_from(p.lim_cur(RLIMIT_DATA as usize)).unwrap_or(usize::MAX);
-        let dused = ptoa(dused);
-        let vm_dused = usize::try_from(map.vm().vm_dused.load(Mem::Relaxed)).unwrap_or(0);
-        if limit < dused || limit - dused < ptoa(vm_dused) {
-            return (g, Err(Errno::ENOMEM), etype);
-        }
+    if opens
+        && map.is_vmspace()
+        && !data_limit_ok(
+            p.lim_cur(RLIMIT_DATA as usize),
+            ptoa(dused),
+            map.vm().vm_dused.load(Mem::Relaxed),
+        )
+    {
+        return (g, Err(Errno::ENOMEM), etype);
+    }
+    if wiring > 0
+        && !wire_limits_ok(
+            wiring,
+            map.pmap().wired_count(),
+            p.lim_cur(RLIMIT_MEMLOCK as usize),
+        )
+    {
+        return (g, Err(Errno::ENOMEM), etype);
     }
 
     // only apply UVM_ET_STACK on a mapping changing to RW
@@ -5403,25 +5525,19 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
                         };
 
                         if map.is_vmspace() {
-                            if old_prot == PROT_NONE {
-                                map.vm()
-                                    .dused_add(uvmspace_dused(map, e.start(), e.end()) as isize);
-                            }
-                            if e.protection() == PROT_NONE {
-                                map.vm()
-                                    .dused_add(-(uvmspace_dused(map, e.start(), e.end()) as isize));
-                            }
+                            let h = e.handles(ew.witness());
+                            let before = dused_counts(h, false, old_prot);
+                            let after = dused_counts(h, false, e.protection());
+                            dused_move(map, e.start(), e.end(), before, after);
                         }
 
                         // update pmap
                         if e.protection() & mask == PROT_NONE && vm_mapent_iswired(e) {
-                            // TODO(ariane) this is stupid. wired_count is 0 if not wired,
-                            // otherwise anything larger than 0 (incremented once each time
-                            // wire is called). Mostly to be able to undo the damage on
-                            // failure. Not the actually be a wired refcounter...
-                            // Originally: iter->wired_count--;
-                            // (don't we have to unwire this in the pmap as well?)
+                            // The entry's mappings go below: its pages are unwired while
+                            // they are there to be found, as munmap does (the C forgets
+                            // them, and they stay wired for ever).
                             e.set_wired_count(ew, 0);
+                            unwire_held(map, st, ew, e.start(), e.end());
                         }
                         let h = e.handles(ew.witness()).clone();
                         let locks = uvm_map_lock_entry(&h);
@@ -5818,18 +5934,20 @@ struct ForkSrc<'s, 'w> {
 struct Forked {
     start: usize,
     end: usize,
-    etype: i32,
-    protection: VmProt,
+    hole: bool,
+    /// Whether the child's `vm_dused` counts it ([`dused_counts`]).
+    counts: bool,
 }
 
 impl Forked {
-    /// `e`'s fields as they are now.
-    fn of(e: &VmMapEntry) -> Self {
+    /// `e`'s fields as they are now, its handles read with the child's write lock `w`.
+    fn of(e: &VmMapEntry, w: &EntryWrite<'_>) -> Self {
+        let hole = uvm_et_ishole(e);
         Self {
             start: e.start(),
             end: e.end(),
-            etype: e.etype(),
-            protection: e.protection(),
+            hole,
+            counts: dused_counts(e.handles(w.witness()), hole, e.protection()),
         }
     }
 }
@@ -5861,7 +5979,7 @@ fn uvm_mapent_forkshared(
         old_entry,
         dead,
     )
-    .map(Forked::of)
+    .map(|e| Forked::of(e, new.ew))
 }
 
 /// `uvm_mapent_forkcopy`: copy-on-write the mapping (using mmap's `MAP_PRIVATE`
@@ -5911,15 +6029,25 @@ fn uvm_mapent_forkcopy(
     //    to call amap_cow_now to avoid page faults in the parent process. since
     //    amap_cow_now requires "needs_copy" to be clear we might as well clear it here as
     //    well.
+    //
+    // 3. the old entry has an amap and is not copy-on-write: it shares it by contract, with
+    //    or without anybody else at the moment.
+    //
+    // in cases 1 and 3 (`sharing`) the parent must go on using that amap, so it is not marked
+    // needs_copy below either.
+    let sharing =
+        o.handles.amap.as_ref().is_some_and(|amap| {
+            o.etype & UVM_ET_COPYONWRITE == 0 || amap.flags() & AMAP_SHARED != 0
+        });
     let mut held = Held::none(new.map);
-    let ne = if let Some(old_amap) = &o.handles.amap
-        && (old_amap.flags() & AMAP_SHARED != 0 || o.wired)
-    {
+    let ne = if sharing || (o.handles.amap.is_some() && o.wired) {
         // XXXCDC: M_WAITOK ... ok? (the entry is held across the copy, which changes the
         // child's map through its write lock)
         held.set(Some(ne));
         amap_copy(new.map, new.st, new.ew, &mut held, M_WAITOK, false, 0, 0);
-        held.entry("uvm_mapent_forkcopy")
+        let ne = held.entry("uvm_mapent_forkcopy");
+        kassert!(!uvm_et_isneedscopy(ne));
+        ne
     } else {
         ne
     };
@@ -5929,14 +6057,27 @@ fn uvm_mapent_forkcopy(
     // we can't write protect the old entry. in this case we resolve all copy-on-write
     // faults now, using amap_cow_now. note that we have already allocated any needed amap
     // (above).
+    //
+    // in both cases the child has its amap by now (M_WAITOK: the copy waits for the memory),
+    // so the walk is over the child's own slots, never the parent's.
+    //
+    // between that copy and the walk the amap is unlocked, as in the C, and somebody who
+    // shares it may write: directly to a page that is still mapped for writing, or by a fault
+    // that puts a new page in the shared amap and leaves the old one, wired or not, to the
+    // child. it is a write before the fork ended or after it: either is an answer.
     if o.wired {
         // resolve all copy-on-write faults now (note that there is nothing to do if the
         // old mapping does not have an amap).
-        if o.handles.amap.is_some()
-            && let Some(amap) = &ne.handles(new.ew.witness()).amap
-        {
+        if let Some(amap) = &ne.handles(new.ew.witness()).amap {
             // the child's map is write-locked (amap_cow_now(new_map, new_entry)).
-            amap_cow_now(amap);
+            amap_cow_now(amap, CowNow::All);
+        }
+    } else if sharing {
+        // the child has its own amap over the parent's anons. their pages leave every map
+        // that has them, the parent's among them, so that a write by anybody copies the page
+        // into the amap it writes through (the child's pmap has nothing yet).
+        if let Some(amap) = &ne.handles(new.ew.witness()).amap {
+            amap_cow_now(amap, CowNow::Wired);
         }
     } else {
         let protect_child = if o.handles.amap.is_some() {
@@ -5970,7 +6111,7 @@ fn uvm_mapent_forkcopy(
         }
     }
 
-    Some(Forked::of(ne))
+    Some(Forked::of(ne, new.ew))
 }
 
 /// `uvm_mapent_forkzero`: zero the mapping: the new entry will be zero initialized (`oe`
@@ -6016,7 +6157,7 @@ fn uvm_mapent_forkzero(
         ne.etype_clear(new.ew, UVM_ET_OBJ);
     }
 
-    Some(Forked::of(ne))
+    Some(Forked::of(ne, new.ew))
 }
 
 /// `uvmspace_fork`: fork a process' main map.
@@ -6111,13 +6252,10 @@ pub fn uvmspace_fork(vm1: &Vmspace) -> VmspaceRef {
             };
 
             // Update process statistics.
-            let hole = ne.etype & UVM_ET_HOLE != 0;
-            if !hole {
+            if !ne.hole {
                 new_map.size.fetch_add(ne.end - ne.start, Mem::Relaxed);
             }
-            if ne.etype & UVM_ET_OBJ == 0 && !hole && ne.protection != PROT_NONE {
-                vm2.dused_add(uvmspace_dused(new_map, ne.start, ne.end) as isize);
-            }
+            dused_move(new_map, ne.start, ne.end, false, ne.counts);
         }
     }
     new_map.modflags(old_map.flags() & VM_MAP_PINSYSCALL_ONCE, 0);
@@ -6763,8 +6901,8 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
                                 continue;
                             }
 
-                            // skip the page if it's wired
-                            if pg.wire_count() != 0 {
+                            // skip the page if it's wired (or a transfer uses it)
+                            if pg.is_held() {
                                 continue;
                             }
                             let anon = amap_unadd(&amap, &mut w, pageoff, off);
@@ -7528,13 +7666,21 @@ fn amap_copy(
         let e = entry.entry("amap_copy");
         let amap = amap_alloc(e.end() - e.start(), waitf, lazyalloc);
         let made = amap.is_some();
-        {
+        let (hole, prot) = (uvm_et_ishole(e), e.protection());
+        let (before, after) = {
             let h = e.handles_mut(ew);
+            let before = dused_counts(h, hole, prot);
             h.pageoff = 0;
             h.amap = amap;
-        }
+            (before, dused_counts(h, hole, prot))
+        };
         if made {
             e.etype_clear(ew, UVM_ET_NEEDSCOPY);
+        }
+        // A PROT_NONE entry gets its amap here only (a fork that shares it, an extract that
+        // reads through it): from now on it holds memory, and vm_dused counts it.
+        if map.is_vmspace() {
+            dused_move(map, e.start(), e.end(), before, after);
         }
         return;
     };
@@ -7608,7 +7754,10 @@ pub(crate) mod tests {
     use crate::vm::fault::{
         VM_FAULT_INVALID, uvm_fault, uvm_fault_unwire, uvm_fault_wire, uvmfault_init,
     };
-    use crate::vm::page::{PG_BUSY, PG_CLEAN, PG_FAKE, PHYS_TO_VM_PAGE};
+    use crate::vm::glue::uvm_vslock_device;
+    use crate::vm::page::{
+        PG_BUSY, PG_CLEAN, PG_FAKE, PHYS_TO_VM_PAGE, VmPage, uvm_pagealloc, uvm_pagefree,
+    };
 
     const RW: VmProt = PROT_READ | PROT_WRITE;
     const RWX: VmProt = PROT_READ | PROT_WRITE | PROT_EXEC;
@@ -7959,6 +8108,496 @@ pub(crate) mod tests {
             p.process()
                 .set_limit(crate::proc::resource::PlimitRef::new(l)),
         );
+    }
+
+    /// An anonymous mapping of `len` bytes at `addr` as `mmap(MAP_FIXED | MAP_ANON)` makes it:
+    /// private (copied by a fork, its amap made at the first touch) or shared (its amap made
+    /// whole here).
+    fn anon_at(map: &VmMap, addr: usize, len: usize, prot: VmProt, shared: bool) {
+        let (inherit, how) = if shared {
+            (MAP_INHERIT_SHARE, UVM_FLAG_OVERLAY)
+        } else {
+            (MAP_INHERIT_COPY, UVM_FLAG_COPYONW)
+        };
+        let how = how | UVM_FLAG_FIXED | UVM_FLAG_UNMAP;
+        let mut a = addr;
+        let flags = uvm_mapflag(prot, RWX, inherit, MADV_NORMAL, how);
+        uvm_mapanon(map, &mut a, len, 0, flags).expect("mapanon");
+    }
+
+    /// The pages `vm_dused` must count, by the words of `docs/OPENBSD_BUGS.md` row 1007 and
+    /// not by the kernel's predicate: anonymous, and accessible or with an amap (no entry of
+    /// these tests is in the stack).
+    fn held_pages(vm: &Vmspace) -> i32 {
+        let g = vm.vm_map.lock_read();
+        let mut held = 0;
+        for e in g.state().addr.iter() {
+            let h = e.handles(g.witness());
+            let reserved = e.protection() == PROT_NONE && h.amap.is_none();
+            if e.start() != e.end() && !uvm_et_isobj(e) && !reserved {
+                held += e.end() - e.start();
+            }
+        }
+        i32::try_from(atop(held)).expect("a small map")
+    }
+
+    fn dused(vm: &Vmspace) -> i32 {
+        vm.vm_dused.load(Mem::Relaxed)
+    }
+
+    /// `mprotect(2)`'s call.
+    fn mprotect(
+        p: &Thread<crate::file::event::tests::Kg>,
+        vm: &Vmspace,
+        start: usize,
+        len: usize,
+        prot: VmProt,
+    ) -> Result<(), Errno> {
+        uvm_map_protect(p, &vm.vm_map, start, start + len, prot, 0, false, true)
+    }
+
+    #[test]
+    fn the_data_size_counts_what_an_entry_holds() {
+        // Row 1007, a mapping at a time: what mmap, a touch, mprotect to PROT_NONE and back
+        // and munmap leave in vm_dused.
+        let _g = setup();
+        let p = thread(206);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let va = 0x4600_0000;
+        let len = 4 * PAGE_SIZE;
+        // (shared, first protection, touched, after mmap, after mprotect(PROT_NONE))
+        for (shared, prot, touch, mapped, closed) in [
+            (false, PROT_NONE, false, 0, 0),
+            (false, RW, false, 4, 0),
+            (false, RW, true, 4, 4),
+            (true, PROT_NONE, false, 4, 4),
+            (true, RW, false, 4, 4),
+        ] {
+            let what = std::format!("shared {shared} prot {prot} touched {touch}");
+            anon_at(map, va, len, prot, shared);
+            assert_eq!(dused(&vm), mapped, "mmap: {what}");
+            if touch {
+                uvm_fault(map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("touch");
+                assert_eq!(dused(&vm), mapped, "touch: {what}");
+            }
+            mprotect(p, &vm, va, len, PROT_NONE).expect("close");
+            assert_eq!(dused(&vm), closed, "PROT_NONE: {what}");
+            sane(map);
+            mprotect(p, &vm, va, len, RW).expect("open");
+            assert_eq!(dused(&vm), 4, "accessible: {what}");
+            mprotect(p, &vm, va, len, PROT_NONE).expect("close again");
+            assert_eq!(dused(&vm), closed, "PROT_NONE again: {what}");
+            uvm_unmap(map, va, va + len);
+            assert_eq!(dused(&vm), 0, "munmap: {what}");
+            sane(map);
+        }
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_file_s_protection_is_checked_and_never_counted() {
+        // Row 1007's third leg: the C moved vm_dused with the protection of an object's
+        // mapping that mmap never counted. The check of the range against RLIMIT_DATA is the
+        // C's and stays.
+        let _g = setup();
+        let p = thread(207);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let len = 4 * PAGE_SIZE;
+        anon_at(map, 0x4600_0000, 2 * PAGE_SIZE, RW, false);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let mut va = 0x4700_0000;
+        let flags = uvm_mapflag(
+            PROT_READ,
+            RWX,
+            MAP_INHERIT_SHARE,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED,
+        );
+        uobj.reference(); // the entry's
+        uvm_map(map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        assert_eq!(dused(&vm), 2);
+        mprotect(p, &vm, va, len, PROT_NONE).expect("close");
+        assert_eq!(dused(&vm), 2, "closing a file takes nothing off");
+
+        data_limit(p, 5 * PAGE_SIZE as u64);
+        let before = dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+        assert_eq!(
+            mprotect(p, &vm, va, len, PROT_READ),
+            Err(Errno::ENOMEM),
+            "2 pages held and 4 more over a limit of 5"
+        );
+        assert_eq!(dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS), before);
+        assert_eq!(dused(&vm), 2);
+        data_limit(p, 6 * PAGE_SIZE as u64);
+        mprotect(p, &vm, va, len, PROT_READ).expect("within the limit");
+        assert_eq!(dused(&vm), 2, "opening a file adds nothing");
+        uvm_unmap(map, va, va + len);
+        assert_eq!(dused(&vm), 2);
+        sane(map);
+        assert_eq!(uobj.refs(), 1, "the entry's reference is given back");
+        uobj.detach();
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_large_reservation_opens_up_to_the_data_limit() {
+        // 64 GiB of private PROT_NONE cost nothing under a limit of 1 GiB; opened in parts of
+        // 128 MiB, eight fit and the ninth is ENOMEM with nothing changed.
+        let _g = setup();
+        let p = thread(208);
+        data_limit(p, 1 << 30);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, part) = (0x10_0000_0000, 128 << 20);
+        anon_at(map, va, 64 << 30, PROT_NONE, false);
+        assert_eq!(dused(&vm), 0);
+        for i in 0..8 {
+            mprotect(p, &vm, va + i * part, part, RW).expect("a part under the limit");
+        }
+        assert_eq!(ptoa(dused(&vm) as usize), 1 << 30);
+        let before = dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+        assert_eq!(
+            mprotect(p, &vm, va + 8 * part, part, RW),
+            Err(Errno::ENOMEM)
+        );
+        // Part open, part not: only what is closed asks for room.
+        assert_eq!(
+            mprotect(p, &vm, va + 7 * part, 2 * part, PROT_READ),
+            Err(Errno::ENOMEM)
+        );
+        assert_eq!(
+            dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS),
+            before,
+            "a refused mprotect changes no entry"
+        );
+        assert_eq!(ptoa(dused(&vm) as usize), 1 << 30);
+        // An untouched part closed makes room for another.
+        mprotect(p, &vm, va, part, PROT_NONE).expect("close");
+        mprotect(p, &vm, va + 8 * part, part, RW).expect("the ninth fits now");
+        sane(map);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_closed_page_that_stays_allocated_keeps_its_room() {
+        // The way around the limit of row 1007: touch, close, map again. The touched memory
+        // is still held, so opening more over the limit is refused.
+        let _g = setup();
+        let p = thread(209);
+        data_limit(p, 4 * PAGE_SIZE as u64);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 4 * PAGE_SIZE);
+        anon_at(map, va, len, RW, false);
+        uvm_fault(map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("touch");
+        mprotect(p, &vm, va, len, PROT_NONE).expect("close");
+        anon_at(map, va + len, len, PROT_NONE, false);
+        assert_eq!(
+            mprotect(p, &vm, va + len, PAGE_SIZE, RW),
+            Err(Errno::ENOMEM)
+        );
+        mprotect(p, &vm, va, len, RW).expect("what is counted already adds nothing: 4 pages of 4");
+        uvm_unmap(map, va, va + len);
+        mprotect(p, &vm, va + len, len, RW).expect("munmap gave the room back");
+        assert_eq!(dused(&vm), 4);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn an_extract_of_a_reservation_counts_the_amap_it_makes() {
+        // uvm_map_extract gives every needs-copy entry of its range an amap, a PROT_NONE one
+        // too: the memory is held from then on, and munmap takes off what was added.
+        let _g = setup();
+        let kmap = the_kernel_map();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let va = 0x4600_0000;
+        let pages = UVM_AMAP_LARGE + UVM_AMAP_CHUNK;
+        anon_at(map, va, pages * PAGE_SIZE, PROT_NONE, false);
+        assert_eq!(dused(&vm), 0);
+        let kva = uvm_map_extract(map, va, 2 * PAGE_SIZE, UVM_EXTRACT_FIXPROT).expect("extract");
+        assert_eq!(
+            dused(&vm),
+            UVM_AMAP_CHUNK as i32,
+            "the chunk that got an amap"
+        );
+        sane(map);
+        let again = uvm_map_extract(map, va, PAGE_SIZE, 0).expect("extract again");
+        assert_eq!(dused(&vm), UVM_AMAP_CHUNK as i32, "counted once");
+        uvm_unmap(kmap, kva, kva + 2 * PAGE_SIZE);
+        uvm_unmap(kmap, again, again + PAGE_SIZE);
+        uvm_unmap(map, va, va + pages * PAGE_SIZE);
+        assert_eq!(dused(&vm), 0);
+        sane(map);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_sharing_fork_counts_the_amap_it_gives_the_parent() {
+        // minherit(MAP_INHERIT_SHARE) of a reservation: the fork makes the amap both share.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 4 * PAGE_SIZE);
+        anon_at(map, va, len, PROT_NONE, false);
+        anon_at(map, va + len, len, PROT_NONE, false);
+        uvm_map_inherit(map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        assert_eq!(dused(&vm), 0);
+        let child = uvmspace_fork(&vm);
+        assert_eq!(dused(&vm), 4, "the parent's shared entry holds an amap now");
+        assert_eq!(
+            dused(&child),
+            4,
+            "and the child's; the copied one holds none"
+        );
+        sane(map);
+        sane(&child.vm_map);
+        uvm_unmap(map, va, va + 2 * len);
+        assert_eq!(dused(&vm), 0);
+        uvmspace_free(child);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_reservation_counted_by_a_fork_is_not_opened_over_the_limit() {
+        // Reserve far more than the limit, share it across a fork (whose amap vm_dused counts
+        // with nobody asked), open it: ENOMEM, as in the C, though the count does not move.
+        let _g = setup();
+        let p = thread(213);
+        data_limit(p, 4 * PAGE_SIZE as u64);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 64 * PAGE_SIZE);
+        anon_at(map, va, len, PROT_NONE, false);
+        uvm_map_inherit(map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        let child = uvmspace_fork(&vm);
+        assert_eq!((dused(&vm), dused(&child)), (64, 64));
+        let before = dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+        for vm in [&vm, &child] {
+            assert_eq!(mprotect(p, vm, va, len, RW), Err(Errno::ENOMEM));
+            assert_eq!(
+                mprotect(p, vm, va, PAGE_SIZE, PROT_READ),
+                Err(Errno::ENOMEM),
+                "one page either: the process is over its limit"
+            );
+        }
+        assert_eq!(dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS), before);
+        data_limit(p, 64 * PAGE_SIZE as u64);
+        mprotect(p, &vm, va, len, RW).expect("the whole of it under a limit it fits");
+        assert_eq!(dused(&vm), 64);
+        sane(map);
+        uvmspace_free(child);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn the_data_size_is_the_sum_after_any_sequence() {
+        // mmap, mprotect, munmap, touch, extract, minherit and fork drawn at random over a
+        // small window, a file's mapping among them: after each step vm_dused is the sum over
+        // the entries (vmspace_validate, in `sane`) and what this file's row says it is.
+        const PAGES: usize = 48;
+        let _g = setup();
+        let kmap = the_kernel_map();
+        let p = thread(210);
+        let base = 0x4600_0000;
+        let uobj = uao_create(Vsize::new(PAGES * PAGE_SIZE), 0).expect("an aobj");
+        for seed in 1..=6u64 {
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut draw = |n: usize| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as usize % n
+            };
+            let mut vm = user_vmspace();
+            for step in 0..120 {
+                let first = draw(PAGES - 1);
+                let n = 1 + draw(PAGES - first);
+                let (va, len) = (base + first * PAGE_SIZE, n * PAGE_SIZE);
+                let prot = [PROT_NONE, PROT_READ, RW][draw(3)];
+                let op = draw(9);
+                match op {
+                    0 | 1 => anon_at(&vm.vm_map, va, len, prot, op == 1),
+                    2 => {
+                        let how = UVM_FLAG_FIXED | UVM_FLAG_UNMAP | UVM_FLAG_COPYONW;
+                        let flags = uvm_mapflag(prot, RWX, MAP_INHERIT_COPY, MADV_NORMAL, how);
+                        let mut a = va;
+                        uobj.reference(); // the entry's
+                        let uobj = Some(uobj.clone());
+                        uvm_map(&vm.vm_map, &mut a, len, uobj, 0, 0, flags).expect("map");
+                    }
+                    3 | 4 => mprotect(p, &vm, va, len, prot).expect("mprotect"),
+                    5 => uvm_unmap(&vm.vm_map, va, va + len),
+                    6 => {
+                        // A fault where nothing is mapped or allowed fails: no change.
+                        let _ = uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_WRITE, None);
+                    }
+                    7 => {
+                        // A hole in the range is EINVAL: no change to the count either.
+                        if let Ok(kva) = uvm_map_extract(&vm.vm_map, va, len, 0) {
+                            uvm_unmap(kmap, kva, kva + len);
+                        }
+                    }
+                    _ => {
+                        let inherit = [MAP_INHERIT_SHARE, MAP_INHERIT_COPY, MAP_INHERIT_ZERO];
+                        let inherit = inherit[draw(3)];
+                        match uvm_map_inherit(&vm.vm_map, va, va + len, inherit) {
+                            Ok(()) => {}
+                            // Zeroing what may not be written is refused, as in the C.
+                            Err(e) => assert_eq!((e, inherit), (Errno::EPERM, MAP_INHERIT_ZERO)),
+                        }
+                        let child = uvmspace_fork(&vm);
+                        sane(&child.vm_map);
+                        assert_eq!(dused(&child), held_pages(&child), "seed {seed} step {step}");
+                        // Go on in either, the other gone.
+                        if draw(2) == 0 {
+                            uvmspace_free(child);
+                        } else {
+                            uvmspace_free(core::mem::replace(&mut vm, child));
+                        }
+                    }
+                }
+                sane(&vm.vm_map);
+                assert_eq!(
+                    dused(&vm),
+                    held_pages(&vm),
+                    "seed {seed} step {step} op {op}"
+                );
+            }
+            uvm_unmap(&vm.vm_map, base, base + PAGES * PAGE_SIZE);
+            assert_eq!(dused(&vm), 0, "seed {seed}: all given back");
+            uvmspace_free(vm);
+            assert_eq!(
+                uobj.refs(),
+                1,
+                "seed {seed}: only this test holds the object"
+            );
+        }
+        uobj.detach();
+    }
+
+    /// `p`'s limits: `RLIMIT_MEMLOCK` at `lock` bytes, the others none.
+    fn lock_limit(p: &Thread<crate::file::event::tests::Kg>, lock: u64) {
+        let mut l = crate::proc::resource::Plimit::new();
+        for r in &mut l.pl_rlimit {
+            r.rlim_cur = u64::MAX;
+        }
+        l.pl_rlimit[RLIMIT_MEMLOCK as usize].rlim_cur = lock;
+        drop(
+            p.process()
+                .set_limit(crate::proc::resource::PlimitRef::new(l)),
+        );
+    }
+
+    /// `uvmexp.wiredmax` raised for a test that wires, put back at its end.
+    struct WiredMax(i32);
+
+    impl WiredMax {
+        fn set(max: i32) -> Self {
+            Self(UVMEXP.wiredmax.swap(max, Mem::Relaxed))
+        }
+    }
+
+    impl Drop for WiredMax {
+        fn drop(&mut self) {
+            UVMEXP.wiredmax.store(self.0, Mem::Relaxed);
+        }
+    }
+
+    #[test]
+    fn opening_a_reservation_that_is_wired_keeps_to_the_lock_limits() {
+        // Row 1006: under mlockall(MCL_FUTURE) an mprotect out of PROT_NONE wires the range,
+        // so it asks what mmap asks; refused, no protection changes and no page is wired.
+        let _g = setup();
+        let p = thread(211);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 4 * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let max = WiredMax::set(wired + 100);
+        uvm_map_pageable_all(map, MCL_FUTURE, 0, None).expect("mlockall(MCL_FUTURE)");
+        // Two reservations, so the refusal may not leave the first one open.
+        anon_at(map, va, 2 * PAGE_SIZE, PROT_NONE, false);
+        anon_at(map, va + 2 * PAGE_SIZE, 2 * PAGE_SIZE, PROT_NONE, true);
+        let before = dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+        let refused = |why: &str| {
+            assert_eq!(mprotect(p, &vm, va, len, RW), Err(Errno::ENOMEM), "{why}");
+            assert_eq!(
+                dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS),
+                before,
+                "{why}"
+            );
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired, "{why}");
+            assert_eq!(dused(&vm), 2, "{why}: the shared one's");
+        };
+        lock_limit(p, 3 * PAGE_SIZE as u64);
+        refused("RLIMIT_MEMLOCK of three pages");
+        lock_limit(p, 0);
+        refused("a limit of 0 is a limit");
+        lock_limit(p, 4 * PAGE_SIZE as u64);
+        UVMEXP.wiredmax.store(wired + 3, Mem::Relaxed);
+        refused("wiredmax");
+        UVMEXP.wiredmax.store(wired + 100, Mem::Relaxed);
+
+        mprotect(p, &vm, va, len, RW).expect("within both");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 4);
+        // What is wired already counts: one page more is over (the host's pmap counts no
+        // wired mapping, so the system's limit shows it; wire_limits_ok's test has both).
+        UVMEXP.wiredmax.store(wired + 4, Mem::Relaxed);
+        anon_at(map, va + len, PAGE_SIZE, PROT_NONE, false);
+        assert_eq!(
+            mprotect(p, &vm, va + len, PAGE_SIZE, PROT_READ),
+            Err(Errno::ENOMEM)
+        );
+        // Open already, or nothing to open: no wiring, no limit.
+        mprotect(p, &vm, va, len, PROT_READ).expect("nothing new is wired");
+        uvm_unmap(map, va, va + len + PAGE_SIZE);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        drop(max);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn closing_a_locked_range_unwires_its_pages() {
+        // Row 1006, the other way: mlock, mprotect(PROT_NONE), munmap leave no page wired,
+        // of anonymous memory or of an object that outlives the process.
+        let _g = setup();
+        let p = thread(212);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let len = 2 * PAGE_SIZE;
+        let (anon, mut obj) = (0x4600_0000, 0x4700_0000);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        anon_at(map, anon, len, RW, false);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let flags = uvm_mapflag(RW, RWX, MAP_INHERIT_SHARE, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        uvm_map(map, &mut obj, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        for va in [anon, obj] {
+            uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+            let pg = PHYS_TO_VM_PAGE(extract(map, va).expect("mapped")).expect("managed");
+            assert_eq!(pg.wire_count(), 1);
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 2);
+            // Half of it first: the clip leaves the other half wired.
+            mprotect(p, &vm, va, PAGE_SIZE, PROT_NONE).expect("close half");
+            assert_eq!(pg.wire_count(), 0, "{va:#x}: unwired with its mapping");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 1);
+            mprotect(p, &vm, va, len, PROT_NONE).expect("close");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            uvm_unmap(map, va, va + len);
+            assert_eq!(pg.wire_count(), 0);
+            assert_eq!(
+                UVMEXP.wired.load(Mem::Relaxed),
+                wired,
+                "as before the mlock"
+            );
+        }
+        assert_eq!(uobj.refs(), 1, "the object outlived its mapping");
+        uobj.detach();
+        uvmspace_free(vm);
     }
 
     /// `uvm_map_inentry` with `uvm_map_inentry_sp`: a stack pointer in a `MAP_STACK` entry
@@ -9100,7 +9739,16 @@ pub(crate) mod tests {
             Err(Errno::ENOMEM),
             "two pages over a one-page limit"
         );
-        uvm_map_pageable_all(map, MCL_CURRENT | MCL_FUTURE, 0, None).expect("wire all");
+        // Row 1037: a limit of 0 is a limit; and refused, it leaves nothing on (the C leaves
+        // the wiring of what comes next).
+        for limit in [0, PAGE_SIZE] {
+            assert_eq!(
+                uvm_map_pageable_all(map, MCL_CURRENT | MCL_FUTURE, limit, None),
+                Err(Errno::ENOMEM)
+            );
+            assert_eq!(map.flags() & VM_MAP_WIREFUTURE, 0, "limit {limit}");
+        }
+        uvm_map_pageable_all(map, MCL_CURRENT | MCL_FUTURE, 2 * PAGE_SIZE, None).expect("wire all");
         assert_ne!(map.flags() & VM_MAP_WIREFUTURE, 0);
         assert_eq!(entry_holding(map, a).map(|e| e.0), Some(a));
         {
@@ -9148,6 +9796,633 @@ pub(crate) mod tests {
 
     fn extract(map: &VmMap, va: usize) -> Option<sysdefs::base::types::Paddr> {
         map.pmap().extract(Vaddr::new(va))
+    }
+
+    /// A write fault of `vm` at `va`, and the anon it writes to.
+    fn write(vm: &Vmspace, va: usize) -> AnonRef {
+        uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+        anon_of(vm, va).expect("an anon")
+    }
+
+    /// The anons of the `n` pages at `va` as `vm` sees them.
+    fn sees(vm: &Vmspace, va: usize, n: usize) -> Vec<AnonRef> {
+        (0..n)
+            .map(|i| anon_of(vm, va + i * PAGE_SIZE).expect("an anon"))
+            .collect()
+    }
+
+    /// What a write to each page in turn of `[va, va + n pages)` by `vm` does: `with`, who
+    /// share the memory, see the same new contents, and `apart` see what they saw.
+    fn writes_reach(vm: &Vmspace, va: usize, n: usize, with: &[&Vmspace], apart: &[&Vmspace]) {
+        let before: Vec<_> = apart.iter().map(|v| sees(v, va, n)).collect();
+        for i in 0..n {
+            let now = write(vm, va + i * PAGE_SIZE);
+            for v in with {
+                let seen = anon_of(v, va + i * PAGE_SIZE).expect("an anon");
+                assert!(
+                    same(&seen, &now),
+                    "page {i}: a sharer does not see the write"
+                );
+            }
+        }
+        for (v, old) in apart.iter().zip(&before) {
+            let now = sees(v, va, n);
+            for (i, (a, b)) in old.iter().zip(&now).enumerate() {
+                assert!(same(a, b), "page {i}: a copy sees another's write");
+            }
+        }
+    }
+
+    /// Whether the entry at `va` is marked needs_copy.
+    fn marked(vm: &Vmspace, va: usize) -> bool {
+        entry_holding(&vm.vm_map, va).is_some_and(|e| e.3 & UVM_ET_NEEDSCOPY != 0)
+    }
+
+    #[test]
+    fn a_parent_that_shares_goes_on_sharing_when_its_children_get_copies() {
+        // Row 1043: shared memory inherited as a copy. The parent's entry is never marked (the
+        // second fork would panic on it, and its next write would stop its sharing); each child
+        // gets the contents of its fork; a write reaches those who share, and nobody else.
+        let _g = setup();
+        const N: usize = 3;
+        let (va, len) = (0x4600_0000, N * PAGE_SIZE);
+        // Shared by mmap (not copy-on-write), or private memory shared by minherit; with a
+        // sibling that shares it, or alone.
+        for (shared, with_sibling) in [(true, true), (true, false), (false, true)] {
+            let vm = user_vmspace();
+            let map = &vm.vm_map;
+            anon_at(map, va, len, RW, shared);
+            uvm_map_inherit(map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+            for i in 0..N {
+                write(&vm, va + i * PAGE_SIZE);
+            }
+            let sibling = with_sibling.then(|| uvmspace_fork(&vm));
+            uvm_map_inherit(map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+
+            let mut kids: Vec<VmspaceRef> = Vec::new();
+            for fork in 1..=3 {
+                let kid = uvmspace_fork(&vm);
+                assert!(!marked(&vm, va), "fork {fork}: the parent is not marked");
+                sane(map);
+                sane(&kid.vm_map);
+                assert_eq!(dused(&kid), dused(&vm));
+                // The child starts with what the parent has.
+                for (a, b) in sees(&vm, va, N).iter().zip(&sees(&kid, va, N)) {
+                    assert!(same(a, b), "fork {fork}: the child's contents");
+                }
+                kids.push(kid);
+                let copies: Vec<&Vmspace> = kids.iter().map(|k| &**k).collect();
+                let sharers: Vec<&Vmspace> = sibling.iter().map(|s| &**s).collect();
+
+                writes_reach(&vm, va, N, &sharers, &copies);
+                // Once more, now with one reference: the same anons.
+                let one = sees(&vm, va, N);
+                writes_reach(&vm, va, N, &sharers, &copies);
+                assert!(sees(&vm, va, N).iter().zip(&one).all(|(a, b)| same(a, b)));
+            }
+            if let Some(sib) = &sibling {
+                // A fork leaves anons with two references; then the sibling writes first.
+                kids.push(uvmspace_fork(&vm));
+                let copies: Vec<&Vmspace> = kids.iter().map(|k| &**k).collect();
+                writes_reach(sib, va, N, &[&vm], &copies);
+            }
+            for i in 0..kids.len() {
+                let mut others: Vec<&Vmspace> = sibling.iter().map(|s| &**s).collect();
+                others.push(&vm);
+                others.extend(kids.iter().enumerate().filter(|k| k.0 != i).map(|k| &**k.1));
+                writes_reach(&kids[i], va, N, &[], &others);
+            }
+            for kid in kids {
+                uvmspace_free(kid);
+            }
+            if let Some(sib) = sibling {
+                writes_reach(&vm, va, N, &[&sib], &[]);
+                uvmspace_free(sib);
+            }
+            uvmspace_free(vm);
+        }
+    }
+
+    /// The page `vm` maps at `va`.
+    fn page_at(vm: &Vmspace, va: usize) -> &'static VmPage {
+        extract(&vm.vm_map, va)
+            .and_then(PHYS_TO_VM_PAGE)
+            .expect("a page")
+    }
+
+    /// A read of `vm` at `va` that faults, and the page it then reads.
+    fn read(vm: &Vmspace, va: usize) -> &'static VmPage {
+        uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_READ, None).expect("a read");
+        page_at(vm, va)
+    }
+
+    /// A private or shared mapping of `uobj` at `va` in `vm`.
+    fn map_object(vm: &Vmspace, va: usize, len: usize, uobj: &ObjRef, prot: VmProt, private: bool) {
+        let how = if private { UVM_FLAG_COPYONW } else { 0 };
+        let flags = uvm_mapflag(
+            prot,
+            RWX,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | how,
+        );
+        let mut at = va;
+        uobj.reference(); // the entry's
+        uvm_map(&vm.vm_map, &mut at, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+    }
+
+    #[test]
+    fn a_locked_page_is_wired_once_however_often_it_faults() {
+        // Row 1051: each fault on a locked entry wired its page once more, and munlock takes
+        // one off, so an object's page stayed wired for ever.
+        let _g = setup();
+        let p = thread(214);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4700_0000, PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+
+        // A shared mapping, whose protection goes down and up again: the page stays.
+        map_object(&vm, va, len, &uobj, RW, false);
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        let pg = page_at(&vm, va);
+        for _ in 0..3 {
+            mprotect(p, &vm, va, len, PROT_READ).expect("down");
+            mprotect(p, &vm, va, len, RW).expect("up");
+            uvm_fault(map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+            assert!(ptr::eq(page_at(&vm, va), pg));
+            assert_eq!(pg.wire_count(), 1);
+        }
+        // Wired for I/O meanwhile: that is another one, and comes off by itself.
+        uvm_fault_wire(map, va, va + len, RW, None).expect("vslock");
+        assert_eq!(pg.wire_count(), 2);
+        uvm_fault_unwire(map, va, va + len);
+        assert_eq!(pg.wire_count(), 1);
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(pg.wire_count(), 0);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        uvm_unmap(map, va, va + len);
+
+        // A private one, locked while it could only be read: the write copies the page, and the
+        // wiring goes to the copy.
+        for io in [false, true] {
+            map_object(&vm, va, len, &uobj, PROT_READ, true);
+            uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+            assert!(ptr::eq(page_at(&vm, va), pg));
+            assert_eq!(pg.wire_count(), 1);
+            mprotect(p, &vm, va, len, RW).expect("up");
+            if io {
+                uvm_fault_wire(map, va, va + len, RW, None).expect("vslock");
+            } else {
+                uvm_fault(map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+            }
+            let copy = page_at(&vm, va);
+            assert!(!ptr::eq(copy, pg));
+            assert_eq!((pg.wire_count(), copy.wire_count()), (0, 1 + u32::from(io)));
+            if io {
+                uvm_fault_unwire(map, va, va + len);
+            }
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 1);
+            uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+            assert_eq!((pg.wire_count(), copy.wire_count()), (0, 0));
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            uvm_unmap(map, va, va + len);
+        }
+
+        // Anonymous memory a child shares, locked while it could only be read.
+        anon_at(map, va, len, RW, false);
+        write(&vm, va);
+        let kid = uvmspace_fork(&vm);
+        mprotect(p, &vm, va, len, PROT_READ).expect("down");
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        let pg = page_at(&vm, va);
+        mprotect(p, &vm, va, len, RW).expect("up");
+        write(&vm, va);
+        let copy = page_at(&vm, va);
+        assert!(!ptr::eq(copy, pg));
+        assert_eq!((pg.wire_count(), copy.wire_count()), (0, 1));
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        uvmspace_free(kid);
+        uvmspace_free(vm);
+        uobj.detach();
+    }
+
+    #[test]
+    fn a_fault_while_the_entry_is_being_wired_leaves_the_wiring_to_mlock() {
+        // Another thread touches a page between mlock's marking of the entry and its fault
+        // there: one wiring in the end, not two.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        anon_at(map, va, len, RW, false);
+        // uvm_map_pageable_wire's first pass, by hand.
+        let count = |n: i32| {
+            let mut g = map.lock();
+            let mut sp = g.split();
+            let (st, ew) = sp.parts();
+            let e = uvm_map_lookup_entry(&st.addr, va).expect("the entry");
+            assert_eq!((e.start(), e.end()), (va, va + len));
+            e.set_wired_count(ew, n);
+        };
+        count(1);
+        map.set_wiring(va, va + len);
+        let pg = read(&vm, va);
+        assert_eq!(pg.wire_count(), 0, "mlock's fault will wire it");
+        uvm_fault_wire(map, va, va + len, RW, None).expect("mlock's faults");
+        assert_eq!(map.pmap().wired_count(), 2);
+        read(&vm, va);
+        assert_eq!(map.pmap().wired_count(), 2, "nor does it take mlock's off");
+        map.set_wiring(0, 0);
+        assert_eq!((page_at(&vm, va).wire_count(), pg.wire_count()), (1, 1));
+        read(&vm, va);
+        assert_eq!(pg.wire_count(), 1);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 2);
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        // And mlock itself marks its range and clears it.
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        read(&vm, va);
+        assert_eq!(pg.wire_count(), 1, "the mark is gone, the page is counted");
+        uvmspace_free(vm);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    #[test]
+    fn locking_counts_the_pages_that_are_mapped_already() {
+        // Row 1054: the pmap's count, which RLIMIT_MEMLOCK is compared with, follows the
+        // locking of a page that was touched before (the host's pmap keeps the machines'
+        // contract; arm64's own is not reached here), and a locking that fails leaves none.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        let count = || map.pmap().wired_count();
+        anon_at(map, va, len, RW, false);
+        write(&vm, va);
+        assert_eq!(count(), 0);
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        assert_eq!(count(), 2, "the page touched and the one not");
+        // Wired once more for I/O, and off again.
+        uvm_fault_wire(map, va, va + len, RW, None).expect("wire");
+        uvm_fault_unwire(map, va, va + len);
+        assert_eq!(count(), 2);
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(count(), 0);
+        uvm_unmap(map, va, va + len);
+
+        // The object ends at the first page: the second cannot be wired.
+        let uobj = uao_create(Vsize::new(PAGE_SIZE), 0).expect("an aobj");
+        map_object(&vm, va, len, &uobj, RW, false);
+        for touched in [false, true] {
+            if touched {
+                read(&vm, va);
+            }
+            uvm_map_pageable(map, va, va + len, false, None).expect_err("past the object");
+            assert_eq!((count(), page_at(&vm, va).wire_count()), (0, 0));
+        }
+        uvmspace_free(vm);
+        uobj.detach();
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    /// Whether the next pages to be had have `pg` among them (they are given back).
+    fn is_free(pg: &VmPage) -> bool {
+        let got: Vec<_> = (0..8)
+            .map(|_| uvm_pagealloc(Owner::None, 0, 0).expect("a page"))
+            .collect();
+        for p in got.iter().rev() {
+            uvm_pagefree(p, Owner::None);
+        }
+        got.iter().any(|p| ptr::eq(*p, pg))
+    }
+
+    #[test]
+    fn a_page_replaced_under_a_transfer_is_not_reused_before_its_end() {
+        // Row 1055: a device reads a page that a sharer then replaces, and the last one who
+        // had it goes: the frame is nobody's, and may be nobody else's either.
+        let _g = setup();
+        let (va, len) = (0x4600_0000, PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let vm = user_vmspace();
+        anon_at(&vm.vm_map, va, len, RW, false);
+        write(&vm, va);
+        uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        let sharer = uvmspace_fork(&vm);
+        uvm_map_inherit(&sharer.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+        let kid = uvmspace_fork(&sharer);
+        let old = page_at(&vm, va);
+
+        let lock = uvm_vslock_device(&vm.vm_map, va, len, PROT_READ, None).expect("a write");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired, "nothing is wired");
+        write(&sharer, va);
+        assert!(!ptr::eq(page_at(&sharer, va), old));
+        assert!(old.has_owner(), "the child's");
+        uvmspace_free(kid);
+        assert!(!old.has_owner() && old.is_held());
+        assert!(!is_free(old), "the device still reads it");
+        drop(lock);
+        assert!(!old.is_held() && is_free(old));
+
+        uvmspace_free(sharer);
+        uvmspace_free(vm);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    #[test]
+    fn a_transfer_into_shared_memory_keeps_its_page() {
+        // The other way: a device writes to a page, and a sharer forks and writes meanwhile.
+        // The child gets a copy at once, and what the device writes stays in the shared memory.
+        let _g = setup();
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let vm = user_vmspace();
+        anon_at(&vm.vm_map, va, len, RW, false);
+        write(&vm, va);
+        uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        let sharer = uvmspace_fork(&vm);
+        uvm_map_inherit(&sharer.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+        let early = uvmspace_fork(&sharer);
+        let old = page_at(&vm, va);
+
+        // The page is the early child's too: it is copied before the device gets it.
+        let lock = uvm_vslock_device(&vm.vm_map, va + 8, PAGE_SIZE, RW, None).expect("a read");
+        let pages = [page_at(&vm, va), page_at(&vm, va + PAGE_SIZE)];
+        assert!(!ptr::eq(pages[0], old));
+        assert!(pages.iter().all(|p| p.is_held()) && !old.is_held());
+        let kid = uvmspace_fork(&sharer);
+        write(&sharer, va);
+        assert!(ptr::eq(page_at(&sharer, va), pages[0]));
+        assert!(!ptr::eq(read(&kid, va), pages[0]));
+        drop(lock);
+        assert!(!pages.iter().any(|p| p.is_held()));
+        assert!(ptr::eq(page_at(&vm, va), pages[0]));
+
+        for v in [early, kid, sharer, vm] {
+            uvmspace_free(v);
+        }
+    }
+
+    #[test]
+    fn a_transfer_the_memory_cannot_take_holds_nothing() {
+        let _g = setup();
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        anon_at(map, va, len, RW, false);
+        write(&vm, va);
+        let vslock = |addr, len, access| uvm_vslock_device(map, addr, len, access, None).map(drop);
+        assert_eq!(vslock(va, 0, RW), Err(Errno::EINVAL));
+        assert_eq!(
+            vslock(va, 3 * PAGE_SIZE, RW),
+            Err(Errno::EFAULT),
+            "past the mapping"
+        );
+        let p = thread(216);
+        mprotect(p, &vm, va + PAGE_SIZE, PAGE_SIZE, PROT_READ).expect("read-only");
+        assert_eq!(vslock(va, len, RW), Err(Errno::EACCES));
+        assert!(!page_at(&vm, va).is_held());
+        assert_eq!(vslock(va, len, PROT_READ), Ok(()));
+        // The map is not left locked.
+        uvm_unmap(map, va, va + len);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_locked_page_a_sharer_replaces_gives_its_wiring_to_the_new_one() {
+        // Row 1053: a sharer's write takes a page others map and wired out of the amap and of
+        // every map. Its wirings go with the mappings, and whoever had one wires the page it
+        // maps next.
+        let _g = setup();
+        let p = thread(215);
+        let (va, len) = (0x4600_0000, PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        let now_wired = || UVMEXP.wired.load(Mem::Relaxed) - wired;
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let lock = |vm: &Vmspace, on: bool| {
+            uvm_map_pageable(&vm.vm_map, va, va + len, !on, None).expect("mlock");
+        };
+        // What a write by `vm` takes out of every pmap, `from` among them (the host keeps the
+        // mappings: they go here).
+        let replace = |vm: &Vmspace, old: &VmPage, from: &[&Vmspace]| {
+            let gone = hal::arch::current::pages_unmapped(|| {
+                write(vm, va);
+            });
+            assert_eq!(gone, [ptr::from_ref(&old.mdpage).addr()]);
+            for v in from {
+                v.vm_map.pmap().remove(Vaddr::new(va), Vaddr::new(va + len));
+            }
+        };
+
+        // Anonymous memory, or an object's page that no one has copied yet.
+        for object in [false, true] {
+            let vm = user_vmspace();
+            if object {
+                map_object(&vm, va, len, &uobj, RW, true);
+            } else {
+                anon_at(&vm.vm_map, va, len, RW, false);
+            }
+            uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+            let sharer = uvmspace_fork(&vm);
+            let old = if object {
+                read(&vm, va)
+            } else {
+                write(&vm, va);
+                page_at(&vm, va)
+            };
+            uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+            let kid = uvmspace_fork(&vm);
+            // The sharer and the child's copy lock what they can only read: the one page.
+            for v in [&sharer, &kid] {
+                mprotect(p, v, va, len, PROT_READ).expect("read-only");
+                lock(v, true);
+                assert!(ptr::eq(page_at(v, va), old));
+            }
+            assert_eq!((old.wire_count(), now_wired()), (2, 1));
+
+            replace(&vm, old, &[&sharer, &kid]);
+            let new = page_at(&vm, va);
+            assert!(!ptr::eq(new, old));
+            assert_eq!((old.wire_count(), new.wire_count()), (0, 0));
+            assert_eq!(now_wired(), 0, "nobody maps it, nobody wires it");
+
+            // Each wires what it finds there: the sharer the new page, the child its own.
+            assert!(ptr::eq(read(&sharer, va), new));
+            assert_eq!((old.wire_count(), new.wire_count()), (0, 1));
+            assert!(ptr::eq(read(&kid, va), old));
+            assert_eq!((old.wire_count(), new.wire_count()), (1, 1));
+            lock(&sharer, false);
+            lock(&kid, false);
+            assert_eq!((old.wire_count(), new.wire_count()), (0, 0));
+            assert_eq!(now_wired(), 0);
+
+            // munlock before the next touch finds nothing to take off, and leaves nothing.
+            let kid2 = uvmspace_fork(&vm);
+            lock(&sharer, true);
+            replace(&vm, new, &[&sharer]);
+            lock(&sharer, false);
+            assert_eq!(now_wired(), 0);
+
+            // Wired for I/O in an entry that is not locked: the page that took its place has no
+            // wiring to give back.
+            let kid3 = uvmspace_fork(&vm);
+            let held = page_at(&vm, va);
+            uvm_fault_wire(&sharer.vm_map, va, va + len, PROT_READ, None).expect("vslock");
+            assert_eq!(held.wire_count(), 1);
+            replace(&vm, held, &[&sharer]);
+            let page = read(&sharer, va);
+            uvm_fault_unwire(&sharer.vm_map, va, va + len);
+            assert_eq!(
+                (held.wire_count(), page.wire_count(), now_wired()),
+                (0, 0, 0)
+            );
+
+            for v in [kid, kid2, kid3, sharer, vm] {
+                uvmspace_free(v);
+            }
+            assert_eq!(now_wired(), 0);
+        }
+        uobj.detach();
+    }
+
+    #[test]
+    fn a_child_s_copy_waits_for_its_memory() {
+        // Row 1043 with no chunk at hand for the child's amap, which a large shared mapping
+        // makes as it fills: the child has its own copy all the same, whoever wired what.
+        let _g = setup();
+        let (va, pages) = (0x4600_0000, UVM_AMAP_LARGE + 5);
+        let at = |i: usize| va + [0, 40, UVM_AMAP_LARGE][i] * PAGE_SIZE;
+        for lock in [false, true] {
+            let vm = user_vmspace();
+            let map = &vm.vm_map;
+            anon_at(map, va, pages * PAGE_SIZE, RW, false);
+            uvm_map_inherit(map, va, va + pages * PAGE_SIZE, MAP_INHERIT_SHARE).expect("share");
+            let sibling = uvmspace_fork(&vm); // makes the amap both share, whole
+            for i in 0..3 {
+                write(&vm, at(i));
+            }
+            if lock {
+                uvm_map_pageable(map, at(1), at(1) + PAGE_SIZE, false, None).expect("mlock");
+            }
+            uvm_map_inherit(map, va, va + pages * PAGE_SIZE, MAP_INHERIT_COPY).expect("copy");
+            for skip in 0..3 {
+                testutil::fail_pool_after("amapchunkpl", skip, 1);
+                let kid = uvmspace_fork(&vm);
+                testutil::fail_pool("amapchunkpl", 0);
+                for i in 0..3 {
+                    assert!(!marked(&kid, at(i)), "chunk {skip}: the child has its amap");
+                    writes_reach(&vm, at(i), 1, &[&sibling], &[&kid]);
+                    writes_reach(&sibling, at(i), 1, &[&vm], &[&kid]);
+                }
+                sane(&kid.vm_map);
+                uvmspace_free(kid);
+            }
+            sane(map);
+            uvmspace_free(sibling);
+            uvmspace_free(vm);
+        }
+    }
+
+    #[test]
+    fn a_child_s_copy_of_wired_shared_memory_is_made_at_the_fork() {
+        // Row 1043 with the memory wired, by the parent or by a sibling: the pages stay
+        // wired where they are and their anons stay the sharers' alone, so no write of theirs
+        // faults. mlock between two forks of memory that is not wired yet does no harm.
+        let _g = setup();
+        const N: usize = 2;
+        let (va, len) = (0x4600_0000, N * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        for (by_sibling, fork_first) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let vm = user_vmspace();
+            anon_at(&vm.vm_map, va, len, RW, true);
+            for i in 0..N {
+                write(&vm, va + i * PAGE_SIZE);
+            }
+            let sibling = uvmspace_fork(&vm);
+            uvm_map_inherit(&vm.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+            let first = fork_first.then(|| uvmspace_fork(&vm));
+            let at_first = first.as_ref().map(|k| sees(k, va, N));
+
+            let locker = if by_sibling { &sibling } else { &vm };
+            uvm_map_pageable(&locker.vm_map, va, va + len, false, None).expect("mlock");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + N as i32);
+            let held = sees(&vm, va, N);
+
+            let kid = uvmspace_fork(&vm);
+            assert!(!marked(&vm, va));
+            sane(&vm.vm_map);
+            sane(&kid.vm_map);
+            for (i, a) in sees(&kid, va, N).iter().enumerate() {
+                assert!(!same(a, &held[i]), "page {i} is copied at the fork");
+                assert_eq!((a.refs(), held[i].refs()), (1, 1));
+                assert_eq!(a.page().map(VmPage::wire_count), Some(0));
+                assert_eq!(held[i].page().map(VmPage::wire_count), Some(1));
+            }
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + N as i32);
+
+            // The other sharer writes: no new page, and both see it.
+            let other = if by_sibling { &vm } else { &sibling };
+            writes_reach(other, va, N, &[locker], &[&kid]);
+            for (a, b) in sees(&vm, va, N).iter().zip(&held) {
+                assert!(same(a, b), "a wired page stays where it is");
+            }
+            if let (Some(k), Some(old)) = (&first, &at_first) {
+                assert!(sees(k, va, N).iter().zip(old).all(|(a, b)| same(a, b)));
+            }
+
+            uvm_map_pageable(&locker.vm_map, va, va + len, true, None).expect("munlock");
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            drop((held, at_first));
+            for v in [Some(kid), first, Some(sibling), Some(vm)]
+                .into_iter()
+                .flatten()
+            {
+                uvmspace_free(v);
+            }
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        }
+    }
+
+    #[test]
+    fn a_child_s_copy_of_a_shared_object_is_a_private_mapping_of_it() {
+        // MAP_SHARED of an object with MAP_INHERIT_COPY has no amap to share: the parent goes
+        // on with the object, unmarked, and the child reads the object until it writes, as a
+        // MAP_PRIVATE mapping does. As the C, before and after row 1043.
+        let _g = setup();
+        let vm = user_vmspace();
+        let (mut va, len) = (0x4700_0000, PAGE_SIZE);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let flags = uvm_mapflag(RW, RWX, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        uvm_map(&vm.vm_map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        let fault = |vm: &Vmspace, prot| {
+            uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, prot, None).expect("a fault");
+            extract(&vm.vm_map, va).expect("mapped")
+        };
+        let page = fault(&vm, PROT_WRITE);
+        let kids = [uvmspace_fork(&vm), uvmspace_fork(&vm)];
+        assert!(!marked(&vm, va));
+        for kid in &kids {
+            assert!(marked(kid, va), "a private mapping that has no amap yet");
+            assert_eq!(fault(kid, PROT_READ), page, "the object's page");
+            assert_ne!(fault(kid, PROT_WRITE), page, "a page of its own");
+            assert_eq!(fault(&vm, PROT_WRITE), page, "the parent's is the object's");
+        }
+        for kid in kids {
+            uvmspace_free(kid);
+        }
+        uvmspace_free(vm);
+        assert_eq!(uobj.refs(), 1);
+        uobj.detach();
     }
 
     #[test]

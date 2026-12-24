@@ -65,7 +65,7 @@
 //! from their pseudo-code implementation.
 //!
 //! A raw device's `d_read`/`d_write` (`rdread`, `sdread`, ...) calls [`physio`] with its
-//! strategy routine and a `minphys` that bounds one transfer; physio wires each piece of the
+//! strategy routine and a `minphys` that bounds one transfer; physio holds each piece of the
 //! user's buffer (`uvm_vslock_device`, which bounces it through DMA-reachable pages when the
 //! device cannot reach them), maps it into the kernel (`vmapbuf`:
 //! [`crate::vm::glue::DeviceLock::vmapbuf`]), hands one private buffer to the strategy
@@ -90,8 +90,8 @@
 //!   left on it (`hal::ds::owned`'s I4): a driver that kept the buffer past `biodone` panics
 //!   instead of writing into a freed item.
 //! - `vmapbuf`/`vunmapbuf` (the machine's `vm_machdep.c`) are `kernel::vm::km::PhysWindow`,
-//!   made by the `DeviceLock` that wired the range and borrowing it, so the window is gone
-//!   before the pages are unwired (the C's `vunmapbuf`, then `uvm_vsunlock_device`); the
+//!   made by the `DeviceLock` that pinned the pages and borrowing it, so the window is gone
+//!   before the pages may be (the C's `vunmapbuf`, then `uvm_vsunlock_device`); the
 //!   window is shared with user space by design, so it gives `b_data`'s address, never a
 //!   slice.
 

@@ -76,6 +76,14 @@
 //! - The `ppref` array is asked for with `M_CANFAIL` (docs/OPENBSD_BUGS.md, row 1003): an amap
 //!   of more slots than `malloc(9)` gives in one piece (67,107,840: 256 GB) goes without it, as
 //!   when memory is short. The C asks with `M_NOWAIT` alone, and `malloc(9)` panics.
+//! - [`amap_copy_from`] with `M_WAITOK` waits for a chunk that is not there at once, where the
+//!   C gives up whatever `waitf` says, and a fork's child went on without its copy
+//!   (docs/OPENBSD_BUGS.md row 1043).
+//! - [`amap_cow_now`] also serves a child whose parent goes on sharing its amap
+//!   ([`CowNow::Wired`]): the C has no such walk, and its parent stopped sharing or was left
+//!   as an entry the next `fork` panics on (docs/OPENBSD_BUGS.md row 1043).
+//! - [`amap_add`] takes the wirings off a page it replaces in a shared amap, with its mappings
+//!   ([`uvm_pageunmap`]); the C leaves them on it (docs/OPENBSD_BUGS.md row 1053).
 //!
 //! ## Redesign
 //! - LZ's `amap_alloc() -> &'static VmAmap` (a pool item cast and written by hand, freed by
@@ -145,7 +153,8 @@ use sysdefs::vm::mman::PROT_NONE;
 
 use super::anon::{AnonRef, uvm_analloc, uvm_anfree, uvm_anon_pagein};
 use super::page::{
-    Owner, PG_BUSY, PG_FAKE, VmPage, uvm_pageactivate, uvm_pagealloc, uvm_pagecopy, uvm_pagewait,
+    Owner, PG_BUSY, PG_FAKE, VmPage, uvm_pageactivate, uvm_pagealloc, uvm_pagecopy, uvm_pageunmap,
+    uvm_pagewait,
 };
 use super::pmemrange::uvm_wait;
 use crate::assert::{kassert, kpanic};
@@ -750,6 +759,11 @@ fn amap_free(mut st: AmapState) {
 /// shares the source's anons (each one more reference, and one more handle in the copy's
 /// slot) and its lock while any anon is shared, and `src` loses the entry's reference. `src`
 /// must be unlocked.
+///
+/// With `M_WAITOK` the copy is always made: a chunk that is not there at once is waited for
+/// with nothing locked, and the copy goes on from the slot it had reached. What it has by then
+/// it keeps, so each wait brings it further; and nothing is lost by the gap, since a slot's
+/// anon has two references from its copy on, as after it. Without `M_WAITOK`, `NoMemory`.
 pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) -> CopyOutcome {
     // First check and see if we are the only map entry referencing the amap we currently
     // have. If so, then just take it over instead of copying it. Note that we are reading
@@ -769,29 +783,25 @@ pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) ->
     // Lock the source (hence the new amap: the same lock).
     let mut w = src.lock.write();
 
-    // Re-check the reference count with the lock held. If it has dropped to one - we can
-    // take over the existing map.
-    if src.refs() == 1 {
-        // Just take over the existing amap.
-        drop(w);
-        // Destroy the new (unused) amap: its memory and its lock reference go with the
-        // handle.
-        amap.refs.store(0, Ordering::Relaxed);
-        drop(amap);
-        return CopyOutcome::TakeOver;
-    }
+    let mut lcv = 0;
+    let nused = loop {
+        // Re-check the reference count with the lock held (each time it is taken). If it has
+        // dropped to one - we can take over the existing map.
+        if src.refs() == 1 {
+            // Just take over the existing amap; the new one goes, with what it has.
+            amap.refs.store(0, Ordering::Relaxed);
+            amap_wipeout(&amap, w);
+            return CopyOutcome::TakeOver;
+        }
 
-    // Copy the slots, into the new amap through its one handle.
-    let copied = {
+        // Copy the slots, into the new amap through its one handle.
         let Some(dst) = PoolArc::get_mut(&mut amap) else {
             kpanic(format_args!("amap_copy: a fresh amap is shared"));
         };
         let dst_geom = dst.geom;
         let dst_st = dst.state.get_mut_owned();
         let src_st = src.state.get(&w);
-        let mut nused = 0;
         let mut ok = true;
-        let mut lcv = 0;
         while lcv < slots {
             let srcslot = src_pageoff as usize + lcv;
             let i = uvm_amap_slotidx(lcv);
@@ -823,17 +833,26 @@ pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) ->
                 chunk.usedmap |= 1 << i;
                 anon.set_refs(anon.refs() + 1);
                 kassert!(anon.refs() as usize <= PoolArc::count(anon));
-                nused += 1;
+                dst_st.nused += 1;
             }
             lcv += n;
         }
-        dst_st.nused += nused;
-        ok.then_some(dst_st.nused)
-    };
+        if ok {
+            break dst_st.nused;
+        }
 
-    let Some(nused) = copied else {
-        // No chunk for the copy: amap_wipeout() drops what was copied and releases the
-        // shared lock.
+        // No chunk for the copy.
+        if waitf & M_WAITOK != 0 {
+            drop(w);
+            let off = lcv << PAGE_SHIFT;
+            let spare = amap_chunk_alloc(&amap, 0, off, PR_WAITOK);
+            w = src.lock.write();
+            if let Some(spare) = spare {
+                amap_populate_with(&amap, &mut w, 0, off, spare);
+                continue;
+            }
+        }
+        // amap_wipeout() drops what was copied and releases the shared lock.
         amap.refs.store(0, Ordering::Relaxed);
         amap_wipeout(&amap, w);
         return CopyOutcome::NoMemory;
@@ -869,6 +888,17 @@ pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) ->
     CopyOutcome::New(amap)
 }
 
+/// Which of the anons a fork's child shares [`amap_cow_now`] copies at once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CowNow {
+    /// All of them: the parent's entry is wired, and no page of it may fault.
+    All,
+    /// Those whose page somebody wired, or a transfer uses. The parent goes on sharing its amap
+    /// with others, any of whom may write to a page: such a one has to stay, so it is copied; the others
+    /// leave every map, and the first write copies them.
+    Wired,
+}
+
 /// What [`amap_cow_now`]'s walk stopped for.
 enum CowStep {
     /// Every shared anon was copied.
@@ -885,11 +915,13 @@ enum CowStep {
 /// to avoid write-protecting pages in the parent's map (e.g. like what you'd do for a COW
 /// page) so we resolve the COW here.
 ///
-/// Assume parent's entry was wired, thus all pages are resident. The parent and child vm_map
+/// With [`CowNow::Wired`] the parent's entry is not wired, but shares its amap: see there.
+///
+/// The parent and child vm_map
 /// must both be locked. Caller passes the child's entry's amap in to us. XXXCDC: out of
 /// memory should cause fork to fail, but there is currently no easy way to do this (needs
 /// fix).
-pub fn amap_cow_now(amap: &Amap) {
+pub fn amap_cow_now(amap: &Amap, which: CowNow) {
     // note that if we unlock the amap then we must ReStart the "lcv" for loop because some
     // other process could reorder the anon's in the am_anon[] array on us while the lock is
     // dropped.
@@ -907,20 +939,33 @@ pub fn amap_cow_now(amap: &Amap) {
                 };
                 kassert!(anon.shares_lock(lock));
 
-                // The old page must be resident since the parent is wired.
-                let Some(pg) = anon.page() else {
-                    kpanic(format_args!("amap_cow_now: anon without a page"));
-                };
-
                 // if the anon ref count is one, we are safe (the child has exclusive access
                 // to the page).
                 if anon.refs() <= 1 {
                     continue;
                 }
 
+                // An anon without a page is mapped nowhere: whoever writes to it faults and
+                // finds the two references. A wired parent's are resident, but for one that a
+                // sharer put in the place of the page the parent wired ([`amap_add`]).
+                let Some(pg) = anon.page() else {
+                    continue;
+                };
+
                 // If the page is busy, then we have to unlock, wait for it and then restart.
                 if pg.flags() & PG_BUSY != 0 {
                     return Some(CowStep::Wait(pg, anon.clone()));
+                }
+
+                // Out of every map that has the page, the parent's and those it shares the amap
+                // with: the next write there faults, finds two references and puts its copy in
+                // the shared amap ([`amap_add`]), away from this child's. PROT_NONE and not
+                // read-only: a pmap may lower the mappings under the page's lock alone, while
+                // another CPU's fault gives one of them its write access back under the pmap's
+                // (docs/OPENBSD_BUGS.md row 1052); the removal takes each pmap's lock.
+                if which == CowNow::Wired && !pg.is_held() {
+                    hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
+                    continue;
                 }
 
                 // Perform a copy-on-write. First - get a new anon (it will share the amap's
@@ -1418,8 +1463,9 @@ pub fn amap_add(
         if let Some(opg) = oanon.page()
             && shared
         {
-            hal::vm::pmap::page_protect(&opg.mdpage, PROT_NONE);
-            // XXX: suppose page is supposed to be wired somewhere?
+            // Whoever wired it wires the new one when they map it (the C's "XXX: suppose page
+            // is supposed to be wired somewhere?").
+            uvm_pageunmap(opg, Owner::Anon(&*oanon));
         }
         chunk.anons[slot] = Some(anon);
         Ok(Some(oanon))
@@ -1551,7 +1597,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::testutil;
     use crate::vm::anon::{Anon, anons_out, uvm_anon_init};
-    use crate::vm::page::PG_CLEAN;
+    use crate::vm::page::{PG_CLEAN, uvm_pageunwire, uvm_pagewire};
 
     std::thread_local! {
         /// The slots looked up, and the chunks and buckets [`amap_next_used`] looked at, on this
@@ -2012,7 +2058,7 @@ pub(crate) mod tests {
         };
         assert_eq!(anons_out(), out + 2);
 
-        amap_cow_now(&amap);
+        amap_cow_now(&amap, CowNow::All);
 
         let w = amap.lock().read();
         let now = amap_lookup(&amap, &w, 0, 0).expect("an anon").clone();
@@ -2042,6 +2088,136 @@ pub(crate) mod tests {
         drop(alone);
         amap_unref(&amap, 0, 2, true);
         assert_eq!(anons_out(), out);
+    }
+
+    #[test]
+    fn cow_now_of_an_amap_others_share_copies_the_wired_pages_alone() {
+        let _g = setup();
+        let amap = amap_alloc(2 * PAGE_SIZE, M_WAITOK, false).expect("an amap");
+        let (wired, plain) = {
+            let mut w = amap.lock().write();
+            let wired = anon_with_page(&amap, &w);
+            let plain = anon_with_page(&amap, &w);
+            let (a, b) = (wired.clone(), plain.clone());
+            assert!(amap_add(&amap, &mut w, 0, 0, wired, false).is_ok());
+            assert!(amap_add(&amap, &mut w, 0, PAGE_SIZE, plain, false).is_ok());
+            // the parent's amap holds both, and somebody wired the first's page
+            a.set_refs(2);
+            b.set_refs(2);
+            uvm_pagewire(the_page(&a), Owner::Anon(&*a));
+            (a, b)
+        };
+
+        let gone = hal::arch::current::pages_unmapped(|| amap_cow_now(&amap, CowNow::Wired));
+        assert_eq!(
+            gone,
+            [core::ptr::from_ref(&the_page(&plain).mdpage).addr()],
+            "the page nobody wired leaves every map, and that one alone"
+        );
+
+        let w = amap.lock().write();
+        let now = amap_lookup(&amap, &w, 0, 0).expect("an anon").clone();
+        assert!(
+            !PoolArc::ptr_eq(&now, &wired),
+            "the wired page's was copied"
+        );
+        assert_eq!((now.refs(), wired.refs()), (1, 1));
+        assert_eq!(the_page(&now).wire_count(), 0);
+        assert_eq!(the_page(&wired).wire_count(), 1);
+        assert!(amap_lookup(&amap, &w, 0, PAGE_SIZE).is_some_and(|x| PoolArc::ptr_eq(x, &plain)));
+        assert_eq!(plain.refs(), 2, "shared until somebody writes");
+        drop(now);
+
+        // The parent's references, gone.
+        uvm_pageunwire(the_page(&wired), Owner::Anon(&*wired));
+        wired.set_refs(0);
+        uvm_anfree(&wired);
+        plain.set_refs(1);
+        drop(w);
+        drop((wired, plain));
+        amap_unref(&amap, 0, 2, true);
+    }
+
+    #[test]
+    fn cow_now_passes_an_anon_without_a_page() {
+        // Swapped out, or put there by a sharer: with one reference or two it is mapped
+        // nowhere, so there is nothing to resolve, for a wired parent either.
+        let _g = setup();
+        for which in [CowNow::All, CowNow::Wired] {
+            let amap = amap_alloc(2 * PAGE_SIZE, M_WAITOK, false).expect("an amap");
+            let shared = {
+                let mut w = amap.lock().write();
+                let (alone, shared) = (anon_for(&amap), anon_for(&amap));
+                let b = shared.clone();
+                assert!(amap_add(&amap, &mut w, 0, 0, alone, false).is_ok());
+                assert!(amap_add(&amap, &mut w, 0, PAGE_SIZE, shared, false).is_ok());
+                b.set_refs(2);
+                b
+            };
+            amap_cow_now(&amap, which);
+            let w = amap.lock().write();
+            assert!(
+                amap_lookup(&amap, &w, 0, PAGE_SIZE).is_some_and(|x| PoolArc::ptr_eq(x, &shared))
+            );
+            assert_eq!(shared.refs(), 2);
+            shared.set_refs(1);
+            drop(w);
+            drop(shared);
+            amap_unref(&amap, 0, 2, true);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_may_wait_gets_its_chunks() {
+        // A lazily made source with anons in three chunks, and the pool without a chunk at
+        // each of them in turn: the copy is whole all the same when it may sleep, and not made,
+        // with nothing changed, when it may not.
+        let _g = setup();
+        const AT: [usize; 4] = [0, 1, 40, UVM_AMAP_LARGE];
+        let slots = UVM_AMAP_LARGE + 5;
+        let src = amap_alloc(slots * PAGE_SIZE, M_WAITOK, true).expect("an amap");
+        assert_ne!(src.geom.hashshift, 0, "lazy");
+        let anons = AT.map(|slot| {
+            let mut w = src.lock().write();
+            let anon = anon_for(&src);
+            let a = anon.clone();
+            assert!(amap_add(&src, &mut w, 0, slot * PAGE_SIZE, anon, false).is_ok());
+            a
+        });
+        let before = amaps_out();
+        for skip in 0..3 {
+            for waitf in [M_NOWAIT, M_WAITOK] {
+                src.set_refs(2); // the entry that copies, and another's
+                testutil::fail_pool_after("amapchunkpl", skip, 1);
+                let copy = amap_copy_from(&src, 0, slots, waitf);
+                testutil::fail_pool("amapchunkpl", 0);
+                if waitf == M_NOWAIT {
+                    assert!(matches!(copy, CopyOutcome::NoMemory));
+                    assert_eq!(amaps_out(), before);
+                    assert_eq!(src.refs(), 2, "the entry keeps its reference");
+                    assert!(anons.iter().all(|a| a.refs() == 1));
+                    continue;
+                }
+                let CopyOutcome::New(copy) = copy else {
+                    panic!("chunk {skip}: no copy, though it may wait");
+                };
+                assert_eq!(src.refs(), 1);
+                assert_eq!(amaps_out(), (before.0 + 1, before.1 + 3));
+                {
+                    let w = copy.lock().read();
+                    assert_eq!(copy.state(&w).nused(), AT.len() as i32);
+                    for (a, slot) in anons.iter().zip(AT) {
+                        let c = amap_lookup(&copy, &w, 0, slot * PAGE_SIZE).expect("copied");
+                        assert!(PoolArc::ptr_eq(c, a), "slot {slot}");
+                        assert_eq!(a.refs(), 2, "slot {slot}: one more, once");
+                    }
+                }
+                amap_unref(&copy, 0, slots, true);
+                assert!(anons.iter().all(|a| a.refs() == 1));
+            }
+        }
+        drop(anons);
+        amap_unref(&src, 0, slots, true);
     }
 
     #[test]

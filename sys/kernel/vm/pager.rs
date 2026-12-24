@@ -676,6 +676,7 @@ pub fn uvm_mk_pcluster(
 
             // yes! enroll the page in our array
             pclust.set_bits(PG_BUSY);
+            pclust.writeback_begins();
             // UVM_PAGE_OWN(pclust, "uvm_mk_pcluster"): not configured.
 
             // If we want to free after io is done, and we're async, set the released flag
@@ -825,7 +826,7 @@ pub fn uvm_pager_dropcluster(
         if flags & PGO_PDFREECLUST != 0 {
             let _ = hal::vm::pmap::clear_reference(&pg.mdpage);
             let _ = hal::vm::pmap::clear_modify(&pg.mdpage);
-            pg.set_bits(PG_CLEAN);
+            pg.writeback_ends();
         }
     }
 }
