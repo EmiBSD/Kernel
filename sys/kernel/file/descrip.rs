@@ -167,6 +167,9 @@
 //!   table stays allocated until `wait4` reaps it (`vmstat -m fdescpl` only;
 //!   `kinfo_proc.p_fd` prints the same address). The C's `p->p_fd = NULL` after `fdfree` is
 //!   that emptied table: a `closef` after it finds no lock to release.
+//! - `fdcopy` copies a table without its root and current directories, which the C's takes
+//!   first: a new process gets them last, when it is listed ([`fdcopy_dirs`],
+//!   docs/OPENBSD_BUGS.md 1023 and 1026).
 //! - `KTRACE` is not configured: `utrace(2)` succeeds and records nothing (the C's `#else`),
 //!   and the read and write paths trace nothing. `KASSERTMSG` is `kassert!`.
 //!
@@ -205,6 +208,7 @@ use hal::ds::link::SyncLink;
 use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pool::{PR_WAITOK, PoolArc};
+use hal::sync::klock::KernelWitness;
 use hal::sync::mutex::{Mutexed, SharedMutex};
 use hal::sync::rwlock::{RW_WRITE, Rwlocked, WriteGuard};
 use hal::user::UserPtr;
@@ -1586,7 +1590,8 @@ pub fn fdshare<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(pr: &Process<P>
 }
 
 /// Copy a filedesc structure (`fdcopy`): `pr`'s table without its `UF_FORKCLOSE`
-/// descriptors, its kqueues, and the files referenced too often to duplicate.
+/// descriptors, its kqueues, and the files referenced too often to duplicate. The root and
+/// current directories are not the copy's: [`fdcopy_dirs`].
 pub fn fdcopy<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(pr: &Process<P>) -> FdRef<G> {
     let fdp = pr.fd();
     let g = fdplock(fdp);
@@ -1670,14 +1675,6 @@ pub fn fdcopy<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(pr: &Process<P>)
     newfdp
         .fd_openfd
         .store(openfd.load(Ordering::Relaxed), Ordering::Relaxed);
-    if let Some(cdir) = fdp.cdir() {
-        vref(cdir);
-        newfdp.cdir.set(Some(cdir));
-    }
-    if let Some(rdir) = fdp.rdir() {
-        vref(rdir);
-        newfdp.rdir.set(Some(rdir));
-    }
     newfdp
         .fd_flags
         .store(fdp.fd_flags.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -1685,6 +1682,19 @@ pub fn fdcopy<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(pr: &Process<P>)
     drop(g);
 
     fd_pooled(newfdp)
+}
+
+/// `fdcopy`'s root and current directories, for a table `to` that has none: those `from` has
+/// now, with a use count of their own. `_w` is the witness the new process is put on
+/// `allprocess` with: nothing sleeps in between, so a mount that covers one of them finds the
+/// process there or came before.
+pub fn fdcopy_dirs<G: FileGlue>(_w: &KernelWitness, from: &Filedesc<G>, to: &Filedesc<G>) {
+    for (from, to) in [(&from.cdir, &to.cdir), (&from.rdir, &to.rdir)] {
+        if let Some(dir) = from.get() {
+            vref(dir);
+            to.set(Some(dir));
+        }
+    }
 }
 
 /// Release a filedesc structure (`fdfree`): the last process sharing `p`'s table closes its
@@ -2813,6 +2823,13 @@ mod tests {
         vn.set_usecount(1);
         p.fd().set_cdir(Some(vn));
         let copy = fdcopy(&pr);
+        assert_eq!(vn.usecount(), 1);
+        assert!(copy.cdir().is_none(), "the directories come later");
+        fdcopy_dirs(&hal::sync::klock::witness(), &fdinit(), &copy);
+        assert!(copy.cdir().is_none() && copy.rdir().is_none());
+        fdcopy_dirs(&hal::sync::klock::witness(), p.fd(), &copy);
+        assert!(copy.cdir().is_some_and(|d| core::ptr::eq(d, vn)));
+        assert!(copy.rdir().is_none());
         assert_eq!(vn.usecount(), 2);
         assert_eq!(copy.nfiles(), 50);
         assert_eq!(fd_getfile(&copy, a).map(|f| id(&f)), Some(60));

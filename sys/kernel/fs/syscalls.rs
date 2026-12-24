@@ -88,6 +88,11 @@
 //!   ("the same file: nothing to do") is a flag.
 //! - `sys_unveil`'s body after `single_thread_set` is `unveil_path`, so that every exit
 //!   reaches `single_thread_clear`; the pathname buffer is a `PathBuf` given back on drop.
+//! - `unveil(2)` asks whether its process still unveils, and takes its promises and its
+//!   credentials, once the other threads have stopped (`unveil_alone`). The C does so only
+//!   before it waits for them: a path is added after a sibling's `unveil(NULL, NULL)` had
+//!   returned, and the lookup goes by a promise and by ids that are given up
+//!   (docs/OPENBSD_BUGS.md 1048).
 //! - `option FIFO` is not configured (`miscfs/fifofs` is not ported): `mkfifo` answers
 //!   `EOPNOTSUPP` as the C does without it (`tools/xtask/diff-openbsd/expected.toml`,
 //!   `syscalls/probes#6`).
@@ -218,10 +223,11 @@ use crate::file::descrip::{
 use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileOps, FileRef, LockOwner, foffset};
 use crate::proc::cred::CredRef;
-use crate::proc::pledge::{pledge_chown, pledge_flock};
+use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_refresh};
 use crate::proc::resource::{RLIMIT_FSIZE, lim_cur_proc};
 use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, SINGLE_UNWIND, Thread, suser};
 use crate::sig::{psignal, single_thread_clear, single_thread_set};
+use crate::syscall::refreshcreds;
 use crate::time::clock::{Timespec, Timeval};
 use crate::vm::vnode::{uvm_vnp_sync, uvm_vnp_uncache};
 
@@ -1046,12 +1052,28 @@ pub fn sys_unveil<G: ProcGlue>(
 
     let mut perms = [0u8; 5];
     permissions.copyinstr(&mut perms)?;
+    unveil_alone(p, path, &perms[..cstrlen(&perms)])
+}
 
+/// `sys_unveil` from its wait for the other threads on. One of them may have called
+/// `unveil(NULL, NULL)`, `pledge(2)` or `setuid(2)` since the call started, so what those
+/// change is asked for (again) once they have stopped.
+fn unveil_alone<G: ProcGlue>(
+    p: &Thread<G>,
+    path: UserPtr<u8>,
+    permissions: &[u8],
+) -> Result<(), Errno> {
     // System calls in other threads may sleep between unveil datastructure inspections --
     // this is the simplest way to provide consistency
     let _ = single_thread_set(p, SINGLE_UNWIND);
 
-    let error = unveil_path(p, path, &perms[..cstrlen(&perms)]);
+    refreshcreds(p);
+    pledge_refresh(p);
+    let error = if p.process().ps_uvdone.get() {
+        Err(Errno::EPERM)
+    } else {
+        unveil_path(p, path, permissions)
+    };
 
     single_thread_clear(p);
     error
@@ -3041,6 +3063,7 @@ mod tests {
     use sysdefs::file::fcntl::{O_NONBLOCK, O_WRONLY};
     use sysdefs::file::stat::{S_IFLNK, S_IFREG};
     use sysdefs::fs::mount::MNT_UNMOUNT;
+    use sysdefs::proc::pledge::{PLEDGE_ERROR, PLEDGE_STDIO};
     use sysdefs::proc::unistd::{_PC_LINK_MAX, _PC_PATH_MAX};
     use sysdefs::sig::signal::sigmask;
 
@@ -4765,6 +4788,60 @@ mod tests {
         assert!(pr.ps_uvdone.get());
         assert_eq!(sys_unveil(p, path(b"/a"), perms), Err(Errno::EPERM));
         assert_eq!(sys_unveil(p, UserPtr::new(0), perms), Err(Errno::EPERM));
+        unveil_destroy(pr);
+        assert_eq!(usecounts(), before);
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1048, fixed: what a sibling gave up while an `unveil` waited for
+    /// it to stop holds that `unveil`. After an `unveil(NULL, NULL)` nothing is added, `EPERM`;
+    /// without "unveil" the lookup fails as the call would have; the access is checked with the
+    /// ids the process has now. Without any of them the path is added, by a process that
+    /// pledged nothing too. The C's adds it each time.
+    #[test]
+    fn an_unveil_is_held_to_what_its_process_was_left_with() {
+        const HELD: u64 = PLEDGE_STDIO | PLEDGE_UNVEIL | PLEDGE_ERROR;
+        let (_g, p) = test_thread();
+        let _ = listed(p);
+        let pr = p.process();
+        let before = usecounts();
+        let added = || pr.ps_uvvcount.get();
+        let call = |name: &[u8]| {
+            let r = unveil_alone(p, path(name), b"r");
+            assert!(pr.ps_single.get().is_null(), "the siblings go on");
+            r
+        };
+
+        assert_eq!((call(b"/a"), added(), p.p_pledge.get()), (Ok(()), 1, None));
+
+        // The ids, those of the thread older than the process's.
+        let mut cred = crate::proc::cred::Ucred::new();
+        cred.cr_uid.set(1000);
+        drop(pr.set_ucred(CredRef::new(cred)));
+        assert!(p.cred_stale() && p.ucred().cr_uid.get() == 0);
+        assert_eq!((call(b"/a/c"), added()), (Ok(()), 2));
+        assert_eq!(testfs::last_access_uid(), Some(1000));
+
+        // The promises.
+        let restrict = |promises| {
+            pr.ps_pledge.store(promises, Ordering::Relaxed);
+            pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
+        };
+        restrict(HELD);
+        p.p_pledge.set(Some(HELD)); // the system call's check
+        assert_eq!((call(b"/"), added()), (Ok(()), 3));
+        restrict(HELD & !PLEDGE_UNVEIL);
+        let table = (added(), pr.ps_uvncount.get());
+        assert_eq!(call(b"/a/new"), Err(Errno::ENOSYS));
+        assert_eq!((added(), pr.ps_uvncount.get()), table);
+        assert_eq!(p.p_pledge.get(), Some(HELD & !PLEDGE_UNVEIL));
+
+        // The lock, of a process whose promises allow the call.
+        pr.ps_flags.fetch_and(!PS_PLEDGE, Ordering::Relaxed);
+        p.p_pledge.set(None);
+        assert_eq!(sys_unveil(p, UserPtr::new(0), UserPtr::new(0)), Ok(()));
+        assert_eq!(call(b"/a/new"), Err(Errno::EPERM));
+        assert_eq!((added(), pr.ps_uvncount.get()), table);
+        assert!(!testfs::any_locked());
         unveil_destroy(pr);
         assert_eq!(usecounts(), before);
     }

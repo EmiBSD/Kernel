@@ -869,3 +869,5 @@ metadata:
 - (N8, no-stop) The guard hook also refuses a `sed -i` on a scratchpad file when the same command names `reference/` anywhere (a grep of the C beside it): one command for each.
 - `EMIBSD_CPU=neoverse-n2,sve=off` boots a CPU with pointer authentication (EPAC2, FPAC, GPI) and BTI; the default cortex-a72 has neither, so a green smoke says nothing of them. (N8 PAuth keys)
 - An on-image mutant should leave the system able to log in, or it proves only that the boot dies: break the generic key (no program of the image uses `PACGA`), not the instruction key that signs every return. (N8 PAuth keys)
+- The guard hook refuses a command that holds both an in-place `sed` and any `reference/` path, even when the edit is of a scratch file: put the read of `reference/` in a call of its own. (hardening)
+- A C program of `tools/` can be checked with no `just userland`: DevTools' `clang --target=aarch64-unknown-openbsd --sysroot=<main>/target/userland/arm64/sysroot -fsyntax-only`. (hardening)

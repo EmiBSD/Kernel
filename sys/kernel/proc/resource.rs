@@ -996,9 +996,9 @@ fn rucheck<G: ProcGlue>(arg: *mut c_void) {
     rucheck_arm(&pr);
 }
 
-/// `lim_fork`: `child` shares `parent`'s limits (and checks its cpu time when limited).
-pub fn lim_fork<G: ProcGlue>(parent: &Process<G>, child: &ProcessRef<G>) {
-    let limit = ps_limit(parent);
+/// `lim_fork`: `child` shares `limit`, its parent's limits (and checks its cpu time when
+/// limited).
+pub fn lim_fork<G: ProcGlue>(limit: PlimitRef, child: &ProcessRef<G>) {
     let cpu = limit.pl_rlimit[RLIMIT_CPU].rlim_cur;
     drop(child.set_limit(limit));
 

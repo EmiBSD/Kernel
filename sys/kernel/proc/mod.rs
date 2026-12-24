@@ -1612,6 +1612,15 @@ impl<G: ProcGlue> PsMtx<G> {
             None => kpanic(format_args!("ps_ucred: no credentials")),
         }
     }
+
+    /// `pr->ps_limit` read inside a `ps_mtx` section, as [`PsMtx::ucred`] (`panic(9)` before
+    /// the process has any).
+    pub fn limits(&self) -> &PlimitRef {
+        match &self.limit {
+            Some(l) => l,
+            None => kpanic(format_args!("ps_limit: none")),
+        }
+    }
 }
 
 impl<G: ProcGlue> Default for PsMtx<G> {
