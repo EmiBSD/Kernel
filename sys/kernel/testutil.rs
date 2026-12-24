@@ -146,7 +146,7 @@ std::thread_local! {
     static POOL_WATCH: Cell<Option<(&'static str, u64)>> = const { Cell::new(None) };
     static FAIL_PAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
-    static FULL_MALLOC: Cell<Option<i32>> = const { Cell::new(None) };
+    static FULL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
     static NET_WAITS: Cell<u32> = const { Cell::new(0) };
     static FAIL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
 
@@ -1219,8 +1219,15 @@ pub fn fail_pool_after(wchan: &'static str, skip: u32, n: u32) {
 /// if the wait had ended, and counted by [`net_waits`] when the thread holds the net lock,
 /// where the wait would never end. The count starts at 0 again.
 pub fn full_malloc(ty: Option<i32>) {
-    FULL_MALLOC.with(|f| f.set(ty));
+    FULL_MALLOC.with(|f| f.set(ty.map(|ty| (ty, 0))));
     NET_WAITS.with(|n| n.set(0));
+}
+
+/// [`full_malloc`] of a type that reaches its limit after `n` more requests, for the callers
+/// that take more than one block of it.
+pub fn full_malloc_after(ty: i32, n: u32) {
+    full_malloc(Some(ty));
+    FULL_MALLOC.with(|f| f.set(Some((ty, n))));
 }
 
 /// The waits for a type at its limit this thread made with the net lock held since
@@ -1231,7 +1238,11 @@ pub fn net_waits() -> u32 {
 
 /// Whether [`full_malloc`]'s limit refuses this request (and the count of the ones that wait).
 fn malloc_refuses(ty: i32, flags: i32) -> bool {
-    if FULL_MALLOC.with(Cell::get) != Some(ty) {
+    let Some((_, room)) = FULL_MALLOC.with(Cell::get).filter(|&(of, _)| of == ty) else {
+        return false;
+    };
+    if room > 0 {
+        FULL_MALLOC.with(|f| f.set(Some((ty, room - 1))));
         return false;
     }
     if flags & hal::mem::malloc::M_NOWAIT != 0 {

@@ -2734,7 +2734,7 @@ pub(crate) mod tests {
     #[test]
     fn a_full_type_refuses_the_options_and_nothing_waits_under_the_net_lock() {
         use crate::netinet::in_var::M_IPMADDR;
-        use crate::testutil::{fail_pages, full_malloc, malloc_out, net_waits};
+        use crate::testutil::{full_malloc, full_malloc_after, malloc_out, net_waits};
         use Errno::ENOBUFS;
         let (_g, _p) = testinet::setup();
         let (ifp, _d) = testinet::iface(b"tst0", [10, 0, 2, 15]);
@@ -2754,9 +2754,10 @@ pub(crate) mod tests {
         assert!(inp.moptions_out().is_none(), "nothing attached");
 
         // The second block of the two, the memberships' vector.
-        fail_pages(1, 1);
+        full_malloc_after(M_IPMOPTS, 1);
         assert_eq!(set(&inp, o, IP_MULTICAST_TTL, &[5]), Err(ENOBUFS));
-        fail_pages(0, 0);
+        assert_eq!(net_waits(), 0, "no wait with the net lock held");
+        full_malloc(None);
         assert!(inp.moptions_out().is_none(), "nothing attached");
         assert_eq!(malloc_out(M_IPMOPTS), mopts, "nothing kept");
 

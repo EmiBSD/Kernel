@@ -165,8 +165,8 @@
 //!   with that part. A socket a user asks for (`socket(2)`, `socketpair(2)`, `ypconnect(2)`,
 //!   [`socreate_for`]) and those a listener of theirs makes are counted for their real user
 //!   id; root's and the kernel's own ([`socreate`]) for nobody.
-//! - `sockpl`'s item is the socket's Rust layout (1,016 bytes with the pool's header, larger
-//!   than the C's `struct socket`): the counted item's header, the two
+//! - `sockpl`'s item is the socket's Rust layout (1,072 bytes measured on the host, with
+//!   the pool's header; larger than the C's `struct socket`): the counted item's header, the two
 //!   buffers' owned records and atomics, the queue's mutex and pinned lists. `vmstat -m`
 //!   shows that size under the C's pool name; the row and the name stay (the coordinator's
 //!   decision of 2026-11-08, item 16: pool item sizes are a diagnostic-only detail; the

@@ -3247,6 +3247,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_descriptor_for_a_user_over_their_share_finds_the_stream_full() {
+        let (_g, p) = setup();
+        let uid = 64_058;
+        let c = crate::proc::uid_counts::<G>(uid).expect("counts");
+        // Root sends to the user's socket.
+        let x = sock(p, SOCK_STREAM);
+        let ((a, fa), (b, fb)) = connected(SOCK_STREAM, x, user_sock(p, SOCK_STREAM, uid));
+        let over = crate::net::sockbuf::uid_share() + 1;
+        c.sbmem.add(over);
+        let r = rights(&[fa]);
+        assert_eq!(sendc(p, &a, b"lost", Some(r), 0), Err(Errno::ENOBUFS));
+        assert_eq!((b.so_rcv.cc(), c.sbmem.get()), (0, over));
+        // Bytes alone, which the sender's own buffer had room for, are never lost.
+        assert_eq!(send(p, &a, b"kept", 0), Ok(4));
+        assert_eq!(c.sbmem.get(), over + b.so_rcv.mbcnt() as i64);
+        assert_eq!(recv(p, &b, 16, 0), Ok((b"kept".to_vec(), 0)));
+        c.sbmem.sub(1);
+        // At the share, not over it: the descriptor passes.
+        let r = rights(&[fa]);
+        assert_eq!(sendc(p, &a, b"kept", Some(r), 0), Ok(4));
+        assert!(b.so_rcv.cc() > 0);
+        c.sbmem.sub(over - 1);
+        drop((a, b));
+        assert_eq!(sys_close(p, fa), Ok(()));
+        assert_eq!(sys_close(p, fb), Ok(()));
+        collect(0);
+        assert_eq!(c.sbmem.get(), 0);
+        teardown();
+    }
+
+    #[test]
     fn datagrams_keep_their_boundaries_and_sender() {
         let (_g, p) = setup();
         let ((a, fa), (b, fb)) = pair(p, SOCK_DGRAM);
