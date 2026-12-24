@@ -163,7 +163,9 @@ Four tiers. Every change lands with the tier it belongs to.
    puts back pf's settings, timeouts and limits, which are the process's;
    (N9.PRE.6) the kernel's `pdaemon_test_reset` (`kernel::vm::pdaemon`: who the page daemon is
    and the count of who waits for memory, forgotten), called by the page system's reset
-   (`uvm_page_test_reset`, so by every `pages_install` and `pages_setup`); since a
+   (`uvm_page_test_reset`, so by every `pages_install` and `pages_setup`), which also takes the
+   page queues' two markers off after a scan that a panic cut; a test that dirties a file's
+   pages ends its object (`uvm_vnp_terminate`), or it stays on the list that later tests flush; since a
    `UVM_PLA_WAITOK` request sleeps when memory is short, a test that uses it all up asks with
    `UVM_PLA_NOWAIT`, or has `vm::pdaemon`'s `testpd::with_a_daemon` give pages back;
    (N8.7) the system's flow hash key (`kernel::testutil::stoeplitz_key`) has no reset: it is
