@@ -117,12 +117,16 @@
 //! - The `MSDOSFS_DEBUG` `printf`s are left out: the option is not in GENERIC and has no
 //!   feature here.
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
-//!   directory unlocked ([`lookup_dotdot`]), as every other lookup of `..` does; the C locks
+//!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
 //!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
 //!   with the name, neither is waited for with the other held
 //!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
 //!   the parent held, and a rename may have put the first above the second (row 1059).
+//! - A lookup of `..` whose directory is moved or removed by another thread while it waits for the
+//!   parent is made again ([`lookup_settled`]); the C goes on with the parent it read (row 1060).
+//!   Nor has a directory with no name left a parent (`ENOENT`): the C finds it by the entries that
+//!   one replaced by a rename keeps until its last user is gone.
 //!
 //! ## Redesign
 //! - LZ's lent buffers and its `unsafe fn bdata` view of `b_data` (ten `unsafe`) -> `fs::bio`'s
@@ -149,7 +153,7 @@ use crate::base::prf::printf;
 use crate::fs::bio::{bread, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
-use crate::fs::lookup::{DotdotGuard, lookup_dotdot};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
 use crate::fs::msdosfs::bpb::getushort;
 use crate::fs::msdosfs::denode::{Denode, DenodeRef, MSDOSFSROOT_OFS, de_externalize, vtode};
 use crate::fs::msdosfs::direntry::{
@@ -251,6 +255,16 @@ pub fn msdosfs_lookup<G: ProcGlue>(
     vpp: &mut Option<&'static Vnode<G>>,
     cnp: &mut Componentname<'_, G>,
 ) -> Result<(), Errno> {
+    lookup_settled(cnp, |cnp| lookup_round(vdp, vpp, cnp))
+}
+
+/// One round of [`msdosfs_lookup`]: `ERESTART` when the directory was moved or removed while
+/// the round waited for the parent.
+fn lookup_round<G: ProcGlue>(
+    vdp: &'static Vnode<G>,
+    vpp: &mut Option<&'static Vnode<G>>,
+    cnp: &mut Componentname<'_, G>,
+) -> Result<(), Errno> {
     let nameiop = cnp.cn_nameiop;
 
     cnp.cn_flags &= !PDIRUNLOCK; // XXX why this ??
@@ -328,6 +342,11 @@ pub fn msdosfs_lookup<G: ProcGlue>(
         };
 
     // foundroot: isadir, scn, cluster and blkoff describe the entry; no buffer is held.
+    // A directory with no name left has no parent. One that a rename replaced has its entries
+    // until its last user is gone.
+    if flags & ISDOTDOT != 0 && dp.de_refcnt.get() <= 0 {
+        return Err(Errno::ENOENT);
+    }
     if fat32(pmp) && scn == MSDOSFSROOT {
         scn = pmp.pm_rootdirblk;
     }
@@ -354,7 +373,7 @@ pub fn msdosfs_lookup<G: ProcGlue>(
         }
         let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
         *vpp = Some(if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, true, get)?
+            lookup_parent(vdp, cnp, true, get)?
         } else {
             get()?
         });
@@ -382,7 +401,7 @@ pub fn msdosfs_lookup<G: ProcGlue>(
 
         let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
         *vpp = Some(if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, true, get)?
+            lookup_parent(vdp, cnp, true, get)?
         } else {
             get()?
         });
@@ -411,7 +430,7 @@ pub fn msdosfs_lookup<G: ProcGlue>(
         let both = lockparent && flags & ISLASTCN != 0;
         // race to get the inode
         let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
-        *vpp = Some(lookup_dotdot(vdp, cnp, both, get)?);
+        *vpp = Some(lookup_parent(vdp, cnp, both, get)?);
     } else if dp.de_StartCluster.get() == scn && isadir {
         vref(vdp); // we want ourself, ie "."
         *vpp = Some(vdp);

@@ -113,6 +113,9 @@
 //!   - the root of a file system mounted in the source's directory is `EINVAL`;
 //!   - the `..` entries above the target are read for a plain file as well, to learn that
 //!     order; so a damaged one fails such a rename too (`ENOTDIR`, `EIO`).
+//! - A directory that is replaced or removed is purged from the name cache itself, as one that is
+//!   moved, with the directory that it leaves still locked, for a lookup of its `..` that waits
+//!   for that one; the C purges a removed one after it let go (docs/OPENBSD_BUGS.md, row 1060).
 //! - `msdosfs_readdir` copies the `struct dirent` out as its bytes (`fs::subr`'s
 //!   `dirent_uiomove`, the same layout and the same `d_reclen` bytes as `uiomove(&dirbuf,
 //!   dirbuf.d_reclen, uio)`; cd9660's `readdir` shares it since N5.8c2).
@@ -1333,6 +1336,7 @@ fn rename_entries<G: ProcGlue>(
     if let Some(t) = *tvp {
         if doingdirectory {
             cache_purge(tdvp);
+            cache_purge(t); // a lookup of its `..` that waits for tdvp is told
         }
         dp.de_fndoffset.set(to_diroffset);
         removede(&dp, &vtode(t))?;
@@ -1564,12 +1568,11 @@ pub fn msdosfs_rmdir<G: ProcGlue>(
         // filesystems don't do this we just purge the name cache and let go of the parent
         // directory denode.
         cache_purge(dvp);
+        cache_purge(vp); // before dvp is let go: a lookup of `..` waits for it
         vput(dvp);
         dvp_held = false;
         // Truncate the directory that is being deleted.
-        let error = detrunc(&ip, 0, IO_SYNC, cnp.cn_cred, Some(cnp.proc()));
-        cache_purge(vp);
-        error
+        detrunc(&ip, 0, IO_SYNC, cnp.cn_cred, Some(cnp.proc()))
     };
     // out:
     if dvp_held {

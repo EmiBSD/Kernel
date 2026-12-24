@@ -74,6 +74,10 @@
 //!   parent with the directory held when a path that ends in `..` is to be removed or renamed,
 //!   and which wait for the directory with the parent held after any other lookup of `..` that
 //!   wants both (docs/OPENBSD_BUGS.md, rows 1032 and 1059).
+//! - [`lookup_parent`] and [`lookup_settled`] are not in the C, whose file systems use the parent
+//!   they read in a directory, and enter it in the name cache, though the directory was moved or
+//!   removed while they waited for that parent (row 1060). A directory moved in each of
+//!   [`LOOKUP_ROUNDS`] waits of one lookup answers `ENOENT`.
 //! - [`vfs_rename_source`], [`vfs_rename_target`] and [`vfs_rename_target_with`] are not in the
 //!   C: its file systems' renames call `vfs_relookup` themselves and use what `namei` found
 //!   before they slept, or panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016,
@@ -1097,8 +1101,8 @@ pub fn vfs_relookup<G: ProcGlue>(
 /// `get`s, locked, the parent that `..` names in `dvp`, which is locked too on return with
 /// `both`. A directory above is never waited for with one below it held, so `dvp`, which is
 /// locked, is let go meanwhile; it may be gone or elsewhere when it is locked again, even above
-/// its parent, and what the file system read in it is stale. An error leaves `dvp` locked;
-/// `PDIRUNLOCK` says when it is not.
+/// its parent, and what the file system read in it is stale ([`lookup_parent`] asks). An error
+/// leaves `dvp` locked; `PDIRUNLOCK` says when it is not.
 pub(crate) fn lookup_dotdot<G: ProcGlue>(
     dvp: &'static Vnode<G>,
     cnp: &mut Componentname<'_, G>,
@@ -1117,6 +1121,62 @@ pub(crate) fn lookup_dotdot<G: ProcGlue>(
         cnp.cn_flags &= !PDIRUNLOCK;
     }
     locked.and(got)
+}
+
+/// [`lookup_dotdot`] of a file system that knows the parent by a number read in `dvp`, for a
+/// lookup that [`lookup_settled`] makes: `ERESTART`, with `dvp` alone locked, when another
+/// thread moved or removed `dvp` since the number was read. The number may be another file's by
+/// then, and the name cache would keep the old parent, whose entries that thread purged.
+///
+/// Whoever takes a directory from its parent purges it (`cache_purge`, a new `v_id`) with both
+/// locked. So with the parent locked, and the `v_id` that `dvp` had when the number was read
+/// while it was locked, `dvp` is the parent's still, until the parent is let go.
+pub(crate) fn lookup_parent<G: ProcGlue>(
+    dvp: &'static Vnode<G>,
+    cnp: &mut Componentname<'_, G>,
+    both: bool,
+    get: impl FnOnce() -> Result<&'static Vnode<G>, Errno>,
+) -> Result<&'static Vnode<G>, Errno> {
+    let id = dvp.id();
+    let got = lookup_dotdot(dvp, cnp, both, get);
+    if dvp.id() == id || dvp.vtype() == VBAD {
+        return got;
+    }
+    if let Ok(vp) = got {
+        // It may be no file's: msdosfs makes a directory of free clusters, and would take the
+        // next one there for it.
+        vput(vp);
+        let _ = vrecycle(vp, Some(cnp.proc()));
+    }
+    if cnp.cn_flags & PDIRUNLOCK != 0 {
+        vn_lock(dvp, LK_EXCLUSIVE)?;
+        cnp.cn_flags &= !PDIRUNLOCK;
+    }
+    Err(Errno::ERESTART)
+}
+
+/// The most rounds of [`lookup_settled`].
+pub(crate) const LOOKUP_ROUNDS: u32 = 100;
+
+/// `look`, one lookup in a directory that is locked, made again for as long as
+/// [`lookup_parent`] finds that another thread moved or removed the directory, or a directory
+/// in it, during one. A round that does not sleep, the parent being in memory and unlocked, is
+/// the last, and so is the one after the directory's removal: it has no `..` then. Processes
+/// that move the directory in every sleep do not hold the caller here for ever either: after
+/// [`LOOKUP_ROUNDS`] of them the answer is `ENOENT`, as if the directory had gone. It is not
+/// `ERESTART`, which the callers of `namei` do not all pass on: sendto(2) of a datagram answers
+/// success then, with nothing sent.
+pub(crate) fn lookup_settled<'p, G: ProcGlue>(
+    cnp: &mut Componentname<'p, G>,
+    mut look: impl FnMut(&mut Componentname<'p, G>) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    for _ in 0..LOOKUP_ROUNDS {
+        match look(cnp) {
+            Err(Errno::ERESTART) => {}
+            done => return done,
+        }
+    }
+    Err(Errno::ENOENT)
 }
 
 /// Locks `dvp`, the directory of a lookup that let go of it to wait for `vp`, which it found
@@ -1580,6 +1640,76 @@ mod tests {
                 vrele(vp);
             }
         }
+    }
+
+    /// A directory that another thread moves while its parent is waited for: the parent found is
+    /// given back and the lookup made again with the directory locked as at first, as often as
+    /// that happens and [`LOOKUP_ROUNDS`] times at most.
+    #[test]
+    fn dot_dot_of_a_directory_that_moved_is_looked_up_again() {
+        let (_g, p) = test_thread();
+        let mp = crate::fs::init::rootvnode::<G>()
+            .and_then(Vnode::mount)
+            .unwrap();
+        let dvp = testfs::vget_node(mp, C).unwrap();
+        let before = usecounts();
+        for both in [false, true] {
+            // Moved in the first `moves` rounds.
+            for moves in [0, 1, 3, LOOKUP_ROUNDS - 1, LOOKUP_ROUNDS, u32::MAX] {
+                let flags = ISDOTDOT | ISLASTCN | if both { LOCKPARENT } else { 0 };
+                let mut cnp = Componentname::new(LOOKUP, flags, p, Cred::real(p.ucred()));
+                let (mut rounds, mut found) = (0, None);
+                let done = lookup_settled(&mut cnp, |cnp| {
+                    assert_ne!(vop_islocked(dvp), 0, "a round begins with it locked");
+                    assert_eq!(cnp.cn_flags & PDIRUNLOCK, 0);
+                    assert_eq!(
+                        usecounts(),
+                        before,
+                        "what the last round found is given back"
+                    );
+                    rounds += 1;
+                    found = Some(lookup_parent(dvp, cnp, both, || {
+                        assert_eq!(vop_islocked(dvp), 0);
+                        if rounds <= moves {
+                            crate::fs::cache::cache_purge(dvp);
+                        }
+                        testfs::vget_node(mp, A)
+                    })?);
+                    Ok(())
+                });
+                assert_eq!(rounds, moves.saturating_add(1).min(LOOKUP_ROUNDS));
+                if moves >= LOOKUP_ROUNDS {
+                    assert_eq!((done, found.is_none()), (Err(Errno::ENOENT), true));
+                    continue;
+                }
+                done.unwrap();
+                let vp = found.unwrap();
+                assert_eq!(idx(vp), A);
+                assert_ne!(vop_islocked(vp), 0);
+                assert_eq!(cnp.cn_flags & PDIRUNLOCK == 0, both);
+                assert_eq!(vop_islocked(dvp) != 0, both);
+                vput(vp);
+                if !both {
+                    vn_lock(dvp, LK_EXCLUSIVE).unwrap();
+                }
+            }
+            // An error of the parent's is no answer either when the number was an old one.
+            let mut cnp = Componentname::new(LOOKUP, ISDOTDOT, p, Cred::real(p.ucred()));
+            for (moved, answer) in [(false, Errno::EIO), (true, Errno::ERESTART)] {
+                let got = lookup_parent(dvp, &mut cnp, both, || {
+                    if moved {
+                        crate::fs::cache::cache_purge(dvp);
+                    }
+                    Err(Errno::EIO)
+                });
+                assert_eq!(got.err(), Some(answer));
+                assert_ne!(vop_islocked(dvp), 0);
+                assert_eq!(cnp.cn_flags & PDIRUNLOCK, 0);
+            }
+            assert_eq!(usecounts(), before);
+        }
+        vput(dvp);
+        assert!(!any_locked());
     }
 
     /// The names a rename looks up again are the ones it holds: both vnodes of each side

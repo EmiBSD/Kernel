@@ -85,6 +85,9 @@
 //!   references are balanced on every return; the C's are not when a lookup fails. The new
 //!   parent's link count is taken back when its write fails, as `ufs_rename` does and the C
 //!   here does not.
+//! - A directory that is moved, replaced or removed is purged from the name cache itself with the
+//!   directory that it leaves still locked, for a lookup of its `..` that waits for that one; the
+//!   C purges a removed one alone, and after it let go (docs/OPENBSD_BUGS.md, row 1060).
 //! - `ext2fs_setattr` keeps the C's precedence in the flags it sets: `SF_APPEND` sets
 //!   `EXT2_APPEND` only, otherwise `SF_IMMUTABLE` sets `EXT2_IMMUTABLE`.
 //! - The inode's in-core dinode (`i_e2din`) is freed with the inode's last handle, not at
@@ -1010,6 +1013,7 @@ fn rename_enter<G: ProcGlue>(
             return Err(Errno::ENOTDIR);
         }
         cache_purge(tdvp);
+        cache_purge(tvp); // a lookup of its `..` that waits for tdvp is told
     } else if doingdirectory {
         return Err(Errno::EISDIR);
     }
@@ -1057,6 +1061,7 @@ fn rename_unlink<G: ProcGlue>(
                 dp.set_flag(IN_CHANGE);
                 rename_dotdot(ip, newparent, fcnp.cn_cred);
                 cache_purge(fdvp);
+                cache_purge(fvp); // and one of its `..` that waits for fdvp
             }
             let done = ext2fs_dirremove(fdvp, fcnp);
             if done.is_ok() {
@@ -1302,6 +1307,7 @@ pub fn ext2fs_rmdir<G: ProcGlue>(
         nlink_add(&dp, -1);
         dp.set_flag(IN_CHANGE);
         cache_purge(dvp);
+        cache_purge(vp); // before dvp is let go: a lookup of `..` waits for it
         drop(dp);
         vput(dvp);
         a_dvp = None;
@@ -1311,9 +1317,7 @@ pub fn ext2fs_rmdir<G: ProcGlue>(
         // the parent directory, but there may be other hard links so decrement by 2 and
         // worry about them later.
         nlink_add(&ip, -2);
-        let error = ext2fs_truncate(&ip, 0, IO_SYNC, cnp.cn_cred);
-        cache_purge(ip.itov());
-        error
+        ext2fs_truncate(&ip, 0, IO_SYNC, cnp.cn_cred)
     };
     // out:
     drop(ip);

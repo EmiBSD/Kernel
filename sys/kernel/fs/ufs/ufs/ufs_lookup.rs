@@ -76,12 +76,15 @@
 //!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
 //!   (docs/OPENBSD_BUGS.md, row 1019).
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
-//!   directory unlocked ([`lookup_dotdot`]), as every other lookup of `..` does; the C locks
+//!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
 //!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
 //!   with the name, neither is waited for with the other held
 //!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
 //!   the parent held, and a rename may have put the first above the second (row 1059).
+//! - A lookup of `..` whose directory is moved or removed by another thread while it waits for the
+//!   parent is made again ([`lookup_settled`]); the C goes on with the parent it read (row 1060).
+//!   A directory with no name left that could not be emptied has no parent (`ENOENT`).
 //!
 //! ## Redesign
 //! - LZ's `ufs_lookup(&mut VopLookupArgs)` over `bsd`'s vnode and `VOP_*` adapters -> the
@@ -129,7 +132,7 @@ use crate::file::uio::UioRw;
 use crate::fs::bio::{bdwrite, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
-use crate::fs::lookup::{DotdotGuard, lookup_dotdot};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
@@ -233,6 +236,16 @@ fn token(bp: IoBuf, what: &str) -> BufRef {
 ///   allow rewrite; if not at end, add name to cache; if at end and neither creating nor
 ///   deleting, add name to cache
 pub fn ufs_lookup<G: ProcGlue>(
+    vdp: &'static Vnode<G>,
+    vpp: &mut Option<&'static Vnode<G>>,
+    cnp: &mut Componentname<'_, G>,
+) -> Result<(), Errno> {
+    lookup_settled(cnp, |cnp| lookup_round(vdp, vpp, cnp))
+}
+
+/// One round of [`ufs_lookup`]: `ERESTART` when the directory was moved or removed while
+/// the round waited for the parent.
+fn lookup_round<G: ProcGlue>(
     vdp: &'static Vnode<G>,
     vpp: &mut Option<&'static Vnode<G>>,
     cnp: &mut Componentname<'_, G>,
@@ -542,6 +555,10 @@ pub fn ufs_lookup<G: ProcGlue>(
     if let Some(b) = bp {
         brelse(b);
     }
+    // A directory with no name left has no parent, though it could not be emptied.
+    if flags & ISDOTDOT != 0 && dp.i_effnlink.get() == 0 {
+        return Err(Errno::ENOENT);
+    }
 
     // Found component in pathname. If the final component of path name, save information in
     // the cache as to where the entry was found.
@@ -570,7 +587,7 @@ pub fn ufs_lookup<G: ProcGlue>(
         }
         let ino = u64::from(dp.i_ino.get());
         let tdp = if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
+            lookup_parent(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
         } else {
             VFS_VGET(vmount(vdp), ino)?
         };
@@ -597,7 +614,7 @@ pub fn ufs_lookup<G: ProcGlue>(
         }
         let ino = u64::from(dp.i_ino.get());
         let tdp = if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
+            lookup_parent(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
         } else {
             VFS_VGET(vmount(vdp), ino)?
         };
@@ -627,7 +644,7 @@ pub fn ufs_lookup<G: ProcGlue>(
         let ino = u64::from(dp.i_ino.get());
         let both = lockparent && flags & ISLASTCN != 0;
         // race to get the inode
-        let tdp = lookup_dotdot(vdp, cnp, both, || VFS_VGET(vmount(vdp), ino))?;
+        let tdp = lookup_parent(vdp, cnp, both, || VFS_VGET(vmount(vdp), ino))?;
         *vpp = Some(tdp);
     } else if dp.i_number == dp.i_ino.get() {
         vref(vdp); // we want ourself, ie "."

@@ -2642,7 +2642,7 @@ pub(crate) mod races {
         fn outcomes(&self, by: P, make: &[Call], rename: Call, other: &[Call]) -> BTreeSet<String> {
             let mut all = BTreeSet::new();
             // A `..` is found by the name cache or by the file system, each with locks of its own.
-            for cold in [false] {
+            for cold in [false, true] {
                 if cold && !rename.goes_up() {
                     break;
                 }
@@ -2671,7 +2671,9 @@ pub(crate) mod races {
         rename: Call,
         /// The other process's calls.
         other: &'static [Call],
-        /// The outcomes, in order.
+        /// The outcomes, in order. One with a `?` before it is not every file system's: of one
+        /// that finds the source again where another looks its path up again, or msdosfs's
+        /// refusal of the root (`EROFS`).
         ends: &'static [&'static str],
     }
 
@@ -2829,14 +2831,23 @@ pub(crate) mod races {
             make: &[Mkdir("/d"), Mkdir("/d/e")],
             rename: Rmdir("/d/e/.."),
             other: &[Rename("/d/e", "/x")],
-            ends: &["ENOENT ok: d=d x=d/e", "refused ok: d=d x=d/e"],
+            ends: &[
+                "EBUSY ok: d=d x=d/e",
+                "ENOENT ok: d=d x=d/e",
+                "?EROFS ok: d=d x=d/e",
+                "refused ok: d=d x=d/e",
+            ],
         },
         // The parent is below the directory by then (row 1059).
         Case {
             make: &[Mkdir("/d"), Mkdir("/d/e")],
             rename: Rename("/d/e/..", "/y"),
             other: &[Rename("/d/e", "/x"), Rename("/d", "/x/d")],
-            ends: &["EINVAL ok ok: x/d=d x=d/e", "ENOENT ok ok: x/d=d x=d/e"],
+            ends: &[
+                "EINVAL ok ok: x/d=d x=d/e",
+                "ENOENT ok ok: x/d=d x=d/e",
+                "?EROFS ok ok: x/d=d x=d/e",
+            ],
         },
         Case {
             make: &[Mkdir("/a"), Mkdir("/d"), Mkdir("/d/e")],
@@ -2845,6 +2856,7 @@ pub(crate) mod races {
             ends: &[
                 "EINVAL ok ok: a=a x/d=d x=d/e",
                 "ENOENT ok ok: a=a x/d=d x=d/e",
+                "?EROFS ok ok: a=a x/d=d x=d/e",
             ],
         },
         // The same for a name to make, whose `..` is there already (row 1059).
@@ -2854,13 +2866,37 @@ pub(crate) mod races {
             other: &[Rename("/d/e", "/x"), Rename("/d", "/x/d")],
             ends: &["EEXIST ok ok: x/d=d x=d/e", "ENOENT ok ok: x/d=d x=d/e"],
         },
-        // The same on the way to a name: the parent has no name left, but its number is not free
-        // while someone (here the test) has it.
+        // On the way to a name the parent alone is locked, and when it is not the directory's any
+        // more the lookup is made again; the name cache never has the old one (row 1060).
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Create("/d/e/../f"),
+            other: &[Rename("/d/e", "/x")],
+            ends: &[
+                "ENOENT ok: d=d x=d/e",
+                "ok ok: d/f=new d=d x=d/e",
+                "ok ok: d=d f=new x=d/e",
+            ],
+        },
+        // Both gone: the parent has no name left, but its number is not free while someone (here
+        // the test) has it; on msdosfs its clusters are, and no name goes there (row 1060).
         Case {
             make: &[Mkdir("/d"), Mkdir("/d/e")],
             rename: Create("/d/e/../f"),
             other: &[Rmdir("/d/e"), Rmdir("/d")],
             ends: &["ENOENT ok ok:", "ok ok refused: d/f=new d=d"],
+        },
+        // The same when the directory was not removed but replaced (row 1060). What replaced it
+        // may be the one whose `..` is looked up, by then of the root.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/t"), Mkdir("/s")],
+            rename: Create("/d/t/../f"),
+            other: &[Rename("/s", "/d/t"), Rename("/d/t", "/x"), Rmdir("/d")],
+            ends: &[
+                "ENOENT ok ok ok: x=s",
+                "ok ok ok ok: f=new x=s",
+                "ok ok ok refused: d/f=new d=d x=s",
+            ],
         },
         // The names that cannot be renamed.
         Case {
@@ -3005,7 +3041,9 @@ pub(crate) mod races {
             let user = c.other.iter().any(|c| matches!(c, Chmod(..)));
             let by = if user { w.user } else { w.p };
             let got = w.outcomes(by, c.make, c.rename, c.other);
-            let ends: BTreeSet<String> = c.ends.iter().map(ToString::to_string).collect();
+            // Those of `every` file system, and the others' too.
+            let own = c.ends.iter().filter(|e| !(every && e.starts_with('?')));
+            let ends: BTreeSet<String> = own.map(|e| e.trim_start_matches('?').into()).collect();
             if !got.is_subset(&ends) || (every && got != ends) {
                 wrong.push(format!(
                     "{:?} against {:?}\n   got {got:#?}\n  want {ends:#?}",
