@@ -879,3 +879,5 @@ metadata:
 - `git apply --cached --unidiff-zero` with some hunks of a `git diff -U0` puts insert-only hunks on the wrong line and says nothing: to split a working tree into commits, write the hunks by their old line numbers from the end, read the diff of each `git write-tree`, and check that the last one equals the working tree (hardening R).
 - To split a finished, tested tree into commits: save the files, `git checkout`, then copy back file by file (and register rows one by one with a script that takes rows from the saved OPENBSD_BUGS.md); end by `diff -r` against the saved tree before throwing it away.
 - `cargo clippy -p kernel --no-deps --features <fs>` (50 s) shows only the library's lints; with `--tests` main itself has hundreds, so read only the lines of your files.
+- A waiter with `pgrep -f <script path>` finds itself and never ends: wait for the pid, or for a line in the output file.
+- Mutants of many checks at once: a script that wraps each condition as `(cond && !testutil::mutant(N))`, one build, then a run per `MUT=N` with three processes; never commit the switches (`git checkout -- sys` as soon as the binary is copied).
