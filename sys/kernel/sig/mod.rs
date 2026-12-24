@@ -2600,6 +2600,12 @@ mod tests {
         );
     }
 
+    /// `sigcantmask` (signalvar.h:89): `sigmask(SIGKILL) | sigmask(SIGSTOP)`, no other.
+    #[test]
+    fn the_cant_mask_set_is_kill_and_stop() {
+        assert_eq!(sigcantmask(), 0x1_0100);
+    }
+
     #[test]
     fn siginit_ignores_what_is_ignored_by_default_but_sigcont() {
         let w = world(5);
