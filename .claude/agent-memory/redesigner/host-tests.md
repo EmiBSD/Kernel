@@ -808,3 +808,4 @@ metadata:
 - `kassert!` is not evaluated without `diagnostic`: a mutant that only a KASSERT sees survives the plain build; run it with `--features diagnostic` before calling the test weak. (N9.0.3)
 - A mutant "killed" while the unmutated run of the same test is red proves nothing: gate the round on the clean run, and read each kill's panic message for the case it names. (N9.0.3)
 - `testinet::iface(name, addr)` makes an IPv4 address ours: bind(2) to one that no interface has is EADDRNOTAVAIL before any port rule is asked. (N9.0.3)
+- `kernel::time::clockintr::tests::interrupt(n, slot, func, &frame)` runs a clock callback as the interrupt it is; pick a queue number from 200 that no other test has. A busy host can be more than a period late: retry the first pass, never assert its count. (N9.5)

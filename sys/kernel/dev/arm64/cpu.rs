@@ -132,11 +132,10 @@
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
-//!   (`ci_schedstate`, `ci_curpm`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
+//!   (`ci_curpm`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
 //!   application processor's is `bsd`'s `malloc`, reached through
-//!   `ProcGlue::cpu_info_alloc`, and its scheduler's clocks and idle thread through
-//!   `ProcGlue::md_sched_init_cpu`, so the driver is generic over the glue
-//!   ([`CpuDriver<G>`], scaffolding until N8/N9).
+//!   `ProcGlue::cpu_info_alloc`, so the driver is generic over the glue
+//!   ([`CpuDriver<G>`], scaffolding until N9).
 //! - `ci_flush_bp` (a per-CPU function pointer the identification assigns, PSCI's
 //!   `psci_flush_bp` rewrites on its first call, and every trap from user mode calls) ->
 //!   [`FlushBp`], one byte of the record and a `match` ([`flush_bp`], called by the kernel's
@@ -2276,7 +2275,7 @@ fn cpu_attach_secondary<G: ProcGlue>(
 
     crate::time::clockintr::clockqueue_init(n, false);
     // sched_init_cpu(ci): the CPU's run queues, clock interrupts and idle thread.
-    G::md_sched_init_cpu(n);
+    crate::sched::sched_init_cpu::<G>(n);
     if cpu_start_secondary::<G>(core, spinup_method, spinup_data, kstack) {
         c.set_flags(CPUF_IDENTIFY);
         event_publish();
@@ -2531,7 +2530,7 @@ pub fn cpu_init_secondary<G: ProcGlue>(n: usize) -> ! {
 
     // Re-create the switchframe for this CPUs idle process: `sched_kthreads_create` forked
     // it before the boot CPU set CPUF_GO, and it never exits. The frames are
-    // `hal::cpu::thread`'s (N4.5a): `sched_idle` with the CPU's word (`idle_arg`, never 0).
+    // `hal::cpu::thread`'s (N4.5a): `sched_idle` with the CPU's number.
     let (start, arg) = crate::proc::fork::Start::Idle(n).words(0);
     let restarted = crate::sched::with_idleproc::<G, _>(n, |h, p| {
         hal::cpu::thread::thread_restart(h, p, start, arg);

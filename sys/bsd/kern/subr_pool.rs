@@ -820,7 +820,7 @@ pub fn pool_get(pp: &Pool, flags: i32) -> Option<NonNull<u8>> {
     pl_leave(pp, &pp.pr_lock);
 
     if (slowdown != 0 || POOL_DEBUG.load(Ordering::Relaxed) == 2) && flags & PR_WAITOK != 0 {
-        crate::kern::sched_bsd::r#yield();
+        kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
     }
 
     let v = match v {
@@ -2252,7 +2252,7 @@ pub fn pool_cache_pool_info(pp: &Pool, pi: &mut KinfoPool) {
         loop {
             let mut r#gen = pc.pc_gen.load(Ordering::Acquire);
             while r#gen & 1 != 0 {
-                crate::kern::sched_bsd::r#yield();
+                kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
                 r#gen = pc.pc_gen.load(Ordering::Acquire);
             }
 
@@ -2335,7 +2335,7 @@ pub fn pool_cache_cpus_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Resu
         loop {
             let mut r#gen = pc.pc_gen.load(Ordering::Acquire);
             while r#gen & 1 != 0 {
-                crate::kern::sched_bsd::r#yield();
+                kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
                 r#gen = pc.pc_gen.load(Ordering::Acquire);
             }
 

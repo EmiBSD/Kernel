@@ -105,7 +105,6 @@
 
 use crate::arch::arm64::include::cpu::{CpuInfo, curcpu};
 use crate::arch::arm64::include::intr::IPL_NONE;
-use crate::kern::kern_sched::cpu_number_of;
 use crate::kern::subr_prf::{panic, splassert_fail};
 use kernel::dev::arm64::intr as core_intr;
 
@@ -192,7 +191,7 @@ pub fn arm_splassert_check(wantipl: i32, func: &str) {
 #[cfg(feature = "multiprocessor")]
 pub fn arm_send_ipi(ci: &CpuInfo, id: i32) {
     match core_intr::intr_send_ipi_func() {
-        Some(f) => f(cpu_number_of(ci), id),
+        Some(f) => f(ci.ci_cpuid.get() as usize, id),
         None => arm_no_send_ipi(ci, id),
     }
 }

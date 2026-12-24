@@ -1886,7 +1886,7 @@ notes = "N8.9b: fpu_drop gone with its last caller (setregs, hal::cpu::trap::set
 rust = "sys/bsd/arch/arm64/arm64/intr.rs"
 lz = ["sys/arch/arm64/arm64/intr.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/dev/arm64/acpi_machdep.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/sched/mod.rs"]
 notes = "N7.14a: the establish half goes with its last callers (machine::fdt's legacy fdt_intr_*, include/fdt.rs, the PCI edge): raw, NativeIntrHandle, handle, alloc, new_handle, the arm_intr_establish_fdt* family, arm_intr_disestablish_fdt, arm_intr_enable/disable/route, intr_barrier, intr_set_wakeup and the re-exports of the kernel's functions; the spl half and arm_send_ipi stay (N9); N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
@@ -11544,7 +11544,7 @@ reason = "no caller in the C outside kern_lock.c nor here: every producer of a p
 rust = "sys/bsd/kern/kern_malloc.rs"
 lz = ["sys/kern/kern_malloc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs"]
+adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs", "sys/kernel/sched/mod.rs"]
 notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out as their image; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
 
 [[module]]
@@ -11814,96 +11814,6 @@ status = "adapted"
 adapted_by = ["sys/hal/cpu/curcpu.rs"]
 
 [[module]]
-rust = "sys/bsd/kern/kern_sched.rs"
-lz = ["sys/kern/kern_sched.rs"]
-status = "redesigned"
-notes = "N9.5: hw.smt and hw.blockcpu left for kernel::sched; N4.5a: the 0-unsafe adapter of kernel::sched's run-queue half, for callers that name a CPU by its cpu_info: sched_init_cpu (kernel::sched's state, then the four clockintr binds, the SMR queue and the idle thread's deferred creation), sched_kthreads_create (fork1 FORK_IDLE with the CPU's word, its number plus one, never NULL), sched_idle, sched_exit, sched_toidle, setrunqueue/remrunqueue with the caller's hold, sched_choosecpu_fork (a number), pegging, the barrier, the secondary CPUs, hw.ncpuonline, hw.smt, hw.blockcpu; CPU_INFOS (OnceStatic, by number) replaces cpuset_infos and its unsafe impl Sync; N7.2c c2: the ci_cputype deviation names arm64's classification (the kernel's cpu_classify, reported through Machine::ci_cputype)"
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::SCHED_IDLE_CPUS"
-native = ["sys/kernel/sched/mod.rs::SchedTables"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::SCHED_QUEUED_CPUS"
-native = ["sys/kernel/sched/mod.rs::SchedTables"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::SCHED_ALL_CPUS"
-native = ["sys/kernel/sched/mod.rs::SchedTables"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::idleproc"
-native = ["sys/kernel/sched/mod.rs::idle_next"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::SchedBarrierState"
-native = ["sys/kernel/sched/mod.rs::BARRIER_DONE"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::CpusetInfos"
-native = ["CPU_INFOS"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::CPUSET_INFOS"
-native = ["CPU_INFOS"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_init_cpu"
-native = ["sched_init_cpu"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_add"
-native = ["sys/kernel/sched/mod.rs::Cpuset::add"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_del"
-native = ["sys/kernel/sched/mod.rs::Cpuset::del"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_isset"
-native = ["sys/kernel/sched/mod.rs::Cpuset::isset"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_copy"
-native = ["sys/kernel/sched/mod.rs::Cpuset::copy"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_words"
-native = ["sys/kernel/sched/mod.rs::Cpuset"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_first"
-native = ["sys/kernel/sched/mod.rs::Cpuset::first"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_intersection"
-native = ["sys/kernel/sched/mod.rs::Cpuset::intersection"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_complement"
-native = ["sys/kernel/sched/mod.rs::Cpuset::complement"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_sched.rs::cpuset_cardinality"
-native = ["sys/kernel/sched/mod.rs::Cpuset::cardinality"]
-kind = "renamed"
-
-[[module]]
 rust = "sys/bsd/kern/kern_sig.rs"
 lz = ["sys/kern/kern_sig.rs"]
 status = "redesigned"
@@ -11917,7 +11827,7 @@ notes = "N4.5c: bsd's names over hal::cpu::softintr (softintr_init checks the qu
 
 [[module]]
 rust = "sys/bsd/kern/kern_subr.rs"
-adapted_by = ["sys/hal/arch/arm64/copy.rs", "sys/kernel/file/mod.rs"]
+adapted_by = ["sys/hal/arch/arm64/copy.rs", "sys/kernel/file/mod.rs", "sys/kernel/sched/mod.rs"]
 lz = ["sys/kern/kern_subr.rs"]
 status = "adapted"
 notes = "M5: hashinit (returns the table as a slice) and hashfree; the hooks (hook_establish/disestablish, dohooks) wait for their first user; M7b (kern_descrip.c): uiomove (the kernel buffer as a slice; UIO_SYSSPACE through kcopy) and ureadc; PMAP_CHECK_COPYIN not configured; host tests; N4.8b review: kcopy_take, called first by hal_bridges_register before any kernel or ABI code runs, holds hal's one KcopyToken in KCOPY (panic when another took it); kcopy_token reads it; N8: its own body changed too: uiomove's and ureadc's sums of uio_offset wrap, as the C's off_t"
@@ -11982,33 +11892,6 @@ adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel
 notes = "N8.9c: sys_pledge, row 108 over kernel::proc::pledge::sys_pledge; M2: reboot() and rebooting; the curproc KASSERT returns with M5, stop_periodic_resettodr reported unported; sys_reboot, __stack_smash_handler, scdebug_*, sys_sysctl come with their subsystems; M8: sys_reboot (suser, then reboot); M8: reboot calls stop_periodic_resettodr; M8: scdebug_call/scdebug_ret and scdebug (option SYSCALL_DEBUG, feature syscall_debug), called from mi_syscall/mi_syscall_return; M11a: sys_reboot calls sched_stop_secondary_cpus with MULTIPROCESSOR; M13: do_powerdown, powerdown_task and powerbutton_event (acpi(4)'s power button; SUSPEND's resuming() is false while subr_suspend.c is not ported); N4.8a: rebooting and reboot() are kernel::base::reboot's; N7.12b: M13's do_powerdown, powerdown_task and powerbutton_event are kernel::base::reboot's, and powerbutton_event here is a one-line call of the kernel's over BsdProcGlue for acpi(4); lz-sync 0925b8a94390: sys_sysarch, sysarch(2)'s sysent row, a forward to kernel::proc::sysarch (with its two tests: the row's shape and answer, the real pledge_fail under \"error\")"
 
 [[module]]
-rust = "sys/bsd/kern/sched_bsd.rs"
-lz = ["sys/kern/sched_bsd.rs"]
-status = "redesigned"
-notes = "N4.5a: the 0-unsafe adapter of kernel::sched's 4.4BSD half: SCHED_LOCK()/SCHED_UNLOCK() as hal::cpu::thread's hold (sched_lock returns it, sched_unlock consumes it), the asserts, roundrobin with the clockintr signature, yield, preempt, mi_switch(hold), setrunnable/setpriority with the hold, schedclock (the CPU's spinning), scheduler_start, averunnable as struct loadavg, the CPU's scheduler state by number (sched_cpu, curcpu_schedflags); CPU_SETPERF stays (acpicpu). Before: M5-a: roundrobin_period, sched_lock with SCHED_LOCK_INIT, roundrobin; the load average, schedcpu, decay_aftersleep, yield, mi_switch, setrunnable, schedclock and the rest arrive with struct proc (M5-b); M5-b2: SCHED_LOCK/UNLOCK/ASSERT_*, cexp/averunnable/update_loadavg (atomics), ccpu/schedcpu, decay_aftersleep, yield (r#yield), preempt, mi_switch (smr_idle and the kernel lock not here), setrunnable, setpriority, schedclock, scheduler_start; the CPU throttling (cpu_setperf, perflevel, setperf_auto, sysctl_hw*) is M7; M11a: mi_switch calls smr_idle and, with MULTIPROCESSOR, drops every kernel lock hold around cpu_switchto (__mp_release_all/__mp_acquire_count); M16e: cpu_setperf (a StaticCell, installed by acpicpu; its callers hw.setperf and perfpolicy are not ported)"
-
-[[module.fn]]
-lz = "sys/kern/sched_bsd.rs::SCHED_LOCK"
-native = ["sys/hal/cpu/thread.rs::SCHED_LOCK"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/kern/sched_bsd.rs::Averunnable"
-native = ["sys/kernel/sched/mod.rs::AVERUNNABLE"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/sched_bsd.rs::sched_lock_init"
-native = []
-kind = "dropped"
-reason = "hal::cpu::thread::SCHED_LOCK is a static made at IPL_SCHED: SCHED_LOCK_INIT() has nothing left to do, and main no longer calls it"
-
-[[module.fn]]
-lz = "sys/kern/sched_bsd.rs::current"
-native = ["sys/kernel/sched/mod.rs::with_curproc"]
-kind = "renamed"
-
-[[module]]
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
@@ -12024,13 +11907,14 @@ notes = "N4.7a: the adapter of kernel::base::log (0 unsafe, forbid): init_static
 [[module]]
 rust = "sys/bsd/kern/subr_percpu.rs"
 lz = ["sys/kern/subr_percpu.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/sched/mod.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/lib/sysdefs/base/pool.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/lib/sysdefs/base/pool.rs", "sys/kernel/sched/mod.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign; N8.7: pool_walk and its types are gone, the nfs client's ddb printers walk its own lists (kernel::fs::nfs::nfs_debug)"
 
 [[module]]
@@ -21399,13 +21283,6 @@ lz = ["sys/sys/rwlock.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/sys/sched.rs"
-lz = ["sys/sys/sched.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/ds/list.rs", "sys/kernel/sched/mod.rs", "sys/kernel/time/clockintr.rs", "sys/hal/sync/smr.rs", "sys/lib/sysdefs/proc/sched.rs"]
-notes = "N9.5: spc_runtime left for kernel::sched::SchedCpu; N4.8a: spc_itimer/profclock/roundrobin/statclock are the CPU's slots of kernel::time::clockintr"
-
-[[module]]
 rust = "sys/lib/sysdefs/proc/sched.rs"
 lz = ["sys/sys/sched.rs"]
 status = "redesigned"
@@ -26937,6 +26814,10 @@ lz = "sys/sys/proc.rs::Pinsyscall::new"
 native = []
 kind = "dropped"
 reason = "PinTable::NONE, the constant of no table (the words of LZ's struct became an owned MArray in a ReadMostly cell)"
+[[module.fn]]
+lz = "sys/sys/proc.rs::Proc::cpu"
+native = ["sys/kernel/sched/mod.rs::thread_cpu"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/proc/fork.rs"
@@ -27944,7 +27825,7 @@ rust = "sys/kernel/sched/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_synch.rs", "sys/kern/kern_sched.rs", "sys/kern/sched_bsd.rs", "sys/sys/sched.rs", "sys/kern/kern_exit.rs", "sys/kern/kern_fork.rs"]
 status = "redesigned"
-notes = "N9.5: the CPU's answers by number (cpu_is_primary, cpu_is_running, cputype, cpu_unidle, need_resched, the idle loop's masking), the optional clocks' start and stop and exit2's accounting, no longer hooks of ProcGlue; N9.5: spc_cp_time with its lock and spc_schedticks are SchedCpu's (charge_state, cp_time, schedtick), hw.smt and hw.blockcpu whole; N9.5: spc_runtime is SchedCpu's (one word), tuagg_add_runtime and clock_gettime(2)'s running part (slice_so_far) read it; N4.5a: the scheduler over hal::cpu::thread: the sleep queues and tsleep/wakeup (sleep_setup, sleep_finish with p_sleep_to a kernel Timeout named by tid, endtsleep, unsleep, wakeup_n, wakeup_proc), the run queues and CPU choice (setrunqueue, remrunqueue, sched_chooseproc returning a Next, sched_choosecpu(_fork), sched_steal_proc, the cost), mi_switch (hold by value, dropped after the switch), trampoline_mi, the idle loop and the dead threads (sched_idle, sched_exit, sched_toidle, exit2, reaper_next under deadproc_mutex), the 4.4BSD priorities and load average (setpriority, decay_aftersleep, schedcpu, update_loadavg, roundrobin, schedclock, yield, preempt, sched_yield), pegging and barriers, the CPU sets by number, and KernelSleep (hal::sync::sleep::Sleep over it). Queues are PinLists bound to SCHED_LOCK, moved in two phases; per-CPU SchedCpu allocated at sched_init_cpu; what is still bsd's through ProcGlue's scheduler hooks. Tests over hal's host switch double. bsd runs on it since the switch-over (N4.5a a5, e38bed36); exit2 and the deadproc queue and lock (kern_exit.c) and proc_trampoline_mi (kern_fork.c) are its too; N7.boot9 (U26, the user, 2026-11-28): sched_barrier returns at once past caring (hal::cpu::past_caring: db_active or panicstr), a recorded deviation from kern_sched.c, so ddb's boot crash from a secondary CPU does not wait for the frozen primary (barrier_needed, host-tested)"
+notes = "N9.5: sched_init_cpu whole (sched_cpu_join its run queues, the four clock interrupts, sched_kthreads_create through the deferred threads), roundrobin a clock interrupt of its own; bsd's three adapters (kern_sched, sched_bsd, sys/sched) gone; N9.5: the CPU's answers by number (cpu_is_primary, cpu_is_running, cputype, cpu_unidle, need_resched, the idle loop's masking), the optional clocks' start and stop and exit2's accounting, no longer hooks of ProcGlue; N9.5: spc_cp_time with its lock and spc_schedticks are SchedCpu's (charge_state, cp_time, schedtick), hw.smt and hw.blockcpu whole; N9.5: spc_runtime is SchedCpu's (one word), tuagg_add_runtime and clock_gettime(2)'s running part (slice_so_far) read it; N4.5a: the scheduler over hal::cpu::thread: the sleep queues and tsleep/wakeup (sleep_setup, sleep_finish with p_sleep_to a kernel Timeout named by tid, endtsleep, unsleep, wakeup_n, wakeup_proc), the run queues and CPU choice (setrunqueue, remrunqueue, sched_chooseproc returning a Next, sched_choosecpu(_fork), sched_steal_proc, the cost), mi_switch (hold by value, dropped after the switch), trampoline_mi, the idle loop and the dead threads (sched_idle, sched_exit, sched_toidle, exit2, reaper_next under deadproc_mutex), the 4.4BSD priorities and load average (setpriority, decay_aftersleep, schedcpu, update_loadavg, roundrobin, schedclock, yield, preempt, sched_yield), pegging and barriers, the CPU sets by number, and KernelSleep (hal::sync::sleep::Sleep over it). Queues are PinLists bound to SCHED_LOCK, moved in two phases; per-CPU SchedCpu allocated at sched_init_cpu; what is still bsd's through ProcGlue's scheduler hooks. Tests over hal's host switch double. bsd runs on it since the switch-over (N4.5a a5, e38bed36); exit2 and the deadproc queue and lock (kern_exit.c) and proc_trampoline_mi (kern_fork.c) are its too; N7.boot9 (U26, the user, 2026-11-28): sched_barrier returns at once past caring (hal::cpu::past_caring: db_active or panicstr), a recorded deviation from kern_sched.c, so ddb's boot crash from a secondary CPU does not wait for the frozen primary (barrier_needed, host-tested)"
 
 [[module.fn]]
 lz = "sys/kern/kern_exit.rs::exit2"
@@ -27976,6 +27857,157 @@ reason = "MTX_NOWITNESS, kept by LZ for the record: WITNESS is not configured, a
 lz = "sys/kern/kern_fork.rs::proc_trampoline_mi"
 native = ["trampoline_mi"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::SCHED_IDLE_CPUS"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::SCHED_QUEUED_CPUS"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::SCHED_ALL_CPUS"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::idleproc"
+native = ["idle_next"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::SchedBarrierState"
+native = ["BARRIER_DONE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::CpusetInfos"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::CPUSET_INFOS"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_init_cpu"
+native = ["sched_init_cpu"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_add"
+native = ["Cpuset::add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_del"
+native = ["Cpuset::del"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_isset"
+native = ["Cpuset::isset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_copy"
+native = ["Cpuset::copy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_words"
+native = ["Cpuset"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_first"
+native = ["Cpuset::first"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_intersection"
+native = ["Cpuset::intersection"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_complement"
+native = ["Cpuset::complement"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::cpuset_cardinality"
+native = ["Cpuset::cardinality"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::SCHED_LOCK"
+native = ["sys/hal/cpu/thread.rs::SCHED_LOCK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::Averunnable"
+native = ["AVERUNNABLE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::sched_lock_init"
+native = []
+kind = "dropped"
+reason = "hal::cpu::thread::SCHED_LOCK is a static made at IPL_SCHED: SCHED_LOCK_INIT() has nothing left to do, and main no longer calls it"
+
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::current"
+native = ["with_curproc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sched.rs::sysctl_hwncpuonline"
+native = ["ncpuonline"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::CPU_SETPERF"
+native = []
+kind = "dropped"
+reason = "cpu_setperf had one writer, the frozen amd64 acpicpu(4), and no caller: hw.setperf and hw.perfpolicy report themselves unported (kernel::base::sysctl), as before; the hook comes with them"
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::roundrobin_period"
+native = ["ROUNDROBIN_PERIOD"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::sched_lock"
+native = ["sys/hal/cpu/thread.rs::sched_lock"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/sched_bsd.rs::sched_unlock"
+native = ["sys/hal/cpu/thread.rs::SchedHold"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/sched.rs::SchedstatePercpu"
+native = ["SchedCpu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/sched.rs::SchedstatePercpu::new"
+native = ["SchedCpu::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/sched.rs::SchedstatePercpu::default"
+native = ["SchedCpu::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/sched.rs::cpu_is_idle"
+native = ["SchedCpu::is_idle"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/sched.rs::scheduler_wait_hook"
+native = ["sys/kernel/proc/exit.rs::proc_finish_wait"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/sched.rs::sched_pause"
+native = ["sched_pause", "sched_pause_preempt"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/sched/futex.rs"

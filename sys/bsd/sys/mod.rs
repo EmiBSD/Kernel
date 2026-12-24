@@ -91,7 +91,6 @@ pub mod refcnt;
 pub mod resource;
 pub mod resourcevar;
 pub mod rwlock;
-pub mod sched;
 pub use ::sysdefs::dev::scsiio;
 pub use sysdefs::file::select;
 #[forbid(unsafe_code)]

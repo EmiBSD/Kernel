@@ -156,8 +156,6 @@ use kernel::proc::{
 };
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
-use crate::machine::Machine;
-use crate::machine::cpu::Cpu;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
 use crate::sys::syscallargs::{
@@ -240,7 +238,7 @@ fn sched_tables() -> &'static kernel::sched::SchedTables<BsdProcGlue> {
         let t: &'static kernel::sched::SchedTables<BsdProcGlue> =
             std::boxed::Box::leak(std::boxed::Box::new(kernel::sched::SchedTables::new()));
         TEST_SCHED.with(|c| c.set(Some(t)));
-        kernel::sched::sched_init_cpu::<BsdProcGlue>(hal::cpu::cpu_number());
+        kernel::sched::sched_cpu_join::<BsdProcGlue>(hal::cpu::cpu_number());
         t
     }
 }
@@ -363,21 +361,6 @@ impl ProcGlue for BsdProcGlue {
 
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
         <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
-    }
-
-    /// `sched_init_cpu(ci)` of CPU `n`'s `cpu_info` (found on `cpu_info_list`: the kernel's
-    /// `cpu_attach` numbered it, attach time only).
-    fn md_sched_init_cpu(n: usize) {
-        let mut found = None;
-        Machine::cpu_info_foreach(&mut |ci| {
-            if Machine::ci_cpuid(ci) as usize == n {
-                found = Some(ci);
-            }
-        });
-        match found {
-            Some(ci) => crate::kern::kern_sched::sched_init_cpu(ci),
-            None => crate::kern::subr_prf::panic(format_args!("sched_init_cpu: no cpu{n}")),
-        }
     }
 
     fn pmap_activate(p: &Proc) {

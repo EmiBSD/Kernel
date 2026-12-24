@@ -78,12 +78,10 @@ use core::ptr::{self, NonNull};
 
 use crate::kassert;
 use crate::kern::kern_malloc::{free, mallocarray};
-use crate::kern::sched_bsd::preempt;
 use crate::kern::subr_prf::panic;
 use crate::machine::copy::{copyin, copyout};
 use crate::sys::errno::Errno;
 use crate::sys::queue::{ListAdapter, ListHead};
-use crate::sys::sched::sched_pause;
 use crate::sys::types::Off;
 use crate::sys::uio::{Uio, UioRw, UioSeg};
 use hal::sync::once::OnceStatic;
@@ -132,7 +130,7 @@ pub fn uiomove(cp: &mut [u8], uio: &mut Uio<'_>) -> Result<(), Errno> {
         let buf = &mut cp[done..done + cnt];
         match uio.uio_segflg {
             UioSeg::UIO_USERSPACE => {
-                sched_pause(preempt);
+                kernel::sched::sched_pause_preempt::<crate::kern::proc_glue::BsdProcGlue>();
                 if uio.uio_rw == UioRw::UIO_READ {
                     copyout(buf, iov.iov_base as usize)?;
                 } else {

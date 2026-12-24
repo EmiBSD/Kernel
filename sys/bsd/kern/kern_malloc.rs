@@ -310,7 +310,7 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
     if flags & M_NOWAIT == 0 {
         crate::kern::subr_xxx::assertwaitok();
         if crate::kern::subr_pool::POOL_DEBUG.load(Ordering::Relaxed) == 2 {
-            crate::kern::sched_bsd::r#yield();
+            kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
         }
     }
 

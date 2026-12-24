@@ -69,8 +69,8 @@
 //! `EXIT_*`, `SINGLE_*` constants) instantiated with `bsd`'s glue (`kern/proc_glue.rs`,
 //! whose members a thread or process dereferences to); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
-//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the three reads of a thread's
-//! words that `bsd` still turns into references (`vmspace()`, `cpu()`, `pcb()`), each LZ's
+//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the two reads of a thread's
+//! words that `bsd` still turns into references (`vmspace()`, `pcb()`), each LZ's
 //! `unsafe` deref, until N4.5's `current()` retires them with `curproc()`'s.
 //!
 //! ## Deviations
@@ -88,7 +88,7 @@ use kernel::vm::map::Vmspace;
 
 use crate::kassert;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::cpu::{CpuInfo, MAXCPUS};
+use crate::machine::cpu::MAXCPUS;
 use crate::machine::proc::Pcb;
 use crate::sys::time::Timeval;
 use crate::sys::user::User;
@@ -141,9 +141,6 @@ pub type PsGuard<'a> = hal::sync::mutex::MutexedGuard<'a, PsMtx<BsdProcGlue>>;
 pub trait ProcExt {
     /// `p->p_vmspace`: the thread's copy of its process's address space.
     fn vmspace(&self) -> &'static Vmspace;
-    /// `p->p_cpu`: the `cpu_info` of the CPU the thread runs or last ran on (its number in
-    /// the slot's word, `kernel::sched::thread_cpu`).
-    fn cpu(&self) -> Option<&'static CpuInfo>;
     /// `p->p_addr->u_pcb`: the thread's process control block.
     fn pcb(&self) -> &Pcb;
     /// `p->p_addr` as the C's pointer.
@@ -174,10 +171,6 @@ impl ProcExt for Proc {
         // The selftests that lend a thread another vmspace keep that handle until they set
         // the copy back. `'static` is the handle's lifetime, the thread's to keep.
         unsafe { &*vm }
-    }
-
-    fn cpu(&self) -> Option<&'static CpuInfo> {
-        kernel::sched::thread_cpu(self).and_then(crate::kern::kern_sched::cpu_info_by_number)
     }
 
     fn pcb(&self) -> &Pcb {

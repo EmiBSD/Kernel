@@ -1011,13 +1011,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
             None => crate::assert::kpanic(format_args!("cpu_attach: no memory for cpu_info")),
         }
     }
-    /// `sched_init_cpu(ci)` (`kern_sched.c`) for CPU `n`: its run queues, and the machine's
-    /// part (`bsd`'s: the four clock interrupts bound, the idle thread forked; scaffolding
-    /// until the scheduler's per-CPU state is the kernel's, N8). The default is the run
-    /// queues alone.
-    fn md_sched_init_cpu(n: usize) {
-        crate::sched::sched_init_cpu::<Self>(n);
-    }
 }
 
 /// A session's controlling terminal, as [`ProcGlue::session_tty`] reports it.

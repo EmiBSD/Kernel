@@ -54,8 +54,6 @@ pub mod kern_prot;
 pub mod kern_resource;
 pub mod kern_rwlock;
 #[forbid(unsafe_code)]
-pub mod kern_sched;
-#[forbid(unsafe_code)]
 pub mod kern_sig;
 #[forbid(unsafe_code)]
 pub mod kern_softintr;
@@ -79,8 +77,6 @@ pub mod pipe_glue;
 pub mod proc_glue;
 #[cfg(feature = "alloc")]
 pub mod rust_alloc;
-#[forbid(unsafe_code)]
-pub mod sched_bsd;
 #[cfg(feature = "qemu")]
 pub mod selftest;
 #[forbid(unsafe_code)]

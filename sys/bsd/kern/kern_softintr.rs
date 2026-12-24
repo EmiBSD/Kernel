@@ -50,7 +50,7 @@
 
 use hal::cpu::softintr::SoftintrFn;
 
-use crate::kern::kern_sched::{cpu_info_by_number, sched_barrier};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_xxx::assertwaitok;
 
 pub use hal::cpu::softintr::{
@@ -84,7 +84,7 @@ pub fn softintr_establish(
 pub fn softintr_disestablish(sih: SoftHandle) {
     assertwaitok();
     if let Some(runner) = sih.disestablish() {
-        sched_barrier(cpu_info_by_number(runner));
+        kernel::sched::sched_barrier::<BsdProcGlue>(Some(runner));
     }
     sih.release();
 }

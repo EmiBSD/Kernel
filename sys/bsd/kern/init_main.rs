@@ -110,7 +110,6 @@ use crate::kern::kern_clockintr::clockqueue_init;
 use crate::kern::kern_descrip::{fdinit, filedesc_init};
 use crate::kern::kern_kthread::{kthread_create, kthread_run_deferred_queue};
 use crate::kern::kern_resource::lim_startup;
-use crate::kern::kern_sched::{sched_init, sched_init_cpu};
 use crate::kern::kern_sig::{siginit, signal_init};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_task::taskq_init;
@@ -118,7 +117,6 @@ use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
 use crate::kern::pipe_glue::pipe_init;
 use crate::kern::proc_glue::sys_execve;
 use crate::kern::proc_glue::{BsdProcGlue, chgproccnt, proc_tables, procinit};
-use crate::kern::sched_bsd::scheduler_start;
 use crate::kern::subr_autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use crate::kern::subr_prf::{Str, panic};
 use crate::kern::tty::tty_init;
@@ -409,19 +407,14 @@ pub fn main() -> ! {
     chgproccnt(0, 1);
 
     // Initialize run queues
-    sched_init();
+    kernel::sched::sched_init::<BsdProcGlue>();
     // sleep_queue_init(): the sleep queues are kernel::sched's, empty when made.
-    clockqueue_init(
-        crate::kern::kern_sched::cpu_number_of(ci),
-        Machine::cpu_is_primary(ci),
-    );
-    sched_init_cpu(ci);
+    let cpu = hal::cpu::cpu_number();
+    clockqueue_init(cpu, kernel::sched::cpu_is_primary(cpu));
+    kernel::sched::sched_init_cpu::<BsdProcGlue>(cpu);
     Machine::ci_randseed(ci).set((arc4random() & 0x7fff_ffff) + 1);
     // The randomized statclock's seed, the queue's own (N4.8a).
-    kernel::time::clockintr::set_randseed(
-        crate::kern::kern_sched::cpu_number_of(ci),
-        Machine::ci_randseed(ci).get(),
-    );
+    kernel::time::clockintr::set_randseed(cpu, Machine::ci_randseed(ci).get());
 
     // Initialize timeouts in process context.
     timeout_proc_init();
@@ -508,7 +501,7 @@ pub fn main() -> ! {
     // constant table here, so exec_maxhdrsz is a const fn (sys/exec.rs).
 
     // Start the scheduler
-    scheduler_start();
+    kernel::sched::scheduler_start::<BsdProcGlue>();
 
     // Create process 1 (init(8)). We do this now, as Unix has historically had init be
     // process 1, and changing this would probably upset a lot of people.

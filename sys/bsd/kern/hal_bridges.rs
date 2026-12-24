@@ -68,7 +68,7 @@ impl RawPool for Pool {
     }
 
     fn yield_now(&self) {
-        crate::kern::sched_bsd::r#yield();
+        kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
     }
 
     fn put(&self, item: NonNull<u8>) {
