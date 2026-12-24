@@ -501,21 +501,27 @@ pub fn check<G: ProcGlue>(mp: &Mount<G>, nam: &Mbuf) -> Result<ExportGrant, Errn
 
 /* <TESTS> */
 #[cfg(all(test, feature = "nfsserver"))]
-mod tests {
+pub(crate) mod tests {
     // Host tests of the export list over a test mount: LZ's five (`bsd`'s vfs_subr.rs
     // `exports`) re-expressed, then the C's bounds around their edges, the length byte
     // clamped, a bad group count, the anonymous ids and groups by value (D-6), `check`'s
-    // EACCES and the list emptied for a new mount. Addresses and masks are written into the
+    // EACCES and the list emptied for a new mount; and [`mount_update_exports`], the export
+    // update of mount(2) over a real image, for the file systems' tests. Addresses and masks are written into the
     // host's user memory double, as mountd's `export_args` point at its own.
 
     use std::boxed::Box;
+    use std::vec;
 
     use sysdefs::base::syslimits::NGROUPS_MAX as XNGROUPS;
-    use sysdefs::fs::mount::{MNT_EXPORTANON, MNT_EXRDONLY, Xucred};
+    use sysdefs::fs::mount::{
+        MNT_EXPORTANON, MNT_EXRDONLY, MNT_RDONLY, MNT_UPDATE, UfsArgs, Xucred,
+    };
 
     use super::*;
-    use crate::fs::testfs::TestGlue;
-    use crate::net::mbuf::m_devget;
+    use crate::fs::syscalls::sys_mount;
+    use crate::fs::testfs::{TestGlue, UBUF, up};
+    use crate::net::mbuf::{m_devget, mbinit, nmbclust_update};
+    use crate::proc::Thread;
     use crate::testutil::USER_BASE;
 
     /// A `sockaddr_in` of `family` for `a`.
@@ -557,14 +563,14 @@ mod tests {
     }
 
     /// The arguments of an entry for the network or host `a` (`mask` none: a host).
-    fn entry(flags: i32, anon: u32, a: [u8; 4], mask: Option<[u8; 4]>) -> ExportArgs {
+    pub(crate) fn entry(flags: i32, anon: u32, a: [u8; 4], mask: Option<[u8; 4]>) -> ExportArgs {
         let addr = user(0, &sin(2, a));
         let m = mask.map_or((0, 0), |m| (user(64, &sin(2, m)), 16));
         args(flags, anon, (addr, 16), m)
     }
 
     /// The default entry's arguments.
-    fn default(flags: i32, anon: u32) -> ExportArgs {
+    pub(crate) fn default(flags: i32, anon: u32) -> ExportArgs {
         args(flags, anon, (0, 0), (0, 0))
     }
 
@@ -906,6 +912,70 @@ mod tests {
         assert_eq!(lookup(mp, [10, 0, 0, 6]), Some((0, 0)));
         mp.flag_clr(MNT_DEFEXPORTED);
         assert_eq!(lookup(mp, [10, 0, 0, 6]), None);
+    }
+
+    /// The mbufs of a test over a file system's fixture, which holds the kernel's memory and
+    /// has none: a client's address is one.
+    pub(crate) fn mbufs() {
+        crate::testutil::kernel_maps_install();
+        mbinit(&crate::net::mbuf::tests::TEST_NMBCLUST);
+        nmbclust_update(256 * 1024).expect("the limit");
+    }
+
+    /// `mount(2)` as mountd(8) calls it for `mp`, mounted at `/`: `MNT_UPDATE` (and read-only
+    /// as the mount is) with the file system's own arguments, all zeros (no device name) but
+    /// for `export_info`, which follows `fspec` in all of them.
+    pub(crate) fn update(
+        p: &Thread<TestGlue>,
+        mp: &Mount<TestGlue>,
+        export_info: ExportArgs,
+    ) -> Result<(), Errno> {
+        let mut args = vec![0u8; mp.vfc().vfc_datasize];
+        let a = UfsArgs {
+            fspec: 0,
+            export_info,
+        };
+        assert!(hal::mem::pod::put(&mut args, 0, &a));
+        UserPtr::<u8>::new(UBUF).copyout_slice(&args)?;
+        let flags = MNT_UPDATE | (mp.flag() & MNT_RDONLY);
+        sys_mount(p, up(1, b"unread"), up(0, b"/"), flags, UBUF)
+    }
+
+    /// What the file system of `mp` (`vfs_checkexp`) grants the client at `a`: the export's
+    /// flags and its anonymous user.
+    pub(crate) fn client(mp: &'static Mount<TestGlue>, a: [u8; 4]) -> Result<(i32, u32), Errno> {
+        let nam = m_devget(&sin(2, a), 0).expect("an address mbuf");
+        let g = mp.op().checkexp(mp, &nam)?;
+        Ok((g.exflags, g.uid))
+    }
+
+    /// A file system's exports from mount(2) to `vfs_checkexp`, for the tests of those that
+    /// have them: `mp`, mounted at `/`, exports a network and then, `MNT_DELEXPORT`, nothing;
+    /// a refused update leaves the mount as it was.
+    pub(crate) fn mount_update_exports(p: &Thread<TestGlue>, mp: &'static Mount<TestGlue>) {
+        mbufs();
+        let ro = MNT_EXPORTED | MNT_EXRDONLY;
+        let net = || entry(ro, 32767, [10, 0, 2, 0], Some([255, 255, 255, 0]));
+        assert_eq!(client(mp, [10, 0, 2, 9]), Err(Errno::EACCES), "no export");
+        let flags = mp.flag();
+        assert_eq!(flags & (MNT_EXPORTED | MNT_UPDATE), 0);
+
+        assert_eq!(update(p, mp, net()), Ok(()));
+        assert_eq!(mp.flag(), flags | MNT_EXPORTED, "the update's flag is gone");
+        assert_eq!(client(mp, [10, 0, 2, 9]), Ok((ro, 32767)));
+        assert_eq!(client(mp, [10, 0, 3, 9]), Err(Errno::EACCES));
+
+        // The network is on the list already: refused, the flags and the list as they were.
+        assert_eq!(update(p, mp, net()), Err(Errno::EPERM));
+        assert_eq!(mp.flag(), flags | MNT_EXPORTED);
+        assert_eq!(client(mp, [10, 0, 2, 9]), Ok((ro, 32767)));
+
+        // mountd deletes the list before it loads it again.
+        assert_eq!(update(p, mp, default(MNT_DELEXPORT, 0)), Ok(()));
+        assert_eq!(mp.flag(), flags);
+        assert_eq!(client(mp, [10, 0, 2, 9]), Err(Errno::EACCES));
+        assert_eq!(update(p, mp, net()), Ok(()));
+        assert_eq!(client(mp, [10, 0, 2, 9]), Ok((ro, 32767)));
     }
 }
 /* </TESTS> */

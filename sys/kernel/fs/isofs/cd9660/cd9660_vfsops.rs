@@ -1869,7 +1869,7 @@ mod tests {
 
     /// `cd9660_mountroot` without a device for `rootdev` (`ENODEV` and the C's line), and
     /// with one but no `"cd9660"` configured (testfs's table): `vfs_rootmountalloc`'s
-    /// `ENODEV`. A root mount itself is `bsd`'s test (`sys/ufs/ffs/ffs_vfsops.rs`).
+    /// `ENODEV`.
     #[test]
     fn mountroot_needs_a_device_and_the_configured_type() {
         let (_g, _p) = attach_image(image::image_bytes());
@@ -1950,6 +1950,74 @@ mod tests {
         assert_eq!(&d, b"01234567");
         strncpy(&mut d, b"xyz");
         assert_eq!(&d, b"xyz\0\0\0\0\0");
+    }
+
+    /// `mount -u` with an export list reaches `vfs_export` through mount(2), and a client is
+    /// answered from it (`cd9660_check_export`).
+    #[cfg(feature = "nfsserver")]
+    #[test]
+    fn a_mount_update_exports_a_disc() {
+        let (_g, p) = attach_image(image::image_bytes());
+        let (mp, _) = mount_root(p, 0);
+        crate::fs::export::tests::mount_update_exports(p, mp);
+        unmount_root(p, mp);
+    }
+
+    /// `iso_disklabelspoof` (cd9660_vfsops.c:446) through a driver's strategy: the whole
+    /// disc in `a` and `c`, no other partition, the volume id's halves the type and the pack
+    /// names, the checksum right; what is no disc is `EINVAL`, its label as it was.
+    #[test]
+    fn a_disc_gets_a_disk_label() {
+        use crate::dev::disk::dkcksum;
+        use sysdefs::dev::disklabel::{
+            DISKMAGIC, Disklabel, FS_ISO9660, MAXPARTITIONS, RAW_PART, dl_getpoffset, dl_getpsize,
+            dl_setpoffset, dl_setpsize,
+        };
+
+        let mut img = image::image_bytes();
+        // The volume id, the 32 bytes at 40 of the primary descriptor: its two halves differ.
+        img[16 * 2048 + 40..][..32].copy_from_slice(b"M10C            THE-PACK        ");
+        let (_g, _p) = attach_image(img);
+        // The label a driver starts from, with partitions of its own.
+        let label = || {
+            let mut lp = Disklabel::zeroed();
+            lp.d_secsize = 512;
+            lp.d_secperunit = 100;
+            for part in [1, 5] {
+                dl_setpsize(&mut lp.d_partitions[part], 9);
+                dl_setpoffset(&mut lp.d_partitions[part], 9);
+            }
+            lp
+        };
+        let mut lp = label();
+        iso_disklabelspoof(TEST_DEV, &mut testffs::disk_io, &mut lp).unwrap();
+        assert_eq!(&lp.d_typename, b"M10C            ");
+        assert_eq!(&lp.d_packname, b"THE-PACK        ");
+        for (i, part) in lp.d_partitions.iter().enumerate() {
+            let whole = i == 0 || i == RAW_PART as usize;
+            let want = if whole { (100, FS_ISO9660) } else { (0, 0) };
+            assert_eq!((dl_getpsize(part), part.p_fstype), want, "partition {i}");
+            assert_eq!(dl_getpoffset(part), 0, "partition {i}");
+        }
+        assert_eq!(usize::from(lp.d_npartitions), MAXPARTITIONS);
+        assert_eq!(
+            (lp.d_magic, lp.d_magic2, lp.d_version),
+            (DISKMAGIC, DISKMAGIC, 1)
+        );
+        assert_ne!(lp.d_checksum, 0);
+        assert_eq!(dkcksum(&lp), 0);
+
+        set_disk(vec![0u8; image::IMAGE_SIZE]);
+        let mut lp = label();
+        assert_eq!(
+            iso_disklabelspoof(TEST_DEV, &mut testffs::disk_io, &mut lp),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            (lp.d_magic, lp.d_npartitions, lp.d_typename),
+            (0, 0, [0; 16])
+        );
+        assert_eq!(dl_getpsize(&lp.d_partitions[1]), 9);
     }
 }
 /* </TESTS> */

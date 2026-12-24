@@ -2530,5 +2530,44 @@ mod tests {
         mname_copy(&mut dst, b"");
         assert!(dst.iter().all(|&c| c == 0));
     }
+
+    /// `ffs_mount`'s export update (ffs_vfsops.c:273-279) and `ufs_check_export`.
+    #[cfg(feature = "nfsserver")]
+    #[test]
+    fn a_mount_update_exports_the_file_system() {
+        let (_g, p) = attach(Image::new(FFS1_4M).finish());
+        let mp = mount_root(p, 0);
+        crate::fs::export::tests::mount_update_exports(p, mp);
+        unmount_root(p, mp);
+    }
+
+    /// The exports are the mount's own here, and a mount structure is used again; the C's are
+    /// in the `struct ufsmount` that `ffs_mountfs` allocates zeroed (ffs_vfsops.c:711). What
+    /// an earlier file system exported is no export of the next one on that structure.
+    #[cfg(feature = "nfsserver")]
+    #[test]
+    fn a_mount_used_again_exports_nothing() {
+        use crate::fs::export::tests::{client, entry, mbufs, update};
+        use sysdefs::fs::mount::MNT_EXPORTED;
+
+        let (_g, p) = attach(Image::new(FFS1_4M).finish());
+        mbufs();
+        let mp = mount_root(p, 0);
+        let net = entry(MNT_EXPORTED, 7, [10, 0, 2, 0], Some([255, 255, 255, 0]));
+        assert_eq!(update(p, mp, net), Ok(()));
+        assert_eq!(client(mp, [10, 0, 2, 9]), Ok((MNT_EXPORTED, 7)));
+        unmount_root(p, mp);
+
+        let again = mount_root(p, 0);
+        assert!(core::ptr::eq(again, mp), "the same structure");
+        assert_eq!(again.flag() & MNT_EXPORTED, 0);
+        assert_eq!(client(again, [10, 0, 2, 9]), Err(Errno::EACCES));
+        // Exported again, to a host alone: the old network is not on the list.
+        let host = entry(MNT_EXPORTED, 8, [10, 0, 2, 7], None);
+        assert_eq!(update(p, again, host), Ok(()));
+        assert_eq!(client(again, [10, 0, 2, 7]), Ok((MNT_EXPORTED, 8)));
+        assert_eq!(client(again, [10, 0, 2, 9]), Err(Errno::EACCES));
+        unmount_root(p, again);
+    }
 }
 /* </TESTS> */

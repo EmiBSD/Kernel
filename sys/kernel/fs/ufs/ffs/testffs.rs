@@ -1040,18 +1040,29 @@ pub(super) fn truncate_fails() -> Result<(), Errno> {
 /// The disk's `d_strategy`: the buffer's bytes in or out of the image at `b_blkno`, then
 /// `biodone` (testext2fs's failing strategy falls back to it).
 pub fn disk_strategy(mut t: BufRef) {
-    {
-        let at = t.buf().blkno() as usize * DEV_BSIZE;
-        let n = t.buf().bcount() as usize;
-        if t.buf().isset(B_READ) {
-            let data = t.data();
-            DISK.with(|d| data[..n].copy_from_slice(&d.borrow()[at..at + n]));
-        } else {
-            let b = t.bytes()[..n].to_vec();
-            DISK.with(|d| d.borrow_mut()[at..at + n].copy_from_slice(&b));
-        }
-    }
+    transfer(&mut t);
     biodone(t);
+}
+
+/// The disk's strategy as the label code calls it (`crate::dev::disk::Strat`): the transfer,
+/// and the buffer back.
+#[cfg(test)]
+pub(crate) fn disk_io(mut t: BufRef) -> (BufRef, Result<(), Errno>) {
+    transfer(&mut t);
+    (t, Ok(()))
+}
+
+/// The buffer's bytes in or out of the image at `b_blkno`.
+fn transfer(t: &mut BufRef) {
+    let at = t.buf().blkno() as usize * DEV_BSIZE;
+    let n = t.buf().bcount() as usize;
+    if t.buf().isset(B_READ) {
+        let data = t.data();
+        DISK.with(|d| data[..n].copy_from_slice(&d.borrow()[at..at + n]));
+    } else {
+        let b = t.bytes()[..n].to_vec();
+        DISK.with(|d| d.borrow_mut()[at..at + n].copy_from_slice(&b));
+    }
 }
 
 /// A new regular file in the root directory's group: an inode of `ffs_inode_alloc` made
