@@ -76,6 +76,40 @@
 //! - `ufs_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
 //!   (docs/OPENBSD_BUGS.md, row 998): the C trusts its callers, and reads its block pointers
 //!   before their array for the one that does not check, the NFS server.
+//! - [`ufs_rename`] is safe against other threads, where the C's is not
+//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1030, 1058). The C locks the source
+//!   with the target locked, uses what `namei` found before it slept, and reads the `..`
+//!   entries above the target with nothing to keep them still; so another process's timing
+//!   hangs the machine, panics it ("lost dir entry") or takes a directory off the tree. Here:
+//!   - the target is let go first, and each step looks its name up again and holds one
+//!     directory and its child, the order of a lookup. A name that is another vnode's by then
+//!     makes the whole call again (`ERESTART`), step 1 undone; so does the source nfsd
+//!     removes when both names are the same file's, where the C removes whatever has the name;
+//!   - a directory that changes parent holds the mount's rename lock from before
+//!     [`ufs_checkpath`] to the last entry;
+//!   - whether the old name may be removed is asked before the new one is written, under the
+//!     lock of the source's directory, which is then kept until the old name is gone
+//!     ([`rename_target`]): a chmod(2) or a chflags(2) of that directory is the call's error
+//!     with nothing done, or waits for the call. The C asks when both names are on the disk,
+//!     and leaves both. What can still end step 3 is an I/O error, a mount(2) that makes the
+//!     file system read-only, or root's chown(2) of a plain file in a sticky directory;
+//!   - the root of a file system mounted in the source's directory is `EINVAL`, after what the C
+//!     asks of the target and of the source;
+//!   - a directory that was replaced and cannot be emptied is the call's error, as in the C,
+//!     but with the rename done: the C takes the source's link back and leaves both names;
+//!   - a plain file whose old name is gone at step 3 is renamed all the same: the C answers
+//!     `ENOENT` for a rename that it did;
+//!   - a directory whose old entry is gone there (a damaged disk) is `EIO` and a line on the
+//!     console, and `IN_RENAME` is cleared whatever step 3 answers.
+//!
+//!   Two renames of one plain file at once still both succeed, and give it both names, as in
+//!   the C (row 1031).
+//! - A directory that a rename moves or replaces is purged from the name cache itself, not only
+//!   the one it leaves, and with both locked: a lookup of its `..` that waits for the second sees
+//!   it by the new `v_id` (`lookup_parent`; docs/OPENBSD_BUGS.md, row 1060).
+//! - `rmdir("d/..")` is `ENOTEMPTY` by its name: the lookup let `d` go to lock its parent
+//!   (row 1032), so by now the parent may be below `d` and empty, and the entry the lookup found
+//!   is no longer there. The C, which holds `d`, always finds it in the parent.
 //!
 //! ## Redesign
 //! - LZ's `ufs_*(&mut VopXxxArgs)` over `bsd`'s vnode and `VOP_*` adapters -> generic
@@ -115,11 +149,19 @@
 //! - N5.5b3 (D-N5.5b-7): `ufs_setattr` reads `kern.securelevel` through its inner function's
 //!   parameter (`ufs_setattr_at(.., &SECURELEVEL)`), so a host test passes a word of its own
 //!   instead of writing the system's, which the sysctl tests of the same process read.
-//! - N5.6c2: `rdonly`, `Abort`, `rename_abortit` and `RenameExit` are the crate's, for
-//!   ext2fs's operations, which repeat the C's (one helper, not a copy).
+//! - N5.6c2: `rdonly`, `Abort` and `rename_abortit` are the crate's, for ext2fs's
+//!   operations, which repeat the C's (one helper, not a copy).
 //! - N5.7c2: msdosfs's operations use `rdonly`, `ucred`, `pnbuf_free` and `rename_abortit`
 //!   too; `rename_abortit` returns its label's error as a `Result`, since `msdosfs_rename`
 //!   reaches the label with the C's `error = 0` (a rename onto itself).
+//! - The C's one body of `ufs_rename` is one function per step ([`rename_source`],
+//!   [`rename_target`], [`rename_unlink`]), each of which releases what it locks on every
+//!   return, where the C's labels do. The C asks for write access to the source twice under
+//!   one lock (before and after step 1); it is asked once.
+//! - Cost of a rename against the C: the source's name looked up twice after `namei`, not once,
+//!   and the target's once, which the C does only for a directory that changes parent; one more
+//!   pair of `VOP_ACCESS` on the source's directory; one try-lock (two for a directory). That
+//!   directory stays locked while step 2 writes; the C's is free then.
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
@@ -141,7 +183,7 @@ use sysdefs::proc::unistd::{
     _PC_REC_MIN_XFER_SIZE, _PC_REC_XFER_ALIGN, _PC_SYMLINK_MAX, _PC_TIMESTAMP_RESOLUTION,
 };
 
-use super::dinode::{IFDIR, IFLNK, IFMT, IFREG, ISGID, ISUID, MAXSYMLINKLEN_UFS2};
+use super::dinode::{IFDIR, IFLNK, IFMT, IFREG, ISGID, ISUID, MAXSYMLINKLEN_UFS2, Ufsino};
 use super::dir::{DIRBLKSIZ, Direct, Dirtemplate, d_ino, d_name, d_namlen, d_reclen, d_type};
 use super::inode::{
     IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_RENAME, IN_UPDATE, Inode, InodeRef,
@@ -156,9 +198,10 @@ use super::ufs_bmap::ufs_bmap;
 use super::ufs_inode::{ufs_inactive, ufs_reclaim};
 use super::ufs_lookup::{
     buf_alloc, bufatoff, ufs_checkpath, ufs_dirempty, ufs_direnter, ufs_dirremove, ufs_dirrewrite,
-    ufs_lookup, ufs_makedirentry, vmount,
+    ufs_lookup, ufs_makedirentry, ufs_sticky, vmount,
 };
 use crate::assert::kpanic;
+use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
 use crate::file::event::{
     __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
@@ -172,10 +215,9 @@ use crate::fs::buf::{B_CLRBUF, B_ERROR, BufRef};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
-use crate::fs::lookup::vfs_relookup;
-use crate::fs::namei::{
-    Componentname, DELETE, ISDOTDOT, LOCKLEAF, LOCKPARENT, MAXPATHLEN, MODMASK, SAVESTART,
-};
+use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
+use crate::fs::mount::vfs_rename_enter;
+use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
 use crate::fs::subr::{vaccess, vgone, vnoperm, vput, vref, vrele};
 #[cfg(feature = "ext2fs")]
@@ -870,14 +912,6 @@ pub fn ufs_link<G: ProcGlue>(
     error
 }
 
-/// How `ufs_rename` (and `ext2fs_rename`, N5.6c2) leaves: the C's `bad:` and `out:` labels.
-pub(crate) enum RenameExit {
-    /// `goto bad`: release the target directory (and target) first.
-    Bad(Errno),
-    /// `goto out`.
-    Out(Errno),
-}
-
 /// The four vnodes and two names of a rename, for `abortit:`.
 pub(crate) struct Abort<'r, 'c, G: ProcGlue> {
     /// `tdvp`.
@@ -938,10 +972,11 @@ pub(crate) fn rename_abortit<G: ProcGlue>(
 /// 3. Unlink source reference to inode if still around. If a directory was moved and the
 ///    parent of the destination is different from the source, patch the ".." entry in the
 ///    directory.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the C's one function, its labels kept as the exits of one body"
-)]
+///
+/// Each step looks its name up again, and waits only for a directory and then its child, as a
+/// lookup does; before each of the first two nothing is locked but, for a directory that changes
+/// parent, the mount's rename lock. Step 2 has the source's directory as well before it writes,
+/// and step 3 has it still (the module's `## Deviations`).
 pub fn ufs_rename<G: ProcGlue>(
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
@@ -950,11 +985,6 @@ pub fn ufs_rename<G: ProcGlue>(
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
 ) -> Result<(), Errno> {
-    let a_fvp = fvp;
-    let mut tvp = tvp;
-    let mut doingdirectory = false;
-    let mut oldparent = 0;
-    let mut newparent = 0;
     // `goto abortit`: abort both lookups, release every vnode, return the error.
     macro_rules! abortit {
         ($e:expr) => {
@@ -985,10 +1015,14 @@ pub fn ufs_rename<G: ProcGlue>(
     {
         abortit!(Errno::EXDEV);
     }
+    // The root of a mounted file system: its name is in the directory it covers, of another
+    // file system, and everything the target is in is below it. One of another type has no inode
+    // here; one of this type is refused after what the C asks first ([`rename_source`]).
+    if fmp != fdvp.mount().map(core::ptr::from_ref) && fvp.tag() != fdvp.tag() {
+        abortit!(Errno::EINVAL);
+    }
 
-    if let Some(t) = tvp
-        && (vtoi(t).dip_flags() & (IMMUTABLE | APPEND) != 0 || vtoi(tdvp).dip_flags() & APPEND != 0)
-    {
+    if rename_target_flags(tdvp, tvp).is_err() {
         abortit!(Errno::EPERM);
     }
 
@@ -1010,335 +1044,449 @@ pub fn ufs_rename<G: ProcGlue>(
         vput(tdvp);
         vput(t);
 
-        // Delete source. There is another race now that everything is unlocked, but this
-        // doesn't cause any new complications. relookup() may find a file that is unrelated
-        // to the original one, or it may fail. Too bad.
-        vrele(fvp);
-        fcnp.cn_flags &= !MODMASK;
-        fcnp.cn_flags |= LOCKPARENT | LOCKLEAF;
-        if fcnp.cn_flags & SAVESTART == 0 {
-            kpanic(format_args!("ufs_rename: lost from startdir"));
+        // Delete source, if the name is still its own now that everything is unlocked.
+        if let Err(e) = vfs_rename_source(fdvp, fvp, fcnp) {
+            vrele(fdvp);
+            vrele(fvp);
+            return Err(e);
         }
-        fcnp.cn_nameiop = DELETE;
-        let mut nfvp = None;
-        vfs_relookup(fdvp, &mut nfvp, fcnp)?; // relookup did vrele()
-        vrele(fdvp);
-        // A successful DELETE lookup of the last component returns its vnode.
-        let Some(nfvp) = nfvp else {
-            // A DELETE lookup of the last component that succeeds returns its vnode
-            // (ufs_lookup's DELETE path), so the C's VOP_REMOVE has one.
-            kpanic(format_args!(
-                "ufs_rename: relookup of the source found no vnode"
-            ));
-        };
-        return vop_remove(fdvp, nfvp, fcnp);
+        return vop_remove(fdvp, fvp, fcnp);
     }
 
-    if let Err(e) = vn_lock(fvp, LK_EXCLUSIVE) {
-        abortit!(e);
+    let doingdirectory = fvp.vtype() == VDIR;
+    // The directory's new parent, if it gets one.
+    let newparent = (doingdirectory && !core::ptr::eq(fdvp, tdvp)).then(|| vtoi(tdvp).i_number);
+    // The write permission on a directory about to be replaced, asked while it is locked and
+    // answered at its place among the source's checks.
+    let taccess = match tvp {
+        Some(t) if doingdirectory => vop_access(t, VWRITE, tcnp.cn_cred, tcnp.proc()),
+        _ => Ok(()),
+    };
+
+    // Let the target go: from here on nothing is locked but what each step locks.
+    let unlock = || {
+        if let Some(t) = tvp
+            && !core::ptr::eq(t, tdvp)
+        {
+            let _ = vop_unlock(t);
+        }
+        let _ = vop_unlock(tdvp);
+    };
+    let _moving = if newparent.is_some() {
+        Some(vfs_rename_enter(vmount(tdvp), unlock))
+    } else {
+        unlock();
+        None
+    };
+
+    let ip = match rename_source(fdvp, fvp, fcnp, tcnp, taccess) {
+        Ok(ip) => ip,
+        Err(e) => {
+            for vp in [Some(tdvp), tvp, Some(fdvp), Some(fvp)]
+                .into_iter()
+                .flatten()
+            {
+                vrele(vp);
+            }
+            return Err(e);
+        }
+    };
+    match rename_target(&ip, fdvp, fcnp, tdvp, tvp, tcnp, newparent) {
+        Ok(emptied) => rename_unlink(&ip, fdvp, fvp, fcnp, newparent).and(emptied),
+        Err(e) => rename_out(e, fdvp, fvp, &ip),
+    }
+}
+
+/// The flags that keep a rename from replacing `tvp` in `tdvp`: `EPERM`.
+fn rename_target_flags<G: ProcGlue>(
+    tdvp: &'static Vnode<G>,
+    tvp: Option<&'static Vnode<G>>,
+) -> Result<(), Errno> {
+    match tvp {
+        Some(t)
+            if vtoi(t).dip_flags() & (IMMUTABLE | APPEND) != 0
+                || vtoi(tdvp).dip_flags() & APPEND != 0 =>
+        {
+            Err(Errno::EPERM)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The source's checks and step 1 of [`ufs_rename`]: `fvp` is still the name's vnode, may be
+/// renamed, and has one more link and, a directory, `IN_RENAME`. `fdvp` and `fvp` are locked
+/// for it and unlocked on every return, their references the caller's still. `taccess` is the
+/// answer of the target's access check.
+fn rename_source<G: ProcGlue>(
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    fcnp: &mut Cn<'_, G>,
+    tcnp: &mut Cn<'_, G>,
+    taccess: Result<(), Errno>,
+) -> Result<InodeRef<G>, Errno> {
+    // Neither "." nor "..", nor the root of a file system mounted there, can be looked up again
+    // under its directory, and none can be renamed: the checks are those of the source itself,
+    // and end in EINVAL.
+    let mounted = !opt_eq(fvp.mount(), fdvp.mount());
+    let dots = mounted
+        || core::ptr::eq(fdvp, fvp)
+        || (fcnp.namelen() == 1 && fcnp.name() == b".")
+        || fcnp.cn_flags & ISDOTDOT != 0;
+    if dots {
+        vfs_rename_lock(fvp)?;
+    } else {
+        vfs_rename_source(fdvp, fvp, fcnp)?;
     }
 
-    // fvp, tdvp, tvp now locked
-    let mut dp = vtoi(fdvp);
     let ip = vtoi(fvp);
-    if ip.dip_nlink() as Nlink >= LINK_MAX {
-        let _ = vop_unlock(fvp);
-        abortit!(Errno::EMLINK);
-    }
-    if ip.dip_flags() & (IMMUTABLE | APPEND) != 0 || dp.dip_flags() & APPEND != 0 {
-        let _ = vop_unlock(fvp);
-        abortit!(Errno::EPERM);
-    }
-    if ip.dip_mode() & IFMT == IFDIR {
-        let mut error = vop_access(fvp, VWRITE, tcnp.cn_cred, tcnp.proc());
-        if error.is_ok()
-            && let Some(t) = tvp
+    let done = 'checks: {
+        // The name is there, and its inode is not (a damaged disk).
+        if ip.i_effnlink.get() == 0 {
+            break 'checks Err(Errno::ENOENT);
+        }
+        if ip.dip_nlink() as Nlink >= LINK_MAX {
+            break 'checks Err(Errno::EMLINK);
+        }
+        // With ".." or a mounted root, the directory that names it is not locked, and may have
+        // been reclaimed. A mounted root's is of this type too (the first check of the rename).
+        let gone = fdvp.vtype() == VBAD;
+        if ip.dip_flags() & (IMMUTABLE | APPEND) != 0
+            || (!gone && vtoi(fdvp).dip_flags() & APPEND != 0)
         {
-            error = vop_access(t, VWRITE, tcnp.cn_cred, tcnp.proc());
+            break 'checks Err(Errno::EPERM);
         }
-        if error.is_err() {
-            let _ = vop_unlock(fvp);
-            abortit!(Errno::EACCES);
+        if ip.dip_mode() & IFMT == IFDIR {
+            // Also the user must have write permission in the source so as to be able to
+            // change "..".
+            if vop_access(fvp, VWRITE, tcnp.cn_cred, tcnp.proc())
+                .and(taccess)
+                .is_err()
+            {
+                break 'checks Err(Errno::EACCES);
+            }
+            // Avoid ".", "..", and aliases of "." for obvious reasons.
+            if dots || tcnp.cn_flags & ISDOTDOT != 0 || ip.i_flag.get() & IN_RENAME != 0 {
+                break 'checks Err(Errno::EINVAL);
+            }
+            ip.set_flag(IN_RENAME);
+        } else if dots {
+            break 'checks Err(Errno::EINVAL);
         }
-        // Avoid ".", "..", and aliases of "." for obvious reasons.
-        if (fcnp.namelen() == 1 && fcnp.name() == b".")
-            || InodeRef::<G>::ptr_eq(&dp, &ip)
-            || fcnp.cn_flags & ISDOTDOT != 0
-            || tcnp.cn_flags & ISDOTDOT != 0
-            || ip.i_flag.get() & IN_RENAME != 0
-        {
-            let _ = vop_unlock(fvp);
-            abortit!(Errno::EINVAL);
-        }
-        ip.set_flag(IN_RENAME);
-        oldparent = dp.i_number;
-        doingdirectory = true;
-    }
-    VN_KNOTE(fdvp, NOTE_WRITE); // XXX right place?
+        VN_KNOTE(fdvp, NOTE_WRITE); // XXX right place?
 
-    // When the target exists, both the directory and target vnodes are returned locked.
-    dp = vtoi(tdvp);
-    let mut xp: Option<InodeRef<G>> = tvp.map(vtoi);
-
-    let exit: Result<(), RenameExit> = 'body: {
         // 1) Bump link count while we're moving stuff around. If we crash somewhere before
         //    completing our work, the link count may be wrong, but correctable.
         ip.i_effnlink.set(ip.i_effnlink.get() + 1);
         ip.dip_set_nlink(ip.dip_nlink() + 1);
         ip.set_flag(IN_CHANGE);
-        if let Err(e) = ip.vtbl().update(&ip, 1) {
-            let _ = vop_unlock(fvp);
-            break 'body Err(RenameExit::Bad(e));
+        let done = ip.vtbl().update(&ip, 1);
+        if done.is_err() {
+            rename_undo(&ip);
         }
-
-        // If ".." must be changed (ie the directory gets a new parent) then the source
-        // directory must not be in the directory hierarchy above the target, as this would
-        // orphan everything below the source directory. Also the user must have write
-        // permission in the source so as to be able to change "..". We must repeat the call
-        // to namei, as the parent directory is unlocked by the call to checkpath().
-        let access = vop_access(fvp, VWRITE, tcnp.cn_cred, tcnp.proc());
-        let _ = vop_unlock(fvp);
-
-        // tdvp and tvp locked
-        if oldparent != dp.i_number {
-            newparent = dp.i_number;
-        }
-        if doingdirectory && newparent != 0 {
-            if let Err(e) = access {
-                // write access check above
-                break 'body Err(RenameExit::Bad(e));
-            }
-            if xp.is_some()
-                && let Some(t) = tvp
-            {
-                vput(t);
-            }
-            // Compensate for the reference ufs_checkpath() loses.
-            vref(tdvp);
-            // Only tdvp is locked
-            if let Err(e) = ufs_checkpath(&ip, &dp, tcnp.cn_cred) {
-                vrele(tdvp);
-                break 'body Err(RenameExit::Out(e));
-            }
-            if tcnp.cn_flags & SAVESTART == 0 {
-                kpanic(format_args!("ufs_rename: lost to startdir"));
-            }
-            let mut ntvp = None;
-            if let Err(e) = vfs_relookup(tdvp, &mut ntvp, tcnp) {
-                break 'body Err(RenameExit::Out(e));
-            }
-            tvp = ntvp;
-            vrele(tdvp); // relookup() acquired a reference
-            dp = vtoi(tdvp);
-            xp = tvp.map(vtoi);
-        }
-        // 2) If target doesn't exist, link the target to the source and unlink the source.
-        //    Otherwise, rewrite the target directory entry to reference the source inode and
-        //    expunge the original entry's existence.
-        match xp.as_deref() {
-            None => {
-                if dp.i_dev != ip.i_dev {
-                    kpanic(format_args!("rename: EXDEV"));
-                }
-                // Account for ".." in new directory. When source and destination have the
-                // same parent we don't fool with the link count.
-                if doingdirectory && newparent != 0 {
-                    if dp.dip_nlink() as Nlink >= LINK_MAX {
-                        break 'body Err(RenameExit::Bad(Errno::EMLINK));
-                    }
-                    dp.i_effnlink.set(dp.i_effnlink.get() + 1);
-                    dp.dip_set_nlink(dp.dip_nlink() + 1);
-                    dp.set_flag(IN_CHANGE);
-                    if let Err(e) = dp.vtbl().update(&dp, 1) {
-                        dp.i_effnlink.set(dp.i_effnlink.get() - 1);
-                        dp.dip_set_nlink(dp.dip_nlink() - 1);
-                        dp.set_flag(IN_CHANGE);
-                        break 'body Err(RenameExit::Bad(e));
-                    }
-                }
-                let mut newdir = Direct::new();
-                ufs_makedirentry(&ip, tcnp, &mut newdir);
-                if let Err(e) = ufs_direnter(tdvp, None, &mut newdir, tcnp) {
-                    if doingdirectory && newparent != 0 {
-                        dp.i_effnlink.set(dp.i_effnlink.get() - 1);
-                        dp.dip_set_nlink(dp.dip_nlink() - 1);
-                        dp.set_flag(IN_CHANGE);
-                        let _ = dp.vtbl().update(&dp, 1);
-                    }
-                    break 'body Err(RenameExit::Bad(e));
-                }
-                VN_KNOTE(tdvp, NOTE_WRITE);
-                vput(tdvp);
-            }
-            Some(x) => {
-                if x.i_dev != dp.i_dev || x.i_dev != ip.i_dev {
-                    kpanic(format_args!("rename: EXDEV"));
-                }
-                // Short circuit rename(foo, foo).
-                if x.i_number == ip.i_number {
-                    kpanic(format_args!("ufs_rename: same file"));
-                }
-                // If the parent directory is "sticky", then the user must own the parent
-                // directory, or the destination of the rename, otherwise the destination may
-                // not be changed (except by root). This implements append-only directories.
-                let tuid = ucred(tcnp.cn_cred).cr_uid.get();
-                if dp.dip_mode() & S_ISTXT != 0
-                    && tuid != 0
-                    && tuid != dp.dip_uid()
-                    && x.dip_uid() != tuid
-                    && !vnoperm(tdvp)
-                {
-                    break 'body Err(RenameExit::Bad(Errno::EPERM));
-                }
-                // Target must be empty if a directory and have no links to it. Also, ensure
-                // source and target are compatible (both directories, or both not
-                // directories).
-                if x.dip_mode() & IFMT == IFDIR {
-                    if x.i_effnlink.get() > 2 || !ufs_dirempty(x, dp.i_number, tcnp.cn_cred) {
-                        break 'body Err(RenameExit::Bad(Errno::ENOTEMPTY));
-                    }
-                    if !doingdirectory {
-                        break 'body Err(RenameExit::Bad(Errno::ENOTDIR));
-                    }
-                    cache_purge(tdvp);
-                } else if doingdirectory {
-                    break 'body Err(RenameExit::Bad(Errno::EISDIR));
-                }
-
-                let isrmdir = if doingdirectory && newparent != 0 {
-                    newparent as i32
-                } else {
-                    i32::from(doingdirectory)
-                };
-                if let Err(e) = ufs_dirrewrite(&dp, x, ip.i_number, iftodt(ip.dip_mode()), isrmdir)
-                {
-                    break 'body Err(RenameExit::Bad(e));
-                }
-                if doingdirectory {
-                    if newparent == 0 {
-                        dp.i_effnlink.set(dp.i_effnlink.get() - 1);
-                    }
-                    x.i_effnlink.set(x.i_effnlink.get() - 1);
-                }
-                if doingdirectory {
-                    // Truncate inode. The only stuff left in the directory is "." and "..".
-                    // The "." reference is inconsequential since we are quashing it. We have
-                    // removed the "." reference and the reference in the parent directory,
-                    // but there may be other hard links. The soft dependency code will
-                    // arrange to do these operations after the parent directory entry has
-                    // been deleted on disk, so when running with that code we avoid doing
-                    // them now.
-                    if newparent == 0 {
-                        dp.dip_set_nlink(dp.dip_nlink() - 1);
-                        dp.set_flag(IN_CHANGE);
-                    }
-
-                    x.dip_set_nlink(x.dip_nlink() - 1);
-                    x.set_flag(IN_CHANGE);
-                    if let Err(e) = x.vtbl().truncate(x, 0, IO_SYNC, tcnp.cn_cred) {
-                        break 'body Err(RenameExit::Bad(e));
-                    }
-                }
-                VN_KNOTE(tdvp, NOTE_WRITE);
-                vput(tdvp);
-                if let Some(t) = tvp {
-                    VN_KNOTE(t, NOTE_DELETE);
-                    vput(t);
-                }
-                // xp = NULL: step 3 looks the source up again.
-            }
-        }
-        Ok(())
+        done
     };
-
-    match exit {
-        Ok(()) => {}
-        Err(RenameExit::Bad(e)) => {
-            if let Some(x) = xp.as_deref() {
-                vput(x.itov());
-            }
-            vput(dp.itov());
-            return rename_out(e, fdvp, fvp, &ip, doingdirectory);
-        }
-        Err(RenameExit::Out(e)) => {
-            return rename_out(e, fdvp, fvp, &ip, doingdirectory);
-        }
+    let _ = vop_unlock(fvp);
+    if !dots {
+        let _ = vop_unlock(fdvp);
     }
-    drop(xp);
-    drop(dp);
+    done.map(|()| ip)
+}
 
-    // 3) Unlink the source.
-    fcnp.cn_flags &= !MODMASK;
-    fcnp.cn_flags |= LOCKPARENT | LOCKLEAF;
-    if fcnp.cn_flags & SAVESTART == 0 {
-        kpanic(format_args!("ufs_rename: lost from startdir"));
+/// Step 2 of [`ufs_rename`]: the target's name is given to `ip`, `newparent` set when `ip` is a
+/// directory that gets a new parent. `tdvp` and `tvp`, unlocked, are released on every return.
+/// `Ok`: the name is written and step 3 must follow, the source's directory `fdvp` locked, and
+/// `ip` too when it is a directory, since before the first write; an error leaves them unlocked.
+/// The answer inside is that of emptying the directory that lost its name, for the rename to end
+/// with.
+fn rename_target<G: ProcGlue>(
+    ip: &InodeRef<G>,
+    fdvp: &'static Vnode<G>,
+    fcnp: &Cn<'_, G>,
+    tdvp: &'static Vnode<G>,
+    tvp: Option<&'static Vnode<G>>,
+    tcnp: &mut Cn<'_, G>,
+    newparent: Option<Ufsino>,
+) -> Result<Result<(), Errno>, Errno> {
+    let fvp = ip.itov();
+    let source: &[&'static Vnode<G>] = if ip.dip_mode() & IFMT == IFDIR {
+        &[fdvp, fvp]
+    } else {
+        &[fdvp]
+    };
+    // If ".." must be changed (ie the directory gets a new parent) then the source directory
+    // must not be in the directory hierarchy above the target, as this would orphan
+    // everything below the source directory. The rename lock keeps the answer true.
+    let locked = match newparent {
+        Some(_) => rename_checkpath(ip, tdvp, tcnp.cn_cred),
+        None => Ok(()),
     }
-    let mut nfvp = None;
-    if let Err(e) = vfs_relookup(fdvp, &mut nfvp, fcnp) {
-        vrele(a_fvp);
+    .and_then(|()| vfs_rename_target_with(tdvp, tvp, tcnp, source));
+    if let Err(e) = locked {
+        if let Some(t) = tvp {
+            vrele(t);
+        }
+        vrele(tdvp);
         return Err(e);
     }
-    vrele(fdvp);
-    let Some(fvp) = nfvp else {
-        // From name has disappeared.
-        if doingdirectory {
-            kpanic(format_args!("ufs_rename: lost dir entry"));
+
+    // tdvp and tvp locked, and the source
+    if let Err(e) = rename_source_access(ip, fdvp, fcnp)
+        .and_then(|()| rename_enter(ip, tdvp, tvp, tcnp, newparent))
+    {
+        for &vp in source {
+            let _ = vop_unlock(vp);
         }
-        vrele(a_fvp);
+        if let Some(t) = tvp {
+            vput(t);
+        }
+        vput(tdvp);
+        return Err(e);
+    }
+    // Truncate inode. The only stuff left in the directory is "." and "..". The "." reference is
+    // inconsequential since we are quashing it. We have removed the "." reference and the
+    // reference in the parent directory, but there may be other hard links. The new name is
+    // written by now: whatever this answers, the old one goes.
+    let emptied = match tvp {
+        Some(t) if ip.dip_mode() & IFMT == IFDIR => {
+            let x = vtoi(t);
+            x.vtbl().truncate(&x, 0, IO_SYNC, tcnp.cn_cred)
+        }
+        _ => Ok(()),
+    };
+    VN_KNOTE(tdvp, NOTE_WRITE);
+    vput(tdvp);
+    if let Some(t) = tvp {
+        VN_KNOTE(t, NOTE_DELETE);
+        vput(t);
+    }
+    Ok(emptied)
+}
+
+/// Whether step 3 may remove the source's name, asked before anything of the target is written:
+/// what the lookup of a name to delete asks of its directory, `fdvp`, whose flags were last read
+/// before it was unlocked. `fdvp` is locked, and stays locked until that name is removed, so the
+/// answer holds. A plain file is not locked, and in a sticky directory its owner may still
+/// change (chown(2) by root).
+fn rename_source_access<G: ProcGlue>(
+    ip: &Inode<G>,
+    fdvp: &'static Vnode<G>,
+    fcnp: &Cn<'_, G>,
+) -> Result<(), Errno> {
+    let dp = vtoi(fdvp);
+    vop_access(fdvp, VEXEC, fcnp.cn_cred, fcnp.proc())?;
+    if vmount(fdvp).flag() & MNT_RDONLY != 0 {
+        return Err(Errno::EROFS);
+    }
+    vop_access(fdvp, VWRITE, fcnp.cn_cred, fcnp.proc())?;
+    if dp.dip_flags() & APPEND != 0 || ufs_sticky(&dp, ip, fcnp.cn_cred) {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
+
+/// [`ufs_checkpath`] of `tdvp`, unlocked before and after, its reference kept: `ENOENT` when
+/// the directory was removed, whatever the walk made of it.
+fn rename_checkpath<G: ProcGlue>(
+    ip: &InodeRef<G>,
+    tdvp: &'static Vnode<G>,
+    cred: Cred<'_>,
+) -> Result<(), Errno> {
+    vfs_rename_lock(tdvp)?;
+    let dp = vtoi(tdvp);
+    if dp.i_effnlink.get() == 0 {
+        let _ = vop_unlock(tdvp);
+        return Err(Errno::ENOENT);
+    }
+    // Compensate for the reference ufs_checkpath() loses.
+    vref(tdvp);
+    match ufs_checkpath(ip, &dp, cred) {
+        Err(_) if dp.i_effnlink.get() == 0 => Err(Errno::ENOENT),
+        done => done,
+    }
+}
+
+/// Step 2 of [`ufs_rename`] itself, `tdvp` and `tvp` locked before and after: if the target
+/// doesn't exist, link the target to the source. Otherwise, rewrite the target directory entry
+/// to reference the source inode and expunge the original entry's existence. With an error the
+/// target's name is as it was.
+fn rename_enter<G: ProcGlue>(
+    ip: &InodeRef<G>,
+    tdvp: &'static Vnode<G>,
+    tvp: Option<&'static Vnode<G>>,
+    tcnp: &mut Cn<'_, G>,
+    newparent: Option<Ufsino>,
+) -> Result<(), Errno> {
+    let doingdirectory = ip.dip_mode() & IFMT == IFDIR;
+    let dp = vtoi(tdvp);
+    let Some(tvp) = tvp else {
+        if dp.i_dev != ip.i_dev {
+            kpanic(format_args!("rename: EXDEV"));
+        }
+        // Account for ".." in new directory. When source and destination have the same
+        // parent we don't fool with the link count.
+        if newparent.is_some() {
+            if dp.dip_nlink() as Nlink >= LINK_MAX {
+                return Err(Errno::EMLINK);
+            }
+            dp.i_effnlink.set(dp.i_effnlink.get() + 1);
+            dp.dip_set_nlink(dp.dip_nlink() + 1);
+            dp.set_flag(IN_CHANGE);
+            if let Err(e) = dp.vtbl().update(&dp, 1) {
+                dp.i_effnlink.set(dp.i_effnlink.get() - 1);
+                dp.dip_set_nlink(dp.dip_nlink() - 1);
+                dp.set_flag(IN_CHANGE);
+                return Err(e);
+            }
+        }
+        let mut newdir = Direct::new();
+        ufs_makedirentry(ip, tcnp, &mut newdir);
+        if let Err(e) = ufs_direnter(tdvp, None, &mut newdir, tcnp) {
+            if newparent.is_some() {
+                dp.i_effnlink.set(dp.i_effnlink.get() - 1);
+                dp.dip_set_nlink(dp.dip_nlink() - 1);
+                dp.set_flag(IN_CHANGE);
+                let _ = dp.vtbl().update(&dp, 1);
+            }
+            return Err(e);
+        }
         return Ok(());
     };
 
-    let xp = vtoi(fvp);
-    let dp = vtoi(fdvp);
-
-    // Ensure that the directory entry still exists and has not changed while the new name
-    // has been entered. If the source is a file then the entry may have been unlinked or
-    // renamed. In either case there is no further work to be done. If the source is a
-    // directory then it cannot have been rmdir'ed; the IN_RENAME flag ensures that it cannot
-    // be moved by another rename or removed by a rmdir.
-    let mut error = Ok(());
-    if InodeRef::<G>::ptr_eq(&xp, &ip) {
-        // If the source is a directory with a new parent, the link count of the old parent
-        // directory must be decremented and ".." set to point to the new parent.
-        if doingdirectory && newparent != 0 {
-            xp.i_offset.set(i32::from(MASTERTEMPLATE.dot_reclen));
-            let _ = ufs_dirrewrite(&xp, &dp, newparent, DT_DIR, 0);
-            cache_purge(fdvp);
-        }
-        error = ufs_dirremove(fdvp, Some(&xp), fcnp.cn_flags, 0);
-        xp.clr_flag(IN_RENAME);
-    } else if doingdirectory {
-        kpanic(format_args!("ufs_rename: lost dir entry"));
+    // The target was unlocked since its checks were made: once more.
+    rename_target_flags(tdvp, Some(tvp))?;
+    if doingdirectory && vop_access(tvp, VWRITE, tcnp.cn_cred, tcnp.proc()).is_err() {
+        return Err(Errno::EACCES);
     }
-    VN_KNOTE(fvp, NOTE_RENAME);
-    vput(fdvp);
-    vput(fvp);
-    vrele(a_fvp);
-    error
+    let x = vtoi(tvp);
+    if x.i_dev != dp.i_dev || x.i_dev != ip.i_dev {
+        kpanic(format_args!("rename: EXDEV"));
+    }
+    // Short circuit rename(foo, foo).
+    if x.i_number == ip.i_number {
+        kpanic(format_args!("ufs_rename: same file"));
+    }
+    // If the parent directory is "sticky", then the user must own the parent directory, or
+    // the destination of the rename, otherwise the destination may not be changed (except by
+    // root). This implements append-only directories.
+    if ufs_sticky(&dp, &x, tcnp.cn_cred) {
+        return Err(Errno::EPERM);
+    }
+    // Target must be empty if a directory and have no links to it. Also, ensure source and
+    // target are compatible (both directories, or both not directories).
+    if x.dip_mode() & IFMT == IFDIR {
+        if x.i_effnlink.get() > 2 || !ufs_dirempty(&x, dp.i_number, tcnp.cn_cred) {
+            return Err(Errno::ENOTEMPTY);
+        }
+        if !doingdirectory {
+            return Err(Errno::ENOTDIR);
+        }
+        cache_purge(tdvp);
+        cache_purge(tvp); // a lookup of its `..` that waits for tdvp is told
+    } else if doingdirectory {
+        return Err(Errno::EISDIR);
+    }
+
+    let isrmdir = match newparent {
+        Some(ino) => ino as i32,
+        None => i32::from(doingdirectory),
+    };
+    ufs_dirrewrite(&dp, &x, ip.i_number, iftodt(ip.dip_mode()), isrmdir)?;
+    if doingdirectory {
+        if newparent.is_none() {
+            dp.i_effnlink.set(dp.i_effnlink.get() - 1);
+        }
+        x.i_effnlink.set(x.i_effnlink.get() - 1);
+        if newparent.is_none() {
+            dp.dip_set_nlink(dp.dip_nlink() - 1);
+            dp.set_flag(IN_CHANGE);
+        }
+
+        x.dip_set_nlink(x.dip_nlink() - 1);
+        x.set_flag(IN_CHANGE);
+    }
+    Ok(())
 }
 
-/// `out:` of `ufs_rename`: release the source directory and undo the link count bump.
-fn rename_out<G: ProcGlue>(
-    error: Errno,
+/// Step 3 of [`ufs_rename`]: unlink the source. `fdvp`, and `fvp` when it is a directory, are
+/// locked since step 2; both are released, and `IN_RENAME` cleared, on every return.
+fn rename_unlink<G: ProcGlue>(
+    ip: &InodeRef<G>,
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
-    ip: &Inode<G>,
-    doingdirectory: bool,
+    fcnp: &mut Cn<'_, G>,
+    newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
-    vrele(fdvp);
+    let doingdirectory = ip.dip_mode() & IFMT == IFDIR;
+    let done = match vfs_rename_source(fdvp, fvp, fcnp) {
+        Ok(()) => {
+            // If the source is a directory with a new parent, the link count of the old
+            // parent directory must be decremented and ".." set to point to the new parent.
+            if let Some(newparent) = newparent {
+                ip.i_offset.set(i32::from(MASTERTEMPLATE.dot_reclen));
+                let _ = ufs_dirrewrite(ip, &vtoi(fdvp), newparent, DT_DIR, 0);
+                cache_purge(fdvp);
+                cache_purge(fvp); // and one of its `..` that waits for fdvp
+            }
+            let done = ufs_dirremove(fdvp, Some(ip), fcnp.cn_flags, 0);
+            VN_KNOTE(fvp, NOTE_RENAME);
+            let _ = vop_unlock(fdvp);
+            let _ = vop_unlock(fvp);
+            done
+        }
+        // Ensure that the directory entry still exists and has not changed while the new name
+        // has been entered. If the source is a file then the entry may have been unlinked or
+        // renamed. In either case there is no further work to be done.
+        Err(Errno::ENOENT | Errno::ERESTART) if !doingdirectory => {
+            VN_KNOTE(fvp, NOTE_RENAME);
+            Ok(())
+        }
+        // If the source is a directory then it cannot have been rmdir'ed; the IN_RENAME flag
+        // ensures that it cannot be moved by another rename or removed by a rmdir. Only a
+        // damaged disk loses it: both names stay, for fsck(8).
+        Err(Errno::ENOENT | Errno::ERESTART) => {
+            printf(format_args!(
+                "ufs_rename: lost dir entry, inode {}\n",
+                ip.i_number
+            ));
+            Err(Errno::EIO)
+        }
+        Err(e) => Err(e),
+    };
+    vput(fdvp);
     if doingdirectory {
-        ip.clr_flag(IN_RENAME);
-    }
-    if vn_lock(fvp, LK_EXCLUSIVE).is_ok() {
-        ip.i_effnlink.set(ip.i_effnlink.get() - 1);
-        ip.dip_set_nlink(ip.dip_nlink() - 1);
-        ip.set_flag(IN_CHANGE);
         ip.clr_flag(IN_RENAME);
         vput(fvp);
     } else {
         vrele(fvp);
     }
+    done
+}
+
+/// `out:` of `ufs_rename`: release the source directory and undo step 1.
+fn rename_out<G: ProcGlue>(
+    error: Errno,
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    ip: &Inode<G>,
+) -> Result<(), Errno> {
+    vrele(fdvp);
+    if vfs_rename_lock(fvp).is_ok() {
+        rename_undo(ip);
+        vput(fvp);
+    } else {
+        // Reclaimed by a forced unmount: nothing is left to write.
+        ip.clr_flag(IN_RENAME);
+        vrele(fvp);
+    }
     Err(error)
+}
+
+/// Step 1 of `ufs_rename` undone, the inode locked: the link count and `IN_RENAME`.
+fn rename_undo<G: ProcGlue>(ip: &Inode<G>) {
+    ip.i_effnlink.set(ip.i_effnlink.get() - 1);
+    ip.dip_set_nlink(ip.dip_nlink() - 1);
+    ip.set_flag(IN_CHANGE);
+    ip.clr_flag(IN_RENAME);
 }
 
 /// `ufs_mkdir` (`vop_mkdir`): mkdir system call.
@@ -1466,12 +1614,16 @@ pub fn ufs_rmdir<G: ProcGlue>(
     let dp = vtoi(dvp);
     // Do not remove a directory that is in the process of being renamed. Verify the
     // directory is empty (and valid). Rmdir ".." will not be valid since ".." will contain a
-    // reference to the current directory and thus be non-empty.
+    // reference to the current directory and thus be non-empty: said here, since the lookup
+    // let go of the current directory, which may be elsewhere by now, above "..".
     let error: Result<(), Errno> = 'out: {
         if ip.i_flag.get() & IN_RENAME != 0 {
             break 'out Err(Errno::EINVAL);
         }
-        if ip.i_effnlink.get() != 2 || !ufs_dirempty(&ip, dp.i_number, cnp.cn_cred) {
+        if cnp.cn_flags & ISDOTDOT != 0
+            || ip.i_effnlink.get() != 2
+            || !ufs_dirempty(&ip, dp.i_number, cnp.cn_cred)
+        {
             break 'out Err(Errno::ENOTEMPTY);
         }
         if dp.dip_flags() & APPEND != 0 || ip.dip_flags() & (IMMUTABLE | APPEND) != 0 {
@@ -2382,7 +2534,7 @@ mod tests {
     use crate::fs::testfs::TestGlue;
 
     use crate::file::uio::Iovec;
-    use crate::fs::namei::{CREATE, LOCKPARENT, LOOKUP, RENAME, SAVENAME, SAVESTART, WANTPARENT};
+    use crate::fs::namei::{CREATE, DELETE, LOCKPARENT, LOOKUP, RENAME, SAVENAME, WANTPARENT};
     use crate::fs::subr::vgone;
     use crate::fs::ufs::ufs::testufs::{self, BSIZE, cn, create, lookup, setup, vattr};
     use crate::fs::vops::{
@@ -2572,6 +2724,26 @@ mod tests {
         assert_eq!(vtoi(g).dip_nlink(), 1, "the link count bump undone");
         vput(g);
         vput(root);
+    }
+
+    /// Renames against another process's calls at every point where they sleep with nothing
+    /// locked: the outcomes, the same for every file system.
+    #[test]
+    fn a_rename_and_another_process_s_calls_leave_a_whole_tree() {
+        use crate::fs::testfs::races;
+        use crate::fs::ufs::ffs::testffs::{self, newfs};
+        let (_g, p) = testffs::attach(newfs::Image::new(newfs::FFS1_4M).finish());
+        let mp = testffs::mount_root(p, 0);
+        let w = races::World::new(p, mp);
+        races::check_all(&w, true);
+        races::check_busy(&w);
+        races::check_mount_point(&w, Errno::EINVAL);
+        races::check_rmdir_dotdot(&w);
+        races::check_cycle(&w, races::ufs_dotdot);
+        races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
+        w.end();
+        testffs::unmount_root(p, mp);
+        newfs::check(&testffs::disk(), false);
     }
 
     #[test]

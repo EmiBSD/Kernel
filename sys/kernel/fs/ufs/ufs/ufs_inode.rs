@@ -348,7 +348,7 @@ mod tests {
         let _g = life_setup();
         let (vp, ip) = inode(6, 1, 0o100644);
         ufs_ihashins(ip.as_pin()).unwrap();
-        let found = ufs_ihashget::<TestGlue>(9, 6).unwrap();
+        let found = ufs_ihashget::<TestGlue>(9, 6).unwrap().unwrap();
         assert!(core::ptr::eq(found, vp));
         crate::fs::subr::vput(found);
         let devvp = ip.i_devvp();
@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(calls(), [("update", 0)]);
         assert_ne!(ip.i_flag.get() & IN_MODIFIED, 0);
         assert_eq!(ip.i_flag.get() & IN_HASHED, 0);
-        assert!(ufs_ihashget::<TestGlue>(9, 6).is_none());
+        assert!(ufs_ihashget::<TestGlue>(9, 6).unwrap().is_none());
         assert_eq!(devvp.usecount(), held - 1);
         assert!(ip.i_dquot.iter().all(hal::ds::link::Link::is_none));
         assert!(ip.i_dirhash.read().is_none());

@@ -22599,7 +22599,7 @@ rust = "sys/kernel/fs/ufs/ufs/ufs_vnops.rs"
 crate = "kernel"
 lz = ["sys/ufs/ufs/ufs_vnops.rs"]
 status = "redesigned"
-notes = "N5.5a3: the 27 ufs operations in the Vnops<G> method shapes; ffs_vops and ffs_specvops composed once as UfsVnops<G, F>/UfsSpecVnops<G, F> over the file system's residue UfsFs<G> (read, write, fsync; bridges.toml); the filters UfsRead/UfsWrite/UfsVnode: Filter<G> with the vnode as KnHook::Vnode (LZ's kn_hook deref gone). N5.6c2: rdonly and rename's abortit: (Abort, rename_abortit, RenameExit) shared with ext2fs_rename; N5.7c2: rename_abortit returns its label's error as a Result (msdosfs_rename's abortit with error 0)"
+notes = "N5.5a3: the 27 ufs operations in the Vnops<G> method shapes; ffs_vops and ffs_specvops composed once as UfsVnops<G, F>/UfsSpecVnops<G, F> over the file system's residue UfsFs<G> (read, write, fsync; bridges.toml); the filters UfsRead/UfsWrite/UfsVnode: Filter<G> with the vnode as KnHook::Vnode (LZ's kn_hook deref gone). N5.6c2: rdonly and rename's abortit: (Abort, rename_abortit) shared with ext2fs_rename; N5.7c2: rename_abortit returns its label's error as a Result (msdosfs_rename's abortit with error 0)"
 
 [[module.fn]]
 lz = "sys/ufs/ufs/ufs_vnops.rs::UFSREAD_FILTOPS"
@@ -22634,6 +22634,11 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/ufs/ufs/ufs_vnops.rs::vmount"
 native = ["sys/kernel/fs/ufs/ufs/ufs_lookup.rs::vmount"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ufs/ufs/ufs_vnops.rs::RenameExit"
+native = ["ufs_rename"]
 kind = "merged"
 
 [[module]]
@@ -23353,7 +23358,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/ufs/ext2fs/ext2fs_vnops.rs::RenameExit"
-native = ["sys/kernel/fs/ufs/ufs/ufs_vnops.rs::RenameExit"]
+native = ["ext2fs_rename"]
 kind = "merged"
 
 [[module]]
@@ -23703,6 +23708,11 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/msdosfs/msdosfs_vnops.rs::rename_abortit"
 native = ["sys/kernel/fs/ufs/ufs/ufs_vnops.rs::rename_abortit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/msdosfs/msdosfs_vnops.rs::RenameExit"
+native = ["msdosfs_rename"]
 kind = "merged"
 
 [[module.fn]]

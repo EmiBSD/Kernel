@@ -72,6 +72,19 @@
 //! - `dirchk` is the atomic [`DIRCHK`].
 //! - `ufs_dirbadentry` returns `bool` (`true` for the C's 1, a bad entry) and takes the block
 //!   and the entry's offset; `ufs_dirempty` returns `bool`.
+//! - [`ufs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk) is
+//!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
+//!   (docs/OPENBSD_BUGS.md, row 1019).
+//! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
+//!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
+//!   the parent with the directory held, against the order of every other lookup
+//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   with the name, neither is waited for with the other held
+//!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
+//!   the parent held, and a rename may have put the first above the second (row 1059).
+//! - A lookup of `..` whose directory is moved or removed by another thread while it waits for the
+//!   parent is made again ([`lookup_settled`]); the C goes on with the parent it read (row 1060).
+//!   A directory with no name left that could not be emptied has no parent (`ENOENT`).
 //!
 //! ## Redesign
 //! - LZ's `ufs_lookup(&mut VopLookupArgs)` over `bsd`'s vnode and `VOP_*` adapters -> the
@@ -119,6 +132,7 @@ use crate::file::uio::UioRw;
 use crate::fs::bio::{bdwrite, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
@@ -174,6 +188,18 @@ pub(in crate::fs::ufs) fn buf_alloc<G: ProcGlue>(
     Ok(token(bp, "UFS_BUF_ALLOC"))
 }
 
+/// Whether the directory `dp` is "sticky" and keeps `cred` from deleting `ip`'s name: then user
+/// must own the directory, or the file in it, else she may not delete it (unless she's root).
+/// This implements append-only directories.
+pub(super) fn ufs_sticky<G: ProcGlue>(dp: &Inode<G>, ip: &Inode<G>, cred: Cred<'_>) -> bool {
+    let uid = ucred(cred).cr_uid.get();
+    dp.dip_mode() & ISVTX != 0
+        && uid != 0
+        && uid != dp.dip_uid()
+        && !vnoperm(dp.itov())
+        && ip.dip_uid() != uid
+}
+
 /// The token of a busy buffer an `InodeOps` method returned (the file systems return their
 /// tokens; a lent buffer gives its parked one back).
 fn token(bp: IoBuf, what: &str) -> BufRef {
@@ -210,6 +236,16 @@ fn token(bp: IoBuf, what: &str) -> BufRef {
 ///   allow rewrite; if not at end, add name to cache; if at end and neither creating nor
 ///   deleting, add name to cache
 pub fn ufs_lookup<G: ProcGlue>(
+    vdp: &'static Vnode<G>,
+    vpp: &mut Option<&'static Vnode<G>>,
+    cnp: &mut Componentname<'_, G>,
+) -> Result<(), Errno> {
+    lookup_settled(cnp, |cnp| lookup_round(vdp, vpp, cnp))
+}
+
+/// One round of [`ufs_lookup`]: `ERESTART` when the directory was moved or removed while
+/// the round waited for the parent.
+fn lookup_round<G: ProcGlue>(
     vdp: &'static Vnode<G>,
     vpp: &mut Option<&'static Vnode<G>>,
     cnp: &mut Componentname<'_, G>,
@@ -519,6 +555,10 @@ pub fn ufs_lookup<G: ProcGlue>(
     if let Some(b) = bp {
         brelse(b);
     }
+    // A directory with no name left has no parent, though it could not be emptied.
+    if flags & ISDOTDOT != 0 && dp.i_effnlink.get() == 0 {
+        return Err(Errno::ENOENT);
+    }
 
     // Found component in pathname. If the final component of path name, save information in
     // the cache as to where the entry was found.
@@ -545,17 +585,13 @@ pub fn ufs_lookup<G: ProcGlue>(
             *vpp = Some(vdp);
             return Ok(());
         }
-        let tdp = VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get()))?;
-        // If directory is "sticky", then user must own the directory, or the file in it,
-        // else she may not delete it (unless she's root). This implements append-only
-        // directories.
-        let uid = ucred(cred).cr_uid.get();
-        if dp.dip_mode() & ISVTX != 0
-            && uid != 0
-            && uid != dp.dip_uid()
-            && !vnoperm(vdp)
-            && vtoi(tdp).dip_uid() != uid
-        {
+        let ino = u64::from(dp.i_ino.get());
+        let tdp = if flags & ISDOTDOT != 0 {
+            lookup_parent(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
+        } else {
+            VFS_VGET(vmount(vdp), ino)?
+        };
+        if ufs_sticky(&dp, &vtoi(tdp), cred) {
             vput(tdp);
             return Err(Errno::EPERM);
         }
@@ -576,7 +612,12 @@ pub fn ufs_lookup<G: ProcGlue>(
         if dp.i_number == dp.i_ino.get() {
             return Err(Errno::EISDIR);
         }
-        let tdp = VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get()))?;
+        let ino = u64::from(dp.i_ino.get());
+        let tdp = if flags & ISDOTDOT != 0 {
+            lookup_parent(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
+        } else {
+            VFS_VGET(vmount(vdp), ino)?
+        };
         *vpp = Some(tdp);
         cnp.cn_flags |= SAVENAME;
         if !lockparent {
@@ -600,24 +641,10 @@ pub fn ufs_lookup<G: ProcGlue>(
     // hard links other than ".." that point backwards in the directory structure.
     let pdp = vdp;
     if flags & ISDOTDOT != 0 {
-        let _ = vop_unlock(pdp); // race to get the inode
-        cnp.cn_flags |= PDIRUNLOCK;
-        let tdp = match VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get())) {
-            Ok(tdp) => tdp,
-            Err(e) => {
-                if vn_lock(pdp, LK_EXCLUSIVE | LK_RETRY).is_ok() {
-                    cnp.cn_flags &= !PDIRUNLOCK;
-                }
-                return Err(e);
-            }
-        };
-        if lockparent && flags & ISLASTCN != 0 {
-            if let Err(e) = vn_lock(pdp, LK_EXCLUSIVE) {
-                vput(tdp);
-                return Err(e);
-            }
-            cnp.cn_flags &= !PDIRUNLOCK;
-        }
+        let ino = u64::from(dp.i_ino.get());
+        let both = lockparent && flags & ISLASTCN != 0;
+        // race to get the inode
+        let tdp = lookup_parent(vdp, cnp, both, || VFS_VGET(vmount(vdp), ino))?;
         *vpp = Some(tdp);
     } else if dp.i_number == dp.i_ino.get() {
         vref(vdp); // we want ourself, ie "."
@@ -1056,6 +1083,7 @@ pub fn ufs_checkpath<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut vp = Some(target.itov());
     let rootino = ROOTINO;
+    let mut guard = DotdotGuard::new(target.i_number);
     let error: Result<(), Errno> = 'out: {
         if target.i_number == source.i_number {
             break 'out Err(Errno::EEXIST);
@@ -1095,6 +1123,9 @@ pub fn ufs_checkpath<G: ProcGlue>(
             }
             if t.dotdot_ino == rootino {
                 break 'out Ok(());
+            }
+            if let Err(e) = guard.step(t.dotdot_ino) {
+                break 'out Err(e);
             }
             let _ = vop_unlock(cur);
             let next = VFS_VGET(vmount(cur), u64::from(t.dotdot_ino));

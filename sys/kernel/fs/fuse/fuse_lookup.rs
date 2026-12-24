@@ -43,14 +43,18 @@
 //! - The type the daemon reported (`nvtype`) is an `Option`: the C leaves it uninitialised
 //!   for `.` and `..`, and for `..` under `RENAME` writes that garbage into the parent's
 //!   `v_type`; the kernel leaves `v_type` as `VFS_VGET` found it there (LZ's).
+//! - A `..` under `RENAME` is looked up as every other `..`, the parent with the directory
+//!   unlocked; the C locks the parent with the directory held (docs/OPENBSD_BUGS.md, row 1032),
+//!   makes the directory its own parent's parent (`i_parent_cache`) and does not give the
+//!   lookup back that `vget` counts. When the caller wants both locked, neither is waited for
+//!   with the other held ([`lookup_relock`]), where the C waits for the directory with the
+//!   parent held (row 1059).
 //!
 //! Kept as the C, named (D-N5.9-9): a `..` whose node turns out not to be a directory fails
-//! with `EIO` without releasing the vnode `VFS_VGET` returned (a reference the C leaks); the
-//! `..` step unlocks the directory before `VFS_VGET` of its parent ("race to get the inode")
-//! and locks it again afterwards, so a daemon whose answer names an ancestor as a child
-//! inverts the vnode lock order against a concurrent descent, as the C's (checking it would
-//! walk `i_parent_cache` to the root on every lookup; an unanswering daemon already hangs
-//! its callers by design).
+//! with `EIO` without releasing the vnode `VFS_VGET` returned (a reference the C leaks); a
+//! daemon whose answer names an ancestor as a child inverts the vnode lock order against a
+//! concurrent descent, as the C's (checking it would walk `i_parent_cache` to the root on
+//! every lookup; an unanswering daemon already hangs its callers by design).
 //!
 //! ## Redesign
 //! - The operation takes the kernel's `vop_lookup` arguments (`Vnops::lookup`: the
@@ -73,10 +77,11 @@ use crate::fs::fuse::fusebuf_h::{
     FUSE_FORGET, FUSE_LOOKUP, FUSE_ROOT_ID, FuseEntryOut, FuseForgetIn,
 };
 use crate::fs::fuse::fusefs_node::vtoi;
+use crate::fs::lookup::lookup_relock;
 use crate::fs::namei::{
     CREATE, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, PDIRUNLOCK, RENAME, SAVENAME, WANTPARENT,
 };
-use crate::fs::subr::{vput, vref};
+use crate::fs::subr::vref;
 use crate::fs::ufs::ufs::ufs_lookup::vmount;
 use crate::fs::vnode::{
     LK_EXCLUSIVE, LK_RETRY, VDIR, VEXEC, VWRITE, Vnode, Vtype, iftovt, vn_lock,
@@ -191,19 +196,23 @@ pub fn fusefs_lookup<G: ProcGlue>(
                 return Err(Errno::EISDIR);
             }
 
-            let tdp = match VFS_VGET(fmp.mp, nid) {
-                Ok(tdp) => tdp,
-                Err(e) => break 'reclaim e,
-            };
-
-            if let Some(t) = nvtype {
-                tdp.set_vtype(t);
-            }
-            vtoi(tdp).i_parent_cache.set(dp.i_number);
-            *vpp = Some(tdp);
             cnp.cn_flags |= SAVENAME;
 
-            return Ok(());
+            // The parent of the directory is no child of it: ".." goes on below.
+            if flags & ISDOTDOT == 0 {
+                let tdp = match VFS_VGET(fmp.mp, nid) {
+                    Ok(tdp) => tdp,
+                    Err(e) => break 'reclaim e,
+                };
+
+                if let Some(t) = nvtype {
+                    tdp.set_vtype(t);
+                }
+                vtoi(tdp).i_parent_cache.set(dp.i_number);
+                *vpp = Some(tdp);
+
+                return Ok(());
+            }
         }
 
         if flags & ISDOTDOT != 0 {
@@ -228,10 +237,7 @@ pub fn fusefs_lookup<G: ProcGlue>(
             };
 
             if lockparent && flags & ISLASTCN != 0 {
-                if let Err(e) = vn_lock(vdp, LK_EXCLUSIVE) {
-                    vput(tdp);
-                    return Err(e);
-                }
+                lookup_relock(vdp, tdp)?;
                 cnp.cn_flags &= !PDIRUNLOCK;
             }
             *vpp = Some(tdp);
@@ -306,8 +312,9 @@ mod tests {
     };
     use crate::fs::mount::Mount;
     use crate::fs::namei::{Componentname, LOOKUP};
-    use crate::fs::subr::vrele;
-    use crate::fs::testfs::TestGlue;
+    use crate::fs::subr::{vput, vrele};
+    use crate::fs::testfs::{TestGlue, lock_pairs, watch_locks};
+    use crate::fs::vnode::{LK_EXCLUSIVE, vn_lock};
     use crate::fs::vops::{Cred, vop_islocked};
     use crate::proc::Thread;
 
@@ -415,14 +422,27 @@ mod tests {
         assert_eq!(vtoi(root).nlookup.get(), rn, "vget's lookup given back");
         vput(root);
 
-        // ".." under LOCKPARENT | ISLASTCN locks the child again.
+        // ".." under LOCKPARENT | ISLASTCN locks the child again, whatever the call will do with
+        // the name; neither lock is waited for with the other held (docs/OPENBSD_BUGS.md, rows
+        // 1032 and 1059), and the parent is not made a child of its own.
         vn_lock(d, LK_EXCLUSIVE).expect("lock");
-        let (r, vp, flags) = look(p, d, b"..", LOOKUP, ISDOTDOT | LOCKPARENT | ISLASTCN);
-        assert_eq!(r, Ok(()));
-        assert_eq!(flags & PDIRUNLOCK, 0);
-        assert_ne!(vop_islocked(d), 0);
-        assert!(vp.is_some_and(|v| core::ptr::eq(v, root)));
-        vrele(root);
+        let up = vtoi(root).i_parent_cache.get();
+        for op in [LOOKUP, DELETE, RENAME] {
+            watch_locks(&[d.addr()]);
+            let (r, vp, flags) = look(p, d, b"..", op, ISDOTDOT | LOCKPARENT | ISLASTCN);
+            assert_eq!(lock_pairs(), []);
+            assert_eq!(r, Ok(()));
+            assert_eq!(
+                (flags & PDIRUNLOCK, flags & SAVENAME != 0),
+                (0, op != LOOKUP)
+            );
+            assert_ne!(vop_islocked(d), 0);
+            assert!(vp.is_some_and(|v| core::ptr::eq(v, root)));
+            assert_eq!(vtoi(root).nlookup.get(), rn);
+            assert_eq!(vtoi(root).i_parent_cache.get(), up);
+            vput(root);
+        }
+        vn_lock(root, LK_EXCLUSIVE).expect("lock");
         vput(d);
         let _ = take_seen();
         done(p, dev, mp, root);

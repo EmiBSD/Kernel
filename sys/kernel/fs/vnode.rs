@@ -1143,6 +1143,8 @@ pub fn VN_KNOTE<G: ProcGlue>(vp: &Vnode<G>, b: u32) {
 /// its lock was taken (unlocked again first); `LK_RETRY` tries again until the lock is had.
 /// With `LK_NOWAIT` none of that waits, nor is it tried again: `EBUSY`.
 pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Errno> {
+    #[cfg(test)]
+    super::testfs::lock_wanted(vp.addr(), flags);
     let nowait = flags & LK_NOWAIT != 0;
     loop {
         let error;
@@ -1171,6 +1173,8 @@ pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Err
             match lock {
                 Ok(()) => {
                     if !xlocked {
+                        #[cfg(test)]
+                        super::testfs::lock_had(vp.addr());
                         return Ok(());
                     }
                     // The vnode was exclusively locked while acquiring the requested lock.
