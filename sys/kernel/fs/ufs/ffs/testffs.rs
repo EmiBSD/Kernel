@@ -1329,8 +1329,7 @@ pub mod crafted {
         "ext2fs_dirbadentry",
     ];
 
-    /// The [`CONTRADICTIONS`] of an inode's own numbers. The last is the C's wait for a free
-    /// inode that a directory names, for ever: here there is no thread to yield.
+    /// The [`CONTRADICTIONS`] of an inode's own numbers.
     pub const INODE_CONTRADICTIONS: &[&str] = &[
         "dup alloc",
         "freeing free",
@@ -1345,7 +1344,6 @@ pub mod crafted {
         "ext2fs_read: type",
         #[cfg(feature = "diagnostic")]
         "ext2fs_dirbadentry",
-        "curproc: no thread runs on this CPU",
     ];
 
     /// Each edit of `disk` mounted with the flags `flags` and used; how many mounts were

@@ -79,7 +79,10 @@
 //!   `..` in a directory removed with its parent meanwhile, and an NFS request for a file
 //!   removed while open on the server, spin in the kernel (docs/OPENBSD_BUGS.md, row 1032).
 //!   Only an inode that was freed is waited for, as there: the number may be a new file's by
-//!   then. `ufs_fhtovp` and `ext2fs_fhtovp` make it `ESTALE`.
+//!   then. And only while those who have it wait for its lock, to find it freed and give it
+//!   back: one that holds it otherwise got it by a damaged directory's entry for a free inode,
+//!   and may be the caller, as rename(2) is, whom the C lets spin for ever
+//!   (docs/OPENBSD_BUGS.md, row 1078). `ufs_fhtovp` and `ext2fs_fhtovp` make it `ESTALE`.
 //! - `arc4random_buf(&ihashkey, ..)` is four `arc4random()` words of the same generator (the
 //!   kernel reaches `rnd.c` a word at a time, `hal::random`): `fs::subr::siphash_key`, shared
 //!   with msdosfs's denode hash since N5.7c2.
@@ -181,8 +184,8 @@ pub fn ufs_ihashinit<G: ProcGlue>(initialvnodes: i32) {
 
 /// `ufs_ihashget(dev, inum)`: use the device/inum pair to find the incore inode, and return
 /// its vnode, referenced and locked. If it is in core, but locked, wait for it. `ENOENT` when
-/// its last name is gone: another thread may keep it open for ever (the module's
-/// `## Deviations`).
+/// its last name is gone, or it is free and held: another thread may keep it open for ever, and
+/// the caller itself may hold it (the module's `## Deviations`).
 pub fn ufs_ihashget<G: ProcGlue>(
     dev: Dev,
     inum: Ufsino,
@@ -207,9 +210,12 @@ pub fn ufs_ihashget<G: ProcGlue>(
         let ip = super::inode::vtoi(vp);
         if inode_invalid(vp, &ip) {
             let unlinked = !(ip.din_is_null() || inode_freed(vp, &ip));
+            // Whether another holds it that does not wait for its lock here, to give it back
+            // too: that may be the caller, or for ever.
+            let held = vp.usecount() as i64 > 1 + i64::from(vp.lockcount());
             drop(ip);
             vput(vp);
-            if unlinked {
+            if unlinked || held {
                 return Err(Errno::ENOENT);
             }
             // This should recycle the inode immediately, unless there are other threads
@@ -433,11 +439,37 @@ mod tests {
         assert_eq!(vp.usecount(), 1);
         assert_eq!(ufs_ihashget::<TestGlue>(7, 2).err(), Some(Errno::ENOENT));
         assert_eq!(vp.usecount(), 1, "the reference taken is given back");
-        // Freed: its number may be a new file's, so that one is waited for.
         assert!(!inode_freed(vp, &ip));
+        ufs_ihashrem(&ip);
+    }
+
+    /// A free inode that someone holds by a damaged directory's entry is not waited for: the
+    /// holder may be the caller (row 1078).
+    #[test]
+    fn a_free_inode_that_is_held_is_no_inode() {
+        let _g = hash_setup();
+        let (vp, ip) = inode(7, 2, 0);
+        ufs_ihashins(ip.as_pin()).unwrap();
         ip.dip_set_mode(0);
         assert!(inode_freed(vp, &ip));
+        assert_eq!(ufs_ihashget::<TestGlue>(7, 2).err(), Some(Errno::ENOENT));
+        assert_eq!(vp.usecount(), 1, "the reference taken is given back");
         ufs_ihashrem(&ip);
+    }
+
+    /// One whose other holders wait for its lock is: they give it back, and its number may be
+    /// a new file's. Here the one that waits never goes on.
+    #[test]
+    #[should_panic(expected = "this test waits for ever")]
+    fn a_free_inode_that_others_wait_for_is_waited_for() {
+        let _g = hash_setup();
+        let (vp, ip) = inode(7, 2, 0);
+        ufs_ihashins(ip.as_pin()).unwrap();
+        ip.dip_set_mode(0);
+        vp.vlock
+            .get_mut(&mut crate::fs::vnode::VNODE_MTX.lock())
+            .lockcount += 1;
+        let _ = ufs_ihashget::<TestGlue>(7, 2);
     }
 
     #[test]
@@ -520,9 +552,7 @@ mod tests {
     #[test]
     fn only_an_unlinked_inode_of_a_writable_mount_is_given_back() {
         // ufs_ihashget's test, the condition of ufs_inactive: the walk gives such an inode
-        // back (vput, whose inactive recycles it, then a pause and the walk again). The walk
-        // itself is not run here: its pause is sched's yield, which needs a scheduled thread
-        // the file system tests do not have.
+        // back (vput, whose inactive recycles it, then a pause and the walk again).
         let (_g, mp, vp, ip) = hashed_file(11, 0);
         assert!(unlinked_and_writable(vp, &ip), "unlinked, writable");
         mp.set_flag(mp.flag() | MNT_RDONLY);
