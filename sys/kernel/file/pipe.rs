@@ -90,7 +90,7 @@
 //!
 //! ## Deviations
 //! - A pair is allocated with `PR_WAITOK`, and `hal`'s pool answers `None` only where
-//!   `pool_get(9)` fails (while `cold`, `sys/kern/subr_pool.rs`'s deviation): `pipe(2)` then
+//!   `pool_get(9)` fails (while `cold`, `hal::mem::poolcore`'s deviation): `pipe(2)` then
 //!   answers `ENOMEM`, as for a buffer that cannot be allocated. LZ's note that `PR_WAITOK`
 //!   could not sleep yet is stale (the pool sleeps after boot) and is dropped.
 //! - The `rw_assert_wrlock`s of the filters and of the pipe's helpers are the guards' types,

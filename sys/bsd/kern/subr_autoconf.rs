@@ -985,7 +985,7 @@ mod tests {
 
     use super::*;
     use crate::kern::init_main::set_rootvp;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::machine::Machine;
     use crate::sys::device::{
         CD_INDIRECT, CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,

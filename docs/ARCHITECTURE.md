@@ -153,7 +153,7 @@ write guard sleeps with `rwsleep` and runs a closure unlocked), `hal::sync::perc
 `hal::sync::refcnt::Refcnt`, `hal::cpu::intr::splraise` (a guard that restores only a level it raised),
 `hal::cpu` (the CPU's identity), `hal::mem::kmbuf::KmBuf` (pageable kernel memory it owns),
 `hal::mem::pool::TypedPool<T>` with `PoolArc<T>` (one `pool(9)` per type, so `vmstat -m` and
-`systat pool` name it), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type),
+`systat pool` name it; `pool(9)` itself is `hal::mem::poolcore` and `poolcache` since N9.2), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type),
 `hal::user::UserPtr<T>` with `abi_pod!` (typed user copies), `hal::sync::sleep` (`wakeup`) and
 `hal::cons` (the console primitive). What still lives in `bsd` is reached through
 `hal::bridges`, a registry of safe traits `bsd` fills at boot (`sys/kern/hal_bridges.rs`,
@@ -161,7 +161,7 @@ called by `stand::start_kernel` before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
-`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9). N3 paid
+`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
 implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
@@ -1325,7 +1325,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   pool cache is commented out in the C too) and
   `pool_gc_pages` runs every second; `evcount` and `mbstat` have per-CPU counters. A
   `PR_WAITOK` `pool_get` with no memory sleeps for a request as in C, except while cold or on
-  proc0, where it fails (the C panics under `DIAGNOSTIC`). M11e: `uvm.pageqlock` is the C's
+  proc0, where it fails (the C panics under `DIAGNOSTIC`). N9.2: `pool(9)` is `hal`'s
+  (`sys/hal/mem/poolcore.rs`, `poolcache.rs`), `kern.pool` and the GC the kernel's
+  (`sys/kernel/base/pool.rs`). M11e: `uvm.pageqlock` is the C's
   mutex at `IPL_VM`; the pmaps take their `pm_mtx` where the C does (amd64's
   `pmap_map_ptes`/`pmap_unmap_ptes` only lock: the page tables are walked through the direct
   map, with no `%cr3` borrow); pmap and `uvm_object` reference counts are atomics. The per-CPU
@@ -2102,7 +2104,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `kmemusage` has one entry per loaded page frame. `pool(9)` and `malloc(9)` are ported on top
   with their locks reduced to assertion flags (M5), no sleeping (`PR_WAITOK`/`M_WAITOK` fail
   where the C would wait), no idle-page timestamps (`getnsecuptime` is in `kern_tc.c`, whose
-  beerware licence needs the user's decision) and the freelist poison (`subr_poison.c`) reported.
+  beerware licence needs the user's decision) and the freelist poison (`subr_poison.c`) reported
+  (what M3 had; `pool(9)`'s state today is "Memory allocators under MP" above).
   `dev/rnd.rs` was a placeholder stream (SplitMix64, constant seed, NOT random) behind
   `arc4random`, which pools and `XSIMPLEQ` need for their cookies, until M16d ported `rnd.c`
   whole (the entropy pool, ChaCha20, `random_start`, `/dev/random`). `kern/rust_alloc.rs` is the Rust `GlobalAlloc` over `malloc(9)`

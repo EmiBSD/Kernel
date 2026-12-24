@@ -140,7 +140,7 @@
 //!
 //! ## Deviations
 //! - A `PR_WAITOK` allocation that finds no memory fails instead of sleeping (`pool_get`'s
-//!   deviation in `bsd`'s `kern/subr_pool.rs`, inherited).
+//!   deviation in `hal::mem::poolcore`, inherited).
 //! - `m_clget` panics on a request larger than the largest cluster with or without
 //!   `DIAGNOSTIC`; without it the C dereferences the NULL pool (inherited).
 //! - `IFQ_DEFPRIO` (`<net/if.h>`) and `CACHELINESIZE` (`<sys/percpu.h>`) are private

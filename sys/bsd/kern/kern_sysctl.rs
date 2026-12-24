@@ -141,7 +141,6 @@ use crate::kern::pipe_glue::pipe_kinfo;
 use crate::kern::proc_glue::{BsdProcGlue, proc_tables, process_ref};
 use crate::kern::socket_glue::fp_socket;
 use crate::kern::subr_autoconf::AUTOCONF_SERIAL;
-use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
 use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
 use crate::kern::uipc_socket2::soassertlocked;
 use crate::kern::vfs_vops::VOP_GETATTR;
@@ -1267,23 +1266,9 @@ fn kern_cptime(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_rdstruct(req.oldp, req.oldlenp, req.newp, cp_time.as_bytes())
 }
 
-/// `kern.pool_debug`: a change reclaims every pool.
+/// `kern.pool_debug`.
 fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let oldval = POOL_DEBUG.load(Ordering::Relaxed);
-    let newval = AtomicI32::new(oldval);
-
-    let error = sysctl_int(req.oldp, req.oldlenp, req.newp, req.newlen, &newval);
-    let newval = newval.into_inner();
-    if error.is_ok()
-        && oldval != newval
-        && POOL_DEBUG
-            .compare_exchange(oldval, newval, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
-        pool_reclaim_all();
-    }
-
-    error
+    kernel::base::pool::sysctl_pool_debug(req)
 }
 
 /// `kern.stackgap_random`: the value read or written through a copy, which
@@ -1317,7 +1302,7 @@ fn kern_cptime2(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 
 /// `kern.pool`.
 fn kern_pool(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_dopool(name, req.oldp, req.oldlenp)
+    kernel::base::pool::sysctl_dopool(name, req)
 }
 
 /// `kern.cpustats`.
@@ -1564,7 +1549,7 @@ mod tests {
 
     use super::*;
     use crate::kern::proc_glue::{procinit, test_process, test_setsid, test_thread};
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::time::{Clockinfo, Timeval};
     use crate::sys::ucred::CredRef;
     use crate::sys::ucred::Ucred;

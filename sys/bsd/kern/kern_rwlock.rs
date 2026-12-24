@@ -63,8 +63,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `kern_rwlock.c`: the read/write lock, and the allocated, reference-counted rwlocks
-//! (`rw_obj_*`, the NetBSD Foundation block).
+//! `kern_rwlock.c`: the read/write lock. The allocated, reference-counted rwlocks (`rw_obj_*`,
+//! the NetBSD Foundation block) are `hal::sync::rwlock::SharedRwlock` (N9.2).
 //!
 //! Upstream: sys/kern/kern_rwlock.c @ 3ce1f3f79392
 //!
@@ -77,25 +77,20 @@
 //!   `rwl_traceidx` is kept.
 //! - The `lock_type` arguments are gone with `WITNESS`: `_rw_init_flags(rwl, name, flags,
 //!   type, trace)` is `rw_init_flags_trace(rwl, name, flags, trace)`, with `rw_init_flags`
-//!   and `rw_init` as the C macros; the same for `rrw_init_flags`/`rrw_init` and
-//!   `rw_obj_alloc_flags`/`rw_obj_alloc`.
+//!   and `rw_init` as the C macros; the same for `rrw_init_flags`/`rrw_init`.
 //! - `rw_enter` returns `Result<(), Errno>` (`EBUSY` under `RW_NOSLEEP`, the sleep's error
-//!   under `RW_INTR`); `rw_obj_free` returns `bool`.
+//!   under `RW_INTR`).
 //! - `rw_assert_*` are compiled in and empty without feature `diagnostic`, as the C macros.
-//! - `rw_obj_alloc` returns the `&'static Rwlock` instead of writing through a pointer.
 
-use core::cell::Cell;
-use core::ptr::{self, NonNull};
+use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering, fence};
 
 use crate::kassert;
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_lock::_kernel_lock_held;
 use crate::kern::kern_synch::{sleep_finish, sleep_setup, wakeup, wakeup_one};
-use crate::kern::subr_pool::{pool_get, pool_init, pool_put};
 use crate::kern::subr_prf::panic;
 use crate::machine::cpu::curproc;
-use crate::machine::intr::IPL_MPFLOOR;
 #[cfg(feature = "multiprocessor")]
 use crate::machine::{
     Machine,
@@ -103,7 +98,6 @@ use crate::machine::{
 };
 use crate::sys::errno::Errno;
 use crate::sys::param::{PCATCH, PLOCK};
-use crate::sys::pool::{PR_WAITOK, Pool};
 use crate::sys::rwlock::{
     RW_DOWNGRADE, RW_DUPOK, RW_INTR, RW_NOSLEEP, RW_OPMASK, RW_READ, RW_RECURSEFAIL, RW_UPGRADE,
     RW_WRITE, RW_WRITE_OTHER, RWLOCK_MASK, RWLOCK_READ_INCR, RWLOCK_WRLOCK, Rrwlock, Rwlock,
@@ -673,98 +667,6 @@ pub fn rrw_exit(rrwl: &Rrwlock) {
 /// `rrw_status`.
 pub fn rrw_status(rrwl: &Rrwlock) -> i32 {
     rw_status(&rrwl.rrwl_lock)
-}
-
-/// `RWLOCK_OBJ_MAGIC`.
-const RWLOCK_OBJ_MAGIC: u32 = 0x5aa3_c85d;
-
-/// `struct rwlock_obj`: an allocated, reference-counted rwlock.
-pub struct RwlockObj {
-    /// `ro_lock`.
-    pub ro_lock: Rwlock,
-    /// `ro_magic`.
-    pub ro_magic: Cell<u32>,
-    /// `ro_refcnt`.
-    pub ro_refcnt: AtomicU32,
-}
-
-/// `rwlock_obj_pool`.
-static RWLOCK_OBJ_POOL: Pool = Pool::new();
-
-/// `rw_obj_init`: initialize the mutex object store.
-pub fn rw_obj_init() {
-    pool_init(
-        &RWLOCK_OBJ_POOL,
-        size_of::<RwlockObj>(),
-        0,
-        IPL_MPFLOOR,
-        PR_WAITOK,
-        "rwobjpl",
-        None,
-    );
-}
-
-/// `rw_obj_alloc_flags(lock, name, flags)`: allocate a single lock object.
-pub fn rw_obj_alloc_flags(name: &'static str, flags: i32) -> &'static Rwlock {
-    let Some(mem) = pool_get(&RWLOCK_OBJ_POOL, PR_WAITOK) else {
-        panic(format_args!("rw_obj_alloc: rwlock_obj_pool is empty"));
-    };
-    let mo = mem.cast::<RwlockObj>();
-    // SAFETY: a fresh, suitably aligned pool item of `size_of::<RwlockObj>()` bytes,
-    // written once before anything else sees it; it lives until `rw_obj_free` returns it.
-    let mo: &'static RwlockObj = unsafe {
-        mo.as_ptr().write(RwlockObj {
-            ro_lock: Rwlock::new(name),
-            ro_magic: Cell::new(RWLOCK_OBJ_MAGIC),
-            ro_refcnt: AtomicU32::new(1),
-        });
-        mo.as_ref()
-    };
-    rw_init_flags_trace(&mo.ro_lock, name, flags, 0);
-
-    &mo.ro_lock
-}
-
-/// `rw_obj_alloc(lock, name)`.
-pub fn rw_obj_alloc(name: &'static str) -> &'static Rwlock {
-    rw_obj_alloc_flags(name, 0)
-}
-
-/// The object a lock from `rw_obj_alloc` lives in.
-fn rw_obj_of(lock: &Rwlock) -> &RwlockObj {
-    // SAFETY: `ro_lock` is the first member of `RwlockObj` (`#[repr(C)]` is not needed:
-    // the cast goes through `offset_of`), and a lock given to `rw_obj_hold`/`rw_obj_free`
-    // came out of `rw_obj_alloc`, which the magic number checks.
-    let mo = unsafe {
-        &*ptr::from_ref(lock)
-            .cast::<u8>()
-            .wrapping_sub(core::mem::offset_of!(RwlockObj, ro_lock))
-            .cast::<RwlockObj>()
-    };
-    kassert!(mo.ro_magic.get() == RWLOCK_OBJ_MAGIC);
-    kassert!(mo.ro_refcnt.load(Ordering::Relaxed) > 0);
-    mo
-}
-
-/// `rw_obj_hold`: add a single reference to a lock object. A reference to the object must
-/// already be held, and must be held across this call.
-pub fn rw_obj_hold(lock: &Rwlock) {
-    let mo = rw_obj_of(lock);
-
-    mo.ro_refcnt.fetch_add(1, Ordering::SeqCst);
-}
-
-/// `rw_obj_free`: drop a reference from a lock object. If the last reference is being
-/// dropped, free the object and return true. Otherwise, return false.
-pub fn rw_obj_free(lock: &'static Rwlock) -> bool {
-    let mo = rw_obj_of(lock);
-
-    if mo.ro_refcnt.fetch_sub(1, Ordering::SeqCst) - 1 > 0 {
-        return false;
-    }
-    // WITNESS_DESTROY(&mo->ro_lock): notyet in C.
-    pool_put(&RWLOCK_OBJ_POOL, NonNull::from(mo).cast::<u8>());
-    true
 }
 /* </CODE> */
 

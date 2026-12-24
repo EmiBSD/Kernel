@@ -432,7 +432,7 @@ mod tests {
     use std::assert_eq;
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::mman::{PROT_READ, PROT_WRITE};
     use crate::sys::param::PAGE_SIZE;
     use hal::vm::pmap::PMAP_WIRED;

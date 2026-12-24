@@ -455,7 +455,7 @@ pub fn main() -> ! {
     }
 
     // Per CPU memory allocation
-    crate::kern::subr_percpu::percpu_init();
+    hal::mem::pool::percpu_init();
 
     // Reduce softnet threads to number of CPU
     softnet_percpu();
@@ -704,7 +704,7 @@ pub fn main() -> ! {
 
     // Start the idle pool page garbage collector
     #[cfg(feature = "multiprocessor")]
-    crate::kern::subr_pool::pool_gc_pages(ptr::null_mut());
+    kernel::base::pool::pool_gc_start();
 
     crate::kern::kern_time::start_periodic_resettodr();
 

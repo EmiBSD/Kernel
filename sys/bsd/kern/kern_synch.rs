@@ -453,7 +453,7 @@ mod tests {
 
     use super::*;
     use crate::kern::proc_glue::{procinit, test_process, test_thread};
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
 
     /// Words of the user-copy double: the lock, the abort word and a `struct timespec`.
     const UMEM: usize = kernel::testutil::USER_BASE + 0xd000;

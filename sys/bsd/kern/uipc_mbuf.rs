@@ -339,7 +339,7 @@ pub(crate) mod tests {
     use std::{assert, assert_eq, vec};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::mbuf::{M_DONTWAIT, MT_DATA, m_set_nextpkt, mbuf_list_first, ml_empty};
 
     /// Real memory, the console (so that a kernel panic in a test says why) and `mbinit`.

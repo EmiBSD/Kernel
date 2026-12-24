@@ -31,8 +31,6 @@ pub mod abi_module;
 // (docs/SCAFFOLDING.md).
 pub use kernel::dev::clock_subr;
 #[forbid(unsafe_code)]
-pub mod dma_alloc;
-#[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
 #[forbid(unsafe_code)]
@@ -92,8 +90,6 @@ pub mod subr_autoconf;
 pub use crate::sys::extent as subr_extent;
 #[forbid(unsafe_code)]
 pub mod subr_log;
-pub mod subr_percpu;
-pub mod subr_pool;
 pub mod subr_prf;
 pub mod subr_prof;
 pub mod subr_tree;
@@ -105,6 +101,8 @@ pub mod sys_futex;
 pub mod sys_generic;
 #[forbid(unsafe_code)]
 pub mod syscalls;
+#[cfg(test)]
+pub(crate) mod testmem;
 #[forbid(unsafe_code)]
 pub mod tty;
 #[forbid(unsafe_code)]

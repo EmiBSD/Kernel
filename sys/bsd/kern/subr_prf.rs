@@ -829,7 +829,7 @@ mod tests {
             }
         }
 
-        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        let _g = crate::kern::testmem::setup_real_memory();
         procinit();
         let pr = test_process(1);
         let p = test_thread(pr);

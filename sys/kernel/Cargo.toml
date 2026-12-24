@@ -62,6 +62,15 @@ path = "benches/vm.rs"
 harness = false
 required-features = ["doubles"]
 
+# Host microbenchmarks of pool(9) itself, behind hal's typed pools (N9.2; benches/mem.rs), over
+# host memory loaded as the physical memory, never a kernel image:
+# `cargo bench -p kernel --features doubles --bench mem [--profile dev]`.
+[[bench]]
+name = "mem"
+path = "benches/mem.rs"
+harness = false
+required-features = ["doubles"]
+
 # Host microbenchmarks of N4.1's hot paths (decision 43; benches/timeout.rs): timeout(9),
 # task(9), extent(9) over the doubles, never a kernel image:
 # `cargo bench -p kernel --features doubles --bench timeout [--profile dev]`.

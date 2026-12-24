@@ -158,8 +158,9 @@ const ALIGN1: usize = align_of::<FreeSlot>();
 /// The requests one hold of the pool's lock serves.
 const BATCH: usize = 8;
 
-/// `pool_debug` (`kern.pool_debug`): 0; 2 makes every `PR_WAITOK` get yield.
-pub static POOL_DEBUG: AtomicI32 = AtomicI32::new(0);
+/// `pool_debug` (`kern.pool_debug`): 0, or 1 with `option POOL_DEBUG`; 2 makes every
+/// `PR_WAITOK` get yield.
+pub static POOL_DEBUG: AtomicI32 = AtomicI32::new(cfg!(feature = "pool_debug") as i32);
 
 /// `struct pool_item`: the first two words of a free item.
 #[repr(C)]
@@ -1569,6 +1570,10 @@ pub(crate) mod tests {
             (1, 0, (16, 4096, 249, true)),
             (48, 0, (48, 4096, 83, true)),
             (50, 0, (56, 4096, 71, true)),
+            // An alignment under a word's is a word's.
+            (100, 1, (104, 4096, 38, true)),
+            (100, 16, (112, 4096, 35, true)),
+            (510, 2, (512, 4096, 8, false)),
             (100, 64, (128, 4096, 31, true)),
             (224, 0, (224, 4096, 17, true)),
             (256, 0, (256, 4096, 16, false)),

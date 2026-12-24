@@ -784,10 +784,9 @@ pub fn uvm_init() {
     // Make kernel memory allocators ready for use. After this call the malloc memory allocator
     // can be used.
     crate::kern::kern_malloc::kmeminit();
-    crate::kern::hal_bridges::hal_bridges_heap_ready();
 
     // step 7.5: init the dma allocator, which is backed by pools.
-    crate::kern::dma_alloc::dma_alloc_init();
+    kernel::base::dma_alloc::dma_alloc_init();
 
     // The pagers, the amaps, the kernel's swap object, the anons, the best-fit switches.
     kernel::vm::init::uvm_init_late(crate::machine::intr::IPL_MPFLOOR);
@@ -1137,7 +1136,7 @@ mod tests {
     use hal::mem::malloc::MArray;
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::malloc::{M_PINSYSCALL, M_WAITOK};
     use crate::sys::param::PAGE_SIZE;
     use crate::sys::syscall::{SYS_MAXSYSCALL, SYS_getpid, SYS_getppid};

@@ -913,7 +913,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
 
     fn setup() -> MutexGuard<'static, ()> {

@@ -21,16 +21,16 @@
 //!
 //! The runtime in `hal` (docs/ZERO_UNSAFE.md 0.1) names nothing of `bsd`: what it needs from
 //! the code still here (`curcpu()`, the sleep queues,
-//! `pool(9)`, `malloc(9)`, the console, `printf(9)` (N3.3, the kernel crate's
+//! `malloc(9)`, the console, `printf(9)` (N3.3, the kernel crate's
 //! lines), and for the pmap (N3.1) amd64's CPUs
 //! of the TLB shootdown and `arc4random(9)`) arrives as one `&'static dyn Trait` per
 //! bridge, registered once. This file is those implementations: each method is one call into
 //! the legacy function of the same name and nothing else (a bridge carries no logic,
 //! section 0.3.2), with the C's modes spelled out; `Errno` is one type on both sides
 //! (`sysdefs::base::errno`, which `crate::sys::errno` re-exports).
-//! It writes no `unsafe` (decision 30: the memory bridges are safe traits). One piece of
-//! storage is its own: the `struct pool`s of the first pools `hal` makes (`pmap_init`'s, before
-//! `kmeminit`, as the C's static pools) are a static array, handed out once each.
+//! It writes no `unsafe` (decision 30: the memory bridges are safe traits). `pool(9)` is `hal`'s
+//! own since N9.2: what is left of it here is the call that installs what it asks of the kernel
+//! (`kernel::base::pool::install`).
 //!
 //! [`hal_bridges_register`] is called by `stand::start_kernel` (sys/stand/mod.rs), on the boot
 //! CPU, after the machine's earliest setup and the console and just before `main()`: before
@@ -43,207 +43,13 @@
 //! Registering does not call them; a bridge is used only by a piece whose subsystem is up.
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::mem::malloc::Malloc;
-use hal::mem::pool::{PageSource, PoolBackend, RawPool};
 use hal::prf::Printf;
 
 use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::subr_pool::{
-    pool_cache_init, pool_get, pool_get_idle, pool_init, pool_prime, pool_put, pool_sethardlimit,
-    pool_sethiwat, pool_setlowat, pool_wakeup,
-};
 use crate::kern::subr_prf::printf;
-use crate::sys::pool::Pool;
-
-/// One pool of `pool(9)` (`sys/kern/subr_pool.rs`).
-impl RawPool for Pool {
-    fn get(&self, flags: i32) -> Option<(NonNull<u8>, usize)> {
-        pool_get(self, flags).map(|p| (p, self.pr_size.get() as usize))
-    }
-
-    fn get_idle(&self, flags: i32) -> Option<(NonNull<u8>, usize, bool)> {
-        pool_get_idle(self, flags).map(|(p, yields)| (p, self.pr_size.get() as usize, yields))
-    }
-
-    fn yield_now(&self) {
-        crate::kern::sched_bsd::r#yield();
-    }
-
-    fn put(&self, item: NonNull<u8>) {
-        pool_put(self, item);
-    }
-
-    fn nout(&self) -> u64 {
-        u64::from(self.pr_nout.get())
-    }
-
-    fn npages(&self) -> u64 {
-        u64::from(self.pr_npages.get())
-    }
-
-    fn size(&self) -> usize {
-        self.pr_size.get() as usize
-    }
-
-    fn set_hiwat(&self, n: u32) {
-        pool_sethiwat(self, n);
-    }
-
-    fn set_hardlimit(&self, n: u32) -> Result<(), crate::sys::errno::Errno> {
-        pool_sethardlimit(self, n)
-    }
-
-    fn set_lowat(&self, n: u32) {
-        pool_setlowat(self, n);
-    }
-
-    fn prime(&self, n: u32) -> Result<(), crate::sys::errno::Errno> {
-        pool_prime(self, n)
-    }
-
-    fn cache_init(&self) {
-        pool_cache_init(self);
-    }
-
-    /// `pool_wakeup(9)`: the requests queued for an item run again (`nmbclust_update` after
-    /// the mbuf memory limit moved).
-    fn wakeup(&self) {
-        pool_wakeup(self);
-    }
-}
-
-/// `pool_init(9)` of a new pool that lives for ever.
-struct BsdPools;
-
-/// How many `struct pool`s are kept in [`STATIC_POOLS`]: the pools `hal` and the kernel make
-/// before `kmeminit` (`pmap_init`'s two on either machine: amd64's `pmappl` and `pvpl`, arm64's
-/// `pmap` and `pted`; N3.4e: `rw_obj_init`'s `rwobjpl` and `uao_init`'s `aobjpl` and
-/// `uaoeltpl`, which `uvm_km_init` runs for the kernel object; N3.5: `uvm_map_init`'s
-/// `vmsppl`, `vmmpepl` and `vmmpekpl` and `uvm_addr_init`'s `uaddr`, `uaddrrnd`,
-/// `uaddrbest` and `uaddrpivot`, the kernel's since the map moved: twelve), with room for
-/// four more.
-const NSTATIC_POOLS: usize = 16;
-
-/// `struct pool`s that need no `malloc(9)`, for the first pools made: the C's `pmap_init`
-/// runs before `kmeminit` (`uvm_init`) and calls `pool_init` on static `struct pool`s
-/// (`pmap_pmap_pool`, `pmap_pv_pool`, `pmap_pted_pool`). Each is handed out once.
-static STATIC_POOLS: [Pool; NSTATIC_POOLS] = [const { Pool::new() }; NSTATIC_POOLS];
-/// How many of [`STATIC_POOLS`] were handed out.
-static STATIC_POOLS_USED: AtomicUsize = AtomicUsize::new(0);
-/// Whether `malloc(9)` serves the global allocator yet (`uvm_init` sets it after `kmeminit`):
-/// a pool made before, past [`STATIC_POOLS`], is refused by name rather than by the
-/// allocator's out-of-memory panic.
-static HEAP_POOLS_READY: AtomicBool = AtomicBool::new(false);
-
-/// `kmeminit` has run: the `struct pool`s past [`STATIC_POOLS`] may come from the heap.
-pub fn hal_bridges_heap_ready() {
-    HEAP_POOLS_READY.store(true, Ordering::Release);
-}
-
-/// The next `struct pool` of [`STATIC_POOLS`] no one has, if one is left.
-fn static_pool() -> Option<&'static Pool> {
-    let i = STATIC_POOLS_USED
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            (n < NSTATIC_POOLS).then_some(n + 1)
-        })
-        .ok()?;
-    STATIC_POOLS.get(i)
-}
-
-impl PoolBackend for BsdPools {
-    /// The `struct pool` is one of [`STATIC_POOLS`] while one is left (so the pools made
-    /// before `kmeminit` need no heap), then comes from the Rust global allocator
-    /// (`malloc(9)` with `M_TEMP`, `M_NOWAIT` behind it; a failure there is the allocator's
-    /// panic) and is leaked. Either way it lives for ever: `pool_init(9)` assumes its
-    /// `struct pool` outlives every item, and no pool is ever destroyed here. The pool is the
-    /// C's either way (`pool_init` with the caller's size, name and `ipl`), so `vmstat -m`
-    /// and `kern.pool` show the same row. `align` is the element's alignment: one of
-    /// `ALIGN(1)` or less becomes the C's callers' 0, which `pool_init` makes `ALIGN(1)` (the
-    /// item rounded to it, as the C's); only one above it is passed on. `pool_init` keeps a
-    /// nonzero alignment as the items' stride, and writes its free-item header (pointers,
-    /// aligned to 8) in each item: at a smaller alignment the header was misaligned (N5.8u2,
-    /// the 510-byte `udftrpl` items; the dev kernel's alignment check panicked).
-    fn create(
-        &self,
-        size: usize,
-        align: usize,
-        ipl: i32,
-        flags: i32,
-        wchan: &'static str,
-    ) -> Option<&'static dyn RawPool> {
-        let align = if align <= crate::sys::param::align(1) {
-            0
-        } else {
-            u32::try_from(align).ok()?
-        };
-        let pp = match static_pool() {
-            Some(pp) => pp,
-            None if HEAP_POOLS_READY.load(Ordering::Acquire) => heap_pool()?,
-            None => crate::kern::subr_prf::panic(format_args!(
-                "pool_init {wchan}: more than NSTATIC_POOLS ({NSTATIC_POOLS}) pools before kmeminit"
-            )),
-        };
-        pool_init(pp, size, align, ipl, flags, wchan, None);
-        Some(pp)
-    }
-
-    /// As [`BsdPools::create`], the pool's pages from `source` through
-    /// `POOL_ALLOCATOR_SOURCE` (its `pr_source`), never through `pool_set_constraints`: the
-    /// constraint is the source's. `None` for a source whose page sizes are not
-    /// `POOL_ALLOCATOR_SOURCE`'s (`pool_init` sizes the pool's pages from them).
-    fn create_with(
-        &self,
-        size: usize,
-        align: usize,
-        ipl: i32,
-        flags: i32,
-        wchan: &'static str,
-        source: &'static dyn PageSource,
-    ) -> Option<&'static dyn RawPool> {
-        use crate::kern::subr_pool::POOL_ALLOCATOR_SOURCE;
-        if source.sizes() != POOL_ALLOCATOR_SOURCE.pa_pagesz {
-            return None;
-        }
-        let align = if align <= crate::sys::param::align(1) {
-            0
-        } else {
-            u32::try_from(align).ok()?
-        };
-        let pp = match static_pool() {
-            Some(pp) => pp,
-            None if HEAP_POOLS_READY.load(Ordering::Acquire) => heap_pool()?,
-            None => crate::kern::subr_prf::panic(format_args!(
-                "pool_init {wchan}: more than NSTATIC_POOLS ({NSTATIC_POOLS}) pools before kmeminit"
-            )),
-        };
-        pp.pr_source.set(Some(source));
-        pool_init(
-            pp,
-            size,
-            align,
-            ipl,
-            flags,
-            wchan,
-            Some(&POOL_ALLOCATOR_SOURCE),
-        );
-        Some(pp)
-    }
-}
-
-/// A new `struct pool` from the Rust global allocator, leaked.
-#[cfg(feature = "alloc")]
-fn heap_pool() -> Option<&'static Pool> {
-    Some(alloc::boxed::Box::leak(alloc::boxed::Box::new(Pool::new())))
-}
-
-/// Without the global allocator there is nowhere to keep a new pool once [`STATIC_POOLS`]
-/// are gone: none is made.
-#[cfg(not(feature = "alloc"))]
-fn heap_pool() -> Option<&'static Pool> {
-    None
-}
 
 /// `malloc(9)`/`free(9)` of `sys/kern/kern_malloc.rs`.
 struct BsdMalloc;
@@ -332,7 +138,6 @@ impl Printf for BsdPrintf {
 /// The kernel's scheduler as `hal::sync::sleep`'s sleeps (`kernel::sched::KernelSleep`).
 static KERNEL_SLEEP: kernel::sched::KernelSleep<crate::kern::proc_glue::BsdProcGlue> =
     kernel::sched::KernelSleep::new();
-static BSD_POOLS: BsdPools = BsdPools;
 static BSD_MALLOC: BsdMalloc = BsdMalloc;
 /// What `hal`'s trap code asks for a kernel-mode fault (`hal::cpu::trap::KernelFault`, N4.8b) and what a trap from
 /// user mode asks the kernel through its door (`kernel::trap::UserTraps`, decision 56): the
@@ -434,7 +239,9 @@ pub fn hal_bridges_register() {
     // which own that storage, may make one name it; taken here for the same reason.
     crate::net::if_var::sa_token_take();
     let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
-    let _ = hal::bridges::register_pool_backend(&BSD_POOLS);
+    // What `hal`'s pool(9) asks of the kernel (its pages, the uptime, yield()), before the first
+    // pool; installed here while the kernel cannot name the threads' glue (N9.14).
+    let _ = kernel::base::pool::install::<crate::kern::proc_glue::BsdProcGlue>();
     let _ = hal::bridges::register_malloc(&BSD_MALLOC);
     // What the machine's trap code asks (N4.8b), and the kernel's door for a trap from user
     // mode (decision 56: the kernel's own table, which the kernel cannot fill itself while its
@@ -489,65 +296,3 @@ pub fn tlb_cpus_registered() -> bool {
     TLB_CPUS_REGISTERED.load(Ordering::Acquire)
 }
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use std::vec::Vec;
-    use std::{assert, assert_eq};
-
-    use super::*;
-
-    #[test]
-    fn the_static_pools_are_handed_out_once_each() {
-        // Other tests may take some meanwhile: what this one gets is distinct, at most
-        // NSTATIC_POOLS in all, and once they are gone none comes back.
-        let mut got: Vec<&'static Pool> = Vec::new();
-        while let Some(pp) = static_pool() {
-            assert!(
-                !got.iter().any(|q| core::ptr::eq(*q, pp)),
-                "a pool handed out twice"
-            );
-            got.push(pp);
-        }
-        assert!(got.len() <= NSTATIC_POOLS);
-        assert!(
-            got.iter()
-                .all(|pp| STATIC_POOLS.iter().any(|q| core::ptr::eq(q, *pp)))
-        );
-        assert!(static_pool().is_none());
-        assert_eq!(STATIC_POOLS_USED.load(Ordering::Relaxed), NSTATIC_POOLS);
-    }
-
-    /// IDIOMS row 210 (20a738e7): an element aligned to `ALIGN(1)` (8) or less reaches
-    /// `pool_init` as 0, which makes it `ALIGN(1)`, so the item size is rounded to 8 whatever
-    /// the smaller alignment; a larger one is passed on and rounds the item to itself.
-    #[test]
-    fn create_passes_zero_for_an_alignment_of_eight_or_less() {
-        // pool_init takes the pool list's rwlock, whose owner is the same for every test
-        // thread on the host: under the page system's lock, as every other test that makes
-        // pools, or a pool made in parallel (dma_alloc's) panics "enter write deadlock".
-        let _g = crate::kern::subr_pool::tests::setup_real_memory();
-        // The static pools may be gone (the test above takes them): the heap ones serve.
-        hal_bridges_heap_ready();
-        // (alignment asked, item size asked, item size the pool keeps)
-        let table: [(usize, usize, usize); 8] = [
-            (1, 100, 104),
-            (2, 100, 104),
-            (4, 100, 104),
-            (8, 100, 104),
-            (16, 100, 112),
-            (32, 100, 128),
-            (64, 100, 128),
-            (8, 510, 512),
-        ];
-        for (n, (align, size, want)) in table.into_iter().enumerate() {
-            let wchan = ["al0", "al1", "al2", "al3", "al4", "al5", "al6", "al7"][n];
-            let pool = BSD_POOLS
-                .create(size, align, 0, 0, wchan)
-                .expect("a pool is made");
-            assert_eq!(pool.size(), want, "align {align}, size {size}");
-        }
-    }
-}
-/* </TESTS> */
