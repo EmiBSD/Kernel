@@ -193,6 +193,9 @@ didn't get a copy, you may request one from <license@ipv6.nrl.navy.mil>.
 //! - `ether_addmulti`/`ether_delmulti` answer `Err(ENETRESET)` when the list changed, the
 //!   C's "error" that tells the driver to reprogram its filter (LZ's).
 //! - `ETHERDEBUG` is not defined, so `DPRINTF` prints nothing, as in C.
+//! - A multicast request whose address is not all there is `EINVAL`: an `AF_INET6` one in the
+//!   `struct ifreq` of `SIOCADDMULTI` and `SIOCDELMULTI`, of which the C reads the rest past
+//!   the request (docs/OPENBSD_BUGS.md, row 1094).
 //!
 //! ## Redesign
 //! - LZ's `struct arpcom` (in `bsd`'s `netinet/if_ether.rs`, `Cell`s behind an `unsafe impl
@@ -1230,7 +1233,7 @@ const fn nibble_rev() -> [u8; 16] {
 /// `ether_multiaddr(sa, addrlo, addrhi)`: the Ethernet address or range of a multicast socket
 /// address (`sa`, the request's `ifr_addr` and what follows it): `AF_UNSPEC` its data,
 /// `AF_INET`/`AF_INET6` the group's address, or every IP/IPv6 group for the wildcard;
-/// `EAFNOSUPPORT` otherwise.
+/// `EAFNOSUPPORT` otherwise, and `EINVAL` for an address that `sa` has not whole.
 pub fn ether_multiaddr(sa: &[u8]) -> Result<([u8; ETHER_ADDR_LEN], [u8; ETHER_ADDR_LEN]), Errno> {
     match sa.get(1).copied() {
         Some(AF_UNSPEC) => {
@@ -1610,7 +1613,7 @@ mod tests {
 
     use super::*;
     use crate::net::if_::{TestDriver, if_attach};
-    use crate::net::if_var::Netstack;
+    use crate::net::if_var::{NetDriver, Netstack};
     use crate::net::mbuf::{m_devget, ml_len};
     use crate::net::route::tests::{sin, sin6, testroutes_setup};
 
@@ -1626,8 +1629,12 @@ mod tests {
     /// A zeroed `struct arpcom` with a test driver, attached and `ether_ifattach`ed under the
     /// kernel lock (bpfattach asserts it), up and running.
     fn test_arpcom(name: &[u8]) -> &'static Arpcom {
+        test_arpcom_with(name, Box::leak(Box::new(TestDriver::new())))
+    }
+
+    /// [`test_arpcom`] with the driver `d`.
+    fn test_arpcom_with(name: &[u8], d: &'static dyn NetDriver) -> &'static Arpcom {
         let ac: &'static Arpcom = Box::leak(Box::new(Arpcom::new()));
-        let d: &'static TestDriver = Box::leak(Box::new(TestDriver::new()));
         let ifp = &ac.ac_if;
         let mut n = [0u8; IFNAMSIZ];
         n[..name.len()].copy_from_slice(name);
@@ -1918,6 +1925,59 @@ mod tests {
         link[0] = 20;
         link[1] = sysdefs::net::socket::AF_LINK;
         assert_eq!(ether_multiaddr(&link), Err(Errno::EAFNOSUPPORT));
+    }
+
+    /// Row 1094: the ioctl's `struct ifreq` has room for the first half of an IPv6 address, and
+    /// the request is refused; what the buffer has past it, where the C goes on reading, makes no
+    /// group. An IPv4 address fits, and so does an IPv6 one in the kernel's own request.
+    #[test]
+    fn the_multicast_ioctl_has_no_room_for_an_ipv6_address() {
+        use crate::fs::testfs::TestGlue;
+        use crate::net::if_::{if_ioctl, ifioctl, tests::ioctl_setup};
+        use sysdefs::base::ioccom::iocparm_len;
+
+        /// A driver, as far as its multicast list goes.
+        struct Driver;
+        impl NetDriver for Driver {
+            fn ioctl(&self, ifp: &'static Ifnet, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
+                match ether_ioctl(ifp, arpcom_of(ifp), cmd, data) {
+                    Err(Errno::ENETRESET) => Ok(()),
+                    r => r,
+                }
+            }
+        }
+
+        let (_g, p) = ioctl_setup();
+        let ac = test_arpcom_with(b"tet9", &Driver);
+        let ioctl = |cmd, sa: &[u8]| {
+            // sys_ioctl's buffer, with what was there before.
+            let mut buf = [u64::from_ne_bytes([0xaa; 8]); 16];
+            let len = iocparm_len(cmd) as usize;
+            assert_eq!(len, size_of::<Ifreq>());
+            let req = &mut hal::user::bytes_of_mut(&mut buf[..])[..len];
+            req.fill(0);
+            req[..4].copy_from_slice(b"tet9");
+            let n = sa.len().min(len - IFNAMSIZ);
+            req[IFNAMSIZ..][..n].copy_from_slice(&sa[..n]);
+            ifioctl::<TestGlue>(None, cmd, req, p)
+        };
+        let group = sin6([0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb]);
+        for sa in [group, sin6([0; 16])] {
+            assert_eq!(ioctl(SIOCADDMULTI, &sa), Err(Errno::EINVAL));
+            assert_eq!(ioctl(SIOCDELMULTI, &sa), Err(Errno::EINVAL));
+            assert_eq!((ac.ac_multicnt.get(), ac.ac_multirangecnt.get()), (0, 0));
+        }
+
+        let v4 = sin([224, 0, 0, 251]);
+        assert_eq!(ioctl(SIOCADDMULTI, &v4), Ok(()));
+        assert_eq!(ac.ac_multicnt.get(), 1);
+        assert_eq!(ioctl(SIOCDELMULTI, &v4), Ok(()));
+        assert_eq!(ac.ac_multicnt.get(), 0);
+
+        assert_eq!(if_ioctl(&ac.ac_if, SIOCADDMULTI, &mut mreq(&group)), Ok(()));
+        let first = ac.multiaddrs().iter().next().map(|e| e.enm_addrlo);
+        assert_eq!(first, Some([0x33, 0x33, 0, 0, 0, 0xfb]));
+        assert_eq!(if_ioctl(&ac.ac_if, SIOCDELMULTI, &mut mreq(&group)), Ok(()));
     }
 
     #[test]
