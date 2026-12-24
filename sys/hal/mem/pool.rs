@@ -189,6 +189,11 @@ use crate::sync::smr::sealed::CountedSealed;
 use crate::sync::smr::{CountedArc, Seal, SmrCounted};
 use sysdefs::base::errno::Errno;
 
+pub use crate::mem::poolcache::percpu_init;
+pub use crate::mem::poolcore::{
+    POOL_DEBUG, cache_cpus, cache_info, gc_sweep, info, name, npools, reclaim_all,
+};
+
 /// `PR_WAITOK`: `pool_get` may sleep for an item.
 pub const PR_WAITOK: i32 = 0x0001;
 /// `PR_NOWAIT`: `pool_get` fails instead of sleeping.
@@ -2039,6 +2044,33 @@ impl<T: 'static> BoxPool<T> {
     }
 }
 
+/// A type that is bytes and nothing else, so that whatever an item's memory holds is a value
+/// of it: only the two below.
+trait AnyBytes: 'static {}
+
+impl<const N: usize> AnyBytes for crate::mem::overlay::Bytes<N> {}
+impl<const N: usize> AnyBytes for [u8; N] {}
+
+/// `pool_get(9)` of a byte buffer: the one handle to a new item, its bytes as the pool hands
+/// them, unwritten, as the C's `pool_get` leaves them. `None` when `pool_get` fails or the
+/// pool was never made.
+fn unwritten<T: AnyBytes>(pool: &'static BoxPool<T>, flags: i32) -> Option<PoolBox<T>> {
+    let raw = *pool.raw.get()?;
+    let (block, granted) = raw.get(flags)?;
+    check_block("RawPool", block, granted, size_of::<T>(), align_of::<T>());
+    // SAFETY: `from_raw`'s second case. The item is the one `raw.get` of this pool's
+    // `RawPool` granted just now, aligned and long enough for a `T` (`check_block` above),
+    // and no one else references it until `put` takes it back: `RawPool`'s registration
+    // contract (`sys/hal/mem/trust.rs`), as for `boxed`. It holds a valid `T` without a
+    // write: `T` is an array of bytes, in an `UnsafeCell` or not (`AnyBytes`, private to
+    // this module: no niche, every pattern of its bytes valid; its padding to the alignment
+    // needs no value) and the item is RAM whose every byte is a `u8`: what a previous owner
+    // wrote, the pool's own free-list words, or a page as its source gave it
+    // (`hal::mem::mapped::MappedBytes::as_slice` lends such RAM on the same ground). No
+    // reference to the item exists before this handle.
+    Some(unsafe { PoolBox::from_raw(block.cast::<T>(), pool) })
+}
+
 impl<const N: usize> BoxPool<crate::mem::overlay::Bytes<N>> {
     /// `pool_get(9)` of a byte buffer (an mbuf cluster, `m_clget`): the one handle to a new
     /// item, its bytes as the pool hands them, unwritten, as the C's `pool_get` leaves a
@@ -2047,26 +2079,17 @@ impl<const N: usize> BoxPool<crate::mem::overlay::Bytes<N>> {
     /// kernel stack first), and writing every byte would cost each cluster what the C never
     /// pays.
     pub fn get_bytes(&'static self, flags: i32) -> Option<PoolBox<crate::mem::overlay::Bytes<N>>> {
-        let raw = *self.raw.get()?;
-        let (block, granted) = raw.get(flags)?;
-        check_block(
-            "RawPool",
-            block,
-            granted,
-            size_of::<crate::mem::overlay::Bytes<N>>(),
-            align_of::<crate::mem::overlay::Bytes<N>>(),
-        );
-        // SAFETY: `from_raw`'s second case. The item is the one `raw.get` of this pool's
-        // `RawPool` granted just now, aligned and long enough for a `Bytes<N>`
-        // (`check_block` above), and no one else references it until `put` takes it back:
-        // `RawPool`'s registration contract (`sys/hal/mem/trust.rs`), as for `boxed`. It holds a
-        // valid `Bytes<N>` without a write: the type is `N` bytes in an `UnsafeCell` (no
-        // niche, every pattern of its bytes valid; its padding to the alignment needs no
-        // value) and the item is RAM whose every byte is a `u8`: what a previous owner
-        // wrote, the pool's own free-list words, or a page as its source gave it
-        // (`hal::mem::mapped::MappedBytes::as_slice` lends such RAM on the same ground). No
-        // reference to the item exists before this handle.
-        Some(unsafe { PoolBox::from_raw(block.cast::<crate::mem::overlay::Bytes<N>>(), self) })
+        unwritten(self, flags)
+    }
+}
+
+impl<const N: usize> BoxPool<[u8; N]> {
+    /// `pool_get(9)` with `PR_ZERO` of `N` bytes, zeroed in the item and never on the stack
+    /// (`dma_alloc(9)`'s pools, whose items reach 64 KB).
+    pub fn get_zeroed(&'static self, flags: i32) -> Option<PoolBox<[u8; N]>> {
+        let mut item = unwritten(self, flags)?;
+        item.fill(0);
+        Some(item)
     }
 }
 

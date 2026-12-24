@@ -548,7 +548,7 @@ const MAXPATHLEN: usize = PATH_MAX;
 /// `NODEV` (`<sys/param.h>`): a non-existent device.
 const NODEV: Dev = -1;
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
-const M_TEMP: i32 = 127;
+pub(crate) const M_TEMP: i32 = 127;
 /// `M_SYSCTL` (`<sys/malloc.h>`): sysctl buffers (persistent storage).
 pub(crate) const M_SYSCTL: i32 = 11;
 /// `sizeof(struct diskstats)` (`<sys/disk.h>`): the bytes of one `hw.diskstats` entry.

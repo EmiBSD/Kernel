@@ -290,10 +290,11 @@ use core::fmt;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-use hal::cpu::intr::{IPL_NET, IPL_VM, splraise};
+use hal::cpu::intr::{IPL_NET, splraise};
 use hal::ds::owned::{OwnedSlist, SlistLink};
 use hal::mem::explicit_bzero;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK};
+use hal::mem::memhost::PoolPages;
 use hal::mem::overlay::{Body, Bytes};
 use hal::mem::pool::{
     BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox, Pooled,
@@ -303,8 +304,6 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
-use sysdefs::base::types::Vaddr;
 use sysdefs::net::if_::{IFQCTL_DROPS, IFQCTL_LEN, IFQCTL_MAXLEN};
 pub use sysdefs::net::mbuf::{
     MT_CONTROL, MT_DATA, MT_FREE, MT_FTABLE, MT_HEADER, MT_NTYPES, MT_OOBDATA, MT_SONAME,
@@ -312,15 +311,14 @@ pub use sysdefs::net::mbuf::{
 };
 
 use crate::assert::{kassert, kdassert, kpanic};
+use crate::base::dma_alloc::kp_dma_contig;
+use crate::base::pool::KmPages;
 use crate::base::prf::Bitmask;
 use crate::base::sysctl::{SysctlReq, int as sysctl_int, rdint as sysctl_rdint};
 use crate::net::mbuf2::m_tag_copy_chain;
 use crate::net::pf::pfvar_priv::PfStateKeyRef;
 use crate::time::clock::Timeval;
-use crate::vm::km::{
-    KMEM_DYN_INITIALIZER, KP_MBUF_CONTIG, KV_INTRSAFE, KmemDynMode, KmemPaMode, KmemVaMode,
-    km_alloc, km_free, pa_mode,
-};
+use crate::vm::km::{KP_MBUF_CONTIG, KmemPaMode};
 
 // Constants related to network buffer management. MCLBYTES must be no larger than PAGE_SIZE
 // (the software page size) and, on machines that exchange pages of input or output buffers
@@ -2867,22 +2865,13 @@ impl MbufPages {
         if NOCONSTRAINTS.load(Ordering::Relaxed) {
             KP_MBUF_CONTIG
         } else {
-            KmemPaMode {
-                kp_maxseg: 1,
-                ..pa_mode(crate::vm::init::machine().dma_constraint)
-            }
-        }
-    }
-
-    /// `pool_multi_alloc`'s virtual mode: `kmem_map`, aligned to the page when the pool keeps
-    /// its page header inside.
-    fn va_mode(len: usize, aligned: bool) -> KmemVaMode {
-        KmemVaMode {
-            kv_align: if aligned { len } else { 0 },
-            ..KV_INTRSAFE
+            kp_dma_contig()
         }
     }
 }
+
+/// `pool_allocator_multi` with the pools' constraint.
+static MULTI: KmPages = KmPages::new(PoolPages::Multi, MbufPages::constraint);
 
 impl PageSource for MbufPages {
     /// `m_pool_alloc`: a page from `pool_allocator_multi`, charged against the mbuf memory
@@ -2893,17 +2882,7 @@ impl PageSource for MbufPages {
         if MBUF_MEM_ALLOC.fetch_add(pgsize, Ordering::Relaxed) + pgsize
             <= MBUF_MEM_LIMIT.load(Ordering::Relaxed)
         {
-            let kd = KmemDynMode {
-                kd_waitok: wait,
-                ..KMEM_DYN_INITIALIZER
-            };
-            let v = {
-                let _s = splraise(IPL_VM);
-                km_alloc(len, &Self::va_mode(len, aligned), &Self::constraint(), &kd)
-            };
-            if let Some(v) = v.and_then(|v| {
-                NonNull::new(core::ptr::with_exposed_provenance_mut::<u8>(v.as_usize()))
-            }) {
+            if let Some(v) = MULTI.alloc(len, aligned, wait) {
                 return Some(v);
             }
         }
@@ -2916,24 +2895,14 @@ impl PageSource for MbufPages {
 
     /// `m_pool_free`: a page back to `pool_allocator_multi`, uncharged.
     fn free(&self, page: NonNull<u8>, len: usize, aligned: bool) {
-        {
-            let _s = splraise(IPL_VM);
-            km_free(
-                Vaddr::new(page.as_ptr().expose_provenance()),
-                len,
-                &Self::va_mode(len, aligned),
-                &Self::constraint(),
-            );
-        }
-
+        MULTI.free(page, len, aligned);
         MBUF_MEM_ALLOC.fetch_sub(len as u64, Ordering::Relaxed);
     }
 
     /// `pool_allocator_multi.pa_pagesz`: every power of two from a page to 2 GiB, alignable
     /// (`POOL_ALLOC_SIZES(PAGE_SIZE, 1UL << 31, POOL_ALLOC_ALIGNED)`).
     fn sizes(&self) -> usize {
-        const MAX: usize = 1 << 31;
-        ((MAX | (MAX - 1)) & !(PAGE_SIZE - 1)) | 1
+        MULTI.sizes()
     }
 }
 

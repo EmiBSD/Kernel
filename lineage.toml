@@ -27636,6 +27636,59 @@ status = "redesigned"
 notes = "N7.boot9: arm64's boot(9) from bsd's machdep.rs (LZ's boot and waittime), generic over the process glue for vfs_shutdown(curproc) (G::with_curproc), in machdep.c's order with its two labels as go_down (to haltsys's config_suspend_all, handing back the raised spl's guard, which boot keeps in its frame) and haltsys/doreset; cold and boothowto are kernel::base::reboot's statics; reboot calls it directly on the arm64 target (the MachineBoot bridge compiled for amd64 and the host only) and bsd's Machine::boot forwards to it for ddb's boot reboot; under feature qemu the key wait is hal::cpu::qemu::exit(Failure); doreset ends in the C's for (;;) (LZ: bsd's Machine::halt); compiled for the arm64 target and an aarch64 host (its tests); N7.boot9 (U19, U25): dumpconf and dumpsys written from the C, which LZ never ported (arm64 machdep.c:511-779): dumpmag, dumpsize, dumplo, cpu_dump (ENOSYS: the C's header write is #if 0), cpu_dumpsize (1), cpu_dump_mempagecnt (0: no memory dump on arm64), ctod; dumpconf asks bdevsw[].d_psize through Devsw::bdev_psize, called by arm64's diskconf after setroot; dumpsys prints 'dump to dev M,m not possible' (nothing without a dump device), every later line of the C kept unreached as there; no LZ item, so no fn row"
 
 [[module]]
+rust = "sys/kernel/base/dma_alloc.rs"
+crate = "kernel"
+lz = ["sys/kern/dma_alloc.rs"]
+status = "redesigned"
+notes = "N9.2: dma_alloc(9), a typed pool per size"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::dma_alloc_index"
+native = ["dma_pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMANAMES"
+native = ["dma_pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMAPOOLS"
+native = ["dma_pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::NDMAPOOLS"
+native = []
+kind = "dropped"
+reason = "the pools are written out, one per size that is a type (dma_pools!)"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMA_PAGE_SHIFT"
+native = []
+kind = "dropped"
+reason = "the largest pool is written out, one per size that is a type (dma_pools!)"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMA_BUCKET_OFFSET"
+native = []
+kind = "dropped"
+reason = "the smallest pool is written out, one per size that is a type (dma_pools!)"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::dma_free"
+native = []
+kind = "dropped"
+reason = "the drop of the PoolBox that dma_alloc returns"
+
+[[module]]
+rust = "sys/kernel/base/pool.rs"
+crate = "kernel"
+lz = ["sys/kern/subr_pool.rs"]
+status = "redesigned"
+notes = "N9.2: the kernel's half of pool(9): the page allocators over vm::km (KmPages), what hal's pools ask (PoolHost), kern.pool and kern.pool_debug, the GC task"
+
+[[module]]
 rust = "sys/kernel/base/reboot.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_xxx.rs", "sys/sys/systm.rs", "sys/kern/init_main.rs"]

@@ -452,6 +452,29 @@ static POOLS_MADE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 // The registration contract: a fresh block of the pool's size, page-aligned (which covers any
 // item alignment up to a page; `create` refuses more), the caller's alone.
+/// What `hal`'s own pools ask (those it makes for itself, and a test's that wants the real
+/// `pool(9)`): the kernel's page sources and clock, a thread that may not wait, and the yields
+/// counted with the double's ([`pool_yields`]).
+struct TestMemHost;
+
+impl hal::mem::memhost::MemHost for TestMemHost {
+    fn pool_pages(&self, which: hal::mem::memhost::PoolPages) -> &'static dyn PageSource {
+        crate::base::pool::pages(which)
+    }
+
+    fn uptime_nsec(&self) -> u64 {
+        crate::time::tc::getnsecuptime()
+    }
+
+    fn yield_now(&self) {
+        POOL_YIELDS.with(|c| c.set(c.get() + 1));
+    }
+
+    fn may_wait(&self) -> bool {
+        false
+    }
+}
+
 impl RawPool for TestPool {
     /// At the hard limit `None`, whatever the flags (the double cannot sleep for an item):
     /// the item is counted out before it is carved, so parallel tests cannot pass the limit.
@@ -1129,6 +1152,7 @@ static TEST_INTR: TestIntr = TestIntr;
 static TEST_SLEEP: TestSleep = TestSleep;
 static TEST_PAGES: TestPages = TestPages;
 static TEST_POOLS: TestPools = TestPools;
+static TEST_MEM_HOST: TestMemHost = TestMemHost;
 static TEST_MALLOC: TestMalloc = TestMalloc;
 
 /// The `printf(9)` double: every line formatted into one buffer, whole (`printf_record`), and
@@ -1314,6 +1338,7 @@ pub fn install() {
         let _ = hal::cpu::intr::install(&TEST_INTR);
         let _ = bridges::register_sleep(&TEST_SLEEP);
         let pools = bridges::register_pool_backend(&TEST_POOLS).is_ok();
+        let _ = bridges::register_mem_host(&TEST_MEM_HOST);
         let malloc = bridges::register_malloc(&TEST_MALLOC).is_ok();
         let _ = MEMORY_DOUBLES.set(pools && malloc);
         let _ = bridges::register_printf(&TEST_PRINTF);
