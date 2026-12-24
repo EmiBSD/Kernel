@@ -3330,6 +3330,11 @@ pub(crate) mod testinet {
     /// root through a set-user-id program (euid 0, ruid [`TEST_RUID`]), so a reader of the
     /// two ids that swaps them (`tcp_ident`) is caught.
     pub(crate) fn pcb(table: &'static Inpcbtable<G>) -> (SocketRef<G>, InpcbRef<G>) {
+        pcb_of(table, 0)
+    }
+
+    /// [`pcb`], opened by a process of effective user `euid`.
+    pub(crate) fn pcb_of(table: &'static Inpcbtable<G>, euid: u32) -> (SocketRef<G>, InpcbRef<G>) {
         let so = soalloc_for(
             &UdpProto,
             M_WAIT,
@@ -3339,7 +3344,7 @@ pub(crate) mod testinet {
                 options: 0,
                 linger: 0,
                 timeo: 0,
-                euid: 0,
+                euid,
                 ruid: TEST_RUID,
                 egid: 0,
                 rgid: 0,
@@ -4329,6 +4334,68 @@ mod tests {
             testinet::release(so, inp);
         }
         assert_eq!(t.count(), 0);
+    }
+
+    /// Who may share a port, by option, user and address: a second socket's bind(2) beside the
+    /// first's (in_pcb.c's `in_pcbaddrisavail_lock` and the `wild` of `in_pcbbind_locked`).
+    #[test]
+    fn a_port_is_shared_by_option_by_user_and_by_address() {
+        use crate::netinet::udp_usrreq::testudp::{locked, nam, sin};
+
+        const ANY: [u8; 4] = [0; 4];
+        const OURS: [u8; 4] = [10, 0, 2, 15];
+        const GROUP: [u8; 4] = [224, 0, 0, 251];
+        const ADDR: i32 = SO_REUSEADDR;
+        const PORT: i32 = SO_REUSEPORT;
+        let no = Err(Errno::EADDRINUSE);
+
+        let (_g, p) = testinet::setup();
+        testinet::iface(b"ip3", OURS);
+        let t = testinet::table(1);
+        let bind = |(uid, options, addr): (u32, i32, [u8; 4])| {
+            let (so, inp) = testinet::pcb_of(t, uid);
+            if options != 0 {
+                locked(&so, |w| so.set_options(w, options, true));
+            }
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            let r = in_pcbbind(&inp, Some(&nam(&sin(addr, 5000))), p, &net);
+            drop(w);
+            ((so, inp), r)
+        };
+        // The first socket's user, options and address, then the second's, and its answer.
+        for (first, second, want) in [
+            // SO_REUSEADDR: the wildcard's port is free for one address, not for the same.
+            ((0, 0, ANY), (0, 0, OURS), no),
+            ((0, 0, ANY), (0, ADDR, OURS), Ok(())),
+            ((0, 0, OURS), (0, ADDR, ANY), Ok(())),
+            ((0, ADDR, OURS), (0, ADDR, OURS), no),
+            ((0, ADDR, ANY), (0, ADDR, ANY), no),
+            // SO_REUSEPORT: the same address, if both have it.
+            ((0, PORT, OURS), (0, PORT, OURS), Ok(())),
+            ((0, ADDR, OURS), (0, PORT, OURS), no),
+            // One user does not take another's port, whatever both allow, nor a part of the
+            // wildcard's; root does.
+            ((1000, PORT, OURS), (1000, PORT, OURS), Ok(())),
+            ((1000, PORT, OURS), (1001, PORT, OURS), no),
+            ((1000, 0, ANY), (1001, ADDR, OURS), no),
+            ((1000, 0, ANY), (1000, ADDR, OURS), Ok(())),
+            ((0, PORT, OURS), (1000, PORT, OURS), no),
+            ((1000, PORT, OURS), (0, PORT, OURS), Ok(())),
+            // A group's: SO_REUSEADDR is as good as SO_REUSEPORT, and the user is not asked.
+            ((0, 0, GROUP), (0, ADDR, GROUP), no),
+            ((0, ADDR, GROUP), (0, 0, GROUP), no),
+            ((0, ADDR, GROUP), (0, ADDR, GROUP), Ok(())),
+            ((0, PORT, GROUP), (0, ADDR, GROUP), Ok(())),
+            ((1000, ADDR, GROUP), (1001, PORT, GROUP), Ok(())),
+        ] {
+            let ((sa, a), r) = bind(first);
+            assert_eq!(r, Ok(()), "{first:?} alone");
+            let ((sb, b), r) = bind(second);
+            assert_eq!(r, want, "{first:?} then {second:?}");
+            testinet::release(sa, a);
+            testinet::release(sb, b);
+        }
     }
 }
 /* </TESTS> */

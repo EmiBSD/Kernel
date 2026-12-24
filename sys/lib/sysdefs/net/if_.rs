@@ -1961,6 +1961,7 @@ mod tests {
         assert_eq!(desc(IFT_ETHER, LINK_STATE_DOWN), Some(&b"no carrier"[..]));
         assert_eq!(desc(IFT_LOOP, LINK_STATE_DOWN), Some(&b"down"[..]));
         assert_eq!(desc(IFT_CARP, LINK_STATE_UP), Some(&b"master"[..]));
+        assert_eq!(desc(IFT_CARP, LINK_STATE_DOWN), Some(&b"backup"[..]));
         assert_eq!(
             desc(IFT_ETHER, LINK_STATE_FULL_DUPLEX),
             Some(&b"active"[..])

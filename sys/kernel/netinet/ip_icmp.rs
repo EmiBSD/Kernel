@@ -1469,14 +1469,19 @@ pub(crate) mod tests {
         )
     }
 
-    /// What `ip_send` queued since the last call: each packet's bytes.
-    fn sent() -> Vec<Vec<u8>> {
+    /// What `ip_send` queued since the last call: each packet's bytes and checksum flags.
+    fn sent_flags() -> Vec<(Vec<u8>, u16)> {
         let mut ml = ip_send_test_take();
         let mut v = Vec::new();
         while let Some(m) = ml_dequeue(&mut ml) {
-            v.push(bytes(&m));
+            v.push((bytes(&m), m.m_pkthdr().csum_flags.get()));
         }
         v
+    }
+
+    /// [`sent_flags`]'s bytes.
+    fn sent() -> Vec<Vec<u8>> {
+        sent_flags().into_iter().map(|(b, _)| b).collect()
     }
 
     #[test]
@@ -1540,9 +1545,10 @@ pub(crate) mod tests {
             false,
         ));
         assert_eq!(icps(IcmpstatCounters::IcpsReflect), reflect + 1);
-        let s = sent();
+        let s = sent_flags();
         assert_eq!(s.len(), 1);
-        let b = &s[0];
+        let (b, csum) = &s[0];
+        assert_ne!(csum & M_ICMP_CSUM_OUT, 0, "the checksum is left to output");
         assert_eq!(
             &b[12..16],
             &[10, 0, 2, 15],

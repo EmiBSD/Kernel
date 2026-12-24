@@ -1375,11 +1375,33 @@ mod tests {
         format!("n{i}{}", "x".repeat(i % 23))
     }
 
+    /// The dirhash sysctls as a test found them, put back when it ends, however it ends: the
+    /// next `ufsdirhash_init` is another test's, and not every test calls it.
+    struct Sysctls([(&'static AtomicI32, i32); 3]);
+
+    impl Sysctls {
+        fn kept() -> Self {
+            Self(
+                [&UFS_MINDIRHASHSIZE, &UFS_DIRHASHMAXMEM, &UFS_DIRHASHCHECK]
+                    .map(|v| (v, v.load(Ordering::Relaxed))),
+            )
+        }
+    }
+
+    impl Drop for Sysctls {
+        fn drop(&mut self) {
+            for (v, was) in self.0 {
+                v.store(was, Ordering::Relaxed);
+            }
+        }
+    }
+
     #[test]
     fn a_large_directory_is_hashed_and_its_hash_follows_every_change() {
         const N: usize = 3000;
         let ufs2 = cfg!(feature = "ffs2");
         let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
+        let _sysctls = Sysctls::kept();
         let mp = mount_root(p, 0);
         // Every change checked against the block it changed (`vfs.ffs.dirhash_docheck`).
         UFS_DIRHASHCHECK.store(1, Ordering::Relaxed);
@@ -1494,7 +1516,6 @@ mod tests {
 
         // The unmount's reclaim frees the hash.
         sys_sync(p).expect("sync");
-        UFS_DIRHASHCHECK.store(0, Ordering::Relaxed);
         unmount_root(p, mp);
         assert_eq!(dirhash_mem(), 0);
         check(&disk(), ufs2);
@@ -1508,6 +1529,7 @@ mod tests {
     fn a_full_memory_is_taken_from_the_hash_used_longest_ago_once_its_score_is_spent() {
         let ufs2 = cfg!(feature = "ffs2");
         let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
+        let _sysctls = Sysctls::kept();
         let mp = mount_root(p, 0);
         create(p, "/target");
         let target = ino_of(p, "/target").expect("the target");
@@ -1562,7 +1584,6 @@ mod tests {
         unmount_root(p, mp);
         // The structure of a recycled hash stays its inode's, counted, until it is reclaimed.
         assert_eq!(dirhash_mem(), 0);
-        UFS_DIRHASHMAXMEM.store(5 * 1024 * 1024, Ordering::Relaxed);
     }
 }
 /* </TESTS> */

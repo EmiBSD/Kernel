@@ -776,3 +776,5 @@ metadata:
 - `nd6`'s test `sent()` takes a frame whose IPv6 next header is 0 or 58 for ND's or MLD's own: a data packet of zeros is not found there; give it 59. (N9.0.3)
 - A lookup test catches a missing key comparison only when its keys share a hash bucket: look up some forty absent keys. (N9.0.3)
 - `kassert!` is not evaluated without `diagnostic`: a mutant that only a KASSERT sees survives the plain build; run it with `--features diagnostic` before calling the test weak. (N9.0.3)
+- A mutant "killed" while the unmutated run of the same test is red proves nothing: gate the round on the clean run, and read each kill's panic message for the case it names. (N9.0.3)
+- `testinet::iface(name, addr)` makes an IPv4 address ours: bind(2) to one that no interface has is EADDRNOTAVAIL before any port rule is asked. (N9.0.3)

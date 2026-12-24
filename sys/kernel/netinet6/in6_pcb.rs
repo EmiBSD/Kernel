@@ -1407,5 +1407,60 @@ mod tests {
         testinet::release(sb, b);
         assert_eq!(t.count(), 0);
     }
+
+    /// Who may share a port, as `in_pcb`'s test of the same name: `in6_pcbaddrisavail_lock`'s own
+    /// copy of the rules.
+    #[test]
+    fn a_port_is_shared_by_option_by_user_and_by_address() {
+        use sysdefs::net::socket::{SO_REUSEADDR as ADDR, SO_REUSEPORT as PORT};
+
+        use crate::netinet::udp_usrreq::testudp::locked;
+
+        const ANY: &str = "::";
+        const OURS: &str = "2001:db8::1";
+        const GROUP: &str = "ff05::1:3";
+        let no = Err(Errno::EADDRINUSE);
+
+        let (_g, p) = testinet::setup();
+        let (ifp, _d) = iface(b"i6p3", [0x52, 0x54, 0, 0xcc, 0, 3]);
+        test_ia6(ifp, a6(OURS), 0);
+        let t = testinet::table(1);
+        let bound = |(uid, options, addr): (u32, i32, &str)| {
+            let (so, inp) = testinet::pcb_of(t, uid);
+            inp.set_flags(INP_IPV6);
+            if options != 0 {
+                locked(&so, |w| so.set_options(w, options, true));
+            }
+            let r = bind(&inp, p, a6(addr), 5000);
+            ((so, inp), r)
+        };
+        for (first, second, want) in [
+            ((0, 0, ANY), (0, 0, OURS), no),
+            ((0, 0, ANY), (0, ADDR, OURS), Ok(())),
+            ((0, 0, OURS), (0, ADDR, ANY), Ok(())),
+            ((0, ADDR, OURS), (0, ADDR, OURS), no),
+            ((0, ADDR, ANY), (0, ADDR, ANY), no),
+            ((0, PORT, OURS), (0, PORT, OURS), Ok(())),
+            ((0, ADDR, OURS), (0, PORT, OURS), no),
+            ((1000, PORT, OURS), (1000, PORT, OURS), Ok(())),
+            ((1000, PORT, OURS), (1001, PORT, OURS), no),
+            ((1000, 0, ANY), (1001, ADDR, OURS), no),
+            ((1000, 0, ANY), (1000, ADDR, OURS), Ok(())),
+            ((0, PORT, OURS), (1000, PORT, OURS), no),
+            ((1000, PORT, OURS), (0, PORT, OURS), Ok(())),
+            ((0, 0, GROUP), (0, ADDR, GROUP), no),
+            ((0, ADDR, GROUP), (0, 0, GROUP), no),
+            ((0, ADDR, GROUP), (0, ADDR, GROUP), Ok(())),
+            ((0, PORT, GROUP), (0, ADDR, GROUP), Ok(())),
+            ((1000, ADDR, GROUP), (1001, PORT, GROUP), Ok(())),
+        ] {
+            let ((sa, a), r) = bound(first);
+            assert_eq!(r, Ok(()), "{first:?} alone");
+            let ((sb, b), r) = bound(second);
+            assert_eq!(r, want, "{first:?} then {second:?}");
+            testinet::release(sa, a);
+            testinet::release(sb, b);
+        }
+    }
 }
 /* </TESTS> */
