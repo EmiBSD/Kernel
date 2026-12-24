@@ -11,8 +11,8 @@
 # /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
-forbid_floor = 528
-legacy_ceiling = 7261
+forbid_floor = 970
+legacy_ceiling = 1330
 legacy_baseline = 8748
 hal_ceiling = 600
 baseline_date = "2026-10-10"
@@ -27,15 +27,15 @@ total = 0
 
 [[subsystem]]
 name = "arch/amd64"
-total = 774
+total = 773
 
 [[subsystem]]
 name = "arch/arm64"
-total = 783
+total = 268
 
 [[subsystem]]
 name = "arch/host"
-total = 34
+total = 18
 
 [[subsystem]]
 name = "benches"
@@ -43,43 +43,35 @@ total = 0
 
 [[subsystem]]
 name = "conf"
-total = 2
+total = 0
 
 [[subsystem]]
 name = "crypto"
-total = 5
+total = 0
 
 [[subsystem]]
 name = "ddb"
-total = 13
+total = 10
 
 [[subsystem]]
 name = "dev"
-total = 449
+total = 45
 
 [[subsystem]]
 name = "dev/acpi"
-total = 204
+total = 146
 
 [[subsystem]]
 name = "dev/ata"
-total = 82
-
-[[subsystem]]
-name = "dev/efi"
-total = 8
+total = 33
 
 [[subsystem]]
 name = "dev/fdt"
-total = 94
+total = 0
 
 [[subsystem]]
 name = "dev/gpio"
 total = 18
-
-[[subsystem]]
-name = "dev/hid"
-total = 12
 
 [[subsystem]]
 name = "dev/i2c"
@@ -87,7 +79,7 @@ total = 7
 
 [[subsystem]]
 name = "dev/ic"
-total = 662
+total = 342
 
 [[subsystem]]
 name = "dev/isa"
@@ -99,15 +91,11 @@ total = 0
 
 [[subsystem]]
 name = "dev/mii"
-total = 33
-
-[[subsystem]]
-name = "dev/ofw"
-total = 21
+total = 10
 
 [[subsystem]]
 name = "dev/pci"
-total = 736
+total = 376
 
 [[subsystem]]
 name = "dev/pckbc"
@@ -119,27 +107,11 @@ total = 4
 
 [[subsystem]]
 name = "dev/pv"
-total = 246
-
-[[subsystem]]
-name = "dev/rasops"
-total = 251
-
-[[subsystem]]
-name = "dev/sdmmc"
-total = 110
+total = 18
 
 [[subsystem]]
 name = "dev/usb"
-total = 525
-
-[[subsystem]]
-name = "dev/wscons"
-total = 52
-
-[[subsystem]]
-name = "dev/wsfont"
-total = 25
+total = 0
 
 [[subsystem]]
 name = "init"
@@ -147,11 +119,11 @@ total = 11
 
 [[subsystem]]
 name = "kern"
-total = 452
+total = 166
 
 [[subsystem]]
 name = "lib/libkern"
-total = 10
+total = 0
 
 [[subsystem]]
 name = "lib/libsa"
@@ -163,39 +135,31 @@ total = 0
 
 [[subsystem]]
 name = "machine"
-total = 77
+total = 74
 
 [[subsystem]]
 name = "net"
-total = 1573
+total = 16
 
 [[subsystem]]
 name = "netinet"
-total = 553
+total = 10
 
 [[subsystem]]
 name = "netinet6"
-total = 355
-
-[[subsystem]]
-name = "nfs"
-total = 131
+total = 0
 
 [[subsystem]]
 name = "ntfs"
 total = 52
 
 [[subsystem]]
-name = "scsi"
-total = 149
-
-[[subsystem]]
 name = "stand"
-total = 235
+total = 187
 
 [[subsystem]]
 name = "sys"
-total = 210
+total = 123
 
 [[subsystem]]
 name = "ufs"
