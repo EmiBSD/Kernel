@@ -1504,6 +1504,19 @@ mod tests {
         assert_eq!(sys_clock_getres(&t, other, res), Err(Errno::ESRCH));
     }
 
+    /// `__CLOCK_TYPE` and `__CLOCK_PTID` take apart what libpthread's
+    /// `pthread_getcpuclockid(3)` puts together with `__CLOCK_ENCODE` (_time.h:43-45), of the
+    /// highest thread id too, whose clock is a negative `clockid_t`.
+    #[test]
+    fn a_thread_s_clock_id_names_its_thread() {
+        // THREAD_PID_OFFSET (100000) more than a thread's p_tid (up to TID_MASK).
+        for tid in [100_001, 100_123, 100_000 + 0x7_ffff] {
+            let c = CLOCK_THREAD_CPUTIME_ID | (tid << 12);
+            assert_eq!(clock_type(c), CLOCK_THREAD_CPUTIME_ID, "{tid}");
+            assert_eq!(clock_ptid(c), tid);
+        }
+    }
+
     /// `nanosleep(2)`: a negative or invalid request is `EINVAL` before any sleep.
     #[test]
     fn nanosleep_refuses_a_bad_request() {

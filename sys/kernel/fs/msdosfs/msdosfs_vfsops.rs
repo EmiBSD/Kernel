@@ -1765,5 +1765,17 @@ mod tests {
             testffs::unmount_root(p, mp);
         }
     }
+
+    /// `mount -u` with an export list reaches `vfs_export` through mount(2), and a client is
+    /// answered from it (`msdosfs_check_export`).
+    #[cfg(feature = "nfsserver")]
+    #[test]
+    fn a_mount_update_exports_a_fat_file_system() {
+        let (disk, _) = sample(mkfat::FAT12_1M);
+        let (_g, p) = attach(disk);
+        let mp = crate::fs::msdosfs::testmsdosfs::mount_root(p, 0);
+        crate::fs::export::tests::mount_update_exports(p, mp);
+        crate::fs::ufs::ffs::testffs::unmount_root(p, mp);
+    }
 }
 /* </TESTS> */

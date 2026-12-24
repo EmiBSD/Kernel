@@ -1979,5 +1979,19 @@ mod tests {
         assert_eq!(list_dir(p, b"/sub", 4096), Ok(whole));
         unmount(p, mp);
     }
+
+    /// `udf_checkexp` (udf_vfsops.c:741-745): no client is let in, "for the time being".
+    #[cfg(feature = "nfsserver")]
+    #[test]
+    fn a_volume_refuses_every_client() {
+        let (_g, p) = attach(mkudf::image().0);
+        crate::fs::export::tests::mbufs();
+        let mp = mount_root(p, 0);
+        assert_eq!(read_file(p, b"/m10c-udf.txt").unwrap(), TEXT);
+        for a in [[10, 0, 0, 5], [127, 0, 0, 1]] {
+            assert_eq!(crate::fs::export::tests::client(mp, a), Err(Errno::EACCES));
+        }
+        unmount(p, mp);
+    }
 }
 /* </TESTS> */

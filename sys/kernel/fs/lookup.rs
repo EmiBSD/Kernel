@@ -1353,9 +1353,8 @@ mod tests {
     // root as a barrier, `..` across a mount), the locking and reference protocol of
     // `LOCKLEAF`/`LOCKPARENT`/`WANTPARENT`, `CREATE` of a missing last component, `REALPATH`,
     // the errors, the pledge and unveil hooks at the C's points (and `PLEDGE_UNVEIL`'s
-    // `EJUSTRETURN`), and that every lookup leaves the use counts as it found them. The
-    // symbolic links are `bsd`'s tests over its glue (the test glue's `uiomove` cannot fill
-    // the link's buffer, `fs::testfs`'s notes).
+    // `EJUSTRETURN`), and that every lookup leaves the use counts as it found them. A test of
+    // the symbolic links copies the link's bytes with `testutil::set_copy_kernel`.
 
     use sysdefs::proc::pledge::{PLEDGE_DNS, PLEDGE_GETPW, PLEDGE_RPATH, PLEDGE_STDIO};
 
@@ -2038,6 +2037,63 @@ mod tests {
         vrele(vp);
         set_copy_kernel(false);
         assert!(!any_locked());
+    }
+
+    /// The last component's link is followed with `FOLLOW` or before a slash, any other
+    /// component's always (vfs_lookup.c:659-673); `..` after a link is its target's parent;
+    /// and the walk gives up at `SYMLOOP_MAX` links (vfs_lookup.c:287-290), so a link to
+    /// itself, or two to each other, are `ELOOP` and not a walk for ever.
+    #[test]
+    fn a_link_is_followed_but_at_the_end_and_not_for_ever() {
+        let (_g, p) = test_thread();
+        set_copy_kernel(true);
+        let before = usecounts();
+        for (path, flags, want) in [
+            (&b"/lnk"[..], FOLLOW, C),
+            (b"/lnk", 0, testfs::LNK),
+            (b"/lnk/", 0, C),
+            (b"/lnk/d", 0, D),
+            (b"/lnk/..", FOLLOW, A),
+            (b"lnk/..", 0, A),
+            (b"/a/abs", FOLLOW | LOCKLEAF, F),
+        ] {
+            finds(p, path, flags, want);
+        }
+        // A file is no directory, through a link neither.
+        assert_eq!(lookup(p, b"/a/abs/", LOOKUP, 0).err(), Some(Errno::ENOTDIR));
+
+        let own = tree_add(b"loop", ROOT, Kind::Lnk(b"loop"), None);
+        tree_add(b"ping", ROOT, Kind::Lnk(b"/a/pong"), None);
+        tree_add(b"pong", A, Kind::Lnk(b"../ping"), None);
+        for path in [&b"/loop"[..], b"/loop/x", b"/ping", b"/a/pong"] {
+            assert_eq!(
+                lookup(p, path, LOOKUP, FOLLOW).err(),
+                Some(Errno::ELOOP),
+                "{:?}",
+                core::str::from_utf8(path)
+            );
+            assert!(!any_locked(), "{:?}", core::str::from_utf8(path));
+        }
+        finds(p, b"/loop", 0, own);
+
+        // SYMLOOP_MAX links are followed, one more is refused.
+        let names: std::vec::Vec<&'static [u8]> = (0..=SYMLOOP_MAX)
+            .map(|i| &*std::format!("hop{i}").into_bytes().leak())
+            .collect();
+        tree_add(names[0], ROOT, Kind::Lnk(b"f"), None);
+        for pair in names.windows(2) {
+            tree_add(pair[1], ROOT, Kind::Lnk(pair[0]), None);
+        }
+        let hops = |n: usize| [b"/", names[n - 1]].concat();
+        finds(p, &hops(SYMLOOP_MAX), FOLLOW, F);
+        assert_eq!(
+            lookup(p, &hops(SYMLOOP_MAX + 1), LOOKUP, FOLLOW).err(),
+            Some(Errno::ELOOP)
+        );
+        assert!(!any_locked());
+        let after = usecounts();
+        assert_eq!(after[..N], before[..N]);
+        set_copy_kernel(false);
     }
 
     /// What `__pledge_open(2)` may open for tzset(3), whatever was promised

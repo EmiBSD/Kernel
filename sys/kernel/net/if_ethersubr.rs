@@ -2173,6 +2173,73 @@ mod tests {
     }
 
     #[test]
+    fn ether_resolve_takes_an_ipv6_address_from_the_group_or_from_nd() {
+        use crate::netinet6::nd6::tests as nd;
+        use sysdefs::netinet::icmp6::{
+            ND_NA_FLAG_OVERRIDE, ND_NA_FLAG_SOLICITED, ND_NEIGHBOR_SOLICIT,
+        };
+        let _g = nd::setup();
+        let ifp = nd::ether(b"tet6");
+        let ours = arpcom_of(ifp).ac_enaddr.get();
+        // IPPROTO_NONE: `nd::sent` keeps ND's and MLD's own packets apart.
+        let mut ip6 = [0u8; 40];
+        (ip6[0], ip6[6]) = (0x60, 59);
+        let pkt = || m_devget(&ip6, 0).expect("an mbuf");
+        let header =
+            |eh: &EtherHeader| (eh.ether_dhost, eh.ether_shost, u16::from_be(eh.ether_type));
+
+        // A group's packet needs no route: 33:33 and the group's low 32 bits.
+        let mut a = [0u8; 16];
+        a[..2].copy_from_slice(&[0xff, 2]);
+        a[12..].copy_from_slice(&[1, 0xff, 0, 0x99]);
+        let group = sin6(a);
+        let mcast = pkt();
+        mcast.m_flags().set(mcast.flags() | M_MCAST);
+        let mut eh = EtherHeader::default();
+        let dst = SockaddrView::new(&group).expect("an address");
+        assert!(ether_resolve(ifp, mcast, dst, None, &mut eh).is_ok());
+        assert_eq!(
+            header(&eh),
+            ([0x33, 0x33, 1, 0xff, 0, 0x99], ours, ETHERTYPE_IPV6)
+        );
+
+        // A neighbor's is held while ND asks for its address.
+        let peer = sin6(nd::peer6().s6_addr);
+        let dst = SockaddrView::new(&peer).expect("an address");
+        let rt = nd::route6(nd::peer6(), true).expect("the cloned neighbor route");
+        let resolve = |eh: &mut EtherHeader| {
+            hal::sync::netlock::lock();
+            let r = ether_resolve(ifp, pkt(), dst, Some(&rt), eh).map(drop);
+            hal::sync::netlock::unlock();
+            r
+        };
+        assert_eq!(resolve(&mut eh), Err(Errno::EAGAIN));
+        assert!(nd::sent(ifp).is_empty(), "held");
+        let asked = nd::take_ip6_sent();
+        assert_eq!(asked.len(), 1);
+        let (type_, _, target) = nd::nd_sent(&asked[0].bytes);
+        assert_eq!(
+            (type_, target.s6_addr),
+            (ND_NEIGHBOR_SOLICIT, nd::peer6().s6_addr)
+        );
+
+        // Its advertisement sends that packet, and the next one gets the header at once.
+        nd::advertise(
+            ifp,
+            nd::peer6(),
+            ND_NA_FLAG_SOLICITED | ND_NA_FLAG_OVERRIDE,
+            Some(nd::PEER),
+        );
+        let out = nd::sent(ifp);
+        assert_eq!(out.len(), 1);
+        assert_eq!((&out[0][..6], &out[0][6..12]), (&nd::PEER[..], &ours[..]));
+        assert_eq!(out[0][12..14], ETHERTYPE_IPV6.to_be_bytes());
+        let mut eh = EtherHeader::default();
+        assert_eq!(resolve(&mut eh), Ok(()));
+        assert_eq!(header(&eh), (nd::PEER, ours, ETHERTYPE_IPV6));
+    }
+
+    #[test]
     fn ether_output_prepends_the_header_and_queues_the_frame() {
         let _g = setup();
         let ac = test_arpcom(b"tet4");

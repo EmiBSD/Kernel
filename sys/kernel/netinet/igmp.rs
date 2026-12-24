@@ -949,14 +949,20 @@ pub fn igmp_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for IGMP's own state: the router records (v1 after a v1 query, aged back to
-    // v2, forgotten with their interface) and `net.inet.igmp.stats` over a user buffer. The
-    // protocol on the wire is `bsd`'s `sys/netinet/igmp.rs`'s tests (over its test Ethernet
-    // interface) and `kernel::netinet::in_`'s (the report and the leave message).
+    // Host tests of IGMP over a test Ethernet interface (ARP's): the reports, the queries and
+    // the leaves on the wire, the states a membership goes through, the router records (v1
+    // after a v1 query, aged back to v2, forgotten with their interface), and
+    // `net.inet.igmp.stats` over a user buffer.
 
+    use std::vec::Vec;
+
+    use hal::mem::malloc::MArc;
     use hal::user::UserPtr;
 
     use super::*;
+    use crate::netinet::if_ether::tests::{ADDR, ether, sent};
+    use crate::netinet::in_::{in_addmulti, in_delmulti};
+    use crate::netinet::ip_input::tests::{cksum, header, packet};
     use crate::testutil::USER_BASE;
 
     /// A user buffer of the tests (free between `select`'s and `futex`'s ranges).
@@ -1040,6 +1046,262 @@ mod tests {
         };
         assert_eq!(igmp_sysctl(&[1, 2], &mut req), Err(Errno::ENOTDIR));
         assert_eq!(igmp_sysctl(&[9], &mut req), Err(Errno::EOPNOTSUPP));
+    }
+
+    /// The counter `c`.
+    fn igps(c: IgmpstatCounters) -> u64 {
+        IGMPCOUNTERS.read()[c as usize]
+    }
+
+    /// An IGMP message `type_` with the code `code` about `group`, from 10.0.2.2 to `dst`: the
+    /// IP header, then the 8-byte message, both checksummed.
+    fn message(dst: [u8; 4], type_: u8, code: u8, group: [u8; 4]) -> Vec<u8> {
+        let mut p = header(0x45, 28, 1, 0, IPPROTO_IGMP as u8, 0).to_vec();
+        p[16..20].copy_from_slice(&dst);
+        p[10..12].fill(0);
+        let sum = cksum(&p);
+        p[10..12].copy_from_slice(&sum.to_be_bytes());
+        p.extend_from_slice(&[type_, code, 0, 0]);
+        p.extend_from_slice(&group);
+        let sum = cksum(&p[20..]);
+        p[22..24].copy_from_slice(&sum.to_be_bytes());
+        p
+    }
+
+    /// `igmp_input` of `bytes` received on `ifp`; whether the raw sockets get them.
+    fn receive(ifp: &Ifnet, bytes: &[u8]) -> bool {
+        let m = packet(bytes, 20);
+        m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        igmp_input(m, 20, &net).is_some()
+    }
+
+    /// `ifp` joins `g`.
+    fn join(ifp: &'static Ifnet, g: [u8; 4]) -> MArc<InMulti> {
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        in_addmulti(&addr(g), ifp, &net).expect("joined")
+    }
+
+    /// The membership `inm` left.
+    fn leave(inm: MArc<InMulti>) {
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        in_delmulti(inm, &net);
+    }
+
+    fn addr(a: [u8; 4]) -> InAddr {
+        InAddr {
+            s_addr: u32::from_ne_bytes(a),
+        }
+    }
+
+    /// The state and the timer of `ifp`'s membership of `g`.
+    fn membership(ifp: &Ifnet, g: [u8; 4]) -> (u32, u32) {
+        let w = ifp.rt().if_maddrlock.write();
+        let inm = in_lookupmulti(&addr(g), ifp, &w).expect("a member");
+        (inm.inm_state.get(), inm.inm_timer.get())
+    }
+
+    /// The IGMP messages `ifp` was given to send since the last call, `(destination, type,
+    /// group)`, each checked as RFC 2236 wants it on the wire: to the group's Ethernet
+    /// address, from our address, with a time to live of 1 and the Router Alert option, and
+    /// both checksums right.
+    fn wire(ifp: &'static Ifnet) -> Vec<([u8; 4], u8, [u8; 4])> {
+        let mut v = Vec::new();
+        for f in sent(ifp) {
+            let (eh, ip) = f.split_at(14);
+            assert_eq!(ip.len(), 32, "a 24-byte header and 8 bytes of IGMP");
+            let dst = [ip[16], ip[17], ip[18], ip[19]];
+            assert_eq!(eh[..6], [0x01, 0x00, 0x5e, dst[1] & 0x7f, dst[2], dst[3]]);
+            assert_eq!(eh[12..], [0x08, 0x00]);
+            assert_eq!((ip[0], ip[8], ip[9]), (0x46, 1, 2), "6 words, TTL 1, IGMP");
+            assert_eq!(ip[2..4], [0, 32]);
+            assert_eq!(ip[12..16], ADDR);
+            assert_eq!(ip[20..24], [0x94, 0x04, 0, 0], "the Router Alert option");
+            assert_eq!((cksum(&ip[..24]), cksum(&ip[24..])), (0, 0));
+            assert_eq!(ip[25], 0, "no code");
+            v.push((dst, ip[24], [ip[28], ip[29], ip[30], ip[31]]));
+        }
+        v
+    }
+
+    const ALLHOSTS: [u8; 4] = [224, 0, 0, 1];
+    const G: [u8; 4] = [239, 1, 2, 3];
+    /// The longest delay of a report, in fast timeouts.
+    const MAX_DELAY: u32 = IGMP_MAX_HOST_REPORT_DELAY * PR_FASTHZ as u32;
+
+    #[test]
+    fn a_member_reports_answers_queries_and_leaves() {
+        let _g = crate::netinet::ip_input::tests::setup();
+        let (ifp, _) = ether(b"em0");
+        // 224.0.0.1, joined with the address: a local group, never reported.
+        assert_eq!(membership(ifp, ALLHOSTS), (IGMP_IDLE_MEMBER, 0));
+
+        // A join: a v2 report at once, and a second one when the timer has run.
+        let snd = igps(IgmpstatCounters::IgpsSndReports);
+        let inm = join(ifp, G);
+        let report = [(G, IGMP_v2_HOST_MEMBERSHIP_REPORT, G)];
+        assert_eq!(wire(ifp), report);
+        let (state, timer) = membership(ifp, G);
+        assert_eq!(state, IGMP_DELAYING_MEMBER);
+        assert!((1..=MAX_DELAY).contains(&timer), "{timer} ticks");
+        for _ in 1..timer {
+            igmp_fasttimo();
+        }
+        assert!(wire(ifp).is_empty(), "a tick early");
+        assert_eq!(membership(ifp, G), (IGMP_DELAYING_MEMBER, 1));
+        igmp_fasttimo();
+        assert_eq!(wire(ifp), report);
+        assert_eq!(membership(ifp, G), (IGMP_IDLE_MEMBER, 0));
+        assert_eq!(igps(IgmpstatCounters::IgpsSndReports), snd + 2);
+
+        // A general query with a second to answer in: 5 ticks at most. The local group's
+        // timer is not started.
+        let query = message(ALLHOSTS, IGMP_HOST_MEMBERSHIP_QUERY, 10, [0; 4]);
+        assert!(receive(ifp, &query), "a raw socket hears it too");
+        let (state, timer) = membership(ifp, G);
+        assert_eq!(state, IGMP_DELAYING_MEMBER);
+        assert!((1..=5).contains(&timer), "{timer} ticks");
+        assert_eq!(membership(ifp, ALLHOSTS), (IGMP_IDLE_MEMBER, 0));
+
+        // Another host answers first: our timer stops and we are lazy, so nothing is sent,
+        // when the timer would have run or when we leave.
+        let ours = igps(IgmpstatCounters::IgpsRcvOurreports);
+        assert!(receive(
+            ifp,
+            &message(G, IGMP_v2_HOST_MEMBERSHIP_REPORT, 0, G)
+        ));
+        assert_eq!(membership(ifp, G), (IGMP_LAZY_MEMBER, 0));
+        assert_eq!(igps(IgmpstatCounters::IgpsRcvOurreports), ours + 1);
+        for _ in 0..5 {
+            igmp_fasttimo();
+        }
+        leave(inm);
+        assert_eq!(wire(ifp), [], "lazy: another member is known");
+
+        // The last to report a group tells the routers when it leaves it, and names the group
+        // (docs/OPENBSD_BUGS.md, row 1090).
+        let inm = join(ifp, G);
+        assert_eq!(wire(ifp), report);
+        leave(inm);
+        assert_eq!(wire(ifp), [([224, 0, 0, 2], IGMP_HOST_LEAVE_MESSAGE, G)]);
+
+        // A wrong checksum: counted and dropped, the raw sockets told nothing.
+        let bad = igps(IgmpstatCounters::IgpsRcvBadsum);
+        let queries = igps(IgmpstatCounters::IgpsRcvQueries);
+        let mut wrong = query;
+        wrong[22] ^= 1;
+        assert!(!receive(ifp, &wrong));
+        assert_eq!(igps(IgmpstatCounters::IgpsRcvBadsum), bad + 1);
+        assert_eq!(igps(IgmpstatCounters::IgpsRcvQueries), queries);
+    }
+
+    #[test]
+    fn a_v1_router_gets_v1_reports_until_it_ages_out() {
+        let _g = crate::netinet::ip_input::tests::setup();
+        let (ifp, _) = ether(b"em0");
+        let idx = ifp.if_index.get();
+        let inm = join(ifp, G);
+        inm.inm_timer.set(0);
+        inm.inm_state.set(IGMP_IDLE_MEMBER);
+        let _ = wire(ifp);
+
+        // A query without a response time is a v1 router's: ten seconds to answer in, with a
+        // v1 report.
+        let v1 = message(ALLHOSTS, IGMP_HOST_MEMBERSHIP_QUERY, 0, [0; 4]);
+        assert!(receive(ifp, &v1));
+        assert_eq!(rti_type(idx), IGMP_v1_ROUTER);
+        let (state, timer) = membership(ifp, G);
+        assert_eq!(state, IGMP_DELAYING_MEMBER);
+        assert!((1..=MAX_DELAY).contains(&timer), "{timer} ticks");
+        assert_eq!(membership(ifp, ALLHOSTS), (IGMP_IDLE_MEMBER, 0));
+        for _ in 0..timer {
+            igmp_fasttimo();
+        }
+        assert_eq!(wire(ifp), [(G, IGMP_v1_HOST_MEMBERSHIP_REPORT, G)]);
+
+        // Asked of anyone but all the hosts, it is refused.
+        let badq = igps(IgmpstatCounters::IgpsRcvBadqueries);
+        let query = message(G, IGMP_HOST_MEMBERSHIP_QUERY, 0, [0; 4]);
+        assert!(!receive(ifp, &query));
+        assert_eq!(igps(IgmpstatCounters::IgpsRcvBadqueries), badq + 1);
+        assert_eq!(membership(ifp, G), (IGMP_IDLE_MEMBER, 0));
+
+        // It knows no leave message; once it has been silent for long enough it is a v2
+        // router again, which does.
+        leave(inm);
+        assert_eq!(wire(ifp), []);
+        for _ in 0..IGMP_AGE_THRESHOLD - 1 {
+            igmp_slowtimo();
+        }
+        assert_eq!(rti_type(idx), IGMP_v1_ROUTER);
+        igmp_slowtimo();
+        assert_eq!(rti_type(idx), IGMP_v2_ROUTER);
+        let inm = join(ifp, G);
+        assert_eq!(wire(ifp), [(G, IGMP_v2_HOST_MEMBERSHIP_REPORT, G)]);
+        leave(inm);
+        assert_eq!(wire(ifp).len(), 1);
+
+        // What was learnt of an interface goes with it.
+        assert!(receive(ifp, &v1));
+        assert_eq!(rti_type(idx), IGMP_v1_ROUTER);
+        rti_delete(ifp);
+        assert_eq!(rti_type(idx), IGMP_v2_ROUTER);
+    }
+
+    #[test]
+    fn a_membership_s_state_follows_what_is_heard() {
+        let _g = crate::netinet::ip_input::tests::setup();
+        let (ifp, _) = ether(b"em0");
+        let inm = join(ifp, G);
+        let query = message(ALLHOSTS, IGMP_HOST_MEMBERSHIP_QUERY, 10, [0; 4]);
+        let ours = message(G, IGMP_HOST_MEMBERSHIP_QUERY, 10, G);
+        let other = message([239, 9, 9, 9], IGMP_HOST_MEMBERSHIP_QUERY, 10, G);
+        let v1 = message(G, IGMP_v1_HOST_MEMBERSHIP_REPORT, 0, G);
+        let v2 = message(G, IGMP_v2_HOST_MEMBERSHIP_REPORT, 0, G);
+        const DELAYING: u32 = IGMP_DELAYING_MEMBER;
+        const IDLE: u32 = IGMP_IDLE_MEMBER;
+        const LAZY: u32 = IGMP_LAZY_MEMBER;
+        const SLEEPING: u32 = IGMP_SLEEPING_MEMBER;
+        const AWAKENING: u32 = IGMP_AWAKENING_MEMBER;
+        // (what is heard, (state, timer) before, the state and the timer's range after): the
+        // C's switches over inm_state, which RFC 2236's appendix draws.
+        let cases = [
+            ("a query", &query, (IDLE, 0), DELAYING, 1..=5),
+            ("a query", &query, (LAZY, 0), DELAYING, 1..=5),
+            ("a query", &query, (AWAKENING, 0), DELAYING, 1..=5),
+            ("a query", &query, (SLEEPING, 0), AWAKENING, 0..=0),
+            ("a query sooner", &query, (DELAYING, 40), DELAYING, 1..=5),
+            ("a query later", &query, (DELAYING, 2), DELAYING, 2..=2),
+            ("our group's query", &ours, (IDLE, 0), DELAYING, 1..=5),
+            ("another's query", &other, (IDLE, 0), IDLE, 0..=0),
+            ("a v2 report", &v2, (DELAYING, 9), LAZY, 0..=0),
+            ("a v2 report", &v2, (IDLE, 0), LAZY, 0..=0),
+            ("a v2 report", &v2, (AWAKENING, 0), LAZY, 0..=0),
+            ("a v2 report", &v2, (LAZY, 0), LAZY, 0..=0),
+            ("a v2 report", &v2, (SLEEPING, 0), SLEEPING, 0..=0),
+            ("a v1 report", &v1, (DELAYING, 9), SLEEPING, 0..=0),
+            ("a v1 report", &v1, (IDLE, 0), SLEEPING, 0..=0),
+            ("a v1 report", &v1, (LAZY, 0), SLEEPING, 0..=0),
+            ("a v1 report", &v1, (AWAKENING, 0), SLEEPING, 0..=0),
+        ];
+        for (what, bytes, (state, timer), after, range) in cases {
+            inm.inm_state.set(state);
+            inm.inm_timer.set(timer);
+            assert!(receive(ifp, bytes), "{what} in state {state}");
+            let (s, t) = membership(ifp, G);
+            assert_eq!(s, after, "{what} in state {state}");
+            assert!(range.contains(&t), "{what} in state {state}: {t} ticks");
+        }
+        // With a v1 router about, a v1 report is what every member sends: only lazy.
+        assert_eq!(rti_reset(ifp), Ok(()));
+        inm.inm_state.set(DELAYING);
+        inm.inm_timer.set(9);
+        assert!(receive(ifp, &v1));
+        assert_eq!(membership(ifp, G), (LAZY, 0));
+        leave(inm);
     }
 }
 /* </TESTS> */

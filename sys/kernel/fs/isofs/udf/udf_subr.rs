@@ -639,5 +639,66 @@ mod tests {
         assert_eq!(t.unode_pool.nout(), items);
         assert_eq!(malloc_out(M_UDFFENTRY), fentries);
     }
+
+    /// `udf_disklabelspoof` through a driver's strategy: the whole medium in `a` and `c`, no
+    /// other partition, the volume's name the type name, the checksum right; what is no
+    /// volume is `EINVAL`, its label as it was.
+    #[test]
+    fn a_volume_gets_a_disk_label() {
+        use crate::dev::disk::dkcksum;
+        use crate::fs::isofs::udf::testudf::mkudf;
+        use crate::fs::ufs::ffs::testffs::{disk_io, set_disk};
+        use crate::fs::ufs::ufs::testufs::TEST_DEV;
+        use sysdefs::dev::disklabel::{
+            DISKMAGIC, Disklabel, FS_UDF, MAXPARTITIONS, RAW_PART, dl_getpoffset, dl_getpsize,
+            dl_setdsize, dl_setpoffset, dl_setpsize,
+        };
+
+        let img = mkudf::image().0;
+        let (_g, _p) = attach(img.clone());
+        // The label a driver starts from, with partitions of its own.
+        let label = || {
+            let mut lp = Disklabel::zeroed();
+            lp.d_secsize = 512;
+            lp.d_secpercyl = 64;
+            dl_setdsize(&mut lp, 1120);
+            for part in [1, 5] {
+                dl_setpsize(&mut lp.d_partitions[part], 9);
+                dl_setpoffset(&mut lp.d_partitions[part], 9);
+            }
+            lp
+        };
+        let mut lp = label();
+        udf_disklabelspoof::<TestGlue>(TEST_DEV, &mut disk_io, &mut lp).unwrap();
+        assert_eq!(&lp.d_typename[..5], b"M10C\0");
+        for (i, part) in lp.d_partitions.iter().enumerate() {
+            let whole = i == 0 || i == RAW_PART as usize;
+            let want = if whole { (1120, FS_UDF) } else { (0, 0) };
+            assert_eq!((dl_getpsize(part), part.p_fstype), want, "partition {i}");
+            assert_eq!(dl_getpoffset(part), 0, "partition {i}");
+        }
+        assert_eq!(usize::from(lp.d_npartitions), MAXPARTITIONS);
+        assert_eq!(
+            (lp.d_magic, lp.d_magic2, lp.d_version),
+            (DISKMAGIC, DISKMAGIC, 1)
+        );
+        assert_ne!(lp.d_checksum, 0);
+        assert_eq!(dkcksum(&lp), 0);
+
+        // No anchor.
+        let mut bare = img;
+        bare[256 * B..257 * B].fill(0);
+        set_disk(bare);
+        let mut lp = label();
+        assert_eq!(
+            udf_disklabelspoof::<TestGlue>(TEST_DEV, &mut disk_io, &mut lp),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            (lp.d_magic, lp.d_npartitions, lp.d_typename),
+            (0, 0, [0; 16])
+        );
+        assert_eq!(dl_getpsize(&lp.d_partitions[1]), 9);
+    }
 }
 /* </TESTS> */

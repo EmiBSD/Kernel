@@ -1049,10 +1049,28 @@ pub fn fail_block(blkno: Option<Daddr>) {
 /// The disk's `d_strategy`: the buffer's bytes in or out of the image at `b_blkno`, or `B_ERROR`
 /// and `EIO` for [`fail_block`]'s, then `biodone`.
 pub fn disk_strategy(mut t: BufRef) {
+    transfer(&mut t);
+    biodone(t);
+}
+
+/// The disk's strategy as the label code calls it (`crate::dev::disk::Strat`): the transfer,
+/// and the buffer back with its error.
+#[cfg(test)]
+pub(crate) fn disk_io(mut t: BufRef) -> (BufRef, Result<(), Errno>) {
+    transfer(&mut t);
+    let r = if t.buf().isset(B_ERROR) {
+        Err(t.buf().error().unwrap_or(Errno::EIO))
+    } else {
+        Ok(())
+    };
+    (t, r)
+}
+
+/// The buffer's bytes in or out of the image at `b_blkno`, or its error.
+fn transfer(t: &mut BufRef) {
     if FAIL_BLKNO.with(Cell::get) == Some(t.buf().blkno()) {
         t.buf().set_error(Some(Errno::EIO));
         t.buf().set(B_ERROR);
-        biodone(t);
         return;
     }
     // The disk's end, as `bounds_check_with_label` has it.
@@ -1064,7 +1082,6 @@ pub fn disk_strategy(mut t: BufRef) {
             t.buf().set(B_ERROR);
         }
         t.buf().set_resid(t.buf().bcount() as usize);
-        biodone(t);
         return;
     }
     let left = (blocks - blkno) * DEV_BSIZE as i64;
@@ -1082,7 +1099,6 @@ pub fn disk_strategy(mut t: BufRef) {
             DISK.with(|d| d.borrow_mut()[at..at + n].copy_from_slice(&b));
         }
     }
-    biodone(t);
 }
 
 /// Crafted disks (docs/OPENBSD_BUGS.md, row 1046): a file system with one number of its

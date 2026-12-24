@@ -694,6 +694,11 @@ pub(crate) mod tests {
             Timespec::new(0, 10_000_000)
         );
         assert_eq!(Timespec::from_nsec(3_000_000_001), Timespec::new(3, 1));
+        // TIMESPEC_TO_TIMEVAL drops the nanoseconds under a microsecond.
+        assert_eq!(
+            Timeval::from_timespec(Timespec::new(3, 7999)),
+            Timeval::new(3, 7)
+        );
         assert!(a < b && Timespec::new(1, 5) < Timespec::new(1, 6));
         assert!(Timespec::new(2, 0) > Timespec::new(1, 999_999_999));
     }
@@ -810,6 +815,40 @@ pub(crate) mod tests {
         assert_eq!(core::mem::size_of::<Timespec>(), 16);
         assert_eq!(core::mem::size_of::<Timeval>(), 16);
         assert_eq!(core::mem::size_of::<Bintime>(), 16);
+    }
+
+    /// `SEC_TO_NSEC`, `TIMEVAL_TO_NSEC`, `TIMESPEC_TO_NSEC` (time.h:385-435): what does not
+    /// fit in 64 bits, a negative time among it, is `UINT64_MAX`; what fits is exact up to the
+    /// last nanosecond.
+    #[test]
+    fn nsec_conversions_saturate_at_the_last_one_that_fits() {
+        // UINT64_MAX is 18446744073.709551615 s.
+        const SEC: i64 = 18_446_744_073;
+        assert_eq!(sec_to_nsec(2), 2_000_000_000);
+        assert_eq!(sec_to_nsec(SEC as u64), 18_446_744_073_000_000_000);
+        assert_eq!(sec_to_nsec(SEC as u64 + 1), u64::MAX);
+        assert_eq!(sec_to_nsec(u64::MAX), u64::MAX);
+        for (tv, want) in [
+            (Timeval::new(1, 1), 1_000_001_000),
+            (Timeval::new(SEC, 709_551), 18_446_744_073_709_551_000),
+            (Timeval::new(SEC, 709_552), u64::MAX),
+            (Timeval::new(SEC + 1, 0), u64::MAX),
+            (Timeval::new(i64::MAX, 0), u64::MAX),
+            (Timeval::new(-1, 0), u64::MAX),
+        ] {
+            assert_eq!(tv.to_nsec(), want, "{tv:?}");
+        }
+        for (ts, want) in [
+            (Timespec::new(1, 1), 1_000_000_001),
+            (Timespec::new(SEC, 709_551_614), u64::MAX - 1),
+            (Timespec::new(SEC, 709_551_616), u64::MAX),
+            (Timespec::new(SEC + 1, 0), u64::MAX),
+            (Timespec::new(-1, 0), u64::MAX),
+        ] {
+            assert_eq!(ts.to_nsec(), want, "{ts:?}");
+        }
+        // NSEC_TO_TIMEVAL drops the nanoseconds under a microsecond.
+        assert_eq!(Timeval::from_nsec(1_500_000_999), Timeval::new(1, 500_000));
     }
 
     #[test]

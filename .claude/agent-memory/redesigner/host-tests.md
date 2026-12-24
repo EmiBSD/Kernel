@@ -802,3 +802,9 @@ metadata:
 - A block that ends past the device comes back short with no error: a fixture that cuts its image finds who reads a buffer by the size asked for (`bread_whole` is the answer for metadata).
 - A block that begins exactly at the device's end is another case than one it cuts: the buffer keeps its length and only `b_resid` says that nothing was read, so a check by `bytes().len()` lets old memory through (`fs::bio::has_bytes`). Cut the disk at every block (`crafted::cut_edits`), before the mount and after it.
 - Run the crafted sweeps with `kernel/diagnostic` too: GENERIC has that option, and its checks found a root inode of no type, `checkdirs`' panic (row 1074) and a short block left in the cache that the default build passed over.
+- `if_up` and any path that reaches a driver's `SIOCSIFADDR`, `arprequest` or `nd6_ns_output` borrows the net lock's proof again: in a test hold it detached (`netlock::lock()`, `lend_detached`, `unlock()`), never by `NETLOCK.write()`'s witness. (N9.0.3)
+- `nd6`'s test `sent()` takes a frame whose IPv6 next header is 0 or 58 for ND's or MLD's own: a data packet of zeros is not found there; give it 59. (N9.0.3)
+- A lookup test catches a missing key comparison only when its keys share a hash bucket: look up some forty absent keys. (N9.0.3)
+- `kassert!` is not evaluated without `diagnostic`: a mutant that only a KASSERT sees survives the plain build; run it with `--features diagnostic` before calling the test weak. (N9.0.3)
+- A mutant "killed" while the unmutated run of the same test is red proves nothing: gate the round on the clean run, and read each kill's panic message for the case it names. (N9.0.3)
+- `testinet::iface(name, addr)` makes an IPv4 address ours: bind(2) to one that no interface has is EADDRNOTAVAIL before any port rule is asked. (N9.0.3)

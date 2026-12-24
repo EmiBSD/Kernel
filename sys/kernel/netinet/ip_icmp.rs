@@ -1405,7 +1405,7 @@ pub fn icmp_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for ICMP over the IPv4 tests' switch and interface (10.0.2.15/24 on ipo0):
     // the input's length and checksum refusals, each type's minimum length, an echo request
     // answered, the advice to the offending packet's protocol, and `icmp_error`'s refusals
@@ -1469,14 +1469,19 @@ mod tests {
         )
     }
 
-    /// What `ip_send` queued since the last call: each packet's bytes.
-    fn sent() -> Vec<Vec<u8>> {
+    /// What `ip_send` queued since the last call: each packet's bytes and checksum flags.
+    fn sent_flags() -> Vec<(Vec<u8>, u16)> {
         let mut ml = ip_send_test_take();
         let mut v = Vec::new();
         while let Some(m) = ml_dequeue(&mut ml) {
-            v.push(bytes(&m));
+            v.push((bytes(&m), m.m_pkthdr().csum_flags.get()));
         }
         v
+    }
+
+    /// [`sent_flags`]'s bytes.
+    fn sent() -> Vec<Vec<u8>> {
+        sent_flags().into_iter().map(|(b, _)| b).collect()
     }
 
     #[test]
@@ -1540,9 +1545,10 @@ mod tests {
             false,
         ));
         assert_eq!(icps(IcmpstatCounters::IcpsReflect), reflect + 1);
-        let s = sent();
+        let s = sent_flags();
         assert_eq!(s.len(), 1);
-        let b = &s[0];
+        let (b, csum) = &s[0];
+        assert_ne!(csum & M_ICMP_CSUM_OUT, 0, "the checksum is left to output");
         assert_eq!(
             &b[12..16],
             &[10, 0, 2, 15],
@@ -1679,7 +1685,7 @@ mod tests {
     }
 
     /// `route add default 10.0.2.2`.
-    fn default_route() {
+    pub(crate) fn default_route() {
         use crate::net::route::{RtAddrinfo, rtrequest};
         use sysdefs::net::route::{RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_STATIC, RTF_UP};
         let any = sin_bytes(InAddr { s_addr: 0 });

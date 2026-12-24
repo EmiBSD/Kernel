@@ -3152,5 +3152,226 @@ pub(crate) mod tests {
         assert_eq!((size_of::<CIpq>(), size_of::<CIpqent>()), (40, 40));
         assert!(size_of::<Ipq>() <= 56 && size_of::<Ipqent>() <= 40);
     }
+
+    /// `ip_init`'s two maps, whole: the ports never picked for a socket that asks for none
+    /// and the ones only root binds, as `in_pcb.h`'s `DEFBADDYNAMICPORTS_*` and
+    /// `DEFROOTONLYPORTS_*` list them. UDP's first map also has the port of `udpencap_port`,
+    /// which no list holds.
+    #[test]
+    fn ip_init_lists_the_ports_never_picked_and_the_ones_of_root() {
+        use crate::netinet::in_pcb::{in_baddynamic, in_rootonly};
+        use crate::netinet::ipsec_output::UDPENCAP_PORT;
+
+        const TCP: [u16; 18] = [
+            587, 749, 750, 751, 853, 871, 2049, 6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007,
+            6008, 6009, 6010,
+        ];
+        const UDP: [u16; 9] = [623, 664, 749, 750, 751, 2049, 3784, 3785, 7784];
+
+        let _g = setup();
+        let encap = UDPENCAP_PORT.load(Ordering::Relaxed);
+        assert_eq!(encap, 4500);
+        let ports = |f: fn(u16, u16) -> bool, proto: i32| -> Vec<u16> {
+            (0..=u16::MAX).filter(|&p| f(p, proto as u16)).collect()
+        };
+        assert_eq!(ports(in_baddynamic, IPPROTO_TCP), TCP);
+        let mut udp = UDP.to_vec();
+        udp.insert(8, encap as u16);
+        assert_eq!(ports(in_baddynamic, IPPROTO_UDP), udp);
+        assert!(ports(in_baddynamic, IPPROTO_ICMP).is_empty());
+
+        let mut root: Vec<u16> = (0..1024).collect();
+        root.push(2049);
+        assert_eq!(ports(in_rootonly, IPPROTO_TCP), root);
+        assert_eq!(ports(in_rootonly, IPPROTO_UDP), root);
+        assert!(ports(in_rootonly, IPPROTO_ICMP).is_empty());
+    }
+
+    /// `ipv4_input` of `b` received on `ifp`, under the net lock as `if_input` runs it.
+    fn receive(ifp: &'static Ifnet, b: &[u8]) {
+        let m = m_devget(b, 0).expect("a packet");
+        m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+        let w = NETLOCK.write();
+        ipv4_input::<G>(ifp, m, None, &NetHeld::of(&w).expect("the net lock"));
+    }
+
+    /// What `ip_send` queued since the last call.
+    fn ip_sent() -> Vec<Vec<u8>> {
+        let mut ml = ip_send_test_take();
+        core::iter::from_fn(|| crate::net::mbuf::ml_dequeue(&mut ml))
+            .map(|m| bytes(&m))
+            .collect()
+    }
+
+    #[test]
+    fn a_packet_for_another_host_is_not_forwarded_unless_asked() {
+        let _g = setup();
+        let (ifp, _) = crate::netinet::ip_output::tests::iface();
+        assert_eq!(ip_forwarding.load(Ordering::Relaxed), 0, "the default");
+        let mut p = header(0x45, 28, 1, 0, 17, 0);
+        p[19] = 77;
+        p[10..12].copy_from_slice(&[0, 0]);
+        let sum = cksum(&p);
+        p[10..12].copy_from_slice(&sum.to_be_bytes());
+        let mut p = p.to_vec();
+        p.resize(28, 0);
+        let (cant, delivered) = (
+            ips(IpstatCounters::IpsCantforward),
+            UDP.inputs.load(Ordering::Relaxed),
+        );
+        receive(ifp, &p);
+        assert_eq!(ips(IpstatCounters::IpsCantforward), cant + 1);
+        // The same packet to our address is delivered.
+        let mut p = header(0x45, 28, 1, 0, 17, 0).to_vec();
+        p.resize(28, 0);
+        receive(ifp, &p);
+        assert_eq!(ips(IpstatCounters::IpsCantforward), cant + 1);
+        assert_eq!(UDP.inputs.load(Ordering::Relaxed), delivered + 1);
+    }
+
+    #[test]
+    fn a_bad_option_is_told_to_the_sender_with_its_place() {
+        let _g = setup();
+        let (ifp, _) = crate::netinet::ip_output::tests::iface();
+        let _ = ip_sent();
+        // A record route whose length runs past a header of 24 bytes.
+        let mut p = header(0x46, 40, 1, 0, IPPROTO_ICMP as u8, 0).to_vec();
+        p.extend_from_slice(&[IPOPT_RR, 9, 4, 0]);
+        p[10..12].copy_from_slice(&[0, 0]);
+        let sum = cksum(&p);
+        p[10..12].copy_from_slice(&sum.to_be_bytes());
+        p.extend_from_slice(&[8, 0, 0xf7, 0xf5, 0, 9, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let bad = ips(IpstatCounters::IpsBadoptions);
+        receive(ifp, &p);
+        assert_eq!(ips(IpstatCounters::IpsBadoptions), bad + 1);
+        let s = ip_sent();
+        assert_eq!(s.len(), 1);
+        let b = &s[0];
+        assert_eq!((&b[12..16], &b[16..20]), (&p[16..20], &p[12..16]));
+        assert_eq!((b[20], b[21]), (ICMP_PARAMPROB, 0));
+        assert_eq!(b[24], 21, "the option's length byte");
+        assert_eq!(b[28..32], [0x46, 0, 0, 40], "the header that came");
+        assert_eq!(b[48..52], [IPOPT_RR, 9, 4, 0]);
+    }
+
+    /// From the address to a ping's answer, through every layer on the way (LZ's end to end
+    /// test): each has its own tests, this one that they fit.
+    #[test]
+    fn a_ping_to_the_gateway_waits_for_arp_and_its_reply_is_counted() {
+        use crate::net::if_ethersubr::ether_input;
+        use crate::net::route::rtalloc;
+        use crate::net::route::tests::sin;
+        use crate::netinet::icmp_var::{ICMPCOUNTERS, IcmpstatCounters};
+        use crate::netinet::if_ether::arpintr;
+        use crate::netinet::if_ether::tests::{
+            ADDR, GATEWAY, OURS, PEER, arp_bytes, ether, sent, setup as arp_setup,
+        };
+        use sysdefs::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
+        use sysdefs::net::if_arp::{ARPOP_REPLY, ARPOP_REQUEST};
+        use sysdefs::net::route::{RTF_CLONED, RTF_GATEWAY, RTF_LLINFO};
+
+        let _g = arp_setup();
+        fresh();
+        let (ifp, _) = ether(b"ping0");
+        // Detached: ARP's request borrows the proof again, below the driver's output.
+        fn locked<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+            hal::sync::netlock::lock();
+            let r = hal::sync::netlock::lend_detached(f);
+            hal::sync::netlock::unlock();
+            r
+        }
+        let route = |a: [u8; 4]| {
+            let s = sin(a);
+            locked(|net| rtalloc(SockaddrView::new(&s).expect("an address"), 0, 0, net))
+        };
+        let input = |etype: u16, payload: &[u8]| {
+            let mut f = OURS.to_vec();
+            f.extend_from_slice(&PEER);
+            f.extend_from_slice(&etype.to_be_bytes());
+            f.extend_from_slice(payload);
+            let m = m_devget(&f, 0).expect("a frame");
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            locked(|net| ether_input(ifp, m, None, Some(net)));
+        };
+
+        // route add default 10.0.2.2: its next hop is the gateway's ARP entry.
+        crate::netinet::ip_icmp::tests::default_route();
+        let def = route([8, 8, 8, 8]).expect("the default route");
+        assert!(def.rt_flags.isset(RTF_GATEWAY));
+        let nh = def.gwroute().expect("its next hop");
+        assert!(nh.rt_flags.isset(RTF_LLINFO) && nh.rt_flags.isset(RTF_CLONED));
+        drop((nh, def));
+        let _ = sent(ifp);
+
+        // The request, with no source and no checksum yet, is held while ARP asks.
+        let mut p = std::vec![0u8; 44];
+        p[0] = 0x45;
+        p[2..4].copy_from_slice(&44u16.to_be_bytes());
+        p[8..10].copy_from_slice(&[64, IPPROTO_ICMP as u8]);
+        p[16..20].copy_from_slice(&GATEWAY);
+        p[20..28].copy_from_slice(&[8, 0, 0, 0, 0, 7, 0, 1]);
+        p[28..].fill(0x5a);
+        let m = packet(&p, 20);
+        m.m_pkthdr()
+            .csum_flags
+            .set(crate::net::mbuf::M_ICMP_CSUM_OUT);
+        assert_eq!(
+            locked(|net| crate::netinet::ip_output::ip_output(
+                m, None, None, 0, None, None, 0, net
+            )),
+            Ok(())
+        );
+        let asked = sent(ifp);
+        assert_eq!(asked.len(), 1, "the echo request is not among them");
+        let b = &asked[0];
+        assert_eq!(b[..6], [0xff; 6]);
+        assert_eq!(b[12..14], ETHERTYPE_ARP.to_be_bytes());
+        assert_eq!(b[20..22], ARPOP_REQUEST.to_be_bytes());
+        assert_eq!((&b[28..32], &b[38..42]), (&ADDR[..], &GATEWAY[..]));
+
+        // The gateway's answer lets it go, whole.
+        input(
+            ETHERTYPE_ARP,
+            &arp_bytes(ARPOP_REPLY, PEER, GATEWAY, OURS, ADDR),
+        );
+        assert!(sent(ifp).is_empty(), "arpintr's");
+        locked(arpintr);
+        let out = sent(ifp);
+        assert_eq!(out.len(), 1);
+        assert_eq!((&out[0][..6], &out[0][6..12]), (&PEER[..], &OURS[..]));
+        assert_eq!(out[0][12..14], ETHERTYPE_IP.to_be_bytes());
+        let ip = &out[0][14..];
+        assert_eq!(ip.len(), 44);
+        assert_eq!((&ip[12..16], &ip[16..20]), (&ADDR[..], &GATEWAY[..]));
+        assert_eq!(cksum(&ip[..20]), 0, "the header's checksum");
+        assert_eq!(cksum(&ip[20..]), 0, "the message's");
+        assert_eq!((&ip[20..22], &ip[24..]), (&p[20..22], &p[24..]));
+
+        // The reply waits for ipintr, which holds the net lock alone, and is counted.
+        let mut r = ip.to_vec();
+        r[12..16].copy_from_slice(&GATEWAY);
+        r[16..20].copy_from_slice(&ADDR);
+        r[20] = 0;
+        for (at, sum_of) in [(10, 0..20), (22, 20..44)] {
+            r[at..at + 2].copy_from_slice(&[0, 0]);
+            let sum = cksum(&r[sum_of]);
+            r[at..at + 2].copy_from_slice(&sum.to_be_bytes());
+        }
+        let replies = || ICMPCOUNTERS.read()[IcmpstatCounters::IcpsInhist as usize];
+        let before = replies();
+        input(ETHERTYPE_IP, &r);
+        assert_eq!(replies(), before, "on ipintrq");
+        locked(ipintr::<G>);
+        assert_eq!(replies(), before + 1);
+
+        // The address goes, and with it every route through it.
+        let mut del = [0u8; 64];
+        del[16..18].copy_from_slice(&[16, AF_INET]);
+        del[20..24].copy_from_slice(&ADDR);
+        crate::netinet::in_::in_ioctl(sysdefs::net::sockio::SIOCDIFADDR, &mut del, Some(ifp), true)
+            .expect("SIOCDIFADDR");
+        assert!(route(GATEWAY).is_none() && route([8, 8, 8, 8]).is_none());
+        let _ = sent(ifp);
+    }
 }
 /* </TESTS> */

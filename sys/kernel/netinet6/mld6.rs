@@ -651,16 +651,25 @@ const _: () = assert!(ip6_exthdr_whole(&MLD6_HBH));
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests of mld6_input's bounds over the kernel's interfaces (LZ's MLD tests stay in
-    // bsd's shim over bsd's fixture): a header the packet does not hold, or that its header
+    // Host tests of MLD over the kernel's interfaces: the reports and the Done messages on
+    // the wire, the fast timeout, the timers a query starts and another listener's report
+    // stops; and mld6_input's bounds: a header the packet does not hold, or that its header
     // claims and its chain does not; a source that is not link-local; a query and a report
     // about a unicast address; and, beside them, the query and the report that do act.
 
     use std::vec::Vec;
 
+    use hal::mem::malloc::MArc;
+    use sysdefs::base::errno::Errno;
+    use sysdefs::net::if_::{IFF_MULTICAST, IFF_RUNNING, IFF_UP, IFT_ETHER};
+
     use super::*;
-    use crate::netinet::ip_input::tests::packet;
-    use crate::netinet6::in6::tests::{a6, iface, setup, zoned};
+    use crate::net::if_::{if_alloc_sadl, test_ifnet_with};
+    use crate::net::if_var::NetDriver;
+    use crate::net::proto::SockaddrView;
+    use crate::net::route::Rtentry;
+    use crate::netinet::ip_input::tests::{bytes, cksum, packet};
+    use crate::netinet6::in6::tests::{a6, iface, setup, test_ia6, zoned};
     use crate::netinet6::in6::{in6_addmulti, in6_delmulti};
     use crate::netinet6::ip6_var::ICMP6COUNTERS;
 
@@ -854,6 +863,284 @@ mod tests {
         let net = NetHeld::of(&w).expect("the net lock");
         in6_delmulti(in6m, &net);
         drop(w);
+    }
+
+    /// A driver that keeps the packets it is given to send.
+    #[derive(Default)]
+    struct Wire(std::sync::Mutex<Vec<Vec<u8>>>);
+
+    impl NetDriver for Wire {
+        fn ioctl(&self, _ifp: &'static Ifnet, _cmd: u64, _data: &mut [u8]) -> Result<(), Errno> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _ifp: &'static Ifnet,
+            m: MbufBox,
+            _dst: SockaddrView<'_>,
+            _rt: Option<&Rtentry>,
+        ) -> Result<(), Errno> {
+            self.0.lock().expect("the packets").push(bytes(&m));
+            Ok(())
+        }
+    }
+
+    /// The link-local address of the tests' interface, and a neighbour's.
+    const OURS: &str = "fe80::5054:ff:fe00:603";
+    const PEER: &str = "fe80::5054:ff:fe00:602";
+    const G: &str = "ff02::1234";
+
+    impl Wire {
+        /// The MLD messages sent since the last call, `(destination, type, group)`, each
+        /// checked as RFC 2710 wants it on the wire: from our link-local address, with a hop
+        /// limit of 1, the Router Alert option in a hop-by-hop header, no zone left in an
+        /// address, and the checksum right.
+        fn sent(&self) -> Vec<(In6Addr, u8, In6Addr)> {
+            let sent = core::mem::take(&mut *self.0.lock().expect("the packets"));
+            let addr = |b: &[u8]| pod::at::<In6Addr>(b, 0).expect("an address");
+            sent.iter()
+                .map(|p| {
+                    assert_eq!(p.len(), 40 + 8 + MLD_HDR_LEN);
+                    assert_eq!((p[0] >> 4, p[4], p[5]), (6, 0, 32), "the payload's length");
+                    assert_eq!((p[6], p[7]), (0, 1), "a hop-by-hop header, hop limit 1");
+                    assert_eq!(addr(&p[8..]), a6(OURS));
+                    // ICMPv6 next, 8 bytes; PadN of 2; Router Alert, 2 bytes, 0: MLD.
+                    assert_eq!(p[40..48], [58, 0, 1, 0, 5, 2, 0, 0]);
+                    let mut sum = p[8..40].to_vec();
+                    sum.extend_from_slice(&[0, 0, 0, MLD_HDR_LEN as u8, 0, 0, 0, 58]);
+                    sum.extend_from_slice(&p[48..]);
+                    assert_eq!(cksum(&sum), 0, "the checksum");
+                    assert_eq!((p[49], &p[52..56]), (0, &[0u8; 4][..]), "no code, no delay");
+                    (addr(&p[24..]), p[48], addr(&p[56..]))
+                })
+                .collect()
+        }
+    }
+
+    /// An interface with the link-local address [`OURS`], and what it is given to send.
+    fn mld_if() -> (&'static Ifnet, &'static Wire) {
+        let d: &'static Wire = std::boxed::Box::leak(std::boxed::Box::default());
+        let ifp = test_ifnet_with(b"tmld1", d);
+        ifp.if_type.set(IFT_ETHER);
+        ifp.if_addrlen.set(6);
+        ifp.if_flags.set(IFF_UP | IFF_RUNNING | IFF_MULTICAST);
+        ifp.if_mtu.set(1500);
+        if_alloc_sadl(ifp);
+        {
+            let _w = NETLOCK.write();
+            IFNETLIST.insert_tail(ifp);
+        }
+        let _ = test_ia6(ifp, zoned(a6(OURS), ifp.if_index.get()), 0);
+        MLD6_TIMERS_ARE_RUNNING.store(0, Ordering::Relaxed);
+        (ifp, d)
+    }
+
+    /// The group `g` as `ifp`'s records have it: with its zone when its scope is the link.
+    fn group(ifp: &Ifnet, g: &str) -> In6Addr {
+        let a = a6(g);
+        if in6_is_addr_mc_linklocal(&a) {
+            zoned(a, ifp.if_index.get())
+        } else {
+            a
+        }
+    }
+
+    /// `ifp` joins `g`.
+    fn join(ifp: &'static Ifnet, g: &str) -> MArc<In6Multi> {
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        in6_addmulti(&group(ifp, g), ifp, &net).expect("the join")
+    }
+
+    /// The membership `in6m` left.
+    fn leave(in6m: MArc<In6Multi>) {
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        in6_delmulti(in6m, &net);
+    }
+
+    /// The timers and the states of `ms`.
+    fn members<const N: usize>(ms: [&In6Multi; N]) -> [(u32, u32); N] {
+        ms.map(|m| (m.in6m_timer.get(), m.in6m_state.get()))
+    }
+
+    fn running() -> bool {
+        MLD6_TIMERS_ARE_RUNNING.load(Ordering::Relaxed) != 0
+    }
+
+    /// The longest delay of a report, in fast timeouts.
+    const MAX_DELAY: u32 = MLD_V1_MAX_RI * PR_FASTHZ as u32;
+
+    #[test]
+    fn a_join_is_reported_at_once_and_again_later() {
+        let _g = setup();
+        let (ifp, d) = mld_if();
+        let in6m = join(ifp, G);
+        assert_eq!(d.sent(), [(a6(G), MLD_LISTENER_REPORT, a6(G))]);
+        let [(timer, state)] = members([&in6m]);
+        assert_eq!(state, MLD_IREPORTEDLAST);
+        assert!((1..=MAX_DELAY).contains(&timer), "{timer} ticks");
+        assert!(running());
+
+        // The all-nodes group, and those that do not leave the node, are never reported.
+        MLD6_TIMERS_ARE_RUNNING.store(0, Ordering::Relaxed);
+        for g in ["ff02::1", "ff01::5", "ff01::1"] {
+            let in6m = join(ifp, g);
+            assert_eq!(members([&in6m]), [(0, MLD_OTHERLISTENER)], "{g}");
+            leave(in6m);
+        }
+        assert_eq!(d.sent(), []);
+        assert!(!running());
+        // One of the site is, its address as it is.
+        let site = join(ifp, "ff05::7");
+        assert_eq!(
+            d.sent(),
+            [(a6("ff05::7"), MLD_LISTENER_REPORT, a6("ff05::7"))]
+        );
+        leave(site);
+        leave(in6m);
+    }
+
+    #[test]
+    fn a_leave_is_told_to_the_routers_if_we_reported_last() {
+        let _g = setup();
+        let (ifp, d) = mld_if();
+        // We reported last: a Done to the all-routers group, which names the group that is left
+        // (docs/OPENBSD_BUGS.md, row 1090).
+        let in6m = join(ifp, G);
+        let _ = d.sent();
+        leave(in6m);
+        assert_eq!(d.sent(), [(a6("ff02::2"), MLD_LISTENER_DONE, a6(G))]);
+
+        // (the group, who reported it last) of the leaves nobody is told of: another
+        // listener reported since; the all-nodes group and a group of the node, whatever
+        // their state says.
+        for (g, state) in [
+            (G, MLD_OTHERLISTENER),
+            ("ff02::1", MLD_IREPORTEDLAST),
+            ("ff01::5", MLD_IREPORTEDLAST),
+        ] {
+            let in6m = join(ifp, g);
+            let _ = d.sent();
+            in6m.in6m_state.set(state);
+            leave(in6m);
+            assert_eq!(d.sent(), [], "{g}");
+        }
+    }
+
+    #[test]
+    fn the_fast_timeout_counts_down_and_reports() {
+        let _g = setup();
+        let (ifp, d) = mld_if();
+        let in6m = join(ifp, G);
+        let _ = d.sent();
+        in6m.in6m_timer.set(2);
+        in6m.in6m_state.set(MLD_OTHERLISTENER);
+
+        // The shortcut says that no timer runs: none is looked at.
+        MLD6_TIMERS_ARE_RUNNING.store(0, Ordering::Relaxed);
+        mld6_fasttimo();
+        assert_eq!(members([&in6m]), [(2, MLD_OTHERLISTENER)]);
+
+        MLD6_TIMERS_ARE_RUNNING.store(1, Ordering::Relaxed);
+        mld6_fasttimo();
+        assert_eq!(members([&in6m]), [(1, MLD_OTHERLISTENER)]);
+        assert!(running(), "one still runs");
+        assert_eq!(d.sent(), []);
+        mld6_fasttimo();
+        assert_eq!(members([&in6m]), [(0, MLD_IREPORTEDLAST)]);
+        assert!(!running(), "none runs");
+        assert_eq!(d.sent(), [(a6(G), MLD_LISTENER_REPORT, a6(G))]);
+        leave(in6m);
+    }
+
+    #[test]
+    fn a_query_starts_the_timers_of_the_groups_it_asks_about() {
+        let _g = setup();
+        let (ifp, d) = mld_if();
+        let (a, b) = (join(ifp, G), join(ifp, "ff02::5678"));
+        let all = join(ifp, "ff02::1");
+        let peer = zoned(a6(PEER), ifp.if_index.get());
+        let idle = || {
+            for m in [&a, &b] {
+                m.in6m_timer.set(0);
+                m.in6m_state.set(MLD_OTHERLISTENER);
+            }
+            MLD6_TIMERS_ARE_RUNNING.store(0, Ordering::Relaxed);
+            let _ = d.sent();
+        };
+        // The group as it is on the wire: without its zone.
+        let query = |maxdelay: u16, g: In6Addr| {
+            input(&message(peer, MLD_LISTENER_QUERY, maxdelay, g), ifp, None);
+        };
+
+        // Of every group, ten seconds to answer in: 50 ticks at most.
+        idle();
+        query(10_000, In6Addr::default());
+        for (timer, state) in members([&a, &b]) {
+            assert!((1..=50).contains(&timer), "{timer} ticks");
+            assert_eq!(state, MLD_OTHERLISTENER, "nothing is reported yet");
+        }
+        assert_eq!(all.in6m_timer.get(), 0, "never the all-nodes group's");
+        assert!(running());
+
+        // One second: a timer that would run longer starts again, a shorter one goes on.
+        a.in6m_timer.set(40);
+        b.in6m_timer.set(1);
+        query(1_000, In6Addr::default());
+        assert!((1..=5).contains(&a.in6m_timer.get()));
+        assert_eq!(b.in6m_timer.get(), 1);
+
+        // Of one group; a tenth of a second is less than a tick, and is one.
+        idle();
+        query(100, a6("ff02::5678"));
+        assert_eq!((a.in6m_timer.get(), b.in6m_timer.get()), (0, 1));
+
+        // No time at all: the reports go out now, and no timer runs.
+        idle();
+        query(0, In6Addr::default());
+        assert_eq!(members([&a, &b]), [(0, MLD_IREPORTEDLAST); 2]);
+        assert_eq!(all.in6m_state.get(), MLD_OTHERLISTENER);
+        assert!(!running());
+        let mut to: Vec<_> = d.sent().iter().map(|r| (r.0.s6_addr, r.1)).collect();
+        to.sort_unstable();
+        assert_eq!(
+            to,
+            [G, "ff02::5678"].map(|g| (a6(g).s6_addr, MLD_LISTENER_REPORT))
+        );
+        for m in [a, b, all] {
+            leave(m);
+        }
+    }
+
+    #[test]
+    fn a_report_stops_the_timer_of_its_group_unless_it_is_our_own() {
+        let _g = setup();
+        let (ifp, _) = mld_if();
+        let in6m = join(ifp, G);
+        let peer = zoned(a6(PEER), ifp.if_index.get());
+        let report = |g: &str| message(peer, MLD_LISTENER_REPORT, 0, a6(g));
+
+        // Of another group: ours goes on.
+        in6m.in6m_timer.set(30);
+        input(&report("ff02::9999"), ifp, None);
+        assert_eq!(members([&in6m]), [(30, MLD_IREPORTEDLAST)]);
+
+        // Of ours, but looped back from this host (M_LOOP): still ours.
+        let m = packet(&report(G), 40);
+        m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+        m.m_flags().set(m.m_flags().get() | M_LOOP);
+        {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            mld6_input(m, 40, &net);
+        }
+        assert_eq!(members([&in6m]), [(30, MLD_IREPORTEDLAST)]);
+
+        // Of ours, from another listener: it reported last.
+        input(&report(G), ifp, None);
+        assert_eq!(members([&in6m]), [(0, MLD_OTHERLISTENER)]);
+        leave(in6m);
     }
 }
 /* </TESTS> */

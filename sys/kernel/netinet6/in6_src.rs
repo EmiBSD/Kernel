@@ -591,5 +591,22 @@ mod tests {
             Err(Errno::EADDRNOTAVAIL)
         );
     }
+
+    /// Among the addresses of a multicast destination's interface, the one of its scope.
+    #[test]
+    fn a_multicast_destination_takes_the_address_of_its_scope() {
+        let _g = setup();
+        let (ifp, _) = iface(b"tss3", [0x52, 0x54, 0, 0, 7, 4]);
+        let idx = ifp.if_index.get();
+        let ll = zoned(a6("fe80::1"), idx);
+        test_ia6(ifp, ll, 0);
+        test_ia6(ifp, a6("2001:db8::5"), 0);
+        let w = NETLOCK.write();
+        let net = &NetHeld::of(&w).expect("the net lock");
+        for (dst, src) in [("ff05::1", a6("2001:db8::5")), ("ff02::1", ll)] {
+            let got = in6_selectsrc(&sin6(dst, 0), Some(idx as u16), 0, net);
+            assert_eq!(got, Ok(src), "to {dst}");
+        }
+    }
 }
 /* </TESTS> */

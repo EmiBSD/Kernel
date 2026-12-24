@@ -1238,5 +1238,352 @@ mod tests {
         assert_eq!(dh.score(), super::super::dirhash::DH_SCOREINIT);
         assert!(!dh.hashed());
     }
+
+    // The whole-directory tests (LZ's over the host's mounted image, here over `testffs`'s): a
+    // directory driven through the system calls, its hash checked against what a linear walk
+    // of its blocks finds. User memory: USER_BASE + 0xb000..0xd000 (two paths, then a buffer),
+    // under MEMORY as every test that mounts an image.
+
+    use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
+
+    use crate::file::descrip::sys_close;
+    use crate::fs::mount::Mount;
+    use crate::fs::subr::vput;
+    use crate::fs::syscalls::{
+        sys_getdents, sys_link, sys_mkdir, sys_open, sys_rename, sys_stat, sys_sync, sys_unlink,
+    };
+    use crate::fs::testfs::TestGlue;
+    use crate::fs::ufs::ffs::testffs::newfs::{FFS1_4M, FFS2_4M, Image, check};
+    use crate::fs::ufs::ffs::testffs::{attach, disk, mount_root, unmount_root};
+    use crate::fs::ufs::ufs::inode::vtoi;
+    use crate::fs::vops::VFS_VGET;
+    use crate::proc::Thread;
+    use hal::user::UserPtr;
+    use sysdefs::file::stat::Stat;
+
+    /// The two paths, 256 bytes each.
+    const UPATH: usize = crate::testutil::USER_BASE + 0xb000;
+    /// The buffer.
+    const UBUF: usize = crate::testutil::USER_BASE + 0xb400;
+
+    /// `s` in user memory, NUL-terminated, as path `i`.
+    fn up(i: usize, s: &str) -> UserPtr<u8> {
+        let at = UserPtr::new(UPATH + i * 256);
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        at.copyout_slice(&b).expect("a path");
+        at
+    }
+
+    /// `n` bytes of the buffer.
+    fn user_bytes(n: usize) -> Vec<u8> {
+        let mut b = vec![0u8; n];
+        UserPtr::<u8>::new(UBUF)
+            .copyin_slice(&mut b)
+            .expect("the buffer");
+        b
+    }
+
+    /// `stat(2)`: the inode number of `path`.
+    fn ino_of(p: &Thread<TestGlue>, path: &str) -> Result<u64, Errno> {
+        sys_stat(p, up(0, path), UserPtr::new(UBUF))?;
+        let b = user_bytes(16);
+        Ok(u64::from_ne_bytes(b[8..].try_into().expect("st_ino")))
+    }
+
+    fn link(p: &Thread<TestGlue>, from: &str, to: &str) -> Result<(), Errno> {
+        sys_link(p, up(0, from), up(1, to))
+    }
+
+    fn create(p: &Thread<TestGlue>, path: &str) {
+        let fd = sys_open(p, up(0, path), O_RDWR | O_CREAT, 0o644).expect("created");
+        sys_close(p, fd).expect("closed");
+    }
+
+    /// The names in directory `path` but `.` and `..`, in the order of its blocks, read with
+    /// `getdents(2)`, which walks them and never asks the hash.
+    fn walk_dir(p: &Thread<TestGlue>, path: &str) -> Vec<std::string::String> {
+        let fd = sys_open(p, up(0, path), O_RDONLY, 0).expect("opened");
+        let mut names = Vec::new();
+        loop {
+            let n = sys_getdents(p, fd, UBUF, 4096).expect("getdents");
+            if n == 0 {
+                break;
+            }
+            let buf = user_bytes(n);
+            let mut off = 0;
+            while off < n {
+                let reclen = u16::from_ne_bytes([buf[off + 16], buf[off + 17]]);
+                let nm = &buf[off + 24..][..usize::from(buf[off + 19])];
+                if nm != b"." && nm != b".." {
+                    let nm = core::str::from_utf8(nm).expect("a name");
+                    names.push(nm.into());
+                }
+                off += usize::from(reclen);
+            }
+        }
+        sys_close(p, fd).expect("closed");
+        names
+    }
+
+    /// [`walk_dir`]'s names, none of them there twice.
+    fn list_dir(p: &Thread<TestGlue>, path: &str) -> BTreeSet<std::string::String> {
+        let v = walk_dir(p, path);
+        let names: BTreeSet<_> = v.iter().cloned().collect();
+        assert_eq!(names.len(), v.len(), "a name twice");
+        names
+    }
+
+    /// Whether directory `path` has an intact hash.
+    fn hashed(p: &Thread<TestGlue>, mp: &'static Mount<TestGlue>, path: &str) -> bool {
+        let vp = VFS_VGET(mp, ino_of(p, path).expect("a directory")).expect("its vnode");
+        let r = vtoi(vp)
+            .i_dirhash
+            .read()
+            .as_deref()
+            .is_some_and(Dirhash::hashed);
+        vput(vp);
+        r
+    }
+
+    /// `vfs.ffs.dirhash_mem`.
+    fn dirhash_mem() -> i32 {
+        UFS_DIRHASHMEM.load(Ordering::Relaxed)
+    }
+
+    /// Every one of `names` is inode `ino` in `dir`, and twenty names it never had (`tag`: new
+    /// ones, which no name cache answers) are not there.
+    fn check_lookups(
+        p: &Thread<TestGlue>,
+        dir: &str,
+        names: &BTreeSet<std::string::String>,
+        ino: u64,
+        tag: &str,
+    ) {
+        for n in names {
+            assert_eq!(ino_of(p, &format!("{dir}/{n}")), Ok(ino), "{tag}: {n}");
+        }
+        for i in 0..20 {
+            let absent = format!("{dir}/absent-{tag}-{i}");
+            assert_eq!(ino_of(p, &absent), Err(Errno::ENOENT), "{absent}");
+        }
+    }
+
+    /// The name of link `i` of the big directory, from 2 to 27 bytes long, so that the entries
+    /// have different sizes.
+    fn big_name(i: usize) -> std::string::String {
+        format!("n{i}{}", "x".repeat(i % 23))
+    }
+
+    /// The dirhash sysctls as a test found them, put back when it ends, however it ends: the
+    /// next `ufsdirhash_init` is another test's, and not every test calls it.
+    struct Sysctls([(&'static AtomicI32, i32); 3]);
+
+    impl Sysctls {
+        fn kept() -> Self {
+            Self(
+                [&UFS_MINDIRHASHSIZE, &UFS_DIRHASHMAXMEM, &UFS_DIRHASHCHECK]
+                    .map(|v| (v, v.load(Ordering::Relaxed))),
+            )
+        }
+    }
+
+    impl Drop for Sysctls {
+        fn drop(&mut self) {
+            for (v, was) in self.0 {
+                v.store(was, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_directory_is_hashed_and_its_hash_follows_every_change() {
+        const N: usize = 3000;
+        let ufs2 = cfg!(feature = "ffs2");
+        let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
+        let _sysctls = Sysctls::kept();
+        let mp = mount_root(p, 0);
+        // Every change checked against the block it changed (`vfs.ffs.dirhash_docheck`).
+        UFS_DIRHASHCHECK.store(1, Ordering::Relaxed);
+        assert_eq!(UFS_MINDIRHASHSIZE.load(Ordering::Relaxed), 5 * DIRBLK);
+        assert_eq!(dirhash_mem(), 0);
+
+        // A directory under the threshold is never hashed (asked at each step: a hash of one
+        // would be freed by the next lookup).
+        sys_mkdir(p, up(0, "/d"), 0o755).expect("mkdir");
+        assert_eq!(dirhash_mem(), 0, "/ is too small");
+        create(p, "/d/target");
+        assert_eq!(dirhash_mem(), 0, "/d is too small");
+        let target = ino_of(p, "/d/target").expect("the target");
+        let mut names = BTreeSet::from(["target".into()]);
+        assert!(!hashed(p, mp, "/d"));
+        for i in 0..N {
+            let n = big_name(i);
+            assert_eq!(link(p, "/d/target", &format!("/d/{n}")), Ok(()), "{n}");
+            names.insert(n);
+        }
+        // The links past ufs_mindirhashsize went through the hash.
+        assert!(hashed(p, mp, "/d"));
+        assert!(dirhash_mem() > 0);
+        check_lookups(p, "/d", &names, target, "made");
+        assert_eq!(
+            link(p, "/d/target", &format!("/d/{}", big_name(7))),
+            Err(Errno::EEXIST)
+        );
+
+        // Every third entry goes: holes in the blocks.
+        for i in (0..N).step_by(3) {
+            let n = big_name(i);
+            assert_eq!(sys_unlink(p, up(0, &format!("/d/{n}"))), Ok(()), "{n}");
+            names.remove(&n);
+        }
+        assert!(hashed(p, mp, "/d"));
+        check_lookups(p, "/d", &names, target, "holes");
+
+        // Renames inside the directory put longer names in the holes (ufsdirhash_findfree, and
+        // the entries moved to make room, ufsdirhash_move).
+        for i in (1..N).step_by(7).filter(|i| i % 3 != 0) {
+            let (from, to) = (big_name(i), format!("renamed-{i}-{}", "y".repeat(i % 17)));
+            assert_eq!(
+                sys_rename(p, up(0, &format!("/d/{from}")), up(1, &format!("/d/{to}"))),
+                Ok(()),
+                "{from}"
+            );
+            names.remove(&from);
+            names.insert(to);
+        }
+        // More links, past the end of the directory (ufsdirhash_newblk).
+        for i in N..N + 1000 {
+            let n = big_name(i);
+            assert_eq!(link(p, "/d/target", &format!("/d/{n}")), Ok(()), "{n}");
+            names.insert(n);
+        }
+        assert!(hashed(p, mp, "/d"));
+        check_lookups(p, "/d", &names, target, "filled");
+        assert_eq!(list_dir(p, "/d"), names);
+
+        // Its last quarter goes: the next new name cuts the directory there, and the hash
+        // counts its blocks from the new end when it grows again (ufsdirhash_dirtrunc; under
+        // `diagnostic`, ufsdirhash_newblk's KASSERT checks that end).
+        let size = |p| -> i64 {
+            sys_stat(p, up(0, "/d"), UserPtr::new(UBUF)).expect("stat");
+            let b = user_bytes(size_of::<Stat>());
+            let at = core::mem::offset_of!(Stat, st_size);
+            i64::from_ne_bytes(b[at..at + 8].try_into().expect("st_size"))
+        };
+        let before = size(p);
+        let order = walk_dir(p, "/d");
+        for n in &order[order.len() * 3 / 4..] {
+            assert_eq!(sys_unlink(p, up(0, &format!("/d/{n}"))), Ok(()), "{n}");
+            names.remove(n);
+        }
+        assert_eq!(link(p, "/d/target", "/d/again"), Ok(()));
+        names.insert("again".into());
+        let cut = size(p);
+        assert!(cut < before, "cut");
+        let mut i = 0;
+        while size(p) < cut + 8 * i64::from(DIRBLK) {
+            let n = format!("again-{i}");
+            assert_eq!(link(p, "/d/target", &format!("/d/{n}")), Ok(()), "{n}");
+            names.insert(n);
+            i += 1;
+        }
+        assert!(hashed(p, mp, "/d"));
+        check_lookups(p, "/d", &names, target, "cut");
+        assert_eq!(list_dir(p, "/d"), names);
+
+        // The threshold over its size (the sysctl): the next lookup frees the hash, gives its
+        // memory back and walks the blocks.
+        UFS_MINDIRHASHSIZE.store(i32::MAX, Ordering::Relaxed);
+        check_lookups(p, "/d", &names, target, "walked");
+        assert!(!hashed(p, mp, "/d"));
+        assert_eq!(dirhash_mem(), 0);
+        // Under it again: a hash of what the blocks hold.
+        UFS_MINDIRHASHSIZE.store(5 * DIRBLK, Ordering::Relaxed);
+        check_lookups(p, "/d", &names, target, "rebuilt");
+        assert!(hashed(p, mp, "/d"));
+
+        // Emptied but for the target: the next new name cuts it to less than an eighth, and
+        // the hash goes.
+        for n in names.iter().filter(|n| *n != "target") {
+            assert_eq!(sys_unlink(p, up(0, &format!("/d/{n}"))), Ok(()), "{n}");
+        }
+        assert!(hashed(p, mp, "/d"));
+        create(p, "/d/last");
+        assert!(!hashed(p, mp, "/d"));
+        let left = BTreeSet::from(["target".into(), "last".into()]);
+        assert_eq!(list_dir(p, "/d"), left);
+
+        // The unmount's reclaim frees the hash.
+        sys_sync(p).expect("sync");
+        unmount_root(p, mp);
+        assert_eq!(dirhash_mem(), 0);
+        check(&disk(), ufs2);
+        let mp = mount_root(p, 0);
+        assert_eq!(list_dir(p, "/d"), left);
+        assert_eq!(ino_of(p, "/d/target"), Ok(target));
+        unmount_root(p, mp);
+    }
+
+    #[test]
+    fn a_full_memory_is_taken_from_the_hash_used_longest_ago_once_its_score_is_spent() {
+        let ufs2 = cfg!(feature = "ffs2");
+        let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
+        let _sysctls = Sysctls::kept();
+        let mp = mount_root(p, 0);
+        create(p, "/target");
+        let target = ino_of(p, "/target").expect("the target");
+        let names: BTreeSet<_> = (0..400).map(|i| format!("e{i:03}")).collect();
+        let dirs = ["/a", "/b", "/c"];
+        for d in dirs {
+            sys_mkdir(p, up(0, d), 0o755).expect("mkdir");
+            for n in &names {
+                assert_eq!(link(p, "/target", &format!("{d}/{n}")), Ok(()));
+            }
+        }
+        assert!(dirs.iter().all(|d| hashed(p, mp, d)));
+
+        // The hashes dropped (they grew with their directories), then one made at the final
+        // size, which is the same for the three.
+        UFS_MINDIRHASHSIZE.store(i32::MAX, Ordering::Relaxed);
+        for d in dirs {
+            assert_eq!(ino_of(p, &format!("{d}/nothere")), Err(Errno::ENOENT));
+        }
+        assert_eq!(dirhash_mem(), 0);
+        UFS_MINDIRHASHSIZE.store(5 * DIRBLK, Ordering::Relaxed);
+        assert_eq!(ino_of(p, "/a/nothere2"), Err(Errno::ENOENT));
+        let one = dirhash_mem();
+        assert!(one > 0);
+
+        // Room for two and a half: /b's fits too. /a's, the first made, is then looked up again
+        // and goes past /b's, whose score is no higher (ufsdirhash_lookup).
+        let maxmem = 2 * one + one / 2;
+        UFS_DIRHASHMAXMEM.store(maxmem, Ordering::Relaxed);
+        check_lookups(p, "/a", &names, target, "a");
+        check_lookups(p, "/b", &names, target, "b");
+        check_lookups(p, "/a", &names, target, "again");
+        assert!(hashed(p, mp, "/a") && hashed(p, mp, "/b"));
+        assert_eq!(dirhash_mem(), 2 * one);
+
+        // Each lookup in /c asks for a hash and takes a point off /b's score, the longest
+        // unused; its lookups have left it at the most there is, and the last point gives /b's
+        // memory to /c (ufsdirhash_recycle).
+        for i in 1..=DH_SCOREMAX {
+            assert!(!hashed(p, mp, "/c") && hashed(p, mp, "/b"), "at {i}");
+            assert_eq!(ino_of(p, &format!("/c/miss{i}")), Err(Errno::ENOENT));
+            assert!(dirhash_mem() <= maxmem);
+        }
+        assert!(hashed(p, mp, "/c") && !hashed(p, mp, "/b"));
+        assert!(hashed(p, mp, "/a"), "the one used since keeps its own");
+
+        // Hashed or not, each answers right.
+        for (d, tag) in [("/c", "c"), ("/b", "b2"), ("/a", "a2")] {
+            check_lookups(p, d, &names, target, tag);
+            assert!(dirhash_mem() <= maxmem);
+        }
+        unmount_root(p, mp);
+        // The structure of a recycled hash stays its inode's, counted, until it is reclaimed.
+        assert_eq!(dirhash_mem(), 0);
+    }
 }
 /* </TESTS> */

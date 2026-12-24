@@ -1599,5 +1599,208 @@ mod tests {
         assert_eq!(dq.id(), 21);
         assert!(hashed(good, 21));
     }
+
+    // `quotactl(2)` on an image of the FFS fixture's (LZ's test over the host's mounted image).
+    // User memory: USER_BASE + 0xb000..0xd000 (two paths, then a buffer), under MEMORY as every
+    // test that mounts an image.
+
+    use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
+
+    use crate::file::descrip::{sys_close, sys_read, sys_write};
+    use crate::fs::syscalls::{
+        sys_chmod, sys_chown, sys_lseek, sys_open, sys_quotactl, sys_unlink,
+    };
+    use crate::fs::ufs::ffs::testffs::newfs::{FFS1_4M, FFS2_4M, Image, check};
+    use crate::fs::ufs::ffs::testffs::{attach, disk, mount_root, unmount_root};
+
+    /// The two paths, 256 bytes each.
+    const UPATH: usize = crate::testutil::USER_BASE + 0xb000;
+    /// The buffer.
+    const UBUF: usize = crate::testutil::USER_BASE + 0xb400;
+    /// The user whose quota is set, and their hard limit of blocks: 50 KB in `DEV_BSIZE`s.
+    const USER: u32 = 1000;
+    const BHARD: u32 = 100;
+
+    /// `s` in user memory, NUL-terminated, as path `i`.
+    fn up(i: usize, s: &[u8]) -> UserPtr<u8> {
+        let at = UserPtr::new(UPATH + i * 256);
+        let mut b = s.to_vec();
+        b.push(0);
+        at.copyout_slice(&b).expect("a path");
+        at
+    }
+
+    /// `quotactl("/", QCMD(cmd, USRQUOTA), uid, addr)`.
+    fn quotactl(p: &Thread<TestGlue>, cmd: i32, uid: u32, addr: usize) -> Result<(), Errno> {
+        sys_quotactl(
+            p,
+            up(0, b"/"),
+            cmd << SUBCMDSHIFT | USRQUOTA as i32,
+            uid as i32,
+            addr,
+        )
+    }
+
+    /// `quotaon(8)`: the quota file of the image.
+    fn quotaon(p: &Thread<TestGlue>) -> Result<(), Errno> {
+        let file = up(1, b"/quota.user").addr();
+        quotactl(p, Q_QUOTAON, 0, file)
+    }
+
+    /// `Q_GETQUOTA`: the limit, the blocks and the inodes of `uid`.
+    fn getq(p: &Thread<TestGlue>, uid: u32) -> Result<(u32, u32, u32), Errno> {
+        quotactl(p, Q_GETQUOTA, uid, UBUF)?;
+        let mut b = [0u8; size_of::<Dqblk>()];
+        UserPtr::<u8>::new(UBUF)
+            .copyin_slice(&mut b)
+            .expect("the answer");
+        let b: Dqblk = hal::user::pod_from_bytes(&b).expect("a dqblk");
+        Ok((b.dqb_bhardlimit, b.dqb_curblocks, b.dqb_curinodes))
+    }
+
+    /// `cmd` with the record `b` as its argument.
+    fn setq(p: &Thread<TestGlue>, cmd: i32, b: Dqblk) -> Result<(), Errno> {
+        UserPtr::<u8>::new(UBUF)
+            .copyout_slice(hal::user::bytes_of(core::slice::from_ref(&b)))
+            .expect("the argument");
+        quotactl(p, cmd, USER, UBUF)
+    }
+
+    /// The same three of `USER`'s record in the quota file.
+    fn in_file(p: &Thread<TestGlue>) -> (u32, u32, u32) {
+        let fd = sys_open(p, up(0, b"/quota.user"), O_RDONLY, 0).expect("the quota file");
+        let at = USER as usize * size_of::<Dqblk>();
+        sys_lseek(p, fd, at as i64, 0).expect("lseek");
+        let mut b = [0u8; size_of::<Dqblk>()];
+        assert_eq!(sys_read(p, fd, UBUF, b.len()), Ok(b.len()));
+        sys_close(p, fd).expect("closed");
+        UserPtr::<u8>::new(UBUF)
+            .copyin_slice(&mut b)
+            .expect("the record");
+        let b: Dqblk = hal::user::pod_from_bytes(&b).expect("a dqblk");
+        (b.dqb_bhardlimit, b.dqb_curblocks, b.dqb_curinodes)
+    }
+
+    /// `p` runs as `USER` from here on; root's credentials, to put back.
+    fn become_user(p: &Thread<TestGlue>) -> CredRef {
+        let mut cr = Ucred::new();
+        for c in [&mut cr.cr_uid, &mut cr.cr_ruid, &mut cr.cr_svuid] {
+            c.set(USER);
+        }
+        for c in [&mut cr.cr_gid, &mut cr.cr_rgid, &mut cr.cr_svgid] {
+            c.set(USER);
+        }
+        p.set_cred(CredRef::new(cr)).expect("root's credentials")
+    }
+
+    #[test]
+    fn a_user_s_quota_is_charged_enforced_and_kept_across_mounts() {
+        let ufs2 = cfg!(feature = "ffs2");
+        // The quota file as `quotacheck(8)` leaves it for a user who owns nothing, with
+        // `edquota(8)`'s hard limit: one record per id up to theirs.
+        let mut file = std::vec![0u8; USER as usize * size_of::<Dqblk>()];
+        file.extend_from_slice(hal::user::bytes_of(core::slice::from_ref(&dqblk(
+            BHARD, 0, 0, 0, 0, 0,
+        ))));
+        let mut img = Image::new(if ufs2 { FFS2_4M } else { FFS1_4M });
+        img.add_file(b"quota.user", &file);
+        let (_g, p) = attach(img.finish());
+        let mp = mount_root(p, 0);
+        assert_eq!(getq(p, USER), Err(Errno::EINVAL), "not on yet");
+        assert_eq!(quotaon(p), Ok(()));
+        assert_ne!(mp.flag() & MNT_QUOTA, 0);
+        assert_eq!(getq(p, USER), Ok((BHARD, 0, 0)));
+
+        // A file given to the user charges them for its inode.
+        let fd = sys_open(p, up(0, b"/f"), O_RDWR | O_CREAT, 0o644).expect("created");
+        sys_close(p, fd).expect("closed");
+        assert_eq!(sys_chown(p, up(0, b"/f"), USER, 0), Ok(()));
+        assert_eq!(getq(p, USER), Ok((BHARD, 0, 1)));
+
+        // The user writes 8 KB at a time: six are 96 sectors, a seventh would pass 100.
+        let root = become_user(p);
+        let fd = sys_open(p, up(0, b"/f"), O_RDWR, 0).expect("their file");
+        // (in halves: the buffer has 7 KB)
+        UserPtr::<u8>::new(UBUF)
+            .copyout_slice(&[0x5a; 4096])
+            .expect("the data");
+        let mut written = 0;
+        let error = loop {
+            match sys_write(p, fd, UBUF, 4096) {
+                Ok(n) => written += n,
+                Err(e) => break e,
+            }
+            assert!(written <= 1 << 20, "never refused");
+        };
+        assert_eq!((error, written), (Errno::EDQUOT, 6 * 8192));
+        sys_close(p, fd).expect("closed");
+        // Their own quota is theirs to read, not another's, nor to turn off or change.
+        assert_eq!(getq(p, USER), Ok((BHARD, 96, 1)));
+        assert_eq!(getq(p, 0), Err(Errno::EPERM));
+        assert_eq!(quotactl(p, Q_QUOTAOFF, 0, 0), Err(Errno::EPERM));
+        assert_eq!(
+            setq(p, Q_SETQUOTA, dqblk(BHARD * 9, 0, 0, 0, 0, 0)),
+            Err(Errno::EPERM)
+        );
+        drop(p.set_cred(root));
+
+        // Q_SYNC writes the usage to the file.
+        assert_eq!(in_file(p), (BHARD, 0, 0));
+        assert_eq!(quotactl(p, Q_SYNC, 0, 0), Ok(()));
+        assert_eq!(in_file(p), (BHARD, 96, 1));
+
+        // An unmount turns them off, and the next mount reads the usage from the file.
+        unmount_root(p, mp);
+        check(&disk(), ufs2);
+        let mp = mount_root(p, 0);
+        assert_eq!(mp.flag() & MNT_QUOTA, 0);
+        assert_eq!(quotaon(p), Ok(()));
+        assert_eq!(getq(p, USER), Ok((BHARD, 96, 1)));
+
+        // Q_SETQUOTA sets the limits and leaves the usage; Q_SETUSE the other way.
+        assert_eq!(
+            setq(p, Q_SETQUOTA, dqblk(BHARD * 2, 0, 12345, 2, 0, 999)),
+            Ok(())
+        );
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 96, 1)));
+
+        // A second file reaches the limit of two inodes, which refuses it; one of three does
+        // not, and its owner is charged for its inode and its 4 KB.
+        assert_eq!(sys_chmod(p, up(0, b"/"), 0o777), Ok(()));
+        let make = || {
+            let root = become_user(p);
+            let r = sys_open(p, up(0, b"/g"), O_RDWR | O_CREAT, 0o644).and_then(|fd| {
+                let n = sys_write(p, fd, UBUF, 4096);
+                sys_close(p, fd)?;
+                n
+            });
+            drop(p.set_cred(root));
+            r
+        };
+        assert_eq!(make(), Err(Errno::EDQUOT));
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 96, 1)));
+        assert_eq!(setq(p, Q_SETQUOTA, dqblk(BHARD * 2, 0, 0, 3, 0, 0)), Ok(()));
+        assert_eq!(make(), Ok(4096));
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 104, 2)));
+        assert_eq!(setq(p, Q_SETUSE, dqblk(7, 0, 100, 0, 0, 2)), Ok(()));
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 100, 2)));
+
+        // The files removed, their blocks (no further than 0) and their inodes are given back.
+        assert_eq!(sys_unlink(p, up(0, b"/f")), Ok(()));
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 4, 1)));
+        assert_eq!(sys_unlink(p, up(0, b"/g")), Ok(()));
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 0, 0)));
+
+        // Q_QUOTAOFF writes the records back: the new limit is there after a mount.
+        assert_eq!(quotactl(p, Q_QUOTAOFF, 0, 0), Ok(()));
+        assert_eq!(mp.flag() & MNT_QUOTA, 0);
+        assert_eq!(getq(p, USER), Err(Errno::EINVAL));
+        unmount_root(p, mp);
+        let mp = mount_root(p, 0);
+        assert_eq!(quotaon(p), Ok(()));
+        assert_eq!(getq(p, USER), Ok((BHARD * 2, 0, 0)));
+        unmount_root(p, mp);
+        check(&disk(), ufs2);
+    }
 }
 /* </TESTS> */

@@ -1549,7 +1549,7 @@ pub(crate) mod tests {
     /// route cloned at 0 would read as a permanent entry), under the timecounter tests' lock,
     /// taken before the memory's: a test that winds the timehands meanwhile would put back the
     /// uptime that [`later`] moves.
-    fn setup() -> [MutexGuard<'static, ()>; 2] {
+    pub(crate) fn setup() -> [MutexGuard<'static, ()>; 2] {
         let tc = crate::time::tc::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());

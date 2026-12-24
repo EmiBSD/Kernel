@@ -2650,5 +2650,37 @@ mod tests {
             core::mem::offset_of!(sysdefs::net::socket::Sockaddr, sa_data)
         );
     }
+
+    /// What `ypconnect(2)` asks of a new socket before it connects it: the C's `inp_flags |=
+    /// INP_LOWPORT` on a stream and on a datagram socket, and no other flag.
+    #[test]
+    fn ypconnect_asks_for_a_low_port_and_nothing_else() {
+        use crate::net::sockbuf::SS_NOFDREF;
+        use crate::netinet::in_pcb::{INP_HIGHPORT, INP_LOWPORT, sotoinpcb};
+        use crate::netinet::tcp_subr::testtcp;
+        use crate::netinet::tcp_usrreq::tcp_detach;
+        use crate::netinet::udp_usrreq::testudp;
+
+        let (_g, _p) = testtcp::setup();
+        crate::netinet::udp_usrreq::udp_init::<testtcp::G>();
+        for stream in [true, false] {
+            let so = if stream {
+                testtcp::socket(&testtcp::TcpProto)
+            } else {
+                testudp::socket(&testudp::UdpProto)
+            };
+            let flags = || sotoinpcb(&so).expect("its pcb").inp_flags.get();
+            let before = flags();
+            assert_eq!(before & (INP_LOWPORT | INP_HIGHPORT), 0, "a new socket");
+            assert_eq!(testudp::locked(&so, |w| ypconnect_lowport(&so, w)), Ok(()));
+            assert_eq!(flags(), before | INP_LOWPORT, "stream {stream}");
+            if stream {
+                so.st_set(SS_NOFDREF);
+                testudp::locked(&so, |w| tcp_detach(&so, w)).expect("tcp_detach");
+            } else {
+                testudp::close(so);
+            }
+        }
+    }
 }
 /* </TESTS> */

@@ -868,13 +868,15 @@ mod tests {
     // Host tests for the IPv6 halves N6.5c moved here: `in_pcbbind_locked`'s `INP_IPV6`
     // branch (`in6_pcbaddrisavail`'s checks of the address and the port, the address and port
     // getsockname(2) then reads), `in6_pcbset_addr`'s conflict check and the commands
-    // `in6_pcbnotify` passes on. `bsd`'s adapter keeps LZ's tests (the lookups, the scope
-    // zones, the matching, the route cache) over these functions.
+    // `in6_pcbnotify` passes on; the hash's spread, the exact and listening lookups, the scope
+    // zones getsockname(2) and getpeername(2) recover, the pcbs a dead host and a redirect
+    // reach, `in6_pcbaddrisavail` and a connect of an unbound socket.
 
     use std::vec::Vec;
 
     use hal::sync::netlock::NETLOCK;
     use sysdefs::base::endian::htons;
+    use sysdefs::net::socket::AF_INET6;
 
     use super::*;
     use crate::net::mbuf::{M_DONTWAIT, MT_SONAME, MbufBox, m_get};
@@ -1057,6 +1059,408 @@ mod tests {
 
         testinet::release(sa, a);
         testinet::release(sb, b);
+    }
+
+    /// `inp` with the quadruple `l`.`lport` <-> `f`.`fport` (host order ports), rehashed under
+    /// the table mutex.
+    fn place6(inp: &Inpcb<Tg>, l: In6Addr, lport: u16, f: In6Addr, fport: u16) {
+        let mut g = inp.table().lock();
+        inp.set_laddr6(&g, l);
+        inp.set_lport(&g, htons(lport));
+        inp.set_faddr6(&g, f);
+        inp.set_fport(&g, htons(fport));
+        crate::netinet::in_pcb::in_pcbrehash(&mut g, inp);
+    }
+
+    /// The pcb's address, to compare answers.
+    fn at(inp: &Inpcb<Tg>) -> *const Inpcb<Tg> {
+        core::ptr::from_ref(inp)
+    }
+
+    /// The local ports (host order) and errors of the pcbs of `table` that command `cmd`
+    /// about `dst` reaches, no port and no source given, under the shared net lock.
+    fn told(table: &Inpcbtable<Tg>, cmd: i32, dst: In6Addr) -> Vec<(u16, Option<Errno>)> {
+        let mut got = Vec::new();
+        let mut record = |inp: &Inpcb<Tg>, _w: &mut SoLocked<'_>, e: Option<Errno>| {
+            got.push((u16::from_be(inp.inp_lport.get()), e));
+        };
+        let r = NETLOCK.read();
+        let net = NetHeld::of(&r).expect("the net lock's witness");
+        let dst = SockaddrIn6::with_addr(dst);
+        in6_pcbnotify(table, &dst, 0, None, 0, 0, cmd, &net, Some(&mut record));
+        drop(net);
+        drop(r);
+        got.sort_unstable_by_key(|g| g.0);
+        got
+    }
+
+    /// `in6_pcbhash` fills the buckets evenly over peers and ports that differ in a few bits,
+    /// and every member of the quadruple and the routing domain change it.
+    #[test]
+    fn the_ipv6_hash_spreads_the_quadruples_and_reads_them_whole() {
+        let (_g, _p) = testinet::setup();
+        let t = testinet::table(64);
+        assert_eq!(t.size(), 64);
+        let l = a6("fd00:77::1");
+        let mut count = [0u32; 64];
+        for i in 0..4096u32 {
+            let mut f = a6("fd00:77::2");
+            f.s6_addr[12..].copy_from_slice(&(i / 64).to_be_bytes());
+            let lport = htons(1024 + (i % 64) as u16);
+            let h = in6_pcbhash(t, 0, &f.s6_addr, htons(443), &l.s6_addr, lport);
+            count[(h & 63) as usize] += 1;
+        }
+        // 64 a bucket on average.
+        assert!(
+            count.iter().all(|n| (64 / 3..=64 * 3).contains(n)),
+            "{count:?}"
+        );
+
+        let (l, f) = (l.s6_addr, a6("fd00:77::2").s6_addr);
+        let h = in6_pcbhash(t, 0, &f, 1, &l, 2);
+        assert_eq!(h, in6_pcbhash(t, 0, &f, 1, &l, 2));
+        for other in [
+            in6_pcbhash(t, 1, &f, 1, &l, 2),
+            in6_pcbhash(t, 0, &l, 1, &l, 2),
+            in6_pcbhash(t, 0, &f, 3, &l, 2),
+            in6_pcbhash(t, 0, &f, 1, &f, 2),
+            in6_pcbhash(t, 0, &f, 1, &l, 3),
+            in6_pcbhash(t, 0, &l, 1, &f, 2),
+            in6_pcbhash(t, 0, &f, 2, &l, 1),
+        ] {
+            assert_ne!(h, other);
+        }
+    }
+
+    #[test]
+    fn the_ipv6_lookups_tell_connections_listeners_and_wildcards_apart() {
+        let (_g, _p) = testinet::setup();
+        let t = testinet::table(8);
+        let (l, f, g) = (a6("fd00:77::1"), a6("fd00:77::2"), a6("fd00:77::3"));
+        let any = IN6ADDR_ANY;
+        let pcbs = [
+            (l, 1000, f, 2000),
+            (l, 80, any, 0),
+            (any, 80, any, 0),
+            (any, 22, any, 0),
+        ]
+        .map(|(l, lport, f, fport)| {
+            let (so, inp) = pcb6(t);
+            place6(&inp, l, lport, f, fport);
+            (so, inp)
+        });
+        let [conn, bound, wild80, wild22] = [0, 1, 2, 3].map(|i: usize| Some(at(&pcbs[i].1)));
+
+        // The whole quadruple, nothing else; not the listeners either.
+        let exact = |f: In6Addr, fport: u16, l: In6Addr, lport: u16| {
+            in6_pcblookup(t, &f, htons(fport), &l, htons(lport), 0).map(|i| at(&i))
+        };
+        assert_eq!(exact(f, 2000, l, 1000), conn);
+        for (f, fport, l, lport) in [
+            (g, 2000, l, 1000),
+            (f, 2001, l, 1000),
+            (f, 2000, g, 1000),
+            (f, 2000, any, 1000),
+            (f, 2000, l, 1001),
+            (f, 2000, l, 80),
+        ] {
+            assert_eq!(
+                exact(f, fport, l, lport),
+                None,
+                "{f:?}.{fport} {l:?}.{lport}"
+            );
+        }
+
+        // The bound address first, then the wildcard; a connection is no listener.
+        let listen = |l: In6Addr, port: u16| {
+            in6_pcblookup_listen(t, &l, htons(port), None, 0).map(|i| at(&i))
+        };
+        assert_eq!(listen(l, 80), bound);
+        assert_eq!(listen(g, 80), wild80);
+        assert_eq!(listen(l, 22), wild22);
+        assert_eq!(listen(l, 23), None);
+        assert_eq!(listen(l, 1000), None);
+
+        for (so, inp) in pcbs {
+            testinet::release(so, inp);
+        }
+        assert_eq!(t.count(), 0);
+    }
+
+    /// getsockname(2) and getpeername(2): the zone the kernel keeps in a link-local address
+    /// goes back into the scope id.
+    #[test]
+    fn the_names_of_an_ipv6_socket_have_their_scope_zone() {
+        let (_g, _p) = testinet::setup();
+        let (so, inp) = pcb6(testinet::table(1));
+        let zoned = crate::netinet6::in6::tests::zoned;
+        place6(&inp, zoned(a6("fe80::1"), 3), 546, a6("fd00:77::2"), 547);
+        let name = |s: SockaddrIn6| {
+            assert_eq!((s.sin6_len, s.sin6_family), (28, AF_INET6));
+            (s.sin6_addr, u16::from_be(s.sin6_port), s.sin6_scope_id)
+        };
+        assert_eq!(name(in6_setsockaddr(&inp)), (a6("fe80::1"), 546, 3));
+        assert_eq!(name(in6_setpeeraddr(&inp)), (a6("fd00:77::2"), 547, 0));
+        // The same for the other end.
+        place6(&inp, a6("fd00:77::1"), 546, zoned(a6("fe80::2"), 5), 547);
+        assert_eq!(name(in6_setsockaddr(&inp)), (a6("fd00:77::1"), 546, 0));
+        assert_eq!(name(in6_setpeeraddr(&inp)), (a6("fe80::2"), 547, 5));
+        testinet::release(so, inp);
+    }
+
+    #[test]
+    fn a_dead_host_is_told_to_every_connection_to_it() {
+        use crate::net::proto::{PRC_HOSTDEAD, PRC_UNREACH_PORT};
+
+        let (_g, _p) = testinet::setup();
+        let t = testinet::table(4);
+        let (l, f, g) = (a6("fd00:77::1"), a6("fd00:77::2"), a6("fd00:77::3"));
+        let pcbs = [(1000, f), (1001, f), (1002, g)].map(|(lport, f)| {
+            let (so, inp) = pcb6(t);
+            place6(&inp, l, lport, f, 2000);
+            (so, inp)
+        });
+        let down = Some(Errno::EHOSTDOWN);
+        assert_eq!(told(t, PRC_HOSTDEAD, f), [(1000, down), (1001, down)]);
+        assert_eq!(told(t, PRC_HOSTDEAD, g), [(1002, down)]);
+        assert!(told(t, PRC_HOSTDEAD, a6("fd00:77::4")).is_empty());
+
+        // The ports and the source a message names do not narrow a dead host; they do an
+        // error about one connection.
+        for (cmd, want) in [(PRC_HOSTDEAD, 2), (PRC_UNREACH_PORT, 1)] {
+            let mut n = 0;
+            let mut count = |_: &Inpcb<Tg>, _: &mut SoLocked<'_>, _: Option<Errno>| n += 1;
+            let r = NETLOCK.read();
+            let net = NetHeld::of(&r).expect("the net lock's witness");
+            in6_pcbnotify(
+                t,
+                &sin6(f, 0),
+                u32::from(htons(2000)),
+                Some(&sin6(l, 0)),
+                u32::from(htons(1000)),
+                0,
+                cmd,
+                &net,
+                Some(&mut count),
+            );
+            // Nobody to tell: nothing done.
+            in6_pcbnotify(t, &sin6(f, 0), 0, None, 0, 0, cmd, &net, None);
+            drop(net);
+            drop(r);
+            assert_eq!(n, want, "command {cmd}");
+        }
+        for (so, inp) in pcbs {
+            testinet::release(so, inp);
+        }
+    }
+
+    /// A redirect reaches a socket that is not connected by the route its last datagram left
+    /// in its cache, and by nothing else; the cache is read once the socket is locked
+    /// (`Inpcb::route` is `panic(9)` without that lock).
+    #[test]
+    fn a_redirect_flushes_the_route_an_unconnected_socket_cached() {
+        use sysdefs::net::route::{
+            RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_GATEWAY, RTF_STATIC, RTF_UP, RTM_ADD,
+            RTP_STATIC,
+        };
+
+        use crate::net::proto::SockaddrView;
+        use crate::net::route::tests::sin6 as sa6;
+        use crate::net::route::{RtAddrinfo, rt_plentosa, rtrequest};
+        use crate::netinet::tcp_subr::testtcp;
+        use crate::netinet::udp_usrreq::testudp::locked;
+
+        let (_g, _p) = testinet::setup();
+        testtcp::iface6(b"i6p1", 211);
+        {
+            // route add -inet6 default 2001:db8:d3::fe
+            let us = sa6(testtcp::a6(211, 1).s6_addr);
+            let (dst, gw) = (sa6([0; 16]), sa6(testtcp::a6(211, 0xfe).s6_addr));
+            let mut mask = crate::net::rtable::SaCopy::zeroed();
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            let mut info = RtAddrinfo::new();
+            info.rti_info[RTAX_DST] = SockaddrView::new(&dst);
+            info.rti_info[RTAX_NETMASK] = rt_plentosa(AF_INET6, Some(0), &mut mask);
+            info.rti_info[RTAX_GATEWAY] = SockaddrView::new(&gw);
+            let r = net.reader();
+            info.rti_ifa = crate::net::if_::ifa_ifwithaddr(&net, &r, &us, 0);
+            info.rti_flags = RTF_GATEWAY | RTF_STATIC | RTF_UP;
+            rtrequest(RTM_ADD, &mut info, RTP_STATIC, None, 0, &net).expect("the route");
+        }
+
+        let t = testinet::table(4);
+        let (so, inp) = pcb6(t);
+        let far = a6("2001:db9::5");
+        assert!(!inp.route_locked(), "no lock held: no loan of the cache");
+        let host = locked(&so, |w| {
+            let il = w.inet().expect("a kernel protocol's socket");
+            let mut ro = inp.route();
+            let rt = ro
+                .mpath6(&far.s6_addr, None, 0, &il.net)
+                .expect("the default route");
+            rt.rt_flags.get() & RTF_HOST != 0
+        });
+        assert!(!host, "a network route");
+
+        let cached = || locked(&so, |_| inp.route().rt().is_some());
+        assert!(told(t, PRC_REDIRECT_HOST, a6("2001:db9::6")).is_empty());
+        assert!(cached(), "a redirect about another destination");
+        assert!(
+            told(t, PRC_REDIRECT_HOST, far).is_empty(),
+            "in_pcbrtchange's"
+        );
+        assert!(!cached(), "the redirected route is forgotten");
+        testinet::release(so, inp);
+    }
+
+    #[test]
+    fn an_address_is_available_by_its_kind_and_so_bindany() {
+        use sysdefs::net::socket::SO_BINDANY;
+
+        use crate::netinet::udp_usrreq::testudp::locked;
+
+        let (_g, _p) = testinet::setup();
+        let (so, inp) = pcb6(testinet::table(1));
+        let avail = |a: &str| {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            let mut s = sin6(a6(a), 0);
+            in6_pcbaddrisavail(&inp, &mut s, 0, &net)
+        };
+        let no = Err(Errno::EADDRNOTAVAIL);
+        assert_eq!(avail("::"), Ok(()), "the wildcard");
+        assert_eq!(avail("::ffff:a00:20f"), no, "an IPv4-mapped one");
+        assert_eq!(avail("2001:db8::1"), no, "not ours");
+        assert_eq!(avail("ff02::1"), Ok(()), "a group, whoever is in it");
+        locked(&so, |w| so.set_options(w, SO_BINDANY, true));
+        assert_eq!(avail("2001:db8::1"), Ok(()), "not ours, SO_BINDANY");
+        assert_eq!(avail("::ffff:a00:20f"), no, "SO_BINDANY is not for these");
+        testinet::release(so, inp);
+    }
+
+    /// bind(2)'s local lookups and connect(2) of an unbound socket: the source chosen, a port
+    /// picked, the route kept; then the addresses forgotten.
+    #[test]
+    fn a_connect_binds_an_unbound_ipv6_socket_to_its_source() {
+        use crate::netinet::in_pcb::{
+            IPPORT_FIRSTAUTO, IPPORT_LASTAUTO, in_pcbconnect, in_pcblookup_local_lock,
+            in_pcbrtentry, in_pcbunset_laddr,
+        };
+        use crate::netinet::tcp_subr::testtcp;
+        use crate::netinet::udp_usrreq::testudp::locked;
+
+        let (_g, p) = testinet::setup();
+        testtcp::iface6(b"i6p2", 212);
+        let (ours, peer) = (testtcp::a6(212, 1), testtcp::a6(212, 2));
+        let t = testinet::table(4);
+
+        // The wildcard is no exact match of a bound address, only a wildcard one.
+        let (sa, a) = pcb6(t);
+        assert_eq!(bind(&a, p, ours, 5000), Ok(()));
+        let local = |addr: In6Addr, flags: i32| {
+            let addr = Inpaddru::from_addr6(addr);
+            in_pcblookup_local_lock(t, &addr, htons(5000), INPLOOKUP_IPV6 | flags, 0)
+                .map(|i| at(&i))
+        };
+        assert_eq!(local(ours, 0), Some(at(&a)));
+        assert_eq!(local(IN6ADDR_ANY, 0), None);
+        assert_eq!(local(IN6ADDR_ANY, INPLOOKUP_WILDCARD), Some(at(&a)));
+
+        let (sb, b) = pcb6(t);
+        let connect = |to: In6Addr, port: u16| {
+            locked(&sb, |w| {
+                let il = w.inet().expect("a kernel protocol's socket");
+                in_pcbconnect(&b, &nam(sin6(to, port)), p, &il.net)
+            })
+        };
+        let no = Err(Errno::EADDRNOTAVAIL);
+        assert_eq!(connect(peer, 0), no, "no port");
+        assert_eq!(connect(a6("::ffff:a00:202"), 53), no, "a mapped address");
+        assert_eq!(connect(peer, 53), Ok(()));
+        assert_eq!(
+            b.inp_laddr6.get::<In6Addr>(),
+            ours,
+            "in6_pcbselsrc's source"
+        );
+        assert_eq!(b.inp_faddr6.get::<In6Addr>(), peer);
+        assert_eq!(b.inp_fport.get(), htons(53));
+        let lport = b.inp_lport.get();
+        let range = IPPORT_FIRSTAUTO.load(core::sync::atomic::Ordering::Relaxed)
+            ..=IPPORT_LASTAUTO.load(core::sync::atomic::Ordering::Relaxed);
+        assert!(range.contains(&i32::from(u16::from_be(lport))));
+        let hit = in6_pcblookup(t, &peer, htons(53), &ours, lport, 0).map(|i| at(&i));
+        assert_eq!(hit, Some(at(&b)));
+        let routed = locked(&sb, |w| {
+            let il = w.inet().expect("a kernel protocol's socket");
+            in_pcbrtentry(&b, &il.net).is_some()
+        });
+        assert!(routed, "the route to the peer");
+
+        in_pcbunset_laddr(&b);
+        assert_eq!(b.inp_laddr6.get::<In6Addr>(), IN6ADDR_ANY);
+        assert_eq!(b.inp_faddr6.get::<In6Addr>(), IN6ADDR_ANY);
+        assert_eq!(b.inp_lport.get(), lport, "its port kept");
+        assert!(in6_pcblookup(t, &peer, htons(53), &ours, lport, 0).is_none());
+
+        testinet::release(sa, a);
+        testinet::release(sb, b);
+        assert_eq!(t.count(), 0);
+    }
+
+    /// Who may share a port, as `in_pcb`'s test of the same name: `in6_pcbaddrisavail_lock`'s own
+    /// copy of the rules.
+    #[test]
+    fn a_port_is_shared_by_option_by_user_and_by_address() {
+        use sysdefs::net::socket::{SO_REUSEADDR as ADDR, SO_REUSEPORT as PORT};
+
+        use crate::netinet::udp_usrreq::testudp::locked;
+
+        const ANY: &str = "::";
+        const OURS: &str = "2001:db8::1";
+        const GROUP: &str = "ff05::1:3";
+        let no = Err(Errno::EADDRINUSE);
+
+        let (_g, p) = testinet::setup();
+        let (ifp, _d) = iface(b"i6p3", [0x52, 0x54, 0, 0xcc, 0, 3]);
+        test_ia6(ifp, a6(OURS), 0);
+        let t = testinet::table(1);
+        let bound = |(uid, options, addr): (u32, i32, &str)| {
+            let (so, inp) = testinet::pcb_of(t, uid);
+            inp.set_flags(INP_IPV6);
+            if options != 0 {
+                locked(&so, |w| so.set_options(w, options, true));
+            }
+            let r = bind(&inp, p, a6(addr), 5000);
+            ((so, inp), r)
+        };
+        for (first, second, want) in [
+            ((0, 0, ANY), (0, 0, OURS), no),
+            ((0, 0, ANY), (0, ADDR, OURS), Ok(())),
+            ((0, 0, OURS), (0, ADDR, ANY), Ok(())),
+            ((0, ADDR, OURS), (0, ADDR, OURS), no),
+            ((0, ADDR, ANY), (0, ADDR, ANY), no),
+            ((0, PORT, OURS), (0, PORT, OURS), Ok(())),
+            ((0, ADDR, OURS), (0, PORT, OURS), no),
+            ((1000, PORT, OURS), (1000, PORT, OURS), Ok(())),
+            ((1000, PORT, OURS), (1001, PORT, OURS), no),
+            ((1000, 0, ANY), (1001, ADDR, OURS), no),
+            ((1000, 0, ANY), (1000, ADDR, OURS), Ok(())),
+            ((0, PORT, OURS), (1000, PORT, OURS), no),
+            ((1000, PORT, OURS), (0, PORT, OURS), Ok(())),
+            ((0, 0, GROUP), (0, ADDR, GROUP), no),
+            ((0, ADDR, GROUP), (0, 0, GROUP), no),
+            ((0, ADDR, GROUP), (0, ADDR, GROUP), Ok(())),
+            ((0, PORT, GROUP), (0, ADDR, GROUP), Ok(())),
+            ((1000, ADDR, GROUP), (1001, PORT, GROUP), Ok(())),
+        ] {
+            let ((sa, a), r) = bound(first);
+            assert_eq!(r, Ok(()), "{first:?} alone");
+            let ((sb, b), r) = bound(second);
+            assert_eq!(r, want, "{first:?} then {second:?}");
+            testinet::release(sa, a);
+            testinet::release(sb, b);
+        }
     }
 }
 /* </TESTS> */
