@@ -1372,6 +1372,14 @@ pub(crate) mod tests {
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// `secs` seconds go by, for who reads the time of the last tick (`getnsecuptime`): no tick
+    /// comes on the host. The caller holds [`LOCK`].
+    pub(crate) fn pass(secs: i64) {
+        let mut g = WINDUP.lock();
+        let then = getbinuptime().add(Bintime::new(secs, 0));
+        tc_windup(&mut g, None, None, Some(&then), None);
+    }
+
     /// A counter whose value the test sets.
     struct Settable {
         count: AtomicU32,

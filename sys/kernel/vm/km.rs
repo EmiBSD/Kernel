@@ -2641,68 +2641,96 @@ mod tests {
     /// served does not wait.
     #[test]
     fn a_request_has_the_page_daemon_make_room_for_it() {
+        use crate::time::tc;
+        use crate::vm::page::Pglist;
         use crate::vm::pdaemon::testpd;
+        use crate::vm::pmemrange::uvm_pmr_freepageq;
+        use std::boxed::Box;
+        use std::rc::Rc;
+        // The time is the test's: it passes only where the test says so.
+        testutil::install();
+        let _clock = tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _g = setup();
-        let taken = testpd::take_all_memory();
+        let taken = Rc::new(testpd::take_all_memory());
         let short = UVMEXP.free.load(Ordering::Relaxed);
         let len = 40 * PAGE_SIZE; // of 80 free
         assert!(short < 80);
 
-        // Nothing could be free but what is.
-        let t = std::time::Instant::now();
-        assert_eq!(make_room(len), short);
-        assert!(t.elapsed() < Duration::from_millis(500), "it waited");
-
-        // What happens at each wait, the first being 0: a page freed that somebody else takes at
-        // once is a wake-up and no round; a round's sixteen pages may be taken too.
-        let free = |n: i32| {
-            for _ in 0..n {
-                let pg = taken.first().expect("a page");
-                taken.remove(pg);
-                uvm_pagefree(pg, crate::vm::page::Owner::None);
-            }
+        // What `turn` does at each wait, the first being 0, and then whoever waits is woken.
+        // Whether the request is served, and after how many waits.
+        let waits = |len: usize, turn: Box<dyn Fn(u32)>| {
+            let n = Rc::new(core::cell::Cell::new(0));
+            let at = Rc::clone(&n);
+            testutil::on_sleep(Some(Box::new(move || {
+                turn(at.replace(at.get() + 1));
+                testpd::wake_the_waiters();
+            })));
+            let free = make_room(len);
+            testutil::on_sleep(None);
+            (request_size(len, free).is_some(), n.get())
         };
-        let round = |freed: i32, left: i32| {
-            free(left);
+
+        // Nothing could be free but what is.
+        assert_eq!(waits(len, Box::new(|_| {})), (false, 0));
+
+        // A page freed that somebody else takes at once is a wake-up and no round; a round's
+        // sixteen pages may be taken too.
+        let round = |freed: i32| {
             UVMEXP.pdfreed.fetch_add(freed, Ordering::Relaxed);
             UVMEXP.pdrevs.fetch_add(1, Ordering::Relaxed);
         };
-        let eaten = |n: u32| match n {
+        let give = |from: &Pglist, n: u32| {
+            let some = Pglist::new(); // a list: one page alone would stay with the CPU
+            for _ in 0..n {
+                let pg = from.first().expect("a page");
+                from.remove(pg);
+                some.insert_tail(pg);
+            }
+            uvm_pmr_freepageq(&some);
+        };
+        let from = Rc::clone(&taken);
+        let eaten = move |n: u32| match n {
             0..10 => {}
-            10..20 => round(16, 0),
-            _ => round(16, 16),
+            10..20 => round(16),
+            _ => {
+                give(&from, 16);
+                round(16);
+            }
         };
         UVMEXP.inactive.fetch_add(1000, Ordering::Relaxed);
-        let waits = |len: usize, turn: &(dyn Fn(u32) + Sync)| {
-            let stop = AtomicBool::new(false);
-            thread::scope(|s| {
-                let daemon = s.spawn(|| {
-                    let mut n = 0;
-                    while !stop.load(Ordering::Relaxed) {
-                        if testpd::is_waited_for() {
-                            turn(n);
-                            n += 1;
-                            testpd::wake_the_waiters();
-                            while testpd::is_waited_for() && !stop.load(Ordering::Relaxed) {
-                                thread::yield_now(); // until it has seen what there is now
-                            }
-                        }
-                        thread::yield_now();
-                    }
-                    n
-                });
-                let served = request_size(len, make_room(len)).is_some();
-                stop.store(true, Ordering::Relaxed);
-                (served, daemon.join().expect("the daemon"))
-            })
-        };
         // The rounds go on for as long as they free pages, whoever has them.
-        let (served, n) = waits(len, &eaten);
-        assert!(served && n > 20, "{served} after {n} waits");
+        let lacks = u32::try_from(80 - short).expect("short");
+        let turns = 20 + lacks.div_ceil(16);
+        assert_eq!(waits(len, Box::new(eaten)), (true, turns));
+        // So do rounds that free none while others do, a process that ends.
+        let again = Rc::new(testpd::take_all_memory());
+        let from = Rc::clone(&again);
+        let others = move |_| {
+            give(&from, 8);
+            round(0);
+        };
+        assert!(lacks.div_ceil(8) > ROOM_IDLE);
+        assert_eq!(waits(len, Box::new(others)), (true, lacks.div_ceil(8)));
         // Nothing to free: four rounds say so.
-        assert_eq!(waits(400 * PAGE_SIZE, &|_| round(0, 0)), (false, ROOM_IDLE));
+        let much = 400 * PAGE_SIZE;
+        assert_eq!(waits(much, Box::new(move |_| round(0))), (false, ROOM_IDLE));
+        // A daemon that is held up ends no round, one whose pages others take ends many: five
+        // seconds are the end of both.
+        for freed in [None, Some(16)] {
+            let slow = move |_| {
+                if let Some(n) = freed {
+                    round(n);
+                }
+                tc::tests::pass(1);
+            };
+            tc::tests::pass(0); // what the clock has counted since its last tick
+            assert_eq!(waits(much, Box::new(slow)), (false, 5), "{freed:?}");
+        }
         UVMEXP.inactive.fetch_sub(1000, Ordering::Relaxed);
-        crate::vm::pmemrange::uvm_pmr_freepageq(&taken);
+        uvm_pmr_freepageq(&taken);
+        uvm_pmr_freepageq(&again);
     }
 
     /// `n` pages of the buffer cache's for the dummy object `obj` (`buf_alloc_pages`), and

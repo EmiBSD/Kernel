@@ -708,12 +708,6 @@ pub(crate) mod testpd {
         list
     }
 
-    /// Whether a thread is asleep in [`uvm_wait`].
-    pub(crate) fn is_waited_for() -> bool {
-        let _fs = uvm_lock_fpageq();
-        WAIT_COUNTER.load(Ordering::Relaxed) > 0
-    }
-
     /// The end of a round.
     pub(crate) fn wake_the_waiters() {
         let _fs = uvm_lock_fpageq();

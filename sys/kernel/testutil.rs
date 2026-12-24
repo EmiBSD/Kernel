@@ -137,6 +137,7 @@ std::thread_local! {
     static COLD: Cell<bool> = const { Cell::new(false) };
     static COLD_YIELDS: Cell<u32> = const { Cell::new(0) };
     static NO_SLEEP: Cell<bool> = const { Cell::new(false) };
+    static SLEEP_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static POOL_IDLE_YIELD: Cell<bool> = const { Cell::new(false) };
     static POOL_YIELDS: Cell<u32> = const { Cell::new(0) };
     static SCHED_PAUSES: Cell<u32> = const { Cell::new(0) };
@@ -221,6 +222,11 @@ impl Sleep for TestSleep {
         if let Some(e) = signalled {
             return Err(e);
         }
+        SLEEP_HOOK.with(|h| {
+            if let Some(f) = &*h.borrow() {
+                f();
+            }
+        });
         let deadline = (nsecs != INFSLP).then(|| Instant::now() + Duration::from_nanos(nsecs));
         let mut q = lock(&QUEUES);
         loop {
@@ -1523,6 +1529,13 @@ pub fn pool_yields() -> u32 {
 /// must not sleep fails at once rather than hang.
 pub fn forbid_sleep(on: bool) {
     NO_SLEEP.with(|c| c.set(on));
+}
+
+/// Has this thread's sleeps call `f` first, queued already and with the mutex left: what others
+/// do meanwhile, once for each sleep and in its order, which another thread that looks for the
+/// sleeper cannot promise. `f` does not sleep itself. `None` ends it.
+pub fn on_sleep(f: Option<Box<dyn Fn()>>) {
+    SLEEP_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
 /// How many times this thread's sleeps took the `cold` early return's yield.
