@@ -148,6 +148,13 @@
 //!   of one file the second to reach a page finds it busy and waits for it (`PGO_SYNCIO`,
 //!   `PGO_FREE`) or leaves it to the first; one that reaches another page finds the vnode's
 //!   lock taken, lets its page go and waits its turn.
+//! - A put that finds its vnode being recycled (`VM_PAGER_AGAIN` of a synchronous one) lets its
+//!   pages go, dirty, and the flush waits with nothing held until the recycling is over, which
+//!   writes and frees them (`vclean`, [`uvm_vnp_terminate`]): it answers when what was dirty is
+//!   in the file. A write of the recycling's that fails is reported by it on the console, as in
+//!   the C, not by this flush. The C asserts there, or without `DIAGNOSTIC` puts the page again
+//!   for ever with the object locked, which the recycling waits for (uvm_vnode.c:723-727; row
+//!   1062 of docs/OPENBSD_BUGS.md).
 //! - An `EBUSY` that `VOP_WRITE` itself answers is an I/O error; the C takes it for the lock's
 //!   (its `KASSERT` says it cannot be) and writes the page again for ever.
 //! - `uvn_io` lets go of the net lock only when `NET_LOCK()` took it (a detached holding,
@@ -445,8 +452,9 @@ pub trait VnodeOps: Sync {
     fn vref(&'static self);
     /// `vrele(vp)`.
     fn vrele(&'static self);
-    /// `vget(vp, LK_NOWAIT)`: a reference, unless the vnode is being recycled.
-    fn vget_nowait(&'static self) -> Result<(), Errno>;
+    /// `vget(vp, flags)`: a reference to the vnode. While it is being recycled, with
+    /// `LK_NOWAIT` an error at once; without, one (`ENOENT`) when that is over.
+    fn vget(&'static self, flags: i32) -> Result<(), Errno>;
     /// `vn_lock(vp, flags)`.
     fn lock(&'static self, flags: i32) -> Result<(), Errno>;
     /// `VOP_UNLOCK(vp)`.
@@ -938,11 +946,10 @@ pub fn uvn_flush(
             // of the rest.
             q = uvm_lock_pageq();
 
-            // VM_PAGER_AGAIN: given the structure of this pager, this can only happen when we
-            // are doing async I/O and can't map the pages into kernel memory (pager_map) due
-            // to lack of vm space. if this happens we drop back to sync I/O.
-            if result == VM_PAGER_AGAIN {
-                kassert!(flags & PGO_SYNCIO == 0);
+            // VM_PAGER_AGAIN: we are doing async I/O and can't map the pages into kernel memory
+            // (pager_map) due to lack of vm space: we drop back to sync I/O. or the vnode is
+            // being recycled, which sync I/O finds again.
+            if result == VM_PAGER_AGAIN && flags & PGO_SYNCIO == 0 {
                 flags |= PGO_SYNCIO;
                 continue;
             }
@@ -951,8 +958,9 @@ pub fn uvn_flush(
 
         // the vnode is another's, who may be waiting for these pages: they are not busy any
         // more, and as dirty as they were. wait for its lock with nothing held, and keep it
-        // for the put that follows.
-        if result == VM_PAGER_VNBUSY {
+        // for the put that follows. or it is being recycled: when that is over the pages have
+        // been written and are gone.
+        if result == VM_PAGER_VNBUSY || result == VM_PAGER_AGAIN {
             drop(q);
             hold.lock(w);
             q = uvm_lock_pageq();
@@ -1094,11 +1102,12 @@ impl VnodeHold {
     }
 
     /// Waits for the lock with nothing held and no page busy: the object's lock (`w`) is let
-    /// go meanwhile. A vnode that is being recycled is not locked: the next put finds it so.
+    /// go meanwhile. A vnode that is being recycled is waited for until that is over, and is
+    /// not locked then: `vclean` has had [`uvm_vnp_terminate`] write and free its pages.
     fn lock(&mut self, w: &mut WriteWitness<'_>) {
         kassert!(!self.locked);
         w.unlocked(|| {
-            if !self.referenced && self.vn.vget_nowait().is_err() {
+            if !self.referenced && self.vn.vget(0).is_err() {
                 return;
             }
             self.referenced = true;
@@ -1158,7 +1167,7 @@ pub fn uvn_put(
     // A flush that kept the vnode's lock has its own (`PGO_VNLOCKED`): whoever recycles the
     // vnode waits for that lock.
     let referenced = uvn.flags() & UVM_VNODE_DYING != 0 || flags & PGO_VNLOCKED != 0;
-    if !referenced && uvn.vnode.vget_nowait().is_err() {
+    if !referenced && uvn.vnode.vget(LK_NOWAIT).is_err() {
         return VM_PAGER_AGAIN;
     }
 
@@ -2460,6 +2469,85 @@ mod tests {
         );
         assert_eq!(vp.contents()[..4], *b"zero");
         assert_eq!(vp.contents()[2 * PAGE_SIZE..][..4], *b"two!");
+        uobj.detach();
+        teardown();
+    }
+
+    /// Row 1062: a put finds the vnode being recycled (`umount -f`, a revoke). The flush lets
+    /// the page go, dirty, and waits with nothing held; the recycling writes the pages and
+    /// frees them, and only then does the flush answer. (The C's asserts, or goes round for
+    /// ever with the object locked, which the recycling waits for.)
+    #[test]
+    fn a_flush_leaves_its_pages_to_the_vnode_s_recycling() {
+        for sync in [PGO_SYNCIO, 0] {
+            let (_g, vp) = setup(3 * PAGE_SIZE);
+            vp.lock_for_real();
+            let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+            let u = uvn(&uobj);
+            let pages = two_dirty(&uobj);
+            let was = vp.contents();
+            let use0 = vp.usecount();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let obj = uobj.clone();
+            vp.recycle(true); // vclean sets VXLOCK
+            std::thread::spawn(move || {
+                let mut w = obj.lock().write();
+                let r = uvn_flush(uvn(&obj), &mut w, 0, 0, PGO_CLEANIT | PGO_ALLPAGES | sync);
+                drop(w);
+                tx.send(r).unwrap();
+            });
+            until("the flush waits for the recycling", || {
+                vp.recycle_waits() == 1
+            });
+            let state = pages.map(|p| p.flags() & (PG_BUSY | PG_CLEAN));
+            assert_eq!(state, [0, 0], "not busy, and dirty");
+            assert_eq!((uobj.lock().status(), u.nio()), (0, 0), "nothing held");
+            assert_eq!(vp.contents(), was);
+
+            // vclean goes on: its own flush, under the vnode's lock.
+            VnodeOps::lock(vp, LK_EXCLUSIVE).unwrap();
+            uvm_vnp_terminate(vp);
+            VnodeOps::unlock(vp);
+            assert_eq!(vp.contents()[..4], *b"zero", "written by the recycling");
+            assert_eq!(vp.contents()[2 * PAGE_SIZE..][..4], *b"two!");
+            assert_eq!(uobj.npages(), 0);
+            assert!(
+                rx.try_recv().is_err(),
+                "it answers when the recycling is over"
+            );
+            vp.recycle(false);
+            let r = rx.recv_timeout(std::time::Duration::from_secs(10));
+            assert_eq!(r, Ok(true));
+            assert_eq!((vp.usecount(), vp.nlocked()), (use0, 0));
+            uobj.detach();
+            teardown();
+        }
+    }
+
+    /// What a transfer writes to a page that a put has let go reaches the file: the page's
+    /// next writeback begins after it (`VmPage::writeback_begins`).
+    #[test]
+    fn a_transfer_to_a_page_that_a_put_let_go_is_written() {
+        let (_g, vp) = setup(3 * PAGE_SIZE);
+        vp.lock_for_real();
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let pages = two_dirty(&uobj);
+        // A read(2) of a raw disk to the page, begun before the flush and ended while the
+        // flush waits for the vnode.
+        pages[0].pin(true);
+        std::thread::scope(|s| {
+            VnodeOps::lock(vp, LK_EXCLUSIVE).unwrap();
+            let t = s.spawn(|| msync(&uobj, 0));
+            until("the flush waits for the vnode", || vp.lock_waits() == 1);
+            pages[0].set_bits(PG_BUSY); // the test's view of it asks for that
+            write_bytes(pages[0], b"disk");
+            pages[0].clear_bits(PG_BUSY);
+            super::super::page::uvm_page_unpin(pages[0]);
+            VnodeOps::unlock(vp);
+            assert!(t.join().unwrap());
+        });
+        assert_eq!(vp.contents()[..4], *b"disk");
+        assert!(pages[0].flags() & PG_CLEAN != 0);
         uobj.detach();
         teardown();
     }

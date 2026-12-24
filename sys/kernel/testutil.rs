@@ -744,6 +744,10 @@ pub struct MemVnode {
     refuse: std::sync::atomic::AtomicU32,
     nwrites: std::sync::atomic::AtomicU32,
     last_read: Mutex<Option<ReadSeen>>,
+    /// Being recycled ([`recycle`](Self::recycle)).
+    recycling: std::sync::atomic::AtomicBool,
+    /// How many times a thread waited for that to be over.
+    recycle_waits: std::sync::atomic::AtomicU32,
     /// The lock itself, taken when `real` ([`lock_for_real`](Self::lock_for_real)).
     vlock: hal::sync::rwlock::RecursiveRwlock,
     real: std::sync::atomic::AtomicBool,
@@ -809,6 +813,16 @@ impl MemVnode {
     /// What the last read saw.
     pub fn last_read(&self) -> Option<ReadSeen> {
         *lock_any(&self.last_read)
+    }
+
+    /// The vnode is being recycled (`VXLOCK`) from now on, or not any more.
+    pub fn recycle(&self, on: bool) {
+        self.recycling.store(on, Ordering::SeqCst);
+    }
+
+    /// How many times a thread has waited for the recycling's end ([`recycle`](Self::recycle)).
+    pub fn recycle_waits(&self) -> u32 {
+        self.recycle_waits.load(Ordering::SeqCst)
     }
 
     /// The vnode's lock is a lock from now on, which one thread has at a time and the others
@@ -892,7 +906,17 @@ impl VnodeOps for MemVnode {
         self.usecount.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn vget_nowait(&'static self) -> Result<(), Errno> {
+    fn vget(&'static self, flags: i32) -> Result<(), Errno> {
+        if self.recycling.load(Ordering::SeqCst) {
+            if flags & crate::vm::vnode::LK_NOWAIT != 0 {
+                return Err(Errno::EBUSY);
+            }
+            self.recycle_waits.fetch_add(1, Ordering::SeqCst);
+            while self.recycling.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            return Err(Errno::ENOENT);
+        }
         self.vref();
         Ok(())
     }
@@ -985,6 +1009,8 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         refuse: std::sync::atomic::AtomicU32::new(0),
         nwrites: std::sync::atomic::AtomicU32::new(0),
         last_read: Mutex::new(None),
+        recycling: std::sync::atomic::AtomicBool::new(false),
+        recycle_waits: std::sync::atomic::AtomicU32::new(0),
         vlock: hal::sync::rwlock::RecursiveRwlock::new("memvn"),
         real: std::sync::atomic::AtomicBool::new(false),
         waits: std::sync::atomic::AtomicU32::new(0),

@@ -2192,8 +2192,8 @@ impl<G: ProcGlue> VnodeOps for Vnode<G> {
         let _ = vrele(self);
     }
 
-    fn vget_nowait(&'static self) -> Result<(), Errno> {
-        vget(self, LK_NOWAIT)
+    fn vget(&'static self, flags: i32) -> Result<(), Errno> {
+        vget(self, flags)
     }
 
     fn lock(&'static self, flags: i32) -> Result<(), Errno> {
