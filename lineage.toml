@@ -33761,6 +33761,10 @@ lz = ["sys/uvm/uvm_pager.rs"]
 status = "redesigned"
 notes = "N3.4c: PGO_*, VM_PAGER_*, UVMPAGER_MAPIN_*; PGO_DONTCARE and the page arrays as PageSlot (Empty, DontCare, Page); struct uvm_pagerops/uvmpagerops[] gone into ObjRef's methods; psegs[] and uvm_pseg_lck one Mutexed (IPL_VM) slept on with MutexedGuard::sleep_nsec; uvm_pagermapin -> PagerWindow (hal::mem::mapped::MappedBytes by the kernel map's token, the pager segment given back after the mappings on drop), uvm_pagermapout its drop; uvm_mk_pcluster/uvm_pager_put/uvm_pager_dropcluster over ObjRef and the object's write witness. The async (swap) pageout stays absent as in LZ. Live since the flip (N3.4e, one commit with the fault): bsd keeps 0-unsafe adapters (uvm_anon VmAref, uvm_amap amap_copy's map half, uvm_vnode VnodeOps, uvm_fault FaultMap) and re-exports kernel::vm::{object, aobj, pager} under their uvm_* paths"
 [[module.fn]]
+lz = "sys/uvm/uvm_pager.rs::curproc_is_pagedaemon"
+native = ["sys/kernel/vm/pdaemon.rs::curproc_is_pagedaemon"]
+kind = "moved"
+[[module.fn]]
 lz = "sys/uvm/uvm_pager.rs::PgoFault"
 native = []
 kind = "dropped"

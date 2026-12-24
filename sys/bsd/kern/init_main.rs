@@ -593,9 +593,9 @@ pub fn main() -> ! {
     let _ = unported!("uvm_swap_init");
 
     // Create the pageout, reaper, cleaner, update, aiodone and page zeroing kernel threads.
-    let _ = unported!("kthread_create (pagedaemon, M7)");
-    // The daemon's first act (uvm_pageout): tune the paging parameters.
-    kernel::vm::pdaemon::uvmpd_tune();
+    if kernel::vm::pdaemon::start().is_err() {
+        panic(format_args!("fork pagedaemon"));
+    }
     if kernel::proc::exit::start_reaper::<BsdProcGlue>().is_err() {
         panic(format_args!("fork reaper"));
     }

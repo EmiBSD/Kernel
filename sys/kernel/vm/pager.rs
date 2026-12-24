@@ -97,9 +97,7 @@
 //! - `pgo_mk_pcluster` and [`uvm_mk_pcluster`] return the index in `pps` where the cluster
 //!   starts, and [`uvm_pager_put`] takes `pps` and a `&mut usize` for the C's `struct
 //!   vm_page ***ppsp_ptr`.
-//! - The device pager (`uvm_device.c`) is not ported. Nothing is the page daemon yet
-//!   (`uvm_pdaemon.c`, N3.5), so [`uvm_pseg_get`] never digs into the reserve and
-//!   [`uvm_pseg_reserve_available`] asserts a caller that cannot exist.
+//! - The device pager (`uvm_device.c`) is not ported.
 //! - [`uvm_pager_dropcluster`] refuses (`panic(9)`) a released anon page, where the C calls
 //!   `uvm_anon_release`: an anon page is a swap cluster's (`uobj == NULL` in the C), which this
 //!   function, for a non-swap-backed object's cluster, never gets (there is no swap pageout,
@@ -146,7 +144,7 @@ use super::page::{
     PG_BUSY, PG_CLEAN, PG_CLEANCHK, PG_FAKE, PG_RELEASED, PG_WANTED, PQ_ANON, PQ_INACTIVE,
     PageQueues, VmPage, uvm_pagelookup,
 };
-use super::pdaemon::uvm_wait;
+use super::pdaemon::{curproc_is_pagedaemon, uvm_wait};
 use super::types::Voff;
 use super::vnode::uvn_init;
 use crate::assert::{kassert, kdassert, kpanic};
@@ -348,11 +346,6 @@ fn uvm_pseg_init(pseg: &mut Pseg) {
     kassert!(pseg.use_ == 0);
     pseg.start = km_alloc(MAX_PAGER_SEGS * MAXBSIZE, &KV_ANY, &KP_NONE, &KD_TRYLOCK)
         .map_or(0, Vaddr::as_usize);
-}
-
-/// Whether the caller is the page daemon (`uvm_pdaemon.c` is not here, so never).
-fn curproc_is_pagedaemon() -> bool {
-    false
 }
 
 /// `uvm_pseg_reserve_available()`: the pagedaemon's reserved segments that are free.

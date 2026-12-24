@@ -83,20 +83,24 @@
 //! Upstream: sys/uvm/uvm_pdaemon.c @ 3ce1f3f79392
 //! LZ: sys/uvm/uvm_pdaemon.rs@3c62ede68802
 //!
-//! Status: `wip` (LZ's): the wait for memory ([`uvm_wait`]) and the tuning ([`uvmpd_tune`]),
-//! not yet the daemon that answers it.
+//! Status: `wip` (LZ's): the wait for memory ([`uvm_wait`]), the tuning ([`uvmpd_tune`]) and
+//! the daemon's thread ([`uvm_pageout`]) with what it takes back from the buffer cache and the
+//! page cache, not yet the scan of the page queues.
 //!
 //! ## Deviations
-//! - `uvmpd_tune` runs from `main` instead of from the page daemon's first loop (LZ's).
 //! - [`uvm_wait`] does not sleep for ever: a second without one page freed anywhere, and
 //!   without a round of the page daemon's, says that the daemon is waiting too, and the waiter
 //!   takes clean buffers back itself ([`bufbackoff_last`]), below the buffer cache's low water
-//!   mark if need be. The C leaves both asleep: the waiter may hold the buffer, or the lock,
+//!   mark if need be. So does the daemon after [`IDLE_ROUNDS`] rounds that gave nothing, and
+//!   when that gives nothing either it pauses 125 ms, where the C goes round at once for as
+//!   long as somebody waits. The C leaves both asleep: the waiter may hold the buffer, or the lock,
 //!   that the daemon's write needs (row 1082 of docs/OPENBSD_BUGS.md). The daemon's own
 //!   emergency does the same before it says "deadlock detected". A process killed while it
 //!   waits here goes on waiting, as in the C: it has to be given its page to leave the kernel.
 //! - [`uvm_wait`] returns at once while nothing can sleep (`cold`, or after a panic).
-//! - No page daemon yet (`uvm_pageout`, `uvmpd_scan`, `uvm_aiodone_daemon`).
+//! - No scan of the page queues yet (`uvmpd_scan`).
+//! - No `aiodoned` thread (`uvm_aiodone_daemon`): it finishes swap's asynchronous writes, and
+//!   there is no swap device. `drmbackoff` has no driver here.
 //!
 //!   What it must keep when it comes: it writes a page back with `PGO_NOWAIT`, and one whose
 //!   vnode is locked it lets go, dirty, for another time. `vm::vnode` has a thread wait for a
@@ -111,13 +115,14 @@
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use hal::arch::current::param::PAGE_SHIFT;
-use hal::sync::sleep::{PVM, cold, curproc_word, wakeup};
+use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, tsleep_nsec, wakeup};
 use hal::vm::uvmexp::UVMEXP;
+use sysdefs::base::errno::Errno;
 
 use super::page::pagedaemon_chan;
-use super::pmemrange::uvm_lock_fpageq;
+use super::pmemrange::{uvm_lock_fpageq, uvm_pmr_cache_drain};
 use crate::base::prf::printf;
-use crate::fs::bio::{bufbackoff, bufbackoff_last};
+use crate::fs::bio::{bufbackoff, bufbackoff_last, bufpages_deficit};
 
 /// `MSEC_TO_NSEC(125)`: how long the page daemon pauses when it cannot get memory itself.
 const DEADLOCK_NSEC: u64 = 125_000_000;
@@ -126,6 +131,16 @@ const DEADLOCK_NSEC: u64 = 125_000_000;
 /// round of the page daemon, which wakes every waiter at its end, so this passes only when the
 /// daemon is waiting for something too (`## Deviations`).
 const STUCK_NSEC: u64 = 1_000_000_000;
+
+/// The least a round of the page daemon asks for.
+const ROUND: i64 = 128;
+
+/// How many rounds in a row that gave nothing say that none will: three walk the whole of the
+/// active queue, and one more frees what they left on the inactive one.
+const IDLE_ROUNDS: u32 = 4;
+
+/// Where the page daemon pauses: a channel of its own, which no waiter wakes.
+static PAUSE: u8 = 0;
 
 /// `uvm_wait_counter`: the threads asleep in [`uvm_wait`].
 static WAIT_COUNTER: AtomicI32 = AtomicI32::new(0);
@@ -181,12 +196,96 @@ pub fn uvm_wait(wmsg: &'static str) {
     WAIT_COUNTER.fetch_sub(1, Ordering::Relaxed);
 
     if woken.is_err() && !daemon {
-        let _ = bufbackoff_last();
+        let _ = last_resort();
     }
 }
 
+/// Whether the page daemon would be asked for pages now (the allocator's own level).
+fn is_short() -> bool {
+    UVMEXP.free.load(Ordering::Relaxed) <= UVMEXP.freemin.load(Ordering::Relaxed)
+}
+
+/// Clean buffers below the cache's low water mark, for when nothing else gives memory; the
+/// pages freed.
+fn last_resort() -> i64 {
+    if is_short() { bufbackoff_last() } else { 0 }
+}
+
+/// Creates the page daemon's thread, `pagedaemon` (`main`, `kern/init_main.c`).
+pub fn start() -> Result<(), Errno> {
+    crate::proc::thread::create(b"pagedaemon", crate::proc::thread::Start::PageDaemon)
+}
+
+/// `uvm_pageout`: the main loop for the pagedaemon, with the kernel lock held but asleep.
+///
+/// Sleeping pmemrange allocations may have multi-page alignment requirements which can't be
+/// satisfied by the simplistic freeing of pages. Our free list could be large enough that we
+/// don't need to free more, but too fragmented to satisfy a pending allocation. So we overshoot
+/// creation of inactive and free pages each time through the loop, which will eventually create
+/// some defragmentation and satisfy the complex requirement.
+pub(crate) fn uvm_pageout() -> ! {
+    // ensure correct priority and set paging parameters... (a thread starts at spl0)
+    PAGEDAEMON.store(curproc_word(), Ordering::Relaxed);
+    uvmpd_tune();
+
+    let mut idle = 0;
+    loop {
+        idle = pageout_turn(idle);
+        sched_pause();
+    }
+}
+
+/// One turn of [`uvm_pageout`]'s loop: asleep until a page is needed, if nobody waits for one,
+/// then a round. `idle` rounds in a row before it gave nothing; how many do now.
+fn pageout_turn(mut idle: u32) -> u32 {
+    let mut fs = uvm_lock_fpageq();
+    if WAIT_COUNTER.load(Ordering::Relaxed) == 0 {
+        let _ = fs.sleep_nsec(pagedaemon_chan(), PVM, "pgdaemon", INFSLP);
+        UVMEXP.pdwoke.fetch_add(1, Ordering::Relaxed);
+        idle = 0;
+    }
+    drop(fs);
+
+    if pageout_round() > 0 {
+        return 0;
+    }
+    idle += 1;
+    if idle >= IDLE_ROUNDS && last_resort() == 0 {
+        // Whoever waits is waiting for a thread to end or to let go of something, not for
+        // another round at once.
+        let _ = tsleep_nsec(&raw const PAUSE, PVM, "pgdaemon", DEADLOCK_NSEC);
+    }
+    idle
+}
+
+/// One round of the page daemon ([`uvm_pageout`]'s loop, the C's); the pages it got back.
+fn pageout_round() -> i64 {
+    let free = || i64::from(UVMEXP.free.load(Ordering::Relaxed));
+
+    // How many pages do we need to free during this round?
+    let fs = uvm_lock_fpageq();
+    let mut shortage =
+        i64::from(UVMEXP.freetarg.load(Ordering::Relaxed)) - free() + bufpages_deficit();
+    drop(fs);
+
+    // Reclaim pages from the buffer cache if possible.
+    let size = ROUND + shortage.max(0);
+    let mut got = bufbackoff(size * 2) as i64;
+    shortage -= got;
+    if shortage > 0 {
+        got += i64::from(uvm_pmr_cache_drain());
+    }
+
+    // if there's any free memory to be had, wake up any waiters. (No pageout is ever under way
+    // here: `uvmexp.paging` counts swap's.)
+    let fs = uvm_lock_fpageq();
+    wakeup(&raw const UVMEXP.free);
+    drop(fs);
+    got
+}
+
 /// `uvmpd_tune`: tune paging parameters.
-pub fn uvmpd_tune() {
+fn uvmpd_tune() {
     let npages = UVMEXP.npages.load(Ordering::Relaxed);
     let reserve_kernel = UVMEXP.reserve_kernel.load(Ordering::Relaxed);
     let (freemin, freetarg, wiredmax) = tune(npages, reserve_kernel);
@@ -293,7 +392,113 @@ pub(crate) mod testpd {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    // The rounds are driven one by one from the test's thread; the loop around them never ends.
+
+    use std::sync::MutexGuard;
+    use std::time::{Duration, Instant};
+
+    use hal::arch::current::param::PAGE_SIZE;
+
+    use super::super::pmemrange::uvm_pmr_freepageq;
+    use super::testpd::take_all_memory;
     use super::*;
+    use crate::fs::bio::{BCSTATS, brelse, getblk};
+    use crate::testutil::{BufTestVnode, bufcache_install};
+
+    fn free() -> i32 {
+        UVMEXP.free.load(Ordering::Relaxed)
+    }
+
+    /// A buffer cache at its low water mark with 64 clean pages in it, and the memory's reserves
+    /// and levels.
+    fn cache() -> MutexGuard<'static, ()> {
+        let g = bufcache_install(32 << 20, 2048);
+        uvmpd_tune();
+        let tv = BufTestVnode::new(2048);
+        for i in 0..64 {
+            brelse(getblk(&tv.bufs, i * 8, PAGE_SIZE as i32, 0, INFSLP).expect("a buffer"));
+        }
+        let _ = bufbackoff(1 << 20);
+        assert_eq!(cached(), 64);
+        g
+    }
+
+    fn cached() -> i64 {
+        BCSTATS.numbufpages.load(Ordering::Relaxed)
+    }
+
+    /// Rounds that give nothing are counted, and after [`IDLE_ROUNDS`] of them the clean buffers
+    /// below the cache's low water mark go, if pages are short; else the daemon pauses.
+    #[test]
+    fn rounds_that_give_nothing_end_in_the_last_buffers_or_a_pause() {
+        let _g = cache();
+        WAIT_COUNTER.store(1, Ordering::Relaxed); // it does not sleep before a round
+        while pageout_round() > 0 {}
+
+        // There is memory: nothing is taken from the cache, and the daemon does not go round at once.
+        assert_eq!(pageout_turn(0), 1);
+        let t = Instant::now();
+        assert_eq!(pageout_turn(IDLE_ROUNDS - 1), IDLE_ROUNDS);
+        assert!(t.elapsed() >= Duration::from_nanos(DEADLOCK_NSEC));
+        assert_eq!(cached(), 64);
+
+        let taken = take_all_memory();
+        let left = free();
+        for idle in 0..IDLE_ROUNDS - 1 {
+            assert_eq!(pageout_turn(idle), idle + 1);
+            assert_eq!((free(), cached()), (left, 64));
+        }
+        assert_eq!(pageout_turn(IDLE_ROUNDS - 1), IDLE_ROUNDS);
+        assert!(free() > left, "no buffer was given back");
+        assert_eq!(i64::from(free() - left), 64 - cached());
+        uvm_pmr_freepageq(&taken);
+    }
+
+    /// The daemon wakes for one page's want, and wakes whoever waits when its round ends.
+    #[test]
+    fn a_round_wakes_whoever_waits() {
+        let _g = cache();
+        let ((), woken) = testpd::with_a_daemon(
+            || {
+                testpd::somebody_waits();
+                let _ = pageout_round();
+            },
+            || {
+                let t = Instant::now();
+                uvm_wait("test");
+                assert!(t.elapsed() < Duration::from_nanos(STUCK_NSEC));
+            },
+        );
+        assert!(woken);
+        assert_eq!(WAIT_COUNTER.load(Ordering::Relaxed), 0);
+        assert_eq!(cached(), 64);
+    }
+
+    /// Row 1082: with the page daemon waiting too, whoever waits for memory takes clean buffers
+    /// back itself after a second, and the daemon does before it says that all is lost.
+    #[test]
+    fn a_waiter_and_the_daemon_help_themselves_when_nobody_else_can() {
+        let _g = cache();
+        let taken = take_all_memory();
+        let left = free();
+        let t = Instant::now();
+        uvm_wait("test"); // no daemon answers
+        assert!(t.elapsed() >= Duration::from_nanos(STUCK_NSEC));
+        assert!(free() > left);
+
+        testpd::be_the_daemon(true);
+        while cached() > 0 {
+            let (was, t) = (free(), Instant::now());
+            uvm_wait("test");
+            assert!(free() > was);
+            assert!(t.elapsed() < Duration::from_nanos(DEADLOCK_NSEC));
+        }
+        let t = Instant::now();
+        uvm_wait("test"); // a deadlock: it pauses, and goes on
+        assert!(t.elapsed() >= Duration::from_nanos(DEADLOCK_NSEC));
+        testpd::be_the_daemon(false);
+        uvm_pmr_freepageq(&taken);
+    }
 
     #[test]
     fn the_tuning_is_the_cs() {

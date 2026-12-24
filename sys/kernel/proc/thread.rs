@@ -113,7 +113,7 @@ use crate::assert::kpanic;
 
 /// What a kernel thread made through this module runs, or what a deferred creation calls:
 /// filed under a ticket until the thread takes it (a deferred one waits in [`DEFERRED`]). The
-/// variants are the kernel's subsystems that make threads (timeout(9), task(9), usb(4)) and
+/// variants are the kernel's subsystems that make threads (timeout(9), task(9), usb(4), uvm) and
 /// a kernel driver's own function with its counted argument.
 pub(crate) enum Start {
     /// timeout(9)'s `softclock_create_thread` (deferred by `timeout_proc_init`).
@@ -132,6 +132,8 @@ pub(crate) enum Start {
     UsbTask,
     /// usb(4)'s `usb_abort_task_thread`, `usbatsk`.
     UsbAbortTask,
+    /// uvm's `uvm_pageout`, `pagedaemon`, with the kernel lock it starts with.
+    PageDaemon,
     /// A kernel driver's `func(arg)`, its argument a counted handle the function owns (the
     /// C's `void *` softc): as a thread, [`run`] calls it and then `kthread_exit(0)`; as a
     /// deferred creation, the call alone.
@@ -249,6 +251,7 @@ pub fn run(ticket: usize) -> ! {
         Some(Start::TaskqWorker(tq)) => crate::base::task::taskq_thread(tq),
         Some(Start::UsbTask) => crate::dev::usb::usb::usb_task_thread(),
         Some(Start::UsbAbortTask) => crate::dev::usb::usb::usb_abort_task_thread(),
+        Some(Start::PageDaemon) => crate::vm::pdaemon::uvm_pageout(),
         Some(Start::Shared(f, arg)) => {
             // The handle is the function's: dropped by it, before the thread exits.
             f(arg);
@@ -271,7 +274,8 @@ fn run_start_deferred(s: Start) {
         | Start::SoftclockMp
         | Start::TaskqWorker(_)
         | Start::UsbTask
-        | Start::UsbAbortTask => kpanic(format_args!("kthread: a thread start deferred as a call")),
+        | Start::UsbAbortTask
+        | Start::PageDaemon => kpanic(format_args!("kthread: a thread start deferred as a call")),
     }
 }
 
