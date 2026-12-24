@@ -1377,7 +1377,7 @@ mod tests {
         });
         fails("H8", |t| {
             t.insert(
-                "sys/bsd/arch/arm64/conf/kernel.ld".into(),
+                "sys/hal/arch/arm64/kernel.ld".into(),
                 "EXTERN(entry_user_trap)\n".into(),
             );
         });

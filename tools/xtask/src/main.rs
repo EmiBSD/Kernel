@@ -653,15 +653,25 @@ const BOOT_HOMES: [(&str, &str); 3] = [
 /// `sys/boot/<arch>/` is LZ's `stand/efiboot/`).
 const AMD64_LIBSA: [&str; 3] = ["disk.rs", "libsa.rs", "mdrandom.rs"];
 
+/// arm64's link script, native and in LZ: `hal`'s, the one file of LZ's `sys/arch/` that is not a
+/// port and moved alone (N9.10).
+const LINK_SCRIPT: (&str, &str) = (
+    "sys/hal/arch/arm64/kernel.ld",
+    "sys/arch/arm64/conf/kernel.ld",
+);
+
 /// A native path as LZ's tree lays it out (LZ's `sys/` is one flat tree): `sys/bsd/<x>`, the
 /// legacy package `bsd`, is LZ's `sys/<x>`; `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
 /// `sys/lib/libsa/`, `sys/stand/efi/` and `sys/stand/boot/`; `sys/boot/<arch>/<x>` is LZ's
 /// `sys/arch/<arch>/stand/efiboot/<x>`, except amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`,
-/// which are LZ's `sys/arch/amd64/stand/libsa/`. Every other path is returned as it is. Each rule replaces a
+/// which are LZ's `sys/arch/amd64/stand/libsa/`; arm64's link script is [`LINK_SCRIPT`]. Every other path is returned as it is. Each rule replaces a
 /// prefix and keeps the rest, so the file's path below its directory is the same in both trees.
 /// The tools that name a file by LZ's layout (the lineage's homes, the unsafe report's rows and
 /// crates, the structure that is not ported) read a native path through it.
 pub(crate) fn lz_flat(rel: &str) -> String {
+    if rel == LINK_SCRIPT.0 {
+        return LINK_SCRIPT.1.to_string();
+    }
     if let Some(rest) = rel.strip_prefix("sys/bsd/") {
         return format!("sys/{rest}");
     }
@@ -690,6 +700,9 @@ pub(crate) fn lz_flat(rel: &str) -> String {
 /// by purpose since, are found by hand as before); every other `sys/<x>` is the legacy tree's
 /// `sys/bsd/<x>`. A path outside `sys/` (LZ's justfile, `tools/`) is the same in both trees.
 pub(crate) fn native_of_lz(lz: &str) -> String {
+    if lz == LINK_SCRIPT.1 {
+        return LINK_SCRIPT.0.to_string();
+    }
     for (native, home) in BOOT_HOMES {
         if let Some(rest) = lz.strip_prefix(home) {
             return format!("{native}{rest}");
@@ -827,7 +840,7 @@ mod tests {
             ),
             (
                 "sys/arch/arm64/conf/kernel.ld",
-                "sys/bsd/arch/arm64/conf/kernel.ld",
+                "sys/hal/arch/arm64/kernel.ld",
             ),
             ("sys/lib/libsa/open.rs", "sys/boot/libsa/open.rs"),
             ("sys/stand/efi/lib.rs", "sys/boot/efi/lib.rs"),

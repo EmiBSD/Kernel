@@ -355,7 +355,8 @@ and `#[unsafe(link_section)]` are stable; `core` and `alloc` ship precompiled fo
 
 ## Linking
 
-`sys/arch/<arch>/conf/kernel.ld` (arm64: base `0xffffffff80000000` with physical addresses
+arm64's script is `sys/hal/arch/arm64/kernel.ld`, beside the assembly whose labels it orders
+(N9.10; the image package's `build.rs` names it); amd64's is its tree's `conf/kernel.ld` (arm64: base `0xffffffff80000000` with physical addresses
 from 0 and the entry at `_start`'s offset, from M14; amd64: OpenBSD's layout from
 M14, `KERNTEXTOFF` with physical addresses from `0x1000000`, "Boot loaders"),
 `PHDRS` text/rodata/data, `.eh_frame`/`.note` discarded.
@@ -1201,7 +1202,7 @@ amd64 is not booted before N10).
 
 The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Limine).
 
-- Link: `conf/kernel.ld` keeps the image at `0xffffffff80000000` (the higher half
+- Link: `sys/hal/arch/arm64/kernel.ld` keeps the image at `0xffffffff80000000` (the higher half
   `hal`'s pmap adopts) and gives it physical addresses from 0 (`AT()`): efiboot's
   `LOADADDR` keeps the low 39 bits of an address and adds its 64 MB block's
   (`efi_loadaddr`), which puts the image at the block's start. The ELF entry is

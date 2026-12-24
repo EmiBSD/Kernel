@@ -21,8 +21,8 @@
 //!
 //! Layout follows OpenBSD: `arm64/` for `.c`/`.S` ports (`locore`, `machdep`, `pmap`, `trap`),
 //! `include/` for header ports (the arch-only drivers of `dev/` are the kernel's since
-//! N7.11a, `kernel::dev::arm64`), `conf/kernel.ld` for the linker script and `conf/ioconf.rs` for the autoconfiguration
-//! tables.
+//! N7.11a, `kernel::dev::arm64`) and `conf/ioconf.rs` for the autoconfiguration tables; the
+//! linker script is `hal`'s (`sys/hal/arch/arm64/kernel.ld`).
 
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/arch/arm64/arm64/
 pub mod arm64;
