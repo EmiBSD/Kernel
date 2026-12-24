@@ -310,10 +310,11 @@ pub const VM_FAULT_WIRE: VmFault = 0x2;
 
 /// What a fault does when it cannot go on without waiting for a thread that may be waiting
 /// for a vnode's lock: its pager's `VM_PAGER_AGAIN` (the file's vnode lock is another's), or a
-/// map to be changed that is busy for another.
+/// map to be changed that is busy for another; or for memory, which may be in that vnode's pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FaultWait {
-    /// The C's: a pause of 5 ms ("fltagain2"), and the fault again, until it is served.
+    /// The C's: a pause of 5 ms ("fltagain2") or `uvm_wait`, and the fault again, until it is
+    /// served.
     Sleep,
     /// The fault gives up holding nothing ([`FaultError::WouldWait`]): for a thread that
     /// holds a vnode lock across its copy, which must let it go before it waits.
@@ -804,9 +805,9 @@ struct FaultCtx {
     upper: RwMode,
     /// `lower_lock_type`: the mode the object's lock is (to be) taken in.
     lower: RwMode,
-    /// Not the C's: the caller asked for [`FaultWait::BackOut`].
-    backout: bool,
-    /// Not the C's: the fault would have waited, and `backout` says to give up
+    /// Not the C's: what the caller asked for where the fault has to wait.
+    wait: FaultWait,
+    /// Not the C's: the fault would have waited, and [`FaultWait::BackOut`] says to give up
     /// ([`uvm_fault_lower_io`] and [`FaultCtx::wait_for_memory`] set it, holding nothing).
     would_wait: bool,
 }
@@ -816,7 +817,7 @@ impl FaultCtx {
     /// backs out does not wait for memory either, as for nothing else that may need its
     /// caller's vnode.
     fn wait_for_memory(&mut self, wmsg: &'static str) -> Errno {
-        if self.backout {
+        if self.wait == FaultWait::BackOut {
             self.would_wait = true;
         } else {
             uvm_wait(wmsg);
@@ -1289,7 +1290,7 @@ pub fn uvm_fault_with<M: FaultMap>(
         // shared lock for now (amd64, arm64)
         upper: RwMode::Read,
         lower: RwMode::Read,
-        backout: wait == FaultWait::BackOut,
+        wait,
         would_wait: false,
     };
 
@@ -1354,7 +1355,7 @@ fn uvm_fault_check<'v, M: FaultMap>(
         // lookup:
         let how = match write_locked {
             false => LookupLock::Read,
-            true if flt.backout => LookupLock::WriteIdle,
+            true if flt.wait == FaultWait::BackOut => LookupLock::WriteIdle,
             true => LookupLock::Write,
         };
         let mut view = match uvmfault_lookup(ufi, how) {
@@ -2346,7 +2347,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
     counters_inc(UvmExpCounters::FltGet);
     let mut gotpages = 1;
     let mut pgs = [PageSlot::Empty];
-    let flags = if flt.backout {
+    let flags = if flt.wait == FaultWait::BackOut {
         PGO_SYNCIO | PGO_NOWAIT
     } else {
         PGO_SYNCIO
@@ -2370,7 +2371,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
         kassert!(result != VM_PAGER_PEND);
 
         if result == VM_PAGER_AGAIN {
-            if flt.backout {
+            if flt.wait == FaultWait::BackOut {
                 // The caller holds a vnode lock: it waits once it has let it go.
                 flt.would_wait = true;
                 return Err(Errno::ERESTART);
