@@ -1238,10 +1238,11 @@ fn rename_checkpath<G: ProcGlue>(source: &Denode<G>, tdvp: &'static Vnode<G>) ->
     }
 }
 
-/// Locks both directories, the target and the source, in that order but for the source's
-/// directory when it is above the target's (`source_first`); looks both names up again,
-/// makes the target's checks and moves the entry. All are unlocked on every return. `tvp` is
-/// taken when its entry is removed, and released there.
+/// Looks both names up again, which locks both directories, the target and the source; makes the
+/// target's checks and moves the entry. The target's name goes first but when the source's
+/// directory is above the target's (`source_first`): then the source's does, since a directory
+/// that has that name by now may be above the target's as well. All are unlocked on every
+/// return. `tvp` is taken when its entry is removed, and released there.
 #[allow(
     clippy::too_many_arguments,
     reason = "the C's arguments of VOP_RENAME, the source's denode and the order"
@@ -1257,8 +1258,9 @@ fn rename_locked<G: ProcGlue>(
     tcnp: &mut Cn<'_, G>,
 ) -> Result<(), Errno> {
     if source_first {
-        vfs_rename_lock(fdvp)?;
+        vfs_rename_source(fdvp, fvp, fcnp)?;
     }
+    let mut source_locked = source_first;
     let done = 'locked: {
         if let Err(e) = vfs_rename_target(tdvp, *tvp, tcnp) {
             break 'locked Err(e);
@@ -1271,13 +1273,12 @@ fn rename_locked<G: ProcGlue>(
 
         // With no name written yet, a source that is gone or another's changes nothing.
         let mut done = rename_target(ip, *tvp);
-        if done.is_ok() {
+        if done.is_ok() && !source_locked {
             done = vfs_rename_source(fdvp, fvp, fcnp);
+            source_locked = done.is_ok();
         }
         if done.is_ok() {
             done = rename_entries(ip, fdvp, fvp, tdvp, tvp, tcnp, to);
-            let _ = vop_unlock(fvp);
-            let _ = vop_unlock(fdvp);
         }
         if let Some(t) = *tvp {
             let _ = vop_unlock(t);
@@ -1285,7 +1286,8 @@ fn rename_locked<G: ProcGlue>(
         let _ = vop_unlock(tdvp);
         done
     };
-    if source_first {
+    if source_locked {
+        let _ = vop_unlock(fvp);
         let _ = vop_unlock(fdvp);
     }
     done

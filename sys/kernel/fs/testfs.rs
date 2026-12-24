@@ -2781,6 +2781,18 @@ pub(crate) mod races {
             other: &[Rename("/d", "/e/d")],
             ends: &["ENOENT ok: e/d/a=d/a e/d=d e=e", "ok ok: e/a=d/a e/d=d e=e"],
         },
+        // The source's name is by then of a directory above the target's.
+        Case {
+            make: &[Mkdir("/a"), Create("/a/x"), Mkdir("/a/y"), Mkdir("/a/y/z")],
+            rename: Rename("/a/x", "/a/y/z/t"),
+            other: &[Unlink("/a/x"), Rename("/a/y", "/a/x")],
+            ends: &[
+                "?EINVAL ok ok: a/x/z=a/y/z a/x=a/y a=a",
+                "ENOENT ok ok: a/x/z=a/y/z a/x=a/y a=a",
+                "ok ENOENT ok: a/x/z/t=a/x a/x/z=a/y/z a/x=a/y a=a",
+                "ok ok ok: a/x/z/t=a/x a/x/z=a/y/z a/x=a/y a=a",
+            ],
+        },
         // Two renames of one file: both names are left, as in the C (row 1031).
         Case {
             make: &[Create("/f")],
