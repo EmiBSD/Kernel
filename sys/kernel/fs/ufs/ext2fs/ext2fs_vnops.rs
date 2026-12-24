@@ -88,6 +88,7 @@
 //! - A directory that is moved, replaced or removed is purged from the name cache itself with the
 //!   directory that it leaves still locked, for a lookup of its `..` that waits for that one; the
 //!   C purges a removed one alone, and after it let go (docs/OPENBSD_BUGS.md, row 1060).
+//! - `rmdir("d/..")` is `ENOTEMPTY` by its name, as `ufs_rmdir`'s.
 //! - `ext2fs_setattr` keeps the C's precedence in the flags it sets: `SF_APPEND` sets
 //!   `EXT2_APPEND` only, otherwise `SF_IMMUTABLE` sets `EXT2_IMMUTABLE`.
 //! - The inode's in-core dinode (`i_e2din`) is freed with the inode's last handle, not at
@@ -1288,10 +1289,14 @@ pub fn ext2fs_rmdir<G: ProcGlue>(
     let mut a_dvp = Some(dvp);
     let ip = vtoi(vp);
     // Verify the directory is empty (and valid). (Rmdir ".." won't be valid since ".." will
-    // contain a reference to the current directory and thus be non-empty.)
+    // contain a reference to the current directory and thus be non-empty: said here, since the
+    // lookup let go of the current directory, which may be elsewhere by now, above "..".)
     let error: Result<(), Errno> = 'out: {
         let dp = vtoi(dvp);
-        if ip.i_e2din().i_e2fs_nlink() != 2 || !ext2fs_dirempty(&ip, dp.i_number, cnp.cn_cred) {
+        if cnp.cn_flags & ISDOTDOT != 0
+            || ip.i_e2din().i_e2fs_nlink() != 2
+            || !ext2fs_dirempty(&ip, dp.i_number, cnp.cn_cred)
+        {
             break 'out Err(Errno::ENOTEMPTY);
         }
         if dp.i_e2din().i_e2fs_flags() & EXT2_APPEND != 0

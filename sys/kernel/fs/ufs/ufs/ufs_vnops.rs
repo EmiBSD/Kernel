@@ -101,6 +101,9 @@
 //! - A directory that a rename moves or replaces is purged from the name cache itself, not only
 //!   the one it leaves, and with both locked: a lookup of its `..` that waits for the second sees
 //!   it by the new `v_id` (`lookup_parent`; docs/OPENBSD_BUGS.md, row 1060).
+//! - `rmdir("d/..")` is `ENOTEMPTY` by its name: the lookup let `d` go to lock its parent
+//!   (row 1032), so by now the parent may be below `d` and empty, and the entry the lookup found
+//!   is no longer there. The C, which holds `d`, always finds it in the parent.
 //!
 //! ## Redesign
 //! - LZ's `ufs_*(&mut VopXxxArgs)` over `bsd`'s vnode and `VOP_*` adapters -> generic
@@ -1593,12 +1596,16 @@ pub fn ufs_rmdir<G: ProcGlue>(
     let dp = vtoi(dvp);
     // Do not remove a directory that is in the process of being renamed. Verify the
     // directory is empty (and valid). Rmdir ".." will not be valid since ".." will contain a
-    // reference to the current directory and thus be non-empty.
+    // reference to the current directory and thus be non-empty: said here, since the lookup
+    // let go of the current directory, which may be elsewhere by now, above "..".
     let error: Result<(), Errno> = 'out: {
         if ip.i_flag.get() & IN_RENAME != 0 {
             break 'out Err(Errno::EINVAL);
         }
-        if ip.i_effnlink.get() != 2 || !ufs_dirempty(&ip, dp.i_number, cnp.cn_cred) {
+        if cnp.cn_flags & ISDOTDOT != 0
+            || ip.i_effnlink.get() != 2
+            || !ufs_dirempty(&ip, dp.i_number, cnp.cn_cred)
+        {
             break 'out Err(Errno::ENOTEMPTY);
         }
         if dp.dip_flags() & APPEND != 0 || ip.dip_flags() & (IMMUTABLE | APPEND) != 0 {

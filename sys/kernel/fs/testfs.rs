@@ -2838,7 +2838,19 @@ pub(crate) mod races {
                 "refused ok: d=d x=d/e",
             ],
         },
-        // The parent is below the directory by then (row 1059).
+        // The parent is below the directory by then: it is empty but for its `..`, and nothing
+        // may be done with the slot that `..` had (row 1032).
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Rmdir("/d/e/.."),
+            other: &[Rename("/d/e", "/x"), Rename("/d", "/x/d")],
+            ends: &[
+                "EBUSY ok ok: x/d=d x=d/e",
+                "ENOENT ok ok: x/d=d x=d/e",
+                "?EROFS ok ok: x/d=d x=d/e",
+                "refused ok ok: x/d=d x=d/e",
+            ],
+        },
         Case {
             make: &[Mkdir("/d"), Mkdir("/d/e")],
             rename: Rename("/d/e/..", "/y"),
