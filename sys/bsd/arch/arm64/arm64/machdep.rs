@@ -46,9 +46,9 @@
 //! of the bootloader's device tree, `stdout_node`/`stdout_speed`, `fdt_find_cons` and the
 //! console's receive interrupt.
 //! `cpu_info[]`, the FDT setup, `dumpsys`, `sendsig`/`setregs`, the sysctl tree and the
-//! bootstrap KVA helpers arrive with M4-b to M6. M11a adds `cpu_info[]`,
-//! `cpu_idle_cycle_fcn`, `need_resched`'s `cpu_kick`, the `MULTIPROCESSOR` `signotify`
-//! (`aston` and `cpu_unidle(p->p_cpu)`); `cpu_unidle` moved to `cpu.rs`, where the C has it.
+//! bootstrap KVA helpers arrive with M4-b to M6. M11a adds `cpu_info[]`. N9.5: `need_resched`
+//! is `kernel::sched`'s over `hal::cpu::thread`, `cpu_idle_{enter,cycle,leave}` the kernel's
+//! `cpu(4)`'s, `signotify` `kernel::sig`'s.
 //!
 //! ## Deviations
 //! - `cpu_sysctl` (M13, `machine::cpu::cpu_sysctl`) is ported whole. `CPU_LED_BLINK` does not
@@ -189,7 +189,6 @@ use crate::arch::arm64::include::cpu::{
     CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
     CPU_ID_AA64MMFR1, CPU_ID_AA64MMFR2, CPU_ID_AA64PFR0, CPU_ID_AA64PFR1, CPU_ID_AA64SMFR0,
     CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION, CiPtr, CpuInfo, MAXCPUS, curcpu,
-    disable_irq_daif, enable_irq_daif,
 };
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::{PAGE_MASK, PAGE_SIZE};
@@ -1318,70 +1317,6 @@ fn atoi(s: &[u8]) -> i32 {
         n = n.wrapping_mul(10).wrapping_add(i32::from(c - b'0'));
     }
     n
-}
-
-/// `need_resched`: asks `ci` to reschedule.
-pub fn need_resched(ci: &CpuInfo) {
-    ci.core.set_want_resched(1);
-
-    // There's a risk we'll be called before the idle threads start
-    // SAFETY: `ci_curproc` names a thread on the CPU, hence alive (a thread is freed only
-    // after it switched away for good).
-    if let Some(p) = unsafe { ci.curproc_ptr().as_ref() } {
-        aston(p);
-        cpu::cpu_kick(ci.ci_cpuid.get() as usize);
-    }
-}
-
-/// `aston(p)`: `p->p_md.md_astpending = 1`.
-pub fn aston(p: &Proc) {
-    p.machine.md.md_astpending.store(1, Ordering::Relaxed);
-}
-
-/// `setsoftast()`: `aston(curcpu()->ci_curproc)`.
-pub fn setsoftast() {
-    // SAFETY: `ci_curproc` names the thread on this CPU, hence alive.
-    if let Some(p) = unsafe { curcpu().curproc_ptr().as_ref() } {
-        aston(p);
-    }
-}
-
-/// `signotify(p)` (`<machine/cpu.h>`): notify the current process (p) that it has a signal
-/// pending, process as soon as possible: `MULTIPROCESSOR`'s `aston(p)` and
-/// `cpu_unidle(p->p_cpu)` (the kernel is always MP, decision 40; the C's uniprocessor
-/// `setsoftast()` is not called here).
-pub fn signotify(p: &Proc) {
-    aston(p);
-    if let Some(ci) = p.cpu() {
-        cpu::cpu_unidle(ci.ci_cpuid.get() as usize);
-    }
-}
-
-/// `clear_resched(ci)`.
-pub fn clear_resched(ci: &CpuInfo) {
-    ci.core.set_want_resched(0);
-}
-
-/// `cpu_idle_enter`: the idle thread checks the run queues with interrupts masked, so an
-/// interrupt between the check and the `wfi` wakes the `wfi`.
-pub fn cpu_idle_enter() {
-    disable_irq_daif();
-}
-
-/// `cpu_idle_cycle`: `(*cpu_idle_cycle_fcn)()` (the kernel's `cpu(4)`'s, `cpu_wfi` or the
-/// PSCI idle cycle `cpu_psci_init` chose), then let the pending interrupt in and mask again
-/// for the next check.
-pub fn cpu_idle_cycle() {
-    cpu::cpu_idle_cycle();
-    // SAFETY: the idle thread runs at IPL_NONE with nothing held: interrupts may come in.
-    unsafe { enable_irq_daif() };
-    disable_irq_daif();
-}
-
-/// `cpu_idle_leave`.
-pub fn cpu_idle_leave() {
-    // SAFETY: as for `cpu_idle_cycle`.
-    unsafe { enable_irq_daif() };
 }
 
 /// `fault()` of the trap code (`hal::prf::Printf::fault`, through `bsd`'s `printf`):
