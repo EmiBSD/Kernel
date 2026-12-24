@@ -326,5 +326,17 @@ mod tests {
             (0xf, 1, 2)
         );
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::base::reftest::defines("sys/netinet6/mld6.h");
+        let _ = crate::base::reftest::assert_defines!(defs;
+            MLD_V2_REPORT_MAXRECS, MLD_DO_NOTHING, MLD_MODE_IS_INCLUDE, MLD_MODE_IS_EXCLUDE,
+            MLD_CHANGE_TO_INCLUDE_MODE, MLD_CHANGE_TO_EXCLUDE_MODE, MLD_ALLOW_NEW_SOURCES,
+            MLD_BLOCK_OLD_SOURCES, MLD_V2_GENERAL_QUERY, MLD_V2_GROUP_QUERY,
+            MLD_V2_GROUP_SOURCE_QUERY, MLD_V1_MAX_RI, MLD_TIMER_SCALE,
+        );
+    }
 }
 /* </TESTS> */
