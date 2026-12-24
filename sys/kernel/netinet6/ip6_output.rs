@@ -2972,6 +2972,7 @@ mod tests {
     fn ip6_init_seeds_the_fragment_ids() {
         use crate::crypto::idgen::IDGEN32_REKEY_TIME;
         let _g = testroutes_setup();
+        crate::netinet6::in6_proto::testsw6::install();
         *IP6_ID_CTX.lock() = Idgen32Ctx::zeroed();
         let mut keys = Vec::new();
         for _ in 0..2 {
