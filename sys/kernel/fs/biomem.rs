@@ -74,7 +74,7 @@ use hal::vm::param::{atop, ptoa, round_page};
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Paddr;
 
-use super::bio::{BCSTATS, Cache, bufbackoff_locked, cleaner_word, syncer_word};
+use super::bio::{BCSTATS, CACHE, Cache, bufbackoff_locked, cleaner_word, syncer_word};
 use super::buf::{B_BUSY, B_RELEASED, Buf, BufRef, Kva, MAXPHYS, Pages, RESERVE_SLOTS};
 use crate::assert::{kassert, kpanic};
 use crate::vm::km::{BufArena, BufSlot};
@@ -332,12 +332,12 @@ pub(crate) fn buf_unmap(g: &mut Cache) -> BufSlot {
 
 /// `buf_alloc_pages(bp, size)`: `size` bytes (a whole number of pages) of DMA-reachable
 /// pages for the busy buffer `t`, in its own object; throws clean buffers away
-/// (`bufbackoff`) while they are short, then waits for them, and panics when even that fails
-/// (the C's "should not happen").
-pub(crate) fn buf_alloc_pages(g: &mut Cache, t: &BufRef, size: usize) {
+/// (`bufbackoff`) while they are short, then waits for them with the cache's lock let go of,
+/// and panics when even that fails (the C's "should not happen").
+pub(crate) fn buf_alloc_pages(mut g: Cache, t: &BufRef, size: usize) -> Cache {
     let bp = t.buf();
     kassert!(size == round_page(size));
-    kassert!(!bp.has_pages(g));
+    kassert!(!bp.has_pages(&g));
     kassert!(!t.is_mapped());
 
     bp.uobj().reinit_dummy(1); // uvm_obj_init(&bp->b_uobj, &bufcache_pager, 1)
@@ -352,12 +352,16 @@ pub(crate) fn buf_alloc_pages(g: &mut Cache, t: &BufRef, size: usize) {
         if r.is_ok() {
             break;
         }
-        if bufbackoff_locked(g, npages) < npages as u64 {
+        if bufbackoff_locked(&mut g, npages) < npages as u64 {
             break;
         }
     }
     if r.is_err() {
+        // The sleep leaves the C's splbio. The buffer is busy, so its object is this
+        // thread's, and nobody asks a busy buffer for its pages.
+        drop(g);
         r = uvm_pagealloc_multi(bp.uobj(), 0, size, UVM_PLA_WAITOK);
+        g = CACHE.lock();
     }
     // should not happen
     if r.is_err() {
@@ -367,9 +371,10 @@ pub(crate) fn buf_alloc_pages(g: &mut Cache, t: &BufRef, size: usize) {
     }
 
     BCSTATS.numbufpages.fetch_add(npages, Ordering::Relaxed);
-    bp.set_pages(g, Pages::Own);
+    bp.set_pages(&mut g, Pages::Own);
     bp.set_poffs(0);
     bp.set_bufsize(size as i64);
+    g
 }
 
 /// `buf_free_pages(bp)`: frees the buffer's pages (it has no mapping): unwired, then its object

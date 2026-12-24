@@ -176,10 +176,15 @@
 //!
 //!   No vnode's lock is behind the other sleeps: the map's own lock, whose holders let it go before they flush, fault or detach an object
 //!   (`uvm_unmap_detach`, `vm_map_busy`); an amap's and an object's, which are never held
-//!   across a vnode operation (`uvn_io` lets go of the object); a busy page of an anon or of
-//!   an aobj, busy only while it is filled from memory (there is no swap); and memory, which
-//!   it asks for as the C's (`uvm_wait`, the pools). That last one is no thread's to give
-//!   back in particular; a machine with none left stands as the C's does.
+//!   across a vnode operation (`uvn_io` lets go of the object); and a busy page of an anon or of
+//!   an aobj, busy only while it is filled from memory (there is no swap).
+//!
+//!   Nor does it wait for memory: the only pages there are may be dirty ones of the vnode the
+//!   caller holds locked, which the page daemon cannot write until it lets go. It asks for a
+//!   page as often as for a vnode's lock, and each time wakes the daemon; the C sleeps in
+//!   `uvm_wait`. What it takes from a pool is for a chunk or an anon, small, and has the
+//!   kernel's reserve (`UVM_PLA_USERESERVE`) and at last the buffer cache's clean buffers
+//!   (`vm::pdaemon`).
 //! - A page counts one wiring for a wired entry, on the page the entry maps, however often
 //!   it faults ([`Wiring`], [`uvm_fault_pagewire`]). The C wires the page again at every
 //!   fault, and a copy-on-write leaves the old page wired, while unwiring takes one off what
@@ -187,7 +192,9 @@
 //!   72). While `uvm_map_pageable` is still faulting an entry in, another thread's fault on it
 //!   is an ordinary one ([`FaultMapGuard::wiring`]); and [`uvm_fault_unwire_locked`] passes a
 //!   page nobody has wired, which it meets when a sharer replaced one that was
-//!   (docs/OPENBSD_BUGS.md rows 1053 and 1056).
+//!   (docs/OPENBSD_BUGS.md row 1053). When a sharer does that while `uvm_map_pageable` is at
+//!   work, that function wires the pages that took their place at its end
+//!   ([`uvm_fault_wire_replaced`], row 1056).
 //!
 //! ## Redesign
 //! - LZ's `UvmFaultinfo { map: *const VmMap, entry: *const VmMapEntry, .. }` with
@@ -288,7 +295,7 @@ use super::pager::{
     PGO_DEACTIVATE, PGO_LOCKED, PGO_NOWAIT, PGO_SYNCIO, PageSlot, VM_PAGER_AGAIN, VM_PAGER_ERROR,
     VM_PAGER_OK, VM_PAGER_PEND,
 };
-use super::pmemrange::uvm_wait;
+use super::pdaemon::uvm_wait;
 use super::types::{MADV_MASK, PROT_MASK, UVM_PGA_ZERO, VmFault, VmProt, Voff};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
@@ -303,10 +310,11 @@ pub const VM_FAULT_WIRE: VmFault = 0x2;
 
 /// What a fault does when it cannot go on without waiting for a thread that may be waiting
 /// for a vnode's lock: its pager's `VM_PAGER_AGAIN` (the file's vnode lock is another's), or a
-/// map to be changed that is busy for another.
+/// map to be changed that is busy for another; or for memory, which may be in that vnode's pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FaultWait {
-    /// The C's: a pause of 5 ms ("fltagain2"), and the fault again, until it is served.
+    /// The C's: a pause of 5 ms ("fltagain2") or `uvm_wait`, and the fault again, until it is
+    /// served.
     Sleep,
     /// The fault gives up holding nothing ([`FaultError::WouldWait`]): for a thread that
     /// holds a vnode lock across its copy, which must let it go before it waits.
@@ -797,11 +805,25 @@ struct FaultCtx {
     upper: RwMode,
     /// `lower_lock_type`: the mode the object's lock is (to be) taken in.
     lower: RwMode,
-    /// Not the C's: the caller asked for [`FaultWait::BackOut`].
-    backout: bool,
-    /// Not the C's: the fault would have waited, and `backout` says to give up
-    /// ([`uvm_fault_lower_io`] sets it, holding nothing).
+    /// Not the C's: what the caller asked for where the fault has to wait.
+    wait: FaultWait,
+    /// Not the C's: the fault would have waited, and [`FaultWait::BackOut`] says to give up
+    /// ([`uvm_fault_lower_io`] and [`FaultCtx::wait_for_memory`] set it, holding nothing).
     would_wait: bool,
+}
+
+impl FaultCtx {
+    /// `uvm_wait(wmsg)`, nothing held, and the C's answer: the fault is made again. One that
+    /// backs out does not wait for memory either, as for nothing else that may need its
+    /// caller's vnode.
+    fn wait_for_memory(&mut self, wmsg: &'static str) -> Errno {
+        if self.wait == FaultWait::BackOut {
+            self.would_wait = true;
+        } else {
+            uvm_wait(wmsg);
+        }
+        Errno::ERESTART
+    }
 }
 
 /// `MSEC_TO_NSEC(5)`: `uvm_fault_lower_io`'s pause before it retries a pager's `AGAIN`.
@@ -1268,7 +1290,7 @@ pub fn uvm_fault_with<M: FaultMap>(
         // shared lock for now (amd64, arm64)
         upper: RwMode::Read,
         lower: RwMode::Read,
-        backout: wait == FaultWait::BackOut,
+        wait,
         would_wait: false,
     };
 
@@ -1333,7 +1355,7 @@ fn uvm_fault_check<'v, M: FaultMap>(
         // lookup:
         let how = match write_locked {
             false => LookupLock::Read,
-            true if flt.backout => LookupLock::WriteIdle,
+            true if flt.wait == FaultWait::BackOut => LookupLock::WriteIdle,
             true => LookupLock::Write,
         };
         let mut view = match uvmfault_lookup(ufi, how) {
@@ -1416,8 +1438,7 @@ fn uvm_fault_check<'v, M: FaultMap>(
                 // didn't work? must be out of RAM.
                 if view.needscopy {
                     uvmfault_unlockmaps(ufi);
-                    uvm_wait("fltamapcopy");
-                    return Err(Errno::ERESTART);
+                    return Err(flt.wait_for_memory("fltamapcopy"));
                 }
 
                 counters_inc(UvmExpCounters::FltAmcopy);
@@ -1854,8 +1875,7 @@ fn uvm_fault_upper<'v, M: FaultMap>(
         // arm64's __HAVE_PMAP_POPULATE (pmap_populate) is not ported: uvm_wait on both
         // machines (see the module's deviations).
         // XXX instrumentation
-        uvm_wait("flt_pmfail1");
-        return Err(Errno::ERESTART);
+        return Err(flt.wait_for_memory("flt_pmfail1"));
     }
 
     // ... update the page queues.
@@ -2235,8 +2255,7 @@ fn uvm_fault_lower<'v, M: FaultMap>(
         // arm64's __HAVE_PMAP_POPULATE (pmap_populate) is not ported: uvm_wait on both
         // machines (see the module's deviations).
         // XXX instrumentation
-        uvm_wait("flt_pmfail2");
-        return Err(Errno::ERESTART);
+        return Err(flt.wait_for_memory("flt_pmfail2"));
     }
 
     if flt.wired.any() {
@@ -2328,7 +2347,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
     counters_inc(UvmExpCounters::FltGet);
     let mut gotpages = 1;
     let mut pgs = [PageSlot::Empty];
-    let flags = if flt.backout {
+    let flags = if flt.wait == FaultWait::BackOut {
         PGO_SYNCIO | PGO_NOWAIT
     } else {
         PGO_SYNCIO
@@ -2352,7 +2371,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
         kassert!(result != VM_PAGER_PEND);
 
         if result == VM_PAGER_AGAIN {
-            if flt.backout {
+            if flt.wait == FaultWait::BackOut {
                 // The caller holds a vnode lock: it waits once it has let it go.
                 flt.would_wait = true;
                 return Err(Errno::ERESTART);
@@ -2558,6 +2577,26 @@ where
             // uvm_pageunwire's owner assertion then fails under DIAGNOSTIC, as the C's
             // KASSERT(uvm_page_owner_locked_p(pg, TRUE)) on such a page.
             uvm_pageunwire(pg, owner);
+        }
+    });
+}
+
+/// Wires the pages that the locked entries of `[start, end)` map and nobody has wired, once
+/// each: those that another thread's fault mapped while `uvm_map_pageable` was at work, in the
+/// place of a page it had wired already (docs/OPENBSD_BUGS.md row 1056). The map is locked for
+/// writing, `guard`.
+pub(super) fn uvm_fault_wire_replaced<G>(guard: &G, start: usize, end: usize)
+where
+    G: FaultMapGuard,
+    G::Map: FaultMap<Entry = G::Entry>,
+    G::Entry: FaultEntry<Object = <G::Map as FaultMap>::Object>,
+{
+    uvm_fault_mapped(guard, start, end, |_, _, page, _| {
+        if let Some((pg, owner)) = page
+            && pg.wire_count() == 0
+            && !matches!(owner, Owner::None)
+        {
+            uvm_pagewire(pg, owner);
         }
     });
 }
@@ -2797,6 +2836,7 @@ mod tests {
     use crate::vm::page::{
         OwnerTag, PQ_ACTIVE, PQ_INACTIVE, PageObject, UvmObjtree, uvm_pagelookup,
     };
+    use crate::vm::pdaemon::testpd;
     use crate::vm::vnode::{uvn_attach, uvn_init};
 
     const RW: VmProt = PROT_READ | PROT_WRITE;
@@ -3131,6 +3171,8 @@ mod tests {
         wired: bool,
         cow: bool,
         needscopy: Cell<bool>,
+        /// How many of its next copies find no memory.
+        copies_fail: Cell<u32>,
         nofault: bool,
         aref: RefCell<Option<(AmapRef, i32)>>,
         object: Option<TestObj>,
@@ -3149,6 +3191,7 @@ mod tests {
                 wired: false,
                 cow: false,
                 needscopy: Cell::new(false),
+                copies_fail: Cell::new(0),
                 nofault: false,
                 aref: RefCell::new(None),
                 object: None,
@@ -3372,6 +3415,10 @@ mod tests {
         ) {
             assert_eq!(self.mode(), RwMode::Write);
             let e = self.lookup(va).expect("the entry holding va");
+            if let Some(left) = e.copies_fail.get().checked_sub(1) {
+                e.copies_fail.set(left);
+                return;
+            }
             let old = e.aref.borrow().clone();
             let slots = (e.end - e.start) / PAGE_SIZE;
             match old {
@@ -4057,6 +4104,35 @@ mod tests {
         assert_eq!(map.pa(VA), o.page(0).map(VmPage::phys_addr));
         assert!(map.is_free());
         assert_eq!((o.0.lock.status(), x.lock().status()), (0, 0));
+    }
+
+    /// With no memory for the entry's own amap a fault wakes the page daemon, waits, and is
+    /// made again; one that is to back out ends there, since its caller
+    /// holds a vnode that the daemon may need.
+    #[test]
+    fn a_fault_waits_for_memory_or_backs_out() {
+        let _g = setup();
+        let e = FakeEntry::anon(VA, 1);
+        e.copies_fail.set(2);
+        let map = map_of(vec![e]);
+        let fault =
+            |wait| uvm_fault_with(map, VA, VM_FAULT_INVALID, PROT_WRITE, Some(&map.ru), wait);
+
+        assert_eq!(fault(FaultWait::BackOut), Err(FaultError::WouldWait));
+        assert_eq!(map.pa(VA), None);
+        assert!(map.is_free());
+
+        let (r, woken) = testpd::with_a_daemon(
+            || {
+                testpd::somebody_waits();
+                hal::sync::sleep::wakeup(&raw const UVMEXP.free);
+            },
+            || fault(FaultWait::Sleep),
+        );
+        assert!(woken, "the page daemon was not woken");
+        assert_eq!(r, Ok(()));
+        assert!(map.pa(VA).is_some());
+        assert!(map.is_free());
     }
 
     /// A fault that may back out answers a real error as any other, and is served when its

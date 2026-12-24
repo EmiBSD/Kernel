@@ -561,13 +561,14 @@ use super::amap::{
 use super::anon::uvm_anfree;
 use super::fault::{
     EntryLocks, FaultEntry, FaultMap, FaultMapGuard, uvm_fault_unwire_locked, uvm_fault_wire,
+    uvm_fault_wire_replaced,
 };
 use super::km::{
     KD_NOWAIT, KP_ZERO, KV_PAGE, KvMap, is_kernel_map, kernel_map, km_alloc, km_free, map_of,
     mapper, uvm_km_pgremove, uvm_km_pgremove_intrsafe,
 };
 use super::object::ObjRef;
-use super::page::{Owner, PQ_ANON, uvm_pagedeactivate};
+use super::page::{Owner, PQ_ANON, unwired_by_copy, uvm_pagedeactivate};
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE};
 use super::proc::{RLIMIT_DATA, RLIMIT_MEMLOCK};
 use super::types::{
@@ -4601,6 +4602,7 @@ fn uvm_map_pageable_wire<'a>(
     // fault, as before) and `end`, neither of which a fault touches; `first` is released
     // and found again by its start on the error path only.
     let timestamp_save = map.timestamp();
+    let unwired_save = unwired_by_copy();
     let first_key = first.get().map(VmMapEntry::start);
     let mut iter = first;
     map.set_wiring(start_addr, end_addr);
@@ -4689,6 +4691,28 @@ fn uvm_map_pageable_wire<'a>(
         // A hold never outlives the lock (an unmap after it would find the entry counted).
         drop(end);
         return (keep.then_some(g), error);
+    }
+
+    // Not the C's: a sharer's copy-on-write may have taken a page out of an entry after it was
+    // wired above, and another thread's fault has mapped the next one there without wiring it,
+    // which was left to us (docs/OPENBSD_BUGS.md row 1056). An entry that was wired before has
+    // its faults wire what they map.
+    if unwired_save != unwired_by_copy() {
+        let mut sp = g.split();
+        let (st, ew) = sp.parts();
+        let st: &MapState = st;
+        let mut iter = first_key.map(|k| ent(&st.addr, k, "uvm_map_pageable_wire"));
+        while let Some(e) = iter.filter(|e| !end.is(e)) {
+            if !wire_skips(e) && e.wired_count() == 1 {
+                let view = HeldView {
+                    map,
+                    st,
+                    part: &ew.part,
+                };
+                uvm_fault_wire_replaced(&view, e.start(), e.end());
+            }
+            iter = st.addr.next(e);
+        }
     }
     drop(end);
 
@@ -10293,6 +10317,57 @@ pub(crate) mod tests {
         assert_eq!(pg.wire_count(), 1, "the mark is gone, the page is counted");
         uvmspace_free(vm);
         assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+    }
+
+    #[test]
+    fn mlock_wires_a_page_that_was_replaced_behind_it() {
+        // Row 1056: mlock has wired page 0 of a file and reads page 1 when a sharer's
+        // copy-on-write takes page 0 out of every map; another thread touches it, and its fault
+        // leaves the wiring to mlock, which has gone past. The page daemon could take the page.
+        let _g = setup();
+        let _k = testutil::kernel_locked(); // the vnode's
+        let _ = super::super::vnode::uvn_init();
+        for replaced in [false, true] {
+            let vm: &'static VmspaceRef =
+                std::boxed::Box::leak(std::boxed::Box::new(user_vmspace()));
+            let map = &vm.vm_map;
+            let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+            let wired = UVMEXP.wired.load(Mem::Relaxed);
+            let _max = WiredMax::set(wired + 100);
+            let vp = testutil::mem_vnode(std::vec![7; len]);
+            let uobj = crate::vm::vnode::uvn_attach(vp, PROT_READ).expect("attached");
+            map_object(vm, va, len, &uobj, PROT_READ, false);
+            let pg = read(vm, va);
+            let (told, tell) = std::sync::mpsc::channel();
+            vp.during_read(move || {
+                let first = pg.wire_count();
+                if replaced {
+                    let uobj = pg.vnode_object().expect("a file's page").object();
+                    let w = uobj.lock().write();
+                    crate::vm::page::uvm_pageunmap(pg, Owner::Object(uobj));
+                    drop(w);
+                }
+                let _ = read(vm, va);
+                let _ = told.send((first, pg.wire_count()));
+            });
+            uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+            assert_eq!(tell.try_recv(), Ok((1, u32::from(!replaced))));
+            assert!(ptr::eq(page_at(vm, va), pg));
+            assert_eq!(
+                (pg.wire_count(), page_at(vm, va + PAGE_SIZE).wire_count()),
+                (1, 1)
+            );
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 2);
+            // What RLIMIT_MEMLOCK is held against: the fault that came in between entered its
+            // mapping as wired, for the entry was being wired.
+            assert_eq!(map.pmap().wired_count(), 2);
+            uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+            assert_eq!(map.pmap().wired_count(), 0);
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            uvm_unmap(map, va, va + len);
+            uobj.detach();
+            super::super::vnode::uvm_vnp_terminate(vp);
+        }
     }
 
     #[test]

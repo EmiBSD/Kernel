@@ -97,14 +97,15 @@
 //! - `pgo_mk_pcluster` and [`uvm_mk_pcluster`] return the index in `pps` where the cluster
 //!   starts, and [`uvm_pager_put`] takes `pps` and a `&mut usize` for the C's `struct
 //!   vm_page ***ppsp_ptr`.
-//! - The device pager (`uvm_device.c`) is not ported. Nothing is the page daemon yet
-//!   (`uvm_pdaemon.c`, N3.5), so [`uvm_pseg_get`] never digs into the reserve and
-//!   [`uvm_pseg_reserve_available`] asserts a caller that cannot exist.
+//! - The device pager (`uvm_device.c`) is not ported.
 //! - [`uvm_pager_dropcluster`] refuses (`panic(9)`) a released anon page, where the C calls
 //!   `uvm_anon_release`: an anon page is a swap cluster's (`uobj == NULL` in the C), which this
 //!   function, for a non-swap-backed object's cluster, never gets (there is no swap pageout,
 //!   N3.5), and its anon is not reachable from the page (`kernel::vm::page` keeps no back
 //!   pointer).
+//! - The page daemon gets its reserved segments whenever there is no other. The C gives up
+//!   first (`pager_seg_fail`) when the two segments that are always there are full and a third
+//!   cannot be made, which is when memory is short (row 1087 of docs/OPENBSD_BUGS.md).
 //! - The async pageout (`uvm_aio_biodone`, `uvm_swap_dropcluster`, `uvm_aio_aiodone`,
 //!   `uvm.aio_done`) is the swap pager's (N3.5) and not here.
 //!
@@ -146,7 +147,7 @@ use super::page::{
     PG_BUSY, PG_CLEAN, PG_CLEANCHK, PG_FAKE, PG_RELEASED, PG_WANTED, PQ_ANON, PQ_INACTIVE,
     PageQueues, VmPage, uvm_pagelookup,
 };
-use super::pmemrange::uvm_wait;
+use super::pdaemon::{curproc_is_pagedaemon, uvm_wait};
 use super::types::Voff;
 use super::vnode::uvn_init;
 use crate::assert::{kassert, kdassert, kpanic};
@@ -350,11 +351,6 @@ fn uvm_pseg_init(pseg: &mut Pseg) {
         .map_or(0, Vaddr::as_usize);
 }
 
-/// Whether the caller is the page daemon (`uvm_pdaemon.c` is not here, so never).
-fn curproc_is_pagedaemon() -> bool {
-    false
-}
-
 /// `uvm_pseg_reserve_available()`: the pagedaemon's reserved segments that are free.
 pub fn uvm_pseg_reserve_available() -> i32 {
     let mut count = 0;
@@ -386,36 +382,34 @@ pub fn uvm_pseg_get(flags: i32) -> Option<Vaddr> {
 
     'restart: loop {
         // pager_seg_restart:
-        let fail = 'search: {
-            // Find first pseg that has room.
-            for (n, pseg) in psegs.iter_mut().enumerate() {
-                if pseg.full() {
-                    continue;
-                }
+        // Find first pseg that has room.
+        for (n, pseg) in psegs.iter_mut().enumerate() {
+            if pseg.full() {
+                continue;
+            }
 
+            if pseg.start == 0 {
+                // Need initialization.
+                uvm_pseg_init(pseg);
                 if pseg.start == 0 {
-                    // Need initialization.
-                    uvm_pseg_init(pseg);
-                    if pseg.start == 0 {
-                        break 'search true;
-                    }
-                }
-
-                // Keep indexes 0,1 reserved for pagedaemon.
-                let first = if n < 2 && !use_reserve { 2 } else { 0 };
-
-                for i in first..MAX_PAGER_SEGS {
-                    if !pseg.inuse(i) {
-                        pseg.use_ |= 1 << i;
-                        return Some(Vaddr::new(pseg.start + i * MAXBSIZE));
-                    }
+                    break;
                 }
             }
-            false
-        };
 
-        // Let the pagdeamon dig into its reserve if we couldn't get a "normal" slot.
-        if !fail && curproc_is_pagedaemon() && !use_reserve {
+            // Keep indexes 0,1 reserved for pagedaemon.
+            let first = if n < 2 && !use_reserve { 2 } else { 0 };
+
+            for i in first..MAX_PAGER_SEGS {
+                if !pseg.inuse(i) {
+                    pseg.use_ |= 1 << i;
+                    return Some(Vaddr::new(pseg.start + i * MAXBSIZE));
+                }
+            }
+        }
+
+        // Let the pagdeamon dig into its reserve if we couldn't get a "normal" slot, also when
+        // it is for want of a segment that could not be made (`## Deviations`).
+        if curproc_is_pagedaemon() && !use_reserve {
             use_reserve = true;
             continue 'restart;
         }
@@ -1043,9 +1037,19 @@ pub(crate) mod tests {
 
         // With UVMPAGER_MAPIN_WAITOK the failure waits for memory (uvm_wait) and tries again,
         // keeping its segment: the second try maps both pages.
-        hal::arch::current::fail_enters(1);
-        let win = uvm_pagermapin(&pps, UVMPAGER_MAPIN_READ | UVMPAGER_MAPIN_WAITOK);
-        hal::arch::current::fail_enters(0);
+        let (win, woken) = crate::vm::pdaemon::testpd::with_a_daemon(
+            || {
+                crate::vm::pdaemon::testpd::somebody_waits();
+                hal::sync::sleep::wakeup(&raw const hal::vm::uvmexp::UVMEXP.free);
+            },
+            || {
+                hal::arch::current::fail_enters(1);
+                let win = uvm_pagermapin(&pps, UVMPAGER_MAPIN_READ | UVMPAGER_MAPIN_WAITOK);
+                hal::arch::current::fail_enters(0);
+                win
+            },
+        );
+        assert!(woken, "the page daemon was not woken");
         let win = win.expect("the retry's window");
         let va = win.va();
         let kernel = hal::vm::pmap::kernel();
@@ -1054,7 +1058,6 @@ pub(crate) mod tests {
             kernel.extract(va + Vsize::new(PAGE_SIZE)),
             pps[1].page().map(VmPage::phys_addr)
         );
-        assert!(testutil::printf_count("unported: uvm_wait (uvm_pdaemon.c, M5)\n") >= 1);
         uvm_pagermapout(win);
         assert!(kernel.extract(va).is_none());
         free_pages(pgl, pps);

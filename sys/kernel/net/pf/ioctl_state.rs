@@ -91,11 +91,12 @@
 //!   a file. Here an array is copied in before and the answer out after, through pages of the
 //!   kernel's ([`Staged`]), which can be seen in this:
 //!   - `ENOMEM`, before the locks and any change, for an array of more than half of the free
-//!     pages, or when there are no pages for it; the C needs no memory. Nothing waits for the
-//!     pages, nor asks the page daemon for more. A table of 200,000 addresses, pf's default
-//!     limit, is listed with 20 MB free (52 bytes each), replaced by another with 40, and
-//!     answered with its statistics (`pfctl -T show -v`, `-T expire`; 160 bytes each, 32 MB)
-//!     with 62: a machine whose memory is in the pages of files may refuse it.
+//!     pages, or when there are no pages for it; the C needs no memory. A table of 200,000
+//!     addresses, pf's default limit, is listed with 20 MB free (52 bytes each), replaced by
+//!     another with 40, and answered with its statistics (`pfctl -T show -v`, `-T expire`; 160
+//!     bytes each, 32 MB) with 62. Where the memory is in the pages of files, the page daemon
+//!     frees them first (`vm::km`'s `make_room`): a wait of 5 seconds at most, with `/dev/pf`'s
+//!     own lock and none of the network's.
 //!   - `EFAULT` comes at the same element as in the C, and after the same changes: the array ends
 //!     at the first that cannot be read. When the request answers in the array it ends too at the
 //!     first that cannot be written, so that one is `EFAULT` where the C might find it invalid.

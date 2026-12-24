@@ -152,10 +152,12 @@
 //! - The cleaner's `TRACEPOINT`s (`dt(4)`) are not configured, nor is `HIBERNATE`
 //!   (`hibernate_suspend_bufcache`); the DDB printer `bcstats_print` waits for the ddb
 //!   command loop (`db_command.c`).
-//! - `pool_get(PR_WAITOK)` and `uvm_pagealloc_multi(UVM_PLA_WAITOK)` cannot sleep yet:
-//!   `buf_get` returns NULL when the pool fails, which `getblk` retries as the C does after a
-//!   sleep, and `buf_alloc_pages` panics as the C does when even the waiting allocation fails
-//!   (LZ's).
+//! - `buf_get` returns NULL when `pool_get(PR_WAITOK)` fails (at the pool's hard limit), which
+//!   `getblk` retries as the C does after a sleep (LZ's). [`buf_alloc_pages`] leaves the
+//!   cache's lock while it waits for pages, as the C's sleep leaves `splbio`: the buffer is
+//!   busy and has none.
+//! - [`bufbackoff_last`]: the clean buffers below the low water mark are given back too when
+//!   nothing else gets memory; the C has nothing to give then.
 //! - `bwrite` learns the disk queue its write went on from a note it claims for the buffer
 //!   before `VOP_STRATEGY` (written by `bufq_queue`, marked done by `bufq_done`: the C's set
 //!   and clear of `b_bq`), not by reading `bp->b_bq` after it: the buffer may be another
@@ -887,6 +889,18 @@ pub(crate) fn bufbackoff_locked(g: &mut Cache, size: i64) -> u64 {
     }
     bufadjust_locked(g, cur - pdelta);
     (cur - BUFPAGES.load(Mem::Relaxed)) as u64
+}
+
+/// Gives back clean buffers below the low water mark too, a back-off's worth of them; the
+/// pages freed. Not the C's, for which that mark is the end: the last resort of a thread with no
+/// other memory to hope for (`vm::pdaemon`). Whoever holds a vnode's lock or a busy buffer
+/// while it waits for memory may be all that keeps the page daemon from the pages there are,
+/// and what it needs to get on is a few.
+pub fn bufbackoff_last() -> i64 {
+    let mut g = CACHE.lock();
+    let n = bufcache_recover_pages(&mut g, false, BUFBACKPAGES.load(Mem::Relaxed));
+    bufcache_adjust(&mut g);
+    n
 }
 
 /// What `bio_doread` leaves its caller.
@@ -1932,7 +1946,7 @@ pub fn buf_get(vb: Option<&'static VnodeBufs>, blkno: Daddr, size: usize) -> Opt
     bc_add(&BCSTATS.numbufs, 1);
 
     if size != 0 {
-        buf_alloc_pages(&mut g, &t, round_page(size));
+        g = buf_alloc_pages(g, &t, round_page(size));
         buf_map(&mut g, &mut t);
     }
 

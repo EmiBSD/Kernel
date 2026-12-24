@@ -3349,11 +3349,16 @@ abi_steps := "--expect 'abi: 331 syscalls, 193 native' " + \
 # Then its `vnlock` mode on the FFS root: crossed reads, writes and appends between two mapped
 # files, a read against a rename of both, and msync(2) against ftruncate(2) (docs/OPENBSD_BUGS.md,
 # rows 1004, 1028 and 1050), any of which hung its processes for ever.
+# Then a boot of its own with 256 MB for its `memhog` mode, which fills the memory with pages of
+# files, 340 MB of clean ones and then more dirty ones than are left free, and has the page daemon
+# take them back (rows 1081 to 1083): before it the kernel hung there or panicked.
 smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{mmap_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{mmap_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{memhog_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{memhog_steps}}
 
 # `smoke-mmap`'s session and the panics it must not see (hal's byte views and pmap removal).
 mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost its mapping' " + \
@@ -3369,6 +3374,12 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42' " + \
     "--expect 'mmapstress: ok forks' --expect 'mmap-forks-42' " + \
     "--expect 'mmapstress: vnlock ok' --expect 'mmap-vnlock-42'"
+
+# The session of `smoke-mmap`'s second boot; the `ls` after it starts a program afresh.
+memhog_steps := "--reject 'panic:' --reject 'mmapstress: FAILED' --reject 'deadlock detected' " + \
+    "--send-after 'RETURN for sh:' --send '\\n' " + \
+    "--send-after '# ' --send 'mount -uw / && time mmapstress memhog /root && ls /root/ && echo memhog-$((40+2))\\n' " + \
+    "--expect 'mmapstress: memhog read' --expect 'mmapstress: memhog ok' --expect 'memhog-42'"
 
 # The hardening slice between N8 and N9: rename(2) against other processes' calls on the same
 # names (`tools/renamerace`, docs/OPENBSD_BUGS.md rows 1016, 1017, 1019, 1032 and 1059), three

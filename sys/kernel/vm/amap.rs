@@ -156,7 +156,7 @@ use super::page::{
     Owner, PG_BUSY, PG_FAKE, VmPage, uvm_pageactivate, uvm_pagealloc, uvm_pagecopy, uvm_pageunmap,
     uvm_pagewait,
 };
-use super::pmemrange::uvm_wait;
+use super::pdaemon::uvm_wait;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
 

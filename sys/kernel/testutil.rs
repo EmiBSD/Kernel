@@ -137,6 +137,7 @@ std::thread_local! {
     static COLD: Cell<bool> = const { Cell::new(false) };
     static COLD_YIELDS: Cell<u32> = const { Cell::new(0) };
     static NO_SLEEP: Cell<bool> = const { Cell::new(false) };
+    static SLEEP_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static POOL_IDLE_YIELD: Cell<bool> = const { Cell::new(false) };
     static POOL_YIELDS: Cell<u32> = const { Cell::new(0) };
     static SCHED_PAUSES: Cell<u32> = const { Cell::new(0) };
@@ -221,6 +222,11 @@ impl Sleep for TestSleep {
         if let Some(e) = signalled {
             return Err(e);
         }
+        SLEEP_HOOK.with(|h| {
+            if let Some(f) = &*h.borrow() {
+                f();
+            }
+        });
         let deadline = (nsecs != INFSLP).then(|| Instant::now() + Duration::from_nanos(nsecs));
         let mut q = lock(&QUEUES);
         loop {
@@ -765,6 +771,8 @@ pub struct MemVnode {
     during_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Run by the next refusal of the lock, before its answer.
     during_refusal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run by the `vrele` that takes the last reference, after it.
+    at_last_vrele: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
     vtype: Mutex<crate::vm::vnode::VType>,
 }
@@ -853,6 +861,11 @@ impl MemVnode {
         *lock_any(&self.during_refusal) = Some(Box::new(f));
     }
 
+    /// Runs `f` when the last reference goes, as `VOP_INACTIVE` would.
+    pub fn at_last_vrele(&self, f: impl FnOnce() + Send + 'static) {
+        *lock_any(&self.at_last_vrele) = Some(Box::new(f));
+    }
+
     /// Runs `f` inside the next read, the pager's page busy and its locks let go.
     pub fn during_read(&self, f: impl FnOnce() + Send + 'static) {
         *lock_any(&self.during_read) = Some(Box::new(f));
@@ -910,7 +923,12 @@ impl VnodeOps for MemVnode {
     }
 
     fn vrele(&'static self) {
-        self.usecount.fetch_sub(1, Ordering::Relaxed);
+        if self.usecount.fetch_sub(1, Ordering::Relaxed) == 1 {
+            let last = lock_any(&self.at_last_vrele).take();
+            if let Some(f) = last {
+                f();
+            }
+        }
     }
 
     fn vget(&'static self, flags: i32) -> Result<(), Errno> {
@@ -1028,6 +1046,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         during_read: Mutex::new(None),
         during_write: Mutex::new(None),
         during_refusal: Mutex::new(None),
+        at_last_vrele: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
     }))
 }
@@ -1510,6 +1529,13 @@ pub fn pool_yields() -> u32 {
 /// must not sleep fails at once rather than hang.
 pub fn forbid_sleep(on: bool) {
     NO_SLEEP.with(|c| c.set(on));
+}
+
+/// Has this thread's sleeps call `f` first, queued already and with the mutex left: what others
+/// do meanwhile, once for each sleep and in its order, which another thread that looks for the
+/// sleeper cannot promise. `f` does not sleep itself. `None` ends it.
+pub fn on_sleep(f: Option<Box<dyn Fn()>>) {
+    SLEEP_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
 /// How many times this thread's sleeps took the `cold` early return's yield.

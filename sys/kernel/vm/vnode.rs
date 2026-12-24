@@ -123,6 +123,11 @@
 //!   waited for (`UVM_VNODE_IOSYNC`). The C sleeps on both (uvm_vnode.c:1047, :1154): the page
 //!   may be msync(2)'s, on its way to a vnode whose lock is held by a third thread that wants
 //!   this one's (row 1028 of docs/OPENBSD_BUGS.md).
+//! - A get that finds no free page waits for one with the object's lock let go of, as the
+//!   aobj's does, and looks for the page again; the C's sleeps with the lock held
+//!   (uvm_vnode.c:1031-1035; row 1081 of docs/OPENBSD_BUGS.md). With `PGO_NOWAIT` it answers
+//!   `VM_PAGER_AGAIN`, as for a busy page: the pages there are may be dirty ones of the vnode
+//!   that the caller holds locked, which the page daemon cannot write until it lets go.
 //! - A put does not wait for the vnode's lock with its pages busy. The C's does
 //!   (uvm_vnode.c:705, :1226), while ftruncate(2) of the same file holds that lock and waits
 //!   for those pages (:672): a process that truncates a file while another msync(2)s it hangs
@@ -249,7 +254,7 @@ use super::pager::{
     UVMPAGER_MAPIN_WRITE, VM_PAGER_AGAIN, VM_PAGER_BAD, VM_PAGER_ERROR, VM_PAGER_OK, VM_PAGER_PEND,
     VM_PAGER_UNLOCK, uvm_pager_put, uvm_pagermapin, uvm_pagermapout,
 };
-use super::pmemrange::uvm_wait;
+use super::pdaemon::uvm_wait;
 use super::types::{VmProt, Voff};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
@@ -396,6 +401,13 @@ impl Uvn {
     fn set_size(&self, size: Voff) {
         kassert!(self.obj.write_held());
         self.size.store(size, Ordering::Relaxed);
+    }
+
+    /// The object ends at `size`, its pages past it as they are. Host tests only.
+    #[cfg(test)]
+    pub(super) fn resize_test(&self, size: Voff) {
+        let _w = self.obj.lock().write();
+        self.set_size(size);
     }
 
     /// The wait channel of `UVM_VNODE_WANTED` (the uvn's address).
@@ -1265,7 +1277,7 @@ pub fn uvn_get_locked(
 /// => NOTE: caller must check for released pages!!
 #[allow(clippy::too_many_arguments, reason = "the C's signature")]
 pub fn uvn_get_sync(
-    uvn: &Uvn,
+    uvn: &'static Uvn,
     w: WriteWitness<'_>,
     offset: Voff,
     pps: &mut [PageSlot],
@@ -1316,10 +1328,17 @@ pub fn uvn_get_sync(
                 // nope? allocate one now (if we can)
                 let Some(ptmp) = uvm_pagealloc(owner, off, 0) else {
                     // out of RAM?
+                    if flags & PGO_NOWAIT != 0 {
+                        return VM_PAGER_AGAIN; // as for a busy page
+                    }
+                    // The daemon may need this object to free any (`## Deviations`).
+                    drop(w);
                     uvm_wait("uvn_getpage");
+                    w = lock.write();
                     // goto top of pps while loop
                     continue;
                 };
+                ptmp.set_vnode_object(uvn);
                 // got new page ready for I/O. break pps while loop. pps[lcv] is still empty.
                 break ptmp;
             };
@@ -1747,6 +1766,8 @@ mod tests {
     use std::vec::Vec;
 
     use super::super::page::page_steps;
+    use super::super::pdaemon::testpd;
+    use super::super::pmemrange::uvm_pmr_freepageq;
     use super::*;
     use crate::testutil::{self, MemVnode};
 
@@ -1790,6 +1811,40 @@ mod tests {
         let r = obj.get_sync(w, off, &mut pps, &mut npages, 0, PROT_READ, 0, 0);
         assert_eq!(r, VM_PAGER_OK);
         pps[0].page().expect("a page")
+    }
+
+    /// Row 1081: with no free page a get wakes the page daemon and waits with the object
+    /// unlocked, so that the daemon may take the object's pages; one that may not wait says so.
+    #[test]
+    fn a_get_waits_for_memory_with_the_object_unlocked() {
+        let (_g, vp) = setup(2 * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ).expect("attached");
+        let uvn = uvn(&uobj);
+        let taken = testpd::take_all_memory();
+
+        let mut pps = [PageSlot::Empty; 1];
+        let mut npages = 1;
+        let w = uobj.lock().write();
+        let r = uobj.get_sync(w, 0, &mut pps, &mut npages, 0, PROT_READ, 0, PGO_NOWAIT);
+        assert_eq!(r, VM_PAGER_AGAIN);
+        assert_eq!((uvn.obj.lock().status(), uobj.npages()), (0, 0));
+
+        let mut status = -1;
+        let (pg, woken) = testpd::with_a_daemon(
+            || {
+                testpd::somebody_waits();
+                status = uvn.obj.lock().status();
+                uvm_pmr_freepageq(&taken);
+            },
+            || get(&uobj, 0),
+        );
+        assert!(woken, "the page daemon was not woken");
+        assert_eq!(status, 0, "the object is locked while its get waits");
+        assert_eq!(bytes(pg)[..4], [0, 1, 2, 3]);
+        assert_eq!(uobj.npages(), 1);
+        pg.clear_bits(PG_BUSY);
+        uobj.detach();
+        teardown();
     }
 
     #[test]
