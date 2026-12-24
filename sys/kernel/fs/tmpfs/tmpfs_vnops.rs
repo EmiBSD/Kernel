@@ -131,6 +131,9 @@
 //!   directory's node before the second directory. A file may have names in both, so a lookup
 //!   of one of them, or another rename, can hold what this one waits for and wait for what it
 //!   holds (row 1034).
+//! - A lookup of `..` locks the directory again only for a caller that wants both, and waits for
+//!   neither with the other held ([`lookup_dotdot`]). The C locks it again after every one, with
+//!   the parent held; `namei` then lets it go (docs/OPENBSD_BUGS.md, row 1059).
 //! - `tmpfs_strategy`, `tmpfs_ioctl` and `tmpfs_bwrite` take no arguments (LZ's).
 //!
 //! ## Redesign
@@ -185,6 +188,7 @@ use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::cache::{cache_enter, cache_lookup, cache_purge};
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
+use crate::fs::lookup::lookup_dotdot;
 use crate::fs::mount::{Mount, RenameGuard, vfs_rename_enter};
 use crate::fs::namei::{
     CREATE, DELETE, HASBUF, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, MAXPATHLEN, PDIRUNLOCK,
@@ -383,13 +387,12 @@ pub fn tmpfs_lookup<G: ProcGlue>(
                 // Lock the parent tn_nlock before releasing the vnode lock, and thus
                 // prevents parent from disappearing.
                 let nlock = pnode.tn_nlock.write();
-                let _ = vop_unlock(dvp);
 
-                // Get a vnode of the '..' entry and re-acquire the lock. Release the
-                // tn_nlock.
-                let error = tmpfs_vnode_get(vmount(dvp), &pnode, nlock).map(|vp| *vpp = Some(vp));
-                let _ = vn_lock(dvp, LK_EXCLUSIVE | LK_RETRY);
-                break 'out error;
+                // Get a vnode of the '..' entry, which releases the tn_nlock. The directory is
+                // locked again only for a caller that wants both.
+                let get = || tmpfs_vnode_get(vmount(dvp), &pnode, nlock);
+                *vpp = Some(lookup_dotdot(dvp, cnp, lockparent && lastcn, get)?);
+                return Ok(());
             } else if cnp.name() == b"." {
                 // Lookup of "." case.
                 if lastcn && cnp.cn_nameiop == RENAME {

@@ -119,7 +119,10 @@
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_dotdot`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
-//!   (docs/OPENBSD_BUGS.md, row 1032).
+//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   with the name, neither is waited for with the other held
+//!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
+//!   the parent held, and a rename may have put the first above the second (row 1059).
 //!
 //! ## Redesign
 //! - LZ's lent buffers and its `unsafe fn bdata` view of `b_data` (ten `unsafe`) -> `fs::bio`'s
@@ -165,7 +168,7 @@ use crate::fs::namei::{
     SAVENAME, WANTPARENT,
 };
 use crate::fs::subr::{vput, vref};
-use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VEXEC, VROOT, VWRITE, Vnode, vn_lock};
+use crate::fs::vnode::{VEXEC, VROOT, VWRITE, Vnode};
 use crate::fs::vops::{Cred, vop_access, vop_unlock};
 use crate::proc::ProcGlue;
 
@@ -351,7 +354,7 @@ pub fn msdosfs_lookup<G: ProcGlue>(
         }
         let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
         *vpp = Some(if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, get)?
+            lookup_dotdot(vdp, cnp, true, get)?
         } else {
             get()?
         });
@@ -379,7 +382,7 @@ pub fn msdosfs_lookup<G: ProcGlue>(
 
         let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
         *vpp = Some(if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, get)?
+            lookup_dotdot(vdp, cnp, true, get)?
         } else {
             get()?
         });
@@ -405,25 +408,10 @@ pub fn msdosfs_lookup<G: ProcGlue>(
     // structure.
     let pdp = vdp;
     if flags & ISDOTDOT != 0 {
-        let _ = vop_unlock(pdp); // race to get the inode
-        cnp.cn_flags |= PDIRUNLOCK;
-        let tdp = match deget(pmp, cluster, blkoff) {
-            Ok(tdp) => tdp,
-            Err(error) => {
-                if vn_lock(pdp, LK_EXCLUSIVE | LK_RETRY).is_ok() {
-                    cnp.cn_flags &= !PDIRUNLOCK;
-                }
-                return Err(error);
-            }
-        };
-        if lockparent && flags & ISLASTCN != 0 {
-            if let Err(error) = vn_lock(pdp, LK_EXCLUSIVE | LK_RETRY) {
-                vput(tdp.detov());
-                return Err(error);
-            }
-            cnp.cn_flags &= !PDIRUNLOCK;
-        }
-        *vpp = Some(tdp.detov());
+        let both = lockparent && flags & ISLASTCN != 0;
+        // race to get the inode
+        let get = || deget(pmp, cluster, blkoff).map(|tdp| tdp.detov());
+        *vpp = Some(lookup_dotdot(vdp, cnp, both, get)?);
     } else if dp.de_StartCluster.get() == scn && isadir {
         vref(vdp); // we want ourself, ie "."
         *vpp = Some(vdp);
@@ -1310,6 +1298,7 @@ mod tests {
         use crate::fs::namei::LOOKUP;
         use crate::fs::testfs::TestGlue;
         use crate::fs::ufs::ffs::testffs::disk;
+        use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, vn_lock};
         use crate::proc::Thread;
         use sysdefs::fs::mount::{MNT_RDONLY, MNT_WAIT};
 

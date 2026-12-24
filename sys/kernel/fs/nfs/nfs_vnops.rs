@@ -87,11 +87,13 @@
 //!   follow NULL (LZ's).
 //! - `nfs_lookitup`'s error path skips the `vput` of a node it never got (a version 3 LOOKUP
 //!   that fails with `*npp == NULL`: the C would `vput(NULL)`), as LZ's.
-//! - `nfs_lookup`'s return when it cannot relock the directory after a name cache hit
-//!   leaves the hit's vnode referenced, as the C's; it is unreachable (`vn_lock` with
-//!   `LK_RETRY` loops until it has the lock, kernel::fs::vnode's `vn_lock`, C
-//!   kern/vfs_vnops.c:599), so it is kept, not fixed. The C's `#if 0` `vprint` in
-//!   `nfs_flush` stays a comment.
+//! - `nfs_lookup` waits for neither the directory nor what it found there with the other held
+//!   ([`lookup_relock`]): after every hit of the name cache, where the C locks the directory
+//!   with the child held, and after a `..` (docs/OPENBSD_BUGS.md, row 1059). A return that
+//!   could not lock the directory again gives the vnode back, where the C's after a hit does
+//!   not. The parent that a rename's target `..` names is waited for with the directory
+//!   unlocked too ([`lookup_dotdot`]; row 1032).
+//! - The C's `#if 0` `vprint` in `nfs_flush` stays a comment.
 //! - `nfs_print` prints under feature `debug` or `diagnostic`; the C's third condition,
 //!   `VFSLCKDEBUG`, has no feature here. The `DIAGNOSTIC` checks and `printf`s are behind
 //!   feature `diagnostic`.
@@ -224,6 +226,7 @@ use crate::fs::cache::{cache_enter, cache_lookup, cache_purge};
 use crate::fs::default;
 use crate::fs::getcwd::M_TEMP;
 use crate::fs::lockf::lf_advlock;
+use crate::fs::lookup::{lookup_dotdot, lookup_relock};
 use crate::fs::mount::Mount;
 use crate::fs::namei::MAXPATHLEN;
 use crate::fs::namei::{
@@ -1202,7 +1205,10 @@ pub fn nfs_lookup<G: ProcGlue>(
     };
     if let Some(hit) = cached {
         if cnp.cn_flags & PDIRUNLOCK != 0 {
-            vn_lock(dvp, LK_EXCLUSIVE | LK_RETRY)?;
+            match hit {
+                Some(vp) => lookup_relock(dvp, vp)?,
+                None => vn_lock(dvp, LK_EXCLUSIVE | LK_RETRY)?,
+            }
             cnp.cn_flags &= !PDIRUNLOCK;
         }
 
@@ -1304,7 +1310,12 @@ pub fn nfs_lookup<G: ProcGlue>(
             if nfs_cmpfh(&np, fh.bytes()) {
                 return Err(Errno::EISDIR);
             }
-            let nnp = nfs_nget(vmount(dvp), fh.bytes())?;
+            let get = || nfs_nget(vmount(dvp), fh.bytes()).map(|n| nfstov(&n));
+            let nnp = vtonfs(if flags & ISDOTDOT != 0 {
+                lookup_dotdot(dvp, cnp, true, get)?
+            } else {
+                get()?
+            });
             let r = postops(&mut x, &nnp);
             newnp = Some(nnp);
             if let Err(e) = r {
@@ -1339,18 +1350,14 @@ pub fn nfs_lookup<G: ProcGlue>(
                 }
             };
             let r = postops(&mut x, &nnp);
+            let newvp = nfstov(&nnp);
             newnp = Some(nnp);
             if let Err(e) = r {
                 break 'nfsmout e.into();
             }
 
             if lockparent && flags & ISLASTCN != 0 {
-                if let Err(e) = vn_lock(dvp, LK_EXCLUSIVE) {
-                    if let Some(n) = newnp.take() {
-                        vput(nfstov(&n));
-                    }
-                    return Err(e);
-                }
+                lookup_relock(dvp, newvp)?;
                 cnp.cn_flags &= !PDIRUNLOCK;
             }
         } else {
@@ -4559,6 +4566,7 @@ mod tests {
     use crate::fs::nfs::nfs_subs::nfs_vfs_init;
     use crate::fs::nfs::nfsproto::{NFDIR, NFLNK, NFREG};
     use crate::fs::nfs::testnfs::{self as tn, Out};
+    use crate::fs::testfs::{lock_pairs, watch_locks};
     use crate::net::mbuf::MBUFPL;
     use sysdefs::net::socket::SOCK_DGRAM;
 
@@ -5598,7 +5606,12 @@ mod tests {
         let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
         let answer = Arc::new(Mutex::new([9u8; 8]));
         let a2 = answer.clone();
-        let p = peer(&nt, move |_, _| {
+        let p = peer(&nt, move |pr, _| {
+            if pr == NFSPROC_ACCESS as u32 {
+                let mut v = post(None);
+                w(&mut v, 0x3f);
+                return (0, v);
+            }
             let mut v = fh3(&*a2.lock().unwrap());
             v.extend(post(Some(fattr3(NFDIR as u32, 0o755, 512, 9, 1000, 1000))));
             v.extend(post(None));
@@ -5612,7 +5625,30 @@ mod tests {
         assert_eq!(parent.vtype(), VDIR);
         assert_eq!(c.cn_flags & PDIRUNLOCK, 0, "the directory locked again");
         assert_ne!(vop_islocked(dvp), 0);
-        vput(parent);
+        let _ = vop_unlock(parent);
+        // The parent has a vnode by now: neither lock is waited for with the other held, the
+        // name found by the server (for a rename's target or not) or in the cache
+        // (docs/OPENBSD_BUGS.md, rows 1032 and 1059).
+        for (op, flags) in [
+            (RENAME, WANTPARENT),
+            (LOOKUP, 0),
+            (LOOKUP, MAKEENTRY),
+            (LOOKUP, MAKEENTRY),
+        ] {
+            watch_locks(&[dvp.addr()]);
+            let mut vpp = None;
+            let mut c = cn(&nt, op, flags | LOCKPARENT | ISLASTCN | ISDOTDOT, b"..");
+            assert_eq!(nfs_lookup(dvp, &mut vpp, &mut c), Ok(()));
+            assert_eq!(lock_pairs(), []);
+            assert!(vpp.is_some_and(|v| ptr::eq(v, parent)));
+            assert_eq!(c.cn_flags & PDIRUNLOCK, 0);
+            assert!(vop_islocked(dvp) != 0 && vop_islocked(parent) != 0);
+            vput(parent);
+        }
+        let mut asked = procs(&p);
+        asked.retain(|&n| n == NFSPROC_LOOKUP as u32);
+        assert_eq!(asked.len(), 4, "the last one from the cache");
+        vrele(parent);
 
         *answer.lock().unwrap() = ROOTFH;
         let mut vpp = None;

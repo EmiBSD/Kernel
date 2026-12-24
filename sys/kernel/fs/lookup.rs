@@ -70,9 +70,10 @@
 //!   relative path) `namei` fails with `ENOENT`, where the C cannot get there (`main`
 //!   panics first when it cannot mount root) (LZ's).
 //! - `KTRACE` is not configured; `NAMEI_DIAGNOSTIC` neither (LZ's).
-//! - [`lookup_dotdot`] is not in the C, whose file systems lock the parent with the directory
-//!   held when a path that ends in `..` is to be removed or renamed (docs/OPENBSD_BUGS.md,
-//!   row 1032).
+//! - [`lookup_dotdot`] and [`lookup_relock`] are not in the C, whose file systems lock the
+//!   parent with the directory held when a path that ends in `..` is to be removed or renamed,
+//!   and which wait for the directory with the parent held after any other lookup of `..` that
+//!   wants both (docs/OPENBSD_BUGS.md, rows 1032 and 1059).
 //! - [`vfs_rename_source`], [`vfs_rename_target`] and [`vfs_rename_target_with`] are not in the
 //!   C: its file systems' renames call `vfs_relookup` themselves and use what `namei` found
 //!   before they slept, or panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016,
@@ -119,7 +120,7 @@ use super::namei::{
     MODMASK, NO_PATHBUF, NOCACHE, NOCROSSMOUNT, Nameidata, NiDirp, PDIRUNLOCK, PathBuf, RDONLY,
     REALPATH, RENAME, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
 };
-use super::subr::{vput, vref, vrele};
+use super::subr::{vput, vrecycle, vref, vrele};
 use super::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
 use super::vnode::{
     LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, VBAD, VDIR, VLNK, VREG, VROOT, Vnode, vn_lock,
@@ -1093,30 +1094,59 @@ pub fn vfs_relookup<G: ProcGlue>(
     Ok(())
 }
 
-/// `get`s, locked, the parent that `..` names in `dvp`, for a lookup that answers with both
-/// locked (the path's last name, to be removed or renamed). A directory above is never waited
-/// for with one below it held, so `dvp`, which is locked, is let go meanwhile; it may be gone
-/// or elsewhere when it is locked again, and what the file system read in it is stale. With an
-/// error, `PDIRUNLOCK` says that `dvp` could not be locked again.
+/// `get`s, locked, the parent that `..` names in `dvp`, which is locked too on return with
+/// `both`. A directory above is never waited for with one below it held, so `dvp`, which is
+/// locked, is let go meanwhile; it may be gone or elsewhere when it is locked again, even above
+/// its parent, and what the file system read in it is stale. An error leaves `dvp` locked;
+/// `PDIRUNLOCK` says when it is not.
 pub(crate) fn lookup_dotdot<G: ProcGlue>(
     dvp: &'static Vnode<G>,
     cnp: &mut Componentname<'_, G>,
+    both: bool,
     get: impl FnOnce() -> Result<&'static Vnode<G>, Errno>,
 ) -> Result<&'static Vnode<G>, Errno> {
     let _ = vop_unlock(dvp);
     cnp.cn_flags |= PDIRUNLOCK;
     let got = get();
-    let retry = if got.is_err() { LK_RETRY } else { 0 };
-    let locked = vn_lock(dvp, LK_EXCLUSIVE | retry);
+    let locked = match got {
+        Ok(_) if !both => return got,
+        Ok(vp) => lookup_relock(dvp, vp),
+        Err(_) => vn_lock(dvp, LK_EXCLUSIVE | LK_RETRY),
+    };
     if locked.is_ok() {
         cnp.cn_flags &= !PDIRUNLOCK;
     }
-    let vp = got?;
-    if let Err(e) = locked {
-        vput(vp);
-        return Err(e);
+    locked.and(got)
+}
+
+/// Locks `dvp`, the directory of a lookup that let go of it to wait for `vp`, which it found
+/// there and has locked: both are locked on return. An error gives `vp` back, unlocked, and
+/// leaves `dvp` unlocked too: `ENOENT` when a forced unmount reclaimed one of them.
+///
+/// Another thread may have moved either while this one waited, so their order is not known and
+/// neither is waited for with the other held: when `dvp` is in use `vp` is let go, each is waited
+/// for alone, and `dvp` is tried again. One that nobody else has locked is had at the first try.
+pub(crate) fn lookup_relock<G: ProcGlue>(
+    dvp: &'static Vnode<G>,
+    vp: &'static Vnode<G>,
+) -> Result<(), Errno> {
+    while vn_lock(dvp, LK_EXCLUSIVE | LK_NOWAIT).is_err() {
+        let _ = vop_unlock(vp);
+        let waited = vn_lock(dvp, LK_EXCLUSIVE).and_then(|()| {
+            let _ = vop_unlock(dvp);
+            vn_lock(vp, LK_EXCLUSIVE)
+        });
+        if let Err(e) = waited {
+            vrele(vp);
+            return Err(e);
+        }
     }
-    Ok(vp)
+    if dvp.vtype() == VBAD || vp.vtype() == VBAD {
+        let _ = vop_unlock(dvp);
+        vput(vp);
+        return Err(Errno::ENOENT);
+    }
+    Ok(())
 }
 
 /// [`vfs_relookup`] of one name of a rename, `dvp` and its child left locked: the child has a

@@ -613,6 +613,12 @@ pub(crate) fn lock_pairs() -> Vec<(usize, usize)> {
     LOCKS.with(|l| core::mem::take(&mut *l.borrow_mut()).pairs)
 }
 
+/// How many pairs [`lock_pairs`] would give now.
+#[cfg(test)]
+fn lock_pairs_seen() -> usize {
+    LOCKS.with(|l| l.borrow().pairs.len())
+}
+
 /// `f` runs whenever this thread is about to wait for a vnode's lock and holds no other, from
 /// [`watch_locks`] to [`lock_pairs`]: what another thread may do there. The locks `f` takes
 /// itself are not recorded and do not call it again.
@@ -2094,7 +2100,8 @@ pub(crate) mod races {
     use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
 
     use super::{
-        TestGlue, another_thread, busy, busy_over, lock_pairs, mount_on, on_lock, up, watch_locks,
+        TestGlue, another_thread, busy, busy_over, lock_pairs, lock_pairs_seen, mount_on, on_lock,
+        up, watch_locks,
     };
     use crate::file::descrip::sys_close;
     use crate::file::uio::{Iovec, Uio, UioRw};
@@ -2163,6 +2170,21 @@ pub(crate) mod races {
                     vrele(vp);
                     Ok(())
                 }
+            }
+        }
+
+        /// Whether one of its paths goes through a `..`.
+        fn goes_up(self) -> bool {
+            let up = |s: &str| s.split('/').any(|c| c == "..");
+            match self {
+                Rename(a, b) | Link(a, b) => up(a) || up(b),
+                Mkdir(s)
+                | Rmdir(s)
+                | Unlink(s)
+                | Create(s)
+                | Chmod(s, _)
+                | Immutable(s)
+                | Busy(s) => up(s),
             }
         }
 
@@ -2307,27 +2329,28 @@ pub(crate) mod races {
                 .is_some_and(|dirs| dirs.iter().any(|&d| below(up, d, dir)))
     }
 
-    /// Whether some state of the tree in `states` has the vnode `held` locked while `wanted` is
-    /// waited for in the order of its file system: a child under its directory, or, with `both`
-    /// directories locked, anything but one above what is held. A vnode that is in no state, as
-    /// the disk's, has no order here.
-    fn in_order(
-        states: &[Parents],
-        root: usize,
-        (held, wanted): (usize, usize),
-        both: bool,
-    ) -> bool {
-        let known = |a: usize| a == root || states.iter().any(|s| s.contains_key(&a));
+    /// Whether the vnode `held` is locked while `wanted` is waited for in the order of its file
+    /// system, by the tree as it was at that moment, `now`: a child under its directory, or, with
+    /// `both` directories locked, anything but one above what is held. A vnode that is not in the
+    /// tree, as the disk's or a removed one, has no order here.
+    fn in_order(now: &Parents, root: usize, (held, wanted): (usize, usize), both: bool) -> bool {
+        let known = |a: usize| a == root || now.contains_key(&a);
         if !known(held) || !known(wanted) {
             return true;
         }
-        states.iter().any(|s| {
-            if both {
-                !below(s, held, wanted)
-            } else {
-                s.get(&wanted).is_some_and(|dirs| dirs.contains(&held))
-            }
-        })
+        if both {
+            !below(now, held, wanted)
+        } else {
+            now.get(&wanted).is_some_and(|dirs| dirs.contains(&held))
+        }
+    }
+
+    /// The vnode of the directory a call finds `path`'s last name in, by address.
+    fn directory(p: P, path: &str) -> Option<usize> {
+        let end = path.rfind('/').unwrap_or(0);
+        let vp = node(p, if end == 0 { "/" } else { &path[..end] }, FOLLOW)?;
+        vrele(vp);
+        Some(vp.addr())
     }
 
     /// What a run left: how each call ended and the tree, each file named by the path it had
@@ -2430,9 +2453,17 @@ pub(crate) mod races {
 
         /// One run: `make` builds the tree; `rename` runs, and each of `other` at the point of
         /// that rename whose number `at` gives (past the last: after it), or at the next one
-        /// where no rename lock is held if it is a rename itself, which would wait for it.
-        /// `by` is the thread that renames.
-        fn run(&self, by: P, make: &[Call], rename: Call, other: &[Call], at: &[usize]) -> Run {
+        /// where no rename lock is held if it is a rename that would wait for it. `by` is the
+        /// thread that renames, with the names of the tree in the name cache but for `cold`.
+        fn run(
+            &self,
+            by: P,
+            make: &[Call],
+            rename: Call,
+            other: &[Call],
+            at: &[usize],
+            cold: bool,
+        ) -> Run {
             let p = self.p;
             let mut kept: Vec<(&'static str, &'static Vnode<TestGlue>)> = Vec::new();
             for c in make {
@@ -2449,11 +2480,13 @@ pub(crate) mod races {
                 parents(p, "", root, &mut up);
                 up
             };
-            let states = Rc::new(RefCell::new(std::vec![now()]));
+            let states = Rc::new(RefCell::new(std::vec![(0, now())]));
             let uses: Vec<u32> = kept.iter().map(|(_, vp)| vp.usecount()).collect();
 
             struct Other {
-                states: Rc<RefCell<Vec<Parents>>>,
+                /// The tree at the start and after each call, with the number of locks the rename
+                /// had waited for by then.
+                states: Rc<RefCell<Vec<(usize, Parents)>>>,
                 point: usize,
                 todo: Vec<(usize, Call)>,
                 done: Vec<String>,
@@ -2463,11 +2496,14 @@ pub(crate) mod races {
                     &mut self,
                     p: P,
                     last: bool,
-                    busy: impl Fn() -> bool,
+                    busy: impl Fn(&str, &str) -> bool,
                     now: impl Fn() -> Parents,
                 ) {
                     while let Some(&(at, call)) = self.todo.first() {
-                        let waits = matches!(call, Rename(..)) && busy();
+                        let waits = match call {
+                            Rename(from, to) => busy(from, to),
+                            _ => false,
+                        };
                         if !last && (at > self.point || waits) {
                             break;
                         }
@@ -2480,7 +2516,9 @@ pub(crate) mod races {
                         self.done.push(result(call, r));
                         // The look would wait for the vnode, and changes nothing.
                         if !matches!(call, Busy(_)) {
-                            self.states.borrow_mut().push(now());
+                            // After the rename: it waits for nothing any more.
+                            let seen = if last { usize::MAX } else { lock_pairs_seen() };
+                            self.states.borrow_mut().push((seen, now()));
                         }
                     }
                     self.point += 1;
@@ -2492,12 +2530,30 @@ pub(crate) mod races {
                 todo: at.iter().copied().zip(other.iter().copied()).collect(),
                 done: Vec::new(),
             }));
-            let (o2, mp) = (Rc::clone(&o), self.mp);
+            // Whether a rename waits for the rename lock: another one has it, and this one moves
+            // a directory to another (with `both`, any file).
+            let (mp, both) = (self.mp, self.both);
+            let waits = move |from: &str, to: &str| {
+                vfs_rename_busy(mp)
+                    && directory(p, from) != directory(p, to)
+                    && (both
+                        || node(p, from, NOFOLLOW).is_some_and(|vp| {
+                            vrele(vp);
+                            vp.vtype() == VDIR
+                        }))
+            };
+            let o2 = Rc::clone(&o);
             let mut rounds = 0;
+            if cold {
+                cache_purge(root);
+                for (_, vp) in &before.paths {
+                    cache_purge(vp);
+                }
+            }
             watch_locks(&[]);
             on_lock(move || {
                 TestGlue::set_curproc(Some(p));
-                o2.borrow_mut().go(p, false, || vfs_rename_busy(mp), now);
+                o2.borrow_mut().go(p, false, waits, now);
                 TestGlue::set_curproc(Some(by));
             });
             TestGlue::set_curproc(Some(by));
@@ -2519,12 +2575,13 @@ pub(crate) mod races {
             assert!(!vfs_rename_busy(self.mp), "the rename lock was left held");
             let mut o = o.borrow_mut();
             let points = o.point;
-            o.go(p, true, || false, now);
+            o.go(p, true, |_, _| false, now);
             busy_over();
 
             let after = self.tree();
-            states.borrow_mut().push(now());
-            for &(held, wanted) in &pairs {
+            let states = states.borrow();
+            for (i, &(held, wanted)) in pairs.iter().enumerate() {
+                let then = states.iter().rfind(|(seen, _)| *seen <= i).unwrap();
                 let name = |a: usize| {
                     let all = before.paths.iter().chain(&after.paths);
                     all.clone()
@@ -2532,7 +2589,7 @@ pub(crate) mod races {
                         .map_or("?", |(path, _)| path.as_str())
                 };
                 assert!(
-                    in_order(&states.borrow(), root.addr(), (held, wanted), self.both),
+                    in_order(&then.1, root.addr(), (held, wanted), self.both),
                     "{rename:?} holds {} and waits for {} ({other:?} at {at:?})",
                     name(held),
                     name(wanted)
@@ -2583,18 +2640,25 @@ pub(crate) mod races {
 
         /// Every way `rename` and the calls of `other`, made at any of its points, may end.
         fn outcomes(&self, by: P, make: &[Call], rename: Call, other: &[Call]) -> BTreeSet<String> {
-            let points = self.run(by, make, rename, &[], &[]).points;
             let mut all = BTreeSet::new();
-            let mut at = std::vec![0; other.len()];
-            loop {
-                all.insert(self.run(by, make, rename, other, &at).outcome);
-                // The next non-decreasing choice of points.
-                let Some(i) = at.iter().rposition(|&a| a < points) else {
-                    return all;
-                };
-                let next = at[i] + 1;
-                at[i..].fill(next);
+            // A `..` is found by the name cache or by the file system, each with locks of its own.
+            for cold in [false] {
+                if cold && !rename.goes_up() {
+                    break;
+                }
+                let points = self.run(by, make, rename, &[], &[], cold).points;
+                let mut at = std::vec![0; other.len()];
+                loop {
+                    all.insert(self.run(by, make, rename, other, &at, cold).outcome);
+                    // The next non-decreasing choice of points.
+                    let Some(i) = at.iter().rposition(|&a| a < points) else {
+                        break;
+                    };
+                    let next = at[i] + 1;
+                    at[i..].fill(next);
+                }
             }
+            all
         }
     }
 
@@ -2767,6 +2831,29 @@ pub(crate) mod races {
             other: &[Rename("/d/e", "/x")],
             ends: &["ENOENT ok: d=d x=d/e", "refused ok: d=d x=d/e"],
         },
+        // The parent is below the directory by then (row 1059).
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Rename("/d/e/..", "/y"),
+            other: &[Rename("/d/e", "/x"), Rename("/d", "/x/d")],
+            ends: &["EINVAL ok ok: x/d=d x=d/e", "ENOENT ok ok: x/d=d x=d/e"],
+        },
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/d"), Mkdir("/d/e")],
+            rename: Rename("/a", "/d/e/.."),
+            other: &[Rename("/d/e", "/x"), Rename("/d", "/x/d")],
+            ends: &[
+                "EINVAL ok ok: a=a x/d=d x=d/e",
+                "ENOENT ok ok: a=a x/d=d x=d/e",
+            ],
+        },
+        // The same for a name to make, whose `..` is there already (row 1059).
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Mkdir("/d/e/.."),
+            other: &[Rename("/d/e", "/x"), Rename("/d", "/x/d")],
+            ends: &["EEXIST ok ok: x/d=d x=d/e", "ENOENT ok ok: x/d=d x=d/e"],
+        },
         // The same on the way to a name: the parent has no name left, but its number is not free
         // while someone (here the test) has it.
         Case {
@@ -2864,7 +2951,7 @@ pub(crate) mod races {
     /// for with another held ([`World::run`]'s check of the order).
     pub(crate) fn check_busy(w: &World) {
         let make = &[Mkdir("/d"), Mkdir("/d/a"), Create("/d/f"), Mkdir("/e")];
-        for (rename, held, end) in [
+        let cases = [
             (
                 Rename("/d/a", "/e/a"),
                 "/d",
@@ -2880,12 +2967,24 @@ pub(crate) mod races {
                 "/d",
                 "ok ok: d/a=d/a d=d e/f=d/f e=e",
             ),
-        ] {
-            let quiet = w.run(w.p, make, rename, &[], &[]).points;
+            // The directory whose `..` is wanted, once the parent is locked.
+            (
+                Rmdir("/d/a/.."),
+                "/d/a",
+                "refused ok: d/a=d/a d/f=d/f d=d e=e",
+            ),
+            (
+                Mkdir("/d/a/.."),
+                "/d/a",
+                "EEXIST ok: d/a=d/a d/f=d/f d=d e=e",
+            ),
+        ];
+        for ((rename, held, end), cold) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+            let quiet = w.run(w.p, make, rename, &[], &[], cold).points;
             let mut most = quiet;
             // Every point of the rename: past the last one the paths are others.
             for at in 0..quiet {
-                let r = w.run(w.p, make, rename, &[Busy(held)], &[at]);
+                let r = w.run(w.p, make, rename, &[Busy(held)], &[at], cold);
                 assert_eq!(r.outcome, end, "{rename:?} with {held} in use at {at}");
                 most = most.max(r.points);
             }

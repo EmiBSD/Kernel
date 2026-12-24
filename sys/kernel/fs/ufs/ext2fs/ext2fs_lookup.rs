@@ -117,7 +117,10 @@
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_dotdot`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
-//!   (docs/OPENBSD_BUGS.md, row 1032).
+//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   with the name, neither is waited for with the other held
+//!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
+//!   the parent held, and a rename may have put the first above the second (row 1059).
 //!
 //! ## Redesign
 //! - N5.6c2: LZ's functions over `bsd`'s `VopLookupArgs`/`VopReaddirArgs`, lent buffers
@@ -169,8 +172,8 @@ use crate::fs::ufs::ufs::dinode::{ISVTX, ROOTINO, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, vtoi};
 use crate::fs::ufs::ufs::ufs_lookup::{DIRCHK, ufs_dirbad, vmount};
 use crate::fs::ufs::ufs::ufs_vnops::ucred;
-use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, LK_RETRY, VDIR, VEXEC, VWRITE};
-use crate::fs::vnode::{Vnode, vn_lock};
+use crate::fs::vnode::Vnode;
+use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, VDIR, VEXEC, VWRITE};
 use crate::fs::vnops::{RdwrBuf, vn_rdwr};
 use crate::fs::vops::vop_write;
 use crate::fs::vops::{Cred, IoBuf, VFS_VGET, vop_access, vop_bwrite, vop_read, vop_unlock};
@@ -575,7 +578,7 @@ pub fn ext2fs_lookup<G: ProcGlue>(
         }
         let ino = u64::from(dp.i_ino.get());
         let tdp = if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, || VFS_VGET(vmount(vdp), ino))?
+            lookup_dotdot(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
         } else {
             VFS_VGET(vmount(vdp), ino)?
         };
@@ -602,7 +605,7 @@ pub fn ext2fs_lookup<G: ProcGlue>(
         }
         let ino = u64::from(dp.i_ino.get());
         let tdp = if flags & ISDOTDOT != 0 {
-            lookup_dotdot(vdp, cnp, || VFS_VGET(vmount(vdp), ino))?
+            lookup_dotdot(vdp, cnp, true, || VFS_VGET(vmount(vdp), ino))?
         } else {
             VFS_VGET(vmount(vdp), ino)?
         };
@@ -629,24 +632,10 @@ pub fn ext2fs_lookup<G: ProcGlue>(
     // hard links other than ".." that point backwards in the directory structure.
     let pdp = vdp;
     if flags & ISDOTDOT != 0 {
-        let _ = vop_unlock(pdp); // race to get the inode
-        cnp.cn_flags |= PDIRUNLOCK;
-        let tdp = match VFS_VGET(vmount(vdp), u64::from(dp.i_ino.get())) {
-            Ok(tdp) => tdp,
-            Err(e) => {
-                if vn_lock(pdp, LK_EXCLUSIVE | LK_RETRY).is_ok() {
-                    cnp.cn_flags &= !PDIRUNLOCK;
-                }
-                return Err(e);
-            }
-        };
-        if lockparent && flags & ISLASTCN != 0 {
-            if let Err(e) = vn_lock(pdp, LK_EXCLUSIVE) {
-                vput(tdp);
-                return Err(e);
-            }
-            cnp.cn_flags &= !PDIRUNLOCK;
-        }
+        let ino = u64::from(dp.i_ino.get());
+        let both = lockparent && flags & ISLASTCN != 0;
+        // race to get the inode
+        let tdp = lookup_dotdot(vdp, cnp, both, || VFS_VGET(vmount(vdp), ino))?;
         *vpp = Some(tdp);
     } else if dp.i_number == dp.i_ino.get() {
         vref(vdp); // we want ourself, ie "."
