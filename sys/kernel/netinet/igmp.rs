@@ -142,6 +142,9 @@
 //!   the protocol table moves (N6.4c2's `Protocol::input`; N6.4a's R8).
 //! - `igmp_sendpkt` zeroes the IP header fields the C leaves to `ip_output` (version, header
 //!   length, identification, TTL, checksum), which `ip_output` then fills (LZ's).
+//! - Kept as the C: [`rti_fill`] may wait for memory with the exclusive net lock held, which a
+//!   join no longer does elsewhere (docs/OPENBSD_BUGS.md, row 1011). It makes one record per
+//!   interface, once, of a type no user can fill.
 //!
 //! ## Redesign
 //! - `rti_head` (a `LIST` of `malloc(M_MRTABLE)`'d records) -> the chain of `MBox`es that

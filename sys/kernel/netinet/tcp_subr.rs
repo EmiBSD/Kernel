@@ -136,6 +136,8 @@
 //!   `Tdb` (N8.6b1). The key of a TCP MD5 SA is wiped and freed with
 //!   the SA, where the C, whose `tcp_signature_tdb_init` sets no `tdb_xform`, never calls the
 //!   transform's `xf_zeroize` (`docs/OPENBSD_BUGS.md`, 584).
+//! - While the socket's user is over their share of the mbuf memory `tcp_respond` offers what
+//!   [`tcp_rcv_little`] says (docs/OPENBSD_BUGS.md, row 1014).
 //!
 //! ## Redesign
 //! - N6.6a2: the kernel's TCP is built beside `bsd`'s, unregistered until N6.6a5 (D-2):
@@ -456,6 +458,15 @@ pub(crate) fn put_hdr<T: sysdefs::base::pod::AbiPod>(d: &mut [u8], off: usize, v
     }
 }
 
+/// The window a connection with an empty receive buffer keeps when its user is over their share
+/// of the mbuf memory (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014): three segments of
+/// `maxseg` bytes. The peer sends at least two of them, after the window scale has rounded the
+/// window down, and two are what `tcp_output` announces at once when the reader has read them:
+/// so the data goes on at the reader's pace, with no timer in it.
+pub(crate) fn tcp_rcv_little(maxseg: u16) -> i64 {
+    3 * i64::from(maxseg)
+}
+
 /// `tcp_respond`: send a single message to the TCP at address specified by the given TCP/IP
 /// header. If `th0` is `None`, then we make a copy of the tcpiphdr at `template` and send
 /// directly to the addressed host. This is used to force keep alive messages out using the
@@ -483,7 +494,7 @@ pub fn tcp_respond<G: ProcGlue>(
     // af on wire
     let af = match tp {
         Some(tp) => {
-            win = tp.so.so_rcv.sbspace();
+            win = tp.so.so_rcv.rcv_window(tcp_rcv_little(tp.st.t_maxseg));
             // If this is called with an unconnected socket/tp/pcb (tp->pf is 0), we lose.
             tp.st.pf
         }
@@ -1739,7 +1750,7 @@ pub(crate) mod testtcp {
     /// A socket of `proto` with `tcp_attach` done (its buffers 16 KB each, its pcb and
     /// control block made), unbound.
     pub(crate) fn socket(proto: &'static dyn crate::net::proto::Protocol<G>) -> SocketRef<G> {
-        let so = crate::net::socket::soalloc(
+        let so = crate::net::socket::soalloc_for(
             proto,
             M_WAIT,
             crate::net::socket::SoInit {
@@ -1754,6 +1765,7 @@ pub(crate) mod testtcp {
                 rgid: 0,
                 cpid: 1,
             },
+            testinet::counted(),
         )
         .expect("a socket");
         crate::net::socket::soreserve(&so, 16384, 16384).expect("the buffers");
@@ -2528,6 +2540,29 @@ mod tests {
         assert_eq!(&p[40..44], &htonl(TCPOPT_TSTAMP_HDR).to_ne_bytes());
         assert_eq!(&p[44..48], &105u32.to_be_bytes());
         assert_eq!(&p[48..52], &0x1122_3344u32.to_be_bytes());
+        testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn a_reply_offers_a_little_window_while_the_user_is_over_their_share() {
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_040;
+        testinet::count_sockets_for(crate::proc::uid_counts::<testinet::G>(uid));
+        let (so, inp, d) = testtcp::estab(b"tcrw", 94);
+        testinet::count_sockets_for(None);
+        let window = || {
+            testtcp::with_tp(&inp, |tp| {
+                let t = std::vec::Vec::from(tp.st.t_template.as_ref().expect("made").data());
+                tcp_respond(Some(&tp), &t, None, 77, 66, 0, 0, 100, tp.net);
+                ((), None)
+            });
+            let p = d.last.lock().expect("the capture").clone();
+            let th: Tcphdr = pod::at(&p, 20).expect("the header");
+            u16::from_be(th.th_win)
+        };
+        assert_eq!(window(), 16384);
+        assert_eq!(testinet::at_share(uid, true, |_| window()), 3 * 1460);
+        assert_eq!(testinet::at_share(uid, false, |_| window()), 16384);
         testtcp::close(so, inp);
     }
 

@@ -5975,6 +5975,19 @@ pub(crate) mod tests {
         d.fail.store(false, Ordering::Relaxed);
     }
 
+    /// `f` with no cloner registered, whichever the process's earlier tests registered: under
+    /// the memory's lock, which every test that registers or looks for one holds.
+    fn without_cloners<R>(f: impl FnOnce() -> R) -> R {
+        struct Back(i32);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                IF_CLONERS_COUNT.store(self.0, Ordering::Release);
+            }
+        }
+        let _back = Back(IF_CLONERS_COUNT.swap(0, Ordering::AcqRel));
+        f()
+    }
+
     #[test]
     fn each_set_request_checks_its_value_as_the_c_does() {
         let (_g, p) = ioctl_setup();
@@ -6049,11 +6062,12 @@ pub(crate) mod tests {
         assert_eq!(af(SIOCIFAFATTACH, AF_INET6), Err(Errno::EINVAL));
         assert_eq!(af(SIOCIFAFATTACH, AF_LINK), Err(Errno::EAFNOSUPPORT));
 
-        // Routing domain 1: its table is made, but not its loopback lo1 (no lo(4) cloner
-        // here), so if_createrdomain answers ENXIO, the C's.
+        // Routing domain 1: its table is made, but not its loopback lo1 (no lo(4) cloner), so
+        // if_createrdomain answers ENXIO, the C's.
         let mut ifr: Ifreq = named(b"tva0");
         ifr.set_ifr_rdomainid(1);
-        assert_eq!(ioctl(p, SIOCSIFRDOMAIN, &mut ifr), Err(Errno::ENXIO));
+        let moved = without_cloners(|| ioctl(p, SIOCSIFRDOMAIN, &mut ifr));
+        assert_eq!(moved, Err(Errno::ENXIO));
         assert!(crate::net::rtable::rtable_exists(1));
 
         // A request no protocol answers goes to the driver (the UNIX domain's socket has no

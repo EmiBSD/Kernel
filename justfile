@@ -196,7 +196,7 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-pfstress smoke-ipcomp smoke-https smoke-tcp " + \
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
-    "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
+    "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-limits smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
@@ -3502,6 +3502,28 @@ thrsleep_steps := disk_login + " " + \
     "--expect 'thrtest: forkdrop met ok' --expect 'thrtest: forkdrop 100 rounds ok' --expect 'thrtest: execdrop met ok' --expect 'thrtest: execdrop 100 rounds ok' " + \
     "--expect 'thrtest: execpledge met ok' --expect 'thrtest: execpledge 100 rounds ok' --expect 'thrtest: all ok' " + \
     "--expect 'thrtest-done-42' --reject 'Bad system call' --reject ' FAILED: '"
+
+# What one user may take of the kernel's memory (docs/OPENBSD_BUGS.md, rows 1012 and 1014).
+# tools/limits, run by root, forks children of an ordinary user id: one makes knotes until
+# kevent(2) answers ENOMEM at 16 for each of kern.maxfiles (a tracked fork there gives
+# NOTE_TRACKERR), another writes socketpairs until ENOBUFS at half of the mbuf memory, and a
+# third streams to a listener of another user until the same, at no cost to that user; while
+# each is at its limit root and another user still make a knote and pass data, and afterwards so
+# does the first user. kern.maxfiles is lowered first: 16,000 knotes, not 112,480. Row 1011 (the
+# multicast options) has host tests alone: minutes of joins. MP, `{{smp}}`. Part of `smoke`.
+smoke-limits: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+    @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/limits" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/limits" } else { "" } }} || \
+        { echo "smoke-limits: no limits in target/userland; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 400 --expect-ramdisk --until-seen {{limits_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 --expect-root --until-seen {{limits_steps}}
+
+# `smoke-limits`'s session.
+limits_steps := disk_login + " " + \
+    "--send-after '# ' --send 'sysctl kern.maxfiles=1000 && limits && echo limits-done-$((40+2))\\n' " + \
+    "--expect 'limits: knotes ENOMEM past 16 per file ok' " + \
+    "--expect 'limits: sockets ENOBUFS past half the mbufs ok' " + \
+    "--expect 'limits: streams counted for who sends ok' --expect 'limits: ok' " + \
+    "--expect 'limits-done-42' --reject 'limits: FAILED'"
 
 # M10d: NTFS, read-only, amd64 only (OpenBSD builds ntfs and mount_ntfs(8) for alpha, amd64 and
 # i386). The ramdisk's /root/images/ntfs.img (an NTFS volume made on this machine by

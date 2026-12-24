@@ -159,8 +159,17 @@
 //! - `accept(2)` finding its socket gone from the queue it peeked retries where the C's
 //!   `soqremque` failure is `panic("accept")` (the queue's mutex is not the socket lock the
 //!   C's peek held).
-//! - `sockpl`'s item is the socket's Rust layout (984 bytes with the pool's header, larger
-//!   than the C's `struct socket`): the counted item's header, the two
+//! - `sosend` answers `ENOBUFS` at once, never a sleep, when the user whose socket it is holds
+//!   more than their share of the mbuf memory (docs/OPENBSD_BUGS.md, row 1014; the counting is
+//!   the buffers', `kernel::net::sockbuf`); a write of which a part is already sent ends there
+//!   with that part. The mbufs of a write are counted before `m_getuio` allocates them, so many
+//!   threads at once pass the share by one write and not by one each. The name and the control
+//!   data (`sockargs`, a cluster each at most) are not counted. A socket a user asks for
+//!   (`socket(2)`, `socketpair(2)`, `ypconnect(2)`, [`socreate_for`]) and those a listener of
+//!   theirs makes are counted for their real user id; root's and the kernel's own
+//!   ([`socreate`]) for nobody.
+//! - `sockpl`'s item is the socket's Rust layout (1,120 bytes measured on the host, with
+//!   the pool's header; larger than the C's `struct socket`): the counted item's header, the two
 //!   buffers' owned records and atomics, the queue's mutex and pinned lists. `vmstat -m`
 //!   shows that size under the C's pool name; the row and the name stay (the coordinator's
 //!   decision of 2026-11-08, item 16: pool item sizes are a diagnostic-only detail; the
@@ -261,6 +270,7 @@ use core::sync::atomic::{
 
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::pinlist::{PinEntry, PinList};
+use hal::mem::malloc::MArc;
 use hal::mem::pool::{AnyArc, PoolArc, PoolBox, PoolHome};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::netlock::{NETLOCK, NetHeld};
@@ -281,7 +291,7 @@ use crate::net::sockbuf::{
     SB_SPLICE, SB_UPCALL, SS_CANTRCVMORE, SS_CANTSENDMORE, SS_ISCONNECTED, SS_ISCONNECTING,
     SS_ISDISCONNECTED, SS_ISDISCONNECTING, SS_NOFDREF, Sockbuf,
 };
-use crate::proc::{ProcGlue, Thread};
+use crate::proc::{ProcGlue, Thread, UidCounts};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_copy, sigio_free, sigio_init};
 use crate::time::clock::Timeval;
 use crate::time::timeout::Timeout;
@@ -498,7 +508,7 @@ pub struct SoInit {
 
 impl<G: ProcGlue> Socket<G> {
     /// A new socket of protocol `prp` as `soalloc` and its caller's assignments leave it.
-    fn new(prp: &'static dyn Protocol<G>, init: SoInit) -> Self {
+    fn new(prp: &'static dyn Protocol<G>, init: SoInit, uidc: Option<MArc<UidCounts>>) -> Self {
         Self {
             home: PoolHome::new(),
             proto: prp,
@@ -539,8 +549,8 @@ impl<G: ProcGlue> Socket<G> {
             sp: OnceStatic::new(),
             upcall_kind: AtomicU8::new(0),
             upcall_arg: ReadMostly::new(None),
-            so_rcv: Sockbuf::new(),
-            so_snd: Sockbuf::new(),
+            so_rcv: Sockbuf::counted_for(uidc.clone()),
+            so_snd: Sockbuf::counted_for(uidc),
         }
     }
 
@@ -1343,11 +1353,22 @@ pub fn sosleep_nsec<I: ?Sized>(
 }
 
 /// `soalloc(prp, wait)`: a socket of protocol `prp` with its locks and lists made, one
-/// handle and the parked existence reference, or `None` when the pool is empty.
+/// handle and the parked existence reference, or `None` when the pool is empty. Counted for
+/// nobody.
 pub fn soalloc<G: ProcGlue>(
     prp: &'static dyn Protocol<G>,
     wait: i32,
     init: SoInit,
+) -> Option<SocketRef<G>> {
+    soalloc_for(prp, wait, init, None)
+}
+
+/// [`soalloc`] of a socket whose buffers are counted for a user, if one is given (row 1014).
+pub(crate) fn soalloc_for<G: ProcGlue>(
+    prp: &'static dyn Protocol<G>,
+    wait: i32,
+    init: SoInit,
+    uidc: Option<MArc<UidCounts>>,
 ) -> Option<SocketRef<G>> {
     let flags = if wait == crate::net::mbuf::M_WAIT {
         hal::mem::pool::PR_WAITOK
@@ -1356,7 +1377,7 @@ pub fn soalloc<G: ProcGlue>(
     };
     let so = net::<G>()
         .sockpl
-        .get_homed(flags, || Socket::new(prp, init))?;
+        .get_homed(flags, || Socket::new(prp, init, uidc))?;
     // WITNESS: not configured.
     sigio_init(&so.sigio);
     // The existence reference, which `sofree` adopts.
@@ -1571,7 +1592,7 @@ pub fn sonewconn<G: ProcGlue>(
             return None;
         }
     }
-    let so = soalloc(
+    let so = soalloc_for(
         head.proto,
         wait,
         SoInit {
@@ -1586,6 +1607,8 @@ pub fn sonewconn<G: ProcGlue>(
             rgid: head.rgid,
             cpid: head.cpid,
         },
+        // What arrives before accept(2) is the listener's user's.
+        head.so_rcv.counted().cloned(),
     )?;
 
     // Lock order will be `head' -> `so' while these sockets are linked. An internet
@@ -1682,12 +1705,25 @@ pub fn soreserve<G: ProcGlue>(so: &Socket<G>, sndcc: u64, rcvcc: u64) -> Result<
 
 /// `socreate(dom, aso, type, proto)`: a new socket of domain `dom`, type `type_` and protocol
 /// `proto` (0: the domain's first of that type), attached to its protocol, for the thread
-/// `p`.
+/// `p`. The kernel's own, whichever thread asks for it (nfs, wg(4), pflow(4)): counted for
+/// nobody, so it never sees the `ENOBUFS` of [`Sockbuf::over_share`].
 pub fn socreate<G: ProcGlue>(
     p: &Thread<G>,
     dom: i32,
     type_: i32,
     proto: i32,
+) -> Result<SocketRef<G>, Errno> {
+    socreate_for(p, dom, type_, proto, None)
+}
+
+/// [`socreate`] of a socket for userland, whose buffers are counted for the user who asks for
+/// it (`crate::proc::uid_counts` of the thread's real user id; row 1014).
+pub fn socreate_for<G: ProcGlue>(
+    p: &Thread<G>,
+    dom: i32,
+    type_: i32,
+    proto: i32,
+    uidc: Option<MArc<UidCounts>>,
 ) -> Result<SocketRef<G>, Errno> {
     let prp = if proto != 0 {
         crate::net::domain::pffindproto::<G>(dom, proto, type_)
@@ -1706,7 +1742,7 @@ pub fn socreate<G: ProcGlue>(
     } else {
         0
     };
-    let Some(so) = soalloc(
+    let Some(so) = soalloc_for(
         prp,
         crate::net::mbuf::M_WAIT,
         SoInit {
@@ -1721,6 +1757,7 @@ pub fn socreate<G: ProcGlue>(
             rgid: cred.cr_rgid.get(),
             cpid: p.process().ps_pid,
         },
+        uidc,
     ) else {
         return Err(Errno::ENOBUFS);
     };
@@ -2227,6 +2264,7 @@ fn sosend_top<G: ProcGlue>(
     use sysdefs::net::socket::{AF_UNIX, MSG_DONTWAIT, MSG_EOR, MSG_OOB, SCM_RIGHTS, SO_ZEROIZE};
 
     let mut clen: i64 = 0;
+    let mut sent = false;
     let atomic = sosendallatonce(so) || top.is_some();
 
     let mut resid: usize = match &uio {
@@ -2294,6 +2332,11 @@ fn sosend_top<G: ProcGlue>(
                 } else if clen > hiwat || (atomic && resid as i64 > hiwat - clen) {
                     break 'release Err(Errno::EMSGSIZE);
                 }
+                // The user has their share of the mbufs (row 1014): no wait, which nothing
+                // would end. What is sent of a longer write stays its answer.
+                if so.so_snd.over_share() {
+                    break 'release if sent { Ok(()) } else { Err(Errno::ENOBUFS) };
+                }
                 if space < clen
                     || (space - clen < resid as i64 && (atomic || space < so.so_snd.lowat()))
                 {
@@ -2320,6 +2363,11 @@ fn sosend_top<G: ProcGlue>(
                             }
                         }
                         Some(uio) => {
+                            // The mbufs are the user's before they are had: a thread may
+                            // stay long in m_getuio (row 1014).
+                            if !g.reserve(getuio_mbcnt(space, resid)) {
+                                break 'release if sent { Ok(()) } else { Err(Errno::ENOBUFS) };
+                            }
                             drop(g);
                             let chain = m_getuio(atomic, space, uio);
                             g = so.so_snd.lock();
@@ -2354,10 +2402,12 @@ fn sosend_top<G: ProcGlue>(
                         }
                     };
                     g = so.so_snd.lock();
+                    g.release_reserved();
                     clen = 0;
                     if let Err(e) = error {
                         break 'release Err(e);
                     }
+                    sent = true;
                     if !(resid != 0 && space > 0) {
                         break;
                     }
@@ -2369,6 +2419,7 @@ fn sosend_top<G: ProcGlue>(
             Ok(())
         };
         // release:
+        g.release_reserved();
         g.clear_state(crate::net::sockbuf::SS_ISSENDING);
         drop(g);
         drop(sbl);
@@ -2376,6 +2427,26 @@ fn sosend_top<G: ProcGlue>(
         // with `control`.
         return error;
     }
+}
+
+/// The bytes of mbufs (`sb_mbcnt`'s kind) [`m_getuio`] takes for `resid` bytes with room for
+/// `space`: full clusters of the largest size and one for the rest. Without a large cluster it
+/// takes smaller ones, up to a seventh more, which the append counts.
+fn getuio_mbcnt(space: i64, resid: usize) -> i64 {
+    use crate::net::mbuf::{MAXMCLBYTES, MCL_ITEM, MHLEN, MINCLSIZE, MSIZE, m_clpool};
+
+    let len = resid.min(space.max(0) as usize);
+    let (full, rest) = (len / MAXMCLBYTES, len % MAXMCLBYTES);
+    let rest = if rest >= MINCLSIZE {
+        MSIZE + m_clpool(rest as u32).map_or(MAXMCLBYTES, |i| MCL_ITEM[i] as usize)
+    } else if rest > MHLEN {
+        2 * MSIZE
+    } else if rest > 0 || full == 0 {
+        MSIZE
+    } else {
+        0
+    };
+    (full * (MSIZE + MAXMCLBYTES) + rest) as i64
 }
 
 /// `m_getuio(mp, atomic, space, uio)`: copies at most `space` bytes of `uio` into a new
@@ -4410,6 +4481,63 @@ mod tests {
     /// The items `sockpl` lends now.
     fn nout() -> u64 {
         net::<Procs>().sockpl.nout()
+    }
+
+    #[test]
+    fn what_a_write_takes_is_known_before() {
+        use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+        use crate::net::mbuf::{MAXMCLBYTES, MHLEN, MINCLSIZE, MLEN};
+        use crate::testutil::USER_BASE;
+        let _g = net_setup();
+        let sizes = [
+            0,
+            1,
+            MHLEN,
+            MHLEN + 1,
+            MLEN,
+            MINCLSIZE - 1,
+            MINCLSIZE,
+            2048,
+            2049,
+            4096,
+            9000,
+            MAXMCLBYTES - 1,
+            MAXMCLBYTES,
+            MAXMCLBYTES + 1,
+            MAXMCLBYTES + MLEN,
+            MAXMCLBYTES + MINCLSIZE - 1,
+            2 * MAXMCLBYTES,
+            2 * MAXMCLBYTES + 10_000,
+        ];
+        for len in sizes {
+            for space in [len, len / 2, len + 1000] {
+                if space == 0 {
+                    continue;
+                }
+                let mut iov = [Iovec {
+                    iov_base: USER_BASE as *mut core::ffi::c_void,
+                    iov_len: len,
+                }];
+                let mut uio = Uio::<Procs> {
+                    uio_iov: &mut iov,
+                    uio_offset: 0,
+                    uio_resid: len,
+                    uio_segflg: UioSeg::UIO_USERSPACE,
+                    uio_rw: UioRw::UIO_WRITE,
+                    uio_procp: None,
+                };
+                let want = getuio_mbcnt(space as i64, len);
+                let m = m_getuio(false, space as i64, &mut uio).expect("a chain");
+                let took: u64 = core::iter::successors(Some(&*m), |m| m.m_next.get())
+                    .map(crate::net::sockbuf::mbcnt)
+                    .sum();
+                // A short rest after a full cluster may fit one mbuf where two are counted.
+                let spare = want - took as i64;
+                let slack =
+                    i64::from(space.min(len) > MAXMCLBYTES) * crate::net::mbuf::MSIZE as i64;
+                assert!((0..=slack).contains(&spare), "{len} in {space}: {spare}");
+            }
+        }
     }
 
     #[test]

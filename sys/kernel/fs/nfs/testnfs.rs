@@ -65,7 +65,7 @@ use crate::fs::vnode::{VT_NFS, Vnode};
 use crate::fs::vops::{Cred, Nd, Vfs, Vnops};
 use crate::net::domain::{Domain, domains_set, soinit};
 use crate::net::if_var::Ifnet;
-use crate::net::ifq::ifiq_test_take;
+use crate::net::ifq::{Ifiqueue, ifiq_test_take};
 use crate::net::mbuf::{
     M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_WAIT, MHLEN, MT_DATA,
     MbufBox, m_copydata, m_gethdr, ml_dequeue,
@@ -583,17 +583,42 @@ pub fn name(addr: &SockaddrIn) -> MbufBox {
     m
 }
 
+/// The input queues of `lo`. A packet of a connection is on the one its flow gives, which is not
+/// always the first once a test of the process has drawn the flow hash's key
+/// (`testutil::stoeplitz_key`).
+fn queues(lo: &'static Ifnet) -> impl Iterator<Item = &'static Ifiqueue> {
+    (0..lo.if_niqs()).map(|i| lo.ifiq(i))
+}
+
 /// The softnet's work by hand: every packet `lo0` queued for input given to its transport,
 /// under the net lock's shared holding (`ip_deliver`'s).
 pub fn pump(lo: &'static Ifnet) {
-    let mut ml = ifiq_test_take(lo.if_rcv());
+    for q in queues(lo) {
+        pump_queue(q);
+    }
+}
+
+/// [`pump`] until nothing is queued: both ends of a connection have said all they have to.
+/// No timer runs.
+#[cfg(test)]
+pub(crate) fn settle(lo: &'static Ifnet) {
+    while queues(lo).any(|q| crate::net::ifq::ifiq_len(q) != 0) {
+        pump(lo);
+    }
+}
+
+/// [`pump`] of one queue.
+fn pump_queue(q: &Ifiqueue) {
+    let mut ml = ifiq_test_take(q);
     while let Some(m) = ml_dequeue(&mut ml) {
         let mut h = [0u8; 20];
         m_copydata(&m, 0, &mut h);
         let mut off = i32::from(h[0] & 0x0f) * 4;
-        // `if_input_local`'s step for a looped packet: a checksum left to the interface is
-        // good on input.
+        // `if_input_local`'s steps for a looped packet: it names its sender's pcb no more (one
+        // unread at each end would keep both sockets for ever), and a checksum left to the
+        // interface is good on input.
         let ph = m.m_pkthdr();
+        drop(ph.pf.take_inp());
         let out = ph.csum_flags.get();
         if out & M_UDP_CSUM_OUT != 0 {
             ph.csum_flags.set(ph.csum_flags.get() | M_UDP_CSUM_IN_OK);
@@ -650,7 +675,7 @@ fn recv_dgram(so: &SocketRef<G>) -> Option<(MbufBox, Vec<u8>)> {
 }
 
 /// The stream bytes waiting on `so`, without waiting.
-fn recv_stream(so: &SocketRef<G>) -> Option<Vec<u8>> {
+pub(crate) fn recv_stream(so: &SocketRef<G>) -> Option<Vec<u8>> {
     let mut uio = super::nfs_socket::count_uio::<G>(1 << 20, None);
     let (mut m, mut flags) = (None, MSG_DONTWAIT);
     soreceive(so, None, &mut uio, Some(&mut m), None, Some(&mut flags), 0).ok()?;
@@ -659,7 +684,7 @@ fn recv_stream(so: &SocketRef<G>) -> Option<Vec<u8>> {
 
 /// A connection the listener `so` completed, taken off its queue and accepted (`sys_accept`'s
 /// `soqremque` and `soaccept`).
-fn accept(so: &SocketRef<G>) -> Option<SocketRef<G>> {
+pub(crate) fn accept(so: &SocketRef<G>) -> Option<SocketRef<G>> {
     let c = so.queued_first()?;
     drop(crate::net::socket::soqremque(
         &c,
@@ -676,7 +701,7 @@ fn accept(so: &SocketRef<G>) -> Option<SocketRef<G>> {
 /// it with a reset, so neither side is left in a closing state or `TIME_WAIT` (control
 /// blocks, their template mbufs and their timers outliving the test's memory: the mbuf
 /// tests count every mbuf of the process, N6.7a1).
-fn abort(c: &SocketRef<G>) {
+pub(crate) fn abort(c: &SocketRef<G>) {
     {
         let w = solock(c);
         c.set_options(&w, SO_LINGER, true);
@@ -685,7 +710,7 @@ fn abort(c: &SocketRef<G>) {
 }
 
 /// Sends `b` on `so` (to `to` when given), without waiting.
-fn send(so: &SocketRef<G>, to: Option<&MbufBox>, b: &[u8]) {
+pub(crate) fn send(so: &SocketRef<G>, to: Option<&MbufBox>, b: &[u8]) {
     let m = if b.len() > MHLEN {
         // More than a cluster holds (an 8 KiB READ reply, the benchmarks'): a chain.
         crate::net::mbuf::m_devget(b, 0).expect("an mbuf chain")
@@ -772,18 +797,14 @@ impl Drop for Fixture {
         );
         #[cfg(feature = "nfsserver")]
         let _ = crate::fs::subr::vfs::<G>().nfsrv.nfsrv_timer.del();
-        let rcv = self.lo.if_rcv();
+        let left = || queues(self.lo).map(crate::net::ifq::ifiq_len).sum::<u32>();
         for _ in 0..16 {
-            if crate::net::ifq::ifiq_len(rcv) == 0 {
+            if left() == 0 {
                 break;
             }
             pump(self.lo);
         }
-        assert_eq!(
-            crate::net::ifq::ifiq_len(rcv),
-            0,
-            "lo0 quiet at the test's end"
-        );
+        assert_eq!(left(), 0, "lo0 quiet at the test's end");
         // Detached: pf's address hook, which runs meanwhile, is lent the proof of it.
         hal::sync::netlock::lock();
         hal::sync::netlock::lend_detached(|net| {
