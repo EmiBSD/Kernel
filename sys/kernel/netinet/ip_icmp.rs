@@ -1405,7 +1405,7 @@ pub fn icmp_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for ICMP over the IPv4 tests' switch and interface (10.0.2.15/24 on ipo0):
     // the input's length and checksum refusals, each type's minimum length, an echo request
     // answered, the advice to the offending packet's protocol, and `icmp_error`'s refusals
@@ -1679,7 +1679,7 @@ mod tests {
     }
 
     /// `route add default 10.0.2.2`.
-    fn default_route() {
+    pub(crate) fn default_route() {
         use crate::net::route::{RtAddrinfo, rtrequest};
         use sysdefs::net::route::{RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_STATIC, RTF_UP};
         let any = sin_bytes(InAddr { s_addr: 0 });

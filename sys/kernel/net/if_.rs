@@ -6369,6 +6369,145 @@ pub(crate) mod tests {
         );
     }
 
+    /// A driver that keeps how each request reached it (the command, its length, whether it is
+    /// aligned for any request's structure, its last byte) and answers in the last byte.
+    struct Lays {
+        seen: std::sync::Mutex<Vec<(u64, usize, bool, u8)>>,
+    }
+
+    impl NetDriver for Lays {
+        fn ioctl(&self, _ifp: &'static Ifnet, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
+            let aligned = data.as_ptr().addr().is_multiple_of(8);
+            let len = data.len();
+            let last = data.last_mut().expect("a request");
+            self.seen
+                .lock()
+                .expect("seen")
+                .push((cmd, len, aligned, *last));
+            *last = 0xa5;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_driver_gets_the_whole_request_aligned_and_its_answer_comes_back() {
+        static D: Lays = Lays {
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let seen = || core::mem::take(&mut *D.seen.lock().expect("seen"));
+        let (_g, p) = ioctl_setup();
+        let ifp = test_ifnet_fresh(b"tly0", &D);
+        if_attach(ifp);
+        // A request copied on the stack and one longer than that.
+        for cmd in [SIOCGIFMEDIA, SIOCGLIFPHYADDR] {
+            let need = iocparm_len(cmd) as usize;
+            let mut words = std::vec![0u64; need.div_ceil(8) + 1];
+            let bytes = hal::user::bytes_of_mut(&mut words[..]);
+            // At a word and a byte past it.
+            for at in [0, 1] {
+                bytes.fill(0xaa);
+                let data = &mut bytes[at..at + need];
+                data.fill(0);
+                data[..4].copy_from_slice(b"tly0");
+                data[need - 1] = 0x5a;
+                assert_eq!(ifioctl::<Tg>(None, cmd, data, p), Ok(()));
+                assert_eq!(seen(), [(cmd, need, true, 0x5a)], "at {at}");
+                assert_eq!(bytes[at + need - 1], 0xa5, "the answer, at {at}");
+                assert_eq!(bytes[at + need], 0xaa, "not a byte past it");
+            }
+            // Cut short, the driver still has the whole structure, zeros where the caller gave
+            // nothing, and nothing is written past what the caller gave.
+            bytes.fill(0xaa);
+            bytes[..20].fill(0);
+            bytes[..4].copy_from_slice(b"tly0");
+            assert_eq!(ifioctl::<Tg>(None, cmd, &mut bytes[..20], p), Ok(()));
+            assert_eq!(seen(), [(cmd, need, true, 0)]);
+            assert!(bytes[20..].iter().all(|&b| b == 0xaa));
+        }
+    }
+
+    /// A driver that keeps what it is given to send, with its checksum flags.
+    struct Keeps {
+        sent: std::sync::Mutex<Vec<(Vec<u8>, u16)>>,
+    }
+
+    impl NetDriver for Keeps {
+        fn ioctl(&self, _ifp: &'static Ifnet, _cmd: u64, _data: &mut [u8]) -> Result<(), Errno> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _ifp: &'static Ifnet,
+            m: MbufBox,
+            _dst: SockaddrView<'_>,
+            _rt: Option<&crate::net::route::Rtentry>,
+        ) -> Result<(), Errno> {
+            let mut b = std::vec![0u8; m.m_pkthdr().len.get() as usize];
+            crate::net::mbuf::m_copydata(&m, 0, &mut b);
+            self.sent
+                .lock()
+                .expect("sent")
+                .push((b, m.m_pkthdr().csum_flags.get()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_ipv6_packet_that_fits_is_sent_with_its_checksum_finished() {
+        use crate::net::mbuf::{M_UDP_CSUM_OUT, m_devget};
+        use sysdefs::net::if_::IFCAP_CSUM_UDPv6;
+        static D: Keeps = Keeps {
+            sent: std::sync::Mutex::new(Vec::new()),
+        };
+        let _g = setup();
+        let ifp = test_ifnet_fresh(b"tcs0", &D);
+        // fe80::1 to fe80::2, UDP 1234 to 53 with four bytes and no checksum yet: 52 bytes.
+        const UDP: u8 = sysdefs::netinet::in_::IPPROTO_UDP as u8;
+        let (mut src, mut to) = ([0u8; 16], [0u8; 16]);
+        src[..2].copy_from_slice(&[0xfe, 0x80]);
+        src[15] = 1;
+        to[..2].copy_from_slice(&[0xfe, 0x80]);
+        to[15] = 2;
+        let mut p = std::vec![0x60, 0, 0, 0, 0, 12, UDP, 64];
+        p.extend_from_slice(&src);
+        p.extend_from_slice(&to);
+        p.extend_from_slice(&[0x04, 0xd2, 0, 53, 0, 12, 0, 0, 1, 2, 3, 4]);
+        let dst = crate::net::route::tests::sin6(to);
+        let send = |mtu: u32| {
+            let m = m_devget(&p, 0).expect("a packet");
+            m.m_pkthdr().csum_flags.set(M_UDP_CSUM_OUT);
+            let mut mp = Some(m);
+            let to = SockaddrView::new(&dst).expect("an address");
+            assert_eq!(if_output_tso(ifp, &mut mp, to, None, mtu), Ok(()));
+            mp
+        };
+        let sent = || core::mem::take(&mut *D.sent.lock().expect("sent"));
+
+        // A byte longer than the MTU: left to the caller to fragment, its checksum still owed.
+        let left = send(51).expect("left to the caller");
+        assert_eq!(left.m_pkthdr().csum_flags.get(), M_UDP_CSUM_OUT);
+        drop(left);
+        assert!(sent().is_empty());
+
+        // As long as the MTU: sent, the checksum finished, since the interface does none.
+        assert!(send(52).is_none());
+        let s = sent();
+        assert_eq!(s.len(), 1);
+        let (b, flags) = &s[0];
+        assert_eq!(*flags, 0, "nothing left to the interface");
+        assert_eq!((&b[..46], &b[48..]), (&p[..46], &p[48..]));
+        // The pseudo-header (RFC 8200 8.1) and the segment sum to zero.
+        let mut whole = b[8..40].to_vec();
+        whole.extend_from_slice(&[0, 0, 0, 12, 0, 0, 0, UDP]);
+        whole.extend_from_slice(&b[40..]);
+        assert_eq!(crate::netinet::ip_input::tests::cksum(&whole), 0);
+
+        // An interface that sums UDP over IPv6 itself is left to it.
+        ifp.if_capabilities.set(IFCAP_CSUM_UDPv6);
+        assert!(send(52).is_none());
+        assert_eq!(sent()[0].1, M_UDP_CSUM_OUT);
+    }
+
     #[test]
     fn header_priority_checks() {
         assert_eq!(if_txhprio_l2_check(IF_HDRPRIO_PACKET), Ok(()));

@@ -2094,11 +2094,11 @@ pub(crate) mod tests {
     /// flags its source shows (`IPV6_UNSPECSRC` for `::`), and the IPv6 packet as ND built it
     /// (the interface's zone embedded again in a scoped address, which `ip6_output` clears
     /// on the wire).
-    struct Sent6 {
+    pub(crate) struct Sent6 {
         flags: i32,
         ifidx: u16,
         hlim: u8,
-        bytes: Vec<u8>,
+        pub(crate) bytes: Vec<u8>,
     }
 
     /// The interfaces [`ether`] made in this test, each with the frames of its send queue the
@@ -2157,7 +2157,7 @@ pub(crate) mod tests {
     }
 
     /// Takes the packets ND and MLD sent so far.
-    fn take_ip6_sent() -> Vec<Sent6> {
+    pub(crate) fn take_ip6_sent() -> Vec<Sent6> {
         drain_queues();
         core::mem::take(&mut *IP6_SENT.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -2246,7 +2246,7 @@ pub(crate) mod tests {
     }
 
     /// The route to `a` in table 0, cloned from the prefix's cloning route with `resolve`.
-    fn route6(a: In6Addr, resolve: bool) -> Option<PoolArc<Rtentry>> {
+    pub(crate) fn route6(a: In6Addr, resolve: bool) -> Option<PoolArc<Rtentry>> {
         let w = NETLOCK.write();
         let net = NetHeld::of(&w).expect("the net lock");
         let s = sin6_bytes(&a);
@@ -2392,7 +2392,7 @@ pub(crate) mod tests {
     }
 
     /// The ICMPv6 type, the IPv6 destination and the ND target of a packet ND sent.
-    fn nd_sent(b: &[u8]) -> (u8, In6Addr, In6Addr) {
+    pub(crate) fn nd_sent(b: &[u8]) -> (u8, In6Addr, In6Addr) {
         (
             b[IP6_HDR_LEN],
             pod::at::<In6Addr>(b, 24).expect("dst"),

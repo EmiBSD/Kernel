@@ -669,5 +669,32 @@ mod tests {
         assert_ne!(ifp.if_flags.get() & IFF_RUNNING, 0);
         assert_ne!(ifp.if_flags.get() & sysdefs::net::if_::IFF_UP, 0);
     }
+
+    #[test]
+    fn if_up_gives_the_domain_s_loopback_alone_its_ipv6_addresses() {
+        use crate::net::if_::if_up;
+        use crate::netinet6::in6::tests::{a6, linklocal, withaddr, zoned};
+        let _g = setup();
+        let (lo0, lo1) = (create(0), create(1));
+        let ours = |ifp: &Ifnet| (withaddr(ifp, &a6("::1")), linklocal(ifp, 0));
+        assert!(matches!(ours(lo0), (None, None)), "none before it is up");
+        // Detached, as every caller of if_up holds it: ::1 asks the driver for SIOCSIFADDR,
+        // which borrows the proof again.
+        hal::sync::netlock::lock();
+        hal::sync::netlock::lend_detached(|net| {
+            if_up(lo0, net);
+            if_up(lo1, net);
+        });
+        hal::sync::netlock::unlock();
+        // "Userland expects the kernel to set ::1 on default lo(4)": on that one alone.
+        let (one, link) = ours(lo0);
+        assert!(one.is_some(), "::1");
+        assert!(link.is_some(), "a link-local address");
+        assert!(
+            withaddr(lo0, &zoned(a6("fe80::1"), lo0.if_index.get())).is_some(),
+            "fe80::1 in lo0's zone"
+        );
+        assert!(matches!(ours(lo1), (None, None)), "none on the other");
+    }
 }
 /* </TESTS> */
