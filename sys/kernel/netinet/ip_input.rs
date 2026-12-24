@@ -3152,5 +3152,39 @@ pub(crate) mod tests {
         assert_eq!((size_of::<CIpq>(), size_of::<CIpqent>()), (40, 40));
         assert!(size_of::<Ipq>() <= 56 && size_of::<Ipqent>() <= 40);
     }
+
+    /// `ip_init`'s two maps, whole: the ports never picked for a socket that asks for none
+    /// and the ones only root binds, as `in_pcb.h`'s `DEFBADDYNAMICPORTS_*` and
+    /// `DEFROOTONLYPORTS_*` list them. UDP's first map also has the port of `udpencap_port`,
+    /// which no list holds.
+    #[test]
+    fn ip_init_lists_the_ports_never_picked_and_the_ones_of_root() {
+        use crate::netinet::in_pcb::{in_baddynamic, in_rootonly};
+        use crate::netinet::ipsec_output::UDPENCAP_PORT;
+
+        const TCP: [u16; 18] = [
+            587, 749, 750, 751, 853, 871, 2049, 6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007,
+            6008, 6009, 6010,
+        ];
+        const UDP: [u16; 9] = [623, 664, 749, 750, 751, 2049, 3784, 3785, 7784];
+
+        let _g = setup();
+        let encap = UDPENCAP_PORT.load(Ordering::Relaxed);
+        assert_eq!(encap, 4500);
+        let ports = |f: fn(u16, u16) -> bool, proto: i32| -> Vec<u16> {
+            (0..=u16::MAX).filter(|&p| f(p, proto as u16)).collect()
+        };
+        assert_eq!(ports(in_baddynamic, IPPROTO_TCP), TCP);
+        let mut udp = UDP.to_vec();
+        udp.insert(8, encap as u16);
+        assert_eq!(ports(in_baddynamic, IPPROTO_UDP), udp);
+        assert!(ports(in_baddynamic, IPPROTO_ICMP).is_empty());
+
+        let mut root: Vec<u16> = (0..1024).collect();
+        root.push(2049);
+        assert_eq!(ports(in_rootonly, IPPROTO_TCP), root);
+        assert_eq!(ports(in_rootonly, IPPROTO_UDP), root);
+        assert!(ports(in_rootonly, IPPROTO_ICMP).is_empty());
+    }
 }
 /* </TESTS> */

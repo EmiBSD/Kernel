@@ -1727,6 +1727,20 @@ pub(crate) mod testtcp {
         fn usrreqs(&self) -> Option<&'static dyn crate::net::proto::Usrreqs<G>> {
             Some(&crate::netinet::tcp_usrreq::TcpUsrreqs::<G>::INET)
         }
+        fn has_ctloutput(&self) -> bool {
+            true
+        }
+        fn ctloutput(
+            &self,
+            op: i32,
+            so: &crate::net::socket::Socket<G>,
+            w: &mut crate::net::socket::SoLocked<'_>,
+            level: i32,
+            optname: i32,
+            m: Option<&mut crate::net::mbuf::Mbuf>,
+        ) -> Result<(), Errno> {
+            crate::netinet::tcp_usrreq::tcp_ctloutput(op, so, w, level, optname, m)
+        }
     }
 
     impl crate::net::proto::Protocol<G> for Tcp6Proto {

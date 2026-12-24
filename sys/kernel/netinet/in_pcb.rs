@@ -4231,5 +4231,104 @@ mod tests {
         testinet::release(so2, lis);
         testinet::release(so3, any);
     }
+
+    /// bind(2)'s conflicts, the port picked for a socket that names none, and what the
+    /// lookups answer for a listener and for a connection, before and after it forgets its
+    /// addresses.
+    #[test]
+    fn a_port_is_shared_only_by_consent_and_each_lookup_finds_its_own() {
+        use crate::netinet::udp_usrreq::testudp::{locked, nam, sin};
+
+        let (_g, p) = testinet::setup();
+        let t = testinet::table(1);
+        let bind = |inp: &Inpcb<Tg>, to: Option<([u8; 4], u16)>| {
+            let m = to.map(|(a, port)| nam(&sin(a, port)));
+            let w = NETLOCK.write();
+            in_pcbbind(
+                inp,
+                m.as_deref(),
+                p,
+                &NetHeld::of(&w).expect("the net lock"),
+            )
+        };
+        let local = |addr: [u8; 4], flags: i32| {
+            let addr = Inpaddru::from_addr(a(addr));
+            in_pcblookup_local_lock(t, &addr, htons(5000), flags, 0).map(|i| at(&i))
+        };
+        let any = ([0; 4], 5000);
+
+        // The wildcard address: found by itself, and for one of ours only as a wildcard.
+        let (sa, ia) = testinet::pcb(t);
+        assert_eq!(bind(&ia, Some(any)), Ok(()));
+        assert_eq!(ia.inp_lport.get(), htons(5000));
+        assert_eq!(local([0; 4], 0), Some(at(&ia)));
+        assert_eq!(local([10, 0, 2, 15], 0), None);
+        assert_eq!(local([10, 0, 2, 15], INPLOOKUP_WILDCARD), Some(at(&ia)));
+        assert_eq!(bind(&ia, Some(any)), Err(Errno::EINVAL), "bound already");
+
+        // The port again: both sockets have to allow it.
+        let (sb, ib) = testinet::pcb(t);
+        assert!(t.size() > 1, "one pcb filled the table of one bucket");
+        assert_eq!(bind(&ib, Some(any)), Err(Errno::EADDRINUSE));
+        locked(&sb, |w| sb.set_options(w, SO_REUSEPORT, true));
+        assert_eq!(bind(&ib, Some(any)), Err(Errno::EADDRINUSE), "b alone");
+        locked(&sa, |w| sa.set_options(w, SO_REUSEPORT, true));
+        assert_eq!(bind(&ib, Some(any)), Ok(()));
+
+        // An address that is not ours; then no name: the wildcard and a picked port.
+        let (sc, ic) = testinet::pcb(t);
+        assert_eq!(
+            bind(&ic, Some(([192, 0, 2, 1], 5001))),
+            Err(Errno::EADDRNOTAVAIL)
+        );
+        assert_eq!(ic.inp_lport.get(), 0, "nothing bound by the refusal");
+        assert_eq!(bind(&ic, None), Ok(()));
+        let port = i32::from(u16::from_be(ic.inp_lport.get()));
+        let range =
+            IPPORT_FIRSTAUTO.load(Ordering::Relaxed)..=IPPORT_LASTAUTO.load(Ordering::Relaxed);
+        assert!(range.contains(&port), "port {port} of {range:?}");
+        assert_eq!(ic.inp_laddr.get().s_addr, INADDR_ANY);
+
+        // A connection: by its quadruple alone, and no listener.
+        let (f, l) = (sin([10, 0, 2, 2], 53), sin([10, 0, 2, 15], 6000));
+        let exact =
+            || in_pcblookup(t, f.sin_addr, f.sin_port, l.sin_addr, l.sin_port, 0).map(|i| at(&i));
+        let listen =
+            |port: u16| in_pcblookup_listen(t, l.sin_addr, htons(port), None, 0).map(|i| at(&i));
+        let (sd, id) = testinet::pcb(t);
+        assert_eq!(in_pcbset_addr(&id, &f, &l, 0), Ok(()));
+        assert_eq!(exact(), Some(at(&id)));
+        // (forty peers over the table's few buckets: some share the connection's)
+        for other in 3..43 {
+            let peer = a([10, 0, 2, other]);
+            assert!(
+                in_pcblookup(t, peer, f.sin_port, l.sin_addr, l.sin_port, 0).is_none(),
+                "from {other}"
+            );
+        }
+        assert_eq!(listen(6000), None, "a connection is no listener");
+        assert_eq!(in_pcbset_addr(&ic, &f, &l, 0), Err(Errno::EADDRINUSE));
+        // The listeners: the wildcard's (one of the two that share the port), or nobody.
+        let hit = listen(5000);
+        assert!(hit == Some(at(&ia)) || hit == Some(at(&ib)));
+        assert_eq!(listen(5002), None);
+        // One bound to the address goes before the wildcard's.
+        let (se, ie) = testinet::pcb(t);
+        place(&ie, l.sin_addr, htons(5000), a([0; 4]), 0);
+        assert_eq!(listen(5000), Some(at(&ie)));
+
+        in_pcbunset_laddr(&id);
+        assert_eq!(exact(), None, "both addresses forgotten");
+        assert_eq!(
+            (id.inp_faddr.get().s_addr, id.inp_laddr.get().s_addr),
+            (INADDR_ANY, INADDR_ANY)
+        );
+        assert_eq!(id.inp_lport.get(), htons(6000), "its port kept");
+
+        for (so, inp) in [(sa, ia), (sb, ib), (sc, ic), (sd, id), (se, ie)] {
+            testinet::release(so, inp);
+        }
+        assert_eq!(t.count(), 0);
+    }
 }
 /* </TESTS> */
