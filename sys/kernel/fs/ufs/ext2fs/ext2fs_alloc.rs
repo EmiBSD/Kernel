@@ -917,5 +917,45 @@ mod tests {
         drop(rip);
         vput(root);
     }
+
+    #[test]
+    fn a_map_that_somebody_read_in_part_is_read_again_whole() {
+        // docs/OPENBSD_BUGS.md, 1046: a group larger than the first disk block of its maps.
+        const FAR: u32 = 5000;
+        let (_g, p) = attach(newfs::image(false));
+        let mp = mount(0);
+        let root = root(mp);
+        let rip = vtoi(root);
+        let fs = rip.i_e2fs();
+        let n = 8 * B as u32;
+        fs.set_e2fs_bpg(n);
+        fs.set_e2fs_fpg(n);
+        fs.set_e2fs_bcount(n);
+        fs.set_e2fs_ipg(n);
+        fs.set_e2fs_icount(n);
+        let read = |blk: usize| testffs::crafted::read_device(&[blk * B]);
+        let bit = (FAR - fs.e2fs_first_dblock()) as usize;
+        // The image's maps say "in use" past its end.
+        read(BBITMAP);
+        ext2fs_blkfree(&rip, FAR);
+        testffs::sync(&[]);
+        assert!(!disk_bit(BBITMAP, bit));
+        read(BBITMAP);
+        assert_eq!(ext2fs_alloc(&rip, 0, FAR, Cred::real(p.ucred())), Ok(FAR));
+        testffs::sync(&[]);
+        assert!(disk_bit(BBITMAP, bit));
+
+        let bit = FAR as usize - 1;
+        read(IBITMAP);
+        ext2fs_inode_free(&rip, FAR, IFREG | 0o644);
+        testffs::sync(&[]);
+        assert!(!disk_bit(IBITMAP, bit));
+        read(IBITMAP);
+        assert_eq!(ext2fs_nodealloccg(&rip, 0, FAR, IFREG as i32), FAR);
+        testffs::sync(&[]);
+        assert!(disk_bit(IBITMAP, bit));
+        drop(rip);
+        vput(root);
+    }
 }
 /* </TESTS> */
