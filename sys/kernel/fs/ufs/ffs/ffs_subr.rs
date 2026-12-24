@@ -257,7 +257,7 @@ mod tests {
         f.fs_fsize = 1024;
         let mut b = vec![0u8; size_of::<Fs>()];
         assert!(pod_to_bytes(&f, &mut b));
-        Superblock::new(&b)
+        Superblock::new(&b).unwrap()
     }
 
     #[test]

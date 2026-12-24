@@ -100,6 +100,11 @@
 //!   answers 0), out-of-bounds inode offsets; the kernel would panic on the division
 //!   (docs/OPENBSD_BUGS.md, row 64; the main session's keep of N5.6c3 replaced by the slice
 //!   of 2026-12-10, the user's "dale").
+//! - It refuses, in the same way, a super block of no group, or whose group descriptors do not
+//!   fit in its first group, where they lie (docs/OPENBSD_BUGS.md, row 1046): the C allocates
+//!   them by the number of groups the super block gives, so that a crafted image panics
+//!   ("allocation too large") or never returns. With `meta_bg`, whose descriptors lie elsewhere,
+//!   what `malloc(9)` cannot give is `ENOMEM`.
 //! - [`ext2fs_mount`]'s upgrade of a read-only mount to read-write (`MNT_WANTRDWR`) runs
 //!   `e2fs_sbcheck`'s write checks (ext4's read-only features, a file system to recover,
 //!   unknown read-only compatible features: `EROFS` with the C's lines) over the super block
@@ -165,11 +170,11 @@ use sysdefs::fs::mount::{
 
 use super::ext2fs::{
     E2FS_ERRORS, E2FS_ISCLEAN, E2FS_MAGIC, E2FS_REV0, E2FS_REV1, EXT2_GD_SIZE,
-    EXT2F_INCOMPAT_EXTENTS, EXT2F_INCOMPAT_RECOVER, EXT2F_INCOMPAT_SUPP, EXT2F_ROCOMPAT_HUGE_FILE,
-    EXT2F_ROCOMPAT_LARGE_FILE, EXT2F_ROCOMPAT_SPARSE_SUPER, EXT2F_ROCOMPAT_SUPP,
-    EXT4F_RO_INCOMPAT_SUPP, Ext2Superblock, Ext2fs, INCOMPAT, LOG_MINBSIZE, MAXMNTLEN, RO_COMPAT,
-    SBLOCK, SBOFF, SBSIZE, cg_has_sb, e2fs_cgload, e2fs_cgsave, e2fs_sbload, e2fs_sbsave, fsbtodb,
-    ino_to_fsba, ino_to_fsbo, nindir,
+    EXT2F_INCOMPAT_EXTENTS, EXT2F_INCOMPAT_META_BG, EXT2F_INCOMPAT_RECOVER, EXT2F_INCOMPAT_SUPP,
+    EXT2F_ROCOMPAT_HUGE_FILE, EXT2F_ROCOMPAT_LARGE_FILE, EXT2F_ROCOMPAT_SPARSE_SUPER,
+    EXT2F_ROCOMPAT_SUPP, EXT4F_RO_INCOMPAT_SUPP, Ext2Superblock, Ext2fs, INCOMPAT, LOG_MINBSIZE,
+    MAXMNTLEN, RO_COMPAT, SBLOCK, SBOFF, SBSIZE, cg_has_sb, e2fs_cgload, e2fs_cgsave, e2fs_sbload,
+    e2fs_sbsave, fsbtodb, ino_to_fsba, ino_to_fsbo, nindir,
 };
 use super::ext2fs_alloc::next_gennumber;
 use super::ext2fs_dinode::{
@@ -562,7 +567,7 @@ pub(crate) fn e2fs_sbfill<G: ProcGlue>(
     fs.e2fs_ngdb
         .set((fs.e2fs_ncg.get() as usize).div_ceil(per_block) as i32);
     let ngdb = fs.e2fs_ngdb.get() as usize;
-    fs.gd_alloc(ngdb, bsize as usize);
+    fs.gd_alloc(ngdb, bsize as usize)?;
 
     for i in 0..ngdb {
         let dblk = Daddr::from(i32::from(bsize <= 1024)) + i as Daddr + 1;
@@ -1294,13 +1299,40 @@ fn e2fs_sbcheck_geometry(sb: &[u8], rev: u32) -> Result<(), Errno> {
         printf(format_args!("ext2fs: zero inodes per group\n"));
         return Err(Errno::EIO);
     }
+    let bsize = 1024u32 << sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize));
     if rev != E2FS_REV0 {
         let isize = sb_le16(sb, offset_of!(Ext2fs, e2fs_inode_size));
-        let bsize = 1024u32 << sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize));
         if isize == 0 || isize > bsize {
             printf(format_args!("ext2fs: wrong inode size {isize}\n"));
             return Err(Errno::EIO);
         }
+    }
+    e2fs_sbcheck_groups(sb, rev, bsize)
+}
+
+/// Not in the C (docs/OPENBSD_BUGS.md, row 1046): the group descriptors, whose array
+/// `e2fs_sbfill` allocates by the number of groups, lie after the super block in the first
+/// group, which must hold them and still have blocks left. So there are fewer blocks of them
+/// than blocks in a group, and at most 24 MB (2^32 blocks of 4 KB in groups of 5,794). With
+/// `meta_bg` they lie elsewhere, and only the memory bounds them (`Ext2Superblock::gd_alloc`).
+/// `EIO`, as the checks above.
+fn e2fs_sbcheck_groups(sb: &[u8], rev: u32, bsize: u32) -> Result<(), Errno> {
+    let bcount = sb_le32(sb, offset_of!(Ext2fs, e2fs_bcount));
+    let first = sb_le32(sb, offset_of!(Ext2fs, e2fs_first_dblock));
+    let bpg = sb_le32(sb, offset_of!(Ext2fs, e2fs_bpg));
+    let blocks = bcount.saturating_sub(first);
+    let ncg = blocks.div_ceil(bpg);
+    if ncg == 0 || i32::try_from(ncg).is_err() {
+        printf(format_args!("ext2fs: wrong number of groups {ncg}\n"));
+        return Err(Errno::EIO);
+    }
+    let incompat = sb_le32(sb, offset_of!(Ext2fs, e2fs_features_incompat));
+    let ngdb = ncg.div_ceil(bsize / EXT2_GD_SIZE as u32);
+    if (rev == E2FS_REV0 || incompat & EXT2F_INCOMPAT_META_BG == 0) && ngdb + 1 >= bpg.min(blocks) {
+        printf(format_args!(
+            "ext2fs: {ngdb} blocks of group descriptors in a group of {bpg}\n"
+        ));
+        return Err(Errno::EIO);
     }
     Ok(())
 }
@@ -1423,6 +1455,7 @@ mod tests {
     use crate::fs::testfs::{UBUF, up};
     use crate::fs::ufs::ffs::testffs::{devvp, disk, set_disk};
     use crate::fs::ufs::ufs::dinode::{IFREG, ROOTINO};
+    use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
     use crate::fs::vnode::{VDIR, VREG, VROOT};
     use crate::fs::vops::{VFS_ROOT, vop_bmap, vop_read, vop_write};
     use crate::testutil::printf_count;
@@ -1719,7 +1752,7 @@ mod tests {
         // Each check, in the C's order, with its errno and its line (the first whose
         // condition holds is the one reported).
         type Edit = dyn Fn(&mut Ext2fs);
-        let cases: [(&Edit, bool, Errno, &str); 12] = [
+        let cases: [(&Edit, bool, Errno, &str); 17] = [
             (
                 &|s| s.e2fs_magic = 0x1234,
                 true,
@@ -1795,6 +1828,41 @@ mod tests {
                 true,
                 Errno::EIO,
                 "ext2fs: wrong inode size 65535\n",
+            ),
+            (
+                // Row 1046 (not in the C): the sizes the group descriptors are allocated by.
+                &|s| s.e2fs_first_dblock = s.e2fs_bcount,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong number of groups 0\n",
+            ),
+            (
+                &|s| s.e2fs_first_dblock = u32::MAX,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong number of groups 0\n",
+            ),
+            (
+                &|s| {
+                    s.e2fs_features_incompat |= EXT2F_INCOMPAT_META_BG;
+                    (s.e2fs_bcount, s.e2fs_bpg) = (u32::MAX, 1);
+                },
+                true,
+                Errno::EIO,
+                "ext2fs: wrong number of groups 4294967294\n",
+            ),
+            (
+                &|s| (s.e2fs_bcount, s.e2fs_bpg) = (u32::MAX, 8192),
+                true,
+                Errno::EIO,
+                "ext2fs: 16384 blocks of group descriptors in a group of 8192\n",
+            ),
+            (
+                // One group, with no room for more than its descriptors.
+                &|s| s.e2fs_bcount = s.e2fs_first_dblock + 2,
+                true,
+                Errno::EIO,
+                "ext2fs: 1 blocks of group descriptors in a group of 8192\n",
             ),
         ];
         for (f, ronly, e, line) in cases {
@@ -1900,6 +1968,50 @@ mod tests {
         // A bad super block on the disk: the mount fails EIO and leaves nothing.
         set_disk(with_sb(&|s| s.e2fs_magic = 0x5555));
         assert_eq!(try_mount(p, MNT_RDONLY).err(), Some(Errno::EIO));
+        assert!(devvp().specmountpoint().is_none());
+    }
+
+    #[test]
+    fn the_largest_file_systems_pass_and_their_descriptors_fit() {
+        // docs/OPENBSD_BUGS.md, 1046: mke2fs(8)'s groups (8 blocks to a byte of the bitmap's
+        // block), up to 2^32 - 1 blocks, or to the blocks whose descriptors the first group
+        // holds; and the ones with the most memory.
+        for (log, bpg, bcount, ngdb) in [
+            // 1 KB: 8,190 blocks of 32 descriptors: 2 TB. One group more is refused.
+            (0, 8192u32, 8190 * 32 * 8192 + 1, 8190usize),
+            (1, 16384, u32::MAX, 4096),
+            (2, 32768, u32::MAX, 1024),
+            (2, 5794, u32::MAX, 5792),
+        ] {
+            let img = with_sb(&|s| {
+                (s.e2fs_log_bsize, s.e2fs_bpg, s.e2fs_bcount) = (log, bpg, bcount);
+                s.e2fs_first_dblock = u32::from(log == 0);
+            });
+            assert_eq!(e2fs_sbcheck(&img[SB..SB + SBSIZE], false), Ok(()));
+            let bsize = 1024usize << log;
+            let ncg = (bcount - u32::from(log == 0)).div_ceil(bpg) as usize;
+            assert_eq!(ncg.div_ceil(bsize / EXT2_GD_SIZE), ngdb);
+            assert!(ngdb * bsize < 24 << 20, "{} bytes", ngdb * bsize);
+        }
+        let more = with_sb(&|s| (s.e2fs_bpg, s.e2fs_bcount) = (8192, 8190 * 32 * 8192 + 2));
+        assert_eq!(
+            e2fs_sbcheck(&more[SB..SB + SBSIZE], false),
+            Err(Errno::EIO),
+            "one group more"
+        );
+    }
+
+    #[test]
+    fn descriptors_that_malloc_cannot_hold_are_refused() {
+        // docs/OPENBSD_BUGS.md, 1046, with meta_bg: 2^31 - 1 groups, 64 GB of descriptors.
+        let (_g, p) = attach(newfs::image(true));
+        set_disk(with_sb(&|s| {
+            s.e2fs_features_incompat |= EXT2F_INCOMPAT_META_BG;
+            (s.e2fs_bcount, s.e2fs_bpg) = (i32::MAX as u32, 1);
+        }));
+        let out = crate::testutil::malloc_out(M_UFSMNT);
+        assert_eq!(try_mount(p, MNT_RDONLY).err(), Some(Errno::ENOMEM));
+        assert_eq!(crate::testutil::malloc_out(M_UFSMNT), out);
         assert!(devvp().specmountpoint().is_none());
     }
 

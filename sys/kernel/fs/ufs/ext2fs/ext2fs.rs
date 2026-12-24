@@ -121,9 +121,10 @@
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::AtomicU64;
 
-use hal::mem::malloc::{M_WAITOK, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray, nkmempages};
 use hal::sync::slot::ReadMostly;
 use hal::user::{pod_from_bytes, pod_to_bytes, zeroed};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Off};
 
 use super::ext2fs_bswap::{e2fs_cg_bswap, e2fs_sb_bswap};
@@ -134,7 +135,7 @@ use crate::fs::ufs::ufs::dinode::Ufsino;
 use crate::fs::ufs::ufs::inode::{
     DinField, I8Word, I32Word, I64Word, words_get, words_read_bytes, words_set, words_write_bytes,
 };
-use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
+use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, ufsmnt_fits};
 
 /// `BBSIZE`: the boot block's size.
 pub const BBSIZE: usize = 1024;
@@ -906,13 +907,17 @@ impl Ext2Superblock {
 
     /// `fs->e2fs_gd = mallocarray(ngdb, bsize, M_UFSMNT, M_WAITOK)`: a new, zeroed array of
     /// `ngdb * bsize` bytes of group descriptors in place of the old one, which is freed
-    /// (`ext2fs_reload`'s `free` of the old array), by the holder of the kernel lock.
-    pub fn gd_alloc(&self, ngdb: usize, bsize: usize) {
+    /// (`ext2fs_reload`'s `free` of the old array), by the holder of the kernel lock. `ENOMEM`
+    /// for more than `malloc(9)` gives, or than its type may hold (docs/OPENBSD_BUGS.md, 1046):
+    /// the C panics or sleeps.
+    pub fn gd_alloc(&self, ngdb: usize, bsize: usize) -> Result<(), Errno> {
+        if !ufsmnt_fits(ngdb * bsize, nkmempages()) {
+            return Err(Errno::ENOMEM);
+        }
         let n = (ngdb * bsize).div_ceil(8);
-        let Some(a) = MArray::new(M_UFSMNT, M_WAITOK, n, |_| AtomicU64::new(0)) else {
-            kpanic(format_args!("ext2fs: malloc(M_UFSMNT) of e2fs_gd failed"));
-        };
-        drop(self.gd.replace(Some(a)));
+        let a = MArray::new(M_UFSMNT, M_WAITOK | M_CANFAIL, n, |_| AtomicU64::new(0));
+        drop(self.gd.replace(Some(a.ok_or(Errno::ENOMEM)?)));
+        Ok(())
     }
 
     /// `free(fs->e2fs_gd, M_UFSMNT, ..)`: the descriptors freed (a failed mount, the unmount).
@@ -1328,7 +1333,7 @@ mod tests {
         fs.e2fs_fsbtodb.set(1);
         fs.e2fs_ncg.set(3);
         fs.e2fs_ngdb.set(1);
-        fs.gd_alloc(1, 1024);
+        fs.gd_alloc(1, 1024).unwrap();
         fs
     }
 
@@ -1535,7 +1540,9 @@ mod tests {
         assert_eq!(out[32 + 18..], img[32 + 18..]);
 
         // A second block of descriptors goes after the first block's.
-        fs.gd_alloc(2, 1024);
+        let huge = usize::try_from(i32::MAX).unwrap();
+        assert_eq!(fs.gd_alloc(huge, 1024), Err(Errno::ENOMEM));
+        fs.gd_alloc(2, 1024).unwrap();
         fs.e2fs_ncg.set(40);
         e2fs_cgload(&img, &fs, 32, 1024);
         assert_eq!(fs.gd(33).ext2bgd_i_tables, 0x2b2a_2928);

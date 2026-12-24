@@ -170,7 +170,7 @@ pub mod newfs {
         let _locked = crate::testutil::kernel_locked();
         let mut b = vec![0u8; size_of::<Fs>()];
         assert!(pod_to_bytes(fs, &mut b));
-        Superblock::new(&b)
+        Superblock::new(&b).unwrap()
     }
 
     impl Image {

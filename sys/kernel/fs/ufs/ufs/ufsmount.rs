@@ -113,6 +113,7 @@ use hal::ds::link::Link;
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::ReadMostly;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Daddr;
 
 use super::inode::{I32Word, U32Word, U64Word};
@@ -273,6 +274,15 @@ impl<G: ProcGlue> Default for Ufsmount<G> {
 /// (`<sys/malloc.h>`; `vmstat -m`'s `UFS mount`).
 pub const M_UFSMNT: i32 = 28;
 
+/// Whether `bytes`, which a mount is about to ask of `malloc(M_UFSMNT)` in all, are fewer than
+/// the type may ever hold: six tenths of `malloc(9)`'s arena of `nkmempages` pages
+/// (`kmeminit`'s `ks_limit`). A type that holds more makes its next request sleep until
+/// something is freed, which a mount never sees. No arena (a host test's) sets no limit.
+pub fn ufsmnt_fits(bytes: usize, nkmempages: i32) -> bool {
+    let arena = usize::try_from(nkmempages).unwrap_or(0) * PAGE_SIZE;
+    arena == 0 || bytes < arena / 10 * 6
+}
+
 /// `UM_UFS1`: filesystem type.
 pub const UM_UFS1: u64 = 1;
 /// `UM_UFS2`.
@@ -321,6 +331,24 @@ const _: () = assert!(size_of::<Ext2Superblock>() <= size_of::<Superblock>());
 mod tests {
     use super::*;
     use crate::fs::testfs::TestGlue;
+
+    #[test]
+    fn a_mount_asks_for_less_than_its_type_may_hold() {
+        let page = PAGE_SIZE;
+        for (bytes, nkmempages, fits) in [
+            (5 * page, 10, true),
+            (6 * page - 1, 10, true),
+            (6 * page, 10, false),
+            (usize::MAX, 10, false),
+            (usize::MAX, 0, true),
+        ] {
+            assert_eq!(
+                ufsmnt_fits(bytes, nkmempages),
+                fits,
+                "{bytes} of {nkmempages}"
+            );
+        }
+    }
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

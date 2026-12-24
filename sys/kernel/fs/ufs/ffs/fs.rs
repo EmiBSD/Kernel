@@ -80,6 +80,13 @@
 //!   (asserted below).
 //! - A super-block whose `fs_sbsize` is smaller than `struct fs` (no `newfs` writes one) is
 //!   held in `struct fs`'s size, as LZ held it; the C's copy would end inside the structure.
+//!   A mount refuses one before (`ffs_validate`, row 1046).
+//! - The memory whose size the super-block gives is asked for with `M_CANFAIL`
+//!   (docs/OPENBSD_BUGS.md, row 1046): more than `malloc(9)` gives in one piece, or than its
+//!   type may hold, is `ENOMEM` for the mount ([`Superblock::new`],
+//!   [`Superblock::contigdirs_alloc`]), where the C panics ("allocation too large", "out of
+//!   space in kmem_map") or sleeps; and no fragment size is `EINVAL`, where the C divides by
+//!   zero. `ffs_validate` refuses the sizes that are not what the file system's groups need.
 //! - The summary area is `fs_cssize` rounded up to whole fragments, where the C `malloc`s
 //!   `fs_cssize` bytes exactly (ffs_vfsops.c:734-738) and then reads whole fragments into
 //!   them (:740-748), past the block when `fs_cssize` is not a multiple of `fs_fsize`. So the
@@ -124,9 +131,10 @@
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 
-use hal::mem::malloc::{M_WAITOK, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray, nkmempages};
 use hal::sync::slot::ReadMostly;
 use hal::user::pod_from_bytes;
+use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Off};
 
 use crate::assert::kpanic;
@@ -136,7 +144,7 @@ use crate::fs::ufs::ufs::dinode::{NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{
     DinField, Inode, words_get, words_read_bytes, words_set, words_write_bytes,
 };
-use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
+use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, ufsmnt_fits};
 use crate::proc::ProcGlue;
 
 pub use super::ffs_tables::{AROUND, FRAGTBL, INSIDE};
@@ -602,9 +610,9 @@ impl Superblock {
     /// disk's `fs_sbsize` bytes, which `ffs_validate` accepted) and its summary space,
     /// zeroed (the caller reads the summaries in, [`Superblock::write_csum_bytes`]), with
     /// `fs_maxcluster`'s counters at `fs_contigsumsize` as the C sets them. No
-    /// `fs_contigdirs` yet ([`Superblock::contigdirs_alloc`]). `panic(9)` for a super-block
-    /// with no fragment size (the C divides by it).
-    pub fn new(sb: &[u8]) -> Self {
+    /// `fs_contigdirs` yet ([`Superblock::contigdirs_alloc`]). `EINVAL` for a super-block with
+    /// no fragment size, `ENOMEM` for summaries that `malloc(9)` cannot hold (row 1046).
+    pub fn new(sb: &[u8]) -> Result<Self, Errno> {
         // In words, at least struct fs (the module's deviations).
         let n = sb.len().max(size_of::<Fs>()).div_ceil(8);
         let Some(words) = MArray::new(M_UFSMNT, M_WAITOK, n, |_| AtomicU64::new(0)) else {
@@ -619,18 +627,20 @@ impl Superblock {
         let ncg = words_get::<u32>(&words, "fs", offset_of!(Fs, fs_ncg)) as usize;
         let contigsumsize = get(offset_of!(Fs, fs_contigsumsize));
         if fsize <= 0 {
-            kpanic(format_args!("ffs: fs_fsize {fsize}"));
+            return Err(Errno::EINVAL);
         }
         // The summaries are read and written in whole fragments.
         let csbytes = howmany(cssize, fsize as usize) * fsize as usize;
         let ncsum = csbytes.div_ceil(4);
         let nmaxcluster = if contigsumsize > 0 { ncg } else { 0 };
+        // With the copy and fs_contigdirs, which a read-write mount asks for after this.
+        let all = n * 8 + (ncsum + nmaxcluster) * 4 + ncg;
+        if !ufsmnt_fits(all, nkmempages()) {
+            return Err(Errno::ENOMEM);
+        }
         let init = |i: usize| AtomicI32::new(if i < ncsum { 0 } else { contigsumsize });
-        let Some(space) = MArray::new(M_UFSMNT, M_WAITOK, ncsum + nmaxcluster, init) else {
-            kpanic(format_args!(
-                "ffs: malloc(M_UFSMNT) of the summaries failed"
-            ));
-        };
+        let flags = M_WAITOK | M_CANFAIL;
+        let space = MArray::new(M_UFSMNT, flags, ncsum + nmaxcluster, init).ok_or(Errno::ENOMEM)?;
         let fs = Self {
             words,
             space,
@@ -643,7 +653,7 @@ impl Superblock {
         if nmaxcluster > 0 {
             fs.set_fs_maxcluster(0);
         }
-        fs
+        Ok(fs)
     }
 
     /// The member at byte `off` of the copy.
@@ -786,15 +796,13 @@ impl Superblock {
 
     /// `fs->fs_contigdirs = malloc(fs->fs_ncg, M_UFSMNT, M_WAITOK|M_ZERO)` (a read-write
     /// mount, or an update to one); the slot in the copy is 0 (the module's deviations).
-    pub fn contigdirs_alloc(&self) {
+    /// `ENOMEM` for more than `malloc(9)` gives.
+    pub fn contigdirs_alloc(&self) -> Result<(), Errno> {
         let n = self.fs_ncg() as usize;
-        let Some(a) = MArray::new(M_UFSMNT, M_WAITOK, n, |_| AtomicU8::new(0)) else {
-            kpanic(format_args!(
-                "ffs: malloc(M_UFSMNT) of fs_contigdirs failed"
-            ));
-        };
-        drop(self.contigdirs.replace(Some(a)));
+        let a = MArray::new(M_UFSMNT, M_WAITOK | M_CANFAIL, n, |_| AtomicU8::new(0));
+        drop(self.contigdirs.replace(Some(a.ok_or(Errno::ENOMEM)?)));
         self.set_fs_contigdirs(0);
+        Ok(())
     }
 
     /// `free(fs->fs_contigdirs, M_UFSMNT, fs->fs_ncg); fs->fs_contigdirs = NULL` (an update
@@ -1814,7 +1822,7 @@ mod tests {
         testutil::install();
         let want = fs2();
         let b = sb_bytes(&want, 2048);
-        let fs = Superblock::new(&b);
+        let fs = Superblock::new(&b).unwrap();
         assert_eq!(fs.copy_len(), 2048);
         assert_eq!(fs.fs_bsize(), 8192);
         assert_eq!(fs.fs_ncg(), 3);
@@ -1858,7 +1866,7 @@ mod tests {
         testutil::install();
         let mut f = fs2();
         f.fs_fsmnt = [b'a'; MAXMNTLEN];
-        let fs = Superblock::new(&sb_bytes(&f, 2048));
+        let fs = Superblock::new(&sb_bytes(&f, 2048)).unwrap();
         assert_eq!(fs.fsmnt().as_bytes().len(), MAXMNTLEN);
         fs.set_fsmnt(&[b'b'; 600]);
         assert_eq!(fs.fsmnt().as_bytes(), &[b'b'; MAXMNTLEN - 1][..]);
@@ -1869,7 +1877,7 @@ mod tests {
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let f = fs2();
-        let fs = Superblock::new(&sb_bytes(&f, 1024));
+        let fs = Superblock::new(&sb_bytes(&f, 1024)).unwrap();
         assert_eq!(fs.copy_len(), size_of::<Fs>());
         assert_eq!(fs.fs_bsize(), 8192);
         assert_eq!(fs.fs_magic(), 0, "past the disk's bytes: zero");
@@ -1881,7 +1889,7 @@ mod tests {
         testutil::install();
         let mut f = fs2();
         f.fs_contigsumsize = 4;
-        let fs = Superblock::new(&sb_bytes(&f, 2048));
+        let fs = Superblock::new(&sb_bytes(&f, 2048)).unwrap();
         // fs_cssize 1024 bytes in 1 KB fragments, then fs_ncg cluster counters.
         assert_eq!(fs.csum_len(), 1024);
         assert_eq!(fs.space.len(), 256 + 3);
@@ -1906,11 +1914,46 @@ mod tests {
     }
 
     #[test]
+    fn summaries_that_malloc_cannot_hold_are_refused() {
+        // docs/OPENBSD_BUGS.md, 1046: what `ffs_validate` lets through because the file system
+        // says that it is large enough for it.
+        let _locked = crate::testutil::kernel_locked();
+        testutil::install();
+        let cases: [(&str, fn(&mut Fs), Errno); 4] = [
+            ("no fragment size", |f| f.fs_fsize = 0, Errno::EINVAL),
+            ("a negative one", |f| f.fs_fsize = -1024, Errno::EINVAL),
+            (
+                "2 GB of summaries",
+                |f| f.fs_cssize = i32::MAX,
+                Errno::ENOMEM,
+            ),
+            (
+                "8 GB of cluster counters",
+                |f| {
+                    f.fs_contigsumsize = 1;
+                    f.fs_ncg = i32::MAX as u32;
+                },
+                Errno::ENOMEM,
+            ),
+        ];
+        for (what, edit, error) in cases {
+            let mut f = fs2();
+            edit(&mut f);
+            let got = Superblock::new(&sb_bytes(&f, 2048)).map(|_| ());
+            assert_eq!(got, Err(error), "{what}");
+        }
+        let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
+        crate::testutil::fail_malloc(M_UFSMNT, 1);
+        assert_eq!(fs.contigdirs_alloc(), Err(Errno::ENOMEM));
+        assert_eq!(fs.contigdirs_alloc(), Ok(()));
+    }
+
+    #[test]
     #[should_panic(expected = "fs_cs: cg 256")]
     fn a_summary_past_the_area_is_refused() {
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
-        let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
+        let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
         let _ = fs.fs_cs(256);
     }
 
@@ -1919,7 +1962,7 @@ mod tests {
     fn no_cluster_counters_without_a_cluster_summary() {
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
-        let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
+        let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
         fs.set_maxcluster(0, 1);
     }
 
@@ -1927,8 +1970,8 @@ mod tests {
     fn contigdirs_come_and_go_with_a_read_write_mount() {
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
-        let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
-        fs.contigdirs_alloc();
+        let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
+        fs.contigdirs_alloc().unwrap();
         assert_eq!(fs.fs_contigdirs_slot(), 0);
         fs.with_contigdirs(|c| {
             assert_eq!(c.len(), 3);
@@ -1936,7 +1979,7 @@ mod tests {
         });
         assert_eq!(fs.with_contigdirs(|c| c[1].load(Ordering::Relaxed)), 9);
         fs.contigdirs_free();
-        fs.contigdirs_alloc();
+        fs.contigdirs_alloc().unwrap();
         assert_eq!(fs.with_contigdirs(|c| c[1].load(Ordering::Relaxed)), 0);
     }
 
@@ -1991,7 +2034,8 @@ mod tests {
                     f
                 },
                 2048,
-            ));
+            ))
+            .unwrap();
             cgp.add_cg_blks(&fs, 2, 0, -1);
             cgp.set_cg_irotor(9);
             cgp.set_cg_ffs2_time(-1);
@@ -2058,7 +2102,7 @@ mod tests {
     fn the_macros_compute_the_c_addresses() {
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
-        let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
+        let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
         assert_eq!(fsbtodb(&fs, 10), 20);
         assert_eq!(dbtofsb(&fs, 20), 10);
         assert_eq!(cgbase(&fs, 2), 4096);

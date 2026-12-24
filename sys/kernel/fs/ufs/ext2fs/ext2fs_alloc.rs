@@ -711,7 +711,7 @@ mod tests {
         fs.set_e2fs_first_dblock(1);
         fs.set_e2fs_ipg(32);
         fs.e2fs_ncg.set(ncg);
-        fs.gd_alloc(1, 1024);
+        fs.gd_alloc(1, 1024).unwrap();
         let mut b = vec![0u8; 1024];
         for (i, g) in gds.iter().enumerate() {
             assert!(pod_to_bytes(
