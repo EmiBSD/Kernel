@@ -30,9 +30,13 @@ pub mod kernel;
 #[forbid(unsafe_code)]
 pub mod limits;
 #[forbid(unsafe_code)]
+pub mod malloc;
+#[forbid(unsafe_code)]
 pub mod param;
 #[forbid(unsafe_code)]
 pub mod pod;
+#[forbid(unsafe_code)]
+pub mod pool;
 #[cfg(test)]
 #[allow(dead_code, unused_macros, unused_imports)]
 pub(crate) mod reftest;

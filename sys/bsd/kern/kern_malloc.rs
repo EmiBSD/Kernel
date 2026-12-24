@@ -69,8 +69,8 @@
 //!   released, as in C.
 //! - `poison_mem`/`poison_check`/`poison_value` (`subr_poison.c`) and the `uvm_map_checkprot`
 //!   freelist check under `DIAGNOSTIC` are reported where the C calls them.
-//! - `sysctl_malloc` copies `kmembuckets`/`kmemstats` out through their `to_bytes` (the C
-//!   layout, freelist head zeroed) under `malloc_mtx`. `BUCKETINDX` of a negative bucket
+//! - `sysctl_malloc` copies `kmembuckets`/`kmemstats` out as their `image` (`sysdefs`'s
+//!   records, freelist head zeroed) under `malloc_mtx`. `BUCKETINDX` of a negative bucket
 //!   number is the smallest bucket, as the C's `int` comparisons make it.
 
 use core::cell::Cell;
@@ -103,6 +103,7 @@ use crate::sys::malloc::{
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{PAGE_SHIFT, PAGE_SIZE};
 use crate::sys::queue::XsimpleqEntry;
+use crate::sys::sysctl::SysctlPlain;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::time::Timeval;
 use crate::sys::types::Paddr;
@@ -882,9 +883,9 @@ pub fn sysctl_malloc(
             let sz = usize::try_from(name[1]).unwrap_or(0);
             // The freelist head is left out (zeroed).
             mtx_enter(&MALLOC_MTX);
-            let kb = BUCKET[bucketindx(sz)].to_bytes();
+            let kb = BUCKET[bucketindx(sz)].image();
             mtx_leave(&MALLOC_MTX);
-            sysctl_rdstruct(oldp, oldlenp, newp, &kb)
+            sysctl_rdstruct(oldp, oldlenp, newp, kb.as_bytes())
         }
         KERN_MALLOC_KMEMSTATS => {
             #[cfg(feature = "kmemstats")]
@@ -893,9 +894,9 @@ pub fn sysctl_malloc(
                     return Err(Errno::EINVAL);
                 }
                 mtx_enter(&MALLOC_MTX);
-                let km = KMEMSTATS[name[1] as usize].to_bytes();
+                let km = KMEMSTATS[name[1] as usize].image();
                 mtx_leave(&MALLOC_MTX);
-                sysctl_rdstruct(oldp, oldlenp, newp, &km)
+                sysctl_rdstruct(oldp, oldlenp, newp, km.as_bytes())
             }
             #[cfg(not(feature = "kmemstats"))]
             Err(Errno::EOPNOTSUPP)
