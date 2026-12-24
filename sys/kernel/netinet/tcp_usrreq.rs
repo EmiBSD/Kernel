@@ -115,6 +115,9 @@
 //!   (`tcp_close`, C `tcp_subr.c:526-529`) detaches the pcb under the same socket lock, and
 //!   `in_pcbdetach` clears `so_pcb` (C `in_pcb.c:591`), so the request finds no pcb and
 //!   answers the C's own `ECONNRESET` first.
+//! - `tcp_update_sndspace` and `tcp_update_rcvspace` treat a user past three quarters of their
+//!   share of the mbufs as low memory (`Sockbuf::low_on_memory`; docs/OPENBSD_BUGS.md, row 1014):
+//!   automatic scaling gives way before `sosend` refuses.
 //! - `INET6` is configured: the `PF_INET6` attach, `ip6_ctloutput`, the IPv6 checks of
 //!   `tcp_connect` and `tcp_ident`'s `AF_INET6` case. `TCP_ECN` and `TCP_SIGNATURE` are
 //!   configured. `SMALL_KERNEL` is not set: `tcpctl_vars`, `tcp_sysctl_tcpstat` and
@@ -213,7 +216,7 @@ use crate::net::proto::{
 };
 use crate::net::sockbuf::{
     SB_MAX_VAR, SS_CANTSENDMORE, SS_CONNECTOUT, SS_ISCONNECTED, SS_ISCONNECTING, SS_NOFDREF,
-    SS_PRIV, SS_RCVATMARK, sbchecklowmem, sbcheckreserve,
+    SS_PRIV, SS_RCVATMARK, sbcheckreserve,
 };
 use crate::net::socket::{
     InetLocked, SoLocked, Socket, socantsendmore, soisconnecting, soisdisconnected,
@@ -1648,7 +1651,7 @@ pub fn tcp_update_sndspace<G: ProcGlue>(tp: &Tp<'_, '_, G>) {
 
     let mut nmax = sb.hiwat();
 
-    if sbchecklowmem() {
+    if sb.low_on_memory() {
         // low on memory try to get rid of some
         if u64::from(tcp_sendspace) < nmax {
             nmax = u64::from(tcp_sendspace);
@@ -1702,7 +1705,7 @@ pub fn tcp_update_rcvspace<G: ProcGlue>(tp: &Tp<'_, '_, G>) {
 
     let mut nmax = sb.hiwat();
 
-    if sbchecklowmem() {
+    if sb.low_on_memory() {
         // low on memory try to get rid of some
         if u64::from(tcp_recvspace) < nmax {
             nmax = u64::from(tcp_recvspace);
@@ -2209,6 +2212,44 @@ mod tests {
             (16384u64 + u64::from(TCP_AUTORCVBUF_INC)).div_ceil(1460) * 1460
         );
         testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn a_user_near_their_share_has_the_first_sizes() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_072;
+        let c = crate::proc::uid_counts::<testinet::G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(c.clone()));
+        let (so, inp, _d) = estab(b"tusr2", 52);
+        testinet::count_sockets_for(None);
+        // Both as large as a busy connection makes them.
+        let sizes = || {
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.snd_max = tp.st.snd_una.wrapping_add(100_000);
+                tp.st.rfbuf_cnt = u32::MAX;
+                tcp_update_sndspace(&tp);
+                tcp_update_rcvspace(&tp);
+                ((), None)
+            });
+            (so.so_snd.hiwat(), so.so_rcv.hiwat())
+        };
+        let big = (
+            (16384u64 + 100_000).div_ceil(1460) * 1460,
+            (16384 + u64::from(TCP_AUTORCVBUF_INC)).div_ceil(1460) * 1460,
+        );
+        assert_eq!(sizes(), big);
+        let near = crate::net::sockbuf::uid_share() / 4 * 3;
+        c.sbmem.add(near + 1);
+        let small = 16384u64.div_ceil(1460) * 1460;
+        assert_eq!(sizes(), (small, small), "past three quarters");
+        c.sbmem.sub(1);
+        let (snd, rcv) = sizes();
+        assert_eq!(snd, big.0, "at three quarters");
+        assert!(rcv > small);
+        c.sbmem.sub(near);
+        testtcp::close(so, inp);
+        assert_eq!(c.sbmem.get(), 0);
     }
 
     /// An option mbuf (`MT_SOOPTS`) holding `bytes`.
