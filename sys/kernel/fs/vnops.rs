@@ -93,7 +93,8 @@
 //!   does not fit in memory would never be there whole: it goes on in pieces, each copied to
 //!   the kernel's memory before the lock is taken ([`write_in_pieces`]). It ends, but it is
 //!   no longer one write: another process may read or write the file between two pieces, and an
-//!   error after the first is a short write.
+//!   error after the first is a short write, but on NFS and FUSE, which leave part of a write
+//!   that fails there and answer the error, as in the C.
 //!
 //!   What another process can see of it: undoing a write takes back the file's size and the
 //!   call's offset, not the old bytes. So until the write is made again each byte of it may
@@ -377,13 +378,9 @@ pub fn vn_fsizechk<G: ProcGlue>(
     p: Option<Pin<&Thread<G>>>,
 ) -> Result<usize, Errno> {
     let mut overrun = 0;
-    if vp.vtype() == VREG
-        && let Some(p) = p
-        && ioflag & IO_NOLIMIT == 0
+    if let Some(p) = p
+        && let Some(limit) = fsize_limit(vp, ioflag, &p)
     {
-        let limit =
-            crate::proc::resource::lim_cur_proc(&p, RLIMIT_FSIZE).min(Off::MAX as u64) as Off;
-
         // if already at or over the limit, send the signal and fail
         if uio.uio_offset >= limit {
             crate::sig::psignal(p, SIGXFSZ);
@@ -399,6 +396,16 @@ pub fn vn_fsizechk<G: ProcGlue>(
     }
 
     Ok(overrun)
+}
+
+/// The size that a write of `p`'s may not take the file of `vp` past, if there is a limit for it
+/// (`RLIMIT_FSIZE`).
+fn fsize_limit<G: ProcGlue>(vp: &'static Vnode<G>, ioflag: i32, p: &Thread<G>) -> Option<Off> {
+    if vp.vtype() != VREG || ioflag & IO_NOLIMIT != 0 {
+        return None;
+    }
+    let limit = crate::proc::resource::lim_cur_proc(p, RLIMIT_FSIZE);
+    Some(limit.min(Off::MAX as u64) as Off)
 }
 
 /// Mark a vnode as being the text image of a running process.
@@ -711,24 +718,36 @@ enum BackedOut {
     Served,
 }
 
+/// What a write under the lock is ([`write_once`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Round {
+    /// The whole of write(2)'s, whose copy waits for whom it must, as the C's.
+    Waits,
+    /// The whole of it, and a fault of its copy may back out.
+    MayBackOut,
+    /// A piece of it, out of the kernel's memory ([`write_in_pieces`]).
+    Piece,
+}
+
 /// One write of `round` to `fp`'s vnode `vp`, whole, under its lock, at the file's offset
 /// unless the caller gave one (`FO_POSITION`); the file's offset then moves by what was
-/// written. If `armed`, a fault of its copy may back out: then the file system has undone the
-/// write, and no offset has moved.
+/// written. When a fault of its copy backs out the file system has undone the write, and no
+/// offset has moved. An error moves it as the C's does, by what the file system took and did
+/// not give back; but not that of a piece, none of which is told as written.
 fn write_once<G: FileGlue>(
     fp: &File<G>,
     vp: &'static Vnode<G::Proc>,
     round: &mut Uio<'_, G::Proc>,
     fflags: i32,
     ioflag: i32,
-    armed: bool,
+    what: Round,
 ) -> (Result<(), Errno>, Option<BackedOut>) {
     let count = round.uio_resid;
     let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
     if fflags & FO_POSITION == 0 {
         round.uio_offset = fp.offset();
     }
-    let backout = CopyBackout::arm(round.uio_procp.filter(|_| armed));
+    let backout = CopyBackout::arm(round.uio_procp.filter(|_| what == Round::MayBackOut));
     let error = vop_write(vp, round, ioflag, file_cred(fp));
     let backed_out = match error {
         Err(_) if backout.served() => Some(BackedOut::Served),
@@ -736,7 +755,8 @@ fn write_once<G: FileGlue>(
         _ => None,
     };
     drop(backout);
-    if backed_out.is_none() && fflags & FO_POSITION == 0 {
+    let told = backed_out.is_none() && (error.is_ok() || what != Round::Piece);
+    if told && fflags & FO_POSITION == 0 {
         if ioflag & IO_APPEND != 0 {
             fp.set_offset(round.uio_offset);
         } else {
@@ -751,20 +771,34 @@ fn write_once<G: FileGlue>(
 /// memory with no vnode locked, where its faults may wait for whom they must, and written from
 /// there under the lock. For a write whose buffer a process serves and does not stay in
 /// memory until the lock is taken: it ends, however often its pages are taken away, but it is
-/// no longer one write. An error after the first piece is a short write.
+/// no longer one write.
+///
+/// The bytes of a piece that failed do not count, whatever the file system says that it took.
+/// After an error, what the pieces before it wrote is a short write, and the next one meets the
+/// error. On a file system that cannot take a write back (`undoes` is false) the error itself is
+/// the answer, as of the C's one write, which leaves part of it there too: there is no next one
+/// for it, since NFS tells of a piece that its server refused at the piece after it, once.
+///
+/// At the limit on the size of a file it ends as the C's, which `vn_fsizechk` cuts there: only a
+/// write that begins at the limit is a signal and an error.
 fn write_in_pieces<G: FileGlue>(
     fp: &File<G>,
     vp: &'static Vnode<G::Proc>,
     uio: &mut Uio<'_, G::Proc>,
     fflags: i32,
     ioflag: i32,
+    undoes: bool,
 ) -> Result<(), Errno> {
     let count = uio.uio_resid;
     let room = MArray::new(M_TEMP, M_WAITOK, count.min(VN_FAULTIN_MAX), |_| 0u8);
     let mut room = room.ok_or(Errno::ENOMEM)?;
     let (mut left, mut offset) = (count, uio.uio_offset);
+    let limit = uio.uio_procp.and_then(|p| fsize_limit(vp, ioflag, p));
     let mut error = Ok(());
-    while left != 0 && error.is_ok() {
+    while left != 0 {
+        if left != count && limit.is_some_and(|limit| offset >= limit) {
+            break;
+        }
         let n = left.min(room.len());
         error = G::uiomove(&mut room[..n], uio);
         if error.is_err() {
@@ -773,7 +807,10 @@ fn write_in_pieces<G: FileGlue>(
         let mut iov = [Iovec::new()];
         let mut piece = Uio::kernel_write(&mut iov, &room[..n], uio.uio_procp);
         piece.uio_offset = offset;
-        (error, _) = write_once(fp, vp, &mut piece, fflags, ioflag, false);
+        (error, _) = write_once(fp, vp, &mut piece, fflags, ioflag, Round::Piece);
+        if error.is_err() {
+            break;
+        }
         left -= n - piece.uio_resid;
         offset = piece.uio_offset;
         if piece.uio_resid != 0 {
@@ -781,7 +818,10 @@ fn write_in_pieces<G: FileGlue>(
         }
     }
     (uio.uio_offset, uio.uio_resid) = (offset, left);
-    if left == count { error } else { Ok(()) }
+    if undoes && left != count {
+        return Ok(());
+    }
+    error
 }
 
 /// File table vnode write routine.
@@ -812,8 +852,12 @@ pub fn vn_write<G: FileGlue>(
     let count = uio.uio_resid;
     let p = uio.uio_procp;
     // An append to a file system that cannot undo part of it must not be done again.
-    let undoes = ioflag & IO_APPEND == 0 || !matches!(vp.tag(), VT_NFS | VT_FUSEFS);
-    let armed = vp.vtype() == VREG && undoes;
+    let undoes = !matches!(vp.tag(), VT_NFS | VT_FUSEFS);
+    let what = if vp.vtype() == VREG && (undoes || ioflag & IO_APPEND == 0) {
+        Round::MayBackOut
+    } else {
+        Round::Waits
+    };
 
     // One round, and another after each that had to back out, which its file system has undone:
     // the whole write again, its offset read again. A copy consumes the iovecs, so each round
@@ -833,10 +877,10 @@ pub fn vn_write<G: FileGlue>(
             uio_rw: uio.uio_rw,
             uio_procp: p,
         };
-        let (error, backed_out) = write_once(fp, vp, &mut round, fflags, ioflag, armed);
+        let (error, backed_out) = write_once(fp, vp, &mut round, fflags, ioflag, what);
         if let (Some(why), Some(p)) = (backed_out, p) {
             if brought_in && why == BackedOut::Served {
-                break write_in_pieces(fp, vp, uio, fflags, ioflag);
+                break write_in_pieces(fp, vp, uio, fflags, ioflag, undoes);
             }
             if brought_in && let Err(e) = backed_out_again(p) {
                 break Err(e);
@@ -2049,6 +2093,100 @@ mod tests {
         fresh();
         assert_eq!(write(9, 0x10, 0), (Ok(()), REST, first, first));
         assert_eq!(contents(F), filled(VN_FAULTIN_MAX));
+
+        let _ = crate::testutil::uiomove_waits();
+        crate::testutil::set_copy_kernel(false);
+        vn_close(vp, FREAD | FWRITE, Cred::real(p.ucred()), Some(p)).unwrap();
+        core::mem::forget(fp);
+    }
+
+    /// A write in pieces that ends early. The bytes of a piece that failed do not count, though the
+    /// file system took them and kept some: a file system that can take a write back answers what
+    /// the pieces before it wrote, and one that cannot (NFS, FUSE) the error. And the limit on the
+    /// size of a file ends it there with no signal, as it does the C's one write.
+    #[test]
+    fn a_write_in_pieces_ends_as_one_write() {
+        use crate::fs::testfs::{
+            contents, set_contents, set_file_end, set_write_limited, set_write_takes,
+        };
+        const N: usize = 40;
+        const LEG: usize = 2000;
+        const ALL: usize = N * LEG;
+        const PIECE: Off = VN_FAULTIN_MAX as Off;
+        let (_g, p) = test_thread();
+        crate::fs::testfs::keep_files();
+        crate::testutil::set_copy_kernel(true);
+        let vp = open(p, b"/f", FREAD | FWRITE).unwrap();
+        let _ = vop_unlock(vp);
+        let (fp, _fd) = file_on(p, vp, FREAD | FWRITE);
+        crate::testutil::pin_thread(p); // for the signal
+        crate::sig::test_sigacts(p.process());
+        let all = nonzero(LEG, 3).repeat(N);
+        hal::user::UserPtr::<u8>::new(UB)
+            .copyout_slice(&all[..LEG])
+            .unwrap();
+        // What the write answers, what is left of it, and where the file's offset is.
+        let write = |at: Off| {
+            fp.set_offset(at);
+            crate::testutil::set_uiomove_served(1, 9);
+            let mut iov = [iovs([LEG])[0]; N];
+            let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, at);
+            let r = VnodeFileOps.write(&fp, &mut uio, 0);
+            assert!(!any_locked());
+            crate::testutil::set_uiomove_busy(0, 0);
+            (r, uio.uio_resid, fp.offset())
+        };
+
+        set_write_takes(true);
+        let own = vp.tag();
+        for (tag, undoes) in [(own, true), (VT_NFS, false), (VT_FUSEFS, false)] {
+            vp.set_tag(tag);
+            for good in [0, 1] {
+                set_contents(F, &[]);
+                let room = good * VN_FAULTIN_MAX + 100;
+                let _legs = watch_copies(p, move |locked, _| {
+                    if !locked {
+                        set_file_end(room, Some(Errno::ENOSPC));
+                    }
+                });
+                let r = if undoes && good != 0 {
+                    Ok(())
+                } else {
+                    Err(Errno::ENOSPC)
+                };
+                let done = good * VN_FAULTIN_MAX;
+                let what = (tag as i32, good);
+                assert_eq!(write(0), (r, ALL - done, done as Off), "{what:?}");
+                assert_eq!(contents(F), Some(all[..room].to_vec()), "{what:?}");
+                crate::testutil::set_uiomove_hook(None);
+                set_file_end(usize::MAX, None);
+            }
+        }
+        vp.set_tag(own);
+        set_write_takes(false);
+
+        set_write_limited(true);
+        let mut limits = crate::proc::resource::Plimit::new();
+        for l in &mut limits.pl_rlimit {
+            l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
+            l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+        }
+        limits.pl_rlimit[RLIMIT_FSIZE].rlim_cur = 2 * PIECE as u64;
+        let limits = crate::proc::resource::PlimitRef::new(limits);
+        drop(p.process().set_limit(limits));
+        let signal = || crate::sig::sigpending_all(p) & sysdefs::sig::signal::sigmask(SIGXFSZ) != 0;
+        // It gets to the limit with its first piece, and in the middle of its second.
+        for at in [PIECE, PIECE + 100, PIECE - 100] {
+            let done = (2 * PIECE - at) as usize;
+            assert_eq!(write(at), (Ok(()), ALL - done, 2 * PIECE), "{at}");
+            assert!(!signal(), "{at}");
+        }
+        // One that begins there is refused, as before.
+        let refused = (Err(Errno::EFBIG), ALL, 2 * PIECE);
+        assert_eq!(write(2 * PIECE), refused);
+        assert!(signal());
+        p.p_siglist.store(0, Ordering::Relaxed);
+        p.process().ps_siglist.store(0, Ordering::Relaxed);
 
         let _ = crate::testutil::uiomove_waits();
         crate::testutil::set_copy_kernel(false);
