@@ -64,6 +64,7 @@
 //!   I/O error (the `SWSLOT_BAD` marking and `uvm_swap_markbad` are reported with it);
 //!   [`uao_dropswap`] and [`uao_dropswap_range`] report `uvm_swap_free`. Nothing assigns a
 //!   slot, so none of these paths run.
+//! - A get by the page daemon may use the reserves (row 1088 of docs/OPENBSD_BUGS.md).
 //! - A get with `PGO_NOWAIT` (the fault of a copy made with a vnode locked) answers
 //!   `VM_PAGER_AGAIN` when there is no free page, rather than wait for one (`vm::vnode`).
 //! - [`uao_swap_off`] reports itself and pages nothing in: the global list of aobjs it walks
@@ -143,8 +144,8 @@ use super::pager::{
     PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_LOCKED, PGO_NOWAIT, PageSlot,
     VM_PAGER_AGAIN, VM_PAGER_BAD, VM_PAGER_ERROR, VM_PAGER_OK, VM_PAGER_REFAULT, VM_PAGER_UNLOCK,
 };
-use super::pdaemon::uvm_wait;
-use super::types::{VmProt, Voff};
+use super::pdaemon::{curproc_is_pagedaemon, uvm_wait};
+use super::types::{UVM_PGA_USERESERVE, VmProt, Voff};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
 
@@ -1150,7 +1151,14 @@ pub fn uao_get_sync(
             // look for a resident page
             let Some(ptmp) = uvm_pagelookup(uobj, page_offset) else {
                 // not resident?   allocate one now (if we can)
-                let Some(ptmp) = uvm_pagealloc(owner, page_offset, 0) else {
+                // The page daemon, which writes a mapped file of a tmpfs into one of these,
+                // cannot wait for itself: it has its reserve (row 1088).
+                let reserve = if curproc_is_pagedaemon() {
+                    UVM_PGA_USERESERVE
+                } else {
+                    0
+                };
+                let Some(ptmp) = uvm_pagealloc(owner, page_offset, reserve) else {
                     // out of RAM?
                     drop(w);
                     if flags & PGO_NOWAIT != 0 {
@@ -1520,17 +1528,23 @@ mod tests {
     #[test]
     fn a_get_waits_for_memory_with_the_object_unlocked() {
         let _g = setup();
-        let (uobj, aobj) = create(1);
+        let (uobj, aobj) = create(2);
         let taken = testpd::take_all_memory();
-        let get = |flags| {
+        let get = |off, flags| {
             let mut pps = [PageSlot::Empty; 1];
             let mut npages = 1;
             let w = uobj.lock().write();
-            let r = uobj.get_sync(w, 0, &mut pps, &mut npages, 0, PROT_READ, 0, flags);
+            let r = uobj.get_sync(w, off, &mut pps, &mut npages, 0, PROT_READ, 0, flags);
             (r, pps[0].page())
         };
-        assert_eq!(get(PGO_NOWAIT).0, VM_PAGER_AGAIN);
+        assert_eq!(get(0, PGO_NOWAIT).0, VM_PAGER_AGAIN);
         assert_eq!((uobj.lock().status(), uobj.npages()), (0, 0));
+
+        // The page daemon does not wait for itself: its reserve is for this.
+        testpd::be_the_daemon(true);
+        let (r, theirs) = get(PAGE_SIZE as Voff, PGO_NOWAIT);
+        testpd::be_the_daemon(false);
+        assert_eq!(r, VM_PAGER_OK);
 
         let mut status = -1;
         let ((r, pg), woken) = testpd::with_a_daemon(
@@ -1539,13 +1553,13 @@ mod tests {
                 status = aobj.obj.lock().status();
                 uvm_pmr_freepageq(&taken);
             },
-            || get(0),
+            || get(0, 0),
         );
         assert!(woken, "the page daemon was not woken");
         assert_eq!(status, 0, "the object is locked while its get waits");
         assert_eq!(r, VM_PAGER_OK);
         let w = uobj.lock().write();
-        uvm_page_unbusy(&[pg], Owner::Object(&*uobj));
+        uvm_page_unbusy(&[pg, theirs], Owner::Object(&*uobj));
         drop(w);
         uobj.detach();
     }
