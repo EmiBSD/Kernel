@@ -86,14 +86,16 @@
 //!   the process ([`backed_out_again`]). No other signal ends it, as none does in the C.
 //!
 //!   What another process can see of it: undoing a write takes back the file's size and the
-//!   call's offset, not the old bytes. So until the write is made again its blocks may be read
-//!   as they are, the ones copied new and the one whose copy failed as zeros if it was to be
-//!   filled whole (`ffs_write`, `ext2fs_write`, `msdosfs_write`), and they stay so if the
-//!   process is killed there or the write made again meets another error. That is the C's for a
-//!   bad address (`EFAULT`). A kqueue(2) `NOTE_WRITE` or `NOTE_EXTEND` tells of the write
-//!   undone and again of the one made. It takes a copy that has waited for its one to two
-//!   seconds: one that hung in the C, or a page that a very slow disk or a server that does
-//!   not answer brings no sooner, where the C's write waits, whole, for as long as it takes.
+//!   call's offset, not the old bytes. So until the write is made again each byte of it may
+//!   be read as the old one or as the new one, and it stays so if the process is killed there
+//!   or the write made again meets another error. No byte is one that nobody wrote: where the
+//!   C leaves zeros after a copy that failed, a block that had data keeps it if the copy
+//!   backed out (`Uio::backed_out`; `ffs_write`, `ext2fs_write`, `msdosfs_write`,
+//!   `nfs_write`); a bad address (`EFAULT`) leaves the C's zeros. A kqueue(2) `NOTE_WRITE` or
+//!   `NOTE_EXTEND` tells of the write undone and again of the one made. It takes a copy that
+//!   has waited for its one to two seconds: one that hung in the C, or a page that a very
+//!   slow disk or a server that does not answer brings no sooner, where the C's write waits,
+//!   whole, for as long as it takes.
 //!
 //!   A write that appends to an NFS or a FUSE file still waits as the C's, for ever if it is
 //!   crossed with another: neither file system can take back the part it wrote. So do block
@@ -422,8 +424,9 @@ pub enum RdwrBuf<'b> {
     },
 }
 
-/// While it lives, a fault of this thread on user memory does not wait for another thread: it
-/// fails with `EFAULT` and trips the guard (`Thread::p_copyfault`). Held around an operation
+/// While it lives, a fault of this thread on user memory does not wait for ever for another
+/// thread: after one to two seconds it fails with `EFAULT` and trips the guard
+/// (`Thread::p_copyfault`, `kernel::syscall::uvm_user_fault`). Held around an operation
 /// that copies to or from user memory under a vnode lock, by a caller that can do it again.
 pub struct CopyBackout<'a, G: ProcGlue> {
     p: Option<&'a Thread<G>>,
@@ -1012,10 +1015,14 @@ mod tests {
     use crate::file::descrip::{falloc, fdinsert, fdplock};
     use crate::file::{DTYPE_VNODE, FileRef};
     use crate::fs::namei::NiDirp;
+    use crate::fs::subr::{vattr_null, vinvalbuf};
     use crate::fs::testfs::{
         A, F, S, SETATTRS, TestFiles, TestGlue, any_locked, node_of, test_thread, vget_node,
     };
+    use crate::fs::vnode::V_SAVE;
+    use crate::fs::vops::vop_setattr;
     use crate::testutil::{TestFileData, USER_BASE};
+    use hal::sync::sleep::INFSLP;
     use sysdefs::sig::signal::{SIGKILL, SIGTERM, sigmask};
 
     type G = TestGlue;
@@ -1508,8 +1515,8 @@ mod tests {
 
     /// The same on a real file system, ffs, over blocks that are there already: the first is
     /// copied, the copy of the second backs out. While the buffer comes in nothing is locked
-    /// and the file reads as the Deviations say, the second block zeros; made again, the write
-    /// is whole, and what it does not reach is as it was. An append past the end is undone, its
+    /// and the file has the first block new and the rest as it was; made again, the write is
+    /// whole, and what it does not reach is as it was. An append past the end is undone, its
     /// blocks given back, and made again.
     #[test]
     fn a_write_to_ffs_that_backs_out_is_made_again_whole() {
@@ -1557,8 +1564,7 @@ mod tests {
         let mid = between.borrow_mut().pop().unwrap();
         assert!(between.borrow().is_empty(), "backed out once");
         assert_eq!(mid[..bs], new[..bs]);
-        assert!(mid[bs..2 * bs].iter().all(|&b| b == 0));
-        assert_eq!(mid[2 * bs..], old[2 * bs..]);
+        assert_eq!(mid[bs..], old[bs..]);
         let whole = [&new[..], &old[2 * bs + 100..]].concat();
         assert_eq!(read(4 * bs), whole);
 
@@ -1568,6 +1574,198 @@ mod tests {
 
         testffs::sync(&[vp]);
         core::mem::forget(fp);
+    }
+
+    /// `n` bytes, none of them zero, each other than the same byte of another `seed`'s (of the
+    /// 250 before and after it).
+    fn nonzero(n: usize, seed: usize) -> std::vec::Vec<u8> {
+        (0..n).map(|i| ((i * 7 + seed) % 251) as u8 + 1).collect()
+    }
+
+    /// The file's bytes, read as another process reads them, at most `n`.
+    fn read_all(vp: &'static Vnode<G>, n: usize) -> std::vec::Vec<u8> {
+        let mut out = std::vec![0u8; n];
+        let mut resid = 0;
+        let b = RdwrBuf::Kernel(&mut out);
+        let rw = UioRw::UIO_READ;
+        vn_rdwr(rw, vp, b, 0, 0, Cred::NOCRED, Some(&mut resid), None).unwrap();
+        out.truncate(n - resid);
+        out
+    }
+
+    /// How the blocks are when the write that backs out finds them.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Blocks {
+        /// On the disk only.
+        Cold,
+        /// In the cache, as on the disk.
+        Cached,
+        /// In the cache, with a write that the disk does not have yet.
+        Delayed,
+    }
+
+    /// Writes over the file `vp` (unlocked) that back out, by a file system of blocks of `bs`
+    /// bytes whose blocks 0 and 14 are found in two ways (directly and through an indirect
+    /// block): what another process reads before the write is made again, and what is left
+    /// when it never is, for the writer was killed, is at every byte the old one or the new
+    /// one, in the cache and on the disk. A hole's old bytes are zeros (`holes`: the file
+    /// system has them); where nothing was a hole there is no zero to read.
+    fn writes_that_back_out(p: &'static Thread<G>, vp: &'static Vnode<G>, bs: usize, holes: bool) {
+        let cred = Cred::real(p.ucred());
+        let (fp, _fd) = file_on(p, vp, FREAD | FWRITE);
+        let put = |off: usize, b: &[u8]| {
+            let b = RdwrBuf::KernelRead(b);
+            let off = off as Off;
+            vn_rdwr(UioRw::UIO_WRITE, vp, b, off, IO_UNIT, cred, None, None).unwrap();
+        };
+        let forget_blocks = || {
+            vn_lock(vp, LK_EXCLUSIVE | LK_RETRY).unwrap();
+            vinvalbuf(vp, V_SAVE, cred, Some(p), 0, INFSLP).unwrap();
+            let _ = vop_unlock(vp);
+        };
+        let set_size = |n: u64| {
+            let mut va = Vattr::new();
+            vattr_null(&mut va);
+            va.va_size = n;
+            vn_lock(vp, LK_EXCLUSIVE | LK_RETRY).unwrap();
+            vop_setattr(vp, &mut va, cred, p).unwrap();
+            let _ = vop_unlock(vp);
+        };
+        // The file ends in the middle of its block 17; blocks 5 and 15 may be holes.
+        let size = 17 * bs + bs / 2;
+        // (offset, the iovecs' lengths, how many of them are copied before one backs out)
+        let writes = [
+            ("a block, nothing copied", 14 * bs, [bs, 0, 0], 0),
+            ("a block, half copied", 14 * bs, [bs / 2, bs / 2, 0], 1),
+            ("a direct block", 0, [bs / 2, bs / 2, 0], 1),
+            (
+                "the second of three",
+                13 * bs,
+                [bs, bs / 4, 2 * bs - bs / 4],
+                2,
+            ),
+            ("a part of a block", 14 * bs + 3, [bs / 4, bs / 4, 0], 1),
+            ("a direct hole", 5 * bs, [bs / 2, bs / 2, 0], 1),
+            ("a hole", 15 * bs, [bs, 0, 0], 0),
+            ("half a hole", 15 * bs, [bs / 2, bs / 2, 0], 1),
+            ("a part of a hole", 15 * bs + 9, [bs / 4, bs / 4, 0], 1),
+            ("over the end", 17 * bs, [bs / 4, bs * 3 / 4, 0], 1),
+            ("over the end by a part", 17 * bs, [bs / 4, bs / 2, 0], 1),
+            ("at the end", size, [bs / 2, bs / 2, bs], 1),
+            ("at the end, a block after", size, [bs / 2, bs / 2, bs], 2),
+            ("past the end", 19 * bs, [bs / 2, bs / 2, 0], 1),
+        ];
+        let mut seed = 0;
+        for (what, off, lens, skip) in writes {
+            for blocks in [Blocks::Cold, Blocks::Cached, Blocks::Delayed] {
+                for killed in [false, true] {
+                    let name = std::format!("{what}, {blocks:?}, killed {killed}");
+                    seed += 2;
+                    // The blocks given back hold an earlier round's bytes on the disk.
+                    set_size(0);
+                    let mut old = nonzero(size, seed);
+                    if holes {
+                        old[5 * bs..6 * bs].fill(0);
+                        old[15 * bs..16 * bs].fill(0);
+                        put(0, &old[..5 * bs]);
+                        put(6 * bs, &old[6 * bs..15 * bs]);
+                        put(16 * bs, &old[16 * bs..]);
+                    } else {
+                        put(0, &old);
+                    }
+                    forget_blocks();
+                    if blocks != Blocks::Cold {
+                        assert_eq!(read_all(vp, 2 * size), old, "{name}");
+                    }
+                    if blocks == Blocks::Delayed {
+                        for at in [2, 13 * bs + 2, 14 * bs + 2, 17 * bs + 2] {
+                            let late = nonzero(5, seed + 100);
+                            put(at, &late);
+                            old[at..at + 5].copy_from_slice(&late);
+                        }
+                    }
+
+                    let n: usize = lens.iter().sum();
+                    let new = nonzero(n, seed + 1);
+                    let mut after = old.clone();
+                    after.resize(size.max(off + n), 0);
+                    after[off..off + n].copy_from_slice(&new);
+                    let either = {
+                        let (old, after, name) = (old.clone(), after.clone(), name.clone());
+                        move |got: &[u8], when: &str| {
+                            assert_eq!(got.len(), size, "{name}: the size {when}");
+                            let odd = (0..size).find(|&i| got[i] != old[i] && got[i] != after[i]);
+                            assert_eq!(odd.map(|i| (i, got[i])), None, "{name}: {when}");
+                        }
+                    };
+                    hal::user::UserPtr::<u8>::new(UB)
+                        .copyout_slice(&new)
+                        .unwrap();
+                    let looks = std::rc::Rc::new(core::cell::Cell::new(0));
+                    let (looked, look) = (looks.clone(), either.clone());
+                    crate::fs::testfs::set_vmspace_hook(std::boxed::Box::new(move || {
+                        look(&read_all(vp, 2 * size), "before it is made again");
+                        looked.set(looked.get() + 1);
+                    }));
+
+                    let _pending = killed.then(|| Pending::set(p, SIGKILL, 0));
+                    crate::testutil::set_uiomove_busy(skip, if killed { 20 } else { 1 });
+                    let mut iov = iovs(lens);
+                    fp.set_offset(off as Off);
+                    let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
+                    let r = VnodeFileOps.write(&fp, &mut uio, 0);
+                    crate::testutil::set_uiomove_busy(0, 0);
+                    assert_eq!(looks.get(), 1, "{name}: backed out once");
+                    for when in ["at the end", "on the disk"] {
+                        let got = read_all(vp, 2 * size + 4 * bs);
+                        if killed {
+                            assert_eq!(r, Err(Errno::EINTR), "{name}");
+                            either(&got, when);
+                        } else {
+                            assert_eq!(r, Ok(()), "{name}");
+                            assert!(got == after, "{name}: made again, {when}");
+                        }
+                        forget_blocks();
+                    }
+                }
+            }
+        }
+        core::mem::forget(fp);
+    }
+
+    /// [`writes_that_back_out`] on FFS: direct and indirect blocks, fragments and holes.
+    #[test]
+    fn an_ffs_write_that_backs_out_shows_old_or_new_bytes_only() {
+        use crate::fs::ufs::ffs::testffs::{self, newfs};
+        let (_g, p, mp) = testffs::setup(newfs::Image::new(newfs::FFS1_1G).finish());
+        let vp = testffs::new_file(mp, p);
+        let _ = vop_unlock(vp);
+        writes_that_back_out(p, vp, newfs::FFS1_1G.bsize as usize, true);
+    }
+
+    /// [`writes_that_back_out`] on ext2fs.
+    #[cfg(feature = "ext2fs")]
+    #[test]
+    fn an_ext2fs_write_that_backs_out_shows_old_or_new_bytes_only() {
+        use crate::fs::ufs::ext2fs::testext2fs::{self, newfs};
+        let (_g, p) = testext2fs::attach(newfs::mkfs(128));
+        let vp = testext2fs::new_file(testext2fs::mount(0), p);
+        let _ = vop_unlock(vp);
+        writes_that_back_out(p, vp, newfs::B, true);
+    }
+
+    /// [`writes_that_back_out`] on msdosfs, whose files have no holes.
+    #[cfg(feature = "msdosfs")]
+    #[test]
+    fn an_msdosfs_write_that_backs_out_shows_old_or_new_bytes_only() {
+        use crate::fs::msdosfs::testmsdosfs::{self, mkfat};
+        let image = mkfat::Image::new(mkfat::FAT12_1M);
+        let bpc = image.bpc();
+        let (_g, p) = testmsdosfs::attach(image.finish());
+        let _mp = testmsdosfs::mount_root(p, 0);
+        let vp = open(p, b"/f", FREAD | FWRITE | O_CREAT).unwrap();
+        let _ = vop_unlock(vp);
+        writes_that_back_out(p, vp, bpc, false);
     }
 
     /// The one end of a write whose pages are taken away each time: its process dies. Nothing

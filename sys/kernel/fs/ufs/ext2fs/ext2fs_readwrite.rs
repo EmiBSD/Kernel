@@ -70,6 +70,14 @@
 //! - The setuid and setgid bits are cleared for a real credential that is not root's
 //!   (`a_cred && a_cred->cr_uid != 0`); `NOCRED` and `FSCRED`, which the C would follow, clear
 //!   nothing.
+//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
+//!   row 1004) is made again, and until then, or for good if the process is killed, the file
+//!   is read as `ext2fs_write` leaves it. So a block that had data never holds the zeros that the C
+//!   puts where a copy failed: a buffer with data keeps it, under what was copied, and one
+//!   taken without reading the block (a whole block's behind an indirect one) is given back
+//!   unwritten, so that the disk's block stays the file's. Zeros go only to a block that this
+//!   write allocated: a hole's, or one past the end, which the undo gives back. A copy that
+//!   fails by itself (`EFAULT`) leaves the C's zeros.
 //!
 //! ## Redesign
 //! - N5.6c2: LZ's functions over `bsd`'s `VopReadArgs`/`VopWriteArgs` and lent buffers
@@ -100,7 +108,7 @@ use crate::file::FileGlue;
 use crate::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use crate::file::uio::Uio;
 use crate::fs::bio::{bawrite, bdwrite, bread, breadn, brelse, bwrite};
-use crate::fs::buf::{B_CLRBUF, B_NOCACHE, B_SYNC};
+use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_NOCACHE, B_SYNC};
 use crate::fs::ufs::ufs::dinode::{ISGID, ISUID};
 use crate::fs::ufs::ufs::inode::{IN_ACCESS, IN_CHANGE, IN_UPDATE, Inode, vtoi};
 use crate::fs::vnode::Vnode;
@@ -362,6 +370,7 @@ pub fn ext2fs_write<G: ProcGlue>(
             flags &= !B_CLRBUF;
         }
 
+        let blocks = ip.i_e2din().i_e2fs_nblock();
         let mut t =
             match ext2fs_buf_alloc(&ip, lbn as u32, (blkoffset + xfersize) as i32, cred, flags) {
                 Ok(t) => t,
@@ -388,9 +397,8 @@ pub fn ext2fs_write<G: ProcGlue>(
         }
 
         {
-            let data = t.data();
             let range = blkoffset as usize..(blkoffset + xfersize) as usize;
-            error = <G::FileGlue as FileGlue>::uiomove(&mut data[range.clone()], uio);
+            error = <G::FileGlue as FileGlue>::uiomove(&mut t.data()[range.clone()], uio);
             // If the buffer is not already filled and we encounter an error while trying to
             // fill it, we have to clear out any garbage data from the pages instantiated for
             // the buffer. If we do not, a failed uiomove() during a write can leave the
@@ -398,8 +406,21 @@ pub fn ext2fs_write<G: ProcGlue>(
             //
             // Note that we don't need to clear buffers that were allocated with the
             // B_CLRBUF flag set.
+            //
+            // A copy that backed out is made again, and the file is read meanwhile: a block
+            // that had data keeps it (`## Deviations`).
             if error.is_err() && flags & B_CLRBUF == 0 {
-                data[range].fill(0);
+                let again = uio.backed_out();
+                let valid = t.buf().isset(B_DONE | B_DELWRI);
+                if again && !valid && ip.i_e2din().i_e2fs_nblock() == blocks {
+                    // The disk has the block, and the buffer was not read from it.
+                    t.buf().set(B_INVAL);
+                    brelse(t);
+                    break;
+                }
+                if !(again && valid) {
+                    t.data()[range].fill(0);
+                }
             }
         }
 

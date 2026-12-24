@@ -89,6 +89,9 @@
 //!   dropped (`B_INVAL`), without the `EIO`, and read again. What stays as the C's: blocks
 //!   the same call had already filled are written, and the size this client knows has grown
 //!   by the block whose copy failed, until the server's attributes say otherwise.
+//! - After a copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, row 1004) that
+//!   size is put back too: the write is made again, and until then, or for good if the process
+//!   is killed, the file is read, and must not end in zeros that nobody wrote.
 //!
 //! ## Redesign
 //! - LZ's functions took the vnode and found the node and the mount again (`VTONFS`,
@@ -488,6 +491,8 @@ pub fn nfs_write<G: ProcGlue>(
     let b_proc = p.map_or(0, |p| ptr::from_ref(p).addr());
     let mut extended = false;
     let mut truncated = false;
+    // The size before the block whose copy failed, and the one it was given for it.
+    let mut unmade = None;
     let error: Result<(), Errno> = 'out: {
         loop {
             // XXX make sure we aren't cached in the VM page cache
@@ -497,6 +502,7 @@ pub fn nfs_write<G: ProcGlue>(
             let (_lbn, on, bn) = nfs_bioblk(uio.uio_offset, biosize);
             // `n = ulmin(biosize - on, uio->uio_resid)`, an `int`.
             let n = ((biosize - on) as usize).min(uio.uio_resid) as i32;
+            let before = np.n_size.load(Ordering::Relaxed);
             // again:
             loop {
                 let Some(mut t) = nfs_getcacheblk(&nmp, vp, bn, biosize, p) else {
@@ -531,6 +537,9 @@ pub fn nfs_write<G: ProcGlue>(
                     Some(b) => <G::FileGlue as FileGlue>::uiomove(b, uio),
                     None => kpanic(format_args!("nfs_write: {len} bytes at {o} past the block")),
                 };
+                if moved.is_err() {
+                    unmade = Some((before, end as u64));
+                }
                 let bp = t.buf();
                 let old = (bp.dirtyoff(), bp.dirtyend(), bp.validoff(), bp.validend());
                 if moved.is_ok() {
@@ -598,6 +607,17 @@ pub fn nfs_write<G: ProcGlue>(
         );
         Ok(())
     };
+
+    // A copy that backed out is made again, and the file is read meanwhile: it does not end
+    // in bytes that nobody wrote (`## Deviations`).
+    if let Some((before, end)) = unmade
+        && uio.backed_out()
+        && before < end
+        && np.n_size.load(Ordering::Relaxed) == end
+    {
+        np.n_size.store(before, Ordering::Relaxed);
+        uvm_vnp_setsize(vp, before as Off);
+    }
 
     // out: correct the result for writes clamped by vn_fsizechk()
     uio.uio_resid += overrun;

@@ -5422,6 +5422,69 @@ mod tests {
         nt.done(p);
     }
 
+    /// A copy that backs out of a wait in the block the file ends in leaves the size as it was,
+    /// so nobody reads zeros past the old end; one that fails by itself leaves it grown, as the
+    /// C's does. A delayed write in the block or none.
+    #[test]
+    fn a_write_that_backs_out_does_not_grow_the_file() {
+        for (delayed, armed) in [(false, true), (true, true), (false, false), (true, false)] {
+            let what = std::format!("delayed {delayed}, armed {armed}");
+            let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+            let np = file(&nt, 300);
+            let vp = nfstov(&np);
+            let mut disk = vec![b's'; 300];
+            let p = peer(&nt, move |pr, a| match pr as usize {
+                NFSPROC_READ => (0, read3(&disk, true)),
+                NFSPROC_WRITE => {
+                    let (off, _, data) = write_args(a);
+                    let off = off as usize;
+                    disk[off..off + data.len()].copy_from_slice(&data);
+                    (0, write3(data.len() as u32, NFSV3WRITE_FILESYNC, [1; 8]))
+                }
+                _ => (0, fattr3(NFREG as u32, 0o644, 300, 3, 1000, 1000)),
+            });
+            if delayed {
+                assert_eq!(kwrite(vp, &nt, 250, &[b'a'; 50], 0), Ok(()), "{what}");
+            }
+            let mut iov = [Iovec {
+                iov_base: core::ptr::without_provenance_mut(crate::testutil::USER_BASE),
+                iov_len: 200,
+            }];
+            let mut uio = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 250,
+                uio_resid: 200,
+                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_procp: Some(nt.fx.user),
+            };
+            let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));
+            if armed {
+                crate::testutil::set_uiomove_busy(0, 1);
+            } else {
+                crate::testutil::set_uiomove_fault(Some(0));
+            }
+            let r = nfs_write(vp, &mut uio, 0, nt.cred());
+            assert_eq!(
+                (r, backout.tripped()),
+                (Err(Errno::EFAULT), armed),
+                "{what}"
+            );
+            drop(backout);
+            let size = np.n_size.load(Ordering::Relaxed);
+            assert_eq!(size, if armed { 300 } else { 450 }, "{what}");
+            if armed {
+                let mut all = [0u8; 500];
+                assert_eq!(kread(vp, &nt, 0, &mut all), (Ok(()), 200), "{what}");
+                assert_eq!(all[..250], [b's'; 250], "{what}");
+                let tail = if delayed { b'a' } else { b's' };
+                assert_eq!(all[250..300], [tail; 50], "{what}");
+            }
+            vput(vp);
+            nt.done(p);
+        }
+    }
+
     /// A WRITE reply that wrote nothing (`rlen <= 0`) is `NFSERR_IO`, the buffer's error: a
     /// synchronous write answers `EIO`.
     #[test]

@@ -66,6 +66,14 @@
 //! - `ffs_write`'s file size limit check (`vn_fsizechk`) signals the uio's thread pinned by
 //!   the glue (`ProcGlue::thread_pin`); a thread the glue cannot pin (the host tests') is
 //!   checked as the C checks a NULL `uio_procp`, not at all.
+//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
+//!   row 1004) is made again, and until then, or for good if the process is killed, the file
+//!   is read as `ffs_write` leaves it. So a block that had data never holds the zeros that the C
+//!   puts where a copy failed: a buffer with data keeps it, under what was copied, and one
+//!   taken without reading the block (a whole block's behind an indirect one) is given back
+//!   unwritten, so that the disk's block stays the file's. Zeros go only to a block that this
+//!   write allocated: a hole's, or one past the end, which the undo gives back. A copy that
+//!   fails by itself (`EFAULT`) leaves the C's zeros.
 //!
 //! ## Redesign
 //! - N5.5a3: ffs's two tables (`ffs_vops`, `ffs_specvops`) are the UFS layer's composed
@@ -100,7 +108,9 @@ use crate::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use crate::file::uio::Uio;
 use crate::fs::bio::{DirtyPick, DirtyScan, bawrite, bdwrite, bread, bread_cluster, brelse};
 use crate::fs::bio::{bwrite, vnode_dirty_for_each, vnode_dirty_scan};
-use crate::fs::buf::{B_BUSY, B_CLRBUF, B_DELWRI, B_NOCACHE, B_SCANNED, B_SYNC, Buf};
+use crate::fs::buf::{
+    B_BUSY, B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_NOCACHE, B_SCANNED, B_SYNC, Buf,
+};
 use crate::fs::subr::{vnoperm, vwaitforio};
 use crate::fs::ufs::ufs::dinode::{ISGID, ISUID, NIADDR};
 use crate::fs::ufs::ufs::inode::{IN_ACCESS, IN_CHANGE, IN_UPDATE, vtoi};
@@ -311,6 +321,7 @@ pub fn ffs_write<G: ProcGlue>(
             flags &= !B_CLRBUF;
         }
 
+        let blocks = ip.dip_blocks();
         let mut t = match buf_alloc(&ip, uio.uio_offset, xfersize as i32, cred, flags) {
             Ok(t) => t,
             Err(e) => {
@@ -331,9 +342,8 @@ pub fn ffs_write<G: ProcGlue>(
         }
 
         {
-            let data = t.data();
             let range = blkoffset as usize..(blkoffset + xfersize) as usize;
-            error = <G::FileGlue as FileGlue>::uiomove(&mut data[range.clone()], uio);
+            error = <G::FileGlue as FileGlue>::uiomove(&mut t.data()[range.clone()], uio);
             // If the buffer is not already filled and we encounter an error while trying to
             // fill it, we have to clear out any garbage data from the pages instantiated for
             // the buffer. If we do not, a failed uiomove() during a write can leave the
@@ -341,8 +351,21 @@ pub fn ffs_write<G: ProcGlue>(
             //
             // Note that we don't need to clear buffers that were allocated with the
             // B_CLRBUF flag set.
+            //
+            // A copy that backed out is made again, and the file is read meanwhile: a block
+            // that had data keeps it (`## Deviations`).
             if error.is_err() && flags & B_CLRBUF == 0 {
-                data[range].fill(0);
+                let again = uio.backed_out();
+                let valid = t.buf().isset(B_DONE | B_DELWRI);
+                if again && !valid && ip.dip_blocks() == blocks {
+                    // The disk has the block, and the buffer was not read from it.
+                    t.buf().set(B_INVAL);
+                    brelse(t);
+                    break;
+                }
+                if !(again && valid) {
+                    t.data()[range].fill(0);
+                }
             }
         }
 
