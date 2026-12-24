@@ -340,6 +340,12 @@ pub(super) const VM_PAGER_SERVED: i32 = 102;
 /// and referenced ([`VnodeHold`], [`uvm_vnp_terminate`]).
 const PGO_VNLOCKED: i32 = 0x1000;
 
+/// Not the C's, and never seen out of this file: the caller is the one that takes the object down
+/// ([`uvn_detach`], [`uvm_vnp_terminate`]). It has a reference to the vnode, or keeps it from
+/// being used again; and a page that it cannot write goes. The object's own marks
+/// (`UVM_VNODE_DYING`) say that somebody does, not who.
+const PGO_LAST: i32 = 0x2000;
+
 /// `IO_NOCACHE` (`<sys/vnode.h>`): don't cache the data in the buffer cache.
 pub const IO_NOCACHE: i32 = 0x40;
 
@@ -368,12 +374,6 @@ hal::list_adapter!(
     /// `LIST_HEAD(, uvm_vnode) uvn_wlist`, through `u_wlist`.
     UvnWlist: Uvn, wlist
 );
-
-/// Not the C's, and never seen out of this file: the caller is the one that takes the object down
-/// ([`uvn_detach`], [`uvm_vnp_terminate`]). It has a reference to the vnode, or keeps it from
-/// being used again; and a page that it cannot write goes. The object's own marks
-/// (`UVM_VNODE_DYING`) say that somebody does, not who.
-const PGO_LAST: i32 = 0x2000;
 
 hal::list_adapter!(
     /// `SIMPLEQ_HEAD(, uvm_vnode) uvn_sync_q`, through `u_syncq`.
@@ -455,6 +455,19 @@ impl Uvn {
         self.set_size(size);
     }
 
+    /// The object has the marks of [`uvm_vnp_terminate`] at work on it, or not any more. Host
+    /// tests only.
+    #[cfg(test)]
+    pub(super) fn terminating_test(&self, on: bool) {
+        let _w = self.obj.lock().write();
+        let marks = UVM_VNODE_DYING | UVM_VNODE_VNISLOCKED;
+        if on {
+            self.or_flags(marks);
+        } else {
+            self.clear_flags(marks);
+        }
+    }
+
     /// The wait channel of `UVM_VNODE_WANTED` (the uvn's address).
     fn chan(&self) -> *const () {
         ptr::from_ref(self).cast()
@@ -483,19 +496,6 @@ enum UioRw {
 /// `enum vtype` (`<sys/vnode.h>`), as `mmap(2)` asks it of a vnode ([`VnodeOps::vtype`]):
 /// the vnode's own type (`kernel::fs::vnode`, N5.2).
 pub use crate::fs::vnode::Vtype as VType;
-
-    /// The object has the marks of [`uvm_vnp_terminate`] at work on it, or not any more. Host
-    /// tests only.
-    #[cfg(test)]
-    pub(super) fn terminating_test(&self, on: bool) {
-        let _w = self.obj.lock().write();
-        let marks = UVM_VNODE_DYING | UVM_VNODE_VNISLOCKED;
-        if on {
-            self.or_flags(marks);
-        } else {
-            self.clear_flags(marks);
-        }
-    }
 
 /// `uvm_vnode_pool`.
 static UVN_POOL: TypedPool<Uvn> = TypedPool::new();
@@ -2581,6 +2581,24 @@ mod tests {
         }
     }
 
+    /// The object's end is its pages' last chance: each of a cluster that failed is tried alone,
+    /// though the one before it failed too.
+    #[test]
+    fn the_end_of_an_object_tries_each_page() {
+        let (_g, vp) = setup((2 * FLUSH_PPS + 2) * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let _ = dirty_run(&uobj, 2 * FLUSH_PPS);
+        let bad = [FLUSH_PPS - 1, FLUSH_PPS + 2];
+        vp.refuse_pages(&bad, Errno::EIO);
+        uvm_vnp_terminate(vp);
+        for i in 0..2 * FLUSH_PPS {
+            assert_eq!(written(vp, i), !bad.contains(&i), "page {i}");
+        }
+        assert_eq!(uobj.npages(), 0);
+        uobj.detach();
+        teardown();
+    }
+
     /// At the object's end a page that cannot be written is dropped, and only that one: those
     /// put together with it are written. Whoever waits for the end (an unmount) has it.
     #[test]
@@ -2643,23 +2661,6 @@ mod tests {
                 "nothing is left to write"
             );
             uvm_vnp_terminate(vp);
-    /// though the one before it failed too.
-    #[test]
-    fn the_end_of_an_object_tries_each_page() {
-        let (_g, vp) = setup((2 * FLUSH_PPS + 2) * PAGE_SIZE);
-        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
-        let _ = dirty_run(&uobj, 2 * FLUSH_PPS);
-        let bad = [FLUSH_PPS - 1, FLUSH_PPS + 2];
-        vp.refuse_pages(&bad, Errno::EIO);
-        uvm_vnp_terminate(vp);
-        for i in 0..2 * FLUSH_PPS {
-            assert_eq!(written(vp, i), !bad.contains(&i), "page {i}");
-        }
-        assert_eq!(uobj.npages(), 0);
-        uobj.detach();
-        teardown();
-    }
-
             teardown();
         }
     }
@@ -3117,6 +3118,45 @@ mod tests {
         }
     }
 
+    /// Row 1096: the recycling begins while a flush of another thread's writes page 0. The marks
+    /// that it puts on the object are not that thread's: it does not write page 2 without the
+    /// vnode's lock, but waits; nor does it let go of page 0, whose write failed, which the
+    /// recycling then writes.
+    #[test]
+    fn a_flush_does_not_take_the_recycling_s_marks_for_its_own() {
+        let (_g, vp) = setup(3 * PAGE_SIZE);
+        vp.lock_for_real();
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let u = uvn(&uobj);
+        let pages = two_dirty(&uobj);
+        let was = vp.contents();
+        vp.refuse_pages(&[0], Errno::EIO);
+        vp.during_write(move || {
+            vp.recycle(true);
+            u.terminating_test(true);
+        });
+        std::thread::scope(|s| {
+            let t = s.spawn(|| msync(&uobj, 0));
+            until("the flush waits for the recycling", || {
+                t.is_finished() || vp.recycle_waits() != 0
+            });
+            assert!(!t.is_finished(), "it went on");
+            assert_eq!(vp.contents(), was, "written without the lock");
+            assert_eq!(dirty(&pages), [0, 1]);
+            vp.refuse_pages(&[], Errno::EIO);
+            VnodeOps::lock(vp, LK_EXCLUSIVE).unwrap();
+            uvm_vnp_terminate(vp);
+            VnodeOps::unlock(vp);
+            vp.recycle(false);
+            assert!(!t.join().unwrap(), "page 0's write failed");
+        });
+        assert_eq!(vp.contents()[..4], *b"zero");
+        assert_eq!(vp.contents()[2 * PAGE_SIZE..][..4], *b"two!");
+        assert_eq!((uobj.npages(), vp.nlocked()), (0, 0));
+        uobj.detach();
+        teardown();
+    }
+
     /// The recycling of the vnode begins once the flush has its lock: the put under that lock
     /// asks the vnode for nothing, since the recycling waits for the lock, and is done.
     #[test]
@@ -3224,45 +3264,6 @@ mod tests {
         vp.during_read(move || {
             let mut w = u.object().lock().write();
             let _ = uvn_flush(u, &mut w, 0, PAGE_SIZE as Voff, PGO_DEACTIVATE);
-    /// Row 1096: the recycling begins while a flush of another thread's writes page 0. The marks
-    /// that it puts on the object are not that thread's: it does not write page 2 without the
-    /// vnode's lock, but waits; nor does it let go of page 0, whose write failed, which the
-    /// recycling then writes.
-    #[test]
-    fn a_flush_does_not_take_the_recycling_s_marks_for_its_own() {
-        let (_g, vp) = setup(3 * PAGE_SIZE);
-        vp.lock_for_real();
-        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
-        let u = uvn(&uobj);
-        let pages = two_dirty(&uobj);
-        let was = vp.contents();
-        vp.refuse_pages(&[0], Errno::EIO);
-        vp.during_write(move || {
-            vp.recycle(true);
-            u.terminating_test(true);
-        });
-        std::thread::scope(|s| {
-            let t = s.spawn(|| msync(&uobj, 0));
-            until("the flush waits for the recycling", || {
-                t.is_finished() || vp.recycle_waits() != 0
-            });
-            assert!(!t.is_finished(), "it went on");
-            assert_eq!(vp.contents(), was, "written without the lock");
-            assert_eq!(dirty(&pages), [0, 1]);
-            vp.refuse_pages(&[], Errno::EIO);
-            VnodeOps::lock(vp, LK_EXCLUSIVE).unwrap();
-            uvm_vnp_terminate(vp);
-            VnodeOps::unlock(vp);
-            vp.recycle(false);
-            assert!(!t.join().unwrap(), "page 0's write failed");
-        });
-        assert_eq!(vp.contents()[..4], *b"zero");
-        assert_eq!(vp.contents()[2 * PAGE_SIZE..][..4], *b"two!");
-        assert_eq!((uobj.npages(), vp.nlocked()), (0, 0));
-        uobj.detach();
-        teardown();
-    }
-
             drop(w);
             seen.store(true, core::sync::atomic::Ordering::Relaxed);
         });
