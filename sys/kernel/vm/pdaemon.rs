@@ -116,10 +116,15 @@
 //!   page of the inactive queue before anybody is woken (row 1085).
 //! - Anonymous memory is never taken: there is no swap device to write it to. The C finds that
 //!   out page by page (`uvmexp.swpgonly`, `uvm_swapisfull`) and reactivates the page. Here such
-//!   a page goes straight to the end of the active queue, from either queue and with the queues'
-//!   lock alone, since its owner cannot be named from the page; in the active queue's scan it
-//!   counts as one deactivated, as in the C, so that the scan stops where the C's stops.
-//!   `uvmexp.pddeact`, `pdanscan` and `pdobscan` count what is looked at, as the C's do.
+//!   a page is active on a queue of its own (`PageQueues`), which the daemon does not walk; one
+//!   that its owner deactivates goes back there at the next scan, with the queues' lock alone,
+//!   since its owner cannot be named from the page. The C moves such pages to the inactive queue
+//!   and back in every round, so a process that keeps the memory short with anonymous pages
+//!   keeps the daemon walking a third of them under the kernel lock.
+//! - So `uvmexp.inactarg` is a third of the pages of files and the inactive ones, not of all, and
+//!   never more than there are: with less the C's wake test ("too few inactive pages") would
+//!   hold for ever. `uvmexp.pddeact`, `pdanscan` and `pdobscan` count the pages looked at: fewer
+//!   anonymous ones than the C's.
 //! - No `aiodoned` thread (`uvm_aiodone_daemon`): it finishes swap's asynchronous writes, and
 //!   there is no swap device. Nor `swapcluster` and its kin. `drmbackoff` has no driver here.
 //!
@@ -137,6 +142,7 @@ use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
+use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::WriteWitness;
 use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, tsleep_nsec, wakeup};
@@ -148,8 +154,8 @@ use sysdefs::vm::mman::{PROT_NONE, PROT_READ};
 use super::object::ObjRef;
 use super::page::{
     Owner, PG_BUSY, PG_CLEAN, PQ_ANON, PQ_INACTIVE, PageQueue, PageQueues, VmPage, pagedaemon_chan,
-    unwritten_pages, uvm_lock_pageq, uvm_pageactivate, uvm_pagedeactivate, uvm_pagedequeue,
-    uvm_pagefree, uvm_pagelookup, uvm_pagerequeue_active,
+    unwritten_pages, uvm_lock_pageq, uvm_pageactivate, uvm_pageaside, uvm_pagedeactivate,
+    uvm_pagedequeue, uvm_pagefree, uvm_pagelookup,
 };
 use super::pager::{
     MAXBSIZE, PGO_ALLPAGES, PGO_NOWAIT, PGO_PDFREECLUST, PageSlot, VM_PAGER_OK, uvm_pager_put,
@@ -211,7 +217,7 @@ pub fn uvm_wait(wmsg: &'static str) {
     let daemon = curproc_is_pagedaemon();
     if daemon {
         printf(format_args!("uvm_wait emergency bufbackoff\n"));
-        if bufbackoff(4) >= 4 || bufbackoff_last() > 0 {
+        if bufbackoff(4) >= 4 || clean_buffers() > 0 {
             return;
         }
         // now we have a problem: the pagedaemon wants to go to sleep until it frees more
@@ -246,7 +252,17 @@ fn is_short() -> bool {
 /// Clean buffers below the cache's low water mark, for when nothing else gives memory; the
 /// pages freed.
 fn last_resort() -> i64 {
-    if is_short() { bufbackoff_last() } else { 0 }
+    if is_short() { clean_buffers() } else { 0 }
+}
+
+/// [`bufbackoff_last`] with the kernel lock, which guards a buffer's pages (`uvm_obj_free`) and
+/// which a process's fault comes without. Whoever waits for memory holds no mutex, and the
+/// other locks it may hold (a map's, the net lock) are slept for without this one.
+fn clean_buffers() -> i64 {
+    kernel_lock();
+    let n = bufbackoff_last();
+    kernel_unlock();
+    n
 }
 
 /// Creates the page daemon's thread, `pagedaemon` (`main`, `kern/init_main.c`).
@@ -308,8 +324,8 @@ fn pageout_round() -> i64 {
     // now lock page queues and recompute inactive count
     let q = uvm_lock_pageq();
     let count = |c: &AtomicI32| i64::from(c.load(Ordering::Relaxed));
-    let inactarg =
-        ((count(&UVMEXP.active) + count(&UVMEXP.inactive)) / 3).max(count(&UVMEXP.freetarg) + 1);
+    let files = i64::from(q.file_active()) + count(&UVMEXP.inactive); // `## Deviations`
+    let inactarg = (files / 3).max(count(&UVMEXP.freetarg) + 1).min(files);
     UVMEXP.inactarg.store(inactarg as i32, Ordering::Relaxed);
     let inactive_shortage = inactarg - count(&UVMEXP.inactive) - bufpages_inact();
     drop(q);
@@ -349,6 +365,8 @@ fn uvmpd_iterator(
     steps: &mut u32,
 ) -> (Queues, Option<&'static VmPage>) {
     *steps += 1;
+    #[cfg(test)]
+    testpd::LOOKED.set(testpd::LOOKED.get() + 1);
     if steps.is_multiple_of(SCAN_BREATH) {
         drop(q);
         sched_pause();
@@ -433,14 +451,14 @@ fn scan_page(
     const NEXT: ControlFlow<()> = ControlFlow::Continue(());
     let Some(uvn) = pg.vnode_object() else {
         // An anon's page, or shared memory's: with no swap device there is nowhere to write
-        // it, and it goes back to the active queue (`## Deviations`).
+        // it, and it is active again (`## Deviations`).
         let count = if pg.flags() & PQ_ANON != 0 {
             &UVMEXP.pdanscan
         } else {
             &UVMEXP.pdobscan
         };
         count.fetch_add(1, Ordering::Relaxed);
-        uvm_pagerequeue_active(&mut q, pg);
+        uvm_pageaside(&mut q, pg);
         return (q, NEXT);
     };
     // first we attempt to lock the object that this page belongs to. if our attempt fails we
@@ -643,15 +661,12 @@ fn uvmpd_scan(q: Queues, shortage: i64, inactive_shortage: i64) -> (Queues, Gain
 
 /// [`uvmpd_scan`]'s work on one page of the active queue; what is left of the shortage of
 /// inactive pages.
-fn deactivate_page(mut q: Queues, pg: &'static VmPage, left: i64) -> (Queues, i64) {
+fn deactivate_page(q: Queues, pg: &'static VmPage, left: i64) -> (Queues, i64) {
     if pg.flags() & PG_BUSY != 0 {
         return (q, left);
     }
     let Some(uvn) = pg.vnode_object() else {
-        // The C deactivates it, and the next scan puts it back at the active queue's end: it
-        // goes there now, for the same count (`## Deviations`).
-        uvm_pagerequeue_active(&mut q, pg);
-        return (q, left - 1);
+        return (q, left); // it is leaving its file, and the queue
     };
     // lock the page's owner; skip this page if it's busy.
     let Some(w) = uvmpd_trylockowner(uvn, pg) else {
@@ -725,6 +740,8 @@ pub(crate) mod testpd {
             const { core::cell::Cell::new(None) };
         pub(crate) static MODIFIED: core::cell::Cell<Option<usize>> =
             const { core::cell::Cell::new(None) };
+        /// How many times this thread's scans have gone on to the next page of a queue.
+        pub(crate) static LOOKED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
     }
 
     /// Makes this thread the page daemon, or nobody.
@@ -744,12 +761,6 @@ pub(crate) mod testpd {
         let r = uvm_pmr_getpages(count, 0, 0, 1, 0, count as i32, flags, &list);
         assert_eq!(r, Ok(()));
         list
-    }
-
-    /// Whether a thread is asleep in [`uvm_wait`].
-    pub(crate) fn is_waited_for() -> bool {
-        let _fs = uvm_lock_fpageq();
-        WAIT_COUNTER.load(Ordering::Relaxed) > 0
     }
 
     /// The end of a round.
@@ -936,6 +947,23 @@ mod tests {
         uvm_wait("test"); // a deadlock: it pauses, and goes on
         assert!(t.elapsed() >= Duration::from_nanos(DEADLOCK_NSEC));
         testpd::be_the_daemon(false);
+        uvm_pmr_freepageq(&taken);
+    }
+
+    /// A process's fault waits for memory without the kernel lock, which the buffers it then
+    /// takes back need: it has it for them, and not afterwards.
+    #[test]
+    fn a_waiter_without_the_kernel_lock_takes_it_for_the_buffers() {
+        let _g = cache();
+        let taken = take_all_memory();
+        let left = free();
+        let depths = std::thread::spawn(|| {
+            let was = crate::testutil::kernel_lock_depth();
+            uvm_wait("test"); // no daemon answers
+            (was, crate::testutil::kernel_lock_depth())
+        });
+        assert_eq!(depths.join().expect("the waiter"), (0, 0));
+        assert!(free() > left);
         uvm_pmr_freepageq(&taken);
     }
 
@@ -1203,16 +1231,52 @@ mod tests {
         assert_eq!((on(apg), on(spg)), (PQ_ACTIVE, PQ_ACTIVE));
         assert!(apg.has_owner() && spg.has_owner());
 
-        // Nor are they deactivated: each counts as one that was, and the queue goes round.
-        let first = uvm_lock_pageq().first_active().expect("a page").index();
+        // Nor are they deactivated.
         assert_eq!(scan(100, 1), 0);
         assert_eq!((active(), inactive()), (2, 0));
-        let now = uvm_lock_pageq().first_active().expect("a page").index();
-        assert_ne!(first, now);
 
         anon.set_refs(0);
         crate::vm::anon::uvm_anfree(&anon);
         drop(w);
+        shm.detach();
+    }
+
+    /// With the memory in anonymous pages a round looks at none of them, and does not leave the
+    /// allocator to ask for another at once; a file's page among them is found at the first look.
+    #[test]
+    fn rounds_with_only_anonymous_memory_walk_nothing() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        testpd::be_the_daemon(true);
+        let n = 300;
+        let shm = uao_create(Vsize::new(n * PAGE_SIZE), 0).expect("shared memory");
+        for i in 0..n {
+            let pg = page_of(&shm, i);
+            let _w = shm.lock().write();
+            uvm_pageactivate(pg, owner_of(&shm));
+        }
+        let satisfied = || {
+            i64::from(inactive()) + bufpages_inact()
+                >= i64::from(UVMEXP.inactarg.load(Ordering::Relaxed))
+        };
+        testpd::LOOKED.set(0);
+        for _ in 0..10 {
+            let _ = pageout_round();
+            assert_eq!((active(), inactive()), (n as i32, 0));
+            assert!(satisfied());
+        }
+        assert_eq!(testpd::LOOKED.get(), 0);
+
+        // The file's page is deactivated by one round, whatever is before it, and freed by the next.
+        let (vp, obj, pages) = file(1);
+        let _ = pageout_round();
+        assert_eq!((active(), on(pages[0])), (n as i32, PQ_INACTIVE));
+        assert!(satisfied());
+        assert_eq!(pageout_round(), 1);
+        assert!(!pages[0].has_owner());
+        assert!(testpd::LOOKED.get() <= 4, "{}", testpd::LOOKED.get());
+        testpd::be_the_daemon(false);
+        gone(vp, &obj);
         shm.detach();
     }
 
