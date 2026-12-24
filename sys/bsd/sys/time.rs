@@ -57,8 +57,8 @@
 //! `clockinfo`, the `timer*`/`timespec*`/`bintime*` operations, the conversions between the
 //! representations and the `*_TO_NSEC` helpers. `struct clock_ymdhms` and `POSIX_BASE_YEAR` are
 //! `kernel::dev::clock_subr`'s, re-exported (N7.1b), beside its conversions; the prototypes of the time functions
-//! (`bintime()`, `nanouptime()`, ...) are in `kern/kern_tc.rs`, `clock_gettime` and
-//! `itimer_update` in `kern/kern_time.rs`, `ratecheck`/`ppsratecheck` with it.
+//! (`bintime()`, `nanouptime()`, ...) are in `kern/kern_tc.rs`, `clock_gettime`,
+//! `itimer_update` and `ratecheck`/`ppsratecheck` in `kernel::time`.
 //!
 //! ## Deviations
 //! - `timercmp(a, b, <)`, `timespeccmp` and `bintimecmp` are the derived `Ord`: the fields are

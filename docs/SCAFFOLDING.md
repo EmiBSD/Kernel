@@ -28,7 +28,6 @@ Locations are on `main` at the commit that last edited this file.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `ProcessG` | `sys/kernel/proc/mod.rs:765` | The members of `struct process` still owned by `bsd`'s subsystems (the timeouts, the interval timers) | Each member with its subsystem; the type at N9 at the latest |
 | `ThreadG` | `sys/kernel/proc/mod.rs:767` | The members of `struct proc` of `bsd`'s subsystems | N9 at the latest, member by member |
 | `PgrpG` | `sys/kernel/proc/mod.rs:770` | `struct pgrp`'s members of `bsd`'s: none since N4.5b | Empty now: removed by the next slice that touches `proc.rs`'s trait |
 | The list adapters: `ThreadRunq`, `ProcessList`, `ProcessHash`, `ProcessPglist`, `ProcessSibling`, `ProcessOrphan`, `ThreadList`, `ThreadHash`, `ThreadLink`, `ThreadOwned`, `PgrpHash`, `KnLink`, `KnTqe`, `KnSelnext`, `KqNext`, `TtyLink` | `sys/kernel/proc/mod.rs:775-807` | The elements are generic over `G`, so each adapter type is instantiated by `kernel::proc_glue_links!` in the crate that names the glue (`sys/kern/proc_glue.rs:355`) | With the glue generic, N9 |

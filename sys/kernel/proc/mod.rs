@@ -134,11 +134,9 @@
 //! and its thread, group and session are `static`s (`process0`, `proc0`, `pgrp0`, `session0`
 //! of `init_main.c`), so a reference to one of these is a [`StaticOrPooled`].
 //!
-//! The members that belong to subsystems still in `bsd` (the signal actions, the descriptors,
-//! the kqueues, the klist, the timeouts, the tty) are the glue's: one value per object of a
-//! type `bsd` chooses ([`ProcGlue`]: `ProcessG`, `ThreadG`, `PgrpG`), which each
-//! kernel type dereferences to, so `pr.ps_sigacts` names the glue's member as LZ named its
-//! own. The run-queue link `p_runq` is a member of the thread itself (a `PinEntry` of the
+//! A process has every member of its own since N9.5. What a thread and a group still keep for
+//! `bsd` is the glue's: one value per object of a type `bsd` chooses ([`ProcGlue`]: `ThreadG`,
+//! `PgrpG`), which the kernel type dereferences to. The run-queue link `p_runq` is a member of the thread itself (a `PinEntry` of the
 //! scheduler's queues, `kernel::sched`, N4.5a).
 //!
 //! Locks, as the C's annotations: `[K]` the kernel lock (the lists, the hashes, the parent,
@@ -818,9 +816,6 @@ pub type SessionRef<G> = StaticOrPooled<Session<G>>;
 /// `kern_proc.c` makes into them. One instantiation, `bsd`'s (`sys/kern/proc_glue.rs`); a
 /// bridge of `bridges.toml` while `bsd` implements it.
 pub trait ProcGlue: Sized + Send + Sync + 'static {
-    /// The members of `struct process` of `bsd`'s subsystems (the timeouts, the interval
-    /// timers); `Default` is a new process's (`fork1`).
-    type ProcessG: Send + Sync + Default;
     /// The members of `struct proc` of `bsd`'s subsystems; `Default` is a new thread's.
     type ThreadG: Send + Sync + Default;
     /// The members of `struct pgrp` of `bsd`'s (none since N4.5b: `pg_sigiolst` is
@@ -992,8 +987,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn thread_pin(_p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
         None
     }
-    /// `process_initialize`'s timeouts of `bsd`'s (`ps_realit_to`, `kern_time.c`, N4.8a).
-    fn process_initialized(_pr: &Process<Self>) {}
     /// `sess->s_ttyp->t_dev` (accounting's `ac_tty`), `None` without a terminal: the
     /// session's own `s_ttyp` since N4.7b (`kernel::tty::session_tty`); a test glue may
     /// stand in for a terminal it does not make.
@@ -1013,22 +1006,9 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn init_exited(xexit: i32, xsig: i32) -> ! {
         kpanic(format_args!("init died (signal {xsig}, exit {xexit})"))
     }
-    /// `cancel_all_itimers()` (`kern_time.c`, N4.8a): the exiting process's interval timers.
-    fn cancel_all_itimers() {}
-    /// `setitimer(which, itv, olditv)` (`kern_time.c`) on the calling process's interval
-    /// timer `which` (`ITIMER_REAL..=ITIMER_PROF`, checked by the caller): the old value
-    /// into `olditv` when asked, then `itv` when given. The timers (`ps_timer`,
-    /// `ps_realit_to`) are `bsd`'s members of `struct process` until they move here
-    /// (`getitimer(2)`, `setitimer(2)`, `kernel::time`). Required: a glue that forgot it
-    /// would make `setitimer(2)` a silent no-op and `getitimer(2)` read zeros.
-    fn setitimer(
-        which: i32,
-        itv: Option<&crate::time::Itimerval>,
-        olditv: Option<&mut crate::time::Itimerval>,
-    );
     /// `curcpu()->ci_schedstate.spc_runtime`: when the running thread's slice began
-    /// (`clock_gettime(2)`'s CPU-time clocks add the running part). Required, for the same
-    /// reason: a default would silently drop the running part from those clocks.
+    /// (`clock_gettime(2)`'s CPU-time clocks add the running part). Required: a default would
+    /// silently drop the running part from those clocks.
     fn spc_runtime() -> crate::time::clock::Timespec;
     /// A counted reference to the group `pg` (process 0's `static`, or a `pgrppl` item), for
     /// a holder that keeps a group found under a witness past it (`setpgid(2)`).
@@ -1667,6 +1647,9 @@ pub struct PsMtx<G: ProcGlue> {
     opptr: Option<ProcessRef<G>>,
     /// The order number the next thread to join takes.
     next_seq: u64,
+    /// `ps_timer[ITIMER_REAL]`: the uptime the real interval timer expires at, and its period
+    /// (`kernel::time::itimer`).
+    pub itimer_real: crate::time::Itimerspec,
 }
 
 impl<G: ProcGlue> PsMtx<G> {
@@ -1682,6 +1665,7 @@ impl<G: ProcGlue> PsMtx<G> {
             main: MainThread::None,
             opptr: None,
             next_seq: 0,
+            itimer_real: crate::time::Itimerspec::new(),
         }
     }
 
@@ -1844,13 +1828,16 @@ pub struct Process<G: ProcGlue> {
     /// `ps_rucheck_to`: the resource limit check timer (`kernel::proc::resource::rucheck`, named by
     /// the process's pid).
     pub ps_rucheck_to: crate::time::timeout::Timeout,
+    /// `ps_realit_to`: the timeout of the real interval timer (`ITIMER_REAL`, whose time is
+    /// [`PsMtx::itimer_real`]), named by the process's pid (`kernel::time::itimer`).
+    pub ps_realit_to: crate::time::timeout::Timeout,
+    /// \[T\] `ps_timer[ITIMER_VIRTUAL]`, `ps_timer[ITIMER_PROF]`, under `itimer_mtx`.
+    pub ps_timer: Guarded<crate::time::itimer::CpuItimers>,
     /// `ps_textvp`: vnode of executable, holding a use count (`exec`'s `vref`, `process_new`'s
     /// copy; `process_zap` drops it), none for process 0 and the kernel threads. Written by
     /// `exec` (single-threaded), `process_new` (before the process runs) and `process_zap`
     /// (after its last thread), read by `kern.file` and `uvm_wxcheck`: an atomic word.
     pub textvp: hal::ds::link::SyncLink<crate::fs::vnode::Vnode<G>>,
-    /// The members of `bsd`'s subsystems.
-    pub g: G::ProcessG,
 }
 
 hal::pool_home!(impl[G: ProcGlue] Process<G>, home);
@@ -1858,7 +1845,7 @@ hal::pool_home!(impl[G: ProcGlue] Process<G>, home);
 impl<G: ProcGlue> Process<G> {
     /// A process with pid `pid`, holding nothing yet (`process0`, or `process_new`'s before
     /// `fork1` fills it).
-    pub const fn new(pid: Pid, g: G::ProcessG) -> Self {
+    pub const fn new(pid: Pid) -> Self {
         Self {
             ps_list: PinEntry::new(),
             ps_hash: PinEntry::new(),
@@ -1922,8 +1909,9 @@ impl<G: ProcGlue> Process<G> {
             ps_pin: ReadMostly::new(PinTable::NONE),
             ps_libcpin: ReadMostly::new(PinTable::NONE),
             ps_rucheck_to: crate::time::timeout::Timeout::unset(),
+            ps_realit_to: crate::time::timeout::Timeout::unset(),
+            ps_timer: crate::time::itimer::CpuItimers::cell(),
             textvp: hal::ds::link::SyncLink::new(),
-            g,
         }
     }
 
@@ -2272,20 +2260,12 @@ impl<G: ProcGlue> Process<G> {
     }
 }
 
-impl<G: ProcGlue> Deref for Process<G> {
-    type Target = G::ProcessG;
-
-    fn deref(&self) -> &G::ProcessG {
-        &self.g
-    }
-}
-
 /// `process_new`'s `pool_get(&process_pool, PR_WAITOK)`: a process with pid `pid`, placed
 /// in `processpl`, counted once.
-pub fn process_alloc<G: ProcGlue>(pid: Pid, g: G::ProcessG) -> ProcessRef<G> {
+pub fn process_alloc<G: ProcGlue>(pid: Pid) -> ProcessRef<G> {
     match G::tables()
         .processpl
-        .get_homed(PR_WAITOK, || Process::new(pid, g))
+        .get_homed(PR_WAITOK, || Process::new(pid))
     {
         Some(p) => {
             // The thread list bound to the process's own `ps_mtx` from the start, so a guard
@@ -3186,7 +3166,6 @@ mod tests {
     }
 
     impl ProcGlue for TestGlue {
-        type ProcessG = ();
         type ThreadG = ();
         type PgrpG = ();
 
@@ -3210,13 +3189,6 @@ mod tests {
         fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
             std::panic!("exit1 of a test thread (signal {xsig})")
         }
-        /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
-        fn setitimer(
-            _which: i32,
-            _itv: Option<&crate::time::Itimerval>,
-            _olditv: Option<&mut crate::time::Itimerval>,
-        ) {
-        }
         /// No per-CPU slice start: the uptime itself (no running part).
         fn spc_runtime() -> crate::time::clock::Timespec {
             crate::time::tc::nanouptime()
@@ -3237,7 +3209,7 @@ mod tests {
 
     /// A process `pid` on `allprocess` and its pid chain.
     fn process(pid: Pid) -> P {
-        let pr = process_alloc::<TestGlue>(pid, ());
+        let pr = process_alloc::<TestGlue>(pid);
         let t = TestGlue::tables();
         let mut w = klock::witness();
         t.allprocess.insert_head(&mut w, pr.as_pin());
@@ -3281,7 +3253,7 @@ mod tests {
     fn a_process_dropped_while_linked_stops_the_kernel() {
         setup();
         // On one list only: a second linked entry would panic again during the unwind.
-        let pr = process_alloc::<TestGlue>(12, ());
+        let pr = process_alloc::<TestGlue>(12);
         {
             let mut w = klock::witness();
             TestGlue::tables()
@@ -3751,8 +3723,8 @@ mod tests {
     fn a_guard_of_another_process_s_mutex_is_refused() {
         setup();
         // On no list: nothing panics again while the test unwinds.
-        let a = process_alloc::<TestGlue>(70, ());
-        let b = process_alloc::<TestGlue>(71, ());
+        let a = process_alloc::<TestGlue>(70);
+        let b = process_alloc::<TestGlue>(71);
         let g = a.ps_mtx.lock();
         let _ = b.pptr_locked(&g);
     }

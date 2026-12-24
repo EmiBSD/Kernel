@@ -1417,7 +1417,7 @@ mod tests {
     /// credentials) made this host thread's `curproc`: a second locker beside the test's.
     fn other_thread(pid: i32) -> &'static Thread<G> {
         crate::proc::procinit::<G>(64, 64);
-        let pr = crate::proc::process_alloc::<G>(pid, ());
+        let pr = crate::proc::process_alloc::<G>(pid);
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(
             crate::proc::cred::Ucred::new(),
         )));

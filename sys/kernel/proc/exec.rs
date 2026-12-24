@@ -916,7 +916,7 @@ fn commit<P: ProcGlue>(
     };
 
     if pr.ps_flags.load(Ordering::Relaxed) & PS_SUGIDEXEC != 0 {
-        P::cancel_all_itimers();
+        crate::time::itimer::cancel_all_itimers(p);
     }
 
     // reset CPU time usage for the thread, but not the process

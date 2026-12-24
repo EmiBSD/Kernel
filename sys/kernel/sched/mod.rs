@@ -2571,7 +2571,6 @@ pub(crate) mod tests {
     static SCHED: SchedTables<SchedGlue> = SchedTables::new();
 
     impl ProcGlue for SchedGlue {
-        type ProcessG = ();
         type ThreadG = ();
         type PgrpG = ();
         type FileGlue = SchedFiles;
@@ -2593,13 +2592,6 @@ pub(crate) mod tests {
             std::panic!("exit1 of a test thread (signal {xsig})")
         }
 
-        /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
-        fn setitimer(
-            _which: i32,
-            _itv: Option<&crate::time::Itimerval>,
-            _olditv: Option<&mut crate::time::Itimerval>,
-        ) {
-        }
         /// No per-CPU slice start: the uptime itself (no running part).
         fn spc_runtime() -> crate::time::clock::Timespec {
             crate::time::tc::nanouptime()
@@ -2640,7 +2632,7 @@ pub(crate) mod tests {
     }
 
     /// The tests' process (process 1 of the glue).
-    static PR: Process<SchedGlue> = Process::new(1, ());
+    static PR: Process<SchedGlue> = Process::new(1);
 
     /// The virtual CPUs' numbers (high, away from the test threads' own cores' numbers).
     pub(crate) const VCPUS: [usize; 2] = [250, 251];

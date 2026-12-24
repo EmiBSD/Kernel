@@ -1050,7 +1050,7 @@ const _: () = assert!(core::mem::size_of::<ClockintrStat>() == 56);
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Each test acts as a CPU of its own (`TEST_CPU`), whose queue nothing else uses, over the
     // dummy timecounter (which advances on every read) or a test counter.
 
@@ -1065,6 +1065,22 @@ mod tests {
         testutil::install();
         TEST_CPU.with(|c| c.set(Some(n)));
         clockqueue_init(n, false);
+    }
+
+    /// One interrupt on CPU `n` (200.., no other test's) that finds `slot`, bound to `func`, due
+    /// for less than a period: whether `func` asked to run again.
+    pub(crate) fn interrupt(n: usize, slot: Slot, func: ClockintrFn, frame: &ClockFrame) -> bool {
+        as_cpu(n);
+        let cl = Clockintr::of(n, slot);
+        clockintr_bind(cl, func);
+        clockintr_schedule(cl, nsecuptime());
+        let s = hal::cpu::intr::splraise(IPL_CLOCK);
+        assert!(clockintr_dispatch(frame), "the clock was due");
+        drop(s);
+        let again = is_pending(cl);
+        clockintr_unbind(cl, 0);
+        TEST_CPU.with(|c| c.set(None));
+        again
     }
 
     struct Fake {

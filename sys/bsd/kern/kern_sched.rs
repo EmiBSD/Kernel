@@ -75,13 +75,13 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::cpu::thread::SchedHold;
 use hal::sync::once::OnceStatic;
+use kernel::time::itimer::itimer_update;
 
 use crate::kern::init_main::PROC0;
 use crate::kern::kern_clock::statclock;
 use crate::kern::kern_clockintr::clockintr_bind;
 use crate::kern::kern_kthread::kthread_create_deferred;
 use crate::kern::kern_sysctl::{sysctl_int_bounded, sysctl_rdstring, sysctl_string};
-use crate::kern::kern_time::itimer_update;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::sched_bsd::roundrobin;
 use crate::kern::subr_prf::{panic, snprintf};
@@ -164,7 +164,7 @@ pub fn sched_init_cpu(ci: &'static CpuInfo) {
     }
     kernel::sched::sched_init_cpu::<G>(n);
 
-    clockintr_bind(Clockintr::of(n, Slot::Itimer), itimer_update);
+    clockintr_bind(Clockintr::of(n, Slot::Itimer), itimer_update::<BsdProcGlue>);
     clockintr_bind(Clockintr::of(n, Slot::Profclock), profclock);
     clockintr_bind(Clockintr::of(n, Slot::Roundrobin), roundrobin);
     clockintr_bind(Clockintr::of(n, Slot::Statclock), statclock);

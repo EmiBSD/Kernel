@@ -3004,7 +3004,7 @@ mod tests {
     /// A caller of `sysctl(2)`: a thread of a process `pid` of user `uid` (not on the lists).
     fn caller(pid: Pid, uid: Uid) -> (ProcessRef<Procs>, PoolBox<Thread<Procs>>) {
         setup();
-        let pr = crate::proc::process_alloc::<Procs>(pid, ());
+        let pr = crate::proc::process_alloc::<Procs>(pid);
         let mut ids = Ucred::new();
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);

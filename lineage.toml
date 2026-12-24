@@ -11500,7 +11500,7 @@ notes = "N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and 
 rust = "sys/bsd/kern/proc_glue.rs"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs"]
 status = "redesigned"
-notes = "N8.9c: BsdProcGlue's thirteen pledge legs gone (kernel::proc::pledge); N8.9d: coredump left the glue (kernel::proc::coredump); N8.9a: the unveil members of BsdProcessG, their hooks and allprocess_rescan went to the kernel; N8.9b: sys_execve, row 59 over kernel::proc::exec::sys_execve; N8.9b: sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: bsd's side of kernel::proc: BsdProcGlue (ProcGlue) with the members of bsd's subsystems a process, thread, group and session carry (BsdProcessG: the klist and its own mutex in a recycled ProcStore, sigacts, the sigio list, the descriptor table, the timeouts, the unveil table, the pinsyscall tables; BsdThreadG: p_fd, p_kq, p_sleep_to, p_sigstk, p_sigval, p_self, p_exited; BsdPgrpG; BsdSessionG: s_ttyvp/s_ttyp links, s_verauthto), the per-glue tables (a static, or per host test thread), the lookups under a kernel-lock witness (tfind, prfind, pgfind, zombiefind), counted handles from list references (process_ref, pgrp_ref, prfind_ref, session_of, pgrp_of), the walks that sleep (allprocess_foreach by refcnt, allprocess_rescan), and the hooks into kern_sig, tty and kern_timeout; LZ's kern_proc.rs (deleted) went to sys/kernel/proc/mod.rs and here; N4.8b: the system call prologue's members (proc_pc over Machine::proc_pc, sigcode_svc_offset, user_vmspace over the thread's word, pledge_syscall over kern_pledge, scdebug_call/scdebug_ret under syscall_debug); N4.8b: sendsig, signotify, proc_stack and proc_pc are no longer the glue's; N4.8b b3c: tcb_get, tcb_set and tcb_invalid are hal::cpu::thread's; N5.3: BsdProcGlue's namei hooks over kern_pledge and kern_unveil; N5.3: s_ttyvp and ps_textvp are the kernel's Session::ttyvp and Process::textvp (BsdSessionG keeps s_verauthto; the glue's session_has_tty_vnode, textvp_release and textvp_wxallowed went); N7.2c c2: ProcGlue::cpu_info_alloc (Machine::cpu_info_alloc: arm64's machdep) and md_sched_init_cpu (sched_init_cpu of the cpu_info found by ci_cpuid on cpu_info_list) for the kernel's cpu(4); N8.8c: s_verauthto is the kernel's Session::s_verauthto (session_placed, session_destroy and zapverauth's hook went), session_hangup went into killjobc, and BsdSessionG with them"
+notes = "N9.5: BsdProcessG gone: a process has every member of its own (ps_realit_to and ps_timer, kernel::time::itimer); N8.9c: BsdProcGlue's thirteen pledge legs gone (kernel::proc::pledge); N8.9d: coredump left the glue (kernel::proc::coredump); N8.9a: the unveil members of BsdProcessG, their hooks and allprocess_rescan went to the kernel; N8.9b: sys_execve, row 59 over kernel::proc::exec::sys_execve; N8.9b: sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: bsd's side of kernel::proc: BsdProcGlue (ProcGlue) with the members of bsd's subsystems a process, thread, group and session carry (BsdProcessG: the klist and its own mutex in a recycled ProcStore, sigacts, the sigio list, the descriptor table, the timeouts, the unveil table, the pinsyscall tables; BsdThreadG: p_fd, p_kq, p_sleep_to, p_sigstk, p_sigval, p_self, p_exited; BsdPgrpG; BsdSessionG: s_ttyvp/s_ttyp links, s_verauthto), the per-glue tables (a static, or per host test thread), the lookups under a kernel-lock witness (tfind, prfind, pgfind, zombiefind), counted handles from list references (process_ref, pgrp_ref, prfind_ref, session_of, pgrp_of), the walks that sleep (allprocess_foreach by refcnt, allprocess_rescan), and the hooks into kern_sig, tty and kern_timeout; LZ's kern_proc.rs (deleted) went to sys/kernel/proc/mod.rs and here; N4.8b: the system call prologue's members (proc_pc over Machine::proc_pc, sigcode_svc_offset, user_vmspace over the thread's word, pledge_syscall over kern_pledge, scdebug_call/scdebug_ret under syscall_debug); N4.8b: sendsig, signotify, proc_stack and proc_pc are no longer the glue's; N4.8b b3c: tcb_get, tcb_set and tcb_invalid are hal::cpu::thread's; N5.3: BsdProcGlue's namei hooks over kern_pledge and kern_unveil; N5.3: s_ttyvp and ps_textvp are the kernel's Session::ttyvp and Process::textvp (BsdSessionG keeps s_verauthto; the glue's session_has_tty_vnode, textvp_release and textvp_wxallowed went); N7.2c c2: ProcGlue::cpu_info_alloc (Machine::cpu_info_alloc: arm64's machdep) and md_sched_init_cpu (sched_init_cpu of the cpu_info found by ci_cpuid on cpu_info_list) for the kernel's cpu(4); N8.8c: s_verauthto is the kernel's Session::s_verauthto (session_placed, session_destroy and zapverauth's hook went), session_hangup went into killjobc, and BsdSessionG with them"
 
 [[module.fn]]
 lz = "sys/kern/kern_proc.rs::HashTable"
@@ -11913,8 +11913,8 @@ notes = "N4.8a: the timecounters are kernel::time::tc's; this path re-exports th
 rust = "sys/bsd/kern/kern_time.rs"
 lz = ["sys/kern/kern_time.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/resource.rs", "sys/kernel/time/mod.rs", "sys/kernel/time/tc.rs", "sys/kernel/time/clockintr.rs"]
-notes = "N4.8a: settime, ratecheck, ppsratecheck (ppsratecheck_shared under kernel::time::ppsratecheck_locked), itimerfix, itimerdecr, the time-of-day chip and the periodic resettodr are kernel::time's, wrapped; clock_getres's timecounter resolution kernel::time::tc_resolution; adjfreq/adjtime over tc_lock's witnesses; itimer_update a kernel::time::clockintr callback; N4.8 a6: the ten sys_* are sysent[] rows over kernel::time's, settime/clock_gettime/itimerfix gone into kernel::time"
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/resource.rs", "sys/kernel/time/mod.rs", "sys/kernel/time/tc.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/itimer.rs"]
+notes = "N9.5: the timers and the wrappers without a caller gone (kernel::time, kernel::time::itimer): the ten sysent[] rows and start_periodic_resettodr stay; N4.8a: settime, ratecheck, ppsratecheck (ppsratecheck_shared under kernel::time::ppsratecheck_locked), itimerfix, itimerdecr, the time-of-day chip and the periodic resettodr are kernel::time's, wrapped; clock_getres's timecounter resolution kernel::time::tc_resolution; adjfreq/adjtime over tc_lock's witnesses; itimer_update a kernel::time::clockintr callback; N4.8 a6: the ten sys_* are sysent[] rows over kernel::time's, settime/clock_gettime/itimerfix gone into kernel::time"
 
 [[module]]
 rust = "sys/bsd/kern/kern_xxx.rs"
@@ -27558,11 +27558,27 @@ kind = "dropped"
 reason = "the queues are CPUS, a PerCpu<ClockCpu> built from ClockCpu::INIT (PerCpuInit); no queue is made by Default"
 
 [[module]]
+rust = "sys/kernel/time/itimer.rs"
+crate = "kernel"
+lz = ["sys/kern/kern_time.rs"]
+status = "redesigned"
+notes = "N9.5: the interval timers, 0 unsafe: setitimer and cancel_all_itimers over the calling thread, realitexpire (the process named by its pid), itimer_update; ps_timer[ITIMER_REAL] is PsMtx::itimer_real, inside ps_mtx, the other two a cell of itimer_mtx (Process::ps_timer, CpuItimers), where LZ had three rows of atomic words"
+[[module.fn]]
+lz = "sys/kern/kern_time.rs::process_reset_itimer_flag"
+native = ["CpuItimers::reset_flag"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_time.rs::_"
+native = []
+kind = "dropped"
+reason = "the check that ITIMER_REAL..ITIMER_PROF index ps_timer: the timers are members with names, not an array"
+
+[[module]]
 rust = "sys/kernel/time/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_time.rs", "sys/dev/clock_subr.rs"]
 status = "redesigned"
-notes = "N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.8a: kern_time.c's parts no process owns, 0 unsafe: settime (securelevel from the caller), clock_getres's timecounter resolution (tc_resolution, under tc_lock read), itimerfix, itimerdecr, ratecheck(9), ppsratecheck(9) with ppsratecheck_locked/ppsratecheck_held (a counter shared between CPUs reached only with ppsratecheck_mtx held, the guard the proof, instead of LZ's ppsratecheck_shared raw pointers), the time-of-day chip: struct todr_chip_handle as the Todr trait (quality, gettime, settime; todr_setwen omitted: no implementer sets it and todr_wenable has no caller), todr_attach keeping the better quality in a Mutexed (LZ: an AtomicPtr deref), inittodr, resettodr and the periodic resettodr (a kernel Timeout and Task on systq); struct itimerspec, itimerval, timezone and clockinfo with abi_pod!.; N4.8 a6: the ten system calls (clock_gettime, clock_settime, clock_getres, nanosleep, gettimeofday, settimeofday, adjfreq, adjtime, getitimer, setitimer) with clock_gettime, generic over ProcGlue (setitimer, spc_runtime and pledge_adjtime are glue members: the interval timers are still bsd's BsdProcessG members), securelevel read from kernel::base::sysctl::SECURELEVEL right before settime. setitimer, realitexpire and itimer_update stay bsd's kern_time.rs until the timers move into kernel::proc::Process"
+notes = "N9.5: getitimer(2) and setitimer(2) call kernel::time::itimer, the setitimer glue member gone; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.8a: kern_time.c's parts no process owns, 0 unsafe: settime (securelevel from the caller), clock_getres's timecounter resolution (tc_resolution, under tc_lock read), itimerfix, itimerdecr, ratecheck(9), ppsratecheck(9) with ppsratecheck_locked/ppsratecheck_held (a counter shared between CPUs reached only with ppsratecheck_mtx held, the guard the proof, instead of LZ's ppsratecheck_shared raw pointers), the time-of-day chip: struct todr_chip_handle as the Todr trait (quality, gettime, settime; todr_setwen omitted: no implementer sets it and todr_wenable has no caller), todr_attach keeping the better quality in a Mutexed (LZ: an AtomicPtr deref), inittodr, resettodr and the periodic resettodr (a kernel Timeout and Task on systq); struct itimerspec, itimerval, timezone and clockinfo with abi_pod!.; N4.8 a6: the ten system calls (clock_gettime, clock_settime, clock_getres, nanosleep, gettimeofday, settimeofday, adjfreq, adjtime, getitimer, setitimer) with clock_gettime, generic over ProcGlue (setitimer, spc_runtime and pledge_adjtime are glue members: the interval timers are still bsd's BsdProcessG members), securelevel read from kernel::base::sysctl::SECURELEVEL right before settime. setitimer, realitexpire and itimer_update stay bsd's kern_time.rs until the timers move into kernel::proc::Process"
 [[module.fn]]
 lz = "sys/dev/clock_subr.rs::TodrChipHandle"
 native = ["Todr"]
@@ -27590,6 +27606,10 @@ lz = "sys/dev/clock_subr.rs::todr_wenable"
 native = []
 kind = "dropped"
 reason = "no caller at the pin (todr_setwen is NULL in every chip); a default method of Todr if one ever comes"
+[[module.fn]]
+lz = "sys/kern/kern_time.rs::ppsratecheck_shared"
+native = ["ppsratecheck_locked"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/base/boot.rs"

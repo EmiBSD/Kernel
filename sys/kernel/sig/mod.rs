@@ -2502,7 +2502,7 @@ mod tests {
         testutil::install();
         klock::kernel_lock();
         procinit::<Sg>(64, 64);
-        let pr = process_alloc::<Sg>(pid, ());
+        let pr = process_alloc::<Sg>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         {
             let t = Sg::tables();

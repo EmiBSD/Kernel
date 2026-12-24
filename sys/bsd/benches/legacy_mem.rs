@@ -99,7 +99,7 @@ use std::vec::Vec;
 use bsd::kern::kern_clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
 use bsd::kern::kern_subr::uiomove;
-use bsd::kern::proc_glue::{BsdProcGlue, BsdProcessG, BsdThreadG};
+use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
 use bsd::kern::subr_percpu::percpu_init;
 use bsd::kern::subr_pool::{
     pool_cache_destroy, pool_cache_init, pool_cache_pool_info, pool_destroy, pool_get, pool_init,
@@ -562,7 +562,7 @@ fn advance_only(cr: &Clockrequest, _frame: &ClockFrame) {
 fn running_thread() -> &'static Proc {
     hal::vm::pmap::init();
     kernel::vm::map::uvm_map_init();
-    let pr: &'static Process = Box::leak(Box::new(Process::new(1, BsdProcessG::new())));
+    let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
     p.place();
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(

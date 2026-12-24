@@ -62,8 +62,7 @@
 //! LZ: sys/kern/kern_exit.rs@3c62ede68802
 //!
 //! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): `init`'s death
-//! (`init_exited`, the QEMU exit of the smokes), the interval timers (`cancel_all_itimers`,
-//! N4.8a), the machine's pmap (`pmap_deactivate`, `pmap_purge`, N4.8/N10).
+//! (`init_exited`, the QEMU exit of the smokes), the machine's pmap (`pmap_deactivate`, `pmap_purge`, N4.8/N10).
 //!
 //! ## Deviations
 //! - `stopprofclock`/`prof_write` (`subr_prof.c`) are reported once.
@@ -275,7 +274,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
         // close open files and release open-file table
         crate::file::descrip::fdfree(p);
 
-        G::cancel_all_itimers();
+        crate::time::itimer::cancel_all_itimers(p);
 
         pr.ps_rucheck_to.del();
         // SYSVSEM: not configured.
@@ -1071,7 +1070,7 @@ mod tests {
             hal::sync::klock::kernel_lock();
             crate::proc::procinit::<Procs>(64, 64);
         }
-        let pr = crate::proc::process_alloc::<Procs>(pid, ());
+        let pr = crate::proc::process_alloc::<Procs>(pid);
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(
             crate::proc::cred::Ucred::new(),
         )));

@@ -152,8 +152,8 @@ use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
 use crate::sys::proc::{
-    BsdPgrpG, BsdProcessG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc,
-    ProcExt, Process, SONPROC, Session, SessionRef,
+    BsdPgrpG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc, ProcExt, Process,
+    SONPROC, Session, SessionRef,
 };
 use crate::sys::reboot::{RB_GOODRANDOM, RB_SINGLE};
 use crate::sys::resourcevar::{Plimit, PlimitRef};
@@ -242,7 +242,7 @@ pub const LIMIT0: Plimit = Plimit::new();
 pub static START_INIT_EXEC: AtomicI32 = AtomicI32::new(0);
 
 /// `process0`: process slot for kernel threads (a `static`, P4).
-pub static PROCESS0: Process = Process::new(0, BsdProcessG::new());
+pub static PROCESS0: Process = Process::new(0);
 
 /// `sigacts0`: process 0's signal actions.
 pub static SIGACTS0: Sigacts = Sigacts::new_static(&PROCESS0.ps_mtx);

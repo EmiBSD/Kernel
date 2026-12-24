@@ -94,10 +94,9 @@
 //! LZ: sys/kern/kern_proc.rs@3c62ede68802
 //!
 //! Every list, hash, group and session decision is the kernel crate's; this file holds what
-//! N4 owns: the members of `struct process`, `struct proc` and `struct pgrp` that belong to
-//! subsystems still in `bsd` (the glue's values [`BsdProcessG`], [`BsdThreadG`],
-//! [`BsdPgrpG`], which the kernel's types dereference to, so `pr.ps_fd` names the glue's
-//! member as LZ named its own), the tables `bsd`'s processes live in ([`proc_tables`]), and
+//! N4 owns: the members of `struct proc` and `struct pgrp` that belong to subsystems still in
+//! `bsd` (the glue's values [`BsdThreadG`] and [`BsdPgrpG`], which the kernel's types
+//! dereference to; a process has none since N9.5), the tables `bsd`'s processes live in ([`proc_tables`]), and
 //! the calls `kern_proc.c` makes into `bsd` (`pgsignal`, `prsignal`, `pgdelete`'s sigio and
 //! terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`, `procinit`, ...)
 //! are here, over the kernel's, with the kernel lock's witness the C's `[K]` annotation asks
@@ -135,9 +134,8 @@
 //!   `ps_textvp` and `s_ttyvp` (and `s_ttyp` until N4.7b, when it became the kernel
 //!   `Session`'s counted handle and `pgrp_destroy` went with it), whose targets the legacy
 //!   code treats as `'static`, were `hal::ds::link::Link`s, read without `unsafe`, until N5.3
-//!   made them the kernel's (`Process::textvp`, `Session::ttyvp`); the plain members are
-//!   atomic words with LZ's `get()`/`set()` ([`ItimerWord`]), so every value is `Send` and
-//!   `Sync` without a premise, as a pooled kernel object requires.
+//!   made them the kernel's (`Process::textvp`, `Session::ttyvp`); the interval timers, atomic
+//!   words here, followed at N9.5 (`kernel::time::itimer`).
 //! - N4.5b: `ps_sigacts`, `p_sigstk` and `p_sigval` are `kernel::proc`'s own members
 //!   (`kernel::sig`); the glue gives the signals `exit1` and the machine's `sendsig`,
 //!   `signotify`, `PROC_STACK` and `TCB_GET`.
@@ -145,10 +143,9 @@
 //!   `kernel::proc::ProcTables` (one `static`; each host test thread its own,
 //!   [`proc_test_reset`]).
 
-use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
-use core::sync::atomic::{AtomicI64, Ordering};
+use core::sync::atomic::Ordering;
 
 use hal::ds::link::Link;
 use hal::mem::pool::PoolArc;
@@ -161,7 +158,6 @@ use kernel::proc::{
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, curcpu};
-use crate::sys::_time::Itimerspec;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
 use crate::sys::syscallargs::{
@@ -169,71 +165,10 @@ use crate::sys::syscallargs::{
     SysWaitidArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::time::Timespec;
-use crate::sys::timeout::Timeout;
 use crate::sys::types::{Pid, Register};
 
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
-
-/// `struct itimerspec ps_timer[i]`: four words, written whole under `itimer_mtx` (or the
-/// process's `ps_mtx` for `ITIMER_REAL`) and read under it.
-#[derive(Debug, Default)]
-pub struct ItimerWord([AtomicI64; 4]);
-
-impl ItimerWord {
-    /// All zero.
-    pub const fn new() -> Self {
-        Self([const { AtomicI64::new(0) }; 4])
-    }
-
-    /// The timer.
-    pub fn get(&self) -> Itimerspec {
-        let w = |i: usize| self.0[i].load(Ordering::Relaxed);
-        Itimerspec {
-            it_interval: Timespec::new(w(0), w(1)),
-            it_value: Timespec::new(w(2), w(3)),
-        }
-    }
-
-    /// Stores `it`.
-    pub fn set(&self, it: Itimerspec) {
-        let v = [
-            it.it_interval.tv_sec,
-            it.it_interval.tv_nsec,
-            it.it_value.tv_sec,
-            it.it_value.tv_nsec,
-        ];
-        for (w, x) in self.0.iter().zip(v) {
-            w.store(x, Ordering::Relaxed);
-        }
-    }
-}
-
-/// The members of `struct process` of `bsd`'s subsystems; a process dereferences to them
-/// (`ps_textvp` is the kernel's `Process::textvp` since N5.3).
-pub struct BsdProcessG {
-    /// \[m\] `ps_realit_to`: `ITIMER_REAL` timeout.
-    pub ps_realit_to: Timeout,
-    /// \[m\] `ps_timer[ITIMER_REAL]`, \[T\] `ps_timer[ITIMER_VIRTUAL, ITIMER_PROF]`.
-    pub ps_timer: [ItimerWord; 3],
-}
-
-impl BsdProcessG {
-    /// The members of a new process.
-    pub const fn new() -> Self {
-        Self {
-            ps_realit_to: Timeout::zeroed(),
-            ps_timer: [const { ItimerWord::new() }; 3],
-        }
-    }
-}
-
-impl Default for BsdProcessG {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// The members of `struct proc` of `bsd`'s subsystems; a thread dereferences to them.
 pub struct BsdThreadG {
@@ -334,7 +269,6 @@ pub fn proc_tables() -> &'static ProcTables<BsdProcGlue> {
 }
 
 impl ProcGlue for BsdProcGlue {
-    type ProcessG = BsdProcessG;
     type ThreadG = BsdThreadG;
     type PgrpG = BsdPgrpG;
 
@@ -520,17 +454,6 @@ impl ProcGlue for BsdProcGlue {
         Some(hal::ds::pin::pin_static(p.as_static()))
     }
 
-    /// `timeout_set_flags(&pr->ps_realit_to, realitexpire, pr, KCLOCK_UPTIME, 0)`.
-    fn process_initialized(pr: &Process) {
-        crate::kern::kern_timeout::timeout_set_flags(
-            &pr.ps_realit_to,
-            crate::kern::kern_time::realitexpire,
-            ptr::from_ref(pr).cast_mut().cast::<c_void>(),
-            crate::sys::timeout::KCLOCK_UPTIME,
-            0,
-        );
-    }
-
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
         <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
     }
@@ -590,18 +513,6 @@ impl ProcGlue for BsdProcGlue {
         }
         #[cfg(not(feature = "qemu"))]
         crate::kern::subr_prf::panic(format_args!("init died (signal {xsig}, exit {xexit})"));
-    }
-
-    fn cancel_all_itimers() {
-        crate::kern::kern_time::cancel_all_itimers();
-    }
-
-    fn setitimer(
-        which: i32,
-        itv: Option<&kernel::time::Itimerval>,
-        olditv: Option<&mut kernel::time::Itimerval>,
-    ) {
-        crate::kern::kern_time::setitimer(which, itv, olditv);
     }
 
     /// `curcpu()->ci_schedstate.spc_runtime`.
@@ -797,7 +708,7 @@ pub fn sys_acct(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<()
 /// live for the run).
 #[cfg(test)]
 pub(crate) fn test_process(pid: Pid) -> &'static Process {
-    std::boxed::Box::leak(std::boxed::Box::new(Process::new(pid, BsdProcessG::new())))
+    std::boxed::Box::leak(std::boxed::Box::new(Process::new(pid)))
 }
 
 /// A thread of the host tests of `pr`, placed, leaked, on none of the process's lists.
@@ -816,7 +727,7 @@ pub(crate) fn test_thread(pr: &'static Process) -> &'static Proc {
 /// [`procinit`].
 #[cfg(test)]
 pub(crate) fn test_pooled_process(pid: Pid) -> &'static Process {
-    match kernel::proc::process_alloc::<BsdProcGlue>(pid, BsdProcessG::new()) {
+    match kernel::proc::process_alloc::<BsdProcGlue>(pid) {
         StaticOrPooled::Pooled(a) => PoolArc::leak(a),
         StaticOrPooled::Static(s) => s,
     }
@@ -894,8 +805,6 @@ pub(crate) fn proc_test_reset() {
 
 const _: () = {
     const fn send_sync<T: Send + Sync>() {}
-    send_sync::<Timeout>();
-    send_sync::<BsdProcessG>();
     send_sync::<BsdThreadG>();
     send_sync::<BsdPgrpG>();
 };
@@ -993,6 +902,9 @@ mod tests {
         // in a set-once cell of kernel::proc's Process (48: its address, length, malloc type
         // and allocator, the cell's state) where the glue's word was (8); the counts and flags
         // beside it shrank to two u32s and two bytes (from two words and an int).
+        // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
+        // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
+        // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
         let _g = setup();
         crate::kern::kern_descrip::filedesc_init();
         let t = proc_tables();
@@ -1035,7 +947,7 @@ mod tests {
         assert_eq!(
             sizes,
             [
-                ("processpl", 1560),
+                ("processpl", 1664),
                 ("pgrppl", 136),
                 ("sessionpl", 248),
                 ("filepl", 176),
