@@ -174,7 +174,9 @@
 //!   page of a vnode object has a link to it ([`VmPage::vnode_object`]), set where the object
 //!   takes the page and emptied where the page leaves it. Only a vnode's object, because it is
 //!   never freed; the owner tag, asked for with the object locked, says whether the link still
-//!   holds. The C's marker page on the daemon's stack is a static one a queue
+//!   holds. The active pages with no such link are on a queue of their own, which nobody walks:
+//!   with no swap device the daemon could only pass them, one by one, in every round. The C's
+//!   marker page on the daemon's stack is a static one a queue
 //!   ([`PageQueues`]'s walks).
 //! - The `[o]`/`[F]` scalars (`offset`, `wire_count`, `pg_version`, `fpgsz`) are relaxed
 //!   atomics written under their lock (decision 12's shape); `pg_flags` stays atomic.
@@ -286,6 +288,9 @@ pub const PQ_AOBJ: u32 = 0x0020_0000;
 pub const PQ_SWAPBACKED: u32 = PQ_ANON | PQ_AOBJ;
 /// VmPage needs {en,de}cryption.
 pub const PQ_ENCRYPT: u32 = 0x0040_0000;
+/// Not the C's: the active page is on the queue that the page daemon never walks
+/// ([`PageQueues`]).
+const PQ_ASIDE: u32 = 0x0080_0000;
 /// Mask of the queue flags.
 pub const PQ_MASK: u32 = 0x00ff_0000;
 
@@ -793,9 +798,17 @@ struct PageTable {
 }
 
 /// `uvm.page_active` and `uvm.page_inactive`, the data of `uvm.pageqlock`.
+///
+/// The active queue is two: the pages of files, which the page daemon walks, and the others,
+/// which it could not free if it came to them, since there is no swap device. Both are
+/// `PQ_ACTIVE` and in `uvmexp.active`.
 pub struct PageQueues {
-    /// \[Q\] allocated pages, in use.
+    /// \[Q\] allocated pages, in use, of vnode objects.
     active: Pglist,
+    /// \[Q\] how many pages `active` has (no marker counts).
+    nactive: i32,
+    /// \[Q\] the other allocated pages in use: anonymous and shared memory's. `PQ_ASIDE`.
+    aside: Pglist,
     /// \[Q\] pages inactive (reclaim/free).
     inactive: Pglist,
 }
@@ -861,11 +874,58 @@ impl PageQueues {
     const fn new() -> Self {
         Self {
             active: Pglist::new(),
+            nactive: 0,
+            aside: Pglist::new(),
             inactive: Pglist::new(),
         }
     }
 
-    /// The first page of the active queue.
+    /// Puts a page that is on no queue at the end of its active one.
+    fn activate(&mut self, pg: &'static VmPage) {
+        if pg.uvn.is_none() {
+            self.aside.insert_tail(pg);
+            pg.set_bits(PQ_ACTIVE | PQ_ASIDE);
+        } else {
+            self.active.insert_tail(pg);
+            self.nactive += 1;
+            pg.set_bits(PQ_ACTIVE);
+        }
+        UVMEXP.active.fetch_add(1, Mem::Relaxed);
+    }
+
+    /// Takes a page off the queue it is on, if it is on one.
+    fn dequeue(&mut self, pg: &VmPage) {
+        let on = pg.flags();
+        if on & PQ_ACTIVE != 0 {
+            // The flag and not the link says where it is: the link may have gone since.
+            if on & PQ_ASIDE != 0 {
+                self.aside.remove(pg);
+            } else {
+                self.active.remove(pg);
+                self.nactive -= 1;
+            }
+            pg.clear_bits(PQ_ACTIVE | PQ_ASIDE);
+            UVMEXP.active.fetch_sub(1, Mem::Relaxed);
+        }
+        if on & PQ_INACTIVE != 0 {
+            self.inactive.remove(pg);
+            pg.clear_bits(PQ_INACTIVE);
+            UVMEXP.inactive.fetch_sub(1, Mem::Relaxed);
+        }
+    }
+
+    /// How many active pages the page daemon may take: those of files.
+    pub(super) fn file_active(&self) -> i32 {
+        self.nactive
+    }
+
+    /// The first active page that is no file's.
+    #[cfg(test)]
+    pub(super) fn first_aside(&self) -> Option<&'static VmPage> {
+        self.aside.first()
+    }
+
+    /// The first page of the active queue, of the files'.
     pub fn first_active(&self) -> Option<&'static VmPage> {
         self.active.first()
     }
@@ -1820,28 +1880,19 @@ pub fn uvm_pageactivate(pg: &VmPage, owner: Owner<'_>) {
 
     let mut q = PAGEQ.lock();
     uvm_pagedequeue(&mut q, pg, owner);
-    q.active.insert_tail(static_of(pg));
-    pg.set_bits(PQ_ACTIVE);
-    UVMEXP.active.fetch_add(1, Mem::Relaxed);
+    q.activate(static_of(pg));
 }
 
-/// Puts a queued page at the end of the active queue, with the queues' lock alone (`q`): the
-/// page daemon's way with a page it can do nothing for, whose owner it cannot name
-/// (`vm::pdaemon`'s Deviations). No question of the owner's is answered: a page changes queue
-/// under this lock only, and one that is wired is on none.
-pub(super) fn uvm_pagerequeue_active(q: &mut PageQueues, pg: &'static VmPage) {
+/// Makes a queued page that is no file's active, with the queues' lock alone (`q`): the page
+/// daemon's way with a page it can do nothing for, whose owner it cannot name (`vm::pdaemon`'s
+/// Deviations). It does not come to it again until its owner deactivates it. No question of the
+/// owner's is answered: a page changes queue under this lock only, and one that is wired is on
+/// none.
+pub(super) fn uvm_pageaside(q: &mut PageQueues, pg: &'static VmPage) {
     kassert!(pg.flags() & (PQ_ACTIVE | PQ_INACTIVE) != 0);
 
-    if pg.flags() & PQ_INACTIVE != 0 {
-        q.inactive.remove(pg);
-        pg.clear_bits(PQ_INACTIVE);
-        UVMEXP.inactive.fetch_sub(1, Mem::Relaxed);
-        pg.set_bits(PQ_ACTIVE);
-        UVMEXP.active.fetch_add(1, Mem::Relaxed);
-    } else {
-        q.active.remove(pg);
-    }
-    q.active.insert_tail(pg);
+    q.dequeue(pg);
+    q.activate(pg);
 }
 
 /// `uvm_pagedequeue`: takes the page off any paging queue; `q` is the proof the caller holds
@@ -1850,16 +1901,7 @@ pub fn uvm_pagedequeue(q: &mut PageQueues, pg: &VmPage, owner: Owner<'_>) {
     kassert!(uvm_page_owner_locked_p(pg, owner, false));
     kassert!(pg.wire_count() == 0);
 
-    if pg.flags() & PQ_ACTIVE != 0 {
-        q.active.remove(pg);
-        pg.clear_bits(PQ_ACTIVE);
-        UVMEXP.active.fetch_sub(1, Mem::Relaxed);
-    }
-    if pg.flags() & PQ_INACTIVE != 0 {
-        q.inactive.remove(pg);
-        pg.clear_bits(PQ_INACTIVE);
-        UVMEXP.inactive.fetch_sub(1, Mem::Relaxed);
-    }
+    q.dequeue(pg);
 }
 
 /// The page half of `uvm_obj_free` (the buffer cache's, `bsd`'s `uvm_object.rs`): every page
@@ -2513,11 +2555,12 @@ mod tests {
         uvm_pageactivate(pg, o);
         assert_ne!(pg.flags() & PQ_ACTIVE, 0);
         assert_eq!(UVMEXP.active.load(Mem::Relaxed), act + 1);
-        assert!(
-            uvm_lock_pageq()
-                .first_active()
-                .is_some_and(|p| ptr::eq(p, pg))
-        );
+        // No file's: on the queue that the page daemon does not walk.
+        let q = uvm_lock_pageq();
+        assert!(q.first_aside().is_some_and(|p| ptr::eq(p, pg)));
+        assert!(q.first_active().is_none());
+        assert_eq!(q.file_active(), 0);
+        drop(q);
 
         uvm_pagedeactivate(pg, o);
         assert_eq!(pg.flags() & (PQ_ACTIVE | PQ_INACTIVE), PQ_INACTIVE);
@@ -2542,7 +2585,7 @@ mod tests {
 
         uvm_pagefree(pg, o);
         assert_eq!(UVMEXP.active.load(Mem::Relaxed), act);
-        assert!(uvm_lock_pageq().first_active().is_none());
+        assert!(uvm_lock_pageq().first_aside().is_none());
     }
 
     #[test]
