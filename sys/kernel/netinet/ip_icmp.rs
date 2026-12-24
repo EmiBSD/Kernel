@@ -139,6 +139,8 @@
 //! - `icmp_error` and `icmp_do_error` take the C's `int type, int code` as `u8`s (the values
 //!   of `icmp_type`/`icmp_code`; a parameter problem's pointer is an offset in a header of at
 //!   most 60 bytes).
+//! - `net.inet.icmp.redirtimeout` is copied in and out before the net lock is taken: the C
+//!   holds it across both, and the pager lets it go when one faults on a page of a file.
 //! - `icmp_do_exthdr` has no caller at the pin (MPLS is not configured); it is kept.
 //!
 //! ## Redesign
@@ -1100,19 +1102,25 @@ pub fn icmp_sysctl<G: ProcGlue>(
             let savelen = *req.oldlenp;
 
             let vs = sysctl_vslock(p, req.oldp, savelen)?;
-            let w = NETLOCK.write();
-            let error = int_bounded(req, &ICMP_REDIRTIMEOUT, 0, INT_MAX);
-            rt_timer_queue_change(
-                &ICMP_REDIRECT_TIMEOUT_Q,
-                ICMP_REDIRTIMEOUT.load(Ordering::Relaxed),
-            );
-            drop(w);
+            let error = icmp_sysctl_redirtimeout(req);
             drop(vs);
             error
         }
         ICMPCTL_STATS => icmp_sysctl_icmpstat(req),
         _ => bounded_arr(&ICMPCTL_VARS, name, req),
     }
+}
+
+/// `net.inet.icmp.redirtimeout`, asked and set over a copy with no net lock, since the copies of
+/// both may fault. The caller holds `sysctl_lock`, so that nobody else's value is lost.
+fn icmp_sysctl_redirtimeout(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let timeout = AtomicI32::new(ICMP_REDIRTIMEOUT.load(Ordering::Relaxed));
+    let error = int_bounded(req, &timeout, 0, INT_MAX);
+    let timeout = timeout.into_inner();
+    let _net = NETLOCK.write();
+    ICMP_REDIRTIMEOUT.store(timeout, Ordering::Relaxed);
+    rt_timer_queue_change(&ICMP_REDIRECT_TIMEOUT_Q, timeout);
+    error
 }
 
 /// `icmp_sysctl_icmpstat(oldp, oldlenp, newp)`: `net.inet.icmp.stats`, the counters as a
@@ -1405,6 +1413,8 @@ mod tests {
 
     use std::vec::Vec;
 
+    use hal::arch::host::copy::USER_BASE;
+    use hal::user::UserPtr;
     use sysdefs::net::route::{RTF_DYNAMIC, RTF_GATEWAY, RTF_HOST, RTM_ADD, RTP_STATIC, RTV_MTU};
     use sysdefs::netinet::in_::IPPROTO_UDP;
     use sysdefs::netinet::ip::IP_DF;
@@ -1733,6 +1743,46 @@ mod tests {
         expire(&ICMP_REDIRECT_TIMEOUT_Q);
         assert_eq!(route([10, 9, 9, 9]), None);
         assert!(sent().is_empty(), "a redirect is not answered");
+    }
+
+    /// Both copies are made with no net lock (the host's `copyin` and `copyout` ask), and a value
+    /// that cannot be read or is out of bounds changes nothing; the queue of the redirects'
+    /// routes follows the value.
+    #[test]
+    fn the_redirects_timeout_is_copied_with_no_net_lock() {
+        let _g = setup();
+        const NEW: usize = USER_BASE + 0x100;
+        let ask = |oldp, newp| {
+            let mut oldlen = size_of::<i32>();
+            let newlen = if newp == 0 { 0 } else { size_of::<i32>() };
+            let oldlenp = &mut oldlen;
+            let mut req = SysctlReq {
+                oldp,
+                oldlenp,
+                newp,
+                newlen,
+            };
+            let r = icmp_sysctl_redirtimeout(&mut req);
+            (r, ICMP_REDIRTIMEOUT.load(Ordering::Relaxed))
+        };
+        let set = |v: i32| UserPtr::<i32>::new(NEW).copyout(&v).unwrap();
+        let got = || UserPtr::<i32>::new(USER_BASE).copyin().unwrap();
+        let old = ICMP_REDIRTIMEOUT.load(Ordering::Relaxed);
+        assert_eq!((ask(USER_BASE, 0), got()), ((Ok(()), old), old));
+        set(old + 30);
+        assert_eq!((ask(USER_BASE, NEW), got()), ((Ok(()), old + 30), old));
+        assert_eq!(ICMP_REDIRECT_TIMEOUT_Q.timeout(), old + 30);
+        set(-1);
+        assert_eq!(ask(0, NEW), (Err(Errno::EINVAL), old + 30));
+        // The new value cannot be read; the old one has no place: the new is set all the same,
+        // as in the C, for the queue too.
+        assert_eq!(ask(USER_BASE, 8), (Err(Errno::EFAULT), old + 30));
+        set(old + 60);
+        assert_eq!(ask(8, NEW), (Err(Errno::EFAULT), old + 60));
+        assert_eq!(ICMP_REDIRECT_TIMEOUT_Q.timeout(), old + 60);
+        set(old);
+        assert_eq!(ask(0, NEW), (Ok(()), old));
+        assert_eq!(ICMP_REDIRECT_TIMEOUT_Q.timeout(), old);
     }
 
     #[test]

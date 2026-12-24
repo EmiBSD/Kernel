@@ -123,6 +123,10 @@
 //!   both names of the one word; here they are two cells, and the test reads the one of the
 //!   pcb's family (an IPv4 pcb's IPv6 options and an IPv6 pcb's IPv4 options are never set:
 //!   `ip_ctloutput` and `ip6_ctloutput` are reached by family), after the test's cheaper terms.
+//! - The largest segment, half the send buffer, is at least one byte (docs/OPENBSD_BUGS.md,
+//!   row 997). The C's is 0 for a buffer of one byte (`SO_SNDBUF` 1): the data is never sent,
+//!   and an urgent pointer or a RST makes the loop send empty segments that never advance,
+//!   for ever and with the net lock held.
 //! - `ip6_plen` is stored in host order, as the C stores it (`ip6_output` writes it again).
 //! - The refusal of a signed connection that permits SACK (`EINVAL`), which the C compiles
 //!   only under `TCP_SIGNATURE && DIAGNOSTIC`, is made in every build, following GENERIC's
@@ -605,8 +609,9 @@ fn tcp_output_pass<G: ProcGlue>(
 
     // Never send more than half a buffer full. This insures that we can always keep 2
     // packets on the wire, no matter what SO_SNDBUF is, and therefore acks will never be
-    // delayed unless we run out of data to transmit.
-    let txmaxseg = min(so.so_snd.hiwat() / 2, u64::from(tp.st.t_maxseg)) as i64;
+    // delayed unless we run out of data to transmit. At least a byte: half of a one-byte
+    // buffer is 0, a segment that never advances (the deviations).
+    let txmaxseg = min(so.so_snd.hiwat() / 2, u64::from(tp.st.t_maxseg)).max(1) as i64;
 
     if len > txmaxseg {
         let maxseg = i64::from(tp.st.t_maxseg);
@@ -2035,6 +2040,71 @@ mod tests {
         assert_eq!(th.th_urp, 0);
         assert_eq!(up, 1000, "dragged along to snd_una");
         testtcp::close(so, inp);
+    }
+
+    /// `tcp_output`'s loop on `inp`'s connection, of at most `most` passes: the segments sent,
+    /// and whether it ended by itself.
+    fn passes(inp: &Inpcb<G>, most: usize) -> (usize, bool) {
+        testtcp::with_tp(inp, |mut tp| {
+            let once = Once {
+                idle: tp.st.snd_max == tp.st.snd_una,
+                doing_sosend: false,
+                now: tcp_now(),
+                do_ecn: false,
+            };
+            let (mut n, mut again) = (0, false);
+            let mut ended = false;
+            while n < most && !ended {
+                let mut holes = core::mem::replace(&mut tp.st.snd_holes, SlistLink::new());
+                let pass = tcp_output_pass(&mut tp, &mut holes, again, once);
+                tp.st.snd_holes = holes;
+                match pass {
+                    Pass::Done(r) => {
+                        assert_eq!(r, Ok(()));
+                        ended = true;
+                    }
+                    Pass::Sent {
+                        error, sendalot, ..
+                    } => {
+                        assert_eq!(error, Ok(()));
+                        n += 1;
+                        again = sendalot;
+                        ended = !sendalot;
+                    }
+                }
+            }
+            ((n, ended), None)
+        })
+    }
+
+    #[test]
+    fn a_send_buffer_of_one_byte_sends_a_byte_a_segment() {
+        let (_g, _p) = testtcp::setup();
+        // Two bytes queued and the send buffer cut to one, without and with an urgent pointer
+        // just past them.
+        for (n, urgent) in [(0u8, false), (1, true)] {
+            let (so, inp, d) = estab([b"touto", b"toutp"][usize::from(n)], 140 + n);
+            let data = pattern(2);
+            queue(&so, &data);
+            assert_eq!(so.so_snd.lock().sbreserve(1), Ok(()));
+            assert_eq!(so.so_snd.hiwat(), 1);
+            if urgent {
+                testtcp::with_tp(&inp, |tp| {
+                    tp.st.snd_up = tp.st.snd_una.wrapping_add(2);
+                    ((), None)
+                });
+            }
+            let before = sent(d);
+            assert_eq!(passes(&inp, 8), (2, true), "urgent {urgent}");
+            assert_eq!(sent(d), before + 2);
+            let (_ip, th, _opts, payload) = last(d);
+            assert_eq!(payload, data[1..]);
+            assert_eq!(th.th_flags & TH_URG != 0, urgent);
+            // Nothing left: the whole routine ends too.
+            let (r, left) = output(&inp, |_| {}, |tp| tp.st.snd_max - tp.st.snd_una);
+            assert_eq!((r, left), (Ok(()), 2));
+            testtcp::close(so, inp);
+        }
     }
 
     #[test]

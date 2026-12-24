@@ -52,3 +52,36 @@ reason = """a bug of OpenBSD's coredump, fixed here (decision 69, the user, 2026
 docs/OPENBSD_BUGS.md, row 807): a process that is root by its effective id alone, under \
 kern.nosuidcoredump 0, leaves its core as its real user's file, where OpenBSD leaves an empty \
 file of root's and no core"""
+
+[[difference]]
+step = "pf/syntax#26"
+cmd = "pfctl -sr -vv | grep -c 'to 64:ff9b::/96 af-to inet from (vio0:1) round-robin$'"
+reason = """a bug of OpenBSD's pf, fixed here (the main session, 2026-12-23, under the user's \
+mandate to take the recommended decisions; docs/OPENBSD_BUGS.md, row 952): the pool of an af-to rule is set up in the family that it \
+translates to, so the one line of that rule in `pfctl -sr -vv` says (vio0:1), vio0's one IPv4 \
+address, and is counted, 1; OpenBSD sets the pool up in the family that the rule matches, \
+finds no address there and prints (vio0:*), 0"""
+
+[[difference]]
+step = "pf/interfaces#40"
+cmd = "vmstat -m | grep -c '^pfikif '"
+reason = """a pool of EmiBSD's own: a pf interface record is a counted item, which needs a \
+pool, `pfikif` (sys/kernel/net/pf/pf_if.rs, Deviations), where the C mallocs it as M_PF. The \
+step counts that one line of `vmstat -m`, 1 here and 0 on OpenBSD; the other pools of pf and \
+their order are the step before's, which is equal"""
+
+[[difference]]
+step = "ipsec/flows#2"
+cmd = "grep -c '^DELFLOW /16: 0$' /tmp/dt.fl"
+reason = """a bug of OpenBSD's PF_KEY, fixed here (decision 65, the user; \
+docs/OPENBSD_BUGS.md, row 791): of two flows of one address and two masks, DELFLOW finds the \
+one with the shorter mask, so difftest's line is `DELFLOW /16: 0`, counted 1; OpenBSD answers \
+ESRCH, `DELFLOW /16: ESRCH`, 0"""
+
+[[difference]]
+step = "ipsec/flows#3"
+cmd = "grep -c '^SPD dump one byte short: ENOMEM, past the end untouched$' /tmp/dt.fl"
+reason = """a bug of OpenBSD's PF_KEY, fixed here (decision 65, the user; \
+docs/OPENBSD_BUGS.md, row 790): the dump of the flows into a buffer one byte short answers \
+ENOMEM and writes nothing past its end, counted 1; OpenBSD answers 0 and writes past the end, \
+`SPD dump one byte short: 0, past the end written`, 0"""

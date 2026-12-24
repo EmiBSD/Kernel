@@ -1671,6 +1671,15 @@ impl<G: ProcGlue> PsMtx<G> {
             None => kpanic(format_args!("ps_ucred: no credentials")),
         }
     }
+
+    /// `pr->ps_limit` read inside a `ps_mtx` section, as [`PsMtx::ucred`] (`panic(9)` before
+    /// the process has any).
+    pub fn limits(&self) -> &PlimitRef {
+        match &self.limit {
+            Some(l) => l,
+            None => kpanic(format_args!("ps_limit: none")),
+        }
+    }
 }
 
 impl<G: ProcGlue> Default for PsMtx<G> {
@@ -2437,6 +2446,8 @@ impl<G: ProcGlue> Thread<G> {
             p_prof_addr: U64Word::new(0),
             p_prof_ticks: U64Word::new(0),
             p_oldmask: U32Word::new(0),
+            // A new thread starts with these empty: the C neither zeroes nor copies them
+            // (OPENBSD_BUGS 940, the range; 941, the signal information).
             p_sisig: I32Word::new(0),
             p_sitrapno: U64Word::new(0),
             p_sicode: I32Word::new(0),

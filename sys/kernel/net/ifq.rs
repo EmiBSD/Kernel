@@ -745,8 +745,10 @@ pub fn ifq_hdatalen(ifq: &Ifqueue) -> i32 {
 }
 
 /// `ifq_init_maxlen`: sets the queue's length limit. This is not MP safe, use only during
-/// attach.
-pub fn ifq_init_maxlen(ifq: &Ifqueue, maxlen: u32) {
+/// attach. The C's drivers call it before if_attach, which makes the queue here and takes the
+/// limit from the driver's `if_snd_maxlen`: only a test sets it later.
+#[cfg(test)]
+pub(crate) fn ifq_init_maxlen(ifq: &Ifqueue, maxlen: u32) {
     ifq.ifq_maxlen.set(maxlen);
 }
 
@@ -1105,6 +1107,10 @@ pub(crate) fn ifiq_add_data(ifiq: &Ifiqueue, data: &mut IfData) {
 
 /// `ifiq_enqueue_qlim`: queues one packet for the softnet task; with `qlim` nonzero the
 /// packet is dropped when that many already wait. Always `Ok` (the C returns 0).
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the C's int, which its callers pass on"
+)]
 pub(crate) fn ifiq_enqueue_qlim(
     ifiq: &'static Ifiqueue,
     m: MbufBox,

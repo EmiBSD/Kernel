@@ -65,9 +65,10 @@
 //! ## Deviations
 //! - The C's `struct mbuf **` is `&mut Option<MbufBox>`: a queued fragment is the queue's,
 //!   `*mp` is `None` then (the C returns `IPPROTO_DONE` with `*mp` still naming it).
-//! - `frag6_nfragpackets` is counted before the datagram's queue is allocated and not given
-//!   back when the allocation fails, as the C (a count that stays one above the queues until
-//!   reboot after each such failure).
+//! - `frag6_nfragpackets` counts a datagram once its queue is allocated (docs/OPENBSD_BUGS.md,
+//!   row 1002). The C counts it before and keeps the count when the allocation fails: each
+//!   failure takes one of the `net.inet6.ip6.maxfragpackets` datagrams until reboot, and at
+//!   the last one every fragment is dropped.
 //! - The headers the C writes in place (the reassembled header's length, addresses and ECN
 //!   bit, the restored next header, an expired or oversized fragment's addresses) are
 //!   written into the fragment's first mbuf, which `ipv6_check` made writable when it was
@@ -440,7 +441,6 @@ fn frag6_locked(
         if *nfragpackets >= IP6_MAXFRAGPACKETS.load(Ordering::Relaxed) as u32 {
             return (Out::Dropfrag(Some(m)), None);
         }
-        *nfragpackets += 1;
         // ip6q_nxt will be filled afterwards, from 1st fragment
         q6 = IP6Q_POOL.get(PR_NOWAIT, || {
             let ecn = ((u32::from_be(ip6.ip6_flow) >> 20) as u8) & IPTOS_ECN_MASK;
@@ -454,9 +454,9 @@ fn frag6_locked(
             )
         });
         if q6.is_none() {
-            // The count stays (the module's deviations).
             return (Out::Dropfrag(Some(m)), None);
         }
+        *nfragpackets += 1;
     }
     let Some(mut q6) = q6 else {
         kpanic(format_args!("frag6_input: no reassembly queue"));
@@ -1107,6 +1107,36 @@ mod tests {
         let r = input(frag(7, 32, false, &c));
         check_reassembled(r, &[a, b, c].concat());
         assert_eq!(stat(Ip6statCounters::Ip6sReassembled), reassembled + 1);
+        assert_eq!(counts(), (0, 0));
+    }
+
+    #[test]
+    fn a_datagram_without_a_queue_is_not_counted() {
+        /// The pool's limit put back, also by a test that fails.
+        struct Unlimited;
+        impl Drop for Unlimited {
+            fn drop(&mut self) {
+                let _ = IP6Q_POOL.set_hardlimit(u32::MAX);
+            }
+        }
+        let _g = setup6();
+        let (a, b) = (data(1, 16), data(2, 8));
+        let dropped = stat(Ip6statCounters::Ip6sFragdropped);
+        // The pool has nothing to give: each fragment that would start a datagram is dropped.
+        {
+            let _end = Unlimited;
+            let nout = u32::try_from(IP6Q_POOL.nout()).unwrap();
+            IP6Q_POOL.set_hardlimit(nout).unwrap();
+            for ident in 0..5 {
+                assert_eq!(input(frag(ident, 0, true, &a)).0, IPPROTO_DONE);
+                assert_eq!(counts(), (0, 0), "no datagram, so none counted");
+            }
+        }
+        assert_eq!(stat(Ip6statCounters::Ip6sFragdropped), dropped + 5);
+        // Reassembly goes on when the pool gives again, and the counts end at 0.
+        assert_eq!(input(frag(7, 0, true, &a)).0, IPPROTO_DONE);
+        assert_eq!(counts(), (1, 1));
+        check_reassembled(input(frag(7, 16, false, &b)), &[a, b].concat());
         assert_eq!(counts(), (0, 0));
     }
 

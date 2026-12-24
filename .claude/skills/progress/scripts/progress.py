@@ -28,7 +28,7 @@ Sources, all read live (nothing is typed in by hand):
     unsafe-report is the one parser of the Rust sources: this script reads none.
     The crate of a file (docs/ZERO_UNSAFE.md section 0) is derived here from its
     path: sys/hal/, sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates sys/lib/sysdefs/,
-    libkern/, libz/), the boot loaders (sys/boot/), and bsd (the LZ tree, legacy, with its boot
+    libkern/, libz/, crypto/), the boot loaders (sys/boot/), and bsd (the LZ tree, legacy, with its boot
     entry sys/bsd/stand/) for the rest of sys/, as unsafe-report's crates count them;
   - docs/ROADMAP.md: the milestone table (id, title, scope, exit criterion). A
     file belongs to the N row whose scope cell names its path in backticks: a
@@ -411,12 +411,13 @@ class Plan:
 CRATES = (("hal", "sys/hal/"), ("kernel", "sys/kernel/"), ("abi", "sys/abi/"),
           ("entry", "sys/entry/"),
           ("lib", "sys/lib/sysdefs/"), ("lib", "sys/lib/libkern/"), ("lib", "sys/lib/libz/"),
+          ("lib", "sys/lib/crypto/"),
           ("boot", "sys/stand/"), ("boot", "sys/lib/libsa/"))
 
 
 def crate_of(path: str) -> str:
     """The crate a file belongs to under docs/ZERO_UNSAFE.md section 0, by its path: hal,
-    kernel, abi, lib (the leaf crates sysdefs, libkern, libz: forbid, decisions 54 and 55), boot
+    kernel, abi, lib (the leaf crates sysdefs, libkern, libz, crypto: forbid, decisions 54, 55, 59), boot
     (the loaders, outside the crates), entry (decisions 56 and 58: one `unsafe` attribute) or
     bsd (the LZ tree, legacy). The loaders are read as LZ lays them out (`lz_layout`), as
     xtask's crate_of_file does; sys/bsd/stand/ (bsd's boot entry, LZ's sys/stand/ beside the
@@ -595,7 +596,7 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
     print()
     print("Method: one source, `cargo xtask unsafe-report --json`; this script reads no Rust. "
           "A file's crate comes from its path (docs/ZERO_UNSAFE.md section 0): sys/hal/, "
-          "sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates sys/lib/sysdefs/, libkern/, libz/, forbid), the boot loaders (sys/boot/, outside the "
+          "sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates sys/lib/sysdefs/, libkern/, libz/, crypto/, forbid), the boot loaders (sys/boot/, outside the "
           "plan), and bsd for everything else under sys/ (the LZ tree, legacy, its boot entry sys/bsd/stand/ included). A file belongs "
           "to the N row whose scope cell names its path in backticks (a directory, a file or a "
           "glob), the most specific pattern winning; a row whose scope is prose resolves "

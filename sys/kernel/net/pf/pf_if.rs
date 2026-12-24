@@ -129,6 +129,9 @@
 //! - [`pfi_set_flags`] takes `pfik_flagrefs`' count for `PFI_IFLAG_SKIP` when the kif has none,
 //!   so there is one or none of them. The C takes it when neither word of the flags has the
 //!   bit, which can take a second one, and can take none (`docs/OPENBSD_BUGS.md` 909).
+//! - [`pfi_set_flags`] answers `ENOMEM` when there is no memory for a new kif; the C panics
+//!   (`docs/OPENBSD_BUGS.md` 996). [`pfi_attach_ifnet`], [`pfi_attach_ifgroup`] and
+//!   [`pfi_group_change`] panic as the C's do: they have no error to give.
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
 //! - A kif that lost its last count stays with whoever holds it, off the tree, and may be
 //!   counted on again; `pfi_kif_unref` does not take it off twice. The C has freed it
@@ -166,9 +169,7 @@ use crate::net::pf::pf_ruleset::{
     dpfprintf, pf_find_or_create_ruleset, pf_remove_if_empty_ruleset,
 };
 use crate::net::pf::pf_table::{pfr_dynaddr_update, pfr_match_addr};
-use crate::net::pf::pf_table_ioctl::{
-    PfrBuf, pfr_attach_table, pfr_detach_table, pfr_set_table_addrs,
-};
+use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_detach_table, pfr_set_table_addrs};
 use crate::net::pf::pfvar::{
     M_PF, PF_PART_RUN, PFI_ADDR_PL, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiDynaddr,
     PfiDynaddrRef, PfiKif, PfiKifRef, PfiKifRun, PfrKtable, cstr, made, pf_match_addr,
@@ -275,7 +276,8 @@ pub(crate) fn pfi_kif_alloc(name: &[u8], flags: i32) -> Option<PfiKifNew> {
     Some(PfiKifNew(kif))
 }
 
-/// `pfi_initialize`: the kifs' pool, the address buffer and the kif of `all`, once.
+/// `pfi_initialize`: the dynamic addresses' pool, the address buffer, the kifs' pool (the C
+/// `malloc`s them) and the kif of `all`, once.
 ///
 /// It takes `PF_LOCK` itself, for the tree, the first time, and nothing later, so it is
 /// called before the lock is taken. The C's takes none: `pfattach` calls it without
@@ -291,10 +293,11 @@ pub(crate) fn pfi_initialize() {
         return;
     }
 
+    let addrs = made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"));
     // Under `M_WAITOK` neither comes back empty: `malloc(9)` panics first.
     let buffer = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK);
-    let made = made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif"));
-    if made.is_err() || buffer.is_none() {
+    let kifs = made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif"));
+    if addrs.is_err() || kifs.is_err() || buffer.is_none() {
         kpanic(format_args!("pfi_initialize: out of memory"));
     }
     let buffer = PFI_BUFFER.set(ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, buffer));
@@ -751,7 +754,7 @@ pub(crate) fn pfi_table_update(
     }
 
     let n = buf.cnt;
-    let addrs = &mut PfrBuf::Kernel(&mut buf.addrs[..n]);
+    let addrs = &mut buf.addrs[..n];
     // The table's own name, lent, in form since it was made: all that `pfr_validate_table`
     // could refuse is one that is empty, which a raw ioctl's operand gives.
     let set = if kt.name().is_empty() {
@@ -1013,7 +1016,8 @@ fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
 
 /// `pfi_set_flags`: `flags` added to those of the kif `name`, made if there is none, or of
 /// every kif when `name` is empty, from the next [`pfi_xcommit`] on. `EINVAL` when a kif would
-/// have to be made for a name that is too long or does not begin with a letter.
+/// have to be made for a name that is too long or does not begin with a letter, `ENOMEM` when
+/// there is no memory for it (the C panics; Deviations, `docs/OPENBSD_BUGS.md` 996).
 ///
 /// `pfik_flagrefs` keeps a kif skipped by name: one count, however often `set skip` names it
 /// (pf.conf may, twice), since [`pfi_clear_flags`] gives back one. It is taken when there is
@@ -1043,9 +1047,7 @@ pub(crate) fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<
     if name.len() >= IFNAMSIZ || !first.is_ascii_alphabetic() {
         return Err(Errno::EINVAL);
     }
-    let Some(p) = pfi_kif_get(w, name) else {
-        kpanic(format_args!("pfi_set_flags pfi_kif_get() returned NULL\n"));
-    };
+    let p = pfi_kif_get(w, name).ok_or(Errno::ENOMEM)?;
     let new = pending(w, &p);
     kassert!(p.run.get(&**w).pfik_flagrefs.get() == 0);
     if new & PFI_IFLAG_SKIP != 0 {
@@ -1590,6 +1592,33 @@ mod tests {
         assert_eq!(pfi_clear_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
         pfi_xcommit(w);
         drop(k);
+        assert!(alone(w));
+        assert_eq!(PFI_KIF_PL.nout(), nout);
+    }
+
+    /// Without memory for its kif a name is not skipped, and nothing is left of it; the next
+    /// request makes it. The C panics (`docs/OPENBSD_BUGS.md` 996).
+    #[test]
+    fn a_skip_without_memory_is_refused() {
+        let _turn = setup();
+        let nout = PFI_KIF_PL.nout();
+        let mut w = pf_lock();
+        let w = &mut w;
+        fail_pool("pfikif", 1);
+        let without = pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP);
+        fail_pool("pfikif", 0);
+        assert_eq!(without, Err(Errno::ENOMEM));
+        assert!(alone(w));
+        assert_eq!(PFI_KIF_PL.nout(), nout);
+
+        assert_eq!(pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
+        assert_eq!(names(w), [&b"all"[..], b"tskip"]);
+        // One that is there needs no memory.
+        fail_pool("pfikif", 1);
+        let there = pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP);
+        fail_pool("pfikif", 0);
+        assert_eq!(there, Ok(()));
+        assert_eq!(pfi_clear_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
         assert!(alone(w));
         assert_eq!(PFI_KIF_PL.nout(), nout);
     }

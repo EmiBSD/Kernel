@@ -103,8 +103,16 @@
 //! - Before the second `vfs_lookup` of `nfsrv_create`'s device path, `nfsrv_mknod` and
 //!   `nfsrv_symlink`, `ni_pathlen` is set to the length of the name looked up again: the
 //!   lookup subtracts it a second time, which the C's `size_t` survives by wrapping (LZ's).
+//! - [`nfsrv_rename`] runs its body again when `VOP_RENAME` answers `ERESTART`, before it
+//!   replies: another call changed one of the two names between the lookup and the file
+//!   system's lock (docs/OPENBSD_BUGS.md, rows 1016 and 1017). The C goes on with what it
+//!   found.
 //! - Readdir: a directory entry with a zero `d_reclen`, or one that does not fit the buffer,
 //!   ends the walk (the C would loop or read past the buffer; LZ's).
+//! - Readdir and readdirplus: a cookie that is negative as an `off_t` answers
+//!   `NFSERR_BAD_COOKIE`, with the directory's attributes (docs/OPENBSD_BUGS.md, row 998). No
+//!   exported file system gives one; the C hands it to `VOP_READDIR`, which each of them
+//!   reads as it can (`ufs_readdir` reads its block pointers before the array).
 //!
 //! ## Redesign
 //! - LZ slip fixed: `nfsrv_symlink` hands `VOP_SYMLINK` the target up to its first NUL, the
@@ -152,14 +160,14 @@ use super::nfs_subs::{NFSSTATS, nfs_false, nfs_true, nfs_xdrneg1};
 use super::nfsm_subs::{XdrReader, XdrWriter, nfsm_padlen, nfsm_rndup};
 use super::nfsproto::{
     NFS_FABLKSIZE, NFS_MAXDATA, NFS_MAXDGRAMDATA, NFS_MAXNAMLEN, NFS_MAXPATHLEN, NFS_NPROCS,
-    NFSERR_BADTYPE, NFSERR_NAMETOL, NFSERR_NOT_SYNC, NFSERR_RETVOID, NFSERR_TOOSMALL,
-    NFSV3ACCESS_DELETE, NFSV3ACCESS_EXECUTE, NFSV3ACCESS_EXTEND, NFSV3ACCESS_LOOKUP,
-    NFSV3ACCESS_MODIFY, NFSV3ACCESS_READ, NFSV3CREATE_EXCLUSIVE, NFSV3CREATE_GUARDED,
-    NFSV3CREATE_UNCHECKED, NFSV3FSINFO_CANSETTIME, NFSV3FSINFO_HOMOGENEOUS, NFSV3FSINFO_LINK,
-    NFSV3FSINFO_SYMLINK, NFSV3WRITE_FILESYNC, NFSV3WRITE_UNSTABLE, NFSX_UNSIGNED, NFSX_V2FATTR,
-    NFSX_V2FH, NFSX_V3COOKIEVERF, NFSX_V3CREATEVERF, NFSX_V3FATTR, NFSX_V3FH, NFSX_V3FSINFO,
-    NFSX_V3PATHCONF, NFSX_V3POSTOPATTR, NFSX_V3WCCDATA, NFSX_V3WRITEVERF, NfsFattr, NfsStatfs,
-    Nfsfh, Nfsuint64, Nfsv2Sattr, Nfsv3Fsinfo, Nfsv3Pathconf, Nfsv3Time, nfstov_mode,
+    NFSERR_BAD_COOKIE, NFSERR_BADTYPE, NFSERR_NAMETOL, NFSERR_NOT_SYNC, NFSERR_RETVOID,
+    NFSERR_TOOSMALL, NFSV3ACCESS_DELETE, NFSV3ACCESS_EXECUTE, NFSV3ACCESS_EXTEND,
+    NFSV3ACCESS_LOOKUP, NFSV3ACCESS_MODIFY, NFSV3ACCESS_READ, NFSV3CREATE_EXCLUSIVE,
+    NFSV3CREATE_GUARDED, NFSV3CREATE_UNCHECKED, NFSV3FSINFO_CANSETTIME, NFSV3FSINFO_HOMOGENEOUS,
+    NFSV3FSINFO_LINK, NFSV3FSINFO_SYMLINK, NFSV3WRITE_FILESYNC, NFSV3WRITE_UNSTABLE, NFSX_UNSIGNED,
+    NFSX_V2FATTR, NFSX_V2FH, NFSX_V3COOKIEVERF, NFSX_V3CREATEVERF, NFSX_V3FATTR, NFSX_V3FH,
+    NFSX_V3FSINFO, NFSX_V3PATHCONF, NFSX_V3POSTOPATTR, NFSX_V3WCCDATA, NFSX_V3WRITEVERF, NfsFattr,
+    NfsStatfs, Nfsfh, Nfsuint64, Nfsv2Sattr, Nfsv3Fsinfo, Nfsv3Pathconf, Nfsv3Time, nfstov_mode,
     nfsv3tov_type, nfsx_cookieverf, nfsx_fattr, nfsx_postopattr, nfsx_postoporfattr,
     nfsx_preopattr, nfsx_srvfh, nfsx_statfs, nfsx_wccdata, nfsx_wccorfattr, nfsx_writeverf,
 };
@@ -196,7 +204,7 @@ use crate::time::tc::microboottime;
 use crate::vm::vnode::uvm_vnp_uncache;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Dev, Mode, Off, Register, makedev};
+use sysdefs::base::types::{Dev, Mode, Off, Register, Uid, makedev};
 use sysdefs::file::dirent::Dirent;
 use sysdefs::fs::mount::{Fhandle, Fid, MNT_RDONLY, MNT_WAIT, Statfs};
 use sysdefs::net::socket::SOCK_DGRAM;
@@ -212,6 +220,9 @@ const VNOVAL_SIZE: u64 = u64::MAX;
 /// What a procedure answers (`NfsrvProc`'s result): the reply (the C's `*mrq`, `None` for
 /// none) and the C's `int` (0, or the error of a request dropped without a reply).
 type Answer = (Option<MbufBox>, i32);
+
+/// Of a round without a reply that is to run again: an error no procedure drops a request with.
+const NFSRV_AGAIN: i32 = Errno::ERESTART.as_i32();
 
 /// `nfsd_dissect()`'s `goto nfsmout` with the value or the error: the procedure returns the
 /// error with the request freed, as `nfsd_dissect` frees it (no reply).
@@ -1799,10 +1810,32 @@ fn nfsrv_rename_nfsmout<G: ProcGlue>(
 }
 
 /// nfs rename service
+///
+/// Another call may change a name after its lookup here; the file system then answers
+/// `ERESTART`, and the service looks both up again, as the system call does.
 pub fn nfsrv_rename<G: ProcGlue>(
     nd: &mut NfsrvDescript,
     slp: &NfssvcSock<G>,
     p: &Thread<G>,
+) -> Answer {
+    // Remember our original uid so that we can reset cr_uid before each nfs_namei() call but
+    // the first, in case it is remapped.
+    let saved_uid = nd.nd_cr.cr_uid.get();
+    loop {
+        match nfsrv_rename_once(nd, slp, p, saved_uid) {
+            (None, NFSRV_AGAIN) => nd.nd_cr.set_uid(saved_uid),
+            answer => return answer,
+        }
+    }
+}
+
+/// One round of [`nfsrv_rename`]: its answer, or [`NFSRV_AGAIN`] and no reply, with the request
+/// still there and nothing held.
+fn nfsrv_rename_once<G: ProcGlue>(
+    nd: &mut NfsrvDescript,
+    slp: &NfssvcSock<G>,
+    p: &Thread<G>,
+    saved_uid: Uid,
 ) -> Answer {
     let v3 = nd.nd_flag & ND_NFSV3 != 0;
     let (mut r, ffh) = match srv_args(nd.nd_mrep.as_ref(), nd.nd_off, v3) {
@@ -1817,10 +1850,6 @@ pub fn nfsrv_rename<G: ProcGlue>(
         // NFSERR_NAMETOL.
         return nfsm_reply_only(nd, slp, error, 0);
     }
-
-    // Remember our original uid so that we can reset cr_uid before the second nfs_namei()
-    // call, in case it is remapped.
-    let saved_uid = nd.nd_cr.cr_uid.get();
 
     let mut fromnd = ndinit(DELETE, WANTPARENT | SAVESTART, NiDirp::Sys(&[]), p);
     let mut fdirp = None;
@@ -1893,6 +1922,7 @@ pub fn nfsrv_rename<G: ProcGlue>(
         }
     }
     let fdvp = ni_dvp(&fromnd);
+    let mut again = false;
     let error = if let Err(error) = res {
         let _ = vop_abortop(fdvp, &mut fromnd.ni_cnd);
         vrele(fdvp);
@@ -1940,14 +1970,10 @@ pub fn nfsrv_rename<G: ProcGlue>(
             if let Some(tvp) = tvp {
                 let _ = uvm_vnp_uncache(tvp);
             }
-            error = status_of(&vop_rename(
-                fdvp,
-                fvp,
-                &mut fromnd.ni_cnd,
-                tdvp,
-                tvp,
-                &mut tond.ni_cnd,
-            ));
+            let renamed = vop_rename(fdvp, fvp, &mut fromnd.ni_cnd, tdvp, tvp, &mut tond.ni_cnd);
+            // Told from the -1 above, which is the same number.
+            again = renamed == Err(Errno::ERESTART);
+            error = status_of(&renamed);
         } else {
             let _ = vop_abortop(tdvp, &mut tond.ni_cnd);
             if same_vnode(Some(tdvp), tvp) {
@@ -1986,6 +2012,9 @@ pub fn nfsrv_rename<G: ProcGlue>(
     pnbuf_put(&mut fromnd.ni_cnd);
     drop(tond);
     drop(fromnd);
+    if again {
+        return (None, NFSRV_AGAIN);
+    }
     let mut mb = match nfsm_reply(nd, slp, error, 2 * nfsx_wccdata(v3)) {
         Ok(mb) => mb,
         Err(done) => return done,
@@ -2553,19 +2582,15 @@ fn nfsrv_readdir_siz(siz: i32, xfer: i32) -> usize {
     (if siz > xfer || siz <= 0 { xfer } else { siz }) as usize
 }
 
-/// What [`nfsrv_readdir_pass`] answers: the read's result, the bytes read, the offset it
-/// ended at, the eof flag and the attributes' result (`None` when none were asked for).
-type ReaddirPass = (
-    Result<(), Errno>,
-    usize,
-    u64,
-    i32,
-    Option<Result<(), Errno>>,
-);
+/// What [`nfsrv_readdir_pass`] answers: the read's status (0, an errno or an `NFSERR_*`), the
+/// bytes read, the offset it ended at, the eof flag and the attributes' result (`None` when
+/// none were asked for).
+type ReaddirPass = (i32, usize, u64, i32, Option<Result<(), Errno>>);
 
 /// One pass of a readdir over `vp` (unlocked) from the cookie `off`: `vn_lock`,
 /// `VOP_READDIR` into `rbuf`, the attributes when `at` is asked for, `VOP_UNLOCK`; its
-/// answer is a [`ReaddirPass`].
+/// answer is a [`ReaddirPass`]. A cookie that is negative as an offset is none this server
+/// gave: `NFSERR_BAD_COOKIE`, no file system asked (the module's deviations).
 fn nfsrv_readdir_pass<G: ProcGlue>(
     vp: &'static Vnode<G>,
     rbuf: &mut [u8],
@@ -2581,14 +2606,18 @@ fn nfsrv_readdir_pass<G: ProcGlue>(
     let mut eofflag = 0;
 
     let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
-    let rr = vop_readdir(vp, &mut io, cred, &mut eofflag);
+    let status = if io.uio_offset < 0 {
+        NFSERR_BAD_COOKIE
+    } else {
+        status_of(&vop_readdir(vp, &mut io, cred, &mut eofflag))
+    };
 
     let off = io.uio_offset as u64;
     let siz = fullsiz - io.uio_resid;
     let g = at.map(|at| vop_getattr(vp, at, cred, p));
 
     let _ = vop_unlock(vp);
-    (rr, siz, off, eofflag, g)
+    (status, siz, off, eofflag, g)
 }
 
 /// nfs readdir service
@@ -2677,10 +2706,9 @@ pub fn nfsrv_readdir<G: ProcGlue>(
     let mut rbuf = temp_bytes(fullsiz);
     // again:
     let (cpos, siz, eofflag) = loop {
-        let (rr, siz, noff, eofflag, g) =
+        let (mut error, siz, noff, eofflag, g) =
             nfsrv_readdir_pass(vp, &mut rbuf, off, cred(nd), p, v3.then_some(&mut at));
         off = noff;
-        let mut error = status_of(&rr);
         if let Some(g) = g {
             getret = g.is_ok();
             if error == 0 {
@@ -2824,16 +2852,12 @@ pub fn nfsrv_readdirplus<G: ProcGlue>(
     let mut rbuf = temp_bytes(fullsiz);
     // again:
     let (cpos, siz, eofflag) = loop {
-        let (rr, siz, noff, eofflag, g) =
+        let (rstatus, siz, noff, eofflag, g) =
             nfsrv_readdir_pass(vp, &mut rbuf, off, cred(nd), p, Some(&mut at));
         off = noff;
         let g = g.unwrap_or(Ok(()));
         getret = g.is_ok();
-        let error = if rr.is_ok() {
-            status_of(&g)
-        } else {
-            status_of(&rr)
-        };
+        let error = if rstatus == 0 { status_of(&g) } else { rstatus };
         if error != 0 {
             vrele(vp);
             drop(rbuf);
@@ -3276,20 +3300,25 @@ mod tests {
     // flrep, the null/no-op/bad requests, every procedure in both versions with a clean
     // unmount at the end, which a leaked vnode would refuse), then the C's checks one at a
     // time (a read-only and a mapall export, the owner override, the name, count and write
-    // bounds, the stable modes, rename's rules, an unreserved port), and random requests to
-    // every procedure (a reply or a drop, never a panic, the unmount still clean).
+    // bounds, the stable modes, rename's rules and its second round, an unreserved port), and
+    // random requests to every procedure (a reply or a drop, never a panic, the unmount still
+    // clean).
 
+    use core::cell::Cell;
     use core::mem::offset_of;
+    use std::rc::Rc;
     use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
 
     use sysdefs::base::syslimits::NGROUPS_MAX as XNGROUPS;
+    use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
     use sysdefs::fs::mount::{
         ExportArgs, MNT_DELEXPORT, MNT_EXPORTANON, MNT_EXPORTED, MNT_EXRDONLY, Xucred,
     };
 
     use super::*;
+    use crate::file::descrip::sys_close;
     use crate::fs::export::vfs_export;
     use crate::fs::nfs::nfsm_subs::{test_bytes, test_chain};
     use crate::fs::nfs::nfsproto::{
@@ -3304,7 +3333,8 @@ mod tests {
     };
     use crate::fs::nfs::rpcv2::{AUTH_TOOWEAK, RPC_GARBAGE, RPC_PROCUNAVAIL};
     use crate::fs::nfs::xdr_subs::xdr_get;
-    use crate::fs::testfs::TestGlue;
+    use crate::fs::syscalls::{sys_open, sys_rename, sys_unlink};
+    use crate::fs::testfs::{TestGlue, lock_pairs, on_lock, up, watch_locks};
     use crate::fs::ufs::ffs::testffs::{self, newfs};
     use crate::fs::vops::VFS_ROOT;
     use crate::net::mbuf::{m_devget, mbinit, nmbclust_update};
@@ -4680,6 +4710,54 @@ mod tests {
     }
 
     #[test]
+    fn a_cookie_that_is_a_negative_offset_is_a_bad_cookie() {
+        let (_g, s) = served(MNT_EXPORTED, 0);
+        let root = s.root;
+        for cookie in [
+            u64::MAX,
+            u64::MAX - 511,
+            1 << 63,
+            (1 << 63) + 512,
+            u64::MAX << 14,
+            (1 << 63) - 1 + 4096,
+        ] {
+            let rd = Req::default().fh(&root, true).hyper(cookie).hyper(0);
+            let mut r = Rd::status(
+                reply(&s, NFSPROC_READDIR, &rd.u(4096), true),
+                NFSERR_BAD_COOKIE,
+            );
+            assert!(r.postop().is_some(), "the directory's attributes");
+            r.done();
+            let rd = Req::default().fh(&root, true).hyper(cookie).hyper(0);
+            let mut r = Rd::status(
+                reply(&s, NFSPROC_READDIRPLUS, &rd.u(4096).u(8192), true),
+                NFSERR_BAD_COOKIE,
+            );
+            assert!(r.postop().is_some(), "the directory's attributes");
+            r.done();
+        }
+        // The greatest offset there is: past the directory's end, so its end.
+        for (procnum, dircount) in [(NFSPROC_READDIR, None), (NFSPROC_READDIRPLUS, Some(4096))] {
+            let mut rd = Req::default().fh(&root, true).hyper(i64::MAX as u64 & !511);
+            rd = rd.hyper(0);
+            if let Some(n) = dircount {
+                rd = rd.u(n);
+            }
+            let mut r = Rd::status(reply(&s, procnum, &rd.u(4096), true), 0);
+            r.postop();
+            r.hyper();
+            assert_eq!((r.u(), r.u()), (0, 1), "no entry, eof");
+            r.done();
+        }
+        // Version 2's cookie is 32 bits: the greatest is an offset past the end too.
+        let rd = Req::default().fh(&root, false).u(u32::MAX & !511).u(4096);
+        let mut r = Rd::status(reply(&s, NFSPROC_READDIR, &rd, false), 0);
+        assert_eq!((r.u(), r.u()), (0, 1), "no entry, eof");
+        r.done();
+        testffs::unmount_root(s.p, s.mp);
+    }
+
+    #[test]
     fn rename_and_create_follow_the_c_s_rules() {
         let (_g, s) = served(MNT_EXPORTED, 0);
         let root = s.root;
@@ -4757,6 +4835,62 @@ mod tests {
         let mut r = Rd::status(w, NFSERR_EXIST);
         r.wcc();
         r.done();
+        testffs::unmount_root(s.p, s.mp);
+    }
+
+    /// Another process takes the source's name for a new file at each point of the service
+    /// where a lock could be waited for: one answer, 0, for what the name was or is, and
+    /// nothing left held (the unmount). At some of the points the service has looked the
+    /// name up already, and runs again.
+    #[test]
+    fn a_rename_whose_source_changes_runs_again_and_answers_once() {
+        let (_g, s) = served(MNT_EXPORTED, 0);
+        let (p, root) = (s.p, s.root);
+        fn create(p: &'static Thread<G>, slot: usize) -> Result<(), Errno> {
+            let flags = O_CREAT | O_EXCL | O_WRONLY;
+            sys_open(p, up(slot, b"/a"), flags, 0o644).and_then(|fd| sys_close(p, fd))
+        }
+        for v3 in [false, true] {
+            // Run 0 is left alone.
+            let (mut alone, mut again) = (0, 0);
+            for run in 0.. {
+                assert_eq!(create(p, 0), Ok(()));
+                let old = lookup(&s, &root, b"a").expect("a");
+                let points = Rc::new(Cell::new(0));
+                let seen = Rc::clone(&points);
+                watch_locks(&[]);
+                on_lock(move || {
+                    seen.set(seen.get() + 1);
+                    if seen.get() == run && sys_rename(p, up(2, b"/a"), up(3, b"/b")).is_ok() {
+                        assert_eq!(create(p, 2), Ok(()));
+                    }
+                });
+                let rq = Req::default()
+                    .fh(&root, v3)
+                    .name(b"a")
+                    .fh(&root, v3)
+                    .name(b"c");
+                let w = reply(&s, NFSPROC_RENAME, &rq, v3);
+                lock_pairs();
+                assert_eq!(Rd::accepted(w, 0).u(), 0, "at point {run}");
+                let c = lookup(&s, &root, b"c").expect("c");
+                if lookup(&s, &root, b"b").is_err() {
+                    assert!(c == old, "nobody else renamed it");
+                } else if c != old {
+                    assert!(lookup(&s, &root, b"b") == Ok(old), "b");
+                    again += u32::from(points.get() > alone);
+                }
+                for name in [&b"/a"[..], b"/b", b"/c"] {
+                    let _ = sys_unlink(p, up(0, name));
+                }
+                if run == 0 {
+                    alone = points.get();
+                } else if run >= points.get() {
+                    break;
+                }
+            }
+            assert!(again > 0, "no round was repeated");
+        }
         testffs::unmount_root(s.p, s.mp);
     }
 

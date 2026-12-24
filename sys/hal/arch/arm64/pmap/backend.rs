@@ -132,10 +132,9 @@
 //!   early console frame buffer larger than the window's room maps); the C's steal is open
 //!   only around `consinit`, this one until uvm takes the range, and nothing else maps a
 //!   device in between.
-//! - Pointer authentication (`pm_api*key`, `pmap_setpauthkeys`) and the tail of
-//!   `pmap_postinit` (the `pmap_kvp_map` submap reserved for growing the kernel's tables) are
-//!   not configured, as in LZ (`pmap_tramp`, the head of `pmap_postinit`, is: N4.8d, see the
-//!   redesign);
+//! - The tail of `pmap_postinit` (the `pmap_kvp_map` submap reserved for growing the
+//!   kernel's tables) is not configured, as in LZ (`pmap_tramp`, the head of
+//!   `pmap_postinit`, is: N4.8d, see the redesign);
 //!   `pmap_vp_populate`/`__HAVE_PMAP_POPULATE` stays unconfigured (uvm_fault's slice decides,
 //!   N3.6): `uvm_fault` never calls it here.
 //! - `pmap_proc_iflush` syncs every page through its direct-map alias (the C syncs the user
@@ -146,6 +145,16 @@
 //!   no low-water mark (`hal::mem::pool`).
 //! - `pmap_copy_page`'s `splbio` (the buffer flipper's interrupt-context use) is not needed:
 //!   the copy maps nothing.
+//! - `pmap_remove` and `pmap_protect` step over an absent level-1 or level-2 table (and a
+//!   level-0 one) to the next entry's first address (docs/OPENBSD_BUGS.md, row 1005); the C
+//!   looks up every page of the range, 134 million of an unmapped 512 GB, under `pm_mtx`. Both
+//!   end at once in a user pmap that holds no descriptor; a level-3 table stays until the
+//!   pmap's last drop, as in the C, so one that was used once still costs its 512 entries:
+//!   `uvm`'s calls are of a gibibyte at most, 512 of those tables (`pmap_pieces` of
+//!   `kernel::vm::map`).
+//! - The last drop of a user pmap frees its tables without a look at the level-3 slots: the
+//!   C reads the 512 of each for descriptors to free, and here there is none, since the drop
+//!   panics while `mapped`, their count, is not 0.
 //! - Stricter than OpenBSD's arm64, whose kernel leaves may execute (`ap_bits_kern[PROT_EXEC]`
 //!   carries no `ATTR_PXN`, `pmap.c`) and whose tables carry no `PXNTable`, though nothing
 //!   asks a kernel page to: the kernel pmap refuses `PROT_EXEC` (`pmap_enter`,
@@ -159,8 +168,23 @@
 //!   A table `pmap_vp_enter` would hang for the kernel pmap beyond `pmap_growkernel`'s reach
 //!   (uvm never asks) has no `Lx_PT_PXN`, but its leaves are refused `PROT_EXEC` all the
 //!   same.
+//! - `pmap_fault_fixup` holds the page's `pv_mtx` from its test of the mapping to the store of
+//!   the PTE; the C holds `pm_mtx` alone, and gives back a write access that
+//!   `pmap_page_protect` takes away on another CPU meanwhile (docs/OPENBSD_BUGS.md row 1052).
+//! - `pmap_enter` of a mapping that is there already, the same page with the same protection
+//!   and cache, moves its wired bit and the count to what `PMAP_WIRED` asks, as amd64's does;
+//!   the C returns with both as they were (docs/OPENBSD_BUGS.md row 1054).
 //!
 //! ## Redesign
+//! - The pointer authentication keys (LZ enabled the feature and set no key): the C's
+//!   `pm_ap{ia,da,ib,db,ga}key` are the generic `Pmap`'s ten words (`hal::vm::pmap`).
+//!   `pmap_setpauthkeys` ([`pmap_setpauthkeys`]) is `Backend::load`'s at the C's place, for
+//!   every pmap but the kernel's. Which registers it writes is a byte per CPU ([`PAUTH`]) that
+//!   `cpu_init` settles on that CPU ([`pauth_claim`]) from the kernel's wishes and the CPU's own
+//!   identification registers, where the C tests the boot CPU's views at every switch: a
+//!   CPU without the registers is never asked to write them, and a machine without the feature
+//!   pays one load and one branch. `setregs` loads the keys it has just stored
+//!   ([`setpauthkeys_current`]); the last drop wipes them, which the C does not.
 //! - N4.8d: `pmap_tramp` ([`PMAP_TRAMP`]) is built as the C's: its root stolen with the
 //!   kernel's ([`pmap_steal_roots`], the hardware pages [`TRAMP_ROOT_OFFSET`] apart, where the
 //!   C's `2 * PAGE_SIZE` is a hardware and a software page each), configured by the
@@ -239,7 +263,7 @@
 
 use core::ops::Range;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::exception::trampoline_range;
 use super::super::include::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
@@ -274,8 +298,8 @@ use super::vp::{
     direct_unmap, pted_page, pv_insert, pv_unlink, set_direct_map, words, zero_frame,
 };
 use crate::assert::{hal_panic, kassert};
-use crate::cpu::IntrGuard;
 use crate::cpu::intr::{IPL_NONE, IPL_VM, splraise};
+use crate::cpu::{IntrGuard, MAXCPUS, cpu_number, intr_disable};
 use crate::dev::mmio::DevCache;
 use crate::mem::pool::{BoxPool, PR_NOWAIT, PoolArc};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
@@ -312,6 +336,11 @@ const KERNEL_VA_TOP: usize = !((1 << 48) - 1);
 const MAIR_SET: u64 = mair_attr(MAIR_DEV_NGNRNE, 2) | mair_attr(MAIR_CI, 3) | mair_attr(MAIR_WT, 4);
 /// The `MAIR_EL1` fields of the boot loader that stay (indices 0, 1, 5, 6, 7).
 const MAIR_KEEP: u64 = !(mair_attr(0xff, 2) | mair_attr(0xff, 3) | mair_attr(0xff, 4));
+
+/// [`PAUTH`]: this CPU has the four address keys (`APIA`, `APDA`, `APIB`, `APDB`), enabled.
+const PAUTH_ADDR: u8 = 1 << 0;
+/// [`PAUTH`]: this CPU has the generic key (`APGA`, `PACGA`'s).
+const PAUTH_GENERIC: u8 = 1 << 1;
 
 /// The machine part of `struct pmap`.
 ///
@@ -464,6 +493,10 @@ static SWITCH_IDENTITY: AtomicU64 = AtomicU64::new(0);
 /// The physical address of the switch routine (`cpufunc.rs`'s `hal_switch_mmu_kernel`), the
 /// one page the identity table maps; 0 before the bootstrap.
 static SWITCH_ROUTINE_PA: AtomicU64 = AtomicU64::new(0);
+/// The pointer authentication keys each CPU loads ([`PAUTH_ADDR`], [`PAUTH_GENERIC`]), by its
+/// number: 0 until its `cpu_init` ([`pauth_claim`]), its one writer. `Relaxed`: a CPU reads
+/// what it wrote itself.
+static PAUTH: [AtomicU8; MAXCPUS] = [const { AtomicU8::new(0) }; MAXCPUS];
 
 /// arm64's pmap backend.
 pub(crate) struct Backend;
@@ -542,6 +575,22 @@ fn pmap_reference_pted(pted: &PteDesc) -> PmapRef {
 /// `PTED_MANAGED(pted)`.
 fn pted_managed(pted: &PteDesc) -> bool {
     pted.va.load(Ordering::Relaxed) & PTED_VA_MANAGED_M as usize != 0
+}
+
+/// `PTED_VA_WIRED_M` of the descriptor `pted` of `pm`, and `pm_stats.wired_count` with it: the
+/// one place that changes either on a mapping that is there, under `pm_mtx`.
+fn pmap_set_wired(pm: &Pmap, pted: &PteDesc, wired: bool) {
+    if pted_wired(pted) == wired {
+        return;
+    }
+    let bit = PTED_VA_WIRED_M as usize;
+    if wired {
+        pted.va.fetch_or(bit, Ordering::Relaxed);
+        add(&pm.stats.wired_count, 1);
+    } else {
+        pted.va.fetch_and(!bit, Ordering::Relaxed);
+        add(&pm.stats.wired_count, -1);
+    }
 }
 
 /// `PTED_WIRED(pted)`.
@@ -958,7 +1007,14 @@ fn pmap_enter(pm: &Pmap, va: usize, pa: usize, prot: VmProt, flags: i32) -> Resu
         })
     });
     match (old, l3) {
-        (Some(true), _) => return Ok(()),
+        (Some(true), l) => {
+            // The same mapping, but perhaps not as wired as it was (the C leaves that alone:
+            // docs/OPENBSD_BUGS.md row 1054).
+            if let Some(pted) = l.and_then(|l| l.pted(&locked)) {
+                pmap_set_wired(pm, pted, flags & PMAP_WIRED != 0);
+            }
+            return Ok(());
+        }
         (Some(false), Some(l)) => {
             pmap_remove_pted(pm, &mut locked, l);
             // we lost our pted if it was user
@@ -1033,23 +1089,31 @@ fn pmap_enter(pm: &Pmap, va: usize, pa: usize, prot: VmProt, flags: i32) -> Resu
     Ok(())
 }
 
-/// `pmap_remove`: remove the given range of mapping entries.
+/// Whether no slot of `pm` holds a descriptor. `mapped` changes with the slots under `pm_mtx`
+/// (`locked`), so it is exact here; a kernel pmap's descriptors are not counted, and it never
+/// says so.
+fn pmap_empty(pm: &Pmap, locked: &Locked<'_>) -> bool {
+    locked.check(pm);
+    !pm.is_kernel() && pm.md.mapped.load(Ordering::Relaxed) == 0
+}
+
+/// `pmap_remove`: remove the given range of mapping entries (an absent table is stepped over
+/// whole, and nothing is looked for once the pmap holds no descriptor).
 fn pmap_remove(pm: &Pmap, sva: usize, eva: usize) {
     let mut locked = pmap_lock(pm);
-    for va in (sva..eva).step_by(PAGE_SIZE) {
-        let Some(l3) = pmap_vp_lookup(pm, va) else {
-            continue;
-        };
+    if pmap_empty(pm, &locked) {
+        return;
+    }
+    for l3 in vp::positions(pm, &locked, sva, eva) {
         let Some(pted) = l3.pted(&locked) else {
             continue;
         };
-        if pted_wired(pted) {
-            add(&pm.stats.wired_count, -1);
-            pted.va
-                .fetch_and(!(PTED_VA_WIRED_M as usize), Ordering::Relaxed);
-        }
+        pmap_set_wired(pm, pted, false);
         if pted_valid(pted) {
             pmap_remove_pted(pm, &mut locked, l3);
+            if pmap_empty(pm, &locked) {
+                break;
+            }
         }
     }
 }
@@ -1063,11 +1127,7 @@ fn pmap_remove_pted(pm: &Pmap, locked: &mut Locked<'_>, l3: L3) {
     };
     add(&pm.stats.resident_count, -1);
 
-    if pted_wired(pted) {
-        add(&pm.stats.wired_count, -1);
-        pted.va
-            .fetch_and(!(PTED_VA_WIRED_M as usize), Ordering::Relaxed);
-    }
+    pmap_set_wired(pm, pted, false);
 
     pmap_pte_remove(pm, pted, l3);
 
@@ -1302,11 +1362,11 @@ fn pmap_protect(pm: &Pmap, sva: usize, eva: usize, prot: VmProt) {
         return;
     }
     let locked = pmap_lock(pm);
-    for va in (sva..eva).step_by(PAGE_SIZE) {
+    if pmap_empty(pm, &locked) {
+        return;
+    }
+    for l3 in vp::positions(pm, &locked, sva, eva) {
         // Every VA needs a pted, even unmanaged ones.
-        let Some(l3) = pmap_vp_lookup(pm, va) else {
-            continue;
-        };
         if let Some(pted) = l3.pted(&locked) {
             pmap_page_ro(pm, pted, l3.pte(), prot);
         }
@@ -1315,6 +1375,11 @@ fn pmap_protect(pm: &Pmap, sva: usize, eva: usize, prot: VmProt) {
 
 /// `pmap_fault_fixup`'s body under `pm_mtx`: software referenced/modified emulation; whether
 /// the fault was one (then it is handled) rather than a legit fault.
+///
+/// What the mapping allows is read, and given back to its PTE, inside the page's `pv_mtx`
+/// (after `pm_mtx`, as `pmap_enter`): `pmap_page_protect` and the clearing of the modified and
+/// referenced bits lower the page's mappings under that lock alone, and one that came between
+/// the C's test and its store was undone (docs/OPENBSD_BUGS.md row 1052).
 fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
     let locked = pmap_lock(pm);
     // Every VA needs a pted, even unmanaged ones.
@@ -1336,6 +1401,7 @@ fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
         return false;
     };
 
+    let pv = md.pv.lock();
     let pte_prot = pted.pte.load(Ordering::Relaxed) as usize;
     let va_prot = pted.va.load(Ordering::Relaxed);
     let (rd, wr, ex) = (PROT_READ as usize, PROT_WRITE as usize, PROT_EXEC as usize);
@@ -1384,6 +1450,7 @@ fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
 
     // We actually made a change, so flush it and sync.
     pmap_pte_update(pm, pted, l3.pte());
+    drop(pv);
     ttlb_flush(pm, va & !PAGE_MASK);
     true
 }
@@ -1675,6 +1742,93 @@ fn steal_va(len: usize) -> Option<usize> {
                 .filter(|&e| va != 0 && e <= VM_MAX_KERNEL_ADDRESS)
         })
         .ok()
+}
+
+/// Records which pointer authentication keys the running CPU has and the kernel wants, for
+/// [`pmap_setpauthkeys`]: `cpu_init`'s, once on each CPU, with `init_plan`'s answers, which are
+/// true only for registers this CPU's own identification registers name.
+pub(crate) fn pauth_claim(addr: bool, generic: bool) {
+    let have = if addr { PAUTH_ADDR } else { 0 } | if generic { PAUTH_GENERIC } else { 0 };
+    PAUTH[cpu_number()].store(have, Ordering::Relaxed);
+}
+
+/// `pmap_setpauthkeys(pm)`: `pm`'s pointer authentication keys into the running CPU's key
+/// registers, those it has ([`PAUTH`]). No barrier: the exception return to EL0 synchronises
+/// the writes, and nothing at EL1 computes with the keys.
+fn pmap_setpauthkeys(pm: &Pmap) {
+    let have = PAUTH[cpu_number()].load(Ordering::Relaxed);
+    if have == 0 {
+        return;
+    }
+    let [
+        ia_lo,
+        ia_hi,
+        da_lo,
+        da_hi,
+        ib_lo,
+        ib_hi,
+        db_lo,
+        db_hi,
+        ga_lo,
+        ga_hi,
+    ] = pm.exec_keys();
+    if have & PAUTH_ADDR != 0 {
+        // SAFETY: `APIAKey`, `APDAKey`, `APIBKey` and `APDBKey`, low and high, by encoding (the
+        // assembler wants the pauth extension for the names). They exist on this CPU, so no
+        // write is undefined: the bit was set by `pauth_claim`, which `cpu_init` alone calls,
+        // on the CPU it initialises, with an answer `init_plan` gives only when that CPU's own
+        // `ID_AA64ISAR1`/`ISAR2` name an address authentication algorithm. The bit read is
+        // this CPU's and stays so until the last write: a thread leaves its CPU only through
+        // the context switch, and nothing between the read and the writes sleeps or switches.
+        // The registers change only what the `PAC*` and `AUT*` instructions compute, and the
+        // kernel executes none: it is built without branch protection and no assembly of the
+        // image has one; so no address or return of EL1 is signed under the old key. No memory
+        // is touched, no stack, no flag.
+        unsafe {
+            core::arch::asm!(
+                "msr s3_0_c2_c1_0, {ia_lo}",
+                "msr s3_0_c2_c1_1, {ia_hi}",
+                "msr s3_0_c2_c2_0, {da_lo}",
+                "msr s3_0_c2_c2_1, {da_hi}",
+                "msr s3_0_c2_c1_2, {ib_lo}",
+                "msr s3_0_c2_c1_3, {ib_hi}",
+                "msr s3_0_c2_c2_2, {db_lo}",
+                "msr s3_0_c2_c2_3, {db_hi}",
+                ia_lo = in(reg) ia_lo,
+                ia_hi = in(reg) ia_hi,
+                da_lo = in(reg) da_lo,
+                da_hi = in(reg) da_hi,
+                ib_lo = in(reg) ib_lo,
+                ib_hi = in(reg) ib_hi,
+                db_lo = in(reg) db_lo,
+                db_hi = in(reg) db_hi,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+    if have & PAUTH_GENERIC != 0 {
+        // SAFETY: `APGAKey`, low and high, by encoding. The argument of the block above with
+        // the generic key's bit, which `init_plan` gives only when this CPU's `ID_AA64ISAR1`/
+        // `ISAR2` name a generic authentication algorithm, and with `PACGA`, the one
+        // instruction that computes with it, which the kernel does not execute either.
+        unsafe {
+            core::arch::asm!(
+                "msr s3_0_c2_c3_0, {ga_lo}",
+                "msr s3_0_c2_c3_1, {ga_hi}",
+                ga_lo = in(reg) ga_lo,
+                ga_hi = in(reg) ga_hi,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+/// `setregs`' `pmap_setpauthkeys(pm)`: the running process's new keys on this CPU, whose
+/// interrupts are masked meanwhile. A switch before or after it loads the same keys, from
+/// `pm`.
+pub(crate) fn setpauthkeys_current(pm: &Pmap) {
+    let _off = intr_disable();
+    pmap_setpauthkeys(pm);
 }
 
 /// `pmap_steal_memory`'s out-parameters without `pmap_virtual_space`'s side effect: the free
@@ -1973,17 +2127,12 @@ impl PmapBackend for Backend {
             return;
         };
         let top = usize::from(!pmap.md.four_level());
-        let mut locked = pmap_lock(pmap);
-        vp::destroy(
-            root,
-            top,
-            &mut |slot| drop(slot.take(&mut locked, &PMAP_PTED_POOL)),
-            &mut |t| {
-                pages.free_ptp(t.hw);
-                pages.free_ptp(t.sw);
-            },
-        );
-        drop(locked);
+        // No lock, as in the C: nothing else reaches the tables, and no slot holds a
+        // descriptor to take back (the drop's check of `mapped`).
+        vp::destroy(root, top, &mut |t| {
+            pages.free_ptp(t.hw);
+            pages.free_ptp(t.sw);
+        });
         pages.free_ptp(root.hw);
         pages.free_ptp(root.sw);
         pmap.md.root_hw.store(0, Ordering::Release);
@@ -2037,10 +2186,8 @@ impl PmapBackend for Backend {
         let Some(l3) = pmap_vp_lookup(pmap, va.as_usize()) else {
             return;
         };
-        if let Some(pted) = l3.pted(&locked).filter(|t| pted_wired(t)) {
-            add(&pmap.stats.wired_count, -1);
-            pted.va
-                .fetch_and(!(PTED_VA_WIRED_M as usize), Ordering::Relaxed);
+        if let Some(pted) = l3.pted(&locked) {
+            pmap_set_wired(pmap, pted, false);
         }
     }
 
@@ -2058,8 +2205,9 @@ impl PmapBackend for Backend {
     }
 
     /// `pmap_setttb`'s body: if the generation of the ASID for the new pmap doesn't match the
-    /// current generation, allocate a new ASID; then the empty table first, so no translation
-    /// of the old address space is cached under the new ASID, and `cpu_setttb`.
+    /// current generation, allocate a new ASID; the pointer authentication keys, for every pmap
+    /// but the kernel's; then the empty table first, so no translation of the old address space
+    /// is cached under the new ASID, and `cpu_setttb`.
     fn load(pmap: &Pmap) {
         if pmap.md.root().is_none() {
             hal_panic(format_args!("pmap_setttb: a pmap without tables"));
@@ -2073,7 +2221,9 @@ impl PmapBackend for Backend {
         if !pmap.is_kernel() && pmap.md.asid() & !PMAP_ASID_MASK != asid::generation() {
             pmap_allocate_asid(pmap);
         }
-        // pmap_setpauthkeys: not configured (see the deviations).
+        if !pmap.is_kernel() {
+            pmap_setpauthkeys(pmap);
+        }
         ttbr0_empty();
         cpu_setttb(pmap);
         asid::set_curpm(pmap);

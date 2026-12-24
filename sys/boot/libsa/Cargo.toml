@@ -22,3 +22,4 @@ workspace = true
 # kernel's layouts.
 [dev-dependencies]
 bsd = { path = "../../bsd" }
+sysdefs.workspace = true

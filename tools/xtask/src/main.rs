@@ -65,10 +65,13 @@
 //!                                          machine during the run, the guest's
 //!                                          emibsd-host:PORT (https.rs)
 //! cargo xtask smoke2 --arch A (--image tree|init | --kernel K --root ...) [--timeout SECS] [--show-transcripts]
+//!                   [--b-openbsd]
 //!                   [--both-|--a-|--b-send-after L --send T]... [--both-|--a-|--b-expect L]...
 //!                                          boot TWO VMs of A at once, each with vio1 on a
 //!                                          private link, each running its own script; pass
-//!                                          when both saw all they expect (twovm.rs)
+//!                                          when both saw all they expect (twovm.rs); with
+//!                                          --b-openbsd VM B is the OpenBSD snapshot that
+//!                                          diff-openbsd installed, never fetched here
 //! cargo xtask smoke|smoke2|qemu ... --image tree|init
 //! cargo xtask smoke|smoke2|qemu ... --kernel K --root bare|init[=FILE]|tree[=DIR]
 //!                   [--owners FILE] [--duid HEX16] [--selftest WORD]
@@ -269,7 +272,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      lz trace <lz path>:<item> | lz trace --rust <path>:<item> | lz trace --c <c path>:<item> | lz patch <commit> | \
                      qemu --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--fb] | gen-syscalls [--check] | \
                      smoke --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... --expect L... | \
-                     smoke2 --arch A (--image tree|init | --kernel K --root bare|init|tree) [--timeout S] [--show-transcripts] [--disk-fresh] [--disks N] [--both-|--a-|--b-send-after L --send T]... [--both-|--a-|--b-expect L]... [--reject L]... [--https-server DIR:PORT:MODE]... | \
+                     smoke2 --arch A (--image tree|init | --kernel K --root bare|init|tree) [--timeout S] [--show-transcripts] [--b-openbsd] [--disk-fresh] [--disks N] [--both-|--a-|--b-send-after L --send T]... [--both-|--a-|--b-expect L]... [--reject L]... [--https-server DIR:PORT:MODE]... | \
                      smoke-all [-j N] [--just PATH] RECIPE... | \
                      unsafe-report [--write] [--check] [--shapes] | unsafe-report --json | \
                      diff-openbsd [--arch A]... [--smp N] [--kernel-dir D] [fetch | install | run | powerbtn | probe [--sh CMD] [--send-after L --send T]... [--expect L]... [--repeat N] [--step-timeout S]] | \

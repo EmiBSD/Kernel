@@ -1137,6 +1137,8 @@ pub fn VN_KNOTE<G: ProcGlue>(vp: &Vnode<G>, b: u32) {
 /// cleaned (`VXLOCK`) is waited for and then `ENOENT`, and so is one that became so while
 /// its lock was taken (unlocked again first); `LK_RETRY` tries again until the lock is had.
 pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Errno> {
+    #[cfg(test)]
+    super::testfs::lock_wanted(vp.addr(), flags);
     loop {
         let error;
         let mut g = VNODE_MTX.lock();
@@ -1161,6 +1163,8 @@ pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Err
             match lock {
                 Ok(()) => {
                     if !xlocked {
+                        #[cfg(test)]
+                        super::testfs::lock_had(vp.addr());
                         return Ok(());
                     }
                     // The vnode was exclusively locked while acquiring the requested lock.

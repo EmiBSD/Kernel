@@ -2102,6 +2102,13 @@ pub(crate) mod testcrypto {
             }
         }
 
+        /// The first crypto session of the unit `w`'s extension.
+        pub(crate) fn sid(&self, w: WuId) -> u64 {
+            let mut st = self.sd.state.lock();
+            let cw = st.unit(w).ext.as_ref().expect("an extension");
+            cw.downcast_ref::<CryptoWu>().expect("CRYPTO's").io.sid[0]
+        }
+
         /// The volume's data keys, unmasked here from its metadata with [`MASK_A`].
         pub(crate) fn data_keys(&self) -> Vec<u8> {
             let m = self.sd.meta.read();
@@ -3740,6 +3747,25 @@ mod tests {
         assert_eq!(size_of::<SrMetaOptHdr>(), 24);
         assert_eq!(OLD_KEYDISK_MASKKEY_OFFSET, 576);
         assert!(OLD_KEYDISK_MASKKEY_OFFSET + SR_CRYPTO_MAXKEYBYTES <= size_of::<SrMetaCrypto>());
+    }
+
+    /// A volume whose metadata holds no crypto item gets no sessions (OPENBSD_BUGS row 818:
+    /// the C follows a NULL `scr_meta`). The other four places of the row have their absent
+    /// item in `created_keys_unlock_with_the_mask_key_only`,
+    /// `change_maskkey_rewraps_the_same_keys`, `get_kdf_takes_the_hint_and_the_mask_key` and
+    /// `a_failed_discipline_ioctl_is_eperm`.
+    #[test]
+    fn a_volume_without_a_crypto_item_gets_no_sessions() {
+        let _g = setup();
+        with_crypto(|| {
+            let (sd, crypto, mut ss) = bare_volume();
+            assert_eq!(
+                sr_crypto_alloc_resources_internal(&sd, &mut ss, &crypto),
+                Err(Errno::EINVAL)
+            );
+            assert!(crypto.state.read().io.is_none(), "no session");
+            sr_crypto_free_resources_internal(&sd, &crypto);
+        });
     }
 }
 /* </TESTS> */

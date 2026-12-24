@@ -2594,7 +2594,7 @@ pub(crate) fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
 /// The peers are told of the new state `st` as soon as they can be, not within the second that a
 /// change may wait: its first packet, for which [`pfsync_would_defer`] answered yes, is one that
 /// pf must not leave here, and an answer to it may come back through a peer. In the C such a
-/// packet waits (docs/OPENBSD_BUGS.md, 953, 954 and 961).
+/// packet waits (docs/OPENBSD_BUGS.md, 953, 954, 961 and 993 to 995).
 pub(crate) fn pfsync_tell(st: &PfState) {
     let section = smr::read();
     if let Some(e) = PFSYNCIF.load(&section) {

@@ -346,6 +346,8 @@
 //!   frees and its frame-at-a-time callback (two deviations) are gone with it.
 //! - The page provider of `hal::mem::kmbuf::KmBuf` ([`page_memory`]) is implemented here and
 //!   passed down as a value.
+//! - N8's last rows: [`request_pages`], the wired pages where a request's array waits while a lock
+//!   is held that a page fault of a process may not meet (`/dev/pf`, `net.key.sadb_dump`).
 //! - `pmap_update` is nothing on both machines (every pmap call does its own TLB work), so it
 //!   is not called.
 //! - N3.5 S1: the C's four map pointers (`kernel_map`, `kmem_map`, `exec_map`, `phys_map`,
@@ -425,7 +427,7 @@ use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg};
 #[cfg(target_arch = "aarch64")]
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
-use hal::mem::kmbuf::{PageKind, PageMemory};
+use hal::mem::kmbuf::{KmBuf, PageKind, PageMemory};
 use hal::mem::mapped::MappedBytes;
 use hal::mem::pool::PoolArc;
 use hal::sync::once::OnceStatic;
@@ -436,7 +438,7 @@ use hal::vm::param::round_page;
 /// `PMAP_NOCACHE`, the physical-address flag of an uncached mapping: what a display's `mmap`
 /// returns with its frame buffer's pages (simplefb), which the device pager enters.
 pub use hal::vm::pmap::PMAP_NOCACHE;
-use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, Pmap, PmapRef};
+use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
@@ -929,13 +931,13 @@ impl BufSlot {
     }
 }
 
-/// physio's window over a user buffer (`vm_machdep.c`'s `vmapbuf`, `vunmapbuf`): the wired
+/// physio's window over a user buffer (`vm_machdep.c`'s `vmapbuf`, `vunmapbuf`): the pinned
 /// user pages of a range entered in `phys_map`'s space, unmanaged and read-write, so a
 /// driver's transfer reaches them by kernel address (`b_data`). It gives the address, never
 /// a slice: the bytes are shared with user space, which may write them meanwhile (the C's
 /// semantics). The drop removes the entries and gives the space back. Only `vm::glue`'s
-/// `DeviceLock` makes one, over the range it wired, borrowing it (`'l`), so the window is gone
-/// before the pages are unwired.
+/// `DeviceLock` makes one, over the pages it pinned, borrowing it (`'l`), so the window is gone
+/// before the pages may be.
 pub struct PhysWindow<'l> {
     /// The window's first address (page-aligned).
     va: Vaddr,
@@ -950,14 +952,13 @@ pub struct PhysWindow<'l> {
 }
 
 impl<'l> PhysWindow<'l> {
-    /// `vmapbuf`'s work over `[start, end)` (page-aligned) of the user pmap `pmap`, whose
-    /// pages the caller wired: `km_alloc(len, &kv_physwait, &kp_none, &kd_waitok)` for the
-    /// window (it waits for `phys_map` space; only a broken map fails, `panic(9)`), then each
-    /// page found by `pmap_extract` and entered with `pmap_kenter_pa(PROT_READ | PROT_WRITE)`
-    /// (a page not mapped is `panic(9)`: it was wired). Without an MMU, the user address
+    /// `vmapbuf`'s work over the user range at `start` (page-aligned), whose pages, `frames`,
+    /// the caller pinned: `km_alloc(len, &kv_physwait, &kp_none, &kd_waitok)` for the window
+    /// (it waits for `phys_map` space; only a broken map fails, `panic(9)`), then each frame
+    /// entered with `pmap_kenter_pa(PROT_READ | PROT_WRITE)`. Without an MMU, the user address
     /// itself (the host's `vmapbuf`).
-    pub(super) fn map(pmap: &Pmap, start: usize, end: usize) -> PhysWindow<'l> {
-        Self::map_in(PMAP_NOMMU, &KV_PHYSWAIT, pmap, start, end)
+    pub(super) fn map(start: usize, frames: &[Paddr]) -> PhysWindow<'l> {
+        Self::map_in(PMAP_NOMMU, &KV_PHYSWAIT, start, frames)
     }
 
     /// [`PhysWindow::map`] on a machine with (`nommu` false) or without an MMU, the window's
@@ -965,12 +966,11 @@ impl<'l> PhysWindow<'l> {
     fn map_in(
         nommu: bool,
         kv: &'static KmemVaMode,
-        pmap: &Pmap,
         start: usize,
-        end: usize,
+        frames: &[Paddr],
     ) -> PhysWindow<'l> {
-        kassert!(start.is_multiple_of(PAGE_SIZE) && end.is_multiple_of(PAGE_SIZE) && end > start);
-        let len = end - start;
+        kassert!(start.is_multiple_of(PAGE_SIZE) && !frames.is_empty());
+        let len = frames.len() * PAGE_SIZE;
         if nommu {
             return PhysWindow {
                 va: Vaddr::new(start),
@@ -984,16 +984,11 @@ impl<'l> PhysWindow<'l> {
         let Ok(va) = map_va(len, kv, &KP_NONE, &KD_WAITOK) else {
             kpanic(format_args!("vmapbuf: no space in phys_map"));
         };
-        // The region is wired, so pmap_extract finds every page; nothing is mapped where the
-        // window was just allocated (the TLB is flushed when the mapping is removed).
-        for off in (0..len).step_by(PAGE_SIZE) {
-            let Some(pa) = pmap.extract(Vaddr::new(start + off)) else {
-                kpanic(format_args!(
-                    "vmapbuf: user page {:#x} not wired",
-                    start + off
-                ));
-            };
-            token().kenter(Vaddr::new(va.as_usize() + off), pa, PROT_READ | PROT_WRITE);
+        // Nothing is mapped where the window was just allocated (the TLB is flushed when the
+        // mapping is removed).
+        for (i, pa) in frames.iter().enumerate() {
+            let at = Vaddr::new(va.as_usize() + i * PAGE_SIZE);
+            token().kenter(at, *pa, PROT_READ | PROT_WRITE);
         }
         PhysWindow {
             va,
@@ -1440,6 +1435,9 @@ pub fn uvm_km_suballoc(
 /// uobj->vmobjlock))` as a parameter: a witness of another lock panics); a busy page is
 /// waited for asleep on it with that lock released and taken again (`uvm_pagewait` then
 /// `rw_enter(RW_WRITE)`), `"km_pgrm"`, `PVM`.
+///
+/// The walk is by offset, as the C's: only the kernel chooses the range, exec(2)'s argument
+/// buffer (`NCARGS`) and a pipe's buffer (`BIG_PIPE_SIZE` at most) being its pageable memory.
 pub fn uvm_km_pgremove(uobj: &ObjRef, w: &mut WriteWitness<'_>, startva: Vaddr, endva: Vaddr) {
     let base = kernel_map().min_offset();
     let start = (startva.as_usize() - base) as Voff;
@@ -1486,6 +1484,8 @@ pub fn uvm_km_pgremove(uobj: &ObjRef, w: &mut WriteWitness<'_>, startva: Vaddr, 
 ///   away. (this gets called from uvm_unmap_...).
 /// - none of the pages will ever be busy, and none of them will ever be on the active or
 ///   inactive queues (because these objects are never allowed to "page").
+///
+/// The walk is by page, as the C's: the ranges are the kernel's own, with a page at each.
 pub fn uvm_km_pgremove_intrsafe(start: Vaddr, end: Vaddr) {
     let mut va = start.as_usize();
     while va < end.as_usize() {
@@ -2057,6 +2057,28 @@ pub const fn page_memory() -> &'static dyn PageMemory {
     &KM_PAGE_MEMORY
 }
 
+/// Zeroed pages for `len` bytes that a request stages in the kernel, so that no memory of a
+/// process is touched while a lock is held (at least one page). `ENOMEM` at once when they are
+/// more than half of the free ones, or there are none: a request may ask for any length, and it
+/// neither sleeps for memory that may never come nor takes what everybody else counts on. Wired
+/// memory of the kernel map's, not `malloc(9)`'s: a large one must not fill `kmem_map`.
+pub(crate) fn request_pages(len: usize) -> Result<KmBuf, Errno> {
+    #[cfg(not(test))]
+    let (mem, free) = (page_memory(), UVMEXP.free.load(Ordering::Relaxed));
+    // A test asks for any length too: of a machine with 64 MB free.
+    #[cfg(test)]
+    let (mem, free) = (crate::testutil::page_memory(), 0x400_0000 >> PAGE_SHIFT);
+    let sz = request_size(len, free).ok_or(Errno::ENOMEM)?;
+    KmBuf::alloc_wired(mem, sz, false).ok_or(Errno::ENOMEM)
+}
+
+/// The whole pages for `len` bytes of a request, in bytes, when they are no more than half of the
+/// `free` ones.
+fn request_size(len: usize, free: i32) -> Option<usize> {
+    let pages = len.div_ceil(PAGE_SIZE).max(1);
+    (pages <= usize::try_from(free / 2).ok()?).then(|| pages * PAGE_SIZE)
+}
+
 /// `exec_map`'s pages as `KmBuf` takes them: `execve(2)`'s argument buffer
 /// (`km_alloc(NCARGS, &kv_exec, &kp_pageable, &kd_waitok)`), a provider passed as a value.
 pub const fn exec_memory() -> &'static dyn PageMemory {
@@ -2535,6 +2557,35 @@ mod tests {
         assert_eq!(page_memory().page_size(), PAGE_SIZE);
     }
 
+    /// A request's pages are whole, one at least, and never more than half of the free ones: a
+    /// table of pf's default limit (200,000 addresses of 52 bytes) fits in a machine with 20 MB
+    /// free, its replace by another with 40, and its statistics (160 bytes each) with 62.
+    #[test]
+    fn a_request_has_no_more_than_half_of_the_free_pages() {
+        for (len, free, want) in [
+            (0, 2, Some(1)),
+            (1, 2, Some(1)),
+            (PAGE_SIZE, 2, Some(1)),
+            (PAGE_SIZE + 1, 4, Some(2)),
+            (PAGE_SIZE + 1, 3, None),
+            (0, 1, None),
+            (0, 0, None),
+            (0, -5, None),
+            (usize::MAX, i32::MAX, None),
+        ] {
+            let pages = want.map(|n: usize| n * PAGE_SIZE);
+            assert_eq!(request_size(len, free), pages, "{len} {free}");
+        }
+        let table = 200_000 * size_of::<sysdefs::net::pfvar::PfrAddr>();
+        let stats = 200_000 * size_of::<sysdefs::net::pfvar::PfrAstats>();
+        assert_eq!((table, stats), (10_400_000, 32_000_000));
+        let pages = |mb: usize| ((mb << 20) / PAGE_SIZE) as i32;
+        for (len, mb) in [(table, 20), (2 * table, 40), (stats, 62)] {
+            assert!(request_size(len, pages(mb)).is_some(), "{len}");
+            assert!(request_size(len, pages(mb - 1)).is_none(), "{len}");
+        }
+    }
+
     /// `n` pages of the buffer cache's for the dummy object `obj` (`buf_alloc_pages`), and
     /// their frames.
     fn buffer_pages(obj: &crate::vm::object::Object, n: usize) -> std::vec::Vec<Paddr> {
@@ -2654,17 +2705,9 @@ mod tests {
     #[test]
     fn a_physio_window_enters_the_wired_pages_and_gives_its_space_back() {
         let _g = setup();
-        // The "user" page: a frame the kernel pmap maps at an address of the test's own.
         let frame = testutil_frame();
-        let user = testutil::KM_VA_END - 16 * PAGE_SIZE;
-        token().kenter(Vaddr::new(user), frame, PROT_READ);
-        let w = PhysWindow::map_in(
-            false,
-            &KV_EXEC,
-            hal::vm::pmap::kernel(),
-            user,
-            user + PAGE_SIZE,
-        );
+        let user = 0x40_0000;
+        let w = PhysWindow::map_in(false, &KV_EXEC, user, &[frame]);
         assert_eq!(w.va().as_usize(), testutil::KM_EXEC_BASE);
         assert_eq!(w.len(), PAGE_SIZE);
         assert_eq!(extract(w.va().as_usize()), Some(frame));
@@ -2673,19 +2716,12 @@ mod tests {
         // The space went back: the one-page exec map is free again.
         let va = fill_exec_map(&KV_EXEC);
         free_in(false, va, PAGE_SIZE, &KV_EXEC, &KP_NONE);
-        token().kremove(Vaddr::new(user), Vsize::new(PAGE_SIZE));
     }
 
     #[test]
     fn without_an_mmu_a_physio_window_is_the_user_address() {
         let _g = setup();
-        let w = PhysWindow::map_in(
-            true,
-            &KV_PHYSWAIT,
-            hal::vm::pmap::kernel(),
-            0x40_0000,
-            0x40_2000,
-        );
+        let w = PhysWindow::map_in(true, &KV_PHYSWAIT, 0x40_0000, &[Paddr::new(PAGE_SIZE); 2]);
         assert_eq!((w.va().as_usize(), w.len()), (0x40_0000, 2 * PAGE_SIZE));
         drop(w);
     }

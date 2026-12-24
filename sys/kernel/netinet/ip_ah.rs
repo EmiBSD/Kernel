@@ -289,7 +289,7 @@ fn ah_init(net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(),
         Cryptoini::new(CRYPTO_ESN, 0, &[]),
     ];
     let esn = n.tdb_wnd > 0 && tdb.has_flags(TDBF_ESN);
-    let sid = ipsec_newsession(&cri[..1 + usize::from(esn)])?;
+    let sid = ipsec_newsession(&cri[..=usize::from(esn)])?;
 
     n.tdb_xform = Some(&AhXform);
     n.tdb_cryptoid = AtomicU64::new(sid);

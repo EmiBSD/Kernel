@@ -324,7 +324,8 @@ pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::testutil::install();
-    pf_tag_init().unwrap();
+    // Not `pf_tag_init` alone: the first test to make a pool sets its place in the order.
+    crate::net::pf::pfvar::pf_pools_init().unwrap();
     pf_tag_test_reset();
     turn
 }

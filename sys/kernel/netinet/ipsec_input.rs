@@ -76,7 +76,8 @@
 //!   the 16 bits is counted in `*_toobig`.
 //! - Fixed, row 712: a transport checksum that cannot be written drops the packet
 //!   (`*_hdrops`); the C goes on with the stale one, which the protocol's input refuses unless
-//!   the network card's mark for the outer UDP header is still on the packet (row 572).
+//!   the network card's mark for the outer UDP header is still on the packet, as it is in
+//!   transport mode, where no outer IP header goes (row 572).
 //! - Fixed, row 715: a checksum of UDP over IPv6 that comes out as 0 is written as 0xffff (RFC
 //!   8200, 8.1); the C writes the 0, which `udp_input` takes for none and refuses.
 //! - Fixed, row 711: an ICMP message about an AH packet names the SA by AH's SPI, its second
@@ -252,32 +253,33 @@ pub(crate) static IPSEC_KEEP_INVALID: AtomicI32 =
 
 /// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds
 /// (`net.inet.ip.ipsec-expire-acquire`).
-pub static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
+pub(crate) static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
 
 /// \[a\] `encdebug`: IPsec's messages, of a kernel with `option ENCDEBUG` only
 /// (`net.inet.ip.encdebug`).
 pub(crate) static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
 
 /// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy (`net.inet.ip.ipsec-pfs`).
-pub static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
+pub(crate) static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
 
 /// \[a\] `ipsec_soft_allocations`: flows/SA before renegotiation
 /// (`net.inet.ip.ipsec-soft-allocs`).
-pub static IPSEC_SOFT_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
+pub(crate) static IPSEC_SOFT_ALLOCATIONS: AtomicI32 =
+    AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
 
 /// \[a\] `ipsec_exp_allocations`: num. of flows/SA before it expires
 /// (`net.inet.ip.ipsec-allocs`).
 pub(crate) static IPSEC_EXP_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
 
 /// \[a\] `ipsec_soft_bytes`: bytes/SA before renegotiation (`net.inet.ip.ipsec-soft-bytes`).
-pub static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
+pub(crate) static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
 
 /// \[a\] `ipsec_exp_bytes`: num of bytes/SA before it expires (`net.inet.ip.ipsec-bytes`).
 pub(crate) static IPSEC_EXP_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
 
 /// \[a\] `ipsec_soft_timeout`: seconds/SA before renegotiation
 /// (`net.inet.ip.ipsec-soft-timeout`).
-pub static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
+pub(crate) static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
 
 /// \[a\] `ipsec_exp_timeout`: seconds/SA before it expires (`net.inet.ip.ipsec-timeout`).
 pub(crate) static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);

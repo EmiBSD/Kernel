@@ -80,15 +80,17 @@
 //!   logical volume descriptor's 2,048-byte buffer, the Metadata File's allocation
 //!   descriptor, a sparing table shorter than its header, a sparing table entry) is `EINVAL`,
 //!   or ends the count of sparing table entries, where the C reads past the buffer (LZ's).
-//! - `udf_vget` copies at most what the buffer holds of the file entry (the C copies
-//!   `l_ea + l_ad` and the header's size from a one-block buffer); the rest of the copy stays
-//!   zero (`M_ZERO`) (LZ's).
+//! - `udf_vget` answers `EINVAL` for a file entry whose header, `l_ea` and `l_ad` are longer
+//!   than its block, before it asks for the copy's memory: the C gives the sum, a number of
+//!   the medium, to malloc(9), which panics over its largest size, and copies as much from the
+//!   one-block buffer.
 //! - [`udf_mountfs`] refuses with `EINVAL` a logical volume descriptor whose `lb_size` is
 //!   outside `DEV_BSIZE..=MAXBSIZE` or not a power of two (`udf_lb_size`), where the C
 //!   computes `um_bshift = ffs(um_bsize) - 1` of any size (a shift by -1 for 0, a division by
 //!   zero in `udf_get_spartmap`, the wrong blocks for a size not a power of two: the user's
-//!   D-N5.8-U3); every real medium is 512, 2,048 or 4,096. A root ICB or a sparing table
-//!   longer than `MAXBSIZE` is `EINVAL` before its read (`udf_readlblks`, `udf.rs`).
+//!   D-N5.8-U3); every real medium is 512, 2,048 or 4,096. A root ICB longer than `MAXBSIZE`
+//!   is `EINVAL` before its read (`udf_readlblks`, `udf.rs`), and so is a sparing table, before
+//!   its memory is asked for too (the C gives `st_size` to malloc(9) as it comes).
 //! - The error path of `udf_mountfs` frees the sparing table and the VAT block, and
 //!   `udf_get_spartmap` frees the table a later failure orphans, where the C leaks them
 //!   (udf_vfsops.c:430-433 free only the hash and the structure; :762 overwrites `um_stbl`
@@ -181,8 +183,9 @@ use crate::fs::isofs::udf::ecma167_udf::{
     UDF_ICB_FILETYPE_UNKNOWN, UdfSparingTable,
 };
 use crate::fs::isofs::udf::udf::{
-    M_UDFFENTRY, M_UDFMOUNT, UDF_HASHTBLSIZE, UDF_MNT_FIND_VAT, UDF_MNT_USES_META, UdfHash, Udfino,
-    Umount, Unode, VFSTOUDFFS, VTOU, lblk_bytes, rdsector, udf_getid, udf_readlblks,
+    M_UDFFENTRY, M_UDFMOUNT, MAXBSIZE, UDF_HASHTBLSIZE, UDF_MNT_FIND_VAT, UDF_MNT_USES_META,
+    UdfHash, Udfino, Umount, Unode, VFSTOUDFFS, VTOU, lblk_bytes, rdsector, udf_getid,
+    udf_readlblks,
 };
 use crate::fs::isofs::udf::udf_subr::{udf_lb_size, udf_vat_get, udf_vat_map};
 use crate::fs::isofs::udf::udf_vnops::{udf_allocv, udf_hashins, udf_hashlookup};
@@ -789,20 +792,17 @@ pub fn udf_vget<G: ProcGlue>(mp: &'static Mount<G>, ino: Ino) -> Result<&'static
     }
 
     let fe = lblk_bytes(&bp);
-    // The C's `int size`: the `uint32_t` sum of `l_ea` and `l_ad`; the copy's length the
-    // header's size past it.
-    let (size, hdr) = if checktag_at(fe, TAGID_EXTFENTRY).is_ok() {
-        let l_ea: u32 = member(fe, offset_of!(ExtfileEntry, l_ea));
-        let l_ad: u32 = member(fe, offset_of!(ExtfileEntry, l_ad));
+    // The lengths of what follows the header, and the header's own.
+    let (l_ea, l_ad, hdr): (u32, u32, usize) = if checktag_at(fe, TAGID_EXTFENTRY).is_ok() {
         (
-            letoh32(l_ea).wrapping_add(letoh32(l_ad)) as i32,
+            member(fe, offset_of!(ExtfileEntry, l_ea)),
+            member(fe, offset_of!(ExtfileEntry, l_ad)),
             UDF_EXTFENTRY_SIZE,
         )
     } else if checktag_at(fe, TAGID_FENTRY).is_ok() {
-        let l_ea: u32 = member(fe, offset_of!(FileEntry, l_ea));
-        let l_ad: u32 = member(fe, offset_of!(FileEntry, l_ad));
         (
-            letoh32(l_ea).wrapping_add(letoh32(l_ad)) as i32,
+            member(fe, offset_of!(FileEntry, l_ea)),
+            member(fe, offset_of!(FileEntry, l_ad)),
             UDF_FENTRY_SIZE,
         )
     } else {
@@ -812,19 +812,22 @@ pub fn udf_vget<G: ProcGlue>(mp: &'static Mount<G>, ino: Ino) -> Result<&'static
         return Err(Errno::ENOMEM);
     };
 
-    // Allocate max size of FE/XFE: `size + UDF_EXTFENTRY_SIZE`, the C's `int` passed to
-    // malloc's `size_t` (sign-extended, as the C's).
-    let len = size.wrapping_add(UDF_EXTFENTRY_SIZE as i32) as isize as usize;
+    // The entry is one block at most (the module's deviations): what is longer is no entry.
+    let size = u64::from(letoh32(l_ea)) + u64::from(letoh32(l_ad)) + hdr as u64;
+    let Some(entry) = usize::try_from(size).ok().and_then(|n| fe.get(..n)) else {
+        udf_vget_refused(&ump, ino);
+        brelse(bp);
+        return Err(Errno::EINVAL);
+    };
+
+    // Allocate max size of FE/XFE.
+    let len = entry.len() - hdr + UDF_EXTFENTRY_SIZE;
     let Some(mut fentry) = MArray::new(M_UDFFENTRY, M_NOWAIT, len, |_| 0u8) else {
         udf_vget_refused(&ump, ino);
         brelse(bp);
         return Err(Errno::ENOMEM); // Cannot allocate file entry block
     };
-
-    // bcopy of `size` and the header, at most what the buffer holds (the module's
-    // deviations).
-    let n = (i64::from(size) + hdr as i64).clamp(0, fe.len().min(len) as i64) as usize;
-    fentry[..n].copy_from_slice(&fe[..n]);
+    fentry[..entry.len()].copy_from_slice(entry);
 
     brelse(bp);
 
@@ -923,6 +926,10 @@ pub fn udf_get_spartmap<G: ProcGlue>(
     st_loc: &[u8],
 ) -> Result<(), Errno> {
     let st_size = letoh32(pms.st_size);
+    // No buffer holds a longer table (the module's deviations).
+    if st_size > MAXBSIZE as u32 {
+        return Err(Errno::EINVAL);
+    }
     // ump->um_stbl = malloc(st_size, M_UDFMOUNT, M_NOWAIT); bzero(..)
     let Some(mut stbl) = MArray::new(M_UDFMOUNT, M_NOWAIT, st_size as usize, |_| 0u8) else {
         return Err(Errno::ENOMEM);
@@ -1594,6 +1601,63 @@ mod tests {
         assert_eq!(held(), before);
     }
 
+    /// The two lengths of the medium that ask for memory: past what a block or a buffer holds
+    /// each is `EINVAL`, however large (malloc(9) panics over its largest size), with nothing
+    /// kept.
+    #[test]
+    fn a_length_of_the_medium_no_block_holds_is_einval() {
+        let (_g, p) = attach(mkudf::image().0);
+        let before = held();
+        // A sparing table's.
+        for st_size in [MAXBSIZE as u32 + 1, 0x1000_0000, i32::MAX as u32, u32::MAX] {
+            let mut body = [0u8; 16];
+            body[4..6].copy_from_slice(&4096u16.to_le_bytes());
+            body[6] = 1;
+            body[8..12].copy_from_slice(&st_size.to_le_bytes());
+            body[12..16].copy_from_slice(&50u32.to_le_bytes());
+            let mut img = mkudf::image();
+            img.map2(b"*UDF Sparable Partition", &body);
+            set_disk(img.0);
+            assert_eq!(try_mount(p, 0).err(), Some(Errno::EINVAL), "{st_size:#x}");
+            assert_eq!(held(), before);
+        }
+
+        // A file entry's: lb 4's, whose header and descriptors may fill its block.
+        let sector = PSTART + 4;
+        let (ea, ad) = (offset_of!(FileEntry, l_ea), offset_of!(FileEntry, l_ad));
+        let room = (B - UDF_FENTRY_SIZE) as u32;
+        for (l_ea, l_ad, want) in [
+            (0, room, None),
+            (0, room + 1, Some(Errno::EINVAL)),
+            (room, 1, Some(Errno::EINVAL)),
+            (0, 0x1000_0000, Some(Errno::EINVAL)),
+            (0, 0x7fff_ff00, Some(Errno::EINVAL)),
+            (u32::MAX, 0, Some(Errno::EINVAL)),
+            // Sums that an int or a uint32_t wraps: within the block for the C.
+            (u32::MAX - 99, 100, Some(Errno::EINVAL)),
+            (u32::MAX, u32::MAX, Some(Errno::EINVAL)),
+        ] {
+            let mut img = mkudf::image();
+            img.u32(sector, ea, l_ea);
+            img.u32(sector, ad, l_ad);
+            set_disk(img.0);
+            let mp = mount_root(p, 0);
+            let mounted = held();
+            match VFS_VGET(mp, 4) {
+                Ok(vp) => {
+                    assert_eq!(want, None, "{l_ea:#x} {l_ad:#x}");
+                    vput(vp);
+                }
+                Err(e) => {
+                    assert_eq!(Some(e), want, "{l_ea:#x} {l_ad:#x}");
+                    assert_eq!(held(), mounted);
+                }
+            }
+            unmount(p, mp);
+            assert_eq!(held(), before);
+        }
+    }
+
     /// A metadata partition: the file set read at its start, the directories walked from it
     /// (`meta_enter`), the start restored after every walk, a failing read of a directory's
     /// block included.
@@ -1755,6 +1819,21 @@ mod tests {
             Err(Errno::ERESTART)
         );
         assert_eq!(eof, 0);
+        // An offset before the directory is refused; one past what an `int` holds is its end.
+        for (off, want) in [
+            (-1, Err(Errno::EINVAL)),
+            (-2048, Err(Errno::EINVAL)),
+            (i64::MIN, Err(Errno::EINVAL)),
+            (1 << 31, Ok(())),
+            ((1 << 32) - 2048, Ok(())),
+            (i64::MAX, Ok(())),
+        ] {
+            let mut uio = Uio::kernel_read(&mut iov, &mut buf[..], Some(p));
+            uio.uio_offset = off;
+            assert_eq!(vop_readdir(rvp, &mut uio, Cred::NOCRED, &mut eof), want);
+            assert_eq!(uio.uio_resid, 8, "{off}: nothing listed");
+        }
+        assert_eq!(eof, 1);
         let mut uio = Uio::kernel_read(&mut iov, &mut buf[..], Some(p));
         assert_eq!(
             ops.readlink(rvp, &mut uio, Cred::NOCRED),

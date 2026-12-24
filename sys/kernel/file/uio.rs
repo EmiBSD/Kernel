@@ -728,7 +728,8 @@ fn uiomove_walk<G: ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as Off;
+        // The C's sum, which wraps past the greatest offset.
+        uio.uio_offset = uio.uio_offset.wrapping_add(cnt as Off);
         done += cnt;
         n -= cnt;
     }
@@ -753,7 +754,8 @@ mod tests {
     use sysdefs::base::types::Vsize;
 
     /// Where each test keeps its user iovec arrays (the double's user memory is one space,
-    /// shared by the tests running in parallel: each test has its own range).
+    /// shared by the tests running in parallel: each test has its own range, `0x4000` and
+    /// `0x4200..0x4500` here, which no other test of the crate reads or writes).
     fn user_at(off: usize) -> usize {
         testutil::USER_BASE + off
     }
@@ -851,7 +853,7 @@ mod tests {
     #[test]
     fn more_than_eight_take_an_array_freed_with_the_buffer() {
         testutil::install();
-        let at = user_at(0x5000);
+        let at = user_at(0x4200);
         let want: Vec<(usize, usize)> = (0..20).map(|i| (0x10_0000 + i * 64, i + 1)).collect();
         put_iovecs(at, &want);
         let before = testutil::malloc_out(M_IOV);
@@ -916,8 +918,10 @@ mod tests {
 
     #[test]
     fn iov_max_iovecs_are_read_whole() {
+        // 16 KiB: the memory file system's range, whose users hold MEMORY.
+        let _g = testutil::memory();
         testutil::install();
-        let at = user_at(0x8000);
+        let at = user_at(0x1_0000);
         let want: Vec<(usize, usize)> = (0..IOV_MAX).map(|i| (i, 1)).collect();
         put_iovecs(at, &want);
         let mut buf = IovBuf::new();
@@ -930,7 +934,7 @@ mod tests {
     #[test]
     fn a_length_or_the_total_past_ssize_max_is_einval() {
         testutil::install();
-        let at = user_at(0x6000);
+        let at = user_at(0x4400);
         let max = SSIZE_MAX.unsigned_abs();
         let mut buf = IovBuf::new();
         // The table of the C's checks: (lengths, answer).
@@ -953,6 +957,8 @@ mod tests {
 
     #[test]
     fn an_array_that_faults_part_way_is_efault_whatever_it_held() {
+        // The memory's end, where wg(4)'s and the interfaces' tests write under MEMORY.
+        let _g = testutil::memory();
         testutil::install();
         // Ten iovecs whose last two words lie past the double's user memory, the first with
         // a length past SSIZE_MAX: the C copies the whole array first, so the fault wins.
@@ -1148,6 +1154,12 @@ mod tests {
         );
         assert_eq!((rd.uio_resid, rd.uio_offset), (0, 8));
         assert_eq!(rd.uio_iov[0].iov_len, 59);
+
+        // Past the greatest offset the count wraps, as the C's.
+        rd.uio_resid = 4;
+        rd.uio_offset = Off::MAX - 1;
+        uiomove_user_out(b"abcd", &mut rd).unwrap();
+        assert_eq!((rd.uio_resid, rd.uio_offset), (0, Off::MIN + 2));
 
         let mut iovs = [Iovec {
             iov_base: core::ptr::without_provenance_mut(8),

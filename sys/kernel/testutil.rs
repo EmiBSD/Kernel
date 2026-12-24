@@ -138,6 +138,7 @@ std::thread_local! {
     static POOL_IDLE_YIELD: Cell<bool> = const { Cell::new(false) };
     static POOL_YIELDS: Cell<u32> = const { Cell::new(0) };
     static SCHED_PAUSES: Cell<u32> = const { Cell::new(0) };
+    static SCHED_PAUSE_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static RANDOM: Cell<u64> = const { Cell::new(0x9e37_79b9_7f4a_7c15) };
     static PAGES_OUT: Cell<i64> = const { Cell::new(0) };
     static MALLOC_OUT: RefCell<BTreeMap<i32, i64>> = const { RefCell::new(BTreeMap::new()) };
@@ -147,6 +148,7 @@ std::thread_local! {
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
     static FULL_MALLOC: Cell<Option<i32>> = const { Cell::new(None) };
     static NET_WAITS: Cell<u32> = const { Cell::new(0) };
+    static FAIL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
 
     static KM_MAP_CALLS: Cell<u32> = const { Cell::new(0) };
 
@@ -275,6 +277,11 @@ impl Sleep for TestSleep {
     /// Counts this thread's pauses ([`sched_pauses`]); never asked to yield.
     fn sched_pause(&self) {
         SCHED_PAUSES.with(|c| c.set(c.get() + 1));
+        SCHED_PAUSE_HOOK.with(|h| {
+            if let Some(f) = &*h.borrow() {
+                f();
+            }
+        });
     }
 }
 
@@ -419,6 +426,8 @@ fn pool_recycles() -> bool {
 
 /// Each pool's last high-water mark and whether its cache was asked for, by the pool's name.
 static POOL_KNOBS: Mutex<BTreeMap<&'static str, (u32, bool)>> = Mutex::new(BTreeMap::new());
+/// The names of the pools made, in the order of their first making ([`pools_made`]).
+static POOLS_MADE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 // The registration contract: a fresh block of the pool's size, page-aligned (which covers any
 // item alignment up to a page; `create` refuses more), the caller's alone.
@@ -510,15 +519,26 @@ impl RawPool for TestPool {
     }
 }
 
+/// `MALLOC_MAX` (`<sys/malloc.h>`): the largest request `malloc(9)` takes.
+pub const MALLOC_MAX: usize = 65535 * TEST_PAGE;
+
 /// The `malloc(9)` double.
 struct TestMalloc;
 
 // The registration contract: a zeroed, page-aligned (so `MALLOC_ALIGN`-aligned) block of at
 // least `size` bytes that only the caller references (leaked, never handed out again); the
-// bytes out counted per thread and type.
+// bytes out counted per thread and type. A request over MALLOC_MAX is a panic, or `None` with
+// `M_CANFAIL`, as the kernel's.
 impl Malloc for TestMalloc {
     fn malloc(&self, size: usize, ty: i32, flags: i32) -> Option<(NonNull<u8>, usize)> {
-        if page_fails() || malloc_refuses(ty, flags) {
+        if size > MALLOC_MAX {
+            assert!(
+                flags & hal::mem::malloc::M_CANFAIL != 0,
+                "malloc: allocation too large, type = {ty}, size = {size}"
+            );
+            return None;
+        }
+        if malloc_fails(ty) || page_fails() || malloc_refuses(ty, flags) {
             return None;
         }
         let p = pages(size.max(1))?;
@@ -533,6 +553,15 @@ impl Malloc for TestMalloc {
 
     fn free(&self, _ptr: NonNull<u8>, ty: i32, size: usize) {
         MALLOC_OUT.with(|m| *m.borrow_mut().entry(ty).or_insert(0) -= size as i64);
+    }
+}
+
+/// Notes a new pool of the name `wchan`.
+fn pool_made(wchan: &'static str) {
+    lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+    let mut made = lock(&POOLS_MADE);
+    if !made.contains(&wchan) {
+        made.push(wchan);
     }
 }
 
@@ -551,7 +580,7 @@ impl PoolBackend for TestPools {
         if align > TEST_PAGE {
             return None;
         }
-        lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+        pool_made(wchan);
         Some(Box::leak(Box::new(TestPool {
             size: size.max(1),
             nout: AtomicU64::new(0),
@@ -577,7 +606,7 @@ impl PoolBackend for TestPools {
         if align > TEST_PAGE {
             return None;
         }
-        lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+        pool_made(wchan);
         Some(Box::leak(Box::new(TestPool {
             size: size.max(1),
             nout: AtomicU64::new(0),
@@ -704,6 +733,7 @@ pub struct MemVnode {
     vtext: std::sync::atomic::AtomicBool,
     nlocked: std::sync::atomic::AtomicU32,
     fail: std::sync::atomic::AtomicBool,
+    nwrites: std::sync::atomic::AtomicU32,
     last_read: Mutex<Option<ReadSeen>>,
     /// Run by the next read inside the "VOP_READ", as another process might meanwhile.
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -735,6 +765,11 @@ impl MemVnode {
     /// Makes the reads and writes fail with `EIO` (or work again).
     pub fn fail_io(&self, fail: bool) {
         self.fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// How many writes the file has taken.
+    pub fn nwrites(&self) -> u32 {
+        self.nwrites.load(Ordering::Relaxed)
     }
 
     /// Sets `VTEXT`.
@@ -857,6 +892,7 @@ impl VnodeOps for MemVnode {
             data.resize(off + buf.len(), 0);
         }
         data[off..off + buf.len()].copy_from_slice(buf);
+        self.nwrites.fetch_add(1, Ordering::Relaxed);
         Ok(buf.len())
     }
 }
@@ -870,6 +906,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         vtext: std::sync::atomic::AtomicBool::new(false),
         nlocked: std::sync::atomic::AtomicU32::new(0),
         fail: std::sync::atomic::AtomicBool::new(false),
+        nwrites: std::sync::atomic::AtomicU32::new(0),
         last_read: Mutex::new(None),
         during_read: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
@@ -996,7 +1033,9 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as sysdefs::base::types::Off;
+        uio.uio_offset = uio
+            .uio_offset
+            .wrapping_add(cnt as sysdefs::base::types::Off);
         done += cnt;
     }
     Ok(())
@@ -1047,7 +1086,9 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as sysdefs::base::types::Off;
+        uio.uio_offset = uio
+            .uio_offset
+            .wrapping_add(cnt as sysdefs::base::types::Off);
         done += cnt;
     }
     Ok(())
@@ -1202,6 +1243,23 @@ fn malloc_refuses(ty: i32, flags: i32) -> bool {
     false
 }
 
+/// Makes this thread's next `n` `malloc(9)` blocks of type `ty` fail (`fail_malloc(ty, 0)` clears
+/// it): N8.5g1's counts of a pf state.
+pub fn fail_malloc(ty: i32, n: u32) {
+    FAIL_MALLOC.with(|f| f.set((n != 0).then_some((ty, n))));
+}
+
+/// Whether this block of type `ty` is one [`fail_malloc`] asked to fail (and count it).
+fn malloc_fails(ty: i32) -> bool {
+    FAIL_MALLOC.with(|f| {
+        let left = f.get().filter(|&(of, _)| of == ty);
+        if let Some((_, n)) = left {
+            f.set((n > 1).then_some((ty, n - 1)));
+        }
+        left.is_some()
+    })
+}
+
 /// Whether this item of the pool named `wchan` is one [`fail_pool`] asked to fail (and count
 /// it).
 fn pool_fails(wchan: &str) -> bool {
@@ -1274,6 +1332,12 @@ pub fn pool_knobs(wchan: &str) -> Option<(u32, bool)> {
     lock(&POOL_KNOBS).get(wchan).copied()
 }
 
+/// The names of the process's pools as they were made, each at its first making: the order
+/// `vmstat -m` has on the machine.
+pub fn pools_made() -> Vec<&'static str> {
+    lock(&POOLS_MADE).clone()
+}
+
 /// Makes this thread see `cold || panicstr` as `cold` says (the sleeps' early return).
 pub fn set_cold(cold: bool) {
     COLD.with(|c| c.set(cold));
@@ -1320,6 +1384,12 @@ pub fn cold_yields() -> u32 {
 /// How many times this thread called `hal::sync::sleep::sched_pause`.
 pub fn sched_pauses() -> u32 {
     SCHED_PAUSES.with(Cell::get)
+}
+
+/// What this thread's pauses do from now on, beside being counted (`None`: nothing): a test's
+/// checks of what is held there.
+pub fn on_sched_pause(f: Option<Box<dyn Fn()>>) {
+    SCHED_PAUSE_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
 /// Restarts this thread's `arc4random` double at `seed` (not 0).
@@ -1414,10 +1484,11 @@ pub fn km_map_calls() -> u32 {
 /// alone.
 pub static MEMORY: Mutex<()> = Mutex::new(());
 
-/// A test failed while it held [`MEMORY`], since the last [`a_holder_failed`].
+/// A test panicked while it held [`MEMORY`], since the last [`a_holder_failed`]: one that failed,
+/// or a `should_panic` one.
 static A_HOLDER_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a test failed while it held [`MEMORY`] since this was last asked: what it did not put
+/// Whether a test panicked while it held [`MEMORY`] since this was last asked: what it did not put
 /// back (pf's states, on trees that lend no way to forget them) is still there. By the holder.
 #[cfg(test)]
 pub(crate) fn a_holder_failed() -> bool {

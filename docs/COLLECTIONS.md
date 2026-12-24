@@ -138,8 +138,10 @@ stores at its removal.
 ## pf's walks and operations against the C (N8.5a)
 
 The containers above as pf's data model uses them (`sys/kernel/net/pf/`), against
-`pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf.rs` at 30409e148
-(`pf.purge.scan-1k`, `pf.test.state-hit`, `pf.test.rules-32`); a cost kept goes to N12.
+`pf.c`. Measured before N8's close (2026-12-23, release, the best of three runs) against
+`sys/bsd/benches/legacy_pf.rs` at 30409e148: `pf.purge.scan-1k` 5,488.6 -> 4,753.0 ns,
+`pf.test.state-hit.in` 239.3 -> 157.3, `.out` 243.8 -> 159.1, `pf.test.rules-32` 444.6 -> 477.5
+(+7 %, kept: N12's).
 
 | Walk or lookup | C | Here | Order and extra |
 |---|---|---|---|
@@ -181,7 +183,7 @@ The containers above as pf's data model uses them (`sys/kernel/net/pf/`), agains
 | the states of a source over its limit (`pf_src_connlimit` with `flush`, N8.5e) | `RBT_FOREACH` of `tree_id`, no lock (OPENBSD_BUGS 651) | `TREE_ID.iter` under `PF_LOCK` and the state lock shared | O(n), equal; + the two locks, once, only for a source over its limit |
 | the next address of a pool (`pf_map_addr`, N8.5g1) | `pfr_pool_get` a step over a table (`least-states`: one turn of it), arithmetic over a network | the same calls | equal; + one count pair for the interface of each better address of a `least-states` turn, whose handle is kept |
 | the source node a pool remembers (`pf_map_addr_sticky`, N8.5g1) | `RB_FIND` with a node on the stack; once more in `pf_insert_src_node` for a new one | `TREE_SRC_TRACKING.find_by`, the same two | O(log n), equal; one count pair for the caller's handle. The states of a node whose address left the pool: `TREE_ID.iter`, the C's `RBT_FOREACH`, + the state lock, shared, once |
-| a free port on an address (`pf_get_sport`, N8.5g1) | `pf_find_state_all` a port, `PF_LOCK` alone; the redirect's address once, after it | `pf_state_key_taken` a port, one `PF_STATETBL.find_by` and the states of that key, under one shared hold of the state lock; the redirect's address first, once per source address tried | O(log n) a port, equal; + one pick of the `rdr` pool per source address after the first; + one shared pair of the state lock per address tried (the trees open to their own lock's witness): once for a new translated state |
+| a free port on an address (`pf_get_sport`, N8.5g1) | `pf_find_state_all` a port, `PF_LOCK` alone; the redirect's address once, after it | `pf_state_key_free` a port, one `PF_STATETBL.find_by` and the states of that key, under one shared hold of the state lock; the redirect's address first, once per source address tried | O(log n) a port, equal; + one pick of the `rdr` pool per source address after the first; + one shared pair of the state lock per address tried (the trees open to their own lock's witness): once for a new translated state |
 | the rule of an image's number (`pf_state_import`, N8.5e) | `TAILQ_FOREACH` to the number | `PinList::iter`, `nth` | O(n), equal; the state's own handle of its rule |
 | a fragment's datagram (`pf_find_fragment`, N8.5f) | `RB_FIND` of a node on the stack, `RB_FIND` of a datagram on the stack | `PF_FRNODE_TREE.find_by` over a plain key, `fn_tree.find_by` over the id | O(log n) twice, equal; + two witness checks |
 | `pf_frent_previous` (N8.5f) | `TAILQ_LAST`, up to 16 entry points, then `TAILQ_NEXT` within one | `PinList::last`, the same entry points, `PinList::next` | O(1) a step, equal: 16 and 64 at most; + one identity compare a step |
@@ -240,7 +242,7 @@ under one hold of the three locks a call, as the C.
 ## IPsec's walks and operations against the C (N8.6b1)
 
 `sys/kernel/netinet/ip_ipsp.rs` against `ip_ipsp.c`. The host row is `ipsec.gettdb`
-(`sys/kernel/benches/net.rs`), measured at N8's close.
+(`sys/kernel/benches/net.rs`): 38.4 ns at N8's close, release, against 33.2 of `bsd`'s copy at N8.6b2.
 
 | Walk or lookup | C | Here | Order and extra |
 |---|---|---|---|

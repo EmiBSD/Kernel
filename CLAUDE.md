@@ -110,6 +110,7 @@ Two provenance rules:
 | `just ci-full` | `ci` with every smoke on `-smp 4` (not 2), then the installer end to end on the archs of `EMIBSD_ARCHS` (`smoke-install-*`, needs `just comp`; amd64's recipes at N10); green before a milestone is met, except N2, whose close runs without it; N3's close runs it for both (decision 24) |
 | `just lz-sync` | fetch LZ, list the commits to triage with the items they touch (`docs/SYNC.md`) |
 | `just diff-openbsd` | the oracle: the same scenarios on EmiBSD and on a real OpenBSD, compared step by step |
+| `just interop-openbsd` | an EmiBSD VM and the installed OpenBSD snapshot on one private link: pfsync, ESP and WireGuard between them; beside `ci`, needs one earlier `just diff-openbsd` |
 
 Never call `qemu-system-*` or `cargo build --target ...` by hand; use `just`. `rustup` is not used at all.
 Tool installation lives in `docs/SETUP.md` and needs the user's explicit go-ahead.

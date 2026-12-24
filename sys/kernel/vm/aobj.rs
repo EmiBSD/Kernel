@@ -77,6 +77,8 @@
 //!   bucket `UAO_SWHASH_HASH` no longer looks in (its swap slot lost). A slip of the C the
 //!   port does not have; latent until swap exists (N3.5, with tmpfs).
 //! - `UVM_PAGE_OWN` is not configured.
+//! - A flush costs the pages its range has, not the range's length (docs/OPENBSD_BUGS.md, row
+//!   999; the redesign below).
 //!
 //! ## Redesign
 //! - LZ's `uao_create() -> &'static UvmObject` (a pool item written by hand, freed by
@@ -102,6 +104,9 @@
 //!   object's `pgo_get` (`kernel::vm::object::ObjRef::get`, `get_sync`) dispatches to them.
 //!   A wait on a busy page under a borrowed witness ([`uao_flush`]) sleeps with the lock
 //!   released and takes it again (`rwsleep`), the C's `uvm_pagewait` and `rw_enter`.
+//! - [`uao_flush`] walks the pages the object has in the range (`vm::page`'s
+//!   `uvm_page_first` and `uvm_page_next`), as `vm::vnode`'s `uvn_flush` does; the C looks up
+//!   every page offset of the range.
 //! - `u_pages` and `u_flags` are relaxed atomics (the C's `u_pages` changes only under the
 //!   lock, in [`uao_grow`] and [`uao_shrink`]); the global list and `u_list` are not kept (see
 //!   the deviations).
@@ -114,7 +119,7 @@
 use core::mem;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
+use hal::arch::current::param::PAGE_SHIFT;
 use hal::cpu::intr::IPL_NONE;
 #[cfg(feature = "tmpfs")]
 use hal::mem::malloc::M_CANFAIL;
@@ -129,8 +134,8 @@ use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use super::object::{ObjKind, ObjRef, Object, UVM_OBJ_KERN, pagewait_relock, uvm_obj_destroy};
 use super::page::{
-    Owner, PG_BUSY, PG_CLEAN, PG_FAKE, PG_WANTED, PQ_AOBJ, VmPage, uvm_pagealloc,
-    uvm_pagedeactivate, uvm_pagefree, uvm_pagelookup, uvm_pagewait, uvm_pagezero,
+    Owner, PG_BUSY, PG_CLEAN, PG_FAKE, PG_WANTED, PQ_AOBJ, VmPage, uvm_page_first, uvm_page_next,
+    uvm_pagealloc, uvm_pagedeactivate, uvm_pagefree, uvm_pagelookup, uvm_pagewait, uvm_pagezero,
 };
 use super::pager::{
     PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_LOCKED, PageSlot, VM_PAGER_BAD,
@@ -647,6 +652,10 @@ pub fn uao_shrink_array(aobj: &Aobj, w: &mut WriteWitness<'_>, pages: i32) -> Re
 
 /// `uao_shrink`: shrink an aobj to `pages` pages, freeing the pages and swap slots past
 /// the new end. The object is locked by the caller (`w`).
+///
+/// tmpfs(4) alone resizes an object, by what its mount may hold; the pages past the end are
+/// found by the resident ones (`uao_flush`, docs/OPENBSD_BUGS.md row 999) and the swap slots by
+/// [`uao_dropswap_range`]'s short walk, so a sparse file of any size costs what it holds.
 #[cfg(feature = "tmpfs")]
 pub fn uao_shrink(aobj: &Aobj, w: &mut WriteWitness<'_>, pages: i32) -> Result<(), Errno> {
     kassert!(pages < aobj.pages());
@@ -932,20 +941,19 @@ pub fn uao_flush(
         return true;
     }
 
+    // The pages the range has, by offset (the module's Redesign).
     let owner = Owner::Object(uobj);
-    let mut curoff = start;
-    while curoff < stop {
-        let Some(pg) = uvm_pagelookup(uobj, curoff) else {
-            curoff += PAGE_SIZE as Voff;
-            continue;
-        };
-
+    let mut next = uvm_page_first(uobj, start, stop);
+    while let Some(pg) = next {
         // Make sure page is unbusy, else wait for it.
         if pg.flags() & PG_BUSY != 0 {
+            let curoff = pg.offset();
             pagewait_relock(pg, uobj, w, "uaoflsh");
-            continue; // the same offset again
+            // The same offset again: the object was let go.
+            next = uvm_page_first(uobj, curoff, stop);
+            continue;
         }
-        curoff += PAGE_SIZE as Voff;
+        next = uvm_page_next(pg, stop);
 
         let what = flags & (PGO_CLEANIT | PGO_FREE | PGO_DEACTIVATE);
         // XXX In the first 3 cases, we always just deactivate the page. We may want to
@@ -964,8 +972,8 @@ pub fn uao_flush(
             kpanic(format_args!("uao_flush: weird flags"));
         }
 
-        // XXX skip the page if it's wired
-        if pg.wire_count() != 0 {
+        // XXX skip the page if it's wired (or a transfer uses it)
+        if pg.is_held() {
             continue;
         }
 
@@ -1370,6 +1378,9 @@ pub fn uao_pagein_page<'a>(
 ///
 /// Aobj must be locked (`w`) and is returned locked. `start` is inclusive, `end` is exclusive
 /// (0: the end of the object).
+///
+/// Whatever the range, the walk is short, as the C's: the hash table's buckets (256 at most)
+/// and the clusters that were paged out, or an array of at most `UAO_SWHASH_THRESHOLD` slots.
 pub fn uao_dropswap_range(aobj: &Aobj, w: &mut WriteWitness<'_>, start: Voff, end: Voff) {
     let mut swpgonlydelta = 0;
     let uobj = &aobj.obj;
@@ -1464,9 +1475,11 @@ const _: () = {
 mod tests {
     use std::sync::MutexGuard;
 
+    use hal::arch::current::param::PAGE_SIZE;
+
     use super::*;
     use crate::testutil;
-    use crate::vm::page::uvm_page_unbusy;
+    use crate::vm::page::{PG_WANTED, PQ_INACTIVE, VmPage, page_steps, uvm_page_unbusy};
 
     /// Real page memory, the lock objects and the aobj pools.
     fn setup() -> MutexGuard<'static, ()> {
@@ -1673,6 +1686,101 @@ mod tests {
             uvm_page_unbusy(&[Some(pg)], Owner::Object(&*uobj));
         }
         assert_eq!(t.join().expect("the detach"), 0);
+    }
+
+    /// The pages at the offsets `idx` (in pages) of `obj`, resident and not busy.
+    fn resident(obj: &ObjRef, idx: &[usize]) -> std::vec::Vec<&'static VmPage> {
+        idx.iter()
+            .map(|&i| {
+                let mut pps = [PageSlot::Empty; 1];
+                let mut npages = 1;
+                let w = obj.lock().write();
+                let prot = PROT_READ | PROT_WRITE;
+                let off = (i * PAGE_SIZE) as Voff;
+                let rv = obj.get_sync(w, off, &mut pps, &mut npages, 0, prot, 0, 0);
+                assert_eq!(rv, VM_PAGER_OK);
+                let pg = pps[0].page().expect("a page");
+                let _w = obj.lock().write();
+                uvm_page_unbusy(&[Some(pg)], Owner::Object(&**obj));
+                pg
+            })
+            .collect()
+    }
+
+    /// The offsets (in pages) of the pages `obj` has.
+    fn offsets(obj: &ObjRef) -> std::vec::Vec<usize> {
+        let ps = PAGE_SIZE as Voff;
+        let pages = obj.pages();
+        pages.iter().map(|p| (p.offset() / ps) as usize).collect()
+    }
+
+    #[test]
+    fn a_flush_costs_the_pages_there_are_not_the_size_of_the_object() {
+        let _g = setup();
+        let ps = PAGE_SIZE as Voff;
+        // 4 GiB of shared memory with three pages.
+        let (uobj, aobj) = create((1usize << 32) / PAGE_SIZE);
+        let end = Voff::from(aobj.pages()) * ps;
+        let pages = resident(&uobj, &[1, 900, 70_000]);
+        let flush = |start: Voff, stop: Voff, flags: i32| {
+            let mut w = uobj.lock().write();
+            let before = page_steps::get();
+            assert!(uao_flush(&aobj, &mut w, start, stop, flags));
+            page_steps::get() - before
+        };
+        assert_eq!(flush(0, 0, PGO_DEACTIVATE | PGO_ALLPAGES), 4);
+        assert!(pages.iter().all(|p| p.flags() & PQ_INACTIVE != 0));
+        assert_eq!(flush(2 * ps, 900 * ps, PGO_FREE), 1);
+        assert_eq!(flush(900 * ps, 901 * ps, PGO_DEACTIVATE), 1);
+        assert_eq!(offsets(&uobj), [1, 900, 70_000]);
+        assert_eq!(flush(900 * ps, end, PGO_FREE), 3);
+        assert_eq!(offsets(&uobj), [1]);
+        // A wired page stays, and the walk goes on past it.
+        let pages = resident(&uobj, &[2, 3]);
+        {
+            let _w = uobj.lock().write();
+            crate::vm::page::uvm_pagewire(pages[0], Owner::Object(&*uobj));
+        }
+        assert_eq!(flush(0, 0, PGO_FREE | PGO_ALLPAGES), 4);
+        assert_eq!(offsets(&uobj), [2]);
+        {
+            let _w = uobj.lock().write();
+            crate::vm::page::uvm_pageunwire(pages[0], Owner::Object(&*uobj));
+        }
+        uobj.detach();
+        assert_eq!(uobj.npages(), 0);
+    }
+
+    #[test]
+    fn a_flush_that_waited_looks_for_the_pages_again() {
+        let _g = setup();
+        let (uobj, aobj) = create(8);
+        let pages = resident(&uobj, &[0, 1, 2, 4, 5]);
+        {
+            let _w = uobj.lock().write();
+            pages[1].set_bits(PG_BUSY);
+        }
+        let other = uobj.clone();
+        let t = std::thread::spawn(move || {
+            let mut w = other.lock().write();
+            // Sleeps on page 1.
+            uao_flush(&aobj, &mut w, 0, 5 * PAGE_SIZE as Voff, PGO_FREE)
+        });
+        while pages[1].flags() & PG_WANTED == 0 {
+            std::thread::yield_now();
+        }
+        {
+            // The one who has page 1 frees it, and page 2 with it, before the flush runs.
+            let _w = uobj.lock().write();
+            assert_eq!(offsets(&uobj), [1, 2, 4, 5]);
+            let owner = Owner::Object(&*uobj);
+            uvm_page_unbusy(&[Some(pages[1])], owner);
+            uvm_pagefree(pages[1], owner);
+            uvm_pagefree(pages[2], owner);
+        }
+        assert!(t.join().expect("the flush"));
+        assert_eq!(offsets(&uobj), [5], "page 4 freed, page 5 out of the range");
+        uobj.detach();
     }
 
     #[test]

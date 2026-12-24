@@ -65,7 +65,7 @@
 //! from their pseudo-code implementation.
 //!
 //! A raw device's `d_read`/`d_write` (`rdread`, `sdread`, ...) calls [`physio`] with its
-//! strategy routine and a `minphys` that bounds one transfer; physio wires each piece of the
+//! strategy routine and a `minphys` that bounds one transfer; physio holds each piece of the
 //! user's buffer (`uvm_vslock_device`, which bounces it through DMA-reachable pages when the
 //! device cannot reach them), maps it into the kernel (`vmapbuf`:
 //! [`crate::vm::glue::DeviceLock::vmapbuf`]), hands one private buffer to the strategy
@@ -90,8 +90,8 @@
 //!   left on it (`hal::ds::owned`'s I4): a driver that kept the buffer past `biodone` panics
 //!   instead of writing into a freed item.
 //! - `vmapbuf`/`vunmapbuf` (the machine's `vm_machdep.c`) are `kernel::vm::km::PhysWindow`,
-//!   made by the `DeviceLock` that wired the range and borrowing it, so the window is gone
-//!   before the pages are unwired (the C's `vunmapbuf`, then `uvm_vsunlock_device`); the
+//!   made by the `DeviceLock` that pinned the pages and borrowing it, so the window is gone
+//!   before the pages may be (the C's `vunmapbuf`, then `uvm_vsunlock_device`); the
 //!   window is shared with user space by design, so it gives `b_data`'s address, never a
 //!   slice.
 
@@ -304,12 +304,12 @@ fn physio_bcount(iov_len: usize) -> i64 {
 }
 
 /// Accounts `done` transferred bytes of the iovec `i` of `uio`: the iovec shrinks and moves
-/// on, the offset grows, the residual count shrinks.
+/// on, the offset grows (past the greatest it wraps, as the C's), the residual count shrinks.
 fn physio_advance<G: ProcGlue>(uio: &mut Uio<'_, G>, i: usize, done: usize) {
     let iov = &mut uio.uio_iov[i];
     iov.iov_len -= done;
     iov.iov_base = iov.iov_base.wrapping_byte_add(done);
-    uio.uio_offset += done as Off;
+    uio.uio_offset = uio.uio_offset.wrapping_add(done as Off);
     uio.uio_resid -= done;
 }
 
@@ -409,6 +409,10 @@ mod tests {
         assert_eq!(uio.uio_iov[1].iov_base.addr(), b + 512);
         assert_eq!(uio.uio_offset, 2048 + 4608);
         assert_eq!(uio.uio_resid, 512);
+
+        uio.uio_offset = Off::MAX - 511;
+        physio_advance(&mut uio, 1, 512);
+        assert_eq!((uio.uio_offset, uio.uio_resid), (Off::MIN, 0));
     }
 
     /// What the test strategy saw of one piece.

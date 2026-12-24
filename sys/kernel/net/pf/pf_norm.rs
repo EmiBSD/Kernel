@@ -493,18 +493,25 @@ pub(crate) fn pf_frag_lock() -> FragHeld<'static> {
     PF_FRAG_MTX.lock()
 }
 
+/// `pf_normalize_init`'s four pools, the states' scrub records' among them, in its order. A
+/// second call leaves them as they are.
+pub(crate) fn pf_normalize_pools_init() -> Result<(), Errno> {
+    made(PF_FRENT_PL.init_recorded(IPL_SOFTNET, 0, "pffrent"))?;
+    made(PF_FRNODE_PL.init_recorded(IPL_SOFTNET, 0, "pffrnode"))?;
+    made(PF_FRAG_PL.init_recorded(IPL_SOFTNET, 0, "pffrag"))?;
+    made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    pf_pool_limit_set(PF_LIMIT_FRAGS, &PF_FRENT_PL);
+    Ok(())
+}
+
 /// `pf_normalize_init`: the pools and their bounds on a machine of `nmbclusters` mbuf
 /// clusters: a fragment holds a cluster, so a sixteenth of them may wait here
 /// (`PFFRAG_FRENT_HIWAT`), of half as many datagrams (`PFFRAG_FRAG_HIWAT`).
 pub(crate) fn pf_normalize_init(nmbclusters: u32) -> Result<(), Errno> {
-    made(PF_FRENT_PL.init_recorded(IPL_SOFTNET, 0, "pffrent"))?;
-    made(PF_FRNODE_PL.init_recorded(IPL_SOFTNET, 0, "pffrnode"))?;
-    made(PF_FRAG_PL.init_recorded(IPL_SOFTNET, 0, "pffrag"))?;
+    pf_normalize_pools_init()?;
 
     PF_FRAG_PL.set_hiwat(nmbclusters / 32);
-    PF_FRENT_PL.set_hardlimit(nmbclusters / 16)?;
-    pf_pool_limit_set(PF_LIMIT_FRAGS, &PF_FRENT_PL);
-    Ok(())
+    PF_FRENT_PL.set_hardlimit(nmbclusters / 16)
 }
 
 /// `pf_frnode_compare`.
@@ -1087,7 +1094,7 @@ fn pf_join_fragment(g: &mut FragHeld<'_>, frag: PfFragRef) -> MbufBox {
 
 /// The IPv4 header at the start of `m`; none when its first mbuf does not have it whole,
 /// which the input and the output paths make sure of before pf.
-fn ip_of(m: &Mbuf) -> Option<Ip> {
+pub(super) fn ip_of(m: &Mbuf) -> Option<Ip> {
     pod::at(m.data(), 0)
 }
 

@@ -333,11 +333,9 @@ pub fn ext2fs_write<G: ProcGlue>(
     }
 
     let fs = ip.i_e2fs();
-    if e2fs_overflow(
-        fs,
-        uio.uio_resid as Off,
-        uio.uio_offset + uio.uio_resid as Off,
-    ) {
+    // An end past the greatest offset wraps, as the C's, to one below `uio_resid`: `EFBIG`.
+    let end = uio.uio_offset.wrapping_add(uio.uio_resid as Off);
+    if e2fs_overflow(fs, uio.uio_resid as Off, end) {
         return Err(Errno::EFBIG);
     }
 
@@ -574,6 +572,8 @@ mod tests {
         let cred = Cred::real(p.ucred());
         // The C's test: the end of the transfer past `e2fs_maxfilesize`, before vn_fsizechk.
         assert_eq!(write(p, vp, max, b"x", cred), (Err(Errno::EFBIG), 1));
+        // An end that wraps is refused with it.
+        assert_eq!(write(p, vp, Off::MAX, b"x", cred), (Err(Errno::EFBIG), 1));
         assert_eq!(write(p, vp, max - 1, b"x", cred).0, Ok(()));
         assert_eq!(ext2fs_size(&vtoi(vp)), max as u64);
         let _ = ext2fs_truncate(&vtoi(vp), 0, 0, cred);

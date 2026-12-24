@@ -430,6 +430,60 @@ pub(crate) fn have_debugger() -> bool {
     DEBUGGER.is_set()
 }
 
+/// The bytes of a process's machine secret ([`ExecSeed`]): arm64's five pointer
+/// authentication keys of two words.
+pub const EXEC_SEED_BYTES: usize = 80;
+
+/// The random bytes the machine wants for the process at each exec: arm64's
+/// `pm_ap{ia,da,ib,db,ga}key`, low then high, in the order `setregs` draws them.
+///
+/// The kernel draws ([`ExecSeed::draw`], the C's five `arc4random_buf` in one) and `hal`
+/// stores and loads. A secret: drawn where it lives, lent and never moved, copied or
+/// printed (no `Copy`, `Clone` or `Debug`), and wiped by its drop.
+pub struct ExecSeed {
+    bytes: [u8; EXEC_SEED_BYTES],
+    drawn: bool,
+}
+
+impl ExecSeed {
+    /// A seed not drawn yet, which no pmap takes.
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; EXEC_SEED_BYTES],
+            drawn: false,
+        }
+    }
+
+    /// Fills the bytes in place with `fill` (`arc4random_buf`).
+    pub fn draw(&mut self, fill: impl FnOnce(&mut [u8])) {
+        fill(&mut self.bytes);
+        self.drawn = true;
+    }
+
+    /// The bytes, once they are drawn.
+    pub(crate) fn drawn(&self) -> Option<&[u8; EXEC_SEED_BYTES]> {
+        self.drawn.then_some(&self.bytes)
+    }
+
+    /// The bytes zeroed where they are, and the seed not drawn.
+    fn wipe(&mut self) {
+        crate::mem::explicit_bzero(&mut self.bytes);
+        self.drawn = false;
+    }
+}
+
+impl Default for ExecSeed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for ExecSeed {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 /// `PROC_PC(p)` of the running thread: the user program counter of its trap frame
 /// (`pcb_tf`; the instruction after the `svc` during a system call), 0 for a thread with
 /// none. The running thread's alone: no other thread's frame is read from this CPU.
@@ -455,15 +509,18 @@ pub fn proc_regs() -> (usize, usize) {
 
 /// `setregs` for the running thread, which is exec'ing a new program: branch target
 /// identification on `pm`'s executable pages when `btcfi` (`pm`: the pmap of the thread's new
-/// address space; `EXEC_NOBTCFI` programs opt out; a machine without it ignores both), the
-/// thread's FP state forgotten, its user registers cleared, the stack pointer `sp`, the pc
-/// (and the link register) the program's entry point `entry`, the user mode (arm64: EL0 with
-/// data independent timing), the registers in one borrow of the frame (decision 56's U8).
+/// address space; `EXEC_NOBTCFI` programs opt out; a machine without it ignores `btcfi`),
+/// `seed` as the process's machine secret (arm64: its pointer authentication keys, in `pm`
+/// and, where this CPU has them, in its registers; `panic(9)` for a seed not drawn or the
+/// kernel pmap), the thread's FP state forgotten, its user registers cleared, the stack
+/// pointer `sp`, the pc (and the link register) the program's entry point `entry`, the user
+/// mode (arm64: EL0 with data independent timing), the registers in one borrow of the frame
+/// (decision 56's U8).
 /// Called outside any borrow of the frame (`exec` runs inside the system call's body); a
 /// nested borrow is `panic(9)`.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool) {
-    user_regs::set_exec_regs(pm, sp, entry, btcfi);
+pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool, seed: &ExecSeed) {
+    user_regs::set_exec_regs(pm, sp, entry, btcfi, seed);
 }
 
 /// The machine's user frame (arm64's `UserFrame`).
@@ -607,10 +664,51 @@ mod tests {
     /// `setregs`' writes land in the running thread's frame (the host double's registers).
     #[test]
     fn exec_registers_are_the_running_thread_s() {
+        let _ = crate::testutil::pmap_boot();
+        let pm = crate::vm::pmap::create().unwrap();
+        let mut seed = ExecSeed::new();
+        seed.draw(|b| b.fill(0x5a));
         set_user_regs(1, 2);
-        set_exec_regs(crate::vm::pmap::kernel(), 0x7f00_0000, 0x1_0000, true);
+        set_exec_regs(&pm, 0x7f00_0000, 0x1_0000, true, &seed);
         assert_eq!(proc_regs(), (0x1_0000, 0x7f00_0000));
         assert_eq!((proc_pc(), proc_stack()), (0x1_0000, 0x7f00_0000));
+        // The seed is the new address space's.
+        assert_eq!(pm.exec_seed_words(), [0x5a5a_5a5a_5a5a_5a5a; 10]);
+    }
+
+    /// Every draw is a new secret: the bytes are `fill`'s, all of them.
+    #[test]
+    fn a_seed_is_what_was_drawn_last() {
+        let mut next = 0u8;
+        let mut count = |b: &mut [u8]| {
+            for x in b.iter_mut() {
+                next = next.wrapping_add(1);
+                *x = next;
+            }
+        };
+        let (mut a, mut b) = (ExecSeed::new(), ExecSeed::default());
+        assert!(a.drawn().is_none(), "zeros are no seed");
+        a.draw(&mut count);
+        b.draw(&mut count);
+        let (one, two) = (*a.drawn().unwrap(), *b.drawn().unwrap());
+        assert_eq!((one[0], one[79]), (1, 80));
+        assert_eq!((two[0], two[79]), (81, 160));
+        a.draw(&mut count);
+        assert_eq!(
+            a.drawn().unwrap()[0],
+            161,
+            "a second draw replaces the first"
+        );
+    }
+
+    /// What the drop does: the bytes zeroed where they are, and no seed left to take.
+    #[test]
+    fn a_wiped_seed_has_no_byte_left_and_is_not_drawn() {
+        let mut seed = ExecSeed::new();
+        seed.draw(|b| b.fill(0xa5));
+        seed.wipe();
+        assert_eq!(seed.bytes, [0; EXEC_SEED_BYTES]);
+        assert!(seed.drawn().is_none());
     }
 
     /// Without a debugger, a trap is not the debugger's.

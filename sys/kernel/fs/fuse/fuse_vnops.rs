@@ -83,6 +83,12 @@
 //! - `fusefs_getattr`'s dummy attributes for another user read `f_ctime` under the mount's
 //!   statistics lock (the one member with no unlocked word), where the C reads `mnt_stat`
 //!   bare: one lock section on that refusal only (LZ's).
+//! - `fusefs_rename` lets the target and its directory go before it locks the source, and asks
+//!   the daemon with the source alone locked. The C locks the source with both held, so two
+//!   processes hang each other as in `ufs_rename` (docs/OPENBSD_BUGS.md, row 1017). What the
+//!   daemon is asked names the directories by number, and the daemon looks the names up itself.
+//!   The root of a file system mounted in the source's directory is `EINVAL`, where the C reads
+//!   another file system's inode as a node of its own (row 1020).
 //!
 //! Kept as the C, named (D-N5.9-9): the vnode lock is held across every request's sleep, so
 //! a daemon that touches its own mount through a locked vnode deadlocks; `fusefs_symlink`,
@@ -126,7 +132,7 @@ use core::ptr;
 
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Register, Uid};
+use sysdefs::base::types::{Daddr, Dev, Gid, Ino, Mode, Nlink, Register, Uid};
 use sysdefs::file::fcntl::oflags;
 use sysdefs::file::fcntl::{
     FREAD, FWRITE, Flock, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
@@ -160,17 +166,19 @@ use crate::fs::fuse::fusefs::{
     UNDEF_FLUSH, UNDEF_FSYNC, UNDEF_LINK, UNDEF_MKDIR, UNDEF_MKNOD, UNDEF_READLINK, UNDEF_REMOVE,
     UNDEF_RENAME, UNDEF_RMDIR, UNDEF_SETATTR, UNDEF_SYMLINK,
 };
-use crate::fs::fuse::fusefs_node::{FUFH_INVALID, FUFH_RDWR, FUFH_WRONLY, FufhKind, vtoi};
+use crate::fs::fuse::fusefs_node::{
+    FUFH_INVALID, FUFH_RDWR, FUFH_WRONLY, FufhKind, FusefsNode, vtoi,
+};
 use crate::fs::lockf::lf_advlock;
-use crate::fs::lookup::opt_eq;
+use crate::fs::lookup::{opt_eq, vfs_rename_lock};
 use crate::fs::namei::ISDOTDOT;
 use crate::fs::spec::{BLKDEV_IOSIZE, spec_pathconf};
 use crate::fs::subr::{dirent_uiomove, vaccess, vgone, vput, vrele};
 use crate::fs::ufs::ufs::ufs_lookup::vmount;
 use crate::fs::ufs::ufs::ufs_vnops::{kn_vnode, pnbuf_free, ucred};
 use crate::fs::vnode::{
-    IO_APPEND, LK_EXCLUSIVE, LK_RETRY, LK_RWFLAGS, VDIR, VLNK, VN_KNOTE, VNON, VNOVAL, VREG,
-    VWRITE, Vattr, Vnode, iftovt, makeimode, vn_lock,
+    IO_APPEND, LK_EXCLUSIVE, LK_RWFLAGS, VDIR, VLNK, VN_KNOTE, VNON, VNOVAL, VREG, VWRITE, Vattr,
+    Vnode, iftovt, makeimode, vn_lock,
 };
 use crate::fs::vops::{Cn, Cred, IoBuf, VFS_VGET, Vnops, vop_abortop, vop_getattr, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
@@ -1398,7 +1406,7 @@ pub fn fusefs_write<G: ProcGlue>(
             }
 
             uio.uio_resid += diff;
-            uio.uio_offset -= diff as i64;
+            uio.uio_offset = uio.uio_offset.wrapping_sub(diff as i64);
 
             // A reply that wrote nothing: EIO (the module's deviations, D-N5.9-U2).
             if written == 0 {
@@ -1458,8 +1466,6 @@ pub fn fusefs_rename<G: ProcGlue>(
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
 ) -> Result<(), Errno> {
-    let p = fcnp.proc();
-
     #[cfg(feature = "diagnostic")]
     {
         use crate::fs::namei::HASBUF;
@@ -1482,12 +1488,49 @@ pub fn fusefs_rename<G: ProcGlue>(
         return Ok(());
     }
 
-    if let Err(error) = vn_lock(fvp, LK_EXCLUSIVE | LK_RETRY) {
+    // The root of a mounted file system: the directory that has its name is of this one, the
+    // target's may have no node here (docs/OPENBSD_BUGS.md, row 1020).
+    if !opt_eq(fvp.mount(), fdvp.mount()) {
         fusefs_rename_abort(fdvp, fvp, fcnp, tdvp, tvp, tcnp);
-        return Err(error);
+        return Err(Errno::EINVAL);
     }
-    let dp = vtoi(fdvp);
-    let ip = vtoi(fvp);
+
+    // The daemon is asked by node number and name. Let the target go: another process may have
+    // the source and want the target (row 1017).
+    let (dp, ip) = (vtoi(fdvp), vtoi(fvp));
+    let newdir = vtoi(tdvp).i_number;
+    if let Some(tvp) = tvp
+        && !ptr::eq(tvp, tdvp)
+    {
+        let _ = vop_unlock(tvp);
+    }
+    let _ = vop_unlock(tdvp);
+
+    let done = vfs_rename_lock(fvp).and_then(|()| {
+        let done = fusefs_rename_ask(fdvp, fvp, &dp, &ip, newdir, fcnp, tcnp);
+        let _ = vop_unlock(fvp);
+        done
+    });
+    for vp in [Some(tdvp), tvp, Some(fdvp), Some(fvp)]
+        .into_iter()
+        .flatten()
+    {
+        vrele(vp);
+    }
+    done
+}
+
+/// The source's checks and the request of [`fusefs_rename`], `fvp` locked before and after: the
+/// name of `fcnp` in `fdvp`, whose node is `dp`, becomes that of `tcnp` in the node `newdir`.
+fn fusefs_rename_ask<G: ProcGlue>(
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    dp: &FusefsNode<G>,
+    ip: &FusefsNode<G>,
+    newdir: Ino,
+    fcnp: &Cn<'_, G>,
+    tcnp: &Cn<'_, G>,
+) -> Result<(), Errno> {
     let fmp = &ip.i_fmp;
 
     // Be sure we are not renaming ".", "..", or an alias of ".". This leads to a crippled
@@ -1496,66 +1539,44 @@ pub fn fusefs_rename<G: ProcGlue>(
     if fvp.vtype() == VDIR {
         // Avoid ".", "..", and aliases of "." for obvious reasons.
         if fcnp.name() == b"."
-            || ptr::eq(ptr::from_ref(&*dp), ptr::from_ref(&*ip))
+            || ptr::eq(dp, ip)
             || fcnp.cn_flags & ISDOTDOT != 0
             || tcnp.cn_flags & ISDOTDOT != 0
         {
-            let _ = vop_unlock(fvp);
-            fusefs_rename_abort(fdvp, fvp, fcnp, tdvp, tvp, tcnp);
             return Err(Errno::EINVAL);
         }
     }
     VN_KNOTE(fdvp, NOTE_WRITE); // XXX right place?
 
     if fmp.sess_init.get() == 0 {
-        let _ = vop_unlock(fvp);
-        fusefs_rename_abort(fdvp, fvp, fcnp, tdvp, tvp, tcnp);
         return Err(Errno::ENXIO);
     }
 
     if fmp.undef_op.get() & UNDEF_RENAME != 0 {
-        let _ = vop_unlock(fvp);
-        fusefs_rename_abort(fdvp, fvp, fcnp, tdvp, tvp, tcnp);
         return Err(Errno::ENOSYS);
     }
 
     let fname = fcnp.name();
     let tname = tcnp.name();
-    let fbuf = fb_setup(fname.len() + tname.len() + 2, dp.i_number, FUSE_RENAME, p);
+    let fbuf = fb_setup(
+        fname.len() + tname.len() + 2,
+        dp.i_number,
+        FUSE_RENAME,
+        fcnp.proc(),
+    );
 
     fb_put_name(&fbuf, 0, fname);
     fb_put_name(&fbuf, fname.len() + 1, tname);
-    fbuf.op_set(&FuseRenameIn {
-        newdir: vtoi(tdvp).i_number,
-    });
+    fbuf.op_set(&FuseRenameIn { newdir });
 
-    if let Err(error) = fb_queue::<G>(fmp.dev, &fbuf) {
-        if error == Errno::ENOSYS {
-            fmp.undef_op.set(fmp.undef_op.get() | UNDEF_RENAME);
-        }
-
-        fb_delete(fbuf);
-        let _ = vop_unlock(fvp);
-        fusefs_rename_abort(fdvp, fvp, fcnp, tdvp, tvp, tcnp);
-        return Err(error);
-    }
-
+    let done = fb_queue::<G>(fmp.dev, &fbuf);
     fb_delete(fbuf);
-    VN_KNOTE(fvp, NOTE_RENAME);
-
-    let _ = vop_unlock(fvp);
-    if opt_eq(Some(tdvp), tvp) {
-        vrele(tdvp);
-    } else {
-        vput(tdvp);
+    match done {
+        Ok(()) => VN_KNOTE(fvp, NOTE_RENAME),
+        Err(Errno::ENOSYS) => fmp.undef_op.set(fmp.undef_op.get() | UNDEF_RENAME),
+        Err(_) => {}
     }
-    if let Some(tvp) = tvp {
-        vput(tvp);
-    }
-    vrele(fdvp);
-    vrele(fvp);
-
-    Ok(())
+    done
 }
 
 /// `fusefs_mkdir` (`vop_mkdir`): `FUSE_MKDIR`.
@@ -2094,17 +2115,19 @@ mod tests {
         Answer, content, dirents, hello_attr, hello_fs, mounted, rdwr, readdir, script, scripted,
         set_daemon, take_ops, take_seen,
     };
-    use crate::fs::mount::Mount;
+    use crate::fs::mount::{Mount, vfs_busy};
     use crate::fs::namei::{CREATE, Componentname, ISLASTCN, LOCKPARENT, LOOKUP};
     use crate::fs::subr::vfs;
     use crate::fs::subr::{vattr_null, vref};
-    use crate::fs::testfs::TestGlue;
+    use crate::fs::syscalls::dounmount;
+    use crate::fs::testfs::{TestGlue, lock_pairs, watch_locks};
     use crate::fs::vnode::VCHR;
     use crate::fs::vops::{
-        vop_close, vop_create, vop_fsync, vop_ioctl, vop_islocked, vop_link, vop_lookup, vop_mkdir,
-        vop_mknod, vop_open, vop_pathconf, vop_readlink, vop_remove, vop_rename, vop_rmdir,
-        vop_symlink,
+        VFS_ROOT, vop_close, vop_create, vop_fsync, vop_ioctl, vop_islocked, vop_link, vop_lookup,
+        vop_mkdir, vop_mknod, vop_open, vop_pathconf, vop_readlink, vop_remove, vop_rename,
+        vop_rmdir, vop_symlink,
     };
+    use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
     use sysdefs::proc::unistd::_PC_LINK_MAX;
 
     type P = &'static Thread<TestGlue>;
@@ -2361,6 +2384,70 @@ mod tests {
         vop_rmdir(lent(root), d, &mut cnp).expect("rmdir");
 
         vrele(h);
+        done(p, dev, mp, root);
+    }
+
+    /// The source of a rename is waited for with nothing held, and the daemon asked with the
+    /// target let go (docs/OPENBSD_BUGS.md, row 1017); the root of a file system mounted in a
+    /// directory of this one is refused before a node is looked for in it (row 1020).
+    #[test]
+    fn rename_lets_the_target_go() {
+        let (_g, p, dev, mp, root) = mounted();
+        hello_fs(b"hi");
+        let h = hello(p, root);
+        entry(FUSE_LOOKUP, 5);
+        let mut vpp = None;
+        let mut cnp = cn(p, LOOKUP, b"t", LOCKPARENT | ISLASTCN);
+        vop_lookup(root, &mut vpp, &mut cnp).expect("lookup t");
+        let t = vpp.expect("t");
+        let _ = vop_unlock(root);
+
+        for (answer, want) in [
+            (Errno::EPERM, Err(Errno::EPERM)),
+            (Errno::ENOSYS, Err(Errno::ENOSYS)),
+        ] {
+            script(FUSE_RENAME, move |_| {
+                assert_eq!((vop_islocked(root), vop_islocked(t)), (0, 0));
+                Answer::err(answer)
+            });
+            vtoi(root).i_fmp.undef_op.set(0);
+            for vp in [root, h, t] {
+                vref(vp);
+            }
+            vn_lock(root, LK_EXCLUSIVE).expect("lock");
+            watch_locks(&[root.addr(), t.addr()]);
+            let uses = [root, h, t].map(|vp| vp.usecount());
+            let mut fcn = cn(p, crate::fs::namei::DELETE, b"hello", ISLASTCN);
+            let mut tcn = cn(p, crate::fs::namei::RENAME, b"t", ISLASTCN);
+            vref(root);
+            let r = vop_rename(root, h, &mut fcn, root, Some(t), &mut tcn);
+            assert_eq!(lock_pairs(), []);
+            assert_eq!(r, want);
+            assert_eq!([root, h, t].map(vop_islocked), [0; 3]);
+            let left = [root, h, t].map(|vp| vp.usecount());
+            assert_eq!(left, uses.map(|n| n - 1), "each reference given back");
+            vn_lock(t, LK_EXCLUSIVE).expect("lock");
+        }
+        vput(t);
+
+        vref(h);
+        let other = crate::fs::testfs::mount_on(h);
+        let top = VFS_ROOT(other).expect("its root");
+        vref(top);
+        vref(root);
+        let mut fcn = cn(p, crate::fs::namei::DELETE, b"hello", ISLASTCN);
+        let mut tcn = cn(p, crate::fs::namei::RENAME, b"x", ISLASTCN);
+        let _ = take_seen();
+        assert_eq!(
+            vop_rename(root, top, &mut fcn, top, None, &mut tcn),
+            Err(Errno::EINVAL)
+        );
+        assert!(take_seen().is_empty());
+        vfs_busy(other, VB_WRITE | VB_WAIT).expect("busy");
+        dounmount(other, 0, p).expect("unmount");
+
+        vrele(h);
+        vn_lock(root, LK_EXCLUSIVE).expect("lock");
         done(p, dev, mp, root);
     }
 

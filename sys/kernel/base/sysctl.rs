@@ -2032,7 +2032,7 @@ pub fn fill_kproc<G: ProcGlue>(
         if let Some(vm) = vm.as_deref() {
             ki.p_vm_rssize = vm.vm_rssize.load(Ordering::Relaxed);
             ki.p_vm_tsize = vm.vm_tsize.load(Ordering::Relaxed);
-            ki.p_vm_dsize = vm.vm_dused.load(Ordering::Relaxed);
+            ki.p_vm_dsize = vm.vm_dused.load(Ordering::Relaxed) as i32;
             ki.p_vm_ssize = vm.vm_ssize.load(Ordering::Relaxed);
         }
         ki.p_stat = p.stat() as i8;
@@ -3216,7 +3216,8 @@ mod tests {
         assert_eq!(len, (2 + KERN_PROCSLOP) * size as usize);
 
         // Copied out: the process, then its thread (a short element size cuts each one).
-        let out = testutil::USER_BASE + 0x6000;
+        // Not 0x6000: getcwd's tests (`kernel::fs::getcwd`) write their paths there.
+        let out = testutil::USER_BASE + 0x6100;
         let mut len = 2 * 128;
         let name = [KERN_PROC_PID | KERN_PROC_SHOW_THREADS, 4501, 128, 10];
         assert_eq!(
@@ -3795,7 +3796,8 @@ mod tests {
         // cut to 63 bytes; the last write wins.
         registered();
         let (_pr, p) = caller(5101, 0);
-        let out = testutil::USER_BASE + 0x5f00;
+        // Not 0x5f00: hw_nodes_without_hardware runs beside this and writes there.
+        let out = testutil::USER_BASE + 0x5f40;
         let mut len = 64;
         set_cpu_model(b"ARM Cortex-A72 r0p3");
         assert_eq!(

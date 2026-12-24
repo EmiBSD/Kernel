@@ -198,7 +198,7 @@ use crate::fs::ufs::ufs::inode::{
 };
 use crate::fs::ufs::ufs::quota::ufs_quotactl;
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
-use crate::fs::ufs::ufs::ufs_vfsops::{ufs_init, ufs_root, ufs_start};
+use crate::fs::ufs::ufs::ufs_vfsops::{stale, ufs_init, ufs_root, ufs_start};
 use crate::fs::ufs::ufs::ufsmount::{UM_EXT2FS, Ufsmount, UfsmountRef, vfstoufs};
 use crate::fs::vnode::{
     FORCECLOSE, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, V_SAVE, VBAD, VBLK, VNON, VT_EXT2FS, Vnode,
@@ -976,7 +976,7 @@ pub fn ext2fs_vget<G: ProcGlue>(
     let tables = &vfs::<G>().ufs;
     loop {
         // retry:
-        if let Some(vp) = ufs_ihashget::<G>(dev, ino) {
+        if let Some(vp) = ufs_ihashget::<G>(dev, ino)? {
             return Ok(vp);
         }
 
@@ -1111,7 +1111,7 @@ pub fn ext2fs_fhtovp<G: ProcGlue>(
         }
     }
 
-    let nvp = VFS_VGET(mp, u64::from(ufhp.ufid_ino))?;
+    let nvp = VFS_VGET(mp, u64::from(ufhp.ufid_ino)).map_err(stale)?;
     let ip = vtoi(nvp);
     let d = ip.i_e2din();
     if d.i_e2fs_mode() == 0 || d.i_e2fs_dtime() != 0 || d.i_e2fs_gen() != ufhp.ufid_gen {

@@ -113,10 +113,12 @@ Four tiers. Every change lands with the tier it belongs to.
    `testutil::memory()`: a
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
-   `tree_id` and the state list empty (the setup asserts all three); after a test that failed
-   while it held `testutil::MEMORY` (`testutil::a_holder_failed`, set where the lock is found
-   poisoned) the next `testpf::setup` ends the states it left, once, so that one failure is not
-   every later pf test's (N8.7); a test that uses the pf
+   `tree_id` and the state list empty (the setup asserts all three); after a test that panicked
+   while it held `testutil::MEMORY`, one that failed or a `should_panic` one
+   (`testutil::a_holder_failed`, set where the lock is found poisoned), the next
+   `testpf::setup` ends the states that are left, once, so that one failure is not
+   every later pf test's, and says on the run's standard error how many: in a green run that
+   line is a leak to look for (N8.7); a test that uses the pf
    tags too takes their lock (`pf_tag_test_setup`) before pf's turn: every test that takes
    more than one of these locks takes them in one order, the clock's
    (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', then
@@ -243,7 +245,8 @@ Four tiers. Every change lands with the tier it belongs to.
    stays on `-smp 4` (`smp4`) to stress MP whatever `ncpu` says, with literal 4-CPU
    expectations: `smoke-mp` (mpstress, the kthread ping-pong), the multi-queue network
    smokes (`smoke-vmx`, `smoke-net-mp`, whose `-smp 8` boot stays as is) and
-   `smoke-softraid` (the disk smoke under load). `smoke-up` is the one single-processor boot
+   `smoke-softraid` (the disk smoke under load) and `smoke-pfstress` (pf and IPsec reloaded under
+   load; decision 71). `smoke-up` is the one single-processor boot
    per arch, kept to catch a dependency on a second CPU: since decision 40 it boots that same
    MP kernel with `--smp 1` (no longer a kernel built without the feature), and its
    expectations are the uniprocessor boot's, except any that names the CPU count. New smokes
@@ -294,6 +297,12 @@ Four tiers. Every change lands with the tier it belongs to.
    ported removes its entry. Scenario steps print only what is deterministic, or normalize it.
    Run it also before any commit in a security-sensitive area (`security-review.md`) and at
    every `N` milestone close.
+   `just interop-openbsd` (N8.7; decided 2026-12-23, D5 of the brief of N8.7's tests) puts an
+   EmiBSD VM and the installed OpenBSD snapshot on smoke2's private link: `interop-pfsync`,
+   `interop-esp` and `interop-wg`. It neither fetches nor installs, so it needs `just userland`
+   and one earlier `just diff-openbsd`. It stays beside `ci`, outside `smokes`: run it where
+   `diff-openbsd` runs, at each milestone close and before a commit in pfsync, IPsec or
+   WireGuard. A whole pass takes about four minutes.
 5. **Lineage and budget checks**, part of `just ci`: `cargo xtask lz check` (`lineage.md`),
    `cargo xtask lz drift --strict` (no untriaged LZ commit, `lz-sync.md`) and
    `cargo xtask unsafe-report --check` (`unsafe-budget.md`). A milestone close is `just ci`,

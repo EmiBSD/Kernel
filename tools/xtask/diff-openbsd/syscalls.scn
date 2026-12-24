@@ -79,6 +79,13 @@ $ difftest syscalls idregs
 # first register that differs, never a value. arm64 only. After idregs: syscalls/entry#4.
 $ difftest syscalls regs
 
+# The pointer authentication keys of a process: which of the five sign, a child of fork(2) and
+# of vfork(2) computing its parent's signatures again, an execve(2) getting others, and a
+# corrupted signature's signal; words, never a value. On cortex-a72, which has no pointer
+# authentication, both systems say `nop` and nothing more; the run on `neoverse-n2,sve=off`
+# (EMIBSD_CPU) compares the rest. arm64 only. After regs: syscalls/entry#5.
+$ difftest syscalls pauth
+
 ## pledgedev
 # pledge(2)'s device arms (N8.0b), recorded before N8 moves kern_pledge: per case a child with
 # no controlling terminal (setsid, so pledge_fail's uprintf goes nowhere) that pledges and

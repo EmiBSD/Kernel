@@ -142,7 +142,15 @@ use sysdefs::netinet6::in6_var::{
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
 use sysdefs::proc::machdep::MachdepNames;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pledge.h's promises, named as the C names them"
+)]
 use sysdefs::proc::pledge::*;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "syscall.h's numbers, named as the C names them"
+)]
 use sysdefs::proc::syscall::*;
 use sysdefs::proc::sysctl::{
     CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_NET, CTL_VFS, CTL_VM, HW_MACHINE, HW_NCPU, HW_NCPUONLINE,
@@ -182,7 +190,7 @@ use crate::net::bpf::BpfDev;
 use crate::net::pf::pf_ioctl::PfDev;
 use crate::net::proto::Protocol;
 use crate::net::sockbuf::SS_DNS;
-use crate::sig::{sigabort, single_thread_clear, single_thread_set};
+use crate::sig::{PsGuard, sigabort, single_thread_clear, single_thread_set};
 use crate::tty::PTMGET;
 use crate::tty::pty::{PtcDev, PtmDev};
 use crate::tty::termios::{
@@ -680,6 +688,19 @@ fn in_force<G: ProcGlue>(pr: &Process<G>) -> u64 {
     pr.ps_pledge.load(Ordering::Relaxed)
 }
 
+/// Holds `p`, for the rest of its system call, to the promises its process has now, where the
+/// call's own check took those of when it started. For a caller that waited until the
+/// process's other threads stopped (`single_thread_set`, under `ps_mtx`, as each of them did):
+/// nobody is inside [`restrict`], so the flag and the promises are of one piece without the
+/// lock (one that stopped later in its `pledge(2)` has stored both). A process that pledged
+/// nothing is left alone.
+pub(crate) fn pledge_refresh<G: ProcGlue>(p: &Thread<G>) {
+    let pr = p.process();
+    if pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
+        p.p_pledge.set(Some(pr.ps_pledge.load(Ordering::Relaxed)));
+    }
+}
+
 /// `parsepledges`: the flags of the promises at the user address `promises`; `EINVAL` for a
 /// name that is no promise, and `copyinstr(9)`'s errors.
 fn parsepledges(promises: UserPtr<u8>) -> Result<u64, Errno> {
@@ -785,19 +806,18 @@ pub(super) fn restrict<G: ProcGlue>(
     Ok(promises.is_some_and(|new| new & PLEDGE_PATHS == 0))
 }
 
-/// `process_new`'s copy of the promises: `child`, which nothing finds yet, gets those `parent`
-/// has now and those of its next `execve(2)`, with the flags that say there are any. One hold
-/// of the parent's `ps_mtx`, `restrict`'s, so a `pledge(2)` is in all of it or in nothing.
-pub(super) fn pledge_fork<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
-    let g = parent.ps_mtx.lock();
-    let flags = parent.ps_flags.load(Ordering::Relaxed) & (PS_PLEDGE | PS_EXECPLEDGE);
-    let promises = parent.ps_pledge.load(Ordering::Relaxed);
-    let execpromises = parent.ps_execpledge.get();
-    drop(g);
-
-    child.ps_pledge.store(promises, Ordering::Relaxed);
-    child.ps_execpledge.set(execpromises);
-    child.ps_flags.fetch_or(flags, Ordering::Relaxed);
+/// What a new process gets of `parent`'s promises: the flags that say there are any, those it
+/// has now and those of its next `execve(2)`. Under `parent`'s `ps_mtx`, which `restrict` holds
+/// over all three, so a `pledge(2)` is in all of it or in nothing.
+pub(super) fn pledge_fork<G: ProcGlue>(
+    _g: &PsGuard<'_, G>,
+    parent: &Process<G>,
+) -> (u32, u64, u64) {
+    (
+        parent.ps_flags.load(Ordering::Relaxed) & (PS_PLEDGE | PS_EXECPLEDGE),
+        parent.ps_pledge.load(Ordering::Relaxed),
+        parent.ps_execpledge.get(),
+    )
 }
 
 /// `pledge_syscall`: whether the pledged thread `p` may make the system call `code`, whose
@@ -1050,6 +1070,10 @@ pub fn pledge_sysctl<G: ProcGlue>(p: &Thread<G>, mib: &[i32], new: usize) -> Res
 
 /// Whether `pledge` lets a thread read the variable `mib` on the machine whose names of
 /// `CTL_MACHDEP` are `machdep`. No name is in two classes.
+#[allow(
+    clippy::match_same_arms,
+    reason = "one arm for each reader of the names, as the C has them apart"
+)]
 fn sysctl_readable(machdep: &MachdepNames, pledge: u64, mib: &[i32]) -> bool {
     let has = |promises: u64| pledge & promises != 0;
     match *mib {
@@ -2424,37 +2448,6 @@ pub(crate) mod tests {
         w.pledged(PLEDGE_STDIO | PLEDGE_RECVFD);
         w.p.p_pledge.set(Some(0));
         assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), killed);
-    }
-
-    /// A fork that meets a `pledge(2)` half stored waits for the rest.
-    #[test]
-    fn a_fork_waits_for_the_promises() {
-        let w = World::new();
-        let pr = w.process();
-        let (promises, exec) = (PLEDGE_STDIO | PLEDGE_RPATH, PLEDGE_STDIO);
-        let child: &'static Process<Pg> = Box::leak(Box::new(process_alloc::<Pg>(OTHER, ())));
-        let g = pr.ps_mtx.lock();
-        pr.ps_flags
-            .fetch_or(PS_PLEDGE | PS_EXECPLEDGE, Ordering::Relaxed);
-        let (started, starts) = std::sync::mpsc::channel();
-        let fork = std::thread::spawn(move || {
-            started.send(()).unwrap();
-            pledge_fork(pr, child);
-        });
-        starts.recv().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(!fork.is_finished(), "read without the lock");
-        pr.ps_pledge.store(promises, Ordering::Relaxed);
-        pr.ps_execpledge.set(exec);
-        drop(g);
-        fork.join().unwrap();
-        let flags = child.ps_flags.load(Ordering::Relaxed);
-        assert_eq!(
-            flags & (PS_PLEDGE | PS_EXECPLEDGE),
-            PS_PLEDGE | PS_EXECPLEDGE
-        );
-        assert_eq!(child.ps_pledge.load(Ordering::Relaxed), promises);
-        assert_eq!(child.ps_execpledge.get(), exec);
     }
 
     /// A refusal waits for the promises: a prologue that met the flag of the first `pledge(2)`

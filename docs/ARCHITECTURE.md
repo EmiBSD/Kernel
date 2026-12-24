@@ -1490,7 +1490,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   either way the pages are faulted in by `uvm_fault`.
 - Raw disk I/O (M10a): `kern_physio.c` is OpenBSD's. A disk's character device (`rdread`/
   `rdwrite`, `sdread`/`sdwrite`) calls `physio(strategy, dev, B_READ|B_WRITE, minphys, uio)`,
-  which wires each `minphys`-sized piece of the user buffer with `uvm_vslock_device`
+  which pins the pages of each `minphys`-sized piece of the user buffer with
+  `uvm_vslock_device`
   (bouncing it through `dma_constraint` pages when the device cannot reach them), maps it
   into `phys_map` with the machine's `vmapbuf` (`machine::cpu::Cpu`, `vm_machdep.c` on each
   arch) and runs one private buffer through the strategy routine. `phys_map`, like
@@ -1560,8 +1561,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   shares the interrupted code's FPU/SSE registers. arm64's trampoline saves the `q`
   registers itself, which needs `fpu_load` (the first FP use of a thread traps): `fpu_save`
   and `fpu_load` are ported, SVE is reported. The kqueue notes, ptrace stops (the code is
-  there; nothing sets `PS_TRACED`), core dumps (`vn_open` is reported, so no core is ever
-  written; written since N8.9d, `sys/kernel/proc/coredump.rs`) and `pledge_kill` are reported. The stand-in `init` checks `sigaction`, `kill`,
+  there; nothing sets `PS_TRACED`) are reported. Core dumps are written since N8.9d
+  (`sys/kernel/proc/coredump.rs`), and `kill(2)`'s pledge check is `pledge_kill`
+  (N8.9c). The stand-in `init` checks `sigaction`, `kill`,
   delivery on the way back from a system call, `sigreturn`, `sigprocmask` and `sigpending`
   (`init: signals ok` in `smoke`).
 - User pmaps (M6-b2): amd64 walks a user pmap's tables through the direct map
@@ -1643,7 +1645,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   read/write/ioctl paths of `sys_generic.c` are OpenBSD's: process 0 gets `fdinit()`,
   `fork1` copies or shares the table, `exec` runs `fdprepforexec`, `exit1` runs `fdfree`,
   and every `read`/`write`/`ioctl` goes through `fd_getfile_mode` and the file's
-  `fileops`. What needs kqueues or pledge is reported (`knote_fdclose`, `pledge_*`); the
+  `fileops`. The kqueue hook (`knote_fdclose`) is made, and `pledge(2)` is enforced
+  (N8.9c); the
   vnode paths (`VOP_ADVLOCK`, `VOP_PATHCONF`, `fd_cdir`/`fd_rdir`) are the vfs core's.
 - Pipes (`sys_pipe.c`, `<sys/pipe.h>`; John S. Dyson's licence, accepted by the user on
   2026-10-03): OpenBSD's whole file. A pair is a `pipe_pair_pool` item freed with its second
@@ -1722,8 +1725,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   drivers hold is lent with its token parked in it. `spec_strategy` hands a buffer to
   `bdevsw[].d_strategy` through the `Devsw` bridge (N7).
 - The vnode pager (`kernel::vm::vnode`) reads pages through `VOP_READ` and writes clusters
-  through `VOP_WRITE`; `exec` maps executables through it. `pledge` and `unveil` are reported
-  for a pledged process or an unveiled vnode.
+  through `VOP_WRITE`; `exec` maps executables through it. `pledge(2)` and `unveil(2)`
+  are enforced (N8.9c, N8.9a).
 - The host tests mount `testfs` (`kernel::fs::testfs`) to drive `namei`, the name cache,
   `getcwd` and the vnode life cycle, and each file system has its own double (`testffs`,
   `testext2fs`, `testmsdosfs`, `testcd9660`, `testudf`, `testtmpfs`, `testfuse`).
@@ -2044,7 +2047,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   read without a lock and replaced under its rwlock as in C, but the old map is freed at once
   (`smr_call`) and `smr_barrier` is empty, which is sound on one CPU with a kernel that is not
   preempted. `MPLS` (and, until M9+, `INET6`) and the pseudo-devices that are not
-  ported (`vlan`, the kernel's since N7.8d, `bridge`, `carp`, `pf`, `bpfilter`, `kstat`,
+  ported (`vlan`, the kernel's since N7.8d, `bridge`, `carp`, `pf`, the kernel's since N8.7,
+  `bpfilter`, `kstat`,
   `af_frame`, ...) are not configured: their code is a comment at each site. A driver embeds a `struct arpcom`
   (all-zero valid, so it fits an `M_ZERO` softc; `Rwlock`'s name became an `Option` for
   this), calls `if_attach(&ac.ac_if)` and `ether_ifattach(&ac)`, and hands received frames
@@ -2058,8 +2062,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   messages and reports their delivery, and a kernel caller of `in_control` passes a NULL
   socket, which counts as privileged. SMR and SRP are not ported, so routes and ART tables
   are freed at once instead of after a grace period, sound on one CPU with a kernel that is
-  not preempted. `ip_ctloutput` and the other socket options wait for sockets; TCP, UDP, raw IP, IGMP, IPv6, IPsec, `pf`, `carp`, multicast routing and divert
-  are not configured or report themselves (`netinet/in_proto.rs`). ARP's `rt_expire` 0 means
+  not preempted. At M7b the socket options waited for sockets, and most protocols were not
+  configured. Since then TCP, UDP, raw IP, IGMP and IPv6 are the kernel's (N6), and so are
+  IPsec, `pf` and divert (N8.7); `carp` and multicast routing are not ported. ARP's `rt_expire` 0 means
   "permanent", so an entry made while `time_uptime` is still 0 never expires and never
   re-asks; the boot ping selftest (`kern/selftest.rs`, feature `qemu`) waits for the first
   second of uptime before it configures `10.0.2.15/24` on the first Ethernet interface,
@@ -2116,7 +2121,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   the user's decision.
 
 - The crypto framework (`sys/crypto`, M9b/M9c) is the software driver only: `crypto.c`,
-  `cryptosoft.c`, `xform.c`, `criov.c` and the primitives they and WireGuard use. `cryptop_pool`
+  `cryptosoft.c`, `xform.c`, `criov.c` and the primitives they and WireGuard use. Since N8 the
+  framework is `sys/kernel/crypto/` (N8.2) and the primitives are `sys/lib/crypto/`
+  (N8.1). `cryptop_pool`
   is not ported (a request is a value, see `crypto/crypto.rs`). The IPCOMP transform
   (`CRYPTO_DEFLATE_COMP`, `comp_algo_deflate`, `xform_ipcomp.c`'s `deflate_global`) runs on
   the `libz` crate's deflate and inflate (M9+). `crypto_init` and `swcr_init`
@@ -2140,10 +2147,10 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   `pflow` (the user's decision of 2026-10-03): `pfsyncattach` and `pflowattach` in
   `pdevinit[]`, `IPPROTO_PFSYNC` in `inetsw[]`, `net.pflow` in `net_sysctl`, the pf and IPsec
   hooks. `INET6` is configured since M9+ (feature `inet6`), so pf's IPv6 and NAT64 (`af-to`, `netinet/inet_nat64.c`) paths are real.
-  `bpf(4)` is not configured, so `pflog0` exists and counts but `pflog_packet` taps nothing.
-  Divert sockets (`netinet/ip_divert.c`) are not ported: `divert-packet` rules report
-  themselves and drop the packet. The ABI structures pf shares with pfctl(8) keep the C
-  layout to the byte; the TESTS zone of `net/pfvar.rs` checks their sizes and offsets against clang's.
+  All of it is the kernel's since N8.7 (`sys/kernel/net/pf/`, `if_pflog.rs`, `if_pfsync.rs`,
+  `if_pflow.rs`), with bpf(4)'s taps on `pflog0` and `divert-packet` to the divert sockets
+  (`sys/kernel/netinet/ip_divert.rs`). The ABI structures pf shares with pfctl(8) keep the C
+  layout to the byte; they are `sysdefs`'s, whose tests check their sizes and offsets against clang's.
 
 - amd64's TSC under QEMU (the user's decision of 2026-10-04). OpenBSD registers the TSC
   timecounter only with `CPUF_CONST_TSC` and `CPUF_INVAR_TSC`, which on AMD both come from
@@ -2434,6 +2441,16 @@ after that: about 35 to 65 s for amd64 and 80 s for arm64, image build included.
 **beside `just ci`**, a documented recipe, not part of it: the first run needs the network and
 a snapshot that the mirrors drop within days, so `ci` could not stay reproducible on a fresh
 clone; and it adds no build step `ci` does not already do. `testing.md` says when to run it.
+
+Three recipes put an EmiBSD and that snapshot on one wire (`just interop-openbsd`, N8.7,
+decided 2026-12-23, D5 of BRIEF-N8.7-TESTS): `cargo xtask smoke2 --b-openbsd` boots our image as VM A and
+the installed disk, under `-snapshot`, as VM B on `smoke2`'s private link, and it neither
+fetches nor installs; B's `vio0` is restricted (`restrict=on`), since all it takes goes over the
+console and the link (`diff-openbsd`'s own VM is not). `interop-pfsync` has each VM own states and send them to the other,
+`interop-esp` runs IPsec's transforms both ways and `interop-wg` a handshake begun by each.
+What differs from two OpenBSDs is asserted by a marker of its own in the recipe, never
+tolerated: no scenario file and no `expected.toml` entry. They stay beside `ci`, outside
+`smokes`, for the same reason as `diff-openbsd`, and run where it runs.
 
 ### bench
 
