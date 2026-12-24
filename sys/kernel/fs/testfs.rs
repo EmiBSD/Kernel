@@ -309,6 +309,8 @@ std::thread_local! {
     static BDEV_STRATEGY: core::cell::Cell<Option<fn(super::buf::BufRef)>> = const { core::cell::Cell::new(None) };
     /// What this thread's `VOP_INACTIVE`s call first ([`set_inactive_probe`]).
     static INACTIVE_PROBE: core::cell::Cell<Option<InactiveProbe>> = const { core::cell::Cell::new(None) };
+    /// What this thread's next `VOP_LOCK` runs once it has the lock ([`set_lock_probe`]).
+    static LOCK_PROBE: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
     /// The block devices' `d_ioctl` of this thread (`None`: `ENOTTY`).
     static BDEV_IOCTL: core::cell::Cell<Option<BdevIoctl>> = const { core::cell::Cell::new(None) };
 }
@@ -322,6 +324,12 @@ pub type InactiveProbe = fn(Option<&Thread<TestGlue>>);
 /// Makes this thread's `VOP_INACTIVE`s call `f` first, until the next [`setup`].
 pub fn set_inactive_probe(f: Option<InactiveProbe>) {
     INACTIVE_PROBE.with(|c| c.set(f));
+}
+
+/// Makes this thread's next `VOP_LOCK` run `f` once it has the lock, before `vn_lock` or
+/// `vclean` goes on; until the next [`setup`].
+pub fn set_lock_probe(f: std::boxed::Box<dyn FnOnce()>) {
+    LOCK_PROBE.with(|c| *c.borrow_mut() = Some(f));
 }
 
 /// Gives this thread's block devices the `d_ioctl` `f` (vnd(4)'s `vndbdevsize` over a disk
@@ -802,9 +810,13 @@ pub static TEST_VOPS: TestVops = TestVops { _id: 1 };
 impl Vnops<TestGlue> for TestVops {
     fn lock(&self, vp: &'static Vnode<TestGlue>, flags: i32) -> Result<(), Errno> {
         match node_of(vp) {
-            Some(n) => n.lock.enter(rw_flags(flags)),
-            None => Ok(()),
+            Some(n) => n.lock.enter(rw_flags(flags))?,
+            None => return Ok(()),
         }
+        if let Some(f) = LOCK_PROBE.with(core::cell::RefCell::take) {
+            f();
+        }
+        Ok(())
     }
     fn unlock(&self, vp: &'static Vnode<TestGlue>) -> Result<(), Errno> {
         if let Some(n) = node_of(vp) {
@@ -1801,6 +1813,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
     INACTIVE_PROBE.with(|c| c.set(None));
+    LOCK_PROBE.with(core::cell::RefCell::take);
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
     let _ = register_devsw::<TestGlue>(&TEST_DEVSW);

@@ -1017,6 +1017,64 @@ mod tests {
         vn_fault_in(&w.p, &[past], UioRw::UIO_WRITE, usize::MAX);
     }
 
+    /// A fault on a file whose vnode is being recycled for good polls while that lasts and
+    /// then ends with the pager's error: the vnode is dead, the page gone (row 1063).
+    #[test]
+    fn a_fault_on_a_vnode_being_recycled_ends_with_it() {
+        use crate::proc::COPYFAULT_ARMED;
+        use crate::vm::map::uvm_map;
+        use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
+        use crate::vm::vnode::{uvn_attach, uvn_init};
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_SHARE, PROT_READ};
+
+        let w = on_stack(4347);
+        let _ = uvn_init();
+        let vm = VG_VM
+            .with(core::cell::Cell::get)
+            .expect("the address space");
+        let vp = testutil::mem_vnode(std::vec![7u8; PAGE_SIZE]);
+        hal::sync::klock::kernel_lock();
+        let obj = uvn_attach(vp, PROT_READ).expect("attached");
+        hal::sync::klock::kernel_unlock();
+        let mut va = 0x4a00_0000;
+        let flags = uvm_mapflag(
+            PROT_READ,
+            PROT_READ,
+            MAP_INHERIT_SHARE,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED,
+        );
+        uvm_map(
+            &vm.vm_map,
+            &mut va,
+            PAGE_SIZE,
+            Some(obj.clone()),
+            0,
+            0,
+            flags,
+        )
+        .expect("mapped");
+        let word = &w.p.p_copyfault;
+
+        // With a vnode lock held it does not poll at all.
+        vp.recycle(true);
+        word.set(COPYFAULT_ARMED);
+        assert_eq!(uvm_user_fault(&w.p, vm, va, PROT_READ), Err(Errno::EFAULT));
+        assert_eq!((word.get(), vp.recycle_waits()), (COPYFAULT_TRIPPED, 1));
+        word.set(COPYFAULT_OFF);
+
+        let end = std::thread::spawn(move || {
+            while vp.recycle_waits() < 4 {
+                std::thread::yield_now();
+            }
+            vp.fail_io(true); // the dead vnode's VOP_READ
+            vp.recycle(false);
+        });
+        assert_eq!(uvm_user_fault(&w.p, vm, va, PROT_READ), Err(Errno::EIO));
+        end.join().unwrap();
+        assert_eq!(obj.npages(), 0);
+    }
+
     /// A fault from user mode on a thread with no address space cannot be: `panic(9)`, not a
     /// fault answered `Ok` that the thread would take again for ever.
     #[test]

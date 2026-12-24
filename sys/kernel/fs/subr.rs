@@ -2237,7 +2237,7 @@ mod tests {
     use crate::fs::testfs::{
         self, B, C, INACTIVE, RECLAIM, ROOT, TEST_CONF, TEST_VOPS, TestGlue, UNLOCKS, setup_root,
     };
-    use crate::fs::vnode::{VBIOONSYNCLIST, VnodeKind};
+    use crate::fs::vnode::{LK_RETRY, VBIOONSYNCLIST, VnodeKind};
     use sysdefs::fs::mount::{MNT_UNMOUNT, VB_NOWAIT, VB_READ};
 
     type V = Vnode<TestGlue>;
@@ -2418,6 +2418,85 @@ mod tests {
         assert_eq!(vp.holdcnt(), 0);
         assert!(on_free(vp));
         assert!(!on_hold(vp));
+    }
+
+    /// Row 1063: `vn_lock` with `LK_NOWAIT` leaves at once, with `EBUSY` and without the lock,
+    /// a vnode that is being recycled, found so before the lock is asked for or once it is
+    /// had; `LK_RETRY` beside it does not go round. (The C's sleeps until it is over.)
+    #[test]
+    fn a_lock_that_may_not_wait_leaves_a_vnode_being_recycled() {
+        let (_g, mp) = setup_root();
+        let vp = testfs::vget_node(mp, C).unwrap();
+        let _ = vop_unlock(vp);
+        let recycled = move |on: bool| {
+            let mut g = VNODE_MTX.lock();
+            let vl = vp.vlock.get_mut(&mut g);
+            assert_eq!(vl.lflag & VXWANT, 0, "somebody sleeps");
+            vl.lflag = if on { VXLOCK } else { 0 };
+        };
+        for flags in [
+            LK_EXCLUSIVE | LK_NOWAIT,
+            LK_EXCLUSIVE | LK_NOWAIT | LK_RETRY,
+        ] {
+            recycled(true);
+            crate::testutil::forbid_sleep(true);
+            assert_eq!(vn_lock(vp, flags), Err(Errno::EBUSY));
+            recycled(false);
+
+            // The recycling starts while the lock is taken, and is over at a second look.
+            testfs::set_lock_probe(std::boxed::Box::new(move || recycled(true)));
+            let unlocks = UNLOCKS.load(Ordering::SeqCst);
+            assert_eq!(vn_lock(vp, flags), Err(Errno::EBUSY));
+            crate::testutil::forbid_sleep(false);
+            assert_eq!(UNLOCKS.load(Ordering::SeqCst), unlocks + 1, "one try");
+            assert_eq!(vop_islocked(vp), 0);
+            recycled(false);
+        }
+        assert_eq!(vp.vlock.get(&VNODE_MTX.lock()).lockcount, 0);
+        assert_eq!(vn_lock(vp, LK_EXCLUSIVE | LK_NOWAIT), Ok(()));
+        vput(vp);
+    }
+
+    /// Row 1063, whole: a fault's get of a page of a mapped file while the vnode is being
+    /// recycled answers `VM_PAGER_AGAIN` and leaves no busy page, so the recycling ends; then
+    /// the get is a pager error, the dead vnode's.
+    #[test]
+    fn a_get_of_a_vnode_being_recycled_does_not_hold_it_up() {
+        use crate::vm::object::ObjRef;
+        use crate::vm::pager::{PGO_SYNCIO, PageSlot, VM_PAGER_AGAIN, VM_PAGER_ERROR};
+        use sysdefs::vm::mman::PROT_READ;
+
+        fn get(obj: &ObjRef) -> i32 {
+            let mut pps = [PageSlot::Empty; 1];
+            let w = obj.lock().write();
+            obj.get_sync(w, 0, &mut pps, &mut 1, 0, PROT_READ, 0, PGO_SYNCIO)
+        }
+        let (_g, _p) = testfs::test_thread_cached(16 << 20, 64);
+        let mp = crate::fs::init::rootvnode::<TestGlue>()
+            .and_then(Vnode::mount)
+            .expect("the root's mount");
+        let _ = crate::vm::vnode::uvn_init();
+        let vp = testfs::vget_node(mp, C).unwrap();
+        testfs::set_contents(C, &[7; 100]);
+        let _ = vop_unlock(vp);
+        let obj = crate::vm::vnode::uvn_attach(vp, PROT_READ).expect("attached");
+        let other = obj.clone();
+        testfs::set_lock_probe(std::boxed::Box::new(move || {
+            // vclean has set VXLOCK and has the lock; the object is next.
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(get(&other)).unwrap());
+            // As a thread that sleeps for the page would, without the kernel lock.
+            let depth = hal::sync::klock::release_all();
+            let r = rx.recv_timeout(core::time::Duration::from_secs(10));
+            hal::sync::klock::acquire_count(depth);
+            assert_eq!(r, Ok(VM_PAGER_AGAIN), "it sleeps with its page busy");
+        }));
+        vgone(vp);
+        assert_eq!(vp.kind(), VnodeKind::Dead);
+        assert_eq!(obj.npages(), 0);
+        assert_eq!(get(&obj), VM_PAGER_ERROR, "no more to wait for");
+        assert_eq!(obj.npages(), 0);
+        obj.detach();
     }
 
     #[test]

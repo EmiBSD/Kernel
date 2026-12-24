@@ -746,7 +746,7 @@ pub struct MemVnode {
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
-    /// How many times a thread waited for that to be over.
+    /// How many times a thread waited for that to be over, or was refused the lock for it.
     recycle_waits: std::sync::atomic::AtomicU32,
     /// The lock itself, taken when `real` ([`lock_for_real`](Self::lock_for_real)).
     vlock: hal::sync::rwlock::RecursiveRwlock,
@@ -820,7 +820,8 @@ impl MemVnode {
         self.recycling.store(on, Ordering::SeqCst);
     }
 
-    /// How many times a thread has waited for the recycling's end ([`recycle`](Self::recycle)).
+    /// How many times a thread has waited for the recycling's end ([`recycle`](Self::recycle)),
+    /// or has been refused the lock because of it.
     pub fn recycle_waits(&self) -> u32 {
         self.recycle_waits.load(Ordering::SeqCst)
     }
@@ -922,6 +923,10 @@ impl VnodeOps for MemVnode {
     }
 
     fn lock(&'static self, flags: i32) -> Result<(), Errno> {
+        if flags & crate::vm::vnode::LK_NOWAIT != 0 && self.recycling.load(Ordering::SeqCst) {
+            self.recycle_waits.fetch_add(1, Ordering::SeqCst);
+            return Err(Errno::EBUSY);
+        }
         if flags & crate::vm::vnode::LK_NOWAIT != 0
             && self
                 .refuse
