@@ -20,7 +20,7 @@
 //! Boot glue: the kernel's entry from OpenBSD's boot(8) (efiboot, M14), ending in
 //! [`start_kernel`].
 //!
-//! The machine's entry code (`locore0.S` on both archs) calls `bootarg.rs`'s `bootarg_main`,
+//! The machine's entry code (`hal`'s `_start` on arm64) calls `bootarg.rs`'s `kernel_start`,
 //! which takes the [`BootInfo`] from `Machine::getbootinfo` (boot(8)'s `bootarg` list on
 //! amd64, efiboot's `/chosen` on arm64) and calls [`start_kernel`]: it sets `boothowto` and
 //! the boot DUID, lets the machine do its earliest setup (OpenBSD's `init_x86_64` /

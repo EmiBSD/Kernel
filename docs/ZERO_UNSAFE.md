@@ -29,6 +29,7 @@ flowchart TB
     L4["4 · hardware · QEMU amd64 / arm64, real machines"]
     L0 -->|"trap: svc, fault, interrupt"| L3
     L3 -->|"one link-time symbol, from hal's assembly"| LE
+    L3 -->|"kernel_start, once, from _start (decision 74)"| B
     LE -->|"a system call"| L1
     LE -->|"kernel::trap: fault, signal, the work before the return"| L2
     LE -->|"interrupt · the exit token"| L3
@@ -50,10 +51,12 @@ flowchart TB
     B -->|"primitives, until its users move"| C
 ```
 
-The arrows go down only, but for the first: a trap from userland enters `hal`'s vectors
+The arrows go down only, but for two. A trap from userland enters `hal`'s vectors
 (assembly) and `hal`'s four EL0 handlers `bl` one symbol of `entry`, resolved when the image
 is linked, which `hal` never stores (decision 56 as amended by decision 58, `docs/ENTRY.md`).
-From there `entry` -> `abi` -> `kernel` -> `hal` (decision 52). `entry` classifies and calls
+The other arrow up is the boot's: `hal`'s `_start` ends with a `bl` to `kernel_start`, the image's
+first function (decision 74), before which nothing can be registered.
+A trap goes on `entry` -> `abi` -> `kernel` -> `hal` (decision 52). `entry` classifies and calls
 down: `abi` for a system call, `kernel::trap` for a fault, a signal and the work before the
 return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave the kernel.
 `abi` registers nothing (`abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone;
@@ -93,7 +96,8 @@ call (decision 52: the `KernelApi` table of `hal::api`, needed while `abi` was a
 module, is gone, so a system call is a direct call where it was an indirect one). Only the
 image crate names `abi` and `entry` (`bsd` until N9, then the `kernel` + `abi` + `entry` + `hal` binary); `kernel`
 and `hal` never name `abi` or `entry`, and `kernel`, `abi` and `entry` never name `bsd`. Arrows up exist only as
-registrations made by `bsd`'s boot glue before `main()` (listed above) and the one link-time call.
+registrations made by `bsd`'s boot glue before `main()` (listed above) and the two link-time calls,
+`entry_user_trap` and `kernel_start`.
 
 
 | Crate | Path | `unsafe` | Holds |
@@ -140,8 +144,8 @@ and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -
   second `unsafe` item or a signature other than `hal`'s `UserTrapFn`, on a name of `abi`,
   `kernel` or `hal` outside its list, and on a catch-all arm that is not `trap.c`'s `default:`;
   `hal-check` H7 and H8 hold the other end: `Arrival` is named outside `hal` only in `entry` and
-  `kernel::trap`, and `hal`'s assembly names one symbol above it, `entry_user_trap` (`bsd`'s
-  `pmap_setttb` went at N9.10). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
+  `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and the
+  image's `kernel_start`, each only by `bl` (`bsd`'s `pmap_setttb` went at N9.10). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
 
 What it does not guarantee yet (`hal`'s known soundness gaps, one row each; a gap is safe
 code that could break a premise of `hal`'s `unsafe`, kept as a documented convention until a

@@ -253,9 +253,8 @@
 //!   size and attributes (break-before-make); `TTBR0_EL1` and its `TCR_EL1` fields go back
 //!   as they were after it. The identity table stays (since N7.2c c1 no application
 //!   processor switches through it: each comes up on the kernel's tables with `start_mmu` on
-//!   `locore0.S`'s identity map, `arch/arm64/start.rs`'s `AP_TTBR0`), as do the boot loader's
-//!   tables, which
-//!   nothing walks any more: under boot(8) `locore.S`'s `pagetable` pages in the kernel's
+//!   `start.S`'s identity map, `pagetable_l0_ttbr0`), as do `start.S`'s own tables, which
+//!   nothing walks any more: `start.S`'s `pagetable` pages in the kernel's
 //!   `.data` (the direct map's level-1 table among them, still in use; with Limine, removed
 //!   by decision 57, they had been bootloader-reclaimable pages). N3.1 8b: the
 //!   switch builds its `TTBR1_EL1` value itself (the kernel root, ASID 0, `CnP` clear) and

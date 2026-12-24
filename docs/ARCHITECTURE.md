@@ -72,7 +72,7 @@ whole LZ tree, legacy, deleted at N9; and `boot/`, the boot loaders, separate bi
 the zero-unsafe plan: `libsa/`, `efi/`, `loader/` (boot(8)), `arm64/` and `amd64/` (the efiboot crates, amd64's with
 its three libsa files; frozen, decision 44). Package names did not change but `boot`, now `loader`
 (`bsd`, `libsa`, `efi`, `efiboot-arm64`, `efiboot-amd64`), nor did any module path. `bsd/stand/` is not
-a loader: it is the kernel binary's own boot entry (`bsd`'s `mod stand`: boot(8)'s `bootarg_main` and `start_kernel`; `mod.rs` and `bootarg.rs`
+a loader: it is the kernel binary's own boot entry (`bsd`'s `mod stand`: `hal`'s `_start` calls its `kernel_start`, then `start_kernel`; `mod.rs` and `bootarg.rs`
 are all that is left), and `unsafe-report` counts it with `bsd` since decision 57, because it is
 compiled into the kernel image. `init/` stays at the root.
 
@@ -269,8 +269,9 @@ Three implementors:
 
 OpenBSD's `boot(8)` on every medium; on arm64 (the only arch built until N10, decision 44)
 QEMU -> EDK2 -> `BOOTAA64.EFI` (`sys/boot/arm64/efiboot`, OpenBSD's efiboot) -> `/bsd` read
-from the FFS root of the boot disk -> `locore0.S`'s `_start` (MMU on, an identity map, `x0` the
-end of the symbols, `x2` the device tree) -> `bootarg_main` in `sys/bsd/stand/bootarg.rs` ->
+from the FFS root of the boot disk -> `hal`'s `_start` (`sys/hal/arch/arm64/start.S`; MMU on, an
+identity map, `x0` the end of the symbols, `x2` the device tree) -> `kernel_start` in
+`sys/bsd/stand/bootarg.rs`, called by name (decision 74) ->
 `machine::BootInfo` (memory map, direct map offset, kernel load addresses, DTB/RSDP pointers,
 the UEFI system table and memory map (efiboot's `openbsd,uefi-*` properties), command line; it
 lives in `sys/bsd/machine/bootinfo.rs` so the machine traits can name it), filled by
@@ -300,7 +301,7 @@ halts.
 What efiboot guarantees at entry is the C's contract (`reference/openbsd-src/sys/arch/arm64/stand/efiboot/exec_arm64.c`):
 the kernel loaded into a 64 MB block, the MMU on with an identity map, interrupts masked, the
 device tree and the EFI memory map in loader data. The kernel builds its own direct map and
-trap vectors (`locore0.S`, then `hal`'s pmap bootstrap) before reclaiming loader memory.
+trap vectors (`hal`'s `start.S`, then its pmap bootstrap) before reclaiming loader memory.
 
 Where a boot died, before the console can say it (N9.10): from `drop_to_el1` until its landing a
 CPU's exceptions go to `early_vectors` (`sys/hal/arch/arm64/start.S`), which stop it there, under
@@ -1206,18 +1207,18 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `hal`'s pmap adopts) and gives it physical addresses from 0 (`AT()`): efiboot's
   `LOADADDR` keeps the low 39 bits of an address and adds its 64 MB block's
   (`efi_loadaddr`), which puts the image at the block's start. The ELF entry is
-  `__start_phys`, the offset of `locore0.S`'s `_start` in the image, because `e_entry` goes
-  through `LOADADDR` too; `_start` is first in `.text` (`.text.locore0`), so efiboot's
-  cache clean from the entry to the end of the symbols covers the whole image. `locore0.S`
-  zeroes `__bss_start`..`_end`, and `locore.S`'s `esym` starts at `end`.
-- `sys/arch/arm64/arm64/locore0.S` (with the boot half of `locore.S`: `drop_to_el1`,
-  `get_virt_delta`, `start_mmu`, the page tables, `initstack`): efiboot enters with the MMU
+  `__start_phys`, the offset of `start.S`'s `_start` in the image, because `e_entry` goes
+  through `LOADADDR` too; `_start` is first in `.text` (`.text.locore0`, asserted), so efiboot's
+  cache clean from the entry to the end of the symbols covers the whole image. `start.S`
+  zeroes `__bss_start`..`_end`, and its `esym` starts at `end`.
+- `sys/hal/arch/arm64/start.S` (`locore0.S` with the boot half of `locore.S`: `drop_to_el1`,
+  `get_virt_delta`, `start_mmu`, the page tables, `initstack`; `hal`'s since N9.10): efiboot enters with the MMU
   on and an identity map, `x0` its end of the symbols, `x2` the device tree. `_start` drops
   to EL1, turns the MMU off and builds the kernel's own tables: a
   four-level `TTBR1_EL1` (`T1SZ` 16) with the 64 MB block at the link address by 2 MB
   blocks and a direct map at `0xffff000000000000` by 1 GB blocks, and an
   identity map of the block in `TTBR0_EL1`; `MAIR_EL1` in this kernel's layout
-  (`include/pte.rs`); then it jumps high, zeroes the BSS and calls `bootarg_main` on a
+  (`include/pte.rs`); then it jumps high, zeroes the BSS and calls `kernel_start` on a
   64 KiB stack with the `arm64_bootparams` (`include/bootconfig.rs`).
 - `Cpu::getbootinfo` (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`) reads
   `bootargs`, `openbsd,boothowto`, `openbsd,bootduid`, `openbsd,bootmac`, the softraid boot
@@ -1231,7 +1232,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `hal::cpu::start` (psci(4)'s `CPU_ON` conduit and id, `hvc` on QEMU, or the spin table) at
   `hal`'s `start.S` entry, with the physical address of `hal`'s record of the processor (its
   core, the kernel's `TTBR1_EL1`, its stack) as context, as the C passes the `cpu_info`'s:
-  the entry brings the MMU up with `start_mmu` on `locore0.S`'s identity map, installs the
+  the entry brings the MMU up with `start_mmu` on `start.S`'s identity map, installs the
   core in `TPIDR_EL1`, moves onto the stack `cpu_attach` allocated and lands in `cpu.rs`'s
   `cpu_hatch_secondary`, which runs `cpu_init_secondary`. The boot protocol's `BootMp` only
   counts the processors for the banner (`bsd: N processors`).

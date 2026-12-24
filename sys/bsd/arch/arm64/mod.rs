@@ -67,15 +67,15 @@ impl Cpu for Machine {
     const MAXCPUS: u32 = include::cpu::MAXCPUS;
 
     unsafe fn early_init(boot: &BootInfo) -> Result<(), &'static str> {
-        // SAFETY: forwarded; `bootarg_main` calls this once with the machine as `locore0.S`
+        // SAFETY: forwarded; `kernel_start` calls this once with the machine as `_start`
         // left it.
         unsafe { arm64::machdep::initarm(boot) }
     }
 
-    /// arm64's entry from efiboot: `locore0.S`'s `_start` passes its `arm64_bootparams`
+    /// arm64's entry from efiboot: `hal`'s `_start` passes its `arm64_bootparams`
     /// (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`).
     unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
-        // SAFETY: forwarded; `bootarg_main` calls this once with locore0.S's parameters.
+        // SAFETY: forwarded; `kernel_start` calls this once with `_start`'s parameters.
         unsafe { arm64::machdep::getbootinfo(arg) }
     }
 

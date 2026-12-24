@@ -46,9 +46,9 @@
 //! - H8 (`hal-check`, R1 and R3): each `handle_el0_*` of `hal`'s `exception.S` holds exactly one
 //!   `bl entry_user_trap`; no `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0`,
 //!   `arm_cpu_fiq_el0` function and no `do_ast` macro under `sys/hal/`; the symbol appears under
-//!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; it is the only
-//!   external symbol `hal`'s assembly references (`HAL_EXTERNALS`; `bsd`'s `pmap_setttb` went
-//!   at N9.10).
+//!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; it is one of
+//!   the two external symbols `hal`'s assembly references (`HAL_EXTERNALS`), with the image's
+//!   `kernel_start`, which `_start` calls (N9.10, decision 74), each only by `bl`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -66,8 +66,10 @@ const IMAGE_MANIFEST: &str = "sys/bsd/Cargo.toml";
 const IMAGE_MAIN: &str = "sys/bsd/main.rs";
 /// The one symbol `hal`'s assembly calls.
 const SYMBOL: &str = "entry_user_trap";
-/// The symbols above `hal` its assembly may name.
-pub const HAL_EXTERNALS: [&str; 1] = [SYMBOL];
+/// The image's first function, which `hal`'s `_start` calls (decision 74).
+const START_SYMBOL: &str = "kernel_start";
+/// The symbols above `hal` its assembly may name: two for good, each only as a `bl` operand.
+pub const HAL_EXTERNALS: [&str; 2] = [SYMBOL, START_SYMBOL];
 /// The dependencies `entry` may have.
 const ENTRY_DEPS: [&str; 4] = ["abi", "hal", "kernel", "sysdefs"];
 /// The paths of `hal` `entry` may name (E5): types and the exception classes (`EXCP_`).
@@ -979,6 +981,13 @@ fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut 
                 format!("H8: `{SYMBOL}` is not a `bl` operand here (never adr, adrp, ldr or data)"),
             ));
         }
+        if ws.contains(&START_SYMBOL) && op != "bl" {
+            out.push(finding(
+                path,
+                n,
+                format!("H8: `{START_SYMBOL}` is not a `bl` operand here"),
+            ));
+        }
         if handler.is_some() && (op == "blr" || op == "bl" && ws.get(1) != Some(&SYMBOL)) {
             out.push(finding(
                 path,
@@ -1355,6 +1364,12 @@ mod tests {
         });
         fails("H8", |t| {
             edit_s(t, "\tbl\thal_user_return\n", "\tbl\tpmap_setttb\n")
+        });
+        fails("H8", |t| {
+            t.insert(
+                "sys/hal/arch/arm64/start.S".into(),
+                "_start:\n\tadrp\tx0, kernel_start\n".into(),
+            );
         });
         fails("H8", |t| {
             edit_s(

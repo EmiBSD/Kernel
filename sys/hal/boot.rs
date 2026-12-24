@@ -58,6 +58,11 @@ pub enum Zone {
     ApGo = b'e',
 }
 
+/// Where the machine's entry puts the direct map of physical memory, which the boot glue extends
+/// to the rest of RAM before the pmap takes it.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub const DIRECT_BASE: usize = crate::arch::current::start::DIRECT_BASE;
+
 /// The status the emulator ends with when a CPU takes an exception before its landing
 /// (`start.S`'s `early_trap`, feature `qemu`): not one of `hal::cpu::qemu::ExitStatus`'s, so
 /// that a smoke tells it from a panic.

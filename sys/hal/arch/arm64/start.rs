@@ -34,14 +34,28 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! arm64's start of a secondary CPU, `hal::cpu::start`'s machine half: the MMU bring-up of
-//! `locore.S` (`drop_to_el1`, `start_mmu`), the CPU's entry for PSCI `CPU_ON` and for a spin
-//! table (`start.S`), the record the entry reads, the firmware call and the landing.
+//! arm64's start of every CPU: the kernel's entry from boot(8) (`locore0.S`), the MMU bring-up
+//! of `locore.S` (`drop_to_el1`, `start_mmu`), and `hal::cpu::start`'s machine half, a
+//! secondary CPU's entry for PSCI `CPU_ON` and for a spin table, all in `start.S`; the record
+//! that entry reads, the firmware call and the landing.
 //!
 //! Upstream: sys/arch/arm64/arm64/cpu.c @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/arm64/locore.S @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/arm64/locore0.S @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/cpu.rs@e8249449d905
 //! LZ: sys/arch/arm64/arm64/locore.rs@e8249449d905
+//! LZ: sys/arch/arm64/arm64/locore0.rs@e8249449d905
+//!
+//! **The boot CPU's way.** efiboot loads the kernel into a 64 MB block at a 2 MB boundary (its
+//! `LOADADDR` puts physical address `p_paddr` at `efi_loadaddr + p_paddr`; `kernel.ld` links
+//! the image with physical addresses from 0) and jumps to `_start` with the MMU on and an
+//! identity map, `x0` the end of the loaded symbols, `x1` 0 and `x2` the flattened device tree
+//! (its `exec.c`). `_start` drops to EL1, turns the MMU off, finds where it runs
+//! (`get_virt_delta`), stores `esym`, builds the bootstrap page tables, turns the MMU on with
+//! them, jumps to the kernel's virtual addresses, sets up the boot stack (`initstack`), zeroes
+//! the BSS, builds the `arm64_bootparams` on the stack and calls `kernel_start`, the image's
+//! first function: the one name above `hal` in this crate's assembly beside `entry`'s
+//! (`cargo xtask hal-check`, H8), since nothing can be registered before `_start` runs.
 //!
 //! **The entry's premise.** A CPU reaches `hal_ap_entry` only from the firmware's `CPU_ON`
 //! that [`start`] made, with the physical address of its [`ApRecord`] as the context, or
@@ -52,17 +66,36 @@
 //! never installed, and nothing is started from a CPU with no installed core), from a registered
 //! `&'static CpuCore`, an owned wired stack and
 //! the kernel's `TTBR1_EL1`, and cleaned to memory before the start, so the entry reads them
-//! with the MMU off. It enables the MMU on the boot CPU's identity table (which `start_mmu`
-//! kept in [`AP_TTBR0`] at boot) and the record's `TTBR1_EL1`, takes the spin table's record
+//! with the MMU off. It enables the MMU on the boot CPU's identity table (`pagetable_l0_ttbr0`,
+//! which nothing changes after boot) and the record's `TTBR1_EL1`, takes the spin table's record
 //! by an exclusive pair (only the CPU the record names, only once), writes `TPIDR_EL1` with
 //! the record's core (`hal::cpu::curcpu`'s premise, `arch/arm64/cpu.rs`), moves onto the
 //! record's stack and branches to [`hal_ap_landing`] at its virtual address, which finds the
 //! core in the registry again before anything reads it and calls the caller's `main`.
 //!
 //! ## Deviations
-//! - Not in the C: the identity table's root is the word [`AP_TTBR0`], which `start_mmu`
-//!   stores once the MMU is on (the C's entry reads `pagetable_l0_ttbr0` and subtracts the
-//!   offset `get_virt_delta` computed); the value is the same.
+//! - The bootstrap tables: `TTBR1_EL1` is walked in four levels (`TCR_EL1.T1SZ` 16, where the
+//!   C's 39-bit kernel has three), so `create_pagetables` adds a level-0 table for it, and maps
+//!   beside the kernel's 64 MB block a direct map at [`DIRECT_BASE`] by 1 GB blocks
+//!   (`build_l1_block_pagetable`, not in the C): the gigabytes of the kernel and of the device
+//!   tree; the boot glue adds those of the rest of RAM before `hal`'s pmap adopts the tables
+//!   (docs/ARCHITECTURE.md, "The kernel's boot(8) entry (arm64)"). The kernel is linked at
+//!   `0xffffffff80000000` (not `KERNBASE`), so its block is found from that address; all 32
+//!   2 MB entries of the block are mapped (the C maps 31).
+//! - The kernel's 2 MB blocks are global (`x14`, a new argument of
+//!   `build_l2_block_pagetable`): the C's are `ATTR_nG` because `pmap_bootstrap` replaces
+//!   them, while here they stay. The identity map in `TTBR0_EL1` keeps `ATTR_nG`.
+//! - `_start` lives in `.text.locore0`, which `kernel.ld` puts first in the image (and asserts):
+//!   the C's `_start` is first because `locore0.o` is linked first. efiboot cleans the data
+//!   cache from the entry point to the end of the symbols, so the whole image must follow it.
+//! - `_start` masks the interrupts first (`msr daifset`): the firmware may leave them unmasked
+//!   after `ExitBootServices`, and the kernel expects them masked until it unmasks them itself.
+//! - No proc0 trapframe is carved off the boot stack: proc0's u-area is a static of the kernel's.
+//!   `initstack` is 64 KiB (`USPACE` in C). `kern_l1pt` is passed as the level-0 table's
+//!   physical address (the C converts it with the delta of the wrong sign; nothing reads it).
+//!   `esym` is aligned (`global_asm!` shares `.data` with the Rust objects). The C ends with
+//!   `bl initarm; bl main`; here `kernel_start` runs both. `abort`, which nothing names, is
+//!   not here.
 //! - Stricter than the C: the spin table's record is taken by the CPU it names (its
 //!   `MPIDR_EL1` affinity against the record's: `include/armreg.rs`'s `mpidr_names`, whose
 //!   table test the landing's Rust check uses and `start.S`'s `and`/`cmp` mirror) and only
@@ -84,8 +117,8 @@
 //!   and `start` writes the entry through it; no smoke reaches it (QEMU's `virt` is PSCI).
 //! - Not in the C: the entry sets `SPSel` and traps FP and SVE (what `fpu_drop` leaves and
 //!   `initarm` does on the boot CPU), as LZ's `cpu_hatch_entry` did.
-//! - No `RETGUARD` (no retguard) and no `CODEPATCH` around `start_mmu`'s repeated `tlbi`
-//!   (no codepatch): the repeat runs on every CPU, as the C's text before any CPU has
+//! - No `RETGUARD` (no retguard), no `.codepatch` sections and no `CODEPATCH` around
+//!   `start_mmu`'s repeated `tlbi` (no codepatch): the repeat runs on every CPU, as the C's text before any CPU has
 //!   identified (N7.2c c0); `start_mmu` runs once per CPU, before its identification.
 //! - `mair` is this kernel's layout (`include/pte.rs`, deviations: 0 write-back, 1
 //!   Device-nGnRE, 2 Device-nGnRnE, 3 non-cacheable, 4 write-through), and `tcr` has `T1SZ`
@@ -122,10 +155,14 @@
 //!   virtual address and kept `TTBR1_EL1` in a global, a deviation it listed).
 //! - U32 (the user, 2026-11-28): `drop_to_el1` (with `hyp_vectors`), `start_mmu` and its
 //!   `mair`/`tcr`/`sctlr_set`/`sctlr_clear` words moved here from `bsd`'s `locore.S` with
-//!   the entry; `bsd`'s `locore0.S` calls them downward. `get_virt_delta` stays `bsd`'s: it
-//!   names `bsd`'s `_start`, and the entry no longer needs the virtual offset (the identity
-//!   table's address is kept physical). `switch_mmu_kernel`, dead since `hal`'s
+//!   the secondary CPUs' entry; `switch_mmu_kernel`, dead since `hal`'s
 //!   `hal_switch_mmu_kernel` (N3.1), is gone.
+//! - N9.10: `_start` with the rest of `locore0.S`, `get_virt_delta`, `esym`, the boot page
+//!   tables and `initstack` moved here from `bsd`, with the link script (`kernel.ld`), so every
+//!   label the boot needs is `hal`'s own and one unit holds them all. The secondary CPUs' entry
+//!   takes the identity table by its label again, as the C, by `adrp` with the MMU off (a
+//!   physical address: no offset to subtract), where a word in `.data` (`AP_TTBR0`) that
+//!   `start_mmu` stored stood in for it.
 
 use core::arch::{asm, global_asm};
 use core::mem::offset_of;
@@ -141,7 +178,12 @@ use super::include::armreg::{
     SCTLR_UCI, SCTLR_UCT, SCTLR_UMA, SCTLR_WXN, SCTLR_nTWE, SCTLR_nTWI, TCR_AS, TCR_CACHE_ATTRS,
     TCR_SMP_ATTRS, TCR_TG0_4K, TCR_TG1_4K, mpidr_names, tcr_t0sz, tcr_t1sz,
 };
-use super::include::pte::{MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT, mair_attr};
+use super::include::param::{PAGE_SHIFT, PAGE_SIZE};
+use super::include::pte::{
+    ATTR_AF, ATTR_PXN, ATTR_UXN, ATTR_nG, L0_SHIFT, L0_TABLE, L1_BLOCK, L1_SHIFT, L1_TABLE,
+    L2_BLOCK, L2_SHIFT, Ln_ADDR_MASK, MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT,
+    PTE_ATTR_WB, SH_INNER, attr_sh, mair_attr,
+};
 use super::pmap::backend::kernel_ttbr1;
 use super::pmap::cpufunc::cpu_dcache_wb_range;
 use super::qemu::{ADP_STOPPED_APPLICATION_EXIT, SYS_EXIT, SYS_WRITEC};
@@ -187,6 +229,13 @@ const SCTLR_CLEAR: u64 = SCTLR_EE
     | SCTLR_A
     | SCTLR_RES0;
 
+/// Where `start.S` puts the direct map of physical memory: level-0 slot 0 of `TTBR1_EL1`, below
+/// `VM_MIN_KERNEL_ADDRESS` and the kernel image.
+pub(crate) const DIRECT_BASE: usize = 0xffff_0000_0000_0000;
+
+/// `initstack`'s size: 64 KiB (`USPACE` in C).
+const INITSTACK_SIZE: usize = 64 * 1024;
+
 /// The least stack a secondary CPU starts on: `USPACE`, the C's `km_alloc(USPACE, ..)`.
 pub(crate) const STACK_MIN: usize = super::switch::USPACE;
 
@@ -218,14 +267,6 @@ impl ApRecord {
 
 /// The records, by CPU number.
 static AP_RECORDS: [ApRecord; MAXCPUS] = [const { ApRecord::new() }; MAXCPUS];
-
-/// `AP_TTBR0` before `start_mmu` stored the identity table: not 0, so that the word is
-/// initialised data (`.data`), not the BSS, which `locore0.S` clears after the store.
-const TTBR0_UNSET: u64 = u64::MAX;
-
-/// The boot CPU's identity table (`pagetable_l0_ttbr0`'s physical address), stored by
-/// `start_mmu` at the boot CPU's first call, read by the entry with the MMU off.
-static AP_TTBR0: AtomicU64 = AtomicU64::new(TTBR0_UNSET);
 
 /// The spin table's pending record (the C's `cpu_hatch_ci`): the physical address of the
 /// record the next released CPU takes, 0 when none waits. Written by [`start`], taken (set
@@ -264,7 +305,6 @@ global_asm!(
     REC_CORE = const offset_of!(ApRecord, core),
     REC_STACK = const offset_of!(ApRecord, stack),
     REC_HWID = const offset_of!(ApRecord, hwid),
-    AP_TTBR0 = sym AP_TTBR0,
     AP_PENDING = sym AP_PENDING,
     AP_LANDING = sym hal_ap_landing,
     QEMU = const cfg!(feature = "qemu") as u32,
@@ -275,6 +315,24 @@ global_asm!(
     EARLY_TRAP_STATUS = const crate::boot::EARLY_TRAP_STATUS,
     BOOT_DIE = sym BOOT_DIE,
     DIE_SLOT = const crate::boot::DIE_SLOT,
+    SCTLR_M = const SCTLR_M,
+    DIRECT_BASE = const DIRECT_BASE,
+    NORMAL_MEM = const PTE_ATTR_WB,
+    PAGE_SIZE = const PAGE_SIZE,
+    PAGE_SHIFT = const PAGE_SHIFT,
+    ATTR_NG = const ATTR_nG,
+    ATTR_AF_SH_INNER = const ATTR_AF | attr_sh(SH_INNER),
+    ATTR_UXN = const ATTR_UXN,
+    ATTR_XN = const ATTR_UXN | ATTR_PXN,
+    L0_SHIFT = const L0_SHIFT,
+    L1_SHIFT = const L1_SHIFT,
+    L2_SHIFT = const L2_SHIFT,
+    LN_ADDR_MASK = const Ln_ADDR_MASK,
+    L0_TABLE = const L0_TABLE,
+    L1_TABLE = const L1_TABLE,
+    L1_BLOCK = const L1_BLOCK,
+    L2_BLOCK = const L2_BLOCK,
+    INITSTACK_SIZE = const INITSTACK_SIZE,
 );
 
 // SAFETY: the declarations name the two entries of `start.S` (this crate's `global_asm!`
@@ -301,7 +359,7 @@ fn kernel_pa(va: usize) -> Result<u64, StartError> {
 /// `cpu_start_secondary`'s machine half for CPU `n` (`hal::cpu::start` checked the method,
 /// the core and the stack, and holds the core's claim): every address the start needs is
 /// found first (a failure leaves the record as it was), then `n`'s record is filled and
-/// written back to memory with the identity table's word, and the CPU is started at
+/// written back to memory, and the CPU is started at
 /// `hal_ap_entry` by PSCI `CPU_ON` or at `hal_ap_entry_spin` through the spin table's
 /// release address. The firmware's status is the result (0 for a spin table's release),
 /// which `hal::cpu::start` reads.
@@ -313,7 +371,7 @@ pub(crate) fn start(
     stack_top: usize,
 ) -> Result<i32, StartError> {
     let ttbr1 = kernel_ttbr1();
-    if ttbr1 == 0 || AP_TTBR0.load(Ordering::Relaxed) == TTBR0_UNSET {
+    if ttbr1 == 0 {
         return Err(StartError::NotMapped);
     }
     let rec = &AP_RECORDS[n];
@@ -329,7 +387,6 @@ pub(crate) fn start(
     rec.hwid.store(hwid & MPIDR_AFF, Ordering::Release);
     // The entry reads these with its MMU and caches off (`cpu_dcache_wb_range(ci, sizeof(*ci))`).
     cpu_dcache_wb_range(rec_va, size_of::<ApRecord>());
-    cpu_dcache_wb_range(ptr::from_ref(&AP_TTBR0).addr(), size_of::<u64>());
     match *how {
         StartMethod::Psci { conduit, cpu_on } => {
             // `psci_cpu_on(ci->ci_mpidr, start_pa, ci_pa)`: the one call with an entry point

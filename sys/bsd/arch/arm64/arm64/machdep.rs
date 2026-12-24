@@ -56,7 +56,7 @@
 //!   drivers and `blink_led_register` are not ported) the C returns from it at once.
 //!   `lid_action` is the kernel's (`kernel::base::sysctl::LID_ACTION`, N7.12b), read by
 //!   gpiokeys(4); aplsmc(4), its other reader in the C, is not ported.
-//! - `locore0.S` (boot(8)'s entry; Limine did it until its removal, 2026-11-26) has set up
+//! - `start.S` (boot(8)'s entry; Limine did it until its removal, 2026-11-26) has set up
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory, which nothing
 //!   touches before `pmap_bootstrap`: from it on `bus_space` maps devices in the kernel half
@@ -64,7 +64,7 @@
 //!   `initarm` installed a 1 GiB identity block of Device-nGnRnE memory in `TTBR0_EL1` for
 //!   `bus_space` before `pmap_init`; it went in N7.9ac0, when its last user, the frame
 //!   buffer's early console (`simplefb_init_cons`, when `stdout-path` names it), moved to the
-//!   kernel half (`bus_space.rs`, redesign), and `TTBR0_EL1` keeps `locore0.S`'s identity
+//!   kernel half (`bus_space.rs`, redesign), and `TTBR0_EL1` keeps `start.S`'s identity
 //!   table until `pmap_init` gives the lower half to user space. The PL011 maps there since
 //!   N7.3c: `consinit` runs where the C runs it, right after
 //!   `pmap_bootstrap`, and the kernel's pluart(4) maps the console in the kernel half; before
@@ -74,7 +74,7 @@
 //! - The physical memory handed to `uvm` is `BootInfo`'s usable regions (`getbootinfo`,
 //!   below), which already exclude the kernel, the device tree and the boot loader's own
 //!   data: `initarm`'s `pmap_avail_fixup` and `pmap_physload_avail` have nothing left to do,
-//!   and the direct map `pmap` uses is `locore0.S`'s (`hal::vm::pmap`'s arm64 backend,
+//!   and the direct map `pmap` uses is `start.S`'s (`hal::vm::pmap`'s arm64 backend,
 //!   deviations). The memory is loaded before
 //!   `pmap_bootstrap` (after it in the C) because `pmap_bootstrap` steals its tables from
 //!   `vm_physmem[]`.
@@ -97,11 +97,11 @@
 //! - The bootargs parsing (`-a -c -d -s`) is `BootInfo::boothowto` in `sys/machine/bootinfo.rs`,
 //!   shared with amd64 (Limine's command line served both architectures; arm64's is
 //!   `/chosen`'s `bootargs` since its removal).
-//! - boot(8)'s entry (M14, `locore0.rs`): `getbootinfo` is the half of `initarm` that reads
+//! - boot(8)'s entry (M14, `hal`'s `start.S`): `getbootinfo` is the half of `initarm` that reads
 //!   efiboot's `/chosen` and the memory (`collect_kernel_args`, `process_kernel_args`,
 //!   `memreg_add`, `memreg_remove`, the EFI memory map walk, `/reserved-memory`, the 64 MB
 //!   block), into the `BootInfo` the rest of `initarm` takes from either entry. The device
-//!   tree and the EFI memory map are read in place through `locore0.S`'s direct map (efiboot
+//!   tree and the EFI memory map are read in place through `start.S`'s direct map (efiboot
 //!   leaves them in loader data, which is never given to uvm) instead of being mapped at the
 //!   first free KVA and copied to stolen pages; the direct map gains the gigabytes of RAM
 //!   there (`bootarg_direct_map`, not in the C; memory it cannot reach, past 512 GB, is
@@ -182,7 +182,6 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::autoconf::BOOTMAC;
-use crate::arch::arm64::arm64::locore0::DIRECT_BASE;
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
 use crate::arch::arm64::include::bootconfig::Arm64Bootparams;
 use crate::arch::arm64::include::cpu::{
@@ -220,6 +219,7 @@ use crate::sys::sysctl::SysctlBoundedArgs;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Paddr, Psize, Vaddr};
 use crate::unported;
+use hal::boot::DIRECT_BASE;
 use hal::mem::explicit_bzero;
 use hal::mem::fdtblob;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
@@ -351,7 +351,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     let _ =
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
 
-    // The device tree efiboot hands over through `locore0.S` (the C's `config`).
+    // The device tree efiboot hands over through `start.S` (the C's `config`).
     if fdt_init_at(boot.dtb.map_or(ptr::null(), |p| p.as_ptr())) == 0 {
         return Err("initarm: corrupt FDT");
     }
@@ -544,9 +544,9 @@ static BOOTARGS: StaticCell<[u8; 256]> = StaticCell::new([0; 256]);
 static BOOT_DMA_CONSTRAINT: StaticCell<Option<(u64, u64)>> = StaticCell::new(None);
 
 unsafe extern "C" {
-    /// `_start` (`locore0.S`): the first instruction of the kernel image.
+    /// `_start` (`start.S`): the first instruction of the kernel image.
     static _start: [u8; 0];
-    /// `esym` (`locore.S`): the end of the symbols boot(8) loaded, a virtual address.
+    /// `esym` (`start.S`): the end of the symbols boot(8) loaded, a virtual address.
     static esym: u64;
     /// `_end` (`conf/kernel.ld`): the end of the image's BSS.
     static _end: [u8; 0];
@@ -564,18 +564,18 @@ unsafe extern "C" {
 }
 
 /// boot(8)'s entry (`Cpu::getbootinfo`): the half of `initarm` that reads what efiboot
-/// passed, the `arm64_bootparams` `locore0.S` built (`arg`) and the device tree's `/chosen`
+/// passed, the `arm64_bootparams` `start.S` built (`arg`) and the device tree's `/chosen`
 /// (`bootargs`, `openbsd,boothowto`, `openbsd,bootduid`, `openbsd,bootmac`, the softraid
 /// boot volume and key, the UEFI memory map and system table, `openbsd,dma-constraint`),
 /// and the physical memory: the EFI memory map's conventional and boot services memory (the
 /// device tree's `/memory` without one), less `/reserved-memory`'s `no-map` regions and
 /// the kernel's 64 MB block, whose part after the kernel and its symbols is usable too
-/// (`pmap_physload_avail` in C). The direct map `locore0.S` began covers that memory
+/// (`pmap_physload_avail` in C). The direct map `start.S` began covers that memory
 /// afterwards (see the module's deviations).
 ///
 /// # Safety
 ///
-/// Once, on the boot CPU, from `bootarg_main` with the pointer `locore0.S` passed, before
+/// Once, on the boot CPU, from `kernel_start` with the pointer `start.S` passed, before
 /// anything else.
 pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     // locore.S points VBAR_EL1 at exception_vectors before initarm, and initarm sets
@@ -606,7 +606,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         crate::kern::subr_prf::panic(format_args!("boot-die z3"));
     }
 
-    // SAFETY: locore0.S built the parameters on the boot stack, below the caller's frame.
+    // SAFETY: start.S built the parameters on the boot stack, below the caller's frame.
     let abp = unsafe { &*(arg as *const Arm64Bootparams) };
     let kernbase = ptr::addr_of!(_start) as usize & !PAGE_MASK;
     let kvo = abp.kern_delta as usize;
@@ -822,8 +822,8 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         },
     );
 
-    // The block: the kernel, its symbols and locore0.S's tables, then free memory.
-    // SAFETY: `esym` is locore.S's word, written by locore0.S before any Rust ran.
+    // The block: the kernel, its symbols and start.S's tables, then free memory.
+    // SAFETY: `esym` is start.S's word, written by `_start` before any Rust ran.
     let esym_va = unsafe { ptr::addr_of!(esym).read() } as usize;
     let image_end = esym_va.max(ptr::addr_of!(_end) as usize);
     let kernel_end = round_page(image_end)
@@ -914,8 +914,8 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     })
 }
 
-/// Not in the C: maps the gigabytes of `[start, end)` in `locore0.S`'s direct map (1 GB
-/// blocks of write-back memory, as `locore0.S` maps the kernel's and the device tree's) where
+/// Not in the C: maps the gigabytes of `[start, end)` in `start.S`'s direct map (1 GB
+/// blocks of write-back memory, as `start.S` maps the kernel's and the device tree's) where
 /// they are not mapped yet. False when part of the range is beyond the 512 GB its one table
 /// covers.
 ///
@@ -924,7 +924,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
 /// The boot CPU alone, during boot(8)'s entry: nothing else writes the table.
 unsafe fn bootarg_direct_map(start: u64, end: u64) -> bool {
     let table: usize;
-    // SAFETY: computes the address of locore.S's `pagetable_l1_direct`, no memory access.
+    // SAFETY: computes the address of start.S's `pagetable_l1_direct`, no memory access.
     unsafe {
         asm!(
             "adrp {t}, pagetable_l1_direct",

@@ -33,8 +33,6 @@ pub mod db_interface;
 pub mod db_trace;
 pub mod fpu;
 pub mod intr;
-pub mod locore;
-pub mod locore0;
 pub mod machdep;
 pub mod mem;
 pub mod vm_machdep;
