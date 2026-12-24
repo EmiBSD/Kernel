@@ -745,3 +745,4 @@ metadata:
 - A TCP window kept open "a little" needs three segments: after the window scale's rounding the peer sends two, and two read are what `tcp_output` announces at once; with two the drain stops without a timer (mutant 26 of N9.PRE.5).
 - TCP's receive window is never taken back: a limit on what is taken leaves `rcv_wnd` as the C computes it and drops the payload alone, after the ACK's processing (before it, a segment of length 0 counts as a duplicate ACK). Two ends that both refuse and answer never fall silent. (N9.PRE.5)
 - `tcp_input`'s dodata reads the FIN again from `th.th_flags`: clearing it in `tiflags` alone is not enough. (N9.PRE.5)
+- A record of the ABI in `sysdefs` cannot show its own bytes (no `unsafe`, no `hal`): size, offsets and the header are tested there, the literal bytes in the crate that copies it out, through `as_bytes`; run the literals against the old encoder first, then remove it (N9.0.1).
