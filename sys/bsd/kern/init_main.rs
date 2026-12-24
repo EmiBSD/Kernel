@@ -501,7 +501,7 @@ pub fn main() -> ! {
     // Enable per-CPU data.
     mbcpuinit();
     crate::kern::kern_event::kqueue_init_percpu();
-    let _ = unported!("pmap_init_percpu");
+    hal::vm::pmap::init_percpu();
     kernel::vm::init::uvm_init_percpu();
     kernel::dev::evcount::evcount_init_percpu();
 

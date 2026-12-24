@@ -141,8 +141,8 @@
 //!   range directly for the current process, through `zero_page` otherwise), and skips a
 //!   frame that is not a managed page (a device page mapped into a traced process): it may lie
 //!   outside the direct map, and device memory is not instruction-cached.
-//! - `pool_setlowat` (the pteds' 20, the pmaps' 2) is not called, as in LZ: the pool bridge has
-//!   no low-water mark (`hal::mem::pool`).
+//! - `pmap_init_percpu` gives the pteds' pool its per-CPU caches; the vp tables' pool, the C's
+//!   other one there, does not exist here (the tables come from the page provider).
 //! - `pmap_copy_page`'s `splbio` (the buffer flipper's interrupt-context use) is not needed:
 //!   the copy maps nothing.
 //! - `pmap_remove` and `pmap_protect` step over an absent level-1 or level-2 table (and a
@@ -1868,6 +1868,7 @@ impl PmapBackend for Backend {
     const POOL_WCHAN: &'static str = "pmap";
     const POOL_IPL: i32 = IPL_NONE;
     const POOL_FLAGS: i32 = 0;
+    const POOL_LOWAT: u32 = 2;
 
     fn kernel() -> &'static Pmap {
         &KERNEL_PMAP
@@ -2063,8 +2064,13 @@ impl PmapBackend for Backend {
         if PMAP_PTED_POOL.init(IPL_VM, 0, "pted").is_err() {
             hal_panic(format_args!("pmap_init: the pted pool"));
         }
+        PMAP_PTED_POOL.set_lowat(20);
         // pmap_vp_pool: the vp tables come from the page provider (see the redesign).
         PMAP_INITIALIZED.store(true, Ordering::Release);
+    }
+
+    fn init_percpu() {
+        PMAP_PTED_POOL.cache_init();
     }
 
     fn initialized() -> bool {

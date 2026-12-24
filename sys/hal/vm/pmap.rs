@@ -1039,6 +1039,8 @@ pub(crate) trait PmapBackend {
     const POOL_IPL: i32;
     /// The pool's `flags`.
     const POOL_FLAGS: i32;
+    /// The items the pool keeps pages for (`pool_setlowat`); 0 where the C sets none.
+    const POOL_LOWAT: u32 = 0;
 
     /// The kernel pmap, the backend's static (`Pmap::kernel_with`).
     fn kernel() -> &'static Pmap;
@@ -1047,6 +1049,9 @@ pub(crate) trait PmapBackend {
     fn bootstrap(p: &BootstrapParams) -> (Paddr, Vaddr);
     /// `pmap_init`'s own pools (pv entries, pteds, ...), after the user pmaps' pool.
     fn init();
+    /// `pmap_init_percpu`: the per-CPU caches of the machine's pools. Nothing here for a
+    /// machine whose pools have none (amd64's pv entries get theirs at N10).
+    fn init_percpu() {}
     /// `pmap_initialized`.
     fn initialized() -> bool;
     /// The first address `pmap` may not map ([`Pmap::va_limit`]).
@@ -1192,10 +1197,21 @@ pub fn init() {
     // Recorded: the pv entries name their pmap by address and give a handle back from it
     // (`PoolArc::from_value`), so the pool never gives a pmap mutably.
     match PMAP_POOL.init_recorded(Backend::POOL_IPL, Backend::POOL_FLAGS, Backend::POOL_WCHAN) {
-        Ok(()) => Backend::init(),
+        Ok(()) => {
+            if Backend::POOL_LOWAT != 0 {
+                PMAP_POOL.set_lowat(Backend::POOL_LOWAT);
+            }
+            Backend::init();
+        }
         Err(Errno::EBUSY) => {}
         Err(e) => hal_panic(format_args!("pmap_init: the pmap pool: {e:?}")),
     }
+}
+
+/// `pmap_init_percpu`: once the per-CPU memory is up (`hal::mem::pool::percpu_init`), the
+/// pmap's pools take a cache for each CPU.
+pub fn init_percpu() {
+    Backend::init_percpu();
 }
 
 /// `pmap_initialized`: whether [`init`] has run.
