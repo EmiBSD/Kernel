@@ -1135,6 +1135,9 @@ pub fn tcp_dodisconnect<'a, 'w, G: ProcGlue>(tp: Tp<'a, 'w, G>) -> TpOrClosed<'a
     } else {
         soisdisconnecting(so);
         so.so_rcv.lock().sbflush();
+        // From here a peer that acknowledges nothing new is waited for only so long
+        // (`tcp_left_behind`, docs/OPENBSD_BUGS.md, 1067): no TCP_INFO reads this any more.
+        tp.st.t_rcvacktime = tcp_now();
         match tcp_usrclosed(tp) {
             TpOrClosed::Open(mut tp) => {
                 let _ = tcp_output(&mut tp);
@@ -2618,8 +2621,15 @@ mod tests {
             tp.st.t_state = TCPS_CLOSE_WAIT;
             ((), None)
         });
+        let now = tcp_now();
+        testtcp::with_tp(&inp, |tp| {
+            tp.st.t_rcvacktime = now - 10_000_000;
+            ((), None)
+        });
         locked(&so, |w| tcp_disconnect(&so, w)).expect("disconnect");
         assert_eq!(peek(&inp, |st| st.t_state), TCPS_LAST_ACK);
+        // The peer's time starts at the close, however long the connection was idle.
+        assert!(peek(&inp, |st| st.t_rcvacktime) >= now);
         let (_ip, fin, _o, _p) = last(d);
         assert_eq!(fin.th_flags & TH_FIN, TH_FIN);
         testtcp::close(so, inp);

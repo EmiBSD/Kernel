@@ -105,6 +105,11 @@
 //!   time its callout measures, [`tcp_maxidle`]: the C arms it with `tcp_keepidle` for
 //!   `tcp_keepintvl` in `tcp_usrclosed` and `tcp_input`, 16 hours for 10 minutes
 //!   (`docs/OPENBSD_BUGS.md`, 1042).
+//! - A connection its process has closed ends when its peer has acknowledged nothing new for
+//!   `tcp_maxpersistidle` ([`tcp_left_behind`]): the C keeps it, with all it has left to send, for
+//!   as long as the peer answers each window probe with a shut window, or, in FIN_WAIT_2, sends an
+//!   ACK now and then (`docs/OPENBSD_BUGS.md`, 1067). While a process has the socket nothing
+//!   changes: the wait is its own.
 //! - The 2*MSL callout's trace after a close records the closed block's address with no
 //!   snapshot (the C passes `tp`, NULL after `tcp_close`, beside the freed `otp`).
 //! - `TCPT_RANGESET` is the function [`tcpt_rangeset`] (the C macro row of
@@ -159,6 +164,7 @@ use sysdefs::netinet::ip::Ip;
 
 use crate::assert::{kassert, kpanic};
 use crate::net::proto::PR_SLOWHZ;
+use crate::net::sockbuf::SS_NOFDREF;
 use crate::netinet::in_pcb::{
     INP_IPV6, Inpcb, in_losing, in_pcbnotifyall, in_pcbrtchange, in_pcbrtentry, in_pcbsolock,
 };
@@ -166,7 +172,8 @@ use crate::netinet::ip_icmp::{icmp_mtudisc, icmp_mtudisc_clone};
 use crate::netinet::ip_var::ip_mtudisc;
 use crate::netinet::tcp_debug::{TA_TIMER, tcp_trace};
 use crate::netinet::tcp_fsm::{
-    TCPS_CLOSING, TCPS_SYN_RECEIVED, TCPS_SYN_SENT, TCPS_TIME_WAIT, tcps_haveestablished,
+    TCPS_CLOSE_WAIT, TCPS_CLOSING, TCPS_SYN_RECEIVED, TCPS_SYN_SENT, TCPS_TIME_WAIT,
+    tcps_haveestablished,
 };
 use crate::netinet::tcp_output::{tcp_output, tcp_setpersist};
 use crate::netinet::tcp_seq::{TCP_ISSINCR2, seq_geq, seq_lt};
@@ -686,9 +693,21 @@ pub fn tcp_timer_rexmt<G: ProcGlue>(arg: &AnyArc) {
     });
 }
 
+/// Whether the connection has nothing left but a peer that answers and does not finish: the
+/// process has closed it (`SS_NOFDREF` past `CLOSE_WAIT`), and since then, for as long as the C
+/// lets a silent peer keep a window shut (`tcp_maxpersistidle`, 2 hours), the peer has
+/// acknowledged nothing new: neither what is left to send, its window shut, nor, in FIN_WAIT_2,
+/// anything after the FIN. `tcp_dodisconnect` starts that time (`t_rcvacktime`).
+fn tcp_left_behind<G: ProcGlue>(tp: &Tp<'_, '_, G>, now: u64) -> bool {
+    tp.so.has_state(SS_NOFDREF)
+        && tp.st.t_state > TCPS_CLOSE_WAIT
+        && now.wrapping_sub(tp.st.t_rcvacktime) >= TCP_MAXPERSISTIDLE.load(Ordering::Relaxed) as u64
+}
+
 /// `tcp_timer_persist`: the persist timer: a window probe forced out (`t_force`), or the
 /// connection dropped once the probes have gone unanswered as long as a full retransmit
-/// backoff.
+/// backoff, or once a connection that no process has any more stood still for too long
+/// ([`tcp_left_behind`]).
 pub fn tcp_timer_persist<G: ProcGlue>(arg: &AnyArc) {
     tcp_timer_enter(timer_inpcb::<G>(arg), TCPT_PERSIST, |mut tp| {
         if tcp_timer_isarmed(tp.st, TCPT_REXMT) {
@@ -709,9 +728,10 @@ pub fn tcp_timer_persist<G: ProcGlue>(arg: &AnyArc) {
         let idle = now.wrapping_sub(st.t_rcvtime);
         // The `uint64_t` idle time against the `int` maximum (converted) and the `u_int`
         // product `rto * tcp_totbackoff` (widened).
-        if i32::from(st.t_rxtshift) == TCP_MAXRXTSHIFT
+        if (i32::from(st.t_rxtshift) == TCP_MAXRXTSHIFT
             && (idle >= TCP_MAXPERSISTIDLE.load(Ordering::Relaxed) as u64
-                || idle >= u64::from(rto.wrapping_mul(TCP_TOTBACKOFF as u32)))
+                || idle >= u64::from(rto.wrapping_mul(TCP_TOTBACKOFF as u32))))
+            || tcp_left_behind(&tp, now)
         {
             tcpstat_inc(TcpstatCounters::TcpsPersistdrop);
             return TimerWork::Closed(tcp_drop(tp, Some(Errno::ETIMEDOUT)));
@@ -792,8 +812,9 @@ pub fn tcp_timer_keep<G: ProcGlue>(arg: &AnyArc) {
     });
 }
 
-/// `tcp_timer_2msl`: the 2*MSL timer: past TIME_WAIT, or idle past the keep alive probes,
-/// the connection is closed; otherwise the timer runs again in `tcp_keepintvl`.
+/// `tcp_timer_2msl`: the 2*MSL timer: past TIME_WAIT, or idle past the keep alive probes, or
+/// waiting for the FIN of a peer that only acknowledges ([`tcp_left_behind`]), the connection is
+/// closed; otherwise the timer runs again in `tcp_keepintvl`.
 pub fn tcp_timer_2msl<G: ProcGlue>(arg: &AnyArc) {
     tcp_timer_enter(timer_inpcb::<G>(arg), TCPT_2MSL, |mut tp| {
         let otp = trace_start(&tp);
@@ -805,6 +826,7 @@ pub fn tcp_timer_2msl<G: ProcGlue>(arg: &AnyArc) {
         // The C compares the `uint64_t` difference with the `int` bound, converted.
         if tp.st.t_state != TCPS_TIME_WAIT
             && (maxidle == 0 || now.wrapping_sub(tp.st.t_rcvtime) <= maxidle as u64)
+            && !tcp_left_behind(&tp, now)
         {
             tcp_timer_arm(&mut tp, TCPT_2MSL, u64::try_from(keepintvl).unwrap_or(0));
             if let Some((otp, ostate)) = otp {
@@ -1217,6 +1239,79 @@ mod tests {
         drop(arg);
         drop(inp);
         drop(so);
+    }
+
+    #[test]
+    fn a_closed_connection_whose_peer_only_answers_does_not_stay() {
+        // docs/OPENBSD_BUGS.md, 1067. The peer is heard from all the time (`t_rcvtime`), and
+        // acknowledges nothing new.
+        use crate::netinet::tcp_fsm::{
+            TCPS_ESTABLISHED, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2, TCPS_LAST_ACK,
+        };
+        use crate::netinet::tcp_var::TcpstatCounters as C;
+        let (_g, _p) = testtcp::setup();
+        let limit = TCPTV_KEEPIDLE as u64;
+        for (n, state, t, file, stood, stays) in [
+            (180, TCPS_FIN_WAIT_1, TCPT_PERSIST, false, limit, false),
+            (181, TCPS_LAST_ACK, TCPT_PERSIST, false, limit, false),
+            (182, TCPS_FIN_WAIT_2, TCPT_2MSL, false, limit, false),
+            // Not for so long yet.
+            (
+                183,
+                TCPS_FIN_WAIT_1,
+                TCPT_PERSIST,
+                false,
+                limit - 60_000,
+                true,
+            ),
+            (184, TCPS_FIN_WAIT_2, TCPT_2MSL, false, limit - 60_000, true),
+            // The process has it still, or it is not closed (it waits for accept(2)).
+            (185, TCPS_FIN_WAIT_1, TCPT_PERSIST, true, limit, true),
+            (186, TCPS_FIN_WAIT_2, TCPT_2MSL, true, limit, true),
+            (187, TCPS_ESTABLISHED, TCPT_PERSIST, false, limit, true),
+        ] {
+            let (so, inp, d) = testtcp::estab(std::format!("ttmr{n}").as_bytes(), n);
+            if t == TCPT_PERSIST {
+                testtcp::queue(&so, &testtcp::pattern(100));
+            }
+            if !file {
+                so.st_set(SS_NOFDREF);
+            }
+            testtcp::with_tp(&inp, |tp| {
+                let (now, st) = (tcp_now(), tp.st);
+                st.snd_wnd = 0;
+                st.t_state = state;
+                st.t_rcvtime = now;
+                st.t_rcvacktime = now - stood;
+                ((), None)
+            });
+            let (cbs, sent) = (testtcp::tcpcbs(), testtcp::sent(d));
+            let drops = testtcp::stat(C::TcpsPersistdrop);
+            let arg = PoolArc::erase(inp.clone());
+            due(&inp, t);
+            if t == TCPT_PERSIST {
+                tcp_timer_persist::<testtcp::G>(&arg);
+            } else {
+                tcp_timer_2msl::<testtcp::G>(&arg);
+            }
+            drop(arg);
+            if stays {
+                assert_eq!(testtcp::tcpcbs(), cbs, "{n}: it stays");
+                testtcp::close(so, inp);
+                continue;
+            }
+            assert_eq!(testtcp::tcpcbs(), cbs - 1, "{n}: it is gone");
+            if t == TCPT_PERSIST {
+                assert_eq!(testtcp::stat(C::TcpsPersistdrop), drops + 1);
+                assert_eq!(testtcp::sent(d), sent + 1, "{n}: the peer is told");
+                assert_eq!(testtcp::last(d).1.th_flags, TH_RST | TH_ACK);
+            }
+            assert!(
+                so.has_state(crate::net::sockbuf::SS_ISDISCONNECTED),
+                "{n}: its last handle frees it"
+            );
+            drop((so, inp));
+        }
     }
 
     #[test]
