@@ -34,18 +34,10 @@
 mod bootarg;
 
 use bsd::kern::init_main::{self, BOOTHOWTO};
-use bsd::kern::subr_prf::Str;
+use bsd::kern::subr_prf::{Str, panic};
 use bsd::kprintf;
-use bsd::machine::{BootInfo, Cpu, Exit, ExitStatus, Machine, MachineInfo};
-
-/// Why the boot glue gave up before a console existed: the machine's earliest setup failed.
-/// It ends in a failure exit; under QEMU the exit status (`ExitStatus::Failure`) is the only
-/// trace, so the message `early_init` returns is dropped here until a console-less channel
-/// (semihosting) can carry it.
-#[derive(Debug)]
-enum BootError {
-    EarlyInit,
-}
+use bsd::machine::{BootInfo, Cpu, Machine, MachineInfo};
+use hal::boot::{Zone, zone};
 
 /// What the entry does with its [`BootInfo`]: `boothowto`, boot(8)'s DUID, the machine's
 /// earliest setup (the console), the boot banner, and `main`.
@@ -54,10 +46,14 @@ enum BootError {
 ///
 /// Once, on the boot CPU, from the entry, with `boot` describing the image just loaded.
 unsafe fn start_kernel(boot: BootInfo) -> ! {
+    if zone(Zone::KernelStart) {
+        panic(format_args!("boot-die z3"));
+    }
     // SAFETY: forwarded from the entry.
-    if let Err(_unprintable) = unsafe { boot_init(&boot) } {
-        // No console yet: the failure exit status is the only trace.
-        Machine::exit(ExitStatus::Failure)
+    if let Err(why) = unsafe { boot_init(&boot) } {
+        // The machine's earliest setup failed, as `initarm`'s `panic(9)`s: maybe with no
+        // console yet (`hal::boot::early_write`).
+        panic(format_args!("{why}"));
     }
     kprintf!(
         "bsd: booted on {} by {} {}\n",
@@ -94,7 +90,7 @@ unsafe fn start_kernel(boot: BootInfo) -> ! {
 /// # Safety
 ///
 /// As for [`start_kernel`].
-unsafe fn boot_init(boot: &BootInfo) -> Result<(), BootError> {
+unsafe fn boot_init(boot: &BootInfo) -> Result<(), &'static str> {
     BOOTHOWTO.store(boot.boothowto(), core::sync::atomic::Ordering::Relaxed);
     // boot(8)'s BOOTARG_BOOTDUID (efiboot's `openbsd,bootduid`): `setroot` finds the boot
     // disk by this label DUID.
@@ -106,6 +102,6 @@ unsafe fn boot_init(boot: &BootInfo) -> Result<(), BootError> {
     #[cfg(feature = "qemu")]
     bsd::kern::selftest::preset_apply();
     // SAFETY: forwarded from the entry; `boot` describes the image just loaded.
-    unsafe { Machine::early_init(boot) }.map_err(|_unprintable| BootError::EarlyInit)
+    unsafe { Machine::early_init(boot) }
 }
 /* </CODE> */

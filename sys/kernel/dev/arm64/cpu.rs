@@ -54,6 +54,9 @@
 //!   thread's idle check): a boot then stalled for ever in `cpu_boot_secondary` (LZ, M11e).
 //!   The event stream bounds every such lost event; Linux keeps it on for the same reason.
 //!   LZ's deviation, kept.
+//! - Fixed here: [`cpu_boot_secondary`] says `cpuN: not running`, once, when a CPU it let go has
+//!   not reported within ten seconds; the C waits for it in silence for ever
+//!   (docs/OPENBSD_BUGS.md 1130). The wait goes on.
 //! - The spin table (U31.2, N7.2c c1): `cpu_start_spin_table` maps the release page
 //!   non-cacheable with the kernel's `map_device` where the C maps it at the zero page's slot
 //!   for the CPU with `pmap_kenter_cache`, and refuses a release page that is managed memory
@@ -178,6 +181,7 @@ use hal::cpu::ident::{self, BhbMitigation, Enable, IdRegs};
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, spllower, splraise_raw};
 use hal::cpu::start::{
     ApStart, StartError, StartMethod, barrier, event_publish, event_wait, start_secondary,
+    stops_after_go,
 };
 use hal::cpu::{CpuCore, MAXCPUS};
 use hal::ds::link::SyncLink;
@@ -2448,8 +2452,42 @@ fn cpu_start_secondary<G: ProcGlue>(
     r.is_ok()
 }
 
+/// How long [`cpu_boot_secondary`] waits before it says that a CPU does not run: as long as
+/// `cpu_attach` gives one to identify itself.
+const GO_PATIENCE: u64 = 10 * 1_000_000_000;
+
+/// The wait of [`cpu_boot_secondary`] for one CPU, which says once that it is taking too
+/// long.
+struct GoWait {
+    /// The CPU let go.
+    n: usize,
+    /// `nsecuptime()` when it was, `None` once the line is out.
+    since: Option<u64>,
+}
+
+impl GoWait {
+    /// CPU `n` was just let go.
+    fn new(n: usize) -> Self {
+        Self {
+            n,
+            since: Some(crate::time::tc::nsecuptime()),
+        }
+    }
+
+    /// One more turn of the wait: `cpuN: not running` after [`GO_PATIENCE`], once.
+    fn turn(&mut self) {
+        if let Some(since) = self.since
+            && crate::time::tc::nsecuptime().saturating_sub(since) >= GO_PATIENCE
+        {
+            self.since = None;
+            printf(format_args!("cpu{}: not running\n", self.n));
+        }
+    }
+}
+
 /// `cpu_boot_secondary`: `CPUF_GO` for CPU `n`, an IPI in case it sleeps in `wfi`, then wait
-/// until it runs.
+/// until it runs. Not in the C: a CPU that does not is named once, after ten seconds, and the
+/// wait goes on.
 pub fn cpu_boot_secondary(n: usize) {
     let c = cpu(n);
 
@@ -2463,13 +2501,16 @@ pub fn cpu_boot_secondary(n: usize) {
     // a WFE or a WFI loop.
     arm_send_ipi(n, ARM_IPI_NOP);
 
+    let mut wait = GoWait::new(n);
+
     #[cfg(all(feature = "qemu", target_os = "none"))]
     if window {
-        selfcheck::remap();
+        selfcheck::remap(&mut wait);
     }
 
     while c.flags() & CPUF_RUNNING == 0 {
         event_wait();
+        wait.turn();
     }
 
     #[cfg(all(feature = "qemu", target_os = "none"))]
@@ -2512,6 +2553,12 @@ pub fn cpu_init_secondary<G: ProcGlue>(n: usize) -> ! {
         event_wait();
     }
     barrier();
+    // Not in the C: an image made to die here (`--boot-die e`) goes no further.
+    if stops_after_go() {
+        loop {
+            event_wait();
+        }
+    }
 
     // HIBERNATE (CPUF_PARK, cpu_park): not configured.
 
@@ -3150,7 +3197,7 @@ mod selfcheck {
     use hal::mem::kmbuf::KmBuf;
     use hal::sync::slot::ReadMostly;
 
-    use super::{CPUF_AP, CPUF_RUNNING, CPUS, arm_send_ipi, delay, printf};
+    use super::{CPUF_AP, CPUF_RUNNING, CPUS, GoWait, arm_send_ipi, delay, printf};
     use crate::dev::arm64::agintc::agintc_ipi_count;
     use crate::dev::arm64::ampintc::ampintc_ipi_count;
     use crate::dev::arm64::intr::ARM_IPI_NOP;
@@ -3213,10 +3260,11 @@ mod selfcheck {
     /// again. There is no timeout: `cpu_boot_secondary` waits for `CPUF_RUNNING` without one
     /// anyway, and remapping before the AP's first read (as a 10 s timeout once did, while the
     /// AP slept in `wfe` after QEMU lost its `sev`, before the event stream) moves the window
-    /// under it.
-    pub(super) fn remap() {
+    /// under it. `wait` says when it takes too long.
+    pub(super) fn remap(wait: &mut GoWait) {
         while STAGE.load(Ordering::Acquire) != 1 {
             delay(100);
+            wait.turn();
         }
         if let Some(w) = WINDOW.read().as_ref() {
             w.remap();

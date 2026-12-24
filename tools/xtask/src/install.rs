@@ -297,6 +297,7 @@ fn boot_media(
             root: crate::efiboot::Root::Bare,
             duid: crate::efiboot::DUID,
             selftest: None,
+            boot_die: None,
         },
         &out,
     )?;

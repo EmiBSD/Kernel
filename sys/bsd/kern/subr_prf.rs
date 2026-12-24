@@ -337,6 +337,9 @@ pub fn panic(args: fmt::Arguments<'_>) -> ! {
     // do not trigger assertions, we know that we are inconsistent
     SPLASSERT_CTL.store(0, Ordering::Relaxed);
 
+    // Not in the C (feature `qemu`): the text for a boot with no console yet.
+    hal::boot::early_write(format_args!("panic: {args}\n"));
+
     // All panic messages are printed, but only the first panic on a given CPU is written to its
     // panicbuf. The message is formatted on the stack and copied, so no reference to the
     // buffer is live while printing, which may panic again.

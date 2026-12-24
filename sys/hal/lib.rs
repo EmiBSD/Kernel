@@ -84,6 +84,8 @@ extern crate std;
 pub(crate) mod reftest;
 
 pub(crate) mod assert;
+#[forbid(unsafe_code)]
+pub mod boot;
 pub mod bridges;
 pub mod cons;
 pub mod cpu;

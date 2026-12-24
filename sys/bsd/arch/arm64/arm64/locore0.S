@@ -40,6 +40,14 @@
  *  We are loaded at a 2MiB aligned address
  */
 
+	/* A zone's mark (hal's start.S, ZONE and zone_mark: a bare return without feature qemu) */
+	.macro	ZONE0 c
+	adr	x9, 8f
+	b	9f
+8:	.byte	\c, 0, 0, 0
+9:	bl	zone_mark
+	.endm
+
 	/* First in the image (conf/kernel.ld), so efiboot's cache flush from the entry covers it */
 	.section .text.locore0, "ax"
 	.globl _start
@@ -51,9 +59,14 @@ _start:
 	mov x21, x0
 	mov x22, x1
 	mov x23, x2
+	ZONE0	'1'
 
 	/* Drop to EL1 */
 	bl	drop_to_el1
+
+	/* Until initarm installs the kernel's: no exception goes to the firmware's vectors */
+	bl	load_early_vectors
+	ZONE0	'2'
 
 	/*
 	 * Disable the MMU. We may have entered the kernel with it on and
@@ -89,6 +102,7 @@ _start:
 
 	/* Create the page tables */
 	bl	create_pagetables
+	ZONE0	'3'
 
 	/*
 	 * At this point:
@@ -98,6 +112,7 @@ _start:
 
 	/* Enable the mmu */
 	bl	start_mmu
+	ZONE0	'4'
 
 	/* Jump to the virtual address space */
 	ldr	x15, .Lvirtdone
@@ -113,6 +128,7 @@ virtdone:
 	adr	x25, .Linitstack_end
 	ldr	x25, [x25]
 	mov	sp, x25
+	ZONE0	'5'
 
 	// pass base of kernel stack as proc0
 	adr	x25, .Linitstack

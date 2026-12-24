@@ -30,10 +30,106 @@
  * EmiBSD: the MMU bring-up of locore.S (drop_to_el1 with hyp_vectors, start_mmu and its
  * words) and the secondary CPUs' entry (the C's cpu_hatch_secondary and
  * cpu_hatch_secondary_spin), hal's since N7.2c c1 (start.rs fills the operands written
- * as a name between braces). The boot CPU's locore0.S (bsd's) calls drop_to_el1 and
- * start_mmu downward; nothing here names a symbol above hal. No RETGUARD and no CODEPATCH
- * (start.rs, deviations).
+ * as a name between braces); the early vectors and the zone marks (N9.10 c0). The boot
+ * CPU's locore0.S (bsd's) calls drop_to_el1 and start_mmu downward; nothing here names a
+ * symbol above hal. No RETGUARD and no CODEPATCH (start.rs, deviations).
  */
+
+/*
+ * Not in the C: a CPU reached the zone of mark c (hal::boot). x9 points at the mark; the
+ * loader's x0-x2 and everything the entries keep in x19-x30 but the link register survive.
+ */
+	.macro	ZONE c
+	.if	{QEMU}
+	adr	x9, 8f
+	b	9f
+8:	.byte	\c, 0, 0, 0
+9:	bl	zone_mark
+	.endif
+	.endm
+
+/*
+ * Whether the emulator answers semihosting calls: not under --accel hvf, where the CPU is the
+ * host's (Apple's implementer code) and hlt #0xf000 is undefined. Sets the flags: eq, it does
+ * not. qemu.rs's semihosted() is the same test.
+ */
+	.macro	SEMIHOSTED tmp
+	mrs	\tmp, midr_el1
+	ubfx	\tmp, \tmp, #24, #8
+	cmp	\tmp, #{CPU_IMPL_APPLE}
+	.endm
+
+/*
+ * The mark at x9 on the emulator's error output (semihosting SYS_WRITEC), then an undefined
+ * instruction when this image must die there (hal::boot's BOOT_DIE). PC-relative throughout,
+ * so it runs with the MMU off and on. Clobbers x10-x13. A bare return without feature qemu.
+ */
+	.text
+	.globl zone_mark
+zone_mark:
+	.if	{QEMU}
+	SEMIHOSTED x12
+	b.eq	2f
+	mov	x10, x0
+	mov	x11, x1
+	mov	x0, #{SYS_WRITEC}
+	mov	x1, x9
+	hlt	#0xf000
+	mov	x0, x10
+	mov	x1, x11
+2:	ldrb	w12, [x9]
+	adrp	x13, {BOOT_DIE}
+	add	x13, x13, :lo12:{BOOT_DIE}
+	ldrb	w13, [x13, #{DIE_SLOT}]
+	cmp	w12, w13
+	b.ne	1f
+	udf	#0
+1:
+	.endif
+	ret
+
+/*
+ * Not in the C: this CPU's exceptions go to early_vectors until its landing installs the
+ * kernel's (hal_ap_landing, the boot CPU's initarm). Right after drop_to_el1, with the
+ * MMU off or on an identity map: the address is the physical one, which the identity table
+ * start_mmu loads maps too. Clobbers x9.
+ */
+	.globl load_early_vectors
+load_early_vectors:
+	adrp	x9, early_vectors
+	add	x9, x9, :lo12:early_vectors
+	msr	vbar_el1, x9
+	isb
+	ret
+
+	/* Sixteen entries, each to early_trap. */
+	.align 11
+early_vectors:
+	.rept	16
+	.align 7
+	b	early_trap
+	.endr
+
+/*
+ * An exception with no stack, no landing and no console to report it: under feature qemu the
+ * emulator ends with status 37; else the CPU stops here, instead of running whatever the
+ * loader's vectors name.
+ */
+	.align 7
+early_trap:
+	.if	{QEMU}
+	SEMIHOSTED x0
+	b.eq	1f
+	mov	x0, #{SYS_EXIT}
+	adr	x1, .Learly_trap_exit
+	hlt	#0xf000
+	.endif
+1:	wfe
+	b	1b
+
+	.align 3
+.Learly_trap_exit:
+	.quad	{ADP_EXIT}, {EARLY_TRAP_STATUS}
 
 /*
  * If we are started in EL2, configure the required hypervisor
@@ -149,15 +245,11 @@ hyp_vectors:
 /*
  * start_mmu: x27 the TTBR0_EL1 table (an identity map of the code that runs it), x26 the
  * TTBR1_EL1 table, the MMU off. Returns with the MMU on, still at the physical address.
- * Clobbers x1-x3.
+ * Clobbers x1-x3. It does not load the vectors, as the C's does: load_early_vectors.
  */
 	.globl start_mmu
 start_mmu:
 	dsb	sy
-
-	/* Load the exception vectors */
-	ldr	x2, =exception_vectors
-	msr	vbar_el1, x2
 
 	/* Load ttbr0 and ttbr1 */
 	msr	ttbr0_el1, x27
@@ -244,9 +336,12 @@ hal_ap_entry:
 	mov	x19, xzr
 1:
 	mov	x20, x0
+	ZONE	'a'
 
 	/* Drop to EL1 (clobbers x1, x2) */
 	bl	drop_to_el1
+	bl	load_early_vectors
+	ZONE	'b'
 
 	/* The record, read with the MMU off (the boot CPU cleaned it to memory) */
 	ldr	x26, [x20, #{REC_TTBR1}]
@@ -258,6 +353,7 @@ hal_ap_entry:
 	adrp	x27, {AP_TTBR0}
 	ldr	x27, [x27, :lo12:{AP_TTBR0}]
 	bl	start_mmu
+	ZONE	'c'
 
 	/*
 	 * The spin table's claim, with the caches on now: the record must name this CPU

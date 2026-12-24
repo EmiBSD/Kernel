@@ -1171,9 +1171,11 @@ pub fn device_lookup(units: &UnitTable, unit: i32) -> Option<DevRef> {
     Some(dv.clone())
 }
 
-/// `device_mainbus`: the root bus, once it is attached.
+/// `device_mainbus`: the root bus, once it is attached. None before `config_init` too, as the
+/// C's `cd_ndevs < 1`: a panic between `consinit` and `configure` powers down what is attached,
+/// which is nothing (`smoke-bootdie-z4`).
 pub fn device_mainbus() -> Option<DevRef> {
-    glue().mainbus().get(0)
+    GLUE.get()?.mainbus().get(0)
 }
 
 /// Host tests: forgets the tree an earlier test left (its nodes are that test's memory,

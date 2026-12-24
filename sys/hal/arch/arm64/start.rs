@@ -90,6 +90,12 @@
 //! - `mair` is this kernel's layout (`include/pte.rs`, deviations: 0 write-back, 1
 //!   Device-nGnRE, 2 Device-nGnRnE, 3 non-cacheable, 4 write-through), and `tcr` has `T1SZ`
 //!   16 (a 48-bit, four-level kernel half) where the C has `64 - VIRT_BITS` (39).
+//! - Not in the C: from `drop_to_el1` until its landing installs the kernel's vectors, a CPU's
+//!   exceptions go to `early_vectors` (`load_early_vectors`): there is no stack, no `curcpu()`
+//!   and no console for a handler yet, so every one stops the CPU there (under feature `qemu`
+//!   the emulator ends with status 37). The C has the loader's vectors until `start_mmu`, which
+//!   loads the kernel's `exception_vectors` before a stack exists; here `start_mmu` loads none.
+//! - Not in the C: the zone marks ([`crate::boot`]), under feature `qemu` alone.
 //! - `drop_to_el1` points `VBAR_EL2` at `hyp_vectors` with `adr` alone: with the MMU off it
 //!   is the physical address; the C subtracts `x29`, which `get_virt_delta` has not set yet
 //!   when `drop_to_el1` runs.
@@ -138,6 +144,7 @@ use super::include::armreg::{
 use super::include::pte::{MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT, mair_attr};
 use super::pmap::backend::kernel_ttbr1;
 use super::pmap::cpufunc::cpu_dcache_wb_range;
+use super::qemu::{ADP_STOPPED_APPLICATION_EXIT, SYS_EXIT, SYS_WRITEC};
 use crate::cpu::start::{StartError, StartMethod};
 use crate::cpu::{CpuCore, MAXCPUS};
 use sysdefs::base::types::Vaddr;
@@ -225,6 +232,14 @@ static AP_TTBR0: AtomicU64 = AtomicU64::new(TTBR0_UNSET);
 /// to 0) by the CPU the record names, in `start.S`.
 static AP_PENDING: AtomicU64 = AtomicU64::new(0);
 
+/// `zone_mark`'s slot under feature `qemu` ([`crate::boot`]).
+#[cfg(feature = "qemu")]
+use crate::boot::BOOT_DIE;
+/// Without the feature no instruction of `start.S` names it (its `.if` drops them), but
+/// `global_asm!` wants every operand: any static of this file.
+#[cfg(not(feature = "qemu"))]
+use AP_PENDING as BOOT_DIE;
+
 global_asm!(
     include_str!("start.S"),
     CPTR_RES1 = const CPTR_RES1,
@@ -252,6 +267,14 @@ global_asm!(
     AP_TTBR0 = sym AP_TTBR0,
     AP_PENDING = sym AP_PENDING,
     AP_LANDING = sym hal_ap_landing,
+    QEMU = const cfg!(feature = "qemu") as u32,
+    CPU_IMPL_APPLE = const super::trap::CPU_IMPL_APPLE,
+    SYS_WRITEC = const SYS_WRITEC,
+    SYS_EXIT = const SYS_EXIT,
+    ADP_EXIT = const ADP_STOPPED_APPLICATION_EXIT,
+    EARLY_TRAP_STATUS = const crate::boot::EARLY_TRAP_STATUS,
+    BOOT_DIE = sym BOOT_DIE,
+    DIE_SLOT = const crate::boot::DIE_SLOT,
 );
 
 // SAFETY: the declarations name the two entries of `start.S` (this crate's `global_asm!`
@@ -342,6 +365,9 @@ extern "C" fn hal_ap_landing(core_word: usize) -> ! {
         park()
     }
     super::exception::install_vectors();
+    if crate::boot::zone(crate::boot::Zone::ApLanding) {
+        park()
+    }
     main(core)
 }
 

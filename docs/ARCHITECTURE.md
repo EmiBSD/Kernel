@@ -302,6 +302,14 @@ the kernel loaded into a 64 MB block, the MMU on with an identity map, interrupt
 device tree and the EFI memory map in loader data. The kernel builds its own direct map and
 trap vectors (`locore0.S`, then `hal`'s pmap bootstrap) before reclaiming loader memory.
 
+Where a boot died, before the console can say it (N9.10): from `drop_to_el1` until its landing a
+CPU's exceptions go to `early_vectors` (`sys/hal/arch/arm64/start.S`), which stop it there, under
+feature `qemu` with the emulator's status 37; each step writes its zone mark on the emulator's
+error output (`hal::boot::Zone`: `1` to `8`, a secondary CPU's `a` to `e`), and so does `panic(9)`
+its text. The smokes' harness prints that output when a boot fails; no serial line changes. An
+image made with `--boot-die MARK` dies at that mark, which the `smoke-bootdie-*` recipes use to
+prove each one. A release kernel has the early vectors and none of the marks.
+
 ### Why Limine, and why it went (history)
 
 Limine (UEFI, both archs, protocol base revision 6) booted the kernel from M1 to the N7 removal

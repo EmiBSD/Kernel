@@ -28,7 +28,8 @@
 //! passed into a `BootInfo` (`Machine::getbootinfo`) and [`super::start_kernel`] does the
 //! rest.
 
-use bsd::machine::{Cpu, Exit, ExitStatus, Machine};
+use bsd::kern::subr_prf::panic;
+use bsd::machine::{Cpu, Machine};
 
 /// Called by the machine's entry code (amd64: `locore0.S`, after `longmode_hi`) with the
 /// argument it hands `Machine::getbootinfo`. Never returns.
@@ -44,8 +45,9 @@ pub unsafe extern "C" fn bootarg_main(arg: usize) -> ! {
     match unsafe { Machine::getbootinfo(arg) } {
         // SAFETY: once, on the boot CPU; `boot` describes the image boot(8) loaded.
         Ok(boot) => unsafe { super::start_kernel(boot) },
-        // No console yet: the failure exit status is the only trace.
-        Err(_unprintable) => Machine::exit(ExitStatus::Failure),
+        // No console yet: the text is in the message buffer, and under feature `qemu` on the
+        // emulator's error output (`hal::boot::early_write`).
+        Err(why) => panic(format_args!("{why}")),
     }
 }
 /* </CODE> */

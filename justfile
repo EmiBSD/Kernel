@@ -200,7 +200,8 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
-    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename"
+    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename " + \
+    "smoke-bootdie-z1 smoke-bootdie-z2 smoke-bootdie-z3 smoke-bootdie-z4 smoke-bootdie-ap1 smoke-bootdie-ap2"
 
 smoke: smoke-build
     cargo xtask smoke-all -j {{jobs}} --just {{quote(just_executable())}} {{smokes}}
@@ -373,6 +374,43 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --expect "selftest: taskq ok"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --selftest vio \
         --expect "selftest: vio up ok" --expect "selftest: vio rx ok"
+
+# N9.10: a boot that dies before the console works must say where. `--boot-die MARK` writes a
+# zone's mark into the image's copy of the kernel (`sys/hal/boot.rs`), and the CPU that
+# reaches the zone dies in it. z1 and z2: an undefined instruction in `_start` before and after
+# `start_mmu`, which the early vectors end with status 37 (without them: a hang to the time
+# limit). z3: a panic in the first Rust code and one before `consinit`: status 35, the text on
+# QEMU's error output with the marks, where no expectation reads it. z4: a panic right after
+# `consinit` reads as any other. ap1: a secondary CPU that never reports is given up and the
+# boot goes on; ap2: one that stops after `CPUF_GO` is named after ten seconds
+# (docs/OPENBSD_BUGS.md 1130: the C waits in silence).
+smoke-bootdie-z1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 3 --status 37 \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-z2: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 4 --status 37 \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-z3: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 6 --status 35 \
+        --expect "booting sd0a:/bsd:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 7 --status 35 \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-z4: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 8 --status 35 \
+        --expect "panic: boot-die z4" --expect "Starting stack trace..." \
+        --expect "End of stack trace."
+
+smoke-bootdie-ap1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die d \
+        --expect " failed to identify" --expect "init: processes ok" \
+        --expect "init exited with status 0 (signal 0)"
+
+smoke-bootdie-ap2: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die e --until-seen \
+        --expect "cpu1: not running"
 
 # M8: OpenBSD's init(8) and ksh(1) from the ffs ramdisk, driven over the serial console. Needs
 # `just userland` (the ramdisk image); stops once every expected line was seen.

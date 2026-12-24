@@ -39,8 +39,8 @@ pub(crate) mod ident;
 pub mod gpr;
 pub mod include;
 pub mod pmap;
-// The emulator exit under feature `qemu`, `hal::cpu::qemu::exit`'s (N7.boot9).
-#[cfg(feature = "qemu")]
+// The emulator's semihosting calls, `hal::cpu::qemu::exit`'s (N7.boot9) and `hal::boot`'s;
+// without feature `qemu` their numbers alone, which `start.S` is assembled with.
 pub(crate) mod qemu;
 // A thread's user-visible registers (N8.9d), `hal::cpu::thread::read_regs`'s.
 pub(crate) mod process_machdep;

@@ -179,6 +179,7 @@ explaining, and a new directory under `sys/`, is a new row here, in the same com
 | work unit | One SCSI command of a softraid volume as the discipline runs it (`struct sr_workunit`, `kernel::dev::softraidvar::Workunit`, N7.7f): its transfer, its ccbs, its state and the queue it is on; an element of the discipline's unit array, named by its index (`WuId`) |
 | worktree | A `git worktree`: a second checkout of the repository on its own branch, where every writing subagent works so the main checkout stays on `main` |
 | xtask | `tools/xtask/`: the repository's host tooling as a Cargo package (`cargo xtask image`, `qemu`, `smoke`, `lz`, `unsafe-report`, `diff-openbsd`, ...), called through `just` |
+| zone mark | One character that a CPU writes on QEMU's error output (semihosting, feature `qemu`) when it reaches a step of the boot at which no console works: `1` to `8` on the boot CPU, `a` to `e` on a secondary one (`hal::boot`, `sys/hal/arch/arm64/start.S`). The smokes' harness prints them when a boot fails, so a dead boot says where. `--boot-die MARK` makes an image that dies there on purpose (`smoke-bootdie-*`) |
 | zones | The three markers every `.rs` under `sys/` carries: `/* <LICENSES> */` (the author's block, then the original notices whole), `/* <CODE> */`, `/* <TESTS> */` (the inline `mod tests`); `cargo xtask lz check` validates them |
 
 ## Part 2: the tree under `sys/`

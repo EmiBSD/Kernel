@@ -74,7 +74,7 @@
 //!                                          diff-openbsd installed, never fetched here
 //! cargo xtask smoke|smoke2|qemu ... --image tree|init
 //! cargo xtask smoke|smoke2|qemu ... --kernel K --root bare|init[=FILE]|tree[=DIR]
-//!                   [--owners FILE] [--duid HEX16] [--selftest WORD]
+//!                   [--owners FILE] [--duid HEX16] [--selftest WORD] [--boot-die MARK]
 //!                   [--boot-flags -FLAGS | --boot-manual] [--expect-root] [--boot-on nvme]
 //!                                          boot through efiboot (efiboot.rs): a shared
 //!                                          image of `just efiboot-images-A`, or a per-run
@@ -190,7 +190,7 @@
 //!                                          (userland/comp.rs); N jobs, default half the CPUs
 //! cargo xtask efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR]
 //!                     [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD]
-//!                     (--shared | --out FILE)
+//!                     [--boot-die MARK] (--shared | --out FILE)
 //!                                          an efiboot disk (MBR, label, FFS a with /bsd,
 //!                                          ESP): --shared writes target/efiboot/A/
 //!                                          emibsd-{tree,init}.img, --out a per-run image
@@ -282,7 +282,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      e2fsck --arch A [--disk-set NAME] [--cat PATH=TEXT]... | fsck-msdos --arch A | \
                      manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | \
                      nvme-root --arch A [--duid HEX] [--out FILE] [--root-dev DEV] | \
-                     efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR] [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] (--shared | --out FILE)>";
+                     efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR] [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK] (--shared | --out FILE)>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

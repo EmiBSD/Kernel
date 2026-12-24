@@ -345,30 +345,6 @@ pub fn efi_mmap() -> &'static [u8] {
 /// Call once, on the boot CPU, before anything else runs, with `boot` describing the loaded
 /// image.
 pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
-    // locore.S points VBAR_EL1 at exception_vectors before initarm, and initarm sets
-    // tpidr_el1 (and x18, the C's curcpu register) to cpu_info_primary. Here both come first,
-    // so a fault anywhere below lands in do_el1h_sync and curcpu() works.
-    // tpidr_el1 names the boot CPU's cpu_info, whose head is its core (hal::cpu).
-    hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
-    // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
-    // itself (the kernel's ampintc or agintc; N7.2a2, N7.2a3).
-    // SAFETY: a system register write that installs this kernel's stack selection on the boot
-    // CPU, before any exception can be taken. The SPSel switch keeps the stack pointer's
-    // value, so the compiler's view of the stack is unchanged.
-    unsafe {
-        // The kernel runs on SP_EL1 (the "EL1h" vectors), as the C does; the boot protocol
-        // may have entered with SPSel = 0, whose vectors are empty.
-        asm!(
-            "mov {tmp}, sp",
-            "msr spsel, #1",
-            "mov sp, {tmp}",
-            "isb",
-            tmp = out(reg) _,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    // The vector table, `hal`'s (N4.8b).
-    hal::arch::arm64::exception::install_vectors();
     // The kernel debugger's entry (`db_ktrap`), for `hal`'s trap code (the per-CPU hooks a
     // trap calls are the kernel's `cpu(4)`'s and `hal`'s since N7.2c c2; `fault()` is
     // `printf`'s, `fault` below).
@@ -377,7 +353,7 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
 
     // The device tree efiboot hands over through `locore0.S` (the C's `config`).
     if fdt_init_at(boot.dtb.map_or(ptr::null(), |p| p.as_ptr())) == 0 {
-        return Err("fdt_init: no device tree");
+        return Err("initarm: corrupt FDT");
     }
 
     init_static_msgbuf();
@@ -504,6 +480,9 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // map (`pmap_bootstrap_bs_map`; see the module's deviations), before `kmeminit` and
     // `pmap_growkernel`, so nothing is printed before here but into the message buffer.
     consinit();
+    if hal::boot::zone(hal::boot::Zone::Console) {
+        crate::kern::subr_prf::panic(format_args!("boot-die z4"));
+    }
 
     if let Some(len) = unrelocated {
         kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
@@ -599,6 +578,34 @@ unsafe extern "C" {
 /// Once, on the boot CPU, from `bootarg_main` with the pointer `locore0.S` passed, before
 /// anything else.
 pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
+    // locore.S points VBAR_EL1 at exception_vectors before initarm, and initarm sets
+    // tpidr_el1 (and x18, the C's curcpu register) to cpu_info_primary. Here both come first,
+    // so a fault anywhere below lands in do_el1h_sync and curcpu() works, a panic(9)'s too.
+    // tpidr_el1 names the boot CPU's cpu_info, whose head is its core (hal::cpu).
+    hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
+    // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
+    // itself (the kernel's ampintc or agintc; N7.2a2, N7.2a3).
+    // SAFETY: a system register write that installs this kernel's stack selection on the boot
+    // CPU, before any exception can be taken. The SPSel switch keeps the stack pointer's
+    // value, so the compiler's view of the stack is unchanged.
+    unsafe {
+        // The kernel runs on SP_EL1 (the "EL1h" vectors), as the C does; the boot protocol
+        // may have entered with SPSel = 0, whose vectors are empty.
+        asm!(
+            "mov {tmp}, sp",
+            "msr spsel, #1",
+            "mov sp, {tmp}",
+            "isb",
+            tmp = out(reg) _,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    // The vector table, `hal`'s (N4.8b).
+    hal::arch::arm64::exception::install_vectors();
+    if hal::boot::zone(hal::boot::Zone::Landing) {
+        crate::kern::subr_prf::panic(format_args!("boot-die z3"));
+    }
+
     // SAFETY: locore0.S built the parameters on the boot stack, below the caller's frame.
     let abp = unsafe { &*(arg as *const Arm64Bootparams) };
     let kernbase = ptr::addr_of!(_start) as usize & !PAGE_MASK;
@@ -613,13 +620,13 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     let config = abp.arg2 as u64;
     // SAFETY: once, on the boot CPU, before anything reads the direct map's table.
     if config == 0 || !unsafe { bootarg_direct_map(config, config + size_of::<FdtHead>() as u64) } {
-        return Err("getbootinfo: no FDT");
+        return Err("initarm: no FDT");
     }
     let fdt = (DIRECT_BASE + config as usize) as *const u8;
     let size = fdtblob::probe(fdt);
     // SAFETY: as above.
     if size == 0 || !unsafe { bootarg_direct_map(config, config + size as u64) } {
-        return Err("getbootinfo: no FDT");
+        return Err("initarm: no FDT");
     }
     // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` (efiboot's softraid boot volume and
     // key): copied for softraid(4) and wiped from the tree, as the C's `initarm` does, through
@@ -637,10 +644,9 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         }
         explicit_bzero(&mut key);
     });
-    // A blob `fdt_get_size` took by its magic and the kernel's reader refuses is still one
-    // the boot cannot read: LZ's message (`fdt_get_size` checked the whole header there).
+    // A blob `fdt_get_size` took by its magic and the kernel's reader refuses.
     if fdt_init_at(fdt) == 0 {
-        return Err("getbootinfo: no FDT");
+        return Err("initarm: corrupt FDT");
     }
 
     let mut howto = 0;
@@ -778,7 +784,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         }
     } else {
         let Some(node) = fdt_find_node(b"/memory") else {
-            return Err("getbootinfo: no memory specified");
+            return Err("initarm: no memory specified");
         };
         let mut i = 0;
         while memreg.n < NMEMREG {
@@ -880,7 +886,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         ok &= push(base, end, kind);
     }
     if !ok {
-        return Err("getbootinfo: too many memory regions");
+        return Err("initarm: too many memory regions");
     }
 
     Ok(BootInfo {
