@@ -2023,6 +2023,9 @@ mod tests {
             for _ in 0..4 {
                 pump(fx.lo);
             }
+            // accept(2) sleeps when nothing is queued, and this thread has the memory's lock: a
+            // connection that failed must not hang every other test.
+            assert_eq!(sock_of(fx, lfd).qlen(), 1, "no connection to accept");
             // The server's end of the connection, at a descriptor of its own (nfsd(8)'s
             // accept), then added with the client's address.
             UserPtr::<u32>::new(UARGS + 0x200)
