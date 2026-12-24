@@ -194,6 +194,10 @@ Four tiers. Every change lands with the tier it belongs to.
    test that panicked left open off the list, forgotten, not freed, and the registered and
    promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new`
    under `testutil::MEMORY`;
+   (N9.0.3) the kernel's `rtsock_test_reset` (`kernel::net::rtsock`: the routing sockets a test
+   that panicked left open off the list, forgotten, not freed, and `RTP_COUNT` zeroed), called
+   by the routing sockets' tests' `Rtsock::new` under the clock's, the wheel's and the memory's
+   locks, taken in that order;
    (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
    has no reset: it is made once for the process (`cookie_init`, whose later calls answer
    `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it

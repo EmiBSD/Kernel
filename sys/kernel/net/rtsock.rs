@@ -2830,6 +2830,17 @@ const _: () = {
     assert!(size_of::<SockaddrRtdns>() == 2 + RTDNS_LEN);
 };
 
+/// The sockets an earlier test left open (it panicked) off the list and out of the count:
+/// forgotten, never freed (`testing.md`'s reset rule: they are that test's memory).
+#[cfg(test)]
+pub(crate) fn rtsock_test_reset<G: ProcGlue>() {
+    let t = tables::<G>();
+    let mut g = t.rtp_lk.write();
+    while t.rtp_list.remove_first(&mut g) {}
+    drop(g);
+    RTP_COUNT.store(0, Ordering::Relaxed);
+}
+
 /// The routing socket's test tap: the announcements recorded as if a socket listened (the
 /// routes' tests watch their messages without a socket layer).
 #[cfg(test)]
@@ -2899,19 +2910,31 @@ mod tests {
     // argument checks, the interface lists and names, the table information, the statistics
     // and the preferred sources. The user copies go to `USER_BASE + 0x7000..0x8000`, 4 KiB
     // no other kernel test writes (D-N6.3b-20; the user-copy double's map, hal's copy.rs).
+    // The routing sockets themselves are tested end to end ([`Rtsock`]): requests written and
+    // their answers read through the socket layer.
 
+    use std::sync::{MutexGuard, PoisonError};
     use std::vec;
     use std::vec::Vec;
 
     use sysdefs::net::if_::IFAN_ARRIVAL;
     use sysdefs::net::route::{
-        RTA_BRD, RTA_DST, RTA_GATEWAY, RTA_IFP, RTA_LABEL, RTF_CONNECTED, RTP_STATIC,
+        RTA_BRD, RTA_DST, RTA_GATEWAY, RTA_IFP, RTA_LABEL, RTF_CONNECTED, RTF_UP, RTP_CONNECTED,
+        RTP_STATIC,
     };
+    use sysdefs::net::socket::{MSG_DONTWAIT, SOL_SOCKET};
+    use sysdefs::net::sockio::SIOCAIFADDR;
 
     use super::*;
     use crate::fs::testfs::TestGlue as G;
+    use crate::net::if_::tests::as_user;
+    use crate::net::mbuf::{M_WAIT, MBUFPL, MT_SOOPTS, m_get};
     use crate::net::route::tests::{grace, iface, sin, testroutes_setup};
     use crate::net::route::{rt_ifa_add, rt_ifa_addlocal, rt_ifa_purge};
+    use crate::net::socket::{soclose, socreate, sogetopt, sosetopt};
+    use crate::net::unix::tests::{self as unix, So};
+    use crate::netinet::if_ether::tests::{ether, sent};
+    use crate::proc::Thread;
     use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
 
     /// Where the sysctl answers go in the user-copy double: a range of this module's own.
@@ -3453,8 +3476,7 @@ mod tests {
 
     #[test]
     fn a_message_for_a_user_over_their_share_is_lost_and_the_socket_told() {
-        use crate::net::mbuf::M_WAIT;
-        use crate::net::socket::{SoInit, soalloc_for, soclose};
+        use crate::net::socket::{SoInit, soalloc_for};
         use crate::netinet::in_pcb::testinet;
         // The retry's timeout is on the wheel that other tests find empty.
         let _w = crate::time::timeout::tests::LOCK
@@ -3518,6 +3540,444 @@ mod tests {
         drop(so);
         let left = crate::proc::uid_counts::<G>(uid).expect("counts");
         assert_eq!(left.sbmem.get(), 0, "given back with the socket");
+    }
+
+    /// The thread's process id, which the answers carry.
+    fn pid_of(p: &Thread<G>) -> Pid {
+        p.process().ps_pid
+    }
+
+    /// Routing sockets end to end: `em0` with 10.0.2.15/24, the test domains' sockets and
+    /// root's thread, which opens them with `socreate`, writes requests with `sosend` and
+    /// reads with `soreceive`. The locks go in every test's order: the clock's (`em0`'s ARP
+    /// reads the uptime), the wheel's (ARP's timer, `RTM_DESYNC`'s retry), the memory's.
+    struct Rtsock {
+        p: &'static Thread<G>,
+        ifp: &'static Ifnet,
+        /// The control blocks and the mbufs out before any socket.
+        held: (u64, u64),
+        _locks: [MutexGuard<'static, ()>; 3],
+    }
+
+    impl Rtsock {
+        fn new() -> Rtsock {
+            let turn =
+                |m: &'static std::sync::Mutex<()>| m.lock().unwrap_or_else(PoisonError::into_inner);
+            let clock = turn(&crate::time::tc::tests::LOCK);
+            let wheel = turn(&crate::time::timeout::tests::LOCK);
+            crate::time::timeout::startup(100, 10_000, 10_000_000);
+            crate::time::tc::TIME_UPTIME.fetch_max(1000, Ordering::Relaxed);
+            let (memory, p) = crate::net::unix::tests::setup();
+            crate::net::if_::tests::fresh();
+            crate::net::route::tests::fresh();
+            let _ = tap::stop();
+            crate::netinet::if_ether::arp_test_reset();
+            crate::netinet::if_ether::arpinit::<G>();
+            rtsock_test_reset::<G>();
+            let (ifp, _) = ether(b"em0");
+            Rtsock {
+                p,
+                ifp,
+                held: Self::held(),
+                _locks: [memory, wheel, clock],
+            }
+        }
+
+        fn held() -> (u64, u64) {
+            (tables::<G>().rtpcbpl.nout(), MBUFPL.nout())
+        }
+
+        /// `socket(AF_ROUTE, SOCK_RAW, 0)`.
+        fn open(&self) -> So {
+            socreate(self.p, i32::from(PF_ROUTE), SOCK_RAW, 0).expect("socket(AF_ROUTE)")
+        }
+
+        /// The end of a test: the sockets closed, the control blocks and the mbufs back.
+        fn done(self, socks: [Option<So>; 2]) {
+            for so in socks.iter().flatten() {
+                assert_eq!(soclose(so, 0), Ok(()));
+            }
+            drop(socks);
+            assert_eq!(RTP_COUNT.load(Ordering::Relaxed), 0);
+            let _ = sent(self.ifp);
+            assert_eq!(Self::held(), self.held);
+        }
+
+        /// `write(2)` of a request.
+        fn send(&self, so: &So, msg: &[u8]) -> Result<(), Errno> {
+            unix::send(self.p, so, msg, 0).map(|n| assert_eq!(n, msg.len()))
+        }
+
+        /// Every message `so` holds, read without waiting; each comes from `{ 2, PF_ROUTE }`.
+        fn drain(&self, so: &So) -> Vec<(RtMsghdr, Vec<u8>)> {
+            let mut out = Vec::new();
+            loop {
+                match unix::recvc(self.p, so, 2048, MSG_DONTWAIT, 0) {
+                    Ok((m, _, _, from)) => {
+                        assert_eq!(from.expect("an address").data(), ROUTE_SRC);
+                        out.push((hdr_at(&m, 0), m));
+                    }
+                    Err(e) => {
+                        assert_eq!(e, Errno::EWOULDBLOCK);
+                        return out;
+                    }
+                }
+            }
+        }
+
+        /// The answer to request `seq` of the thread's process, if `so` got one (the kernel's
+        /// own announcements skipped); everything it holds is read.
+        fn got(&self, so: &So, seq: i32) -> Option<(RtMsghdr, Vec<u8>)> {
+            let pid = pid_of(self.p);
+            let mut m = self.drain(so);
+            m.retain(|(h, _)| h.rtm_seq == seq && h.rtm_pid == pid);
+            assert!(m.len() <= 1, "one answer to {seq}");
+            m.pop()
+        }
+
+        /// Request `msg`, carried out, and its answer as `so` reads it.
+        fn ask(&self, so: &So, reader: &So, msg: &[u8]) -> (RtMsghdr, Vec<u8>) {
+            assert_eq!(self.send(so, msg), Ok(()), "{:?}", hdr_at(msg, 0));
+            let (h, m) = self.got(reader, hdr_at(msg, 0).rtm_seq).expect("an answer");
+            assert_eq!(h.rtm_errno, 0);
+            assert_ne!(h.rtm_flags as u32 & RTF_DONE, 0);
+            (h, m)
+        }
+
+        /// `setsockopt(2)` with the four bytes of `v`, or no value.
+        fn setopt(&self, so: &So, level: i32, name: i32, v: Option<u32>) -> Result<(), Errno> {
+            let mut m = v.map(|v| {
+                let mut m = m_get(M_WAIT, MT_SOOPTS).expect("an mbuf");
+                m.m_len().set(4);
+                m.data_mut().expect("writable")[..4].copy_from_slice(&v.to_ne_bytes());
+                m
+            });
+            sosetopt(so, self.p, level, name, m.as_deref_mut())
+        }
+
+        /// The address `a` of `em0`, counted.
+        fn ifa(&self, a: [u8; 4]) -> IfaddrRef {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).expect("the net lock");
+            let r = net.reader();
+            ifa_ifwithaddr(&net, &r, &sin(a), 0)
+                .cloned()
+                .expect("the address")
+        }
+    }
+
+    /// A request: a `struct rt_msghdr` of `ty` and `seq` with `addrs` after it.
+    fn request(ty: u8, seq: i32, flags: u32, addrs: &[(i32, [u8; 4])]) -> Vec<u8> {
+        let mut rtm = RtMsghdr {
+            rtm_version: RTM_VERSION,
+            rtm_type: ty,
+            rtm_hdrlen: RT_MSGHDR as u16,
+            rtm_seq: seq,
+            rtm_flags: flags as i32,
+            ..RtMsghdr::default()
+        };
+        let mut v = vec![0u8; RT_MSGHDR];
+        for (bit, a) in addrs {
+            rtm.rtm_addrs |= bit;
+            v.extend_from_slice(&sin(*a));
+        }
+        rtm.rtm_msglen = v.len() as u16;
+        assert!(hal::mem::pod::put(&mut v, 0, &rtm));
+        v
+    }
+
+    /// `route -n get <dst>` as request `seq`.
+    fn get(dst: [u8; 4], seq: i32) -> Vec<u8> {
+        request(RTM_GET, seq, 0, &[(RTA_DST, dst)])
+    }
+
+    /// The default route through `gw`.
+    fn default_by(gw: [u8; 4]) -> [(i32, [u8; 4]); 3] {
+        [(RTA_DST, [0; 4]), (RTA_GATEWAY, gw), (RTA_NETMASK, [0; 4])]
+    }
+
+    /// `msg` for routing table `t` (`route -T<t>`).
+    fn in_table(t: u16, mut msg: Vec<u8>) -> Vec<u8> {
+        let off = core::mem::offset_of!(RtMsghdr, rtm_tableid);
+        msg[off..off + 2].copy_from_slice(&t.to_ne_bytes());
+        msg
+    }
+
+    /// What `route add` asks of a gateway's route.
+    const VIA: u32 = RTF_UP | RTF_GATEWAY | RTF_STATIC;
+
+    /// `route get`, `add` and `delete` over a routing socket (rtsock.c's `route_output` and
+    /// `rtm_output`), each answered to the socket that asked, the refusals with and without an
+    /// answer, and the options' checks (`route_ctloutput`).
+    #[test]
+    fn a_routing_socket_gets_adds_and_deletes_routes() {
+        let f = Rtsock::new();
+        let so = f.open();
+        assert_eq!(RTP_COUNT.load(Ordering::Relaxed), 1);
+        assert!(so.has_state(SS_ISCONNECTED) && so.has_options(SO_USELOOPBACK));
+
+        // RTM_GET of an address of the subnet: the /24, with its netmask and no label.
+        let (h, m) = f.ask(&so, &so, &get([10, 0, 2, 77], 1));
+        assert_eq!((h.rtm_type, usize::from(h.rtm_msglen)), (RTM_GET, m.len()));
+        assert_eq!(u32::from(h.rtm_index), f.ifp.if_index.get());
+        assert_ne!(h.rtm_addrs & RTA_NETMASK, 0);
+        assert_eq!(h.rtm_addrs & RTA_LABEL, 0);
+        assert_eq!(in_at(&m, RT_MSGHDR), [10, 0, 2, 0]);
+
+        // RTM_ADD of a default route through 10.0.2.2: an address off the subnet uses it.
+        let default = default_by([10, 0, 2, 2]);
+        let (h, _) = f.ask(&so, &so, &request(RTM_ADD, 2, VIA, &default));
+        assert_eq!(h.rtm_type, RTM_ADD);
+        assert_ne!(h.rtm_flags as u32 & RTF_GATEWAY, 0);
+        let (h, m) = f.ask(&so, &so, &get([8, 8, 8, 8], 3));
+        assert_ne!(h.rtm_addrs & RTA_GATEWAY, 0);
+        assert_eq!(in_at(&m, RT_MSGHDR), [0, 0, 0, 0]);
+        assert_eq!(in_at(&m, RT_MSGHDR + 16), [10, 0, 2, 2], "the gateway");
+        assert_eq!(
+            f.send(&so, &request(RTM_ADD, 4, VIA, &default)),
+            Err(Errno::EEXIST)
+        );
+        let (h, _) = f.got(&so, 4).expect("an answer");
+        assert_eq!(h.rtm_errno, Errno::EEXIST as i32);
+
+        // RTM_DELETE; then RTM_GET fails with ESRCH, which the answer carries too, not done.
+        let (h, _) = f.ask(&so, &so, &request(RTM_DELETE, 5, 0, &default));
+        assert_eq!(h.rtm_type, RTM_DELETE);
+        assert_eq!(f.send(&so, &get([8, 8, 8, 8], 6)), Err(Errno::ESRCH));
+        let (h, _) = f.got(&so, 6).expect("an answer");
+        assert_eq!(h.rtm_errno, Errno::ESRCH as i32);
+        assert_eq!(h.rtm_flags as u32 & RTF_DONE, 0);
+
+        // A malformed request, or one that is not a process's to make, has no answer.
+        let good = get([10, 0, 2, 77], 7);
+        let with = |off: usize, v: u8| {
+            let mut b = good.clone();
+            b[off] = v;
+            b
+        };
+        let hdrlen = core::mem::offset_of!(RtMsghdr, rtm_hdrlen);
+        for (msg, want) in [
+            (with(0, good[0] + 1), Errno::EINVAL),
+            (with(2, RTM_VERSION - 1), Errno::EPROTONOSUPPORT),
+            (with(3, RTM_IFINFO), Errno::EOPNOTSUPP),
+            (with(hdrlen, RT_MSGHDR as u8 - 8), Errno::EINVAL),
+            (with(hdrlen, good[0] + 8), Errno::EINVAL),
+            (in_table(9, good.clone()), Errno::EINVAL),
+            (request(RTM_GET, 7, 0, &[]), Errno::EINVAL),
+            (
+                request(RTM_ADD, 7, VIA | RTF_LOCAL, &default),
+                Errno::EINVAL,
+            ),
+            (
+                request(RTM_ADD, 7, VIA | RTF_BROADCAST, &default),
+                Errno::EINVAL,
+            ),
+        ] {
+            assert_eq!(f.send(&so, &msg), Err(want), "{:?}", hdr_at(&msg, 0));
+        }
+        let mut big = good.clone();
+        big.resize(RTM_MAXSIZE + 8, 0);
+        big[..2].copy_from_slice(&(RTM_MAXSIZE as u16 + 8).to_ne_bytes());
+        assert_eq!(f.send(&so, &big), Err(Errno::EMSGSIZE));
+        assert!(f.drain(&so).is_empty(), "no answers");
+
+        // A header length of 0 is an old client's: the whole struct rt_msghdr.
+        f.ask(&so, &so, &with(hdrlen, 0));
+
+        // The options' checks, and a message filter that lets only RTM_ADD through.
+        let level = i32::from(AF_ROUTE);
+        for (level, name, v, want) in [
+            (level, ROUTE_TABLEFILTER, Some(9), Errno::ENOENT),
+            (level, ROUTE_PRIOFILTER, Some(64), Errno::EINVAL),
+            (level, ROUTE_FLAGFILTER, None, Errno::EINVAL),
+            (level, ROUTE_MSGFILTER, None, Errno::EINVAL),
+            (level, 99, Some(0), Errno::ENOPROTOOPT),
+            (0, ROUTE_MSGFILTER, Some(0), Errno::EINVAL),
+        ] {
+            assert_eq!(f.setopt(&so, level, name, v), Err(want), "{level} {name}");
+        }
+        assert_eq!(
+            f.setopt(&so, level, ROUTE_MSGFILTER, Some(1 << RTM_ADD)),
+            Ok(())
+        );
+        let mut m = m_get(M_WAIT, MT_SOOPTS).expect("an mbuf");
+        assert_eq!(sogetopt(&so, level, ROUTE_MSGFILTER, &mut m), Ok(()));
+        assert_eq!(m.data(), (1u32 << RTM_ADD).to_ne_bytes());
+        drop(m);
+        assert_eq!(f.send(&so, &get([10, 0, 2, 77], 8)), Ok(()));
+        assert!(f.drain(&so).is_empty(), "filtered out");
+
+        f.done([Some(so), None]);
+    }
+
+    /// `RTM_CHANGE` of a route's interface address (rtsock.c's `ifafree(rt->rt_ifa)` and
+    /// `rt->rt_ifa = ifaref(ifa)`): one reference goes from the old address to the new one,
+    /// and the same address again moves nothing.
+    #[test]
+    fn a_change_of_a_route_s_address_moves_its_reference() {
+        let f = Rtsock::new();
+        let mut req = [0u8; 64];
+        for (at, a) in [(16, [10, 0, 2, 16]), (48, [255, 255, 255, 0])] {
+            req[at..at + 16].copy_from_slice(&sin(a));
+        }
+        crate::netinet::in_::in_ioctl(SIOCAIFADDR, &mut req, Some(f.ifp), true)
+            .expect("a second address");
+        let (a, b) = (f.ifa([10, 0, 2, 15]), f.ifa([10, 0, 2, 16]));
+        let so = f.open();
+
+        let route = |ifa: [u8; 4]| {
+            let [dst, gw, mask] = default_by([10, 0, 2, 2]);
+            [dst, gw, mask, (RTA_IFA, ifa)]
+        };
+        f.ask(&so, &so, &request(RTM_ADD, 1, VIA, &route([10, 0, 2, 15])));
+        let (ca, cb) = (a.count(), b.count());
+        for seq in [2, 3] {
+            f.ask(
+                &so,
+                &so,
+                &request(RTM_CHANGE, seq, 0, &route([10, 0, 2, 16])),
+            );
+            assert_eq!((a.count(), b.count()), (ca - 1, cb + 1), "request {seq}");
+        }
+        f.ask(&so, &so, &request(RTM_DELETE, 4, 0, &route([0; 4])[..3]));
+        grace();
+        assert_eq!((a.count(), b.count()), (ca - 1, cb));
+        f.done([Some(so), None]);
+    }
+
+    /// The answers go to every socket that wants them: not to a writer without
+    /// `SO_USELOOPBACK`, and past the listener's `ROUTE_PRIOFILTER`, `ROUTE_FLAGFILTER` and
+    /// `ROUTE_TABLEFILTER` (rtsock.c's `route_input`). Every request but `RTM_GET` is the
+    /// superuser's.
+    #[test]
+    fn a_routing_socket_changes_routes_and_filters_its_listeners() {
+        let f = Rtsock::new();
+        // A writer that does not read its own messages, and a listener.
+        let (a, b) = (f.open(), f.open());
+        assert_eq!(RTP_COUNT.load(Ordering::Relaxed), 2);
+        f.setopt(&a, SOL_SOCKET, SO_USELOOPBACK, Some(0))
+            .expect("SO_USELOOPBACK");
+
+        f.ask(
+            &a,
+            &b,
+            &request(RTM_ADD, 1, VIA, &default_by([10, 0, 2, 2])),
+        );
+        assert!(f.drain(&a).iter().all(|(h, _)| h.rtm_seq != 1));
+
+        // RTM_CHANGE finds the route by all but its new gateway; RTM_GET shows it.
+        let changed = default_by([10, 0, 2, 3]);
+        let (h, m) = f.ask(&a, &b, &request(RTM_CHANGE, 2, 0, &changed));
+        assert_eq!(h.rtm_type, RTM_CHANGE);
+        assert_eq!(in_at(&m, RT_MSGHDR + 16), [10, 0, 2, 3], "the new gateway");
+        let (_, m) = f.ask(&a, &b, &get([8, 8, 8, 8], 3));
+        assert_eq!(in_at(&m, RT_MSGHDR + 16), [10, 0, 2, 3]);
+        // No such route, one of another prefix length, and a host whose best match is the
+        // default route: without a mask the lookup finds it, and it is not the host's own.
+        let by = (RTA_GATEWAY, [10, 0, 2, 3]);
+        for (seq, none) in [
+            (
+                4,
+                &[
+                    (RTA_DST, [192, 168, 7, 0]),
+                    by,
+                    (RTA_NETMASK, [255, 255, 255, 0]),
+                ][..],
+            ),
+            (
+                5,
+                &[(RTA_DST, [0; 4]), by, (RTA_NETMASK, [128, 0, 0, 0])][..],
+            ),
+            (22, &[(RTA_DST, [8, 8, 8, 8]), by][..]),
+        ] {
+            assert_eq!(
+                f.send(&a, &request(RTM_CHANGE, seq, 0, none)),
+                Err(Errno::ESRCH),
+                "request {seq}"
+            );
+            let (h, _) = f.got(&b, seq).expect("an answer");
+            assert_eq!(h.rtm_errno, Errno::ESRCH as i32);
+        }
+
+        // Another user may only ask.
+        as_user(f.p, || {
+            for ty in [RTM_ADD, RTM_CHANGE, RTM_DELETE] {
+                assert_eq!(
+                    f.send(&a, &request(ty, 6, VIA, &changed)),
+                    Err(Errno::EACCES)
+                );
+            }
+            assert!(f.drain(&b).is_empty());
+            f.ask(&a, &b, &get([8, 8, 8, 8], 7));
+        });
+
+        // The listener's filters: (option, value, request heard, request not heard).
+        let level = i32::from(AF_ROUTE);
+        let (subnet, off) = ([10, 0, 2, 77], [8, 8, 8, 8]);
+        for (name, v) in [
+            // The subnet's route is RTP_CONNECTED, the static one above it.
+            (ROUTE_PRIOFILTER, u32::from(RTP_CONNECTED)),
+            (ROUTE_FLAGFILTER, RTF_GATEWAY),
+        ] {
+            f.setopt(&b, level, name, Some(v)).expect("a filter");
+            f.ask(&a, &b, &get(subnet, 8));
+            f.send(&a, &get(off, 9)).expect("RTM_GET");
+            assert!(f.got(&b, 9).is_none(), "filter {name}");
+            f.setopt(&b, level, name, Some(0)).expect("no filter");
+            f.ask(&a, &b, &get(off, 10));
+        }
+
+        // Table 0's messages only: an RTM_ADD that makes table 1 is not heard. On table 1,
+        // its messages are and table 0's not; RTABLE_ANY hears both.
+        f.setopt(&b, level, ROUTE_TABLEFILTER, Some(0))
+            .expect("table 0");
+        let host = [(RTA_DST, [192, 168, 9, 9]), (RTA_GATEWAY, [10, 0, 2, 3])];
+        let add1 = in_table(1, request(RTM_ADD, 11, VIA | RTF_HOST, &host));
+        f.send(&a, &add1).expect("RTM_ADD in table 1");
+        assert!(f.got(&b, 11).is_none(), "table 1 filtered out");
+        f.setopt(&b, level, ROUTE_TABLEFILTER, Some(1))
+            .expect("table 1");
+        let (h, _) = f.ask(&a, &b, &in_table(1, get(host[0].1, 12)));
+        assert_eq!(h.rtm_tableid, 1);
+        f.send(&a, &get(off, 13)).expect("RTM_GET in table 0");
+        assert!(f.got(&b, 13).is_none(), "table 0 filtered out");
+        f.setopt(&b, level, ROUTE_TABLEFILTER, Some(RTABLE_ANY))
+            .expect("any table");
+        f.ask(&a, &b, &in_table(1, request(RTM_DELETE, 14, 0, &host)));
+        f.ask(&a, &b, &request(RTM_DELETE, 15, 0, &changed));
+        f.done([Some(a), Some(b)]);
+    }
+
+    /// A listener that does not read: it holds the answers that fitted, in order with none
+    /// missing, then the `RTM_DESYNC` that says the next was lost, then nothing until it has
+    /// read them all (`rtm_sendup`, `route_rcvd`).
+    #[test]
+    fn a_full_listener_is_desynchronised_then_flushed() {
+        let f = Rtsock::new();
+        let (a, b) = (f.open(), f.open());
+        f.setopt(&a, SOL_SOCKET, SO_USELOOPBACK, Some(0))
+            .expect("SO_USELOOPBACK");
+        // More answers than ROUTERCVQ bytes hold.
+        const SENT: i32 = 200;
+        for seq in 1..=SENT {
+            f.send(&a, &get([10, 0, 2, 77], seq)).expect("RTM_GET");
+        }
+        // Read but for the last, it still flushes: the next answer is not queued.
+        let first = unix::recvc(f.p, &b, 2048, MSG_DONTWAIT, 0).expect("a message");
+        assert_eq!(hdr_at(&first.0, 0).rtm_seq, 1);
+        drop(first);
+        f.send(&a, &get([10, 0, 2, 77], SENT + 1)).expect("RTM_GET");
+
+        let seen = f.drain(&b);
+        let (last, answers) = seen.split_last().expect("messages");
+        assert_eq!(last.0.rtm_type, RTM_DESYNC, "{:?}", last.0);
+        assert!(!answers.is_empty() && answers.len() < SENT as usize);
+        for (i, (h, _)) in answers.iter().enumerate() {
+            assert_eq!((h.rtm_type, h.rtm_seq), (RTM_GET, i as i32 + 2));
+        }
+        // Drained, it hears again.
+        f.ask(&a, &b, &get([10, 0, 2, 77], SENT + 2));
+        f.done([Some(a), Some(b)]);
     }
 
     #[test]
