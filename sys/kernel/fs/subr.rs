@@ -2713,11 +2713,13 @@ mod tests {
     /// tables (`nfsrv`, `NfsrvTables`: the socket and nfsd lists, the datagram record, the
     /// descriptors' pool and the duplicate request cache) grow the members placed before
     /// `ufs` by 328 bytes: `ufs` sits at 42,392; without the feature (plain `cargo test -p
-    /// kernel`) it stays at 42,064.
+    /// kernel`) it stays at 42,064. N8 (decision 72, row 1039 of docs/OPENBSD_BUGS.md): the
+    /// bytes of the replies that wait (`nfsrv_queued`) and the timeout of the look at the
+    /// connections (`nfsrv_timer`) grow `nfsrv` by 128: `ufs` sits at 42,520 with the feature.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
         let at = if cfg!(feature = "nfsserver") {
-            42_392
+            42_520
         } else {
             42_064
         };

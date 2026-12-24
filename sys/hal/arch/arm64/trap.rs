@@ -207,7 +207,7 @@ use super::include::pcb::Pcb;
 use super::switch::{USPACE, with_curpcb};
 use crate::assert::hal_panic;
 use crate::cpu::trap::{
-    DbRecovery, FaultCause, FaultSource, Faulted, KernelException, db_call_recovery,
+    DbRecovery, ExecSeed, FaultCause, FaultSource, Faulted, KernelException, db_call_recovery,
 };
 use crate::cpu::{CORE_CURPCB, MAXCPUS, cpu_number, curcpu};
 use crate::vm::param::trunc_page;
@@ -333,17 +333,18 @@ pub(crate) fn proc_stack() -> usize {
 
 /// `setregs` for the running thread, which is exec'ing (`hal::cpu::trap::set_exec_regs`):
 /// `pm`, its new address space, guarded or not by branch target identification
-/// (`pm_guarded`); its FP state reset; its user frame cleared whole, the stack pointer `sp`,
+/// (`pm_guarded`); its pointer authentication keys from `seed`, in `pm` and on this CPU
+/// (`pmap_setpauthkeys`); its FP state reset; its user frame cleared whole, the stack pointer `sp`,
 /// the link register and the pc the entry point `entry`, EL0 with data independent timing,
 /// in one borrow. `panic(9)` for a thread with no frame (no exec runs before the first
 /// thread).
-pub(crate) fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool) {
+pub(crate) fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool, seed: &ExecSeed) {
     let Some(f) = UserFrame::current() else {
         hal_panic(format_args!("setregs: no trap frame"));
     };
     pm.set_guarded(btcfi);
-    // The pointer authentication keys (`pm_apiakey` and the others, `pmap_setpauthkeys`) are
-    // not ported: QEMU's default virt CPU has none.
+    pm.set_exec_seed(seed);
+    super::pmap::setpauthkeys_current(pm);
     fpu::reset_current();
     f.with(|tf| {
         *tf = Trapframe::default();

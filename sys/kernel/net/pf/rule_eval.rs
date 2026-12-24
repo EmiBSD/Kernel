@@ -318,6 +318,10 @@ impl PfAnchorStack {
     }
 
     /// `pf_anchor_stack_pop`: the last that waits; `None` when none does.
+    #[allow(
+        clippy::option_option,
+        reason = "`None`: nothing waits; `Some(None)`: the main ruleset's place waits"
+    )]
     fn pop(&mut self) -> Option<Option<PfAnchorFrame>> {
         self.top = self.top.checked_sub(1)?;
         Some(self.frames[self.top].take())
@@ -700,7 +704,7 @@ fn rate_admits(ts: &Cell<u64>, token: u64, bucket: u64) -> bool {
 
 /// A rule's limiter lets no state more in: the rule does not match or, with `block`, the
 /// packet is dropped for `reason`.
-fn limited(l: &PfRuleLimiter, reason: u16) -> Miss {
+fn limited(l: PfRuleLimiter, reason: u16) -> Miss {
     if l.limiter_action == PF_LIMITER_BLOCK {
         Miss::Drop(reason)
     } else {
@@ -720,7 +724,7 @@ fn statelim_admits<'a>(w: &'a PfWrite, r: &PfRule) -> Result<Option<&'a PfStatel
     let run = lim.run.get(&**w);
     if run.pfstlim_inuse.get() >= run.pfstlim_limit.get() {
         bump(&run.pfstlim_counters.hardlimited);
-        return Err(limited(l, PFRES_MAXSTATES));
+        return Err(limited(*l, PFRES_MAXSTATES));
     }
     if run.pfstlim_rate.limit.get() != 0
         && !rate_admits(
@@ -730,7 +734,7 @@ fn statelim_admits<'a>(w: &'a PfWrite, r: &PfRule) -> Result<Option<&'a PfStatel
         )
     {
         bump(&run.pfstlim_counters.ratelimited);
-        return Err(limited(l, PFRES_MAXSTATES));
+        return Err(limited(*l, PFRES_MAXSTATES));
     }
     Ok(Some(lim))
 }
@@ -758,7 +762,7 @@ fn sourcelim_admits<'a>(
         // One that is new will (should) admit a state.
         if run.pfsrlim_nsources.get() >= run.pfsrlim_entries.get() {
             bump(&run.pfsrlim_counters.addrlimited);
-            return Err(limited(l, PFRES_SRCLIMIT));
+            return Err(limited(*l, PFRES_SRCLIMIT));
         }
         return Ok(Some((lim, None)));
     };
@@ -783,7 +787,7 @@ fn sourcelim_admits<'a>(
     };
     if over {
         bump(counted(&src.pfsr_counters));
-        return Err(limited(l, PFRES_SRCLIMIT));
+        return Err(limited(*l, PFRES_SRCLIMIT));
     }
     Ok(Some((lim, Some(sr))))
 }
@@ -976,6 +980,7 @@ impl PfWalk {
     /// The evaluation is over: nothing of it is kept.
     fn end(self, w: &mut PfWrite) {
         while PF_ANCHOR_STACK.get_mut(&mut **w).pop().is_some() {}
+        drop(self);
     }
 }
 
@@ -1093,7 +1098,9 @@ fn level<G: ProcGlue>(
     if let Some(hit) = &hit {
         hit.keep(ctx, cur);
     }
-    (step, hit.is_some())
+    let decided = hit.is_some();
+    drop(from);
+    (step, decided)
 }
 
 /// What is left to do for `r`, which matched, and, when it is a `match` rule, translated: the
@@ -1375,7 +1382,7 @@ fn keep_state(
     }
     // Whether or not the header above the addresses changed: a tunnel's packet has nothing there
     // to rewrite, nor a connection that keeps its ports (docs/OPENBSD_BUGS.md, 868).
-    let action = if skw.af != sks.af { PF_AFRT } else { PF_PASS };
+    let action = if skw.af == sks.af { PF_PASS } else { PF_AFRT };
 
     // copy back packet headers if needed
     if rewrite && write_back(pd).is_none() {
@@ -1861,7 +1868,7 @@ fn pf_synproxy_ack(
     } else {
         i32::from(pd.rdomain)
     };
-    pf_set_protostate(st, PF_PEER_SRC, PF_TCPS_PROXY_SRC as u8);
+    pf_set_protostate(st, PF_PEER_SRC, PF_TCPS_PROXY_SRC);
     let seq = arc4random();
     st.src.seqhi.set(seq);
     let (src, dst) = (pd.ld_addr(pd.src), pd.ld_addr(pd.dst));

@@ -644,6 +644,7 @@ impl<T> MArray<T> {
 impl<T> Deref for MArray<T> {
     type Target = [T];
 
+    #[inline]
     fn deref(&self) -> &[T] {
         // SAFETY: `ptr` holds `len` initialised `T`s, aligned, in one block of at most
         // `isize::MAX` bytes that only this array references (the invariant); the slice
@@ -653,6 +654,7 @@ impl<T> Deref for MArray<T> {
 }
 
 impl<T> DerefMut for MArray<T> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
         // SAFETY: as for `deref`, and `&mut self` makes this the only reference to the
         // elements while it lives.

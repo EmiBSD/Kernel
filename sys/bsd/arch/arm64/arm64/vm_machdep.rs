@@ -68,8 +68,8 @@
 //! machine, made by `kernel::vm::glue::DeviceLock::vmapbuf`).
 //!
 //! ## Deviations
-//! - The pointer authentication keys (`pm_ap*key`) the C copies from the parent's pmap wait
-//!   for user pmaps (M6): kernel threads share the kernel pmap.
+//! - The pointer authentication keys (`pm_ap*key`) the C copies here from the parent's pmap
+//!   are copied where the child's memory is made (`kernel::proc::fork`'s `process_copy`).
 //! - The switch frame's `sf_x19` holds the start word of `kernel::proc::fork::Start` (for a `bsd`
 //!   function, its slot in the kernel's table), which the trampoline hands back to
 //!   `kernel::proc::fork`'s registered start: no code address crosses into `hal`, whose
@@ -96,8 +96,6 @@ pub fn cpu_fork(
     func: fn(*mut c_void),
     arg: *mut c_void,
 ) {
-    // pm->pm_ap{ia,da,ib,db,ga}key = pm1's: user pmaps (M6).
-
     pmap_activate(p2);
 
     // Both words of the start: a NULL `arg` is the new thread itself (`words` puts `p2`'s

@@ -537,6 +537,7 @@ mod tests {
     use crate::net::pf::purge::teststate;
     use crate::net::pf::rule::{pf_default_rule_init, pf_default_timeout_set};
     use crate::net::pf::state::pf_find_state_byid;
+    use crate::testutil::{fail_pool, printf_count_here};
 
     /// A state of the rule `r`, out of `em0`, its members told apart by value.
     fn state(r: &PfRuleRef) -> PfStateRef {
@@ -1326,6 +1327,29 @@ mod tests {
             PFSYNC_SI_IOCTL, PFSYNC_SI_CKSUM, PFSYNC_SI_ACK, PFSYNC_SI_PFSYNC,
         );
         crate::reftest::assert_complete(&defs, "PFSYNC_SI_", &ours);
+    }
+
+    /// The line about an interface there is no memory for prints the image's name to its NUL
+    /// or its sixteenth byte, never past (OPENBSD_BUGS 655).
+    #[test]
+    fn an_unknown_interface_is_named_to_its_field_s_end() {
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let k = wire_key(AF_INET, 1, 0);
+        let debug = PF_STATUS.debug.get();
+        PF_STATUS.debug.set(LOG_NOTICE as u32);
+        for (ifname, shown) in [
+            (*b"abcdefghijklmnop", "abcdefghijklmnop"),
+            (*b"em9\0junk\0\0\0\0\0\0\0\0", "em9"),
+        ] {
+            let mut sp = image(k, k, 6);
+            sp.ifname = ifname;
+            fail_pool("pfikif", 1);
+            assert_eq!(import(&sp, PFSYNC_SI_IOCTL), Err(Errno::EINVAL));
+            let line = std::format!("<5>pf: pf_state_import: unknown interface: {shown}\n");
+            assert_eq!(printf_count_here(&line), 1, "{shown}");
+        }
+        PF_STATUS.debug.set(debug);
     }
 }
 /* </TESTS> */

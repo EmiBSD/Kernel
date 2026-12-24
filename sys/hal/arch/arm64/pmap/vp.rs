@@ -93,7 +93,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::include::param::{PAGE_MASK, PAGE_SIZE};
 use super::super::include::pte::{Lx_TYPE_MASK, Lx_TYPE_PT, PTE_RPGN};
-use super::layout::{PTED_VA_MANAGED_M, VP_ENTRIES, vp_idx};
+use super::layout::{PTED_VA_MANAGED_M, VP_ENTRIES, vp_idx, vp_range};
 use crate::assert::hal_panic;
 use crate::mem::pool::{BoxPool, SharedBox};
 use crate::mem::trust::check_frame;
@@ -220,7 +220,7 @@ impl<'a> Locked<'a> {
     }
 
     /// Panics unless this witness is `owner`'s (a level-3 position's pmap).
-    fn check(&self, owner: *const Pmap) {
+    pub(super) fn check(&self, owner: *const Pmap) {
         if !ptr::eq(self.pm, owner) {
             hal_panic(format_args!("pmap: a slot read under another pmap's lock"));
         }
@@ -502,15 +502,39 @@ fn levels(four_level: bool) -> core::ops::Range<usize> {
 /// `pmap_vp_lookup`: the level-3 position of `va` in `pm`, `None` where a table above is
 /// missing (or the pmap has none yet).
 pub(super) fn lookup(pm: &Pmap, va: usize) -> Option<L3> {
-    let mut t = pm.md.root()?;
+    descend(pm, pm.md.root()?, va).ok()
+}
+
+/// The level-3 position of `va` under `pm`'s top table `root`, or the level of the entry that
+/// has no table below it.
+fn descend(pm: &Pmap, root: Table, va: usize) -> Result<L3, usize> {
+    let mut t = root;
     for level in levels(pm.md.four_level()) {
-        t = t.child(vp_idx(level, va))?;
+        t = t.child(vp_idx(level, va)).ok_or(level)?;
     }
-    Some(L3 {
+    Ok(L3 {
         table: t,
         idx: vp_idx(3, va),
         owner: pm,
     })
+}
+
+/// The level-3 positions of the pages of `[sva, eva)` in `pm`, in order, those whose table is
+/// there: [`lookup`] of each page, but an absent table stepped over whole ([`vp_range`]).
+/// `held` is `pm`'s witness at the walk's start. A table seen stays until the pmap's last
+/// drop, and none is hung in the range meanwhile: a user pmap's grow under its lock, and a
+/// range of the kernel's (which has none) is its caller's alone.
+pub(super) fn positions<'a>(
+    pm: &'a Pmap,
+    held: &Locked<'_>,
+    sva: usize,
+    eva: usize,
+) -> impl Iterator<Item = L3> + use<'a> {
+    held.check(pm);
+    pm.md
+        .root()
+        .into_iter()
+        .flat_map(move |root| vp_range(sva, eva, move |va| descend(pm, root, va)))
 }
 
 /// `pmap_vp_enter`'s walk: the level-3 position of `va` in `pm`, hanging the missing tables
@@ -545,27 +569,19 @@ pub(super) fn enter(
     })
 }
 
-/// Every child table under `t` (a table of `level`), deepest first, each given to `free`
-/// after its own children; the level-3 tables' slots to `slot` first. `pmap_vp_destroy`'s
-/// walk, over the tables of a pmap its caller holds exclusively (the last drop).
-pub(super) fn destroy(
-    t: Table,
-    level: usize,
-    slot: &mut impl FnMut(&'static Link<SlotKind>),
-    free: &mut impl FnMut(Table),
-) {
-    if level == 3 {
-        for i in 0..VP_ENTRIES {
-            slot(t.slot(i));
-        }
-        return;
-    }
+/// Every child table under `t` (a table of `level`, 2 at most), deepest first, each given to
+/// `free` after its own children. `pmap_vp_destroy`'s walk, over the tables of a pmap its
+/// caller holds exclusively (the last drop) and whose level-3 slots hold no descriptor
+/// (`mapped` is 0): they are not read.
+pub(super) fn destroy(t: Table, level: usize, free: &mut impl FnMut(Table)) {
     for i in 0..VP_ENTRIES {
         let Some(c) = t.child(i) else {
             continue;
         };
         t.clear_child(i);
-        destroy(c, level + 1, slot, free);
+        if level < 2 {
+            destroy(c, level + 1, free);
+        }
         free(c);
     }
 }

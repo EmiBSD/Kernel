@@ -217,13 +217,13 @@ fn pf_icmp_state_lookup<I: PfInp>(
     rd: &StRead,
     m: &Mbuf,
     pd: &PfPdesc<'_>,
-    of: &PfIcmpMapping,
+    of: PfIcmpMapping,
     multi: bool,
     inner: bool,
 ) -> Result<PfStateRef, Option<PfStateRef>> {
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
     let mut port = [of.virtual_type; 2];
-    port[id_side(pd, *of)] = of.virtual_id;
+    port[id_side(pd, of)] = of.virtual_id;
     let (src, dst) = (pd.ld_addr(pd.src), pd.ld_addr(pd.dst));
     let addr = pf_state_key_addr_setup(pd, sidx, &src, didx, &dst, pd.af, multi).ok_or(None)?;
     let key = PfStateKeyCmp {
@@ -277,9 +277,9 @@ fn find_icmp<I: PfInp>(
     of: PfIcmpMapping,
     inner: bool,
 ) -> Result<PfStateRef, Option<PfStateRef>> {
-    match pf_icmp_state_lookup::<I>(rd, m, pd, &of, false, inner) {
+    match pf_icmp_state_lookup::<I>(rd, m, pd, of, false, inner) {
         Err(first) if pd.af == AF_INET6 && of.icmp_dir == PF_OUT => {
-            pf_icmp_state_lookup::<I>(rd, m, pd, &of, true, inner).map_err(|st| st.or(first))
+            pf_icmp_state_lookup::<I>(rd, m, pd, of, true, inner).map_err(|st| st.or(first))
         }
         r => r,
     }

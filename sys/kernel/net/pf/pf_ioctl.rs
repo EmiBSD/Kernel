@@ -82,9 +82,11 @@
 //!   `DIOCGETRULES` is not; `DIOCSTART` runs pf without the queues that could not be made;
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
-//!   the anchor a transaction's rules made outlives it (873); above `securelevel` 1 the ioctls of settings answer
-//!   0 and stage what no commit may apply (875); `DIOCCHANGERULE` takes an operand of no kind
-//!   (876).
+//!   the anchor a transaction's rules made outlives it (873); above `securelevel` 1 the ioctls
+//!   of settings answer 0 and stage what no commit may apply (875, decision 71).
+//! - `DIOCCHANGERULE` refuses a rule whose source or destination is of no kind (`PF_ADDR_NONE`),
+//!   as `DIOCADDRULE` does; the C's takes it, and it matches every address (OPENBSD_BUGS 876,
+//!   decision 71).
 //!
 //! ## Redesign
 //! - The two lists of commands `pfioctl` opens with are one table, a row per command.
@@ -104,8 +106,9 @@ use core::sync::atomic::Ordering;
 
 use hal::ds::pin::pin_static;
 use hal::ds::pinlist::PinList;
+use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::{M_WAITOK, MBox};
-use hal::mem::pod::{view, view_mut};
+use hal::mem::pod::{self, view, view_mut};
 use hal::mem::pool::PoolArc;
 use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::user::{UserPtr, bytes_of, zeroed};
@@ -151,7 +154,7 @@ use crate::net::pf::ioctl_state::{
     states_get, states_kill, table_ioctl,
 };
 use crate::net::pf::pf_if::{pfi_initialize, pfi_update_status, pfi_xcommit};
-use crate::net::pf::pf_norm::{pf_frag_lock, pf_normalize_init};
+use crate::net::pf::pf_norm::{pf_frag_lock, pf_normalize_init, pf_normalize_pools_init};
 use crate::net::pf::pf_osfp::{pf_osfp_add, pf_osfp_flush, pf_osfp_get, pf_osfp_initialize};
 use crate::net::pf::pf_ruleset::{
     dpfprintf, is_main, pf_find_ruleset, pf_init_ruleset, pf_remove_if_empty_ruleset,
@@ -160,21 +163,21 @@ use crate::net::pf::pf_syncookies::{
     pf_syncookies_getwats, pf_syncookies_init, pf_syncookies_setmode, pf_syncookies_setwats,
 };
 use crate::net::pf::pf_table::pfr_initialize;
-use crate::net::pf::pf_table_ioctl::{pfr_ina_begin, pfr_ina_commit, pfr_ina_rollback};
+use crate::net::pf::pf_table_ioctl::{PfrArray, pfr_ina_begin, pfr_ina_commit, pfr_ina_rollback};
 use crate::net::pf::pf_test::pf_test_attach;
 use crate::net::pf::pfvar::{
     M_PF, PF_ANCHORS, PF_POOL_LIMITS, PF_STATUS, PfAnchor, PfAnchorRef, PfName, PfRuleEntries,
     PfRulesetQ, cstr, made, pf_pool_limits_init, pf_pools_init,
 };
-use crate::net::pf::pfvar_priv::{PfWrite, pf_lock, pf_state_pools_init};
+use crate::net::pf::pfvar_priv::{PfWrite, pf_lock};
 use crate::net::pf::purge::{PF_PURGE_STATES_TO, PF_PURGE_TASK, PF_PURGE_TO, pf_purge_init};
 use crate::net::pf::rule::{
     PF_DEFAULT_TIMEOUT, pf_calc_skip_steps, pf_default_rule_init, pf_default_timeout_set,
     pf_rm_rule,
 };
-use crate::net::pf::tag::pf_tag_init;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::{gettime, getuptime};
+use crate::vm::km::request_pages;
 
 /// Whether one of `pfioctl`'s two filters lets a command by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -413,6 +416,132 @@ pub(super) fn under_net<R>(f: impl FnOnce(&mut PfWrite, &NetHeld<'_>) -> R) -> R
     f(&mut pf_lock(), &net)
 }
 
+/// What an answer gets for a start, before it is known under the locks how many elements there
+/// are: 64 KB of them.
+pub(super) const fn first_room<T>() -> usize {
+    64 * 1024 / size_of::<T>()
+}
+
+/// An ioctl's array while the locks are held: `n` elements in pages of the kernel's
+/// ([`request_pages`]), zeros at first. The memory of a process is read before [`under_net`] and
+/// written after it, never inside: a fault there on a page of a file reads it in, which the net
+/// lock may not be held for (`uvn_io`).
+pub(super) struct Staged<T> {
+    mem: KmBuf,
+    n: usize,
+    elements: PhantomData<T>,
+}
+
+impl<T: AbiPod> Staged<T> {
+    /// Room for `n` elements; `ENOMEM` without the pages for them.
+    pub(super) fn new(n: usize) -> Result<Self, Errno> {
+        let len = n.checked_mul(size_of::<T>()).ok_or(Errno::ENOMEM)?;
+        let (mem, elements) = (request_pages(len)?, PhantomData);
+        Ok(Self { mem, n, elements })
+    }
+
+    /// How many elements it has.
+    pub(super) fn len(&self) -> usize {
+        self.n
+    }
+
+    /// The bytes of its first `n` elements to the process's array at `to`.
+    fn copyout(&self, n: usize, to: usize) -> Result<(), Errno> {
+        UserPtr::<u8>::new(to).copyout_slice(&self.mem[..n * size_of::<T>()])
+    }
+}
+
+impl<T: AbiPod> PfrArray<T> for Staged<T> {
+    fn get(&self, i: usize) -> Option<T> {
+        if i >= self.n {
+            return None;
+        }
+        pod::at(&self.mem, i * size_of::<T>())
+    }
+
+    fn set(&mut self, i: usize, x: &T) -> bool {
+        i < self.n && pod::put(&mut self.mem, i * size_of::<T>(), x)
+    }
+}
+
+/// How many of the elements `0..n` can be copied: all of them when `whole` says so, else as many
+/// as `one` copies.
+fn copied(n: usize, whole: Result<(), Errno>, mut one: impl FnMut(usize) -> bool) -> usize {
+    match whole {
+        Ok(()) => n,
+        Err(_) => (0..n).take_while(|&i| one(i)).count(),
+    }
+}
+
+/// The array at a user address, copied in ([`Staged`]).
+pub(super) struct UserArray<T> {
+    at: UserPtr<T>,
+    /// The elements, for the locks' holder.
+    pub(super) v: Staged<T>,
+}
+
+impl<T: AbiPod> UserArray<T> {
+    /// The `n` elements at `from`, up to the first that cannot be read: a request meets `EFAULT`
+    /// at that one, as the C, which copies each when it comes to it. With `back` the request
+    /// answers in the array: every element is written back as it is, and one that cannot be
+    /// ends the array too, so that nothing is changed for an answer that has no place.
+    pub(super) fn copyin(from: usize, n: usize, back: bool) -> Result<Self, Errno> {
+        let at = UserPtr::<T>::new(from);
+        let mut v = Staged::<T>::new(n)?;
+        let whole = UserPtr::<u8>::new(from).copyin_slice(&mut v.mem[..n * size_of::<T>()]);
+        v.n = copied(n, whole, |i| {
+            let x = at.checked_add(i).and_then(|p| p.copyin().ok());
+            x.is_some_and(|x| v.set(i, &x))
+        });
+        if back {
+            let whole = v.copyout(v.n, from);
+            v.n = copied(v.n, whole, |i| {
+                let to = at.checked_add(i).zip(v.get(i));
+                to.is_some_and(|(p, x)| p.copyout(&x).is_ok())
+            });
+        }
+        Ok(Self { at, v })
+    }
+
+    /// The first `n` elements back to the process.
+    pub(super) fn copyout(&self, n: usize) -> Result<(), Errno> {
+        self.v.copyout(n.min(self.v.n), self.at.addr())
+    }
+}
+
+/// An array that an ioctl answers with, at the user address `to`, which has room for `room`
+/// elements. `fill` runs [`under_net`]: it says how many there are, and has written them when
+/// they fit the array it is given; when they do not and the process has room for them it is
+/// called again with a longer one. How many there are, copied out unless they are more than
+/// `room`.
+///
+/// With `once` the request changes something too when it answers: it is counted first, and the
+/// place of the answer is written with zeros before the change, which is not made (`EFAULT`)
+/// when that fails, as the C, which copies first.
+pub(super) fn answer_array<T: AbiPod>(
+    to: usize,
+    room: usize,
+    once: bool,
+    mut fill: impl FnMut(&mut PfWrite, &mut Staged<T>) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let first = if once { 0 } else { first_room::<T>() };
+    let mut v = Staged::<T>::new(room.min(first))?;
+    loop {
+        let n = under_net(|w, _| fill(w, &mut v))?;
+        if n > room {
+            return Ok(n);
+        }
+        if n <= v.len() {
+            v.copyout(n, to)?;
+            return Ok(n);
+        }
+        v = Staged::new(n)?;
+        if once {
+            v.copyout(n, to)?;
+        }
+    }
+}
+
 /// `pfioctl` past its filters, with `pfioctl_rw` held (`ioc`): the ioctl `cmd` of the opener
 /// `unit`.
 pub(super) fn pfioctl_locked(
@@ -582,10 +711,17 @@ fn answer_exists(rule: &PfRuleWire) -> Result<(), Errno> {
 }
 
 /// What `DIOCADDRULE` and `DIOCCHANGERULE` ask of a rule copied in: families pf can match and
-/// translate, and a direction when it routes.
+/// translate, a source and a destination of some kind (the C's `DIOCCHANGERULE` does not ask,
+/// OPENBSD_BUGS 876), and a direction when it routes.
 fn makes_sense(new: &PfRuleNew) -> Result<(), Errno> {
     let rule = new.wire();
     pf_rule_checkaf(rule)?;
+    if [&rule.src, &rule.dst]
+        .iter()
+        .any(|a| a.addr.type_ == PF_ADDR_NONE)
+    {
+        return Err(Errno::EINVAL);
+    }
     if rule.rt != 0 && rule.direction == 0 {
         return Err(Errno::EINVAL);
     }
@@ -600,13 +736,6 @@ fn rule_add(who: &PfCaller, pr: &mut PfiocRule) -> Result<(), Errno> {
     let mut new = pf_rule_copyin(&pr.rule)?;
     answer_exists(&pr.rule)?;
     makes_sense(&new)?;
-    let rule = new.wire();
-    if [&rule.src, &rule.dst]
-        .iter()
-        .any(|a| a.addr.type_ == PF_ADDR_NONE)
-    {
-        return Err(Errno::EINVAL);
-    }
     new.set_owner(who.uid, who.pid);
 
     under_net(|w, net| {
@@ -1102,7 +1231,7 @@ fn limit_set(pl: &mut PfiocLimit) -> Result<(), Errno> {
     let i = limit_index(pl.index)?;
     let _w = pf_lock();
     let pool = &PF_POOL_LIMITS[i];
-    // `pf_pools_init` registers every pool before there is a device to open.
+    // `pf_attach_pools` registers every pool before there is a device to open.
     let pp = pool.pp.get().ok_or(Errno::EINVAL)?;
     if pp.nout() > u64::from(pl.limit) {
         return Err(Errno::EBUSY);
@@ -1123,6 +1252,20 @@ pub fn pf_sysctl(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     rdstruct(req, bytes_of(from_ref(&pfs)))
 }
 
+/// `pfattach`'s pools, each made where the C makes it: `vmstat -m` lists the pools in the order
+/// they were made in. A second call leaves them as they are.
+///
+/// It must not be the first call at the same time as another first one (`pfi_initialize`'s rule);
+/// pf's boot and the tests that hold the memory's lock are one thread each.
+pub fn pf_attach_pools() -> Result<(), Errno> {
+    pf_pools_init()?;
+    made(hfsc_initialize())?;
+    pfr_initialize()?;
+    pfi_initialize();
+    pf_osfp_initialize()?;
+    pf_normalize_pools_init()
+}
+
 /// `pfattach`: pf's pools with their limits, its lists' first objects and its settings, once, at
 /// boot, before `/dev/pf` can be opened. A pool that cannot be made is `panic(9)`: nothing here
 /// would work.
@@ -1132,13 +1275,7 @@ pub fn pfattach<G: ProcGlue>(_num: i32) {
             kpanic(format_args!("pfattach: {what}: error {e:?}"));
         }
     };
-    must("pools", pf_pools_init());
-    must("state pools", pf_state_pools_init());
-    must("tag pool", pf_tag_init());
-    must("hfsc", made(hfsc_initialize()));
-    must("tables", pfr_initialize());
-    pfi_initialize();
-    must("fingerprints", pf_osfp_initialize());
+    must("pools", pf_attach_pools());
     pf_syncookies_init();
 
     for i in [PF_LIMIT_STATES, PF_LIMIT_ANCHORS] {
@@ -1838,6 +1975,8 @@ mod tests {
                 ),
                 (|pr| pr.rule.rtableid = 200, Errno::EBUSY),
                 (|pr| pr.rule.rule_flag |= PFRULE_AFTO, Errno::EPFNOSUPPORT),
+                (|pr| pr.rule.src.addr.type_ = PF_ADDR_NONE, Errno::EINVAL),
+                (|pr| pr.rule.dst.addr.type_ = PF_ADDR_NONE, Errno::EINVAL),
                 (|pr| pr.rule.rt = PF_ROUTETO, Errno::EINVAL),
                 (|pr| pr.anchor = name("none"), Errno::EINVAL),
                 (|pr| pr.ticket = pr.ticket.wrapping_add(1), Errno::EINVAL),
@@ -1863,8 +2002,16 @@ mod tests {
         let mut pr = rule(anchor, 0, label);
         pr.action = PF_CHANGE_GET_TICKET;
         run(DIOCCHANGERULE, &mut *pr)?;
-        // An address of no kind is not refused here (`docs/OPENBSD_BUGS.md` 876).
-        pr.rule.src.addr.type_ = PF_ADDR_NONE;
+        // An address of no kind is refused with nothing changed, but by a removal, which looks
+        // at no rule (`docs/OPENBSD_BUGS.md` 876).
+        if action != PF_CHANGE_REMOVE {
+            let before = labels(anchor);
+            (pr.action, pr.nr) = (action, nr);
+            let kind = core::mem::replace(&mut pr.rule.src.addr.type_, PF_ADDR_NONE);
+            assert_eq!(run(DIOCCHANGERULE, &mut *pr), Err(Errno::EINVAL));
+            pr.rule.src.addr.type_ = kind;
+            assert_eq!(labels(anchor), before);
+        }
         (pr.action, pr.nr) = (action, nr);
         run(DIOCCHANGERULE, &mut *pr)?;
         // The ticket is good for one change.
@@ -2441,6 +2588,52 @@ mod tests {
         pfattach::<G>(1);
         assert_eq!(labels(""), ["r"]);
         clear("");
+    }
+
+    /// `vmstat -m` lists the pools as they were made: pf's in the C's order (`pf_ioctl.c:203-239`,
+    /// `pf_table.c:231-240`, `pf_osfp.c:303-306`, `pf_norm.c:155-162`). The interfaces' come
+    /// before them all, since the first interface makes them; here the kifs' has a pool too, which
+    /// the C `malloc`s.
+    #[test]
+    fn the_pools_are_made_in_the_order_of_the_c() {
+        let _t = testpf::setup();
+        let want = [
+            "pfrule",
+            "pfsrctr",
+            "pfsnitem",
+            "pfstate",
+            "pfstkey",
+            "pfstitem",
+            "pfruleitem",
+            "pfqueue",
+            "pftag",
+            "pfpktdelay",
+            "pfanchor",
+            "pfstlim",
+            "pfsrclim",
+            "pfsrc",
+            "pfslink",
+            "pfrktable",
+            "pfrke_plain",
+            "pfrke_route",
+            "pfrke_cost",
+            "pfrkcounters",
+            "pfosfpen",
+            "pfosfp",
+            "pffrent",
+            "pffrnode",
+            "pffrag",
+            "pfstscr",
+        ];
+        let made = crate::testutil::pools_made();
+        let of = |names: &[&str]| -> Vec<&str> {
+            made.iter().copied().filter(|n| names.contains(n)).collect()
+        };
+        assert_eq!(of(&want), want);
+        // hfsc's two are between `pfslink` and `pfrktable` in the C. A test of hfsc's own that
+        // ran before pf's first has made them already, so here their own order alone is certain.
+        assert_eq!(of(&["hfscintsc", "hfscclass"]), ["hfscclass", "hfscintsc"]);
+        assert_eq!(of(&["pfikif", "pfiaddrpl"]), ["pfiaddrpl", "pfikif"]);
     }
 
     #[test]

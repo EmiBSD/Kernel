@@ -417,9 +417,8 @@ use kernel::net::mbuf::{
 };
 use kernel::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use kernel::net::pf::link::{PfInp, pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
-use kernel::net::pf::pfvar_priv::{
-    PF_STATE_KEY_PL, PfStateKey, PfStateKeyRef, pf_state_pools_init,
-};
+use kernel::net::pf::pfvar::pf_pools_init;
+use kernel::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PfStateKey, PfStateKeyRef};
 use kernel::net::unix::Unix;
 use kernel::net::wg_noise;
 use kernel::testutil;
@@ -1741,6 +1740,7 @@ fn if_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))
     // held for the run; the mbufs, a fresh index map, no interface listed.
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
 
@@ -1879,7 +1879,7 @@ fn if_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))
         // creation reference), the bench keeping a handle of each.
         let mut addrs: Vec<(&'static kernel::net::if_var::Ifnet, IfaddrRef)> = Vec::new();
         for i in 0..8u8 {
-            let lifp = test_ifnet_fresh(b"bnch1", &BENCH_DRIVER);
+            let lifp = test_ifnet_fresh(format!("bnch1{i}").as_bytes(), &BENCH_DRIVER);
             if_attach(lifp);
             for a in [[10, i, 0, 1], [172, 16, i, 1]] {
                 let ifa = kernel::netinet::in_var::test_in_ifaddr(lifp, a, None, None);
@@ -2105,7 +2105,7 @@ fn ifaddr_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
 
     // Two interfaces: one of 1 address, one of 8, each list holding its records' creation
     // references; the bench keeps nothing else.
-    let one = test_ifnet_fresh(b"bnch3", &BENCH_DRIVER);
+    let one = test_ifnet_fresh(b"bnch5", &BENCH_DRIVER);
     if_attach(one);
     let eight = test_ifnet_fresh(b"bnch4", &BENCH_DRIVER);
     if_attach(eight);
@@ -2257,6 +2257,7 @@ fn route_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     }
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     if_test_reset();
     rtable_test_reset();
     rtlabel_test_reset();
@@ -2566,6 +2567,7 @@ fn bpf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     // the cdev entry points and the attach run under, held for the run.
     let (_g, p) = kernel::fs::testfs::test_thread_cached(64 << 20, 64);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     hal::sync::klock::kernel_lock();
@@ -2597,7 +2599,7 @@ fn bpf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     }
 
     // One listener: a 2 MiB buffer, the interface set, a program at a user address.
-    let ifp = test_ifnet_fresh(b"bnch1", &BENCH_DRIVER);
+    let ifp = test_ifnet_fresh(b"bnch6", &BENCH_DRIVER);
     if_attach(ifp);
     bpfattach(&ifp.if_bpf, ifp, DLT_EN10MB, ETHER_HDR_LEN as u32);
     let dev = makedev(23, 5 << CLONE_SHIFT);
@@ -2606,7 +2608,7 @@ fn bpf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     let mut size = (BPF_MAXBUFSIZE as u32).to_ne_bytes();
     ioctl(BIOCSBLEN, &mut size);
     let mut ifr = [0u8; 32];
-    ifr[..5].copy_from_slice(b"bnch1");
+    ifr[..5].copy_from_slice(b"bnch6");
     ioctl(BIOCSETIF, &mut ifr);
     let uprog = testutil::USER_BASE + 0x2_8000;
     let setf = |insn: BpfInsn| {
@@ -2781,6 +2783,7 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
 
@@ -3077,6 +3080,7 @@ fn inet_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -3297,6 +3301,7 @@ fn ip_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64,
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -3415,6 +3420,7 @@ fn arp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -3555,6 +3561,7 @@ fn inpcb_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     // socket pools and the "inpcb" pool, held for the run.
     let (_g, _p) = kernel::fs::testfs::test_thread_cached(64 << 20, 64);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     kernel::net::domain::soinit::<G>();
     in_init::<G>();
@@ -3674,6 +3681,7 @@ fn syncache_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64,
     }
     let (_g, _p) = kernel::fs::testfs::test_thread_cached(64 << 20, 64);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     kernel::net::domain::soinit::<G>();
     in_init::<G>();
@@ -3795,6 +3803,7 @@ fn tcp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     }
     let (_g, _p) = kernel::fs::testfs::test_thread_cached(64 << 20, 64);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     // IPv4's entry point (ip_init's, which the rows do not run): the double's protocol.
@@ -4056,6 +4065,7 @@ fn udp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     }
     let (_g, p) = kernel::fs::testfs::test_thread_cached(64 << 20, 64);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
@@ -4305,6 +4315,7 @@ fn raw_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     }
     let (_g, p) = kernel::fs::testfs::test_thread_cached(64 << 20, 64);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
@@ -4523,6 +4534,7 @@ fn inet6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
 
@@ -4611,6 +4623,7 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -4773,6 +4786,7 @@ fn inet6_output_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -4909,6 +4923,7 @@ fn inet6_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f
     let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -5225,6 +5240,7 @@ fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     if wanted(IPSEC_ROWS[1]) {
         let _g = testutil::pages_install(64 << 20);
         testutil::kernel_maps_install();
+        kernel::net::pf::pf_if::pfi_test_reset();
         mbinit(&BENCH_NMBCLUST);
         spd_init();
         {
@@ -5398,6 +5414,7 @@ fn esp_rows(
 
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     kernel_lock();
     crypto_init();
@@ -5744,6 +5761,7 @@ fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
     }
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
+    kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
     if wanted(MBUF_PF_ROWS[0]) {
         let r = measure(OPS, || {
@@ -5769,11 +5787,11 @@ fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
     }
     drop(from);
     if wanted(MBUF_PF_ROWS[2]) {
-        need(pf_state_pools_init().ok(), "no state key pool");
+        need(pf_pools_init().ok(), "no state key pool");
         let from = need(m_gethdr(M_DONTWAIT, MT_DATA), "no mbuf");
         pf_mbuf_link_state_key(&from.m_pkthdr().pf, bench_state_key());
         need(
-            BENCH_INP_PL.init(IPL_SOFTNET, 0, "benchinp").ok(),
+            BENCH_INP_PL.init_recorded(IPL_SOFTNET, 0, "benchinp").ok(),
             "no pcb pool",
         );
         let inp = need(

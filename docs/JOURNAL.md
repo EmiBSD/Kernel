@@ -1008,16 +1008,144 @@ decision.
 
 ## N8 Security subsystems
 
-Under way. Planned on 2026-12-20 from five surveys (pf's core, pf's edges, IPsec, WireGuard and
-crypto, pledge/exec/the device switch) and a planner's plan; the decisions are decision 59 of
-`docs/PHASE2.md`.
+Met 2026-12-24 (N8.0a merged 2026-12-20). Boundary: from `docs: close N7` (701f187b, tag `n7-devices`) to the
+`docs:` commit that marks N8 met. `git rev-list --count --no-merges 701f187b..55652db15`: 1048 commits; with
+`--merges --first-parent`: 72 merges into `main`, one per slice, run of a slice, fix or decision. By day:
+51 on 2026-12-20, 134 on 2026-12-21, 629 on 2026-12-22, 419 on 2026-12-23.
 
-`/insight` calls (Gemini 4 Argon and GPT Sol, reasoning off; `ledger.tsv`):
+- What moved. The ground: the security areas' coverage before they moved and again before the flip (N8.0b, 0b2),
+  the old code's timings (0c), the wire structures in `sysdefs` (0d), the three dev futex rows N7 left (0e).
+  Cryptography: the primitives in one leaf crate, `sys/lib/crypto/` (N8.1; decision 59's U5 and U6), no key left on
+  the kernel stack (1b), crypto(9) (2), softraid's CRYPTO and RAID 1C (3). WireGuard: the handshake and cookies
+  (4a), wg(4) (4b). pf, built beside `bsd`'s and unwired until the flip: three `hal` pieces for pinned objects
+  (5a0), the data model (5a), anchors, kifs and tables (5b), fingerprints and interfaces (5c), hfsc and fq_codel
+  (5d), states, rules and translation (5e), the normaliser and the purge (5f), the packet's words as handles (5g0),
+  the rule helpers, the choice of an address and a port, the rule walk (5g1), headers, SYN cookies, tracking, ICMP
+  and `pf_test` (5g2), `/dev/pf` (5h), pflog(4) and pflow(4) (5i), pfsync(4) (5j). IPsec, the same way: PF_KEY's
+  parser and reply writer (6a, 6a2), the SA database (6b1), the policy database (6b2), PF_KEY's conversions (6b3),
+  the transforms, ESP, IPComp and AH (6c1), enc(4) and IP in IP, input and output (6c2), PF_KEY's socket, SAs and
+  policies (6d). The flip (N8.7; decision 64, merged at 32b1bfb4): the tags and hooks first, then IPsec, then pf
+  with pfsync, pflog and pflow, then the clean-up. The device switch: its rows as roles (8a), every device row,
+  ptm(4) and getentropy(2) (8b), the controlling terminal (8c). unveil(2) (9a), exec (9b), pledge(2) (9c, merged at
+  9ea2dd17), core dumps, which LZ never ported, written from the C (9d).
+- Decisions taken during N8 (`docs/PHASE2.md`). Decision 59 (2026-12-20), the scope and shape: no LZ commit after
+  the pin is read or applied (U1), pf with its queues and the IPsec remnants are N8's (U2, U3), the leaf crate and
+  its one way to the wipe (U5, U6), the new code built beside the old and flipped once (U8), the coverage first
+  (U9), the area smokes at the slices that change the image and `just ci` once (U10), `ProcGlue`, `FileGlue` and
+  `Devsw` paid at N9 (U13). Decision 60: getentropy(2) a native row, the exit criterion's device files, `/dev/tty` a
+  slice, OpenBSD's regress vectors as data files. Decision 61: a `hal` piece that in the end was not needed.
+  Decision 64: the flip in steps that each build and boot. Decision 66: `hal`'s reader of a thread's registers for
+  the core dumps. Decisions 62, 63, 65 and 67 to 71: the bugs of the C that userland or a peer can see, decided row
+  by row by the user; from decision 68 on the question was asked as one list, not a row at a time. Decision 72: the
+  ways found to stop or exhaust the machine are fixed in a slice of their own, after this close and before N9.
+- Went well. Building pf and IPsec beside `bsd`'s running copies (U8) gave every slice a differential test: the same
+  random packets, rulesets or messages through both copies (`diff_pf_test`, 50,000 packets; `diff_pf_test_rule`,
+  20,000 rulesets; the ICMP one, 30,000 rounds; `pfkey_diff`, `ipsec_diff`). They found slips of the new code before
+  it ran, and rows of the C that reading had missed. The first boots of the kernel's IPsec and pf were green on the
+  smokes written before them. One joint run for several slices instead of one each: 34 to 39 minutes of lock for up
+  to six merged slices. Mutation checks by the authors of IPsec's input and AH (36 of 36, 41 of 41, 48 of 48 killed).
+- Failed, and what fixed it.
+  - The host tests share one process and pf's and IPsec's state is global. A test that left states, interface records
+    or a running pfsync behind broke the next one, three joint runs in a row. Fixed each time at the test: the resets
+    and the one lock order of `.claude/rules/testing.md`, which a deadlock of two test locks made a rule.
+  - Tests that had never run under `diagnostic`: 77 fixtures failed there on first contact, 74 of them the file
+    systems'; fixed, and the kernel's suite under `diagnostic` is part of `just test` since.
+  - The disk ran low four times from the worktrees' cargo output; finished worktrees are removed as they merge.
+  - The ESP smoke under load lost a connection in some runs: a SYN lost while a flow is flushed is sent again 6, 12
+    and 24 s later, as on OpenBSD. The smoke's loads were changed, not the kernel (`smoke-pfstress`'s comment).
+- The close. A pre-flight before the freeze ran what N7 had found only in its passes, and it paid: the benches named
+  the load of a pf address byte by byte (bcf570a7) and a view of a malloc(9) array left out of line in dev
+  (3becb703); two timing-sensitive tests ran 5,760 times without a failure; the first boot of a `diagnostic` image
+  since N7 stopped in our own boot self-test, which used the buffer cache without the kernel lock (ddf8b3c2).
+  The close's passes. The first was stopped after ten minutes for the `diagnostic` image above. The second, on ddf8b3c2,
+  was green but for one host test in the `diagnostic` round (1 of 5,281; the round before it and the one after passed):
+  the route request test read `rttrash`, the process's count of deleted routes still held, as if it began at 0, and on
+  a loaded machine it ran after one of the ten ARP, ICMP and ND tests that leave some; it counts from what it finds
+  since 6a4afc9d. That is test code, so the second pass's runs on the image stand, and `ci-full`, which runs `ci`
+  whole on four processors, was run on the fixed commit.
+- Against a real OpenBSD 8.0 (`just interop-openbsd`, written at this close): pfsync, ESP and WireGuard between the
+  two systems, green three times in a row and red when each was broken on purpose; no defect of the kernel found.
+- The dev image's text grew from 8,330,311 bytes at N7's close to 9,086,419 (`llvm-size`, +9.1 %); not taken apart.
+- Read in the release image's machine code (LTO): `timingsafe_bcmp` reads every byte of both sides and branches on the
+  length alone; `explicit_bzero` stores each byte and has 783 calls, the keys' drops and the handshake among them.
+- Idioms that took several attempts.
+  - Pinned queues and trees in `hal` for pf's objects (5a0): two reviews blocked on soundness, each with a test that
+    reproduced it, before the closing review passed.
+  - A parked counted handle for IPsec's SAs (`MArc::park`, decision 61) could not be proved sound as asked and was
+    dropped; the SAs hold themselves by a counted handle and `hal` gained nothing.
+  - The packet header's two pf words (5g0): `HandleWord`, one word that is a handle or nothing.
+  - Wiping secrets: the leaf crate may name `hal`'s wipe and one typed helper only, held by `hal-check` (C1); a taint
+    pass over the built code (1b; its interpreter is kept outside the tree) said which functions still left one.
+- Rules corrected. `testing.md`: the amendment for unwired code (5a-D7), the resets and the lock order above, where
+  `smoke-pfstress` and `just interop-openbsd` run. `subagents.md`: eight agents, four of them writing. `lineage.md`:
+  test vectors of OpenBSD's `regress` as `[[extra]]` data files with `upstream`. `hal-check`: rule C1. The register's
+  row numbers were given to each agent as a range before it started, so parallel slices never took the same one.
+- OpenBSD's C. The register grew from 471 rows at N7's close to 867 (754 fixed, 84 kept, 23 open,
+  6 withdrawn).
+- Decision 43 at the close, against the N8 start (`627ecc4b`), 105 rows of `net` at a median of +3.9 %, 14 of them over 10 %,
+  release, ns. pf and IPsec against `bsd`'s recorded "before": `pf.test.state-hit.in` 239.3 -> 157.3, `.out` 243.8 ->
+  159.1, `pf.purge.scan-1k` 5,489 -> 4,753, `wg.encap` 2,745 -> 2,562, `wg.decap` 2,812 -> 2,622, esp 45,979 ->
+  44,987, `crypto.getreq-2` 19.7 -> 13.6; `pf.test.rules-32` 444.6 -> 477.5 (+7 %; 616.7 before bcf570a7).
+  The rises over 10 % and their reasons:
+  - `exec.args-64` 1,080 -> 2,019 (dev 1,923 -> 1,979): the host's double of the user copies asserts per copy and, in
+    the string ones, per byte, about 835 of the 940 ns; the real kernel has the assertion under `diagnostic` only.
+    `prim.copy*` and `sysctl.*`: the same.
+  - `pledge.syscall-check` 0.72-0.91 -> 1.08 (dev 1.06 -> 1.04): about one cycle, the thread's own copy of the
+    promises.
+  - `namei.unveil-3` 11.8-14.2, unstable -> 18.0-19.4 (dev 26.1 -> 22.9): the C's steps, read in the machine code; the
+    table's bounds check and an acquire load in each of six calls.
+  - `ufs.lookup.*`: the fixture's pathname buffer. `vref.vrele` and `soreceive.4k`: bimodal.
+  - IP input and output, `udp.send`: pf and IPsec are asked now, and were absent from the old bench
+    (`ip6.input.deliver` 26.8 -> 32.4, the largest).
+  - `ipsec.gettdb` 33.2 -> 38.4 (`bsd`'s row measured at N8.6b2): one identity compare at each step of the chain and a
+    checked count on the SA found, by reading and not by a profile; an ESP packet costs 45,000. `ipsec.spd-lookup`
+    75.7 -> 68.4.
+  - dev only: `nfs.rpc.null.*` +17 %, its threads.
+  - Not explained: `ether.output.*`, `ifq.enq.deq` and `bpf.mtap.1`, about +7 % once the median is taken off (N12).
+- The exit criterion was restated at the close, under the user's mandate to take the recommended decisions:
+  `sys/dev/rnd.rs` and `sys/dev/cons.rs` stay as shims without `unsafe` and without an entry of the switch, N9's cell
+  names them; more than six slices changed the image; the expected list of `diff-openbsd` changed by the user's
+  decisions 65, 69 and 71 and by two entries of the main session's (row 952, and a pool of ours in `vmstat -m`): 10
+  entries, two of them the unported fifofs and one the branding.
+- Not covered on the wire, written down and not hidden: pfsync's deferral, `pfpktdelay`, ddb's `show tdb`. AES-GCM,
+  AES-GMAC, ChaCha20-Poly1305 and extended sequence numbers are covered against OpenBSD by `interop-esp` alone.
+- Open: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load; `tcpbench` through pf
+  (N12); acpibtn(4); `nfs.timer.16q`; N12's `nullsys` items; a home in xtask for the taint pass.
+- Numbers at the close, arm64 (decision 44): second pass, on ddf8b3c2: `smoke-pfstress` on a `diagnostic` image rc=0, 291 s; `just test`
+  rc=0, 979 s (its repeat; the first is the red above); `just smoke` rc=0, 539 s (72 of 72, 20 of amd64 skipped);
+  `just test-ref` rc=0, 281 s; `just diff-openbsd` rc=0, 167 s, 343 steps, 333 equal, 10 expected, 0 unexpected;
+  `just interop-openbsd` rc=0, 231 s. On the fixed commit: `just ci-full` rc=0, 2,323 s (`ci` whole on four CPUs, 72
+  of 72 smokes, the three installer runs); `just dist-arm64` rc=0, 398 s, a check, nothing published; `cargo xtask lz check`: 1354 modules (330 inherited, 184 adapted, 840 redesigned), 6764 fn rows, 138 extras, 0 dropped; author's block in 1725 of 1725 .rs; pin e8249449d905, 0 synced ahead of it; bridges: 26 open (N10 10, N9 16): 0 error(s), 0 warning(s); `cargo xtask unsafe-report`:
+  kernel 0 unsafe in 671 files, abi 0 in 13, entry 1, hal 280 in 155, lib 0 in 194, bsd 2360 in 508 (903 to move into hal), boot 574 in 126.
 
-- 2026-12-20, heads-up at the milestone start, $0.093: seven watch-outs, six correct against
-  the code and the C; the plan's slices and decisions took them in.
-- 2026-12-20, design fork of slice 5a (pinned pf objects: intrusive queues and trees in `hal`
-  against index-linked nodes), $0.098: five claims, all correct: a reference borrows the links'
-  witness, the owner word sits under the ends' mutex and names the queue, atomic links buy
-  nothing (`pf.c:2295-2298`, `:2331`), index nodes cost one more item and load for a smaller
-  proof, and the tree's three invariants; they went into the brief's 5a-D1.
+  | | N7's close (701f187b) | the close (55652db15) | Command |
+  |---|---:|---:|---|
+  | lines, files of `sys/kernel` | 818,100 in 616 | 973,000 in 673 | `git grep -hc '' <rev> -- 'sys/kernel/*.rs'`, summed and counted |
+  | `sys/bsd` | 346,109 in 598 | 239,454 in 507 | the same |
+  | `sys/hal` | 67,786 in 155 | 71,666 in 159 | the same |
+  | `sys/lib` (`lib/crypto` in it) | 59,919 in 142 (0) | 85,501 in 195 (14,205 in 36) | the same |
+  | `#[test]`, kernel | 4,520 | 5,933 | `git grep -hE '^[[:space:]]*#\[test\]' <rev> -- sys/kernel \| wc -l` |
+  | `#[test]`, bsd / hal / lib / tools | 1,142 / 692 / 345 / 377 | 800 / 749 / 529 / 381 | the same |
+  | diff, whole tree |  | 595, 203822 +, 111705 - | `git diff --shortstat 701f187b <rev>` |
+  | `unsafe`: hal / bsd / boot | 273 / 3,353 / 574 | 280 / 2,360 / 574 | `cargo xtask unsafe-report` |
+  | legacy (`legacy_ceiling`'s count) | 2,311 | 1,330 | the same |
+  | modules / `forbid` | 1,344 / 832 | 1,354 / 890 | `cargo xtask lz status` |
+  | bridges open (N8's) | 34 (12) | 26 (0) | `grep -c '^\[\[bridge\]\]' bridges.toml` |
+  | register rows / fixed / kept / open | 471 / 435 / 30 / 3 | 867 / 754 / 84 / 23 | the counts line |
+- Effort / Time: left for the user.
+
+### /insight calls of N8 (ledger.tsv)
+
+Gemini 4 Argon and GPT Sol, reasoning off; the user authorised them for N8 as needed. A cost is the ledger's two rows
+of the call, summed; the total from the heads-up on is $1.60.
+
+- 2026-12-20, heads-up at the milestone start, $0.093: seven watch-outs, six correct against the code and the C; the
+  plan's slices and decisions took them in.
+- 2026-12-20, design fork of slice 5a (pinned pf objects: intrusive queues and trees in `hal` against index-linked
+  nodes), $0.098: five claims, all correct; they went into the brief's 5a-D1.
+- 2026-12-22, design fork of 4b (wg(4)'s packet order), $0.203: every claim held; one worker per peer taken, with
+  four requirements the claims added to the brief.
+- 2026-12-22, second reviewer of 6b1 (the SAs' locks and lifetimes), $0.210: no defect; one doc sentence.
+- 2026-12-22, second reviewer of 6c1a (the replay window, two calls), $0.036 and $0.090: nothing found.
+- 2026-12-22, second reviewer of 5g0 (`HandleWord`), $0.134, and of 4a (WireGuard's handshake), $0.248: no defect.
+- 2026-12-22, two calls more, $0.284 and $0.207: their briefs were not kept; the ledger has their rows.

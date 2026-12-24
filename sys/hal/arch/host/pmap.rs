@@ -23,12 +23,14 @@
 //! It keeps the behaviour of `bsd`'s host double (`sys/arch/host/mod.rs`, LZ's), which `bsd`'s
 //! host tests were written against: physical pages are numbers, not memory, so zeroing and
 //! copying them do nothing and the "direct map" is the identity; mappings have no protection
-//! (`PROT_NONE` removes them, as the C does) and nothing is wired or emulated; a page has no
+//! (`PROT_NONE` removes them, as the C does) and nothing is emulated; a user mapping is wired or
+//! not, as its last `pmap_enter` or a `pmap_unwire` said, and `wired_count` counts them; a page has no
 //! pv chain, so the page-level calls change nothing and report nothing set; boot memory comes
 //! from the host allocator, its frames taken out of the provider (`steal`) so the page count
-//! adds up. One test knob, no logic: [`fail_enters`] makes this thread's next managed
+//! adds up. Two test knobs, no logic: [`fail_enters`] makes this thread's next managed
 //! `pmap_enter`s fail with `ENOMEM`, as a machine's do under `PMAP_CANFAIL` without a pv entry
-//! or a page-table page. `resident_count` is the number of mappings. A pmap's limit is
+//! or a page-table page; [`pages_unmapped`] says which pages a call took out of every pmap,
+//! which the host's mappings do not show. `resident_count` is the number of mappings. A pmap's limit is
 //! `VM_MAXUSER_ADDRESS`, an EFI pmap's (aarch64 hosts) `1 << EFI_SPACE_BITS` as arm64's.
 //! A device mapping (aarch64 hosts) has no memory type, and the device window is a cursor
 //! over addresses of its own, as arm64's `vmmap`.
@@ -36,11 +38,13 @@
 // The host double alone links std outside the tests (rust-kernel.md: the host doubles).
 extern crate std;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 #[cfg(target_arch = "aarch64")]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::vec::Vec;
 
 use super::param::{
     PAGE_MASK, PAGE_SIZE, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
@@ -51,7 +55,7 @@ use crate::dev::mmio::DevCache;
 use crate::mem::pool::PR_WAITOK;
 use crate::vm::param::round_page;
 use crate::vm::pmap::{
-    BootstrapParams, PageMd, PhysPages, Pmap, PmapBackend, PmapStatistics, VmProt,
+    BootstrapParams, PMAP_WIRED, PageMd, PhysPages, Pmap, PmapBackend, PmapStatistics, VmProt,
 };
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
@@ -63,7 +67,11 @@ use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 #[cfg(target_arch = "aarch64")]
 const EFI_SPACE_BITS: u32 = 48;
 
-/// The host's `struct pmap`: the mappings, virtual page to physical page, and the limit.
+/// The bit of a mapping's physical page (page-aligned) that says it is wired.
+const WIRED: usize = 1;
+
+/// The host's `struct pmap`: the mappings, virtual page to physical page (with [`WIRED`]), and
+/// the limit.
 pub(crate) struct PmapMd {
     mappings: Mutex<BTreeMap<usize, usize>>,
     limit: usize,
@@ -117,6 +125,20 @@ fn enter_fails() -> bool {
     })
 }
 
+std::thread_local! {
+    /// The pages this thread took out of every pmap, while [`pages_unmapped`] watches.
+    static UNMAPPED: RefCell<Option<Vec<usize>>> = const { RefCell::new(None) };
+}
+
+/// The pages that `f` takes out of every pmap on this thread (`page_protect(.., PROT_NONE)`),
+/// in order, each by the address of its [`PageMd`]. The host has no pv chain, so the mappings
+/// stay in their pmaps: this is how a test sees that a machine would have none left.
+pub fn pages_unmapped(f: impl FnOnce()) -> Vec<usize> {
+    let outer = UNMAPPED.replace(Some(Vec::new()));
+    f();
+    UNMAPPED.replace(outer).unwrap_or_default()
+}
+
 /// The kernel pmap.
 static KERNEL_PMAP: Pmap = Pmap::kernel_with(PmapMd::new());
 
@@ -168,14 +190,24 @@ impl Backend {
         // inlines no function of another crate that lacks `#[inline]`, so the walk makes no
         // call per mapping.
         let (from, to) = (sva.trunc_page().as_usize(), eva.as_usize());
-        map.retain(|&va, _| va < from || va >= to);
+        let mut wired = 0;
+        map.retain(|&va, pa| {
+            let keep = va < from || va >= to;
+            wired += usize::from(!keep) * (*pa & WIRED);
+            keep
+        });
+        let c = &pmap.stats.wired_count;
+        c.set(c.get() - wired as i64);
         Self::account(pmap, &map);
     }
 
-    /// Maps the page of `pa` at the page of `va` in `pmap`.
-    fn insert(pmap: &Pmap, va: Vaddr, pa: Paddr) {
+    /// Maps the page of `pa` at the page of `va` in `pmap`, `wired` or not.
+    fn insert(pmap: &Pmap, va: Vaddr, pa: Paddr, wired: bool) {
         let mut map = pmap.md.map();
-        map.insert(va.trunc_page().as_usize(), pa.trunc_page().as_usize());
+        let new = pa.trunc_page().as_usize() | (usize::from(wired) * WIRED);
+        let old = map.insert(va.trunc_page().as_usize(), new).unwrap_or(0);
+        let c = &pmap.stats.wired_count;
+        c.set(c.get() + (new & WIRED) as i64 - (old & WIRED) as i64);
         Self::account(pmap, &map);
     }
 }
@@ -228,11 +260,11 @@ impl PmapBackend for Backend {
 
     fn destroy(_pmap: &mut Pmap) {}
 
-    fn enter(pmap: &Pmap, va: Vaddr, pa: Paddr, _prot: VmProt, _flags: i32) -> Result<(), Errno> {
+    fn enter(pmap: &Pmap, va: Vaddr, pa: Paddr, _prot: VmProt, flags: i32) -> Result<(), Errno> {
         if enter_fails() {
             return Err(Errno::ENOMEM);
         }
-        Self::insert(pmap, va, pa);
+        Self::insert(pmap, va, pa, flags & PMAP_WIRED != 0);
         Ok(())
     }
 
@@ -251,14 +283,21 @@ impl PmapBackend for Backend {
         pmap.md
             .map()
             .get(&va.trunc_page().as_usize())
-            .map(|pa| Paddr::new(pa + (va.as_usize() & PAGE_MASK)))
+            .map(|pa| Paddr::new((pa & !PAGE_MASK) + (va.as_usize() & PAGE_MASK)))
     }
 
-    /// Nothing is wired on the host.
-    fn unwire(_pmap: &Pmap, _va: Vaddr) {}
+    fn unwire(pmap: &Pmap, va: Vaddr) {
+        if let Some(pa) = pmap.md.map().get_mut(&va.trunc_page().as_usize())
+            && *pa & WIRED != 0
+        {
+            *pa &= !WIRED;
+            let c = &pmap.stats.wired_count;
+            c.set(c.get() - 1);
+        }
+    }
 
     fn kenter(va: Vaddr, pa: Paddr, _prot: VmProt) {
-        Self::insert(&KERNEL_PMAP, va, pa);
+        Self::insert(&KERNEL_PMAP, va, pa, false); // the kernel's are not counted here
     }
 
     fn kremove(va: Vaddr, len: Vsize) {
@@ -276,8 +315,17 @@ impl PmapBackend for Backend {
 
     fn proc_iflush(_pmap: &Pmap, _va: Vaddr, _len: Vsize) {}
 
-    /// Mappings have no protection and pages no pv chain on the host.
-    fn page_protect(_md: &PageMd, _prot: VmProt) {}
+    /// Mappings have no protection and pages no pv chain on the host: nothing but the record
+    /// of [`pages_unmapped`].
+    fn page_protect(md: &PageMd, prot: VmProt) {
+        if prot == PROT_NONE {
+            UNMAPPED.with_borrow_mut(|u| {
+                if let Some(u) = u {
+                    u.push(core::ptr::from_ref(md).addr());
+                }
+            });
+        }
+    }
 
     /// Nothing is ever modified on the host.
     fn clear_modify(_md: &PageMd) -> bool {

@@ -113,6 +113,9 @@
 //!   is not a disk.
 //! - `uvm_vnp_sync(NULL)` is `uvm_vnp_sync(None)`, a mount named by its identity
 //!   ([`VnodeOps::mount_id`]); `uvm_vnp_uncache` returns `bool`.
+//! - A page that a raw transfer may have written to while it was on its way to the file stays
+//!   dirty (`VmPage::writeback_begins`, `VmPage::writeback_ends`); the C takes it for clean
+//!   (docs/OPENBSD_BUGS.md row 1057).
 //! - `UVM_PAGE_OWN` is not configured; the `DEBUG` printfs are compiled out as in C.
 //! - A thread that holds a vnode lock across a user copy (`fs::vnops::CopyBackout`) never
 //!   waits here: a get with `PGO_NOWAIT`, which only its faults pass, answers
@@ -149,11 +152,11 @@
 //!   (its `KASSERT` says it cannot be) and writes the page again for ever.
 //! - `uvn_io` lets go of the net lock only when `NET_LOCK()` took it (a detached holding,
 //!   `hal::sync::netlock::held_detached`): one held through a witness cannot be released behind its
-//!   owner, so it is `panic(9)` until N6.2 gives kernel code that holds the lock across a user
-//!   copy its own answer (the witness's `unlocked`); the C releases the lock whatever holds it.
-//!   Since N6 the kernel's network code takes it through witnesses too (`net::if_`'s
-//!   read-only ioctls): a copy to a mapped file's memory made under one would meet that
-//!   panic.
+//!   owner, so it is `panic(9)`; the C releases the lock whatever holds it. No kernel code
+//!   copies to or from a process with such a holding, as `hal::user` asserts in every copy
+//!   under `diagnostic`: what is copied is copied in before the lock and out after it.
+//! - A flush costs the pages its range has, not the range's length (docs/OPENBSD_BUGS.md, row
+//!   999; the redesign below).
 //!
 //! ## Redesign
 //! - The vnode (`struct vnode *u_vnode`, `vp->v_uvm`, and the `VOP_*`, `vget`, `vref`,
@@ -192,6 +195,13 @@
 //!   waits).
 //! - The pager window of `uvn_io` is a `kernel::vm::pager::PagerWindow`: the tail past what the
 //!   read returned is zeroed through its slice, and its drop is `uvm_pagermapout`.
+//! - [`uvn_flush`] walks the pages the object has in the range, in the order of their offsets
+//!   (`vm::page`'s `uvm_page_first`, one search, then `uvm_page_next`), and searches again,
+//!   from the next offset, after what lets go of the object's lock (a page written out, a
+//!   wait on a busy one) (docs/OPENBSD_BUGS.md, row 999). The C looks up every page offset of
+//!   the range, twice with `PGO_CLEANIT` and the second time under the page queues' mutex:
+//!   the length of a file with nothing resident, which its owner chooses. The pages visited,
+//!   their order and what is done to each are the C's.
 //! - `uvm_vnp_sync` counts the uvns it takes with an atomic increment of `uo_refs`, where the
 //!   C changes the count under the kernel lock alone (the other changes of a vnode object's
 //!   count are under its lock).
@@ -214,8 +224,8 @@ use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 use super::object::{ObjKind, ObjRef, Object, pagewait_relock, slot_page};
 use super::page::{
     Owner, PG_BUSY, PG_CLEAN, PG_CLEANCHK, PG_FAKE, PG_WANTED, PQ_ACTIVE, PQ_INACTIVE, VmPage,
-    uvm_lock_pageq, uvm_pagealloc, uvm_pagedeactivate, uvm_pagedequeue, uvm_pagefree,
-    uvm_pagelookup, uvm_pagewait,
+    uvm_lock_pageq, uvm_page_first, uvm_page_next, uvm_pagealloc, uvm_pagedeactivate,
+    uvm_pagedequeue, uvm_pagefree, uvm_pagelookup, uvm_pagewait,
 };
 use super::pager::{
     MAXBSIZE, PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_DOACTCLUST, PGO_FREE, PGO_LOCKED,
@@ -815,13 +825,14 @@ pub fn uvn_flush(
     // pgo_mk_pcluster will set them as it syncs PG_CLEAN. This is only an issue if we are
     // looking at non-inactive pages (because inactive page's PG_CLEAN bit is always up to date
     // since there are no mappings). [borrowed PG_CLEANCHK idea from FreeBSD VM]
+    //
+    // Both loops visit the pages the range has, by offset (the module's Redesign).
+    let mut next = uvm_page_first(uobj, start, stop);
     if flags & PGO_CLEANIT != 0 {
-        let mut curoff = start;
-        while curoff < stop {
-            if let Some(pp) = uvm_pagelookup(uobj, curoff) {
-                pp.clear_bits(PG_CLEANCHK);
-            }
-            curoff += ps;
+        let mut at = next;
+        while let Some(pp) = at {
+            pp.clear_bits(PG_CLEANCHK);
+            at = uvm_page_next(pp, stop);
         }
     }
 
@@ -829,12 +840,8 @@ pub fn uvn_flush(
     // locked: both page queues (the guard; dropping it is uvm_unlock_pageq)
     let mut q = uvm_lock_pageq();
     let owner = Owner::Object(uobj);
-    let mut curoff = start;
-    while curoff < stop {
-        let Some(pp) = uvm_pagelookup(uobj, curoff) else {
-            curoff += ps;
-            continue;
-        };
+    while let Some(pp) = next {
+        let curoff = pp.offset();
         // handle case where we do not need to clean page (either because we are not clean or
         // because page is not dirty or is busy):
         //
@@ -850,7 +857,9 @@ pub fn uvn_flush(
                     drop(q);
                     pagewait_relock(pp, uobj, w, "uvn_flsh");
                     q = uvm_lock_pageq();
-                    continue; // the same offset again
+                    // The same offset again: the object was let go.
+                    next = uvm_page_first(uobj, curoff, stop);
+                    continue;
                 }
                 need_iosync = true;
             }
@@ -879,16 +888,20 @@ pub fn uvn_flush(
                     drop(q);
                     pagewait_relock(pp, uobj, w, "uvn_flsh");
                     q = uvm_lock_pageq();
-                    continue; // the same offset again
+                    // The same offset again: the object was let go.
+                    next = uvm_page_first(uobj, curoff, stop);
+                    continue;
                 }
+                next = uvm_page_next(pp, stop);
                 hal::vm::pmap::page_protect(&pp.mdpage, PROT_NONE);
                 // dequeue to prevent lock recursion
                 if pp.flags() & (PQ_ACTIVE | PQ_INACTIVE) != 0 {
                     uvm_pagedequeue(&mut q, pp, owner);
                 }
                 uvm_pagefree(pp, owner);
+                continue;
             }
-            curoff += ps;
+            next = uvm_page_next(pp, stop);
             continue;
         }
 
@@ -902,6 +915,7 @@ pub fn uvn_flush(
             // ReTry:
             pp.set_bits(PG_BUSY);
             // UVM_PAGE_OWN(pp, "uvn_flush"): not configured.
+            pp.writeback_begins();
             hal::vm::pmap::page_protect(&pp.mdpage, PROT_READ);
             npages = FLUSH_PPS as i32;
 
@@ -942,7 +956,9 @@ pub fn uvn_flush(
             drop(q);
             hold.lock(w);
             q = uvm_lock_pageq();
-            continue; // the same offset again
+            // The same offset again: the object was let go.
+            next = uvm_page_first(uobj, curoff, stop);
+            continue;
         }
 
         // the cleaning operation is now done. finish up. note that on error (!OK, !PEND)
@@ -952,7 +968,7 @@ pub fn uvn_flush(
         // for pending async i/o if we are not deactivating we can move on to the next page.
         // aiodoned deals with the freeing case for us.
         if result == VM_PAGER_PEND && flags & PGO_DEACTIVATE == 0 {
-            curoff += ps;
+            next = uvm_page_first(uobj, curoff + ps, stop);
             continue;
         }
 
@@ -973,7 +989,8 @@ pub fn uvn_flush(
 
                 ptmp.clear_bits(PG_WANTED | PG_BUSY);
                 // UVM_PAGE_OWN(ptmp, NULL): not configured.
-                ptmp.set_bits(PG_CLEAN | PG_CLEANCHK);
+                ptmp.set_bits(PG_CLEANCHK);
+                ptmp.writeback_ends();
                 if flags & PGO_FREE == 0 {
                     let _ = hal::vm::pmap::clear_modify(&ptmp.mdpage);
                 }
@@ -1013,7 +1030,9 @@ pub fn uvn_flush(
             hold.unlock(w);
             q = uvm_lock_pageq();
         }
-        curoff += ps;
+
+        // The put let go of the object, and the loop above may have freed the pages after pp.
+        next = uvm_page_first(uobj, curoff + ps, stop);
     } // end of "pp" for loop
 
     // done with pagequeues: unlock
@@ -1365,8 +1384,9 @@ fn with_kernel_lock<R>(f: impl FnOnce() -> R) -> R {
     if netunlocked {
         hal::sync::netlock::unlock();
     } else if hal::sync::netlock::write_held() {
-        // Held through a witness, which cannot be let go behind its owner: a panic rather
-        // than a silent deadlock with the vnode lock (the C releases it whatever holds it).
+        // Held through a witness, which cannot be let go behind its owner (the C releases it
+        // whatever holds it). No user copy is made with such a holding, as `hal::user`
+        // asserts: a panic here rather than a silent deadlock with the vnode lock.
         kpanic(format_args!(
             "uvn_io: the net lock held through a witness across a page fault"
         ));
@@ -1703,6 +1723,7 @@ mod tests {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
+    use super::super::page::page_steps;
     use super::*;
     use crate::testutil::{self, MemVnode};
 
@@ -1914,6 +1935,167 @@ mod tests {
         assert!(pps[0].is_empty());
         assert_eq!(uobj.npages(), 0);
         vp.fail_io(false);
+        uobj.detach();
+        teardown();
+    }
+
+    /// The pages at the offsets `idx` (in pages) of `obj`, resident, clean and not busy.
+    fn resident(obj: &ObjRef, idx: &[usize]) -> Vec<&'static VmPage> {
+        idx.iter()
+            .map(|&i| {
+                let pg = get(obj, (i * PAGE_SIZE) as Voff);
+                pg.clear_bits(PG_BUSY);
+                pg
+            })
+            .collect()
+    }
+
+    /// Writes `bytes` to the resident page `pg`, as its owner would: busy meanwhile.
+    fn write_page(pg: &VmPage, bytes: &[u8]) {
+        pg.set_bits(PG_BUSY);
+        write_bytes(pg, bytes);
+        pg.clear_bits(PG_BUSY);
+    }
+
+    /// The offsets (in pages) of the pages `obj` has.
+    fn offsets(obj: &ObjRef) -> Vec<usize> {
+        let ps = PAGE_SIZE as Voff;
+        let pages = obj.pages();
+        pages.iter().map(|p| (p.offset() / ps) as usize).collect()
+    }
+
+    /// What a flush of `[start, stop)` costs: its answer, and its searches and steps in the
+    /// object's tree.
+    fn flush(obj: &ObjRef, start: Voff, stop: Voff, flags: i32) -> (bool, usize) {
+        let mut w = obj.lock().write();
+        let before = page_steps::get();
+        let r = uvn_flush(uvn(obj), &mut w, start, stop, flags);
+        (r, page_steps::get() - before)
+    }
+
+    #[test]
+    fn a_flush_costs_the_pages_there_are_not_the_length_of_the_file() {
+        let ps = PAGE_SIZE as Voff;
+        let (_g, vp) = setup(40 * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        // A file of 4 GiB (ftruncate) with three of its pages here.
+        let size: Voff = 1 << 32;
+        let pages = resident(&uobj, &[2, 7, 39]);
+        uvm_vnp_setsize(vp, size);
+        let clean = PGO_CLEANIT | PGO_SYNCIO;
+
+        // Each loop: the first page, then one step a page.
+        assert_eq!(flush(&uobj, 0, 0, clean | PGO_ALLPAGES), (true, 7));
+        assert!(pages.iter().all(|p| p.flags() & PG_CLEANCHK != 0));
+        assert_eq!(flush(&uobj, 0, size, PGO_DEACTIVATE), (true, 4));
+        assert!(pages.iter().all(|p| p.flags() & PQ_INACTIVE != 0));
+        // A range of nothing, wherever it is, is one search; a page, one more at most.
+        assert_eq!(flush(&uobj, 40 * ps, size, clean | PGO_FREE), (true, 1));
+        assert_eq!(flush(&uobj, 3 * ps, 7 * ps, clean | PGO_FREE), (true, 1));
+        assert_eq!(flush(&uobj, 7 * ps, 8 * ps, PGO_DEACTIVATE), (true, 1));
+        assert_eq!(flush(&uobj, 7 * ps, 7 * ps, PGO_FREE), (true, 0));
+        assert_eq!(offsets(&uobj), [2, 7, 39]);
+
+        // Two of them written: a cluster's neighbours are looked up around each.
+        write_page(pages[0], b"two");
+        write_page(pages[2], b"last");
+        pages[0].clear_bits(PG_CLEAN);
+        pages[2].clear_bits(PG_CLEAN);
+        let (r, steps) = flush(&uobj, 0, 0, clean | PGO_ALLPAGES);
+        assert!(r && steps < 100, "{steps} steps");
+        assert!(pages.iter().all(|p| p.flags() & PG_CLEAN != 0));
+        assert_eq!(vp.contents()[2 * PAGE_SIZE..][..3], *b"two");
+        assert_eq!(vp.contents()[39 * PAGE_SIZE..][..4], *b"last");
+
+        // The shrink back frees what is past the new end, at the same cost.
+        let before = page_steps::get();
+        uvm_vnp_setsize(vp, 7 * ps);
+        assert_eq!(page_steps::get() - before, 3);
+        assert_eq!(offsets(&uobj), [2]);
+        uobj.detach();
+        teardown();
+    }
+
+    #[test]
+    fn a_flush_writes_and_frees_the_pages_of_its_range_alone() {
+        let ps = PAGE_SIZE as Voff;
+        let (_g, vp) = setup(8 * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        // Pages 1 and 2 are written together, and the host maps no window: their frames follow
+        // each other. The allocator hands frames out in one direction, which 0 and 3 tell.
+        super::super::pager::tests::seed_segments();
+        let ends = resident(&uobj, &[0, 3]);
+        let up = ends[0].phys_addr() < ends[1].phys_addr();
+        let _ = resident(&uobj, if up { &[1, 2] } else { &[2, 1] });
+        let pages = resident(&uobj, &[0, 1, 2, 3, 4, 6, 7]);
+        assert_eq!(
+            pages[2].phys_addr().as_usize(),
+            pages[1].phys_addr().as_usize() + PAGE_SIZE,
+            "the frames of pages 1 and 2"
+        );
+        let was = vp.contents();
+        for (i, pg) in pages.iter().enumerate() {
+            write_page(pg, &[b'A' + i as u8; 4]);
+        }
+        // Dirty: all but 3, whose change the pager is not told of.
+        for i in [0, 1, 2, 4, 5, 6] {
+            pages[i].clear_bits(PG_CLEAN);
+        }
+        // From inside page 1 to inside page 6: 1, 2, 3, 4 and 6, written in clusters whose
+        // pages are freed together.
+        let flags = PGO_CLEANIT | PGO_FREE | PGO_SYNCIO;
+        assert!(flush(&uobj, ps + 8, 6 * ps + 1, flags).0);
+        assert_eq!(offsets(&uobj), [0, 7]);
+        let now = vp.contents();
+        for (i, name) in [
+            (0, None),
+            (1, Some(b"BBBB")),
+            (2, Some(b"CCCC")),
+            (3, None),
+            (4, Some(b"EEEE")),
+            (5, None),
+            (6, Some(b"FFFF")),
+            (7, None),
+        ] {
+            let at = i * PAGE_SIZE;
+            let want = name.map_or(&was[at..at + 4], |n| &n[..]);
+            assert_eq!(&now[at..at + 4], want, "page {i}");
+        }
+        assert!(pages[0].flags() & PG_CLEAN == 0, "out of the range, dirty");
+
+        // A failed write loses the page and says so.
+        vp.fail_io(true);
+        assert!(!flush(&uobj, 0, 0, flags | PGO_ALLPAGES).0);
+        vp.fail_io(false);
+        assert_eq!(uobj.npages(), 0);
+        uobj.detach();
+        teardown();
+    }
+
+    #[test]
+    fn a_flush_that_waited_looks_for_the_pages_again() {
+        let (_g, vp) = setup(8 * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let pages = resident(&uobj, &[0, 1, 2, 4, 5]);
+        pages[1].set_bits(PG_BUSY);
+        let other = uobj.clone();
+        let t = std::thread::spawn(move || {
+            flush(&other, 0, 5 * PAGE_SIZE as Voff, PGO_FREE) // sleeps on page 1
+        });
+        while pages[1].flags() & PG_WANTED == 0 {
+            std::thread::yield_now();
+        }
+        {
+            // The one who has page 1 frees it, and page 2 with it, before the flush runs.
+            let _w = uobj.lock().write();
+            assert_eq!(offsets(&uobj), [1, 2, 4, 5]);
+            let owner = Owner::Object(&*uobj);
+            super::super::page::uvm_page_unbusy(&[Some(pages[1])], owner);
+            uvm_pagefree(pages[1], owner);
+            uvm_pagefree(pages[2], owner);
+        }
+        assert!(t.join().expect("the flush").0);
+        assert_eq!(offsets(&uobj), [5], "page 4 freed, page 5 out of the range");
         uobj.detach();
         teardown();
     }

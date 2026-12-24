@@ -155,6 +155,7 @@ dependencies = [
  "bsd",
  "libkern",
  "libz",
+ "sysdefs",
 ]
 
 [[package]]

@@ -1398,7 +1398,7 @@ pub fn fusefs_write<G: ProcGlue>(
             }
 
             uio.uio_resid += diff;
-            uio.uio_offset -= diff as i64;
+            uio.uio_offset = uio.uio_offset.wrapping_sub(diff as i64);
 
             // A reply that wrote nothing: EIO (the module's deviations, D-N5.9-U2).
             if written == 0 {

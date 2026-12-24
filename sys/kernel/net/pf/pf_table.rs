@@ -135,6 +135,10 @@ use hal::sync::rwlock::{Divisible, ExclGuarded, Rwlocked, Witness};
 use hal::sync::sleep::sched_pause;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFNAMSIZ;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pfvar.h's constants and structures, named as the C names them"
+)]
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use sysdefs::netinet6::in6::in6_is_addr_linklocal;
@@ -579,14 +583,16 @@ fn pfr_gcd(mut m: u16, mut n: u16) -> u16 {
     n
 }
 
-/// `pfr_initialize`: the entries' and the counters' pools (the tables' is made with the
-/// anchors', `pf_pools_init`). A second call leaves them as they are.
-pub fn pfr_initialize() -> Result<(), Errno> {
+/// `pfr_initialize`: the tables', the entries' and the counters' pools. A second call leaves
+/// them as they are.
+pub(crate) fn pfr_initialize() -> Result<(), Errno> {
+    made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
     let names = ["pfrke_plain", "pfrke_route", "pfrke_cost"];
     for (pl, name) in PFR_KENTRY_PL.iter().zip(names) {
         made(pl.init_recorded(IPL_SOFTNET, 0, name))?;
     }
     made(PFR_KCOUNTERS_PL.init(IPL_SOFTNET, 0, "pfrkcounters"))?;
+    pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
     pf_pool_limit_set(
         PF_LIMIT_TABLE_ENTRIES,
         &PFR_KENTRY_PL[usize::from(PFRKE_PLAIN)],
@@ -1243,10 +1249,13 @@ fn pfr_islinklocal(af: u8, a: &PfAddr) -> bool {
 }
 
 /// `PF_AZERO`.
+#[inline]
 pub(super) fn pf_azero(a: &PfAddr, af: u8) -> bool {
-    a.addr8[..usize::from(af_bits(af) / 8)]
-        .iter()
-        .all(|&b| b == 0)
+    match af {
+        AF_INET => a.addr32(0) == 0,
+        AF_INET6 => a.addr8 == [0; 16],
+        _ => false,
+    }
 }
 
 /// `pfr_pool_get`: the next address of the table or the interface `rpool` is over, round robin:
@@ -1417,9 +1426,10 @@ mod tests {
     use sysdefs::net::pfvar::{PF_SN_ROUTE, PFR_FB_NOCOUNT, PfrAstats, PfrTable};
 
     use super::*;
+    use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_table_ioctl::testtable::*;
     use crate::net::pf::pf_table_ioctl::{
-        PfrBuf, pfr_clr_addrs, pfr_clr_astats, pfr_clr_tstats, pfr_del_addrs, pfr_get_astats,
+        pfr_clr_addrs, pfr_clr_astats, pfr_clr_tstats, pfr_del_addrs, pfr_get_astats,
     };
     use crate::net::pf::pfvar::{PFI_ADDR_PL, PFR_KTABLE_PL, PfrKtableRef};
     use crate::net::pf::pfvar_priv::testpf;
@@ -1428,7 +1438,7 @@ mod tests {
     /// `pfr_get_astats` of `t`, whose entries are `n`.
     fn astats(t: &PfrTable, n: usize) -> Vec<PfrAstats> {
         let mut st = std::vec![PfrAstats::default(); n];
-        let b = &mut PfrBuf::Kernel(&mut st);
+        let b = &mut st[..];
         let got = locked(|w| pfr_get_astats(w, &mut { *t }, b, n as i32, 0));
         assert_eq!(got, Ok(n as i32));
         st
@@ -1438,7 +1448,7 @@ mod tests {
     fn clr_astats(t: &PfrTable, v: &[PfrAddr]) -> Result<i32, Errno> {
         let mut v = v.to_vec();
         let n = v.len() as i32;
-        locked(|w| pfr_clr_astats(w, &mut { *t }, &mut PfrBuf::Kernel(&mut v), n, 0))
+        locked(|w| pfr_clr_astats(w, &mut { *t }, &mut v[..], n, 0))
     }
 
     #[test]
@@ -1503,7 +1513,7 @@ mod tests {
         });
 
         // Table counters cleared.
-        let r = locked(|w| pfr_clr_tstats(w, &PfrBuf::Kernel(&mut [t]), 1, 0));
+        let r = locked(|w| pfr_clr_tstats(w, &[t][..], 1, 0));
         assert_eq!(r, Ok(1));
         assert_eq!(packets(PFR_DIR_OUT, PFR_OP_PASS), 0);
         assert_eq!((kt.pfrkt_match.get(), kt.pfrkt_nomatch.get()), (0, 0));
@@ -1607,7 +1617,7 @@ mod tests {
         assert_eq!(turns4(&pool(&kt), 4), [0, 1, 0, 1]);
         let r = locked(|w| {
             let mut v = [addr4([10, 0, 0, 1], 32, false)];
-            pfr_del_addrs(w, &mut table("n", "", 0), &mut PfrBuf::Kernel(&mut v), 1, 0)
+            pfr_del_addrs(w, &mut table("n", "", 0), &mut v[..], 1, 0)
         });
         assert_eq!(r, Ok(1));
         assert_eq!(turns4(&pool(&kt), 4), [0, 1, 0, 1]);
@@ -1642,7 +1652,7 @@ mod tests {
         }
         let r = locked(|w| {
             let mut v = halves.map(|a| addr4(a, 1, false));
-            pfr_del_addrs(w, &mut { t }, &mut PfrBuf::Kernel(&mut v), 2, 0)
+            pfr_del_addrs(w, &mut { t }, &mut v[..], 2, 0)
         });
         assert_eq!(r, Ok(2));
         // Its last address is given, then its first.
@@ -1916,8 +1926,7 @@ mod tests {
                 end.wait();
                 let blocks = PFR_KCOUNTERS_PL.nout() - before;
                 let mut st = std::vec![PfrAstats::default(); 64];
-                let _ =
-                    locked(|w| pfr_get_astats(w, &mut { t }, &mut PfrBuf::Kernel(&mut st), 64, 0));
+                let _ = locked(|w| pfr_get_astats(w, &mut { t }, &mut st[..], 64, 0));
                 let sum = |f: fn(&PfrAstats) -> u64| st.iter().map(f).sum::<u64>();
                 let packets = sum(|a| a.pfras_packets[1][PFR_OP_PASS]);
                 let bytes = sum(|a| a.pfras_bytes[1][PFR_OP_PASS]);
@@ -1926,7 +1935,7 @@ mod tests {
                 let cleared = clr_astats(&t, &nets);
                 let kept = PFR_KCOUNTERS_PL.nout() - before;
                 let zero = locked(|w| {
-                    let b = &mut PfrBuf::Kernel(&mut st);
+                    let b = &mut st[..];
                     pfr_get_astats(w, &mut { t }, b, 64, 0).and(pfr_clr_addrs(w, &mut { t }, 0))
                 });
                 let counted = st.iter().any(|a| a.pfras_packets[1][PFR_OP_PASS] != 0);
@@ -1951,6 +1960,52 @@ mod tests {
         let packets = kt.pfrkt_packets[PFR_DIR_OUT][PFR_OP_PASS].load(Ordering::Relaxed);
         assert_eq!(packets, all * ROUNDS as u64);
         assert_eq!(del_tables(&[t]), Ok(1));
+    }
+
+    /// `pfr_insert_kentries` stops at an entry its tree refuses (here one already there): that
+    /// one and every one queued behind it are destroyed, each giving back its count on its
+    /// interface (OPENBSD_BUGS 506: the C leaves the rest to nobody).
+    #[test]
+    fn a_refused_insert_frees_the_rest_of_its_queue() {
+        let _g = setup();
+        let out = || PFR_KENTRY_PL.iter().map(|p| p.nout()).sum::<u64>();
+        let before = out();
+        let kt = made_table("q", 0);
+        let t = table("q", "", 0);
+        let known = |n: &str| locked(|w| pfi_kif_find(w, n.as_bytes()).is_some());
+        locked(|w| {
+            let workq = PfrKentryq::new();
+            // The queue is taken from its last push: .2, .1, .1 again (refused), .4.
+            for (a, ifname) in [(4, "vio3"), (1, "vio1"), (1, "vio0"), (2, "vio2")] {
+                let mut ad = pfr_validate_addr(cost4([10, 0, 0, a], ifname, 1)).unwrap();
+                let ke = pfr_create_kentry(w, &mut ad).unwrap();
+                workq.push(&mut **w, &ke);
+            }
+            pfr_insert_kentries(w, &kt, &workq, 0);
+        });
+        assert_eq!((cnt(&kt), entries(&kt).len(), out() - before), (2, 2, 2));
+        assert_eq!(
+            ["vio0", "vio1", "vio2", "vio3"].map(known),
+            [true, false, true, false]
+        );
+        assert_eq!(del_tables(&[t]), Ok(1));
+        drop(kt);
+        assert_eq!(out(), before);
+    }
+
+    /// `PF_AZERO`: the words of the address's own family decide, and a family pf does not know
+    /// has no zero address.
+    #[test]
+    fn azero_reads_the_words_of_the_family() {
+        let zero = PfAddr::zeroed();
+        assert!(pf_azero(&zero, AF_INET) && pf_azero(&zero, AF_INET6));
+        assert!(!pf_azero(&zero, AF_UNSPEC));
+        for i in 0..16 {
+            let mut a = zero;
+            a.addr8[i] = 1;
+            assert_eq!(pf_azero(&a, AF_INET), i >= 4, "byte {i}");
+            assert!(!pf_azero(&a, AF_INET6), "byte {i}");
+        }
     }
 }
 /* </TESTS> */

@@ -189,6 +189,9 @@
 //!   goes to the real console instead. The C raises `spltty()` and writes the tty whatever
 //!   it was doing; with the state behind a lock that re-entry would be "locking against
 //!   myself", or a deadlock with a `printf` under `SCHED_LOCK` across CPUs.
+//! - `^U` and `^W` over TABs echo the line a few times in all (docs/OPENBSD_BUGS.md, row 1008);
+//!   the C echoes what is left of it again, with the output flushed, at each TAB. The bytes and
+//!   the counts are the same.
 //!
 //! ## Redesign
 //! - LZ's `struct tty` (sys/sys/tty.rs) was a `Cell` per member under an `unsafe impl Sync`
@@ -232,6 +235,11 @@
 //!   are the kernel's console table's (`kernel::dev::cons`, N7.9b1); `enqueue_randomness`
 //!   through hal's `Random` bridge.
 //! - The `t_sc` member (`net/if_sl.c`'s softc, no user) is gone, with SLIP.
+//! - `ttyrub` learns where the cursor was before a TAB from [`echoed_line`], which works the
+//!   flushed echo out ([`EchoModes`]) instead of running `ttyecho` under `FLUSHO` and
+//!   `TS_CNTTB` (a bit nothing sets now); [`ttyrub_while`] remembers it over a run of erasures
+//!   ([`EchoColumns`]). `ttyoutput` and [`EchoModes`] share `xcase`, `echoctl` and
+//!   `next_column`, the C's tables.
 
 pub mod clist;
 pub mod pty;
@@ -1793,7 +1801,7 @@ fn ttyinput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
             if cceq_c(cc[VERASE as usize], c) {
                 if tp.t_rawq.c_cc.get() != 0 {
                     let r = tp.t_rawq.unputc();
-                    ret = ttyrub_s(r, s);
+                    ret = ttyrub_s(r, s, None);
                 }
                 break 'switch Input::Endcase;
             }
@@ -1803,11 +1811,9 @@ fn ttyinput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
                     && tp.t_rawq.c_cc.get() == i32::from(s.st().rocount)
                     && lflag & ECHOPRT == 0
                 {
-                    while tp.t_rawq.c_cc.get() != 0 {
-                        let r = tp.t_rawq.unputc();
-                        if ttyrub_s(r, s) != 0 {
-                            ret = 1;
-                        }
+                    let (_, retyped) = ttyrub_while(s, |_| true);
+                    if retyped {
+                        ret = 1;
                     }
                 } else {
                     ttyecho_s(c, s);
@@ -1825,20 +1831,16 @@ fn ttyinput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
                 let alt = lflag & ALTWERASE != 0;
 
                 // erase whitespace
-                loop {
-                    c = tp.t_rawq.unputc();
-                    if c != i32::from(b' ') && c != i32::from(b'\t') {
-                        break;
-                    }
-                    if ttyrub_s(c, s) != 0 {
-                        ret = 1;
-                    }
+                let retyped;
+                (c, retyped) = ttyrub_while(s, |c| c == i32::from(b' ') || c == i32::from(b'\t'));
+                if retyped {
+                    ret = 1;
                 }
                 if c == -1 {
                     break 'switch Input::Endcase;
                 }
                 // erase last char of word and remember the next chars type (for ALTWERASE)
-                if ttyrub_s(c, s) != 0 {
+                if ttyrub_s(c, s, None) != 0 {
                     ret = 1;
                 }
                 c = tp.t_rawq.unputc();
@@ -1852,7 +1854,7 @@ fn ttyinput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
                 let ctype = isalpha(c);
                 // erase rest of word
                 loop {
-                    if ttyrub_s(c, s) != 0 {
+                    if ttyrub_s(c, s, None) != 0 {
                         ret = 1;
                     }
                     c = tp.t_rawq.unputc();
@@ -1964,10 +1966,6 @@ pub fn ttyoutput<G: ProcGlue>(c: i32, tp: &Tty<G>) -> i32 {
 }
 
 /// [`ttyoutput`] inside a section.
-#[allow(
-    clippy::match_same_arms,
-    reason = "the C keeps the cases apart; OpenBSD's shape is kept so it can be grepped"
-)]
 fn ttyoutput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
     let tp = s.tp;
     let mut c = c;
@@ -2040,23 +2038,16 @@ fn ttyoutput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
 
     if tp.t_oflag() & OLCUC != 0 && islower(c) {
         c = toupper(c);
-    } else if tp.t_oflag() & OLCUC != 0 && tp.t_lflag() & XCASE != 0 {
-        let c2 = match u8::try_from(c) {
-            Ok(b'`') => i32::from(b'\''),
-            Ok(b'|') => i32::from(b'!'),
-            Ok(b'~') => i32::from(b'^'),
-            Ok(b'{') => i32::from(b'('),
-            Ok(b'}') => i32::from(b')'),
-            _ => c,
-        };
-        if c == i32::from(b'\\') || isupper(c) || c != c2 {
-            TK_NOUT.fetch_add(1, Ordering::Relaxed);
-            tp.t_outcc.set(tp.t_outcc.get() + 1);
-            if tp.t_outq.putc(i32::from(b'\\')) != 0 {
-                return c;
-            }
-            c = c2;
+    } else if tp.t_oflag() & OLCUC != 0
+        && tp.t_lflag() & XCASE != 0
+        && let Some(c2) = xcase(c)
+    {
+        TK_NOUT.fetch_add(1, Ordering::Relaxed);
+        tp.t_outcc.set(tp.t_outcc.get() + 1);
+        if tp.t_outq.putc(i32::from(b'\\')) != 0 {
+            return c;
         }
+        c = c2;
     }
     if tp.t_oflag() & ONOCR != 0 && c == i32::from(b'\r') && s.st().column == 0 {
         return -1;
@@ -2069,26 +2060,36 @@ fn ttyoutput_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
     }
 
     let st = s.st();
-    let mut col = st.column;
-    match cclass(c) {
-        BACKSPACE => {
-            if col > 0 {
-                col -= 1;
-            }
-        }
-        CONTROL => {}
-        NEWLINE => {
-            if tp.t_oflag() & ONLRET != 0 || tp.t_oflag() & OCRNL != 0 {
-                col = 0;
-            }
-        }
-        RETURN => col = 0,
-        ORDINARY => col = col.wrapping_add(1),
-        TAB => col = col.wrapping_add(8) & !7,
-        _ => {}
-    }
-    st.column = col;
+    st.column = next_column(st.column, c, tp.t_oflag());
     -1
+}
+
+/// The character a terminal without lower case (`OLCUC` and `XCASE`) prints for `c` after a
+/// `\`; `None` for one it prints as it is.
+fn xcase(c: i32) -> Option<i32> {
+    match u8::try_from(c) {
+        Ok(b'`') => Some(i32::from(b'\'')),
+        Ok(b'|') => Some(i32::from(b'!')),
+        Ok(b'~') => Some(i32::from(b'^')),
+        Ok(b'{') => Some(i32::from(b'(')),
+        Ok(b'}') => Some(i32::from(b')')),
+        Ok(b'\\') => Some(c),
+        _ if isupper(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// The column after `c` went out at column `col`.
+fn next_column(col: i16, c: i32, oflag: u32) -> i16 {
+    match cclass(c) {
+        BACKSPACE if col > 0 => col - 1,
+        NEWLINE if oflag & (ONLRET | OCRNL) != 0 => 0,
+        RETURN => 0,
+        ORDINARY => col.wrapping_add(1),
+        TAB => col.wrapping_add(8) & !7,
+        // CONTROL, VTAB and the others move nothing.
+        _ => col,
+    }
 }
 
 /// The `int` an ioctl's argument holds.
@@ -2389,7 +2390,8 @@ pub fn ttioctl<G: ProcGlue>(
             let pgrp = {
                 let r = klock::reader();
                 let pgrp = if pgid < 0 {
-                    pgrp_ref_of::<G, _>(&r, pgfind::<G, _>(&r, -pgid))
+                    // The smallest int is its own negative, as in the C, and no group's id.
+                    pgrp_ref_of::<G, _>(&r, pgfind::<G, _>(&r, pgid.wrapping_neg()))
                 } else {
                     let Some(pr1) = prfind::<G, _>(&r, pgid) else {
                         return Err(Errno::ESRCH);
@@ -3531,11 +3533,201 @@ pub fn ttwrite<G: ProcGlue>(tp: &Tty<G>, uio: &mut dyn UioMove, flag: i32) -> Re
 /// `ttyrub`: rubout one character from the rawq of tp as cleanly as possible.
 pub fn ttyrub<G: ProcGlue>(c: i32, tp: &Tty<G>) -> i32 {
     let mut s = Sect::new(tp);
-    ttyrub_s(c, &mut s)
+    ttyrub_s(c, &mut s, None)
 }
 
-/// [`ttyrub`] inside a section.
-fn ttyrub_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
+/// Erases the raw queue's last characters while `keep_on` takes them (`^U`'s and `^W`'s
+/// loops): the first one it does not take, off the queue too (-1 when the queue ran out),
+/// and whether [`ttyrub`] retyped the line. A function of its own for its frame: the
+/// remembered columns are about 1 KB.
+#[inline(never)]
+fn ttyrub_while<G: ProcGlue>(s: &mut Sect<'_, G>, keep_on: impl Fn(i32) -> bool) -> (i32, bool) {
+    let mut cols = EchoColumns::new();
+    let mut retyped = false;
+    loop {
+        let c = s.tp.t_rawq.unputc();
+        if c == -1 || !keep_on(c) {
+            return (c, retyped);
+        }
+        retyped |= ttyrub_s(c, s, Some(&mut cols)) != 0;
+    }
+}
+
+/// What the echo of a run of characters amounts to while the output is flushed (`FLUSHO`):
+/// how `ttyrub` learns where the cursor was before a TAB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Echoed {
+    /// The column it ends at.
+    column: i16,
+    /// The characters it counts as output (`tk_nout`, `t_outcc`), at most three for each.
+    nout: u16,
+    /// The `\` it queues, flushed or not (`OLCUC` with `XCASE`; as the C).
+    slashes: u16,
+}
+
+/// The modes an echo depends on, with `ECHO` set and `EXTPROC` clear (`ttyrub`'s test).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EchoModes {
+    lflag: u32,
+    oflag: u32,
+}
+
+impl EchoModes {
+    /// [`ttyecho_s`] of `c` under `FLUSHO`, added to `e`; `room` is what the output queue had
+    /// room for before the first character.
+    fn echo(self, e: &mut Echoed, c: i32, room: usize) {
+        #[cfg(test)]
+        tests::ECHOES.with(|n| n.set(n.get() + 1));
+        let mut c = c;
+        if let Some(letter) = echoctl(c, self.lflag) {
+            self.output(e, i32::from(b'^'), room);
+            c = letter;
+        }
+        self.output(e, c, room);
+    }
+
+    /// [`ttyoutput_s`] of `c` under `FLUSHO`, added to `e`.
+    fn output(self, e: &mut Echoed, c: i32, room: usize) {
+        let oflag = self.oflag;
+        if oflag & OPOST == 0 {
+            e.nout += 1;
+            return;
+        }
+        let mut c = c & TTY_CHARMASK;
+        if c == i32::from(b'\t') && oflag & OXTABS != 0 {
+            e.column = e.column.wrapping_add(8 - (e.column & 7));
+            return;
+        }
+        if c == i32::from(CEOT) && oflag & ONOEOT != 0 {
+            return;
+        }
+        if c == i32::from(b'\n') && oflag & ONLCR != 0 {
+            e.nout += 1;
+            e.column = 0;
+        } else if c == i32::from(b'\r') && oflag & OCRNL != 0 {
+            c = i32::from(b'\n');
+        }
+        if oflag & OLCUC != 0 && islower(c) {
+            c = toupper(c);
+        } else if oflag & OLCUC != 0
+            && self.lflag & XCASE != 0
+            && let Some(c2) = xcase(c)
+        {
+            e.nout += 1;
+            if usize::from(e.slashes) >= room {
+                // The output queue is full.
+                return;
+            }
+            e.slashes += 1;
+            c = c2;
+        }
+        if oflag & ONOCR != 0 && c == i32::from(b'\r') && e.column == 0 {
+            return;
+        }
+        e.nout += 1;
+        e.column = next_column(e.column, c, oflag);
+    }
+}
+
+/// The [`Echoed`] of every shorter raw queue, while characters are erased from its end: the
+/// queue is echoed once from its start and remembered every [`EchoColumns::STEP`] characters,
+/// and the stretch the end is in is remembered whole.
+struct EchoColumns {
+    /// What the rest was found with: the modes, the column the line starts at, and whether the
+    /// output queue was full (a `\` then fails). `None` before the first use.
+    key: Option<(EchoModes, i16, bool)>,
+    /// Before character `i * STEP` of the queue.
+    marks: [Echoed; Self::MARKS],
+    /// Before character `at * STEP + i`.
+    stretch: [Echoed; Self::STEP],
+    /// Which stretch that is.
+    at: usize,
+}
+
+impl EchoColumns {
+    /// The characters between two marks.
+    const STEP: usize = 128;
+    /// The marks: a queue of `STEP * MARKS` characters, the longest there is
+    /// ([`ttymalloc`]).
+    const MARKS: usize = 64;
+
+    fn new() -> Self {
+        Self {
+            key: None,
+            marks: [Echoed::default(); Self::MARKS],
+            stretch: [Echoed::default(); Self::STEP],
+            at: 0,
+        }
+    }
+
+    /// The echo of the `len` characters of `q` from column `rocol`; `len` is less than at the
+    /// call before, and what is left of `q` the same.
+    fn get(&mut self, q: &Clist, len: usize, modes: EchoModes, rocol: i16, full: bool) -> Echoed {
+        let room = if full { 0 } else { usize::MAX };
+        let key = Some((modes, rocol, full));
+        let at = len / Self::STEP;
+        if self.key != key {
+            let mut e = Echoed {
+                column: rocol,
+                ..Echoed::default()
+            };
+            for (i, mark) in self.marks[..=at].iter_mut().enumerate() {
+                *mark = e;
+                let from = i * Self::STEP;
+                q.for_range(from, len.min(from + Self::STEP), |c| {
+                    modes.echo(&mut e, c, room);
+                });
+            }
+        }
+        if self.key != key || self.at != at {
+            let mut e = self.marks[at];
+            self.stretch[0] = e;
+            let mut rest = self.stretch[1..].iter_mut();
+            q.for_range(at * Self::STEP, len, |c| {
+                modes.echo(&mut e, c, room);
+                if let Some(slot) = rest.next() {
+                    *slot = e;
+                }
+            });
+            self.at = at;
+        }
+        self.key = key;
+        self.stretch[len % Self::STEP]
+    }
+}
+
+/// The echo of the whole raw queue from the column the line starts at, as `ttyrub` asks for it
+/// at each TAB: from `cols` in a run of erasures, else by walking the queue (the C walks it
+/// each time).
+fn echoed_line<G: ProcGlue>(s: &mut Sect<'_, G>, cols: Option<&mut EchoColumns>) -> Echoed {
+    let tp = s.tp;
+    let len = tp.t_rawq.c_cc.get() as usize;
+    let modes = EchoModes {
+        lflag: tp.t_lflag(),
+        oflag: tp.t_oflag(),
+    };
+    let rocol = s.st().rocol;
+    let room = (tp.t_outq.c_cn.get() - tp.t_outq.c_cc.get()) as usize;
+    if let Some(cols) = cols
+        && len < EchoColumns::STEP * EchoColumns::MARKS
+    {
+        let e = cols.get(&tp.t_rawq, len, modes, rocol, room == 0);
+        // A line whose '\' fill the output queue on their way is walked below, once: the queue
+        // is full then.
+        if room == 0 || usize::from(e.slashes) <= room {
+            return e;
+        }
+    }
+    let mut e = Echoed {
+        column: rocol,
+        ..Echoed::default()
+    };
+    tp.t_rawq.for_range(0, len, |c| modes.echo(&mut e, c, room));
+    e
+}
+
+/// [`ttyrub`] inside a section; `cols` in a run of erasures ([`ttyrub_while`]).
+fn ttyrub_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>, cols: Option<&mut EchoColumns>) -> i32 {
     let tp = s.tp;
     let mut c = c;
     if tp.t_lflag() & ECHO == 0 || tp.t_lflag() & EXTPROC != 0 {
@@ -3562,24 +3754,18 @@ fn ttyrub_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) -> i32 {
                     if i32::from(s.st().rocount) < tp.t_rawq.c_cc.get() {
                         return ttyretype_s(s);
                     }
-                    let mut savecol = s.st().column;
-                    tp.t_state_set(TS_CNTTB);
-                    tp.t_lflag_set(FLUSHO);
-                    let st = s.st();
-                    st.column = st.rocol;
-                    let (mut tabc, mut cc) = (0, 0);
-                    let mut cp = tp.t_rawq.firstc(&mut tabc, &mut cc);
-                    while cp.is_some() {
-                        ttyecho_s(tabc, s);
-                        cp = tp.t_rawq.nextc(cp, &mut tabc, &mut cc);
+                    // Where the line ends without the tab: its echo from the column it starts
+                    // at, with the output flushed, counted as if it went out.
+                    let echoed = echoed_line(s, cols);
+                    TK_NOUT.fetch_add(i64::from(echoed.nout), Ordering::Relaxed);
+                    tp.t_outcc.set(tp.t_outcc.get() + i64::from(echoed.nout));
+                    for _ in 0..echoed.slashes {
+                        let _ = tp.t_outq.putc(i32::from(b'\\'));
                     }
-                    tp.t_lflag_clr(FLUSHO);
-                    tp.t_state_clr(TS_CNTTB);
 
-                    // savecol will now be length of the tab.
-                    let st = s.st();
-                    savecol = savecol.wrapping_sub(st.column);
-                    st.column = st.column.wrapping_add(savecol);
+                    // savecol will now be length of the tab: a C int, of two columns that wrap
+                    // as shorts, so a tab across the wrap has none.
+                    let mut savecol = i32::from(s.st().column) - i32::from(echoed.column);
                     if savecol > 8 {
                         savecol = 8; // overflow screw
                     }
@@ -3664,29 +3850,32 @@ fn ttyretype_s<G: ProcGlue>(s: &mut Sect<'_, G>) -> i32 {
 fn ttyecho_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>) {
     let tp = s.tp;
     let mut c = c;
-    if !tp.t_state_isset(TS_CNTTB) {
-        tp.t_lflag_clr(FLUSHO);
-    }
+    tp.t_lflag_clr(FLUSHO);
     let lflag = tp.t_lflag();
     if (lflag & ECHO == 0 && (lflag & ECHONL == 0 || c != i32::from(b'\n'))) || lflag & EXTPROC != 0
     {
         return;
     }
-    if (lflag & ECHOCTL != 0
-        && (c & TTY_CHARMASK) <= 0o37
-        && c != i32::from(b'\t')
-        && c != i32::from(b'\n'))
-        || (c & TTY_CHARMASK) == 0o177
-    {
+    if let Some(letter) = echoctl(c, lflag) {
         let _ = ttyoutput_s(i32::from(b'^'), s);
-        c &= TTY_CHARMASK;
-        if c == 0o177 {
-            c = i32::from(b'?');
-        } else {
-            c += i32::from(b'A') - 1;
-        }
+        c = letter;
     }
     let _ = ttyoutput_s(c, s);
+}
+
+/// What a control character is echoed as after a `^`; `None` for one echoed as it is.
+fn echoctl(c: i32, lflag: u32) -> Option<i32> {
+    match c & TTY_CHARMASK {
+        0o177 => Some(i32::from(b'?')),
+        k if lflag & ECHOCTL != 0
+            && k <= 0o37
+            && c != i32::from(b'\t')
+            && c != i32::from(b'\n') =>
+        {
+            Some(k + i32::from(b'A') - 1)
+        }
+        _ => None,
+    }
 }
 
 /// `ttwakeupwr`: wakeup any writers if necessary.
@@ -4656,6 +4845,240 @@ mod tests {
         assert_eq!(drain(&tp.t_canq), b"one \n");
     }
 
+    std::thread_local! {
+        /// The characters `EchoModes::echo` was asked about on this thread.
+        pub(super) static ECHOES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// `ttyecho` while the tab's width is counted (`TS_CNTTB`: `FLUSHO` stays), as the C has it.
+    fn c_echo_flushed(c: i32, s: &mut Sect<'_, Kg>) {
+        let mut c = c;
+        let low = c & TTY_CHARMASK;
+        if (s.tp.t_lflag() & ECHOCTL != 0
+            && low <= 0o37
+            && c != i32::from(b'\t')
+            && c != i32::from(b'\n'))
+            || low == 0o177
+        {
+            let _ = ttyoutput_s(i32::from(b'^'), s);
+            c = if low == 0o177 {
+                i32::from(b'?')
+            } else {
+                low + i32::from(b'A') - 1
+            };
+        }
+        let _ = ttyoutput_s(c, s);
+    }
+
+    /// `ttyrub` as the C has it: a TAB echoes the whole raw queue again.
+    fn c_rub(c: i32, s: &mut Sect<'_, Kg>) -> i32 {
+        let tp = s.tp;
+        let st = s.st();
+        if c != i32::from(b'\t') || st.rocount == 0 || i32::from(st.rocount) < tp.t_rawq.c_cc.get()
+        {
+            return ttyrub_s(c, s, None);
+        }
+        let mut savecol = i32::from(st.column);
+        st.column = st.rocol;
+        tp.t_lflag_set(FLUSHO);
+        let (mut tabc, mut cc) = (0, 0);
+        let mut cp = tp.t_rawq.firstc(&mut tabc, &mut cc);
+        while cp.is_some() {
+            c_echo_flushed(tabc, s);
+            cp = tp.t_rawq.nextc(cp, &mut tabc, &mut cc);
+        }
+        tp.t_lflag_clr(FLUSHO);
+        let st = s.st();
+        savecol -= i32::from(st.column);
+        st.column = (i32::from(st.column) + savecol) as i16;
+        for _ in 0..savecol.min(8) {
+            let _ = ttyoutput_s(0o10, s);
+        }
+        s.st().rocount -= 1;
+        0
+    }
+
+    /// `^U` (`word` false) and `^W` as the C has them, over [`c_rub`].
+    fn c_erase(tp: &Tty<Kg>, word: bool) {
+        let mut s = Sect::new(tp);
+        let blank = |c: i32| c == i32::from(b' ') || c == i32::from(b'\t');
+        let mut c = tp.t_rawq.unputc();
+        while c != -1 && (!word || blank(c)) {
+            c_rub(c, &mut s);
+            c = tp.t_rawq.unputc();
+        }
+        while c != -1 && !blank(c) {
+            c_rub(c, &mut s);
+            c = tp.t_rawq.unputc();
+        }
+        if c != -1 {
+            let _ = tp.t_rawq.putc(c);
+        }
+    }
+
+    /// A tty in the modes `lflag` and `oflag` with `line` typed at column `col`, after
+    /// `printed` was written to it with the line's first characters there; its output queue
+    /// left with room for `room` characters.
+    fn typed(modes: EchoModes, col: i16, line: &[i32], room: usize) -> TtyRef<Kg> {
+        let tp = test_tty();
+        tp.set_t_lflag(TTYDEF_LFLAG & !(ECHOCTL | XCASE) | modes.lflag);
+        tp.set_t_oflag(modes.oflag);
+        let mut s = Sect::new(&tp);
+        s.st().column = col;
+        s.st().rocol = col;
+        for &c in line {
+            assert_eq!(tp.t_rawq.putc(c), 0);
+            ttyecho_s(c, &mut s);
+            s.st().rocount += 1;
+            let _ = drain(&tp.t_outq);
+        }
+        drop(s);
+        while tp.t_outq.c_cc.get() as usize + room < tp.t_outq.c_cn.get() as usize {
+            let _ = tp.t_outq.putc(i32::from(b'#'));
+        }
+        tp.t_outcc.set(0);
+        tp
+    }
+
+    /// What an erasure left: the bytes echoed, the raw queue, the columns and the counts.
+    fn left(tp: &Tty<Kg>) -> (Vec<u8>, Vec<u8>, (i16, i16, i16), i64, u32) {
+        let st = tp.st.lock();
+        let columns = (st.column, st.rocount, st.rocol);
+        drop(st);
+        (
+            drain(&tp.t_outq),
+            drain(&tp.t_rawq),
+            columns,
+            tp.t_outcc.get(),
+            tp.t_lflag(),
+        )
+    }
+
+    /// `^U` and `^W` echo, count and leave what the C's walk of the whole queue at each TAB
+    /// does (docs/OPENBSD_BUGS.md, row 1008): lines of every kind of character, quoted or not,
+    /// in every mode an echo depends on, with the output queue empty, nearly full and full.
+    #[test]
+    fn erasing_tabs_echoes_what_the_c_does() {
+        let _w = world(9094);
+        const ALPHABET: &[u8] = b"\t\t\t\t   ab~A{\\Z\x01\x04\x08\x0b\r\n\x7f\xc3\xa9";
+        // A fixed sequence of numbers (an LCG), so a failure repeats.
+        let mut seed = 1u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        let oflags = [
+            0,
+            OPOST,
+            OPOST | ONLCR,
+            OPOST | ONLCR | OXTABS,
+            OPOST | OCRNL | ONOCR,
+            OPOST | ONLRET | ONOEOT,
+            OPOST | ONLCR | OLCUC,
+            OPOST | ONLCR | OLCUC | OXTABS | ONOCR,
+        ];
+        let mut erased = 0;
+        for case in 0..480 {
+            let modes = EchoModes {
+                lflag: [0, ECHOCTL, XCASE, ECHOCTL | XCASE][case % 4],
+                oflag: oflags[case / 4 % oflags.len()],
+            };
+            let len = [0, 1, 9, 127, 128, 129, 300, 520][next(8)];
+            let mut line: Vec<i32> = (0..len)
+                .map(|_| {
+                    let c = i32::from(ALPHABET[next(ALPHABET.len())]);
+                    if c == i32::from(b'\n') || next(9) == 0 {
+                        c | TTY_QUOTE
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let word = case % 3 == 0;
+            if word {
+                // Blanks to erase before the word.
+                line.extend((0..next(400)).map(|_| i32::from(b"\t\t "[next(3)])));
+            }
+            let col = [0, 5, 79, 32_760, -4][next(5)];
+            let room = [1024, 1024, 60, 3, 0][next(5)];
+            let (new, old) = (
+                typed(modes, col, &line, room),
+                typed(modes, col, &line, room),
+            );
+            if word && next(4) == 0 {
+                // Something else was printed since: the line is typed again first.
+                new.st.lock().rocount = 0;
+                old.st.lock().rocount = 0;
+            }
+            let key = if word { VWERASE } else { VKILL };
+            ttyinput(i32::from(new.t_cc(key)), &new);
+            c_erase(&old, word);
+            // ^U ends the fancy editing states; none is set here.
+            assert_eq!(left(&new), left(&old), "case {case}: {modes:x?} {line:?}");
+            erased += line.len();
+        }
+        assert!(erased > 50_000);
+
+        // A TAB that takes the column past the greatest short: nothing goes back over it.
+        let modes = EchoModes {
+            lflag: ECHOCTL,
+            oflag: TTYDEF_OFLAG,
+        };
+        for (col, back) in [(32_752, 8), (32_759, 1), (32_760, 0)] {
+            let line = [i32::from(b'\t')];
+            let (new, old) = (
+                typed(modes, col, &line, 1024),
+                typed(modes, col, &line, 1024),
+            );
+            ttyinput(i32::from(new.t_cc(VKILL)), &new);
+            c_erase(&old, false);
+            let got = left(&new);
+            assert_eq!(got.0, [0x08].repeat(back), "column {col}");
+            assert_eq!(got, left(&old), "column {col}");
+        }
+    }
+
+    /// The work of `^U` over a line of TABs, and of `^W`, follows its length: each character is
+    /// echoed a few times in all, not once for each TAB after it.
+    #[test]
+    fn erasing_tabs_costs_the_length_of_the_line() {
+        let _w = world(9095);
+        let shouting = EchoModes {
+            lflag: ECHOCTL | XCASE,
+            oflag: OPOST | OLCUC,
+        };
+        let plain = EchoModes {
+            lflag: ECHOCTL,
+            oflag: TTYDEF_OFLAG,
+        };
+        for (modes, first) in [(plain, b'\t'), (plain, b'a'), (shouting, b'A')] {
+            for key in [VKILL, VWERASE] {
+                let tp = ttymalloc::<Kg>(230_400);
+                ttychars(&tp);
+                tp.set_t_iflag(TTYDEF_IFLAG);
+                tp.set_t_cflag(TTYDEF_CFLAG); // CREAD: the key is read
+                tp.set_t_lflag(TTYDEF_LFLAG | modes.lflag);
+                tp.set_t_oflag(modes.oflag);
+                let line = 8191;
+                let mut s = Sect::new(&tp);
+                for i in 0..line {
+                    let c = if i == 0 { first } else { b'\t' };
+                    assert_eq!(tp.t_rawq.putc(i32::from(c)), 0);
+                }
+                s.st().rocount = line;
+                drop(s);
+                ECHOES.with(|n| n.set(0));
+                ttyinput(i32::from(tp.t_cc(key)), &tp);
+                assert_eq!(tp.t_rawq.c_cc.get(), 0);
+                let echoes = ECHOES.with(core::cell::Cell::get);
+                assert!(
+                    (1..=5 * line as usize).contains(&echoes),
+                    "{echoes} echoes for {line} characters"
+                );
+            }
+        }
+    }
+
     #[test]
     fn end_of_file_ends_a_read_without_being_read() {
         let _w = world(9003);
@@ -4985,6 +5408,10 @@ mod tests {
         assert_eq!(ioctl_int(&tp, TIOCSPGRP, 9015, p).0, Err(Errno::EPERM));
         // FIOSETOWN of a pid that does not exist: ESRCH.
         assert_eq!(ioctl_int(&tp, FIOSETOWN, 4243, p).0, Err(Errno::ESRCH));
+        // Of a group there is not, the smallest int (its own negative) too: EINVAL.
+        for pgid in [-4243, i32::MIN + 1, i32::MIN] {
+            assert_eq!(ioctl_int(&tp, FIOSETOWN, pgid, p).0, Err(Errno::EINVAL));
+        }
         assert_eq!(ioctl_int(&tp, TIOCSPGRP, 9014, p).0, Ok(true));
 
         // Another session's leader cannot take the terminal.

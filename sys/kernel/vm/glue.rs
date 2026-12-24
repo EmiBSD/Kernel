@@ -88,6 +88,11 @@
 //! ## Deviations
 //! - `__HAVE_USPACE_GUARD`'s guard page is not carved out: the carve-out is reported once and
 //!   the u-area has no guard (LZ's, kept visible).
+//! - [`uvm_vslock_device`] pins the pages of the transfer ([`Pins`]) and wires none: a wiring
+//!   keeps a page mapped but not from being freed, or replaced by who shares the memory, and
+//!   the device went on with a frame that was somebody else's (docs/OPENBSD_BUGS.md row 1055).
+//! - A page that the transfer writes to is dirty from the pin on; the C leaves it to the pmap,
+//!   which sees nothing of what a device writes (docs/OPENBSD_BUGS.md row 1057).
 //!
 //! ## Redesign
 //! - The functions take the address space (`&Vmspace`, `&VmMap`) instead of a `struct proc
@@ -95,32 +100,38 @@
 //!   are operations on `struct proc` and `struct plimit`, which stay `bsd`'s
 //!   (`sys/kern/vm_bsd.rs`); [`default_limits`] gives `uvm_init_limits` its numbers.
 //! - `uvm_vslock_device`'s result is a [`DeviceLock`]: the map's read guard (held from the
-//!   wiring to [`uvm_vsunlock_device`], as the C keeps the map read-locked across the
+//!   pinning to [`uvm_vsunlock_device`], as the C keeps the map read-locked across the
 //!   transfer) and the bounce buffer, a [`KmBuf`] of DMA-reachable wired pages
 //!   (`vm::km::dma_memory`) instead of `km_alloc(kp_none)`, `uvm_pglistalloc(dma_constraint)`
 //!   and `pmap_kenter_pa` per page: the same pages, mapped, owned, freed by its drop. LZ's five
 //!   `unsafe` blocks (the two `pmap_kenter_pa`/`pmap_kremove` and the two slices over the
-//!   bounce, the `ps_vmspace` deref) are gone. The guard order is the C's: unwire, unlock,
+//!   bounce, the `ps_vmspace` deref) are gone. The guard order is the C's: unpin, unlock,
 //!   then the bounce is freed. The release is the lock's drop (`#[must_use]`), so a
-//!   `DeviceLock` not handed to `uvm_vsunlock_device` still unwires and unlocks.
+//!   `DeviceLock` not handed to `uvm_vsunlock_device` still unpins and unlocks.
 //! - A u-area is a [`Vaddr`] (`bsd` keeps `p_addr`).
 
+use hal::arch::current::param::PAGE_SIZE;
 use hal::arch::current::vmparam::{DFLDSIZ, DFLSSIZ, MAXDSIZ, MAXSSIZ};
 use hal::mem::kmbuf::KmBuf;
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::rwlock::RwMode;
 use hal::user::UserPtr;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
-use hal::vm::pmap::Pmap;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr};
+use sysdefs::vm::mman::PROT_WRITE;
 
-use super::fault::{FaultMap, FaultMapGuard, uvm_fault_unwire_locked, uvm_fault_wire};
+use super::fault::{
+    FaultEntry, FaultMap, FaultMapGuard, VM_FAULT_INVALID, uvm_fault, uvm_fault_mapped,
+};
 use super::init::machine;
 use super::km::{KD_WAITOK, KP_ZERO, KmemVaMode, KvMap, PhysWindow, dma_memory, km_alloc, km_free};
 use super::map::{VmMap, uvm_map_pageable};
+use super::page::{Owner, PHYS_TO_VM_PAGE, uvm_page_unpin};
 use super::types::VmProt;
 use crate::base::prf::unported;
+use crate::fs::buf::MAXPHYS;
 use crate::proc::resource::Rusage;
 
 /// The u-area mode (`kv_uarea`): `kernel_map`, `USPACE_ALIGN`ed.
@@ -168,26 +179,124 @@ pub fn uvm_vsunlock(map: &VmMap, addr: usize, len: usize) {
     let _ = uvm_map_pageable(map, start, end, true, None);
 }
 
-/// What [`uvm_vslock_device`] holds until [`uvm_vsunlock_device`]: the map read-locked with
-/// `[start, end)` wired, and the bounce buffer the device uses instead of the user pages
+/// `M_TEMP` (`<sys/malloc.h>`): the malloc type of the frames of a long transfer.
+const M_TEMP: i32 = 127;
+
+/// The frames [`Pins`] keeps on the stack: those of a transfer `minphys` has bounded, `MAXPHYS`
+/// bytes that may start inside a page. An adapter that has its own `dev_minphys` may let more
+/// through, and those go to a `malloc(9)` array: nvme(4) takes up to `NVME_MAXPHYS`, 128 KB, and
+/// sdmmc(4) what its card and host say (`sc_max_xfer` sectors; no host of the tree says).
+const SMALLPINS: usize = atop(MAXPHYS) + 1;
+
+/// The frames of a transfer to or from user memory, in the order of their addresses. Each page
+/// is pinned (`VmPage::pin`): its frame is nobody else's until the drop, whatever becomes of
+/// the mapping, the anon or the object. A frame without a page (a device's) needs none.
+struct Pins {
+    small: [Paddr; SMALLPINS],
+    big: Option<MArray<Paddr>>,
+    /// How many are pinned, the first ones.
+    n: usize,
+}
+
+impl Pins {
+    /// Room for `npages` frames, none pinned yet. `ENOMEM` when the array cannot be had.
+    fn room(npages: usize) -> Result<Self, Errno> {
+        let big = if npages > SMALLPINS {
+            let flags = M_WAITOK | M_CANFAIL;
+            let array = MArray::new(M_TEMP, flags, npages, |_| Paddr::new(0));
+            Some(array.ok_or(Errno::ENOMEM)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            small: [Paddr::new(0); SMALLPINS],
+            big,
+            n: 0,
+        })
+    }
+
+    /// Pins what `[start, end)` maps, under the locks of the pages' owners. False, with nothing
+    /// pinned, when somebody came between the fault and this without changing the map's
+    /// version, and a new fault puts it right: an address maps no page of its entry's any
+    /// more; or, for a transfer that writes to memory (`writes`), its page is not this
+    /// mapping's to write, as another address space reads it as its own copy (a sharer has
+    /// forked) or it is the object's, seen through a private mapping (`madvise(MADV_FREE)`
+    /// took the copy the fault had made, and a read brought the object's page back). The map
+    /// is locked; there is room for the range.
+    ///
+    /// A page of some other owner than the entry's anon and object is refused at every try:
+    /// there is none today. A pager that maps pages of its own (a device's, `udv_fault`) has
+    /// to say here what a transfer may do with them when it is ported.
+    fn pin(
+        &mut self,
+        guard: &<VmMap as FaultMap>::Guard<'_>,
+        start: usize,
+        end: usize,
+        writes: bool,
+    ) -> bool {
+        let Self { small, big, n } = self;
+        let frames = big.as_deref_mut().unwrap_or(small);
+        uvm_fault_mapped(guard, start, end, |va, pa, page, entry| {
+            if va != start + ptoa(*n) {
+                return; // one before it is missing
+            }
+            match page {
+                Some((pg, Owner::None)) if pg.has_owner() => return,
+                Some((_, Owner::Anon(a))) if writes && a.refs() > 1 => return,
+                Some((_, Owner::Object(_))) if writes && entry.is_copyonwrite() => return,
+                Some((pg, _)) => pg.pin(writes),
+                None => {}
+            }
+            frames[*n] = pa;
+            *n += 1;
+        });
+        let all = self.n == atop(end - start);
+        if !all {
+            self.unpin();
+        }
+        all
+    }
+
+    /// The frames pinned.
+    fn frames(&self) -> &[Paddr] {
+        &self.big.as_deref().unwrap_or(&self.small)[..self.n]
+    }
+
+    /// Lets go what is pinned.
+    fn unpin(&mut self) {
+        for pg in self.frames().iter().filter_map(|pa| PHYS_TO_VM_PAGE(*pa)) {
+            uvm_page_unpin(pg);
+        }
+        self.n = 0;
+    }
+}
+
+impl Drop for Pins {
+    fn drop(&mut self) {
+        self.unpin();
+    }
+}
+
+/// What [`uvm_vslock_device`] holds until [`uvm_vsunlock_device`]: the map read-locked with the
+/// pages of `[start, end)` pinned, and the bounce buffer the device uses instead of the user pages
 /// when one of them is out of its reach.
 ///
-/// Its drop is `uvm_vsunlock_device`'s work (the bounce copied out to the user, the range
-/// unwired, the map unlocked, the bounce freed, in the C's order): a lock that is not handed
+/// Its drop is `uvm_vsunlock_device`'s work (the bounce copied out to the user, the pages
+/// unpinned, the map unlocked, the bounce freed, in the C's order): a lock that is not handed
 /// to [`uvm_vsunlock_device`] is released all the same, never leaked with the map locked and
-/// the pages wired. That is the C's pairing (physio calls `uvm_vsunlock_device` on every
+/// the pages pinned. That is the C's pairing (physio calls `uvm_vsunlock_device` on every
 /// path after a successful `uvm_vslock_device`), so the drop is the safe choice over a panic.
-#[must_use = "the map stays read-locked and the range wired until the lock is released"]
+#[must_use = "the map stays read-locked and the pages pinned until the lock is released"]
 pub struct DeviceLock<'a> {
     /// The user buffer: `addr`, `len`.
     addr: usize,
     len: usize,
-    /// The wired pages' range.
+    /// The first page's address.
     start: usize,
-    end: usize,
-    /// The map's read lock, held across the transfer; dropped (unlocked) before the bounce
-    /// (the fields' order).
-    guard: <VmMap as FaultMap>::Guard<'a>,
+    /// The pages; dropped, then the map's lock, then the bounce (the fields' order).
+    pins: Pins,
+    /// The map's read lock, held across the transfer.
+    _guard: <VmMap as FaultMap>::Guard<'a>,
     /// The bounce buffer and the user bytes' offset into it (`addr - start`).
     bounce: Option<(KmBuf, usize)>,
 }
@@ -201,13 +310,14 @@ impl DeviceLock<'_> {
             .map(|(buf, off)| Vaddr::new(buf.as_ptr().addr() + off))
     }
 
-    /// `vmapbuf(bp, len)` over the pages this lock wired (physio, when the device reaches the
-    /// user's pages: no bounce): `phys_map` space with each wired page entered, borrowing the
-    /// lock, so it is gone before the pages are unwired. The kernel address of the user's
-    /// first byte is [`DeviceLock::window_addr`] of it (the C's `b_data` after `vmapbuf`).
+    /// `vmapbuf(bp, len)` over the pages this lock pinned (physio, when the device reaches the
+    /// user's pages: no bounce): `phys_map` space with each of them entered, borrowing the
+    /// lock, so it is gone before the pages may be. (The C asks the pmap again here: "unwise
+    /// to expect this in a multithreaded environment", its own comment says.) The kernel
+    /// address of the user's first byte is [`DeviceLock::window_addr`] of it (the C's `b_data`
+    /// after `vmapbuf`).
     pub fn vmapbuf(&self) -> PhysWindow<'_> {
-        let pmap: &Pmap = FaultMap::pmap(self.guard.map());
-        PhysWindow::map(pmap, self.start, self.end)
+        PhysWindow::map(self.start, self.pins.frames())
     }
 
     /// The kernel address of the user's first byte through `w`, a window of this lock
@@ -218,14 +328,13 @@ impl DeviceLock<'_> {
 }
 
 impl Drop for DeviceLock<'_> {
-    /// `uvm_vsunlock_device`: the bounce copied back out to the user, the range unwired; then
-    /// the fields drop: the map's read lock, then the bounce's pages and space.
+    /// `uvm_vsunlock_device`: the bounce copied back out to the user; then the fields drop: the
+    /// pages' pins, the map's read lock, the bounce's pages and space.
     fn drop(&mut self) {
         if let Some((buf, off)) = &self.bounce {
             // The C ignores the copyout's result too: the transfer's error is already known.
             let _ = UserPtr::<u8>::new(self.addr).copyout_slice(&buf[*off..*off + self.len]);
         }
-        uvm_fault_unwire_locked(&self.guard, self.start, self.end);
     }
 }
 
@@ -236,12 +345,12 @@ pub fn paddr_is_dma_reachable(pa: Paddr) -> bool {
     pa >= r.ucr_low && pa < r.ucr_high
 }
 
-/// `uvm_vslock_device`: wire user memory, make sure it's device reachable and bounce if
-/// necessary (physio).
+/// `uvm_vslock_device`: hold user memory for a transfer, make sure it's device reachable and
+/// bounce if necessary (physio). `access_type` has `PROT_WRITE` when the transfer writes to it.
 ///
 /// On success the map stays read-locked until [`uvm_vsunlock_device`] (the [`DeviceLock`]
 /// holds the guard) and the bounce buffer, if any, holds a copy of the `len` user bytes. The
-/// wiring's faults count on `ru`, the caller's `p_ru`.
+/// faults count on `ru`, the caller's `p_ru`.
 pub fn uvm_vslock_device<'a>(
     map: &'a VmMap,
     addr: usize,
@@ -254,74 +363,56 @@ pub fn uvm_vslock_device<'a>(
     };
     let sz = end - start;
     let off = addr - start;
-
-    // Wire, then take the read lock and keep it if no writer came in between (retry: the
-    // C's `mapv != map->timestamp` loop).
-    let mut mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read));
-    let guard = loop {
-        uvm_fault_wire(map, start, end, access_type, ru)?;
-        match FaultMap::relock(map, mapv) {
-            Some(g) => break g,
-            None => mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read)),
-        }
+    let writes = access_type & PROT_WRITE != 0;
+    let fault_in = || {
+        (start..end)
+            .step_by(PAGE_SIZE)
+            .try_for_each(|va| uvm_fault(map, va, VM_FAULT_INVALID, access_type, ru))
     };
 
-    let npages = atop(sz);
-    let error = 'out_unwire: {
-        let mut reachable = true;
-        for i in 0..npages {
-            let Some(pa) = FaultMap::pmap(map).extract(Vaddr::new(start + ptoa(i))) else {
-                break 'out_unwire Errno::EFAULT;
-            };
-            if !paddr_is_dma_reachable(pa) {
-                reachable = false;
-                break;
-            }
+    // Fault the pages in, then take the read lock, and pin them if no writer came in between
+    // and they are all there still (retry: the C's `mapv != map->timestamp` loop, which wires
+    // what it has wired already once more).
+    let mut mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read));
+    fault_in()?;
+    let mut pins = Pins::room(atop(sz))?;
+    let guard = loop {
+        if let Some(g) = FaultMap::relock(map, mapv)
+            && pins.pin(&g, start, end, writes)
+        {
+            break g;
         }
-        if reachable {
-            return Ok(DeviceLock {
-                addr,
-                len,
-                start,
-                end,
-                guard,
-                bounce: None,
-            });
-        }
+        mapv = FaultMapGuard::version(&FaultMap::lock(map, RwMode::Read));
+        fault_in()?;
+    };
 
+    let bounce = if pins.frames().iter().all(|pa| paddr_is_dma_reachable(*pa)) {
+        None
+    } else {
         // km_alloc(kv_any, kp_none, kd_nowait) for the space (ENOMEM without), then
         // uvm_pglistalloc(dma_constraint, UVM_PLA_WAITOK) for the pages: km::dma_memory's
-        // order.
+        // order. An error drops the bounce, the pins and the lock.
         let Some(mut buf) = KmBuf::alloc_wired(dma_memory(), sz, true) else {
-            break 'out_unwire Errno::ENOMEM;
+            return Err(Errno::ENOMEM);
         };
-        match UserPtr::<u8>::new(addr).copyin_slice(&mut buf[off..off + len]) {
-            Ok(()) => {
-                return Ok(DeviceLock {
-                    addr,
-                    len,
-                    start,
-                    end,
-                    guard,
-                    bounce: Some((buf, off)),
-                });
-            }
-            // out_unmap: the bounce's pages and space go back with `buf`.
-            Err(e) => e,
-        }
+        UserPtr::<u8>::new(addr).copyin_slice(&mut buf[off..off + len])?;
+        Some((buf, off))
     };
-    // out_unwire:
-    uvm_fault_unwire_locked(&guard, start, end);
-    drop(guard);
-    Err(error)
+    Ok(DeviceLock {
+        addr,
+        len,
+        start,
+        pins,
+        _guard: guard,
+        bounce,
+    })
 }
 
-/// `uvm_vsunlock_device`: unwire user memory wired by [`uvm_vslock_device`], copying the
+/// `uvm_vsunlock_device`: let go the user memory held by [`uvm_vslock_device`], copying the
 /// bounce buffer back out to the user first, and drop the map lock it kept (the lock's drop,
 /// [`DeviceLock`]); `addr` and `len` are the ones it was made for.
 pub fn uvm_vsunlock_device(lock: DeviceLock<'_>, addr: usize, len: usize) {
     crate::assert::kassert!(lock.addr == addr && lock.len == len);
-    crate::assert::kassert!(lock.end > lock.start);
     drop(lock);
 }
 
@@ -393,8 +484,25 @@ pub fn default_limits() -> Limits {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::ptr;
+
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use sysdefs::base::types::Vsize;
+    use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ};
+
     use super::*;
     use crate::testutil;
+    use crate::vm::aobj::uao_create;
+    use crate::vm::km::mapper;
+    use crate::vm::map::tests::{setup, user_vmspace};
+    use crate::vm::map::{
+        uvm_map, uvm_map_clean, uvm_map_inherit, uvm_mapanon, uvmspace_fork, uvmspace_free,
+    };
+    use crate::vm::object::ObjRef;
+    use crate::vm::page::{PG_BUSY, PG_CLEAN, VmPage, uvm_pagelookup};
+    use crate::vm::pager::{PGO_CLEANIT, PGO_FREE, PGO_SYNCIO};
+    use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, Voff, uvm_mapflag};
+    use crate::vm::vnode::{uvn_attach, uvn_init};
 
     #[test]
     fn the_range_is_the_pages_of_the_bytes() {
@@ -403,6 +511,210 @@ mod tests {
         assert_eq!(page_range(0x1fff, 2), Some((0x1000, 0x3000)));
         assert_eq!(page_range(0x1000, 0), None, "EINVAL: empty");
         assert_eq!(page_range(usize::MAX - 10, 100), None, "EINVAL: wraps");
+    }
+
+    #[test]
+    fn only_a_page_the_transfer_may_use_is_pinned() {
+        // What may change between the fault and the pin, by whoever shares the memory: its fork
+        // gives another address space the page as its own copy, or its write takes the page out
+        // of this map. (This map's own changes move its version, and the fault is taken again.)
+        let _g = setup();
+        let vm = user_vmspace();
+        let (mut va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(
+            rw,
+            rw,
+            MAP_INHERIT_SHARE,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
+        );
+        uvm_mapanon(&vm.vm_map, &mut va, len, 0, flags).expect("mapanon");
+        for a in [va, va + PAGE_SIZE] {
+            uvm_fault(&vm.vm_map, a, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+        }
+        let pmap = vm.vm_map.pmap();
+        let page = |a| pmap.extract(Vaddr::new(a)).and_then(PHYS_TO_VM_PAGE);
+        let first = page(va).expect("a page");
+        let pins = |writes| {
+            let g = FaultMap::lock(&vm.vm_map, RwMode::Read);
+            let mut p = Pins::room(2).expect("room");
+            let all = p.pin(&g, va, va + len, writes);
+            all.then(|| (p.frames().len(), first.is_held()))
+        };
+        assert_eq!(
+            (pins(true), pins(false)),
+            (Some((2, true)), Some((2, true)))
+        );
+        let sharer = uvmspace_fork(&vm);
+        assert_eq!(pins(true), Some((2, true)), "shared, not copied");
+        uvm_map_inherit(&sharer.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+        let kid = uvmspace_fork(&sharer);
+        assert_eq!((pins(true), pins(false)), (None, Some((2, true))));
+        uvmspace_free(kid);
+        assert_eq!(pins(true), Some((2, true)));
+        pmap.remove(Vaddr::new(va + PAGE_SIZE), Vaddr::new(va + len));
+        assert_eq!((pins(true), pins(false)), (None, None));
+        assert!(!first.is_held(), "the first page is let go");
+        uvmspace_free(sharer);
+        uvmspace_free(vm);
+    }
+
+    /// The page of `uobj`'s first offset.
+    fn object_page(uobj: &ObjRef) -> &'static VmPage {
+        let _w = uobj.lock().write();
+        uvm_pagelookup(&**uobj, 0).expect("a page")
+    }
+
+    #[test]
+    fn a_device_never_writes_to_the_object_behind_a_private_mapping() {
+        // One process maps privately what it may only read. A transfer's write fault makes its
+        // copy; madvise(MADV_FREE) of another thread, at work since before, takes it away, and
+        // a third reads there, which maps the object's own page. The version has not changed.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (mut va, len) = (0x4600_0000, PAGE_SIZE);
+        let rw = PROT_READ | PROT_WRITE;
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        let flags = flags | UVM_FLAG_COPYONW;
+        uvm_map(map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        let fault = |access| uvm_fault(map, va, VM_FAULT_INVALID, access, None).expect("a fault");
+        let mapped = || PHYS_TO_VM_PAGE(map.pmap().extract(Vaddr::new(va)).expect("mapped"));
+        let pins = |writes| {
+            let g = FaultMap::lock(map, RwMode::Read);
+            Pins::room(1).expect("room").pin(&g, va, va + len, writes)
+        };
+
+        fault(PROT_WRITE);
+        let copy = mapped().expect("a page");
+        assert!(!ptr::eq(copy, object_page(&uobj)));
+        assert_eq!((pins(true), pins(false)), (true, true));
+
+        uvm_map_clean(map, va, va + len, PGO_FREE).expect("MADV_FREE");
+        assert!(!copy.has_owner(), "nobody holds the copy yet");
+        map.pmap().remove(Vaddr::new(va), Vaddr::new(va + len)); // the host keeps it
+        fault(PROT_READ);
+        let file = mapped().expect("a page");
+        assert!(ptr::eq(file, object_page(&uobj)));
+        assert_eq!((pins(true), pins(false)), (false, true));
+
+        // The whole call takes the fault again and gets a copy; a transfer out of memory
+        // reads the object's page.
+        let lock = uvm_vslock_device(map, va, len, PROT_READ, None).expect("held");
+        assert!(file.is_held());
+        drop(lock);
+        let lock = uvm_vslock_device(map, va, len, rw, None).expect("held");
+        assert!(!file.is_held() && mapped().is_some_and(VmPage::is_held));
+        drop(lock);
+        uvmspace_free(vm);
+        assert_eq!(uobj.refs(), 1);
+        uobj.detach();
+    }
+
+    #[test]
+    fn what_a_device_writes_to_a_file_s_page_reaches_the_file() {
+        // Row 1057: the pages were read, so they are clean, and no pmap sees a device's write.
+        // Two pages, so that one goes to the file as the other's cluster.
+        let _g = setup();
+        let _ = uvn_init();
+        super::super::pager::tests::seed_segments();
+        kernel_lock();
+        let vp = testutil::mem_vnode(std::vec![b'.'; 2 * PAGE_SIZE]);
+        let rw = PROT_READ | PROT_WRITE;
+        let uobj = uvn_attach(vp, rw).expect("attached");
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (mut va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        uvm_map(map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        // The allocator hands out the higher frame first.
+        let [second, first] = [va + PAGE_SIZE, va].map(|a| {
+            uvm_fault(map, a, VM_FAULT_INVALID, PROT_READ, None).expect("a read");
+            let pa = map.pmap().extract(Vaddr::new(a)).expect("mapped");
+            PHYS_TO_VM_PAGE(pa).expect("a page")
+        });
+        // The host's window over a cluster is the frames' own addresses.
+        assert_eq!(
+            second.phys_addr().as_usize(),
+            first.phys_addr().as_usize() + PAGE_SIZE
+        );
+        let pages = [first, second];
+        let clean = || pages.map(|p| p.flags() & PG_CLEAN != 0);
+        let device = |text: &[u8; 4]| {
+            for p in pages {
+                p.set_bits(PG_BUSY); // hal's condition for a view of it
+                let mut view = mapper().map_direct(p.phys_addr());
+                view.as_slice_mut()[..4].copy_from_slice(text);
+                drop(view);
+                p.clear_bits(PG_BUSY);
+            }
+        };
+        let msync = || {
+            let mut w = uobj.lock().write();
+            assert!(uobj.flush(&mut w, 0, len as Voff, PGO_CLEANIT | PGO_SYNCIO));
+        };
+        let file = || [0, PAGE_SIZE].map(|at| vp.contents()[at..at + 4].to_vec());
+        assert_eq!(clean(), [true, true]);
+
+        // A transfer out of memory changes nothing.
+        drop(uvm_vslock_device(map, va, len, PROT_READ, None).expect("held"));
+        assert_eq!(clean(), [true, true]);
+
+        let lock = uvm_vslock_device(map, va, len, rw, None).expect("held");
+        device(b"half");
+        msync(); // by another thread, before the transfer's end
+        assert_eq!(file(), [b"half", b"half"]);
+        assert_eq!(clean(), [false, false]);
+        device(b"full");
+        drop(lock);
+        let writes = vp.nwrites();
+        msync();
+        assert_eq!(vp.nwrites(), writes + 1, "both pages at once");
+        assert_eq!(
+            file(),
+            [b"full", b"full"],
+            "what came after the first msync"
+        );
+        assert_eq!(clean(), [true, true]);
+
+        uvmspace_free(vm);
+        assert_eq!(uobj.refs(), 1);
+        uobj.detach();
+        kernel_unlock();
+    }
+
+    #[test]
+    fn a_transfer_longer_than_maxphys_pins_all_its_pages() {
+        // nvme(4) takes 128 KB at once (NVME_MAXPHYS), more than minphys does, and the buffer
+        // may start inside a page: 33 pages.
+        const LEN: usize = 128 * 1024;
+        let _g = setup();
+        let vm = user_vmspace();
+        let mut va = 0x4600_0000;
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        let flags = flags | UVM_FLAG_COPYONW;
+        uvm_mapanon(&vm.vm_map, &mut va, LEN + PAGE_SIZE, 0, flags).expect("mapanon");
+        let used = testutil::malloc_out(M_TEMP);
+        let pmap = vm.vm_map.pmap();
+        for (off, len) in [(8, LEN), (0, LEN), (PAGE_SIZE - 1, MAXPHYS)] {
+            let npages = (off + len).div_ceil(PAGE_SIZE);
+            let lock = uvm_vslock_device(&vm.vm_map, va + off, len, rw, None).expect("held");
+            let mapped: std::vec::Vec<_> = (0..npages)
+                .map(|i| pmap.extract(Vaddr::new(va + ptoa(i))).expect("mapped"))
+                .collect();
+            assert_eq!(lock.pins.frames(), mapped, "{len} bytes at {off}");
+            let held = |pa: &Paddr| PHYS_TO_VM_PAGE(*pa).is_some_and(VmPage::is_held);
+            assert!(mapped.iter().all(held));
+            uvm_vsunlock_device(lock, va + off, len);
+            assert!(!mapped.iter().any(held));
+            assert_eq!(testutil::malloc_out(M_TEMP), used);
+        }
+        uvmspace_free(vm);
     }
 
     #[test]

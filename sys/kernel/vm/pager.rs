@@ -676,6 +676,7 @@ pub fn uvm_mk_pcluster(
 
             // yes! enroll the page in our array
             pclust.set_bits(PG_BUSY);
+            pclust.writeback_begins();
             // UVM_PAGE_OWN(pclust, "uvm_mk_pcluster"): not configured.
 
             // If we want to free after io is done, and we're async, set the released flag
@@ -825,7 +826,7 @@ pub fn uvm_pager_dropcluster(
         if flags & PGO_PDFREECLUST != 0 {
             let _ = hal::vm::pmap::clear_reference(&pg.mdpage);
             let _ = hal::vm::pmap::clear_modify(&pg.mdpage);
-            pg.set_bits(PG_CLEAN);
+            pg.writeback_ends();
         }
     }
 }
@@ -836,7 +837,7 @@ pub fn uvm_pager_dropcluster(
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::MutexGuard;
 
     use super::super::page::{Pglist, uvm_pglistalloc, uvm_pglistfree};
@@ -855,6 +856,12 @@ mod tests {
     fn setup() -> MutexGuard<'static, ()> {
         let guard = testutil::pages_install(256 * 4096);
         crate::testutil::init_shared_once();
+        seed_segments();
+        guard
+    }
+
+    /// Psegs 0 and 1 seeded, for a test that has its memory already (vnode's clusters).
+    pub(in crate::vm) fn seed_segments() {
         let mut psegs = PSEGS.lock();
         for (i, p) in psegs.iter_mut().enumerate().take(2) {
             p.start = SEEDED + i * MAX_PAGER_SEGS * MAXBSIZE;
@@ -863,8 +870,6 @@ mod tests {
             psegs.iter().all(|p| p.use_ == 0),
             "a test left a segment in use"
         );
-        drop(psegs);
-        guard
     }
 
     #[test]

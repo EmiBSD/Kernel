@@ -151,8 +151,8 @@
 //! - The bundle links are handles under `tdb_mtx` behind one atomic word ([`Tdb`]'s
 //!   `bundled`), which the output path tests first: an SA without a bundle costs the C's one
 //!   load.
-//! - `pfkeyv2_expire` and `pfkeyv2_acquire` are reached through [`KEY_EVENTS`] until PF_KEY
-//!   moves (N8.6d; `docs/SCAFFOLDING.md`).
+//! - `pfkeyv2_expire` and `pfkeyv2_acquire` are reached through [`KEY_EVENTS`], which PF_KEY
+//!   sets: the SA database does not name the glue type of its sockets (`docs/SCAFFOLDING.md`).
 //! - `ipsec_policy_head`, `ipo_list` and `ipo_refcnt` have no counterpart: nothing walks that
 //!   list, and the policy's one reference is its tree's handle.
 //!

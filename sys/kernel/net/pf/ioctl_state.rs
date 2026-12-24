@@ -86,6 +86,29 @@
 //! - `DIOCKILLSRCNODES` takes the nodes of the family it is given, or of either for 0; the C
 //!   never looks at it (907, decision 68).
 //! - Kept as the C (decision 68), marked where it is: a queue's id is never given back (906).
+//! - No memory of a process is read or written with the locks held. The C copies each element of
+//!   an array under them, and its pager lets go of the net lock when a copy faults on a page of
+//!   a file. Here an array is copied in before and the answer out after, through pages of the
+//!   kernel's ([`Staged`]), which can be seen in this:
+//!   - `ENOMEM`, before the locks and any change, for an array of more than half of the free
+//!     pages, or when there are no pages for it; the C needs no memory. Nothing waits for the
+//!     pages, nor asks the page daemon for more. A table of 200,000 addresses, pf's default
+//!     limit, is listed with 20 MB free (52 bytes each), replaced by another with 40, and
+//!     answered with its statistics (`pfctl -T show -v`, `-T expire`; 160 bytes each, 32 MB)
+//!     with 62: a machine whose memory is in the pages of files may refuse it.
+//!   - `EFAULT` comes at the same element as in the C, and after the same changes: the array ends
+//!     at the first that cannot be read. When the request answers in the array it ends too at the
+//!     first that cannot be written, so that one is `EFAULT` where the C might find it invalid.
+//!   - The C writes every answer before the change it tells of, so its `EFAULT` means that
+//!     nothing changed. So does this one, whose places are written before the locks; but it can
+//!     come after the change when another thread takes the memory away between the two.
+//!   - The places of `DIOCRGETASTATS`'s answer, when it clears too, are written with zeros before
+//!     the clearing: where that then fails (the table is gone, or has more addresses than there
+//!     is room for now), the caller has zeros in an array that the C had not touched.
+//!   - `DIOCRSETADDRS` with `PFR_FLAG_FEEDBACK` reads the elements past `pfrio_size` where the
+//!     deleted addresses may go, as many as there may be (1,260 at first), and writes all those
+//!     it read back as they were; the C writes only the ones that it deleted. What another
+//!     thread writes there meanwhile is lost.
 //!
 //! ## Redesign
 //! - Each arm of `pfioctl` is a function of its argument. The three forms of `DIOCKILLSTATES`
@@ -94,6 +117,10 @@
 //!   list: a removal walks that list to find the state's item in the C too.
 //! - The next state or node of a walk that removes is found, and held, before the removal; the
 //!   C's `_SAFE` walks keep a pointer to it.
+//! - The commands on tables are in groups by what their array is: names, addresses, or the
+//!   answer's place, each copied once around one hold of the locks. A replace first asks how many
+//!   addresses it can delete, to have room for them, and `DIOCRGETASTATS` that clears, how many
+//!   it will answer.
 //! - `DIOCGETSRCNODES` builds a node's image from its fields; the C copies the node and clears
 //!   its pointers.
 //! - A queue's item is taken before the locks, as in the C, and what is in it is set once, under
@@ -106,6 +133,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::rwlock::RW_INTR;
 use hal::user::{UserPtr, zeroed};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::fq_codel::FqcodelStats;
 use sysdefs::net::hfsc::HfscClassStats;
@@ -128,12 +156,13 @@ use crate::net::pf::ioctl_limit::{main_ruleset, main_ticket};
 use crate::net::pf::ioctl_queue::pf_queue_insert;
 use crate::net::pf::pd::pf_pkt_hash;
 use crate::net::pf::pf_if::{pfi_clear_flags, pfi_get_ifaces, pfi_kif_get, pfi_set_flags};
-use crate::net::pf::pf_ioctl::{named, under_net};
+use crate::net::pf::pf_ioctl::{Staged, UserArray, answer_array, first_room, named, under_net};
 use crate::net::pf::pf_table::pf_azero;
 use crate::net::pf::pf_table_ioctl::{
-    PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_clr_addrs, pfr_clr_astats, pfr_clr_tables,
-    pfr_clr_tstats, pfr_del_addrs, pfr_del_tables, pfr_get_addrs, pfr_get_astats, pfr_get_tables,
-    pfr_get_tstats, pfr_ina_define, pfr_set_addrs, pfr_set_tflags, pfr_tst_addrs,
+    PfrArray, PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_addrs_there, pfr_clr_addrs,
+    pfr_clr_astats, pfr_clr_tables, pfr_clr_tstats, pfr_del_addrs, pfr_del_tables, pfr_get_addrs,
+    pfr_get_astats, pfr_get_tables, pfr_get_tstats, pfr_ina_define, pfr_set_addrs, pfr_set_tflags,
+    pfr_tst_addrs,
 };
 use crate::net::pf::pfvar::{
     M_PF, PF_QUEUE_PL, PF_QUEUES_ACTIVE, PF_STATUS, PFI_ALL, PFI_IFS, PfQueuespec, PfSrcNode,
@@ -526,23 +555,21 @@ fn src_node_image(w: &PfWrite, now: i64, sn: &PfSrcNode) -> PfSrcNodeWire {
 /// they take; what all of them would take, for no room at all.
 pub(super) fn src_nodes_get(psn: &mut PfiocSrcNodes) -> Result<(), Errno> {
     const SIZE: usize = size_of::<PfSrcNodeWire>();
-    under_net(|w, _| {
-        let nodes = TREE_SRC_TRACKING.iter(&**w);
-        if psn.psn_len == 0 {
-            psn.psn_len = SIZE * nodes.count();
-            return Ok(());
-        }
-        let to = UserPtr::<PfSrcNodeWire>::new(psn.psn_buf);
-        let mut nr = 0;
-        for sn in nodes.take(psn.psn_len / SIZE) {
-            let image = src_node_image(w, getuptime(), sn);
-            let at = to.checked_add(nr).ok_or(Errno::EFAULT)?;
-            at.copyout(&image)?;
-            nr += 1;
-        }
-        psn.psn_len = SIZE * nr;
-        Ok(())
-    })
+    let n = if psn.psn_len == 0 {
+        under_net(|w, _| TREE_SRC_TRACKING.iter(&**w).count())
+    } else {
+        let room = psn.psn_len / SIZE;
+        answer_array(psn.psn_buf, room, false, |w, v| {
+            let mut n = 0;
+            for sn in TREE_SRC_TRACKING.iter(&**w).take(room) {
+                v.set(n, &src_node_image(w, getuptime(), sn));
+                n += 1;
+            }
+            Ok(n)
+        })?
+    };
+    psn.psn_len = SIZE * n;
+    Ok(())
 }
 
 /// `DIOCCLRSRCNODES`: every source node goes, and no state counts in one any more.
@@ -638,22 +665,32 @@ pub(super) fn queue_get(pq: &mut PfiocQueue) -> Result<(), Errno> {
 /// `DIOCGETQSTATS`: a queue with the statistics of its class, or of its flows when it is a root
 /// queue of flows with no class.
 pub(super) fn queue_stats(pq: &mut PfiocQstats) -> Result<(), Errno> {
-    under_net(|w, _| {
+    enum Stats {
+        Flows(FqcodelStats),
+        Class(HfscClassStats),
+    }
+    let stats = under_net(|w, _| {
         let q = active_queue(w, pq.ticket, pq.nr)?;
         let (wire, ifp) = (q.wire(), *q.kif().pfik_ifp.get(&**w));
         pq.queue = *wire;
         let flags = wire.flags & (PFQS_FLOWQUEUE | PFQS_ROOTCLASS);
-        pq.nbytes = if flags == PFQS_FLOWQUEUE && wire.parent_qid == 0 {
-            let stats = fqcodel_pf_qstats(ifp, pq.nbytes)?;
+        if flags == PFQS_FLOWQUEUE && wire.parent_qid == 0 {
+            fqcodel_pf_qstats(ifp, pq.nbytes).map(Stats::Flows)
+        } else {
+            hfsc_pf_qstats(ifp, wire.qid, pq.nbytes).map(Stats::Class)
+        }
+    })?;
+    pq.nbytes = match stats {
+        Stats::Flows(stats) => {
             UserPtr::new(pq.buf).copyout(&stats)?;
             size_of::<FqcodelStats>()
-        } else {
-            let stats = hfsc_pf_qstats(ifp, wire.qid, pq.nbytes)?;
+        }
+        Stats::Class(stats) => {
             UserPtr::new(pq.buf).copyout(&stats)?;
             size_of::<HfscClassStats>()
-        } as i32;
-        Ok(())
-    })
+        }
+    } as i32;
+    Ok(())
 }
 
 /// `DIOCADDQUEUE`: a queue at the end of the transaction `ticket`. `EBUSY` when that is not the
@@ -715,71 +752,175 @@ pub(super) fn table_ioctl(cmd: u64, io: &mut PfiocTable) -> Result<(), Errno> {
     }
     let flags = io.pfrio_flags | PFR_FLAG_USERIOCTL;
     let (at, size) = (io.pfrio_buffer, io.pfrio_size);
-    let tables = || PfrBuf::<PfrTable>::User(UserPtr::new(at));
-    let mut addrs = PfrBuf::<PfrAddr>::User(UserPtr::new(at));
     let tbl = &mut io.pfrio_table;
 
-    // These two allocate before they take the locks.
     match cmd {
+        // These two allocate before they take the locks.
         DIOCRADDTABLES => {
-            io.pfrio_nadd = pfr_add_tables(&tables(), size, flags)?;
-            return Ok(());
+            let tables = PfrBuf::User(UserPtr::new(at));
+            io.pfrio_nadd = pfr_add_tables(&tables, size, flags)?;
         }
         DIOCRADDADDRS => {
+            let mut addrs = PfrBuf::User(UserPtr::new(at));
             io.pfrio_nadd = pfr_add_addrs(tbl, &mut addrs, size, flags)?;
-            return Ok(());
         }
-        _ => {}
+        DIOCRCLRTABLES => {
+            io.pfrio_ndel = under_net(|w, _| pfr_clr_tables(w, tbl, flags))?;
+        }
+        DIOCRCLRADDRS => io.pfrio_ndel = under_net(|w, _| pfr_clr_addrs(w, tbl, flags))?,
+        DIOCRGETTABLES => {
+            io.pfrio_size = table_list(at, size, false, |w, v, n| {
+                pfr_get_tables(w, tbl, v, n, flags)
+            })?;
+        }
+        DIOCRGETTSTATS => {
+            io.pfrio_size = table_list(at, size, false, |w, v, n| {
+                pfr_get_tstats(w, tbl, v, n, flags)
+            })?;
+        }
+        DIOCRGETADDRS => {
+            io.pfrio_size = table_list(at, size, false, |w, v, n| {
+                pfr_get_addrs(w, tbl, v, n, flags)
+            })?;
+        }
+        DIOCRGETASTATS => {
+            let clears = flags & PFR_FLAG_CLSTATS != 0;
+            io.pfrio_size = table_list(at, size, clears, |w, v, n| {
+                pfr_get_astats(w, tbl, v, n, flags)
+            })?;
+        }
+        DIOCRDELTABLES | DIOCRCLRTSTATS | DIOCRSETTFLAGS => table_tables(cmd, io, flags)?,
+        DIOCRDELADDRS | DIOCRCLRASTATS | DIOCRTSTADDRS | DIOCRINADEFINE => {
+            table_addrs(cmd, io, flags)?;
+        }
+        DIOCRSETADDRS => table_set(io, flags)?,
+        _ => return Err(Errno::ENODEV),
     }
+    Ok(())
+}
 
+/// The elements of a request's array: none for a negative count.
+fn elements(size: i32) -> usize {
+    usize::try_from(size).unwrap_or(0)
+}
+
+/// A command that lists what there is into the caller's `size` elements at `at`
+/// ([`answer_array`]): `get` as [`pfr_get_addrs`], given an array and its length; `clears` when
+/// it also changes something.
+fn table_list<T: AbiPod>(
+    at: usize,
+    size: i32,
+    clears: bool,
+    mut get: impl FnMut(&mut PfWrite, &mut Staged<T>, i32) -> Result<i32, Errno>,
+) -> Result<i32, Errno> {
+    let n = answer_array(at, elements(size), clears, |w, v| {
+        // No longer than `size`.
+        let room = v.len() as i32;
+        get(w, v, room).map(elements)
+    })?;
+    Ok(n as i32)
+}
+
+/// The commands on the tables an array names.
+fn table_tables(cmd: u64, io: &mut PfiocTable, flags: i32) -> Result<(), Errno> {
+    let size = io.pfrio_size;
+    let mut tables = UserArray::<PfrTable>::copyin(io.pfrio_buffer, elements(size), false)?;
+    let v = &mut tables.v;
     under_net(|w, _| {
         match cmd {
-            DIOCRCLRTABLES => io.pfrio_ndel = pfr_clr_tables(w, tbl, flags)?,
-            DIOCRDELTABLES => io.pfrio_ndel = pfr_del_tables(w, &tables(), size, flags)?,
-            DIOCRGETTABLES => {
-                io.pfrio_size = pfr_get_tables(w, tbl, &mut tables(), size, flags)?;
-            }
-            DIOCRGETTSTATS => {
-                let mut stats = PfrBuf::User(UserPtr::new(at));
-                io.pfrio_size = pfr_get_tstats(w, tbl, &mut stats, size, flags)?;
-            }
+            DIOCRDELTABLES => io.pfrio_ndel = pfr_del_tables(w, v, size, flags)?,
             // `pfrio_nzero`.
-            DIOCRCLRTSTATS => io.pfrio_nadd = pfr_clr_tstats(w, &tables(), size, flags)?,
-            DIOCRSETTFLAGS => {
-                // `pfrio_setflag` and `pfrio_clrflag`.
+            DIOCRCLRTSTATS => io.pfrio_nadd = pfr_clr_tstats(w, v, size, flags)?,
+            // DIOCRSETTFLAGS: `pfrio_setflag` and `pfrio_clrflag`.
+            _ => {
                 let (set, clear) = (io.pfrio_size2 as u32, io.pfrio_nadd as u32);
-                (io.pfrio_nchange, io.pfrio_ndel) =
-                    pfr_set_tflags(w, &tables(), size, set, clear, flags)?;
+                (io.pfrio_nchange, io.pfrio_ndel) = pfr_set_tflags(w, v, size, set, clear, flags)?;
             }
-            DIOCRCLRADDRS => io.pfrio_ndel = pfr_clr_addrs(w, tbl, flags)?,
-            DIOCRDELADDRS => io.pfrio_ndel = pfr_del_addrs(w, tbl, &mut addrs, size, flags)?,
-            DIOCRSETADDRS => {
-                let size2 = &mut io.pfrio_size2;
-                let done = pfr_set_addrs(w, tbl, &mut addrs, size, size2, flags, 0)?;
-                if let Some(n) = done {
-                    (io.pfrio_nadd, io.pfrio_ndel, io.pfrio_nchange) = (n.nadd, n.ndel, n.nchange);
-                }
-            }
-            DIOCRGETADDRS => {
-                io.pfrio_size = pfr_get_addrs(w, tbl, UserPtr::new(at), size, flags)?;
-            }
-            DIOCRGETASTATS => {
-                let mut stats = PfrBuf::User(UserPtr::new(at));
-                io.pfrio_size = pfr_get_astats(w, tbl, &mut stats, size, flags)?;
-            }
-            // `pfrio_nzero`.
-            DIOCRCLRASTATS => io.pfrio_nadd = pfr_clr_astats(w, tbl, &mut addrs, size, flags)?,
-            // `pfrio_nmatch`.
-            DIOCRTSTADDRS => io.pfrio_nadd = pfr_tst_addrs(w, tbl, &mut addrs, size, flags)?,
-            DIOCRINADEFINE => {
-                // `pfrio_naddr` is the second.
-                (io.pfrio_nadd, io.pfrio_size2) =
-                    pfr_ina_define(w, tbl, &addrs, size, io.pfrio_ticket, flags)?;
-            }
-            _ => return Err(Errno::ENODEV),
         }
         Ok(())
     })
+}
+
+/// The commands on the addresses of an array, but the replace.
+fn table_addrs(cmd: u64, io: &mut PfiocTable, flags: i32) -> Result<(), Errno> {
+    let (size, n) = (io.pfrio_size, elements(io.pfrio_size));
+    let tbl = &mut io.pfrio_table;
+    let back = match cmd {
+        DIOCRTSTADDRS => true,
+        DIOCRINADEFINE => false,
+        _ => flags & PFR_FLAG_FEEDBACK != 0,
+    };
+    let mut addrs = UserArray::<PfrAddr>::copyin(io.pfrio_buffer, n, back)?;
+    let v = &mut addrs.v;
+    let done = under_net(|w, _| {
+        match cmd {
+            DIOCRDELADDRS => io.pfrio_ndel = pfr_del_addrs(w, tbl, v, size, flags)?,
+            // `pfrio_nzero`.
+            DIOCRCLRASTATS => io.pfrio_nadd = pfr_clr_astats(w, tbl, v, size, flags)?,
+            // `pfrio_nmatch`.
+            DIOCRTSTADDRS => io.pfrio_nadd = pfr_tst_addrs(w, tbl, v, size, flags)?,
+            // DIOCRINADEFINE: `pfrio_naddr` is the second.
+            _ => {
+                (io.pfrio_nadd, io.pfrio_size2) =
+                    pfr_ina_define(w, tbl, v, size, io.pfrio_ticket, flags)?;
+            }
+        }
+        Ok(())
+    });
+    answered(&addrs, back, n, done)
+}
+
+/// The end of a request that answers in its array, when `back`: `n` elements go back to the
+/// process whatever `done` says, and one that failed says why it did, as the C, whose copies
+/// come before.
+fn answered<R>(
+    addrs: &UserArray<PfrAddr>,
+    back: bool,
+    n: usize,
+    done: Result<R, Errno>,
+) -> Result<R, Errno> {
+    let out = if back { addrs.copyout(n) } else { Ok(()) };
+    let done = done?;
+    out.map(|()| done)
+}
+
+/// `DIOCRSETADDRS`. The addresses that go follow the caller's own in its array, when it says
+/// (`pfrio_size2`) that there is room: the kernel's has room for as many as the table has.
+fn table_set(io: &mut PfiocTable, flags: i32) -> Result<(), Errno> {
+    let (at, size, n) = (io.pfrio_buffer, io.pfrio_size, elements(io.pfrio_size));
+    let (tbl, given) = (&mut io.pfrio_table, io.pfrio_size2);
+    let back = flags & PFR_FLAG_FEEDBACK != 0;
+    let room = if back {
+        elements(given.saturating_sub(size.max(0)))
+    } else {
+        0
+    };
+    let mut more = room.min(first_room::<PfrAddr>());
+    loop {
+        let mut addrs = UserArray::<PfrAddr>::copyin(at, n + more, back)?;
+        let set = under_net(|w, _| {
+            let there = if room > more {
+                pfr_addrs_there(w, tbl)
+            } else {
+                0
+            };
+            if there.min(room) > more {
+                more = there.min(room);
+                return None;
+            }
+            let size2 = &mut io.pfrio_size2;
+            Some(pfr_set_addrs(w, tbl, &mut addrs.v, size, size2, flags, 0))
+        });
+        let Some(set) = set else { continue };
+        let deleted = match set {
+            Ok(Some(d)) if given != 0 => elements(d.ndel),
+            _ => 0,
+        };
+        if let Some(d) = answered(&addrs, back, n + deleted, set)? {
+            (io.pfrio_nadd, io.pfrio_ndel, io.pfrio_nchange) = (d.nadd, d.ndel, d.nchange);
+        }
+        return Ok(());
+    }
 }
 
 /// `DIOCIGETIFACES`: the interfaces and groups that `pfiio_name` selects, as many as
@@ -857,7 +998,7 @@ mod tests {
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pf_ioctl::{PfCaller, pfioctl_locked};
     use crate::net::pf::pf_osfp::{pf_osfp_initialize, pf_osfp_test_reset};
-    use crate::net::pf::pf_table::PFR_KENTRY_PL;
+    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_update_stats};
     use crate::net::pf::pf_table_ioctl::testtable::{self, addr4, main_tables, pf4, pf6, table};
     use crate::net::pf::pf_table_ioctl::{pfr_ina_begin, pfr_ina_rollback};
     use crate::net::pf::pfvar::{
@@ -905,9 +1046,10 @@ mod tests {
         (DIOCRINADEFINE, size_of::<PfrAddr>()),
     ];
 
-    /// The turns of what an ioctl of these reaches (the clock's, the timeouts for HFSC's, the queue ids', pf's
-    /// and the network's with the user memory), two interfaces, no state, node, table or queue,
-    /// and the kernel lock, which an ioctl has. What a test takes from the pools it gives back.
+    /// The turns of what an ioctl of these reaches (the clock's, the timeouts for HFSC's, the
+    /// queue ids', pf's and the network's with the user memory), two interfaces, no state, node,
+    /// table or queue, and the kernel lock, which an ioctl has. What a test takes from the pools
+    /// it gives back.
     struct Fix {
         out: [u64; 7],
         ifs: [(&'static Ifnet, testpf::TreeKif); 2],
@@ -2218,6 +2360,176 @@ mod tests {
                 assert_eq!(run(cmd, &mut io), Err(Errno::EFAULT), "{cmd:#x} {at:#x}");
                 assert_eq!(bytes_of(from_ref(&io)), bytes_of(from_ref(&before)));
             }
+        }
+        let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
+        assert_eq!(table_run(DIOCRCLRTABLES, &mut io), [0, 0, 0, 1, 0]);
+    }
+
+    /// Three elements of which the process has two: each command stops at the third, `EFAULT`,
+    /// with nothing changed. A test, which answers as it goes, has answered for the two.
+    #[test]
+    fn an_array_that_ends_too_soon_changes_nothing() {
+        let _f = setup();
+        let t = table("t", "", 0);
+        let kept = PFR_TFLAG_PERSIST | PFR_TFLAG_COUNTERS;
+        testtable::add_tables(&[table("t", "", kept), table("u", "", PFR_TFLAG_PERSIST)]);
+        let hosts = [1, 2, 3].map(|n| addr4([10, 0, 0, n], 32, false));
+        testtable::add_addrs(&t, &hosts).unwrap();
+        let there = |tbl| {
+            testtable::lookup(&tbl)
+                .unwrap()
+                .pfrkt_cnt
+                .load(Ordering::Relaxed)
+        };
+        let ask = |cmd, tbl, esize: usize, flags| {
+            let mut io = table_io(cmd, tbl, 3);
+            io.pfrio_buffer = USER_END - 2 * esize - 1;
+            (io.pfrio_flags, io.pfrio_ticket) = (flags, 1);
+            let before = io;
+            assert_eq!(run(cmd, &mut io), Err(Errno::EFAULT), "{cmd:#x}");
+            assert_eq!(bytes_of(from_ref(&io)), bytes_of(from_ref(&before)));
+        };
+        const ADDR: usize = size_of::<PfrAddr>();
+        let two = UserPtr::<PfrAddr>::new(USER_END - 2 * ADDR - 1);
+        for flags in [0, PFR_FLAG_FEEDBACK] {
+            for cmd in [DIOCRDELADDRS, DIOCRSETADDRS, DIOCRCLRASTATS] {
+                two.copyout_slice(&hosts[..2]).unwrap();
+                ask(cmd, t, ADDR, flags);
+                assert_eq!(there(t), 3, "{cmd:#x}");
+            }
+        }
+        two.copyout_slice(&hosts[1..]).unwrap();
+        ask(DIOCRTSTADDRS, t, ADDR, 0);
+        let mut got = [hosts[0]; 2];
+        two.copyin_slice(&mut got).unwrap();
+        let fb = got.map(|a| (a.pfra_u.addr8[3], a.pfra_fback));
+        assert_eq!(fb, [(2, PFR_FB_MATCH), (3, PFR_FB_MATCH)]);
+
+        let none = zeroed::<PfrTable>();
+        const TABLE: usize = size_of::<PfrTable>();
+        let names = UserPtr::<PfrTable>::new(USER_END - 2 * TABLE - 1);
+        names.copyout_slice(&[t, table("u", "", 0)]).unwrap();
+        for cmd in [DIOCRDELTABLES, DIOCRCLRTSTATS, DIOCRSETTFLAGS] {
+            ask(cmd, none, TABLE, 0);
+            assert!(testtable::lookup(&table("u", "", 0)).is_some());
+        }
+        // An answer that has no place clears nothing either.
+        ask(DIOCRGETADDRS, t, ADDR, 0);
+        let kt = testtable::lookup(&t).unwrap();
+        let ad = pf4([10, 0, 0, 1]);
+        pfr_update_stats(&kt, &[(&ad, AF_INET)], false, 64, PF_PASS, false);
+        let packets = || {
+            put(&[0u8; 3 * size_of::<PfrAstats>()]);
+            assert_eq!(
+                table_run(DIOCRGETASTATS, &mut table_io(DIOCRGETASTATS, t, 3))[0],
+                3
+            );
+            at::<PfrAstats>(0).pfras_packets[0][PFR_OP_PASS]
+        };
+        assert_eq!(packets(), 1);
+        ask(DIOCRGETASTATS, t, size_of::<PfrAstats>(), PFR_FLAG_CLSTATS);
+        assert_eq!(packets(), 1);
+        let mut io = table_io(DIOCRGETASTATS, t, 3);
+        io.pfrio_flags = PFR_FLAG_CLSTATS;
+        assert_eq!(table_run(DIOCRGETASTATS, &mut io)[0], 3);
+        assert_eq!(at::<PfrAstats>(0).pfras_packets[0][PFR_OP_PASS], 1);
+        assert_eq!(packets(), 0);
+        drop(kt);
+        assert_eq!(
+            table_run(DIOCRCLRTABLES, &mut table_io(DIOCRCLRTABLES, none, 0))[3],
+            2
+        );
+    }
+
+    /// A table with more addresses than the first room for an answer: listed whole, replaced with
+    /// every deleted address told, and the memory given back; without it, `ENOMEM` and nothing
+    /// changed.
+    #[test]
+    fn a_long_table_is_listed_and_replaced_whole() {
+        let _f = setup();
+        const N: usize = first_room::<PfrAddr>() + 40;
+        let t = table("t", "", 0);
+        testtable::add_tables(&[table("t", "", PFR_TFLAG_PERSIST)]);
+        let hosts: Vec<_> = (0..N)
+            .map(|n| addr4([10, 9, (n >> 8) as u8, n as u8], 32, false))
+            .collect();
+        testtable::add_addrs(&t, &hosts).unwrap();
+        let pages = crate::testutil::pages_out();
+        let there = || {
+            testtable::lookup(&t)
+                .unwrap()
+                .pfrkt_cnt
+                .load(Ordering::Relaxed)
+        };
+        let get = |cmd| {
+            let mut io = table_io(cmd, t, N + 7);
+            run(cmd, &mut io).map(|()| io.pfrio_size as usize)
+        };
+        for skip in [0, 1] {
+            crate::testutil::fail_pages(skip, 1);
+            assert_eq!(get(DIOCRGETADDRS), Err(Errno::ENOMEM), "{skip}");
+            crate::testutil::fail_pages(skip, 1);
+            assert_eq!(get(DIOCRGETASTATS), Err(Errno::ENOMEM), "{skip}");
+        }
+        assert_eq!(get(DIOCRGETADDRS), Ok(N));
+        assert!((0..N).all(|i| at::<PfrAddr>(i).pfra_u == hosts[i].pfra_u));
+
+        // One of them stays, one is new, and the others are told after the two.
+        let set = [hosts[5], addr4([10, 8, 0, 1], 32, false)];
+        let replace = |size2: usize| {
+            put(&set);
+            let mut io = table_io(DIOCRSETADDRS, t, 2);
+            (io.pfrio_size2, io.pfrio_flags) = (size2 as i32, PFR_FLAG_FEEDBACK);
+            run(DIOCRSETADDRS, &mut io).map(|()| io)
+        };
+        for skip in [0, 1] {
+            crate::testutil::fail_pages(skip, 1);
+            assert_eq!(replace(N + 1).err(), Some(Errno::ENOMEM), "{skip}");
+            assert_eq!(there(), N as i32);
+        }
+        // Room for one less: how many it takes, and nothing done.
+        assert_eq!(replace(N).map(|io| io.pfrio_size2), Ok(N as i32 + 1));
+        assert_eq!(there(), N as i32);
+        put(&[0x5au8; (N + 2) * size_of::<PfrAddr>()]);
+        let told = |io: PfiocTable| (io.pfrio_nadd, io.pfrio_ndel, io.pfrio_size2);
+        let all = (1, N as i32 - 1, N as i32 + 1);
+        assert_eq!(replace(N + 1).map(told), Ok(all));
+        assert_eq!(there(), 2);
+        let fb = |i| at::<PfrAddr>(i).pfra_fback;
+        assert_eq!([fb(0), fb(1)], [PFR_FB_NONE, PFR_FB_ADDED]);
+        assert!((2..=N).all(|i| fb(i) == PFR_FB_DELETED));
+        let mut gone: Vec<_> = (2..=N).map(|i| at::<PfrAddr>(i).pfra_u.addr8).collect();
+        gone.sort_unstable();
+        let mut want = hosts.clone();
+        want.remove(5);
+        assert!(gone.into_iter().eq(want.iter().map(|a| a.pfra_u.addr8)));
+        assert_eq!(fb(N + 1), 0x5a, "past the last");
+        assert_eq!(crate::testutil::pages_out(), pages);
+        assert_eq!(
+            table_run(DIOCRCLRTABLES, &mut table_io(DIOCRCLRTABLES, zeroed(), 0))[3],
+            1
+        );
+    }
+
+    /// Without the memory for its array no command changes anything.
+    #[test]
+    fn a_command_without_memory_for_its_array_is_enomem() {
+        let _f = setup();
+        testtable::add_tables(&[table("t", "", PFR_TFLAG_PERSIST)]);
+        testtable::add_addrs(&table("t", "", 0), &[addr4(C, 32, false)]).unwrap();
+        for (cmd, _) in TABLES.into_iter().filter(|t| t.1 != 0) {
+            if [DIOCRADDTABLES, DIOCRADDADDRS].contains(&cmd) {
+                continue;
+            }
+            put(&[0u8; 1024]);
+            for size in [1, i32::MAX as usize] {
+                crate::testutil::fail_pages(0, 1);
+                let mut io = table_io(cmd, table("t", "", 0), size);
+                let before = io;
+                assert_eq!(run(cmd, &mut io), Err(Errno::ENOMEM), "{cmd:#x}");
+                assert_eq!(bytes_of(from_ref(&io)), bytes_of(from_ref(&before)));
+            }
+            crate::testutil::fail_pages(0, 0);
         }
         let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
         assert_eq!(table_run(DIOCRCLRTABLES, &mut io), [0, 0, 0, 1, 0]);

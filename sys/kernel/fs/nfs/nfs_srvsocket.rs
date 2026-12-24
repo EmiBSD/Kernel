@@ -67,11 +67,23 @@
 //! - `nfs_rephead` answers the reply being built as an `XdrWriter` (its chain is the C's
 //!   `*mrq`, the writer the C's `*mbp`); `nfs_getreq` frees the request on every error, as the
 //!   C's `nfsd_dissect` does, and answers `Result`.
-//! - A last fragment of length 0 cut with no fragment before it (its mark followed by more of
-//!   the stream: the cut takes no mbuf) queues no record; the C stores the empty fragment list
-//!   as the queue's tail (`ns_recend = NULL`), so the next record overwrites `ns_rec` and the
-//!   records queued before are lost. A mark of length 0 that ends the stream cuts the mark's
-//!   emptied mbuf as its record, as the C does (its parse is `EBADRPC`).
+//! - A last fragment of length 0 with no byte before it in its record queues no record; the C,
+//!   when its mark is followed by more of the stream, stores the empty fragment list as the
+//!   queue's tail (`ns_recend = NULL`), so the next record overwrites `ns_rec` and the
+//!   records queued before are lost, and when it is not queues the mark's emptied mbuf, whose
+//!   parse is `EBADRPC` (no reply either way).
+//! - A record's fragments together are held to `RECORD_MAX`, the longest request the
+//!   server's own checks accept (docs/OPENBSD_BUGS.md, row 1001): past it the connection is
+//!   dropped, `EPERM`, before the fragment's bytes are taken. Each fragment is held to
+//!   `NFS_MAXPACKET`, as in the C, which joins a record without an end for as long as one is
+//!   sent.
+//! - The small mbufs of a stream are copied together as they are queued ([`MbufStream`], the
+//!   same row): the C queues each as it came, so a record sent byte by byte holds a cluster for
+//!   each of its bytes.
+//! - A pass takes a socketful of datagrams at most (`rcv_dgram`, row 1009) and leaves the
+//!   socket marked for the next: the C goes on for as long as they come.
+//! - The mbufs a mark leaves empty are freed (the same row): the C keeps them in the stream or
+//!   in the record, where they count for nothing, so marks of length 0 pile them up.
 //! - `nfs_realign` is gone: the server reads every request through `XdrReader`, which copies
 //!   the words out, so an mbuf whose data is not word aligned needs no copy.
 //!
@@ -117,12 +129,13 @@ use super::nfs_subs::{
 };
 use super::nfsm_subs::{XdrWriter, nfsm_rndup};
 use super::nfsproto::{
-    NFS_MAXNAMLEN, NFS_MAXPACKET, NFS_NPROCS, NFS_VER2, NFS_VER3, NFSERR_AUTHERR, NFSERR_RETVOID,
-    NFSPROC_COMMIT, NFSPROC_NOOP, NFSPROC_NULL, NFSV2PROC_STATFS, NFSX_UNSIGNED,
+    NFS_MAXDATA, NFS_MAXNAMLEN, NFS_MAXPACKET, NFS_NPROCS, NFS_VER2, NFS_VER3, NFSERR_AUTHERR,
+    NFSERR_RETVOID, NFSPROC_COMMIT, NFSPROC_NOOP, NFSPROC_NULL, NFSV2PROC_STATFS, NFSX_UNSIGNED,
+    NFSX_V3FHMAX,
 };
 use super::nfssvc::{
     ND_NFSV3, NFSD_CHECKSLP, NFSD_WAITING, NfsrvDescript, NfssvcSock, NsRcv, SLP_DISCONN,
-    SLP_DOREC, SLP_GETSTREAM, SLP_LASTFRAG, SLP_NEEDQ, SLP_VALID, nd_reader,
+    SLP_DOREC, SLP_GETSTREAM, SLP_LASTFRAG, SLP_NEEDQ, SLP_ROOM, SLP_VALID, nd_reader, reply_fits,
 };
 use super::rpcv2::{
     AUTH_REJECTCRED, RPC_GARBAGE, RPC_PROCUNAVAIL, RPC_PROGMISMATCH, RPC_PROGUNAVAIL, RPC_VER2,
@@ -132,13 +145,14 @@ use super::xdr_subs::txdr_unsigned;
 use crate::assert::{kassert, kpanic};
 use crate::fs::subr::vfs;
 use crate::net::mbuf::{
-    M_DONTWAIT, M_WAIT, MAX_HDR, MHLEN, MNext, MT_DATA, MT_SONAME, MbufBox, MbufList, m_copym,
-    m_gethdr, mclget,
+    M_DONTWAIT, M_WAIT, M_ZEROIZE, MAX_HDR, MHLEN, MLEN, MNext, MSIZE, MT_DATA, MT_SONAME, Mbuf,
+    MbufBox, MbufList, m_copym, m_get, m_gethdr, m_trailingspace, mclget,
 };
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::socket::{Socket, soreceive};
 use crate::proc::ProcGlue;
 use crate::proc::cred::UcredCell;
+use crate::time::tc::getuptime;
 use sysdefs::base::syslimits::NGROUPS_MAX;
 use sysdefs::net::socket::SOCK_STREAM;
 
@@ -147,6 +161,138 @@ const RCV_ALL: usize = 1_000_000_000;
 
 /// The high bit of a record mark: the last fragment of its record.
 const LASTFRAG_BIT: u32 = 0x8000_0000;
+
+/// The longest record a request can be: a version 3 `WRITE` of `NFS_MAXDATA` bytes behind the
+/// longest credential and verifier `nfs_getreq` accepts (a little more than `NFS_MAXPACKET`,
+/// which counts 404 bytes for all that is not data). The six words of the call, the two
+/// authenticators, the file handle, the offset, the count, how stable, and the data.
+const RECORD_MAX: usize = 6 * NFSX_UNSIGNED
+    + 2 * (2 * NFSX_UNSIGNED + RPCAUTH_MAXSIZ)
+    + (NFSX_UNSIGNED + NFSX_V3FHMAX)
+    + 2 * NFSX_UNSIGNED
+    + 2 * NFSX_UNSIGNED
+    + (NFSX_UNSIGNED + NFS_MAXDATA);
+
+/// Mbufs queued for the bytes they hold (`ns_raw` and `ns_rawend`; `ns_frag`), the last one
+/// apart so that a small mbuf can be copied into the room after it: of any two neighbours but
+/// the first two, the bytes together are more than `MLEN`, so what a stream's queued bytes
+/// hold of the mbuf pools is bounded by their number, however small the pieces they come in.
+/// The list is empty when there is no last mbuf.
+#[derive(Default)]
+pub struct MbufStream {
+    /// Every mbuf but the last.
+    list: OwnedSlist<MNext>,
+    /// The last mbuf.
+    tail: Option<MbufBox>,
+}
+
+impl MbufStream {
+    /// No mbuf queued.
+    pub fn is_empty(&self) -> bool {
+        self.tail.is_none()
+    }
+
+    /// The first mbuf.
+    fn first(&self) -> Option<&Mbuf> {
+        self.list.first().or(self.tail.as_deref())
+    }
+
+    /// The first mbuf taken off.
+    fn pop_head(&mut self) -> Option<MbufBox> {
+        self.list.pop_head().or_else(|| self.tail.take())
+    }
+
+    /// `m` put before the first mbuf.
+    fn push_head(&mut self, m: MbufBox) {
+        if self.tail.is_none() {
+            self.tail = Some(m);
+        } else {
+            self.list.push_head(m);
+        }
+    }
+
+    /// The mbufs of `front` put before the first mbuf (there is one).
+    fn prepend(&mut self, mut front: OwnedSlist<MNext>) {
+        kassert!(self.tail.is_some());
+        front.concat(&mut self.list);
+        self.list = front;
+    }
+
+    /// `m` put after the last mbuf as it is.
+    fn push_tail(&mut self, m: MbufBox) {
+        if let Some(old) = self.tail.replace(m) {
+            self.list.push_tail(old);
+        }
+    }
+
+    /// `m` queued: after the last mbuf as it is when it is the first or holds more than `MLEN`
+    /// bytes; a smaller one copied into the room after the last mbuf's data, or to an mbuf of
+    /// its own, whose room the next one finds (`waitflag`; as it is when there is none to be
+    /// had). An empty one is freed.
+    fn append(&mut self, m: MbufBox, waitflag: i32) {
+        let len = m.m_len().get() as usize;
+        if len == 0 {
+            return;
+        }
+        let Some(tail) = self.tail.as_mut().filter(|_| len <= MLEN) else {
+            self.push_tail(m);
+            return;
+        };
+        if copy_after(tail, &m) {
+            return;
+        }
+        let m = match m_get(waitflag, MT_DATA) {
+            Some(mut fresh) => {
+                fresh.m_len().set(0);
+                if copy_after(&mut fresh, &m) { fresh } else { m }
+            }
+            None => m,
+        };
+        self.push_tail(m);
+    }
+
+    /// The chain `m` queued, mbuf by mbuf (the C links the chain at `ns_rawend` and walks it to
+    /// its end for the next `ns_rawend`: the same walk).
+    fn append_chain(&mut self, m: MbufBox, waitflag: i32) {
+        let mut next = Some(m);
+        while let Some(mut b) = next {
+            next = b.m_next.take();
+            self.append(b, waitflag);
+        }
+    }
+
+    /// Every mbuf taken off.
+    fn take_all(&mut self) -> OwnedSlist<MNext> {
+        let mut all = mem::take(&mut self.list);
+        if let Some(t) = self.tail.take() {
+            all.push_tail(t);
+        }
+        all
+    }
+
+    /// The mbufs in order.
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = &Mbuf> {
+        self.list.iter().chain(self.tail.as_deref())
+    }
+}
+
+/// The bytes of `m` copied after those of `to`, when `to` may be written and has the room:
+/// whether they were. What has to be wiped when `m` is freed has to be in its copy too.
+fn copy_after(to: &mut MbufBox, m: &Mbuf) -> bool {
+    let len = m.m_len().get() as usize;
+    if usize::try_from(m_trailingspace(to)).unwrap_or(0) < len {
+        return false;
+    }
+    let at = to.data_off() + to.m_len().get() as usize;
+    let Some(room) = to.storage_mut().and_then(|s| s.get_mut(at..at + len)) else {
+        return false;
+    };
+    room.copy_from_slice(m.data());
+    to.m_len().set(to.m_len().get() + m.m_len().get());
+    to.m_flags().set(to.flags() | (m.flags() & M_ZEROIZE));
+    true
+}
 
 /// `nfs_rephead(siz, nd, slp, err, mrq, mbp)`: generates the RPC reply header for `nd`,
 /// status `err` (0, an errno, `NFSERR_RETVOID` for a reply without a status word, or
@@ -343,7 +489,8 @@ fn getreq(nd: &mut NfsrvDescript, has_header: bool) -> Result<(), Errno> {
 /// `nfsrv_rcv(so, arg, waitflag)`: the socket upcall routine of the nfsd sockets, and the
 /// nfsds' own call with `M_WAIT`. Essentially do as much as possible non-blocking, else
 /// punt and it will be called with `M_WAIT` from an nfsd: the upcall (`M_DONTWAIT`) only
-/// marks the socket `SLP_NEEDQ` and wakes an nfsd; an nfsd's call receives what the socket
+/// marks the socket `SLP_NEEDQ` and wakes an nfsd (on a connection with replies that wait for
+/// room, only when the first one fits: it is the upcall for room too); an nfsd's call receives what the socket
 /// holds, cuts a stream into records or queues each datagram with its sender, and marks the
 /// socket `SLP_DISCONN` when the connection is gone.
 pub fn nfsrv_rcv<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
@@ -371,6 +518,14 @@ fn rcv<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
     if waitflag == M_DONTWAIT {
         // Defer soreceive() to an nfsd.
         slp.set_flags(SLP_NEEDQ);
+        // While a reply waits for room no nfsd takes the connection, until that reply fits;
+        // then one does, once.
+        if slp.need() != 0 {
+            if slp.flag() & SLP_ROOM != 0 || !reply_fits(so, slp.need()) {
+                return;
+            }
+            slp.set_flags(SLP_ROOM);
+        }
     } else if so.so_type() == SOCK_STREAM {
         rcv_stream(so, slp, waitflag);
     } else {
@@ -416,15 +571,21 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
     let mut st = slp.ns_rcv.update(|r| NsRcv {
         ns_raw: mem::take(&mut r.ns_raw),
         ns_frag: mem::take(&mut r.ns_frag),
+        since: r.since,
+        ns_fraglen: r.ns_fraglen,
         ns_rec: MbufList::new(),
         ns_cc: r.ns_cc,
         ns_reclen: r.ns_reclen,
     });
-    append_chain(&mut st.ns_raw, m);
+    let begins = !st.unfinished();
+    st.ns_raw.append_chain(m, waitflag);
     st.ns_cc = st.ns_cc.saturating_add(got);
 
     // Now try and parse record(s) out of the raw stream data.
     let error = nfsrv_getstream(slp, &mut st, waitflag);
+    if begins || !st.ns_rec.is_empty() {
+        st.since = getuptime();
+    }
 
     // Back in the slot with the records cut, unless the socket was zapped meanwhile (it
     // emptied the slot and cleared SLP_VALID): then what the parse held is freed here.
@@ -437,6 +598,8 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
         kassert!(r.ns_raw.is_empty() && r.ns_frag.is_empty());
         r.ns_raw = mem::take(&mut st.ns_raw);
         r.ns_frag = mem::take(&mut st.ns_frag);
+        r.ns_fraglen = st.ns_fraglen;
+        r.since = st.since;
         r.ns_cc = st.ns_cc;
         r.ns_reclen = st.ns_reclen;
         r.ns_rec.concat(&mut st.ns_rec);
@@ -453,8 +616,11 @@ fn rcv_stream<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>, waitflag: i32) {
 }
 
 /// `nfsrv_rcv` on a datagram socket: each datagram queued as a record, its sender's name
-/// first, until the socket holds none.
+/// first, until the socket holds none or what its buffer may hold was taken (each datagram
+/// counts for an mbuf more than its bytes): then the socket goes to another nfsd, or to the
+/// next that looks for work, for the rest.
 fn rcv_dgram<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>) {
+    let mut room = usize::try_from(so.so_rcv.hiwat()).unwrap_or(usize::MAX);
     loop {
         let mut auio = count_uio::<G>(RCV_ALL, None);
         let mut flags = MSG_DONTWAIT;
@@ -490,25 +656,22 @@ fn rcv_dgram<G: ProcGlue>(so: &Socket<G>, slp: &NfssvcSock<G>) {
         if !got {
             return;
         }
-    }
-}
-
-/// The chain `m` appended to the stream `raw`, mbuf by mbuf (the C links the chain at
-/// `ns_rawend` and walks it to its end for the next `ns_rawend`: the same walk).
-fn append_chain(raw: &mut OwnedSlist<MNext>, m: MbufBox) {
-    let mut next = Some(m);
-    while let Some(mut b) = next {
-        next = b.m_next.take();
-        raw.push_tail(b);
+        room = room.saturating_sub(RCV_ALL - auio.uio_resid + MSIZE);
+        if room == 0 {
+            slp.set_flags(SLP_NEEDQ);
+            nfsrv_wakenfsd(slp);
+            return;
+        }
     }
 }
 
 /// `nfsrv_getstream(slp, waitflag)`: tries and extracts RPC requests from the mbuf data
 /// list received on a stream socket (`st`, the socket's stream taken out by `nfsrv_rcv`):
-/// each record mark read, a record too long for NFS refused (`EPERM`: the connection is
-/// dropped), each fragment cut off the stream and joined to its record, each record whose
-/// last fragment came queued on `st.ns_rec`. `waitflag` says whether a cut may sleep
-/// (`EWOULDBLOCK` when it may not and no mbuf is to be had).
+/// each record mark read, a record too long for NFS refused, whether one fragment says so or
+/// its fragments add up to it (`EPERM`: the connection is dropped), each fragment cut off the
+/// stream and joined to its record, each record whose last fragment came queued on
+/// `st.ns_rec`. `waitflag` says whether a cut may sleep (`EWOULDBLOCK` when it may not and no
+/// mbuf is to be had).
 pub fn nfsrv_getstream<G: ProcGlue>(
     slp: &NfssvcSock<G>,
     st: &mut NsRcv,
@@ -530,7 +693,7 @@ fn getstream<G: ProcGlue>(slp: &NfssvcSock<G>, st: &mut NsRcv, waitflag: i32) ->
             if st.ns_cc < NFSX_UNSIGNED as i32 {
                 return Ok(());
             }
-            let recmark = u32::from_be_bytes(take_mark(&st.ns_raw));
+            let recmark = u32::from_be_bytes(take_mark(&mut st.ns_raw));
             st.ns_cc -= NFSX_UNSIGNED as i32;
             st.ns_reclen = (recmark & !LASTFRAG_BIT) as i32;
             if recmark & LASTFRAG_BIT != 0 {
@@ -538,16 +701,19 @@ fn getstream<G: ProcGlue>(slp: &NfssvcSock<G>, st: &mut NsRcv, waitflag: i32) ->
             } else {
                 slp.clear_flags(SLP_LASTFRAG);
             }
-            if st.ns_reclen as usize > NFS_MAXPACKET {
+            // The fragment's length, then the whole record's (the deviations).
+            let fraglen = st.ns_reclen as usize;
+            if fraglen > NFS_MAXPACKET || fraglen + st.ns_fraglen > RECORD_MAX {
                 return Err(Errno::EPERM);
             }
         }
 
         // Now get the record part.
         let mut recm = OwnedSlist::<MNext>::new();
+        let fraglen = st.ns_reclen as usize;
         match st.ns_cc.cmp(&st.ns_reclen) {
             core::cmp::Ordering::Equal => {
-                recm = mem::take(&mut st.ns_raw);
+                recm = st.ns_raw.take_all();
                 st.ns_cc = 0;
                 st.ns_reclen = 0;
             }
@@ -564,14 +730,17 @@ fn getstream<G: ProcGlue>(slp: &NfssvcSock<G>, st: &mut NsRcv, waitflag: i32) ->
                         let Some(m2) = m_copym(&mut m, 0, want as i32, waitflag) else {
                             // Nothing cut: the stream as it was.
                             st.ns_raw.push_head(m);
-                            recm.concat(&mut st.ns_raw);
-                            st.ns_raw = recm;
+                            st.ns_raw.prepend(recm);
                             return Err(Errno::EWOULDBLOCK);
                         };
                         m.data_add(want as isize);
                         m.m_len().set(ml - want);
                         st.ns_raw.push_head(m);
-                        append_chain(&mut recm, m2);
+                        let mut next = Some(m2);
+                        while let Some(mut b) = next {
+                            next = b.m_next.take();
+                            recm.push_tail(b);
+                        }
                         len = reclen;
                     } else {
                         len += ml;
@@ -584,25 +753,37 @@ fn getstream<G: ProcGlue>(slp: &NfssvcSock<G>, st: &mut NsRcv, waitflag: i32) ->
             core::cmp::Ordering::Less => return Ok(()),
         }
 
-        // Accumulate the fragments into a record.
-        st.ns_frag.concat(&mut recm);
-        if slp.flag() & SLP_LASTFRAG != 0
-            && let Some(rec) = mem::take(&mut st.ns_frag).into_head()
-        {
-            st.ns_rec.push_tail(rec);
+        // Accumulate the fragments into a record: one that is a record alone goes as it is.
+        let last = slp.flag() & SLP_LASTFRAG != 0;
+        if !(last && st.ns_frag.is_empty()) {
+            while let Some(m) = recm.pop_head() {
+                st.ns_frag.append(m, waitflag);
+            }
+            st.ns_fraglen += fraglen;
+        }
+        if last {
+            if !st.ns_frag.is_empty() {
+                recm = st.ns_frag.take_all();
+            }
+            st.ns_fraglen = 0;
+            if let Some(rec) = recm.into_head() {
+                st.ns_rec.push_tail(rec);
+            }
         }
     }
 }
 
 /// The record mark at the head of the stream `raw`, its four bytes consumed from the mbufs
-/// they lie in (`m_data += n; m_len -= n`, empty mbufs passed over), as the C copies it; the
-/// caller made sure the stream holds four bytes (`ns_cc`).
-fn take_mark(raw: &OwnedSlist<MNext>) -> [u8; NFSX_UNSIGNED] {
+/// they lie in (`m_data += n; m_len -= n`), as the C copies it, and the mbufs it leaves empty
+/// freed (the deviations); the caller made sure the stream holds four bytes (`ns_cc`).
+fn take_mark(raw: &mut MbufStream) -> [u8; NFSX_UNSIGNED] {
     let mut mark = [0u8; NFSX_UNSIGNED];
     let mut got = 0;
-    let mut m = raw.first();
-    while got < NFSX_UNSIGNED {
-        let Some(cur) = m else {
+    loop {
+        let Some(cur) = raw.first() else {
+            if got == NFSX_UNSIGNED {
+                return mark;
+            }
             kpanic(format_args!(
                 "nfsrv_getstream: ns_cc counts bytes ns_raw lacks"
             ));
@@ -615,11 +796,12 @@ fn take_mark(raw: &OwnedSlist<MNext>) -> [u8; NFSX_UNSIGNED] {
             cur.m_len().set(cur.m_len().get() - n as u32);
             got += n;
         }
-        if got < NFSX_UNSIGNED {
-            m = OwnedSlist::<MNext>::next(cur);
+        // An mbuf with bytes left ends it: the mark's four are read.
+        if cur.m_len().get() != 0 {
+            return mark;
         }
+        drop(raw.pop_head());
     }
-    mark
 }
 
 /// `nfsrv_dorec(slp, nfsd, ndp)`: the socket's first queued record taken for an nfsd and its
@@ -944,11 +1126,12 @@ mod tests {
         }
     }
 
-    /// The stream `s` in a receive state, cut into `cut`-byte mbufs.
+    /// The stream `s` in a receive state, in `cut`-byte mbufs, none copied.
     fn stream(s: &[u8], cut: usize) -> NsRcv {
         let mut st = NsRcv::default();
-        let parts: Vec<&[u8]> = s.chunks(cut.max(1)).collect();
-        append_chain(&mut st.ns_raw, test_chain(&parts));
+        for part in s.chunks(cut.max(1)) {
+            st.ns_raw.push_tail(test_chain(&[part]));
+        }
         st.ns_cc = s.len() as i32;
         st
     }
@@ -1027,12 +1210,158 @@ mod tests {
         let mut st = stream(&s, 4);
         assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
         assert!(st.ns_rec.is_empty());
-        // A last fragment of length 0 with nothing before it: a record of the mark's emptied
-        // mbuf, as the C queues it (its parse is then EBADRPC).
+        // A last fragment of length 0 with nothing before it and nothing after: no record,
+        // the mark's mbuf freed (the C queues it, empty, for a parse that fails).
         let slp = mksock();
         let mut st = stream(&0x8000_0000u32.to_be_bytes(), 4);
         assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
-        assert_eq!(records(&st), [Vec::<u8>::new()]);
+        assert!(st.ns_rec.is_empty() && st.ns_raw.is_empty() && st.ns_frag.is_empty());
+    }
+
+    /// The stream `st` with the bytes `s` received after it, as `rcv_stream` queues them, in
+    /// `cut`-byte mbufs, each with a cluster.
+    fn receive(st: &mut NsRcv, s: &[u8], cut: usize) {
+        for part in s.chunks(cut) {
+            let mut m = m_get(M_WAIT, MT_DATA).expect("an mbuf");
+            mclget(&mut m, M_WAIT);
+            m.m_len().set(part.len() as u32);
+            m.data_mut().expect("room").copy_from_slice(part);
+            st.ns_raw.append_chain(m, M_WAIT);
+        }
+        st.ns_cc += s.len() as i32;
+    }
+
+    /// A fragment of `n` bytes, `last` of its record or not.
+    fn fragment(n: usize, last: bool) -> Vec<u8> {
+        let mark = if last { LASTFRAG_BIT } else { 0 } | n as u32;
+        let mut s = mark.to_be_bytes().to_vec();
+        s.extend(vec![n as u8; n]);
+        s
+    }
+
+    #[test]
+    fn the_fragments_of_a_record_together_are_bounded() {
+        let _g = crate::net::mbuf::tests::setup();
+        let slp = mksock();
+        let mut st = NsRcv::default();
+        // Records of RECORD_MAX bytes in fragments, one after another: each is taken.
+        assert_eq!(RECORD_MAX, 66_464);
+        let n = RECORD_MAX / 8;
+        let rest = RECORD_MAX - 7 * n;
+        for _ in 0..3 {
+            for _ in 0..7 {
+                receive(&mut st, &fragment(n, false), 1024);
+                assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+            }
+            receive(&mut st, &fragment(rest, true), 1024);
+            assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+            let rec = st.ns_rec.pop_head().expect("a record");
+            assert_eq!(test_bytes(&rec).len(), RECORD_MAX);
+            assert!(st.ns_rec.is_empty() && st.ns_frag.is_empty());
+        }
+        // A record that never ends is refused at the fragment that passes the bound, by its
+        // mark, last or not: what is held stays under it.
+        for last in [false, true] {
+            let slp = mksock();
+            let mut st = NsRcv::default();
+            let mut taken = 0;
+            let r = loop {
+                receive(&mut st, &fragment(n, last && taken == 8 * n), 1024);
+                match nfsrv_getstream(&slp, &mut st, M_WAIT) {
+                    Ok(()) if taken <= 2 * RECORD_MAX => taken += n,
+                    r => break r,
+                }
+            };
+            assert_eq!(r, Err(Errno::EPERM));
+            assert_eq!(taken, 8 * n);
+            let held: usize = st.ns_frag.iter().map(|m| m.data().len()).sum();
+            assert_eq!(held, 8 * n);
+            assert!(st.ns_rec.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_record_sent_byte_by_byte_holds_mbufs_by_its_length() {
+        let _g = crate::net::mbuf::tests::setup();
+        const N: usize = 6000;
+        // Two neighbours hold more than MLEN bytes together, the first two apart.
+        let bound = 2 * N / MLEN + 2;
+        let bytes: Vec<u8> = (0..N).map(|i| i as u8).collect();
+        for (cut, size) in [
+            (1, N),
+            (1, 1),
+            (7, 3),
+            (100, 90),
+            (MLEN, 150),
+            (MLEN + 1, N),
+        ] {
+            // The record in fragments of `size` bytes, the stream in pieces of `cut`.
+            let slp = mksock();
+            let mut st = NsRcv::default();
+            let mut s = Vec::new();
+            for (i, f) in bytes.chunks(size).enumerate() {
+                let last = if (i + 1) * size >= N { LASTFRAG_BIT } else { 0 };
+                s.extend((last | f.len() as u32).to_be_bytes());
+                s.extend(f);
+            }
+            let (end, begin) = (s.split_off(s.len() - 1), s);
+            for piece in begin.chunks(cut) {
+                receive(&mut st, piece, cut);
+                assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+                assert!(st.ns_rec.is_empty());
+                let held = st.ns_raw.iter().count() + st.ns_frag.iter().count();
+                assert!(
+                    held <= bound,
+                    "{held} mbufs, pieces of {cut}, fragments of {size}"
+                );
+            }
+            receive(&mut st, &end, 1);
+            assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+            assert_eq!(records(&st), [bytes.clone()]);
+            assert!(st.ns_raw.is_empty() && st.ns_frag.is_empty());
+        }
+        // A cluster is shared by the record cut from it and what follows: neither is written.
+        let slp = mksock();
+        let mut st = NsRcv::default();
+        let mut s = fragment(3, false);
+        s.extend(fragment(5, true));
+        s.extend(fragment(4, true));
+        receive(&mut st, &s, s.len());
+        assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+        assert_eq!(records(&st), [vec![3, 3, 3, 5, 5, 5, 5, 5], vec![4; 4]]);
+    }
+
+    #[test]
+    fn marks_of_length_0_hold_no_mbufs() {
+        let _g = crate::net::mbuf::tests::setup();
+        let slp = mksock();
+        let mut st = NsRcv::default();
+        receive(&mut st, &fragment(3, false), 7);
+        assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+        let held = st.ns_frag.iter().count();
+        // Each mark in an mbuf of its own or in pieces, alone or with others.
+        for cut in [1, 3, 4, 8] {
+            for marks in [1, 2, 50] {
+                receive(&mut st, &fragment(0, false).repeat(marks), cut);
+                assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+                assert!(st.ns_raw.is_empty(), "cut {cut}, {marks} marks");
+                assert_eq!(st.ns_frag.iter().count(), held, "cut {cut}, {marks} marks");
+            }
+        }
+        // The record goes on after them.
+        receive(&mut st, &fragment(2, true), 3);
+        assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+        assert_eq!(records(&st), [vec![3, 3, 3, 2, 2]]);
+
+        // Before a fragment still to come, whose bytes stay where they are, too: the marks'
+        // mbufs go when the marks are read, not with that fragment.
+        let mut s = fragment(0, false).repeat(50);
+        s.extend(&fragment(10, true)[..7]);
+        let mut st = stream(&s, 4);
+        assert_eq!(st.ns_raw.iter().count(), 52);
+        assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+        assert_eq!(raw_bytes(&st), [10, 10, 10]);
+        assert_eq!(st.ns_raw.iter().count(), 1);
     }
 
     #[test]
@@ -1064,13 +1393,22 @@ mod tests {
                 Ok(()),
                 "case {case}"
             );
-            // A record whose fragments are all empty queues an empty-mbuf record or none.
+            // A record whose fragments are all empty queues none.
             let got: Vec<Vec<u8>> = records(&st);
             let want: Vec<Vec<u8>> = want.into_iter().filter(|r| !r.is_empty()).collect();
-            let got: Vec<Vec<u8>> = got.into_iter().filter(|r| !r.is_empty()).collect();
             assert_eq!(got, want, "case {case}");
             assert_eq!(st.ns_cc, 0);
             assert!(raw_bytes(&st).is_empty());
+
+            // The same stream received a piece at a time, the small ones copied together.
+            let slp = mksock();
+            let mut st = NsRcv::default();
+            for piece in s.chunks(1 + rng.next_u64() as usize % 50) {
+                receive(&mut st, piece, split);
+                assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+            }
+            assert_eq!(records(&st), want, "case {case}, in pieces");
+            assert!(st.ns_raw.is_empty() && st.ns_frag.is_empty());
         }
     }
 

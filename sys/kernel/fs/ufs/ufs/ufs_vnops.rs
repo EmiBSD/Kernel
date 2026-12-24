@@ -73,6 +73,9 @@
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_rmdir` is under feature `ufs_dirhash`.
 //! - `ufs_print`'s body is compiled under feature `debug` or `diagnostic`, as `VOP_PRINT`
 //!   calls it only then.
+//! - `ufs_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
+//!   (docs/OPENBSD_BUGS.md, row 998): the C trusts its callers, and reads its block pointers
+//!   before their array for the one that does not check, the NFS server.
 //!
 //! ## Redesign
 //! - LZ's `ufs_*(&mut VopXxxArgs)` over `bsd`'s vnode and `VOP_*` adapters -> generic
@@ -1573,7 +1576,7 @@ pub fn ufs_readdir<G: ProcGlue>(
     // u: a struct dirent, rounded up to 8 bytes.
     let mut u = [0u8; size_of::<Dirent>().next_multiple_of(8)];
 
-    if uio.uio_rw != UioRw::UIO_READ {
+    if uio.uio_rw != UioRw::UIO_READ || uio.uio_offset < 0 {
         return Err(Errno::EINVAL);
     }
 
@@ -2591,6 +2594,25 @@ mod tests {
         assert_eq!(types, [DT_DIR, DT_DIR, sysdefs::file::dirent::DT_REG]);
         assert_eq!(&buf[64 + 24..64 + 28], b"file");
         assert_eq!(u16::from_ne_bytes([buf[16], buf[17]]), 32);
+        // A negative offset is EINVAL, whatever block it names, and moves nothing.
+        for off in [
+            -1,
+            -512,
+            -(BSIZE as i64),
+            -(64 << 20),
+            i64::MIN,
+            i64::MIN + 512,
+        ] {
+            let mut iov = [Iovec::new()];
+            let mut uio = Uio::kernel_read(&mut iov, &mut buf, Some(p));
+            uio.uio_offset = off;
+            assert_eq!(
+                vop_readdir(root, &mut uio, Cred::real(cred), &mut eof),
+                Err(Errno::EINVAL),
+                "{off}"
+            );
+            assert_eq!((uio.uio_offset, uio.uio_resid), (off, 512));
+        }
         // A request smaller than what is left of the block is EINVAL.
         let mut small = [0u8; 8];
         let mut iov = [Iovec::new()];

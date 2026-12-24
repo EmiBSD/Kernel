@@ -164,11 +164,10 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
 use hal::sync::slot::LoanSlot;
-use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
-    PF_LIMIT_STATES, PF_SK_STACK, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
-    PFTM_UNLINKED, PfAddr,
+    PF_SK_STACK, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE, PFTM_UNLINKED,
+    PfAddr,
 };
 use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
@@ -180,7 +179,7 @@ use crate::net::pf::link::PfInpLink;
 use crate::net::pf::pf_lb::PfCounted;
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
-    PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
+    PfStatePeer, PfiKifRef, PfrKtableRef, cstr, pf_addr_compare,
 };
 use crate::netinet::tcp_fsm::tcps_haveestablished;
 
@@ -1270,20 +1269,6 @@ pub(crate) fn pf_source_ioc_order(
         .then_with(|| words(addr).cmp(&words(&e.pfsr_addr)))
 }
 
-/// `pfattach`'s `pool_init`s of the state's pools and the limiters' (`IPL_SOFTNET`), and
-/// the states' entry of `pf_pool_limits`. A second call leaves them as they are.
-pub fn pf_state_pools_init() -> Result<(), Errno> {
-    made(PF_STATE_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstate", CACHELINESIZE))?;
-    made(PF_STATE_KEY_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstkey", CACHELINESIZE))?;
-    made(PF_STATE_ITEM_PL.init(IPL_SOFTNET, 0, "pfstitem"))?;
-    made(PF_STATE_LINK_PL.init(IPL_SOFTNET, 0, "pfslink"))?;
-    made(PF_STATELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfstlim"))?;
-    made(PF_SOURCELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfsrclim"))?;
-    made(PF_SOURCE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrc"))?;
-    pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
-    Ok(())
-}
-
 /// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
 #[cfg(test)]
 pub(crate) mod testpf {
@@ -1295,14 +1280,15 @@ pub(crate) mod testpf {
 
     use super::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
-        PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
+        PfStateKeyRef, PfStateRef, pf_lock,
     };
     use crate::net::pf::pf_if::{
         pfi_clear_flags, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_test_reset, pfi_xcommit,
     };
+    use crate::net::pf::pf_ioctl::pf_attach_pools;
     use crate::net::pf::pfvar::{
         PF_RULE_PL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef,
-        PfiKif, PfiKifRef, cstr, pf_pools_init,
+        PfiKif, PfiKifRef, cstr,
     };
 
     /// The host doubles, every pool the tests take items from and the kif of `all`, made once for
@@ -1315,13 +1301,24 @@ pub(crate) mod testpf {
         // The states' keys keep their hash: another test's draw between two of them would part
         // what one key joins.
         crate::testutil::stoeplitz_key();
-        pf_pools_init().unwrap();
-        pf_state_pools_init().unwrap();
-        // One test's failure is not the next one's.
+        pf_attach_pools().unwrap();
+        // One test's failure is not the next one's. The flag is set for a `should_panic` test too:
+        // the harness alone knows which test may panic, and by the time the next one finds the
+        // lock poisoned the panic is over and tells nothing. An earlier test's leak would then
+        // end here unseen, so what ends is said, past the harness's capture, in every run.
         if crate::testutil::a_holder_failed() {
-            crate::net::pf::purge::teststate::end_all();
+            let n = crate::net::pf::purge::teststate::end_all();
+            if n > 0 {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "testpf::setup: {n} pf states left by a test that panicked, or by one before it"
+                );
+            }
         }
         pfi_test_reset();
+        // Who sends a packet on while pf runs asks this: without it `pf_test_net` drops all.
+        crate::net::pf::pf_test::pf_test_attach::<crate::netinet::in_pcb::testinet::G>();
         turn
     }
 

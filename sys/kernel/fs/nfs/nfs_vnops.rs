@@ -1644,7 +1644,7 @@ pub fn nfs_writerpc<G: ProcGlue>(
                         iov.iov_base = iov.iov_base.wrapping_byte_sub(backup);
                         iov.iov_len += backup;
                     }
-                    uiop.uio_offset -= backup as i64;
+                    uiop.uio_offset = uiop.uio_offset.wrapping_sub(backup as i64);
                     uiop.uio_resid += backup;
                     len = rlen;
                 }

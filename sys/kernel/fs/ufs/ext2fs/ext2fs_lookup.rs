@@ -1248,6 +1248,11 @@ mod tests {
         // A buffer that would end inside a block holds no whole entry: EINVAL, nothing moved.
         let (r, ents, off, _) = readdir(p, vp, 0, B / 2);
         assert_eq!((r, ents.len(), off), (Err(Errno::EINVAL), 0, 0));
+        // So is a negative offset (`ext2fs_read`'s test).
+        for off in [-(B as Off), -(64 << 20), i64::MIN] {
+            let (r, ents, _, _) = readdir(p, vp, off, B);
+            assert_eq!((r, ents.len()), (Err(Errno::EINVAL), 0), "{off}");
+        }
         vput(vp);
     }
 

@@ -173,6 +173,10 @@ fn name_position(names: &Names, name: &[u8]) -> Result<usize, usize> {
 }
 
 /// `struct unveil`: a slot of a process's table.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct unveil's uv_* names so the C can be grepped"
+)]
 pub struct Unveil<G: ProcGlue> {
     /// \[K\] `uv_vp`: the directory, on which the slot holds a use count and a `v_uvcount`;
     /// none once an unmount took it.

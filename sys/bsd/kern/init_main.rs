@@ -294,8 +294,11 @@ pub fn main() -> ! {
     cpu_startup();
     #[cfg(feature = "qemu")]
     {
+        // The buffer cache is the kernel lock's; `main` does not hold it yet.
+        kernel_lock();
         crate::kern::selftest::buffer_cache();
         crate::kern::selftest::pager_map();
+        kernel_unlock();
     }
 
     random_start(BOOTHOWTO.load(Ordering::Relaxed) & RB_GOODRANDOM != 0); // Start the flow

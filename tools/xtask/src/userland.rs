@@ -515,8 +515,9 @@ const AFTERINSTALL_SCRIPTS: &[(&str, &[&str])] = &[(
 /// probes `cargo xtask diff-openbsd` runs on EmiBSD and on a real OpenBSD; `tools/mmapstress`
 /// (N3.4e) races msync(2) against madvise(2) on a shared file mapping (`just smoke-mmap`);
 /// `tools/bench` (N3) holds the micro-benchmarks `cargo xtask bench` runs on both;
-/// `tools/thrtest` (LZ 7f3d210b570c) checks `__thrsleep(2)`/`__thrwakeup(2)` and stresses
-/// libpthread (`just smoke-thrsleep`). Their sources are not OpenBSD's, so the licence report
+/// `tools/thrtest` (LZ 7f3d210b570c) checks `__thrsleep(2)`/`__thrwakeup(2)`, stresses
+/// libpthread and races `fork(2)` and `execve(2)` against `setresuid(2)` and `pledge(2)` (`just
+/// smoke-thrsleep`). Their sources are not OpenBSD's, so the licence report
 /// (which lists only the reference tree's files) does not name them.
 const OWN_PROGRAMS: &[&str] = &[
     "tools/sr6create",

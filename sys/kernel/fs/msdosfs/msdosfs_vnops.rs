@@ -113,6 +113,9 @@
 //!   user's decision D-N5.7-U4): `msdosfs_create`'s and `msdosfs_mkdir`'s `ENOSPC` for a full
 //!   root, `msdosfs_readdir`'s end, `msdosfs_getattr`'s size and `msdosfs_read` of the root
 //!   follow it; on sectors over 512 bytes the C's size overstates the root.
+//! - `msdosfs_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before
+//!   it (docs/OPENBSD_BUGS.md, row 998); the C takes it for a place in the root's simulated
+//!   entries, or before the directory's first cluster.
 //!
 //! ## Redesign
 //! - N5.7c2: LZ's functions over `bsd`'s `struct vop_*_args` and its `Vops` static
@@ -1584,10 +1587,11 @@ pub fn msdosfs_readdir<G: ProcGlue>(
     };
 
     // If the user buffer is smaller than the size of one dos directory entry or the file
-    // offset is not a multiple of the size of a directory entry, then we fail the read.
+    // offset is not a multiple of the size of a directory entry, then we fail the read. So we
+    // do for a negative offset (the deviations).
     let count = uio.uio_resid & !(Direntry::SIZE - 1);
     let mut offset = uio.uio_offset;
-    if count < Direntry::SIZE || offset & (dsize - 1) != 0 {
+    if count < Direntry::SIZE || offset < 0 || offset & (dsize - 1) != 0 {
         return Err(Errno::EINVAL);
     }
     let lost = uio.uio_resid - count;
@@ -2944,7 +2948,12 @@ mod tests {
             let vp = lookup(p, b"/").expect("root");
             let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
             let mut buf = [0u8; 64];
-            for (offset, len, want) in [(3, 64, Errno::EINVAL), (0, 16, Errno::EINVAL)] {
+            for (offset, len, want) in [
+                (3, 64, Errno::EINVAL),
+                (0, 16, Errno::EINVAL),
+                (-32, 64, Errno::EINVAL),
+                (i64::MIN, 64, Errno::EINVAL),
+            ] {
                 let mut iov = [Iovec::new()];
                 let mut uio = Uio::kernel_read(&mut iov, &mut buf[..len], Some(p));
                 uio.uio_offset = offset;

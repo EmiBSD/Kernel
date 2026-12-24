@@ -219,6 +219,11 @@
 //!   and calls the function with it outside the slot, so the record outlives the call
 //!   whatever `nfsrv_zapsock` does meanwhile, and a writer never waits on a reader that waits
 //!   for the kernel lock its writer holds.
+//! - `sowwakeup` runs the upcall too while the send buffer has the native flag `SB_UPCALL`,
+//!   which `sb_notify` counts as somebody who waits: the C tells an upcall of data alone, so
+//!   nfs's server slept in `sosend` for room (docs/OPENBSD_BUGS.md, row 1039). Only that
+//!   server sets the flag, while a reply waits; every other socket pays one test of a word
+//!   `sowakeup` has just read.
 //! - Cost against the C: the internet domains' socket events take one leaf mutex more per
 //!   `sonewconn`, `soisconnected` and accept (`cq`); the UNIX domain's promotion and `sofree`
 //!   of a queued socket take 1-2 mutex sections where the C takes 3 rwlock operations and
@@ -273,8 +278,8 @@ use crate::net::domain::net;
 use crate::net::mbuf::{Mbuf, MbufBox};
 use crate::net::proto::{PR_SPLICE, Protocol, Usrreqs};
 use crate::net::sockbuf::{
-    SB_SPLICE, SS_CANTRCVMORE, SS_CANTSENDMORE, SS_ISCONNECTED, SS_ISCONNECTING, SS_ISDISCONNECTED,
-    SS_ISDISCONNECTING, SS_NOFDREF, Sockbuf,
+    SB_SPLICE, SB_UPCALL, SS_CANTRCVMORE, SS_CANTSENDMORE, SS_ISCONNECTED, SS_ISCONNECTING,
+    SS_ISDISCONNECTED, SS_ISDISCONNECTING, SS_NOFDREF, Sockbuf,
 };
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_copy, sigio_free, sigio_init};
@@ -292,8 +297,14 @@ pub static SOMINCONN_VAR: AtomicI32 = AtomicI32::new(SOMINCONN);
 /// A counted handle to a socket (`struct socket *` with a reference: `soref`/`sorele`).
 pub type SocketRef<G> = PoolArc<Socket<G>>;
 
-/// `so_upcall`: the function a socket's upcall runs (`sorwakeup`), with the argument it was
-/// set with (`so_upcallarg`, a counted handle the function downcasts) and `M_DONTWAIT`.
+/// `so_upcall`: the function a socket's upcall runs (`sorwakeup`, and `sowwakeup` for a send
+/// buffer with `SB_UPCALL`), with the argument it was set with (`so_upcallarg`, a counted
+/// handle the function downcasts) and `M_DONTWAIT`.
+///
+/// It runs in a softnet or in a process (a shutdown, a close, an abort), with the socket's
+/// lock held (`so_lock`, under the net lock in either mode for an internet socket), neither
+/// buffer's mutex, and the kernel lock or not: it may take the kernel lock, mark its record
+/// and wake a thread, but it never sleeps, locks, reads or sends on the socket.
 pub type UpcallFn<G> = fn(&Socket<G>, &AnyArc, i32);
 
 /// `struct splice`: structure used for manipulating splice option (`SO_SPLICE`).
@@ -2185,8 +2196,31 @@ fn cmsg_type_of(m: &Mbuf) -> i32 {
 pub fn sosend<G: ProcGlue>(
     so: &Socket<G>,
     addr: Option<&Mbuf>,
-    mut uio: Option<&mut crate::file::uio::Uio<'_, G>>,
+    uio: Option<&mut crate::file::uio::Uio<'_, G>>,
     mut top: Option<MbufBox>,
+    control: Option<MbufBox>,
+    flags: i32,
+) -> Result<(), Errno> {
+    sosend_top(so, addr, uio, &mut top, control, flags)
+}
+
+/// [`sosend`] of the packet `m` alone, which comes back with the error when nothing of it was
+/// sent: the protocol takes it whole, so either it never had it or it keeps it (`None`).
+pub fn sosend_packet<G: ProcGlue>(
+    so: &Socket<G>,
+    m: MbufBox,
+    flags: i32,
+) -> Result<(), (Errno, Option<MbufBox>)> {
+    let mut top = Some(m);
+    sosend_top(so, None, None, &mut top, None, flags).map_err(|e| (e, top))
+}
+
+/// [`sosend`]'s body: `top` is taken as it is handed to the protocol.
+fn sosend_top<G: ProcGlue>(
+    so: &Socket<G>,
+    addr: Option<&Mbuf>,
+    mut uio: Option<&mut crate::file::uio::Uio<'_, G>>,
+    top: &mut Option<MbufBox>,
     mut control: Option<MbufBox>,
     flags: i32,
 ) -> Result<(), Errno> {
@@ -2280,7 +2314,7 @@ pub fn sosend<G: ProcGlue>(
                             // Data is prepackaged in "top".
                             resid = 0;
                             if flags & MSG_EOR != 0
-                                && let Some(t) = &top
+                                && let Some(t) = top.as_ref()
                             {
                                 t.m_flags().set(t.flags() | crate::net::mbuf::M_EOR);
                             }
@@ -2298,13 +2332,13 @@ pub fn sosend<G: ProcGlue>(
                             if flags & MSG_EOR != 0 {
                                 t.m_flags().set(t.flags() | crate::net::mbuf::M_EOR);
                             }
-                            top = Some(t);
+                            *top = Some(t);
                         }
                     }
                     if resid == 0 {
                         g.clear_state(crate::net::sockbuf::SS_ISSENDING);
                     }
-                    if let Some(t) = &top
+                    if let Some(t) = top.as_ref()
                         && so.has_options(SO_ZEROIZE)
                     {
                         t.m_flags().set(t.flags() | crate::net::mbuf::M_ZEROIZE);
@@ -2338,7 +2372,8 @@ pub fn sosend<G: ProcGlue>(
         g.clear_state(crate::net::sockbuf::SS_ISSENDING);
         drop(g);
         drop(sbl);
-        // out: the data and the control not handed over are freed with `top` and `control`.
+        // out: the data and the control not handed over are freed with the callers' `top` and
+        // with `control`.
         return error;
     }
 }
@@ -3784,6 +3819,13 @@ pub fn sorwakeup<G: ProcGlue>(so: &Socket<G>) {
         }
     }
     sowakeup(so, &so.so_rcv);
+    upcall(so);
+}
+
+/// `if (so->so_upcall) (*(so->so_upcall))(so, so->so_upcallarg, M_DONTWAIT)`: the argument's
+/// handle is held through the call, so the record it names is there whoever unregisters it.
+#[inline]
+fn upcall<G: ProcGlue>(so: &Socket<G>) {
     if so.upcall_kind.load(Ordering::Acquire) != 0
         && let Some(f) = net::<G>().upcall.get()
         && let Some(arg) = so.upcall_arg()
@@ -3793,7 +3835,7 @@ pub fn sorwakeup<G: ProcGlue>(so: &Socket<G>) {
 }
 
 /// `sowwakeup(so)`: space appeared on `so`: run the source's splice task, or wake the
-/// writers.
+/// writers and, when it waits for room (`SB_UPCALL`), the upcall.
 pub fn sowwakeup<G: ProcGlue>(so: &Socket<G>) {
     if so.pr_flags(PR_SPLICE) {
         let g = so.so_snd.lock();
@@ -3812,6 +3854,9 @@ pub fn sowwakeup<G: ProcGlue>(so: &Socket<G>) {
         }
     }
     sowakeup(so, &so.so_snd);
+    if so.so_snd.has_flags(SB_UPCALL) {
+        upcall(so);
+    }
 }
 
 /// `sohasoutofband(so)`: out-of-band data arrived: `SIGURG` and the except knotes.
@@ -4387,6 +4432,56 @@ mod tests {
         assert_eq!(PoolArc::count(&so), 1);
         drop(so);
         assert_eq!(nout(), before);
+    }
+
+    std::thread_local! {
+        /// The upcalls this thread ran.
+        static UPCALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn room_runs_the_upcall_only_while_it_is_asked_for() {
+        let _g = net_setup();
+        register_upcall::<Procs>(|so, arg, how| {
+            assert!(arg.downcast_ref::<Socket<Procs>>().is_some());
+            assert_eq!(how, crate::net::mbuf::M_DONTWAIT);
+            // Neither buffer's mutex is held: a second entry would panic.
+            drop((so.so_rcv.lock(), so.so_snd.lock()));
+            UPCALLS.with(|u| u.set(u.get() + 1));
+        });
+        let ran = || UPCALLS.with(std::cell::Cell::take);
+        let (so, record) = (socket(SS_ISCONNECTED), socket(0));
+        assert_eq!(ran(), 0);
+
+        // No upcall, and one with the flag not set: room wakes nobody, data runs the upcall.
+        sowwakeup(&so);
+        sorwakeup(&so);
+        assert!(!so.so_snd.sb_notify() && ran() == 0);
+        drop(so.set_upcall(Some(PoolArc::erase(record.clone()))));
+        assert!(!so.so_snd.sb_notify());
+        sowwakeup(&so);
+        assert_eq!(ran(), 0);
+        sorwakeup(&so);
+        assert_eq!(ran(), 1);
+
+        // With it: every wakeup of the writers, the end of the connection too.
+        so.so_snd.lock().set_flags(SB_UPCALL);
+        assert!(so.so_snd.sb_notify() && !so.so_rcv.sb_notify());
+        sowwakeup(&so);
+        assert_eq!(ran(), 1);
+        soisdisconnected(&so);
+        assert_eq!(ran(), 2, "one for each buffer");
+
+        // The upcall taken off, or the flag: as before.
+        drop(so.set_upcall(None));
+        sowwakeup(&so);
+        assert_eq!(ran(), 0);
+        so.so_snd.lock().clear_flags(SB_UPCALL);
+        assert!(!so.so_snd.sb_notify());
+        for s in [so, record] {
+            s.st_set(SS_NOFDREF);
+            drop(sofree(&s, solock(&s), false));
+        }
     }
 
     #[test]
