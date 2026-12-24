@@ -2505,9 +2505,14 @@ mod tests {
         // mount holds 21 bytes a group, and UfsmntHold lets the mounts hold half of the arena,
         // so that many groups also need a machine of 18 GB, and one of 1 GB takes 6.3 million.
         let base = super_block(&Image::new(FORMATS[0]).finish(), FORMATS[0].ufs2);
+        let formats: &[bool] = if cfg!(feature = "ffs2") {
+            &[false, true]
+        } else {
+            &[false]
+        };
         let mut seen = 0;
         for (bsize, frag) in [(65536, 8), (32768, 8), (16384, 8), (8192, 8), (4096, 8)] {
-            for ufs2 in [false, true] {
+            for &ufs2 in formats {
                 let fsize = bsize / frag;
                 // The map of fs_fpg bits takes half of the block.
                 let fpg = bsize * 4 / frag * frag;
@@ -2542,7 +2547,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 10);
+        assert_eq!(seen, 5 * formats.len());
     }
 
     #[test]
