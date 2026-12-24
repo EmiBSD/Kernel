@@ -85,6 +85,10 @@
 //! - A lookup of `..` whose directory is moved or removed by another thread while it waits for the
 //!   parent is made again ([`lookup_settled`]); the C goes on with the parent it read (row 1060).
 //!   A directory with no name left that could not be emptied has no parent (`ENOENT`).
+//! - [`ufs_dirremove`] and [`ufs_dirrewrite`] take the link count of the inode whose entry goes
+//!   down once the directory's write has succeeded; the C before it, and it stays down when the
+//!   write fails and the name is still on the disk (docs/OPENBSD_BUGS.md, row 1068). The
+//!   dirhash, which has lost the entry by then, is freed.
 //!
 //! ## Redesign
 //! - LZ's `ufs_lookup(&mut VopLookupArgs)` over `bsd`'s vnode and `VOP_*` adapters -> the
@@ -122,7 +126,7 @@ use super::inode::{IN_CHANGE, IN_UPDATE, Inode, doingasync, vtoi};
 #[cfg(feature = "ufs_dirhash")]
 use super::ufs_dirhash::{
     ufsdirhash_add, ufsdirhash_build, ufsdirhash_checkblock, ufsdirhash_dirtrunc,
-    ufsdirhash_enduseful, ufsdirhash_findfree, ufsdirhash_lookup, ufsdirhash_move,
+    ufsdirhash_enduseful, ufsdirhash_findfree, ufsdirhash_free, ufsdirhash_lookup, ufsdirhash_move,
     ufsdirhash_newblk, ufsdirhash_remove,
 };
 use super::ufs_vnops::ucred;
@@ -961,20 +965,29 @@ pub fn ufs_dirremove<G: ProcGlue>(
             );
         }
     }
-    if let Some(ip) = ip {
-        ip.i_effnlink.set(ip.i_effnlink.get() - 1);
-        ip.dip_set_nlink(ip.dip_nlink() - 1);
-        ip.set_flag(IN_CHANGE);
-    }
     let error = if doingasync(dvp) && dp.i_count.get() != 0 {
         bdwrite(bp);
         Ok(())
     } else {
         bwrite(bp)
     };
+    match ip {
+        Some(ip) if error.is_ok() => entry_gone(ip),
+        // The entry is still there: the hash, which has forgotten it, is made again.
+        #[cfg(feature = "ufs_dirhash")]
+        _ if error.is_err() => ufsdirhash_free(&dp),
+        _ => {}
+    }
 
     dp.set_flag(IN_CHANGE | IN_UPDATE);
     error
+}
+
+/// One name less for `ip`, its entry off the disk or in a delayed write.
+fn entry_gone<G: ProcGlue>(ip: &Inode<G>) {
+    ip.i_effnlink.set(ip.i_effnlink.get() - 1);
+    ip.dip_set_nlink(ip.dip_nlink() - 1);
+    ip.set_flag(IN_CHANGE);
 }
 
 /// `ufs_dirrewrite`: rewrite an existing directory entry to point at the inode supplied.
@@ -994,15 +1007,15 @@ pub fn ufs_dirrewrite<G: ProcGlue>(
         set_d_ino(data, off, newinum);
         set_d_type(data, off, newtype);
     }
-    oip.i_effnlink.set(oip.i_effnlink.get() - 1);
-    oip.dip_set_nlink(oip.dip_nlink() - 1);
-    oip.set_flag(IN_CHANGE);
     let error = if doingasync(vdp) {
         bdwrite(bp);
         Ok(())
     } else {
         vop_bwrite::<G>(IoBuf::Token(bp))
     };
+    if error.is_ok() {
+        entry_gone(oip);
+    }
     dp.set_flag(IN_CHANGE | IN_UPDATE);
     error
 }

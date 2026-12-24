@@ -33,14 +33,14 @@ use std::vec::Vec;
 
 use hal::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Mode;
+use sysdefs::base::types::{Daddr, Mode};
 use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_FFS, UfsArgs, VB_WAIT, VB_WRITE};
 
 use super::ffs_subr::{ffs_clrblock, ffs_isblock, ffs_setblock};
 use super::ffs_vfsops::{Ffs, ffs_init, ffs_mountfs, ffs_vget};
 use super::fs::*;
 use crate::fs::bio::{DEV_BSHIFT, biodone};
-use crate::fs::buf::{B_READ, BufRef};
+use crate::fs::buf::{B_ERROR, B_READ, BufRef};
 use crate::fs::init::{rootvnode, set_rootvnode};
 use crate::fs::mount::{
     Mount, Vfsconf, mountlist_insert_tail, vfs_busy, vfs_mount_alloc, vfs_mount_free, vfs_unbusy,
@@ -816,6 +816,8 @@ std::thread_local! {
     static DISK: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The mount's device vnode.
     static DEVVP: Cell<Option<&'static Vnode<TestGlue>>> = const { Cell::new(None) };
+    /// The disk block (`b_blkno`, in `DEV_BSIZE` units) whose transfers fail ([`fail_block`]).
+    static FAIL_BLKNO: Cell<Option<Daddr>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -902,6 +904,7 @@ pub fn attach(image: Vec<u8>) -> (MutexGuard<'static, ()>, &'static Thread<TestG
         std::panic!("testffs: ffs_init: {e:?}");
     }
     DISK.with(|d| *d.borrow_mut() = image);
+    fail_block(None);
     let devvp = match bdevvp::<TestGlue>(TEST_DEV) {
         Ok(Some(vp)) => vp,
         Ok(None) => std::panic!("testffs: no device vnode"),
@@ -1033,13 +1036,25 @@ pub fn fail_truncate(e: Errno) {
 
 /// [`fail_truncate`]'s error, once.
 #[cfg(test)]
-pub(super) fn truncate_fails() -> Result<(), Errno> {
+pub(in crate::fs::ufs) fn truncate_fails() -> Result<(), Errno> {
     TRUNCATE.take().map_or(Ok(()), Err)
 }
 
-/// The disk's `d_strategy`: the buffer's bytes in or out of the image at `b_blkno`, then
-/// `biodone` (testext2fs's failing strategy falls back to it).
+/// From now on every read and write of the disk block `blkno` answers `EIO` and does nothing;
+/// `None`: no block's.
+pub fn fail_block(blkno: Option<Daddr>) {
+    FAIL_BLKNO.with(|c| c.set(blkno));
+}
+
+/// The disk's `d_strategy`: the buffer's bytes in or out of the image at `b_blkno`, or `B_ERROR`
+/// and `EIO` for [`fail_block`]'s, then `biodone`.
 pub fn disk_strategy(mut t: BufRef) {
+    if FAIL_BLKNO.with(Cell::get) == Some(t.buf().blkno()) {
+        t.buf().set_error(Some(Errno::EIO));
+        t.buf().set(B_ERROR);
+        biodone(t);
+        return;
+    }
     {
         let at = t.buf().blkno() as usize * DEV_BSIZE;
         let n = t.buf().bcount() as usize;

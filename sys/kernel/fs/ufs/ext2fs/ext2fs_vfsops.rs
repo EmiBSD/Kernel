@@ -1448,12 +1448,12 @@ mod tests {
         self, B, BBITMAP, BIG_SIZE, BIG0, EXT_SIZE, GDT, HELLO, HELLO_DATA, IBITMAP, IPG, ITABLE,
         Image, NBLK, NFREE, NIFREE, pattern,
     };
-    use super::super::testext2fs::{attach, fail_block, new_file, try_mount};
+    use super::super::testext2fs::{attach, new_file, try_mount};
     use super::*;
     use crate::file::uio::{Iovec, Uio};
     use crate::fs::testfs::TestGlue;
     use crate::fs::testfs::{UBUF, up};
-    use crate::fs::ufs::ffs::testffs::{devvp, disk, set_disk};
+    use crate::fs::ufs::ffs::testffs::{devvp, disk, fail_block, set_disk};
     use crate::fs::ufs::ufs::dinode::{IFREG, ROOTINO};
     use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
     use crate::fs::vnode::{VDIR, VREG, VROOT};

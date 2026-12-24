@@ -2010,7 +2010,7 @@ mod tests {
             sys_rmdir, sys_symlink, sys_unlink,
         };
         use crate::fs::testfs::{UBUF, UBUF_LEN, up};
-        use crate::fs::ufs::ffs::testffs::{disk, unmount_root};
+        use crate::fs::ufs::ffs::testffs::{self, disk, unmount_root};
         use crate::fs::ufs::ufs::dinode::{IFDIR, IFLNK, IFMT};
         use crate::fs::ufs::ufs::inode::IN_MODIFIED;
         use crate::fs::ufs::ufs::ufsmount::vfstoufs;
@@ -2574,6 +2574,7 @@ mod tests {
             races::check_mount_point(&w, Errno::EINVAL);
             races::check_rmdir_dotdot(&w);
             races::check_cycle(&w, races::ufs_dotdot);
+            races::check_entry_not_written(&w, 0, testffs::fail_block);
             w.end();
             unmount_root(p, mp);
             fsck();

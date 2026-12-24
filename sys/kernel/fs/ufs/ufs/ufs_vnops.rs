@@ -2741,6 +2741,7 @@ mod tests {
         races::check_rmdir_dotdot(&w);
         races::check_cycle(&w, races::ufs_dotdot);
         races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
+        races::check_entry_not_written(&w, 40, testffs::fail_block);
         w.end();
         testffs::unmount_root(p, mp);
         newfs::check(&testffs::disk(), false);
