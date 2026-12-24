@@ -260,6 +260,11 @@ impl PmapBackend for Backend {
 
     fn destroy(_pmap: &mut Pmap) {}
 
+    /// The host's pmap has no tables: one pause, for the tests of who gives the CPU up.
+    fn release(_pmap: &Pmap, pause: fn()) {
+        pause();
+    }
+
     fn enter(pmap: &Pmap, va: Vaddr, pa: Paddr, _prot: VmProt, flags: i32) -> Result<(), Errno> {
         if enter_fails() {
             return Err(Errno::ENOMEM);

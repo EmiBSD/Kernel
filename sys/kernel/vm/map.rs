@@ -349,7 +349,8 @@
 //!   two; `munmap`, `mprotect` and `fork` pause between two entries, and `uvm_map_clean` at
 //!   each entry and at every 16,384 pages of one. The process's own map stays locked in the
 //!   first three (busy in the last), so whoever reads that map waits for the thread to run
-//!   again: its other threads' faults, and `ps(1)` for its arguments.
+//!   again: its other threads' faults, and `ps(1)` for its arguments. The end of an address
+//!   space pauses between two of its page tables too (row 1093).
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
 //!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
 //! - `vm_dused` is the sum of the anonymous entries that are accessible or hold an amap
@@ -5856,7 +5857,10 @@ pub fn uvmspace_free(vm: VmspaceRef) {
         // down there VM space in exit1().
         uvmspace_purge(&vm);
     }
+    // the page tables go last, a pause between two of them: `vm`'s would go whole with it.
+    let pmap = vm.vm_map.pmap().clone();
     drop(vm);
+    pmap.destroy();
 }
 
 /// What `uvm_mapent_clone` copies of the entry it clones: the scalars, read under the source
@@ -9704,6 +9708,23 @@ pub(crate) mod tests {
         );
         sane(map);
         uvmspace_free(vm);
+    }
+
+    /// Row 1093: the page tables of an address space that ends go back with pauses (the host's
+    /// double makes one), once, by whoever has the last of it.
+    #[test]
+    fn the_end_of_an_address_space_pauses_between_its_page_tables() {
+        let _g = setup();
+        let vm = user_vmspace();
+        let another = vm.clone();
+        uvmspace_addref(&vm);
+        let pauses = |vm: VmspaceRef| {
+            let before = testutil::sched_pauses();
+            uvmspace_free(vm);
+            testutil::sched_pauses() - before
+        };
+        assert_eq!(pauses(another), 0, "in use yet");
+        assert_eq!(pauses(vm), 2, "the map's entries, and the tables");
     }
 
     /// Rows 1005 and 1010: the work on a user's range stops for the scheduler, the pmap's at

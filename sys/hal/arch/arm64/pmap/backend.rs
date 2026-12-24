@@ -230,7 +230,8 @@
 //!   `efi_leave_current`, for `hal::cpu::efi`'s transaction (N7.2b2a).
 //! - `pmap_destroy` + `pmap_release` are the last handle's drop: the ASIDs freed (their TLB
 //!   entries dropped on every CPU) before the tables go back to the provider, where the C
-//!   frees the tables to its pool first.
+//!   frees the tables to its pool first. `PmapRef::destroy`, the address space's, pauses for
+//!   the scheduler between two tables (docs/OPENBSD_BUGS.md row 1093).
 //! - `pmap_steal_memory`, `pmap_kvp_alloc` and `pmap_kpted_alloc` take their frames from the
 //!   page provider (`steal` before the page system is up, `alloc_ptp` after), where LZ called
 //!   `uvm_page_physsteal`/`uvm_pglistalloc`.
@@ -2107,10 +2108,18 @@ impl PmapBackend for Backend {
         pmap.md.mapped.load(Ordering::Acquire)
     }
 
+    fn destroy(pmap: &mut Pmap) {
+        Self::release(pmap, || {});
+    }
+
     /// `pmap_release` + `pmap_free_asid`: the ASIDs back (their TLB entries dropped on every
     /// CPU) and every table to the provider (`pmap_vp_destroy`). No reference to the pmap is
-    /// left: this is its last handle's drop, and `pmap_page_protect` holds a counted one.
-    fn destroy(pmap: &mut Pmap) {
+    /// left: this is its last handle's end, and `pmap_page_protect` holds a counted one. Done
+    /// once: nothing is left to do for a pmap without a root.
+    fn release(pmap: &Pmap, pause: fn()) {
+        let Some(root) = pmap.md.root() else {
+            return;
+        };
         if asid::loaded_anywhere(pmap) {
             hal_panic(format_args!("pmap_destroy: the pmap is loaded on a CPU"));
         }
@@ -2123,15 +2132,13 @@ impl PmapBackend for Backend {
         let Some(&pages) = pmap.pages.get() else {
             return;
         };
-        let Some(root) = pmap.md.root() else {
-            return;
-        };
         let top = usize::from(!pmap.md.four_level());
         // No lock, as in the C: nothing else reaches the tables, and no slot holds a
         // descriptor to take back (the drop's check of `mapped`).
         vp::destroy(root, top, &mut |t| {
             pages.free_ptp(t.hw);
             pages.free_ptp(t.sw);
+            pause(); // no lock is held, and no table names this one any more
         });
         pages.free_ptp(root.hw);
         pages.free_ptp(root.sw);
