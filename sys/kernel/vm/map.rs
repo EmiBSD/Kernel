@@ -340,6 +340,9 @@
 //! - `uvm_map_clean` goes from one slot in use of an amap to the next (`amap_next_used`,
 //!   docs/OPENBSD_BUGS.md row 1010); the C looks up every page of the range, with the amap
 //!   locked, however few of them it holds.
+//! - `uvm_map_clean` answers `EIO` for a page that could not be written, as msync(2) says it
+//!   does; the C's `EFAULT` reaches the caller for one flush alone, `MS_INVALIDATE`'s
+//!   (docs/OPENBSD_BUGS.md row 1065).
 //! - The work on a user's range gives the CPU up when the scheduler asks (`sched_pause`), where
 //!   the C goes on to the end: `pmap_remove` and `pmap_protect` are called for a gibibyte at
 //!   most ([`pmap_pieces`]), with the pmap's lock, the amap's and the object's let go between
@@ -7052,8 +7055,10 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
                 );
                 drop(w);
 
+                // msync(2)'s "an I/O error occurred while writing"; the C's is EFAULT, for the
+                // one flush whose failure it tells of (row 1065).
                 if !rv {
-                    error = Err(Errno::EFAULT);
+                    error = Err(Errno::EIO);
                 }
             }
         }
@@ -9588,6 +9593,46 @@ pub(crate) mod tests {
             sane(map);
         }
         uvmspace_free(child);
+        uvmspace_free(vm);
+        hal::sync::klock::kernel_unlock();
+    }
+
+    /// Row 1065: `msync` of a page that the file system has no room for answers `EIO`, each
+    /// time it is asked, and the page stays; when there is room it answers 0 and the data is in
+    /// the file. `madvise`, which writes nothing, has nothing to say of it.
+    #[test]
+    fn msync_says_that_a_page_could_not_be_written() {
+        use crate::vm::mmap::sys_msync;
+        use crate::vm::page::uvm_pagelookup;
+        use sysdefs::vm::mman::{MS_ASYNC, MS_INVALIDATE, MS_SYNC};
+
+        let _g = setup();
+        let _ = crate::vm::vnode::uvn_init();
+        hal::sync::klock::kernel_lock();
+        let vp = testutil::mem_vnode(std::vec![7; 2 * PAGE_SIZE]);
+        let o = crate::vm::vnode::uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let mut va = 0x5000_0000;
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_SHARE, MADV_NORMAL, UVM_FLAG_FIXED);
+        uvm_map(map, &mut va, 2 * PAGE_SIZE, Some(o.clone()), 0, 0, flags).expect("mapped");
+        uvm_fault(map, va, VM_FAULT_INVALID, rw, None).expect("a page");
+        let page = uvm_pagelookup(&*o, 0).expect("resident");
+        page.clear_bits(PG_CLEAN);
+
+        vp.refuse_pages(&[0], Errno::ENOSPC);
+        for flags in [MS_SYNC, MS_ASYNC, MS_SYNC | MS_INVALIDATE] {
+            let r = sys_msync(&vm, va, 2 * PAGE_SIZE, flags);
+            assert_eq!(r, Err(Errno::EIO), "{flags:#x}");
+            assert!(page.flags() & PG_CLEAN == 0 && page.owned_by_object(&*o));
+        }
+        uvm_map_clean(map, va, va + PAGE_SIZE, PGO_DEACTIVATE).expect("madvise");
+        assert_eq!(sys_msync(&vm, va + PAGE_SIZE, PAGE_SIZE, MS_SYNC), Ok(()));
+        vp.refuse_pages(&[], Errno::ENOSPC);
+        assert_eq!(sys_msync(&vm, va, 2 * PAGE_SIZE, MS_SYNC), Ok(()));
+        assert!(page.flags() & PG_CLEAN != 0);
+        assert_eq!(vp.nwrites(), 1);
         uvmspace_free(vm);
         hal::sync::klock::kernel_unlock();
     }

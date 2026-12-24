@@ -168,6 +168,10 @@ Four tiers. Every change lands with the tier it belongs to.
    pages ends its object (`uvm_vnp_terminate`), or it stays on the list that later tests flush; since a
    `UVM_PLA_WAITOK` request sleeps when memory is short, a test that uses it all up asks with
    `UVM_PLA_NOWAIT`, or has `vm::pdaemon`'s `testpd::with_a_daemon` give pages back;
+   (N9.PRE.7) the kernel's `uvn_test_reset` (`kernel::vm::vnode`: the files on the pager's
+   lists of the written and of those being synced taken off them: their dirty pages are of an
+   earlier test's memory), called by `testutil::pages_reset_held`, so by every
+   `pages_install` and `pages_setup`;
    (N8.7) the system's flow hash key (`kernel::testutil::stoeplitz_key`) has no reset: it is
    drawn once for the process, and before it every hash is 0, so every fixture whose records
    keep a hash (`testpf::setup`, `bsd`'s `setup_net`) draws it first: drawn by another test in

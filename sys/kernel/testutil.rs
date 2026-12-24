@@ -749,6 +749,10 @@ pub struct MemVnode {
     /// How many more `LK_NOWAIT` requests for the lock find it another's.
     refuse: std::sync::atomic::AtomicU32,
     nwrites: std::sync::atomic::AtomicU32,
+    /// How many writes it has been asked for, done or not.
+    asked: std::sync::atomic::AtomicU32,
+    /// The pages of the file that cannot be written, and what a write that comes to one answers.
+    unwritable: Mutex<(Vec<usize>, Errno)>,
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
@@ -795,6 +799,17 @@ impl MemVnode {
     /// Makes the reads and writes fail with `EIO` (or work again).
     pub fn fail_io(&self, fail: bool) {
         self.fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// Makes a write that comes to one of `pages` stop there and answer `e`, what comes before it
+    /// written: `ENOSPC` for the holes of a file on a full file system.
+    pub fn refuse_pages(&self, pages: &[usize], e: Errno) {
+        *lock_any(&self.unwritable) = (pages.to_vec(), e);
+    }
+
+    /// How many writes have been asked for since the last call.
+    pub fn take_asked(&self) -> u32 {
+        self.asked.swap(0, Ordering::Relaxed)
     }
 
     /// Makes the next `n` requests for the lock with `LK_NOWAIT` answer `EBUSY`, as another
@@ -1006,15 +1021,27 @@ impl VnodeOps for MemVnode {
         if let Some(f) = during {
             f();
         }
+        self.asked.fetch_add(1, Ordering::Relaxed);
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
-        let mut data = lock_any(&self.file);
         let off = usize::try_from(off).unwrap_or(0);
+        let ps = hal::arch::current::param::PAGE_SIZE;
+        let stop = {
+            let bad = lock_any(&self.unwritable);
+            let first = bad.0.iter().map(|i| i * ps);
+            let first = first.filter(|&b| b < off + buf.len() && off < b + ps).min();
+            first.map(|b| (b.saturating_sub(off), bad.1))
+        };
+        let buf = stop.map_or(buf, |(n, _)| &buf[..n]);
+        let mut data = lock_any(&self.file);
         if data.len() < off + buf.len() {
             data.resize(off + buf.len(), 0);
         }
         data[off..off + buf.len()].copy_from_slice(buf);
+        if let Some((_, e)) = stop {
+            return Err(e);
+        }
         self.nwrites.fetch_add(1, Ordering::Relaxed);
         Ok(buf.len())
     }
@@ -1031,6 +1058,8 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         fail: std::sync::atomic::AtomicBool::new(false),
         refuse: std::sync::atomic::AtomicU32::new(0),
         nwrites: std::sync::atomic::AtomicU32::new(0),
+        asked: std::sync::atomic::AtomicU32::new(0),
+        unwritable: Mutex::new((Vec::new(), Errno::EIO)),
         last_read: Mutex::new(None),
         recycling: std::sync::atomic::AtomicBool::new(false),
         recycle_waits: std::sync::atomic::AtomicU32::new(0),
@@ -1748,6 +1777,7 @@ pub fn pages_reset() -> MutexGuard<'static, ()> {
 pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
     let _ = pmap_boot();
     uvm_page_test_reset();
+    crate::vm::vnode::uvn_test_reset();
     hal::sync::smr::smr_test_reset();
     // The device window back at its start: every test that maps a device holds this lock,
     // and a window that only fills would leave the tests that run last without space.
