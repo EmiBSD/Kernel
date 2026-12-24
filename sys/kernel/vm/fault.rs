@@ -168,8 +168,13 @@
 //!   file's vnode lock, which may be the caller's. The C sleeps there, for the first write to a
 //!   private page (uvm_fault.c:730-738) and in `uvm_grow` (docs/OPENBSD_BUGS.md, row 1064).
 //!
-//!   What such a fault still sleeps for, and why no vnode's lock is behind it: the map's own
-//!   lock, whose holders let it go before they flush, fault or detach an object
+//!   What such a fault still sleeps for. First, for the read of the other file (`uvn_io`'s
+//!   `VOP_READ`), whose lock it has taken by then: a disk ends it, but a file system that asks
+//!   a process may not. If that is a FUSE daemon, or an NFS server on this machine, that must
+//!   read the file whose lock the copy's thread holds, the two wait for each other for ever, as
+//!   in the C (docs/OPENBSD_BUGS.md, row 1080, open).
+//!
+//!   No vnode's lock is behind the other sleeps: the map's own lock, whose holders let it go before they flush, fault or detach an object
 //!   (`uvm_unmap_detach`, `vm_map_busy`); an amap's and an object's, which are never held
 //!   across a vnode operation (`uvn_io` lets go of the object); a busy page of an anon or of
 //!   an aobj, busy only while it is filled from memory (there is no swap); and memory, which

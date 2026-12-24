@@ -99,7 +99,8 @@
 //!
 //!   A write that appends to an NFS or a FUSE file still waits as the C's, for ever if it is
 //!   crossed with another: neither file system can take back the part it wrote. So do block
-//!   devices, which only root opens.
+//!   devices, which only root opens, and a copy whose fault reads a file that a process serves
+//!   (FUSE, NFS from this machine), if that process waits for the lock held here (row 1080).
 //!
 //! ## Redesign
 //! - `vn_rdwr`'s `caddr_t base, int len, enum uio_seg segflg` (LZ: a raw pointer, a length
