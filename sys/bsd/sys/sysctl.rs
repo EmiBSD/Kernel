@@ -75,11 +75,11 @@
 //!   structures this side copies out (`struct timeval`, `struct clockinfo`, `struct
 //!   diskstats`, `struct cpustats`) are `AbiPod` through `sysdefs::abi_pod!` here, which checks
 //!   at compile time that their members tile them (the C's padding holes are members,
-//!   `ds_pad0`); `struct mbstat` is `AbiPod` in `sysdefs::net::mbuf` since N6.1.
+//!   `ds_pad0`); `struct mbstat` is `AbiPod` in `sysdefs::net::mbuf` since N6.1, and `struct
+//!   cpustats` in `sysdefs::proc::sched` since N9.0.1.
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::sched::Cpustats;
 use crate::sys::time::{Clockinfo, Timeval};
 
 pub use sysdefs::proc::sysctl::*;
@@ -112,11 +112,7 @@ impl<T: sysdefs::base::pod::AbiPod> SysctlPlain for T {}
 
 // `struct diskstats`: `AbiPod` in `sysdefs::dev::disk` (N7.1d), where it moved with the disk.
 
-// `struct cpustats`: seven `uint64_t`.
-sysdefs::abi_pod!(Cpustats {
-    cs_time: [u64; crate::sys::sched::CPUSTATES],
-    cs_flags: u64,
-});
+// `struct cpustats`: `AbiPod` in `sysdefs::proc::sched` (N9.0.1), where it moved.
 
 // `struct mbstat`: `AbiPod` in `sysdefs::net::mbuf` (N6.1), where it moved with the mbuf.
 
@@ -132,6 +128,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::sched::Cpustats;
 
     #[test]
     fn the_byte_views_are_the_structures_sizes() {

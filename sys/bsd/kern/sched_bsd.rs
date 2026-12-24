@@ -111,6 +111,7 @@ pub fn averunnable() -> Loadavg {
     Loadavg {
         ldavg: kernel::sched::averunnable(),
         fscale: i64::from(FSCALE),
+        ..Loadavg::default()
     }
 }
 

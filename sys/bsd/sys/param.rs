@@ -75,21 +75,18 @@
 //!   them identically from `PAGE_*`.
 
 use crate::machine::{Machine, MachineParam};
-use crate::sys::syslimits::{
-    _MAXCOMLEN, ARG_MAX, CHILD_MAX, LOGIN_NAME_MAX, NGROUPS_MAX, OPEN_MAX, PATH_MAX, SYMLOOP_MAX,
-};
+use crate::sys::syslimits::{ARG_MAX, CHILD_MAX, NGROUPS_MAX, OPEN_MAX, PATH_MAX, SYMLOOP_MAX};
 use crate::sys::types::{Dev, Fixpt, Gid};
 
-/// System version (year & month).
-pub const BSD: u32 = 199306;
+// The system's versions, the name lengths, `_DEV_BSHIFT`, `dbtob` and `powerof2` are
+// `sysdefs::base::param`'s (N9.0.1).
+pub use sysdefs::base::param::{_DEV_BSHIFT, BSD, MAXCOMLEN, MAXLOGNAME, OpenBSD, dbtob, powerof2};
+
 /// 4.3BSD.
 pub const BSD4_3: u32 = 1;
 /// 4.4BSD.
 pub const BSD4_4: u32 = 1;
 
-/// OpenBSD version (year & month).
-#[allow(non_upper_case_globals)] // OpenBSD's own spelling of its version macro
-pub const OpenBSD: u32 = 202610;
 /// OpenBSD 8.0.
 #[allow(non_upper_case_globals)] // OpenBSD's own spelling of its version macro
 pub const OpenBSD8_0: u32 = 1;
@@ -102,12 +99,8 @@ pub const OpenBSD8_0: u32 = 1;
  * MAXLOGNAME should be >= UT_NAMESIZE (see <utmp.h>)
  */
 
-/// Max command name remembered, without NUL.
-pub const MAXCOMLEN: usize = _MAXCOMLEN - 1;
 /// Max interpreter file name length.
 pub const MAXINTERP: usize = 128;
-/// Max login name length with NUL.
-pub const MAXLOGNAME: usize = LOGIN_NAME_MAX;
 /// Max simultaneous processes.
 pub const MAXUPRC: usize = CHILD_MAX;
 /// Max bytes for an exec function.
@@ -213,8 +206,6 @@ pub const MAXPHYS: usize = 64 * 1024;
 /// Largest file system block size; sizes the buffer pool's buffers.
 pub const MAXBSIZE: usize = 64 * 1024;
 
-/// log2(DEV_BSIZE).
-pub const _DEV_BSHIFT: usize = 9;
 /// Disk block size in bytes.
 pub const DEV_BSIZE: usize = 1 << _DEV_BSHIFT;
 /// log2(DEV_BSIZE).
@@ -281,11 +272,6 @@ pub const fn btodb(x: usize) -> usize {
     x >> _DEV_BSHIFT
 }
 
-/// `dbtob(x)`: disk blocks to bytes.
-pub const fn dbtob(x: usize) -> usize {
-    x << _DEV_BSHIFT
-}
-
 // Bit map related macros: `a` is a byte array, `i` a bit index.
 
 /// `setbit(a, i)`: sets bit `i` of the bitmap `a`.
@@ -318,11 +304,6 @@ pub const fn howmany(x: usize, y: usize) -> usize {
 /// `roundup(x, y)`: `x` rounded up to a multiple of `y`.
 pub const fn roundup(x: usize, y: usize) -> usize {
     x.div_ceil(y) * y
-}
-
-/// `powerof2(x)`: whether `x` is a power of two. As in C, `powerof2(0)` is true.
-pub const fn powerof2(x: usize) -> bool {
-    (x.wrapping_sub(1) & x) == 0
 }
 /* </CODE> */
 

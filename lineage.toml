@@ -14761,7 +14761,7 @@ license = "Intel's EFI notice"
 rust = "sys/bsd/sys/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N4.8a: struct itimerspec is kernel::time's (re-exported); the clock ids and __CLOCK_* helpers stay, 0 unsafe, forbid"
+notes = "N4.8a: struct itimerspec is kernel::time's (re-exported); the clock ids and __CLOCK_* helpers stay, 0 unsafe, forbid; N9.0.1: CLOCKS_PER_SEC and clock_encode are sysdefs::time::_time's, re-exported"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec"
@@ -14772,6 +14772,12 @@ kind = "moved"
 lz = "sys/sys/_time.rs::Itimerspec::new"
 native = ["sys/kernel/time/mod.rs::Itimerspec::new"]
 kind = "moved"
+[[module]]
+rust = "sys/lib/sysdefs/time/_time.rs"
+lz = ["sys/sys/_time.rs"]
+status = "redesigned"
+notes = "N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+
 [[module]]
 rust = "sys/bsd/sys/buf.rs"
 lz = ["sys/sys/buf.rs"]
@@ -14895,7 +14901,13 @@ notes = "N4.3: the adapter of kernel::file: File/FileRef over BsdFileGlue, the D
 rust = "sys/bsd/sys/filedesc.rs"
 lz = ["sys/sys/filedesc.rs"]
 status = "redesigned"
-notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over BsdFileGlue, the constants and the lock calls re-exported, OFILESIZE, the Send + Sync probe of the members"
+notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over BsdFileGlue, the constants and the lock calls re-exported, OFILESIZE, the Send + Sync probe of the members; N9.0.1: OFILESIZE is sysdefs::file::filedesc's, re-exported"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/filedesc.rs"
+lz = ["sys/sys/filedesc.rs"]
+status = "redesigned"
+notes = "N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
@@ -21200,7 +21212,14 @@ notes = "N5.3: the adapter of kernel::fs::namei, lookup and cache at the path of
 [[module]]
 rust = "sys/bsd/sys/param.rs"
 lz = ["sys/sys/param.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/base/param.rs"]
+
+[[module]]
+rust = "sys/lib/sysdefs/base/param.rs"
+lz = ["sys/sys/param.rs"]
+status = "redesigned"
+notes = "N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
 
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
@@ -21269,8 +21288,14 @@ status = "inherited"
 rust = "sys/bsd/sys/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/resource.rs"]
+adapted_by = ["sys/kernel/proc/resource.rs", "sys/lib/sysdefs/proc/resource.rs"]
 notes = "M5: PRIO_*, RUSAGE_*, struct rusage (Cells), RLIMIT_*/RLIM_*, struct rlimit, struct loadavg; dosetrlimit/donice/dogetrusage are kern_resource.c (M6); M7a-3b: Rusage::copy_from (the struct assignment) and to_bytes (the C layout for copyout)"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/resource.rs"
+lz = ["sys/sys/resource.rs"]
+status = "redesigned"
+notes = "N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
 rust = "sys/bsd/sys/resourcevar.rs"
@@ -21288,8 +21313,14 @@ status = "inherited"
 rust = "sys/bsd/sys/sched.rs"
 lz = ["sys/sys/sched.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/ds/list.rs", "sys/kernel/sched/mod.rs", "sys/kernel/time/clockintr.rs", "sys/hal/sync/smr.rs"]
+adapted_by = ["sys/hal/ds/list.rs", "sys/kernel/sched/mod.rs", "sys/kernel/time/clockintr.rs", "sys/hal/sync/smr.rs", "sys/lib/sysdefs/proc/sched.rs"]
 notes = "N4.8a: spc_itimer/profclock/roundrobin/statclock are the CPU's slots of kernel::time::clockintr"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/sched.rs"
+lz = ["sys/sys/sched.rs"]
+status = "redesigned"
+notes = "N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_ONLINE, struct cpustats AbiPod), moved out of bsd, whose sys/sched.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
@@ -21460,7 +21491,7 @@ license = "none"
 rust = "sys/bsd/sys/sysctl.rs"
 lz = ["sys/sys/sysctl.rs"]
 status = "redesigned"
-notes = "N4.6b: an adapter over hal::sys::sysctl (the header re-exported), the sysctlfn prototype of the nodes still in bsd, and SysctlPlain as a safe blanket over hal::user::AbiPod (LZ: an unsafe trait, two unsafe byte views and 12 unsafe impls); struct timeval, clockinfo, diskstats and cpustats AbiPod through hal::abi_pod! here (mbstat in hal::sys::mbuf since N6.1); 0 unsafe (LZ 17), forbid on its mod line; N7.1d: struct diskstats AbiPod in hal::sys::disk, where it moved"
+notes = "N4.6b: an adapter over hal::sys::sysctl (the header re-exported), the sysctlfn prototype of the nodes still in bsd, and SysctlPlain as a safe blanket over hal::user::AbiPod (LZ: an unsafe trait, two unsafe byte views and 12 unsafe impls); struct timeval, clockinfo, diskstats and cpustats AbiPod through hal::abi_pod! here (mbstat in hal::sys::mbuf since N6.1); 0 unsafe (LZ 17), forbid on its mod line; N7.1d: struct diskstats AbiPod in hal::sys::disk, where it moved; N9.0.1: struct cpustats's abi_pod! row went with it to sysdefs::proc::sched"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/sysctl.rs"

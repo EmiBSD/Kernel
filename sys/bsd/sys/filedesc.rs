@@ -60,11 +60,14 @@
 //!   arrays are its first storage); this module names its one instance (`Filedesc`,
 //!   `FdRef`, `FdGuard` over `BsdFileGlue`) and re-exports the constants and the lock calls.
 //!   `p->p_fd` and `pr->ps_fd` are the kernel's `Thread::fd` and `Process::fd`.
+//! - N9.0.1: `OFILESIZE` is `sysdefs::file::filedesc`'s, re-exported.
 
 pub use kernel::file::descrip::{
     FD_ADVLOCK, NDENTRIES, NDENTRYMASK, NDENTRYSHIFT, NDEXTENT, NDFILE, UF_EXCLOSE, UF_FORKCLOSE,
     UF_PLEDGED, UF_PLEDGEOPEN, fdpassertlocked, fdplock, fdpunlock, ndhislots, ndloslots, ndreduce,
 };
+
+pub use sysdefs::file::filedesc::OFILESIZE;
 
 use crate::kern::kern_descrip::BsdFileGlue;
 
@@ -76,9 +79,6 @@ pub type FdRef = kernel::file::descrip::FdRef<BsdFileGlue>;
 
 /// `fdplock(fdp)` held.
 pub type FdGuard<'a> = kernel::file::descrip::FdGuard<'a, BsdFileGlue>;
-
-/// `OFILESIZE`: storage required per open file descriptor.
-pub const OFILESIZE: usize = size_of::<*const ()>() + size_of::<u8>();
 
 // N4.3's probe (BRIEF-N4.3 section 9, commit 3), kept: what the kernel's file and table hold
 // of `bsd`'s is `Send + Sync`, as their pools need.

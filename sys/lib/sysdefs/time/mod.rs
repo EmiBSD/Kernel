@@ -20,6 +20,8 @@
 //! Group `time` of `sysdefs`: time and the clocks.
 
 #[forbid(unsafe_code)]
+pub mod _time;
+#[forbid(unsafe_code)]
 pub mod pclock;
 #[forbid(unsafe_code)]
 pub mod timetc;

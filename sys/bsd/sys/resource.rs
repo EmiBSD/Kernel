@@ -54,15 +54,15 @@
 //!
 //! Status: an adapter (N4.2). `struct rusage`, `struct rlimit`, the `RLIMIT_*`/`RLIM_*`
 //! constants and `RUSAGE_SIZE` are the kernel crate's (`kernel::proc::resource`); this header keeps
-//! the `PRIO_*` and `RUSAGE_*` constants and `struct loadavg`. `dosetrlimit`, `donice` and
-//! `dogetrusage` are `kern_resource.c`'s.
+//! the `PRIO_*` and `RUSAGE_*` constants; `struct loadavg` is `sysdefs`'s (N9.0.1).
+//! `dosetrlimit`, `donice` and `dogetrusage` are `kern_resource.c`'s.
 //!
 //! ## Deviations
 //! - `struct rusage`'s counters are relaxed atomic words (`kernel::proc::resource::Word`), its
 //!   times `kernel::proc::resource::Timeval`s: the owning thread bumps them (`ru_nvcsw++`) and a
 //!   pooled thread must be `Send` and `Sync`.
 
-use crate::sys::types::Fixpt;
+pub use sysdefs::proc::resource::Loadavg;
 
 pub use kernel::proc::resource::{
     RLIM_INFINITY, RLIM_NLIMITS, RLIM_SAVED_CUR, RLIM_SAVED_MAX, RLIMIT_CORE, RLIMIT_CPU,
@@ -88,13 +88,29 @@ pub const RUSAGE_SELF: i32 = 0;
 pub const RUSAGE_CHILDREN: i32 = -1;
 /// `RUSAGE_THREAD`.
 pub const RUSAGE_THREAD: i32 = 1;
-
-/// `struct loadavg`: load average structure.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Loadavg {
-    /// `ldavg`.
-    pub ldavg: [Fixpt; 3],
-    /// `fscale`.
-    pub fscale: i64,
-}
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::sysctl::SysctlPlain;
+
+    /// The image's bytes are the ones `vm.loadavg` gives (`kernel::vm::meter`'s
+    /// `loadavg_bytes`, written by hand, gave these literals; N9.0.1).
+    #[test]
+    fn loadavgs_bytes_are_userlands() {
+        let l = Loadavg {
+            ldavg: [0x0403_0201, 0x0403_0202, 0x0403_0203],
+            fscale: 0x0807_0605_0403_0204,
+            ..Loadavg::default()
+        };
+        let loadavg: [[u8; 8]; 3] = [
+            [1, 2, 3, 4, 2, 2, 3, 4],
+            [3, 2, 3, 4, 0, 0, 0, 0],
+            [4, 2, 3, 4, 5, 6, 7, 8],
+        ];
+        assert_eq!(l.as_bytes(), loadavg.as_flattened());
+    }
+}
+/* </TESTS> */
