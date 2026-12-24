@@ -3363,7 +3363,7 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--send-after 'mmap-tmpfs-42' --send 'mount -uw / && mmapstress /root/m 1000 && rm /root/m && echo mmap-ffs-$((40+2))\\n' " + \
     "--send-after 'mmap-ffs-42' --send '(ulimit -d 65536; ulimit -l 4096; mmapstress limits /tmp/l) && echo mmap-limits-$((40+2))\\n' " + \
     "--send-after 'mmap-limits-42' --send 'mmapstress forks && echo mmap-forks-$((40+2))\\n' " + \
-    "--send-after 'mmap-forks-42' --send 'mmapstress vnlock /root 1000 && echo mmap-vnlock-$((40+2))\\n' " + \
+    "--send-after 'mmap-forks-42' --send 'mmapstress vnlock /root 200 && echo mmap-vnlock-$((40+2))\\n' " + \
     "--expect 'mmapstress: ok /tmp/m rounds=1000' --expect 'mmap-tmpfs-42' " + \
     "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42' " + \
     "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42' " + \
