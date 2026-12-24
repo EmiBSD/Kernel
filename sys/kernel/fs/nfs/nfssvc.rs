@@ -162,9 +162,9 @@
 //! - A reply longer than the send buffer, which TCP makes smaller while the mbufs are short
 //!   (`tcp_update_sndspace`), waits for the buffer to be empty and makes it as large as
 //!   `nfssvc_addsock` did; the C's `sosend` refuses it (`EMSGSIZE`) and the reply is lost
-//!   without a word. One refused because TCP made the buffer smaller meanwhile is the first of
-//!   the queue again; one refused twice with room seen ends the connection, so that its client
-//!   asks again.
+//!   without a word (docs/OPENBSD_BUGS.md, row 1045). One refused because TCP made
+//!   the buffer smaller meanwhile is the first of the queue again; one refused twice with room
+//!   seen ends the connection, so that its client asks again.
 //! - The nfsd that a signal ends gives the socket it had been handed meanwhile to another
 //!   ([`nfsd_leave`]); the C frees the nfsd with it, and the socket waits for the next upcall.
 //!
@@ -2517,6 +2517,9 @@ mod tests {
 
         /// Runs `f` with the mbufs over their limit.
         fn while_short(f: impl FnOnce()) {
+            // Something to be over with: a test that sends nothing holds no mbuf.
+            let mut held = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
+            mclget(&mut held, M_WAIT);
             let limit = crate::net::mbuf::nmbclust();
             crate::net::mbuf::nmbclust_update(1).expect("a limit");
             assert!(sbchecklowmem());
@@ -2732,8 +2735,11 @@ mod tests {
             assert!(one.slp.flag() & SLP_DOREC != 0);
 
             // It reads on, and gets every reply, whole and in order.
+            let mut more = false;
             for _ in 0..200 {
-                while one.slp.flag() & SLP_DOREC != 0 && step() {}
+                while more || one.slp.flag() & SLP_DOREC != 0 {
+                    more = step();
+                }
                 got.extend(recv_some(&one.c, 4096).unwrap_or_default());
                 pump(fx.lo);
             }
