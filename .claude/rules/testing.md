@@ -297,6 +297,12 @@ Four tiers. Every change lands with the tier it belongs to.
    ported removes its entry. Scenario steps print only what is deterministic, or normalize it.
    Run it also before any commit in a security-sensitive area (`security-review.md`) and at
    every `N` milestone close.
+   `just interop-openbsd` (N8.7; decided 2026-12-23, D5 of the brief of N8.7's tests) puts an
+   EmiBSD VM and the installed OpenBSD snapshot on smoke2's private link: `interop-pfsync`,
+   `interop-esp` and `interop-wg`. It neither fetches nor installs, so it needs `just userland`
+   and one earlier `just diff-openbsd`. It stays beside `ci`, outside `smokes`: run it where
+   `diff-openbsd` runs, at each milestone close and before a commit in pfsync, IPsec or
+   WireGuard. A whole pass takes about four minutes.
 5. **Lineage and budget checks**, part of `just ci`: `cargo xtask lz check` (`lineage.md`),
    `cargo xtask lz drift --strict` (no untriaged LZ commit, `lz-sync.md`) and
    `cargo xtask unsafe-report --check` (`unsafe-budget.md`). A milestone close is `just ci`,
