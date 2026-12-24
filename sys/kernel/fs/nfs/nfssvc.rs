@@ -2891,6 +2891,63 @@ mod tests {
             assert_eq!(sys_close(fx.user, lfd), Ok(()));
         }
 
+        /// `b` as a reply, a short one.
+        fn packet(b: &[u8]) -> MbufBox {
+            let mut m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
+            m.m_len().set(b.len() as u32);
+            m.m_pkthdr().len.set(b.len() as i32);
+            m.data_mut().expect("room").copy_from_slice(b);
+            m
+        }
+
+        #[test]
+        fn a_reply_that_fits_does_not_pass_one_that_waits() {
+            let fx = server();
+            let (lfd, l) = listening(&fx);
+            let (one, junk) = conn(&fx, lfd, 701, &marked(21, READ), true);
+            let (slp, acc) = (&one.slp, &one.acc);
+            let n = nfsd(&fx);
+            nfsd_enter(&n);
+            let mut frame = NfsdFrame::default();
+            assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+            let need = slp.need();
+            assert!(need as usize > DATA);
+
+            // The client reads until a short reply has room and the one that waits has none.
+            let b = marked(99, 1);
+            let mut got = Vec::new();
+            for _ in 0..200 {
+                if acc.so_snd.space_unlocked() >= b.len() as i64 {
+                    break;
+                }
+                got.extend(recv_some(&one.c, 2048).unwrap_or_default());
+                for _ in 0..2 {
+                    pump(fx.lo);
+                }
+            }
+            assert!(acc.so_snd.space_unlocked() >= b.len() as i64 && !reply_fits(acc, need));
+
+            // Another nfsd, which had its request before the first reply waited, ends it now.
+            nfs_sndlock::<G>(&slp.ns_solock, None).expect("the send lock");
+            assert_eq!(send_in_order(slp, acc, packet(&b)), Ok(()));
+            nfs_sndunlock(&slp.ns_solock);
+            assert_eq!(slp.need(), need);
+
+            for _ in 0..200 {
+                while slp.flag() & SLP_DOREC != 0 || frame.cur.is_some() {
+                    assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
+                }
+                got.extend(recv(&one.c).unwrap_or_default());
+                pump(fx.lo);
+            }
+            assert_eq!(xids(&got[junk..]), [21, 99]);
+            assert_eq!((slp.need(), queued()), (0, 0));
+            nfsd_leave(&n);
+            one.end(&fx);
+            drop(l);
+            assert_eq!(sys_close(fx.user, lfd), Ok(()));
+        }
+
         #[test]
         fn a_reply_refused_for_room_keeps_its_place() {
             let fx = server();
@@ -2903,11 +2960,7 @@ mod tests {
             let mut frame = NfsdFrame::default();
             assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
             let b = marked(99, 1);
-            let mut m = m_gethdr(M_WAIT, MT_DATA).expect("an mbuf");
-            m.m_len().set(b.len() as u32);
-            m.m_pkthdr().len.set(b.len() as i32);
-            m.data_mut().expect("room").copy_from_slice(&b);
-            queue_reply(slp, m);
+            queue_reply(slp, packet(&b));
             slp.ns_since.fetch_sub(5, Ordering::Relaxed);
             let (need, held, since) = (slp.need(), queued(), slp.ns_since.load(Ordering::Relaxed));
 
