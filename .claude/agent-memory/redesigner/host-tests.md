@@ -772,3 +772,7 @@ metadata:
 - `register_upcall` is set once per glue for the process: a test of `TestGlue` cannot count on its own function. To see a state in the middle of a call, use `set_wakeup_hook` or `set_uiomove_hook`. (N9.PRE.5)
 - A test pump that hands a looped packet to the input must drop the sender's `ph.pf.inp` link as `if_input_local`'s `m_resethdr` does (`testnfs::pump_queue`): otherwise the packet finds the sender's pcb and its socket is never freed. (N9.PRE.5)
 - Two TCP ends that must both have data in flight need TF_NODELAY or a full segment: Nagle holds the second small write, and the exchange under test never happens. Assert the exact number of segments, not only that the pump ends. (N9.PRE.5)
+- `if_up` and any path that reaches a driver's `SIOCSIFADDR`, `arprequest` or `nd6_ns_output` borrows the net lock's proof again: in a test hold it detached (`netlock::lock()`, `lend_detached`, `unlock()`), never by `NETLOCK.write()`'s witness. (N9.0.3)
+- `nd6`'s test `sent()` takes a frame whose IPv6 next header is 0 or 58 for ND's or MLD's own: a data packet of zeros is not found there; give it 59. (N9.0.3)
+- A lookup test catches a missing key comparison only when its keys share a hash bucket: look up some forty absent keys. (N9.0.3)
+- `kassert!` is not evaluated without `diagnostic`: a mutant that only a KASSERT sees survives the plain build; run it with `--features diagnostic` before calling the test weak. (N9.0.3)
