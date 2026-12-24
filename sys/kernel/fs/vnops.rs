@@ -1506,6 +1506,70 @@ mod tests {
         core::mem::forget(fp);
     }
 
+    /// The same on a real file system, ffs, over blocks that are there already: the first is
+    /// copied, the copy of the second backs out. While the buffer comes in nothing is locked
+    /// and the file reads as the Deviations say, the second block zeros; made again, the write
+    /// is whole, and what it does not reach is as it was. An append past the end is undone, its
+    /// blocks given back, and made again.
+    #[test]
+    fn a_write_to_ffs_that_backs_out_is_made_again_whole() {
+        use crate::fs::ufs::ffs::testffs::{self, newfs, pattern};
+        let (_g, p, mp) = testffs::setup(newfs::Image::new(newfs::FFS2_1G).finish());
+        let vp = testffs::new_file(mp, p);
+        let _ = vop_unlock(vp);
+        let cred = Cred::real(p.ucred());
+        let bs = newfs::FFS2_1G.bsize as usize;
+        let mut old = pattern(3 * bs, 1);
+        let b = RdwrBuf::Kernel(&mut old);
+        vn_rdwr(UioRw::UIO_WRITE, vp, b, 0, IO_UNIT, cred, None, Some(p)).unwrap();
+        testffs::sync(&[vp]);
+        let read = move |n: usize| {
+            let mut out = std::vec![0u8; n];
+            let mut resid = 0;
+            let b = RdwrBuf::Kernel(&mut out);
+            let rw = UioRw::UIO_READ;
+            vn_rdwr(rw, vp, b, 0, 0, Cred::NOCRED, Some(&mut resid), None).unwrap();
+            out.truncate(n - resid);
+            out
+        };
+
+        let new = pattern(2 * bs + 100, 77);
+        hal::user::UserPtr::<u8>::new(UB)
+            .copyout_slice(&new)
+            .unwrap();
+        let (fp, _fd) = file_on(p, vp, FREAD | FWRITE);
+        let between = std::rc::Rc::new(core::cell::RefCell::new(std::vec::Vec::new()));
+        let seen = between.clone();
+        crate::fs::testfs::set_vmspace_hook(std::boxed::Box::new(move || {
+            assert_eq!(p.p_copyfault.get(), COPYFAULT_OFF);
+            seen.borrow_mut().push(read(4 * bs));
+        }));
+        let write = |append| {
+            crate::testutil::set_uiomove_busy(1, 1);
+            fp.f_flag.fetch_or(append as u32, Mem::Relaxed);
+            let mut iov = iovs([2 * bs + 100]);
+            let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
+            let r = VnodeFileOps.write(&fp, &mut uio, 0);
+            (r, uio.uio_resid, fp.offset())
+        };
+
+        assert_eq!(write(0), (Ok(()), 0, 2 * bs as Off + 100));
+        let mid = between.borrow_mut().pop().unwrap();
+        assert!(between.borrow().is_empty(), "backed out once");
+        assert_eq!(mid[..bs], new[..bs]);
+        assert!(mid[bs..2 * bs].iter().all(|&b| b == 0));
+        assert_eq!(mid[2 * bs..], old[2 * bs..]);
+        let whole = [&new[..], &old[2 * bs + 100..]].concat();
+        assert_eq!(read(4 * bs), whole);
+
+        assert_eq!(write(O_APPEND), (Ok(()), 0, 5 * bs as Off + 100));
+        assert_eq!(between.borrow_mut().pop().unwrap(), whole, "undone");
+        assert_eq!(read(6 * bs), [&whole[..], &new[..]].concat());
+
+        testffs::sync(&[vp]);
+        core::mem::forget(fp);
+    }
+
     /// The one end of a write whose pages are taken away each time: its process dies. Nothing
     /// was written, and no offset moved.
     #[test]
