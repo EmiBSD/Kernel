@@ -2529,6 +2529,29 @@ mod tests {
         }
     }
 
+    /// Which pages of a cluster stay is asked again of each cluster: a device that has written a
+    /// page since it failed is not one that fails everything, and one that says that it has no
+    /// room answers at once, whatever it said of the cluster before.
+    #[test]
+    fn a_bad_page_does_not_keep_the_next_cluster_from_the_file() {
+        let second = FLUSH_PPS + 1;
+        let first: Vec<usize> = (0..FLUSH_PPS).collect();
+        for (bad, e) in [(Vec::from([1]), Errno::EIO), (first, Errno::ENOSPC)] {
+            let (_g, vp) = setup((2 * FLUSH_PPS + 2) * PAGE_SIZE);
+            let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+            let pages = dirty_run(&uobj, 2 * FLUSH_PPS);
+            vp.refuse_pages(&bad, Errno::EIO);
+            vp.refuse_pages_too(&[second], e);
+            assert!(!msync(&uobj, 0));
+            let stay: Vec<usize> = bad.iter().copied().chain([second]).collect();
+            assert_eq!(dirty(&pages), stay, "{e:?}");
+            vp.refuse_pages(&[], e);
+            assert!(msync(&uobj, 0));
+            uobj.detach();
+            teardown();
+        }
+    }
+
     /// At the object's end a page that cannot be written is dropped, and only that one: those
     /// put together with it are written. Whoever waits for the end (an unmount) has it.
     #[test]

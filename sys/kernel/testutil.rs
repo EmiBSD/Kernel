@@ -752,7 +752,7 @@ pub struct MemVnode {
     /// How many writes it has been asked for, done or not.
     asked: std::sync::atomic::AtomicU32,
     /// The pages of the file that cannot be written, and what a write that comes to one answers.
-    unwritable: Mutex<(Vec<usize>, Errno)>,
+    unwritable: Mutex<Vec<(usize, Errno)>>,
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
@@ -806,7 +806,13 @@ impl MemVnode {
     /// Makes a write that comes to one of `pages` stop there and answer `e`, what comes before it
     /// written: `ENOSPC` for the holes of a file on a full file system.
     pub fn refuse_pages(&self, pages: &[usize], e: Errno) {
-        *lock_any(&self.unwritable) = (pages.to_vec(), e);
+        lock_any(&self.unwritable).clear();
+        self.refuse_pages_too(pages, e);
+    }
+
+    /// [`refuse_pages`](Self::refuse_pages) of more pages, with an error of their own.
+    pub fn refuse_pages_too(&self, pages: &[usize], e: Errno) {
+        lock_any(&self.unwritable).extend(pages.iter().map(|&i| (i, e)));
     }
 
     /// How many writes have been asked for since the last call.
@@ -1040,9 +1046,10 @@ impl VnodeOps for MemVnode {
         let ps = hal::arch::current::param::PAGE_SIZE;
         let stop = {
             let bad = lock_any(&self.unwritable);
-            let first = bad.0.iter().map(|i| i * ps);
-            let first = first.filter(|&b| b < off + buf.len() && off < b + ps).min();
-            first.map(|b| (b.saturating_sub(off), bad.1))
+            let first = bad.iter().map(|&(i, e)| (i * ps, e));
+            let first = first.filter(|&(b, _)| b < off + buf.len() && off < b + ps);
+            let first = first.min_by_key(|&(b, _)| b);
+            first.map(|(b, e)| (b.saturating_sub(off), e))
         };
         let buf = stop.map_or(buf, |(n, _)| &buf[..n]);
         let mut data = lock_any(&self.file);
@@ -1070,7 +1077,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         refuse: std::sync::atomic::AtomicU32::new(0),
         nwrites: std::sync::atomic::AtomicU32::new(0),
         asked: std::sync::atomic::AtomicU32::new(0),
-        unwritable: Mutex::new((Vec::new(), Errno::EIO)),
+        unwritable: Mutex::new(Vec::new()),
         last_read: Mutex::new(None),
         recycling: std::sync::atomic::AtomicBool::new(false),
         recycle_waits: std::sync::atomic::AtomicU32::new(0),

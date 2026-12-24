@@ -1452,6 +1452,32 @@ mod tests {
         assert_eq!(unwritten_pages(), 0);
     }
 
+    /// Past the bound too only a page whose write failed goes: one whose file another thread has
+    /// locked just then is nobody's loss, and is written later.
+    #[test]
+    fn a_page_whose_file_is_locked_is_kept_past_the_bound() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        UVMEXP.wiredmax.store(2, Ordering::Relaxed);
+        let (full, their, _) = dirty(2);
+        full.refuse_pages(&[0, 1], Errno::ENOSPC);
+        assert_eq!(gain(100, 0), freed(0));
+        UVMEXP.wiredmax.store(1, Ordering::Relaxed);
+        assert_eq!(unwritten_pages(), 2);
+
+        let (vp, obj, pages) = dirty(1);
+        vp.refuse_lock(1);
+        assert_eq!(gain(100, 0), freed(0));
+        assert_eq!((vp.refusals(), unwritten_pages()), (0, 2));
+        assert!(pages[0].has_owner());
+        assert_eq!(pages[0].flags() & DIRTY_BITS, PQ_ACTIVE);
+        deactivate(&obj, &pages);
+        assert_eq!(gain(100, 0), written(1));
+        assert!(is_new(vp, 0) && msync(&obj));
+        gone(vp, &obj);
+        gone(full, &their);
+    }
+
     /// The pages that were to be written with one there is no room for are written; and from then
     /// on that one is asked for alone, once a scan.
     #[test]
