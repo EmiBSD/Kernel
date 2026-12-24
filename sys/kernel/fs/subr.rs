@@ -111,6 +111,9 @@
 //! - Out-parameters are return values: `getnewvnode` and `vfs_rootmountalloc` return the
 //!   vnode or mount, `bdevvp`/`cdevvp` return `Option` (the C's NULL for `NODEV`),
 //!   `vfinddev` returns `Option`. `vrele` and `vrecycle` return `bool` (LZ's, kept).
+//! - `getnewvnode` cleans a free vnode of type `VBAD` that still has its node: the C takes the
+//!   type for the mark of a cleaned one, but an inode of type `S_IFMT` has it too, and goes on
+//!   in its hash with another file's vnode (docs/OPENBSD_BUGS.md, row 1073).
 //! - `vinvalbuf` panics if it finds dirty buffers with no thread to `VOP_FSYNC` them (the C
 //!   always has `curproc`; LZ's, kept).
 //! - `vprint` is compiled under feature `diagnostic` or `debug`, `printlockedvnodes` under
@@ -734,7 +737,8 @@ pub fn getnewvnode_id<G: ProcGlue>(
         vp.bufs.clr_bioflag(VBIOONFREELIST);
         drop(l);
 
-        if vp.vtype() != VBAD {
+        // Not cleaned yet, or an inode whose type on the disk is S_IFMT (row 1073).
+        if vp.vtype() != VBAD || vp.has_node() {
             G::with_curproc(|p| vgonel(vp, p));
         }
         #[cfg(feature = "diagnostic")]
