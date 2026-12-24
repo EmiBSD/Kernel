@@ -104,7 +104,7 @@ use super::ext2fs_extents::{Ext4ExtentPath, ext4_ext_find_extent};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
 use crate::fs::bio::{BCSTATS, biowait, brelse, has_bytes, incore};
-use crate::fs::buf::{B_DELWRI, B_DONE, B_READ, BufRef};
+use crate::fs::buf::{B_DELWRI, B_DONE, B_INVAL, B_READ, BufRef};
 use crate::fs::ufs::ufs::inode::{Indir, le32_at, u32_at, vtoi};
 use crate::fs::ufs::ufs::ufs_bmap::getlbns;
 use crate::fs::vnode::Vnode;
@@ -293,6 +293,7 @@ pub fn ext2fs_bmaparray<G: ProcGlue>(
         }
         // An indirect block that the disk's end cuts.
         if !has_bytes(&t, mp.iosize() as usize) {
+            t.buf().set(B_INVAL);
             brelse(t);
             return Err(Errno::EIO);
         }

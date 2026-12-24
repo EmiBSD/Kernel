@@ -1097,13 +1097,18 @@ pub mod crafted {
     use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
     use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE};
 
+    use hal::sync::sleep::INFSLP;
+
     use super::*;
     use crate::file::descrip::{sys_close, sys_read, sys_write};
+    use crate::fs::bio::{bread, brelse};
+    use crate::fs::subr::vinvalbuf;
     use crate::fs::syscalls::{
         sys_fsync, sys_getdents, sys_mkdir, sys_open, sys_readlink, sys_rename, sys_rmdir,
         sys_symlink, sys_sync, sys_truncate, sys_unlink,
     };
     use crate::fs::testfs::{UBUF, UBUF_LEN, up};
+    use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, vn_lock};
     use crate::time::clock::Timespec;
 
     /// The file system the disks are of.
@@ -1244,20 +1249,16 @@ pub mod crafted {
     }
 
     /// The disk mounted with the flags `flags`, used and unmounted by force; the mount's
-    /// error. With `cut` the disk ends there once it is mounted.
+    /// error. `mounted` runs once it is mounted.
     pub fn mount_and_use(
         kind: Kind,
         p: &'static Thread<TestGlue>,
         flags: i32,
         files: &[&[u8]],
-        cut: Option<usize>,
+        mounted: &dyn Fn(),
     ) -> Result<(), Errno> {
         let mp = (kind.mount)(p, flags)?;
-        if let Some(end) = cut {
-            let mut img = disk();
-            img.truncate(end);
-            set_disk(img);
-        }
+        mounted();
         let root = VFS_ROOT(mp).map(vput);
         if root.is_ok() {
             make_root(p, mp);
@@ -1286,6 +1287,11 @@ pub mod crafted {
         "freeing free",
         "ifree: range",
         "ffs_write: type 0",
+        #[cfg(feature = "diagnostic")]
+        "ffs_read: type 0",
+        // A read-only ext2fs whose `e2fs_icount` is below the inodes its directories name.
+        #[cfg(feature = "diagnostic")]
+        "ext2fs_dirbadentry",
     ];
 
     /// The [`CONTRADICTIONS`] of an inode's own numbers. The last is the C's wait for a free
@@ -1298,6 +1304,12 @@ pub mod crafted {
         "bad dir",
         "ffs_write: type",
         "ext2fs_write: type",
+        #[cfg(feature = "diagnostic")]
+        "ffs_read: type",
+        #[cfg(feature = "diagnostic")]
+        "ext2fs_read: type",
+        #[cfg(feature = "diagnostic")]
+        "ext2fs_dirbadentry",
         "curproc: no thread runs on this CPU",
     ];
 
@@ -1317,7 +1329,7 @@ pub mod crafted {
         {
             let (_g, p) = (kind.attach)(disk.to_vec());
             assert_eq!(
-                mount_and_use(kind, p, flags, files, None),
+                mount_and_use(kind, p, flags, files, &|| ()),
                 Ok(()),
                 "as it was"
             );
@@ -1334,11 +1346,17 @@ pub mod crafted {
                         let cut = e.bytes.is_empty().then_some(e.at);
                         if cut.is_some() {
                             set_disk(disk[..e.at].to_vec());
-                            let _ = mount_and_use(kind, p, flags, files, None);
+                            let _ = mount_and_use(kind, p, flags, files, &|| ());
                         }
                         img[e.at..e.at + e.bytes.len()].copy_from_slice(&e.bytes);
                         set_disk(img);
-                        let r = mount_and_use(kind, p, flags, files, cut);
+                        let r = mount_and_use(kind, p, flags, files, &|| {
+                            if let Some(end) = cut {
+                                let mut img = super::disk();
+                                img.truncate(end);
+                                set_disk(img);
+                            }
+                        });
                         at.lock().unwrap().1 += usize::from(r.is_err());
                     }
                     at.lock().unwrap().0 = edits.len() - 1;
@@ -1368,6 +1386,29 @@ pub mod crafted {
             edits.len()
         );
         refused
+    }
+
+    /// `disk` mounted and used after its blocks came to the cache in the size of a disk block,
+    /// as a `read(2)` of the device leaves them: some at a time, so that all of them stay.
+    pub fn use_beside_a_reader(kind: Kind, files: &[&[u8]], disk: &[u8]) {
+        let _clock = clock();
+        let (_g, p) = (kind.attach)(disk.to_vec());
+        for some in cuts(disk).chunks(16) {
+            set_disk(disk.to_vec());
+            let read = || {
+                let vp = devvp();
+                let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+                vinvalbuf(vp, V_SAVE, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
+                let _ = vop_unlock(vp);
+                for &at in some {
+                    let (t, r) = bread(&vp.bufs, (at / DEV_BSIZE) as Daddr, DEV_BSIZE as i32);
+                    assert_eq!((t.bytes().len(), r), (DEV_BSIZE, Ok(())));
+                    brelse(t);
+                }
+            };
+            let r = mount_and_use(kind, p, MNT_FORCE, files, &read);
+            assert_eq!(r, Ok(()), "{some:x?}");
+        }
     }
 
     /// Where `disk` is cut: before and after each disk block that holds something.

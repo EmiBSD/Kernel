@@ -607,6 +607,7 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
     }
     // An indirect block that the disk's end cuts.
     if !has_bytes(&t, bsize as usize) {
+        t.buf().set(B_INVAL);
         brelse(t);
         *countp = 0;
         return Err(Errno::EIO);

@@ -2282,6 +2282,15 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
+        for isz in [128, 256] {
+            let d = crafted::prepare(KIND, newfs::mkfs(isz));
+            crafted::use_beside_a_reader(KIND, &[], &d);
+        }
+    }
+
+    #[test]
     fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
         // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
         let d = newfs::image(false);
@@ -2295,15 +2304,14 @@ mod tests {
             mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
             r
         };
-        let mut refused = 0;
-        let cuts = crafted::cuts(&d);
-        for &at in &cuts {
+        // The last block it reads is the inode's.
+        let end = (ITABLE + 11 * EXT2_REV0_DINODE_SIZE / B + 1) * B;
+        for at in crafted::cuts(&d) {
             set_disk(d[..at].to_vec());
-            refused += usize::from(reload().is_err());
+            assert_eq!(reload().is_ok(), at >= end, "{at:#x} of {end:#x}");
             set_disk(d.clone());
             assert_eq!(reload(), Ok(()), "whole again, {at:#x}");
         }
-        assert!((1..cuts.len()).contains(&refused), "{refused}");
         vrele(vp);
         ext2fs_unmount(mp, 0, p).unwrap();
     }

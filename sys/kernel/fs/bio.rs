@@ -1123,8 +1123,12 @@ pub fn bread_at_least(
     t.buf().set(B_INVAL);
     brelse(t);
     let (t, error) = bread(vb, blkno, size);
-    let error = error.and_then(|()| if whole(&t) { Ok(()) } else { Err(Errno::EIO) });
-    (t, error)
+    if error.is_err() || whole(&t) {
+        return (t, error);
+    }
+    // Not left in the cache by the caller's brelse().
+    t.buf().set(B_INVAL);
+    (t, Err(Errno::EIO))
 }
 
 /// [`bread_whole`] with the error path of [`bread_or_release`].

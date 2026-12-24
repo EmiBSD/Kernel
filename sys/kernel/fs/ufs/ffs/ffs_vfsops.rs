@@ -2326,6 +2326,14 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
+        for &params in FORMATS {
+            crafted::use_beside_a_reader(KIND, FILES, &full(params));
+        }
+    }
+
+    #[test]
     fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
         // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
         const INO: u32 = 5;
@@ -2333,27 +2341,48 @@ mod tests {
             let d = full(params);
             let (_g, p) = attach(d.clone());
             let mp = mount(p, MNT_RDONLY).unwrap();
-            let vp = VFS_VGET(mp, INO.into()).unwrap();
-            let _ = vop_unlock(vp);
+            // The second is in the second group, past everything else that a reload reads.
+            let inos = [INO, params.ipg + INO];
+            let vps = inos.map(|ino| {
+                let vp = VFS_VGET(mp, ino.into()).unwrap();
+                let _ = vop_unlock(vp);
+                vp
+            });
+            let ump = vfstoufs(mp);
+            let fs = ump.um_fs();
+            let end =
+                |blkno: Daddr, n: i32| (blkno * i64::from(fs.fs_fsize()) + i64::from(n)) as usize;
+            let read = inos
+                .map(|ino| end(ino_to_fsba(fs, ino), fs.fs_bsize()))
+                .into_iter()
+                .max()
+                .unwrap()
+                .max(end(fs.fs_csaddr(), fs.fs_cssize()));
+            let group = end(cgtod(fs, 0), fs.fs_cgsize());
             let reload = || {
                 mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
                 let r = ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p);
                 mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
                 r
             };
-            let (mut refused, mut unknown) = (0, 0);
-            let cuts = crafted::cuts(&d);
-            for &at in &cuts {
+            for at in crafted::cuts(&d) {
                 set_disk(d[..at].to_vec());
-                refused += usize::from(reload().is_err());
-                unknown += usize::from(ffs_checkrange(mp, INO).is_err());
+                assert_eq!(reload().is_ok(), at >= read, "{at:#x} of {read:#x}");
+                // Which reads the inode's group on FFS2.
+                let known = !params.ufs2 || at >= group;
+                assert_eq!(
+                    ffs_checkrange(mp, INO).is_ok(),
+                    known,
+                    "{at:#x} of {group:#x}"
+                );
                 set_disk(d.clone());
                 assert_eq!(reload(), Ok(()), "whole again, {at:#x}");
                 assert_eq!(ffs_checkrange(mp, INO), Ok(()));
             }
-            assert!((1..cuts.len()).contains(&refused), "{refused}");
-            assert_eq!(unknown > 0, params.ufs2, "FFS1 reads no group for it");
-            vrele(vp);
+            for vp in vps {
+                vrele(vp);
+            }
+            drop(ump);
             ffs_unmount(mp, 0, p).unwrap();
         }
     }
