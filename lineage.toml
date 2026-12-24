@@ -26216,6 +26216,36 @@ lz = "sys/sys/mutex.rs::Mutex::new"
 native = ["RawMutex::new"]
 kind = "renamed"
 
+[[extra]]
+rust = "sys/hal/mem/memhost.rs"
+crate = "hal"
+reason = "hal runtime, written new: MemHost, what pool(9) and malloc(9) ask of the kernel (the page allocators of vm::km, the uptime, yield(), whether a get may wait)"
+
+[[module]]
+rust = "sys/hal/mem/poolcore.rs"
+crate = "hal"
+lz = ["sys/kern/subr_pool.rs", "sys/sys/pool.rs"]
+status = "redesigned"
+notes = "N9.2: pool(9)'s pages, items, limits and waits"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolWalkPr"
+native = []
+kind = "dropped"
+reason = "gone at N8.7: its one user, the nfs client's ddb printers, walk its own lists (kernel::fs::nfs::nfs_debug)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolWalkFn"
+native = []
+kind = "dropped"
+reason = "gone at N8.7: its one user, the nfs client's ddb printers, walk its own lists (kernel::fs::nfs::nfs_debug)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_walk"
+native = []
+kind = "dropped"
+reason = "gone at N8.7: its one user, the nfs client's ddb printers, walk its own lists (kernel::fs::nfs::nfs_debug)"
+
 [[module]]
 rust = "sys/hal/sync/percpu.rs"
 crate = "hal"
@@ -26226,7 +26256,7 @@ notes = "N2.3: PerCpu<T> and Counters<N>, percpu(9)'s behaviour by value; the le
 [[extra]]
 rust = "sys/hal/sync/sleep.rs"
 crate = "hal"
-reason = "hal runtime, written new: the Sleep bridge (sleep queues, tsleep/wakeup) and the sleep priorities; N3.5 S0: curproc_word and cold public (the map's busy owner, uvm_mapent_alloc's cold test); N3.5 S1: sched_pause (uvm_map_teardown's yield, a Sleep method); docs/ZERO_UNSAFE.md 0.1"
+reason = "hal runtime, written new: the Sleep bridge (sleep queues, tsleep/wakeup) and the sleep priorities; N3.5 S0: curproc_word and cold public (the map's busy owner, uvm_mapent_alloc's cold test); N3.5 S1: sched_pause (uvm_map_teardown's yield, a Sleep method); N9.2: assertwaitok, crate-private, for pool(9)'s waiting get; docs/ZERO_UNSAFE.md 0.1"
 
 [[module]]
 rust = "sys/hal/sync/spinlock.rs"

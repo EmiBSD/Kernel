@@ -56,6 +56,7 @@
 
 use crate::cons::Console;
 use crate::mem::malloc::Malloc;
+use crate::mem::memhost::MemHost;
 use crate::mem::pool::PoolBackend;
 use crate::prf::Printf;
 use crate::sync::once::OnceStatic;
@@ -116,6 +117,15 @@ bridge!(
     MALLOC: Malloc,
     register_malloc,
     malloc
+);
+
+bridge!(
+    /// Registers what `hal`'s own allocators ask of the kernel ([`crate::mem::memhost`]): the
+    /// page sources, the clock and `yield()`. Called once by the boot path, before the first
+    /// pool is made. Not a bridge to legacy code: the kernel implements it for good.
+    MEM_HOST: MemHost,
+    register_mem_host,
+    mem_host
 );
 
 bridge!(
