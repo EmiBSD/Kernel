@@ -759,6 +759,8 @@ pub struct MemVnode {
     asked: std::sync::atomic::AtomicU32,
     /// The pages of the file that cannot be written, and what a write that comes to one answers.
     unwritable: Mutex<Vec<(usize, Errno)>>,
+    /// Where a write is cut short ([`cut_writes`](Self::cut_writes)).
+    cut: std::sync::atomic::AtomicUsize,
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
@@ -819,6 +821,13 @@ impl MemVnode {
     /// [`refuse_pages`](Self::refuse_pages) of more pages, with an error of their own.
     pub fn refuse_pages_too(&self, pages: &[usize], e: Errno) {
         lock_any(&self.unwritable).extend(pages.iter().map(|&i| (i, e)));
+    }
+
+    /// Has a write that goes past the byte `end` of the file write what comes before it and say
+    /// so, and one that begins there or later answer `EFBIG`: the writer's `RLIMIT_FSIZE`
+    /// (`vn_fsizechk`).
+    pub fn cut_writes(&self, end: usize) {
+        self.cut.store(end, Ordering::Relaxed);
     }
 
     /// How many writes have been asked for since the last call.
@@ -1049,6 +1058,11 @@ impl VnodeOps for MemVnode {
             return Err(Errno::EIO);
         }
         let off = usize::try_from(off).unwrap_or(0);
+        let room = self.cut.load(Ordering::Relaxed).saturating_sub(off);
+        if room == 0 {
+            return Err(Errno::EFBIG);
+        }
+        let buf = &buf[..buf.len().min(room)];
         let ps = hal::arch::current::param::PAGE_SIZE;
         let stop = {
             let bad = lock_any(&self.unwritable);
@@ -1084,6 +1098,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         nwrites: std::sync::atomic::AtomicU32::new(0),
         asked: std::sync::atomic::AtomicU32::new(0),
         unwritable: Mutex::new(Vec::new()),
+        cut: std::sync::atomic::AtomicUsize::new(usize::MAX),
         last_read: Mutex::new(None),
         recycling: std::sync::atomic::AtomicBool::new(false),
         recycle_waits: std::sync::atomic::AtomicU32::new(0),

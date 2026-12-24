@@ -178,19 +178,33 @@
 //!   page daemon that is in the middle of its own puts when `umount -f` or revoke(2) gets there
 //!   goes on without the vnode's lock, beside the unmount's own writes to the same inode (row
 //!   1096 of docs/OPENBSD_BUGS.md). Here it finds the vnode being recycled, and waits for that.
+//! - A write that ends before all of it is written has failed. The C asks only whether anything
+//!   was, and takes the rest for clean: past the writer's `RLIMIT_FSIZE`, which cuts the write
+//!   of a cluster in the middle (`vn_fsizechk`), it is lost without a word (uvm_vnode.c:1255;
+//!   row 1097).
 //! - A page that could not be written stays dirty, and the flush says so: msync(2) answers
 //!   `EIO` (`uvm_map_clean`), an `MS_INVALIDATE` frees no such page, and the next flush, the
 //!   page daemon or the next sync(2) writes it when the file system can ([`uvm_vnp_sync`] keeps
 //!   the object on its list). The C takes every page of a put for clean whatever came of it,
 //!   and answers `TRUE`: the data is lost without a word (uvm_vnode.c:760-769, :796; row 1065
 //!   of docs/OPENBSD_BUGS.md). One page fails the put of its whole cluster, so the pages of one
-//!   that failed are written one by one. Only at the object's end ([`uvn_detach`] of one that
+//!   that failed are written one by one; the flush says that it failed though each of them is
+//!   written then, since NFS tells of a write that its server refused at the next one, whatever
+//!   that is of, and once. Only at the object's end ([`uvn_detach`] of one that
 //!   may not persist, [`uvm_vnp_terminate`]) is a page that cannot be written dropped, with the
 //!   C's message: nobody is left who could ask for it, and an unmount ends whatever the disk
 //!   answers.
+//!
+//!   "Written" is what `VOP_WRITE` answers, no more. A file system that leaves the block in the
+//!   buffer cache (ffs, but for an `IO_SYNC` write) or with its server (NFS) has answered by the
+//!   time that a disk or the server refuses it; the page is clean by then, and the error is told
+//!   on the console or at another write of the file, or by nobody, as in the C and as for
+//!   write(2).
 //! - The page daemon may drop a page that could not be written, when there are too many of
 //!   them (`vm::pdaemon`; row 1086); who has the file mapped is told by a `SIGBUS` or an `EIO`
-//!   ([`uvn_give_up`]). The C keeps them until the machine has no memory left.
+//!   ([`uvn_give_up`]). The C keeps them until the machine has no memory left. A mapping made
+//!   with `__MAP_NOFAULT` asked for no `SIGBUS`: it reads zeroes there from then on, as where its
+//!   file has ended.
 //! - A write that fails while the machine is going down answers so. The C's sleeps for ever
 //!   ("uvndead"), so that no process sees an error of a disk that is gone; but the thread that
 //!   writes then is the one that syncs the disks to reboot (uvm_vnode.c:1278-1284; row 1091). A
@@ -328,13 +342,17 @@ pub const LK_RETRY: i32 = 0x2000;
 const VM_PAGER_VNBUSY: i32 = 100;
 
 /// Not the C's: a put that failed for a reason of its own pages' (no room for their blocks on
-/// the file system, or in a quota or a limit), which says nothing of other pages.
+/// the file system, or in a quota), which says nothing of other pages.
 pub(super) const VM_PAGER_NOSPC: i32 = 101;
 
 /// Not the C's: a get with `PGO_NOWAIT` of a page that a process has to bring
 /// ([`VnodeOps::served_by_process`]). Asking again is of no use while the caller has what it
 /// may not wait with.
 pub(super) const VM_PAGER_SERVED: i32 = 102;
+
+/// Not the C's: a put that failed for a reason that is nobody's but the writer's, or that passes
+/// ([`is_the_writers`]): the same pages may be written by another thread, or later.
+const VM_PAGER_WRITER: i32 = 103;
 
 /// Not the C's, and never seen out of this file: the caller of the put has the vnode locked,
 /// and referenced ([`VnodeHold`], [`uvm_vnp_terminate`]).
@@ -1061,10 +1079,14 @@ pub fn uvn_flush(
 
         // the pages could not be written, and uvm_pager_put has let them go, dirty as they were.
         // one page fails its whole cluster, so the cluster's are tried again one by one; not when
-        // the device fails them all, which it may take its time to say. a page that fails alone
-        // stays dirty, for the next flush, and this one says so; only an object that is going
-        // has nowhere to keep it (below).
+        // the device fails them all, which it may take its time to say, unless this is their last
+        // chance. a page that fails alone stays dirty, for the next flush; only an object that is
+        // going has nowhere to keep it (below).
+        //
+        // this flush says so though each page is written in the end: the failure may be of a
+        // write before these, whose pages are clean by now, and it is told of once (NFS).
         if put_failed(result) {
+            retval = false;
             let tried = Voff::from(npages) * ps;
             let last = flags & PGO_LAST != 0;
             let split = npages > 1 && (result != VM_PAGER_ERROR || !failing || last);
@@ -1072,7 +1094,6 @@ pub fn uvn_flush(
                 alone = curoff + tried;
             } else {
                 failing = result == VM_PAGER_ERROR;
-                retval = false;
             }
             if split || !last {
                 drop(q);
@@ -1258,8 +1279,26 @@ impl VnodeHold {
 
 /// Whether a put's answer is that its pages could not be written (not that somebody was in the
 /// way, nor that they are past the end of the file, where there is nothing to write).
-pub(super) fn put_failed(result: i32) -> bool {
+fn put_failed(result: i32) -> bool {
+    cannot_write(result) || result == VM_PAGER_WRITER
+}
+
+/// [`put_failed`], and for a reason of the pages' or of where they go: nobody can write them.
+pub(super) fn cannot_write(result: i32) -> bool {
     matches!(result, VM_PAGER_ERROR | VM_PAGER_NOSPC)
+}
+
+/// Whether a write that answered `e` says nothing of its pages nor of the disk (or the server)
+/// that they go to: it was the writer's limit on the size of a file (`EFBIG`: a page is within
+/// its file, so no file system's own), a signal for him, or a lock that he has already; or there
+/// was no memory just then. What a server says of who may write (`EACCES`, `EPERM`) is not among
+/// them: the page daemon is refused for good, and while the memory is full nobody else writes.
+fn is_the_writers(e: Errno) -> bool {
+    use Errno::{EAGAIN, EDEADLK, EFBIG, EINTR, ENOBUFS, ENOMEM, ERESTART};
+    matches!(
+        e,
+        EFBIG | EINTR | ERESTART | EDEADLK | ENOMEM | ENOBUFS | EAGAIN
+    )
 }
 
 /// Not the C's: frees `pages` of `uvn`, dirty and not busy, which could not be written, and
@@ -1339,7 +1378,7 @@ pub fn uvn_put(
 
     // what is known of the pages now. of a cluster without room for some page nothing is, until
     // each has been tried.
-    if put_failed(retval) && (npages == 1 || retval == VM_PAGER_ERROR) {
+    if cannot_write(retval) && (npages == 1 || retval == VM_PAGER_ERROR) {
         for &slot in &pps[..npages as usize] {
             slot_page(slot, "uvn_put").writeback_failed();
         }
@@ -1716,6 +1755,9 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
         let result = result.and_then(|got| {
             if wanted != 0 && got == 0 {
                 Err(Errno::EIO) // XXX: error?
+            } else if got < wanted && rw == UioRw::Write {
+                // it ended at the writer's limit (`vn_fsizechk`), where the next one fails
+                Err(Errno::EFBIG)
             } else {
                 if got < PAGE_SIZE * npages && rw == UioRw::Read {
                     kva.as_slice_mut()[got..].fill(0);
@@ -1747,7 +1789,8 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
         }
         // whoever writes is told, also when the machine is going down: it may be the thread that
         // takes it down (`## Deviations`).
-        Err(Errno::ENOSPC | Errno::EDQUOT | Errno::EFBIG) if rw == UioRw::Write => VM_PAGER_NOSPC,
+        Err(Errno::ENOSPC | Errno::EDQUOT) if rw == UioRw::Write => VM_PAGER_NOSPC,
+        Err(e) if rw == UioRw::Write && is_the_writers(e) => VM_PAGER_WRITER,
         Err(_) if rw == UioRw::Write => VM_PAGER_ERROR,
         Err(_) => {
             if crate::base::reboot::rebooting() {
@@ -2579,6 +2622,50 @@ mod tests {
             uobj.detach();
             teardown();
         }
+    }
+
+    /// A put that fails is told of though each of its pages is written when it is tried again: the
+    /// failure may be of an earlier write, which NFS tells of at the next, and once. The next
+    /// flush has nothing to say.
+    #[test]
+    fn a_flush_tells_of_an_error_that_does_not_come_again() {
+        for e in [Errno::EIO, Errno::ENOSPC, Errno::EINTR] {
+            let (_g, vp) = setup(6 * PAGE_SIZE);
+            let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+            let pages = dirty_run(&uobj, 4);
+            vp.during_write(move || {
+                vp.refuse_pages(&[0], e);
+                vp.during_write(move || vp.refuse_pages(&[], e));
+            });
+            assert!(!msync(&uobj, 0), "{e:?}");
+            assert_eq!(dirty(&pages), [0; 0], "{e:?}");
+            assert!((0..4).all(|i| written(vp, i)));
+            assert!(msync(&uobj, 0), "{e:?}");
+            uobj.detach();
+            teardown();
+        }
+    }
+
+    /// Row 1097: a write that ends at the writer's limit on the size of a file (`RLIMIT_FSIZE`)
+    /// has not written the rest, which stays dirty, and the flush says so. The next writer may
+    /// have no limit.
+    #[test]
+    fn what_a_write_cut_short_leaves_out_stays_dirty() {
+        let (_g, vp) = setup(6 * PAGE_SIZE);
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let pages = dirty_run(&uobj, 4);
+        vp.cut_writes(2 * PAGE_SIZE + 2);
+        for _ in 0..2 {
+            assert!(!msync(&uobj, 0));
+            assert_eq!(dirty(&pages), [2, 3]);
+        }
+        assert!(written(vp, 0) && written(vp, 1) && !written(vp, 3));
+        assert_eq!(super::super::page::unwritten_pages(), 0);
+        vp.cut_writes(usize::MAX);
+        assert!(msync(&uobj, 0));
+        assert!((0..4).all(|i| written(vp, i)));
+        uobj.detach();
+        teardown();
     }
 
     /// The object's end is its pages' last chance: each of a cluster that failed is tried alone,
