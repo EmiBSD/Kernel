@@ -84,8 +84,8 @@
 //! ## Redesign
 //! - `struct pool` with one lock and a comment per field -> [`PoolCore`]: what never changes
 //!   after `pool_init` ([`Cfg`]), what the lock guards inside the lock ([`PoolState`]), and the
-//!   three words the C reads without it as atomics (`pr_maxpages`, the page count that picks a
-//!   colour, the count of who waits).
+//!   words the C reads without it as atomics (`pr_maxpages`, `pr_minpages`, `pr_nidle`, the
+//!   page count that picks a colour, the count of who waits).
 //! - `struct pool_lock_ops`, seven function pointers chosen by `PR_RWLOCK` -> [`Locked`], an
 //!   enumeration of the two locks: a `match`, no indirect call; "the lock is held" is the
 //!   guard's type instead of `pl_assert_locked`.
@@ -127,22 +127,26 @@ use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize
 
 use crate::arch::current::param::PAGE_SIZE;
 use crate::assert::{hal_panic, kassert};
-use crate::cpu::intr::IPL_HIGH;
+use crate::cpu::intr::{IPL_HIGH, IPL_VM, splraise};
 use crate::ds::list::{List, ListEntry};
 use crate::ds::pinlist::{PinEntry, PinList};
 use crate::ds::tree::{Tree, TreeEntry};
 use crate::mem::memhost::{PoolPages, mem_host};
 use crate::mem::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PageSource, source_page};
+use crate::mem::poolcache::{CacheList, PoolCache};
 use crate::random::{arc4random, arc4random_buf};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
 use crate::sync::once::OnceStatic;
 use crate::sync::rwlock::{Rwlocked, WriteGuard};
 use crate::sync::sleep::{PSWP, assertwaitok, wakeup_one};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::pool::KinfoPool;
+use sysdefs::base::pool::{KinfoPool, KinfoPoolCache, KinfoPoolCacheCpu};
 
 /// `POOL_WAIT_FREE`: a put frees an empty page over `pr_maxpages` that has been idle this long.
 const POOL_WAIT_FREE: u64 = 1_000_000_000;
+
+/// `POOL_WAIT_GC`: the GC gives back what has been idle this long.
+pub(super) const POOL_WAIT_GC: u64 = 8_000_000_000;
 
 /// `POOL_ALLOC_ALIGNED`: the bit of [`PageSource::sizes`] that says a page is aligned to its
 /// size.
@@ -343,7 +347,8 @@ fn hdr_at(at: usize) -> &'static PageHdr {
     unsafe { &*ptr::with_exposed_provenance::<PageHdr>(at) }
 }
 
-/// What a pool is, fixed when it is made.
+/// What a pool is, fixed when it is made, and the four words the C reads without the lock,
+/// each written under it but `maxpages`.
 struct Cfg {
     /// `pr_size`: the size of an item.
     size: usize,
@@ -361,10 +366,20 @@ struct Cfg {
     last_slot: usize,
     /// `pr_flags`: `PR_WAITOK`, `PR_RWLOCK`.
     flags: i32,
+    /// `pr_ipl`.
+    ipl: i32,
     /// `pr_wchan`: the name.
     wchan: &'static str,
     /// `pr_alloc`.
     source: &'static dyn PageSource,
+    /// `pr_maxpages`: the empty pages a pool keeps; written without the lock.
+    maxpages: AtomicU32,
+    /// `pr_minpages`: the low water, in pages; the GC's guess reads it.
+    minpages: AtomicU32,
+    /// `pr_nidle`: the pages on `empty`; the GC's guess reads it.
+    nidle: AtomicU32,
+    /// `pr_npagealloc`: the next page's colour comes from it.
+    npagealloc: AtomicU64,
 }
 
 /// What the pool's lock guards.
@@ -379,8 +394,10 @@ struct PoolState {
     curpage: Option<&'static PageHdr>,
     /// `pr_phtree`: the pages by address, when their headers are in `phpool`.
     tree: Tree<PhTree>,
-    /// `pr_nout`.
+    /// `pr_nout`: the items no page holds: out, or in the CPUs' caches.
     nout: u32,
+    /// The items the caches gave back to their pages: what the C leaves in `pr_nout`.
+    back: u32,
     /// `pr_hardlimit`.
     hardlimit: u32,
     /// `pr_nitems`.
@@ -389,20 +406,14 @@ struct PoolState {
     npages: u32,
     /// `pr_minitems`: the low water, in items.
     minitems: u32,
-    /// `pr_minpages`: the same in pages.
-    minpages: u32,
     /// `pr_hiwat`.
     hiwat: u32,
-    /// `pr_nidle`: the pages on `empty`.
-    nidle: u32,
     /// `pr_nget`.
     nget: u64,
     /// `pr_nput`.
     nput: u64,
     /// `pr_nfail`.
     nfail: u64,
-    /// `pr_npagealloc`.
-    npagealloc: u64,
     /// `pr_npagefree`.
     npagefree: u64,
 }
@@ -416,17 +427,15 @@ impl PoolState {
             curpage: None,
             tree: Tree::new(),
             nout: 0,
+            back: 0,
             hardlimit: u32::MAX,
             nitems: 0,
             npages: 0,
             minitems: 0,
-            minpages: 0,
             hiwat: 0,
-            nidle: 0,
             nget: 0,
             nput: 0,
             nfail: 0,
-            npagealloc: 0,
             npagefree: 0,
         }
     }
@@ -447,8 +456,11 @@ impl PoolState {
             self.tree.insert(ph);
         }
         self.nitems += cfg.itemsperpage;
-        self.nidle += 1;
-        self.npagealloc += 1;
+        cfg.idle(1);
+        cfg.npagealloc.store(
+            cfg.npagealloc.load(Ordering::Relaxed) + 1,
+            Ordering::Relaxed,
+        );
         self.npages += 1;
         self.hiwat = self.hiwat.max(self.npages);
     }
@@ -457,7 +469,7 @@ impl PoolState {
     fn p_remove(&mut self, cfg: &Cfg, ph: &'static PageHdr) {
         self.npagefree += 1;
         self.npages -= 1;
-        self.nidle -= 1;
+        cfg.idle(-1);
         self.nitems -= cfg.itemsperpage;
         if !cfg.inpage() {
             self.tree.remove(ph);
@@ -485,7 +497,7 @@ impl PoolState {
             // The page was empty; it stays curpage.
             self.empty.remove(ph);
             self.part.insert_tail(ph);
-            self.nidle -= 1;
+            cfg.idle(-1);
         }
         if missing == cfg.itemsperpage {
             // The page is full now: another one becomes curpage.
@@ -545,7 +557,7 @@ impl PoolState {
         }
         if missing == 1 {
             // The page is empty now.
-            self.nidle += 1;
+            cfg.idle(1);
             ph.timestamp
                 .store(mem_host().uptime_nsec(), Ordering::Relaxed);
             self.part.remove(ph);
@@ -579,6 +591,14 @@ impl<T> Locked<T> {
             Self::Rw(Rwlocked::new(wchan, value))
         } else {
             Self::Mtx(Mutexed::new(ipl, value))
+        }
+    }
+
+    /// `pl_enter_try`.
+    fn try_enter(&self) -> Option<Held<'_, T>> {
+        match self {
+            Self::Mtx(m) => m.try_lock().map(Held::Mtx),
+            Self::Rw(rw) => rw.try_write().map(Held::Rw),
         }
     }
 
@@ -640,10 +660,8 @@ pub(crate) struct PoolCore {
     cfg: Cfg,
     /// `pr_lock` with what it guards.
     state: Locked<PoolState>,
-    /// `pr_maxpages`: the empty pages a pool keeps; written without the lock, as the C's.
-    maxpages: AtomicU32,
-    /// `pr_npagealloc` as the next page's colour reads it, without the lock.
-    colour: AtomicU64,
+    /// `pr_cache` and its kin, from [`PoolCore::cache_init`] on.
+    cache: OnceStatic<PoolCache>,
     /// `pr_requests_lock`.
     waitq: Mutexed<WaitQueue>,
     /// `pr_requests`, of `waitq`.
@@ -708,6 +726,14 @@ impl Cfg {
     #[inline]
     fn inpage(&self) -> bool {
         self.phoffset != 0
+    }
+
+    /// `pr_nidle += by`, with the pool's lock held.
+    #[inline]
+    fn idle(&self, by: i32) {
+        let n = self.nidle.load(Ordering::Relaxed);
+        self.nidle
+            .store(n.wrapping_add_signed(by), Ordering::Relaxed);
     }
 }
 
@@ -793,12 +819,16 @@ impl PoolCore {
                 align,
                 last_slot: end - size,
                 flags,
+                ipl,
                 wchan,
                 source,
+                maxpages: AtomicU32::new(8),
+                minpages: AtomicU32::new(0),
+                nidle: AtomicU32::new(0),
+                npagealloc: AtomicU64::new(0),
             },
             state: Locked::new(ipl, flags, wchan, PoolState::new()),
-            maxpages: AtomicU32::new(8),
-            colour: AtomicU64::new(0),
+            cache: OnceStatic::new(),
             waitq: Mutexed::new(ipl, WaitQueue { requesting: 0 }),
             requests: PinList::new(),
             nwaiting: AtomicU32::new(0),
@@ -835,6 +865,12 @@ impl PoolCore {
         }
         kassert!(flags & (PR_WAITOK | PR_NOWAIT) != 0);
         kassert!(self.cfg.flags & PR_RWLOCK == 0 || flags & PR_WAITOK != 0);
+
+        if let Some(cache) = self.cache.get()
+            && let Some(item) = cache.get()
+        {
+            return Some(item);
+        }
 
         let mut held = self.state.enter();
         let st = &mut *held;
@@ -875,6 +911,11 @@ impl PoolCore {
     /// now: the caller does ([`PoolCore::yield_now`]) once it holds no lock.
     pub(crate) fn get_idle(&self, flags: i32) -> Option<(NonNull<u8>, bool)> {
         kassert!(flags & (PR_WAITOK | PR_NOWAIT) != 0);
+        if let Some(cache) = self.cache.get()
+            && let Some(item) = cache.get()
+        {
+            return Some((item, false));
+        }
         if self.cfg.flags & PR_RWLOCK != 0 {
             return None;
         }
@@ -924,19 +965,13 @@ impl PoolCore {
                 held.nout -= 1;
                 return (None, held);
             };
-            self.p_insert(&mut held, ph);
+            held.p_insert(&self.cfg, ph);
         }
         let Some(ph) = held.curpage else {
             hal_panic(format_args!("pool_do_get: {}: page empty", self.cfg.wchan))
         };
         let item = held.take(&self.cfg, ph);
         (Some(item), held)
-    }
-
-    /// `pool_p_insert`, with the count the next page's colour is made from.
-    fn p_insert(&self, held: &mut Held<'_, PoolState>, ph: &'static PageHdr) {
-        held.p_insert(&self.cfg, ph);
-        self.colour.store(held.npagealloc, Ordering::Relaxed);
     }
 
     /// The end of `pool_get`: sleeps until an item is given to this thread.
@@ -1047,6 +1082,13 @@ impl PoolCore {
     /// the blocks above sound, and why this is not seen outside `hal::mem`.
     #[inline]
     pub(crate) fn put(&self, item: NonNull<u8>) {
+        if let Some(cache) = self.cache.get()
+            && self.nwaiting.load(Ordering::Relaxed) == 0
+        {
+            cache.put(item);
+            return;
+        }
+
         let mut held = self.state.enter();
         let st = &mut *held;
         st.do_put(&self.cfg, item.as_ptr().addr());
@@ -1054,7 +1096,7 @@ impl PoolCore {
         st.nput += 1;
         // Is it time to free a page?
         let mut free = None;
-        if st.nidle > self.maxpages.load(Ordering::Relaxed)
+        if self.cfg.nidle.load(Ordering::Relaxed) > self.cfg.maxpages.load(Ordering::Relaxed)
             && let Some(ph) = st.empty.first()
             && idle_for(ph) > POOL_WAIT_FREE
         {
@@ -1088,7 +1130,7 @@ impl PoolCore {
         }
         let mut held = self.state.enter();
         while let Some(ph) = new.pop_head() {
-            self.p_insert(&mut held, ph);
+            held.p_insert(&self.cfg, ph);
         }
     }
 
@@ -1110,7 +1152,7 @@ impl PoolCore {
             return None;
         };
 
-        let nth = self.colour.load(Ordering::Relaxed) % u64::from(cfg.maxcolors);
+        let nth = cfg.npagealloc.load(Ordering::Relaxed) % u64::from(cfg.maxcolors);
         let cookie = random_word();
         let ph = PageHdr::mint(
             at.cast(),
@@ -1174,7 +1216,9 @@ impl PoolCore {
     pub(crate) fn set_lowat(&self, n: u32) {
         let mut held = self.state.enter();
         held.minitems = n;
-        held.minpages = n.div_ceil(self.cfg.itemsperpage);
+        self.cfg
+            .minpages
+            .store(n.div_ceil(self.cfg.itemsperpage), Ordering::Relaxed);
         let prime = n.saturating_sub(held.nitems);
         drop(held);
         if prime > 0 {
@@ -1184,7 +1228,8 @@ impl PoolCore {
 
     /// `pool_sethiwat`: the pool keeps empty pages for up to `n` items.
     pub(crate) fn set_hiwat(&self, n: u32) {
-        self.maxpages
+        self.cfg
+            .maxpages
             .store(n.div_ceil(self.cfg.itemsperpage), Ordering::Relaxed);
     }
 
@@ -1205,7 +1250,9 @@ impl PoolCore {
         let st = &mut *held;
         while let Some(ph) = st.empty.first() {
             // Our minimum page claim, and the low water: stop before going below either.
-            if st.npages <= st.minpages || st.nitems - self.cfg.itemsperpage < st.minitems {
+            if st.npages <= self.cfg.minpages.load(Ordering::Relaxed)
+                || st.nitems - self.cfg.itemsperpage < st.minitems
+            {
                 break;
             }
             st.p_remove(&self.cfg, ph);
@@ -1219,21 +1266,86 @@ impl PoolCore {
         any
     }
 
-    /// `pool_destroy`: the pool leaves the list and gives every page back; `panic(9)` while an
-    /// item is out. The record stays, since it is a `static`, with a limit of 0: a later get
-    /// finds the pool at its limit.
-    pub(crate) fn destroy(&'static self) {
-        let mut held = self.state.enter();
-        if held.nout != 0 {
-            hal_panic(format_args!(
-                "pool_destroy: pool busy: still out: {}",
-                held.nout
-            ));
+    /// `pool_cache_init`: from now on a get and a put go through a cache of the running CPU's,
+    /// which reaches the pool's lock once every [`PoolCache`] list. After
+    /// [`percpu_init`](crate::mem::poolcache::percpu_init); a
+    /// second call changes nothing.
+    pub(crate) fn cache_init(&self) {
+        if self.cache.get().is_some() {
+            return;
         }
-        held.hardlimit = 0;
-        held.minitems = 0;
-        held.minpages = 0;
+        let cfg = &self.cfg;
+        if cfg.flags & PR_RWLOCK != 0 {
+            hal_panic(format_args!("pool_cache_init: {}: PR_RWLOCK", cfg.wchan));
+        }
+        let _ = self.cache.set(PoolCache::new(cfg.wchan, cfg.size, cfg.ipl));
+    }
+
+    /// `pool_cache_list_put`: the items of a list of the caches go back to their pages. They
+    /// stop counting in `pr_nout`, which the C forgets (`docs/OPENBSD_BUGS.md`, 1110).
+    fn cache_list_put(&self, cache: &PoolCache, list: CacheList) {
+        let mut held = self.state.enter();
+        let mut n = 0;
+        for addr in cache.items_of(list) {
+            held.do_put(&self.cfg, addr);
+            n += 1;
+        }
+        held.nout -= n;
+        held.back = held.back.wrapping_add(n);
+    }
+
+    /// The half of `pool_cache_destroy` one CPU can do: what the running CPU's cache holds, and
+    /// the lists no CPU has, go back to the pages. Before a [`PoolCore::destroy`] every CPU
+    /// that used the pool calls it.
+    pub(crate) fn cache_flush(&self) {
+        if let Some(cache) = self.cache.get() {
+            for list in cache.take_cpu().into_iter().flatten() {
+                self.cache_list_put(cache, list);
+            }
+            while let Some(list) = cache.take_list() {
+                self.cache_list_put(cache, list);
+            }
+        }
+    }
+
+    /// `pool_gc_pages` for one pool: one list of the caches idle for `POOL_WAIT_GC` goes back,
+    /// then one empty page idle that long. No lock is waited for.
+    pub(super) fn gc(&self) {
+        if let Some(cache) = self.cache.get()
+            && let Some(list) = cache.gc()
+        {
+            self.cache_list_put(cache, list);
+        }
+
+        let cfg = &self.cfg;
+        let above = || cfg.nidle.load(Ordering::Relaxed) > cfg.minpages.load(Ordering::Relaxed);
+        // A guess, then a try.
+        if !above() {
+            return;
+        }
+        let Some(mut held) = self.state.try_enter() else {
+            return;
+        };
+        // Is it time to free a page?
+        let free = held
+            .empty
+            .first()
+            .filter(|ph| above() && idle_for(ph) > POOL_WAIT_GC);
+        if let Some(ph) = free {
+            held.p_remove(cfg, ph);
+        }
         drop(held);
+        if let Some(ph) = free {
+            self.p_free(ph);
+        }
+    }
+
+    /// `pool_destroy`: the pool leaves the list and gives every page back; `panic(9)` while an
+    /// item is out, or in the cache of a CPU that did not [`PoolCore::cache_flush`]. The record
+    /// stays, since it is a `static`, with a limit of 0: a later get finds the pool at its
+    /// limit.
+    pub(crate) fn destroy(&'static self) {
+        self.close();
 
         let mut pools = POOLS.write();
         pools.list.remove(self);
@@ -1246,9 +1358,28 @@ impl PoolCore {
         kassert!(held.part.is_empty());
     }
 
-    /// `pr_nout`: the items out.
+    /// The first half of [`PoolCore::destroy`]: `panic(9)` while the pool is in use, then no
+    /// more gets.
+    fn close(&self) {
+        self.cache_flush();
+        let mut held = self.state.enter();
+        if held.nout != 0 {
+            hal_panic(format_args!(
+                "pool_destroy: pool busy: still out: {}",
+                held.nout
+            ));
+        }
+        held.hardlimit = 0;
+        held.minitems = 0;
+        self.cfg.minpages.store(0, Ordering::Relaxed);
+    }
+
+    /// The items out, as `kern.pool` counts them (`kinfo_pool`'s `pr_nout`).
     pub(crate) fn nout(&self) -> u32 {
-        self.state.enter().nout
+        match self.cache.get() {
+            None => self.state.enter().nout,
+            Some(_) => self.info().pr_nout,
+        }
     }
 
     /// `pr_npages`.
@@ -1267,27 +1398,33 @@ impl PoolCore {
     }
 
     /// `sysctl_dopool`'s `struct kinfo_pool`.
-    fn info(&self) -> KinfoPool {
+    pub(super) fn info(&self) -> KinfoPool {
         let st = self.state.enter();
-        KinfoPool {
-            pr_size: self.cfg.size as u32,
-            pr_pgsize: self.cfg.pgsize as u32,
-            pr_itemsperpage: self.cfg.itemsperpage,
-            pr_minpages: st.minpages,
-            pr_maxpages: self.maxpages.load(Ordering::Relaxed),
+        let cfg = &self.cfg;
+        let mut pi = KinfoPool {
+            pr_size: cfg.size as u32,
+            pr_pgsize: cfg.pgsize as u32,
+            pr_itemsperpage: cfg.itemsperpage,
+            pr_minpages: cfg.minpages.load(Ordering::Relaxed),
+            pr_maxpages: cfg.maxpages.load(Ordering::Relaxed),
             pr_hardlimit: st.hardlimit,
             pr_npages: st.npages,
-            pr_nout: st.nout,
+            pr_nout: st.nout.wrapping_add(st.back),
             pr_nitems: st.nitems,
             pr_nget: st.nget,
             pr_nput: st.nput,
             pr_nfail: st.nfail,
-            pr_npagealloc: st.npagealloc,
+            pr_npagealloc: cfg.npagealloc.load(Ordering::Relaxed),
             pr_npagefree: st.npagefree,
             pr_hiwat: st.hiwat,
-            pr_nidle: u64::from(st.nidle),
+            pr_nidle: u64::from(cfg.nidle.load(Ordering::Relaxed)),
             ..KinfoPool::default()
+        };
+        drop(st);
+        if let Some(cache) = self.cache.get() {
+            cache.pool_info(&mut pi);
         }
+        pi
     }
 }
 
@@ -1299,7 +1436,7 @@ fn idle_for(ph: &PageHdr) -> u64 {
 }
 
 /// `arc4random_buf` of a word.
-fn random_word() -> usize {
+pub(super) fn random_word() -> usize {
     let mut w = [0; size_of::<usize>()];
     arc4random_buf(&mut w);
     usize::from_ne_bytes(w)
@@ -1325,6 +1462,29 @@ pub fn info(serial: u32) -> Option<KinfoPool> {
     by_serial(serial).map(PoolCore::info)
 }
 
+/// `kern.pool.cache.<serial>` (`pool_cache_info`): `None` for no such pool, `Some(None)` for one
+/// without caches.
+pub fn cache_info(serial: u32) -> Option<Option<KinfoPoolCache>> {
+    by_serial(serial).map(|p| p.cache.get().map(PoolCache::info))
+}
+
+/// `kern.pool.cache_cpus.<serial>` (`pool_cache_cpus_info`): each CPU's counters into `out`, as
+/// many as fit and there are; the answers as [`cache_info`]'s.
+pub fn cache_cpus(serial: u32, out: &mut [KinfoPoolCacheCpu]) -> Option<Option<()>> {
+    by_serial(serial).map(|p| p.cache.get().map(|c| c.cpus_info(out)))
+}
+
+/// `pool_gc_pages`'s walk: what every pool has held idle for `POOL_WAIT_GC` goes back, one list
+/// and one page of each at a time. Once a second, from the kernel's task.
+pub fn gc_sweep() {
+    let pools = POOLS.read();
+    // The C's: "go to splvm until all pools _setipl properly".
+    let _s = splraise(IPL_VM);
+    for p in &pools.list {
+        p.gc();
+    }
+}
+
 /// `pool_reclaim_all`: every pool gives back its empty pages.
 pub fn reclaim_all() {
     for p in &POOLS.read().list {
@@ -1335,25 +1495,48 @@ pub fn reclaim_all() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::boxed::Box;
     use std::collections::BTreeSet;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::vec::Vec;
     use std::{assert, assert_eq, assert_ne, vec};
 
     use super::*;
     use crate::cpu::intr::IPL_VM;
-    use crate::testutil::{HostPages, clock_advance, install, set_may_wait};
+    use crate::testutil::{HostPages, clock_advance, install, set_may_wait, yields};
 
     const SEC: u64 = 1_000_000_000;
 
     /// A pool over a source of its own that gives `pages` pages, not on the list of pools.
-    fn pool(size: usize, flags: i32, pages: usize) -> (&'static PoolCore, &'static HostPages) {
+    pub(in crate::mem) fn pool(
+        size: usize,
+        flags: i32,
+        pages: usize,
+    ) -> (&'static PoolCore, &'static HostPages) {
         install();
         let src: &'static HostPages = Box::leak(Box::new(HostPages::new(pages)));
         let p = PoolCore::new(size, 0, IPL_VM, flags, "test", Some(src));
         (Box::leak(Box::new(p)), src)
+    }
+
+    impl PoolCore {
+        /// The pool's caches.
+        pub(in crate::mem) fn cache(&self) -> Option<&PoolCache> {
+            self.cache.get()
+        }
+
+        /// How many wait for an item.
+        pub(in crate::mem) fn waiting(&self) -> u32 {
+            self.nwaiting.load(Ordering::Relaxed)
+        }
+
+        /// [`PoolCore::destroy`] of a pool that was never registered: every page is back.
+        pub(in crate::mem) fn destroy_unlisted(&self) {
+            self.close();
+            self.reclaim();
+            assert_eq!(self.npages(), 0);
+        }
     }
 
     /// `n` items, each filled with a byte of its own.
@@ -1736,9 +1919,42 @@ mod tests {
     fn a_double_put_is_seen_under_pool_debug() {
         let (p, _) = pool(48, 0, 100);
         let v = take(p, 2);
-        POOL_DEBUG.store(1, Ordering::Relaxed);
+        let _debug = debug(1);
         p.put(v[0]);
         p.put(v[0]);
+    }
+
+    /// `kern.pool_debug` at `to` until it is dropped, for one test at a time.
+    struct Debug(#[expect(dead_code, reason = "held for its drop")] MutexGuard<'static, ()>);
+
+    fn debug(to: i32) -> Debug {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        POOL_DEBUG.store(to, Ordering::Relaxed);
+        Debug(turn)
+    }
+
+    impl Drop for Debug {
+        fn drop(&mut self) {
+            POOL_DEBUG.store(0, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn pool_debug_2_makes_a_waiting_get_yield() {
+        let (p, _) = pool(48, 0, 100);
+        let before = yields();
+        let _debug = debug(2);
+        assert!(p.get(PR_NOWAIT).is_some());
+        assert_eq!(yields(), before);
+        assert!(p.get(PR_WAITOK).is_some());
+        assert_eq!(yields(), before + 1);
+        assert!(matches!(p.get_idle(PR_WAITOK), Some((_, true))));
+        assert_eq!(
+            yields(),
+            before + 1,
+            "get_idle leaves the yield to its caller"
+        );
     }
 
     #[test]

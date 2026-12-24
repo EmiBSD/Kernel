@@ -24,6 +24,7 @@ pub mod malloc;
 pub mod memhost;
 pub mod pool;
 // pool(9) itself (N9.2): the pages, the items and their lists behind the typed pools.
+pub(crate) mod poolcache;
 pub(crate) mod poolcore;
 // The byte view of frames mapped for I/O over the pmap (N3.4a): wherever the pmap is.
 #[cfg(any(
