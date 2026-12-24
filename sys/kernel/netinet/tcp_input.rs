@@ -167,6 +167,10 @@
 //!   data twelve times (8.5 minutes at least), where the C had taken it.
 //!   Nothing is sent when other sockets free the share: the reader's next read tells the peer,
 //!   or the peer's next probe finds the window open.
+//! - A segment cut at the end of the window loses its FIN in the header's copy too
+//!   ([`TcpInputState::clear_flags`]): the C clears it in `tiflags` alone, and the data's step
+//!   reads it again from the header, so the end of the file came with the bytes before it
+//!   missing (`docs/OPENBSD_BUGS.md`, 1066).
 //!
 //! ## Redesign
 //! - N6.6a3: these functions are the kernel's, over the kernel's control block
@@ -584,9 +588,7 @@ fn tcp_input_cut<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, s: &mut TcpInputState) {
     }
     tcpstat_inc(TcpstatCounters::TcpsRcvmemdrop);
     s.tlen = keep;
-    // The header's copy too: the FIN is read again from it with the data.
-    s.tiflags &= !(TH_PUSH | TH_FIN);
-    s.th.th_flags &= !(TH_PUSH | TH_FIN);
+    s.clear_flags(TH_PUSH | TH_FIN);
 }
 
 /// `tcp_input` (`pr_input`): a TCP segment from IP, its header at `*offp`. Without a softnet
@@ -1130,6 +1132,13 @@ impl TcpInputState {
             reuse: None,
             keep,
         })
+    }
+
+    /// Clears `flags` for good: in `tiflags` and in the header's copy, from which the data's step
+    /// and the reassembly queue read the FIN again.
+    fn clear_flags(&mut self, flags: u8) {
+        self.tiflags &= !flags;
+        self.th.th_flags &= !flags;
     }
 
     /// The segment, while it is held (every path that reads it after consuming it returns).
@@ -1753,7 +1762,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
                 let todrop = s.tlen.wrapping_sub(st.rcv_wnd as i32);
                 m_adj(s.seg(), -todrop);
                 s.tlen = st.rcv_wnd as i32;
-                s.tiflags &= !TH_FIN;
+                s.clear_flags(TH_PUSH | TH_FIN);
                 tcpstat_pkt(
                     TcpstatCounters::TcpsRcvpackafterwin,
                     TcpstatCounters::TcpsRcvbyteafterwin,
@@ -1905,7 +1914,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             }
             m_adj(s.seg(), -todrop);
             s.tlen -= todrop;
-            s.tiflags &= !(TH_PUSH | TH_FIN);
+            s.clear_flags(TH_PUSH | TH_FIN);
         }
 
         // If last ACK falls within this segment's sequence numbers, record its timestamp if
@@ -2436,7 +2445,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             tcp_setup_ack(&mut tp, s.tiflags, s.m.as_deref());
             let st = &mut *tp.st;
             st.rcv_nxt = st.rcv_nxt.wrapping_add(s.tlen as u32);
-            // The header's own FIN (`th->th_flags`, not the trimmed `tiflags`), as the C's.
+            // The header's own flags, which a trim clears too (`TcpInputState::clear_flags`).
             s.tiflags = s.th.th_flags & TH_FIN;
             tcpstat_pkt(
                 TcpstatCounters::TcpsRcvpack,
@@ -5753,6 +5762,76 @@ mod tests {
         );
         assert_eq!(received(&so), b"0123456789");
         assert_eq!(peek(&inp, |st| st.rcv_nxt), 5010);
+        testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn a_fin_past_the_window_waits_for_the_bytes_before_it() {
+        // docs/OPENBSD_BUGS.md, 1066: 14 bytes and the FIN into a window of ten, in sequence and
+        // through the reassembly queue (FIN_WAIT_2, whose data takes that way).
+        let (_g, _p) = testtcp::setup();
+        for (name, n, state, end) in [
+            (b"tif0", 131, TCPS_ESTABLISHED, TCPS_CLOSE_WAIT),
+            (b"tif1", 132, TCPS_FIN_WAIT_2, TCPS_TIME_WAIT),
+        ] {
+            let (so, inp, _d) = estab(name, n);
+            crate::net::socket::soreserve(&so, 16384, 10).expect("a ten-byte buffer");
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = 5000;
+                tp.st.t_state = state;
+                ((), None)
+            });
+            let bytes = b"0123456789abcd";
+            let seg = |at: usize| {
+                let th = peer_th(TH_ACK | TH_PUSH | TH_FIN, 5000 + at as u32, 1000, 65535);
+                deliver(from_peer(n, th, &[], &bytes[at..]));
+                peek(&inp, |st| (st.rcv_nxt, st.t_state))
+            };
+            assert_eq!(seg(0), (5010, state), "the end is not here yet");
+            assert!(!so.so_rcv.has_state(SS_CANTRCVMORE));
+            assert_eq!(received(&so), bytes[..10]);
+            so.so_rcv.lock().sbdrop(10);
+            assert_eq!(seg(10), (5015, end), "sent again: the rest and the end");
+            assert!(so.so_rcv.has_state(SS_CANTRCVMORE));
+            assert_eq!(received(&so), bytes[10..]);
+            testtcp::close(so, inp);
+        }
+    }
+
+    #[test]
+    fn a_fin_with_a_syn_ack_past_the_window_waits_too() {
+        // The other trim of docs/OPENBSD_BUGS.md, 1066: a SYN-ACK that brings data.
+        let (_g, _p) = testtcp::setup();
+        let n = 133;
+        let (so, inp, _d) = estab(b"tif2", n);
+        crate::net::socket::soreserve(&so, 16384, 10).expect("a ten-byte buffer");
+        testtcp::with_tp(&inp, |tp| {
+            let st = &mut *tp.st;
+            st.t_state = TCPS_SYN_SENT;
+            st.snd_una = 1000;
+            st.snd_nxt = 1001;
+            st.snd_max = 1001;
+            st.irs = 0;
+            st.rcv_nxt = 0;
+            st.rcv_adv = 0;
+            st.rcv_up = 0;
+            ((), None)
+        });
+        let th = peer_th(TH_SYN | TH_ACK | TH_FIN, 7000, 1001, 16384);
+        deliver(from_peer(n, th, &[], b"0123456789abcd"));
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_state)),
+            (7011, TCPS_ESTABLISHED)
+        );
+        assert_eq!(received(&so), b"0123456789");
+        so.so_rcv.lock().sbdrop(10);
+        let th = peer_th(TH_ACK | TH_FIN, 7011, 1001, 16384);
+        deliver(from_peer(n, th, &[], b"abcd"));
+        assert_eq!(
+            peek(&inp, |st| (st.rcv_nxt, st.t_state)),
+            (7016, TCPS_CLOSE_WAIT)
+        );
+        assert_eq!(received(&so), b"abcd");
         testtcp::close(so, inp);
     }
 
