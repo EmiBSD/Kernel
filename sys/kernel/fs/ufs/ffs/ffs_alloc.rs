@@ -1805,6 +1805,11 @@ mod tests {
         let mut t = ffs_cgread(fs, &rip, 0).unwrap();
         assert_eq!(CgView::new(t.data()).cg_initediblk(), 2 * inopb);
         brelse(t);
+        // Somebody read the device there, a disk block at a time.
+        let at = fsbtodb(fs, ino_to_fsba(fs, 64));
+        let (t, r) = crate::fs::bio::bread(&rip.i_devvp().bufs, at, 512);
+        assert_eq!((t.bytes().len(), r), (512, Ok(())));
+        brelse(t);
         assert_eq!(ffs_nodealloccg(&rip, 0, 100, IFREG as i32), 100);
         let mut t = ffs_cgread(fs, &rip, 0).unwrap();
         assert_eq!(CgView::new(t.data()).cg_initediblk(), 3 * inopb);

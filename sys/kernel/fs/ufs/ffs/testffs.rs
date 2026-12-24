@@ -1100,7 +1100,7 @@ pub mod crafted {
     use hal::sync::sleep::INFSLP;
 
     use super::*;
-    use crate::file::descrip::{sys_close, sys_read, sys_write};
+    use crate::file::descrip::{sys_close, sys_pread, sys_pwrite, sys_read, sys_write};
     use crate::fs::bio::{bread, brelse};
     use crate::fs::subr::vinvalbuf;
     use crate::fs::syscalls::{
@@ -1168,6 +1168,9 @@ pub mod crafted {
         sys_mkdir(p, up(0, b"/dir"), 0o755).unwrap();
         write(p, b"/dir/old", 100).unwrap();
         write(p, b"/old", 60_000).unwrap();
+        for at in FAR {
+            write_at(p, b"/old", at, 700).unwrap();
+        }
         sys_sync(p).unwrap();
         unmount_root(p, mp);
         disk()
@@ -1182,6 +1185,27 @@ pub mod crafted {
             }
         }
         sys_close(p, fd)
+    }
+
+    /// Where `/old` has a piece behind one indirect block and one behind two, whatever the
+    /// size of the blocks.
+    const FAR: [i64; 2] = [250_000, 90_000_000];
+
+    /// `len` bytes written at `at` of the file at `name`.
+    fn write_at(p: &Thread<TestGlue>, name: &[u8], at: i64, len: usize) -> Result<(), Errno> {
+        let fd = sys_open(p, up(0, name), O_RDWR, 0)?;
+        let r = sys_pwrite(p, fd, UBUF, len, at).map(|_| ());
+        let _ = sys_fsync(p, fd);
+        let _ = sys_close(p, fd);
+        r
+    }
+
+    /// `len` bytes read at `at` of the file at `name`.
+    fn read_at(p: &Thread<TestGlue>, name: &[u8], at: i64, len: usize) -> Result<(), Errno> {
+        let fd = sys_open(p, up(0, name), O_RDONLY, 0)?;
+        let r = sys_pread(p, fd, UBUF, len, at).map(|_| ());
+        let _ = sys_close(p, fd);
+        r
     }
 
     /// At most 64 buffers of the directory at `name`.
@@ -1229,6 +1253,12 @@ pub mod crafted {
         let _ = write(p, b"/new", 20_000);
         let _ = write(p, b"/dir/new", 700);
         let _ = write(p, b"/old", 3000);
+        for at in FAR {
+            // Some of a block that is there, and one that is not.
+            let _ = write_at(p, b"/old", at + 100, 100);
+            let _ = write_at(p, b"/old", at + 65_536, 100);
+            let _ = read_at(p, b"/old", at, 700);
+        }
         for n in LINKS {
             let _ = sys_symlink(p, up(0, "y".repeat(n).as_bytes()), up(1, b"/dir/link"));
             let _ = sys_readlink(p, up(0, b"/dir/link"), UBUF, 256);
@@ -1388,26 +1418,46 @@ pub mod crafted {
         refused
     }
 
+    /// The disk blocks at the bytes `some` of the mounted device, and nothing else of it, come
+    /// to the cache one at a time, as a `read(2)` of the device leaves them.
+    pub fn read_device(some: &[usize]) {
+        let vp = devvp();
+        let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+        TestGlue::with_curproc(|p| vinvalbuf(vp, V_SAVE, Cred::NOCRED, p, 0, INFSLP)).unwrap();
+        let _ = vop_unlock(vp);
+        for &at in some {
+            let (t, r) = bread(&vp.bufs, (at / DEV_BSIZE) as Daddr, DEV_BSIZE as i32);
+            assert_eq!((t.bytes().len(), r), (DEV_BSIZE, Ok(())));
+            brelse(t);
+        }
+    }
+
     /// `disk` mounted and used after its blocks came to the cache in the size of a disk block,
-    /// as a `read(2)` of the device leaves them: some at a time, so that all of them stay.
+    /// as a `read(2)` of the device leaves them: some at a time, so that all of them stay. The
+    /// disk is as the same uses leave it with nobody beside them.
     pub fn use_beside_a_reader(kind: Kind, files: &[&[u8]], disk: &[u8]) {
         let _clock = clock();
         let (_g, p) = (kind.attach)(disk.to_vec());
+        // What the uses leave with nobody beside them; some words (the generation numbers)
+        // are random.
+        let alone = [(); 2].map(|()| {
+            set_disk(disk.to_vec());
+            assert_eq!(mount_and_use(kind, p, MNT_FORCE, files, &|| ()), Ok(()));
+            super::disk()
+        });
+        let same = |d: &[u8]| {
+            let (a, b) = (alone[0].chunks(4), alone[1].chunks(4));
+            let bad = a
+                .zip(b)
+                .zip(d.chunks(4))
+                .position(|((a, b), d)| a == b && a != d);
+            bad.map(|i| std::format!("{:#x}", 4 * i))
+        };
         for some in cuts(disk).chunks(16) {
             set_disk(disk.to_vec());
-            let read = || {
-                let vp = devvp();
-                let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
-                vinvalbuf(vp, V_SAVE, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
-                let _ = vop_unlock(vp);
-                for &at in some {
-                    let (t, r) = bread(&vp.bufs, (at / DEV_BSIZE) as Daddr, DEV_BSIZE as i32);
-                    assert_eq!((t.bytes().len(), r), (DEV_BSIZE, Ok(())));
-                    brelse(t);
-                }
-            };
-            let r = mount_and_use(kind, p, MNT_FORCE, files, &read);
+            let r = mount_and_use(kind, p, MNT_FORCE, files, &|| read_device(some));
             assert_eq!(r, Ok(()), "{some:x?}");
+            assert_eq!(same(&super::disk()), None, "{some:x?}");
         }
     }
 

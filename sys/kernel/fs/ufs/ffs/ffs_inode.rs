@@ -610,7 +610,7 @@ mod tests {
     use super::super::ffs_balloc::ffs_balloc;
     use super::super::fs::{Superblock, fragroundup};
     use super::super::testffs::newfs::{FFS1_1G, FFS2_1G, Image, Params, check_with, super_block};
-    use super::super::testffs::{disk, new_file, pattern, setup, sync};
+    use super::super::testffs::{crafted, disk, new_file, pattern, setup, sync};
     use super::*;
     use crate::fs::subr::vput;
     use crate::fs::testfs::TestGlue;
@@ -899,6 +899,25 @@ mod tests {
         vp.set_vtype(crate::fs::vnode::VREG);
         drop(ip);
         vput(vp);
+    }
+
+    #[test]
+    fn an_inode_is_written_in_its_whole_block() {
+        // docs/OPENBSD_BUGS.md, 1046: the block came to the cache a disk block at a time.
+        for &p in FORMATS {
+            let (_g, th, mp) = setup(Image::new(p).finish());
+            let vp = new_file(mp, th);
+            let ip = vtoi(vp);
+            let fs = ip.i_fs();
+            let at = fsbtodb(fs, ino_to_fsba(fs, ip.i_number)) as usize * 512;
+            crafted::read_device(&[at]);
+            ip.dip_set_size(1234);
+            ip.set_flag(IN_CHANGE | IN_UPDATE);
+            assert_eq!(ffs_update(&ip, 1), Ok(()));
+            assert_eq!(on_disk(&ip), (1234, IFREG as u16 | 0o644, 1, 0));
+            drop(ip);
+            vput(vp);
+        }
     }
 }
 /* </TESTS> */
