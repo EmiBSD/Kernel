@@ -760,3 +760,5 @@ metadata:
 - A host test that never ran past its first failing check has unrun checks behind it: when `check_all` panics, `check_busy` and `check_mount_point` have not been seen green, so say so and run again before the commit (hardening R).
 - The host pmap never says a page is modified: a test of msync(2) or a flush has to `clear_bits(PG_CLEAN)` itself, or the flush finds nothing to write and never asks for the vnode.
 - A smoke that wants two processes to deadlock must prove it crossed them: count and print it. `mmapstress vnlock` ran 1,000 rounds that never met, because msync(2) of a dirty mapping waited for the other's file before the process had its own; a start in step and a third file kept locked by another process (O_SYNC writes) make them meet at once.
+- A test that must see garbage needs it on the disk: truncate the file and write it again with another seed, so that a hole or a new block gets blocks with an earlier round's bytes; patterns without a zero byte tell zeros from data (`fs::vnops`'s `writes_that_back_out`).
+- The copy double's `set_uiomove_busy` works on `uiomove`, not on `uiomove_window` (tmpfs).
