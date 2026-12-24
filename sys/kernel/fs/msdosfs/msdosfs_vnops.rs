@@ -92,7 +92,7 @@
 //! - `pool_put(&namei_pool, cnp->cn_pnbuf)` is the UFS layer's `pnbuf_free`; credentials the
 //!   C dereferences (`cred->cr_uid`) go through its `ucred`, which panics on
 //!   `NOCRED`/`FSCRED` where the C would follow a bad pointer.
-//! - `getblk(..., 0, INFSLP)` "never fails" in C; here it is `bio::getblk_wait`, which
+//! - `getblk(..., 0, INFSLP)` "never fails" in C; here it is `bio::getblk_whole`, which
 //!   repeats the call until it yields the buffer.
 //! - The `goto`s of `msdosfs_create`, `msdosfs_write`, `msdosfs_mkdir`, `msdosfs_rmdir` and
 //!   `msdosfs_readdir` are labeled blocks; `msdosfs_rename`'s `abortit` is the UFS layer's
@@ -146,6 +146,9 @@
 //!   A copy that fails by itself (`EFAULT`) leaves the C's zeros. In a buffer that had data
 //!   they start where the iovec that failed does; the C may leave the first pages of that one
 //!   copied before them.
+//! - A cluster that the device's end cuts (docs/OPENBSD_BUGS.md, row 1076) is read up to there
+//!   (`bio::valid_len`), and a directory's, or one that a write changes in part, is `EIO`
+//!   (`bio::bread_whole`); the C takes the whole of it, whatever the buffer's memory held.
 //!
 //! ## Redesign
 //! - N5.7c2: LZ's functions over `bsd`'s `struct vop_*_args` and its `Vops` static
@@ -212,7 +215,8 @@ use crate::file::event::{
 use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{
-    bawrite, bdwrite, biodone, bread, bread_cluster, brelse, bwrite, getblk_wait,
+    bawrite, bdwrite, biodone, bread, bread_cluster, bread_whole, brelse, bwrite, getblk_whole,
+    valid_len,
 };
 use crate::fs::buf::{B_DELWRI, B_DONE, B_INVAL};
 use crate::fs::cache::cache_purge;
@@ -760,13 +764,15 @@ pub fn msdosfs_read<G: ProcGlue>(vp: &'static Vnode<G>, uio: &mut Uio<'_, G>) ->
             // convert cluster # to block #
             let mut bn: Daddr = 0;
             pcbmap(&dep, cn, Some(&mut bn), None, Some(&mut size))?;
-            bread(&pmp.pm_devvp.bufs, bn, size)
+            bread_whole(&pmp.pm_devvp.bufs, bn, size)
         } else if de_cn2off(pmp, cn.wrapping_add(1)) >= dep.de_FileSize.get() {
             bread(&vp.bufs, Daddr::from(cn), size)
         } else {
             bread_cluster(&vp.bufs, Daddr::from(cn), size)
         };
-        n = n.min(bpcluster.wrapping_sub(bp.buf().resid() as u32));
+        // What there is past the offset, where the device's end cuts the cluster too
+        // (docs/OPENBSD_BUGS.md, row 1076).
+        n = n.min((valid_len(&bp) as u32).saturating_sub(on));
         if let Err(e) = r {
             brelse(bp);
             return Err(e);
@@ -883,7 +889,7 @@ pub fn msdosfs_write<G: ProcGlue>(
                 {
                     // If either the whole cluster gets written, or we write the cluster from
                     // its start beyond EOF, then no need to read data from disk.
-                    let mut bp = getblk_wait(&thisvp.bufs, Daddr::from(cn), bpcluster as i32);
+                    let mut bp = getblk_whole(&thisvp.bufs, Daddr::from(cn), bpcluster as i32);
                     // The C clears it here, whatever it holds: what a copy that backs out must
                     // keep (`## Deviations`) is left until the copy is done.
                     let valid = bp.buf().isset(B_DONE | B_DELWRI);
@@ -911,7 +917,7 @@ pub fn msdosfs_write<G: ProcGlue>(
                     bp
                 } else {
                     // The block we need to write into exists, so read it in.
-                    let (bp, r) = bread(&thisvp.bufs, Daddr::from(cn), bpcluster as i32);
+                    let (bp, r) = bread_whole(&thisvp.bufs, Daddr::from(cn), bpcluster as i32);
                     error = r;
                     if error.is_err() {
                         brelse(bp);
@@ -1447,7 +1453,7 @@ fn rename_entries<G: ProcGlue>(
             ));
         }
         let bn = cntobn(pmp, cn);
-        let (mut bp, r) = bread(&pmp.pm_devvp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32);
+        let (mut bp, r) = bread_whole(&pmp.pm_devvp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32);
         if let Err(e) = r {
             brelse(bp);
             return Err(e);
@@ -1511,7 +1517,7 @@ pub fn msdosfs_mkdir<G: ProcGlue>(
             // were a crash.
             let bn = cntobn(pmp, newcluster);
             // always succeeds
-            let mut bp = getblk_wait(&pmp.pm_devvp.bufs, Daddr::from(bn), bpcluster as i32);
+            let mut bp = getblk_whole(&pmp.pm_devvp.bufs, Daddr::from(bn), bpcluster as i32);
             bp.data()[..bpcluster as usize].fill(0);
             let dotdot = Direntry::SIZE;
             let mut ents = DOSDIRTEMPLATE;
@@ -1748,12 +1754,14 @@ pub fn msdosfs_readdir<G: ProcGlue>(
             if error.is_err() {
                 break;
             }
-            let (bp, r) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+            let (bp, r) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
             if let Err(e) = r {
                 brelse(bp);
                 return Err(e);
             }
-            n = i64::from((n as u32).min((blsize as u32).wrapping_sub(bp.buf().resid() as u32)));
+            // The whole block is there: the C takes b_resid off n, and with all of it does not
+            // leave this loop (docs/OPENBSD_BUGS.md, row 1076).
+            n = i64::from((n as u32).min(blsize as u32));
 
             // Convert from dos directory entries to fs-independent directory entries. The
             // end of the walk: `Some(result)` leaves the function's body (`goto out`).

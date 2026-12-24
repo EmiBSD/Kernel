@@ -127,6 +127,8 @@
 //!   parent is made again ([`lookup_settled`]); the C goes on with the parent it read (row 1060).
 //!   Nor has a directory with no name left a parent (`ENOENT`): the C finds it by the entries that
 //!   one replaced by a rename keeps until its last user is gone.
+//! - A block of a directory that the device's end cuts is `EIO` (`bio::bread_whole`,
+//!   docs/OPENBSD_BUGS.md, row 1076); the C reads what the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's lent buffers and its `unsafe fn bdata` view of `b_data` (ten `unsafe`) -> `fs::bio`'s
@@ -150,7 +152,7 @@ use sysdefs::fs::mount::{MSDOSFSMNT_NOWIN95, MSDOSFSMNT_SHORTNAME};
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::fs::bio::{bread, brelse, bwrite};
+use crate::fs::bio::{bread_whole, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
 use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
@@ -535,7 +537,7 @@ fn msdosfs_lookup_search<G: ProcGlue>(
             Err(Errno::E2BIG) => break,
             Err(error) => return Err(error),
         }
-        let (bp, error) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+        let (bp, error) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
         if let Err(error) = error {
             brelse(bp);
             return Err(error);
@@ -729,7 +731,7 @@ pub fn createde<G: ProcGlue>(
     if dirclust != MSDOSFSROOT {
         diroffset &= pmp.pm_crbomask;
     }
-    let (mut bp, error) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+    let (mut bp, error) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
     if let Err(error) = error {
         brelse(bp);
         return Err(error);
@@ -764,7 +766,7 @@ pub fn createde<G: ProcGlue>(
                     Some(&mut blsize),
                 )?;
 
-                let (b, error) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+                let (b, error) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
                 if let Err(error) = error {
                     brelse(b);
                     return Err(error);
@@ -834,7 +836,7 @@ pub fn dosdirempty<G: ProcGlue>(dep: &Denode<G>) -> bool {
             Err(Errno::E2BIG) => return true, // it's empty
             Err(_) => return false,
         }
-        let (bp, error) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+        let (bp, error) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
         if error.is_err() {
             brelse(bp);
             return false;
@@ -917,7 +919,7 @@ pub fn doscheckpath<G: ProcGlue>(source: &Denode<G>, target: DenodeRef<G>) -> Re
                 break 'out Err(Errno::ENOTDIR);
             }
             let scn = d.de_StartCluster.get();
-            let (b, error) = bread(
+            let (b, error) = bread_whole(
                 &pmp.pm_devvp.bufs,
                 Daddr::from(cntobn(&pmp, scn)),
                 pmp.pm_bpcluster as i32,
@@ -1017,7 +1019,7 @@ pub fn readep<G: ProcGlue>(
         return Err(Errno::EIO);
     }
     let bn = detobn(pmp, dirclust, diroffset);
-    let (bp, error) = bread(&pmp.pm_devvp.bufs, Daddr::from(bn), blsize as i32);
+    let (bp, error) = bread_whole(&pmp.pm_devvp.bufs, Daddr::from(bn), blsize as i32);
     if let Err(error) = error {
         brelse(bp);
         return Err(error);
@@ -1060,7 +1062,7 @@ pub fn removede<G: ProcGlue>(pdep: &Denode<G>, dep: &Denode<G>) -> Result<(), Er
             None,
             Some(&mut blsize),
         )?;
-        let (mut bp, error) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+        let (mut bp, error) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
         if let Err(error) = error {
             brelse(bp);
             return Err(error);
@@ -1128,7 +1130,7 @@ pub fn uniqdosname<G: ProcGlue>(
                 Err(Errno::E2BIG) => return Ok(()), // EOF reached and not found
                 Err(error) => return Err(error),
             }
-            let (bp, error) = bread(&pmp.pm_devvp.bufs, bn, blsize);
+            let (bp, error) = bread_whole(&pmp.pm_devvp.bufs, bn, blsize);
             if let Err(error) = error {
                 brelse(bp);
                 return Err(error);

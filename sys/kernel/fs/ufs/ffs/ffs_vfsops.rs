@@ -2346,7 +2346,7 @@ mod tests {
     fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
         // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
         for &params in SWEPT {
-            crafted::use_beside_a_reader(KIND, FILES, &full(params));
+            crafted::use_beside_a_reader(KIND, FILES, &full(params), &|d| d);
         }
     }
 

@@ -749,3 +749,4 @@ metadata:
 - A count that goes with an entry on the disk (a link count) is lowered after the entry's write has succeeded, never before: with the C's order an error leaves the name and takes the link.
 - A timer's two ends (who arms it, who measures when it fires) read one function (`tcp_maxidle`), not two formulas: the C's differed by a variable, 16 hours for 10 minutes.
 - A silence measured by "any segment" never ends against a peer that answers; what bounds a closed connection is the time without progress (`t_rcvacktime`).
+- `b_resid` is not only a read's: a good write to a USB stick may leave one, and what the device's end cuts leaves none (`b_bcount` shrinks). A check of a cached block looks at `B_READ` and at the buffer's length. (N9.PRE.7)

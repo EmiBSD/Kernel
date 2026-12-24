@@ -170,7 +170,7 @@ use sysdefs::fs::mount::{
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::FileGlue;
-use crate::fs::bio::{DEV_BSHIFT, bread, brelse};
+use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::export::ExportGrant;
 use crate::fs::isofs::udf::ecma167_udf::{
@@ -436,7 +436,7 @@ pub fn udf_mountfs<G: ProcGlue>(
         // Get the Anchor Volume Descriptor Pointer from sector 256. Should also check sector
         // n - 256, n, and 512.
         let mut sector: u32 = 256;
-        let (t, e) = bread(
+        let (t, e) = bread_whole(
             &devvp.bufs,
             Daddr::from(sector.wrapping_mul(VDS_DBLOCKS)),
             VDS_BSIZE,
@@ -461,7 +461,7 @@ pub fn udf_mountfs<G: ProcGlue>(
             mvds_start.wrapping_add(letoh32(main_vds_ex.len).wrapping_sub(1) / VDS_BSIZE as u32);
         sector = mvds_start;
         while sector < mvds_end {
-            let (t, e) = bread(
+            let (t, e) = bread_whole(
                 &devvp.bufs,
                 Daddr::from(sector.wrapping_mul(VDS_DBLOCKS)),
                 VDS_BSIZE,
@@ -1173,7 +1173,7 @@ mod tests {
     use crate::fs::subr::vput;
     use crate::fs::syscalls::{sys_getdents, sys_open};
     use crate::fs::testfs::{TestGlue, UBUF, set_bdev_strategy, up};
-    use crate::fs::ufs::ffs::testffs::{self, set_disk};
+    use crate::fs::ufs::ffs::testffs::{self, crafted, set_disk};
     use crate::fs::vnode::{VWRITE, Vattr};
     use crate::fs::vops::{Vnops, vop_access, vop_bmap, vop_getattr, vop_read, vop_readdir};
     use crate::testutil::{malloc_out, malloc_requests, pool_requests, printf_count, watch_pool};
@@ -1917,6 +1917,67 @@ mod tests {
             udf_checktag(&DescTag::at(&b, 0).unwrap(), 261),
             Err(Errno::EINVAL)
         );
+    }
+
+    /// The fixture for [`crafted`]'s discs.
+    const KIND: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, _| try_mount(p, 0),
+    };
+
+    #[test]
+    fn a_disc_that_lost_its_end_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
+        let files: &[&[u8]] = &[
+            b"/m10c-udf.txt",
+            b"/emb.txt",
+            b"/sub",
+            b"/edir",
+            b"/edir/a1",
+        ];
+        let d = mkudf::image().0;
+        crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d), &[]);
+    }
+
+    #[test]
+    fn a_read_ends_where_the_device_does() {
+        // docs/OPENBSD_BUGS.md, 1076: `/m10c-udf.txt` in two extents, at lb 14 and at lb 18.
+        let data = testffs::pattern(3 * B + 700, 9);
+        let mut img = mkudf::image();
+        let mut ads = short_ad(2 * B as u32, 14).to_vec();
+        ads.extend(short_ad((B + 700) as u32, 18));
+        img.lb(
+            4,
+            &file_entry(4, false, 5, 0, 0x1884, 501, data.len() as u64, &ads),
+        );
+        img.lb(14, &data[..B]);
+        img.lb(15, &data[B..2 * B]);
+        img.lb(18, &data[2 * B..3 * B]);
+        img.lb(19, &data[3 * B..]);
+        let d = img.0;
+        let (_g, p) = attach(d.clone());
+        let mp = mount_root(p, 0);
+        let at = [14, 15, 18, 19].map(|lb| (PSTART + lb) * B);
+        crafted::read_where_the_device_ends(p, b"/m10c-udf.txt", &d, &data, &at, B);
+        unmount(p, mp);
+    }
+
+    #[test]
+    fn a_directory_that_the_device_s_end_cuts_is_an_error() {
+        // docs/OPENBSD_BUGS.md, 1076: `/sub`'s three extents, at lb 8, 10 and 12.
+        let d = mkudf::image().0;
+        let (_g, p) = attach(d.clone());
+        let mp = mount_root(p, 0);
+        let whole = list_dir(p, b"/sub", 4096).unwrap();
+        for end in (8 * B..12 * B + 1024).step_by(512) {
+            testffs::crafted::read_device(&[]);
+            set_disk(d[..PSTART * B + end].to_vec());
+            assert!(list_dir(p, b"/sub", 4096).is_err(), "{end:#x}");
+        }
+        testffs::crafted::read_device(&[]);
+        set_disk(d);
+        assert_eq!(list_dir(p, b"/sub", 4096), Ok(whole));
+        unmount(p, mp);
     }
 }
 /* </TESTS> */

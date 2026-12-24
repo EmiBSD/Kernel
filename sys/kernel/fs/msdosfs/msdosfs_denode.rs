@@ -115,6 +115,8 @@
 //!   feature `diagnostic`.
 //! - `msdosfs_vops` and `readep`/`readde` come from `msdosfs_vnops.rs` and
 //!   `msdosfs_lookup.rs`.
+//! - The cluster whose end `detrunc` clears is `EIO` if the device's end cuts it
+//!   (`bio::bread_whole`, docs/OPENBSD_BUGS.md, row 1076); the C writes past the buffer's count.
 //!
 //! ## Redesign
 //! - LZ's three `StaticCell`s and the chains of `sys/queue.rs` `ListHead`s, linked and
@@ -166,7 +168,7 @@ use sysdefs::fs::mount::MNT_RDONLY;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::fs::bio::{bdwrite, bread, brelse, bwrite};
+use crate::fs::bio::{bdwrite, bread_whole, brelse, bwrite};
 use crate::fs::cache::cache_purge;
 use crate::fs::msdosfs::denode::{
     DE_MODIFIED, DE_UPDATE, Denode, DenodeRef, FC_LASTFC, MSDOSFSROOT_OFS, de_externalize,
@@ -569,10 +571,10 @@ pub fn detrunc<G: ProcGlue>(
     if boff != 0 {
         let (mut bp, error) = if isadir {
             let bn = cntobn(pmp, eofentry);
-            bread(&pmp.pm_devvp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32)
+            bread_whole(&pmp.pm_devvp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32)
         } else {
             let bn = de_blk(pmp, length);
-            bread(&vp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32)
+            bread_whole(&vp.bufs, Daddr::from(bn), pmp.pm_bpcluster as i32)
         };
         if let Err(error) = error {
             brelse(bp);

@@ -143,9 +143,9 @@
 //! `splx`).
 //!
 //! ## Deviations
-//! - [`bread_whole`], [`bread_whole_or_release`], [`has_bytes`], [`brelse_short`] and
-//!   `getblk_whole` are not in the C, whose
-//!   file systems index a block by the size they asked for (docs/OPENBSD_BUGS.md, row 1046).
+//! - [`bread_whole`], [`bread_whole_or_release`], [`valid_len`], [`has_bytes`],
+//!   [`brelse_short`] and `getblk_whole` are not in the C, whose file systems index a block by
+//!   the size they asked for (docs/OPENBSD_BUGS.md, rows 1046, 1076 and 1077).
 //! - `bread_cluster_callback` counts as residue what the device's end cut off the request, so
 //!   the read-ahead buffers past it are dropped, where the C leaves them valid with what their
 //!   pages held (row 1075).
@@ -1091,18 +1091,24 @@ pub fn bread_or_release(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Resu
     }
 }
 
-/// Whether a read gave the first `n` bytes of its block. With no error it may have given fewer
-/// (`bounds_check_with_label`): a buffer made shorter for a block that the disk's end cuts, or
-/// one of the same length with nothing read (`b_resid`) for a block that begins at the end.
+/// How many bytes of its block a read gave. With no error it may have given fewer than were
+/// asked for (`bounds_check_with_label`): a buffer made shorter for a block that the disk's end
+/// cuts, or one of the same length with nothing read (`b_resid`) for a block that begins at the
+/// end.
 /// The residue of a write (`bwrite` clears `B_READ`), which a USB stick may report after a good
 /// one, takes nothing from the buffer.
-pub fn has_bytes(t: &BufRef, n: usize) -> bool {
+pub fn valid_len(t: &BufRef) -> usize {
     let missed = if t.buf().isset(B_READ) {
         t.buf().resid()
     } else {
         0
     };
-    t.bytes().len().saturating_sub(missed) >= n
+    t.bytes().len().saturating_sub(missed)
+}
+
+/// Whether a read gave the first `n` bytes of its block ([`valid_len`]).
+pub fn has_bytes(t: &BufRef, n: usize) -> bool {
+    valid_len(t) >= n
 }
 
 /// `brelse` of a buffer whose read gave less than its caller needs ([`has_bytes`]): it does not

@@ -111,6 +111,8 @@
 //!   and is never refused; any other crafted handle (a cluster past `pm_maxcluster`, an
 //!   offset inside the block but not on an entry) gets the C's answer. What an NFS client
 //!   sees: `ESTALE` for such a handle, instead of a bogus file or a server crash.
+//! - A boot sector or an FSInfo block that the device's end cuts is `EIO`
+//!   (docs/OPENBSD_BUGS.md, row 1076); the C reads what the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's `MSDOSFS_VFSOPS` (a `bsd` `Vfsops` of function pointers over `bsd`'s mount, its
@@ -170,7 +172,7 @@ use sysdefs::fs::mount::{
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::FileGlue;
-use crate::fs::bio::{bread, brelse};
+use crate::fs::bio::{bread_at_least, bread_whole, brelse};
 use crate::fs::buf::{B_INVAL, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::lookup::{namei, ndinit};
@@ -416,7 +418,7 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
     let error: Errno = 'error_exit: {
         // Read the boot sector of the filesystem, and then check the boot signature. If not
         // a dos boot sector then error out.
-        let (t, error) = bread(&devvp.bufs, 0, 4096);
+        let (t, error) = bread_at_least(&devvp.bufs, 0, 4096, DEV_BSIZE as i32);
         let t = bp.insert(t);
         if let Err(e) = error {
             break 'error_exit e;
@@ -607,7 +609,7 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
                 Ok(size) => size,
                 Err(e) => break 'error_exit e,
             };
-            let (t, error) = bread(&devvp.bufs, i64::from(pm_fsinfo), size);
+            let (t, error) = bread_whole(&devvp.bufs, i64::from(pm_fsinfo), size);
             let t = bp.insert(t);
             if let Err(e) = error {
                 break 'error_exit e;
@@ -1027,7 +1029,7 @@ mod tests {
     use crate::fs::buf::B_ERROR;
     use crate::fs::mount::{vfs_mount_alloc, vfs_mount_free, vfs_unbusy};
     use crate::fs::testfs::{self, Kind, TestGlue, UBUF, set_bdev_strategy, up};
-    use crate::fs::ufs::ffs::testffs::{self, devvp, set_disk};
+    use crate::fs::ufs::ffs::testffs::{self, crafted, devvp, set_disk};
     use crate::fs::ufs::ufs::testufs::TEST_DEV;
     use crate::fs::vnode::{VDIR, VROOT};
 
@@ -1661,6 +1663,107 @@ mod tests {
         assert_eq!(DIOCCACHESYNC, 0x8004_6478);
         drop(pmp);
         unmount(p, mp);
+    }
+
+    /// The fixture for [`crafted`]'s disks, with long names.
+    const KIND: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, flags| {
+            let mp = try_mount(p, flags)?;
+            let pmp = pmp_of(mp);
+            pmp.pm_flags
+                .set(pmp.pm_flags.get() | MSDOSFSMNT_LONGNAME as u32);
+            Ok(mp)
+        },
+    };
+
+    /// 128 KB, in clusters of one sector and of eight.
+    const SMALL: [mkfat::Params; 4] = {
+        let p = mkfat::Params {
+            fat: 12,
+            size: 128 << 10,
+            bps: 512,
+            spc: 1,
+            rde: 64,
+        };
+        let fat32 = mkfat::Params {
+            fat: 32,
+            rde: 0,
+            ..p
+        };
+        [
+            p,
+            mkfat::Params { spc: 8, ..p },
+            fat32,
+            mkfat::Params { spc: 8, ..fat32 },
+        ]
+    };
+
+    /// A file with a long name, whose bytes are `data`, `/old`, and `/dir` with a file in it;
+    /// where the clusters of the first are.
+    fn crafted_disk(p: mkfat::Params, data: &[u8]) -> (Vec<u8>, Vec<usize>) {
+        let mut img = mkfat::Image::new(p);
+        let root = img.root();
+        let first = img.next_cluster();
+        img.add_file(root, Some(b"a long name.txt"), b"ALONGN~1TXT", data);
+        let n = data.len().div_ceil(img.bpc()) as u32;
+        let at = (0..n).map(|i| img.clust_off(first + i)).collect();
+        img.add_file(root, None, b"OLD        ", &testffs::pattern(5000, 3));
+        let dir = img.mkdir(root, b"DIR        ", 2);
+        img.add_file(mkfat::Dir::Clust(dir), None, b"OLD        ", &[b'o'; 100]);
+        (img.finish(), at)
+    }
+
+    /// The names [`crafted_disk`] gives.
+    const FILES: &[&[u8]] = &[b"/a long name.txt", b"/alongn~1.txt"];
+
+    #[test]
+    fn a_disk_that_lost_its_end_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
+        for params in SMALL {
+            let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
+            let edits = crafted::cut_edits(&d);
+            for flags in [0, MNT_RDONLY] {
+                crafted::sweep(KIND, flags, FILES, &d, &edits, &[]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
+        // docs/OPENBSD_BUGS.md, 1076: the cache's buffer of a block is shorter then.
+        for params in SMALL {
+            let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
+            // A new chain starts at a random cluster: what is the same is how many are in use,
+            // and that the two FATs are.
+            let seen = |d: Vec<u8>| {
+                let mut img = mkfat::Image::new(params);
+                img.disk = d;
+                let fat = |i: u32| {
+                    let at = ((img.res + i * img.spf) * 512) as usize;
+                    &img.disk[at..at + (img.spf * 512) as usize]
+                };
+                assert!(fat(0) == fat(1));
+                let used = (2..img.nclusters + 2).filter(|&cn| img.fat_get(cn) != 0);
+                (used.count() as u32).to_ne_bytes().to_vec()
+            };
+            crafted::use_beside_a_reader(KIND, FILES, &d, &seen);
+        }
+    }
+
+    #[test]
+    fn a_read_ends_where_the_device_does() {
+        // docs/OPENBSD_BUGS.md, 1076.
+        for params in SMALL {
+            let data = testffs::pattern(10 * 4096 + 700, 9);
+            let (d, at) = crafted_disk(params, &data);
+            let (_g, p) = attach(d.clone());
+            let mp = (KIND.mount)(p, MNT_RDONLY).unwrap();
+            testffs::make_root(p, mp);
+            let bpc = usize::from(params.spc) * 512;
+            crafted::read_where_the_device_ends(p, FILES[0], &d, &data, &at, bpc);
+            testffs::unmount_root(p, mp);
+        }
     }
 }
 /* </TESTS> */

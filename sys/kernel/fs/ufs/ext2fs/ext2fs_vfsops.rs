@@ -2300,7 +2300,7 @@ mod tests {
         // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
         for isz in [128, 256] {
             let d = crafted::prepare(KIND, newfs::mkfs(isz));
-            crafted::use_beside_a_reader(KIND, &[], &d);
+            crafted::use_beside_a_reader(KIND, &[], &d, &|d| d);
         }
     }
 

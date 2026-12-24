@@ -1087,7 +1087,7 @@ pub fn disk_strategy(mut t: BufRef) {
 
 /// Crafted disks (docs/OPENBSD_BUGS.md, row 1046): a file system with one number of its
 /// structures changed is mounted and used through the system calls, which may all fail and
-/// must not panic. ffs's and ext2fs's tests share it.
+/// must not panic. The tests of ffs, ext2fs, msdosfs, cd9660, udf and the block device share it.
 #[cfg(test)]
 pub mod crafted {
     use core::pin::Pin;
@@ -1102,7 +1102,10 @@ pub mod crafted {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_pread, sys_pwrite, sys_read, sys_write};
+    use crate::file::uio::{Iovec, Uio};
     use crate::fs::bio::{bread, brelse};
+    use crate::fs::lookup::{namei, ndinit};
+    use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
     use crate::fs::subr::vinvalbuf;
     use crate::fs::syscalls::{
         sys_fsync, sys_getdents, sys_mkdir, sys_open, sys_readlink, sys_rename, sys_rmdir,
@@ -1110,6 +1113,7 @@ pub mod crafted {
     };
     use crate::fs::testfs::{UBUF, UBUF_LEN, up};
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, vn_lock};
+    use crate::fs::vops::vop_read;
     use crate::time::clock::Timespec;
 
     /// The file system the disks are of.
@@ -1433,10 +1437,66 @@ pub mod crafted {
         }
     }
 
+    /// The file at `path` of the mount at `/`, whose contents are `data`, each `bsize` of them
+    /// at one of the bytes `at` of the whole disk `full`, read from the disk cut at each disk
+    /// block of the file: all that is before the end, and an error only when the next bytes
+    /// begin past it. The mount is read-only.
+    pub fn read_where_the_device_ends(
+        p: &'static Thread<TestGlue>,
+        path: &[u8],
+        full: &[u8],
+        data: &[u8],
+        at: &[usize],
+        bsize: usize,
+    ) {
+        assert_eq!(at.len(), data.len().div_ceil(bsize));
+        assert!(at.is_sorted());
+        let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(path), p);
+        namei(&mut nd).unwrap();
+        let vp = nd.ni_vp.unwrap();
+        let last = at[at.len() - 1] + (data.len() - 1) % bsize + 1;
+        for end in (at[0]..=last.next_multiple_of(DEV_BSIZE)).step_by(DEV_BSIZE) {
+            vinvalbuf(vp, 0, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
+            read_device(&[]);
+            set_disk(full[..end].to_vec());
+            // Each block's bytes are what is on the disk, or an error: never what the cache's
+            // memory had.
+            let mut out = vec![0xa5u8; data.len()];
+            let mut iov = [Iovec::new()];
+            let mut uio = Uio::kernel_read(&mut iov, &mut out, None);
+            let r = vop_read(vp, &mut uio, 0, Cred::NOCRED);
+            let got = data.len() - uio.uio_resid;
+            let (mut want, mut past) = (0, false);
+            for (&a, chunk) in at.iter().zip(data.chunks(bsize)) {
+                let n = end.saturating_sub(a).min(chunk.len());
+                want += n;
+                if n < chunk.len() {
+                    past = end < a;
+                    break;
+                }
+            }
+            assert_eq!(
+                (got, r.is_err()),
+                (want, past),
+                "cut at {end:#x} of {at:x?}: {r:?}"
+            );
+            assert!(out[..got] == data[..got], "cut at {end:#x} of {at:x?}");
+        }
+        vinvalbuf(vp, 0, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
+        read_device(&[]);
+        set_disk(full.to_vec());
+        vput(vp);
+    }
+
     /// `disk` mounted and used after its blocks came to the cache in the size of a disk block,
     /// as a `read(2)` of the device leaves them: some at a time, so that all of them stay. The
-    /// disk is as the same uses leave it with nobody beside them.
-    pub fn use_beside_a_reader(kind: Kind, files: &[&[u8]], disk: &[u8]) {
+    /// disk is as the same uses leave it with nobody beside them, by what `seen` tells of it.
+    pub fn use_beside_a_reader(
+        kind: Kind,
+        files: &[&[u8]],
+        disk: &[u8],
+        seen: &dyn Fn(Vec<u8>) -> Vec<u8>,
+    ) {
         let _clock = clock();
         let (_g, p) = (kind.attach)(disk.to_vec());
         // What the uses leave with nobody beside them; some words (the generation numbers)
@@ -1444,7 +1504,7 @@ pub mod crafted {
         let alone = [(); 2].map(|()| {
             set_disk(disk.to_vec());
             assert_eq!(mount_and_use(kind, p, MNT_FORCE, files, &|| ()), Ok(()));
-            super::disk()
+            seen(super::disk())
         });
         let same = |d: &[u8]| {
             let (a, b) = (alone[0].chunks(4), alone[1].chunks(4));
@@ -1458,7 +1518,7 @@ pub mod crafted {
             set_disk(disk.to_vec());
             let r = mount_and_use(kind, p, MNT_FORCE, files, &|| read_device(some));
             assert_eq!(r, Ok(()), "{some:x?}");
-            assert_eq!(same(&super::disk()), None, "{some:x?}");
+            assert_eq!(same(&seen(super::disk())), None, "{some:x?}");
         }
     }
 

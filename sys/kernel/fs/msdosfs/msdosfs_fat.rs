@@ -103,7 +103,7 @@
 //!   `pcbmap`, `clusterfree`, `fatentry`, `chainalloc`, `clusteralloc` and `extendfile` are
 //!   `Option<&mut T>`; `extendfile`'s `bpp` is `Option<&mut Option<BufRef>>`, the token of the
 //!   first new block.
-//! - `getblk(..., 0, INFSLP)` "never fails" in C; here it is `bio::getblk_wait`, which repeats
+//! - `getblk(..., 0, INFSLP)` "never fails" in C; here it is `bio::getblk_whole`, which repeats
 //!   the call until it yields the buffer.
 //! - `fatentry`'s two `DIAGNOSTIC` argument checks are behind feature `diagnostic`; a
 //!   `FAT_GET` without a place for the result (a crash in C without `DIAGNOSTIC`) reads the
@@ -116,6 +116,8 @@
 //!   straddle (at `bo == bsize - 1` of a short last FAT block), and only through a chain value
 //!   above `pm_maxcluster`, which `pcbmap` follows unbounded as the C does: there the C reads
 //!   one stale byte past `b_bcount` and goes on with a garbage cluster number.
+//! - A block of a FAT that the device's end cuts is `EIO` (`bio::bread_whole`,
+//!   docs/OPENBSD_BUGS.md, row 1076); the C reads what the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's lent buffers (`&'static Buf` from `bread`/`getblk` and each file's own `unsafe fn
@@ -126,9 +128,9 @@
 //!   block stays the same, as the C's `bp`; `updatefats` holds the modified block's token and
 //!   each mirror's at once (`src.bytes()` into `dst.data()`, the C's `bcopy`), and writes the
 //!   FSInfo block's free count at its offset (`fsinfree`, four bytes) where the C casts the
-//!   block to `struct fsinfo`. LZ's private `getblk_wait` is `bio::getblk_wait`, and every
+//!   block to `struct fsinfo`. LZ's private `getblk_wait` is `bio::getblk_whole`, and every
 //!   FAT block read with the C's `if (error) { brelse(bp); return (error); }` is
-//!   `bio::bread_or_release` (ffs_balloc's, lifted there).
+//!   `bio::bread_whole_or_release` (ffs_balloc's, lifted there).
 //! - The mount's geometry is read as plain members (one load each, the C's) and the in-use
 //!   bitmap as `MArray<AtomicU32>` words changed by a load and a store under the kernel lock
 //!   (`usemap_alloc`, `usemap_free`, the C's `|=`/`&=`), with the C's `KASSERT` bound.
@@ -150,7 +152,9 @@ use sysdefs::base::types::Daddr;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
-use crate::fs::bio::{DEV_BSHIFT, bdwrite, bread, bread_or_release, brelse, bwrite, getblk_wait};
+use crate::fs::bio::{
+    DEV_BSHIFT, bdwrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole,
+};
 use crate::fs::buf::BufRef;
 use crate::fs::msdosfs::bpb::{Fsinfo, getulong, getushort, putulong, putushort};
 use crate::fs::msdosfs::denode::{
@@ -341,7 +345,7 @@ pub fn pcbmap<G: ProcGlue>(
                     brelse(old);
                 }
                 bp_bn = bn;
-                slot.insert(bread_or_release(
+                slot.insert(bread_whole_or_release(
                     &pmp.pm_devvp.bufs,
                     Daddr::from(bn),
                     bsize as i32,
@@ -434,7 +438,7 @@ pub fn updatefats<G: ProcGlue>(pmp: &Msdosfsmount<G>, bp: BufRef, mut fatbn: u32
     // If we have an FSInfo block, update it.
     let fsinfo = pmp.pm_fsinfo.get();
     if fsinfo != 0 {
-        let (mut bpn, error) = bread(&devvp.bufs, Daddr::from(fsinfo), fsi_size(pmp));
+        let (mut bpn, error) = bread_whole(&devvp.bufs, Daddr::from(fsinfo), fsi_size(pmp));
         if error.is_err() {
             // Ignore the error, but turn off FSInfo update for the future.
             pmp.pm_fsinfo.set(0);
@@ -462,7 +466,7 @@ pub fn updatefats<G: ProcGlue>(pmp: &Msdosfsmount<G>, bp: BufRef, mut fatbn: u32
         for _ in 1..pmp.pm_FATs() {
             fatbn = fatbn.wrapping_add(pmp.pm_FATsecs);
             // getblk() never fails
-            let mut bpn = getblk_wait(&devvp.bufs, Daddr::from(fatbn), bcount as i32);
+            let mut bpn = getblk_whole(&devvp.bufs, Daddr::from(fatbn), bcount as i32);
             let src = bp.bytes();
             let dst = bpn.data();
             let n = min(src.len(), dst.len());
@@ -586,7 +590,7 @@ pub fn fatentry<G: ProcGlue>(
     let fatmask = pmp.pm_fatmask;
     let byteoffset = fatofs(pmp, cn);
     let (bn, bsize, bo) = fatblock(pmp, byteoffset);
-    let mut bp = bread_or_release(&pmp.pm_devvp.bufs, Daddr::from(bn), bsize as i32)?;
+    let mut bp = bread_whole_or_release(&pmp.pm_devvp.bufs, Daddr::from(bn), bsize as i32)?;
 
     if function & FAT_GET != 0 {
         let mut readcn = fat_read(fatmask, bp.bytes(), bo, cn);
@@ -629,7 +633,7 @@ fn fatchain<G: ProcGlue>(
     while count > 0 {
         let byteoffset = fatofs(pmp, start);
         let (bn, bsize, mut bo) = fatblock(pmp, byteoffset);
-        let mut bp = bread_or_release(&pmp.pm_devvp.bufs, Daddr::from(bn), bsize as i32)?;
+        let mut bp = bread_whole_or_release(&pmp.pm_devvp.bufs, Daddr::from(bn), bsize as i32)?;
         let data = bp.data();
         while count > 0 {
             // The entry at `bo` is cluster `start` (before the increment); it points at the
@@ -835,7 +839,7 @@ pub fn freeclusterchain<G: ProcGlue>(pmp: &Msdosfsmount<G>, mut cluster: u32) ->
                     updatefats(pmp, old, lbn);
                 }
                 lbn = bn;
-                slot.insert(bread_or_release(
+                slot.insert(bread_whole_or_release(
                     &pmp.pm_devvp.bufs,
                     Daddr::from(bn),
                     bsize as i32,
@@ -882,7 +886,7 @@ pub fn fillinusemap<G: ProcGlue>(pmp: &Msdosfsmount<G>) -> Result<(), Errno> {
                     brelse(old);
                 }
                 let (bn, bsize, _) = fatblock(pmp, byteoffset);
-                slot.insert(bread_or_release(
+                slot.insert(bread_whole_or_release(
                     &pmp.pm_devvp.bufs,
                     Daddr::from(bn),
                     bsize as i32,
@@ -997,7 +1001,7 @@ pub fn extendfile<G: ProcGlue>(
                 got -= 1;
                 // Get the buf header for the new block of the file.
                 let mut bp = if dep.de_Attributes.get() & ATTR_DIRECTORY != 0 {
-                    let bp = getblk_wait(
+                    let bp = getblk_whole(
                         &pmp.pm_devvp.bufs,
                         Daddr::from(cntobn(pmp, cn)),
                         pmp.pm_bpcluster as i32,
@@ -1005,7 +1009,7 @@ pub fn extendfile<G: ProcGlue>(
                     cn = cn.wrapping_add(1);
                     bp
                 } else {
-                    let bp = getblk_wait(
+                    let bp = getblk_whole(
                         &dep.detov().bufs,
                         Daddr::from(frcn),
                         pmp.pm_bpcluster as i32,

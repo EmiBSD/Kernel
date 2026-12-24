@@ -710,7 +710,7 @@ fn udf_getfid<'a, G: ProcGlue>(ds: &'a mut UdfDirstream, node: &'a Unode<G>) -> 
     // Grab the first extent of the directory
     if ds.off == 0 {
         ds.size = 0;
-        match udf_readatoffset(node, &mut ds.size, Off::from(ds.offset)) {
+        match udf_direxent(node, &mut ds.size, ds.offset) {
             Ok(d) => ds.data = Some(d),
             Err(e) => {
                 // The buffer, if any, was released.
@@ -766,7 +766,7 @@ fn udf_getfid<'a, G: ProcGlue>(ds: &'a mut UdfDirstream, node: &'a Unode<G>) -> 
         // Fetch the next allocation
         ds.offset = ds.offset.wrapping_add(ds.size);
         ds.size = 0;
-        match udf_readatoffset(node, &mut ds.size, Off::from(ds.offset)) {
+        match udf_direxent(node, &mut ds.size, ds.offset) {
             Ok(d) => ds.data = Some(d),
             Err(e) => {
                 ds.error = Err(e);
@@ -821,6 +821,19 @@ fn udf_getfid<'a, G: ProcGlue>(ds: &'a mut UdfDirstream, node: &'a Unode<G>) -> 
             .as_ref()
             .map_or(&[][..], |d| d.bytes(node, ds.size))
             .get(off..off + total_fid_size)
+    }
+}
+
+/// The directory's extent at `offset`. Not in the C: `EIO` when the device ends before it, whose
+/// descriptors would be made up (docs/OPENBSD_BUGS.md, row 1076).
+fn udf_direxent<G: ProcGlue>(
+    node: &Unode<G>,
+    size: &mut i32,
+    offset: i32,
+) -> Result<UdfData, Errno> {
+    match udf_readatoffset(node, size, Off::from(offset))? {
+        UdfData::Buf(..) if *size == 0 => Err(Errno::EIO),
+        data => Ok(data),
     }
 }
 
