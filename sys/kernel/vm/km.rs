@@ -2081,7 +2081,7 @@ pub(crate) fn request_pages(len: usize) -> Result<KmBuf, Errno> {
 /// How long [`make_room`] goes on.
 const ROOM_NSEC: u64 = 5_000_000_000;
 
-/// How many rounds of the page daemon that give it nothing end [`make_room`].
+/// How many rounds of the page daemon that free nothing end [`make_room`].
 const ROOM_IDLE: u32 = 4;
 
 /// Has the page daemon free pages until a request for `len` bytes may have its own; how many
@@ -2090,8 +2090,9 @@ const ROOM_IDLE: u32 = 4;
 /// The memory of a machine that has read files is in their pages, and a request that takes no
 /// more than half of what could be free is not refused for that. Each turn is one round of the
 /// daemon's, at least a hundred pages when there are any to take, and the wait ends with the
-/// request served, after [`ROOM_IDLE`] rounds with no more pages free than before, or after
-/// [`ROOM_NSEC`].
+/// request served, after [`ROOM_IDLE`] rounds in a row that freed nothing, or after
+/// [`ROOM_NSEC`]. The rounds are counted and not the wake-ups, since any page freed wakes; and
+/// what they freed, not what is left of it, since others take pages meanwhile.
 fn make_room(len: usize) -> i32 {
     let count = |c: &AtomicI32| c.load(Ordering::Relaxed);
     let mut free = count(&UVMEXP.free);
@@ -2103,11 +2104,19 @@ fn make_room(len: usize) -> i32 {
         return free;
     }
     let end = getnsecuptime().saturating_add(ROOM_NSEC);
-    let (mut most, mut idle) = (free, 0);
+    let daemon = || (count(&UVMEXP.pdrevs), count(&UVMEXP.pdfreed));
+    let (mut most, mut seen, mut idle) = (free, daemon(), 0);
     while request_size(len, free).is_none() && idle < ROOM_IDLE && getnsecuptime() < end {
         uvm_wait("reqpages");
         free = count(&UVMEXP.free);
-        idle = if free > most { 0 } else { idle + 1 };
+        let (rounds, freed) = daemon();
+        // More free than ever counts too: the buffer cache's pages, a process that ended.
+        if freed != seen.1 || free > most {
+            idle = 0;
+        } else if rounds != seen.0 {
+            idle += 1;
+        }
+        seen = (rounds, freed);
         most = most.max(free);
     }
     free
@@ -2644,37 +2653,54 @@ mod tests {
         assert_eq!(make_room(len), short);
         assert!(t.elapsed() < Duration::from_millis(500), "it waited");
 
-        // The daemon frees sixteen pages a round, until they are 80; a request it could not
-        // serve ends with the rounds that give nothing.
+        // What happens at each wait, the first being 0: a page freed that somebody else takes at
+        // once is a wake-up and no round; a round's sixteen pages may be taken too.
+        let free = |n: i32| {
+            for _ in 0..n {
+                let pg = taken.first().expect("a page");
+                taken.remove(pg);
+                uvm_pagefree(pg, crate::vm::page::Owner::None);
+            }
+        };
+        let round = |freed: i32, left: i32| {
+            free(left);
+            UVMEXP.pdfreed.fetch_add(freed, Ordering::Relaxed);
+            UVMEXP.pdrevs.fetch_add(1, Ordering::Relaxed);
+        };
+        let eaten = |n: u32| match n {
+            0..10 => {}
+            10..20 => round(16, 0),
+            _ => round(16, 16),
+        };
         UVMEXP.inactive.fetch_add(1000, Ordering::Relaxed);
-        for (len, rounds) in [(len, 3), (400 * PAGE_SIZE, 1 + ROOM_IDLE)] {
+        let waits = |len: usize, turn: &(dyn Fn(u32) + Sync)| {
             let stop = AtomicBool::new(false);
-            let gave = thread::scope(|s| {
+            thread::scope(|s| {
                 let daemon = s.spawn(|| {
-                    let mut gave = 0;
+                    let mut n = 0;
                     while !stop.load(Ordering::Relaxed) {
                         if testpd::is_waited_for() {
-                            if gave < 4 && UVMEXP.free.load(Ordering::Relaxed) < 80 {
-                                for _ in 0..16 {
-                                    let pg = taken.first().expect("a page");
-                                    taken.remove(pg);
-                                    uvm_pagefree(pg, crate::vm::page::Owner::None);
-                                }
-                            }
-                            gave += 1;
+                            turn(n);
+                            n += 1;
                             testpd::wake_the_waiters();
+                            while testpd::is_waited_for() && !stop.load(Ordering::Relaxed) {
+                                thread::yield_now(); // until it has seen what there is now
+                            }
                         }
-                        thread::sleep(Duration::from_millis(1));
+                        thread::yield_now();
                     }
-                    gave
+                    n
                 });
-                let free = make_room(len);
-                assert_eq!(request_size(len, free).is_some(), len == 40 * PAGE_SIZE);
+                let served = request_size(len, make_room(len)).is_some();
                 stop.store(true, Ordering::Relaxed);
-                daemon.join().expect("the daemon")
-            });
-            assert!((1..=rounds + 3).contains(&gave), "{gave} rounds for {len}");
-        }
+                (served, daemon.join().expect("the daemon"))
+            })
+        };
+        // The rounds go on for as long as they free pages, whoever has them.
+        let (served, n) = waits(len, &eaten);
+        assert!(served && n > 20, "{served} after {n} waits");
+        // Nothing to free: four rounds say so.
+        assert_eq!(waits(400 * PAGE_SIZE, &|_| round(0, 0)), (false, ROOM_IDLE));
         UVMEXP.inactive.fetch_sub(1000, Ordering::Relaxed);
         crate::vm::pmemrange::uvm_pmr_freepageq(&taken);
     }
