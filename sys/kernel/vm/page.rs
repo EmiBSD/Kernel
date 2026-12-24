@@ -893,7 +893,29 @@ impl PageQueues {
         UVMEXP.active.fetch_add(1, Mem::Relaxed);
     }
 
-    /// Takes a page off the queue it is on, if it is on one.
+    /// Moves a page that is on a queue to `aside`, where it may be already. For who holds no
+    /// lock of the page's owner: the page has `PQ_ACTIVE` or `PQ_INACTIVE` all the way, both
+    /// for a moment ([`uvm_pageaside`]).
+    fn set_aside(&mut self, pg: &'static VmPage) {
+        let on = pg.flags();
+        if on & PQ_ASIDE != 0 {
+            return;
+        }
+        if on & PQ_ACTIVE != 0 {
+            self.active.remove(pg);
+            self.nactive -= 1;
+        } else {
+            self.inactive.remove(pg);
+            UVMEXP.inactive.fetch_sub(1, Mem::Relaxed);
+            UVMEXP.active.fetch_add(1, Mem::Relaxed);
+        }
+        self.aside.insert_tail(pg);
+        pg.set_bits(PQ_ACTIVE | PQ_ASIDE);
+        pg.clear_bits(PQ_INACTIVE); // last: never neither
+    }
+
+    /// Takes a page off the queue it is on, if it is on one. The caller holds the lock of the
+    /// page's owner: between this and the queue it goes to next, the page says it is on none.
     fn dequeue(&mut self, pg: &VmPage) {
         let on = pg.flags();
         if on & PQ_ACTIVE != 0 {
@@ -1888,11 +1910,17 @@ pub fn uvm_pageactivate(pg: &VmPage, owner: Owner<'_>) {
 /// Deviations). It does not come to it again until its owner deactivates it. No question of the
 /// owner's is answered: a page changes queue under this lock only, and one that is wired is on
 /// none.
+///
+/// The order of the move matters, since its owner may be freeing the page meanwhile, on another
+/// CPU. [`uvm_pageclean`] asks without the queues' lock whether the page is on one, which the
+/// owner's lock answers for every other move, and not for this. A page that said for a moment
+/// that it is on none would be freed while it is linked here. So it always says that it is on
+/// one, and whoever frees it takes the queues' lock, waits for the end of the move and finds the
+/// page where it is.
 pub(super) fn uvm_pageaside(q: &mut PageQueues, pg: &'static VmPage) {
     kassert!(pg.flags() & (PQ_ACTIVE | PQ_INACTIVE) != 0);
 
-    q.dequeue(pg);
-    q.activate(pg);
+    q.set_aside(pg);
 }
 
 /// `uvm_pagedequeue`: takes the page off any paging queue; `q` is the proof the caller holds
@@ -2585,6 +2613,72 @@ mod tests {
 
         uvm_pagefree(pg, o);
         assert_eq!(UVMEXP.active.load(Mem::Relaxed), act);
+        assert!(uvm_lock_pageq().first_aside().is_none());
+    }
+
+    /// The page daemon moves a page aside with the queues' lock alone, so its owner, who holds
+    /// its own and asks `uvm_pageclean`'s question, is told at every moment that the page is on a
+    /// queue. (The owner makes it inactive again as `madvise` does, and nobody asks then.)
+    #[test]
+    fn a_page_moved_aside_is_on_a_queue_all_the_way() {
+        const ROUNDS: u32 = 20_000;
+        const END: u32 = u32::MAX;
+        const ON: u32 = PQ_ACTIVE | PQ_INACTIVE;
+        let _g = setup();
+        let obj = Obj::new();
+        let o = Owner::Object(&obj);
+        let pg = uvm_pagealloc(o, 0, 0).expect("a page");
+        let count = || {
+            let (a, i) = (&UVMEXP.active, &UVMEXP.inactive);
+            (a.load(Mem::Relaxed), i.load(Mem::Relaxed))
+        };
+        let (act, inact) = count();
+
+        let round = AtomicU32::new(0);
+        let mut on_none = 0;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for n in 1.. {
+                    let now = loop {
+                        match round.load(Mem::Acquire) {
+                            now if now >= n => break now,
+                            _ => std::thread::yield_now(),
+                        }
+                    };
+                    if now == END {
+                        break;
+                    }
+                    uvm_pageaside(&mut uvm_lock_pageq(), pg);
+                }
+            });
+            // Fewer rounds where the other thread seldom has a CPU.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            for n in 1..=ROUNDS {
+                uvm_pagedeactivate(pg, o);
+                round.store(n, Mem::Release);
+                loop {
+                    match pg.flags() & ON {
+                        PQ_ACTIVE => break,
+                        0 => on_none += 1,
+                        _ => core::hint::spin_loop(),
+                    }
+                }
+                if std::time::Instant::now() > end {
+                    break;
+                }
+            }
+            round.store(END, Mem::Release);
+        });
+        assert_eq!(on_none, 0, "the page said it was on no queue");
+
+        assert_eq!(count(), (act + 1, inact));
+        // Aside already: nothing to move.
+        uvm_pageaside(&mut uvm_lock_pageq(), pg);
+        assert_eq!(count(), (act + 1, inact));
+        let first = uvm_lock_pageq().first_aside();
+        assert!(first.is_some_and(|p| ptr::eq(p, pg)));
+        uvm_pagefree(pg, o);
+        assert_eq!(count(), (act, inact));
         assert!(uvm_lock_pageq().first_aside().is_none());
     }
 
