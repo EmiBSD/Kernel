@@ -105,6 +105,11 @@
 //!   enum [`VnodeUn`], with accessors named after the C's shorthand macros; a reader of the
 //!   wrong member gets `None`, where the C would reinterpret the pointer. `v_fifoinfo` is set
 //!   by nothing (fifofs keeps its node in `v_data`, as LZ's port of it does).
+//! - [`vn_lock`] with `LK_NOWAIT` answers `EBUSY` for a vnode that is being recycled, as
+//!   `vget` does; the C sleeps there whatever the flags. The vnode pager asks with the page it
+//!   reads in busy, and the recycling waits for that page (`vclean`, `uvm_vnp_terminate`): both
+//!   for ever (vfs_vnops.c:567-571; row 1063 of docs/OPENBSD_BUGS.md). Nor does `LK_RETRY`
+//!   beside it go round, which nobody asks for.
 //! - `si_specnext`, the link of the special-device alias chains, is the vnode's own
 //!   `specnext` (LZ's deviation, kept): a list's link lives in its element.
 //! - A vnode counts the `/dev/tty` calls at work on it ([`Vnode::ctty_calls`], N8.8c), in the
@@ -1136,13 +1141,18 @@ pub fn VN_KNOTE<G: ProcGlue>(vp: &Vnode<G>, b: u32) {
 /// `v_lockcount` so `vclean` can wait for the would-be lockers to see `VXLOCK`; a vnode being
 /// cleaned (`VXLOCK`) is waited for and then `ENOENT`, and so is one that became so while
 /// its lock was taken (unlocked again first); `LK_RETRY` tries again until the lock is had.
+/// With `LK_NOWAIT` none of that waits, nor is it tried again: `EBUSY`.
 pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Errno> {
     #[cfg(test)]
     super::testfs::lock_wanted(vp.addr(), flags);
+    let nowait = flags & LK_NOWAIT != 0;
     loop {
         let error;
         let mut g = VNODE_MTX.lock();
         if vp.vlock.get(&g).lflag & VXLOCK != 0 {
+            if nowait {
+                return Err(Errno::EBUSY);
+            }
             vp.vlock.get_mut(&mut g).lflag |= VXWANT;
             let _ = g.sleep(ptr::from_ref(vp), PINOD, "vn_lock");
             drop(g);
@@ -1169,7 +1179,7 @@ pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Err
                     }
                     // The vnode was exclusively locked while acquiring the requested lock.
                     // Release it and try again.
-                    error = Errno::ENOENT;
+                    error = if nowait { Errno::EBUSY } else { Errno::ENOENT };
                     let _ = vp.ops().unlock(vp);
                 }
                 Err(e) => error = e,
@@ -1178,7 +1188,7 @@ pub fn vn_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Err
                 hal::sync::sleep::wakeup_one(ptr::from_ref(&vp.vlock));
             }
         }
-        if flags & LK_RETRY == 0 {
+        if nowait || flags & LK_RETRY == 0 {
             return Err(error);
         }
     }

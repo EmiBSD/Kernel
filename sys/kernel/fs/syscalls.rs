@@ -97,6 +97,12 @@
 //!   `EOPNOTSUPP` as the C does without it (`tools/xtask/diff-openbsd/expected.toml`,
 //!   `syscalls/probes#6`).
 //! - `KTRACE` is not configured.
+//! - `getdents(2)` and `readlink(2)` copy to the caller's memory with the vnode locked; a
+//!   fault of that copy that would wait for another thread, for ever in the C, ends it
+//!   instead: the lock is dropped, the buffer brought in and the call restarted, with the
+//!   directory's offset where it was (`fs::vnops`'s Deviations, row 1004 of
+//!   docs/OPENBSD_BUGS.md). Restarted, and not made again here as a write is: nothing has
+//!   changed that a signal's `EINTR` would leave half done.
 //! - Seven pointers the C dereferences without a test are `Option`s here, and their `None`
 //!   answers where the C would fault on NULL: `mount(2)`'s update of a vnode with no
 //!   `v_mount` (`EINVAL`), `unmount(2)`'s (`EINVAL`), `quotactl(2)`'s (`ENOENT`),
@@ -208,7 +214,7 @@ use super::vnode::{
     VA_UTIMES_NULL, VALIASED, VBAD, VBLK, VCHR, VDIR, VEXEC, VLNK, VNOVAL, VREAD, VREG, VROOT,
     VSGID, VSOCK, VSUID, VWRITE, Vattr, Vnode, vn_lock,
 };
-use super::vnops::{vn_open, vn_stat, vn_writechk};
+use super::vnops::{CopyBackout, VN_FAULTIN_MAX, vn_fault_in, vn_open, vn_stat, vn_writechk};
 use super::vops::{
     Cred, Nd, VFS_FHTOVP, VFS_MOUNT, VFS_QUOTACTL, VFS_ROOT, VFS_START, VFS_STATFS, VFS_SYNC,
     VFS_UNMOUNT, VFS_VPTOFH, vop_abortop, vop_access, vop_advlock, vop_fsync, vop_getattr,
@@ -2179,19 +2185,26 @@ pub fn doreadlinkat<G: ProcGlue>(
     nd.ni_unveil = UNVEIL_READ;
     namei(&mut nd)?;
     let vp = ndvp(nd.ni_vp);
+    let mut aiov = [Iovec {
+        iov_base: ptr::without_provenance_mut(buf),
+        iov_len: count,
+    }];
+    let mut auio = user_read_uio(p, &mut aiov, 0);
+    let mut again = false;
     let error = if vp.vtype() == VLNK {
-        let mut aiov = [Iovec {
-            iov_base: ptr::without_provenance_mut(buf),
-            iov_len: count,
-        }];
-        let mut auio = user_read_uio(p, &mut aiov, 0);
+        let backout = CopyBackout::arm(Some(p));
         let error = vop_readlink(vp, &mut auio, Cred::real(p.ucred()));
-        error.map(|()| count - auio.uio_resid)
+        again = backout.tripped();
+        error
     } else {
         Err(Errno::EINVAL)
     };
     vput(vp);
-    error
+    if again {
+        vn_fault_in(p, auio.uio_iov, UioRw::UIO_READ, MAXPATHLEN);
+        return Err(Errno::ERESTART);
+    }
+    error.map(|()| count - auio.uio_resid)
 }
 
 /// Change flags of a file given a path name.
@@ -2968,7 +2981,16 @@ pub fn sys_getdents<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
             iov_len: buflen,
         }];
         let mut auio = user_read_uio(p, &mut aiov, foffset(&fp));
+        let backout = CopyBackout::arm(Some(p));
         let error = vop_readdir(vp, &mut auio, Cred::real(fp.cred()), &mut eofflag);
+        let again = backout.tripped();
+        drop(backout);
+        if again {
+            // The offset has not moved: the call made again reads the same entries.
+            let _ = vop_unlock(vp);
+            vn_fault_in(p, auio.uio_iov, UioRw::UIO_READ, VN_FAULTIN_MAX);
+            break 'bad Err(Errno::ERESTART);
+        }
         fp.set_offset(auio.uio_offset);
         let _ = vop_unlock(vp);
         if let Err(e) = error {
@@ -4688,6 +4710,40 @@ mod tests {
         let _ = fp.frele(Some(p));
         close(p, fd);
         assert!(!testfs::any_locked());
+    }
+
+    /// Row 1004: `getdents(2)` after two records, and `readlink(2)`, meet a page of the buffer
+    /// whose fault would wait for another vnode's lock: the vnode is unlocked while the page
+    /// comes in, the call is to be made again, and the directory's offset has not moved, so
+    /// made again it gives every record.
+    #[test]
+    fn getdents_and_readlink_that_back_out_are_restarted() {
+        let (_g, p) = test_thread();
+        let fd = open(p, b"/a", O_RDONLY).unwrap();
+        let fp = fd_getfile(p.fd(), fd).unwrap();
+        let all = sys_getdents(p, fd, BUF, 1024).unwrap();
+        fp.set_offset(0);
+        let brought = std::rc::Rc::new(core::cell::Cell::new(0));
+        let seen = brought.clone();
+        testfs::set_vmspace_hook(std::boxed::Box::new(move || {
+            assert!(!testfs::any_locked(), "locked while the buffer comes in");
+            seen.set(seen.get() + 1);
+        }));
+        crate::testutil::set_uiomove_busy(2, 1);
+        assert_eq!(sys_getdents(p, fd, BUF, 1024), Err(Errno::ERESTART));
+        assert_eq!((fp.offset(), brought.get()), (0, 1));
+        assert!(!testfs::any_locked());
+        assert_eq!(sys_getdents(p, fd, BUF, 1024), Ok(all));
+        assert_eq!(fp.offset(), all as Off);
+        let _ = fp.frele(Some(p));
+        close(p, fd);
+
+        crate::testutil::set_uiomove_busy(0, 1);
+        let r = sys_readlink(p, path(b"/lnk"), BUF, 100);
+        assert_eq!((r, brought.get()), (Err(Errno::ERESTART), 2));
+        assert!(!testfs::any_locked());
+        assert_eq!(sys_readlink(p, path(b"/lnk"), BUF, 100), Ok(3));
+        assert_eq!(crate::testutil::uiomove_waits(), 0);
     }
 
     /// `umask` (vfs_syscalls.c:3150-3162): the old mask back, the new one in ACCESSPERMS.

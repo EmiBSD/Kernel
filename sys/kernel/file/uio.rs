@@ -217,7 +217,7 @@ use sysdefs::base::limits::SSIZE_MAX;
 use sysdefs::base::syslimits::IOV_MAX;
 use sysdefs::base::types::Off;
 
-use crate::proc::{ProcGlue, Thread};
+use crate::proc::{COPYFAULT_TRIPPED, ProcGlue, Thread};
 
 /// `UIO_SMALLIOV`: 8 on stack, else malloc.
 pub const UIO_SMALLIOV: usize = 8;
@@ -314,6 +314,13 @@ impl<G: ProcGlue> Uio<'_, G> {
     /// `uio_iovcnt`: number of iovecs left in the array.
     pub fn uio_iovcnt(&self) -> usize {
         self.uio_iov.len()
+    }
+
+    /// Whether the copy that has just failed backed out of a wait (`fs::vnops::CopyBackout`):
+    /// its caller makes the transfer again, so a write leaves no byte that nobody wrote.
+    pub fn backed_out(&self) -> bool {
+        self.uio_procp
+            .is_some_and(|p| p.p_copyfault.get() == COPYFAULT_TRIPPED)
     }
 }
 
@@ -482,6 +489,14 @@ impl IovBuf {
             Some(b) => &mut b[..n],
             None => &mut self.small[..n],
         })
+    }
+
+    /// Room for a copy of `iov`, which it holds: a write that may have to be made again gives
+    /// each round its own (`kernel::fs::vnops::vn_write`). `ENOMEM` as [`IovBuf::room`].
+    pub fn copy_of(&mut self, iov: &[Iovec]) -> Result<&mut [Iovec], Errno> {
+        let copy = self.room(iov.len())?;
+        copy.copy_from_slice(iov);
+        Ok(copy)
     }
 
     /// `copyin(uiov, iov, n * sizeof(struct iovec))` of the `n` iovecs at `uiov` into

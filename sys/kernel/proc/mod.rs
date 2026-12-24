@@ -423,6 +423,13 @@ pub const P_SUSPSIG: i32 = 0x0800_0000;
 /// `P_CPUPEG`: do not move to another cpu.
 pub const P_CPUPEG: i32 = 0x4000_0000;
 
+/// `Thread::p_copyfault`: a fault waits for whom it must, as the C's.
+pub const COPYFAULT_OFF: i32 = 0;
+/// A vnode lock is held across a copy: a fault that would wait for another thread fails.
+pub const COPYFAULT_ARMED: i32 = 1;
+/// [`COPYFAULT_ARMED`], and a fault has failed for that.
+pub const COPYFAULT_TRIPPED: i32 = 2;
+
 /// `P_BITS`: the `%b` format of `p_flag`.
 pub const P_BITS: &[u8] = b"\x20\x01INKTR\x02PROFPEND\x03ALRMPEND\x04SIGSUSPEND\x05CANTSLEEP\x06INSCHED\x08SINTR\x0aSYSTEM\x0bTIMEOUT\x0cTIMEOUTRAN\x0dTRACESINGLE\x0eWEXIT\x10OWEUPC\x14SUSPSINGLE\x1bTHREAD\x1cSUSPSIG\x1fCPUPEG";
 
@@ -2294,6 +2301,10 @@ pub struct Thread<G: ProcGlue> {
     pub p_estcpu: U32Word,
     /// `p_pledge_syscall`.
     pub p_pledge_syscall: I32Word,
+    /// \[o\] Not the C's: what a fault of this thread's copies to or from user memory does
+    /// when it would have to wait for another thread (`COPYFAULT_*`): the thread holds a
+    /// vnode lock (`kernel::fs::vnops::CopyBackout`).
+    pub p_copyfault: I32Word,
     /// \[o\] `p_pledge`.
     pub p_pledge: PledgeWord,
     /// `p_prof_addr`.
@@ -2383,6 +2394,7 @@ impl<G: ProcGlue> Thread<G> {
             p_usrpri: U8Word::new(0),
             p_estcpu: U32Word::new(0),
             p_pledge_syscall: I32Word::new(0),
+            p_copyfault: I32Word::new(COPYFAULT_OFF),
             p_pledge: PledgeWord::new(),
             p_prof_addr: U64Word::new(0),
             p_prof_ticks: U64Word::new(0),

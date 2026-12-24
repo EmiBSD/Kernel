@@ -79,6 +79,19 @@
 //! - The block arithmetic (`lbn`, `on`, `bn`), the merge of a write into the dirty and valid
 //!   ranges, and the zero fill after a short read are small functions ([`nfs_bioblk`],
 //!   [`nfs_bufranges`], [`nfs_shortread`]), LZ's, so that host tests can check them.
+//! - A write whose copy from the user fails (`EFAULT`) keeps the delayed writes its block
+//!   already held (row 1049 of docs/OPENBSD_BUGS.md). The C marks the block `B_ERROR` and
+//!   releases it, which throws it away with the data of earlier writes that had succeeded, and
+//!   leaves `VBIOERROR`, so the next fsync(2) answers `EIO`. Here such a block stays a delayed
+//!   write, and the bytes the failed copy may have changed are dirty where the block was
+//!   valid ([`nfs_faultrange`]) and not valid elsewhere: after the `EFAULT` that part of the
+//!   file holds, byte by byte, the old data or the new. A block with nothing waiting is
+//!   dropped (`B_INVAL`), without the `EIO`, and read again. What stays as the C's: blocks
+//!   the same call had already filled are written, and the size this client knows has grown
+//!   by the block whose copy failed, until the server's attributes say otherwise.
+//! - After a copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, row 1004) that
+//!   size is put back too: the write is made again, and until then, or for good if the process
+//!   is killed, the file is read, and must not end in zeros that nobody wrote.
 //!
 //! ## Redesign
 //! - LZ's functions took the vnode and found the node and the mount again (`VTONFS`,
@@ -192,6 +205,21 @@ pub fn nfs_bufranges(old: (i32, i32, i32, i32), on: i32, n: i32) -> (i32, i32, i
         validend = max(validend, dirtyend);
     }
     (dirtyoff, dirtyend, validoff, validend)
+}
+
+/// The dirty range of a buffer with delayed writes in it after a copy of `n` bytes at `on`
+/// failed (`nfs_write`): `(dirtyoff, dirtyend)` from the four old ranges. How much of
+/// `[on, on + n)` was written is not known, so all of it that lies in the valid range counts as
+/// dirty: each byte there is the old one or the new one, and both may be sent. What lies out
+/// of the valid range stays out of both: a read never looks at it and no write sends it.
+pub fn nfs_faultrange(old: (i32, i32, i32, i32), on: i32, n: i32) -> (i32, i32) {
+    let (dirtyoff, dirtyend, validoff, validend) = old;
+    let (lo, hi) = (max(on, validoff), min(on + n, validend));
+    if lo < hi {
+        (min(lo, dirtyoff), max(hi, dirtyend))
+    } else {
+        (dirtyoff, dirtyend)
+    }
 }
 
 /// A read of a `bcount`-byte buffer at file offset `boff` (`b_blkno << DEV_BSHIFT`) that left
@@ -463,6 +491,8 @@ pub fn nfs_write<G: ProcGlue>(
     let b_proc = p.map_or(0, |p| ptr::from_ref(p).addr());
     let mut extended = false;
     let mut truncated = false;
+    // The size before the block whose copy failed, and the one it was given for it.
+    let mut unmade = None;
     let error: Result<(), Errno> = 'out: {
         loop {
             // XXX make sure we aren't cached in the VM page cache
@@ -472,6 +502,7 @@ pub fn nfs_write<G: ProcGlue>(
             let (_lbn, on, bn) = nfs_bioblk(uio.uio_offset, biosize);
             // `n = ulmin(biosize - on, uio->uio_resid)`, an `int`.
             let n = ((biosize - on) as usize).min(uio.uio_resid) as i32;
+            let before = np.n_size.load(Ordering::Relaxed);
             // again:
             loop {
                 let Some(mut t) = nfs_getcacheblk(&nmp, vp, bn, biosize, p) else {
@@ -506,21 +537,29 @@ pub fn nfs_write<G: ProcGlue>(
                     Some(b) => <G::FileGlue as FileGlue>::uiomove(b, uio),
                     None => kpanic(format_args!("nfs_write: {len} bytes at {o} past the block")),
                 };
-                if let Err(e) = moved {
-                    t.buf().set(B_ERROR);
+                if moved.is_err() {
+                    unmade = Some((before, end as u64));
+                }
+                let bp = t.buf();
+                let old = (bp.dirtyoff(), bp.dirtyend(), bp.validoff(), bp.validend());
+                if moved.is_ok() {
+                    let (dirtyoff, dirtyend, validoff, validend) = nfs_bufranges(old, on, n);
+                    bp.set_dirtyoff(dirtyoff);
+                    bp.set_dirtyend(dirtyend);
+                    bp.set_validoff(validoff);
+                    bp.set_validend(validend);
+                } else if bp.dirtyend() > 0 {
+                    // Earlier writes wait in the block: it stays a delayed write
+                    // (`## Deviations`, row 1049).
+                    let (dirtyoff, dirtyend) = nfs_faultrange(old, on, n);
+                    bp.set_dirtyoff(dirtyoff);
+                    bp.set_dirtyend(dirtyend);
+                } else if let Err(e) = moved {
+                    // Nothing in the block that the server does not have: read it again.
+                    bp.set(B_INVAL);
                     brelse(t);
                     break 'out Err(e);
                 }
-                let bp = t.buf();
-                let (dirtyoff, dirtyend, validoff, validend) = nfs_bufranges(
-                    (bp.dirtyoff(), bp.dirtyend(), bp.validoff(), bp.validend()),
-                    on,
-                    n,
-                );
-                bp.set_dirtyoff(dirtyoff);
-                bp.set_dirtyend(dirtyend);
-                bp.set_validoff(validoff);
-                bp.set_validend(validend);
 
                 // Since this block is being modified, it must be written again and not just
                 // committed.
@@ -535,6 +574,10 @@ pub fn nfs_write<G: ProcGlue>(
                     bp.clr(B_NEEDCOMMIT);
                 }
 
+                if let Err(e) = moved {
+                    bdwrite(t);
+                    break 'out Err(e);
+                }
                 if ioflag & IO_SYNC != 0 {
                     bp.set_proc_addr(b_proc);
                     if let Err(e) = nfs_writebp::<G>(t, true) {
@@ -564,6 +607,17 @@ pub fn nfs_write<G: ProcGlue>(
         );
         Ok(())
     };
+
+    // A copy that backed out is made again, and the file is read meanwhile: it does not end
+    // in bytes that nobody wrote (`## Deviations`).
+    if let Some((before, end)) = unmade
+        && uio.backed_out()
+        && before < end
+        && np.n_size.load(Ordering::Relaxed) == end
+    {
+        np.n_size.store(before, Ordering::Relaxed);
+        uvm_vnp_setsize(vp, before as Off);
+    }
 
     // out: correct the result for writes clamped by vn_fsizechk()
     uio.uio_resid += overrun;
@@ -977,6 +1031,27 @@ mod tests {
             ((100, 150, 0, 8192), 0, 8192, (0, 8192, 0, 8192)),
         ] {
             assert_eq!(nfs_bufranges(old, on, n), want, "{old:?} {on} {n}");
+        }
+    }
+
+    /// A failed copy of `n` bytes at `on` over a block with delayed writes: what it may have
+    /// changed is dirty where the block was valid, and nowhere else.
+    #[test]
+    fn a_failed_copy_dirties_only_what_was_valid() {
+        // (dirtyoff, dirtyend, validoff, validend), on, n, result
+        for (old, on, n, want) in [
+            // Right after the dirty bytes, and right before: nothing valid there.
+            ((0, 100, 0, 100), 100, 50, (0, 100)),
+            ((100, 200, 100, 200), 50, 50, (100, 200)),
+            // Over them, and past them.
+            ((0, 100, 0, 100), 20, 30, (0, 100)),
+            ((0, 100, 0, 100), 50, 100, (0, 100)),
+            // Over bytes read from the server: these go back to it.
+            ((0, 100, 0, 8192), 100, 50, (0, 150)),
+            ((200, 300, 0, 400), 100, 8000, (100, 400)),
+            ((200, 300, 150, 400), 0, 250, (150, 300)),
+        ] {
+            assert_eq!(nfs_faultrange(old, on, n), want, "{old:?} {on} {n}");
         }
     }
 

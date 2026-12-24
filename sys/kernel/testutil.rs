@@ -32,8 +32,7 @@
 //!   fails the test.
 //! - `Sleep`: each test thread a process; a wait channel has a generation that every wakeup
 //!   bumps, `sleep_setup` records it and `sleep_finish` waits on one condition variable until
-//!   it moves (a wakeup between the two is never lost); no signals, so `PCATCH` changes
-//!   nothing.
+//!   it moves (a wakeup between the two is never lost); no signals but [`signal_next_sleep`]'s.
 //! - `PageMemory` (not a bridge: [`page_memory`] hands it out as a value) and `PoolBackend`:
 //!   zeroed, page-aligned blocks of the host's heap, leaked
 //!   (a block given back is counted and never reused: freeing it would need the pointer
@@ -132,6 +131,9 @@ std::thread_local! {
 
     static PROC: u8 = const { 0 };
     static PENDING: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
+    /// [`signal_next_sleep`]'s answer, and that of the sleep that has taken it.
+    static SLEEP_SIGNAL: Cell<Option<Errno>> = const { Cell::new(None) };
+    static SIGNALLED: Cell<Option<Errno>> = const { Cell::new(None) };
     static COLD: Cell<bool> = const { Cell::new(false) };
     static COLD_YIELDS: Cell<u32> = const { Cell::new(0) };
     static NO_SLEEP: Cell<bool> = const { Cell::new(false) };
@@ -192,7 +194,7 @@ impl Sleep for TestSleep {
         PROC.with(|p| std::ptr::from_ref(p).addr() & !0xf) | 0x10
     }
 
-    fn sleep_setup(&self, ident: *const (), _prio: i32, wmesg: &'static str) {
+    fn sleep_setup(&self, ident: *const (), prio: i32, wmesg: &'static str) {
         assert!(
             !NO_SLEEP.with(Cell::get),
             "a sleep on {wmesg:?} where the test forbids sleeping"
@@ -201,14 +203,21 @@ impl Sleep for TestSleep {
         let chan = ident.addr();
         let generation = q.get(&chan).copied().unwrap_or(0);
         PENDING.with(|p| p.set(Some((chan, generation))));
+        if prio & hal::sync::sleep::PCATCH != 0 {
+            SIGNALLED.with(|s| s.set(SLEEP_SIGNAL.with(Cell::take)));
+        }
     }
 
     fn sleep_finish(&self, nsecs: u64, do_sleep: bool) -> Result<(), Errno> {
+        let signalled = SIGNALLED.with(Cell::take);
         let Some((chan, generation)) = PENDING.with(Cell::take) else {
             return Ok(());
         };
         if !do_sleep {
             return Ok(());
+        }
+        if let Some(e) = signalled {
+            return Err(e);
         }
         let deadline = (nsecs != INFSLP).then(|| Instant::now() + Duration::from_nanos(nsecs));
         let mut q = lock(&QUEUES);
@@ -731,10 +740,25 @@ pub struct MemVnode {
     vtext: std::sync::atomic::AtomicBool,
     nlocked: std::sync::atomic::AtomicU32,
     fail: std::sync::atomic::AtomicBool,
+    /// How many more `LK_NOWAIT` requests for the lock find it another's.
+    refuse: std::sync::atomic::AtomicU32,
     nwrites: std::sync::atomic::AtomicU32,
     last_read: Mutex<Option<ReadSeen>>,
+    /// Being recycled ([`recycle`](Self::recycle)).
+    recycling: std::sync::atomic::AtomicBool,
+    /// How many times a thread waited for that to be over, or was refused the lock for it.
+    recycle_waits: std::sync::atomic::AtomicU32,
+    /// The lock itself, taken when `real` ([`lock_for_real`](Self::lock_for_real)).
+    vlock: hal::sync::rwlock::RecursiveRwlock,
+    real: std::sync::atomic::AtomicBool,
+    /// How many times a thread found the lock another's and waited for it.
+    waits: std::sync::atomic::AtomicU32,
     /// Run by the next read inside the "VOP_READ", as another process might meanwhile.
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run by the next write inside the "VOP_WRITE".
+    during_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run by the next refusal of the lock, before its answer.
+    during_refusal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
     vtype: Mutex<crate::vm::vnode::VType>,
 }
@@ -765,6 +789,17 @@ impl MemVnode {
         self.fail.store(fail, Ordering::Relaxed);
     }
 
+    /// Makes the next `n` requests for the lock with `LK_NOWAIT` answer `EBUSY`, as another
+    /// thread's hold does.
+    pub fn refuse_lock(&self, n: u32) {
+        self.refuse.store(n, Ordering::Relaxed);
+    }
+
+    /// How many of [`refuse_lock`](Self::refuse_lock)'s refusals are left.
+    pub fn refusals(&self) -> u32 {
+        self.refuse.load(Ordering::Relaxed)
+    }
+
     /// How many writes the file has taken.
     pub fn nwrites(&self) -> u32 {
         self.nwrites.load(Ordering::Relaxed)
@@ -778,6 +813,38 @@ impl MemVnode {
     /// What the last read saw.
     pub fn last_read(&self) -> Option<ReadSeen> {
         *lock_any(&self.last_read)
+    }
+
+    /// The vnode is being recycled (`VXLOCK`) from now on, or not any more.
+    pub fn recycle(&self, on: bool) {
+        self.recycling.store(on, Ordering::SeqCst);
+    }
+
+    /// How many times a thread has waited for the recycling's end ([`recycle`](Self::recycle)),
+    /// or has been refused the lock because of it.
+    pub fn recycle_waits(&self) -> u32 {
+        self.recycle_waits.load(Ordering::SeqCst)
+    }
+
+    /// The vnode's lock is a lock from now on, which one thread has at a time and the others
+    /// sleep for; until then it is only counted.
+    pub fn lock_for_real(&self) {
+        self.real.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times a thread has waited for the lock ([`lock_for_real`](Self::lock_for_real)).
+    pub fn lock_waits(&self) -> u32 {
+        self.waits.load(Ordering::SeqCst)
+    }
+
+    /// Runs `f` inside the next write, the pager's page busy and its locks let go.
+    pub fn during_write(&self, f: impl FnOnce() + Send + 'static) {
+        *lock_any(&self.during_write) = Some(Box::new(f));
+    }
+
+    /// Runs `f` inside the next refusal ([`refuse_lock`](Self::refuse_lock)).
+    pub fn during_refusal(&self, f: impl FnOnce() + Send + 'static) {
+        *lock_any(&self.during_refusal) = Some(Box::new(f));
     }
 
     /// Runs `f` inside the next read, the pager's page busy and its locks let go.
@@ -840,18 +907,54 @@ impl VnodeOps for MemVnode {
         self.usecount.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn vget_nowait(&'static self) -> Result<(), Errno> {
+    fn vget(&'static self, flags: i32) -> Result<(), Errno> {
+        if self.recycling.load(Ordering::SeqCst) {
+            if flags & crate::vm::vnode::LK_NOWAIT != 0 {
+                return Err(Errno::EBUSY);
+            }
+            self.recycle_waits.fetch_add(1, Ordering::SeqCst);
+            while self.recycling.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            return Err(Errno::ENOENT);
+        }
         self.vref();
         Ok(())
     }
 
-    fn lock(&'static self, _flags: i32) -> Result<(), Errno> {
+    fn lock(&'static self, flags: i32) -> Result<(), Errno> {
+        if flags & crate::vm::vnode::LK_NOWAIT != 0 && self.recycling.load(Ordering::SeqCst) {
+            self.recycle_waits.fetch_add(1, Ordering::SeqCst);
+            return Err(Errno::EBUSY);
+        }
+        if flags & crate::vm::vnode::LK_NOWAIT != 0
+            && self
+                .refuse
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            let during = lock_any(&self.during_refusal).take();
+            if let Some(f) = during {
+                f();
+            }
+            return Err(Errno::EBUSY);
+        }
+        if self.real.load(Ordering::SeqCst) {
+            let nowait = flags & crate::vm::vnode::LK_NOWAIT != 0;
+            if !nowait && self.vlock.depth() == 0 && self.vlock.status() != 0 {
+                self.waits.fetch_add(1, Ordering::SeqCst);
+            }
+            self.vlock.enter(flags & !crate::vm::vnode::LK_RETRY)?;
+        }
         self.nlocked.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
     fn unlock(&'static self) {
         self.nlocked.fetch_sub(1, Ordering::Relaxed);
+        if self.real.load(Ordering::SeqCst) {
+            self.vlock.exit();
+        }
     }
 
     fn read(&'static self, off: Voff, buf: &mut [u8], _ioflag: i32) -> Result<usize, Errno> {
@@ -881,6 +984,10 @@ impl VnodeOps for MemVnode {
     }
 
     fn write(&'static self, off: Voff, buf: &[u8], _ioflag: i32) -> Result<usize, Errno> {
+        let during = lock_any(&self.during_write).take();
+        if let Some(f) = during {
+            f();
+        }
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
@@ -904,9 +1011,17 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         vtext: std::sync::atomic::AtomicBool::new(false),
         nlocked: std::sync::atomic::AtomicU32::new(0),
         fail: std::sync::atomic::AtomicBool::new(false),
+        refuse: std::sync::atomic::AtomicU32::new(0),
         nwrites: std::sync::atomic::AtomicU32::new(0),
         last_read: Mutex::new(None),
+        recycling: std::sync::atomic::AtomicBool::new(false),
+        recycle_waits: std::sync::atomic::AtomicU32::new(0),
+        vlock: hal::sync::rwlock::RecursiveRwlock::new("memvn"),
+        real: std::sync::atomic::AtomicBool::new(false),
+        waits: std::sync::atomic::AtomicU32::new(0),
         during_read: Mutex::new(None),
+        during_write: Mutex::new(None),
+        during_refusal: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
     }))
 }
@@ -1017,7 +1132,7 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
             continue;
         }
         let cnt = iov.iov_len.min(buf.len() - done);
-        if uiomove_fault_now() {
+        if uiomove_fault_now() || uiomove_busy_now(uio.uio_segflg, uio.uio_procp) {
             return Err(sysdefs::base::errno::Errno::EFAULT);
         }
         let addr = iov.iov_base.addr();
@@ -1059,7 +1174,7 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
             continue;
         }
         let cnt = iov.iov_len.min(buf.len() - done);
-        if uiomove_fault_now() {
+        if uiomove_fault_now() || uiomove_busy_now(uio.uio_segflg, uio.uio_procp) {
             return Err(sysdefs::base::errno::Errno::EFAULT);
         }
         if uio.uio_segflg == UioSeg::UIO_USERSPACE {
@@ -1299,6 +1414,12 @@ pub fn pool_requests() -> u64 {
 /// its `cache_init` was asked for; `None` for a pool the double never made.
 pub fn pool_knobs(wchan: &str) -> Option<(u32, bool)> {
     lock(&POOL_KNOBS).get(wchan).copied()
+}
+
+/// Makes this thread's next sleep that takes signals (`PCATCH`) answer `e` at once, as if one
+/// were pending.
+pub fn signal_next_sleep(e: Errno) {
+    SLEEP_SIGNAL.with(|s| s.set(Some(e)));
 }
 
 /// The names of the process's pools as they were made, each at its first making: the order
@@ -1670,6 +1791,10 @@ std::thread_local! {
     static MAXFILES: Cell<i32> = const { Cell::new(1000) };
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// [`set_uiomove_busy`]'s legs: those to serve first, those that then would wait.
+    static UIOMOVE_BUSY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// [`uiomove_waits`]'s count.
+    static UIOMOVE_WAITS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Runs `f` with the process of `p` pledged to `promises` and "error", its thread as in a system
@@ -1741,6 +1866,48 @@ fn uiomove_fault_now() -> bool {
         }
         None => false,
     })
+}
+
+/// Makes a user iovec leg of the test glues' `uiomove` meet a page whose fault would wait for
+/// another thread's vnode lock, on this thread: after `skip` legs that are served, the next
+/// `times`. A thread whose word is armed (`Thread::p_copyfault`) backs out of it, as
+/// `uvm_user_fault` does; another waits and is served ([`uiomove_waits`]).
+pub fn set_uiomove_busy(skip: usize, times: usize) {
+    UIOMOVE_BUSY.with(|c| c.set((skip, times)));
+}
+
+/// How many legs have waited ([`set_uiomove_busy`]) on this thread since the last call.
+pub fn uiomove_waits() -> usize {
+    UIOMOVE_WAITS.with(Cell::take)
+}
+
+/// Whether the leg about to be moved backs out ([`set_uiomove_busy`]); counts it down.
+fn uiomove_busy_now<G: crate::proc::ProcGlue>(
+    seg: crate::file::uio::UioSeg,
+    p: Option<&crate::proc::Thread<G>>,
+) -> bool {
+    use crate::proc::{COPYFAULT_OFF, COPYFAULT_TRIPPED};
+    if seg != crate::file::uio::UioSeg::UIO_USERSPACE {
+        return false;
+    }
+    match UIOMOVE_BUSY.with(Cell::get) {
+        (_, 0) => false,
+        (0, times) => {
+            if let Some(p) = p.filter(|p| p.p_copyfault.get() != COPYFAULT_OFF) {
+                p.p_copyfault.set(COPYFAULT_TRIPPED);
+                set_uiomove_busy(0, times - 1);
+                return true;
+            }
+            // It waits here for as long as the page is another's.
+            set_uiomove_busy(0, 0);
+            UIOMOVE_WAITS.with(|c| c.set(c.get() + 1));
+            false
+        }
+        (skip, times) => {
+            set_uiomove_busy(skip - 1, times);
+            false
+        }
+    }
 }
 
 /// hal's kcopy token, taken by the first [`set_copy_kernel`] of a test process that has no

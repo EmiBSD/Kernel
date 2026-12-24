@@ -3346,6 +3346,9 @@ abi_steps := "--expect 'abi: 331 syscalls, 193 native' " + \
 # Then its `limits` mode under a small `ulimit -d` and `-l`: each way around RLIMIT_DATA and
 # RLIMIT_MEMLOCK (docs/OPENBSD_BUGS.md, rows 1006, 1007 and 1035 to 1037) must be ENOMEM. Then its
 # `forks` mode: shared memory that three forks copy (row 1043), which panicked at the second.
+# Then its `vnlock` mode on the FFS root: crossed reads, writes and appends between two mapped
+# files, a read against a rename of both, and msync(2) against ftruncate(2) (docs/OPENBSD_BUGS.md,
+# rows 1004, 1028 and 1050), any of which hung its processes for ever.
 smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }
@@ -3360,10 +3363,12 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--send-after 'mmap-tmpfs-42' --send 'mount -uw / && mmapstress /root/m 1000 && rm /root/m && echo mmap-ffs-$((40+2))\\n' " + \
     "--send-after 'mmap-ffs-42' --send '(ulimit -d 65536; ulimit -l 4096; mmapstress limits /tmp/l) && echo mmap-limits-$((40+2))\\n' " + \
     "--send-after 'mmap-limits-42' --send 'mmapstress forks && echo mmap-forks-$((40+2))\\n' " + \
+    "--send-after 'mmap-forks-42' --send 'mmapstress vnlock /root 200 && echo mmap-vnlock-$((40+2))\\n' " + \
     "--expect 'mmapstress: ok /tmp/m rounds=1000' --expect 'mmap-tmpfs-42' " + \
     "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42' " + \
     "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42' " + \
-    "--expect 'mmapstress: ok forks' --expect 'mmap-forks-42'"
+    "--expect 'mmapstress: ok forks' --expect 'mmap-forks-42' " + \
+    "--expect 'mmapstress: vnlock ok' --expect 'mmap-vnlock-42'"
 
 # The hardening slice between N8 and N9: rename(2) against other processes' calls on the same
 # names (`tools/renamerace`, docs/OPENBSD_BUGS.md rows 1016, 1017, 1019, 1032 and 1059), three

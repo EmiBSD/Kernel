@@ -63,6 +63,13 @@
 //! Upstream: sys/uvm/uvm_unix.c @ 3ce1f3f79392
 //! LZ: sys/uvm/uvm_unix.rs@3c62ede68802
 //!
+//! ## Deviations
+//! - [`uvm_grow`] takes the map's lock only when the stack segment has to grow; the C takes it
+//!   at every fault on the stack to find that it has not. And a fault made with a vnode's
+//!   lock held ([`FaultWait::BackOut`]) does not wait there for a map that msync(2) or
+//!   mlock(2) of the same process has made busy: they may be waiting for that vnode
+//!   (docs/OPENBSD_BUGS.md, row 1064).
+//!
 //! ## Redesign
 //! - The functions take the thread (`&Thread<G>`, the C's `struct proc *p`) and its address
 //!   space (`&Vmspace`, `p->p_vmspace`, which `bsd`'s system call adapter and the trap pass
@@ -95,7 +102,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
 
 use super::amap::{Amap, AmapRef, UVM_AMAP_CHUNK, amap_next_used};
-use super::fault::{FaultEntry, FaultMapGuard};
+use super::fault::{FaultEntry, FaultMapGuard, FaultWait};
 use super::map::{MapGuard, UVM_ET_CONCEAL, VmMapEntry, Vmspace, uvm_map, uvm_unmap};
 use super::proc::{RLIMIT_DATA, RLIMIT_STACK};
 use super::types::{
@@ -195,19 +202,37 @@ pub fn sys_obreak<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, nsize: usize) -> Res
 }
 
 /// `uvm_grow`: enlarge the "stack segment" of `p` to include sp.
-pub fn uvm_grow<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, sp: usize) {
+///
+/// With [`FaultWait::BackOut`] a map that is busy for another thread is not waited for: false,
+/// and nothing done (`## Deviations`).
+#[must_use]
+pub fn uvm_grow<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, sp: usize, wait: FaultWait) -> bool {
     // For user defined stacks (from sendsig).
     if sp < vm.vm_maxsaddr.load(Ordering::Relaxed) {
-        return;
+        return true;
     }
     // MACHINE_STACK_GROWS_UP: neither amd64 nor arm64.
 
-    let guard = vm.vm_map.lock();
+    // For common case of already allocated (from trap): nothing to change, so no lock. The
+    // segment only grows while its process runs.
+    let allocated =
+        |minsaddr: usize| sp >= minsaddr - ptoa(vm.vm_ssize.load(Ordering::Relaxed) as usize);
+    if allocated(vm.vm_minsaddr.load(Ordering::Relaxed)) {
+        return true;
+    }
+
+    let guard = match wait {
+        FaultWait::Sleep => vm.vm_map.lock(),
+        FaultWait::BackOut => match vm.vm_map.lock_idle() {
+            Some(guard) => guard,
+            None => return false,
+        },
+    };
 
     let minsaddr = vm.vm_minsaddr.load(Ordering::Relaxed);
     let ssize = vm.vm_ssize.load(Ordering::Relaxed);
-    // For common case of already allocated (from trap).
-    if sp < minsaddr - ptoa(ssize as usize) {
+    // Another thread's fault may have grown it meanwhile.
+    if !allocated(minsaddr) {
         // Really need to check vs limit and increment stack size if ok.
         let si = atop(minsaddr - sp) as i64 - i64::from(ssize);
         if i64::from(ssize) + si <= atop(p.lim_cur(RLIMIT_STACK as usize) as usize) as i64 {
@@ -217,6 +242,7 @@ pub fn uvm_grow<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, sp: usize) {
     }
     // out:
     drop(guard);
+    true
 }
 
 /// `uvm_coredump_walk_amap`.

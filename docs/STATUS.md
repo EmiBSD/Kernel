@@ -1,7 +1,7 @@
 # Status
 
 Milestone: **N8 Security subsystems met on 2026-12-24** (N7 on 2026-12-20); **N9 Close** is in
-progress with its hardening, N9.PRE.0 to N9.PRE.7 (decisions 72 and 73): 0 to 3 are in, 4 under way.
+progress with its hardening, N9.PRE.0 to N9.PRE.7 (decisions 72 and 73): 0 to 4 are in, 5 under way.
 Goal: zero `unsafe` in the kernel: `sys/kernel/` and `sys/abi/` are `#![forbid(unsafe_code)]`,
 `sys/entry/` holds one `unsafe` attribute, `sys/hal/` the only `unsafe` blocks and assembly, `bsd`
 (the LZ tree) is replaced subsystem by subsystem and deleted at N9 (decisions 20-24, 56, 58).
@@ -11,7 +11,7 @@ Done (N8: docs/JOURNAL.md; no tag yet): the kernel's own pf with pfsync, pflog, 
 with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `sys/lib/crypto/`, softraid's
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
 two shims (`dev/rnd.rs`, `dev/cons.rs`).
-C bugs found: OPENBSD_BUGS 1-1042; decisions 60 to 72 settle N8's.
+C bugs found: OPENBSD_BUGS 1-1080; decisions 60 to 72 settle N8's.
 Next: the rest of N9.PRE; then N9's plan and the user's decisions on it (N9.0, the ABI's headers; the glue's
 bridges `ProcGlue`, `FileGlue`, `Devsw`). At most two agents at once (the user, 2026-12-23).
 Owed from N8: `tcpbench` through pf and the rows about +7 % with no reason found (N12); `main` is not pushed

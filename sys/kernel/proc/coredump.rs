@@ -392,8 +392,8 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
 }
 
 /// `EINTR` once a `SIGKILL` is pending for the thread or its process: the only signal that
-/// ends a dump.
-pub(super) fn core_killed<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
+/// ends a dump. (`fs::vnops`'s too, for the one that cannot get at the process's memory.)
+pub(crate) fn core_killed<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     let pending =
         p.p_siglist.load(Ordering::Relaxed) | p.process().ps_siglist.load(Ordering::Relaxed);
     if pending & sigmask(SIGKILL) != 0 {

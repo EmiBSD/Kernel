@@ -80,6 +80,11 @@ crate::test_file_glue!(TestFiles, TestGlue);
 crate::test_proc_glue!(TestGlue, TestFiles, {
     /// The address space the test gave its threads ([`set_user_vmspace`]).
     fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
+        VMSPACE_HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
         USER_VM.with(core::cell::Cell::get)
     }
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
@@ -257,6 +262,9 @@ std::thread_local! {
     /// The address space of the thread's test threads ([`set_user_vmspace`]).
     static USER_VM: core::cell::Cell<Option<&'static crate::vm::map::Vmspace>> =
         const { core::cell::Cell::new(None) };
+    /// What runs each time a test thread's address space is asked for ([`set_vmspace_hook`]).
+    static VMSPACE_HOOK: RefCell<Option<std::boxed::Box<dyn FnMut()>>> =
+        const { RefCell::new(None) };
     /// This thread's last `VOP_WRITE`: its size and `ioflag` ([`last_write`]).
     static LAST_WRITE: core::cell::Cell<Option<(usize, i32)>> =
         const { core::cell::Cell::new(None) };
@@ -305,6 +313,10 @@ std::thread_local! {
     static BDEV_STRATEGY: core::cell::Cell<Option<fn(super::buf::BufRef)>> = const { core::cell::Cell::new(None) };
     /// What this thread's `VOP_INACTIVE`s call first ([`set_inactive_probe`]).
     static INACTIVE_PROBE: core::cell::Cell<Option<InactiveProbe>> = const { core::cell::Cell::new(None) };
+    /// What this thread's next `VOP_LOCK` runs once it has the lock ([`set_lock_probe`]).
+    static LOCK_PROBE: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
+    /// What this thread's next `VOP_UNLOCK` runs once the lock is free ([`set_unlock_probe`]).
+    static UNLOCK_PROBE: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
     /// The block devices' `d_ioctl` of this thread (`None`: `ENOTTY`).
     static BDEV_IOCTL: core::cell::Cell<Option<BdevIoctl>> = const { core::cell::Cell::new(None) };
 }
@@ -318,6 +330,18 @@ pub type InactiveProbe = fn(Option<&Thread<TestGlue>>);
 /// Makes this thread's `VOP_INACTIVE`s call `f` first, until the next [`setup`].
 pub fn set_inactive_probe(f: Option<InactiveProbe>) {
     INACTIVE_PROBE.with(|c| c.set(f));
+}
+
+/// Makes this thread's next `VOP_LOCK` run `f` once it has the lock, before `vn_lock` or
+/// `vclean` goes on; until the next [`setup`].
+pub fn set_lock_probe(f: std::boxed::Box<dyn FnOnce()>) {
+    LOCK_PROBE.with(|c| *c.borrow_mut() = Some(f));
+}
+
+/// Makes this thread's next `VOP_UNLOCK` run `f` once the lock is free; until the next
+/// [`setup`].
+pub fn set_unlock_probe(f: std::boxed::Box<dyn FnOnce()>) {
+    UNLOCK_PROBE.with(|c| *c.borrow_mut() = Some(f));
 }
 
 /// Gives this thread's block devices the `d_ioctl` `f` (vnd(4)'s `vndbdevsize` over a disk
@@ -573,6 +597,12 @@ fn contents_at(idx: usize, off: i64, len: usize) -> Option<Vec<u8>> {
 /// takes it off.
 pub fn set_user_vmspace(vm: Option<&'static crate::vm::map::Vmspace>) {
     USER_VM.with(|c| c.set(vm));
+}
+
+/// Runs `f` each time a test thread's address space is asked for (`vn_fault_in`'s tests);
+/// [`setup`] takes it off.
+pub fn set_vmspace_hook(f: std::boxed::Box<dyn FnMut()>) {
+    VMSPACE_HOOK.with(|h| *h.borrow_mut() = Some(f));
 }
 
 /// How many times `VOP_INACTIVE` ran, on any test thread.
@@ -937,14 +967,21 @@ pub static TEST_VOPS: TestVops = TestVops { _id: 1 };
 impl Vnops<TestGlue> for TestVops {
     fn lock(&self, vp: &'static Vnode<TestGlue>, flags: i32) -> Result<(), Errno> {
         match node_of(vp) {
-            Some(n) => n.lock.enter(rw_flags(flags)),
-            None => Ok(()),
+            Some(n) => n.lock.enter(rw_flags(flags))?,
+            None => return Ok(()),
         }
+        if let Some(f) = LOCK_PROBE.with(core::cell::RefCell::take) {
+            f();
+        }
+        Ok(())
     }
     fn unlock(&self, vp: &'static Vnode<TestGlue>) -> Result<(), Errno> {
         if let Some(n) = node_of(vp) {
             UNLOCKS.fetch_add(1, Ordering::SeqCst);
             n.lock.exit();
+        }
+        if let Some(f) = UNLOCK_PROBE.with(core::cell::RefCell::take) {
+            f();
         }
         Ok(())
     }
@@ -1092,7 +1129,11 @@ impl Vnops<TestGlue> for TestVops {
         }
         let (off, len) = (uio.uio_offset, uio.uio_resid);
         if let Some(mut bytes) = node_of(vp).and_then(|n| contents_at(n.idx, off, len)) {
-            return <TestFiles as crate::file::FileGlue>::uiomove(&mut bytes, uio);
+            // A block at a time, as every file system: a copy may fail with some of it moved.
+            for block in bytes.chunks_mut(512) {
+                <TestFiles as crate::file::FileGlue>::uiomove(block, uio)?;
+            }
+            return Ok(());
         }
         // A file of 'x' bytes.
         let mut buf = [b'x'; 64];
@@ -1906,6 +1947,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     FILE_END.with(|e| e.set((usize::MAX, None)));
     LOG.with(|l| l.borrow_mut().clear());
     USER_VM.with(|c| c.set(None));
+    VMSPACE_HOOK.with(|h| *h.borrow_mut() = None);
     TREE.with(|t| {
         *t.borrow_mut() = (0..N)
             .map(|i| TreeNode {
@@ -1935,6 +1977,8 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
     INACTIVE_PROBE.with(|c| c.set(None));
+    LOCK_PROBE.with(core::cell::RefCell::take);
+    UNLOCK_PROBE.with(core::cell::RefCell::take);
     #[cfg(test)]
     drop(lock_pairs());
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);

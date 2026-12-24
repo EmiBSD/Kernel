@@ -134,6 +134,18 @@
 //! - `msdosfs_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before
 //!   it (docs/OPENBSD_BUGS.md, row 998); the C takes it for a place in the root's simulated
 //!   entries, or before the directory's first cluster.
+//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
+//!   row 1004) is made again, and until then, or for good if the process is killed, the file
+//!   is read as `msdosfs_write` leaves it. The C clears the buffer of a cluster that it need
+//!   not read before it copies over it, so a copy that fails leaves zeros where the file had
+//!   data. Here a buffer with data is not cleared, and keeps it, under what was copied; one
+//!   without is given back unwritten if the file had the cluster, so that the disk's stays the
+//!   file's. A new cluster is cleared, and the undo gives it back, with those that a write
+//!   past the end had filled up to its offset, which the C keeps.
+//!
+//!   A copy that fails by itself (`EFAULT`) leaves the C's zeros. In a buffer that had data
+//!   they start where the iovec that failed does; the C may leave the first pages of that one
+//!   copied before them.
 //!
 //! ## Redesign
 //! - N5.7c2: LZ's functions over `bsd`'s `struct vop_*_args` and its `Vops` static
@@ -202,6 +214,7 @@ use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{
     bawrite, bdwrite, biodone, bread, bread_cluster, brelse, bwrite, getblk_wait,
 };
+use crate::fs::buf::{B_DELWRI, B_DONE, B_INVAL};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
@@ -817,6 +830,7 @@ pub fn msdosfs_write<G: ProcGlue>(
     let p = uio.uio_procp.and_then(G::thread_pin);
     let overrun = vn_fsizechk(vp, uio, ioflag, p)?;
 
+    let was = dep.de_FileSize.get();
     let error: Result<(), Errno> = 'out: {
         // If the offset we are starting the write at is beyond the end of the file, then
         // they've done a seek. Unix filesystems allow files with holes in them, DOS doesn't so
@@ -861,6 +875,8 @@ pub fn msdosfs_write<G: ProcGlue>(
                 }
 
                 let end = (uio.uio_offset as u64).wrapping_add(uio.uio_resid as u64);
+                // Whether a buffer that is not read in had the cluster all the same.
+                let mut had = None;
                 let mut bp = if croffset == 0
                     && (de_cluster(pmp, end) > u64::from(cn)
                         || end >= u64::from(dep.de_FileSize.get()))
@@ -868,7 +884,15 @@ pub fn msdosfs_write<G: ProcGlue>(
                     // If either the whole cluster gets written, or we write the cluster from
                     // its start beyond EOF, then no need to read data from disk.
                     let mut bp = getblk_wait(&thisvp.bufs, Daddr::from(cn), bpcluster as i32);
-                    bp.clear();
+                    // The C clears it here, whatever it holds: what a copy that backs out must
+                    // keep (`## Deviations`) is left until the copy is done.
+                    let valid = bp.buf().isset(B_DONE | B_DELWRI);
+                    had = Some(valid);
+                    if valid {
+                        bp.buf().set_resid(0);
+                    } else {
+                        bp.clear();
+                    }
                     // Do the bmap now, since pcbmap needs buffers for the fat table. (see
                     // msdosfs_strategy)
                     let b = bp.buf();
@@ -905,10 +929,27 @@ pub fn msdosfs_write<G: ProcGlue>(
                 // Should these vnode_pager_* functions be done on dir files?
 
                 // Copy the data from user space into the buf header.
+                let left = uio.uio_resid;
                 error = <G::FileGlue as FileGlue>::uiomove(
                     &mut bp.data()[croffset as usize..(croffset + n) as usize],
                     uio,
                 );
+                match had {
+                    // Cleared now as the C has it: what lies past the write, and past the
+                    // file's end, or what the copy failed to fill.
+                    Some(true) if !(error.is_err() && uio.backed_out()) => {
+                        bp.data()[left - uio.uio_resid..].fill(0);
+                    }
+                    // The disk has the cluster, and the buffer was not read from it.
+                    Some(false)
+                        if error.is_err() && uio.backed_out() && cn < de_clcount(pmp, osize) =>
+                    {
+                        bp.buf().set(B_INVAL);
+                        brelse(bp);
+                        break;
+                    }
+                    _ => {}
+                }
 
                 // If they want this synchronous then write it and wait for it. Otherwise, if
                 // on a cluster boundary write it asynchronously so we can move on to the next
@@ -941,6 +982,8 @@ pub fn msdosfs_write<G: ProcGlue>(
         // size it was before the write was attempted.
         if error.is_err() {
             if ioflag & IO_UNIT != 0 {
+                // The C leaves what was filled up to the write's offset.
+                let osize = if uio.backed_out() { was } else { osize };
                 let _ =
                     G::with_curproc(|p| detrunc(&dep, osize, ioflag & IO_SYNC, Cred::NOCRED, p));
                 uio.uio_offset -= (resid - uio.uio_resid) as Off;
@@ -3091,6 +3134,104 @@ mod tests {
             );
             vrele(root);
             drop(pmp);
+            unmount_root(p, mp);
+        }
+
+        /// A write of a whole cluster, or of the last one from its start, is not read in first;
+        /// what it does not fill is zero, whether the cluster is in the cache or not: the rest
+        /// of it after a copy that failed, and what lies past the file's end.
+        #[test]
+        fn what_a_whole_cluster_write_does_not_fill_is_zero() {
+            for cached in [false, true] {
+                // The last cluster has another system's bytes past the file's end.
+                let mut img = Image::new(mkfat::FAT12_1M);
+                let (root, bpc) = (img.root(), img.bpc());
+                let old = vec![7u8; 5 * bpc + 100];
+                img.add_file(root, None, b"README  TXT", &old);
+                let e = entry(&img, root, b"README  TXT").expect("the entry");
+                let mut cn = u32::from(getushort(&e.deStartCluster));
+                for _ in 0..5 {
+                    cn = img.fat_get(cn);
+                }
+                let end = img.clust_off(cn);
+                assert_eq!(img.disk[end + 99..end + 101], [7, 0]);
+                img.disk[end + 100..end + bpc].fill(0xee);
+                let (_g, p, mp) = setup_root(img.finish());
+                let vp = lookup(p, b"/readme.txt").expect("the file");
+                if cached {
+                    assert_eq!(read_file(p, b"/readme.txt"), old);
+                }
+
+                let new = vec![9u8; 120];
+                let mut iov = [
+                    Iovec {
+                        iov_base: new.as_ptr().cast_mut().cast(),
+                        iov_len: 100,
+                    },
+                    Iovec {
+                        iov_base: core::ptr::without_provenance_mut(0x1000),
+                        iov_len: bpc - 100,
+                    },
+                ];
+                let mut uio = Uio {
+                    uio_iov: &mut iov,
+                    uio_offset: bpc as Off,
+                    uio_resid: bpc,
+                    uio_segflg: crate::file::uio::UioSeg::UIO_SYSSPACE,
+                    uio_rw: UioRw::UIO_WRITE,
+                    uio_procp: Some(p),
+                };
+                let cred = Cred::real(p.ucred());
+                let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+                let r = msdosfs_write(vp, &mut uio, IO_UNIT, cred);
+                assert_eq!((r, uio.uio_resid), (Err(Errno::EFAULT), bpc));
+                let _ = vop_unlock(vp);
+                let mut want = old.clone();
+                want[bpc..bpc + 100].fill(9);
+                want[bpc + 100..2 * bpc].fill(0);
+                assert_eq!(read_file(p, b"/readme.txt"), want, "cached {cached}");
+
+                rdwr(p, UioRw::UIO_WRITE, vp, &mut new.clone(), 5 * bpc as Off);
+                truncate(p, vp, 6 * bpc as u64).expect("truncate");
+                want.truncate(5 * bpc);
+                want.extend_from_slice(&new);
+                want.resize(6 * bpc, 0);
+                assert_eq!(read_file(p, b"/readme.txt"), want, "cached {cached}");
+                vrele(vp);
+                unmount_root(p, mp);
+            }
+        }
+
+        /// A new cluster whose copy backs out is zero, not what the disk had there, also when
+        /// the caller does not have the write undone.
+        #[test]
+        fn a_new_cluster_whose_copy_backs_out_is_zero() {
+            let mut img = Image::new(mkfat::FAT12_1M);
+            let (free, bpc) = (img.clust_off(2), img.bpc());
+            img.disk[free..].fill(0xee);
+            let (_g, p, mp) = setup_root(img.finish());
+            let vp = create(p, b"/new", 0o644);
+            let mut iov = [Iovec {
+                iov_base: core::ptr::without_provenance_mut(UBUF),
+                iov_len: bpc,
+            }];
+            let mut uio = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 0,
+                uio_resid: bpc,
+                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: UioRw::UIO_WRITE,
+                uio_procp: Some(p),
+            };
+            let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+            let backout = crate::fs::vnops::CopyBackout::arm(Some(p));
+            crate::testutil::set_uiomove_busy(0, 1);
+            let r = msdosfs_write(vp, &mut uio, 0, Cred::real(p.ucred()));
+            assert_eq!((r, backout.tripped()), (Err(Errno::EFAULT), true));
+            drop(backout);
+            let _ = vop_unlock(vp);
+            assert_eq!(read_file(p, b"/new"), vec![0u8; bpc]);
+            close(p, vp);
             unmount_root(p, mp);
         }
 

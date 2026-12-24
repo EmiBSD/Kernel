@@ -96,6 +96,12 @@
 //! - No page daemon (`uvm_pageout`, `uvmpd_scan`, `uvm_aiodone_daemon`): `uvm_wait` reports
 //!   `unported` once (`vm::pmemrange::uvm_wait`), kept visible.
 //!
+//!   What it must keep when it comes: it writes a page back with `PGO_NOWAIT`, and one whose
+//!   vnode is locked it lets go, dirty, for another time. `vm::vnode` has a thread wait for a
+//!   busy page with that page's vnode locked, because who has the page busy never waits for
+//!   the vnode; a daemon that did would hang them both (rows 1004 and 1050 of
+//!   docs/OPENBSD_BUGS.md).
+//!
 //! ## Redesign
 //! - LZ's `bsd` module moved into the kernel crate whole (N3.5 S1, the N3 exit with the
 //!   daemon a visible stub, the main session's decision of 2026-10-18); nothing else changed.

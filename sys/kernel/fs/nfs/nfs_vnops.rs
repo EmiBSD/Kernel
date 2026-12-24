@@ -5314,6 +5314,177 @@ mod tests {
         }
     }
 
+    /// A write whose copy fails at its first byte, or after its first iovec, over a block with
+    /// a delayed write in it (row 1049): `EFAULT`, the earlier bytes still there for a read
+    /// with no call to the server, and the next fsync(2) sends them and answers no error. The
+    /// server never gets a byte neither write had, and every byte a read finds in the block is
+    /// one the server has after the fsync.
+    #[test]
+    fn a_write_that_faults_keeps_the_delayed_write_of_its_block() {
+        // The block read from the server first or not; the leg that faults.
+        for (read_first, leg) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+            let what = std::format!("read first {read_first}, leg {leg}");
+            let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+            let np = file(&nt, 300);
+            let vp = nfstov(&np);
+            let server = Arc::new(Mutex::new(vec![b's'; 300]));
+            let disk = server.clone();
+            let p = peer(&nt, move |pr, a| match pr as usize {
+                NFSPROC_READ => (0, read3(&disk.lock().unwrap(), true)),
+                NFSPROC_WRITE => {
+                    let (off, _, data) = write_args(a);
+                    let off = off as usize;
+                    disk.lock().unwrap()[off..off + data.len()].copy_from_slice(&data);
+                    (0, write3(data.len() as u32, NFSV3WRITE_FILESYNC, [1; 8]))
+                }
+                _ => (0, fattr3(NFREG as u32, 0o644, 300, 3, 1000, 1000)),
+            });
+            crate::testutil::set_copy_kernel(true);
+            let mut all = [0u8; 300];
+            if read_first {
+                assert_eq!(kread(vp, &nt, 0, &mut all), (Ok(()), 0), "{what}");
+            }
+            assert_eq!(kwrite(vp, &nt, 0, &[b'a'; 100], 0), Ok(()), "{what}");
+
+            // Bytes 50..250, in two legs.
+            let mut data = [b'c'; 200];
+            data[..60].fill(b'b');
+            let mut iov = [Iovec::new()];
+            let mut uio = Uio::kernel_write(&mut iov, &data, Some(nt.fx.user));
+            let base = uio.uio_iov[0].iov_base;
+            let mut both = [
+                Iovec {
+                    iov_base: base,
+                    iov_len: 60,
+                },
+                Iovec {
+                    iov_base: base.wrapping_byte_add(60),
+                    iov_len: 140,
+                },
+            ];
+            uio.uio_iov = &mut both;
+            uio.uio_offset = 50;
+            crate::testutil::set_uiomove_fault(Some(leg));
+            let r = nfs_write(vp, &mut uio, 0, nt.cred());
+            assert_eq!(r, Err(Errno::EFAULT), "{what}");
+            assert!(
+                !procs(&p).contains(&(NFSPROC_WRITE as u32)),
+                "{what}: a delayed write"
+            );
+
+            // The earlier write is in the cache.
+            let mut head = [0u8; 50];
+            assert_eq!(kread(vp, &nt, 0, &mut head), (Ok(()), 0), "{what}");
+            assert_eq!(head, [b'a'; 50], "{what}: the earlier write is lost");
+            assert_eq!(
+                crate::fs::vops::vop_fsync(vp, nt.cred(), MNT_WAIT, nt.fx.user),
+                Ok(()),
+                "{what}: fsync"
+            );
+            assert!(vp.bufs.dirty_is_empty(), "{what}");
+            let got = server.lock().unwrap().clone();
+            assert_eq!(got[..50], [b'a'; 50], "{what}: the server");
+            for (i, &b) in got.iter().enumerate().skip(50) {
+                let old = if i < 100 { b'a' } else { b's' };
+                let new = if i < 110 { b'b' } else { b'c' };
+                assert!(b == old || b == new, "{what}: byte {i} is {b:#x}");
+            }
+            // And what is cached is what the server has.
+            assert_eq!(kread(vp, &nt, 0, &mut all), (Ok(()), 0), "{what}");
+            assert_eq!(all[..], got[..], "{what}: the cache differs");
+            vput(vp);
+            nt.done(p);
+        }
+    }
+
+    /// With nothing waiting in it, a block whose copy fails is dropped, and the file's next
+    /// fsync(2) has no error of it (row 1049).
+    #[test]
+    fn a_write_that_faults_alone_leaves_no_error_for_fsync() {
+        let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+        let np = file(&nt, 300);
+        let vp = nfstov(&np);
+        let p = peer(&nt, |pr, _| match pr as usize {
+            NFSPROC_READ => (0, read3(&[b's'; 300], true)),
+            _ => (0, fattr3(NFREG as u32, 0o644, 300, 3, 1000, 1000)),
+        });
+        crate::testutil::set_uiomove_fault(Some(0));
+        assert_eq!(kwrite(vp, &nt, 0, &[b'a'; 100], 0), Err(Errno::EFAULT));
+        assert!(vp.bufs.dirty_is_empty());
+        assert_eq!(
+            crate::fs::vops::vop_fsync(vp, nt.cred(), MNT_WAIT, nt.fx.user),
+            Ok(())
+        );
+        let mut all = [0u8; 300];
+        assert_eq!(kread(vp, &nt, 0, &mut all), (Ok(()), 0));
+        assert_eq!(all, [b's'; 300], "read from the server again");
+        vput(vp);
+        nt.done(p);
+    }
+
+    /// A copy that backs out of a wait in the block the file ends in leaves the size as it was,
+    /// so nobody reads zeros past the old end; one that fails by itself leaves it grown, as the
+    /// C's does. A delayed write in the block or none.
+    #[test]
+    fn a_write_that_backs_out_does_not_grow_the_file() {
+        for (delayed, armed) in [(false, true), (true, true), (false, false), (true, false)] {
+            let what = std::format!("delayed {delayed}, armed {armed}");
+            let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+            let np = file(&nt, 300);
+            let vp = nfstov(&np);
+            let mut disk = vec![b's'; 300];
+            let p = peer(&nt, move |pr, a| match pr as usize {
+                NFSPROC_READ => (0, read3(&disk, true)),
+                NFSPROC_WRITE => {
+                    let (off, _, data) = write_args(a);
+                    let off = off as usize;
+                    disk[off..off + data.len()].copy_from_slice(&data);
+                    (0, write3(data.len() as u32, NFSV3WRITE_FILESYNC, [1; 8]))
+                }
+                _ => (0, fattr3(NFREG as u32, 0o644, 300, 3, 1000, 1000)),
+            });
+            if delayed {
+                assert_eq!(kwrite(vp, &nt, 250, &[b'a'; 50], 0), Ok(()), "{what}");
+            }
+            let mut iov = [Iovec {
+                iov_base: core::ptr::without_provenance_mut(crate::testutil::USER_BASE),
+                iov_len: 200,
+            }];
+            let mut uio = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 250,
+                uio_resid: 200,
+                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_procp: Some(nt.fx.user),
+            };
+            let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));
+            if armed {
+                crate::testutil::set_uiomove_busy(0, 1);
+            } else {
+                crate::testutil::set_uiomove_fault(Some(0));
+            }
+            let r = nfs_write(vp, &mut uio, 0, nt.cred());
+            assert_eq!(
+                (r, backout.tripped()),
+                (Err(Errno::EFAULT), armed),
+                "{what}"
+            );
+            drop(backout);
+            let size = np.n_size.load(Ordering::Relaxed);
+            assert_eq!(size, if armed { 300 } else { 450 }, "{what}");
+            if armed {
+                let mut all = [0u8; 500];
+                assert_eq!(kread(vp, &nt, 0, &mut all), (Ok(()), 200), "{what}");
+                assert_eq!(all[..250], [b's'; 250], "{what}");
+                let tail = if delayed { b'a' } else { b's' };
+                assert_eq!(all[250..300], [tail; 50], "{what}");
+            }
+            vput(vp);
+            nt.done(p);
+        }
+    }
+
     /// A WRITE reply that wrote nothing (`rlen <= 0`) is `NFSERR_IO`, the buffer's error: a
     /// synchronous write answers `EIO`.
     #[test]
