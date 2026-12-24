@@ -110,7 +110,8 @@
 //!   them all, and there is no memory for anybody (row 1086).
 //! - The scan holds a reference to the vnode around the put and drops it with no lock held
 //!   and no page busy (row 1084).
-//! - A page of an object that is being taken down, or past the end of its file, is passed.
+//! - A page of an object that is being taken down, or past the end of its file, is passed; that
+//!   is asked before each put, since the one before it let go of the object (row 1096).
 //! - A scan stops writing when what it has written and freed meets its target. The C means to,
 //!   but compares with `uvmexp.paging`, which only swap's writes raise: it writes every dirty
 //!   page of the inactive queue before anybody is woken (row 1085).
@@ -532,9 +533,7 @@ fn scan_page(
 /// active queue, so that the next scans look at others first; unless too many of them cannot be
 /// written ([`too_many_unwritten`]).
 fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage, gain: &mut Gain) {
-    // Who takes the object down writes its pages; and one past the end of a file cut short goes
-    // when the file does.
-    if uvn.flags() & UVM_VNODE_BLOCKED != 0 || pg.offset() >= uvn.size() {
+    if !may_put(uvn, pg.offset()) {
         return;
     }
     // A reference of the scan's own, so that the pager's is not the last one: with the last goes
@@ -557,6 +556,9 @@ fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage,
                 let mut one = [PageSlot::Empty; 1];
                 let (result, _) = put_pages(uvn, &mut w, pg, &mut one);
                 put_done(uvn, &w, result, &one, gain);
+            if !may_put(uvn, off) {
+                break;
+            }
             }
         }
     } else {
@@ -573,6 +575,13 @@ fn put_pages(
     w: &mut WriteWitness<'_>,
     pg: &'static VmPage,
     pps: &mut [PageSlot],
+/// Whether the page at `off` of `uvn`, which is locked, is the daemon's to write. Who takes the
+/// object down writes its pages; and one past the end of a file cut short goes when the file
+/// does.
+fn may_put(uvn: &Uvn, off: Voff) -> bool {
+    uvn.flags() & UVM_VNODE_BLOCKED == 0 && off < uvn.size()
+}
+
 ) -> (i32, usize) {
     // we must clean the page before it can be freed. to do this we first mark the page busy so
     // that no one else will touch the page. we write protect all the mappings of the page so
@@ -1772,3 +1781,34 @@ mod tests {
     }
 }
 /* </TESTS> */
+    /// The object may change while a put has it unlocked, so each of the pages that are tried one
+    /// by one is asked for again: none is written once the object is being taken down (its
+    /// vnode is locked by who does it), nor one past the end of a file cut short meanwhile.
+    #[test]
+    fn a_page_tried_again_alone_is_looked_at_again() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        for cut in [false, true] {
+            let (vp, obj, pages) = dirty(4);
+            let uvn = obj.uvn().expect("a vnode object");
+            vp.refuse_pages(&[1], Errno::ENOSPC);
+            let _ = vp.take_asked();
+            vp.during_write(move || {
+                if cut {
+                    uvn.resize_test(PAGE_SIZE as Voff);
+                } else {
+                    uvn.terminating_test(true);
+                }
+            });
+            // All together; and then the first alone, if that one is still the file's.
+            let (asked, first) = (1 + u32::from(cut), i64::from(cut));
+            assert_eq!(gain(100, 0).written, first, "cut: {cut}");
+            assert_eq!((vp.take_asked(), vp.nlocked()), (asked, 0), "cut: {cut}");
+            assert!(pages.iter().all(|pg| pg.flags() & PG_BUSY == 0));
+            uvn.terminating_test(false);
+            uvn.resize_test(4 * PAGE_SIZE as Voff);
+            vp.refuse_pages(&[], Errno::ENOSPC);
+            gone(vp, &obj);
+        }
+    }
+
