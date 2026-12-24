@@ -168,11 +168,13 @@
 //!   file's vnode lock, which may be the caller's. The C sleeps there, for the first write to a
 //!   private page (uvm_fault.c:730-738) and in `uvm_grow` (docs/OPENBSD_BUGS.md, row 1064).
 //!
-//!   What such a fault still sleeps for. First, for the read of the other file (`uvn_io`'s
-//!   `VOP_READ`), whose lock it has taken by then: a disk ends it, but a file system that asks
-//!   a process may not. If that is a FUSE daemon, or an NFS server on this machine, that must
-//!   read the file whose lock the copy's thread holds, the two wait for each other for ever, as
-//!   in the C (docs/OPENBSD_BUGS.md, row 1080, open).
+//!   Nor does it read a page of a file that a process serves, a FUSE daemon or an NFS server
+//!   (which may be of this machine): the process may need the file whose lock the copy's thread
+//!   holds, and in the C the two wait for each other for ever (docs/OPENBSD_BUGS.md, row 1080).
+//!   It ends at once with [`FaultError::Served`], since asking again would change nothing.
+//!
+//!   What such a fault still sleeps for. First, for the read of a file of any other kind
+//!   (`uvn_io`'s `VOP_READ`), whose lock it has taken by then: a disk ends it.
 //!
 //!   No vnode's lock is behind the other sleeps: the map's own lock, whose holders let it go
 //!   before they flush, fault or detach an object (`uvm_unmap_detach`, `vm_map_busy`); an
@@ -298,6 +300,7 @@ use super::pager::{
 };
 use super::pdaemon::uvm_wait;
 use super::types::{MADV_MASK, PROT_MASK, UVM_PGA_ZERO, VmFault, VmProt, Voff};
+use super::vnode::VM_PAGER_SERVED;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
 use crate::proc::resource::Rusage;
@@ -329,6 +332,10 @@ pub enum FaultError {
     Errno(Errno),
     /// It could be, by waiting for another thread; only with [`FaultWait::BackOut`].
     WouldWait,
+    /// It could be, by a read that another process answers (`VM_PAGER_SERVED`), which may be
+    /// waiting for what the caller holds: asking again is of no use before it lets go. Only
+    /// with [`FaultWait::BackOut`].
+    Served,
 }
 
 /*
@@ -808,9 +815,10 @@ struct FaultCtx {
     lower: RwMode,
     /// Not the C's: what the caller asked for where the fault has to wait.
     wait: FaultWait,
-    /// Not the C's: the fault would have waited, and [`FaultWait::BackOut`] says to give up
-    /// ([`uvm_fault_lower_io`] and [`FaultCtx::wait_for_memory`] set it, holding nothing).
-    would_wait: bool,
+    /// Not the C's: why the fault, which would have waited, gives up, as
+    /// [`FaultWait::BackOut`] says ([`uvm_fault_lower_io`], [`uvm_fault_check`] and
+    /// [`FaultCtx::wait_for_memory`] set it, holding nothing).
+    gave_up: Option<FaultError>,
 }
 
 impl FaultCtx {
@@ -819,7 +827,7 @@ impl FaultCtx {
     /// caller's vnode.
     fn wait_for_memory(&mut self, wmsg: &'static str) -> Errno {
         if self.wait == FaultWait::BackOut {
-            self.would_wait = true;
+            self.gave_up = Some(FaultError::WouldWait);
         } else {
             uvm_wait(wmsg);
         }
@@ -1255,7 +1263,7 @@ pub fn uvm_fault<M: FaultMap>(
     ) {
         Ok(()) => Ok(()),
         Err(FaultError::Errno(e)) => Err(e),
-        Err(FaultError::WouldWait) => {
+        Err(FaultError::WouldWait | FaultError::Served) => {
             kpanic(format_args!("uvm_fault: backed out of a fault that waits"))
         }
     }
@@ -1264,7 +1272,8 @@ pub fn uvm_fault<M: FaultMap>(
 /// [`uvm_fault`] with a say in what happens when the pager cannot have the file's vnode lock
 /// at once, or the map is busy (`wait`). With [`FaultWait::BackOut`] the fault neither sleeps
 /// nor polls for another thread there: [`FaultError::WouldWait`], every lock of the fault
-/// released and nothing mapped.
+/// released and nothing mapped. So too, [`FaultError::Served`], where a process would have to
+/// bring the page in.
 pub fn uvm_fault_with<M: FaultMap>(
     orig_map: &M,
     vaddr: usize,
@@ -1292,7 +1301,7 @@ pub fn uvm_fault_with<M: FaultMap>(
         upper: RwMode::Read,
         lower: RwMode::Read,
         wait,
-        would_wait: false,
+        gave_up: None,
     };
 
     loop {
@@ -1320,9 +1329,9 @@ pub fn uvm_fault_with<M: FaultMap>(
             kassert!(ufi.guard.is_none());
             return error.map_err(FaultError::Errno);
         }
-        if flt.would_wait {
+        if let Some(why) = flt.gave_up {
             kassert!(ufi.guard.is_none());
-            return Err(FaultError::WouldWait);
+            return Err(why);
         }
     }
 }
@@ -1365,7 +1374,7 @@ fn uvm_fault_check<'v, M: FaultMap>(
             Err(LookupError::MapBusy) => {
                 // msync(2) or mlock(2) of this process has the map busy, and may be waiting
                 // for the vnode whose lock the caller holds.
-                flt.would_wait = true;
+                flt.gave_up = Some(FaultError::WouldWait);
                 return Err(Errno::ERESTART);
             }
         };
@@ -2371,10 +2380,16 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
     if result != VM_PAGER_OK {
         kassert!(result != VM_PAGER_PEND);
 
+        if result == VM_PAGER_SERVED {
+            // The process that has the page may be waiting for the caller's vnode lock.
+            kassert!(flt.wait == FaultWait::BackOut);
+            flt.gave_up = Some(FaultError::Served);
+            return Err(Errno::ERESTART);
+        }
         if result == VM_PAGER_AGAIN {
             if flt.wait == FaultWait::BackOut {
                 // The caller holds a vnode lock: it waits once it has let it go.
-                flt.would_wait = true;
+                flt.gave_up = Some(FaultError::WouldWait);
                 return Err(Errno::ERESTART);
             }
             uvm_fault_pause();

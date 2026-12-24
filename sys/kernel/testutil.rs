@@ -769,6 +769,8 @@ pub struct MemVnode {
     during_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Run by the next refusal of the lock, before its answer.
     during_refusal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// A process answers its reads ([`serve`](Self::serve)).
+    served: std::sync::atomic::AtomicBool,
     /// Run by the `vrele` that takes the last reference, after it.
     at_last_vrele: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
@@ -865,6 +867,11 @@ impl MemVnode {
         *lock_any(&self.during_write) = Some(Box::new(f));
     }
 
+    /// A process answers the file's reads from now on, as FUSE's daemon does.
+    pub fn serve(&self) {
+        self.served.store(true, Ordering::Relaxed);
+    }
+
     /// Runs `f` inside the next refusal ([`refuse_lock`](Self::refuse_lock)).
     pub fn during_refusal(&self, f: impl FnOnce() + Send + 'static) {
         *lock_any(&self.during_refusal) = Some(Box::new(f));
@@ -897,6 +904,10 @@ impl VnodeOps for MemVnode {
 
     fn attr_flags(&'static self) -> Result<u64, Errno> {
         Ok(0)
+    }
+
+    fn served_by_process(&self) -> bool {
+        self.served.load(Ordering::Relaxed)
     }
 
     fn uvn(&self) -> Option<&'static Uvn> {
@@ -1069,6 +1080,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         during_read: Mutex::new(None),
         during_write: Mutex::new(None),
         during_refusal: Mutex::new(None),
+        served: std::sync::atomic::AtomicBool::new(false),
         at_last_vrele: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
     }))
@@ -1881,7 +1893,7 @@ std::thread_local! {
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
     /// [`set_uiomove_busy`]'s legs: those to serve first, those that then would wait.
-    static UIOMOVE_BUSY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static UIOMOVE_BUSY: Cell<(usize, usize, i32)> = const { Cell::new((0, 0, 0)) };
     /// [`uiomove_waits`]'s count.
     static UIOMOVE_WAITS: Cell<usize> = const { Cell::new(0) };
     static WAKEUP_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
@@ -1981,7 +1993,13 @@ fn uiomove_fault_now() -> bool {
 /// `times`. A thread whose word is armed (`Thread::p_copyfault`) backs out of it, as
 /// `uvm_user_fault` does; another waits and is served ([`uiomove_waits`]).
 pub fn set_uiomove_busy(skip: usize, times: usize) {
-    UIOMOVE_BUSY.with(|c| c.set((skip, times)));
+    UIOMOVE_BUSY.with(|c| c.set((skip, times, crate::proc::COPYFAULT_TRIPPED)));
+}
+
+/// [`set_uiomove_busy`], the page one that a process has to bring in, which waits for a vnode
+/// this thread may have locked.
+pub fn set_uiomove_served(skip: usize, times: usize) {
+    UIOMOVE_BUSY.with(|c| c.set((skip, times, crate::proc::COPYFAULT_SERVED)));
 }
 
 /// How many legs have waited ([`set_uiomove_busy`]) on this thread since the last call.
@@ -1994,16 +2012,16 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
     seg: crate::file::uio::UioSeg,
     p: Option<&crate::proc::Thread<G>>,
 ) -> bool {
-    use crate::proc::{COPYFAULT_OFF, COPYFAULT_TRIPPED};
+    use crate::proc::COPYFAULT_OFF;
     if seg != crate::file::uio::UioSeg::UIO_USERSPACE {
         return false;
     }
     match UIOMOVE_BUSY.with(Cell::get) {
-        (_, 0) => false,
-        (0, times) => {
+        (_, 0, _) => false,
+        (0, times, word) => {
             if let Some(p) = p.filter(|p| p.p_copyfault.get() != COPYFAULT_OFF) {
-                p.p_copyfault.set(COPYFAULT_TRIPPED);
-                set_uiomove_busy(0, times - 1);
+                p.p_copyfault.set(word);
+                UIOMOVE_BUSY.with(|c| c.set((0, times - 1, word)));
                 return true;
             }
             // It waits here for as long as the page is another's.
@@ -2011,8 +2029,8 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
             UIOMOVE_WAITS.with(|c| c.set(c.get() + 1));
             false
         }
-        (skip, times) => {
-            set_uiomove_busy(skip - 1, times);
+        (skip, times, word) => {
+            UIOMOVE_BUSY.with(|c| c.set((skip - 1, times, word)));
             false
         }
     }

@@ -122,7 +122,8 @@
 //!   `VM_PAGER_AGAIN` for a page another thread has busy and for an object whose I/O is being
 //!   waited for (`UVM_VNODE_IOSYNC`). The C sleeps on both (uvm_vnode.c:1047, :1154): the page
 //!   may be msync(2)'s, on its way to a vnode whose lock is held by a third thread that wants
-//!   this one's (row 1028 of docs/OPENBSD_BUGS.md).
+//!   this one's (row 1028 of docs/OPENBSD_BUGS.md). Nor does it read a page that a process
+//!   serves (FUSE, NFS): `VM_PAGER_SERVED`, before anything is allocated (row 1080).
 //! - A get that finds no free page waits for one with the object's lock let go of, as the
 //!   aobj's does, and looks for the page again; the C's sleeps with the lock held
 //!   (uvm_vnode.c:1031-1035; row 1081 of docs/OPENBSD_BUGS.md). With `PGO_NOWAIT` it answers
@@ -322,6 +323,11 @@ const VM_PAGER_VNBUSY: i32 = 100;
 /// the file system, or in a quota or a limit), which says nothing of other pages.
 pub(super) const VM_PAGER_NOSPC: i32 = 101;
 
+/// Not the C's: a get with `PGO_NOWAIT` of a page that a process has to bring
+/// ([`VnodeOps::served_by_process`]). Asking again is of no use while the caller has what it
+/// may not wait with.
+pub(super) const VM_PAGER_SERVED: i32 = 102;
+
 /// Not the C's, and never seen out of this file: the caller of the put has the vnode locked,
 /// and referenced ([`VnodeHold`]).
 const PGO_VNLOCKED: i32 = 0x1000;
@@ -520,6 +526,10 @@ pub trait VnodeOps: Sync {
     /// `VOP_GETATTR(vp, &vattr, p->p_ucred, p)` for `curproc`: `va_flags` (`mmap(2)`'s
     /// `IMMUTABLE | APPEND` check).
     fn attr_flags(&'static self) -> Result<u64, Errno>;
+    /// Not the C's: whether a read of the file is answered by a process, which may need a
+    /// vnode that the reader has locked: FUSE's daemon, or an NFS server, for all that is
+    /// known one of this machine.
+    fn served_by_process(&self) -> bool;
 }
 
 /// `getmicrouptime()` as `(tv_sec, tv_usec)`.
@@ -1387,7 +1397,8 @@ pub fn uvn_get_locked(
 ///
 /// => prefer map unlocked (not required)
 /// => flags: PGO_ALLPAGES: get all of the pages; PGO_NOWAIT: VM_PAGER_AGAIN rather than wait
-///    for another thread (not the C's: `## Deviations`)
+///    for another thread, VM_PAGER_SERVED rather than ask a process for a page (not the C's:
+///    `## Deviations`)
 /// => NOTE: offset is the offset of pps[0], _NOT_ pps[centeridx]
 /// => NOTE: caller must check for released pages!!
 #[allow(clippy::too_many_arguments, reason = "the C's signature")]
@@ -1443,6 +1454,11 @@ pub fn uvn_get_sync(
                 // the file may not have what was stored there (`uvn_give_up`)
                 if uvn.flags() & UVM_VNODE_LOST != 0 {
                     return VM_PAGER_ERROR;
+                }
+
+                // the read would wait for a process, and the process maybe for the caller
+                if flags & PGO_NOWAIT != 0 && uvn.vnode.served_by_process() {
+                    return VM_PAGER_SERVED;
                 }
 
                 // nope? allocate one now (if we can)
