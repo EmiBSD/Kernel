@@ -98,6 +98,9 @@
 //! LZ: sys/ufs/ufs/inode.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - `ext2fs_inactive` also reclaims an inode with no mode, one that the disk has free though a
 //!   directory names it, as `ufs_inactive` does: the C keeps it, and the next lookup looks for
 //!   it again for ever (docs/OPENBSD_BUGS.md, row 1071).
@@ -143,7 +146,7 @@ use super::ext2fs_balloc::ext2fs_buf_alloc;
 use super::ext2fs_dinode::{EXT2_MAXSYMLINKLEN, NDADDR, NIADDR, e2fs_isave};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
-use crate::fs::bio::{BCSTATS, bawrite, bdwrite, biowait, bread, brelse, btodb, bwrite};
+use crate::fs::bio::{BCSTATS, bawrite, bdwrite, biowait, bread_whole, brelse, btodb, bwrite};
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_READ, B_SYNC};
 use crate::fs::getcwd::M_TEMP;
 use crate::fs::subr::{vinvalbuf, vrecycle};
@@ -285,7 +288,7 @@ pub fn ext2fs_update<G: ProcGlue>(ip: &Inode<G>, waitfor: i32) -> Result<(), Err
     }
     ip.clr_flag(IN_MODIFIED);
     let fs = ip.i_e2fs();
-    let (mut t, error) = bread(
+    let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
         fsbtodb(fs, Daddr::from(ino_to_fsba(fs, ip.i_number))),
         fs.e2fs_bsize.get(),
@@ -599,6 +602,12 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
             *countp = 0;
             return Err(e);
         }
+    }
+    // An indirect block that the disk's end cuts.
+    if t.bytes().len() < bsize as usize {
+        brelse(t);
+        *countp = 0;
+        return Err(Errno::EIO);
     }
 
     // The block pointers: the buffer's, or a copy of them once the buffer is written.

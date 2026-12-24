@@ -277,15 +277,6 @@ impl<G: ProcGlue> Default for Ufsmount<G> {
 /// (`<sys/malloc.h>`; `vmstat -m`'s `UFS mount`).
 pub const M_UFSMNT: i32 = 28;
 
-/// Whether `bytes`, which a mount is about to ask of `malloc(M_UFSMNT)` in all, are fewer than
-/// the type may ever hold: six tenths of `malloc(9)`'s arena of `nkmempages` pages
-/// (`kmeminit`'s `ks_limit`). A type that holds more makes its next request sleep until
-/// something is freed, which a mount never sees. No arena (a host test's) sets no limit.
-pub fn ufsmnt_fits(bytes: usize, nkmempages: i32) -> bool {
-    let arena = usize::try_from(nkmempages).unwrap_or(0) * PAGE_SIZE;
-    arena == 0 || bytes < arena / 10 * 6
-}
-
 /// Bytes that every UFS mount's super-block, summaries and group descriptors hold together
 /// ([`UfsmntHold`]).
 static UFSMNT_HELD: AtomicUsize = AtomicUsize::new(0);

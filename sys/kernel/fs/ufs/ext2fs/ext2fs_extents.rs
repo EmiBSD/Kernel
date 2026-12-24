@@ -88,6 +88,9 @@
 //! Neither file has an `$OpenBSD$` line; both keep their FreeBSD notices.
 //!
 //! ## Deviations
+//! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
+//!   short buffer that the disk's end, or another use of the block's address, leaves it
+//!   (docs/OPENBSD_BUGS.md, row 1046).
 //! - The three on-disk structures are `sysdefs::abi_pod!` images (12 bytes each, pinned below),
 //!   little-endian on disk, read in native order as the C reads them in place.
 //! - The prototypes of the header are the functions of the `.c`'s part of this module.
@@ -122,7 +125,7 @@ use sysdefs::base::types::Daddr;
 
 use super::ext2fs::{Ext2Superblock, fsbtodb};
 use super::ext2fs_dinode::{NDADDR, NIADDR};
-use crate::fs::bio::{bread, brelse};
+use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::ufs::ufs::inode::Inode;
 use crate::proc::ProcGlue;
@@ -397,7 +400,7 @@ pub fn ext4_ext_find_extent<'a, G: ProcGlue>(
         if let Some(t) = path.ep_bp.take() {
             brelse(t);
         }
-        let (t, error) = bread(&ip.i_devvp().bufs, fsbtodb(fs, nblk), fs.e2fs_fsize.get());
+        let (t, error) = bread_whole(&ip.i_devvp().bufs, fsbtodb(fs, nblk), fs.e2fs_bsize.get());
         if error.is_err() {
             brelse(t);
             return None;

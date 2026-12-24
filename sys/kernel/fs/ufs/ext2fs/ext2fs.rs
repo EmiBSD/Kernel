@@ -121,7 +121,7 @@
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::AtomicU64;
 
-use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray, nkmempages};
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::slot::ReadMostly;
 use hal::user::{pod_from_bytes, pod_to_bytes, zeroed};
 use sysdefs::base::errno::Errno;
@@ -135,7 +135,7 @@ use crate::fs::ufs::ufs::dinode::Ufsino;
 use crate::fs::ufs::ufs::inode::{
     DinField, I8Word, I32Word, I64Word, words_get, words_read_bytes, words_set, words_write_bytes,
 };
-use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, ufsmnt_fits};
+use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, UfsmntHold};
 
 /// `BBSIZE`: the boot block's size.
 pub const BBSIZE: usize = 1024;
@@ -795,7 +795,7 @@ pub struct Ext2Superblock {
     /// `e2fs_gd`: the group descriptors, `e2fs_ngdb * e2fs_bsize` bytes of words in one
     /// `malloc(M_UFSMNT)` array (none until the mount reads them), replaced by
     /// `ext2fs_reload` under the kernel lock.
-    gd: ReadMostly<Option<MArray<AtomicU64>>>,
+    gd: ReadMostly<Option<GroupDescs>>,
     /// `e2fs_ronly`: mounted read-only flag.
     pub e2fs_ronly: I8Word,
     /// `e2fs_fmod`: super block modified flag.
@@ -905,24 +905,10 @@ impl Ext2Superblock {
         }
     }
 
-    /// `fs->e2fs_gd = mallocarray(ngdb, bsize, M_UFSMNT, M_WAITOK)`: a new, zeroed array of
-    /// `ngdb * bsize` bytes of group descriptors in place of the old one, which is freed
-    /// (`ext2fs_reload`'s `free` of the old array), by the holder of the kernel lock. `ENOMEM`
-    /// for more than `malloc(9)` gives, or than its type may hold (docs/OPENBSD_BUGS.md, 1046):
-    /// the C panics or sleeps.
-    pub fn gd_alloc(&self, ngdb: usize, bsize: usize) -> Result<(), Errno> {
-        if !ufsmnt_fits(ngdb * bsize, nkmempages()) {
-            return Err(Errno::ENOMEM);
-        }
-        let n = (ngdb * bsize).div_ceil(8);
-        let a = MArray::new(M_UFSMNT, M_WAITOK | M_CANFAIL, n, |_| AtomicU64::new(0));
-        drop(self.gd.replace(Some(a.ok_or(Errno::ENOMEM)?)));
-        Ok(())
-    }
-
-    /// `free(fs->e2fs_gd, M_UFSMNT, ..)`: the descriptors freed (a failed mount, the unmount).
-    pub fn gd_free(&self) {
-        drop(self.gd.replace(None));
+    /// `fs->e2fs_gd = gd`: the descriptors read from the disk in place of the old ones, which
+    /// are freed (`ext2fs_reload`), by the holder of the kernel lock.
+    pub fn set_gd(&self, gd: GroupDescs) {
+        drop(self.gd.replace(Some(gd)));
     }
 
     /// `f` over the descriptors' words (one read section of the slot); `panic(9)` before the
@@ -930,7 +916,7 @@ impl Ext2Superblock {
     fn with_gd<R>(&self, f: impl FnOnce(&[AtomicU64]) -> R) -> R {
         let r = self.gd.read();
         match &*r {
-            Some(a) => f(a),
+            Some(a) => f(&a.words),
             None => kpanic(format_args!("m_ext2fs: no group descriptors")),
         }
     }
@@ -1011,6 +997,69 @@ impl Ext2Superblock {
     /// `fs->e2fs_gd[i].ext2bgd_ndirs = v`.
     pub fn set_gd_ndirs(&self, i: usize, v: u16) {
         self.gd_set(i, offset_of!(Ext2Gd, ext2bgd_ndirs), v);
+    }
+}
+
+/// `e2fs_gd` before it is a super-block's: `ngdb` blocks of `bsize` bytes of group
+/// descriptors, zeroed until [`e2fs_cgload`] fills them.
+pub struct GroupDescs {
+    words: MArray<AtomicU64>,
+    /// The array's part of what the mounts may hold (after it: it goes first).
+    _held: UfsmntHold,
+}
+
+impl GroupDescs {
+    /// `mallocarray(ngdb, bsize, M_UFSMNT, M_WAITOK)`. `ENOMEM` for more than `malloc(9)`
+    /// gives, or than the mounts may hold (docs/OPENBSD_BUGS.md, 1046): the C panics or sleeps.
+    pub fn new(ngdb: usize, bsize: usize) -> Result<Self, Errno> {
+        let bytes = ngdb.checked_mul(bsize).ok_or(Errno::ENOMEM)?;
+        let held = UfsmntHold::new(&[bytes])?;
+        let flags = M_WAITOK | M_CANFAIL;
+        let words = MArray::new(M_UFSMNT, flags, bytes.div_ceil(8), |_| AtomicU64::new(0));
+        Ok(Self {
+            words: words.ok_or(Errno::ENOMEM)?,
+            _held: held,
+        })
+    }
+}
+
+/// What the block groups' number and their descriptors' place follow from, in a super-block
+/// on the disk or in core: the one count that the mount's checks and the in-core values are
+/// made of (docs/OPENBSD_BUGS.md, row 1046).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct E2fsGroups {
+    /// `e2fs_bcount - e2fs_first_dblock`: the blocks that are in a group.
+    pub blocks: u32,
+    /// `e2fs_bpg`: never 0 (`e2fs_sbcheck`).
+    pub bpg: u32,
+    /// `e2fs_log_bsize`: at most 2 (`e2fs_sbcheck`).
+    pub log_bsize: u32,
+}
+
+impl E2fsGroups {
+    /// The groups of these members of a super-block.
+    pub fn new(bcount: u32, first_dblock: u32, bpg: u32, log_bsize: u32) -> Self {
+        Self {
+            blocks: bcount.saturating_sub(first_dblock),
+            bpg,
+            log_bsize,
+        }
+    }
+
+    /// `howmany(e2fs_bcount - e2fs_first_dblock, e2fs_bpg)`: the number of groups, where the
+    /// C's sum wraps for the last blocks below 2^32.
+    pub fn ncg(&self) -> u32 {
+        self.blocks.div_ceil(self.bpg)
+    }
+
+    /// The bytes of a block.
+    pub fn bsize(&self) -> usize {
+        1024 << self.log_bsize
+    }
+
+    /// `howmany(e2fs_ncg, e2fs_bsize / sizeof(struct ext2_gd))`: the blocks of descriptors.
+    pub fn ngdb(&self) -> u32 {
+        self.ncg().div_ceil((self.bsize() / EXT2_GD_SIZE) as u32)
     }
 }
 
@@ -1163,11 +1212,11 @@ pub fn e2fs_sbsave(old: &Ext2Superblock, new: &mut [u8]) {
     }
 }
 
-/// `e2fs_cgload(old, &fs->e2fs_gd[gdesc], size)`: loads `size` bytes of group descriptors
+/// `e2fs_cgload(old, &gd[gdesc], size)`: loads `size` bytes of group descriptors
 /// (little-endian on disk) from `old` into the in-core descriptors from number `gdesc` on:
 /// the bytes as they are on a little-endian machine (the C's `memcpy`), `e2fs_cg_bswap` of the
 /// whole descriptors on a big-endian one. `panic(9)` past `old` or the descriptors' array.
-pub fn e2fs_cgload(old: &[u8], fs: &Ext2Superblock, gdesc: usize, size: usize) {
+pub fn e2fs_cgload(old: &[u8], gd: &GroupDescs, gdesc: usize, size: usize) {
     let Some(src) = old.get(..size) else {
         kpanic(format_args!("e2fs_cgload: {size} bytes from {}", old.len()));
     };
@@ -1175,14 +1224,14 @@ pub fn e2fs_cgload(old: &[u8], fs: &Ext2Superblock, gdesc: usize, size: usize) {
     if cfg!(target_endian = "big") {
         for (k, d) in src.as_chunks::<EXT2_GD_SIZE>().0.iter().enumerate() {
             let disk = [pod_from_bytes::<Ext2Gd>(d).unwrap_or_default()];
-            let mut gd = [Ext2Gd::default()];
-            e2fs_cg_bswap(&disk, &mut gd, EXT2_GD_SIZE);
+            let mut core = [Ext2Gd::default()];
+            e2fs_cg_bswap(&disk, &mut core, EXT2_GD_SIZE);
             let mut b = [0u8; EXT2_GD_SIZE];
-            let _ = pod_to_bytes(&gd[0], &mut b);
-            fs.with_gd(|w| words_write_bytes(w, "e2fs_gd", at + k * EXT2_GD_SIZE, &b));
+            let _ = pod_to_bytes(&core[0], &mut b);
+            words_write_bytes(&gd.words, "e2fs_gd", at + k * EXT2_GD_SIZE, &b);
         }
     } else {
-        fs.with_gd(|w| words_write_bytes(w, "e2fs_gd", at, src));
+        words_write_bytes(&gd.words, "e2fs_gd", at, src);
     }
 }
 
@@ -1333,7 +1382,7 @@ mod tests {
         fs.e2fs_fsbtodb.set(1);
         fs.e2fs_ncg.set(3);
         fs.e2fs_ngdb.set(1);
-        fs.gd_alloc(1, 1024).unwrap();
+        fs.set_gd(GroupDescs::new(1, 1024).unwrap());
         fs
     }
 
@@ -1380,7 +1429,9 @@ mod tests {
         gds[0].ext2bgd_i_tables = 10;
         gds[1].ext2bgd_i_tables = 20;
         gds[2].ext2bgd_i_tables = 30;
-        e2fs_cgload(&gd_bytes(&gds, 1024), &fs, 0, 1024);
+        let gd = GroupDescs::new(1, 1024).unwrap();
+        e2fs_cgload(&gd_bytes(&gds, 1024), &gd, 0, 1024);
+        fs.set_gd(gd);
         // Inode 1 is the first of group 0; inode 9 the first of group 1; inode 20 the 4th
         // of group 2 (index 3, in the second inode block: ipb is 4).
         assert_eq!(ino_to_cg(&fs, 1), 0);
@@ -1512,7 +1563,9 @@ mod tests {
         for (i, b) in img.iter_mut().enumerate() {
             *b = i as u8;
         }
-        e2fs_cgload(&img, &fs, 0, 1024);
+        let gd = GroupDescs::new(1, 1024).unwrap();
+        e2fs_cgload(&img, &gd, 0, 1024);
+        fs.set_gd(gd);
         let gd = fs.gd(0);
         assert_eq!(gd.ext2bgd_b_bitmap, 0x0302_0100);
         assert_eq!(gd.ext2bgd_nbfree, 0x0d0c);
@@ -1541,17 +1594,19 @@ mod tests {
 
         // A second block of descriptors goes after the first block's.
         let huge = usize::try_from(i32::MAX).unwrap();
-        assert_eq!(fs.gd_alloc(huge, 1024), Err(Errno::ENOMEM));
+        assert_eq!(GroupDescs::new(huge, 1024).err(), Some(Errno::ENOMEM));
+        assert_eq!(GroupDescs::new(usize::MAX, 2).err(), Some(Errno::ENOMEM));
         crate::testutil::set_nkmempages(1);
         assert_eq!(
-            fs.gd_alloc(16, 1024),
-            Err(Errno::ENOMEM),
-            "the type's share"
+            GroupDescs::new(16, 1024).err(),
+            Some(Errno::ENOMEM),
+            "the mounts' share"
         );
         crate::testutil::set_nkmempages(0);
-        fs.gd_alloc(2, 1024).unwrap();
+        let gd = GroupDescs::new(2, 1024).unwrap();
+        e2fs_cgload(&img, &gd, 32, 1024);
+        fs.set_gd(gd);
         fs.e2fs_ncg.set(40);
-        e2fs_cgload(&img, &fs, 32, 1024);
         assert_eq!(fs.gd(33).ext2bgd_i_tables, 0x2b2a_2928);
         assert_eq!(fs.gd(31), Ext2Gd::default());
     }

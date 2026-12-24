@@ -34,9 +34,11 @@ use hal::mem::pool::PR_WAITOK;
 use sysdefs::base::errno::Errno;
 use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_EXT2FS, UfsArgs};
 
-use super::ext2fs::{Ext2Superblock, SBLOCK, SBSIZE, e2fs_sbload, nindir};
+use super::ext2fs::{E2fsGroups, Ext2Superblock, SBLOCK, SBSIZE, e2fs_sbload, nindir};
 use super::ext2fs_dinode::{EXT2_ROOTINO, Ext2Inode};
-use super::ext2fs_vfsops::{Ext2fsVfs, e2fs_sbfill, ext2fs_init, ext2fs_mountfs, ext2fs_vget};
+use super::ext2fs_vfsops::{
+    Ext2fsVfs, e2fs_gdload, e2fs_sbfill, ext2fs_init, ext2fs_mountfs, ext2fs_vget,
+};
 use crate::fs::bio::{bread, brelse};
 use crate::fs::mount::{Mount, Vfsconf};
 use crate::fs::subr::{vfs, vput};
@@ -440,10 +442,22 @@ pub fn superblock() -> Ext2Superblock {
     let fs = Ext2Superblock::new();
     e2fs_sbload(t.bytes(), &fs);
     brelse(t);
-    if let Err(e) = e2fs_sbfill(devvp, &fs) {
-        std::panic!("testext2fs: e2fs_sbfill: {e:?}");
-    }
+    sbfill(&fs);
     fs
+}
+
+/// The in-core values of the super-block in `fs`, with the group descriptors it has on the disk.
+pub fn sbfill(fs: &Ext2Superblock) {
+    let groups = E2fsGroups::new(
+        fs.e2fs_bcount(),
+        fs.e2fs_first_dblock(),
+        fs.e2fs_bpg(),
+        fs.e2fs_log_bsize(),
+    );
+    match e2fs_gdload(testffs::devvp(), &groups) {
+        Ok(gd) => e2fs_sbfill(fs, gd),
+        Err(e) => std::panic!("testext2fs: e2fs_gdload: {e:?}"),
+    }
 }
 
 /// The UFS structure of an ext2fs mount of `fs` on testffs's device, as `ext2fs_mountfs`

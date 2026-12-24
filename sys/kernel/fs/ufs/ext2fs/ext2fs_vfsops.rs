@@ -76,9 +76,11 @@
 //!   N6.7b0): [`ext2fs_mount`] updates it with `vfs_export`, [`ext2fs_mountfs`] empties it
 //!   where the C's `malloc(M_ZERO)` of the `ufsmount` starts it empty, and `vfs_checkexp` is
 //!   `ufs_check_export`'s body, `kernel::fs::export::check`, as ffs's.
-//! - [`ext2fs_reload`] releases the super block's buffer before `e2fs_sbfill` reads the
-//!   descriptors again, and the old descriptors go with the new array; the C keeps the buffer
-//!   busy and loses the descriptors. `ext2fs_reload_vnode` releases the buffer of a failed
+//! - [`ext2fs_reload`] reads the descriptors ([`e2fs_gdload`], the end of the C's
+//!   `e2fs_sbfill`) before it copies the super block, and refuses one of another shape
+//!   (groups, blocks, inodes) with `EINVAL`: what fails leaves the old ones whole, where the C
+//!   has loaded the new super block and lost the descriptors (row 1046).
+//!   `ext2fs_reload_vnode` releases the buffer of a failed
 //!   `bread`, which the C returns without (LZ's).
 //! - [`ext2fs_vget`] takes its reference on the device vnode as soon as the inode points at
 //!   the mount, before `ufs_ihashins`, as `ffs_vget` does (ffs_vfsops.c:1217-1218), instead of
@@ -94,7 +96,8 @@
 //! - `e2fs_sbcheck` also refuses, after every check the C makes (so a super block the C
 //!   refuses keeps the C's errno and line) and `EIO` with a line of its own as the C refuses
 //!   a group of no block, a super block whose `e2fs_ipg` is 0 or (revision 1) whose
-//!   `e2fs_inode_size` is 0 or larger than the block (so `e2fs_ipb` would be 0): the C
+//!   `e2fs_inode_size` is no power of two from 128 to the block (0, or more than the block,
+//!   and `e2fs_ipb` would be 0): the C
 //!   mounts them and divides by zero in [`e2fs_sbfill`] (`e2fs_ipb`, `e2fs_itpg`) and in
 //!   `ino_to_cg`/`ino_to_fsba` (`ext2fs.rs`), a trap on amd64 and, on arm64 (`udiv` by 0
 //!   answers 0), out-of-bounds inode offsets; the kernel would panic on the division
@@ -104,7 +107,12 @@
 //!   fit in its first group, where they lie (docs/OPENBSD_BUGS.md, row 1046): the C allocates
 //!   them by the number of groups the super block gives, so that a crafted image panics
 //!   ("allocation too large") or never returns. With `meta_bg`, whose descriptors lie elsewhere,
-//!   what `malloc(9)` cannot give is `ENOMEM`.
+//!   what `malloc(9)` cannot give is `ENOMEM`. So is one of more inodes in a group than bits in
+//!   their map's block and, for a read-write mount and an upgrade to one, one whose
+//!   `e2fs_fpg` or `e2fs_icount` leads the allocators past a map or a group.
+//! - [`ext2fs_vget`] answers `EIO` for an inode of no group and for one whose size no `off_t`
+//!   counts, or no `doff_t` for a directory ([`size_counts`]), and the metadata's blocks are
+//!   read whole (`bread_whole`), where the C reads past its arrays (row 1046).
 //! - [`ext2fs_mount`]'s upgrade of a read-only mount to read-write (`MNT_WANTRDWR`) runs
 //!   `e2fs_sbcheck`'s write checks (ext4's read-only features, a file system to recover,
 //!   unknown read-only compatible features: `EROFS` with the C's lines) over the super block
@@ -140,9 +148,9 @@
 //!   inode's `Dinode::Ext2` (`ext2fs_dinode.rs`), dying with the inode's last handle; LZ's
 //!   `ptr::write` into a raw pool item and its lent-buffer slice are gone.
 //! - LZ's `strlcpy_zero` -> libkern's `strlcpy` over a zeroed array (b2's `mname_copy`).
-//! - [`e2fs_sbfill`] computes in the C's widths (32-bit unsigned `howmany` of the block
-//!   count, the shift of `1024 << e2fs_log_fsize` as the machine's 32-bit shift), so a corrupt
-//!   super block gives the C's geometry instead of a Rust overflow panic.
+//! - [`e2fs_sbfill`] computes in the C's widths (the shift of `1024 << e2fs_log_fsize` as
+//!   the machine's 32-bit shift), but for the number of groups: `howmany` of the block count
+//!   does not wrap ([`E2fsGroups::ncg`]), as the C's does in the last group below 2^32 blocks.
 //! - Cost against the C: `VFSTOUFS` is a read of the mount's slot and one count pair per
 //!   operation reached from the mount (`statfs`, `sync`, `vget`, `fhtovp`, `unmount`,
 //!   `quotactl`), none on a read or a write; a member of the super block is one relaxed load,
@@ -163,29 +171,32 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Ino, Off, Uid, major};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::select::NBBY;
 use sysdefs::fs::mount::{
     Fid, MNAMELEN, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_RDONLY, MNT_RELOAD, MNT_UPDATE, MNT_WAIT,
     MNT_WANTRDWR, Statfs, UfsArgs,
 };
 
 use super::ext2fs::{
-    E2FS_ERRORS, E2FS_ISCLEAN, E2FS_MAGIC, E2FS_REV0, E2FS_REV1, EXT2_GD_SIZE,
+    E2FS_ERRORS, E2FS_ISCLEAN, E2FS_MAGIC, E2FS_REV0, E2FS_REV1, E2fsGroups, EXT2_GD_SIZE,
     EXT2F_INCOMPAT_EXTENTS, EXT2F_INCOMPAT_META_BG, EXT2F_INCOMPAT_RECOVER, EXT2F_INCOMPAT_SUPP,
     EXT2F_ROCOMPAT_HUGE_FILE, EXT2F_ROCOMPAT_LARGE_FILE, EXT2F_ROCOMPAT_SPARSE_SUPER,
-    EXT2F_ROCOMPAT_SUPP, EXT4F_RO_INCOMPAT_SUPP, Ext2Superblock, Ext2fs, INCOMPAT, LOG_MINBSIZE,
-    MAXMNTLEN, RO_COMPAT, SBLOCK, SBOFF, SBSIZE, cg_has_sb, e2fs_cgload, e2fs_cgsave, e2fs_sbload,
-    e2fs_sbsave, fsbtodb, ino_to_fsba, ino_to_fsbo, nindir,
+    EXT2F_ROCOMPAT_SUPP, EXT4F_RO_INCOMPAT_SUPP, Ext2Superblock, Ext2fs, GroupDescs, INCOMPAT,
+    LOG_MINBSIZE, MAXMNTLEN, RO_COMPAT, SBLOCK, SBOFF, SBSIZE, cg_has_sb, e2fs_cgload, e2fs_cgsave,
+    e2fs_sbload, e2fs_sbsave, fsbtodb, ino_to_fsba, ino_to_fsbo, nindir,
 };
 use super::ext2fs_alloc::next_gennumber;
 use super::ext2fs_dinode::{
-    EXT2_FIRSTINO, EXT2_MAXSYMLINKLEN, EXT2_ROOTINO, Ext2Inode, e2fs_iload,
+    EXT2_FIRSTINO, EXT2_MAXSYMLINKLEN, EXT2_REV0_DINODE_SIZE, EXT2_ROOTINO, Ext2Inode, e2fs_iload,
 };
 use super::ext2fs_inode::ext2fs_setsize;
 use super::ext2fs_subr::ext2fs_vinit;
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::file::FileGlue;
-use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, brelse, bwrite, getblk_wait};
+use crate::fs::bio::{
+    DEV_BSHIFT, bawrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole,
+};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_free, vfs_unbusy};
@@ -196,10 +207,10 @@ use crate::fs::subr::{
     vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput, vref, vrele,
 };
 use crate::fs::ufs::ffs::ffs_vfsops::mname_copy;
-use crate::fs::ufs::ufs::dinode::Ufsino;
+use crate::fs::ufs::ufs::dinode::{IFMT, IFREG, Ufsino};
 use crate::fs::ufs::ufs::dir::MAXNAMLEN;
 use crate::fs::ufs::ufs::inode::{
-    Dinode, IN_ACCESS, IN_CHANGE, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, Ufid, vtoi,
+    Dinode, IN_ACCESS, IN_CHANGE, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, Ufid, size_counts, vtoi,
 };
 use crate::fs::ufs::ufs::quota::ufs_quotactl;
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
@@ -377,6 +388,9 @@ pub fn ext2fs_mount<G: ProcGlue>(
                     false,
                 )?;
             }
+            let mut sb = [0u8; SBSIZE];
+            e2fs_sbsave(fs, &mut sb);
+            e2fs_sbcheck_maps(&sb)?;
             fs.e2fs_ronly.set(0);
             if fs.e2fs_state() == E2FS_ISCLEAN {
                 fs.set_e2fs_state(0);
@@ -499,7 +513,7 @@ fn ext2fs_reload_vnode<G: ProcGlue>(
     }
     // Step 6: re-read inode data for all active vnodes.
     let ip = vtoi(vp);
-    let (t, error) = bread(
+    let (t, error) = bread_whole(
         &devvp.bufs,
         fsbtodb(fs, Daddr::from(ino_to_fsba(fs, ip.i_number))),
         fs.e2fs_bsize.get(),
@@ -536,18 +550,52 @@ fn ext2fs_maxfilesize(fs: &Ext2Superblock) -> Off {
     logically.min(physically)
 }
 
-/// `e2fs_sbfill`: compute the in-memory values of the super block just loaded into `fs`, and
-/// load the group descriptors (a new array in place of the old one: `ext2fs_reload`'s).
-pub(crate) fn e2fs_sbfill<G: ProcGlue>(
+/// The groups of the super block in `sb` (the buffer's bytes, which `e2fs_sbcheck` accepts).
+fn e2fs_groups(sb: &[u8]) -> E2fsGroups {
+    E2fsGroups::new(
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_bcount)),
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_first_dblock)),
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_bpg)),
+        sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize)),
+    )
+}
+
+/// The end of the C's `e2fs_sbfill`: the group descriptors read from the disk, all of them or
+/// none, before the super block they are of is the mount's (docs/OPENBSD_BUGS.md, row 1046: a
+/// reload that fails half way leaves the C's old super block with no descriptors).
+pub(crate) fn e2fs_gdload<G: ProcGlue>(
     devvp: &'static Vnode<G>,
-    fs: &Ext2Superblock,
-) -> Result<(), Errno> {
+    groups: &E2fsGroups,
+) -> Result<GroupDescs, Errno> {
+    let bsize = groups.bsize();
+    let per_block = bsize / EXT2_GD_SIZE;
+    let ngdb = groups.ngdb() as usize;
+    let gd = GroupDescs::new(ngdb, bsize)?;
+
+    for i in 0..ngdb {
+        let dblk = i64::from(bsize <= 1024) + i as i64 + 1;
+        // XXX assume hardware block size == 512
+        let blkno = dblk << (groups.log_bsize + 1);
+        let t = bread_whole_or_release(&devvp.bufs, blkno, bsize as i32)?;
+        e2fs_cgload(t.bytes(), &gd, i * per_block, bsize);
+        brelse(t);
+    }
+
+    Ok(gd)
+}
+
+/// `e2fs_sbfill`: compute the in-memory values of the super block just loaded into `fs`, whose
+/// group descriptors `gd` are ([`e2fs_gdload`]).
+pub(crate) fn e2fs_sbfill(fs: &Ext2Superblock, gd: GroupDescs) {
     // XXX assume hardware block size == 512
-    let bpg = fs.e2fs_bpg();
-    let blocks = fs.e2fs_bcount().wrapping_sub(fs.e2fs_first_dblock());
-    fs.e2fs_ncg
-        .set((blocks.wrapping_add(bpg.wrapping_sub(1)) / bpg) as i32);
     let log_bsize = fs.e2fs_log_bsize();
+    let groups = E2fsGroups::new(
+        fs.e2fs_bcount(),
+        fs.e2fs_first_dblock(),
+        fs.e2fs_bpg(),
+        log_bsize,
+    );
+    fs.e2fs_ncg.set(groups.ncg() as i32);
     fs.e2fs_fsbtodb.set(log_bsize as i32 + 1);
     fs.e2fs_bsize.set(1024 << log_bsize);
     fs.e2fs_bshift.set((LOG_MINBSIZE + log_bsize) as i32);
@@ -561,28 +609,8 @@ pub(crate) fn e2fs_sbfill<G: ProcGlue>(
     fs.e2fs_itpg
         .set((fs.e2fs_ipg() / fs.e2fs_ipb.get() as u32) as i32);
 
-    // Re-read group descriptors from the disk.
-    let bsize = fs.e2fs_bsize.get();
-    let per_block = bsize as usize / EXT2_GD_SIZE;
-    fs.e2fs_ngdb
-        .set((fs.e2fs_ncg.get() as usize).div_ceil(per_block) as i32);
-    let ngdb = fs.e2fs_ngdb.get() as usize;
-    fs.gd_alloc(ngdb, bsize as usize)?;
-
-    for i in 0..ngdb {
-        let dblk = Daddr::from(i32::from(bsize <= 1024)) + i as Daddr + 1;
-        let gdesc = i * per_block;
-
-        let (t, error) = bread(&devvp.bufs, fsbtodb(fs, dblk), bsize);
-        if let Err(e) = error {
-            fs.gd_free();
-            brelse(t);
-            return Err(e);
-        }
-
-        e2fs_cgload(t.bytes(), fs, gdesc, bsize as usize);
-        brelse(t);
-    }
+    fs.e2fs_ngdb.set(groups.ngdb() as i32);
+    fs.set_gd(gd);
 
     if fs.e2fs_features_rocompat() & EXT2F_ROCOMPAT_LARGE_FILE == 0 || fs.e2fs_rev() == E2FS_REV0 {
         fs.e2fs_maxfilesize.set(Off::from(i32::MAX));
@@ -593,8 +621,21 @@ pub(crate) fn e2fs_sbfill<G: ProcGlue>(
     if fs.e2fs_features_incompat() & EXT2F_INCOMPAT_EXTENTS != 0 {
         fs.e2fs_maxfilesize.set(fs.e2fs_maxfilesize.get() * 4);
     }
+}
 
-    Ok(())
+/// Whether the super block in `sb` has the groups, the blocks and the inodes of the one in
+/// core, which fsck(8) never changes; the C reloads another (docs/OPENBSD_BUGS.md, row 1046).
+fn e2fs_same_shape(sb: &[u8], fs: &Ext2Superblock) -> bool {
+    let groups = e2fs_groups(sb);
+    let isize = if sb_le32(sb, offset_of!(Ext2fs, e2fs_rev)) > E2FS_REV0 {
+        sb_le16(sb, offset_of!(Ext2fs, e2fs_inode_size)) as usize
+    } else {
+        EXT2_REV0_DINODE_SIZE
+    };
+    groups.ncg() == fs.e2fs_ncg.get() as u32
+        && groups.bsize() == fs.e2fs_bsize.get() as usize
+        && sb_le32(sb, offset_of!(Ext2fs, e2fs_ipg)) == fs.e2fs_ipg()
+        && isize == fs.dinode_size()
 }
 
 /// `ext2fs_reload`: reload all incore data for a filesystem (used after running fsck on the
@@ -626,7 +667,7 @@ pub fn ext2fs_reload<G: ProcGlue>(
     }
 
     // Step 2: re-read superblock from disk.
-    let (t, error) = bread(&devvp.bufs, SBOFF / DEV_BSIZE, SBSIZE as i32);
+    let (t, error) = bread_whole(&devvp.bufs, SBOFF / DEV_BSIZE, SBSIZE as i32);
     if let Err(e) = error {
         brelse(t);
         return Err(e);
@@ -636,11 +677,27 @@ pub fn ext2fs_reload<G: ProcGlue>(
         return Err(e);
     }
 
-    // Copy in the new superblock, compute in-memory values and load group descriptors.
+    // Load group descriptors, copy in the new superblock and compute in-memory values: the
+    // old ones stay, whole, until all of it was read.
     let fs = ump.um_e2fs();
-    e2fs_sbload(t.bytes(), fs);
-    brelse(t);
-    e2fs_sbfill(devvp, fs)?;
+    let groups = e2fs_groups(t.bytes());
+    let gd = if e2fs_same_shape(t.bytes(), fs) {
+        e2fs_gdload(devvp, &groups)
+    } else {
+        // What the inodes and buffers in core were made with: they would not fit a new one.
+        Err(Errno::EINVAL)
+    };
+    match gd {
+        Ok(gd) => {
+            e2fs_sbload(t.bytes(), fs);
+            brelse(t);
+            e2fs_sbfill(fs, gd);
+        }
+        Err(e) => {
+            brelse(t);
+            return Err(e);
+        }
+    }
 
     vfs_mount_foreach_vnode(mountp, &mut |vp| {
         ext2fs_reload_vnode(vp, fs, p, cred, devvp)
@@ -677,7 +734,7 @@ pub fn ext2fs_mountfs<G: ProcGlue>(
 
     let error: Errno = 'out: {
         // Read the superblock from disk.
-        let (t, error) = bread(&devvp.bufs, SBOFF / DEV_BSIZE, SBSIZE as i32);
+        let (t, error) = bread_whole(&devvp.bufs, SBOFF / DEV_BSIZE, SBSIZE as i32);
         let t = bp.insert(t);
         if let Err(e) = error {
             break 'out e;
@@ -692,11 +749,13 @@ pub fn ext2fs_mountfs<G: ProcGlue>(
         // ump->um_e2fs = malloc(sizeof(struct m_ext2fs), M_UFSMNT, M_WAITOK | M_ZERO).
         let fs = Ext2Superblock::new();
 
-        // Copy in the superblock, compute in-memory values and load group descriptors.
+        // Load group descriptors, copy in the superblock and compute in-memory values.
+        let gd = match e2fs_gdload(devvp, &e2fs_groups(t.bytes())) {
+            Ok(gd) => gd,
+            Err(e) => break 'out e,
+        };
         e2fs_sbload(t.bytes(), &fs);
-        if let Err(e) = e2fs_sbfill(devvp, &fs) {
-            break 'out e;
-        }
+        e2fs_sbfill(&fs, gd);
         if let Some(t) = bp.take() {
             brelse(t);
         }
@@ -977,6 +1036,10 @@ pub fn ext2fs_vget<G: ProcGlue>(
     let ino = ino as Ufsino;
 
     let ump = vfstoufs(mp);
+    // An inode of no group, from a damaged directory: the C reads past the descriptors.
+    if !(1..=e2fs_inodes(ump.um_e2fs())).contains(&u64::from(ino)) {
+        return Err(Errno::EIO);
+    }
     let dev = ump.um_dev.get();
     let tables = &vfs::<G>().ufs;
     loop {
@@ -1025,7 +1088,7 @@ pub fn ext2fs_vget<G: ProcGlue>(
         }
 
         // Read in the disk contents for the inode, copy into the inode.
-        let (t, error) = bread(
+        let (t, error) = bread_whole(
             &ump.devvp().bufs,
             fsbtodb(fs, Daddr::from(ino_to_fsba(fs, ino))),
             fs.e2fs_bsize.get(),
@@ -1045,6 +1108,18 @@ pub fn ext2fs_vget<G: ProcGlue>(
         };
         let off = fs.dinode_size() * ino_to_fsbo(fs, ino) as usize;
         e2fs_iload(fs, &t.bytes()[off..], &din);
+        // ext2fs_size(), of an inode that is not one yet: only a regular file has the high half.
+        let mode = u32::from(din.i_e2fs_mode());
+        let mut size = u64::from(din.i_e2fs_size());
+        if mode & IFMT == IFREG {
+            size |= u64::from(din.i_e2fs_size_hi()) << 32;
+        }
+        if !size_counts(mode, size) {
+            drop((din, ip));
+            vput(vp);
+            brelse(t);
+            return Err(Errno::EIO);
+        }
         ip.set_din(Dinode::Ext2(din));
         brelse(t);
         let d = ip.i_e2din();
@@ -1093,6 +1168,11 @@ pub fn ext2fs_vget<G: ProcGlue>(
     }
 }
 
+/// `fs->e2fs_ncg * fs->e2fs.e2fs_ipg`: the inodes of all the groups, not modulo 2^32.
+fn e2fs_inodes(fs: &Ext2Superblock) -> u64 {
+    u64::from(fs.e2fs_ncg.get() as u32) * u64::from(fs.e2fs_ipg())
+}
+
 /// `ext2fs_fhtovp` (`vfs_fhtovp`): file handle to vnode.
 ///
 /// Have to be really careful about stale file handles:
@@ -1110,7 +1190,7 @@ pub fn ext2fs_fhtovp<G: ProcGlue>(
         let ump = vfstoufs(mp);
         let fs = ump.um_e2fs();
         if (ufhp.ufid_ino < EXT2_FIRSTINO && ufhp.ufid_ino != EXT2_ROOTINO)
-            || ufhp.ufid_ino > (fs.e2fs_ncg.get() as u32).wrapping_mul(fs.e2fs_ipg())
+            || u64::from(ufhp.ufid_ino) > e2fs_inodes(fs)
         {
             return Err(Errno::ESTALE);
         }
@@ -1144,7 +1224,7 @@ pub fn ext2fs_vptofh<G: ProcGlue>(vp: &'static Vnode<G>, fhp: &mut Fid) -> Resul
 pub fn ext2fs_sbupdate<G: ProcGlue>(mp: &Ufsmount<G>, waitfor: i32) -> Result<(), Errno> {
     let fs = mp.um_e2fs();
 
-    let mut t = getblk_wait(&mp.devvp().bufs, SBLOCK, SBSIZE as i32);
+    let mut t = getblk_whole(&mp.devvp().bufs, SBLOCK, SBSIZE as i32);
     e2fs_sbsave(fs, t.data());
     let error = if waitfor == MNT_WAIT {
         bwrite(t)
@@ -1166,7 +1246,7 @@ pub fn ext2fs_cgupdate<G: ProcGlue>(mp: &Ufsmount<G>, waitfor: i32) -> Result<()
     let per_block = bsize as usize / EXT2_GD_SIZE;
     for i in 0..fs.e2fs_ngdb.get().max(0) as usize {
         let dblk = Daddr::from(i32::from(bsize <= 1024)) + i as Daddr + 1;
-        let mut t = getblk_wait(&mp.devvp().bufs, fsbtodb(fs, dblk), bsize);
+        let mut t = getblk_whole(&mp.devvp().bufs, fsbtodb(fs, dblk), bsize);
         e2fs_cgsave(fs, i * per_block, t.data(), bsize as usize);
         if waitfor == MNT_WAIT {
             error = bwrite(t);
@@ -1224,7 +1304,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         printf(format_args!("ext2fs: wrong revision number 0x{tmp:x}\n"));
         return Err(Errno::EIO); // XXX needs translation
     } else if tmp == E2FS_REV0 {
-        return e2fs_sbcheck_geometry(sb, E2FS_REV0);
+        return e2fs_sbcheck_geometry(sb, E2FS_REV0, ronly);
     }
 
     let tmp = sb_le32(sb, offset_of!(Ext2fs, e2fs_first_ino));
@@ -1239,7 +1319,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
         ronly,
     )?;
 
-    e2fs_sbcheck_geometry(sb, E2FS_REV1)
+    e2fs_sbcheck_geometry(sb, E2FS_REV1, ronly)
 }
 
 /// The feature checks that end the C's `e2fs_sbcheck` (a revision 1 super block's), over
@@ -1285,49 +1365,78 @@ fn e2fs_sbcheck_features(incompat: u32, rocompat: u32, ronly: bool) -> Result<()
     Ok(())
 }
 
-/// Not in the C (docs/OPENBSD_BUGS.md, row 64): the divisors of the geometry that
+/// Not in the C (docs/OPENBSD_BUGS.md, rows 64 and 1046): the sizes of the geometry that
 /// `e2fs_sbcheck` lets through, checked after every check the C makes, so that a super block
 /// the C refuses keeps the C's errno and line. No inode per group (`e2fs_ipg` 0) divides by
-/// zero in `e2fs_sbfill` (`e2fs_itpg`) and in `ino_to_cg`; from revision 1 (`rev`) the
-/// inode's size is the super block's, and one of 0 or larger than the block leaves no inode
-/// per block (`e2fs_ipb` 0, a divisor in `e2fs_sbfill` and `ino_to_fsba`); a revision 0
-/// inode is 128 bytes whatever the member says. Both are refused `EIO` with a line of their
-/// own, as the C refuses a group of no block. The block size is a valid one here (checked
-/// by the caller).
-fn e2fs_sbcheck_geometry(sb: &[u8], rev: u32) -> Result<(), Errno> {
-    if sb_le32(sb, offset_of!(Ext2fs, e2fs_ipg)) == 0 {
+/// zero in `e2fs_sbfill` (`e2fs_itpg`) and in `ino_to_cg`, and there are no more of them than
+/// bits in the block of their map; from revision 1 (`rev`) the inode's size is the super
+/// block's, a power of two from the 128 bytes of a revision 0 inode to a block, and with any
+/// other the C divides by zero (`e2fs_ipb` 0 in `e2fs_sbfill` and `ino_to_fsba`) or reads an
+/// inode past its block; a revision 0 inode is 128 bytes whatever the member says. All are
+/// refused `EIO` with a line of their own, as the C refuses a group of no block. The block
+/// size is a valid one here (checked by the caller). Every mke2fs(8) and newfs_ext2fs(8)
+/// writes them so.
+fn e2fs_sbcheck_geometry(sb: &[u8], rev: u32, ronly: bool) -> Result<(), Errno> {
+    let bsize = 1024u32 << sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize));
+    let ipg = sb_le32(sb, offset_of!(Ext2fs, e2fs_ipg));
+    if ipg == 0 {
         printf(format_args!("ext2fs: zero inodes per group\n"));
         return Err(Errno::EIO);
     }
-    let bsize = 1024u32 << sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize));
+    if ipg > bsize * NBBY as u32 {
+        printf(format_args!("ext2fs: {ipg} inodes per group\n"));
+        return Err(Errno::EIO);
+    }
     if rev != E2FS_REV0 {
         let isize = sb_le16(sb, offset_of!(Ext2fs, e2fs_inode_size));
-        if isize == 0 || isize > bsize {
+        if !isize.is_power_of_two() || !(EXT2_REV0_DINODE_SIZE as u32..=bsize).contains(&isize) {
             printf(format_args!("ext2fs: wrong inode size {isize}\n"));
             return Err(Errno::EIO);
         }
     }
-    e2fs_sbcheck_groups(sb, rev, bsize)
+    e2fs_sbcheck_groups(sb, rev)?;
+    if ronly { Ok(()) } else { e2fs_sbcheck_maps(sb) }
+}
+
+/// Not in the C (docs/OPENBSD_BUGS.md, row 1046): what the allocators, so only a read-write
+/// mount, take from the super block that `e2fs_sbcheck` accepted. A group's fragments
+/// (`e2fs_fpg`, a divisor, here a block each) have their bits in the one block of the map and
+/// put every block of the file system in one of its groups, and the inodes (`e2fs_icount`)
+/// are not fewer than the groups', among which one is allocated. With `bigalloc`, whose
+/// `e2fs_bpg` is more than a map's bits, a file system is read-only anyway.
+fn e2fs_sbcheck_maps(sb: &[u8]) -> Result<(), Errno> {
+    let groups = e2fs_groups(sb);
+    let fpg = sb_le32(sb, offset_of!(Ext2fs, e2fs_fpg));
+    if !(1..=(groups.bsize() * NBBY) as u32).contains(&fpg)
+        || groups.blocks.div_ceil(fpg) > groups.ncg()
+    {
+        printf(format_args!("ext2fs: {fpg} fragments per group\n"));
+        return Err(Errno::EIO);
+    }
+    let ipg = sb_le32(sb, offset_of!(Ext2fs, e2fs_ipg));
+    let icount = sb_le32(sb, offset_of!(Ext2fs, e2fs_icount));
+    if u64::from(icount) < u64::from(groups.ncg()) * u64::from(ipg) {
+        printf(format_args!("ext2fs: wrong number of inodes {icount}\n"));
+        return Err(Errno::EIO);
+    }
+    Ok(())
 }
 
 /// Not in the C (docs/OPENBSD_BUGS.md, row 1046): the group descriptors, whose array
 /// `e2fs_sbfill` allocates by the number of groups, lie after the super block in the first
 /// group, which must hold them and still have blocks left. So there are fewer blocks of them
 /// than blocks in a group, and at most 24 MB (2^32 blocks of 4 KB in groups of 5,794). With
-/// `meta_bg` they lie elsewhere, and only the memory bounds them (`Ext2Superblock::gd_alloc`).
+/// `meta_bg` they lie elsewhere, and only the memory bounds them (`GroupDescs::new`).
 /// `EIO`, as the checks above.
-fn e2fs_sbcheck_groups(sb: &[u8], rev: u32, bsize: u32) -> Result<(), Errno> {
-    let bcount = sb_le32(sb, offset_of!(Ext2fs, e2fs_bcount));
-    let first = sb_le32(sb, offset_of!(Ext2fs, e2fs_first_dblock));
-    let bpg = sb_le32(sb, offset_of!(Ext2fs, e2fs_bpg));
-    let blocks = bcount.saturating_sub(first);
-    let ncg = blocks.div_ceil(bpg);
+fn e2fs_sbcheck_groups(sb: &[u8], rev: u32) -> Result<(), Errno> {
+    let groups = e2fs_groups(sb);
+    let (ncg, ngdb) = (groups.ncg(), groups.ngdb());
+    let E2fsGroups { blocks, bpg, .. } = groups;
     if ncg == 0 || i32::try_from(ncg).is_err() {
         printf(format_args!("ext2fs: wrong number of groups {ncg}\n"));
         return Err(Errno::EIO);
     }
     let incompat = sb_le32(sb, offset_of!(Ext2fs, e2fs_features_incompat));
-    let ngdb = ncg.div_ceil(bsize / EXT2_GD_SIZE as u32);
     if (rev == E2FS_REV0 || incompat & EXT2F_INCOMPAT_META_BG == 0) && ngdb + 1 >= bpg.min(blocks) {
         printf(format_args!(
             "ext2fs: {ngdb} blocks of group descriptors in a group of {bpg}\n"
@@ -1441,6 +1550,7 @@ mod tests {
 
     use sysdefs::fs::mount::MNT_RDONLY;
 
+    use super::super::ext2fs::dtog;
     use super::super::ext2fs_dinode::{EXT4_EXTENTS, Ext2fsDinode};
     use super::super::ext2fs_inode::{ext2fs_size, ext2fs_truncate};
     use super::super::ext2fs_subr::ext2fs_bufatoff;
@@ -1453,8 +1563,8 @@ mod tests {
     use crate::file::uio::{Iovec, Uio};
     use crate::fs::testfs::TestGlue;
     use crate::fs::testfs::{UBUF, up};
-    use crate::fs::ufs::ffs::testffs::{devvp, disk, fail_block, set_disk};
-    use crate::fs::ufs::ufs::dinode::{IFREG, ROOTINO};
+    use crate::fs::ufs::ffs::testffs::{crafted, devvp, disk, fail_block, set_disk};
+    use crate::fs::ufs::ufs::dinode::ROOTINO;
     use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
     use crate::fs::vnode::{VDIR, VREG, VROOT};
     use crate::fs::vops::{VFS_ROOT, vop_bmap, vop_read, vop_write};
@@ -1752,7 +1862,7 @@ mod tests {
         // Each check, in the C's order, with its errno and its line (the first whose
         // condition holds is the one reported).
         type Edit = dyn Fn(&mut Ext2fs);
-        let cases: [(&Edit, bool, Errno, &str); 18] = [
+        let cases: [(&Edit, bool, Errno, &str); 27] = [
             (
                 &|s| s.e2fs_magic = 0x1234,
                 true,
@@ -1830,6 +1940,56 @@ mod tests {
                 "ext2fs: wrong inode size 65535\n",
             ),
             (
+                &|s| s.e2fs_inode_size = 64,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong inode size 64\n",
+            ),
+            (
+                &|s| s.e2fs_inode_size = 192,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong inode size 192\n",
+            ),
+            (
+                &|s| s.e2fs_inode_size = 2048,
+                true,
+                Errno::EIO,
+                "ext2fs: wrong inode size 2048\n",
+            ),
+            (
+                &|s| s.e2fs_ipg = 8193,
+                true,
+                Errno::EIO,
+                "ext2fs: 8193 inodes per group\n",
+            ),
+            // What only the allocators read.
+            (
+                &|s| s.e2fs_fpg = 0,
+                false,
+                Errno::EIO,
+                "ext2fs: 0 fragments per group\n",
+            ),
+            (
+                &|s| s.e2fs_fpg = 8193,
+                false,
+                Errno::EIO,
+                "ext2fs: 8193 fragments per group\n",
+            ),
+            (
+                // Two groups by the fragments, one by the blocks.
+                &|s| s.e2fs_fpg = s.e2fs_bcount - s.e2fs_first_dblock - 1,
+                false,
+                Errno::EIO,
+                "ext2fs: 62 fragments per group\n",
+            ),
+            (
+                &|s| s.e2fs_icount = IPG - 1,
+                false,
+                Errno::EIO,
+                "ext2fs: wrong number of inodes 31\n",
+            ),
+            (
                 // Row 1046 (not in the C): the sizes the group descriptors are allocated by.
                 &|s| s.e2fs_first_dblock = s.e2fs_bcount,
                 true,
@@ -1841,6 +2001,13 @@ mod tests {
                 true,
                 Errno::EIO,
                 "ext2fs: wrong number of groups 0\n",
+            ),
+            (
+                // The C's sum of 2^32 - 2 blocks and a group's 8,191 more wraps to no group.
+                &|s| (s.e2fs_bcount, s.e2fs_bpg) = (u32::MAX, 1 << 13),
+                false,
+                Errno::EIO,
+                "ext2fs: 16384 blocks of group descriptors in a group of 8192\n",
             ),
             (
                 &|s| {
@@ -1884,6 +2051,14 @@ mod tests {
                 "{line}"
             );
             assert_eq!(printf_count(line), n + 1, "{line}");
+        }
+        // Read-only, what only the allocators read may be anything: ext4's bigalloc has more
+        // blocks in a group than bits in its map.
+        for f in [
+            &(|s: &mut Ext2fs| (s.e2fs_fpg, s.e2fs_icount) = (0, 0)) as &Edit,
+            &|s| (s.e2fs_bpg, s.e2fs_fpg) = (8192 * 16, 8192),
+        ] {
+            assert_eq!(e2fs_sbcheck(&with_sb(f)[SB..SB + SBSIZE], true), Ok(()));
         }
         // Row 64's checks come after the C's: a super block the C refuses for another
         // fault keeps the C's errno and line, and row 64's lines are not printed.
@@ -1983,6 +2158,113 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_file_systems_pass_and_their_descriptors_fit() {
+        // docs/OPENBSD_BUGS.md, 1046: mke2fs(8)'s groups (8 blocks to a byte of the bitmap's
+        // block), up to 2^32 - 1 blocks, or to the blocks whose descriptors the first group
+        // holds; and the ones with the most memory. In core they are the same groups, whose
+        // last block has its descriptor.
+        let (_g, _p) = attach(newfs::image(false));
+        for (log, first, bpg, bcount, ncg, ngdb) in [
+            // 1 KB: 8,190 blocks of 32 descriptors: 2 TB. One group more is refused.
+            (0, 1, 8192u32, 8190 * 32 * 8192 + 1, 8190 * 32, 8190usize),
+            (1, 0, 16384, u32::MAX, 1 << 18, 4096),
+            // 16 TB less a block: the C's sum wraps, to no group.
+            (2, 0, 32768, u32::MAX, 1 << 17, 1024),
+            // The last whole group below it.
+            (2, 0, 32768, u32::MAX - 32767, (1 << 17) - 1, 1024),
+            (2, 0, 5794, u32::MAX, 741_279, 5792),
+        ] {
+            let img = with_sb(&|s| {
+                (s.e2fs_log_bsize, s.e2fs_bpg, s.e2fs_bcount) = (log, bpg, bcount);
+                (s.e2fs_first_dblock, s.e2fs_fpg) = (first, bpg);
+                (s.e2fs_ipg, s.e2fs_icount) = (8, 8 * ncg);
+            });
+            let sb = &img[SB..SB + SBSIZE];
+            assert_eq!(e2fs_sbcheck(sb, false), Ok(()), "{bcount}");
+            let bsize = 1024usize << log;
+            assert!(ngdb * bsize < 24 << 20, "{} bytes", ngdb * bsize);
+
+            // The descriptors that `e2fs_gdload` reads, here none of them.
+            let groups = e2fs_groups(sb);
+            assert_eq!((groups.ncg(), groups.ngdb() as usize), (ncg, ngdb));
+            let fs = Ext2Superblock::new();
+            e2fs_sbload(sb, &fs);
+            e2fs_sbfill(&fs, GroupDescs::new(ngdb, bsize).unwrap());
+            assert_eq!(fs.e2fs_ncg.get(), ncg as i32, "{bcount}");
+            assert_eq!(fs.e2fs_ngdb.get(), ngdb as i32);
+            let last = dtog(&fs, bcount - 1) as usize;
+            assert_eq!(last, ncg as usize - 1);
+            assert_eq!(fs.gd_nbfree(last), 0);
+        }
+        let more = with_sb(&|s| (s.e2fs_bpg, s.e2fs_bcount) = (8192, 8190 * 32 * 8192 + 2));
+        assert_eq!(
+            e2fs_sbcheck(&more[SB..SB + SBSIZE], false),
+            Err(Errno::EIO),
+            "one group more"
+        );
+    }
+
+    /// The fixture for [`crafted`]'s disks.
+    const KIND: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, flags| try_mount(p, flags),
+    };
+
+    /// Every 32-bit word of the super block that has a meaning, and of the first group's
+    /// descriptor, whose block is at `gdt`.
+    fn edits(d: &[u8]) -> Vec<crafted::Edit> {
+        let mut edits = Vec::new();
+        for (what, at, len) in [("sb", SB, 0x178), ("gd", GDT * B, EXT2_GD_SIZE)] {
+            for off in (0..len).step_by(4) {
+                let word = u32::from_ne_bytes(d[at + off..at + off + 4].try_into().unwrap());
+                crafted::words(&std::format!("{what}+{off}"), at + off, word, &mut edits);
+            }
+        }
+        edits
+    }
+
+    #[test]
+    fn a_disk_with_any_number_changed_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046: the super block and the group's descriptor.
+        for isz in [128, 256] {
+            let d = crafted::prepare(KIND, newfs::mkfs(isz));
+            let edits = edits(&d);
+            for flags in [0, MNT_RDONLY] {
+                let refused = crafted::sweep(KIND, flags, &[], &d, &edits, crafted::CONTRADICTIONS);
+                assert!((60..edits.len() / 2).contains(&refused), "{refused}");
+            }
+        }
+        // With extents.
+        let d = newfs::image(true);
+        let files: &[&[u8]] = &[b"/hello.txt", b"/big", b"/ext"];
+        crafted::sweep(
+            KIND,
+            MNT_RDONLY,
+            files,
+            &d,
+            &edits(&d),
+            crafted::CONTRADICTIONS,
+        );
+    }
+
+    #[test]
+    fn an_inode_with_any_number_changed_is_refused_or_used() {
+        // docs/OPENBSD_BUGS.md, 1046 and 1070: the root directory's inode, and the files'.
+        for isz in [128, 256] {
+            let d = crafted::prepare(KIND, newfs::mkfs(isz));
+            let mut edits = Vec::new();
+            for ino in [2, 11, 12, 13, 14, 15, 16, 17, 18] {
+                for off in (0..128).step_by(4) {
+                    let at = ITABLE * B + (ino - 1) * isz + off;
+                    let word = u32::from_ne_bytes(d[at..at + 4].try_into().unwrap());
+                    crafted::words(&std::format!("ino{ino}+{off}"), at, word, &mut edits);
+                }
+            }
+            crafted::sweep(KIND, 0, &[], &d, &edits, crafted::INODE_CONTRADICTIONS);
+        }
+    }
+
+    #[test]
     fn an_inode_that_the_disk_has_free_is_looked_up_again() {
         // docs/OPENBSD_BUGS.md, 1071: the first lookup left it in core and the second, on a
         // read-write mount, waited for it to go for ever.
@@ -1997,33 +2279,88 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_file_systems_pass_and_their_descriptors_fit() {
-        // docs/OPENBSD_BUGS.md, 1046: mke2fs(8)'s groups (8 blocks to a byte of the bitmap's
-        // block), up to 2^32 - 1 blocks, or to the blocks whose descriptors the first group
-        // holds; and the ones with the most memory.
-        for (log, bpg, bcount, ngdb) in [
-            // 1 KB: 8,190 blocks of 32 descriptors: 2 TB. One group more is refused.
-            (0, 8192u32, 8190 * 32 * 8192 + 1, 8190usize),
-            (1, 16384, u32::MAX, 4096),
-            (2, 32768, u32::MAX, 1024),
-            (2, 5794, u32::MAX, 5792),
-        ] {
+    fn a_reload_changes_everything_or_nothing() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        let (_g, p) = attach(newfs::image(false));
+        let mp = try_mount(p, MNT_RDONLY).unwrap();
+        let ump = vfstoufs(mp);
+        let fs = ump.um_e2fs();
+        let reload = || {
+            mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+            let r = ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p);
+            mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+            r
+        };
+        let whole = || {
+            assert_eq!(fs.e2fs_fbcount(), NFREE);
+            assert_eq!((fs.e2fs_ncg.get(), fs.e2fs_bsize.get()), (1, B as i32));
+            assert_eq!(fs.gd(0).ext2bgd_i_tables, ITABLE as u32);
+            vput(VFS_VGET(mp, 12).unwrap());
+        };
+        // Another shape: groups, blocks, inodes of a group, inodes.
+        let shapes: [&dyn Fn(&mut Ext2fs); 5] = [
+            &|s| s.e2fs_bpg = 32,
+            &|s| (s.e2fs_log_bsize, s.e2fs_first_dblock) = (1, 0),
+            &|s| s.e2fs_ipg = 16,
+            &|s| s.e2fs_inode_size = 256,
+            // Revision 0's are 128 bytes: another only where the member said so.
+            &|s| (s.e2fs_rev, s.e2fs_ipg) = (0, 64),
+        ];
+        for (i, f) in shapes.into_iter().enumerate() {
             let img = with_sb(&|s| {
-                (s.e2fs_log_bsize, s.e2fs_bpg, s.e2fs_bcount) = (log, bpg, bcount);
-                s.e2fs_first_dblock = u32::from(log == 0);
+                f(s);
+                s.e2fs_fbcount = 1;
             });
-            assert_eq!(e2fs_sbcheck(&img[SB..SB + SBSIZE], false), Ok(()));
-            let bsize = 1024usize << log;
-            let ncg = (bcount - u32::from(log == 0)).div_ceil(bpg) as usize;
-            assert_eq!(ncg.div_ceil(bsize / EXT2_GD_SIZE), ngdb);
-            assert!(ngdb * bsize < 24 << 20, "{} bytes", ngdb * bsize);
+            assert_eq!(e2fs_sbcheck(&img[SB..SB + SBSIZE], true), Ok(()), "{i}");
+            set_disk(img);
+            assert_eq!(reload(), Err(Errno::EINVAL), "{i}");
+            whole();
         }
-        let more = with_sb(&|s| (s.e2fs_bpg, s.e2fs_bcount) = (8192, 8190 * 32 * 8192 + 2));
-        assert_eq!(
-            e2fs_sbcheck(&more[SB..SB + SBSIZE], false),
-            Err(Errno::EIO),
-            "one group more"
-        );
+        // The descriptors cannot be read: the old ones stay, with the old super block.
+        set_disk(with_sb(&|s| s.e2fs_fbcount = 1));
+        fail_block(Some((GDT * B) as Daddr / DEV_BSIZE));
+        assert_eq!(reload(), Err(Errno::EIO));
+        fail_block(None);
+        whole();
+        // Now they can.
+        assert_eq!(reload(), Ok(()));
+        assert_eq!(fs.e2fs_fbcount(), 1);
+        drop(ump);
+        ext2fs_unmount(mp, 0, p).unwrap();
+    }
+
+    #[test]
+    fn an_upgrade_to_read_write_checks_what_the_allocators_read() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        for rev in [E2FS_REV0, E2FS_REV1] {
+            let (_g, p) = attach(with_sb(&|s| (s.e2fs_rev, s.e2fs_fpg) = (rev, 0)));
+            assert_eq!(try_mount(p, 0).err(), Some(Errno::EIO));
+            let mp = try_mount(p, MNT_RDONLY).unwrap();
+            mp.set_flag(mp.flag() | MNT_UPDATE | MNT_WANTRDWR);
+            assert_eq!(
+                ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p),
+                Err(Errno::EIO)
+            );
+            mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_WANTRDWR));
+            assert_eq!(
+                vfstoufs(mp).um_e2fs().e2fs_ronly.get(),
+                1,
+                "still read-only"
+            );
+            ext2fs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_inode_of_no_group_is_an_error() {
+        // docs/OPENBSD_BUGS.md, 1046: a directory entry's, a file handle's.
+        let (_g, p) = attach(newfs::image(false));
+        let mp = try_mount(p, MNT_RDONLY).unwrap();
+        for ino in [0, u64::from(IPG) + 1, u64::from(u32::MAX)] {
+            assert_eq!(VFS_VGET(mp, ino).err(), Some(Errno::EIO), "{ino}");
+        }
+        vput(VFS_VGET(mp, u64::from(IPG)).unwrap());
+        ext2fs_unmount(mp, 0, p).unwrap();
     }
 
     #[test]
@@ -2068,17 +2405,17 @@ mod tests {
         let fs = super::super::testext2fs::superblock();
         assert_eq!(fs.e2fs_maxfilesize.get(), ext2fs_maxfilesize(&fs));
         assert_eq!(fs.gd(0).ext2bgd_b_bitmap, BBITMAP as u32);
-        // The C's 32-bit arithmetic: a block count below the first data block wraps (0 - 1 +
-        // 8191, divided by 8192, is 0 groups, so no descriptor block is read), and an
+        // A block count below the first data block is no group, so no descriptor block is
+        // read (0 - 1 + 8191, divided by 8192, in the C's 32-bit arithmetic), and an
         // impossible fragment shift is the machine's 32-bit shift (33 is 1), not a panic.
         fs.set_e2fs_bcount(0);
         fs.set_e2fs_log_fsize(33);
-        e2fs_sbfill(devvp(), &fs).unwrap();
+        super::super::testext2fs::sbfill(&fs);
         assert_eq!((fs.e2fs_ncg.get(), fs.e2fs_ngdb.get()), (0, 0));
         assert_eq!(fs.e2fs_fsize.get(), 2048);
         // Revision 0 has no large files.
         fs.set_e2fs_rev(E2FS_REV0);
-        e2fs_sbfill(devvp(), &fs).unwrap();
+        super::super::testext2fs::sbfill(&fs);
         assert_eq!(fs.e2fs_maxfilesize.get(), Off::from(i32::MAX));
     }
 

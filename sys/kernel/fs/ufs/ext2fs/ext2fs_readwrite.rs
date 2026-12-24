@@ -57,6 +57,8 @@
 //! LZ: sys/ufs/ext2fs/ext2fs_readwrite.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - A block that the disk's end cuts is read as far as its buffer goes, where the C copies out
+//!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
 //! - `ext4_ext_read` looks each block up with a fresh path, and releases the leaf buffer
 //!   `ext4_ext_find_extent` may hold also when no extent covers the block (the C returns
 //!   `EIO` with the buffer still busy). The C's path is reused across iterations, and only
@@ -172,7 +174,7 @@ fn ext2_ind_read<G: ProcGlue>(
         }
         let lbn = lblkno(fs, uio.uio_offset);
         let nextlbn = lbn + 1;
-        let mut size = bsize;
+        let size = bsize;
         let blkoffset = blkoff(fs, uio.uio_offset);
         let mut xfersize = bsize - blkoffset;
         if (uio.uio_resid as i64) < xfersize {
@@ -203,7 +205,9 @@ fn ext2_ind_read<G: ProcGlue>(
         // We should only get non-zero b_resid when an I/O error has occurred, which should
         // cause us to break above. However, if the short read did not cause an error, then
         // we want to ensure that we do not uiomove bad or uninitialized data.
-        size -= t.buf().resid() as i64;
+        // The bytes that are there past the offset: the disk's end cuts a block that lies
+        // across it, whose buffer is then shorter than the block (row 1046).
+        let size = (t.bytes().len() as i64 - t.buf().resid() as i64 - blkoffset).max(0);
         if size < xfersize {
             if size == 0 {
                 brelse(t);
@@ -246,10 +250,10 @@ pub fn ext4_ext_read<G: ProcGlue>(
             break;
         }
         let lbn = lblkno(fs, uio.uio_offset);
-        let mut size = i64::from(fs.e2fs_bsize.get());
+        let size = i64::from(fs.e2fs_bsize.get());
         let blkoffset = blkoff(fs, uio.uio_offset);
 
-        let mut xfersize = i64::from(fs.e2fs_fsize.get()) - blkoffset;
+        let mut xfersize = i64::from(fs.e2fs_bsize.get()) - blkoffset;
         xfersize = xfersize.min(uio.uio_resid as i64);
         xfersize = xfersize.min(bytesinfile);
 
@@ -283,7 +287,9 @@ pub fn ext4_ext_read<G: ProcGlue>(
             brelse(t);
             return Err(e);
         }
-        size -= t.buf().resid() as i64;
+        // The bytes that are there past the offset: the disk's end cuts a block that lies
+        // across it, whose buffer is then shorter than the block (row 1046).
+        let size = (t.bytes().len() as i64 - t.buf().resid() as i64 - blkoffset).max(0);
         if size < xfersize {
             if size == 0 {
                 brelse(t);
