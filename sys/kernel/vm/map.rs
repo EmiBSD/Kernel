@@ -1804,15 +1804,36 @@ impl VmMap {
     /// `vm_map_lock_try(map)` (`vm_map_lock_try_ln`): takes the write lock without sleeping;
     /// `None` when the map is busy for another thread or already locked.
     pub fn lock_try(&self) -> Option<MapWriteGuard<'_>> {
+        self.lock_unless_busy(false)
+    }
+
+    /// Not the C's: [`VmMap::lock`] for a thread that may not wait for the one the map is busy
+    /// for, which may be waiting for it (an armed fault, `kernel::syscall::uvm_user_fault`):
+    /// `None` then. The lock itself is waited for: whoever holds it asks for no vnode lock
+    /// meanwhile.
+    pub fn lock_idle(&self) -> Option<MapWriteGuard<'_>> {
+        self.lock_unless_busy(true)
+    }
+
+    /// The write lock of a map that is not busy for another thread, waited for or tried.
+    fn lock_unless_busy(&self, wait: bool) -> Option<MapWriteGuard<'_>> {
         let w = if self.is_intrsafe() {
-            AnyWitness::Intr(self.mtx.try_lock()?)
+            AnyWitness::Intr(if wait {
+                self.mtx.lock()
+            } else {
+                self.mtx.try_lock()?
+            })
         } else {
             let me = curproc_word();
             if Self::busy_other(&self.flags_lock.lock(), me) {
                 return None;
             }
 
-            let w = self.lock.try_write()?;
+            let w = if wait {
+                self.lock.write()
+            } else {
+                self.lock.try_write()?
+            };
 
             // to be sure, to be sure
             if Self::busy_other(&self.flags_lock.lock(), me) {
@@ -2346,6 +2367,10 @@ impl FaultMap for VmMap {
             RwMode::Write => VmMap::lock(self).into_guard(),
             RwMode::Read => self.lock_read(),
         }
+    }
+
+    fn lock_idle(&self) -> Option<MapGuard<'_>> {
+        Some(VmMap::lock_idle(self)?.into_guard())
     }
 
     fn relock(&self, version: u32) -> Option<MapGuard<'_>> {
@@ -9031,6 +9056,32 @@ pub(crate) mod tests {
         }
         sane(map);
         assert_eq!(dump(map, base, base + 4 * PAGE_SIZE).len(), 3);
+        uvmspace_free(vm);
+    }
+
+    /// [`VmMap::lock_idle`] waits for who has the lock, not for who has the map busy.
+    #[test]
+    fn a_lock_that_may_not_wait_for_a_busy_map_waits_for_the_lock() {
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        std::thread::scope(|s| {
+            let busy = map.lock().into_busy();
+            let version = map.timestamp();
+            let t = s.spawn(|| map.lock_idle().is_none());
+            assert!(t.join().unwrap(), "busy for another");
+            assert_eq!(map.timestamp(), version, "the map as it was");
+            drop(busy);
+
+            let reader = map.lock_read();
+            let t = s.spawn(|| map.lock_idle().map(|g| g.version()));
+            while !map.lock.has_waiters() {
+                assert!(!t.is_finished(), "it did not wait for the reader");
+                std::thread::yield_now();
+            }
+            drop(reader);
+            assert_eq!(t.join().unwrap(), Some(version + 1));
+        });
         uvmspace_free(vm);
     }
 

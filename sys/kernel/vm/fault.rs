@@ -159,8 +159,22 @@
 //!   made under a vnode lock keeps that lock all the while, so two of them on crossed files
 //!   wait for each other for ever, and neither can be killed (docs/OPENBSD_BUGS.md, row
 //!   1004). [`uvm_fault_with`] takes [`FaultWait::BackOut`] for such a thread: the fault ends
-//!   with [`FaultError::WouldWait`], holding nothing, and the caller drops its lock before it
-//!   waits. Every other fault ([`uvm_fault`]) keeps the C's pause.
+//!   with [`FaultError::WouldWait`], holding nothing, and the caller asks again a number of
+//!   times, as the C's, and then drops its lock before it waits
+//!   (`kernel::syscall::uvm_user_fault`). Every other fault ([`uvm_fault`]) keeps the C's
+//!   pause.
+//! - The same fault does not wait for a map that is busy for another thread of its process
+//!   either ([`FaultMap::lock_idle`]): msync(2) and mlock(2) keep it so while they wait for a
+//!   file's vnode lock, which may be the caller's. The C sleeps there, for the first write to a
+//!   private page (uvm_fault.c:730-738) and in `uvm_grow` (docs/OPENBSD_BUGS.md, row 1064).
+//!
+//!   What such a fault still sleeps for, and why no vnode's lock is behind it: the map's own
+//!   lock, whose holders let it go before they flush, fault or detach an object
+//!   (`uvm_unmap_detach`, `vm_map_busy`); an amap's and an object's, which are never held
+//!   across a vnode operation (`uvn_io` lets go of the object); a busy page of an anon or of
+//!   an aobj, busy only while it is filled from memory (there is no swap); and memory, which
+//!   it asks for as the C's (`uvm_wait`, the pools). That last one is no thread's to give
+//!   back in particular; a machine with none left stands as the C's does.
 //! - A page counts one wiring for a wired entry, on the page the entry maps, however often
 //!   it faults ([`Wiring`], [`uvm_fault_pagewire`]). The C wires the page again at every
 //!   fault, and a copy-on-write leaves the old page wired, while unwiring takes one off what
@@ -282,8 +296,9 @@ pub const VM_FAULT_PROTECT: VmFault = 0x1;
 /// `VM_FAULT_WIRE`: wire mapping.
 pub const VM_FAULT_WIRE: VmFault = 0x2;
 
-/// What a fault does when its pager cannot go on without waiting for another thread
-/// (`VM_PAGER_AGAIN`: the file's vnode lock is another's).
+/// What a fault does when it cannot go on without waiting for a thread that may be waiting
+/// for a vnode's lock: its pager's `VM_PAGER_AGAIN` (the file's vnode lock is another's), or a
+/// map to be changed that is busy for another.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FaultWait {
     /// The C's: a pause of 5 ms ("fltagain2"), and the fault again, until it is served.
@@ -453,6 +468,9 @@ pub trait FaultMap: Sized + 'static {
     fn max_offset(&self) -> usize;
     /// `vm_map_lock(map)` (`RwMode::Write`, which bumps the version) or `vm_map_lock_read`.
     fn lock(&self, mode: RwMode) -> Self::Guard<'_>;
+    /// Not the C's: `vm_map_lock(map)`, but `None` when the map is busy for another thread
+    /// (`vm_map_busy`), which is not waited for.
+    fn lock_idle(&self) -> Option<Self::Guard<'_>>;
     /// `uvmfault_relock`'s map half: `vm_map_lock_read(map)`, kept when the map's version is
     /// still `version`; otherwise `vm_map_unlock_read` and `None`, nothing held.
     fn relock(&self, version: u32) -> Option<Self::Guard<'_>>;
@@ -776,7 +794,7 @@ struct FaultCtx {
     lower: RwMode,
     /// Not the C's: the caller asked for [`FaultWait::BackOut`].
     backout: bool,
-    /// Not the C's: the pager would have waited, and `backout` says to give up
+    /// Not the C's: the fault would have waited, and `backout` says to give up
     /// ([`uvm_fault_lower_io`] sets it, holding nothing).
     would_wait: bool,
 }
@@ -786,6 +804,12 @@ const FLTAGAIN_NSEC: u64 = 5_000_000;
 
 /// `nowake`: a wait channel no one ever wakes (a timed sleep's).
 static NOWAKE: u8 = 0;
+
+/// The C's pause before a fault asks its pager again: 5 ms ("fltagain2"), which no signal
+/// ends.
+pub(crate) fn uvm_fault_pause() {
+    let _ = tsleep_nsec(ptr::from_ref(&NOWAKE), PVM, "fltagain2", FLTAGAIN_NSEC);
+}
 
 /// The physical address with the pmap flags OR'ed in (`VM_PAGE_TO_PHYS(pg) | pa_flags`).
 fn pa_with_flags(pg: &VmPage, pa_flags: usize) -> Paddr {
@@ -1210,9 +1234,9 @@ pub fn uvm_fault<M: FaultMap>(
 }
 
 /// [`uvm_fault`] with a say in what happens when the pager cannot have the file's vnode lock
-/// at once (`wait`). With [`FaultWait::BackOut`] the fault neither sleeps nor polls for
-/// another thread there: [`FaultError::WouldWait`], every lock of the fault released and
-/// nothing mapped.
+/// at once, or the map is busy (`wait`). With [`FaultWait::BackOut`] the fault neither sleeps
+/// nor polls for another thread there: [`FaultError::WouldWait`], every lock of the fault
+/// released and nothing mapped.
 pub fn uvm_fault_with<M: FaultMap>(
     orig_map: &M,
     vaddr: usize,
@@ -1302,8 +1326,20 @@ fn uvm_fault_check<'v, M: FaultMap>(
     // lookup and lock the maps
     let view = loop {
         // lookup:
-        let Some(mut view) = uvmfault_lookup(ufi, write_locked) else {
-            return Err(Errno::EFAULT);
+        let how = match write_locked {
+            false => LookupLock::Read,
+            true if flt.backout => LookupLock::WriteIdle,
+            true => LookupLock::Write,
+        };
+        let mut view = match uvmfault_lookup(ufi, how) {
+            Ok(view) => view,
+            Err(LookupError::NoEntry) => return Err(Errno::EFAULT),
+            Err(LookupError::MapBusy) => {
+                // msync(2) or mlock(2) of this process has the map busy, and may be waiting
+                // for the vnode whose lock the caller holds.
+                flt.would_wait = true;
+                return Err(Errno::ERESTART);
+            }
         };
 
         #[cfg(feature = "diagnostic")]
@@ -2316,7 +2352,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
                 flt.would_wait = true;
                 return Err(Errno::ERESTART);
             }
-            let _ = tsleep_nsec(ptr::from_ref(&NOWAKE), PVM, "fltagain2", FLTAGAIN_NSEC);
+            uvm_fault_pause();
             return Err(Errno::ERESTART);
         }
 
@@ -2607,19 +2643,39 @@ fn uvmfault_unlockall<M: FaultMap>(
     uvmfault_unlockmaps(ufi);
 }
 
+/// How [`uvmfault_lookup`] locks the map.
+#[derive(Clone, Copy)]
+enum LookupLock {
+    /// `vm_map_lock_read`.
+    Read,
+    /// `vm_map_lock`.
+    Write,
+    /// [`FaultMap::lock_idle`].
+    WriteIdle,
+}
+
+/// Why [`uvmfault_lookup`] locked nothing.
+enum LookupError {
+    /// The C's `FALSE`: no entry holds the address.
+    NoEntry,
+    /// [`LookupLock::WriteIdle`], and the map is busy for another thread.
+    MapBusy,
+}
+
 /// `uvmfault_lookup`: lookup a virtual address in a map.
 ///
 /// - caller must provide a `uvm_faultinfo` structure with the IN params properly filled in
 /// - we will lookup the map entry (handling submaps) as we go
 /// - if the lookup is a success we will return with the maps locked, and the entry as read
-/// - if "write_lock" is true, we write_lock the map, otherwise we only get a read lock.
+/// - `how` says how the map is locked: for reading, for writing, or for writing if that is
+///   not to wait for the thread the map is busy for.
 /// - note that submaps can only appear in the kernel and they are required to use the same
 ///   virtual addresses as the map they are referenced by (thus address translation between
 ///   the main map and the submap is unnecessary).
 fn uvmfault_lookup<M: FaultMap>(
     ufi: &mut FaultInfo<'_, M>,
-    write_lock: bool,
-) -> Option<EntryView<M::Object>> {
+    how: LookupLock,
+) -> Result<EntryView<M::Object>, LookupError> {
     // init ufi values for lookup.
     ufi.map = ufi.orig_map;
     ufi.size = ufi.orig_size;
@@ -2629,15 +2685,15 @@ fn uvmfault_lookup<M: FaultMap>(
     loop {
         let map = ufi.map;
         if ufi.orig_rvaddr < map.min_offset() || ufi.orig_rvaddr >= map.max_offset() {
-            return None;
+            return Err(LookupError::NoEntry);
         }
 
         // lock map
-        let guard = map.lock(if write_lock {
-            RwMode::Write
-        } else {
-            RwMode::Read
-        });
+        let guard = match how {
+            LookupLock::Read => map.lock(RwMode::Read),
+            LookupLock::Write => map.lock(RwMode::Write),
+            LookupLock::WriteIdle => map.lock_idle().ok_or(LookupError::MapBusy)?,
+        };
 
         // lookup
         let found = guard.lookup(ufi.orig_rvaddr).map(|entry| {
@@ -2657,7 +2713,7 @@ fn uvmfault_lookup<M: FaultMap>(
         match found {
             None => {
                 uvmfault_unlockmaps(ufi);
-                return None;
+                return Err(LookupError::NoEntry);
             }
             // submap? replace map with the submap and lookup again. note: VAs in submaps must
             // match VAs in main map.
@@ -2671,7 +2727,7 @@ fn uvmfault_lookup<M: FaultMap>(
             // got it!
             Some(Ok(view)) => {
                 ufi.version = version;
-                return Some(view);
+                return Ok(view);
             }
         }
     }
@@ -3215,6 +3271,9 @@ mod tests {
                     FakeGuard::Write(self, g)
                 }
             }
+        }
+        fn lock_idle(&self) -> Option<FakeGuard<'_>> {
+            Some(self.lock(RwMode::Write)) // never busy
         }
         fn relock(&self, version: u32) -> Option<FakeGuard<'_>> {
             let g = self.state.read();

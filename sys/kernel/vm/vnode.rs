@@ -140,8 +140,9 @@
 //!   The order that gives: the vnode's lock, then the object's, then a busy page. A flush
 //!   waits for the vnode's lock with neither of the others, no page of another object, and no
 //!   map lock: `uvm_map_clean`, the only caller with a map, has marked it busy and unlocked
-//!   it, as the C's, so the process's faults go on and only its other changes of the map
-//!   wait. With the vnode's lock a flush may wait for a busy page, since who has one never
+//!   it, as the C's, so the process's faults go on but for those that have to change the map
+//!   (the first write to private memory, a stack that grows), which wait with its other
+//!   changes; one made with a vnode's lock held backs out instead (row 1064). With the vnode's lock a flush may wait for a busy page, since who has one never
 //!   waits for the vnode: a get and a put both ask with `LK_NOWAIT`. The lock is given back
 //!   when the put it was taken for is over, well or not, and at the end of the range, which
 //!   is where a flush comes whose pages went away meanwhile (`VnodeHold::end`). Of two flushes

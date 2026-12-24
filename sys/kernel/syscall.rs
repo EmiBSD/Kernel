@@ -72,9 +72,9 @@
 //!   under the kernel lock (LZ's; the list is empty since `__thrsleep(2)` and
 //!   `__thrwakeup(2)` were ported).
 //! - `mi_ast`'s `ADDUPROF` (the profiling clock, `subr_prof.c`) is reported (`unported!`).
-//! - A fault of a copy made with a vnode lock held (`Thread::p_copyfault`) fails instead of
-//!   waiting for another vnode's lock; the C's waits for ever (docs/OPENBSD_BUGS.md, row
-//!   1004; [`uvm_user_fault`]).
+//! - A fault of a copy made with a vnode lock held (`Thread::p_copyfault`) asks for another
+//!   vnode's lock, or for a map that is busy, a hundred times and then fails; the C's asks for
+//!   ever (docs/OPENBSD_BUGS.md, rows 1004 and 1064; [`uvm_user_fault`]).
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd`'s `sys/sys/syscall_mi.rs` (which stays as the adapter of its callers,
@@ -128,8 +128,9 @@ use crate::proc::{
     COPYFAULT_OFF, COPYFAULT_TRIPPED, P_OWEUPC, PS_PLEDGE, PinTable, ProcGlue, SINGLE_DEEP,
     SINGLE_UNWIND, Thread,
 };
-use crate::vm::fault::{FaultError, FaultWait, uvm_fault_with};
+use crate::vm::fault::{FaultError, FaultWait, uvm_fault_pause, uvm_fault_with};
 use crate::vm::map::{Vmspace, uvm_map_inentry, uvm_map_inentry_sp};
+use crate::vm::unix::uvm_grow;
 
 /// `SY_NOLOCK` (`<sys/systm.h>`): a `sysent[]` row whose body runs without the kernel lock.
 pub const SY_NOLOCK: i32 = 0x01;
@@ -156,6 +157,14 @@ const SY_NOLOCK_DEFERRED_MAP: [bool; SYS_MAXSYSCALL] = {
     }
     map
 };
+
+/// How many times a fault made with a vnode lock held asks again, a pause of 5 ms before each
+/// (`uvm_fault_pause`: 10 to 20 ms on a clock of 100 Hz), before it backs out: one to two
+/// seconds. Whoever it waits for is in most cases reading or writing a file with that lock,
+/// tens of milliseconds, or some hundreds on a loaded disk, and the copy then goes on with
+/// its own lock held, as the C's: nobody sees half of it. Only what takes longer backs out,
+/// and what would never end is over in about the time a person waits for a prompt.
+const BACKOUT_POLLS: u32 = 100;
 
 /// A command name as `%s` prints it: its bytes up to the NUL.
 struct Comm<'a>(&'a [u8]);
@@ -406,39 +415,43 @@ pub(crate) fn user_page_fault<G: ProcGlue>(
 /// served the fault, `uvm_grow`.
 ///
 /// A thread that holds a vnode lock across the copy that faulted has said so in its
-/// `p_copyfault`: such a fault does not wait for another thread. It fails with `EFAULT`, which
-/// the copy answers as for any address that cannot be reached, and leaves
-/// [`COPYFAULT_TRIPPED`] for the holder to tell the two apart.
+/// `p_copyfault`: such a fault asks again as the C's does, but not for ever
+/// ([`BACKOUT_POLLS`]). Then it fails with `EFAULT`, which the copy answers as for any address
+/// that cannot be reached, and leaves [`COPYFAULT_TRIPPED`] for the holder to tell the two
+/// apart; the word tripped, no other fault of that copy waits at all.
 pub(crate) fn uvm_user_fault<G: ProcGlue>(
     p: &Thread<G>,
     vm: &Vmspace,
     va: usize,
     access: hal::vm::pmap::VmProt,
 ) -> Result<(), Errno> {
-    let map = &vm.vm_map;
     // Handle referenced/modified emulation
     #[cfg(target_arch = "aarch64")]
-    if map
+    if vm
+        .vm_map
         .pmap()
         .fault_fixup(sysdefs::base::types::Vaddr::new(va), access)
     {
         return Ok(());
     }
-    let wait = if p.p_copyfault.get() == COPYFAULT_OFF {
-        FaultWait::Sleep
-    } else {
-        FaultWait::BackOut
+    let (wait, mut polls) = match p.p_copyfault.get() {
+        COPYFAULT_OFF => (FaultWait::Sleep, 0),
+        COPYFAULT_TRIPPED => (FaultWait::BackOut, 0),
+        _ => (FaultWait::BackOut, BACKOUT_POLLS),
     };
-    match uvm_fault_with(map, va, 0, access, Some(&p.p_ru), wait) {
-        Ok(()) => {}
-        Err(FaultError::Errno(e)) => return Err(e),
-        Err(FaultError::WouldWait) => {
+    loop {
+        match uvm_fault_with(&vm.vm_map, va, 0, access, Some(&p.p_ru), wait) {
+            Ok(()) if uvm_grow(p, vm, va, wait) => return Ok(()),
+            Err(FaultError::Errno(e)) => return Err(e),
+            Ok(()) | Err(FaultError::WouldWait) => {}
+        }
+        if polls == 0 {
             p.p_copyfault.set(COPYFAULT_TRIPPED);
             return Err(Errno::EFAULT);
         }
+        polls -= 1;
+        uvm_fault_pause();
     }
-    crate::vm::unix::uvm_grow(p, vm, va);
-    Ok(())
 }
 
 /// `mi_syscall`: the MD setup for a system call has been done; here's the MI part. `lock`
@@ -897,11 +910,13 @@ mod tests {
     }
 
     /// Row 1004: a fault on a mapped file whose vnode lock is another thread's. With the
-    /// thread's word off it waits, as the C's, and is served; with the word armed it fails at
-    /// once with `EFAULT` and trips the word, which stays tripped and still does not wait if
-    /// the operation copies again; a fault that has no one to wait for leaves it as it was.
+    /// thread's word off it asks for as long as it takes, as the C's, and is served; with the
+    /// word armed it asks as long as [`BACKOUT_POLLS`] says, and is served if the lock is free
+    /// by then, the word as it was; if not it fails with `EFAULT` and trips the word, which
+    /// stays tripped, and then no fault asks twice; a fault that has no one to wait for leaves
+    /// the word as it was.
     #[test]
-    fn an_armed_copy_fault_does_not_wait_for_a_vnode_lock() {
+    fn an_armed_copy_fault_does_not_wait_for_ever_for_a_vnode_lock() {
         use crate::proc::COPYFAULT_ARMED;
         use crate::vm::map::uvm_map;
         use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
@@ -929,27 +944,156 @@ mod tests {
         let word = &w.p.p_copyfault;
         let fault = |page: usize| uvm_user_fault(&w.p, vm, va + page * PAGE_SIZE, PROT_READ);
 
-        // Off, as a new thread's: two refusals of the lock are waited out.
+        // Off, as a new thread's: every refusal of the lock is waited out.
         assert_eq!(word.get(), COPYFAULT_OFF);
-        vp.refuse_lock(2);
+        vp.refuse_lock(BACKOUT_POLLS + 1);
         assert_eq!(fault(0), Ok(()));
         assert_eq!((vp.refusals(), word.get()), (0, COPYFAULT_OFF));
 
-        // Armed: one refusal ends it, and so does the next while the word is tripped.
+        // Armed: contention that ends in time is the C's, a page read in with the copy's own
+        // lock held.
         word.set(COPYFAULT_ARMED);
-        vp.refuse_lock(5);
-        assert_eq!(fault(1), Err(Errno::EFAULT));
+        vp.refuse_lock(BACKOUT_POLLS);
+        assert_eq!(fault(1), Ok(()));
+        assert_eq!((vp.refusals(), word.get()), (0, COPYFAULT_ARMED));
+
+        // One refusal more ends it, and the next ends it at once while the word is tripped.
+        vp.refuse_lock(BACKOUT_POLLS + 5);
+        let t = std::time::Instant::now();
+        assert_eq!(fault(2), Err(Errno::EFAULT));
         assert_eq!((vp.refusals(), word.get()), (4, COPYFAULT_TRIPPED));
-        assert_eq!(fault(1), Err(Errno::EFAULT));
+        let least = std::time::Duration::from_millis(5) * BACKOUT_POLLS;
+        assert!(t.elapsed() >= least, "a pause before each");
+        assert_eq!(fault(2), Err(Errno::EFAULT));
         assert_eq!((vp.refusals(), word.get()), (3, COPYFAULT_TRIPPED));
 
         // Armed, with nothing to wait for: served; an address with no mapping: a plain EFAULT.
         vp.refuse_lock(0);
         word.set(COPYFAULT_ARMED);
-        assert_eq!(fault(1), Ok(()));
+        assert_eq!(fault(2), Ok(()));
         assert_eq!(fault(3), Err(Errno::EFAULT));
         assert_eq!(word.get(), COPYFAULT_ARMED);
         word.set(COPYFAULT_OFF);
+    }
+
+    /// Row 1064: msync(2) and mlock(2) of a mapping of a file keep the process's map busy while
+    /// they wait for the file's vnode lock. Another thread of the process that has that lock,
+    /// in a read(2), does not wait for them where its fault has to change the map: at the first
+    /// write to a page of private memory, and where the stack has to grow. It backs out; the
+    /// lock let go, both go on.
+    #[test]
+    fn an_armed_copy_fault_does_not_wait_for_a_busy_map() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        use crate::proc::COPYFAULT_ARMED;
+        use crate::proc::resource::{Plimit, RLIMIT_STACK, lim_copy};
+        use crate::vm::map::{uvm_map, uvm_map_clean, uvm_map_pageable, uvm_mapanon};
+        use crate::vm::page::{PG_CLEAN, uvm_pagelookup};
+        use crate::vm::pager::{PGO_CLEANIT, PGO_SYNCIO};
+        use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
+        use crate::vm::vnode::{LK_EXCLUSIVE, VnodeOps, uvn_attach, uvn_init};
+        use hal::vm::uvmexp::UVMEXP;
+        use sysdefs::vm::mman::{
+            MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ, PROT_WRITE,
+        };
+
+        let w = on_stack(4348);
+        let _ = uvn_init();
+        UVMEXP.wiredmax.store(1024, Ordering::Relaxed);
+        let vm = VG_VM
+            .with(core::cell::Cell::get)
+            .expect("the address space");
+        let map = &vm.vm_map;
+        let rw = PROT_READ | PROT_WRITE;
+        let vp = testutil::mem_vnode(std::vec![7u8; 2 * PAGE_SIZE]);
+        vp.lock_for_real();
+        hal::sync::klock::kernel_lock();
+        let obj = uvn_attach(vp, rw).expect("attached");
+        hal::sync::klock::kernel_unlock();
+        let mut va = 0x4a00_0000;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_SHARE, MADV_NORMAL, UVM_FLAG_FIXED);
+        uvm_map(map, &mut va, 2 * PAGE_SIZE, Some(obj.clone()), 0, 0, flags).expect("mapped");
+        let word = &w.p.p_copyfault;
+        let fault = |va: usize| uvm_user_fault(&w.p, vm, va, PROT_WRITE);
+        // Private memory nobody has written to, a mapping for each call.
+        let mut fresh = [0x4b00_0000, 0x4c00_0000];
+        for at in &mut fresh {
+            let flags = uvm_mapflag(
+                rw,
+                rw,
+                MAP_INHERIT_COPY,
+                MADV_NORMAL,
+                UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
+            );
+            uvm_mapanon(map, at, PAGE_SIZE, 0, flags).expect("private");
+        }
+        // Page 0 of the file dirty, for msync; page 1 not here, for mlock.
+        assert_eq!(fault(va), Ok(()));
+        let page = uvm_pagelookup(&*obj, 0).expect("resident");
+        page.clear_bits(PG_CLEAN);
+        // The stack: four pages, the first resident, of which one is accounted for.
+        assert_eq!(fault(w.stk), Ok(()));
+        let mut limits = Plimit::default();
+        limits.pl_rlimit[RLIMIT_STACK].rlim_cur = 4 * PAGE_SIZE as u64;
+        drop(w.p.process().set_limit(lim_copy(&limits)));
+        vm.vm_maxsaddr.store(w.stk, Ordering::Relaxed);
+        vm.vm_minsaddr
+            .store(w.stk + 4 * PAGE_SIZE, Ordering::Relaxed);
+
+        let end = va + 2 * PAGE_SIZE;
+        let msync = || uvm_map_clean(map, va, end, PGO_CLEANIT | PGO_SYNCIO);
+        let mlock = || uvm_map_pageable(map, va, end, false, None);
+        let calls: [(&str, &(dyn Fn() -> Result<(), Errno> + Sync)); 2] =
+            [("msync", &msync), ("mlock", &mlock)];
+        for ((name, call), fresh) in calls.into_iter().zip(fresh) {
+            vm.vm_ssize.store(1, Ordering::Relaxed);
+            std::thread::scope(|s| {
+                // The read's vnode lock. If the fault waits for ever, so that the test ends,
+                // it is let go after ten seconds: that is the failure.
+                let ((had, has), (done, over)) = (channel(), channel());
+                let reader = s.spawn(move || {
+                    VnodeOps::lock(vp, LK_EXCLUSIVE).unwrap();
+                    had.send(()).unwrap();
+                    let told = over.recv_timeout(Duration::from_secs(10));
+                    VnodeOps::unlock(vp);
+                    told.is_ok()
+                });
+                has.recv().unwrap();
+                let other = s.spawn(call);
+                while map.lock_try().is_some() {
+                    std::thread::yield_now();
+                }
+
+                word.set(COPYFAULT_ARMED);
+                let copied = (fault(fresh), word.get());
+                // On the stack: what is accounted for needs no change, what is not does.
+                vm.vm_ssize.store(4, Ordering::Relaxed);
+                word.set(COPYFAULT_ARMED);
+                let there = (fault(w.stk), word.get());
+                vm.vm_ssize.store(1, Ordering::Relaxed);
+                let grown = (fault(w.stk), word.get());
+                word.set(COPYFAULT_OFF);
+                let (busy, size) = (
+                    map.lock_try().is_none(),
+                    vm.vm_ssize.load(Ordering::Relaxed),
+                );
+                done.send(()).unwrap();
+
+                let backed_out = (Err(Errno::EFAULT), COPYFAULT_TRIPPED);
+                assert!(reader.join().unwrap(), "{name}: waited for the map");
+                assert_eq!(copied, backed_out, "{name}: private memory");
+                assert_eq!(there, (Ok(()), COPYFAULT_ARMED), "{name}: the stack");
+                assert_eq!(grown, backed_out, "{name}: the stack grows");
+                assert!(busy, "{name} still waits");
+                assert_eq!(size, 1);
+                // Nothing held, the faults wait and are served, and so is the other call.
+                assert_eq!((fault(fresh), fault(w.stk)), (Ok(()), Ok(())));
+                assert_eq!(vm.vm_ssize.load(Ordering::Relaxed), 4);
+                assert_eq!(other.join().unwrap(), Ok(()), "{name}");
+            });
+        }
+        assert_eq!(vp.nwrites(), 1, "msync wrote its page");
     }
 
     /// `vn_fault_in` brings a buffer in with nothing to wait for left: its pages, those of
@@ -1060,15 +1204,16 @@ mod tests {
         .expect("mapped");
         let word = &w.p.p_copyfault;
 
-        // With a vnode lock held it does not poll at all.
+        // With a vnode lock held it does not poll for ever.
         vp.recycle(true);
         word.set(COPYFAULT_ARMED);
         assert_eq!(uvm_user_fault(&w.p, vm, va, PROT_READ), Err(Errno::EFAULT));
-        assert_eq!((word.get(), vp.recycle_waits()), (COPYFAULT_TRIPPED, 1));
+        let asked = BACKOUT_POLLS + 1;
+        assert_eq!((word.get(), vp.recycle_waits()), (COPYFAULT_TRIPPED, asked));
         word.set(COPYFAULT_OFF);
 
         let end = std::thread::spawn(move || {
-            while vp.recycle_waits() < 4 {
+            while vp.recycle_waits() < asked + 3 {
                 std::thread::yield_now();
             }
             vp.fail_io(true); // the dead vnode's VOP_READ
