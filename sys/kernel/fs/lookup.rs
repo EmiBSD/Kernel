@@ -2125,6 +2125,38 @@ mod tests {
         }
     }
 
+    /// Row 1063: the directory a lookup goes back to is being recycled (`umount -f`). The
+    /// lookup asks for it once, lets its child go, and only then waits: the recycling, which
+    /// may want that child, ends, and so does the lookup.
+    #[test]
+    fn a_lookup_does_not_hold_up_the_recycling_of_its_directory() {
+        use crate::fs::subr::vgone;
+        use crate::fs::vnode::{VNODE_MTX, VXLOCK, VnodeKind};
+        let (_g, _p) = test_thread();
+        let mp = crate::fs::init::rootvnode::<G>()
+            .and_then(Vnode::mount)
+            .unwrap();
+        let dvp = testfs::vget_node(mp, A).unwrap();
+        let _ = vop_unlock(dvp);
+        let vp = testfs::vget_node(mp, C).unwrap();
+        vref(vp);
+        let recycled = move |flag: u32| dvp.vlock.get_mut(&mut VNODE_MTX.lock()).lflag = flag;
+        recycled(VXLOCK);
+        crate::testutil::forbid_sleep(true);
+        testfs::set_unlock_probe(std::boxed::Box::new(move || {
+            crate::testutil::forbid_sleep(false);
+            assert!(!any_locked(), "the child is locked");
+            recycled(0);
+            vgone(dvp);
+        }));
+        assert_eq!(lookup_relock(dvp, vp), Err(Errno::ENOENT));
+        assert_eq!(dvp.kind(), VnodeKind::Dead);
+        assert!(!any_locked());
+        assert_eq!(vp.usecount(), 1);
+        vrele(vp);
+        vrele(dvp);
+    }
+
     #[test]
     fn a_lookup_relative_to_a_descriptor() {
         let (_g, p) = test_thread();
