@@ -473,8 +473,13 @@ pub static TICKS: AtomicI32 = AtomicI32::new(i32::MAX - (15 * 60 * HZ));
 /// inteldrm).
 pub static JIFFIES: AtomicU64 = AtomicU64::new(0);
 
-/// `stathz`: the statistics clock's frequency.
-pub static STATHZ: AtomicI32 = AtomicI32::new(0);
+/// `stathz`: the statistics clock's frequency, 0 until the machine's `cpu_initclocks` says it
+/// (the host tests, which have none, start at the 100 every machine says).
+pub static STATHZ: AtomicI32 = AtomicI32::new(if cfg!(any(test, feature = "doubles")) {
+    100
+} else {
+    0
+});
 /// `profhz`: the profiling clock's frequency.
 pub static PROFHZ: AtomicI32 = AtomicI32::new(0);
 /// `profprocs`: the number of processes being profiled.
@@ -492,6 +497,12 @@ pub static STATCLOCK_MASK: AtomicU32 = AtomicU32::new(0);
 pub static STATCLOCK_IS_RANDOMIZED: AtomicBool = AtomicBool::new(false);
 /// \[I\] `profclock_period`: the profiling clock's period (ns; `subr_prof.c`'s).
 pub static PROFCLOCK_PERIOD: AtomicU64 = AtomicU64::new(0);
+
+/// `stathz`.
+#[inline]
+pub fn stathz() -> i32 {
+    STATHZ.load(Ordering::Relaxed)
+}
 
 /// `ticks`.
 pub fn ticks() -> i32 {

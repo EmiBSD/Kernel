@@ -1352,7 +1352,7 @@ pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result
             }
             drop(g);
 
-            let (ut, st, _) = calcru(&tu, G::stathz());
+            let (ut, st, _) = calcru(&tu, crate::time::clock::stathz());
             rup.ru_utime.set(ut);
             rup.ru_stime.set(st);
 
@@ -1362,7 +1362,7 @@ pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result
         }
         RUSAGE_THREAD => {
             rup.copy_from(&p.p_ru);
-            let (ut, st, _) = calcru(&p.p_tu, G::stathz());
+            let (ut, st, _) = calcru(&p.p_tu, crate::time::clock::stathz());
             rup.ru_utime.set(ut);
             rup.ru_stime.set(st);
         }

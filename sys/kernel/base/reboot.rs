@@ -256,7 +256,7 @@ pub fn sys_reboot<G: ProcGlue>(p: &Thread<G>, opt: i32) -> Result<Infallible, Er
     suser(p)?;
 
     sched_stop_secondary_cpus::<G>();
-    kassert!(G::cpu_is_primary(hal::cpu::cpu_number()));
+    kassert!(crate::sched::cpu_is_primary(hal::cpu::cpu_number()));
     reboot::<G>(opt)
     // NOTREACHED
 }

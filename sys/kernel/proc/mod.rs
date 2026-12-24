@@ -871,50 +871,17 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     }
     /// That early return's work: `splhigh`, `splx(safepri)`, the kernel lock bounced.
     fn cold_yield() {}
-    /// The optional clock interrupts of the running CPU stopped (`clockintr_cancel` of
-    /// `spc_itimer` and `spc_profclock`, as asked).
-    fn clocks_stop(_itimer: bool, _profclock: bool) {}
-    /// The optional clock interrupts of the running thread started (`clockintr_advance`, as
-    /// asked).
-    fn clocks_start(_itimer: bool, _profclock: bool) {}
     /// `assertwaitok()` (`subr_xxx.c`).
     fn assertwaitok() {}
     /// `spl0()`.
     fn spl0() {}
-    /// `exit2`'s accounting of a dead thread (`tuagg_add_process` under `ps_mtx`).
-    fn exit_account(_p: &Thread<Self>) {}
-    /// `cpu_unidle(ci)`: CPU `n`, idle, is kicked out of its wait.
-    fn cpu_unidle(_n: usize) {}
-    /// `need_resched(ci)`: CPU `n` reschedules at its next chance (its AST, a kick).
-    fn need_resched(_n: usize) {}
-    /// `cpu_idle_enter()`.
-    fn idle_enter() {}
-    /// `cpu_idle_cycle()`: waits for an interrupt.
+    /// `cpu_idle_cycle()`: waits for an interrupt, and lets it in. The machine's; a test glue may
+    /// give the host's CPU back instead.
     fn idle_cycle() {
+        #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+        crate::dev::arm64::cpu::cpu_idle_cycle();
+        #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
         core::hint::spin_loop();
-    }
-    /// `cpu_idle_leave()`.
-    fn idle_leave() {}
-    /// `CPU_IS_PRIMARY(ci)` of CPU `n`.
-    fn cpu_is_primary(n: usize) -> bool {
-        n == 0
-    }
-    /// `CPU_IS_RUNNING(ci)` of CPU `n`.
-    fn cpu_is_running(_n: usize) -> bool {
-        true
-    }
-    /// `ci->ci_cputype` of CPU `n` (`CPUTYP_*`, 0: no topology known).
-    fn cputype(_n: usize) -> i32 {
-        0
-    }
-    /// `pmap_resident_count(p->p_vmspace->vm_map.pmap)`, read without `ps_mtx` (the
-    /// scheduler's cost estimate holds `SCHED_LOCK`, which `ps_mtx` comes before).
-    fn resident_count(_p: &Thread<Self>) -> Option<i64> {
-        None
-    }
-    /// `stathz`.
-    fn stathz() -> i32 {
-        100
     }
     /// `curproc`, lent to `f`: the thread running on this CPU (`None` before the first one,
     /// and on a host test thread that set none). The kernel's glue reads hal's
@@ -1026,11 +993,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
             pgid: tp.pgrp().map(|pg| pg.pg_id.get()),
             session_addr: tp.session_addr(),
         })
-    }
-    /// `CPU_INFO_UNIT(ci)` of CPU `n` (its device's unit number, `kinfo_proc.p_cpuid`);
-    /// `None` when no `cpu_info` answers for `n`.
-    fn cpu_unit(n: usize) -> Option<u64> {
-        Some(n as u64)
     }
     /// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, `cpu_info[unit] =
     /// ci`, its link at `cpu_info_list`'s tail and `ncpus++` (`cpu.c:1645-1652`): the

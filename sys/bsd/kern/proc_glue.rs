@@ -295,98 +295,12 @@ impl ProcGlue for BsdProcGlue {
         crate::machine::intr::splx(s);
     }
 
-    /// `clockintr_cancel` of the running CPU's `spc_itimer` and `spc_profclock`, as asked.
-    fn clocks_stop(itimer: bool, profclock: bool) {
-        use kernel::time::clockintr::{Clockintr, Slot, clockintr_cancel};
-        let n = hal::cpu::cpu_number();
-        if itimer {
-            clockintr_cancel(Clockintr::of(n, Slot::Itimer));
-        }
-        if profclock {
-            clockintr_cancel(Clockintr::of(n, Slot::Profclock));
-        }
-    }
-
-    /// `clockintr_advance` of the running CPU's `spc_itimer` and `spc_profclock`, as asked.
-    fn clocks_start(itimer: bool, profclock: bool) {
-        use kernel::time::clockintr::{Clockintr, Slot, clockintr_advance};
-        let n = hal::cpu::cpu_number();
-        if itimer {
-            clockintr_advance(
-                Clockintr::of(n, Slot::Itimer),
-                kernel::time::clock::hardclock_period(),
-            );
-        }
-        if profclock {
-            clockintr_advance(
-                Clockintr::of(n, Slot::Profclock),
-                kernel::time::clock::profclock_period(),
-            );
-        }
-    }
-
     fn assertwaitok() {
         crate::kern::subr_xxx::assertwaitok();
     }
 
     fn spl0() {
         crate::machine::intr::spl0();
-    }
-
-    /// `exit2`'s `tuagg_add_process(p->p_p, p)` under `ps_mtx`: the remainder of the time
-    /// spent in `exit1`.
-    fn exit_account(p: &Proc) {
-        let pr = p.process();
-        let g = pr.ps_mtx.lock();
-        kernel::proc::resource::tuagg_add_process(pr, p, &g);
-        drop(g);
-    }
-
-    fn cpu_unidle(n: usize) {
-        if let Some(ci) = crate::kern::kern_sched::cpu_info_by_number(n) {
-            Machine::cpu_unidle(ci);
-        }
-    }
-
-    fn need_resched(n: usize) {
-        if let Some(ci) = crate::kern::kern_sched::cpu_info_by_number(n) {
-            Machine::need_resched(ci);
-        }
-    }
-
-    fn idle_enter() {
-        Machine::cpu_idle_enter();
-    }
-
-    fn idle_cycle() {
-        Machine::cpu_idle_cycle();
-    }
-
-    fn idle_leave() {
-        Machine::cpu_idle_leave();
-    }
-
-    fn cpu_is_primary(n: usize) -> bool {
-        crate::kern::kern_sched::cpu_info_by_number(n).is_some_and(Machine::cpu_is_primary)
-    }
-
-    fn cpu_is_running(n: usize) -> bool {
-        crate::kern::kern_sched::cpu_info_by_number(n).is_some_and(Machine::cpu_is_running)
-    }
-
-    fn cputype(n: usize) -> i32 {
-        crate::kern::kern_sched::cpu_info_by_number(n).map_or(0, Machine::ci_cputype)
-    }
-
-    /// `pmap_resident_count(p->p_vmspace->vm_map.pmap)` of a thread with an address space.
-    fn resident_count(p: &Proc) -> Option<i64> {
-        use crate::sys::proc::ProcExt;
-        (p.vmspace_word() != 0)
-            .then(|| crate::machine::pmap::pmap_resident_count(p.vmspace().vm_map.pmap()))
-    }
-
-    fn stathz() -> i32 {
-        kernel::time::clock::STATHZ.load(Ordering::Relaxed)
     }
 
     fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {
@@ -464,12 +378,6 @@ impl ProcGlue for BsdProcGlue {
             Some(ci) => crate::kern::kern_sched::sched_init_cpu(ci),
             None => crate::kern::subr_prf::panic(format_args!("sched_init_cpu: no cpu{n}")),
         }
-    }
-
-    fn cpu_unit(n: usize) -> Option<u64> {
-        crate::kern::kern_sched::cpu_info_by_number(n).map(|ci| {
-            u64::from(<crate::machine::Machine as crate::machine::Cpu>::cpu_info_unit(ci))
-        })
     }
 
     fn pmap_activate(p: &Proc) {

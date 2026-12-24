@@ -1149,7 +1149,7 @@ pub fn sendsig<G: ProcGlue>(
 fn signotify<G: ProcGlue>(p: &Thread<G>) {
     p.machine.aston();
     if let Some(n) = sched::thread_cpu(p) {
-        G::cpu_unidle(n);
+        sched::cpu_unidle(n);
     }
 }
 

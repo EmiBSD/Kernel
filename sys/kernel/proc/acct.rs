@@ -430,7 +430,7 @@ pub fn acct_process<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     // (2) The amount of user and system time that was used
     let tu = Tusage::new();
     tuagg_get_process(&tu, pr);
-    let (ut, st_, _) = calctsru(&tu, G::stathz());
+    let (ut, st_, _) = calctsru(&tu, crate::time::clock::stathz());
 
     // (3) The elapsed time the command ran (and its starting time)
     let uptime = clock::nanouptime();

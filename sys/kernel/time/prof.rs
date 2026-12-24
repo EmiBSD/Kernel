@@ -101,7 +101,7 @@ pub fn sys_profil<G: ProcGlue>(p: &Thread<G>, scale: u32) -> Result<(), Errno> {
     }
     if scale == 0 {
         // stopprofclock(pr): kern_clock.c's is not ported, and nothing starts profiling.
-        G::need_resched(hal::cpu::cpu_number());
+        hal::cpu::thread::need_resched_here();
         return Ok(());
     }
 

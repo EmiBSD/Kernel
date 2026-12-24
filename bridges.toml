@@ -331,10 +331,11 @@ paid_by = "N9"
 # (bsd's reads hal::cpu::thread's curproc since N4.5a),
 # pledge_fail (N8.9c: gone) and process_ref (filt_procattach's counted process); the klist store
 # left (ps_klist is the kernel's). N4.5a: the scheduler's hooks (kernel::sched):
-# cold and cold_yield, exit_account (kern_resource), the clock interrupts' stop and start
-# (kern_clockintr; tuagg_add_runtime and spc_runtime are kernel::sched's since N9.5),
-# assertwaitok, smr_idle, spl0, the machine's idle cycle, cpu_unidle and
-# need_resched, the CPU topology and pmap_resident_count; the scheduler's hal::sync::sleep::Sleep is
+# cold and cold_yield, assertwaitok, spl0 and the machine's idle cycle (N9.5: gone from it,
+# being kernel::sched's own: exit_account, the clock interrupts' stop and start,
+# tuagg_add_runtime and spc_runtime, cpu_unidle and need_resched, the idle loop's entry and
+# exit, CPU_IS_PRIMARY, CPU_IS_RUNNING, the CPU topology, pmap_resident_count and
+# stathz); the scheduler's hal::sync::sleep::Sleep is
 # kernel::sched::KernelSleep (the Sleep row is gone, decision 39). N4.5b: the signals are
 # kernel::sig's (sleep_signal_check is kernel::sched's, pgsignal and prsignal left the trait);
 # their calls out: coredump (the file systems; N8.9d: gone, kernel::proc::coredump is the
@@ -358,7 +359,7 @@ paid_by = "N9"
 # tcb_get, tcb_set and tcb_invalid left it (hal::cpu::thread). Re-dated N8 (the user's
 # decision 11 of N4.6): its members reach N5 and N8. N4.6b: sysctl's calls out joined it:
 # pledge_sysctl (N8.9c: gone), session_tty (s_ttyp's t_dev, t_pgrp and t_session, N4.7b), unveil_state
-# (N8.9a: gone) and cpu_unit (CPU_INFO_UNIT, the machine). N5.0: vm's calls
+# (N8.9a: gone) and cpu_unit (CPU_INFO_UNIT; N9.5: gone, a CPU's number). N5.0: vm's calls
 # out joined it with the VmProc bridge's end: pledge_protexec (N8.9c: gone) and
 # textvp_wxallowed (ps_textvp's MNT_WXALLOWED, N5 with
 # textvp_release). N5.3: namei's hooks joined it (kernel::fs::lookup): pledge_namei,

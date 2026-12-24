@@ -2998,14 +2998,28 @@ pub fn cpu_psci_init(n: usize) {
     );
 }
 
+/// `cpu_idle_enter()`: the idle thread looks at its run queues with interrupts masked, so that
+/// one between the look and the `wfi` wakes the `wfi`.
+pub fn cpu_idle_enter() {
+    core::mem::forget(hal::cpu::intr_disable()); // until cpu_idle_leave
+}
+
 /// `cpu_idle_cycle()`: `(*cpu_idle_cycle_fcn)()`, `cpu_wfi` or [`cpu_psci_idle_cycle`]
-/// (`machdep.c`'s pointer, which `cpu_psci_init` sets); the caller lets the interrupt in.
+/// (`machdep.c`'s pointer, which `cpu_psci_init` sets); then the interrupt that ended the wait
+/// is let in, and they are masked again for the next look.
 pub fn cpu_idle_cycle() {
     if CPU_IDLE_CYCLE_FCN.load(Ordering::Relaxed) == IdleCycle::Psci as u8 {
         cpu_psci_idle_cycle();
     } else {
         hal::cpu::cpu_wfi();
     }
+    hal::cpu::intr_enable();
+    core::mem::forget(hal::cpu::intr_disable());
+}
+
+/// `cpu_idle_leave()`: the idle thread found work.
+pub fn cpu_idle_leave() {
+    hal::cpu::intr_enable();
 }
 
 /// `cpu_psci_idle_cycle`'s update of the running CPU's sleep estimate after an idle period

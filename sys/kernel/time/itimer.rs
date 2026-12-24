@@ -195,7 +195,7 @@ pub fn setitimer<G: ProcGlue>(
             *timer = its;
             timers.reset_flag(pr);
             // The clock interrupt that counts them starts, or stops, at a switch.
-            G::need_resched(hal::cpu::cpu_number());
+            hal::cpu::thread::need_resched_here();
         }
         old
     };
@@ -317,17 +317,16 @@ mod tests {
     use crate::time::clockintr::tests::interrupt;
     use sysdefs::sig::signal::sigmask;
 
-    std::thread_local! {
-        /// How often a timer asked for a switch.
-        static RESCHED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
-    }
-
     crate::test_file_glue!(If, Ig);
-    crate::test_proc_glue!(Ig, If, {
-        fn need_resched(_n: usize) {
-            RESCHED.with(|r| r.set(r.get() + 1));
-        }
-    });
+    crate::test_proc_glue!(Ig, If);
+
+    /// Whether this CPU was asked to reschedule since the last call.
+    fn resched() -> bool {
+        let c = hal::cpu::curcpu();
+        let asked = c.want_resched() != 0;
+        c.set_want_resched(0);
+        asked
+    }
 
     /// A tick of 100 Hz in nanoseconds.
     const TICK: u64 = 10_000_000;
@@ -450,7 +449,7 @@ mod tests {
         for which in ITIMER_REAL..=ITIMER_PROF {
             assert_eq!(w.get(which), Itimerval::default());
         }
-        let switches = RESCHED.get();
+        resched();
 
         assert_eq!(w.set(ITIMER_REAL, secs(100), secs(7)), Itimerval::default());
         assert!(w.pr().ps_realit_to.pending());
@@ -466,7 +465,7 @@ mod tests {
         assert!(old.it_value > secs(99));
         assert!(!w.pr().ps_realit_to.pending());
         assert_eq!(w.get(ITIMER_REAL), Itimerval::default());
-        assert_eq!(RESCHED.get(), switches);
+        assert!(!resched());
 
         // One that is due but has not run yet has no time left.
         w.overdue(5, Timespec::new(3, 0));
@@ -520,10 +519,11 @@ mod tests {
     #[test]
     fn the_cpu_timers_set_the_process_s_flag() {
         let w = World::new(4);
-        let switches = RESCHED.get();
+        resched();
         w.set(ITIMER_VIRTUAL, secs(2), secs(1));
-        assert!(w.counts());
+        assert!(w.counts() && resched());
         w.set(ITIMER_PROF, secs(5), secs(0));
+        assert!(resched());
         assert_eq!(
             w.set(ITIMER_VIRTUAL, secs(0), secs(0)),
             Itimerval {
@@ -532,10 +532,10 @@ mod tests {
             }
         );
         assert!(w.counts(), "the profiling timer runs");
+        assert!(resched());
         assert_eq!(w.get(ITIMER_PROF).it_value, secs(5));
         w.set(ITIMER_PROF, secs(0), secs(0));
-        assert!(!w.counts());
-        assert_eq!(RESCHED.get(), switches + 4);
+        assert!(!w.counts() && resched());
 
         for which in ITIMER_REAL..=ITIMER_PROF {
             w.set(which, secs(9), secs(9));

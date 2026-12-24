@@ -416,7 +416,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
         {
             let r = klock::reader();
             if let Some(rup) = pr.ps_ru.get(&r) {
-                let (utime, stime, _) = calcru(&pr.ps_tu, G::stathz());
+                let (utime, stime, _) = calcru(&pr.ps_tu, crate::time::clock::stathz());
                 rup.ru_utime.set(utime);
                 rup.ru_stime.set(stime);
                 rup.ru_ixrss.set(pr.ps_tu.tu_ixrss.get() as i64);
