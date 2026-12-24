@@ -302,8 +302,8 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_unmap_direct"
-native = ["sys/bsd/machine/pmap.rs::pmap_unmap_direct"]
-kind = "moved"
+native = ["sys/hal/vm/pmap.rs::direct_unmap"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_pte_set"
@@ -456,18 +456,18 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_create"
-native = ["Backend::create", "sys/hal/vm/pmap.rs::create", "sys/bsd/machine/pmap.rs::pmap_create"]
+native = ["Backend::create", "sys/hal/vm/pmap.rs::create"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_destroy"
-native = ["Backend::destroy", "sys/hal/vm/pmap.rs::Pmap::drop", "sys/bsd/machine/pmap.rs::pmap_destroy"]
+native = ["Backend::destroy", "sys/hal/vm/pmap.rs::Pmap::drop"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_reference"
-native = ["sys/bsd/machine/pmap.rs::pmap_reference"]
-kind = "moved"
+native = ["sys/hal/vm/pmap.rs::PmapRef"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_remove"
@@ -476,8 +476,9 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_remove_holes"
-native = ["sys/bsd/machine/pmap.rs::pmap_remove_holes"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "empty in the C on amd64 and arm64: neither MMU leaves a hole in the user's address range, and nothing calls it"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_proc_iflush"
@@ -787,8 +788,8 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_unmap_direct"
-native = ["sys/bsd/machine/pmap.rs::pmap_unmap_direct"]
-kind = "moved"
+native = ["sys/hal/vm/pmap.rs::direct_unmap"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::vp_idx0"
@@ -878,7 +879,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_kenter_cache"
-native = ["Backend::kenter_cache", "sys/bsd/machine/pmap.rs::pmap_kenter_cache"]
+native = ["Backend::kenter_cache"]
 kind = "renamed"
 
 [[module.fn]]
@@ -983,17 +984,17 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_create"
-native = ["Backend::create", "sys/hal/vm/pmap.rs::create", "sys/bsd/machine/pmap.rs::pmap_create"]
+native = ["Backend::create", "sys/hal/vm/pmap.rs::create"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_reference"
-native = ["sys/bsd/machine/pmap.rs::pmap_reference"]
-kind = "moved"
+native = ["sys/hal/vm/pmap.rs::PmapRef"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_destroy"
-native = ["Backend::destroy", "sys/hal/vm/pmap.rs::Pmap::drop", "sys/bsd/machine/pmap.rs::pmap_destroy"]
+native = ["Backend::destroy", "sys/hal/vm/pmap.rs::Pmap::drop"]
 kind = "merged"
 
 [[module.fn]]
@@ -1013,8 +1014,9 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_remove_holes"
-native = ["sys/bsd/machine/pmap.rs::pmap_remove_holes"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "empty in the C on amd64 and arm64: neither MMU leaves a hole in the user's address range, and nothing calls it"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_proc_iflush"
@@ -11893,8 +11895,9 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/kern_synch.rs::cond_signal_handler"
-native = ["sys/bsd/sys/proc.rs::cond_signal_handler"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time::timeout's barrier function); no cond is left to signal"
 
 [[module]]
 rust = "sys/bsd/kern/kern_sysctl.rs"
@@ -12606,13 +12609,6 @@ adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/sched/mod.rs", "sys/hal/syn
 notes = "M7b: module if_ (if is a Rust keyword); every constant, if_nameindex, if_clonereq, if_rxring(_info), if_rxrinfo, if_data, if_status_description with LINK_STATE_DESCRIPTIONS (a slice, no NULL terminator), if_msghdr, ifa_msghdr, if_announcemsghdr, if_ieee80211_data/msghdr, if_nameindex_msg, ifg_req, ifg_attrib, ifgroupreq, ifreq, ifaliasreq, ifmediareq, ifkalivereq, ifconf, if_laddrreq, if_afreq, if_parent, if_sffpage; the unions are #[repr(C)] unions with safe accessors for the ifr_*/ifgr_*/ifc_*/ifra_* shorthands; IF_Kbps/Mbps/Gbps, IFQ_PRIO2TOS/TOS2PRIO, LINK_STATE_IS_UP, LINK_STATE_DESC_MATCH as const fns; CTL_IFQ_NAMES waits for sys/sysctl.h; the prototypes are net/if.c's functions in the same module (M7b)"
 
 [[module]]
-rust = "sys/bsd/net/if_arp.rs"
-lz = ["sys/net/if_arp.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/net/if_arp.rs"]
-notes = "N6.4b: a re-export of hal::sys::net_if_arp, where LZ's net/if_arp.h constants and struct arphdr moved whole, for bsd's importers"
-
-[[module]]
 rust = "sys/bsd/net/if_loop.rs"
 lz = ["sys/net/if_loop.rs"]
 status = "adapted"
@@ -13009,11 +13005,6 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
-rust = "sys/bsd/netinet/ip6.rs"
-lz = ["sys/netinet/ip6.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
 lz = ["sys/netinet/ip_icmp.rs"]
 status = "adapted"
@@ -13376,25 +13367,6 @@ lz = ["sys/netinet/ip_var.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/netinet/ip_var.rs", "sys/lib/sysdefs/netinet/ip_var.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet/raw_ip.rs"]
 notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the counters and ip_output flags from kernel::netinet::ip_var; ipqent, ipq, ipoffnxt and LZ's mtod_ip (safe now, over hal::mem::pod::at) and mtod_ip_store stay until their slices; N6.4c1: ip_moptions the kernel's, re-exported; N6.4c2: ipqent, ipq and ipoffnxt the kernel's (re-exported), mtod_ip and mtod_ip_store stay for bsd's own readers (pf, the transports)"
-
-[[module]]
-rust = "sys/bsd/netinet6/in6_pcb.rs"
-lz = ["sys/netinet6/in6_pcb.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/lib/sysdefs/netinet6/in6.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/if_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet6/ip6_divert.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet6/in6_var.rs"
-lz = ["sys/netinet6/in6_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/ip6_output.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet6/nd6.rs"
-lz = ["sys/netinet6/nd6.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/icmp6.rs"]
-notes = "N6.5b: a shim: hal::sys::netinet6_nd6 and kernel::netinet6::nd6 re-exported whole for bsd's importers; the neighbor fixtures bsd's IPv6 tests share (nd6_setup, fake_neighbor, the capture output) and the header check stay here; ND's tests are the kernel's"
 
 [[module]]
 rust = "sys/lib/sysdefs/fs/nfs/nfs.rs"
@@ -14790,13 +14762,6 @@ adapted_by = ["sys/lib/sysdefs/dev/disklabel.rs"]
 notes = "N7.1d: hal::sys::disklabel re-exported; keeps struct partinfo (DIOCGPART) and its 2 unsafe until N7.3c"
 
 [[module]]
-rust = "sys/bsd/sys/dkio.rs"
-lz = ["sys/sys/dkio.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/dkio.rs"]
-notes = "N7.1d: hal::sys::dkio re-exported. N7.4d: DIOCGPART re-exported too (sysdefs' partinfo; bsd's drivers keep sys/disklabel.rs's pointer form, the same size)"
-
-[[module]]
 rust = "sys/lib/sysdefs/base/endian.rs"
 lz = ["sys/sys/endian.rs"]
 status = "inherited"
@@ -14941,6 +14906,29 @@ rust = "sys/lib/sysdefs/net/socket.rs"
 lz = ["sys/sys/socket.rs"]
 status = "redesigned"
 notes = "N6.2a: socket.h's shared part moved into hal so kernel::net and bsd name one copy: the 170 constants, struct linger, sockaddr, sockaddr_storage, sockproto, sockpeercred and cmsghdr AbiPod through hal::abi_pod!, CMSG_ALIGN/LEN/SPACE over sizeof(long) - 1; N6.2b: msghdr and mmsghdr as the system calls copy them (Msghdr, Mmsghdr: the user addresses as usize, the C's holes named _pad0/_pad1/_pad, so AbiPod and copied out whole as the C's copyout); the pointer CMSG_FIRSTHDR/NXTHDR/DATA stay in bsd's inherited sys/sys/socket.rs (bsd's internet protocols), struct splice is kernel::net::socket's (its timeval is kernel::time::clock's)"
+
+[[module.fn]]
+lz = "sys/sys/socket.rs::cmsg_data"
+native = ["CMSG_DATA_OFFSET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/socket.rs::cmsg_nxthdr"
+native = []
+kind = "dropped"
+reason = "pointer walks of a control buffer: each reader walks the mbuf's bytes with a checked offset (cmsg_len, cmsg_align, CMSG_DATA_OFFSET; kernel::netinet::udp_usrreq, kernel::netinet6::ip6_output, kernel::net::unix)"
+
+[[module.fn]]
+lz = "sys/sys/socket.rs::cmsg_firsthdr"
+native = []
+kind = "dropped"
+reason = "pointer walks of a control buffer: each reader walks the mbuf's bytes with a checked offset (cmsg_len, cmsg_align, CMSG_DATA_OFFSET; kernel::netinet::udp_usrreq, kernel::netinet6::ip6_output, kernel::net::unix)"
+
+[[module.fn]]
+lz = "sys/sys/socket.rs::sstosa"
+native = []
+kind = "dropped"
+reason = "a cast between socket address types: an address is read as a view of its bytes (hal::mem::pod)"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/sockio.rs"
@@ -15157,6 +15145,56 @@ kind = "merged"
 lz = "sys/net/if_var.rs::sysctl_niq"
 native = ["sys/kernel/net/if_.rs::sysctl_niq"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfRtrequestFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfInputFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfBpfMtapFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfOutputFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfEnqueueFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfStartFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfIoctlFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfWatchdogFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfWolFn"
+native = ["NetDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfQstartFn"
+native = ["NetDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/fq_codel.rs"
@@ -15983,7 +16021,7 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/if_.rs::ifp_input"
-native = ["if_input_process", "sys/bsd/net/if_var.rs::LegacyNetDriver"]
+native = ["if_input_process", "sys/kernel/net/if_var.rs::NetDriver"]
 kind = "merged"
 
 [[module.fn]]
@@ -20066,6 +20104,11 @@ native = []
 kind = "dropped"
 reason = "a counted reference of a route is a clone of its handle (hal::mem::pool::PoolArc)"
 
+[[module.fn]]
+lz = "sys/net/route.rs::route6_mpath"
+native = ["Route::mpath6"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/rtsock.rs"
 crate = "kernel"
@@ -21032,6 +21075,11 @@ lz = ["sys/netinet/ip6.rs"]
 status = "redesigned"
 notes = "N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct ip6_hdr (40). N6.5a: netinet/ip6.h whole (N6.4a's R3): the twelve extension-header and option images (ip6_hdr_pseudo 40, ip6_ext, ip6_hbh, ip6_dest, ip6_opt 2, ip6_opt_jumbo 6, ip6_opt_nsap 4, ip6_opt_tunnel 3, ip6_opt_router 4, ip6_rthdr 4, ip6_rthdr0 8, ip6_frag 8) as abi_pod!s, IPV6_*, IP6TOS_*, IP6OPT_*, IP6_ALERT_*, IP6F_* and IP6OPT_TYPE; Ip6Hdr's vfc/hops accessors; LZ's four tests; ip6_exthdr_get stays with the mbufs (bsd's ip6.rs, which keeps its copy until N6.5c/d)"
 
+[[module.fn]]
+lz = "sys/netinet/ip6.rs::ip6_exthdr_get"
+native = ["sys/kernel/netinet6/ip6_input.rs::ip6_exthdr_get"]
+kind = "moved"
+
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_divert.rs"
 lz = ["sys/netinet/ip_divert.rs"]
@@ -21169,12 +21217,6 @@ adapted_by = ["sys/kernel/proc/cred.rs", "sys/lib/sysdefs/fs/mount.rs", "sys/ker
 notes = "N5.2: Mount and Vfsconf the aliases of the kernel's, the VFS_* names over kernel::fs::vops, VFS_CHECKEXP through the table as bsd knows it (as_any), struct vfsops of fn members (kern/vfs_vops.rs implements the kernel's Vfs on it); keeps struct netcred/netexport with their 2 Sync impls (the export list's, kern/vfs_subr.rs, N6; N6.7b0: gone to kernel::fs::export with VFS_CHECKEXP and BsdMountG, vfs_checkexp answering the kernel's ExportGrant); N5.4: the ten *_args and export_args are hal's (sys/lib/sysdefs/mount.rs, D-N5.4-3), re-exported here for the file systems' from_bytes sites, and their 3 read_unaligned went with them"
 
 [[module]]
-rust = "sys/bsd/sys/mplock.rs"
-lz = ["sys/sys/mplock.rs"]
-status = "redesigned"
-notes = "N4.5c: struct __mp_lock is hal::sync::klock::MpLock, re-exported; forbid on its mod line"
-
-[[module]]
 rust = "sys/bsd/sys/mutex.rs"
 lz = ["sys/sys/mutex.rs"]
 status = "redesigned"
@@ -21198,6 +21240,75 @@ rust = "sys/lib/sysdefs/base/param.rs"
 lz = ["sys/sys/param.rs"]
 status = "redesigned"
 notes = "N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::BLKDEV_IOSIZE"
+native = ["sys/kernel/fs/spec.rs::BLKDEV_IOSIZE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::howmany"
+native = ["sys/kernel/file/select.rs::howmany"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PGSHIFT"
+native = ["PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NBPG"
+native = ["PAGE_SIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::setbit"
+native = ["sys/kernel/net/if_.rs::setbit"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::clrbit"
+native = ["sys/kernel/net/if_.rs::clrbit"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::isset"
+native = ["sys/kernel/net/if_.rs::isset"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::STRICT_ALIGNMENT"
+native = ["sys/hal/machine/param.rs::MachineParam"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::aligned_pointer"
+native = ["sys/hal/machine/param.rs::MachineParam"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::isclr"
+native = []
+kind = "dropped"
+reason = "the negation of isset, with no caller left"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::ctod"
+native = []
+kind = "dropped"
+reason = "unit conversions between clicks, bytes and disk blocks with no caller left: each user shifts by PAGE_SHIFT or DEV_BSHIFT where it needs one"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::dtoc"
+native = []
+kind = "dropped"
+reason = "unit conversions between clicks, bytes and disk blocks with no caller left: each user shifts by PAGE_SHIFT or DEV_BSHIFT where it needs one"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::btodb"
+native = []
+kind = "dropped"
+reason = "unit conversions between clicks, bytes and disk blocks with no caller left: each user shifts by PAGE_SHIFT or DEV_BSHIFT where it needs one"
 
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
@@ -21227,12 +21338,6 @@ kind = "moved"
 rust = "sys/lib/sysdefs/proc/pledge.rs"
 lz = ["sys/sys/pledge.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/sys/poll.rs"
-lz = ["sys/sys/poll.rs"]
-status = "redesigned"
-notes = "N4.4: struct pollfd and the POLL* constants are sys/kernel/file/select.rs's (abi_pod!), re-exported under LZ's path; 0 unsafe (LZ 1), forbid on its mod line"
 
 [[module]]
 rust = "sys/bsd/sys/pool.rs"
@@ -21321,12 +21426,6 @@ lz = ["sys/sys/select.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/sys/selinfo.rs"
-lz = ["sys/sys/selinfo.rs"]
-status = "redesigned"
-notes = "N4.4: struct selinfo is sys/kernel/file/select.rs's Selinfo<G> (a kernel-lock Klist), aliased under LZ's path; forbid on its mod line"
-
-[[module]]
 rust = "sys/lib/sysdefs/time/timetc.rs"
 lz = ["sys/sys/timetc.rs"]
 status = "redesigned"
@@ -21337,12 +21436,6 @@ rust = "sys/lib/sysdefs/sig/siginfo.rs"
 lz = ["sys/sys/siginfo.rs"]
 status = "redesigned"
 notes = "N4.5b: moved into hal so kernel::sig and bsd share siginfo_t; the AbiPod impl is hal::abi_pod!'s (LZ 1 unsafe impl); bsd's crate::sys::siginfo is a pub use"
-
-[[module]]
-rust = "sys/bsd/sys/sigio.rs"
-lz = ["sys/sys/sigio.rs"]
-status = "redesigned"
-notes = "N4.5b: sigio.h is sys/kernel/sig/sigio.rs's (SigioRef one atomic word; struct sigio and the owners' lists the registry under sigio_lock); this path re-exports SigioRef and sigio_init, 0 unsafe (LZ 2), forbid on its mod line"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/signal.rs"
@@ -21548,6 +21641,23 @@ kind = "moved"
 lz = "sys/sys/disklabel.rs::Disklabel::cksum_words"
 native = ["sys/hal/sysbytes.rs::Disklabel::cksum_words"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/disklabel.rs::Partinfo"
+native = ["sys/lib/sysdefs/dev/dkio.rs::Partinfo"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/disklabel.rs::Partinfo::store"
+native = []
+kind = "dropped"
+reason = "DIOCGPART's structure through a raw ioctl pointer: the kernel's drivers copy the Pod structure through the ioctl's byte buffer (kernel::dev::disk)"
+
+[[module.fn]]
+lz = "sys/sys/disklabel.rs::Partinfo::load"
+native = []
+kind = "dropped"
+reason = "DIOCGPART's structure through a raw ioctl pointer: the kernel's drivers copy the Pod structure through the ioctl's byte buffer (kernel::dev::disk)"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/efi.rs"
@@ -21849,8 +21959,9 @@ native = ["sys/kernel/fs/bufq.rs::bufq_init"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/sys/buf.rs::Bufq::default"
-native = ["sys/bsd/sys/buf.rs::BufqSlot::default"]
-kind = "renamed"
+native = []
+kind = "dropped"
+reason = "the empty queue of a zeroed softc: a disk's queue is made by its attach (kernel::fs::bufq::bufq_init, a BufqRef)"
 [[module.fn]]
 lz = "sys/sys/buf.rs::BufqFifoHead"
 native = ["sys/kernel/fs/bufq.rs::Fifo"]
@@ -21887,6 +21998,11 @@ kind = "merged"
 lz = "sys/sys/buf.rs::unclean_pages"
 native = ["sys/kernel/fs/bio.rs::unclean_pages"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/buf.rs::clrbuf"
+native = ["BufRef::clear"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/fs/bio.rs"
@@ -22053,6 +22169,16 @@ native = []
 kind = "dropped"
 reason = "a mount is made by vfs_mount_alloc only, never freed and recycled (D-N5.2-2); Mount::new is private and test doubles use Mount::new_unpooled"
 
+[[module.fn]]
+lz = "sys/sys/mount.rs::bufpages_deficit"
+native = ["sys/kernel/fs/bio.rs::bufpages_deficit"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/mount.rs::bufpages_inact"
+native = ["sys/kernel/fs/bio.rs::bufpages_inact"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/fs/export.rs"
 crate = "kernel"
@@ -22147,8 +22273,8 @@ native = ["sys/kernel/fs/mount.rs::MountLists"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/kern/vfs_subr.rs::PRTACTIVE"
-native = ["VfsTables", "sys/bsd/sys/vnode.rs::PRTACTIVE"]
-kind = "moved"
+native = ["VfsTables"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/kern/vfs_subr.rs::VNODE_HOLD_LIST"
 native = ["FreeLists"]
@@ -22189,6 +22315,18 @@ kind = "merged"
 lz = "sys/kern/vfs_subr.rs::vrele"
 native = ["vrele", "vrele_last"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_subr.rs::hashsize"
+native = []
+kind = "dropped"
+reason = "hashinit(9)'s tables are owned arrays (hal::mem::malloc::MArray) sized by their owner and freed by their drop"
+
+[[module.fn]]
+lz = "sys/kern/kern_subr.rs::hashfree"
+native = []
+kind = "dropped"
+reason = "hashinit(9)'s tables are owned arrays (hal::mem::malloc::MArray) sized by their owner and freed by their drop"
 
 [[module]]
 rust = "sys/kernel/fs/sync.rs"
@@ -24889,6 +25027,12 @@ lz = "sys/sys/vnode.rs::cred_ref"
 native = ["Cred::ucred"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/sys/vnode.rs::VopGenericArgs"
+native = []
+kind = "dropped"
+reason = "the C's untyped argument block of vop_generic_*: each operation takes its own arguments (Vnops's methods, kernel::fs::default)"
+
 [[module]]
 rust = "sys/kernel/fs/miscfs/deadfs.rs"
 crate = "kernel"
@@ -25161,7 +25305,7 @@ notes = "N8.9a: ni_unveil_match is the process's own slot index (UvIdx), no long
 
 [[module.fn]]
 lz = "sys/sys/namei.rs::Componentname::cred"
-native = ["sys/bsd/sys/namei.rs::cn_ucred"]
+native = ["sys/kernel/fs/vops.rs::Cred::ucred"]
 kind = "moved"
 
 [[module.fn]]
@@ -25326,13 +25470,6 @@ rust = "sys/bsd/sys/timeout.rs"
 lz = ["sys/sys/timeout.rs", "sys/kern/kern_timeout.rs"]
 status = "redesigned"
 notes = "N4.1: the legacy timeout(9) API over kernel::time::timeout (sys/kernel/time/timeout.rs), reached as crate::kern::kern_timeout too; struct timeout is a wrapper valid all zero (the zeroed softcs' timeouts) holding TIMEOUT_INITIALIZER's values and a hal::ds::link::Link to its node, a kernel::time::timeout::Timeout in a timeoutpl item found by the wrapper's address in a registry (a hal::ds::tree::Tree under a Mutexed), never given back since LZ frees the structures that embed timeouts without dropping them (the user's decision of 2026-10-21, option (a'): option (c), the kernel's timeout embedded by value, is not valid all zero and needed &'static at 33 call sites); a recycled address's node is claimed under the registry's lock and set fresh (taken off its queue uncounted, kernel::time::timeout::Timeout::set_fresh); bounded by the distinct addresses that ever held a timeout; kern_timeout.c's functions are the kernel's under their legacy names, timeout_sysctl copies kernel::time::timeout::stats()"
-
-[[module]]
-rust = "sys/bsd/sys/timetc.rs"
-lz = ["sys/sys/timetc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/tc.rs", "sys/kernel/dev/arm64/agtimer.rs"]
-notes = "M5: struct timecounter (driver-written fields are Cells; M13: tc_name too, set to dv_xname by acpitimer/acpihpet), struct timekeep, TK_VERSION; tc_lock (rwlock) and timekeep_object (M6) are not here; N4.8a: the drivers' struct timecounter implements kernel::time::tc::Timecounter and links its TcEntry (tc_entry), made by kern_tc's tc_init; N7 (U14a, adapted by the kernel's agtimer, arm64's one timecounter): the trait impl and tc_entry compiled for amd64 and the host only"
 
 [[module]]
 rust = "sys/bsd/sys/tree.rs"
@@ -26017,6 +26154,11 @@ lz = "sys/kern/kern_softintr.rs::SoftintrQueues"
 native = ["SOFTINTR_QUEUE"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/kern/kern_softintr.rs::softintr_dispatch"
+native = ["dispatch"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/hal/cpu/curcpu.rs"
 crate = "hal"
@@ -26098,6 +26240,28 @@ kind = "renamed"
 lz = "sys/sys/mutex.rs::Mutex::new"
 native = ["RawMutex::new"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::msleep"
+native = ["MutexedGuard::sleep_nsec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/mutex.rs::mtx_owned"
+native = ["Mutexed::owned", "RawMutex::owned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/mutex.rs::MTX_NOWITNESS"
+native = []
+kind = "dropped"
+reason = "witness(4)'s flags of mtx_init_flags: WITNESS is not configured and no mutex of the kernel is made with flags"
+
+[[module.fn]]
+lz = "sys/sys/mutex.rs::MTX_DUPOK"
+native = []
+kind = "dropped"
+reason = "witness(4)'s flags of mtx_init_flags: WITNESS is not configured and no mutex of the kernel is made with flags"
 
 [[module]]
 rust = "sys/hal/sync/percpu.rs"
@@ -26438,6 +26602,28 @@ lz = "sys/sys/systm.rs::MountrootFn"
 native = ["sys/kernel/dev/disk.rs::Mountroot"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/sys/systm.rs::kernel_assert_unlocked"
+native = ["sys/hal/sync/klock.rs::kernel_lock_held"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_assert_unlocked"
+native = []
+kind = "dropped"
+reason = "NET_ASSERT_UNLOCKED: the network lock's token cannot be held twice by a thread (this module's deviations), so nothing asserts it"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::cond_signal"
+native = []
+kind = "dropped"
+reason = "cond(9): each barrier that waited on a cond marks its own link or timeout and wakes it (hal::sync::smr, kernel::time::timeout, kernel::sched)"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::MAXTSLP"
+native = ["sys/kernel/time/mod.rs::MAXTSLP", "sys/kernel/file/select.rs::MAXTSLP", "sys/kernel/file/event.rs::MAXTSLP", "sys/kernel/net/bpf.rs::MAXTSLP", "sys/kernel/sched/thrsleep.rs::MAXTSLP", "sys/kernel/sched/futex.rs::MAXTSLP"]
+kind = "split"
+
 [[module]]
 rust = "sys/hal/sync/rwlock.rs"
 crate = "hal"
@@ -26445,12 +26631,27 @@ lz = ["sys/kern/kern_rwlock.rs", "sys/sys/rwlock.rs", "sys/kern/kern_synch.rs"]
 status = "redesigned"
 notes = "N2.3: Rwlocked<T>, rw_enter(9)'s behaviour re-expressed as a lock that owns its data, with rwsleep on the guard; the legacy Rwlock and kern_rwlock.rs stay in bsd for their users (the timing rule) and are deleted with the last one (N9). N3.4a: kern_rwlock.rs's rw_obj_* re-expressed as SharedRwlock (a counted handle over pool rwobjpl, a static arm), its WriteWitness/ReadWitness (sleep_nsec, into_sleep = PNORELOCK) and Guarded<T>, a cell keyed to a lock's identity; bsd's rw_obj_* stay, by name, until uvm's last caller moves (N3.4b/c). N3.5 S0: RawRwlock's own witnesses (write/read/enter and their flags/try forms) for a lock embedded beside what it guards (the map's vmmaplk), Guarded::new_keyed/new_mutexed/keyed(id, part)/rekey_raw/rekey_mutexed/rekey_id, a MutexedGuard as a witness (INTRSAFE maps; LockId tags a mutex's), get_mut over any Exclusive witness, Divisible::split into WitnessParts that open disjoint cells at once; N6.5e: Guarded::new_net (a net cell, keyed to hal::sync::netlock's own identity) and the net cells' witnesses NetReader (Witness) and NetWriter (Witness, Exclusive), Guarded's invariant and its two SAFETY arguments extended to them (hal::sync::netlock's checks); N6.5e review 1 (B1): RawRwlock::join_read (one more reader without waiting, for netlock's lend) and WriteWitness's release paths (drop, sleeps, unlocked, downgrade) calling hal::sync::netlock::before_write_release (one address compare; for NETLOCK the lend and borrow checks); review 2: downgrade and into_sleep_nsec give the witness up before the check (a refusal leaves the holding held, no drop runs during the unwinding); waiters_for_test (cfg(test)); N6.6a0: DetachableRwlock::attach, detach's inverse (a compare-and-swap of the detached word from the running process's writer word to 0, then the witness; 0 unsafe), for the kernel's internet sockets held by witness (solocked_legacy's lent proof, later tcp_input_mlist's kept socket and sonewconn's); N6.6a0 (D-15, the user's decision of 2026-11-16): ExclGuarded<T>, a Guarded opened only by exclusive witnesses, Sync for T: Send (+1 unsafe impl), for the tcpcb's and the SYN cache's mbuf members (6a2)"
 
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::rwsleep"
+native = ["ReadGuard::sleep_nsec", "WriteGuard::sleep_nsec"]
+kind = "merged"
+
 [[module]]
 rust = "sys/hal/sync/refcnt.rs"
 crate = "hal"
 lz = ["sys/sys/refcnt.rs", "sys/kern/kern_synch.rs"]
 status = "redesigned"
 notes = "N2.3: Refcnt, refcnt(9)'s behaviour as one type; the legacy Refcnt and its functions in kern_synch.rs stay in bsd for their users and are deleted with the last one"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_read"
+native = ["Refcnt::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_shared"
+native = ["Refcnt::shared"]
+kind = "renamed"
 
 [[extra]]
 rust = "sys/hal/mem/kmbuf.rs"
@@ -26710,6 +26911,165 @@ lz = "sys/sys/time.rs::Clockinfo"
 native = ["sys/kernel/time/mod.rs::Clockinfo"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_NONE"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_USA"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_AUST"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_WET"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_MET"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_EET"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::DST_CAN"
+native = []
+kind = "dropped"
+reason = "struct timezone's tz_dsttime values, which the kernel only stores and returns (settimeofday(2)): it never compares one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::SECDAY"
+native = ["sys/kernel/time/mod.rs::SECDAY"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::SECYR"
+native = ["sys/kernel/time/mod.rs::SECYR"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::TimespecCell"
+native = []
+kind = "dropped"
+reason = "a Cell<Timespec> for statics the clock code updated in place: the clock's times are the timehands' (kernel::time::tc)"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timeradd"
+native = ["Timeval::add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timersub"
+native = ["Timeval::sub"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::bintimeaddfrac"
+native = ["Bintime::add_frac"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::bintimeadd"
+native = ["Bintime::add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::bintimesub"
+native = ["Bintime::sub"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timecount_to_bintime"
+native = ["Bintime::from_timecount"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::bintime_to_timespec"
+native = ["Bintime::to_timespec"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::bintime_to_timeval"
+native = ["Bintime::to_timeval"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::bintime_to_nsec"
+native = ["Bintime::to_nsec"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::nsec_to_timeval"
+native = ["Timeval::from_nsec"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timeval_to_nsec"
+native = ["Timeval::to_nsec"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timespec_to_nsec"
+native = ["TimespecExt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timespec_to_bintime"
+native = ["TimespecExt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::timeval_to_bintime"
+native = []
+kind = "dropped"
+reason = "a conversion with no caller left: the kernel's times are converted by Bintime's, Timeval's and TimespecExt's methods"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::usec_to_timeval"
+native = []
+kind = "dropped"
+reason = "a conversion with no caller left: the kernel's times are converted by Bintime's, Timeval's and TimespecExt's methods"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::usec_to_nsec"
+native = []
+kind = "dropped"
+reason = "a conversion with no caller left: the kernel's times are converted by Bintime's, Timeval's and TimespecExt's methods"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::ticks_to_nsec"
+native = []
+kind = "dropped"
+reason = "a conversion with no caller left: the kernel's times are converted by Bintime's, Timeval's and TimespecExt's methods"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::frombcd"
+native = []
+kind = "dropped"
+reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of arm64 has one"
+
+[[module.fn]]
+lz = "sys/sys/time.rs::tobcd"
+native = []
+kind = "dropped"
+reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of arm64 has one"
+
 [[module]]
 rust = "sys/kernel/proc/cred.rs"
 crate = "kernel"
@@ -26759,6 +27119,60 @@ lz = "sys/sys/proc.rs::Pinsyscall::new"
 native = []
 kind = "dropped"
 reason = "PinTable::NONE, the constant of no table (the words of LZ's struct became an owned MArray in a ReadMostly cell)"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::p_hassibling"
+native = ["Thread::has_sibling"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Cpuset"
+native = ["sys/kernel/sched/mod.rs::Cpuset"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Cpuset::new"
+native = ["sys/kernel/sched/mod.rs::Cpuset::new"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Cpuset::default"
+native = ["sys/kernel/sched/mod.rs::Cpuset::default"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::CPUSET_SSIZE"
+native = ["sys/kernel/sched/mod.rs::CPUSET_WORDS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::cpuset_asize"
+native = ["sys/kernel/sched/mod.rs::CPUSET_WORDS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Cond"
+native = []
+kind = "dropped"
+reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Cond::new"
+native = []
+kind = "dropped"
+reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Cond::default"
+native = []
+kind = "dropped"
+reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::ZERO_TIMEVAL"
+native = []
+kind = "dropped"
+reason = "an initialiser of LZ's struct proc statics: the thread's times are cells whose new() is zero"
 
 [[module]]
 rust = "sys/kernel/proc/fork.rs"
@@ -26965,6 +27379,22 @@ lz = "sys/kern/kern_resource.rs::curproc_ref"
 native = []
 kind = "dropped"
 reason = "the kernel's functions take the thread (the C's curproc, which every caller has); bsd's lim_read_enter reads curproc itself"
+
+[[module.fn]]
+lz = "sys/kern/kern_resource.rs::lim_read_enter"
+native = ["sys/kernel/proc/mod.rs::Thread::lim_cur"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/resourcevar.rs::lim_cur"
+native = ["sys/kernel/proc/mod.rs::Thread::lim_cur"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/resourcevar.rs::lim_read_leave"
+native = []
+kind = "dropped"
+reason = "empty in the C but for a PL_READ assertion: the thread reads its own copy of the limits (Thread::lim_cur), nothing is entered or left"
 
 [[module]]
 rust = "sys/kernel/file/select.rs"
@@ -27209,6 +27639,11 @@ lz = "sys/sys/timeout.rs::timeout_triggered"
 native = ["Timeout::triggered"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/kern/kern_timeout.rs::timeout_sysctl"
+native = ["stats", "sys/kernel/base/sysctl.rs::timeout_stats"]
+kind = "split"
+
 [[extra]]
 rust = "sys/bsd/benches/legacy_timeout.rs"
 reason = "decision 43: host microbenchmarks of the legacy timeout(9) adapter's paths (timeout_set of a served wrapper, of a fresh wrapper at a known address, of a new address) over the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
@@ -27343,6 +27778,21 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/kern/kern_tc.rs::TC_VARS"
 native = ["sysctl_tc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/timetc.rs::TimecounterGet"
+native = ["Timecounter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/timetc.rs::Timecounter::new"
+native = ["Timecounter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/timetc.rs::Timecounter::get_timecount"
+native = ["Timecounter"]
 kind = "merged"
 
 [[module]]
@@ -27800,6 +28250,23 @@ lz = "sys/kern/kern_fork.rs::proc_trampoline_mi"
 native = ["trampoline_mi"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::tsleep"
+native = ["tsleep_nsec", "sys/hal/sync/sleep.rs::tsleep_nsec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::cond_init"
+native = []
+kind = "dropped"
+reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::cond_wait"
+native = []
+kind = "dropped"
+reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+
 [[module]]
 rust = "sys/kernel/sched/futex.rs"
 crate = "kernel"
@@ -28159,6 +28626,11 @@ lz = "sys/sys/file.rs::File::default"
 native = []
 kind = "dropped"
 reason = "a file is made by fnew alone, in filepl, with the opener's credentials"
+
+[[module.fn]]
+lz = "sys/sys/file.rs::fref"
+native = ["FileRef"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/file/descrip.rs"
@@ -28688,6 +29160,51 @@ native = []
 kind = "dropped"
 reason = "a kqueue exists only from kqueue_alloc (a kqueuepl item)"
 
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::DEAD_FILTOPS"
+native = ["Kqueue::DEAD_FILTOPS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::knote"
+native = ["Klist::knote"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_insert_locked"
+native = ["Klist::insert_locked", "Klist::insert_legacy"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_remove_locked"
+native = ["Klist::remove_locked", "Klist::remove_legacy"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_init_mutex"
+native = ["Klist::init_own"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_init_rwlock"
+native = ["Klist::init_own"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/event.rs::klist_empty"
+native = ["Klist::is_empty"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/event.rs::knote_modify_fn"
+native = ["knote_modify"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/event.rs::knote_process_fn"
+native = ["knote_process"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/base/log.rs"
 crate = "kernel"
@@ -28849,6 +29366,56 @@ lz = "sys/kern/tty_subr.rs::qclrbit"
 native = ["Ring::qput"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::clalloc"
+native = ["Clist::clalloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::clfree"
+native = ["Clist::clfree"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::ndqb"
+native = ["Clist::ndqb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::ndflush"
+native = ["Clist::ndflush"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::putc"
+native = ["Clist::putc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::b_to_q"
+native = ["Clist::b_to_q"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::nextc"
+native = ["Clist::nextc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::firstc"
+native = ["Clist::firstc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::unputc"
+native = ["Clist::unputc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::catq"
+native = ["Clist::catq"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/tty/mod.rs"
 crate = "kernel"
@@ -28958,6 +29525,17 @@ lz = "sys/sys/tty.rs::TtylistHead"
 native = ["TtyTables"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/sys/tty.rs::ttyhog"
+native = ["Tty::ttyhog"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/tty.rs::CTL_KERN_TTY_NAMES"
+native = []
+kind = "dropped"
+reason = "sysctl(8)'s name table of kern.tty (userland's CTL_KERN_TTY_NAMES): the kernel dispatches by number and never read it"
+
 [[module]]
 rust = "sys/kernel/base/sysctl.rs"
 crate = "kernel"
@@ -29049,6 +29627,16 @@ kind = "moved"
 lz = "sys/kern/kern_sysctl.rs::disk_stats_copy"
 native = ["sys/kernel/dev/disk.rs::disk_stats"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_tstring"
+native = ["tstring"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_struct"
+native = ["structure"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/trap.rs"
@@ -31095,6 +31683,22 @@ lz = "sys/netinet/in_pcb.rs::in_flowid"
 native = ["sys/kernel/netinet/tcp_usrreq.rs::TcpUsrreqs::flowid", "sys/kernel/netinet/udp_usrreq.rs::UdpUsrreqs::flowid"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::InpNotifyFn"
+native = ["in_pcbnotifyall"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::curproc_or_panic"
+native = ["with_curproc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::su_sin6"
+native = []
+kind = "dropped"
+reason = "the sockaddr_in6 of an in_pcb address union: the kernel's IPv6 code takes typed socket addresses (kernel::netinet6::in6_pcb)"
+
 [[module]]
 rust = "sys/kernel/netinet6/in6_cksum.rs"
 crate = "kernel"
@@ -31372,7 +31976,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet6/in6_pcb.rs::curproc_or_panic"
-native = ["sys/bsd/netinet/in_pcb.rs::curproc_or_panic"]
+native = ["sys/kernel/netinet/in_pcb.rs::with_curproc"]
 kind = "merged"
 
 [[module.fn]]
@@ -31393,6 +31997,11 @@ kind = "split"
 [[module.fn]]
 lz = "sys/netinet6/in6_pcb.rs::inpcb_of"
 native = ["sys/kernel/netinet/in_pcb.rs::pcb_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet6/in6_pcb.rs::set_nam6"
+native = ["sys/kernel/netinet/in_pcb.rs::set_nam"]
 kind = "merged"
 
 [[module]]
@@ -32695,6 +33304,22 @@ lz = ["sys/kern/subr_prf.rs", "sys/sys/tprintf.rs"]
 status = "redesigned"
 notes = "N3.3 fix-up: the kernel crate's printf (hal::prf) and unported!(name), bsd's project helper sys/kern/unported.rs for the moved code (printed once per site through printf(9), yields ENOSYS; scope-and-stubs.md). N6.7a0 (D-4): subr_prf.c's tprintf_open, tprintf and tprintf_close and tprintf.h's tpr_t (Tpr<G>), over the kernel's session_tty, ttycheckoutq, tputchar, msgbuf_putchar and logwakeup: logpri(LOG_INFO)'s <6> to the log, each byte to the terminal when ttycheckoutq allows and to the log but NUL, CR and DEL; bsd's three and sys/sys/tprintf.rs gone (nfs_msg the one caller)"
 
+[[module.fn]]
+lz = "sys/kern/subr_prf.rs::uprintf"
+native = ["sys/kernel/tty/mod.rs::uprintf"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/subr_prf.rs::ttyprintf"
+native = ["sys/kernel/tty/mod.rs::ttyprintf"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/subr_prf.rs::KASSERTSTR"
+native = []
+kind = "dropped"
+reason = "__KASSERTSTR: a Rust format string cannot be a constant, so each kassert! (hal::assert, kernel::assert) writes the C's text itself"
+
 [[extra]]
 rust = "sys/kernel/assert.rs"
 crate = "kernel"
@@ -32869,6 +33494,11 @@ native = []
 kind = "dropped"
 reason = "only the !PMAP_STEAL_MEMORY path of uvm_pageboot_alloc called it, and every hal::vm::pmap backend defines PMAP_STEAL_MEMORY (kernel::vm::page, ## Deviations)"
 
+[[module.fn]]
+lz = "sys/uvm/uvm_page.rs::paddr_is_dma_reachable"
+native = ["sys/kernel/vm/glue.rs::paddr_is_dma_reachable"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/vm/pmemrange.rs"
 crate = "kernel"
@@ -32916,6 +33546,16 @@ kind = "renamed"
 lz = "sys/arch/arm64/arm64/vm_machdep.rs::vunmapbuf"
 native = ["PhysWindow::drop"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_km.rs::KP_DMA"
+native = ["pa_mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_km.rs::KP_DMA_ZERO"
+native = ["KmDmaMemory::kp"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/vm/addr.rs"
@@ -33287,6 +33927,16 @@ notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm
 lz = "sys/uvm/uvm_glue.rs::KV_UAREA"
 native = ["kv_uarea"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_glue.rs::uvm_purge"
+native = ["sys/kernel/proc/exit.rs::uvm_purge"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_glue.rs::uvm_exit"
+native = ["sys/kernel/proc/exit.rs::reaper", "sys/kernel/vm/map.rs::uvmspace_free"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/vm/io.rs"
@@ -35374,6 +36024,11 @@ lz = "sys/sys/device.rs::Nam2blk"
 native = ["sys/kernel/dev/disk.rs::Nam2blk"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/sys/device.rs::CfscanT"
+native = ["sys/kernel/dev/autoconf.rs::Scan"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/dev/disk.rs"
 crate = "kernel"
@@ -35409,8 +36064,8 @@ reason = "the drop of Disk::lock's guard (DiskLock) is disk_unlock"
 
 [[module.fn]]
 lz = "sys/kern/subr_disk.rs::disk_gone"
-native = ["sys/bsd/sys/disk.rs::disk_gone"]
-kind = "moved"
+native = ["sys/kernel/dev/rd.rs::disk_gone", "sys/kernel/dev/scsi/sd.rs::disk_gone"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/subr_disk.rs::DiskAttachTask"
@@ -35455,8 +36110,8 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/subr_disk.rs::disk_lookup"
-native = ["sys/bsd/sys/disk.rs::disk_lookup", "Disk::is_attached"]
-kind = "split"
+native = ["Disk::is_attached"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/disksubr.rs"
@@ -35743,6 +36398,12 @@ kind = "renamed"
 lz = "sys/kern/subr_autoconf.rs::rootvp"
 native = ["sys/bsd/kern/subr_autoconf.rs::BsdConfigGlue::root_mounted"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/subr_autoconf.rs::device_mpath"
+native = []
+kind = "dropped"
+reason = "the mpath(4) root: NMPATH is 0 (mpath is not configured), so the C compiles no caller either"
 
 [[module]]
 rust = "sys/kernel/dev/clock_subr.rs"

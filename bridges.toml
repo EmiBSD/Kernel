@@ -203,7 +203,7 @@ frozen = true
 # natively), and since U14a (N7) arm64 compiles no implementer: acpitimer and acpihpet are
 # under sys/bsd/build.rs's acpi_x86_timers, as OpenBSD's GENERICs configure them, and
 # timetc.rs's impl, its tc_entry link and kern_tc.rs's tc_init path (ENTRIES) under its
-# bsd_machine_clock (amd64 and the host, both). N9.0.5 deletes both files (their drivers are in
+# bsd_machine_clock (amd64 and the host, both). N9.0.5 deleted both files (their drivers are in
 # sys/frozen): bsd implements it no more, and the row waits for N10's drivers.
 # kernel::time::tc::Timecounter
 [[bridge]]
@@ -408,7 +408,9 @@ paid_by = "N9"
 # (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
 # CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
 # Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, pflow; wg went at
-# N8.4b and enc at N8.7), go with pf at N8.7; amd64's dc, fxp, pcn, ne (IfnetLegacy/LegacyNetDriver, with LegacyMedia) at N10.
+# N8.4b and enc at N8.7), go with pf at N8.7; amd64's dc, fxp, pcn, ne at N10.
+# N9.0.5 deleted LegacyNetDriver, IfnetLegacy and LegacyMedia (sys/net/if_media.rs): every
+# implementer is the kernel's, and the row waits for N10's drivers.
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"

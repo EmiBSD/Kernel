@@ -64,16 +64,14 @@
 //!   (`hal::mem::malloc::MArc`), that [`bufq_init`] makes (the C's `mtx_init` at `IPL_BIO`,
 //!   the marks and the discipline written whole) and returns, instead of a zeroed `Bufq`
 //!   embedded in a softc and lent as `&'static` (a counted softc, the kernel's sd and cd,
-//!   could lend no honest `'static`). Its owner holds the handle (a kernel softc, `bsd`'s
-//!   `BufqSlot`), a queued buffer one more until its I/O is done (`b_bq`: set in
+//!   could lend no honest `'static`). Its owner, a softc, holds the
+//!   handle, a queued buffer one more until its I/O is done (`b_bq`: set in
 //!   `bufq_queue`'s section of the cache's lock, taken by `biodone`'s, which calls
 //!   [`bufq_done`]), and so does a `bwrite` note naming the queue (`fs::bio`'s
 //!   `QueueNote`); a queue dies with its last holder, never under the cache's lock (`biodone`
 //!   drops `b_bq` after its section). Cost against the C: one handle clone and one drop (two
 //!   atomic operations) per queued buffer, no lock or spl transition more; a noted `bwrite`
-//!   pays its note's handle and slot claims (`fs::bio`'s `note_take` counts them), and `bsd`'s
-//!   drivers the slot's read and one more section of the cache's lock (`BufqSlot`,
-//!   [`bufq_queue_parked`], scaffolding).
+//!   pays its note's handle and slot claims (`fs::bio`'s `note_take` counts them).
 //! - `bufqs` is a `PinList` of the blocks under [`BUFQS`] (a `Mutexed<()>` at `IPL_NONE`, the
 //!   C's `bufqs_mtx`), the list's place holding a handle parked on the queue itself
 //!   (`listed`, the disk's `dk_self` shape) from `bufq_init` to `bufq_destroy`. `bufq_restart`
