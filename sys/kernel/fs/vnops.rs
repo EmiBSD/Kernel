@@ -1514,11 +1514,11 @@ mod tests {
     #[test]
     fn a_write_to_ffs_that_backs_out_is_made_again_whole() {
         use crate::fs::ufs::ffs::testffs::{self, newfs, pattern};
-        let (_g, p, mp) = testffs::setup(newfs::Image::new(newfs::FFS2_1G).finish());
+        let (_g, p, mp) = testffs::setup(newfs::Image::new(newfs::FFS1_1G).finish());
         let vp = testffs::new_file(mp, p);
         let _ = vop_unlock(vp);
         let cred = Cred::real(p.ucred());
-        let bs = newfs::FFS2_1G.bsize as usize;
+        let bs = newfs::FFS1_1G.bsize as usize;
         let mut old = pattern(3 * bs, 1);
         let b = RdwrBuf::Kernel(&mut old);
         vn_rdwr(UioRw::UIO_WRITE, vp, b, 0, IO_UNIT, cred, None, Some(p)).unwrap();

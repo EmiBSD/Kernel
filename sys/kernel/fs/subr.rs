@@ -2472,6 +2472,7 @@ mod tests {
             obj.get_sync(w, 0, &mut pps, &mut 1, 0, PROT_READ, 0, PGO_SYNCIO)
         }
         let (_g, _p) = testfs::test_thread_cached(16 << 20, 64);
+        crate::testutil::init_shared_once();
         let mp = crate::fs::init::rootvnode::<TestGlue>()
             .and_then(Vnode::mount)
             .expect("the root's mount");
