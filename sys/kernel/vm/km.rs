@@ -420,7 +420,7 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 
@@ -457,6 +457,7 @@ use super::page::{
     Owner, PG_BUSY, PG_WANTED, PHYS_TO_VM_PAGE, Pglist, uvm_pagefree, uvm_pagelookup,
     uvm_pglistalloc, uvm_pglistfree,
 };
+use super::pdaemon::uvm_wait;
 use super::types::{
     UVM_FLAG_FIXED, UVM_FLAG_NOMERGE, UVM_FLAG_TRYLOCK, UVM_PLA_NOWAIT, UVM_PLA_TRYCONTIG,
     UVM_PLA_WAITOK, UVM_PLA_ZERO, UVM_UNKNOWN_OFFSET, UvmConstraintRange, VmProt, Voff,
@@ -464,7 +465,9 @@ use super::types::{
 };
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
+use crate::fs::bio::bufpages_inact;
 use crate::fs::buf::MAXPHYS;
+use crate::time::tc::getnsecuptime;
 
 /// `VM_KERNEL_SPACE_SIZE` (`<uvm/uvm_param.h>`): the size of the kernel's virtual address
 /// space (the kernel object's).
@@ -2058,18 +2061,56 @@ pub const fn page_memory() -> &'static dyn PageMemory {
 }
 
 /// Zeroed pages for `len` bytes that a request stages in the kernel, so that no memory of a
-/// process is touched while a lock is held (at least one page). `ENOMEM` at once when they are
-/// more than half of the free ones, or there are none: a request may ask for any length, and it
-/// neither sleeps for memory that may never come nor takes what everybody else counts on. Wired
-/// memory of the kernel map's, not `malloc(9)`'s: a large one must not fill `kmem_map`.
+/// process is touched while a lock is held (at least one page). `ENOMEM` when they are more than
+/// half of the free ones, or there are none: a request may ask for any length, and it does not
+/// take what everybody else counts on. Wired memory of the kernel map's, not `malloc(9)`'s: a
+/// large one must not fill `kmem_map`.
+///
+/// It may sleep, but only for as long as the page daemon frees pages for it ([`make_room`]): the
+/// caller holds no lock that a write to a file needs (the net lock, a vnode's).
 pub(crate) fn request_pages(len: usize) -> Result<KmBuf, Errno> {
     #[cfg(not(test))]
-    let (mem, free) = (page_memory(), UVMEXP.free.load(Ordering::Relaxed));
+    let (mem, free) = (page_memory(), make_room(len));
     // A test asks for any length too: of a machine with 64 MB free.
     #[cfg(test)]
     let (mem, free) = (crate::testutil::page_memory(), 0x400_0000 >> PAGE_SHIFT);
     let sz = request_size(len, free).ok_or(Errno::ENOMEM)?;
     KmBuf::alloc_wired(mem, sz, false).ok_or(Errno::ENOMEM)
+}
+
+/// How long [`make_room`] goes on.
+const ROOM_NSEC: u64 = 5_000_000_000;
+
+/// How many rounds of the page daemon that give it nothing end [`make_room`].
+const ROOM_IDLE: u32 = 4;
+
+/// Has the page daemon free pages until a request for `len` bytes may have its own; how many
+/// are free then.
+///
+/// The memory of a machine that has read files is in their pages, and a request that takes no
+/// more than half of what could be free is not refused for that. Each turn is one round of the
+/// daemon's, at least a hundred pages when there are any to take, and the wait ends with the
+/// request served, after [`ROOM_IDLE`] rounds with no more pages free than before, or after
+/// [`ROOM_NSEC`].
+fn make_room(len: usize) -> i32 {
+    let count = |c: &AtomicI32| c.load(Ordering::Relaxed);
+    let mut free = count(&UVMEXP.free);
+    let could = free
+        .saturating_add(count(&UVMEXP.active))
+        .saturating_add(count(&UVMEXP.inactive))
+        .saturating_add(i32::try_from(bufpages_inact()).unwrap_or(i32::MAX));
+    if request_size(len, could).is_none() {
+        return free;
+    }
+    let end = getnsecuptime().saturating_add(ROOM_NSEC);
+    let (mut most, mut idle) = (free, 0);
+    while request_size(len, free).is_none() && idle < ROOM_IDLE && getnsecuptime() < end {
+        uvm_wait("reqpages");
+        free = count(&UVMEXP.free);
+        idle = if free > most { 0 } else { idle + 1 };
+        most = most.max(free);
+    }
+    free
 }
 
 /// The whole pages for `len` bytes of a request, in bytes, when they are no more than half of the
@@ -2584,6 +2625,58 @@ mod tests {
             assert!(request_size(len, pages(mb)).is_some(), "{len}");
             assert!(request_size(len, pages(mb - 1)).is_none(), "{len}");
         }
+    }
+
+    /// A request that is too large for the pages that are free, and not for those that could be,
+    /// waits for the page daemon while it frees some, and no longer; one that could never be
+    /// served does not wait.
+    #[test]
+    fn a_request_has_the_page_daemon_make_room_for_it() {
+        use crate::vm::pdaemon::testpd;
+        let _g = setup();
+        let taken = testpd::take_all_memory();
+        let short = UVMEXP.free.load(Ordering::Relaxed);
+        let len = 40 * PAGE_SIZE; // of 80 free
+        assert!(short < 80);
+
+        // Nothing could be free but what is.
+        let t = std::time::Instant::now();
+        assert_eq!(make_room(len), short);
+        assert!(t.elapsed() < Duration::from_millis(500), "it waited");
+
+        // The daemon frees sixteen pages a round, until they are 80; a request it could not
+        // serve ends with the rounds that give nothing.
+        UVMEXP.inactive.fetch_add(1000, Ordering::Relaxed);
+        for (len, rounds) in [(len, 3), (400 * PAGE_SIZE, 1 + ROOM_IDLE)] {
+            let stop = AtomicBool::new(false);
+            let gave = thread::scope(|s| {
+                let daemon = s.spawn(|| {
+                    let mut gave = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        if testpd::is_waited_for() {
+                            if gave < 4 && UVMEXP.free.load(Ordering::Relaxed) < 80 {
+                                for _ in 0..16 {
+                                    let pg = taken.first().expect("a page");
+                                    taken.remove(pg);
+                                    uvm_pagefree(pg, crate::vm::page::Owner::None);
+                                }
+                            }
+                            gave += 1;
+                            testpd::wake_the_waiters();
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    gave
+                });
+                let free = make_room(len);
+                assert_eq!(request_size(len, free).is_some(), len == 40 * PAGE_SIZE);
+                stop.store(true, Ordering::Relaxed);
+                daemon.join().expect("the daemon")
+            });
+            assert!((1..=rounds + 3).contains(&gave), "{gave} rounds for {len}");
+        }
+        UVMEXP.inactive.fetch_sub(1000, Ordering::Relaxed);
+        crate::vm::pmemrange::uvm_pmr_freepageq(&taken);
     }
 
     /// `n` pages of the buffer cache's for the dummy object `obj` (`buf_alloc_pages`), and
