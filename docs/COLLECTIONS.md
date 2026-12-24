@@ -242,7 +242,7 @@ under one hold of the three locks a call, as the C.
 ## IPsec's walks and operations against the C (N8.6b1)
 
 `sys/kernel/netinet/ip_ipsp.rs` against `ip_ipsp.c`. The host row is `ipsec.gettdb`
-(`sys/kernel/benches/net.rs`), measured at N8's close.
+(`sys/kernel/benches/net.rs`): 38.4 ns at N8's close, release, against 33.2 of `bsd`'s copy at N8.6b2.
 
 | Walk or lookup | C | Here | Order and extra |
 |---|---|---|---|
