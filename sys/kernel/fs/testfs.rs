@@ -76,6 +76,11 @@ crate::test_file_glue!(TestFiles, TestGlue);
 crate::test_proc_glue!(TestGlue, TestFiles, {
     /// The address space the test gave its threads ([`set_user_vmspace`]).
     fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
+        VMSPACE_HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
         USER_VM.with(core::cell::Cell::get)
     }
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
@@ -253,6 +258,9 @@ std::thread_local! {
     /// The address space of the thread's test threads ([`set_user_vmspace`]).
     static USER_VM: core::cell::Cell<Option<&'static crate::vm::map::Vmspace>> =
         const { core::cell::Cell::new(None) };
+    /// What runs each time a test thread's address space is asked for ([`set_vmspace_hook`]).
+    static VMSPACE_HOOK: RefCell<Option<std::boxed::Box<dyn FnMut()>>> =
+        const { RefCell::new(None) };
     /// This thread's last `VOP_WRITE`: its size and `ioflag` ([`last_write`]).
     static LAST_WRITE: core::cell::Cell<Option<(usize, i32)>> =
         const { core::cell::Cell::new(None) };
@@ -569,6 +577,12 @@ fn contents_at(idx: usize, off: i64, len: usize) -> Option<Vec<u8>> {
 /// takes it off.
 pub fn set_user_vmspace(vm: Option<&'static crate::vm::map::Vmspace>) {
     USER_VM.with(|c| c.set(vm));
+}
+
+/// Runs `f` each time a test thread's address space is asked for (`vn_fault_in`'s tests);
+/// [`setup`] takes it off.
+pub fn set_vmspace_hook(f: std::boxed::Box<dyn FnMut()>) {
+    VMSPACE_HOOK.with(|h| *h.borrow_mut() = Some(f));
 }
 
 /// How many times `VOP_INACTIVE` ran, on any test thread.
@@ -1757,6 +1771,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     FILE_END.with(|e| e.set((usize::MAX, None)));
     LOG.with(|l| l.borrow_mut().clear());
     USER_VM.with(|c| c.set(None));
+    VMSPACE_HOOK.with(|h| *h.borrow_mut() = None);
     TREE.with(|t| {
         *t.borrow_mut() = (0..N)
             .map(|i| TreeNode {

@@ -952,6 +952,71 @@ mod tests {
         word.set(COPYFAULT_OFF);
     }
 
+    /// `vn_fault_in` brings a buffer in with nothing to wait for left: its pages, those of
+    /// every iovec, though a vnode's lock is another's for a while; no more bytes than asked;
+    /// and it ends at the first page no one can have, however long the buffer says it is.
+    #[test]
+    fn a_buffer_is_brought_in_as_far_as_it_can_be() {
+        use crate::file::uio::{Iovec, UioRw};
+        use crate::fs::vnops::vn_fault_in;
+        use crate::vm::map::uvm_map;
+        use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
+        use crate::vm::vnode::{uvn_attach, uvn_init};
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_SHARE, PROT_READ};
+
+        let w = on_stack(4346);
+        let _ = uvn_init();
+        let vm = VG_VM
+            .with(core::cell::Cell::get)
+            .expect("the address space");
+        let vp = testutil::mem_vnode(std::vec![7u8; 4 * PAGE_SIZE]);
+        hal::sync::klock::kernel_lock();
+        let obj = uvn_attach(vp, PROT_READ).expect("attached");
+        hal::sync::klock::kernel_unlock();
+        let mut va = 0x4a00_0000;
+        let flags = uvm_mapflag(
+            PROT_READ,
+            PROT_READ,
+            MAP_INHERIT_SHARE,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED,
+        );
+        uvm_map(&vm.vm_map, &mut va, 4 * PAGE_SIZE, Some(obj), 0, 0, flags).expect("mapped");
+        let iov = |page: usize, off: usize, iov_len: usize| Iovec {
+            iov_base: core::ptr::without_provenance_mut(va + page * PAGE_SIZE + off),
+            iov_len,
+        };
+        let there = |page: usize| {
+            vm.vm_map
+                .pmap()
+                .extract(sysdefs::base::types::Vaddr::new(va + page * PAGE_SIZE))
+                .is_some()
+        };
+        let pages = || [there(0), there(1), there(2), there(3)];
+
+        // Nine bytes across pages 0 and 1, of which eight are asked for: page 0 alone.
+        vp.refuse_lock(2);
+        vn_fault_in(&w.p, &[iov(0, PAGE_SIZE - 8, 9)], UioRw::UIO_WRITE, 8);
+        assert_eq!(vp.refusals(), 0, "it waited for the lock");
+        assert_eq!(pages(), [true, false, false, false]);
+        // Two iovecs, the first empty.
+        let two = [iov(0, 0, 0), iov(1, 4, PAGE_SIZE)];
+        vn_fault_in(&w.p, &two, UioRw::UIO_WRITE, usize::MAX);
+        assert_eq!(pages(), [true, true, true, false]);
+        // To be written, a page mapped for reading cannot be had: nothing after it.
+        vn_fault_in(&w.p, &[iov(3, 0, 8)], UioRw::UIO_READ, usize::MAX);
+        assert_eq!(pages(), [true, true, true, false]);
+        // A buffer said to be a gigabyte ends where its mapping does; one past user space
+        // is nothing.
+        vn_fault_in(&w.p, &[iov(3, 0, 1 << 30)], UioRw::UIO_WRITE, usize::MAX);
+        assert_eq!(pages(), [true; 4]);
+        let past = Iovec {
+            iov_base: core::ptr::without_provenance_mut(usize::MAX - 4),
+            iov_len: 100,
+        };
+        vn_fault_in(&w.p, &[past], UioRw::UIO_WRITE, usize::MAX);
+    }
+
     /// A fault from user mode on a thread with no address space cannot be: `panic(9)`, not a
     /// fault answered `Ok` that the thread would take again for ever.
     #[test]

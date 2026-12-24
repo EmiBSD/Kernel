@@ -32,8 +32,7 @@
 //!   fails the test.
 //! - `Sleep`: each test thread a process; a wait channel has a generation that every wakeup
 //!   bumps, `sleep_setup` records it and `sleep_finish` waits on one condition variable until
-//!   it moves (a wakeup between the two is never lost); no signals, so `PCATCH` changes
-//!   nothing.
+//!   it moves (a wakeup between the two is never lost); no signals but [`signal_next_sleep`]'s.
 //! - `PageMemory` (not a bridge: [`page_memory`] hands it out as a value) and `PoolBackend`:
 //!   zeroed, page-aligned blocks of the host's heap, leaked
 //!   (a block given back is counted and never reused: freeing it would need the pointer
@@ -132,6 +131,9 @@ std::thread_local! {
 
     static PROC: u8 = const { 0 };
     static PENDING: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
+    /// [`signal_next_sleep`]'s answer, and that of the sleep that has taken it.
+    static SLEEP_SIGNAL: Cell<Option<Errno>> = const { Cell::new(None) };
+    static SIGNALLED: Cell<Option<Errno>> = const { Cell::new(None) };
     static COLD: Cell<bool> = const { Cell::new(false) };
     static COLD_YIELDS: Cell<u32> = const { Cell::new(0) };
     static NO_SLEEP: Cell<bool> = const { Cell::new(false) };
@@ -190,7 +192,7 @@ impl Sleep for TestSleep {
         PROC.with(|p| std::ptr::from_ref(p).addr() & !0xf) | 0x10
     }
 
-    fn sleep_setup(&self, ident: *const (), _prio: i32, wmesg: &'static str) {
+    fn sleep_setup(&self, ident: *const (), prio: i32, wmesg: &'static str) {
         assert!(
             !NO_SLEEP.with(Cell::get),
             "a sleep on {wmesg:?} where the test forbids sleeping"
@@ -199,14 +201,21 @@ impl Sleep for TestSleep {
         let chan = ident.addr();
         let generation = q.get(&chan).copied().unwrap_or(0);
         PENDING.with(|p| p.set(Some((chan, generation))));
+        if prio & hal::sync::sleep::PCATCH != 0 {
+            SIGNALLED.with(|s| s.set(SLEEP_SIGNAL.with(Cell::take)));
+        }
     }
 
     fn sleep_finish(&self, nsecs: u64, do_sleep: bool) -> Result<(), Errno> {
+        let signalled = SIGNALLED.with(Cell::take);
         let Some((chan, generation)) = PENDING.with(Cell::take) else {
             return Ok(());
         };
         if !do_sleep {
             return Ok(());
+        }
+        if let Some(e) = signalled {
+            return Err(e);
         }
         let deadline = (nsecs != INFSLP).then(|| Instant::now() + Duration::from_nanos(nsecs));
         let mut q = lock(&QUEUES);
@@ -1002,7 +1011,7 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
             continue;
         }
         let cnt = iov.iov_len.min(buf.len() - done);
-        if uiomove_fault_now() {
+        if uiomove_fault_now() || uiomove_busy_now(uio.uio_segflg, uio.uio_procp) {
             return Err(sysdefs::base::errno::Errno::EFAULT);
         }
         let addr = iov.iov_base.addr();
@@ -1042,7 +1051,7 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
             continue;
         }
         let cnt = iov.iov_len.min(buf.len() - done);
-        if uiomove_fault_now() {
+        if uiomove_fault_now() || uiomove_busy_now(uio.uio_segflg, uio.uio_procp) {
             return Err(sysdefs::base::errno::Errno::EFAULT);
         }
         if uio.uio_segflg == UioSeg::UIO_USERSPACE {
@@ -1263,6 +1272,12 @@ pub fn pool_requests() -> u64 {
 /// its `cache_init` was asked for; `None` for a pool the double never made.
 pub fn pool_knobs(wchan: &str) -> Option<(u32, bool)> {
     lock(&POOL_KNOBS).get(wchan).copied()
+}
+
+/// Makes this thread's next sleep that takes signals (`PCATCH`) answer `e` at once, as if one
+/// were pending.
+pub fn signal_next_sleep(e: Errno) {
+    SLEEP_SIGNAL.with(|s| s.set(Some(e)));
 }
 
 /// Makes this thread see `cold || panicstr` as `cold` says (the sleeps' early return).
@@ -1621,6 +1636,10 @@ std::thread_local! {
     static MAXFILES: Cell<i32> = const { Cell::new(1000) };
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// [`set_uiomove_busy`]'s legs: those to serve first, those that then would wait.
+    static UIOMOVE_BUSY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// [`uiomove_waits`]'s count.
+    static UIOMOVE_WAITS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Runs `f` with the process of `p` pledged to `promises` and "error", its thread as in a system
@@ -1692,6 +1711,48 @@ fn uiomove_fault_now() -> bool {
         }
         None => false,
     })
+}
+
+/// Makes a user iovec leg of the test glues' `uiomove` meet a page whose fault would wait for
+/// another thread's vnode lock, on this thread: after `skip` legs that are served, the next
+/// `times`. A thread whose word is armed (`Thread::p_copyfault`) backs out of it, as
+/// `uvm_user_fault` does; another waits and is served ([`uiomove_waits`]).
+pub fn set_uiomove_busy(skip: usize, times: usize) {
+    UIOMOVE_BUSY.with(|c| c.set((skip, times)));
+}
+
+/// How many legs have waited ([`set_uiomove_busy`]) on this thread since the last call.
+pub fn uiomove_waits() -> usize {
+    UIOMOVE_WAITS.with(Cell::take)
+}
+
+/// Whether the leg about to be moved backs out ([`set_uiomove_busy`]); counts it down.
+fn uiomove_busy_now<G: crate::proc::ProcGlue>(
+    seg: crate::file::uio::UioSeg,
+    p: Option<&crate::proc::Thread<G>>,
+) -> bool {
+    use crate::proc::{COPYFAULT_OFF, COPYFAULT_TRIPPED};
+    if seg != crate::file::uio::UioSeg::UIO_USERSPACE {
+        return false;
+    }
+    match UIOMOVE_BUSY.with(Cell::get) {
+        (_, 0) => false,
+        (0, times) => {
+            if let Some(p) = p.filter(|p| p.p_copyfault.get() != COPYFAULT_OFF) {
+                p.p_copyfault.set(COPYFAULT_TRIPPED);
+                set_uiomove_busy(0, times - 1);
+                return true;
+            }
+            // It waits here for as long as the page is another's.
+            set_uiomove_busy(0, 0);
+            UIOMOVE_WAITS.with(|c| c.set(c.get() + 1));
+            false
+        }
+        (skip, times) => {
+            set_uiomove_busy(skip - 1, times);
+            false
+        }
+    }
 }
 
 /// hal's kcopy token, taken by the first [`set_copy_kernel`] of a test process that has no
