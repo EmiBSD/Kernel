@@ -46,9 +46,9 @@
 //! - H8 (`hal-check`, R1 and R3): each `handle_el0_*` of `hal`'s `exception.S` holds exactly one
 //!   `bl entry_user_trap`; no `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0`,
 //!   `arm_cpu_fiq_el0` function and no `do_ast` macro under `sys/hal/`; the symbol appears under
-//!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; the external
-//!   symbols `hal`'s assembly references are `entry_user_trap` and `bsd`'s `pmap_setttb`
-//!   (until `bsd`'s arm64 glue moves, N7 to N9).
+//!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; it is the only
+//!   external symbol `hal`'s assembly references (`HAL_EXTERNALS`; `bsd`'s `pmap_setttb` went
+//!   at N9.10).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -67,7 +67,7 @@ const IMAGE_MAIN: &str = "sys/bsd/main.rs";
 /// The one symbol `hal`'s assembly calls.
 const SYMBOL: &str = "entry_user_trap";
 /// The symbols above `hal` its assembly may name.
-const HAL_EXTERNALS: [&str; 2] = [SYMBOL, "pmap_setttb"];
+pub const HAL_EXTERNALS: [&str; 1] = [SYMBOL];
 /// The dependencies `entry` may have.
 const ENTRY_DEPS: [&str; 4] = ["abi", "hal", "kernel", "sysdefs"];
 /// The paths of `hal` `entry` may name (E5): types and the exception classes (`EXCP_`).
@@ -1015,7 +1015,14 @@ fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut 
                 && !hal_labels.contains(s)
                 && !HAL_EXTERNALS.contains(&s)
             {
-                out.push(finding(path, n, format!("H8: hal's assembly names `{s}`, above hal; only {SYMBOL} and pmap_setttb (N7-N9)")));
+                out.push(finding(
+                    path,
+                    n,
+                    format!(
+                        "H8: hal's assembly names `{s}`, above hal; only {}",
+                        HAL_EXTERNALS.join(" and ")
+                    ),
+                ));
             }
         }
     }
@@ -1068,7 +1075,7 @@ mod tests {
         );
         t.insert(
             "sys/hal/arch/arm64/exception.S".into(),
-            "handle_el0_sync:\n\tmov\tx0, sp\n\tbl\tentry_user_trap\n\tb\thal_user_return\nhal_user_return:\n\tbl\tpmap_setttb\n\tb\t1f\n1:\n".into(),
+            "handle_el0_sync:\n\tmov\tx0, sp\n\tbl\tentry_user_trap\n\tb\thal_user_return\nhal_user_return:\n\tbl\thal_user_return\n\tb\t1f\n1:\n".into(),
         );
         t
     }
@@ -1344,7 +1351,10 @@ mod tests {
             )
         });
         fails("H8", |t| {
-            edit_s(t, "\tbl\tpmap_setttb\n", "\tbl\tkern_foo\n")
+            edit_s(t, "\tbl\thal_user_return\n", "\tbl\tkern_foo\n")
+        });
+        fails("H8", |t| {
+            edit_s(t, "\tbl\thal_user_return\n", "\tbl\tpmap_setttb\n")
         });
         fails("H8", |t| {
             edit_s(

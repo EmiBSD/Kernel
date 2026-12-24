@@ -77,9 +77,9 @@
 //!   stack and a restart of a live idle thread; it reports itself once (`unported!`) and is
 //!   taken as a failed call (the C's `ci_psci_suspend_param = 0`, then the suspend cycle).
 //!   LZ dropped it silently. Its only sender, `ARM_IPI_HALT` from `apm.c`, is not ported.
-//! - `ci_curpm = NULL` of the clean slate is not here: `ci_curpm` is `bsd`'s pmap member
-//!   (N9), and a hatching CPU's `cpu_info` is fresh (`malloc(M_ZERO)`), so it is null already;
-//!   the path that would find it set, SUSPEND's resume, is unported.
+//! - `ci_curpm = NULL` of the clean slate is not here: the record is the pmap's own in `hal`,
+//!   null for a CPU that never loaded one, as a hatching CPU; the path that would find it set,
+//!   SUSPEND's resume, is unported.
 //! - Hardened here: `cpu_psci_init` reads any error status of `psci_features(CPU_SUSPEND)`
 //!   as the original power-state format. The C (`cpu.c:2649-2650`) tests
 //!   `PSCI_NOT_SUPPORTED` alone, which is the only error PSCI_FEATURES may answer (PSCI 1.1,
@@ -135,7 +135,7 @@
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
-//!   (`ci_schedstate`, `ci_curpm`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
+//!   (`ci_schedstate`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
 //!   application processor's is `bsd`'s `malloc`, reached through
 //!   `ProcGlue::cpu_info_alloc`, and its scheduler's clocks and idle thread through
 //!   `ProcGlue::md_sched_init_cpu`, so the driver is generic over the glue
@@ -2335,7 +2335,8 @@ fn init_wants() -> Enable {
 /// `curcpu()->ci_flush_bp()`: the branch predictor flushed (Spectre-V2) as the running
 /// CPU's identification chose; the firmware's choice (`cpu_flush_bp_psci`) decided at the
 /// first call (`psci_flush_bp`) and recorded. Nothing before the CPU identified. Every trap
-/// from user mode calls it (the kernel's `trap.rs`), and the pmap's switch.
+/// from user mode calls it (the kernel's `trap.rs`), every switch to another thread
+/// (`kernel::sched`'s `switched_in`) and `pmap_activate` when it loads a pmap.
 pub fn flush_bp() {
     flush_bp_with(
         CPUS.get(),

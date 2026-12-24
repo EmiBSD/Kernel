@@ -61,8 +61,8 @@ return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave 
 gone with them. What still goes up below `entry` is a registration made by `bsd`'s boot glue
 before `main()`, each with its date: the kernel's table of `bsd`'s trap glue
 (`kernel::trap::UserTraps`, N9), `bsd`'s interrupt dispatch (N7; `CpuHooks` gone at N7.2c c2), the
-registered interrupt handlers, the debugger, the thread start and the symbol `pmap_setttb`
-(`bsd`'s, N7-N9), plus the bridge implementations. This is the whole of it:
+registered interrupt handlers, the debugger and the thread start, plus the bridge
+implementations. This is the whole of it:
 
 ```mermaid
 sequenceDiagram
@@ -140,8 +140,8 @@ and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -
   second `unsafe` item or a signature other than `hal`'s `UserTrapFn`, on a name of `abi`,
   `kernel` or `hal` outside its list, and on a catch-all arm that is not `trap.c`'s `default:`;
   `hal-check` H7 and H8 hold the other end: `Arrival` is named outside `hal` only in `entry` and
-  `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and `bsd`'s
-  `pmap_setttb` (until N7-N9). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
+  `kernel::trap`, and `hal`'s assembly names one symbol above it, `entry_user_trap` (`bsd`'s
+  `pmap_setttb` went at N9.10). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
 
 What it does not guarantee yet (`hal`'s known soundness gaps, one row each; a gap is safe
 code that could break a premise of `hal`'s `unsafe`, kept as a documented convention until a

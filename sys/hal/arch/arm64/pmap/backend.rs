@@ -224,9 +224,9 @@
 //!   after dropping `pv_mtx` (`pmap_page_protect`) rebuilds a counted handle
 //!   ([`pmap_reference_pted`], `PoolArc::from_value`), dropped once both locks are released.
 //! - `pmap_setttb`'s body is `Backend::load` (the ASID generation check, the empty table,
-//!   `cpu_setttb`); its unmangled symbol, `ci_curpm`, `ci_flush_bp` stay in `bsd`'s
-//!   `cpuswitch.rs` (the caller). `pmap_activate`'s and `pmap_deactivate`'s process halves are
-//!   the caller's too; `efi_enter`'s and `efi_leave`'s register switches are `efi_enter` and
+//!   `cpu_setttb`, `ci_curpm`), which the context switch calls with the pmap of the thread's
+//!   slot (`switch.rs`, N9.10); `ci_flush_bp` is the kernel's to call after it.
+//!   `pmap_activate`'s and `pmap_deactivate`'s process halves are the caller's; `efi_enter`'s and `efi_leave`'s register switches are `efi_enter` and
 //!   `efi_leave_current`, for `hal::cpu::efi`'s transaction (N7.2b2a).
 //! - `pmap_destroy` + `pmap_release` are the last handle's drop: the ASIDs freed (their TLB
 //!   entries dropped on every CPU) before the tables go back to the provider, where the C

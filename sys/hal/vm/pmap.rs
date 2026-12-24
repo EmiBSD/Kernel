@@ -505,8 +505,10 @@ impl Pmap {
     /// The pmap's half of `pmap_activate`'s switch on the running CPU: amd64 `lcr3` of
     /// [`Pmap::cr3`]; arm64 `pmap_setttb`'s body (a new ASID if its generation is old, under
     /// `pmap_asid_mtx`, then `TTBR0_EL1` to the empty table and `cpu_setttb(asid, pt0pa)`).
-    /// The process half (`pcb_pmap`, `ci_proc_pmap`, `ci_curpm`, `ci_flush_bp`) is the
-    /// caller's.
+    /// The process half (`pcb_pmap`, `ci_proc_pmap`, `ci_flush_bp`) is the caller's. arm64's
+    /// switch loads the new thread's by itself, without the token
+    /// (`hal::arch::arm64::switch`, from the slot `hal::cpu::thread::set_pmap` fills); the token
+    /// is `pmap_activate`'s, for the running thread.
     ///
     /// The [`Switcher`] is the proof that the caller is the context switch (its token, handed
     /// out once by [`bootstrap`], lives with the scheduler's adapter): that the CPU's record
@@ -518,6 +520,14 @@ impl Pmap {
     /// another running CPU's record still names it, so a loaded root is never freed.
     pub fn load(&self, _switch: &Switcher) {
         Backend::load(self);
+    }
+
+    /// `curcpu()->ci_curpm == pm`: whether this is the pmap this CPU loaded last
+    /// (`pmap_activate`'s test before it loads one). For the running thread's own pmap the
+    /// answer holds wherever the thread moves: every switch to it loads that one.
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    pub fn is_current(&self) -> bool {
+        crate::arch::current::pmap::is_curpm(self)
     }
 
     /// The pmap's half of `pmap_activate(p)`: one more thread uses it (arm64 `pm_active`;

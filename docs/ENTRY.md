@@ -38,7 +38,7 @@ there it called upward:
   but are installed by `bsd` (`sys/bsd/kern/hal_bridges.rs:438`); the kernel itself calls one
   of them through `hal` to reach its own code (`sys/kernel/syscall.rs:474-479`);
 - `bsd`'s interrupt dispatch and debugger (`CpuHooks` gone at N7.2c c2); the kernel's thread start; the symbol
-  `pmap_setttb` of `bsd` (`sys/hal/arch/arm64/cpuswitch.S:74`).
+  `pmap_setttb` of `bsd` (`sys/hal/arch/arm64/cpuswitch.S:74`; gone at N9.10).
 
 E1 removed two of the plan's fifteen upward entry points (the child's `ChildFn` and
 `TrapHandler::child_return`); E2 removed the registrations that reach `abi` and the kernel's
@@ -288,7 +288,7 @@ branches to `hal_user_first_return` (`sys/hal/arch/arm64/exception.S:279-281`).
 |---|---|
 | R1 (the user's rule 1). Every trap from userland is classified and dispatched by `entry` alone | `hal`'s four EL0 handlers do nothing between the save and the restore but call `entry`'s symbol. `hal-check` H8 (new): each `handle_el0_*` holds exactly one `bl entry_user_trap`; no function `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0` or `arm_cpu_fiq_el0` and no macro `do_ast` is defined under `sys/hal/`. H7 (new): `Arrival`, `SyncTrap` and `IdRead` are named outside `sys/hal/` only under `sys/entry/` and in `sys/kernel/trap.rs` |
 | R2 (rule 1, second half). The calls go down and nothing is registered for them | `set_handler`, `SyscallFn`, `HandlerInfo`, `abi_init` and `TrapHandler` are deleted and `hal-check` refuses their return anywhere under `sys/`. `entry-check` L3: no `static`, no function pointer type, no `dyn`, no registration under `sys/entry/` |
-| R3 (the user's rule 2). `kernel` never calls `entry`; `hal` reaches it through one symbol resolved at link time, from its assembly, and stores no pointer | Cargo: nothing depends on `entry` but the image crate. `entry-check` E2: no `pub` item, no path `entry::` outside it. `hal-check` H8: the symbol appears under `sys/` only at its definition and as the operand of `bl` in `hal`'s `.S` files; never in an `adr`, `adrp` or `ldr`, a Rust `extern` block, a `link_name`, a string or a linker script. The external symbols `hal`'s assembly may reference are a list of two: this one, and `bsd`'s `pmap_setttb` with its date (section 9, Gap 6) |
+| R3 (the user's rule 2). `kernel` never calls `entry`; `hal` reaches it through one symbol resolved at link time, from its assembly, and stores no pointer | Cargo: nothing depends on `entry` but the image crate. `entry-check` E2: no `pub` item, no path `entry::` outside it. `hal-check` H8: the symbol appears under `sys/` only at its definition and as the operand of `bl` in `hal`'s `.S` files; never in an `adr`, `adrp` or `ldr`, a Rust `extern` block, a `link_name`, a string or a linker script. The external symbols `hal`'s assembly may reference are a list (`HAL_EXTERNALS`), of this one alone since N9.10 (section 9, Gap 6) |
 | R4. The only `unsafe` in `entry` is the attribute that exports that symbol | The compiler: `#![deny(unsafe_code)]` at the root, one `#[allow(unsafe_code)]` on the exported item. `entry-check` E1: no `.S` file, no `global_asm!`, no `asm!` under `sys/entry/`. E3: one `allow(unsafe_code)`; the item is `#[unsafe(no_mangle)] extern "C" fn entry_user_trap(Arrival, UserVector) -> UserExit`; no other `unsafe` token, no `extern` block, no `export_name`, `link_section`, `link_name`, `naked` or `used`. `unsafe-report --check`: `entry` `unsafe` at most 1, `asm` 0 |
 | R5. `entry` decides nothing and remembers nothing | `entry-check` E4: no `static`, no lock, no cell, no `loop`, `while` or `for`. E5: it names `abi` only as `abi::arch::current::svc`, `kernel` only as `kernel::trap`, `hal` only as the `Arrival` with its `irq`, `fiq` and `serror`, `UserVector`, `UserExit`, and the exception class constants |
 | R6. The lock (the user, 2026-11-27). The `match` on the exception class is closed and fixed when the kernel is built. `svc` goes to `abi`'s one entry function; a fault, `udf`, `brk`, a single step, an alignment fault, an identification register's read, the FPU and SVE traps, BTI and FPAC go to `kernel::trap`'s function of that class; an IRQ, an FIQ and an SError go to `hal`. A class the list does not name takes `trap.c`'s `default:` through `kernel::trap`. No table, no function pointer, no registration: a new system call or identification register changes `abi` or `kernel`, never `entry` | `entry-check`, one failing fixture per rule: (a) L1, the door of E5; (b) L2, the `_` arm of the class match is `kernel::trap::unknown` and nothing else, and the slot match has no `_` arm; (c) L3, as R2 |
@@ -657,7 +657,7 @@ functions over a table the kernel owns and `bsd` fills until N9 (`UserTraps`, a 
 | `CpuHooks` (branch predictor flush, SError) | gone (N7.2c c2): the flush is the kernel `cpu(4)`'s direct call, `entry -> kernel` | N7 (paid) |
 | The interrupt dispatch | stays: `entry -> hal -> bsd` on an interrupt from userland | N7.2a2/a3; the drivers' handlers are permanent |
 | The debugger, the thread start | unchanged: not the way in from userland | N9, permanent |
-| `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch calls, `sys/hal/arch/arm64/cpuswitch.S:74`) | unchanged: the switch, not the door. It is the second external symbol on `hal-check` H8's list | with `bsd`'s arm64 glue, N7 to N9 |
+| `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch called) | gone (N9.10): the thread's slot keeps its pmap (`hal::cpu::thread::set_pmap`), which `hal`'s `switch_pmap` loads | N9.10 (paid) |
 | new: `entry`'s one symbol | a link-time call from `hal`'s assembly; no registration | permanent |
 
 Stated plainly, as built and while `bsd` exists. Rule 1's "nothing is registered at run
@@ -666,8 +666,8 @@ remain. `kernel::trap`'s functions reach the kernel's own code through the table
 installs, until N9. On a trap from userland `hal` still calls up to `bsd` (the branch
 predictor hook and the interrupt dispatch, until N7; after that to the registered interrupt
 handlers, for ever). Every system call runs `kernel -> bsd` (the row) `-> kernel`, until N9.
-None of these calls `entry` or `abi`. Rule 2's "one symbol" holds for `entry`; `hal`'s
-assembly names one more symbol above it, `pmap_setttb`, until `bsd`'s arm64 glue moves.
+None of these calls `entry` or `abi`. Rule 2's "one symbol" holds for `entry`, and since
+N9.10 it is the only symbol above `hal` that its assembly names.
 
 ### Other points
 

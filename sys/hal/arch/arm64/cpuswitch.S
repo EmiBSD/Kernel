@@ -70,8 +70,8 @@ hal_cpu_switchto:
 	msr	tpidr_el0, x6			// load user tls
 
 	ldr	x19, [x5, #({PCB_SP})]		// load new stack pointer
-	mov	x0, x2
-	bl	pmap_setttb
+	mov	x0, x1
+	bl	{SWITCH_PMAP}
 	mov	x3, x19
 
 	mov	sp, x3

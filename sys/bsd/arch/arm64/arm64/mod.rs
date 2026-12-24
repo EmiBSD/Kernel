@@ -29,7 +29,6 @@ pub mod autoconf;
 pub mod bus_space;
 pub mod conf;
 pub mod cpufunc;
-pub mod cpuswitch;
 pub mod db_interface;
 pub mod db_trace;
 pub mod fpu;

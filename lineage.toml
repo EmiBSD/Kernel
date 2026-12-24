@@ -752,7 +752,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_setttb"
-native = ["sys/bsd/arch/arm64/arm64/cpuswitch.rs::pmap_setttb", "sys/bsd/machine/pmap.rs::pmap_setttb", "sys/bsd/arch/arm64/mod.rs::Machine::pmap_switched_md", "Backend::load"]
+native = ["sys/hal/arch/arm64/switch.rs::switch_pmap", "Backend::load", "sys/kernel/sched/mod.rs::switched_in", "sys/bsd/arch/arm64/mod.rs::Machine::pmap_switched_md"]
 kind = "split"
 
 [[module.fn]]
@@ -1856,12 +1856,6 @@ lz = ["sys/arch/arm64/arm64/qemu.rs"]
 status = "redesigned"
 license = "none"
 notes = "N7.boot9: LZ's semihosting exit (bsd's [[extra]], deleted) behind hal::cpu::qemu::exit under hal's feature qemu (bsd's and the kernel's forward it), the status as its number; after the trap the CPU parks with hal's interrupt mask held and cpu_wfi (LZ: bsd's Machine::halt); not OpenBSD code; N7.2c c2: read_window, the self-check window's single-copy atomic ldr (hal::cpu::qemu::TlbWindow's premise); review: read_window's SAFETY names the token holder's kremove (a fault and panic, never a stray read)"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/cpuswitch.rs"
-lz = ["sys/arch/arm64/arm64/cpuswitch.rs", "sys/arch/arm64/arm64/pmap.rs"]
-status = "redesigned"
-notes = "N3.1 commit 6 (redesigned at 6d): the C-named pmap_setttb entry cpuswitch.S calls, moved from LZ's arm64/pmap.rs (an unsafe extern \"C\" fn over machine::pmap::pmap_setttb); the licence zone holds pmap.c's block (Dale Rahn, ISC); cpuswitch.S carries Dale Rahn's 2015 ISC notice too (lines 2-15; LZ recorded license = \"none\" for it, a slip of LZ's ports.toml), so both C sources are ISC and no license field is needed"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/db_interface.rs"
@@ -25969,7 +25963,7 @@ crate = "hal"
 lz = ["sys/arch/arm64/arm64/cpuswitch.rs"]
 status = "redesigned"
 license = "none"
-notes = "N4.2 (decision P1): MachineSlot, the #[repr(C)] members of a thread both machines' assembly reaches by offset (p_stat, p_cpu, p_addr, p_md; genassym.cf), first in kernel::proc::Thread; N4.5a: SCHED_LOCK (a SharedMutex at IPL_SCHED) and its witness SchedHold (dormant across the switch, adopted by a new thread's trampoline), Next (the chosen thread's token, its generation checked under DIAGNOSTIC), ThreadLayout and the one-thread-type check, the machine-independent half of cpu_switchto (switch_to, exit_to_idle), cpu_fork's (thread_setup, thread_restart), the trampoline's (the adopted hold, the registered start: bridges.toml ThreadStart), and curproc as with_current (a pinned reference for a closure, the one deref of ci_curproc, E2 upheld by the threads' pool release check); the machine halves are arch/<machine>/switch.rs. The LZ source cpuswitch.rs has no licence text of its own (cpuswitch.S's notice travels with the .S); N4.8b: MachineSlot::aston (md_astpending for the kernel's signotify); N4.8b b3c: tcb_get, tcb_set and tcb_invalid (TCB_GET, TCB_SET, TCB_INVALID: another thread's TCB read under the scheduler's lock, which the running thread's set takes too; the machine's half in arch/*/switch.rs, the host's a side table by slot that cpu_fork copies); N7.2c c2: clear_current::<T>(), the hatching CPU's clean slate (curproc and curpcb null) under the facade, for the kernel's cpu_init_secondary; N8.9d: read_regs (process_read_regs and process_read_fpregs of the running thread or of one that left its CPU, None otherwise), PACMASK, Reg and Fpreg; the host's set_thread_regs"
+notes = "N9.10 c1: set_pmap and the slot's pmap (E7), what the switch loads. N4.2 (decision P1): MachineSlot, the #[repr(C)] members of a thread both machines' assembly reaches by offset (p_stat, p_cpu, p_addr, p_md; genassym.cf), first in kernel::proc::Thread; N4.5a: SCHED_LOCK (a SharedMutex at IPL_SCHED) and its witness SchedHold (dormant across the switch, adopted by a new thread's trampoline), Next (the chosen thread's token, its generation checked under DIAGNOSTIC), ThreadLayout and the one-thread-type check, the machine-independent half of cpu_switchto (switch_to, exit_to_idle), cpu_fork's (thread_setup, thread_restart), the trampoline's (the adopted hold, the registered start: bridges.toml ThreadStart), and curproc as with_current (a pinned reference for a closure, the one deref of ci_curproc, E2 upheld by the threads' pool release check); the machine halves are arch/<machine>/switch.rs. The LZ source cpuswitch.rs has no licence text of its own (cpuswitch.S's notice travels with the .S); N4.8b: MachineSlot::aston (md_astpending for the kernel's signotify); N4.8b b3c: tcb_get, tcb_set and tcb_invalid (TCB_GET, TCB_SET, TCB_INVALID: another thread's TCB read under the scheduler's lock, which the running thread's set takes too; the machine's half in arch/*/switch.rs, the host's a side table by slot that cpu_fork copies); N7.2c c2: clear_current::<T>(), the hatching CPU's clean slate (curproc and curpcb null) under the facade, for the kernel's cpu_init_secondary; N8.9d: read_regs (process_read_regs and process_read_fpregs of the running thread or of one that left its CPU, None otherwise), PACMASK, Reg and Fpreg; the host's set_thread_regs"
 
 [[module]]
 rust = "sys/hal/arch/arm64/timer.rs"
@@ -25998,9 +25992,9 @@ notes = "N7.2a3: agintc.c's CPU interface half: the ICC_*_EL1 system registers (
 [[module]]
 rust = "sys/hal/arch/arm64/switch.rs"
 crate = "hal"
-lz = ["sys/arch/arm64/arm64/cpuswitch.rs", "sys/arch/arm64/arm64/vm_machdep.rs", "sys/arch/arm64/arm64/machdep.rs"]
+lz = ["sys/arch/arm64/arm64/cpuswitch.rs", "sys/arch/arm64/arm64/vm_machdep.rs", "sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/arm64/pmap.rs"]
 status = "redesigned"
-notes = "N4.5a: arm64's half of hal::cpu::thread: cpuswitch.S (git mv'd to sys/hal/arch/arm64/, hal_cpu_switchto taking the two slots and the new thread apart, offsets from MachineSlot, CpuCore and Pcb; proc_trampoline as hal_proc_trampoline, reaching trampoline_run by a sym operand), machdep.c cpu_switchto's FPU work (switch), vm_machdep.c cpu_fork's frames (thread_setup) and cpu_init_secondary's idle frame (thread_restart), the running thread's pcb (with_curpcb, set_current_pcb). The assembly still calls bsd's pmap_setttb and syscall_return by name (N4.8); module-rt did not compile it (the feature went with the module at the N5 close, decision 47). cpuswitch.rs (LZ) has no licence text, so license is not none; N4.8b b3c: tcb_of and set_tcb (pcb_tcb through with_pcb_of, then __aarch64_set_tcb) and tcb_invalid for hal::cpu::thread"
+notes = "N9.10 c1: switch_pmap, the switch's pmap_setttb, loads the pmap of the thread's slot (hal::cpu::thread::set_pmap): bsd's symbol of that name and its cpuswitch.rs are gone, pmap.c's notice came with it. N4.5a: arm64's half of hal::cpu::thread: cpuswitch.S (git mv'd to sys/hal/arch/arm64/, hal_cpu_switchto taking the two slots and the new thread apart, offsets from MachineSlot, CpuCore and Pcb; proc_trampoline as hal_proc_trampoline, reaching trampoline_run by a sym operand), machdep.c cpu_switchto's FPU work (switch), vm_machdep.c cpu_fork's frames (thread_setup) and cpu_init_secondary's idle frame (thread_restart), the running thread's pcb (with_curpcb, set_current_pcb). module-rt did not compile it (the feature went with the module at the N5 close, decision 47). cpuswitch.rs (LZ) has no licence text, so license is not none; N4.8b b3c: tcb_of and set_tcb (pcb_tcb through with_pcb_of, then __aarch64_set_tcb) and tcb_invalid for hal::cpu::thread"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpuswitch.rs::proc_trampoline_run"

@@ -349,18 +349,11 @@ impl Pmap for Machine {
     /// `pmap_init`: the pools (`hal`); then, the bus space mapping through the kernel half
     /// from here on, the boot glue's identity map in `TTBR0_EL1` goes (the console lives in
     /// the kernel half from `pmap_bootstrap` on, the kernel's pluart(4)), and the lower half
-    /// gets its translation registers. Last, the boot CPU records that it runs on the kernel
+    /// gets its translation registers. `hal` records that the boot CPU runs on the kernel
     /// pmap.
     fn pmap_init_md() {
         hal::vm::pmap::init();
         hal::arch::arm64::pmap::init_lower_half();
-        // `curcpu()->ci_curpm = pmap_kernel()` (arm64 pmap.c:1409, in pmap_bootstrap once the
-        // kernel's tables are live; LZ at the end of pmap_init, after TTBR0 moved to the
-        // kernel's empty table, the order kept here): efi_enter/efi_leave on proc0, while
-        // cold and before any cpu_switchto, reload the pmap this records.
-        include::cpu::curcpu()
-            .ci_curpm
-            .set(hal::vm::pmap::kernel().as_ptr());
     }
 
     /// The bounds as `pmap_steal_memory` leaves them, without `pmap_virtual_space`'s side
@@ -373,14 +366,11 @@ impl Pmap for Machine {
     /// is the running thread and the CPU is not on it already.
     fn pmap_activate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) -> bool {
         pm.activate();
-        let ci = include::cpu::curcpu();
-        core::ptr::eq(p, ci.curproc_ptr()) && !core::ptr::eq(pm.as_ptr(), ci.ci_curpm.get())
+        core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()) && !pm.is_current()
     }
 
-    /// `pmap_setttb`'s record: the CPU's pmap, then the branch predictor flush.
-    fn pmap_switched_md(pm: &hal::vm::pmap::Pmap) {
-        let ci = include::cpu::curcpu();
-        ci.ci_curpm.set(pm.as_ptr());
+    /// `pmap_setttb`'s last line: the branch predictor flush (the CPU's record is `hal`'s).
+    fn pmap_switched_md(_pm: &hal::vm::pmap::Pmap) {
         kernel::dev::arm64::cpu::flush_bp();
     }
 

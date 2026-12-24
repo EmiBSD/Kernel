@@ -72,6 +72,22 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*
+ * Copyright (c) 2008-2009,2014-2016 Dale Rahn <drahn@dalerahn.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -83,9 +99,11 @@
 //! Upstream: sys/arch/arm64/arm64/cpuswitch.S @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/arm64/vm_machdep.c @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/arm64/machdep.c @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/arm64/pmap.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/cpuswitch.rs@3c62ede68802
 //! LZ: sys/arch/arm64/arm64/vm_machdep.rs@3c62ede68802
 //! LZ: sys/arch/arm64/arm64/machdep.rs@3c62ede68802
+//! LZ: sys/arch/arm64/arm64/pmap.rs@3c62ede68802
 //!
 //! **What the assembly reaches.** `ci_curproc` and `ci_curpcb` at the offsets of the
 //! `CpuCore` that `TPIDR_EL1` names (`hal::cpu`); a thread's `p_stat`, `p_cpu` and `p_addr`
@@ -93,12 +111,17 @@
 //! offset); its pcb at `p_addr` (`struct user`'s first member, `u_pcb`, as `bsd`'s
 //! `sys/sys/user.rs` lays it out); the pcb's `pcb_sp` and `pcb_tcb`.
 //!
-//! **One symbol of `bsd`'s** the assembly calls, as the C's `cpuswitch.S` does, until its
-//! owner moves (the pmap's switch record): `pmap_setttb` (`sys/arch/arm64/arm64/cpuswitch.rs`,
-//! the new thread's address space, called with the thread `ci_curproc` now names). A new
-//! user thread's way out, `hal_user_first_return` (`exception.S`), is `hal`'s own.
+//! **Nothing above `hal`** is called: the new thread's address space comes from its slot
+//! ([`switch_pmap`], the C's `pmap_setttb`), and a new user thread's way out,
+//! `hal_user_first_return` (`exception.S`), is `hal`'s own.
 //!
 //! ## Deviations
+//! - The branch predictor flush at the end of the C's `pmap_setttb` (`ci->ci_flush_bp()`) is
+//!   the kernel's (`kernel::dev::arm64::cpu::flush_bp`, whose choice the CPU's identification
+//!   records), so the kernel makes it, once a switch as the C: right after the switch comes
+//!   back or a new thread starts, still under the scheduler's lock (`kernel::sched`'s
+//!   `switched_in`), and after `pmap_activate`'s load. A few kernel instructions run before it
+//!   that ran after it; none is a program's.
 //! - No retguard: the cookie load/calc/check around the stack pivot has no counterpart in
 //!   this kernel yet (LZ's).
 //! - The switch frame's `sf_x19` holds the thread's start word, which the trampoline hands
@@ -106,6 +129,9 @@
 //!   pointer the trampoline `blr`s: no address crosses as code.
 //!
 //! ## Redesign
+//! - N9.10: `pmap_setttb(p)` was a symbol of `bsd`'s that turned the thread's exposed
+//!   address space into a reference; [`switch_pmap`] loads the pmap whose handle the thread's
+//!   slot keeps (`hal::cpu::thread::set_pmap`, E7). `ci_curpm` is the backend's record alone.
 //! - LZ's `cpu_switchto_asm(oldproc, newproc)` read the thread's slot members at
 //!   `offset_of!(Proc, machine.*)` and wrote `ci_curproc` from the same register; here the
 //!   assembly takes the two slots and the new thread apart (`hal_cpu_switchto(oldslot,
@@ -143,11 +169,13 @@ use crate::arch::arm64::include::frame::{SWITCHFRAME_SZ, Switchframe, Trapframe}
 use crate::arch::arm64::include::param::PAGE_SIZE;
 use crate::arch::arm64::include::pcb::{PCB_FPU, Pcb};
 use crate::arch::arm64::include::tcb::__aarch64_set_tcb;
+use crate::arch::arm64::pmap::Backend;
 use crate::arch::arm64::syscall::set_return;
 use crate::assert::hal_panic;
 use crate::cpu::thread::{MachineSlot, SONPROC, UserStart};
 use crate::cpu::usertrap::UserExit;
 use crate::cpu::{CORE_CURPCB, CORE_CURPROC};
+use crate::vm::pmap::PmapBackend;
 use sysdefs::base::types::Register;
 
 /// `UPAGES`: the u-area's pages (arm64 `<machine/param.h>`; `bsd`'s `param.rs` asserts it).
@@ -198,6 +226,7 @@ global_asm!(
     PCB_SP = const offset_of!(Pcb, pcb_sp),
     PCB_TCB = const offset_of!(Pcb, pcb_tcb),
     SONPROC = const SONPROC,
+    SWITCH_PMAP = sym switch_pmap,
     TRAMPOLINE_RUN = sym trampoline_run,
 );
 
@@ -303,7 +332,7 @@ pub(crate) fn switch(
     // register on the running stack and that stack in the running thread's pcb (when `old` is
     // given: `ci_curpcb` is then the old thread's, the running one), stores into the new
     // slot (`SONPROC`, this CPU) and into this CPU's core (`ci_curpcb`, `ci_curproc`), loads
-    // the new pcb's TCB into `TPIDR_EL0`, calls `pmap_setttb` with the new thread, and
+    // the new pcb's TCB into `TPIDR_EL0`, calls [`switch_pmap`] with the new slot, and
     // resumes on the stack the new pcb saved, restoring its registers. For the compiler it is
     // an opaque `extern "C"` call that preserves the callee-saved registers: when a later
     // switch back to the old thread resumes here, the registers and the stack are the ones
@@ -420,6 +449,26 @@ fn build_frames(
         pcb.pcb_tcb.set(ptr::with_exposed_provenance_mut(tcb));
     }
     pcb.pcb_sp.set(sf.addr() as u64);
+}
+
+/// `pmap_setttb(p)` for the thread whose slot is `slot`: its address space loaded on this CPU
+/// (the ASID's generation, the pointer authentication keys, the empty table first, then
+/// `TTBR0_EL1` and the CPU's record). What `hal_cpu_switchto` calls between the new thread's
+/// stores and its stack, under the scheduler's lock. Panics for a thread without a pmap.
+extern "C" fn switch_pmap(slot: &MachineSlot) {
+    let pm = slot.pmap.load(Ordering::Relaxed);
+    // SAFETY: the pointer is null or was stored by `hal::cpu::thread::set_pmap`, its one writer,
+    // from a counted handle (or the kernel pmap's, a static) that it put in the same slot under
+    // the scheduler's lock (E7). This CPU holds that lock: the switch's callers hold it from
+    // before the thread was chosen (E3) until the new thread releases it, so this load sees the
+    // latest store and nobody can take the handle out while the reference lives, which is
+    // this call. The handle keeps the pmap alive, in a pool item that does not move. A pmap is
+    // only shared, its members atomics and locked cells, until its last handle is gone, so no
+    // `&mut` exists beside it.
+    let Some(pm) = (unsafe { pm.as_ref() }) else {
+        hal_panic(format_args!("cpu_switchto: the thread has no pmap"));
+    };
+    Backend::load(pm);
 }
 
 /// What `hal_proc_trampoline` calls with the switch frame's `sf_x19` and `sf_x20`: the
