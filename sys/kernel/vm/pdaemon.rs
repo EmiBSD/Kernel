@@ -1312,6 +1312,14 @@ mod tests {
         assert_eq!(went, [i, a, i, i, a, a]);
         assert_eq!(on(theirs[0]), PQ_ACTIVE);
 
+        // One that is active already changes queue, and the counts say so.
+        let mut q = uvm_lock_pageq();
+        assert_eq!(q.file_active(), 4);
+        uvm_pageaside(&mut q, pages[4]);
+        assert_eq!((q.file_active(), active(), inactive()), (3, 4, 3));
+        drop(q);
+        assert_eq!(on(pages[4]), PQ_ACTIVE);
+
         pages[1].clear_bits(PG_BUSY);
         gone(vp, &obj);
         gone(their, &other);
