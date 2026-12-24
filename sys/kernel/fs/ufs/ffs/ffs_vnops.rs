@@ -512,12 +512,16 @@ mod tests {
 
     use super::*;
     use crate::file::uio::{Iovec, UioRw, UioSeg};
-    use crate::fs::subr::vput;
+    use crate::fs::subr::{vinvalbuf, vput};
     use crate::fs::testfs::TestGlue;
+    use crate::fs::ufs::ffs::fs::fsbtodb;
     use crate::fs::ufs::ffs::testffs::newfs::{FFS1_1G, FFS2_1G, Image, Params};
-    use crate::fs::ufs::ffs::testffs::{new_file, pattern, setup};
+    use crate::fs::ufs::ffs::testffs::{new_file, pattern, set_disk, setup};
     use crate::fs::ufs::ufs::dinode::IFREG;
+    use crate::fs::vops::VFS_VGET;
     use crate::proc::cred::Ucred;
+
+    const DEV_BSIZE: usize = 512;
 
     /// The image: FFS2's with `option FFS2`, FFS1's without (ffs_mountfs refuses an FFS2
     /// super-block without it, as the C's ffs_validate does).
@@ -578,6 +582,59 @@ mod tests {
         assert_eq!(ffs_read(vp, &mut uio, 0, Cred::NOCRED), Ok(()));
         assert_eq!(uio.uio_resid, 0);
         out
+    }
+
+    #[test]
+    fn a_read_ends_where_the_device_does() {
+        // docs/OPENBSD_BUGS.md, 1075: whatever the end cuts, a block or a cluster of them.
+        let formats: &[Params] = if cfg!(feature = "ffs2") {
+            &[FFS2_1G, FFS1_1G]
+        } else {
+            &[FFS1_1G]
+        };
+        for &params in formats {
+            let bsize = params.bsize as usize;
+            let data = pattern(10 * bsize + 700, 7);
+            let mut img = Image::new(params);
+            let ino = img.add_file(b"tail", &data);
+            let full = img.finish();
+            let (_g, th, mp) = setup(full.clone());
+            let vp = VFS_VGET(mp, ino.into()).unwrap();
+            let ip = vtoi(vp);
+            let fs = ip.i_fs();
+            let at: Vec<usize> = (0..11)
+                .map(|b| fsbtodb(fs, ip.dip_db(b)) as usize * DEV_BSIZE)
+                .collect();
+            // The last block's fragments: a sound file may end there, and the device with it.
+            let whole = at[10] + 700usize.next_multiple_of(params.fsize as usize);
+            assert!(at.is_sorted() && whole < full.len());
+            for end in (at[0]..=whole).step_by(DEV_BSIZE) {
+                vinvalbuf(vp, 0, Cred::NOCRED, Some(th), 0, INFSLP).unwrap();
+                set_disk(full[..end].to_vec());
+                let mut out = vec![0xa5u8; data.len()];
+                let mut iov = [Iovec::new()];
+                let mut uio = Uio::kernel_read(&mut iov, &mut out, None);
+                let r = ffs_read(vp, &mut uio, 0, Cred::NOCRED);
+                let got = data.len() - uio.uio_resid;
+                let (mut want, mut past) = (0, false);
+                for (&a, chunk) in at.iter().zip(data.chunks(bsize)) {
+                    let n = end.saturating_sub(a).min(chunk.len());
+                    want += n;
+                    if n < chunk.len() {
+                        past = end < a;
+                        break;
+                    }
+                }
+                assert_eq!(got, want, "{params:?} cut at {end:#x}, the file at {at:x?}");
+                assert_eq!(r, if past { Err(Errno::EIO) } else { Ok(()) }, "{end:#x}");
+                assert!(out[..got] == data[..got], "{end:#x}");
+                assert!(end != whole || got == data.len());
+            }
+            vinvalbuf(vp, 0, Cred::NOCRED, Some(th), 0, INFSLP).unwrap();
+            set_disk(full);
+            drop(ip);
+            vput(vp);
+        }
     }
 
     #[test]

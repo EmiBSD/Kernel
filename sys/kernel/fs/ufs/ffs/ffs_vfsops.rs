@@ -215,12 +215,13 @@ use crate::fs::ufs::ufs::dinode::{
     MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, ROOTINO, Ufs1Dinode, Ufs2Dinode, Ufsino,
 };
 use crate::fs::ufs::ufs::dir::MAXNAMLEN;
+#[cfg(feature = "ffs2")]
+use crate::fs::ufs::ufs::inode::Ufs2Din;
+use crate::fs::ufs::ufs::inode::dinode2_at;
 use crate::fs::ufs::ufs::inode::{
     Dinode, IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, InodeOps,
     Ufid, Ufs1Din, dinode1_at, size_counts, vtoi,
 };
-#[cfg(feature = "ffs2")]
-use crate::fs::ufs::ufs::inode::{Ufs2Din, dinode2_at};
 use crate::fs::ufs::ufs::quota::{MAXQUOTAS, qsync, quotaoff, ufs_quotactl};
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
 use crate::fs::ufs::ufs::ufs_vfsops::{ufs_fhtovp, ufs_init, ufs_root, ufs_start};
@@ -604,6 +605,23 @@ pub fn ffs_mount<G: ProcGlue>(
     error
 }
 
+/// `EIO` when the size of the dinode `idx` of the block `t` is none (`size_counts`): what a
+/// vget and a reload read is checked before it is the inode in core.
+fn disk_inode_counts(ufs2: bool, t: &mut BufRef, idx: usize) -> Result<(), Errno> {
+    let (mode, size) = if ufs2 {
+        let d = dinode2_at(t.data(), idx);
+        (d.di_mode, d.di_size)
+    } else {
+        let d = dinode1_at(t.data(), idx);
+        (d.di_mode, d.di_size)
+    };
+    if size_counts(mode.into(), size) {
+        Ok(())
+    } else {
+        Err(Errno::EIO)
+    }
+}
+
 /// `ffs_reload_vnode`: steps 4 to 6 of [`ffs_reload`] for one vnode.
 fn ffs_reload_vnode<G: ProcGlue>(
     vp: &'static Vnode<G>,
@@ -635,15 +653,16 @@ fn ffs_reload_vnode<G: ProcGlue>(
         fsbtodb(fs, ino_to_fsba(fs, ip.i_number)),
         fs.fs_bsize(),
     );
-    if let Err(e) = error {
+    let idx = ino_to_fsbo(fs, ip.i_number);
+    let ufs1 = fs.fs_magic() == FS_UFS1_MAGIC;
+    if let Err(e) = error.and_then(|()| disk_inode_counts(!ufs1, &mut t, idx)) {
         brelse(t);
         drop(ip);
         vput(vp);
         return Err(e);
     }
 
-    let idx = ino_to_fsbo(fs, ip.i_number);
-    if fs.fs_magic() == FS_UFS1_MAGIC {
+    if ufs1 {
         ip.ufs1_din().store(&dinode1_at(t.data(), idx));
     } else {
         #[cfg(feature = "ffs2")]
@@ -1572,17 +1591,8 @@ pub fn ffs_vget<G: ProcGlue>(mp: &'static Mount<G>, ino: Ino) -> Result<&'static
         let ufs2 = ump.um_fstype.get() == UM_UFS2;
         #[cfg(not(feature = "ffs2"))]
         let ufs2 = false;
-        let mut sane = || {
-            #[cfg(feature = "ffs2")]
-            if ufs2 {
-                let d = dinode2_at(t.data(), idx);
-                return size_counts(d.di_mode.into(), d.di_size);
-            }
-            let d = dinode1_at(t.data(), idx);
-            size_counts(d.di_mode.into(), d.di_size)
-        };
         let error = if ino_to_cg(fs, ino) < fs.fs_ncg() {
-            error.and_then(|()| if sane() { Ok(()) } else { Err(Errno::EIO) })
+            error.and_then(|()| disk_inode_counts(ufs2, &mut t, idx))
         } else {
             Err(Errno::EIO)
         };
@@ -2390,6 +2400,38 @@ mod tests {
                 vrele(vp);
             }
             drop(ump);
+            ffs_unmount(mp, 0, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reload_takes_no_size_that_does_not_count() {
+        // docs/OPENBSD_BUGS.md, 1046: as a vget does not.
+        for &params in FORMATS {
+            let image = |bad: bool| {
+                let mut img = Image::new(params);
+                let ino = img.add_file(b"f", &pattern(100, 1));
+                if bad {
+                    img.with_dinode(ino, |d| match d {
+                        Din::Ufs1(d) => d.di_size = 1 << 63,
+                        Din::Ufs2(d) => d.di_size = 1 << 63,
+                    });
+                }
+                (ino, img.finish())
+            };
+            let (ino, good) = image(false);
+            let (_g, p) = attach(good.clone());
+            let mp = mount(p, MNT_RDONLY).unwrap();
+            let vp = VFS_VGET(mp, ino.into()).unwrap();
+            let _ = vop_unlock(vp);
+            for (disk, want) in [(image(true).1, Err(Errno::EIO)), (good, Ok(()))] {
+                set_disk(disk);
+                mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+                assert_eq!(ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p), want);
+                mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
+                assert_eq!(vtoi(vp).dip_size(), 100);
+            }
+            vrele(vp);
             ffs_unmount(mp, 0, p).unwrap();
         }
     }

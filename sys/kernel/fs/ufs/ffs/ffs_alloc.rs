@@ -876,7 +876,7 @@ pub fn ffs_hashalloc<G: ProcGlue>(
 /// `ffs_cgread`: the busy buffer of cylinder group `cg`'s block, or `None` when it cannot be
 /// read or is not one: nothing is free in it then, and nothing is freed in it. One whose
 /// arrays do not lie in its block is not one (`CgView::cg_fits`, row 1046), where the C reads
-/// and writes past it; a search position past the maps, which is only a hint, begins again at
+/// and writes past it, and the console is told of the mount's first one; a search position past the maps, which is only a hint, begins again at
 /// their start, as fsck(8) puts it.
 pub fn ffs_cgread<G: ProcGlue>(fs: &Superblock, ip: &Inode<G>, cg: u32) -> Option<BufRef> {
     let (mut t, error) = bread_whole(
@@ -897,7 +897,15 @@ pub fn ffs_cgread<G: ProcGlue>(fs: &Superblock, ip: &Inode<G>, cg: u32) -> Optio
         if cgp.cg_frotor() >= fs.fs_fpg() as u32 {
             cgp.set_cg_frotor(0);
         }
-        cgp.cg_chkmagic() && cgp.cg_fits(fs, cg)
+        let magic = cgp.cg_chkmagic();
+        let fits = magic && cgp.cg_fits(fs, cg);
+        if magic && !fits && fs.first_bad_cg() {
+            printf(format_args!(
+                "{}: cylinder group {cg} does not fit in its block, run fsck(8)\n",
+                fs.fsmnt()
+            ));
+        }
+        fits
     };
     if !ok {
         brelse(t);
@@ -2080,6 +2088,31 @@ mod tests {
         let rip = vtoi(rootvp);
         assert!(ffs_cgread(rip.i_fs(), &rip, 0).is_none());
         assert_eq!(ffs_alloccg(&rip, 0, 0, fs.fs_bsize), 0);
+        drop(rip);
+        vput(rootvp);
+    }
+
+    #[test]
+    fn the_console_is_told_once_of_a_group_that_does_not_fit() {
+        // docs/OPENBSD_BUGS.md, 1046: the group says that it is another one.
+        let mut img = Image::new(ONE).finish();
+        let fs = super_block(&img, ONE.ufs2);
+        let cg0 = ((Daddr::from(fs.fs_cblkno)) << fs.fs_fsbtodb) as usize * 512;
+        let at = cg0 + core::mem::offset_of!(Cg, cg_cgx);
+        img[at..at + 4].copy_from_slice(&7u32.to_ne_bytes());
+        let told = || {
+            crate::testutil::printf_count_here(
+                "cylinder group 0 does not fit in its block, run fsck(8)",
+            )
+        };
+        let before = told();
+        let (_g, _th, mp) = setup(img);
+        let rootvp = super::super::testffs::root(mp);
+        let rip = vtoi(rootvp);
+        for _ in 0..3 {
+            assert!(ffs_cgread(rip.i_fs(), &rip, 0).is_none());
+        }
+        assert_eq!(told(), before + 1);
         drop(rip);
         vput(rootvp);
     }

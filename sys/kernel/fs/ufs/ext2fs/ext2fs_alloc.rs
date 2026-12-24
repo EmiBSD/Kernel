@@ -530,7 +530,7 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
     }
     // gotit:
     // The bits past the group's last inode, in the map's last byte, are no inode's (row 1046:
-    // e2fs_ipg is a multiple of 8 where mke2fs(8) wrote it).
+    // e2fs_ipg is a multiple of 8 where newfs_ext2fs(8) wrote it).
     if ipref >= fs.e2fs_ipg() {
         brelse(t);
         return 0;

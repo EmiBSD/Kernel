@@ -489,6 +489,17 @@ pub fn ext2fs_mount<G: ProcGlue>(
     Err(error)
 }
 
+/// Whether the size of an inode just read is one (`size_counts`): `ext2fs_size()`, of an inode
+/// that is not in core yet. Only a regular file has the high half.
+fn disk_inode_counts(din: &Ext2Inode) -> bool {
+    let mode = u32::from(din.i_e2fs_mode());
+    let mut size = u64::from(din.i_e2fs_size());
+    if mode & IFMT == IFREG {
+        size |= u64::from(din.i_e2fs_size_hi()) << 32;
+    }
+    size_counts(mode, size)
+}
+
 /// `ext2fs_reload_vnode`: steps 4 to 6 of [`ext2fs_reload`] for one vnode.
 fn ext2fs_reload_vnode<G: ProcGlue>(
     vp: &'static Vnode<G>,
@@ -518,13 +529,23 @@ fn ext2fs_reload_vnode<G: ProcGlue>(
         fsbtodb(fs, Daddr::from(ino_to_fsba(fs, ip.i_number))),
         fs.e2fs_bsize.get(),
     );
+    let off = ino_to_fsbo(fs, ip.i_number) as usize * fs.dinode_size();
+    let error = error.and_then(|()| {
+        // Looked at before it is the inode in core.
+        let new = Ext2Inode::new();
+        e2fs_iload(fs, &t.bytes()[off..], &new);
+        if disk_inode_counts(&new) {
+            Ok(())
+        } else {
+            Err(Errno::EIO)
+        }
+    });
     if let Err(e) = error {
         brelse(t);
         drop(ip);
         vput(vp);
         return Err(e);
     }
-    let off = ino_to_fsbo(fs, ip.i_number) as usize * fs.dinode_size();
     e2fs_iload(fs, &t.bytes()[off..], ip.i_e2din());
     brelse(t);
     drop(ip);
@@ -1108,13 +1129,7 @@ pub fn ext2fs_vget<G: ProcGlue>(
         };
         let off = fs.dinode_size() * ino_to_fsbo(fs, ino) as usize;
         e2fs_iload(fs, &t.bytes()[off..], &din);
-        // ext2fs_size(), of an inode that is not one yet: only a regular file has the high half.
-        let mode = u32::from(din.i_e2fs_mode());
-        let mut size = u64::from(din.i_e2fs_size());
-        if mode & IFMT == IFREG {
-            size |= u64::from(din.i_e2fs_size_hi()) << 32;
-        }
-        if !size_counts(mode, size) {
+        if !disk_inode_counts(&din) {
             drop((din, ip));
             vput(vp);
             brelse(t);
@@ -1374,8 +1389,7 @@ fn e2fs_sbcheck_features(incompat: u32, rocompat: u32, ronly: bool) -> Result<()
 /// other the C divides by zero (`e2fs_ipb` 0 in `e2fs_sbfill` and `ino_to_fsba`) or reads an
 /// inode past its block; a revision 0 inode is 128 bytes whatever the member says. All are
 /// refused `EIO` with a line of their own, as the C refuses a group of no block. The block
-/// size is a valid one here (checked by the caller). Every mke2fs(8) and newfs_ext2fs(8)
-/// writes them so.
+/// size is a valid one here (checked by the caller). newfs_ext2fs(8) writes them so.
 fn e2fs_sbcheck_geometry(sb: &[u8], rev: u32, ronly: bool) -> Result<(), Errno> {
     let bsize = 1024u32 << sb_le32(sb, offset_of!(Ext2fs, e2fs_log_bsize));
     let ipg = sb_le32(sb, offset_of!(Ext2fs, e2fs_ipg));
@@ -2159,7 +2173,7 @@ mod tests {
 
     #[test]
     fn the_largest_file_systems_pass_and_their_descriptors_fit() {
-        // docs/OPENBSD_BUGS.md, 1046: mke2fs(8)'s groups (8 blocks to a byte of the bitmap's
+        // docs/OPENBSD_BUGS.md, 1046: newfs_ext2fs(8)'s groups (8 blocks to a byte of the bitmap's
         // block), up to 2^32 - 1 blocks, or to the blocks whose descriptors the first group
         // holds; and the ones with the most memory. In core they are the same groups, whose
         // last block has its descriptor.
@@ -2628,6 +2642,22 @@ mod tests {
         assert_eq!(u32::from(fs.gd_nbfree(0)), NFREE - 1);
         assert_eq!(fs.e2fs_ronly.get(), 1, "kept");
         assert_eq!(ext2fs_size(&vtoi(hello)), 5, "the active inode read again");
+
+        // docs/OPENBSD_BUGS.md, 1046: a size that no off_t counts is not taken.
+        let good = disk();
+        let mut img = good.clone();
+        img[blk * B + off + offset_of!(Ext2fsDinode, e2di_size_hi)..][..4]
+            .copy_from_slice(&(1u32 << 31).to_le_bytes());
+        set_disk(img);
+        mp.set_flag(mp.flag() | MNT_UPDATE | MNT_RELOAD);
+        assert_eq!(
+            ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p),
+            Err(Errno::EIO)
+        );
+        assert_eq!(ext2fs_size(&vtoi(hello)), 5);
+        set_disk(good);
+        ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p).unwrap();
+        mp.set_flag(mp.flag() & !(MNT_UPDATE | MNT_RELOAD));
 
         // A bad super block is refused before anything changes.
         set_disk(with_sb(&|s| s.e2fs_magic = 0x4242));

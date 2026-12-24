@@ -146,6 +146,9 @@
 //! - [`bread_whole`], [`bread_whole_or_release`], [`has_bytes`], [`brelse_short`] and
 //!   `getblk_whole` are not in the C, whose
 //!   file systems index a block by the size they asked for (docs/OPENBSD_BUGS.md, row 1046).
+//! - `bread_cluster_callback` counts as residue what the device's end cut off the request, so
+//!   the read-ahead buffers past it are dropped, where the C leaves them valid with what their
+//!   pages held (row 1075).
 //! - `bread`, `breadn` and `bread_cluster` return the buffer's token with the result,
 //!   `(BufRef, Result<(), Errno>)`, instead of filling `*bpp`: the C always fills it.
 //! - `bcstats` is [`BCSTATS`], `struct bcachestats` as atomics with a `snapshot()` for
@@ -1236,6 +1239,14 @@ pub fn bread_cluster_callback(mut t: BufRef) {
     }
 
     if n > 1 {
+        // What the device's end cut off the request (`bounds_check_with_label` lowers b_bcount
+        // and leaves no residue) was not read either (docs/OPENBSD_BUGS.md, row 1075).
+        let bp = t.buf();
+        let cut = n as i64 * xsize - bp.bcount();
+        if cut > 0 {
+            bp.set_resid(bp.resid() + cut as usize);
+        }
+
         // Shrink this buffer's mapping to only cover its part of the total I/O.
         buf_fix_mapping(&mut t, xsize as usize);
         t.buf().set_bcount(xsize);

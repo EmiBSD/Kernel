@@ -88,7 +88,8 @@
 //!   space in kmem_map") or sleeps; and no fragment size is `EINVAL`, where the C divides by
 //!   zero. `ffs_validate` refuses the sizes that are not what the file system's groups need.
 //! - [`CgView::cg_fits`] has no counterpart in the C, which follows a cylinder group's offsets
-//!   wherever they lead (row 1046); [`freespace`] computes modulo 2^64, whatever the counts.
+//!   wherever they lead (row 1046), and says nothing of it: `ffs_cgread` prints a line for the
+//!   first group of a mount that does not fit; [`freespace`] computes modulo 2^64, whatever the counts.
 //! - The summary area is `fs_cssize` rounded up to whole fragments, where the C `malloc`s
 //!   `fs_cssize` bytes exactly (ffs_vfsops.c:734-738) and then reads whole fragments into
 //!   them (:740-748), past the block when `fs_cssize` is not a multiple of `fs_fsize`. So the
@@ -131,7 +132,7 @@
 //!   signed counts are added modulo 2^32, the C's arithmetic through its `int32_t *`.
 
 use core::mem::offset_of;
-use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::slot::ReadMostly;
@@ -604,6 +605,8 @@ pub struct Superblock {
     /// `fs_contigdirs`: `fs_ncg` counters of `malloc(M_UFSMNT)` on a read-write mount, none
     /// on a read-only one; replaced by a mount update between the two.
     contigdirs: ReadMostly<Option<MArray<AtomicU8>>>,
+    /// Whether the console was told of a cylinder group that does not fit in its block.
+    cg_told: AtomicBool,
     /// The three arrays' part of what the mounts may hold (after them: they go first).
     _held: UfsmntHold,
 }
@@ -648,6 +651,7 @@ impl Superblock {
             ncsum,
             nmaxcluster,
             contigdirs: ReadMostly::new(None),
+            cg_told: AtomicBool::new(false),
             _held: held,
         };
         // fs->fs_csp = space; fs->fs_maxcluster = lp: in-core addresses, 0 here.
@@ -678,6 +682,12 @@ impl Superblock {
     /// The copy's bytes `off..off + src.len()` set to `src` (`ffs_reload`'s copy).
     pub fn write_bytes(&self, off: usize, src: &[u8]) {
         words_write_bytes(&self.words, "fs", off, src);
+    }
+
+    /// Whether this is the first cylinder group of the mount that [`CgView::cg_fits`] refuses:
+    /// `ffs_cgread` says so on the console once, not at each of its calls.
+    pub fn first_bad_cg(&self) -> bool {
+        !self.cg_told.swap(true, Ordering::Relaxed)
     }
 
     /// The copy's size in bytes: `fs_sbsize` rounded up to a word, at least `struct fs`
