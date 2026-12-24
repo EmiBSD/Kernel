@@ -1522,6 +1522,26 @@ mod tests {
         assert_eq!(go(UioRw::UIO_READ, IO_NODELOCKED), (Ok(()), 0, 1));
         let _ = vop_unlock(vp);
         assert_eq!(brought.get(), 0);
+
+        // Backed out with a block moved already: from the start of the buffer again.
+        let bytes: std::vec::Vec<u8> = (0..700).map(|i| (i % 251) as u8).collect();
+        crate::fs::testfs::set_contents(F, &bytes);
+        crate::testutil::set_uiomove_busy(1, 1);
+        let mut resid = 0;
+        let user = RdwrBuf::User { addr: UB, len: 700 };
+        let r = vn_rdwr(
+            UioRw::UIO_READ,
+            vp,
+            user,
+            0,
+            0,
+            cred,
+            Some(&mut resid),
+            Some(p),
+        );
+        assert_eq!((r, resid, brought.get()), (Ok(()), 0, 1));
+        assert_eq!(user_bytes(700), bytes);
+
         crate::testutil::set_uiomove_busy(0, 0);
         assert!(!any_locked());
         vn_close(vp, FREAD, cred, Some(p)).unwrap();

@@ -311,6 +311,8 @@ std::thread_local! {
     static INACTIVE_PROBE: core::cell::Cell<Option<InactiveProbe>> = const { core::cell::Cell::new(None) };
     /// What this thread's next `VOP_LOCK` runs once it has the lock ([`set_lock_probe`]).
     static LOCK_PROBE: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
+    /// What this thread's next `VOP_UNLOCK` runs once the lock is free ([`set_unlock_probe`]).
+    static UNLOCK_PROBE: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
     /// The block devices' `d_ioctl` of this thread (`None`: `ENOTTY`).
     static BDEV_IOCTL: core::cell::Cell<Option<BdevIoctl>> = const { core::cell::Cell::new(None) };
 }
@@ -330,6 +332,12 @@ pub fn set_inactive_probe(f: Option<InactiveProbe>) {
 /// `vclean` goes on; until the next [`setup`].
 pub fn set_lock_probe(f: std::boxed::Box<dyn FnOnce()>) {
     LOCK_PROBE.with(|c| *c.borrow_mut() = Some(f));
+}
+
+/// Makes this thread's next `VOP_UNLOCK` run `f` once the lock is free; until the next
+/// [`setup`].
+pub fn set_unlock_probe(f: std::boxed::Box<dyn FnOnce()>) {
+    UNLOCK_PROBE.with(|c| *c.borrow_mut() = Some(f));
 }
 
 /// Gives this thread's block devices the `d_ioctl` `f` (vnd(4)'s `vndbdevsize` over a disk
@@ -823,6 +831,9 @@ impl Vnops<TestGlue> for TestVops {
             UNLOCKS.fetch_add(1, Ordering::SeqCst);
             n.lock.exit();
         }
+        if let Some(f) = UNLOCK_PROBE.with(core::cell::RefCell::take) {
+            f();
+        }
         Ok(())
     }
     fn islocked(&self, vp: &'static Vnode<TestGlue>) -> i32 {
@@ -969,7 +980,11 @@ impl Vnops<TestGlue> for TestVops {
         }
         let (off, len) = (uio.uio_offset, uio.uio_resid);
         if let Some(mut bytes) = node_of(vp).and_then(|n| contents_at(n.idx, off, len)) {
-            return <TestFiles as crate::file::FileGlue>::uiomove(&mut bytes, uio);
+            // A block at a time, as every file system: a copy may fail with some of it moved.
+            for block in bytes.chunks_mut(512) {
+                <TestFiles as crate::file::FileGlue>::uiomove(block, uio)?;
+            }
+            return Ok(());
         }
         // A file of 'x' bytes.
         let mut buf = [b'x'; 64];
@@ -1814,6 +1829,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     BDEV_IOCTL.with(|c| c.set(None));
     INACTIVE_PROBE.with(|c| c.set(None));
     LOCK_PROBE.with(core::cell::RefCell::take);
+    UNLOCK_PROBE.with(core::cell::RefCell::take);
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
     let _ = register_devsw::<TestGlue>(&TEST_DEVSW);

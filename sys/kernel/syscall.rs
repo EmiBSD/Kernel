@@ -1006,6 +1006,10 @@ mod tests {
         // To be written, a page mapped for reading cannot be had: nothing after it.
         vn_fault_in(&w.p, &[iov(3, 0, 8)], UioRw::UIO_READ, usize::MAX);
         assert_eq!(pages(), [true, true, true, false]);
+        // Nor what comes after an iovec whose page cannot be had.
+        let hole = [iov(4, 0, 8), iov(3, 0, 8)];
+        vn_fault_in(&w.p, &hole, UioRw::UIO_WRITE, usize::MAX);
+        assert_eq!(pages(), [true, true, true, false]);
         // A buffer said to be a gigabyte ends where its mapping does; one past user space
         // is nothing.
         vn_fault_in(&w.p, &[iov(3, 0, 1 << 30)], UioRw::UIO_WRITE, usize::MAX);

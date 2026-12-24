@@ -2524,6 +2524,37 @@ mod tests {
         }
     }
 
+    /// The recycling of the vnode begins once the flush has its lock: the put under that lock
+    /// asks the vnode for nothing, since the recycling waits for the lock, and is done.
+    #[test]
+    fn a_put_under_the_kept_lock_asks_the_vnode_for_nothing() {
+        let (_g, vp) = setup(3 * PAGE_SIZE);
+        vp.lock_for_real();
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let _ = two_dirty(&uobj);
+        let use0 = vp.usecount();
+        // The second page is put with no lock kept, once the recycling is over.
+        vp.during_write(|| vp.recycle(false));
+        std::thread::scope(|s| {
+            VnodeOps::lock(vp, LK_EXCLUSIVE).unwrap();
+            let t = s.spawn(|| msync(&uobj, 0));
+            until("the flush waits for the vnode", || vp.lock_waits() == 1);
+            vp.recycle(true);
+            VnodeOps::unlock(vp);
+            until("the flush ends", || {
+                t.is_finished() || vp.recycle_waits() != 0
+            });
+            vp.recycle(false);
+            assert!(t.join().unwrap());
+        });
+        assert_eq!(vp.contents()[..4], *b"zero");
+        assert_eq!(vp.contents()[2 * PAGE_SIZE..][..4], *b"two!");
+        assert_eq!(vp.recycle_waits(), 0, "it asked");
+        assert_eq!((vp.usecount(), vp.nlocked()), (use0, 0));
+        uobj.detach();
+        teardown();
+    }
+
     /// What a transfer writes to a page that a put has let go reaches the file: the page's
     /// next writeback begins after it (`VmPage::writeback_begins`).
     #[test]

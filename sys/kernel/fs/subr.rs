@@ -2445,12 +2445,12 @@ mod tests {
 
             // The recycling starts while the lock is taken, and is over at a second look.
             testfs::set_lock_probe(std::boxed::Box::new(move || recycled(true)));
+            testfs::set_unlock_probe(std::boxed::Box::new(move || recycled(false)));
             let unlocks = UNLOCKS.load(Ordering::SeqCst);
             assert_eq!(vn_lock(vp, flags), Err(Errno::EBUSY));
             crate::testutil::forbid_sleep(false);
             assert_eq!(UNLOCKS.load(Ordering::SeqCst), unlocks + 1, "one try");
             assert_eq!(vop_islocked(vp), 0);
-            recycled(false);
         }
         assert_eq!(vp.vlock.get(&VNODE_MTX.lock()).lockcount, 0);
         assert_eq!(vn_lock(vp, LK_EXCLUSIVE | LK_NOWAIT), Ok(()));
