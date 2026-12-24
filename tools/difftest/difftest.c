@@ -4158,10 +4158,14 @@ t_pfkeyflows(void)
 }
 
 /*
- * `difftest pfkey-sa src dst spi replay authfile enckeyfile [tag]` (N8.0b2,
- * `smoke-esp`): SADB_ADD of an ESP tunnel SA with a replay window, the keys
- * as hex digits in two files, and optionally a pf tag (SADB_X_EXT_TAG),
- * which ipsecctl(8) cannot send.
+ * `difftest pfkey-sa src dst spi replay authfile enckeyfile [tag|-
+ * [aalg ealg flags]]` (N8.0b2, `smoke-esp`, `interop-esp`): SADB_ADD of an
+ * ESP tunnel SA with a replay window, the keys as hex digits in two files,
+ * and optionally a pf tag (SADB_X_EXT_TAG), which ipsecctl(8) cannot send,
+ * and the transforms and the extended sequence number flag, which it cannot
+ * set either: `aalg` is sha2-256 (the default) or none (no authentication
+ * key is sent, as for the AEAD transforms), `ealg` aes (the default),
+ * aes-gcm, aes-gmac or chacha20-poly1305, `flags` esn or -.
  */
 static int
 pk_hexkey(uint16_t exttype, const char *path)
@@ -4192,16 +4196,43 @@ pk_hexkey(uint16_t exttype, const char *path)
 	return 0;
 }
 
+/* The number of `name` among the transforms' names, or -1. */
+static int
+pk_alg(const char *name, const char *const *names, const int *values)
+{
+	int i;
+
+	for (i = 0; names[i] != NULL; i++)
+		if (strcmp(name, names[i]) == 0)
+			return values[i];
+	return -1;
+}
+
 static int
 pfkey_sa(int argc, char *argv[])
 {
+	static const char *const anames[] = { "sha2-256", "none", NULL };
+	static const int avalues[] = { SADB_X_AALG_SHA2_256, SADB_AALG_NONE };
+	static const char *const enames[] = { "aes", "aes-gcm", "aes-gmac",
+	    "chacha20-poly1305", NULL };
+	static const int evalues[] = { SADB_X_EALG_AES,
+	    SADB_X_EALG_AESGCM16, SADB_X_EALG_AESGMAC,
+	    SADB_X_EALG_CHACHA20POLY1305 };
+	static const char *const fnames[] = { "-", "esn", NULL };
+	static const int fvalues[] = { 0, SADB_X_SAFLAGS_ESN };
+	struct sadb_sa *sa;
 	struct sadb_x_tag *tag;
 	char buf[8192];
 	size_t len;
 	uint32_t spi;
-	int s, e;
+	int s, e, aalg, ealg, flags;
 
-	if (argc != 8 && argc != 9)
+	if (argc != 8 && argc != 9 && argc != 12)
+		return 2;
+	aalg = pk_alg(argc == 12 ? argv[9] : "sha2-256", anames, avalues);
+	ealg = pk_alg(argc == 12 ? argv[10] : "aes", enames, evalues);
+	flags = pk_alg(argc == 12 ? argv[11] : "-", fnames, fvalues);
+	if (aalg == -1 || ealg == -1 || flags == -1)
 		return 2;
 	if ((s = socket(PF_KEY, SOCK_RAW, PF_KEY_V2)) == -1) {
 		printf("socket PF_KEY: -1 %s\n", ename(errno));
@@ -4209,15 +4240,18 @@ pfkey_sa(int argc, char *argv[])
 	}
 	spi = strtoul(argv[4], NULL, 0);
 	pk_begin(SADB_ADD, SADB_SATYPE_ESP);
-	pk_sa(spi, atoi(argv[5]), SADB_X_SAFLAGS_TUNNEL);
+	sa = pk_sa(spi, atoi(argv[5]), SADB_X_SAFLAGS_TUNNEL | flags);
+	sa->sadb_sa_auth = aalg;
+	sa->sadb_sa_encrypt = ealg;
 	pk_addr(SADB_EXT_ADDRESS_SRC, argv[2]);
 	pk_addr(SADB_EXT_ADDRESS_DST, argv[3]);
-	if (pk_hexkey(SADB_EXT_KEY_AUTH, argv[6]) == -1 ||
+	if ((aalg != SADB_AALG_NONE &&
+	    pk_hexkey(SADB_EXT_KEY_AUTH, argv[6]) == -1) ||
 	    pk_hexkey(SADB_EXT_KEY_ENCRYPT, argv[7]) == -1) {
 		printf("pfkey-sa: cannot read the keys\n");
 		return 1;
 	}
-	if (argc == 9) {
+	if (argc >= 9 && strcmp(argv[8], "-") != 0) {
 		len = strlen(argv[8]) + 1;
 		tag = pk_add(sizeof(*tag) + len);
 		tag->sadb_x_tag_len = (sizeof(*tag) + ((len + 7) & ~7)) / 8;
@@ -7165,7 +7199,8 @@ usage(void)
 {
 	fprintf(stderr, "usage: difftest syscalls [section] | syscalls pauth move | stat path ... | dirents dir |"
 	    " truncate path len | utimes path sec |\n"
-	    "    pfkey-sa src dst spi replay authfile enckeyfile [tag]\n");
+	    "    pfkey-sa src dst spi replay authfile enckeyfile"
+	    " [tag|- [aalg ealg flags]]\n");
 	exit(2);
 }
 
