@@ -172,8 +172,8 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 | `sys/kern/subr_prf.c` | `sys/bsd/kern/subr_prf.rs` |
 | `sys/sys/proc.h` (`struct proc`) | `sys/bsd/sys/proc.rs` (`pub struct Proc`) |
 | `sys/kern/kern_fork.c` (`fork1()`) | `sys/bsd/kern/kern_fork.rs` (`impl Proc { pub fn fork1 }` or `pub fn fork1`) |
-| `sys/arch/amd64/amd64/pmap.c` | `sys/bsd/arch/amd64/amd64/pmap.rs` |
-| `sys/arch/amd64/include/pte.h` | `sys/bsd/arch/amd64/include/pte.rs` |
+| `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |
+| `sys/arch/amd64/include/pte.h` | `sys/frozen/arch/amd64/include/pte.rs` |
 | `sys/lib/libkern/strlcpy.c` | `sys/lib/libkern/strlcpy.rs` |
 | `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/bsd/net/if_.rs`, `sys/bsd/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
 | `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/bsd/stand/` (the kernel's own entry from them: `bootarg.rs`). Limine, the stand-in used until M14, was removed (decision 57) |

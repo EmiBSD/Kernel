@@ -19,65 +19,26 @@
 /* <CODE> */
 //! The PCI bus: OpenBSD `sys/dev/pci/`.
 //!
-//! `pcireg`, `pcivar`, `ppbreg` and `pcidevs` are the headers (`pcireg`, `ppbreg` and
-//! `pcidevs` are the kernel's since N7.5a, re-exported here under their old paths); `pci` the bus driver
-//! (`pci* at mainbus0`), `pci_map` the BAR decoding and mapping, `pci_subr` the attach-line
-//! descriptions and `pci_quirks` the multi/mono-function quirk table (both the kernel's since
-//! N7.5a, re-exported here); the virtio transport (`virtio* at pci?`, with its registers) is
-//! the kernel's since N7.3d (`kernel::dev::pci::virtio_pci`), the AHCI SATA front-end (`ahci* at
-//! pci?`) since N7.7b (`kernel::dev::pci::ahci_pci`), `siop_pci` (with `siop_pci_common`) the Symbios SCSI front-end (`siop* at
-//! pci?`) (M13); `auich` the Intel ICH AC'97 audio controller (`auich* at pci?`, M12; the HD Audio
-//! controller, azalia(4), is the kernel's since N7.12c); `puc` (with `pucvar`
-//! and `pucdata`) the "universal" communication card driver (`puc* at pci?`, M13); VMware's
-//! VMXNET3 NIC (`vmx* at pci?`) is the kernel's since N7.8c, and re(4)'s front (`re* at
-//! pci?`) since N7.8a; `ichiic` (with `ichreg`) and `piixpm` (with
-//! `piixreg`) the ICH and PIIX4 SMBus controllers (`ichiic* at pci?`, `piixpm* at pci?`, M16e);
-//! the USB controllers' front-ends are the kernel's (xHCI's since the N7.10a flip, EHCI's,
-//! OHCI's and UHCI's since N7.10a.e/o/u), and so is mpi(4)'s since N7.7c; `vmwpvs` VMware's paravirtual SCSI
-//! adapter (`vmwpvs* at pci?`, M16a); the SD Host Controller front-end (`sdhc* at pci?`) is
-//! the kernel's since N7.7d; `pciide` the PCI IDE controllers (`pciide* at pci?`, M16a), with
-//! `pciidereg`, `pciidevar`, the chip headers `pciide_*_reg` and the Cypress 82C693 glue
-//! (`cy82c693`, `cy82c693reg`, `cy82c693var`). The machine side
-//! (configuration access, tags, interrupts) is `machine::pci_machdep` (amd64's).
-//!
-//! Decision 51 (U1 = B) and N7.5's U90: the drivers that name the PCI API and that only
-//! amd64's GENERIC configures (auich, eap, ichiic, if_dc_pci, if_fxp_pci, if_ne_pci, if_pcn,
-//! pciide with cy82c693 and the chip headers that call into it, piixpm, puc with pucvar and
-//! pucdata, siop_pci, vmwpvs, vga_pci) are built for `machine_x86` only: arm64 configures
-//! none of them, and pci's move into the kernel (N7.5) then kept a legacy edge for the 13
-//! arm64 front ends alone, until they were all the kernel's: the edge (`pci_native`, `pcivar`
-//! and the `pci`/`pci_map` aliases) went at N7.14a. They come back with amd64 at N10,
-//! homologated against the kernel's `PciArgs`.
+//! What is left of it in `bsd`: the register headers only amd64's drivers name (`cy82c693reg`,
+//! `cy82c693var`, `eapreg`, `ichreg`, `piixreg`, `pciidereg` and the chip headers
+//! `pciide_*_reg`), and the old paths of the kernel's `pcireg`, `ppbreg`, `pcidevs`, `pci_subr`
+//! and `pci_quirks`. The bus, its virtio transport and every front end arm64 configures are the
+//! kernel's (`kernel::dev::pci`, N7). The drivers only amd64's GENERIC configures (decision 51:
+//! auich, eap, ichiic, if_dc_pci, if_fxp_pci, if_ne_pci, if_pcn, pciide with cy82c693 and the
+//! chip headers that call into it, piixpm, puc, siop_pci, vmwpvs, vga_pci) are frozen until N10
+//! in `sys/frozen/dev/pci/`, in no crate (N9.0.4).
 
-#[cfg(machine_x86)]
-pub mod auich;
-#[cfg(machine_x86)]
-pub mod cy82c693;
 #[forbid(unsafe_code)]
 pub mod cy82c693reg;
 #[forbid(unsafe_code)]
 pub mod cy82c693var;
-#[cfg(machine_x86)]
-pub mod eap;
 #[forbid(unsafe_code)]
 pub mod eapreg;
-#[cfg(machine_x86)]
-pub mod ichiic;
 #[forbid(unsafe_code)]
 pub mod ichreg;
-#[cfg(machine_x86)]
-pub mod if_dc_pci;
-#[cfg(machine_x86)]
-pub mod if_fxp_pci;
-#[cfg(machine_x86)]
-pub mod if_ne_pci;
-#[cfg(machine_x86)]
-pub mod if_pcn;
 pub use kernel::dev::pci::pci_quirks; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pci_subr; // moved into the kernel (N7.5a)
 pub use kernel::dev::pci::pcidevs; // moved into the kernel (N7.5a)
-#[cfg(machine_x86)]
-pub mod pciide;
 #[forbid(unsafe_code)]
 pub mod pciide_acard_reg;
 #[forbid(unsafe_code)]
@@ -102,45 +63,16 @@ pub mod pciide_jmicron_reg;
 pub mod pciide_natsemi_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_nforce_reg;
-#[cfg(machine_x86)]
-#[forbid(unsafe_code)]
-pub mod pciide_pdc202xx_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_piix_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_rdc_reg;
-#[cfg(machine_x86)]
-pub mod pciide_sii3112_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_sis_reg;
-#[cfg(machine_x86)]
-#[forbid(unsafe_code)]
-pub mod pciide_svwsata_reg;
 #[forbid(unsafe_code)]
 pub mod pciidereg;
-#[cfg(machine_x86)]
-pub mod pciidevar;
 pub use kernel::dev::pci::pcireg; // moved into the kernel (N7.5a)
-#[cfg(machine_x86)]
-pub mod piixpm;
 #[forbid(unsafe_code)]
 pub mod piixreg;
 pub use kernel::dev::pci::ppbreg; // moved into the kernel (N7.5a)
-#[cfg(machine_x86)]
-pub mod puc;
-#[cfg(machine_x86)]
-#[forbid(unsafe_code)]
-pub mod pucdata;
-#[cfg(machine_x86)]
-pub mod pucvar;
-#[cfg(machine_x86)]
-pub mod siop_pci;
-#[cfg(machine_x86)]
-pub mod siop_pci_common;
-#[cfg(machine_x86)]
-pub mod vga_pci;
-#[cfg(machine_x86)]
-pub mod vga_pcivar;
-#[cfg(machine_x86)]
-pub mod vmwpvs;
 /* </CODE> */

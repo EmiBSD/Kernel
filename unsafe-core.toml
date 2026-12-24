@@ -30,7 +30,8 @@ paths = [
     # item exports the symbol hal's assembly calls, #[unsafe(no_mangle)], its only `unsafe`.
     "sys/entry/arch/arm64/trap.rs",
     # Hardware: MMIO, page tables, traps, context switch, copyin/copyout, atomics.
-    "sys/bsd/arch/amd64/**",
+    "sys/frozen/arch/amd64/**",
+    "sys/frozen/machine/**",
     "sys/bsd/arch/arm64/**",
     "sys/bsd/machine/**",
     # Boot: the boot loaders, a separate binary that runs before the kernel, and the kernel

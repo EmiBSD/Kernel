@@ -19,18 +19,8 @@
 /* <CODE> */
 //! Paravirtual devices: OpenBSD `sys/dev/pv/`.
 //!
-//! The virtio core, its headers and both transports are the kernel's since N7.3d
-//! (`kernel::dev::pv::virtio`, `virtioreg`, `kernel::dev::pci::virtio_pci`,
-//! `kernel::dev::fdt::virtio_mmio`); the block driver, `vioblk(4)`, and the SCSI host adapter driver, `vioscsi(4)`, are the
-//! kernel's since N7.4c (`kernel::dev::pv::vioblk`, `vioscsi`, with their registers; the
-//! entropy source, `viornd(4)`, and the memory balloon,
-//! `viomb(4)`, are the kernel's since N7.3a: `kernel::dev::pv::viornd`, `viomb`; the network driver, `vio(4)`, since N7.3b: `kernel::dev::pv::if_vio`; the GPU frame buffer, `viogpu(4)`, since N7.9a/c);
-//! `viocon` the console, `viocon(4)`, configured only with the cargo feature `viocon` (amd64
-//! GENERIC's commented-out line) and built for `machine_x86` only since N7.3d (decision 51,
-//! U1 = B: it is a client of the legacy virtio core, which went with bsd's transports; it
-//! comes back with amd64 at N10). The legacy DMA edge, `virtio_native` until N7.3d and
-//! `dev/bus_dma_native.rs` after it, went with N7.11c: every tag is the kernel's.
+//! Nothing of it is left here. The virtio core, its transports and every driver arm64
+//! configures are the kernel's (`kernel::dev::pv`, N7.3 and N7.4); viocon(4), amd64's
+//! commented-out line, is frozen until N10 in `sys/frozen/dev/pv/`, in no crate (N9.0.4).
 
-#[cfg(machine_x86)]
-pub mod viocon;
 /* </CODE> */

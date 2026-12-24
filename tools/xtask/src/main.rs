@@ -649,12 +649,17 @@ const BOOT_HOMES: [(&str, &str); 3] = [
     ("sys/boot/loader/", "sys/stand/boot/"),
 ];
 
+/// The frozen tree (N9.0.4, decisions 44 and 74): LZ's `sys/<x>` as `sys/frozen/<x>`, the files only
+/// amd64 or ntfs uses. They are in no crate and not compiled; N10 redesigns them.
+pub(crate) const FROZEN_DIR: &str = "sys/frozen/";
+
 /// The files of `sys/boot/amd64/` that LZ keeps in `sys/arch/amd64/stand/libsa/` (the rest of
 /// `sys/boot/<arch>/` is LZ's `stand/efiboot/`).
 const AMD64_LIBSA: [&str; 3] = ["disk.rs", "libsa.rs", "mdrandom.rs"];
 
 /// A native path as LZ's tree lays it out (LZ's `sys/` is one flat tree): `sys/bsd/<x>`, the
-/// legacy package `bsd`, is LZ's `sys/<x>`; `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
+/// legacy package `bsd`, is LZ's `sys/<x>`, and so is `sys/frozen/<x>`, amd64's and ntfs's files in no
+/// crate until N10 (N9.0.4); `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
 /// `sys/lib/libsa/`, `sys/stand/efi/` and `sys/stand/boot/`; `sys/boot/<arch>/<x>` is LZ's
 /// `sys/arch/<arch>/stand/efiboot/<x>`, except amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`,
 /// which are LZ's `sys/arch/amd64/stand/libsa/`. Every other path is returned as it is. Each rule replaces a
@@ -662,8 +667,10 @@ const AMD64_LIBSA: [&str; 3] = ["disk.rs", "libsa.rs", "mdrandom.rs"];
 /// The tools that name a file by LZ's layout (the lineage's homes, the unsafe report's rows and
 /// crates, the structure that is not ported) read a native path through it.
 pub(crate) fn lz_flat(rel: &str) -> String {
-    if let Some(rest) = rel.strip_prefix("sys/bsd/") {
-        return format!("sys/{rest}");
+    for tree in ["sys/bsd/", FROZEN_DIR] {
+        if let Some(rest) = rel.strip_prefix(tree) {
+            return format!("sys/{rest}");
+        }
     }
     for (native, lz) in BOOT_HOMES {
         if let Some(rest) = rel.strip_prefix(native) {
@@ -789,6 +796,11 @@ mod tests {
                 "sys/bsd/arch/arm64/arm64/machdep.rs",
                 "sys/arch/arm64/arm64/machdep.rs",
             ),
+            (
+                "sys/frozen/arch/amd64/amd64/machdep.rs",
+                "sys/arch/amd64/amd64/machdep.rs",
+            ),
+            ("sys/frozen/ntfs/ntfs_subr.rs", "sys/ntfs/ntfs_subr.rs"),
             ("sys/boot/libsa/open.rs", "sys/lib/libsa/open.rs"),
             ("sys/boot/efi/lib.rs", "sys/stand/efi/lib.rs"),
             ("sys/boot/loader/cmd.rs", "sys/stand/boot/cmd.rs"),

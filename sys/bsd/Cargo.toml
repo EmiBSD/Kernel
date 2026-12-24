@@ -46,7 +46,7 @@ harness = false
 
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
-default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
+default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
 alloc = []        # enables `extern crate alloc` and the GlobalAlloc over malloc(9)
 boot_config = ["alloc", "kernel/boot_config"] # OpenBSD `option BOOT_CONFIG` -> `boot -c`, the UKC> prompt (kernel::dev::userconf, over machine::autoconf's tables); default (both GENERICs have it)
 diagnostic = ["hal/diagnostic", "kernel/diagnostic", "crypto/diagnostic"]   # OpenBSD `option DIAGNOSTIC` -> kassert! active (and hal's, the kernel crate's and the crypto primitives')
@@ -66,7 +66,6 @@ udf = ["kernel/udf"] # OpenBSD `option UDF`     -> the UDF file system: the kern
 nfsclient = ["kernel/nfsclient"]    # OpenBSD `option NFSCLIENT` -> the NFS client (the kernel's fs::nfs since N6.7a), in vfsconflist[], and the reverse ARP client (the kernel's netinet::if_ether since N6.4b, whose feature this forwards); default (GENERIC)
 nfsserver = ["kernel/nfsserver"]    # OpenBSD `option NFSSERVER` -> the NFS server (the kernel's fs::nfs since N6.7b, nfssvc(2)) and file system exports; default (GENERIC)
 ext2fs = ["ffs", "kernel/ext2fs"]  # OpenBSD `option EXT2FS`  -> the second extended file system: the kernel's fs::ufs::ext2fs since N5.6c3 (vfsconflist's "ext2fs", dk_mountroot), on the ufs layer `ffs` compiles
-ntfs = []         # OpenBSD `option NTFS`    -> the read-only NTFS file system (sys/ntfs); built where the arch's GENERIC has it (amd64; build.rs emits cfg option_ntfs)
 fuse = ["kernel/fuse"] # OpenBSD `option FUSE`    -> FUSE and /dev/fuse0: the kernel's fs::fuse (N5.9f2; vfsconflist[] and arm64's cdevsw[92]/pdevinit name it)
 syscall_debug = [] # OpenBSD `option SYSCALL_DEBUG` -> scdebug_call/scdebug_ret print system calls
 qemu = ["kernel/qemu"] # QEMU-only exits (isa-debug-exit; semihosting, hal's since N7.boot9, which this forwards through the kernel's) and shortcuts

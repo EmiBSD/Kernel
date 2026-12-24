@@ -19,24 +19,15 @@
 /* <CODE> */
 //! Device drivers: OpenBSD `sys/dev/`.
 //!
-//! Only drivers for hardware QEMU exposes are ported; others are `skipped: deferred-driver`.
-//! `cons` is the console framework, `ic/` the chip drivers (`com(4)`, `pluart(4)`), `isa/` the
-//! ISA bus definitions amd64 still needs.
-//! `i2c/` is the I2C bus (`iic(4)`, M16e).
-//! `consfile` is the console-as-a-file stand-in until `/dev/console` exists (not OpenBSD
-//! code, `ports.toml` `[[extra]]`).
-//! ISA bus definitions amd64 still needs, `pci/` the PCI bus, `puc/` the port drivers of
-//! `puc(4)` (`com_puc`), `pv/` the paravirtual devices (`virtio(4)`); the raster operations
-//! frame buffers draw text with and their fonts are the kernel's since N7.9a/c
-//! (`kernel::dev::rasops`, `kernel::dev::wsfont`).
-//! `ata/` (wd(4) and the IDE side of `sys/dev/ata/`) is built for `machine_x86` only since
-//! N7.7h: no arm64 row attaches wdc(4), arm64's device switch writes wd's slots in the C's
-//! `NWD` 0 form, and wdc's pool stood on `bsd`'s SCSI edge, which went with its last arm64
-//! user; N10 writes them native.
+//! What is left of them in `bsd`: `cons` (the console's device switch row), `consfile` (the
+//! console-as-a-file stand-in, not OpenBSD code, an `[[extra]]`), `ic/` (com(4), lpt(4)), `i2c/`
+//! (iic(4), M16e), `gpio/`, `midi`, `rd`, `rnd`, the names of `cfdata[]` (`cfdrivers`, `ipmi`)
+//! and register headers. Every other driver arm64 configures is the kernel's (`kernel::dev`);
+//! the drivers only amd64 configures (`ata/`, `isa/`, `pckbc/`, `puc/` and files of `acpi/`,
+//! `ic/`, `mii/`, `pci/`, `pv/`) are frozen until N10 in `sys/frozen/dev/`, in no crate
+//! (N9.0.4).
 
 pub mod acpi;
-#[cfg(machine_x86)]
-pub mod ata;
 #[forbid(unsafe_code)]
 pub mod cfdrivers;
 #[forbid(unsafe_code)]
@@ -48,18 +39,12 @@ pub mod gpio;
 pub mod i2c;
 pub mod ic;
 pub mod ipmi;
-#[cfg(machine_x86)]
-pub mod isa;
 pub mod microcode;
 pub mod midi;
 pub mod midi_if;
 pub mod midivar;
 pub mod mii;
 pub mod pci;
-#[cfg(machine_x86)]
-pub mod pckbc;
-#[cfg(machine_x86)] // com_puc: puc(4) is amd64's only (decision 51, N7.5 U90)
-pub mod puc;
 pub mod pv;
 pub mod rd;
 #[forbid(unsafe_code)]

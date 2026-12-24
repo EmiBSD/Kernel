@@ -55,8 +55,6 @@ pub mod machine;
 pub mod net;
 pub mod netinet;
 pub mod netinet6;
-#[cfg(option_ntfs)]
-pub mod ntfs;
 pub mod sys;
 #[cfg(feature = "ffs")]
 pub mod ufs;

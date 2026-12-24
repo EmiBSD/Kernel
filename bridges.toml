@@ -183,7 +183,7 @@ paid_by = "N10"
 # kernel's, kernel::base::boot, which reboot calls directly on the arm64 target, where neither
 # the trait nor an implementer is compiled: BsdMachineBoot and its registration are under
 # sys/bsd/build.rs's bsd_machine_boot, amd64 and the host); amd64's boot()
-# (sys/bsd/arch/amd64/amd64/machdep.rs) and the host's double keep it until N10.
+# (sys/frozen/arch/amd64/amd64/machdep.rs) and the host's double keep it until N10.
 # kernel::base::reboot::MachineBoot
 [[bridge]]
 trait = "MachineBoot"
