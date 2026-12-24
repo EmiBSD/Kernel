@@ -106,6 +106,9 @@
 //!   What passes and is still more than `malloc(9)` can give is `ENOMEM`.
 //! - A `ffs_reload` of a changed geometry (`fs_ncg`, `fs_cssize`, `fs_fsize`, the presence of
 //!   the cluster summary) is `EINVAL`, where the C overruns its arrays.
+//! - `ffs_unmount` of a file system whose device is gone (`MNT_DOOMED`) goes on after the
+//!   super-block could not be written: the C returns there, and dounmount frees the mount
+//!   with everything it held still attached (docs/OPENBSD_BUGS.md, row 1072).
 //! - `ffs_mountfs`'s super-block search takes a buffer shorter than a super-block (a memory
 //!   file system that ends inside the slot it reads, `mfs_doio`'s clamp) for no super-block
 //!   and tries the next slot, where the C reads `struct fs` past `b_bcount`, out of whatever
@@ -165,8 +168,8 @@ use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Daddr, Dev, Ino, Mode, Off, Uid, major};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::fs::mount::{
-    Fid, MNAMELEN, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_QUOTA, MNT_RDONLY, MNT_RELOAD, MNT_UPDATE,
-    MNT_WAIT, MNT_WANTRDWR, Statfs, UfsArgs,
+    Fid, MNAMELEN, MNT_DOOMED, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_QUOTA, MNT_RDONLY, MNT_RELOAD,
+    MNT_UPDATE, MNT_WAIT, MNT_WANTRDWR, Statfs, UfsArgs,
 };
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
@@ -1190,9 +1193,11 @@ pub fn ffs_unmount<G: ProcGlue>(
     if fs.fs_ronly() == 0 {
         fs.set_fs_clean(i8::from(fs.fs_flags() & FS_UNCLEAN == 0));
         let error = ffs_sbupdate(&ump, MNT_WAIT);
-        // ignore write errors if mounted RW on read-only device
+        // ignore write errors if mounted RW on read-only device, and those of a device that is
+        // gone (row 1072): dounmount() frees the mount whatever this answers.
         if let Err(e) = error
             && e != Errno::EROFS
+            && mntflags & MNT_DOOMED == 0
         {
             fs.set_fs_clean(0);
             return Err(e);
@@ -1853,8 +1858,8 @@ mod tests {
         Din, FFS1_4M, FFS2_4M, Image, Params, check, super_block,
     };
     use crate::fs::ufs::ffs::testffs::{
-        attach, devvp, disk, mount, mount_root, new_file, pattern, root, set_disk, setup,
-        unmount_root,
+        attach, devvp, disk, fail_block, mount, mount_root, new_file, pattern, root, set_disk,
+        setup, unmount_root,
     };
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::ufs::ufs::ufsmount::M_UFSMNT;
@@ -2033,6 +2038,26 @@ mod tests {
                 f(&mut bad);
                 assert!(!ffs_validate(&bad), "{what}");
             }
+        }
+    }
+
+    #[test]
+    fn the_unmount_of_a_device_that_is_gone_ends() {
+        // docs/OPENBSD_BUGS.md, 1072.
+        for &params in FORMATS {
+            let (_g, p, mp) = setup(Image::new(params).finish());
+            let sb = sbloc(params.ufs2) as Daddr / DEV_BSIZE;
+            fail_block(Some(sb));
+            assert_eq!(
+                ffs_unmount(mp, MNT_FORCE, p),
+                Err(Errno::EIO),
+                "the administrator's stays mounted, as in the C"
+            );
+            assert!(mp.has_node());
+            ffs_unmount(mp, MNT_FORCE | MNT_DOOMED, p).unwrap();
+            assert!(!mp.has_node(), "nothing left for the next mount");
+            assert!(devvp().specmountpoint().is_none());
+            fail_block(None);
         }
     }
 
