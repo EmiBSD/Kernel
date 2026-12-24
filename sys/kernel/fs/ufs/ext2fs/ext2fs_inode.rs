@@ -327,6 +327,8 @@ pub fn ext2fs_truncate<G: ProcGlue>(
     flags: i32,
     cred: Cred<'_>,
 ) -> Result<(), Errno> {
+    #[cfg(test)]
+    crate::fs::ufs::ffs::testffs::truncate_fails()?;
     let ovp = oip.itov();
     let d = oip.i_e2din();
 

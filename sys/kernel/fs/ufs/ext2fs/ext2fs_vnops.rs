@@ -84,7 +84,8 @@
 //!   finding a plain file's old name is no error, as the C's ignored result gives. The
 //!   references are balanced on every return; the C's are not when a lookup fails. The new
 //!   parent's link count is taken back when its write fails, as `ufs_rename` does and the C
-//!   here does not.
+//!   here does not. A directory that was replaced and cannot be emptied is the call's error,
+//!   with the rename done; the C forgets it (row 1069).
 //! - A directory that is moved, replaced or removed is purged from the name cache itself with the
 //!   directory that it leaves still locked, for a lookup of its `..` that waits for that one; the
 //!   C purges a removed one alone, and after it let go (docs/OPENBSD_BUGS.md, row 1060).
@@ -752,10 +753,10 @@ pub fn ext2fs_rename<G: ProcGlue>(
             return Err(e);
         }
     };
-    if let Err(e) = rename_target(&ip, fdvp, fcnp, tdvp, tvp, tcnp, newparent) {
-        return rename_out(e, fdvp, fvp, &ip);
+    match rename_target(&ip, fdvp, fcnp, tdvp, tvp, tcnp, newparent) {
+        Ok(emptied) => rename_unlink(&ip, fdvp, fvp, fcnp, newparent).and(emptied),
+        Err(e) => rename_out(e, fdvp, fvp, &ip),
     }
-    rename_unlink(&ip, fdvp, fvp, fcnp, newparent)
 }
 
 /// The flags that keep a rename from replacing `tvp` in `tdvp`: `EPERM`.
@@ -854,7 +855,8 @@ fn rename_source<G: ProcGlue>(
 /// Step 2 of [`ext2fs_rename`]: the target's name is given to `ip`, `newparent` set when `ip`
 /// is a directory that gets a new parent. `tdvp` and `tvp`, unlocked, are released on every
 /// return. `Ok`: the source's directory `fdvp` is locked, and `ip` too when it is a directory,
-/// since before the first write, for step 3; an error leaves them unlocked.
+/// since before the first write, for step 3; it holds what emptying a replaced directory
+/// answered, which ends the call once the old name is gone too. An error leaves them unlocked.
 fn rename_target<G: ProcGlue>(
     ip: &InodeRef<G>,
     fdvp: &'static Vnode<G>,
@@ -863,7 +865,7 @@ fn rename_target<G: ProcGlue>(
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
     newparent: Option<Ufsino>,
-) -> Result<(), Errno> {
+) -> Result<Result<(), Errno>, Errno> {
     let fvp = ip.itov();
     let source: &[&'static Vnode<G>] = if e2mode(ip) & IFMT == IFDIR {
         &[fdvp, fvp]
@@ -951,14 +953,15 @@ fn rename_checkpath<G: ProcGlue>(
 
 /// Step 2 of [`ext2fs_rename`] itself, `tdvp` and `tvp` locked before and after: if the target
 /// doesn't exist, link the target to the source. Otherwise, rewrite the target directory entry
-/// to reference the source inode and expunge the original entry's existence.
+/// to reference the source inode and expunge the original entry's existence. `Ok` as
+/// [`rename_target`]'s.
 fn rename_enter<G: ProcGlue>(
     ip: &InodeRef<G>,
     tdvp: &'static Vnode<G>,
     tvp: Option<&'static Vnode<G>>,
     tcnp: &mut Cn<'_, G>,
     newparent: Option<Ufsino>,
-) -> Result<(), Errno> {
+) -> Result<Result<(), Errno>, Errno> {
     let doingdirectory = e2mode(ip) & IFMT == IFDIR;
     let dp = vtoi(tdvp);
     let Some(tvp) = tvp else {
@@ -987,7 +990,7 @@ fn rename_enter<G: ProcGlue>(
             }
             return Err(e);
         }
-        return Ok(());
+        return Ok(Ok(()));
     };
 
     // The target was unlocked since its checks were made: once more.
@@ -1035,16 +1038,17 @@ fn rename_enter<G: ProcGlue>(
     // space associated with it. We disallowed renaming over top of a directory with links to
     // it above, as the remaining link would point to a directory without "." or ".." entries.
     nlink_add(&x, -1);
+    let mut emptied = Ok(());
     if doingdirectory {
         nlink_add(&x, -1);
         if x.i_e2din().i_e2fs_nlink() != 0 {
             kpanic(format_args!("rename: linked directory"));
         }
-        // The name is the source's by now, and the C's step 3 writes over this error.
-        let _ = ext2fs_truncate(&x, 0, IO_SYNC, tcnp.cn_cred);
+        // The name is the source's by now: whatever this answers, the old one goes.
+        emptied = ext2fs_truncate(&x, 0, IO_SYNC, tcnp.cn_cred);
     }
     x.set_flag(IN_CHANGE);
-    Ok(())
+    Ok(emptied)
 }
 
 /// Step 3 of [`ext2fs_rename`]: unlink the source. `fdvp`, and `fvp` when it is a directory, are
@@ -2574,6 +2578,7 @@ mod tests {
             races::check_mount_point(&w, Errno::EINVAL);
             races::check_rmdir_dotdot(&w);
             races::check_cycle(&w, races::ufs_dotdot);
+            races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
             races::check_entry_not_written(&w, 0, testffs::fail_block);
             w.end();
             unmount_root(p, mp);
