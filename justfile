@@ -3351,7 +3351,10 @@ abi_steps := "--expect 'abi: 331 syscalls, 193 native' " + \
 # rows 1004, 1028 and 1050), any of which hung its processes for ever.
 # Then a boot of its own with 256 MB for its `memhog` mode, which fills the memory with pages of
 # files, 340 MB of clean ones and then more dirty ones than are left free, and has the page daemon
-# take them back (rows 1081 to 1083): before it the kernel hung there or panicked.
+# take them back (rows 1081 to 1083): before it the kernel hung there or panicked. That boot then
+# runs its `full` mode, on the root's file system with no room left: msync(2) must say what it
+# cannot write and lose nothing (row 1065), and a process that writes to more pages of a sparse
+# file than there is memory for must get a SIGBUS while the machine goes on (row 1086).
 smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }
@@ -3379,7 +3382,10 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
 memhog_steps := "--reject 'panic:' --reject 'mmapstress: FAILED' --reject 'deadlock detected' " + \
     "--send-after 'RETURN for sh:' --send '\\n' " + \
     "--send-after '# ' --send 'mount -uw / && time mmapstress memhog /root && ls /root/ && echo memhog-$((40+2))\\n' " + \
-    "--expect 'mmapstress: memhog read' --expect 'mmapstress: memhog ok' --expect 'memhog-42'"
+    "--send-after 'memhog-42' --send 'time mmapstress full /root && ls /root/ && echo full-$((40+2))\\n' " + \
+    "--expect 'mmapstress: memhog read' --expect 'mmapstress: memhog ok' --expect 'memhog-42' " + \
+    "--expect 'mmapstress: full msync ok' --expect 'mmapstress: full SIGBUS after' " + \
+    "--expect 'mmapstress: full ok' --expect 'full-42'"
 
 # The hardening slice between N8 and N9: rename(2) against other processes' calls on the same
 # names (`tools/renamerace`, docs/OPENBSD_BUGS.md rows 1016, 1017, 1019, 1032 and 1059), three

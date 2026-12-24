@@ -179,6 +179,9 @@
 //!   may not persist, [`uvm_vnp_terminate`]) is a page that cannot be written dropped, with the
 //!   C's message: nobody is left who could ask for it, and an unmount ends whatever the disk
 //!   answers.
+//! - The page daemon may drop a page that could not be written, when there are too many of
+//!   them (`vm::pdaemon`; row 1086); who has the file mapped is told by a `SIGBUS` or an `EIO`
+//!   ([`uvn_give_up`]). The C keeps them until the machine has no memory left.
 //! - A write that fails while the machine is going down answers so. The C's sleeps for ever
 //!   ("uvndead"), so that no process sees an error of a disk that is gone; but the thread that
 //!   writes then is the one that syncs the disks to reboot (uvm_vnode.c:1278-1284; row 1091). A
@@ -294,6 +297,10 @@ pub const UVM_VNODE_IOSYNCWANTED: i32 = 0x100;
 /// `UVM_VNODE_WRITEABLE`: uvn has pages that are writeable.
 pub const UVM_VNODE_WRITEABLE: i32 = 0x200;
 
+/// Not the C's: changes to the file made in memory were dropped, there being no way to write
+/// them and no memory to keep them ([`uvn_give_up`]); until the last mapping goes.
+const UVM_VNODE_LOST: i32 = 0x400;
+
 /// `UVM_VNODE_BLOCKED`: any condition that should new processes from touching the vnode
 /// \[set WANTED and sleep to wait for it to clear\].
 pub const UVM_VNODE_BLOCKED: i32 = UVM_VNODE_DYING | UVM_VNODE_RELKILL;
@@ -313,7 +320,7 @@ const VM_PAGER_VNBUSY: i32 = 100;
 
 /// Not the C's: a put that failed for a reason of its own pages' (no room for their blocks on
 /// the file system, or in a quota or a limit), which says nothing of other pages.
-const VM_PAGER_NOSPC: i32 = 101;
+pub(super) const VM_PAGER_NOSPC: i32 = 101;
 
 /// Not the C's, and never seen out of this file: the caller of the put has the vnode locked,
 /// and referenced ([`VnodeHold`]).
@@ -465,6 +472,8 @@ static UVN_WLIST: List<UvnWlist> = List::new();
 static UVN_SYNC: Rwlocked<List<UvnSyncq>> = Rwlocked::new("uvnsync", List::new());
 /// `lasttime` of `uvn_flush`'s pageout error message (see the module's deviations).
 static FLUSH_LASTTIME: Mutexed<(i64, i64)> = Mutexed::new(IPL_HIGH, (0, 0));
+/// The same for [`uvn_give_up`]'s.
+static GIVEUP_LASTTIME: Mutexed<(i64, i64)> = Mutexed::new(IPL_HIGH, (0, 0));
 
 /// A vnode as the pager needs it (`struct vnode`): implemented by the kernel's vnode
 /// (`kernel::fs::vnode::Vnode<G>`, since N5.2; `bsd`'s before), passed as `&'static dyn
@@ -656,6 +665,8 @@ pub fn uvn_detach(uvn: &'static Uvn) {
         // still more refs
         return;
     }
+    // nobody is left to be told; who maps the file next has it as it is
+    uvn.clear_flags(UVM_VNODE_LOST);
 
     kernel_lock();
     // get other pointers ...
@@ -1128,7 +1139,8 @@ pub fn uvn_flush(
         uvn.clear_flags(UVM_VNODE_IOSYNC | UVM_VNODE_IOSYNCWANTED);
     }
 
-    retval
+    // what the page daemon had to give up is in no file
+    retval && (flags & PGO_CLEANIT == 0 || uvn.flags() & UVM_VNODE_LOST == 0)
 }
 
 /// uvn_cluster
@@ -1208,8 +1220,46 @@ impl VnodeHold {
 
 /// Whether a put's answer is that its pages could not be written (not that somebody was in the
 /// way, nor that they are past the end of the file, where there is nothing to write).
-fn put_failed(result: i32) -> bool {
+pub(super) fn put_failed(result: i32) -> bool {
     matches!(result, VM_PAGER_ERROR | VM_PAGER_NOSPC)
+}
+
+/// Not the C's: frees `pages` of `uvn`, dirty and not busy, which could not be written, and
+/// with them what was stored in them. For the page daemon, when such pages take more memory
+/// than there is to spare (`vm::pdaemon`, row 1086 of docs/OPENBSD_BUGS.md); the pages freed.
+///
+/// Who has the file mapped hears of it: the file is not what they left there, so from now on,
+/// until the last mapping goes, a page that is not in memory cannot be had (the fault's `EIO`,
+/// a process's `SIGBUS`), and msync(2) answers `EIO`.
+pub(super) fn uvn_give_up(
+    uvn: &Uvn,
+    w: &WriteWitness<'_>,
+    pages: impl Iterator<Item = &'static VmPage>,
+) -> i64 {
+    uvn.obj.check_witness(w.lock_id(), "uvn_give_up");
+    let mut freed = 0;
+    for pg in pages {
+        kassert!(pg.flags() & (PG_BUSY | PG_CLEAN) == 0);
+        if pg.is_held() {
+            continue; // wired meanwhile, or a transfer's: it stays, dirty
+        }
+        hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
+        uvm_pagefree(pg, Owner::Object(&uvn.obj));
+        freed += 1;
+    }
+    if freed == 0 {
+        return 0;
+    }
+    if uvn.obj.refs() != 0 {
+        uvn.or_flags(UVM_VNODE_LOST);
+    }
+    if ratecheck(&GIVEUP_LASTTIME, (5, 0)) {
+        printf(format_args!(
+            "pagedaemon: obj={:p}: no room for its pages in the file, nor in memory; changes lost\n",
+            ptr::from_ref(&uvn.obj)
+        ));
+    }
+    freed
 }
 
 /// uvn_put: flush page data to backing store.
@@ -1247,6 +1297,14 @@ pub fn uvn_put(
     }
 
     let retval = uvn_io(uvn, w, &pps[..npages as usize], flags, UioRw::Write);
+
+    // what is known of the pages now. of a cluster without room for some page nothing is, until
+    // each has been tried.
+    if put_failed(retval) && (npages == 1 || retval == VM_PAGER_ERROR) {
+        for &slot in &pps[..npages as usize] {
+            slot_page(slot, "uvn_put").writeback_failed();
+        }
+    }
 
     if !referenced {
         uvn.vnode.vrele();
@@ -1382,6 +1440,11 @@ pub fn uvn_get_sync(
             // top of "pps" while loop
             // look for a current page
             let Some(ptmp) = uvm_pagelookup(uobj, off) else {
+                // the file may not have what was stored there (`uvn_give_up`)
+                if uvn.flags() & UVM_VNODE_LOST != 0 {
+                    return VM_PAGER_ERROR;
+                }
+
                 // nope? allocate one now (if we can)
                 let Some(ptmp) = uvm_pagealloc(owner, off, 0) else {
                     // out of RAM?

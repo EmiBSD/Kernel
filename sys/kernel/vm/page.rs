@@ -212,7 +212,9 @@
 //!   with the table.
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem};
+use core::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem,
+};
 
 use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::cpu::intr::IPL_VM;
@@ -267,6 +269,9 @@ pub const PG_DEV: u32 = 0x0000_0200;
 /// A transfer may write to the page, or has since the page's last writeback began: that
 /// writeback leaves it dirty ([`VmPage::pin`]). Not in the C.
 pub const PG_DEVWRITE: u32 = 0x0000_0400;
+/// Not the C's: the page is dirty and could not be written back when that was last tried
+/// ([`unwritten_pages`]).
+pub const PG_UNWRITTEN: u32 = 0x0000_0800;
 /// Mask of the object flags.
 pub const PG_MASK: u32 = 0x0000_ffff;
 
@@ -456,8 +461,26 @@ impl VmPage {
     /// The contents have been written back: the page is clean, unless a transfer may have
     /// written to it since [`VmPage::writeback_begins`]. Under the owner's lock.
     pub(super) fn writeback_ends(&self) {
+        self.forget_failure();
         if self.flags() & PG_DEVWRITE == 0 {
             self.set_bits(PG_CLEAN);
+        }
+    }
+
+    /// The contents could not be written back: the page is dirty, and its memory cannot be had
+    /// until it is written or its owner lets go of it. Under the owner's lock.
+    pub(super) fn writeback_failed(&self) {
+        if self.flags() & PG_UNWRITTEN == 0 {
+            self.set_bits(PG_UNWRITTEN);
+            UNWRITTEN.fetch_add(1, Mem::Relaxed);
+        }
+    }
+
+    /// The page is written, or its contents are nobody's any more.
+    fn forget_failure(&self) {
+        if self.flags() & PG_UNWRITTEN != 0 {
+            self.clear_bits(PG_UNWRITTEN);
+            UNWRITTEN.fetch_sub(1, Mem::Relaxed);
         }
     }
 
@@ -887,6 +910,8 @@ static TABLE: Link<PageTable> = Link::new();
 static PAGEQ: Mutexed<PageQueues> = Mutexed::new(IPL_VM, PageQueues::new());
 /// `uvm.page_init_done`.
 static PAGE_INIT_DONE: AtomicBool = AtomicBool::new(false);
+/// How many pages are `PG_UNWRITTEN`.
+static UNWRITTEN: AtomicI32 = AtomicI32::new(0);
 /// `&uvm.pagedaemon`, the page daemon's wait channel (its address).
 static PAGEDAEMON: u8 = 0;
 /// `pmap_steal_memory`'s provider, handed to `hal::vm::pmap::bootstrap` by the boot glue.
@@ -1559,6 +1584,7 @@ pub fn uvm_pageclean(pg: &VmPage, owner: Owner<'_>) {
     }
 
     // Clean page state bits.
+    pg.forget_failure();
     pg.clear_bits(
         PQ_ANON
             | PQ_AOBJ
@@ -1588,6 +1614,12 @@ pub fn uvm_pagefree(pg: &VmPage, owner: Owner<'_>) {
         pg.pins.store(0, Mem::Relaxed); // the last transfer ended in between
     }
     pmemrange::uvm_pmr_cache_put(static_of(pg));
+}
+
+/// How many pages hold what could not be written back when it was last tried: memory that
+/// nobody can have until it can be, or until its owner lets go of it.
+pub(super) fn unwritten_pages() -> i32 {
+    UNWRITTEN.load(Mem::Relaxed)
 }
 
 /// Ends a transfer's use of the frame ([`VmPage::pin`]), and frees it if its owner did
@@ -2012,6 +2044,7 @@ pub fn uvm_page_test_reset() {
         &UVMEXP.inactive,
         &UVMEXP.wired,
         &UVMEXP.percpucaches,
+        &UNWRITTEN,
     ] {
         c.store(0, Mem::Relaxed);
     }
