@@ -193,6 +193,16 @@ impl CacheItem {
 /// A list of cached items on no CPU and off the depot: the address of its first.
 pub(super) struct CacheList(usize);
 
+impl CacheList {
+    /// Takes its first item, one of `cache`'s.
+    fn pop(&mut self, cache: &PoolCache) -> Option<usize> {
+        (self.0 != 0).then(|| {
+            let next = cache.open(self.0).next;
+            core::mem::replace(&mut self.0, next)
+        })
+    }
+}
+
 /// `struct pool_cache`: one CPU's lists and counters, written by that CPU alone.
 struct CacheCpu {
     /// `pc_actv`: the list gets and puts work on, 0 for an empty one.
@@ -667,14 +677,8 @@ impl PoolCache {
     }
 
     /// The items of `list`, each off it, and the caller's, when it is returned.
-    pub(super) fn items_of(&self, list: CacheList) -> impl Iterator<Item = usize> + '_ {
-        let mut at = list.0;
-        core::iter::from_fn(move || {
-            (at != 0).then(|| {
-                let next = self.open(at).next;
-                core::mem::replace(&mut at, next)
-            })
-        })
+    pub(super) fn items_of(&self, mut list: CacheList) -> impl Iterator<Item = usize> + '_ {
+        core::iter::from_fn(move || list.pop(self))
     }
 
     /// The running CPU's two lists, which it has no more.

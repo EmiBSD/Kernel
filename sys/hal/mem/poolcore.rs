@@ -945,7 +945,7 @@ impl PoolCore {
             st.nout += 1;
             let item = st.take(&self.cfg, ph);
             drop(held);
-            self.debug_yield(flags);
+            Self::debug_yield(flags);
             return Some(item);
         }
         self.get_slow(held, flags)
@@ -966,14 +966,14 @@ impl PoolCore {
             return None;
         }
         drop(held);
-        self.debug_yield(flags);
+        Self::debug_yield(flags);
         item.or_else(|| self.wait())
     }
 
     /// `pool_get(pp, flags)` of an item the pool already holds: never grows the pool, never
     /// sleeps and counts no failure. `None` when it would have to grow, at the limit, or for a
     /// `PR_RWLOCK` pool, whose lock may sleep. With the item, whether `pool_get` would yield
-    /// now: the caller does ([`PoolCore::yield_now`]) once it holds no lock.
+    /// now: the caller does (`MemHost::yield_now`) once it holds no lock.
     pub(crate) fn get_idle(&self, flags: i32) -> Option<(NonNull<u8>, bool)> {
         kassert!(flags & (PR_WAITOK | PR_NOWAIT) != 0);
         if let Some(cache) = self.cache.get()
@@ -1002,16 +1002,10 @@ impl PoolCore {
 
     /// `pool_get`'s `yield()`, with no lock held.
     #[inline]
-    fn debug_yield(&self, flags: i32) {
+    fn debug_yield(flags: i32) {
         if Self::yields(flags) {
-            self.yield_now();
+            mem_host().yield_now();
         }
-    }
-
-    /// `yield()`.
-    #[cold]
-    pub(crate) fn yield_now(&self) {
-        mem_host().yield_now();
     }
 
     /// `pool_do_get`: an item, from a new page when no page has a free one: the lock is left

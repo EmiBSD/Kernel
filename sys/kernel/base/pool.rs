@@ -296,7 +296,7 @@ fn cache_cpus(serial: u32, req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     })
     .ok_or(Errno::EIO)?;
     pool::cache_cpus(serial, &mut kpcc);
-    sysctl::rdstruct(req, hal::user::bytes_of(&*kpcc))
+    sysctl::rdstruct(req, hal::user::bytes_of(&kpcc))
 }
 
 /// `kern.pool_debug`: a change gives back every pool's empty pages.

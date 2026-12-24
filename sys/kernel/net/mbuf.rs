@@ -2881,10 +2881,9 @@ impl PageSource for MbufPages {
 
         if MBUF_MEM_ALLOC.fetch_add(pgsize, Ordering::Relaxed) + pgsize
             <= MBUF_MEM_LIMIT.load(Ordering::Relaxed)
+            && let Some(v) = MULTI.alloc(len, aligned, wait)
         {
-            if let Some(v) = MULTI.alloc(len, aligned, wait) {
-                return Some(v);
-            }
+            return Some(v);
         }
 
         // fail:

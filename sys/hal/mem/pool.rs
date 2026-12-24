@@ -33,8 +33,7 @@
 //! held by value in the typed pool's `static`, named and listed as the C's are, so `vmstat -m`
 //! and `systat pool` show it with its `wchan` as they show every pool. Off the target (host
 //! tests and benches) a `PoolBackend` that the test registers makes them instead, whose items
-//! come one by one from the host's heap; one that registers none has no pool: `init` fails
-//! with `ENOMEM`.
+//! come one by one from the host's heap; `init_native` makes a pool of `pool(9)` all the same.
 //!
 //! **Before the pool's init** every `get_shared` answers `None`, as a `pool_get` that cannot
 //! get a page does with `PR_NOWAIT`.
@@ -182,6 +181,7 @@ use crate::bridges;
 use crate::cpu::intr::IPL_VM;
 use crate::ds::link::Link;
 use crate::mem::kmbuf::{KmBuf, PageKind};
+use crate::mem::memhost::mem_host;
 use crate::mem::poolcore::PoolCore;
 use crate::mem::trust::check_block;
 use crate::sync::mutex::Mutexed;
@@ -402,6 +402,10 @@ impl RawMade {
     /// `pool_init`: a pool of items of `size` bytes aligned to `align`, its pages from
     /// `source` or the kernel's own. [`RawMade::register`] ends it, once the value is in its
     /// `static`. `None` only for a host double that refuses.
+    #[cfg_attr(
+        target_os = "none",
+        allow(clippy::unnecessary_wraps, reason = "a host's double may refuse")
+    )]
     pub(crate) fn new(
         size: usize,
         align: usize,
@@ -478,7 +482,7 @@ impl RawMade {
     /// `yield()`, for [`PoolYield`].
     fn yield_now(&self) {
         match self {
-            Self::Native(core) => core.yield_now(),
+            Self::Native(_) => mem_host().yield_now(),
             Self::Alt(raw) => raw.yield_now(),
         }
     }
@@ -2172,7 +2176,7 @@ impl<T: 'static> BoxPool<T> {
 
     /// `pr_nout`: the items out of the pool now (0 before `init`).
     pub fn nout(&self) -> u64 {
-        self.raw.get().map_or(0, |r| r.nout())
+        self.raw.get().map_or(0, RawMade::nout)
     }
 
     /// `pr_npages`: the pages the pool holds now (0 before `init`).
@@ -2215,7 +2219,7 @@ impl<T: 'static> BoxPool<T> {
     /// `pr_size` of the pool once made, as `vmstat -m` reports it (an item is exactly a
     /// `T`; an arena's slot carries its free-list link too). `None` before `init`.
     pub fn item_size(&self) -> Option<usize> {
-        self.raw.get().map(|r| r.size())
+        self.raw.get().map(RawMade::size)
     }
 
     /// `pool_sethiwat(9)`: the pool keeps at most `n` idle items (`amap_init`'s 4096 chunks).

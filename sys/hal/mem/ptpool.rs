@@ -160,12 +160,12 @@ impl<T: PtItem> PtPool<T> {
 
     /// `pr_nout`: the items lent so far (none is ever given back). 0 before `init`.
     pub fn nout(&self) -> u64 {
-        self.raw.get().map_or(0, |raw| raw.nout())
+        self.raw.get().map_or(0, RawMade::nout)
     }
 
     /// `pr_size`: what `vmstat -m` reports for an item. 0 before `init`.
     pub fn size(&self) -> usize {
-        self.raw.get().map_or(0, |raw| raw.size())
+        self.raw.get().map_or(0, RawMade::size)
     }
 }
 

@@ -2823,12 +2823,15 @@ mod tests {
     /// kernel`) it stays at 42,064. N8 (decision 72, row 1039 of docs/OPENBSD_BUGS.md): the
     /// bytes of the replies that wait (`nfsrv_queued`) and the timeout of the look at the
     /// connections (`nfsrv_timer`) grow `nfsrv` by 128: `ufs` sits at 42,520 with the feature.
+    /// N9.2: a pool holds `pool(9)` itself, as the C's `struct pool` in its `static`, not a
+    /// reference to one of `bsd`'s: 480 bytes more each, three pools before `ufs` (43,504) and
+    /// five with the feature (44,920). The UFS tables' own pools grow behind the same offset.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
         let at = if cfg!(feature = "nfsserver") {
-            42_520
+            44_920
         } else {
-            42_064
+            43_504
         };
         assert_eq!(core::mem::offset_of!(VfsTables<TestGlue>, ufs), at);
     }
