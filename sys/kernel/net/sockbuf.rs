@@ -148,9 +148,10 @@
 //!   a write may pass the share, the next one is refused, however many threads write at once.
 //! - An empty receive buffer of a user over their share keeps a little room, so that a reader
 //!   who empties theirs is sent more: with no room at all, two sockets of one user, whose data
-//!   not yet sent is counted too, would wait for each other for ever. That ends at a quarter past
-//!   the share, which only data they have received and not read takes them to. No reader or peer
-//!   is told when other sockets give the user room: a peer learns of it at its next probe.
+//!   not yet sent is counted too, would wait for each other for ever. For datagrams that ends at
+//!   a quarter past the share, and TCP takes one cluster at a time from there (`tcp_input_cut`).
+//!   No reader or peer is told when other sockets give the user room: a peer learns of it at its
+//!   next probe.
 //! - While a reader holds the first record out of the buffer for a copy with the mutex
 //!   released (`soreceive`, `somove`: [`SbGuard::take_first_record`]), the senders cannot
 //!   compress into that record's last mbuf, which the C may (`sbcompress` into a tail the
@@ -326,10 +327,10 @@ enum Out {
     },
 }
 
-/// The most a user holds for whom an empty receive buffer still keeps a little room: a quarter
-/// more than their share. What they send takes them no further than one write past the share (at
-/// most `SB_MAX`), so whoever is past this has data in receive buffers of theirs, and comes back
-/// under it by reading them.
+/// The most a user holds for whom an empty receive buffer still keeps its little room, and
+/// whose TCP takes all it offered: a quarter more than their share. Past it a datagram finds no
+/// room, and a TCP connection takes one cluster of its next data, only while its buffer is empty
+/// (`tcp_input_cut`).
 #[inline]
 fn rcv_ceiling(share: i64) -> i64 {
     share / 4 * 5
@@ -898,8 +899,7 @@ impl<G: ProcGlue> Sockbuf<G> {
                 .is_some_and(|c| c.sbmem.get() > uid_share() / 4 * 3)
     }
 
-    /// Whether its user is a quarter past their share: nothing more is taken for them until they
-    /// read ([`rcv_ceiling`]).
+    /// Whether its user is a quarter past their share ([`rcv_ceiling`]).
     pub(crate) fn past_ceiling(&self) -> bool {
         self.uid
             .as_ref()
@@ -908,10 +908,17 @@ impl<G: ProcGlue> Sockbuf<G> {
 
     /// The room a receive buffer has for data that arrives: `sbspace`, but none when its user
     /// is over their share, or `little` of it if the buffer is empty and they are not a quarter
-    /// past it. For a peer to send less or a datagram to be dropped; not for a send buffer (see
-    /// the module's deviations).
+    /// past it. For data to be taken or not; not for a send buffer (see the module's
+    /// deviations).
     pub fn rcv_space(&self, little: i64) -> i64 {
         self.lock().rcv_space(little)
+    }
+
+    /// The window a TCP connection offers from its receive buffer: [`Sockbuf::rcv_space`], but an
+    /// empty buffer keeps its `little` however much its user holds, so that the peer goes on with
+    /// a reader that reads.
+    pub(crate) fn rcv_window(&self, little: i64) -> i64 {
+        self.lock().rcv_window(little)
     }
 
     /// [`SbGuard::set_payer`], without the mutex when the buffer's own user pays and always
@@ -1064,13 +1071,15 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
 
     /// [`Sockbuf::rcv_space`] under the mutex.
     pub fn rcv_space(&self, little: i64) -> i64 {
+        self.rcv_window(if self.sb.past_ceiling() { 0 } else { little })
+    }
+
+    /// [`Sockbuf::rcv_window`] under the mutex.
+    pub(crate) fn rcv_window(&self, little: i64) -> i64 {
         let space = self.space();
-        let Some(c) = &self.sb.uid else {
-            return space;
-        };
-        if c.sbmem.get() <= uid_share() {
+        if !self.sb.over_share() {
             space
-        } else if self.sb.cc() == 0 && !self.sb.past_ceiling() {
+        } else if self.sb.cc() == 0 {
             space.min(little)
         } else {
             space.min(0)

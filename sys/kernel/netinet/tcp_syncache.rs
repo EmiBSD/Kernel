@@ -1198,7 +1198,7 @@ pub fn syn_cache_add<G: ProcGlue>(
     // Initialize some local state.
     let win = so
         .so_rcv
-        .rcv_space(tcp_rcv_little(tp.st.t_maxseg))
+        .rcv_window(tcp_rcv_little(tp.st.t_maxseg))
         .min(i64::from(TCP_MAXWIN));
 
     // `struct tcpcb tb`, zeroed on the stack: the option parser's view of the listener.

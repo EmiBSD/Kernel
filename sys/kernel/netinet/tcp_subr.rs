@@ -494,7 +494,7 @@ pub fn tcp_respond<G: ProcGlue>(
     // af on wire
     let af = match tp {
         Some(tp) => {
-            win = tp.so.so_rcv.rcv_space(tcp_rcv_little(tp.st.t_maxseg));
+            win = tp.so.so_rcv.rcv_window(tcp_rcv_little(tp.st.t_maxseg));
             // If this is called with an unconnected socket/tp/pcb (tp->pf is 0), we lose.
             tp.st.pf
         }

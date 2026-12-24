@@ -614,9 +614,11 @@ fn pump_queue(q: &Ifiqueue) {
         let mut h = [0u8; 20];
         m_copydata(&m, 0, &mut h);
         let mut off = i32::from(h[0] & 0x0f) * 4;
-        // `if_input_local`'s step for a looped packet: a checksum left to the interface is
-        // good on input.
+        // `if_input_local`'s steps for a looped packet: it names its sender's pcb no more (one
+        // unread at each end would keep both sockets for ever), and a checksum left to the
+        // interface is good on input.
         let ph = m.m_pkthdr();
+        drop(ph.pf.take_inp());
         let out = ph.csum_flags.get();
         if out & M_UDP_CSUM_OUT != 0 {
             ph.csum_flags.set(ph.csum_flags.get() | M_UDP_CSUM_IN_OK);
