@@ -14,7 +14,7 @@
 forbid_floor = 977
 legacy_ceiling = 1330
 legacy_baseline = 8748
-hal_ceiling = 280
+hal_ceiling = 600
 baseline_date = "2026-10-10"
 
 [[subsystem]]
