@@ -103,6 +103,9 @@
 //!   function, for a non-swap-backed object's cluster, never gets (there is no swap pageout,
 //!   N3.5), and its anon is not reachable from the page (`kernel::vm::page` keeps no back
 //!   pointer).
+//! - The page daemon gets its reserved segments whenever there is no other. The C gives up
+//!   first (`pager_seg_fail`) when the two segments that are always there are full and a third
+//!   cannot be made, which is when memory is short (row 1087 of docs/OPENBSD_BUGS.md).
 //! - The async pageout (`uvm_aio_biodone`, `uvm_swap_dropcluster`, `uvm_aio_aiodone`,
 //!   `uvm.aio_done`) is the swap pager's (N3.5) and not here.
 //!
@@ -379,36 +382,34 @@ pub fn uvm_pseg_get(flags: i32) -> Option<Vaddr> {
 
     'restart: loop {
         // pager_seg_restart:
-        let fail = 'search: {
-            // Find first pseg that has room.
-            for (n, pseg) in psegs.iter_mut().enumerate() {
-                if pseg.full() {
-                    continue;
-                }
+        // Find first pseg that has room.
+        for (n, pseg) in psegs.iter_mut().enumerate() {
+            if pseg.full() {
+                continue;
+            }
 
+            if pseg.start == 0 {
+                // Need initialization.
+                uvm_pseg_init(pseg);
                 if pseg.start == 0 {
-                    // Need initialization.
-                    uvm_pseg_init(pseg);
-                    if pseg.start == 0 {
-                        break 'search true;
-                    }
-                }
-
-                // Keep indexes 0,1 reserved for pagedaemon.
-                let first = if n < 2 && !use_reserve { 2 } else { 0 };
-
-                for i in first..MAX_PAGER_SEGS {
-                    if !pseg.inuse(i) {
-                        pseg.use_ |= 1 << i;
-                        return Some(Vaddr::new(pseg.start + i * MAXBSIZE));
-                    }
+                    break;
                 }
             }
-            false
-        };
 
-        // Let the pagdeamon dig into its reserve if we couldn't get a "normal" slot.
-        if !fail && curproc_is_pagedaemon() && !use_reserve {
+            // Keep indexes 0,1 reserved for pagedaemon.
+            let first = if n < 2 && !use_reserve { 2 } else { 0 };
+
+            for i in first..MAX_PAGER_SEGS {
+                if !pseg.inuse(i) {
+                    pseg.use_ |= 1 << i;
+                    return Some(Vaddr::new(pseg.start + i * MAXBSIZE));
+                }
+            }
+        }
+
+        // Let the pagdeamon dig into its reserve if we couldn't get a "normal" slot, also when
+        // it is for want of a segment that could not be made (`## Deviations`).
+        if curproc_is_pagedaemon() && !use_reserve {
             use_reserve = true;
             continue 'restart;
         }

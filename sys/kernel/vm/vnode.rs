@@ -403,6 +403,13 @@ impl Uvn {
         self.size.store(size, Ordering::Relaxed);
     }
 
+    /// The object ends at `size`, its pages past it as they are. Host tests only.
+    #[cfg(test)]
+    pub(super) fn resize_test(&self, size: Voff) {
+        let _w = self.obj.lock().write();
+        self.set_size(size);
+    }
+
     /// The wait channel of `UVM_VNODE_WANTED` (the uvn's address).
     fn chan(&self) -> *const () {
         ptr::from_ref(self).cast()

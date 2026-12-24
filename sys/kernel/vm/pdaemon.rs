@@ -83,7 +83,7 @@
 //! Upstream: sys/uvm/uvm_pdaemon.c @ 3ce1f3f79392
 //! LZ: sys/uvm/uvm_pdaemon.rs@3c62ede68802
 //!
-//! Status: `wip` (LZ's): all but the pageout of dirty pages, and what serves swap.
+//! Status: `wip` (LZ's): all but what serves swap.
 //!
 //! ## Deviations
 //! - [`uvm_wait`] does not sleep for ever: a second without one page freed anywhere, and
@@ -97,7 +97,19 @@
 //!   waits here goes on waiting, as in the C: it has to be given its page to leave the kernel.
 //! - [`uvm_wait`] returns at once while nothing can sleep (`cold`, or after a panic).
 //! - The C's DIAGNOSTIC panic "cannot sleep for memory during boot" is not made.
-//! - A dirty page the scan meets goes back to the active queue: there is no pageout yet.
+//! - The scan writes a dirty page back with `PGO_NOWAIT`: when the vnode's lock is another
+//!   thread's, or the write fails, the pages go, dirty as they were, to the active queue. The C
+//!   sleeps for that lock with the pages busy (`uvm_pager_put` to uvn_io's `vn_lock`), and who
+//!   has the lock may be waiting for one of them or for memory (row 1083); and it leaves a page
+//!   that failed at the head of the inactive queue, for the next round to write it again.
+//!   A dirty page that cannot be written at all (a full or a broken file system) is memory
+//!   that nobody gets back until its file goes, as in the C (row 1086).
+//! - The scan holds a reference to the vnode around the put and drops it with no lock held
+//!   and no page busy (row 1084).
+//! - A page of an object that is being taken down, or past the end of its file, is passed.
+//! - A scan stops writing when what it has written and freed meets its target. The C means to,
+//!   but compares with `uvmexp.paging`, which only swap's writes raise: it writes every dirty
+//!   page of the inactive queue before anybody is woken (row 1085).
 //! - Anonymous memory is never taken: there is no swap device to write it to. The C finds that
 //!   out page by page (`uvmexp.swpgonly`, `uvm_swapisfull`) and reactivates the page. Here such
 //!   a page goes straight to the end of the active queue, from either queue and with the queues'
@@ -117,24 +129,30 @@
 //! - The queues' lock is let go of every [`SCAN_BREATH`] pages, for the other CPU, which spins
 //!   for it. The C holds it for the whole of a scan that finds nothing.
 
+use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-use hal::arch::current::param::PAGE_SHIFT;
+use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::WriteWitness;
 use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, tsleep_nsec, wakeup};
 use hal::vm::pmap;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
-use sysdefs::vm::mman::PROT_NONE;
+use sysdefs::vm::mman::{PROT_NONE, PROT_READ};
 
+use super::object::ObjRef;
 use super::page::{
     Owner, PG_BUSY, PG_CLEAN, PQ_ANON, PageQueue, PageQueues, VmPage, pagedaemon_chan,
     uvm_lock_pageq, uvm_pageactivate, uvm_pagedeactivate, uvm_pagedequeue, uvm_pagefree,
     uvm_pagerequeue_active,
 };
+use super::pager::{
+    MAXBSIZE, PGO_ALLPAGES, PGO_NOWAIT, PGO_PDFREECLUST, PageSlot, VM_PAGER_OK, uvm_pager_put,
+    uvm_pseg_reserve_available,
+};
 use super::pmemrange::{uvm_lock_fpageq, uvm_pmr_cache_drain};
-use super::vnode::Uvn;
+use super::vnode::{LK_NOWAIT, UVM_VNODE_BLOCKED, Uvn};
 use crate::base::prf::printf;
 use crate::fs::bio::{bufbackoff, bufbackoff_last, bufpages_deficit, bufpages_inact};
 
@@ -300,8 +318,8 @@ fn pageout_round() -> i64 {
         got += drained;
     }
 
-    let (q, freed) = uvmpd_scan(uvm_lock_pageq(), shortage.max(size), inactive_shortage);
-    got += freed;
+    let (q, gain) = uvmpd_scan(uvm_lock_pageq(), shortage.max(size), inactive_shortage);
+    got += gain.freed + gain.written;
 
     // if there's any free memory to be had, wake up any waiters. (No pageout is ever under way
     // here: `uvmexp.paging` counts swap's.)
@@ -361,31 +379,52 @@ fn is_modified(pg: &VmPage) -> bool {
     pmap::is_modified(&pg.mdpage)
 }
 
-/// `uvmpd_scan_inactive`: scan the inactive queue for pages to free. We work on meeting our
-/// free target by converting inactive pages into free pages; how many were.
-fn uvmpd_scan_inactive(mut q: Queues, shortage: i64) -> (Queues, i64) {
-    let mut freed = 0;
+/// What a scan has given so far, in pages.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct Gain {
+    /// Free now.
+    freed: i64,
+    /// Written, and clean: this scan frees those it still comes to, and the next the others, if
+    /// nobody has used them again.
+    written: i64,
+}
+
+/// `uvmpd_scan_inactive`: scan the inactive queue for pages to clean or free. We work on meeting
+/// our free target by converting inactive pages into free pages.
+fn uvmpd_scan_inactive(mut q: Queues, shortage: i64) -> (Queues, Gain) {
+    let mut gain = Gain::default();
     let mut steps = 0;
     let mut next = q.walk_start(PageQueue::Inactive);
     if next.is_none() {
-        return (q, 0);
+        return (q, gain);
     }
     while let Some(pg) = next {
         // see if we've met our target
-        if freed >= shortage {
+        if gain.freed >= shortage {
             break;
         }
         // we are below target and have a new page to consider.
         UVMEXP.pdscans.fetch_add(1, Ordering::Relaxed);
-        (q, freed) = scan_page(q, pg, freed);
+        let on;
+        (q, on) = scan_page(q, pg, shortage, &mut gain);
+        if on.is_break() {
+            break;
+        }
         (q, next) = uvmpd_iterator(q, PageQueue::Inactive, &mut steps);
     }
     q.walk_end(PageQueue::Inactive);
-    (q, freed)
+    (q, gain)
 }
 
-/// [`uvmpd_scan_inactive`]'s work on one page of the queue; `freed` and what it adds to it.
-fn scan_page(mut q: Queues, pg: &'static VmPage, freed: i64) -> (Queues, i64) {
+/// [`uvmpd_scan_inactive`]'s work on one page of the queue, added to `gain`; `Break` when the
+/// scan cannot go on.
+fn scan_page(
+    mut q: Queues,
+    pg: &'static VmPage,
+    shortage: i64,
+    gain: &mut Gain,
+) -> (Queues, ControlFlow<()>) {
+    const NEXT: ControlFlow<()> = ControlFlow::Continue(());
     let Some(uvn) = pg.vnode_object() else {
         // An anon's page, or shared memory's: with no swap device there is nowhere to write
         // it, and it goes back to the active queue (`## Deviations`).
@@ -396,13 +435,13 @@ fn scan_page(mut q: Queues, pg: &'static VmPage, freed: i64) -> (Queues, i64) {
         };
         count.fetch_add(1, Ordering::Relaxed);
         uvm_pagerequeue_active(&mut q, pg);
-        return (q, freed);
+        return (q, NEXT);
     };
     // first we attempt to lock the object that this page belongs to. if our attempt fails we
     // skip on to the next page (no harm done). it is important to "try" locking the object as
     // we are locking in the wrong order (pageq -> object) and we don't want to deadlock.
     let Some(w) = uvmpd_trylockowner(uvn, pg) else {
-        return (q, freed);
+        return (q, NEXT);
     };
     let owner = Owner::Object(uvn.object());
 
@@ -416,12 +455,12 @@ fn scan_page(mut q: Queues, pg: &'static VmPage, freed: i64) -> (Queues, i64) {
         if referenced {
             UVMEXP.pdreact.fetch_add(1, Ordering::Relaxed);
         }
-        return (uvm_lock_pageq(), freed);
+        return (uvm_lock_pageq(), NEXT);
     }
 
     if pg.flags() & PG_BUSY != 0 {
         UVMEXP.pdbusy.fetch_add(1, Ordering::Relaxed);
-        return (q, freed);
+        return (q, NEXT);
     }
     UVMEXP.pdobscan.fetch_add(1, Ordering::Relaxed);
 
@@ -436,32 +475,105 @@ fn scan_page(mut q: Queues, pg: &'static VmPage, freed: i64) -> (Queues, i64) {
             uvm_pagedequeue(&mut q, pg, owner);
             uvm_pagefree(pg, owner);
             drop(w);
-            return (q, freed + 1);
+            gain.freed += 1;
+            return (q, NEXT);
         }
     }
 
-    // this page is dirty, and there is no pageout yet: back to the active queue.
+    // this page is dirty, skip it if we'll have met our free target when what this scan has
+    // written is freed. (The C counts `uvmexp.paging` here, which a file's page never enters:
+    // `## Deviations`.)
+    if gain.written > shortage - gain.freed {
+        return (q, NEXT);
+    }
+
+    // If none of our reserved psegs is available we can't guarantee that we're able to map a
+    // cluster.
+    if uvm_pseg_reserve_available() < 1 {
+        UVMEXP.swpskip.fetch_add(1, Ordering::Relaxed);
+        return (q, ControlFlow::Break(()));
+    }
+
     drop(q);
-    uvm_pageactivate(pg, owner);
-    drop(w);
-    (uvm_lock_pageq(), freed)
+    gain.written += pageout_page(uvn, w, pg);
+    (uvm_lock_pageq(), NEXT)
 }
 
-/// `uvmpd_scan`: scan the page queues and attempt to meet our targets; the pages freed.
-fn uvmpd_scan(q: Queues, shortage: i64, inactive_shortage: i64) -> (Queues, i64) {
+/// `uvmpd_scan_inactive`'s "normal object pageout": writes the dirty page `pg` of `uvn` to its
+/// file, with the dirty inactive ones that follow it there; how many pages were written.
+///
+/// Nothing here waits for another thread's lock or page. The vnode's lock is only tried
+/// (`PGO_NOWAIT`: who has it may be waiting for memory, or for the page): when it is
+/// another's, or the write fails, the pages are let go as they were, dirty, and go to the
+/// active queue, so that the next scans look at others first.
+fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage) -> i64 {
+    // Who takes the object down writes its pages; and one past the end of a file cut short goes
+    // when the file does.
+    if uvn.flags() & UVM_VNODE_BLOCKED != 0 || pg.offset() >= uvn.size() {
+        return 0;
+    }
+    // A reference of the scan's own, so that the pager's is not the last one: with the last goes
+    // the file, if it has no name left, and its pages with it, which takes the object's lock.
+    if uvn.vnode().vget(LK_NOWAIT).is_err() {
+        return 0; // being recycled
+    }
+
+    // we must clean the page before it can be freed. to do this we first mark the page busy so
+    // that no one else will touch the page. we write protect all the mappings of the page so
+    // that no one touches it while it is in I/O.
+    pg.set_bits(PG_BUSY);
+    pg.writeback_begins();
+    pmap::page_protect(&pg.mdpage, PROT_READ);
+    UVMEXP.pgswapout.fetch_add(1, Ordering::Relaxed);
+    UVMEXP.pdpageouts.fetch_add(1, Ordering::Relaxed);
+
+    // uvm_pager_put() will call the object's "make put cluster" function to build a cluster on
+    // our behalf. PGO_PDFREECLUST has it clean and un-busy all of it on a successful I/O; it
+    // un-busies them all, too, after one that failed.
+    let mut pps = [PageSlot::Empty; MAXBSIZE / PAGE_SIZE];
+    let (mut first, mut npages) = (0, pps.len() as i32);
+    let result = uvm_pager_put(
+        &ObjRef::Vnode(uvn),
+        &mut w,
+        pg,
+        &mut pps,
+        &mut first,
+        &mut npages,
+        PGO_ALLPAGES | PGO_PDFREECLUST | PGO_NOWAIT,
+        0,
+        0,
+        uvm_lock_pageq(),
+    );
+    let written = if result == VM_PAGER_OK {
+        i64::from(npages)
+    } else {
+        for pg in pps[first..].iter().filter_map(|s| s.page()) {
+            uvm_pageactivate(pg, Owner::Object(uvn.object()));
+        }
+        0
+    };
+    drop(w);
+    uvn.vnode().vrele();
+    written
+}
+
+/// `uvmpd_scan`: scan the page queues and attempt to meet our targets.
+fn uvmpd_scan(q: Queues, shortage: i64, inactive_shortage: i64) -> (Queues, Gain) {
     UVMEXP.pdrevs.fetch_add(1, Ordering::Relaxed); // counter
 
     // now we want to work on meeting our targets. first we work on our free target by
     // converting inactive pages into free pages. then we work on meeting our inactive target by
     // converting active pages to inactive ones.
-    let (mut q, freed) = uvmpd_scan_inactive(q, shortage);
-    UVMEXP.pdfreed.fetch_add(freed as i32, Ordering::Relaxed);
+    let (mut q, gain) = uvmpd_scan_inactive(q, shortage);
+    UVMEXP
+        .pdfreed
+        .fetch_add(gain.freed as i32, Ordering::Relaxed);
 
     let mut left = inactive_shortage;
     let mut steps = 0;
     let mut next = q.walk_start(PageQueue::Active);
     if next.is_none() {
-        return (q, freed);
+        return (q, gain);
     }
     while let Some(pg) = next {
         if left <= 0 {
@@ -471,7 +583,7 @@ fn uvmpd_scan(q: Queues, shortage: i64, inactive_shortage: i64) -> (Queues, i64)
         (q, next) = uvmpd_iterator(q, PageQueue::Active, &mut steps);
     }
     q.walk_end(PageQueue::Active);
-    (q, freed)
+    (q, gain)
 }
 
 /// [`uvmpd_scan`]'s work on one page of the active queue; what is left of the shortage of
@@ -624,17 +736,18 @@ mod tests {
 
     use std::vec::Vec;
 
-    use hal::arch::current::param::PAGE_SIZE;
     use hal::sync::rwlock::SharedRwlock;
-    use sysdefs::base::types::Vsize;
-    use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
+    use sysdefs::base::types::{Paddr, Vsize};
+    use sysdefs::vm::mman::PROT_WRITE;
 
     use super::super::anon::{uvm_analloc, uvm_anon_init};
     use super::super::aobj::{uao_create, uao_init};
-    use super::super::object::ObjRef;
-    use super::super::page::{PG_FAKE, PQ_ACTIVE, PQ_INACTIVE, PQ_ITER, Pglist, uvm_pagealloc};
-    use super::super::pager::{PageSlot, VM_PAGER_OK};
+    use super::super::page::{
+        PG_FAKE, PQ_ACTIVE, PQ_INACTIVE, PQ_ITER, Pglist, uvm_pagealloc, uvm_pagealloc_pg,
+        uvm_pglistalloc,
+    };
     use super::super::pmemrange::uvm_pmr_freepageq;
+    use super::super::types::UVM_PLA_NOWAIT;
     use super::super::types::Voff;
     use super::super::vnode::{uvm_vnp_terminate, uvn_attach, uvn_init};
     use super::testpd::take_all_memory;
@@ -783,7 +896,32 @@ mod tests {
     fn file(n: usize) -> (&'static MemVnode, ObjRef, Vec<&'static VmPage>) {
         let vp = mem_vnode((0..n * PAGE_SIZE).map(|i| (i % 251) as u8).collect());
         let obj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
-        let pages = (0..n).map(|i| page_of(&obj, i)).collect();
+        // The host maps no window: the frames of pages written together follow each other.
+        let list = Pglist::new();
+        let (low, high, any) = (Paddr::new(0), Paddr::new(usize::MAX), Paddr::new(0));
+        let page = Paddr::new(PAGE_SIZE);
+        let size = n * PAGE_SIZE;
+        let r = uvm_pglistalloc(size, low, high, page, any, &list, 1, UVM_PLA_NOWAIT);
+        assert_eq!(r, Ok(()));
+        let mut pages = Vec::new();
+        while let Some(pg) = list.first() {
+            list.remove(pg);
+            pages.push(pg);
+        }
+        pages.sort_by_key(|pg| pg.phys_addr());
+        let w = obj.lock().write();
+        for (i, pg) in pages.iter().enumerate() {
+            uvm_pagealloc_pg(pg, owner_of(&obj), (i * PAGE_SIZE) as Voff);
+            pg.set_vnode_object(obj.uvn().expect("a vnode object"));
+            let mut view = crate::vm::km::mapper().map_direct(pg.phys_addr());
+            view.as_slice_mut()
+                .copy_from_slice(&vp.contents()[i * PAGE_SIZE..][..PAGE_SIZE]);
+            drop(view);
+            pg.set_bits(PG_CLEAN);
+            pg.clear_bits(PG_BUSY | PG_FAKE);
+            uvm_pageactivate(pg, owner_of(&obj));
+        }
+        drop(w);
         (vp, obj, pages)
     }
 
@@ -821,9 +959,15 @@ mod tests {
         }
     }
 
-    /// A scan; the pages freed. No marker stays behind.
+    /// A scan; the pages freed.
     fn scan(shortage: i64, inactive_shortage: i64) -> i64 {
-        let (mut q, freed) = uvmpd_scan(uvm_lock_pageq(), shortage, inactive_shortage);
+        gain(shortage, inactive_shortage).freed
+    }
+
+    /// A scan by the page daemon. No marker stays behind.
+    fn gain(shortage: i64, inactive_shortage: i64) -> Gain {
+        testpd::be_the_daemon(true);
+        let (mut q, gain) = uvmpd_scan(uvm_lock_pageq(), shortage, inactive_shortage);
         let mut next = q.first_active();
         while let Some(pg) = next {
             assert_eq!(pg.flags() & PQ_ITER, 0);
@@ -835,7 +979,49 @@ mod tests {
                 q.walk_end(which);
             }
         }
-        freed
+        drop(q);
+        testpd::be_the_daemon(false);
+        gain
+    }
+
+    /// The bytes that `dirty` writes to page `i`.
+    fn news(i: usize) -> [u8; 4] {
+        [b'n', b'e', b'w', b'0' + i as u8]
+    }
+
+    /// [`file`] with every page written to and dirty, and on the inactive queue in order.
+    fn dirty(n: usize) -> (&'static MemVnode, ObjRef, Vec<&'static VmPage>) {
+        let (vp, obj, pages) = file(n);
+        for (i, pg) in pages.iter().enumerate() {
+            pg.set_bits(PG_BUSY);
+            let mut view = crate::vm::km::mapper().map_direct(pg.phys_addr());
+            view.as_slice_mut()[..4].copy_from_slice(&news(i));
+            drop(view);
+            pg.clear_bits(PG_CLEAN | PG_BUSY);
+        }
+        deactivate(&obj, &pages);
+        (vp, obj, pages)
+    }
+
+    /// Whether page `i` of the file holds what [`dirty`] wrote.
+    fn is_new(vp: &MemVnode, i: usize) -> bool {
+        vp.contents()[i * PAGE_SIZE..][..4] == news(i)
+    }
+
+    const DIRTY_BITS: u32 = PG_CLEAN | PG_BUSY | PQ_ACTIVE | PQ_INACTIVE;
+
+    fn freed(n: i64) -> Gain {
+        Gain {
+            freed: n,
+            written: 0,
+        }
+    }
+
+    fn written(n: i64) -> Gain {
+        Gain {
+            freed: 0,
+            written: n,
+        }
     }
 
     #[test]
@@ -899,10 +1085,10 @@ mod tests {
         let (vp, obj, pages) = file(1);
         deactivate(&obj, &pages);
         testpd::MODIFIED.set(Some(pages[0].index()));
-        assert_eq!(scan(100, 0), 0);
+        assert_eq!(gain(100, 0), written(1));
         testpd::MODIFIED.set(None);
+        assert_eq!(vp.nwrites(), 1);
         assert!(pages[0].has_owner());
-        assert_eq!(pages[0].flags() & PG_CLEAN, 0);
         gone(vp, &obj);
     }
 
@@ -991,12 +1177,201 @@ mod tests {
         gone(vp, &obj);
     }
 
+    /// A dirty page goes to its file, stays, clean, and is freed by the next scan; the file has
+    /// the bytes, and the vnode its lock and its references as they were.
+    #[test]
+    fn a_dirty_page_is_written_and_the_next_scan_frees_it() {
+        let _g = scans();
+        let (vp, obj, pages) = dirty(1);
+        let refs = vp.usecount();
+        vp.during_write(move || {
+            assert!(pages[0].flags() & PG_BUSY != 0);
+            assert_eq!(vp.usecount(), refs + 2);
+        });
+        assert_eq!(gain(100, 0), written(1));
+        assert!(is_new(vp, 0));
+        let pg = page_flags(&obj, 0);
+        assert_eq!(pg & DIRTY_BITS, PG_CLEAN | PQ_INACTIVE);
+        assert_eq!((vp.nlocked(), vp.usecount(), vp.nwrites()), (0, refs, 1));
+
+        assert_eq!(gain(100, 0), freed(1));
+        assert_eq!((obj.npages(), vp.nwrites()), (0, 1));
+        assert!(is_new(vp, 0));
+        gone(vp, &obj);
+    }
+
+    /// The flags of page `i` of `obj`.
+    fn page_flags(obj: &ObjRef, i: usize) -> u32 {
+        let _w = obj.lock().write();
+        let pg = crate::vm::page::uvm_pagelookup(&**obj, (i * PAGE_SIZE) as Voff);
+        pg.expect("a page").flags()
+    }
+
+    /// A page whose write is refused, because another thread has the vnode locked, or fails, stays
+    /// dirty and goes to the active queue; when it can be written it is.
+    #[test]
+    fn a_page_that_cannot_be_written_stays_dirty() {
+        let _g = scans();
+        for fails in [false, true] {
+            let (vp, obj, pages) = dirty(1);
+            let refs = vp.usecount();
+            vp.fail_io(fails);
+            vp.refuse_lock(u32::from(!fails));
+            assert_eq!(gain(100, 0), freed(0));
+            assert_eq!(vp.refusals(), 0);
+            assert_eq!(pages[0].flags() & DIRTY_BITS, PQ_ACTIVE);
+            assert_eq!((vp.nlocked(), vp.usecount(), vp.nwrites()), (0, refs, 0));
+
+            vp.fail_io(false);
+            deactivate(&obj, &pages);
+            assert_eq!(gain(100, 0), written(1));
+            assert!(is_new(vp, 0));
+            gone(vp, &obj);
+        }
+    }
+
+    /// A page is written with the dirty ones that follow it, all of them let go after it, well or
+    /// not; and a scan that has written enough writes no more, but goes on freeing.
+    #[test]
+    fn pages_are_written_together_and_no_more_than_are_short() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        let (vp, obj, pages) = dirty(16 + 1);
+        let (their, other, clean) = file(1);
+        deactivate(&other, &clean);
+
+        vp.fail_io(true);
+        assert_eq!(gain(2, 0), freed(1));
+        vp.fail_io(false);
+        assert!(!clean[0].has_owner());
+        for pg in &pages {
+            assert_eq!(pg.flags() & DIRTY_BITS, PQ_ACTIVE);
+        }
+
+        deactivate(&obj, &pages);
+        // Sixteen in one write, and the scan goes on and frees the two after the first; the
+        // seventeenth waits.
+        let both = |freed, written| Gain { freed, written };
+        assert_eq!(gain(2, 0), both(2, 16));
+        assert_eq!(vp.nwrites(), 1);
+        for (i, pg) in pages.iter().enumerate() {
+            assert_eq!(pg.has_owner(), i != 1 && i != 2, "page {i}");
+            assert_eq!(is_new(vp, i), i < 16, "page {i}");
+            if pg.has_owner() {
+                let clean = if i < 16 { PG_CLEAN } else { 0 };
+                assert_eq!(pg.flags() & DIRTY_BITS, clean | PQ_INACTIVE, "page {i}");
+            }
+        }
+        assert_eq!(gain(100, 0), both(14, 1));
+        gone(vp, &obj);
+        gone(their, &other);
+    }
+
+    /// Row 1084: everybody else lets go of the file while the daemon writes to it, and the last
+    /// reference goes with no page busy and the object unlocked, as the end of a file needs.
+    #[test]
+    fn the_last_reference_goes_with_nothing_held() {
+        let _g = scans();
+        let (vp, obj, _) = dirty(1);
+        vp.during_write(move || {
+            while vp.usecount() > 2 {
+                crate::vm::vnode::VnodeOps::vrele(vp);
+            }
+        });
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (see, uvn) = (seen.clone(), obj.uvn().expect("a vnode object"));
+        vp.at_last_vrele(move || {
+            let free = uvn.object().lock().status() == 0;
+            let w = uvn.object().lock().try_write();
+            let busy = w.is_some_and(|_w| {
+                crate::vm::page::uvm_pagelookup(uvn.object(), 0)
+                    .is_none_or(|pg| pg.flags() & PG_BUSY != 0)
+            });
+            *see.lock().expect("a lock") = Some((free, busy));
+        });
+        assert_eq!(gain(100, 0), written(1));
+        assert_eq!(vp.usecount(), 0);
+        assert_eq!(*seen.lock().expect("a lock"), Some((true, false)));
+        crate::vm::vnode::VnodeOps::vref(vp);
+        gone(vp, &obj);
+    }
+
+    /// The pages of an object that is being taken down are its flush's, and one past the end of
+    /// its file nobody's: a scan passes them.
+    #[test]
+    fn a_scan_passes_the_dirty_pages_it_may_not_write() {
+        let _g = scans();
+        // Page 1 is clean and in use, so that no write takes 0 and 2 together.
+        let (vp, obj, pages) = dirty(3);
+        let w = obj.lock().write();
+        pages[1].set_bits(PG_CLEAN);
+        uvm_pageactivate(pages[1], owner_of(&obj));
+        drop(w);
+        let uvn = obj.uvn().expect("a vnode object");
+        vp.recycle(true);
+        assert_eq!(gain(100, 0), freed(0));
+        vp.recycle(false);
+
+        uvn.resize_test(PAGE_SIZE as Voff);
+        pages[0].set_bits(PG_BUSY);
+        assert_eq!(gain(100, 0), freed(0));
+        pages[0].clear_bits(PG_BUSY);
+        uvn.resize_test(3 * PAGE_SIZE as Voff);
+        assert_eq!(vp.nwrites(), 0);
+        assert_eq!(pages[2].flags() & DIRTY_BITS, PQ_INACTIVE);
+
+        // The flush writes page 0 when the daemon comes by, which takes the clean one alone.
+        let (told, tell) = std::sync::mpsc::channel();
+        vp.during_write(move || {
+            let r = gain(100, 0);
+            let _ = told.send((r, vp.nwrites()));
+        });
+        gone(vp, &obj);
+        assert_eq!(tell.try_recv(), Ok((freed(1), 0)));
+        assert_eq!(vp.nwrites(), 2);
+        assert!(is_new(vp, 0) && is_new(vp, 2));
+    }
+
+    /// With none of the pager's reserved segments left no page is written, and the scan ends.
+    #[test]
+    fn a_scan_ends_when_it_can_map_no_page() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        testpd::be_the_daemon(true);
+        let mut taken = Vec::new();
+        while uvm_pseg_reserve_available() > 0 {
+            taken.push(crate::vm::pager::uvm_pseg_get(0).expect("a segment"));
+        }
+        let (vp, obj, _) = dirty(1);
+        let (their, other, clean) = file(1);
+        deactivate(&other, &clean);
+        let was = UVMEXP.swpskip.load(Ordering::Relaxed);
+        assert_eq!(gain(100, 0), freed(0));
+        assert_eq!(UVMEXP.swpskip.load(Ordering::Relaxed) - was, 1);
+        assert_eq!(vp.nwrites(), 0);
+        for va in taken {
+            crate::vm::pager::uvm_pseg_release(va);
+        }
+        assert_eq!(
+            gain(100, 0),
+            Gain {
+                freed: 1,
+                written: 1
+            }
+        );
+        gone(vp, &obj);
+        gone(their, &other);
+    }
+
     /// The whole of it: no page left but those of a file nobody looks at any more, a thread
     /// that needs one, and the daemon's turns until it has it.
     #[test]
     fn a_get_is_served_with_another_file_s_pages() {
         let _g = scans();
         let (was, old, pages) = file(64);
+        for pg in pages.iter().step_by(2) {
+            pg.clear_bits(PG_CLEAN); // these it has to write first, one at a time
+        }
         let new = mem_vnode(std::vec![7; PAGE_SIZE]);
         let obj = uvn_attach(new, PROT_READ).expect("attached");
         let taken = take_all_memory();
@@ -1023,7 +1398,9 @@ mod tests {
             },
         );
         testpd::be_the_daemon(false);
-        assert!(woken && pg.owned_by_object(obj.uvn().expect("a vnode object").object()));
+        let uvn = obj.uvn().expect("a vnode object");
+        assert!(woken && pg.owned_by_object(uvn.object()));
+        assert!(pg.vnode_object().is_some_and(|u| core::ptr::eq(u, uvn)));
         assert!(old.npages() < 64);
         assert!(pages.iter().any(|p| !p.has_owner()));
         uvm_pmr_freepageq(&taken);
