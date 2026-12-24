@@ -1968,7 +1968,7 @@ mod tests {
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ffs::fs::{SBLOCK_UFS1, cgtod};
     use crate::fs::ufs::ffs::testffs::newfs::{
-        Din, FFS1_4M, FFS2_4M, Image, Params, check, super_block,
+        Din, FFS1_4M, FFS2_1G_CLUSTERS, FFS2_4M, Image, Params, check, super_block,
     };
     use crate::fs::ufs::ffs::testffs::{
         attach, crafted, devvp, disk, fail_block, mount, mount_root, new_file, pattern, root,
@@ -2225,6 +2225,13 @@ mod tests {
     /// See [`KIND`].
     const FILES: &[&[u8]] = &[b"/motd", b"/big"];
 
+    /// The formats of the crafted disks: one with a cluster map too.
+    const SWEPT: &[Params] = if cfg!(feature = "ffs2") {
+        &[FFS2_4M, FFS1_4M, FFS2_1G_CLUSTERS]
+    } else {
+        FORMATS
+    };
+
     /// A disk of the format with something of everything.
     fn full(params: Params) -> Vec<u8> {
         let mut img = Image::new(params);
@@ -2250,7 +2257,7 @@ mod tests {
     #[test]
     fn a_super_block_with_any_number_changed_is_refused_or_used() {
         // docs/OPENBSD_BUGS.md, 1046.
-        for &params in FORMATS {
+        for &params in SWEPT {
             let d = full(params);
             let edits = super_block_edits(&d, params.ufs2);
             for flags in [0, MNT_RDONLY] {
@@ -2270,7 +2277,7 @@ mod tests {
     #[test]
     fn a_cylinder_group_with_any_number_changed_is_passed_over_or_used() {
         // docs/OPENBSD_BUGS.md, 1046.
-        for &params in FORMATS {
+        for &params in SWEPT {
             let d = full(params);
             let fs = super_block(&d, params.ufs2);
             let mut edits = Vec::new();
@@ -2316,7 +2323,7 @@ mod tests {
     #[test]
     fn a_disk_that_lost_its_end_is_refused_or_used() {
         // docs/OPENBSD_BUGS.md, 1046: the block that the end cuts comes back short.
-        for &params in FORMATS {
+        for &params in SWEPT {
             let d = full(params);
             let edits = crafted::cut_edits(&d);
             for flags in [MNT_FORCE, MNT_RDONLY] {
@@ -2328,7 +2335,7 @@ mod tests {
     #[test]
     fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
         // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
-        for &params in FORMATS {
+        for &params in SWEPT {
             crafted::use_beside_a_reader(KIND, FILES, &full(params));
         }
     }

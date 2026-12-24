@@ -1209,9 +1209,14 @@ impl<'a> CgView<'a> {
     /// cylinder's free blocks, say, may lie over a map, as in the C.
     pub fn cg_fits(&self, fs: &Superblock, cg: u32) -> bool {
         let len = self.b.len() as u64;
-        let header = offset_of!(Cg, cg_sparecon32) as u64;
-        let fits = |off: u64, n: u64| off >= header && off.saturating_add(n) <= len;
         let new = self.is_cg();
+        // The old layout has its arrays where its structure says.
+        let header = if new {
+            offset_of!(Cg, cg_sparecon32) as u64
+        } else {
+            0
+        };
+        let fits = |off: u64, n: u64| off >= header && off.saturating_add(n) <= len;
         let clusters = u64::try_from(fs.fs_contigsumsize()).unwrap_or(0);
         // The old layout has no cluster map.
         if self.cg_cgx() != cg || (!new && clusters > 0) {
@@ -2157,6 +2162,92 @@ mod tests {
         // Neither magic: not a cylinder group.
         let mut z = vec![0u8; 2048];
         assert!(!CgView::new(&mut z).cg_chkmagic());
+    }
+
+    #[test]
+    fn each_number_of_a_cylinder_group_is_checked() {
+        // docs/OPENBSD_BUGS.md, 1046.
+        type Edit = fn(&mut Fs, &mut Cg);
+        let fits = |ufs2: bool, edit: Edit| {
+            let mut f = fs2();
+            (f.fs_spc, f.fs_nrpos, f.fs_nsect, f.fs_contigsumsize) = (4096, 8, 32, 4);
+            f.fs_magic = if ufs2 { FS_UFS2_MAGIC } else { FS_UFS1_MAGIC };
+            let mut c: Cg = pod_from_bytes(&[0; 1024]).unwrap();
+            c.cg_magic = CG_MAGIC;
+            (c.cg_btotoff, c.cg_boff) = (200, 204);
+            (c.cg_iusedoff, c.cg_freeoff) = (300, 400);
+            (c.cg_clustersumoff, c.cg_clusteroff) = (700, 800);
+            (c.cg_nclusterblks, c.cg_ffs2_niblk) = (256, 512);
+            edit(&mut f, &mut c);
+            let fs = Superblock::new(&sb_bytes(&f, 2048)).unwrap();
+            let mut b = vec![0u8; 1024];
+            assert!(pod_to_bytes(&c, &mut b[..size_of::<Cg>()]));
+            CgView::new(&mut b).cg_fits(&fs, 0)
+        };
+        // The last byte of each array may be the block's last.
+        let good: &[(bool, Edit)] = &[
+            (true, |_, _| ()),
+            (false, |_, _| ()),
+            (false, |_, c| c.cg_btotoff = 1020),
+            (false, |_, c| c.cg_boff = 1008),
+            (false, |_, c| c.cg_iusedoff = 960),
+            (false, |_, c| c.cg_freeoff = 768),
+            (true, |_, c| c.cg_clustersumoff = 1004),
+            (true, |_, c| c.cg_clusteroff = 992),
+            // What only the other format reads.
+            (true, |f, _| (f.fs_spc, f.fs_nsect) = (0, 0)),
+            (false, |_, c| c.cg_ffs2_niblk = u32::MAX),
+            (false, |f, _| (f.fs_nrpos, f.fs_nsect) = (1, 0)),
+        ];
+        for (i, &(ufs2, edit)) in good.iter().enumerate() {
+            assert!(fits(ufs2, edit), "good {i}");
+        }
+        let bad: &[(bool, Edit)] = &[
+            (true, |_, c| c.cg_cgx = 1),
+            (true, |_, c| c.cg_iusedoff = 961),
+            (true, |_, c| c.cg_iusedoff = 8),
+            (true, |_, c| c.cg_freeoff = 769),
+            (true, |_, c| c.cg_freeoff = u32::MAX),
+            (true, |_, c| c.cg_clustersumoff = 1005),
+            (true, |_, c| c.cg_clusteroff = 993),
+            (true, |_, c| c.cg_nclusterblks = 257),
+            (true, |_, c| c.cg_ffs2_niblk = 513),
+            (false, |_, c| c.cg_btotoff = 1021),
+            (false, |_, c| c.cg_btotoff = -4),
+            (false, |_, c| c.cg_boff = 1009),
+            (false, |f, _| f.fs_spc = 0),
+            (false, |f, _| f.fs_nrpos = -1),
+            (false, |f, _| f.fs_nsect = 0),
+            (false, |f, _| f.fs_trackskew = -1),
+            (false, |f, _| f.fs_trackskew = 1 << 16),
+            (false, |f, _| f.fs_interleave = -1),
+            (false, |f, _| f.fs_interleave = 1 << 16),
+        ];
+        for (i, &(ufs2, edit)) in bad.iter().enumerate() {
+            assert!(!fits(ufs2, edit), "bad {i}");
+        }
+    }
+
+    #[test]
+    fn an_old_cylinder_group_has_no_cluster_map() {
+        // docs/OPENBSD_BUGS.md, 1046: numbers that would do for the new layout's offsets.
+        for (clusters, fits) in [(0, true), (7, false)] {
+            let mut f = fs2();
+            (f.fs_magic, f.fs_spc, f.fs_nrpos) = (FS_UFS1_MAGIC, 4096, 1);
+            f.fs_contigsumsize = clusters;
+            let fs = Superblock::new(&sb_bytes(&f, 2048)).unwrap();
+            let mut b = vec![0u8; 2048];
+            for (off, v) in [
+                (ocg::CG_MAGIC, CG_MAGIC as u32),
+                (offset_of!(Cg, cg_clustersumoff), 1500),
+                (offset_of!(Cg, cg_clusteroff), 1600),
+            ] {
+                b[off..off + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+            let cgp = CgView::new(&mut b);
+            assert!(cgp.cg_chkmagic());
+            assert_eq!(cgp.cg_fits(&fs, 0), fits);
+        }
     }
 
     #[test]

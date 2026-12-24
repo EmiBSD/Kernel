@@ -192,6 +192,7 @@ mod tests {
     use super::super::testext2fs::{attach, mount, vget};
     use super::*;
     use crate::fs::subr::vput;
+    use crate::fs::ufs::ffs::testffs::crafted;
     use crate::fs::ufs::ufs::inode::vtoi;
 
     /// The disk address of file system block `b`.
@@ -208,6 +209,8 @@ mod tests {
         let fs = ip.i_e2fs();
         let want = newfs::pattern(newfs::EXT_SIZE, 14);
         for (off, blk) in [(0, 27), (B + 3, 28), (2 * B + 5, 30)] {
+            // Somebody read the device there, a disk block at a time (OPENBSD_BUGS.md, 1046).
+            crafted::read_device(&[blk * B]);
             let (t, res) = ext2fs_bufatoff(&ip, off as Off).unwrap();
             assert_eq!(t.buf().blkno(), blkno(fs, blk), "offset {off}");
             assert_eq!(res, off % B);

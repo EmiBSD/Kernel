@@ -854,6 +854,25 @@ mod tests {
     }
 
     #[test]
+    fn an_inode_is_written_in_its_whole_block() {
+        // docs/OPENBSD_BUGS.md, 1046: the block came to the cache a disk block at a time.
+        let (_g, _p) = attach(newfs::image(false));
+        let mp = mount(0);
+        let vp = vget(mp, 13).unwrap();
+        let ip = vtoi(vp);
+        let (blk, off) = newfs::Image::ioff(13);
+        assert!(off >= 512);
+        testffs::crafted::read_device(&[blk * B]);
+        ip.i_e2din().set_i_e2fs_mode(0o100600);
+        ip.set_flag(IN_MODIFIED);
+        assert_eq!(ext2fs_update(&ip, 1), Ok(()));
+        let at = blk * B + off;
+        assert_eq!(testffs::disk()[at..at + 2], 0o100600u16.to_le_bytes());
+        drop(ip);
+        vput(vp);
+    }
+
+    #[test]
     fn a_read_only_mount_writes_no_inode() {
         let (_g, _p) = attach(newfs::image(false));
         let mp = mount(MNT_RDONLY);

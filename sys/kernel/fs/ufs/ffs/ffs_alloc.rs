@@ -357,34 +357,31 @@ pub fn ffs_realloccg<G: ProcGlue>(
             if !(0..fs.fs_size()).contains(&bpref) {
                 bpref = 0;
             }
-            let request = match fs.fs_optim() {
-                FS_OPTSPACE => {
-                    // Allocate an exact sized fragment. Although this makes best use of
-                    // space, we will waste time relocating it if the file continues to grow.
-                    // If the fragmentation is less than half of the minimum free reserve, we
-                    // choose to begin optimizing for time.
-                    if !(fs.fs_minfree() < 5
-                        || fs.fs_cstotal_nffree() > reserve(fs, fs.fs_minfree(), 2 * 100))
-                    {
-                        fs.set_fs_optim(FS_OPTTIME);
-                    }
-                    nsize
+            let request = if fs.fs_optim() == FS_OPTSPACE {
+                // Allocate an exact sized fragment. Although this makes best use of
+                // space, we will waste time relocating it if the file continues to grow.
+                // If the fragmentation is less than half of the minimum free reserve, we
+                // choose to begin optimizing for time.
+                if !(fs.fs_minfree() < 5
+                    || fs.fs_cstotal_nffree() > reserve(fs, fs.fs_minfree(), 2 * 100))
+                {
+                    fs.set_fs_optim(FS_OPTTIME);
                 }
+                nsize
+            } else {
                 // Any other value too (the C's panic "bad optim"): the super-block's own,
                 // which fsck(8) puts back to FS_OPTTIME (row 1046).
-                _ => {
-                    // At this point we have discovered a file that is trying to grow a small
-                    // fragment to a larger fragment. To save time, we allocate a full sized
-                    // block, then free the unused portion. If the file continues to grow,
-                    // the `ffs_fragextend' call above will be able to grow it in place
-                    // without further copying. If aberrant programs cause disk fragmentation
-                    // to grow within 2% of the free reserve, we choose to begin optimizing
-                    // for space.
-                    if fs.fs_cstotal_nffree() >= reserve(fs, fs.fs_minfree() - 2, 100) {
-                        fs.set_fs_optim(FS_OPTSPACE);
-                    }
-                    fs.fs_bsize()
+                // At this point we have discovered a file that is trying to grow a small
+                // fragment to a larger fragment. To save time, we allocate a full sized
+                // block, then free the unused portion. If the file continues to grow,
+                // the `ffs_fragextend' call above will be able to grow it in place
+                // without further copying. If aberrant programs cause disk fragmentation
+                // to grow within 2% of the free reserve, we choose to begin optimizing
+                // for space.
+                if fs.fs_cstotal_nffree() >= reserve(fs, fs.fs_minfree() - 2, 100) {
+                    fs.set_fs_optim(FS_OPTSPACE);
                 }
+                fs.fs_bsize()
             };
             let bno = ffs_hashalloc(ip, cg, bpref, request, ffs_alloccg::<G>);
             if bno <= 0 {

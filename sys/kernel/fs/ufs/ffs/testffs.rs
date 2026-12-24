@@ -1088,6 +1088,7 @@ pub fn disk_strategy(mut t: BufRef) {
 /// Crafted disks (docs/OPENBSD_BUGS.md, row 1046): a file system with one number of its
 /// structures changed is mounted and used through the system calls, which may all fail and
 /// must not panic. ffs's and ext2fs's tests share it.
+#[cfg(test)]
 pub mod crafted {
     use core::pin::Pin;
     use std::string::{String, ToString};

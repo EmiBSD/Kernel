@@ -566,6 +566,25 @@ mod tests {
     }
 
     #[test]
+    fn a_leaf_that_somebody_read_in_part_is_read_again_whole() {
+        // docs/OPENBSD_BUGS.md, 1046: 80 extents, of which the first disk block holds 41.
+        let mut img = newfs::Image(newfs::image(true));
+        img.eh(EXTLEAF, 0, 80, 84, 0);
+        for i in 0..80 {
+            img.extent(EXTLEAF, 12 + 12 * i as usize, 2 * i, 1, 100 + i);
+        }
+        let (_g, _p) = attach(img.0);
+        let ip = ext_inode();
+        testffs::crafted::read_device(&[EXTLEAF * newfs::B]);
+        let mut path = Ext4ExtentPath::new();
+        let p = ext4_ext_find_extent(ip.i_e2fs(), ip, 120, &mut path).map(|p| p.ext());
+        assert_eq!(p, Some(Some(e(120, 1, 160))));
+        if let Some(t) = path.ep_bp.take() {
+            brelse(t);
+        }
+    }
+
+    #[test]
     fn a_leaf_claiming_more_entries_than_its_block_holds_finds_nothing() {
         let mut img = newfs::image(true);
         // 85 entries: one more than a 1 KiB leaf holds after its header.
