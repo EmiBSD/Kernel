@@ -1704,6 +1704,50 @@ mod tests {
         );
     }
 
+    /// Row 1095: the pages of a file that is or may be written through a mapping go with its last
+    /// mapping, the dirty ones to the file; only a file mapped to be read, or to write to a copy,
+    /// keeps its pages for the next one. So the page daemon never finds a dirty page of a file
+    /// that nobody maps, whose write would take the object down and wait for that same page
+    /// (`uvm_vnp_uncache`).
+    #[test]
+    fn a_file_written_through_a_mapping_keeps_no_page_without_one() {
+        let _g = crate::vm::map::tests::setup();
+        let _ = crate::vm::vnode::uvn_init();
+        hal::sync::klock::kernel_lock();
+        let vm = crate::vm::map::tests::user_vmspace();
+        let (r, rw) = (PROT_READ, PROT_READ | PROT_WRITE);
+        for (flags, prot, maxprot, kept) in [
+            (MAP_SHARED, rw, rw, 0),
+            (MAP_SHARED, r, rw, 0),
+            (MAP_SHARED, r, r, 1),
+            (MAP_PRIVATE, rw, rw, 1),
+        ] {
+            let what = (flags, prot, maxprot);
+            let vp = crate::testutil::mem_vnode(std::vec![7; PAGE_SIZE]);
+            let mut va = 0x5000_0000;
+            uvm_mmapfile(
+                &vm.vm_map, &mut va, PAGE_SIZE, prot, maxprot, flags, vp, 0, 0, None,
+            )
+            .expect("mapped");
+            let page = {
+                use crate::vm::fault::{VM_FAULT_INVALID, uvm_fault};
+                uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, r, None).expect("a page");
+                let uvn = vp.uvn().expect("an object");
+                crate::vm::page::uvm_pagelookup(uvn.object(), 0).expect("resident")
+            };
+            if kept == 0 {
+                page.clear_bits(crate::vm::page::PG_CLEAN); // written to, by this mapping or later
+            }
+            uvm_unmap(&vm.vm_map, va, va + PAGE_SIZE);
+            let object = vp.uvn().expect("its object").object();
+            assert_eq!((object.refs(), object.npages()), (0, kept), "{what:?}");
+            assert_eq!(vp.nwrites(), u32::from(kept == 0), "{what:?}");
+            crate::vm::vnode::uvm_vnp_terminate(vp);
+        }
+        let _ = super::super::map::uvmspace_free(vm);
+        hal::sync::klock::kernel_unlock();
+    }
+
     #[test]
     fn the_pin_table_is_bounded() {
         assert_eq!(pins_count(0), Err(Errno::E2BIG));

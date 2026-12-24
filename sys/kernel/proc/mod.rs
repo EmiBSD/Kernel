@@ -432,6 +432,9 @@ pub const COPYFAULT_OFF: i32 = 0;
 pub const COPYFAULT_ARMED: i32 = 1;
 /// [`COPYFAULT_ARMED`], and a fault has failed for that.
 pub const COPYFAULT_TRIPPED: i32 = 2;
+/// [`COPYFAULT_ARMED`], and a fault has failed for a page that a process has to bring in,
+/// which may be waiting for that vnode lock.
+pub const COPYFAULT_SERVED: i32 = 3;
 
 /// `P_BITS`: the `%b` format of `p_flag`.
 pub const P_BITS: &[u8] = b"\x20\x01INKTR\x02PROFPEND\x03ALRMPEND\x04SIGSUSPEND\x05CANTSLEEP\x06INSCHED\x08SINTR\x0aSYSTEM\x0bTIMEOUT\x0cTIMEOUTRAN\x0dTRACESINGLE\x0eWEXIT\x10OWEUPC\x14SUSPSINGLE\x1bTHREAD\x1cSUSPSIG\x1fCPUPEG";
@@ -2541,6 +2544,13 @@ impl<G: ProcGlue> Thread<G> {
     /// The reaper's `uvm_uarea_free(p)`: the u-area given back, for a thread no CPU runs.
     pub fn take_uarea(&self) -> Option<hal::cpu::thread::UArea> {
         self.machine.take_uarea()
+    }
+
+    /// Whether a fault of this thread's copy has backed out (`p_copyfault`) since the holder
+    /// of the vnode lock it is made with armed it.
+    #[inline]
+    pub fn copy_backed_out(&self) -> bool {
+        matches!(self.p_copyfault.get(), COPYFAULT_TRIPPED | COPYFAULT_SERVED)
     }
 
     /// `p_name` up to its NUL.

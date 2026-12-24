@@ -323,13 +323,14 @@ mod tests {
         all_routers.set_s6_addr16(1, htons(ifp.if_index.get() as u16));
 
         let w = ifp.rt().if_maddrlock.write();
-        // We reported last: a Done message to the all-routers group.
+        // We reported last: a Done message to the all-routers group, of this group.
         let mut pkt = Mld6Pktinfo::default();
         mld6_stop_listening(&in6m, ifp, &w, &mut pkt);
         assert_eq!(
             pkt,
             Mld6Pktinfo {
-                mpi_addr: all_routers,
+                mpi_addr: g,
+                mpi_dst: all_routers,
                 mpi_rdomain: ifp.if_rdomain.get(),
                 mpi_ifidx: ifp.if_index.get(),
                 mpi_type: i32::from(MLD_LISTENER_DONE),

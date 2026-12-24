@@ -108,8 +108,11 @@ pub const IGPS_NCOUNTERS: usize = IgmpstatCounters::IgpsNcounters as usize;
 /// `igmp_sendpkt` to send (`ipi_ifidx` 0: none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IgmpPktinfo {
-    /// `ipi_addr`: the destination and the group.
+    /// `ipi_addr`: the group the message is about.
     pub ipi_addr: InAddr,
+    /// Where the message goes: a report to its group, a leave to the all-routers group. The C
+    /// has one address for both (docs/OPENBSD_BUGS.md, row 1090).
+    pub ipi_dst: InAddr,
     /// `ipi_rdomain`.
     pub ipi_rdomain: u32,
     /// `ipi_ifidx`: the interface the message leaves on.

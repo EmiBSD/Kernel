@@ -145,6 +145,8 @@
 //! - Kept as the C: [`rti_fill`] may wait for memory with the exclusive net lock held, which a
 //!   join no longer does elsewhere (docs/OPENBSD_BUGS.md, row 1011). It makes one record per
 //!   interface, once, of a type no user can fill.
+//! - A leave names the group that is left (RFC 2236, section 3); the C puts the address it
+//!   sends the leave to there, the all-routers group (docs/OPENBSD_BUGS.md, row 1090).
 //!
 //! ## Redesign
 //! - `rti_head` (a `LIST` of `malloc(M_MRTABLE)`'d records) -> the chain of `MBox`es that
@@ -685,6 +687,7 @@ pub fn igmp_joingroup(inm: &InMulti, ifp: &Ifnet, w: &WriteWitness<'_>, pkt: &mu
             IGMP_MAX_HOST_REPORT_DELAY * PR_FASTHZ as u32,
         ));
         pkt.ipi_addr = inm.inm_addr();
+        pkt.ipi_dst = inm.inm_addr();
         pkt.ipi_rdomain = ifp.if_rdomain.get();
         pkt.ipi_ifidx = inm.inm_ifidx().get();
         pkt.ipi_type = rti_fill(inm.inm_ifidx().get());
@@ -716,7 +719,8 @@ pub fn igmp_leavegroup<W: Witness + ?Sized>(
                 && ifp.if_flags.get() & IFF_LOOPBACK == 0
                 && rti_type(inm.inm_ifidx().get()) != IGMP_v1_ROUTER =>
         {
-            pkt.ipi_addr.s_addr = INADDR_ALLROUTERS_GROUP;
+            pkt.ipi_addr = inm.inm_addr();
+            pkt.ipi_dst.s_addr = INADDR_ALLROUTERS_GROUP;
             pkt.ipi_rdomain = ifp.if_rdomain.get();
             pkt.ipi_ifidx = inm.inm_ifidx().get();
             pkt.ipi_type = i32::from(IGMP_HOST_LEAVE_MESSAGE);
@@ -794,6 +798,7 @@ fn igmp_checktimer(ifp: &Ifnet, pktlist: &mut Option<MBox<PktNode>>) -> bool {
                 }
                 let pkt = IgmpPktinfo {
                     ipi_addr: inm.inm_addr(),
+                    ipi_dst: inm.inm_addr(),
                     ipi_rdomain: ifp.if_rdomain.get(),
                     ipi_ifidx: inm.inm_ifidx().get(),
                     ipi_type: report_of(type_),
@@ -854,7 +859,7 @@ pub fn igmp_sendpkt(pkt: &IgmpPktinfo, net: &NetHeld<'_>) {
         ip_off: 0,
         ip_p: IPPROTO_IGMP as u8,
         ip_src: InAddr { s_addr: INADDR_ANY },
-        ip_dst: pkt.ipi_addr,
+        ip_dst: pkt.ipi_dst,
         ..Ip::default()
     };
     // A fresh mbuf: written in place; without it, nothing is sent (the C's igmp_sendpkt

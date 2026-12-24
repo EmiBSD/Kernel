@@ -172,7 +172,7 @@ pub(super) fn with_curpm<R>(_off: &IntrGuard, kernel: &Pmap, f: impl FnOnce(&Pma
     // runs: its interrupts are masked (`_off`), so no switch preempts it, and `f`, the EFI
     // pmap's way back, loads none itself (it reloads `TTBR0_EL1` from the pmap it is given).
     // While the record names the pmap, its last handle's drop panics before freeing anything
-    // (`destroy` refuses a pmap any record names, after Acquire loads that pair with
+    // (`release` refuses a pmap any record names, after Acquire loads that pair with
     // `set_curpm`'s Release stores), so the pmap outlives `f`. The reference is shared and
     // its machine part's fields are atomics.
     let pm = unsafe { &*p };
@@ -239,12 +239,12 @@ fn pmap_rollover_asid(map: &mut MutexedGuard<'_, AsidMap>, pm: &Pmap) -> Option<
         // SAFETY: `p` was recorded by `set_curpm` from a live `&Pmap` (with its provenance) when
         // a CPU loaded it; a record can change at any time without this lock (a load whose
         // generation matches takes none), but the pmap behind it cannot be freed while this
-        // lock is held: a pmap is freed only by its last handle's drop, whose backend `destroy`
+        // lock is held: a pmap is freed only by its last handle's drop, whose backend `release`
         // first refuses (a panic) while any record names it (Acquire loads pairing with
         // `set_curpm`'s Release stores, so a record that named it before this read is seen or
         // was replaced) and then takes `pmap_asid_mtx` in `pmap_free_asid`, before any table or
         // the pool item is freed. So a pmap this loop read from a record is either still named
-        // by it, which `destroy` refuses, or its `destroy` waits for this lock: it is alive
+        // by it, which `release` refuses, or its `release` waits for this lock: it is alive
         // until the rollover ends. No new record can name a pmap whose last handle is gone
         // (`load` needs a reference). The reference made is shared, its fields atomic.
         let curpm = unsafe { &*p };

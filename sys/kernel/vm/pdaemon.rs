@@ -102,11 +102,19 @@
 //!   sleeps for that lock with the pages busy (`uvm_pager_put` to uvn_io's `vn_lock`), and who
 //!   has the lock may be waiting for one of them or for memory (row 1083); and it leaves a page
 //!   that failed at the head of the inactive queue, for the next round to write it again.
-//!   A dirty page that cannot be written at all (a full or a broken file system) is memory
-//!   that nobody gets back until its file goes, as in the C (row 1086).
+//! - A dirty page that cannot be written at all (a full file system, a quota, a disk that
+//!   fails) is memory that nobody gets back until it can be, or until its file goes, and any
+//!   user may make as many as there is memory. The daemon keeps a third of the memory of them,
+//!   whoever's they are and of however many files; past that it drops the pages it cannot
+//!   write, and who has the file mapped is told (`vm::vnode`'s `uvn_give_up`). The C keeps
+//!   them all, and there is no memory for anybody (row 1086). Past the third it asks for each page
+//!   by itself, and one goes when that fails twice in a row and it had failed before, in an
+//!   earlier round; an error that is the writer's own, or that passes (`vnode`'s
+//!   `is_the_writers`), is not counted, so what never answers anything else is not bounded.
 //! - The scan holds a reference to the vnode around the put and drops it with no lock held
 //!   and no page busy (row 1084).
-//! - A page of an object that is being taken down, or past the end of its file, is passed.
+//! - A page of an object that is being taken down, or past the end of its file, is passed; that
+//!   is asked before each put, since the one before it let go of the object (row 1096).
 //! - A scan stops writing when what it has written and freed meets its target. The C means to,
 //!   but compares with `uvmexp.paging`, which only swap's writes raise: it writes every dirty
 //!   page of the inactive queue before anybody is woken (row 1085).
@@ -149,16 +157,18 @@ use sysdefs::vm::mman::{PROT_NONE, PROT_READ};
 
 use super::object::ObjRef;
 use super::page::{
-    Owner, PG_BUSY, PG_CLEAN, PQ_ANON, PageQueue, PageQueues, VmPage, pagedaemon_chan,
-    uvm_lock_pageq, uvm_pageactivate, uvm_pageaside, uvm_pagedeactivate, uvm_pagedequeue,
-    uvm_pagefree,
+    Owner, PG_BUSY, PG_CLEAN, PG_UNWRITTEN, PQ_ANON, PQ_INACTIVE, PageQueue, PageQueues, VmPage,
+    pagedaemon_chan, unwritten_pages, uvm_lock_pageq, uvm_pageactivate, uvm_pageaside,
+    uvm_pagedeactivate, uvm_pagedequeue, uvm_pagefree, uvm_pagelookup,
 };
 use super::pager::{
-    MAXBSIZE, PGO_ALLPAGES, PGO_NOWAIT, PGO_PDFREECLUST, PageSlot, VM_PAGER_OK, uvm_pager_put,
-    uvm_pseg_reserve_available,
+    MAXBSIZE, PGO_ALLPAGES, PGO_NOWAIT, PGO_PDFREECLUST, PageSlot, VM_PAGER_ERROR, VM_PAGER_OK,
+    uvm_pager_put, uvm_pseg_reserve_available,
 };
 use super::pmemrange::{uvm_lock_fpageq, uvm_pmr_cache_drain};
-use super::vnode::{LK_NOWAIT, UVM_VNODE_BLOCKED, Uvn};
+use super::types::Voff;
+use super::vnode::{LK_NOWAIT, UVM_VNODE_BLOCKED, Uvn, VM_PAGER_NOSPC, cannot_write, uvn_give_up};
+use crate::assert::kassert;
 use crate::base::prf::printf;
 use crate::fs::bio::{bufbackoff, bufbackoff_last, bufpages_deficit, bufpages_inact};
 
@@ -513,29 +523,76 @@ fn scan_page(
     }
 
     drop(q);
-    gain.written += pageout_page(uvn, w, pg);
+    pageout_page(uvn, w, pg, gain);
     (uvm_lock_pageq(), NEXT)
 }
 
 /// `uvmpd_scan_inactive`'s "normal object pageout": writes the dirty page `pg` of `uvn` to its
-/// file, with the dirty inactive ones that follow it there; how many pages were written.
+/// file, with the dirty inactive ones that follow it there; what that gives goes to `gain`.
 ///
 /// Nothing here waits for another thread's lock or page. The vnode's lock is only tried
 /// (`PGO_NOWAIT`: who has it may be waiting for memory, or for the page): when it is
 /// another's, or the write fails, the pages are let go as they were, dirty, and go to the
-/// active queue, so that the next scans look at others first.
-fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage) -> i64 {
-    // Who takes the object down writes its pages; and one past the end of a file cut short goes
-    // when the file does.
-    if uvn.flags() & UVM_VNODE_BLOCKED != 0 || pg.offset() >= uvn.size() {
-        return 0;
+/// active queue, so that the next scans look at others first; unless too many of them cannot be
+/// written ([`too_many_unwritten`]).
+fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage, gain: &mut Gain) {
+    if !may_put(uvn, pg.offset()) {
+        return;
     }
     // A reference of the scan's own, so that the pager's is not the last one: with the last goes
     // the file, if it has no name left, and its pages with it, which takes the object's lock.
     if uvn.vnode().vget(LK_NOWAIT).is_err() {
-        return 0; // being recycled
+        return; // being recycled
     }
 
+    // Whether they could not be written before either: the pages of a cluster are alike in it
+    // (`uvm_mk_pcluster`).
+    let again = pg.flags() & PG_UNWRITTEN != 0;
+    let mut pps = [PageSlot::Empty; MAXBSIZE / PAGE_SIZE];
+    let start = pg.offset();
+    let (result, npages) = put_pages(uvn, &mut w, pg, &mut pps);
+    let one_by_one = result == VM_PAGER_NOSPC || (result == VM_PAGER_ERROR && too_many_unwritten());
+    if one_by_one && npages > 1 {
+        // One page fails them all: each by itself, if it is as it was. The put let go of the
+        // object, and so does each of these.
+        for i in 0..npages {
+            let off = start + (i * PAGE_SIZE) as Voff;
+            if !may_put(uvn, off) {
+                break;
+            }
+            let is_dirty = |pg: &&VmPage| {
+                pg.flags() & (PG_BUSY | PG_CLEAN | PQ_INACTIVE) == PQ_INACTIVE && !pg.is_held()
+            };
+            if let Some(pg) = uvm_pagelookup(uvn.object(), off).filter(is_dirty) {
+                // It may be another page than the one that failed, made since.
+                let again = again && pg.flags() & PG_UNWRITTEN != 0;
+                let mut one = [PageSlot::Empty; 1];
+                let (result, _) = put_pages(uvn, &mut w, pg, &mut one);
+                put_done(uvn, &mut w, result, again, &mut one, gain);
+            }
+        }
+    } else {
+        put_done(uvn, &mut w, result, again, &mut pps[..npages], gain);
+    }
+    drop(w);
+    uvn.vnode().vrele();
+}
+
+/// Whether the page at `off` of `uvn`, which is locked, is the daemon's to write. Who takes the
+/// object down writes its pages; and one past the end of a file cut short goes when the file
+/// does.
+fn may_put(uvn: &Uvn, off: Voff) -> bool {
+    uvn.flags() & UVM_VNODE_BLOCKED == 0 && off < uvn.size()
+}
+
+/// The put of the dirty page `pg`, not busy, and of those that follow it as far as `pps` has
+/// room for them: its answer, and how many pages it was for. They are in `pps`, not busy.
+fn put_pages(
+    uvn: &'static Uvn,
+    w: &mut WriteWitness<'_>,
+    pg: &'static VmPage,
+    pps: &mut [PageSlot],
+) -> (i32, usize) {
     // we must clean the page before it can be freed. to do this we first mark the page busy so
     // that no one else will touch the page. we write protect all the mappings of the page so
     // that no one touches it while it is in I/O.
@@ -548,13 +605,12 @@ fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage)
     // uvm_pager_put() will call the object's "make put cluster" function to build a cluster on
     // our behalf. PGO_PDFREECLUST has it clean and un-busy all of it on a successful I/O; it
     // un-busies them all, too, after one that failed.
-    let mut pps = [PageSlot::Empty; MAXBSIZE / PAGE_SIZE];
     let (mut first, mut npages) = (0, pps.len() as i32);
     let result = uvm_pager_put(
         &ObjRef::Vnode(uvn),
-        &mut w,
+        w,
         pg,
-        &mut pps,
+        pps,
         &mut first,
         &mut npages,
         PGO_ALLPAGES | PGO_PDFREECLUST | PGO_NOWAIT,
@@ -562,17 +618,50 @@ fn pageout_page(uvn: &'static Uvn, mut w: WriteWitness<'_>, pg: &'static VmPage)
         0,
         uvm_lock_pageq(),
     );
-    let written = if result == VM_PAGER_OK {
-        i64::from(npages)
+    kassert!(first == 0); // `uvn_cluster` begins with the page itself
+    (result, npages as usize)
+}
+
+/// What becomes of the pages of a put that answered `result`. With too many that cannot be
+/// written, one goes that had failed in an earlier round, by itself or with others (`again`), and
+/// now fails by itself twice in a row: the first failure may be of a write before this one, which
+/// NFS tells of at the next, without trying that.
+fn put_done(
+    uvn: &'static Uvn,
+    w: &mut WriteWitness<'_>,
+    mut result: i32,
+    again: bool,
+    pps: &mut [PageSlot],
+    gain: &mut Gain,
+) {
+    let too_many = |result| cannot_write(result) && too_many_unwritten();
+    let mut goes = again && pps.len() == 1 && too_many(result);
+    if goes {
+        // The put let go of the object: a page that may not be put again is not lost here.
+        let pg = pps[0].page();
+        let pg = pg.filter(|pg| !pg.is_held() && may_put(uvn, pg.offset()));
+        goes = pg.is_some_and(|pg| {
+            (result, _) = put_pages(uvn, w, pg, pps);
+            too_many(result)
+        });
+    }
+    let pages = pps.iter().filter_map(|s| s.page());
+    if result == VM_PAGER_OK {
+        gain.written += pps.len() as i64;
+    } else if goes {
+        gain.freed += uvn_give_up(uvn, w, pages);
     } else {
-        for pg in pps[first..].iter().filter_map(|s| s.page()) {
+        for pg in pages {
             uvm_pageactivate(pg, Owner::Object(uvn.object()));
         }
-        0
-    };
-    drop(w);
-    uvn.vnode().vrele();
-    written
+    }
+}
+
+/// Whether the pages that could not be written take more of the memory than it can spare: a
+/// third, as much as may be wired (`uvmexp.wiredmax`). Up to that they are kept for when they
+/// can be, as in the C, which keeps them all (`## Deviations`).
+fn too_many_unwritten() -> bool {
+    unwritten_pages() > UVMEXP.wiredmax.load(Ordering::Relaxed)
 }
 
 /// `uvmpd_scan`: scan the page queues and attempt to meet our targets.
@@ -766,9 +855,9 @@ mod tests {
     use super::super::anon::{uvm_analloc, uvm_anon_init};
     use super::super::aobj::{uao_create, uao_init};
     use super::super::page::{
-        PG_FAKE, PQ_ACTIVE, PQ_INACTIVE, PQ_ITER, Pglist, uvm_pagealloc, uvm_pagealloc_pg,
-        uvm_pglistalloc,
+        PG_FAKE, PQ_ACTIVE, PQ_ITER, Pglist, uvm_pagealloc, uvm_pagealloc_pg, uvm_pglistalloc,
     };
+    use super::super::pager::{PGO_CLEANIT, PGO_SYNCIO, VM_PAGER_ERROR};
     use super::super::pmemrange::uvm_pmr_freepageq;
     use super::super::types::UVM_PLA_NOWAIT;
     use super::super::types::Voff;
@@ -1373,6 +1462,409 @@ mod tests {
         gone(their, &other);
     }
 
+    /// A msync of all of `obj`: whether everything is in the file.
+    fn msync(obj: &ObjRef) -> bool {
+        let mut w = obj.lock().write();
+        let uvn = obj.uvn().expect("a vnode object");
+        let flags = PGO_CLEANIT | PGO_SYNCIO | PGO_ALLPAGES;
+        crate::vm::vnode::uvn_flush(uvn, &mut w, 0, 0, flags)
+    }
+
+    /// What a fault on page `i` of `obj` is answered.
+    fn fault_on(obj: &ObjRef, i: usize) -> i32 {
+        let mut pps = [PageSlot::Empty; 1];
+        let w = obj.lock().write();
+        let off = (i * PAGE_SIZE) as Voff;
+        let r = obj.get_sync(w, off, &mut pps, &mut 1, 0, PROT_READ, 0, 0);
+        if let Some(pg) = pps[0].page() {
+            let _w = obj.lock().write();
+            pg.clear_bits(PG_BUSY);
+        }
+        r
+    }
+
+    /// Row 1086: there is room in memory for some pages that no file system takes, a third of it,
+    /// and not for more, of however many files; who has the file mapped is told. None goes the
+    /// first time that it cannot be written, whatever the error. When there is room for those
+    /// that were kept they are written.
+    #[test]
+    fn what_cannot_be_written_takes_a_third_of_the_memory_and_no_more() {
+        for e in [Errno::ENOSPC, Errno::EIO] {
+            let _g = scans();
+            crate::vm::pager::tests::seed_segments();
+            assert_eq!(
+                UVMEXP.wiredmax.load(Ordering::Relaxed),
+                UVMEXP.npages.load(Ordering::Relaxed) / 3
+            );
+            UVMEXP.wiredmax.store(3, Ordering::Relaxed);
+            let files: Vec<_> = (0..2).map(|_| dirty(4)).collect();
+            for (vp, ..) in &files {
+                vp.refuse_pages(&[0, 1, 2, 3], e);
+            }
+            assert_eq!(gain(100, 0), freed(0), "{e:?}");
+            assert_eq!(unwritten_pages(), 8);
+            // The next time those past the third go, one by one.
+            for (_, obj, pages) in &files {
+                deactivate(obj, pages);
+            }
+            assert_eq!(gain(100, 0), freed(5), "{e:?}");
+            let kept = 3;
+            let left: Vec<usize> = files
+                .iter()
+                .map(|(_, obj, _)| obj.npages() as usize)
+                .collect();
+            assert_eq!(left, [0, kept], "{e:?}");
+            assert_eq!(unwritten_pages(), kept as i32);
+            for (n, (_, obj, pages)) in files.iter().enumerate() {
+                assert!(!msync(obj), "file {n}");
+                for (i, pg) in pages.iter().enumerate() {
+                    let here = n == 1 && i > 0;
+                    assert_eq!(pg.has_owner(), here, "page {i} of {n}, {e:?}");
+                    let r = if here { VM_PAGER_OK } else { VM_PAGER_ERROR };
+                    assert_eq!(fault_on(obj, i), r, "page {i} of {n}, {e:?}");
+                }
+            }
+
+            // There is room: what was kept is written, and msync(2) says for as long as the file
+            // is mapped that it is not all there. Who maps it next has the file as it is.
+            for (vp, obj, pages) in files {
+                vp.refuse_pages(&[], e);
+                let there: Vec<_> = pages.into_iter().filter(|pg| pg.has_owner()).collect();
+                deactivate(&obj, &there);
+                assert_eq!(gain(100, 0).written, there.len() as i64);
+                assert!((4 - there.len()..4).all(|i| is_new(vp, i)));
+                assert!(!msync(&obj));
+                obj.detach();
+                let again = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+                assert!(msync(&again));
+                assert_eq!(fault_on(&again, 3), VM_PAGER_OK);
+                gone(vp, &again);
+            }
+            assert_eq!(unwritten_pages(), 0);
+        }
+    }
+
+    /// Past the bound a page is lost only for what is wrong with itself: those that were to be
+    /// written with one of a bad block are written, and that one goes when it fails again.
+    #[test]
+    fn a_bad_block_costs_its_own_page_only() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+        let (vp, obj, pages) = dirty(4);
+        vp.refuse_pages(&[1], Errno::EIO);
+        let _ = vp.take_asked();
+        let first = gain(100, 0);
+        assert_eq!((first.written, vp.take_asked()), (3, 1 + 4));
+        let there: Vec<_> = (0..4).map(|i| is_new(vp, i)).collect();
+        assert_eq!(there, [true, false, true, true]);
+        assert_eq!((pages[1].has_owner(), unwritten_pages()), (true, 1));
+
+        deactivate(&obj, &pages[1..2]);
+        let _ = gain(100, 0);
+        assert_eq!((pages[1].has_owner(), unwritten_pages()), (false, 0));
+        assert_eq!(vp.take_asked(), 2);
+        assert_eq!(fault_on(&obj, 1), VM_PAGER_ERROR);
+        gone(vp, &obj);
+    }
+
+    /// Has each of the next writes refuse the pages of its turn.
+    fn refuse_in_turn(vp: &'static MemVnode, turns: &'static [&'static [usize]], e: Errno) {
+        if let Some((now, later)) = turns.split_first() {
+            vp.during_write(move || {
+                vp.refuse_pages(now, e);
+                refuse_in_turn(vp, later, e);
+            });
+        }
+    }
+
+    /// NFS tells of a write that its server refused at the next one, whatever that is of, and does
+    /// not try that. So a page is asked for once more before it goes, alone or after others.
+    #[test]
+    fn an_error_of_the_write_before_costs_no_page() {
+        const ALONE: &[&[usize]] = &[&[0], &[]];
+        // Together, page 0, page 1, page 1 once more.
+        const AFTER: &[&[usize]] = &[&[0, 1], &[1], &[1], &[]];
+        for (n, turns) in [(1, ALONE), (2, AFTER)] {
+            let _g = scans();
+            crate::vm::pager::tests::seed_segments();
+            UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+            let (vp, obj, pages) = dirty(n);
+            vp.refuse_pages(&[0, 1], Errno::EIO);
+            assert_eq!((gain(100, 0), unwritten_pages()), (freed(0), n as i32));
+
+            deactivate(&obj, &pages);
+            let _ = vp.take_asked();
+            refuse_in_turn(vp, turns, Errno::EIO);
+            assert_eq!(gain(100, 0).written, n as i64);
+            assert_eq!(vp.take_asked() as usize, turns.len());
+            assert!((0..n).all(|i| is_new(vp, i)));
+            assert_eq!(unwritten_pages(), 0);
+            assert!(msync(&obj), "nothing was lost");
+            gone(vp, &obj);
+        }
+    }
+
+    /// The put before the last lets go of the object too: a page that a transfer uses by then, or
+    /// whose object is being taken down, or is past the file's end, is not asked for again, and
+    /// stays.
+    #[test]
+    fn a_page_is_looked_at_again_before_its_last_put() {
+        for case in 0..3 {
+            let _g = scans();
+            crate::vm::pager::tests::seed_segments();
+            UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+            let (vp, obj, pages) = dirty(1);
+            let (uvn, pg) = (obj.uvn().expect("a vnode object"), pages[0]);
+            vp.refuse_pages(&[0], Errno::EIO);
+            assert_eq!((gain(100, 0), unwritten_pages()), (freed(0), 1));
+
+            deactivate(&obj, &pages);
+            let _ = vp.take_asked();
+            vp.during_write(move || match case {
+                0 => pg.pin(false),
+                1 => uvn.terminating_test(true),
+                _ => uvn.resize_test(0),
+            });
+            assert_eq!((gain(100, 0), vp.take_asked()), (freed(0), 1), "{case}");
+            assert_eq!(pg.flags() & DIRTY_BITS, PQ_ACTIVE, "{case}");
+            match case {
+                0 => crate::vm::page::uvm_page_unpin(pg),
+                1 => uvn.terminating_test(false),
+                _ => uvn.resize_test(PAGE_SIZE as Voff),
+            }
+            deactivate(&obj, &pages);
+            assert_eq!((gain(100, 0), vp.take_asked()), (freed(1), 2), "{case}");
+            gone(vp, &obj);
+        }
+    }
+
+    /// While the pages of a cluster are tried one by one the object is let go of, and one of them
+    /// may be freed and made anew. The new one has not failed before, and stays.
+    #[test]
+    fn a_page_made_anew_meanwhile_has_not_failed_before() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+        let (vp, obj, pages) = dirty(2);
+        vp.refuse_pages(&[0, 1], Errno::EIO);
+        assert_eq!((gain(100, 0), unwritten_pages()), (freed(0), 2));
+
+        deactivate(&obj, &pages);
+        let uvn = obj.uvn().expect("a vnode object");
+        let old = pages[1];
+        let anew = move || {
+            let obj = ObjRef::Vnode(uvn);
+            let w = obj.lock().write();
+            uvm_pagefree(old, owner_of(&obj));
+            let pg = crate::vm::page::uvm_pagealloc(owner_of(&obj), PAGE_SIZE as Voff, 0);
+            let pg = pg.expect("a page");
+            pg.set_vnode_object(uvn);
+            pg.clear_bits(PG_CLEAN | PG_BUSY);
+            assert_eq!(pg.flags() & PG_UNWRITTEN, 0);
+            drop(w);
+            deactivate(&obj, &[pg]);
+        };
+        vp.during_write(move || vp.during_write(anew)); // in page 0's own put
+        assert_eq!(gain(100, 0), freed(1));
+        assert_eq!((obj.npages(), unwritten_pages()), (1, 1));
+        assert_eq!(page_flags(&obj, 1) & DIRTY_BITS, PQ_ACTIVE);
+
+        // The next time it has.
+        deactivate(&obj, &[page_of(&obj, 1)]);
+        assert_eq!((gain(100, 0), obj.npages()), (freed(1), 0));
+        gone(vp, &obj);
+    }
+
+    /// Up to the bound a disk that fails is asked once for the pages that go together; they are
+    /// all in doubt, and count.
+    #[test]
+    fn up_to_the_bound_a_disk_is_not_asked_page_by_page() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        UVMEXP.wiredmax.store(4, Ordering::Relaxed);
+        let (vp, obj, pages) = dirty(4);
+        vp.refuse_pages(&[1], Errno::EIO);
+        let _ = vp.take_asked();
+        for _ in 0..2 {
+            assert_eq!(gain(100, 0), freed(0));
+            assert_eq!((vp.take_asked(), unwritten_pages()), (1, 4));
+            deactivate(&obj, &pages);
+        }
+        // The bound is passed: the three good ones are in the file, the bad one is lost.
+        UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+        assert_eq!((gain(100, 0).written, unwritten_pages()), (3, 0));
+        assert!(!pages[1].has_owner());
+        gone(vp, &obj);
+    }
+
+    /// An error that is the writer's own, or that passes, says nothing of the page: it is not
+    /// counted, and no page is lost for it, however often and however short the memory.
+    #[test]
+    fn an_error_of_the_writer_s_costs_no_page() {
+        use Errno::{EAGAIN, EDEADLK, EFBIG, EINTR, ENOBUFS, ENOMEM, ERESTART};
+        for e in [EFBIG, EINTR, ERESTART, EDEADLK, ENOMEM, ENOBUFS, EAGAIN] {
+            let _g = scans();
+            crate::vm::pager::tests::seed_segments();
+            UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+            let (vp, obj, pages) = dirty(2);
+            vp.refuse_pages(&[0, 1], e);
+            let _ = vp.take_asked();
+            for _ in 0..3 {
+                assert_eq!(gain(100, 0), freed(0), "{e:?}");
+                assert_eq!((vp.take_asked(), unwritten_pages()), (1, 0), "{e:?}");
+                deactivate(&obj, &pages);
+            }
+            assert!(!msync(&obj), "{e:?}");
+            vp.refuse_pages(&[], e);
+            assert!(msync(&obj), "{e:?}");
+            gone(vp, &obj);
+        }
+        // Nor is one lost for it that could not be written before; the next refusal is its last.
+        {
+            let _g = scans();
+            crate::vm::pager::tests::seed_segments();
+            UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+            let (vp, obj, pages) = dirty(1);
+            for (e, there) in [(Errno::EIO, 1), (EINTR, 1), (Errno::EIO, 0)] {
+                vp.refuse_pages(&[0], e);
+                assert_eq!(gain(100, 0), freed(1 - there), "{e:?}");
+                assert_eq!(
+                    (obj.npages(), unwritten_pages()),
+                    (there as i32, there as i32)
+                );
+                deactivate(&obj, &pages[..there as usize]);
+            }
+            gone(vp, &obj);
+        }
+        // Nor for such an answer to its last put.
+        {
+            let _g = scans();
+            crate::vm::pager::tests::seed_segments();
+            UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+            let (vp, obj, pages) = dirty(1);
+            vp.refuse_pages(&[0], Errno::EIO);
+            assert_eq!(gain(100, 0), freed(0));
+            deactivate(&obj, &pages);
+            let _ = vp.take_asked();
+            vp.during_write(move || vp.during_write(move || vp.refuse_pages(&[0], EINTR)));
+            assert_eq!((gain(100, 0), vp.take_asked()), (freed(0), 2));
+            assert_eq!((obj.npages(), unwritten_pages()), (1, 1));
+            gone(vp, &obj);
+        }
+        // What a disk or a server says of its own counts.
+        for e in [Errno::EACCES, Errno::ESTALE, Errno::ETIMEDOUT, Errno::EROFS] {
+            let _g = scans();
+            let (vp, obj, _) = dirty(1);
+            vp.refuse_pages(&[0], e);
+            assert_eq!((gain(100, 0), unwritten_pages()), (freed(0), 1), "{e:?}");
+            gone(vp, &obj);
+        }
+    }
+
+    /// Up to the bound nothing is dropped, however often the daemon comes by, and a page counts
+    /// once; it is counted no more when its file goes.
+    #[test]
+    fn a_few_pages_that_cannot_be_written_are_kept() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        UVMEXP.wiredmax.store(4, Ordering::Relaxed);
+        let (vp, obj, pages) = dirty(4);
+        vp.refuse_pages(&[0, 1, 2, 3], Errno::EDQUOT);
+        for _ in 0..3 {
+            assert_eq!(gain(100, 0), freed(0));
+            assert_eq!((unwritten_pages(), obj.npages()), (4, 4));
+            assert!(pages.iter().all(|pg| pg.flags() & DIRTY_BITS == PQ_ACTIVE));
+            deactivate(&obj, &pages);
+        }
+        assert_eq!(fault_on(&obj, 0), VM_PAGER_OK);
+        gone(vp, &obj);
+        assert_eq!(unwritten_pages(), 0);
+    }
+
+    /// Past the bound too only a page whose write failed goes: one whose file another thread has
+    /// locked just then is nobody's loss, and is written later.
+    #[test]
+    fn a_page_whose_file_is_locked_is_kept_past_the_bound() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        UVMEXP.wiredmax.store(2, Ordering::Relaxed);
+        let (full, their, _) = dirty(2);
+        full.refuse_pages(&[0, 1], Errno::ENOSPC);
+        assert_eq!(gain(100, 0), freed(0));
+        UVMEXP.wiredmax.store(1, Ordering::Relaxed);
+        assert_eq!(unwritten_pages(), 2);
+
+        let (vp, obj, pages) = dirty(1);
+        vp.refuse_lock(1);
+        assert_eq!(gain(100, 0), freed(0));
+        assert_eq!((vp.refusals(), unwritten_pages()), (0, 2));
+        assert!(pages[0].has_owner());
+        assert_eq!(pages[0].flags() & DIRTY_BITS, PQ_ACTIVE);
+        deactivate(&obj, &pages);
+        assert_eq!(gain(100, 0), written(1));
+        assert!(is_new(vp, 0) && msync(&obj));
+        gone(vp, &obj);
+        gone(full, &their);
+    }
+
+    /// The pages that were to be written with one there is no room for are written; and from then
+    /// on that one is asked for alone, once a scan.
+    #[test]
+    fn a_page_without_room_keeps_no_other_from_its_file() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        let (vp, obj, pages) = dirty(4);
+        vp.refuse_pages(&[1], Errno::ENOSPC);
+        let _ = vp.take_asked();
+        // The scan goes on, and frees the two that are clean now.
+        let both = |freed, written| Gain { freed, written };
+        assert_eq!(gain(100, 0), both(2, 3));
+        assert_eq!(vp.take_asked(), 1 + 4);
+        let there: Vec<_> = (0..4).map(|i| is_new(vp, i)).collect();
+        assert_eq!(there, [true, false, true, true]);
+        assert_eq!((on(pages[1]), unwritten_pages()), (PQ_ACTIVE, 1));
+
+        // Page 0 is written to again: each of the two is asked for by itself.
+        let w = obj.lock().write();
+        pages[0].clear_bits(PG_CLEAN);
+        drop(w);
+        deactivate(&obj, &pages[..2]);
+        assert_eq!(gain(100, 0), written(1));
+        assert_eq!((vp.take_asked(), unwritten_pages()), (2, 1));
+        gone(vp, &obj);
+    }
+
+    /// The pages of an object that nobody refers to go too when they fail again, and nobody has to
+    /// be told. (A file that was mapped to be written keeps none by then: `vm::mmap`'s
+    /// `a_file_written_through_a_mapping_keeps_no_page_without_one`.) One that a transfer uses
+    /// meanwhile stays.
+    #[test]
+    fn what_a_file_nobody_maps_cannot_write_goes_too() {
+        let _g = scans();
+        UVMEXP.wiredmax.store(0, Ordering::Relaxed);
+        let (vp, obj, pages) = dirty(1);
+        let uvn = obj.uvn().expect("a vnode object");
+        obj.detach();
+        assert_eq!(uvn.object().npages(), 1);
+        vp.refuse_pages(&[0], Errno::ENOSPC);
+        let pg = pages[0];
+        assert_eq!((gain(100, 0), unwritten_pages()), (freed(0), 1));
+        deactivate(&ObjRef::Vnode(uvn), &pages);
+        vp.during_write(move || pg.pin(false));
+        assert_eq!(gain(100, 0), freed(0));
+        assert!(pg.has_owner());
+        crate::vm::page::uvm_page_unpin(pg);
+
+        deactivate(&ObjRef::Vnode(uvn), &pages);
+        assert_eq!(gain(100, 0), freed(1));
+        assert_eq!((uvn.object().npages(), unwritten_pages()), (0, 0));
+        let obj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        assert_eq!(fault_on(&obj, 0), VM_PAGER_OK);
+        assert!(msync(&obj));
+        gone(vp, &obj);
+    }
+
     /// Row 1085: what is written counts at once, so other files' dirty pages stay when it is
     /// enough. It has to be more than is short, as in the C.
     #[test]
@@ -1451,6 +1943,37 @@ mod tests {
         assert_eq!(tell.try_recv(), Ok((freed(1), 0)));
         assert_eq!(vp.nwrites(), 2);
         assert!(is_new(vp, 0) && is_new(vp, 2));
+    }
+
+    /// The object may change while a put has it unlocked, so each of the pages that are tried one
+    /// by one is asked for again: none is written once the object is being taken down (its
+    /// vnode is locked by who does it), nor one past the end of a file cut short meanwhile.
+    #[test]
+    fn a_page_tried_again_alone_is_looked_at_again() {
+        let _g = scans();
+        crate::vm::pager::tests::seed_segments();
+        for cut in [false, true] {
+            let (vp, obj, pages) = dirty(4);
+            let uvn = obj.uvn().expect("a vnode object");
+            vp.refuse_pages(&[1], Errno::ENOSPC);
+            let _ = vp.take_asked();
+            vp.during_write(move || {
+                if cut {
+                    uvn.resize_test(PAGE_SIZE as Voff);
+                } else {
+                    uvn.terminating_test(true);
+                }
+            });
+            // All together; and then the first alone, if that one is still the file's.
+            let (asked, first) = (1 + u32::from(cut), i64::from(cut));
+            assert_eq!(gain(100, 0).written, first, "cut: {cut}");
+            assert_eq!((vp.take_asked(), vp.nlocked()), (asked, 0), "cut: {cut}");
+            assert!(pages.iter().all(|pg| pg.flags() & PG_BUSY == 0));
+            uvn.terminating_test(false);
+            uvn.resize_test(4 * PAGE_SIZE as Voff);
+            vp.refuse_pages(&[], Errno::ENOSPC);
+            gone(vp, &obj);
+        }
     }
 
     /// With none of the pager's reserved segments left no page is written, and the scan ends.

@@ -755,6 +755,12 @@ pub struct MemVnode {
     /// How many more `LK_NOWAIT` requests for the lock find it another's.
     refuse: std::sync::atomic::AtomicU32,
     nwrites: std::sync::atomic::AtomicU32,
+    /// How many writes it has been asked for, done or not.
+    asked: std::sync::atomic::AtomicU32,
+    /// The pages of the file that cannot be written, and what a write that comes to one answers.
+    unwritable: Mutex<Vec<(usize, Errno)>>,
+    /// Where a write is cut short ([`cut_writes`](Self::cut_writes)).
+    cut: std::sync::atomic::AtomicUsize,
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
@@ -771,6 +777,8 @@ pub struct MemVnode {
     during_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Run by the next refusal of the lock, before its answer.
     during_refusal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// A process answers its reads ([`serve`](Self::serve)).
+    served: std::sync::atomic::AtomicBool,
     /// Run by the `vrele` that takes the last reference, after it.
     at_last_vrele: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
@@ -801,6 +809,30 @@ impl MemVnode {
     /// Makes the reads and writes fail with `EIO` (or work again).
     pub fn fail_io(&self, fail: bool) {
         self.fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// Makes a write that comes to one of `pages` stop there and answer `e`, what comes before it
+    /// written: `ENOSPC` for the holes of a file on a full file system.
+    pub fn refuse_pages(&self, pages: &[usize], e: Errno) {
+        lock_any(&self.unwritable).clear();
+        self.refuse_pages_too(pages, e);
+    }
+
+    /// [`refuse_pages`](Self::refuse_pages) of more pages, with an error of their own.
+    pub fn refuse_pages_too(&self, pages: &[usize], e: Errno) {
+        lock_any(&self.unwritable).extend(pages.iter().map(|&i| (i, e)));
+    }
+
+    /// Has a write that goes past the byte `end` of the file write what comes before it and say
+    /// so, and one that begins there or later answer `EFBIG`: the writer's `RLIMIT_FSIZE`
+    /// (`vn_fsizechk`).
+    pub fn cut_writes(&self, end: usize) {
+        self.cut.store(end, Ordering::Relaxed);
+    }
+
+    /// How many writes have been asked for since the last call.
+    pub fn take_asked(&self) -> u32 {
+        self.asked.swap(0, Ordering::Relaxed)
     }
 
     /// Makes the next `n` requests for the lock with `LK_NOWAIT` answer `EBUSY`, as another
@@ -856,6 +888,11 @@ impl MemVnode {
         *lock_any(&self.during_write) = Some(Box::new(f));
     }
 
+    /// A process answers the file's reads from now on, as FUSE's daemon does.
+    pub fn serve(&self) {
+        self.served.store(true, Ordering::Relaxed);
+    }
+
     /// Runs `f` inside the next refusal ([`refuse_lock`](Self::refuse_lock)).
     pub fn during_refusal(&self, f: impl FnOnce() + Send + 'static) {
         *lock_any(&self.during_refusal) = Some(Box::new(f));
@@ -888,6 +925,10 @@ impl VnodeOps for MemVnode {
 
     fn attr_flags(&'static self) -> Result<u64, Errno> {
         Ok(0)
+    }
+
+    fn served_by_process(&self) -> bool {
+        self.served.load(Ordering::Relaxed)
     }
 
     fn uvn(&self) -> Option<&'static Uvn> {
@@ -1012,15 +1053,33 @@ impl VnodeOps for MemVnode {
         if let Some(f) = during {
             f();
         }
+        self.asked.fetch_add(1, Ordering::Relaxed);
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
-        let mut data = lock_any(&self.file);
         let off = usize::try_from(off).unwrap_or(0);
+        let room = self.cut.load(Ordering::Relaxed).saturating_sub(off);
+        if room == 0 {
+            return Err(Errno::EFBIG);
+        }
+        let buf = &buf[..buf.len().min(room)];
+        let ps = hal::arch::current::param::PAGE_SIZE;
+        let stop = {
+            let bad = lock_any(&self.unwritable);
+            let first = bad.iter().map(|&(i, e)| (i * ps, e));
+            let first = first.filter(|&(b, _)| b < off + buf.len() && off < b + ps);
+            let first = first.min_by_key(|&(b, _)| b);
+            first.map(|(b, e)| (b.saturating_sub(off), e))
+        };
+        let buf = stop.map_or(buf, |(n, _)| &buf[..n]);
+        let mut data = lock_any(&self.file);
         if data.len() < off + buf.len() {
             data.resize(off + buf.len(), 0);
         }
         data[off..off + buf.len()].copy_from_slice(buf);
+        if let Some((_, e)) = stop {
+            return Err(e);
+        }
         self.nwrites.fetch_add(1, Ordering::Relaxed);
         Ok(buf.len())
     }
@@ -1037,6 +1096,9 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         fail: std::sync::atomic::AtomicBool::new(false),
         refuse: std::sync::atomic::AtomicU32::new(0),
         nwrites: std::sync::atomic::AtomicU32::new(0),
+        asked: std::sync::atomic::AtomicU32::new(0),
+        unwritable: Mutex::new(Vec::new()),
+        cut: std::sync::atomic::AtomicUsize::new(usize::MAX),
         last_read: Mutex::new(None),
         recycling: std::sync::atomic::AtomicBool::new(false),
         recycle_waits: std::sync::atomic::AtomicU32::new(0),
@@ -1046,6 +1108,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         during_read: Mutex::new(None),
         during_write: Mutex::new(None),
         during_refusal: Mutex::new(None),
+        served: std::sync::atomic::AtomicBool::new(false),
         at_last_vrele: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
     }))
@@ -1770,6 +1833,7 @@ pub fn pages_reset() -> MutexGuard<'static, ()> {
 pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
     let _ = pmap_boot();
     uvm_page_test_reset();
+    crate::vm::vnode::uvn_test_reset();
     hal::sync::smr::smr_test_reset();
     // The device window back at its start: every test that maps a device holds this lock,
     // and a window that only fills would leave the tests that run last without space.
@@ -1873,7 +1937,7 @@ std::thread_local! {
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
     /// [`set_uiomove_busy`]'s legs: those to serve first, those that then would wait.
-    static UIOMOVE_BUSY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static UIOMOVE_BUSY: Cell<(usize, usize, i32)> = const { Cell::new((0, 0, 0)) };
     /// [`uiomove_waits`]'s count.
     static UIOMOVE_WAITS: Cell<usize> = const { Cell::new(0) };
     static WAKEUP_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
@@ -1973,7 +2037,13 @@ fn uiomove_fault_now() -> bool {
 /// `times`. A thread whose word is armed (`Thread::p_copyfault`) backs out of it, as
 /// `uvm_user_fault` does; another waits and is served ([`uiomove_waits`]).
 pub fn set_uiomove_busy(skip: usize, times: usize) {
-    UIOMOVE_BUSY.with(|c| c.set((skip, times)));
+    UIOMOVE_BUSY.with(|c| c.set((skip, times, crate::proc::COPYFAULT_TRIPPED)));
+}
+
+/// [`set_uiomove_busy`], the page one that a process has to bring in, which waits for a vnode
+/// this thread may have locked.
+pub fn set_uiomove_served(skip: usize, times: usize) {
+    UIOMOVE_BUSY.with(|c| c.set((skip, times, crate::proc::COPYFAULT_SERVED)));
 }
 
 /// How many legs have waited ([`set_uiomove_busy`]) on this thread since the last call.
@@ -1986,16 +2056,16 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
     seg: crate::file::uio::UioSeg,
     p: Option<&crate::proc::Thread<G>>,
 ) -> bool {
-    use crate::proc::{COPYFAULT_OFF, COPYFAULT_TRIPPED};
+    use crate::proc::COPYFAULT_OFF;
     if seg != crate::file::uio::UioSeg::UIO_USERSPACE {
         return false;
     }
     match UIOMOVE_BUSY.with(Cell::get) {
-        (_, 0) => false,
-        (0, times) => {
+        (_, 0, _) => false,
+        (0, times, word) => {
             if let Some(p) = p.filter(|p| p.p_copyfault.get() != COPYFAULT_OFF) {
-                p.p_copyfault.set(COPYFAULT_TRIPPED);
-                set_uiomove_busy(0, times - 1);
+                p.p_copyfault.set(word);
+                UIOMOVE_BUSY.with(|c| c.set((0, times - 1, word)));
                 return true;
             }
             // It waits here for as long as the page is another's.
@@ -2003,8 +2073,8 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
             UIOMOVE_WAITS.with(|c| c.set(c.get() + 1));
             false
         }
-        (skip, times) => {
-            set_uiomove_busy(skip - 1, times);
+        (skip, times, word) => {
+            UIOMOVE_BUSY.with(|c| c.set((skip - 1, times, word)));
             false
         }
     }

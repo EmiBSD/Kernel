@@ -369,7 +369,7 @@ mod tests {
         locked(|| in_delmulti(inm));
         assert_eq!(
             sent(ifp),
-            [([224, 0, 0, 2], IGMP_HOST_LEAVE_MESSAGE, [224, 0, 0, 2])]
+            [([224, 0, 0, 2], IGMP_HOST_LEAVE_MESSAGE, [239, 9, 9, 9])]
         );
 
         // A bad checksum is counted and dropped.

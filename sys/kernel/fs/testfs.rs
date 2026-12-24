@@ -257,6 +257,10 @@ std::thread_local! {
     /// ([`set_file_end`]).
     static FILE_END: core::cell::Cell<(usize, Option<Errno>)> =
         const { core::cell::Cell::new((usize::MAX, None)) };
+    /// Whether a write that fails there has taken its bytes already ([`set_write_takes`]).
+    static WRITE_TAKES: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Whether this thread's writes mind `RLIMIT_FSIZE` ([`set_write_limited`]).
+    static WRITE_LIMITED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// What the glue's `log` was given on this thread ([`take_log`]).
     static LOG: RefCell<Vec<(i32, std::string::String)>> = const { RefCell::new(Vec::new()) };
     /// The address space of the thread's test threads ([`set_user_vmspace`]).
@@ -562,6 +566,18 @@ pub fn node_attr(idx: usize) -> (Mode, Uid, u32) {
 /// with nothing written, or stops there without an error (`None`).
 pub fn set_file_end(end: usize, error: Option<Errno>) {
     FILE_END.with(|e| e.set((end, error)));
+}
+
+/// A write that fails at [`set_file_end`]'s end has taken all of its bytes from the uio by then,
+/// does not give them back, and leaves those that fit in the file: NFS's and FUSE's.
+pub fn set_write_takes(on: bool) {
+    WRITE_TAKES.with(|t| t.set(on));
+}
+
+/// A write minds its process's limit on the size of a file, as every file system's
+/// (`vn_fsizechk`).
+pub fn set_write_limited(on: bool) {
+    WRITE_LIMITED.with(|l| l.set(on));
 }
 
 /// The lines the glue's `log(9)` was given on this thread since the last call, each with its
@@ -1160,6 +1176,14 @@ impl Vnops<TestGlue> for TestVops {
         _cred: Cred<'_>,
     ) -> Result<(), Errno> {
         // The bytes go nowhere but under `keep_files`; the call is recorded (`last_write`).
+        let overrun = if WRITE_LIMITED.with(core::cell::Cell::get) {
+            let p = uio
+                .uio_procp
+                .and_then(<TestGlue as crate::proc::ProcGlue>::thread_pin);
+            super::vnops::vn_fsizechk(vp, uio, ioflag, p)?
+        } else {
+            0
+        };
         let mut n = uio.uio_resid;
         LAST_WRITE.with(|w| w.set(Some((n, ioflag))));
         let kept = node_of(vp).filter(|_| KEEP.with(core::cell::Cell::get));
@@ -1167,6 +1191,11 @@ impl Vnops<TestGlue> for TestVops {
         let (end, error) = FILE_END.with(core::cell::Cell::get);
         if kept.is_some() && off + n > end {
             if let Some(e) = error {
+                if let Some(node) = kept.filter(|_| WRITE_TAKES.with(core::cell::Cell::get)) {
+                    let mut buf = std::vec![0u8; n];
+                    <TestFiles as crate::file::FileGlue>::uiomove(&mut buf, uio)?;
+                    keep_bytes(node.idx, off, &buf[..end.saturating_sub(off)]);
+                }
                 return Err(e);
             }
             n = end.saturating_sub(off);
@@ -1176,6 +1205,7 @@ impl Vnops<TestGlue> for TestVops {
         if let Some(node) = kept {
             keep_bytes(node.idx, off, &buf);
         }
+        uio.uio_resid += overrun;
         Ok(())
     }
     fn fsync(
@@ -1945,6 +1975,8 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     NODE_ATTR.with(|a| a.borrow_mut().clear());
     KEEP.with(|k| k.set(false));
     FILE_END.with(|e| e.set((usize::MAX, None)));
+    WRITE_TAKES.with(|t| t.set(false));
+    WRITE_LIMITED.with(|l| l.set(false));
     LOG.with(|l| l.borrow_mut().clear());
     USER_VM.with(|c| c.set(None));
     VMSPACE_HOOK.with(|h| *h.borrow_mut() = None);

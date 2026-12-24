@@ -18,33 +18,65 @@
 
 /* <CODE> */
 //! The host's running CPU for `hal::cpu`: every host thread is a CPU of its own (its core
-//! leaked at its first use, numbered from a counter), unless a core was installed on it
-//! ([`set_current`], what a host thread running as another CPU does), so two test threads
-//! contend for a lock and update per-CPU copies as two CPUs do.
+//! leaked at its first use, with a number that no other live thread has), unless a core was
+//! installed on it ([`set_current`], what a host thread running as another CPU does), so two
+//! test threads contend for a lock and update per-CPU copies as two CPUs do.
 
 // The host double alone links std outside the tests (rust-kernel.md: the host doubles).
 extern crate std;
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
-use crate::cpu::{CpuCore, MAXCPUS};
+use crate::cpu::{CpuCore, MAXCPUS, by_number};
 
-/// The number the next thread's own core gets.
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+/// The threads' own numbers are below this: those from here on are for the CPUs that tests
+/// attach under a number of their choice.
+const OWN_MAX: usize = MAXCPUS - 16;
+
+/// Where the search for the next thread's number starts, and the numbers of the live threads.
+static NUMBERS: Mutex<(usize, [bool; OWN_MAX])> = Mutex::new((0, [false; OWN_MAX]));
+
+/// The number of a thread's own core, the thread's alone until it ends: the state of a CPU
+/// (its witnesses of the kernel lock, its read sections) is found by it.
+struct Number(usize);
+
+impl Number {
+    /// The next number that no live thread and no attached CPU has, in turn; with all of them
+    /// taken, one that a thread shares.
+    fn draw() -> Self {
+        let mut numbers = NUMBERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (next, used) = &mut *numbers;
+        let from = *next;
+        let mut turn = (0..OWN_MAX).map(|i| (from + i) % OWN_MAX);
+        let n = turn
+            .find(|&n| !used[n] && by_number(n).is_none())
+            .unwrap_or(from);
+        used[n] = true;
+        *next = (n + 1) % OWN_MAX;
+        Self(n)
+    }
+}
+
+impl Drop for Number {
+    fn drop(&mut self) {
+        NUMBERS.lock().unwrap_or_else(PoisonError::into_inner).1[self.0] = false;
+    }
+}
 
 /// The threads' own cores (leaked, each a CPU's for good): installed as far as
 /// [`is_installed`] answers.
 static OWNED: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
 
 std::thread_local! {
+    /// The number of [`OWN`], given back when the thread ends.
+    static NUMBER: Number = Number::draw();
     /// The thread's own core, numbered at its first use.
     static OWN: &'static CpuCore = {
         let c: &'static CpuCore = Box::leak(Box::new(CpuCore::new()));
-        c.set_number(NEXT.fetch_add(1, Ordering::Relaxed) % MAXCPUS);
+        c.set_number(NUMBER.with(|n| n.0));
         OWNED.lock().unwrap_or_else(PoisonError::into_inner).insert(core::ptr::from_ref(c).addr());
         c
     };

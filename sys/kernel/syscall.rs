@@ -74,7 +74,8 @@
 //! - `mi_ast`'s `ADDUPROF` (the profiling clock, `subr_prof.c`) is reported (`unported!`).
 //! - A fault of a copy made with a vnode lock held (`Thread::p_copyfault`) asks for another
 //!   vnode's lock, or for a map that is busy, a hundred times and then fails; the C's asks for
-//!   ever (docs/OPENBSD_BUGS.md, rows 1004 and 1064; [`uvm_user_fault`]).
+//!   ever (docs/OPENBSD_BUGS.md, rows 1004 and 1064; [`uvm_user_fault`]). It fails at once
+//!   where a process would have to bring the page in, which the C asks for (row 1080).
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd`'s `sys/sys/syscall_mi.rs` (which stays as the adapter of its callers,
@@ -125,8 +126,8 @@ use crate::assert::kpanic;
 use crate::proc::acct::APINSYS;
 use crate::proc::pledge::{pledge_fail_pinned, pledge_syscall};
 use crate::proc::{
-    COPYFAULT_OFF, COPYFAULT_TRIPPED, P_OWEUPC, PS_PLEDGE, PinTable, ProcGlue, SINGLE_DEEP,
-    SINGLE_UNWIND, Thread,
+    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, COPYFAULT_TRIPPED, P_OWEUPC, PS_PLEDGE,
+    PinTable, ProcGlue, SINGLE_DEEP, SINGLE_UNWIND, Thread,
 };
 use crate::vm::fault::{FaultError, FaultWait, uvm_fault_pause, uvm_fault_with};
 use crate::vm::map::{Vmspace, uvm_map_inentry, uvm_map_inentry_sp};
@@ -418,7 +419,8 @@ pub(crate) fn user_page_fault<G: ProcGlue>(
 /// `p_copyfault`: such a fault asks again as the C's does, but not for ever
 /// ([`BACKOUT_POLLS`]). Then it fails with `EFAULT`, which the copy answers as for any address
 /// that cannot be reached, and leaves [`COPYFAULT_TRIPPED`] for the holder to tell the two
-/// apart; the word tripped, no other fault of that copy waits at all.
+/// apart; the word tripped, no other fault of that copy waits at all. A page that a process
+/// has to bring in is asked for once: [`COPYFAULT_SERVED`].
 pub(crate) fn uvm_user_fault<G: ProcGlue>(
     p: &Thread<G>,
     vm: &Vmspace,
@@ -436,17 +438,18 @@ pub(crate) fn uvm_user_fault<G: ProcGlue>(
     }
     let (wait, mut polls) = match p.p_copyfault.get() {
         COPYFAULT_OFF => (FaultWait::Sleep, 0),
-        COPYFAULT_TRIPPED => (FaultWait::BackOut, 0),
-        _ => (FaultWait::BackOut, BACKOUT_POLLS),
+        COPYFAULT_ARMED => (FaultWait::BackOut, BACKOUT_POLLS),
+        _ => (FaultWait::BackOut, 0),
     };
     loop {
-        match uvm_fault_with(&vm.vm_map, va, 0, access, Some(&p.p_ru), wait) {
+        let why = match uvm_fault_with(&vm.vm_map, va, 0, access, Some(&p.p_ru), wait) {
             Ok(()) if uvm_grow(p, vm, va, wait) => return Ok(()),
             Err(FaultError::Errno(e)) => return Err(e),
-            Ok(()) | Err(FaultError::WouldWait) => {}
-        }
-        if polls == 0 {
-            p.p_copyfault.set(COPYFAULT_TRIPPED);
+            Ok(()) | Err(FaultError::WouldWait) => COPYFAULT_TRIPPED,
+            Err(FaultError::Served) => COPYFAULT_SERVED,
+        };
+        if polls == 0 || why == COPYFAULT_SERVED {
+            p.p_copyfault.set(why);
             return Err(Errno::EFAULT);
         }
         polls -= 1;
@@ -917,7 +920,6 @@ mod tests {
     /// the word as it was.
     #[test]
     fn an_armed_copy_fault_does_not_wait_for_ever_for_a_vnode_lock() {
-        use crate::proc::COPYFAULT_ARMED;
         use crate::vm::map::uvm_map;
         use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
         use crate::vm::vnode::{uvn_attach, uvn_init};
@@ -986,7 +988,6 @@ mod tests {
         use std::sync::mpsc::channel;
         use std::time::Duration;
 
-        use crate::proc::COPYFAULT_ARMED;
         use crate::proc::resource::{Plimit, RLIMIT_STACK, lim_copy};
         use crate::vm::map::{uvm_map, uvm_map_clean, uvm_map_pageable, uvm_mapanon};
         use crate::vm::page::{PG_CLEAN, uvm_pagelookup};
@@ -1169,7 +1170,6 @@ mod tests {
     /// then ends with the pager's error: the vnode is dead, the page gone (row 1063).
     #[test]
     fn a_fault_on_a_vnode_being_recycled_ends_with_it() {
-        use crate::proc::COPYFAULT_ARMED;
         use crate::vm::map::uvm_map;
         use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
         use crate::vm::vnode::{uvn_attach, uvn_init};
@@ -1222,6 +1222,64 @@ mod tests {
         assert_eq!(uvm_user_fault(&w.p, vm, va, PROT_READ), Err(Errno::EIO));
         end.join().unwrap();
         assert_eq!(obj.npages(), 0);
+    }
+
+    /// Row 1080: a page of a file that a process serves, which needs the file whose vnode the
+    /// copy has locked. The page is not asked for with that lock held, and the fault does not
+    /// ask twice: it backs out. The lock let go, the page is read; in memory, it is had with
+    /// the lock held as any other.
+    #[test]
+    fn an_armed_copy_fault_asks_no_process_for_a_page() {
+        use crate::vm::map::uvm_map;
+        use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
+        use crate::vm::vnode::{VnodeOps, uvn_attach, uvn_init};
+        use std::sync::atomic::AtomicU32;
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_SHARE, PROT_READ, PROT_WRITE};
+
+        let w = on_stack(4348);
+        let _ = uvn_init();
+        let vm = VG_VM
+            .with(core::cell::Cell::get)
+            .expect("the address space");
+        let locked = testutil::mem_vnode(std::vec![1u8; 10]);
+        let vp = testutil::mem_vnode(std::vec![7u8; PAGE_SIZE]);
+        vp.serve();
+        let seen = std::sync::Arc::new(AtomicU32::new(u32::MAX));
+        let locks = seen.clone();
+        vp.during_read(move || locks.store(locked.nlocked(), Ordering::Relaxed));
+        hal::sync::klock::kernel_lock();
+        let rw = PROT_READ | PROT_WRITE;
+        let obj = uvn_attach(vp, rw).expect("attached");
+        hal::sync::klock::kernel_unlock();
+        let mut va = 0x4a00_0000;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_SHARE, MADV_NORMAL, UVM_FLAG_FIXED);
+        let map = &vm.vm_map;
+        uvm_map(map, &mut va, PAGE_SIZE, Some(obj.clone()), 0, 0, flags).expect("mapped");
+        let word = &w.p.p_copyfault;
+
+        locked.lock(0).expect("locked");
+        let t = std::time::Instant::now();
+        // The second is another fault of the copy that has failed.
+        for was in [COPYFAULT_ARMED, COPYFAULT_SERVED] {
+            word.set(was);
+            assert_eq!(uvm_user_fault(&w.p, vm, va, rw), Err(Errno::EFAULT));
+            assert_eq!(word.get(), COPYFAULT_SERVED);
+            assert!(w.p.copy_backed_out());
+        }
+        let polls = std::time::Duration::from_millis(5) * BACKOUT_POLLS;
+        assert!(t.elapsed() < polls, "asked again and again");
+        assert_eq!((seen.load(Ordering::Relaxed), obj.npages()), (u32::MAX, 0));
+
+        locked.unlock();
+        word.set(COPYFAULT_OFF);
+        assert_eq!(uvm_user_fault(&w.p, vm, va, rw), Ok(()));
+        assert_eq!(seen.load(Ordering::Relaxed), 0, "read with the lock held");
+        locked.lock(0).expect("locked");
+        word.set(COPYFAULT_ARMED);
+        assert_eq!(uvm_user_fault(&w.p, vm, va, rw), Ok(()));
+        assert_eq!(word.get(), COPYFAULT_ARMED);
+        locked.unlock();
+        word.set(COPYFAULT_OFF);
     }
 
     /// A fault from user mode on a thread with no address space cannot be: `panic(9)`, not a

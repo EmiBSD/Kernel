@@ -34,6 +34,8 @@
  *        mmapstress limits file
  *        mmapstress forks
  *        mmapstress memhog dir
+ *        mmapstress full dir
+ *        mmapstress leave dir
  * prints "mmapstress: ok <file> rounds=N" or "mmapstress: FAILED ..."
  * and exits 0 or 1.
  *
@@ -72,6 +74,24 @@
  * for memory with a file locked; and both the mapping and the file must hold
  * what was written.  Give the machine little memory: it reads all of it.
  * A kernel that cannot take the pages back hangs, or panics.
+ *
+ * The full form fills the file system of dir and then writes to mapped files
+ * there is no room for.  First to a small one: msync(2) must answer EIO each
+ * time, the mapping must keep what was written, and once there is room msync
+ * must succeed and the file hold it (docs/OPENBSD_BUGS.md, row 1065).  Then to
+ * a sparse one larger than the memory: the process must get a SIGBUS, and
+ * msync's EIO, while there is still memory for others (row 1086).  Give the
+ * machine little memory, as for memhog.
+ *
+ * The leave form has a process write to a mapped file of dir and exit, with
+ * no msync(2) and no munmap(2), and needs the memory at once: it reads the
+ * pages of a sparse file, as many as were free and those of the first file.
+ * First with a file of less than the free memory, whose pages the exit has to
+ * write; then with one of more, which the page daemon writes too, while the
+ * process does.  The file must hold what was written.  A kernel that leaves
+ * dirty pages behind with nobody to map them, and whose page daemon then
+ * waits for itself, hangs (docs/OPENBSD_BUGS.md, row 1095, which says why
+ * none does).  Give the machine little memory here too.
  */
 
 #include <sys/types.h>
@@ -803,6 +823,18 @@ counters(void)
 	return uvm;
 }
 
+/* The bytes of memory that the machine has. */
+static size_t
+mem_all(void)
+{
+	int64_t physmem;
+	size_t sz = sizeof(physmem);
+	int mib[2] = { CTL_HW, HW_PHYSMEM64 };
+
+	must("hw.physmem", sysctl(mib, 2, &physmem, &sz, NULL, 0));
+	return (size_t)physmem;
+}
+
 /* The bytes of memory that are free now. */
 static size_t
 mem_free(void)
@@ -845,20 +877,16 @@ file_map(const char *path, size_t len, int prot, int *fdp)
 	return m;
 }
 
-/* Reads every page of a sparse file that is half as large again as the memory. */
+/* Reads every page of a sparse file of len bytes. */
 static void
-hog_clean(const char *path)
+hog_clean(const char *path, size_t len)
 {
 	struct uvmexp was = counters();
 	struct timespec t0;
-	int64_t physmem;
-	size_t sz = sizeof(physmem), len, i;
-	int mib[2] = { CTL_HW, HW_PHYSMEM64 };
 	volatile char *m;
+	size_t i;
 	int fd;
 
-	must("hw.physmem", sysctl(mib, 2, &physmem, &sz, NULL, 0));
-	len = (size_t)physmem / 2 * 3 & ~((size_t)pagesz - 1);
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	m = file_map(path, len, PROT_READ, &fd);
 	for (i = 0; i < len; i += pagesz)
@@ -877,32 +905,35 @@ hog_word(size_t off)
 	return 0x5061676544616521ULL ^ off;
 }
 
-/* Writes more pages of a file than there is memory left for. */
+/* The file system here must have room for len bytes. */
 static void
-hog_dirty(const char *path, const char *copy)
+hog_room(size_t len)
 {
-	struct uvmexp was;
-	struct timespec t0;
 	struct statvfs vfs;
-	volatile int *done;
-	char *m, *held[2] = { NULL, NULL }, *buf;
-	size_t avail, hold = 0, off;
-	pid_t child;
-	int fd, cfd, i, status, flags[2] = { MAP_PRIVATE, MAP_SHARED };
+	size_t avail;
 
 	must("statvfs", statvfs(".", &vfs));
 	avail = (size_t)vfs.f_bavail * vfs.f_frsize;
-	if (avail < DIRTY + CHUNKS * CHUNK) {
-		printf("mmapstress: FAILED memhog: %zu MB of disk, not %lu\n",
-		    avail >> 20, (DIRTY + CHUNKS * CHUNK) >> 20);
+	if (avail < len) {
+		printf("mmapstress: FAILED: %zu MB of disk, not %zu\n",
+		    avail >> 20, len >> 20);
 		exit(1);
 	}
-	done = mmap(NULL, pagesz, PROT_READ | PROT_WRITE,
-	    MAP_SHARED | MAP_ANON, -1, 0);
-	if (done == MAP_FAILED)
-		failed("mmap");
-	if ((avail = mem_free()) > LEFT)
-		hold = ((avail - LEFT) / 2) & ~((size_t)pagesz - 1);
+}
+
+/*
+ * Takes memory, half of it private and half shared, until left bytes are
+ * free; returns the bytes of each half.
+ */
+static size_t
+hog_hold(char *held[2], size_t left)
+{
+	static const int flags[2] = { MAP_PRIVATE, MAP_SHARED };
+	size_t avail, hold = 0, off;
+	int i;
+
+	if ((avail = mem_free()) > left)
+		hold = ((avail - left) / 2) & ~((size_t)pagesz - 1);
 	for (i = 0; hold != 0 && i < 2; i++) {
 		held[i] = mmap(NULL, hold, PROT_READ | PROT_WRITE,
 		    flags[i] | MAP_ANON, -1, 0);
@@ -914,6 +945,59 @@ hog_dirty(const char *path, const char *copy)
 	printf("mmapstress: memhog holds %zu MB, %zu MB free\n",
 	    2 * hold >> 20, mem_free() >> 20);
 	fflush(stdout);
+	return hold;
+}
+
+/* That memory must be as it was; and it goes. */
+static void
+hog_let_go(char *held[2], size_t hold)
+{
+	size_t off;
+	int i;
+
+	errno = 0;
+	for (i = 0; hold != 0 && i < 2; i++) {
+		for (off = 0; off < hold; off += pagesz)
+			if (held[i][off] != 1)
+				failed("a page of memory lost what was written");
+		must("munmap", munmap(held[i], hold));
+	}
+}
+
+/* The file open at fd must hold what was written to its pages. */
+static void
+hog_check(int fd, size_t len)
+{
+	uint64_t v;
+	size_t off;
+
+	for (off = 0; off < len; off += pagesz) {
+		if (pread(fd, &v, sizeof(v), (off_t)off) != sizeof(v))
+			failed("pread");
+		errno = 0;
+		if (v != hog_word(off))
+			failed("a page of the file lost what was written");
+	}
+}
+
+/* Writes more pages of a file than there is memory left for. */
+static void
+hog_dirty(const char *path, const char *copy)
+{
+	struct uvmexp was;
+	struct timespec t0;
+	volatile int *done;
+	char *m, *held[2];
+	size_t hold, off;
+	pid_t child;
+	int fd, cfd, i, status;
+
+	hog_room(DIRTY + CHUNKS * CHUNK);
+	done = mmap(NULL, pagesz, PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_ANON, -1, 0);
+	if (done == MAP_FAILED)
+		failed("mmap");
+	hold = hog_hold(held, LEFT);
 
 	was = counters();
 	clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -948,19 +1032,8 @@ hog_dirty(const char *path, const char *copy)
 		if (*(uint64_t *)(m + off) != hog_word(off))
 			failed("a page of the mapping lost what was written");
 	must("munmap", munmap(m, DIRTY));
-	if ((buf = malloc(pagesz)) == NULL)
-		failed("malloc");
-	for (off = 0; off < DIRTY; off += pagesz) {
-		if (pread(fd, buf, pagesz, (off_t)off) != pagesz)
-			failed("pread");
-		errno = 0;
-		if (*(uint64_t *)buf != hog_word(off))
-			failed("a page of the file lost what was written");
-	}
-	for (i = 0; hold != 0 && i < 2; i++)
-		for (off = 0; off < hold; off += pagesz)
-			if (held[i][off] != 1)
-				failed("a page of memory lost what was written");
+	hog_check(fd, DIRTY);
+	hog_let_go(held, hold);
 	close(cfd);
 	close(fd);
 	must("unlink", unlink(path));
@@ -971,9 +1044,175 @@ static int
 memhog(const char *dir)
 {
 	must("chdir", chdir(dir));
-	hog_clean("hog.clean");
+	/* One that is half as large again as the memory. */
+	hog_clean("hog.clean", mem_all() / 2 * 3 & ~((size_t)pagesz - 1));
 	hog_dirty("hog.dirty", "hog.copy");
 	printf("mmapstress: memhog ok\n");
+	return 0;
+}
+
+/*
+ * The leave form.
+ *
+ * A child writes to the len bytes of a mapped file and exits, with left bytes
+ * of memory free before it; then all of those are needed, and the file's.
+ */
+static void
+leave_one(const char *path, size_t len, size_t left)
+{
+	struct uvmexp was;
+	char *m, *held[2];
+	size_t hold, off;
+	pid_t child;
+	int fd, status;
+
+	hold = hog_hold(held, left);
+	was = counters();
+	must(path, fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644));
+	must("ftruncate", ftruncate(fd, (off_t)len));
+	switch ((child = fork())) {
+	case -1:
+		failed("fork");
+	case 0:
+		m = must_map("a file", len, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, fd);
+		for (off = 0; off < len; off += pagesz)
+			*(uint64_t *)(m + off) = hog_word(off);
+		_exit(0);
+	}
+	must("waitpid", waitpid(child, &status, 0));
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		errno = 0;
+		failed("the child");
+	}
+	printf("mmapstress: leave %zu MB of a file, %zu MB free, %d pageouts\n",
+	    len >> 20, mem_free() >> 20, counters().pdpageouts - was.pdpageouts);
+	fflush(stdout);
+
+	hog_clean("hog.need", left + len);
+	hog_check(fd, len);
+	hog_let_go(held, hold);
+	close(fd);
+	must("unlink", unlink(path));
+}
+
+static int
+leave(const char *dir)
+{
+	must("chdir", chdir(dir));
+	hog_room(DIRTY);
+	leave_one("hog.left", DIRTY, 3 * DIRTY);
+	leave_one("hog.left", DIRTY, LEFT);
+	printf("mmapstress: leave ok\n");
+	return 0;
+}
+
+/*
+ * The full form.
+ */
+#define FPAGES	32			/* of the small file */
+#define SPARE	(32UL * 1024 * 1024)	/* memory that others must still get */
+
+/* Writes to path until the file system takes no more, not even a little. */
+static void
+fill(const char *path)
+{
+	static char buf[CHUNK];
+	size_t len, all = 0;
+	ssize_t n;
+	int fd;
+
+	must(path, fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600));
+	for (len = CHUNK; len >= 512; len /= 2)
+		while ((n = write(fd, buf, len)) > 0)
+			all += n;
+	if (errno != ENOSPC)
+		failed("filling the file system");
+	close(fd);
+	printf("mmapstress: full, %zu MB written\n", all >> 20);
+	fflush(stdout);
+}
+
+/* msync(2) of what has no room in the file must say so. */
+static void
+full_msync(char *m, size_t len)
+{
+	errno = 0;
+	if (msync(m, len, MS_SYNC) != -1 || errno != EIO)
+		failed("msync with no room is not EIO");
+}
+
+static void
+full_small(void)
+{
+	size_t len = FPAGES * pagesz, off;
+	uint64_t v;
+	char *m;
+	int fd, i;
+
+	m = file_map("full.map", len, PROT_READ | PROT_WRITE, &fd);
+	fill("full.fill");
+	for (off = 0; off < len; off += pagesz)
+		*(uint64_t *)(m + off) = hog_word(off);
+	for (i = 0; i < 2; i++)
+		full_msync(m, len);
+	must("unlink", unlink("full.fill"));
+	must("msync with room", msync(m, len, MS_SYNC));
+	for (off = 0; off < len; off += pagesz) {
+		if (pread(fd, &v, sizeof(v), (off_t)off) != sizeof(v))
+			failed("pread");
+		errno = 0;
+		if (v != hog_word(off) || *(uint64_t *)(m + off) != v)
+			failed("a page that msync could not write is lost");
+	}
+	must("munmap", munmap(m, len));
+	close(fd);
+	must("unlink", unlink("full.map"));
+	printf("mmapstress: full msync ok\n");
+	fflush(stdout);
+}
+
+static void
+full_large(void)
+{
+	size_t len = mem_all() / 2 * 3 & ~((size_t)pagesz - 1), i;
+	volatile size_t off;
+	char *m, *spare;
+	int fd;
+
+	m = file_map("full.map", len, PROT_READ | PROT_WRITE, &fd);
+	fill("full.fill");
+	signal(SIGBUS, vsigbus);
+	if (sigsetjmp(vbus, 1) == 0) {
+		for (off = 0; off < len; off += pagesz)
+			*(uint64_t *)(m + off) = hog_word(off);
+		errno = 0;
+		failed("more was written than memory and disk have room for");
+	}
+	signal(SIGBUS, SIG_DFL);
+	printf("mmapstress: full SIGBUS after %zu MB of %zu, %zu MB free\n",
+	    off >> 20, len >> 20, mem_free() >> 20);
+	fflush(stdout);
+	spare = must_map("spare", SPARE, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANON, -1);
+	for (i = 0; i < SPARE; i += pagesz)
+		spare[i] = 1;
+	full_msync(m, len);
+	must("munmap", munmap(m, len));
+	close(fd);
+	must("unlink", unlink("full.map"));
+	must("unlink", unlink("full.fill"));
+	printf("mmapstress: full, %zu MB free without the file\n",
+	    mem_free() >> 20);
+}
+
+static int
+full(const char *dir)
+{
+	must("chdir", chdir(dir));
+	full_small();
+	full_large();
+	printf("mmapstress: full ok\n");
 	return 0;
 }
 
@@ -996,7 +1235,9 @@ main(int argc, char *argv[])
 		    "       mmapstress vnlock dir [rounds]\n"
 		    "       mmapstress limits file\n"
 		    "       mmapstress forks\n"
-		    "       mmapstress memhog dir\n");
+		    "       mmapstress memhog dir\n"
+		    "       mmapstress full dir\n"
+		    "       mmapstress leave dir\n");
 		return 2;
 	}
 	if (argc == 3 && strcmp(argv[1], "limits") == 0) {
@@ -1006,6 +1247,14 @@ main(int argc, char *argv[])
 	if (argc == 3 && strcmp(argv[1], "memhog") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);
 		return memhog(argv[2]);
+	}
+	if (argc == 3 && strcmp(argv[1], "full") == 0) {
+		pagesz = sysconf(_SC_PAGESIZE);
+		return full(argv[2]);
+	}
+	if (argc == 3 && strcmp(argv[1], "leave") == 0) {
+		pagesz = sysconf(_SC_PAGESIZE);
+		return leave(argv[2]);
 	}
 	if (argc == 2 && strcmp(argv[1], "forks") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);

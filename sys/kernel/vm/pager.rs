@@ -106,6 +106,8 @@
 //! - The page daemon gets its reserved segments whenever there is no other. The C gives up
 //!   first (`pager_seg_fail`) when the two segments that are always there are full and a third
 //!   cannot be made, which is when memory is short (row 1087 of docs/OPENBSD_BUGS.md).
+//! - A cluster has no page that could not be written the last time together with one of which
+//!   nothing is known: one fails the put of all (docs/OPENBSD_BUGS.md rows 1065 and 1086).
 //! - The async pageout (`uvm_aio_biodone`, `uvm_swap_dropcluster`, `uvm_aio_aiodone`,
 //!   `uvm.aio_done`) is the swap pager's (N3.5) and not here.
 //!
@@ -144,8 +146,8 @@ use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 use super::km::{KD_TRYLOCK, KP_NONE, KV_ANY, km_alloc, km_free, mapper};
 use super::object::{ObjRef, slot_page};
 use super::page::{
-    PG_BUSY, PG_CLEAN, PG_CLEANCHK, PG_FAKE, PG_RELEASED, PG_WANTED, PQ_ANON, PQ_INACTIVE,
-    PageQueues, VmPage, uvm_pagelookup,
+    PG_BUSY, PG_CLEAN, PG_CLEANCHK, PG_FAKE, PG_RELEASED, PG_UNWRITTEN, PG_WANTED, PQ_ANON,
+    PQ_INACTIVE, PageQueues, VmPage, uvm_pagelookup,
 };
 use super::pdaemon::{curproc_is_pagedaemon, uvm_wait};
 use super::types::Voff;
@@ -666,6 +668,11 @@ pub fn uvm_mk_pcluster(
             // is page available for cleaning and does it need it
             if pclust.flags() & (PG_CLEAN | PG_BUSY) != 0 {
                 break; // page is already clean or is busy
+            }
+
+            // one that could not be written fails those that can be (`## Deviations`)
+            if (pclust.flags() ^ center.flags()) & PG_UNWRITTEN != 0 {
+                break;
             }
 
             // yes! enroll the page in our array

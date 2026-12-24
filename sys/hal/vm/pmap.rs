@@ -219,6 +219,7 @@ use crate::mem::explicit_bzero_pod;
 use crate::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
 use crate::sync::mutex::Mutexed;
 use crate::sync::once::OnceStatic;
+use crate::sync::sleep::sched_pause;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
@@ -588,6 +589,19 @@ pub enum PmapRef {
 }
 
 impl PmapRef {
+    /// `pmap_destroy` for a thread that may sleep: the handle is given up, and the last one's
+    /// page tables (up to 2 GB of them, for a mapping in each 2 MB of the address space) go
+    /// back with a pause for the scheduler between two. Dropping it frees them in one go.
+    pub fn destroy(self) {
+        // With a mapping left its drop panics, the tables as they are.
+        if let PmapRef::User(p) = self
+            && let Some(last) = PoolArc::try_last(p)
+            && Backend::mappings(&last) == 0
+        {
+            Backend::release(&last, sched_pause);
+        }
+    }
+
     /// The pmap's identity (as [`Pmap::as_ptr`]).
     pub fn as_ptr(&self) -> *const Pmap {
         Pmap::as_ptr(self)
@@ -1043,8 +1057,15 @@ pub(crate) trait PmapBackend {
     fn create(stats: &PmapStatistics, pages: &'static dyn PhysPages) -> Option<PmapMd>;
     /// The leaf mappings left in a user pmap (for the last drop's check).
     fn mappings(pmap: &Pmap) -> usize;
-    /// `pmap_release`: frees a user pmap's tables (no mapping is left).
+    /// `pmap_release`: frees a user pmap's tables (no mapping is left), if
+    /// [`PmapBackend::release`] has not.
     fn destroy(pmap: &mut Pmap);
+    /// The same for a thread that may sleep and has the last handle: `pause` is called between
+    /// two tables, with no lock held. A machine that does nothing here (amd64, until N10)
+    /// leaves them to [`PmapBackend::destroy`].
+    fn release(pmap: &Pmap, pause: fn()) {
+        let _ = (pmap, pause);
+    }
     /// `pmap_enter`.
     fn enter(pmap: &Pmap, va: Vaddr, pa: Paddr, prot: VmProt, flags: i32) -> Result<(), Errno>;
     /// `pmap_remove`.
@@ -1465,6 +1486,28 @@ mod tests {
         assert_eq!(PMAP_POOL.nout(), before);
     }
 
+    /// Row 1093: the last handle of an address space's pmap gives the CPU up between two of its
+    /// tables, and frees it once; one that is not the last leaves it alone.
+    #[test]
+    fn the_end_of_an_address_space_pauses_between_two_tables() {
+        let _ = booted();
+        let _s = serial();
+        let before = PMAP_POOL.nout();
+        let one = create().unwrap();
+        let two = one.clone();
+        let paused = testutil::sched_pauses();
+        one.destroy();
+        assert_eq!(PMAP_POOL.nout(), before + 1);
+        assert_eq!(testutil::sched_pauses(), paused);
+        two.destroy();
+        assert_eq!(PMAP_POOL.nout(), before);
+        assert_eq!(testutil::sched_pauses(), paused + 1);
+        PmapRef::Kernel.destroy();
+        // A drop, which may come where nothing sleeps, does not pause.
+        drop(create().unwrap());
+        assert_eq!(testutil::sched_pauses(), paused + 1);
+    }
+
     /// A seed whose byte `i` is `first + i`, and the words it makes.
     fn seed(first: u8) -> (ExecSeed, [u64; EXEC_SEED_WORDS]) {
         let mut seed = ExecSeed::new();
@@ -1547,6 +1590,25 @@ mod tests {
         pm.enter(Vaddr::new(0x1000), Paddr::new(0x5000), PROT_READ, PROT_READ)
             .unwrap();
         drop(pm);
+    }
+
+    /// The tables that still map something are not freed: the panic comes first.
+    #[test]
+    fn the_end_of_an_address_space_with_a_mapping_left_panics() {
+        let _ = booted();
+        let _s = serial();
+        let pm = create().unwrap();
+        pm.enter(Vaddr::new(0x1000), Paddr::new(0x5000), PROT_READ, PROT_READ)
+            .unwrap();
+        let paused = testutil::sched_pauses();
+        let end = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| pm.destroy()));
+        let said = end.expect_err("a panic");
+        let said = said.downcast_ref::<std::string::String>();
+        assert!(
+            said.is_some_and(|s| s.contains("mappings left")),
+            "{said:?}"
+        );
+        assert_eq!(testutil::sched_pauses(), paused);
     }
 
     #[test]

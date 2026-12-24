@@ -223,8 +223,8 @@ use super::vnode::{
     DOCLOSE, FORCECLOSE, IGNORECLEAN, LK_DRAIN, LK_EXCLUSIVE, LK_NOWAIT, LK_TYPE_MASK, PINOD,
     REVOKEALL, SKIPSYSTEM, V_SAVE, V_SAVEMETA, VALIASED, VBAD, VBIOERROR, VBIOONFREELIST, VBLK,
     VCHR, VDIR, VEXEC, VISTTY, VN_KNOTE, VNODE_MTX, VNON, VNOVAL, VREAD, VREG, VROOT, VSYSTEM,
-    VT_NON, VWRITE, VXLOCK, VXWANT, Vattr, Vnode, VopsId, Vtagtype, Vtype, WRITECLOSE, stat,
-    vn_lock,
+    VT_FUSEFS, VT_NFS, VT_NON, VWRITE, VXLOCK, VXWANT, Vattr, Vnode, VopsId, Vtagtype, Vtype,
+    WRITECLOSE, stat, vn_lock,
 };
 use super::vops::{
     Cred, IoBuf, VFS_SYNC, Vnops, vop_bmap, vop_bwrite, vop_close, vop_fsync, vop_getattr,
@@ -2223,6 +2223,10 @@ impl<G: ProcGlue> VnodeOps for Vnode<G> {
     fn attr_flags(&'static self) -> Result<u64, Errno> {
         Ok(getattr_cur(self, "mmap")?.va_flags)
     }
+
+    fn served_by_process(&self) -> bool {
+        matches!(self.tag(), VT_NFS | VT_FUSEFS)
+    }
 }
 /* </CODE> */
 
@@ -2348,6 +2352,25 @@ mod tests {
             assert!(id.0 >= VopsId::FIRST_FS);
             assert!(ids[..i].iter().all(|other| other != id));
         }
+    }
+
+    /// Row 1080: whose reads a process answers, which may need a file of any other kind.
+    #[test]
+    fn a_process_serves_the_files_of_nfs_and_fuse() {
+        use crate::fs::vnode::{VT_MFS, VT_TMPFS, VT_UFS};
+        let (_g, mp) = setup_root();
+        let vp = testfs::vget_node(mp, B).unwrap();
+        let tag = vp.tag();
+        for t in [VT_NFS, VT_FUSEFS] {
+            vp.set_tag(t);
+            assert!(vp.served_by_process(), "{}", t as i32);
+        }
+        for t in [VT_NON, VT_UFS, VT_MFS, VT_TMPFS] {
+            vp.set_tag(t);
+            assert!(!vp.served_by_process(), "{}", t as i32);
+        }
+        vp.set_tag(tag);
+        vput(vp);
     }
 
     #[test]

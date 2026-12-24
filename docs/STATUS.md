@@ -11,9 +11,9 @@ Done (N8: docs/JOURNAL.md; no tag yet): the kernel's own pf with pfsync, pflog, 
 with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `sys/lib/crypto/`, softraid's
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
 two shims (`dev/rnd.rs`, `dev/cons.rs`).
-C bugs found: OPENBSD_BUGS 1-1089; decisions 60 to 72 settle N8's.
+C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
 Next: the rest of N9.PRE; then N9's plan and the user's decisions on it (N9.0, the ABI's headers; the glue's
-bridges `ProcGlue`, `FileGlue`, `Devsw`). At most two agents at once (the user, 2026-12-23).
+bridges `ProcGlue`, `FileGlue`, `Devsw`). At most four agents at once (the user, 2026-12-24).
 Owed from N8: `tcpbench` through pf and the rows about +7 % with no reason found (N12); `main` is not pushed
 and N8 has no tag or pre-release: the user's.
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load;
