@@ -161,6 +161,11 @@ Four tiers. Every change lands with the tier it belongs to.
    called by the rules' and the device's tests' `setup` under the pf tests' lock; the device's
    (`pf_ioctl.rs`) runs `pfattach`, so it holds the timeouts' lock before that one and its end
    puts back pf's settings, timeouts and limits, which are the process's;
+   (N9.PRE.6) the kernel's `pdaemon_test_reset` (`kernel::vm::pdaemon`: who the page daemon is
+   and the count of who waits for memory, forgotten), called by the page system's reset
+   (`uvm_page_test_reset`, so by every `pages_install` and `pages_setup`); since a
+   `UVM_PLA_WAITOK` request sleeps when memory is short, a test that uses it all up asks with
+   `UVM_PLA_NOWAIT`, or has `vm::pdaemon`'s `testpd::with_a_daemon` give pages back;
    (N8.7) the system's flow hash key (`kernel::testutil::stoeplitz_key`) has no reset: it is
    drawn once for the process, and before it every hash is 0, so every fixture whose records
    keep a hash (`testpf::setup`, `bsd`'s `setup_net`) draws it first: drawn by another test in

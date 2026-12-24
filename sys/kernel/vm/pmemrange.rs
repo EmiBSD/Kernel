@@ -91,12 +91,8 @@
 //! ## Deviations
 //! - Page numbers (`paddr_t` holding `atop()` results in C) are `usize`; byte addresses stay
 //!   `Paddr`.
-//! - There is no page daemon to wait for (N3.5), so a `UVM_PLA_WAITOK` request that cannot be
-//!   met calls [`uvm_wait`], which reports `unported: uvm_wait (uvm_pdaemon.c, M5)` once per
-//!   boot through `printf(9)`, and returns `ENOMEM` instead of sleeping and retrying (LZ's
-//!   deviation, kept). `super::pdaemon`'s `uvm_wait` (the fault handler's and the pagers')
-//!   is this one, so the line is printed once whoever waits first, as in LZ.
-//! - `in_pagedaemon` answers false: there is no page daemon nor `curproc` here yet (N3.5, N4).
+//! - A `UVM_PLA_WAITOK` request that cannot be met while nothing may sleep (`cold`, or after a
+//!   panic) fails with `ENOMEM`; the C's sleep returns at once then, and it tries for ever.
 //! - The `goto`-driven search of `uvm_pmr_getpages` is written with labelled loops; the order
 //!   of the tries, memtypes and ranges is the C's.
 //! - `uvm_pmr_assertvalid` (`DEBUG`) is compiled for feature `debug` and for the host tests.
@@ -126,6 +122,8 @@
 //!   (the C's `uvm_pageboot_alloc` and `memset`/`RBT_INIT`).
 //! - The per-CPU magazines hold [`hal::ds::link::Link`]s to pages instead of
 //!   `Cell<*const VmPage>`, their counts atomics: `hal::sync::percpu::PerCpu<UvmPmrCache>`.
+//! - The C's `goto retry` after a sleep is a loop around one try ([`uvm_pmr_take`]), whose
+//!   search ([`PmrSearch`]) outlives the sleep as the C's locals do.
 //! - `splbio()`/`splx(s)` -> `hal::cpu::intr::splraise(IPL_BIO)`'s guard.
 //! - `uvm_pmr_cache_put`'s lock-free `uvm_pmemrange_find` (the C walks the range tree without
 //!   `uvm.fpageqlock`, since the ranges change only in `uvm_pmr_init`) -> the ranges' bounds
@@ -143,7 +141,7 @@ use hal::ds::list::{List, ListEntry};
 use hal::ds::tree::{Tree, TreeEntry};
 use hal::mem::bootmem;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
-use hal::sync::sleep::wakeup;
+use hal::sync::sleep::{cold, curproc_word, wakeup};
 use hal::vm::param::{atop, round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
@@ -153,12 +151,13 @@ use super::page::{
     self, PG_ZERO, PQ_FREE, Pglist, VmPage, nth, nth_back, uvm_pagezero, uvm_pagezero_target,
     vm_page_to_phys,
 };
+use super::pdaemon::{self, uvm_wait};
 use super::types::{
     UVM_PLA_NOWAIT, UVM_PLA_NOWAKE, UVM_PLA_TRYCONTIG, UVM_PLA_USERESERVE, UVM_PLA_WAITOK,
     UVM_PLA_ZERO, UvmConstraintRange,
 };
 use crate::assert::{kassert, kdassert, kpanic};
-use crate::base::prf::{printf, unported};
+use crate::base::prf::printf;
 use hal::{cpu::intr::IPL_BIO, ds::link::Link, sync::percpu::PerCpu, sync::percpu::PerCpuInit};
 
 /// Dirty memory.
@@ -482,18 +481,16 @@ fn valid_flags(pg_flags: u32) -> bool {
     pg_flags & !(PQ_FREE | PG_ZERO) == 0
 }
 
-/// `in_pagedaemon`: whether the caller is the page daemon (or the syncer, when allowed).
-fn in_pagedaemon(_allowsyncer: bool) -> bool {
-    // curcpu()->ci_idepth, uvm.pagedaemon_proc and syncerproc arrive with N3.5 and N4.
-    false
-}
-
-/// `uvm_wait` (`uvm_pdaemon.c`): wait for the page daemon to free memory. There is no daemon
-/// to wait for yet (N3.5): the gap is reported once per boot (module deviations), as LZ's
-/// `uvm_wait` did, and the caller goes on as if the wait had ended (it fails). Also `bsd`'s
-/// `uvm_wait`, so every waiter shares the one report.
-pub fn uvm_wait(_wmsg: &str) {
-    let _ = unported!("uvm_wait (uvm_pdaemon.c, M5)");
+/// `in_pagedaemon`: whether the caller is the page daemon (or the syncer, when allowed), and not
+/// an interrupt that came in on it.
+fn in_pagedaemon(allowsyncer: bool) -> bool {
+    if hal::cpu::curcpu().idepth() > 0 {
+        return false;
+    }
+    let me = curproc_word();
+    me != 0
+        && (me == pdaemon::pagedaemon_word()
+            || (allowsyncer && me == crate::fs::bio::syncer_word()))
 }
 
 /// `uvm_pmr_pg_to_memtype`: memory types. The page flags are used to derive what the current
@@ -1132,300 +1129,18 @@ pub fn uvm_pmr_getpages(
         flags &= !UVM_PLA_TRYCONTIG;
     }
 
-    // Configure search.
-    //
-    // search[0] is one segment, only used in UVM_PLA_TRYCONTIG case.
-    // search[1] is multiple segments, chosen to fulfill the search in approximately even-sized
-    //   segments. This is a good trade-off between slightly reduced allocation speed and less
-    //   fragmentation.
-    // search[2] is the worst case, in which all segments are evaluated. This provides the
-    //   least fragmentation, but makes the search possibly longer (although in the case it is
-    //   selected, that no longer matters most).
-    //
-    // The exception is when maxseg == 1: since we can only fulfill that with one segment of
-    // size pages, only a single search type has to be attempted.
-    let mut search = [0usize; 3];
-    let mut start_try;
-    if maxseg == 1 || count == 1 {
-        start_try = 2;
-        search[2] = count;
-    } else if maxseg >= count && flags & UVM_PLA_TRYCONTIG == 0 {
-        start_try = 2;
-        search[2] = 1;
-    } else {
-        start_try = 0;
-        search[0] = count;
-        search[1] = pow2divide(count, maxseg);
-        search[2] = 1;
-        if flags & UVM_PLA_TRYCONTIG == 0 {
-            start_try = 1;
+    let mut s = PmrSearch::new(count, maxseg, flags);
+    // retry: a request that may sleep is made again after each wait, as desperate as it was.
+    let fs = loop {
+        match uvm_pmr_take(count, start, end, align, boundary, maxseg, &mut s, result) {
+            Ok(fs) => break fs,
+            Err(Some(wmsg)) if flags & UVM_PLA_WAITOK != 0 && !cold() => uvm_wait(wmsg),
+            Err(_) => return Err(Errno::ENOMEM),
         }
-        if search[1] >= search[0] {
-            search[1] = search[0];
-            start_try = 1;
-        }
-        if search[2] >= search[start_try] {
-            start_try = 2;
-        }
-    }
-
-    // Memory type: if zeroed memory is requested, traverse the zero set. Otherwise, traverse
-    // the dirty set. The memtype iterator is reinitialized to memtype_init on entrance of a
-    // pmemrange.
-    let memtype_init = if flags & UVM_PLA_ZERO != 0 {
-        UVM_PMR_MEMTYPE_ZERO
-    } else {
-        UVM_PMR_MEMTYPE_DIRTY
     };
-
-    // Initially, we're not desperate. Note that if we return from a sleep, we are still
-    // desperate. Chances are that memory pressure is still high, so resetting seems
-    // over-optimistic to me.
-    let mut desperate = false;
-
-    let fs = FREE.lock();
-    // retry: the return point after sleeping is not reachable (uvm_wait is not here).
-
-    // check to see if we need to generate some free pages waking the pagedaemon.
-    let (deficit, inact) = (
-        crate::fs::bio::bufpages_deficit(),
-        crate::fs::bio::bufpages_inact(),
-    );
-    let free = i64::from(UVMEXP.free.load(Ordering::Relaxed));
-    if (free - deficit) < i64::from(UVMEXP.freemin.load(Ordering::Relaxed))
-        || ((free - deficit) < i64::from(UVMEXP.freetarg.load(Ordering::Relaxed))
-            && (i64::from(UVMEXP.inactive.load(Ordering::Relaxed)) + inact)
-                < i64::from(UVMEXP.inactarg.load(Ordering::Relaxed)))
-    {
-        wakeup(page::pagedaemon_chan());
-    }
-
-    // fail if any of these conditions is true:
-    // [1] there really are no free pages, or
-    // [2] only kernel "reserved" pages remain and the UVM_PLA_USERESERVE flag wasn't used.
-    // [3] only pagedaemon "reserved" pages remain and the requestor isn't the pagedaemon nor
-    //     the syncer.
-    let free = i64::from(UVMEXP.free.load(Ordering::Relaxed));
-    if free <= i64::from(UVMEXP.reserve_kernel.load(Ordering::Relaxed)) + count as i64
-        && flags & UVM_PLA_USERESERVE == 0
-    {
-        return Err(Errno::ENOMEM);
-    }
-
-    if free <= i64::from(UVMEXP.reserve_pagedaemon.load(Ordering::Relaxed)) + count as i64
-        && !in_pagedaemon(true)
-    {
-        drop(fs);
-        if flags & UVM_PLA_WAITOK != 0 {
-            uvm_wait("uvm_pmr_getpages");
-            // goto retry: without a page daemon the wait cannot be satisfied (module
-            // deviations).
-        }
-        return Err(Errno::ENOMEM);
-    }
-
-    let mut fcount = 0usize;
-    let mut fnsegs = 0usize;
-
-    // retry_desperate / fail / out: the labelled block ends with the C's exit taken.
-    let found_all = 'retry_desperate: loop {
-        // If we just want any page(s), go for the really fast option.
-        if count <= maxseg && align == 1 && boundary == 0 && flags & UVM_PLA_TRYCONTIG == 0 {
-            fcount +=
-                uvm_pmr_get1page(&fs, count - fcount, memtype_init, result, start, end, false);
-
-            // If we found sufficient pages, go to the success exit code. Otherwise, go
-            // immediately to fail, since we collected all we could anyway.
-            break 'retry_desperate fcount == count;
-        }
-
-        // The heart of the contig case.
-        //
-        // foreach (struct pmemrange) {
-        //	foreach (memtype) {
-        //		foreach(try) {
-        //			foreach (free range of memtype in pmemrange, starting at
-        //			    search[try]) {
-        //				while (range has space left)
-        //					take from range
-        //			}
-        //		}
-        //	}
-        //	if next pmemrange has higher usecount than current:
-        //		enter desperate case (which will drain the pmemranges until empty
-        //		prior to moving to the next one)
-        // }
-        //
-        // When desperate is activated, try always starts at the highest value.
-        let mut pmr_iter = fs.control.r#use.first();
-        'pmr: while let Some(pmr) = pmr_iter {
-            pmr_iter = List::<PmrUse>::next(pmr);
-
-            // Empty range.
-            if pmr.nsegs() == 0 {
-                continue;
-            }
-
-            // Outside requested range.
-            if !pmr_intersects_with(pmr.low(), pmr.high(), start, end) {
-                continue;
-            }
-
-            let mut memtype = memtype_init;
-
-            'rescan_memtype: loop {
-                // Return point at memtype++.
-                let mut r#try = start_try;
-
-                'rescan: loop {
-                    // Return point at try++.
-                    let mut found = uvm_pmr_nfindsz(&fs, pmr, search[r#try], memtype);
-                    while let Some(mut f) = found {
-                        let f_next = uvm_pmr_nextsz(&fs, pmr, f, memtype);
-
-                        let mut fstart = pgno(f);
-                        if start != 0 {
-                            fstart = start.max(fstart);
-                        }
-                        'drain_found: loop {
-                            // Throw away the first segment if fnsegs == maxseg.
-                            //
-                            // Note that f_next is still valid after this call, since we only
-                            // allocated from entries before f_next. We don't revisit the
-                            // entries we already extracted from unless we entered the
-                            // desperate case.
-                            if fnsegs == maxseg {
-                                fnsegs -= 1;
-                                let mut work = Some(f);
-                                fcount -= uvm_pmr_remove_1strange(
-                                    &fs,
-                                    result,
-                                    boundary,
-                                    Some(&mut work),
-                                    desperate,
-                                );
-                                if let Some(w) = work {
-                                    f = w;
-                                }
-                            }
-
-                            fstart = pmr_align(fstart, align);
-                            let mut fend = pgno(f) + fpgsz(f);
-                            if end != 0 {
-                                fend = end.min(fend);
-                            }
-                            if boundary != 0 {
-                                fend = fend.min(pmr_align(fstart + 1, boundary));
-                            }
-                            if fstart >= fend {
-                                break 'drain_found;
-                            }
-                            if fend - fstart > count - fcount {
-                                fend = fstart + (count - fcount);
-                            }
-
-                            fcount += fend - fstart;
-                            fnsegs += 1;
-                            let after = uvm_pmr_extract_range(&fs, pmr, f, fstart, fend, result);
-
-                            if fcount == count {
-                                break 'retry_desperate true;
-                            }
-
-                            // If there's still space left in found, try to fully drain it
-                            // prior to continuing.
-                            match after {
-                                Some(a) => {
-                                    f = a;
-                                    fstart = fend;
-                                }
-                                None => break 'drain_found,
-                            }
-                        }
-                        found = f_next;
-                    }
-
-                    // Try a smaller search now.
-                    r#try += 1;
-                    if r#try < search.len() {
-                        continue 'rescan;
-                    }
-                    break 'rescan;
-                }
-
-                // Exhaust all memory types prior to going to the next memory segment. This
-                // means that zero-vs-dirty are eaten prior to moving to a pmemrange with a
-                // higher use-count.
-                memtype += 1;
-                if memtype == UVM_PMR_MEMTYPE_MAX {
-                    memtype = 0;
-                }
-                if memtype != memtype_init {
-                    continue 'rescan_memtype;
-                }
-                break 'rescan_memtype;
-            }
-
-            // If not desperate, enter desperate case prior to eating all the good stuff in
-            // the next range.
-            if !desperate
-                && let Some(next) = pmr_iter
-                && next.use_count() != pmr.use_count()
-            {
-                break 'pmr;
-            }
-        }
-
-        // Not enough memory of the requested type available. Fall back to less good memory
-        // that we'll clean up better later.
-        //
-        // This algorithm is not very smart though, it just starts scanning a different typed
-        // range, but the nicer ranges of the previous iteration may fall out. Hence there is a
-        // small chance of a false negative.
-        //
-        // When desperate: scan all sizes starting at the smallest (start_try = 1) and do not
-        // consider UVM_PLA_TRYCONTIG (which may allow us to hit the fast path now).
-        //
-        // Also, because we will revisit entries we scanned before, we need to reset the page
-        // queue, or we may end up releasing entries in such a way as to invalidate f_next.
-        if !desperate {
-            desperate = true;
-            start_try = search.len() - 1;
-            flags &= !UVM_PLA_TRYCONTIG;
-
-            while !result.is_empty() {
-                uvm_pmr_remove_1strange(&fs, result, 0, None, false);
-            }
-            fnsegs = 0;
-            fcount = 0;
-            continue 'retry_desperate;
-        }
-        break 'retry_desperate false;
-    };
-
-    if !found_all {
-        // fail: allocation failed.
-        // XXX: claim from memory reserve here
-
-        while !result.is_empty() {
-            uvm_pmr_remove_1strange(&fs, result, 0, None, false);
-        }
-
-        if flags & UVM_PLA_WAITOK != 0 {
-            drop(fs);
-            uvm_wait("pmrwait");
-            // goto retry: without a page daemon the wait cannot be satisfied (module
-            // deviations).
-            return Err(Errno::ENOMEM);
-        }
-        if flags & UVM_PLA_NOWAKE == 0 {
-            wakeup(page::pagedaemon_chan());
-        }
-        return Err(Errno::ENOMEM);
-    }
 
     // out: allocation successful.
-    UVMEXP.free.fetch_sub(fcount as i32, Ordering::Relaxed);
+    UVMEXP.free.fetch_sub(count as i32, Ordering::Relaxed);
 
     drop(fs);
 
@@ -1490,6 +1205,322 @@ pub fn uvm_pmr_getpages(
     }
 
     Ok(())
+}
+
+/// Where the search of a request to [`uvm_pmr_getpages`] stands, kept from one try to the next
+/// (the C's locals, which outlive its `goto retry`).
+struct PmrSearch {
+    /// The sizes the free ranges are searched for, and the first of them to try.
+    search: [usize; 3],
+    start_try: usize,
+    /// The request's `UVM_PLA_*` flags.
+    flags: i32,
+    /// Initially, we're not desperate. Note that if we return from a sleep, we are still
+    /// desperate. Chances are that memory pressure is still high, so resetting seems
+    /// over-optimistic to me.
+    desperate: bool,
+}
+
+impl PmrSearch {
+    /// The first try of a request for `count` pages in at most `maxseg` segments.
+    fn new(count: usize, maxseg: usize, flags: i32) -> Self {
+        // Configure search.
+        //
+        // search[0] is one segment, only used in UVM_PLA_TRYCONTIG case.
+        // search[1] is multiple segments, chosen to fulfill the search in approximately even-sized
+        //   segments. This is a good trade-off between slightly reduced allocation speed and less
+        //   fragmentation.
+        // search[2] is the worst case, in which all segments are evaluated. This provides the
+        //   least fragmentation, but makes the search possibly longer (although in the case it is
+        //   selected, that no longer matters most).
+        //
+        // The exception is when maxseg == 1: since we can only fulfill that with one segment of
+        // size pages, only a single search type has to be attempted.
+        let mut search = [0usize; 3];
+        let mut start_try;
+        if maxseg == 1 || count == 1 {
+            start_try = 2;
+            search[2] = count;
+        } else if maxseg >= count && flags & UVM_PLA_TRYCONTIG == 0 {
+            start_try = 2;
+            search[2] = 1;
+        } else {
+            start_try = 0;
+            search[0] = count;
+            search[1] = pow2divide(count, maxseg);
+            search[2] = 1;
+            if flags & UVM_PLA_TRYCONTIG == 0 {
+                start_try = 1;
+            }
+            if search[1] >= search[0] {
+                search[1] = search[0];
+                start_try = 1;
+            }
+            if search[2] >= search[start_try] {
+                start_try = 2;
+            }
+        }
+        Self {
+            search,
+            start_try,
+            flags,
+            desperate: false,
+        }
+    }
+}
+
+/// One try of [`uvm_pmr_getpages`]: the pages on `result` and the free state still locked
+/// (they are not off `uvmexp.free` yet), or nothing taken and the lock let go of, with the
+/// message that a caller that may wait sleeps with (`None`: not even it waits).
+#[allow(clippy::too_many_arguments, reason = "the C function's own arguments")]
+fn uvm_pmr_take(
+    count: usize,
+    start: usize,
+    end: usize,
+    align: usize,
+    boundary: usize,
+    maxseg: usize,
+    s: &mut PmrSearch,
+    result: &Pglist,
+) -> Result<MutexedGuard<'static, FreeState>, Option<&'static str>> {
+    // Memory type: if zeroed memory is requested, traverse the zero set. Otherwise, traverse
+    // the dirty set. The memtype iterator is reinitialized to memtype_init on entrance of a
+    // pmemrange.
+    let memtype_init = if s.flags & UVM_PLA_ZERO != 0 {
+        UVM_PMR_MEMTYPE_ZERO
+    } else {
+        UVM_PMR_MEMTYPE_DIRTY
+    };
+
+    let fs = FREE.lock();
+
+    // check to see if we need to generate some free pages waking the pagedaemon.
+    let (deficit, inact) = (
+        crate::fs::bio::bufpages_deficit(),
+        crate::fs::bio::bufpages_inact(),
+    );
+    let free = i64::from(UVMEXP.free.load(Ordering::Relaxed));
+    if (free - deficit) < i64::from(UVMEXP.freemin.load(Ordering::Relaxed))
+        || ((free - deficit) < i64::from(UVMEXP.freetarg.load(Ordering::Relaxed))
+            && (i64::from(UVMEXP.inactive.load(Ordering::Relaxed)) + inact)
+                < i64::from(UVMEXP.inactarg.load(Ordering::Relaxed)))
+    {
+        wakeup(page::pagedaemon_chan());
+    }
+
+    // fail if any of these conditions is true:
+    // [1] there really are no free pages, or
+    // [2] only kernel "reserved" pages remain and the UVM_PLA_USERESERVE flag wasn't used.
+    // [3] only pagedaemon "reserved" pages remain and the requestor isn't the pagedaemon nor
+    //     the syncer.
+    let free = i64::from(UVMEXP.free.load(Ordering::Relaxed));
+    if free <= i64::from(UVMEXP.reserve_kernel.load(Ordering::Relaxed)) + count as i64
+        && s.flags & UVM_PLA_USERESERVE == 0
+    {
+        return Err(None);
+    }
+
+    if free <= i64::from(UVMEXP.reserve_pagedaemon.load(Ordering::Relaxed)) + count as i64
+        && !in_pagedaemon(true)
+    {
+        return Err(Some("uvm_pmr_getpages"));
+    }
+
+    let mut fcount = 0usize;
+    let mut fnsegs = 0usize;
+
+    // retry_desperate / fail / out: the labelled block ends with the C's exit taken.
+    let found_all = 'retry_desperate: loop {
+        // If we just want any page(s), go for the really fast option.
+        if count <= maxseg && align == 1 && boundary == 0 && s.flags & UVM_PLA_TRYCONTIG == 0 {
+            fcount +=
+                uvm_pmr_get1page(&fs, count - fcount, memtype_init, result, start, end, false);
+
+            // If we found sufficient pages, go to the success exit code. Otherwise, go
+            // immediately to fail, since we collected all we could anyway.
+            break 'retry_desperate fcount == count;
+        }
+
+        // The heart of the contig case.
+        //
+        // foreach (struct pmemrange) {
+        //	foreach (memtype) {
+        //		foreach(try) {
+        //			foreach (free range of memtype in pmemrange, starting at
+        //			    search[try]) {
+        //				while (range has space left)
+        //					take from range
+        //			}
+        //		}
+        //	}
+        //	if next pmemrange has higher usecount than current:
+        //		enter desperate case (which will drain the pmemranges until empty
+        //		prior to moving to the next one)
+        // }
+        //
+        // When desperate is activated, try always starts at the highest value.
+        let mut pmr_iter = fs.control.r#use.first();
+        'pmr: while let Some(pmr) = pmr_iter {
+            pmr_iter = List::<PmrUse>::next(pmr);
+
+            // Empty range.
+            if pmr.nsegs() == 0 {
+                continue;
+            }
+
+            // Outside requested range.
+            if !pmr_intersects_with(pmr.low(), pmr.high(), start, end) {
+                continue;
+            }
+
+            let mut memtype = memtype_init;
+
+            'rescan_memtype: loop {
+                // Return point at memtype++.
+                let mut r#try = s.start_try;
+
+                'rescan: loop {
+                    // Return point at try++.
+                    let mut found = uvm_pmr_nfindsz(&fs, pmr, s.search[r#try], memtype);
+                    while let Some(mut f) = found {
+                        let f_next = uvm_pmr_nextsz(&fs, pmr, f, memtype);
+
+                        let mut fstart = pgno(f);
+                        if start != 0 {
+                            fstart = start.max(fstart);
+                        }
+                        'drain_found: loop {
+                            // Throw away the first segment if fnsegs == maxseg.
+                            //
+                            // Note that f_next is still valid after this call, since we only
+                            // allocated from entries before f_next. We don't revisit the
+                            // entries we already extracted from unless we entered the
+                            // desperate case.
+                            if fnsegs == maxseg {
+                                fnsegs -= 1;
+                                let mut work = Some(f);
+                                fcount -= uvm_pmr_remove_1strange(
+                                    &fs,
+                                    result,
+                                    boundary,
+                                    Some(&mut work),
+                                    s.desperate,
+                                );
+                                if let Some(w) = work {
+                                    f = w;
+                                }
+                            }
+
+                            fstart = pmr_align(fstart, align);
+                            let mut fend = pgno(f) + fpgsz(f);
+                            if end != 0 {
+                                fend = end.min(fend);
+                            }
+                            if boundary != 0 {
+                                fend = fend.min(pmr_align(fstart + 1, boundary));
+                            }
+                            if fstart >= fend {
+                                break 'drain_found;
+                            }
+                            if fend - fstart > count - fcount {
+                                fend = fstart + (count - fcount);
+                            }
+
+                            fcount += fend - fstart;
+                            fnsegs += 1;
+                            let after = uvm_pmr_extract_range(&fs, pmr, f, fstart, fend, result);
+
+                            if fcount == count {
+                                break 'retry_desperate true;
+                            }
+
+                            // If there's still space left in found, try to fully drain it
+                            // prior to continuing.
+                            match after {
+                                Some(a) => {
+                                    f = a;
+                                    fstart = fend;
+                                }
+                                None => break 'drain_found,
+                            }
+                        }
+                        found = f_next;
+                    }
+
+                    // Try a smaller search now.
+                    r#try += 1;
+                    if r#try < s.search.len() {
+                        continue 'rescan;
+                    }
+                    break 'rescan;
+                }
+
+                // Exhaust all memory types prior to going to the next memory segment. This
+                // means that zero-vs-dirty are eaten prior to moving to a pmemrange with a
+                // higher use-count.
+                memtype += 1;
+                if memtype == UVM_PMR_MEMTYPE_MAX {
+                    memtype = 0;
+                }
+                if memtype != memtype_init {
+                    continue 'rescan_memtype;
+                }
+                break 'rescan_memtype;
+            }
+
+            // If not desperate, enter desperate case prior to eating all the good stuff in
+            // the next range.
+            if !s.desperate
+                && let Some(next) = pmr_iter
+                && next.use_count() != pmr.use_count()
+            {
+                break 'pmr;
+            }
+        }
+
+        // Not enough memory of the requested type available. Fall back to less good memory
+        // that we'll clean up better later.
+        //
+        // This algorithm is not very smart though, it just starts scanning a different typed
+        // range, but the nicer ranges of the previous iteration may fall out. Hence there is a
+        // small chance of a false negative.
+        //
+        // When desperate: scan all sizes starting at the smallest (start_try = 1) and do not
+        // consider UVM_PLA_TRYCONTIG (which may allow us to hit the fast path now).
+        //
+        // Also, because we will revisit entries we scanned before, we need to reset the page
+        // queue, or we may end up releasing entries in such a way as to invalidate f_next.
+        if !s.desperate {
+            s.desperate = true;
+            s.start_try = s.search.len() - 1;
+            s.flags &= !UVM_PLA_TRYCONTIG;
+
+            while !result.is_empty() {
+                uvm_pmr_remove_1strange(&fs, result, 0, None, false);
+            }
+            fnsegs = 0;
+            fcount = 0;
+            continue 'retry_desperate;
+        }
+        break 'retry_desperate false;
+    };
+
+    if !found_all {
+        // fail: allocation failed.
+        // XXX: claim from memory reserve here
+
+        while !result.is_empty() {
+            uvm_pmr_remove_1strange(&fs, result, 0, None, false);
+        }
+
+        // One that waits wakes the page daemon itself (uvm_wait).
+        if s.flags & (UVM_PLA_WAITOK | UVM_PLA_NOWAKE) == 0 {
+            wakeup(page::pagedaemon_chan());
+        }
+        return Err(Some("pmrwait"));
+    }
+
+    Ok(fs)
 }
 
 /// `uvm_pmr_getone`: acquire a single page.
@@ -2570,41 +2601,91 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_wait_reports_uvm_wait_once() {
+    fn a_request_that_waits_sleeps_until_pages_are_freed() {
         let _g = setup();
-        const LINE: &str = "unported: uvm_wait (uvm_pdaemon.c, M5)\n";
-        let list = Pglist::new();
+        let one = |flags| {
+            let list = Pglist::new();
+            let r = uvm_pmr_getpages(1, 0, 0, 1, 0, 1, flags | UVM_PLA_USERESERVE, &list);
+            uvm_pmr_freepageq(&list);
+            r
+        };
+        let taken = pdaemon::testpd::take_all_memory();
 
-        // Only the page daemon's reserve would be left: uvm_wait("uvm_pmr_getpages").
-        let r = uvm_pmr_getpages(
-            total() + 1,
-            0,
-            0,
-            1,
-            0,
-            1,
-            UVM_PLA_WAITOK | UVM_PLA_USERESERVE,
-            &list,
+        // Only the page daemon's reserve is left. One that may not wait fails.
+        assert_eq!(one(UVM_PLA_NOWAIT), Err(Errno::ENOMEM));
+        // One that may wakes the page daemon and is asleep while it works.
+        let (r, woken) = pdaemon::testpd::with_a_daemon(
+            || {
+                pdaemon::testpd::somebody_waits();
+                uvm_pmr_freepageq(&taken);
+            },
+            || one(UVM_PLA_WAITOK),
         );
-        assert_eq!(r, Err(Errno::ENOMEM));
-        // Nothing in the range asked for (below the ISA segment): uvm_wait("pmrwait").
-        let r = uvm_pglistalloc(
-            PAGE_SIZE,
-            Paddr::new(0),
-            Paddr::new((SEG_ISA.0 << PAGE_SHIFT) - 1),
-            Paddr::new(0),
-            Paddr::new(0),
-            &list,
-            1,
-            UVM_PLA_WAITOK,
-        );
-        assert_eq!(r, Err(Errno::ENOMEM));
-        assert!(list.is_empty());
+        assert!(woken, "the page daemon was not woken");
+        assert_eq!(r, Ok(()));
         assert_eq!(free(), total());
 
-        // LZ's line, once for every waiter (bsd's uvm_wait is this one too).
-        uvm_wait("flt_noram1");
-        assert_eq!(testutil::printf_count(LINE), 1);
+        // The same when the pages there are do not serve the request ("pmrwait").
+        let isa = |flags| {
+            let list = Pglist::new();
+            let (low, high) = (SEG_ISA.0 << PAGE_SHIFT, (SEG_ISA.1 << PAGE_SHIFT) - 1);
+            let (low, high, zero) = (Paddr::new(low), Paddr::new(high), Paddr::new(0));
+            let r = uvm_pglistalloc(PAGE_SIZE, low, high, zero, zero, &list, 1, flags);
+            (r, list)
+        };
+        let taken = Pglist::new();
+        while let (Ok(()), got) = isa(UVM_PLA_NOWAIT) {
+            taken.concat(&got);
+        }
+        let ((r, got), woken) = pdaemon::testpd::with_a_daemon(
+            || {
+                pdaemon::testpd::somebody_waits();
+                uvm_pmr_freepageq(&taken);
+            },
+            || isa(UVM_PLA_WAITOK),
+        );
+        assert!(woken, "the page daemon was not woken");
+        assert_eq!(r, Ok(()));
+        uvm_pmr_freepageq(&got);
+        assert_eq!(free(), total());
+        assert_all_valid();
+    }
+
+    #[test]
+    fn nothing_waits_for_memory_while_nothing_can_sleep() {
+        let _g = setup();
+        let taken = pdaemon::testpd::take_all_memory();
+        testutil::set_cold(true);
+        let list = Pglist::new();
+        let flags = UVM_PLA_WAITOK | UVM_PLA_USERESERVE;
+        let r = uvm_pmr_getpages(1, 0, 0, 1, 0, 1, flags, &list);
+        testutil::set_cold(false);
+        assert_eq!(r, Err(Errno::ENOMEM));
+        uvm_pmr_freepageq(&taken);
+    }
+
+    #[test]
+    fn only_the_page_daemon_and_the_syncer_use_its_reserve() {
+        let _g = setup();
+        let taken = pdaemon::testpd::take_all_memory();
+        let one = || uvm_pmr_getone(UVM_PLA_NOWAIT | UVM_PLA_USERESERVE);
+
+        assert!(one().is_none());
+        pdaemon::testpd::be_the_daemon(true);
+        let pg = one().expect("the page daemon's reserve");
+        // Another thread's page daemon is not this one.
+        let other = std::thread::scope(|s| s.spawn(|| one().is_some()).join());
+        assert!(!other.expect("the thread"));
+        // Nor is an interrupt that came in on it.
+        hal::cpu::curcpu().idepth_add(1);
+        let intr = one().is_none();
+        hal::cpu::curcpu().idepth_add(-1);
+        assert!(intr);
+        pdaemon::testpd::be_the_daemon(false);
+        assert!(one().is_none());
+        uvm_pmr_freepages(pg, 1);
+        uvm_pmr_freepageq(&taken);
+        assert_eq!(free(), total());
     }
 
     #[test]

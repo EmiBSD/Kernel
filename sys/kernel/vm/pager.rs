@@ -146,7 +146,7 @@ use super::page::{
     PG_BUSY, PG_CLEAN, PG_CLEANCHK, PG_FAKE, PG_RELEASED, PG_WANTED, PQ_ANON, PQ_INACTIVE,
     PageQueues, VmPage, uvm_pagelookup,
 };
-use super::pmemrange::uvm_wait;
+use super::pdaemon::uvm_wait;
 use super::types::Voff;
 use super::vnode::uvn_init;
 use crate::assert::{kassert, kdassert, kpanic};
@@ -1043,9 +1043,19 @@ pub(crate) mod tests {
 
         // With UVMPAGER_MAPIN_WAITOK the failure waits for memory (uvm_wait) and tries again,
         // keeping its segment: the second try maps both pages.
-        hal::arch::current::fail_enters(1);
-        let win = uvm_pagermapin(&pps, UVMPAGER_MAPIN_READ | UVMPAGER_MAPIN_WAITOK);
-        hal::arch::current::fail_enters(0);
+        let (win, woken) = crate::vm::pdaemon::testpd::with_a_daemon(
+            || {
+                crate::vm::pdaemon::testpd::somebody_waits();
+                hal::sync::sleep::wakeup(&raw const hal::vm::uvmexp::UVMEXP.free);
+            },
+            || {
+                hal::arch::current::fail_enters(1);
+                let win = uvm_pagermapin(&pps, UVMPAGER_MAPIN_READ | UVMPAGER_MAPIN_WAITOK);
+                hal::arch::current::fail_enters(0);
+                win
+            },
+        );
+        assert!(woken, "the page daemon was not woken");
         let win = win.expect("the retry's window");
         let va = win.va();
         let kernel = hal::vm::pmap::kernel();
@@ -1054,7 +1064,6 @@ pub(crate) mod tests {
             kernel.extract(va + Vsize::new(PAGE_SIZE)),
             pps[1].page().map(VmPage::phys_addr)
         );
-        assert!(testutil::printf_count("unported: uvm_wait (uvm_pdaemon.c, M5)\n") >= 1);
         uvm_pagermapout(win);
         assert!(kernel.extract(va).is_none());
         free_pages(pgl, pps);

@@ -64,6 +64,8 @@
 //!   I/O error (the `SWSLOT_BAD` marking and `uvm_swap_markbad` are reported with it);
 //!   [`uao_dropswap`] and [`uao_dropswap_range`] report `uvm_swap_free`. Nothing assigns a
 //!   slot, so none of these paths run.
+//! - A get with `PGO_NOWAIT` (the fault of a copy made with a vnode locked) answers
+//!   `VM_PAGER_AGAIN` when there is no free page, rather than wait for one (`vm::vnode`).
 //! - [`uao_swap_off`] reports itself and pages nothing in: the global list of aobjs it walks
 //!   (`uao_list`, `uao_list_lock`) arrives with its caller, `uvm_swap`'s swapoff (N3.5;
 //!   `swapctl` is `sys_nosys` at the pin). [`uao_pagein`] pages in one aobj's range.
@@ -138,10 +140,10 @@ use super::page::{
     uvm_pagealloc, uvm_pagedeactivate, uvm_pagefree, uvm_pagelookup, uvm_pagewait, uvm_pagezero,
 };
 use super::pager::{
-    PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_LOCKED, PageSlot, VM_PAGER_BAD,
-    VM_PAGER_ERROR, VM_PAGER_OK, VM_PAGER_REFAULT, VM_PAGER_UNLOCK,
+    PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_LOCKED, PGO_NOWAIT, PageSlot,
+    VM_PAGER_AGAIN, VM_PAGER_BAD, VM_PAGER_ERROR, VM_PAGER_OK, VM_PAGER_REFAULT, VM_PAGER_UNLOCK,
 };
-use super::pmemrange::uvm_wait;
+use super::pdaemon::uvm_wait;
 use super::types::{VmProt, Voff};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
@@ -1151,6 +1153,9 @@ pub fn uao_get_sync(
                 let Some(ptmp) = uvm_pagealloc(owner, page_offset, 0) else {
                     // out of RAM?
                     drop(w);
+                    if flags & PGO_NOWAIT != 0 {
+                        return VM_PAGER_AGAIN; // the caller waits once it holds no vnode lock
+                    }
                     uvm_wait("uao_getpage");
                     w = lock.write();
                     // goto top of pps while loop
@@ -1480,6 +1485,8 @@ mod tests {
     use super::*;
     use crate::testutil;
     use crate::vm::page::{PG_WANTED, PQ_INACTIVE, VmPage, page_steps, uvm_page_unbusy};
+    use crate::vm::pdaemon::testpd;
+    use crate::vm::pmemrange::uvm_pmr_freepageq;
 
     /// Real page memory, the lock objects and the aobj pools.
     fn setup() -> MutexGuard<'static, ()> {
@@ -1506,6 +1513,41 @@ mod tests {
         };
         let a = a.clone();
         (obj, a)
+    }
+
+    /// With no free page a get of shared memory waits with the object unlocked, as the C's, or
+    /// says that it would.
+    #[test]
+    fn a_get_waits_for_memory_with_the_object_unlocked() {
+        let _g = setup();
+        let (uobj, aobj) = create(1);
+        let taken = testpd::take_all_memory();
+        let get = |flags| {
+            let mut pps = [PageSlot::Empty; 1];
+            let mut npages = 1;
+            let w = uobj.lock().write();
+            let r = uobj.get_sync(w, 0, &mut pps, &mut npages, 0, PROT_READ, 0, flags);
+            (r, pps[0].page())
+        };
+        assert_eq!(get(PGO_NOWAIT).0, VM_PAGER_AGAIN);
+        assert_eq!((uobj.lock().status(), uobj.npages()), (0, 0));
+
+        let mut status = -1;
+        let ((r, pg), woken) = testpd::with_a_daemon(
+            || {
+                testpd::somebody_waits();
+                status = aobj.obj.lock().status();
+                uvm_pmr_freepageq(&taken);
+            },
+            || get(0),
+        );
+        assert!(woken, "the page daemon was not woken");
+        assert_eq!(status, 0, "the object is locked while its get waits");
+        assert_eq!(r, VM_PAGER_OK);
+        let w = uobj.lock().write();
+        uvm_page_unbusy(&[pg], Owner::Object(&*uobj));
+        drop(w);
+        uobj.detach();
     }
 
     #[test]

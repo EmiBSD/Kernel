@@ -1878,6 +1878,7 @@ pub fn uvm_page_test_reset() {
     *BOOT.lock() = BootSegs::new();
     *PAGEQ.lock() = PageQueues::new();
     pmemrange::uvm_pmr_cache_test_reset();
+    super::pdaemon::pdaemon_test_reset();
     PAGE_INIT_DONE.store(false, Mem::Release);
     for c in [
         &UVMEXP.npages,
