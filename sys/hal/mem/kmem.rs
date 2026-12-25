@@ -104,7 +104,9 @@
 //! - A page is `malloc(9)`'s from [`PageSource::alloc`] (its alignment and length checked by
 //!   [`source_page`]) until [`PageSource::free`], which only a block of whole pages reaches.
 //!   `kmemusage` names the bucket of the first page of each run while it is `malloc(9)`'s and
-//!   says 0 for every other page: before a run comes, and again before one goes back.
+//!   says 0 for every other page: before a run comes, and again before one goes back. An arena
+//!   starts with 0 for every page, whatever its table said ([`Kmem::init`]): a page has no
+//!   bucket until this arena took it from the source.
 //! - A block is its holder's from the `malloc` that returned it to the `free` that takes it
 //!   back; in between nothing here reads or writes it. The crate's typed handles and the global
 //!   allocator are the only holders: each is made from one `malloc` and consumed by one `free`,
@@ -374,11 +376,13 @@ impl State {
         // SAFETY: every caller has `addr` from one of two places, both checked. A page the
         // source has just given, or a block given back whose page `free` looked up: then
         // `kmemusage` says the page is bucket `indx`'s, and the address is the start of one of
-        // the blocks `fill` cut it into. Or the bucket's list: then `block_of` has just answered
-        // that the page is bucket `indx`'s and that a block can start there. So `addr` is
-        // aligned to 16 at least, and the 16 bytes are inside a page that `source_page` checked,
-        // whose provenance `pages` exposed and which is never given back (`free` returns only
-        // blocks past `MAXALLOCSAVE`, whose pages are on no list). The bytes are the allocator's
+        // the blocks `fill` cut it into: the records are this arena's own, since `init` clears
+        // the table it is given and nothing else writes one but `malloc` and `free`, under the
+        // mutex. Or the bucket's list: then `block_of` has just answered that the page is bucket
+        // `indx`'s and that a block can start there. So `addr` is aligned to 16 at least, and
+        // the 16 bytes are inside a page that `source_page` checked, whose provenance `pages`
+        // exposed and which is never given back (`free` returns only blocks past
+        // `MAXALLOCSAVE`, whose pages are on no list). The bytes are the allocator's
         // to name: the block is free, or its last holder has just given it up (`free` consumes
         // the one handle to it), or nobody has seen it yet; and `&self` is the state inside the
         // mutex, so no other CPU has a block of the list. What is read is any bytes, which are
@@ -608,8 +612,12 @@ impl Kmem {
         }
     }
 
-    /// `kmeminit`, but for the map: the arena is `[base, limit)`, `usage` its `kmemusage`.
-    /// Whatever was allocated before is forgotten (only a host test's second memory).
+    /// `kmeminit`, but for the map: the arena is `[base, limit)`, `usage` its `kmemusage`,
+    /// whose records all start as those of pages with no block.
+    ///
+    /// Once in the kernel, where another call is `panic(9)`. A host test may call it again, for
+    /// another memory: whatever was allocated before is forgotten, and the `free` of a block of
+    /// it is the `panic(9)` of a page with no block, never a block on a list.
     pub(crate) fn init(
         &self,
         base: usize,
@@ -625,6 +633,14 @@ impl Kmem {
             ))
         };
         let mut st = self.state.lock();
+        if cfg!(target_os = "none") && !st.usage.is_empty() {
+            hal_panic(format_args!("kmem_init: called twice"));
+        }
+        // The caller's table may be one that an arena used: what it says of a page is that
+        // arena's, and `State::block` believes the records.
+        for ku in usage {
+            ku.set(0, 0);
+        }
         for (indx, b) in st.bucket.iter_mut().enumerate() {
             *b = NO_BUCKET;
             b.cookie = random_word();
@@ -949,8 +965,8 @@ impl Kmem {
 pub(crate) static KMEM: Kmem = Kmem::new(None);
 
 /// `kmeminit`'s end: `malloc(9)` hands out `kmem_map`, `[base, limit)`, of `nkmempages` pages,
-/// with a record of `usage` for each. Once, before the first allocation (a host test's second
-/// call forgets the memory before it).
+/// with a record of `usage` for each. Once, before the first allocation: a second call is
+/// `panic(9)`, but for a host test's, which forgets the memory before it ([`Kmem::init`]).
 pub fn kmem_init(base: usize, limit: usize, nkmempages: usize, usage: &'static [Kmemusage]) {
     KMEM.init(base, limit, nkmempages, usage);
 }
@@ -1255,6 +1271,25 @@ mod tests {
         let p = get(k, 3 * PAGE_SIZE, M_TEMP);
         k.free(p, M_TEMP, 3 * PAGE_SIZE);
         k.free(p, M_TEMP, 3 * PAGE_SIZE);
+    }
+
+    /// A second arena over the table of the first, a page further on: page 0, cut in 16-byte
+    /// blocks, now has the record that said 1024 for page 1. The records are the new arena's, so
+    /// the first one's block, 1024-aligned, is of a page with no block: on the list of the
+    /// 1024-byte ones it would be handed out over its 63 neighbours, still their holders'.
+    #[test]
+    #[should_panic(expected = "of a page with no block, type temp")]
+    fn a_second_arena_does_not_believe_the_records_of_the_first() {
+        let (k, arena) = testutil::kmem_uninit(4);
+        let usage: &'static [Kmemusage] = Vec::from_iter((0..4).map(|_| Kmemusage::new())).leak();
+        k.init(arena.base, arena.base + 4 * PAGE_SIZE, 4, usage);
+        let small = get(k, 16, M_TEMP);
+        assert_eq!(at(small), arena.base);
+        assert_eq!(at(get(k, 1024, M_TEMP)), arena.base + PAGE_SIZE);
+        assert_eq!(usage[1].bucket(), 10);
+        k.init(arena.base, arena.base + 3 * PAGE_SIZE, 3, &usage[1..]);
+        assert!(usage[1..].iter().all(|u| u.bucket() == 0 && u.count() == 0));
+        k.free(small, M_TEMP, 16);
     }
 
     /// A link of the free list that was written over does not lead out of the bucket's pages.
