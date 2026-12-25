@@ -88,7 +88,6 @@ use kernel::netinet6::in6_proto::{
     Ip6Protocol, Rip6Protocol, Route6Protocol, Tcp6Protocol, Udp6Protocol,
 };
 
-use crate::kern::kern_sysctl::sysctl_vslock;
 use crate::kern::proc_glue::BsdProcGlue as G;
 use crate::net::bpf::bpf_sysctl;
 use crate::sys::errno::Errno;
@@ -210,7 +209,7 @@ pub fn net_sysctl(
     oldlenp: &mut usize,
     newp: usize,
     newlen: usize,
-    _p: &Proc,
+    p: &Proc,
 ) -> Result<(), Errno> {
     // All sysctl names at this level are nonterminal. Usually: next two components are
     // protocol family and protocol number, then at least one addition component.
@@ -261,7 +260,7 @@ pub fn net_sysctl(
             let savelen = *oldlenp;
             // sysctl_vsunlock(oldp, savelen) is the guard's drop.
             let vs = if pr.flags() & PR_MPSYSCTL == 0 {
-                Some(sysctl_vslock(oldp, savelen)?)
+                Some(kernel::base::sysctl::sysctl_vslock(p, oldp, savelen)?)
             } else {
                 None
             };

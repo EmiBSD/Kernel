@@ -201,7 +201,6 @@ use crate::conf::vers::{CODENAME, VERSION};
 use crate::dev::cfdrivers::pluart_init_cons;
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
 use crate::kern::kern_malloc::{kmeminit_nkmempages, nkmempages};
-use crate::kern::kern_sysctl::{sysctl_bounded_arr, sysctl_int, sysctl_rdquad, sysctl_rdstring};
 use crate::kern::subr_log::init_static_msgbuf;
 use crate::kern::vm_bsd::uvm_page_physload;
 use crate::kprintf;
@@ -223,6 +222,7 @@ use hal::mem::fdtblob;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::{BootstrapParams, KernelImage};
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::sysctl::{SysctlReq, bounded_arr, int, rdquad, rdstring};
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{
@@ -1348,10 +1348,15 @@ pub fn cpu_sysctl(
     let [first] = *name else {
         return Err(Errno::ENOTDIR); // overloaded
     };
-
-    let quad = |oldlenp: &mut usize, v: &AtomicU64| {
-        sysctl_rdquad(oldp, oldlenp, newp, v.load(Ordering::Relaxed) as i64)
+    let req = &mut SysctlReq {
+        oldp,
+        oldlenp,
+        newp,
+        newlen,
     };
+
+    let quad =
+        |req: &mut SysctlReq<'_>, v: &AtomicU64| rdquad(req, v.load(Ordering::Relaxed) as i64);
     match first {
         CPU_COMPATIBLE => {
             let node = OF_finddevice(b"/");
@@ -1362,26 +1367,26 @@ pub fn cpu_sysctl(
             let mut compatible = alloc::vec![0u8; len as usize];
             OF_getprop(node, b"compatible", &mut compatible);
             compatible[len as usize - 1] = 0;
-            sysctl_rdstring(oldp, oldlenp, newp, &compatible)
+            rdstring(req, &compatible)
         }
-        CPU_ID_AA64ISAR0 => quad(oldlenp, &cpu::CPU_ID_AA64ISAR0),
-        CPU_ID_AA64ISAR1 => quad(oldlenp, &cpu::CPU_ID_AA64ISAR1),
-        CPU_ID_AA64ISAR2 => quad(oldlenp, &cpu::CPU_ID_AA64ISAR2),
-        CPU_ID_AA64PFR0 => quad(oldlenp, &cpu::CPU_ID_AA64PFR0),
-        CPU_ID_AA64PFR1 => quad(oldlenp, &cpu::CPU_ID_AA64PFR1),
-        CPU_ID_AA64MMFR0 => quad(oldlenp, &cpu::CPU_ID_AA64MMFR0),
-        CPU_ID_AA64MMFR1 => quad(oldlenp, &cpu::CPU_ID_AA64MMFR1),
-        CPU_ID_AA64MMFR2 => quad(oldlenp, &cpu::CPU_ID_AA64MMFR2),
-        CPU_ID_AA64SMFR0 => sysctl_rdquad(oldp, oldlenp, newp, 0),
-        CPU_ID_AA64ZFR0 => quad(oldlenp, &cpu::CPU_ID_AA64ZFR0),
+        CPU_ID_AA64ISAR0 => quad(req, &cpu::CPU_ID_AA64ISAR0),
+        CPU_ID_AA64ISAR1 => quad(req, &cpu::CPU_ID_AA64ISAR1),
+        CPU_ID_AA64ISAR2 => quad(req, &cpu::CPU_ID_AA64ISAR2),
+        CPU_ID_AA64PFR0 => quad(req, &cpu::CPU_ID_AA64PFR0),
+        CPU_ID_AA64PFR1 => quad(req, &cpu::CPU_ID_AA64PFR1),
+        CPU_ID_AA64MMFR0 => quad(req, &cpu::CPU_ID_AA64MMFR0),
+        CPU_ID_AA64MMFR1 => quad(req, &cpu::CPU_ID_AA64MMFR1),
+        CPU_ID_AA64MMFR2 => quad(req, &cpu::CPU_ID_AA64MMFR2),
+        CPU_ID_AA64SMFR0 => rdquad(req, 0),
+        CPU_ID_AA64ZFR0 => quad(req, &cpu::CPU_ID_AA64ZFR0),
         CPU_LED_BLINK => {
-            let error = sysctl_int(oldp, oldlenp, newp, newlen, &LED_BLINK);
+            let error = int(req, &LED_BLINK);
             // If we were false and are now true, the C starts the timer
             // (blink_led_timeout); with no blink_led registered (blink_led_register and
             // the LED drivers are not ported) that function returns at once.
             error
         }
-        _ => sysctl_bounded_arr(&CPUCTL_VARS, name, oldp, oldlenp, newp, newlen),
+        _ => bounded_arr(&CPUCTL_VARS, name, req),
     }
 }
 /* </CODE> */

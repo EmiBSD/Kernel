@@ -106,7 +106,6 @@ use crate::kern::kern_synch::{
     msleep_nsec, refcnt_finalize, refcnt_init, refcnt_rele_wake, refcnt_take, rwsleep_nsec,
     wakeup_one,
 };
-use crate::kern::kern_sysctl::{sysctl_rdint, sysctl_rdstring, sysctl_rdstruct};
 use crate::kern::kern_task::{SYSTQMP, task_add};
 use crate::kern::kern_timeout::timeout_add_sec;
 use crate::kern::subr_xxx::assertwaitok;
@@ -140,6 +139,7 @@ use crate::{
     sys::percpu::{CACHELINESIZE, CpumemPtr, cpumem_enter, cpumem_foreach, cpumem_leave},
     sys::pool::{KinfoPoolCache, KinfoPoolCacheCpu},
 };
+use kernel::base::sysctl::{SysctlReq, rdint, rdstring, rdstruct};
 use kernel::time::tc::getnsecuptime;
 use kernel::vm::km::{KMEM_DYN_INITIALIZER, KmemPaMode, KmemVaMode};
 use kernel::vm::km::{KP_DIRTY, KV_ANY, KV_INTRSAFE, KV_PAGE};
@@ -1535,6 +1535,16 @@ pub fn pool_count() -> u32 {
     POOL_COUNT.load(Ordering::Relaxed)
 }
 
+/// The request of a `kern.pool` node: no new value (the C passes `NULL`).
+fn readonly(oldp: usize, oldlenp: &mut usize) -> SysctlReq<'_> {
+    SysctlReq {
+        oldp,
+        oldlenp,
+        newp: 0,
+        newlen: 0,
+    }
+}
+
 /// `sysctl_dopool`: the `kern.pool` sysctls. `kern.pool.npools` is the number of pools;
 /// `kern.pool.pool.<serial>` the `kinfo_pool` of the pool with that serial number and
 /// `kern.pool.name.<serial>` its name. `kern.pool.cache` and `kern.pool.cache_cpus` are
@@ -1548,7 +1558,7 @@ pub fn sysctl_dopool(name: &[i32], oldp: usize, oldlenp: &mut usize) -> Result<(
             if name.len() != 1 {
                 return Err(Errno::ENOTDIR);
             }
-            return sysctl_rdint(oldp, oldlenp, 0, pool_count() as i32);
+            return rdint(&mut readonly(oldp, oldlenp), pool_count() as i32);
         }
         KERN_POOL_NAME | KERN_POOL_POOL | KERN_POOL_CACHE | KERN_POOL_CACHE_CPUS => {}
         _ => return Err(Errno::EOPNOTSUPP),
@@ -1573,7 +1583,7 @@ pub fn sysctl_dopool(name: &[i32], oldp: usize, oldlenp: &mut usize) -> Result<(
     };
 
     let rv = match what {
-        KERN_POOL_NAME => sysctl_rdstring(oldp, oldlenp, 0, pp.pr_wchan.get().as_bytes()),
+        KERN_POOL_NAME => rdstring(&mut readonly(oldp, oldlenp), pp.pr_wchan.get().as_bytes()),
         KERN_POOL_POOL => {
             pl_enter(pp, &pp.pr_lock);
             let mut pi = KinfoPool {
@@ -1599,7 +1609,7 @@ pub fn sysctl_dopool(name: &[i32], oldp: usize, oldlenp: &mut usize) -> Result<(
 
             pool_cache_pool_info(pp, &mut pi);
 
-            sysctl_rdstruct(oldp, oldlenp, 0, pi.as_bytes())
+            rdstruct(&mut readonly(oldp, oldlenp), pi.as_bytes())
         }
         KERN_POOL_CACHE => pool_cache_info(pp, oldp, oldlenp),
         _ => pool_cache_cpus_info(pp, oldp, oldlenp),
@@ -2298,7 +2308,7 @@ pub fn pool_cache_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Result<()
     };
     pl_leave(pp, &pp.pr_cache_lock);
 
-    sysctl_rdstruct(oldp, oldlenp, 0, kpc.as_bytes())
+    rdstruct(&mut readonly(oldp, oldlenp), kpc.as_bytes())
 }
 
 /// `pool_cache_cpus_info`: `kern.pool.cache_cpus.<serial>`, a `struct kinfo_pool_cache_cpu`
@@ -2359,7 +2369,7 @@ pub fn pool_cache_cpus_info(pp: &Pool, oldp: usize, oldlenp: &mut usize) -> Resu
     }
 
     if error.is_ok() {
-        error = sysctl_rdstruct(oldp, oldlenp, 0, buf);
+        error = rdstruct(&mut readonly(oldp, oldlenp), buf);
     }
     free(kpcc, M_TEMP, len);
 

@@ -51,53 +51,33 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` minus what is the kernel
-//! crate's (`kernel::base::sysctl`: the dispatcher, the vslock, `kern` and `hw`;
-//! `kernel::base::sysctl_file`: `kern.file`). What stays here reaches subsystems still in
-//! `bsd`: the helpers their nodes are written with (`sysctl_int`, `sysctl_rdint`,
-//! `sysctl_string`, `sysctl_rdstruct`, `sysctl_bounded_arr`, ...), and the registration of
-//! those nodes with the kernel's dispatcher ([`sysctl_register_legacy`]): the `net`, `machdep`
-//! and `ddb` trees, `kern.malloc`, `kern.pool`, `kern.pool_debug` and the variable of
-//! `kern.splassert`.
+//! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` is the kernel crate's
+//! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
+//! `kernel::base::sysctl_file`: `kern.file`). What is left here reaches a subsystem still in
+//! `bsd`, and goes with it:
+//! - `kern.pool`, `kern.pool_debug` (`kern_pool`, `kern_pool_debug`): N9.2;
+//! - `kern.malloc` (`kern_malloc`): N9.3;
+//! - the `net` tree: N9.1;
+//! - the `machdep` tree: N9.12;
+//! - the `ddb` tree and the variable of `kern.splassert` (`SPLASSERT_VAR`): N9.11;
+//! - `sysctl(2)`'s `sysent[]` row ([`sys_sysctl`]): N9.9;
+//! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
+//!
+//! `Node`, `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
 //!
-//! The system identifies itself as EmiBSD 8.0: the strings of `conf/vers.rs` go to
-//! `kernel::base::vers`, which the kernel's `kern.ostype`, `kern.osrelease`, `kern.osversion`
-//! and `kern.version` read, with the machine's name for `hw.machine`.
-//!
-//! ## Deviations
-//! - Names are slices (`&[i32]`), `oldp`/`newp` user addresses as `usize` (0 is NULL),
-//!   `oldlenp` a `&mut usize`, and errors `Result<(), Errno>`. A string is `&[u8]` up to its
-//!   first NUL, a writable string `&mut [u8]` whose length is the C's `maxlen`; a structure is
-//!   its bytes ([`SysctlPlain`]). `int *valp` is `&AtomicI32`, the C's atomic operations on it
-//!   are the atomic's; a C local passed by address is an `AtomicI32` read back with
-//!   `into_inner`.
-//! - The helpers here copy through `bsd`'s `copyin`/`copyout` for the nodes still in `bsd`;
-//!   `kernel::base::sysctl` has the same helpers over `hal::user::UserPtr` for its own nodes (the
-//!   same machine routines through the `UserCopy` bridge). Each `bsd` node moves to the
-//!   kernel's with its subsystem.
-//!
 //! ## Redesign
-//! - N4.6b: the dispatch (`sys_sysctl`, `kern_sysctl`, `hw_sysctl`), `sysctl_vslock`, the
-//!   nodes whose state is the kernel's and `kern.proc` with `fill_kproc` moved into
-//!   `kernel::base::sysctl` (its `## Redesign` has the shape). What stays here registers `bsd`'s
-//!   nodes with that dispatcher ([`sysctl_register_legacy`], called from the bridges'
-//!   registration) as `SysctlNode`s: `Node`, a function over a name and a `SysctlReq`;
-//!   `ProcNode`, one that wants the calling thread.
-//! - N7.1d: `BsdDiskExport`, the `DiskExport` bridge, is paid: the disk list and
-//!   `sysctl_diskinit` are the kernel's (`kernel::dev::disk`, `kernel::base::sysctl`).
-//! - N9.6: `kern.file` (`fill_file`, `sysctl_file` and its walks) is the kernel's
-//!   (`kernel::base::sysctl_file`), named by its dispatcher; so are every leaf and variable
-//!   whose state is the kernel's, `kern.utc_offset` with its skipped `resettodr` among them.
-//! - `sysctl(2)`'s `Native` entry (`native_sysctl` in the `KernelApi` table until decision
-//!   52) is `kernel::api::base::sysctl`, which runs [`sys_sysctl`]'s row.
-//! - `sysctl_vslock` returns the kernel's `VsLock` guard (its drop is `sysctl_vsunlock`);
-//!   `sysctl_lock` is the kernel's `SYSCTL_LOCK`, the one lock of both halves.
+//! - N4.6b: the dispatch is `kernel::base::sysctl`'s. The nodes here are registered with it
+//!   ([`sysctl_register_legacy`], called from the bridges' registration) as `SysctlNode`s:
+//!   `Node`, a function over a name and a `SysctlReq`; `ProcNode`, one that wants the calling
+//!   thread.
+//! - N9.6: the nodes are written with the kernel's helpers (`kernel::base::sysctl::rdint`,
+//!   `rdstruct`, `bounded_arr`, ...) over a `SysctlReq`; their copies over `bsd`'s `copyin`
+//!   and `copyout` are gone, and so is the wrapper of `sysctl_vslock`, which `net_sysctl`
+//!   calls in the kernel.
 use core::sync::atomic::{AtomicI32, Ordering};
-
-use libkern::string::strnlen::strnlen;
 
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use crate::kern::kern_malloc::sysctl_malloc;
@@ -105,7 +85,6 @@ use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
 use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
 use crate::machine::Machine;
-use crate::machine::copy::{copyin, copyout};
 use crate::machine::cpu::curproc;
 use crate::machine::param::MachineInfo;
 use crate::sys::errno::Errno;
@@ -118,25 +97,10 @@ use hal::user::UserPtr;
 use kernel::base::sysctl::{SysctlNode, SysctlReq};
 use kernel::base::vers::Vers;
 
-pub use kernel::base::sysctl::{
-    ALLOWKMEM, ALLOWPOWERDOWN, HOSTID, SECURELEVEL, SYSCTL_LOCK, hw_battery_chargemode,
-    hw_battery_chargestart, hw_battery_chargestop, hw_power, hw_prod, hw_serial, hw_uuid,
-    hw_vendor, hw_ver,
-};
-
-/// `kern_vars[]`, the entry whose variable is `bsd`'s: registered with the kernel's
-/// dispatcher, which searches its own entries first.
-static KERN_VARS: [SysctlBoundedArgs; 1] =
+/// The entry of `kern_vars[]` whose variable is `bsd`'s, `kern.splassert`: registered with
+/// the kernel's dispatcher, which searches its own entries first.
+static SPLASSERT_VAR: [SysctlBoundedArgs; 1] =
     [SysctlBoundedArgs::new(KERN_SPLASSERT, &SPLASSERT_CTL, 0, 3)];
-
-/// `sysctl_vslock(addr, len)` for `curproc` (the network's protocol handlers that are not
-/// `PR_MPSYSCTL`): the kernel's [`kernel::base::sysctl::VsLock`], whose drop is `sysctl_vsunlock`.
-pub fn sysctl_vslock(addr: usize, len: usize) -> Result<kernel::base::sysctl::VsLock, Errno> {
-    let Some(p) = curproc() else {
-        panic(format_args!("sysctl_vslock: no curproc"));
-    };
-    kernel::base::sysctl::sysctl_vslock(p, addr, len)
-}
 
 /// `sysctl(2)`'s `sysent[]` row: the kernel's [`kernel::base::sysctl::sys_sysctl`] with the
 /// system call's arguments.
@@ -151,279 +115,6 @@ pub fn sys_sysctl(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
         uap.new.get() as usize,
         uap.newlen.get(),
     )
-}
-
-/// `sysctl_int_lower`: reads, or writes that lower the value.
-pub fn sysctl_int_lower(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    valp: &AtomicI32,
-) -> Result<(), Errno> {
-    if oldp != 0 && *oldlenp < size_of::<i32>() {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 && newlen != size_of::<i32>() {
-        return Err(Errno::EINVAL);
-    }
-    *oldlenp = size_of::<i32>();
-
-    if newp != 0 {
-        let mut b = [0u8; 4];
-        copyin(newp, &mut b)?;
-        let newval = i32::from_ne_bytes(b);
-        let mut oldval = valp.load(Ordering::Relaxed);
-        loop {
-            if (oldval as u32) < (newval as u32) {
-                return Err(Errno::EPERM); // do not allow raising
-            }
-            match valp.compare_exchange(oldval, newval, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => break,
-                Err(current) => oldval = current,
-            }
-        }
-
-        if oldp != 0 {
-            // new value has been set although user gets error
-            copyout(&oldval.to_ne_bytes(), oldp)?;
-        }
-    } else if oldp != 0 {
-        let oldval = valp.load(Ordering::Relaxed);
-
-        copyout(&oldval.to_ne_bytes(), oldp)?;
-    }
-
-    Ok(())
-}
-
-/// `sysctl_int`: validates parameters and gets the old / sets the new value of an
-/// integer-valued sysctl.
-pub fn sysctl_int(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    valp: &AtomicI32,
-) -> Result<(), Errno> {
-    sysctl_int_bounded(oldp, oldlenp, newp, newlen, valp, i32::MIN, i32::MAX)
-}
-
-/// `sysctl_rdint`: as [`sysctl_int`], but read-only.
-pub fn sysctl_rdint(oldp: usize, oldlenp: &mut usize, newp: usize, val: i32) -> Result<(), Errno> {
-    if oldp != 0 && *oldlenp < size_of::<i32>() {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 {
-        return Err(Errno::EPERM);
-    }
-    *oldlenp = size_of::<i32>();
-    if oldp != 0 {
-        copyout(&val.to_ne_bytes(), oldp)?;
-    }
-    Ok(())
-}
-
-/// `sysctl_securelevel_int`: [`sysctl_rdint`] or [`sysctl_int`] according to
-/// `securelevel`.
-pub fn sysctl_securelevel_int(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    valp: &AtomicI32,
-) -> Result<(), Errno> {
-    if SECURELEVEL.load(Ordering::Relaxed) > 0 {
-        return sysctl_rdint(oldp, oldlenp, newp, valp.load(Ordering::Relaxed));
-    }
-    sysctl_int(oldp, oldlenp, newp, newlen, valp)
-}
-
-/// `sysctl_int_bounded`: read-only or bounded integer values. `minimum > maximum` makes the
-/// value read-only; both bounds are inclusive.
-pub fn sysctl_int_bounded(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    valp: &AtomicI32,
-    minimum: i32,
-    maximum: i32,
-) -> Result<(), Errno> {
-    // read only
-    if newp != 0 && minimum > maximum {
-        return Err(Errno::EPERM);
-    }
-
-    if oldp != 0 && *oldlenp < size_of::<i32>() {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 && newlen != size_of::<i32>() {
-        return Err(Errno::EINVAL);
-    }
-    *oldlenp = size_of::<i32>();
-
-    // copyin() may sleep, call it first
-    let mut newval = 0;
-    if newp != 0 {
-        let mut b = [0u8; 4];
-        copyin(newp, &mut b)?;
-        newval = i32::from_ne_bytes(b);
-        // outside limits
-        if newval < minimum || maximum < newval {
-            return Err(Errno::EINVAL);
-        }
-    }
-    if oldp != 0 {
-        let oldval = if newp != 0 {
-            valp.swap(newval, Ordering::Relaxed)
-        } else {
-            valp.load(Ordering::Relaxed)
-        };
-        // new value has been set although user gets error
-        copyout(&oldval.to_ne_bytes(), oldp)?;
-    } else if newp != 0 {
-        valp.store(newval, Ordering::Relaxed);
-    }
-
-    Ok(())
-}
-
-/// `sysctl_bounded_arr`: an array of read-only or bounded integer values, looked up by the
-/// one remaining name component.
-pub fn sysctl_bounded_arr(
-    valpp: &[SysctlBoundedArgs],
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let [mib] = name else {
-        return Err(Errno::ENOTDIR);
-    };
-    match valpp.iter().find(|v| v.mib == *mib) {
-        Some(v) => sysctl_int_bounded(oldp, oldlenp, newp, newlen, v.var, v.minimum, v.maximum),
-        None => Err(Errno::EOPNOTSUPP),
-    }
-}
-
-/// `sysctl_rdquad`: validates parameters and gets the old value of a 64-bit sysctl.
-pub fn sysctl_rdquad(oldp: usize, oldlenp: &mut usize, newp: usize, val: i64) -> Result<(), Errno> {
-    if oldp != 0 && *oldlenp < size_of::<i64>() {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 {
-        return Err(Errno::EPERM);
-    }
-    *oldlenp = size_of::<i64>();
-    if oldp != 0 {
-        copyout(&val.to_ne_bytes(), oldp)?;
-    }
-    Ok(())
-}
-
-/// `sysctl_string`: validates parameters and gets the old / sets the new value of a
-/// string-valued sysctl. `str` is the variable's whole buffer (`maxlen` in C).
-pub fn sysctl_string(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    str: &mut [u8],
-) -> Result<(), Errno> {
-    sysctl__string(oldp, oldlenp, newp, newlen, str, false)
-}
-
-/// `sysctl__string`: the body of [`sysctl_string`] (the C's `sysctl_tstring` is the kernel's).
-#[allow(non_snake_case)] // the C's name, with its double underscore
-pub fn sysctl__string(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    str: &mut [u8],
-    trunc: bool,
-) -> Result<(), Errno> {
-    let maxlen = str.len();
-    let slen = strnlen(str, maxlen);
-    let mut len = slen + 1;
-    if oldp != 0 && *oldlenp < len && (!trunc || *oldlenp == 0) {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 && newlen >= maxlen {
-        return Err(Errno::EINVAL);
-    }
-    let mut error = Ok(());
-    if oldp != 0 {
-        if trunc && *oldlenp < len {
-            len = *oldlenp;
-            error = copyout(&str[..len - 1], oldp);
-            if error.is_ok() {
-                error = copyout(&[0], oldp + len - 1);
-            }
-        } else {
-            error = copyout_cstr(&str[..slen], oldp);
-        }
-    }
-    *oldlenp = len;
-    if error.is_ok() && newp != 0 {
-        error = copyin(newp, &mut str[..newlen]);
-        str[newlen] = 0;
-    }
-    error
-}
-
-/// `copyout(str, oldp, strlen(str) + 1)`: the bytes, then the NUL.
-fn copyout_cstr(s: &[u8], uaddr: usize) -> Result<(), Errno> {
-    copyout(s, uaddr)?;
-    copyout(&[0], uaddr + s.len())
-}
-
-/// `sysctl_rdstring`: as [`sysctl_string`], but read-only. `str` ends at its first NUL or
-/// at its end.
-pub fn sysctl_rdstring(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    str: &[u8],
-) -> Result<(), Errno> {
-    let slen = strnlen(str, str.len());
-    let len = slen + 1;
-    if oldp != 0 && *oldlenp < len {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 {
-        return Err(Errno::EPERM);
-    }
-    *oldlenp = len;
-    if oldp != 0 {
-        copyout_cstr(&str[..slen], oldp)?;
-    }
-    Ok(())
-}
-
-/// `sysctl_rdstruct`: validates parameters and gets the old value of a structure-valued
-/// sysctl.
-pub fn sysctl_rdstruct(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    sp: &[u8],
-) -> Result<(), Errno> {
-    let len = sp.len();
-
-    if oldp != 0 && *oldlenp < len {
-        return Err(Errno::ENOMEM);
-    }
-    if newp != 0 {
-        return Err(Errno::EPERM);
-    }
-    *oldlenp = len;
-    if oldp != 0 {
-        copyout(sp, oldp)?;
-    }
-    Ok(())
 }
 
 /// A node of a subsystem still in `bsd` (`kernel::base::sysctl::SysctlNode`): its function over
@@ -454,7 +145,7 @@ fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
     let oldval = POOL_DEBUG.load(Ordering::Relaxed);
     let newval = AtomicI32::new(oldval);
 
-    let error = sysctl_int(req.oldp, req.oldlenp, req.newp, req.newlen, &newval);
+    let error = kernel::base::sysctl::int(req, &newval);
     let newval = newval.into_inner();
     if error.is_ok()
         && oldval != newval
@@ -513,7 +204,7 @@ pub fn sysctl_register_legacy() {
     for &(id, n) in &KERN_NODES {
         let _ = kernel::base::sysctl::register_kern(id, n);
     }
-    let _ = kernel::base::sysctl::register_kern_vars(&KERN_VARS);
+    let _ = kernel::base::sysctl::register_kern_vars(&SPLASSERT_VAR);
     let _ = kernel::base::vers::set(&VERS);
 }
 
@@ -522,9 +213,8 @@ pub fn sysctl_register_legacy() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `kern_sysctl.rs`: the helpers' C semantics on old and new buffers (sizes,
-    // `ENOMEM`/`EPERM`/`EINVAL`, truncation, bounds), a bounded table, the image's identity,
-    // and `sysctl(2)` itself through its argument registers.
+    // Host tests for `kern_sysctl.rs`: the image's identity, and `sysctl(2)` itself through its
+    // argument registers. The helpers' tests are `kernel::base::sysctl`'s.
 
     use std::assert_eq;
     use std::sync::MutexGuard;
@@ -534,204 +224,6 @@ mod tests {
     use crate::kern::subr_pool::tests::setup_real_memory;
     use kernel::proc::cred::CredRef;
     use kernel::proc::cred::Ucred;
-
-    /// A user address for a buffer of the test.
-    fn ua<T>(b: &mut T) -> usize {
-        b as *mut T as usize
-    }
-
-    /// A user address of a read-only value.
-    fn ra<T>(b: &T) -> usize {
-        b as *const T as usize
-    }
-
-    #[test]
-    fn rdint_sizes_reads_and_refuses_writes() {
-        let mut len = 0;
-        assert_eq!(sysctl_rdint(0, &mut len, 0, 42), Ok(()));
-        assert_eq!(len, 4);
-
-        let mut out = 0i32;
-        let mut len = 3;
-        assert_eq!(
-            sysctl_rdint(ua(&mut out), &mut len, 0, 42),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(len, 3);
-
-        let mut len = 4;
-        assert_eq!(sysctl_rdint(ua(&mut out), &mut len, 0, 42), Ok(()));
-        assert_eq!(out, 42);
-
-        let new = 7i32;
-        assert_eq!(sysctl_rdint(0, &mut len, ra(&new), 42), Err(Errno::EPERM));
-    }
-
-    #[test]
-    fn int_swaps_the_old_value_out() {
-        let var = AtomicI32::new(5);
-        let mut out = 0i32;
-        let mut len = 4;
-        let new = -9i32;
-        assert_eq!(
-            sysctl_int(ua(&mut out), &mut len, ra(&new), 4, &var),
-            Ok(())
-        );
-        assert_eq!((out, var.load(Ordering::Relaxed), len), (5, -9, 4));
-
-        // A new value of the wrong size is EINVAL, and nothing changes.
-        assert_eq!(
-            sysctl_int(0, &mut len, ra(&new), 2, &var),
-            Err(Errno::EINVAL)
-        );
-        // No old buffer: the value is just stored.
-        let new = 11i32;
-        assert_eq!(sysctl_int(0, &mut len, ra(&new), 4, &var), Ok(()));
-        assert_eq!(var.load(Ordering::Relaxed), 11);
-    }
-
-    #[test]
-    fn int_bounded_checks_both_bounds_and_read_only() {
-        let var = AtomicI32::new(50);
-        let mut len = 4;
-        let too_big = 101i32;
-        let too_small = -1i32;
-        let fine = 100i32;
-        assert_eq!(
-            sysctl_int_bounded(0, &mut len, ra(&too_big), 4, &var, 0, 100),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(
-            sysctl_int_bounded(0, &mut len, ra(&too_small), 4, &var, 0, 100),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(var.load(Ordering::Relaxed), 50);
-        assert_eq!(
-            sysctl_int_bounded(0, &mut len, ra(&fine), 4, &var, 0, 100),
-            Ok(())
-        );
-        assert_eq!(var.load(Ordering::Relaxed), 100);
-
-        // minimum > maximum: read-only, refused before anything is looked at.
-        let (min, max) = SYSCTL_INT_READONLY;
-        let mut len = 0;
-        assert_eq!(
-            sysctl_int_bounded(0, &mut len, ra(&fine), 4, &var, min, max),
-            Err(Errno::EPERM)
-        );
-        let mut out = 0i32;
-        let mut len = 4;
-        assert_eq!(
-            sysctl_int_bounded(ua(&mut out), &mut len, 0, 0, &var, min, max),
-            Ok(())
-        );
-        assert_eq!(out, 100);
-    }
-
-    #[test]
-    fn int_lower_never_raises() {
-        let var = AtomicI32::new(3);
-        let mut len = 4;
-        let higher = 4i32;
-        assert_eq!(
-            sysctl_int_lower(0, &mut len, ra(&higher), 4, &var),
-            Err(Errno::EPERM)
-        );
-        let lower = 1i32;
-        let mut out = 0i32;
-        assert_eq!(
-            sysctl_int_lower(ua(&mut out), &mut len, ra(&lower), 4, &var),
-            Ok(())
-        );
-        assert_eq!((out, var.load(Ordering::Relaxed)), (3, 1));
-    }
-
-    #[test]
-    fn rdquad_is_eight_bytes() {
-        let mut out = 0i64;
-        let mut len = 7;
-        assert_eq!(
-            sysctl_rdquad(ua(&mut out), &mut len, 0, 1 << 40),
-            Err(Errno::ENOMEM)
-        );
-        let mut len = 8;
-        assert_eq!(sysctl_rdquad(ua(&mut out), &mut len, 0, 1 << 40), Ok(()));
-        assert_eq!(out, 1 << 40);
-    }
-
-    #[test]
-    fn strings_count_the_nul_and_refuse_short_buffers() {
-        let mut out = [0xffu8; 16];
-        let mut len = 0;
-        assert_eq!(sysctl_rdstring(0, &mut len, 0, b"EmiBSD"), Ok(()));
-        assert_eq!(len, 7);
-
-        let mut len = 6;
-        assert_eq!(
-            sysctl_rdstring(ua(&mut out), &mut len, 0, b"EmiBSD"),
-            Err(Errno::ENOMEM)
-        );
-        let mut len = out.len();
-        assert_eq!(
-            sysctl_rdstring(ua(&mut out), &mut len, 0, b"EmiBSD\0junk"),
-            Ok(())
-        );
-        assert_eq!((len, &out[..8]), (7, &b"EmiBSD\0\xff"[..]));
-
-        let new = *b"x\0";
-        assert_eq!(
-            sysctl_rdstring(0, &mut len, ra(&new), b"EmiBSD"),
-            Err(Errno::EPERM)
-        );
-    }
-
-    #[test]
-    fn string_reads_then_writes_and_terminates() {
-        let mut var = [0u8; 8];
-        var[..3].copy_from_slice(b"old");
-        let new = *b"newname";
-        let mut out = [0xffu8; 8];
-        let mut len = out.len();
-        assert_eq!(
-            sysctl_string(ua(&mut out), &mut len, ra(&new), 4, &mut var),
-            Ok(())
-        );
-        assert_eq!((len, &out[..4]), (4, &b"old\0"[..]));
-        assert_eq!(&var[..5], b"newn\0");
-
-        // newlen must leave room for the NUL.
-        assert_eq!(
-            sysctl_string(0, &mut len, ra(&new), 8, &mut var),
-            Err(Errno::EINVAL)
-        );
-        // A short old buffer is ENOMEM for sysctl_string...
-        let mut len = 2;
-        assert_eq!(
-            sysctl_string(ua(&mut out), &mut len, 0, 0, &mut var),
-            Err(Errno::ENOMEM)
-        );
-    }
-
-    #[test]
-    fn bounded_arr_finds_the_mib() {
-        static A: AtomicI32 = AtomicI32::new(7);
-        let table = [SysctlBoundedArgs::readonly(3, &A)];
-        let mut out = 0i32;
-        let mut len = 4;
-        assert_eq!(
-            sysctl_bounded_arr(&table, &[3, 1], 0, &mut len, 0, 0),
-            Err(Errno::ENOTDIR)
-        );
-        assert_eq!(
-            sysctl_bounded_arr(&table, &[4], 0, &mut len, 0, 0),
-            Err(Errno::EOPNOTSUPP)
-        );
-        assert_eq!(
-            sysctl_bounded_arr(&table, &[3], ua(&mut out), &mut len, 0, 0),
-            Ok(())
-        );
-        assert_eq!(out, 7);
-    }
 
     /// A thread of a fresh process with credentials `uid`, in its own session and process
     /// group, as `fork1` would leave it.
