@@ -100,7 +100,15 @@ pub static SPLASSERT_CTL: AtomicI32 = AtomicI32::new(1);
 /// What `panic()` does once `panicstr` is claimed. Prints "panic: \<message\>" and reboots. If
 /// called twice (i.e. a recursive call) we avoid trying to sync the disk and just reboot (to
 /// avoid recursive panics).
+#[inline(always)]
 pub(super) fn panicked<G: ProcGlue>(msg: &PanicMsg<'_>) -> ! {
+    reboot::<G>(before_reboot(msg))
+}
+
+/// [`panicked`] up to `reboot(9)`: its `howto`. In its caller's frame, as [`panicked`] is: every
+/// frame of the panic itself is one less of its caller's in ddb's stack trace.
+#[inline(always)]
+fn before_reboot(msg: &PanicMsg<'_>) -> i32 {
     let mut bootopt = RB_AUTOBOOT | RB_DUMP;
     if msg.nosync() {
         bootopt |= RB_NOSYNC;
@@ -118,7 +126,7 @@ pub(super) fn panicked<G: ProcGlue>(msg: &PanicMsg<'_>) -> ! {
             ddb.stack_dump();
         }
     }
-    reboot::<G>(bootopt)
+    bootopt
 }
 
 /// `splassert_fail`: reports an spl assertion failure. We print only the function name. The
@@ -148,22 +156,56 @@ pub(super) fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) -> bool {
         }
         _ => kpanic(format_args!("spl assertion failure in {func}")),
     }
+    true
 }
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // splassert_fail by splassert_ctl. `panicked` ends in reboot(9): the smokes' panics show it
-    // (smoke-boot's trap boot, smoke-ddbmp, smoke-bootdie).
-    true
+    // What a panic does by db_panic up to reboot(9), whose end the smokes' panics show
+    // (smoke-boot's trap boot, smoke-ddbmp, smoke-bootdie); splassert_fail by splassert_ctl.
 
     use super::*;
+    use crate::base::log;
     use crate::base::prf::tests::{ddb_took, fake_ddb};
     use crate::testutil;
 
+    /// `SPLASSERT_CTL` and `DB_PANIC` are the process's: one test at a time.
+    static CTL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_panic_prints_its_line_and_db_panic_decides_the_rest() {
+        let _ctl = CTL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _b = log::tests::bufs();
+        fake_ddb();
+        // (db_panic, panicstr set already, what ddb is given: T a stack trace, E an entry; howto)
+        for (db_panic, nosync, ddb, howto) in [
+            (false, false, &b"panic: at 3\nT"[..], RB_AUTOBOOT | RB_DUMP),
+            (
+                false,
+                true,
+                b"panic: at 3\nT",
+                RB_AUTOBOOT | RB_DUMP | RB_NOSYNC,
+            ),
+            (true, false, b"panic: at 3\nE", RB_AUTOBOOT | RB_DUMP),
+        ] {
+            DB_PANIC.store(db_panic, Ordering::Relaxed);
+            let got = before_reboot(&PanicMsg::double(format_args!("at {}", 3), nosync));
+            assert_eq!((ddb_took(), got), (ddb.to_vec(), howto));
+            // No assertion is checked from then on.
+            assert_eq!(SPLASSERT_CTL.swap(1, Ordering::Relaxed), 0);
+        }
+        DB_PANIC.store(false, Ordering::Relaxed);
+    }
+
     #[test]
     fn splassert_ctl_decides_what_a_failure_does() {
+        let _ctl = CTL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         testutil::install();
         fake_ddb();
         assert_eq!(SPLASSERT_CTL.load(Ordering::Relaxed), 1);

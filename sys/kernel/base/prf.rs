@@ -362,7 +362,12 @@ pub fn addlog<G: ProcGlue>(args: fmt::Arguments<'_>) {
 /// If console, then the last `MSGBUFS` chars are saved in msgbuf for inspection later (e.g.
 /// dmesg/syslog).
 pub fn kputchar<G: ProcGlue>(c: u8, flags: i32, tp: Option<&Tty<G>>) {
-    if hal::cpu::panicking() {
+    kputchar_in(hal::cpu::panicking(), c, flags, tp);
+}
+
+/// [`kputchar`], `panicstr` being set or not: after a panic the console is the console again.
+fn kputchar_in<G: ProcGlue>(panicking: bool, c: u8, flags: i32, tp: Option<&Tty<G>>) {
+    if panicking {
         set_constty::<G>(None);
     }
 
@@ -718,6 +723,21 @@ pub(crate) mod tests {
         vprintf::<Kg>(format_args!("gone"));
         assert!(constty::<Kg>().is_none());
         assert_eq!(printed(), b"gone");
+    }
+
+    /// After a panic a terminal that works stops being `constty` too, at the first character.
+    #[test]
+    fn a_panic_takes_the_console_back_from_the_terminal() {
+        let _w = world(9043);
+        let _b = log::tests::bufs();
+        let _c = recording_console();
+        let tp = test_tty();
+        set_constty(hal::mem::pool::PoolArc::from_ref(&*tp));
+        kputchar_in::<Kg>(false, b'a', TOCONS, None);
+        assert_eq!((printed(), drain(&tp.t_outq)), (std::vec![], b"a".to_vec()));
+        kputchar_in::<Kg>(true, b'b', TOCONS, None);
+        assert!(constty::<Kg>().is_none());
+        assert_eq!((printed(), drain(&tp.t_outq)), (b"b".to_vec(), std::vec![]));
     }
 
     #[test]
