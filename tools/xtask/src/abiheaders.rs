@@ -88,6 +88,9 @@ enum Class {
     C,
     /// In the headers under `_KERNEL`.
     Kernel,
+    /// In the headers both ways with two values, and ours is the one under `_KERNEL`:
+    /// `kernel_value A, B;`.
+    KernelValue,
     /// Ours: no such C name.
     Rust,
     /// The C has it, asked, in a form that cannot be compared; the reason.
@@ -717,6 +720,12 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
                 rows.names.push((n.clone(), class.clone()));
             }
         }
+        ("kernel_value", [_, list @ ..]) if !kernel => {
+            for one in comma_list(list) {
+                let [Tok::Name(n)] = one else { return None };
+                rows.names.push((n.clone(), Class::KernelValue));
+            }
+        }
         ("differs", [_, Tok::Name(a), Tok::Name(t), Tok::Text(why)])
             if ["size", "align", "sign"].contains(&a.as_str()) =>
         {
@@ -832,6 +841,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             class,
             Class::C
                 | Class::Kernel
+                | Class::KernelValue
                 | Class::Differs(_)
                 | Class::SameBits(_)
                 | Class::Pointer
@@ -844,12 +854,16 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         }
         if matches!(
             class,
-            Class::Differs(_) | Class::SameBits(_) | Class::Pointer | Class::Compound(..)
+            Class::KernelValue
+                | Class::Differs(_)
+                | Class::SameBits(_)
+                | Class::Pointer
+                | Class::Compound(..)
         ) && form != Form::Value
         {
             errors.push(format!(
-                "`{name}`: a `{ty}` can have no `differs`, `samebits`, `pointer` or `compound` \
-                 row"
+                "`{name}`: a `{ty}` can have no `kernel_value`, `differs`, `samebits`, `pointer` \
+                 or `compound` row"
             ));
         }
         // An inline module is ours, not the C's.
@@ -1180,6 +1194,7 @@ fn probe(m: &Module, kernel: bool) -> String {
             Class::C | Class::Differs(_) | Class::SameBits(_) | Class::Pointer => !kernel,
             Class::Compound(..) => false,
             Class::Kernel => kernel,
+            Class::KernelValue => kernel,
             Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_) => false,
         };
         if let Class::Compound(of, members) = &k.class
@@ -1206,6 +1221,9 @@ fn probe(m: &Module, kernel: bool) -> String {
                     );
                 }
             }
+        }
+        if k.class == Class::KernelValue && !kernel {
+            let _ = writeln!(c, "const __int128 emi_u_{id} = (__int128)(({name}) | 0);");
         }
         if asked && k.class == Class::Pointer {
             let _ = writeln!(
@@ -1607,7 +1625,7 @@ impl Clang {
         let ours = |k: &Const| {
             matches!(
                 k.class,
-                Class::Kernel | Class::Rust | Class::UncheckedKernel(_)
+                Class::Kernel | Class::KernelValue | Class::Rust | Class::UncheckedKernel(_)
             )
         };
         let has_kernel = m.types.iter().any(|t| t.kernel)
@@ -1632,6 +1650,15 @@ impl Clang {
             members.extend(found);
         }
         let mut errors = Vec::new();
+        for k in m.consts.iter().filter(|k| k.class == Class::KernelValue) {
+            let id = flat(&k.name);
+            if values.get(&format!("emi_u_{id}")) == values.get(&format!("emi_c_{id}")) {
+                errors.push(format!(
+                    "`{}`: a `kernel_value` row, and the header has one value: take the row out",
+                    k.name
+                ));
+            }
+        }
         for t in &m.types {
             if let Some(other) = &t.same_as {
                 if values.get(&format!("emi_k_{}", t.rust)) != Some(&Value::Int(1)) {
@@ -2006,7 +2033,7 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
     let is = |k: &&Const| {
         matches!(
             k.class,
-            Class::C | Class::Kernel | Class::Pointer | Class::Compound(..)
+            Class::C | Class::Kernel | Class::KernelValue | Class::Pointer | Class::Compound(..)
         )
     };
     let fields = types().flat_map(|t| &t.fields);
@@ -2027,6 +2054,16 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
             let _ = writeln!(out, "  {}: {s}", m.path);
         };
         let mut ours: Vec<&str> = m.our_types.iter().map(String::as_str).collect();
+        let kernels: Vec<&str> = (m.consts.iter())
+            .filter(|k| k.class == Class::KernelValue)
+            .map(|k| k.name.as_str())
+            .collect();
+        if !kernels.is_empty() {
+            note(format!(
+                "the _KERNEL value, userland's is another: {}",
+                kernels.join(", ")
+            ));
+        }
         for k in &m.consts {
             match &k.class {
                 Class::Differs(why) => note(format!("differs: {}: {why}", k.name)),
@@ -2035,7 +2072,11 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
                     note(format!("unchecked: {}: {why}", k.name));
                 }
                 Class::Rust => ours.push(&k.name),
-                Class::C | Class::Kernel | Class::Pointer | Class::Compound(..) => {}
+                Class::C
+                | Class::Kernel
+                | Class::KernelValue
+                | Class::Pointer
+                | Class::Compound(..) => {}
             }
         }
         for t in &m.types {
@@ -3395,6 +3436,37 @@ struct fix_head { u_int tag; u_int _pad; };
             said.contains("`FixFlex`: the C member `e` is a flexible array member"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_name_of_two_values_is_held_to_the_kernels() {
+        let header = format!(
+            "{HEADER}\n#ifdef _KERNEL\n#define FIX_BOTH 2\n#else\n#define FIX_BOTH 1\n#endif\n\
+             #define FIX_ONE 3\n"
+        );
+        let f = |name: &str, value: u32| {
+            with(
+                &with(
+                    &fixture(),
+                    "/* </CODE> */",
+                    &format!("pub const {name}: u32 = {value};\n/* </CODE> */"),
+                ),
+                "    rust FIX_OURS, FixOurs;\n",
+                &format!("    rust FIX_OURS, FixOurs;\n    kernel_value {name};\n"),
+            )
+        };
+        let good = f("FIX_BOTH", 2);
+        let check = ask("kvalue", &good, &header).unwrap();
+        assert!(check.contains("FIX_BOTH = 2;"), "{check}");
+        build("kvalue", &good, &check).unwrap();
+        // Userland's value is not the kernel's.
+        let check = ask("kwrong", &f("FIX_BOTH", 1), &header).unwrap();
+        assert!(build("kwrong", &f("FIX_BOTH", 1), &check).is_err());
+        // One value: no row.
+        let said = ask("kone", &f("FIX_ONE", 3), &header).unwrap_err();
+        assert!(said.contains("one value"), "{said}");
+        let m = module(&good).unwrap();
+        assert!(summary(&[m], &[]).contains("userland's is another: FIX_BOTH"));
     }
 
     #[test]

@@ -54,6 +54,7 @@
 //! | `... { e: flex "m" }` | `m` is the C's flexible array member: `e` is `[T; 0]`, at its offset, `T` of its element's size |
 //! | `const _FP_CLASS_BITS = FP_CLASS_BITS` | the C name of a constant that is spelled otherwise here |
 //! | `kernel A, B`, `kernel const ...`, `kernel struct ...`, `kernel unchecked ...` | the header has it under `_KERNEL` |
+//! | `kernel_value A, B` | the header has two values: ours is the one under `_KERNEL`; userland's must be another |
 //! | `kernel after "sys/param.h", ...` | `after`, for those (default: `after`'s) |
 //! | `rust A, B` | ours: the headers define no such name |
 //! | `unchecked A "reason"`, `unchecked struct a = A "reason"` | the C has it, but not as a value or a layout that can be compared |
@@ -122,6 +123,10 @@ macro_rules! c_abi {
     };
     (unchecked $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $n $(:: $m)* }
+        $crate::c_abi! { $($rest)* }
+    };
+    (kernel_value $($n:ident $(:: $m:ident)*),+ $(,)?; $($rest:tt)*) => {
+        $($crate::c_abi! { @name $n $(:: $m)* })+
         $crate::c_abi! { $($rest)* }
     };
     (pointer $($n:ident $(:: $m:ident)*),+ $(,)?; $($rest:tt)*) => {
