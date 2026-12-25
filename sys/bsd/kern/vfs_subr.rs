@@ -111,7 +111,6 @@ pub(crate) mod tests {
         use std::sync::MutexGuard;
 
         use super::setup;
-        use crate::kern::subr_xxx::eopnotsupp;
         use crate::kern::vfs_init::set_rootvnode;
         use crate::kern::vfs_vops::{VOP_UNLOCK, vop_generic_abortop};
         use crate::sys::dirent::{DT_DIR, DT_LNK, DT_REG, Dirent, dirent_recsize};
@@ -380,12 +379,12 @@ pub(crate) mod tests {
             vfs_start: |_, _, _| Ok(()),
             vfs_unmount: |_, _, _| Ok(()),
             vfs_root: testfs_root,
-            vfs_quotactl: |_, _, _, _, _| eopnotsupp(),
+            vfs_quotactl: |_, _, _, _, _| Err(Errno::EOPNOTSUPP),
             vfs_statfs: |_, _, _| Ok(()),
             vfs_sync: |_, _, _, _, _| Ok(()),
             vfs_vget: testfs_vget,
             vfs_fhtovp: |_, _| Err(Errno::EOPNOTSUPP),
-            vfs_vptofh: |_, _| eopnotsupp(),
+            vfs_vptofh: |_, _| Err(Errno::EOPNOTSUPP),
             vfs_init: None,
             vfs_sysctl: None,
             vfs_checkexp: |_, _| Err(Errno::EOPNOTSUPP),
@@ -632,7 +631,7 @@ pub(crate) mod tests {
         // The kernel's vnode lists, mounts, device vnodes and syncer wheel of an earlier test
         // lived in the memory just reset: forgotten, not freed (testing.md).
         kernel::fs::subr::vfs_test_reset::<BsdProcGlue>();
-        let _ = kernel::fs::spec::register_devsw::<BsdProcGlue>(crate::sys::specdev::bsd_devsw());
+        let _ = kernel::dev::arm64::conf::conf_init();
         // The file systems' pools and tables live in that memory too: let vfsinit's vfs_init
         // calls set them up again (ffs's flag is the kernel's UFS tables', which
         // vfs_test_reset cleared).

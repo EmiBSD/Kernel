@@ -138,18 +138,6 @@ pub enum DevKind {
     Tty = D_TTY,
 }
 
-impl DevKind {
-    /// The kind of the C's `d_type` word: a word that is neither `D_DISK` nor `D_TTY` is
-    /// [`DevKind::Other`] (no row of the C's tables has another value).
-    pub const fn of(d_type: u32) -> Self {
-        match d_type {
-            D_DISK => DevKind::Disk,
-            D_TTY => DevKind::Tty,
-            _ => DevKind::Other,
-        }
-    }
-}
-
 /// The rows' identity, out of the drivers' reach.
 mod sealed {
     use core::any::TypeId;
@@ -512,10 +500,6 @@ mod tests {
         assert_eq!(DevKind::Other as u32, 0);
         assert_eq!(DevKind::Disk as u32, D_DISK);
         assert_eq!(DevKind::Tty as u32, D_TTY);
-        for k in [DevKind::Other, DevKind::Disk, DevKind::Tty] {
-            assert_eq!(DevKind::of(k as u32), k);
-        }
-        assert_eq!(DevKind::of(7), DevKind::Other);
     }
 
     /// `NoUnit` answers `enxio`, `dev_init`'s for a count of 0, with its macro's kind.

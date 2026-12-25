@@ -53,23 +53,16 @@
 //!
 //! Upstream: sys/kern/subr_xxx.c @ 3ce1f3f79392
 //!
-//! Status: `wip`. Milestone M5 (part b2) ports `enodev`, `enxio`, `eopnotsupp`, `nullop`
-//! and `assertwaitok`; the device switch (M8) brings `bdevsw_lookup`, `chrtoblk` and
-//! `blktochr`.
+//! Status: `wip`. The error stubs and `assertwaitok`. `bdevsw_lookup`, `chrtoblk` and
+//! `blktochr` are the kernel's (`kernel::fs::spec::DevSwitch`, `kernel::dev::disk`, N9.1).
 //!
 //! ## Deviations
 //! - The error stubs return `Result<(), Errno>` like every other error path.
-//! - `bdevsw_lookup` returns a copy of the entry (`machine::conf`), the C a pointer into the
-//!   table.
 
 use crate::machine::Machine;
-use crate::machine::conf::{bdevsw, chrtoblktbl, nblkdev, nchrdev};
 use crate::machine::cpu::Cpu;
 use crate::machine::intr::{IPL_NONE, splassert};
-use crate::sys::conf::Bdevsw;
 use crate::sys::errno::Errno;
-use crate::sys::param::NODEV;
-use crate::sys::types::{Dev, major, makedev, minor};
 
 /// `enodev`: unsupported device function (e.g. writing to read-only device).
 pub fn enodev() -> Result<(), Errno> {
@@ -91,39 +84,6 @@ pub fn nullop() -> Result<(), Errno> {
     Ok(())
 }
 
-/// `bdevsw_lookup`: the block device switch entry of `dev`.
-pub fn bdevsw_lookup(dev: Dev) -> Bdevsw {
-    bdevsw(major(dev))
-}
-
-/// `chrtoblk`: convert a character device number to a block device number.
-pub fn chrtoblk(dev: Dev) -> Dev {
-    let tbl = chrtoblktbl();
-    if major(dev) >= nchrdev() || major(dev) as usize >= tbl.len() {
-        return NODEV;
-    }
-    let blkmaj = tbl[major(dev) as usize];
-    if blkmaj == NODEV {
-        return NODEV;
-    }
-    makedev(blkmaj as u32, minor(dev))
-}
-
-/// `blktochr`: convert a block device number to a character device number.
-pub fn blktochr(dev: Dev) -> Dev {
-    let blkmaj = major(dev);
-
-    if blkmaj >= nblkdev() {
-        return NODEV;
-    }
-    for (i, &b) in chrtoblktbl().iter().enumerate() {
-        if blkmaj as Dev == b {
-            return makedev(i as u32, minor(dev));
-        }
-    }
-    NODEV
-}
-
 /// `assertwaitok`: check that we're in a context where it's okay to sleep.
 pub fn assertwaitok() {
     if hal::cpu::past_caring() {
@@ -143,32 +103,3 @@ pub fn assertwaitok() {
     let _ = Machine::curcpu_mutex_level;
 }
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::machine::conf::{cdev_role, cdevsw, getnulldev, iskmemdev, iszerodev};
-    use crate::sys::conf::D_CLONE;
-    use kernel::dev::conf::DevKind;
-
-    #[test]
-    fn the_device_switch_answers_by_major() {
-        // The host's switch: the console and the ptys are ttys, slot 22 is filedesc.
-        assert_eq!(cdev_role(0).kind(), DevKind::Tty);
-        assert_eq!(cdev_role(6).kind(), DevKind::Tty);
-        assert_eq!(cdev_role(22).flags() & D_CLONE, 0);
-        // Past the table: an empty slot.
-        assert_eq!(cdevsw(10_000).d_type, 0);
-        assert_eq!(bdevsw_lookup(makedev(10_000, 0)).d_type, 0);
-        // No block devices: nothing converts.
-        assert_eq!(chrtoblk(makedev(13, 1)), NODEV);
-        assert_eq!(blktochr(makedev(4, 1)), NODEV);
-        assert!(iskmemdev(makedev(2, 1)));
-        assert!(!iskmemdev(makedev(2, 2)));
-        assert!(iszerodev(makedev(2, 12)));
-        assert_eq!(getnulldev(), makedev(2, 2));
-        assert_eq!(enxio(), Err(Errno::ENXIO));
-    }
-}
-/* </TESTS> */

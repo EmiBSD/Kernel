@@ -16,8 +16,7 @@
  */
 
 /*
- * Copyright (c) 1990, 1993
- *	The Regents of the University of California.  All rights reserved.
+ * Copyright (c) 1994, 1995 Charles M. Hannum.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -27,515 +26,404 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the University nor the names of its contributors
- *    may be used to endorse or promote products derived from this software
- *    without specific prior written permission.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *	This product includes software developed by Charles Hannum.
+ * 4. The name of the author may not be used to endorse or promote products
+ *    derived from this software without specific prior written permission.
  *
- * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- * SUCH DAMAGE.
- *
- *	@(#)specdev.h	8.3 (Berkeley) 8/10/94
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/specdev.h>` as `bsd` names it. Since N5.2 `struct specinfo`, the hash of device vnodes,
-//! the cloning devices and the special files' operations are the kernel crate's
-//! (`kernel::fs::spec`); this module is their face for the `bsd` file systems: the `spec_*`
-//! operations with the `struct vop_*_args` their tables hold (`ffs_specvops`, ...), over the
-//! kernel's, and `bsd`'s device switch (`machine::conf`'s `cdevsw[]` and `bdevsw[]`) as the
-//! kernel's `DevSwitch` ([`bsd_devsw`]).
+//! arm64's device switch tables: `arch/arm64/arm64/conf.c`.
 //!
-//! Upstream: sys/sys/specdev.h @ 3ce1f3f79392
+//! The major numbers are ABI: `MAKEDEV(8)` creates `/dev` nodes with them, so every row keeps
+//! the C's index.
+//!
+//! Upstream: sys/arch/arm64/arm64/conf.c @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/arm64/conf.rs@e8249449d905
+//!
+//! ## Redesign
+//! - LZ's tables are records of `fn` pointers in `Cell`s, which `pluartcnattach` writes at
+//!   boot. Here `cdevsw[]` and `bdevsw[]` are constant arrays of the drivers' rows
+//!   (`kernel::dev::conf`'s roles), and the one major that changes, com(4)'s, is a
+//!   [`SerialSlot`] ([`SERIAL`]).
+//! - The machine hands the tables to the special files as data ([`conf_init`],
+//!   `kernel::fs::spec::DevSwitch`): `iskmemdev`, `iszerodev` and `getnulldev` are that
+//!   type's, over `mem_no` and the minors given here.
+//! - The tables are written over any process glue ([`cdevsw`], [`bdevsw`]) and made once for
+//!   the kernel's, so the host tests ask the same rows over their own.
 //!
 //! ## Deviations
-//! - `vp->v_op = &spec_vops` is `vp.set_ops_id(VopsId::SPEC)` (the kernel's table has a fixed
-//!   id); the `spec_*` functions here serve the file systems' own special-file tables.
+//! - A driver LZ did not port (ch, uk, dt, tun, video, ...: each line says it) has the empty
+//!   row [`NotDef`], whose open answers `ENODEV`, where the C's row of a driver configured
+//!   with no unit answers `ENXIO` ([`NoUnit`]). So have block major 1 (`bdev_swap_init(1,sw)`:
+//!   `swstrategy` is `uvm_swap.c`'s, not ported) and, without the feature `fuse`, fuse(4).
+//! - com(4), midi(4) and gpio(4), which the C configures here, have no unit on this machine:
+//!   their sources are frozen until N10, and their row answers what theirs would without one.
+//! - `findblkmajor` and `dev_rawpart` (the boot disk heuristics) are not here: nothing calls
+//!   them on arm64.
 
-use core::any::TypeId;
+use sysdefs::base::types::{Dev, makedev};
 
-use crate::dev::cfdrivers::NAUDIO;
-use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::conf::{
-    bdevsw, cdev_role, cdevsw, chrtoblktbl, mem_no, nblkdev, nchrdev, swapdev,
-};
-use crate::sys::buf::lend;
-use crate::sys::conf::DevTypeOpen;
-use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
-use crate::sys::proc::Proc;
-use crate::sys::tty::Tty;
-use crate::sys::types::{Daddr, Dev, Off, Paddr};
-use crate::sys::uio::Uio;
-use kernel::base::log::KlogDev;
-use kernel::dev::audio::AudioDev;
-use kernel::dev::bio::BioDev;
-use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NoUnit, NotDef, SerialSlot};
-use kernel::dev::cons::{CONSMAJOR, CnDev};
-use kernel::dev::diskmap::DiskmapDev;
-use kernel::dev::ipmi::IpmiDev;
-use kernel::dev::rd::RdDev;
-use kernel::dev::rnd::RandomDev;
-use kernel::dev::scsi::cd::CdDev;
-use kernel::dev::scsi::sd::SdDev;
-use kernel::dev::usb::ucom::UcomDev;
-use kernel::dev::usb::ugen::UgenDev;
-use kernel::dev::usb::uhid::UhidDev;
-use kernel::dev::usb::usb::UsbDev;
-use kernel::dev::vnd::VndDev;
-use kernel::dev::wscons::wsdisplay::WsdisplayDev;
-use kernel::dev::wscons::wskbd::WskbdDev;
-use kernel::dev::wscons::wsmouse::WsmouseDev;
-use kernel::dev::wscons::wsmux::WsmuxDev;
-use kernel::file::descrip::FiledescDev;
+use super::mem::MemDev;
+use crate::Kern;
+use crate::base::log::KlogDev;
+use crate::dev::audio::AudioDev;
+use crate::dev::bio::BioDev;
+use crate::dev::conf::{BlockDevice, CharDevice, DevKind, NoUnit, NotDef, SerialSlot};
+use crate::dev::cons::CnDev;
+use crate::dev::diskmap::DiskmapDev;
+use crate::dev::ipmi::IpmiDev;
+use crate::dev::rd::RdDev;
+use crate::dev::rnd::RandomDev;
+use crate::dev::scsi::cd::CdDev;
+use crate::dev::scsi::sd::SdDev;
+use crate::dev::usb::ucom::UcomDev;
+use crate::dev::usb::ugen::UgenDev;
+use crate::dev::usb::uhid::UhidDev;
+use crate::dev::usb::usb::UsbDev;
+use crate::dev::vnd::VndDev;
+use crate::dev::wscons::wsdisplay::WsdisplayDev;
+use crate::dev::wscons::wskbd::WskbdDev;
+use crate::dev::wscons::wsmouse::WsmouseDev;
+use crate::dev::wscons::wsmux::WsmuxDev;
+use crate::file::descrip::FiledescDev;
+use crate::fs::bio::NODEV;
+use crate::fs::spec::{DevSwitch, register_devsw};
+use crate::net::bpf::BpfDev;
+use crate::net::pf::pf_ioctl::PfDev;
+use crate::proc::ProcGlue;
+use crate::tty::pty::{PtcDev, PtmDev, PtsDev};
+use crate::tty::tty_tty::CttyDev;
+
+/// fuse(4)'s row, `cdev_fuse_init(NFUSE,fuse)`.
 #[cfg(feature = "fuse")]
-use kernel::fs::fuse::fuse_device::FuseDev;
-use kernel::fs::spec::DevSwitch;
-use kernel::fs::vops::IoBuf;
-use kernel::net::bpf::BpfDev;
-use kernel::net::pf::pf_ioctl::PfDev;
-use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
-use kernel::tty::tty_tty::CttyDev;
-
-pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
-
-/// `cdevsw[maj]` of `bsd`'s table as a row of the kernel's switch, for a row whose driver has
-/// no role yet: each entry is the old `fn` pointer, read from the machine's table at each call
-/// (docs/SCAFFOLDING.md: N9 and N10 convert them).
-#[derive(Clone, Copy)]
-pub struct LegacyCdev(u32);
-
-/// `bdevsw[maj]` of `bsd`'s table as a row of the kernel's switch (as [`LegacyCdev`]).
-#[derive(Clone, Copy)]
-pub struct LegacyBdev(u32);
-
-/// Every major a device number can name (`major()` is eight bits).
-const NMAJOR: usize = 256;
-
-/// One legacy character row per major.
-static LEGACY_CDEV: [LegacyCdev; NMAJOR] = {
-    let mut t = [LegacyCdev(0); NMAJOR];
-    let mut maj = 0;
-    while maj < NMAJOR {
-        t[maj] = LegacyCdev(maj as u32);
-        maj += 1;
-    }
-    t
-};
-
-/// One legacy block row per major.
-static LEGACY_BDEV: [LegacyBdev; NMAJOR] = {
-    let mut t = [LegacyBdev(0); NMAJOR];
-    let mut maj = 0;
-    while maj < NMAJOR {
-        t[maj] = LegacyBdev(maj as u32);
-        maj += 1;
-    }
-    t
-};
-
-/// The legacy character row of `maj`: past the machine's table it reads `cdev_notdef()`
-/// (`machine::conf::cdevsw`'s answer), past every major the empty row itself.
-pub fn legacy_cdev(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
-    match LEGACY_CDEV.get(maj as usize) {
-        Some(row) => row,
-        None => &NotDef,
-    }
+const fn fuse<G: ProcGlue>() -> &'static dyn CharDevice<G> {
+    &crate::fs::fuse::fuse_device::FuseDev::NEW
 }
 
-/// The legacy block row of `maj` (as [`legacy_cdev`]).
-pub fn legacy_bdev(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
-    match LEGACY_BDEV.get(maj as usize) {
-        Some(row) => row,
-        None => &NotDef,
-    }
+/// The kernel has no fuse(4).
+#[cfg(not(feature = "fuse"))]
+const fn fuse<G: ProcGlue>() -> &'static dyn CharDevice<G> {
+    &NotDef
 }
 
-/// audio(4)'s character major, `cdev_audio_init(NAUDIO,audio)`'s index in both machines'
-/// `conf.c` (arm64 and amd64: 42).
-pub const AUDIO_MAJOR: u32 = 42;
+/// `cdevsw[]`, com(4)'s major answered by `serial`.
+#[rustfmt::skip] // a line per major
+const fn cdevsw<G: ProcGlue>(
+    serial: &'static SerialSlot<G>,
+) -> [&'static dyn CharDevice<G>; 101] {
+    [
+        &CnDev::NEW, // 0: virtual console
+        &CttyDev::NEW, // 1: controlling terminal
+        &MemDev::NEW, // 2: /dev/{null,mem,kmem,...}
+        &NoUnit(DevKind::Disk), // 3: ST506/ESDI/IDE disk (wd: count 0)
+        &NotDef, // 4: was /dev/drum
+        &PtsDev::NEW, // 5: pseudo-tty slave
+        &PtcDev::NEW, // 6: pseudo-tty master
+        &KlogDev::NEW, // 7: /dev/klog
+        serial, // 8: serial port (com: no unit; pluart takes it over)
+        &NotDef, // 9: was floppy disk
+        &NotDef, // 10
+        &NotDef, // 11: Sony CD-ROM
+        &WsdisplayDev::NEW, // 12: frame buffers, etc.
+        &SdDev::NEW, // 13: SCSI disk
+        &NotDef, // 14: was SCSI tape
+        &CdDev::NEW, // 15: SCSI CD-ROM
+        &NoUnit(DevKind::Other), // 16: parallel printer (lpt: count 0)
+        &NotDef, // 17: SCSI autochanger (ch: not ported)
+        &NotDef, // 18: was concatenated disk driver
+        &NotDef, // 19
+        &NotDef, // 20: unknown SCSI (uk: not ported)
+        &NotDef, // 21
+        &FiledescDev::NEW, // 22: file descriptor pseudo-device
+        &BpfDev::NEW, // 23: Berkeley packet filter
+        &NotDef, // 24
+        &NotDef, // 25
+        &NotDef, // 26
+        &NotDef, // 27
+        &NotDef, // 28: was LKM
+        &NotDef, // 29
+        &NotDef, // 30: dynamic tracer (dt: not ported)
+        &NotDef, // 31
+        &NotDef, // 32
+        &NotDef, // 33
+        &NotDef, // 34
+        &NotDef, // 35: Microsoft mouse
+        &NotDef, // 36: Logitech mouse
+        &NotDef, // 37: extended PS/2 mouse
+        &NotDef, // 38: was Cyclom serial port
+        &NotDef, // 39: Mitsumi CD-ROM
+        &NotDef, // 40: network tunnel (tun: not ported)
+        &VndDev::NEW, // 41: vnode disk driver
+        &AudioDev::NEW, // 42: generic audio I/O
+        &NotDef, // 43
+        &NotDef, // 44: generic video I/O (video: not ported)
+        &RandomDev::NEW, // 45: random data source
+        &NotDef, // 46
+        &RdDev::NEW, // 47: ram disk driver
+        &NotDef, // 48
+        &NotDef, // 49: Bt848 video capture (bktr: not ported)
+        &NotDef, // 50: kernel symbols (ksyms: not ported)
+        &NotDef, // 51: kernel statistics (kstat: not ported)
+        &NoUnit(DevKind::Other), // 52: MIDI I/O (no unit)
+        &NotDef, // 53: was sequencer I/O
+        &NotDef, // 54: was RAIDframe disk driver
+        &NotDef, // 55
+        &NotDef, // 56: i4b main device
+        &NotDef, // 57: i4b control device
+        &NotDef, // 58: i4b raw b-channel access
+        &NotDef, // 59: i4b trace device
+        &NotDef, // 60: i4b phone device
+        &UsbDev::NEW, // 61: USB controller
+        &UhidDev::NEW, // 62: USB generic HID
+        &UgenDev::NEW, // 63: USB generic driver
+        &NotDef, // 64: USB printers (ulpt: not ported)
+        &NotDef, // 65: urio
+        &UcomDev::NEW, // 66: USB tty
+        &WskbdDev::NEW, // 67: keyboards
+        &WsmouseDev::NEW, // 68: mice
+        &WsmuxDev::NEW, // 69: ws multiplexor
+        &NotDef, // 70: /dev/openprom (openprom: not ported)
+        &NotDef, // 71: EFI (efi: not ported)
+        &NotDef, // 72: PCI user (USER_PCICONF not configured)
+        &PfDev::NEW, // 73: packet filter
+        &NotDef, // 74: ALTQ (deprecated)
+        &NotDef, // 75
+        &NotDef, // 76: generic radio I/O (radio: not ported)
+        &NotDef, // 77: was USB scanners
+        &NotDef, // 78: was system call tracing
+        &BioDev::NEW, // 79: ioctl tunnel
+        &NotDef, // 80
+        &PtmDev::NEW, // 81: pseudo-tty ptm device
+        &NotDef, // 82: devices hot plugging (hotplug: not ported)
+        &NotDef, // 83: apm (acpiapm: not ported)
+        &NotDef, // 84
+        &NotDef, // 85
+        &NotDef, // 86
+        &NotDef, // 87: drm (not ported)
+        &NoUnit(DevKind::Other), // 88: GPIO interface (no unit)
+        &NotDef, // 89: vscsi (not ported)
+        &DiskmapDev::NEW, // 90: disk mapper
+        &NotDef, // 91: pppx (not ported)
+        fuse(), // 92: fuse
+        &NotDef, // 93: Ethernet network tunnel (tap: not ported)
+        &NotDef, // 94
+        &NotDef, // 95
+        &IpmiDev::NEW, // 96: ipmi
+        &NotDef, // 97: was switch(4)
+        &NotDef, // 98: FIDO/U2F security key (fido: not ported)
+        &NotDef, // 99: PPP Access Concentrator (pppac: not ported)
+        &NotDef, // 100: USB joystick/gamecontroller (ujoy: not ported)
+    ]
+}
 
-/// com(4)'s character major, `cdev_tty_init(NCOM,com)`'s index in both machines' `conf.c`: the
-/// slot a console driver that is not com takes over (`cdevsw[maj] = pluartdev`).
+/// `bdevsw[]`.
+#[rustfmt::skip] // a line per major
+const fn bdevsw<G: ProcGlue>() -> [&'static dyn BlockDevice<G>; 19] {
+    [
+        &NoUnit(DevKind::Disk), // 0: ST506/ESDI/IDE disk (wd: count 0)
+        &NotDef, // 1: swap pseudo-device (sw)
+        &NotDef, // 2: was floppy diskette
+        &NotDef, // 3
+        &SdDev::NEW, // 4: SCSI disk
+        &NotDef, // 5: was SCSI tape
+        &CdDev::NEW, // 6: SCSI CD-ROM
+        &NotDef, // 7
+        &NotDef, // 8
+        &NotDef, // 9
+        &NotDef, // 10
+        &NotDef, // 11
+        &NotDef, // 12
+        &NotDef, // 13
+        &VndDev::NEW, // 14: vnode disk driver
+        &NotDef, // 15: was Sony CD-ROM
+        &NotDef, // 16: was concatenated disk driver
+        &RdDev::NEW, // 17: ram disk driver
+        &NotDef, // 18
+    ]
+}
+
+/// com(4)'s character major, which a console driver that is not com takes over.
 pub const SERIAL_MAJOR: u32 = 8;
 
-/// The serial slot: `cdev_tty_init(NCOM,com)` until a console driver takes it. com(4)'s source
-/// is frozen until N10 and none has a unit here, so its open's answer is `ENXIO`.
-static SERIAL_SLOT: SerialSlot<BsdProcGlue> = SerialSlot::new(&NoUnit(DevKind::Tty));
+/// `cdevsw[8]`: no com(4) has a unit here; pluart(4)'s console takes it over at boot
+/// (`cdevsw[maj] = pluartdev`).
+pub static SERIAL: SerialSlot<Kern> = SerialSlot::new(&NoUnit(DevKind::Tty));
 
-/// `cdevsw[maj] = pluartdev` (`pluartcnattach`'s KLUDGE), `maj` com's: once, on the boot CPU
-/// in `consinit`; `false` when a driver has the slot already.
-pub fn serial_row_set(row: &'static dyn CharDevice<BsdProcGlue>) -> bool {
-    SERIAL_SLOT.take(row)
-}
+/// The kernel's `cdevsw[]`.
+static CDEVSW: [&dyn CharDevice<Kern>; 101] = cdevsw(&SERIAL);
 
-/// Whether a console driver has the serial slot: `cdevsw[maj].d_open` is no longer `comopen`,
-/// what `pluartcnattach`'s loop finds out by running off the table.
-pub fn serial_row_is_taken() -> bool {
-    SERIAL_SLOT.is_taken()
-}
+/// The kernel's `bdevsw[]`.
+static BDEVSW: [&dyn BlockDevice<Kern>; 19] = bdevsw();
 
-/// audio(4), `cdev_audio_init(NAUDIO,audio)`.
-static AUDIO_ROW: AudioDev<BsdProcGlue> = AudioDev::NEW;
-/// `/dev/console`'s row, `cdev_cn_init(1,cn)`.
-static CN_ROW: CnDev<BsdProcGlue> = CnDev::NEW;
-/// The controlling terminal, `cdev_ctty_init(1,ctty)`.
-static CTTY_ROW: CttyDev<BsdProcGlue> = CttyDev::NEW;
-/// The pseudo-terminals' slaves, `cdev_tty_init(NPTY,pts)`.
-static PTS_ROW: PtsDev<BsdProcGlue> = PtsDev::NEW;
-/// The pseudo-terminals' masters, `cdev_ptc_init(NPTY,ptc)`.
-static PTC_ROW: PtcDev<BsdProcGlue> = PtcDev::NEW;
-/// `/dev/ptm`, `cdev_ptm_init(NPTY,ptm)`.
-static PTM_ROW: PtmDev<BsdProcGlue> = PtmDev::NEW;
-/// sd(4), `cdev_disk_init(NSD,sd)` and `bdev_disk_init(NSD,sd)`.
-static SD_ROW: SdDev<BsdProcGlue> = SdDev::NEW;
-/// cd(4), `cdev_disk_init(NCD,cd)` and `bdev_disk_init(NCD,cd)`.
-static CD_ROW: CdDev<BsdProcGlue> = CdDev::NEW;
-/// vnd(4), `cdev_disk_init(NVND,vnd)` and `bdev_disk_init(NVND,vnd)`.
-static VND_ROW: VndDev<BsdProcGlue> = VndDev::NEW;
-/// rd(4), `cdev_disk_init(NRD,rd)` and `bdev_disk_init(NRD,rd)`.
-static RD_ROW: RdDev<BsdProcGlue> = RdDev::NEW;
-/// `/dev/diskmap`, `cdev_disk_init(1,diskmap)`.
-static DISKMAP_ROW: DiskmapDev<BsdProcGlue> = DiskmapDev::NEW;
-/// `/dev/klog`, `cdev_log_init(1,log)`.
-static KLOG_ROW: KlogDev<BsdProcGlue> = KlogDev::NEW;
-/// `/dev/fd/N`, `cdev_fd_init(1,filedesc)`.
-static FILEDESC_ROW: FiledescDev<BsdProcGlue> = FiledescDev::NEW;
-/// `/dev/bpf`, `cdev_bpf_init(NBPFILTER,bpf)`.
-static BPF_ROW: BpfDev<BsdProcGlue> = BpfDev::NEW;
-/// `/dev/random`, `cdev_random_init(1,random)`.
-static RANDOM_ROW: RandomDev<BsdProcGlue> = RandomDev::NEW;
-/// `/dev/pf`, `cdev_pf_init(NPF,pf)`.
-static PF_ROW: PfDev<BsdProcGlue> = PfDev::NEW;
-/// `/dev/bio`, `cdev_bio_init(NBIO,bio)`.
-static BIO_ROW: BioDev<BsdProcGlue> = BioDev::NEW;
-/// `/dev/fuse0`, `cdev_fuse_init(NFUSE,fuse)`.
-#[cfg(feature = "fuse")]
-static FUSE_ROW: FuseDev<BsdProcGlue> = FuseDev::NEW;
-/// `/dev/ipmi`, `cdev_ipmi_init(NIPMI,ipmi)`.
-static IPMI_ROW: IpmiDev<BsdProcGlue> = IpmiDev::NEW;
-/// wsdisplay(4), `cdev_wsdisplay_init(NWSDISPLAY,wsdisplay)`.
-static WSDISPLAY_ROW: WsdisplayDev<BsdProcGlue> = WsdisplayDev::NEW;
-/// wskbd(4), `cdev_mouse_init(NWSKBD,wskbd)`.
-static WSKBD_ROW: WskbdDev<BsdProcGlue> = WskbdDev::NEW;
-/// wsmouse(4), `cdev_mouse_init(NWSMOUSE,wsmouse)`.
-static WSMOUSE_ROW: WsmouseDev<BsdProcGlue> = WsmouseDev::NEW;
-/// wsmux(4), `cdev_mouse_init(NWSMUX,wsmux)`.
-static WSMUX_ROW: WsmuxDev<BsdProcGlue> = WsmuxDev::NEW;
-/// usb(4), `cdev_usb_init(NUSB,usb)`.
-static USB_ROW: UsbDev<BsdProcGlue> = UsbDev::NEW;
-/// uhid(4), `cdev_usbdev_init(NUHID,uhid)`.
-static UHID_ROW: UhidDev<BsdProcGlue> = UhidDev::NEW;
-/// ugen(4), `cdev_usbdev_init(NUGEN,ugen)`.
-static UGEN_ROW: UgenDev<BsdProcGlue> = UgenDev::NEW;
-/// ucom(4), `cdev_tty_init(NUCOM,ucom)`.
-static UCOM_ROW: UcomDev<BsdProcGlue> = UcomDev::NEW;
+/// `mem_no`: major device number of memory special file.
+const MEM_NO: u32 = 2;
 
-/// The character rows of a machine whose native rows are this tree's: the row of each driver
-/// the kernel has, by the major both machines' `conf.c` give it; [`NoUnit`] where the driver
-/// has no unit on arm64 (wd and lpt, whose count is 0; midi and gpio, which nothing attaches);
-/// every other major the legacy row. A row the C counts (`NAUDIO`) is native when its count is
-/// not 0.
-static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
-    let mut t: [&dyn CharDevice<BsdProcGlue>; 101] = [&NotDef; 101];
-    let mut maj = 0;
-    while maj < t.len() {
-        t[maj] = &LEGACY_CDEV[maj];
-        maj += 1;
-    }
-    t[CONSMAJOR as usize] = &CN_ROW;
-    t[1] = &CTTY_ROW;
-    t[3] = &NoUnit(DevKind::Disk);
-    t[5] = &PTS_ROW;
-    t[6] = &PTC_ROW;
-    t[7] = &KLOG_ROW;
-    t[SERIAL_MAJOR as usize] = &SERIAL_SLOT;
-    t[12] = &WSDISPLAY_ROW;
-    t[13] = &SD_ROW;
-    t[15] = &CD_ROW;
-    t[16] = &NoUnit(DevKind::Other);
-    t[22] = &FILEDESC_ROW;
-    t[23] = &BPF_ROW;
-    t[41] = &VND_ROW;
-    if NAUDIO > 0 {
-        t[AUDIO_MAJOR as usize] = &AUDIO_ROW;
-    }
-    t[45] = &RANDOM_ROW;
-    t[47] = &RD_ROW;
-    t[52] = &NoUnit(DevKind::Other);
-    t[61] = &USB_ROW;
-    t[62] = &UHID_ROW;
-    t[63] = &UGEN_ROW;
-    t[66] = &UCOM_ROW;
-    t[67] = &WSKBD_ROW;
-    t[68] = &WSMOUSE_ROW;
-    t[69] = &WSMUX_ROW;
-    t[73] = &PF_ROW;
-    t[79] = &BIO_ROW;
-    t[81] = &PTM_ROW;
-    t[88] = &NoUnit(DevKind::Other);
-    t[90] = &DISKMAP_ROW;
-    #[cfg(feature = "fuse")]
-    {
-        t[92] = &FUSE_ROW;
-    }
-    t[96] = &IPMI_ROW;
+/// The minors of `mem_no` that are memory: `/dev/mem` and `/dev/kmem`.
+const KMEM_MINORS: [u32; 2] = [0, 1];
+
+/// `swapdev`: a fake device, used only inside the kernel to get to `swstrategy`. It is never
+/// given to a user: `swstrategy` changes the buffer's device and block before it calls the
+/// real driver, which would confuse whoever hashes by them. `/dev/drum` was the raw device
+/// users had instead.
+pub const SWAPDEV: Dev = makedev(1, 0);
+
+/// `chrtoblktbl[]`: the block major of each character major that is a disk's.
+static CHRTOBLKTBL: [Dev; 48] = {
+    let mut t = [NODEV; 48];
+    t[3] = 0; // wd
+    t[13] = 4; // sd
+    t[15] = 6; // cd
+    t[41] = 14; // vnd
+    t[47] = 17; // rd
     t
 };
 
-/// The block rows (as [`CDEV_ROWS`]): the disks the kernel has, by the majors both machines'
-/// `bdevsw[]` give them, and wd's, without a unit.
-static BDEV_ROWS: [&dyn BlockDevice<BsdProcGlue>; 19] = {
-    let mut t: [&dyn BlockDevice<BsdProcGlue>; 19] = [&NotDef; 19];
-    let mut maj = 0;
-    while maj < t.len() {
-        t[maj] = &LEGACY_BDEV[maj];
-        maj += 1;
-    }
-    t[0] = &NoUnit(DevKind::Disk);
-    t[4] = &SD_ROW;
-    t[6] = &CD_ROW;
-    t[14] = &VND_ROW;
-    t[17] = &RD_ROW;
-    t
-};
-
-/// The role of character major `maj`: its row of [`CDEV_ROWS`], past it the empty row. arm64's
-/// `Conf::cdev_role` and the host machine's call it, so the code the host tests prove is the
-/// code arm64 runs; amd64 keeps `Conf`'s default (every row legacy) until N10.
-pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
-    match CDEV_ROWS.get(maj as usize) {
-        Some(row) => *row,
-        None => &NotDef,
-    }
-}
-
-/// The role of block major `maj` (as [`cdev_role_native`]).
-pub fn bdev_role_native(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
-    match BDEV_ROWS.get(maj as usize) {
-        Some(row) => *row,
-        None => &NotDef,
-    }
-}
-
-/// `for (maj = 0; maj < nchrdev; maj++) if (cdevsw[maj].d_open == open) break;` for a driver
-/// whose row is still legacy: the first major whose row in the switch is the table's and
-/// opens with `open`, `None` when no row does. com(4) alone asks, until its source is frozen.
-pub fn legacy_major_of(open: DevTypeOpen) -> Option<u32> {
-    (0..nchrdev()).find(|&maj| {
-        cdev_role(maj).row_type() == TypeId::of::<LegacyCdev>()
-            && core::ptr::fn_addr_eq(cdevsw(maj).d_open, open)
-    })
-}
-
-impl CharDevice<BsdProcGlue> for LegacyCdev {
-    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
-        (cdevsw(self.0).d_open)(dev, oflags, devtype, p)
-    }
-
-    fn close(&self, dev: Dev, fflag: i32, devtype: i32, p: Option<&Proc>) -> Result<(), Errno> {
-        (cdevsw(self.0).d_close)(dev, fflag, devtype, p)
-    }
-
-    fn read(&self, dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-        (cdevsw(self.0).d_read)(dev, uio, ioflag)
-    }
-
-    fn write(&self, dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-        (cdevsw(self.0).d_write)(dev, uio, ioflag)
-    }
-
-    fn ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Proc,
-    ) -> Result<(), Errno> {
-        (cdevsw(self.0).d_ioctl)(dev, cmd, data, fflag, p)
-    }
-
-    fn stop(&self, tp: &Tty, rw: i32) -> Result<(), Errno> {
-        (cdevsw(self.0).d_stop)(tp, rw)
-    }
-
-    fn mmap(&self, dev: Dev, off: Off, prot: i32) -> Option<Paddr> {
-        (cdevsw(self.0).d_mmap)(dev, off, prot)
-    }
-
-    fn kind(&self) -> DevKind {
-        DevKind::of(cdevsw(self.0).d_type)
-    }
-
-    fn flags(&self) -> u32 {
-        cdevsw(self.0).d_flags
-    }
-
-    /// `d_kqfilter`; a NULL slot answers `EOPNOTSUPP` (`spec_kqfilter`'s answer for it).
-    fn kqfilter(&self, dev: Dev, kn: &Knote) -> Result<(), Errno> {
-        match cdevsw(self.0).d_kqfilter {
-            Some(f) => f(dev, kn),
-            None => Err(Errno::EOPNOTSUPP),
-        }
-    }
-}
-
-impl BlockDevice<BsdProcGlue> for LegacyBdev {
-    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
-        (bdevsw(self.0).d_open)(dev, oflags, devtype, p)
-    }
-
-    fn close(&self, dev: Dev, fflag: i32, devtype: i32, p: Option<&Proc>) -> Result<(), Errno> {
-        (bdevsw(self.0).d_close)(dev, fflag, devtype, p)
-    }
-
-    fn strategy(&self, bp: IoBuf) {
-        // A driver's strategy takes the C's `struct buf *`: a lent buffer as it came, a token
-        // lent (parked in its buffer) for the driver's `biodone` to take back.
-        let bp = match bp {
-            IoBuf::Lent(bp) => bp,
-            IoBuf::Token(t) => lend(t),
-        };
-        (bdevsw(self.0).d_strategy)(bp);
-    }
-
-    fn ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Proc,
-    ) -> Result<(), Errno> {
-        (bdevsw(self.0).d_ioctl)(dev, cmd, data, fflag, p)
-    }
-
-    /// `d_dump`: the C's address and length of the bytes, which the driver only reads.
-    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
-        (bdevsw(self.0).d_dump)(dev, blkno, data.as_ptr().cast_mut(), data.len())
-    }
-
-    fn psize(&self, dev: Dev) -> Daddr {
-        bdevsw(self.0).d_psize.map_or(0, |psize| psize(dev))
-    }
-
-    fn kind(&self) -> DevKind {
-        DevKind::of(bdevsw(self.0).d_type)
-    }
-}
-
-/// `bsd`'s device switch for the kernel's special files (registered by `hal_bridges_register`):
-/// the native machines' rows, each a kernel's row where its driver has one, else the legacy row
-/// of `machine::conf`'s table, cut to the machine's lengths, and the machine's `chrtoblktbl[]`,
-/// `mem_no` and `swapdev`.
-pub fn bsd_devsw() -> DevSwitch<BsdProcGlue> {
+/// This machine's switch over the given arrays.
+const fn switch<G: ProcGlue>(
+    cdevsw: &'static [&'static dyn CharDevice<G>],
+    bdevsw: &'static [&'static dyn BlockDevice<G>],
+) -> DevSwitch<G> {
     DevSwitch {
-        cdevsw: CDEV_ROWS.get(..nchrdev() as usize).unwrap_or(&CDEV_ROWS),
-        bdevsw: BDEV_ROWS.get(..nblkdev() as usize).unwrap_or(&BDEV_ROWS),
-        chrtoblktbl: chrtoblktbl(),
-        mem_no: mem_no(),
-        kmem_minors: &[0, 1],
-        swapdev: swapdev(),
+        cdevsw,
+        bdevsw,
+        chrtoblktbl: &CHRTOBLKTBL,
+        mem_no: MEM_NO,
+        kmem_minors: &KMEM_MINORS,
+        swapdev: SWAPDEV,
     }
+}
+
+/// Hands the machine's `cdevsw[]` and `bdevsw[]` to the special files, once, before the first
+/// device is opened; `false` when a switch is there already.
+pub fn conf_init() -> bool {
+    register_devsw::<Kern>(switch(&CDEVSW, &BDEVSW))
 }
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use std::vec::Vec;
-    use std::{assert, assert_eq};
+    // The rows and the numbers of the machine's switch, over the tests' own glue: each row is
+    // what `<sys/conf.h>`'s macro makes of its driver, on its major alone, in both machines'
+    // `conf.c` where the C's tree is at hand; pledge(2)'s questions about what device a node is.
 
+    use std::boxed::Box;
+    use std::sync::MutexGuard;
+    use std::vec::Vec;
+
+    use core::any::TypeId;
     use core::ptr;
 
     use super::*;
-    use crate::machine::conf::{bdev_role, getnulldev};
-    use crate::sys::types::makedev;
-    use crate::sys::vnode::{VCHR, cdevvp};
-    use kernel::dev::conf::D_CLONE;
-    use kernel::fs::spec;
+    use crate::dev::conf::D_CLONE;
+    use crate::dev::cons::{
+        CN_LOWPRI, ConsDev, ConsReg, ConsTestLock, cn_entry, cn_register, cn_select, cons_test_lock,
+    };
+    use crate::dev::disk::blktochr;
+    use crate::file::event::{
+        EVFILT_READ, EVFILT_WRITE, KnHold, KqRef, fd_kqlist_insert, kqueue_alloc, kqueue_init,
+        kqueue_purge, kqueue_terminate, test_knote, test_knote_drop,
+    };
+    use crate::file::uio::{Uio, UioRw, UioSeg};
+    use crate::fs::bio::{biowait_buf, brelse_parked, geteblk};
+    use crate::fs::buf::{B_RAW, B_READ};
+    use crate::fs::spec;
+    use crate::fs::subr::{bdevvp, cdevvp};
+    use crate::fs::testfs::{TestFiles, TestGlue, another_thread, test_thread, test_thread_cached};
+    use crate::fs::vnode::{IO_NDELAY, VCHR, Vnode};
+    use crate::fs::vops::IoBuf;
+    use crate::proc::Thread;
+    use sysdefs::base::errno::Errno;
+    use sysdefs::file::stat::{S_IFBLK, S_IFCHR};
 
+    /// The switch of the tests' glue, its serial slot free: the rows of this file, which every
+    /// question of [`spec`] then asks (the test thread's switch, registered before the test
+    /// file system's own).
+    fn install() -> &'static SerialSlot<TestGlue> {
+        let slot: &'static _ = Box::leak(Box::new(SerialSlot::new(&NoUnit(DevKind::Tty))));
+        let c: &'static _ = Box::leak(Box::new(cdevsw(slot)));
+        let b: &'static _ = Box::leak(Box::new(bdevsw()));
+        assert!(register_devsw::<TestGlue>(switch(c, b)));
+        slot
+    }
+
+    /// The memory's guard, a thread and the free serial slot, over [`install`]'s switch.
+    fn setup() -> (
+        MutexGuard<'static, ()>,
+        &'static Thread<TestGlue>,
+        &'static SerialSlot<TestGlue>,
+    ) {
+        let slot = install();
+        let (g, p) = test_thread();
+        (g, p, slot)
+    }
+
+    /// The registered switch.
+    fn sw() -> &'static DevSwitch<TestGlue> {
+        spec::devsw::<TestGlue>()
+    }
+
+    /// The numbers of `conf.c`: the memory device, `/dev/null`, `/dev/zero`, `swapdev` and the
+    /// tables' lengths.
     #[test]
-    fn the_device_switch_is_machine_conf_s() {
-        let sw = bsd_devsw();
-        assert_eq!(sw.nchrdev(), nchrdev());
-        assert_eq!(sw.nblkdev(), nblkdev());
-        for maj in 0..nchrdev() {
-            assert_eq!(sw.cdev_type(maj), cdev_role(maj).kind() as u32);
-            assert_eq!(sw.cdev_flags(maj), cdev_role(maj).flags());
-            if cdev_role(maj).row_type() == TypeId::of::<LegacyCdev>() {
-                assert_eq!(sw.cdev_type(maj), cdevsw(maj).d_type);
-                assert_eq!(sw.cdev_flags(maj), cdevsw(maj).d_flags);
-            }
+    fn the_numbers_are_conf_c_s() {
+        let (_g, _p, _s) = setup();
+        let sw = sw();
+        assert_eq!((sw.nchrdev(), sw.nblkdev()), (101, 19));
+        for m in 0..256 {
+            assert_eq!(sw.iskmemdev(makedev(2, m)), m < 2, "{m}");
+            assert_eq!(sw.iszerodev(makedev(2, m)), m == 12, "{m}");
         }
-        for maj in 0..nblkdev() {
-            assert_eq!(sw.bdev_type(maj), bdev_role(maj).kind() as u32);
-            if bdev_role(maj).row_type() == TypeId::of::<LegacyBdev>() {
-                assert_eq!(sw.bdev_type(maj), bdevsw(maj).d_type);
-            }
-        }
-        let mem = mem_no();
-        assert!(sw.iskmemdev(makedev(mem, 0)) && sw.iskmemdev(makedev(mem, 1)));
-        assert!(!sw.iskmemdev(makedev(mem, 2)));
-        assert!(sw.iszerodev(makedev(mem, 12)) && !sw.iszerodev(makedev(mem, 2)));
-        for (maj, _) in chrtoblktbl().iter().enumerate() {
-            let dev = makedev(maj as u32, 3);
-            assert_eq!(sw.chrtoblk(dev), crate::kern::subr_xxx::chrtoblk(dev));
+        assert!(!sw.iskmemdev(makedev(3, 0)) && !sw.iszerodev(makedev(3, 12)));
+        assert_eq!(sw.getnulldev(), makedev(2, 2));
+        assert_eq!(sw.swapdev, makedev(1, 0));
+    }
+
+    /// `chrtoblk` and `blktochr` (`subr_xxx.c`) over `chrtoblktbl[]`: the five disks, each way
+    /// and with the minor kept, and `NODEV` for every other major.
+    #[test]
+    fn the_disks_majors_convert_each_way() {
+        let (_g, _p, _s) = setup();
+        let disks = [(3, 0), (13, 4), (15, 6), (41, 14), (47, 17)];
+        for maj in 0..256 {
+            let want = disks.iter().find(|d| d.0 == maj);
+            let want = want.map_or(NODEV, |d| makedev(d.1, 77));
+            assert_eq!(sw().chrtoblk(makedev(maj, 77)), want, "character {maj}");
+            let want = disks.iter().find(|d| d.1 == maj);
+            let want = want.map_or(NODEV, |d| makedev(d.0, 77));
+            assert_eq!(blktochr::<TestGlue>(makedev(maj, 77)), want, "block {maj}");
         }
     }
 
-    /// Every major's legacy row answers its table row's `d_type` and `d_flags`, and is the
-    /// adapter's type; past every major, the empty row.
+    /// The kernel's own tables hold the same rows, `SERIAL` in com's place, and a registered
+    /// switch is not replaced.
     #[test]
-    fn every_major_s_legacy_row_answers_its_table_row() {
-        assert!(nchrdev() as usize <= NMAJOR && nblkdev() as usize <= NMAJOR);
-        for maj in 0..NMAJOR as u32 {
-            let c = legacy_cdev(maj);
-            assert_eq!(c.kind() as u32, cdevsw(maj).d_type, "cdevsw[{maj}].d_type");
-            assert_eq!(c.flags(), cdevsw(maj).d_flags, "cdevsw[{maj}].d_flags");
-            assert_eq!(c.row_type(), TypeId::of::<LegacyCdev>());
-            let b = legacy_bdev(maj);
-            assert_eq!(b.kind() as u32, bdevsw(maj).d_type, "bdevsw[{maj}].d_type");
-            assert_eq!(b.row_type(), TypeId::of::<LegacyBdev>());
+    fn the_kernel_s_switch_has_every_row_once() {
+        for (maj, (kern, test)) in CDEVSW.iter().zip(cdevsw::<Kern>(&SERIAL)).enumerate() {
+            assert_eq!(kern.row_type(), test.row_type(), "{maj}");
         }
         assert_eq!(
-            legacy_cdev(NMAJOR as u32).row_type(),
-            TypeId::of::<NotDef>()
+            CDEVSW[SERIAL_MAJOR as usize].row_type(),
+            TypeId::of::<SerialSlot<Kern>>()
         );
-        assert_eq!(legacy_bdev(u32::MAX).row_type(), TypeId::of::<NotDef>());
-    }
-
-    /// The kernel's provided entries reach the legacy row's `fn` pointer: an empty slot
-    /// answers `cdev_notdef()`'s `ENODEV` through the switch.
-    #[test]
-    fn the_switch_s_entries_reach_the_legacy_rows() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
-        let sw = bsd_devsw();
-        // The host's row 4 is empty (cdev_notdef()), every bdevsw[] row too.
-        assert!(ptr::fn_addr_eq(cdevsw(4).d_ioctl, cdevsw(200).d_ioctl));
-        let mut data = [0u8; 4];
-        assert_eq!(
-            sw.cdev_ioctl(makedev(4, 0), 0, &mut data, 0, p),
-            Err(Errno::ENODEV)
-        );
-        assert_eq!(sw.cdev_open(makedev(4, 0), 0, 0, p), Err(Errno::ENODEV));
-        assert_eq!(sw.cdev_close(makedev(4, 0), 0, 0, None), Err(Errno::ENODEV));
-        assert_eq!(sw.bdev_open(makedev(1, 0), 0, 0, p), Err(Errno::ENODEV));
-        assert_eq!(sw.bdev_psize(makedev(1, 0)), 0);
-        for maj in 0..nchrdev() {
-            assert_eq!(sw.cdev(maj).row_type(), cdev_role(maj).row_type());
-        }
+        assert_eq!(BDEVSW[17].row_type(), CDEVSW[47].row_type());
+        let first = conf_init();
+        assert!(!conf_init(), "a second switch ({first})");
+        assert_eq!(spec::chr_major_of::<Kern, MemDev<Kern>>(), Some(MEM_NO));
     }
 
     /// What a row's `d_kqfilter` is, as its macro writes it.
@@ -559,6 +447,7 @@ mod tests {
     const MACROS: &[Macro] = &[
         ("cdev_cn_init", "ocrwis", "", DevKind::Tty, 0, Kq::Own),
         ("cdev_ctty_init", "orwi", "cs", DevKind::Tty, 0, Kq::Own),
+        ("cdev_mm_init", "ocrwim", "", DevKind::Other, 0, Kq::Seltrue),
         ("cdev_tty_init", "ocrwist", "", DevKind::Tty, 0, Kq::Tty),
         ("cdev_ptc_init", "ocrwit", "s", DevKind::Tty, 0, Kq::Own),
         ("cdev_ptm_init", "oci", "", DevKind::Other, 0, Kq::Null),
@@ -610,7 +499,7 @@ mod tests {
     }
 
     /// The line of driver `D`'s row.
-    const fn native<D: CharDevice<BsdProcGlue>>(
+    const fn native<D: CharDevice<TestGlue>>(
         maj: u32,
         init: &'static str,
         name: &'static str,
@@ -619,41 +508,42 @@ mod tests {
             maj,
             init,
             name,
-            is: spec::cdev_is::<BsdProcGlue, D>,
-            major_of: spec::chr_major_of::<BsdProcGlue, D>,
+            is: spec::cdev_is::<TestGlue, D>,
+            major_of: spec::chr_major_of::<TestGlue, D>,
         }
     }
 
     /// Every native character row but the serial slot's, in the order of `conf.c`.
     const NATIVE: &[Native] = &[
-        native::<CnDev<BsdProcGlue>>(0, "cdev_cn_init", "cn"),
-        native::<CttyDev<BsdProcGlue>>(1, "cdev_ctty_init", "ctty"),
-        native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
-        native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
-        native::<KlogDev<BsdProcGlue>>(7, "cdev_log_init", "log"),
-        native::<WsdisplayDev<BsdProcGlue>>(12, "cdev_wsdisplay_init", "wsdisplay"),
-        native::<SdDev<BsdProcGlue>>(13, "cdev_disk_init", "sd"),
-        native::<CdDev<BsdProcGlue>>(15, "cdev_disk_init", "cd"),
-        native::<FiledescDev<BsdProcGlue>>(22, "cdev_fd_init", "filedesc"),
-        native::<BpfDev<BsdProcGlue>>(23, "cdev_bpf_init", "bpf"),
-        native::<VndDev<BsdProcGlue>>(41, "cdev_disk_init", "vnd"),
-        native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
-        native::<RandomDev<BsdProcGlue>>(45, "cdev_random_init", "random"),
-        native::<RdDev<BsdProcGlue>>(47, "cdev_disk_init", "rd"),
-        native::<UsbDev<BsdProcGlue>>(61, "cdev_usb_init", "usb"),
-        native::<UhidDev<BsdProcGlue>>(62, "cdev_usbdev_init", "uhid"),
-        native::<UgenDev<BsdProcGlue>>(63, "cdev_usbdev_init", "ugen"),
-        native::<UcomDev<BsdProcGlue>>(66, "cdev_tty_init", "ucom"),
-        native::<WskbdDev<BsdProcGlue>>(67, "cdev_mouse_init", "wskbd"),
-        native::<WsmouseDev<BsdProcGlue>>(68, "cdev_mouse_init", "wsmouse"),
-        native::<WsmuxDev<BsdProcGlue>>(69, "cdev_mouse_init", "wsmux"),
-        native::<PfDev<BsdProcGlue>>(73, "cdev_pf_init", "pf"),
-        native::<BioDev<BsdProcGlue>>(79, "cdev_bio_init", "bio"),
-        native::<PtmDev<BsdProcGlue>>(81, "cdev_ptm_init", "ptm"),
-        native::<DiskmapDev<BsdProcGlue>>(90, "cdev_disk_init", "diskmap"),
+        native::<CnDev<TestGlue>>(0, "cdev_cn_init", "cn"),
+        native::<CttyDev<TestGlue>>(1, "cdev_ctty_init", "ctty"),
+        native::<MemDev<TestGlue>>(2, "cdev_mm_init", "mm"),
+        native::<PtsDev<TestGlue>>(5, "cdev_tty_init", "pts"),
+        native::<PtcDev<TestGlue>>(6, "cdev_ptc_init", "ptc"),
+        native::<KlogDev<TestGlue>>(7, "cdev_log_init", "log"),
+        native::<WsdisplayDev<TestGlue>>(12, "cdev_wsdisplay_init", "wsdisplay"),
+        native::<SdDev<TestGlue>>(13, "cdev_disk_init", "sd"),
+        native::<CdDev<TestGlue>>(15, "cdev_disk_init", "cd"),
+        native::<FiledescDev<TestGlue>>(22, "cdev_fd_init", "filedesc"),
+        native::<BpfDev<TestGlue>>(23, "cdev_bpf_init", "bpf"),
+        native::<VndDev<TestGlue>>(41, "cdev_disk_init", "vnd"),
+        native::<AudioDev<TestGlue>>(42, "cdev_audio_init", "audio"),
+        native::<RandomDev<TestGlue>>(45, "cdev_random_init", "random"),
+        native::<RdDev<TestGlue>>(47, "cdev_disk_init", "rd"),
+        native::<UsbDev<TestGlue>>(61, "cdev_usb_init", "usb"),
+        native::<UhidDev<TestGlue>>(62, "cdev_usbdev_init", "uhid"),
+        native::<UgenDev<TestGlue>>(63, "cdev_usbdev_init", "ugen"),
+        native::<UcomDev<TestGlue>>(66, "cdev_tty_init", "ucom"),
+        native::<WskbdDev<TestGlue>>(67, "cdev_mouse_init", "wskbd"),
+        native::<WsmouseDev<TestGlue>>(68, "cdev_mouse_init", "wsmouse"),
+        native::<WsmuxDev<TestGlue>>(69, "cdev_mouse_init", "wsmux"),
+        native::<PfDev<TestGlue>>(73, "cdev_pf_init", "pf"),
+        native::<BioDev<TestGlue>>(79, "cdev_bio_init", "bio"),
+        native::<PtmDev<TestGlue>>(81, "cdev_ptm_init", "ptm"),
+        native::<DiskmapDev<TestGlue>>(90, "cdev_disk_init", "diskmap"),
         #[cfg(feature = "fuse")]
-        native::<FuseDev<BsdProcGlue>>(92, "cdev_fuse_init", "fuse"),
-        native::<IpmiDev<BsdProcGlue>>(96, "cdev_ipmi_init", "ipmi"),
+        native::<crate::fs::fuse::fuse_device::FuseDev<TestGlue>>(92, "cdev_fuse_init", "fuse"),
+        native::<IpmiDev<TestGlue>>(96, "cdev_ipmi_init", "ipmi"),
     ];
 
     /// The majors of the drivers without a unit here, their macros and their drivers' names.
@@ -669,28 +559,34 @@ mod tests {
         MACROS.iter().find(|m| m.0 == init).unwrap()
     }
 
+    /// A knote of a new kqueue of `p`, attached to no object.
+    fn owned_knote(p: &Thread<TestGlue>) -> (KqRef<TestGlue>, KnHold<TestGlue>) {
+        let _ = kqueue_init::<TestGlue>();
+        let kq = kqueue_alloc::<TestGlue>(p.process().fd_ref()).unwrap();
+        fd_kqlist_insert(&kq);
+        let h = test_knote(&kq, 1);
+        (kq, h)
+    }
+
+    /// Gives back an [`owned_knote`] and its kqueue.
+    fn owned_knote_drop(p: &Thread<TestGlue>, kq: KqRef<TestGlue>, h: KnHold<TestGlue>) {
+        test_knote_drop(&kq, h);
+        kqueue_purge(Some(p), &kq);
+        kqueue_terminate(Some(p), &kq);
+        assert_eq!(kq.refs(), 1);
+    }
+
     /// `EVFILT_READ` asked of `row` for `dev` on a knote of `p`.
-    fn kqfilter_of(row: &dyn CharDevice<BsdProcGlue>, dev: Dev, p: &Proc) -> Result<(), Errno> {
-        use crate::kern::kern_event::tests::{owned_knote, owned_knote_drop};
-        let (kq, h) = owned_knote(p);
-        h.kn().kn_filter().set(crate::sys::event::EVFILT_READ);
-        let r = row.kqfilter(dev, h.kn());
-        if r.is_ok()
-            && let Some(detach) = h.kn().fop().f_detach
-        {
-            detach(h.kn());
-        }
-        owned_knote_drop(p, kq, h);
-        r
+    fn kqfilter_of(
+        row: &dyn CharDevice<TestGlue>,
+        dev: Dev,
+        p: &Thread<TestGlue>,
+    ) -> Result<(), Errno> {
+        filter_of(row, dev, EVFILT_READ, p).0
     }
 
     /// `d_read` or `d_write` of `row` with no byte to move, without blocking.
-    fn rw_of(
-        row: &dyn CharDevice<BsdProcGlue>,
-        dev: Dev,
-        rw: crate::sys::uio::UioRw,
-    ) -> Result<(), Errno> {
-        use crate::sys::uio::{UioRw, UioSeg};
+    fn rw_of(row: &dyn CharDevice<TestGlue>, dev: Dev, rw: UioRw) -> Result<(), Errno> {
         let write = matches!(rw, UioRw::UIO_WRITE);
         let mut uio = Uio {
             uio_iov: &mut [],
@@ -701,9 +597,9 @@ mod tests {
             uio_procp: None,
         };
         if write {
-            row.write(dev, &mut uio, crate::sys::vnode::IO_NDELAY)
+            row.write(dev, &mut uio, IO_NDELAY)
         } else {
-            row.read(dev, &mut uio, crate::sys::vnode::IO_NDELAY)
+            row.read(dev, &mut uio, IO_NDELAY)
         }
     }
 
@@ -711,13 +607,16 @@ mod tests {
     /// (`ENODEV`, no tty, no mapping), every `nullop` (`Ok`) and the kinds of `d_kqfilter` that
     /// need no driver (a tty's: `ENXIO` for a unit without one). The entries the macro names
     /// are `every_named_entry_is_the_drivers`'s.
-    fn row_is_its_macro_s(row: &dyn CharDevice<BsdProcGlue>, maj: u32, m: &Macro, p: &Proc) {
-        use crate::sys::uio::UioRw;
+    fn row_is_its_macro_s(
+        row: &dyn CharDevice<TestGlue>,
+        maj: u32,
+        m: &Macro,
+        p: &Thread<TestGlue>,
+    ) {
         let &(init, members, nullop, kind, flags, kq) = m;
         let dev = makedev(maj, 1000);
         assert_eq!(row.kind(), kind, "{init} {maj}: d_type");
         assert_eq!(row.flags(), flags, "{init} {maj}: d_flags");
-        assert_ne!(row.row_type(), TypeId::of::<LegacyCdev>(), "{init} {maj}");
         let out = |c: char| !members.contains(c) && !nullop.contains(c);
         let no = Err(Errno::ENODEV);
         if out('o') {
@@ -749,12 +648,14 @@ mod tests {
                 "{init} {maj}: d_ioctl"
             );
         }
-        let tp = crate::kern::tty::ttymalloc(0);
+        let tty = crate::tty::ttymalloc::<TestGlue>(0);
+        let tp = &*tty;
         if out('s') {
             assert_eq!(row.stop(tp, 0), no, "{init} {maj}: d_stop");
         } else if nullop.contains('s') {
             assert_eq!(row.stop(tp, 0), Ok(()), "{init} {maj}: d_stop");
         }
+        crate::tty::ttyfree(tp);
         assert!(row.tty(dev).is_none(), "{init} {maj}: d_tty");
         assert_eq!(row.mmap(dev, 0, 0), None, "{init} {maj}: d_mmap");
         match kq {
@@ -776,9 +677,9 @@ mod tests {
     /// (a) Each native row is what `<sys/conf.h>`'s macro makes of its driver.
     #[test]
     fn the_native_rows_are_their_macros() {
-        let (_g, p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, p, _s) = setup();
         for n in NATIVE {
-            row_is_its_macro_s(cdev_role(n.maj), n.maj, macro_of(n.init), p);
+            row_is_its_macro_s(sw().cdev(n.maj), n.maj, macro_of(n.init), p);
         }
     }
 
@@ -797,51 +698,36 @@ mod tests {
         OtherFilter,
     }
 
-    /// The current thread while it lives (physio(9) asks for one), none after.
-    struct Curproc;
+    /// A console that prints nothing.
+    struct Quiet;
 
-    impl Curproc {
-        fn set(p: &'static Proc) -> Curproc {
-            use crate::machine::{Machine, cpu::Cpu};
-            Machine::set_curproc(Machine::curcpu(), Some(p));
-            Curproc
+    impl ConsDev for Quiet {
+        fn getc(&self, _dev: Dev) -> i32 {
+            0
         }
+        fn putc(&self, _dev: Dev, _c: i32) {}
     }
 
-    impl Drop for Curproc {
-        fn drop(&mut self) {
-            use crate::machine::{Machine, cpu::Cpu};
-            Machine::set_curproc(Machine::curcpu(), None);
-        }
-    }
-
-    /// The console forwarding to `dev` while it lives.
-    struct Console(Dev);
-
-    impl Console {
-        fn forward_to(dev: Dev) -> Console {
-            let cons = kernel::dev::cons::cn_tab().unwrap();
-            let old = cons.cn_dev.get();
-            cons.cn_dev.set(dev);
-            Console(old)
-        }
-    }
-
-    impl Drop for Console {
-        fn drop(&mut self) {
-            kernel::dev::cons::cn_tab().unwrap().cn_dev.set(self.0);
-        }
+    /// The console forwarding to `dev` until the lock is dropped, which deselects it. Taken
+    /// after the memory's lock, as pluart(4)'s tests take it.
+    fn console_forwards_to(dev: Dev) -> ConsTestLock {
+        static QUIET: Quiet = Quiet;
+        static QUIET_CN: ConsReg = ConsReg::new();
+        let lock = cons_test_lock();
+        let id = cn_register(&QUIET_CN, &QUIET, CN_LOWPRI);
+        cn_select(id);
+        cn_entry(id).cn_dev.set(dev);
+        lock
     }
 
     /// `d_kqfilter` of `row` for `filter`: the answer and the filter operations the knote
     /// was given (their address).
     fn filter_of(
-        row: &dyn CharDevice<BsdProcGlue>,
+        row: &dyn CharDevice<TestGlue>,
         dev: Dev,
         filter: i16,
-        p: &Proc,
+        p: &Thread<TestGlue>,
     ) -> (Result<(), Errno>, usize) {
-        use crate::kern::kern_event::tests::{owned_knote, owned_knote_drop};
         let (kq, h) = owned_knote(p);
         h.kn().kn_filter().set(filter);
         let r = row.kqfilter(dev, h.kn());
@@ -886,6 +772,12 @@ mod tests {
         (1, 'w', 0, EIO),    // 85-86
         (1, 'i', 0, EIO),    // 100-101
         (1, 'k', 0, ENXIO),  // 149-152
+        // mm (arch/arm64/arm64/mem.c): a minor that is no device; its close asks nothing.
+        (2, 'o', 1, ENXIO),  // 130-131
+        (2, 'r', 0, OK),     // 162: nothing asked
+        (2, 'w', 0, OK),     // 162
+        (2, 'i', 0, ENOTTY), // 257
+        (2, 'c', 1, OK),     // 137-144
         // pts (kern/tty_pty.c); past `npty` only the open checks.
         (5, 'o', 1, ENXIO),  // 230-237, check_pty 205-208
         (5, 'r', 0, OWN),    // 281, unchecked
@@ -900,7 +792,7 @@ mod tests {
         (6, 'i', 0, OWN),    // ptyioctl
         (6, 'k', 0, OWN),    // 745
         (6, 'c', 1, OWN),    // 425
-        // log (kernel::base::log).
+        // log (crate::base::log).
         (7, 'o', 1, OK),     // 209-218
         (7, 'r', 0, OWN),    // 245-255: EWOULDBLOCK when the buffer is empty
         (7, 'i', 0, ENOTTY), // 472-473
@@ -1041,30 +933,29 @@ mod tests {
     /// tells them apart; `t` (`d_tty`) and `m` (`d_mmap`) of every row are such members.
     /// Each is asked through the driver's row by the test named:
     ///
-    /// - fuse `r`, `w`: `kernel::fs::fuse::fuse_device` (feature `fuse`),
+    /// - fuse `r`, `w`: `crate::fs::fuse::fuse_device` (feature `fuse`),
     ///   `read_needs_a_mount_and_honours_ndelay`;
-    /// - pluart `r`, `w`, `i`, `t`: `kernel::dev::ic::pluart`,
+    /// - pluart `r`, `w`, `i`, `t`: `crate::dev::ic::pluart`,
     ///   `the_row_answers_a_counted_tty_and_the_console_finds_its_major`;
-    /// - pts and ptc `t`: `kernel::tty::pty`, `each_side_s_row_names_its_side`;
-    /// - ucom `t`: `kernel::dev::usb::ucom`, `the_row_answers_the_ports_tty`;
-    /// - wsdisplay `t`, `m`: `kernel::dev::wscons::wsdisplay`,
+    /// - pts and ptc `t`: `crate::tty::pty`, `each_side_s_row_names_its_side`;
+    /// - ucom `t`: `crate::dev::usb::ucom`, `the_row_answers_the_ports_tty`;
+    /// - wsdisplay `t`, `m`: `crate::dev::wscons::wsdisplay`,
     ///   `the_row_answers_the_screens_tty_and_maps`.
     const ASKED_ELSEWHERE: &[(u32, char)] = &[(92, 'r'), (92, 'w'), (8, 'r'), (8, 'w'), (8, 'i')];
+
+    /// The page memory and the buffer cache's pages of the tests with a buffer.
+    const CACHED: (usize, i64) = (4 << 20, 64);
 
     /// (b) Every entry a row's macro names is the driver's and not the trait's default.
     #[test]
     fn every_named_entry_is_the_drivers() {
-        use crate::sys::event::{EVFILT_READ, EVFILT_WRITE};
-        use crate::sys::uio::UioRw;
-        use kernel::dev::ic::pluart::PluartRow;
-        static ROW: PluartRow<BsdProcGlue> = PluartRow::NEW;
-        let (_g, p) = crate::kern::vfs_subr::tests::setup();
-        let _user = Curproc::set(p);
-        let _console = Console::forward_to(makedev(5, 1000));
+        use crate::dev::ic::pluart::PluartRow;
+        static ROW: PluartRow<TestGlue> = PluartRow::NEW;
+        install();
         // The disks' physio(9) takes a buffer header: a cache of this test's memory.
-        kernel::fs::bio::bio_test_reset();
-        kernel::fs::bufq::bufq_test_reset();
-        crate::sys::buf::bufinit();
+        let (_g, p) = test_thread_cached(CACHED.0, CACHED.1);
+        crate::fs::bufq::bufq_test_reset();
+        let _console = console_forwards_to(makedev(5, 1000));
 
         // The table is complete: every member of every row, `t` and `m` apart.
         let rows = NATIVE
@@ -1085,19 +976,20 @@ mod tests {
         }
 
         // What `seltrue_kqfilter` gives a knote (sd's is the default).
-        let (_, seltrue) = filter_of(cdev_role(13), makedev(13, 1000), EVFILT_READ, p);
-        let tp = crate::kern::tty::ttymalloc(0);
+        let (_, seltrue) = filter_of(sw().cdev(13), makedev(13, 1000), EVFILT_READ, p);
+        let tty = crate::tty::ttymalloc::<TestGlue>(0);
+        let tp = &*tty;
         for &(maj, c, flag, want) in NAMED {
             if maj == 92 && !cfg!(feature = "fuse") {
                 continue;
             }
-            let row: &dyn CharDevice<BsdProcGlue> = if maj == SERIAL_MAJOR {
+            let row: &dyn CharDevice<TestGlue> = if maj == SERIAL_MAJOR {
                 &ROW
             } else {
-                cdev_role(maj)
+                sw().cdev(maj)
             };
             let dev = makedev(maj, 1000);
-            let mode = crate::sys::stat::S_IFCHR as i32;
+            let mode = S_IFCHR as i32;
             // log's filter says which way it was asked; the others are asked to read.
             let filter = if maj == 7 { EVFILT_WRITE } else { EVFILT_READ };
             let mut fop = 0;
@@ -1129,50 +1021,42 @@ mod tests {
                 }
             }
         }
+        crate::tty::ttyfree(tp);
     }
 
-    /// (c) A driver's type is found on its major and on no other, and every major that
-    /// answers a native row is in the table of these tests (the serial slot apart: its test
-    /// fills it, once in the process).
+    /// (c) A driver's type is found on its major and on no other, and every major answers one
+    /// of four ways: a driver of these tests' table, a driver without a unit, the serial slot
+    /// or the empty row.
     #[test]
     fn each_native_row_is_on_its_major_alone() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         for n in NATIVE {
-            let on: Vec<u32> = (0..NMAJOR as u32).filter(|&maj| (n.is)(maj)).collect();
+            let on: Vec<u32> = (0..256).filter(|&maj| (n.is)(maj)).collect();
             assert_eq!(on, [n.maj], "{}", n.name);
             assert_eq!((n.major_of)(), Some(n.maj), "{}", n.name);
         }
-        let routed: Vec<u32> = (0..nchrdev())
-            .filter(|&maj| maj != SERIAL_MAJOR)
-            .filter(|&maj| cdev_role(maj).row_type() != TypeId::of::<LegacyCdev>())
-            .collect();
-        let (without, with): (Vec<u32>, Vec<u32>) = routed
-            .iter()
-            .partition(|&&maj| cdev_role(maj).row_type() == TypeId::of::<NoUnit>());
-        let named: Vec<u32> = NATIVE.iter().map(|n| n.maj).collect();
-        assert_eq!(with, named);
-        let none: Vec<u32> = NO_UNIT
-            .iter()
-            .map(|n| n.0)
-            .filter(|&maj| maj != SERIAL_MAJOR)
-            .collect();
-        assert_eq!(without, none);
-        // past the table: the empty row
-        for maj in nchrdev()..NMAJOR as u32 {
-            assert_eq!(cdev_role(maj).row_type(), TypeId::of::<NotDef>(), "{maj}");
+        for maj in 0..256 {
+            let row = sw().cdev(maj).row_type();
+            let want = if maj == SERIAL_MAJOR {
+                Some(TypeId::of::<SerialSlot<TestGlue>>())
+            } else if NO_UNIT.iter().any(|n| n.0 == maj) {
+                Some(TypeId::of::<NoUnit>())
+            } else if NATIVE.iter().any(|n| n.maj == maj) {
+                None // its driver's, asked above
+            } else {
+                Some(TypeId::of::<NotDef>())
+            };
+            assert!(want.is_none_or(|w| w == row), "{maj}");
         }
-        // the legacy rows are no driver's, even the table's own row 42
-        assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));
-        assert_eq!(legacy_cdev(42).row_type(), TypeId::of::<LegacyCdev>());
     }
 
     /// `ptmattach` finds the slaves' major by their row's type: 5, the host's and the
     /// machines'.
     #[test]
     fn ptmattach_finds_the_slaves_major() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        kernel::tty::pty::ptyattach::<BsdProcGlue>(1);
-        assert_eq!(kernel::tty::pty::pts_major::<BsdProcGlue>(), 5);
+        let (_g, _p, _s) = setup();
+        crate::tty::pty::ptyattach::<TestGlue>(1);
+        assert_eq!(crate::tty::pty::pts_major::<TestGlue>(), 5);
     }
 
     /// The disks' block majors (`bdevsw[]` of both machines' `conf.c`), with their character
@@ -1181,64 +1065,48 @@ mod tests {
 
     /// The block rows: a disk's is its driver's type, the one of its character row, and
     /// answers as its driver does for a unit that is not there; wd's has no unit; every other
-    /// major of the table is the legacy row.
+    /// major is the empty row.
     #[test]
     fn the_disks_block_rows_are_their_character_rows_drivers() {
-        let (_g, p) = crate::kern::vfs_subr::tests::setup();
-        // The buffers of d_strategy's step: a cache of this test's memory.
-        kernel::fs::bio::bio_test_reset();
-        kernel::fs::bufq::bufq_test_reset();
-        crate::sys::buf::bufinit();
-        for maj in 0..nblkdev() {
-            let row = bdev_role(maj);
+        install();
+        let (_g, p) = test_thread_cached(CACHED.0, CACHED.1);
+        crate::fs::bufq::bufq_test_reset();
+        for maj in 0..256 {
+            let row = sw().bdev(maj);
             let Some(&(_, cmaj)) = DISKS.iter().find(|d| d.0 == maj) else {
                 let want = if maj == 0 {
                     TypeId::of::<NoUnit>()
                 } else {
-                    TypeId::of::<LegacyBdev>()
+                    TypeId::of::<NotDef>()
                 };
                 assert_eq!(row.row_type(), want, "{maj}");
                 continue;
             };
-            assert_eq!(row.row_type(), cdev_role(cmaj).row_type(), "{maj}");
-            // Unit 62: past every driver's units.
+            assert_eq!(row.row_type(), sw().cdev(cmaj).row_type(), "{maj}");
+            // Past every driver's units.
             let dev = makedev(maj, 1000);
-            let ask = |row: &dyn BlockDevice<BsdProcGlue>| {
-                (
-                    row.kind(),
-                    row.open(dev, 0, crate::sys::stat::S_IFBLK as i32, p),
-                    row.ioctl(dev, 0, &mut [0u8; 256], 0, p),
-                    row.dump(dev, 0, &[]),
-                    row.psize(dev),
-                    row.close(dev, 0, crate::sys::stat::S_IFBLK as i32, Some(p)),
-                )
-            };
-            let want = (
-                DevKind::Disk,
+            let mode = S_IFBLK as i32;
+            assert_eq!(row.kind(), DevKind::Disk, "{maj}");
+            assert_eq!(row.open(dev, 0, mode, p), Err(Errno::ENXIO), "{maj}");
+            assert_eq!(
+                row.ioctl(dev, 0, &mut [0u8; 256], 0, p),
                 Err(Errno::ENXIO),
-                Err(Errno::ENXIO),
-                Err(Errno::ENXIO),
-                -1,
-                Err(Errno::ENXIO),
+                "{maj}"
             );
-            assert_eq!(ask(row), want, "{maj}");
-            assert_eq!(row.kind(), DevKind::Disk);
-            // d_strategy: ENXIO in the buffer, which comes back done, whether its owner's
-            // token or the buffer itself is given.
-            for lent in [false, true] {
-                let bp = crate::sys::buf::geteblk(512);
-                bp.set_dev(dev);
-                bp.set_blkno(0);
-                bp.set_bcount(512);
-                bp.set(crate::sys::buf::B_READ | crate::sys::buf::B_RAW);
-                row.strategy(if lent {
-                    IoBuf::Lent(bp)
-                } else {
-                    IoBuf::Token(crate::sys::buf::token_of(bp))
-                });
-                assert_eq!(crate::sys::buf::biowait(bp), Err(Errno::ENXIO), "{maj}");
-                crate::sys::buf::brelse(bp);
-            }
+            assert_eq!(row.dump(dev, 0, &[]), Err(Errno::ENXIO), "{maj}");
+            assert_eq!(row.psize(dev), -1, "{maj}");
+            assert_eq!(row.close(dev, 0, mode, Some(p)), Err(Errno::ENXIO), "{maj}");
+            // d_strategy: ENXIO in the buffer, which comes back done and parked.
+            let t = geteblk(512);
+            t.buf().set_dev(dev);
+            t.buf().set_blkno(0);
+            t.buf().set_bcount(512);
+            t.buf().set(B_READ | B_RAW);
+            let r = t.counted().expect("a buffer of the cache");
+            let bp = r.get().expect("the buffer");
+            row.strategy(IoBuf::Token(t));
+            assert_eq!(biowait_buf(bp), Err(Errno::ENXIO), "{maj}");
+            assert!(brelse_parked(bp), "{maj}: the buffer's token is not back");
         }
     }
 
@@ -1247,26 +1115,22 @@ mod tests {
     /// is refused (the C's loops for `comopen` run off the table).
     #[test]
     fn the_serial_slot_is_com_s_until_a_console_takes_it() {
-        use kernel::dev::ic::pluart::PluartRow;
-        static ROW: PluartRow<BsdProcGlue> = PluartRow::NEW;
-        let (_g, p) = crate::kern::vfs_subr::tests::setup();
-        // No other test takes the slot, and this one runs once in the process.
-        assert!(!serial_row_is_taken());
-        let before = cdev_role(SERIAL_MAJOR);
-        assert_eq!(before.kind(), DevKind::Tty);
+        use crate::dev::ic::pluart::PluartRow;
+        static ROW: PluartRow<TestGlue> = PluartRow::NEW;
+        static CN: CnDev<TestGlue> = CnDev::NEW;
+        let (_g, p, slot) = setup();
+        let dev = makedev(SERIAL_MAJOR, 0);
+        assert!(!slot.is_taken());
+        assert_eq!(sw().cdev_type(SERIAL_MAJOR), DevKind::Tty as u32);
+        assert_eq!(sw().cdev_open(dev, 0, 0, p), Err(Errno::ENXIO));
         assert_eq!(
-            before.open(makedev(SERIAL_MAJOR, 0), 0, 0, p),
-            Err(Errno::ENXIO)
-        );
-        assert_eq!(
-            spec::chr_major_of::<BsdProcGlue, SerialSlot<BsdProcGlue>>(),
+            spec::chr_major_of::<TestGlue, SerialSlot<TestGlue>>(),
             Some(SERIAL_MAJOR)
         );
-        assert!(serial_row_set(&ROW));
-        assert!(serial_row_is_taken());
-        assert!(!serial_row_set(&CN_ROW));
+        assert!(slot.take(&ROW));
+        assert!(slot.is_taken() && !slot.take(&CN));
         row_is_its_macro_s(
-            cdev_role(SERIAL_MAJOR),
+            sw().cdev(SERIAL_MAJOR),
             SERIAL_MAJOR,
             macro_of("cdev_tty_init"),
             p,
@@ -1319,18 +1183,67 @@ mod tests {
         }
     }
 
-    // pledge(2)'s ioctls that ask what device a node is (`kernel::proc::pledge::pledge_ioctl`
-    // over this switch's rows; carried from `bsd`'s `kern_pledge.rs` at N8.9c). Every thread
+    /// `bdevsw[]`, `chrtoblktbl[]`, `mem_no` and `swapdev` against arm64's `conf.c`.
+    #[test]
+    #[ignore = "reads the C reference ($OPENBSD_SRC)"]
+    fn the_block_rows_and_the_conversions_are_conf_c_s() {
+        let src = std::env::var("OPENBSD_SRC").unwrap();
+        let text = std::fs::read_to_string(std::format!("{src}/sys/arch/arm64/arm64/conf.c"));
+        let text = text.unwrap();
+        // One line per major: how it starts, and the driver it names.
+        let blk: Vec<&str> = text
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with("bdev_") && !l.starts_with("bdev_decl"))
+            .collect();
+        assert_eq!(blk.len(), 19);
+        for (maj, line) in blk.iter().enumerate() {
+            let maj = maj as u32;
+            assert!(line.contains(&std::format!("/* {maj}")), "{line}");
+            let disk = [(0, "wd"), (4, "sd"), (6, "cd"), (14, "vnd"), (17, "rd")];
+            let is = disk
+                .iter()
+                .find(|d| line.contains(&std::format!(",{})", d.1)));
+            assert_eq!(
+                is.map(|d| d.0),
+                disk.iter().map(|d| d.0).find(|&m| m == maj)
+            );
+        }
+        let tbl: Vec<&str> = text
+            .lines()
+            .skip_while(|l| !l.contains("chrtoblktbl[] = {"))
+            .skip(1)
+            .take_while(|l| !l.starts_with('}'))
+            .filter(|l| !l.contains("VCHR"))
+            .collect();
+        assert_eq!(tbl.len(), CHRTOBLKTBL.len());
+        for (maj, (line, want)) in tbl.iter().zip(CHRTOBLKTBL).enumerate() {
+            let blk = line.split("*/").nth(1).unwrap();
+            let blk = blk.trim().split(',').next().unwrap();
+            let got = if blk == "NODEV" {
+                NODEV
+            } else {
+                blk.parse().unwrap()
+            };
+            assert_eq!(got, want, "{maj}: {line}");
+        }
+        assert!(text.contains(&std::format!("mem_no = {MEM_NO};")));
+        assert!(text.contains("swapdev = makedev(1, 0);"));
+    }
+
+    // pledge(2)'s ioctls that ask what device a node is (`crate::proc::pledge::pledge_ioctl`
+    // over this switch's rows). Every thread
     // here also has "error", so a violation answers `ENOSYS` instead of the `SIGABRT`.
 
     use core::sync::atomic::Ordering;
 
-    use crate::sys::file::DTYPE_VNODE;
-    use crate::sys::proc::PS_PLEDGE;
-    use crate::sys::vnode::{VBLK, bdevvp};
-    use kernel::proc::pledge::pledge_ioctl;
-    use kernel::tty::PTMGET;
-    use kernel::tty::termios::TIOCUCNTL;
+    use crate::file::{DTYPE_VNODE, FileGlue, FileRef, fnew};
+    use crate::fs::spec::CLONE_SHIFT;
+    use crate::fs::vnode::VBLK;
+    use crate::proc::PS_PLEDGE;
+    use crate::proc::pledge::pledge_ioctl;
+    use crate::tty::PTMGET;
+    use crate::tty::termios::TIOCUCNTL;
     use sysdefs::dev::audioio::{
         AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
         AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
@@ -1345,10 +1258,9 @@ mod tests {
     };
 
     /// A thread of a process pledged to `promises` (plus "error").
-    fn pledged(promises: u64) -> &'static Proc {
-        let pr = crate::kern::testmem::test_process(1);
-        let p = crate::kern::testmem::test_thread(pr);
-        pr.set_main_static(hal::ds::pin::pin_static(p));
+    fn pledged(promises: u64) -> &'static Thread<TestGlue> {
+        let p = another_thread(2);
+        let pr = p.process();
         pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
         pr.ps_pledge
             .store(promises | PLEDGE_ERROR, Ordering::Relaxed);
@@ -1356,14 +1268,22 @@ mod tests {
         p
     }
 
-    /// `/dev`'s node of `dev`, open: a vnode file of `p`.
-    fn device_file(p: &'static Proc, dev: Dev) -> crate::sys::file::FileRef {
-        let vp = cdevvp(dev).unwrap().unwrap();
-        assert_eq!(vp.vtype(), VCHR);
-        let fp = crate::kern::kern_descrip::fnew(p).unwrap();
-        let (ops, data) = kernel::file::FileData::vnode_file(vp);
+    /// The node `vp`, open: a vnode file of `p`.
+    fn vnode_file(
+        p: &'static Thread<TestGlue>,
+        vp: &'static Vnode<TestGlue>,
+    ) -> FileRef<TestFiles> {
+        let fp = fnew(p).unwrap();
+        let (ops, data) = TestFiles::vnode_file(vp);
         fp.install(DTYPE_VNODE, ops, data);
         fp
+    }
+
+    /// `/dev`'s node of `dev`, open.
+    fn device_file(p: &'static Thread<TestGlue>, dev: Dev) -> FileRef<TestFiles> {
+        let vp = cdevvp(dev).unwrap().unwrap();
+        assert_eq!(vp.vtype(), VCHR);
+        vnode_file(p, vp)
     }
 
     /// The ptc arm (N8.8b: `d_open == ptcopen` made the type test for `PtcDev`): vmd's
@@ -1371,12 +1291,11 @@ mod tests {
     /// slave's or `/dev/null`'s, and never without the three promises.
     #[test]
     fn the_ptc_arm_allows_a_master_s_node_only() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         let vmd = pledged(PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH);
-        drop(vmd.set_cred(kernel::proc::cred::crget()));
         let ptc = device_file(vmd, makedev(6, 0));
         let pts = device_file(vmd, makedev(5, 0));
-        let null = device_file(vmd, getnulldev());
+        let null = device_file(vmd, sw().getnulldev());
         assert_eq!(pledge_ioctl(vmd, TIOCUCNTL, &ptc), Ok(()));
         for other in [&pts, &null] {
             assert_eq!(pledge_ioctl(vmd, TIOCUCNTL, other), Err(Errno::ENOSYS));
@@ -1399,12 +1318,11 @@ mod tests {
     /// promise.
     #[test]
     fn the_bpf_arm_allows_dev_bpf_only() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         let tcpdump = pledged(PLEDGE_STDIO | PLEDGE_BPF);
-        drop(tcpdump.set_cred(kernel::proc::cred::crget()));
         let bpf = device_file(tcpdump, makedev(23, 0));
         let pts = device_file(tcpdump, makedev(5, 0));
-        let null = device_file(tcpdump, getnulldev());
+        let null = device_file(tcpdump, sw().getnulldev());
         assert_eq!(pledge_ioctl(tcpdump, BIOCGSTATS, &bpf), Ok(()));
         for other in [&pts, &null] {
             assert_eq!(pledge_ioctl(tcpdump, BIOCGSTATS, other), Err(Errno::ENOSYS));
@@ -1420,13 +1338,12 @@ mod tests {
     /// without the promise, and never a request that is not of the list.
     #[test]
     fn the_pf_arm_allows_dev_pf_only() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         let proxy = pledged(PLEDGE_STDIO | PLEDGE_PF);
-        drop(proxy.set_cred(kernel::proc::cred::crget()));
         let pf = device_file(proxy, makedev(73, 0));
         let clone = device_file(proxy, makedev(73, 1 << CLONE_SHIFT));
         let bpf = device_file(proxy, makedev(23, 0));
-        let null = device_file(proxy, getnulldev());
+        let null = device_file(proxy, sw().getnulldev());
         for node in [&pf, &clone] {
             assert_eq!(pledge_ioctl(proxy, DIOCNATLOOK, node), Ok(()));
             assert_eq!(pledge_ioctl(proxy, DIOCXCOMMIT, node), Ok(()));
@@ -1450,18 +1367,15 @@ mod tests {
     /// makes it. Refused on the pty's nodes and `/dev/null`'s, and without "disklabel".
     #[test]
     fn the_disklabel_arms_ask_for_a_disk_and_for_diskmap() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         let disklabel = pledged(PLEDGE_STDIO | PLEDGE_DISKLABEL);
-        drop(disklabel.set_cred(kernel::proc::cred::crget()));
         let diskmap = device_file(disklabel, makedev(90, 0));
         let sd = device_file(disklabel, makedev(13, 0));
-        let null = device_file(disklabel, getnulldev());
+        let null = device_file(disklabel, sw().getnulldev());
         let pts = device_file(disklabel, makedev(5, 0));
         let vp = bdevvp(makedev(4, 0)).unwrap().unwrap();
         assert_eq!(vp.vtype(), VBLK);
-        let block = crate::kern::kern_descrip::fnew(disklabel).unwrap();
-        let (ops, data) = kernel::file::FileData::vnode_file(vp);
-        block.install(DTYPE_VNODE, ops, data);
+        let block = vnode_file(disklabel, vp);
         for com in [DIOCGDINFO, DIOCGPDINFO, DIOCRLDINFO, DIOCWDINFO, BIOCDISK] {
             for disk in [&diskmap, &sd, &block] {
                 assert_eq!(pledge_ioctl(disklabel, com, disk), Ok(()), "{com:#x}");
@@ -1489,9 +1403,8 @@ mod tests {
     /// never without the three promises.
     #[test]
     fn the_ptm_arm_allows_dev_ptm_only() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         let sshd = pledged(PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH);
-        drop(sshd.set_cred(kernel::proc::cred::crget()));
         let ptm = device_file(sshd, makedev(81, 0));
         let ptc = device_file(sshd, makedev(6, 0));
         let pts = device_file(sshd, makedev(5, 0));
@@ -1517,11 +1430,10 @@ mod tests {
     /// (another row of the same switch), and never without the promise.
     #[test]
     fn the_audio_arm_allows_audio_s_node_only() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let (_g, _p, _s) = setup();
         let audio = pledged(PLEDGE_STDIO | PLEDGE_AUDIO);
-        drop(audio.set_cred(kernel::proc::cred::crget()));
         let snd = device_file(audio, makedev(42, 0));
-        let null = device_file(audio, getnulldev());
+        let null = device_file(audio, sw().getnulldev());
         let stdio = pledged(PLEDGE_STDIO);
         for com in [
             AUDIO_GETDEV,

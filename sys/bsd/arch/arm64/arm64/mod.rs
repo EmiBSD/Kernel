@@ -26,10 +26,8 @@
 
 pub mod autoconf;
 pub mod bus_space;
-pub mod conf;
 pub mod cpufunc;
 pub mod fpu;
 pub mod intr;
 pub mod machdep;
-pub mod mem;
 /* </CODE> */

@@ -326,7 +326,7 @@ impl<G: ProcGlue> Uio<'_, G> {
     }
 
     /// `uio->uio_iov++; uio->uio_iovcnt--`: steps past the first iovec, which there is.
-    fn next_iov(&mut self) {
+    pub(crate) fn next_iov(&mut self) {
         let iovs = core::mem::take(&mut self.uio_iov);
         self.uio_iov = &mut iovs[1..];
     }

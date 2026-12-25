@@ -1770,74 +1770,6 @@ impl CharDevice<TestGlue> for TestCdev {
     }
 }
 
-/// A row of the switch's old shape (`struct cdevsw`): its entries are `fn` pointers. Only
-/// the read and write entries, those [`TestLegacyCdev`] forwards.
-#[derive(Clone, Copy)]
-pub struct TestCdevswRow {
-    /// `d_read`.
-    pub d_read: fn(Dev, &mut Uio<'_, TestGlue>, i32) -> Result<(), Errno>,
-    /// `d_write`.
-    pub d_write: fn(Dev, &mut Uio<'_, TestGlue>, i32) -> Result<(), Errno>,
-}
-
-/// A read or a write of the old-shaped table that moves nothing (as [`TestCdev`]'s).
-fn test_cdevsw_rw(_dev: Dev, _uio: &mut Uio<'_, TestGlue>, _ioflag: i32) -> Result<(), Errno> {
-    Ok(())
-}
-
-/// The old-shaped table, one row per character major of the test switch.
-static TEST_CDEVSW: [TestCdevswRow; 8] = [TestCdevswRow {
-    d_read: test_cdevsw_rw,
-    d_write: test_cdevsw_rw,
-}; 8];
-
-/// Major 7's row, legacy-shaped as `bsd`'s `LegacyCdev`: a read or a write copies the
-/// major's row out of [`TEST_CDEVSW`] (bounds-checked) at each call and calls its `fn`
-/// pointer, the hop every row whose driver has no role yet pays (the bench
-/// `spec.cdev-read-legacy`); every other entry is [`TEST_CDEV`]'s, so the row answers as it.
-pub struct TestLegacyCdev(u32);
-
-/// Major 7's row.
-pub static TEST_LEGACY: TestLegacyCdev = TestLegacyCdev(7);
-
-impl TestLegacyCdev {
-    /// `cdevsw[maj]` of the old-shaped table, `ENODEV` past it.
-    fn row(&self) -> Result<TestCdevswRow, Errno> {
-        TEST_CDEVSW
-            .get(self.0 as usize)
-            .copied()
-            .ok_or(Errno::ENODEV)
-    }
-}
-
-impl CharDevice<TestGlue> for TestLegacyCdev {
-    fn open(&self, dev: Dev, o: i32, t: i32, p: &Thread<TestGlue>) -> Result<(), Errno> {
-        TEST_CDEV.open(dev, o, t, p)
-    }
-    fn close(&self, dev: Dev, f: i32, t: i32, p: Option<&Thread<TestGlue>>) -> Result<(), Errno> {
-        TEST_CDEV.close(dev, f, t, p)
-    }
-    fn read(&self, dev: Dev, uio: &mut Uio<'_, TestGlue>, ioflag: i32) -> Result<(), Errno> {
-        (self.row()?.d_read)(dev, uio, ioflag)
-    }
-    fn write(&self, dev: Dev, uio: &mut Uio<'_, TestGlue>, ioflag: i32) -> Result<(), Errno> {
-        (self.row()?.d_write)(dev, uio, ioflag)
-    }
-    fn ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Thread<TestGlue>,
-    ) -> Result<(), Errno> {
-        TEST_CDEV.ioctl(dev, cmd, data, fflag, p)
-    }
-    fn kqfilter(&self, dev: Dev, kn: &Knote<TestGlue>) -> Result<(), Errno> {
-        TEST_CDEV.kqfilter(dev, kn)
-    }
-}
-
 /// A block row of the test switch: opens and closes counted, the thread's ioctl, strategy
 /// and size doubles ([`set_bdev_ioctl`], [`set_bdev_strategy`], [`set_psize`]).
 pub struct TestBdev {
@@ -1904,9 +1836,8 @@ impl BlockDevice<TestGlue> for TestBdev {
 pub(crate) const TEST_NULLDEV: Dev = 0x202;
 
 /// The device switch of the tests: majors 1 (a tty), 2 (a disk, character and block), 3 (a
-/// cloning device), 5 and 6 (the pseudo-terminals), 7 a plain row of the old shape
-/// ([`TestLegacyCdev`]), every other one of the eight a plain row; opens and closes succeed
-/// and are counted.
+/// cloning device), 5 and 6 (the pseudo-terminals), every other one of the eight a plain row;
+/// opens and closes succeed and are counted.
 pub fn test_devsw() -> DevSwitch<TestGlue> {
     DevSwitch::of_rows(
         8,
@@ -1916,7 +1847,6 @@ pub fn test_devsw() -> DevSwitch<TestGlue> {
             (3, &TEST_CLONE),
             (5, &TEST_PTS),
             (6, &TEST_PTC),
-            (7, &TEST_LEGACY),
         ],
         &TEST_CDEV,
         8,

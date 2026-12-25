@@ -816,7 +816,7 @@ impl ConfigGlue for BsdConfigGlue {
         crate::machine::autoconf::nam2blk()
     }
     fn swapdev(&self) -> i32 {
-        crate::machine::conf::swapdev()
+        kernel::dev::arm64::conf::SWAPDEV
     }
     fn boothowto_or(&self, flags: i32) {
         BOOTHOWTO.fetch_or(flags, Ordering::Relaxed);

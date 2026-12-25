@@ -1712,18 +1712,15 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   vnode (`s_ttyvp` stays NULL), so `/dev/tty` cannot reach it. A console that is not a tty
   falls back to the polled `cnputc`/`cngetc` path. It goes away when `init` can open
   `/dev/console`.
-- The device switch (M8): `<sys/conf.h>` is `sys/sys/conf.rs` (`Cdevsw`, `Bdevsw`, `Linesw`,
-  the `cdev_*_init` initialisers as `const fn`s); the tables are each architecture's `conf.c`
-  (`arch/<arch>/<arch>/conf.rs`) behind `machine::conf` (`Conf`: `nchrdev`, `cdevsw`,
-  `cdevsw_set`, `nblkdev`, `bdevsw`, `chrtoblktbl`, `swapdev`, `mem_no`, `iskmemdev`,
-  `iszerodev`, `getnulldev`). Every slot keeps OpenBSD's major number (they are ABI:
-  `MAKEDEV(8)` uses them); a slot whose driver is not ported holds `cdev_notdef()`. Present
-  today on both archs: `cn` 0, `ctty` 1, `mm` 2 (`mem.c`), `pts`/`ptc` 5/6, `com` 8,
-  `filedesc` 22 (its entry points are `kern_descrip.c`'s), `ptm` 81; no block device. The
-  tables are `Cell`s so that arm64's `pluartcnattach` can do the C's KLUDGE
-  (`cdevsw[com's major] = pluartdev`) at boot; entries are read by copy. Generic code reaches
-  them through `crate::machine::conf` (`spec_vnops.rs`, `cons.rs`, `subr_xxx.rs`), never an
-  arch module.
+- The device switch (M8): `cdevsw[]` and `bdevsw[]` are data of the machine, `CDEVSW` and
+  `BDEVSW` in `kernel::dev::arm64::conf` (since N9.1; N10 writes amd64's), arrays of rows of
+  the roles `CharDevice` and `BlockDevice` (`kernel::dev::conf`). `kernel::fs::spec` holds the
+  published `DevSwitch` and every caller asks it: one load and one indirect call for an entry,
+  as the C. Every slot keeps OpenBSD's major number (they are ABI: `MAKEDEV(8)` uses them); a
+  slot with no driver holds `NotDef`, and one whose driver has no unit on arm64 holds
+  `NoUnit`, which answers as the C's driver does without one. The C's KLUDGE
+  (`cdevsw[com's major] = pluartdev`, `pluartcnattach`) is the row `SERIAL`, a `SerialSlot`
+  the console takes once at boot.
 - The tty layer (M8): `tty.c`, `tty_subr.c`, `tty_conf.c`, `tty_tty.c`, `tty_pty.c` and their
   headers are OpenBSD's; `struct tty` is a structure of `Cell`s shared by the reading
   process, the driver's interrupt and soft interrupt and the clock (`docs/C_TO_RUST.md`).

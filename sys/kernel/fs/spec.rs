@@ -502,7 +502,7 @@ impl<G: ProcGlue> DevSwitch<G> {
 
 /// The device switch of `G`'s subsystem; `panic(9)` before it is registered (no device vnode
 /// exists then).
-pub(crate) fn devsw<G: ProcGlue>() -> &'static DevSwitch<G> {
+pub fn devsw<G: ProcGlue>() -> &'static DevSwitch<G> {
     match vfs::<G>().devsw.get() {
         Some(d) => d,
         None => kpanic(format_args!("the device switch is not registered")),
@@ -524,8 +524,7 @@ pub fn register_devsw<G: ProcGlue>(d: DevSwitch<G>) -> bool {
 /// `cdevsw[major(vp->v_rdev)].d_open == xxopen` (pledge(2)'s device checks), asked of the
 /// row's type (sealed in `kernel::dev::conf`) instead of a function's address. One call and a
 /// compare, as the C's one load and compare. `false` before a switch is registered (no
-/// device vnode exists then) and for a row whose driver has no role yet (`bsd`'s legacy
-/// rows answer their adapter's type).
+/// device vnode exists then).
 pub fn cdev_is<G: ProcGlue, D: CharDevice<G>>(maj: u32) -> bool {
     try_devsw::<G>().is_some_and(|sw| sw.cdev(maj).row_type() == TypeId::of::<D>())
 }

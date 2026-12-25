@@ -1683,13 +1683,6 @@ unsafe_left = [
 notes = "N7.9ac0 (debugger, 2026-12-11): redesigned under U34: generic_space_map no longer has LZ's identity branch before pmap_init (the physical address as the handle inside the 1 GiB TTBR0 device map, unported! beyond it), which refused QEMU ramfb's frame buffer (in RAM, above the first GiB) for simplefb's early console with `set tty fb0` and so let simplefb_attach take the console over with a zeroed backing store (rasops32_putchar's subtract overflow, then a panic looping on its own console output); every map goes through kernel::vm::km::map_device from pmap_bootstrap on, in the kernel half as the C's pmap_bootstrap_bs_map; its unsafe listed in unsafe_left, paid by N9 (arm64-only file: com and lpt still compile on arm64, arch/arm64/arm64/conf.rs, and read through its generic_space_*, so it goes with bsd; docs/SCAFFOLDING.md, U515); before it was adapted (hal pmap, layout, param, mmio, vm_bsd, kernel km). M2: arm64_bs_tag, fdt_cons_bs_tag, generic_space_read/write_1/2/4/8, generic_space_map (identity inside the 1 GiB bootstrap device map until pmap_init; M6-b2: afterwards kernel-half mappings from the vmmap range through pmap_growkernel + pmap_kenter_cache with the cache mode from the flags, the C's km_alloc(kv_any); unmap = pmap_kremove, the range is not reused), unmap, region, vaddr; raw-multi and mmap are M6; kern_sig.c: generic_space_map takes its range from the vmmap window (VMMAP_SIZE) and reports running out of it instead of overlapping kernel_map; ; M12: generic_space_mmap and arm64_bs_tag's bus_private (NULL) and _space_mmap; after pmap_init a mapping beyond the vmmap window (a 256 MiB PCIe ECAM region) takes km_alloc(kv_any, kp_none, kd_nowait) as the C does for every mapping, given back with km_free by generic_space_unmap; pmap_update after map and unmap, as in C; N7.0: generic_space_map after pmap_init is kernel::vm::km::map_device::<Untyped> (the vmmap window by the token, else km_alloc; the pages entered by hal's KernelMapper::map_device, managed frames refused) and the handle Mmio::into_legacy_va; the flags' memory types as before (DevCache); generic_space_unmap, the reads and writes unchanged; review S3: LZ's flag translation (PREFETCHABLE to Device-nGnRE, POSTED ignored; the C: PREFETCHABLE to PMAP_CACHE_CI, POSTED to nGnRE) is this module's deviation now, closed by N7.2b (simplebus's map) and N7.5 (pciecam's)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/conf.rs"
-lz = ["sys/arch/arm64/arm64/conf.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/log.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/scsi/scsiconf.rs", "sys/kernel/tty/tty_tty.rs", "sys/kernel/net/pf/pf_ioctl.rs"]
-notes = "N9.1: the rows of com, lpt, midi, gpio and wd, which arm64 gives no unit, are the kernel's NoUnit in the switch, and their counts and entries are gone from here; N7.7h: wd(4) is built for machine_x86 only (bsd's SCSI edge, whose pool wdc stood on, gone with its last arm64 user): bdevsw[0] and cdevsw[3] are bdev_disk_init(NWD, ..) and cdev_disk_init(NWD, ..) over non-capturing closures that answer ENXIO, which a count of 0 never stores (the C's macros never read the names they paste), every entry point ENXIO as before"
-
-[[module]]
 rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
 adapted_by = ["sys/hal/arch/arm64/cpufunc.rs", "sys/hal/arch/arm64/pmap/cpufunc.rs", "sys/hal/arch/arm64/smccc.rs", "sys/kernel/dev/arm64/bus_dma.rs"]
 lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
@@ -2140,13 +2133,6 @@ kind = "moved"
 lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_leave"
 native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_leave"]
 kind = "moved"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/mem.rs"
-lz = ["sys/arch/arm64/arm64/mem.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/command.rs"]
-notes = "mmopen, mmclose, mmrw (/dev/mem a page at a time under physlock through the direct map instead of a pmap_enter at vmmap, copied with kcopy; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; wip until uvm_kernacc; N9.7: the physical copy goes through its own hal::user::PhysKcopyToken, taken at boot"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/acpiiort.rs"
@@ -12490,7 +12476,7 @@ rust = "sys/bsd/kern/subr_xxx.rs"
 lz = ["sys/kern/subr_xxx.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/conf.rs", "sys/hal/sync/smr.rs", "sys/hal/panic.rs", "sys/kernel/base/prf.rs"]
-notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
+notes = "N9.1: bdevsw_lookup, chrtoblk and blktochr are the kernel's (DevSwitch's, kernel::dev::disk's); M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
 
 [[module]]
 rust = "sys/bsd/kern/sys_futex.rs"
@@ -20006,7 +19992,7 @@ kind = "split"
 lz = "sys/net/pf_ioctl.rs::NPF"
 native = []
 kind = "dropped"
-reason = "the count of the device's row in bsd's cdevsw: /dev/pf is a native device (sys/bsd/sys/specdev.rs, PF_ROW)"
+reason = "the count of the device's row in bsd's cdevsw: /dev/pf is a native device (sys/kernel/dev/arm64/conf.rs)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::CACHELINESIZE"
@@ -21986,13 +21972,6 @@ rust = "sys/lib/sysdefs/dev/softintr.rs"
 lz = ["sys/sys/softintr.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
-
-[[module]]
-rust = "sys/bsd/sys/specdev.rs"
-lz = ["sys/sys/specdev.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/tty/tty_tty.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/kernel/proc/pledge.rs", "sys/kernel/file/mod.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.1: a driver with no unit answers from the kernel's NoUnit row (majors 3, 16, 52, 88 and block 0, and the serial slot's first row); the rows as two arrays (CDEV_ROWS, BDEV_ROWS), com's slot a SerialSlot, bsd_devsw() the kernel's DevSwitch over them (BsdDevsw gone); N8.9c: the six tests of pledge(2)'s device ioctls over this switch's rows (ptc, bpf, pf, disklabel, ptm, audio), from bsd's kern_pledge.rs; N8.9b: getnulldev, the machine's, through the switch; N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs; N8.8b: cn(4)'s row (0) native, the serial slot (SERIAL_ROW, set once by pluart_init_cons in place of cdevsw[maj] = pluartdev, answered for major 8), legacy_major_of (the C's open-address loop over the rows still legacy: com_major, chr_major), chr_major's pluart arm gone; the literal table of the native rows (macro, members, type, flags) and its tests against the rows, the old table and conf.c; the ptys, ptm and the disks (bdev_role_native, bdevsw[]'s native rows) are native too, chr_major's sd and cd arms gone; klog, filedesc, bpf, random, bio, fuse and ipmi native; wsdisplay, wskbd, wsmouse and wsmux native, their chr_major arms gone; usb, uhid, ugen and ucom native, chr_major knows no name left"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -41694,6 +41673,53 @@ native = ["psci_cpu_on_call"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/conf.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/conf.rs"]
+status = "redesigned"
+notes = "N9.1: arm64's cdevsw[], bdevsw[] and chrtoblktbl[] as constant arrays of the drivers' rows (kernel::dev::conf's roles), com's major a SerialSlot, handed to kernel::fs::spec as the data of DevSwitch by conf_init; the tests of bsd's sys/sys/specdev.rs over these rows (what each cdev_*_init makes of its driver, pledge(2)'s questions) are here"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::NLPT"
+native = []
+kind = "dropped"
+reason = "a count of 0: the driver has no unit here, and its row is kernel::dev::conf's NoUnit"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::NCOM"
+native = []
+kind = "dropped"
+reason = "a count of 0: the driver has no unit here, and its row is kernel::dev::conf's NoUnit"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::NWD"
+native = []
+kind = "dropped"
+reason = "a count of 0: the driver has no unit here, and its row is kernel::dev::conf's NoUnit"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::NWSDISPLAY"
+native = []
+kind = "dropped"
+reason = "the count of a driver that is configured: its row is the driver's own (WsdisplayDev)"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::bnotdef"
+native = ["sys/kernel/dev/conf.rs::NotDef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::cnotdef"
+native = ["sys/kernel/dev/conf.rs::NotDef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::iskmemdev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::iskmemdev"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::iszerodev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::iszerodev"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/conf.rs::getnulldev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::getnulldev"]
+kind = "moved"
+
+[[module]]
 rust = "sys/kernel/dev/arm64/cpu.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/cpu.rs"]
@@ -41802,6 +41828,21 @@ crate = "kernel"
 lz = ["sys/dev/fdt/pscivar.rs"]
 status = "redesigned"
 notes = "N7.2b2a: pscivar.h's ids and return values, moved from bsd with psci(4) unchanged"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/mem.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/mem.rs"]
+status = "redesigned"
+notes = "N9.1: mm(4) as the row MemDev<G> over any glue, physlock a RawRwlock held by its witness, the physical copy hal::user::PhysKcopyToken's; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/mem.rs::mmclose"
+native = ["MemDev::close"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/mem.rs::mmioctl"
+native = ["MemDev::ioctl"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/pci_machdep.rs"

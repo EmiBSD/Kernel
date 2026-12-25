@@ -81,12 +81,12 @@
 use core::ffi::c_void;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::conf::cdevsw;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
 use crate::sys::types::{Dev, major};
+use kernel::fs::spec::devsw;
 
 pub use kernel::tty::{
     CCLASSMASK, CHAR_TYPE, TK_CANCC, TK_NIN, TK_NOUT, TK_RAWCC, TTCLOS, TTOPEN, TTYBG, TTYIN,
@@ -105,10 +105,10 @@ pub fn ttioctl(tp: &Tty, cmd: u64, data: &mut [u8], flag: i32, p: &Proc) -> Resu
 
 /// `ttkqfilter`: attaches a kqueue filter to the tty of `dev` (`cdevsw[major(dev)].d_tty`).
 pub fn ttkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    let Some(tp) = cdevsw(major(dev)).d_tty.and_then(|t| t(dev)) else {
+    let Some(tp) = devsw::<BsdProcGlue>().cdev(major(dev)).tty(dev) else {
         return Err(Errno::ENXIO);
     };
-    kernel::tty::ttkqfilter(tp, kn)
+    kernel::tty::ttkqfilter(&tp, kn)
 }
 
 /// `ttychars`: copy in the default termios characters.

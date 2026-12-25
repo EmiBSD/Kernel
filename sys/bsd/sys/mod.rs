@@ -83,8 +83,6 @@ pub mod socketvar;
 #[forbid(unsafe_code)]
 pub mod sockio;
 pub use sysdefs::dev::softintr;
-#[forbid(unsafe_code)]
-pub mod specdev;
 pub use sysdefs::file::stat;
 pub mod staticcell;
 pub use sysdefs::proc::syscall;

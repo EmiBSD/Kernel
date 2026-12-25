@@ -38,7 +38,7 @@
 //! `cfdriver` names (`struct cfdriver sd_cd` and its like), the typed attachments over
 //! `bsd`'s glue, `config(8)`'s counts, the pseudo-device attach stubs and
 //! `pluart_init_cons` (`pluart_fdt.c`). The legacy device switch's entry points those files
-//! also held are gone: the switch's rows are the drivers' own roles (`sys::specdev`).
+//! also held are gone: the switch's rows are the drivers' own roles (`kernel::dev::arm64::conf`).
 //!
 //! Upstream: sys/dev/ic/pluart.c @ 3ce1f3f79392
 //! Upstream: sys/dev/ic/pluartvar.h @ 3ce1f3f79392
@@ -79,10 +79,10 @@ use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::fdt::{fdt_find_cons, stdout_node};
 use crate::sys::device::{CD_COCOVM, Cfdriver, DV_DISK, DV_DULL, DV_TTY};
 use crate::sys::errno::Errno;
-use crate::sys::specdev::{SERIAL_MAJOR, serial_row_is_taken, serial_row_set};
 use crate::sys::termios::B115200;
 use crate::sys::ttydefaults::TTYDEF_CFLAG;
 use crate::sys::types::makedev;
+use kernel::dev::arm64::conf::{SERIAL, SERIAL_MAJOR};
 use kernel::dev::cons::{CN_MIDPRI, cn_entry, cn_register, cn_select};
 use kernel::dev::ofw::fdt::fdt_get_reg;
 
@@ -209,14 +209,14 @@ pub fn pluart_init_cons() -> Result<(), Errno> {
     )?;
 
     // Look for major of com(4) to replace: its slot, unless a console driver has it.
-    if serial_row_is_taken() {
+    if SERIAL.is_taken() {
         return Err(Errno::ENXIO);
     }
 
     let cn = cn_register(&kpluart::PLUARTCN, &kpluart::PLUARTCONS, CN_MIDPRI);
     cn_select(cn);
     cn_entry(cn).cn_dev.set(makedev(SERIAL_MAJOR, 0));
-    serial_row_set(&PLUART_ROW); // KLUDGE
+    let _ = SERIAL.take(&PLUART_ROW); // KLUDGE
 
     Ok(())
 }
@@ -229,7 +229,6 @@ mod tests {
 
     use super::*;
     use crate::kern::testmem::setup_real_memory;
-    use crate::sys::specdev::bsd_devsw;
     use crate::sys::types::makedev;
     use kernel::dev::usb::usb as kusb;
     use sysdefs::dev::usb::usb::*;
@@ -275,7 +274,8 @@ mod tests {
     fn the_device_switch_reaches_the_kernel_s_bio() {
         let _g = setup_real_memory();
         let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
-        let sw = bsd_devsw();
+        let _ = kernel::dev::arm64::conf::conf_init();
+        let sw = kernel::fs::spec::devsw::<BsdProcGlue>();
         let dev = makedev(79, 0);
         sw.cdev_open(dev, 0, 0, p).expect("open");
         assert_eq!(
