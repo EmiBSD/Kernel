@@ -809,3 +809,5 @@ metadata:
 - A mutant "killed" while the unmutated run of the same test is red proves nothing: gate the round on the clean run, and read each kill's panic message for the case it names. (N9.0.3)
 - `testinet::iface(name, addr)` makes an IPv4 address ours: bind(2) to one that no interface has is EADDRNOTAVAIL before any port rule is asked. (N9.0.3)
 - (N9.0.5) Before a test file dies, diff the `#[test]` names of the two trees (`git ls-tree` and a regex) instead of trusting the list you meant to delete; reference tests (`#[ignore]`) are the ones that lose their twin silently (socket.h, mld6.h, nd6.h's timing constants).
+- (N9.2) A test that pins an offset or a size of a struct holding `hal` types is measured in every feature set `just test` builds (the image's options, none, `kernel/diagnostic`): a `#[cfg(feature = "diagnostic")]` field in `hal` moved `VfsTables`' offset only in the strict pass.
+- (N9.2) Comparing `bsd`'s and `hal`'s bench rows on the host: `bsd`'s host double answered `cpu_number()` with 0, `hal`'s reads a thread-local (about 1.3 ns a call in release); a row whose whole cost is per-CPU lists shows it, the machine does not.
