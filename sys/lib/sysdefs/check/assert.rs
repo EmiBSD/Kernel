@@ -36,6 +36,17 @@ macro_rules! c_value {
     };
 }
 
+/// Holds the members of a structure constant to the C initializer's: `NAME.member => value;`.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_member {
+    ($($e:expr => $v:literal;)*) => {
+        $(const _: () = assert!(
+            $e as i128 == $v,
+            concat!("the C header has ", stringify!($e), " = ", stringify!($v))
+        );)*
+    };
+}
+
 /// Holds a constant whose type is of the other sign than the C's to the header's bits:
 /// `NAME = value;`. The value fits the constant's width, has its bits, and is not the same
 /// number (that would be a plain `c_value`).

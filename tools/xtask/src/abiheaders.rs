@@ -98,6 +98,11 @@ enum Class {
     SameBits(String),
     /// `Unchecked`, of a name the headers have under `_KERNEL` alone; the reason.
     UncheckedKernel(String),
+    /// The C's is a pointer (`SIG_DFL`), ours that address as an integer: `pointer A, B;`.
+    Pointer,
+    /// The C's is the initializer of a structure of this type, compared member by member:
+    /// `compound A = "T" "m n[8]";`, an array member with its length.
+    Compound(String, Vec<(String, Option<usize>)>),
 }
 
 /// How a constant's value is compared.
@@ -120,6 +125,8 @@ struct Const {
     c: String,
     form: Form,
     class: Class,
+    /// Our type, as written.
+    ty: String,
 }
 
 /// What a `c_abi!` row binds a type to.
@@ -716,6 +723,35 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
         ("samebits", [_, Tok::Name(n), Tok::Text(why)]) => {
             rows.names.push((n.clone(), Class::SameBits(why.clone())));
         }
+        ("pointer", [_, list @ ..]) => {
+            for one in comma_list(list) {
+                let [Tok::Name(n)] = one else { return None };
+                rows.names.push((n.clone(), Class::Pointer));
+            }
+        }
+        (
+            "compound",
+            [
+                _,
+                Tok::Name(n),
+                Tok::Mark('='),
+                Tok::Text(c),
+                Tok::Text(members),
+            ],
+        ) => {
+            let members = members
+                .split_whitespace()
+                .map(|w| match w.split_once('[') {
+                    None => Some((w.to_string(), None)),
+                    Some((m, len)) => {
+                        let len = len.strip_suffix(']')?.parse().ok()?;
+                        Some((m.to_string(), Some(len)))
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            rows.names
+                .push((n.clone(), Class::Compound(c.clone(), members)));
+        }
         ("unchecked", [_, Tok::Name(n), Tok::Text(why)]) => {
             rows.names.push((n.clone(), Class::Unchecked(why.clone())));
         }
@@ -779,16 +815,26 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         let form = form(ty);
         let compared = matches!(
             class,
-            Class::C | Class::Kernel | Class::Differs(_) | Class::SameBits(_)
+            Class::C
+                | Class::Kernel
+                | Class::Differs(_)
+                | Class::SameBits(_)
+                | Class::Pointer
+                | Class::Compound(..)
         );
         if compared && form == Form::Other {
             errors.push(format!(
                 "`{name}`: a `{ty}` cannot be compared: `unchecked {name} \"why\";`"
             ));
         }
-        if matches!(class, Class::Differs(_) | Class::SameBits(_)) && form != Form::Value {
+        if matches!(
+            class,
+            Class::Differs(_) | Class::SameBits(_) | Class::Pointer | Class::Compound(..)
+        ) && form != Form::Value
+        {
             errors.push(format!(
-                "`{name}`: only an integer can have a `differs` or `samebits` row"
+                "`{name}`: a `{ty}` can have no `differs`, `samebits`, `pointer` or `compound` \
+                 row"
             ));
         }
         // An inline module is ours, not the C's.
@@ -801,6 +847,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             c,
             form,
             class,
+            ty: ty.clone(),
         });
     }
     let mut type_rows: BTreeMap<String, TypeRow> = BTreeMap::new();
@@ -1062,11 +1109,42 @@ fn probe(m: &Module, kernel: bool) -> String {
     for k in &m.consts {
         let (id, name) = (flat(&k.name), &k.c);
         let asked = match k.class {
-            Class::C | Class::Differs(_) | Class::SameBits(_) => !kernel,
+            Class::C | Class::Differs(_) | Class::SameBits(_) | Class::Pointer => !kernel,
+            Class::Compound(..) => false,
             Class::Kernel => kernel,
             Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_) => false,
         };
-        if asked && k.form == Form::Value {
+        if let Class::Compound(of, members) = &k.class
+            && !kernel
+        {
+            for (member, len) in members {
+                let Some(len) = len else {
+                    let _ = writeln!(
+                        c,
+                        "const __int128 emi_c_{id}__{member} = (__int128)((({of}){name}).{member});"
+                    );
+                    continue;
+                };
+                let at = format!("(({of} *)0)->{member}");
+                let _ = writeln!(
+                    c,
+                    "const __int128 emi_n_{id}__{member} = sizeof({at}) / sizeof({at}[0]);"
+                );
+                for i in 0..*len {
+                    let _ = writeln!(
+                        c,
+                        "const __int128 emi_c_{id}__{member}_{i} = \
+                         (__int128)((({of}){name}).{member}[{i}]);"
+                    );
+                }
+            }
+        }
+        if asked && k.class == Class::Pointer {
+            let _ = writeln!(
+                c,
+                "const __int128 emi_c_{id} = (__int128)(__UINTPTR_TYPE__)({name});"
+            );
+        } else if asked && k.form == Form::Value {
             // `| 0` is an error for what is no integer (a cast would cut `1.5` to 1).
             let _ = writeln!(c, "const __int128 emi_c_{id} = (__int128)(({name}) | 0);");
         } else if asked {
@@ -1570,12 +1648,47 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     let (mut vals, mut texts, mut signs) = (String::new(), String::new(), String::new());
     let (mut differs, mut layouts) = (String::new(), String::new());
     let (mut same, mut elements) = (String::new(), String::new());
+    let (mut parts, mut whole_consts) = (String::new(), String::new());
     for k in &m.consts {
         let (name, id) = (&k.name, flat(&k.name));
         match (&k.class, k.form) {
             (Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_), _) => {}
             (Class::SameBits(_), _) => {
                 let _ = writeln!(same, "        {name} = {};", int(format!("emi_c_{id}"))?);
+            }
+            (Class::Compound(_, members), _) => {
+                let mut fields = Vec::new();
+                for (member, len) in members {
+                    fields.push(format!("{}: _", written(member)));
+                    let ours = written(member);
+                    let Some(len) = len else {
+                        let v = int(format!("emi_c_{id}__{member}"))?;
+                        let _ = writeln!(parts, "        {name}.{ours} => {v};");
+                        continue;
+                    };
+                    if values.get(&format!("emi_n_{id}__{member}"))
+                        != i128::try_from(*len).ok().map(Value::Int).as_ref()
+                    {
+                        return Err(format!(
+                            "{}: `compound {name}`: the C's `{member}` has not {len} elements",
+                            m.path
+                        )
+                        .into());
+                    }
+                    let _ = writeln!(parts, "        {name}.{ours}.len() => {len};");
+                    for i in 0..*len {
+                        let v = int(format!("emi_c_{id}__{member}_{i}"))?;
+                        let _ = writeln!(parts, "        {name}.{ours}[{i}] => {v};");
+                    }
+                }
+                // Our type has no member the row leaves out.
+                let _ = writeln!(
+                    whole_consts,
+                    "    #[rustfmt::skip]\n    const _: fn(&{}) = |v| {{\n        let {} {{ {} }} = v;\n    }};",
+                    k.ty,
+                    k.ty,
+                    fields.join(", ")
+                );
             }
             (Class::Differs(_), _) => {
                 let _ = writeln!(
@@ -1674,6 +1787,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     );
     for (mac, body) in [
         ("c_value", vals),
+        ("c_member", parts),
         ("c_string", texts),
         ("c_differs", differs),
         ("c_same_bits", same),
@@ -1683,6 +1797,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
             let _ = write!(out, "    {mac}! {{\n{body}    }}\n");
         }
     }
+    out.push_str(&whole_consts);
     out.push_str(&layouts);
     if !elements.is_empty() {
         let _ = write!(out, "    c_element! {{\n{elements}    }}\n");
@@ -1795,7 +1910,12 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
         let all = bound.iter().flat_map(|m| &m.types);
         all.filter(|t| t.unchecked.is_none())
     };
-    let is = |k: &&Const| matches!(k.class, Class::C | Class::Kernel);
+    let is = |k: &&Const| {
+        matches!(
+            k.class,
+            Class::C | Class::Kernel | Class::Pointer | Class::Compound(..)
+        )
+    };
     let fields = types().flat_map(|t| &t.fields);
     let mut out = format!(
         "abi-headers: arm64: {} modules bound: {} constants and {} types ({} fields and \
@@ -1822,7 +1942,7 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
                     note(format!("unchecked: {}: {why}", k.name));
                 }
                 Class::Rust => ours.push(&k.name),
-                Class::C | Class::Kernel => {}
+                Class::C | Class::Kernel | Class::Pointer | Class::Compound(..) => {}
             }
         }
         for t in &m.types {
@@ -2741,6 +2861,64 @@ struct fix_head { u_int tag; u_int _pad; };
             format!("{HEADER}\n#ifdef _KERNEL\ntypedef struct {{ u_int a; }} fix_s;\n#endif\n");
         let check = ask("twice", &k, &header).unwrap();
         build("twice", &k, &check).unwrap();
+    }
+
+    #[test]
+    fn a_pointer_and_a_structure_constant_are_compared() {
+        let header = format!(
+            "{HEADER}\n#define FIX_NONE (void (*)(int))-1\n\
+             typedef struct {{ u_int one; u_char four[4]; }} FIX_ID;\n\
+             #define FIX_THE_ID {{ 7, {{ 1, 2, 3, 4 }} }}\n"
+        );
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixId {\n    pub one: u32,\n    pub four: [u8; 4],\n}\n\
+             pub const FIX_NONE: usize = usize::MAX;\n\
+             pub const FIX_THE_ID: FixId = FixId { one: 7, four: [1, 2, 3, 4] };\n\
+             /* </CODE> */",
+        );
+        let row = |members: &str| {
+            with(
+                &f,
+                "    rust FIX_OURS, FixOurs;\n",
+                &format!(
+                    "    rust FIX_OURS, FixOurs;\n    typedef FIX_ID = FixId;\n    \
+                     pointer FIX_NONE;\n    compound FIX_THE_ID = \"FIX_ID\" \"{members}\";\n"
+                ),
+            )
+        };
+        let good = row("one four[4]");
+        let check = ask("compound", &good, &header).unwrap();
+        build("compound", &good, &check).unwrap();
+        for (i, (from, to, says)) in [
+            (
+                "usize::MAX;",
+                "1;",
+                "the C header has FIX_NONE = 0xffffffffffffffff",
+            ),
+            ("one: 7,", "one: 8,", "the C header has FIX_THE_ID.one = 7"),
+            (
+                "[1, 2, 3, 4] };",
+                "[1, 2, 9, 4] };",
+                "the C header has FIX_THE_ID.four[2] = 3",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = build(&format!("comp{i}"), &with(&good, from, to), &check).unwrap_err();
+            assert!(said.contains(says), "{to:?}: {said}");
+        }
+        let said = ask("comp-len", &row("one four[3]"), &header).unwrap_err();
+        assert!(said.contains("the C's `four` has not 3 elements"), "{said}");
+        let part = row("one");
+        let check = ask("comp-part", &part, &header).unwrap();
+        let said = build("comp-part", &part, &check).unwrap_err();
+        assert!(
+            said.contains("pattern does not mention field `four`"),
+            "{said}"
+        );
     }
 
     #[test]

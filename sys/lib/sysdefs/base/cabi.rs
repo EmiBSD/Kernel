@@ -58,6 +58,8 @@
 //! | `rust A, B` | ours: the headers define no such name |
 //! | `unchecked A "reason"`, `unchecked struct a = A "reason"` | the C has it, but not as a value or a layout that can be compared |
 //! | `differs A "reason"` | deliberately not the header's value: asserted to differ |
+//! | `pointer A, B` | the C's is a pointer, ours that address as an integer: compared |
+//! | `compound A = "T" "m n[8]"` | the C's is the initializer of a `T`: its members are compared, all of ours |
 //! | `samebits A "reason"` | the header's bits in a type of the other sign (a flag at bit 31 of an `int`): asserted |
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
 //!
@@ -113,6 +115,14 @@ macro_rules! c_abi {
     };
     (unchecked $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $n $(:: $m)* }
+        $crate::c_abi! { $($rest)* }
+    };
+    (pointer $($n:ident $(:: $m:ident)*),+ $(,)?; $($rest:tt)*) => {
+        $($crate::c_abi! { @name $n $(:: $m)* })+
+        $crate::c_abi! { $($rest)* }
+    };
+    (compound $n:ident = $c:literal $members:literal; $($rest:tt)*) => {
+        $crate::c_abi! { @name $n }
         $crate::c_abi! { $($rest)* }
     };
     (samebits $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
