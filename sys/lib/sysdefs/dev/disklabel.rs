@@ -90,6 +90,7 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
+use crate::base::param::DEV_BSIZE;
 use crate::base::types::{Dev, major, makedev, minor};
 use crate::base::uuid::Uuid;
 
@@ -110,10 +111,6 @@ crate::c_abi! {
     unchecked FSTYPENAMES "a table of strings; a test-ref test compares it";
     unchecked FSTYPESNAMES "a table of strings; a test-ref test compares it";
 }
-
-/// `DEV_BSIZE` (`<sys/param.h>`): the size of a disk block, as the kernel's file systems
-/// define it.
-const DEV_BSIZE: usize = 512;
 
 /// `LABELSECTOR` (`<machine/disklabel.h>`): amd64's and arm64's value.
 pub const LABELSECTOR: u64 = 1;

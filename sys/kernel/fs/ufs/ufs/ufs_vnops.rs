@@ -560,7 +560,7 @@ pub fn ufs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Resul
         VCHR => crate::vm::pager::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
-    vap.va_bytes = (ip.dip_blocks() as u64) << crate::fs::bio::DEV_BSHIFT;
+    vap.va_bytes = (ip.dip_blocks() as u64) << sysdefs::base::param::DEV_BSHIFT;
     vap.va_type = vp.vtype();
     vap.va_filerev = ip.i_modrev.get();
     Ok(())

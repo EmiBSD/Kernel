@@ -156,6 +156,10 @@ use crate::time::clock::TimespecExt;
 use core::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
+use sysdefs::proc::sysctl::KERN_TIMECOUNTER_CHOICE;
+use sysdefs::proc::sysctl::KERN_TIMECOUNTER_HARDWARE;
+use sysdefs::proc::sysctl::KERN_TIMECOUNTER_TICK;
+use sysdefs::proc::sysctl::KERN_TIMECOUNTER_TIMESTEPWARNINGS;
 
 use hal::cpu::intr::IPL_CLOCK;
 use hal::ds::link::Link;
@@ -1215,15 +1219,6 @@ fn fmt_i32(v: i32, buf: &mut [u8; 12]) -> &[u8] {
 pub fn tc_count() -> usize {
     TC_LIST.iter().count()
 }
-
-/// `KERN_TIMECOUNTER_TICK`: int: number of revolutions.
-pub const KERN_TIMECOUNTER_TICK: i32 = 1;
-/// `KERN_TIMECOUNTER_TIMESTEPWARNINGS`: int: log a warning when time changes.
-pub const KERN_TIMECOUNTER_TIMESTEPWARNINGS: i32 = 2;
-/// `KERN_TIMECOUNTER_HARDWARE`: string: tick hardware used.
-pub const KERN_TIMECOUNTER_HARDWARE: i32 = 3;
-/// `KERN_TIMECOUNTER_CHOICE`: string: tick hardware used.
-pub const KERN_TIMECOUNTER_CHOICE: i32 = 4;
 
 /// `kern.timecounter` (`sysctl_tc`): a [`SysctlNode`].
 pub struct TcNode;

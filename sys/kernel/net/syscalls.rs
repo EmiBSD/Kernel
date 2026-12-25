@@ -138,6 +138,10 @@
 use crate::time::clock::TimespecExt;
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::netinet::in_::IP_PORTRANGE;
+use sysdefs::netinet::in_::IP_PORTRANGE_LOW;
+use sysdefs::netinet::in_::IPPORT_RESERVED;
+use sysdefs::netinet::in_::IPPROTO_IP;
 
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
@@ -188,14 +192,6 @@ pub const SOCKADDR_IN6_SIZE: usize = 28;
 pub const SIN_PORT_OFFSET: usize = 2;
 /// Where `sin_addr` sits in a `struct sockaddr_in`.
 pub const SIN_ADDR_OFFSET: usize = 4;
-/// `IPPORT_RESERVED`: ports below it are privileged (`<netinet/in.h>`).
-pub const IPPORT_RESERVED: u16 = 1024;
-/// `IPPROTO_IP`: the IP level of an option (`<netinet/in.h>`).
-pub const IPPROTO_IP: i32 = 0;
-/// `IP_PORTRANGE`: the range a socket's unspecified port is chosen in (`<netinet/in.h>`).
-pub const IP_PORTRANGE: i32 = 19;
-/// `IP_PORTRANGE_LOW`: the low, privileged range (`<netinet/in.h>`).
-pub const IP_PORTRANGE_LOW: i32 = 2;
 /// `offsetof(struct sockaddr, sa_data)`: the length and the family, which a name must hold.
 const SA_DATA_OFFSET: usize = 2;
 /// `sizeof(struct ypbinding)` (`__packed`): what `ypbind(8)` writes to the binding file.
@@ -1426,7 +1422,7 @@ pub fn sys_ypconnect<G: ProcGlue>(p: &Thread<G>, type_: i32) -> Result<i32, Errn
     };
     let port = [data[port_at], data[port_at + 1]];
     let hport = u16::from_be_bytes(port);
-    if hport >= IPPORT_RESERVED || hport == 20 {
+    if i32::from(hport) >= IPPORT_RESERVED || hport == 20 {
         return Err(Errno::EPERM);
     }
     // struct sockaddr_in: its length, AF_INET, the port and the address as the binding

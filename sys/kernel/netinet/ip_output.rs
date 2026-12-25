@@ -164,6 +164,7 @@
 use core::convert::Infallible;
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
+use sysdefs::netinet::ip_icmp::ICMP_CKSUM_OFFSET;
 
 use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
 use hal::mem::pod;
@@ -245,9 +246,6 @@ const IP_SUM_OFFSET: usize = core::mem::offset_of!(Ip, ip_sum);
 const TH_SUM_OFFSET: usize = core::mem::offset_of!(Tcphdr, th_sum);
 /// `offsetof(struct udphdr, uh_sum)`.
 const UH_SUM_OFFSET: usize = core::mem::offset_of!(Udphdr, uh_sum);
-/// `offsetof(struct icmp, icmp_cksum)`: after `icmp_type` and `icmp_code` (`ip_icmp.h`; the
-/// image moves with ICMP, N6.4c2).
-const ICMP_CKSUM_OFFSET: usize = 2;
 /// The size of a `struct sockaddr_in`.
 const SIN_LEN: usize = 16;
 /// The offset of `sin_addr` in a `struct sockaddr_in`.

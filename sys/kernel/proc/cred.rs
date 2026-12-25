@@ -134,6 +134,7 @@
 
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering};
+use sysdefs::base::syslimits::NGROUPS_MAX;
 
 use hal::mem::pool::{PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::sync::rwlock::Rwlocked;
@@ -141,9 +142,6 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Gid, Uid};
 
 use crate::assert::kpanic;
-
-/// `NGROUPS_MAX`: the most supplementary groups a credential holds (`<sys/syslimits.h>`).
-pub const NGROUPS_MAX: usize = 16;
 
 /// Declares a member cell of `struct ucred`: a relaxed atomic read by `get(&self)` (decision
 /// 10's reader), written by `set(&mut self)` on a value being built and by the crate's

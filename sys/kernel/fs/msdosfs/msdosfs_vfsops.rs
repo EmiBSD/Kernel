@@ -155,6 +155,8 @@
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr;
+use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::dev::dkio::DIOCCACHESYNC;
 
 use hal::cpu::intr::{IPL_BIO, splraise};
 use hal::mem::malloc::{M_WAITOK, MArc};
@@ -213,15 +215,6 @@ use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::io::MAXBSIZE;
 use sysdefs::dev::disk::DM_OPENBLCK;
-
-/// `DEV_BSIZE`: the size of a disk block, the unit of the geometry's block numbers.
-const DEV_BSIZE: u32 = 512;
-
-/// `DIOCCACHESYNC` (`<sys/dkio.h>`, `_IOW('d', 120, int)`): sync the disk's write cache,
-/// which `msdosfs_mount` asks of the device when it goes read-only (the device may not
-/// support it). A private copy until N7 brings `<sys/dkio.h>`'s constants to the kernel (or
-/// hal's ABI constants hold them), which replace it.
-const DIOCCACHESYNC: u64 = sysdefs::base::ioccom::_iow::<i32>(b'd', 120);
 
 /// The msdos file system of the glue `G`: `msdosfs_vfsops` ([`MsdosfsVfs::VFS`]). Its vnode
 /// table is the glue's `MsdosfsTables::vops` (`msdosfs_vnops.rs`).
@@ -466,7 +459,7 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
         let mut pm_fatsecs = u32::from(getushort(&b50.bpbFATsecs));
 
         // Determine the number of DEV_BSIZE blocks in a MSDOSFS sector
-        let blkpersec = u32::from(bpb.bpbBytesPerSec) / DEV_BSIZE;
+        let blkpersec = u32::from(bpb.bpbBytesPerSec) / (DEV_BSIZE as u32);
 
         if bpb.bpbBytesPerSec == 0 || sec_per_clust == 0 {
             break 'error_exit Errno::EINVAL;
@@ -506,11 +499,11 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
         let bytes_per_sec = u32::from(bpb.bpbBytesPerSec);
         if sec_per_clust == 0
             || !sec_per_clust.is_power_of_two()
-            || bytes_per_sec < DEV_BSIZE
+            || bytes_per_sec < DEV_BSIZE as u32
             || !bytes_per_sec.is_power_of_two()
             || bpb.bpbHugeSectors == 0
             || pm_fatsecs == 0
-            || sec_per_clust * blkpersec > MAXBSIZE as u32 / DEV_BSIZE
+            || sec_per_clust * blkpersec > MAXBSIZE as u32 / DEV_BSIZE as u32
         {
             break 'error_exit Errno::EINVAL;
         }
@@ -534,13 +527,13 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
             pm_rootdirblk = pm_fatblk.wrapping_add(fats_size);
             // At most 65,535 entries of 32 bytes: no wrap.
             pm_rootdirsize =
-                (u32::from(bpb.bpbRootDirEnts) * Direntry::SIZE as u32).div_ceil(DEV_BSIZE);
+                (u32::from(bpb.bpbRootDirEnts) * Direntry::SIZE as u32).div_ceil(DEV_BSIZE as u32);
             pm_firstcluster = pm_rootdirblk.wrapping_add(pm_rootdirsize);
         }
 
         let pm_nmbrofclusters = bpb.bpbHugeSectors.wrapping_sub(pm_firstcluster) / sec_per_clust;
         let mut pm_maxcluster = pm_nmbrofclusters.wrapping_add(1);
-        let pm_fatsize = pm_fatsecs.wrapping_mul(DEV_BSIZE);
+        let pm_fatsize = pm_fatsecs.wrapping_mul(DEV_BSIZE as u32);
 
         if pm_fatmask == 0 {
             if pm_maxcluster <= (CLUST_RSRVD - CLUST_FIRST) & FAT12_MASK {
@@ -581,12 +574,12 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
             pm_maxcluster = fat_max_clusters.wrapping_sub(1);
         }
 
-        let pm_fatblocksec = pm_fatblocksize / DEV_BSIZE;
+        let pm_fatblocksec = pm_fatblocksize / (DEV_BSIZE as u32);
         let pm_bnshift = DEV_BSIZE.trailing_zeros();
 
         // Compute mask and shift value for isolating cluster relative byte offsets and
         // cluster numbers from a file offset.
-        let pm_bpcluster = sec_per_clust * DEV_BSIZE;
+        let pm_bpcluster = sec_per_clust * (DEV_BSIZE as u32);
         let pm_crbomask = pm_bpcluster - 1;
         let pm_cnshift = pm_bpcluster.trailing_zeros();
 

@@ -2578,7 +2578,7 @@ pub struct BufTestVnode {
 impl BufTestVnode {
     /// A vnode over a disk of `blocks` sectors, sector `i` holding the byte `i`, leaked.
     pub fn new(blocks: usize) -> &'static BufTestVnode {
-        let bsize = 1usize << crate::fs::bio::DEV_BSHIFT;
+        let bsize = 1usize << sysdefs::base::param::DEV_BSHIFT;
         let mut disk = vec![0u8; blocks * bsize];
         for (i, s) in disk.chunks_mut(bsize).enumerate() {
             s.fill(i as u8);
@@ -2613,7 +2613,7 @@ impl crate::fs::bio::BufVnode for BufTestVnode {
 
     fn strategy(&'static self, mut bp: crate::fs::buf::BufRef) -> Result<(), Errno> {
         use crate::fs::buf::{B_ERROR, B_READ};
-        let bsize = 1usize << crate::fs::bio::DEV_BSHIFT;
+        let bsize = 1usize << sysdefs::base::param::DEV_BSHIFT;
         let blk = bp.buf().blkno();
         let off = blk as usize * bsize;
         let len = bp.buf().bcount() as usize;

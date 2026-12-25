@@ -150,15 +150,15 @@ use crate::sys::socketvar::Socket;
 use kernel::assert::kpanic;
 
 pub use kernel::net::if_::{
-    ETHER_ADDR_LEN as IF_ETHER_ADDR_LEN, IFQ_CONGESTION, NET_TASKQ, Softnet, if_addgroup,
-    if_alloc_sadl, if_attach_iqueues, if_attach_queues, if_clone_create, if_clone_destroy,
-    if_congested, if_congestion, if_counters_alloc, if_counters_free, if_creategroup,
-    if_createrdomain, if_deactivate, if_delgroup, if_detach, if_downall, if_free_sadl, if_get,
-    if_getdata, if_group_egress_build, if_isconnected, if_link_state_change, if_ref,
-    if_rxhprio_l2_check, if_rxhprio_l3_check, if_rxr_get, if_rxr_info_ioctl, if_rxr_init,
-    if_rxr_ioctl, if_rxr_livelocked, if_setlladdr, if_setrdomain, if_txhprio_l2_check,
-    if_txhprio_l3_check, if_unit, ifa_add, ifa_del, ifg_head, ifnewlladdr, ifpromisc, ifsetlro,
-    net_sn, net_tq, net_tq_barriers, softnet_count, softnet_init, softnet_percpu, unhandled_af,
+    IFQ_CONGESTION, NET_TASKQ, Softnet, if_addgroup, if_alloc_sadl, if_attach_iqueues,
+    if_attach_queues, if_clone_create, if_clone_destroy, if_congested, if_congestion,
+    if_counters_alloc, if_counters_free, if_creategroup, if_createrdomain, if_deactivate,
+    if_delgroup, if_detach, if_downall, if_free_sadl, if_get, if_getdata, if_group_egress_build,
+    if_isconnected, if_link_state_change, if_ref, if_rxhprio_l2_check, if_rxhprio_l3_check,
+    if_rxr_get, if_rxr_info_ioctl, if_rxr_init, if_rxr_ioctl, if_rxr_livelocked, if_setlladdr,
+    if_setrdomain, if_txhprio_l2_check, if_txhprio_l3_check, if_unit, ifa_add, ifa_del, ifg_head,
+    ifnewlladdr, ifpromisc, ifsetlro, net_sn, net_tq, net_tq_barriers, softnet_count, softnet_init,
+    softnet_percpu, unhandled_af,
 };
 pub use kernel::net::if_var::{counters_inc, counters_pkt};
 pub use sysdefs::net::if_::*;

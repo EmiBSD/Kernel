@@ -25,6 +25,7 @@
 //! of testfs's switch whose strategy reads and writes the image ([`disk`]).
 
 use core::cell::{Cell, RefCell};
+use sysdefs::base::param::DEV_BSIZE;
 
 use std::boxed::Box;
 use std::sync::MutexGuard;
@@ -39,7 +40,7 @@ use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_FFS, UfsArgs, VB_WAIT, 
 use super::ffs_subr::{ffs_clrblock, ffs_isblock, ffs_setblock};
 use super::ffs_vfsops::{Ffs, ffs_init, ffs_mountfs, ffs_vget};
 use super::fs::*;
-use crate::fs::bio::{DEV_BSHIFT, biodone};
+use crate::fs::bio::biodone;
 use crate::fs::buf::{B_ERROR, B_READ, BufRef};
 use crate::fs::init::{rootvnode, set_rootvnode};
 use crate::fs::mount::{
@@ -57,9 +58,6 @@ use crate::fs::ufs::ufs::testufs::TEST_DEV;
 use crate::fs::vnode::{VREG, Vnode};
 use crate::fs::vops::{Cred, VFS_ROOT, VFS_STATFS, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
-
-/// `DEV_BSIZE`.
-const DEV_BSIZE: usize = 1 << DEV_BSHIFT;
 
 /// The `int32_t` at byte `off` of `b`.
 fn i32_at(b: &[u8], off: usize) -> i32 {

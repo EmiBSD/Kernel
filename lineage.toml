@@ -5288,6 +5288,10 @@ reason = "mii(4) calls back through the MiiBus trait, implemented by RlCore, whi
 lz = "sys/dev/ic/re.rs::re_ifp"
 native = ["RlCore::ifp"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::ICMP_CKSUM_OFFSET"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::ICMP_CKSUM_OFFSET"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
@@ -22709,6 +22713,10 @@ crate = "kernel"
 lz = ["sys/ufs/ufs/dir.rs"]
 status = "redesigned"
 notes = "N5.5a1: dir.h's on-disk directory format (struct direct read and written at its offsets, bounds-checked; dirtemplate; DIRSIZ), moved unchanged in shape; DIRBLKSIZ is 1 << fs::bio's DEV_BSHIFT"
+[[module.fn]]
+lz = "sys/ufs/ufs/dir.rs::MAXNAMLEN"
+native = ["sys/lib/sysdefs/file/dirent.rs::MAXNAMLEN"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/fs/ufs/ufs/inode.rs"
@@ -29630,6 +29638,10 @@ lz = "sys/sys/proc.rs::ZERO_TIMEVAL"
 native = []
 kind = "dropped"
 reason = "an initialiser of LZ's struct proc statics: the thread's times are cells whose new() is zero"
+[[module.fn]]
+lz = "sys/sys/proc.rs::_MAXCOMLEN"
+native = ["sys/lib/sysdefs/base/syslimits.rs::_MAXCOMLEN"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/proc/fork.rs"
@@ -34077,6 +34089,10 @@ reason = "the caller takes the box out of its slot (Option::take) and its drop f
 lz = "sys/kern/uipc_mbuf.rs::mq_init"
 native = ["MbufQueue::new"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/uipc_mbuf.rs::IFQ_DEFPRIO"
+native = ["sys/lib/sysdefs/net/if_.rs::IFQ_DEFPRIO"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/mbuf2.rs"
@@ -45845,6 +45861,14 @@ kind = "split"
 lz = "sys/kern/subr_userconf.rs::user_config"
 native = ["user_config", "sys/bsd/machine/autoconf.rs::user_config"]
 kind = "split"
+[[module.fn]]
+lz = "sys/kern/subr_userconf.rs::INT_MAX"
+native = ["sys/lib/sysdefs/base/limits.rs::INT_MAX"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/subr_userconf.rs::LONG_MAX"
+native = ["sys/lib/sysdefs/base/limits.rs::LONG_MAX"]
+kind = "merged"
 
 [[extra]]
 rust = "sys/hal/sysbytes.rs"

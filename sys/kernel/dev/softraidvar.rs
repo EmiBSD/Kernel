@@ -79,6 +79,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::IPL_BIO;
 use hal::ds::owned::OwnedList;
@@ -107,9 +108,6 @@ use crate::dev::sensors::{Ksensor, Ksensordev, SensorTaskRef};
 use crate::dev::softraid;
 use crate::fs::bio::VnodeBufs;
 use crate::fs::buf::{BufRef, ByBufhead};
-
-/// `DEV_BSIZE` (`<sys/param.h>`).
-const DEV_BSIZE: usize = 512;
 
 /// The size of a chunk's metadata area, `SR_META_SIZE * DEV_BSIZE`.
 pub const SR_META_AREA: usize = SR_META_SIZE * DEV_BSIZE;

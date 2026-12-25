@@ -205,6 +205,7 @@ use hal::sync::sleep::INFSLP;
 use libkern::hash::siphash::SiphashKey;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Uid, major, makedev, minor};
+use sysdefs::file::stat;
 use sysdefs::fs::mount::{
     Fsid, MFSNAMELEN, MNAMELEN, MNT_ASYNC, MNT_FORCE, MNT_NOPERM, MNT_RDONLY, MNT_STALLED,
     MNT_WAIT, Statfs, VB_DUPOK, VB_NOWAIT, VB_WAIT, VB_WRITE,
@@ -227,7 +228,7 @@ use super::vnode::{
     REVOKEALL, SKIPSYSTEM, V_SAVE, V_SAVEMETA, VALIASED, VBAD, VBIOERROR, VBIOONFREELIST, VBLK,
     VCHR, VDIR, VEXEC, VISTTY, VN_KNOTE, VNODE_MTX, VNON, VNOVAL, VREAD, VREG, VROOT, VSYSTEM,
     VT_FUSEFS, VT_NFS, VT_NON, VWRITE, VXLOCK, VXWANT, Vattr, Vnode, VopsId, Vtagtype, Vtype,
-    WRITECLOSE, stat, vn_lock,
+    WRITECLOSE, vn_lock,
 };
 use super::vops::{
     Cred, IoBuf, VFS_SYNC, Vnops, vop_bmap, vop_bwrite, vop_close, vop_fsync, vop_getattr,

@@ -168,6 +168,8 @@ use crate::file::LockOwner;
 use core::any::TypeId;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::file::stat;
 
 use hal::ds::link::Link;
 use hal::ds::list::ListEntry;
@@ -191,7 +193,7 @@ use super::subr::{
 };
 use super::vnode::{
     LK_EXCLUSIVE, LK_RETRY, V_SAVE, VBAD, VBLK, VCHR, VCLONE, VCLONED, VDIR, VFIFO, VISTTY, VLNK,
-    VNODE_MTX, VNON, VREG, VSOCK, VXLOCK, Vattr, Vnode, stat, vn_lock,
+    VNODE_MTX, VNON, VREG, VSOCK, VXLOCK, Vattr, Vnode, vn_lock,
 };
 use super::vops::{
     Cred, IoBuf, Vnops, vop_access, vop_getattr, vop_islocked, vop_setattr, vop_unlock,
@@ -214,8 +216,6 @@ pub const SPECHSZ: usize = 64;
 
 /// `BLKDEV_IOSIZE`: I/O size for block devices (`<sys/param.h>`, `PAGE_SIZE`).
 pub(crate) const BLKDEV_IOSIZE: i32 = sysdefs::base::param::PAGE_SIZE as i32;
-/// `DEV_BSHIFT`: log2(DEV_BSIZE).
-const DEV_BSHIFT: u32 = 9;
 
 /// `btodb(x)`: bytes to device blocks.
 const fn btodb(x: i64) -> Daddr {

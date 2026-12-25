@@ -145,6 +145,7 @@
 
 use core::marker::PhantomData;
 use core::mem;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::mem::explicit_bzero;
@@ -188,9 +189,6 @@ use crate::fs::vops::{Cred, IoBuf, vop_getattr, vop_ioctl, vop_unlock};
 use crate::proc::cred::{CredRef, crdup};
 use crate::proc::{ProcGlue, Thread, suser};
 use ::crypto::cipher::blf::{BLF_MAXUTILIZED, BlfCtx};
-
-/// `DEV_BSIZE`.
-const DEV_BSIZE: usize = 512;
 
 // sc_flags
 /// `VNF_INITED`: the unit is configured over a file.

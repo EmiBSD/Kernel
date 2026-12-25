@@ -106,13 +106,13 @@ use crate::fs::isofs::udf::ecma167_udf::{
     AnchorVdp, DescTag, PriVolDesc, TAGID_ANCHOR, TAGID_PRI_VOL,
 };
 use crate::fs::isofs::udf::udf::{
-    DEV_BSIZE, M_UDFMOUNT, MAXBSIZE, UDF_MNT_FIND_VAT, UDF_MNT_USES_VAT, Umount, Unicode, VTOU,
-    VatBlock,
+    M_UDFMOUNT, MAXBSIZE, UDF_MNT_FIND_VAT, UDF_MNT_USES_VAT, Umount, Unicode, VTOU, VatBlock,
 };
 use crate::fs::isofs::udf::udf_vfsops::{udf_checktag, udf_vget};
 use crate::fs::isofs::udf::udf_vnops::{udf_readatoffset, udf_transname};
 use crate::fs::subr::vput;
 use crate::proc::ProcGlue;
+use sysdefs::base::param::DEV_BSIZE;
 
 /// The block size the spoof reads (`bsize = 2048`, the C's).
 const SPOOF_BSIZE: u32 = 2048;
@@ -432,7 +432,7 @@ mod tests {
         let mut reads = Vec::new();
         let r = udf_volume_id::<TestGlue>(&mut |blkno, buf: &mut [u8]| {
             reads.push(blkno);
-            let o = blkno as usize * DEV_BSIZE as usize;
+            let o = blkno as usize * DEV_BSIZE;
             match img.get(o..o + buf.len()) {
                 Some(b) if Some(blkno) != fail_at => {
                     buf.copy_from_slice(b);

@@ -34,6 +34,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::MutexGuard;
 use std::vec::Vec;
+use sysdefs::base::param::DEV_BSIZE;
 
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Daddr;
@@ -55,9 +56,6 @@ use crate::fs::ufs::ffs::testffs;
 use crate::fs::vnode::{LK_RWFLAGS, VT_ISOFS, Vnode};
 use crate::fs::vops::{Cred, IoBuf, Vnops, vop_strategy};
 use crate::proc::Thread;
-
-/// `DEV_BSIZE`.
-const DEV_BSIZE: usize = 512;
 
 /// The makefs image's records and blocks.
 pub mod image {

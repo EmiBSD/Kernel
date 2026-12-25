@@ -151,10 +151,11 @@ use hal::user::zeroed;
 use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
 use sysdefs::base::endian::letoh32;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::DEV_BSIZE;
 use sysdefs::base::types::{Daddr, Dev};
 
 use crate::assert::kpanic;
-use crate::fs::bio::{DEV_BSHIFT, bread, brelse, valid_len};
+use crate::fs::bio::{bread, brelse, valid_len};
 use crate::fs::buf::BufRef;
 use crate::fs::isofs::udf::ecma167_udf::{
     DescTag, ExtfileEntry, FileEntry, IcbTag, LongAd, TAGID_EXTFENTRY, Timestamp,
@@ -176,8 +177,6 @@ pub use sysdefs::base::malloc::M_UDFMOUNT;
 
 /// `MAXBSIZE` (`<sys/param.h>`).
 pub(crate) const MAXBSIZE: i32 = 64 * 1024;
-/// `DEV_BSIZE`.
-pub(crate) const DEV_BSIZE: i32 = 1 << DEV_BSHIFT;
 
 /// `UDF_HASHTBLSIZE`.
 pub const UDF_HASHTBLSIZE: i32 = 100;
@@ -643,7 +642,7 @@ pub fn rdsector<G: ProcGlue>(
     size: i32,
 ) -> (BufRef, Result<(), Errno>) {
     // `um_bshift` is the validated block size's (D-N5.8-U3); the shift wraps all the same.
-    let blkno = sector.wrapping_shl(ump.um_bshift.get() as u32) / Daddr::from(DEV_BSIZE);
+    let blkno = sector.wrapping_shl(ump.um_bshift.get() as u32) / DEV_BSIZE as Daddr;
     bread(&devvp.bufs, blkno, size)
 }
 

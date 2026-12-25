@@ -369,6 +369,7 @@ use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use sysdefs::base::syslimits::NZERO;
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
@@ -390,9 +391,9 @@ use crate::proc::fork::{Start, fork1_with};
 use crate::proc::resource::{cons_enter, cons_leave, sprod_enter, sprod_leave, tuagg_add_process};
 use crate::proc::thread::kthread_create_deferred;
 use crate::proc::{
-    _MAXCOMLEN, FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, P_CPUPEG,
-    P_INSCHED, P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER, PS_PROFIL,
-    PS_STOPPING, ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
+    FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, P_CPUPEG, P_INSCHED,
+    P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER, PS_PROFIL, PS_STOPPING,
+    ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
 };
 use crate::sig::{self, Sigctx};
 use crate::time::clock::{
@@ -406,6 +407,7 @@ use crate::time::itimer::itimer_update;
 use crate::time::prof::profclock;
 use crate::time::tc::nsecuptime;
 use crate::time::timeout::{TIMEOUT_PROC, Timeout};
+use sysdefs::base::syslimits::_MAXCOMLEN;
 
 /// `TABLESIZE`: we're only looking at 7 bits of the address; everything is aligned to 4,
 /// lots of things are aligned to greater powers of 2. Shift right by 8, i.e. drop the bottom
@@ -424,8 +426,6 @@ const PRIO_MAX: u32 = 20;
 pub const PUSER: u32 = 50;
 /// `MAXPRI` (`<sys/param.h>`): the worst priority.
 pub const MAXPRI: u32 = 127;
-/// `NZERO` (`<sys/param.h>`): the default nice.
-pub const NZERO: u32 = 20;
 /// `PZERO` (`<sys/param.h>`): no sleep with a signal below it.
 pub const PZERO: i32 = 22;
 
@@ -3338,7 +3338,7 @@ pub(crate) mod tests {
         }
         assert!(single > 0, "no interrupt came on time");
         // The tests' process has `ps_nice` 0.
-        let prio = PUSER + estcpulim(me.p_cpticks.get() / 4) - NICE_WEIGHT * NZERO;
+        let prio = PUSER + estcpulim(me.p_cpticks.get() / 4) - NICE_WEIGHT * (NZERO as u32);
         assert_eq!(u32::from(me.p_usrpri.get()), prio);
 
         me.p_estcpu.set(0);

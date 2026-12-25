@@ -153,6 +153,10 @@
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use sysdefs::base::syslimits::PIPE_BUF;
+use sysdefs::file::fcntl::FNONBLOCK;
+use sysdefs::file::fcntl::O_CLOEXEC;
+use sysdefs::file::fcntl::O_CLOFORK;
 
 use hal::cpu::intr::IPL_MPFLOOR;
 use hal::mem::kmbuf::{KmBuf, PageMemory};
@@ -215,18 +219,8 @@ const MINPIPESIZE: usize = PIPE_SIZE / 3;
 /// `LIMITBIGPIPES`: limit the number of "big" pipes.
 const LIMITBIGPIPES: u32 = 32;
 
-/// `PIPE_BUF` of `<sys/syslimits.h>`: max bytes for atomic pipe writes.
-pub const PIPE_BUF: usize = 512;
-
 /// `PRIBIO` of `<sys/param.h>`: the priority of the pipe's sleeps.
 const PRIBIO: i32 = 16;
-
-/// `O_CLOEXEC` of `<sys/fcntl.h>`: `pipe2(2)` sets `FD_CLOEXEC` on both descriptors.
-pub const O_CLOEXEC: i32 = 0x10000;
-/// `O_CLOFORK` of `<sys/fcntl.h>`: `pipe2(2)` sets `FD_CLOFORK` on both descriptors.
-pub const O_CLOFORK: i32 = 0x40000;
-/// `FNONBLOCK` (`O_NONBLOCK`) of `<sys/fcntl.h>`: both files are non-blocking.
-pub const FNONBLOCK: i32 = 0x0004;
 
 /// The C's `#ifdef DIAGNOSTIC` `if (e) panic(msg)`: under feature `diagnostic`, `panic(9)`
 /// with `msg` when `e` holds; otherwise `e` is type-checked and never evaluated.

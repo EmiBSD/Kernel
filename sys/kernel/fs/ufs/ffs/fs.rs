@@ -142,13 +142,13 @@ use sysdefs::base::types::{Daddr, Off};
 
 use crate::assert::kpanic;
 use crate::file::select::howmany;
-use crate::fs::bio::DEV_BSHIFT;
 use crate::fs::ufs::ufs::dinode::{NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{
     DinField, Inode, words_get, words_read_bytes, words_set, words_write_bytes,
 };
 use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, UfsmntHold};
 use crate::proc::ProcGlue;
+use sysdefs::base::param::DEV_BSHIFT;
 
 pub use super::ffs_tables::{AROUND, FRAGTBL, INSIDE};
 

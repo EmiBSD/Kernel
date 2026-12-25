@@ -517,7 +517,7 @@ mod tests {
     use crate::fs::vops::VFS_VGET;
     use crate::proc::cred::Ucred;
 
-    const DEV_BSIZE: usize = 512;
+    use sysdefs::base::param::DEV_BSIZE;
 
     /// The image: FFS2's with `option FFS2`, FFS1's without (ffs_mountfs refuses an FFS2
     /// super-block without it, as the C's ffs_validate does).

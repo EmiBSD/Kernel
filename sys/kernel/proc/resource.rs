@@ -168,6 +168,8 @@ use crate::time::clock::TimespecExt;
 use core::ffi::c_void;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
+use sysdefs::sig::signal::SIGKILL;
+use sysdefs::sig::signal::SIGXCPU;
 
 use hal::arch::current::vmparam::{MAXDSIZ, MAXSSIZ};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -878,10 +880,6 @@ pub const RUSAGE_THREAD: i32 = 1;
 const RUCHECK_INTERVAL: u64 = 1000;
 /// `SIGXCPU_INTERVAL`: SIGXCPU interval in seconds of process runtime.
 const SIGXCPU_INTERVAL: i64 = 5;
-/// `SIGKILL`.
-const SIGKILL: i32 = 9;
-/// `SIGXCPU`.
-const SIGXCPU: i32 = 24;
 
 /// `maxdmap`: patchable maximum data limit.
 pub static MAXDMAP: AtomicU64 = AtomicU64::new(MAXDSIZ as u64);

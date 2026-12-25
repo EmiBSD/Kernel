@@ -161,6 +161,7 @@ use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
 use hal::mem::malloc::MArc;
@@ -192,9 +193,7 @@ use super::ext2fs_inode::ext2fs_setsize;
 use super::ext2fs_subr::ext2fs_vinit;
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
-use crate::fs::bio::{
-    DEV_BSHIFT, bawrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole,
-};
+use crate::fs::bio::{bawrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
 use crate::fs::lookup::{namei, ndinit};
@@ -207,7 +206,6 @@ use crate::fs::subr::{
 };
 use crate::fs::ufs::ffs::ffs_vfsops::mname_copy;
 use crate::fs::ufs::ufs::dinode::{IFMT, IFREG, Ufsino};
-use crate::fs::ufs::ufs::dir::MAXNAMLEN;
 use crate::fs::ufs::ufs::inode::{
     Dinode, IN_ACCESS, IN_CHANGE, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, Ufid, size_counts, vtoi,
 };
@@ -224,10 +222,9 @@ use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::time::tc::gettime;
+use sysdefs::base::param::DEV_BSHIFT;
 use sysdefs::dev::disk::DM_OPENBLCK;
-
-/// `DEV_BSIZE`.
-const DEV_BSIZE: Off = 1 << DEV_BSHIFT;
+use sysdefs::file::dirent::MAXNAMLEN;
 
 /// The second extended file system of the glue `G`: `ext2fs_vfsops` ([`Ext2fsVfs::VFS`]). Its
 /// vnode tables are the glue's `UfsTables::ext2fs_vops` and `ext2fs_specvops`
@@ -687,7 +684,7 @@ pub fn ext2fs_reload<G: ProcGlue>(
     }
 
     // Step 2: re-read superblock from disk.
-    let (t, error) = bread_whole(&devvp.bufs, SBOFF / DEV_BSIZE, SBSIZE as i32);
+    let (t, error) = bread_whole(&devvp.bufs, SBOFF / (DEV_BSIZE as Daddr), SBSIZE as i32);
     if let Err(e) = error {
         brelse(t);
         return Err(e);
@@ -753,7 +750,7 @@ pub fn ext2fs_mountfs<G: ProcGlue>(
 
     let error: Errno = 'out: {
         // Read the superblock from disk.
-        let (t, error) = bread_whole(&devvp.bufs, SBOFF / DEV_BSIZE, SBSIZE as i32);
+        let (t, error) = bread_whole(&devvp.bufs, SBOFF / (DEV_BSIZE as Daddr), SBSIZE as i32);
         let t = bp.insert(t);
         if let Err(e) = error {
             break 'out e;
@@ -2382,7 +2379,7 @@ mod tests {
         }
         // The descriptors cannot be read: the old ones stay, with the old super block.
         set_disk(with_sb(&|s| s.e2fs_fbcount = 1));
-        fail_block(Some((GDT * B) as Daddr / DEV_BSIZE));
+        fail_block(Some((GDT * B) as Daddr / (DEV_BSIZE as Daddr)));
         assert_eq!(reload(), Err(Errno::EIO));
         fail_block(None);
         whole();

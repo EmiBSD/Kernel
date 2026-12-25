@@ -244,6 +244,10 @@ use core::sync::atomic::{
     AtomicBool, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64,
     AtomicUsize, Ordering,
 };
+use sysdefs::base::syslimits::_MAXCOMLEN;
+use sysdefs::base::syslimits::LOGIN_NAME_MAX;
+use sysdefs::sig::signal::SIGCONT;
+use sysdefs::sig::signal::SIGHUP;
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
 use hal::cpu::thread::{MachineSlot, OwnSlot};
@@ -276,21 +280,12 @@ use crate::sig::{Sigacts, SigactsRef, SigaltstackWord, SigvalWord};
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
 use crate::vm::map::{InentryCache, Vmspace, VmspaceRef};
 
-/// `_MAXCOMLEN`: the command and thread names, NUL included.
-pub const _MAXCOMLEN: usize = 24;
-/// `LOGIN_NAME_MAX`: a session's login name, NUL included.
-pub const LOGIN_NAME_MAX: usize = 32;
 /// `M_PROC`: the malloc type of the hash tables and the uid entries.
 pub use sysdefs::base::malloc::M_PROC;
 /// `MAXUSERS`: `maxusers 80` of `GENERIC` (`conf/param.c`).
 pub const MAXUSERS: i32 = 80;
 /// `NPROCESS` (`conf/param.c`): `maxprocess`' value at boot, half of `maxthread`'s.
 pub const NPROCESS: i32 = 30 + 16 * MAXUSERS;
-
-/// `SIGHUP`, sent by `orphanpg`.
-const SIGHUP: i32 = 1;
-/// `SIGCONT`, sent by `orphanpg`.
-const SIGCONT: i32 = 19;
 
 /*
  * These flags are kept in ps_flags.

@@ -94,6 +94,8 @@
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::mem::pod;
@@ -128,10 +130,6 @@ use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{VBLK, VCHR};
 use crate::fs::vops::IoBuf;
 use crate::proc::{ProcGlue, Thread};
-
-/// `DEV_BSIZE`, `DEV_BSHIFT`.
-const DEV_BSIZE: usize = 512;
-const DEV_BSHIFT: u32 = 9;
 
 /// The image's bytes in a word.
 const WORD: usize = size_of::<AtomicU64>();

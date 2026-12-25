@@ -130,12 +130,12 @@ use sysdefs::base::types::{Daddr, Off};
 use super::ext2fs_bswap::{e2fs_cg_bswap, e2fs_sb_bswap};
 use super::ext2fs_dinode::EXT2_REV0_DINODE_SIZE;
 use crate::assert::kpanic;
-use crate::fs::bio::DEV_BSHIFT;
 use crate::fs::ufs::ufs::dinode::Ufsino;
 use crate::fs::ufs::ufs::inode::{
     DinField, I8Word, I32Word, I64Word, words_get, words_read_bytes, words_set, words_write_bytes,
 };
 use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, UfsmntHold};
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `BBSIZE`: the boot block's size.
 pub const BBSIZE: usize = 1024;

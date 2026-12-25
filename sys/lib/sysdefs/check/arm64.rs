@@ -461,6 +461,8 @@ const _: () = {
         PAGE_SIZE = 4096;
         PAGE_MASK = 4095;
         _DEV_BSHIFT = 9;
+        DEV_BSHIFT = 9;
+        DEV_BSIZE = 512;
     }
 };
 

@@ -190,7 +190,6 @@ use crate::fs::namei::{
 use crate::fs::spec::devsw;
 use crate::fs::subr::{cdevvp, vput, vref, vrele};
 use crate::fs::unveil::unveil_destroy;
-use crate::fs::vnode::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
 use crate::fs::vnode::{GETCWD_CHECK_ACCESS, VEXEC, VREG, VSGID, VSUID, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_rdwr};
 use crate::fs::vops::{Cred, vop_access, vop_getattr, vop_open, vop_unlock};
@@ -219,6 +218,7 @@ use crate::vm::map::{
 };
 use crate::vm::object::ObjRef;
 use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
+use sysdefs::file::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
 
 /// `M_EXEC` (`<sys/malloc.h>`): argument lists and other memory used by exec.
 pub use sysdefs::base::malloc::M_EXEC;

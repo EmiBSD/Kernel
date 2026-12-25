@@ -119,6 +119,7 @@
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
+use sysdefs::vm::swap::NETDEV;
 
 use hal::cpu::intr::{IPL_BIO, splraise};
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
@@ -368,9 +369,6 @@ pub fn nfs_fsinfo<G: ProcGlue>(
     fsinfo_apply(nmp, &fsp);
     Ok(())
 }
-
-/// `NETDEV` (`<sys/swap.h>`): `swdevt[0]` of a swap file on NFS.
-pub const NETDEV: i32 = -2;
 
 /// `NODEV` (`<sys/param.h>`), read by the diskless boot only.
 #[cfg(feature = "nfsclient")]

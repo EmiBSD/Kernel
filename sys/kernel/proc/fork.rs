@@ -157,6 +157,8 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
+use sysdefs::sig::signal::SIGSEGV;
+use sysdefs::sig::signal::SIGTRAP;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::thread::{SchedHold, UArea};
@@ -190,10 +192,6 @@ use crate::time::clock::{self, Timespec};
 use crate::vm::map::Vmspace;
 use crate::vm::pmap::pmap_activate;
 
-/// `SIGSEGV`.
-const SIGSEGV: i32 = 11;
-/// `SIGTRAP`.
-const SIGTRAP: i32 = 5;
 /// `PWAIT` (`<sys/param.h>`).
 const PWAIT: i32 = 32;
 /// `LOG_ERR` (`<sys/syslog.h>`).
