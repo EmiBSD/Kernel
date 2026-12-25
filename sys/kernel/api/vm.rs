@@ -97,7 +97,7 @@ pub fn mmap(
             fd,
             pos,
         };
-        space(&p, |vm| crate::vm::mmap::sys_mmap(p, vm, a))
+        space(p, |vm| crate::vm::mmap::sys_mmap(p, vm, a))
     })
 }
 
@@ -120,7 +120,7 @@ pub fn mquery(
             fd,
             pos,
         };
-        space(&p, |vm| crate::vm::mmap::sys_mquery(p, vm, a))
+        space(p, |vm| crate::vm::mmap::sys_mquery(p, vm, a))
     })
 }
 
