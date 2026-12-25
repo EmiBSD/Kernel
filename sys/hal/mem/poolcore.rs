@@ -1295,10 +1295,10 @@ impl PoolCore {
     /// an argument here: one would have to stay good until the return.
     #[cold]
     #[inline(never)]
-    fn p_free(&self, gone: Retired) {
+    fn p_free(&self, Retired { page, hdr }: Retired) {
         let cfg = &self.cfg;
-        let [page, hdr] = [gone.page, gone.hdr]
-            .map(|at| NonNull::new(ptr::with_exposed_provenance_mut::<u8>(at)));
+        let [page, hdr] =
+            [page, hdr].map(|at| NonNull::new(ptr::with_exposed_provenance_mut::<u8>(at)));
         if let Some(page) = page {
             cfg.source.free(page, cfg.pgsize, cfg.inpage());
         }
