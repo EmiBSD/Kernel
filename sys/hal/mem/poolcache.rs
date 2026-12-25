@@ -44,13 +44,31 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
+/*
+ * Copyright (c) 2016 David Gwynne <dlg@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
 //! `pool(9)`'s per-CPU caches (`pool_cache_init(9)`).
 //!
 //! Upstream: sys/kern/subr_pool.c @ 3ce1f3f79392
+//! Upstream: sys/kern/subr_percpu.c @ 3ce1f3f79392
 //! LZ: sys/kern/subr_pool.rs@e8249449d905
+//! LZ: sys/kern/subr_percpu.rs@e8249449d905
 //!
 //! A pool with caches keeps, for each CPU, two lists of free items: a put pushes on the active
 //! one and a get pops from it, at the pool's interrupt level and with no lock. When the active
@@ -561,6 +579,11 @@ impl PoolCache {
             depot.first = at;
         } else {
             let last = CacheItem::read(depot.last);
+            // As every link: checked before it is sealed again, or a word written over since
+            // would come out good.
+            let was = self.depot_words(depot.last, &last, 0);
+            self.check(depot.last, 0, last.w[0], was[0]);
+            self.check(depot.last, 1, last.w[1], was[1]);
             let w = self.depot_words(depot.last, &last, at);
             CacheItem::write(depot.last, CacheItem { w, ..last });
         }
@@ -1062,6 +1085,26 @@ mod tests {
         // SAFETY: as above.
         unsafe { v_word(first, 2).write(0x4141_4141) };
         let _ = take(p, 24);
+    }
+
+    /// The last list of the depot is sealed again when another comes after it: not before what
+    /// it says is found to be its own.
+    #[test]
+    #[should_panic(expected = "test cpu free list modified: item addr 0x")]
+    fn a_link_written_over_on_the_depot_is_not_sealed_again() {
+        let p = cached(48);
+        let items = take(p, 25);
+        let (first, other) = (items[7], items[20]);
+        for &v in &items[..24] {
+            p.put(v);
+        }
+        let c = p.cache().expect("its caches");
+        // The active and the previous list are full and one is on the depot: the next put sends
+        // it a second.
+        assert_eq!(c.info().pr_nitems, 8);
+        // SAFETY: as above.
+        unsafe { v_word(first, 0).write(other.as_ptr().addr()) };
+        p.put(items[24]);
     }
 
     fn v_word(v: NonNull<u8>, n: usize) -> *mut usize {

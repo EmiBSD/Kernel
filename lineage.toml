@@ -26242,7 +26242,7 @@ reason = "witness(4)'s flags of mtx_init_flags: WITNESS is not configured and no
 [[module]]
 rust = "sys/hal/mem/poolcache.rs"
 crate = "hal"
-lz = ["sys/kern/subr_pool.rs"]
+lz = ["sys/kern/subr_pool.rs", "sys/kern/subr_percpu.rs"]
 status = "redesigned"
 notes = "N9.2: pool(9)'s per-CPU caches, with subr_percpu.rs's percpu_init for their arrays"
 
