@@ -61,6 +61,7 @@
 //! | `pointer A, B` | the C's is a pointer, ours that address as an integer: compared |
 //! | `compound A = "T" "m n[8]"` | the C's is the initializer of a `T`: its members are compared, all of ours |
 //! | `samebits A "reason"` | the header's bits in a type of the other sign (a flag at bit 31 of an `int`): asserted |
+//! | `differs sign T.f "reason"` | the member `f` is deliberately not of the C member's sign |
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
@@ -127,6 +128,11 @@ macro_rules! c_abi {
     };
     (samebits $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $n $(:: $m)* }
+        $crate::c_abi! { $($rest)* }
+    };
+    (differs sign $t:ident . $f:ident $why:literal; $($rest:tt)*) => {
+        $crate::c_abi! { @name $t }
+        const _: usize = ::core::mem::offset_of!($t, $f);
         $crate::c_abi! { $($rest)* }
     };
     (differs $aspect:ident $t:ident $why:literal; $($rest:tt)*) => {

@@ -26,6 +26,10 @@
 //! with its sign: `-1` and `~0UL` differ. Each constant and each type is an item of its own, so
 //! one build reports every difference, not the first alone.
 
+use core::sync::atomic::{
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64,
+};
+
 /// Holds constants to their headers: `NAME = value;`.
 macro_rules! c_value {
     ($($n:path = $v:literal;)*) => {
@@ -165,6 +169,88 @@ macro_rules! c_layout {
             align_of::<$t>() == $align,
             concat!("the C type of ", stringify!($t), " has alignment ", stringify!($align))
         );
+    };
+}
+
+/// Whether an integer is signed, of a field or of what it points to or is an array of; and
+/// whether the field is a pointer.
+pub(super) trait Sign {
+    const SIGNED: bool;
+    const POINTER: bool = false;
+}
+
+macro_rules! sign_is {
+    ($signed:literal: $($t:ty),*) => {
+        $(impl Sign for $t {
+            const SIGNED: bool = $signed;
+        })*
+    };
+}
+sign_is!(true: i8, i16, i32, i64, i128, isize, AtomicI8, AtomicI16, AtomicI32, AtomicI64);
+sign_is!(false: u8, u16, u32, u64, u128, usize, AtomicU8, AtomicU16, AtomicU32, AtomicU64);
+
+impl<T: Sign, const N: usize> Sign for [T; N] {
+    const SIGNED: bool = T::SIGNED;
+    const POINTER: bool = T::POINTER;
+}
+
+impl<T: Sign> Sign for *const T {
+    const SIGNED: bool = T::SIGNED;
+    const POINTER: bool = true;
+}
+
+impl<T: Sign> Sign for *mut T {
+    const SIGNED: bool = T::SIGNED;
+    const POINTER: bool = true;
+}
+
+/// Whether the field `f` projects to is a pointer, and its sign.
+#[allow(dead_code, reason = "a set of headers may have no integer member")]
+pub(super) const fn field_sign<T, F: Sign>(_f: fn(&T) -> *const F) -> (bool, bool) {
+    (F::POINTER, F::SIGNED)
+}
+
+/// Holds an integer member to the C member's sign: `Type.field: signed;`, `unsigned`, or
+/// `pointer signed` and `pointer unsigned` for a pointer to an integer, which ours holds as a
+/// pointer of that sign or as an address in an unsigned integer. `not` before it: a `differs
+/// sign Type.field` row, asserted to differ still.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_field_sign {
+    () => {};
+    ($t:ident . $f:ident : not $($kind:ident)+; $($rest:tt)*) => {
+        const _: () = assert!(
+            !c_field_sign!(@ $t $f $($kind)+),
+            concat!(
+                stringify!($t), ".", stringify!($f),
+                " has the C's sign: its `differs sign` row is stale"
+            )
+        );
+        c_field_sign! { $($rest)* }
+    };
+    ($t:ident . $f:ident : $($kind:ident)+; $($rest:tt)*) => {
+        const _: () = assert!(
+            c_field_sign!(@ $t $f $($kind)+),
+            concat!(
+                "the C member of ", stringify!($t), ".", stringify!($f), " is ",
+                stringify!($($kind)+)
+            )
+        );
+        c_field_sign! { $($rest)* }
+    };
+    (@ $t:ident $f:ident signed) => {
+        matches!(c_field_sign!(@of $t $f), (false, true))
+    };
+    (@ $t:ident $f:ident unsigned) => {
+        matches!(c_field_sign!(@of $t $f), (false, false))
+    };
+    (@ $t:ident $f:ident pointer signed) => {
+        matches!(c_field_sign!(@of $t $f), (true, true) | (false, false))
+    };
+    (@ $t:ident $f:ident pointer unsigned) => {
+        matches!(c_field_sign!(@of $t $f), (true, false) | (false, false))
+    };
+    (@of $t:ident $f:ident) => {
+        $crate::check::assert::field_sign(|v: &$t| &raw const v.$f)
     };
 }
 

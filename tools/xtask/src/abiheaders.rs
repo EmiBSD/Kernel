@@ -168,6 +168,8 @@ struct Type {
     flex: Vec<String>,
     /// The reasons of its `differs size`, `differs align` and `differs sign` rows.
     differs: BTreeMap<String, String>,
+    /// The reasons of its `differs sign T.f` rows, by field.
+    field_signs: BTreeMap<String, String>,
     /// The reason of an `unchecked` row: nothing but the C type's existence is asked.
     unchecked: Option<String>,
     /// Of a `pub type` of a type bound in the same module: that one, by our name. The two C
@@ -478,10 +480,14 @@ fn tokens(rows: &str) -> Result<Vec<Tok>> {
             } else if c.is_ascii_alphabetic() || c == '_' {
                 let mut len = ident(s).len();
                 for sep in ["::", "."] {
-                    while let Some(next) = s[len..].strip_prefix(sep)
-                        && !ident(next).is_empty()
-                    {
-                        len += sep.len() + ident(next).len();
+                    // A field named by a keyword of Rust's is `T.r#type`.
+                    while let Some(next) = s[len..].strip_prefix(sep) {
+                        let raw = next.strip_prefix("r#");
+                        let name = ident(raw.unwrap_or(next));
+                        if name.is_empty() {
+                            break;
+                        }
+                        len += sep.len() + raw.map_or(0, |_| 2) + name.len();
                     }
                 }
                 // `outer.member[]`: the type of the elements of a member that is an array.
@@ -780,8 +786,17 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         }
     }
     let mut differs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut field_signs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (t, aspect, why) in rows.type_differs {
-        differs.entry(t).or_default().insert(aspect, why);
+        match t.split_once('.') {
+            Some((t, f)) if aspect == "sign" => {
+                let of_t = field_signs.entry(t.to_string()).or_default();
+                of_t.insert(f.strip_prefix("r#").unwrap_or(f).to_string(), why);
+            }
+            _ => {
+                differs.entry(t).or_default().insert(aspect, why);
+            }
+        }
     }
     let mut m = Module {
         path: path.to_string(),
@@ -936,6 +951,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             fields,
             flex: row.flex,
             differs: differs.remove(name).unwrap_or_default(),
+            field_signs: field_signs.remove(name).unwrap_or_default(),
             unchecked: row.unchecked,
             same_as: (item.kind == ItemKind::Alias
                 && !left_alone
@@ -974,14 +990,27 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             alias: false,
             made: true,
             differs: differs.remove(&name).unwrap_or_default(),
+            field_signs: field_signs.remove(&name).unwrap_or_default(),
             unchecked: row.unchecked,
             same_as: None,
             rust: name,
         });
     }
+    for t in &m.types {
+        for f in t.field_signs.keys() {
+            let compared = |(n, b): &(String, Bound)| n == f && matches!(b, Bound::To(_));
+            if t.tag == Tag::Enum || t.unchecked.is_some() || !t.fields.iter().any(compared) {
+                errors.push(format!(
+                    "`differs sign {}.{f}`: no member of that name is compared",
+                    t.rust
+                ));
+            }
+        }
+    }
     for n in names
         .keys()
         .chain(differs.keys())
+        .chain(field_signs.keys())
         .chain(rows.renamed.keys())
     {
         errors.push(format!(
@@ -1085,6 +1114,45 @@ fn absent_type(t: &Type) -> String {
             .collect(),
         Tag::Enum => format!("enum {name} {{ emi_absent_{r} }};\n"),
     }
+}
+
+/// The integer types `sign_of` knows.
+const INTEGERS: &[&str] = &[
+    "char",
+    "signed char",
+    "unsigned char",
+    "short",
+    "unsigned short",
+    "int",
+    "unsigned int",
+    "long",
+    "unsigned long",
+    "long long",
+    "unsigned long long",
+];
+
+/// Asks the sign of the member `at`: 1 signed and 2 unsigned for an integer or an array of
+/// them, 3 and 4 for a pointer to one; 100 for anything else, which is not compared
+/// (`classify` says what it is).
+fn sign_of(name: &str, at: &str) -> String {
+    let mut arms = String::new();
+    for t in INTEGERS {
+        let sign = match *t {
+            "char" => "((char)-1 < 0 ? 1 : 2)".to_string(),
+            _ if t.starts_with("unsigned") => "2".to_string(),
+            _ => "1".to_string(),
+        };
+        for q in ["", "const ", "volatile "] {
+            let _ = write!(
+                arms,
+                "{q}{t} *: {sign}, {q}{t} (*)[]: {sign}, {q}{t} **: {sign} + 2, "
+            );
+        }
+    }
+    format!(
+        "const __int128 {name} = _Generic((__typeof__({at}) *)0, {arms}\
+         default: 100);\n"
+    )
 }
 
 /// The C file that asks the headers of `m` for what is bound: a `const` object per question.
@@ -1238,6 +1306,7 @@ fn probe(m: &Module, kernel: bool) -> String {
                     "const __int128 emi_o_{r}__{f} = __builtin_offsetof(emi_{r}, {member}), \
                      emi_z_{r}__{f} = {size};"
                 );
+                c.push_str(&sign_of(&format!("emi_y_{r}__{f}"), &at));
             }
         }
     }
@@ -1575,6 +1644,7 @@ impl Clang {
             }
             if let Some(c) = members.get(&t.rust) {
                 errors.extend(cover(t, c, &mut values));
+                classify(t, c, &mut values);
             }
         }
         if !errors.is_empty() {
@@ -1649,6 +1719,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     let (mut differs, mut layouts) = (String::new(), String::new());
     let (mut same, mut elements) = (String::new(), String::new());
     let (mut parts, mut whole_consts) = (String::new(), String::new());
+    let mut field_signs = String::new();
     for k in &m.consts {
         let (name, id) = (&k.name, flat(&k.name));
         match (&k.class, k.form) {
@@ -1772,6 +1843,25 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
                     let each = int(format!("emi_q_{r}__{f}"))?;
                     let _ = writeln!(elements, "        {r}.{} = {each};", written(f));
                 }
+                let why = t.field_signs.get(f);
+                let held = match values.get(&format!("emi_y_{r}__{f}")) {
+                    Some(Value::Int(1)) => Some("signed"),
+                    Some(Value::Int(2)) => Some("unsigned"),
+                    Some(Value::Int(3)) => Some("pointer signed"),
+                    Some(Value::Int(4)) => Some("pointer unsigned"),
+                    _ => None,
+                };
+                if why.is_some() && held.is_none() {
+                    return Err(format!(
+                        "{}: `differs sign {r}.{f}`: its sign is not compared",
+                        m.path
+                    )
+                    .into());
+                }
+                if let Some(held) = held {
+                    let not = if why.is_some() { "not " } else { "" };
+                    let _ = writeln!(field_signs, "        {r}.{}: {not}{held};", written(f));
+                }
                 let f = written(f);
                 let _ = write!(layouts, "\n        {f}: {off}, {size};");
                 empty = false;
@@ -1799,6 +1889,9 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     }
     out.push_str(&whole_consts);
     out.push_str(&layouts);
+    if !field_signs.is_empty() {
+        let _ = write!(out, "    c_field_sign! {{\n{field_signs}    }}\n");
+    }
     if !elements.is_empty() {
         let _ = write!(out, "    c_element! {{\n{elements}    }}\n");
     }
@@ -1950,6 +2043,9 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
             for (aspect, why) in &t.differs {
                 note(format!("differs: {aspect} of {r}: {why}"));
             }
+            for (f, why) in &t.field_signs {
+                note(format!("differs: sign of {r}.{f}: {why}"));
+            }
             if let Some(why) = &t.unchecked {
                 note(format!("unchecked: {r}: {why}"));
             }
@@ -1996,6 +2092,67 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
     out
 }
 
+/// Says of each member `sign_of` had no answer for (100) what clang's layout shows it to be:
+/// 101 a structure or union, 102 a pointer, 103 an array, 100 anything else.
+fn classify(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) {
+    for (f, b) in &t.fields {
+        let Bound::To(c) = b else { continue };
+        let Some(v) = values.get_mut(&format!("emi_y_{}__{f}", t.rust)) else {
+            continue;
+        };
+        if *v != Value::Int(100) {
+            continue;
+        }
+        let Some(i) = (0..members.len()).find(|i| path(members, *i) == *c) else {
+            continue;
+        };
+        let inside = |n: &Member| n.depth > members[i].depth;
+        *v = Value::Int(if members.get(i + 1).is_some_and(inside) {
+            101
+        } else if members[i].ty.contains('*') {
+            102
+        } else if members[i].ty.ends_with(']') {
+            103
+        } else {
+            100
+        });
+    }
+}
+
+/// How many members had their sign compared, and what the others are.
+fn sign_counts(answers: &[(&Module, BTreeMap<String, Value>)]) -> String {
+    let (mut compared, mut pointers, mut bits) = (0, 0, 0);
+    let (mut records, mut addresses, mut arrays, mut others) = (0, 0, 0, 0);
+    for (m, values) in answers {
+        for t in &m.types {
+            for (f, b) in &t.fields {
+                if matches!(b, Bound::Bits(_)) {
+                    bits += 1;
+                }
+                let Some(Value::Int(n)) = values.get(&format!("emi_y_{}__{f}", t.rust)) else {
+                    continue;
+                };
+                match *n {
+                    1 | 2 => compared += 1,
+                    3 | 4 => {
+                        compared += 1;
+                        pointers += 1;
+                    }
+                    101 => records += 1,
+                    102 => addresses += 1,
+                    103 => arrays += 1,
+                    _ => others += 1,
+                }
+            }
+        }
+    }
+    format!(
+        "abi-headers: signs of {compared} members compared ({pointers} of them pointers to \
+         integers); not asked: {records} structures or unions, {addresses} other pointers, \
+         {arrays} arrays of another kind, {bits} fields that hold bit-fields, {others} others\n"
+    )
+}
+
 /// The lines of `new` that are not in `old` and the reverse, the first few.
 fn difference(old: &str, new: &str) -> String {
     let (olds, news): (BTreeSet<&str>, BTreeSet<&str>) =
@@ -2036,8 +2193,9 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
         libc: reference.join("include"),
         sys: reference.join("sys"),
     };
-    let text = expectations(&ask_all(&clang, &bound)?)?;
-    print!("{}", summary(&bound, &unbound));
+    let answers = ask_all(&clang, &bound)?;
+    let text = expectations(&answers)?;
+    print!("{}{}", summary(&bound, &unbound), sign_counts(&answers));
     let path = root.join(EXPECTATIONS);
     let tracked = fs::read_to_string(&path).unwrap_or_default();
     if tracked == text {
@@ -2185,7 +2343,7 @@ enum fix_kind { fix_none, FIX_LAST = 7 };
 enum fix_side { FS_LEFT, FS_RIGHT };
 struct fix {
 	u_char vl:4, vh:4;
-	int type;
+	u_int type;
 	union { long l; void *data; } f_un;
 	struct { u_int limit; u_int seconds; } f_rate;
 };
@@ -2922,6 +3080,99 @@ struct fix_head { u_int tag; u_int _pad; };
     }
 
     #[test]
+    fn the_sign_of_an_integer_member_is_compared() {
+        let header = format!(
+            "{HEADER}\nstruct fix_sign {{ char c; signed char sc; int i; u_int u; short a[4]; \
+             int *p; const u_int *q; struct fix_rate *r; struct {{ int x; }} s; \
+             int m[2][2]; u_int set:1; int e[]; }};\nstruct fix_rate {{ u_int l; }};\n"
+        );
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixSign {\n    pub c: u8,\n    pub sc: i8,\n    \
+             pub i: i32,\n    pub u: u32,\n    pub a: [i16; 4],\n    pub p: usize,\n    \
+             pub q: *const u32,\n    pub r: usize,\n    pub s: u32,\n    \
+             pub m: [u32; 4],\n    pub flags: u8,\n    pub e: [i32; 0],\n}\n/* </CODE> */",
+        );
+        let row = |extra: &str| {
+            with(
+                &f,
+                "    rust FIX_OURS, FixOurs;\n",
+                &format!(
+                    "    rust FIX_OURS, FixOurs;\n    struct fix_sign = FixSign {{ flags: bits \
+                     \"set\", e: flex \"e\" }};\n    {extra}\n"
+                ),
+            )
+        };
+        let good = row("");
+        let check = ask("signs", &good, &header).unwrap();
+        build("signs", &good, &check).unwrap();
+        for (i, (from, to, says)) in [
+            ("pub c: u8", "pub c: i8", "FixSign.c is unsigned"),
+            ("pub sc: i8", "pub sc: u8", "FixSign.sc is signed"),
+            ("pub i: i32", "pub i: u32", "FixSign.i is signed"),
+            ("pub u: u32", "pub u: i32", "FixSign.u is unsigned"),
+            ("pub a: [i16; 4]", "pub a: [u16; 4]", "FixSign.a is signed"),
+            // An address is an unsigned integer; a pointer of ours has the target's sign.
+            (
+                "pub p: usize",
+                "pub p: isize",
+                "FixSign.p is pointer signed",
+            ),
+            (
+                "pub q: *const u32",
+                "pub q: *const i32",
+                "FixSign.q is pointer unsigned",
+            ),
+            ("pub e: [i32; 0]", "pub e: [u32; 0]", "FixSign.e is signed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = build(&format!("sign{i}"), &with(&good, from, to), &check).unwrap_err();
+            let says = format!("the C member of {says}");
+            assert!(said.contains(&says), "{to:?}: {said}");
+        }
+        // A `differs sign` row holds while the sign differs, and only of a member asked.
+        let differs = with(&row("differs sign FixSign.i \"ours\";"), "i: i32", "i: u32");
+        let check = ask("signrow", &differs, &header).unwrap();
+        build("signrow", &differs, &check).unwrap();
+        let stale = with(&differs, "i: u32", "i: i32");
+        let said = build("signstale", &stale, &check).unwrap_err();
+        assert!(said.contains("its `differs sign` row is stale"), "{said}");
+        for (name, field, says) in [
+            ("signof-record", "s", "its sign is not compared"),
+            ("signof-none", "gone", "no member of that name is compared"),
+        ] {
+            let bad = row(&format!("differs sign FixSign.{field} \"ours\";"));
+            let said = ask(name, &bad, &header).unwrap_err();
+            assert!(said.contains(says), "{name}: {said}");
+        }
+        // What is not asked is counted, by what it is.
+        let m = module(&good).unwrap();
+        let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
+        let dir = std::env::temp_dir().join(format!("emi-hdr-{}-count", std::process::id()));
+        fs::create_dir_all(dir.join("sys")).unwrap();
+        let types = "typedef unsigned int u_int; typedef unsigned char u_char;\n";
+        for (file, text) in [("types.h", types), ("param.h", types), ("fix.h", &header)] {
+            fs::write(dir.join("sys").join(file), text).unwrap();
+        }
+        let clang = Clang {
+            program: PathBuf::from(bin).join("clang"),
+            include: dir.clone(),
+            libc: dir.clone(),
+            sys: dir.clone(),
+        };
+        let answer = clang.ask(&m).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let said = sign_counts(&[(&m, answer)]);
+        assert!(
+            said.contains("2 structures or unions, 2 other pointers, 1 arrays"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn a_macros_type_with_a_field_or_variant_left_out_of_its_row_does_not_build() {
         let f = with(
             &fixture(),
@@ -3172,6 +3423,17 @@ struct fix_head { u_int tag; u_int _pad; };
         let check = ask("keyword", &f, &header).unwrap();
         assert!(check.contains("r#type: 0, 4;"), "{check}");
         build("keyword", &f, &check).unwrap();
+        // Its sign, and a `differs sign` row of it.
+        let signed = with(&f, "pub r#type: u32,", "pub r#type: i32,");
+        let said = build("keyword-sign", &signed, &check).unwrap_err();
+        assert!(said.contains("FixRate.r#type is unsigned"), "{said}");
+        let row = with(
+            &signed,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    differs sign FixRate.r#type \"ours\";\n",
+        );
+        let check = ask("keyword-row", &row, &header).unwrap();
+        build("keyword-row", &row, &check).unwrap();
     }
 
     #[test]
