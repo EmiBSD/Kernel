@@ -360,7 +360,7 @@ pub(crate) fn switch(
             new_slot.as_ptr().cast(),
             new_thread.as_ptr(),
             new_pmap.cast(),
-        )
+        );
     };
 }
 
