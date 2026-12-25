@@ -171,6 +171,8 @@ struct Module {
     headers: Vec<String>,
     /// The `libc` row: the headers refuse a program that is not libc.
     libc: bool,
+    /// The `defines` rows.
+    defines: Vec<String>,
     after: Vec<String>,
     kernel_after: Vec<String>,
     consts: Vec<Const>,
@@ -520,6 +522,8 @@ fn default_enumerator(name: &str) -> String {
 #[derive(Debug, Default)]
 struct Rows {
     libc: bool,
+    /// The `defines "X"` rows: macros a program defines to ask for more of a header.
+    defines: Vec<String>,
     after: Vec<String>,
     kernel_after: Vec<String>,
     /// The `const C = RUST` rows, by our name.
@@ -670,6 +674,7 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             rows.kernel_after.extend(texts(list)?);
         }
         ("after", [_, list @ ..]) => rows.after.extend(texts(list)?),
+        ("defines", [_, list @ ..]) => rows.defines.extend(texts(list)?),
         ("kernel", list) | ("rust", [_, list @ ..]) => {
             let class = if kernel { Class::Kernel } else { Class::Rust };
             for one in comma_list(list) {
@@ -724,6 +729,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         path: path.to_string(),
         headers: src.headers.clone(),
         libc: rows.libc,
+        defines: rows.defines,
         after: rows.after,
         kernel_after: rows.kernel_after,
         hidden: src.hidden.clone(),
@@ -970,6 +976,9 @@ fn probe(m: &Module, kernel: bool) -> String {
     // What libc defines to read a header that is its own and no program's (`<sys/timetc.h>`).
     if m.libc && !kernel {
         c.push_str("#define _LIBC\n");
+    }
+    for d in &m.defines {
+        let _ = writeln!(c, "#define {d}");
     }
     let after = if kernel && !m.kernel_after.is_empty() {
         &m.kernel_after
@@ -1684,6 +1693,9 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
         }
         if m.libc {
             note("asked with _LIBC defined, as libc reads these headers".to_string());
+        }
+        if !m.defines.is_empty() {
+            note(format!("asked with {} defined", m.defines.join(", ")));
         }
         if !ours.is_empty() {
             note(format!("ours, not the C's: {}", ours.join(", ")));
@@ -2506,6 +2518,28 @@ struct fix_head { u_int tag; u_int _pad; };
             let said = build(&format!("short{i}"), &bad, &check).unwrap_err();
             assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
         }
+    }
+
+    #[test]
+    fn what_a_header_shows_only_on_request_is_asked_with_the_request() {
+        let header = format!("{HEADER}\n#ifdef FIX_WANT\n#define FIX_EXTRA 5\n#endif\n");
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub const FIX_EXTRA: u32 = 5;\n/* </CODE> */",
+        );
+        let said = ask("nodefine", &f, &header).unwrap_err();
+        assert!(said.contains("FIX_EXTRA"), "{said}");
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    defines \"FIX_WANT\";\n",
+        );
+        let check = ask("define", &f, &header).unwrap();
+        assert!(check.contains("FIX_EXTRA = 5;"), "{check}");
+        build("define", &f, &check).unwrap();
+        let m = module(&f).unwrap();
+        assert!(summary(&[m], &[]).contains("asked with FIX_WANT defined"));
     }
 
     #[test]

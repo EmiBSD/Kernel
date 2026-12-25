@@ -43,6 +43,7 @@
 //! |---|---|
 //! | `after "sys/types.h", ...` | included before the module's headers |
 //! | `libc` | the headers are libc's own (`#error` without `_LIBC`): ask as libc does |
+//! | `defines "DKTYPENAMES"` | defined before the headers: they show some names only then |
 //! | `struct ifreq = Ifreq` | size, alignment, and every member's offset and size |
 //! | `struct pf_rule.divert = PfRuleDivert` | the same, for the anonymous type of a member |
 //! | `union pf_addr = PfAddr`, `typedef sigset_t = Sigset` | the same; an integer `type` has its sign checked too |
@@ -75,6 +76,9 @@
 macro_rules! c_abi {
     () => {};
     (libc; $($rest:tt)*) => {
+        $crate::c_abi! { $($rest)* }
+    };
+    (defines $($d:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
     (after $($h:literal),+ $(,)?; $($rest:tt)*) => {
