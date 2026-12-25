@@ -178,10 +178,6 @@ impl Cpu for Machine {
         kernel::time::clock::setstatclockrate(newhz)
     }
 
-    fn cpu_configure() {
-        arm64::autoconf::cpu_configure()
-    }
-
     fn cpu_number() -> u32 {
         include::cpu::cpu_number()
     }
@@ -428,12 +424,6 @@ impl Intr for Machine {
 
     fn splassert_check(wantipl: i32, func: &str) {
         arm64::intr::arm_splassert_check(wantipl, func)
-    }
-}
-
-impl crate::machine::autoconf::Autoconf for Machine {
-    fn diskconf() {
-        arm64::autoconf::diskconf()
     }
 }
 

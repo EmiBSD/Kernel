@@ -24,7 +24,6 @@
 //! N7.boot9 (`hal::cpu::qemu`). `bus_dma` (M7b) is the kernel's since N7.11c
 //! (`kernel::dev::arm64::bus_dma`).
 
-pub mod autoconf;
 pub mod bus_space;
 pub mod cpufunc;
 pub mod fpu;

@@ -191,7 +191,6 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 
-use crate::arch::arm64::arm64::autoconf::BOOTMAC;
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
 use crate::arch::arm64::include::cpu::{
     CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
@@ -576,8 +575,7 @@ pub fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
         if p.len() == ETHER_ADDR_LEN {
             let mut lladdr = [0u8; ETHER_ADDR_LEN];
             lladdr.copy_from_slice(p);
-            // SAFETY: the boot CPU, before autoconfiguration reads it.
-            unsafe { BOOTMAC.write(Some(lladdr)) };
+            kernel::dev::arm64::autoconf::set_bootmac(lladdr);
         }
         // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` were taken before `fdt_init`.
 

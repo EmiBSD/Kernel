@@ -42,7 +42,6 @@ use std::eprintln;
 use std::io::Write;
 
 use crate::kern::vm_bsd::VM_PSTRAT_BIGFIRST;
-use crate::machine::autoconf::Autoconf;
 use crate::machine::bus::{BusAddr, BusSize, BusSpace};
 use crate::machine::copy::UserCopy;
 use crate::machine::proc::MachineProc;
@@ -294,8 +293,6 @@ impl Cpu for Machine {
 
     fn setstatclockrate(_newhz: i32) {}
 
-    fn cpu_configure() {}
-
     fn cpu_number() -> u32 {
         0
     }
@@ -535,12 +532,6 @@ impl Intr for Machine {
     }
 
     fn splassert_check(_wantipl: i32, _func: &str) {}
-}
-
-impl Autoconf for Machine {
-    fn diskconf() {
-        // No boot device and no root on the host: the tests mount what they make.
-    }
 }
 
 /// Whether `uaddr` lies in the user memory of `hal`'s host double (`hal::arch::host::copy`),

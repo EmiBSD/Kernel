@@ -110,12 +110,12 @@ use crate::kern::uipc_socket::soinit;
 use crate::kern::vfs_init::{set_rootvnode, vfsinit};
 use crate::kern::vfs_vops::VOP_UNLOCK;
 use crate::machine::cons::consinit;
-use crate::machine::cpu::{Cpu, cpu_configure, cpu_startup, curcpu};
+use crate::machine::cpu::{Cpu, cpu_startup, curcpu};
 use crate::sys::buf::buf_daemon;
 use crate::sys::vnode::vref;
 use kernel::assert::kpanic;
 use kernel::base::prf::printf;
-use kernel::dev::arm64::autoconf::{KERN_CONFIG, ioconf};
+use kernel::dev::arm64::autoconf::{KERN_CONFIG, cpu_configure, diskconf, ioconf};
 use kernel::dev::autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use kernel::dev::device::Aux;
 use kernel::dev::disk::disk_init;
@@ -456,7 +456,7 @@ pub fn main() -> ! {
     let _ = kernel::dev::autoconf::config_rootfound(b"softraid", &Aux::Typed(&()));
 
     // Configure root/swap devices
-    crate::machine::autoconf::diskconf();
+    diskconf();
 
     // Make debug symbols available in ddb.
     let _ = unported!("db_ctf_init");

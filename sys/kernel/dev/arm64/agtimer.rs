@@ -120,9 +120,8 @@
 //!   the rate behind `agtimer_frequency` and adjusts it (`agtimer_set_clockrate`, its
 //!   `agtimer0: adjusting clock` line), as the C's does, before the first `rearm` runs on the
 //!   last node's ratio and longest delay.
-//! - The dispatch's backward-uptime check under the smokes (`set_uptime_check`, not in LZ:
-//!   `bsd`'s N4.8a copy of this driver called it from `agtimer_startclock` with `bsd`'s
-//!   feature `qemu`) is switched on by `bsd`'s `cpu_configure`, before the first clock starts.
+//! - The dispatch's backward-uptime check under the smokes (feature `qemu`; not in LZ) is
+//!   `kernel::time::clockintr`'s own: nothing here switches it on.
 //! - The `armreg.h` bits the driver writes are private constants of this module (the kernel
 //!   names no machine header; `mainbus`'s `MPIDR_AFF` is the precedent).
 //! - N7.14b (U92): `agtimer_ca` is a `Driver` on the `Fdt` bus behind the `Typed` static

@@ -174,10 +174,6 @@ pub trait Cpu {
     /// (amd64's, the host double), and `hal_bridges_register` installs `BsdClockHardware`.
     const KERNEL_CLOCK: bool = false;
 
-    /// `cpu_configure()` (`autoconf.c`): the machine-dependent part of autoconfiguration;
-    /// ends with `spl0()` and `cold = 0`.
-    fn cpu_configure();
-
     /// `cpu_number()`: the running CPU's `ci_cpuid`, 0 on the boot CPU. The index of the
     /// per-CPU arrays (`__mp_lock`'s `mpl_cpus`, `struct cpumem`).
     fn cpu_number() -> u32;
@@ -253,11 +249,6 @@ pub fn curcpu() -> &'static CpuInfo {
 pub fn curproc() -> Option<&'static Proc> {
     // SAFETY: `ci_curproc` names a thread that is on the CPU, hence alive.
     unsafe { Machine::ci_curproc(Machine::curcpu()).as_ref() }
-}
-
-/// `cpu_configure` on the selected machine.
-pub fn cpu_configure() {
-    Machine::cpu_configure()
 }
 
 /// `cpu_startup` on the selected machine.

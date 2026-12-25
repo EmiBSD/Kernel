@@ -21,7 +21,7 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`],
-//! [`proc`], [`tcb`]; [`autoconf`] is the machine's `diskconf`; [`bootinfo`]
+//! [`proc`], [`tcb`]; [`bootinfo`]
 //! is the record the boot glue hands over), all re-exported here. amd64's own contracts
 //! (`pci_machdep`, `isa_machdep`, `acpi_machdep`, `pciide_machdep` and `x86`) are frozen until
 //! N10 in `sys/frozen/machine/`, in no crate (N9.0.4): arm64's PCI, ACPI and DMA are the
@@ -31,7 +31,6 @@
 //! compile time that it implements every trait. Adding a trait method therefore means
 //! implementing it for arm64 and the host test double in the same commit.
 
-pub mod autoconf;
 pub mod bootinfo;
 pub mod bus;
 pub mod cons;
@@ -43,7 +42,6 @@ pub mod pmap;
 pub mod proc;
 pub mod tcb;
 
-pub use autoconf::*;
 pub use bootinfo::*;
 pub use bus::*;
 pub use cons::*;
@@ -64,7 +62,6 @@ pub use crate::arch::current::Machine;
 const _: () = {
     const fn assert_impl<
         M: MachineInfo
-            + Autoconf
             + MachineParam
             + VmParam
             + Cpu

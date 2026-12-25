@@ -1658,13 +1658,6 @@ native = ["AcpiFdtDriver"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/autoconf.rs"
-lz = ["sys/arch/arm64/arm64/autoconf.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/mainbus.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/arm64/bus_dma.rs", "sys/kernel/proc/exec.rs"]
-notes = "N8.9b: cpu_identify_cleanup sets exec's HWCAP and HWCAP2 itself; N7.14b: cpu_configure calls the kernel's config_rootfound(\"mainbus\", Aux::Typed(&())) directly (mainbus(4) is a Driver on the kernel's Root; the shim's null aux and mainbus0's legacy header gone); N7.11c: cpu_configure calls the kernel's bus_dma_init and bus_dma_selftest over the kernel's MAINBUS_DMA_TAG (bsd's bus_dma_init and selftest::bus_dma_check no longer on arm64's path) and registers no FdtOffer; N7.2b2b: cpu_configure switches the kernel's backward-uptime check on under feature qemu (bsd's N4.8a copy of agtimer_startclock did; not in LZ). M4/M5: cpu_configure as far as the interrupts go; M7b: cpu_configure in the C's order (splhigh, softintr_init, config_rootfound(\"mainbus\"), cold = 0, spl0; the GIC and the generic timer now attach through mainbus, attach_interrupt_controller and attach_timer are gone); unmap_startup (with codepatch_disable) and cpu_identify_cleanup reported; M7b: bus_dma_init runs (then selftest bus_dma_check on mainbus_dma_tag under feature qemu); device_register (empty, as in C) through machine::autoconf; nam2blk[]; diskconf waits for disks; cold lives in sys/systm.rs; M8: diskconf (setroot without a boot device; dumpconf reported); M10e: diskconf with NFSCLIENT: the interface whose MAC is bootmac (BOOTMAC, a StaticCell nothing fills under Limine) becomes the boot device through parsedisk; M11a: cpu_identify_cleanup runs (cpu.rs); cryptox_setup (CRYPTO with arm64_has_aes) still not called; N7.boot9: diskconf calls the kernel's dumpconf (kernel::base::boot) where LZ reported it unported; N7.2c c2: cpu_configure stores the kernel's cpu_identify_cleanup's (hwcap, hwcap2) in exec_elf's HWCAP/HWCAP2 (P85)"
-
-[[module]]
 rust = "sys/bsd/arch/arm64/arm64/bus_space.rs"
 lz = ["sys/arch/arm64/arm64/bus_space.rs"]
 status = "redesigned"
@@ -12336,12 +12329,6 @@ rust = "sys/bsd/kern/kern_sig.rs"
 lz = ["sys/kern/kern_sig.rs"]
 status = "redesigned"
 notes = "N9.9: the ten sysent[] rows gone (kernel::api::sig); N8.9c: sys_kill calls the kernel's pledge_kill; N4.5b: bsd's edge of kernel::sig and kernel::sig::sigio: the sysent rows (sys_sigaction .. sys___thrsigdivert, sys_nosys, sys_sigreturn), coredump (the file systems; N8.9d: gone, kernel::proc::coredump is the whole of it), and the LZ signatures over bsd's Proc (psignal, ptsignal, trapsignal, userret, sigabort pin the thread; pgsigio and sigio_setown/getown over kernel::sig::sigio), 0 unsafe (LZ 17), forbid on its mod line; N4.8b: native_sigreturn, KernelApi::sigreturn's entry through the prologue and the sysent row, whose arm64 body is the kernel's"
-
-[[module]]
-rust = "sys/bsd/kern/kern_softintr.rs"
-lz = ["sys/kern/kern_softintr.rs"]
-status = "redesigned"
-notes = "N4.5c: bsd's names over hal::cpu::softintr (softintr_init checks the queues, softintr_dispatch, softintr_establish, softintr_disestablish with its sched_barrier between hal's two steps, softintr_schedule); 0 unsafe (LZ 10), forbid on its mod line"
 
 [[module]]
 rust = "sys/bsd/kern/kern_synch.rs"
@@ -26471,6 +26458,26 @@ kind = "merged"
 lz = "sys/kern/kern_softintr.rs::softintr_dispatch"
 native = ["dispatch"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_softintr.rs::softintr_init"
+native = ["init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_softintr.rs::softintr_establish"
+native = ["establish", "establish_shared"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_softintr.rs::softintr_disestablish"
+native = ["SoftHandle::disestablish", "SoftHandle::release"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_softintr.rs::softintr_schedule"
+native = ["SoftHandle::schedule"]
+kind = "moved"
 
 [[module]]
 rust = "sys/hal/panic.rs"
@@ -40604,7 +40611,7 @@ rust = "sys/kernel/dev/arm64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/autoconf.rs"]
 status = "redesigned"
-notes = "N9.1: what arm64 gives autoconfiguration: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, which the C leaves empty on this machine); cpu_configure and diskconf are still bsd's, in the file of the same name"
+notes = "N9.1: what arm64 gives autoconfiguration: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, which the C leaves empty on this machine). N9.12: cpu_configure and diskconf, which main calls here, with the interface the machine booted from (boot_interface over set_bootmac's address); under the feature qemu cpu_configure runs bus_dma's check over MAINBUS_DMA_TAG; unmap_startup stays reported"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/autoconf.rs::device_register"
