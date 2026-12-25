@@ -161,13 +161,21 @@ impl ProcExt for Proc {
     fn vmspace(&self) -> &'static Vmspace {
         let vm = ptr::with_exposed_provenance::<Vmspace>(self.vmspace_word());
         kassert!(!vm.is_null());
-        // SAFETY: this is called on a live thread (`curproc` in a system call, a fault or a
-        // selftest), whose word is the address of the vmspace its handle holds
+        // SAFETY: this is called on a live thread (`curproc` in a system call, a fault, a
+        // selftest or the statistics clock's interrupt, which `ps_mtx`'s `IPL_HIGH` keeps out
+        // of `set_vmspace`), whose word is the address of the vmspace its handle holds
         // (`Thread::set_vmspace` stores the handle and its exposed address together, under
         // the process's `ps_mtx`): `fork1` and `main` give it its process's, `uvmspace_exec`
         // sets the exec'ing thread's before it replaces the process's (its other threads are
         // dead by then); so the vmspace lives while the thread holds the handle, until the
         // reaper's `set_vmspace(None)`, which runs on a dead thread nothing calls this on.
+        // The scheduler asks for another thread's too (`sched_proc_to_cpu_cost`, through
+        // `ProcGlue::user_vmspace`, for `sched_choosecpu` and `sched_steal_proc`), and drops
+        // the borrow under the scheduler's lock it holds: that thread is on a run queue, or
+        // asleep or stopped off every CPU, so it runs no `uvmspace_exec`, which only a thread
+        // on a CPU does for itself, and it cannot get on one without that lock; it is not dead,
+        // so the reaper has not taken it; and its last `set_vmspace` came before the switch
+        // that took it off its CPU, or before `fork1` queued it, both under the same lock.
         // The selftests that lend a thread another vmspace keep that handle until they set
         // the copy back. `'static` is the handle's lifetime, the thread's to keep.
         unsafe { &*vm }
