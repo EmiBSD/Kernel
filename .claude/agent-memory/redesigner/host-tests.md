@@ -835,3 +835,6 @@ metadata:
 - (N9.8) `Kern`'s tables are each host thread's own under `doubles`: a `bsd` test calls `testmem::procinit()`, which resets them first; `main`'s `procinit` does not.
 - (N9.9) End-to-end tests over `kernel::Kern`'s own threads live in `abi`'s test process (its dev-dependency on `kernel` with `doubles`), with `kernel::testutil::on_stack`; a crate whose tests name `Thread<Kern>` needs `#![cfg_attr(test, recursion_limit = "256")]`.
 - (N9.9) A thread that `on_stack` made and that takes SIGSEGV twice dies in `exit1` ("no ps_fd"): the handler's mask blocks the signal, as no handler returns; `p_sigmask.set(0)` between the two.
+- (N9.PRE.8) A test that makes one block free in a crafted map must not allocate before the damage is met: the allocator takes that very block and the disk is sound again (one format of two). Overwrite an existing file instead.
+- (N9.PRE.8) `DIRCHK` and `UFS_MINDIRHASHSIZE` are the process's: a crafted sweep sets them in its `Kind::mount`; `sweep` puts `DIRCHK` back at its end under the clock's lock, and the next `attach` (`ufsdirhash_init`) the other. A test that reads them takes the clock's lock.
+- (N9.PRE.8) `testfs::UBUF_LEN` is 3072: a `pread` test of more reads less than it asks.
