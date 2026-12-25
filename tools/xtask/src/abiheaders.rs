@@ -163,6 +163,9 @@ struct Type {
     differs: BTreeMap<String, String>,
     /// The reason of an `unchecked` row: nothing but the C type's existence is asked.
     unchecked: Option<String>,
+    /// Of a `pub type` of a type bound in the same module: that one, by our name. The two C
+    /// types have to be the same, and the members are the other's to compare.
+    same_as: Option<String>,
 }
 
 /// A module of `sysdefs` with a `c_abi!` block.
@@ -197,6 +200,8 @@ struct Item {
     attrs: String,
     /// The fields of a struct (and whether each is public) or the variants of an enum.
     fields: Vec<(String, bool)>,
+    /// What a `pub type` is written as, its `;` left out.
+    target: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,6 +337,7 @@ fn read_source(text: &str) -> Result<Source> {
                 kind: ItemKind::Struct,
                 attrs,
                 fields,
+                target: String::new(),
             });
         } else if let Some((name, _)) = decl(line, "pub enum ") {
             let variants = body();
@@ -345,13 +351,16 @@ fn read_source(text: &str) -> Result<Source> {
                     .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
                     .map(|l| (ident(l).to_string(), true))
                     .collect(),
+                target: String::new(),
             });
-        } else if let Some((name, _)) = decl(line, "pub type ") {
+        } else if let Some((name, rest)) = decl(line, "pub type ") {
+            let target = rest.trim_start_matches([' ', '=']).trim_end_matches(';');
             src.types.push(Item {
                 name: name.to_string(),
                 kind: ItemKind::Alias,
                 attrs,
                 fields: Vec::new(),
+                target: target.to_string(),
             });
         } else if let Some((name, "{" | " {")) =
             decl(line, "pub mod ").or_else(|| decl(line, "impl "))
@@ -800,6 +809,12 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             errors.push(format!("`{}` has two rows", old.rust));
         }
     }
+    // What an alias of ours can be held to: a type whose own row is compared.
+    let compared_types: BTreeSet<String> = type_rows
+        .values()
+        .filter(|r| r.unchecked.is_none())
+        .map(|r| r.rust.clone())
+        .collect();
     for item in &src.types {
         let name = &item.name;
         if let Some(class) = names.remove(name) {
@@ -863,6 +878,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         for f in given.keys() {
             errors.push(format!("`{name}` has no field `{f}`"));
         }
+        let left_alone = row.unchecked.is_some();
         m.types.push(Type {
             rust: name.clone(),
             tag: row.tag,
@@ -874,6 +890,10 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             flex: row.flex,
             differs: differs.remove(name).unwrap_or_default(),
             unchecked: row.unchecked,
+            same_as: (item.kind == ItemKind::Alias
+                && !left_alone
+                && compared_types.contains(&item.target))
+            .then(|| item.target.clone()),
         });
     }
     // The rows left name types the scanner did not see: the module's macros make them, and the
@@ -908,6 +928,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             made: true,
             differs: differs.remove(&name).unwrap_or_default(),
             unchecked: row.unchecked,
+            same_as: None,
             rust: name,
         });
     }
@@ -1089,6 +1110,17 @@ fn probe(m: &Module, kernel: bool) -> String {
         }
         if t.unchecked.is_some() {
             continue;
+        }
+        if let Some(other) = t
+            .same_as
+            .as_ref()
+            .and_then(|o| m.types.iter().find(|t| t.rust == *o))
+        {
+            let _ = writeln!(
+                c,
+                "const __int128 emi_k_{r} = __builtin_types_compatible_p(emi_{r}, {});",
+                c_type(other)
+            );
         }
         if t.alias && t.c != "_" {
             // 1 for a signed integer type, 2 for an unsigned one, 0 for any other.
@@ -1454,6 +1486,15 @@ impl Clang {
         }
         let mut errors = Vec::new();
         for t in &m.types {
+            if let Some(other) = &t.same_as {
+                if values.get(&format!("emi_k_{}", t.rust)) != Some(&Value::Int(1)) {
+                    errors.push(format!(
+                        "`{}` is an alias of `{other}`, and their C types are not the same",
+                        t.rust
+                    ));
+                }
+                continue;
+            }
             if let Some(c) = members.get(&t.rust) {
                 errors.extend(cover(t, c, &mut values));
             }
@@ -2660,6 +2701,46 @@ struct fix_head { u_int tag; u_int _pad; };
             let said = ask(name, &f, &header).unwrap_err();
             assert!(said.contains(says), "{name}: {said}");
         }
+    }
+
+    #[test]
+    fn an_alias_of_a_bound_type_is_held_to_the_same_c_type() {
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub type FixAlias = Fix;\n/* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    typedef fix_a = FixAlias;\n",
+        );
+        let header = format!("{HEADER}\ntypedef struct fix fix_a;\n");
+        let check = ask("alias", &f, &header).unwrap();
+        build("alias", &f, &check).unwrap();
+        let other = format!("{HEADER}\ntypedef struct fix_head fix_a;\n");
+        let said = ask("alias-other", &f, &other).unwrap_err();
+        assert!(
+            said.contains("`FixAlias` is an alias of `Fix`, and their C types are not the same"),
+            "{said}"
+        );
+        // Two `kernel` rows of one C type are asked to be absent once.
+        let k = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixSecret {\n    pub a: u32,\n}\n\
+             pub type FixHidden = FixSecret;\n/* </CODE> */",
+        );
+        let k = with(
+            &k,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    kernel typedef fix_s = FixSecret;\n    \
+             kernel typedef fix_s = FixHidden;\n",
+        );
+        let header =
+            format!("{HEADER}\n#ifdef _KERNEL\ntypedef struct {{ u_int a; }} fix_s;\n#endif\n");
+        let check = ask("twice", &k, &header).unwrap();
+        build("twice", &k, &check).unwrap();
     }
 
     #[test]
