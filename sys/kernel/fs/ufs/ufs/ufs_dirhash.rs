@@ -81,6 +81,11 @@
 //!   directory (the C allocates it first): nothing else can see the tables meanwhile, so they
 //!   are filled without `dh_mtx`; both answer -1 to an `M_NOWAIT` failure, the C before
 //!   reading the directory.
+//! - `ufsdirhash_build` also takes for corrupt, and leaves to the linear search, a directory with
+//!   an entry shorter than its name, or whose length is no multiple of four: the table has room for the entries that a sound directory of
+//!   its size may have, and the C looks for a free slot for ever in one that is full, or counts
+//!   more room in a block than it has and panics ("free mismatch"; docs/OPENBSD_BUGS.md, row
+//!   1280).
 //! - `ufsdirhash_lookup`'s unlocked `TAILQ_NEXT(dh, dh_list) != NULL` is read as "on the list
 //!   and not its last element", the last one's address kept in a word written under
 //!   `ufsdirhash_mtx` (a hint, as the C's read is).
@@ -373,7 +378,15 @@ fn build_tables<G: ProcGlue>(
         // Add this entry to the hash.
         let ep = (pos & bmask) as usize;
         let reclen = i32::from(d_reclen(data, ep));
-        if reclen == 0 || reclen > DIRBLK - (pos & (DIRBLK - 1)) {
+        let namlen = if d_ino(data, ep) != 0 {
+            d_namlen(data, ep)
+        } else {
+            0
+        };
+        if reclen < dirsiz(namlen) as i32
+            || reclen % DIRALIGN != 0
+            || reclen > DIRBLK - (pos & (DIRBLK - 1))
+        {
             // Corrupted directory.
             if let Some(b) = bp.take() {
                 brelse(b);
@@ -382,7 +395,6 @@ fn build_tables<G: ProcGlue>(
         }
         if d_ino(data, ep) != 0 {
             // Add the entry (simplified ufsdirhash_add).
-            let namlen = d_namlen(data, ep);
             let mut slot = ufsdirhash_hash(t.hlen, d_name(data, ep, usize::from(namlen)));
             while t.arrays().entry(slot) != DIRHASH_EMPTY {
                 slot = wrapincr(slot, t.hlen);
@@ -1245,6 +1257,7 @@ mod tests {
     // under MEMORY as every test that mounts an image.
 
     use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
+    use sysdefs::fs::mount::MNT_RDONLY;
 
     use crate::file::descrip::sys_close;
     use crate::fs::mount::Mount;
@@ -1254,7 +1267,7 @@ mod tests {
     };
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ffs::testffs::newfs::{FFS1_4M, FFS2_4M, Image, check};
-    use crate::fs::ufs::ffs::testffs::{attach, disk, mount_root, unmount_root};
+    use crate::fs::ufs::ffs::testffs::{attach, disk, mount_root, set_disk, unmount_root};
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vops::VFS_VGET;
     use crate::proc::Thread;
@@ -1523,6 +1536,42 @@ mod tests {
         assert_eq!(list_dir(p, "/d"), left);
         assert_eq!(ino_of(p, "/d/target"), Ok(target));
         unmount_root(p, mp);
+    }
+
+    #[test]
+    fn a_directory_of_entries_too_short_for_a_name_is_not_hashed() {
+        // docs/OPENBSD_BUGS.md, 1280: more of them than the hash has slots.
+        let ufs2 = cfg!(feature = "ffs2");
+        let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
+        let _sysctls = Sysctls::kept();
+        let mp = mount_root(p, 0);
+        create(p, "/target");
+        sys_mkdir(p, up(0, "/d"), 0o755).expect("mkdir");
+        for i in 0..60 {
+            let n = format!("/d/marker-{i:060}");
+            assert_eq!(link(p, "/target", &n), Ok(()));
+        }
+        assert!(hashed(p, mp, "/d"));
+        sys_sync(p).expect("sync");
+        unmount_root(p, mp);
+        // Each word is a file's number, and the length of the entry before it.
+        let mut d = disk();
+        for b in d.chunks_mut(DIRBLKSIZ) {
+            if b.windows(7).any(|w| w == b"marker-") {
+                for w in b.chunks_mut(4) {
+                    w.copy_from_slice(&4u32.to_ne_bytes());
+                }
+            }
+        }
+        set_disk(d);
+        // Read-write, the walk that finds the damage is an error (row 1070).
+        for (flags, e) in [(MNT_RDONLY, Errno::ENOENT), (0, Errno::EIO)] {
+            let mp = mount_root(p, flags);
+            assert_eq!(ino_of(p, "/d/nothere"), Err(e));
+            assert!(!hashed(p, mp, "/d"));
+            assert_eq!(dirhash_mem(), 0);
+            unmount_root(p, mp);
+        }
     }
 
     #[test]

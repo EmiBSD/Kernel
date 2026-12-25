@@ -2323,6 +2323,16 @@ mod tests {
         },
     };
 
+    /// [`KIND`] with every directory hashed.
+    const HASHED: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, flags| {
+            // Until the next `attach`.
+            crate::fs::ufs::ufs::ufs_dirhash::UFS_MINDIRHASHSIZE.store(512, Ordering::Relaxed);
+            mount(p, flags)
+        },
+    };
+
     /// Where a disk has the inode `ino`, and where it says that the inode's block `lbn` is, one
     /// of the 12 it names or the indirect ones after them.
     fn inode_at(d: &[u8], ufs2: bool, ino: usize, lbn: usize) -> (usize, usize) {
@@ -2341,7 +2351,7 @@ mod tests {
 
     #[test]
     fn a_directory_with_any_number_changed_is_used() {
-        // docs/OPENBSD_BUGS.md, 1070: the entries of the root and of `/dir`.
+        // docs/OPENBSD_BUGS.md, 1070 and 1280: the entries of the root and of `/dir`.
         for &params in FORMATS {
             let d = full(params);
             let root = inode_at(&d, params.ufs2, 2, 0).1;
@@ -2350,7 +2360,7 @@ mod tests {
             let mut edits = Vec::new();
             crafted::all_words(&d, "/", root..root + 224, &mut edits);
             crafted::all_words(&d, "/dir", dir..dir + 48, &mut edits);
-            for kind in [KIND, CHECKED] {
+            for kind in [KIND, CHECKED, HASHED] {
                 for flags in [MNT_FORCE, MNT_RDONLY] {
                     crafted::sweep(kind, flags, FILES, &d, &edits);
                 }
