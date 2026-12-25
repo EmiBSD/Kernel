@@ -11585,6 +11585,28 @@ kind = "dropped"
 reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
 
 [[module]]
+rust = "sys/hal/mem/kmem.rs"
+crate = "hal"
+lz = ["sys/kern/kern_malloc.rs", "sys/sys/malloc.rs"]
+status = "redesigned"
+notes = "N9.3: malloc(9) itself: bucket[], kmemstats[] and kmemusage[] inside malloc_mtx (IPL_VM), the free lists over addresses checked against kmemusage before they are read, the wait at ks_limit, the pages from MemHost's kv_intrsafe source at splvm, DIAGNOSTIC's checks over hal::mem::poison; KMEMSTATS is hal's feature kmemstats, which bsd's forwards"
+
+[[module]]
+rust = "sys/kernel/base/malloc.rs"
+crate = "kernel"
+lz = ["sys/kern/kern_malloc.rs"]
+status = "redesigned"
+notes = "N9.3: what malloc(9) needs of the kernel: kmeminit (kmem_map by uvm_km_suballoc, kmemusage's pages, memall), nkmempages (kmeminit_nkmempages) and kern.malloc (sysctl_malloc)"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KMEM_MAP"
+native = ["sys/kernel/vm/km.rs::KMEM_MAP"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::kmem_map"
+native = ["sys/kernel/vm/km.rs::kmem_map"]
+kind = "moved"
+
+[[module]]
 rust = "sys/bsd/kern/kern_malloc.rs"
 lz = ["sys/kern/kern_malloc.rs"]
 status = "adapted"
@@ -14833,7 +14855,7 @@ notes = "M_* flags and types with INITKMEMNAMES, MINBUCKET/MINALLOCSIZE/MAXALLOC
 rust = "sys/lib/sysdefs/base/malloc.rs"
 lz = ["sys/sys/malloc.rs"]
 status = "redesigned"
-notes = "N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
+notes = "N9.3: the flags, the M_* types, INITKMEMNAMES and MINALLOCSIZE too, the one copy of the tree. N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
 [[module.fn]]
 lz = "sys/sys/malloc.rs::Kmemstats::to_bytes"
 native = ["sys/bsd/sys/malloc.rs::Kmemstats::image"]

@@ -51,7 +51,7 @@ alloc = []        # enables `extern crate alloc` and the GlobalAlloc over malloc
 boot_config = ["alloc", "kernel/boot_config"] # OpenBSD `option BOOT_CONFIG` -> `boot -c`, the UKC> prompt (kernel::dev::userconf, over machine::autoconf's tables); default (both GENERICs have it)
 diagnostic = ["hal/diagnostic", "kernel/diagnostic", "crypto/diagnostic"]   # OpenBSD `option DIAGNOSTIC` -> kassert! active (and hal's, the kernel crate's and the crypto primitives')
 debug = ["kernel/debug"] # OpenBSD `option DEBUG` -> kdassert! active (and the kernel crate's)
-kmemstats = []    # OpenBSD `option KMEMSTATS`  -> malloc(9) statistics; default (GENERIC has it)
+kmemstats = ["hal/kmemstats"] # OpenBSD `option KMEMSTATS` -> malloc(9) statistics (hal's since N9.3); default (GENERIC has it)
 pool_debug = ["hal/pool_debug"] # OpenBSD `option POOL_DEBUG` -> pool_debug = 1 (hal's pool(9))
 vmmap_debug = []  # OpenBSD `option VMMAP_DEBUG` -> uvm_tree_sanity, uvm_tree_size_chk, vmspace_validate
 ffs = []          # OpenBSD `option FFS`  -> the fast file system (sys/ufs), in vfsconflist[]

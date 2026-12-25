@@ -20,6 +20,9 @@
 //! Kernel memory: allocators, typed pools, owned and mapped byte views (hal's groups, 2026-11-26).
 
 pub mod kmbuf;
+// malloc(9) itself (N9.3): the buckets and the types. Nothing calls it yet.
+#[allow(dead_code)]
+pub mod kmem;
 pub mod malloc;
 pub mod memhost;
 pub mod pool;
