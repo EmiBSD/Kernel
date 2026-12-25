@@ -98,8 +98,6 @@ pub mod time;
 pub mod timeout;
 pub mod tree;
 #[forbid(unsafe_code)]
-pub mod tty;
-#[forbid(unsafe_code)]
 pub mod ttycom;
 #[forbid(unsafe_code)]
 pub mod ttydefaults;

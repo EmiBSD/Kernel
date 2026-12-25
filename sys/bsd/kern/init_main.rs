@@ -105,7 +105,6 @@ use crate::kern::kern_synch::tsleep_nsec;
 use crate::kern::kern_task::taskq_init;
 use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::tty::tty_init;
 use crate::kern::uipc_mbuf::{mbcpuinit, mbinit};
 use crate::kern::uipc_socket::soinit;
 use crate::kern::vfs_init::{set_rootvnode, vfsinit};
@@ -202,7 +201,7 @@ pub fn main() -> ! {
         }
     }
     disk_init(); // must come before autoconfiguration
-    tty_init(); // initialise tty's
+    kernel::tty::tty_init::<BsdProcGlue>(); // initialise tty's
     cpu_startup();
     #[cfg(feature = "qemu")]
     {

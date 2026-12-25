@@ -12404,35 +12404,16 @@ native = ["rbe_rotate"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/kern/subr_xxx.rs"
-lz = ["sys/kern/subr_xxx.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/conf.rs", "sys/hal/sync/smr.rs", "sys/hal/panic.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.1: bdevsw_lookup, chrtoblk and blktochr are the kernel's (DevSwitch's, kernel::dev::disk's); M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
-
-[[module]]
 rust = "sys/bsd/kern/vm_bsd.rs"
 lz = ["sys/uvm/uvm_mmap.rs", "sys/uvm/uvm_unix.rs", "sys/uvm/uvm_glue.rs", "sys/uvm/uvm_meter.rs", "sys/uvm/uvm_init.rs", "sys/uvm/uvm_page.rs", "sys/uvm/uvm_vnode.rs", "sys/uvm/uvm_km.rs"]
 status = "redesigned"
 notes = "N9.9: the sysent[] rows gone (kernel::api::vm); N9.8a: the memory system calls borrow the running thread's space from its slot (ProcExt::with_space); N8.9b: uvmspace_exec gone, exec installs the new vmspace itself (kernel::proc::exec); N3.5 S1 wrote it dead; N3.5 S2 (the flip, sys/uvm/ deleted) made it bsd's only file of the subsystem (forbid, 0 unsafe): BsdVmProc (VmProc over curproc) and BsdVmSysctl (VmSysctl: sysctl_rdint/int/rdstruct/string, struct uvmexp as UvmexpCopy::to_ne_bytes, nkmempages, averunnable, allproc), registered by uvm_init; the fifteen sysent adapters (sysargs -> kernel::vm::mmap/unix) and their Native entries (VM_ENTRIES = KernelApi::vm, mi_syscall on the same row); uvm_init in the C's order around kernel::vm::init's two steps; uvm_purge, uvm_exit, uvm_init_limits, uvmspace_exec's install of a new vmspace, fork1's share-or-copy, the u-area with the legacy pointer, uvm_sysctl with sysctl(2)'s arguments, VmUio (a uio as UioMove for uvm_io); from sys/uvm/uvm_page.rs: the segment policy and uvm_page_physload's lines, uvm_page_init with BsdBufCacheStats, uvm_pagealloc with (obj, anon), uvm_pagealloc_multi, uvm_shutdown, paddr_is_dma_reachable, uvm_page_physdump, uvm_pmr_print; from sys/uvm/uvm_vnode.rs: impl VnodeOps for Vnode, BsdSysInfo (gone at N5.0: the pager reads kernel::time::tc and kernel::base::reboot), uvn_attach and the uvm_vnp_* wrappers; from sys/uvm/uvm_km.rs: kp_dma*, km_alloc/km_free with the legacy pointer, vm_min_kernel_address; host tests: the km wrappers, a pinsyscalls table honoured by pin_check, CTL_VM through the kernel; N5.0: BsdVmProc gone (the adapters pass the thread to kernel::vm), the three bsd calls on BsdProcGlue (pledge_protexec, textvp_wxallowed) and BsdFileGlue (vnode_ops); N5.3: textvp_wxallowed went (uvm_wxcheck reads the kernel's Process::textvp); N7.boot9: uvm_shutdown went to kernel::vm::page (over hal::sync::smr::barrier(true)), for the kernel's boot(9)"
 
 [[module]]
-rust = "sys/bsd/kern/tty.rs"
-lz = ["sys/kern/tty.rs"]
-status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq (its TtyUio is gone since N9.7: a kernel Uio is the UioMove the kernel's tty takes), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
-
-[[module]]
 rust = "sys/frozen/kern/tty_conf.rs"
 lz = ["sys/kern/tty_conf.rs"]
 status = "redesigned"
 notes = "N4.7b: struct linesw is kernel::tty::LineDiscipline; LINESW stays a table of fn's for the drivers, every row forwarding to the tty's discipline (linesw(tp)), until N7"
-
-[[module]]
-rust = "sys/bsd/kern/tty_subr.rs"
-lz = ["sys/kern/tty_subr.rs"]
-status = "redesigned"
-notes = "N4.7b: an adapter of kernel::tty::clist (0 unsafe, forbid): the free functions the drivers call, one method call each; LZ's four unsafe went with the raw ring"
 
 [[module]]
 rust = "sys/bsd/kern/uipc_mbuf.rs"
@@ -22463,9 +22444,9 @@ kind = "renamed"
 [[module]]
 rust = "sys/kernel/fs/spec.rs"
 crate = "kernel"
-lz = ["sys/sys/specdev.rs", "sys/kern/spec_vnops.rs"]
+lz = ["sys/sys/specdev.rs", "sys/kern/spec_vnops.rs", "sys/kern/subr_xxx.rs"]
 status = "redesigned"
-notes = "N9.1: the switch is data, DevSwitch<G> held by value in VfsTables (the bridge Devsw is paid), its functions inherent; N8.9b: getnulldev, the machine's /dev/null, for exec's descriptors 0 to 2; N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys; N8.8a: Devsw's required methods are the tables (nchrdev, nblkdev, cdev(maj) and bdev(maj), rows of the roles CharDevice/BlockDevice of kernel::dev::conf, chrtoblk, iskmemdev, iszerodev, chr_major), its entries (cdev_open .. bdev_psize, cdev_type, cdev_flags, bdev_type) provided methods calling the row's; cdev_kqfilter answers Result (a NULL slot EOPNOTSUPP in the row); cdev_is/bdev_is (the row's TypeId, pledge(2)'s d_open compares) and chr_major_of (the C's locate-the-major loop by type); D_DISK/D_TTY/D_CLONE re-exported from kernel::dev::conf; N8.8c: spec_close's two counts of a character device are vcount_less_ctty"
+notes = "N9.1: subr_xxx.c, whose last copy in bsd went; N9.1: the switch is data, DevSwitch<G> held by value in VfsTables (the bridge Devsw is paid), its functions inherent; N8.9b: getnulldev, the machine's /dev/null, for exec's descriptors 0 to 2; N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys; N8.8a: Devsw's required methods are the tables (nchrdev, nblkdev, cdev(maj) and bdev(maj), rows of the roles CharDevice/BlockDevice of kernel::dev::conf, chrtoblk, iskmemdev, iszerodev, chr_major), its entries (cdev_open .. bdev_psize, cdev_type, cdev_flags, bdev_type) provided methods calling the row's; cdev_kqfilter answers Result (a NULL slot EOPNOTSUPP in the row); cdev_is/bdev_is (the row's TypeId, pledge(2)'s d_open compares) and chr_major_of (the C's locate-the-major loop by type); D_DISK/D_TTY/D_CLONE re-exported from kernel::dev::conf; N8.8c: spec_close's two counts of a character device are vcount_less_ctty"
 [[module.fn]]
 lz = "sys/sys/specdev.rs::Vnodechain"
 native = ["BySpecnext"]
@@ -22495,6 +22476,50 @@ kind = "renamed"
 lz = "sys/kern/spec_vnops.rs::clone_bitmap"
 native = ["Specinfo::bitmap"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::bdevsw_lookup"
+native = ["DevSwitch::bdev"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::blktochr"
+native = ["sys/kernel/dev/disk.rs::blktochr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::assertwaitok"
+native = ["sys/hal/sync/sleep.rs::assertwaitok"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::chrtoblk"
+native = ["DevSwitch::chrtoblk"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::enodev"
+native = []
+kind = "dropped"
+reason = "a filler of the C's function tables: a role's default method answers it (kernel::dev::conf), or the row NoUnit"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::enxio"
+native = []
+kind = "dropped"
+reason = "a filler of the C's function tables: a role's default method answers it (kernel::dev::conf), or the row NoUnit"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::eopnotsupp"
+native = []
+kind = "dropped"
+reason = "a filler of the C's function tables: a role's default method answers it (kernel::dev::conf), or the row NoUnit"
+
+[[module.fn]]
+lz = "sys/kern/subr_xxx.rs::nullop"
+native = []
+kind = "dropped"
+reason = "a filler of the C's function tables: a role's default method answers it (kernel::dev::conf), or the row NoUnit"
 
 [[module]]
 rust = "sys/kernel/fs/subr.rs"
@@ -25743,12 +25768,6 @@ notes = "N4.1: the legacy timeout(9) API over kernel::time::timeout (sys/kernel/
 rust = "sys/bsd/sys/tree.rs"
 lz = ["sys/sys/tree.rs"]
 status = "redesigned"
-
-[[module]]
-rust = "sys/bsd/sys/tty.rs"
-lz = ["sys/sys/tty.rs"]
-status = "redesigned"
-notes = "N4.7b: an adapter of kernel::tty and kernel::tty::clist (0 unsafe, forbid): Tty = kernel::tty::Tty<BsdProcGlue>, Clist, the constants, Itty/Ptmget, CTL_KERN_TTY_NAMES (bsd's sysctl table), ttyhog/isctty/isbackground over the kernel's; LZ's six unsafe went with the types"
 
 [[module]]
 rust = "sys/bsd/sys/ttycom.rs"
@@ -32211,6 +32230,16 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/kern/tty_subr.rs::catq"
 native = ["Clist::catq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::getc"
+native = ["Clist::getc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::q_to_b"
+native = ["Clist::q_to_b"]
 kind = "renamed"
 
 [[module]]

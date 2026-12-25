@@ -92,6 +92,37 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*
+ * Copyright (c) 1982, 1986, 1991, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)subr_xxx.c	8.1 (Berkeley) 6/10/93
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -102,8 +133,10 @@
 //!
 //! Upstream: sys/sys/specdev.h @ 3ce1f3f79392
 //! Upstream: sys/kern/spec_vnops.c @ 3ce1f3f79392
+//! Upstream: sys/kern/subr_xxx.c @ 3ce1f3f79392
 //! LZ: sys/sys/specdev.rs@3c62ede68802
 //! LZ: sys/kern/spec_vnops.rs@3c62ede68802
+//! LZ: sys/kern/subr_xxx.rs@e8249449d905
 //!
 //! ## Deviations
 //! - Block-device reads and writes go through the buffer cache as in C; the block size
@@ -154,6 +187,10 @@
 //!   bound and the load of the row's two words, where the C loads one word at a constant
 //!   address without a check. The trait made it two indirect calls (three for a row still
 //!   `bsd`'s). No lock or spl transition is added: the C takes none around a dispatch.
+//! - `subr_xxx.c`: `bdevsw_lookup` is [`DevSwitch::bdev`] and `chrtoblk` a method beside it;
+//!   `blktochr` is `kernel::dev::disk`'s and `assertwaitok` `hal::sync::sleep`'s. The stubs
+//!   `enodev`, `enxio`, `eopnotsupp` and `nullop`, the C's fillers of function tables, are the
+//!   roles' default methods and `NoUnit`.
 //! - `speclisth` is a leaf mutex at `IPL_NONE` the C does not have (it covers the chains
 //!   with the kernel lock, D-N5.2-13); each walk that sleeps (`checkalias`, `vcount`, the
 //!   revoke of an alias) finds under it, leaves it and restarts from the head after the
