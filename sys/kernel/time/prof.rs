@@ -112,3 +112,43 @@ pub fn sys_profil<G: ProcGlue>(p: &Thread<G>, scale: u32) -> Result<(), Errno> {
     ))
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use std::boxed::Box;
+
+    use super::*;
+    use crate::proc::Process;
+
+    crate::test_file_glue!(Pf, Pg);
+    crate::test_proc_glue!(Pg, Pf);
+
+    /// `profil(2)`'s checks in the C's order: the binary first, then the scale; 0 stops
+    /// profiling and asks the CPU to reschedule; the rest is the visible gap.
+    #[test]
+    fn profil_checks_the_binary_then_the_scale() {
+        crate::testutil::install();
+        let pr: &'static Process<Pg> = Box::leak(Box::new(Process::new(1)));
+        let p: &'static Thread<Pg> = Box::leak(Box::new(Thread::new_static(pr, ())));
+        let cpu = hal::cpu::curcpu();
+        cpu.set_want_resched(0);
+
+        for scale in [0, 1, 1 << 16, (1 << 16) + 1] {
+            assert_eq!(sys_profil(p, scale), Err(Errno::EPERM), "scale {scale:#x}");
+        }
+        pr.ps_iflags.set(PSI_PROFILE);
+        for scale in [(1 << 16) + 1, u32::MAX] {
+            assert_eq!(sys_profil(p, scale), Err(Errno::EINVAL), "scale {scale:#x}");
+        }
+        for scale in [1, 1 << 16] {
+            assert_eq!(sys_profil(p, scale), Err(Errno::ENOSYS), "scale {scale:#x}");
+        }
+        assert_eq!(cpu.want_resched(), 0);
+
+        assert_eq!(sys_profil(p, 0), Ok(()));
+        assert_eq!(cpu.want_resched(), 1);
+        cpu.set_want_resched(0);
+    }
+}
+/* </TESTS> */

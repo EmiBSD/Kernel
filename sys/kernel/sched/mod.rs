@@ -3216,6 +3216,8 @@ pub(crate) mod tests {
     fn roundrobin_asks_the_thread_it_finds_twice_to_yield() {
         use crate::time::clockintr::tests::interrupt;
 
+        // No other test sets the time back between the clock's arming and its interrupt.
+        let _clock = lock(&crate::time::tc::tests::LOCK);
         let _g = setup();
         let n = VCPUS[0];
         let me = thread(36, 50);
@@ -3250,6 +3252,95 @@ pub(crate) mod tests {
         spc.clear_schedflags(SPCF_SWITCHCLEAR);
         vcpu(n).set_want_resched(0);
         hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// `schedclock` runs on every fourth tick of `statclock`, however many ticks an interrupt
+    /// that came late stands for, and not for a thread whose CPU spins.
+    #[test]
+    fn schedclock_runs_on_every_fourth_statistics_tick() {
+        use crate::time::clock::{statclock, tests::statclock_periods};
+        use crate::time::clockintr::tests::interrupt;
+
+        let _clock = lock(&crate::time::tc::tests::LOCK);
+        let _g = setup();
+        statclock_periods();
+        let n = VCPUS[0];
+        let me = thread(37, 50);
+        run_as(n, me);
+        let spc = cpu_of::<SchedGlue>(n);
+        spc.schedticks.store(0, Ordering::Relaxed);
+        let tick = || {
+            let frame = ClockFrame::default();
+            assert!(interrupt(
+                213,
+                Slot::Statclock,
+                statclock::<SchedGlue>,
+                &frame
+            ));
+            (me.p_cpticks.get(), me.p_estcpu.get())
+        };
+
+        let mut single = 0;
+        for _ in 0..40 {
+            let before = me.p_cpticks.get();
+            let (ticks, estcpu) = tick();
+            assert_eq!(estcpu, estcpulim(ticks / 4), "after {ticks} ticks");
+            single += u32::from(ticks == before + 1);
+        }
+        assert!(single > 0, "no interrupt came on time");
+        // The tests' process has `ps_nice` 0.
+        let prio = PUSER + estcpulim(me.p_cpticks.get() / 4) - NICE_WEIGHT * NZERO;
+        assert_eq!(u32::from(me.p_usrpri.get()), prio);
+
+        me.p_estcpu.set(0);
+        hal::cpu::spinning(1);
+        let spun: Vec<u32> = (0..8).map(|_| tick().1).collect();
+        hal::cpu::spinning(-1);
+        assert_eq!(spun, [0; 8]);
+        hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// A reader of a CPU's times that finds a charge half made waits for the rest of it.
+    #[test]
+    fn a_cpu_s_times_are_read_between_two_charges() {
+        use std::sync::mpsc::channel;
+
+        let spc = SchedCpu::<SchedGlue>::new(0);
+        spc.charge_state(2, 5);
+        spc.charge_state(5, 1);
+        assert_eq!(spc.cp_time(), [0, 0, 5, 0, 0, 1]);
+
+        let (done, is_done) = channel();
+        std::thread::scope(|s| {
+            let odd = sprod_enter(&spc.cp_time_lock);
+            s.spawn(|| done.send(spc.cp_time()).unwrap());
+            let early = is_done.recv_timeout(Duration::from_millis(30));
+            spc.cp_time[2].store(6, Ordering::Relaxed);
+            sprod_leave(&spc.cp_time_lock, odd);
+            assert!(early.is_err(), "read in the middle of a charge: {early:?}");
+            assert_eq!(is_done.recv(), Ok([0, 0, 6, 0, 0, 1]));
+        });
+    }
+
+    /// `hw.blockcpu`'s letters: told in the C's order, `S`, `P`, `E`, `L`; taken in any, up to
+    /// the NUL, one that is no type's refused.
+    #[test]
+    fn blockcpu_letters_keep_the_c_order() {
+        let table: [(i32, &[u8; 8]); 6] = [
+            (0, b"\0\0\0\0\0\0\0\0"),
+            (CPUTYP_SMT, b"S\0\0\0\0\0\0\0"),
+            (CPUTYP_P | CPUTYP_L, b"PL\0\0\0\0\0\0"),
+            (CPUTYP_SMT | CPUTYP_E, b"SE\0\0\0\0\0\0"),
+            (CPUTYP_P | CPUTYP_E, b"PE\0\0\0\0\0\0"),
+            (CPUTYP_SMT | CPUTYP_P | CPUTYP_E | CPUTYP_L, b"SPEL\0\0\0\0"),
+        ];
+        for (types, letters) in table {
+            assert_eq!(&blockcpu_letters(types), letters);
+            assert_eq!(blockcpu_types(letters), Ok(types));
+        }
+        assert_eq!(blockcpu_types(b"LSL\0X"), Ok(CPUTYP_SMT | CPUTYP_L));
+        assert_eq!(blockcpu_types(b"SXP\0"), Err(Errno::EINVAL));
+        assert_eq!(blockcpu_types(b"s\0"), Err(Errno::EINVAL));
     }
 
     /// A CPU joins the scheduler once.

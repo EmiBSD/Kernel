@@ -3801,6 +3801,105 @@ mod tests {
         disk_detach(&sd0);
     }
 
+    /// The CPUs' times: `kern.cp_time` averages the online CPUs, rounded down;
+    /// `kern.cp_time2` and `kern.cpustats` answer the CPU of a number, online or not, `ENOENT`
+    /// for a number that is no CPU's and `ENOTDIR` for a longer name. All are read-only.
+    #[test]
+    fn the_cpus_times_are_asked_by_number() {
+        const CPUS: [(usize, [u64; CPUSTATES], bool); 3] = [
+            (3, [10, 1, 20, 2, 30, 3], true),
+            (4, [5, 0, 9, 1, 8, 4], true),
+            (7, [1000, 1000, 1000, 1000, 1000, 1000], false),
+        ];
+        let (_pr, p) = caller(5102, 0);
+        let out = testutil::USER_BASE + 0x5e80;
+        let tables = Procs::sched();
+        for (n, times, online) in CPUS {
+            crate::sched::sched_cpu_join::<Procs>(n);
+            for (state, t) in times.into_iter().enumerate() {
+                tables.cpu(n).unwrap().charge_state(state, t);
+            }
+            if online {
+                tables.all_cpus.add(n);
+            }
+        }
+        // The answer to `name` in a buffer of 64 bytes, as `uint64_t`s.
+        let ask = |name: &[i32]| -> Result<Vec<u64>, Errno> {
+            let mut len = 64;
+            kern_sysctl(&p, name, &mut req(out, &mut len, 0, 0))?;
+            let words = get(out, len);
+            let (words, rest) = words.as_chunks::<8>();
+            assert!(rest.is_empty());
+            Ok(words.iter().map(|b| u64::from_ne_bytes(*b)).collect())
+        };
+
+        assert_eq!(ask(&[KERN_CPTIME]), Ok([7, 0, 14, 1, 19, 3].to_vec()));
+        for (n, times, online) in CPUS {
+            assert_eq!(ask(&[KERN_CPTIME2, n as i32]), Ok(times.to_vec()));
+            let mut stats = times.to_vec();
+            stats.push(u64::from(online)); // CPUSTATS_ONLINE
+            assert_eq!(ask(&[KERN_CPUSTATS, n as i32]), Ok(stats));
+        }
+        for id in [KERN_CPTIME2, KERN_CPUSTATS] {
+            for unit in [0, 5, 8, -1, i32::MAX] {
+                assert_eq!(ask(&[id, unit]), Err(Errno::ENOENT), "{id}.{unit}");
+            }
+            assert_eq!(ask(&[id, 3, 0]), Err(Errno::ENOTDIR), "{id}");
+        }
+
+        put(out, &[0; 8]);
+        for name in [&[KERN_CPTIME][..], &[KERN_CPTIME2, 3], &[KERN_CPUSTATS, 3]] {
+            let mut len = 0;
+            assert_eq!(
+                kern_sysctl(&p, name, &mut req(0, &mut len, out, 8)),
+                Err(Errno::EPERM)
+            );
+            let mut len = 47;
+            assert_eq!(
+                kern_sysctl(&p, name, &mut req(out, &mut len, 0, 0)),
+                Err(Errno::ENOMEM)
+            );
+        }
+        tables.all_cpus.del(3);
+        tables.all_cpus.del(4);
+    }
+
+    /// `hw.smt` and `hw.blockcpu` are two views of `sched_blockcpu`: the first its `S`, told
+    /// the other way round; a letter that is no type's changes nothing.
+    #[test]
+    fn hw_smt_and_hw_blockcpu_are_one_setting() {
+        setup();
+        let (out, new) = (testutil::USER_BASE + 0x5fc0, testutil::USER_BASE + 0x5fd0);
+        let read = || {
+            let mut len = 4;
+            let smt = hw_sysctl_locked::<Procs>(&[HW_SMT], &mut req(out, &mut len, 0, 0));
+            assert_eq!((smt, len), (Ok(()), 4));
+            let smt = get_int(out);
+            let mut len = 8;
+            let blocked = hw_sysctl_locked::<Procs>(&[HW_BLOCKCPU], &mut req(out, &mut len, 0, 0));
+            assert_eq!(blocked, Ok(()));
+            (smt, get(out, len))
+        };
+        let set = |id: i32, value: &[u8]| {
+            put(new, value);
+            let mut len = 0;
+            hw_sysctl_locked::<Procs>(&[id], &mut req(0, &mut len, new, value.len()))
+        };
+
+        assert_eq!(read(), (1, b"\0".to_vec()));
+        assert_eq!(set(HW_BLOCKCPU, b"EP"), Ok(()));
+        assert_eq!(read(), (1, b"PE\0".to_vec()));
+        assert_eq!(set(HW_SMT, &0i32.to_ne_bytes()), Ok(()));
+        assert_eq!(read(), (0, b"SPE\0".to_vec()));
+        assert_eq!(set(HW_SMT, &2i32.to_ne_bytes()), Err(Errno::EINVAL));
+        assert_eq!(set(HW_BLOCKCPU, b"LX"), Err(Errno::EINVAL));
+        assert_eq!(read(), (0, b"SPE\0".to_vec()));
+        assert_eq!(set(HW_SMT, &1i32.to_ne_bytes()), Ok(()));
+        assert_eq!(read(), (1, b"PE\0".to_vec()));
+        assert_eq!(set(HW_BLOCKCPU, b"\0"), Ok(()));
+        assert_eq!(read(), (1, b"\0".to_vec()));
+    }
+
     #[test]
     fn hw_nodes_without_hardware() {
         registered();
