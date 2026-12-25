@@ -168,7 +168,7 @@
 //!   (`hal::cpu::icc::iar1`, `eoir1`), and `agintc_ipi_halt` ends its interrupt itself before
 //!   the CPU halts, inside the dispatch that runs it.
 //! - `intr_send_ipi_func = agintc_send_ipi` -> the kernel's IPI slot (`intr_set_send_ipi`);
-//!   `db_enter()` and `cpu_halt()` of the IPI reasons -> `hal::cpu::trap::db_enter` and
+//!   `db_enter()` and `cpu_halt()` of the IPI reasons -> ddb's `db_ipi_enter` and
 //!   the kernel's `cpu(4)`'s `cpu_halt` (N7.2c c2; through the `CpuHooks` bridge before).
 //! - `agintc_intr_barrier`'s `sched_barrier(ih->ih_ci)` -> the CPU to wait for
 //!   (`BarrierWait::Cpu`), which the core's `intr_barrier` waits for.
@@ -201,6 +201,7 @@ use sysdefs::base::param::PAGE_SIZE;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
+use crate::ddb::machine::db_ipi_enter;
 use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::{
     ARM_IPI_DDB, ARM_IPI_HALT, ARM_IPI_NOP, BarrierWait, IST_EDGE_RISING, IST_LEVEL_HIGH, IcCookie,
@@ -2150,7 +2151,7 @@ pub fn agintc_r_wait_rwp(sc: &AgintcSoftc) {
 /// `agintc_ipi_ddb`: another CPU entered ddb.
 fn agintc_ipi_ddb() -> i32 {
     // XXX
-    hal::cpu::trap::db_enter();
+    db_ipi_enter();
     1
 }
 

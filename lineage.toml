@@ -1889,6 +1889,66 @@ lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
 notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the CPUs turns in the debugger (DbCpus), the registers as variables, the machine commands, db_enter and the IPI entry with its mark; the MDSCR single step is hal since the first commit of N9.11b"
 
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_REGS"
+native = ["sys/kernel/ddb/var.rs::DbState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_MP_MUTEX"
+native = ["DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_STATE"
+native = ["DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_ACTIVE_CPU"
+native = ["DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::DB_SWITCH_CPU"
+native = ["DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::DB_SWITCH_TO_CPU"
+native = ["DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::cpu_info"
+native = ["cpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::cpu_infos"
+native = ["cpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::db_enter_ddb"
+native = ["DbCpus::enter_ddb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::db_startcpu"
+native = ["DbCpus::startcpu"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::db_stopcpu"
+native = ["DbCpus::stopcpu"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_interface.rs::db_machine_init"
+native = ["DbCpus::new"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/ddb/arm64/trace.rs"
 crate = "kernel"
@@ -1896,17 +1956,10 @@ lz = ["sys/arch/arm64/arm64/db_trace.rs"]
 status = "redesigned"
 notes = "N9.11b: db_stack_trace_print from a frame or from the debugger registers, its reads the token checked ones"
 
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/db_interface.rs"
-lz = ["sys/arch/arm64/arm64/db_interface.rs"]
-status = "redesigned"
-notes = "N7.9b4a: DdbDebugger::console_enabled (db_console) for the kernel's wskbd_debugger. N7.9b3: DdbDebugger::resize, db_output::db_resize for the kernel's wsdisplay_cnattach. U17 and U24 (2026-11-28, the user): a stale ARM_IPI_DDB (an IPI entry, hal::cpu::trap::take_ipi_entry, that finds its CPU CI_DDB_RUNNING or ddb_state DDB_STATE_EXITING, read under ddb_mp_mutex at db_ktrap's start; db_ipi_entry_stale) is dropped. U27 (2026-11-28, the user, for the bug U24's review found): a trap nested in its own CPU's session (DDB_STATE_RUNNING, the active CPU, CI_DDB_INDDB; db_trap_nested) runs its command loop and returns to the outer one without EXITING, the exit path or the outer loop's end, a machine ddbcpu belonging to the level that asked (db_nested_exit), ddb_regs (saved and restored on the nested path only) and db_active kept for the outer level. The rules are compile-time tables, recorded deviations; before it adapted by sys/hal/cpu/curcpu.rs, sys/hal/arch/arm64/trap.rs, sys/kernel/dev/arm64/ampintc.rs. M2: db_enter; M4: ddb_regs (StaticCell), db_ktrap (no db_recover, splhigh reported, db_active is a bool, the MDSCR single-step handling kept), db_enter = brk #0xf000; M11c: db_regs[] (db_reg_var! entries; x30 is tf_lr, the C's tf_x[30] is past the array), db_machine_command_table (empty: all of arm64's are MULTIPROCESSOR), db_machine_init (MULTIPROCESSOR body); db_validate_address, db_read_bytes/db_write_bytes and db_branch_taken are not ported; M11c (MULTIPROCESSOR): ddb_mp_mutex (DbMutex), ddb_state, ddb_active_cpu, db_switch_cpu (AtomicBool), db_switch_to_cpu, db_ktrap's db_enter_ddb loop (the body the C repeats is db_ktrap_inddb), db_enter_ddb, db_startcpu, db_stopcpu, the ARM_IPI_DDB sends, the MP commands (db_cpuinfo_cmd, db_startproc_cmd, db_stopproc_cmd, db_ddbproc_cmd: cpuinfo, startcpu, stopcpu, ddbcpu first in the table) and db_machine_init's body; splhigh/splx around db_trap; a fault while a command loop runs (db_recover) prints 'Faulted in DDB' and do_el1h_sync panics (no longjmp)"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/db_trace.rs"
-lz = ["sys/arch/arm64/arm64/db_trace.rs"]
-status = "redesigned"
-notes = "U28 (2026-11-28): db_get_value reads through hal::cpu::trap::DbCallToken::peek (one hal load through ddb's per-thread checkpoint, recovered at the session's depth; its terms in sys/hal/mem/trust.rs) and a faulting word ends the trace with the C's lines in the debugger, naming the address that faulted (LZ's plain load panicked on trace 0x8); with no thread running the load is a plain one, as LZ's; the module's read has no unsafe left. M2: db_stack_trace_print from a given frame (db_stack_dump); M4: the trace from ddb_regs (tf_x[29], tf_elr); no symbols (addresses printed, no interrupt/trap markers, xtask symbolize offline); the C's double count decrement is kept; /t (tfind, switchframe), stacktrace_save_at/utrace are M5"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/db_trace.rs::db_get_value"
+native = ["sys/kernel/ddb/command.rs::db_get_value"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/fpu.rs"
@@ -1919,7 +1972,7 @@ notes = "N8.9b: fpu_drop gone with its last caller (setregs, hal::cpu::trap::set
 rust = "sys/bsd/arch/arm64/arm64/intr.rs"
 lz = ["sys/arch/arm64/arm64/intr.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/sched/mod.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/sched/mod.rs", "sys/kernel/base/prf.rs", "sys/kernel/dev/arm64/cpu.rs"]
 notes = "N7.14a: the establish half goes with its last callers (machine::fdt's legacy fdt_intr_*, include/fdt.rs, the PCI edge): raw, NativeIntrHandle, handle, alloc, new_handle, the arm_intr_establish_fdt* family, arm_intr_disestablish_fdt, arm_intr_enable/disable/route, intr_barrier, intr_set_wakeup and the re-exports of the kernel's functions; the spl half and arm_send_ipi stay (N9); N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
@@ -2092,7 +2145,7 @@ kind = "moved"
 rust = "sys/bsd/arch/arm64/arm64/mem.rs"
 lz = ["sys/arch/arm64/arm64/mem.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/command.rs"]
 notes = "mmopen, mmclose, mmrw (/dev/mem a page at a time under physlock through the direct map instead of a pmap_enter at vmmap, copied with kcopy; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; wip until uvm_kernacc; N9.7: the physical copy goes through its own hal::user::PhysKcopyToken, taken at boot"
 
 [[module]]
@@ -2301,7 +2354,7 @@ notes = "M2: struct bus_space with single-register accessors, map/unmap/subregio
 rust = "sys/bsd/arch/arm64/include/cpu.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs", "sys/lib/sysdefs/proc/machdep.rs", "sys/kernel/sched/mod.rs", "sys/hal/panic.rs"]
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs", "sys/lib/sysdefs/proc/machdep.rs", "sys/kernel/sched/mod.rs", "sys/hal/panic.rs", "sys/kernel/ddb/arm64/interface.rs"]
 notes = "N9.5: ci_schedstate, struct clockframe with the CLKF_* macros and CPU_BUSY_CYCLE gone with their last readers; M0: DAIF helpers (restore_daif, enable/disable_irq_daif[_ret], intr_enable/disable/restore); M4: struct cpu_info (the fields the exception and interrupt paths use, in C order), curcpu (tpidr_el1), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING, CPUF_*, CI_DDB_*; the topology fields, the scheduler state, CTL_MACHDEP and the cache helpers come with M4-b/M5; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = trapframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; M11a: struct cpu_info complete (topology, PSCI idle state, opp table/idx/max, cpu supply, capacity, prev_sleep/last_itime; srp hazards, xcall and ci_uvm still out); fields other CPUs touch are atomics (ci_flags, ci_want_resched, ci_opp_idx/max, ci_ddb_paused) or CiPtr (ci_next, ci_curproc, ci_curpm); ci_dev is a *const Device; CPU_IS_RUNNING true without MULTIPROCESSOR, CPU_INFO_UNIT from ci_dev with it; CPU_BUSY_CYCLE; M16d: cpu_rnd_messybits (CNTVCT_EL0 XOR its bit reversal, low 32 bits), machine::Cpu::cpu_rnd_messybits; N4.8a: ci_queue leaves cpu_info (kernel::time::clockintr::CPUS); N7.2c c2: the members only cpu.c named (ci_dev, ci_node, ci_flags, the PSCI idle state, the operating points, ci_capacity, ci_cputype, ci_flush_bp, ci_serror, ci_trampoline_vectors) are the kernel's cpu(4) record, the start's (ci_self, ci_ttbr1, ci_el1_stkend, ci_mpidr, ci_midr) hal's; CPU_IS_RUNNING reads the kernel's flags, CPU_INFO_UNIT is ci_cpuid (the device's unit); OppTable's import goes; N8.9c: CPU_ID_AA64ISAR0 and CPU_ID_AA64ISAR1 re-exported from sysdefs"
 
 [[module]]
@@ -2311,11 +2364,36 @@ lz = ["sys/arch/arm64/include/db_machdep.rs"]
 status = "redesigned"
 notes = "N9.11b: DbRegs, the registers the debugger works on, a copy of the trap frame; the trap tests and the inst_ classifiers"
 
-[[module]]
-rust = "sys/bsd/arch/arm64/include/db_machdep.rs"
-lz = ["sys/arch/arm64/include/db_machdep.rs"]
-status = "inherited"
-notes = "M4: db_regs_t, PC_REGS/SET_PC_REGS, BKPT_*, db_clear/set_single_step, IS_BREAKPOINT_TRAP/IS_WATCHPOINT_TRAP; M11c: db_expr_t (DbExpr = i64, and DbAddr = usize), the inst_* classifiers (never true, as the C's 'ALL BROKEN' macros); DB_MACHINE_COMMANDS is the machine table in db_interface.rs; DDB_STATE_NOT_RUNNING/RUNNING/EXITING; the ddb-wide contract is sys/machine/db_machdep.rs"
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DbAddr"
+native = []
+kind = "dropped"
+reason = "an alias of usize; the addresses of the kernel debugger are usize"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::pc_regs"
+native = ["DbRegs::pc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::set_pc_regs"
+native = ["DbRegs::set_pc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::bkpt_set"
+native = ["BKPT_INST"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::db_clear_single_step"
+native = ["DbRegs::clear_single_step"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::db_set_single_step"
+native = ["DbRegs::set_single_step"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/disklabel.rs"
@@ -3653,8 +3731,80 @@ rust = "sys/kernel/ddb/command.rs"
 crate = "kernel"
 lz = ["sys/ddb/db_command.rs"]
 status = "redesigned"
-notes = "N9.11b: the command tables (DbRow over the DbCommand trait, Tables<G> for those that name process code), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken"
+notes = "N9.11b: the command tables (static rows, DbRow over the DbCommand trait), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken"
 license = "Mach notice"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DbCmdFn"
+native = ["DbCommand"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DbCommand::new"
+native = ["DbRow::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_CMD_LOOP_DONE"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_RECOVER"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_ED_STYLE"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_DOT"
+native = ["sys/kernel/ddb/var.rs::DbLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_LAST_ADDR"
+native = ["sys/kernel/ddb/var.rs::DbLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_PREV"
+native = ["sys/kernel/ddb/var.rs::DbLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_NEXT"
+native = ["sys/kernel/ddb/var.rs::DbLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DB_LAST_COMMAND"
+native = ["sys/kernel/ddb/var.rs::DbState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_pr"
+native = ["sys/kernel/ddb/output.rs::db_printf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_addr_as"
+native = ["sys/hal/mem/peek.rs::Peek"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_tdb_walk"
+native = []
+kind = "dropped"
+reason = "the unsafe walk of a pool's items: show tdb and show all tdbs are the kernel's db_show_tdb, which reads the SAs of its table"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::DbFncallFn"
+native = []
+kind = "dropped"
+reason = "U28: the type db_fncall transmuted the operator's address into; the call goes through hal::cpu::trap::DbCallToken::call, which calls the address with the same ten words, so nothing casts it any more (userland sees no difference)"
 
 [[module]]
 rust = "sys/kernel/ddb/expr.rs"
@@ -3672,6 +3822,16 @@ status = "redesigned"
 notes = "N9.11b: the line editor and its history ring as values of Ddb; the line is edited in a buffer of the caller"
 license = "Mach notice"
 
+[[module.fn]]
+lz = "sys/ddb/db_input.rs::DB_HISTORY"
+native = ["sys/kernel/ddb/var.rs::DbState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_input.rs::DbLine::copy_history"
+native = ["DbHistory::copy"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/ddb/lex.rs"
 crate = "kernel"
@@ -3680,12 +3840,88 @@ status = "redesigned"
 notes = "N9.11b: the lexer as a value of Ddb"
 license = "Mach notice"
 
+[[module.fn]]
+lz = "sys/ddb/db_lex.rs::DB_LEX"
+native = ["sys/kernel/ddb/var.rs::DbState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_lex.rs::with_lex"
+native = ["sys/kernel/ddb/var.rs::Ddb::with"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_lex.rs::db_flush_line"
+native = ["DbLex::db_flush_line"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/ddb/db_lex.rs::db_read_char"
+native = ["DbLex::db_read_char"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/ddb/db_lex.rs::db_unread_char"
+native = ["DbLex::db_unread_char"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/ddb/db_lex.rs::db_test_lock"
+native = []
+kind = "dropped"
+reason = "a lock for the tests that shared the one lexer: each test has a Ddb of its own"
+
 [[module]]
 rust = "sys/kernel/ddb/output.rs"
 crate = "kernel"
 lz = ["sys/ddb/db_output.rs"]
 status = "redesigned"
 notes = "N9.11b: the output column, the pager and db_format as DbOutput, atomics of Ddb; db_printf moved here from the prf module; db_stack_dump says the C line for another CPU parallel traceback"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_OUTPUT_POSITION"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_OUTPUT_LINE"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_LAST_NON_SPACE"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_TAB_STOP_WIDTH"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_MAX_LINE_VAR"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_MAX_WIDTH_VAR"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_RADIX"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::DB_QUIT"
+native = ["DbOutput"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_output.rs::next_tab"
+native = ["DbOutput::next_tab"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/ddb/run.rs"
@@ -3695,6 +3931,71 @@ status = "redesigned"
 notes = "N9.11b: the run mode as an enum and its counts, a value of Ddb"
 license = "Mach notice"
 
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_NONE"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_ONCE"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_RETURN"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_CALLT"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_CONTINUE"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_INVISIBLE"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::STEP_COUNT"
+native = ["RunMode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::DB_INST_COUNT"
+native = ["DbRun"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::DB_RUN_MODE"
+native = ["DbRun"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::DB_SSTEP_PRINT"
+native = ["DbRun"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::DB_LOOP_COUNT"
+native = ["DbRun"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::DB_CALL_DEPTH"
+native = ["DbRun"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_run.rs::db_get_inst"
+native = ["db_stop_at_pc"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/ddb/trap.rs"
 crate = "kernel"
@@ -3703,12 +4004,37 @@ status = "redesigned"
 notes = "N9.11b: db_trap over a Ddb; the trace after a panic asks for the C 14 and two for each of the frames Rust panic adds"
 license = "Mach notice"
 
+[[module.fn]]
+lz = "sys/ddb/db_trap.rs::DDB_MSG_SHOWN"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/ddb/usrreq.rs"
 crate = "kernel"
 lz = ["sys/ddb/db_usrreq.rs"]
 status = "redesigned"
 notes = "N9.11b: ddb_sysctl over a Ddb"
+
+[[module.fn]]
+lz = "sys/ddb/db_usrreq.rs::DB_LOG"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_usrreq.rs::DB_SUSPEND"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_usrreq.rs::DB_PROFILE"
+native = ["ddb_sysctl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/ddb/db_usrreq.rs::DDB_VARS"
+native = ["ddb_sysctl"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/ddb/var.rs"
@@ -3725,90 +4051,45 @@ status = "redesigned"
 notes = "N9.11b: a variable is a DbVariable (get, set): an atomic or a register"
 license = "Mach notice"
 
-[[module]]
-rust = "sys/bsd/ddb/db_command.rs"
-lz = ["sys/ddb/db_command.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "DB_LAST_COMMAND", paid_by = "N9" },
-]
-notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_first; its take_token and held_token, kern_subr's until N9.7, live here; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
-license = "Mach notice"
 [[module.fn]]
-lz = "sys/ddb/db_command.rs::db_addr_as"
-native = ["sys/hal/mem/peek.rs::Peek"]
+lz = "sys/ddb/db_variables.rs::DB_VAR_GET"
+native = ["DbVariable"]
 kind = "merged"
-[[module.fn]]
-lz = "sys/ddb/db_command.rs::DbFncallFn"
-native = []
-kind = "dropped"
-reason = "U28: the type db_fncall transmuted the operator's address into; the call goes through hal::cpu::trap::DbCallToken::call, which calls the address with the same ten words, so nothing casts it any more (userland sees no difference)"
 
 [[module.fn]]
-lz = "sys/ddb/db_command.rs::db_tdb_walk"
-native = []
-kind = "dropped"
-reason = "the unsafe walk of a pool's items: show tdb and show all tdbs are the kernel's db_show_tdb, which reads the SAs of its table"
+lz = "sys/ddb/db_variables.rs::DB_VAR_SET"
+native = ["DbVariable"]
+kind = "merged"
 
-[[module]]
-rust = "sys/bsd/ddb/db_expr.rs"
-lz = ["sys/ddb/db_expr.rs"]
-status = "inherited"
-license = "Mach notice"
+[[module.fn]]
+lz = "sys/ddb/db_variables.rs::DbVarFn"
+native = ["DbVariable"]
+kind = "merged"
 
-[[module]]
-rust = "sys/bsd/ddb/db_input.rs"
-lz = ["sys/ddb/db_input.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/dev/cons.rs"]
-license = "Mach notice"
+[[module.fn]]
+lz = "sys/ddb/db_variables.rs::db_read_variable"
+native = ["DbVariable"]
+kind = "merged"
 
-[[module]]
-rust = "sys/bsd/ddb/db_lex.rs"
-lz = ["sys/ddb/db_lex.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs", "sys/kernel/base/prf.rs"]
-license = "Mach notice"
+[[module.fn]]
+lz = "sys/ddb/db_variables.rs::db_write_variable"
+native = ["DbVariable"]
+kind = "merged"
 
-[[module]]
-rust = "sys/bsd/ddb/db_output.rs"
-lz = ["sys/ddb/db_output.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/cons.rs", "sys/kernel/base/prf.rs"]
-notes = "db_printf/db_vprintf are implemented in kern/subr_prf.rs as in C; DB_FORMAT_* and db_format are here; M2: db_force_whitespace, db_more, db_putchar, db_print_position, db_end_line, db_format, db_stack_dump, db_resize; counters are atomics; db_stack_dump cannot tell a parallel traceback from a recursive one without cpu_info (M5); db_more's q calls db_error(0) and sets DB_QUIT, which silences output until the next prompt (no longjmp); db_format's # alternate form is Rust's"
+[[module.fn]]
+lz = "sys/ddb/db_variables.rs::db_reg_var"
+native = ["sys/kernel/ddb/arm64/interface.rs::reg"]
+kind = "renamed"
 
-[[module]]
-rust = "sys/bsd/ddb/db_run.rs"
-lz = ["sys/ddb/db_run.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/prf.rs"]
-license = "Mach notice"
+[[module.fn]]
+lz = "sys/ddb/db_variables.rs::DB_MAXOFF"
+native = ["sys/kernel/ddb/var.rs::Ddb"]
+kind = "merged"
 
-[[module]]
-rust = "sys/bsd/ddb/db_trap.rs"
-lz = ["sys/ddb/db_trap.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/panic.rs", "sys/kernel/base/prf.rs"]
-license = "Mach notice"
-
-[[module]]
-rust = "sys/bsd/ddb/db_usrreq.rs"
-lz = ["sys/ddb/db_usrreq.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/cons.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.8: session_of came from proc_glue.rs; N9.6: ddb_sysctl over kernel::base::sysctl's helpers"
-
-[[module]]
-rust = "sys/bsd/ddb/db_var.rs"
-lz = ["sys/ddb/db_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/prf.rs"]
-
-[[module]]
-rust = "sys/bsd/ddb/db_variables.rs"
-lz = ["sys/ddb/db_variables.rs"]
-status = "inherited"
-license = "Mach notice"
+[[module.fn]]
+lz = "sys/ddb/db_variables.rs::db_var_rw_int"
+native = ["IntVar"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/acpi.rs"
@@ -4397,7 +4678,7 @@ notes = "M16c: AX88190 registers"
 rust = "sys/bsd/dev/ic/com.rs"
 lz = ["sys/dev/ic/com.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/comreg.rs"
@@ -12019,7 +12300,7 @@ reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/usrreq.rs"]
 notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
@@ -26306,6 +26587,31 @@ lz = "sys/arch/arm64/include/cpu.rs::cpu_rnd_messybits"
 native = ["sys/kernel/dev/rnd.rs::cpu_rnd_messybits"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_RUNNING"
+native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_RUNNING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_SHOULDSTOP"
+native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_SHOULDSTOP"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_STOPPED"
+native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_STOPPED"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_ENTERDDB"
+native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_ENTERDDB"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_INDDB"
+native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_INDDB"]
+kind = "moved"
+
 [[extra]]
 rust = "sys/hal/testutil.rs"
 crate = "hal"
@@ -28261,8 +28567,8 @@ notes = "N4.2: credentials in the kernel crate: struct ucred with relaxed atomic
 
 [[module.fn]]
 lz = "sys/kern/kern_prot.rs::session_of"
-native = ["sys/bsd/ddb/db_usrreq.rs::session_of"]
-kind = "moved"
+native = ["sys/kernel/proc/mod.rs::Process::session_ref"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/ucred.rs::NOCRED"
@@ -35077,7 +35383,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/subr_prf.rs::db_vprintf"
-native = ["db_printf"]
+native = ["sys/kernel/ddb/output.rs::db_printf"]
 kind = "merged"
 
 [[module.fn]]
@@ -35117,7 +35423,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/subr_prf.rs::TODDB"
-native = ["db_printf"]
+native = ["sys/kernel/ddb/output.rs::db_printf"]
 kind = "merged"
 
 [[module.fn]]
@@ -35143,6 +35449,11 @@ lz = "sys/kern/subr_prf.rs::putchar"
 native = []
 kind = "dropped"
 reason = "the C has puts and putchar for the calls its compiler makes out of printf; rustc makes none and nothing here calls them"
+
+[[module.fn]]
+lz = "sys/kern/subr_prf.rs::db_printf"
+native = ["sys/kernel/ddb/output.rs::db_printf"]
+kind = "moved"
 
 [[extra]]
 rust = "sys/kernel/ddb/peek.rs"
@@ -39072,6 +39383,16 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/arch/arm64/include/intr.rs::IcEstablishMsiFn"
 native = ["InterruptController"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_send_ipi"
+native = ["sys/kernel/dev/arm64/cpu.rs::arm_send_ipi"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_no_send_ipi"
+native = ["sys/kernel/dev/arm64/cpu.rs::arm_send_ipi"]
 kind = "merged"
 
 [[module]]

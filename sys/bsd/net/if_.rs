@@ -135,15 +135,6 @@
 //!   `NET_ASSERT_LOCKED()` (a splassert) only prints and goes on: the kernel's copy of an
 //!   address needs the proof (`hal::sync::netlock::NetHeld`, N6.3a1 review 1 B2, review 2 S-a);
 //!   every caller the C has holds the lock.
-//! - Calls into files that are not ported report themselves with `unported!` and go on as
-//!   the C would with an empty subsystem: `inet_ntop` for `AF_INET` (`ifa_print_all`;
-//!   `AF_INET6` prints with nd6's `In6Ntop`).
-//! - `ifa_print_all` (`DDB`) takes a proof of the net lock (`hal::sync::netlock::NetHeld`) where the
-//!   C's ddb walks the address lists with no lock at all: since N6.5e the lists are net cells,
-//!   read only under a witness. ddb, which runs with the machine stopped and holds no lock,
-//!   cannot give one, so a ddb command that prints the addresses (none calls this yet; LZ has
-//!   none) needs a reader of its own made for the stopped machine, the decision of the
-//!   milestone that ports one (N6.5e's 5e1 review).
 
 use core::ffi::c_void;
 use core::slice;
@@ -156,11 +147,7 @@ use crate::sys::mbuf::{Mbuf, unpark};
 use crate::sys::proc::Proc;
 use crate::sys::socket::Sockaddr;
 use crate::sys::socketvar::Socket;
-use crate::unported;
 use kernel::assert::kpanic;
-use kernel::base::prf::{Str, printf};
-#[cfg(feature = "inet6")]
-use kernel::netinet6::nd6::In6Ntop;
 
 pub use kernel::net::if_::{
     ETHER_ADDR_LEN as IF_ETHER_ADDR_LEN, IFQ_CONGESTION, NET_TASKQ, Softnet, if_addgroup,
@@ -277,27 +264,6 @@ pub unsafe fn ifioctl(so: *const c_void, cmd: u64, data: *mut u8, p: &Proc) -> R
         )
     };
     kernel::net::if_::ifioctl::<BsdProcGlue>(so, cmd, data, p)
-}
-
-/// `ifa_print_all` (`DDB`): debug function, can be called from ddb>. The addresses are read
-/// under the net lock `net` proves (N6.5e: the lists are net cells; the C's ddb walks them
-/// unlocked, and no ddb command calls this yet).
-pub fn ifa_print_all(net: &hal::sync::netlock::NetHeld<'_>) {
-    let r = net.reader();
-    for ifp in IFNETLIST.0.iter() {
-        for ifa in ifp.if_addrlist().iter(&r) {
-            if let Some(_ia) = kernel::netinet::in_var::InIfaddr::of(ifa) {
-                // printf("%s", inet_ntop(AF_INET, &satosin(ifa->ifa_addr)->sin_addr, ...)):
-                // inet_ntop (lib/libkern) is not ported.
-                let _ = unported!("inet_ntop");
-            }
-            #[cfg(feature = "inet6")]
-            if let Some(ia6) = kernel::netinet6::in6_var::In6Ifaddr::of(ifa) {
-                printf(format_args!("{}", In6Ntop(ia6.ia_addr.addr())));
-            }
-            printf(format_args!(" on {}\n", Str(&ifp.if_xname.get())));
-        }
-    }
 }
 
 /* </CODE> */

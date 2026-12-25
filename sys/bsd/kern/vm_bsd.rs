@@ -464,7 +464,7 @@
 //!   `uvm_page_init` over the machine's constraints, `uvm_pagealloc`
 //!   with the `(obj, anon)` pair (N5.1: `uvm_pagealloc_multi` is the kernel's `vm::page`'s,
 //!   with the buffer cache; N7.boot9: `uvm_shutdown` too, for the kernel's `boot(9)`),
-//!   `paddr_is_dma_reachable`, `uvm_page_physdump`, `uvm_pmr_print`); the vnode as the
+//!   `paddr_is_dma_reachable`, `uvm_pmr_print`); the vnode as the
 //!   kernel's pager reaches it (`uvm_vnode.c`: `impl VnodeOps for Vnode`; N5.0: `BsdSysInfo` is
 //!   gone, the pager reads `kernel::time::tc` and `kernel::base::reboot` itself) and the
 //!   file systems' `uvn_attach`/`uvm_vnp_*` with `bsd`'s signatures; and `uvm_km.c`'s `bsd`
@@ -517,10 +517,7 @@ use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode, pa_mode};
 use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
 use kernel::vm::mmap::MmapArgs;
 use kernel::vm::object::Object;
-use kernel::vm::page::{
-    MAX_SEGS, Owner, PhysloadError, SegPolicy, SegStrat, VmPage, VmPhysseg, boot_segments,
-    page_init_done, vm_physmem,
-};
+use kernel::vm::page::{MAX_SEGS, Owner, PhysloadError, SegPolicy, SegStrat, VmPage};
 
 use kernel::vm::types::Voff;
 
@@ -847,36 +844,6 @@ pub fn uvm_page_physload(
             printf(format_args!("\tignoring {:#x} -> {:#x}\n", start, end));
         }
     }
-}
-
-/// `uvm_page_physdump`: prints the physical memory config (XXXCDC: TMP TMP TMP DEBUG DEBUG
-/// DEBUG). Call from DDB.
-pub fn uvm_page_physdump() {
-    let mut boot = [VmPhysseg::EMPTY; MAX_SEGS];
-    let segs: &[VmPhysseg] = if page_init_done() {
-        vm_physmem()
-    } else {
-        let n = boot_segments(&mut boot);
-        &boot[..n]
-    };
-    printf(format_args!(
-        "uvm_page_physdump: physical memory config [segs={} of {}]:\n",
-        segs.len(),
-        VM_PHYSSEG_MAX
-    ));
-    for seg in segs {
-        printf(format_args!(
-            "{:#x}->{:#x} [{:#x}->{:#x}]\n",
-            seg.start, seg.end, seg.avail_start, seg.avail_end
-        ));
-    }
-    printf(format_args!("STRATEGY = "));
-    match VM_PHYSSEG_STRAT {
-        VM_PSTRAT_RANDOM => printf(format_args!("RANDOM\n")),
-        VM_PSTRAT_BSEARCH => printf(format_args!("BSEARCH\n")),
-        VM_PSTRAT_BIGFIRST => printf(format_args!("BIGFIRST\n")),
-        _ => printf(format_args!("<<UNKNOWN>>!!!!\n")),
-    };
 }
 
 /// `uvm_pagealloc`: allocate vm_page from a particular free list. Returns `None` if no pages

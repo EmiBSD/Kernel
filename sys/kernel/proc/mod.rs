@@ -1172,11 +1172,6 @@ impl<G: ProcGlue> ProcTables<G> {
         }
     }
 
-    /// `proc0`, `None` before `main` recorded it (the debugger's `boot`, which runs at any time).
-    pub fn proc0_recorded(&self) -> Option<Pin<&'static Thread<G>>> {
-        self.proc0.get().copied()
-    }
-
     /// `process0` (`panic(9)` before `main` recorded it).
     pub fn process0(&self) -> ProcessRef<G> {
         match self.process0.get() {

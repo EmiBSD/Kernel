@@ -143,7 +143,6 @@
 //!   of the frame it is about to restore (`hal::cpu::trap`).
 //! - `db_ktrap` is the one method of `hal`'s `Debugger` ([`KernDebugger`]).
 
-use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use hal::cpu::ident::armreg::{EXCP_BRK, EXCP_SOFTSTP_EL1, EXCP_WATCHPT_EL1};
@@ -164,7 +163,6 @@ use crate::ddb::variables::{DbVar, DbVariable};
 use crate::dev::arm64::cpu::arm_send_ipi;
 use crate::dev::arm64::intr::ARM_IPI_DDB;
 use crate::dev::cons::cnpollc;
-use crate::proc::ProcGlue;
 
 /// `CI_DDB_RUNNING`: the CPU runs the kernel.
 const CI_DDB_RUNNING: u32 = 0;
@@ -352,13 +350,8 @@ impl DbCpus {
     }
 }
 
-/// The kernel debugger, as `hal`'s trap code enters it, over the process glue `G`.
-pub struct KernDebugger<G>(PhantomData<fn() -> G>);
-
-impl<G> KernDebugger<G> {
-    /// The debugger `hal::cpu::trap::install_debugger` registers.
-    pub const NEW: Self = Self(PhantomData);
-}
+/// The kernel debugger, as `hal`'s trap code enters it (`hal::cpu::trap::install_debugger`).
+pub struct KernDebugger;
 
 /// A machine register as a debugger variable: the registers the debugger was entered with.
 impl DbVariable for Reg {
@@ -435,9 +428,9 @@ pub const DB_MACHINE_COMMAND_TABLE: &[DbRow] = &[
     DbRow::new("ddbcpu", 0, &db_ddbproc_cmd),
 ];
 
-impl<G: ProcGlue> Debugger for KernDebugger<G> {
+impl Debugger for KernDebugger {
     fn ktrap(&self, kind: i32, frame: &mut Trapframe) -> bool {
-        db_ktrap::<G>(ddb(), kind, frame)
+        db_ktrap(ddb(), kind, frame)
     }
 }
 
@@ -451,7 +444,7 @@ fn cpus() -> impl Iterator<Item = usize> {
 /// `db_ktrap`: the debugger's entry from an exception of class `kind`: whether the kernel goes
 /// on with the registers of `frame`, which the debugger may have changed; `false` for a fault of
 /// the debugger's own, which it leaves to the trap.
-pub fn db_ktrap<G: ProcGlue>(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> bool {
+pub fn db_ktrap(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> bool {
     let kind_is = |k: u32| kind == k as i32;
     // breakpoint, watchpoint, single-step, keyboard interrupt
     let fault = !(kind_is(EXCP_BRK)
@@ -475,7 +468,7 @@ pub fn db_ktrap<G: ProcGlue>(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> boo
         // deviations).
         let pending_switch = cpus.switch_cpu.swap(false, Ordering::Relaxed);
         let pending_done = ddb.cmd_loop_done.load(Ordering::Relaxed);
-        db_ktrap_inddb::<G>(ddb, kind, frame, true);
+        db_ktrap_inddb(ddb, kind, frame, true);
         let (switch, done) = db_nested_exit(
             cpus.switch_cpu.load(Ordering::Relaxed),
             pending_switch,
@@ -485,7 +478,7 @@ pub fn db_ktrap<G: ProcGlue>(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> boo
         ddb.cmd_loop_done.store(done, Ordering::Relaxed);
     } else {
         while !stale && cpus.enter_ddb() {
-            db_ktrap_inddb::<G>(ddb, kind, frame, false);
+            db_ktrap_inddb(ddb, kind, frame, false);
             cpus.left();
         }
     }
@@ -496,7 +489,7 @@ pub fn db_ktrap<G: ProcGlue>(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> boo
 /// in the debugger, with the exception frame in `ddb_regs`, at `splhigh`, with the console
 /// polled. A `nested` trap (`db_trap_nested`) gives the outer level its `ddb_regs` back on
 /// the way out; any other writes nothing to it after its session.
-fn db_ktrap_inddb<G: ProcGlue>(ddb: &Ddb, kind: i32, frame: &mut Trapframe, nested: bool) {
+fn db_ktrap_inddb(ddb: &Ddb, kind: i32, frame: &mut Trapframe, nested: bool) {
     // Should switch to kdb`s own stack here.
 
     let entered = DbRegs::load(frame);
@@ -506,7 +499,7 @@ fn db_ktrap_inddb<G: ProcGlue>(ddb: &Ddb, kind: i32, frame: &mut Trapframe, nest
     // A nested trap leaves the outer level in the debugger (see the module's deviations).
     let session = db_call_token().session();
     cnpollc(true);
-    db_trap::<G>(ddb, kind);
+    db_trap(ddb, kind);
     cnpollc(false);
     drop(session);
     drop(s);

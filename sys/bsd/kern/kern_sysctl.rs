@@ -58,7 +58,6 @@
 //! - `kern.malloc` (`kern_malloc`): N9.3;
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
-//! - the `ddb` tree: N9.11;
 //! - `sysctl(2)`'s `sysent[]` row ([`sys_sysctl`]): N9.9;
 //! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
 //!
@@ -120,7 +119,7 @@ impl SysctlNode for Node {
 }
 
 /// A `sysctlfn` of a subsystem still in `bsd` that takes the calling thread (`net_sysctl`,
-/// `cpu_sysctl`, `ddb_sysctl`): `curproc`.
+/// `cpu_sysctl`): `curproc`.
 struct ProcNode(Sysctlfn);
 
 impl SysctlNode for ProcNode {
@@ -150,12 +149,10 @@ static VERS: Vers = Vers {
     machine: <Machine as MachineInfo>::MACHINE,
 };
 
-/// The top-level trees of `bsd`'s subsystems, by id (`ddb_sysctl` with `DDB`); `CTL_VFS` is
-/// the kernel's (`kernel::fs::subr::VfsSysctl`, N5.4).
-static TOP_NODES: [(i32, &dyn SysctlNode); 3] = [
+/// The top-level trees of `bsd`'s subsystems, by id.
+static TOP_NODES: [(i32, &dyn SysctlNode); 2] = [
     (CTL_NET, &ProcNode(crate::kern::uipc_domain::net_sysctl)),
     (CTL_MACHDEP, &ProcNode(crate::machine::cpu::cpu_sysctl)),
-    (CTL_DDB, &ProcNode(crate::ddb::db_usrreq::ddb_sysctl)),
 ];
 
 /// Registers `bsd`'s sysctl nodes with the kernel's dispatcher (`kernel::base::sysctl`) and

@@ -139,18 +139,17 @@
 //! ## Redesign
 //! - A command is a value that implements [`DbCommand`], as every function of the right shape
 //!   does, and a table's entry ([`DbRow`]) holds one or another table, never both or neither.
-//!   The tables that name code over the process glue are [`Tables`]' constants.
 //! - The printers of the operator's address no longer make a reference of it (`db_addr_as`): each
 //!   reads the words it prints through ddb's token ([`db_peeked`]).
 //! - A printer's `fmt::Write` ([`DbOut`]) fails once the operator answered `q`, so a walk ends
 //!   there as the C's `longjmp` ends it.
 
 use core::fmt;
-use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::trap::{DbCallToken, Faulted};
+use hal::ds::pin::pin_static;
 use hal::mem::peek::Peek;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{RW_READ, RW_WRITE};
@@ -178,11 +177,12 @@ use super::variables::db_set_cmd;
 use crate::base::log::{Buf, msgbuf_header, msgbuf_read};
 use crate::base::prf::{Str, unported};
 use crate::base::reboot::reboot;
+use crate::kern::{Kern, PROC0};
 use crate::net::mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::net::route::{db_show_rtable, db_show_rtentry};
 use crate::net::socket::so_print;
 use crate::netinet::ip_ipsp::db_show_tdb;
-use crate::proc::{ProcGlue, tfind};
+use crate::proc::tfind;
 use crate::vm::meter::uvmexp_print;
 
 /// `CS_OWN`: non-standard syntax.
@@ -255,108 +255,103 @@ enum CmdSearch {
     Ambiguous,
 }
 
-/// The command tables, over the process glue `G`.
-struct Tables<G>(PhantomData<G>);
+/// 'show all' commands.
+static DB_SHOW_ALL_CMDS: &[DbRow] = &[
+    DbRow::new("procs", 0, &db_show_all_procs),
+    DbRow::new("callout", 0, &db_show_callout),
+    DbRow::new("clockintr", 0, &db_show_all_clockintr),
+    DbRow::new("pools", 0, &db_show_all_pools),
+    DbRow::new("mounts", 0, &db_show_all_mounts),
+    DbRow::new("vnodes", 0, &db_show_all_vnodes),
+    DbRow::new("bufs", 0, &db_show_all_bufs),
+    DbRow::new("routes", 0, &db_show_all_routes),
+    #[cfg(feature = "nfsclient")]
+    DbRow::new("nfsreqs", 0, &db_show_all_nfsreqs),
+    #[cfg(feature = "nfsclient")]
+    DbRow::new("nfsnodes", 0, &db_show_all_nfsnodes),
+    DbRow::new("tdbs", 0, &db_show_all_tdbs),
+];
 
-impl<G: ProcGlue> Tables<G> {
-    /// 'show all' commands.
-    const DB_SHOW_ALL_CMDS: &'static [DbRow] = &[
-        DbRow::new("procs", 0, &db_show_all_procs),
-        DbRow::new("callout", 0, &db_show_callout),
-        DbRow::new("clockintr", 0, &db_show_all_clockintr),
-        DbRow::new("pools", 0, &db_show_all_pools),
-        DbRow::new("mounts", 0, &db_show_all_mounts),
-        DbRow::new("vnodes", 0, &db_show_all_vnodes),
-        DbRow::new("bufs", 0, &db_show_all_bufs),
-        DbRow::new("routes", 0, &db_show_all_routes),
-        #[cfg(feature = "nfsclient")]
-        DbRow::new("nfsreqs", 0, &db_show_all_nfsreqs::<G>),
-        #[cfg(feature = "nfsclient")]
-        DbRow::new("nfsnodes", 0, &db_show_all_nfsnodes::<G>),
-        DbRow::new("tdbs", 0, &db_show_all_tdbs),
-    ];
+/// 'show' commands.
+static DB_SHOW_CMDS: &[DbRow] = &[
+    DbRow::more("all", DB_SHOW_ALL_CMDS),
+    DbRow::new("bcstats", 0, &db_bcstats_print_cmd),
+    DbRow::new("breaks", 0, &db_listbreak_cmd),
+    DbRow::new("buf", 0, &db_buf_print_cmd),
+    DbRow::new("extents", 0, &db_extent_print_cmd),
+    DbRow::new("malloc", 0, &db_malloc_print_cmd),
+    DbRow::new("map", 0, &db_map_print_cmd),
+    DbRow::new("mbuf", 0, &db_mbuf_print_cmd),
+    DbRow::new("mount", 0, &db_mount_print_cmd),
+    #[cfg(feature = "nfsclient")]
+    DbRow::new("nfsreq", 0, &db_nfsreq_print_cmd),
+    #[cfg(feature = "nfsclient")]
+    DbRow::new("nfsnode", 0, &db_nfsnode_print_cmd),
+    DbRow::new("object", 0, &db_object_print_cmd),
+    DbRow::new("page", 0, &db_page_print_cmd),
+    DbRow::new("panic", 0, &db_show_panic_cmd),
+    DbRow::new("pool", 0, &db_pool_print_cmd),
+    DbRow::new("proc", 0, &db_proc_print_cmd),
+    DbRow::new("registers", 0, &db_show_regs),
+    DbRow::new("route", 0, &db_show_route),
+    DbRow::new("socket", 0, &db_socket_print_cmd),
+    DbRow::new("struct", CS_OWN, &db_ctf_show_struct),
+    DbRow::new("swap", 0, &db_swap_print_cmd),
+    DbRow::new("tdb", 0, &db_tdb_print_cmd),
+    DbRow::new("uvmexp", 0, &db_uvmexp_print_cmd),
+    DbRow::new("vnode", 0, &db_vnode_print_cmd),
+    DbRow::new("watches", 0, &db_listwatch_cmd),
+];
 
-    /// 'show' commands.
-    const DB_SHOW_CMDS: &'static [DbRow] = &[
-        DbRow::more("all", Self::DB_SHOW_ALL_CMDS),
-        DbRow::new("bcstats", 0, &db_bcstats_print_cmd),
-        DbRow::new("breaks", 0, &db_listbreak_cmd),
-        DbRow::new("buf", 0, &db_buf_print_cmd),
-        DbRow::new("extents", 0, &db_extent_print_cmd),
-        DbRow::new("malloc", 0, &db_malloc_print_cmd),
-        DbRow::new("map", 0, &db_map_print_cmd),
-        DbRow::new("mbuf", 0, &db_mbuf_print_cmd),
-        DbRow::new("mount", 0, &db_mount_print_cmd),
-        #[cfg(feature = "nfsclient")]
-        DbRow::new("nfsreq", 0, &db_nfsreq_print_cmd::<G>),
-        #[cfg(feature = "nfsclient")]
-        DbRow::new("nfsnode", 0, &db_nfsnode_print_cmd::<G>),
-        DbRow::new("object", 0, &db_object_print_cmd),
-        DbRow::new("page", 0, &db_page_print_cmd),
-        DbRow::new("panic", 0, &db_show_panic_cmd),
-        DbRow::new("pool", 0, &db_pool_print_cmd),
-        DbRow::new("proc", 0, &db_proc_print_cmd::<G>),
-        DbRow::new("registers", 0, &db_show_regs),
-        DbRow::new("route", 0, &db_show_route),
-        DbRow::new("socket", 0, &db_socket_print_cmd::<G>),
-        DbRow::new("struct", CS_OWN, &db_ctf_show_struct),
-        DbRow::new("swap", 0, &db_swap_print_cmd),
-        DbRow::new("tdb", 0, &db_tdb_print_cmd),
-        DbRow::new("uvmexp", 0, &db_uvmexp_print_cmd),
-        DbRow::new("vnode", 0, &db_vnode_print_cmd),
-        DbRow::new("watches", 0, &db_listwatch_cmd),
-    ];
+/// 'boot' commands.
+static DB_BOOT_CMDS: &[DbRow] = &[
+    DbRow::new("sync", 0, &db_boot_sync_cmd),
+    DbRow::new("crash", 0, &db_boot_crash_cmd),
+    DbRow::new("dump", 0, &db_boot_dump_cmd),
+    DbRow::new("halt", 0, &db_boot_halt_cmd),
+    DbRow::new("reboot", 0, &db_boot_reboot_cmd),
+    DbRow::new("poweroff", 0, &db_boot_poweroff_cmd),
+];
 
-    /// 'boot' commands.
-    const DB_BOOT_CMDS: &'static [DbRow] = &[
-        DbRow::new("sync", 0, &db_boot_sync_cmd::<G>),
-        DbRow::new("crash", 0, &db_boot_crash_cmd::<G>),
-        DbRow::new("dump", 0, &db_boot_dump_cmd::<G>),
-        DbRow::new("halt", 0, &db_boot_halt_cmd::<G>),
-        DbRow::new("reboot", 0, &db_boot_reboot_cmd::<G>),
-        DbRow::new("poweroff", 0, &db_boot_poweroff_cmd::<G>),
-    ];
-
-    /// `db_command_table[]`: the top-level commands; `machine` (`DB_MACHINE_COMMANDS`) must be
-    /// the first entry.
-    const DB_COMMAND_TABLE: &'static [DbRow] = &[
-        DbRow::more("machine", DB_MACHINE_COMMAND_TABLE),
-        DbRow::new("kill", 0, &db_kill_cmd),
-        DbRow::new("stop", 0, &db_stop_cmd),
-        DbRow::new("print", 0, &db_print_cmd),
-        DbRow::new("p", 0, &db_print_cmd),
-        DbRow::new("pprint", CS_OWN, &db_ctf_pprint_cmd),
-        DbRow::new("examine", CS_SET_DOT, &db_examine_cmd),
-        DbRow::new("x", CS_SET_DOT, &db_examine_cmd),
-        DbRow::new("search", CS_OWN | CS_SET_DOT, &db_search_cmd),
-        DbRow::new("set", CS_OWN, &db_set_cmd),
-        DbRow::new("write", CS_MORE | CS_SET_DOT, &db_write_cmd),
-        DbRow::new("w", CS_MORE | CS_SET_DOT, &db_write_cmd),
-        DbRow::new("delete", 0, &db_delete_cmd),
-        DbRow::new("d", 0, &db_delete_cmd),
-        DbRow::new("break", 0, &db_breakpoint_cmd),
-        DbRow::new("dwatch", 0, &db_deletewatch_cmd),
-        DbRow::new("watch", CS_MORE, &db_watchpoint_cmd),
-        DbRow::new("step", 0, &db_single_step_cmd),
-        DbRow::new("s", 0, &db_single_step_cmd),
-        DbRow::new("continue", 0, &db_continue_cmd),
-        DbRow::new("c", 0, &db_continue_cmd),
-        DbRow::new("until", 0, &db_trace_until_call_cmd),
-        DbRow::new("next", 0, &db_trace_until_matching_cmd),
-        DbRow::new("match", 0, &db_trace_until_matching_cmd),
-        DbRow::new("trace", 0, &db_stack_trace_cmd),
-        DbRow::new("bt", 0, &db_stack_trace_cmd),
-        DbRow::new("call", CS_OWN, &db_fncall),
-        DbRow::new("ps", 0, &db_show_all_procs),
-        DbRow::new("callout", 0, &db_show_callout),
-        DbRow::new("reboot", 0, &db_boot_reboot_cmd::<G>),
-        DbRow::more("show", Self::DB_SHOW_CMDS),
-        DbRow::more("boot", Self::DB_BOOT_CMDS),
-        DbRow::new("help", 0, &db_help_cmd::<G>),
-        DbRow::new("hangman", 0, &db_hangman),
-        DbRow::new("dmesg", 0, &db_dmesg_cmd),
-    ];
-}
+/// `db_command_table[]`: the top-level commands; `machine` (`DB_MACHINE_COMMANDS`) must be
+/// the first entry.
+static DB_COMMAND_TABLE: &[DbRow] = &[
+    DbRow::more("machine", DB_MACHINE_COMMAND_TABLE),
+    DbRow::new("kill", 0, &db_kill_cmd),
+    DbRow::new("stop", 0, &db_stop_cmd),
+    DbRow::new("print", 0, &db_print_cmd),
+    DbRow::new("p", 0, &db_print_cmd),
+    DbRow::new("pprint", CS_OWN, &db_ctf_pprint_cmd),
+    DbRow::new("examine", CS_SET_DOT, &db_examine_cmd),
+    DbRow::new("x", CS_SET_DOT, &db_examine_cmd),
+    DbRow::new("search", CS_OWN | CS_SET_DOT, &db_search_cmd),
+    DbRow::new("set", CS_OWN, &db_set_cmd),
+    DbRow::new("write", CS_MORE | CS_SET_DOT, &db_write_cmd),
+    DbRow::new("w", CS_MORE | CS_SET_DOT, &db_write_cmd),
+    DbRow::new("delete", 0, &db_delete_cmd),
+    DbRow::new("d", 0, &db_delete_cmd),
+    DbRow::new("break", 0, &db_breakpoint_cmd),
+    DbRow::new("dwatch", 0, &db_deletewatch_cmd),
+    DbRow::new("watch", CS_MORE, &db_watchpoint_cmd),
+    DbRow::new("step", 0, &db_single_step_cmd),
+    DbRow::new("s", 0, &db_single_step_cmd),
+    DbRow::new("continue", 0, &db_continue_cmd),
+    DbRow::new("c", 0, &db_continue_cmd),
+    DbRow::new("until", 0, &db_trace_until_call_cmd),
+    DbRow::new("next", 0, &db_trace_until_matching_cmd),
+    DbRow::new("match", 0, &db_trace_until_matching_cmd),
+    DbRow::new("trace", 0, &db_stack_trace_cmd),
+    DbRow::new("bt", 0, &db_stack_trace_cmd),
+    DbRow::new("call", CS_OWN, &db_fncall),
+    DbRow::new("ps", 0, &db_show_all_procs),
+    DbRow::new("callout", 0, &db_show_callout),
+    DbRow::new("reboot", 0, &db_boot_reboot_cmd),
+    DbRow::more("show", DB_SHOW_CMDS),
+    DbRow::more("boot", DB_BOOT_CMDS),
+    DbRow::new("help", 0, &db_help_cmd),
+    DbRow::new("hangman", 0, &db_hangman),
+    DbRow::new("dmesg", 0, &db_dmesg_cmd),
+];
 
 /// The debugger's console as a `core::fmt::Write`, for the kernel's printers; it fails once the
 /// operator has seen enough (`db_more`'s `q`), which ends the printer.
@@ -616,17 +611,11 @@ fn db_mbuf_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) 
 }
 
 /// `db_socket_print_cmd`: `show socket addr`.
-fn db_socket_print_cmd<G: ProcGlue>(
-    ddb: &Ddb,
-    addr: DbExpr,
-    _: bool,
-    _: DbExpr,
-    _: &[u8],
-) -> DbResult {
+fn db_socket_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
     if addr == 0 {
         return Ok(());
     }
-    db_peeked(ddb, |p, pr| so_print::<G>(p, addr as usize, pr))
+    db_peeked(ddb, |p, pr| so_print::<Kern>(p, addr as usize, pr))
 }
 
 /// `db_mount_print_cmd`: `show mount[/f] addr`.
@@ -728,57 +717,35 @@ fn db_vnode_print_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbR
 
 /// `db_show_all_nfsreqs`: `show all nfsreqs[/f]`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_show_all_nfsreqs<G: ProcGlue>(
-    ddb: &Ddb,
-    _: DbExpr,
-    _: bool,
-    _: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+fn db_show_all_nfsreqs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
     let full = modif.first() == Some(&b'f');
-    let _ = crate::fs::nfs::nfs_debug::db_show_all_nfsreqs::<G>(full, &mut DbOut(ddb));
+    let _ = crate::fs::nfs::nfs_debug::db_show_all_nfsreqs::<Kern>(full, &mut DbOut(ddb));
     Ok(())
 }
 
 /// `db_show_all_nfsnodes`: `show all nfsnodes[/f]`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_show_all_nfsnodes<G: ProcGlue>(
-    ddb: &Ddb,
-    _: DbExpr,
-    _: bool,
-    _: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+fn db_show_all_nfsnodes(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
     let full = modif.first() == Some(&b'f');
-    let _ = crate::fs::nfs::nfs_debug::db_show_all_nfsnodes::<G>(full, &mut DbOut(ddb));
+    let _ = crate::fs::nfs::nfs_debug::db_show_all_nfsnodes::<Kern>(full, &mut DbOut(ddb));
     Ok(())
 }
 
 /// `db_nfsreq_print_cmd`: `show nfsreq[/f] addr`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_nfsreq_print_cmd<G: ProcGlue>(
-    ddb: &Ddb,
-    addr: DbExpr,
-    _: bool,
-    _: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+fn db_nfsreq_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
     let full = modif.first() == Some(&b'f');
-    let _ = crate::fs::nfs::nfs_debug::db_nfsreq_print::<G>(addr as usize, full, &mut DbOut(ddb));
+    let _ =
+        crate::fs::nfs::nfs_debug::db_nfsreq_print::<Kern>(addr as usize, full, &mut DbOut(ddb));
     Ok(())
 }
 
 /// `db_nfsnode_print_cmd`: `show nfsnode[/f] addr`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_nfsnode_print_cmd<G: ProcGlue>(
-    ddb: &Ddb,
-    addr: DbExpr,
-    _: bool,
-    _: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+fn db_nfsnode_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
     let full = modif.first() == Some(&b'f');
-    let _ = crate::fs::nfs::nfs_debug::db_nfsnode_print::<G>(addr as usize, full, &mut DbOut(ddb));
+    let _ =
+        crate::fs::nfs::nfs_debug::db_nfsnode_print::<Kern>(addr as usize, full, &mut DbOut(ddb));
     Ok(())
 }
 
@@ -814,7 +781,7 @@ fn db_pool_print_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbRe
 
 /// `db_proc_print_cmd`: `show proc[/t] [addr]`: the current thread, the one at `addr`, or
 /// with `t` the one whose thread id is `addr`.
-fn db_proc_print_cmd<G: ProcGlue>(
+fn db_proc_print_cmd(
     ddb: &Ddb,
     addr: DbExpr,
     have_addr: bool,
@@ -833,7 +800,7 @@ fn db_proc_print_cmd<G: ProcGlue>(
             db_printf(ddb, format_args!("kernel lock not held\n"));
             return Ok(());
         }
-        if tfind::<G, _>(&hal::sync::klock::reader(), tid).is_none() {
+        if tfind::<Kern, _>(&hal::sync::klock::reader(), tid).is_none() {
             db_printf(ddb, format_args!("not found\n"));
             return Ok(());
         }
@@ -954,14 +921,14 @@ fn db_hangman(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
 }
 
 /// `db_help_cmd`: `help`, the list of commands.
-fn db_help_cmd<G: ProcGlue>(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_cmd_list(ddb, Tables::<G>::DB_COMMAND_TABLE);
+fn db_help_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    db_cmd_list(ddb, DB_COMMAND_TABLE);
     Ok(())
 }
 
 /// `db_command_loop`: the debugger's read-eval loop, until a command sets
 /// `db_cmd_loop_done`.
-pub fn db_command_loop<G: ProcGlue>(ddb: &Ddb) {
+pub fn db_command_loop(ddb: &Ddb) {
     // Initialize 'prev' and 'next' to dot.
     ddb.set_loc(|l| {
         l.prev = l.dot;
@@ -986,7 +953,7 @@ pub fn db_command_loop<G: ProcGlue>(ddb: &Ddb) {
 
         let mut last = ddb.with(|s| s.last_command);
         // An Err is a db_error, already printed: back to the prompt, as the longjmp did.
-        let _ = db_command(ddb, &mut last, Tables::<G>::DB_COMMAND_TABLE);
+        let _ = db_command(ddb, &mut last, DB_COMMAND_TABLE);
         ddb.with(|s| s.last_command = last);
     }
 
@@ -1093,48 +1060,42 @@ fn db_fncall(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
 }
 
 /// `db_reboot`: reboots with `howto` from the debugger.
-fn db_reboot<G: ProcGlue>(howto: i32) -> ! {
-    let mut howto = howto;
+fn db_reboot(howto: i32) -> ! {
     hal::cpu::intr::spllower(IPL_NONE);
     if hal::sync::sleep::curproc_word() == 0 {
-        match G::tables().proc0_recorded() {
-            Some(p) => hal::cpu::thread::set_current_static(Some(p)),
-            // Before `main` recorded it (`boot -d`) the system is cold: nothing to sync, and
-            // no thread to do it on.
-            None => howto |= RB_NOSYNC,
-        }
+        hal::cpu::thread::set_current_static(Some(pin_static(&PROC0)));
     }
-    reboot::<G>(howto)
+    reboot::<Kern>(howto)
 }
 
 /// `db_boot_sync_cmd`: `boot sync`.
-fn db_boot_sync_cmd<G: ProcGlue>(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_reboot::<G>(RB_AUTOBOOT | RB_TIMEBAD | RB_USERREQ)
+fn db_boot_sync_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    db_reboot(RB_AUTOBOOT | RB_TIMEBAD | RB_USERREQ)
 }
 
 /// `db_boot_crash_cmd`: `boot crash`.
-fn db_boot_crash_cmd<G: ProcGlue>(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_reboot::<G>(RB_NOSYNC | RB_DUMP | RB_TIMEBAD | RB_USERREQ)
+fn db_boot_crash_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    db_reboot(RB_NOSYNC | RB_DUMP | RB_TIMEBAD | RB_USERREQ)
 }
 
 /// `db_boot_dump_cmd`: `boot dump`.
-fn db_boot_dump_cmd<G: ProcGlue>(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_reboot::<G>(RB_DUMP | RB_TIMEBAD | RB_USERREQ)
+fn db_boot_dump_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    db_reboot(RB_DUMP | RB_TIMEBAD | RB_USERREQ)
 }
 
 /// `db_boot_halt_cmd`: `boot halt`.
-fn db_boot_halt_cmd<G: ProcGlue>(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_reboot::<G>(RB_NOSYNC | RB_HALT | RB_TIMEBAD | RB_USERREQ)
+fn db_boot_halt_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    db_reboot(RB_NOSYNC | RB_HALT | RB_TIMEBAD | RB_USERREQ)
 }
 
 /// `db_boot_reboot_cmd`: `boot reboot`, `reboot`.
-fn db_boot_reboot_cmd<G: ProcGlue>(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    crate::base::boot::boot::<G>(RB_RESET | RB_AUTOBOOT | RB_NOSYNC | RB_TIMEBAD | RB_USERREQ)
+fn db_boot_reboot_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    crate::base::boot::boot::<Kern>(RB_RESET | RB_AUTOBOOT | RB_NOSYNC | RB_TIMEBAD | RB_USERREQ)
 }
 
 /// `db_boot_poweroff_cmd`: `boot poweroff`.
-fn db_boot_poweroff_cmd<G: ProcGlue>(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_reboot::<G>(RB_NOSYNC | RB_HALT | RB_POWERDOWN | RB_TIMEBAD | RB_USERREQ)
+fn db_boot_poweroff_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+    db_reboot(RB_NOSYNC | RB_HALT | RB_POWERDOWN | RB_TIMEBAD | RB_USERREQ)
 }
 
 /// `db_dmesg_cmd`: `dmesg`, the kernel message buffer from its oldest byte.
@@ -1310,16 +1271,13 @@ mod tests {
 
     use super::*;
     use crate::ddb::lex::db_set_line;
-    use crate::ddb::var::{self, tests::TestGlue};
+    use crate::ddb::var;
     use crate::dev::cons::tests::{recording_console, type_keys};
-
-    /// The commands, over the test glue.
-    type T = Tables<TestGlue>;
 
     /// Runs `line` as the operator's.
     fn run(ddb: &Ddb, last: &mut Option<&'static DbRow>, line: &str) -> DbResult {
         db_set_line(ddb, line.as_bytes());
-        db_command(ddb, last, T::DB_COMMAND_TABLE)
+        db_command(ddb, last, DB_COMMAND_TABLE)
     }
 
     /// What the console got, without its carriage returns.
@@ -1340,27 +1298,21 @@ mod tests {
     #[test]
     fn search_prefixes() {
         // a whole name wins even when longer names start with it
-        assert_eq!(search("c", T::DB_COMMAND_TABLE), ("unique", "c"));
-        assert_eq!(
-            search("continue", T::DB_COMMAND_TABLE),
-            ("unique", "continue")
-        );
+        assert_eq!(search("c", DB_COMMAND_TABLE), ("unique", "c"));
+        assert_eq!(search("continue", DB_COMMAND_TABLE), ("unique", "continue"));
         // a unique prefix
-        assert_eq!(search("cont", T::DB_COMMAND_TABLE), ("found", "continue"));
-        assert_eq!(search("he", T::DB_COMMAND_TABLE), ("found", "help"));
-        assert_eq!(search("reg", T::DB_SHOW_CMDS), ("found", "registers"));
+        assert_eq!(search("cont", DB_COMMAND_TABLE), ("found", "continue"));
+        assert_eq!(search("he", DB_COMMAND_TABLE), ("found", "help"));
+        assert_eq!(search("reg", DB_SHOW_CMDS), ("found", "registers"));
         // two prefixes in a row are ambiguous ...
-        assert_eq!(search("tr", T::DB_COMMAND_TABLE), ("found", "trace"));
-        assert_eq!(search("wa", T::DB_COMMAND_TABLE), ("found", "watch"));
-        assert_eq!(search("st", T::DB_COMMAND_TABLE), ("ambiguous", ""));
+        assert_eq!(search("tr", DB_COMMAND_TABLE), ("found", "trace"));
+        assert_eq!(search("wa", DB_COMMAND_TABLE), ("found", "watch"));
+        assert_eq!(search("st", DB_COMMAND_TABLE), ("ambiguous", ""));
         // ... and, as in C, a third one makes it "found" again (break, bt, boot: boot)
-        assert_eq!(search("b", T::DB_COMMAND_TABLE), ("found", "boot"));
+        assert_eq!(search("b", DB_COMMAND_TABLE), ("found", "boot"));
         // not found
-        assert_eq!(search("frobnicate", T::DB_COMMAND_TABLE), ("none", ""));
-        assert_eq!(
-            search("machine", T::DB_COMMAND_TABLE),
-            ("unique", "machine")
-        );
+        assert_eq!(search("frobnicate", DB_COMMAND_TABLE), ("none", ""));
+        assert_eq!(search("machine", DB_COMMAND_TABLE), ("unique", "machine"));
     }
 
     /// The tables have the commands of `db_command.c`, in its order, which `help` lists and an
@@ -1369,25 +1321,22 @@ mod tests {
     fn the_tables_are_the_c_s() {
         let names = |t: &'static [DbRow]| t.iter().map(|c| c.name).collect::<Vec<_>>().join(" ");
         assert_eq!(
-            names(T::DB_COMMAND_TABLE),
+            names(DB_COMMAND_TABLE),
             "machine kill stop print p pprint examine x search set write w delete d break dwatch \
              watch step s continue c until next match trace bt call ps callout reboot show boot \
              help hangman dmesg"
         );
-        let show = names(T::DB_SHOW_CMDS);
+        let show = names(DB_SHOW_CMDS);
         assert_eq!(
             show.replace(" nfsreq nfsnode", ""),
             "all bcstats breaks buf extents malloc map mbuf mount object page panic pool proc \
              registers route socket struct swap tdb uvmexp vnode watches"
         );
         assert_eq!(
-            names(T::DB_SHOW_ALL_CMDS).replace(" nfsreqs nfsnodes", ""),
+            names(DB_SHOW_ALL_CMDS).replace(" nfsreqs nfsnodes", ""),
             "procs callout clockintr pools mounts vnodes bufs routes tdbs"
         );
-        assert_eq!(
-            names(T::DB_BOOT_CMDS),
-            "sync crash dump halt reboot poweroff"
-        );
+        assert_eq!(names(DB_BOOT_CMDS), "sync crash dump halt reboot poweroff");
         assert_eq!(
             names(DB_MACHINE_COMMAND_TABLE),
             "cpuinfo startcpu stopcpu ddbcpu"
@@ -1488,7 +1437,7 @@ mod tests {
         let ddb = &Ddb::new();
         ddb.log.store(0, Ordering::Relaxed);
         type_keys(b"5\nset $lines = 4\nshow registers\nq5\nc\n");
-        db_command_loop::<TestGlue>(ddb);
+        db_command_loop(ddb);
         let shown = shown();
         let prompt = std::format!("ddb{{{}}}> ", hal::cpu::cpu_number());
         assert_eq!(shown.matches(&prompt).count(), 5, "{shown}");

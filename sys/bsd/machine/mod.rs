@@ -20,7 +20,7 @@
 //! The machine-dependent interface: OpenBSD `<machine/*.h>` and `cpufunc.h` as traits.
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
-//! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`], [`db_machdep`],
+//! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`],
 //! [`fdt`], [`proc`], [`signal`], [`tcb`];
 //! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
 //! [`conf`] is the device switch the machine's `conf.c` fills (`bdevsw[]`, `cdevsw[]`); [`bootinfo`]
@@ -40,7 +40,6 @@ pub mod conf;
 pub mod cons;
 pub mod copy;
 pub mod cpu;
-pub mod db_machdep;
 pub use hal::machine::{exec, param, vmparam};
 pub mod fdt;
 pub mod intr;
@@ -56,7 +55,6 @@ pub use conf::*;
 pub use cons::*;
 pub use copy::*;
 pub use cpu::*;
-pub use db_machdep::*;
 pub use fdt::*;
 pub use hal::machine::exec::*;
 pub use hal::machine::param::*;
@@ -82,7 +80,6 @@ const _: () = {
             + Exit
             + Conf
             + BusSpace
-            + DbMachdep
             + Pmap
             + Intr
             + Fdt

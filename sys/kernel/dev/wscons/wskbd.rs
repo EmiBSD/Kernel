@@ -206,8 +206,7 @@
 //!   the kernel copy of the argument as bytes, without the `struct proc *` no driver reads;
 //!   `getc` returns its two out-parameters. `debugger`, which the C tests for NULL before
 //!   `db_enter()`, is a defaulted method whose default is
-//!   `hal::cpu::trap::console_break()`; [`wskbd_debugger`] tests `db_console`
-//!   (`hal::cpu::trap::db_console()`, the `Debugger` bridge's `console_enabled`) before
+//!   `kernel::ddb::trap::console_break()`; [`wskbd_debugger`] tests `db_console` before
 //!   either, as the C does, so a driver's own routine needs no test of its own.
 //! - `struct wskbddev_attach_args` -> [`WsKbdArgs`], the bus's typed `Aux` (as
 //!   `WsDisplayArgs`): the keymap is a [`Mapdata`] value the attach copies, as the C's
@@ -327,8 +326,10 @@ use sysdefs::file::stat::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::LOG_WARNING;
+use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::task::{SYSTQ, Task, task_add, taskq_del_barrier};
+use crate::ddb::trap::console_break;
 use crate::dev::conf::CharDevice;
 use crate::dev::device::{
     Aux, Bus, ConfigRow, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, Driver, Ident, M_DEVBUF,
@@ -838,10 +839,9 @@ pub trait WsKbdCons: Sync {
     fn bell(&self, _pitch: u32, _period: u32, _volume: u32) {}
     /// `debugger`, called only once `db_console` allowed it ([`wskbd_debugger`], the C's
     /// test before the routine). The default, `db_enter()` where the C's is NULL, is
-    /// `hal::cpu::trap::console_break()`: `db_enter()` marked as no IPI's, its own
-    /// `ddb.console` test the same gate again. A driver's own routine tests nothing.
+    /// [`console_break`], whose `ddb.console` test is the same gate again. A driver's own routine tests nothing.
     fn debugger(&self) {
-        hal::cpu::trap::console_break();
+        console_break();
     }
 }
 
@@ -2337,7 +2337,7 @@ pub fn wskbd_translate<G: ProcGlue>(
 /// `wskbd_debugger`: the console keyboard's debugger key: its driver's routine, or
 /// `db_enter()`, when `db_console` (`ddb.console`) allows it ([`WsKbdCons::debugger`]).
 fn wskbd_debugger<G: ProcGlue>(sc: &WskbdSoftc<G>) {
-    wskbd_debugger_gated(sc, hal::cpu::trap::db_console());
+    wskbd_debugger_gated(sc, DB_CONSOLE.load(Ordering::Relaxed) != 0);
 }
 
 /// [`wskbd_debugger`] with `db_console` read: nothing unless the keyboard is the console's
@@ -2349,7 +2349,7 @@ fn wskbd_debugger_gated<G: ProcGlue>(sc: &WskbdSoftc<G>, db_console: bool) {
     let ops = *CONSOLE_OPS.read();
     match ops {
         Some(ops) => ops.debugger(),
-        None => hal::cpu::trap::console_break(),
+        None => console_break(),
     }
 }
 
@@ -3453,6 +3453,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_debugger_key_waits_for_ddb_console() {
+        let _switches = crate::base::panic::tests::switches();
         let _g = console();
         wskbd_cnattach::<Kg>(&CONS, mapdata(KB_US));
         let k = keyboard(KB_US);
@@ -3461,8 +3462,7 @@ pub(crate) mod tests {
         let calls = || CONS.debuggers.load(Ordering::Relaxed);
         let before = calls();
 
-        // The host tests register no debugger: `db_console` is the C's without `DDB`.
-        assert!(!hal::cpu::trap::db_console());
+        assert_eq!(DB_CONSOLE.load(Ordering::Relaxed), 0);
         wskbd_debugger(sc);
         assert_eq!(
             calls(),

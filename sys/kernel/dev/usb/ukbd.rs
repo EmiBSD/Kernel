@@ -115,7 +115,7 @@
 //! - `__loongson__`'s `ukbd_gdium_munge` and its Fn translation table are not carried (the
 //!   port has no loongson).
 //! - `option DDB` is in both GENERICs: the `sc_ddb` timeout and `ukbd_debugger` are always
-//!   there. `ukbd_db_enter`'s `db_enter()` is `hal::cpu::trap::console_break()`, the
+//!   there. `ukbd_db_enter`'s `db_enter()` is `kernel::ddb::trap::console_break()`, the
 //!   debugger entered when `ddb.console` allows it (`wskbd` tested the same a tick earlier).
 //! - Row 409 of `docs/OPENBSD_BUGS.md` (B5): the C dereferences the HID descriptor
 //!   `usbd_get_hid_descriptor` returns, NULL when the interface has none; here a missing one
@@ -181,6 +181,7 @@ use sysdefs::dev::wscons::ksym::{
 
 use crate::base::prf::printf;
 use crate::base::reboot::COLD;
+use crate::ddb::trap::console_break;
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable};
 use crate::dev::hid::hid::{
     HCC_MAX, HIO_VARIABLE, HUG_FN_KEY, HUG_KEYBOARD, HUP_APPLE, HUP_GENERIC_DESKTOP, HidLocation,
@@ -751,7 +752,7 @@ pub fn ukbd_debugger() {
 
 /// `ukbd_db_enter`: the `sc_ddb` timeout: enter the debugger.
 pub fn ukbd_db_enter(_xsc: *mut c_void) {
-    hal::cpu::trap::console_break();
+    console_break();
 }
 
 impl WsKbdCons for UkbdCons {

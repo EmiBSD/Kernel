@@ -40,7 +40,7 @@
 //! Status: `wip`. Milestone M0 ports the DAIF helpers (`restore_daif`, `enable_irq_daif`,
 //! `disable_irq_daif`, `disable_irq_daif_ret`, `intr_enable`, `intr_disable`, `intr_restore`);
 //! M4 adds `struct cpu_info` (the fields the exception and interrupt paths use), `curcpu()`,
-//! `cpu_info_primary`, the `CPUF_*` flags and the `CI_DDB_*` states; M5 adds
+//! `cpu_info_primary`, the `CPUF_*` flags; M5 adds
 //! `MAXCPUS` and `CPU_INFO_UNIT`. M11a (`cpu.c`) completes `struct cpu_info` (the topology, the PSCI idle
 //! state, the operating points, the capacity) and the `MULTIPROCESSOR` side:
 //! `cpu_number()`, `CPU_IS_RUNNING`, `CPU_INFO_UNIT` from `ci_dev` and `MAXCPUS` 256.
@@ -55,7 +55,7 @@
 //!   comments. Nothing reads the struct by a C offset but `ci_curproc`/`ci_curpcb`
 //!   (`cpuswitch.S`, `exception.S`; `CI_TRAMPOLINE_VECTORS` waits for `trampoline.S`).
 //! - The fields another CPU touches while the CPU runs are atomics (`ci_flags`,
-//!   `ci_want_resched`, `ci_opp_idx`, `ci_opp_max`, `ci_ddb_paused`) or [`CiPtr`]
+//!   `ci_want_resched`, `ci_opp_idx`, `ci_opp_max`) or [`CiPtr`]
 //!   (`ci_next`, `ci_curproc`), where the C has plain or `volatile` fields; the
 //!   struct's documentation says which protocol orders the rest.
 //! - The `MULTIPROCESSOR`/uniprocessor pairs of `cpu_number`, `CPU_IS_PRIMARY` and
@@ -66,7 +66,7 @@
 use core::arch::asm;
 use core::cell::Cell;
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::arch::arm64::include::pcb::Pcb;
 
@@ -195,7 +195,7 @@ impl<T> CiPtr<T> {
 /// (through `machdep.rs`'s `CpuInfoTable`) before the CPU is started, which publishes it
 /// (`hal::cpu::start`'s firmware call or spin-table release); read-only afterwards. The
 /// boot CPU's `ci_randseed` is written by `main`. The fields other CPUs read or write while
-/// the CPU runs are atomics: the core's, `ci_next` and `ci_ddb_paused` (`ci_curpm` is the
+/// the CPU runs are atomics: the core's and `ci_next` (`ci_curpm` is the
 /// pmap's own record in `hal` since N9.10). Everything else (the panic buffer;
 /// `ci_cpl`, `ci_ipending` and `ci_idepth`, the core's since N4.5c) belongs to the CPU
 /// itself.
@@ -221,12 +221,10 @@ pub struct CpuInfo {
     pub ci_randseed: Cell<u32>,
     /// `ci_ctrl`: The CPU control register.
     pub ci_ctrl: Cell<u32>,
-
     // MULTIPROCESSOR: ci_srp_hazards (srp(9), not ported), ci_xcall (NXCALL is 0 on
     // arm64: only psp(4) needs xcall), ci_uvm (__HAVE_UVM_PERCPU, uvm_pmemrange's per-CPU
     // cache, M11a phase 2).
-    /// `CI_DDB_*` (volatile).
-    pub ci_ddb_paused: AtomicI32,
+    // ci_ddb_paused: the debugger's (`kernel::ddb`).
     // ci_gmon, ci_gmonclock: GPROF.
     // ci_queue: the CPU's clock interrupt queue is `kernel::time::clockintr::CPUS`' (N4.8a).
     // ci_panicbuf: the core's.
@@ -249,8 +247,6 @@ impl CpuInfo {
             ci_pkg_id: Cell::new(0),
             ci_randseed: Cell::new(0),
             ci_ctrl: Cell::new(0),
-
-            ci_ddb_paused: AtomicI32::new(0),
         }
     }
 }
@@ -278,17 +274,6 @@ impl Default for CpuInfo {
 // The core is the `cpu_info`'s head: `TPIDR_EL1` names both, and the assembly's `CI_CURPROC`
 // and `CI_CURPCB` are the core's offsets.
 const _: () = assert!(core::mem::offset_of!(CpuInfo, core) == 0);
-
-/// `CI_DDB_RUNNING`.
-pub const CI_DDB_RUNNING: i32 = 0;
-/// `CI_DDB_SHOULDSTOP`.
-pub const CI_DDB_SHOULDSTOP: i32 = 1;
-/// `CI_DDB_STOPPED`.
-pub const CI_DDB_STOPPED: i32 = 2;
-/// `CI_DDB_ENTERDDB`.
-pub const CI_DDB_ENTERDDB: i32 = 3;
-/// `CI_DDB_INDDB`.
-pub const CI_DDB_INDDB: i32 = 4;
 
 /// `CPUF_PRIMARY` (the flags are the kernel's `cpu(4)` record's; the values stay here for
 /// `bsd`'s readers of `<machine/cpu.h>`).

@@ -171,11 +171,13 @@ mod tests {
 
     use super::super::var::{DBCTL_PROFILE, ddb};
     use super::*;
+    use crate::base::panic::tests::switches;
     use crate::ddb::var::tests::{TestGlue, thread};
     use crate::testutil;
 
     #[test]
     fn names_and_sizes() {
+        let _switches = switches();
         let (_pr, p) = thread(2);
         let ask = |name: &[i32]| {
             let mut oldlen = 0;
@@ -206,6 +208,7 @@ mod tests {
     fn the_variables_are_bounded() {
         const OLD: usize = testutil::USER_BASE + 0x5000;
         const NEW: usize = OLD + 8;
+        let _switches = switches();
         let _mem = testutil::pages_reset();
         let (ddb, (_pr, p)) = (ddb(), thread(2));
         let put = |v: i32| UserPtr::<i32>::new(NEW).copyout(&v).unwrap();
@@ -250,9 +253,8 @@ mod tests {
             (i32::from(was), was)
         );
         // The trigger takes no new value while the console may not enter ddb.
-        if DB_CONSOLE.load(Ordering::Relaxed) == 0 {
-            assert_eq!(set(DBCTL_TRIGGER, 4), Err(Errno::EPERM));
-        }
+        assert_eq!(DB_CONSOLE.load(Ordering::Relaxed), 0);
+        assert_eq!(set(DBCTL_TRIGGER, 4), Err(Errno::EPERM));
     }
 }
 /* </TESTS> */

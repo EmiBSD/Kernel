@@ -135,7 +135,7 @@
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
-//!   (`ci_ddb_paused`, the panic buffer, ...) until N9; an
+//!   (the panic buffer, ...) until N9; an
 //!   application processor's is `bsd`'s `malloc`, reached through [`CpuInfos`], the driver's
 //!   second parameter ([`CpuDriver`], scaffolding until N9.12; a method of the processes'
 //!   glue until N9.8).

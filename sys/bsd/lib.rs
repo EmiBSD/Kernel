@@ -20,7 +20,7 @@
 //! `bsd`: the OpenBSD kernel, re-implemented in Rust.
 //!
 //! The module tree mirrors `reference/openbsd-src/sys/` one directory at a time:
-//! `sys` (headers → types), `kern`, `uvm`, `dev`, `ddb`, `net`, `netinet`, `netinet6`, `arch/<arch>`, with
+//! `sys` (headers → types), `kern`, `uvm`, `dev`, `net`, `netinet`, `netinet6`, `arch/<arch>`, with
 //! `machine` as the `<machine/*.h>` contract between generic and architecture code. See
 //! `docs/ARCHITECTURE.md`.
 
@@ -47,7 +47,6 @@ compile_error!(
 
 pub mod arch;
 pub mod conf;
-pub mod ddb;
 pub mod dev;
 pub mod kern;
 pub mod machine;

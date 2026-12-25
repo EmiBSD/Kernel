@@ -58,8 +58,7 @@
 //! since the last printing character so that we don't print trailing spaces. This avoids most
 //! of the wraparounds.
 //!
-//! [`db_printf`] is `subr_prf.c`'s, declared in the header: the kernel's `db_printf`
-//! (`kernel::base::prf`) is this one on the kernel's debugger.
+//! [`db_printf`] is `subr_prf.c`'s, which the header declares.
 //!
 //! ## Deviations
 //! - `db_more`'s `q` calls `db_error(0)`, which cannot unwind out of `db_printf` here

@@ -1427,6 +1427,35 @@ pub fn boot_segments(out: &mut [VmPhysseg; MAX_SEGS]) -> usize {
     b.n
 }
 
+/// `uvm_page_physdump`: prints the physical memory config (XXXCDC: TMP TMP TMP DEBUG DEBUG
+/// DEBUG). Call from DDB.
+pub fn uvm_page_physdump() {
+    let mut boot = [VmPhysseg::EMPTY; MAX_SEGS];
+    let segs: &[VmPhysseg] = if page_init_done() {
+        vm_physmem()
+    } else {
+        let n = boot_segments(&mut boot);
+        &boot[..n]
+    };
+    let SegPolicy { max, strat } = BOOT.lock().policy;
+    printf(format_args!(
+        "uvm_page_physdump: physical memory config [segs={} of {max}]:\n",
+        segs.len()
+    ));
+    for seg in segs {
+        printf(format_args!(
+            "{:#x}->{:#x} [{:#x}->{:#x}]\n",
+            seg.start, seg.end, seg.avail_start, seg.avail_end
+        ));
+    }
+    let strategy = match strat {
+        SegStrat::Random => "RANDOM",
+        SegStrat::Bsearch => "BSEARCH",
+        SegStrat::Bigfirst => "BIGFIRST",
+    };
+    printf(format_args!("STRATEGY = {strategy}\n"));
+}
+
 /// `uvm_shutdown`: what the VM does on the way down (`boot(9)`): `smr_flush()`, a sleep until
 /// every SMR callback queued so far has run (nothing after a panic or in ddb).
 pub fn uvm_shutdown() {

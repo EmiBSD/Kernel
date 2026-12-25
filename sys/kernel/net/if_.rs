@@ -399,8 +399,10 @@ use crate::net::proto::SockaddrView;
 use crate::net::rtable::{self, rtable_l2, rtable_loindex};
 use crate::net::socket::Socket;
 use crate::net::{route, rtsock};
+use crate::netinet::if_ether::InAddrFmt;
 use crate::netinet::tcp_input::tcp_input_mlist_softnet;
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
+use crate::netinet6::nd6::In6Ntop;
 use crate::proc::{ProcGlue, Thread, suser};
 use hal::ds::pinlist::PinList;
 
@@ -4401,6 +4403,25 @@ pub fn ifa_del(ifp: &Ifnet, ifa: &Ifaddr, net: &NetHeld<'_>) -> IfaddrRef {
         None => kpanic(format_args!(
             "ifa_del: an address not on its interface's list"
         )),
+    }
+}
+
+/// `ifa_print_all` (`DDB`): debug function, can be called from ddb>. The addresses are read under
+/// the net lock `net` proves, where the C walks the lists unlocked: the debugger holds no lock, so a
+/// command that prints them needs a reader made for the stopped machine. No command calls this, in
+/// the C either.
+pub fn ifa_print_all(net: &NetHeld<'_>) {
+    let r = net.reader();
+    for ifp in IFNETLIST.iter() {
+        for ifa in ifp.if_addrlist().iter(&r) {
+            if let Some(ia) = crate::netinet::in_var::InIfaddr::of(ifa) {
+                printf(format_args!("{}", InAddrFmt(ia.ia_addr.addr())));
+            }
+            if let Some(ia6) = crate::netinet6::in6_var::In6Ifaddr::of(ifa) {
+                printf(format_args!("{}", In6Ntop(ia6.ia_addr.addr())));
+            }
+            printf(format_args!(" on {}\n", Str(&ifp.if_xname.get())));
+        }
     }
 }
 

@@ -54,10 +54,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::mem::malloc::Malloc;
 
-use crate::ddb::db_output::{db_putchar, db_stack_dump};
-use crate::ddb::db_usrreq::DB_LOG;
 use crate::kern::kern_malloc::{free, malloc};
-use kernel::base::prf::{DdbOut, KernPrintf};
+use kernel::base::prf::KernPrintf;
+use kernel::ddb::machine::KernDebugger;
 
 /// `malloc(9)`/`free(9)` of `sys/kern/kern_malloc.rs`.
 struct BsdMalloc;
@@ -121,37 +120,6 @@ impl hal::vm::pmap::TlbCpus for BsdTlbCpus {
     }
 }
 
-/// `ddb(4)` for the kernel's `printf(9)` and `panic(9)`, while the debugger is here.
-struct BsdDdb;
-
-impl BsdDdb {
-    /// Before `getbootinfo` gave this CPU its `curcpu()` there is none, and what follows would
-    /// fault for ever.
-    fn curcpu_ready() {
-        <crate::machine::Machine as crate::machine::Cpu>::panic_early();
-    }
-}
-
-impl DdbOut for BsdDdb {
-    fn putchar(&self, c: u8) {
-        db_putchar(i32::from(c));
-    }
-
-    fn logs(&self) -> bool {
-        DB_LOG.load(Ordering::Relaxed) != 0
-    }
-
-    fn stack_dump(&self) {
-        Self::curcpu_ready();
-        db_stack_dump();
-    }
-
-    fn enter(&self) {
-        Self::curcpu_ready();
-        crate::machine::db_machdep::db_enter();
-    }
-}
-
 /// The kernel's scheduler as `hal::sync::sleep`'s sleeps (`kernel::sched::KernelSleep`).
 static KERNEL_SLEEP: kernel::sched::KernelSleep<crate::kern::proc_glue::BsdProcGlue> =
     kernel::sched::KernelSleep::new();
@@ -165,7 +133,6 @@ static KERNEL_TRAP: kernel::trap::KernelTrap<crate::kern::proc_glue::BsdProcGlue
 /// The kernel's `printf(9)`, `log(9)` and `panic(9)`; `bsd` only registers them while the
 /// kernel cannot (N9).
 static KERN_PRINTF: KernPrintf<crate::kern::proc_glue::BsdProcGlue> = KernPrintf::NEW;
-static BSD_DDB: BsdDdb = BsdDdb;
 #[cfg(all(machine_x86, feature = "multiprocessor"))]
 static BSD_TLB_CPUS: BsdTlbCpus = BsdTlbCpus;
 
@@ -240,7 +207,7 @@ pub fn hal_bridges_first() {
     // And ddb's `call` its token (hal::cpu::trap::DbCallToken, U28: a call of any kernel
     // address, whose faults come back), taken here for the same reason: only the debugger's
     // operator names those addresses.
-    crate::ddb::db_command::db_call_take();
+    kernel::ddb::command::db_call_take();
     // And the kernel's window leg of uiomove its own token (hal::user::WindowKcopyToken,
     // N5.9t1), taken by kernel::file::uio here for the same reason.
     kernel::file::uio::window_kcopy_take();
@@ -259,11 +226,10 @@ pub fn hal_bridges_first() {
     // The console (N7.9b1): the kernel's console table, whose `cn_tab` the machine's
     // attach code selects; `bsd` only registers it while the kernel cannot (N9).
     let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);
-    let _ = kernel::base::prf::set_ddb_out(&BSD_DDB);
     let _ = hal::bridges::register_printf(&KERN_PRINTF);
     // ddb's entry (`db_ktrap`) for the machine's trap code: a panic or `boot -d` in the early
     // init enters it.
-    <crate::machine::Machine as crate::machine::DbMachdep>::install_debugger();
+    let _ = hal::cpu::trap::install_debugger(&KernDebugger);
 }
 
 /// The second group (the module docs), once, before `main()`; a second call changes nothing.
@@ -326,7 +292,7 @@ pub fn tlb_cpus_registered() -> bool {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use std::{assert, assert_eq};
+    use std::assert;
 
     use super::*;
 
@@ -336,14 +302,12 @@ mod tests {
         // for the process): what a slot holds stays, whoever comes after.
         kernel::testutil::install();
         hal_bridges_first();
-        let held = || core::ptr::from_ref(crate::ddb::db_command::db_call_token()).addr();
-        let before = held();
         // A token taken by somebody else would be a panic here.
         hal_bridges_first();
-        assert_eq!(held(), before);
-        // The kernel's own keep them with no accessor: they are gone from hal, and the calls
+        // Its holders keep them with no accessor: they are gone from hal, and the calls
         // above would have panicked had anybody else taken them. mm(4)'s is taken by the
         // machine that has one (`Conf::mem_kcopy_take`: arm64's, not the host's).
+        assert!(hal::cpu::trap::DbCallToken::take().is_none());
         assert!(hal::user::KcopyToken::take().is_none());
         assert!(hal::user::WindowKcopyToken::take().is_none());
         assert!(hal::bridges::register_console(&kernel::dev::cons::CONSOLE).is_err());

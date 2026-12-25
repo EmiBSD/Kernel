@@ -69,15 +69,18 @@
 //!
 //! ## Redesign
 //! - `ddb_msg_shown` and the registers are members of the debugger, which is an argument.
+//! - Not in the C: [`console_break`], the test every console driver makes before `db_enter()`.
 
 use core::sync::atomic::Ordering;
 
 use super::command::{db_command_loop, db_print_loc_and_inst, db_show_all_procs};
-use super::machine::{DbExpr, db_stack_trace_print, is_breakpoint_trap, is_watchpoint_trap};
+use super::machine::{
+    DbExpr, db_enter, db_stack_trace_print, is_breakpoint_trap, is_watchpoint_trap,
+};
 use super::output::{db_print_position, db_printf};
 use super::run::{db_restart_at_pc, db_stop_at_pc};
 use super::var::Ddb;
-use crate::proc::ProcGlue;
+use crate::base::panic::DB_CONSOLE;
 
 /// The backtrace's limit after a panic: the C's arbitrary 14, and two for each of the three
 /// frames Rust's panic adds (see the module's deviations).
@@ -85,7 +88,7 @@ const PANIC_TRACE: DbExpr = 14 + 2 * 3;
 
 /// `db_trap`: the debugger's entry from a trap of `kind`, with its registers in the debugger's
 /// state.
-pub fn db_trap<G: ProcGlue>(ddb: &Ddb, kind: i32) {
+pub fn db_trap(ddb: &Ddb, kind: i32) {
     let mut bkpt = is_breakpoint_trap(kind);
     let watchpt = is_watchpoint_trap(kind);
 
@@ -125,10 +128,18 @@ pub fn db_trap<G: ProcGlue>(ddb: &Ddb, kind: i32) {
             ddb.msg_shown.store(true, Ordering::Relaxed);
         }
 
-        db_command_loop::<G>(ddb);
+        db_command_loop(ddb);
     }
 
     db_restart_at_pc(ddb, watchpt);
+}
+
+/// `if (db_console) db_enter()`: the console asks for the debugger (a BREAK on the serial line,
+/// the debugger key of a keyboard), which it gets when `ddb.console` allows it.
+pub fn console_break() {
+    if DB_CONSOLE.load(Ordering::Relaxed) != 0 {
+        db_enter();
+    }
 }
 /* </CODE> */
 
@@ -138,16 +149,18 @@ mod tests {
     use std::string::String;
 
     use hal::cpu::ident::armreg::{EXCP_BRK, EXCP_SOFTSTP_EL1};
+    use hal::cpu::trap::breakpoints;
 
     use super::*;
-    use crate::ddb::var::tests::{TestGlue, shown};
+    use crate::base::panic::tests::switches;
+    use crate::ddb::var::tests::shown;
     use crate::dev::cons::tests::{recording_console, type_keys};
 
     /// A trap at `pc`, answered with `keys`; what the operator reads.
     fn trap(ddb: &Ddb, kind: u32, pc: usize, keys: &[u8]) -> String {
         ddb.with(|s| s.regs.set_pc(pc));
         type_keys(keys);
-        db_trap::<TestGlue>(ddb, kind as i32);
+        db_trap(ddb, kind as i32);
         String::from_utf8(shown()).unwrap()
     }
 
@@ -177,6 +190,19 @@ mod tests {
         let moved = trap(ddb, EXCP_BRK, 0x1000, b"set $elr = 0x2000\nc\n");
         assert!(moved.starts_with("Stopped at"));
         assert_eq!(ddb.with(|s| s.regs.pc()), 0x2000);
+    }
+
+    /// The console enters the debugger only while `ddb.console` is set.
+    #[test]
+    fn the_console_enters_when_it_may() {
+        let _switches = switches();
+        let before = breakpoints();
+        console_break();
+        assert_eq!(breakpoints(), before);
+        DB_CONSOLE.store(1, Ordering::Relaxed);
+        console_break();
+        DB_CONSOLE.store(0, Ordering::Relaxed);
+        assert_eq!(breakpoints(), before + 1);
     }
 }
 /* </TESTS> */

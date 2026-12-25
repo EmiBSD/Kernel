@@ -131,8 +131,8 @@
 //!   the C's is kept here.
 //! - N7.2a2: `intr_send_ipi_func`, a `StaticCell` of `bsd`'s written by the controller's
 //!   attach, -> a set-once slot here ([`intr_set_send_ipi`], one function, not a table, so
-//!   no trait), read by number of CPU through [`intr_send_ipi_func`] (`bsd`'s `arm_send_ipi`,
-//!   whose callers, `cpu.c` and ddb, are `bsd`'s).
+//!   no trait), read by number of CPU through [`intr_send_ipi_func`] (the kernel's `arm_send_ipi`,
+//!   for cpu(4) and ddb).
 //! - N7.2a2: the callers that find a controller themselves and call its entry by hand
 //!   (`acpi_intr_establish`, `acpipci`'s MSIs, a GICv2m frame on its GIC: `ic->ic_establish`
 //!   then a `malloc`ed `machine_intr_handle` filled with `ic` and the answer) call

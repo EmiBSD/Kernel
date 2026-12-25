@@ -133,7 +133,6 @@ use crate::machine::bus::{
 };
 use crate::machine::conf::nchrdev;
 use crate::machine::cpu::delay;
-use crate::machine::db_machdep::db_enter;
 use crate::machine::intr::{IPL_TTY, splhigh, spltty, splx};
 use crate::sys::device::{
     CD_COCOVM, Cfdriver, DV_TTY, DVACT_DEACTIVATE, DVACT_RESUME, DVACT_SUSPEND, Device,
@@ -1218,7 +1217,7 @@ pub fn comintr(arg: *mut c_void) -> i32 {
                     // DDB
                     if sc.sc_hwflags.get() & COM_HW_CONSOLE != 0 {
                         if DB_CONSOLE.load(Ordering::Relaxed) != 0 {
-                            db_enter();
+                            kernel::ddb::machine::db_enter();
                         }
                         skip = true; // goto next
                     } else {

@@ -34,7 +34,6 @@ use core::cell::Cell;
 use core::ffi::c_void;
 
 use crate::machine::bus::{BusAddr, BusSize, BusSpace};
-use crate::machine::db_machdep::{DbMachdep, PrFn};
 use crate::sys::proc::ProcExt;
 
 use crate::machine::copy::UserCopy;
@@ -75,12 +74,6 @@ impl Cpu for Machine {
         arm64::machdep::getbootinfo(args)
     }
 
-    fn panic_early() {
-        if core::ptr::eq(hal::cpu::curcpu(), &hal::cpu::BOOT_CORE) {
-            hal::cpu::set_current(&include::cpu::cpu_info_primary().core);
-        }
-    }
-
     fn halt() -> ! {
         include::cpu::disable_irq_daif();
         loop {
@@ -90,7 +83,7 @@ impl Cpu for Machine {
     }
 
     fn boot(howto: i32) -> ! {
-        // The kernel's boot(9) (N7.boot9), for ddb's `boot reboot` (scaffolding until N9).
+        // The kernel's boot(9) (N7.boot9).
         kernel::base::boot::boot::<crate::kern::proc_glue::BsdProcGlue>(howto)
     }
 
@@ -401,87 +394,6 @@ impl BusSpace for Machine {
         flags: u32,
     ) {
         include::bus::bus_space_barrier(t, h, offset, length, flags)
-    }
-}
-
-impl DbMachdep for Machine {
-    /// `db_ktrap`, for `hal`'s trap code.
-    fn install_debugger() {
-        let _ = hal::cpu::trap::install_debugger(&arm64::db_interface::DDB_DEBUGGER);
-    }
-
-    fn db_stack_trace_print(addr: usize, have_addr: bool, count: usize, modif: &[u8], pr: PrFn) {
-        arm64::db_trace::db_stack_trace_print(addr, have_addr, count, modif, pr)
-    }
-
-    #[inline(always)]
-    fn frame_address() -> usize {
-        hal::cpu::trap::frame_address()
-    }
-
-    fn db_enter() {
-        arm64::db_interface::db_enter()
-    }
-    fn pc_regs() -> usize {
-        // SAFETY: a read of ddb_regs while the debugger is active, after db_ktrap wrote it.
-        include::db_machdep::pc_regs(unsafe { arm64::db_interface::DDB_REGS.get() })
-    }
-
-    fn db_regs() -> &'static [crate::ddb::db_variables::DbVariable] {
-        &arm64::db_interface::DB_REGS
-    }
-
-    const DB_MACHINE_COMMAND_TABLE: &'static [crate::ddb::db_command::DbCommand] =
-        arm64::db_interface::DB_MACHINE_COMMAND_TABLE;
-
-    fn db_machine_command_table() -> &'static [crate::ddb::db_command::DbCommand] {
-        Self::DB_MACHINE_COMMAND_TABLE
-    }
-
-    fn db_machine_init() {
-        arm64::db_interface::db_machine_init()
-    }
-
-    fn set_pc_regs(pc: usize) {
-        // SAFETY: ddb_regs is only used by the CPU in the debugger, and no other reference
-        // to it is live during this access.
-        include::db_machdep::set_pc_regs(unsafe { arm64::db_interface::DDB_REGS.get_mut() }, pc)
-    }
-
-    fn fixup_pc_after_break() {
-        // The arm64 header defines no FIXUP_PC_AFTER_BREAK: `brk` traps with the PC on it.
-    }
-
-    fn db_set_single_step() {
-        // SAFETY: as in set_pc_regs.
-        include::db_machdep::db_set_single_step(unsafe { arm64::db_interface::DDB_REGS.get_mut() })
-    }
-
-    fn db_clear_single_step() {
-        // SAFETY: as in set_pc_regs.
-        include::db_machdep::db_clear_single_step(unsafe {
-            arm64::db_interface::DDB_REGS.get_mut()
-        })
-    }
-
-    fn is_breakpoint_trap(type_: i32, code: i32) -> bool {
-        include::db_machdep::is_breakpoint_trap(type_, code)
-    }
-
-    fn is_watchpoint_trap(type_: i32, code: i32) -> bool {
-        include::db_machdep::is_watchpoint_trap(type_, code)
-    }
-
-    fn inst_trap_return(ins: i64) -> bool {
-        include::db_machdep::inst_trap_return(ins)
-    }
-
-    fn inst_return(ins: i64) -> bool {
-        include::db_machdep::inst_return(ins)
-    }
-
-    fn inst_call(ins: i64) -> bool {
-        include::db_machdep::inst_call(ins)
     }
 }
 

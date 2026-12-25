@@ -97,9 +97,8 @@
 //! and its output is made here. [`kprintf`] sends each character where its flags say
 //! ([`kputchar`]): to the console or to the terminal `TIOCCONS` chose (`TOCONS`), to a
 //! process's terminal (`TOTTY`), to the message buffer (`TOLOG`), so a line shows in `dmesg` and
-//! on `/dev/klog`. `kprintf_mutex` keeps the console's lines whole. [`db_printf`] is ddb's:
-//! paginated by the debugger's own output and kept in the message buffer while `db_log` says so.
-//! What a `panic(9)` prints and does is `crate::base::panic`'s.
+//! on `/dev/klog`. `kprintf_mutex` keeps the console's lines whole. `db_printf` is ddb's
+//! (`crate::ddb::output`), and what a `panic(9)` prints and does is `crate::base::panic`'s.
 //!
 //! [`unported!`] is for a gap: the first time a site runs it prints `unported: <name>` once, and
 //! it evaluates to `Errno::ENOSYS`. [`tprintf_open`], [`tprintf`] and [`tprintf_close`]
@@ -123,7 +122,7 @@
 //!   `constty`, which are the process glue's tables, so [`KernPrintf`] and the engine's console
 //!   side are generic over it; what a caller names is not.
 //! - `kprintf`'s modes are its callers' sinks, not flags of one: [`snprintf`] writes its buffer
-//!   (`TOBUFONLY | TOCOUNT`), [`db_printf`] gives each character to the log and to ddb (`TODDB`).
+//!   (`TOBUFONLY | TOCOUNT`), `db_printf` gives each character to the log and to ddb (`TODDB`).
 //!   ddb's needs no glue that way, and skips `kputchar`'s `constty = NULL` after a panic: only
 //!   `TOCONS` output reads `constty`, and it clears it itself.
 //! - A character formatted on its own below U+0100 is one byte of output (`%c`, and [`Str`]'s):
@@ -137,16 +136,16 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use hal::bridges::AlreadyRegistered;
 use hal::cpu::intr::{IPL_HIGH, splhigh};
 use hal::panic::PanicMsg;
 pub use hal::prf::{log, printf};
 use hal::sync::klock;
 use hal::sync::mutex::RawMutex;
-use hal::sync::once::OnceStatic;
 
 use crate::base::log::{Buf, LOG_ERR, LOG_INFO, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
 use crate::base::panic;
+use crate::ddb::output::db_printf;
+use crate::ddb::var::ddb;
 use crate::dev::cons::cnputc;
 use crate::proc::{PS_CONTROLT, ProcGlue, SessionRef, Thread};
 use crate::tty::{Tty, constty, session_tty, set_constty, tputchar, tputchar_try, ttycheckoutq};
@@ -256,31 +255,6 @@ impl<F: FnMut(u8)> Sink<F> {
 /// `kprintf_mutex`: serialises console output (`MTX_NOWITNESS`).
 static KPRINTF_MUTEX: RawMutex = RawMutex::new(IPL_HIGH);
 
-/// The debugger's output ([`set_ddb_out`]).
-static DDB_OUT: OnceStatic<&'static dyn DdbOut> = OnceStatic::new();
-
-/// What `printf(9)` and `panic(9)` use of `ddb(4)` (option `DDB`) while the debugger is `bsd`'s.
-pub trait DdbOut: Sync {
-    /// `db_putchar(c)`: the debugger's paginated output.
-    fn putchar(&self, c: u8);
-    /// `db_log != 0`: whether ddb's output goes to the message buffer too.
-    fn logs(&self) -> bool;
-    /// `db_stack_dump()`.
-    fn stack_dump(&self);
-    /// `db_enter()`.
-    fn enter(&self);
-}
-
-/// Installs the debugger's side, once, before anything prints.
-pub fn set_ddb_out(out: &'static dyn DdbOut) -> Result<(), AlreadyRegistered> {
-    DDB_OUT.set(out).map_err(|_| AlreadyRegistered("DdbOut"))
-}
-
-/// The debugger's side; `None` without one, as a kernel without option `DDB`.
-pub(super) fn ddb_out() -> Option<&'static dyn DdbOut> {
-    DDB_OUT.get().copied()
-}
-
 impl<F: FnMut(u8)> fmt::Write for Sink<F> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for c in s.bytes() {
@@ -313,7 +287,7 @@ impl<G: ProcGlue> hal::prf::Printf for KernPrintf<G> {
     }
 
     fn fault(&self, args: fmt::Arguments<'_>) {
-        db_printf(format_args!("{args}\n"));
+        db_printf(ddb(), format_args!("{args}\n"));
     }
 
     fn panic(&self, msg: &PanicMsg<'_>) -> ! {
@@ -411,23 +385,6 @@ pub(crate) fn log_putchar(c: u8) {
     if logs(c) && msgbufmapped() {
         msgbuf_putchar(Buf::Msgbuf, c);
     }
-}
-
-/// `db_printf`/`db_vprintf`: `ddb(4)`'s `printf`, paginated through `db_putchar` and logged
-/// when `db_log` is set. Without a debugger it is [`printf`], as the C's `panic_printf`. Returns
-/// how many characters ddb was given.
-pub fn db_printf(args: fmt::Arguments<'_>) -> usize {
-    let Some(ddb) = ddb_out() else {
-        printf(args);
-        return 0;
-    };
-    let logged = ddb.logs();
-    format_to(args, |c| {
-        if logged {
-            log_putchar(c);
-        }
-        ddb.putchar(c);
-    })
 }
 
 /// `vprintf`, and [`printf`]'s work: `args` to the console and the message buffer. Returns the
@@ -550,15 +507,14 @@ pub(crate) use unported;
 /* <TESTS> */
 #[cfg(test)]
 pub(crate) mod tests {
-    // The engine: what each printer gives the console, the message buffer, a terminal and ddb,
-    // and snprintf's contract; tprintf's handles; the two Display adaptors and the stubs.
+    // The engine: what each printer gives the console, the message buffer and a terminal, and
+    // snprintf's contract; tprintf's handles; the two Display adaptors and the stubs.
 
-    use core::cell::RefCell;
+    use std::assert_eq;
     use std::boxed::Box;
     use std::format;
     use std::string::ToString;
     use std::vec::Vec;
-    use std::{assert_eq, thread_local};
 
     use hal::prf::Printf;
 
@@ -571,41 +527,6 @@ pub(crate) mod tests {
     use crate::tty::tests::{drain, setsid, test_tty, while_held, world};
 
     static KG: KernPrintf<Kg> = KernPrintf::NEW;
-
-    thread_local! {
-        static DDB: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// The tests' debugger: the characters it is given, and `T` for a stack trace, `E` for an
-    /// entry, by thread.
-    struct FakeDdb;
-
-    impl DdbOut for FakeDdb {
-        fn putchar(&self, c: u8) {
-            DDB.with(|d| d.borrow_mut().push(c));
-        }
-        fn logs(&self) -> bool {
-            true
-        }
-        fn stack_dump(&self) {
-            self.putchar(b'T');
-        }
-        fn enter(&self) {
-            self.putchar(b'E');
-        }
-    }
-
-    /// Installs the tests' debugger (for the process) and forgets what it was given.
-    pub(crate) fn fake_ddb() {
-        static FAKE: FakeDdb = FakeDdb;
-        let _ = set_ddb_out(&FAKE);
-        ddb_took();
-    }
-
-    /// What the debugger was given on this thread since the last call.
-    pub(crate) fn ddb_took() -> Vec<u8> {
-        DDB.with(|d| core::mem::take(&mut *d.borrow_mut()))
-    }
 
     /// What `f` adds to the message buffer. The buffer is the process's and a test on another
     /// thread may write to it meanwhile, so `f` runs again until what it added is `want`, or a
@@ -628,27 +549,24 @@ pub(crate) mod tests {
 
     /// Each printer's destinations: `printf` the console and the log, `log(9)` the log with its
     /// level and the console while `/dev/klog` is closed, `addlog` the same without a level,
-    /// `db_printf` ddb and the log.
+    /// `db_printf` the log and ddb's own way to the console.
     #[test]
     fn each_printer_reaches_the_c_s_destinations() {
         let _w = world(9040);
         let _b = log::tests::bufs();
         let _c = recording_console();
-        fake_ddb();
         initmsgbuf();
         assert!(!hal::cpu::panicking());
 
-        type Case<'a> = (&'a str, &'a dyn Fn(), &'a [u8], &'a [u8], &'a [u8]);
+        type Case<'a> = (&'a str, &'a dyn Fn(), &'a [u8], &'a [u8]);
         let run = |cases: &[Case<'_>]| {
-            for &(what, f, in_log, on_console, in_ddb) in cases {
+            for &(what, f, in_log, on_console) in cases {
                 let text = logged(in_log, || {
                     printed();
-                    ddb_took();
                     f();
                 });
                 assert_eq!(text, in_log, "{what}: the log");
                 assert_eq!(printed(), on_console, "{what}: the console");
-                assert_eq!(ddb_took(), in_ddb, "{what}: ddb");
             }
         };
         let addlog = || addlog::<Kg>(format_args!(" more\n"));
@@ -659,38 +577,34 @@ pub(crate) mod tests {
                 &|| KG.printf(format_args!("{} {}\n", "hello", 7)),
                 b"hello 7\n",
                 b"hello 7\n\r",
-                b"",
             ),
-            ("log", &err, b"<3>logged 1\n", b"logged 1\n\r", b""),
-            ("addlog", &addlog, b" more\n", b" more\n\r", b""),
+            ("log", &err, b"<3>logged 1\n", b"logged 1\n\r"),
+            ("addlog", &addlog, b" more\n", b" more\n\r"),
             (
                 "db_printf",
-                &|| assert_eq!(db_printf(format_args!("db {}", 1)), 4),
-                b"db 1",
-                b"",
-                b"db 1",
+                &|| assert_eq!(db_printf(ddb(), format_args!("db {}\n", 1)), 5),
+                b"db 1\n",
+                b"db 1\n\r",
             ),
             (
                 "fault",
                 &|| KG.fault(format_args!("fault")),
                 b"fault\n",
-                b"",
-                b"fault\n",
+                b"fault\n\r",
             ),
-            ("logpri", &|| logpri::<Kg>(LOG_ERR), b"<3>", b"", b""),
+            ("logpri", &|| logpri::<Kg>(LOG_ERR), b"<3>", b""),
             // The log leaves out NUL, CR and DEL; the console NUL alone.
             (
                 "control characters",
                 &|| KG.printf(format_args!("a\0b\rc\x7f")),
                 b"abc",
                 b"ab\rc\x7f",
-                b"",
             ),
         ]);
         logopen::<Kg>().unwrap();
         run(&[
-            ("log, klog open", &err, b"<3>logged 1\n", b"", b""),
-            ("addlog, klog open", &addlog, b" more\n", b"", b""),
+            ("log, klog open", &err, b"<3>logged 1\n", b""),
+            ("addlog, klog open", &addlog, b" more\n", b""),
         ]);
         logclose::<Kg>(None).unwrap();
     }

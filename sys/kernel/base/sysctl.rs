@@ -76,7 +76,7 @@
 //! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
 //!   `switch`es, which name the functions and variables of the kernel's modules, as the C
 //!   does. A subsystem still in `bsd` registers a [`SysctlNode`] for each of its ids:
-//!   `net`, `machdep` and `ddb` ([`register_top`]) and `kern.malloc` ([`register_kern`]);
+//!   `net` and `machdep` ([`register_top`]) and `kern.malloc` ([`register_kern`]);
 //!   one `bridges.toml` row (`SysctlNode`, paid when the last subsystem moves in). An id
 //!   nobody registered answers as the C does for a case its configuration compiled out
 //!   (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a `kern` directory), never a
@@ -161,6 +161,8 @@
 //!   `bsd`'s arm64 `machdep.rs`, which re-exports it for its `machdep.lidaction` row) is
 //!   here beside `allowpowerdown`: its reader, gpiokeys(4), is the kernel's.
 
+use crate::ddb::usrreq::ddb_sysctl;
+use crate::ddb::var::ddb;
 use crate::time::clock::TimespecExt;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
@@ -796,8 +798,8 @@ static HW_VARS: [SysctlBoundedArgs; 6] = [
 /// A registered node's slot.
 type NodeSlot = OnceStatic<&'static dyn SysctlNode>;
 
-/// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`,
-/// `ddb_sysctl`), by `CTL_*` id.
+/// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`), by
+/// `CTL_*` id.
 static TOP: [NodeSlot; CTL_MAXID] = [const { OnceStatic::new() }; CTL_MAXID];
 /// The `kern` node of the subsystem still in `bsd` ([`KERN_REGISTERED`]), by `KERN_*` id.
 static KERN: [NodeSlot; KERN_MAXID] = [const { OnceStatic::new() }; KERN_MAXID];
@@ -831,11 +833,11 @@ fn register(
     }
 }
 
-/// Registers the top-level node `ctl` (`CTL_NET`, `CTL_MACHDEP`, `CTL_DDB`), once; a second
-/// registration of an id, or an id the dispatcher serves itself (`CTL_KERN`, `CTL_HW`,
-/// `CTL_VM`, `CTL_VFS`) or never consults, is refused.
+/// Registers the top-level node `ctl` (`CTL_NET`, `CTL_MACHDEP`), once; a second registration
+/// of an id, or an id the dispatcher serves itself (`CTL_KERN`, `CTL_HW`, `CTL_VM`, `CTL_VFS`,
+/// `CTL_DDB`) or never consults, is refused.
 pub fn register_top(ctl: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
-    if !matches!(ctl, CTL_NET | CTL_MACHDEP | CTL_DDB) {
+    if !matches!(ctl, CTL_NET | CTL_MACHDEP) {
         return Err(AlreadyRegistered("SysctlNode (top: not a registered tree)"));
     }
     register(&TOP, ctl, n, "SysctlNode (top)")
@@ -1011,9 +1013,9 @@ impl Top {
             CTL_HW => return Some(Self::Hw),
             CTL_VM => return Some(Self::Vm),
             CTL_VFS => return Some(Self::Vfs),
+            CTL_DDB => return Some(Self::Ddb),
             CTL_NET => Self::Net,
             CTL_MACHDEP => Self::Machdep,
-            CTL_DDB => Self::Ddb,
             _ => return None,
         };
         node(&TOP, ctl).map(|_| t)
@@ -1097,7 +1099,8 @@ fn top_sysctl<G: ProcGlue>(
         Top::Hw => hw_sysctl(p, name, req),
         Top::Vm => crate::vm::meter::uvm_sysctl(p, name, req),
         Top::Vfs => crate::fs::subr::VfsSysctl::<G>::NODE.sysctl(name, req),
-        Top::Net | Top::Machdep | Top::Ddb => match node(&TOP, ctl) {
+        Top::Ddb => ddb_sysctl(ddb(), p, name, req),
+        Top::Net | Top::Machdep => match node(&TOP, ctl) {
             Some(n) => n.sysctl(name, req),
             None => Err(Errno::EOPNOTSUPP),
         },
@@ -2649,6 +2652,7 @@ mod tests {
     use std::sync::{Mutex as StdMutex, Once};
     use std::vec::Vec;
 
+    use crate::ddb::var::DBCTL_RADIX;
     use crate::time::clock::Timeval;
     use hal::mem::pool::PoolBox;
     use sysdefs::base::pool::KERN_POOL_NPOOLS;
@@ -3544,10 +3548,13 @@ mod tests {
             sysctl(&p, at, &[3, 1], 0, Some(0), 0, 0).0,
             Err(Errno::EOPNOTSUPP)
         );
-        // A registered tree no subsystem registered (ddb in these tests) is the C's case
-        // compiled out.
+        // ddb: a variable of its own, and a name that is none.
         assert_eq!(
-            sysctl(&p, at, &[CTL_DDB, 1], 0, Some(0), 0, 0).0,
+            sysctl(&p, at, &[CTL_DDB, DBCTL_RADIX], 0, Some(0), 0, 0),
+            (Ok(()), Some(4))
+        );
+        assert_eq!(
+            sysctl(&p, at, &[CTL_DDB, 99], 0, Some(0), 0, 0).0,
             Err(Errno::EOPNOTSUPP)
         );
         // A kern directory nobody serves: ENOTDIR, after the vslock (which fails first,
@@ -3715,7 +3722,7 @@ mod tests {
         ] {
             assert!(register_kern(id, &REFUSED).is_err(), "kern {id}");
         }
-        for ctl in [CTL_KERN, CTL_HW, CTL_VM, CTL_VFS, 99] {
+        for ctl in [CTL_KERN, CTL_HW, CTL_VM, CTL_VFS, CTL_DDB, 99] {
             assert!(register_top(ctl, &REFUSED).is_err(), "top {ctl}");
         }
         // A registered id is registered once.
