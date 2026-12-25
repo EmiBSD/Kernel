@@ -552,7 +552,7 @@ impl Default for IovBuf {
 }
 
 /// The `uio` of a read or a write, as the kernel's objects move bytes through it: a [`Uio`],
-/// or one with a file's `FNONBLOCK` beside it. A bridge (`bridges.toml`).
+/// or one with a file's `FNONBLOCK` beside it.
 pub trait UioMove {
     /// `uio_resid`: the bytes still to move.
     fn resid(&self) -> usize;
@@ -674,8 +674,8 @@ fn kcopy() -> &'static KcopyToken {
 static WINDOW_KCOPY: OnceStatic<&'static WindowKcopyToken> = OnceStatic::new();
 
 /// Takes `hal`'s one `WindowKcopyToken` for [`uiomove_window`]'s kernel iovecs: `bsd`'s boot
-/// calls it in `hal_bridges_register` right after `kcopy_take` (before any user process
-/// runs, so no other module of any crate can take it first), the host tests' doubles in
+/// calls it in `hal_bridges_register` after `kcopy_take` (before any user process runs,
+/// so no other module of any crate can take it first), the host tests' doubles in
 /// `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
 /// and was not stored here: someone else took it.
 pub fn window_kcopy_take() {
@@ -1245,9 +1245,10 @@ mod tests {
     #[test]
     fn the_kcopy_token_is_this_modules_alone() {
         testutil::install();
+        let t = kcopy();
         assert!(KcopyToken::take().is_none(), "a second take");
         kcopy_take();
-        let _ = kcopy();
+        assert!(core::ptr::eq(kcopy(), t));
     }
 
     /// Where these tests keep their 32 bytes of user memory (`hal::arch::host::copy`'s map),
@@ -1416,13 +1417,13 @@ mod tests {
         }
     }
 
-    /// A user address the copy refuses, whatever the length, and one in the kernel's half: a
-    /// user uio never names kernel memory.
+    /// The user addresses the copy refuses: NULL, one whose range wraps and one in the kernel's
+    /// half: a user uio never names kernel memory.
     #[test]
     fn a_user_iovec_that_names_kernel_memory_is_efault() {
         let _g = setup();
         let mut secret = *b"kernel";
-        for at in [secret.as_mut_ptr().expose_provenance(), usize::MAX - 2] {
+        for at in [0, secret.as_mut_ptr().expose_provenance(), usize::MAX - 2] {
             for rw in [UioRw::UIO_READ, UioRw::UIO_WRITE] {
                 let mut iovs = [iovec(at, 6)];
                 let mut u = uio(&mut iovs, UioSeg::UIO_USERSPACE, rw);

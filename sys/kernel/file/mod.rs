@@ -904,6 +904,21 @@ mod tests {
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);
 
+    /// An `ioctl` argument's `int`: what was stored reads back, in the first four bytes alone;
+    /// a buffer too short for one reads 0 and keeps what it holds.
+    #[test]
+    fn an_ioctl_s_int_argument_reads_back() {
+        let mut data = [0x5au8; 6];
+        set_int_arg(&mut data, -5);
+        assert_eq!(int_arg(&data), -5);
+        assert_eq!(data[4..], [0x5a; 2]);
+        let mut short = [1u8, 2, 3];
+        assert_eq!(int_arg(&short), 0);
+        set_int_arg(&mut short, -5);
+        assert_eq!(short, [1, 2, 3]);
+        assert_eq!(int_arg(&[]), 0);
+    }
+
     /// The operations of the tests' files: the close is recorded, and fails for object 99.
     struct TOps;
 

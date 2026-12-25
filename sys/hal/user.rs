@@ -650,8 +650,8 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
 /// The right to a [`ForeignWindow`]'s kernel-address legs ([`ForeignWindow::kcopy_to`],
 /// [`ForeignWindow::kcopy_from`]), the [`KcopyToken`]'s shape for the kernel's window leg
 /// of `uiomove` (`kernel::file::uio::uiomove_window`, N5.9t1, the main session's decision on
-/// review 1): one per kernel, taken once, by `kernel::file::uio` at `bsd`'s boot right after the
-/// `KcopyToken` (`hal_bridges_register`, before any user process runs, the
+/// review 1): one per kernel, taken once, by `kernel::file::uio` at `bsd`'s boot with the other tokens, the
+/// `KcopyToken` first (`hal_bridges_register`, before any user process runs, the
 /// [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, so no other module of any crate can hold it, and `kernel::file::uio` keeps it private
 /// (never `Clone`, never lent).
@@ -660,7 +660,7 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
 /// `sys/hal/mem/trust.rs`): every kernel address it passes is a `UIO_SYSSPACE` iovec's buffer
 /// of at least the length copied that its builder owns for the copy (`struct uio`'s
 /// contract), holding no Rust object that something else references during the copy;
-/// nothing here can check it. Gone with `UioMove` at N7, when a sysspace iovec is typed.
+/// nothing here can check it. It goes when a sysspace iovec is typed.
 pub struct WindowKcopyToken {
     _private: (),
 }

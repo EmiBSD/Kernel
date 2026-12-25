@@ -5057,6 +5057,10 @@ pub(crate) mod tests {
         );
         assert!(!watched.klist.is_empty());
         assert_eq!(scan(p, &watcher, &mut out), (0, Ok(())));
+        let fp = fd_getfile(p.fd(), wfd).unwrap();
+        let mut st = Stat::default();
+        assert_eq!(fp.ops().stat(&fp, &mut st, p), Ok(()));
+        assert_eq!((st.st_mode, st.st_size), (S_IFIFO, 0), "nothing pending");
 
         // An event on the watched kqueue: its task activates the watcher's knote.
         assert_eq!(
@@ -5086,7 +5090,6 @@ pub(crate) mod tests {
 
         // kqueueops: a FIFO of the pending count and the size of a kevent; no ioctl, no
         // bytes, no offset.
-        let fp = fd_getfile(p.fd(), wfd).unwrap();
         assert!(fp.has_ops::<KqueueFileOps>());
         let mut st = Stat::default();
         assert_eq!(fp.ops().stat(&fp, &mut st, p), Ok(()));

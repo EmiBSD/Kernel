@@ -2384,9 +2384,16 @@ mod tests {
         let reg = |fd: i32, filter: i16, flags: u16| {
             crate::file::event::tests::reg(p, &kq, ev_set(fd as usize, filter, flags, 0, 0, 7))
         };
+        // The reader's knote is on the pipe's list, with nothing to tell yet.
         assert_eq!(reg(rfd, EVFILT_READ, EV_ADD), Ok(()));
-        assert_eq!(reg(wfd, EVFILT_WRITE, EV_ADD | EV_ONESHOT), Ok(()));
+        assert!(!pp.klist_empty(Dir::Rd), "hooked on the read side");
+        assert_eq!(
+            crate::file::event::tests::scan(p, &kq, &mut out),
+            (0, Ok(()))
+        );
         assert_eq!(write(&pp, Dir::Wr, b"ping", false), (Ok(()), 4));
+        assert_eq!(kq.count(), 1);
+        assert_eq!(reg(wfd, EVFILT_WRITE, EV_ADD | EV_ONESHOT), Ok(()));
         assert_eq!(
             poll([(rfd, POLLIN), (wfd, POLLOUT)]),
             (2, [POLLIN, POLLOUT])
@@ -2394,10 +2401,24 @@ mod tests {
         assert_eq!(select(1 << rfd, 1 << wfd), Ok((2, 1 << rfd, 1 << wfd)));
         let (n, _) = crate::file::event::tests::scan(p, &kq, &mut out);
         assert_eq!(n, 2);
+        let room = out[..2].iter().find(|k| k.ident == wfd as usize).unwrap();
+        assert_eq!(
+            (room.filter, room.data),
+            (EVFILT_WRITE, PIPE_SIZE as i64 - 4)
+        );
         // The writer's knote went with its one event.
         let (n, _) = crate::file::event::tests::scan(p, &kq, &mut out);
         assert_eq!((n, out[0].ident, out[0].data), (1, rfd as usize, 4));
+        assert_eq!(out[0].filter, EVFILT_READ);
         assert_eq!((out[0].udata, out[0].flags & EV_EOF), (7, 0));
+
+        // Drained: the knote stays and has nothing to tell, until the next write.
+        assert_eq!(read(&pp, Dir::Rd, 8, false), (Ok(()), b"ping".to_vec()));
+        assert_eq!(
+            crate::file::event::tests::scan(p, &kq, &mut out),
+            (0, Ok(()))
+        );
+        assert_eq!(write(&pp, Dir::Wr, b"pong", false), (Ok(()), 4));
 
         // The writer closes: end of file, after what is left.
         crate::file::event::tests::close_fd(p, wfd);

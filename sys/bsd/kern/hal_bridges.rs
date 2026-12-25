@@ -410,7 +410,7 @@ pub fn hal_bridges_register() {
     // linked into the image (decision 47) but can neither take nor hold the token:
     // `abi-check` R6 refuses `abi` any path into `hal::user`; no function of `abi` runs
     // before the first system call (the ABI registers nothing: `entry` calls its handler on
-    // a trap from user mode, long after this function returns with both takes done); any
+    // a trap from user mode, long after this function returns with every take below done); any
     // later take gets `None`; and R5 refuses `abi` a static of interior mutability that
     // could keep one.
     kernel::file::uio::kcopy_take();

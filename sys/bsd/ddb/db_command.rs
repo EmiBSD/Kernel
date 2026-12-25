@@ -975,7 +975,8 @@ const TOKEN_TAKE_SPINS: u32 = 1 << 20;
 /// Takes one of `hal`'s take-once tokens (`take`, its `take()`) into `slot`, once: ddb's
 /// ([`db_call_take`]) and mm(4)'s, which `hal_bridges_register` asks for before any user process
 /// runs. Another call keeps what is held. `panic(9)` naming `what` when the token is gone
-/// and was not stored here: someone else took it.
+/// and was not stored here: someone else took it. mm(4) (`arch/arm64/arm64/mem.rs`) imports it
+/// from here, so the slice that moves ddb leaves mm(4) a take of its own (docs/SCAFFOLDING.md).
 pub(crate) fn take_token<T: Sync + 'static>(
     slot: &OnceStatic<&'static T>,
     take: fn() -> Option<&'static T>,
