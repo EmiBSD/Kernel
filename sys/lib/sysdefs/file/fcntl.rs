@@ -59,6 +59,7 @@
 //! the `flock(2)` operations and the `*at` constants.
 //!
 //! Upstream: sys/sys/fcntl.h @ 3ce1f3f79392
+//! LZ: sys/sys/fcntl.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `FFLAGS`/`OFLAGS` are the `const fn`s [`fflags`]/[`oflags`] over `i32`, the type of the
@@ -67,8 +68,19 @@
 //!   flock` become: the structure has no padding, so its bytes are its fields in order.
 //! - The userland prototypes (`open`, `creat`, `fcntl`, `flock`, `openat`) are not kernel
 //!   material.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::sys::types::{Off, Pid};
+
+crate::c_abi! {
+    after "sys/types.h";
+    kernel FMASK, FCNTLFLAGS, F_WAIT, F_FLOCK, F_POSIX, F_INTR;
+    struct flock = Flock;
+    rust Flock::SIZE;
+}
 
 /*
  * File status flags: these are used by open(2), fcntl(2). They are also used (indirectly) in

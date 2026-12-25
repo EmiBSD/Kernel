@@ -52,6 +52,7 @@
 //! UVM equivalent.
 //!
 //! Upstream: sys/sys/vmmeter.h @ 3ce1f3f79392
+//! LZ: sys/sys/vmmeter.rs@e8249449d905
 //!
 //! Status: `ported` (M5). `forkstat` itself lives in `kern/kern_fork.rs`, `vmtotal` in
 //! `uvm/uvm_meter.c` (M7).
@@ -59,8 +60,19 @@
 //! ## Deviations
 //! - The fork counters are atomics: `fork1` bumps them under the kernel lock in C, which
 //!   this kernel does not have yet.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: `Forkstat` is `#[repr(C)]` (the check asks it); its counters lie where they did.
 
 use core::sync::atomic::{AtomicU32, AtomicU64};
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct vmtotal = Vmtotal;
+    struct forkstat = Forkstat;
+}
 
 /// `struct vmtotal`: systemwide totals computed every five seconds.
 #[repr(C)]
@@ -97,6 +109,7 @@ pub struct Vmtotal {
 }
 
 /// `struct forkstat`: fork/vfork/__tfork/kthread statistics.
+#[repr(C)]
 pub struct Forkstat {
     /// `cntfork`: number of fork() calls.
     pub cntfork: AtomicU32,

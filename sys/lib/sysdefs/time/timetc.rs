@@ -57,8 +57,21 @@
 //!   protocol is the C's (`tk_generation = 0`, release, the fields, release, the
 //!   generation). The padding of `struct timekeep` after `tk_version`, `tk_offset_count` and
 //!   `tk_counter_mask` is spelled out as words nobody writes.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: the words of [`AtomicTkBintime`] are `pub`, as the other members of the page are, so
+//!   the check compares them with `struct bintime`'s. The header is libc's alone (`libc`).
 
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/time.h";
+    libc;
+    struct bintime = TkBintime;
+    struct timekeep = Timekeep;
+    struct bintime = AtomicTkBintime;
+    struct timekeep = TimekeepAtomic;
+}
 
 /// `TK_VERSION`.
 pub const TK_VERSION: u32 = 0;
@@ -107,8 +120,10 @@ pub struct Timekeep {
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct AtomicTkBintime {
-    sec: AtomicI64,
-    frac: AtomicU64,
+    /// `sec`.
+    pub sec: AtomicI64,
+    /// `frac`.
+    pub frac: AtomicU64,
 }
 
 impl AtomicTkBintime {

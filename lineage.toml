@@ -14585,7 +14585,7 @@ license = "Intel's EFI notice"
 rust = "sys/lib/sysdefs/time/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::clock_type"
@@ -14679,7 +14679,8 @@ notes = "N7.1a: the legacy driver interface over kernel::dev::device: the consta
 [[module]]
 rust = "sys/lib/sysdefs/file/dirent.rs"
 lz = ["sys/sys/dirent.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/disk.rs"
@@ -14744,7 +14745,8 @@ reason = "PsStrings is AbiPod: hal::user::bytes_of gives its bytes, the holes ze
 [[module]]
 rust = "sys/lib/sysdefs/file/fcntl.rs"
 lz = ["sys/sys/fcntl.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/file.rs"
@@ -14762,12 +14764,13 @@ notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over
 rust = "sys/lib/sysdefs/file/filedesc.rs"
 lz = ["sys/sys/filedesc.rs"]
 status = "redesigned"
-notes = "N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
 lz = ["sys/sys/filio.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/futex.rs"
@@ -21143,8 +21146,8 @@ notes = "N6.1: mbuf.h's userland part moved into hal so kernel::net::mbuf, kerne
 [[module]]
 rust = "sys/lib/sysdefs/vm/mman.rs"
 lz = ["sys/sys/mman.rs"]
-status = "inherited"
-notes = "PROT_*, MAP_PRIVATE/MAP_ANON, MADV_*, MAP_INHERIT_* and MCL_CURRENT/MCL_FUTURE only; the mmap(2) family prototypes and the remaining MAP_* flags come with uvm_mmap.c (M7a-3); M7a-3b: MAP_SHARED/FIXED/__MAP_NOREPLACE/__MAP_NOFAULT/STACK/CONCEAL, MAP_FLAGMASK, the deprecated MAP_* aliases, MS_*"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header. PROT_*, MAP_PRIVATE/MAP_ANON, MADV_*, MAP_INHERIT_* and MCL_CURRENT/MCL_FUTURE only; the mmap(2) family prototypes and the remaining MAP_* flags come with uvm_mmap.c (M7a-3); M7a-3b: MAP_SHARED/FIXED/__MAP_NOREPLACE/__MAP_NOFAULT/STACK/CONCEAL, MAP_FLAGMASK, the deprecated MAP_* aliases, MS_*"
 
 [[module]]
 rust = "sys/bsd/sys/mount.rs"
@@ -21250,7 +21253,8 @@ reason = "unit conversions between clicks, bytes and disk blocks with no caller 
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
 lz = ["sys/sys/pclock.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/percpu.rs"
@@ -21353,25 +21357,26 @@ notes = "N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_O
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
 lz = ["sys/sys/select.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/time/timetc.rs"
 lz = ["sys/sys/timetc.rs"]
 status = "redesigned"
-notes = "N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/siginfo.rs"
 lz = ["sys/sys/siginfo.rs"]
 status = "redesigned"
-notes = "N4.5b: moved into hal so kernel::sig and bsd share siginfo_t; the AbiPod impl is hal::abi_pod!'s (LZ 1 unsafe impl); bsd's crate::sys::siginfo is a pub use"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.5b: moved into hal so kernel::sig and bsd share siginfo_t; the AbiPod impl is hal::abi_pod!'s (LZ 1 unsafe impl); bsd's crate::sys::siginfo is a pub use"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/signal.rs"
 lz = ["sys/sys/signal.rs"]
 status = "redesigned"
-notes = "N4.5b: moved into hal so kernel::sig and bsd share the signal numbers, sigset_t and struct sigaction; the two AbiPod impls are hal::abi_pod!'s (LZ 2 unsafe impl); MINSIGSTKSZ from MAX_PAGE_SHIFT (12); bsd's crate::sys::signal is a pub use"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.5b: moved into hal so kernel::sig and bsd share the signal numbers, sigset_t and struct sigaction; the two AbiPod impls are hal::abi_pod!'s (LZ 2 unsafe impl); MINSIGSTKSZ from MAX_PAGE_SHIFT (12); bsd's crate::sys::signal is a pub use"
 [[module.fn]]
 lz = "sys/sys/signal.rs::Ucontext"
 native = []
@@ -21477,7 +21482,8 @@ notes = "N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so
 [[module]]
 rust = "sys/lib/sysdefs/vm/swap.rs"
 lz = ["sys/sys/swap.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/syscall.rs"
@@ -25464,7 +25470,8 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 [[module]]
 rust = "sys/lib/sysdefs/vm/vmmeter.rs"
 lz = ["sys/sys/vmmeter.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/vnode.rs"

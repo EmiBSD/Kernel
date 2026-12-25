@@ -56,8 +56,15 @@
 //! `<sys/filio.h>`: generic file-descriptor ioctl's.
 //!
 //! Upstream: sys/sys/filio.h @ 3ce1f3f79392
+//! LZ: sys/sys/filio.rs@e8249449d905
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::sys::ioccom::{_io, _ior, _iow};
+
+crate::c_abi! {}
 
 /// `FIOCLEX`: set close on exec on fd.
 pub const FIOCLEX: u64 = _io(b'f', 1);

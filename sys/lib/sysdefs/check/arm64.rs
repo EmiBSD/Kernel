@@ -585,6 +585,155 @@ const _: () = {
     } }
 };
 
+// file/dirent.rs: sys/dirent.h
+const _: () = {
+    use crate::file::dirent::*;
+
+    c_value! {
+        MAXNAMLEN = 255;
+        DT_UNKNOWN = 0;
+        DT_FIFO = 1;
+        DT_CHR = 2;
+        DT_DIR = 4;
+        DT_BLK = 6;
+        DT_REG = 8;
+        DT_LNK = 10;
+        DT_SOCK = 12;
+    }
+    // struct dirent
+    c_layout! { Dirent: 280, 8 {
+        d_fileno: 0, 8;
+        d_off: 8, 8;
+        d_reclen: 16, 2;
+        d_type: 18, 1;
+        d_namlen: 19, 1;
+        __d_padding: 20, 4;
+        d_name: 24, 256;
+    } }
+};
+
+// file/fcntl.rs: sys/fcntl.h
+const _: () = {
+    use crate::file::fcntl::*;
+
+    c_value! {
+        O_RDONLY = 0;
+        O_WRONLY = 1;
+        O_RDWR = 2;
+        O_ACCMODE = 3;
+        FREAD = 1;
+        FWRITE = 2;
+        O_NONBLOCK = 4;
+        O_APPEND = 8;
+        O_SHLOCK = 16;
+        O_EXLOCK = 32;
+        O_ASYNC = 64;
+        O_FSYNC = 128;
+        O_SYNC = 128;
+        O_DSYNC = 128;
+        O_RSYNC = 128;
+        O_NOFOLLOW = 256;
+        O_CREAT = 512;
+        O_TRUNC = 1024;
+        O_EXCL = 2048;
+        O_NOCTTY = 32768;
+        O_CLOEXEC = 0x10000;
+        O_DIRECTORY = 0x20000;
+        O_CLOFORK = 0x40000;
+        FAPPEND = 8;
+        FASYNC = 64;
+        FFSYNC = 128;
+        FNONBLOCK = 4;
+        FNDELAY = 4;
+        O_NDELAY = 4;
+        FMASK = 207;
+        FCNTLFLAGS = 204;
+        F_DUPFD = 0;
+        F_GETFD = 1;
+        F_SETFD = 2;
+        F_GETFL = 3;
+        F_SETFL = 4;
+        F_GETOWN = 5;
+        F_SETOWN = 6;
+        F_GETLK = 7;
+        F_SETLK = 8;
+        F_SETLKW = 9;
+        F_DUPFD_CLOEXEC = 10;
+        F_ISATTY = 11;
+        F_DUPFD_CLOFORK = 12;
+        FD_CLOEXEC = 1;
+        FD_CLOFORK = 4;
+        F_RDLCK = 1;
+        F_UNLCK = 2;
+        F_WRLCK = 3;
+        F_WAIT = 16;
+        F_FLOCK = 32;
+        F_POSIX = 64;
+        F_INTR = 128;
+        LOCK_SH = 1;
+        LOCK_EX = 2;
+        LOCK_NB = 4;
+        LOCK_UN = 8;
+        AT_FDCWD = -100;
+        AT_EACCESS = 1;
+        AT_SYMLINK_NOFOLLOW = 2;
+        AT_SYMLINK_FOLLOW = 4;
+        AT_REMOVEDIR = 8;
+    }
+    // struct flock
+    c_layout! { Flock: 24, 8 {
+        l_start: 0, 8;
+        l_len: 8, 8;
+        l_pid: 16, 4;
+        l_type: 20, 2;
+        l_whence: 22, 2;
+    } }
+};
+
+// file/filedesc.rs: sys/filedesc.h
+const _: () = {
+    use crate::file::filedesc::*;
+
+    c_value! {
+        OFILESIZE = 9;
+    }
+};
+
+// file/filio.rs: sys/filio.h
+const _: () = {
+    use crate::file::filio::*;
+
+    c_value! {
+        FIOCLEX = 0x20006601;
+        FIONCLEX = 0x20006602;
+        FIONREAD = 0x4004667f;
+        FIONBIO = 0x8004667e;
+        FIOASYNC = 0x8004667d;
+        FIOSETOWN = 0x8004667c;
+        FIOGETOWN = 0x4004667b;
+    }
+};
+
+// file/select.rs: sys/select.h
+const _: () = {
+    use crate::file::select::*;
+
+    c_value! {
+        FD_SETSIZE = 1024;
+        NBBY = 8;
+        NFDBITS = 32;
+    }
+    c_sign! {
+        FdMask: unsigned;
+    }
+    // fd_mask
+    c_layout! { FdMask: 4, 4 {} }
+    // struct fd_set
+    c_layout! { FdSet: 128, 4 {
+        fds_bits: 0, 128;
+    } }
+};
+
 // file/stat.rs: sys/stat.h
 const _: () = {
     use crate::file::stat::*;
@@ -2587,6 +2736,324 @@ const _: () = {
         ippseudo_pad: 8, 1;
         ippseudo_p: 9, 1;
         ippseudo_len: 10, 2;
+    } }
+};
+
+// sig/siginfo.rs: sys/siginfo.h
+const _: () = {
+    use crate::sig::siginfo::*;
+
+    c_value! {
+        SI_NOINFO = 32767;
+        SI_USER = 0;
+        SI_LWP = -1;
+        SI_QUEUE = -2;
+        SI_TIMER = -3;
+        ILL_ILLOPC = 1;
+        ILL_ILLOPN = 2;
+        ILL_ILLADR = 3;
+        ILL_ILLTRP = 4;
+        ILL_PRVOPC = 5;
+        ILL_PRVREG = 6;
+        ILL_COPROC = 7;
+        ILL_BADSTK = 8;
+        ILL_BTCFI = 9;
+        NSIGILL = 9;
+        EMT_TAGOVF = 1;
+        NSIGEMT = 1;
+        FPE_INTDIV = 1;
+        FPE_INTOVF = 2;
+        FPE_FLTDIV = 3;
+        FPE_FLTOVF = 4;
+        FPE_FLTUND = 5;
+        FPE_FLTRES = 6;
+        FPE_FLTINV = 7;
+        FPE_FLTSUB = 8;
+        NSIGFPE = 8;
+        SEGV_MAPERR = 1;
+        SEGV_ACCERR = 2;
+        NSIGSEGV = 2;
+        BUS_ADRALN = 1;
+        BUS_ADRERR = 2;
+        BUS_OBJERR = 3;
+        NSIGBUS = 3;
+        TRAP_BRKPT = 1;
+        TRAP_TRACE = 2;
+        NSIGTRAP = 2;
+        CLD_EXITED = 1;
+        CLD_KILLED = 2;
+        CLD_DUMPED = 3;
+        CLD_TRAPPED = 4;
+        CLD_STOPPED = 5;
+        CLD_CONTINUED = 6;
+        NSIGCLD = 6;
+        SI_MAXSZ = 128;
+        SI_PAD = 29;
+    }
+    // union sigval
+    c_layout! { Sigval: 8, 8 {} }
+    // siginfo_t
+    c_layout! { Siginfo: 136, 8 {
+        si_signo: 0, 4;
+        si_code: 4, 4;
+        si_errno: 8, 4;
+        data: 16, 120;
+    } }
+};
+
+// sig/signal.rs: sys/signal.h
+const _: () = {
+    use crate::sig::signal::*;
+
+    c_value! {
+        MAX_PAGE_SHIFT = 12;
+        _NSIG = 33;
+        NSIG = 33;
+        SIGHUP = 1;
+        SIGINT = 2;
+        SIGQUIT = 3;
+        SIGILL = 4;
+        SIGTRAP = 5;
+        SIGABRT = 6;
+        SIGIOT = 6;
+        SIGEMT = 7;
+        SIGFPE = 8;
+        SIGKILL = 9;
+        SIGBUS = 10;
+        SIGSEGV = 11;
+        SIGSYS = 12;
+        SIGPIPE = 13;
+        SIGALRM = 14;
+        SIGTERM = 15;
+        SIGURG = 16;
+        SIGSTOP = 17;
+        SIGTSTP = 18;
+        SIGCONT = 19;
+        SIGCHLD = 20;
+        SIGTTIN = 21;
+        SIGTTOU = 22;
+        SIGIO = 23;
+        SIGXCPU = 24;
+        SIGXFSZ = 25;
+        SIGVTALRM = 26;
+        SIGPROF = 27;
+        SIGWINCH = 28;
+        SIGINFO = 29;
+        SIGUSR1 = 30;
+        SIGUSR2 = 31;
+        SIGTHR = 32;
+        SA_ONSTACK = 1;
+        SA_RESTART = 2;
+        SA_RESETHAND = 4;
+        SA_NODEFER = 16;
+        SA_NOCLDWAIT = 32;
+        SA_NOCLDSTOP = 8;
+        SA_SIGINFO = 64;
+        SIG_BLOCK = 1;
+        SIG_UNBLOCK = 2;
+        SIG_SETMASK = 3;
+        SV_ONSTACK = 1;
+        SV_INTERRUPT = 2;
+        SV_RESETHAND = 4;
+        SS_ONSTACK = 1;
+        SS_DISABLE = 4;
+        MINSIGSTKSZ = 12288;
+        SIGSTKSZ = 28672;
+    }
+    c_sign! {
+        Sigset: unsigned;
+    }
+    // sig_t
+    c_layout! { Sig: 8, 8 {} }
+    // sigset_t
+    c_layout! { Sigset: 4, 4 {} }
+    // struct sigaction
+    c_layout! { Sigaction: 16, 8 {
+        sa_handler: 0, 8;
+        sa_mask: 8, 4;
+        sa_flags: 12, 4;
+    } }
+    // struct sigvec
+    c_layout! { Sigvec: 16, 8 {
+        sv_handler: 0, 8;
+        sv_mask: 8, 4;
+        sv_flags: 12, 4;
+    } }
+    // struct sigaltstack
+    c_layout! { Sigaltstack: 24, 8 {
+        ss_sp: 0, 8;
+        ss_size: 8, 8;
+        ss_flags: 16, 4;
+    } }
+};
+
+// time/_time.rs: sys/_time.h
+const _: () = {
+    use crate::time::_time::*;
+
+    c_value! {
+        CLOCKS_PER_SEC = 100;
+    }
+};
+
+// time/pclock.rs: sys/pclock.h
+const _: () = {
+    use crate::time::pclock::*;
+
+    // struct pc_lock
+    c_layout! { PcLock: 4, 4 {
+        pcl_gen: 0, 4;
+    } }
+};
+
+// time/timetc.rs: sys/timetc.h
+const _: () = {
+    use crate::time::timetc::*;
+
+    c_value! {
+        TK_VERSION = 0;
+    }
+    // struct bintime
+    c_layout! { TkBintime: 16, 8 {
+        sec: 0, 8;
+        frac: 8, 8;
+    } }
+    // struct timekeep
+    c_layout! { Timekeep: 88, 8 {
+        tk_version: 0, 4;
+        tk_scale: 8, 8;
+        tk_offset_count: 16, 4;
+        tk_offset: 24, 16;
+        tk_naptime: 40, 16;
+        tk_boottime: 56, 16;
+        tk_generation: 72, 4;
+        tk_user: 76, 4;
+        tk_counter_mask: 80, 4;
+    } }
+    // struct bintime
+    c_layout! { AtomicTkBintime: 16, 8 {
+        sec: 0, 8;
+        frac: 8, 8;
+    } }
+    // struct timekeep
+    c_layout! { TimekeepAtomic: 88, 8 {
+        tk_version: 0, 4;
+        tk_scale: 8, 8;
+        tk_offset_count: 16, 4;
+        tk_offset: 24, 16;
+        tk_naptime: 40, 16;
+        tk_boottime: 56, 16;
+        tk_generation: 72, 4;
+        tk_user: 76, 4;
+        tk_counter_mask: 80, 4;
+    } }
+};
+
+// vm/mman.rs: sys/mman.h
+const _: () = {
+    use crate::vm::mman::*;
+
+    c_value! {
+        PROT_NONE = 0;
+        PROT_READ = 1;
+        PROT_WRITE = 2;
+        PROT_EXEC = 4;
+        MAP_SHARED = 1;
+        MAP_PRIVATE = 2;
+        MAP_FIXED = 16;
+        __MAP_NOREPLACE = 2048;
+        MAP_ANON = 4096;
+        MAP_ANONYMOUS = 4096;
+        __MAP_NOFAULT = 8192;
+        MAP_STACK = 16384;
+        MAP_CONCEAL = 32768;
+        MAP_FLAGMASK = 65527;
+        MAP_COPY = 2;
+        MAP_FILE = 0;
+        MAP_HASSEMAPHORE = 0;
+        MAP_INHERIT = 0;
+        MAP_NOEXTEND = 0;
+        MAP_NORESERVE = 0;
+        MAP_RENAME = 0;
+        MAP_TRYFIXED = 0;
+        MS_ASYNC = 1;
+        MS_SYNC = 2;
+        MS_INVALIDATE = 4;
+        MADV_NORMAL = 0;
+        MADV_RANDOM = 1;
+        MADV_SEQUENTIAL = 2;
+        MADV_WILLNEED = 3;
+        MADV_DONTNEED = 4;
+        MADV_SPACEAVAIL = 5;
+        MADV_FREE = 6;
+        MCL_CURRENT = 1;
+        MCL_FUTURE = 2;
+        MAP_INHERIT_SHARE = 0;
+        MAP_INHERIT_COPY = 1;
+        MAP_INHERIT_NONE = 2;
+        MAP_INHERIT_ZERO = 3;
+    }
+};
+
+// vm/swap.rs: sys/swap.h
+const _: () = {
+    use crate::vm::swap::*;
+
+    c_value! {
+        NETDEV = -2;
+        SWAP_ON = 1;
+        SWAP_OFF = 2;
+        SWAP_NSWAP = 3;
+        SWAP_STATS = 4;
+        SWAP_CTL = 5;
+        SWAP_DUMPDEV = 7;
+        SWF_INUSE = 1;
+        SWF_ENABLE = 2;
+        SWF_BUSY = 4;
+        SWF_FAKE = 8;
+    }
+    // struct swapent
+    c_layout! { Swapent: 1044, 4 {
+        se_dev: 0, 4;
+        se_flags: 4, 4;
+        se_nblks: 8, 4;
+        se_inuse: 12, 4;
+        se_priority: 16, 4;
+        se_path: 20, 1024;
+    } }
+};
+
+// vm/vmmeter.rs: sys/vmmeter.h
+const _: () = {
+    use crate::vm::vmmeter::*;
+
+    // struct vmtotal
+    c_layout! { Vmtotal: 48, 4 {
+        t_rq: 0, 2;
+        t_dw: 2, 2;
+        t_pw: 4, 2;
+        t_sl: 6, 2;
+        t_sw: 8, 2;
+        t_vm: 12, 4;
+        t_avm: 16, 4;
+        t_rm: 20, 4;
+        t_arm: 24, 4;
+        t_vmshr: 28, 4;
+        t_avmshr: 32, 4;
+        t_rmshr: 36, 4;
+        t_armshr: 40, 4;
+        t_free: 44, 4;
+    } }
+    // struct forkstat
+    c_layout! { Forkstat: 48, 8 {
+        cntfork: 0, 4;
+        cntvfork: 4, 4;
+        cnttfork: 8, 4;
+        cntkthread: 12, 4;
+        sizfork: 16, 8;
+        sizvfork: 24, 8;
+        siztfork: 32, 8;
+        sizkthread: 40, 8;
     } }
 };
 /* </CODE> */
