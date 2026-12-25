@@ -94,6 +94,8 @@ enum Class {
     Unchecked(String),
     /// Deliberately not the header's value; the reason.
     Differs(String),
+    /// `Unchecked`, of a name the headers have under `_KERNEL` alone; the reason.
+    UncheckedKernel(String),
 }
 
 /// How a constant's value is compared.
@@ -647,6 +649,10 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             .then_some(());
     }
     match (first.as_str(), row) {
+        ("kernel", [Tok::Name(u), Tok::Name(n), Tok::Text(why)]) if u == "unchecked" => {
+            let class = Class::UncheckedKernel(why.clone());
+            rows.names.push((n.clone(), class));
+        }
         ("kernel", [Tok::Name(a), list @ ..])
             if a == "after" && matches!(list.first(), Some(Tok::Text(_))) =>
         {
@@ -956,7 +962,7 @@ fn probe(m: &Module, kernel: bool) -> String {
         let asked = match k.class {
             Class::C | Class::Differs(_) => !kernel,
             Class::Kernel => kernel,
-            Class::Rust | Class::Unchecked(_) => false,
+            Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_) => false,
         };
         if asked && k.form == Form::Value {
             // `| 0` is an error for what is no integer (a cast would cut `1.5` to 1).
@@ -965,13 +971,19 @@ fn probe(m: &Module, kernel: bool) -> String {
             let _ = writeln!(c, "const unsigned char emi_t_{id}[] = {name};");
         }
         // The C has it, as a macro or as anything `sizeof` takes.
-        if matches!(k.class, Class::Unchecked(_)) && !kernel {
+        let there = match k.class {
+            Class::Unchecked(_) => !kernel,
+            Class::UncheckedKernel(_) => kernel,
+            _ => false,
+        };
+        if there {
             let _ = writeln!(
                 c,
                 "#ifndef {name}\nconst __int128 emi_e_{id} = sizeof({name});\n#endif"
             );
         }
-        if k.class == Class::Rust || (k.class == Class::Kernel && !kernel) {
+        let kernels = matches!(k.class, Class::Kernel | Class::UncheckedKernel(_));
+        if k.class == Class::Rust || (kernels && !kernel) {
             c.push_str(&absent(&id, name));
         }
     }
@@ -1273,7 +1285,12 @@ impl Clang {
     fn ask(&self, m: &Module) -> Result<BTreeMap<String, Value>> {
         let mut values = BTreeMap::new();
         let mut members = BTreeMap::new();
-        let ours = |k: &Const| matches!(k.class, Class::Kernel | Class::Rust);
+        let ours = |k: &Const| {
+            matches!(
+                k.class,
+                Class::Kernel | Class::Rust | Class::UncheckedKernel(_)
+            )
+        };
         let has_kernel = m.types.iter().any(|t| t.kernel)
             || m.consts.iter().any(ours)
             || !m.our_types.is_empty();
@@ -1371,7 +1388,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     for k in &m.consts {
         let (name, id) = (&k.name, flat(&k.name));
         match (&k.class, k.form) {
-            (Class::Rust | Class::Unchecked(_), _) => {}
+            (Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_), _) => {}
             (Class::Differs(_), _) => {
                 let _ = writeln!(
                     differs,
@@ -1607,7 +1624,9 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
         for k in &m.consts {
             match &k.class {
                 Class::Differs(why) => note(format!("differs: {}: {why}", k.name)),
-                Class::Unchecked(why) => note(format!("unchecked: {}: {why}", k.name)),
+                Class::Unchecked(why) | Class::UncheckedKernel(why) => {
+                    note(format!("unchecked: {}: {why}", k.name));
+                }
                 Class::Rust => ours.push(&k.name),
                 Class::C | Class::Kernel => {}
             }
@@ -2445,6 +2464,34 @@ struct fix_head { u_int tag; u_int _pad; };
         build("libc", &f, &check).unwrap();
         let m = module(&f).unwrap();
         assert!(summary(&[m], &[]).contains("asked with _LIBC defined"));
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_compared_and_is_the_kernels_is_asked_under_kernel() {
+        let header = format!("#ifdef _KERNEL\n#define FIX_PAIR 1,0\n#endif\n{HEADER}");
+        let f = with(
+            &fixture(),
+            "pub const FIX_OLD: u8 = 1;\n",
+            "pub const FIX_OLD: u8 = 1;\npub const FIX_PAIR: (i32, i32) = (1, 0);\n",
+        );
+        let row = |r: &str| {
+            with(
+                &f,
+                "    rust FIX_OURS, FixOurs;\n",
+                &format!("    rust FIX_OURS, FixOurs;\n    {r}\n"),
+            )
+        };
+        // Userland has no such name, so a row that asks userland fails.
+        assert!(ask("pairu", &row("unchecked FIX_PAIR \"a pair\";"), &header).is_err());
+        let ok = row("kernel unchecked FIX_PAIR \"a pair\";");
+        let check = ask("pairk", &ok, &header).unwrap();
+        build("pairk", &ok, &check).unwrap();
+        // And one userland sees is not the kernel's alone.
+        let public = header.replace(
+            "#ifdef _KERNEL\n#define FIX_PAIR 1,0\n#endif",
+            "#define FIX_PAIR 1,0",
+        );
+        assert!(ask("pairp", &ok, &public).is_err());
     }
 
     #[test]

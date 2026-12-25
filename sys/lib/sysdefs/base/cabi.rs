@@ -50,7 +50,7 @@
 //! | `enum _ = Errno` | the enumerators alone, of an unnamed `enum` or of macros |
 //! | `... { a = "u.b", c: bits "x y", d: rust "reason" }` | after the type: `a` is the member `u.b`; `c` holds the bit-fields `x` and `y`; `d` is no member of the C's |
 //! | `const _FP_CLASS_BITS = FP_CLASS_BITS` | the C name of a constant that is spelled otherwise here |
-//! | `kernel A, B`, `kernel const ...`, `kernel struct ...` | the header has it under `_KERNEL` |
+//! | `kernel A, B`, `kernel const ...`, `kernel struct ...`, `kernel unchecked ...` | the header has it under `_KERNEL` |
 //! | `kernel after "sys/param.h", ...` | `after`, for those (default: `after`'s) |
 //! | `rust A, B` | ours: the headers define no such name |
 //! | `unchecked A "reason"`, `unchecked struct a = A "reason"` | the C has it, but not as a value or a layout that can be compared |
@@ -82,6 +82,7 @@ macro_rules! c_abi {
     (kernel after $($h:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
+    (kernel unchecked $($rest:tt)*) => { $crate::c_abi! { unchecked $($rest)* } };
     (kernel struct $($rest:tt)*) => { $crate::c_abi! { struct $($rest)* } };
     (kernel union $($rest:tt)*) => { $crate::c_abi! { union $($rest)* } };
     (kernel enum $($rest:tt)*) => { $crate::c_abi! { enum $($rest)* } };
