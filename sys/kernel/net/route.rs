@@ -4058,5 +4058,12 @@ pub(crate) mod tests {
             rt.rt_flags.clear(RTF_UP);
         }
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn rt_resolve_matches_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/route.h");
+        crate::reftest::assert_defines!(defs; RT_RESOLVE);
+    }
 }
 /* </TESTS> */
