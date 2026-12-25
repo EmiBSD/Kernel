@@ -164,11 +164,6 @@ pub fn taskq_barrier(tq: &Taskq) {
     kernel::base::task::taskq_barrier(tq);
 }
 
-/// `taskq_del_barrier(tq, t)`.
-pub fn taskq_del_barrier(tq: &Taskq, t: &Task) {
-    kernel::base::task::taskq_del_barrier(tq, &t.t_node);
-}
-
 /// `task_set(t, fn, arg)`: the function and argument of both faces of the task.
 pub fn task_set(t: &Task, func: TaskFn, arg: *mut c_void) {
     t.t_func.set(Some(func));
@@ -192,6 +187,7 @@ pub fn task_add(tq: &Taskq, w: &'static Task) -> bool {
 pub fn task_del(tq: &Taskq, w: &Task) -> bool {
     kernel::base::task::task_del(tq, &w.t_node)
 }
+
 /* </CODE> */
 
 /* <TESTS> */

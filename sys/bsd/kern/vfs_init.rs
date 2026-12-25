@@ -65,18 +65,16 @@
 //!   `option FFS`), `mfs` (feature `mfs`, `option MFS`), `ext2fs` (feature `ext2fs`, `option
 //!   EXT2FS`), `cd9660` (feature `cd9660`, `option CD9660`), `msdos` (feature `msdosfs`, `option
 //!   MSDOSFS`; the kernel's `fs::msdosfs` since N5.7c3), `nfs` (feature `nfsclient`, `option
-//!   NFSCLIENT`), `ntfs` (feature `ntfs`, `option
-//!   NTFS`, in amd64's GENERIC only: cfg `option_ntfs`, `sys/build.rs`), `udf` (feature `udf`,
-//!   `option UDF`), `fuse` (feature `fuse`, `option FUSE`), `tmpfs` (feature `tmpfs`, `option
-//!   TMPFS`, commented out in GENERIC). A new entry joins as a `Vfsconf::new(...)` line behind a
+//!   NFSCLIENT`), `udf` (feature `udf`, `option UDF`), `fuse` (feature `fuse`, `option FUSE`),
+//!   `tmpfs` (feature `tmpfs`, `option TMPFS`, commented out in GENERIC). `ntfs`'s (`option NTFS`,
+//!   in amd64's GENERIC only) went with the file system to `sys/frozen/ntfs/` until N10 (N9.0.4). A new entry joins as a `Vfsconf::new(...)` line behind a
 //!   cargo feature named after the `option(4)`.
-//! - `vfs_byname` takes the name as bytes (`&[u8]`, NUL or slice end terminated).
 //! - `ffs`'s entry names the kernel's `ffs_vfsops` (`Ffs::<BsdProcGlue>::VFS`, N5.5b2), `mfs`'s
 //!   the kernel's `mfs_vfsops` (`Mfs::<BsdProcGlue>::VFS`, N5.5b3), and `ext2fs`'s (N5.6c3),
 //!   `msdos`'s (N5.7c3), `cd9660`'s (N5.8c2) and `udf`'s (`UdfVfs::<BsdProcGlue>::VFS`,
 //!   N5.8u2), `tmpfs`'s (`TmpfsVfs::<BsdProcGlue>::VFS`, N5.9t2) and `fuse`'s
 //!   (`FusefsVfs::<BsdProcGlue>::VFS`, N5.9f2) and `nfs`'s (`NfsVfs::<BsdProcGlue>::VFS`,
-//!   N6.7a5) the kernel's; `ntfs`'s is `bsd`'s `Vfsops` table.
+//!   N6.7a5) the kernel's.
 
 use core::sync::atomic::Ordering;
 
@@ -135,14 +133,6 @@ static VFSCONFLIST: [Vfsconf; NVFSCONF] = [
         crate::sys::mount::MNT_SWAPPABLE,
         crate::sys::mount::NfsArgs::SIZE,
     ),
-    #[cfg(option_ntfs)]
-    Vfsconf::new(
-        &crate::ntfs::ntfs_vfsops::NTFS_VFSOPS,
-        crate::sys::mount::MOUNT_NTFS,
-        6,
-        crate::sys::mount::MNT_LOCAL,
-        crate::sys::mount::NtfsArgs::SIZE,
-    ),
     #[cfg(feature = "udf")]
     Vfsconf::new(
         &kernel::fs::isofs::udf::udf_vfsops::UdfVfs::<BsdProcGlue>::VFS,
@@ -176,15 +166,9 @@ const NVFSCONF: usize = cfg!(feature = "ffs") as usize
     + cfg!(feature = "cd9660") as usize
     + cfg!(feature = "msdosfs") as usize
     + cfg!(feature = "nfsclient") as usize
-    + cfg!(option_ntfs) as usize
     + cfg!(feature = "udf") as usize
     + cfg!(feature = "fuse") as usize
     + cfg!(feature = "tmpfs") as usize;
-
-/// `rootvnode`: the root (i.e. "/") vnode, `None` until a root file system is mounted.
-pub fn rootvnode() -> Option<&'static Vnode> {
-    kernel::fs::init::rootvnode::<BsdProcGlue>()
-}
 
 /// `rootvnode = vp`.
 pub fn set_rootvnode(vp: Option<&'static Vnode>) {
@@ -201,13 +185,4 @@ pub fn vfsinit() {
     );
 }
 
-/// `vfs_byname(name)`: the configured type called `name`.
-pub fn vfs_byname(name: &[u8]) -> Option<&'static Vfsconf> {
-    kernel::fs::init::vfs_byname::<BsdProcGlue>(name)
-}
-
-/// `vfs_bytypenum(typenum)`: the configured type numbered `typenum`.
-pub fn vfs_bytypenum(typenum: i32) -> Option<&'static Vfsconf> {
-    kernel::fs::init::vfs_bytypenum::<BsdProcGlue>(typenum)
-}
 /* </CODE> */

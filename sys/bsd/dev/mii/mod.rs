@@ -19,20 +19,13 @@
 /* <CODE> */
 //! Media-independent interface PHYs: OpenBSD `sys/dev/mii/`.
 //!
-//! What is left of it in `bsd`: amd64's PHYs (`inphy`, `lxtphy`, `dcphy`) and their
-//! registers (`inphyreg`, `lxtphyreg`). The mii(4) layer, `rgephy`, `rlphy` and `ukphy` with
-//! their tables are the kernel's since N7.8a (`kernel::dev::mii`); the three PHYs here leave
-//! the arm64 build with their parents (dc, fxp, ne; `cfg(machine_x86)`) and are redesigned
-//! over the kernel's mii(4) at N10.
+//! What is left of it in `bsd`: the registers of two of amd64's PHYs (`inphyreg`, `lxtphyreg`).
+//! The PHYs (`inphy`, `lxtphy`, `dcphy`) are frozen until N10 in `sys/frozen/dev/mii/`, in no
+//! crate (N9.0.4). The mii(4) layer, `rgephy`, `rlphy` and `ukphy` with their tables are the
+//! kernel's since N7.8a (`kernel::dev::mii`).
 
-#[cfg(machine_x86)]
-pub mod dcphy;
-#[cfg(machine_x86)]
-pub mod inphy;
 #[forbid(unsafe_code)]
 pub mod inphyreg;
-#[cfg(machine_x86)]
-pub mod lxtphy;
 #[forbid(unsafe_code)]
 pub mod lxtphyreg;
 /* </CODE> */

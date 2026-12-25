@@ -209,7 +209,6 @@ use crate::kprintf;
 use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::machine::db_machdep::{db_enter, db_machine_init};
-use crate::netinet::if_ether::ETHER_ADDR_LEN;
 use crate::sys::buf::bufinit;
 use crate::sys::errno::Errno;
 use crate::sys::param::{NCARGS, roundup};
@@ -244,6 +243,7 @@ use sysdefs::dev::efi::{
     EfiRuntimeServicesCode, EfiRuntimeServicesData, EfiUnusableMemory,
 };
 use sysdefs::dev::softraidvar::{SR_CRYPTO_MAXKEYBYTES, SR_UUID_MAX};
+use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 
 // Descriptor bits (Armv8-A VMSA, 4 KiB granule).
 /// Any descriptor: valid.

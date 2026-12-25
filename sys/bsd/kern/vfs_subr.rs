@@ -65,6 +65,7 @@
 //! radix tree went (each kernel tree has its key length).
 //!
 //! Upstream: sys/kern/vfs_subr.c @ 3ce1f3f79392
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -90,16 +91,16 @@ pub(crate) mod tests {
     use crate::kern::vfs_init::{set_rootvnode, vfsinit};
     use crate::kern::vfs_vops::{VOP_ISLOCKED, VOP_UNLOCK};
     use crate::sys::errno::Errno;
-    use crate::sys::mount::{MNT_UNMOUNT, Mount, VB_NOWAIT, VB_READ, mountlist_insert_tail};
+    use crate::sys::mount::{MNT_UNMOUNT, VB_NOWAIT, VB_READ, mountlist_insert_tail};
     use crate::sys::proc::Proc;
     use crate::sys::types::{Mode, Uid};
-    use crate::sys::ucred::Ucred;
     use crate::sys::vnode::{
-        FORCECLOSE, MAXVNODES, NUMVNODES, VBAD, VBIOONFREELIST, VDIR, VEXEC, VNON, VREAD, VREG,
-        VT_NON, VWRITE, Vattr, Vnode, VnodeKind, checkalias, getnewvnode, insmntque, vaccess,
-        vattr_null, vdrop, vflush, vfs_busy, vfs_getnewfsid, vfs_getvfs, vfs_isbusy,
-        vfs_mount_alloc, vfs_unbusy, vgone, vhold, vput, vref, vrele,
+        MAXVNODES, NUMVNODES, VBAD, VBIOONFREELIST, VDIR, VEXEC, VNON, VREAD, VREG, VT_NON, VWRITE,
+        Vattr, Vnode, VnodeKind, checkalias, getnewvnode, insmntque, vaccess, vattr_null, vdrop,
+        vfs_busy, vfs_getnewfsid, vfs_getvfs, vfs_isbusy, vfs_mount_alloc, vfs_unbusy, vgone,
+        vhold, vput, vref, vrele,
     };
+    use kernel::proc::cred::Ucred;
 
     /// `testfs`: the file system the vfs tests mount as root.
     pub(crate) mod testfs {
@@ -115,7 +116,6 @@ pub(crate) mod tests {
         use crate::kern::vfs_vops::{VOP_UNLOCK, vop_generic_abortop};
         use crate::sys::dirent::{DT_DIR, DT_LNK, DT_REG, Dirent, dirent_recsize};
         use crate::sys::errno::Errno;
-        use crate::sys::lock::{LK_EXCLUSIVE, LK_NOWAIT};
         use crate::sys::mount::mountlist_insert_tail;
         use crate::sys::mount::{MNT_LOCAL, MNT_ROOTFS, Mount, VFS_ROOT, Vfsconf, Vfsops};
         use crate::sys::namei::{
@@ -123,6 +123,7 @@ pub(crate) mod tests {
         };
         use crate::sys::namei::{cache_enter, cache_lookup};
         use crate::sys::proc::Proc;
+        use crate::sys::rwlock::{RW_NOSLEEP as LK_NOWAIT, RW_WRITE as LK_EXCLUSIVE};
         use crate::sys::vnode::vn_lock;
         use crate::sys::vnode::{
             VDIR, VLNK, VREG, VROOT, VT_TMPFS, Vnode, VopAccessArgs, VopGetattrArgs,
@@ -614,123 +615,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A path in the user memory of the host double (`hal::arch::host::copy`), where the
-    /// kernel's `copyinstr` reads a system call's path (`namei`'s `NiDirp::User`).
-    pub(crate) struct UserStr(usize);
-
-    impl UserStr {
-        /// The user address, as a system call's argument.
-        pub(crate) fn as_ptr(&self) -> *const u8 {
-            core::ptr::without_provenance(self.0)
-        }
-
-        /// The user address.
-        pub(crate) fn addr(&self) -> usize {
-            self.0
-        }
-    }
-
-    /// `s`, NUL-terminated (a NUL is added when it has none), copied into the user memory of
-    /// the host double: eight rotating slots of 2 KiB at `USER_BASE + 0xc000` (the other
-    /// tests use lower offsets; a test holds a few paths at once). A longer string is cut
-    /// at 2047 bytes, without its NUL: the kernel's `copyinstr` stops at `MAXPATHLEN`.
-    pub(crate) fn user_str(s: &[u8]) -> UserStr {
-        static NEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-        const SLOT: usize = 2048;
-        let i = NEXT.fetch_add(1, Ordering::Relaxed) % 8;
-        let addr = kernel::testutil::USER_BASE + 0xc000 + i * SLOT;
-        let mut bytes = s.to_vec();
-        if bytes.last() != Some(&0) {
-            bytes.push(0);
-        }
-        bytes.truncate(SLOT - 1);
-        hal::user::UserPtr::<u8>::new(addr)
-            .copyout_slice(&bytes)
-            .expect("the double's user memory");
-        UserStr(addr)
-    }
-
-    /// A system call's user buffer in the user memory of the host double (a `struct stat`, a
-    /// `struct statfs`, a file system's mount arguments), where the kernel's copies
-    /// (`hal::user`, N5.4's calls) read and write it: one buffer at a time, at most 12 KiB at
-    /// `USER_BASE + 0x8000` (below `user_str`'s slots, above `kern_sysctl`'s and under
-    /// `kern_prot`'s ranges).
-    pub(crate) struct UserBuf {
-        addr: usize,
-        len: usize,
-    }
-
-    impl UserBuf {
-        /// The user address, as a system call's argument.
-        pub(crate) fn addr(&self) -> usize {
-            self.addr
-        }
-
-        /// The buffer's bytes as the call left them.
-        pub(crate) fn bytes(&self) -> std::vec::Vec<u8> {
-            let mut b = std::vec![0u8; self.len];
-            hal::user::UserPtr::<u8>::new(self.addr)
-                .copyin_slice(&mut b)
-                .expect("the double's user memory");
-            b
-        }
-
-        /// The `struct stat` the call wrote (`Stat::to_bytes`'s layout read back).
-        pub(crate) fn stat(&self) -> crate::sys::stat::Stat {
-            use crate::sys::stat::Stat;
-            use core::mem::offset_of;
-            let b = self.bytes();
-            let word = |off: usize, n: usize| -> [u8; 8] {
-                let mut w = [0u8; 8];
-                w[..n].copy_from_slice(&b[off..off + n]);
-                w
-            };
-            let w4 = |off: usize| -> [u8; 4] {
-                let w = word(off, 4);
-                [w[0], w[1], w[2], w[3]]
-            };
-            let u32_at = |off: usize| u32::from_ne_bytes(w4(off));
-            let i32_at = |off: usize| i32::from_ne_bytes(w4(off));
-            let u64_at = |off: usize| u64::from_ne_bytes(word(off, 8));
-            let i64_at = |off: usize| i64::from_ne_bytes(word(off, 8));
-            let ts_at = |off: usize| sysdefs::file::stat::Timespec {
-                tv_sec: i64_at(off),
-                tv_nsec: i64_at(off + 8),
-            };
-            Stat {
-                st_mode: u32_at(offset_of!(Stat, st_mode)) as _,
-                st_dev: i32_at(offset_of!(Stat, st_dev)) as _,
-                st_ino: u64_at(offset_of!(Stat, st_ino)) as _,
-                st_nlink: u32_at(offset_of!(Stat, st_nlink)) as _,
-                st_uid: u32_at(offset_of!(Stat, st_uid)) as _,
-                st_gid: u32_at(offset_of!(Stat, st_gid)) as _,
-                st_rdev: i32_at(offset_of!(Stat, st_rdev)) as _,
-                st_atim: ts_at(offset_of!(Stat, st_atim)),
-                st_mtim: ts_at(offset_of!(Stat, st_mtim)),
-                st_ctim: ts_at(offset_of!(Stat, st_ctim)),
-                st_size: i64_at(offset_of!(Stat, st_size)) as _,
-                st_blocks: i64_at(offset_of!(Stat, st_blocks)) as _,
-                st_blksize: i32_at(offset_of!(Stat, st_blksize)) as _,
-                st_flags: u32_at(offset_of!(Stat, st_flags)),
-                st_gen: u32_at(offset_of!(Stat, st_gen)),
-                __st_birthtim: ts_at(offset_of!(Stat, __st_birthtim)),
-            }
-        }
-    }
-
-    /// `bytes` copied into the double's user memory as a system call's buffer ([`UserBuf`]).
-    pub(crate) fn user_buf(bytes: &[u8]) -> UserBuf {
-        const BASE: usize = kernel::testutil::USER_BASE + 0x8000;
-        assert!(bytes.len() <= 0x3000, "a user buffer of at most 12 KiB");
-        hal::user::UserPtr::<u8>::new(BASE)
-            .copyout_slice(bytes)
-            .expect("the double's user memory");
-        UserBuf {
-            addr: BASE,
-            len: bytes.len(),
-        }
-    }
-
     /// Real memory, the process, file and vfs pools, empty vnode lists; returns the guard and a
     /// thread with credentials and a descriptor table (no current directory).
     pub(crate) fn setup() -> (MutexGuard<'static, ()>, &'static Proc) {
@@ -940,27 +824,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn vflush_counts_busy_vnodes_unless_forced() {
-        let (_g, _p, mp) = testfs::setup_root();
-        let busy = testfs::vget_node(mp, testfs::B).unwrap();
-        let _ = VOP_UNLOCK(busy);
-        let idle = testfs::vget_node(mp, testfs::C).unwrap();
-        vput(idle);
-
-        // The root (two references) and B are busy; C is idle and goes.
-        let root = crate::kern::vfs_init::rootvnode();
-        assert_eq!(vflush(mp, root, 0), Err(Errno::EBUSY));
-        assert!(testfs::vnode_of(testfs::C).is_none());
-        assert!(testfs::vnode_of(testfs::B).is_some());
-
-        assert_eq!(vflush(mp, root, FORCECLOSE), Ok(()));
-        assert!(testfs::vnode_of(testfs::B).is_none());
-        assert_eq!(busy.vtype(), VBAD);
-        // Only the skipped root is left on the mount.
-        assert_eq!(mp.vnodes().count(), 1);
-    }
-
-    #[test]
     fn vfs_busy_fails_on_an_unmounting_file_system() {
         let (_g, _p, mp) = testfs::setup_root();
         assert_eq!(vfs_busy(mp, VB_READ | VB_NOWAIT), Ok(()));
@@ -994,76 +857,6 @@ pub(crate) mod tests {
         assert!(checkalias(vp, 0, Some(mp)).is_none());
         assert!(!vp.has_specinfo());
         vput(vp);
-    }
-
-    /// The export list's helpers for `bsd`'s tests of a file system's export update and its
-    /// `vfs_checkexp` (ffs's, the NFS server's): the list itself is `kernel::fs::export`'s
-    /// since N6.7b0, with its own tests there.
-    #[cfg(feature = "nfsserver")]
-    pub(crate) mod exports {
-        use std::boxed::Box;
-
-        use super::*;
-        use crate::sys::mount::ExportArgs;
-        use crate::sys::syslimits::NGROUPS_MAX;
-        use crate::sys::ucred::Xucred;
-
-        /// Where `args` puts the address and the mask in the host double's user memory
-        /// (`USER_BASE + 0x3_0000`, above every other test's buffers).
-        const USER_SA: usize = kernel::testutil::USER_BASE + 0x3_0000;
-
-        /// A `sockaddr_in` for `a` in a 32-byte buffer.
-        pub(crate) fn sin(family: u8, a: [u8; 4]) -> &'static [u8; 32] {
-            let mut k = [0u8; 32];
-            k[0] = 16;
-            k[1] = family;
-            k[4..8].copy_from_slice(&a);
-            Box::leak(Box::new(k))
-        }
-
-        /// `struct export_args` for the address and mask (`None`: an empty one), both copied
-        /// into the user memory double where the kernel's `copyin` reads them: build it right
-        /// before the call that uses it.
-        pub(crate) fn args(
-            flags: i32,
-            anon: u32,
-            addr: Option<&'static [u8; 32]>,
-            mask: Option<&'static [u8; 32]>,
-        ) -> ExportArgs {
-            let place = |off: usize, b: &[u8; 32]| {
-                hal::user::UserPtr::<u8>::new(USER_SA + off)
-                    .copyout_slice(b)
-                    .expect("the double's user memory");
-                USER_SA + off
-            };
-            ExportArgs {
-                ex_flags: flags,
-                ex_root: 0,
-                ex_anon: Xucred {
-                    cr_uid: anon,
-                    cr_gid: anon,
-                    cr_ngroups: 0,
-                    _pad0: 0,
-                    cr_groups: [0; NGROUPS_MAX],
-                },
-                _pad0: 0,
-                ex_addr: addr.map_or(0, |a| place(0, a)),
-                ex_addrlen: if addr.is_some() { 16 } else { 0 },
-                _pad1: 0,
-                ex_mask: mask.map_or(0, |m| place(64, m)),
-                ex_masklen: if mask.is_some() { 16 } else { 0 },
-                _pad2: 0,
-            }
-        }
-
-        /// What the mount's `vfs_checkexp` answers a client at `a` (an `AF_INET` address
-        /// mbuf; the caller has run `mbinit_again`): the export flags and the anonymous
-        /// credentials' uid, or the error.
-        pub(crate) fn check_export(mp: &'static Mount, a: [u8; 4]) -> Result<(i32, u32), Errno> {
-            let m = kernel::net::mbuf::m_devget(&sin(2, a)[..16], 0).ok_or(Errno::ENOBUFS)?;
-            let g = mp.op().checkexp(mp, &m)?;
-            Ok((g.exflags, g.uid))
-        }
     }
 }
 /* </TESTS> */

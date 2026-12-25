@@ -123,8 +123,8 @@
 //!   `if_flags` compile unchanged.
 //! - LZ's nine `Cell<Option<fn>>` hooks (`if_input`, `if_output`, `if_start`, `if_ioctl`,
 //!   ...) and `if_rtrequest` -> [`NetDriver`], the interface's driver: one object per
-//!   interface, `bsd`'s `LegacyNetDriver` over the table its drivers keep filling (registered
-//!   before attach in [`Ifnet::if_driver`], D-N6.3a-8), the C's NULL defaults as the trait's
+//!   interface, registered before attach in [`Ifnet::if_driver`] (D-N6.3a-8; `bsd`'s, over
+//!   the table its drivers kept filling, went at N9.0.5), the C's NULL defaults as the trait's
 //!   default methods. `if_output` and `if_ll_output` stay in `bsd`'s table, out of the trait,
 //!   with their callers, until routing moves (N6.3b; D-N6.3a-9): their arguments are `bsd`'s
 //!   route and socket address, and the kernel calls neither.
@@ -631,9 +631,9 @@ pub fn niq_drops(q: &Niqueue) -> u32 {
 /// it (`route.c`'s, N6.3b); nor are `if_output` and `if_ll_output` yet: their callers
 /// (`if_output_ml`, `if_output_tso`, `if_output_mq`, the protocols' outputs) pass `bsd`'s
 /// route and socket address and stay `bsd`'s with routing until N6.3b (D-N6.3a-9), so the
-/// kernel calls neither in N6.3a. Decision 46: at N7 a native driver implements this trait (or
-/// `NetDevice` absorbs it); until then `bsd`'s `LegacyNetDriver` does, over its drivers'
-/// tables (bridges.toml's `NetDriver` row).
+/// kernel calls neither in N6.3a. Decision 46: a native driver implements this trait (or
+/// `NetDevice` absorbs it); amd64's four in `sys/frozen/` do at N10 (bridges.toml's
+/// `NetDriver` row).
 pub trait NetDriver: Sync + 'static {
     /// `if_start`: initiate output (a driver without `IFXF_MPSAFE`, under the kernel lock at
     /// `splnet`). Default: nothing (no `if_start`).
@@ -706,10 +706,9 @@ pub trait NetDriver: Sync + 'static {
     }
 
     /// `if_output(ifp, m, dst, rt)`: `m` sent toward `dst` through route `rt` (N6.3b,
-    /// D-N6.3b-11: `ether_output`, `looutput`, the tunnels' outputs; `bsd`'s through
-    /// `LegacyNetDriver` from N6.3b2). Default: the interface's link layer's
-    /// ([`link_output`]: `ether_output`, which `ether_ifattach` installs when the driver set
-    /// none), `panic(9)` without one (the C calls through NULL).
+    /// D-N6.3b-11: `ether_output`, `looutput`, the tunnels' outputs). Default: the
+    /// interface's link layer's ([`link_output`]: `ether_output`, which `ether_ifattach`
+    /// installs when the driver set none), `panic(9)` without one (the C calls through NULL).
     fn output(
         &self,
         ifp: &'static Ifnet,

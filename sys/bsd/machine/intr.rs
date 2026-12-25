@@ -21,24 +21,10 @@
 //!
 //! Milestone M3 needs the `IPL_*` numbers that pools and mutexes carry around; M4 adds
 //! `splraise`, `spllower`, `splx`, the `spl*()` helpers, `softintr` and `splassert`. The
-//! handler registration stays per architecture (`intr_establish`, `arm_intr_establish_fdt`):
-//! generic code reaches it through the drivers' bus attachments (`pci_intr_establish`,
-//! `fdt_intr_establish`), whose handles are the `void *` cookies `intr_barrier` takes back.
-//! N7.14a: that half (the handler type, `intr_barrier`) is amd64's alone (`machine_x86`,
-//! declared as its frozen implementation has them): arm64's drivers that establish an
-//! interrupt are the kernel's, with the kernel's handles (`kernel::dev::arm64::intr`), and
-//! `NativeIntrHandle`, the PCI edge's cookie head, went with the edge.
-
-#[cfg(machine_x86)]
-use core::ffi::c_void;
-#[cfg(machine_x86)]
-use core::ptr::NonNull;
+//! handler registration is the kernel's (`kernel::dev::arm64::intr`, N7.14a); amd64's half of it
+//! here (`IntrFn`, `intr_barrier`) left with its tree, frozen in `sys/frozen/` (N9.0.4).
 
 use crate::machine::Machine;
-
-/// An interrupt handler, `int (*)(void *)`: nonzero when the interrupt was the device's.
-#[cfg(machine_x86)]
-pub type IntrFn = fn(*mut c_void) -> i32;
 
 /// The interrupt priority levels of the selected architecture.
 pub trait Intr {
@@ -93,11 +79,6 @@ pub trait Intr {
     /// `splassert_check(wantipl, func)` (`DIAGNOSTIC`): reports through `splassert_fail`
     /// when the current level is below `wantipl`.
     fn splassert_check(wantipl: i32, func: &str);
-
-    /// `intr_barrier(cookie)`: returns once a handler running for the interrupt `cookie`
-    /// (from a bus's `*_intr_establish`) on any CPU has finished.
-    #[cfg(machine_x86)]
-    fn intr_barrier(cookie: NonNull<c_void>);
 }
 
 /// `splraise` on the selected machine.
@@ -115,11 +96,6 @@ pub fn splx(s: i32) {
     Machine::splx(s)
 }
 
-/// `softintr` on the selected machine.
-pub fn softintr(si: i32) {
-    Machine::softintr(si)
-}
-
 /// `splassert(wantipl)`: the `DIAGNOSTIC` check, when `splassert_ctl` is on.
 pub fn splassert(wantipl: i32, func: &str) {
     #[cfg(feature = "diagnostic")]
@@ -130,56 +106,13 @@ pub fn splassert(wantipl: i32, func: &str) {
     let _ = (wantipl, func);
 }
 
-/// `intr_barrier(9)` on the selected machine.
-#[cfg(machine_x86)]
-pub fn intr_barrier(cookie: NonNull<c_void>) {
-    Machine::intr_barrier(cookie)
-}
-
-/// `splsoftassert(wantipl)`.
-pub fn splsoftassert(wantipl: i32, func: &str) {
-    splassert(wantipl, func)
-}
-
-/// `splbio()`.
-pub fn splbio() -> i32 {
-    splraise(IPL_BIO)
-}
-/// `splnet()`.
-pub fn splnet() -> i32 {
-    splraise(IPL_NET)
-}
 /// `spltty()`.
 pub fn spltty() -> i32 {
     splraise(IPL_TTY)
 }
-/// `splaudio()`.
-pub fn splaudio() -> i32 {
-    splraise(IPL_AUDIO)
-}
-/// `splclock()`.
+/// `splclock()` (the bench `legacy_mem`'s).
 pub fn splclock() -> i32 {
     splraise(IPL_CLOCK)
-}
-/// `splstatclock()`.
-pub fn splstatclock() -> i32 {
-    splraise(IPL_STATCLOCK)
-}
-/// `splipi()`.
-pub fn splipi() -> i32 {
-    splraise(IPL_IPI)
-}
-/// `splsoftclock()`.
-pub fn splsoftclock() -> i32 {
-    splraise(IPL_SOFTCLOCK)
-}
-/// `splsoftnet()`.
-pub fn splsoftnet() -> i32 {
-    splraise(IPL_SOFTNET)
-}
-/// `splsofttty()`.
-pub fn splsofttty() -> i32 {
-    splraise(IPL_SOFTTTY)
 }
 /// `splvm()`.
 pub fn splvm() -> i32 {
@@ -188,10 +121,6 @@ pub fn splvm() -> i32 {
 /// `splhigh()`.
 pub fn splhigh() -> i32 {
     splraise(IPL_HIGH)
-}
-/// `splsched()`.
-pub fn splsched() -> i32 {
-    splraise(IPL_SCHED)
 }
 /// `spl0()`.
 pub fn spl0() -> i32 {
@@ -202,36 +131,20 @@ pub fn spl0() -> i32 {
 pub const IPL_NONE: i32 = <Machine as Intr>::IPL_NONE;
 /// `IPL_SOFTCLOCK` on the selected machine.
 pub const IPL_SOFTCLOCK: i32 = <Machine as Intr>::IPL_SOFTCLOCK;
-/// `IPL_SOFTNET` on the selected machine.
-pub const IPL_SOFTNET: i32 = <Machine as Intr>::IPL_SOFTNET;
-/// `IPL_SOFTTTY` on the selected machine.
-pub const IPL_SOFTTTY: i32 = <Machine as Intr>::IPL_SOFTTTY;
 /// `IPL_BIO` on the selected machine.
 pub const IPL_BIO: i32 = <Machine as Intr>::IPL_BIO;
-/// `IPL_NET` on the selected machine.
-pub const IPL_NET: i32 = <Machine as Intr>::IPL_NET;
 /// `IPL_TTY` on the selected machine.
 pub const IPL_TTY: i32 = <Machine as Intr>::IPL_TTY;
 /// `IPL_VM` on the selected machine.
 pub const IPL_VM: i32 = <Machine as Intr>::IPL_VM;
-/// `IPL_AUDIO` on the selected machine.
-pub const IPL_AUDIO: i32 = <Machine as Intr>::IPL_AUDIO;
 /// `IPL_CLOCK` on the selected machine.
 pub const IPL_CLOCK: i32 = <Machine as Intr>::IPL_CLOCK;
 /// `IPL_SCHED` on the selected machine.
 pub const IPL_SCHED: i32 = <Machine as Intr>::IPL_SCHED;
-/// `IPL_STATCLOCK` on the selected machine.
-pub const IPL_STATCLOCK: i32 = <Machine as Intr>::IPL_STATCLOCK;
 /// `IPL_HIGH` on the selected machine.
 pub const IPL_HIGH: i32 = <Machine as Intr>::IPL_HIGH;
-/// `IPL_IPI` on the selected machine.
-pub const IPL_IPI: i32 = <Machine as Intr>::IPL_IPI;
 /// `IPL_MPFLOOR` on the selected machine.
 pub const IPL_MPFLOOR: i32 = <Machine as Intr>::IPL_MPFLOOR;
-/// `IPL_MPSAFE` on the selected machine.
-pub const IPL_MPSAFE: i32 = <Machine as Intr>::IPL_MPSAFE;
-/// `IPL_WAKEUP` on the selected machine.
-pub const IPL_WAKEUP: i32 = <Machine as Intr>::IPL_WAKEUP;
 
 // `hal`'s copies of the levels its pmap locks (N3.1), the kernel's per-CPU page caches
 // (N3.3) and timeout(9)'s soft interrupt (N4.1) use, until the interrupt tables enter `hal`
@@ -243,4 +156,5 @@ const _: () = {
     assert!(hal::cpu::intr::IPL_HIGH == IPL_HIGH);
     assert!(hal::cpu::intr::IPL_SCHED == IPL_SCHED);
 };
+
 /* </CODE> */

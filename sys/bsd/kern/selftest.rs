@@ -55,7 +55,6 @@ use crate::kern::kern_synch::{msleep_nsec, tsleep_nsec, wakeup};
 use crate::kern::kern_task::{
     task_add, task_del, task_set, taskq_barrier, taskq_create, taskq_destroy,
 };
-use crate::kern::kern_tc::{getuptime, nsecuptime};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
 use crate::kern::subr_prf::Str;
 use crate::kern::uipc_mbuf::{
@@ -88,8 +87,6 @@ use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
 use crate::net::if_::{
     IFF_RUNNING, IFF_UP, Ifreq, if_enqueue, if_put, if_unit, ifioctl, link_state_is_up,
 };
-use crate::net::if_ethersubr::ETHERBROADCASTADDR;
-use crate::netinet::if_ether::ETHER_ADDR_LEN;
 use crate::sys::buf::BufLegacy;
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::{FNONBLOCK, FREAD, FWRITE};
@@ -116,7 +113,9 @@ use hal::sync::mutex::Mutexed;
 use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
+use kernel::net::if_ethersubr::ETHERBROADCASTADDR;
 use kernel::proc::fork::NTHREADS;
+use kernel::time::tc::{getuptime, nsecuptime};
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
 #[cfg(machine_x86)]
 use kernel::vm::km::bus_dma_memory;
@@ -131,6 +130,7 @@ use kernel::vm::types::{
     UVM_PLA_ZERO, uvm_mapflag,
 };
 use sysdefs::base::pool::KinfoPoolCacheCpu;
+use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 
 /// A value that is neither all zeros nor all ones.
 const PATTERN: u64 = 0x5a5a_c3c3_0f0f_a5a5;
@@ -1613,7 +1613,6 @@ pub fn ping_gateway() {
     };
     use crate::netinet::icmp_var::IcmpstatCounters;
     use crate::netinet::in_::{IPPROTO_ICMP, sintosa};
-    use crate::netinet::in_var::InAliasreq;
     use crate::netinet::ip::{Ip, MAXTTL};
     use crate::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY, ICMPCOUNTERS, IcmpPkt};
     use crate::netinet::ip_var::mtod_ip_store;
@@ -1622,6 +1621,7 @@ pub fn ping_gateway() {
     use crate::sys::sockio::{SIOCAIFADDR, SIOCSIFFLAGS};
     use crate::sys::systm::{net_lock, net_unlock};
     use kernel::netinet::ip_output::ip_output;
+    use sysdefs::netinet::in_var::InAliasreq;
 
     let Some(ifp) = IFNETLIST
         .0

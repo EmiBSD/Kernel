@@ -82,7 +82,7 @@
 //!   `hal::cpu::thread::SCHED_LOCK`'s hold, and a sleeper is the running thread
 //!   (`hal::cpu::thread::with_current`), never a reference made from `curproc`'s pointer.
 //!   `sleep_queue_init` has nothing left to do (the queues are empty when made).
-//! - `wakeup_proc` and `unsleep` take the scheduler's hold their caller has (the C's
+//! - `unsleep` takes the scheduler's hold its caller has (the C's
 //!   `SCHED_ASSERT_LOCKED`), as a parameter.
 //! - `cond_signal_handler`, a handler that turns its argument back into a `struct cond`, is
 //!   `sys/sys/proc.rs`'s, beside `struct cond` (re-exported here).
@@ -93,26 +93,24 @@ use core::sync::atomic::{Ordering, fence};
 
 use hal::cpu::thread::SchedHold;
 
-use crate::conf::param::TICK_NSEC;
 use crate::kassert;
 use crate::kern::kern_lock::{
     __mp_acquire_count, __mp_release_all, _kernel_lock_held, KERNEL_LOCK, mtx_enter, mtx_leave,
 };
 use crate::kern::kern_rwlock::{rw_assert_anylock, rw_enter, rw_exit, rw_status};
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::{panic, panicstr};
+use crate::kern::subr_prf::panicstr;
 use crate::machine::intr::splx;
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{PCATCH, PNORELOCK, PRIMASK, PWAIT};
-use crate::sys::proc::{Cond, Proc, ProcExt};
+use crate::sys::proc::{Proc, ProcExt};
 use crate::sys::refcnt::Refcnt;
 use crate::sys::rwlock::Rwlock;
 use crate::sys::syscallargs::{SysThrsleepArgs, SysThrwakeupArgs};
 use crate::sys::systm::{COLD, INFSLP, SAFEPRI, SysArgs, sysargs};
 use crate::sys::types::Register;
 
-pub use crate::sys::proc::cond_signal_handler;
 pub use kernel::sched::NOWAKE;
 
 /// The glue every scheduler call here is made for.
@@ -155,25 +153,6 @@ pub fn kernel_lock_bounce() {
         let hold_count = __mp_release_all(&KERNEL_LOCK);
         __mp_acquire_count(&KERNEL_LOCK, hold_count);
     }
-}
-
-/// `tsleep`: `tsleep_nsec` with the timeout in ticks.
-pub fn tsleep<T: ?Sized>(
-    ident: *const T,
-    priority: i32,
-    wmesg: &'static str,
-    timo: i32,
-) -> Result<(), Errno> {
-    let mut nsecs = INFSLP;
-
-    if timo < 0 {
-        panic(format_args!("tsleep: negative timo {timo}"));
-    }
-    if timo > 0 {
-        nsecs = timo as u64 * TICK_NSEC.load(Ordering::Relaxed) as u64;
-    }
-
-    tsleep_nsec(ident, priority, wmesg, nsecs)
 }
 
 /// `msleep_nsec`: same as `tsleep`, but if we have a mutex provided, then once we've entered
@@ -219,26 +198,6 @@ pub fn msleep_nsec<T: ?Sized>(
     error
 }
 
-/// `msleep`: `msleep_nsec` with the timeout in ticks.
-pub fn msleep<T: ?Sized>(
-    ident: *const T,
-    mtx: &Mutex,
-    priority: i32,
-    wmesg: &'static str,
-    timo: i32,
-) -> Result<(), Errno> {
-    let mut nsecs = INFSLP;
-
-    if timo < 0 {
-        panic(format_args!("msleep: negative timo {timo}"));
-    }
-    if timo > 0 {
-        nsecs = timo as u64 * TICK_NSEC.load(Ordering::Relaxed) as u64;
-    }
-
-    msleep_nsec(ident, mtx, priority, wmesg, nsecs)
-}
-
 /// `rwsleep_nsec`: same as `tsleep`, but if we have a rwlock provided, then once we've
 /// entered the sleep queue we drop the it. After sleeping we re-lock.
 pub fn rwsleep_nsec<T: ?Sized>(
@@ -268,26 +227,6 @@ pub fn rwsleep_nsec<T: ?Sized>(
     error
 }
 
-/// `rwsleep`: `rwsleep_nsec` with the timeout in ticks.
-pub fn rwsleep<T: ?Sized>(
-    ident: *const T,
-    rwl: &Rwlock,
-    priority: i32,
-    wmesg: &'static str,
-    timo: i32,
-) -> Result<(), Errno> {
-    let mut nsecs = INFSLP;
-
-    if timo < 0 {
-        panic(format_args!("rwsleep: negative timo {timo}"));
-    }
-    if timo > 0 {
-        nsecs = timo as u64 * TICK_NSEC.load(Ordering::Relaxed) as u64;
-    }
-
-    rwsleep_nsec(ident, rwl, priority, wmesg, nsecs)
-}
-
 /// `sleep_setup`: puts the current thread on the sleep queue of `ident`.
 #[inline]
 pub fn sleep_setup(ident: *const c_void, prio: i32, wmesg: &'static str) {
@@ -300,13 +239,7 @@ pub fn sleep_finish(nsecs: u64, do_sleep: bool) -> Result<(), Errno> {
     kernel::sched::sleep_finish::<G>(nsecs, do_sleep)
 }
 
-/// `wakeup_proc`: if process hasn't been awakened (wchan non-zero), undo the sleep. If proc is
-/// stopped, just unsleep so it will remain stopped.
-pub fn wakeup_proc(h: &mut SchedHold, p: &Proc) -> bool {
-    kernel::sched::wakeup_proc(h, hal::ds::pin::pin_static(p.as_static()))
-}
-
-/// `unsleep`: remove a process from its wait queue.
+/// `unsleep`: remove a process from its wait queue (the bench `legacy_sched`'s).
 pub fn unsleep(h: &mut SchedHold, p: &Proc) {
     kernel::sched::unsleep(h, p);
 }
@@ -414,30 +347,6 @@ pub fn refcnt_finalize(r: &Refcnt, wmesg: &'static str) {
     fence(Ordering::SeqCst); // membar_sync()
 }
 
-/// `refcnt_read`.
-pub fn refcnt_read(r: &Refcnt) -> u32 {
-    r.r_refs.load(Ordering::Relaxed)
-}
-
-/// `refcnt_shared(_r)`.
-pub fn refcnt_shared(r: &Refcnt) -> bool {
-    refcnt_read(r) > 1
-}
-
-/// `cond_init`.
-pub fn cond_init(c: &Cond) {
-    c.c_wait.store(1, Ordering::Relaxed);
-}
-
-/// `cond_wait`: sleeps until the cond is signalled.
-pub fn cond_wait(c: &Cond, wmesg: &'static str) {
-    let mut wait = c.c_wait.load(Ordering::Relaxed);
-    while wait != 0 {
-        sleep_setup(ptr::from_ref(c).cast(), PWAIT, wmesg);
-        wait = c.c_wait.load(Ordering::Relaxed);
-        let _ = sleep_finish(INFSLP, wait != 0);
-    }
-}
 /* </CODE> */
 
 /* <TESTS> */

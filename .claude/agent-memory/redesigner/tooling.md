@@ -901,3 +901,10 @@ metadata:
 - The session's scratchpad may be shared with the coordinator and other agents: make a directory of your own in it first and write only there. (N9.2)
 - `cargo test -p bsd -p kernel` unifies their features: a kernel test that asserts a feature is off fails there and not in `just test`, which runs each crate alone. (N9.2)
 - arm64's target is `aarch64-emibsd-none-softfloat` (the justfile's `arm64`), for a bare `just cargo check -p bsd --target ...`. (N9.2)
+- (N9.0.5) Dead `pub` items of a crate: rustc is silent on them. In a clone, make every `pub mod` of lib.rs private (`mod`), check for arm64 and for the host with the tests, cut what `dead_code` names, repeat to a fixpoint. Files you may not touch must be roots there (`#![allow(dead_code)]` in the clone), or what they alone call is cut too.
+- (N9.0.5) An `inherited` module cannot lose one dead item without becoming `redesigned`: leave it whole for the slice that deletes it, and restore it byte for byte after a cutting script.
+- (N9.0.5) A `cut item` script must take the item's doc lines, its attributes and an attribute with a trailing `// comment`; else orphan docs stick to the next item.
+- (N9.0.5) Deleting a bsd copy breaks `lz check` in three ways: the LZ file no module lists, rows whose target was the bsd wrapper, and items with no same-named item left (one `[[module.fn]]` row each under a module that lists the file). Generate the rows from the error list with a table item -> target, reason.
+- (N9.0.5) `git diff --name-only HEAD | xargs git add` fails WHOLE when one listed path is already staged as deleted, and a commit after it takes only what was staged before: chain with `&&` and read `git show --stat` before the next step.
+- (N9.0.5) A big deletion splits well by tree objects: `git write-tree` over a temporary index saves the end state, `git restore --source=<tree> --staged --worktree -- sys/bsd` goes back to an intermediate one and then to the end.
+- (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.

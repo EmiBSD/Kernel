@@ -76,11 +76,6 @@ use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
 use crate::sys::types::{Daddr, Dev, Off, Paddr};
 use crate::sys::uio::Uio;
-use crate::sys::vnode::{
-    VopAccessArgs, VopAdvlockArgs, VopCloseArgs, VopFsyncArgs, VopGetattrArgs, VopInactiveArgs,
-    VopIoctlArgs, VopKqfilterArgs, VopOpenArgs, VopPathconfArgs, VopPrintArgs, VopReadArgs,
-    VopSetattrArgs, VopStrategyArgs, VopWriteArgs,
-};
 use hal::sync::once::OnceStatic;
 use kernel::base::log::KlogDev;
 use kernel::dev::audio::AudioDev;
@@ -105,7 +100,7 @@ use kernel::dev::wscons::wsmux::WsmuxDev;
 use kernel::file::descrip::FiledescDev;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::FuseDev;
-use kernel::fs::spec::{self, Devsw};
+use kernel::fs::spec::Devsw;
 use kernel::fs::vops::IoBuf;
 use kernel::net::bpf::BpfDev;
 use kernel::net::pf::pf_ioctl::PfDev;
@@ -113,85 +108,6 @@ use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
 use kernel::tty::tty_tty::CttyDev;
 
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
-
-/// `struct specinfo`: the kernel's.
-pub type Specinfo = kernel::fs::spec::Specinfo<BsdProcGlue>;
-
-/// Open a special file.
-pub fn spec_open(ap: &mut VopOpenArgs<'_>) -> Result<(), Errno> {
-    spec::spec_open(ap.a_vp, ap.a_mode, ap.a_cred, ap.a_p)
-}
-
-/// Vnode op for read.
-pub fn spec_read(ap: &mut VopReadArgs<'_, '_>) -> Result<(), Errno> {
-    spec::spec_read(ap.a_vp, ap.a_uio, ap.a_ioflag)
-}
-
-/// `spec_inactive`: unlocks the vnode.
-pub fn spec_inactive(ap: &mut VopInactiveArgs<'_>) -> Result<(), Errno> {
-    spec::spec_inactive(ap.a_vp)
-}
-
-/// Vnode op for write.
-pub fn spec_write(ap: &mut VopWriteArgs<'_, '_>) -> Result<(), Errno> {
-    spec::spec_write(ap.a_vp, ap.a_uio, ap.a_ioflag)
-}
-
-/// Device ioctl operation.
-pub fn spec_ioctl(ap: &mut VopIoctlArgs<'_>) -> Result<(), Errno> {
-    spec::spec_ioctl(ap.a_vp, ap.a_command, ap.a_data, ap.a_fflag, ap.a_p)
-}
-
-/// `spec_kqfilter`: the driver's `d_kqfilter`, or `seltrue_kqfilter` for poll/select.
-pub fn spec_kqfilter(ap: &mut VopKqfilterArgs<'_>) -> Result<(), Errno> {
-    spec::spec_kqfilter(ap.a_vp, ap.a_kn)
-}
-
-/// Synch buffers associated with a block device.
-pub fn spec_fsync(ap: &mut VopFsyncArgs<'_>) -> Result<(), Errno> {
-    spec::spec_fsync(ap.a_vp, ap.a_waitfor)
-}
-
-/// `spec_strategy`: `bdevsw[major(bp->b_dev)].d_strategy(bp)`, the lent buffer passed on as
-/// it came.
-pub fn spec_strategy(ap: &mut VopStrategyArgs) -> Result<(), Errno> {
-    spec::spec_strategy::<BsdProcGlue>(IoBuf::Lent(ap.a_bp))
-}
-
-/// Device close routine.
-pub fn spec_close(ap: &mut VopCloseArgs<'_>) -> Result<(), Errno> {
-    spec::spec_close(ap.a_vp, ap.a_fflag, ap.a_cred, ap.a_p)
-}
-
-/// `spec_getattr`: a clone reads its parent's attributes.
-pub fn spec_getattr(ap: &mut VopGetattrArgs<'_>) -> Result<(), Errno> {
-    spec::spec_getattr(ap.a_vp, ap.a_vap, ap.a_cred, ap.a_p)
-}
-
-/// `spec_setattr`: a clone sets its parent's attributes.
-pub fn spec_setattr(ap: &mut VopSetattrArgs<'_>) -> Result<(), Errno> {
-    spec::spec_setattr(ap.a_vp, ap.a_vap, ap.a_cred, ap.a_p)
-}
-
-/// `spec_access`: a clone answers with its parent's permissions.
-pub fn spec_access(ap: &mut VopAccessArgs<'_>) -> Result<(), Errno> {
-    spec::spec_access(ap.a_vp, ap.a_mode, ap.a_cred, ap.a_p)
-}
-
-/// Print out the contents of a special device vnode.
-pub fn spec_print(ap: &mut VopPrintArgs) -> Result<(), Errno> {
-    spec::spec_print(ap.a_vp)
-}
-
-/// Return POSIX pathconf information applicable to special devices.
-pub fn spec_pathconf(ap: &mut VopPathconfArgs<'_>) -> Result<(), Errno> {
-    spec::spec_pathconf(ap.a_name, ap.a_retval)
-}
-
-/// Special device advisory byte-level locks.
-pub fn spec_advlock(ap: &mut VopAdvlockArgs<'_>) -> Result<(), Errno> {
-    spec::spec_advlock(ap.a_vp, ap.a_id, ap.a_op, ap.a_fl, ap.a_flags)
-}
 
 /// `cdevsw[maj]` of `bsd`'s table as a row of the kernel's switch, for a row whose driver has
 /// no role yet: each entry is the old `fn` pointer, read from the machine's table at each call,
@@ -527,6 +443,7 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
         getnulldev()
     }
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -540,9 +457,9 @@ mod tests {
     use super::*;
     use crate::machine::conf::{chrtoblktbl, mem_no};
     use crate::sys::types::makedev;
-    use crate::sys::unistd::{_PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX};
-    use crate::sys::vnode::{VCHR, VopsId, cdevvp, vrele};
+    use crate::sys::vnode::{VCHR, cdevvp};
     use kernel::dev::conf::D_CLONE;
+    use kernel::fs::spec;
 
     #[test]
     fn the_device_switch_is_machine_conf_s() {
@@ -1373,51 +1290,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_spec_shims_answer_as_the_kernel_s_special_files() {
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        // A device vnode, the kernel's spec_vops.
-        let vp = cdevvp(makedev(2, 2)).unwrap().unwrap();
-        assert_eq!(vp.ops_id(), VopsId::SPEC);
-        assert_eq!(vp.vtype(), VCHR);
-        for (name, want) in [(_PC_LINK_MAX, Ok(())), (_PC_CHOWN_RESTRICTED, Ok(()))] {
-            let mut rv = 0;
-            assert_eq!(
-                spec_pathconf(&mut VopPathconfArgs {
-                    a_vp: vp,
-                    a_name: name,
-                    a_retval: &mut rv,
-                }),
-                want
-            );
-            let mut krv = 0;
-            assert_eq!(spec::spec_pathconf(name, &mut krv), want);
-            assert_eq!(rv, krv);
-        }
-        let mut rv = 0;
-        assert_eq!(
-            spec_pathconf(&mut VopPathconfArgs {
-                a_vp: vp,
-                a_name: _PC_NAME_MAX,
-                a_retval: &mut rv,
-            }),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(spec_print(&mut VopPrintArgs { a_vp: vp }), Ok(()));
-        // A character device's fsync has nothing to flush.
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
-        assert_eq!(
-            spec_fsync(&mut VopFsyncArgs {
-                a_vp: vp,
-                a_cred: crate::sys::ucred::NOCRED,
-                a_waitfor: 0,
-                a_p: p,
-            }),
-            Ok(())
-        );
-        let _ = vrele(vp);
     }
 
     // pledge(2)'s ioctls that ask what device a node is (`kernel::proc::pledge::pledge_ioctl`

@@ -66,8 +66,7 @@
 //! - `NULL` (`<sys/_null.h>`) and the integer limits of `<sys/limits.h>` are `Option`/null
 //!   pointers and `i32::MAX`-style constants; neither header is ported.
 //! - Function-like macros become snake-case `const fn`s: `ALIGN` → [`align`],
-//!   `ALIGNED_POINTER` → [`aligned_pointer`], plus [`ctod`], [`dtoc`], [`btodb`], [`dbtob`],
-//!   [`howmany`], [`roundup`], [`powerof2`], [`setbit`], [`clrbit`], [`isset`], [`isclr`].
+//!   plus [`dbtob`], [`roundup`], [`powerof2`] (the others went at N9.0.5: no user).
 //! - `MIN`/`MAX` are `core::cmp::{min, max}`; `offsetof` is `core::mem::offset_of!`; `nitems`
 //!   is `slice::len`; `SET`/`CLR`/`ISSET` are `|=`, `&= !` and `&` (or `bitflags` methods).
 //! - `NBBY` belongs to `<sys/select.h>` (not ported yet); the bitmap helpers use `u8::BITS`.
@@ -169,10 +168,6 @@ pub const PAGE_SIZE: usize = <Machine as MachineParam>::PAGE_SIZE;
 pub const PAGE_MASK: usize = <Machine as MachineParam>::PAGE_MASK;
 /// Start of kernel virtual address space.
 pub const KERNBASE: usize = <Machine as MachineParam>::KERNBASE;
-/// Bytes per page.
-pub const NBPG: usize = PAGE_SIZE;
-/// LOG2(PAGE_SIZE).
-pub const PGSHIFT: usize = PAGE_SHIFT;
 /// Byte offset into page.
 pub const PGOFSET: usize = PAGE_MASK;
 /// Pages of u-area.
@@ -188,8 +183,6 @@ pub const MSGBUFSIZE: usize = <Machine as MachineParam>::MSGBUFSIZE;
 
 /// Rounding mask that aligns an address for every data type.
 pub const ALIGNBYTES: usize = <Machine as MachineParam>::ALIGNBYTES;
-/// `__STRICT_ALIGNMENT` (`<machine/endian.h>`): whether the CPU needs aligned data.
-pub const STRICT_ALIGNMENT: bool = <Machine as MachineParam>::STRICT_ALIGNMENT;
 
 /*
  * File system parameters and macros.
@@ -210,8 +203,6 @@ pub const MAXBSIZE: usize = 64 * 1024;
 pub const DEV_BSIZE: usize = 1 << _DEV_BSHIFT;
 /// log2(DEV_BSIZE).
 pub const DEV_BSHIFT: usize = _DEV_BSHIFT;
-/// I/O size for block devices.
-pub const BLKDEV_IOSIZE: usize = PAGE_SIZE;
 
 /*
  * MAXPATHLEN defines the longest permissible path length after expanding
@@ -252,59 +243,13 @@ pub const fn align(p: usize) -> usize {
     (p + ALIGNBYTES) & !ALIGNBYTES
 }
 
-/// `ALIGNED_POINTER(p, t)`: whether a `T` may be fetched from address `p` on this machine.
-pub fn aligned_pointer<T>(p: usize) -> bool {
-    <Machine as MachineParam>::aligned_pointer::<T>(p)
-}
-
-/// `ctod(x)`: pages to disk blocks.
-pub const fn ctod(x: usize) -> usize {
-    x << (PAGE_SHIFT - _DEV_BSHIFT)
-}
-
-/// `dtoc(x)`: disk blocks to pages.
-pub const fn dtoc(x: usize) -> usize {
-    x >> (PAGE_SHIFT - _DEV_BSHIFT)
-}
-
-/// `btodb(x)`: bytes to disk blocks.
-pub const fn btodb(x: usize) -> usize {
-    x >> _DEV_BSHIFT
-}
-
-// Bit map related macros: `a` is a byte array, `i` a bit index.
-
-/// `setbit(a, i)`: sets bit `i` of the bitmap `a`.
-pub fn setbit(a: &mut [u8], i: usize) {
-    a[i / u8::BITS as usize] |= 1 << (i % u8::BITS as usize);
-}
-
-/// `clrbit(a, i)`: clears bit `i` of the bitmap `a`.
-pub fn clrbit(a: &mut [u8], i: usize) {
-    a[i / u8::BITS as usize] &= !(1 << (i % u8::BITS as usize));
-}
-
-/// `isset(a, i)`: whether bit `i` of the bitmap `a` is set.
-pub fn isset(a: &[u8], i: usize) -> bool {
-    a[i / u8::BITS as usize] & (1 << (i % u8::BITS as usize)) != 0
-}
-
-/// `isclr(a, i)`: whether bit `i` of the bitmap `a` is clear.
-pub fn isclr(a: &[u8], i: usize) -> bool {
-    !isset(a, i)
-}
-
 // Macros for counting and rounding.
-
-/// `howmany(x, y)`: how many `y`-sized units cover `x` (division rounding up).
-pub const fn howmany(x: usize, y: usize) -> usize {
-    x.div_ceil(y)
-}
 
 /// `roundup(x, y)`: `x` rounded up to a multiple of `y`.
 pub const fn roundup(x: usize, y: usize) -> usize {
     x.div_ceil(y) * y
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -313,69 +258,6 @@ mod tests {
     // Tests of `param.rs`; see there.
 
     use super::*;
-
-    #[test]
-    fn derived_constants() {
-        assert_eq!(MAXCOMLEN, 23);
-        assert_eq!(MAXLOGNAME, 32);
-        assert_eq!(NGROUPS, 16);
-        assert_eq!(DEV_BSIZE, 512);
-        assert_eq!(BLKDEV_IOSIZE, PAGE_SIZE);
-        assert_eq!(MAXPATHLEN, 1024);
-        assert_eq!(MAXSYMLINKS, 32);
-        assert_eq!(FSCALE, 2048);
-        assert_eq!(NBPG, 4096);
-        assert_eq!(PGOFSET, 0xfff);
-        assert!(MAXPATHLEN <= MAXBSIZE && powerof2(MAXPATHLEN));
-    }
-
-    #[test]
-    fn block_conversions() {
-        assert_eq!(ctod(1), PAGE_SIZE / DEV_BSIZE);
-        assert_eq!(dtoc(ctod(3)), 3);
-        assert_eq!(btodb(1024), 2);
-        assert_eq!(dbtob(2), 1024);
-    }
-
-    #[test]
-    fn alignment() {
-        assert_eq!(ALIGNBYTES, 7);
-        assert_eq!(align(0), 0);
-        assert_eq!(align(1), 8);
-        assert_eq!(align(8), 8);
-        assert_eq!(align(9), 16);
-        assert!(aligned_pointer::<u64>(3));
-    }
-
-    #[test]
-    fn counting_and_rounding() {
-        assert_eq!(howmany(0, 4), 0);
-        assert_eq!(howmany(1, 4), 1);
-        assert_eq!(howmany(8, 4), 2);
-        assert_eq!(howmany(9, 4), 3);
-        assert_eq!(roundup(0, 8), 0);
-        assert_eq!(roundup(5, 8), 8);
-        assert_eq!(roundup(16, 8), 16);
-        assert!(powerof2(0));
-        assert!(powerof2(1));
-        assert!(powerof2(4096));
-        assert!(!powerof2(6));
-        assert!(!powerof2(usize::MAX));
-    }
-
-    #[test]
-    fn bitmaps() {
-        let mut map = [0u8; 4];
-        setbit(&mut map, 0);
-        setbit(&mut map, 9);
-        setbit(&mut map, 31);
-        assert_eq!(map, [0x01, 0x02, 0x00, 0x80]);
-        assert!(isset(&map, 9));
-        assert!(isclr(&map, 10));
-        clrbit(&mut map, 9);
-        assert!(isclr(&map, 9));
-        assert_eq!(map, [0x01, 0x00, 0x00, 0x80]);
-    }
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

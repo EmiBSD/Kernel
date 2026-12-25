@@ -62,8 +62,6 @@
 //! arrive with their first user.
 //!
 //! ## Deviations
-//! - `hashinit` returns the table as a slice (its length is `hashmask + 1`) instead of a
-//!   pointer plus an out-parameter mask; callers mask with `len() - 1`.
 //! - `uiomove(cp, n, uio)` takes the kernel buffer as a slice whose length is `n`.
 //! - `PMAP_CHECK_COPYIN` (the `check_copyin` wrappers of `copyin`/`copyinstr`) is not
 //!   configured: the pinned-syscall regions it checks arrive with `pinsyscalls`.
@@ -74,15 +72,14 @@
 //! - The offset of a transfer that passes the greatest `off_t` wraps, as the C's does, in
 //!   every profile (a checked sum would panic in the dev one: the offset is `pread(2)`'s).
 
-use core::ptr::{self, NonNull};
+#[cfg(feature = "diagnostic")]
+use core::ptr;
 
 use crate::kassert;
-use crate::kern::kern_malloc::{free, mallocarray};
 use crate::kern::sched_bsd::preempt;
 use crate::kern::subr_prf::panic;
 use crate::machine::copy::{copyin, copyout};
 use crate::sys::errno::Errno;
-use crate::sys::queue::{ListAdapter, ListHead};
 use crate::sys::sched::sched_pause;
 use crate::sys::types::Off;
 use crate::sys::uio::{Uio, UioRw, UioSeg};
@@ -312,58 +309,6 @@ pub fn ureadc(c: i32, uio: &mut Uio<'_>) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The power of two the hash table of `elements` rounds up to.
-pub fn hashsize(elements: i32) -> usize {
-    let elements = elements as usize;
-    if elements & (elements - 1) == 0 {
-        elements
-    } else {
-        let mut hashsize = 1;
-        while hashsize < elements {
-            hashsize <<= 1;
-        }
-        hashsize
-    }
-}
-
-/// `hashinit`: a table of `elements` (rounded up to a power of two) empty lists, allocated
-/// from `type_` with `flags`; `None` when the allocation failed.
-pub fn hashinit<A: ListAdapter>(
-    elements: i32,
-    type_: i32,
-    flags: i32,
-) -> Option<&'static [ListHead<A>]> {
-    if elements <= 0 {
-        panic(format_args!("hashinit: bad cnt"));
-    }
-    let hashsize = hashsize(elements);
-    let hashtbl =
-        mallocarray(hashsize, size_of::<ListHead<A>>(), type_, flags)?.cast::<ListHead<A>>();
-    for i in 0..hashsize {
-        // SAFETY: `hashsize` heads were just allocated at `hashtbl`.
-        unsafe { ptr::write(hashtbl.as_ptr().add(i), ListHead::new()) };
-    }
-    // SAFETY: the heads are initialised and the allocation is never freed while the table
-    // is in use (`hashfree` takes it back).
-    Some(unsafe { core::slice::from_raw_parts(hashtbl.as_ptr(), hashsize) })
-}
-
-/// `hashfree`: releases a table `hashinit` made for `elements`.
-///
-/// # Safety
-///
-/// `hash` came from `hashinit` with the same `elements` and `type_`, its lists are empty,
-/// and nothing uses it afterwards.
-pub unsafe fn hashfree<A: ListAdapter>(hash: &'static [ListHead<A>], elements: i32, type_: i32) {
-    if elements <= 0 {
-        panic(format_args!("hashfree: bad cnt"));
-    }
-    let hashsize = hashsize(elements);
-    let Some(p) = NonNull::new(hash.as_ptr().cast_mut().cast::<u8>()) else {
-        return;
-    };
-    free(p, type_, hashsize * size_of::<ListHead<A>>());
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -389,15 +334,6 @@ mod tests {
         assert!(KcopyToken::take().is_none(), "a second take");
         kcopy_take();
         assert!(core::ptr::eq(kcopy_token(), t));
-    }
-
-    #[test]
-    fn sizes_round_up_to_powers_of_two() {
-        assert_eq!(hashsize(1), 1);
-        assert_eq!(hashsize(2), 2);
-        assert_eq!(hashsize(3), 4);
-        assert_eq!(hashsize(64), 64);
-        assert_eq!(hashsize(65), 128);
     }
 
     fn iov(buf: &mut [u8]) -> Iovec {

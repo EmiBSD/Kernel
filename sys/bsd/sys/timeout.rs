@@ -113,8 +113,7 @@
 //!   values of `TIMEOUT_INITIALIZER` (written only by the `const` constructors) and a link to
 //!   its node (`hal::ds::link::Link`). It stays valid all zero (`Timeout::zeroed`, a zeroed softc's
 //!   timeouts: the `unsafe impl Softc` proofs cite it), `Sync` without `unsafe`, and its
-//!   `const fn`s keep the statics compiling. The three direct field users read
-//!   [`Timeout::to_time`] or call [`Timeout::set_none`].
+//!   `const fn`s keep the statics compiling.
 //! - The node is found by the wrapper's address: the link when it names a node of this
 //!   address (one load and one compare per call, the served path), else the registry (a
 //!   `hal::ds::tree::Tree` of the nodes by address under its own mutex), else a new node. A
@@ -153,9 +152,7 @@ use hal::sync::rwlock::Rwlocked;
 
 use crate::conf::param::{HZ, TICK, TICK_NSEC};
 use crate::kassert;
-use crate::kern::kern_sysctl::sysctl_rdstruct;
 use crate::kern::subr_prf::panic;
-use crate::sys::errno::Errno;
 use crate::sys::time::Timespec;
 
 /*
@@ -164,12 +161,8 @@ use crate::sys::time::Timespec;
 
 /// `TIMEOUT_PROC`: needs a process context.
 pub const TIMEOUT_PROC: i32 = 0x01;
-/// `TIMEOUT_ONQUEUE`: on any timeout queue.
-pub const TIMEOUT_ONQUEUE: i32 = 0x02;
 /// `TIMEOUT_INITIALIZED`: initialized.
 pub const TIMEOUT_INITIALIZED: i32 = 0x04;
-/// `TIMEOUT_TRIGGERED`: running or ran.
-pub const TIMEOUT_TRIGGERED: i32 = 0x08;
 /// `TIMEOUT_MPSAFE`: run without kernel lock.
 pub const TIMEOUT_MPSAFE: i32 = 0x10;
 
@@ -177,8 +170,6 @@ pub const TIMEOUT_MPSAFE: i32 = 0x10;
 pub const KCLOCK_NONE: i32 = -1;
 /// `KCLOCK_UPTIME`: uptime clock; time since boot.
 pub const KCLOCK_UPTIME: i32 = 0;
-/// `KCLOCK_MAX`.
-pub const KCLOCK_MAX: i32 = 1;
 
 /// `struct timeout`, as a legacy structure embeds it: valid all zero (a `static struct
 /// timeout`, a zeroed softc's), served by a node of `timeoutpl` (the module's deviations).
@@ -224,16 +215,6 @@ impl Timeout {
             init_flags: 0,
             node: Link::new(),
         }
-    }
-
-    /// `to->to_time`: the value of `ticks` it is due at (0 before it was ever added).
-    pub fn to_time(&self) -> i32 {
-        self.served().map_or(0, |n| n.to.time())
-    }
-
-    /// `timeout_set(to, NULL, NULL)` (`usbd_alloc_xfer`'s): initialised, with no function.
-    pub fn set_none(&self) {
-        self.set_node(None, ptr::null_mut(), KCLOCK_NONE, 0);
     }
 
     /// This wrapper's address, the registry's key.
@@ -411,19 +392,6 @@ pub fn timeout_pending(to: &Timeout) -> bool {
     to.served().is_some_and(|n| n.to.pending())
 }
 
-/// `timeout_initialized(to)`: is this timeout initialized?
-pub fn timeout_initialized(to: &Timeout) -> bool {
-    match to.served() {
-        Some(n) => n.to.initialized(),
-        None => to.init_flags & TIMEOUT_INITIALIZED != 0,
-    }
-}
-
-/// `timeout_triggered(to)`: is this timeout running, or did it run?
-pub fn timeout_triggered(to: &Timeout) -> bool {
-    to.served().is_some_and(|n| n.to.triggered())
-}
-
 /// `timeout_startup()`: the wheel's `hz`, `tick` and `tick_nsec` (`param.c`'s). In the host
 /// tests it also installs the kernel's doubles of hal's bridges (the wheel's lock and its
 /// nodes' pool need them; a test that runs alone has had no other test install them) and
@@ -469,11 +437,6 @@ pub fn timeout_set_flags(to: &Timeout, func: TimeoutFn, arg: *mut c_void, kclock
     to.set_node(Some(func), arg, kclock, flags_of(flags));
 }
 
-/// `timeout_set_proc(new, fn, arg)`.
-pub fn timeout_set_proc(new: &Timeout, func: TimeoutFn, arg: *mut c_void) {
-    timeout_set_flags(new, func, arg, KCLOCK_NONE, TIMEOUT_PROC);
-}
-
 /// `timeout_add(new, to_ticks)`: `true` when it was not already scheduled.
 pub fn timeout_add(new: &Timeout, to_ticks: i32) -> bool {
     new.pinned_for_add().add(to_ticks)
@@ -489,16 +452,6 @@ pub fn timeout_add_msec(to: &Timeout, msecs: u64) -> bool {
     to.pinned_for_add().add_msec(msecs)
 }
 
-/// `timeout_add_usec(to, usecs)`.
-pub fn timeout_add_usec(to: &Timeout, usecs: u64) -> bool {
-    to.pinned_for_add().add_usec(usecs)
-}
-
-/// `timeout_add_nsec(to, nsecs)`.
-pub fn timeout_add_nsec(to: &Timeout, nsecs: u64) -> bool {
-    to.pinned_for_add().add_nsec(nsecs)
-}
-
 /// `timeout_abs_ts(to, abstime)`: due at the uptime `abstime` (`KCLOCK_UPTIME`).
 pub fn timeout_abs_ts(to: &Timeout, abstime: &Timespec) -> bool {
     to.pinned_for_add().abs_ts(&kernel_ts(abstime))
@@ -510,54 +463,12 @@ pub fn timeout_del(to: &Timeout) -> bool {
     to.served().map_or(&IDLE, |n| &n.to).del()
 }
 
-/// `timeout_barrier(to)`: waits until `to` is not running.
-pub fn timeout_barrier(to: &Timeout) {
-    test_bridges();
-    to.served().map_or(&IDLE, |n| &n.to).barrier();
-}
-
-/// `timeout_maskwheel(level, abstime)`: the bucket of `abstime` on a clock wheel's level.
-pub fn timeout_maskwheel(level: u32, abstime: &Timespec) -> u32 {
-    kernel::time::timeout::timeout_maskwheel(level, &kernel_ts(abstime))
-}
-
-/// `timeout_hardclock_update()`: called by `hardclock` on the primary CPU every tick.
-pub fn timeout_hardclock_update() {
-    kernel::time::timeout::hardclock_update();
-}
-
-/// `softclock(arg)`: the soft interrupt's work (the kernel establishes the interrupt; the
-/// legacy tests call it by hand).
-pub fn softclock(_arg: *mut c_void) {
-    kernel::time::timeout::softclock();
-}
-
-/// `timeout_adjust_ticks(adj)` (`!SMALL_KERNEL`): `tc_setclock` stepped `ticks` forward.
-pub fn timeout_adjust_ticks(adj: i32) {
-    kernel::time::timeout::adjust_ticks(adj);
-}
-
-/// `timeout_sysctl` (`!SMALL_KERNEL`): `kern.timeout_stats`, `struct timeoutstat` (twelve
-/// `uint64_t` in the C's order) copied under the wheel's lock.
-pub fn timeout_sysctl(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let _ = newlen;
-    let mut status = [[0u8; 8]; 12];
-    for (b, v) in status.iter_mut().zip(kernel::time::timeout::stats()) {
-        *b = v.to_ne_bytes();
-    }
-    sysctl_rdstruct(oldp, oldlenp, newp, status.as_flattened())
-}
-
 /// The nodes the registry holds (tests).
 #[cfg(test)]
 fn registry_len() -> usize {
     REGISTRY.lock().iter().count()
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -607,26 +518,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_zeroed_timeout_has_no_node_until_set() {
-        let _g = setup();
-        static TO: Timeout = Timeout::zeroed();
-        assert!(!timeout_initialized(&TO));
-        assert!(!timeout_pending(&TO));
-        assert!(!timeout_del(&TO), "an idle timeout is not pending");
-        assert!(TO.node.get().is_none(), "del makes no node");
-        timeout_set(&TO, fire, ptr::null_mut());
-        assert!(timeout_initialized(&TO));
-        let n = TO.served().map(ptr::from_ref);
-        assert!(n.is_some());
-        timeout_set(&TO, fire, ptr::null_mut());
-        assert_eq!(
-            TO.served().map(ptr::from_ref),
-            n,
-            "set again keeps the node"
-        );
-    }
-
-    #[test]
     fn the_legacy_api_runs_a_timeout_through_the_kernel_wheel() {
         let _g = setup();
         static TO: Timeout = Timeout::zeroed();
@@ -638,10 +529,8 @@ pub(crate) mod tests {
         assert_eq!(FIRED.load(Ordering::Relaxed), 0);
         kernel::time::timeout::tick_once();
         assert_eq!(FIRED.load(Ordering::Relaxed), 1);
-        assert!(timeout_triggered(&TO));
         assert!(!timeout_pending(&TO));
         assert!(!timeout_del(&TO));
-        assert!(!timeout_triggered(&TO));
     }
 
     #[test]
@@ -667,19 +556,6 @@ pub(crate) mod tests {
             kernel::time::timeout::tick_once();
         }
         assert_eq!(FIRED.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn an_initializer_makes_its_node_at_the_first_add() {
-        let _g = setup();
-        static TO: Timeout = Timeout::new(fire, ptr::null_mut());
-        assert!(timeout_initialized(&TO));
-        assert!(timeout_add(&TO, 1));
-        assert!(TO.served().is_some());
-        let now = kernel::time::clock::ticks();
-        assert_eq!(TO.to_time().wrapping_sub(now), 1);
-        assert!(timeout_del(&TO));
-        assert!(!timeout_pending(&TO));
     }
 
     #[test]
@@ -729,23 +605,6 @@ pub(crate) mod tests {
             std::string::String::from_utf8_lossy(&out.stderr)
         );
         false
-    }
-
-    #[test]
-    fn timeout_set_on_a_fresh_wrapper_counts_nothing() {
-        if !alone("timeout_set_on_a_fresh_wrapper_counts_nothing") {
-            return;
-        }
-        let _g = setup();
-        static TO: Timeout = Timeout::zeroed();
-        // The C's timeout_set touches no counter: kern.timeout_stats stays as it is.
-        let before = kernel::time::timeout::stats();
-        timeout_set(&TO, fire, ptr::null_mut());
-        assert_eq!(kernel::time::timeout::stats(), before);
-        // Nor when the address's node is taken back idle (a structure made again).
-        TO.node.set(None);
-        timeout_set_proc(&TO, fire, ptr::null_mut());
-        assert_eq!(kernel::time::timeout::stats(), before);
     }
 
     static RACED: AtomicU32 = AtomicU32::new(0);
@@ -817,23 +676,6 @@ pub(crate) mod tests {
         timeout_set(&B, fire, ptr::null_mut());
         assert!(B.served().is_some());
         assert_ne!(B.served().map(ptr::from_ref), A.served().map(ptr::from_ref));
-    }
-
-    #[test]
-    fn set_none_initialises_without_a_function() {
-        let _g = setup();
-        static TO: Timeout = Timeout::zeroed();
-        TO.set_none();
-        assert!(timeout_initialized(&TO));
-        assert!(!timeout_pending(&TO));
-    }
-
-    #[test]
-    fn the_sysctl_copies_twelve_counters() {
-        let _g = setup();
-        let mut len = 0usize;
-        assert!(timeout_sysctl(0, &mut len, 0, 0).is_ok());
-        assert_eq!(len, 12 * 8);
     }
 }
 /* </TESTS> */

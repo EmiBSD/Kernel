@@ -58,17 +58,11 @@
 //! - N4.4: every decision of `kern_event.c` is `kernel::file::event`'s (`sys/kernel/file/event.rs`
 //!   says what changed shape). This module keeps LZ's path, which the filters of 18 files and
 //!   their callers import (their `use` lines unchanged), with 0 `unsafe` (LZ: 70).
-//! - `klist_insert_locked`, `klist_remove_locked` and `knote_locked` are the klist's legacy
-//!   forms (`Klist::insert_legacy`, ...): the caller holds the list's lock as the C knows it
-//!   (the kernel lock, or the legacy lock inside which an `Own` klist takes its mutex).
-//!   `klist_init_mutex` and `klist_init_rwlock` give the klist its own mutex
-//!   (`Klist::init_own`): the lock argument is no longer named, and the calls are safe.
 //! - `kqueueops` is a `struct fileops` of this glue's, each operation the kernel's
 //!   (`kqueue_kqfilter`, `kqueue_close`) or the C's constant answer; `kqueue_stat` fills
 //!   `bsd`'s `struct stat` from the kernel's count.
 
 use hal::user::UserPtr;
-use kernel::file::event::Kqueue as KKqueue;
 
 pub use kernel::file::event::{
     knote_processexec, knote_processexit, knote_processfork, kqpoll_done, kqpoll_exit, kqpoll_init,
@@ -79,12 +73,10 @@ use crate::kern::kern_descrip::BsdFileData;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
-use crate::sys::event::{Filterops, Klist, Knote};
+use crate::sys::event::{Klist, Knote};
 use crate::sys::eventvar::KqRef;
 use crate::sys::file::{File, Fileops};
-use crate::sys::mutex::Mutex;
 use crate::sys::proc::Proc;
-use crate::sys::rwlock::Rwlock;
 use crate::sys::stat::{S_IFIFO, Stat};
 use crate::sys::syscallargs::{SysKeventArgs, SysKqueue1Args};
 use crate::sys::systm::{SysArgs, sysargs};
@@ -101,9 +93,6 @@ pub static KQUEUEOPS: Fileops = Fileops {
     fo_close: kqueue_close,
     fo_seek: None,
 };
-
-/// `dead_filtops`: the filter of a knote whose object is gone (deadfs's `kqfilter`).
-pub static DEAD_FILTOPS: Filterops = KKqueue::<BsdProcGlue>::DEAD_FILTOPS;
 
 /// `kqueue_init`: the knote, kqueue and timer pools.
 pub fn kqueue_init() {
@@ -166,20 +155,6 @@ pub fn seltrue_kqfilter(_dev: Dev, kn: &Knote) -> Result<(), Errno> {
     kernel::file::event::seltrue_kqfilter(kn)
 }
 
-/// `knote(list, hint)`: takes the list's lock, which for a kernel-lock list is the kernel
-/// lock. An `Own` list (`klist_init_mutex`/`klist_init_rwlock`) stands for its owner's lock,
-/// which the C's `knote` takes and its filters read under: its caller takes that lock and
-/// calls [`knote_locked`] instead; `knote` on one stops the kernel.
-pub fn knote(list: &Klist, hint: i64) {
-    if list.kind() == kernel::file::event::KlistKind::Own {
-        panic(format_args!(
-            "knote: klist {:p} is its owner's lock's: take it and call knote_locked",
-            list
-        ));
-    }
-    list.knote(hint);
-}
-
 /// `knote_locked(list, hint)`: the caller holds the list's lock.
 pub fn knote_locked(list: &Klist, hint: i64) {
     list.knote_legacy(hint);
@@ -195,36 +170,15 @@ pub fn klist_insert(klist: &Klist, kn: &Knote) {
     klist.insert(kn);
 }
 
-/// `klist_insert_locked(klist, kn)`: the caller holds the list's lock.
-pub fn klist_insert_locked(klist: &Klist, kn: &Knote) {
-    klist.insert_legacy(kn);
-}
-
 /// `klist_remove(klist, kn)`: unhooks a knote, taking the list's lock.
 pub fn klist_remove(klist: &Klist, kn: &Knote) {
     klist.remove(kn);
-}
-
-/// `klist_remove_locked(klist, kn)`: the caller holds the list's lock.
-pub fn klist_remove_locked(klist: &Klist, kn: &Knote) {
-    klist.remove_legacy(kn);
 }
 
 /// `klist_invalidate(list)`: detach all knotes from klist; the descriptor knotes are
 /// rewired to indicate EOF.
 pub fn klist_invalidate(list: &Klist) {
     list.invalidate();
-}
-
-/// `klist_init_mutex(klist, mtx)`: a klist of an object `mtx` guards; the klist takes its own
-/// mutex inside it (`Klist::init_own`).
-pub fn klist_init_mutex(klist: &Klist, _mtx: &Mutex) {
-    klist.init_own();
-}
-
-/// `klist_init_rwlock(klist, rwl)`: as [`klist_init_mutex`], for an object `rwl` guards.
-pub fn klist_init_rwlock(klist: &Klist, _rwl: &Rwlock) {
-    klist.init_own();
 }
 
 /// `kqueue(2)`.
@@ -269,6 +223,7 @@ const _: () = {
     send_sync::<crate::sys::eventvar::Kqueue>();
     send_sync::<KqRef>();
 };
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -287,7 +242,7 @@ pub(crate) mod tests {
     use crate::sys::event::Kevent;
     use crate::sys::file::FileRef;
     use crate::sys::filedesc::fdplock;
-    use crate::sys::poll::Pollfd;
+    use kernel::file::select::Pollfd;
 
     /// Real memory, the process, file and kqueue pools.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {

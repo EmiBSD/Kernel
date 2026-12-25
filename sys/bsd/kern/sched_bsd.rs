@@ -94,7 +94,7 @@ use crate::machine::cpu::{Cpu, curcpu};
 use crate::sys::clockintr::Clockrequest;
 use crate::sys::param::FSCALE;
 use crate::sys::proc::{Proc, ProcExt};
-use crate::sys::resource::Loadavg;
+use sysdefs::proc::resource::Loadavg;
 
 pub use kernel::sched::{AVERUNNABLE, CCPU, ROUNDROBIN_PERIOD, decay_aftersleep};
 

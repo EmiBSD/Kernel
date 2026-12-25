@@ -319,11 +319,4 @@ impl IcmpPkt {
     }
 }
 
-/// `icmp_init` for `bsd`'s protocol tests (the boot's runs from `domaininit`, through the
-/// kernel's ICMP entry).
-#[cfg(test)]
-pub(crate) fn icmp_init() {
-    kernel::netinet::ip_icmp::icmp_init::<crate::kern::proc_glue::BsdProcGlue>();
-}
-
 /* </CODE> */

@@ -85,20 +85,18 @@ use core::sync::atomic::Ordering;
 use hal::user::UserPtr;
 
 use crate::conf::param::MAXFILES;
-use crate::kern::kern_clock::STATHZ;
-use crate::kern::kern_tc::nanouptime;
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, curcpu, curproc};
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Proc, Tusage};
-use crate::sys::resource::RLIMIT_CPU;
-use crate::sys::resourcevar::{LimitCache, Plimit};
+use crate::sys::proc::Proc;
+use crate::sys::resourcevar::Plimit;
 use crate::sys::syscallargs::{
     SysGetpriorityArgs, SysGetrlimitArgs, SysGetrusageArgs, SysSetpriorityArgs, SysSetrlimitArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::time::{Timespec, timespecsub};
 use crate::sys::types::{Register, Rlim};
+use kernel::time::tc::nanouptime;
 
 pub use kernel::proc::resource::{
     MAXDMAP, MAXSMAP, dogetrusage, donice, dosetrlimit, lim_copy, lim_cur_proc, lim_fork, lim_free,
@@ -123,25 +121,6 @@ pub fn tuagg_add_runtime() {
     // update spc_runtime
     spc.spc_runtime.set(ts);
     p.p_tu.add_runtime(delta);
-}
-
-/// `calctsru`: transform the running time and tick information in a struct tusage into
-/// user, system, and interrupt time usage, at the statistics clock's rate.
-pub fn calctsru(tup: &Tusage) -> (Timespec, Timespec, Timespec) {
-    let (u, s, i) = kernel::proc::resource::calctsru(tup, STATHZ.load(Ordering::Relaxed));
-    (u, s, i)
-}
-
-/// `calcru`: `calctsru` in `timeval`s: (user, system, interrupt), as `struct rusage` keeps
-/// them.
-pub fn calcru(
-    tup: &Tusage,
-) -> (
-    kernel::proc::resource::Timeval,
-    kernel::proc::resource::Timeval,
-    kernel::proc::resource::Timeval,
-) {
-    kernel::proc::resource::calcru(tup, STATHZ.load(Ordering::Relaxed))
 }
 
 /// `sys_getpriority`.
@@ -189,20 +168,4 @@ pub fn lim_startup(limit0: &mut Plimit) {
     *limit0 = kernel::proc::resource::lim_startup(maxfiles, free, crate::sys::param::PAGE_SIZE);
 }
 
-/// `lim_read_enter`: begin read access to the process' resource limits: the calling
-/// thread's copy, refreshed when the process's changed. The access has to be finished by
-/// calling `lim_read_leave()`.
-///
-/// Sections denoted by `lim_read_enter()` and `lim_read_leave()` cannot nest.
-pub fn lim_read_enter() -> &'static LimitCache {
-    let Some(p) = curproc() else {
-        crate::kern::subr_prf::panic(format_args!("kern_resource: no curproc"));
-    };
-
-    // This thread might not observe the latest value of ps_limit if another thread updated
-    // the limits very recently on another CPU. However, the anomaly should disappear quickly,
-    // especially if there is any synchronization activity between the threads (or the CPUs).
-    let _ = p.lim_cur(RLIMIT_CPU);
-    &p.p_limit
-}
 /* </CODE> */

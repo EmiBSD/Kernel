@@ -62,13 +62,6 @@ pub fn softintr_init() {
     hal::cpu::softintr::init();
 }
 
-/// `softintr_dispatch`: runs the handlers pending at `level`, from the soft interrupt stub.
-pub fn softintr_dispatch(level: i32) {
-    if let Ok(level) = usize::try_from(level) {
-        hal::cpu::softintr::dispatch(level);
-    }
-}
-
 /// `softintr_establish`: registers `func(arg)` to run at the soft level that serves `ipl`;
 /// `None` when no memory can be had.
 pub fn softintr_establish(
@@ -94,4 +87,5 @@ pub fn softintr_disestablish(sih: SoftHandle) {
 pub fn softintr_schedule(sih: SoftHandle) {
     sih.schedule();
 }
+
 /* </CODE> */

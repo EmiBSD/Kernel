@@ -576,7 +576,7 @@ only once it stopped itself, and `hal`'s accessor refuses a thread that has not 
 
 ### Gap 4: amd64 (N10; nothing of amd64 is built, decision 44)
 
-Facts, in the C and in this tree's ports (all still in `bsd`, `sys/bsd/arch/amd64/amd64/`;
+Facts, in the C and in this tree's ports (all frozen until N10, `sys/frozen/arch/amd64/amd64/`;
 `sys/hal/arch/amd64/` holds `include/`, `pmap/` and `mod.rs` only): one interrupt table
 serves both rings. Every exception stub goes through `alltraps`, which tests the ring the CPU
 came from (`reference/openbsd-src/sys/arch/amd64/amd64/vector.S:478-479`) and whose user arm

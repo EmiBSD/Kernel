@@ -284,11 +284,6 @@ pub fn sys_setlogin(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resul
     kernel::proc::prot::sys_setlogin(p, UserPtr::new(uap.namebuf.get() as usize))
 }
 
-/// `proc_cansugid`: check if a process is allowed to raise its privileges.
-pub fn proc_cansugid(p: &Proc) -> bool {
-    kernel::proc::prot::proc_cansugid(p)
-}
-
 /// `__set_tcb(2)`.
 #[allow(non_snake_case)] // the C name, verbatim: the syscall table finds it by name
 pub fn sys___set_tcb(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
@@ -330,6 +325,7 @@ pub fn sys_setthrname(curp: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> R
 pub fn dorefreshcreds(_pr: &Process, p: &Proc) {
     kernel::proc::prot::dorefreshcreds::<BsdProcGlue>(p);
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -352,8 +348,8 @@ mod tests {
     use crate::sys::syslimits::NGROUPS_MAX;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
     use crate::sys::types::{Gid, Uid};
-    use crate::sys::ucred::Xucred;
-    use crate::sys::ucred::{CredRef, Ucred};
+    use kernel::proc::cred::{CredRef, Ucred};
+    use sysdefs::fs::mount::Xucred;
 
     /// Real memory and the process pools and hashes.
     fn setup() -> MutexGuard<'static, ()> {

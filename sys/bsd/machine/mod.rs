@@ -21,30 +21,18 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`], [`db_machdep`],
-//! [`fdt`], [`proc`], [`signal`], [`tcb`], `pci_machdep`, `isa_machdep` (`<machine/atomic.h>`'s
-//! virtio barriers went with `bsd`'s virtio core at N7.3d: the kernel's core uses `core`'s fences);
-//! `acpi_machdep` is the machine half of `<dev/acpi/acpivar.h>` (each arch's `acpi_machdep.c`)
-//! for amd64's legacy ACPI files (cfg `machine_x86`, N10; arm64's acpi(4) is the kernel's
-//! since N7.11a, with its own `acpi_machdep`) and `pciide_machdep` that of `<dev/pci/pciidevar.h>` (each arch's `pciide_machdep.c`);
+//! [`fdt`], [`proc`], [`signal`], [`tcb`];
 //! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
 //! [`conf`] is the device switch the machine's `conf.c` fills (`bdevsw[]`, `cdevsw[]`); [`bootinfo`]
-//! is the record the boot glue hands over), all re-exported here. `x86` (cfg `machine_x86`,
-//! amd64 only) is not a contract but the x86 items `dev/acpi/acpidmar.c` and
-//! `dev/acpi/acpicpu_x86.c` use directly, reached by its path. Since N7.5d `pci_machdep` is
-//! amd64's contract only (its frozen `impl PciMachdep`, N10), and since N7.14a so is
-//! `pciide_machdep` (cfg `machine_x86`): on arm64 and the host the bus is the kernel's, and
-//! `bsd`'s PCI edge (`dev/pci/pci_native.rs`, the non-x86 `pci_machdep` until then) is gone;
-//! the machine's two ACPI entries (`pci_lookup_segment`, `pci_mcfg_init`) are arm64's
-//! acpipci(4) in the kernel since N7.11a. N7.14a made `isa_machdep` and `bus`'s legacy
-//! `BusDma` amd64's alone too (cfg `machine_x86`; `dev/isa/` with them): arm64's DMA is the
-//! kernel's own tag since N7.11c and neither machine but amd64 has an ISA bus.
-//! The selected
-//! architecture is re-exported as [`Machine`]; the block at the
-//! bottom proves at compile time that it implements every trait. Adding a trait method therefore
-//! means implementing it for amd64, arm64 and the host test double in the same commit.
+//! is the record the boot glue hands over), all re-exported here. amd64's own contracts
+//! (`pci_machdep`, `isa_machdep`, `acpi_machdep`, `pciide_machdep` and `x86`) are frozen until
+//! N10 in `sys/frozen/machine/`, in no crate (N9.0.4): arm64's PCI, ACPI and DMA are the
+//! kernel's, and it has no ISA bus.
+//!
+//! The selected architecture is re-exported as [`Machine`]; the block at the bottom proves at
+//! compile time that it implements every trait. Adding a trait method therefore means
+//! implementing it for arm64 and the host test double in the same commit.
 
-#[cfg(machine_x86)]
-pub mod acpi_machdep;
 pub mod autoconf;
 pub mod bootinfo;
 pub mod bus;
@@ -56,22 +44,11 @@ pub mod db_machdep;
 pub use hal::machine::{exec, param, vmparam};
 pub mod fdt;
 pub mod intr;
-#[cfg(machine_x86)]
-pub mod isa_machdep;
-pub mod mpconfig;
-#[cfg(machine_x86)]
-pub mod pci_machdep;
-#[cfg(machine_x86)]
-pub mod pciide_machdep;
 pub mod pmap;
 pub mod proc;
 pub mod signal;
 pub mod tcb;
-#[cfg(machine_x86)]
-pub mod x86;
 
-#[cfg(machine_x86)]
-pub use acpi_machdep::*;
 pub use autoconf::*;
 pub use bootinfo::*;
 pub use bus::*;
@@ -85,13 +62,6 @@ pub use hal::machine::exec::*;
 pub use hal::machine::param::*;
 pub use hal::machine::vmparam::*;
 pub use intr::*;
-#[cfg(machine_x86)]
-pub use isa_machdep::*;
-pub use mpconfig::*;
-#[cfg(machine_x86)]
-pub use pci_machdep::*;
-#[cfg(machine_x86)]
-pub use pciide_machdep::*;
 pub use pmap::*;
 pub use proc::*;
 pub use signal::*;
@@ -116,7 +86,6 @@ const _: () = {
             + Pmap
             + Intr
             + Fdt
-            + MpConfig
             + MachineProc
             + UserCopy
             + MachineExec
@@ -125,13 +94,6 @@ const _: () = {
     >() {
     }
     assert_impl::<Machine>();
-};
-
-// amd64's PCI, ACPI, ISA and legacy `bus_dma` contracts (N10); arm64's are the kernel's.
-#[cfg(machine_x86)]
-const _: () = {
-    const fn assert_pci<M: PciMachdep + PciideMachdep + AcpiMachdep + BusDma + IsaMachdep>() {}
-    assert_pci::<Machine>();
 };
 
 // `hal`'s copy of the machine's page geometry and address-space bounds

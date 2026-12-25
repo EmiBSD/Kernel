@@ -23,7 +23,9 @@ always before an `N` milestone is marked met. LZ is read, never written.
    The paths (the user's layout of 2026-11-26): LZ's `sys/` is flat, this tree keeps LZ's
    files in `sys/bsd/` (LZ's `sys/<x>`) and the loaders in `sys/boot/` (LZ's
    `sys/lib/libsa/`, `sys/stand/{efi,boot}/`, `sys/arch/<arch>/stand/<dir>/` are
-   `sys/boot/libsa/`, `efi/`, `boot/`, `<arch>/<dir>/`). A plain `git format-patch | git am`
+   `sys/boot/libsa/`, `efi/`, `boot/`, `<arch>/<dir>/`), and amd64's files and ntfs in
+   `sys/frozen/` (LZ's `sys/<x>` again, in no crate until N10; N9.0.4: a commit that touches
+   only those applies there without compiling, or is `deferred-to-N10`). A plain `git format-patch | git am`
    or `git cherry-pick` would write LZ's paths; `cargo xtask lz patch <hash>` prints the
    commit's patch with every file header in the native layout (the message and the hunks
    LZ's), so `cargo xtask lz patch <hash> | git am -3` applies it where the files are, one
@@ -35,7 +37,7 @@ always before an `N` milestone is marked met. LZ is read, never written.
    top of `sys/`). `modules` names native modules by LZ's path (`sys/kern/x.rs`) or by their
    own (`sys/bsd/kern/x.rs`): both read the same (`lz_flat`, `lineage.md`).
    A file new in LZ becomes a new `inherited` module of `lineage.toml` in the same commit,
-   under its native path (`sys/bsd/...` or `sys/boot/...`).
+   under its native path (`sys/bsd/...`, `sys/boot/...` or `sys/frozen/...`).
    `modules` names every native module the commit touches, the new ones included: `lz check`
    compares each with the newest applied commit naming it, not with the pin, until the pin
    catches up.
