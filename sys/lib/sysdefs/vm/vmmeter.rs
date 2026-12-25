@@ -64,7 +64,8 @@
 //! ## Redesign
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
-//! - N9.0.7: `Forkstat` is `#[repr(C)]` (the check asks it); its counters lie where they did.
+//! - N9.0.7: `Forkstat` is `#[repr(C)]`: `repr(Rust)` promised no order, and the check holds
+//!   each counter to the C member's offset.
 
 use core::sync::atomic::{AtomicU32, AtomicU64};
 
