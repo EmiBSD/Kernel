@@ -191,8 +191,7 @@
 //! - `rtalloc` and `rtalloc_mpath` take the net lock's proof (`NetHeld`, R17 of N6.3b1) where
 //!   the C's `rt_match` asserts nothing without `RT_RESOLVE` (only `rt_clone`'s `rtrequest`
 //!   does): every caller at the pin holds the net lock, shared or exclusive (the protocols'
-//!   input and output, the sockets' requests, the timers), and `bsd`'s adapters
-//!   (`sys/net/route.rs`) `panic(9)` for one that does not, where the C would go on.
+//!   input and output, the sockets' requests, the timers).
 //!
 //! ## Redesign
 //! - `struct rtentry` is an item of the pool `"rtentry"` handled through
@@ -444,8 +443,8 @@ impl RtKmetrics {
 /// `struct rtentry`: a route, an item of the pool `"rtentry"` (the module's redesign: the
 /// count of its handles is `rt_refcnt`).
 pub struct Rtentry {
-    /// Where the item's pool recorded it (`PoolArc::from_ref`, `count_of`: `bsd`'s adapter and
-    /// the routing socket's count).
+    /// Where the item's pool recorded it (`PoolArc::count_of`: [`rt_refcnt`], the
+    /// routing socket's count).
     home: PoolHome<Rtentry>,
     /// The retirement link of the chain words' references (`an_value`, `rt_next`).
     link: SmrArcLink,
@@ -4063,7 +4062,8 @@ pub(crate) mod tests {
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn rt_resolve_matches_the_c_header() {
         let defs = crate::reftest::defines("sys/net/route.h");
-        crate::reftest::assert_defines!(defs; RT_RESOLVE);
+        let ours = crate::reftest::assert_defines!(defs; RT_RESOLVE);
+        crate::reftest::assert_complete(&defs, "RT_", &ours);
     }
 }
 /* </TESTS> */
