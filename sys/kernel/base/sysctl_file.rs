@@ -128,6 +128,7 @@ use sysdefs::proc::sysctl::{
 use super::sysctl::SysctlReq;
 use crate::assert::kpanic;
 use crate::file::descrip::{Filedesc, fd_getfile, fd_iterfile, fdplock};
+use crate::file::event::KqRef;
 use crate::file::{DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, File, FileGlue, FileRef};
 use crate::fs::vnode::{Vattr, Vnode, makeimode};
 use crate::fs::vops::{Cred, vop_getattr};
@@ -318,7 +319,7 @@ impl<G: ProcGlue> FileWalk<'_, G> {
                 continue;
             }
             // The internet sockets came from the tables.
-            if ty == DTYPE_SOCKET && socket_of::<G>(fp).is_some_and(|so| so.is_inet()) {
+            if ty == DTYPE_SOCKET && socket_of::<G>(fp).is_some_and(Socket::is_inet) {
                 continue;
             }
             klock::kernel_lock();
@@ -521,7 +522,7 @@ fn data_addr<G: ProcGlue>(fp: &File<G::FileGlue>) -> usize {
     } else if let Some(end) = G::FileGlue::pipe_of(d) {
         end.pair().kinfo(end.dir()).addr
     } else {
-        G::FileGlue::kqueue_of(d).map_or(0, |kq| kq.addr())
+        G::FileGlue::kqueue_of(d).map_or(0, KqRef::addr)
     }
 }
 
