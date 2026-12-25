@@ -903,3 +903,5 @@ metadata:
 - (N9.0.5) `git diff --name-only HEAD | xargs git add` fails WHOLE when one listed path is already staged as deleted, and a commit after it takes only what was staged before: chain with `&&` and read `git show --stat` before the next step.
 - (N9.0.5) A big deletion splits well by tree objects: `git write-tree` over a temporary index saves the end state, `git restore --source=<tree> --staged --worktree -- sys/bsd` goes back to an intermediate one and then to the end.
 - (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.
+- (N9.7) `use super::*` in a test module hides an import that only the tests use: removing it as unused from the module breaks the tests, not the build; put it in the test module.
+- (N9.7) While another cargo compiles in the worktree, `target/debug/xtask lz check` (the binary itself) runs at once; `just check-lineage` waits for the target's lock.

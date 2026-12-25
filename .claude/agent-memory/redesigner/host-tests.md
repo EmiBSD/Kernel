@@ -809,3 +809,4 @@ metadata:
 - A mutant "killed" while the unmutated run of the same test is red proves nothing: gate the round on the clean run, and read each kill's panic message for the case it names. (N9.0.3)
 - `testinet::iface(name, addr)` makes an IPv4 address ours: bind(2) to one that no interface has is EADDRNOTAVAIL before any port rule is asked. (N9.0.3)
 - (N9.0.5) Before a test file dies, diff the `#[test]` names of the two trees (`git ls-tree` and a regex) instead of trusting the list you meant to delete; reference tests (`#[ignore]`) are the ones that lose their twin silently (socket.h, mld6.h, nd6.h's timing constants).
+- (N9.7) `offset_of!` pins of a default-representation struct: a new field may land after the pinned one, so run the test before changing its number; the feature sets differ (`nfsserver`), so run both.

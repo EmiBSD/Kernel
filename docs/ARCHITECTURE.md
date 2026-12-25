@@ -1641,7 +1641,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (`init: pipes ok` in `smoke`).
 - The console as a file (M7b, stand-in): in OpenBSD `init(8)` opens `/dev/console`, a
   vnode of the console's character device whose tty does the I/O. Without a root file
-  system to hold that node, `start_init` installs `sys/dev/consfile.rs` instead: one `struct
+  system to hold that node, `start_init` installs `sys/kernel/dev/consfile.rs` instead: one `struct
   file` of type `DTYPE_CONSFILE` (127, outside OpenBSD's range), put at descriptors 0, 1 and
   2 of process 1 by `falloc`/`fdinsert`/`fdalloc`. Since M8 its `fileops` are what
   `vn_read`/`vn_write`/`vn_ioctl`/`vn_close` would do for the console's vnode: `cnopen` when

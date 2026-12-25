@@ -218,6 +218,13 @@ pub enum FileData<P: ProcGlue> {
     None,
 }
 
+/// A file with no object.
+impl<P: ProcGlue> Default for FileData<P> {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
 /// `f_ops` and `f_data` of a file of `P`'s processes.
 type OpsAndData<P> = (&'static dyn FileOps<<P as ProcGlue>::FileGlue>, FileData<P>);
 
