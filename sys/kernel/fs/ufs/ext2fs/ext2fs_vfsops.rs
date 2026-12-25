@@ -106,6 +106,9 @@
 //!   keeps `E2FS_ERRORS` in its super block, whatever writes that later, and `mount -u` makes it
 //!   read-write again only with `MNT_FORCE`, as ffs's `fs_clean` has it, after a `mount -ur`
 //!   too: until a reload reads a super block that fsck(8) has mended (`um_damaged`).
+//! - [`ext2fs_sync`] of a read-only file system panics only when its super block was changed, as
+//!   ffs_sync: the C does always, and a suspend syncs every mount (docs/OPENBSD_BUGS.md, row
+//!   1283).
 //! - It refuses, in the same way, a super block of no group, or whose group descriptors do not
 //!   fit in its first group, where they lie (docs/OPENBSD_BUGS.md, row 1046): the C allocates
 //!   them by the number of groups the super block gives, so that a crafted image panics
@@ -1007,8 +1010,9 @@ pub fn ext2fs_sync<G: ProcGlue>(
     let ump = vfstoufs(mp);
     let fs = ump.um_e2fs();
     let mut allerror = Ok(());
-    if fs.e2fs_ronly.get() != 0 {
-        // XXX
+    // As ffs's: the C's is of every read-only one, which a suspend syncs too
+    // (docs/OPENBSD_BUGS.md, row 1283).
+    if fs.e2fs_fmod.get() != 0 && fs.e2fs_ronly.get() != 0 {
         printf(format_args!("fs = {}\n", fs.fsmnt()));
         kpanic(format_args!("update: rofs mod"));
     }
@@ -2369,6 +2373,18 @@ mod tests {
                 crafted::sweep(kind, flags, &[], &d, &edits);
             }
         }
+    }
+
+    #[test]
+    fn a_suspend_syncs_a_read_only_one_too() {
+        // docs/OPENBSD_BUGS.md, 1283.
+        crafted::stall_read_only(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
+    }
+
+    #[test]
+    fn a_symbolic_link_takes_no_size() {
+        // docs/OPENBSD_BUGS.md, 1282.
+        crafted::size_a_link(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
     }
 
     /// A disk whose map says that the block 1 of `/old` is free.

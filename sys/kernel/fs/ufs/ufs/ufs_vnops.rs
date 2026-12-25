@@ -71,6 +71,8 @@
 //! - The times of what was changed before a file system was found damaged are still set, a
 //!   read's no more (`Mount::is_damaged`; docs/OPENBSD_BUGS.md, row 1070). A name or a
 //!   directory does not go from an inode that has no link to lose (`ufs_has_links`).
+//! - A size asked of a symbolic link is `EINVAL` ([`ufs_setattr`]): only an NFS client asks it,
+//!   and the C truncates the link, or panics (docs/OPENBSD_BUGS.md, row 1282).
 //! - Credentials that the C dereferences (`cred->cr_uid`) go through [`ucred`], which panics
 //!   on `NOCRED`/`FSCRED`, where the C would follow a bad pointer.
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_rmdir` is under feature `ufs_dirhash`.
@@ -655,6 +657,8 @@ fn ufs_setattr_at<G: ProcGlue>(
         match vp.vtype() {
             VDIR => return Err(Errno::EISDIR),
             VLNK | VREG if rdonly(vp) => return Err(Errno::EROFS),
+            // Not in the C (docs/OPENBSD_BUGS.md, row 1282).
+            VLNK => return Err(Errno::EINVAL),
             _ => {}
         }
         ip.vtbl().truncate(&ip, vap.va_size as i64, 0, cred)?;

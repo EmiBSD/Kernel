@@ -2569,6 +2569,21 @@ mod tests {
     }
 
     #[test]
+    fn a_suspend_syncs_a_read_only_one_too() {
+        for &params in FORMATS {
+            crafted::stall_read_only(KIND, full(params));
+        }
+    }
+
+    #[test]
+    fn a_symbolic_link_takes_no_size() {
+        // docs/OPENBSD_BUGS.md, 1282.
+        for &params in FORMATS {
+            crafted::size_a_link(KIND, full(params));
+        }
+    }
+
+    #[test]
     fn no_directory_is_mended_on_a_damaged_one() {
         // docs/OPENBSD_BUGS.md, 1070.
         for &params in FORMATS {

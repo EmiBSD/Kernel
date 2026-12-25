@@ -94,6 +94,8 @@
 //!   directory"), found before anything is changed, and one moved whose second entry is not `..`
 //!   ("mangled dir"), whose rename is done to the end all the same. A name or a directory does
 //!   not go from an inode that has no link to lose (`ufs_has_links`).
+//! - A size asked of a symbolic link is `EINVAL`, as `ufs_setattr`'s (docs/OPENBSD_BUGS.md, row
+//!   1282).
 //! - `rmdir("d/..")` is `ENOTEMPTY` by its name, as `ufs_rmdir`'s.
 //! - `ext2fs_setattr` keeps the C's precedence in the flags it sets: `SF_APPEND` sets
 //!   `EXT2_APPEND` only, otherwise `SF_IMMUTABLE` sets `EXT2_IMMUTABLE`.
@@ -431,6 +433,8 @@ fn ext2fs_setattr_at<G: ProcGlue>(
         match vp.vtype() {
             VDIR => return Err(Errno::EISDIR),
             VLNK | VREG if rdonly(vp) => return Err(Errno::EROFS),
+            // Not in the C (docs/OPENBSD_BUGS.md, row 1282).
+            VLNK => return Err(Errno::EINVAL),
             _ => {}
         }
         ext2fs_truncate(&ip, vap.va_size as Off, 0, cred)?;
