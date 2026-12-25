@@ -1043,7 +1043,7 @@ impl CdSoftc {
 
 /// cd(4): `cd_ca` with `cd_cd`, typed by its bus and its softc; generic over the process glue
 /// its disk's label code, physio and the device vnodes still name (scaffolding,
-/// docs/SCAFFOLDING.md). `bsd`'s glue names `Typed<CdDriver<BsdProcGlue>>` (N7.4f).
+/// docs/SCAFFOLDING.md). The machine's tables name its `Typed` (`kernel::dev::arm64::ioconf`).
 pub struct CdDriver<G: ProcGlue>(PhantomData<fn() -> G>);
 
 /// cd(4)'s two rows of the device switch, `cdev_disk_init(NCD,cd)` and
@@ -3903,6 +3903,13 @@ mod tests {
         p.port[RIGHT_PORT].volume = 0x7f;
         assert_eq!(page[8], 1);
         assert_eq!(page[11], 0x7f);
+    }
+
+    /// cd(4) is no swap device: no size, no dump.
+    #[test]
+    fn a_cd_has_no_size_and_does_not_dump() {
+        assert_eq!(cdsize(0), -1);
+        assert_eq!(cddump(0, 0, 0, 0), Err(Errno::ENXIO));
     }
 }
 /* </TESTS> */

@@ -265,8 +265,8 @@
 //!   input's lock: the C's pointer, kept by its drivers across `wsmouse_configure`, would
 //!   be a guard of that lock held into the configuration and the driver's own code.
 //! - N7.14b (U92, U493): `wsmouse_ca` is a [`Driver`] on the `wsmousedev` attribute's bus,
-//!   [`WsMouseDev`], whose arguments are [`WsMouseArgs`]; its `Typed` static is the glue's
-//!   (`bsd`'s shim), which both `wsmouse` rows name. The softc's own `M_NOWAIT` blocks are made
+//!   [`WsMouseDev`], whose arguments are [`WsMouseArgs`]; its `Typed` static is the machine's
+//!   (`kernel::dev::arm64::ioconf`), which both `wsmouse` rows name. The softc's own `M_NOWAIT` blocks are made
 //!   in `softc()`, which panics with `config_make_softc`'s text when one fails, then `Typed`'s
 //!   block, as the hand-written `make_softc` did.
 
@@ -3449,7 +3449,7 @@ pub(crate) mod tests {
         let dev = Device::new(&id, 0, THIS.make_softc(&id));
         {
             let mut w = crate::dev::autoconf::TREE.lock();
-            let _ = WSMOUSE_UNITS.grow(&mut w, 30);
+            WSMOUSE_UNITS.grow(&mut w, 30);
             let _none = WSMOUSE_UNITS.set(&mut w, 30, Some(dev.clone()));
         }
         let args = WsMouseArgs { ops: unit30_ops };
@@ -3519,7 +3519,7 @@ pub(crate) mod tests {
     /// `wsmousedevprint` leaves a parent's unconfigured child unconfigured, named or not.
     #[test]
     fn devprint_answers_unconf() {
-        let aux = Aux::Legacy(0);
+        let aux = Aux::Typed(&());
         assert_eq!(wsmousedevprint(&aux, Some(b"ums0\0")), UNCONF);
         assert_eq!(wsmousedevprint(&aux, None), UNCONF);
     }

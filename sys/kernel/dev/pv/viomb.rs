@@ -143,8 +143,7 @@
 //!   syncs, where the C's coherent tag issues one barrier each: at most 1 KB of the array a
 //!   request, nothing measurable at a megabyte a request.
 //! - `viomb_ca`/`viomb_cd` -> [`VIOMB`], a [`DriverOps`] whose probe reads the transport's
-//!   [`VirtioArgs`] back from [`Aux::Typed`]; `cfdata[]`'s row 70 names it (`Cfdata::native`)
-//!   with a stub `Cfdriver` of the name (`bsd`'s `conf/ioconf.rs`).
+//!   [`VirtioArgs`] back from [`Aux::Typed`]; `cfdata[]`'s row 70 names it.
 //! - `viomb_inflate_intr` and `viomb_deflate_intr` are [`ViombCore`]'s `VirtioChild::vq_intr`
 //!   of queue 0 and 1 (with `virtio_check_vq`'s test of the queue first),
 //!   `viomb_config_change` its `VirtioChild::config_change`, `viomb_worker` a shared task
@@ -580,7 +579,7 @@ static VIOMB_UNITS: UnitTable = UnitTable::new();
 /// `viomb_ca` with `viomb_cd`'s constants.
 pub struct ViombDriver;
 
-/// The driver `cfdata[]`'s `viomb* at virtio?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `viomb* at virtio?` row names.
 pub static VIOMB: Typed<ViombDriver> = Typed::NEW;
 
 impl VirtioChild for ViombCore {
@@ -1044,7 +1043,6 @@ mod tests {
         assert_eq!(VIOMB.probe(None, &m, &Aux::Typed(&va)), 1);
         va.devid = 4;
         assert_eq!(VIOMB.probe(None, &m, &Aux::Typed(&va)), 0);
-        assert_eq!(VIOMB.probe(None, &m, &Aux::Legacy(0x1000)), 0);
         assert_eq!(VIOMB.probe(None, &m, &Aux::Typed(&5i32)), 0);
         assert_eq!(VIOMB.name(), b"viomb");
         assert_eq!(VIOMB.mode(), 0);

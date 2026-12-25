@@ -128,13 +128,15 @@
 //!   at `pmap_init` by `pluartcn_remap`, which the C does not have) -> one `OnceStatic` of the
 //!   mapping, made by the kernel map's token from `pmap_bootstrap` on
 //!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`): never remapped.
-//!   The KLUDGE (`cdevsw[maj] = pluartdev`) is the lookup's serial slot, set by `bsd`'s
-//!   `consinit` half (`sys/bsd/dev/cfdrivers.rs`, N9) to [`PluartRow`]; the receive interrupt's way into ddb goes through
+//!   The KLUDGE (`cdevsw[maj] = pluartdev`) is the switch's serial slot
+//!   (`kernel::dev::conf::SerialSlot`), given [`PluartRow`] by the console half
+//!   (`kernel::dev::fdt::pluart_fdt::pluart_init_cons`); the receive interrupt's way into ddb goes through
 //!   `kernel::ddb::trap::console_break`.
 //! - N7.9b1: `struct consdev pluartcons` is [`PLUARTCONS`], the kernel console table's
 //!   [`ConsDev`] over [`pluartcngetc`], [`pluartcnputc`] and [`pluartcnpollc`]
 //!   (`kernel::dev::cons`); the attach writes `cn_tab->cn_dev` itself, its row found by
-//!   its type ([`chr_major_of`], N8.8b) (N7.3c's `hal::cons::attached_unit` is gone).
+//!   the slot's type ([`chr_major_of`]): a port is the console only once its console half
+//!   took the slot (N7.3c's `hal::cons::attached_unit` is gone).
 //! - N8.8b: `pluartdev` (`cdev_tty_init(3, pluart)`) is [`PluartRow`], a row of the kernel's
 //!   roles (`kernel::dev::conf::CharDevice`); its `d_tty` answers a counted handle.
 //! - The receive interrupt's ring step is a function of its own ([`Pluart::rx_push`]) and the
@@ -163,7 +165,7 @@ use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
 use crate::ddb::trap::console_break;
 use crate::dev::arm64::intr::IntrHandle;
-use crate::dev::conf::{CharDevice, DevKind};
+use crate::dev::conf::{CharDevice, DevKind, SerialSlot};
 use crate::dev::cons::{ConsDev, ConsReg};
 use crate::dev::device::{M_DEVBUF, UnitTable};
 use crate::file::event::Knote;
@@ -624,12 +626,12 @@ impl<G: ProcGlue> Pluart<G> {
         };
 
         if console {
-            // Locate the major number (the device switch's row that is ours, its
-            // `nchrdev` when none is, as the C's loop leaves it).
+            // Locate the major number (the device switch's slot our console half took, its
+            // `nchrdev` when it has none, as the C's loop leaves it).
             if let Some(cn) = crate::dev::cons::cn_tab()
                 && let Some(sw) = try_devsw::<G>()
             {
-                let maj = chr_major_of::<G, PluartRow<G>>().unwrap_or_else(|| sw.nchrdev());
+                let maj = chr_major_of::<G, SerialSlot<G>>().unwrap_or_else(|| sw.nchrdev());
                 cn.cn_dev.set(makedev(maj, self.unit as u32));
             }
             printf(format_args!("{}: console\n", self.xname()));
@@ -1258,7 +1260,7 @@ pub fn pluart_sc<G: ProcGlue>(dev: Dev) -> Option<&'static Pluart<G>> {
 /// mapped (`ENOMEM` when it cannot be: the device window full, or `EBUSY` for a second
 /// console), its FIFO disabled, the rate and `c_cflag` recorded. Making [`PLUARTCONS`] the
 /// console (`cn_tab`, its device number) and com's switch row (the KLUDGE) are the caller's
-/// (`bsd`'s `pluart_init_cons`), as the switch stays there.
+/// (`kernel::dev::fdt::pluart_fdt::pluart_init_cons`).
 pub fn pluartcnattach(node: i32, pa: Paddr, rate: i32, cflag: Tcflag) -> Result<(), Errno> {
     if CONS.get().is_some() {
         return Err(Errno::EBUSY);
@@ -1318,7 +1320,7 @@ pub fn pluartcnpollc(_on: bool) {}
 /// (`pluartcnprobe` and `pluartcninit` are the C's empty ones, the trait's defaults).
 pub struct PluartCons;
 
-/// `pluartcons`: the console device `bsd`'s `pluart_init_cons` registers and selects.
+/// `pluartcons`: the console device `pluart_init_cons` registers and selects.
 pub static PLUARTCONS: PluartCons = PluartCons;
 
 /// `pluartcons`'s entry in the console table.
@@ -1800,14 +1802,16 @@ mod tests {
     }
 
     /// pluart(4)'s row of the switch: the tty it answers is the port's, counted; no tty, no
-    /// filter (`ENXIO`); the console port's attach finds the row's major by its type.
+    /// filter (`ENXIO`); the console port's attach finds the major of the slot the row took.
     #[test]
     fn the_row_answers_a_counted_tty_and_the_console_finds_its_major() {
         let _g = memory();
         let _c = crate::dev::cons::cons_test_lock();
         let p = setup(4206);
         static ROW8: PluartRow<Kg> = PluartRow::NEW;
-        crate::fs::spec::RowSwitch::<Kg>::register(&[(8, &ROW8)]);
+        static SLOT: SerialSlot<Kg> = SerialSlot::new(&crate::dev::conf::NotDef);
+        assert!(SLOT.take(&ROW8));
+        crate::fs::spec::DevSwitch::<Kg>::register_rows(&[(8, &SLOT)]);
         let row: &dyn CharDevice<Kg> = &ROW8;
         assert_eq!(row.kind(), DevKind::Tty);
 

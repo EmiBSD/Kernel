@@ -77,8 +77,7 @@
 //!
 //! ## Redesign
 //! - `efi_ca`/`efi_cd` -> [`EFI`], a [`DriverOps`] (decision 46) whose probe reads mainbus's
-//!   [`FdtArgs`] back (`fa_name == "efi"`); `cfdata[]`'s row 8 names it (`Cfdata::native`) with
-//!   a stub `Cfdriver` (`bsd`'s `conf/ioconf.rs`).
+//!   [`FdtArgs`] back (`fa_name == "efi"`); `cfdata[]`'s row 8 names it.
 //! - `struct efi_softc` (LZ: `#[repr(C)]` with `Cell`s of raw pointers, `sc_pm`, `sc_rs`,
 //!   `sc_esrt`, `sc_psw` and a `malloc`ed chip handle) -> the device's empty softc
 //!   ([`EfiDev`]) and `hal::cpu::efi::EfiRuntime`, which owns the pmap, the table's address and
@@ -131,7 +130,7 @@ pub struct EfiDev;
 /// `efi_ca` with `efi_cd`'s constants.
 pub struct EfiDriver;
 
-/// The driver `cfdata[]`'s `efi0 at mainbus?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `efi0 at mainbus?` row names.
 pub static EFI: Typed<EfiDriver> = Typed::NEW;
 
 /// `efi_cd`'s `cd_devs`.

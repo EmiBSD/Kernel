@@ -91,8 +91,8 @@ use crate::assert::kpanic;
 use crate::base::prf::{printf, snprintf};
 use crate::dev::autoconf::{config_defer, config_found};
 use crate::dev::device::{
-    Aux, CD_SKIPHIBERNATE, DV_DULL, Deferred, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match,
-    Typed, UnitTable,
+    Aux, CD_SKIPHIBERNATE, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed,
+    UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
@@ -283,20 +283,14 @@ pub fn ohci_pci_attach(dev: &DevRef, psc: &OhciPci, pa: &PciArgs) {
         bus.dying.set(1);
     }
 
-    config_defer(
-        dev,
-        Deferred {
-            func: ohci_pci_attach_deferred,
-            arg: None,
-        },
-    );
+    config_defer(dev, ohci_pci_attach_deferred);
 
     drop(s);
 }
 
 /// `ohci_pci_attach_deferred`: the controller initialised and usb(4) attached, once the
 /// bus's other children are.
-fn ohci_pci_attach_deferred(dev: &DevRef, _arg: Option<&AnyArc>) {
+fn ohci_pci_attach_deferred(dev: &DevRef) {
     let Some(psc) = dev.softc().downcast_ref::<OhciPci>() else {
         return;
     };

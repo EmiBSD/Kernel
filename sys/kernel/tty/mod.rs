@@ -231,7 +231,7 @@
 //! - A section lets the state's lock go around `wakeup` too ([`Sect::out`]), so no CPU waits
 //!   for `SCHED_LOCK` while holding a tty's state.
 //! - `d_stop` (`cdevsw[major(t_dev)].d_stop`) is the `stop` of the tty's row in the kernel's
-//!   device switch (`kernel::fs::spec::Devsw`; N8.8b, a bridge of its own until then); `/dev/console`'s write and `cn_dev`
+//!   device switch (`kernel::fs::spec::DevSwitch`; N8.8b, a bridge of its own until then); `/dev/console`'s write and `cn_dev`
 //!   are the kernel's console table's (`kernel::dev::cons`, N7.9b1); `enqueue_randomness`
 //!   through hal's `Random` bridge.
 //! - The `t_sc` member (`net/if_sl.c`'s softc, no user) is gone, with SLIP.
@@ -4480,7 +4480,7 @@ pub(crate) mod tests {
     use crate::dev::conf::CharDevice;
     use crate::file::event::tests::{Kg, T, new_kqueue, setup, thread_of};
     use crate::file::event::{test_knote, test_knote_drop};
-    use crate::fs::spec::RowSwitch;
+    use crate::fs::spec::DevSwitch;
     use crate::proc::{Pgrp, enternewpgrp, enterthispgrp, pgrp_alloc, session_alloc};
     use crate::testutil;
     use sysdefs::dev::termios::{
@@ -4560,7 +4560,7 @@ pub(crate) mod tests {
         let d: &'static StopRow = Box::leak(Box::new(StopRow {
             stops: Mutex::new(Vec::new()),
         }));
-        RowSwitch::register(&[(TTY_MAJOR, d)]);
+        DevSwitch::register_rows(&[(TTY_MAJOR, d)]);
         (p, d)
     }
 

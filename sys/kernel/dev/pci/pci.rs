@@ -2006,7 +2006,7 @@ mod tests {
         pba.bus = 3;
         pba.busname = b"cardbus";
         assert_eq!(pcimatch(&m, &pba), 0);
-        assert_eq!(PCI.probe(None, &m, &Aux::Legacy(0)), 0);
+        assert_eq!(PCI.probe(None, &m, &Aux::Typed(&())), 0);
     }
 
     /// A PCI driver of the tests: takes the functions of `vendor`.

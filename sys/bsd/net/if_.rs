@@ -297,7 +297,7 @@ pub(crate) mod tests {
         kernel::net::pf::tag::pf_tag_test_reset();
         // Nor enc(4) interfaces or bpf(4) taps of interfaces that are gone.
         kernel::net::if_enc::enc_test_reset();
-        crate::net::bpf::bpf_test_reset();
+        kernel::net::bpf::bpf_test_reset();
         // Nor IGMP's router records (N6.4a): a later test that detaches the same index would
         // free an earlier test's record (`rti_delete`) into this test's memory. (The address
         // and membership records are counted handles since N6.5e: no free list to forget.)
@@ -338,13 +338,13 @@ pub(crate) mod tests {
         // The kernel's tables and labels of an earlier test live in the memory just reset.
         kernel::net::rtable::rtable_test_reset();
         kernel::net::route::rtlabel_test_reset();
-        crate::net::rtable::rtable_init();
+        kernel::net::rtable::rtable_init(&kernel::net::domain::DOMAINS);
         kernel::net::route::route_init();
         crate::kern::testmem::procinit();
         let p = crate::kern::testmem::test_proc(1, kernel::proc::cred::crget());
         Machine::set_curproc(Machine::curcpu(), Some(p));
         crate::kern::uipc_socket::soinit();
-        crate::kern::uipc_domain::net_tables_for_tests();
+        kernel::net::domain::kern_domains_set();
         kernel::netinet::in_pcb::in_init::<BsdProcGlue>();
         (g, t, p)
     }

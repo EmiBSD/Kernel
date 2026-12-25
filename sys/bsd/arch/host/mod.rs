@@ -38,7 +38,6 @@
 //! `PciChipset`; N7.5d) and no PCI segment.
 
 use core::cell::Cell;
-use core::ffi::c_void;
 use std::eprintln;
 use std::io::Write;
 
@@ -53,7 +52,6 @@ use crate::machine::{
 };
 use hal::boot::LoaderArgs;
 
-use crate::sys::device::{Cfdata, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::proc::Proc;
@@ -539,172 +537,9 @@ impl Intr for Machine {
     fn splassert_check(_wantipl: i32, _func: &str) {}
 }
 
-/// The host's `ioconf`: empty until a test installs one with `Machine::set_ioconf`.
-static HOST_IOCONF: crate::sys::staticcell::StaticCell<(&'static [Cfdata], &'static [i16])> =
-    crate::sys::staticcell::StaticCell::new((&[], &[]));
-
-/// The host's `mainbus_cd`, for tests that attach a root named "mainbus".
-static HOST_MAINBUS_CD: Cfdriver = Cfdriver::new(b"mainbus", DV_DULL, 0);
-
-/// The host's autoconfiguration tables are whatever the test installed; `device_register`
-/// does nothing, as on amd64 and arm64.
 impl Autoconf for Machine {
-    fn cfdata() -> &'static [Cfdata] {
-        // SAFETY: written only by `set_ioconf`, under the test's lock.
-        unsafe { HOST_IOCONF.read().0 }
-    }
-
-    fn cfroots() -> &'static [i16] {
-        // SAFETY: as above.
-        unsafe { HOST_IOCONF.read().1 }
-    }
-
-    /// No `ioconf.c` tables to edit on the host: the tests make their own.
-    unsafe fn ioconf_mut() -> crate::machine::autoconf::IoconfTables<'static> {
-        crate::machine::autoconf::IoconfTables {
-            cfdata: &mut [],
-            cfroots: &mut [],
-            pdevinit: &mut [],
-            pdevnames: &[],
-            locnames: &[],
-            locnamp: &[],
-        }
-    }
-
-    fn mainbus_cd() -> &'static Cfdriver {
-        &HOST_MAINBUS_CD
-    }
-
-    fn device_register(_dev: &Device, _aux: *mut c_void) {}
-
-    fn pdevinit() -> &'static [crate::sys::device::Pdevinit] {
-        &[]
-    }
-
     fn diskconf() {
         // No boot device and no root on the host: the tests mount what they make.
-    }
-
-    fn nam2blk() -> &'static [crate::sys::device::Nam2blk] {
-        // No disk driver names a block major on the host, so `disk_attach` queues no label
-        // read on `systq` in the tests.
-        &[]
-    }
-}
-
-#[cfg(test)]
-impl Machine {
-    /// Installs a test's `cfdata[]` and `cfroots[]`.
-    ///
-    /// # Safety
-    ///
-    /// The caller holds the lock that serialises the tests using autoconfiguration.
-    pub unsafe fn set_ioconf(cfdata: &'static [Cfdata], cfroots: &'static [i16]) {
-        // SAFETY: the caller's lock excludes every reader.
-        unsafe { HOST_IOCONF.write((cfdata, cfroots)) };
-    }
-}
-
-/// The host has no device tree.
-/// The host's device switch: the generic drivers in amd64's slots (`cn`, `ctty`, the ptys,
-/// `com`, `filedesc`, `ptm`); the memory devices are machine code and are left out.
-impl crate::machine::conf::Conf for Machine {
-    fn nchrdev() -> u32 {
-        HOST_CDEVSW.len() as u32
-    }
-
-    fn cdevsw(maj: u32) -> Option<crate::sys::conf::Cdevsw> {
-        HOST_CDEVSW.get(maj)
-    }
-
-    fn cdevsw_set(maj: u32, sw: crate::sys::conf::Cdevsw) {
-        HOST_CDEVSW.set(maj, sw)
-    }
-
-    fn nblkdev() -> u32 {
-        HOST_BDEVSW.len() as u32
-    }
-
-    fn bdevsw(maj: u32) -> Option<crate::sys::conf::Bdevsw> {
-        HOST_BDEVSW.get(maj)
-    }
-
-    fn chrtoblktbl() -> &'static [crate::sys::types::Dev] {
-        &[]
-    }
-
-    fn swapdev() -> crate::sys::types::Dev {
-        crate::sys::types::makedev(1, 0)
-    }
-
-    fn mem_no() -> u32 {
-        2
-    }
-
-    fn iskmemdev(dev: crate::sys::types::Dev) -> bool {
-        crate::sys::types::major(dev) == 2 && crate::sys::types::minor(dev) < 2
-    }
-
-    fn iszerodev(dev: crate::sys::types::Dev) -> bool {
-        crate::sys::types::major(dev) == 2 && crate::sys::types::minor(dev) == 12
-    }
-
-    fn getnulldev() -> crate::sys::types::Dev {
-        crate::sys::types::makedev(2, 2)
-    }
-
-    /// arm64's routing, the same function (`sys::specdev::cdev_role_native`).
-    fn cdev_role(
-        maj: u32,
-    ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
-        crate::sys::specdev::cdev_role_native(maj)
-    }
-
-    /// arm64's routing, the same function (`sys::specdev::bdev_role_native`).
-    fn bdev_role(
-        maj: u32,
-    ) -> &'static dyn kernel::dev::conf::BlockDevice<crate::kern::proc_glue::BsdProcGlue> {
-        crate::sys::specdev::bdev_role_native(maj)
-    }
-}
-
-/// The host's `bdevsw[]`: every slot empty (the disks' rows are the kernel's,
-/// `sys::specdev::bdev_role_native`).
-static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 18> = {
-    use crate::sys::conf::bdev_notdef;
-
-    crate::machine::conf::Devsw([const { Cell::new(bdev_notdef()) }; 18])
-};
-
-/// The host's `cdevsw[]`, amd64's numbering: the row still legacy that the tests use
-/// (com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
-static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> = {
-    use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
-    use crate::sys::conf::*;
-
-    let mut t = [const { Cell::new(cdev_notdef()) }; 101];
-    t[8] = Cell::new(cdev_tty_init(
-        1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
-    ));
-    crate::machine::conf::Devsw(t)
-};
-
-impl crate::machine::fdt::Fdt for Machine {
-    fn fdt_find_cons(_name: &[u8]) -> Option<kernel::dev::ofw::fdt::FdtNode> {
-        None
-    }
-
-    fn stdout_node() -> i32 {
-        0
-    }
-
-    fn fdt_cons_bs_tag() -> crate::machine::bus::BusSpaceTag {
-        HostBusSpace
-    }
-
-    /// `lid_action`'s default in both `machdep.c`s: suspend.
-    fn lid_action() -> i32 {
-        1
     }
 }
 

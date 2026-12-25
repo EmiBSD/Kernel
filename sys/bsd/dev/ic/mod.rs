@@ -19,20 +19,17 @@
 /* <CODE> */
 //! Bus-independent chip drivers: OpenBSD `sys/dev/ic/`.
 //!
-//! What is left of it in `bsd`: com(4) and lpt(4) with their headers, and the register headers
-//! only amd64's drivers name. Those drivers (`ac97`, `dc`, `dp8390`, `fxp`, `ne2000`,
-//! `pcdisplay*`, `pckbc`, `rtl80x9`, `siop*`, `vga*`, `wdc`, with the headers that name more
-//! than registers) are frozen until N10 in `sys/frozen/dev/ic/`, in no crate (N9.0.4). ahci(4)
+//! What is left of it in `bsd`: the register headers only amd64's drivers name. Those drivers
+//! (`ac97`, `dc`, `dp8390`, `fxp`, `ne2000`, `pcdisplay*`, `pckbc`, `rtl80x9`, `siop*`, `vga*`,
+//! `wdc`, with the headers that name more than registers) are frozen until N10 in
+//! `sys/frozen/dev/ic/`, in no crate (N9.0.4), and so are com(4) and lpt(4) with their headers,
+//! which have no unit on arm64 (N9.1). ahci(4)
 //! is the kernel's since N7.7b (`kernel::dev::ic::ahci`) and re(4) since N7.8a.
 
 #[forbid(unsafe_code)]
 pub mod am79900reg;
 #[forbid(unsafe_code)]
 pub mod ax88190reg;
-pub mod com;
-#[forbid(unsafe_code)]
-pub mod comreg;
-pub mod comvar;
 #[forbid(unsafe_code)]
 pub mod dp8390reg;
 #[forbid(unsafe_code)]
@@ -45,10 +42,6 @@ pub mod i8237reg;
 pub mod i8253reg;
 #[forbid(unsafe_code)]
 pub mod lancereg;
-pub mod lpt;
-#[forbid(unsafe_code)]
-pub mod lptreg;
-pub mod lptvar;
 #[forbid(unsafe_code)]
 pub mod mc146818reg;
 #[forbid(unsafe_code)]
@@ -57,8 +50,6 @@ pub mod mc6845reg;
 pub mod ne2000reg;
 #[forbid(unsafe_code)]
 pub mod nec765reg;
-#[forbid(unsafe_code)]
-pub mod ns16550reg;
 #[forbid(unsafe_code)]
 pub mod rtl80x9reg;
 #[forbid(unsafe_code)]

@@ -39,7 +39,8 @@
 //!
 //! Status: `wip`. `cpu_configure` runs autoconfiguration from `config_rootfound("mainbus")`
 //! (M7b), which attaches the interrupt controller and the generic timer from the device
-//! tree; `device_register`, `diskconf` and `nam2blk[]` are here; `unmap_startup` waits for
+//! tree; `diskconf` is here, `device_register` and `nam2blk[]` the kernel's
+//! (`kernel::dev::arm64::{autoconf, ioconf}`); `unmap_startup` waits for
 //! the boot-only text. `cold` lives in `sys/systm.rs`.
 //!
 //! ## Deviations
@@ -51,7 +52,6 @@
 //!   kernel's since N7.boot9 (`kernel::base::boot::dumpconf`); `HIBERNATE` is not
 //!   configured.
 
-use core::ffi::c_void;
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "nfsclient")]
@@ -64,7 +64,6 @@ use crate::machine::intr::{spl0, splhigh};
 use crate::net::if_::IFNETLIST;
 #[cfg(feature = "nfsclient")]
 use crate::net::if_types::IFT_ETHER;
-use crate::sys::device::{Device, Nam2blk};
 use crate::unported;
 use kernel::dev::device::Aux;
 #[cfg(feature = "nfsclient")]
@@ -113,30 +112,6 @@ pub fn diskconf() {
     // HIBERNATE: not configured.
 }
 
-/// `nam2blk[]`: the disk drivers' names and block majors.
-pub static NAM2BLK: [Nam2blk; 5] = [
-    Nam2blk {
-        name: b"wd",
-        maj: 0,
-    },
-    Nam2blk {
-        name: b"sd",
-        maj: 4,
-    },
-    Nam2blk {
-        name: b"cd",
-        maj: 6,
-    },
-    Nam2blk {
-        name: b"vnd",
-        maj: 14,
-    },
-    Nam2blk {
-        name: b"rd",
-        maj: 17,
-    },
-];
-
 /// `cpu_configure`: determine i/o configuration for a machine.
 pub fn cpu_configure() {
     splhigh();
@@ -169,7 +144,4 @@ pub fn cpu_configure() {
 }
 
 // diskconf: setroot, dumpconf and the boot device come with disks (parsedisk).
-
-/// `device_register`: nothing to note on arm64.
-pub fn device_register(_dev: &Device, _aux: *mut c_void) {}
 /* </CODE> */

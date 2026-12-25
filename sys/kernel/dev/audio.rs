@@ -4552,61 +4552,30 @@ mod tests {
         config_detach(u.dev, 0).unwrap();
     }
 
-    /// A device switch whose row `audio` is audio(4)'s (`u32::MAX`: no audio row).
-    struct Sw {
-        audio: core::sync::atomic::AtomicU32,
-    }
-
-    impl crate::fs::spec::Devsw<Kg> for Sw {
-        fn nchrdev(&self) -> u32 {
-            100
-        }
-        fn nblkdev(&self) -> u32 {
-            0
-        }
-        fn cdev(&self, maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
-            if maj == self.audio.load(Ordering::Relaxed) {
-                &AudioDev::<Kg>::NEW
-            } else {
-                &crate::dev::conf::NotDef
-            }
-        }
-        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
-            &crate::dev::conf::NotDef
-        }
-        fn chrtoblk(&self, _dev: Dev) -> Dev {
-            crate::fs::bio::NODEV
-        }
-        fn iskmemdev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn iszerodev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn getnulldev(&self) -> Dev {
-            crate::fs::bio::NODEV
-        }
-    }
-
+    /// With no audio(4) row in the switch, a detach revokes nothing: the C's loop ends at
+    /// `nchrdev` and revokes that major's vnodes.
     #[test]
-    fn b8_detach_revokes_vnodes_only_with_an_audio_row() {
+    fn b8_detach_without_an_audio_row_revokes_nothing() {
         use crate::fs::subr::{cdevvp, vfinddev};
         let _m = machine();
         crate::fs::init::vfsinit::<Kg>(&[], 64);
-        let sw: &'static Sw = Box::leak(Box::new(Sw {
-            audio: core::sync::atomic::AtomicU32::new(u32::MAX),
-        }));
-        assert!(crate::fs::spec::register_devsw::<Kg>(sw));
-
-        // no audio row: the C's loop ended at nchrdev and revoked that major's vnodes
+        crate::fs::spec::DevSwitch::<Kg>::register_rows(&[]);
+        let nchrdev = crate::fs::spec::devsw::<Kg>().nchrdev();
         let u = attach(0, FakeState::new(caps()), 1);
-        let _vp = cdevvp::<Kg>(makedev(100, 0)).unwrap().unwrap();
-        assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
+        let _vp = cdevvp::<Kg>(makedev(nchrdev, 0)).unwrap().unwrap();
+        assert!(vfinddev::<Kg>(makedev(nchrdev, 0), VCHR).is_some());
         config_detach(u.dev, 0).unwrap();
-        assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
+        assert!(vfinddev::<Kg>(makedev(nchrdev, 0), VCHR).is_some());
+    }
 
-        // with the row: the unit's vnodes revoked
-        sw.audio.store(42, Ordering::Relaxed);
+    /// With the row, a detach revokes the unit's vnodes.
+    #[test]
+    fn b8_detach_revokes_the_unit_s_vnodes() {
+        use crate::fs::subr::{cdevvp, vfinddev};
+        static ROW: AudioDev<Kg> = AudioDev::NEW;
+        let _m = machine();
+        crate::fs::init::vfsinit::<Kg>(&[], 64);
+        crate::fs::spec::DevSwitch::<Kg>::register_rows(&[(42, &ROW)]);
         let u = attach(0, FakeState::new(caps()), 1);
         let _vp = cdevvp::<Kg>(makedev(42, 0)).unwrap().unwrap();
         assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_some());

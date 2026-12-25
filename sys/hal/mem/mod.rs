@@ -64,6 +64,8 @@ pub mod ptpool;
     target_arch = "aarch64"
 ))]
 pub mod randomdata;
+// The root ramdisk `rdsetroot(8)` fills in the kernel's file (N9.1).
+pub mod rdimage;
 pub(crate) mod trust;
 
 pub use explicit_bzero::{explicit_bzero, explicit_bzero_pod};

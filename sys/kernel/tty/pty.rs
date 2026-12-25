@@ -1592,7 +1592,7 @@ mod tests {
     use super::*;
     use crate::file::event::tests::{Kg, T, new_kqueue, setup};
     use crate::file::event::{test_knote, test_knote_drop};
-    use crate::fs::spec::RowSwitch;
+    use crate::fs::spec::DevSwitch;
 
     use sysdefs::dev::termios::{TIOCGETA, TIOCSTART, TIOCSTOP};
 
@@ -1604,7 +1604,7 @@ mod tests {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         Kg::set_curproc(Some(p));
-        RowSwitch::register(&[(5, &PTS_ROW), (6, &PTC_ROW)]);
+        DevSwitch::register_rows(&[(5, &PTS_ROW), (6, &PTC_ROW)]);
         // ptmattach finds the slaves' row: major 5.
         ptyattach::<Kg>(1);
         assert_eq!(pts_major::<Kg>(), 5);

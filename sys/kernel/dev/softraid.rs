@@ -367,7 +367,7 @@
 //!   `fn`s `bsd`'s softraid registered with the disk layer); [`sr_detach`] takes the
 //!   sensors' task out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
 //!   [`sr_detach`] are [`SoftraidDriver`]'s, generic over the process glue as sd's
-//!   (`bsd`'s `cfdrivers.rs` holds its `Typed` static for `cfdata[]`); it attaches below
+//!   (its `Typed` static is in the machine's table); it attaches below
 //!   [`Root`], `config_rootfound("softraid")`'s bus of no arguments (N7.14b: the device
 //!   tree's one root marker, which mainbus(4) shares; it was `SoftraidRoot` here).
 //! - Part D (U204) and N8.3: CRYPTO and RAID 1C implement [`SrDiscipline`] as the others,
@@ -633,8 +633,8 @@ impl SrAdapter {
 /// [`Discipline::take_iopool`] at `sr_discipline_free` breaks the cycle.
 pub struct SrIo(SdRef);
 
-/// softraid(4)'s driver (`softraid_ca`, `softraid_cd`) over the process glue `G`; `bsd`'s
-/// glue names it in `cfdata[]` through its `Typed` static.
+/// softraid(4)'s driver (`softraid_ca`, `softraid_cd`) over the process glue `G`; the
+/// machine's table has its `Typed` static.
 pub struct SoftraidDriver<G>(PhantomData<fn() -> G>);
 
 /// `softraid0`: softraid's node, set once by `sr_attach` (there is one softraid).

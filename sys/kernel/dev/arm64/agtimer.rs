@@ -85,7 +85,7 @@
 //!   `agtimer_ca`/`agtimer_cd` and `arm_clock_register`'s four functions in `bsd`'s clock
 //!   table (`arm_clock_func`, a `StaticCell`). It is the kernel's: [`AGTIMER`] is a
 //!   `DriverOps` (decision 46) whose probe reads the bus's `FdtArgs`, `cfdata[]`'s row 2 names
-//!   it (`Cfdata::native`, the stub `agtimer_cd` in `ioconf.rs` for UKC's name).
+//!   it.
 //! - `struct agtimer_softc` (LZ: `Cell`s behind an `unsafe impl Sync`) is [`Agtimer`], all
 //!   atomics read `Relaxed` (written at attach on the boot CPU, before any clock runs, as the
 //!   C's plain fields), with `agtimer_frequency` (the C's file global, which `delay(9)` and
@@ -314,7 +314,7 @@ pub struct AgtimerDev;
 /// `agtimer_ca` with `agtimer_cd`'s constants.
 pub struct AgtimerDriver;
 
-/// The driver `cfdata[]`'s `agtimer* at fdt?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `agtimer* at fdt?` row names.
 pub static AGTIMER: Typed<AgtimerDriver> = Typed::NEW;
 
 /// `agtimer_cd`'s `cd_devs`.

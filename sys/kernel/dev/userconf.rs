@@ -63,15 +63,19 @@
 //! attach; a disabled pseudo-device has a negative count, which `main` does not attach.
 //! Every change is also recorded in the session's history, as the C's `userconf_history`.
 //!
-//! The editor is a [`Userconf`] over the tables ([`UkcTables`], implemented by their owner)
-//! and a console ([`UkcCons`]); the kernel's is the real console, the host tests' a script.
+//! The editor is a [`Userconf`] over the tables ([`UkcTables`]) and a console ([`UkcCons`]);
+//! the kernel's are a copy of the machine's `ioconf.c` ([`IoconfEdit`]) and the real console,
+//! the host tests' a fake and a script.
 //!
 //! ## Deviations
 //! - The C's globals (`userconf_base`, `userconf_maxdev`, the history, ...) are the fields of
 //!   [`Userconf`], made by each `user_config` call; the kernel calls it once per boot, so
 //!   nothing the C kept across calls is lost; `userconf_history` is not a kernel symbol, so
 //!   `config -u` cannot read it through `/dev/kmem` (LZ's).
-//! - `ioconf.c`'s locator and parent vectors are constant in their owner: `change` always
+//! - The session edits a copy of `ioconf.c`, which is the kernel's from then on, where the C
+//!   edits the tables in place: it needs the memory for it (the machine's `user_config` says
+//!   so when there is none).
+//! - `ioconf.c`'s locator and parent vectors are constant: `change` always
 //!   edits a copy of the locators (the C does only when another entry shares them), made
 //!   before its questions and kept only if something changed, and `add` renumbers the
 //!   parents (the C's `pv[]` loop) in copies, one per shared vector, all made before any
@@ -97,11 +101,11 @@
 //! - LZ's `Userconf` over `machine::autoconf::IoconfTables` (`bsd`'s slices of `Cfdata`,
 //!   taken by an `unsafe fn` inside `user_config`) -> a `Userconf` over
 //!   `&mut dyn UkcTables`, a trait of the tables' members as UKC reads and writes them
-//!   (`docs/IDIOMS.md`, "tables an editor changes before anyone reads them"). Their owner is
-//!   `bsd` until N9.1's registry (`bridges.toml`'s `UkcTables`), whose shell takes them with
-//!   the one `unsafe` and hands them here; the exclusive borrow is the C's "before
-//!   autoconfiguration": nobody else reads them while the session runs. No lock and no spl,
-//!   as the C (one CPU, before autoconfiguration).
+//!   (`docs/IDIOMS.md`, "tables an editor changes before anyone reads them"). The kernel's
+//!   are an owned copy, [`IoconfEdit`] (N9.1; `bsd`'s `StaticCell`s, handed out once by an
+//!   `unsafe fn`, until then), which [`IoconfEdit::freeze`] turns into the `'static` tables
+//!   autoconfiguration reads: the C's "before autoconfiguration" is the move. No lock and no
+//!   spl, as the C (one CPU, before autoconfiguration).
 //! - The table is read member by member through the trait, by index, as the C's
 //!   `cfdata[i].cf_x`: the walks of `cfdata[]` and of a `locnamp[]` run are the C's loops,
 //!   O(1) a step (an indirect call each), with no `Vec` of the locator names (LZ collected
@@ -122,7 +126,9 @@
 //! - `cnpollc`, `printf` and `kassert!` are the kernel's; `pdev_count`'s sign flip wraps (a
 //!   count of `INT_MIN`, which `change` can set, flips to itself instead of overflowing).
 
+use alloc::vec::Vec;
 use core::fmt;
+use core::ptr;
 use core::sync::atomic::Ordering;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::base::limits::LONG_MAX;
@@ -137,7 +143,8 @@ use crate::base::prf::{Str, printf, snprintf};
 use crate::ddb::machine::db_enter;
 use crate::dev::autoconf::AUTOCONF_VERBOSE;
 use crate::dev::device::{
-    FSTATE_DNOTFOUND, FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR,
+    Cfdata, ConfigRow, DriverOps, FSTATE_DNOTFOUND, FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND,
+    FSTATE_STAR, Ioconf, Pdevinit,
 };
 
 /// `UC_CHANGE`.
@@ -214,8 +221,7 @@ struct Cons;
 
 /// `ioconf.c`'s tables as UKC reads and edits them: `cfdata[]` with its free slots (by
 /// index, `dev`), `cfroots[]`, `pdevinit[]` and the names `config(8)` writes beside them.
-/// Implemented by the tables' owner (`bsd`'s `machine::autoconf` until N9.1); every method is
-/// an accessor of one member, except [`loc_copy_begin`](Self::loc_copy_begin) and
+/// The kernel's are [`IoconfEdit`]'s; every method is an accessor of one member, except [`loc_copy_begin`](Self::loc_copy_begin) and
 /// [`parents_shift`](Self::parents_shift), which may need memory, and the copy's others.
 pub trait UkcTables {
     /// `cfdata[]`'s length, free slots included.
@@ -278,6 +284,214 @@ pub trait UkcTables {
     fn locname(&self, i: usize) -> Option<&'static [u8]>;
     /// `locnamp[]`: runs of indices into `locnames[]`, each ended by `-1`.
     fn locnamp(&self) -> &[i16];
+}
+
+/// `config(8)`'s free slots at the end of `cfdata[]`, which `add` fills.
+const NFREE: usize = 8;
+
+/// The tables [`user_config`] edits: a copy of the machine's `ioconf.c` ([`Ioconf`]) with
+/// `config(8)`'s free slots after the last row, and `change`'s working copy of a row's
+/// locators. [`Self::freeze`] makes it the tables the kernel boots with. A locator or parent
+/// vector stays the machine's own until a change gives the row a copy, kept for ever (the
+/// C's `mallocarray`, never freed).
+pub struct IoconfEdit {
+    /// The tables copied, for what nobody edits: the locators' names and `nam2blk[]`.
+    from: &'static Ioconf,
+    /// `cfdata[]`, free slots included.
+    cfdata: Vec<Cfdata>,
+    /// `cfroots[]`.
+    roots: Vec<i16>,
+    /// `pdevinit[]`.
+    pdevinit: Vec<Pdevinit>,
+    /// `change`'s `lk`, between [`UkcTables::loc_copy_begin`] and
+    /// [`UkcTables::loc_copy_end`].
+    lk: Vec<i64>,
+}
+
+/// `v` with room for `more` others at its end; `None` without the memory.
+fn copied<T: Clone>(v: &[T], more: usize) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(v.len().checked_add(more)?).ok()?;
+    out.extend_from_slice(v);
+    Some(out)
+}
+
+impl IoconfEdit {
+    /// A copy of `from` to edit; `None` without the memory for it.
+    pub fn new(from: &'static Ioconf) -> Option<Self> {
+        let mut cfdata = copied(from.cfdata, NFREE)?;
+        cfdata.extend([const { Cfdata::free() }; NFREE]);
+        Some(Self {
+            from,
+            cfdata,
+            roots: copied(from.roots, 0)?,
+            pdevinit: copied(from.pdevinit, 0)?,
+            lk: Vec::new(),
+        })
+    }
+
+    /// The tables as edited, for ever, without the slots left free: autoconfiguration's walks
+    /// then end with the table, where the C's stop at the first entry without a driver.
+    pub fn freeze(mut self) -> Ioconf {
+        let used = self.cfdata.iter().position(|cf| cf.driver.is_none());
+        self.cfdata.truncate(used.unwrap_or(self.cfdata.len()));
+        Ioconf {
+            cfdata: self.cfdata.leak(),
+            roots: self.roots.leak(),
+            pdevinit: self.pdevinit.leak(),
+            ..*self.from
+        }
+    }
+}
+
+impl UkcTables for IoconfEdit {
+    fn slots(&self) -> usize {
+        self.cfdata.len()
+    }
+
+    fn is_free(&self, dev: usize) -> bool {
+        self.cfdata[dev].driver.is_none()
+    }
+
+    /// Empty for a free slot, which has no driver to name.
+    fn name(&self, dev: usize) -> &'static [u8] {
+        self.cfdata[dev].driver.map_or(&[], DriverOps::name)
+    }
+
+    fn unit(&self, dev: usize) -> i16 {
+        self.cfdata[dev].unit()
+    }
+
+    fn set_unit(&mut self, dev: usize, unit: i16) {
+        self.cfdata[dev].set_unit(unit);
+    }
+
+    fn fstate(&self, dev: usize) -> i16 {
+        self.cfdata[dev].fstate()
+    }
+
+    fn set_fstate(&mut self, dev: usize, fstate: i16) {
+        self.cfdata[dev].set_fstate(fstate);
+    }
+
+    fn starunit1(&self, dev: usize) -> i16 {
+        self.cfdata[dev].starunit1
+    }
+
+    fn set_starunit1(&mut self, dev: usize, unit: i16) {
+        self.cfdata[dev].starunit1 = unit;
+    }
+
+    fn flags(&self, dev: usize) -> i32 {
+        self.cfdata[dev].flags
+    }
+
+    fn set_flags(&mut self, dev: usize, flags: i32) {
+        self.cfdata[dev].flags = flags;
+    }
+
+    fn loc(&self, dev: usize) -> &[i64] {
+        self.cfdata[dev].loc
+    }
+
+    fn loc_copy_begin(&mut self, dev: usize) -> bool {
+        match copied(self.cfdata[dev].loc, 0) {
+            Some(lk) => {
+                self.lk = lk;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn loc_copy_at(&self, k: usize) -> i64 {
+        self.lk[k]
+    }
+
+    fn set_loc_copy_at(&mut self, k: usize, val: i64) {
+        self.lk[k] = val;
+    }
+
+    /// The copy's exact capacity makes `leak` a hand-over that allocates nothing; an
+    /// unchanged copy is dropped, the C's `free`.
+    fn loc_copy_end(&mut self, dev: usize) {
+        let lk = core::mem::take(&mut self.lk);
+        if lk[..] != *self.cfdata[dev].loc {
+            self.cfdata[dev].loc = lk.leak();
+        }
+    }
+
+    fn parents(&self, dev: usize) -> &[i16] {
+        self.cfdata[dev].parents
+    }
+
+    fn locnames_at(&self, dev: usize) -> i32 {
+        self.cfdata[dev].locnames
+    }
+
+    fn slot_copy(&mut self, to: usize, from: usize) {
+        self.cfdata[to] = self.cfdata[from].clone();
+    }
+
+    /// The C's one `pv[]` is a constant vector per attribute here: a renumbered copy of each
+    /// vector that has an index at or above `from`, one per vector however many rows share
+    /// it, all made before any row changes, so running out of memory changes nothing (the
+    /// copies made so far are lost). The search for a vector already copied is linear in the
+    /// copies made (the C has none to make): `add` is typed at the console.
+    fn parents_shift(&mut self, last: usize, from: i16) -> bool {
+        let mut fixed: Vec<(&'static [i16], &'static [i16])> = Vec::new();
+        for cf in &self.cfdata[..=last] {
+            let pv = cf.parents;
+            if !pv.iter().any(|&p| p >= from) || fixed.iter().any(|(old, _)| ptr::eq(*old, pv)) {
+                continue;
+            }
+            let (Ok(()), Some(mut copy)) = (fixed.try_reserve(1), copied(pv, 0)) else {
+                return false;
+            };
+            for p in copy.iter_mut().filter(|p| **p >= from) {
+                *p += 1;
+            }
+            fixed.push((pv, copy.leak()));
+        }
+        for cf in &mut self.cfdata[..=last] {
+            if let Some((_, copy)) = fixed.iter().find(|(old, _)| ptr::eq(*old, cf.parents)) {
+                cf.parents = copy;
+            }
+        }
+        true
+    }
+
+    fn roots(&self) -> &[i16] {
+        &self.roots
+    }
+
+    fn set_root(&mut self, i: usize, dev: i16) {
+        self.roots[i] = dev;
+    }
+
+    fn pdevs(&self) -> usize {
+        self.pdevinit.len()
+    }
+
+    fn pdev_name(&self, p: usize) -> &'static [u8] {
+        self.pdevinit[p].name
+    }
+
+    fn pdev_count(&self, p: usize) -> i32 {
+        self.pdevinit[p].count
+    }
+
+    fn set_pdev_count(&mut self, p: usize, n: i32) {
+        self.pdevinit[p].count = n;
+    }
+
+    fn locname(&self, i: usize) -> Option<&'static [u8]> {
+        self.from.locnames.get(i).copied()
+    }
+
+    fn locnamp(&self) -> &[i16] {
+        self.from.locnamp
+    }
 }
 
 /// What UKC reads from and prints on, and the debugger it enters.
@@ -1373,9 +1587,10 @@ mod tests {
     // own: the console's polling and ddb, `add`'s renumbering, `change`'s copy, no memory.
 
     use std::string::String;
-    use std::vec::Vec;
 
     use super::*;
+    use crate::dev::arm64::mainbus::MAINBUS;
+    use crate::dev::pv::viornd::VIORND;
 
     /// One `cfdata[]` entry of the fake tables.
     #[derive(Clone, Debug, PartialEq)]
@@ -1607,7 +1822,7 @@ mod tests {
 
     /// Runs a session on `keys` over `t`; returns what it printed, the history and the
     /// console.
-    fn session(keys: &str, t: &mut Fake) -> (String, Vec<u8>, Script) {
+    fn session(keys: &str, t: &mut dyn UkcTables) -> (String, Vec<u8>, Script) {
         let cons = Script {
             keys: keys.as_bytes().to_vec(),
             next: 0,
@@ -1835,6 +2050,124 @@ mod tests {
         assert_eq!(userconf_device(b"vio*"), Some((3, 0, FSTATE_STAR)));
         assert_eq!(userconf_device(b"vio"), Some((3, 0, FSTATE_FOUND)));
         assert_eq!(userconf_device(b"vio x"), None);
+    }
+
+    // The kernel's own tables: what the editor writes is what autoconfiguration reads.
+
+    static SHARED: [i16; 2] = [0, 1];
+    /// mainbus0, vio* and vio0, the last two sharing one parent vector.
+    static ROWS: [Cfdata; 3] = [
+        Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
+        Cfdata::new(&VIORND, 0, FSTATE_STAR, &[-1], 0, &SHARED, 1, 0),
+        Cfdata::new(&VIORND, 0, FSTATE_NOTFOUND, &[3], 7, &SHARED, 1, 1),
+    ];
+    static CONF: Ioconf = Ioconf {
+        cfdata: &ROWS,
+        roots: &[0],
+        pdevinit: &[Pdevinit::new(b"pty", |_| {}, 16)],
+        locnames: &[b"early"],
+        locnamp: &[-1, 0, -1],
+        nam2blk: &[],
+    };
+
+    fn edited(f: impl FnOnce(&mut IoconfEdit)) -> Ioconf {
+        let mut t = IoconfEdit::new(&CONF).unwrap();
+        f(&mut t);
+        t.freeze()
+    }
+
+    #[test]
+    fn a_copy_has_config_s_free_slots_and_freezes_to_the_same_tables() {
+        let mut slots = 0;
+        let c = edited(|t| {
+            slots = t.slots();
+            assert!(!t.is_free(2) && t.is_free(3) && t.name(3).is_empty());
+        });
+        assert_eq!(slots, 3 + NFREE);
+        assert_eq!(
+            (c.cfdata.len(), c.roots, c.pdevinit.len()),
+            (3, &[0][..], 1)
+        );
+        assert!(
+            ptr::eq(c.cfdata[2].loc, ROWS[2].loc),
+            "constants stay shared"
+        );
+    }
+
+    #[test]
+    fn a_disabled_row_is_what_config_search_reads() {
+        let c = edited(|t| t.set_fstate(1, FSTATE_DSTAR));
+        assert_eq!(c.cfdata[1].fstate(), FSTATE_DSTAR);
+        assert_eq!(c.cfdata[2].fstate(), FSTATE_NOTFOUND);
+        assert_eq!(
+            ROWS[1].fstate(),
+            FSTATE_STAR,
+            "the machine's row is left alone"
+        );
+    }
+
+    #[test]
+    fn rows_sharing_a_parent_vector_are_renumbered_alike() {
+        let c = edited(|t| assert!(t.parents_shift(2, 1)));
+        assert_eq!(c.cfdata[1].parents, [0, 2]);
+        assert!(ptr::eq(c.cfdata[1].parents, c.cfdata[2].parents));
+        assert_eq!(SHARED, [0, 1], "the constant vector is left alone");
+        assert!(c.cfdata[0].parents.is_empty());
+    }
+
+    #[test]
+    fn a_slot_copy_is_the_whole_entry_and_a_changed_copy_the_new_locators() {
+        let c = edited(|t| {
+            t.slot_copy(3, 2);
+            assert!(t.loc_copy_begin(3));
+            assert_eq!(t.loc_copy_at(0), 3);
+            t.set_loc_copy_at(0, 5);
+            t.loc_copy_end(3);
+            t.set_flags(3, 9);
+            assert!(t.is_free(4));
+        });
+        assert_eq!(c.cfdata.len(), 4);
+        let new = &c.cfdata[3];
+        assert_eq!(new.driver().name(), b"viornd");
+        assert_eq!((new.unit(), new.fstate()), (0, FSTATE_NOTFOUND));
+        assert_eq!((new.loc, new.flags), (&[5][..], 9));
+        assert_eq!(c.cfdata[2].loc, [3], "the source keeps its locators");
+        assert!(ptr::eq(new.parents, &SHARED[..]));
+        assert_eq!((new.locnames, new.starunit1), (1, 1));
+    }
+
+    #[test]
+    fn an_unchanged_copy_is_not_kept() {
+        let c = edited(|t| {
+            assert!(t.loc_copy_begin(2));
+            t.set_loc_copy_at(0, 3);
+            t.loc_copy_end(2);
+        });
+        assert!(ptr::eq(c.cfdata[2].loc, ROWS[2].loc));
+    }
+
+    /// A whole session over the kernel's tables: a row disabled, one added, its parents
+    /// renumbered, a pseudo-device disabled.
+    #[test]
+    fn a_session_edits_the_kernel_s_tables() {
+        let mut t = IoconfEdit::new(&CONF).unwrap();
+        let (out, _, _) = session(
+            "disable viornd*\rdisable pty\radd viornd5\r1\r1\rquit\r",
+            &mut t,
+        );
+        let c = t.freeze();
+        assert_eq!(c.pdevinit[0].count, -16, "{out}");
+        assert_eq!(c.cfdata.len(), 4, "{out}");
+        assert!(
+            c.cfdata
+                .iter()
+                .any(|cf| cf.unit() == 5 && cf.driver().name() == b"viornd"),
+            "{out}"
+        );
+        assert!(
+            c.cfdata.iter().any(|cf| cf.fstate() == FSTATE_DSTAR),
+            "{out}"
+        );
     }
 }
 /* </TESTS> */

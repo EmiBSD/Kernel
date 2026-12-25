@@ -41,7 +41,7 @@
 //! Upstream: sys/dev/acpi/pluart_acpi.c @ 3ce1f3f79392
 //! LZ: sys/dev/acpi/pluart_acpi.rs@e8249449d905
 //!
-//! The attachment is [`PluartAcpi`] (`cfdata[]`'s `pluart* at acpi?`, `Cfdata::native`), a
+//! The attachment is [`PluartAcpi`] (`cfdata[]`'s `pluart* at acpi?`), a
 //! typed driver on acpi0's [`AcpiAttachArgs`] over [`pluart_acpi_match`] and
 //! [`pluart_acpi_attach`]. The units are the one `pluart_cd`'s ([`PLUART_UNITS`]), shared
 //! with the FDT attachment (`PluartFdt`), as in the C, where both `cfattach` name the one
@@ -87,8 +87,7 @@ use crate::proc::ProcGlue;
 pub const PLUART_HIDS: [&str; 1] = ["ARMH0011"];
 
 /// `pluart_acpi_ca` with `pluart_cd`: pluart(4) on ACPI, over `G`'s processes (the tty's).
-/// `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartAcpi<..>>` (`sys/bsd/dev/cfdrivers.rs`'s
-/// `PLUART_ACPI`).
+/// The machine's table has its `Typed` static.
 pub struct PluartAcpi<G>(PhantomData<fn() -> G>);
 
 sysdefs::abi_pod!(AcpiSpcr {

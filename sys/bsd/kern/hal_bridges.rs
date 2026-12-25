@@ -180,7 +180,7 @@ pub fn hal_bridges_first() {
     // could keep one.
     kernel::file::uio::kcopy_take();
     // And mm(4) its own (hal::user::PhysKcopyToken, N9.7): /dev/mem's copies of physical memory.
-    crate::machine::conf::mem_kcopy_take();
+    kernel::dev::arm64::mem::mem_kcopy_take();
     // And ddb's `call` its token (hal::cpu::trap::DbCallToken, U28: a call of any kernel
     // address, whose faults come back), taken here for the same reason: only the debugger's
     // operator names those addresses.
@@ -240,11 +240,9 @@ pub fn hal_bridges_register() {
     // N7.boot9: boot(9) is the kernel's on arm64, which compiles no MachineBoot.
     #[cfg(bsd_machine_boot)]
     let _ = kernel::base::reboot::install_machine_boot(&BSD_MACHINE_BOOT);
-    // N5.2: the device switch (machine::conf's cdevsw[] and bdevsw[]) for the kernel's
-    // special files, before the first device vnode (cdevvp of the console, the root's bdevvp).
-    let _ = kernel::fs::spec::register_devsw::<crate::kern::proc_glue::BsdProcGlue>(
-        &crate::sys::specdev::BSD_DEVSW,
-    );
+    // The device switch (the machine's cdevsw[] and bdevsw[]) for the special files, before the
+    // first device vnode (cdevvp of the console, the root's bdevvp).
+    let _ = kernel::dev::arm64::conf::conf_init();
     // sysctl(2)'s nodes still in bsd, its bounded variables, the disk list's export and
     // physmem, for kernel::base::sysctl's dispatcher (N4.6b).
     crate::kern::kern_sysctl::sysctl_register_legacy();
@@ -279,11 +277,11 @@ mod tests {
         // A token taken by somebody else would be a panic here.
         hal_bridges_first();
         // Its holders keep them with no accessor: they are gone from hal, and the calls
-        // above would have panicked had anybody else taken them. mm(4)'s is taken by the
-        // machine that has one (`Conf::mem_kcopy_take`: arm64's, not the host's).
+        // above would have panicked had anybody else taken them.
         assert!(hal::cpu::trap::DbCallToken::take().is_none());
         assert!(hal::user::KcopyToken::take().is_none());
         assert!(hal::user::WindowKcopyToken::take().is_none());
+        assert!(hal::user::PhysKcopyToken::take().is_none());
         assert!(hal::bridges::register_console(&kernel::dev::cons::CONSOLE).is_err());
         assert!(hal::bridges::register_printf(&KERN_PRINTF).is_err());
     }

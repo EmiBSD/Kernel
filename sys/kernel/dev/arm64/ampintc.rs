@@ -544,7 +544,7 @@ pub struct AmpintcMsiSoftc {
 pub static AMPINTC: OnceStatic<MArc<AmpintcSoftc>> = OnceStatic::new();
 
 /// `ampintc_ca` with `ampintc_cd`'s constants (`cfdata[]`'s `ampintc* at fdt? early 1` row
-/// names it, `Cfdata::native`).
+/// names it).
 pub struct AmpintcDriver;
 
 /// The driver of `ampintc*`.

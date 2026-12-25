@@ -108,8 +108,8 @@
 //! - `cn_devvp` (LZ: an `AtomicPtr<Vnode>` read back under `unsafe`) -> [`ConsTables`], the
 //!   glue's vnode handle in a mutex, with a flag for [`console_tty`]'s unlocked test.
 //! - `/dev/console`'s entry points are generic over the glue and reach the real device
-//!   through the device switch's bridge (`kernel::fs::spec::Devsw`, until N8), where LZ
-//!   indexed `cdevsw[]`; their row, `cdevsw[0]`, is [`CnDev`] since N8.8b.
+//!   through the device switch (`kernel::fs::spec::DevSwitch`), where LZ indexed its own
+//!   `cdevsw[]`; their row, `cdevsw[0]`, is [`CnDev`] since N8.8b.
 //! - The console as `hal::cons` sees it ([`CONSOLE`], `hal::cons::Console`) is this module's;
 //!   `bsd` registers it where its `BsdCons` was (until N9, `docs/SCAFFOLDING.md`), so the
 //!   `Console` bridge is paid. `kern.consdev` is [`ConsdevNode`].
@@ -656,7 +656,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::file::event::tests::{Kg, setup};
-    use crate::fs::spec::register_devsw;
+    use crate::fs::spec::{DevSwitch, register_devsw};
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil;
 
@@ -898,33 +898,6 @@ pub(crate) mod tests {
         }
     }
 
-    impl crate::fs::spec::Devsw<Kg> for Calls {
-        fn nchrdev(&self) -> u32 {
-            256
-        }
-        fn nblkdev(&self) -> u32 {
-            0
-        }
-        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
-            self
-        }
-        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
-            &crate::dev::conf::NotDef
-        }
-        fn chrtoblk(&self, _dev: Dev) -> Dev {
-            NODEV
-        }
-        fn iskmemdev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn iszerodev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn getnulldev(&self) -> Dev {
-            crate::fs::bio::NODEV
-        }
-    }
-
     /// This thread's world: a process `pid`, the vnode tables (no root file system) and the
     /// device switch double; the console entry `B` selected on `dev`.
     fn world(pid: i32, dev: Dev) -> (&'static Thread<Kg>, &'static Calls) {
@@ -933,7 +906,14 @@ pub(crate) mod tests {
         let calls: &'static Calls = Box::leak(Box::new(Calls {
             seen: Mutex::new(Vec::new()),
         }));
-        assert!(register_devsw::<Kg>(calls));
+        assert!(register_devsw::<Kg>(DevSwitch::of_rows(
+            256,
+            &[],
+            calls,
+            0,
+            &[],
+            &crate::dev::conf::NotDef
+        )));
         let id = cn_register(&B_CN, &B, CN_LOWPRI);
         cn_select(id);
         cn_entry(id).cn_dev.set(dev);

@@ -835,7 +835,6 @@ mod tests {
                 .is_some_and(|a| a.name == b"efi")
         );
         assert!(Aux::Typed(&7u32).downcast_ref::<FdtArgs>().is_none());
-        assert!(Aux::Legacy(0).downcast_ref::<FdtArgs>().is_none());
     }
 
     #[test]

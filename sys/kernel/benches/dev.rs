@@ -144,6 +144,12 @@
 //!   (`AnyArc::downcast_ref`), as `ampintc`'s IPI handler and every native driver's do.
 //! - `intr.call.frame`: a `Frame` handler that reads the frame (`ClockFrame::pc`), as the
 //!   generic timer's does.
+//!
+//! The device switch (N9.1, decision 43: every read of a device goes through it). No "before"
+//! row exists here: `benches/fs.rs`'s `spec.cdev-read` has the path from the vnode, which the
+//! close compares; this one is the dispatch alone (one load and one indirect call in the C):
+//! - `devsw.dispatch`: `DevSwitch::bdev_psize` of a major of a full table whose row answers at
+//!   once (`NotDef`): the bound, the row, the call.
 
 #![forbid(unsafe_code)]
 // The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
@@ -164,6 +170,7 @@ use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG;
 use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap, XsMap};
+use kernel::dev::conf::NotDef;
 use kernel::dev::device::{ConfigRow, DriverOps};
 use kernel::dev::intr::IntrHandler;
 use kernel::dev::pci::virtio_pci::VirtioPciBench;
@@ -187,6 +194,7 @@ use kernel::dev::wscons::wsemul::{WSATTR_WSCOLORS, WsEmulOps, WsEmulator, Wsscre
 use kernel::dev::wscons::wsemul_vt100::WSEMUL_VT100_OPS;
 use kernel::dev::wscons::wsevent::Wseventvar;
 use kernel::file::uio::UioMove;
+use kernel::fs::spec::DevSwitch;
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
@@ -1034,7 +1042,12 @@ fn main() {
         pos: 0,
     });
 
-    let benches: [(&str, &dyn Fn()); 6] = [
+    let sw = DevSwitch::<kernel::Kern>::of_rows(101, &[], &NotDef, 19, &[], &NotDef);
+
+    let benches: [(&str, &dyn Fn()); 7] = [
+        ("devsw.dispatch", &|| {
+            black_box(black_box(&sw).bdev_psize(black_box(0x400)));
+        }),
         ("virtq.cycle1", &|| cycle(&t, &mut one.borrow_mut(), &seg)),
         ("virtq.cycle3-indirect", &|| {
             cycle(&t, &mut three.borrow_mut(), &segs3);

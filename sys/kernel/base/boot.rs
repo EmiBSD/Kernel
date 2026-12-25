@@ -82,8 +82,8 @@
 //! - `dumpsys()` and `dumpconf()`, which LZ never ported (it reported `dumpsys` here and
 //!   `dumpconf (machdep.c)` in arm64's `autoconf.rs` as unported), are written from the C
 //!   (`arm64/machdep.c:511-779`, the user's U19 and U25 of 2026-11-28): [`dumpconf`] asks the
-//!   dump partition's size once at boot (`bdevsw[].d_psize`, the `Devsw` bridge's
-//!   `bdev_psize`) and places the dump at its end; `dumpsys` (`RB_DUMP`: a panic, ddb's
+//!   dump partition's size once at boot (`bdevsw[].d_psize`, the device
+//!   switch's `bdev_psize`) and places the dump at its end; `dumpsys` (`RB_DUMP`: a panic, ddb's
 //!   `boot dump`/`boot crash`) asks again while `dumpsize` is 0, which on arm64 it always is:
 //!   `cpu_dump_mempagecnt` returns 0, `cpu_dump` is `ENOSYS` (its header build and write are
 //!   `#if 0` in the C) and the memory loop is `#if 0`, so arm64's C writes no page of memory

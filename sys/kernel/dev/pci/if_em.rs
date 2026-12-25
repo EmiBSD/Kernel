@@ -194,8 +194,8 @@ use crate::dev::arm64::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait
 use crate::dev::autoconf::config_defer;
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::{
-    DV_IFNET, DVACT_RESUME, DVACT_SUSPEND, Deferred, DevRef, Devclass, Driver, Ident, M_DEVBUF,
-    Match, Typed, UnitTable,
+    DV_IFNET, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed,
+    UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
@@ -1034,7 +1034,7 @@ pub fn em_probe(pa: &PciArgs) -> i32 {
 
 /// `em_defer_attach`: the EP80579's attach once its GCU (which owns the MDIO bus) is
 /// attached.
-pub fn em_defer_attach(dev: &DevRef, _arg: Option<&AnyArc>) {
+pub fn em_defer_attach(dev: &DevRef) {
     let Some(psc) = dev.softc().downcast_ref::<EmSoftc>() else {
         return;
     };
@@ -1182,13 +1182,7 @@ pub fn em_attach(dev: &DevRef, psc: &EmSoftc, pa: &PciArgs) {
         Ok(()) => {}
         Err(Errno::EAGAIN) => {
             defer = true;
-            config_defer(
-                dev,
-                Deferred {
-                    func: em_defer_attach,
-                    arg: None,
-                },
-            );
+            config_defer(dev, em_defer_attach);
         }
         Err(_) => {
             printf(format_args!("{name}: Unable to initialize the hardware\n"));

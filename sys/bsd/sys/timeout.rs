@@ -401,7 +401,7 @@ pub fn timeout_pending(to: &Timeout) -> bool {
 /// holds the page system's lock (`kernel::testutil::memory`, every test with real memory:
 /// the network's timers) and the wheel's (`tests::LOCK`, the drivers' and this module's),
 /// in that order. A reset under one of them could take off the live timers of a test under
-/// the other alone (if_'s, uipc_domain's under the memory; pckbc's under the wheel's).
+/// the other alone (if_'s under the memory; pckbc's under the wheel's).
 pub fn timeout_startup() {
     #[cfg(test)]
     {

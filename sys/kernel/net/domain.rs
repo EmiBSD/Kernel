@@ -95,11 +95,8 @@
 //! protocols' fast (200 ms) and slow (500 ms) timeouts.
 //!
 //! ## Deviations
-//! - `domains[]` is the slice the glue hands [`domaininit`], in the C's order (`pfkey`,
-//!   `inet6`, `inet`, `unix`, `route`; `MPLS` and `NAF_FRAME` not configured), without the
-//!   C's NULL terminator.
-//! - `net_sysctl` (`net.*`) is `bsd`'s until the socket layer's switch moves the net node
-//!   (the protocols' `pr_sysctl` are `bsd`'s tables until each moves).
+//! - `MPLS` and `NAF_FRAME` are not configured: their domains are not in [`DOMAINS`], nor their
+//!   arms, and `PIPEX`'s, in [`net_sysctl`]. `NPFLOW` and `NBPFILTER` are.
 //!
 //! ## Redesign
 //! - LZ's `struct domain` was a struct of `Option<fn>` and a `&'static [Protosw]`; here
@@ -111,6 +108,11 @@
 //!   cannot be `static`s. The timeouts are made in the tables' `const fn` with the glue's
 //!   function and armed through `pin_static` of the glue's `'static` tables, so no
 //!   argument word is followed.
+//! - N9.1: the kernel's own `domains[]` is the constant [`DOMAINS`], as `inetsw[]` and
+//!   `inet6sw[]` are ([`INETSW`], [`INET6SW`]); [`kern_domaininit`] records the three
+//!   (`bsd` assembled them). [`domaininit`] keeps the table as a parameter for the tests' own
+//!   domains. `net_sysctl` is an arm of `kernel::base::sysctl`'s `switch`, as the C's, and
+//!   takes the thread it wires `oldp` for.
 
 use core::ptr;
 use core::sync::atomic::Ordering;
@@ -121,12 +123,21 @@ use hal::mem::pool::{BoxPool, TypedPool};
 use hal::sync::netlock::NetHeld;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
-use sysdefs::net::socket::{PF_UNSPEC, SOCK_RAW};
+use sysdefs::net::socket::{
+    NET_LINK_IFRXQ, PF_BPF, PF_LINK, PF_PFLOW, PF_UNIX, PF_UNSPEC, SOCK_RAW,
+};
 
+use crate::base::sysctl::{SysctlReq, sysctl_vslock};
+use crate::kern::Kern;
 use crate::net::mbuf::{MAX_HDR, MAX_LINKHDR, MAX_PROTOHDR, Mbuf, MbufBox};
-use crate::net::proto::{Protocol, SockaddrView};
+use crate::net::pfkeyv2::PfkeyDomain;
+use crate::net::proto::{PR_MPSYSCTL, Protocol, SockaddrView};
+use crate::net::rtsock::RouteDomain;
 use crate::net::socket::{Socket, Sosplice};
-use crate::proc::ProcGlue;
+use crate::net::unix::Unix;
+use crate::netinet::in_proto::{INETSW, InetDomain, inetsw_set};
+use crate::netinet6::in6_proto::{INET6SW, Inet6Domain, inet6sw_set};
+use crate::proc::{ProcGlue, Thread};
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_MPSAFE, TIMEOUT_PROC, Timeout};
 
 /// `struct domain`.
@@ -285,6 +296,33 @@ pub fn soinit<G: ProcGlue>() {
     let _ = t.sosppl.init(IPL_SOFTNET, 0, "sosppl");
 }
 
+/// `domains[]`: the kernel's domains, in the C's order.
+pub static DOMAINS: [&dyn Domain<Kern>; 5] = [
+    // MPLS: &mplsdomain, not configured.
+    &PfkeyDomain::<Kern>::NEW,
+    &Inet6Domain::<Kern>::NEW,
+    &InetDomain::<Kern>::NEW,
+    &Unix::<Kern>::NEW,
+    &RouteDomain::<Kern>::NEW,
+    // NAF_FRAME: &framedomain, not configured.
+];
+
+/// `domaininit` of the kernel that boots: [`DOMAINS`] with its protocol switches.
+pub fn kern_domaininit() {
+    inetsw_set::<Kern>(&INETSW);
+    inet6sw_set::<Kern>(&INET6SW);
+    domaininit::<Kern>(&DOMAINS);
+}
+
+/// Host tests: the kernel's tables recorded without the protocols' initialisations, which the
+/// tests run themselves over each test's fresh memory.
+#[cfg(any(test, feature = "doubles"))]
+pub fn kern_domains_set() {
+    inetsw_set::<Kern>(&INETSW);
+    inet6sw_set::<Kern>(&INET6SW);
+    domains_set::<Kern>(&DOMAINS);
+}
+
 /// `domaininit`: records the configured domains and initialises them and their protocols.
 pub fn domaininit<G: ProcGlue>(domains: &'static [&'static dyn Domain<G>]) {
     let t = net::<G>();
@@ -376,6 +414,75 @@ pub fn pffindproto<G: ProcGlue>(
     maybe
 }
 
+/// `net_link_sysctl`: `net.link`.
+fn net_link_sysctl(name: &[i32]) -> Result<(), Errno> {
+    // All sysctl names at this level are nonterminal.
+    if name.len() < 2 {
+        return Err(Errno::EISDIR); // overloaded
+    }
+
+    match name[0] {
+        NET_LINK_IFRXQ => crate::net::ifq::net_ifiq_sysctl(&name[1..]),
+        _ => Err(Errno::ENOPROTOOPT),
+    }
+}
+
+/// `net_sysctl`: the `net.*` tree, handed to the protocol family and the protocol that `name`
+/// begins with; `p` is the calling thread. A protocol without `PR_MPSYSCTL` runs with the old
+/// value's pages wired and the kernel lock held (`sysctl_vslock`).
+pub fn net_sysctl<G: ProcGlue>(
+    p: &Thread<G>,
+    name: &[i32],
+    req: &mut SysctlReq<'_>,
+) -> Result<(), Errno> {
+    // All sysctl names at this level are nonterminal. Usually: next two components are
+    // protocol family and protocol number, then at least one addition component.
+    if name.len() < 2 {
+        return Err(Errno::EISDIR); // overloaded
+    }
+    let family = name[0];
+
+    if family == i32::from(PF_UNSPEC) {
+        return Ok(());
+    }
+    if family == i32::from(PF_LINK) {
+        return net_link_sysctl(&name[1..]);
+    }
+    if family == i32::from(PF_UNIX) {
+        return crate::net::unix::uipc_sysctl::<G>(&name[1..], req);
+    }
+    if family == i32::from(PF_BPF) {
+        return crate::net::bpf::bpf_sysctl(&name[1..], req);
+    }
+    if family == i32::from(PF_PFLOW) {
+        return crate::net::if_pflow::pflow_sysctl(&name[1..], req);
+    }
+    // PIPEX (PF_PIPEX), MPLS (PF_MPLS): not configured.
+    let Some(dp) = pffinddomain::<G>(family) else {
+        return Err(Errno::ENOPROTOOPT);
+    };
+
+    if name.len() < 3 {
+        return Err(Errno::EISDIR); // overloaded
+    }
+    let protocol = name[1];
+    let Some(pr) = dp
+        .protocols()
+        .iter()
+        .find(|pr| i32::from(pr.protocol()) == protocol && pr.has_sysctl())
+    else {
+        return Err(Errno::ENOPROTOOPT);
+    };
+
+    // sysctl_vsunlock(oldp, savelen) is the guard's drop.
+    let _vs = if pr.flags() & PR_MPSYSCTL == 0 {
+        Some(sysctl_vslock(p, req.oldp, *req.oldlenp)?)
+    } else {
+        None
+    };
+    pr.sysctl(&name[2..], req)
+}
+
 /// `pfctlinput(cmd, sa)`: hands control input `cmd` about `sa` to every protocol that takes
 /// it (`pr_ctlinput(cmd, sa, 0, NULL)`), the net lock held (`held`, the caller's proof).
 pub fn pfctlinput<G: ProcGlue>(cmd: i32, sa: SockaddrView<'_>, held: &NetHeld<'_>) {
@@ -438,7 +545,10 @@ pub(crate) fn dispose_and_purge<G: ProcGlue>(pr: &dyn Protocol<G>, m: Option<Mbu
 mod tests {
     use std::{assert, assert_eq};
 
+    use hal::user::UserPtr;
+
     use super::*;
+    use crate::net::if_::tests::UBUF;
     use crate::net::proto::Usrreqs;
 
     crate::test_file_glue!(Files, Procs);
@@ -482,10 +592,19 @@ mod tests {
             self.protocol
         }
         fn flags(&self) -> i16 {
-            0
+            if self.ty == 3 { PR_MPSYSCTL } else { 0 }
         }
         fn usrreqs(&self) -> Option<&'static dyn Usrreqs<Procs>> {
             None
+        }
+        /// DGRAM, the first entry of number 0, has none.
+        fn has_sysctl(&self) -> bool {
+            self.ty != 2
+        }
+        /// The length says whether the kernel lock is held, as `sysctl_vslock` leaves it.
+        fn sysctl(&self, _name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+            *req.oldlenp = usize::from(hal::sync::klock::kernel_lock_held());
+            Ok(())
         }
     }
 
@@ -520,6 +639,218 @@ mod tests {
 
         // A domain without the optional entries: the C's NULLs.
         assert!(TestDom.rights().is_none());
+    }
+
+    // `net.*` through the kernel's own tables.
+
+    /// `net_sysctl(name)` as sysctl(2) asks it: `room` bytes for the old value at [`UBUF`]
+    /// (0: no buffer, the size alone), `new` given at `UBUF + 0x100`: the answer, the length
+    /// and the old value's first word (-7 when nothing was written there).
+    fn net_kern(name: &[i32], room: usize, new: Option<i32>) -> (Result<(), Errno>, usize, i32) {
+        if let Some(v) = new {
+            assert!(UserPtr::<i32>::new(UBUF + 0x100).copyout(&v).is_ok());
+        }
+        assert!(UserPtr::<i32>::new(UBUF).copyout(&-7).is_ok());
+        let mut len = room;
+        let r = net_sysctl(
+            &crate::kern::PROC0,
+            name,
+            &mut SysctlReq {
+                oldp: if room == 0 { 0 } else { UBUF },
+                oldlenp: &mut len,
+                newp: if new.is_some() { UBUF + 0x100 } else { 0 },
+                newlen: if new.is_some() { 4 } else { 0 },
+            },
+        );
+        let v = UserPtr::<i32>::new(UBUF).copyin().unwrap_or(-9);
+        (r, len, v)
+    }
+
+    /// The interface layer's fixture with the kernel's tables recorded.
+    fn setup() -> std::sync::MutexGuard<'static, ()> {
+        let g = crate::net::if_::tests::setup();
+        kern_domains_set();
+        g
+    }
+
+    /// `net_sysctl` runs a protocol's sysctl under `sysctl_vslock` unless it is `PR_MPSYSCTL`,
+    /// skips an entry without one, and answers short names and unknown ones as the C does.
+    #[test]
+    fn a_protocol_without_mpsysctl_runs_under_the_vslock() {
+        domains_set::<Procs>(&DOMS);
+        let ask = |name: &[i32]| {
+            let pr = std::boxed::Box::leak(std::boxed::Box::new(crate::proc::Process::new(77)));
+            let p = Thread::<Procs>::new_static(pr);
+            let mut len = 0;
+            net_sysctl(
+                &p,
+                name,
+                &mut SysctlReq {
+                    oldp: 0,
+                    oldlenp: &mut len,
+                    newp: 0,
+                    newlen: 0,
+                },
+            )
+            .map(|()| len)
+        };
+        assert_eq!(ask(&[FAMILY, 6, 1]), Ok(1), "STREAM: the kernel lock held");
+        assert!(!hal::sync::klock::kernel_lock_held(), "and given back");
+        assert_eq!(ask(&[FAMILY, 0, 1]), Ok(0), "RAW, PR_MPSYSCTL: not held");
+        assert_eq!(ask(&[FAMILY, 17, 1]), Err(Errno::ENOPROTOOPT));
+        assert_eq!(ask(&[FAMILY + 1, 6, 1]), Err(Errno::ENOPROTOOPT));
+        assert_eq!(ask(&[FAMILY, 6]), Err(Errno::EISDIR));
+        assert_eq!(ask(&[FAMILY]), Err(Errno::EISDIR));
+        assert_eq!(
+            ask(&[i32::from(PF_LINK), NET_LINK_IFRXQ]),
+            Err(Errno::EISDIR)
+        );
+        assert_eq!(ask(&[i32::from(PF_UNSPEC), 1]), Ok(0));
+    }
+
+    /// `net.pflow`, `net.link.ifrxq` and `net.inet.pfsync` answer through this tree: each fails
+    /// here if its leg is missing.
+    #[test]
+    fn the_sysctls_of_pflow_pfsync_and_the_receive_queues_are_in_the_tree() {
+        use sysdefs::net::if_pflow::Pflowstats;
+        use sysdefs::net::if_pfsync::{PFSYNCCTL_STATS, Pfsyncstats};
+        use sysdefs::net::socket::NET_PFLOW_STATS;
+        use sysdefs::net::socket::{AF_INET, NET_LINK_IFRXQ_PRESSURE_RETURN};
+        use sysdefs::netinet::in_::IPPROTO_PFSYNC;
+
+        let _g = setup();
+        let pflow = |n: i32| [i32::from(PF_PFLOW), n];
+        let pfsync = |n: i32| [i32::from(AF_INET), IPPROTO_PFSYNC, n];
+        let link = |n: i32| [i32::from(PF_LINK), n, NET_LINK_IFRXQ_PRESSURE_RETURN];
+
+        // Without an old buffer pfsync(4)'s says its size (`sysctl_rdstruct`) and pflow(4)'s
+        // leaves the length it was given (`sysctl_struct`), here 0.
+        for (name, len, size) in [
+            (&pflow(NET_PFLOW_STATS)[..], size_of::<Pflowstats>(), 0),
+            (
+                &pfsync(PFSYNCCTL_STATS)[..],
+                size_of::<Pfsyncstats>(),
+                size_of::<Pfsyncstats>(),
+            ),
+        ] {
+            let (r, n, _) = net_kern(name, 0, None);
+            assert_eq!((r, n), (Ok(()), size), "{name:?}: no old buffer");
+            let (r, n, v) = net_kern(name, len, None);
+            assert_eq!((r, n), (Ok(()), len), "{name:?}: the counters");
+            assert_ne!(v, -7, "{name:?}: written");
+            assert_eq!(net_kern(name, len, Some(1)).0, Err(Errno::EPERM));
+        }
+        assert_eq!(net_kern(&pflow(99), 4, None).0, Err(Errno::EOPNOTSUPP));
+        assert_eq!(net_kern(&pfsync(99), 4, None).0, Err(Errno::ENOPROTOOPT));
+        // The pressure's sysctls are there and turned off, as in the C; no other name is.
+        assert_eq!(
+            net_kern(&link(NET_LINK_IFRXQ), 4, None).0,
+            Err(Errno::EOPNOTSUPP)
+        );
+        assert_eq!(net_kern(&link(99), 4, None).0, Err(Errno::ENOPROTOOPT));
+    }
+
+    /// `net.inet6.*` through the IPv6 domain's table, as the C's `net_sysctl` walks
+    /// `inet6sw[]`: the levels that are not terminal, the protocols without a handler, the IPv6
+    /// entry's (the first of number 41: IPv6-in-IPv6's has none) and ICMPv6's names, bounds and
+    /// statistics, the kernel's UDP (N6.6b0) and raw IPv6 (N6.6b1).
+    #[test]
+    fn the_net_inet6_tree_answers_through_the_inet6_table() {
+        use crate::netinet6::ip6_var::{
+            ICMP6_REDIRTIMEOUT, ICMP6ERRPPSLIM, IP6_DEFHLIM, IP6_HDRNESTLIMIT,
+        };
+        use core::sync::atomic::Ordering::Relaxed;
+        use sysdefs::net::socket::AF_INET6;
+        use sysdefs::netinet::icmp6::{
+            ICMPV6CTL_ERRPPSLIMIT, ICMPV6CTL_ND6_QUEUED, ICMPV6CTL_REDIRTIMEOUT, ICMPV6CTL_STATS,
+            Icmp6stat,
+        };
+        use sysdefs::netinet::in_::{
+            IPPROTO_DIVERT, IPPROTO_ICMPV6, IPPROTO_IPV6, IPPROTO_RAW, IPPROTO_UDP,
+        };
+        use sysdefs::netinet::udp_var::{UDPCTL_STATS, Udpstat};
+        use sysdefs::netinet6::in6::{
+            IPV6CTL_DEFHLIM, IPV6CTL_HDRNESTLIMIT, IPV6CTL_MRTPROTO, IPV6CTL_STATS,
+        };
+        use sysdefs::netinet6::ip6_var::Ip6stat;
+        use sysdefs::netinet6::raw_ip6::{RIPV6CTL_STATS, Rip6stat};
+
+        let _g = setup();
+        let f = i32::from(AF_INET6);
+        let ip6 = |n: i32| [f, IPPROTO_IPV6, n];
+        let icmp6 = |n: i32| [f, IPPROTO_ICMPV6, n];
+
+        // Not terminal below three names; a number without an entry, and divert6's entry
+        // (no pr_sysctl in inet6sw[]): ENOPROTOOPT.
+        assert_eq!(net_kern(&[f], 4, None).0, Err(Errno::EISDIR));
+        assert_eq!(net_kern(&[f, IPPROTO_IPV6], 4, None).0, Err(Errno::EISDIR));
+        assert_eq!(net_kern(&[f, 99, 1], 4, None).0, Err(Errno::ENOPROTOOPT));
+        assert_eq!(
+            net_kern(&[f, IPPROTO_DIVERT, 1], 4, None).0,
+            Err(Errno::ENOPROTOOPT)
+        );
+
+        // net.inet6.ip6: a bounded name read, written (the old value answered), refused past
+        // its bound; a terminal name with more below it, the multicast routing names.
+        let hlim = IP6_DEFHLIM.load(Relaxed);
+        assert_eq!(net_kern(&ip6(IPV6CTL_DEFHLIM), 4, None), (Ok(()), 4, hlim));
+        assert_eq!(
+            net_kern(&ip6(IPV6CTL_DEFHLIM), 4, Some(255)),
+            (Ok(()), 4, hlim)
+        );
+        assert_eq!(IP6_DEFHLIM.load(Relaxed), 255);
+        assert_eq!(
+            net_kern(&ip6(IPV6CTL_DEFHLIM), 4, Some(256)).0,
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(IP6_DEFHLIM.load(Relaxed), 255);
+        IP6_DEFHLIM.store(hlim, Relaxed);
+        let nest = IP6_HDRNESTLIMIT.load(Relaxed);
+        assert_eq!(
+            net_kern(&ip6(IPV6CTL_HDRNESTLIMIT), 4, None),
+            (Ok(()), 4, nest)
+        );
+        assert_eq!(
+            net_kern(&[f, IPPROTO_IPV6, IPV6CTL_DEFHLIM, 1], 4, None).0,
+            Err(Errno::ENOTDIR)
+        );
+        assert_eq!(
+            net_kern(&ip6(IPV6CTL_MRTPROTO), 4, None).0,
+            Err(Errno::EOPNOTSUPP)
+        );
+        let (r, len, _) = net_kern(&ip6(IPV6CTL_STATS), 0, None);
+        assert_eq!((r, len), (Ok(()), size_of::<Ip6stat>()));
+
+        // net.inet6.icmp6: the bounded table, the redirect timeout, the queued count, the
+        // statistics.
+        let lim = ICMP6ERRPPSLIM.load(Relaxed);
+        assert_eq!(
+            net_kern(&icmp6(ICMPV6CTL_ERRPPSLIMIT), 4, Some(-1)),
+            (Ok(()), 4, lim)
+        );
+        assert_eq!(ICMP6ERRPPSLIM.load(Relaxed), -1);
+        assert_eq!(
+            net_kern(&icmp6(ICMPV6CTL_ERRPPSLIMIT), 4, Some(-2)).0,
+            Err(Errno::EINVAL)
+        );
+        ICMP6ERRPPSLIM.store(lim, Relaxed);
+        assert_eq!(
+            net_kern(&icmp6(ICMPV6CTL_REDIRTIMEOUT), 4, None),
+            (Ok(()), 4, ICMP6_REDIRTIMEOUT.load(Relaxed))
+        );
+        assert_eq!(net_kern(&icmp6(ICMPV6CTL_ND6_QUEUED), 4, None).0, Ok(()));
+        let (r, len, _) = net_kern(&icmp6(ICMPV6CTL_STATS), 0, None);
+        assert_eq!((r, len), (Ok(()), size_of::<Icmp6stat>()));
+        assert_eq!(
+            net_kern(&[f, IPPROTO_ICMPV6, ICMPV6CTL_STATS, 1], 4, None).0,
+            Err(Errno::ENOTDIR)
+        );
+
+        // The kernel's UDP's and raw IPv6's statistics.
+        let (r, len, _) = net_kern(&[f, IPPROTO_UDP, UDPCTL_STATS], 0, None);
+        assert_eq!((r, len), (Ok(()), size_of::<Udpstat>()));
+        let (r, len, _) = net_kern(&[f, IPPROTO_RAW, RIPV6CTL_STATS], 0, None);
+        assert_eq!((r, len), (Ok(()), size_of::<Rip6stat>()));
     }
 }
 /* </TESTS> */

@@ -29,9 +29,6 @@ pub mod buf;
 pub use ::sysdefs::dev::cdio;
 #[forbid(unsafe_code)]
 pub mod clockintr;
-#[forbid(unsafe_code)]
-pub mod conf;
-pub mod device;
 pub use sysdefs::file::dirent;
 pub mod disk;
 pub mod disklabel;
@@ -47,14 +44,12 @@ pub use sysdefs::proc::exec_elf;
 pub mod file;
 #[forbid(unsafe_code)]
 pub mod filedesc;
-pub use sysdefs::file::filio;
-pub use sysdefs::proc::futex;
-pub mod gpio;
 pub use sysdefs::base::ioccom;
-pub use sysdefs::dev::intrmap;
-pub mod ioctl;
 pub use sysdefs::base::kernel;
 pub use sysdefs::base::limits;
+pub use sysdefs::dev::intrmap;
+pub use sysdefs::file::filio;
+pub use sysdefs::proc::futex;
 pub mod mbuf;
 pub use sysdefs::vm::mman;
 pub mod mount;
@@ -83,31 +78,21 @@ pub mod socketvar;
 #[forbid(unsafe_code)]
 pub mod sockio;
 pub use sysdefs::dev::softintr;
-#[forbid(unsafe_code)]
-pub mod specdev;
 pub use sysdefs::file::stat;
 pub mod staticcell;
 pub use sysdefs::proc::syscall;
 #[forbid(unsafe_code)]
 pub mod sysctl;
 pub use sysdefs::base::syslimits;
-#[forbid(unsafe_code)]
-pub mod syslog;
 pub mod systm;
 pub mod task;
-#[forbid(unsafe_code)]
-pub mod termios;
 #[forbid(unsafe_code)]
 pub mod time;
 #[forbid(unsafe_code)]
 pub mod timeout;
 pub mod tree;
 #[forbid(unsafe_code)]
-pub mod tty;
-#[forbid(unsafe_code)]
 pub mod ttycom;
-#[forbid(unsafe_code)]
-pub mod ttydefaults;
 pub use sysdefs::base::types;
 
 #[forbid(unsafe_code)]
