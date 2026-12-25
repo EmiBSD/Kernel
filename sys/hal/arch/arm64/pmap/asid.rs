@@ -48,10 +48,9 @@
 //! rollover; the generation is read without it (`READ_ONCE(pmap_asid_gen)`).
 //!
 //! ## Deviations
-//! - `pmap_rollover_asid` walks `CPU_INFO_FOREACH` for each CPU's `ci_curpm`; the CPUs'
-//!   `struct cpu_info` is still `bsd`'s (N4), so the backend keeps its own record of each
-//!   CPU's loaded pmap ([`set_curpm`], written by `Backend::load` where `pmap_setttb` writes
-//!   `ci_curpm`; `bsd`'s copy went at N9.10), indexed by `cpu_number()`.
+//! - `pmap_rollover_asid` walks `CPU_INFO_FOREACH` for each CPU's `ci_curpm`; the backend
+//!   keeps that member itself, a record of each CPU's loaded pmap indexed by `cpu_number()`
+//!   ([`set_curpm`], written by `Backend::load` where `pmap_setttb` writes `ci_curpm`).
 //!
 //! ## Redesign
 //! - LZ caps the ASIDs at 256 (`PMAP_NASID`, an 8-word bitmap): the C's probe of

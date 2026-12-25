@@ -1658,31 +1658,6 @@ native = ["AcpiFdtDriver"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/bus_space.rs"
-lz = ["sys/arch/arm64/arm64/bus_space.rs"]
-status = "redesigned"
-unsafe_left = [
-    { item = "generic_space_read_1", paid_by = "N9" },
-    { item = "generic_space_read_2", paid_by = "N9" },
-    { item = "generic_space_read_4", paid_by = "N9" },
-    { item = "generic_space_read_8", paid_by = "N9" },
-    { item = "generic_space_write_1", paid_by = "N9" },
-    { item = "generic_space_write_2", paid_by = "N9" },
-    { item = "generic_space_write_4", paid_by = "N9" },
-    { item = "generic_space_write_8", paid_by = "N9" },
-    { item = "generic_space_map", paid_by = "N9" },
-    { item = "generic_space_unmap", paid_by = "N9" },
-]
-notes = "N7.9ac0 (debugger, 2026-12-11): redesigned under U34: generic_space_map no longer has LZ's identity branch before pmap_init (the physical address as the handle inside the 1 GiB TTBR0 device map, unported! beyond it), which refused QEMU ramfb's frame buffer (in RAM, above the first GiB) for simplefb's early console with `set tty fb0` and so let simplefb_attach take the console over with a zeroed backing store (rasops32_putchar's subtract overflow, then a panic looping on its own console output); every map goes through kernel::vm::km::map_device from pmap_bootstrap on, in the kernel half as the C's pmap_bootstrap_bs_map; its unsafe listed in unsafe_left, paid by N9 (arm64-only file: com and lpt still compile on arm64, arch/arm64/arm64/conf.rs, and read through its generic_space_*, so it goes with bsd; docs/SCAFFOLDING.md, U515); before it was adapted (hal pmap, layout, param, mmio, vm_bsd, kernel km). M2: arm64_bs_tag, fdt_cons_bs_tag, generic_space_read/write_1/2/4/8, generic_space_map (identity inside the 1 GiB bootstrap device map until pmap_init; M6-b2: afterwards kernel-half mappings from the vmmap range through pmap_growkernel + pmap_kenter_cache with the cache mode from the flags, the C's km_alloc(kv_any); unmap = pmap_kremove, the range is not reused), unmap, region, vaddr; raw-multi and mmap are M6; kern_sig.c: generic_space_map takes its range from the vmmap window (VMMAP_SIZE) and reports running out of it instead of overlapping kernel_map; ; M12: generic_space_mmap and arm64_bs_tag's bus_private (NULL) and _space_mmap; after pmap_init a mapping beyond the vmmap window (a 256 MiB PCIe ECAM region) takes km_alloc(kv_any, kp_none, kd_nowait) as the C does for every mapping, given back with km_free by generic_space_unmap; pmap_update after map and unmap, as in C; N7.0: generic_space_map after pmap_init is kernel::vm::km::map_device::<Untyped> (the vmmap window by the token, else km_alloc; the pages entered by hal's KernelMapper::map_device, managed frames refused) and the handle Mmio::into_legacy_va; the flags' memory types as before (DevCache); generic_space_unmap, the reads and writes unchanged; review S3: LZ's flag translation (PREFETCHABLE to Device-nGnRE, POSTED ignored; the C: PREFETCHABLE to PMAP_CACHE_CI, POSTED to nGnRE) is this module's deviation now, closed by N7.2b (simplebus's map) and N7.5 (pciecam's)"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/cpufunc.rs"
-adapted_by = ["sys/hal/arch/arm64/cpufunc.rs", "sys/hal/arch/arm64/pmap/cpufunc.rs", "sys/hal/arch/arm64/smccc.rs", "sys/kernel/dev/arm64/bus_dma.rs"]
-lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
-status = "adapted"
-notes = "N7.11c: cpu_dcache_inv_range (bsd's bus_dma its last caller; the kernel's tag runs hal's cpu_dcache_wbinv_range at POSTREAD, row 463) and cpu_setttb (no caller; hal's pmap switches TTBR0 itself) deleted with dcache_line_size and dcache_range!: the module is hal's re-exports alone; TLB invalidations and cpu_setttb as asm! blocks (no RETGUARD, no CPTAG_REPEAT_TLBI codepatch until M4); M6-b2: cpu_icache_sync_range (line sizes from CTR_EL0); M7b: cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_dcache_inv_range (unsafe: it discards dirty lines) for bus_dma, the cache_handle_range macro as dcache_range! with dcache_line_size read from CTR_EL0; M16f: cpu_idcache_wbinv_range (idcache_line_size from CTR_EL0), called by pmap_kenter_cache for non-cacheable mappings of managed pages (agintc's tables); N4.8b: cpu_wfi, the four TLB flushes and the non-discarding cache operations are hal's (hal::arch::arm64::cpufunc), re-exported; smc_call, hvc_call, cpu_setttb and cpu_dcache_inv_range stay (unsafe fn or firmware calls, until typed); N7.2c c1: smc_call and hvc_call go into hal's smccc trap"
-
-[[module]]
 rust = "sys/hal/arch/arm64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
@@ -1946,20 +1921,6 @@ notes = "N9.11b: db_stack_trace_print from a frame or from the debugger register
 lz = "sys/arch/arm64/arm64/db_trace.rs::db_get_value"
 native = ["sys/kernel/ddb/command.rs::db_get_value"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/fpu.rs"
-lz = ["sys/arch/arm64/arm64/fpu.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/hal/arch/arm64/fpu.rs", "sys/kernel/base/prf.rs"]
-notes = "N8.9b: fpu_drop gone with its last caller (setregs, hal::cpu::trap::set_exec_regs); M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/intr.rs"
-lz = ["sys/arch/arm64/arm64/intr.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/arm64/agtimer.rs", "sys/kernel/dev/arm64/acpi_machdep.rs", "sys/kernel/sched/mod.rs", "sys/kernel/base/prf.rs", "sys/kernel/dev/arm64/cpu.rs"]
-notes = "N7.14a: the establish half goes with its last callers (machine::fdt's legacy fdt_intr_*, include/fdt.rs, the PCI edge): raw, NativeIntrHandle, handle, alloc, new_handle, the arm_intr_establish_fdt* family, arm_intr_disestablish_fdt, arm_intr_enable/disable/route, intr_barrier, intr_set_wakeup and the re-exports of the kernel's functions; the spl half and arm_send_ipi stay (N9); N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
@@ -2323,20 +2284,6 @@ adapted_by = ["sys/hal/arch/arm64/trap.rs"]
 notes = "N9.11b: WRITE_SPECIALREG goes with its last user, ddb's MDSCR_EL1 write, which hal's trap return makes; M4: INSN_SIZE, READ_SPECIALREG/WRITE_SPECIALREG (macros taking the register name as a literal), the ESR_ELx exception classes and the ISS bits the trap handler reads, ISS_BRK_COMMENT_MASK, DBG_MDSCR_*, PSR_*; the ID registers, SCTLR/TCR/CPACR/MAIR fields, the cache, timer and GIC system registers come with CPU identification (M4-b) and their subsystems; M5: CNTKCTL_EL0VCTEN, CNTV_CTL_*, CURRENTEL_EL_*; M5-b2: the CPACR_EL1 fields; M6-b: PSR_M_EL0t, PSR_DIT; M7b: MPIDR_AFF0..3 and MPIDR_AFF (mainbus_match_primary); kern_sig.c: PSR_BTYPE; efi(4): TCR_T0SZ_SHIFT, TCR_T0SZ (tcr_t0sz); M11a: CCSIDR (both formats), CLIDR, CSSELR, CTR_IL1P, every ID_AA64* field constant (the NAME(x) accessors are NAME_MASK masks at the use), ISS_MSR_* (iss_msr_field for the accessors), SCTLR_*, TCR_A1, DBG_MDSCR_TDCC; CNTKCTL_EVNTEN/EVNTDIR/EVNTI_SHIFT/EVNTI_MASK are not in the C header (CNTKCTL_EL1's event stream fields, for agtimer_evtstrm_enable).; M14 (A3): TCR_AS, TCR_IPS_SHIFT, TCR_TG1_4K, TCR_SH1_IS, TCR_ORGN1_WBWA, TCR_IRGN1_WBWA, TCR_TG0_4K, TCR_SH0_IS, TCR_ORGN0_WBWA, TCR_IRGN0_WBWA, TCR_CACHE_ATTRS, TCR_SMP_ATTRS, TCR_T1SZ (tcr_t1sz), CNTHCTL_EL1PCEN/EL1PCTEN, ICC_SRE_EL2_SRE/EN (locore.S)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/bus.rs"
-lz = ["sys/arch/arm64/include/bus.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/kernel/dev/bus_dma.rs"]
-notes = "M2: struct bus_space with single-register accessors, map/unmap/subregion/vaddr (fn pointers; _space_map is unsafe fn), BUS_SPACE_MAP_*, bus_space_barrier (dsb sy); raw-multi accessors, _space_mmap and bus_private come with their drivers; M8: BusSpace compares by identity (PartialEq on the tag's address), for pluart_param's console check; M12: bus_private (*mut c_void; BusSpace is now Clone/Copy and unsafe impl Sync/Send) and _space_mmap (Option<Paddr>, None for -1) with bus_space_mmap, for the bridges that copy a tag (simplebus, pciecam); N7.14a: the bus_dma half M7b added (BUS_DMA_*, BUS_DMASYNC_*, struct bus_dma_tag, struct bus_dmamap and the table's function types) is deleted: arm64's DMA is the kernel's (kernel::dev::bus_dma, kernel::dev::arm64::bus_dma, hal::dev::dma; the [[module.fn]] rows under sys/kernel/dev/bus_dma.rs), and what is left is the bus_space half"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/include/cpu.rs"
-lz = ["sys/arch/arm64/include/cpu.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs", "sys/lib/sysdefs/proc/machdep.rs", "sys/kernel/sched/mod.rs", "sys/hal/panic.rs", "sys/kernel/ddb/arm64/interface.rs"]
-notes = "N9.5: ci_schedstate, struct clockframe with the CLKF_* macros and CPU_BUSY_CYCLE gone with their last readers; M0: DAIF helpers (restore_daif, enable/disable_irq_daif[_ret], intr_enable/disable/restore); M4: struct cpu_info (the fields the exception and interrupt paths use, in C order), curcpu (tpidr_el1), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING, CPUF_*, CI_DDB_*; the topology fields, the scheduler state, CTL_MACHDEP and the cache helpers come with M4-b/M5; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = trapframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; M11a: struct cpu_info complete (topology, PSCI idle state, opp table/idx/max, cpu supply, capacity, prev_sleep/last_itime; srp hazards, xcall and ci_uvm still out); fields other CPUs touch are atomics (ci_flags, ci_want_resched, ci_opp_idx/max, ci_ddb_paused) or CiPtr (ci_next, ci_curproc, ci_curpm); ci_dev is a *const Device; CPU_IS_RUNNING true without MULTIPROCESSOR, CPU_INFO_UNIT from ci_dev with it; CPU_BUSY_CYCLE; M16d: cpu_rnd_messybits (CNTVCT_EL0 XOR its bit reversal, low 32 bits), machine::Cpu::cpu_rnd_messybits; N4.8a: ci_queue leaves cpu_info (kernel::time::clockintr::CPUS); N7.2c c2: the members only cpu.c named (ci_dev, ci_node, ci_flags, the PSCI idle state, the operating points, ci_capacity, ci_cputype, ci_flush_bp, ci_serror, ci_trampoline_vectors) are the kernel's cpu(4) record, the start's (ci_self, ci_ttbr1, ci_el1_stkend, ci_mpidr, ci_midr) hal's; CPU_IS_RUNNING reads the kernel's flags, CPU_INFO_UNIT is ci_cpuid (the device's unit); OppTable's import goes; N8.9c: CPU_ID_AA64ISAR0 and CPU_ID_AA64ISAR1 re-exported from sysdefs"
-
-[[module]]
 rust = "sys/kernel/ddb/arm64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/db_machdep.rs"]
@@ -2419,19 +2366,6 @@ kind = "dropped"
 reason = "WRITE_SPECIALREG: each register's write is its own msr in hal, with its proof; the last user, ddb's of MDSCR_EL1, is single_step (sys/hal/arch/arm64/trap.rs)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/hypervisor.rs"
-lz = ["sys/arch/arm64/include/hypervisor.rs"]
-status = "inherited"
-notes = "M14 (A3): what locore.S's drop_to_el1 writes: CPTR_RES1, HCR_TGE, HCR_RW, HCR_E2H, HCR_APK, HCR_API (reference-backed test); the rest of the EL2 registers come with vmm(4)"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/include/intr.rs"
-lz = ["sys/arch/arm64/include/intr.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/arm64/intr.rs", "sys/kernel/dev/intr.rs", "sys/hal/cpu/intr.rs", "sys/kernel/dev/arm64/agintc.rs"]
-notes = "N7.14a: MachineIntrHandle, IcEstablishFn, IcEstablishMsiFn, InterruptController and the IntrFn re-export go with the establish half (kernel::dev::arm64::intr's IntrHandle and InterruptController, kernel::dev::intr's IntrHandler); N7.2a3: struct arm_intr_func goes with the last legacy GIC (the controller implements hal::cpu::intr::IntrHardware). N7.2a1: the levels re-exported from hal::cpu::intr, the trigger types, IPI numbers and SOFTINTR_XCALL from kernel::dev::arm64::intr, IntrFn from kernel::dev::intr; the three legacy structs stay for the drivers in bsd. M3: the levels; M4: IST_* (with the arm64 extra trigger types), SOFTINTR_XCALL, struct machine_intr_handle, struct arm_intr_func, struct interrupt_controller (ic_establish's name is &str, the cookie a *const ()); the spl*() helpers are the machine::intr contract; ARM_IPI_* with MULTIPROCESSOR (M5); M11a: ARM_IPI_NOP/DDB/HALT/XCALL; ; M12: ic_establish_msi in struct interrupt_controller (IcEstablishMsiFn, addr/data as &mut u64)"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/mplock.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/mplock.rs"]
@@ -2506,12 +2440,6 @@ status = "redesigned"
 notes = "N8.9d: Reg and Fpreg AbiPod (a core dump's register notes are their bytes), the C's eight bytes of tail padding of struct fpreg a named zero member; the host double's register sets too"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/signal.rs"
-adapted_by = ["sys/hal/arch/arm64/include/signal.rs"]
-lz = ["sys/arch/arm64/include/signal.rs"]
-status = "adapted"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/signal.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/signal.rs"]
@@ -2519,17 +2447,21 @@ status = "redesigned"
 notes = "N4.8b: sig_atomic_t and struct sigcontext beside the signal frame hal::cpu::sig builds; LZ's unsafe impl AbiPod (bsd's copy trait) is hal::abi_pod!, which proves the fields tile it; bsd's header re-exports them"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/tcb.rs"
-lz = ["sys/arch/arm64/include/tcb.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/hal/arch/arm64/include/tcb.rs", "sys/hal/cpu/thread.rs"]
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/tcb.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/tcb.rs"]
 status = "redesigned"
 notes = "N4.8b: the kernel half of <machine/tcb.h> with the pcb it reads: __aarch64_set_tcb (the msr tpidr_el0, LZ's 1 unsafe, moved from bsd) and TCB_INVALID (none on arm64); TCB_GET and TCB_SET are hal::cpu::thread::tcb_get and tcb_set over the switch's pcb access (another thread's read under the scheduler's lock, which the setter takes too); bsd's header keeps the names for its callers"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/tcb.rs::tcb_get"
+native = ["sys/hal/cpu/thread.rs::tcb_get"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/tcb.rs::tcb_set"
+native = ["sys/hal/cpu/thread.rs::tcb_set"]
+kind = "moved"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/timetc.rs"
@@ -26432,6 +26364,31 @@ lz = "sys/arch/arm64/arm64/fpu.rs::fpu_drop"
 native = ["drop_state"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/fpu.rs::fpu_save"
+native = ["save_current"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/fpu.rs::fpu_load"
+native = ["load_current"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/fpu.rs::fpu_kernel_enter"
+native = ["kernel_enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/fpu.rs::fpu_kernel_exit"
+native = ["kernel_exit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/fpu.rs::sve_load"
+native = ["sve_load_current"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/hal/cpu/intr.rs"
 crate = "hal"
@@ -26441,6 +26398,46 @@ notes = "N2: the interrupt-level guard (SplGuard). N4.5c: spl(9)'s generic half 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/intr.rs::ARM_SMASK"
 native = ["SMASK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_smask"
+native = ["smask"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_dflt_splraise"
+native = ["dflt_splraise"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_dflt_spllower"
+native = ["dflt_spllower"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_dflt_splx"
+native = ["dflt_splx"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_dflt_setipl"
+native = ["dflt_setipl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_do_pending_intr"
+native = ["do_pending_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_init_smask"
+native = ["init_smask"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/intr.rs::arm_splassert_check"
+native = ["splassert_check"]
 kind = "renamed"
 
 [[module]]
@@ -28175,6 +28172,100 @@ kind = "split"
 lz = "sys/arch/arm64/arm64/bus_space.rs::generic_space_unmap"
 native = ["KernelMapper::unmap_device", "sys/kernel/vm/km.rs::unmap_device"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_space.rs::ARM64_BS_TAG"
+native = []
+kind = "dropped"
+reason = "no tag: a block of registers is hal::dev::mmio::Mmio, whose reads and writes are its own"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_space.rs::FDT_CONS_BS_TAG"
+native = []
+kind = "dropped"
+reason = "no tag: a block of registers is hal::dev::mmio::Mmio, whose reads and writes are its own"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_space.rs::generic_space_region"
+native = []
+kind = "dropped"
+reason = "no driver takes a part of a block with a handle of its own: a register is named by its offset"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_space.rs::generic_space_vaddr"
+native = ["Mmio::addr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/bus_space.rs::generic_space_mmap"
+native = []
+kind = "dropped"
+reason = "its one user, a frame buffer's mmap(2), names the physical page itself (kernel::dev::fdt::simplefb)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_SPACE_MAP_CACHEABLE"
+native = ["DevCache"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_SPACE_MAP_POSTED"
+native = ["DevCache"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_SPACE_MAP_PREFETCHABLE"
+native = ["DevCache"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BUS_SPACE_MAP_LINEAR"
+native = []
+kind = "dropped"
+reason = "every mapping here is linear, as arm64's is in the C, which ignores the flag"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusSpaceHandle"
+native = ["Mmio"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusSpace"
+native = []
+kind = "dropped"
+reason = "no tag: a block of registers is hal::dev::mmio::Mmio, whose reads and writes are its own"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::BusSpace::eq"
+native = []
+kind = "dropped"
+reason = "no tag: a block of registers is hal::dev::mmio::Mmio, whose reads and writes are its own"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::bus_space_read_8"
+native = ["Mmio::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::bus_space_write_8"
+native = ["Mmio::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::bus_space_mmap"
+native = []
+kind = "dropped"
+reason = "as generic_space_mmap"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::bus_space_copy_2"
+native = []
+kind = "dropped"
+reason = "a frame buffer's copies are hal::dev::fb::FrameBuf's; no other driver copies registers"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/bus.rs::bus_space_barrier"
+native = ["sys/hal/cpu/start.rs::barrier"]
+kind = "merged"
 
 [[module]]
 rust = "sys/hal/dev/dma.rs"
@@ -40641,6 +40732,158 @@ native = []
 kind = "dropped"
 reason = "the size of that table of names; cpu_sysctl refuses an id past the last by its match"
 
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::CPU_INFO_PRIMARY"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPU_INFO_PRIMARY"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::CPU_INFO"
+native = ["sys/hal/cpu/curcpu.rs::CORES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::cpu_info_list"
+native = ["sys/hal/cpu/curcpu.rs::CORES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_PRIMARY"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_PRIMARY"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_AP"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_AP"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_IDENTIFY"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_IDENTIFY"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_IDENTIFIED"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_IDENTIFIED"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_PRESENT"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_PRESENT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_GO"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_GO"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_RUNNING"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPUF_RUNNING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_PARK"
+native = []
+kind = "dropped"
+reason = "no code of this port parks a processor: nothing set or read it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPUF_PARKED"
+native = []
+kind = "dropped"
+reason = "as CPUF_PARK"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CpuInfo"
+native = ["sys/hal/cpu/curcpu.rs::CpuCore", "sys/kernel/dev/arm64/cpu.rs::Cpu"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CpuInfo::new"
+native = ["sys/hal/cpu/curcpu.rs::CpuCore::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CpuInfo::default"
+native = []
+kind = "dropped"
+reason = "nothing made one by its default"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CiPtr"
+native = []
+kind = "dropped"
+reason = "a pointer of struct cpu_info that another processor reads: the thread is an atomic of hal's CpuCore, the list of the processors hal's table of cores by number"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CiPtr::null"
+native = []
+kind = "dropped"
+reason = "a pointer of struct cpu_info that another processor reads: the thread is an atomic of hal's CpuCore, the list of the processors hal's table of cores by number"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CiPtr::new"
+native = []
+kind = "dropped"
+reason = "a pointer of struct cpu_info that another processor reads: the thread is an atomic of hal's CpuCore, the list of the processors hal's table of cores by number"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CiPtr::get"
+native = []
+kind = "dropped"
+reason = "a pointer of struct cpu_info that another processor reads: the thread is an atomic of hal's CpuCore, the list of the processors hal's table of cores by number"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CiPtr::set"
+native = []
+kind = "dropped"
+reason = "a pointer of struct cpu_info that another processor reads: the thread is an atomic of hal's CpuCore, the list of the processors hal's table of cores by number"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::cpu_info_primary"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPU_INFO_PRIMARY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::cpu_is_primary"
+native = ["sys/kernel/sched/mod.rs::cpu_is_primary"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::cpu_is_running"
+native = ["sys/kernel/dev/arm64/cpu.rs::is_running"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::cpu_info_unit"
+native = ["sys/hal/cpu/curcpu.rs::cpu_number"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::restore_daif"
+native = []
+kind = "dropped"
+reason = "the interrupt mask is hal's alone, set and put back by a guard: no caller was left outside it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::enable_irq_daif"
+native = []
+kind = "dropped"
+reason = "the interrupt mask is hal's alone, set and put back by a guard: no caller was left outside it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::disable_irq_daif"
+native = []
+kind = "dropped"
+reason = "the interrupt mask is hal's alone, set and put back by a guard: no caller was left outside it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::disable_irq_daif_ret"
+native = []
+kind = "dropped"
+reason = "the interrupt mask is hal's alone, set and put back by a guard: no caller was left outside it"
+
 [[module]]
 rust = "sys/kernel/dev/arm64/ioconf.rs"
 crate = "kernel"
@@ -42934,8 +43177,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::cpu_info_alloc"
-native = ["sys/bsd/arch/arm64/arm64/machdep.rs::cpu_info_alloc"]
-kind = "moved"
+native = ["cpu_attach"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::dsb_sev"

@@ -19,14 +19,7 @@
 /* <CODE> */
 //! arm64 machine-dependent sources: OpenBSD `sys/arch/arm64/arm64/*.c` and `*.S`.
 //!
-//! `machdep` (boot, the early init, `consinit`), `intr` (`delay`, the IRQ controller's
-//! dispatch) and `bus_space` are partial ports; the emulator exit under feature `qemu` is `hal`'s since
-//! N7.boot9 (`hal::cpu::qemu`). `bus_dma` (M7b) is the kernel's since N7.11c
-//! (`kernel::dev::arm64::bus_dma`).
+//! What is left is `machdep`: the boot's early init, `consinit` and `cpu_startup`.
 
-pub mod bus_space;
-pub mod cpufunc;
-pub mod fpu;
-pub mod intr;
 pub mod machdep;
 /* </CODE> */

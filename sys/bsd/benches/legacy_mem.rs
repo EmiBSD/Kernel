@@ -59,11 +59,9 @@ use std::vec::Vec;
 
 use bsd::kern::proc_glue::BsdProcGlue;
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
+use bsd::machine::Machine;
 use bsd::machine::cons::consinit;
-use bsd::machine::cpu::curcpu;
-use bsd::machine::intr::{splclock, splx};
 use bsd::machine::pmap::Pmap;
-use bsd::machine::{Cpu, Machine};
 use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
@@ -179,7 +177,7 @@ fn running_thread() -> &'static Proc {
         false,
     ))));
     p.set_stat(SONPROC);
-    Machine::set_curproc(curcpu(), Some(p));
+    hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
     p
 }
 
@@ -195,14 +193,14 @@ fn clock_run(cl: Clockintr) -> Duration {
     for _ in 0..OPS / DISPATCHES {
         tc::tc_windup(&mut tc::WINDUP.lock(), None, None, None, None);
         clockintr_schedule(cl, tc::nsecuptime() + 500);
-        let s = splclock();
+        let s = hal::cpu::intr::splraise_raw(hal::cpu::intr::IPL_CLOCK);
         let mut ran = 0;
         let t = Instant::now();
         for _ in 0..DISPATCHES {
             ran += usize::from(clockintr_dispatch(black_box(&frame)));
         }
         time += t.elapsed();
-        splx(s);
+        hal::cpu::intr::splx(s);
         check(
             "dispatches that ran the event",
             ran as u64,
@@ -254,7 +252,7 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     if wanted(names[1]) {
         report(names[1], clock_row(advance_only));
     }
-    Machine::set_curproc(curcpu(), None);
+    hal::cpu::thread::set_current_static::<Proc>(None);
 }
 
 fn main() {

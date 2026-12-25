@@ -17,25 +17,13 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<machine/proc.h>`, `<machine/pcb.h>` and `proc0paddr` as a trait: the machine-dependent
-//! parts of a thread.
-//!
-//! Milestone M5 (part b) needs `struct mdproc` (the per-thread machine state `struct proc`
-//! embeds) and `struct pcb` (the process control block `struct user` holds at the top of the
-//! kernel stack). Both are plain data per architecture; generic code only embeds them and
-//! hands references to the machine.
+//! `<machine/pcb.h>` as a trait: `struct pcb`, the process control block `struct user` holds
+//! at the bottom of the kernel stack (`struct mdproc` is `hal`'s, in the thread's slot).
 
 use crate::machine::Machine;
 
-/// The machine-dependent thread and process control block types.
+/// The machine-dependent process control block type.
 pub trait MachineProc {
-    /// `struct mdproc`: machine-dependent part of the proc structure.
-    type Mdproc: 'static;
-
-    /// The `struct mdproc` of a thread before `cpu_fork`: all zero (what a `static struct
-    /// proc` holds). An associated constant, so `proc0` can be a `static`.
-    const MDPROC_INIT: Self::Mdproc;
-
     /// `struct pcb`: the process control block.
     type Pcb: 'static;
 

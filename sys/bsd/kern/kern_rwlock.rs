@@ -88,7 +88,6 @@ use core::sync::atomic::{AtomicU32, Ordering, fence};
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_lock::_kernel_lock_held;
 use crate::kern::kern_synch::{sleep_finish, sleep_setup, wakeup, wakeup_one};
-use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;
 use crate::sys::param::{PCATCH, PLOCK};
 use crate::sys::rwlock::{
@@ -128,7 +127,7 @@ fn rw_dec(p: &AtomicU32) {
 
 /// `rw_self`: the owner word of the running thread as a writer.
 fn rw_self() -> usize {
-    let mut this = curproc().map_or(0, |p| ptr::from_ref(p) as usize);
+    let mut this = hal::cpu::thread::current_addr();
 
     this &= !RWLOCK_MASK;
     this |= RWLOCK_WRLOCK;

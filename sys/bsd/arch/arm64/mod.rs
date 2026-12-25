@@ -28,21 +28,11 @@
 pub mod arm64;
 pub mod include;
 
-use core::arch::asm;
-use core::cell::Cell;
-
-use crate::machine::bus::{BusAddr, BusSize, BusSpace};
-use crate::sys::proc::ProcExt;
-
-use crate::machine::copy::UserCopy;
 use crate::machine::exec::MachineExec;
 use crate::machine::proc::MachineProc;
-use crate::machine::tcb::Tcb;
-use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, Pmap, VmParam};
+use crate::machine::{BootInfo, Console, Cpu, MachineInfo, Pmap, VmParam};
 use hal::boot::LoaderArgs;
 
-use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
 use crate::sys::types::Vaddr;
 use kernel::vm::types::UvmConstraintRange;
 
@@ -55,9 +45,6 @@ impl MachineInfo for Machine {
 }
 
 impl Cpu for Machine {
-    type CpuInfo = include::cpu::CpuInfo;
-    const MAXCPUS: u32 = include::cpu::MAXCPUS;
-
     fn early_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
         arm64::machdep::initarm(args, boot)
     }
@@ -68,149 +55,8 @@ impl Cpu for Machine {
         arm64::machdep::getbootinfo(args)
     }
 
-    fn halt() -> ! {
-        include::cpu::disable_irq_daif();
-        loop {
-            // SAFETY: `wfi` only waits for an event; with interrupts masked it just idles.
-            unsafe { asm!("wfi", options(nomem, nostack, preserves_flags)) };
-        }
-    }
-
-    fn boot(howto: i32) -> ! {
-        // The kernel's boot(9) (N7.boot9).
-        kernel::base::boot::boot::<crate::kern::proc_glue::BsdProcGlue>(howto)
-    }
-
-    fn delay(usec: u32) {
-        // The kernel's agtimer is the machine's clock (N7.2b2b; scaffolding until N9).
-        kernel::time::clock::delay(usec)
-    }
-
     fn cpu_startup() {
         arm64::machdep::cpu_startup()
-    }
-
-    fn curcpu() -> &'static include::cpu::CpuInfo {
-        include::cpu::curcpu()
-    }
-
-    fn curcpu_ptr() -> *const () {
-        core::ptr::from_ref(include::cpu::curcpu()).cast()
-    }
-
-    fn curcpu_mutex_level_add(delta: i32) {
-        include::cpu::curcpu().core.add_mutex_level(delta);
-    }
-
-    fn curcpu_mutex_level() -> i32 {
-        include::cpu::curcpu().core.mutex_level()
-    }
-
-    fn cpu_info_foreach(f: &mut dyn FnMut(&'static include::cpu::CpuInfo)) {
-        let mut ci: *const include::cpu::CpuInfo = include::cpu::cpu_info_primary();
-        // SAFETY: `cpu_info_list` links static cpu_infos (just the primary before MP).
-        while let Some(info) = unsafe { ci.as_ref() } {
-            f(info);
-            ci = info.ci_next.get();
-        }
-    }
-
-    fn cpu_is_primary(ci: &include::cpu::CpuInfo) -> bool {
-        include::cpu::cpu_is_primary(ci)
-    }
-
-    fn cpu_info_unit(ci: &include::cpu::CpuInfo) -> u32 {
-        include::cpu::cpu_info_unit(ci)
-    }
-
-    fn ci_randseed(ci: &include::cpu::CpuInfo) -> &Cell<u32> {
-        &ci.ci_randseed
-    }
-
-    fn ci_curproc(ci: &include::cpu::CpuInfo) -> *const Proc {
-        ci.curproc_ptr()
-    }
-
-    fn set_curproc(ci: &include::cpu::CpuInfo, p: Option<&'static Proc>) {
-        kernel::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
-        hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
-    }
-
-    fn ci_idepth(ci: &include::cpu::CpuInfo) -> u32 {
-        ci.core.idepth()
-    }
-
-    fn proc_pc(p: &Proc) -> usize {
-        // SAFETY: `pcb_tf` is the thread's trap frame at the top of its u-area (`cpu_fork`),
-        // set before the thread first runs in user mode; read without a reference kept.
-        unsafe { (*p.pcb().pcb_tf.get()).tf_elr as usize }
-    }
-
-    fn proc_stack(p: &Proc) -> usize {
-        // SAFETY: as in `proc_pc`.
-        unsafe { (*p.pcb().pcb_tf.get()).tf_sp as usize }
-    }
-
-    // The kernel's agtimer is the machine's clock hardware itself (N7.2b2b): these forward
-    // to the kernel's clock, and `bsd` registers no ClockHardware of its own (KERNEL_CLOCK).
-    const KERNEL_CLOCK: bool = true;
-
-    fn cpu_initclocks() {
-        kernel::time::clock::cpu_initclocks()
-    }
-
-    fn cpu_startclock() {
-        kernel::time::clock::cpu_startclock()
-    }
-
-    fn setstatclockrate(newhz: i32) {
-        kernel::time::clock::setstatclockrate(newhz)
-    }
-
-    fn cpu_number() -> u32 {
-        include::cpu::cpu_number()
-    }
-
-    fn ci_cpuid(ci: &include::cpu::CpuInfo) -> u32 {
-        ci.ci_cpuid.get()
-    }
-
-    fn cpu_is_running(ci: &include::cpu::CpuInfo) -> bool {
-        include::cpu::cpu_is_running(ci)
-    }
-
-    fn ci_smt_id(ci: &include::cpu::CpuInfo) -> u32 {
-        ci.ci_smt_id.get()
-    }
-
-    fn intr_disable() -> u64 {
-        include::cpu::intr_disable()
-    }
-
-    unsafe fn intr_restore(s: u64) {
-        // SAFETY: forwarded: `s` came from `intr_disable` on this CPU.
-        unsafe { include::cpu::intr_restore(s) }
-    }
-
-    unsafe fn intr_enable() {
-        // SAFETY: forwarded: the caller's guarantee.
-        unsafe { include::cpu::intr_enable() }
-    }
-
-    fn kbd_reset() -> Option<&'static core::sync::atomic::AtomicI32> {
-        None
-    }
-
-    fn cpu_boot_secondary_processors() {
-        kernel::dev::arm64::cpu::cpu_boot_secondary_processors()
-    }
-
-    unsafe fn cpu_hatch(arg: usize) -> ! {
-        // No boot glue starts a processor on arm64 (N7.2c c1): `hal::cpu::start` enters the
-        // processors at its own entry and lands them in the kernel's `cpu_hatch_secondary`.
-        // The method stays for amd64's `mptramp` (N10).
-        let _ = arg;
-        kernel::assert::kpanic(format_args!("cpu_hatch: arm64 hatches through hal"))
     }
 }
 
@@ -281,184 +127,9 @@ impl Console for Machine {
     }
 }
 
-impl Exit for Machine {
-    fn exit(status: ExitStatus) -> ! {
-        #[cfg(feature = "qemu")]
-        {
-            hal::cpu::qemu::exit(status)
-        }
-        #[cfg(not(feature = "qemu"))]
-        {
-            let _ = status;
-            Self::halt()
-        }
-    }
-}
-
-impl BusSpace for Machine {
-    type Tag = &'static include::bus::BusSpace;
-    type Handle = include::bus::BusSpaceHandle;
-
-    const BUS_SPACE_MAP_CACHEABLE: u32 = include::bus::BUS_SPACE_MAP_CACHEABLE;
-    const BUS_SPACE_MAP_LINEAR: u32 = include::bus::BUS_SPACE_MAP_LINEAR;
-    const BUS_SPACE_MAP_PREFETCHABLE: u32 = include::bus::BUS_SPACE_MAP_PREFETCHABLE;
-
-    unsafe fn bus_space_map(
-        t: Self::Tag,
-        addr: BusAddr,
-        size: BusSize,
-        flags: u32,
-    ) -> Result<Self::Handle, Errno> {
-        // SAFETY: forwarded.
-        unsafe { (t._space_map)(t, addr, size, flags) }
-    }
-
-    fn bus_space_unmap(t: Self::Tag, h: Self::Handle, size: BusSize) {
-        (t._space_unmap)(t, h, size)
-    }
-
-    fn bus_space_subregion(
-        t: Self::Tag,
-        h: Self::Handle,
-        offset: BusSize,
-        size: BusSize,
-    ) -> Result<Self::Handle, Errno> {
-        (t._space_subregion)(t, h, offset, size)
-    }
-
-    fn bus_space_vaddr(t: Self::Tag, h: Self::Handle) -> *mut u8 {
-        (t._space_vaddr)(t, h)
-    }
-
-    fn bus_space_read_1(t: Self::Tag, h: Self::Handle, offset: BusSize) -> u8 {
-        (t._space_read_1)(t, h, offset)
-    }
-
-    fn bus_space_read_2(t: Self::Tag, h: Self::Handle, offset: BusSize) -> u16 {
-        (t._space_read_2)(t, h, offset)
-    }
-
-    fn bus_space_read_4(t: Self::Tag, h: Self::Handle, offset: BusSize) -> u32 {
-        (t._space_read_4)(t, h, offset)
-    }
-
-    fn bus_space_write_1(t: Self::Tag, h: Self::Handle, offset: BusSize, value: u8) {
-        (t._space_write_1)(t, h, offset, value)
-    }
-
-    fn bus_space_write_2(t: Self::Tag, h: Self::Handle, offset: BusSize, value: u16) {
-        (t._space_write_2)(t, h, offset, value)
-    }
-
-    fn bus_space_write_4(t: Self::Tag, h: Self::Handle, offset: BusSize, value: u32) {
-        (t._space_write_4)(t, h, offset, value)
-    }
-
-    fn bus_space_copy_2(
-        t: Self::Tag,
-        h1: Self::Handle,
-        o1: BusSize,
-        h2: Self::Handle,
-        o2: BusSize,
-        count: usize,
-    ) {
-        include::bus::bus_space_copy_2(t, h1, o1, h2, o2, count)
-    }
-
-    fn bus_space_barrier(
-        t: Self::Tag,
-        h: Self::Handle,
-        offset: BusSize,
-        length: BusSize,
-        flags: u32,
-    ) {
-        include::bus::bus_space_barrier(t, h, offset, length, flags)
-    }
-}
-
-impl Intr for Machine {
-    const IPL_NONE: i32 = include::intr::IPL_NONE;
-    const IPL_SOFTCLOCK: i32 = include::intr::IPL_SOFTCLOCK;
-    const IPL_SOFTNET: i32 = include::intr::IPL_SOFTNET;
-    const IPL_SOFTTTY: i32 = include::intr::IPL_SOFTTTY;
-    const IPL_BIO: i32 = include::intr::IPL_BIO;
-    const IPL_NET: i32 = include::intr::IPL_NET;
-    const IPL_TTY: i32 = include::intr::IPL_TTY;
-    const IPL_VM: i32 = include::intr::IPL_VM;
-    const IPL_AUDIO: i32 = include::intr::IPL_AUDIO;
-    const IPL_CLOCK: i32 = include::intr::IPL_CLOCK;
-    const IPL_SCHED: i32 = include::intr::IPL_SCHED;
-    const IPL_STATCLOCK: i32 = include::intr::IPL_STATCLOCK;
-    const IPL_HIGH: i32 = include::intr::IPL_HIGH;
-    const IPL_IPI: i32 = include::intr::IPL_IPI;
-    const IPL_MPFLOOR: i32 = include::intr::IPL_MPFLOOR;
-    const IPL_MPSAFE: i32 = include::intr::IPL_MPSAFE;
-    const IPL_WAKEUP: i32 = include::intr::IPL_WAKEUP;
-
-    fn splraise(ipl: i32) -> i32 {
-        arm64::intr::splraise(ipl)
-    }
-
-    fn spllower(ipl: i32) -> i32 {
-        arm64::intr::spllower(ipl)
-    }
-
-    fn splx(s: i32) {
-        arm64::intr::splx(s)
-    }
-
-    fn softintr(si: i32) {
-        arm64::intr::softintr(si)
-    }
-
-    fn splassert_check(wantipl: i32, func: &str) {
-        arm64::intr::arm_splassert_check(wantipl, func)
-    }
-}
-
 impl MachineProc for Machine {
-    type Mdproc = include::proc::Mdproc;
-    const MDPROC_INIT: include::proc::Mdproc = include::proc::Mdproc::new();
     type Pcb = include::pcb::Pcb;
     const PCB_INIT: include::pcb::Pcb = include::pcb::Pcb::new();
 }
 
-impl Tcb for Machine {
-    fn tcb_get(p: &Proc) -> usize {
-        include::tcb::tcb_get(p)
-    }
-
-    fn tcb_set(p: &Proc, addr: usize) {
-        include::tcb::tcb_set(p, addr)
-    }
-
-    fn tcb_invalid(_addr: usize) -> bool {
-        // arm64's <machine/tcb.h> has no TCB_INVALID.
-        false
-    }
-}
-
-/// The machine's copies are `hal`'s since N4.8b (`sys/hal/arch/arm64/copy.rs`, through
-/// `hal::user`'s typed copies).
-impl UserCopy for Machine {
-    fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
-        hal::user::UserPtr::<u8>::new(uaddr).copyin_slice(kbuf)
-    }
-
-    fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
-        hal::user::UserPtr::<u8>::new(uaddr).copyout_slice(kbuf)
-    }
-
-    fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
-        hal::user::UserPtr::<u8>::new(uaddr).copyinstr(kbuf)
-    }
-
-    fn copyin32(uaddr: usize) -> Result<u32, Errno> {
-        hal::user::UserPtr::<u32>::new(uaddr).copyin32()
-    }
-
-    fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
-        hal::user::UserPtr::<u8>::new(uaddr).copyoutstr(kbuf)
-    }
-}
 /* </CODE> */

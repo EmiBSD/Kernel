@@ -580,7 +580,7 @@ pub fn uvm_init() {
     kernel::base::dma_alloc::dma_alloc_init();
 
     // The pagers, the amaps, the kernel's swap object, the anons, the best-fit switches.
-    kernel::vm::init::uvm_init_late(crate::machine::intr::IPL_MPFLOOR);
+    kernel::vm::init::uvm_init_late(hal::cpu::intr::mpfloor());
 }
 
 /// `uvm_init_limits`: init per-process VM limits, the kernel's numbers

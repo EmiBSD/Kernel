@@ -39,16 +39,13 @@
 //! Upstream: sys/arch/arm64/include/cpu.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/cpu.rs@3c62ede68802
 //!
-//! **The register's premise.** `TPIDR_EL1` holds the address of the running CPU's `struct
-//! cpu_info`, whose first member is its [`CpuCore`] (`#[repr(C)]`; `bsd`'s
-//! `sys/arch/arm64/include/cpu.rs` asserts the offset 0 at compile time), so the register
-//! names the core. On the boot CPU [`set_current`] writes it (`initarm`'s first statement);
+//! **The register's premise.** `TPIDR_EL1` holds the address of the running CPU's [`CpuCore`]
+//! (what is left of the C's `struct cpu_info`), so the register names the core. On the boot CPU [`set_current`] writes it (`initarm`'s first statement);
 //! on a secondary CPU the entry code writes it before the CPU runs any Rust code (`start.S`,
-//! with the core `hal::cpu::start` recorded from a registered `&'static CpuCore` at the head of
-//! that CPU's `cpu_info`, once the MMU is on the kernel's tables, where it is mapped; the
+//! with the core `hal::cpu::start` recorded from a registered `&'static CpuCore`, once the MMU is on the kernel's tables, where it is mapped; the
 //! landing then finds the core in the registry before it reads `curcpu()`). Every
-//! `cpu_info` is a `static` (`cpu_info_primary`) or a leaked allocation (`cpu_info_alloc`):
-//! it lives for ever. That is the boot contract this module's read rests on, as the bridges'
+//! core is a `static` (the boot CPU's) or a leaked allocation (cpu(4)'s, one per other CPU):
+//! it lives for ever, as the `'static` the callers give says. That is the boot contract this module's read rests on, as the bridges'
 //! registration is (`sys/hal/bridges.rs`); before [`set_current`] ran on the boot CPU the
 //! register holds what the boot loader left, and [`current`] does not read it.
 //!
@@ -89,9 +86,9 @@ pub(crate) fn current() -> Option<&'static CpuCore> {
     // SAFETY: `mrs` of `TPIDR_EL1` reads a system register: no memory, no stack, no flags.
     // `INSTALLED` is set only by `set_current`, after it wrote the boot CPU's core there, and
     // every other CPU's register is written before that CPU runs code that reaches here (the
-    // module's premise): so the value is the address of a `CpuCore` at the head of a
-    // `cpu_info` that lives for ever. Every member of a `CpuCore` is an atomic, so the shared
-    // reference aliases no exclusive one, and `'static` is the `cpu_info`'s lifetime.
+    // module's premise): so the value is the address of a `CpuCore` that lives for
+    // ever (the `&'static CpuCore` that was installed). Every member of a `CpuCore` is an
+    // atomic, so the shared reference aliases no exclusive one.
     unsafe {
         asm!("mrs {}, tpidr_el1", out(reg) core, options(nomem, nostack, preserves_flags));
         Some(&*core)
@@ -111,8 +108,8 @@ pub(crate) fn set_current(c: &'static CpuCore) {
             "hal::cpu::set_current: this CPU's core is installed already"
         ));
     }
-    // SAFETY: `msr` of `TPIDR_EL1` writes a system register that only `curcpu()` reads (here
-    // and in `bsd`'s copy and assembly, which read the same `cpu_info` through it): no memory
+    // SAFETY: `msr` of `TPIDR_EL1` writes a system register that only `curcpu()` reads ([`current`]
+    // and `hal`'s assembly, which take it for the core's address): no memory
     // operand, no stack, no flags. The value is a `CpuCore` that lives for ever (`'static`),
     // which is what every reader assumes the register holds. Without `nomem`, so the store
     // of `INSTALLED` below stays after it.

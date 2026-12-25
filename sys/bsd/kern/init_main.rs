@@ -110,7 +110,7 @@ use crate::kern::uipc_socket::soinit;
 use crate::kern::vfs_init::{set_rootvnode, vfsinit};
 use crate::kern::vfs_vops::VOP_UNLOCK;
 use crate::machine::cons::consinit;
-use crate::machine::cpu::{Cpu, cpu_startup, curcpu};
+use crate::machine::cpu::cpu_startup;
 use crate::sys::buf::buf_daemon;
 use crate::sys::vnode::vref;
 use kernel::assert::kpanic;
@@ -145,7 +145,7 @@ use kernel::sig::SigactsRef;
 use kernel::vm::map::uvmspace_alloc_kernel;
 
 #[cfg(feature = "qemu")]
-use crate::machine::{Exit, ExitStatus};
+use hal::cpu::qemu::{ExitStatus, exit};
 
 /// `copyright`: printed right after the console comes up.
 pub const COPYRIGHT: &str = "Copyright (c) 1982, 1986, 1989, 1991, 1993\n\
@@ -168,9 +168,8 @@ pub use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
 pub fn main() -> ! {
     // Initialize the current process pointer (curproc) before any possible traps/probes to
     // simplify trap processing.
-    let ci = curcpu();
     let p: &'static Proc = &PROC0;
-    Machine::set_curproc(ci, Some(p));
+    hal::cpu::thread::set_current_static(Some(pin_static(p)));
     kernel::sched::set_thread_cpu(p, hal::cpu::cpu_number());
 
     // Initialize timeouts.
@@ -334,9 +333,8 @@ pub fn main() -> ! {
     let cpu = hal::cpu::cpu_number();
     clockqueue_init(cpu, kernel::sched::cpu_is_primary(cpu));
     kernel::sched::sched_init_cpu::<BsdProcGlue>(cpu);
-    Machine::ci_randseed(ci).set((arc4random() & 0x7fff_ffff) + 1);
-    // The randomized statclock's seed, the queue's own (N4.8a).
-    kernel::time::clockintr::set_randseed(cpu, Machine::ci_randseed(ci).get());
+    // ci->ci_randseed, the randomized statclock's, which its queue keeps.
+    kernel::time::clockintr::set_randseed(cpu, (arc4random() & 0x7fff_ffff) + 1);
 
     // Initialize timeouts in process context.
     timeout_proc_init();
@@ -537,11 +535,11 @@ pub fn main() -> ! {
         // reached), so that the two threads can ping-pong across CPUs (M11a).
         #[cfg(feature = "multiprocessor")]
         {
-            crate::machine::cpu::cpu_boot_secondary_processors();
+            kernel::dev::arm64::cpu::cpu_boot_secondary_processors();
             crate::kern::selftest::cpus_running();
         }
         crate::kern::selftest::kthread_pingpong();
-        Machine::exit(ExitStatus::Success);
+        exit(ExitStatus::Success);
     }
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::mpstress_requested() {
@@ -549,26 +547,26 @@ pub fn main() -> ! {
         // MULTIPROCESSOR the secondary processors start first, as for selftest=kthread.
         #[cfg(feature = "multiprocessor")]
         {
-            crate::machine::cpu::cpu_boot_secondary_processors();
+            kernel::dev::arm64::cpu::cpu_boot_secondary_processors();
             crate::kern::selftest::cpus_running();
         }
         if crate::kern::selftest::mpstress() {
-            Machine::exit(ExitStatus::Success);
+            exit(ExitStatus::Success);
         }
-        Machine::exit(ExitStatus::Failure);
+        exit(ExitStatus::Failure);
     }
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::vio_requested() {
         // The M7b network card check: the softnet thread exists since
         // kthread_run_deferred_queue.
         crate::kern::selftest::vio_check();
-        Machine::exit(ExitStatus::Success);
+        exit(ExitStatus::Success);
     }
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::taskq_requested() {
         // The systq and systqmp threads exist since kthread_run_deferred_queue.
         crate::kern::selftest::taskq_check();
-        Machine::exit(ExitStatus::Success);
+        exit(ExitStatus::Success);
     }
     // Kernel pages reused under a user pmap.
     #[cfg(feature = "qemu")]
@@ -576,7 +574,7 @@ pub fn main() -> ! {
 
     // Boot the secondary processors.
     #[cfg(feature = "multiprocessor")]
-    crate::machine::cpu::cpu_boot_secondary_processors();
+    kernel::dev::arm64::cpu::cpu_boot_secondary_processors();
     #[cfg(all(feature = "multiprocessor", feature = "qemu"))]
     {
         crate::kern::selftest::cpus_running();

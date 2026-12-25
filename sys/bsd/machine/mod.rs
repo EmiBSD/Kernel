@@ -32,28 +32,20 @@
 //! implementing it for arm64 and the host test double in the same commit.
 
 pub mod bootinfo;
-pub mod bus;
 pub mod cons;
-pub mod copy;
 pub mod cpu;
 pub use hal::machine::{exec, param, vmparam};
-pub mod intr;
 pub mod pmap;
 pub mod proc;
-pub mod tcb;
 
 pub use bootinfo::*;
-pub use bus::*;
 pub use cons::*;
-pub use copy::*;
 pub use cpu::*;
 pub use hal::machine::exec::*;
 pub use hal::machine::param::*;
 pub use hal::machine::vmparam::*;
-pub use intr::*;
 pub use pmap::*;
 pub use proc::*;
-pub use tcb::*;
 
 /// The selected architecture's implementation of the machine interface.
 pub use crate::arch::current::Machine;
@@ -61,19 +53,7 @@ pub use crate::arch::current::Machine;
 // Compile-time proof that the selected architecture implements the whole contract.
 const _: () = {
     const fn assert_impl<
-        M: MachineInfo
-            + MachineParam
-            + VmParam
-            + Cpu
-            + Console
-            + Exit
-            + BusSpace
-            + Pmap
-            + Intr
-            + MachineProc
-            + UserCopy
-            + MachineExec
-            + Tcb,
+        M: MachineInfo + MachineParam + VmParam + Cpu + Console + Pmap + MachineProc + MachineExec,
     >() {
     }
     assert_impl::<Machine>();

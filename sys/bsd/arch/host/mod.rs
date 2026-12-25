@@ -20,54 +20,30 @@
 //! Host test double for the machine interface. Not an OpenBSD architecture.
 //!
 //! Compiled whenever `target_os != "none"` so that `cargo test` runs on macOS/Linux and the
-//! compiler proves the `machine` contract is complete. It prints to stdout, has no-op SPL and
-//! fakes hardware with std collections. It must not grow logic: behaviour belongs in `kern/`.
+//! compiler proves the `machine` contract is complete. It prints to stdout. It must not grow logic: behaviour belongs in `kern/`.
 //!
 //! Its machine parameters mirror amd64's `<machine/param.h>` and `<machine/_types.h>`, so tests
 //! see the page geometry of a real architecture (`just test-ref` checks that they stay equal).
-//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and reads nothing, so what a test prints
-//! shows up with `--nocapture`; its bus space accepts every map, reads 0 and drops writes.
+//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and
+//! reads nothing, so what a test prints shows up with `--nocapture`.
 //! Its pmap is `hal`'s host backend (`sys/hal/arch/host/pmap.rs`: a `BTreeMap` per pmap)
 //! behind the same adapter as the machines' (`sys/machine/pmap.rs`); physical pages are
 //! numbers, not memory, so zeroing and copying them do nothing, and boot memory comes from
 //! the host allocator.
-//!
-//! No host device does DMA: its `bus_dma` types carry only the public members and every
-//! operation fails with `EOPNOTSUPP` (the archs' `bus_dma` is exercised by the QEMU boot
-//! self-test). It has no PCI bus either (a test brings its own host bridge, the kernel's
-//! `PciChipset`; N7.5d) and no PCI segment.
 
-use core::cell::Cell;
-use std::eprintln;
 use std::io::Write;
 
 use crate::kern::vm_bsd::VM_PSTRAT_BIGFIRST;
-use crate::machine::bus::{BusAddr, BusSize, BusSpace};
-use crate::machine::copy::UserCopy;
 use crate::machine::proc::MachineProc;
-use crate::machine::tcb::Tcb;
-use crate::machine::{
-    BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, MachineParam, Pmap, VmParam,
-};
+use crate::machine::{BootInfo, Console, Cpu, MachineInfo, MachineParam, Pmap, VmParam};
 use hal::boot::LoaderArgs;
 
-use crate::sys::errno::Errno;
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
-use crate::sys::proc::Proc;
-use crate::sys::proc::ProcExt;
 use crate::sys::types::{Dev, Paddr, Vaddr};
 use kernel::vm::types::UvmConstraintRange;
 
 /// The host implementation of the machine interface.
 pub struct Machine;
-
-/// The host's one bus space.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostBusSpace;
-
-/// A host bus space handle: the address that was "mapped".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HostBusSpaceHandle(usize);
 
 /// Where the host pretends kernel virtual space starts (amd64's `VM_MIN_KERNEL_ADDRESS`).
 const HOST_KVA_START: usize = 0xffff_8000_0000_0000;
@@ -133,65 +109,16 @@ impl MachineParam for Machine {
     }
 }
 
-/// The host's `struct cpu_info`: what the generic clock and scheduler code reaches.
-pub struct HostCpuInfo {
-    /// `ci_randseed`.
-    pub ci_randseed: Cell<u32>,
-}
-
-// SAFETY: the one host CPU; the tests that touch the queue serialise on their own lock. Its
-// `ci_curproc` and `ci_want_resched` are the running thread's `hal::cpu` core's (every host
-// thread a CPU of its own there), so two test threads never share them.
-unsafe impl Sync for HostCpuInfo {}
-
-/// The host's one CPU.
-static HOST_CPU_INFO: HostCpuInfo = HostCpuInfo {
-    ci_randseed: Cell::new(1),
-};
-
-/// The host's `struct mdproc`: nothing.
+/// The host's `struct pcb`: nothing.
 #[derive(Default)]
-pub struct HostMdproc;
-
-/// The host's `struct pcb`: nothing to switch; it only stores the TCB address `TCB_SET`
-/// records.
-#[derive(Default)]
-pub struct HostPcb {
-    /// The thread's TCB address (`pcb_tcb` on arm64, `pcb_fsbase` on amd64).
-    pub pcb_tcb: Cell<usize>,
-}
-
-// SAFETY: a thread's pcb is written by that thread (`TCB_SET`) or before it runs; the tests
-// that build threads serialise on their own lock.
-unsafe impl Sync for HostPcb {}
+pub struct HostPcb;
 
 impl MachineProc for Machine {
-    type Mdproc = HostMdproc;
-    const MDPROC_INIT: HostMdproc = HostMdproc;
     type Pcb = HostPcb;
-    const PCB_INIT: HostPcb = HostPcb {
-        pcb_tcb: Cell::new(0),
-    };
-}
-
-impl Tcb for Machine {
-    fn tcb_get(p: &Proc) -> usize {
-        p.pcb().pcb_tcb.get()
-    }
-
-    fn tcb_set(p: &Proc, addr: usize) {
-        p.pcb().pcb_tcb.set(addr);
-    }
-
-    fn tcb_invalid(_addr: usize) -> bool {
-        false
-    }
+    const PCB_INIT: HostPcb = HostPcb;
 }
 
 impl Cpu for Machine {
-    type CpuInfo = HostCpuInfo;
-    const MAXCPUS: u32 = 1;
-
     fn early_init(_args: &LoaderArgs, _boot: &BootInfo) -> Result<(), &'static str> {
         Ok(())
     }
@@ -201,117 +128,7 @@ impl Cpu for Machine {
         Err("getbootinfo: the host is not booted")
     }
 
-    /// The host has no CPU to park: the process ends instead.
-    fn halt() -> ! {
-        std::process::exit(0)
-    }
-
-    /// The host has nothing to reboot: the process ends with a failure status.
-    fn boot(howto: i32) -> ! {
-        let _ = std::io::stdout().flush();
-        eprintln!("host: boot(howto={howto:#x})");
-        std::process::exit(1)
-    }
-
-    fn delay(usec: u32) {
-        std::thread::sleep(std::time::Duration::from_micros(u64::from(usec)));
-    }
-
     fn cpu_startup() {}
-
-    fn curcpu() -> &'static HostCpuInfo {
-        &HOST_CPU_INFO
-    }
-
-    fn curcpu_ptr() -> *const () {
-        // Aligned, so bit 0 (the mutex waiter flag) is clear in its address.
-        static HOST_CPU: u64 = 0;
-        core::ptr::from_ref(&HOST_CPU).cast()
-    }
-
-    fn curcpu_mutex_level_add(_delta: i32) {}
-
-    fn curcpu_mutex_level() -> i32 {
-        0
-    }
-
-    fn cpu_info_foreach(f: &mut dyn FnMut(&'static HostCpuInfo)) {
-        f(&HOST_CPU_INFO);
-    }
-
-    fn cpu_is_primary(_ci: &HostCpuInfo) -> bool {
-        true
-    }
-
-    fn cpu_info_unit(_ci: &HostCpuInfo) -> u32 {
-        0
-    }
-
-    fn ci_randseed(ci: &HostCpuInfo) -> &Cell<u32> {
-        &ci.ci_randseed
-    }
-
-    /// The running thread's core's (`hal::cpu`: every host thread a CPU of its own).
-    fn ci_curproc(_ci: &HostCpuInfo) -> *const Proc {
-        hal::cpu::curcpu().curproc().cast()
-    }
-
-    /// The running thread's core's, as [`Cpu::ci_curproc`] reads it.
-    fn set_curproc(_ci: &HostCpuInfo, p: Option<&'static Proc>) {
-        hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
-    }
-
-    fn ci_idepth(_ci: &HostCpuInfo) -> u32 {
-        0
-    }
-
-    /// The host double has no user mode: no program counter to report.
-    fn proc_pc(_p: &Proc) -> usize {
-        0
-    }
-
-    /// The host double has no user mode: no stack pointer to report.
-    fn proc_stack(_p: &Proc) -> usize {
-        0
-    }
-
-    fn cpu_initclocks() {}
-
-    fn cpu_startclock() {}
-
-    fn setstatclockrate(_newhz: i32) {}
-
-    fn cpu_number() -> u32 {
-        0
-    }
-
-    fn ci_cpuid(_ci: &HostCpuInfo) -> u32 {
-        0
-    }
-
-    fn cpu_is_running(_ci: &HostCpuInfo) -> bool {
-        true
-    }
-
-    /// The host cannot mask interrupts; the state is always "enabled" (0).
-    fn intr_disable() -> u64 {
-        0
-    }
-
-    unsafe fn intr_restore(_s: u64) {}
-
-    unsafe fn intr_enable() {}
-
-    fn kbd_reset() -> Option<&'static core::sync::atomic::AtomicI32> {
-        None
-    }
-
-    fn cpu_boot_secondary_processors() {}
-
-    /// The host has no application processors to enter.
-    unsafe fn cpu_hatch(_arg: usize) -> ! {
-        std::process::exit(1)
-    }
 }
 
 impl VmParam for Machine {
@@ -402,208 +219,4 @@ impl Console for Machine {
     }
 }
 
-impl Exit for Machine {
-    fn exit(status: ExitStatus) -> ! {
-        let _ = std::io::stdout().flush();
-        std::process::exit(status.qemu_status() as i32)
-    }
-}
-
-impl BusSpace for Machine {
-    type Tag = HostBusSpace;
-    type Handle = HostBusSpaceHandle;
-
-    const BUS_SPACE_MAP_CACHEABLE: u32 = 0x01;
-    const BUS_SPACE_MAP_LINEAR: u32 = 0x02;
-    const BUS_SPACE_MAP_PREFETCHABLE: u32 = 0x08;
-
-    unsafe fn bus_space_map(
-        _t: Self::Tag,
-        addr: BusAddr,
-        _size: BusSize,
-        _flags: u32,
-    ) -> Result<Self::Handle, Errno> {
-        Ok(HostBusSpaceHandle(addr))
-    }
-
-    fn bus_space_unmap(_t: Self::Tag, _h: Self::Handle, _size: BusSize) {}
-
-    fn bus_space_subregion(
-        _t: Self::Tag,
-        h: Self::Handle,
-        offset: BusSize,
-        _size: BusSize,
-    ) -> Result<Self::Handle, Errno> {
-        Ok(HostBusSpaceHandle(h.0 + offset))
-    }
-
-    fn bus_space_vaddr(_t: Self::Tag, h: Self::Handle) -> *mut u8 {
-        h.0 as *mut u8
-    }
-
-    fn bus_space_read_1(_t: Self::Tag, _h: Self::Handle, _offset: BusSize) -> u8 {
-        0
-    }
-
-    fn bus_space_read_2(_t: Self::Tag, _h: Self::Handle, _offset: BusSize) -> u16 {
-        0
-    }
-
-    fn bus_space_read_4(_t: Self::Tag, _h: Self::Handle, _offset: BusSize) -> u32 {
-        0
-    }
-
-    fn bus_space_write_1(_t: Self::Tag, _h: Self::Handle, _offset: BusSize, _value: u8) {}
-
-    fn bus_space_write_2(_t: Self::Tag, _h: Self::Handle, _offset: BusSize, _value: u16) {}
-
-    fn bus_space_write_4(_t: Self::Tag, _h: Self::Handle, _offset: BusSize, _value: u32) {}
-
-    fn bus_space_copy_2(
-        _t: Self::Tag,
-        _h1: Self::Handle,
-        _o1: BusSize,
-        _h2: Self::Handle,
-        _o2: BusSize,
-        _count: usize,
-    ) {
-    }
-
-    fn bus_space_barrier(
-        _t: Self::Tag,
-        _h: Self::Handle,
-        _offset: BusSize,
-        _length: BusSize,
-        _flags: u32,
-    ) {
-    }
-}
-
-/// amd64's interrupt priority levels, so tests see a real machine's numbers.
-impl Intr for Machine {
-    const IPL_NONE: i32 = 0x0;
-    const IPL_SOFTCLOCK: i32 = 0x1;
-    const IPL_SOFTNET: i32 = 0x2;
-    const IPL_SOFTTTY: i32 = 0x8;
-    const IPL_BIO: i32 = 0x3;
-    const IPL_NET: i32 = 0x4;
-    const IPL_TTY: i32 = 0x9;
-    const IPL_VM: i32 = 0xa;
-    const IPL_AUDIO: i32 = 0xb;
-    const IPL_CLOCK: i32 = 0xc;
-    const IPL_SCHED: i32 = 0xc;
-    const IPL_STATCLOCK: i32 = 0xc;
-    const IPL_HIGH: i32 = 0xd;
-    const IPL_IPI: i32 = 0xe;
-    const IPL_MPFLOOR: i32 = 0x9;
-    const IPL_MPSAFE: i32 = 0x100;
-    const IPL_WAKEUP: i32 = 0x200;
-
-    /// The host has no interrupts: the level is `hal::cpu::intr`'s (the test thread's core), whose
-    /// lowering runs the soft interrupts pending on it, as on the machines.
-    fn splraise(ipl: i32) -> i32 {
-        hal::cpu::intr::splraise_raw(ipl)
-    }
-
-    fn spllower(ipl: i32) -> i32 {
-        hal::cpu::intr::spllower(ipl)
-    }
-
-    fn splx(s: i32) {
-        hal::cpu::intr::splx(s);
-    }
-
-    fn softintr(si: i32) {
-        if let Ok(si) = usize::try_from(si) {
-            hal::cpu::intr::softintr(si);
-        }
-    }
-
-    fn splassert_check(_wantipl: i32, _func: &str) {}
-}
-
-/// Whether `uaddr` lies in the user memory of `hal`'s host double (`hal::arch::host::copy`),
-/// where the kernel's copies (`hal::user`) find a test's user data (N5.3: `namei` is the
-/// kernel's); such an address is copied through that double.
-fn in_hal_user(uaddr: usize) -> bool {
-    use hal::arch::host::copy::{USER_BASE, USER_LEN};
-    (USER_BASE..USER_BASE + USER_LEN).contains(&uaddr)
-}
-
-/// The host has one address space: a "user" address is a pointer into the test's memory,
-/// so the copies are plain byte copies and a null address is the one `EFAULT`; an address in
-/// `hal`'s host user memory is copied through `hal`'s double, as the kernel copies it.
-impl UserCopy for Machine {
-    fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
-        if in_hal_user(uaddr) {
-            return hal::user::UserPtr::<u8>::new(uaddr).copyin_slice(kbuf);
-        }
-        if uaddr == 0 {
-            return Err(Errno::EFAULT);
-        }
-        // SAFETY: the test passed a pointer to `kbuf.len()` readable bytes.
-        unsafe {
-            core::ptr::copy_nonoverlapping(uaddr as *const u8, kbuf.as_mut_ptr(), kbuf.len())
-        };
-        Ok(())
-    }
-
-    fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
-        if in_hal_user(uaddr) {
-            return hal::user::UserPtr::<u8>::new(uaddr).copyout_slice(kbuf);
-        }
-        if uaddr == 0 {
-            return Err(Errno::EFAULT);
-        }
-        // SAFETY: the test passed a pointer to `kbuf.len()` writable bytes.
-        unsafe { core::ptr::copy_nonoverlapping(kbuf.as_ptr(), uaddr as *mut u8, kbuf.len()) };
-        Ok(())
-    }
-
-    fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
-        if in_hal_user(uaddr) {
-            return hal::user::UserPtr::<u8>::new(uaddr).copyinstr(kbuf);
-        }
-        if uaddr == 0 {
-            return Err(Errno::EFAULT);
-        }
-        for (i, slot) in kbuf.iter_mut().enumerate() {
-            // SAFETY: the test passed a pointer to a NUL-terminated string.
-            let c = unsafe { (uaddr as *const u8).add(i).read() };
-            *slot = c;
-            if c == 0 {
-                return Ok(i + 1);
-            }
-        }
-        Err(Errno::ENAMETOOLONG)
-    }
-
-    fn copyin32(uaddr: usize) -> Result<u32, Errno> {
-        if in_hal_user(uaddr) {
-            return hal::user::UserPtr::<u32>::new(uaddr).copyin32();
-        }
-        if uaddr == 0 || uaddr & 0x3 != 0 {
-            return Err(Errno::EFAULT);
-        }
-        // SAFETY: the test passed a pointer to an aligned, readable word.
-        Ok(unsafe { (uaddr as *const u32).read_volatile() })
-    }
-
-    fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
-        if in_hal_user(uaddr) {
-            return hal::user::UserPtr::<u8>::new(uaddr).copyoutstr(kbuf);
-        }
-        if uaddr == 0 {
-            return Err(Errno::EFAULT);
-        }
-        for (i, &c) in kbuf.iter().enumerate() {
-            // SAFETY: the test passed a pointer to `kbuf.len()` writable bytes.
-            unsafe { (uaddr as *mut u8).add(i).write(c) };
-            if c == 0 {
-                return Ok(i + 1);
-            }
-        }
-        Err(Errno::ENAMETOOLONG)
-    }
-}
 /* </CODE> */

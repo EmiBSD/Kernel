@@ -97,7 +97,6 @@ use crate::kern::kern_lock::{
 };
 use crate::kern::kern_rwlock::{rw_assert_anylock, rw_enter, rw_exit, rw_status};
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::intr::splx;
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{PCATCH, PNORELOCK, PRIMASK, PWAIT};
@@ -105,6 +104,7 @@ use crate::sys::proc::Proc;
 use crate::sys::refcnt::Refcnt;
 use crate::sys::rwlock::Rwlock;
 use crate::sys::systm::{COLD, INFSLP, SAFEPRI};
+use hal::cpu::intr::splx;
 use hal::cpu::panicking;
 use kernel::kassert;
 

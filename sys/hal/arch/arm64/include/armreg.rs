@@ -1056,5 +1056,25 @@ mod tests {
         assert_eq!(accesstype(ISS_DATA_WNR, false), PROT_WRITE);
         assert_eq!(accesstype(ISS_DATA_WNR | ISS_DATA_CM, false), PROT_READ);
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_hypervisor_s_bits_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/arch/arm64/include/hypervisor.h");
+        for (name, value) in [
+            ("CPTR_RES1", CPTR_RES1),
+            ("HCR_TGE", HCR_TGE),
+            ("HCR_RW", HCR_RW),
+            ("HCR_E2H", HCR_E2H),
+            ("HCR_APK", HCR_APK),
+            ("HCR_API", HCR_API),
+        ] {
+            assert_eq!(
+                crate::reftest::int(&defs, name),
+                Some(value as i64),
+                "{name}"
+            );
+        }
+    }
 }
 /* </TESTS> */

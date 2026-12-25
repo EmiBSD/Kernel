@@ -23,14 +23,10 @@
 
 pub use hal::arch::arm64::include::_types;
 pub mod armreg;
-pub mod bus;
-pub mod cpu;
 pub use hal::arch::arm64::include::disklabel;
 pub use hal::arch::arm64::include::elf;
 pub mod exec;
 pub mod frame;
-pub mod hypervisor;
-pub mod intr;
 pub use hal::arch::arm64::include::mplock;
 pub use hal::arch::arm64::include::mutex;
 pub mod param;
@@ -38,8 +34,6 @@ pub use hal::arch::arm64::include::pcb;
 pub use hal::arch::arm64::include::proc;
 pub use hal::arch::arm64::include::pte;
 pub use hal::arch::arm64::include::reg;
-pub mod signal;
-pub mod tcb;
 pub use hal::arch::arm64::include::timetc;
 pub mod vmparam;
 /* </CODE> */

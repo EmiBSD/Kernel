@@ -1906,14 +1906,6 @@ pub fn unmap_device<R: RegBlock>(m: Mmio<R>) {
     }
 }
 
-/// Whether `va` is device space that no allocator owns (the window, or what was stolen after
-/// it before uvm took the range: `KernelMapper::in_device_window`), so an unmap gives it
-/// nothing back.
-#[cfg(target_arch = "aarch64")]
-pub fn in_device_window(va: Vaddr) -> bool {
-    token().in_device_window(va)
-}
-
 /// The DMA memory of a bus with no IOMMU, whose bus address is the physical address
 /// (`hal::dev::dma::DmaMemory`; arm64's `_dmamem_*` of `bus_dma.c`), for a tag that keeps DMA
 /// coherent or not.

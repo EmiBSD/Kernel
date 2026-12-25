@@ -180,13 +180,12 @@
 //!   `hal` answers before `curcpu()` too.
 
 use core::ffi::CStr;
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
-use crate::arch::arm64::include::cpu::{CiPtr, CpuInfo, MAXCPUS};
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::PAGE_SIZE;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
@@ -205,7 +204,6 @@ use crate::unported;
 use hal::boot::LoaderArgs;
 use hal::mem::explicit_bzero;
 use hal::mem::fdtblob;
-use hal::mem::malloc::MBox;
 use hal::user::pod_from_bytes;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::BootstrapParams;
@@ -225,7 +223,6 @@ use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
 use kernel::vm::map::VM_MAP_PAGEABLE;
 use kernel::vm::page::{VmPage, uvm_setpagesize};
 use kernel::vm::types::UvmConstraintRange;
-use sysdefs::base::malloc::{M_DEVBUF, M_WAITOK};
 use sysdefs::dev::efi::{
     EFI_MEMORY_DESCRIPTOR_VERSION, EfiACPIMemoryNVS, EfiACPIReclaimMemory, EfiBootServicesCode,
     EfiBootServicesData, EfiConventionalMemory, EfiLoaderCode, EfiLoaderData, EfiMemoryDescriptor,
@@ -244,43 +241,6 @@ pub static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
 pub static UVM_MD_CONSTRAINTS: [&UvmConstraintRange; 1] = [&DMA_CONSTRAINT];
 /// The direct map covers at least this much, by the boot protocol's guarantee.
 const DIRECT_MAP_MIN_SIZE: usize = 4 << 30;
-/// `cpu_info_primary`: the boot CPU's `cpu_info`; its members `cpu.c` alone names are the
-/// kernel's `cpu(4)` record (`kernel::dev::arm64::cpu`, N7.2c c2).
-pub static CPU_INFO_PRIMARY: CpuInfo = CpuInfo::new();
-
-/// `cpu_info[MAXCPUS]`: every attached CPU by unit, `cpu_info_primary` first.
-pub static CPU_INFO: [CiPtr<CpuInfo>; MAXCPUS as usize] = {
-    let mut a = [const { CiPtr::null() }; MAXCPUS as usize];
-    a[0] = CiPtr::new(ptr::from_ref(&CPU_INFO_PRIMARY));
-    a
-};
-
-/// `cpu_info_list` (`cpu.c`): the attached CPUs, linked through `ci_next`, headed by the
-/// boot CPU.
-pub fn cpu_info_list() -> &'static CpuInfo {
-    &CPU_INFO_PRIMARY
-}
-
-/// The `cpu_info` of the application processor `unit` for the kernel's `cpu_attach`
-/// (`cpu_info_alloc_set`, scaffolding until N9.12, docs/SCAFFOLDING.md): a block of `M_DEVBUF`, `M_WAITOK`, never freed (the C's live for ever),
-/// `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at `cpu_info_list`'s tail
-/// (`cpu.c:1645-1651`; the kernel's driver counts `ncpus`).
-fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
-    let Some(ci) = MBox::new(M_DEVBUF, M_WAITOK, CpuInfo::new()) else {
-        kernel::assert::kpanic(format_args!("cpu_attach: no memory for cpu_info"));
-    };
-    let ci = MBox::leak(ci);
-    ci.ci_cpuid.set(unit as u32);
-    CPU_INFO[unit].set(ci);
-    let mut last = cpu_info_list();
-    // SAFETY: the list links `cpu_info`s that live forever.
-    while let Some(next) = unsafe { last.ci_next.get().as_ref() } {
-        last = next;
-    }
-    last.ci_next.set(ci);
-    ci
-}
-
 /// `proc0tf`: dummy trapframe for proc0.
 static PROC0TF: StaticCell<Trapframe> = StaticCell::new(Trapframe::new());
 
@@ -486,8 +446,8 @@ pub fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
     // The C's `initarm` sets tpidr_el1 (and x18, its curcpu register) to cpu_info_primary after
     // the pmap's bootstrap. Here it comes first, so curcpu() works for everything below, a
     // panic(9)'s too; the exception vectors are the landing's (`hal`'s `boot.rs`).
-    // tpidr_el1 names the boot CPU's cpu_info, whose head is its core (hal::cpu).
-    hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
+    // tpidr_el1 names the boot CPU's core (hal::cpu), the kernel's cpu(4)'s static.
+    hal::cpu::set_current(&cpu::CPU_INFO_PRIMARY);
     // The message buffer, a static here (the C's waits for its stolen pages): what is printed
     // from now on is in `dmesg`. Its lock raises the level, which asks `curcpu()`.
     initmsgbuf();
@@ -794,7 +754,7 @@ fn bootarg_cpus(mut f: impl FnMut(usize, u64)) -> usize {
     let acells = fdt_node_property_int(cpus, b"#address-cells").unwrap_or(2) as usize;
     let mut n = 0;
     let mut node = fdt_child_node(cpus);
-    while node.is_some() && n < MAXCPUS as usize {
+    while node.is_some() && n < hal::cpu::MAXCPUS {
         let is_cpu = fdt_node_property(node, b"device_type")
             .is_some_and(|t| t.starts_with(b"cpu\0") || t == b"cpu");
         if let Some(reg) = fdt_node_property(node, b"reg")
@@ -950,9 +910,6 @@ fn memreg_remove(m: &mut Memreg, reg: &FdtReg) {
 
 /// `cpu_startup`: machine-dependent startup code (see the module's deviations).
 pub fn cpu_startup() {
-    // The kernel's cpu(4) attaches the application processors with `bsd`'s records.
-    cpu::cpu_info_alloc_set(|unit| &cpu_info_alloc(unit).core);
-
     // proc0.p_addr = proc0paddr, curpcb = &proc0paddr->u_pcb: hal's static u-area (E4).
     hal::cpu::thread::boot_uarea(hal::ds::pin::pin_static(&PROC0));
 

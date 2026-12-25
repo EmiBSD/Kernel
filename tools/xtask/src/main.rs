@@ -919,7 +919,6 @@ mod tests {
             ("sys/dev/pci/pciide.rs", "sys/frozen/dev/pci/pciide.rs"),
             ("sys/machine/x86.rs", "sys/frozen/machine/x86.rs"),
             ("sys/dev/pci/piixreg.rs", "sys/bsd/dev/pci/piixreg.rs"),
-            ("sys/machine/bus.rs", "sys/bsd/machine/bus.rs"),
             ("justfile", "justfile"),
             ("tools/xtask/src/main.rs", "tools/xtask/src/main.rs"),
         ] {

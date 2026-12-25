@@ -17,58 +17,21 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<machine/cpu.h>`, `<machine/cpufunc.h>`, `boot(9)` and `delay(9)` as traits.
+//! The machine's part of the boot as a trait: its early init and `cpu_startup`.
 //!
-//! Milestone M0 needs only the earliest setup, a way to park the CPU and a way to leave the
-//! machine; M2 adds `boot(9)` (the end of `panic`) and `delay(9)` (the polled console); M4 adds
-//! interrupt masking (`spl(9)`); M5 adds `curcpu()` and the `struct cpu_info` members the
-//! clock and scheduler code reach (`ci_randseed`, `ci_curproc`) and the
-//! clock entry points `cpu_initclocks`/`cpu_startclock`/`setstatclockrate`; M5-b adds
-//! `curproc` (`ci_curproc`, `set_curproc`), `proc0paddr`, the context switch
-//! (`cpu_switchto`; `cpu_fork` and `cpu_exit` left at N9.8, `kernel::proc::fork`'s and nothing),
-//! `CPU_INFO_FOREACH` and the mutex
-//! nesting counter. What only the clock and the scheduler asked (`ci_schedstate`, the `CLKF_*`
-//! macros, `need_resched`, `clear_resched`, `cpu_unidle`, the idle loop's three, `signotify`,
-//! `need_proftick`, `ci_cputype`) left the contract at N9.5 with them: `kernel::sched` asks
-//! `hal::cpu` and the kernel's `cpu(4)`; amd64's go at N10 (decision 44). M10a added physio's `vmapbuf`/`vunmapbuf` (`vm_machdep.c`, declared in
-//! `<uvm/uvm_extern.h>`), which left the contract at N5.1 (`kernel::vm::km::PhysWindow`, the
-//! same algorithm on every machine; amd64's implementation goes at N10, decision 44). M11a
-//! adds the `MULTIPROCESSOR` contract: `cpu_number`,
-//! `ci_cpuid`, `CPU_IS_RUNNING`, `intr_disable`/`intr_restore` (the kernel lock and the
-//! mutex's parking lots), `cpu_boot_secondary_processors` and the application processor's
-//! entry from the boot glue, `cpu_hatch`; and `ci_smt_id`
-//! (`__HAVE_CPU_TOPOLOGY`, with a default for machines without a topology probe). M16d added
-//! `cpu_rnd_messybits` and the linker script's `etext`, both read by `dev/rnd.c`, which left
-//! the contract at N7.13 (the kernel's rnd(4) reads `hal::cpu::timer::readcnt64` and
-//! `hal::mem::randomdata::text_sample`; amd64's implementations go at N10, decision 44).
-
-use core::cell::Cell;
-use core::sync::atomic::AtomicI32;
+//! What else `<machine/cpu.h>` and `<machine/cpufunc.h>` declare is `hal`'s and the kernel's:
+//! the running processor and its interrupt mask are `hal::cpu`'s, `struct cpu_info` its
+//! `CpuCore` with the kernel's `cpu(4)` record (`kernel::dev::arm64::cpu`), the clock
+//! `kernel::time::clock`'s, `boot(9)` `kernel::base::boot`'s and the emulator's exit
+//! `hal::cpu::qemu`'s.
 
 use crate::machine::Machine;
 use crate::machine::bootinfo::BootInfo;
 
-use crate::sys::proc::Proc;
 use hal::boot::LoaderArgs;
 
-/// Outcome reported through [`Exit::exit`]: `hal`'s since N7.boot9 (`hal::cpu::qemu`, which
-/// the kernel's `boot(9)` names), under its `bsd` path for `bsd`'s readers (scaffolding until
-/// N9).
-pub use hal::cpu::qemu::ExitStatus;
-
-/// The boot CPU, from the bootloader's hand-off through `cpu_startup`, and the per-CPU state.
+/// The boot CPU, from the bootloader's hand-off through `cpu_startup`.
 pub trait Cpu {
-    /// `struct cpu_info`: the architecture's per-CPU state. Generic code holds `&'static`
-    /// references to it and reaches the members through the accessors below.
-    type CpuInfo: 'static;
-
-    /// `MAXCPUS`: the most CPUs this kernel supports.
-    const MAXCPUS: u32;
-
-    /// `defined(__i386__) || defined(__amd64__)`: the machine is a PC, whose PS/2 keyboard
-    /// controller may be a legacy-free emulation (`pckbc(4)`, `pckbd(4)`, `pms(4)` test it).
-    const MACHINE_PC: bool = false;
-
     /// Earliest machine setup, called once by the boot glue before anything prints: OpenBSD's
     /// `init_x86_64` / `initarm`, as far as they are ported. It brings up the message buffer and
     /// the console (`consinit`), so everything after it can `printf`. The error is a fixed
@@ -86,210 +49,15 @@ pub trait Cpu {
     /// Once, on the boot CPU, before [`Cpu::early_init`].
     fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str>;
 
-    /// Masks interrupts and parks the CPU forever.
-    fn halt() -> !;
-
-    /// `boot(9)`: halts or reboots the machine according to the `RB_*` flags in `howto`
-    /// (`sys/sys/reboot.rs`). `kernel::base::reboot::reboot` is its only caller.
-    fn boot(howto: i32) -> !;
-
-    /// `delay(9)`: busy-waits for at least `usec` microseconds.
-    fn delay(usec: u32);
-
     /// `cpu_startup`: machine-dependent startup once the VM system is up; `main` calls it
     /// after `uvm_init`. It prints the memory sizes; the exec and physio maps, the buffer
     /// cache and the descriptor tables join it in later milestones.
     fn cpu_startup();
-
-    /// `curcpu()`: this CPU's `cpu_info`.
-    fn curcpu() -> &'static Self::CpuInfo;
-
-    /// `curcpu()` as an opaque pointer: what lock owners and the soft interrupt runner
-    /// record, compared for identity only.
-    fn curcpu_ptr() -> *const ();
-
-    /// `curcpu()->ci_mutex_level += delta` (`DIAGNOSTIC`): the mutex nesting counter.
-    fn curcpu_mutex_level_add(delta: i32);
-
-    /// `curcpu()->ci_mutex_level`: how many mutexes this CPU holds (`assertwaitok`).
-    fn curcpu_mutex_level() -> i32;
-
-    /// `CPU_INFO_FOREACH(cii, ci)`: calls `f` for every CPU, the boot CPU first.
-    fn cpu_info_foreach(f: &mut dyn FnMut(&'static Self::CpuInfo));
-
-    /// `CPU_IS_PRIMARY(ci)`.
-    fn cpu_is_primary(ci: &Self::CpuInfo) -> bool;
-
-    /// `CPU_INFO_UNIT(ci)`: the CPU's device unit number.
-    fn cpu_info_unit(ci: &Self::CpuInfo) -> u32;
-
-    /// `ci->ci_randseed`: the seed of `random()` (`lib/libkern/random.c`).
-    fn ci_randseed(ci: &Self::CpuInfo) -> &Cell<u32>;
-
-    /// `ci->ci_curproc`: the thread running on the CPU, null before `proc0` is set up.
-    fn ci_curproc(ci: &Self::CpuInfo) -> *const Proc;
-
-    /// `ci->ci_curproc = p` on the running CPU `ci` for a thread that lives for ever (`main`'s
-    /// `curproc = &proc0`, a test's thread), or none: `hal::cpu::thread::set_current_static` (the
-    /// switch writes it itself).
-    fn set_curproc(ci: &Self::CpuInfo, p: Option<&'static Proc>);
-
-    /// `ci->ci_idepth`: the interrupt nesting depth.
-    fn ci_idepth(ci: &Self::CpuInfo) -> u32;
-
-    /// `PROC_PC(p)`: the user program counter of `p` (its trap frame's).
-    fn proc_pc(p: &Proc) -> usize;
-
-    /// `PROC_STACK(p)`: the user stack pointer of `p` (its trap frame's).
-    fn proc_stack(p: &Proc) -> usize;
-
-    /// `cpu_initclocks()`: the machine-dependent part of `initclocks`: picks the clock
-    /// hardware, sets `stathz`/`profhz`, registers the timecounter.
-    fn cpu_initclocks();
-
-    /// `cpu_startclock()`: starts dispatching clock interrupts on the calling CPU.
-    fn cpu_startclock();
-
-    /// `setstatclockrate(newhz)`: changes the statistics clock's rate, where the hardware
-    /// has a separate one.
-    fn setstatclockrate(newhz: i32);
-
-    /// Scaffolding (docs/SCAFFOLDING.md, N9 and N10): the machine's clock hardware is the
-    /// kernel's own driver (arm64's agtimer, N7.2b2b, the `ClockHardware` it installs itself),
-    /// so `bsd` registers none and the four clock functions of this trait forward to
-    /// `kernel::time::clock`; false (the default) where `bsd`'s machine code is the clock
-    /// (amd64's, the host double), and `hal_bridges_register` installs `BsdClockHardware`.
-    const KERNEL_CLOCK: bool = false;
-
-    /// `cpu_number()`: the running CPU's `ci_cpuid`, 0 on the boot CPU. The index of the
-    /// per-CPU arrays (`__mp_lock`'s `mpl_cpus`, `struct cpumem`).
-    fn cpu_number() -> u32;
-
-    /// `ci->ci_cpuid`: the index [`Cpu::cpu_number`] returns on `ci`, `0..ncpusfound`.
-    fn ci_cpuid(ci: &Self::CpuInfo) -> u32;
-
-    /// `CPU_IS_RUNNING(ci)`: `ci` has hatched and runs the scheduler (`CPUF_RUNNING`).
-    fn cpu_is_running(ci: &Self::CpuInfo) -> bool;
-
-    /// `intr_disable()` (`<machine/cpufunc.h>`, arm64 `<machine/cpu.h>`): masks every
-    /// interrupt on this CPU; returns the previous state for [`Cpu::intr_restore`].
-    fn intr_disable() -> u64;
-
-    /// `intr_restore(s)`: puts back the interrupt state [`Cpu::intr_disable`] returned.
-    ///
-    /// # Safety
-    ///
-    /// `s` comes from the matching `intr_disable` on this CPU, and the code between the two
-    /// has not switched threads.
-    unsafe fn intr_restore(s: u64);
-
-    /// `intr_enable()` (`<machine/cpufunc.h>`, arm64 `<machine/cpu.h>`): unmasks interrupts
-    /// on this CPU.
-    ///
-    /// # Safety
-    ///
-    /// The interrupt controller is set up and the caller's code may be interrupted here.
-    unsafe fn intr_enable();
-
-    /// `ci->ci_smt_id` (`__HAVE_CPU_TOPOLOGY`): the hardware thread of `ci` within its core,
-    /// 0 for the first; `kern_intrmap.c` gives interrupts only to thread 0 of each core. The
-    /// default, 0, is what a machine reports until it ports its topology probe (amd64
-    /// `cpu_topology`).
-    fn ci_smt_id(_ci: &Self::CpuInfo) -> u32 {
-        0
-    }
-
-    /// `kbd_reset` (`machdep.kbdreset`, `extern int kbd_reset` of i386 and amd64): what
-    /// wskbd's `KS_Cmd_KbdReset` reads (1: signal init(8) with `SIGUSR1`, 2: enter ddb) and
-    /// clears; `None` where the machine has no such variable (wskbd compiles the case only
-    /// `#if defined(__i386__) || defined(__amd64__)`).
-    fn kbd_reset() -> Option<&'static AtomicI32>;
-
-    /// `cpu_boot_secondary_processors()` (`MULTIPROCESSOR`): `main` calls it once the
-    /// scheduler and the idle threads exist; lets every attached application processor run
-    /// (`CPUF_GO`) and waits until each reports `CPUF_RUNNING`. Without `MULTIPROCESSOR`
-    /// there is nothing to start.
-    fn cpu_boot_secondary_processors();
-
-    /// The application processor's first kernel code: what `mptramp.S` jumps to on amd64
-    /// (`cpu_hatch`) and arm64's `locore.S` `cpu_hatch`/`cpu_init_secondary`. The boot glue
-    /// (`stand`) calls it on the AP, on the bootloader's stack with interrupts masked, with
-    /// the `arg` the machine passed to [`BootMp::start`](crate::machine::BootMp::start)
-    /// (its `struct cpu_info`).
-    ///
-    /// # Safety
-    ///
-    /// Called once per application processor by the boot glue, with `arg` exactly what the
-    /// machine passed when it started that processor.
-    unsafe fn cpu_hatch(arg: usize) -> !;
-}
-
-/// `struct cpu_info` on the selected machine.
-pub type CpuInfo = <Machine as Cpu>::CpuInfo;
-
-/// `curcpu()` on the selected machine.
-pub fn curcpu() -> &'static CpuInfo {
-    Machine::curcpu()
-}
-
-/// `curproc`: the thread running on this CPU, `None` before `proc0` is set up.
-pub fn curproc() -> Option<&'static Proc> {
-    // SAFETY: `ci_curproc` names a thread that is on the CPU, hence alive.
-    unsafe { Machine::ci_curproc(Machine::curcpu()).as_ref() }
 }
 
 /// `cpu_startup` on the selected machine.
 pub fn cpu_startup() {
     Machine::cpu_startup()
-}
-
-/// `CPU_INFO_FOREACH` on the selected machine.
-pub fn cpu_info_foreach(f: &mut dyn FnMut(&'static CpuInfo)) {
-    Machine::cpu_info_foreach(f)
-}
-
-/// `cpu_number()` on the selected machine.
-#[inline]
-pub fn cpu_number() -> u32 {
-    Machine::cpu_number()
-}
-
-/// `CPU_IS_RUNNING(ci)` on the selected machine.
-pub fn cpu_is_running(ci: &CpuInfo) -> bool {
-    Machine::cpu_is_running(ci)
-}
-
-/// `intr_enable()` on the selected machine.
-///
-/// # Safety
-///
-/// As for [`Cpu::intr_enable`].
-#[inline]
-pub unsafe fn intr_enable() {
-    // SAFETY: forwarded.
-    unsafe { Machine::intr_enable() }
-}
-
-/// `cpu_boot_secondary_processors()` on the selected machine.
-pub fn cpu_boot_secondary_processors() {
-    Machine::cpu_boot_secondary_processors()
-}
-
-/// `boot(9)` on the selected machine.
-pub fn boot(howto: i32) -> ! {
-    Machine::boot(howto)
-}
-
-/// `delay(9)` on the selected machine.
-pub fn delay(usec: u32) {
-    Machine::delay(usec)
-}
-
-/// How the kernel leaves the machine.
-pub trait Exit {
-    /// Leaves with `status`: under QEMU (feature `qemu`) the emulator exits with
-    /// [`ExitStatus::qemu_status`], which `xtask smoke` checks; without it the CPU is halted.
-    fn exit(status: ExitStatus) -> !;
 }
 
 /* </CODE> */
