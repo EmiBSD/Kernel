@@ -103,26 +103,29 @@ pub(crate) fn write_window(va: usize, word: u32) {
 }
 
 /// The eight bytes at `va`, read by one load instruction, for `hal::cpu::qemu`'s `phys_word`
-/// and `fault_read`, whose checks are its premise: `va` is a multiple of eight and is either
-/// inside the direct map or a kernel address that nothing is mapped at.
+/// and `fault_read`, whose checks are its premise: `va` is either inside the direct map or a
+/// kernel address that nothing is mapped at. `None` when it is not a multiple of eight.
 #[cfg(feature = "qemu")]
 pub(crate) fn probe_word(va: usize) -> Option<u64> {
+    if !va.is_multiple_of(size_of::<u64>()) {
+        return None;
+    }
     let v: u64;
     // SAFETY: the load is the machine's, not a Rust access: it makes no reference, asserts
-    // nothing about the bytes' type or initialisation, and what it returns is only a number.
-    // It is an aligned `ldr`, single-copy atomic, so a store to the same word by another CPU,
-    // or by code that holds a `&mut` to it, gives the old or the new word and nothing else.
-    // Both callers check the address first, and in each case the load can only do one of two
-    // things. In the direct map (`phys_word`: `direct_unmap` gives the address back) it reads
-    // through a mapping nothing takes down: whole gigabytes, cached, of those the loader's
-    // memory map says hold memory, so the read has no side effect that Rust code could see
-    // (`LoaderArgs::direct_map` says what a wrong map would do); a gigabyte the map does not
-    // have has no translation. At a kernel address with no translation (`fault_read`: `extract`
-    // found none), or in such a gigabyte, the load raises a data abort instead of reading: the
-    // trap serves it if it is pageable kernel memory, as any first touch of it, and
-    // `panic(9)`s if not, so no value is made up. It writes nothing (`readonly`; without
-    // `pure`, so it is made even if the value goes unused), uses no stack and leaves the flags
-    // alone.
+    // nothing about the bytes' type or initialisation, and what it returns is only a
+    // number. It is an aligned `ldr` (checked above), single-copy atomic, so a store to the
+    // same word by another CPU, or by code that holds a `&mut` to it, gives the old or the
+    // new word and nothing else. Both callers check what the address is first, and in each
+    // case the load can only do one of two things. In the direct map (`phys_word`:
+    // `direct_unmap` gives the address back) it reads through a mapping nothing takes down:
+    // whole gigabytes, cached, of those the loader's memory map says hold memory, so the
+    // read has no side effect that Rust code could see (`LoaderArgs::direct_map` says what
+    // a wrong map would do); a gigabyte the map does not have has no translation. At a
+    // kernel address with no translation (`fault_read`: `extract` found none), or in such a
+    // gigabyte, the load raises a data abort instead of reading: the trap serves it if it
+    // is pageable kernel memory, as any first touch of it, and `panic(9)`s if not, so no
+    // value is made up. It writes nothing (`readonly`; without `pure`, so it is made even
+    // if the value goes unused), uses no stack and leaves the flags alone.
     unsafe {
         asm!(
             "ldr {v}, [{a}]",

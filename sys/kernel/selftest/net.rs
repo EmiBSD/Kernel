@@ -273,11 +273,11 @@ pub fn ping_gateway() {
 /// The ARP request [`vio_check`] sends: who has 10.0.2.2 (QEMU's user-mode gateway), tell
 /// 10.0.2.15, from `enaddr`, broadcast; padded to the 60 bytes of a minimal frame. Built by
 /// hand, so the check needs no IPv4 address (`arprequest` sends from one).
-fn vio_arp_request(enaddr: &[u8; ETHER_ADDR_LEN]) -> [u8; 60] {
+fn vio_arp_request(enaddr: [u8; ETHER_ADDR_LEN]) -> [u8; 60] {
     let mut f = [0u8; 60];
     // Ethernet header.
     f[0..6].copy_from_slice(&ETHERBROADCASTADDR);
-    f[6..12].copy_from_slice(enaddr);
+    f[6..12].copy_from_slice(&enaddr);
     f[12..14].copy_from_slice(&ETHERTYPE_ARP.to_be_bytes());
     // struct arphdr: Ethernet hardware, IPv4 protocol, 6 and 4 byte addresses, a request.
     f[14..16].copy_from_slice(&1u16.to_be_bytes()); // ARPHRD_ETHER
@@ -286,7 +286,7 @@ fn vio_arp_request(enaddr: &[u8; ETHER_ADDR_LEN]) -> [u8; 60] {
     f[19] = 4;
     f[20..22].copy_from_slice(&1u16.to_be_bytes()); // ARPOP_REQUEST
     // struct ether_arp: sender 10.0.2.15, target 10.0.2.2 (hardware address unknown).
-    f[22..28].copy_from_slice(enaddr);
+    f[22..28].copy_from_slice(&enaddr);
     f[28..32].copy_from_slice(&PING_ADDR);
     f[38..42].copy_from_slice(&PING_GATEWAY);
     f
@@ -335,8 +335,7 @@ fn vio_exchange(ifp: &'static Ifnet) {
     let ctrl = sc.ctrl_state();
     if up.is_err() || !running || ctrl != VioCtrlState::Free {
         printf(format_args!(
-            "selftest: vio FAILED: up {:?}, running {}, control queue {:?}\n",
-            up, running, ctrl
+            "selftest: vio FAILED: up {up:?}, running {running}, control queue {ctrl:?}\n"
         ));
         return;
     }
@@ -354,12 +353,12 @@ fn vio_exchange(ifp: &'static Ifnet) {
     let ifiq = ifp.ifiq(0);
     let rx_before = ifiq_stats(ifiq).0;
 
-    let Some(m) = frame_mbuf(&vio_arp_request(&sc.enaddr())) else {
+    let Some(m) = frame_mbuf(&vio_arp_request(sc.enaddr())) else {
         printf(format_args!("selftest: vio FAILED: m_gethdr\n"));
         return;
     };
     if let Err(e) = if_enqueue(ifp, m) {
-        printf(format_args!("selftest: vio FAILED: if_enqueue {:?}\n", e));
+        printf(format_args!("selftest: vio FAILED: if_enqueue {e:?}\n"));
         return;
     }
 
@@ -374,13 +373,11 @@ fn vio_exchange(ifp: &'static Ifnet) {
     let sent = ifq_stats(ifp.if_snd()).0;
     if frames > 0 {
         printf(format_args!(
-            "selftest: vio rx ok: sent {} frame, received {} through the rx interrupt\n",
-            sent, frames
+            "selftest: vio rx ok: sent {sent} frame, received {frames} through the rx interrupt\n"
         ));
     } else {
         printf(format_args!(
-            "selftest: vio rx FAILED: sent {} frame, nothing received\n",
-            sent
+            "selftest: vio rx FAILED: sent {sent} frame, nothing received\n"
         ));
     }
 }
@@ -409,7 +406,7 @@ mod tests {
 
     #[test]
     fn the_arp_request_asks_for_the_gateway() {
-        let f = vio_arp_request(&[2, 0, 0, 0, 0, 9]);
+        let f = vio_arp_request([2, 0, 0, 0, 0, 9]);
         assert_eq!(f[..6], [0xff; 6]);
         assert_eq!(f[6..14], [2, 0, 0, 0, 0, 9, 0x08, 0x06]);
         assert_eq!(f[14..22], [0, 1, 0x08, 0, 6, 4, 0, 1]);

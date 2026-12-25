@@ -95,8 +95,7 @@ pub fn clock_check() {
         ));
     } else {
         printf(format_args!(
-            "selftest: clock FAILED: {} ticks in {} ms (hz={}), timeout fired: {}\n",
-            hz, elapsed_ms, hz, fired
+            "selftest: clock FAILED: {hz} ticks in {elapsed_ms} ms (hz={hz}), timeout fired: {fired}\n"
         ));
     }
 }
@@ -148,8 +147,7 @@ pub fn clockintr_percpu() {
     }
     if ticking == cpus.len() && behind_total == 0 {
         printf(format_args!(
-            "selftest: clockintr on {} cpus ok, uptime monotonic on each\n",
-            ticking
+            "selftest: clockintr on {ticking} cpus ok, uptime monotonic on each\n"
         ));
     } else {
         printf(format_args!(

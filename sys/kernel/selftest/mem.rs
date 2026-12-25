@@ -173,8 +173,7 @@ fn pmap_reuse_kernel() -> Result<(), &'static str> {
             let seen = hal::vm::pmap::kernel().extract(va).and_then(read_phys);
             if seen != Some(pattern) {
                 printf(format_args!(
-                    "selftest: pmap reuse: round {} page {}: wrote {:#x}, the mapped page holds {:?}\n",
-                    round, i, pattern, seen
+                    "selftest: pmap reuse: round {round} page {i}: wrote {pattern:#x}, the mapped page holds {seen:?}\n"
                 ));
                 result = Err("kernel page");
             }
@@ -264,7 +263,7 @@ pub fn pmap_reuse() {
             printf(format_args!("selftest: pmap reuse ok\n"));
         }
         Err(what) => {
-            printf(format_args!("selftest: pmap reuse FAILED: {}\n", what));
+            printf(format_args!("selftest: pmap reuse FAILED: {what}\n"));
         }
     }
 }
@@ -298,8 +297,7 @@ pub fn malloc_pool_stress() {
         for (i, &sz) in sizes.iter().enumerate() {
             let Some(mut p) = MArray::new(M_TEMP, M_NOWAIT, sz, |k| k as u8) else {
                 printf(format_args!(
-                    "selftest: malloc({}) failed in round {}\n",
-                    sz, round
+                    "selftest: malloc({sz}) failed in round {round}\n"
                 ));
                 ok = false;
                 continue;
@@ -381,13 +379,11 @@ pub fn malloc_pool_stress() {
     let free_after = UVMEXP.free.load(Ordering::Relaxed);
     if ok {
         printf(format_args!(
-            "selftest: malloc/pool stress ok ({} mallocs, {} pages free before, {} after, pool pages reclaimed: {})\n",
-            mallocs, free_before, free_after, reclaimed
+            "selftest: malloc/pool stress ok ({mallocs} mallocs, {free_before} pages free before, {free_after} after, pool pages reclaimed: {reclaimed})\n"
         ));
     } else {
         printf(format_args!(
-            "selftest: malloc/pool stress FAILED (pool {}, {} pages free before, {} after)\n",
-            pool_ok, free_before, free_after
+            "selftest: malloc/pool stress FAILED (pool {pool_ok}, {free_before} pages free before, {free_after} after)\n"
         ));
     }
 }
@@ -438,12 +434,11 @@ pub fn buffer_cache() {
 pub fn pager_map() {
     let mut pages: Vec<&'static VmPage> = Vec::new();
     for _ in 0..3 {
-        match uvm_pagealloc(Owner::None, 0, 0) {
-            Some(pg) => pages.push(pg),
-            None => {
-                printf(format_args!("selftest: pager map FAILED (uvm_pagealloc)\n"));
-                return;
-            }
+        if let Some(pg) = uvm_pagealloc(Owner::None, 0, 0) {
+            pages.push(pg);
+        } else {
+            printf(format_args!("selftest: pager map FAILED (uvm_pagealloc)\n"));
+            return;
         }
     }
     let ok = pager_windows(&pages);
@@ -559,8 +554,7 @@ pub fn mbuf_chains() {
         ));
     } else {
         printf(format_args!(
-            "selftest: mbufs FAILED ({} items still out)\n",
-            out
+            "selftest: mbufs FAILED ({out} items still out)\n"
         ));
     }
 }

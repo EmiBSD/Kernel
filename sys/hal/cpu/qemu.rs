@@ -166,7 +166,7 @@ pub fn phys_word(pa: sysdefs::base::types::Paddr) -> Option<u64> {
     use crate::vm::pmap::{direct_map, direct_unmap};
 
     let va = direct_map(pa);
-    if !aligned(va) || direct_unmap(va) != Some(pa) {
+    if direct_unmap(va) != Some(pa) {
         return None;
     }
     crate::arch::current::qemu::probe_word(va.as_usize())
@@ -185,19 +185,10 @@ pub fn fault_read(va: sysdefs::base::types::Vaddr) -> Option<u64> {
     use crate::arch::current::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 
     let kernel = (VM_MIN_KERNEL_ADDRESS..VM_MAX_KERNEL_ADDRESS).contains(&va.as_usize());
-    if !kernel || !aligned(va) || crate::vm::pmap::kernel().extract(va).is_some() {
+    if !kernel || crate::vm::pmap::kernel().extract(va).is_some() {
         return None;
     }
     crate::arch::current::qemu::probe_word(va.as_usize())
-}
-
-/// Whether `va` is that of an aligned eight-byte word.
-#[cfg(all(
-    feature = "qemu",
-    any(not(target_os = "none"), target_arch = "aarch64")
-))]
-fn aligned(va: sysdefs::base::types::Vaddr) -> bool {
-    va.as_usize().is_multiple_of(size_of::<u64>())
 }
 
 /// Ends the emulator, whose process exits with `status`'s [`ExitStatus::qemu_status`]. Never

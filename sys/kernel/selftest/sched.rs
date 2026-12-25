@@ -172,8 +172,7 @@ pub fn kthread_pingpong() {
             Ok(tid) => tid,
             Err(e) => {
                 printf(format_args!(
-                    "selftest: kthread ping-pong FAILED: kthread_create: {:?}\n",
-                    e
+                    "selftest: kthread ping-pong FAILED: kthread_create: {e:?}\n"
                 ));
                 return;
             }
@@ -207,20 +206,17 @@ pub fn kthread_pingpong() {
     let swtch = UVMEXP.swtch.load(Ordering::Relaxed);
     if turns != 2 * PINGPONG_ROUNDS || nthreads_after != nthreads_start {
         printf(format_args!(
-            "selftest: kthread ping-pong FAILED: {} turns, {} threads at the start, {} before the reap wait, {} after\n",
-            turns, nthreads_start, nthreads_before, nthreads_after
+            "selftest: kthread ping-pong FAILED: {turns} turns, {nthreads_start} threads at the start, {nthreads_before} before the reap wait, {nthreads_after} after\n"
         ));
     } else if let [Some(ping), Some(pong)] = cpus
         && ping != pong
     {
         printf(format_args!(
-            "selftest: kthread ping-pong ok: {} turns between tid {} and tid {} in {} us, {} context switches, both exited and reaped ({} threads left), across cpu{} and cpu{}\n",
-            turns, ping_tid, pong_tid, elapsed_us, swtch, nthreads_after, ping, pong
+            "selftest: kthread ping-pong ok: {turns} turns between tid {ping_tid} and tid {pong_tid} in {elapsed_us} us, {swtch} context switches, both exited and reaped ({nthreads_after} threads left), across cpu{ping} and cpu{pong}\n"
         ));
     } else {
         printf(format_args!(
-            "selftest: kthread ping-pong ok: {} turns between tid {} and tid {} in {} us, {} context switches, both exited and reaped ({} threads left)\n",
-            turns, ping_tid, pong_tid, elapsed_us, swtch, nthreads_after
+            "selftest: kthread ping-pong ok: {turns} turns between tid {ping_tid} and tid {pong_tid} in {elapsed_us} us, {swtch} context switches, both exited and reaped ({nthreads_after} threads left)\n"
         ));
     }
 }
@@ -320,8 +316,7 @@ fn taskq_takes_back(del: Pin<&'static Task>) -> bool {
     let redeleted = task_del(&SYSTQ, &del);
     if !(added && !readded && pending && deleted && !redeleted) {
         printf(format_args!(
-            "selftest: taskq FAILED: task_add {} {}, pending {}, task_del {} {}\n",
-            added, readded, pending, deleted, redeleted
+            "selftest: taskq FAILED: task_add {added} {readded}, pending {pending}, task_del {deleted} {redeleted}\n"
         ));
         return false;
     }
@@ -360,26 +355,15 @@ fn taskq_runs(sys: Pin<&'static Task>, mp: Pin<&'static Task>, new: Pin<&'static
         && mp_runner.as_deref() == Some(b"systqmp".as_slice())
         && new_runner.as_deref() == Some(b"tqtest".as_slice())
         && nthreads_after == nthreads_before - 1;
-    fn name(r: &Option<Name>) -> Str<'_> {
-        Str(r.as_deref().unwrap_or(b"none"))
-    }
+    let [by_systq, by_systqmp, by_new] =
+        [&sys_runner, &mp_runner, &new_runner].map(|r| Str(r.as_deref().unwrap_or(b"none")));
     if ok {
         printf(format_args!(
-            "selftest: taskq ok: systq ran in {}, task_del took back a pending task, systqmp ran in {}, barrier returned, {} ran and was destroyed ({} threads left)\n",
-            name(&sys_runner),
-            name(&mp_runner),
-            name(&new_runner),
-            nthreads_after
+            "selftest: taskq ok: systq ran in {by_systq}, task_del took back a pending task, systqmp ran in {by_systqmp}, barrier returned, {by_new} ran and was destroyed ({nthreads_after} threads left)\n"
         ));
     } else {
         printf(format_args!(
-            "selftest: taskq FAILED: ran {:#b}, runners {} {} {}, {} threads before the destroy, {} after\n",
-            ran,
-            name(&sys_runner),
-            name(&mp_runner),
-            name(&new_runner),
-            nthreads_before,
-            nthreads_after
+            "selftest: taskq FAILED: ran {ran:#b}, runners {by_systq} {by_systqmp} {by_new}, {nthreads_before} threads before the destroy, {nthreads_after} after\n"
         ));
     }
 }
@@ -534,9 +518,9 @@ impl<const W: usize> MpstressPool<W> {
             .all(|(w, k)| w.load(Ordering::Relaxed) == tag ^ k)
     }
 
-    /// Gives `item` back, checked.
-    fn put(item: PoolBox<[AtomicU64; W]>) {
-        if !Self::intact(&item) {
+    /// Notes an item that lost its tag.
+    fn check(item: &[AtomicU64; W]) {
+        if !Self::intact(item) {
             mpstress_fail(1);
         }
     }
@@ -589,7 +573,9 @@ impl<const W: usize> MpstressPool<W> {
     fn give(held: &mut MpstressHeld<W>, rand: &mut u64) {
         let start = (mpstress_rand(rand) as usize) % MPSTRESS_POOL_ITEMS;
         held.rotate_left(start);
-        held.iter_mut().filter_map(Option::take).for_each(Self::put);
+        for item in held.iter_mut().filter_map(Option::take) {
+            Self::check(&item);
+        }
     }
 
     /// The items left in transit go back.
@@ -597,7 +583,7 @@ impl<const W: usize> MpstressPool<W> {
         for slot in &self.xchg {
             let item = slot.lock().take();
             if let Some(item) = item {
-                Self::put(item);
+                Self::check(&item);
             }
         }
     }
@@ -879,13 +865,18 @@ fn mpstress_uvm_rounds(me: usize, rand: &mut u64, vm: &VmspaceRef, own: &'static
             mpstress_fail(7);
             continue;
         };
-        for (i, page) in buf.chunks_exact_mut(PAGE_SIZE).enumerate() {
+        for (i, page) in buf.as_chunks_mut::<PAGE_SIZE>().0.iter_mut().enumerate() {
             // The first and last words; the first write faults the page in.
             let want = tag ^ i as u64;
             page[..8].copy_from_slice(&want.to_ne_bytes());
             page[PAGE_SIZE - 8..].copy_from_slice(&(!want).to_ne_bytes());
         }
-        for (i, page) in black_box(&mut buf[..]).chunks_exact(PAGE_SIZE).enumerate() {
+        for (i, page) in black_box(&mut buf[..])
+            .as_chunks::<PAGE_SIZE>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let want = tag ^ i as u64;
             let phys = hal::vm::pmap::kernel()
                 .extract(Vaddr::new(page.as_ptr().addr()))
@@ -1043,8 +1034,7 @@ pub fn mpstress() -> bool {
         let start = Start::Selftest(PINGPONG_THREADS + i);
         if let Err(e) = kthread_create::<Kern>(b"mpstress", start) {
             printf(format_args!(
-                "selftest: mpstress FAILED: kthread_create: {:?}\n",
-                e
+                "selftest: mpstress FAILED: kthread_create: {e:?}\n"
             ));
             return false;
         }
@@ -1123,7 +1113,13 @@ pub fn mpstress() -> bool {
     let uvm_failed = matches!(failed, 6..=10);
     let uvm_ms = marks.uvm_ns[1].wrapping_sub(marks.uvm_ns[0]) / 1_000_000;
     let pcp = |i: usize| marks.pcp[1][i].wrapping_sub(marks.pcp[0][i]);
-    if !uvm_failed {
+    if uvm_failed {
+        printf(format_args!(
+            "selftest: mpstress uvm FAILED ({} cpus, {})\n",
+            ncpus,
+            why.unwrap_or("-")
+        ));
+    } else {
         printf(format_args!(
             "selftest: mpstress uvm ok ({} cpus, {} pageable kernel pages and {} anonymous pages faulted in, {} slices unmapped and mapped again, per-cpu page caches {} hits {} misses, {} ms)\n",
             ncpus,
@@ -1133,12 +1129,6 @@ pub fn mpstress() -> bool {
             pcp(0),
             pcp(1),
             uvm_ms
-        ));
-    } else {
-        printf(format_args!(
-            "selftest: mpstress uvm FAILED ({} cpus, {})\n",
-            ncpus,
-            why.unwrap_or("-")
         ));
     }
 

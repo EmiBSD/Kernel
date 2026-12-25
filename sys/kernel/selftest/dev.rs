@@ -90,7 +90,7 @@ pub fn uart_echo() {
     }
     let cdev = devsw::<Kern>().cdev(major(dev));
     if let Err(e) = cdev.open(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
-        printf(format_args!("selftest: uart echo FAILED: open: {:?}\n", e));
+        printf(format_args!("selftest: uart echo FAILED: open: {e:?}\n"));
         return;
     }
     // The receive interrupt is the point of the test.
@@ -108,7 +108,7 @@ pub fn uart_echo() {
         match cdev.read(dev, &mut uio, IO_NDELAY) {
             Ok(()) | Err(Errno::EWOULDBLOCK) => len += resid - uio.uio_resid,
             Err(e) => {
-                printf(format_args!("selftest: uart echo FAILED: read: {:?}\n", e));
+                printf(format_args!("selftest: uart echo FAILED: read: {e:?}\n"));
                 return;
             }
         }
@@ -116,8 +116,7 @@ pub fn uart_echo() {
         spins += 1;
         if spins == 300_000_000 {
             printf(format_args!(
-                "selftest: uart echo FAILED: no line received ({} bytes so far)\n",
-                len
+                "selftest: uart echo FAILED: no line received ({len} bytes so far)\n"
             ));
             return;
         }
