@@ -55,11 +55,4 @@ pub mod sys;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 pub(crate) mod reftest;
-
-/// LZ's path of the reference tests' `c_table`, for `dev/microcode/siop/siop.rs`, which stays
-/// byte-identical to LZ's until its driver is frozen (N9.1).
-#[cfg(test)]
-pub(crate) mod crypto {
-    pub(crate) use ::crypto::base::testutil;
-}
 /* </CODE> */

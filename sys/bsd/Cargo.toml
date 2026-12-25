@@ -94,8 +94,7 @@ kernel = { path = "../kernel" }
 libkern.workspace = true
 sysdefs.workspace = true
 libz.workspace = true
-# The cryptographic primitives (decision 59, N8.1): only siop.rs's test names them (lib.rs's
-# test alias `crypto`, N9.0.5).
+# The cryptographic primitives (decision 59, N8.1): only the feature `diagnostic` names them.
 crypto.workspace = true
 
 # The host tests register the kernel crate's doubles of hal's bridges (never the real ones):
@@ -103,7 +102,6 @@ crypto.workspace = true
 [dev-dependencies]
 kernel = { path = "../kernel", features = ["doubles"] }
 libkern = { workspace = true, features = ["doubles"] }
-crypto = { workspace = true, features = ["testutil"] }
 
 [lints]
 workspace = true

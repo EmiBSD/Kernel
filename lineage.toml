@@ -5832,13 +5832,13 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/ic/am79900reg.rs"
+rust = "sys/frozen/dev/ic/am79900reg.rs"
 lz = ["sys/dev/ic/am79900reg.rs"]
 status = "inherited"
 notes = "M16c: the 32-bit software model descriptors (lermd, letmd, leinit) and their bits for pcn(4); the int32_t members are u32"
 
 [[module]]
-rust = "sys/bsd/dev/ic/ax88190reg.rs"
+rust = "sys/frozen/dev/ic/ax88190reg.rs"
 lz = ["sys/dev/ic/ax88190reg.rs"]
 status = "inherited"
 notes = "M16c: AX88190 registers"
@@ -5882,7 +5882,7 @@ license = "Hannum/Greenman notice"
 notes = "license: Hannum/Greenman notice, kept whole; M16c: the DP8390 core under ne(4). Default memory accessors (region_1) are loops over bus_space_{read,write}_1; NBPFILTER on; DIAGNOSTIC is the diagnostic feature; DEBUG unset; host tests for the multicast filter bit"
 
 [[module]]
-rust = "sys/bsd/dev/ic/dp8390reg.rs"
+rust = "sys/frozen/dev/ic/dp8390reg.rs"
 lz = ["sys/dev/ic/dp8390reg.rs"]
 status = "inherited"
 license = "Greenman notice"
@@ -5903,7 +5903,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 notes = "M16c: the whole driver (SMALL_KERNEL not defined, DEBUG not defined; the microcode is loaded through loadfirmware(9)): fxp_attach, fxp_detach, fxp_activate, fxp_shutdown, fxp_init, fxp_stop, fxp_intr, fxp_rxeof, fxp_start, fxp_ioctl, fxp_mediachange/status, the EEPROM and MDI access, fxp_load_ucode, the RFA/CBL lists; QEMU i82559er (rev 9, i82559S, inphy0); deviations in the file doc: DMA structures through Dma views, Result returns, fxp_load_ucode refuses a file over MAXUCODESIZE; amd64 GENERIC only (fxp* at cardbus? is out of scope)"
 
 [[module]]
-rust = "sys/bsd/dev/ic/fxpreg.rs"
+rust = "sys/frozen/dev/ic/fxpreg.rs"
 lz = ["sys/dev/ic/fxpreg.rs"]
 status = "inherited"
 notes = "M16c: license: kept whole; the whole header: registers, command blocks (repr(C)) and the receive frame area; struct fxp_cb_nop is unused and left out"
@@ -5915,26 +5915,26 @@ status = "inherited"
 notes = "M16c: license: kept whole; FxpSoftc, struct fxp_ctrl, the macros as methods; see the file doc for the deviations"
 
 [[module]]
-rust = "sys/bsd/dev/ic/i8042reg.rs"
+rust = "sys/frozen/dev/ic/i8042reg.rs"
 lz = ["sys/dev/ic/i8042reg.rs"]
 status = "inherited"
 license = "none"
 notes = "M16d: the whole header (ports, controller commands, command byte, ids); offsets usize, values u8; reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/ic/i8237reg.rs"
+rust = "sys/frozen/dev/ic/i8237reg.rs"
 lz = ["sys/dev/ic/i8237reg.rs"]
 status = "inherited"
 license = "none"
 notes = "M16a: the whole header: the DMA37MD_* mode and DMA37SM_* mask bits (u8); a test-ref of every define"
 
 [[module]]
-rust = "sys/bsd/dev/ic/i8253reg.rs"
+rust = "sys/frozen/dev/ic/i8253reg.rs"
 lz = ["sys/dev/ic/i8253reg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/ic/lancereg.rs"
+rust = "sys/frozen/dev/ic/lancereg.rs"
 lz = ["sys/dev/ic/lancereg.rs"]
 status = "inherited"
 notes = "M16c: CSR/BCR numbers and bits, init block mode, chip ids; function-like macros are const fns; LE_*ADDR(sc) macros (lance softc members) not ported"
@@ -5960,12 +5960,12 @@ adapted_by = ["sys/hal/mem/kmem.rs"]
 notes = "M16d: struct lpt_softc (Cells, valid as zero) and the LPT_* state and flag bits; the functions it declares live in lpt.rs; reference-backed test"
 
 [[module]]
-rust = "sys/bsd/dev/ic/mc146818reg.rs"
+rust = "sys/frozen/dev/ic/mc146818reg.rs"
 lz = ["sys/dev/ic/mc146818reg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/ic/mc6845reg.rs"
+rust = "sys/frozen/dev/ic/mc6845reg.rs"
 lz = ["sys/dev/ic/mc6845reg.rs"]
 status = "inherited"
 
@@ -5978,7 +5978,7 @@ license = "BSD plus the Hannum/Greenman notice"
 notes = "license: BSD plus the Hannum/Greenman notice, kept whole; M16c: the NE2000 core (PIO through the ASIC data port). GWETHER (never defined) is not ported; readmem drops the byte the C reads past an odd destination; bus_space_{read,write}_multi_1 and _raw_multi_2 added to machine/bus.rs"
 
 [[module]]
-rust = "sys/bsd/dev/ic/ne2000reg.rs"
+rust = "sys/frozen/dev/ic/ne2000reg.rs"
 lz = ["sys/dev/ic/ne2000reg.rs"]
 status = "inherited"
 license = "Greenman notice"
@@ -5991,7 +5991,7 @@ status = "inherited"
 notes = "M16c: ne2000_softc (repr(C), dp8390 softc first); the sc_type enum is Ne2000Type"
 
 [[module]]
-rust = "sys/bsd/dev/ic/nec765reg.rs"
+rust = "sys/frozen/dev/ic/nec765reg.rs"
 lz = ["sys/dev/ic/nec765reg.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/prf.rs"]
@@ -6044,7 +6044,7 @@ status = "inherited"
 notes = "M16c: only prototypes; they are rtl80x9.rs's functions (shares its file); M16c: RTL8029 media (page 3 CONFIG registers); host test for the default media"
 
 [[module]]
-rust = "sys/bsd/dev/ic/rtl80x9reg.rs"
+rust = "sys/frozen/dev/ic/rtl80x9reg.rs"
 lz = ["sys/dev/ic/rtl80x9reg.rs"]
 status = "inherited"
 notes = "M16c: RTL8019/8029 registers (NERTL_* usize, bits u8)"
@@ -6060,7 +6060,7 @@ lz = ["sys/dev/ic/siop_common.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/ic/siopreg.rs"
+rust = "sys/frozen/dev/ic/siopreg.rs"
 lz = ["sys/dev/ic/siopreg.rs"]
 status = "inherited"
 
@@ -6247,14 +6247,14 @@ status = "inherited"
 license = "Carnegie Mellon notice"
 
 [[module]]
-rust = "sys/bsd/dev/microcode/fxp/rcvbundl.rs"
+rust = "sys/frozen/dev/microcode/fxp/rcvbundl.rs"
 lz = ["sys/dev/microcode/fxp/rcvbundl.rs"]
 status = "inherited"
 license = "Intel notice"
 notes = "M16c: license: Intel notice, kept whole; the receive-bundling ('CPUSaver') microcode arrays of the C header as const u32 arrays with their *_DWORD patch indexes and FXP_FIRMWARE (the seven files build.c writes); fxp loads them from /etc/firmware/fxp-* with loadfirmware(9), the files being built by dev/microcode/fxp/build.c in the userland build"
 
 [[module]]
-rust = "sys/bsd/dev/microcode/siop/siop.rs"
+rust = "sys/frozen/dev/microcode/siop/siop.rs"
 lz = ["sys/dev/microcode/siop/siop.rs"]
 status = "inherited"
 
@@ -6291,7 +6291,7 @@ status = "inherited"
 notes = "M16c: license: NetBSD Foundation BSD-2 plus Manuel Bouyer BSD-2, kept whole; the whole file: inphy_ca/inphy_cd, inphy_funcs, inphys[] (i82555, i82562EM, i82562ET, i82562G), inphymatch, inphyattach, inphy_service (Result), inphy_status; inphy* at mii? on amd64 (fxp's PHY; QEMU: inphy0 at fxp0 phy 1: i82555, rev. 4)"
 
 [[module]]
-rust = "sys/bsd/dev/mii/inphyreg.rs"
+rust = "sys/frozen/dev/mii/inphyreg.rs"
 lz = ["sys/dev/mii/inphyreg.rs"]
 status = "inherited"
 notes = "M16c: license: NetBSD Foundation BSD-2, kept whole; the whole header: MII_INPHY_* register numbers (u32) and the SCR_/SCTRL_/SCTRL2_/LEDMASK_ bits (u16); reference-backed test"
@@ -6303,7 +6303,7 @@ status = "inherited"
 notes = "M16c: the whole file: lxtphy_ca/lxtphy_cd, lxtphy_funcs and lxtphy971_funcs (ukphy_status), lxtphys[] (no terminator), lxtphymatch, lxtphyattach, lxtphy_service (Result), lxtphy_status (decision in the pure lxtphy_media, host-tested), lxtphy_reset; lxtphy* at mii? on amd64; takes QEMU's tulip PHY (OpenBSD 8.0: lxtphy0 at dc0 phy 1: LXT970, rev. 0)"
 
 [[module]]
-rust = "sys/bsd/dev/mii/lxtphyreg.rs"
+rust = "sys/frozen/dev/mii/lxtphyreg.rs"
 lz = ["sys/dev/mii/lxtphyreg.rs"]
 status = "inherited"
 notes = "M16c: the whole header (LXT970 registers and bits, i32 as PHY_READ returns them); test-ref of every define"
@@ -7669,7 +7669,7 @@ adapted_by = ["sys/lib/libkern/string/strlcpy.rs"]
 notes = "M16d: the whole file (NMIDI > 0): eap_match (eap_devices[]), eap_attach (ES1370: AK4531 reset and mixer defaults through its set_port; ES1371/ES1373/CT5880: SRC programmed for 48 kHz, ac97(4) host), eap_resume/eap_activate, the AK4531 and ES1371 codec access with their timeouts, eap_intr (ADC, DAC2, UART), DMA list (eap_malloc adds M_ZERO to its node), set_params (ULINEAR returns EINVAL at once: the C's case falls through to default), trigger/halt, the ES1370 mixer (set_port, get_port, query_devinfo) and the ES1371 ones through the codec, the MIDI UART (open, close, output, getinfo); sc_prun/sc_rrun checked under the diagnostic feature; eap* at pci?, audio* at eap? and midi* at eap? in amd64's ioconf (amd64 GENERIC only); host tests (mixer bits, devinfo, blocksize, midi info); smoke-eap: ES1370 plays the tone"
 
 [[module]]
-rust = "sys/bsd/dev/pci/eapreg.rs"
+rust = "sys/frozen/dev/pci/eapreg.rs"
 lz = ["sys/dev/pci/eapreg.rs"]
 status = "inherited"
 notes = "M16d: every define, typed by use (register offsets usize, 32-bit register bits u32, UART bits u8, AK4531/SRC/mixer numbers i32), the function-like macros as lower-case const fns; EAP_JYSTK_EN (defined twice) once; SRC_MAGIC keeps the C's (1<15) (unused); host tests of the macros, reference-backed test of every define"
@@ -7680,7 +7680,7 @@ lz = ["sys/dev/pci/ichiic.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/ichreg.rs"
+rust = "sys/frozen/dev/pci/ichreg.rs"
 lz = ["sys/dev/pci/ichreg.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/prf.rs"]
@@ -8233,31 +8233,31 @@ status = "inherited"
 notes = "M16a: the whole driver, every chip of its table (247 product rows of 18 vendors; the __i386__ CS5535/gcsc row not compiled): the core (pciide_pci_read/write, lookup, match, attach, detach, activate with its per-chip save/restore by fn_addr_eq, compat and native register mapping, bus master DMA mapping, the interrupt handlers, the DMA register accessors, descriptor tables and pciide_dma_init/start/finish over bus_dma, chansetup/mapchan/candisable, compat interrupt through machine::pciide_machdep), default_chip_map, sata, piix/piixsata (PIIX..ICH7), amd756, apollo, cmd/cmd0643_9/cmd680, sii3112/sii3114, cy693, sis/sis96x, natsemi/ns_scx200, acer, hpt, pdc202xx/pdc20268/pdcsata (PDC203xx/205xx), serverworks/svwsata, acard, nforce, artisea, ite, ixp, jmicron, phison, sch, rdc. pciide_jmb_ca is ported but unused (jmb(4) is not). Chip private data (sc_cookie) malloc'ed and written whole, a failed malloc panics (the C dereferences NULL), its accessors check the chip map; the channel of a ChannelSoftc is found by address (pciide_cp) after a checked softc cast (pciide_sc). Kept as in the C: pciide_unmapregs_compat's ctl unmap through cmd_ioh, cmd680's two timing bytes to one register, hpt's compatchan reset, cy693's DMA_mode -1, rdc_setup_channel's PATR clearing. amd64 only in ioconf (pciide* at pci? flags 0x0000, cfdata[86]); QEMU pc's PIIX3 (8086:7010) attaches as on OpenBSD 8.0 (just smoke-wd). Host tests (lookup, table, PIIX timings, SiS bridges)"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_acard_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_acard_reg.rs"
 lz = ["sys/dev/pci/pciide_acard_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (ATP850/860 timing, UDMA and control registers; the act/rec/udma_conf tables as u8 arrays). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_acer_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_acer_reg.rs"
 lz = ["sys/dev/pci/pciide_acer_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (ACER_* registers, acer_udma/acer_pio as u8 arrays); acer_dma under #ifdef unused not compiled as in the C. Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_amd_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_amd_reg.rs"
 lz = ["sys/dev/pci/pciide_amd_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (AMD756_* registers and timing tables; AMD756_CHIPREV_DISABLEDMA a const fn returning bool). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_apollo_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_apollo_reg.rs"
 lz = ["sys/dev/pci/pciide_apollo_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (APO_* registers, the apollo udma/pio tables as u8 arrays; APO_IDECONF_FIFO_TRSH keeps the C's `<< 1 + 24` precedence, unused). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_cmd_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_cmd_reg.rs"
 lz = ["sys/dev/pci/pciide_cmd_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (CMD_* registers, CMD_DATA_TIM as an if, the 0643-9 timing tables as u8 arrays: 0xA9 & co. are written as bytes, never sign-extended). Reference-backed test of every plain define"
@@ -8269,37 +8269,37 @@ status = "inherited"
 notes = "M16a: the whole header (CY_* registers, cy_pio_pulse/rec; cy_dma_* under #ifdef unused not compiled), struct pciide_cy (PciideCy, Cells, the handle a &'static Cy82c693Handle). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_hpt_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_hpt_reg.rs"
 lz = ["sys/dev/pci/pciide_hpt_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (HPT* registers and the 366/370/372/374 timing tables). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_ite_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_ite_reg.rs"
 lz = ["sys/dev/pci/pciide_ite_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (IT_* registers; IT_TIM as an if). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_ixp_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_ixp_reg.rs"
 lz = ["sys/dev/pci/pciide_ixp_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (IXP_* registers and timing tables; the IXP_UDMA_ENABLE/DISABLE, IXP_SET_MODE/TIMING statement macros as functions over &mut u32). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_jmicron_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_jmicron_reg.rs"
 lz = ["sys/dev/pci/pciide_jmicron_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (JMICRON_* registers; JMICRON_CHAN_EN as an if). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_natsemi_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_natsemi_reg.rs"
 lz = ["sys/dev/pci/pciide_natsemi_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (PC87415 NATSEMI_* and SCx200 registers, their timing tables). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_nforce_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_nforce_reg.rs"
 lz = ["sys/dev/pci/pciide_nforce_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (NFORCE_* registers, nforce_pio/udma tables). Reference-backed test of every plain define"
@@ -8311,13 +8311,13 @@ status = "inherited"
 notes = "M16a: the whole header (PDC2xx/PDC262/PDC268/PDC203xx/PDC205xx registers and timing tables; SCONTROL_WRITE and SSTATUS_READ as functions over a PciidePdcsata), struct pciide_pdcsata (PciidePdcsata, Option tags/handles), wdc_pdc203xx_vtbl over pciide.rs's pdc203xx_read_reg/write_reg. Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_piix_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_piix_reg.rs"
 lz = ["sys/dev/pci/pciide_piix_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (PIIX_* IDE timing, slave timing, UDMA and config registers, the ISP/RTC/SCT tables as u8 arrays, ICH5-7 SATA map/PI/PCS bits). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_rdc_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_rdc_reg.rs"
 lz = ["sys/dev/pci/pciide_rdc_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (RDCIDE_* registers and setup/hold/udma tables). Reference-backed test of every plain define"
@@ -8329,7 +8329,7 @@ status = "inherited"
 notes = "M16a: license: Wasabi Systems BSD-4, kept whole; the whole header: the configuration-space registers, satalink_ba5_regmap[] (SATALINK_BA5_REGMAP of SatalinkBa5Regmap, member names kept), ba5_SIS, IDEDMA_CMD_INT_STEER, struct pciide_satalink (PciideSatalink), the static ba5_read_4_ind/ba5_read_4/ba5_write_4_ind/ba5_write_4 (the cookie through satalink(), which checks the chip map), BA5_READ_4/BA5_WRITE_4 written out at their uses, wdc_sii3114_vtbl. Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_sis_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_sis_reg.rs"
 lz = ["sys/dev/pci/pciide_sis_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (SIS_* registers, SIS_TIM133 as an if, struct pciide_sis as PciideSis, the timing tables). Reference-backed test of every plain define"
@@ -8422,7 +8422,7 @@ lz = ["sys/dev/pci/piixpm.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/pci/piixreg.rs"
+rust = "sys/frozen/dev/pci/piixreg.rs"
 lz = ["sys/dev/pci/piixreg.rs"]
 status = "inherited"
 

@@ -19,17 +19,14 @@
 /* <CODE> */
 //! Device drivers: OpenBSD `sys/dev/`.
 //!
-//! What is left of them in `bsd`: `rnd`'s names and register headers. Every driver arm64
+//! What is left of them in `bsd`: `rnd`'s names. Every driver arm64
 //! configures is the kernel's (`kernel::dev`), with the tables that name them (N9.1);
 //! the drivers only amd64 configures (`ata/`, `isa/`, `pckbc/`, `puc/` and files of `acpi/`,
 //! `ic/`, `mii/`, `pci/`, `pv/`) are frozen until N10 in `sys/frozen/dev/`, in no crate
-//! (N9.0.4), and so are the drivers arm64 configures and gives no unit (`gpio/`, `i2c/`, `midi`,
+//! (N9.0.4), with the register headers and the microcode that only they read (N9.4),
+//! and so are the drivers arm64 configures and gives no unit (`gpio/`, `i2c/`, `midi`,
 //! com(4) and lpt(4) of `ic/`) and amd64's part of `ipmi` (N9.1).
 
-pub mod ic;
-pub mod microcode;
-pub mod mii;
-pub mod pci;
 #[forbid(unsafe_code)]
 pub mod rnd;
 /* </CODE> */
