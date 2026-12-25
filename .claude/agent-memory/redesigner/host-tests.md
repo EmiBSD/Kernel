@@ -838,3 +838,6 @@ metadata:
 - (N9.PRE.8) A test that makes one block free in a crafted map must not allocate before the damage is met: the allocator takes that very block and the disk is sound again (one format of two). Overwrite an existing file instead.
 - (N9.PRE.8) `DIRCHK` and `UFS_MINDIRHASHSIZE` are the process's: a crafted sweep sets them in its `Kind::mount`; `sweep` puts `DIRCHK` back at its end under the clock's lock, and the next `attach` (`ufsdirhash_init`) the other. A test that reads them takes the clock's lock.
 - (N9.PRE.8) `testfs::UBUF_LEN` is 3072: a `pread` test of more reads less than it asks.
+- (N9.PRE.8) A test that maps a file (`uvn_attach`) passes in the whole run and fails alone unless its fixture calls `init_shared_once` and `uvn_init`: run each new test by itself once.
+- (N9.PRE.8) `mount -u` through `sys_mount` in a host test needs the mount's syncer (`vfs_allocate_syncvnode`) if it writes, or the end of `sys_mount` replaces the file system's error with its own.
+- (N9.PRE.8) To show that a test fails without its fix when a build takes minutes: compile temporary switches (`testutil::off("x")`, an environment variable) into one binary, run it once for each, and take them out by a script that matches the exact text.
