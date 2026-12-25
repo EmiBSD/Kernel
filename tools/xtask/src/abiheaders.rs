@@ -1319,6 +1319,35 @@ fn number(n: i128) -> String {
     }
 }
 
+/// A type that a macro of the module makes is not read from the source: its fields or variants
+/// are those of its row. This makes rustc demand every one of them: a pattern with no `..` and
+/// a `match` with no `_` refuse a row that leaves one out, which would otherwise be compared
+/// with nothing. A row with no field is a tuple of one.
+fn whole(t: &Type) -> String {
+    let r = &t.rust;
+    let names = t.fields.iter().map(|(f, _)| f);
+    if t.tag == Tag::Enum {
+        let arms: Vec<String> = names.map(|v| format!("{r}::{v}")).collect();
+        let body = if arms.is_empty() {
+            "match *v {}".to_string()
+        } else {
+            format!(
+                "match v {{\n        {} => {{}}\n    }}",
+                arms.join("\n        | ")
+            )
+        };
+        format!("    const _: fn(&{r}) = |v| {body};\n")
+    } else {
+        let pattern = if t.fields.is_empty() {
+            format!("{r}(_)")
+        } else {
+            let fields: Vec<String> = names.map(|f| format!("{f}: _")).collect();
+            format!("{r} {{ {} }}", fields.join(", "))
+        };
+        format!("    const _: fn(&{r}) = |v| {{\n        let {pattern} = v;\n    }};\n")
+    }
+}
+
 /// The assertions of one module, as a `const` block.
 fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     let int = |key: String| match values.get(&key) {
@@ -1432,6 +1461,9 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
         }
     }
     out.push_str(&layouts);
+    for t in m.types.iter().filter(|t| t.made) {
+        out.push_str(&whole(t));
+    }
     out.push_str("};\n");
     Ok(out)
 }
@@ -2333,6 +2365,50 @@ struct fix_head { u_int tag; u_int _pad; };
         .enumerate()
         {
             let said = build(&format!("bad{i}"), &with(&f, from, to), &check).unwrap_err();
+            assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_macros_type_with_a_field_or_variant_left_out_of_its_row_does_not_build() {
+        let f = with(
+            &fixture(),
+            "pub type FixT = i32;\n",
+            "pub type FixT = i32;\n\n\
+             macro_rules! made {\n    ($e:ident, $s:ident) => {\n        \
+             #[repr(u32)]\n        pub enum $e {\n            FixNone = 0,\n            \
+             FIX_LAST = 7,\n        }\n        #[repr(C)]\n        \
+             pub struct $s {\n            pub tag: u32,\n            pub spare: (),\n        \
+             }\n    };\n}\n\nmade!(Made, MadeHead);\n",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    \
+             enum fix_kind = Made { FixNone, FIX_LAST };\n    \
+             struct fix_tag = MadeHead { tag, spare: rust \"ours\" };\n",
+        );
+        let check = generated("whole", &f);
+        build("whole", &f, &check).unwrap();
+        // The row, and with it the generated file, forgets one.
+        for (i, (from, to, says)) in [
+            (
+                "Made { FixNone, FIX_LAST }",
+                "Made { FIX_LAST }",
+                "non-exhaustive patterns",
+            ),
+            (
+                "MadeHead { tag, spare: rust \"ours\" }",
+                "MadeHead { tag }",
+                "pattern does not mention field `spare`",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bad = with(&f, from, to);
+            let check = generated(&format!("short{i}"), &bad);
+            let said = build(&format!("short{i}"), &bad, &check).unwrap_err();
             assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
         }
     }

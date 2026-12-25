@@ -57,7 +57,7 @@
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
-//! its fields. A constant of an `impl` or of an inline module is named `Errno::ELAST`; its C name
+//! its fields or variants, every one: rustc refuses the generated file when one is left out. A constant of an `impl` or of an inline module is named `Errno::ELAST`; its C name
 //! is the last part. Every run of the tool prints the rows that leave something unchecked.
 //!
 //! ```text
