@@ -77,6 +77,63 @@ pub(crate) fn read_window(va: usize) -> u32 {
     v
 }
 
+/// `word` stored as the first word at `va`, a page `hal::cpu::qemu::TlbWindow` keeps mapped
+/// read-write, through its translation (an `asm!` store, as [`read_window`]'s load).
+#[cfg(feature = "qemu")]
+pub(crate) fn write_window(va: usize, word: u32) {
+    // SAFETY: `va` is a `TlbWindow`'s, so what [`read_window`] says of it holds: a page-aligned
+    // address that its `new` mapped read-write and only its drop removes, which cannot run
+    // while this call borrows the value. The page is one of the two leaked slices of
+    // `AtomicU32` that `new` was given: memory that is shared, lives for ever and holds
+    // integers, so no reference anywhere claims that it does not change and every bit pattern
+    // is a value of it. The `str` of an aligned word is single-copy atomic, a relaxed store
+    // to the slice's first element, so it races with no atomic access to the slice. Were the
+    // page removed through the kernel's mapping token meanwhile, the store would fault
+    // (`panic(9)` in the trap) and write nothing. The instruction uses no stack and leaves the
+    // flags alone; the compiler is told nothing about memory (neither `readonly` nor `nomem`),
+    // so it keeps no copy of the page across it.
+    unsafe {
+        asm!(
+            "str {v:w}, [{a}]",
+            a = in(reg) va,
+            v = in(reg) word,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// The eight bytes at `va`, read by one load instruction, for `hal::cpu::qemu`'s `phys_word`
+/// and `fault_read`, whose checks are its premise: `va` is a multiple of eight and is either
+/// inside the direct map or a kernel address that nothing is mapped at.
+#[cfg(feature = "qemu")]
+pub(crate) fn probe_word(va: usize) -> Option<u64> {
+    let v: u64;
+    // SAFETY: the load is the machine's, not a Rust access: it makes no reference, asserts
+    // nothing about the bytes' type or initialisation, and what it returns is only a number.
+    // It is an aligned `ldr`, single-copy atomic, so a store to the same word by another CPU,
+    // or by code that holds a `&mut` to it, gives the old or the new word and nothing else.
+    // Both callers check the address first, and in each case the load can only do one of two
+    // things. In the direct map (`phys_word`: `direct_unmap` gives the address back) it reads
+    // through a mapping nothing takes down: whole gigabytes, cached, of those the loader's
+    // memory map says hold memory, so the read has no side effect that Rust code could see
+    // (`LoaderArgs::direct_map` says what a wrong map would do); a gigabyte the map does not
+    // have has no translation. At a kernel address with no translation (`fault_read`: `extract`
+    // found none), or in such a gigabyte, the load raises a data abort instead of reading: the
+    // trap serves it if it is pageable kernel memory, as any first touch of it, and
+    // `panic(9)`s if not, so no value is made up. It writes nothing (`readonly`; without
+    // `pure`, so it is made even if the value goes unused), uses no stack and leaves the flags
+    // alone.
+    unsafe {
+        asm!(
+            "ldr {v}, [{a}]",
+            a = in(reg) va,
+            v = out(reg) v,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    Some(v)
+}
+
 /// Whether the emulator answers semihosting calls: not under `--accel hvf`, where the CPU is
 /// the host's, Apple's, and `hlt #0xf000` is UNDEFINED (`start.S`'s `SEMIHOSTED`).
 #[cfg(feature = "qemu")]
