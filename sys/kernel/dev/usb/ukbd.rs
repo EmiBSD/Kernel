@@ -939,13 +939,13 @@ mod tests {
 
     #[test]
     fn the_console_keyboard_is_polled_and_handed_back_at_detach() {
-        // locks in the order: wskbd's console, hidkbd's globals, the controller double, the
-        // timeout wheel (hidkbd's debounce test takes the globals before the wheel too)
-        let _c = crate::dev::wscons::wskbd::tests::console();
-        let (_g, d, dev, k) = keyboard(false, true);
+        // locks in the order: the timeout wheel, wskbd's console, hidkbd's globals, the
+        // controller double and the memory, which every test takes after the wheel
         let _t = crate::time::timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _c = crate::dev::wscons::wskbd::tests::console();
+        let (_g, d, dev, k) = keyboard(false, true);
         crate::time::timeout::startup(100, 10_000, 10_000_000);
         assert!(k.kbd.console_keyboard());
         assert!(!HIDKBD_IS_CONSOLE.load(Ordering::Relaxed));

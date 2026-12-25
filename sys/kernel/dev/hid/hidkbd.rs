@@ -1645,11 +1645,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_debounce_quirk_holds_decoding_back_until_the_detach_stops_it() {
-        let _g = globals();
-        // the debounce arms a timeout: the wheel is global, under its test lock
+        // the debounce arms a timeout: the wheel is global, under its test lock, which goes
+        // first (ukbd's console test takes the two as well)
         let _t = crate::time::timeout::tests::LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = globals();
         testutil::install();
         crate::time::timeout::startup(100, 10_000, 10_000_000);
         let kbd =
