@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn the_device_switch_reaches_the_kernel_s_bio() {
         let _g = setup_real_memory();
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let dev = makedev(79, 0);
         BSD_DEVSW.cdev_open(dev, 0, 0, p).expect("open");
         assert_eq!(

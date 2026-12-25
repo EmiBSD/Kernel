@@ -86,6 +86,7 @@ pub mod ddb;
 pub mod dev;
 pub mod file;
 pub mod fs;
+pub mod kern;
 pub mod net;
 pub mod netinet;
 pub mod netinet6;
@@ -99,4 +100,6 @@ pub mod time;
 pub mod trap;
 pub mod tty;
 pub mod vm;
+
+pub use kern::Kern;
 /* </CODE> */

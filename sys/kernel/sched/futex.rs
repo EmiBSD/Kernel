@@ -769,7 +769,7 @@ mod tests {
         assert!(f3.waiting() && g1.waiting());
         // Another process's word at the same address is another key.
         let other: &'static Process<G> = Box::leak(Box::new(Process::new(2)));
-        let q: &'static T = Box::leak(Box::new(Thread::new_static(other, ())));
+        let q: &'static T = Box::leak(Box::new(Thread::new_static(other)));
         assert_eq!(futex(q, a, FUTEX_WAKE_PRIVATE, 9, 0, 0), Ok(0));
         assert_eq!(futex(&p, a, FUTEX_WAKE_PRIVATE, 9, 0, 0), Ok(1));
         assert_eq!(futex(&p, b, FUTEX_WAKE_PRIVATE, 1, 0, 0), Ok(1));

@@ -533,6 +533,21 @@ mod tests {
         crfree(cr);
     }
 
+    /// The last `crfree` gives the item back to `ucredpl`. The count is the process's, and other
+    /// tests hold credentials meanwhile: many more than theirs are made and freed.
+    #[test]
+    fn the_last_crfree_gives_the_item_back() {
+        const N: u64 = 4096;
+        testutil::install();
+        let before = ucred_nout();
+        let made: std::vec::Vec<CredRef> = (0..N).map(|_| crget()).collect();
+        let held: std::vec::Vec<CredRef> = made.iter().map(crhold).collect();
+        made.into_iter().for_each(crfree);
+        assert!(ucred_nout() >= N); // still held once
+        held.into_iter().for_each(crfree);
+        assert!(ucred_nout() < before + N / 2);
+    }
+
     #[test]
     fn a_borrowed_credential_is_held_again_only_when_placed() {
         testutil::install();

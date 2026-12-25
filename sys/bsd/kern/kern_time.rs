@@ -48,8 +48,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `kern_time.c`'s ten system calls as the `sysent[]` rows that call `kernel::time`'s, and the
-//! periodic `resettodr`'s start for `main`. The interval timers are `kernel::time::itimer`'s
+//! `kern_time.c`'s ten system calls as the `sysent[]` rows that call `kernel::time`'s. The interval timers are `kernel::time::itimer`'s
 //! since N9.5; `profil(2)`'s row (`subr_prof.c`, `kernel::time::prof`) is here with them.
 //!
 //! Upstream: sys/kern/kern_time.c @ 3ce1f3f79392
@@ -157,8 +156,4 @@ pub fn sys_profil(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
     kernel::time::prof::sys_profil(p, uap.scale.get())
 }
 
-/// `start_periodic_resettodr`: the kernel's.
-pub fn start_periodic_resettodr() {
-    kernel::time::start_periodic_resettodr();
-}
 /* </CODE> */

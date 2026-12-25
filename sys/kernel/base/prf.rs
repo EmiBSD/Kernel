@@ -331,7 +331,7 @@ pub fn tablefull(tab: &str) {
 }
 
 /// [`log`]'s work, and [`addlog`]'s, which has no level to write first.
-fn vlog<G: ProcGlue>(level: Option<i32>, args: fmt::Arguments<'_>) {
+pub(crate) fn vlog<G: ProcGlue>(level: Option<i32>, args: fmt::Arguments<'_>) {
     {
         let _s = splhigh();
         if let Some(level) = level {

@@ -73,10 +73,10 @@
 //!
 //! The door is plain functions ([`enter`], [`fault`], [`signal`], [`kill`], [`leave`],
 //! [`exit`], [`syscall_return`]): the code that calls them cannot name the glue the kernel's
-//! process code is generic over (`bsd`'s, until N9), so they reach it through one table the
+//! process code is generic over ([`Kern`](crate::kern::Kern) when it boots), so they reach it through one table the
 //! image's boot glue installs once, [`UserTraps`], whose one implementation is the kernel's
 //! own [`KernelTrap`] over that glue (docs/SCAFFOLDING.md: the `dyn` goes when the glue's
-//! generic does, N9). [`exit`], an interrupt's way back, calls through it only for a pending
+//! generic does, or N9.9 before it). [`exit`], an interrupt's way back, calls through it only for a pending
 //! AST.
 //!
 //! The C's `do_ast` (`exception.S`) is the loop, in assembly, around `ast()`: the interrupts

@@ -1328,7 +1328,7 @@ pub(crate) mod tests {
         ids.cr_svuid.set(uid);
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(ids)));
         crate::proc::chgproccnt::<Procs>(uid, 1);
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }

@@ -125,8 +125,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 

@@ -301,8 +301,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -330,7 +328,11 @@ impl ProcGlue for BenchGlue {
 }
 
 /// The object of one of the bench's files (`f_data`): a pipe's end or a kqueue.
+#[derive(Default)]
 pub enum BenchData {
+    /// None (`FileGlue::Data`'s default; no row opens such a file).
+    #[default]
+    None,
     /// A pipe file's pipe (`bsd`'s `BsdFileData::Pipe`).
     Pipe(PipeEnd<BenchGlue>),
     /// A kqueue file's kqueue.
@@ -366,22 +368,23 @@ impl FileGlue for BenchFiles {
         4096
     }
     fn tablefull(_tab: &str) {}
-    fn dns_socket(_d: &Self::Data) -> bool {
-        false
-    }
     fn kqueue_file(kq: KqRef<BenchGlue>) -> (&'static dyn FileOps<Self>, Self::Data) {
         (&kernel::file::event::KQUEUEOPS, BenchData::Kqueue(kq))
     }
     fn kqueue_of(d: &Self::Data) -> Option<&KqRef<BenchGlue>> {
         match d {
             BenchData::Kqueue(kq) => Some(kq),
-            BenchData::Pipe(_) | BenchData::Vnode(_) | BenchData::Socket(_) => None,
+            BenchData::None | BenchData::Pipe(_) | BenchData::Vnode(_) | BenchData::Socket(_) => {
+                None
+            }
         }
     }
     fn pipe_of(d: &Self::Data) -> Option<&PipeEnd<BenchGlue>> {
         match d {
             BenchData::Pipe(end) => Some(end),
-            BenchData::Kqueue(_) | BenchData::Vnode(_) | BenchData::Socket(_) => None,
+            BenchData::None | BenchData::Kqueue(_) | BenchData::Vnode(_) | BenchData::Socket(_) => {
+                None
+            }
         }
     }
     fn vnode_file(
@@ -410,7 +413,9 @@ impl FileGlue for BenchFiles {
     fn socket_of(d: &Self::Data) -> Option<&kernel::net::socket::SocketRef<BenchGlue>> {
         match d {
             BenchData::Socket(so) => Some(so),
-            BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Vnode(_) => None,
+            BenchData::None | BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Vnode(_) => {
+                None
+            }
         }
     }
     fn socket_file(
@@ -421,7 +426,9 @@ impl FileGlue for BenchFiles {
     fn vnode_of(d: &Self::Data) -> Option<&'static kernel::fs::vnode::Vnode<BenchGlue>> {
         match d {
             BenchData::Vnode(vp) => Some(vp),
-            BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Socket(_) => None,
+            BenchData::None | BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Socket(_) => {
+                None
+            }
         }
     }
 }
@@ -560,7 +567,7 @@ fn main() {
     let lim = resource::lim_startup(7030, 1 << 30, 4096);
     drop(pr.set_limit(PlimitRef::new(lim)));
     pr.set_fd(fdinit());
-    let t = proc::thread_alloc::<BenchGlue>(&pr, ());
+    let t = proc::thread_alloc::<BenchGlue>(&pr);
     drop(t.set_cred(pr.ucred()));
     let p: &Thread<BenchGlue> = &t;
 

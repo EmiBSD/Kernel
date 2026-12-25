@@ -647,10 +647,7 @@ mod tests {
         let va = 0x5600_0000;
         let vm = user_space(va, PAGE_SIZE);
         let pr = std::boxed::Box::leak(std::boxed::Box::new(crate::proc::Process::new(5106)));
-        let p = std::boxed::Box::leak(std::boxed::Box::new(Thread::<SchedGlue>::new_static(
-            pr,
-            (),
-        )));
+        let p = std::boxed::Box::leak(std::boxed::Box::new(Thread::<SchedGlue>::new_static(pr)));
         let p = hal::ds::pin::pin_static(&*p);
         run_as(VCPUS[0], p);
         let transfer = || {

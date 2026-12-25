@@ -147,8 +147,6 @@ const PC: usize = 0x2000_0040;
 const SP: usize = 0x7f00_0000;
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -208,7 +206,7 @@ fn main() {
     );
     let serial = vm.vm_map.sserial();
     let _ = VM.set(vm.clone());
-    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR, ())));
+    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR)));
     let p: Pin<&'static Thread<BenchGlue>> = hal::ds::pin::pin_static(t);
     drop(t.set_vmspace(Some(vm)));
     hal::cpu::thread::set_current_static(Some(p));
@@ -253,7 +251,7 @@ fn main() {
     }
     // The pledged process: pledge("stdio rpath", NULL). read(2) is covered, socket(2) needs
     // inet, unix or dns.
-    let pledged: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PLEDGED, ())));
+    let pledged: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PLEDGED)));
     let promises = UserPtr::<u8>::new(UBUF + 0x200);
     if promises.copyout_slice(b"stdio rpath\0").is_err()
         || kernel::proc::pledge::sys_pledge(pledged, promises, UserPtr::new(0)).is_err()

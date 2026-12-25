@@ -279,7 +279,7 @@ pub(crate) mod tests {
             procinit::<TestGlue>(64, 64);
         }
         let pr = process_alloc::<TestGlue>(pid);
-        let t = thread_alloc::<TestGlue>(&pr, ());
+        let t = thread_alloc::<TestGlue>(&pr);
         (pr, t)
     }
 

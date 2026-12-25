@@ -58,7 +58,6 @@ use std::vec::Vec;
 use bsd::kern::kern_lock::{mtx_enter, mtx_leave};
 use bsd::kern::kern_synch::{sleep_finish, sleep_setup, unsleep, wakeup};
 use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::kern::proc_glue::BsdThreadG;
 use bsd::machine::cpu::curcpu;
 use bsd::machine::intr::{IPL_NONE, IPL_SCHED};
 use bsd::machine::{Cpu, Machine};
@@ -99,7 +98,7 @@ fn spread(mut v: Vec<f64>) -> (f64, f64, f64) {
 /// (leaked: the bench's threads live for the run).
 fn thread() -> &'static Proc {
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
-    let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
+    let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr)));
     p
 }
 
@@ -109,8 +108,8 @@ fn main() {
         .filter(|a| a != "--bench")
         .collect();
     kernel::testutil::install();
-    // The running CPU's scheduler state (`sched_init_cpu`'s scheduler part, N4.5a).
-    kernel::sched::sched_cpu_join::<BsdProcGlue>(hal::cpu::cpu_number());
+    // The running CPU's scheduler state, which the doubles' tables make at their first use.
+    let _ = <BsdProcGlue as kernel::proc::ProcGlue>::sched();
     let n = hal::cpu::cpu_number();
 
     let names = [

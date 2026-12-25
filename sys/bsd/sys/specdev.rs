@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn the_switch_s_entries_reach_the_legacy_rows() {
         let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let sw: &dyn Devsw<BsdProcGlue> = &BSD_DEVSW;
         // The host's row 3 is empty (cdev_notdef()), every bdevsw[] row too.
         assert!(ptr::fn_addr_eq(cdevsw(3).d_ioctl, cdevsw(200).d_ioctl));
@@ -1319,8 +1319,8 @@ mod tests {
 
     /// A thread of a process pledged to `promises` (plus "error").
     fn pledged(promises: u64) -> &'static Proc {
-        let pr = crate::kern::proc_glue::test_process(1);
-        let p = crate::kern::proc_glue::test_thread(pr);
+        let pr = crate::kern::testmem::test_process(1);
+        let p = crate::kern::testmem::test_thread(pr);
         pr.set_main_static(hal::ds::pin::pin_static(p));
         pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
         pr.ps_pledge

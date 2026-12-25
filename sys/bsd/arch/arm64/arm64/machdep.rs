@@ -277,11 +277,21 @@ pub fn cpu_info_list() -> &'static CpuInfo {
     &CPU_INFO_PRIMARY
 }
 
+/// `bsd`'s `struct cpu_info`s, for the kernel's `cpu(4)` (scaffolding until N9.12,
+/// docs/SCAFFOLDING.md).
+pub struct CpuInfoTable;
+
+impl kernel::dev::arm64::cpu::CpuInfos for CpuInfoTable {
+    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
+        &cpu_info_alloc(unit).core
+    }
+}
+
 /// The `cpu_info` of the application processor `unit` for the kernel's `cpu_attach`
-/// (`ProcGlue::cpu_info_alloc`): `malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, never
+/// ([`CpuInfoTable`]): `malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, never
 /// freed (the C's live for ever), `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at
 /// `cpu_info_list`'s tail (`cpu.c:1645-1651`; the kernel's driver counts `ncpus`).
-pub fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
+fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
     let Some(p) = crate::kern::kern_malloc::malloc(
         size_of::<CpuInfo>(),
         crate::sys::malloc::M_DEVBUF,

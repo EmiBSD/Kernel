@@ -188,6 +188,7 @@ use crate::proc::{
 };
 use crate::time::clock::{self, Timespec};
 use crate::vm::map::Vmspace;
+use crate::vm::pmap::pmap_activate;
 
 /// `SIGSEGV`.
 const SIGSEGV: i32 = 11;
@@ -412,7 +413,7 @@ fn thread_start<G: ProcGlue>(hold: SchedHold, start: usize, arg: usize) -> UserE
         Start::Idle(n) => crate::sched::sched_idle::<G>(n),
         Start::Kernel(t) => crate::proc::thread::run(t),
         Start::Init => G::with_curproc(|p| match p {
-            Some(p) => G::start_init(p),
+            Some(p) => crate::base::init::start_init(p),
             None => kpanic(format_args!("start_init: no curproc")),
         }),
         Start::Reaper => crate::proc::exit::reaper::<G>(),
@@ -497,7 +498,7 @@ fn tfork_from_bytes(raw: &[u8; size_of::<Tfork>()]) -> Tfork {
 /// `thread_new`: a thread of `pr` copying `parent`'s inheritable members, with the u-area `u`;
 /// its box, which the caller keeps until the thread joins its process.
 fn thread_new<G: ProcGlue>(parent: &Thread<G>, pr: &ProcessRef<G>, u: UArea) -> PoolBox<Thread<G>> {
-    let p = crate::proc::thread_alloc::<G>(pr, G::ThreadG::default());
+    let p = crate::proc::thread_alloc::<G>(pr);
 
     p.set_stat(SIDL); // protect against others
     p.p_runpri.set(0);
@@ -995,7 +996,7 @@ pub fn fork1_with<G: ProcGlue>(
 }
 
 /// `cpu_fork(parent, child, stack, tcb, func, arg)`: the child's address space `vm` activated
-/// (the machine's `pmap_activate`; the caller gave it to the child and lends it here, since
+/// ([`pmap_activate`]; the caller gave it to the child and lends it here, since
 /// only the child may read its `p_vmspace`) and its frames built by `hal` (the parent's pcb
 /// and trap frame copied, the user stack and TCB when not 0, the return registers of a child
 /// that returns from `fork`, the trampoline with the start's words). `cpu_exit` is empty on
@@ -1009,7 +1010,7 @@ fn cpu_fork<G: ProcGlue>(
 ) {
     let me = ptr::from_ref::<Thread<G>>(&child).expose_provenance();
     let (start, arg) = s.words(me);
-    G::pmap_activate(&child, vm);
+    pmap_activate(&child, vm);
     let h = hal::cpu::thread::sched_lock();
     let user = hal::cpu::thread::UserStart {
         stack,
@@ -1369,9 +1370,45 @@ mod tests {
         limits.pl_rlimit[RLIMIT_NPROC].rlim_cur = nproc;
         limits.pl_rlimit[RLIMIT_NPROC].rlim_max = nproc;
         drop(pr.set_limit(crate::proc::resource::PlimitRef::new(limits)));
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
+    }
+
+    /// `fork1`'s `LIST_INSERT_AFTER(curpr, pr, ps_pglist)`: after two forks of `parent` in a
+    /// group where `other` joined later (`enterpgrp` inserts at the head) the members are
+    /// other, parent, the second child, the first child: `setpriority(PRIO_PGRP)` answers from
+    /// the last one, and `ttyinfo` breaks its ties in that order.
+    #[test]
+    fn a_forked_child_follows_its_parent_among_the_group_s_members() {
+        let [parent, other, first, second] =
+            [900, 901, 902, 903].map(|pid| thread_as(pid, 0, 64).0);
+        klock::kernel_lock();
+        let pg = crate::proc::pgrp_alloc::<Procs>();
+        let sess = crate::proc::session_alloc::<Procs>();
+        crate::proc::enternewpgrp(&parent, pg.clone(), Some(sess));
+        {
+            let mut w = klock::witness();
+            pg.pg_members.insert_head(&mut w, other.as_pin());
+            drop(other.set_pgrp(&mut w, Some(pg.clone())));
+            fork_join_pgrp(&mut w, &parent, &first);
+            fork_join_pgrp(&mut w, &parent, &second);
+        }
+        {
+            let r = klock::reader();
+            let pids: std::vec::Vec<Pid> = pg.pg_members.iter(&r).map(|p| p.ps_pid).collect();
+            assert_eq!(pids, [901, 900, 903, 902]);
+            for c in [&first, &second] {
+                assert!(crate::proc::StaticOrPooled::ptr_eq(
+                    c.pgrp(&r).expect("a group"),
+                    &pg
+                ));
+            }
+        }
+        for pr in [parent, other, first, second] {
+            crate::proc::leavepgrp(&pr);
+        }
+        klock::kernel_unlock();
     }
 
     /// The user's decision 12 of N4.6 (kern_fork.c:386-393): a user other than root over
@@ -1857,7 +1894,7 @@ mod tests {
         let controlt = |t: T| t.process().ps_flags.load(Ordering::Relaxed) & PS_CONTROLT != 0;
         crate::proc::enternewpgrp(
             p.process_ref(),
-            crate::proc::pgrp_alloc::<Kg>(()),
+            crate::proc::pgrp_alloc::<Kg>(),
             Some(crate::proc::session_alloc::<Kg>()),
         );
         for (i, flags) in FORKS.into_iter().enumerate() {
@@ -1943,7 +1980,7 @@ mod tests {
             t.p_sigval.set(Sigval::from_int(5));
         };
         dirty(&parent);
-        let old = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let old = crate::proc::thread_alloc::<Procs>(&pr);
         dirty(&old);
         drop(old);
         let child = thread_new::<Procs>(&parent, &pr, UArea::alloc().expect("a u-area"));

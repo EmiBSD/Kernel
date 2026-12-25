@@ -700,7 +700,7 @@ fn names_root() -> &'static Thread<TestGlue> {
     limits.pl_rlimit[kernel::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
     drop(pr.set_limit(kernel::proc::resource::PlimitRef::new(limits)));
     pr.set_fd(kernel::file::descrip::fdinit());
-    let t = kernel::proc::thread_alloc::<TestGlue>(&pr, ());
+    let t = kernel::proc::thread_alloc::<TestGlue>(&pr);
     drop(t.set_cred(pr.ucred()));
     let p: &'static Thread<TestGlue> = hal::mem::pool::PoolBox::leak(t);
     core::mem::forget(pr);

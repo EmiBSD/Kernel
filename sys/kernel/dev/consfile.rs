@@ -219,10 +219,7 @@ fn polled_write<G: ProcGlue>(uio: &mut Uio<'_, G>) -> Result<(), Errno> {
 /// # Errors
 ///
 /// `falloc`'s and `fdalloc`'s; the descriptors made before the one that failed stay.
-pub fn consfile_attach<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno>
-where
-    <G::FileGlue as FileGlue>::Data: Default,
-{
+pub fn consfile_attach<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     let opened = cnopen(CONSDEV, FREAD | FWRITE, S_IFCHR as i32, p).is_ok()
         && cn_tab().is_some_and(|cp| cp.cn_dev.get() != NODEV);
     CONSFILE_TTY.store(opened, Ordering::Relaxed);

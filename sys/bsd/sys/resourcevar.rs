@@ -55,7 +55,7 @@
 //! Status: an adapter (N4.2) except `ADDUPROF`, which waits for `addupc_task`
 //! (`subr_prof.c`, with the profiling AST). `struct plimit` is the kernel crate's
 //! (`kernel::proc::resource::Plimit`, plain data placed and shared through `PlimitRef`); the
-//! prototypes are the functions of `kern/kern_resource.rs`.
+//! prototypes are the functions of `kernel::proc::resource`.
 //!
 //! ## Deviations
 //! - A thread's read reference (`p_limit`) is its own copy of the limits
