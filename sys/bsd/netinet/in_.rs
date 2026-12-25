@@ -119,13 +119,7 @@
 //! ## Deviations
 //! - `sintosa` is a pointer cast (`docs/C_TO_RUST.md`) for the raw socket addresses of the
 //!   boot self-test and the tests.
-//! - `in_ioctl` is the raw request of `ip_input`'s tests (`in_control` is the kernel's alone).
-//! - `in_addmulti` and `in_delmulti` keep LZ's arguments, the net lock's proof made through
-//!   the `SaToken` (their callers hold it: the IGMP tests); the record is the kernel's
-//!   counted handle (N6.5e: `in_addmulti` answers the membership's, `in_delmulti` takes it
-//!   back), where LZ's answered and took a `&'static`.
 
-use crate::sys::errno::Errno;
 use crate::sys::socket::Sockaddr;
 
 pub use kernel::netinet::in_::{
@@ -139,37 +133,4 @@ pub const fn sintosa(sin: *mut SockaddrIn) -> *mut Sockaddr {
     sin.cast()
 }
 
-/// `in_ioctl(cmd, data, ifp, privileged)`: the Internet address `ioctl`s (the kernel's) over
-/// a raw request.
-///
-/// # Safety
-///
-/// `data` points at the kernel copy of the request, as long as the structure `cmd` encodes,
-/// exclusively the caller's for the call.
-pub unsafe fn in_ioctl(
-    cmd: u64,
-    data: *mut u8,
-    ifp: Option<&'static crate::net::if_var::Ifnet>,
-    privileged: bool,
-) -> Result<(), Errno> {
-    let len = crate::sys::ioccom::iocparm_len(cmd) as usize;
-    // SAFETY: the caller's contract: `len` bytes at `data`, the caller's alone for the call.
-    let req = unsafe { core::slice::from_raw_parts_mut(data, len) };
-    kernel::netinet::in_::in_ioctl(cmd, req, ifp, privileged)
-}
-
-/// `in_addmulti(addr, ifp)`: the kernel's, under the net lock the caller holds; the
-/// membership's handle of the record.
-pub fn in_addmulti(
-    addr: &InAddr,
-    ifp: &'static crate::net::if_var::Ifnet,
-) -> Option<hal::mem::malloc::MArc<kernel::netinet::in_var::InMulti>> {
-    kernel::netinet::in_::in_addmulti(addr, ifp, crate::net::if_::net_held("in_addmulti").net())
-}
-
-/// `in_delmulti(inm)`: the kernel's, under the net lock the caller holds; the membership's
-/// handle given back.
-pub fn in_delmulti(inm: hal::mem::malloc::MArc<kernel::netinet::in_var::InMulti>) {
-    kernel::netinet::in_::in_delmulti(inm, crate::net::if_::net_held("in_delmulti").net());
-}
 /* </CODE> */

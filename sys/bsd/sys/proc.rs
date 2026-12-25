@@ -79,18 +79,15 @@
 //! - A thread's `p_wchan` is the sleep address as a number (`kernel::proc`'s word), compared,
 //!   never followed.
 
-use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::AtomicU32;
 
 use kernel::proc::Placed;
 use kernel::vm::map::Vmspace;
 
 use crate::kassert;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::cpu::{CpuInfo, MAXCPUS};
+use crate::machine::cpu::CpuInfo;
 use crate::machine::proc::Pcb;
-use crate::sys::time::Timeval;
 use crate::sys::user::User;
 
 pub use crate::kern::proc_glue::{
@@ -133,8 +130,6 @@ pub type ProcessRef = kernel::proc::ProcessRef<BsdProcGlue>;
 pub type PgrpRef = kernel::proc::PgrpRef<BsdProcGlue>;
 /// A counted reference to a session (`SESSHOLD`).
 pub type SessionRef = kernel::proc::SessionRef<BsdProcGlue>;
-/// The guard of a process's `ps_mtx`.
-pub type PsGuard<'a> = hal::sync::mutex::MutexedGuard<'a, PsMtx<BsdProcGlue>>;
 
 /// What `bsd` reads of a thread through its words: LZ's accessors that turn an address the
 /// thread holds into a reference, each one `unsafe` deref until N4.5's `current()`.
@@ -146,12 +141,6 @@ pub trait ProcExt {
     fn cpu(&self) -> Option<&'static CpuInfo>;
     /// `p->p_addr->u_pcb`: the thread's process control block.
     fn pcb(&self) -> &Pcb;
-    /// `p->p_addr` as the C's pointer.
-    fn uarea(&self) -> *const User;
-    /// `p->p_wchan` as the C's pointer (compared, never followed).
-    fn wchan(&self) -> *const c_void;
-    /// `p->p_wchan = ident`.
-    fn set_wchan(&self, ident: *const c_void);
     /// Records the thread's own `&'static` (`p_self`), once, where it is placed:
     /// `thread_new` for a pool item, `main` for `proc0`, a test for a leaked one.
     fn place(&'static self);
@@ -190,18 +179,6 @@ impl ProcExt for Proc {
         // the thread's context lives (E6: only once it switched away for good, dead); the
         // borrow is the thread's, so the thread is alive and its u-area is too.
         unsafe { &(*u).u_pcb }
-    }
-
-    fn uarea(&self) -> *const User {
-        ptr::with_exposed_provenance(self.addr_word())
-    }
-
-    fn wchan(&self) -> *const c_void {
-        ptr::without_provenance(self.p_wchan.get())
-    }
-
-    fn set_wchan(&self, ident: *const c_void) {
-        self.p_wchan.set(ident.addr());
     }
 
     fn place(&'static self) {
@@ -243,81 +220,12 @@ pub(crate) fn place_thread(placed: Placed<'_, BsdProcGlue>) {
     p.place();
 }
 
-/// `P_HASSIBLING(p)`.
-pub fn p_hassibling(p: &Proc) -> bool {
-    p.has_sibling()
-}
-
-/// `struct cond`.
-pub struct Cond {
-    /// \[a\] `c_wait`: initialized and waiting.
-    pub c_wait: AtomicU32,
-}
-
-impl Cond {
-    /// `COND_INITIALIZER()`.
-    pub const fn new() -> Self {
-        Self {
-            c_wait: AtomicU32::new(1),
-        }
-    }
-}
-
-impl Default for Cond {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// `cond_signal_handler` (`kern_synch.c`): the timeout/task handler that signals a `cond`,
-/// whose address is its argument.
-pub fn cond_signal_handler(arg: *mut c_void) {
-    // SAFETY: `arg` is the `cond` its waiter armed the handler with (`cond_signal`, the
-    // barrier tasks and timeouts of `smr_barrier` and `ifq_barrier`), which the waiter keeps
-    // on its frame until `cond_wait` sees `c_wait` cleared here; nothing reads it after the
-    // store but `wakeup_one`, which only compares the address.
-    let c = unsafe { &*arg.cast::<Cond>() };
-
-    c.c_wait.store(0, core::sync::atomic::Ordering::Relaxed);
-
-    crate::kern::kern_synch::wakeup_one(ptr::from_ref(c));
-}
-
 /*
  * functions to handle sets of cpus.
  *
  * For now we keep the cpus in ints so that we can use the generic
  * atomic ops.
  */
-
-/// `CPUSET_ASIZE(x)`.
-pub const fn cpuset_asize(x: u32) -> usize {
-    ((x as usize) - 1) / 32 + 1
-}
-
-/// `CPUSET_SSIZE`.
-pub const CPUSET_SSIZE: usize = cpuset_asize(MAXCPUS);
-
-/// `struct cpuset`.
-pub struct Cpuset {
-    /// `cs_set`.
-    pub cs_set: [AtomicU32; CPUSET_SSIZE],
-}
-
-impl Cpuset {
-    /// An empty set.
-    pub const fn new() -> Self {
-        Self {
-            cs_set: [const { AtomicU32::new(0) }; CPUSET_SSIZE],
-        }
-    }
-}
-
-impl Default for Cpuset {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// `tu_enter(tu)`.
 #[inline]
@@ -340,29 +248,9 @@ pub fn refreshcreds(p: &Proc) {
     }
 }
 
-/// A `Timeval`-typed helper the resource code shares: the zero interval.
-pub const ZERO_TIMEVAL: Timeval = Timeval::new(0, 0);
 const _: () = assert!(
     core::mem::offset_of!(Proc, machine) == 0,
     "the machine's slot is the thread's first member: ci_curproc names both (hal::cpu::thread)"
 );
+
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cpusets_start_empty() {
-        assert_eq!(cpuset_asize(1), 1);
-        assert_eq!(cpuset_asize(33), 2);
-        let c = Cpuset::new();
-        assert!(
-            c.cs_set
-                .iter()
-                .all(|w| w.load(core::sync::atomic::Ordering::Relaxed) == 0)
-        );
-    }
-}
-/* </TESTS> */

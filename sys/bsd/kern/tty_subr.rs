@@ -62,17 +62,6 @@ use crate::sys::tty::Clist;
 
 pub use kernel::tty::clist::qmem;
 
-/// `clalloc`: initialize a particular clist (a ring of `size` characters, with or without
-/// quoting).
-pub fn clalloc(clp: &Clist, size: i32, quot: bool) {
-    clp.clalloc(size, quot);
-}
-
-/// `clfree`: releases a clist's ring and bitmap, scrubbed first.
-pub fn clfree(clp: &Clist) {
-    clp.clfree();
-}
-
 /// `getc`: get a character from a clist; -1 when it is empty.
 pub fn getc(clp: &Clist) -> i32 {
     clp.getc()
@@ -83,51 +72,4 @@ pub fn q_to_b(clp: &Clist, cp: &mut [u8]) -> usize {
     clp.q_to_b(cp)
 }
 
-/// `ndqb`: return count of contiguous characters in clist. Stop counting if
-/// `flag & character` is non-null.
-pub fn ndqb(clp: &Clist, flag: i32) -> i32 {
-    clp.ndqb(flag)
-}
-
-/// `ndflush`: flush `count` bytes from clist.
-pub fn ndflush(clp: &Clist, count: i32) {
-    clp.ndflush(count);
-}
-
-/// `putc`: put a character into the output queue; -1 when it is full.
-pub fn putc(c: i32, clp: &Clist) -> i32 {
-    clp.putc(c)
-}
-
-/// `clrbits`: optimized version of `for (i = 0; i < len; i++) clrbit(cp, off + i);`.
-pub fn clrbits(cp: &mut [u8], off: usize, len: usize) {
-    kernel::tty::clist::clrbits(cp, off, len);
-}
-
-/// `b_to_q`: copy buffer to clist. Return number of bytes not transferred.
-pub fn b_to_q(cp: &[u8], clp: &Clist) -> usize {
-    clp.b_to_q(cp)
-}
-
-/// `nextc`: given a cursor into the clist return the cursor of the next character in the
-/// list, or `None` if no more chars; `*c` is set to that character.
-pub fn nextc(clp: &Clist, cp: Option<usize>, c: &mut i32, ccp: &mut i32) -> Option<usize> {
-    clp.nextc(cp, c, ccp)
-}
-
-/// `firstc`: return the cursor of the first character in the list, or `None` if there is
-/// none; `*c` is set to that character.
-pub fn firstc(clp: &Clist, c: &mut i32, ccp: &mut i32) -> Option<usize> {
-    clp.firstc(c, ccp)
-}
-
-/// `unputc`: remove the last character in the clist and return it; -1 when it is empty.
-pub fn unputc(clp: &Clist) -> i32 {
-    clp.unputc()
-}
-
-/// `catq`: put the chars in the `from` queue on the end of the `to` queue.
-pub fn catq(from: &Clist, to: &Clist) {
-    from.catq(to);
-}
 /* </CODE> */

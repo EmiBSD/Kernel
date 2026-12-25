@@ -67,8 +67,6 @@ pub mod kern_sysctl;
 // task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still
 // reached at this path by its callers.
 pub use crate::sys::task as kern_task;
-#[forbid(unsafe_code)]
-pub mod kern_tc;
 pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
@@ -89,7 +87,6 @@ pub mod socket_glue;
 pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
-pub use crate::sys::extent as subr_extent;
 #[forbid(unsafe_code)]
 pub mod subr_log;
 pub mod subr_percpu;

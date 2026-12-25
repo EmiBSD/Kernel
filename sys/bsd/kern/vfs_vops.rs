@@ -1095,7 +1095,7 @@ mod tests {
     };
     use crate::sys::namei::Componentname;
     use crate::sys::param::DEV_BSIZE;
-    use crate::sys::ucred::NOCRED;
+    const NOCRED: kernel::fs::vops::Cred<'static> = kernel::fs::vops::Cred::NOCRED;
     use crate::sys::uio::{Iovec, UioRw, UioSeg};
     use crate::sys::unistd::{_PC_LINK_MAX, _PC_PATH_MAX};
     use crate::sys::vnode::{VDIR, VT_NON, getnewvnode, insmntque, vfs_mount_alloc, vref, vrele};

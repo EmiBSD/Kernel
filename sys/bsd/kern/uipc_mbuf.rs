@@ -115,7 +115,7 @@ use kernel::net::mbuf as k;
 use crate::kern::subr_prf::printf;
 use crate::machine::db_machdep::PrFn;
 use crate::sys::errno::Errno;
-use crate::sys::mbuf::{Mbuf, MbufList, lend, m_take_nextpkt, ml_len, mut_of, park, unpark};
+use crate::sys::mbuf::{Mbuf, mut_of, park, unpark};
 
 pub use kernel::net::mbuf::{
     M_TYPES, MAX_HDR, MAX_LINKHDR, MAX_PROTOHDR, MBS_NCOUNTERS, MBUF_MEM_ALLOC, MBUF_MEM_LIMIT,
@@ -144,15 +144,6 @@ pub fn m_gethdr(nowait: i32, type_: i32) -> Option<&'static Mbuf> {
     k::m_gethdr(nowait, type_).map(park)
 }
 
-/// `m_clget`: adds a cluster of at least `pktlen` bytes to `m`, or to a new packet header mbuf
-/// when `m` is `None`; `None` when no cluster could be had (`m` keeps none, and is not freed).
-pub fn m_clget(m: Option<&'static Mbuf>, how: i32, pktlen: u32) -> Option<&'static Mbuf> {
-    match m {
-        Some(m) => k::m_clget(mut_of(m), how, pktlen).then_some(m),
-        None => k::m_clget_hdr(how, pktlen).map(park),
-    }
-}
-
 /// `m_free`: frees one mbuf and returns the next in its chain. What the mbuf's links held is
 /// parked first (`bsd`'s callers read `m->m_nextpkt` before the free and keep it).
 pub fn m_free<'a>(m: impl Into<Option<&'a Mbuf>>) -> Option<&'static Mbuf> {
@@ -168,19 +159,6 @@ pub fn m_free<'a>(m: impl Into<Option<&'a Mbuf>>) -> Option<&'static Mbuf> {
 pub fn m_freem<'a>(m: impl Into<Option<&'a Mbuf>>) -> Option<&'static Mbuf> {
     let m = m.into()?;
     k::m_freem(unpark(m)).map(park)
-}
-
-/// `m_purge`: frees a list of packets.
-pub fn m_purge<'a>(m: impl Into<Option<&'a Mbuf>>) {
-    let mut m = m.into().map(lend);
-    while let Some(mm) = m {
-        m = m_freem(mm);
-    }
-}
-
-/// `m_defrag`: the chain defragmented into one buffer, the head mbuf kept.
-pub fn m_defrag(m: &Mbuf, how: i32) -> Result<(), Errno> {
-    k::m_defrag(mut_of(m), how)
 }
 
 /// `m_copym`: a copy of `len` bytes of the chain from `off` (`M_COPYALL`: to the end); the
@@ -210,19 +188,6 @@ pub fn m_adj<'a>(mp: impl Into<Option<&'a Mbuf>>, req_len: i32) {
     }
 }
 
-/// `m_cat`: concatenate mbuf chain `n` to `m`. A packet `n->m_nextpkt` held is parked first:
-/// the C forgets it (its caller still names it), and the kernel's `m_cat` would free it with
-/// `n` or keep it linked inside `m`'s chain.
-pub fn m_cat(m: &Mbuf, n: Option<&'static Mbuf>) {
-    k::m_cat(
-        mut_of(m),
-        n.map(|n| {
-            let _ = m_take_nextpkt(n);
-            unpark(n)
-        }),
-    );
-}
-
 /// `m_pullup`: `len` bytes made contiguous at the head; the chain freed on failure.
 pub fn m_pullup(m0: &'static Mbuf, len: i32) -> Option<&'static Mbuf> {
     k::m_pullup(unpark(m0), len).map(park)
@@ -231,11 +196,6 @@ pub fn m_pullup(m0: &'static Mbuf, len: i32) -> Option<&'static Mbuf> {
 /// `m_split`: the chain cut after `len0` bytes, the tail returned.
 pub fn m_split(m0: &'static Mbuf, len0: i32, wait: i32) -> Option<&'static Mbuf> {
     k::m_split(mut_of(m0), len0, wait).map(park)
-}
-
-/// `m_devget`: a packet copied from device memory.
-pub fn m_devget(buf: &[u8], off: i32) -> Option<&'static Mbuf> {
-    k::m_devget(buf, off).map(park)
 }
 
 /// `m_dup_pkt`: a copy of the packet in one mbuf (or cluster), `adj` bytes in.
@@ -285,46 +245,6 @@ pub fn m_print_packet(v: Option<&Mbuf>, deep: bool, pr: PrFn) {
     let _ = k::m_print_packet(v, deep, &mut Pr(pr));
 }
 
-// mbuf lists
-
-/// `ml_enqueue`: appends the packet `m`. A packet `m->m_nextpkt` held is parked (the C's
-/// overwrite forgets it).
-pub fn ml_enqueue(ml: &MbufList, m: &'static Mbuf) {
-    let mut b = unpark(m);
-    if let Some(p) = b.m_nextpkt.take() {
-        let _ = park(p);
-    }
-    ml.change(|l| l.push_tail(b));
-}
-
-/// `ml_enlist`: appends all of `mlb` to `mla` and empties `mlb`; nothing for an empty
-/// `mlb`, as the C. One non-empty list as both is `panic(9)` (the C would loop the list on
-/// itself; here two `&mut` to one list).
-pub fn ml_enlist(mla: &MbufList, mlb: &MbufList) {
-    if ml_len(mlb) == 0 {
-        return;
-    }
-    if core::ptr::eq(mla, mlb) {
-        crate::kern::subr_prf::panic(format_args!("ml_enlist: a list onto itself"));
-    }
-    mla.change(|a| mlb.change(|b| a.concat(b)));
-}
-
-/// `ml_dequeue`: takes the first packet.
-pub fn ml_dequeue(ml: &MbufList) -> Option<&'static Mbuf> {
-    ml.change(|l| l.pop_head()).map(park)
-}
-
-/// `ml_dechain`: takes all packets, still linked through `m_nextpkt` (the first one parked).
-pub fn ml_dechain(ml: &MbufList) -> Option<&'static Mbuf> {
-    ml.change(core::mem::take).into_head().map(park)
-}
-
-/// `ml_hdatalen`: the length of the first packet.
-pub fn ml_hdatalen(ml: &MbufList) -> u32 {
-    ml.change(|l| k::ml_hdatalen(l))
-}
-
 // mbuf queues
 
 /* </CODE> */
@@ -336,11 +256,9 @@ pub(crate) mod tests {
     // the set-up other files' tests share, and the crossings.
 
     use std::sync::MutexGuard;
-    use std::{assert, assert_eq, vec};
 
     use super::*;
     use crate::kern::subr_pool::tests::setup_real_memory;
-    use crate::sys::mbuf::{M_DONTWAIT, MT_DATA, m_set_nextpkt, mbuf_list_first, ml_empty};
 
     /// Real memory, the console (so that a kernel panic in a test says why) and `mbinit`.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {
@@ -355,81 +273,6 @@ pub(crate) mod tests {
     /// page system of the test that asks).
     pub(crate) fn mbinit_again() {
         mbinit();
-    }
-
-    #[test]
-    fn a_packet_crosses_both_ways() {
-        let _g = setup();
-        let out = MBUFPL.nout();
-
-        let m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        m.m_len().set(10);
-        let m = m_pullup(m, 4).expect("already contiguous");
-        let c = m_copym(m, 0, 10, M_DONTWAIT).expect("a copy");
-        let mut got = vec![1u8; 10];
-        m_copydata(c, 0, &mut got);
-        assert!(m_freem(c).is_none());
-        // A packet list through m_nextpkt: the free of the first gives the second back.
-        let n = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        assert!(m_set_nextpkt(m, Some(n)).is_none());
-        let next = m_freem(m).expect("the next packet");
-        assert!(core::ptr::eq(next, n));
-        assert!(m_freem(next).is_none());
-        assert_eq!(MBUFPL.nout(), out);
-    }
-
-    #[test]
-    fn cat_forgets_the_next_packet_as_the_c() {
-        let _g = setup();
-        let out = MBUFPL.nout();
-
-        // `n` carries a next packet; m_cat copies `n` into `m` and frees it, and the packet
-        // stays its caller's (parked), as the C forgets n->m_nextpkt.
-        let m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        let n = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        let p = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        assert!(m_set_nextpkt(n, Some(p)).is_none());
-        m_cat(m, Some(n));
-        assert!(m.m_next().get().is_none(), "copied, not linked");
-        assert!(
-            m_free(p).is_none(),
-            "the packet is parked, its owner frees it"
-        );
-        assert!(m_freem(m).is_none());
-        assert_eq!(MBUFPL.nout(), out);
-    }
-
-    #[test]
-    fn lists_park_what_leaves_them() {
-        let _g = setup();
-        let out = MBUFPL.nout();
-
-        let ml = MbufList::new();
-        for _ in 0..3 {
-            ml_enqueue(&ml, m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf"));
-        }
-        assert_eq!(ml_len(&ml), 3);
-        // The unlocked length (the mirror) follows every change.
-        let other = MbufList::new();
-        ml_enqueue(&other, m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf"));
-        ml_enlist(&ml, &other);
-        assert_eq!((ml_len(&ml), ml_len(&other)), (4, 0));
-        assert!(ml_empty(&other) && !ml_empty(&ml));
-        // An empty list onto any list, itself included, does nothing (the C's test first).
-        ml_enlist(&ml, &other);
-        ml_enlist(&other, &other);
-        assert_eq!((ml_len(&ml), ml_len(&other)), (4, 0));
-        assert_eq!(ml_hdatalen(&ml), 0);
-        assert!(mbuf_list_first(&ml).is_some());
-        let first = ml_dequeue(&ml).expect("a packet");
-        assert_eq!(ml_len(&ml), 3);
-        let chain = ml_dechain(&ml).expect("the rest");
-        assert_eq!(ml_len(&ml), 0);
-        assert!(ml_empty(&ml));
-        assert!(chain.m_nextpkt().get().is_some(), "still linked");
-        m_purge(chain);
-        m_freem(first);
-        assert_eq!(MBUFPL.nout(), out);
     }
 }
 /* </TESTS> */

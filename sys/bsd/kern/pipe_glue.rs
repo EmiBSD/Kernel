@@ -319,8 +319,8 @@ mod tests {
     use crate::sys::event::{EV_ADD, EV_EOF, EV_ONESHOT, Kevent, ev_set};
     use crate::sys::fcntl::{FREAD, FWRITE};
     use crate::sys::filio::FIONBIO;
-    use crate::sys::poll::{POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd};
     use crate::sys::uio::{Iovec, UioRw, UioSeg};
+    use kernel::file::select::{POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd};
 
     /// Real memory, the process, file and kqueue pools, the kernel crate's doubles and the
     /// pipe pool.

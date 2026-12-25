@@ -85,7 +85,7 @@ const DEVICE_RS: &str = "sys/kernel/dev/device.rs";
 
 /// Every architecture's `cfdata[]`.
 const IOCONFS: [(&str, &str); 2] = [
-    ("amd64", "sys/bsd/arch/amd64/conf/ioconf.rs"),
+    ("amd64", "sys/frozen/arch/amd64/conf/ioconf.rs"),
     ("arm64", "sys/bsd/arch/arm64/conf/ioconf.rs"),
 ];
 
@@ -193,7 +193,7 @@ struct LineageRows {
 /// What the tool reads, from the tree or from a test.
 #[derive(Default)]
 pub(crate) struct Inputs {
-    /// Every `.rs` under `sys/kernel/` and `sys/bsd/`: path, text.
+    /// Every `.rs` under `sys/kernel/`, `sys/bsd/` and `sys/frozen/`: path, text.
     pub(crate) files: BTreeMap<String, String>,
     /// Each architecture's `ioconf.rs` (also in `files`): arch, path.
     pub(crate) ioconfs: Vec<(String, String)>,
@@ -310,7 +310,7 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
 /// The tree's inputs.
 fn read_inputs(root: &Path) -> Result<Inputs> {
     let mut inputs = Inputs::default();
-    for dir in ["sys/kernel", "sys/bsd"] {
+    for dir in ["sys/kernel", "sys/bsd", "sys/frozen"] {
         let mut files = Vec::new();
         crate::walk_rs(&root.join(dir), &mut files)?;
         for f in files {

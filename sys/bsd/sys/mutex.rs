@@ -57,11 +57,6 @@
 
 pub use hal::sync::mutex::{DbMutex, RawMutex as Mutex, mtx_curcpu, mutex_ipl};
 
-/// `MTX_NOWITNESS`.
-pub const MTX_NOWITNESS: i32 = 0x01;
-/// `MTX_DUPOK`.
-pub const MTX_DUPOK: i32 = 0x02;
-
 /// `mtx_owner(mtx)`: the owning CPU, without the waiter bit.
 pub fn mtx_owner(mtx: &Mutex) -> usize {
     mtx.owner()
@@ -87,28 +82,4 @@ pub fn mutex_assert_unlocked(mtx: &Mutex, func: &str) {
     let _ = (mtx, func);
 }
 
-/// `mtx_owned(mtx)`: whether this CPU holds `mtx` (or the kernel is past caring).
-pub fn mtx_owned(mtx: &Mutex) -> bool {
-    mtx.owned()
-}
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::machine::intr::IPL_NONE;
-
-    #[test]
-    fn initializer_is_free() {
-        let m = Mutex::new(7);
-        assert_eq!(mtx_owner(&m), 0);
-        // `__MUTEX_IPL`: a level below `IPL_MPFLOOR` is raised to it.
-        assert!(7 < crate::machine::intr::IPL_MPFLOOR);
-        assert_eq!(m.wantipl(), crate::machine::intr::IPL_MPFLOOR);
-        assert_eq!(m.oldipl(), IPL_NONE);
-        assert!(!mtx_owned(&m));
-        assert_eq!(mutex_ipl(7), crate::machine::intr::IPL_MPFLOOR);
-    }
-}
-/* </TESTS> */

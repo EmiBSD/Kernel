@@ -29,6 +29,11 @@
 //!   `for` (the `.rs` files under `sys/` that call through it, which must exist) and `paid_by`
 //!   (`N2`..`N10`, the milestone that removes the bridge; `N10` for amd64's, decision 44). A duplicate trait, a malformed row or
 //!   an unknown key is an error. `lz status` prints `bridges: <n> open (<by milestone>)`.
+//!   `frozen = true` marks a bridge nothing on arm64 registers through any more: its
+//!   implementations are amd64's or ntfs's, in `sys/frozen/` until N10 (N9.0.4, decision 74),
+//!   and the trait stays as API of `hal` or `kernel`. Every `N10` row is frozen and only an
+//!   `N10` row is; the summary counts them apart (`..., <n> frozen`), and N9 closes with those
+//!   rows alone.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -87,6 +92,9 @@ pub(crate) struct Bridge {
     #[serde(rename = "for")]
     pub(crate) users: Vec<String>,
     pub(crate) paid_by: String,
+    /// Its implementations wait for N10 in `sys/frozen/`.
+    #[serde(default)]
+    pub(crate) frozen: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -147,6 +155,12 @@ pub(crate) fn check_bridges(bridges: &[Bridge], exists: impl Fn(&str) -> bool) -
                 b.paid_by
             ));
         }
+        if b.frozen != (b.paid_by == "N10") {
+            errors.push(format!(
+                "{BRIDGES_FILE}: trait \"{t}\": frozen = {} with paid_by = \"{}\": a bridge is frozen when N10 pays it, and only then",
+                b.frozen, b.paid_by
+            ));
+        }
         if b.users.is_empty() {
             errors.push(format!("{BRIDGES_FILE}: trait \"{t}\": `for` is empty"));
         }
@@ -161,18 +175,23 @@ pub(crate) fn check_bridges(bridges: &[Bridge], exists: impl Fn(&str) -> bool) -
     errors
 }
 
-/// `bridges: <n> open (<by milestone>)`, e.g. `bridges: 3 open (N2 1, N4 2)`.
+/// `bridges: <n> open (<by milestone>)`, e.g. `bridges: 3 open (N2 1, N4 2)`, with the frozen
+/// ones apart when there are any: `bridges: 16 open (N9 16), 10 frozen until N10`.
 pub(crate) fn summary(bridges: &[Bridge]) -> String {
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
-    for b in bridges {
+    for b in bridges.iter().filter(|b| !b.frozen) {
         *by.entry(b.paid_by.as_str()).or_insert(0) += 1;
     }
     let parts: Vec<String> = by.iter().map(|(m, n)| format!("{m} {n}")).collect();
-    if parts.is_empty() {
-        "bridges: 0 open".to_string()
-    } else {
-        format!("bridges: {} open ({})", bridges.len(), parts.join(", "))
+    let frozen = bridges.iter().filter(|b| b.frozen).count();
+    let mut out = format!("bridges: {} open", bridges.len() - frozen);
+    if !parts.is_empty() {
+        out.push_str(&format!(" ({})", parts.join(", ")));
     }
+    if frozen > 0 {
+        out.push_str(&format!(", {frozen} frozen until N10"));
+    }
+    out
 }
 /* </CODE> */
 
@@ -240,6 +259,44 @@ paid_by = "N2"
     }
 
     #[test]
+    fn a_frozen_bridge_is_n10s_and_counted_apart() {
+        let row = |paid: &str, frozen: &str| {
+            parse_bridges(&format!(
+                "[[bridge]]\ntrait = \"A\"\nfor = [\"sys/kern/a.rs\"]\npaid_by = \"{paid}\"\n{frozen}"
+            ))
+            .unwrap()
+        };
+        let errs = |b: &[Bridge]| check_bridges(b, exists);
+        assert!(errs(&row("N10", "frozen = true\n")).is_empty());
+        assert!(errs(&row("N9", "")).is_empty());
+        assert!(errs(&row("N9", "frozen = false\n")).is_empty());
+        for (paid, frozen) in [
+            ("N10", ""),
+            ("N10", "frozen = false\n"),
+            ("N9", "frozen = true\n"),
+        ] {
+            let e = errs(&row(paid, frozen));
+            assert_eq!(e.len(), 1, "{paid} {frozen}");
+            assert!(e[0].contains("only then"), "{e:?}");
+        }
+        assert!(
+            parse_bridges("[[bridge]]\ntrait = \"A\"\nfor = []\npaid_by = \"N10\"\nfrozen = 1\n")
+                .is_err()
+        );
+        let mut b = parse_bridges(GOOD).unwrap();
+        b.extend(row("N10", "frozen = true\n"));
+        assert_eq!(
+            summary(&b),
+            "bridges: 3 open (N2 1, N3 2), 1 frozen until N10"
+        );
+        // What N9 closes with.
+        assert_eq!(
+            summary(&row("N10", "frozen = true\n")),
+            "bridges: 0 open, 1 frozen until N10"
+        );
+    }
+
+    #[test]
     fn unknown_keys_and_missing_fields_are_errors() {
         assert!(
             parse_bridges("[[bridge]]\ntrait = \"A\"\nfor = []\npaid_by = \"N2\"\nx = 1\n")
@@ -260,7 +317,6 @@ paid_by = "N2"
         };
         let errs = |b: &[Bridge]| check_bridges(b, exists);
         assert!(errs(&row("A", "\"sys/kern/a.rs\"", "N9")).is_empty());
-        assert!(errs(&row("A", "\"sys/kern/a.rs\"", "N10")).is_empty());
         assert_eq!(errs(&row("1A", "\"sys/kern/a.rs\"", "N2")).len(), 1);
         assert_eq!(errs(&row("A b", "\"sys/kern/a.rs\"", "N2")).len(), 1);
         for p in ["N1", "N11", "N010", "n3", "M3", ""] {

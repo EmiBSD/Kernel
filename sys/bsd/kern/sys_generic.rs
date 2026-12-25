@@ -76,10 +76,8 @@
 use hal::user::UserPtr;
 
 use crate::kern::kern_sig::dosigsuspend;
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::selinfo::Selinfo;
 use crate::sys::signal::Sigset;
 use crate::sys::signalvar::sigcantmask;
 use crate::sys::syscallargs::{
@@ -184,11 +182,6 @@ pub fn sys_pselect(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<
     Ok(())
 }
 
-/// `selwakeup(sip)`: do a wakeup when a selectable event occurs.
-pub fn selwakeup(sip: &Selinfo) {
-    kernel::file::select::selwakeup::<BsdProcGlue>(sip);
-}
-
 /// `poll(2)` (`sysent[]`'s row: `kernel::file::select::sys_poll`).
 pub fn sys_poll(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysPollArgs = sysargs(v);
@@ -225,4 +218,5 @@ pub fn sys_utrace(curp: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Res
     // KTRACE: ktruser(curp, label, addr, len) (`kernel::file::descrip::sys_utrace`).
     kernel::file::descrip::sys_utrace(curp)
 }
+
 /* </CODE> */

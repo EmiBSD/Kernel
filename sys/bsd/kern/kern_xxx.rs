@@ -118,12 +118,6 @@ pub fn reboot(howto: i32) -> ! {
     kernel::base::reboot::reboot::<crate::kern::proc_glue::BsdProcGlue>(howto)
 }
 
-/// `powerbutton_event`: the kernel's (`kernel::base::reboot::powerbutton_event`), for
-/// acpi(4)'s `acpi_pbtn_task`.
-pub fn powerbutton_event() {
-    kernel::base::reboot::powerbutton_event::<crate::kern::proc_glue::BsdProcGlue>();
-}
-
 /// `SCDEBUG_CALLS`: show calls.
 #[cfg(feature = "syscall_debug")]
 pub const SCDEBUG_CALLS: i32 = 0x0001;
@@ -219,6 +213,7 @@ pub fn scdebug_ret(p: &Proc, code: Register, error: i32, retval: &[Register; 2])
     }
     let _ = printf(format_args!("\n"));
 }
+
 /* </CODE> */
 
 /* <TESTS> */

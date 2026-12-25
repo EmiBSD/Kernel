@@ -68,8 +68,6 @@
 //! - the names the rest of `bsd` calls, with their LZ signatures over `bsd`'s `Proc`
 //!   (`psignal`, `ptsignal`, `trapsignal`, `userret`, `sigabort`, `sigonstack`, ...),
 //!   which pin a thread where the kernel makes it runnable;
-//! - the `sigio` functions' LZ signatures (`sigio_setown(sir, cmd, &data)`, ...) over
-//!   `kernel::sig::sigio`.
 //!
 //! ## Deviations
 //! - `KTRACE` is not configured.
@@ -78,7 +76,6 @@
 //!   forwards to `machine::MachineSignal::sys_sigreturn` (since N4.8b arm64's is the
 //!   kernel's `kernel::sig::sys_sigreturn` over `hal::cpu::sig`'s frame; its `Native` entry is
 //!   `kernel::api::proc::sigreturn` since decision 52).
-//! - `sigio_setown`/`sigio_getown` take the `int` that `data` points to as `&i32`/`&mut i32`.
 //!
 //! ## Redesign
 //! - N4.5b: the module is `bsd`'s edge of `kernel::sig` and `kernel::sig::sigio` (LZ: the whole of
@@ -88,15 +85,13 @@
 
 use core::pin::Pin;
 
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::Machine;
 use crate::machine::signal::MachineSignal;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_SIGIO;
 use crate::sys::proc::ProcExt;
-use crate::sys::proc::{Pgrp, Proc, Process};
-use crate::sys::siginfo::{Siginfo, Sigval};
-use crate::sys::sigio::SigioRef;
+use crate::sys::proc::{Proc, Process};
+use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sigaction, Sigaltstack, Sigset};
 use crate::sys::signalvar::SignalType;
 use crate::sys::syscallargs::{
@@ -124,12 +119,6 @@ pub use kernel::sig::{
 /// (`ProcExt::as_static`).
 fn pinned(p: &Proc) -> Pin<&'static Proc> {
     pin_static(p.as_static())
-}
-
-/// `sigactsinit` of the new process `pr`: an initial sigacts structure with the same signal
-/// state as `parent` (`kernel::sig::sigactsinit`).
-pub fn sigactsinit(pr: &Process, parent: &Process) {
-    kernel::sig::sigactsinit(pr, parent);
 }
 
 /// `sys_sigaction`: examine and change a signal's action.
@@ -166,12 +155,6 @@ pub fn sys_sigsuspend(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Res
     Err(kernel::sig::sigsuspend(p, uap.mask.get() as Sigset))
 }
 
-/// `sigonstack`: whether the user stack pointer `stack` is on curproc's alternate signal
-/// stack.
-pub fn sigonstack(stack: usize) -> bool {
-    kernel::sig::sigonstack::<BsdProcGlue>(stack)
-}
-
 /// `sys_sigaltstack`: set and/or get the alternate signal stack.
 pub fn sys_sigaltstack(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysSigaltstackArgs = sysargs(v);
@@ -202,22 +185,6 @@ pub fn sys_thrkill(cp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resul
     )
 }
 
-/// `pgsignal`: send a signal to a process group. If `checkctty` is set, limit to members
-/// which have a controlling terminal.
-pub fn pgsignal(pgrp: Option<&Pgrp>, signum: i32, checkctty: bool) {
-    kernel::sig::pgsignal(pgrp, signum, checkctty);
-}
-
-/// `trapsignal`: send a signal caused by a trap to the current thread.
-pub fn trapsignal(p: &Proc, signum: i32, trapno: u64, code: i32, sigval: Sigval) {
-    kernel::sig::trapsignal(pinned(p), signum, trapno, code, sigval);
-}
-
-/// `psignal`: send the signal to the process of `p`.
-pub fn psignal(p: &Proc, signum: i32) {
-    kernel::sig::psignal(pinned(p), signum);
-}
-
 /// `prsignal`: send the signal to the process `pr`.
 pub fn prsignal(pr: &Process, signum: i32) {
     kernel::sig::prsignal(pr, signum);
@@ -227,22 +194,6 @@ pub fn prsignal(pr: &Process, signum: i32) {
 /// `STHREAD`: thread signal, but should be propagated if unhandled.
 pub fn ptsignal(p: &Proc, signum: i32, type_: SignalType) {
     kernel::sig::ptsignal(pinned(p), signum, type_);
-}
-
-/// `sigexit`: force the current process to exit with the specified signal, dumping core if
-/// appropriate; never returns.
-pub fn sigexit(p: &Proc, signum: i32) -> ! {
-    kernel::sig::sigexit(p, signum)
-}
-
-/// `sigabort`: send uncatchable SIGABRT for coredump.
-pub fn sigabort(p: &Proc) {
-    kernel::sig::sigabort(pinned(p));
-}
-
-/// `userret`: the last thing before a thread returns to user mode.
-pub fn userret(p: &Proc) {
-    kernel::sig::userret(pinned(p));
 }
 
 /// `sys_nosys`: nonexistent system call-- signal process (may want to handle it). Flag error
@@ -271,27 +222,11 @@ pub fn sys_sigreturn(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Resul
     <Machine as MachineSignal>::sys_sigreturn(p, v, retval)
 }
 
-/// `pgsigio`: send a SIGIO or SIGURG signal to a process or process group using stored
-/// credentials rather than those of the current process (`kernel::sig::sigio`).
-pub fn pgsigio(sir: &SigioRef, sig: i32, checkctty: bool) {
-    kernel::sig::sigio::pgsigio::<BsdProcGlue>(sir, sig, checkctty);
-}
-
-/// `sigio_setown`: registers the process (`*data` > 0) or process group (< 0, or
-/// `TIOCSPGRP`) to receive `SIGIO`/`SIGURG` through `sir`; 0 unregisters.
-pub fn sigio_setown(sir: &SigioRef, cmd: u64, data: &i32) -> Result<(), Errno> {
-    kernel::sig::sigio::sigio_setown::<BsdProcGlue>(sir, cmd, *data)
-}
-
-/// `sigio_getown`: the pgid registered through `sir` (negated for `TIOCGPGRP`).
-pub fn sigio_getown(sir: &SigioRef, cmd: u64, data: &mut i32) {
-    *data = kernel::sig::sigio::sigio_getown(sir, cmd);
-}
-
 // The ioctl numbers `kernel::sig::sigio` compares are `<sys/ttycom.h>`'s.
 const _: () = {
     assert!(kernel::sig::sigio::TIOCSPGRP == TIOCSPGRP);
     assert!(kernel::sig::sigio::TIOCGPGRP == TIOCGPGRP);
     assert!(kernel::sig::sigio::M_SIGIO == M_SIGIO);
 };
+
 /* </CODE> */

@@ -104,8 +104,6 @@ pub use crate::conf::swapgeneric::{DUMPDEV, ROOTDEV};
 
 /// `INFSLP`: sleep forever (`tsleep_nsec` and friends).
 pub const INFSLP: u64 = u64::MAX;
-/// `MAXTSLP`: the longest finite sleep.
-pub const MAXTSLP: u64 = u64::MAX - 1;
 
 /// The argument block of a system call: the six argument registers, in the C ABI's order,
 /// as the machine-dependent entry finds them in the trap frame.
@@ -156,12 +154,6 @@ pub fn sysargs<T>(args: &SysArgs) -> &T {
     unsafe { &*ptr::from_ref(args).cast::<T>() }
 }
 
-/// `cond_signal(c)`: wakes the thread waiting in `cond_wait` (`cond_signal_handler`).
-#[inline]
-pub fn cond_signal(c: &crate::sys::proc::Cond) {
-    crate::kern::kern_synch::cond_signal_handler(ptr::from_ref(c).cast_mut().cast());
-}
-
 /// `KERNEL_LOCK_INIT()`: `_kernel_lock_init()` with `MULTIPROCESSOR`, nothing without.
 #[inline]
 pub fn kernel_lock_init() {
@@ -191,18 +183,6 @@ pub fn kernel_assert_locked() {
     crate::kassert!(crate::kern::kern_lock::_kernel_lock_held());
 }
 
-/// `KERNEL_ASSERT_UNLOCKED()`: `KASSERT(panicstr || db_active || !_kernel_lock_held())` with
-/// `MULTIPROCESSOR`, nothing without.
-#[inline]
-pub fn kernel_assert_unlocked() {
-    #[cfg(feature = "multiprocessor")]
-    crate::kassert!(
-        crate::kern::subr_prf::panicstr()
-            || crate::kern::init_main::DB_ACTIVE.load(core::sync::atomic::Ordering::Relaxed)
-            || !crate::kern::kern_lock::_kernel_lock_held()
-    );
-}
-
 /// `NET_LOCK()`: network stack data structures are, unless stated otherwise, protected by the
 /// net lock. It's a single non-recursive lock for the whole subsystem.
 pub fn net_lock() {
@@ -227,21 +207,6 @@ pub fn net_lock_shared() {
 /// `NET_UNLOCK_SHARED()`.
 pub fn net_unlock_shared() {
     hal::sync::netlock::unlock_shared();
-}
-
-/// `NET_ASSERT_UNLOCKED()` (`DIAGNOSTIC`): this thread does not hold the net lock exclusively.
-pub fn net_assert_unlocked(func: &str) {
-    #[cfg(feature = "diagnostic")]
-    {
-        let s = hal::sync::netlock::status();
-        if crate::kern::subr_prf::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0
-            && s == crate::sys::rwlock::RW_WRITE
-        {
-            crate::kern::subr_prf::splassert_fail(0, crate::sys::rwlock::RW_WRITE, func);
-        }
-    }
-    #[cfg(not(feature = "diagnostic"))]
-    let _ = func;
 }
 
 /// `NET_ASSERT_LOCKED()` (`DIAGNOSTIC`): the net lock is held, shared or exclusive.
@@ -276,4 +241,5 @@ pub fn net_assert_locked_exclusive(func: &str) {
     #[cfg(not(feature = "diagnostic"))]
     let _ = func;
 }
+
 /* </CODE> */

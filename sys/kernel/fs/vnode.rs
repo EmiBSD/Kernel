@@ -81,18 +81,56 @@
  *
  *	@(#)vfs_vnops.c	8.5 (Berkeley) 12/8/94
  */
+
+/*
+ * Copyright (c) 1995
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * This code contains ideas from software contributed to Berkeley by
+ * Avadis Tevanian, Jr., Michael Wayne Young, and the Mach Operating
+ * System project at Carnegie-Mellon University.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)lock.h	8.12 (Berkeley) 5/19/95
+ */
 /* </LICENSES> */
 
 /* <CODE> */
 //! `<sys/vnode.h>`: the vnode, the focus of all file activity in UNIX. There is a unique
 //! vnode allocated for each active file, each current directory, each mounted-on file, text
 //! file and the root. Also the vnode types and tags, `struct vattr`, the `IO_*` and `V*`
-//! flags; and `vn_lock` (`vfs_vnops.c`), the lock protocol every vnode lock goes through.
+//! flags; `vn_lock` (`vfs_vnops.c`), the lock protocol every vnode lock goes through; and
+//! `<sys/lock.h>`'s `LK_*` flags, which it takes.
 //!
 //! Upstream: sys/sys/vnode.h @ 3ce1f3f79392
 //! Upstream: sys/kern/vfs_vnops.c @ 3ce1f3f79392
+//! Upstream: sys/sys/lock.h @ 3ce1f3f79392
 //! LZ: sys/sys/vnode.rs@3c62ede68802
 //! LZ: sys/kern/vfs_vnops.rs@3c62ede68802
+//! LZ: sys/sys/lock.rs@e8249449d905
 //!
 //! A vnode is an item of the pool `"vnodes"` that is never freed: [`super::subr::getnewvnode`]
 //! either makes a new one or recycles one from the free lists, so it is handed around as

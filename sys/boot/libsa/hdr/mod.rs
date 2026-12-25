@@ -25,7 +25,7 @@
 //! types (`Buf`, `Inode`, `Cell`-wrapped super-blocks, the `machine` traits). libsa is a leaf
 //! crate that the boot loaders link without the kernel, so the parts it needs are declared
 //! again in this module, one file per header, with the C layouts (`#[repr(C)]`) and names.
-//! The host tests in this file's TESTS zone (a dev-dependency on `bsd`) check that every layout here
+//! The host tests in this file's TESTS zone (dev-dependencies on `kernel` and `sysdefs`) check that every layout here
 //! agrees with the kernel's port of the same header (docs/ARCHITECTURE.md, "Boot loaders").
 
 pub mod cons;
@@ -65,9 +65,9 @@ mod tests {
 
     #[test]
     fn layouts_match_the_kernel() {
-        use bsd::sys::disklabel as k_dl;
-        use bsd::ufs::ffs::fs as k_fs;
-        use bsd::ufs::ufs::dinode as k_di;
+        use kernel::fs::ufs::ffs::fs as k_fs;
+        use kernel::fs::ufs::ufs::dinode as k_di;
+        use sysdefs::dev::disklabel as k_dl;
 
         assert_eq!(size_of::<Fs>(), size_of::<k_fs::Fs>());
         assert_eq!(offset_of!(Fs, fs_magic), offset_of!(k_fs::Fs, fs_magic));
@@ -115,9 +115,9 @@ mod tests {
         use super::ip_var::Ipovly;
         use super::udp::Udphdr;
         use super::udp_var::Udpiphdr;
-        use bsd::net::{ethertypes as k_et, if_arp as k_arp};
-        use bsd::netinet::{if_ether as k_eth, in_ as k_in, ip as k_ip, ip_var as k_ipv};
-        use bsd::sys::endian as k_end;
+        use sysdefs::base::endian as k_end;
+        use sysdefs::net::{ethertypes as k_et, if_arp as k_arp};
+        use sysdefs::netinet::{if_ether as k_eth, in_ as k_in, ip as k_ip, ip_var as k_ipv};
         use sysdefs::netinet::{udp as k_udp, udp_var as k_udpv};
 
         assert_eq!(size_of::<InAddr>(), size_of::<k_in::InAddr>());

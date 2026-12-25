@@ -75,14 +75,9 @@
 //!   names until the switch moves (N8): the seven entry points with `bsd`'s signatures, each
 //!   one call into the kernel's over [`BsdProcGlue`], and the glue's `constty`
 //!   ([`constty`], [`set_constty`], for `subr_prf`). `bsd`'s readers of the table call the
-//!   kernel's functions directly; the re-export below is for the frozen amd64 machine code
-//!   only (decision 44, N10).
+//!   kernel's functions directly.
 
 pub use kernel::dev::cons::CONSMAJOR;
-/// The kernel's console table for the frozen amd64 machine code, which names it here
-/// (`machdep.rs`, `db_interface.rs`; decision 44: not edited before N10).
-#[cfg(machine_x86)]
-pub use kernel::dev::cons::{cn_tab, cngetc, cnpollc};
 
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;

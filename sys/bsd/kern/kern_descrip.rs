@@ -124,7 +124,7 @@ use crate::kern::subr_prf::tablefull;
 use crate::machine::intr::IPL_MPFLOOR;
 use crate::sys::errno::Errno;
 use crate::sys::eventvar::KqRef;
-use crate::sys::file::{File, FileRef, Fileops};
+use crate::sys::file::{FileRef, Fileops};
 use crate::sys::filedesc::FdGuard;
 use crate::sys::proc::Proc;
 use crate::sys::signal::SIGPIPE;
@@ -334,14 +334,6 @@ pub fn filedesc_init() {
     }
 }
 
-/// `fp->f_count` of a file a holder names without a reference (`unp_gc`'s `unp_file`, a
-/// message's word), read as the C reads it (uipc_usrreq.c's `unp_gc`): no reference is
-/// taken, so the read can never be the last holder whose drop closes the socket under
-/// `unp_gc_lock`; 0 once the last is gone.
-pub fn file_count(fp: &File) -> u32 {
-    fp.f_count()
-}
-
 /// `falloc(p)` with the table locked: a new file (the caller's reference) and its descriptor.
 pub fn falloc(p: &Proc, g: &mut FdGuard<'_>) -> Result<(FileRef, i32), Errno> {
     kernel::file::descrip::falloc(p, g)
@@ -356,11 +348,6 @@ pub fn fnew(p: &Proc) -> Option<FileRef> {
 /// POSIX locks are released (a thread's close).
 pub fn closef<'a>(fp: FileRef, p: impl Into<Option<&'a Proc>>) -> Result<(), Errno> {
     kernel::file::descrip::closef(fp, p.into())
-}
-
-/// `fd_getfile_mode(fdp, fd, mode)` of `p`'s table.
-pub fn fd_getfile_mode(p: &Proc, fd: i32, mode: i32) -> Option<FileRef> {
-    kernel::file::descrip::fd_getfile_mode(p, fd, mode)
 }
 
 /// Duplicate a file descriptor.
@@ -437,98 +424,6 @@ pub fn sys_getdtablecount(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) ->
 mod tests {
     use super::*;
     use crate::kern::kern_event::tests::{setup, thread};
-    use crate::sys::event::Knote;
-    use crate::sys::fcntl::{F_GETFD, F_SETFD, FD_CLOEXEC, FREAD, FWRITE};
-    use crate::sys::file::{DTYPE_PIPE, frele};
-    use crate::sys::filedesc::fdplock;
-    use crate::sys::uio::Uio;
-
-    fn ok_rw(_: &File, _: &mut Uio<'_>, _: i32) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn no_ioctl(_: &File, _: u64, _: &mut [u8], _: &Proc) -> Result<(), Errno> {
-        Err(Errno::ENOTTY)
-    }
-    fn no_kq(_: &File, _: &Knote) -> Result<(), Errno> {
-        Err(Errno::EINVAL)
-    }
-    fn ok_stat(_: &File, _: &mut crate::sys::stat::Stat, _: &Proc) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn ok_close(_: &File, _: Option<&Proc>) -> Result<(), Errno> {
-        Ok(())
-    }
-
-    /// A file of no object for the rows' tests.
-    static TESTOPS: Fileops = Fileops {
-        fo_read: ok_rw,
-        fo_write: ok_rw,
-        fo_ioctl: no_ioctl,
-        fo_kqfilter: no_kq,
-        fo_stat: ok_stat,
-        fo_close: ok_close,
-        fo_seek: None,
-    };
-
-    fn args(a: &[i64]) -> SysArgs {
-        let mut v: SysArgs = [0; 6];
-        for (slot, &x) in v.iter_mut().zip(a) {
-            *slot = x as Register;
-        }
-        v
-    }
-
-    /// A file at the lowest free descriptor of `p`'s table.
-    fn open(p: &Proc) -> i32 {
-        let mut g = fdplock(p.fd());
-        let (fp, fd) = falloc(p, &mut g).unwrap();
-        fp.f_flag.store((FREAD | FWRITE) as u32, Ordering::Relaxed);
-        fp.install(DTYPE_PIPE, &TESTOPS, BsdFileData::None);
-        fdinsert(&mut g, fd, 0, &fp);
-        drop(g);
-        frele(fp, p).unwrap();
-        fd
-    }
-
-    #[test]
-    fn the_sysent_rows_reach_the_kernel_s_descriptors() {
-        let _g = setup();
-        let p = thread();
-        crate::kern::proc_glue::test_set_limits(p, 64);
-        let fd = open(p);
-        let mut retval = [0; 2];
-        assert_eq!(sys_dup(p, &args(&[i64::from(fd)]), &mut retval), Ok(()));
-        let dup = retval[0] as i32;
-        assert_eq!(dup, fd + 1);
-        let fp = fd_getfile(p.fd(), dup).unwrap();
-        // The two slots and ours; file_count reads them without its own.
-        assert_eq!(fp.count(), 3);
-        assert_eq!(file_count(&fp), 3);
-        drop(fp);
-        assert_eq!(
-            sys_fcntl(
-                p,
-                &args(&[i64::from(dup), i64::from(F_SETFD), i64::from(FD_CLOEXEC)]),
-                &mut retval
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            sys_fcntl(p, &args(&[i64::from(dup), i64::from(F_GETFD)]), &mut retval),
-            Ok(())
-        );
-        assert_eq!(retval[0], FD_CLOEXEC as Register);
-        assert_eq!(sys_getdtablecount(p, &args(&[]), &mut retval), Ok(()));
-        assert_eq!(retval[0], 2);
-        assert_eq!(sys_close(p, &args(&[i64::from(dup)]), &mut retval), Ok(()));
-        assert_eq!(sys_closefrom(p, &args(&[0]), &mut retval), Ok(()));
-        assert_eq!(sys_getdtablecount(p, &args(&[]), &mut retval), Ok(()));
-        assert_eq!(retval[0], 0);
-        assert_eq!(
-            sys_close(p, &args(&[i64::from(fd)]), &mut retval),
-            Err(Errno::EBADF)
-        );
-    }
 
     #[test]
     fn a_socket_file_s_object_is_its_socket() {

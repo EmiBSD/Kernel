@@ -92,7 +92,7 @@ use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::*;
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::{Dev, Mode, Register};
+use crate::sys::types::Register;
 
 /// The user address an argument holds (`SCARG(uap, x)` as the kernel's typed pointer).
 fn uptr<T, U>(a: *const T) -> UserPtr<U> {
@@ -274,11 +274,6 @@ pub fn sys_mknodat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result
     )
 }
 
-/// `domknodat` over a pathname's address (the callers of LZ's signature).
-pub fn domknodat(p: &Proc, fd: i32, path: *const u8, mode: Mode, dev: Dev) -> Result<(), Errno> {
-    fs::domknodat(p, fd, uptr(path), mode, dev)
-}
-
 /// Create a named pipe.
 pub fn sys_mkfifo(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMkfifoArgs = sysargs(v);
@@ -310,18 +305,6 @@ pub fn sys_linkat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
     )
 }
 
-/// `dolinkat` over two pathnames' addresses (the callers of LZ's signature).
-pub fn dolinkat(
-    p: &Proc,
-    fd1: i32,
-    path1: *const u8,
-    fd2: i32,
-    path2: *const u8,
-    flag: i32,
-) -> Result<(), Errno> {
-    fs::dolinkat(p, fd1, uptr(path1), fd2, uptr(path2), flag)
-}
-
 /// Make a symbolic link.
 pub fn sys_symlink(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysSymlinkArgs = sysargs(v);
@@ -334,11 +317,6 @@ pub fn sys_symlinkat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resu
     fs::sys_symlinkat(p, uptr(uap.path.get()), uap.fd.get(), uptr(uap.link.get()))
 }
 
-/// `dosymlinkat` over two pathnames' addresses (the callers of LZ's signature).
-pub fn dosymlinkat(p: &Proc, upath_: *const u8, fd: i32, link: *const u8) -> Result<(), Errno> {
-    fs::dosymlinkat(p, uptr(upath_), fd, uptr(link))
-}
-
 /// Delete a name from the filesystem.
 pub fn sys_unlink(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysUnlinkArgs = sysargs(v);
@@ -349,11 +327,6 @@ pub fn sys_unlink(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
 pub fn sys_unlinkat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysUnlinkatArgs = sysargs(v);
     fs::sys_unlinkat(p, uap.fd.get(), uptr(uap.path.get()), uap.flag.get())
-}
-
-/// `dounlinkat` over a pathname's address (the callers of LZ's signature).
-pub fn dounlinkat(p: &Proc, fd: i32, path: *const u8, flag: i32) -> Result<(), Errno> {
-    fs::dounlinkat(p, fd, uptr(path), flag)
 }
 
 /// Reposition read/write file offset.
@@ -450,20 +423,6 @@ pub fn sys_readlinkat(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Resu
         uap.count.get(),
     )?;
     retval[0] = n as Register;
-    Ok(())
-}
-
-/// `doreadlinkat` over a pathname's and a buffer's addresses, the count in `retval[0]` (the
-/// callers of LZ's signature).
-pub fn doreadlinkat(
-    p: &Proc,
-    fd: i32,
-    path: *const u8,
-    buf: *mut u8,
-    count: usize,
-    retval: &mut [Register; 2],
-) -> Result<(), Errno> {
-    retval[0] = fs::doreadlinkat(p, fd, uptr(path), buf.addr(), count)? as Register;
     Ok(())
 }
 
@@ -612,17 +571,6 @@ pub fn sys_renameat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resul
     )
 }
 
-/// `dorenameat` over two pathnames' addresses (the callers of LZ's signature).
-pub fn dorenameat(
-    p: &Proc,
-    fromfd: i32,
-    from: *const u8,
-    tofd: i32,
-    to: *const u8,
-) -> Result<(), Errno> {
-    fs::dorenameat(p, fromfd, uptr(from), tofd, uptr(to))
-}
-
 /// Make a directory file.
 pub fn sys_mkdir(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMkdirArgs = sysargs(v);
@@ -633,11 +581,6 @@ pub fn sys_mkdir(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(
 pub fn sys_mkdirat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMkdiratArgs = sysargs(v);
     fs::sys_mkdirat(p, uap.fd.get(), uptr(uap.path.get()), uap.mode.get())
-}
-
-/// `domkdirat` over a pathname's address (the callers of LZ's signature).
-pub fn domkdirat(p: &Proc, fd: i32, path: *const u8, mode: Mode) -> Result<(), Errno> {
-    fs::domkdirat(p, fd, uptr(path), mode)
 }
 
 /// Remove a directory file.

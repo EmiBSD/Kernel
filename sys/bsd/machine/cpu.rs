@@ -340,23 +340,9 @@ pub trait Cpu {
 /// `struct cpu_info` on the selected machine.
 pub type CpuInfo = <Machine as Cpu>::CpuInfo;
 
-/// `struct clockframe` on the selected machine.
-pub type ClockFrame = <Machine as Cpu>::ClockFrame;
-
-/// `MAXCPUS` on the selected machine.
-pub const MAXCPUS: u32 = <Machine as Cpu>::MAXCPUS;
-
-/// `MACHINE_PC` of the selected machine: `defined(__i386__) || defined(__amd64__)`.
-pub const MACHINE_PC: bool = <Machine as Cpu>::MACHINE_PC;
-
 /// `curcpu()` on the selected machine.
 pub fn curcpu() -> &'static CpuInfo {
     Machine::curcpu()
-}
-
-/// `kbd_reset` on the selected machine (`None` but on amd64).
-pub fn kbd_reset() -> Option<&'static AtomicI32> {
-    Machine::kbd_reset()
 }
 
 /// `curproc`: the thread running on this CPU, `None` before `proc0` is set up.
@@ -373,21 +359,6 @@ pub fn cpu_configure() {
 /// `cpu_startup` on the selected machine.
 pub fn cpu_startup() {
     Machine::cpu_startup()
-}
-
-/// `cpu_initclocks` on the selected machine.
-pub fn cpu_initclocks() {
-    Machine::cpu_initclocks()
-}
-
-/// `cpu_startclock` on the selected machine.
-pub fn cpu_startclock() {
-    Machine::cpu_startclock()
-}
-
-/// `setstatclockrate` on the selected machine.
-pub fn setstatclockrate(newhz: i32) {
-    Machine::setstatclockrate(newhz)
 }
 
 /// `cpu_sysctl` on the selected machine: the `CTL_MACHDEP` tree.
@@ -423,28 +394,6 @@ pub fn cpu_is_running(ci: &CpuInfo) -> bool {
     Machine::cpu_is_running(ci)
 }
 
-/// `ci->ci_smt_id` on the selected machine.
-pub fn ci_smt_id(ci: &CpuInfo) -> u32 {
-    Machine::ci_smt_id(ci)
-}
-
-/// `intr_disable()` on the selected machine.
-#[inline]
-pub fn intr_disable() -> u64 {
-    Machine::intr_disable()
-}
-
-/// `intr_restore(s)` on the selected machine.
-///
-/// # Safety
-///
-/// As for [`Cpu::intr_restore`].
-#[inline]
-pub unsafe fn intr_restore(s: u64) {
-    // SAFETY: forwarded.
-    unsafe { Machine::intr_restore(s) }
-}
-
 /// `intr_enable()` on the selected machine.
 ///
 /// # Safety
@@ -477,4 +426,5 @@ pub trait Exit {
     /// [`ExitStatus::qemu_status`], which `xtask smoke` checks; without it the CPU is halted.
     fn exit(status: ExitStatus) -> !;
 }
+
 /* </CODE> */
