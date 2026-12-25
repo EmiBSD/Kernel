@@ -69,8 +69,8 @@ use crate::dev::i2c::i2cvar::{
     I2cAttachArgs, I2cTag, I2cbusAttachArgs, iic_acquire_bus, iic_release_bus,
 };
 use crate::kern::subr_autoconf::config_found;
-use crate::kern::subr_prf::printf;
 use crate::sys::device::Device;
+use kernel::base::prf::printf;
 use kernel::dev::ipmi::IPMI_ENABLED;
 
 /// `MAX_IGNORE`: how many addresses `iic_ignore_addr` can remember.

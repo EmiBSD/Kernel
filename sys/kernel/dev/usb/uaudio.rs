@@ -163,9 +163,7 @@
 //!   `set_port` and `query_devinfo` bodies (`*_do`) move from `bsd` as they were: safe code
 //!   over [`UaudioDev`] and [`UaudioConf`]. Their output into `mixer_ctrl` and `mixer_devinfo`
 //!   goes through `sysdefs`' typed views of the unions (`value`/`set_value`, `e`/`set_e`,
-//!   `v`/`set_v`), the bytes userland sees unchanged. The kernel's `snprintf` leaves the
-//!   terminator to its caller, so the names are formatted by `snprintf_name`, which writes it
-//!   as `snprintf(9)` does.
+//!   `v`/`set_v`), the bytes userland sees unchanged.
 //! - `uaudio_print` takes the device's name and frame rate instead of the softc.
 //! - The streams' sizing works on a plain [`UaudioStream`]: `uaudio_stream_calc` takes it by
 //!   `&mut` and writes its fields.
@@ -211,7 +209,6 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
-use core::fmt;
 
 use hal::dev::dma::DmaSync;
 use hal::mem::malloc::{M_WAITOK, MArc, MArray};
@@ -234,8 +231,7 @@ use sysdefs::dev::usb::usb::{
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::snprintf;
-use crate::base::prf::printf;
+use crate::base::prf::{printf, snprintf};
 use crate::dev::audio::{AUDIO_LOCK, audio_attach_mi};
 use crate::dev::audio_if::{
     AUDIO_ENCODING_SLINEAR_LE, AudioGuard, AudioHw, AudioParams, BlockIntr, HwCaps, RingMem,
@@ -1004,16 +1000,6 @@ fn fname_str(f: Option<&'static str>) -> &'static str {
     f.unwrap_or("(null)")
 }
 
-/// `snprintf(9)` into a name: the kernel's [`snprintf`] leaves the terminator to its
-/// caller, and `snprintf(9)` writes it after what fit.
-fn snprintf_name(buf: &mut [u8], args: fmt::Arguments<'_>) -> usize {
-    let n = snprintf(buf, args);
-    if let Some(last) = buf.len().checked_sub(1) {
-        buf[n.min(last)] = 0;
-    }
-    n
-}
-
 /// `uaudio_sign_expand`: an 8, 16, 24 or 32-bit signed value as an `int`, by expanding
 /// the sign bit.
 pub fn uaudio_sign_expand(val: u32, opsize: u32) -> i32 {
@@ -1135,9 +1121,9 @@ pub fn uaudio_mkname(conf: &mut UaudioConf, templ: &[u8], u: usize) {
     let unit = conf.names[n].unit;
     let res = &mut conf.units[u].name;
     if unit == 0 {
-        snprintf_name(res, format_args!("{templ}"));
+        snprintf(res, format_args!("{templ}"));
     } else {
-        snprintf_name(res, format_args!("{templ}{sep}{unit}"));
+        snprintf(res, format_args!("{templ}{sep}{unit}"));
     }
     conf.names[n].unit += 1;
 }
@@ -1986,7 +1972,7 @@ pub fn uaudio_setname_middle(conf: &mut UaudioConf, u: usize) {
     };
 
     let mut name: UaudioUnitName = [0; UAUDIO_NAMEMAX];
-    snprintf_name(
+    snprintf(
         &mut name,
         format_args!(
             "{}_{}",
@@ -3184,12 +3170,12 @@ pub fn uaudio_query_devinfo_do(conf: &UaudioConf, devinfo: &mut MixerDevinfo) ->
         // mixer(4) interface doesn't give a names to level controls
         strlcpy(&mut devinfo.label.name, &unit.name);
     } else if m.chan == -1 {
-        snprintf_name(
+        snprintf(
             &mut devinfo.label.name,
             format_args!("{}_{}", cstr(&unit.name), fname_str(m.fname)),
         );
     } else {
-        snprintf_name(
+        snprintf(
             &mut devinfo.label.name,
             format_args!(
                 "{}_{}{}",
@@ -3284,7 +3270,7 @@ pub fn uaudio_display_name_do(
     // the end
     if instnum > 0 {
         let rest: &mut [u8] = if p < size { &mut buf[p..] } else { &mut [] };
-        p += snprintf_name(rest, format_args!("#{}", instnum + 1));
+        p += snprintf(rest, format_args!("#{}", instnum + 1));
     }
 
     p
@@ -5405,13 +5391,13 @@ mod tests {
     fn names_are_terminated_as_snprintf_terminates_them() {
         // a shorter name over a longer one ends at its own terminator
         let mut name: UaudioUnitName = *b"headphones_mic12";
-        assert_eq!(snprintf_name(&mut name, format_args!("spkr{}", 2)), 5);
+        assert_eq!(snprintf(&mut name, format_args!("spkr{}", 2)), 5);
         assert_eq!(cstr(&name), "spkr2");
         // a name that does not fit keeps its first 15 bytes and the terminator
-        let n = snprintf_name(&mut name, format_args!("{}", "0123456789abcdefghij"));
+        let n = snprintf(&mut name, format_args!("{}", "0123456789abcdefghij"));
         assert_eq!((n, cstr(&name), name[15]), (20, "0123456789abcde", 0));
         // an empty buffer gets nothing
-        assert_eq!(snprintf_name(&mut [], format_args!("x")), 1);
+        assert_eq!(snprintf(&mut [], format_args!("x")), 1);
     }
 
     // The streams, over the USB core's fake controller: one transfer of a pipe in flight

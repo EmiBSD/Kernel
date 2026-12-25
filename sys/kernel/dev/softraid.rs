@@ -438,8 +438,7 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::idxq::IdxQueue;
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::base::task::{SYSTQ, task_add, task_del, taskq_create, taskq_destroy};
 use crate::dev::autoconf::{config_detach, config_found, config_suspend};
 use crate::dev::bio::{bio_error, bio_register, bio_status_init};

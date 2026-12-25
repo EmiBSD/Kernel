@@ -178,8 +178,7 @@ use sysdefs::net::sockio::{
 use sysdefs::netinet::if_ether::{ETHER_ADDR_LEN, ETHER_ALIGN, ETHER_HDR_LEN, EtherVlanHeader};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::base::task::{SYSTQ, Task, task_add};
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};

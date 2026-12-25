@@ -42,9 +42,9 @@
 //! alone (the FP registers are the running CPU's); these keep LZ's names and signatures for
 //! the trap, signal and efi(4) code, whose thread is always `curproc`.
 
-use crate::kassert;
 use crate::machine::cpu::curproc;
 use crate::sys::proc::Proc;
+use kernel::kassert;
 
 /// Whether `p` is the running thread (the only one whose FP state is in the CPU).
 fn is_curproc(p: &Proc) -> bool {

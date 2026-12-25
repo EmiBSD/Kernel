@@ -846,7 +846,7 @@ fn smmu_root_pa(root: SmmuRoot) -> u64 {
 fn smmu_iovamap(core: &SmmuCore, sid: u32, iovabits: u32) -> Option<ExtentRef> {
     // `sd_exname[32]`, written as `snprintf` writes it and kept with the domain.
     let mut buf = [0u8; 32];
-    let n = crate::base::log::snprintf(&mut buf, format_args!("{}:{:x}", core.xname(), sid))
+    let n = crate::base::prf::snprintf(&mut buf, format_args!("{}:{:x}", core.xname(), sid))
         .min(buf.len() - 1);
     let Some(exname) = MBox::new(M_DEVBUF, M_WAITOK, buf) else {
         kpanic(format_args!("smmu_iovamap: out of memory"));

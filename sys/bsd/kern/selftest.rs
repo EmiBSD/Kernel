@@ -55,7 +55,6 @@ use crate::kern::kern_task::{
     task_add, task_del, task_set, taskq_barrier, taskq_create, taskq_destroy,
 };
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
-use crate::kern::subr_prf::Str;
 use crate::kern::uipc_mbuf::{
     MBUF_MEM_ALLOC, MBUF_MEM_LIMIT, MBUFPL, MTAGPL, m_adj, m_copyback, m_copydata, m_copym,
     m_dup_pkt, m_freem, m_gethdr, m_pullup, m_split, mcl_nout,
@@ -63,7 +62,6 @@ use crate::kern::uipc_mbuf::{
 use crate::kern::uipc_mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::kern::vm_bsd::uvm_pagealloc;
 use crate::kern::vm_bsd::{km_alloc, km_free};
-use crate::kprintf;
 #[cfg(machine_x86)]
 use crate::machine::bus::{
     BUS_DMA_NOWAIT, BUS_DMA_ZERO, BUS_DMASYNC_POSTREAD, BUS_DMASYNC_POSTWRITE, BUS_DMASYNC_PREREAD,
@@ -111,6 +109,7 @@ use hal::mem::pool::{self, BoxPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PoolBox};
 use hal::sync::mutex::Mutexed;
 use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::prf::{Str, printf};
 use kernel::dev::cons::cn_tab;
 use kernel::net::if_ethersubr::ETHERBROADCASTADDR;
 use kernel::proc::fork::NTHREADS;
@@ -305,13 +304,17 @@ pub fn trap_requested() -> bool {
 /// before and after `pmap_kremove`.
 pub fn pmap_kernel_mapping() {
     let Some(vp) = km_alloc(PAGE_SIZE, &KV_ANY, &KP_NONE, &KD_NOWAIT) else {
-        kprintf!("selftest: pmap kernel mapping FAILED: no kernel virtual space\n");
+        printf(format_args!(
+            "selftest: pmap kernel mapping FAILED: no kernel virtual space\n"
+        ));
         return;
     };
     let va = Vaddr::new(vp.as_ptr() as usize);
 
     let Some(pg) = uvm_pagealloc(None, 0, None, UVM_PGA_ZERO) else {
-        kprintf!("selftest: pmap kernel mapping FAILED: no page\n");
+        printf(format_args!(
+            "selftest: pmap kernel mapping FAILED: no page\n"
+        ));
         return;
     };
     let pa = vm_page_to_phys(pg);
@@ -337,14 +340,14 @@ pub fn pmap_kernel_mapping() {
 
     let ok = seen == PATTERN && extracted == Some(Paddr::new(pa.as_usize() + 0x10)) && gone;
     if ok {
-        kprintf!("selftest: pmap kernel mapping ok\n");
+        printf(format_args!("selftest: pmap kernel mapping ok\n"));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: pmap kernel mapping FAILED: read {:#x}, extract {:?}, unmapped {}\n",
             seen,
             extracted.map(Paddr::as_usize),
             gone
-        );
+        ));
     }
 }
 
@@ -379,13 +382,10 @@ fn pmap_reuse_kernel() -> Result<(), &'static str> {
             unsafe { ptr::write_volatile(va as *mut u64, pattern) };
             let seen = pmap_extract(pmap_kernel(), Vaddr::new(va)).and_then(read_phys);
             if seen != Some(pattern) {
-                kprintf!(
+                printf(format_args!(
                     "selftest: pmap reuse: round {} page {}: wrote {:#x}, the mapped page holds {:?}\n",
-                    round,
-                    i,
-                    pattern,
-                    seen
-                );
+                    round, i, pattern, seen
+                ));
                 result = Err("kernel page");
             }
         }
@@ -424,14 +424,14 @@ fn pmap_reuse_user(pm: &MachinePmap) -> Result<(), &'static str> {
         pmap_remove(pm, Vaddr::new(uva), Vaddr::new(uva + PAGE_SIZE));
         pmap_update(pm);
         if read != Ok(pattern) || extracted != Some(pa) {
-            kprintf!(
+            printf(format_args!(
                 "selftest: pmap reuse: user round {}: copyin {:?}, extract {:?}, want {:#x} at {:#x}\n",
                 round,
                 read,
                 extracted.map(Paddr::as_usize),
                 pattern,
                 pa.as_usize()
-            );
+            ));
             result = Err("user page");
             break;
         }
@@ -449,7 +449,7 @@ fn pmap_reuse_user(pm: &MachinePmap) -> Result<(), &'static str> {
 /// switching in and out of it as `uvmspace_exec` does.
 pub fn pmap_reuse() {
     let Some(p) = curproc() else {
-        kprintf!("selftest: pmap reuse FAILED: no curproc\n");
+        printf(format_args!("selftest: pmap reuse FAILED: no curproc\n"));
         return;
     };
     let vm = uvmspace_alloc(
@@ -471,10 +471,10 @@ pub fn pmap_reuse() {
 
     match result {
         Ok(()) => {
-            kprintf!("selftest: pmap reuse ok\n");
+            printf(format_args!("selftest: pmap reuse ok\n"));
         }
         Err(what) => {
-            kprintf!("selftest: pmap reuse FAILED: {}\n", what);
+            printf(format_args!("selftest: pmap reuse FAILED: {}\n", what));
         }
     }
 }
@@ -513,7 +513,10 @@ pub fn malloc_pool_stress() {
                 M_NOWAIT | M_ZERO
             };
             let Some(p) = malloc(sz, M_TEMP, flags) else {
-                kprintf!("selftest: malloc({}) failed in round {}\n", sz, round);
+                printf(format_args!(
+                    "selftest: malloc({}) failed in round {}\n",
+                    sz, round
+                ));
                 ok = false;
                 continue;
             };
@@ -592,20 +595,15 @@ pub fn malloc_pool_stress() {
 
     let free_after = UVMEXP.free.load(Ordering::Relaxed);
     if ok {
-        kprintf!(
+        printf(format_args!(
             "selftest: malloc/pool stress ok ({} mallocs, {} pages free before, {} after, pool pages reclaimed: {})\n",
-            mallocs,
-            free_before,
-            free_after,
-            reclaimed
-        );
+            mallocs, free_before, free_after, reclaimed
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: malloc/pool stress FAILED (pool {}, {} pages free before, {} after)\n",
-            pool_ok,
-            free_before,
-            free_after
-        );
+            pool_ok, free_before, free_after
+        ));
     }
 }
 
@@ -649,13 +647,13 @@ pub fn buffer_cache() {
     ok &= BCSTATS.numbufpages.load(Ordering::Relaxed) == numbufpages;
 
     if ok {
-        kprintf!(
+        printf(format_args!(
             "selftest: buffer cache ok ({} kva slots, {} pages at most)\n",
             BCSTATS.kvaslots.load(Ordering::Relaxed),
             crate::conf::param::bufpages.load(Ordering::Relaxed)
-        );
+        ));
     } else {
-        kprintf!("selftest: buffer cache FAILED\n");
+        printf(format_args!("selftest: buffer cache FAILED\n"));
     }
 }
 
@@ -672,7 +670,7 @@ pub fn pager_map() {
         match uvm_pagealloc(None, 0, None, 0) {
             Some(pg) => pages.push(pg),
             None => {
-                kprintf!("selftest: pager map FAILED (uvm_pagealloc)\n");
+                printf(format_args!("selftest: pager map FAILED (uvm_pagealloc)\n"));
                 return;
             }
         }
@@ -692,7 +690,9 @@ pub fn pager_map() {
 
     match uvm_pagermapin(&pps, UVMPAGER_MAPIN_READ) {
         None => {
-            kprintf!("selftest: pager map FAILED (uvm_pagermapin)\n");
+            printf(format_args!(
+                "selftest: pager map FAILED (uvm_pagermapin)\n"
+            ));
             ok = false;
         }
         Some(win) => {
@@ -718,9 +718,9 @@ pub fn pager_map() {
         uvm_pagefree(pg, Owner::None);
     }
     if ok {
-        kprintf!("selftest: pager map ok\n");
+        printf(format_args!("selftest: pager map ok\n"));
     } else {
-        kprintf!("selftest: pager map FAILED\n");
+        printf(format_args!("selftest: pager map FAILED\n"));
     }
 }
 
@@ -773,13 +773,16 @@ pub fn mbuf_chains() {
 
     let out = MBUFPL.nout() + MTAGPL.nout() + mcl_nout();
     if ok && out == 0 {
-        kprintf!(
+        printf(format_args!(
             "selftest: mbufs ok ({} KiB of mbuf memory in use, limit {} KiB)\n",
             MBUF_MEM_ALLOC.load(Ordering::Relaxed) / 1024,
             MBUF_MEM_LIMIT.load(Ordering::Relaxed) / 1024
-        );
+        ));
     } else {
-        kprintf!("selftest: mbufs FAILED ({} items still out)\n", out);
+        printf(format_args!(
+            "selftest: mbufs FAILED ({} items still out)\n",
+            out
+        ));
     }
 }
 
@@ -805,7 +808,9 @@ pub fn bus_dma_check(t: BusDmaTag) {
     let rsegs = match bus_dmamem_alloc(t, size, size, 0, &mut segs, BUS_DMA_NOWAIT | BUS_DMA_ZERO) {
         Ok(n) => n,
         Err(_) => {
-            kprintf!("selftest: bus_dma FAILED (bus_dmamem_alloc)\n");
+            printf(format_args!(
+                "selftest: bus_dma FAILED (bus_dmamem_alloc)\n"
+            ));
             return;
         }
     };
@@ -1015,15 +1020,15 @@ pub fn bus_dma_check(t: BusDmaTag) {
 
     match failed {
         None => {
-            kprintf!(
+            printf(format_args!(
                 "selftest: bus_dma ok ({} maps, {} pages at {:#x})\n",
                 nmaps,
                 size / PAGE_SIZE,
                 seg.ds_addr
-            );
+            ));
         }
         Some(what) => {
-            kprintf!("selftest: bus_dma FAILED ({})\n", what);
+            printf(format_args!("selftest: bus_dma FAILED ({})\n", what));
         }
     }
 }
@@ -1036,18 +1041,22 @@ pub fn trap_bad_access() {
     // Kernel virtual space with nothing behind it: km_alloc(kv_any, kp_none) reserves it in
     // kernel_map, whose page tables exist, and maps no page.
     let Some(vp) = km_alloc(PAGE_SIZE, &KV_ANY, &KP_NONE, &KD_NOWAIT) else {
-        kprintf!("selftest: trap FAILED: no kernel virtual space\n");
+        printf(format_args!(
+            "selftest: trap FAILED: no kernel virtual space\n"
+        ));
         return;
     };
     let va = Vaddr::new(vp.as_ptr() as usize);
-    kprintf!(
+    printf(format_args!(
         "selftest: trap: reading unmapped kernel address {:#x}\n",
         va.as_usize()
-    );
+    ));
     // SAFETY: deliberately not sound: `va` is unmapped, the read faults and the trap handler
     // panics, so the value is never used.
     let seen = unsafe { ptr::read_volatile(va.as_usize() as *const u64) };
-    kprintf!("selftest: trap FAILED: read {seen:#x} without a fault\n");
+    printf(format_args!(
+        "selftest: trap FAILED: read {seen:#x} without a fault\n"
+    ));
 }
 
 /// Unmasks interrupts on the boot CPU for a self-test that runs from `main` before the first
@@ -1066,22 +1075,24 @@ fn early_intr_enable() {
 /// criterion (`smoke` sends the line), now through the tty layer.
 pub fn uart_echo() {
     let Some(cp) = cn_tab() else {
-        kprintf!("selftest: uart echo FAILED: no console\n");
+        printf(format_args!("selftest: uart echo FAILED: no console\n"));
         return;
     };
     let dev = cp.cn_dev.get();
     if dev == NODEV {
-        kprintf!("selftest: uart echo FAILED: the console is not a tty\n");
+        printf(format_args!(
+            "selftest: uart echo FAILED: the console is not a tty\n"
+        ));
         return;
     }
     let cdev = cdev_role(major(dev));
     if let Err(e) = cdev.open(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
-        kprintf!("selftest: uart echo FAILED: open: {:?}\n", e);
+        printf(format_args!("selftest: uart echo FAILED: open: {:?}\n", e));
         return;
     }
     // The receive interrupt is the point of the test.
     early_intr_enable();
-    kprintf!("selftest: uart rx interrupt armed\n");
+    printf(format_args!("selftest: uart rx interrupt armed\n"));
 
     let mut line = [0u8; 80];
     let mut len = 0;
@@ -1105,22 +1116,22 @@ pub fn uart_echo() {
         match cdev.read(dev, &mut uio, IO_NDELAY) {
             Ok(()) | Err(Errno::EWOULDBLOCK) => len += resid - uio.uio_resid,
             Err(e) => {
-                kprintf!("selftest: uart echo FAILED: read: {:?}\n", e);
+                printf(format_args!("selftest: uart echo FAILED: read: {:?}\n", e));
                 return;
             }
         }
         core::hint::spin_loop();
         spins += 1;
         if spins == 300_000_000 {
-            kprintf!(
+            printf(format_args!(
                 "selftest: uart echo FAILED: no line received ({} bytes so far)\n",
                 len
-            );
+            ));
             return;
         }
     }
     let end = line[..len].iter().position(|&c| c == b'\n').unwrap_or(len);
-    kprintf!("selftest: uart echo: {}\n", Str(&line[..end]));
+    printf(format_args!("selftest: uart echo: {}\n", Str(&line[..end])));
 }
 
 /// Set by [`clock_timeout_fired`].
@@ -1151,12 +1162,12 @@ pub fn clock_check() {
         core::hint::spin_loop();
         spins += 1;
         if spins == 2_000_000_000 {
-            kprintf!(
+            printf(format_args!(
                 "selftest: clock FAILED: {} ticks after {} spins (hz={})\n",
                 ticks().wrapping_sub(start_ticks),
                 spins,
                 hz
-            );
+            ));
             return;
         }
     }
@@ -1164,21 +1175,18 @@ pub fn clock_check() {
     let fired = CLOCK_TIMEOUT_FIRED.load(Ordering::Relaxed);
     // hz ticks should take a second give or take the tick the wait started in.
     if fired && (900..=1200).contains(&elapsed_ms) {
-        kprintf!(
+        printf(format_args!(
             "selftest: clock ok: {} ticks in {} ms (hz={}), timeout fired, uptime {} s\n",
             hz,
             elapsed_ms,
             hz,
             getuptime()
-        );
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: clock FAILED: {} ticks in {} ms (hz={}), timeout fired: {}\n",
-            hz,
-            elapsed_ms,
-            hz,
-            fired
-        );
+            hz, elapsed_ms, hz, fired
+        ));
     }
 }
 
@@ -1270,20 +1278,20 @@ pub fn kthread_pingpong() {
     let ping_tid = match kthread_create(pingpong_thread, ptr::without_provenance_mut(1), b"ping") {
         Ok(tid) => tid,
         Err(e) => {
-            kprintf!(
+            printf(format_args!(
                 "selftest: kthread ping-pong FAILED: kthread_create: {:?}\n",
                 e
-            );
+            ));
             return;
         }
     };
     let pong_tid = match kthread_create(pingpong_thread, ptr::without_provenance_mut(2), b"pong") {
         Ok(tid) => tid,
         Err(e) => {
-            kprintf!(
+            printf(format_args!(
                 "selftest: kthread ping-pong FAILED: kthread_create: {:?}\n",
                 e
-            );
+            ));
             return;
         }
     };
@@ -1323,7 +1331,7 @@ pub fn kthread_pingpong() {
     ];
     let across = cpus[0] != cpus[1] && !cpus.contains(&PINGPONG_NOCPU);
     if turns == 2 * PINGPONG_ROUNDS && nthreads_after == nthreads_start && across {
-        kprintf!(
+        printf(format_args!(
             "selftest: kthread ping-pong ok: {} turns between tid {} and tid {} in {} us, {} context switches, both exited and reaped ({} threads left), across cpu{} and cpu{}\n",
             turns,
             ping_tid,
@@ -1333,9 +1341,9 @@ pub fn kthread_pingpong() {
             nthreads_after,
             cpus[0],
             cpus[1]
-        );
+        ));
     } else if turns == 2 * PINGPONG_ROUNDS && nthreads_after == nthreads_start {
-        kprintf!(
+        printf(format_args!(
             "selftest: kthread ping-pong ok: {} turns between tid {} and tid {} in {} us, {} context switches, both exited and reaped ({} threads left)\n",
             turns,
             ping_tid,
@@ -1343,15 +1351,12 @@ pub fn kthread_pingpong() {
             elapsed_us,
             UVMEXP.swtch.load(Ordering::Relaxed),
             nthreads_after
-        );
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: kthread ping-pong FAILED: {} turns, {} threads at the start, {} before the reap wait, {} after\n",
-            turns,
-            nthreads_start,
-            nthreads_before,
-            nthreads_after
-        );
+            turns, nthreads_start, nthreads_before, nthreads_after
+        ));
     }
 }
 
@@ -1367,7 +1372,7 @@ pub fn cpus_running() {
             n += 1;
         }
     });
-    kprintf!("selftest: {} cpus running\n", n);
+    printf(format_args!("selftest: {} cpus running\n", n));
 }
 
 /// What [`clockintr_percpu`] sleeps on; nothing wakes it.
@@ -1413,29 +1418,29 @@ pub fn clockintr_percpu() {
     let mut behind_total = 0;
     for &(id, base) in &cpus {
         let (checks, behind) = uptime_check_counts(id as usize);
-        kprintf!(
+        printf(format_args!(
             "selftest: cpu{} clockintr: {} uptime checks, {} behind\n",
             id,
             checks - base,
             behind
-        );
+        ));
         if checks >= base + MORE {
             ticking += 1;
         }
         behind_total += behind;
     }
     if ticking == cpus.len() && behind_total == 0 {
-        kprintf!(
+        printf(format_args!(
             "selftest: clockintr on {} cpus ok, uptime monotonic on each\n",
             ticking
-        );
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: clockintr FAILED: {} of {} cpus ticking, {} uptimes behind\n",
             ticking,
             cpus.len(),
             behind_total
-        );
+        ));
     }
 }
 
@@ -1508,14 +1513,10 @@ pub fn taskq_check() {
     let deleted = task_del(SYSTQ, &TASKQ_DEL_TASK);
     let redeleted = task_del(SYSTQ, &TASKQ_DEL_TASK);
     if !(added && !readded && pending && deleted && !redeleted) {
-        kprintf!(
+        printf(format_args!(
             "selftest: taskq FAILED: task_add {} {}, pending {}, task_del {} {}\n",
-            added,
-            readded,
-            pending,
-            deleted,
-            redeleted
-        );
+            added, readded, pending, deleted, redeleted
+        ));
         return;
     }
 
@@ -1526,7 +1527,7 @@ pub fn taskq_check() {
     taskq_barrier(SYSTQ);
 
     let Some(tq) = taskq_create(b"tqtest", 1, IPL_NONE, 0) else {
-        kprintf!("selftest: taskq FAILED: taskq_create\n");
+        printf(format_args!("selftest: taskq FAILED: taskq_create\n"));
         return;
     };
     let _ = task_add(&tq, &TASKQ_NEW_TASK);
@@ -1553,15 +1554,15 @@ pub fn taskq_check() {
         Str(r.as_deref().unwrap_or(b"none"))
     }
     if ok {
-        kprintf!(
+        printf(format_args!(
             "selftest: taskq ok: systq ran in {}, task_del took back a pending task, systqmp ran in {}, barrier returned, {} ran and was destroyed ({} threads left)\n",
             name(&sys_runner),
             name(&mp_runner),
             name(&new_runner),
             nthreads_after
-        );
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: taskq FAILED: ran {:#b}, runners {} {} {}, {} threads before the destroy, {} after\n",
             ran,
             name(&sys_runner),
@@ -1569,7 +1570,7 @@ pub fn taskq_check() {
             name(&new_runner),
             nthreads_before,
             nthreads_after
-        );
+        ));
     }
 }
 
@@ -1628,12 +1629,14 @@ pub fn ping_gateway() {
         .iter()
         .find(|ifp| ifp.if_type.get() == IFT_ETHER)
     else {
-        kprintf!("selftest: ping skipped: no interface\n");
+        printf(format_args!("selftest: ping skipped: no interface\n"));
         return;
     };
     let xname = ifp.if_xname.get();
     let Some(p) = curproc() else {
-        kprintf!("selftest: ping 10.0.2.2: FAILED: no process context\n");
+        printf(format_args!(
+            "selftest: ping 10.0.2.2: FAILED: no process context\n"
+        ));
         return;
     };
     // ARP reads an expiry time of 0 as "permanent" (`arpresolve`), and a route's expiry is the
@@ -1654,11 +1657,11 @@ pub fn ping_gateway() {
     // kernel's own (NULL).
     let error = unsafe { ifioctl(ptr::null(), SIOCAIFADDR, ptr::from_mut(&mut ifra).cast(), p) };
     if let Err(e) = error {
-        kprintf!(
+        printf(format_args!(
             "selftest: ping 10.0.2.2: FAILED: SIOCAIFADDR on {}: error {}\n",
             Str(&xname),
             e as i32
-        );
+        ));
         return;
     }
 
@@ -1669,11 +1672,11 @@ pub fn ping_gateway() {
     // SAFETY: `ifr` is a `struct ifreq`, what SIOCSIFFLAGS takes.
     let error = unsafe { ifioctl(ptr::null(), SIOCSIFFLAGS, ptr::from_mut(&mut ifr).cast(), p) };
     if let Err(e) = error {
-        kprintf!(
+        printf(format_args!(
             "selftest: ping 10.0.2.2: FAILED: SIOCSIFFLAGS on {}: error {}\n",
             Str(&xname),
             e as i32
-        );
+        ));
         return;
     }
 
@@ -1696,10 +1699,10 @@ pub fn ping_gateway() {
     rtfree(rt);
     net_unlock();
     if let Err(e) = error {
-        kprintf!(
+        printf(format_args!(
             "selftest: ping 10.0.2.2: FAILED: default route: error {}\n",
             e as i32
-        );
+        ));
         return;
     }
 
@@ -1707,7 +1710,7 @@ pub fn ping_gateway() {
     let reply = IcmpstatCounters::IcpsInhist as usize + usize::from(ICMP_ECHOREPLY);
     let before = ICMPCOUNTERS.read()[reply];
     let Some(m) = m_gethdr(M_DONTWAIT, MT_DATA) else {
-        kprintf!("selftest: ping 10.0.2.2: FAILED: no mbuf\n");
+        printf(format_args!("selftest: ping 10.0.2.2: FAILED: no mbuf\n"));
         return;
     };
     let hlen = size_of::<Ip>();
@@ -1752,25 +1755,27 @@ pub fn ping_gateway() {
     );
     net_unlock();
     if let Err(e) = error {
-        kprintf!(
+        printf(format_args!(
             "selftest: ping 10.0.2.2: FAILED: ip_output: error {}\n",
             e as i32
-        );
+        ));
         return;
     }
 
     for _ in 0..PING_TRIES {
         if ICMPCOUNTERS.read()[reply] != before {
-            kprintf!("selftest: ping 10.0.2.2: echo reply received\n");
+            printf(format_args!(
+                "selftest: ping 10.0.2.2: echo reply received\n"
+            ));
             return;
         }
         let _ = tsleep_nsec(ptr::addr_of!(PING_WCHAN), PWAIT, "ping", 100_000_000);
     }
-    kprintf!(
+    printf(format_args!(
         "selftest: ping 10.0.2.2: FAILED: no echo reply on {} within {} ms\n",
         Str(&xname),
         PING_TRIES * 100
-    );
+    ));
 }
 
 /// The ARP request [`vio_check`] sends: who has 10.0.2.2 (QEMU's user-mode gateway), tell
@@ -1806,11 +1811,11 @@ fn vio_arp_request(enaddr: &[u8; ETHER_ADDR_LEN]) -> [u8; 60] {
 /// `arpinput`, which drops it: `vio0` has no IPv4 address yet.
 pub fn vio_check() {
     let Some(ifp) = if_unit(b"vio0") else {
-        kprintf!("selftest: vio FAILED: no vio0\n");
+        printf(format_args!("selftest: vio FAILED: no vio0\n"));
         return;
     };
     let Some(p) = curproc() else {
-        kprintf!("selftest: vio FAILED: no process\n");
+        printf(format_args!("selftest: vio FAILED: no process\n"));
         return;
     };
 
@@ -1821,30 +1826,28 @@ pub fn vio_check() {
     // is no socket, which this command does not use.
     let up = unsafe { ifioctl(ptr::null(), SIOCSIFFLAGS, ptr::from_mut(&mut ifr).cast(), p) };
     let Some(sc) = kernel::dev::pv::if_vio::vio_lookup(0) else {
-        kprintf!("selftest: vio FAILED: vio0 has no driver\n");
+        printf(format_args!("selftest: vio FAILED: vio0 has no driver\n"));
         if_put(ifp);
         return;
     };
     let running = ifp.if_flags.get() & IFF_RUNNING != 0;
     let ctrl = sc.ctrl_state();
     if up.is_err() || !running || ctrl != kernel::dev::pv::if_vio::VioCtrlState::Free {
-        kprintf!(
+        printf(format_args!(
             "selftest: vio FAILED: up {:?}, running {}, control queue {:?}\n",
-            up,
-            running,
-            ctrl
-        );
+            up, running, ctrl
+        ));
         if_put(ifp);
         return;
     }
-    kprintf!(
+    printf(format_args!(
         "selftest: vio up ok: running, link {}, control queue answered\n",
         if link_state_is_up(ifp.if_link_state.get()) {
             "up"
         } else {
             "down"
         }
-    );
+    ));
 
     // From here on only the receive interrupt can call vio_rxeof.
     let _ = sc.rxtick_del();
@@ -1853,7 +1856,7 @@ pub fn vio_check() {
 
     let frame = vio_arp_request(&sc.enaddr());
     let Some(m) = m_gethdr(M_DONTWAIT, MT_DATA) else {
-        kprintf!("selftest: vio FAILED: m_gethdr\n");
+        printf(format_args!("selftest: vio FAILED: m_gethdr\n"));
         if_put(ifp);
         return;
     };
@@ -1862,7 +1865,7 @@ pub fn vio_check() {
     m.m_len().set(frame.len() as u32);
     m.m_pkthdr().len.set(frame.len() as i32);
     if let Err(e) = if_enqueue(ifp, m) {
-        kprintf!("selftest: vio FAILED: if_enqueue {:?}\n", e);
+        printf(format_args!("selftest: vio FAILED: if_enqueue {:?}\n", e));
         if_put(ifp);
         return;
     }
@@ -1877,16 +1880,15 @@ pub fn vio_check() {
     let frames = kernel::net::ifq::ifiq_stats(ifiq).0 - rx_before;
     let sent = kernel::net::ifq::ifq_stats(ifp.if_snd()).0;
     if frames > 0 {
-        kprintf!(
+        printf(format_args!(
             "selftest: vio rx ok: sent {} frame, received {} through the rx interrupt\n",
-            sent,
-            frames
-        );
+            sent, frames
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: vio rx FAILED: sent {} frame, nothing received\n",
             sent
-        );
+        ));
     }
     if_put(ifp);
 }
@@ -1917,7 +1919,7 @@ pub fn rd_check() {
 
     let size = rd_root_size();
     if size == 0 {
-        kprintf!("rd0: no image\n");
+        printf(format_args!("rd0: no image\n"));
         return;
     }
     let Some(maj) = nam2blk()
@@ -1925,13 +1927,16 @@ pub fn rd_check() {
         .find(|n| n.name == b"rd")
         .map(|n| n.maj as u32)
     else {
-        kprintf!("rd0: no block major\n");
+        printf(format_args!("rd0: no block major\n"));
         return;
     };
     let dev = makediskdev(maj, 0, 0); // rd0a
     let sw = bdev_role(maj);
     if let Err(e) = sw.open(dev, FREAD, S_IFBLK as i32, &PROC0) {
-        kprintf!("rd0: {} bytes, open rd0a: error {}\n", size, e as i32);
+        printf(format_args!(
+            "rd0: {} bytes, open rd0a: error {}\n",
+            size, e as i32
+        ));
         return;
     }
 
@@ -1962,15 +1967,16 @@ pub fn rd_check() {
 
     match found {
         Some((sblock, name)) => {
-            kprintf!(
+            printf(format_args!(
                 "rd0: {} bytes, ffs magic ok ({} superblock at {})\n",
-                size,
-                name,
-                sblock
-            );
+                size, name, sblock
+            ));
         }
         None => {
-            kprintf!("rd0: {} bytes, no ffs superblock on rd0a\n", size);
+            printf(format_args!(
+                "rd0: {} bytes, no ffs superblock on rd0a\n",
+                size
+            ));
         }
     }
 }
@@ -2567,7 +2573,7 @@ pub fn mpstress() -> bool {
             .init(IPL_NONE, PR_WAITOK, "mpstress2k")
             .is_err()
     {
-        kprintf!("selftest: mpstress pool FAILED (pool_init)\n");
+        printf(format_args!("selftest: mpstress pool FAILED (pool_init)\n"));
         return false;
     }
     MPSTRESS_32.pool.cache_init();
@@ -2604,7 +2610,10 @@ pub fn mpstress() -> bool {
             ptr::without_provenance_mut(i + 1),
             b"mpstress",
         ) {
-            kprintf!("selftest: mpstress FAILED: kthread_create: {:?}\n", e);
+            printf(format_args!(
+                "selftest: mpstress FAILED: kthread_create: {:?}\n",
+                e
+            ));
             return false;
         }
     }
@@ -2644,24 +2653,18 @@ pub fn mpstress() -> bool {
     let pool_failed = matches!(failed, 0 | 1 | 5);
     let pool_passed = pool_ok && !pool_failed && cpus_seen as usize == ncpus;
     if pool_passed {
-        kprintf!(
+        printf(format_args!(
             "selftest: mpstress pool ok ({} cpus, {} gets, {} through the per-cpu caches, {} items exchanged between threads, {} PR_NOWAIT refused, {} pages reclaimed, {} ms)\n",
-            ncpus,
-            stats[0],
-            cache_gets,
-            stats[2],
-            stats[1],
-            pages_reclaimed,
-            elapsed_ms
-        );
+            ncpus, stats[0], cache_gets, stats[2], stats[1], pages_reclaimed, elapsed_ms
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: mpstress pool FAILED ({} cpus, {} cpus seen, items back and pages reclaimable: {}, {})\n",
             ncpus,
             cpus_seen,
             pool_ok,
             why.unwrap_or("-")
-        );
+        ));
     }
 
     let (free_b, free_e) = (
@@ -2671,7 +2674,7 @@ pub fn mpstress() -> bool {
     let pmr_failed = matches!(failed, 2..=4);
     let pmr_passed = free_b == free_e && !pmr_failed;
     if pmr_passed {
-        kprintf!(
+        printf(format_args!(
             "selftest: mpstress pmemrange ok ({} cpus, {} page lists, {} pages, {} UVM_PLA_NOWAIT refused, {} pages free before and after; {} free at the start, {} at the end)\n",
             ncpus,
             stats[3],
@@ -2680,15 +2683,15 @@ pub fn mpstress() -> bool {
             free_b,
             free_start,
             UVMEXP.free.load(Ordering::Relaxed)
-        );
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: mpstress pmemrange FAILED ({} cpus, {} pages free before, {} after, {})\n",
             ncpus,
             free_b,
             free_e,
             why.unwrap_or("-")
-        );
+        ));
     }
 
     let uvm_failed = matches!(failed, 6..=10);
@@ -2702,7 +2705,7 @@ pub fn mpstress() -> bool {
             .wrapping_sub(MPSTRESS_PCP[0][i].load(Ordering::Relaxed))
     };
     if !uvm_failed {
-        kprintf!(
+        printf(format_args!(
             "selftest: mpstress uvm ok ({} cpus, {} pageable kernel pages and {} anonymous pages faulted in, {} slices unmapped and mapped again, per-cpu page caches {} hits {} misses, {} ms)\n",
             ncpus,
             stats[6],
@@ -2711,13 +2714,13 @@ pub fn mpstress() -> bool {
             pcp(0),
             pcp(1),
             uvm_ms
-        );
+        ));
     } else {
-        kprintf!(
+        printf(format_args!(
             "selftest: mpstress uvm FAILED ({} cpus, {})\n",
             ncpus,
             why.unwrap_or("-")
-        );
+        ));
     }
 
     pool_passed && pmr_passed && !uvm_failed

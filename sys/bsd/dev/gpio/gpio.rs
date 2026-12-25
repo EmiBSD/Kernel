@@ -71,7 +71,6 @@ use crate::dev::gpio::gpiovar::{
 use crate::kern::subr_autoconf::{
     config_attach, config_detach, config_found_sm, config_search, device_lookup, device_unref,
 };
-use crate::kern::subr_prf::{Str, printf};
 use crate::machine::conf::{cdevsw, nchrdev};
 use crate::sys::conf::DevTypeOpen;
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, Device, Softc, UNCONF};
@@ -88,6 +87,7 @@ use crate::sys::queue::ListHead;
 use crate::sys::types::{Dev, minor};
 use crate::sys::vnode::VCHR;
 use crate::sys::vnode::vdevgone;
+use kernel::base::prf::{Str, printf};
 use kernel::base::sysctl::SECURELEVEL;
 
 /// `NGPIO`: the count `config(8)` writes into `gpio.h` for `gpio*` (nonzero in both

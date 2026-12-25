@@ -167,7 +167,7 @@ called by `stand::start_kernel` before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
-`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2). N3 paid
+`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2, `Printf` by N9.11). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
 implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
@@ -175,7 +175,7 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
 | OpenBSD | Here |
 |---|---|
-| `sys/kern/subr_prf.c` | `sys/bsd/kern/subr_prf.rs` |
+| `sys/kern/subr_prf.c` | `sys/hal/panic.rs` (`panicstr`, the messages), `sys/kernel/base/prf.rs` (`printf`, `log`), `sys/kernel/base/panic.rs` (the rest of `panic`), `sys/kernel/assert.rs` |
 | `sys/sys/proc.h` (`struct proc`) | `sys/bsd/sys/proc.rs` (`pub struct Proc`) |
 | `sys/kern/kern_fork.c` (`fork1()`) | `sys/bsd/kern/kern_fork.rs` (`impl Proc { pub fn fork1 }` or `pub fn fork1`) |
 | `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |
@@ -296,7 +296,11 @@ passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as i
 `BOOTX64.EFI` and `locore0.S`'s 32-bit `start` (sections "The kernel's boot(8) entry"); it
 cannot be booted until N10's first step.
 
-A panic anywhere (`panic!` is `kern::subr_prf::panic` through the crate's panic handler) prints
+A panic anywhere (`panic!` in any crate) ends in the image's one panic handler, `hal::panic`: it
+claims `panicstr`, keeps the CPU's first message (`ci_panicbuf`), and gives the rest of `panic(9)` to
+the registered `hal::prf::Printf::panic`. It stops the machine itself before that is
+registered, and at the third nested panic of a CPU, which is `panic(9)` or ddb failing: that one's
+text goes to the polled console and the firmware (PSCI) resets the machine. The kernel's part prints
 `panic: <message>` through `db_printf`, a frame-pointer stack trace (`db_stack_dump` ->
 `machine::DbMachdep::db_stack_trace_print`, addresses only; `cargo xtask symbolize --arch A` names
 them offline from the ELF symbol table) and reaches `reboot` -> `machine::Cpu::boot`, which, cold,

@@ -66,7 +66,7 @@ pub fn mtx_owner(mtx: &Mutex) -> usize {
 pub fn mutex_assert_locked(mtx: &Mutex, func: &str) {
     #[cfg(feature = "diagnostic")]
     if !mtx.owned() {
-        crate::kern::subr_prf::panic(format_args!("mutex {:p} not held in {func}", mtx));
+        kernel::assert::kpanic(format_args!("mutex {:p} not held in {func}", mtx));
     }
     #[cfg(not(feature = "diagnostic"))]
     let _ = (mtx, func);
@@ -76,7 +76,7 @@ pub fn mutex_assert_locked(mtx: &Mutex, func: &str) {
 pub fn mutex_assert_unlocked(mtx: &Mutex, func: &str) {
     #[cfg(feature = "diagnostic")]
     if mtx.owner() == mtx_curcpu() && !hal::cpu::past_caring() {
-        crate::kern::subr_prf::panic(format_args!("mutex {:p} held in {func}", mtx));
+        kernel::assert::kpanic(format_args!("mutex {:p} held in {func}", mtx));
     }
     #[cfg(not(feature = "diagnostic"))]
     let _ = (mtx, func);

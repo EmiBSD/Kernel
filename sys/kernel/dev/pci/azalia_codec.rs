@@ -99,9 +99,6 @@
 //!   with it) to free the borrow, which the C, with `w = &this->w[i]`, never pays.
 //! - `azalia_init_dacgroup` lends each pin list to `azalia_add_convgroup` out of the codec
 //!   (taken and put back) where LZ cloned it.
-//! - A name written with `snprintf` is terminated after what fit (`snprintf_name`, as
-//!   `snprintf(9)` does): the kernel's `snprintf` leaves the terminator to its caller, and a
-//!   shorter label must not keep the tail of the one it replaces.
 
 use alloc::vec::Vec;
 
@@ -114,7 +111,7 @@ use sysdefs::dev::audioio::{
     MixerCtrl, MixerDevinfo,
 };
 
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::pci::azalia::{
     AZ_CLASS_INPUT, AZ_CLASS_OUTPUT, AZ_CLASS_RECORD, AZ_QRK_DOLBY_ATMOS, AZ_QRK_GPIO_POL_0,
     AZ_QRK_GPIO_UNMUTE_0, AZ_QRK_GPIO_UNMUTE_1, AZ_QRK_GPIO_UNMUTE_2, AZ_QRK_GPIO_UNMUTE_3,
@@ -147,8 +144,8 @@ use crate::dev::pci::azalia::{
     MI_TARGET_SPDIF, MI_TARGET_SPDIF_CC, MixerItem, NidT, Volgroup, Widget,
     azalia_codec_construct_format, azalia_comresp, cop_ampcap_ctloff, cop_ampcap_numsteps,
     cop_pincap_vref, cop_vkcap_numsteps, corb_csc_index, corb_dcc_cc, corb_gagm_gain,
-    corb_unsol_tag, corb_vknob_volume, is_mi_target_inamp, mi_target_inamp, snprintf_name,
-    valid_widget_nid, widget_channels,
+    corb_unsol_tag, corb_vknob_volume, is_mi_target_inamp, mi_target_inamp, valid_widget_nid,
+    widget_channels,
 };
 use crate::dev::pci::pcidevs::{PCI_VENDOR_DELL, PCI_VENDOR_HP};
 use crate::dev::pci::pcireg::pci_vendor;
@@ -1072,7 +1069,7 @@ fn azalia_mixer_register(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno
         let ww = this.wi(pin);
         let mut m = mixer_new(ww.nid);
         let d = &mut m.devinfo;
-        snprintf_name(&mut d.label.name, format_args!("{}_sense", Str(&ww.name)));
+        snprintf(&mut d.label.name, format_args!("{}_sense", Str(&ww.name)));
         d.type_ = AUDIO_MIXER_ENUM;
         d.mixer_class = AZ_CLASS_OUTPUT;
         m.target = MI_TARGET_PINSENSE;
@@ -1107,7 +1104,7 @@ fn azalia_mixer_register(az: &dyn HdaLink, this: &mut Codec) -> Result<(), Errno
     if this.spkr_mute_method != AZ_SPKR_MUTE_NONE {
         let w = this.wi(this.speaker);
         let mut m = mixer_new(w.nid);
-        snprintf_name(
+        snprintf(
             &mut m.devinfo.label.name,
             format_args!("{}_muters", Str(&w.name)),
         );
@@ -1205,7 +1202,7 @@ fn mixer_init_widgets(
         {
             let mut m = mixer_new(i);
             let d = &mut m.devinfo;
-            snprintf_name(&mut d.label.name, format_args!("{}_source", Str(&w.name)));
+            snprintf(&mut d.label.name, format_args!("{}_source", Str(&w.name)));
             d.type_ = AUDIO_MIXER_ENUM;
             if w.mixer_class >= 0 {
                 d.mixer_class = w.mixer_class;
@@ -1240,7 +1237,7 @@ fn mixer_init_widgets(
             && w.nid != this.mic
         {
             let mut m = mixer_new(i);
-            snprintf_name(
+            snprintf(
                 &mut m.devinfo.label.name,
                 format_args!("{}_mute", Str(&w.name)),
             );
@@ -1256,7 +1253,7 @@ fn mixer_init_widgets(
             && w.nid != this.mic
         {
             let mut m = mixer_new(i);
-            snprintf_name(&mut m.devinfo.label.name, format_args!("{}", Str(&w.name)));
+            snprintf(&mut m.devinfo.label.name, format_args!("{}", Str(&w.name)));
             m.devinfo.mixer_class = out_class(w);
             m.target = MI_TARGET_OUTAMP;
             set_value_shape(&mut m.devinfo, w, cop_ampcap_numsteps(w.outamp_cap));
@@ -1271,7 +1268,7 @@ fn mixer_init_widgets(
         {
             if w.type_ == COP_AWTYPE_AUDIO_MIXER {
                 let mut m = mixer_new(i);
-                snprintf_name(
+                snprintf(
                     &mut m.devinfo.label.name,
                     format_args!("{}_source", Str(&w.name)),
                 );
@@ -1283,7 +1280,7 @@ fn mixer_init_widgets(
                 }
             } else {
                 let mut m = mixer_new(i);
-                snprintf_name(
+                snprintf(
                     &mut m.devinfo.label.name,
                     format_args!("{}_mute", Str(&w.name)),
                 );
@@ -1302,7 +1299,7 @@ fn mixer_init_widgets(
         {
             if w.type_ != COP_AWTYPE_AUDIO_SELECTOR && w.type_ != COP_AWTYPE_AUDIO_MIXER {
                 let mut m = mixer_new(i);
-                snprintf_name(&mut m.devinfo.label.name, format_args!("{}", Str(&w.name)));
+                snprintf(&mut m.devinfo.label.name, format_args!("{}", Str(&w.name)));
                 m.devinfo.mixer_class = in_class(w);
                 m.target = 0;
                 set_value_shape(&mut m.devinfo, w, cop_ampcap_numsteps(w.inamp_cap));
@@ -1316,7 +1313,7 @@ fn mixer_init_widgets(
                         continue;
                     }
                     let mut m = mixer_new(i);
-                    snprintf_name(
+                    snprintf(
                         &mut m.devinfo.label.name,
                         format_args!("{}_{}", Str(&w.name), Str(&this.wi(c).name)),
                     );
@@ -1331,7 +1328,7 @@ fn mixer_init_widgets(
         // hardcoded mixer inputs
         if w.type_ == COP_AWTYPE_AUDIO_MIXER && w.widgetcap & COP_AWCAP_INAMP == 0 {
             let mut m = mixer_new(i);
-            snprintf_name(
+            snprintf(
                 &mut m.devinfo.label.name,
                 format_args!("{}_source", Str(&w.name)),
             );
@@ -1351,7 +1348,7 @@ fn mixer_init_widgets(
         {
             let mut m = mixer_new(i);
             let d = &mut m.devinfo;
-            snprintf_name(&mut d.label.name, format_args!("{}_dir", Str(&w.name)));
+            snprintf(&mut d.label.name, format_args!("{}_dir", Str(&w.name)));
             d.type_ = AUDIO_MIXER_ENUM;
             d.mixer_class = AZ_CLASS_OUTPUT;
             m.target = MI_TARGET_PINDIR;
@@ -1402,7 +1399,7 @@ fn mixer_init_widgets(
             && w.nid != this.mic
         {
             let mut m = mixer_new(i);
-            snprintf_name(
+            snprintf(
                 &mut m.devinfo.label.name,
                 format_args!("{}_boost", Str(&w.name)),
             );
@@ -1414,7 +1411,7 @@ fn mixer_init_widgets(
 
         if w.type_ == COP_AWTYPE_PIN_COMPLEX && pincap & COP_PINCAP_EAPD != 0 {
             let mut m = mixer_new(i);
-            snprintf_name(
+            snprintf(
                 &mut m.devinfo.label.name,
                 format_args!("{}_eapd", Str(&w.name)),
             );

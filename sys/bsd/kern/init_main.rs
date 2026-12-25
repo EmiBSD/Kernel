@@ -102,7 +102,7 @@
 //!   process 0 and init.
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::dev::rnd::{arc4random, random_start};
 use crate::kern::kern_clockintr::clockqueue_init;
@@ -117,14 +117,12 @@ use crate::kern::pipe_glue::pipe_init;
 use crate::kern::proc_glue::sys_execve;
 use crate::kern::proc_glue::{BsdProcGlue, chgproccnt, proc_tables, procinit};
 use crate::kern::subr_autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
-use crate::kern::subr_prf::{Str, panic};
 use crate::kern::tty::tty_init;
 use crate::kern::uipc_domain::domaininit;
 use crate::kern::uipc_mbuf::{mbcpuinit, mbinit};
 use crate::kern::uipc_socket::soinit;
 use crate::kern::vfs_init::{set_rootvnode, vfsinit};
 use crate::kern::vfs_vops::VOP_UNLOCK;
-use crate::kprintf;
 use crate::machine::autoconf::pdevinit;
 use crate::machine::cons::consinit;
 use crate::machine::copy::copyout;
@@ -133,6 +131,8 @@ use crate::machine::param::MachineParam;
 use crate::sys::buf::buf_daemon;
 use crate::sys::namei::{namei, ndinit};
 use crate::sys::vnode::{vref, vrele};
+use kernel::assert::kpanic;
+use kernel::base::prf::{Str, printf};
 use kernel::dev::consfile::consfile_attach;
 use kernel::dev::device::Aux;
 use kernel::dev::disk::disk_init;
@@ -182,8 +182,6 @@ Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n
 /// since N7.boot9 (its `boot(9)` stores the flags of the way down), under its `bsd` path for
 /// `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::reboot::BOOTHOWTO;
-/// `db_active`: running currently inside `ddb(4)`.
-pub static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since
 /// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::sysctl::NCPUSFOUND;
@@ -225,7 +223,7 @@ pub fn main() -> ! {
     config_init(); // init autoconfiguration data structures
     consinit();
 
-    kprintf!("{}\n", COPYRIGHT);
+    printf(format_args!("{}\n", COPYRIGHT));
 
     // KUBSAN and WITNESS are kernel options this configuration does not have.
 
@@ -234,7 +232,7 @@ pub fn main() -> ! {
 
     // rw_obj_init(): the lock objects are hal's (`"rwobjpl"`, hal::sync::rwlock::SharedRwlock).
     if hal::sync::rwlock::init_shared().is_err() {
-        panic(format_args!("rw_obj_init: cannot make rwobjpl"));
+        kpanic(format_args!("rw_obj_init: cannot make rwobjpl"));
     }
     uvm_init();
     #[cfg(feature = "qemu")]
@@ -358,7 +356,7 @@ pub fn main() -> ! {
     );
     drop(p.set_vmspace(Some(vm0.clone())));
     let prev = PROCESS0.set_vmspace(Some(vm0));
-    crate::kassert!(prev.is_none()); // process 0 had none
+    kernel::kassert!(prev.is_none()); // process 0 had none
 
     hal::cpu::thread::boot_uarea(pin_static(p)); // XXX (hal's proc0 u-area, E4)
 
@@ -445,7 +443,7 @@ pub fn main() -> ! {
     // Initialize protocols.
     domaininit();
 
-    crate::kern::subr_log::initconsbuf();
+    kernel::base::log::initconsbuf();
 
     // GPROF / DDBPROF: not configured.
 
@@ -465,14 +463,14 @@ pub fn main() -> ! {
     // Create process 1 (init(8)). We do this now, as Unix has historically had init be
     // process 1, and changing this would probably upset a lot of people.
     let Ok(initproc) = kernel::proc::fork::fork1(pin_static(&PROC0), FORK_FORK, Start::Init) else {
-        panic(format_args!("fork init"));
+        kpanic(format_args!("fork init"));
     };
     if proc_tables()
         .initprocess
         .set(initproc.process.clone())
         .is_err()
     {
-        panic(format_args!("fork init: initprocess set twice"));
+        kpanic(format_args!("fork init: initprocess set twice"));
     }
 
     // Create any kernel threads whose creation was deferred because initprocess had not yet
@@ -503,12 +501,12 @@ pub fn main() -> ! {
         None => {
             // The C panics "cannot mount root" here; this kernel says so and goes on (see
             // the module's deviations): with no root, `start_init` finds no init and panics.
-            kprintf!("cannot mount root: no root file system\n");
+            printf(format_args!("cannot mount root: no root file system\n"));
             false
         }
         Some(r) => {
             if r.is_err() {
-                panic(format_args!("cannot mount root"));
+                kpanic(format_args!("cannot mount root"));
             }
             true
         }
@@ -516,13 +514,13 @@ pub fn main() -> ! {
 
     if mounted {
         let Some(rootmp) = crate::sys::mount::mountlist_first(false) else {
-            panic(format_args!("cannot mount root"));
+            kpanic(format_args!("cannot mount root"));
         };
         rootmp.set_flag(rootmp.flag() | MNT_ROOTFS);
 
         // Get the vnode for '/'. Set p->p_fd->fd_cdir to reference it.
         let Ok(root) = VFS_ROOT(rootmp) else {
-            panic(format_args!("cannot find root vnode"));
+            kpanic(format_args!("cannot find root vnode"));
         };
         set_rootvnode(Some(root));
         p.fd().set_cdir(Some(root));
@@ -545,15 +543,15 @@ pub fn main() -> ! {
 
     // Create the pageout, reaper, cleaner, update, aiodone and page zeroing kernel threads.
     if kernel::vm::pdaemon::start().is_err() {
-        panic(format_args!("fork pagedaemon"));
+        kpanic(format_args!("fork pagedaemon"));
     }
     if kernel::proc::exit::start_reaper::<BsdProcGlue>().is_err() {
-        panic(format_args!("fork reaper"));
+        kpanic(format_args!("fork reaper"));
     }
     // Create the cleaner daemon kernel thread (`cleanerproc`: the thread names itself to the
     // cache, `kernel::fs::bio::buf_daemon`).
     if kthread_create(buf_daemon, core::ptr::null_mut(), b"cleaner").is_err() {
-        panic(format_args!("fork cleaner"));
+        kpanic(format_args!("fork cleaner"));
     }
     // Create the update daemon kernel thread (`syncerproc`: the thread names itself to the
     // cache, `kernel::fs::sync::syncer_thread`).
@@ -564,7 +562,7 @@ pub fn main() -> ! {
     )
     .is_err()
     {
-        panic(format_args!("fork update"));
+        kpanic(format_args!("fork update"));
     }
     let _ = unported!("kthread_create (aiodoned, zerothread: M7)");
     #[cfg(feature = "qemu")]
@@ -673,10 +671,13 @@ pub fn check_console(p: &Proc) {
     let mut nd = ndinit(LOOKUP, FOLLOW, NiDirp::Sys(b"/dev/console"), p);
     match namei(&mut nd) {
         Err(Errno::ENOENT) => {
-            kprintf!("warning: /dev/console does not exist\n");
+            printf(format_args!("warning: /dev/console does not exist\n"));
         }
         Err(error) => {
-            kprintf!("warning: /dev/console error {}\n", error as i32);
+            printf(format_args!(
+                "warning: /dev/console error {}\n",
+                error as i32
+            ));
         }
         Ok(()) => {
             if let Some(vp) = nd.ni_vp {
@@ -751,7 +752,7 @@ pub fn start_init(p: &Proc) {
     // Descriptors 0, 1 and 2: init(8) opens /dev/console itself, which needs the vfs and
     // the tty layer (M10); until then the console stand-in is installed here.
     if let Err(e) = consfile_attach(p) {
-        kprintf!("init: console stand-in: error {}\n", e as i32);
+        printf(format_args!("init: console stand-in: error {}\n", e as i32));
     }
 
     // process 0 ignores SIGCHLD, but we can't
@@ -784,7 +785,7 @@ pub fn start_init(p: &Proc) {
         )
     });
     if mapped.is_err() {
-        panic(format_args!("init: couldn't allocate argument space"));
+        kpanic(format_args!("init: couldn't allocate argument space"));
     }
 
     for path in INITPATHS {
@@ -804,16 +805,16 @@ pub fn start_init(p: &Proc) {
             Err(Errno::ENOENT) => {}
             Err(error) => {
                 let name = &path[..path.len() - 1];
-                kprintf!("exec {}: error {}\n", Str(name), error as i32);
+                printf(format_args!("exec {}: error {}\n", Str(name), error as i32));
             }
             Ok(()) => {
                 let name = &path[..path.len() - 1];
-                kprintf!("exec {}: error 0\n", Str(name));
+                printf(format_args!("exec {}: error 0\n", Str(name)));
             }
         }
     }
 
-    kprintf!("init: not found\n");
-    panic(format_args!("no init"));
+    printf(format_args!("init: not found\n"));
+    kpanic(format_args!("no init"));
 }
 /* </CODE> */

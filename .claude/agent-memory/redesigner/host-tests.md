@@ -822,6 +822,7 @@ metadata:
 - Before a commit body says "the kernel's tests cover the ones removed from bsd", compare assertion by assertion (dump the removed test beside its twin), not test by test: N9.7's review found a drained pipe's empty scan and a helper's short-buffer case lost, and the full comparison found five more.
 - `hal::cpu::thread`'s current thread admits one thread type per test process (`check_type`): among the kernel's test glues only `SchedGlue` may use it; the other glues answer through a hook's default.
 - A test that weighs CPUs (`sched_choosecpu`) wins draws with the lowest number: write the expected choice from `cost <= other`, not `<`.
+- (N9.11a) The message buffer is the process's: a test that compares what it logged runs its closure again until the window holds only its bytes (`base::prf::tests::logged`); the console's and ddb's doubles are by thread and need no retry. All 8 `NCONS` slots are taken by `dev::cons`'s tests: borrow `recording_console()`, never register one more.
 - (N9.6) A test file installed with `VNOPS` and no vnode panics when it is closed: give a test's file its own `FileOps`.
 - (N9.6) Where a fixture already holds the kernel lock, assert `klock::depth()` before and after a call, not that the lock is free.
 - (N9.6) Which sysctl names are vslocked shows from outside: with a thread that has no memory, a vslocked name answers `EFAULT` for a buffer and an unlocked one copies.

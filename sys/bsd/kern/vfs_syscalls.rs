@@ -61,7 +61,7 @@
 //! `stat`, `pathconf`, `readlink`, `chflags`, `chmod`, `chown`, `utimes`, `truncate`),
 //! `lseek`, `fsync`, `getdents`, `umask`, `revoke` and the positioned reads and writes, and
 //! since N6.7b4 also the NFS server's `nfssvc(2)`, `sysent[155]`'s row over
-//! `kernel::fs::nfs::nfssvc`, `subr_log`'s form for `sendsyslog(2)`. Their `Native` entries
+//! `kernel::fs::nfs::nfssvc`, `kern_xxx`'s form for `sendsyslog(2)`. Their `Native` entries
 //! (`VFS_ENTRIES`, `native_nfssvc`) moved to `kernel::api::fs` (decision 52, N7).
 //!
 //! Upstream: sys/kern/vfs_syscalls.c @ 3ce1f3f79392

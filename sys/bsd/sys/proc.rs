@@ -86,10 +86,10 @@ use core::ptr;
 
 use kernel::vm::map::Vmspace;
 
-use crate::kassert;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::proc::Pcb;
 use crate::sys::user::User;
+use kernel::kassert;
 
 pub use crate::kern::proc_glue::{
     BsdPgrpG, BsdThreadG, PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash,
@@ -146,7 +146,7 @@ impl ProcExt for Proc {
     fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R {
         self.with_vmspace(|vm| match vm {
             Some(vm) => f(vm),
-            None => crate::kern::subr_prf::panic(format_args!(
+            None => kernel::assert::kpanic(format_args!(
                 "thread {} has no address space",
                 self.p_tid.get()
             )),
@@ -173,9 +173,7 @@ impl ProcExt for Proc {
 pub(crate) fn curproc_pin(p: &Proc) -> Pin<&Proc> {
     match hal::cpu::thread::current_pin_of(p) {
         Some(p) => p,
-        None => {
-            crate::kern::subr_prf::panic(format_args!("thread {} is not curproc", p.p_tid.get()))
-        }
+        None => kernel::assert::kpanic(format_args!("thread {} is not curproc", p.p_tid.get())),
     }
 }
 
