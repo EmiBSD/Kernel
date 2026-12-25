@@ -946,6 +946,8 @@ mod tests {
         }
         klock::kernel_unlock();
         assert_eq!(p.process().ps_refcnt.read(), 1, "every walk gave it back");
+        // Its own exit closes its files: `DIAGNOSTIC` asks that the running thread does.
+        G::set_curproc(Some(p));
         fdfree(p);
     }
 

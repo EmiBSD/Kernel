@@ -2674,7 +2674,8 @@ mod tests {
             "one-host tree: {small} bytes ({node} a slot, {mask} a mask slot, {pair} a pair)"
         );
         assert_eq!(small as usize, 8 * (node + pair) + 8 * (mask + pair));
-        assert_eq!(small, 1440, "the module's docs");
+        // 1,440 before N9.3: a slot with a box is 40 bytes, 56 with its allocator's address.
+        assert_eq!(small, 1312);
         drop(h);
         assert_eq!(testutil::malloc_out(M_RTABLE), before, "all given back");
         // The capacity: 8 slots (the two roots and six routes), then 16, then 32; the node
