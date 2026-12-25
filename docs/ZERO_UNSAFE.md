@@ -535,8 +535,8 @@ found the two boot defects fixed in 74eabc4d and 6e996212); `sys/uvm/` is gone f
 - **The kernel pmap's authority is a token** (the N3.1 plan's G8): `hal::vm::pmap::KernelMapper`,
   zero-sized, not `Clone`, returned once by `bootstrap`; its `kenter`, `kremove` and the kernel
   pmap's `enter` are safe, possession being the proof. N3.2 moves it once into
-  `kernel::vm::km` (`adopt_mapper`), which lends it to `bsd`'s legacy wrappers only through
-  `LegacyLend`, a handle made once and kept by `sys/machine/pmap.rs`.
+  `kernel::vm::km` (`adopt_mapper`), which lent it to `bsd`'s legacy wrappers only through
+  `LegacyLend`, a handle made once, until N9.4: nothing outside `kernel::vm` borrows it now.
 - **N3.2, `kernel::vm::km`** (5b9db7f0 .. 7aba0866): `km_alloc`/`km_free` in `kernel` over two
   bridges, `KmMaps` (the kernel map's record, until N3.5) and `KmPages` (the frames, until
   N3.3); frees go through `uvm_pmr_freepages` to the free list with its wakeups, in the C's

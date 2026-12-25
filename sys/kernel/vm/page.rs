@@ -2536,7 +2536,7 @@ mod tests {
     fn a_page_in_a_byte_view_is_not_freed() {
         let _g = setup();
         let pg = uvm_pagealloc(Owner::None, 0, 0).expect("a page");
-        let mapper = crate::vm::km::legacy_mapper(testutil::pmap_boot());
+        let mapper = crate::vm::km::mapper();
         let _view = mapper.map_direct(pg.phys_addr);
         uvm_pagefree(pg, Owner::None);
     }
@@ -2546,7 +2546,7 @@ mod tests {
     fn a_page_in_a_byte_view_stays_busy() {
         let _g = setup();
         let pg = uvm_pagealloc(Owner::None, 0, 0).expect("a page");
-        let mapper = crate::vm::km::legacy_mapper(testutil::pmap_boot());
+        let mapper = crate::vm::km::mapper();
         let view = mapper.map_direct(pg.phys_addr);
         // Other bits may change; the view's drop lets the page be unbusied.
         pg.clear_bits(PG_FAKE);

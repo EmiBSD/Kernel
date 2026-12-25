@@ -61,12 +61,8 @@
 //! - The machine's bodies are arm64's (amd64's `ci_proc_pmap` and `pcb_cr3` are N10's); the
 //!   host, which switches nothing, does nothing.
 
-#[cfg(feature = "qemu")]
-use hal::cpu::intr::IPL_NONE;
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use hal::cpu::thread::current_pin_of;
-#[cfg(feature = "qemu")]
-use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::vm::pmap::{BootstrapParams, Switcher};
 use sysdefs::base::types::{Paddr, Vaddr};
@@ -75,17 +71,10 @@ use sysdefs::base::types::{Paddr, Vaddr};
 use crate::assert::kassert;
 use crate::assert::kpanic;
 use crate::proc::{ProcGlue, Thread};
-#[cfg(feature = "qemu")]
-use crate::vm::km::LegacyLend;
 use crate::vm::map::Vmspace;
 
 /// The context switch's token, from [`pmap_bootstrap`].
 static SWITCHER: OnceStatic<Switcher> = OnceStatic::new();
-
-/// The kernel map's token as the smokes' self-test borrows it, until it takes it
-/// ([`selftest_lend`]).
-#[cfg(feature = "qemu")]
-static LEND: Mutexed<Option<LegacyLend>> = Mutexed::new(IPL_NONE, None);
 
 /// `pmap_bootstrap`: starts the machine's pmap over the kernel's page system, and gives the two
 /// tokens it makes to their owners. The machine's boot code calls it once, on the boot
@@ -93,22 +82,10 @@ static LEND: Mutexed<Option<LegacyLend>> = Mutexed::new(IPL_NONE, None);
 /// first free physical page and the first free kernel virtual address.
 pub fn pmap_bootstrap(params: &BootstrapParams) -> (Paddr, Vaddr) {
     let b = hal::vm::pmap::bootstrap(params, &crate::vm::page::PHYS_PAGES);
-    let lend = crate::vm::km::adopt_mapper(b.mapper);
-    if lend.is_err() || SWITCHER.set(b.switcher).is_err() {
+    if crate::vm::km::adopt_mapper(b.mapper).is_err() || SWITCHER.set(b.switcher).is_err() {
         kpanic(format_args!("pmap_bootstrap: the tokens were kept already"));
     }
-    #[cfg(feature = "qemu")]
-    {
-        *LEND.lock() = lend.ok();
-    }
     (b.first_avail, b.virtual_avail)
-}
-
-/// The kernel map's lend, for the self-test of the kernel pmap, which `bsd` runs until N9.13:
-/// there is one, and who takes it has it.
-#[cfg(feature = "qemu")]
-pub fn selftest_lend() -> Option<LegacyLend> {
-    LEND.lock().take()
 }
 
 /// `pmap_init`: the pmap's own pools, once the page system is up. arm64 then leaves the boot's

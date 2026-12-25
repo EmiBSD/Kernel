@@ -305,8 +305,7 @@
 //! (`super::page`: `uvm_pglistalloc`, `uvm_pglistfree`, `uvm_pagefree`, since N3.3). The kernel pmap
 //! changes only through `hal::vm::pmap::KernelMapper`, the token `pmap_bootstrap` hands out once:
 //! it is kept here ([`adopt_mapper`]), the owner of the fact it stands for (the caller owns the
-//! kernel virtual addresses it maps), and lent once, to the holder of the one [`LegacyLend`]
-//! ([`legacy_mapper`]): the smokes' self-test of the kernel pmap, and this crate's tests.
+//! kernel virtual addresses it maps), and nothing outside `kernel::vm` borrows it.
 //!
 //! No lock of its own, as the C with `__HAVE_PMAP_DIRECT`: the map's lock is the map's
 //! (`super::map::VmMap`), the free pages' inside the page system; the callers raise the interrupt level
@@ -814,13 +813,6 @@ impl KernelWindow {
     }
 }
 
-/// The one lend of the kernel map's token: [`adopt_mapper`] makes it, once, and the
-/// holder (`vm::pmap`, until the self-test takes it) shows it to [`legacy_mapper`]. Not `Clone`,
-/// not `Copy`, no public constructor: code without it cannot reach the token.
-pub struct LegacyLend {
-    _private: (),
-}
-
 /// The buffer cache's kernel virtual arena (`vfs_biomem.c`'s `buf_kva_start`, `buf_kva_end`):
 /// `kernel_map` space reserved once ([`BufArena::reserve`], `buf_mem_init`) and handed out in
 /// order as [`BufSlot`]s of `MAXPHYS` bytes until it is used up. The only maker of a slot, so
@@ -1047,11 +1039,9 @@ fn free_frames(who: &str, frames: impl Iterator<Item = Paddr>) {
 }
 
 /// Adopts the kernel map's token from the boot glue's `pmap_bootstrap` (once, on the boot
-/// CPU, before anything maps) and returns the one [`LegacyLend`] for the caller to keep; a
-/// second token is handed back, and no second lend exists.
-pub fn adopt_mapper(m: KernelMapper) -> Result<LegacyLend, KernelMapper> {
-    MAPPER.set(m)?;
-    Ok(LegacyLend { _private: () })
+/// CPU, before anything maps); a second token is handed back.
+pub fn adopt_mapper(m: KernelMapper) -> Result<(), KernelMapper> {
+    MAPPER.set(m)
 }
 
 /// The kernel map's token (also the pager's, for its window: `vm::pager::uvm_pagermapin`);
@@ -1090,13 +1080,6 @@ pub(super) fn mapper() -> VmMapper {
 /// frame for good and makes the view once per boot (`None` otherwise).
 pub(crate) fn timekeep_view(va: Vaddr) -> Option<&'static sysdefs::time::timetc::TimekeepAtomic> {
     token().timekeep_view(va)
-}
-
-/// The token, lent to the holder of the [`LegacyLend`]: the self-test that enters a page it
-/// owns at space it reserved, and reads it back both ways (`bsd`'s until N9.13); this crate's
-/// tests. Panics before [`adopt_mapper`].
-pub fn legacy_mapper(_lend: &LegacyLend) -> &'static KernelMapper {
-    token()
 }
 
 /// `uvm_km_init`'s bounds of the kernel map: the first address past its bootstrap reservation
@@ -2413,14 +2396,13 @@ mod tests {
     }
 
     #[test]
-    fn the_lend_reaches_the_token() {
+    fn the_adopted_token_maps_and_unmaps_a_page() {
         let _g = setup();
-        let lend = testutil::pmap_boot();
         let va = Vaddr::new(testutil::KM_VA_END - PAGE_SIZE);
         let pa = Paddr::new(0x4321_0000);
-        legacy_mapper(lend).kenter(va, pa, PROT_READ);
+        token().kenter(va, pa, PROT_READ);
         assert_eq!(extract(va.as_usize()), Some(pa));
-        legacy_mapper(lend).kremove(va, Vsize::new(PAGE_SIZE));
+        token().kremove(va, Vsize::new(PAGE_SIZE));
         assert_eq!(extract(va.as_usize()), None);
     }
 
