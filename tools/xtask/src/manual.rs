@@ -92,10 +92,15 @@ const PAGES: &[(&str, &str)] = &[
     (
         "kvm(3)",
         "The kernel's internal structures are not the ones the installed headers describe: \
-         reading or writing /dev/kmem fails, and there is no ksyms(4). So \
-         kvm_read(3) on the running kernel does not work, and the -M core and -N system \
-         readings of ps(1), netstat(1), vmstat(8), fstat(1) and pstat(8) do not work or \
-         misread. What these programs read through sysctl(2) is not concerned.",
+         reading or writing /dev/kmem fails, and there is no ksyms(4). So kvm_read(3) on the \
+         running kernel does not work, nor does what needs it: procmap(1), pstat(8) -v and -d, \
+         netstat(1) -P and -A -r, and the -M and -N options of ps(1), netstat(1), vmstat(8), \
+         fstat(1), pstat(8) and others. What these programs read through sysctl(2) works.",
+    ),
+    (
+        "kvm_read(3)",
+        "Reading or writing /dev/kmem fails, so kvm_read and kvm_write on the running kernel \
+         fail.",
     ),
     (
         "boot(8)",

@@ -75,6 +75,14 @@ fn package(text: &str) -> Result<String> {
             if !test_only {
                 return Err(format!("`{line}` is not under #[cfg(test)]").into());
             }
+            if out
+                .last()
+                .is_some_and(|l| l.trim_start().starts_with("///"))
+            {
+                return Err(
+                    format!("`{line}` has a doc comment, which the next item would take").into(),
+                );
+            }
         } else {
             out.push(line);
         }
@@ -178,6 +186,9 @@ mod tests {
         );
         assert_eq!(package(&file).unwrap(), want);
         assert!(package("pub mod reftest;\n").is_err());
+        let documented = "/// Helpers.\n#[cfg(test)]\nmod reftest;\npub mod next;\n";
+        let said = package(documented).unwrap_err().to_string();
+        assert!(said.contains("doc comment"), "{said}");
         assert!(package(&zones("@ <TESTS> */\n")).is_err());
     }
 
