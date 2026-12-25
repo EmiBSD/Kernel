@@ -49,7 +49,7 @@ in the row.
   nvme, rasops and softraid ports (acpi's left `bsd` with N7.11a); they are not indexed one by one yet and are added as their
   files are touched.
 
-Counts: 942 rows, 840 fixed, 86 kept, 9 open, 7 withdrawn, by the Status column. The earlier counts are in git.
+Counts: 950 rows, 848 fixed, 86 kept, 9 open, 7 withdrawn, by the Status column. The earlier counts are in git.
 
 | # | C location, function | The bug | What it causes | Userland sees the fix? | Status | Native file | Commit |
 |---|---|---|---|---|---|---|---|

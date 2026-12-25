@@ -87,7 +87,17 @@
 //! is device memory is read like any other, as in the C); a page that is not mapped is a
 //! fault recovered at the session's depth, so a bad address ends the command instead of the
 //! kernel (with no thread running nothing is armed, and the load is a plain one, as the
-//! C's). The
+//! C's). Nothing refuses a user address either: a CPU without PAN reads a mapped one, as the
+//! C's does.
+//!
+//! The debugger itself (`hal::cpu::trap::Debugger`, registered once by the same boot step) is
+//! trusted with more than that token: `ktrap` lends it the trap's frame, and the CPU resumes at
+//! EL1 from whatever pc, stack pointer, status and registers it leaves there. That is what `set
+//! $elr`, `$sp` and `$spsr` are for, as in the C (`db_ktrap`'s `*regs = ddb_regs`), and nothing
+//! here checks it: it is the operator's word again, passed on by safe code of the kernel crate
+//! (`kernel::ddb`), which its `forbid` does not carry.
+//!
+//! The
 //! other holder of `kcopy` is a `hal::user::ForeignWindow`, which the kernel map's token
 //! alone mints
 //! (`KernelMapper::foreign_window`): nothing checks the range, so a window is a write to any

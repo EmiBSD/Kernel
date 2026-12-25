@@ -35473,7 +35473,7 @@ rust = "sys/kernel/base/prf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_prf.rs", "sys/sys/tprintf.rs"]
 status = "redesigned"
-notes = "N9.11: printf(9) and log(9)'s printers, 0 unsafe: KernPrintf<G> (the implementation of hal::prf's slot, for the instance's glue until N9.8), kprintf over core::fmt with the C's destinations TOCONS, TOTTY and TOLOG, kputchar under kprintf_mutex, db_printf without a glue, Str and Bitmask (%s, %b), snprintf (log.rs's copy merged); the debugger is reached through DdbOut (set_ddb_out) until ddb is the kernel's (N9.11b); what panic(9) does after hal keeps the message is base/panic.rs. N3.3 fix-up: unported!(name) for the kernel crate (once per site, yields ENOSYS; scope-and-stubs.md). N6.7a0 (D-4): tprintf_open, tprintf and tprintf_close and tprintf.h's tpr_t (Tpr<G>)"
+notes = "N9.11: printf(9) and log(9)'s printers, 0 unsafe: KernPrintf<G> (the implementation of hal::prf's slot, for the instance's glue until N9.8), kprintf over core::fmt with the C's destinations TOCONS, TOTTY and TOLOG, kputchar under kprintf_mutex, db_printf without a glue, Str and Bitmask (%s, %b), snprintf (log.rs's copy merged); the debugger is the kernel's own, called by name (N9.11b: DdbOut and set_ddb_out are gone); what panic(9) does after hal keeps the message is base/panic.rs. N3.3 fix-up: unported!(name) for the kernel crate (once per site, yields ENOSYS; scope-and-stubs.md). N6.7a0 (D-4): tprintf_open, tprintf and tprintf_close and tprintf.h's tpr_t (Tpr<G>)"
 
 [[module.fn]]
 lz = "sys/kern/subr_prf.rs::uprintf"

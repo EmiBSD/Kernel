@@ -105,6 +105,12 @@ pub trait KernelFault: Sync {
 /// boot ([`install_debugger`]).
 pub trait Debugger: Sync {
     /// `db_ktrap(type, frame)`: whether the debugger handled the trap.
+    ///
+    /// The CPU resumes from `frame` as the debugger leaves it: the pc, the stack pointer, the
+    /// saved status (the exception level and the masks) and every register, which its operator
+    /// may have set (`set $elr`). `hal` changes in it only what a software step and a permanent
+    /// breakpoint need and checks nothing of the rest, so the one debugger registered decides what
+    /// runs next at EL1: a trust in it, not a check of this crate (`sys/hal/mem/trust.rs`).
     fn ktrap(&self, kind: i32, frame: &mut Trapframe) -> bool;
 }
 
@@ -262,7 +268,8 @@ impl DbCallToken {
     /// [`DbCallToken::call`]'s checkpoint, so a fault in it comes back as [`Faulted`] at the
     /// session's interrupt depth, as the C's `db_read_bytes` fault comes back through
     /// `db_recover`. Before the first thread (no pcb) the load is a plain one and a fault in
-    /// it is not recovered.
+    /// it is not recovered. An address is refused only by the machine: on a CPU without PAN the
+    /// word at a mapped user address is read, as in the C; with it that load faults.
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
         crate::arch::current::trap::peek_recoverable(addr)
