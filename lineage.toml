@@ -14942,7 +14942,7 @@ reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the ker
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database. N8.6c2c: struct tdb_ident (TdbIdent, abi_pod!, its layout checked), the data of the IPSEC_IN_DONE and IPSEC_OUT_DONE tags, for the kernel's IPsec"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database. N8.6c2c: struct tdb_ident (TdbIdent, abi_pod!, its layout checked), the data of the IPSEC_IN_DONE and IPSEC_OUT_DONE tags, for the kernel's IPsec"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::copy_from_sa"
@@ -14978,25 +14978,25 @@ notes = "N9.0.7: c_abi! binds it to its C header. N8.6c2a: <net/if_enc.h>'s stru
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipipstat_counters, and its sysctl names IPIPCTL_*, moved from bsd's ip_ipip.rs, which re-exports them; N8.7: bsd's copy is gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipipstat_counters, and its sysctl names IPIPCTL_*, moved from bsd's ip_ipip.rs, which re-exports them; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too; N8.7: bsd's copy is gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them; N8.6c2c: AH_FLENGTH the same way; N8.7: bsd's copy is gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them; N8.6c2c: AH_FLENGTH the same way; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_esp.h>'s struct espstat (abi_pod!, compile-time layout checks verified against the C header) and enum espstat_counters, and its sysctl names ESPCTL_*, moved from bsd's ip_esp.rs, which re-exports them; N8.7: bsd's copy is gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <netinet/ip_esp.h>'s struct espstat (abi_pod!, compile-time layout checks verified against the C header) and enum espstat_counters, and its sysctl names ESPCTL_*, moved from bsd's ip_esp.rs, which re-exports them; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/pfkeyv2.rs"
@@ -21044,7 +21044,7 @@ kind = "moved"
 rust = "sys/lib/sysdefs/netinet/ip_divert.rs"
 lz = ["sys/netinet/ip_divert.rs"]
 status = "redesigned"
-notes = "N6.6b1: netinet/ip_divert.h's userland part: DIVERTCTL_* and struct divstat (5 u_long, 40 bytes) as an abi_pod! with the C's CTASSERT, DIVS_NCOUNTERS; a layout test and a reference-backed one; bsd's ip_divert.rs keeps its copies until the switch (N6.6b1's second phase)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.6b1: netinet/ip_divert.h's userland part: DIVERTCTL_* and struct divstat (5 u_long, 40 bytes) as an abi_pod! with the C's CTASSERT, DIVS_NCOUNTERS; a layout test and a reference-backed one; bsd's ip_divert.rs keeps its copies until the switch (N6.6b1's second phase)"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_icmp.rs"

@@ -140,6 +140,10 @@
 //!   the kernel's IPsec input and output. LZ's three methods, two of them raw pointer copies
 //!   (`unsafe`), went with `bsd`'s own copy at N8.7: a tag's bytes are read and
 //!   written here with `hal::mem::pod`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build. [`SockaddrEncap`] stays its bytes; its offsets
+//!   come from [`SockaddrEncapLayout`], [`SockaddrEncapSip4`] and [`SockaddrEncapSip6`], which
+//!   are held to the header's, as are the offsets into [`SockaddrUnion`]'s bytes.
 
 use core::mem::size_of;
 
@@ -147,6 +151,24 @@ use crate::base::types::SaFamily;
 use crate::net::socket::Sockaddr;
 use crate::netinet::in_::{InAddr, SockaddrIn};
 use crate::netinet6::in6::{In6Addr, SockaddrIn6};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/mutex.h", "sys/refcnt.h", "sys/socket.h", "netinet/in.h";
+    union sockaddr_union = SockaddrUnion { bytes = "sin6" };
+    struct sockaddr_encap = SockaddrEncapLayout { sen = "Sen" };
+    struct sockaddr_encap.Sen.Sip4 = SockaddrEncapSip4 { direction = "Direction", src = "Src", dst = "Dst", proto = "Proto", sport = "Sport", dport = "Dport" };
+    struct sockaddr_encap.Sen.Sip6 = SockaddrEncapSip6 { direction = "Direction", src = "Src", dst = "Dst", proto = "Proto", sport = "Sport", dport = "Dport" };
+    unchecked struct sockaddr_encap = SockaddrEncap "kept as bytes; its offsets are those of SockaddrEncapLayout and of Sip4/Sip6, held to the header, and its size and alignment are asserted the layout's";
+    struct ipsecstat = Ipsecstat;
+    kernel enum ipsec_counters = IpsecCounters;
+    kernel enum tdb_counters = TdbCounters;
+    kernel struct tdb_ident = TdbIdent;
+kernel SENT_LEN, SENT_IP4, SENT_IP6, IPSP_IPSEC_USE, IPSP_IPSEC_ACQUIRE, IPSP_IPSEC_REQUIRE, IPSP_PERMIT, IPSP_DENY, IPSP_IPSEC_DONTACQ, IPSP_POLICY_NONE, IPSP_POLICY_STATIC, IPSP_IDENTITY_NONE, IPSP_IDENTITY_PREFIX, IPSP_IDENTITY_FQDN, IPSP_IDENTITY_USERFQDN, IPSP_IDENTITY_ASN1_DN, TDBF_UNIQUE, TDBF_TIMER, TDBF_BYTES, TDBF_ALLOCATIONS, TDBF_INVALID, TDBF_FIRSTUSE, TDBF_DELETED, TDBF_SOFT_TIMER, TDBF_SOFT_BYTES, TDBF_SOFT_ALLOCATIONS, TDBF_SOFT_FIRSTUSE, TDBF_PFS, TDBF_TUNNELING, TDBF_USEDTUNNEL, TDBF_UDPENCAP, TDBF_PFSYNC, TDBF_PFSYNC_RPL, TDBF_ESN, TDBF_PFSYNC_SNAPPED, TDBF_IFACE, TDB_REPLAYWASTE, TDB_REPLAYMAX, XF_IP4, XF_AH, XF_ESP, XF_TCPSIGNATURE, XF_IPCOMP, XFT_AUTH, XFT_CONF, XFT_COMP, IPSEC_ZEROES_SIZE, IPSEC_ENCDEBUG, IPSEC_STATS, IPSEC_EXPIRE_ACQUIRE, IPSEC_EMBRYONIC_SA_TIMEOUT, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS, IPSEC_ALLOCATIONS, IPSEC_SOFT_BYTES, IPSEC_BYTES, IPSEC_TIMEOUT, IPSEC_SOFT_TIMEOUT, IPSEC_SOFT_FIRSTUSE, IPSEC_FIRSTUSE, IPSEC_MAXID, IPSEC_ENC_AES, IPSEC_ENC_AESCTR, IPSEC_ENC_3DES, IPSEC_ENC_BLOWFISH, IPSEC_ENC_CAST128, IPSEC_AUTH_HMAC_SHA1, IPSEC_AUTH_HMAC_RIPEMD160, IPSEC_AUTH_MD5, IPSEC_AUTH_SHA2_256, IPSEC_AUTH_SHA2_384, IPSEC_AUTH_SHA2_512, IPSEC_COMP_DEFLATE, IPSP_DF_INHERIT, IPSP_DF_OFF, IPSP_DF_ON;
+rust SIZEOF_SOCKADDR_IN6, TDB_SEEN_WORDS;
+kernel const tdb_ncounters = TDB_NCOUNTERS;
+    kernel unchecked TDBF_BITS "ours names PFSYNC_SNAPPED and moves IFACE (OPENBSD_BUGS 580); a test-ref test compares the rest";
+}
 
 /// `sizeof(struct sockaddr_in6)`, the largest member of `union sockaddr_union`.
 pub const SIZEOF_SOCKADDR_IN6: usize = size_of::<SockaddrIn6>();
@@ -156,7 +178,8 @@ pub const SIZEOF_SOCKADDR_IN6: usize = size_of::<SockaddrIn6>();
 #[repr(C, align(4))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SockaddrUnion {
-    bytes: [u8; SIZEOF_SOCKADDR_IN6],
+    /// The union's bytes: those of `sin6`, its largest member.
+    pub bytes: [u8; SIZEOF_SOCKADDR_IN6],
 }
 
 // A `#[repr(C)]` byte array: no holes, so `struct tdb_ident` can be read out of a packet
@@ -168,6 +191,9 @@ crate::abi_pod!(SockaddrUnion {
 /// Byte offsets of the `sin` and `sin6` members inside the union (checked below against
 /// `offset_of!` of the structures).
 mod su_off {
+    use super::{SockaddrIn, SockaddrIn6};
+    use core::mem::offset_of;
+
     /// `sa_len`, `sin_len`, `sin6_len`.
     pub const LEN: usize = 0;
     /// `sa_family`, `sin_family`, `sin6_family`.
@@ -175,17 +201,17 @@ mod su_off {
     /// `sa_data`.
     pub const SA_DATA: usize = 2;
     /// `sin_port`, `sin6_port`.
-    pub const PORT: usize = 2;
+    pub const PORT: usize = offset_of!(SockaddrIn, sin_port);
     /// `sin_addr`.
-    pub const SIN_ADDR: usize = 4;
+    pub const SIN_ADDR: usize = offset_of!(SockaddrIn, sin_addr);
     /// `sin_zero`.
-    pub const SIN_ZERO: usize = 8;
+    pub const SIN_ZERO: usize = offset_of!(SockaddrIn, sin_zero);
     /// `sin6_flowinfo`.
-    pub const SIN6_FLOWINFO: usize = 4;
+    pub const SIN6_FLOWINFO: usize = offset_of!(SockaddrIn6, sin6_flowinfo);
     /// `sin6_addr`.
-    pub const SIN6_ADDR: usize = 8;
+    pub const SIN6_ADDR: usize = offset_of!(SockaddrIn6, sin6_addr);
     /// `sin6_scope_id`.
-    pub const SIN6_SCOPE_ID: usize = 24;
+    pub const SIN6_SCOPE_ID: usize = offset_of!(SockaddrIn6, sin6_scope_id);
 }
 
 impl SockaddrUnion {
@@ -361,24 +387,82 @@ pub struct SockaddrEncap {
     bytes: [u8; SENT_LEN],
 }
 
-/// Byte offsets inside `struct sockaddr_encap` (LP64, as the C compiler lays it out).
+/// The members of `struct sockaddr_encap`, `Sen` as its bytes: the layout the header check
+/// holds to the C's, and from which the offsets of [`SockaddrEncap`]'s bytes come.
+#[repr(C, align(4))]
+pub struct SockaddrEncapLayout {
+    /// `sen_len`.
+    pub sen_len: u8,
+    /// `sen_family`.
+    pub sen_family: u8,
+    /// `sen_type`.
+    pub sen_type: u16,
+    /// `Sen`: `Sip4` or `Sip6`.
+    pub sen: [u8; 44],
+}
+
+/// `Sen.Sip4` (`SENT_IP4`).
+#[repr(C)]
+pub struct SockaddrEncapSip4 {
+    /// `Direction`.
+    pub direction: u8,
+    /// `Src`.
+    pub src: InAddr,
+    /// `Dst`.
+    pub dst: InAddr,
+    /// `Proto`.
+    pub proto: u8,
+    /// `Sport`.
+    pub sport: u16,
+    /// `Dport`.
+    pub dport: u16,
+}
+
+/// `Sen.Sip6` (`SENT_IP6`).
+#[repr(C, align(4))]
+pub struct SockaddrEncapSip6 {
+    /// `Direction`.
+    pub direction: u8,
+    /// The C compiler's hole before `Src` (`struct in6_addr` is 4-byte aligned).
+    pub _pad0: [u8; 3],
+    /// `Src`.
+    pub src: In6Addr,
+    /// `Dst`.
+    pub dst: In6Addr,
+    /// `Proto`.
+    pub proto: u8,
+    /// `Sport`.
+    pub sport: u16,
+    /// `Dport`.
+    pub dport: u16,
+}
+
+const _: () = assert!(
+    size_of::<SockaddrEncap>() == size_of::<SockaddrEncapLayout>()
+        && align_of::<SockaddrEncap>() == align_of::<SockaddrEncapLayout>()
+);
+
+/// Byte offsets inside `struct sockaddr_encap`, those of the layouts above.
 mod sen_off {
-    pub const LEN: usize = 0;
-    pub const FAMILY: usize = 1;
-    pub const TYPE: usize = 2;
+    use super::{SockaddrEncapLayout as L, SockaddrEncapSip4 as V4, SockaddrEncapSip6 as V6};
+    use core::mem::offset_of;
+
+    pub const LEN: usize = offset_of!(L, sen_len);
+    pub const FAMILY: usize = offset_of!(L, sen_family);
+    pub const TYPE: usize = offset_of!(L, sen_type);
     /// `Sen` starts at 4 (4-byte aligned: `struct in_addr`).
-    pub const SEN: usize = 4;
-    pub const DIRECTION: usize = SEN;
-    pub const IP_SRC: usize = SEN + 4;
-    pub const IP_DST: usize = SEN + 8;
-    pub const PROTO: usize = SEN + 12;
-    pub const SPORT: usize = SEN + 14;
-    pub const DPORT: usize = SEN + 16;
-    pub const IP6_SRC: usize = SEN + 4;
-    pub const IP6_DST: usize = SEN + 20;
-    pub const IP6_PROTO: usize = SEN + 36;
-    pub const IP6_SPORT: usize = SEN + 38;
-    pub const IP6_DPORT: usize = SEN + 40;
+    pub const SEN: usize = offset_of!(L, sen);
+    pub const DIRECTION: usize = SEN + offset_of!(V4, direction);
+    pub const IP_SRC: usize = SEN + offset_of!(V4, src);
+    pub const IP_DST: usize = SEN + offset_of!(V4, dst);
+    pub const PROTO: usize = SEN + offset_of!(V4, proto);
+    pub const SPORT: usize = SEN + offset_of!(V4, sport);
+    pub const DPORT: usize = SEN + offset_of!(V4, dport);
+    pub const IP6_SRC: usize = SEN + offset_of!(V6, src);
+    pub const IP6_DST: usize = SEN + offset_of!(V6, dst);
+    pub const IP6_PROTO: usize = SEN + offset_of!(V6, proto);
+    pub const IP6_SPORT: usize = SEN + offset_of!(V6, sport);
+    pub const IP6_DPORT: usize = SEN + offset_of!(V6, dport);
 }
 
 macro_rules! sen_u8 {
@@ -1164,6 +1248,40 @@ mod tests {
         }
         assert_eq!(TDB_SEEN_WORDS, 67);
         assert_eq!(TDB_NCOUNTERS, 8);
+    }
+
+    /// `TDBF_BITS` is the header's string but for the fix of OPENBSD_BUGS 580: the flag at
+    /// `TDBF_PFSYNC_SNAPPED`'s bit has its name, and `IFACE` moves to its own.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn tdbf_bits_match_the_c_header_but_for_the_fix() {
+        let path = crate::base::reftest::openbsd_src().join("sys/netinet/ip_ipsp.h");
+        let text = std::fs::read_to_string(path).unwrap();
+        let start = text.find("#define TDBF_BITS").unwrap();
+        let mut theirs = std::vec::Vec::new();
+        for line in text[start..].lines() {
+            for literal in line.split('"').skip(1).step_by(2) {
+                let mut rest = literal.bytes().peekable();
+                while let Some(b) = rest.next() {
+                    if b != b'\\' {
+                        theirs.push(b);
+                        continue;
+                    }
+                    let mut n = 0;
+                    while let Some(d @ b'0'..=b'7') = rest.peek().copied() {
+                        n = n * 8 + (d - b'0');
+                        rest.next();
+                    }
+                    theirs.push(n);
+                }
+            }
+            if !line.ends_with('\\') {
+                break;
+            }
+        }
+        let iface = theirs.windows(6).position(|w| w == b"\x16IFACE").unwrap();
+        theirs.splice(iface..iface + 6, *b"\x16PFSYNC_SNAPPED\x17IFACE");
+        assert_eq!(theirs, TDBF_BITS);
     }
 }
 /* </TESTS> */

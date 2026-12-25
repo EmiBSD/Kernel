@@ -46,10 +46,18 @@
 //!   kernel's divert(4) (`kernel::netinet::ip_divert`) names them; [`Divstat`] is an
 //!   `abi_pod!` image (five `u_long`s, 64 bits on both machines), its size pinned by a test
 //!   and by a compile-time check. `DIVERTCTL_NAMES` (sysctl(8)'s table) is userland's.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 // Names for divert sysctl objects.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct divstat = Divstat;
+kernel const divs_ncounters = DIVS_NCOUNTERS;
+}
 
 /// Receive buffer space.
 pub const DIVERTCTL_RECVSPACE: i32 = 1;

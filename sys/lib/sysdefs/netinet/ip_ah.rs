@@ -105,6 +105,14 @@
 //! - N8.6c2c: `AH_FLENGTH` too, which `ipsec_hdrsz` and the transform read.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct ahstat = Ahstat;
+    kernel enum ahstat_counters = AhstatCounters;
+}
 
 /// `struct ahstat`: the AH statistics as `net.inet.ah.stats` returns them.
 #[repr(C)]
