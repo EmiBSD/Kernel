@@ -570,7 +570,7 @@ found the two boot defects fixed in 74eabc4d and 6e996212); `sys/uvm/` is gone f
 - **The boot fixes** (74eabc4d, 6e996212, ae33901a, 799ca7ad): the amd64 kernel window is one
   whole PML4 slot from `roundup(direct_end, NBPD_L4)`, always the C's 512 GiB (Limine's HHDM
   reaches slot 258 on QEMU's 1 TiB map); the pools made before `kmeminit` take a static
-  `struct pool` (`NSTATIC_POOLS`, 16 at the close), since the Rust allocator is `malloc(9)`.
+  `struct pool` (`NSTATIC_POOLS`, 16 at the close; gone at N9.2, a pool is in its own `static`), since the Rust allocator is `malloc(9)`.
 - **N3.3, the page system** (8f5e43c0 .. c5a55961): `hal` gained `Link`, `List` and `Tree`
   over `'static` elements (no `unsafe`, a broken precondition panics before anything changes),
   boot memory stolen by `Layout` and the `uvmexp` statistics with their symbol;
@@ -647,7 +647,7 @@ adds an operation the C's switch lacks.
 | C table | `reference/openbsd-src/sys/` | Trait | Milestone | State |
 |---|---|---|---|---|
 | `struct fileops` | `sys/file.h` | `FileOps<G>`; since N9.7 a file holds it as `&'static dyn FileOps<G>`, the four tables statics of the kernel's | N4.3 | done, `sys/kernel/file/mod.rs` |
-| `struct pool_allocator` | `sys/pool.h` | `PoolBackend`, `RawPool`; N6.0: `PageSource`, the `pa_alloc`/`pa_free`/`pa_pagesz` half a pool of the kernel's takes (`PoolBackend::create_with`) | N2 | done, `hal` |
+| `struct pool_allocator` | `sys/pool.h` | `PageSource`, the `pa_alloc`/`pa_free`/`pa_pagesz` half (N6.0); the default allocators are the kernel's `KmPages`, reached through `MemHost` (N9.2: `PoolBackend` paid, `RawPool` the static arena's and the hosts' doubles') | N2, N9.2 | done, `hal` |
 | `struct uvm_pagerops` | `uvm/uvm_pager.h` | `PageObject`, `FaultObject`; the vnode pager behind `VnodeOps` until N5 | N3 | done |
 | `struct consdev` | `dev/cons.h` | `Console` | N2 | done, `hal` |
 | `struct sysent`, `KernelApi` | `sys/systm.h` | the `Native`/`Legacy` table (`abi`'s); `abi` calls the kernel through `KernelApi` until decision 52, through `kernel::api` since (N7), the rows still `bsd`'s behind the `LegacySyscalls` bridge | N2 | done, `abi` |
@@ -1112,7 +1112,8 @@ Taken by the user on 2026-10-16, answering the question decisions 32-36 below le
     soundness rests on that registration until the bridges go (N3, N9); it is a documented
     trust boundary, not a compiler-checked one. (`sys/hal/mem/trust.rs` holds the checks;
     `sys/kern/hal_bridges.rs` the registrations, called by `stand::start_kernel` before
-    `main()`.)
+    `main()`.) N9.2 closed the pools' part: `pool(9)` is `hal`'s own, so an item's validity is
+    argued in one crate and only its pages come from outside (`PageSource`).
 
 Taken by the user on 2026-10-16, on the day's runs:
 

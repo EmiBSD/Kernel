@@ -66,7 +66,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.0.7 | the other 108 modules of `sysdefs` bound | N9.0.6 |
 | N9.0.8 | the ABI's records that only `bsd` defines, in `sysdefs` | N9.0.6 |
 | N9.0.9 | the headers shipped, with the calls this kernel lacks named | N9.0.7 |
-| N9.2 | pool(9), native in `hal` | N9.0.1, N9.0.2 |
+| N9.2 | pool(9), native in `hal` (done 2026-12-25) | N9.0.1, N9.0.2 |
 | N9.3 | malloc(9) and the global allocator, native in `hal` | N9.2 |
 | N9.4 | the old locks, lists and trees | N9.1, N9.3 |
 | N9.5 | the clock's work and each processor's data (done 2026-12-24) | N9.0.1 |

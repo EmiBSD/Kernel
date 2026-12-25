@@ -94,6 +94,8 @@ smp := if ncpu == "2" { "--smp 2" } else if ncpu == "4" { "--smp 4" } else { \
     error("EMIBSD_NCPU (ncpu) must be 2 or 4, not '" + ncpu + "'") }
 smp4 := "--smp 4"
 aps := if ncpu == "4" { "3" } else { "1" }
+# An item of the pool "percpumem": a pointer for each processor (`smoke-diag`'s `vmstat -m`).
+percpumem := if ncpu == "4" { "32" } else { "16" }
 # The boot's marks (`--expect-marks`) when no application processor reports (`smoke-bootdie-ap1`)
 # and when the first one let go stops (`-ap2`).
 ap1_marks := if ncpu == "4" { "12345678abcdabcdabcd" } else { "12345678abcd" }
@@ -667,6 +669,8 @@ smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --expect "interrupt                       total     rate" --expect "/pluart0" \
         --expect "bytes per page" --expect "Memory statistics by bucket size" \
         --expect "Memory resource pool statistics" --expect "/dev/sd1a       " \
+        --expect "phpool       112" --expect "mbufpl       256" \
+        --expect "percpumem     {{percpumem}}" --expect "plcache      128" \
         --expect "/dev/sd1a on / type ffs (local)" --expect "diag-42" --expect "rc=143" \
         --expect "ctty-42" --expect "/dev/ttyp" --expect "Script done, output file is /dev/null" \
         --expect "terminal device" --expect "  tty00 " \

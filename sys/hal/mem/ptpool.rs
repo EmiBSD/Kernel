@@ -46,8 +46,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::current::param::PAGE_SIZE;
 use crate::ds::link::Link;
-use crate::mem::pool::RawPool;
-use crate::mem::trust::check_block;
+use crate::mem::pool::RawMade;
 use crate::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 
@@ -115,7 +114,7 @@ mod sealed {
 /// good (`pool_init(&pp, sizeof(T), PAGE_SIZE, ipl, flags, wchan, NULL)`). It may be a
 /// `static` or a field of a leaked softc (the C's pools are the softc's).
 pub struct PtPool<T: PtItem> {
-    raw: OnceStatic<&'static dyn RawPool>,
+    raw: OnceStatic<RawMade>,
     /// Set by the first `init`, before its pool is made: a second, racing one cannot
     /// register a second pool.
     claimed: AtomicBool,
@@ -140,14 +139,16 @@ impl<T: PtItem> PtPool<T> {
         if self.claimed.swap(true, Ordering::AcqRel) {
             return Err(Errno::EBUSY);
         }
-        let Some(raw) =
-            crate::mem::pool::make_pool(size_of::<T>(), PAGE_SIZE, ipl, flags, wchan, None)
-        else {
+        let Some(raw) = RawMade::new(size_of::<T>(), PAGE_SIZE, ipl, flags, wchan, None) else {
             self.claimed.store(false, Ordering::Release);
             return Err(Errno::ENOMEM);
         };
         // The claim makes this the only `set`.
-        self.raw.set(raw).map_err(|_| Errno::EBUSY)
+        self.raw.set(raw).map_err(|_| Errno::EBUSY)?;
+        if let Some(raw) = self.raw.get() {
+            raw.register();
+        }
+        Ok(())
     }
 
     /// `pool_setlowat(9)`. Nothing before `init`.
@@ -159,12 +160,12 @@ impl<T: PtItem> PtPool<T> {
 
     /// `pr_nout`: the items lent so far (none is ever given back). 0 before `init`.
     pub fn nout(&self) -> u64 {
-        self.raw.get().map_or(0, |raw| raw.nout())
+        self.raw.get().map_or(0, RawMade::nout)
     }
 
     /// `pr_size`: what `vmstat -m` reports for an item. 0 before `init`.
     pub fn size(&self) -> usize {
-        self.raw.get().map_or(0, |raw| raw.size())
+        self.raw.get().map_or(0, RawMade::size)
     }
 }
 
@@ -183,7 +184,7 @@ impl PtPool<PtTable<()>> {
             assert!(size_of::<PtTable<C>>() == size_of::<PtTable<()>>());
             assert!(align_of::<PtTable<C>>() == align_of::<PtTable<()>>());
         }
-        zeroed::<PtTable<C>>(*self.raw.get()?, flags)
+        zeroed::<PtTable<C>>(self.raw.get()?, flags)
     }
 }
 
@@ -191,7 +192,7 @@ impl PtPool<PtLeaf> {
     /// `pool_get(pp, flags | PR_ZERO)` of a last-level table: zeroed in place and lent for
     /// good. `None` as for a table.
     pub fn get(&'static self, flags: i32) -> Option<&'static PtLeaf> {
-        zeroed::<PtLeaf>(*self.raw.get()?, flags)
+        zeroed::<PtLeaf>(self.raw.get()?, flags)
     }
 }
 
@@ -204,20 +205,13 @@ impl ZeroValid for PtLeaf {}
 
 /// One item of `raw`, a pool of page-aligned items at least `size_of::<U>()` bytes long,
 /// zeroed and lent for good as a `U`.
-fn zeroed<U: ZeroValid + 'static>(raw: &'static dyn RawPool, flags: i32) -> Option<&'static U> {
-    let (block, granted) = raw.get(flags)?;
-    check_block(
-        "RawPool",
-        block,
-        granted,
-        size_of::<U>(),
-        align_of::<U>().max(PAGE_SIZE),
-    );
+fn zeroed<U: ZeroValid + 'static>(raw: &'static RawMade, flags: i32) -> Option<&'static U> {
+    let block = raw.get(flags, size_of::<U>(), align_of::<U>().max(PAGE_SIZE))?;
     let item = block.cast::<U>();
-    // SAFETY: the item is the one `raw.get` of this pool granted just now: by the `RawPool`
-    // registration contract (`sys/hal/mem/trust.rs`) it is memory no one else references until
-    // it is put back, and `check_block` above has checked it is aligned for `U` (a page, which
-    // `U`'s alignment divides) and at least `size_of::<U>()` bytes long. `write_bytes` writes
+    // SAFETY: the item is the one `raw.get` of this pool gave just now: by `RawMade`'s
+    // invariant it is memory no one else references until it is put back, aligned to a page
+    // (which `U`'s alignment divides) and at least `size_of::<U>()` bytes long, as `init` made
+    // the pool and `RawMade::get` answers for. `write_bytes` writes
     // every byte of it before any reference exists, and the result is a valid `U`: `U` is one
     // of the types the private `ZeroValid` is implemented for (nothing outside this module can
     // implement it): a `PtTable<C>` or a `PtLeaf`, whose fields are arrays of `AtomicU64`s
@@ -326,8 +320,8 @@ mod tests {
         static P: PtPool<PtLeaf> = PtPool::new();
         testutil::install();
         assert_eq!(P.init(0, 0, "testdirty"), Ok(()));
-        let raw = *P.raw.get().unwrap();
-        let (block, _) = raw.get(PR_NOWAIT).unwrap();
+        let raw = P.raw.get().unwrap();
+        let block = raw.get(PR_NOWAIT, 1, 1).unwrap();
         // SAFETY: test only: the block is ours (just granted), at least a page long.
         unsafe { ptr::write_bytes(block.as_ptr(), 0xa5, PAGE_SIZE) };
         raw.put(block);

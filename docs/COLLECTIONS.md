@@ -455,13 +455,16 @@ drop). The record must be `Unpin` (`MBox`'s `DerefMut`).
 
 ## Owned memory: pools, `malloc(9)`, `km_alloc`
 
-Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c`,
-`uvm_km.c`), not re-measured here.
+Orders of the C's algorithms, which are `hal`'s own for `subr_pool.c` since N9.2
+(`poolcore.rs`, `poolcache.rs`) and wrapped for `kern_malloc.c` and `uvm_km.c`, not re-measured here.
 
 | Type / method | C | Order |
 |---|---|---|
 | `TypedPool::get_shared`, `get_homed`, `BoxPool::get`, `get_idle`, `get_linked` | `pool_get` | O(1) amortized: the per-CPU cache or the page's free list; a page grow when empty (`pool_allocator`, O(items per page) to carve it) |
 | drop of a `PoolBox`, the last `PoolArc` | `pool_put` | O(1) amortized; a page release when it empties |
+| `BoxPool::reclaim`, `cache_flush`, `destroy` (N9.2) | `pool_reclaim`, `pool_cache_destroy`, `pool_destroy` | O(pages idle for a second), each freed with no lock held; O(items the caches hold); both |
+| `pool::info`, `cache_info`, `cache_cpus`, `name` (by serial, `kern.pool.*`; N9.2) | `sysctl_dopool`'s `SIMPLEQ_FOREACH` over `pool_head` | O(pools), one hold of `pools`; the CPUs of a cache O(CPUs) |
+| `pool::gc_sweep`, `reclaim_all` (N9.2) | `pool_gc_pages`, `pool_reclaim_all` | O(pools) and what each gives back |
 | `TypedPool::set_hardlimit`, `BoxPool::set_hardlimit` (N6.6a0) | `pool_sethardlimit` | O(1): the pool's lock pair and one compare with `pr_nout` |
 | `PoolArc::from_ref`, `try_from_ref`, `clone`, `count`, `ptr_eq`, `try_last`, `get_mut`, `erase`, `leak`, `as_pin`, `as_ptr` | the refcount | O(1), one atomic |
 | `PoolBox::leak`, `as_pin`, `as_ptr`, `ptr_eq` | | O(1) |
