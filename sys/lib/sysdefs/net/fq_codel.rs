@@ -46,6 +46,14 @@
 //!   (`kernel::net::fq_codel`), whose statistics are a value of this type.
 //! - The structures are `abi_pod!`: the listed fields are proved at compile time to tile each
 //!   one. Every size and offset is checked below against the literals of the C header on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct fqcodel_pktcntr = FqcodelPktcntr;
+    struct fqcodel_stats = FqcodelStats;
+}
 
 /// `struct fqcodel_pktcntr`: compatible with `hfsc_pktcntr`.
 #[repr(C)]

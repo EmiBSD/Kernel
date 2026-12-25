@@ -63,8 +63,8 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.0.4 | the amd64 tree, ntfs and the drivers arm64 does not configure, moved to `sys/frozen/` (done 2026-12-24) | none |
 | N9.0.5 | the code that nothing on arm64 reaches (done 2026-12-24) | N9.0.4 |
 | N9.0.6 | `sysdefs` held to the C headers by a C compiler: the check, six modules bound (done 2026-12-25) | N9.0.1 |
-| N9.0.7 | the other 108 modules of `sysdefs` bound: a, the 63 outside the network (done 2026-12-25); b, the network's 45 | N9.0.6 |
-| N9.0.8 | the ABI's records that only `bsd` defines, in `sysdefs` | N9.0.6 |
+| N9.0.7 | the other 108 modules of `sysdefs` bound: a, the 63 outside the network (done 2026-12-25); b, the network's 45 (done 2026-12-25) | N9.0.6 |
+| N9.0.8 | the ABI's records that only `bsd` defines, in `sysdefs` (done 2026-12-25, by N9.0.1, N9.2, N9.5 and N9.6: no slice of its own) | N9.0.6 |
 | N9.0.9 | the headers shipped, with the calls this kernel lacks named | N9.0.7 |
 | N9.2 | pool(9), native in `hal` (done 2026-12-25) | N9.0.1, N9.0.2 |
 | N9.3 | malloc(9) and the global allocator, native in `hal` | N9.2 |

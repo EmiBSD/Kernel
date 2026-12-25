@@ -60,6 +60,12 @@
 //!   `hal::sys`, where the kernel's TCP (N6.6a) names them; `bsd`'s `tcp_fsm.rs` re-exports
 //!   them and keeps the predicates and the two tables (`tcp_outflags[]`, `tcpstates[]`),
 //!   which move with the kernel's `tcp_fsm` (N6.6a1).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+}
 
 /// `TCP_NSTATES`: the number of states.
 pub const TCP_NSTATES: usize = 11;

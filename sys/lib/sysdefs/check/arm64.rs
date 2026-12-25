@@ -6470,6 +6470,543 @@ const _: () = {
     }
 };
 
+// net/bpf.rs: net/bpf.h
+const _: () = {
+    use crate::net::bpf::*;
+
+    c_value! {
+        BPF_RELEASE = 0x30bb6;
+        BPF_ALIGNMENT = 4;
+        BPF_MAXINSNS = 512;
+        BPF_MAXBUFSIZE = 0x200000;
+        BPF_MINBUFSIZE = 32;
+        BPF_MAJOR_VERSION = 1;
+        BPF_MINOR_VERSION = 1;
+        BIOCGBLEN = 0x40044266;
+        BIOCSBLEN = 0xc0044266;
+        BIOCSETF = 0x80104267;
+        BIOCFLUSH = 0x20004268;
+        BIOCPROMISC = 0x20004269;
+        BIOCGDLT = 0x4004426a;
+        BIOCGETIF = 0x4020426b;
+        BIOCSETIF = 0x8020426c;
+        BIOCSRTIMEOUT = 0x8010426d;
+        BIOCGRTIMEOUT = 0x4010426e;
+        BIOCGSTATS = 0x4008426f;
+        BIOCIMMEDIATE = 0x80044270;
+        BIOCVERSION = 0x40044271;
+        BIOCSRSIG = 0x80044272;
+        BIOCGRSIG = 0x40044273;
+        BIOCGHDRCMPLT = 0x40044274;
+        BIOCSHDRCMPLT = 0x80044275;
+        BIOCLOCK = 0x20004276;
+        BIOCSETWF = 0x80104277;
+        BIOCGFILDROP = 0x40044278;
+        BIOCSFILDROP = 0x80044279;
+        BIOCSDLT = 0x8004427a;
+        BIOCGDLTLIST = 0xc010427b;
+        BIOCGDIRFILT = 0x4004427c;
+        BIOCSDIRFILT = 0x8004427d;
+        BIOCSWTIMEOUT = 0x8010427e;
+        BIOCGWTIMEOUT = 0x4010427e;
+        BIOCDWTIMEOUT = 0x2000427e;
+        BIOCSETFNR = 0x8010427f;
+        BPF_DIRECTION_IN = 1;
+        BPF_DIRECTION_OUT = 2;
+        BPF_FILDROP_PASS = 0;
+        BPF_FILDROP_CAPTURE = 1;
+        BPF_FILDROP_DROP = 2;
+        BPF_F_PRI_MASK = 7;
+        BPF_F_FLOWID = 8;
+        BPF_F_DIR_SHIFT = 4;
+        BPF_F_DIR_MASK = 48;
+        BPF_F_DIR_IN = 16;
+        BPF_F_DIR_OUT = 32;
+        SIZEOF_BPF_HDR = 28;
+        DLT_NULL = 0;
+        DLT_EN10MB = 1;
+        DLT_EN3MB = 2;
+        DLT_AX25 = 3;
+        DLT_PRONET = 4;
+        DLT_CHAOS = 5;
+        DLT_IEEE802 = 6;
+        DLT_ARCNET = 7;
+        DLT_SLIP = 8;
+        DLT_PPP = 9;
+        DLT_FDDI = 10;
+        DLT_ATM_RFC1483 = 11;
+        DLT_LOOP = 12;
+        DLT_ENC = 13;
+        DLT_RAW = 14;
+        DLT_SLIP_BSDOS = 15;
+        DLT_PPP_BSDOS = 16;
+        DLT_PFSYNC = 18;
+        DLT_PPP_SERIAL = 50;
+        DLT_PPP_ETHER = 51;
+        DLT_C_HDLC = 104;
+        DLT_IEEE802_11 = 105;
+        DLT_PFLOG = 117;
+        DLT_IEEE802_11_RADIO = 127;
+        DLT_USER0 = 147;
+        DLT_USER1 = 148;
+        DLT_USER2 = 149;
+        DLT_USER3 = 150;
+        DLT_USER4 = 151;
+        DLT_USER5 = 152;
+        DLT_USER6 = 153;
+        DLT_USER7 = 154;
+        DLT_USER8 = 155;
+        DLT_USER9 = 156;
+        DLT_USER10 = 157;
+        DLT_USER11 = 158;
+        DLT_USER12 = 159;
+        DLT_USER13 = 160;
+        DLT_USER14 = 161;
+        DLT_USER15 = 162;
+        DLT_USBPCAP = 249;
+        DLT_MPLS = 219;
+        DLT_OPENFLOW = 267;
+        BPF_LD = 0;
+        BPF_LDX = 1;
+        BPF_ST = 2;
+        BPF_STX = 3;
+        BPF_ALU = 4;
+        BPF_JMP = 5;
+        BPF_RET = 6;
+        BPF_MISC = 7;
+        BPF_W = 0;
+        BPF_H = 8;
+        BPF_B = 16;
+        BPF_IMM = 0;
+        BPF_ABS = 32;
+        BPF_IND = 64;
+        BPF_MEM = 96;
+        BPF_LEN = 128;
+        BPF_MSH = 160;
+        BPF_RND = 192;
+        BPF_ADD = 0;
+        BPF_SUB = 16;
+        BPF_MUL = 32;
+        BPF_DIV = 48;
+        BPF_OR = 64;
+        BPF_AND = 80;
+        BPF_LSH = 96;
+        BPF_RSH = 112;
+        BPF_NEG = 128;
+        BPF_MOD = 144;
+        BPF_XOR = 160;
+        BPF_JA = 0;
+        BPF_JEQ = 16;
+        BPF_JGT = 32;
+        BPF_JGE = 48;
+        BPF_JSET = 64;
+        BPF_K = 0;
+        BPF_X = 8;
+        BPF_A = 16;
+        BPF_TAX = 0;
+        BPF_TXA = 128;
+        BPF_MEMWORDS = 16;
+    }
+    // struct bpf_program
+    c_layout! { BpfProgram: 16, 8 {
+        bf_len: 0, 4;
+        bf_insns: 8, 8;
+    } }
+    // struct bpf_stat
+    c_layout! { BpfStat: 8, 4 {
+        bs_recv: 0, 4;
+        bs_drop: 4, 4;
+    } }
+    // struct bpf_version
+    c_layout! { BpfVersion: 4, 2 {
+        bv_major: 0, 2;
+        bv_minor: 2, 2;
+    } }
+    // struct bpf_timeval
+    c_layout! { BpfTimeval: 8, 4 {
+        tv_sec: 0, 4;
+        tv_usec: 4, 4;
+    } }
+    // struct bpf_hdr
+    c_layout! { BpfHdr: 28, 4 {
+        bh_tstamp: 0, 8;
+        bh_caplen: 8, 4;
+        bh_datalen: 12, 4;
+        bh_hdrlen: 16, 2;
+        bh_ifidx: 18, 2;
+        bh_flowid: 20, 2;
+        bh_flags: 22, 1;
+        bh_drops: 23, 1;
+        bh_csumflags: 24, 2;
+    } }
+    // struct bpf_insn
+    c_layout! { BpfInsn: 8, 4 {
+        code: 0, 2;
+        jt: 2, 1;
+        jf: 3, 1;
+        k: 4, 4;
+    } }
+    // struct bpf_dltlist
+    c_layout! { BpfDltlist: 16, 8 {
+        bfl_len: 0, 4;
+        bfl_list: 8, 8;
+    } }
+    c_field_sign! {
+        BpfProgram.bf_len: unsigned;
+        BpfStat.bs_recv: unsigned;
+        BpfStat.bs_drop: unsigned;
+        BpfVersion.bv_major: unsigned;
+        BpfVersion.bv_minor: unsigned;
+        BpfTimeval.tv_sec: unsigned;
+        BpfTimeval.tv_usec: unsigned;
+        BpfHdr.bh_caplen: unsigned;
+        BpfHdr.bh_datalen: unsigned;
+        BpfHdr.bh_hdrlen: unsigned;
+        BpfHdr.bh_ifidx: unsigned;
+        BpfHdr.bh_flowid: unsigned;
+        BpfHdr.bh_flags: unsigned;
+        BpfHdr.bh_drops: unsigned;
+        BpfHdr.bh_csumflags: unsigned;
+        BpfInsn.code: unsigned;
+        BpfInsn.jt: unsigned;
+        BpfInsn.jf: unsigned;
+        BpfInsn.k: unsigned;
+        BpfDltlist.bfl_len: unsigned;
+        BpfDltlist.bfl_list: pointer unsigned;
+    }
+};
+
+// net/ethertypes.rs: net/ethertypes.h
+const _: () = {
+    use crate::net::ethertypes::*;
+
+    c_value! {
+        ETHERTYPE_8023 = 4;
+        ETHERTYPE_PUP = 512;
+        ETHERTYPE_PUPAT = 512;
+        ETHERTYPE_SPRITE = 1280;
+        ETHERTYPE_NS = 1536;
+        ETHERTYPE_NSAT = 1537;
+        ETHERTYPE_DLOG1 = 1632;
+        ETHERTYPE_DLOG2 = 1633;
+        ETHERTYPE_IP = 2048;
+        ETHERTYPE_X75 = 2049;
+        ETHERTYPE_NBS = 2050;
+        ETHERTYPE_ECMA = 2051;
+        ETHERTYPE_CHAOS = 2052;
+        ETHERTYPE_X25 = 2053;
+        ETHERTYPE_ARP = 2054;
+        ETHERTYPE_NSCOMPAT = 2055;
+        ETHERTYPE_FRARP = 2056;
+        ETHERTYPE_UBDEBUG = 2304;
+        ETHERTYPE_IEEEPUP = 2560;
+        ETHERTYPE_IEEEPUPAT = 2561;
+        ETHERTYPE_VINES = 2989;
+        ETHERTYPE_VINESLOOP = 2990;
+        ETHERTYPE_VINESECHO = 2991;
+        ETHERTYPE_TRAIL = 4096;
+        ETHERTYPE_NTRAILER = 16;
+        ETHERTYPE_DCA = 4660;
+        ETHERTYPE_VALID = 5632;
+        ETHERTYPE_DOGFIGHT = 6537;
+        ETHERTYPE_RCL = 6549;
+        ETHERTYPE_NHRP = 8193;
+        ETHERTYPE_NBPVCD = 15360;
+        ETHERTYPE_NBPSCD = 15361;
+        ETHERTYPE_NBPCREQ = 15362;
+        ETHERTYPE_NBPCRSP = 15363;
+        ETHERTYPE_NBPCC = 15364;
+        ETHERTYPE_NBPCLREQ = 15365;
+        ETHERTYPE_NBPCLRSP = 15366;
+        ETHERTYPE_NBPDG = 15367;
+        ETHERTYPE_NBPDGB = 15368;
+        ETHERTYPE_NBPCLAIM = 15369;
+        ETHERTYPE_NBPDLTE = 15370;
+        ETHERTYPE_NBPRAS = 15371;
+        ETHERTYPE_NBPRAR = 15372;
+        ETHERTYPE_NBPRST = 15373;
+        ETHERTYPE_PCS = 16962;
+        ETHERTYPE_IMLBLDIAG = 16972;
+        ETHERTYPE_DIDDLE = 17185;
+        ETHERTYPE_IMLBL = 19522;
+        ETHERTYPE_SIMNET = 21000;
+        ETHERTYPE_DECEXPER = 24576;
+        ETHERTYPE_MOPDL = 24577;
+        ETHERTYPE_MOPRC = 24578;
+        ETHERTYPE_DECnet = 24579;
+        ETHERTYPE_DN = 24579;
+        ETHERTYPE_LAT = 24580;
+        ETHERTYPE_DECDIAG = 24581;
+        ETHERTYPE_DECCUST = 24582;
+        ETHERTYPE_SCA = 24583;
+        ETHERTYPE_AMBER = 24584;
+        ETHERTYPE_DECMUMPS = 24585;
+        ETHERTYPE_TRANSETHER = 25944;
+        ETHERTYPE_RAWFR = 25945;
+        ETHERTYPE_UBDL = 28672;
+        ETHERTYPE_UBNIU = 28673;
+        ETHERTYPE_UBDIAGLOOP = 28674;
+        ETHERTYPE_UBNMC = 28675;
+        ETHERTYPE_UBBST = 28677;
+        ETHERTYPE_OS9 = 28679;
+        ETHERTYPE_OS9NET = 28681;
+        ETHERTYPE_RACAL = 28720;
+        ETHERTYPE_PRIMENTS = 28721;
+        ETHERTYPE_CABLETRON = 28724;
+        ETHERTYPE_CRONUSVLN = 32771;
+        ETHERTYPE_CRONUS = 32772;
+        ETHERTYPE_HP = 32773;
+        ETHERTYPE_NESTAR = 32774;
+        ETHERTYPE_ATTSTANFORD = 32776;
+        ETHERTYPE_EXCELAN = 32784;
+        ETHERTYPE_SG_DIAG = 32787;
+        ETHERTYPE_SG_NETGAMES = 32788;
+        ETHERTYPE_SG_RESV = 32789;
+        ETHERTYPE_SG_BOUNCE = 32790;
+        ETHERTYPE_APOLLODOMAIN = 32793;
+        ETHERTYPE_TYMSHARE = 32814;
+        ETHERTYPE_TIGAN = 32815;
+        ETHERTYPE_REVARP = 32821;
+        ETHERTYPE_AEONIC = 32822;
+        ETHERTYPE_IPXNEW = 32823;
+        ETHERTYPE_LANBRIDGE = 32824;
+        ETHERTYPE_DSMD = 32825;
+        ETHERTYPE_ARGONAUT = 32826;
+        ETHERTYPE_VAXELN = 32827;
+        ETHERTYPE_DECDNS = 32828;
+        ETHERTYPE_ENCRYPT = 32829;
+        ETHERTYPE_DECDTS = 32830;
+        ETHERTYPE_DECLTM = 32831;
+        ETHERTYPE_DECNETBIOS = 32832;
+        ETHERTYPE_DECLAST = 32833;
+        ETHERTYPE_PLANNING = 32836;
+        ETHERTYPE_DECAM = 32840;
+        ETHERTYPE_EXPERDATA = 32841;
+        ETHERTYPE_VEXP = 32859;
+        ETHERTYPE_VPROD = 32860;
+        ETHERTYPE_ES = 32861;
+        ETHERTYPE_LITTLE = 32864;
+        ETHERTYPE_COUNTERPOINT = 32866;
+        ETHERTYPE_VEECO = 32871;
+        ETHERTYPE_GENDYN = 32872;
+        ETHERTYPE_ATT = 32873;
+        ETHERTYPE_AUTOPHON = 32874;
+        ETHERTYPE_COMDESIGN = 32876;
+        ETHERTYPE_COMPUGRAPHIC = 32877;
+        ETHERTYPE_MATRA = 32890;
+        ETHERTYPE_DDE = 32891;
+        ETHERTYPE_MERIT = 32892;
+        ETHERTYPE_VLTLMAN = 32896;
+        ETHERTYPE_ATALK = 32923;
+        ETHERTYPE_AT = 32923;
+        ETHERTYPE_APPLETALK = 32923;
+        ETHERTYPE_SPIDER = 32927;
+        ETHERTYPE_PACER = 32966;
+        ETHERTYPE_APPLITEK = 32967;
+        ETHERTYPE_SNA = 32981;
+        ETHERTYPE_VARIAN = 32989;
+        ETHERTYPE_RETIX = 33010;
+        ETHERTYPE_AARP = 33011;
+        ETHERTYPE_APOLLO = 33015;
+        ETHERTYPE_VLAN = 33024;
+        ETHERTYPE_BOFL = 33026;
+        ETHERTYPE_WELLFLEET = 33027;
+        ETHERTYPE_TALARIS = 33067;
+        ETHERTYPE_WATERLOO = 33072;
+        ETHERTYPE_HAYES = 33072;
+        ETHERTYPE_VGLAB = 33073;
+        ETHERTYPE_IPX = 33079;
+        ETHERTYPE_NOVELL = 33080;
+        ETHERTYPE_MUMPS = 33087;
+        ETHERTYPE_AMOEBA = 33093;
+        ETHERTYPE_FLIP = 33094;
+        ETHERTYPE_VURESERVED = 33095;
+        ETHERTYPE_LOGICRAFT = 33096;
+        ETHERTYPE_NCD = 33097;
+        ETHERTYPE_ALPHA = 33098;
+        ETHERTYPE_SNMP = 33100;
+        ETHERTYPE_TEC = 33103;
+        ETHERTYPE_RATIONAL = 33104;
+        ETHERTYPE_XTP = 33149;
+        ETHERTYPE_SGITW = 33150;
+        ETHERTYPE_HIPPI_FP = 33152;
+        ETHERTYPE_STP = 33153;
+        ETHERTYPE_MOTOROLA = 33165;
+        ETHERTYPE_NETBEUI = 33169;
+        ETHERTYPE_ACCTON = 33680;
+        ETHERTYPE_TALARISMC = 34091;
+        ETHERTYPE_KALPANA = 34178;
+        ETHERTYPE_SECTRA = 34523;
+        ETHERTYPE_IPV6 = 34525;
+        ETHERTYPE_DELTACON = 34526;
+        ETHERTYPE_ATOMIC = 34527;
+        ETHERTYPE_RDP = 34617;
+        ETHERTYPE_MICP = 34618;
+        ETHERTYPE_TCPCOMP = 34667;
+        ETHERTYPE_IPAS = 34668;
+        ETHERTYPE_SECUREDATA = 34669;
+        ETHERTYPE_FLOWCONTROL = 34824;
+        ETHERTYPE_SLOW = 34825;
+        ETHERTYPE_PPP = 34827;
+        ETHERTYPE_HITACHI = 34848;
+        ETHERTYPE_MPLS = 34887;
+        ETHERTYPE_MPLS_MCAST = 34888;
+        ETHERTYPE_AXIS = 34902;
+        ETHERTYPE_PPPOEDISC = 34915;
+        ETHERTYPE_PPPOE = 34916;
+        ETHERTYPE_LANPROBE = 34952;
+        ETHERTYPE_EAPOL = 34958;
+        ETHERTYPE_AOE = 34978;
+        ETHERTYPE_QINQ = 34984;
+        ETHERTYPE_LLDP = 35020;
+        ETHERTYPE_802_EX1 = 34997;
+        ETHERTYPE_802_EX2 = 34998;
+        ETHERTYPE_MACSEC = 35045;
+        ETHERTYPE_PBB = 35047;
+        ETHERTYPE_PTP = 35063;
+        ETHERTYPE_CFM = 35074;
+        ETHERTYPE_NSH = 35151;
+        ETHERTYPE_LOOPBACK = 36864;
+        ETHERTYPE_LBACK = 36864;
+        ETHERTYPE_XNSSM = 36865;
+        ETHERTYPE_TCPSM = 36866;
+        ETHERTYPE_BCLOOP = 36867;
+        ETHERTYPE_DEBNI = 43690;
+        ETHERTYPE_SONIX = 64245;
+        ETHERTYPE_VITAL = 65280;
+        ETHERTYPE_MAX = 65535;
+    }
+};
+
+// net/fq_codel.rs: net/fq_codel.h
+const _: () = {
+    use crate::net::fq_codel::*;
+
+    // struct fqcodel_pktcntr
+    c_layout! { FqcodelPktcntr: 16, 8 {
+        packets: 0, 8;
+        bytes: 8, 8;
+    } }
+    // struct fqcodel_stats
+    c_layout! { FqcodelStats: 72, 8 {
+        xmit_cnt: 0, 16;
+        drop_cnt: 16, 16;
+        qlength: 32, 4;
+        qlimit: 36, 4;
+        flows: 40, 4;
+        _unused: 44, 4;
+        target: 48, 4;
+        interval: 52, 4;
+        delaysum: 56, 8;
+        delaysumsq: 64, 8;
+    } }
+    c_field_sign! {
+        FqcodelPktcntr.packets: unsigned;
+        FqcodelPktcntr.bytes: unsigned;
+        FqcodelStats.qlength: unsigned;
+        FqcodelStats.qlimit: unsigned;
+        FqcodelStats.flows: unsigned;
+        FqcodelStats._unused: unsigned;
+        FqcodelStats.target: unsigned;
+        FqcodelStats.interval: unsigned;
+        FqcodelStats.delaysum: unsigned;
+        FqcodelStats.delaysumsq: unsigned;
+    }
+};
+
+// net/hfsc.rs: net/hfsc.h
+const _: () = {
+    use crate::net::hfsc::*;
+
+    c_value! {
+        HFSC_DEFAULTCLASS = 4096;
+        HFSC_ROOT_CLASS = 0x10000;
+        HFSC_DEFAULT_CLASSES = 64;
+        HFSC_MAX_CLASSES = 65535;
+        HFSC_REALTIMESC = 1;
+        HFSC_LINKSHARINGSC = 2;
+        HFSC_UPPERLIMITSC = 4;
+        HFSC_DEFAULTSC = 3;
+        HFSC_DEFAULT_QLIMIT = 50;
+    }
+    // struct hfsc_pktcntr
+    c_layout! { HfscPktcntr: 16, 8 {
+        packets: 0, 8;
+        bytes: 8, 8;
+    } }
+    // struct hfsc_sc
+    c_layout! { HfscSc: 24, 8 {
+        m1: 0, 8;
+        m2: 8, 8;
+        d: 16, 4;
+    } }
+    // struct hfsc_class_stats
+    c_layout! { HfscClassStats: 272, 8 {
+        xmit_cnt: 0, 16;
+        drop_cnt: 16, 16;
+        qlength: 32, 4;
+        qlimit: 36, 4;
+        period: 40, 4;
+        class_id: 44, 4;
+        class_handle: 48, 4;
+        rsc: 56, 24;
+        fsc: 80, 24;
+        usc: 104, 24;
+        total: 128, 8;
+        cumul: 136, 8;
+        d: 144, 8;
+        e: 152, 8;
+        vt: 160, 8;
+        f: 168, 8;
+        initvt: 176, 8;
+        vtoff: 184, 8;
+        cvtmax: 192, 8;
+        myf: 200, 8;
+        cfmin: 208, 8;
+        cvtmin: 216, 8;
+        myfadj: 224, 8;
+        vtadj: 232, 8;
+        cur_time: 240, 8;
+        machclk_freq: 248, 4;
+        vtperiod: 252, 4;
+        parentperiod: 256, 4;
+        nactive: 260, 4;
+        qtype: 264, 4;
+    } }
+    c_field_sign! {
+        HfscPktcntr.packets: unsigned;
+        HfscPktcntr.bytes: unsigned;
+        HfscSc.m1: unsigned;
+        HfscSc.m2: unsigned;
+        HfscSc.d: unsigned;
+        HfscClassStats.qlength: unsigned;
+        HfscClassStats.qlimit: unsigned;
+        HfscClassStats.period: unsigned;
+        HfscClassStats.class_id: unsigned;
+        HfscClassStats.class_handle: unsigned;
+        HfscClassStats.total: unsigned;
+        HfscClassStats.cumul: unsigned;
+        HfscClassStats.d: unsigned;
+        HfscClassStats.e: unsigned;
+        HfscClassStats.vt: unsigned;
+        HfscClassStats.f: unsigned;
+        HfscClassStats.initvt: unsigned;
+        HfscClassStats.vtoff: unsigned;
+        HfscClassStats.cvtmax: unsigned;
+        HfscClassStats.myf: unsigned;
+        HfscClassStats.cfmin: unsigned;
+        HfscClassStats.cvtmin: unsigned;
+        HfscClassStats.myfadj: unsigned;
+        HfscClassStats.vtadj: unsigned;
+        HfscClassStats.cur_time: unsigned;
+        HfscClassStats.machclk_freq: unsigned;
+        HfscClassStats.vtperiod: unsigned;
+        HfscClassStats.parentperiod: unsigned;
+        HfscClassStats.nactive: signed;
+        HfscClassStats.qtype: signed;
+    }
+};
+
 // net/if_.rs: net/if.h, net/if_types.h, net/if_dl.h
 const _: () = {
     use crate::net::if_::*;
@@ -7095,6 +7632,1475 @@ const _: () = {
         SockaddrDl.sdl_alen: unsigned;
         SockaddrDl.sdl_slen: unsigned;
         SockaddrDl.sdl_data: unsigned;
+    }
+};
+
+// net/if_arp.rs: net/if_arp.h
+const _: () = {
+    use crate::net::if_arp::*;
+
+    c_value! {
+        ARPHRD_ETHER = 1;
+        ARPHRD_IEEE802 = 6;
+        ARPHRD_FRELAY = 15;
+        ARPHRD_IEEE1394 = 24;
+        ARPOP_REQUEST = 1;
+        ARPOP_REPLY = 2;
+        ARPOP_REVREQUEST = 3;
+        ARPOP_REVREPLY = 4;
+        ARPOP_INVREQUEST = 8;
+        ARPOP_INVREPLY = 9;
+    }
+    // struct arphdr
+    c_layout! { Arphdr: 8, 2 {
+        ar_hrd: 0, 2;
+        ar_pro: 2, 2;
+        ar_hln: 4, 1;
+        ar_pln: 5, 1;
+        ar_op: 6, 2;
+    } }
+    c_field_sign! {
+        Arphdr.ar_hrd: unsigned;
+        Arphdr.ar_pro: unsigned;
+        Arphdr.ar_hln: unsigned;
+        Arphdr.ar_pln: unsigned;
+        Arphdr.ar_op: unsigned;
+    }
+};
+
+// net/if_enc.rs: net/if_enc.h
+const _: () = {
+    use crate::net::if_enc::*;
+
+    c_value! {
+        ENCMTU = 1536;
+        ENC_HDRLEN = 12;
+    }
+    // struct enchdr
+    c_layout! { Enchdr: 12, 4 {
+        af: 0, 4;
+        spi: 4, 4;
+        flags: 8, 4;
+    } }
+    c_field_sign! {
+        Enchdr.af: unsigned;
+        Enchdr.spi: unsigned;
+        Enchdr.flags: unsigned;
+    }
+};
+
+// net/if_media.rs: net/if_media.h
+const _: () = {
+    use crate::net::if_media::*;
+
+    c_value! {
+        IFM_ETHER = 256;
+        IFM_10_T = 3;
+        IFM_10_2 = 4;
+        IFM_10_5 = 5;
+        IFM_100_TX = 6;
+        IFM_100_FX = 7;
+        IFM_100_T4 = 8;
+        IFM_100_VG = 9;
+        IFM_100_T2 = 10;
+        IFM_1000_SX = 11;
+        IFM_10_STP = 12;
+        IFM_10_FL = 13;
+        IFM_1000_LX = 14;
+        IFM_1000_CX = 15;
+        IFM_1000_T = 16;
+        IFM_1000_TX = 16;
+        IFM_HPNA_1 = 17;
+        IFM_10G_LR = 18;
+        IFM_10G_SR = 19;
+        IFM_10G_CX4 = 20;
+        IFM_2500_SX = 21;
+        IFM_10G_T = 22;
+        IFM_10G_SFP_CU = 23;
+        IFM_10G_LRM = 24;
+        IFM_40G_CR4 = 25;
+        IFM_40G_SR4 = 26;
+        IFM_40G_LR4 = 27;
+        IFM_1000_KX = 28;
+        IFM_10G_KX4 = 29;
+        IFM_10G_KR = 30;
+        IFM_10G_CR1 = 31;
+        IFM_20G_KR2 = 32;
+        IFM_2500_KX = 33;
+        IFM_2500_T = 34;
+        IFM_5000_T = 35;
+        IFM_1000_SGMII = 36;
+        IFM_10G_SFI = 37;
+        IFM_40G_XLPPI = 38;
+        IFM_1000_CX_SGMII = 39;
+        IFM_40G_KR4 = 40;
+        IFM_10G_ER = 41;
+        IFM_100G_CR4 = 42;
+        IFM_100G_SR4 = 43;
+        IFM_100G_KR4 = 44;
+        IFM_100G_LR4 = 45;
+        IFM_56G_R4 = 46;
+        IFM_25G_CR = 47;
+        IFM_25G_KR = 48;
+        IFM_25G_SR = 49;
+        IFM_50G_CR2 = 50;
+        IFM_50G_KR2 = 51;
+        IFM_25G_LR = 52;
+        IFM_25G_ER = 53;
+        IFM_10G_AOC = 54;
+        IFM_25G_AOC = 55;
+        IFM_40G_AOC = 56;
+        IFM_100G_AOC = 57;
+        IFM_ETH_MASTER = 0x10000;
+        IFM_ETH_RXPAUSE = 0x20000;
+        IFM_ETH_TXPAUSE = 0x40000;
+        IFM_FDDI = 768;
+        IFM_FDDI_SMF = 3;
+        IFM_FDDI_MMF = 4;
+        IFM_FDDI_UTP = 5;
+        IFM_FDDI_DA = 256;
+        IFM_IEEE80211 = 1024;
+        IFM_IEEE80211_FH1 = 3;
+        IFM_IEEE80211_FH2 = 4;
+        IFM_IEEE80211_DS2 = 5;
+        IFM_IEEE80211_DS5 = 6;
+        IFM_IEEE80211_DS11 = 7;
+        IFM_IEEE80211_DS1 = 8;
+        IFM_IEEE80211_DS22 = 9;
+        IFM_IEEE80211_OFDM6 = 10;
+        IFM_IEEE80211_OFDM9 = 11;
+        IFM_IEEE80211_OFDM12 = 12;
+        IFM_IEEE80211_OFDM18 = 13;
+        IFM_IEEE80211_OFDM24 = 14;
+        IFM_IEEE80211_OFDM36 = 15;
+        IFM_IEEE80211_OFDM48 = 16;
+        IFM_IEEE80211_OFDM54 = 17;
+        IFM_IEEE80211_OFDM72 = 18;
+        IFM_IEEE80211_HT_MCS0 = 19;
+        IFM_IEEE80211_HT_MCS1 = 20;
+        IFM_IEEE80211_HT_MCS2 = 21;
+        IFM_IEEE80211_HT_MCS3 = 22;
+        IFM_IEEE80211_HT_MCS4 = 23;
+        IFM_IEEE80211_HT_MCS5 = 24;
+        IFM_IEEE80211_HT_MCS6 = 25;
+        IFM_IEEE80211_HT_MCS7 = 26;
+        IFM_IEEE80211_HT_MCS8 = 27;
+        IFM_IEEE80211_HT_MCS9 = 28;
+        IFM_IEEE80211_HT_MCS10 = 29;
+        IFM_IEEE80211_HT_MCS11 = 30;
+        IFM_IEEE80211_HT_MCS12 = 31;
+        IFM_IEEE80211_HT_MCS13 = 32;
+        IFM_IEEE80211_HT_MCS14 = 33;
+        IFM_IEEE80211_HT_MCS15 = 34;
+        IFM_IEEE80211_HT_MCS16 = 35;
+        IFM_IEEE80211_HT_MCS17 = 36;
+        IFM_IEEE80211_HT_MCS18 = 37;
+        IFM_IEEE80211_HT_MCS19 = 38;
+        IFM_IEEE80211_HT_MCS20 = 39;
+        IFM_IEEE80211_HT_MCS21 = 40;
+        IFM_IEEE80211_HT_MCS22 = 41;
+        IFM_IEEE80211_HT_MCS23 = 42;
+        IFM_IEEE80211_HT_MCS24 = 43;
+        IFM_IEEE80211_HT_MCS25 = 44;
+        IFM_IEEE80211_HT_MCS26 = 45;
+        IFM_IEEE80211_HT_MCS27 = 46;
+        IFM_IEEE80211_HT_MCS28 = 47;
+        IFM_IEEE80211_HT_MCS29 = 48;
+        IFM_IEEE80211_HT_MCS30 = 49;
+        IFM_IEEE80211_HT_MCS31 = 50;
+        IFM_IEEE80211_HT_MCS32 = 51;
+        IFM_IEEE80211_HT_MCS33 = 52;
+        IFM_IEEE80211_HT_MCS34 = 53;
+        IFM_IEEE80211_HT_MCS35 = 54;
+        IFM_IEEE80211_HT_MCS36 = 55;
+        IFM_IEEE80211_HT_MCS37 = 56;
+        IFM_IEEE80211_HT_MCS38 = 57;
+        IFM_IEEE80211_HT_MCS39 = 58;
+        IFM_IEEE80211_HT_MCS40 = 59;
+        IFM_IEEE80211_HT_MCS41 = 60;
+        IFM_IEEE80211_HT_MCS42 = 61;
+        IFM_IEEE80211_HT_MCS43 = 62;
+        IFM_IEEE80211_HT_MCS44 = 63;
+        IFM_IEEE80211_HT_MCS45 = 64;
+        IFM_IEEE80211_HT_MCS46 = 65;
+        IFM_IEEE80211_HT_MCS47 = 66;
+        IFM_IEEE80211_HT_MCS48 = 67;
+        IFM_IEEE80211_HT_MCS49 = 68;
+        IFM_IEEE80211_HT_MCS50 = 69;
+        IFM_IEEE80211_HT_MCS51 = 70;
+        IFM_IEEE80211_HT_MCS52 = 71;
+        IFM_IEEE80211_HT_MCS53 = 72;
+        IFM_IEEE80211_HT_MCS54 = 73;
+        IFM_IEEE80211_HT_MCS55 = 74;
+        IFM_IEEE80211_HT_MCS56 = 75;
+        IFM_IEEE80211_HT_MCS57 = 76;
+        IFM_IEEE80211_HT_MCS58 = 77;
+        IFM_IEEE80211_HT_MCS59 = 78;
+        IFM_IEEE80211_HT_MCS60 = 79;
+        IFM_IEEE80211_HT_MCS61 = 80;
+        IFM_IEEE80211_HT_MCS62 = 81;
+        IFM_IEEE80211_HT_MCS63 = 82;
+        IFM_IEEE80211_HT_MCS64 = 83;
+        IFM_IEEE80211_HT_MCS65 = 84;
+        IFM_IEEE80211_HT_MCS66 = 85;
+        IFM_IEEE80211_HT_MCS67 = 86;
+        IFM_IEEE80211_HT_MCS68 = 87;
+        IFM_IEEE80211_HT_MCS69 = 88;
+        IFM_IEEE80211_HT_MCS70 = 89;
+        IFM_IEEE80211_HT_MCS71 = 90;
+        IFM_IEEE80211_HT_MCS72 = 91;
+        IFM_IEEE80211_HT_MCS73 = 92;
+        IFM_IEEE80211_HT_MCS74 = 93;
+        IFM_IEEE80211_HT_MCS75 = 94;
+        IFM_IEEE80211_HT_MCS76 = 95;
+        IFM_IEEE80211_VHT_MCS0 = 96;
+        IFM_IEEE80211_VHT_MCS1 = 97;
+        IFM_IEEE80211_VHT_MCS2 = 98;
+        IFM_IEEE80211_VHT_MCS3 = 99;
+        IFM_IEEE80211_VHT_MCS4 = 100;
+        IFM_IEEE80211_VHT_MCS5 = 101;
+        IFM_IEEE80211_VHT_MCS6 = 102;
+        IFM_IEEE80211_VHT_MCS7 = 103;
+        IFM_IEEE80211_VHT_MCS8 = 104;
+        IFM_IEEE80211_VHT_MCS9 = 105;
+        IFM_IEEE80211_HE_MCS0 = 106;
+        IFM_IEEE80211_HE_MCS1 = 107;
+        IFM_IEEE80211_HE_MCS2 = 108;
+        IFM_IEEE80211_HE_MCS3 = 109;
+        IFM_IEEE80211_HE_MCS4 = 110;
+        IFM_IEEE80211_HE_MCS5 = 111;
+        IFM_IEEE80211_HE_MCS6 = 112;
+        IFM_IEEE80211_HE_MCS7 = 113;
+        IFM_IEEE80211_HE_MCS8 = 114;
+        IFM_IEEE80211_HE_MCS9 = 115;
+        IFM_IEEE80211_HE_MCS10 = 116;
+        IFM_IEEE80211_HE_MCS11 = 117;
+        IFM_IEEE80211_ADHOC = 0x10000;
+        IFM_IEEE80211_HOSTAP = 0x20000;
+        IFM_IEEE80211_IBSS = 0x40000;
+        IFM_IEEE80211_IBSSMASTER = 0x80000;
+        IFM_IEEE80211_MONITOR = 0x100000;
+        IFM_IEEE80211_11A = 0x100000000;
+        IFM_IEEE80211_11B = 0x200000000;
+        IFM_IEEE80211_11G = 0x300000000;
+        IFM_IEEE80211_FH = 0x400000000;
+        IFM_IEEE80211_11N = 0x800000000;
+        IFM_IEEE80211_11AC = 0x1000000000;
+        IFM_IEEE80211_11AX = 0x2000000000;
+        IFM_TDM = 1280;
+        IFM_TDM_T1 = 3;
+        IFM_TDM_T1_AMI = 4;
+        IFM_TDM_E1 = 5;
+        IFM_TDM_E1_G704 = 6;
+        IFM_TDM_E1_AMI = 7;
+        IFM_TDM_E1_AMI_G704 = 8;
+        IFM_TDM_T3 = 9;
+        IFM_TDM_T3_M13 = 10;
+        IFM_TDM_E3 = 11;
+        IFM_TDM_E3_G751 = 12;
+        IFM_TDM_E3_G832 = 13;
+        IFM_TDM_E1_G704_CRC4 = 14;
+        IFM_TDM_HDLC_CRC16 = 256;
+        IFM_TDM_PPP = 512;
+        IFM_TDM_FR_ANSI = 1024;
+        IFM_TDM_FR_CISCO = 2048;
+        IFM_TDM_FR_ITU = 4096;
+        IFM_TDM_MASTER = 0x100000000;
+        IFM_CARP = 1536;
+        IFM_AUTO = 0;
+        IFM_MANUAL = 1;
+        IFM_NONE = 2;
+        IFM_FDX = 0x10000000000;
+        IFM_HDX = 0x20000000000;
+        IFM_FLOW = 0x40000000000;
+        IFM_FLAG0 = 0x100000000000;
+        IFM_FLAG1 = 0x200000000000;
+        IFM_FLAG2 = 0x400000000000;
+        IFM_LOOP = 0x800000000000;
+        IFM_NMASK = 65280;
+        IFM_NSHIFT = 8;
+        IFM_TMASK = 255;
+        IFM_TSHIFT = 0;
+        IFM_IMASK = 0xff00000000000000;
+        IFM_ISHIFT = 56;
+        IFM_OMASK = 0xffff0000;
+        IFM_OSHIFT = 16;
+        IFM_MMASK = 0xff00000000;
+        IFM_MSHIFT = 32;
+        IFM_GMASK = 0xffff0000000000;
+        IFM_GSHIFT = 40;
+        IFM_ETH_FMASK = 0x40000060000;
+        IFM_NMIN = 256;
+        IFM_NMAX = 65280;
+        IFM_AVALID = 1;
+        IFM_ACTIVE = 2;
+        IFM_STATUS_VALID = 1;
+        IFM_INST_MAX = 255;
+        IFM_INST_ANY = 0xffffffffffffffff;
+    }
+    // struct ifmedia_baudrate
+    c_layout! { IfmediaBaudrate: 16, 8 {
+        ifmb_word: 0, 8;
+        ifmb_baudrate: 8, 8;
+    } }
+    c_field_sign! {
+        IfmediaBaudrate.ifmb_word: unsigned;
+        IfmediaBaudrate.ifmb_baudrate: unsigned;
+    }
+};
+
+// net/if_pflog.rs: net/if_pflog.h
+const _: () = {
+    use crate::net::if_pflog::*;
+
+    c_value! {
+        PFLOG_RULESET_NAME_SIZE = 16;
+        PFLOG_HDRLEN = 100;
+        PFLOG_REAL_HDRLEN = 100;
+        PFLOG_OLD_HDRLEN = 63;
+    }
+    // struct pfloghdr
+    c_layout! { Pfloghdr: 100, 4 {
+        length: 0, 1;
+        af: 1, 1;
+        action: 2, 1;
+        reason: 3, 1;
+        ifname: 4, 16;
+        ruleset: 20, 16;
+        rulenr: 36, 4;
+        subrulenr: 40, 4;
+        uid: 44, 4;
+        pid: 48, 4;
+        rule_uid: 52, 4;
+        rule_pid: 56, 4;
+        dir: 60, 1;
+        rewritten: 61, 1;
+        naf: 62, 1;
+        pad: 63, 1;
+        saddr: 64, 16;
+        daddr: 80, 16;
+        sport: 96, 2;
+        dport: 98, 2;
+    } }
+    c_field_sign! {
+        Pfloghdr.length: unsigned;
+        Pfloghdr.af: unsigned;
+        Pfloghdr.action: unsigned;
+        Pfloghdr.reason: unsigned;
+        Pfloghdr.ifname: unsigned;
+        Pfloghdr.ruleset: unsigned;
+        Pfloghdr.rulenr: unsigned;
+        Pfloghdr.subrulenr: unsigned;
+        Pfloghdr.uid: unsigned;
+        Pfloghdr.pid: signed;
+        Pfloghdr.rule_uid: unsigned;
+        Pfloghdr.rule_pid: signed;
+        Pfloghdr.dir: unsigned;
+        Pfloghdr.rewritten: unsigned;
+        Pfloghdr.naf: unsigned;
+        Pfloghdr.pad: unsigned;
+        Pfloghdr.sport: unsigned;
+        Pfloghdr.dport: unsigned;
+    }
+};
+
+// net/if_pflow.rs: net/if_pflow.h
+const _: () = {
+    use crate::net::if_pflow::*;
+
+    c_value! {
+        PFLOW_ID_LEN = 8;
+        PFLOW_MAXFLOWS = 30;
+        PFLOW_ENGINE_TYPE = 42;
+        PFLOW_ENGINE_ID = 42;
+        PFLOW_MAXBYTES = 0xffffffff;
+        PFLOW_TIMEOUT = 30;
+        PFLOW_TMPL_TIMEOUT = 30;
+        PFLOW_IPFIX_TMPL_SET_ID = 2;
+        PFIX_IE_octetDeltaCount = 1;
+        PFIX_IE_packetDeltaCount = 2;
+        PFIX_IE_protocolIdentifier = 4;
+        PFIX_IE_ipClassOfService = 5;
+        PFIX_IE_sourceTransportPort = 7;
+        PFIX_IE_sourceIPv4Address = 8;
+        PFIX_IE_ingressInterface = 10;
+        PFIX_IE_destinationTransportPort = 11;
+        PFIX_IE_destinationIPv4Address = 12;
+        PFIX_IE_egressInterface = 14;
+        PFIX_IE_flowEndSysUpTime = 21;
+        PFIX_IE_flowStartSysUpTime = 22;
+        PFIX_IE_sourceIPv6Address = 27;
+        PFIX_IE_destinationIPv6Address = 28;
+        PFIX_IE_flowStartMilliseconds = 152;
+        PFIX_IE_flowEndMilliseconds = 153;
+        PFIX_IE_postNATSourceIPv4Address = 225;
+        PFIX_IE_postNATDestinationIPv4Address = 226;
+        PFIX_IE_postNAPTSourceTransportPort = 227;
+        PFIX_IE_postNAPTDestinationTransportPort = 228;
+        PFLOW_SET_HDRLEN = 4;
+        PFLOW_IPFIX_TMPL_IPV4_FIELD_COUNT = 12;
+        PFLOW_IPFIX_TMPL_IPV4_ID = 256;
+        PFLOW_IPFIX_TMPL_NAT_IPV4_FIELD_COUNT = 16;
+        PFLOW_IPFIX_TMPL_NAT_IPV4_ID = 257;
+        PFLOW_IPFIX_TMPL_IPV6_FIELD_COUNT = 12;
+        PFLOW_IPFIX_TMPL_IPV6_ID = 258;
+        PFLOW_HDRLEN = 24;
+        PFLOW_IPFIX_HDRLEN = 16;
+        PFLOW_PROTO_5 = 5;
+        PFLOW_PROTO_10 = 10;
+        PFLOW_PROTO_MAX = 11;
+        PFLOW_PROTO_DEFAULT = 5;
+        PFLOW_MASK_SRCIP = 1;
+        PFLOW_MASK_DSTIP = 2;
+        PFLOW_MASK_VERSION = 4;
+    }
+    // struct pflow_flow
+    c_layout! { PflowFlow: 48, 1 {
+        src_ip: 0, 4;
+        dest_ip: 4, 4;
+        nexthop_ip: 8, 4;
+        if_index_in: 12, 2;
+        if_index_out: 14, 2;
+        flow_packets: 16, 4;
+        flow_octets: 20, 4;
+        flow_start: 24, 4;
+        flow_finish: 28, 4;
+        src_port: 32, 2;
+        dest_port: 34, 2;
+        pad1: 36, 1;
+        tcp_flags: 37, 1;
+        protocol: 38, 1;
+        tos: 39, 1;
+        src_as: 40, 2;
+        dest_as: 42, 2;
+        src_mask: 44, 1;
+        dest_mask: 45, 1;
+        pad2: 46, 2;
+    } }
+    // struct pflow_set_header
+    c_layout! { PflowSetHeader: 4, 1 {
+        set_id: 0, 2;
+        set_length: 2, 2;
+    } }
+    // struct pflow_tmpl_hdr
+    c_layout! { PflowTmplHdr: 4, 1 {
+        tmpl_id: 0, 2;
+        field_count: 2, 2;
+    } }
+    // struct pflow_tmpl_fspec
+    c_layout! { PflowTmplFspec: 4, 1 {
+        field_id: 0, 2;
+        len: 2, 2;
+    } }
+    // struct pflow_ipfix_tmpl_ipv4
+    c_layout! { PflowIpfixTmplIpv4: 52, 1 {
+        h: 0, 4;
+        src_ip: 4, 4;
+        dest_ip: 8, 4;
+        if_index_in: 12, 4;
+        if_index_out: 16, 4;
+        packets: 20, 4;
+        octets: 24, 4;
+        start: 28, 4;
+        finish: 32, 4;
+        src_port: 36, 4;
+        dest_port: 40, 4;
+        tos: 44, 4;
+        protocol: 48, 4;
+    } }
+    // struct pflow_ipfix_tmpl_nat_ipv4
+    c_layout! { PflowIpfixTmplNatIpv4: 68, 1 {
+        h: 0, 4;
+        src_ip: 4, 4;
+        dest_ip: 8, 4;
+        if_index_in: 12, 4;
+        if_index_out: 16, 4;
+        packets: 20, 4;
+        octets: 24, 4;
+        start: 28, 4;
+        finish: 32, 4;
+        post_src_ip: 36, 4;
+        post_dest_ip: 40, 4;
+        post_src_port: 44, 4;
+        post_dest_port: 48, 4;
+        src_port: 52, 4;
+        dest_port: 56, 4;
+        tos: 60, 4;
+        protocol: 64, 4;
+    } }
+    // struct pflow_ipfix_tmpl_ipv6
+    c_layout! { PflowIpfixTmplIpv6: 52, 1 {
+        h: 0, 4;
+        src_ip: 4, 4;
+        dest_ip: 8, 4;
+        if_index_in: 12, 4;
+        if_index_out: 16, 4;
+        packets: 20, 4;
+        octets: 24, 4;
+        start: 28, 4;
+        finish: 32, 4;
+        src_port: 36, 4;
+        dest_port: 40, 4;
+        tos: 44, 4;
+        protocol: 48, 4;
+    } }
+    // struct pflow_ipfix_tmpl
+    c_layout! { PflowIpfixTmpl: 176, 1 {
+        set_header: 0, 4;
+        ipv4_tmpl: 4, 52;
+        ipv4_nat_tmpl: 56, 68;
+        ipv6_tmpl: 124, 52;
+    } }
+    // struct pflow_ipfix_flow4
+    c_layout! { PflowIpfixFlow4: 54, 1 {
+        src_ip: 0, 4;
+        dest_ip: 4, 4;
+        if_index_in: 8, 4;
+        if_index_out: 12, 4;
+        flow_packets: 16, 8;
+        flow_octets: 24, 8;
+        flow_start: 32, 8;
+        flow_finish: 40, 8;
+        src_port: 48, 2;
+        dest_port: 50, 2;
+        tos: 52, 1;
+        protocol: 53, 1;
+    } }
+    // struct pflow_ipfix_nat_flow4
+    c_layout! { PflowIpfixNatFlow4: 66, 1 {
+        src_ip: 0, 4;
+        dest_ip: 4, 4;
+        if_index_in: 8, 4;
+        if_index_out: 12, 4;
+        flow_packets: 16, 8;
+        flow_octets: 24, 8;
+        flow_start: 32, 8;
+        flow_finish: 40, 8;
+        post_src_ip: 48, 4;
+        post_dest_ip: 52, 4;
+        post_src_port: 56, 2;
+        post_dest_port: 58, 2;
+        src_port: 60, 2;
+        dest_port: 62, 2;
+        tos: 64, 1;
+        protocol: 65, 1;
+    } }
+    // struct pflow_ipfix_flow6
+    c_layout! { PflowIpfixFlow6: 78, 1 {
+        src_ip: 0, 16;
+        dest_ip: 16, 16;
+        if_index_in: 32, 4;
+        if_index_out: 36, 4;
+        flow_packets: 40, 8;
+        flow_octets: 48, 8;
+        flow_start: 56, 8;
+        flow_finish: 64, 8;
+        src_port: 72, 2;
+        dest_port: 74, 2;
+        tos: 76, 1;
+        protocol: 77, 1;
+    } }
+    // struct pflow_header
+    c_layout! { PflowHeader: 24, 1 {
+        version: 0, 2;
+        count: 2, 2;
+        uptime_ms: 4, 4;
+        time_sec: 8, 4;
+        time_nanosec: 12, 4;
+        flow_sequence: 16, 4;
+        engine_type: 20, 1;
+        engine_id: 21, 1;
+        reserved1: 22, 1;
+        reserved2: 23, 1;
+    } }
+    // struct pflow_v10_header
+    c_layout! { PflowV10Header: 16, 1 {
+        version: 0, 2;
+        length: 2, 2;
+        time_sec: 4, 4;
+        flow_sequence: 8, 4;
+        observation_dom: 12, 4;
+    } }
+    // struct pflowstats
+    c_layout! { Pflowstats: 32, 8 {
+        pflow_flows: 0, 8;
+        pflow_packets: 8, 8;
+        pflow_onomem: 16, 8;
+        pflow_oerrors: 24, 8;
+    } }
+    // struct pflowreq
+    c_layout! { Pflowreq: 520, 8 {
+        flowsrc: 0, 256;
+        flowdst: 256, 256;
+        addrmask: 512, 2;
+        version: 514, 1;
+    } }
+    c_field_sign! {
+        PflowFlow.src_ip: unsigned;
+        PflowFlow.dest_ip: unsigned;
+        PflowFlow.nexthop_ip: unsigned;
+        PflowFlow.if_index_in: unsigned;
+        PflowFlow.if_index_out: unsigned;
+        PflowFlow.flow_packets: unsigned;
+        PflowFlow.flow_octets: unsigned;
+        PflowFlow.flow_start: unsigned;
+        PflowFlow.flow_finish: unsigned;
+        PflowFlow.src_port: unsigned;
+        PflowFlow.dest_port: unsigned;
+        PflowFlow.pad1: unsigned;
+        PflowFlow.tcp_flags: unsigned;
+        PflowFlow.protocol: unsigned;
+        PflowFlow.tos: unsigned;
+        PflowFlow.src_as: unsigned;
+        PflowFlow.dest_as: unsigned;
+        PflowFlow.src_mask: unsigned;
+        PflowFlow.dest_mask: unsigned;
+        PflowFlow.pad2: unsigned;
+        PflowSetHeader.set_id: unsigned;
+        PflowSetHeader.set_length: unsigned;
+        PflowTmplHdr.tmpl_id: unsigned;
+        PflowTmplHdr.field_count: unsigned;
+        PflowTmplFspec.field_id: unsigned;
+        PflowTmplFspec.len: unsigned;
+        PflowIpfixFlow4.src_ip: unsigned;
+        PflowIpfixFlow4.dest_ip: unsigned;
+        PflowIpfixFlow4.if_index_in: unsigned;
+        PflowIpfixFlow4.if_index_out: unsigned;
+        PflowIpfixFlow4.flow_packets: unsigned;
+        PflowIpfixFlow4.flow_octets: unsigned;
+        PflowIpfixFlow4.flow_start: signed;
+        PflowIpfixFlow4.flow_finish: signed;
+        PflowIpfixFlow4.src_port: unsigned;
+        PflowIpfixFlow4.dest_port: unsigned;
+        PflowIpfixFlow4.tos: unsigned;
+        PflowIpfixFlow4.protocol: unsigned;
+        PflowIpfixNatFlow4.src_ip: unsigned;
+        PflowIpfixNatFlow4.dest_ip: unsigned;
+        PflowIpfixNatFlow4.if_index_in: unsigned;
+        PflowIpfixNatFlow4.if_index_out: unsigned;
+        PflowIpfixNatFlow4.flow_packets: unsigned;
+        PflowIpfixNatFlow4.flow_octets: unsigned;
+        PflowIpfixNatFlow4.flow_start: signed;
+        PflowIpfixNatFlow4.flow_finish: signed;
+        PflowIpfixNatFlow4.post_src_ip: unsigned;
+        PflowIpfixNatFlow4.post_dest_ip: unsigned;
+        PflowIpfixNatFlow4.post_src_port: unsigned;
+        PflowIpfixNatFlow4.post_dest_port: unsigned;
+        PflowIpfixNatFlow4.src_port: unsigned;
+        PflowIpfixNatFlow4.dest_port: unsigned;
+        PflowIpfixNatFlow4.tos: unsigned;
+        PflowIpfixNatFlow4.protocol: unsigned;
+        PflowIpfixFlow6.if_index_in: unsigned;
+        PflowIpfixFlow6.if_index_out: unsigned;
+        PflowIpfixFlow6.flow_packets: unsigned;
+        PflowIpfixFlow6.flow_octets: unsigned;
+        PflowIpfixFlow6.flow_start: signed;
+        PflowIpfixFlow6.flow_finish: signed;
+        PflowIpfixFlow6.src_port: unsigned;
+        PflowIpfixFlow6.dest_port: unsigned;
+        PflowIpfixFlow6.tos: unsigned;
+        PflowIpfixFlow6.protocol: unsigned;
+        PflowHeader.version: unsigned;
+        PflowHeader.count: unsigned;
+        PflowHeader.uptime_ms: unsigned;
+        PflowHeader.time_sec: unsigned;
+        PflowHeader.time_nanosec: unsigned;
+        PflowHeader.flow_sequence: unsigned;
+        PflowHeader.engine_type: unsigned;
+        PflowHeader.engine_id: unsigned;
+        PflowHeader.reserved1: unsigned;
+        PflowHeader.reserved2: unsigned;
+        PflowV10Header.version: unsigned;
+        PflowV10Header.length: unsigned;
+        PflowV10Header.time_sec: unsigned;
+        PflowV10Header.flow_sequence: unsigned;
+        PflowV10Header.observation_dom: unsigned;
+        Pflowstats.pflow_flows: unsigned;
+        Pflowstats.pflow_packets: unsigned;
+        Pflowstats.pflow_onomem: unsigned;
+        Pflowstats.pflow_oerrors: unsigned;
+        Pflowreq.addrmask: unsigned;
+        Pflowreq.version: unsigned;
+    }
+};
+
+// net/if_pfsync.rs: net/if_pfsync.h
+const _: () = {
+    use crate::net::if_pfsync::*;
+
+    c_value! {
+        PFSYNC_VERSION = 6;
+        PFSYNC_DFLTTL = 255;
+        PFSYNC_ACT_CLR = 0;
+        PFSYNC_ACT_OINS = 1;
+        PFSYNC_ACT_INS_ACK = 2;
+        PFSYNC_ACT_OUPD = 3;
+        PFSYNC_ACT_UPD_C = 4;
+        PFSYNC_ACT_UPD_REQ = 5;
+        PFSYNC_ACT_DEL = 6;
+        PFSYNC_ACT_DEL_C = 7;
+        PFSYNC_ACT_INS_F = 8;
+        PFSYNC_ACT_DEL_F = 9;
+        PFSYNC_ACT_BUS = 10;
+        PFSYNC_ACT_OTDB = 11;
+        PFSYNC_ACT_EOF = 12;
+        PFSYNC_ACT_INS = 13;
+        PFSYNC_ACT_UPD = 14;
+        PFSYNC_ACT_TDB = 15;
+        PFSYNC_ACT_MAX = 16;
+        PFSYNC_BUS_START = 1;
+        PFSYNC_BUS_END = 2;
+        PFSYNC_HDRLEN = 20;
+        PFSYNCCTL_STATS = 1;
+        PFSYNCCTL_MAXID = 2;
+    }
+    // struct pfsync_header
+    c_layout! { PfsyncHeader: 20, 1 {
+        version: 0, 1;
+        _pad: 1, 1;
+        len: 2, 2;
+        spare: 4, 16;
+    } }
+    // struct pfsync_subheader
+    c_layout! { PfsyncSubheader: 4, 1 {
+        action: 0, 1;
+        len: 1, 1;
+        count: 2, 2;
+    } }
+    // struct pfsync_clr
+    c_layout! { PfsyncClr: 20, 1 {
+        ifname: 0, 16;
+        creatorid: 16, 4;
+    } }
+    // struct pfsync_ins_ack
+    c_layout! { PfsyncInsAck: 12, 1 {
+        id: 0, 8;
+        creatorid: 8, 4;
+    } }
+    // struct pfsync_upd_c
+    c_layout! { PfsyncUpdC: 84, 1 {
+        id: 0, 8;
+        src: 8, 32;
+        dst: 40, 32;
+        creatorid: 72, 4;
+        expire: 76, 4;
+        timeout: 80, 1;
+        state_flags: 81, 1;
+        _pad: 82, 2;
+    } }
+    // struct pfsync_upd_req
+    c_layout! { PfsyncUpdReq: 12, 4 {
+        id: 0, 8;
+        creatorid: 8, 4;
+    } }
+    // struct pfsync_del_c
+    c_layout! { PfsyncDelC: 12, 1 {
+        id: 0, 8;
+        creatorid: 8, 4;
+    } }
+    // struct pfsync_bus
+    c_layout! { PfsyncBus: 12, 1 {
+        creatorid: 0, 4;
+        endtime: 4, 4;
+        status: 8, 1;
+        _pad: 9, 3;
+    } }
+    // struct pfsync_tdb
+    c_layout! { PfsyncTdb: 52, 1 {
+        spi: 0, 4;
+        dst: 4, 28;
+        rpl: 32, 8;
+        cur_bytes: 40, 8;
+        sproto: 48, 1;
+        updates: 49, 1;
+        rdomain: 50, 2;
+    } }
+    // struct pfsyncstats
+    c_layout! { Pfsyncstats: 128, 8 {
+        pfsyncs_ipackets: 0, 8;
+        pfsyncs_ipackets6: 8, 8;
+        pfsyncs_badif: 16, 8;
+        pfsyncs_badttl: 24, 8;
+        pfsyncs_hdrops: 32, 8;
+        pfsyncs_badver: 40, 8;
+        pfsyncs_badact: 48, 8;
+        pfsyncs_badlen: 56, 8;
+        pfsyncs_badauth: 64, 8;
+        pfsyncs_stale: 72, 8;
+        pfsyncs_badval: 80, 8;
+        pfsyncs_badstate: 88, 8;
+        pfsyncs_opackets: 96, 8;
+        pfsyncs_opackets6: 104, 8;
+        pfsyncs_onomem: 112, 8;
+        pfsyncs_oerrors: 120, 8;
+    } }
+    // struct pfsyncreq
+    c_layout! { Pfsyncreq: 28, 4 {
+        pfsyncr_syncdev: 0, 16;
+        pfsyncr_syncpeer: 16, 4;
+        pfsyncr_maxupdates: 20, 4;
+        pfsyncr_defer: 24, 4;
+    } }
+    c_field_sign! {
+        PfsyncHeader.version: unsigned;
+        PfsyncHeader._pad: unsigned;
+        PfsyncHeader.len: unsigned;
+        PfsyncHeader.spare: unsigned;
+        PfsyncSubheader.action: unsigned;
+        PfsyncSubheader.len: unsigned;
+        PfsyncSubheader.count: unsigned;
+        PfsyncClr.ifname: unsigned;
+        PfsyncClr.creatorid: unsigned;
+        PfsyncInsAck.id: unsigned;
+        PfsyncInsAck.creatorid: unsigned;
+        PfsyncUpdC.id: unsigned;
+        PfsyncUpdC.creatorid: unsigned;
+        PfsyncUpdC.expire: unsigned;
+        PfsyncUpdC.timeout: unsigned;
+        PfsyncUpdC.state_flags: unsigned;
+        PfsyncUpdC._pad: unsigned;
+        PfsyncUpdReq.id: unsigned;
+        PfsyncUpdReq.creatorid: unsigned;
+        PfsyncDelC.id: unsigned;
+        PfsyncDelC.creatorid: unsigned;
+        PfsyncBus.creatorid: unsigned;
+        PfsyncBus.endtime: unsigned;
+        PfsyncBus.status: unsigned;
+        PfsyncBus._pad: unsigned;
+        PfsyncTdb.spi: unsigned;
+        PfsyncTdb.rpl: unsigned;
+        PfsyncTdb.cur_bytes: unsigned;
+        PfsyncTdb.sproto: unsigned;
+        PfsyncTdb.updates: unsigned;
+        PfsyncTdb.rdomain: unsigned;
+        Pfsyncstats.pfsyncs_ipackets: unsigned;
+        Pfsyncstats.pfsyncs_ipackets6: unsigned;
+        Pfsyncstats.pfsyncs_badif: unsigned;
+        Pfsyncstats.pfsyncs_badttl: unsigned;
+        Pfsyncstats.pfsyncs_hdrops: unsigned;
+        Pfsyncstats.pfsyncs_badver: unsigned;
+        Pfsyncstats.pfsyncs_badact: unsigned;
+        Pfsyncstats.pfsyncs_badlen: unsigned;
+        Pfsyncstats.pfsyncs_badauth: unsigned;
+        Pfsyncstats.pfsyncs_stale: unsigned;
+        Pfsyncstats.pfsyncs_badval: unsigned;
+        Pfsyncstats.pfsyncs_badstate: unsigned;
+        Pfsyncstats.pfsyncs_opackets: unsigned;
+        Pfsyncstats.pfsyncs_opackets6: unsigned;
+        Pfsyncstats.pfsyncs_onomem: unsigned;
+        Pfsyncstats.pfsyncs_oerrors: unsigned;
+        Pfsyncreq.pfsyncr_syncdev: unsigned;
+        Pfsyncreq.pfsyncr_maxupdates: signed;
+        Pfsyncreq.pfsyncr_defer: signed;
+    }
+};
+
+// net/if_vlan_var.rs: net/if_vlan_var.h
+const _: () = {
+    use crate::net::if_vlan_var::*;
+
+    c_value! {
+        VLANCTL_PROTO = 1;
+        VLANCTL_MAX = 2;
+    }
+    // struct vlanreq
+    c_layout! { Vlanreq: 18, 2 {
+        vlr_parent: 0, 16;
+        vlr_tag: 16, 2;
+    } }
+    c_field_sign! {
+        Vlanreq.vlr_parent: unsigned;
+        Vlanreq.vlr_tag: unsigned;
+    }
+};
+
+// net/if_wg.rs: net/if_wg.h
+const _: () = {
+    use crate::net::if_wg::*;
+
+    c_value! {
+        WG_KEY_LEN = 32;
+        SIOCSWG = 0xc02069d2;
+        SIOCGWG = 0xc02069d3;
+        WG_PEER_HAS_PUBLIC = 1;
+        WG_PEER_HAS_PSK = 2;
+        WG_PEER_HAS_PKA = 4;
+        WG_PEER_HAS_ENDPOINT = 8;
+        WG_PEER_REPLACE_AIPS = 16;
+        WG_PEER_REMOVE = 32;
+        WG_PEER_UPDATE = 64;
+        WG_PEER_SET_DESCRIPTION = 128;
+        WG_INTERFACE_HAS_PUBLIC = 1;
+        WG_INTERFACE_HAS_PRIVATE = 2;
+        WG_INTERFACE_HAS_PORT = 4;
+        WG_INTERFACE_HAS_RTABLE = 8;
+        WG_INTERFACE_REPLACE_PEERS = 16;
+    }
+    // union wg_aip_addr
+    c_layout! { WgAipAddr: 16, 4 {
+        addr_bytes: 0, 16;
+    } }
+    // struct wg_aip_io
+    c_layout! { WgAipIo: 24, 4 {
+        a_af: 0, 1;
+        a_cidr: 4, 4;
+        a_addr: 8, 16;
+    } }
+    // union wg_peer_endpoint
+    c_layout! { WgPeerEndpoint: 28, 4 {
+        sa_bytes: 0, 28;
+    } }
+    // struct wg_peer_io
+    c_layout! { WgPeerIo: 208, 8 {
+        p_flags: 0, 4;
+        p_protocol_version: 4, 4;
+        p_public: 8, 32;
+        p_psk: 40, 32;
+        p_pka: 72, 2;
+        p_endpoint: 76, 28;
+        p_txbytes: 104, 8;
+        p_rxbytes: 112, 8;
+        p_last_handshake: 120, 16;
+        p_description: 136, 64;
+        p_aips_count: 200, 8;
+        p_aips: 208, 0;
+    } }
+    // struct wg_interface_io
+    c_layout! { WgInterfaceIo: 80, 8 {
+        i_flags: 0, 1;
+        i_port: 2, 2;
+        i_rtable: 4, 4;
+        i_public: 8, 32;
+        i_private: 40, 32;
+        i_peers_count: 72, 8;
+        i_peers: 80, 0;
+    } }
+    // struct wg_data_io
+    c_layout! { WgDataIo: 32, 8 {
+        wgd_name: 0, 16;
+        wgd_size: 16, 8;
+        wgd_interface: 24, 8;
+    } }
+    c_field_sign! {
+        WgAipIo.a_af: unsigned;
+        WgAipIo.a_cidr: signed;
+        WgPeerIo.p_flags: signed;
+        WgPeerIo.p_protocol_version: signed;
+        WgPeerIo.p_public: unsigned;
+        WgPeerIo.p_psk: unsigned;
+        WgPeerIo.p_pka: unsigned;
+        WgPeerIo.p_txbytes: unsigned;
+        WgPeerIo.p_rxbytes: unsigned;
+        WgPeerIo.p_description: unsigned;
+        WgPeerIo.p_aips_count: unsigned;
+        WgInterfaceIo.i_flags: unsigned;
+        WgInterfaceIo.i_port: unsigned;
+        WgInterfaceIo.i_rtable: signed;
+        WgInterfaceIo.i_public: unsigned;
+        WgInterfaceIo.i_private: unsigned;
+        WgInterfaceIo.i_peers_count: unsigned;
+        WgDataIo.wgd_name: unsigned;
+        WgDataIo.wgd_size: unsigned;
+    }
+    c_element! {
+        WgPeerIo.p_aips = 24;
+        WgInterfaceIo.i_peers = 208;
+    }
+};
+
+// net/mbuf.rs: sys/mbuf.h
+const _: () = {
+    use crate::net::mbuf::*;
+
+    c_value! {
+        MT_FREE = 0;
+        MT_DATA = 1;
+        MT_HEADER = 2;
+        MT_SONAME = 3;
+        MT_SOOPTS = 4;
+        MT_FTABLE = 5;
+        MT_CONTROL = 6;
+        MT_OOBDATA = 7;
+        MT_NTYPES = 8;
+    }
+    // struct mbstat
+    c_layout! { Mbstat: 136, 8 {
+        m_drops: 0, 8;
+        m_wait: 8, 8;
+        m_drain: 16, 8;
+        m_mtypes: 24, 64;
+        m_defrag_alloc: 88, 8;
+        m_prepend_alloc: 96, 8;
+        m_pullup_alloc: 104, 8;
+        m_pullup_copy: 112, 8;
+        m_pulldown_alloc: 120, 8;
+        m_pulldown_copy: 128, 8;
+    } }
+    c_field_sign! {
+        Mbstat.m_drops: unsigned;
+        Mbstat.m_wait: unsigned;
+        Mbstat.m_drain: unsigned;
+        Mbstat.m_mtypes: unsigned;
+        Mbstat.m_defrag_alloc: unsigned;
+        Mbstat.m_prepend_alloc: unsigned;
+        Mbstat.m_pullup_alloc: unsigned;
+        Mbstat.m_pullup_copy: unsigned;
+        Mbstat.m_pulldown_alloc: unsigned;
+        Mbstat.m_pulldown_copy: unsigned;
+    }
+};
+
+// net/pfkeyv2.rs: net/pfkeyv2.h
+const _: () = {
+    use crate::net::pfkeyv2::*;
+
+    c_value! {
+        PF_KEY_V2 = 2;
+        PFKEYV2_REVISION = 0x30c7e;
+        _OPENBSD_IPSEC_API_VERSION = 2;
+        SADB_RESERVED = 0;
+        SADB_GETSPI = 1;
+        SADB_UPDATE = 2;
+        SADB_ADD = 3;
+        SADB_DELETE = 4;
+        SADB_GET = 5;
+        SADB_ACQUIRE = 6;
+        SADB_REGISTER = 7;
+        SADB_EXPIRE = 8;
+        SADB_FLUSH = 9;
+        SADB_DUMP = 10;
+        SADB_X_PROMISC = 11;
+        SADB_X_ADDFLOW = 12;
+        SADB_X_DELFLOW = 13;
+        SADB_X_GRPSPIS = 14;
+        SADB_X_ASKPOLICY = 15;
+        SADB_X_SPDDUMP = 16;
+        SADB_MAX = 16;
+        SADB_EXT_RESERVED = 0;
+        SADB_EXT_SA = 1;
+        SADB_EXT_LIFETIME_CURRENT = 2;
+        SADB_EXT_LIFETIME_HARD = 3;
+        SADB_EXT_LIFETIME_SOFT = 4;
+        SADB_EXT_ADDRESS_SRC = 5;
+        SADB_EXT_ADDRESS_DST = 6;
+        SADB_EXT_ADDRESS_PROXY = 7;
+        SADB_EXT_KEY_AUTH = 8;
+        SADB_EXT_KEY_ENCRYPT = 9;
+        SADB_EXT_IDENTITY_SRC = 10;
+        SADB_EXT_IDENTITY_DST = 11;
+        SADB_EXT_SENSITIVITY = 12;
+        SADB_EXT_PROPOSAL = 13;
+        SADB_EXT_SUPPORTED_AUTH = 14;
+        SADB_EXT_SUPPORTED_ENCRYPT = 15;
+        SADB_EXT_SPIRANGE = 16;
+        SADB_X_EXT_SRC_MASK = 17;
+        SADB_X_EXT_DST_MASK = 18;
+        SADB_X_EXT_PROTOCOL = 19;
+        SADB_X_EXT_FLOW_TYPE = 20;
+        SADB_X_EXT_SRC_FLOW = 21;
+        SADB_X_EXT_DST_FLOW = 22;
+        SADB_X_EXT_SA2 = 23;
+        SADB_X_EXT_DST2 = 24;
+        SADB_X_EXT_POLICY = 25;
+        SADB_X_EXT_LOCAL_CREDENTIALS = 26;
+        SADB_X_EXT_REMOTE_CREDENTIALS = 27;
+        SADB_X_EXT_LOCAL_AUTH = 28;
+        SADB_X_EXT_REMOTE_AUTH = 29;
+        SADB_X_EXT_SUPPORTED_COMP = 30;
+        SADB_X_EXT_UDPENCAP = 31;
+        SADB_X_EXT_LIFETIME_LASTUSE = 32;
+        SADB_X_EXT_TAG = 33;
+        SADB_X_EXT_TAP = 34;
+        SADB_X_EXT_SATYPE2 = 35;
+        SADB_X_EXT_COUNTER = 36;
+        SADB_X_EXT_RDOMAIN = 37;
+        SADB_X_EXT_MTU = 38;
+        SADB_X_EXT_REPLAY = 39;
+        SADB_X_EXT_IFACE = 40;
+        SADB_EXT_MAX = 40;
+        SADB_SATYPE_UNSPEC = 0;
+        SADB_SATYPE_AH = 1;
+        SADB_SATYPE_ESP = 2;
+        SADB_SATYPE_RSVP = 3;
+        SADB_SATYPE_OSPFV2 = 4;
+        SADB_SATYPE_RIPV2 = 5;
+        SADB_SATYPE_MIP = 6;
+        SADB_X_SATYPE_IPIP = 7;
+        SADB_X_SATYPE_TCPSIGNATURE = 8;
+        SADB_X_SATYPE_IPCOMP = 9;
+        SADB_SATYPE_MAX = 9;
+        SADB_SASTATE_LARVAL = 0;
+        SADB_SASTATE_MATURE = 1;
+        SADB_SASTATE_DYING = 2;
+        SADB_SASTATE_DEAD = 3;
+        SADB_SASTATE_MAX = 3;
+        SADB_AALG_NONE = 0;
+        SADB_AALG_MD5HMAC = 2;
+        SADB_AALG_SHA1HMAC = 3;
+        SADB_X_AALG_SHA2_256 = 5;
+        SADB_X_AALG_SHA2_384 = 6;
+        SADB_X_AALG_SHA2_512 = 7;
+        SADB_X_AALG_RIPEMD160HMAC = 8;
+        SADB_X_AALG_AES128GMAC = 9;
+        SADB_X_AALG_AES192GMAC = 10;
+        SADB_X_AALG_AES256GMAC = 11;
+        SADB_X_AALG_CHACHA20POLY1305 = 12;
+        SADB_AALG_MAX = 12;
+        SADB_EALG_NONE = 0;
+        SADB_EALG_3DESCBC = 3;
+        SADB_X_EALG_CAST = 6;
+        SADB_X_EALG_BLF = 7;
+        SADB_EALG_NULL = 11;
+        SADB_X_EALG_AES = 12;
+        SADB_X_EALG_AESCTR = 13;
+        SADB_X_EALG_AESGCM8 = 18;
+        SADB_X_EALG_AESGCM12 = 19;
+        SADB_X_EALG_AESGCM16 = 20;
+        SADB_X_EALG_AESGMAC = 21;
+        SADB_X_EALG_CHACHA20POLY1305 = 22;
+        SADB_EALG_MAX = 22;
+        SADB_X_CALG_NONE = 0;
+        SADB_X_CALG_OUI = 1;
+        SADB_X_CALG_DEFLATE = 2;
+        SADB_X_CALG_MAX = 2;
+        SADB_SAFLAGS_PFS = 1;
+        SADB_X_SAFLAGS_TUNNEL = 4;
+        SADB_X_SAFLAGS_CHAINDEL = 8;
+        SADB_X_SAFLAGS_UDPENCAP = 512;
+        SADB_X_SAFLAGS_ESN = 1024;
+        SADB_X_POLICYFLAGS_POLICY = 1;
+        SADB_IDENTTYPE_RESERVED = 0;
+        SADB_IDENTTYPE_PREFIX = 1;
+        SADB_IDENTTYPE_FQDN = 2;
+        SADB_IDENTTYPE_USERFQDN = 3;
+        SADB_IDENTTYPE_ASN1_DN = 4;
+        SADB_IDENTTYPE_MAX = 4;
+        SADB_KEY_FLAGS_MAX = 0;
+        SADB_X_FLOW_TYPE_USE = 1;
+        SADB_X_FLOW_TYPE_ACQUIRE = 2;
+        SADB_X_FLOW_TYPE_REQUIRE = 3;
+        SADB_X_FLOW_TYPE_BYPASS = 4;
+        SADB_X_FLOW_TYPE_DENY = 5;
+        SADB_X_FLOW_TYPE_DONTACQ = 6;
+    }
+    // struct sadb_msg
+    c_layout! { SadbMsg: 16, 4 {
+        sadb_msg_version: 0, 1;
+        sadb_msg_type: 1, 1;
+        sadb_msg_errno: 2, 1;
+        sadb_msg_satype: 3, 1;
+        sadb_msg_len: 4, 2;
+        sadb_msg_reserved: 6, 2;
+        sadb_msg_seq: 8, 4;
+        sadb_msg_pid: 12, 4;
+    } }
+    // struct sadb_ext
+    c_layout! { SadbExt: 4, 2 {
+        sadb_ext_len: 0, 2;
+        sadb_ext_type: 2, 2;
+    } }
+    // struct sadb_sa
+    c_layout! { SadbSa: 16, 4 {
+        sadb_sa_len: 0, 2;
+        sadb_sa_exttype: 2, 2;
+        sadb_sa_spi: 4, 4;
+        sadb_sa_replay: 8, 1;
+        sadb_sa_state: 9, 1;
+        sadb_sa_auth: 10, 1;
+        sadb_sa_encrypt: 11, 1;
+        sadb_sa_flags: 12, 4;
+    } }
+    // struct sadb_lifetime
+    c_layout! { SadbLifetime: 32, 8 {
+        sadb_lifetime_len: 0, 2;
+        sadb_lifetime_exttype: 2, 2;
+        sadb_lifetime_allocations: 4, 4;
+        sadb_lifetime_bytes: 8, 8;
+        sadb_lifetime_addtime: 16, 8;
+        sadb_lifetime_usetime: 24, 8;
+    } }
+    // struct sadb_address
+    c_layout! { SadbAddress: 8, 4 {
+        sadb_address_len: 0, 2;
+        sadb_address_exttype: 2, 2;
+        sadb_address_reserved: 4, 4;
+    } }
+    // struct sadb_key
+    c_layout! { SadbKey: 8, 2 {
+        sadb_key_len: 0, 2;
+        sadb_key_exttype: 2, 2;
+        sadb_key_bits: 4, 2;
+        sadb_key_reserved: 6, 2;
+    } }
+    // struct sadb_ident
+    c_layout! { SadbIdent: 16, 8 {
+        sadb_ident_len: 0, 2;
+        sadb_ident_exttype: 2, 2;
+        sadb_ident_type: 4, 2;
+        sadb_ident_reserved: 6, 2;
+        sadb_ident_id: 8, 8;
+    } }
+    // struct sadb_sens
+    c_layout! { SadbSens: 16, 4 {
+        sadb_sens_len: 0, 2;
+        sadb_sens_exttype: 2, 2;
+        sadb_sens_dpd: 4, 4;
+        sadb_sens_sens_level: 8, 1;
+        sadb_sens_sens_len: 9, 1;
+        sadb_sens_integ_level: 10, 1;
+        sadb_sens_integ_len: 11, 1;
+        sadb_sens_reserved: 12, 4;
+    } }
+    // struct sadb_prop
+    c_layout! { SadbProp: 8, 2 {
+        sadb_prop_len: 0, 2;
+        sadb_prop_exttype: 2, 2;
+        sadb_prop_num: 4, 1;
+        sadb_prop_replay: 5, 1;
+        sadb_prop_reserved: 6, 2;
+    } }
+    // struct sadb_comb
+    c_layout! { SadbComb: 72, 8 {
+        sadb_comb_auth: 0, 1;
+        sadb_comb_encrypt: 1, 1;
+        sadb_comb_flags: 2, 2;
+        sadb_comb_auth_minbits: 4, 2;
+        sadb_comb_auth_maxbits: 6, 2;
+        sadb_comb_encrypt_minbits: 8, 2;
+        sadb_comb_encrypt_maxbits: 10, 2;
+        sadb_comb_reserved: 12, 4;
+        sadb_comb_soft_allocations: 16, 4;
+        sadb_comb_hard_allocations: 20, 4;
+        sadb_comb_soft_bytes: 24, 8;
+        sadb_comb_hard_bytes: 32, 8;
+        sadb_comb_soft_addtime: 40, 8;
+        sadb_comb_hard_addtime: 48, 8;
+        sadb_comb_soft_usetime: 56, 8;
+        sadb_comb_hard_usetime: 64, 8;
+    } }
+    // struct sadb_supported
+    c_layout! { SadbSupported: 8, 4 {
+        sadb_supported_len: 0, 2;
+        sadb_supported_exttype: 2, 2;
+        sadb_supported_reserved: 4, 4;
+    } }
+    // struct sadb_alg
+    c_layout! { SadbAlg: 8, 2 {
+        sadb_alg_id: 0, 1;
+        sadb_alg_ivlen: 1, 1;
+        sadb_alg_minbits: 2, 2;
+        sadb_alg_maxbits: 4, 2;
+        sadb_alg_reserved: 6, 2;
+    } }
+    // struct sadb_spirange
+    c_layout! { SadbSpirange: 16, 4 {
+        sadb_spirange_len: 0, 2;
+        sadb_spirange_exttype: 2, 2;
+        sadb_spirange_min: 4, 4;
+        sadb_spirange_max: 8, 4;
+        sadb_spirange_reserved: 12, 4;
+    } }
+    // struct sadb_protocol
+    c_layout! { SadbProtocol: 8, 2 {
+        sadb_protocol_len: 0, 2;
+        sadb_protocol_exttype: 2, 2;
+        sadb_protocol_proto: 4, 1;
+        sadb_protocol_direction: 5, 1;
+        sadb_protocol_flags: 6, 1;
+        sadb_protocol_reserved2: 7, 1;
+    } }
+    // struct sadb_x_policy
+    c_layout! { SadbXPolicy: 8, 4 {
+        sadb_x_policy_len: 0, 2;
+        sadb_x_policy_exttype: 2, 2;
+        sadb_x_policy_seq: 4, 4;
+    } }
+    // struct sadb_x_udpencap
+    c_layout! { SadbXUdpencap: 8, 2 {
+        sadb_x_udpencap_len: 0, 2;
+        sadb_x_udpencap_exttype: 2, 2;
+        sadb_x_udpencap_port: 4, 2;
+        sadb_x_udpencap_reserved: 6, 2;
+    } }
+    // struct sadb_x_tag
+    c_layout! { SadbXTag: 8, 4 {
+        sadb_x_tag_len: 0, 2;
+        sadb_x_tag_exttype: 2, 2;
+        sadb_x_tag_taglen: 4, 4;
+    } }
+    // struct sadb_x_replay
+    c_layout! { SadbXReplay: 16, 8 {
+        sadb_x_replay_len: 0, 2;
+        sadb_x_replay_exttype: 2, 2;
+        sadb_x_replay_reserved: 4, 4;
+        sadb_x_replay_count: 8, 8;
+    } }
+    // struct sadb_x_rdomain
+    c_layout! { SadbXRdomain: 8, 2 {
+        sadb_x_rdomain_len: 0, 2;
+        sadb_x_rdomain_exttype: 2, 2;
+        sadb_x_rdomain_dom1: 4, 2;
+        sadb_x_rdomain_dom2: 6, 2;
+    } }
+    // struct sadb_x_tap
+    c_layout! { SadbXTap: 8, 4 {
+        sadb_x_tap_len: 0, 2;
+        sadb_x_tap_exttype: 2, 2;
+        sadb_x_tap_unit: 4, 4;
+    } }
+    // struct sadb_x_counter
+    c_layout! { SadbXCounter: 72, 8 {
+        sadb_x_counter_len: 0, 2;
+        sadb_x_counter_exttype: 2, 2;
+        sadb_x_counter_pad: 4, 4;
+        sadb_x_counter_ipackets: 8, 8;
+        sadb_x_counter_opackets: 16, 8;
+        sadb_x_counter_ibytes: 24, 8;
+        sadb_x_counter_obytes: 32, 8;
+        sadb_x_counter_idrops: 40, 8;
+        sadb_x_counter_odrops: 48, 8;
+        sadb_x_counter_idecompbytes: 56, 8;
+        sadb_x_counter_ouncompbytes: 64, 8;
+    } }
+    // struct sadb_x_mtu
+    c_layout! { SadbXMtu: 8, 4 {
+        sadb_x_mtu_len: 0, 2;
+        sadb_x_mtu_exttype: 2, 2;
+        sadb_x_mtu_mtu: 4, 4;
+    } }
+    // struct sadb_x_iface
+    c_layout! { SadbXIface: 16, 4 {
+        sadb_x_iface_len: 0, 2;
+        sadb_x_iface_exttype: 2, 2;
+        sadb_x_iface_unit: 4, 4;
+        sadb_x_iface_direction: 8, 1;
+        sadb_x_iface_reserved: 9, 7;
+    } }
+    c_field_sign! {
+        SadbMsg.sadb_msg_version: unsigned;
+        SadbMsg.sadb_msg_type: unsigned;
+        SadbMsg.sadb_msg_errno: unsigned;
+        SadbMsg.sadb_msg_satype: unsigned;
+        SadbMsg.sadb_msg_len: unsigned;
+        SadbMsg.sadb_msg_reserved: unsigned;
+        SadbMsg.sadb_msg_seq: unsigned;
+        SadbMsg.sadb_msg_pid: unsigned;
+        SadbExt.sadb_ext_len: unsigned;
+        SadbExt.sadb_ext_type: unsigned;
+        SadbSa.sadb_sa_len: unsigned;
+        SadbSa.sadb_sa_exttype: unsigned;
+        SadbSa.sadb_sa_spi: unsigned;
+        SadbSa.sadb_sa_replay: unsigned;
+        SadbSa.sadb_sa_state: unsigned;
+        SadbSa.sadb_sa_auth: unsigned;
+        SadbSa.sadb_sa_encrypt: unsigned;
+        SadbSa.sadb_sa_flags: unsigned;
+        SadbLifetime.sadb_lifetime_len: unsigned;
+        SadbLifetime.sadb_lifetime_exttype: unsigned;
+        SadbLifetime.sadb_lifetime_allocations: unsigned;
+        SadbLifetime.sadb_lifetime_bytes: unsigned;
+        SadbLifetime.sadb_lifetime_addtime: unsigned;
+        SadbLifetime.sadb_lifetime_usetime: unsigned;
+        SadbAddress.sadb_address_len: unsigned;
+        SadbAddress.sadb_address_exttype: unsigned;
+        SadbAddress.sadb_address_reserved: unsigned;
+        SadbKey.sadb_key_len: unsigned;
+        SadbKey.sadb_key_exttype: unsigned;
+        SadbKey.sadb_key_bits: unsigned;
+        SadbKey.sadb_key_reserved: unsigned;
+        SadbIdent.sadb_ident_len: unsigned;
+        SadbIdent.sadb_ident_exttype: unsigned;
+        SadbIdent.sadb_ident_type: unsigned;
+        SadbIdent.sadb_ident_reserved: unsigned;
+        SadbIdent.sadb_ident_id: unsigned;
+        SadbSens.sadb_sens_len: unsigned;
+        SadbSens.sadb_sens_exttype: unsigned;
+        SadbSens.sadb_sens_dpd: unsigned;
+        SadbSens.sadb_sens_sens_level: unsigned;
+        SadbSens.sadb_sens_sens_len: unsigned;
+        SadbSens.sadb_sens_integ_level: unsigned;
+        SadbSens.sadb_sens_integ_len: unsigned;
+        SadbSens.sadb_sens_reserved: unsigned;
+        SadbProp.sadb_prop_len: unsigned;
+        SadbProp.sadb_prop_exttype: unsigned;
+        SadbProp.sadb_prop_num: unsigned;
+        SadbProp.sadb_prop_replay: unsigned;
+        SadbProp.sadb_prop_reserved: unsigned;
+        SadbComb.sadb_comb_auth: unsigned;
+        SadbComb.sadb_comb_encrypt: unsigned;
+        SadbComb.sadb_comb_flags: unsigned;
+        SadbComb.sadb_comb_auth_minbits: unsigned;
+        SadbComb.sadb_comb_auth_maxbits: unsigned;
+        SadbComb.sadb_comb_encrypt_minbits: unsigned;
+        SadbComb.sadb_comb_encrypt_maxbits: unsigned;
+        SadbComb.sadb_comb_reserved: unsigned;
+        SadbComb.sadb_comb_soft_allocations: unsigned;
+        SadbComb.sadb_comb_hard_allocations: unsigned;
+        SadbComb.sadb_comb_soft_bytes: unsigned;
+        SadbComb.sadb_comb_hard_bytes: unsigned;
+        SadbComb.sadb_comb_soft_addtime: unsigned;
+        SadbComb.sadb_comb_hard_addtime: unsigned;
+        SadbComb.sadb_comb_soft_usetime: unsigned;
+        SadbComb.sadb_comb_hard_usetime: unsigned;
+        SadbSupported.sadb_supported_len: unsigned;
+        SadbSupported.sadb_supported_exttype: unsigned;
+        SadbSupported.sadb_supported_reserved: unsigned;
+        SadbAlg.sadb_alg_id: unsigned;
+        SadbAlg.sadb_alg_ivlen: unsigned;
+        SadbAlg.sadb_alg_minbits: unsigned;
+        SadbAlg.sadb_alg_maxbits: unsigned;
+        SadbAlg.sadb_alg_reserved: unsigned;
+        SadbSpirange.sadb_spirange_len: unsigned;
+        SadbSpirange.sadb_spirange_exttype: unsigned;
+        SadbSpirange.sadb_spirange_min: unsigned;
+        SadbSpirange.sadb_spirange_max: unsigned;
+        SadbSpirange.sadb_spirange_reserved: unsigned;
+        SadbProtocol.sadb_protocol_len: unsigned;
+        SadbProtocol.sadb_protocol_exttype: unsigned;
+        SadbProtocol.sadb_protocol_proto: unsigned;
+        SadbProtocol.sadb_protocol_direction: unsigned;
+        SadbProtocol.sadb_protocol_flags: unsigned;
+        SadbProtocol.sadb_protocol_reserved2: unsigned;
+        SadbXPolicy.sadb_x_policy_len: unsigned;
+        SadbXPolicy.sadb_x_policy_exttype: unsigned;
+        SadbXPolicy.sadb_x_policy_seq: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_len: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_exttype: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_port: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_reserved: unsigned;
+        SadbXTag.sadb_x_tag_len: unsigned;
+        SadbXTag.sadb_x_tag_exttype: unsigned;
+        SadbXTag.sadb_x_tag_taglen: unsigned;
+        SadbXReplay.sadb_x_replay_len: unsigned;
+        SadbXReplay.sadb_x_replay_exttype: unsigned;
+        SadbXReplay.sadb_x_replay_reserved: unsigned;
+        SadbXReplay.sadb_x_replay_count: unsigned;
+        SadbXRdomain.sadb_x_rdomain_len: unsigned;
+        SadbXRdomain.sadb_x_rdomain_exttype: unsigned;
+        SadbXRdomain.sadb_x_rdomain_dom1: unsigned;
+        SadbXRdomain.sadb_x_rdomain_dom2: unsigned;
+        SadbXTap.sadb_x_tap_len: unsigned;
+        SadbXTap.sadb_x_tap_exttype: unsigned;
+        SadbXTap.sadb_x_tap_unit: unsigned;
+        SadbXCounter.sadb_x_counter_len: unsigned;
+        SadbXCounter.sadb_x_counter_exttype: unsigned;
+        SadbXCounter.sadb_x_counter_pad: unsigned;
+        SadbXCounter.sadb_x_counter_ipackets: unsigned;
+        SadbXCounter.sadb_x_counter_opackets: unsigned;
+        SadbXCounter.sadb_x_counter_ibytes: unsigned;
+        SadbXCounter.sadb_x_counter_obytes: unsigned;
+        SadbXCounter.sadb_x_counter_idrops: unsigned;
+        SadbXCounter.sadb_x_counter_odrops: unsigned;
+        SadbXCounter.sadb_x_counter_idecompbytes: unsigned;
+        SadbXCounter.sadb_x_counter_ouncompbytes: unsigned;
+        SadbXMtu.sadb_x_mtu_len: unsigned;
+        SadbXMtu.sadb_x_mtu_exttype: unsigned;
+        SadbXMtu.sadb_x_mtu_mtu: unsigned;
+        SadbXIface.sadb_x_iface_len: unsigned;
+        SadbXIface.sadb_x_iface_exttype: unsigned;
+        SadbXIface.sadb_x_iface_unit: unsigned;
+        SadbXIface.sadb_x_iface_direction: unsigned;
+        SadbXIface.sadb_x_iface_reserved: unsigned;
     }
 };
 
@@ -8493,6 +10499,248 @@ const _: () = {
     }
 };
 
+// net/route.rs: net/route.h
+const _: () = {
+    use crate::net::route::*;
+
+    c_value! {
+        RTF_UP = 1;
+        RTF_GATEWAY = 2;
+        RTF_HOST = 4;
+        RTF_REJECT = 8;
+        RTF_DYNAMIC = 16;
+        RTF_MODIFIED = 32;
+        RTF_DONE = 64;
+        RTF_CLONING = 256;
+        RTF_MULTICAST = 512;
+        RTF_LLINFO = 1024;
+        RTF_STATIC = 2048;
+        RTF_BLACKHOLE = 4096;
+        RTF_PROTO3 = 8192;
+        RTF_PROTO2 = 16384;
+        RTF_ANNOUNCE = 16384;
+        RTF_PROTO1 = 32768;
+        RTF_CLONED = 0x10000;
+        RTF_CACHED = 0x20000;
+        RTF_MPATH = 0x40000;
+        RTF_MPLS = 0x100000;
+        RTF_LOCAL = 0x200000;
+        RTF_BROADCAST = 0x400000;
+        RTF_CONNECTED = 0x800000;
+        RTF_BFD = 0x1000000;
+        RTF_FMASK = 0x110fc08;
+        RTP_NONE = 0;
+        RTP_LOCAL = 1;
+        RTP_CONNECTED = 4;
+        RTP_STATIC = 8;
+        RTP_EIGRP = 28;
+        RTP_OSPF = 32;
+        RTP_ISIS = 36;
+        RTP_RIP = 40;
+        RTP_BGP = 48;
+        RTP_DEFAULT = 56;
+        RTP_PROPOSAL_STATIC = 57;
+        RTP_PROPOSAL_DHCLIENT = 58;
+        RTP_PROPOSAL_SLAAC = 59;
+        RTP_PROPOSAL_UMB = 60;
+        RTP_PROPOSAL_PPP = 61;
+        RTP_PROPOSAL_SOLICIT = 62;
+        RTP_MAX = 63;
+        RTP_ANY = 64;
+        RTP_MASK = 127;
+        RTP_DOWN = 128;
+        RTM_VERSION = 5;
+        RTM_RTTUNIT = 0xf4240;
+        RTM_MAXSIZE = 2048;
+        RTM_ADD = 1;
+        RTM_DELETE = 2;
+        RTM_CHANGE = 3;
+        RTM_GET = 4;
+        RTM_LOSING = 5;
+        RTM_REDIRECT = 6;
+        RTM_MISS = 7;
+        RTM_RESOLVE = 11;
+        RTM_NEWADDR = 12;
+        RTM_DELADDR = 13;
+        RTM_IFINFO = 14;
+        RTM_IFANNOUNCE = 15;
+        RTM_DESYNC = 16;
+        RTM_INVALIDATE = 17;
+        RTM_BFD = 18;
+        RTM_PROPOSAL = 19;
+        RTM_CHGADDRATTR = 20;
+        RTM_80211INFO = 21;
+        RTM_SOURCE = 22;
+        RTV_MTU = 1;
+        RTV_HOPCOUNT = 2;
+        RTV_EXPIRE = 4;
+        RTV_RPIPE = 8;
+        RTV_SPIPE = 16;
+        RTV_SSTHRESH = 32;
+        RTV_RTT = 64;
+        RTV_RTTVAR = 128;
+        RTA_DST = 1;
+        RTA_GATEWAY = 2;
+        RTA_NETMASK = 4;
+        RTA_GENMASK = 8;
+        RTA_IFP = 16;
+        RTA_IFA = 32;
+        RTA_AUTHOR = 64;
+        RTA_BRD = 128;
+        RTA_SRC = 256;
+        RTA_SRCMASK = 512;
+        RTA_LABEL = 1024;
+        RTA_BFD = 2048;
+        RTA_DNS = 4096;
+        RTA_STATIC = 8192;
+        RTA_SEARCH = 16384;
+        RTAX_DST = 0;
+        RTAX_GATEWAY = 1;
+        RTAX_NETMASK = 2;
+        RTAX_GENMASK = 3;
+        RTAX_IFP = 4;
+        RTAX_IFA = 5;
+        RTAX_AUTHOR = 6;
+        RTAX_BRD = 7;
+        RTAX_SRC = 8;
+        RTAX_SRCMASK = 9;
+        RTAX_LABEL = 10;
+        RTAX_BFD = 11;
+        RTAX_DNS = 12;
+        RTAX_STATIC = 13;
+        RTAX_SEARCH = 14;
+        RTAX_MAX = 15;
+        ROUTE_MSGFILTER = 1;
+        ROUTE_TABLEFILTER = 2;
+        ROUTE_PRIOFILTER = 3;
+        ROUTE_FLAGFILTER = 4;
+        RTABLE_ANY = 0xffffffff;
+        RTLABEL_LEN = 32;
+        RTDNS_LEN = 128;
+        RTSTATIC_LEN = 128;
+        RTSEARCH_LEN = 128;
+    }
+    // struct rt_metrics
+    c_layout! { RtMetrics: 56, 8 {
+        rmx_pksent: 0, 8;
+        rmx_expire: 8, 8;
+        rmx_locks: 16, 4;
+        rmx_mtu: 20, 4;
+        rmx_refcnt: 24, 4;
+        rmx_hopcount: 28, 4;
+        rmx_recvpipe: 32, 4;
+        rmx_sendpipe: 36, 4;
+        rmx_ssthresh: 40, 4;
+        rmx_rtt: 44, 4;
+        rmx_rttvar: 48, 4;
+        rmx_pad: 52, 4;
+    } }
+    // struct rtstat
+    c_layout! { Rtstat: 20, 4 {
+        rts_badredirect: 0, 4;
+        rts_dynamic: 4, 4;
+        rts_newgateway: 8, 4;
+        rts_unreach: 12, 4;
+        rts_wildcard: 16, 4;
+    } }
+    // struct rt_tableinfo
+    c_layout! { RtTableinfo: 4, 2 {
+        rti_tableid: 0, 2;
+        rti_domainid: 2, 2;
+    } }
+    // struct rt_msghdr
+    c_layout! { RtMsghdr: 96, 8 {
+        rtm_msglen: 0, 2;
+        rtm_version: 2, 1;
+        rtm_type: 3, 1;
+        rtm_hdrlen: 4, 2;
+        rtm_index: 6, 2;
+        rtm_tableid: 8, 2;
+        rtm_priority: 10, 1;
+        rtm_mpls: 11, 1;
+        rtm_addrs: 12, 4;
+        rtm_flags: 16, 4;
+        rtm_fmask: 20, 4;
+        rtm_pid: 24, 4;
+        rtm_seq: 28, 4;
+        rtm_errno: 32, 4;
+        rtm_inits: 36, 4;
+        rtm_rmx: 40, 56;
+    } }
+    // struct sockaddr_rtlabel
+    c_layout! { SockaddrRtlabel: 34, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_label: 2, 32;
+    } }
+    // struct sockaddr_rtdns
+    c_layout! { SockaddrRtdns: 130, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_dns: 2, 128;
+    } }
+    // struct sockaddr_rtstatic
+    c_layout! { SockaddrRtstatic: 130, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_static: 2, 128;
+    } }
+    // struct sockaddr_rtsearch
+    c_layout! { SockaddrRtsearch: 130, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_search: 2, 128;
+    } }
+    c_field_sign! {
+        RtMetrics.rmx_pksent: unsigned;
+        RtMetrics.rmx_expire: signed;
+        RtMetrics.rmx_locks: unsigned;
+        RtMetrics.rmx_mtu: unsigned;
+        RtMetrics.rmx_refcnt: unsigned;
+        RtMetrics.rmx_hopcount: unsigned;
+        RtMetrics.rmx_recvpipe: unsigned;
+        RtMetrics.rmx_sendpipe: unsigned;
+        RtMetrics.rmx_ssthresh: unsigned;
+        RtMetrics.rmx_rtt: unsigned;
+        RtMetrics.rmx_rttvar: unsigned;
+        RtMetrics.rmx_pad: unsigned;
+        Rtstat.rts_badredirect: unsigned;
+        Rtstat.rts_dynamic: unsigned;
+        Rtstat.rts_newgateway: unsigned;
+        Rtstat.rts_unreach: unsigned;
+        Rtstat.rts_wildcard: unsigned;
+        RtTableinfo.rti_tableid: unsigned;
+        RtTableinfo.rti_domainid: unsigned;
+        RtMsghdr.rtm_msglen: unsigned;
+        RtMsghdr.rtm_version: unsigned;
+        RtMsghdr.rtm_type: unsigned;
+        RtMsghdr.rtm_hdrlen: unsigned;
+        RtMsghdr.rtm_index: unsigned;
+        RtMsghdr.rtm_tableid: unsigned;
+        RtMsghdr.rtm_priority: unsigned;
+        RtMsghdr.rtm_mpls: unsigned;
+        RtMsghdr.rtm_addrs: signed;
+        RtMsghdr.rtm_flags: signed;
+        RtMsghdr.rtm_fmask: signed;
+        RtMsghdr.rtm_pid: signed;
+        RtMsghdr.rtm_seq: signed;
+        RtMsghdr.rtm_errno: signed;
+        RtMsghdr.rtm_inits: unsigned;
+        SockaddrRtlabel.sr_len: unsigned;
+        SockaddrRtlabel.sr_family: unsigned;
+        SockaddrRtlabel.sr_label: unsigned;
+        SockaddrRtdns.sr_len: unsigned;
+        SockaddrRtdns.sr_family: unsigned;
+        SockaddrRtdns.sr_dns: unsigned;
+        SockaddrRtstatic.sr_len: unsigned;
+        SockaddrRtstatic.sr_family: unsigned;
+        SockaddrRtstatic.sr_static: unsigned;
+        SockaddrRtsearch.sr_len: unsigned;
+        SockaddrRtsearch.sr_family: unsigned;
+        SockaddrRtsearch.sr_search: unsigned;
+    }
+};
+
 // net/socket.rs: sys/socket.h
 const _: () = {
     use crate::net::socket::*;
@@ -8747,6 +10995,1014 @@ const _: () = {
     }
 };
 
+// net/sockio.rs: sys/sockio.h
+const _: () = {
+    use crate::net::sockio::*;
+
+    c_value! {
+        SIOCATMARK = 0x40047307;
+        SIOCSPGRP = 0x80047308;
+        SIOCGPGRP = 0x40047309;
+        SIOCSIFADDR = 0x8020690c;
+        SIOCGIFADDR = 0xc0206921;
+        SIOCSIFDSTADDR = 0x8020690e;
+        SIOCGIFDSTADDR = 0xc0206922;
+        SIOCSIFFLAGS = 0x80206910;
+        SIOCGIFFLAGS = 0xc0206911;
+        SIOCGIFBRDADDR = 0xc0206923;
+        SIOCSIFBRDADDR = 0x80206913;
+        SIOCGIFCONF = 0xc0106924;
+        SIOCGIFNETMASK = 0xc0206925;
+        SIOCSIFNETMASK = 0x80206916;
+        SIOCGIFMETRIC = 0xc0206917;
+        SIOCSIFMETRIC = 0x80206918;
+        SIOCDIFADDR = 0x80206919;
+        SIOCAIFADDR = 0x8040691a;
+        SIOCGIFDATA = 0xc020691b;
+        SIOCSIFLLADDR = 0x8020691f;
+        SIOCADDMULTI = 0x80206931;
+        SIOCDELMULTI = 0x80206932;
+        SIOCSIFMEDIA = 0xc0206937;
+        SIOCGIFMEDIA = 0xc0406938;
+        SIOCGIFSFFPAGE = 0xc1126939;
+        SIOCDIFPHYADDR = 0x80206949;
+        SIOCSLIFPHYADDR = 0x8218694a;
+        SIOCGLIFPHYADDR = 0xc218694b;
+        SIOCSIFMTU = 0x8020697f;
+        SIOCGIFMTU = 0xc020697e;
+        SIOCIFCREATE = 0x8020697a;
+        SIOCIFDESTROY = 0x80206979;
+        SIOCIFGCLONERS = 0xc0106978;
+        SIOCAIFGROUP = 0x80286987;
+        SIOCGIFGROUP = 0xc0286988;
+        SIOCDIFGROUP = 0x80286989;
+        SIOCGIFGMEMB = 0xc028698a;
+        SIOCGIFGATTR = 0xc028698b;
+        SIOCSIFGATTR = 0x8028698c;
+        SIOCGIFGLIST = 0xc028698d;
+        SIOCSIFDESCR = 0x80206980;
+        SIOCGIFDESCR = 0xc0206981;
+        SIOCSIFRTLABEL = 0x80206982;
+        SIOCGIFRTLABEL = 0xc0206983;
+        SIOCSETVLAN = 0x8020698f;
+        SIOCGETVLAN = 0xc0206990;
+        SIOCSSPPPPARAMS = 0x80206993;
+        SIOCGSPPPPARAMS = 0xc0206994;
+        SIOCDELLABEL = 0x80206997;
+        SIOCGPWE3 = 0xc0206998;
+        SIOCSETLABEL = 0x80206999;
+        SIOCGETLABEL = 0x8020699a;
+        SIOCSIFPRIORITY = 0x8020699b;
+        SIOCGIFPRIORITY = 0xc020699c;
+        SIOCSIFXFLAGS = 0x8020699d;
+        SIOCGIFXFLAGS = 0xc020699e;
+        SIOCSIFRDOMAIN = 0x8020699f;
+        SIOCGIFRDOMAIN = 0xc02069a0;
+        SIOCSLIFPHYRTABLE = 0x802069a1;
+        SIOCGLIFPHYRTABLE = 0xc02069a2;
+        SIOCSETKALIVE = 0x801869a3;
+        SIOCGETKALIVE = 0xc01869a4;
+        SIOCGIFHARDMTU = 0xc02069a5;
+        SIOCSVNETID = 0x802069a6;
+        SIOCGVNETID = 0xc02069a7;
+        SIOCSLIFPHYTTL = 0x802069a8;
+        SIOCGLIFPHYTTL = 0xc02069a9;
+        SIOCGIFRXR = 0x802069aa;
+        SIOCIFAFATTACH = 0x801169ab;
+        SIOCIFAFDETACH = 0x801169ac;
+        SIOCSETMPWCFG = 0x802069ad;
+        SIOCGETMPWCFG = 0xc02069ae;
+        SIOCDVNETID = 0x802069af;
+        SIOCSIFPAIR = 0x802069b0;
+        SIOCGIFPAIR = 0xc02069b1;
+        SIOCSIFPARENT = 0x802069b2;
+        SIOCGIFPARENT = 0xc02069b3;
+        SIOCDIFPARENT = 0x802069b4;
+        SIOCSIFLLPRIO = 0x802069b5;
+        SIOCGIFLLPRIO = 0xc02069b6;
+        SIOCGUMBINFO = 0xc02069be;
+        SIOCSUMBPARAM = 0x802069bf;
+        SIOCGUMBPARAM = 0xc02069c0;
+        SIOCSLIFPHYDF = 0x802069c1;
+        SIOCGLIFPHYDF = 0xc02069c2;
+        SIOCSVNETFLOWID = 0x802069c3;
+        SIOCGVNETFLOWID = 0xc02069c4;
+        SIOCSTXHPRIO = 0x802069c5;
+        SIOCGTXHPRIO = 0xc02069c6;
+        SIOCSLIFPHYECN = 0x802069c7;
+        SIOCGLIFPHYECN = 0xc02069c8;
+        SIOCSRXHPRIO = 0x802069db;
+        SIOCGRXHPRIO = 0xc02069db;
+        SIOCSPWE3CTRLWORD = 0x802069dc;
+        SIOCGPWE3CTRLWORD = 0xc02069dc;
+        SIOCSPWE3FAT = 0x802069dd;
+        SIOCGPWE3FAT = 0xc02069dd;
+        SIOCSPWE3NEIGHBOR = 0x821869de;
+        SIOCGPWE3NEIGHBOR = 0xc21869de;
+        SIOCDPWE3NEIGHBOR = 0x802069de;
+        SIOCSVH = 0xc02069f5;
+        SIOCGVH = 0xc02069f6;
+        SIOCSETPFSYNC = 0x802069f7;
+        SIOCGETPFSYNC = 0xc02069f8;
+        SIOCSETPFLOW = 0x802069fd;
+        SIOCGETPFLOW = 0xc02069fe;
+    }
+};
+
+// net/un.rs: sys/un.h
+const _: () = {
+    use crate::net::un::*;
+
+    // struct sockaddr_un
+    c_layout! { SockaddrUn: 106, 1 {
+        sun_len: 0, 1;
+        sun_family: 1, 1;
+        sun_path: 2, 104;
+    } }
+    c_field_sign! {
+        SockaddrUn.sun_len: unsigned;
+        SockaddrUn.sun_family: unsigned;
+        SockaddrUn.sun_path: unsigned;
+    }
+};
+
+// netinet/icmp6.rs: netinet/icmp6.h
+const _: () = {
+    use crate::netinet::icmp6::*;
+
+    c_value! {
+        ICMPV6_PLD_MAXLEN = 1232;
+        ICMP6_DST_UNREACH = 1;
+        ICMP6_PACKET_TOO_BIG = 2;
+        ICMP6_TIME_EXCEEDED = 3;
+        ICMP6_PARAM_PROB = 4;
+        ICMP6_ECHO_REQUEST = 128;
+        ICMP6_ECHO_REPLY = 129;
+        MLD_LISTENER_QUERY = 130;
+        MLD_LISTENER_REPORT = 131;
+        MLD_LISTENER_DONE = 132;
+        ICMP6_MEMBERSHIP_QUERY = 130;
+        ICMP6_MEMBERSHIP_REPORT = 131;
+        ICMP6_MEMBERSHIP_REDUCTION = 132;
+        ND_ROUTER_SOLICIT = 133;
+        ND_ROUTER_ADVERT = 134;
+        ND_NEIGHBOR_SOLICIT = 135;
+        ND_NEIGHBOR_ADVERT = 136;
+        ND_REDIRECT = 137;
+        ICMP6_ROUTER_RENUMBERING = 138;
+        ICMP6_WRUREQUEST = 139;
+        ICMP6_WRUREPLY = 140;
+        ICMP6_FQDN_QUERY = 139;
+        ICMP6_FQDN_REPLY = 140;
+        ICMP6_NI_QUERY = 139;
+        ICMP6_NI_REPLY = 140;
+        MLDV2_LISTENER_REPORT = 143;
+        MLD_MTRACE_RESP = 200;
+        MLD_MTRACE = 201;
+        ICMP6_MAXTYPE = 201;
+        ICMP6_DST_UNREACH_NOROUTE = 0;
+        ICMP6_DST_UNREACH_ADMIN = 1;
+        ICMP6_DST_UNREACH_BEYONDSCOPE = 2;
+        ICMP6_DST_UNREACH_ADDR = 3;
+        ICMP6_DST_UNREACH_NOPORT = 4;
+        ICMP6_TIME_EXCEED_TRANSIT = 0;
+        ICMP6_TIME_EXCEED_REASSEMBLY = 1;
+        ICMP6_PARAMPROB_HEADER = 0;
+        ICMP6_PARAMPROB_NEXTHEADER = 1;
+        ICMP6_PARAMPROB_OPTION = 2;
+        ICMP6_INFOMSG_MASK = 128;
+        ICMP6_NI_SUBJ_IPV6 = 0;
+        ICMP6_NI_SUBJ_FQDN = 1;
+        ICMP6_NI_SUBJ_IPV4 = 2;
+        ICMP6_NI_SUCCESS = 0;
+        ICMP6_NI_REFUSED = 1;
+        ICMP6_NI_UNKNOWN = 2;
+        ICMP6_ROUTER_RENUMBERING_COMMAND = 0;
+        ICMP6_ROUTER_RENUMBERING_RESULT = 1;
+        ICMP6_ROUTER_RENUMBERING_SEQNUM_RESET = 255;
+        ND_REDIRECT_ONLINK = 0;
+        ND_REDIRECT_ROUTER = 1;
+        ND_RA_FLAG_MANAGED = 128;
+        ND_RA_FLAG_OTHER = 64;
+        ND_RA_FLAG_RTPREF_MASK = 24;
+        ND_RA_FLAG_RTPREF_HIGH = 8;
+        ND_RA_FLAG_RTPREF_MEDIUM = 0;
+        ND_RA_FLAG_RTPREF_LOW = 24;
+        ND_RA_FLAG_RTPREF_RSV = 16;
+        ND_NA_FLAG_ROUTER = 128;
+        ND_NA_FLAG_SOLICITED = 64;
+        ND_NA_FLAG_OVERRIDE = 32;
+        ND_OPT_SOURCE_LINKADDR = 1;
+        ND_OPT_TARGET_LINKADDR = 2;
+        ND_OPT_PREFIX_INFORMATION = 3;
+        ND_OPT_REDIRECTED_HEADER = 4;
+        ND_OPT_MTU = 5;
+        ND_OPT_ROUTE_INFO = 24;
+        ND_OPT_RDNSS = 25;
+        ND_OPT_DNSSL = 31;
+        ND_OPT_PI_FLAG_ONLINK = 128;
+        ND_OPT_PI_FLAG_AUTO = 64;
+        NI_QTYPE_NOOP = 0;
+        NI_QTYPE_SUPTYPES = 1;
+        NI_QTYPE_FQDN = 2;
+        NI_QTYPE_DNSNAME = 2;
+        NI_QTYPE_NODEADDR = 3;
+        NI_QTYPE_IPV4ADDR = 4;
+        NI_SUPTYPE_FLAG_COMPRESS = 256;
+        NI_FQDN_FLAG_VALIDTTL = 256;
+        NI_NODEADDR_FLAG_TRUNCATE = 256;
+        NI_NODEADDR_FLAG_ALL = 512;
+        NI_NODEADDR_FLAG_COMPAT = 1024;
+        NI_NODEADDR_FLAG_LINKLOCAL = 2048;
+        NI_NODEADDR_FLAG_SITELOCAL = 4096;
+        NI_NODEADDR_FLAG_GLOBAL = 8192;
+        NI_NODEADDR_FLAG_ANYCAST = 16384;
+        ICMP6_RR_FLAGS_TEST = 128;
+        ICMP6_RR_FLAGS_REQRESULT = 64;
+        ICMP6_RR_FLAGS_FORCEAPPLY = 32;
+        ICMP6_RR_FLAGS_SPECSITE = 16;
+        ICMP6_RR_FLAGS_PREVDONE = 8;
+        RPM_PCO_ADD = 1;
+        RPM_PCO_CHANGE = 2;
+        RPM_PCO_SETGLOBAL = 3;
+        RPM_PCO_MAX = 4;
+        ICMP6_RR_PCOUSE_RAFLAGS_ONLINK = 128;
+        ICMP6_RR_PCOUSE_RAFLAGS_AUTO = 64;
+        ICMP6_RR_PCOUSE_FLAGS_DECRVLTIME = 128;
+        ICMP6_RR_PCOUSE_FLAGS_DECRPLTIME = 64;
+        ICMP6_RR_RESULT_FLAGS_OOB = 512;
+        ICMP6_RR_RESULT_FLAGS_FORBIDDEN = 256;
+        ICMPV6CTL_STATS = 1;
+        ICMPV6CTL_REDIRACCEPT = 2;
+        ICMPV6CTL_REDIRTIMEOUT = 3;
+        ICMPV6CTL_ND6_DELAY = 8;
+        ICMPV6CTL_ND6_UMAXTRIES = 9;
+        ICMPV6CTL_ND6_MMAXTRIES = 10;
+        ICMPV6CTL_ND6_QUEUED = 11;
+        ICMPV6CTL_NODEINFO = 13;
+        ICMPV6CTL_ERRPPSLIMIT = 14;
+        ICMPV6CTL_MTUDISC_HIWAT = 16;
+        ICMPV6CTL_MTUDISC_LOWAT = 17;
+        ICMPV6CTL_MAXID = 18;
+        RTF_PROBEMTU = 32768;
+        ICP6S_NCOUNTERS = 541;
+        Icmp6statCounters::Icp6sError = 0;
+        Icmp6statCounters::Icp6sCanterror = 1;
+        Icmp6statCounters::Icp6sToofreq = 2;
+        Icmp6statCounters::Icp6sOuthist = 3;
+        Icmp6statCounters::Icp6sBadcode = 259;
+        Icmp6statCounters::Icp6sTooshort = 260;
+        Icmp6statCounters::Icp6sChecksum = 261;
+        Icmp6statCounters::Icp6sBadlen = 262;
+        Icmp6statCounters::Icp6sReflect = 263;
+        Icmp6statCounters::Icp6sInhist = 264;
+        Icmp6statCounters::Icp6sNdToomanyopt = 520;
+        Icmp6statCounters::Icp6sOdstUnreachNoroute = 521;
+        Icmp6statCounters::Icp6sOdstUnreachAdmin = 522;
+        Icmp6statCounters::Icp6sOdstUnreachBeyondscope = 523;
+        Icmp6statCounters::Icp6sOdstUnreachAddr = 524;
+        Icmp6statCounters::Icp6sOdstUnreachNoport = 525;
+        Icmp6statCounters::Icp6sOpacketTooBig = 526;
+        Icmp6statCounters::Icp6sOtimeExceedTransit = 527;
+        Icmp6statCounters::Icp6sOtimeExceedReassembly = 528;
+        Icmp6statCounters::Icp6sOparamprobHeader = 529;
+        Icmp6statCounters::Icp6sOparamprobNextheader = 530;
+        Icmp6statCounters::Icp6sOparamprobOption = 531;
+        Icmp6statCounters::Icp6sOredirect = 532;
+        Icmp6statCounters::Icp6sOunknown = 533;
+        Icmp6statCounters::Icp6sPmtuchg = 534;
+        Icmp6statCounters::Icp6sNdBadopt = 535;
+        Icmp6statCounters::Icp6sBadns = 536;
+        Icmp6statCounters::Icp6sBadna = 537;
+        Icmp6statCounters::Icp6sBadrs = 538;
+        Icmp6statCounters::Icp6sBadra = 539;
+        Icmp6statCounters::Icp6sBadredirect = 540;
+        Icmp6statCounters::Icp6sNcounters = 541;
+    }
+    c_differs! {
+        align Icmp6Dataun: not 4;
+    }
+    // struct icmp6_hdr.icmp6_dataun
+    c_layout! { Icmp6Dataun: 4, _ {
+        icmp6_un_data8: 0, 4;
+    } }
+    // struct icmp6_hdr
+    c_layout! { Icmp6Hdr: 8, 1 {
+        icmp6_type: 0, 1;
+        icmp6_code: 1, 1;
+        icmp6_cksum: 2, 2;
+        icmp6_dataun: 4, 4;
+    } }
+    // struct mld_hdr
+    c_layout! { MldHdr: 24, 1 {
+        mld_icmp6_hdr: 0, 8;
+        mld_addr: 8, 16;
+    } }
+    // struct nd_router_solicit
+    c_layout! { NdRouterSolicit: 8, 1 {
+        nd_rs_hdr: 0, 8;
+    } }
+    // struct nd_router_advert
+    c_layout! { NdRouterAdvert: 16, 1 {
+        nd_ra_hdr: 0, 8;
+        nd_ra_reachable: 8, 4;
+        nd_ra_retransmit: 12, 4;
+    } }
+    // struct nd_neighbor_solicit
+    c_layout! { NdNeighborSolicit: 24, 1 {
+        nd_ns_hdr: 0, 8;
+        nd_ns_target: 8, 16;
+    } }
+    // struct nd_neighbor_advert
+    c_layout! { NdNeighborAdvert: 24, 1 {
+        nd_na_hdr: 0, 8;
+        nd_na_target: 8, 16;
+    } }
+    // struct nd_redirect
+    c_layout! { NdRedirect: 40, 1 {
+        nd_rd_hdr: 0, 8;
+        nd_rd_target: 8, 16;
+        nd_rd_dst: 24, 16;
+    } }
+    // struct nd_opt_hdr
+    c_layout! { NdOptHdr: 2, 1 {
+        nd_opt_type: 0, 1;
+        nd_opt_len: 1, 1;
+    } }
+    // struct nd_opt_prefix_info
+    c_layout! { NdOptPrefixInfo: 32, 1 {
+        nd_opt_pi_type: 0, 1;
+        nd_opt_pi_len: 1, 1;
+        nd_opt_pi_prefix_len: 2, 1;
+        nd_opt_pi_flags_reserved: 3, 1;
+        nd_opt_pi_valid_time: 4, 4;
+        nd_opt_pi_preferred_time: 8, 4;
+        nd_opt_pi_reserved2: 12, 4;
+        nd_opt_pi_prefix: 16, 16;
+    } }
+    // struct nd_opt_rd_hdr
+    c_layout! { NdOptRdHdr: 8, 1 {
+        nd_opt_rh_type: 0, 1;
+        nd_opt_rh_len: 1, 1;
+        nd_opt_rh_reserved1: 2, 2;
+        nd_opt_rh_reserved2: 4, 4;
+    } }
+    // struct nd_opt_mtu
+    c_layout! { NdOptMtu: 8, 1 {
+        nd_opt_mtu_type: 0, 1;
+        nd_opt_mtu_len: 1, 1;
+        nd_opt_mtu_reserved: 2, 2;
+        nd_opt_mtu_mtu: 4, 4;
+    } }
+    // struct nd_opt_route_info
+    c_layout! { NdOptRouteInfo: 8, 1 {
+        nd_opt_rti_type: 0, 1;
+        nd_opt_rti_len: 1, 1;
+        nd_opt_rti_prefixlen: 2, 1;
+        nd_opt_rti_flags: 3, 1;
+        nd_opt_rti_lifetime: 4, 4;
+    } }
+    // struct nd_opt_rdnss
+    c_layout! { NdOptRdnss: 8, 1 {
+        nd_opt_rdnss_type: 0, 1;
+        nd_opt_rdnss_len: 1, 1;
+        nd_opt_rdnss_reserved: 2, 2;
+        nd_opt_rdnss_lifetime: 4, 4;
+    } }
+    // struct nd_opt_dnssl
+    c_layout! { NdOptDnssl: 8, 1 {
+        nd_opt_dnssl_type: 0, 1;
+        nd_opt_dnssl_len: 1, 1;
+        nd_opt_dnssl_reserved: 2, 2;
+        nd_opt_dnssl_lifetime: 4, 4;
+    } }
+    // struct icmp6_namelookup
+    c_layout! { Icmp6Namelookup: 20, 1 {
+        icmp6_nl_hdr: 0, 8;
+        icmp6_nl_nonce: 8, 8;
+        icmp6_nl_ttl: 16, 4;
+    } }
+    // struct icmp6_nodeinfo
+    c_layout! { Icmp6Nodeinfo: 16, 1 {
+        icmp6_ni_hdr: 0, 8;
+        icmp6_ni_nonce: 8, 8;
+    } }
+    // struct ni_reply_fqdn
+    c_layout! { NiReplyFqdn: 8, 1 {
+        ni_fqdn_ttl: 0, 4;
+        ni_fqdn_namelen: 4, 1;
+        ni_fqdn_name: 5, 3;
+    } }
+    // struct icmp6_router_renum
+    c_layout! { Icmp6RouterRenum: 16, 1 {
+        rr_hdr: 0, 8;
+        rr_segnum: 8, 1;
+        rr_flags: 9, 1;
+        rr_maxdelay: 10, 2;
+        rr_reserved: 12, 4;
+    } }
+    // struct rr_pco_match
+    c_layout! { RrPcoMatch: 24, 1 {
+        rpm_code: 0, 1;
+        rpm_len: 1, 1;
+        rpm_ordinal: 2, 1;
+        rpm_matchlen: 3, 1;
+        rpm_minlen: 4, 1;
+        rpm_maxlen: 5, 1;
+        rpm_reserved: 6, 2;
+        rpm_prefix: 8, 16;
+    } }
+    // struct rr_pco_use
+    c_layout! { RrPcoUse: 32, 1 {
+        rpu_uselen: 0, 1;
+        rpu_keeplen: 1, 1;
+        rpu_ramask: 2, 1;
+        rpu_raflags: 3, 1;
+        rpu_vltime: 4, 4;
+        rpu_pltime: 8, 4;
+        rpu_flags: 12, 4;
+        rpu_prefix: 16, 16;
+    } }
+    // struct rr_result
+    c_layout! { RrResult: 24, 1 {
+        rrr_flags: 0, 2;
+        rrr_ordinal: 2, 1;
+        rrr_matchedlen: 3, 1;
+        rrr_ifid: 4, 4;
+        rrr_prefix: 8, 16;
+    } }
+    // struct icmp6_filter
+    c_layout! { Icmp6Filter: 32, 4 {
+        icmp6_filt: 0, 32;
+    } }
+    // struct icmp6stat
+    c_layout! { Icmp6stat: 4328, 8 {
+        icp6s_error: 0, 8;
+        icp6s_canterror: 8, 8;
+        icp6s_toofreq: 16, 8;
+        icp6s_outhist: 24, 2048;
+        icp6s_badcode: 2072, 8;
+        icp6s_tooshort: 2080, 8;
+        icp6s_checksum: 2088, 8;
+        icp6s_badlen: 2096, 8;
+        icp6s_reflect: 2104, 8;
+        icp6s_inhist: 2112, 2048;
+        icp6s_nd_toomanyopt: 4160, 8;
+        icp6s_odst_unreach_noroute: 4168, 8;
+        icp6s_odst_unreach_admin: 4176, 8;
+        icp6s_odst_unreach_beyondscope: 4184, 8;
+        icp6s_odst_unreach_addr: 4192, 8;
+        icp6s_odst_unreach_noport: 4200, 8;
+        icp6s_opacket_too_big: 4208, 8;
+        icp6s_otime_exceed_transit: 4216, 8;
+        icp6s_otime_exceed_reassembly: 4224, 8;
+        icp6s_oparamprob_header: 4232, 8;
+        icp6s_oparamprob_nextheader: 4240, 8;
+        icp6s_oparamprob_option: 4248, 8;
+        icp6s_oredirect: 4256, 8;
+        icp6s_ounknown: 4264, 8;
+        icp6s_pmtuchg: 4272, 8;
+        icp6s_nd_badopt: 4280, 8;
+        icp6s_badns: 4288, 8;
+        icp6s_badna: 4296, 8;
+        icp6s_badrs: 4304, 8;
+        icp6s_badra: 4312, 8;
+        icp6s_badredirect: 4320, 8;
+    } }
+    // enum icmp6stat_counters
+    c_layout! { Icmp6statCounters: 4, _ {} }
+    c_field_sign! {
+        Icmp6Dataun.icmp6_un_data8: unsigned;
+        Icmp6Hdr.icmp6_type: unsigned;
+        Icmp6Hdr.icmp6_code: unsigned;
+        Icmp6Hdr.icmp6_cksum: unsigned;
+        NdRouterAdvert.nd_ra_reachable: unsigned;
+        NdRouterAdvert.nd_ra_retransmit: unsigned;
+        NdOptHdr.nd_opt_type: unsigned;
+        NdOptHdr.nd_opt_len: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_type: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_len: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_prefix_len: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_flags_reserved: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_valid_time: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_preferred_time: unsigned;
+        NdOptPrefixInfo.nd_opt_pi_reserved2: unsigned;
+        NdOptRdHdr.nd_opt_rh_type: unsigned;
+        NdOptRdHdr.nd_opt_rh_len: unsigned;
+        NdOptRdHdr.nd_opt_rh_reserved1: unsigned;
+        NdOptRdHdr.nd_opt_rh_reserved2: unsigned;
+        NdOptMtu.nd_opt_mtu_type: unsigned;
+        NdOptMtu.nd_opt_mtu_len: unsigned;
+        NdOptMtu.nd_opt_mtu_reserved: unsigned;
+        NdOptMtu.nd_opt_mtu_mtu: unsigned;
+        NdOptRouteInfo.nd_opt_rti_type: unsigned;
+        NdOptRouteInfo.nd_opt_rti_len: unsigned;
+        NdOptRouteInfo.nd_opt_rti_prefixlen: unsigned;
+        NdOptRouteInfo.nd_opt_rti_flags: unsigned;
+        NdOptRouteInfo.nd_opt_rti_lifetime: unsigned;
+        NdOptRdnss.nd_opt_rdnss_type: unsigned;
+        NdOptRdnss.nd_opt_rdnss_len: unsigned;
+        NdOptRdnss.nd_opt_rdnss_reserved: unsigned;
+        NdOptRdnss.nd_opt_rdnss_lifetime: unsigned;
+        NdOptDnssl.nd_opt_dnssl_type: unsigned;
+        NdOptDnssl.nd_opt_dnssl_len: unsigned;
+        NdOptDnssl.nd_opt_dnssl_reserved: unsigned;
+        NdOptDnssl.nd_opt_dnssl_lifetime: unsigned;
+        Icmp6Namelookup.icmp6_nl_nonce: unsigned;
+        Icmp6Namelookup.icmp6_nl_ttl: signed;
+        Icmp6Nodeinfo.icmp6_ni_nonce: unsigned;
+        NiReplyFqdn.ni_fqdn_ttl: unsigned;
+        NiReplyFqdn.ni_fqdn_namelen: unsigned;
+        NiReplyFqdn.ni_fqdn_name: unsigned;
+        Icmp6RouterRenum.rr_segnum: unsigned;
+        Icmp6RouterRenum.rr_flags: unsigned;
+        Icmp6RouterRenum.rr_maxdelay: unsigned;
+        Icmp6RouterRenum.rr_reserved: unsigned;
+        RrPcoMatch.rpm_code: unsigned;
+        RrPcoMatch.rpm_len: unsigned;
+        RrPcoMatch.rpm_ordinal: unsigned;
+        RrPcoMatch.rpm_matchlen: unsigned;
+        RrPcoMatch.rpm_minlen: unsigned;
+        RrPcoMatch.rpm_maxlen: unsigned;
+        RrPcoMatch.rpm_reserved: unsigned;
+        RrPcoUse.rpu_uselen: unsigned;
+        RrPcoUse.rpu_keeplen: unsigned;
+        RrPcoUse.rpu_ramask: unsigned;
+        RrPcoUse.rpu_raflags: unsigned;
+        RrPcoUse.rpu_vltime: unsigned;
+        RrPcoUse.rpu_pltime: unsigned;
+        RrPcoUse.rpu_flags: unsigned;
+        RrResult.rrr_flags: unsigned;
+        RrResult.rrr_ordinal: unsigned;
+        RrResult.rrr_matchedlen: unsigned;
+        RrResult.rrr_ifid: unsigned;
+        Icmp6Filter.icmp6_filt: unsigned;
+        Icmp6stat.icp6s_error: unsigned;
+        Icmp6stat.icp6s_canterror: unsigned;
+        Icmp6stat.icp6s_toofreq: unsigned;
+        Icmp6stat.icp6s_outhist: unsigned;
+        Icmp6stat.icp6s_badcode: unsigned;
+        Icmp6stat.icp6s_tooshort: unsigned;
+        Icmp6stat.icp6s_checksum: unsigned;
+        Icmp6stat.icp6s_badlen: unsigned;
+        Icmp6stat.icp6s_reflect: unsigned;
+        Icmp6stat.icp6s_inhist: unsigned;
+        Icmp6stat.icp6s_nd_toomanyopt: unsigned;
+        Icmp6stat.icp6s_odst_unreach_noroute: unsigned;
+        Icmp6stat.icp6s_odst_unreach_admin: unsigned;
+        Icmp6stat.icp6s_odst_unreach_beyondscope: unsigned;
+        Icmp6stat.icp6s_odst_unreach_addr: unsigned;
+        Icmp6stat.icp6s_odst_unreach_noport: unsigned;
+        Icmp6stat.icp6s_opacket_too_big: unsigned;
+        Icmp6stat.icp6s_otime_exceed_transit: unsigned;
+        Icmp6stat.icp6s_otime_exceed_reassembly: unsigned;
+        Icmp6stat.icp6s_oparamprob_header: unsigned;
+        Icmp6stat.icp6s_oparamprob_nextheader: unsigned;
+        Icmp6stat.icp6s_oparamprob_option: unsigned;
+        Icmp6stat.icp6s_oredirect: unsigned;
+        Icmp6stat.icp6s_ounknown: unsigned;
+        Icmp6stat.icp6s_pmtuchg: unsigned;
+        Icmp6stat.icp6s_nd_badopt: unsigned;
+        Icmp6stat.icp6s_badns: unsigned;
+        Icmp6stat.icp6s_badna: unsigned;
+        Icmp6stat.icp6s_badrs: unsigned;
+        Icmp6stat.icp6s_badra: unsigned;
+        Icmp6stat.icp6s_badredirect: unsigned;
+    }
+};
+
+// netinet/icmp_var.rs: netinet/icmp_var.h
+const _: () = {
+    use crate::netinet::icmp_var::*;
+
+    c_value! {
+        ICMPCTL_MASKREPL = 1;
+        ICMPCTL_BMCASTECHO = 2;
+        ICMPCTL_ERRPPSLIMIT = 3;
+        ICMPCTL_REDIRACCEPT = 4;
+        ICMPCTL_REDIRTIMEOUT = 5;
+        ICMPCTL_TSTAMPREPL = 6;
+        ICMPCTL_STATS = 7;
+        ICMPCTL_MAXID = 8;
+    }
+    // struct icmpstat
+    c_layout! { Icmpstat: 736, 8 {
+        icps_error: 0, 8;
+        icps_toofreq: 8, 8;
+        icps_oldshort: 16, 8;
+        icps_oldicmp: 24, 8;
+        icps_outhist: 32, 328;
+        icps_badcode: 360, 8;
+        icps_tooshort: 368, 8;
+        icps_checksum: 376, 8;
+        icps_badlen: 384, 8;
+        icps_reflect: 392, 8;
+        icps_bmcastecho: 400, 8;
+        icps_inhist: 408, 328;
+    } }
+    c_field_sign! {
+        Icmpstat.icps_error: unsigned;
+        Icmpstat.icps_toofreq: unsigned;
+        Icmpstat.icps_oldshort: unsigned;
+        Icmpstat.icps_oldicmp: unsigned;
+        Icmpstat.icps_outhist: unsigned;
+        Icmpstat.icps_badcode: unsigned;
+        Icmpstat.icps_tooshort: unsigned;
+        Icmpstat.icps_checksum: unsigned;
+        Icmpstat.icps_badlen: unsigned;
+        Icmpstat.icps_reflect: unsigned;
+        Icmpstat.icps_bmcastecho: unsigned;
+        Icmpstat.icps_inhist: unsigned;
+    }
+};
+
+// netinet/if_ether.rs: netinet/if_ether.h
+const _: () = {
+    use crate::netinet::if_ether::*;
+
+    c_value! {
+        ETHER_ADDR_LEN = 6;
+        ETHER_TYPE_LEN = 2;
+        ETHER_CRC_LEN = 4;
+        ETHER_HDR_LEN = 14;
+        ETHER_MIN_LEN = 64;
+        ETHER_MAX_LEN = 1518;
+        ETHER_MAX_DIX_LEN = 1536;
+        ETHER_VLAN_ENCAP_LEN = 4;
+        ETHER_ALIGN = 2;
+        ETHER_MAX_HARDMTU_LEN = 65435;
+        EVL_VLID_MASK = 4095;
+        EVL_VLID_NULL = 0;
+        EVL_VLID_MIN = 1;
+        EVL_VLID_MAX = 4094;
+        EVL_PRIO_MAX = 7;
+        EVL_PRIO_BITS = 13;
+        EVL_ENCAPLEN = 4;
+        ETH64_8021_RSVD_PREFIX = 0x180c2000000;
+        ETH64_8021_RSVD_MASK = 0xfffffffffff0;
+        ETHERMTU = 1500;
+        ETHERMIN = 46;
+        ETHER_CRC_POLY_LE = 0xedb88320;
+        ETHER_CRC_POLY_BE = 0x4c11db6;
+        SIN_PROXY = 1;
+        RTF_USETRAILERS = 32768;
+        RTF_PERMANENT_ARP = 8192;
+    }
+    // struct ether_addr
+    c_layout! { EtherAddr: 6, 1 {
+        ether_addr_octet: 0, 6;
+    } }
+    // struct ether_header
+    c_layout! { EtherHeader: 14, 2 {
+        ether_dhost: 0, 6;
+        ether_shost: 6, 6;
+        ether_type: 12, 2;
+    } }
+    // struct ether_vlan_header
+    c_layout! { EtherVlanHeader: 18, 2 {
+        evl_dhost: 0, 6;
+        evl_shost: 6, 6;
+        evl_encap_proto: 12, 2;
+        evl_tag: 14, 2;
+        evl_proto: 16, 2;
+    } }
+    // struct ether_arp
+    c_layout! { EtherArp: 28, 2 {
+        ea_hdr: 0, 8;
+        arp_sha: 8, 6;
+        arp_spa: 14, 4;
+        arp_tha: 18, 6;
+        arp_tpa: 24, 4;
+    } }
+    // struct sockaddr_inarp
+    c_layout! { SockaddrInarp: 16, 4 {
+        sin_len: 0, 1;
+        sin_family: 1, 1;
+        sin_port: 2, 2;
+        sin_addr: 4, 4;
+        sin_srcaddr: 8, 4;
+        sin_tos: 12, 2;
+        sin_other: 14, 2;
+    } }
+    c_field_sign! {
+        EtherAddr.ether_addr_octet: unsigned;
+        EtherHeader.ether_dhost: unsigned;
+        EtherHeader.ether_shost: unsigned;
+        EtherHeader.ether_type: unsigned;
+        EtherVlanHeader.evl_dhost: unsigned;
+        EtherVlanHeader.evl_shost: unsigned;
+        EtherVlanHeader.evl_encap_proto: unsigned;
+        EtherVlanHeader.evl_tag: unsigned;
+        EtherVlanHeader.evl_proto: unsigned;
+        EtherArp.arp_sha: unsigned;
+        EtherArp.arp_spa: unsigned;
+        EtherArp.arp_tha: unsigned;
+        EtherArp.arp_tpa: unsigned;
+        SockaddrInarp.sin_len: unsigned;
+        SockaddrInarp.sin_family: unsigned;
+        SockaddrInarp.sin_port: unsigned;
+        SockaddrInarp.sin_tos: unsigned;
+        SockaddrInarp.sin_other: unsigned;
+    }
+};
+
+// netinet/igmp.rs: netinet/igmp.h
+const _: () = {
+    use crate::netinet::igmp::*;
+
+    c_value! {
+        IGMP_MINLEN = 8;
+        IGMP_HOST_MEMBERSHIP_QUERY = 17;
+        IGMP_v1_HOST_MEMBERSHIP_REPORT = 18;
+        IGMP_DVMRP = 19;
+        IGMP_PIM = 20;
+        IGMP_v2_HOST_MEMBERSHIP_REPORT = 22;
+        IGMP_HOST_LEAVE_MESSAGE = 23;
+        IGMP_MTRACE_REPLY = 30;
+        IGMP_MTRACE_QUERY = 31;
+        IGMP_MAX_HOST_REPORT_DELAY = 10;
+        IGMP_TIMER_SCALE = 10;
+        IGMP_DELAYING_MEMBER = 1;
+        IGMP_IDLE_MEMBER = 2;
+        IGMP_LAZY_MEMBER = 3;
+        IGMP_SLEEPING_MEMBER = 4;
+        IGMP_AWAKENING_MEMBER = 5;
+        IGMP_v1_ROUTER = 1;
+        IGMP_v2_ROUTER = 2;
+        IGMP_AGE_THRESHOLD = 540;
+    }
+    // struct igmp
+    c_layout! { Igmp: 8, 4 {
+        igmp_type: 0, 1;
+        igmp_code: 1, 1;
+        igmp_cksum: 2, 2;
+        igmp_group: 4, 4;
+    } }
+    c_field_sign! {
+        Igmp.igmp_type: unsigned;
+        Igmp.igmp_code: unsigned;
+        Igmp.igmp_cksum: unsigned;
+    }
+};
+
+// netinet/igmp_var.rs: netinet/igmp_var.h
+const _: () = {
+    use crate::netinet::igmp_var::*;
+
+    c_value! {
+        IGMPCTL_STATS = 1;
+        IGMPCTL_MAXID = 2;
+    }
+    // struct igmpstat
+    c_layout! { Igmpstat: 72, 8 {
+        igps_rcv_total: 0, 8;
+        igps_rcv_tooshort: 8, 8;
+        igps_rcv_badsum: 16, 8;
+        igps_rcv_queries: 24, 8;
+        igps_rcv_badqueries: 32, 8;
+        igps_rcv_reports: 40, 8;
+        igps_rcv_badreports: 48, 8;
+        igps_rcv_ourreports: 56, 8;
+        igps_snd_reports: 64, 8;
+    } }
+    c_field_sign! {
+        Igmpstat.igps_rcv_total: unsigned;
+        Igmpstat.igps_rcv_tooshort: unsigned;
+        Igmpstat.igps_rcv_badsum: unsigned;
+        Igmpstat.igps_rcv_queries: unsigned;
+        Igmpstat.igps_rcv_badqueries: unsigned;
+        Igmpstat.igps_rcv_reports: unsigned;
+        Igmpstat.igps_rcv_badreports: unsigned;
+        Igmpstat.igps_rcv_ourreports: unsigned;
+        Igmpstat.igps_snd_reports: unsigned;
+    }
+};
+
+// netinet/in_.rs: netinet/in.h
+const _: () = {
+    use crate::netinet::in_::*;
+
+    c_value! {
+        IPPROTO_IP = 0;
+        IPPROTO_HOPOPTS = 0;
+        IPPROTO_ICMP = 1;
+        IPPROTO_IGMP = 2;
+        IPPROTO_GGP = 3;
+        IPPROTO_IPIP = 4;
+        IPPROTO_IPV4 = 4;
+        IPPROTO_TCP = 6;
+        IPPROTO_EGP = 8;
+        IPPROTO_PUP = 12;
+        IPPROTO_UDP = 17;
+        IPPROTO_IDP = 22;
+        IPPROTO_TP = 29;
+        IPPROTO_IPV6 = 41;
+        IPPROTO_ROUTING = 43;
+        IPPROTO_FRAGMENT = 44;
+        IPPROTO_RSVP = 46;
+        IPPROTO_GRE = 47;
+        IPPROTO_ESP = 50;
+        IPPROTO_AH = 51;
+        IPPROTO_MOBILE = 55;
+        IPPROTO_ICMPV6 = 58;
+        IPPROTO_NONE = 59;
+        IPPROTO_DSTOPTS = 60;
+        IPPROTO_EON = 80;
+        IPPROTO_ETHERIP = 97;
+        IPPROTO_ENCAP = 98;
+        IPPROTO_PIM = 103;
+        IPPROTO_IPCOMP = 108;
+        IPPROTO_CARP = 112;
+        IPPROTO_SCTP = 132;
+        IPPROTO_UDPLITE = 136;
+        IPPROTO_MPLS = 137;
+        IPPROTO_PFSYNC = 240;
+        IPPROTO_RAW = 255;
+        IPPROTO_MAX = 256;
+        IPPROTO_DIVERT = 258;
+        IPPORT_RESERVED = 1024;
+        IPPORT_USERRESERVED = 49151;
+        IPPORT_HIFIRSTAUTO = 49152;
+        IPPORT_HILASTAUTO = 65535;
+        IPPROTO_DONE = 257;
+        IN_CLASSA_NET = 255;
+        IN_CLASSA_NSHIFT = 24;
+        IN_CLASSA_HOST = 0xffffff00;
+        IN_CLASSA_MAX = 128;
+        IN_CLASSB_NET = 65535;
+        IN_CLASSB_NSHIFT = 16;
+        IN_CLASSB_HOST = 0xffff0000;
+        IN_CLASSB_MAX = 0x10000;
+        IN_CLASSC_NET = 0xffffff;
+        IN_CLASSC_NSHIFT = 8;
+        IN_CLASSC_HOST = 0xff000000;
+        IN_CLASSD_NET = 240;
+        IN_CLASSD_NSHIFT = 28;
+        IN_CLASSD_HOST = 0xffffff0f;
+        IN_RFC3021_NET = 0xfeffffff;
+        IN_RFC3021_NSHIFT = 31;
+        IN_RFC3021_HOST = 0x1000000;
+        INADDR_ANY = 0;
+        INADDR_LOOPBACK = 0x100007f;
+        INADDR_BROADCAST = 0xffffffff;
+        INADDR_UNSPEC_GROUP = 224;
+        INADDR_ALLHOSTS_GROUP = 0x10000e0;
+        INADDR_ALLROUTERS_GROUP = 0x20000e0;
+        INADDR_CARP_GROUP = 0x120000e0;
+        INADDR_PFSYNC_GROUP = 0xf00000e0;
+        INADDR_MAX_LOCAL_GROUP = 0xff0000e0;
+        IN_LOOPBACKNET = 127;
+        IP_OPTIONS = 1;
+        IP_HDRINCL = 2;
+        IP_TOS = 3;
+        IP_TTL = 4;
+        IP_RECVOPTS = 5;
+        IP_RECVRETOPTS = 6;
+        IP_RECVDSTADDR = 7;
+        IP_RETOPTS = 8;
+        IP_MULTICAST_IF = 9;
+        IP_MULTICAST_TTL = 10;
+        IP_MULTICAST_LOOP = 11;
+        IP_ADD_MEMBERSHIP = 12;
+        IP_DROP_MEMBERSHIP = 13;
+        IP_PORTRANGE = 19;
+        IP_AUTH_LEVEL = 20;
+        IP_ESP_TRANS_LEVEL = 21;
+        IP_ESP_NETWORK_LEVEL = 22;
+        IP_IPSEC_LOCAL_ID = 23;
+        IP_IPSEC_REMOTE_ID = 24;
+        IP_IPSEC_LOCAL_CRED = 25;
+        IP_IPSEC_REMOTE_CRED = 26;
+        IP_IPSEC_LOCAL_AUTH = 27;
+        IP_IPSEC_REMOTE_AUTH = 28;
+        IP_IPCOMP_LEVEL = 29;
+        IP_RECVIF = 30;
+        IP_RECVTTL = 31;
+        IP_MINTTL = 32;
+        IP_RECVDSTPORT = 33;
+        IP_PIPEX = 34;
+        IP_RECVRTABLE = 35;
+        IP_IPSECFLOWINFO = 36;
+        IP_IPDEFTTL = 37;
+        IP_SENDSRCADDR = 7;
+        IP_RTABLE = 4129;
+        IPSEC_LEVEL_BYPASS = 0;
+        IPSEC_LEVEL_NONE = 0;
+        IPSEC_LEVEL_AVAIL = 1;
+        IPSEC_LEVEL_USE = 2;
+        IPSEC_LEVEL_REQUIRE = 3;
+        IPSEC_LEVEL_UNIQUE = 4;
+        IPSEC_LEVEL_DEFAULT = 1;
+        IPSEC_AUTH_LEVEL_DEFAULT = 1;
+        IPSEC_ESP_TRANS_LEVEL_DEFAULT = 1;
+        IPSEC_ESP_NETWORK_LEVEL_DEFAULT = 1;
+        IPSEC_IPCOMP_LEVEL_DEFAULT = 1;
+        IP_DEFAULT_MULTICAST_TTL = 1;
+        IP_DEFAULT_MULTICAST_LOOP = 1;
+        IP_MIN_MEMBERSHIPS = 15;
+        IP_MAX_MEMBERSHIPS = 4095;
+        IP_PORTRANGE_DEFAULT = 0;
+        IP_PORTRANGE_HIGH = 1;
+        IP_PORTRANGE_LOW = 2;
+        INET_ADDRSTRLEN = 16;
+        IPPROTO_MAXID = 259;
+        IPCTL_FORWARDING = 1;
+        IPCTL_SENDREDIRECTS = 2;
+        IPCTL_DEFTTL = 3;
+        IPCTL_SOURCEROUTE = 5;
+        IPCTL_DIRECTEDBCAST = 6;
+        IPCTL_IPPORT_FIRSTAUTO = 7;
+        IPCTL_IPPORT_LASTAUTO = 8;
+        IPCTL_IPPORT_HIFIRSTAUTO = 9;
+        IPCTL_IPPORT_HILASTAUTO = 10;
+        IPCTL_IPPORT_MAXQUEUE = 11;
+        IPCTL_ENCDEBUG = 12;
+        IPCTL_IPSEC_STATS = 13;
+        IPCTL_IPSEC_EXPIRE_ACQUIRE = 14;
+        IPCTL_IPSEC_EMBRYONIC_SA_TIMEOUT = 15;
+        IPCTL_IPSEC_REQUIRE_PFS = 16;
+        IPCTL_IPSEC_SOFT_ALLOCATIONS = 17;
+        IPCTL_IPSEC_ALLOCATIONS = 18;
+        IPCTL_IPSEC_SOFT_BYTES = 19;
+        IPCTL_IPSEC_BYTES = 20;
+        IPCTL_IPSEC_TIMEOUT = 21;
+        IPCTL_IPSEC_SOFT_TIMEOUT = 22;
+        IPCTL_IPSEC_SOFT_FIRSTUSE = 23;
+        IPCTL_IPSEC_FIRSTUSE = 24;
+        IPCTL_IPSEC_ENC_ALGORITHM = 25;
+        IPCTL_IPSEC_AUTH_ALGORITHM = 26;
+        IPCTL_MTUDISC = 27;
+        IPCTL_MTUDISCTIMEOUT = 28;
+        IPCTL_IPSEC_IPCOMP_ALGORITHM = 29;
+        IPCTL_IFQUEUE = 30;
+        IPCTL_MFORWARDING = 31;
+        IPCTL_MULTIPATH = 32;
+        IPCTL_STATS = 33;
+        IPCTL_MRTPROTO = 34;
+        IPCTL_MRTSTATS = 35;
+        IPCTL_ARPQUEUED = 36;
+        IPCTL_MRTMFC = 37;
+        IPCTL_MRTVIF = 38;
+        IPCTL_ARPTIMEOUT = 39;
+        IPCTL_ARPDOWN = 40;
+        IPCTL_ARPQUEUE = 41;
+        IPCTL_MAXID = 42;
+    }
+    // struct in_addr
+    c_layout! { InAddr: 4, 4 {
+        s_addr: 0, 4;
+    } }
+    // struct sockaddr_in
+    c_layout! { SockaddrIn: 16, 4 {
+        sin_len: 0, 1;
+        sin_family: 1, 1;
+        sin_port: 2, 2;
+        sin_addr: 4, 4;
+        sin_zero: 8, 8;
+    } }
+    // struct ip_opts
+    c_layout! { IpOpts: 44, 4 {
+        ip_dst: 0, 4;
+        ip_opts: 4, 40;
+    } }
+    // struct ip_mreq
+    c_layout! { IpMreq: 8, 4 {
+        imr_multiaddr: 0, 4;
+        imr_interface: 4, 4;
+    } }
+    // struct ip_mreqn
+    c_layout! { IpMreqn: 12, 4 {
+        imr_multiaddr: 0, 4;
+        imr_address: 4, 4;
+        imr_ifindex: 8, 4;
+    } }
+    c_field_sign! {
+        InAddr.s_addr: unsigned;
+        SockaddrIn.sin_len: unsigned;
+        SockaddrIn.sin_family: unsigned;
+        SockaddrIn.sin_port: unsigned;
+        SockaddrIn.sin_zero: signed;
+        IpOpts.ip_opts: signed;
+        IpMreqn.imr_ifindex: signed;
+    }
+};
+
+// netinet/in_var.rs: netinet/in_var.h
+const _: () = {
+    use crate::netinet::in_var::*;
+
+    // struct in_aliasreq
+    c_layout! { InAliasreq: 64, 4 {
+        ifra_name: 0, 16;
+        ifra_addr: 16, 16;
+        ifra_dstaddr: 32, 16;
+        ifra_mask: 48, 16;
+    } }
+    c_field_sign! {
+        InAliasreq.ifra_name: unsigned;
+    }
+};
+
 // netinet/ip.rs: netinet/ip.h
 const _: () = {
     use crate::netinet::ip::*;
@@ -8882,6 +12138,2360 @@ const _: () = {
         Ippseudo.ippseudo_pad: unsigned;
         Ippseudo.ippseudo_p: unsigned;
         Ippseudo.ippseudo_len: unsigned;
+    }
+};
+
+// netinet/ip6.rs: netinet/ip6.h
+const _: () = {
+    use crate::netinet::ip6::*;
+
+    c_value! {
+        IPV6_VERSION = 96;
+        IPV6_VERSION_MASK = 240;
+        IPV6_FLOWINFO_MASK = 0xffffff0f;
+        IPV6_FLOWLABEL_MASK = 0xffff0f00;
+        IP6TOS_CE = 1;
+        IP6TOS_ECT = 2;
+        IP6OPT_PAD1 = 0;
+        IP6OPT_PADN = 1;
+        IP6OPT_JUMBO = 194;
+        IP6OPT_NSAP_ADDR = 195;
+        IP6OPT_TUNNEL_LIMIT = 4;
+        IP6OPT_ROUTER_ALERT = 5;
+        IP6OPT_RTALERT_LEN = 4;
+        IP6OPT_RTALERT_MLD = 0;
+        IP6OPT_RTALERT_RSVP = 1;
+        IP6OPT_RTALERT_ACTNET = 2;
+        IP6OPT_MINLEN = 2;
+        IP6OPT_TYPE_SKIP = 0;
+        IP6OPT_TYPE_DISCARD = 64;
+        IP6OPT_TYPE_FORCEICMP = 128;
+        IP6OPT_TYPE_ICMP = 192;
+        IP6OPT_MUTABLE = 32;
+        IP6OPT_JUMBO_LEN = 6;
+        IP6_ALERT_MLD = 0;
+        IP6_ALERT_RSVP = 256;
+        IP6_ALERT_AN = 512;
+        IP6F_OFF_MASK = 63743;
+        IP6F_RESERVED_MASK = 1536;
+        IP6F_MORE_FRAG = 256;
+        IPV6_MAXHLIM = 255;
+        IPV6_DEFHLIM = 64;
+        IPV6_FRAGTTL = 120;
+        IPV6_HLIMDEC = 1;
+        IPV6_MMTU = 1280;
+        IPV6_MAXPACKET = 65535;
+    }
+    // struct ip6_hdr
+    c_layout! { Ip6Hdr: 40, 1 {
+        ip6_flow: 0, 4;
+        ip6_plen: 4, 2;
+        ip6_nxt: 6, 1;
+        ip6_hlim: 7, 1;
+        ip6_src: 8, 16;
+        ip6_dst: 24, 16;
+    } }
+    // struct ip6_hdr_pseudo
+    c_layout! { Ip6HdrPseudo: 40, 1 {
+        ip6ph_src: 0, 16;
+        ip6ph_dst: 16, 16;
+        ip6ph_len: 32, 4;
+        ip6ph_zero: 36, 3;
+        ip6ph_nxt: 39, 1;
+    } }
+    // struct ip6_ext
+    c_layout! { Ip6Ext: 2, 1 {
+        ip6e_nxt: 0, 1;
+        ip6e_len: 1, 1;
+    } }
+    // struct ip6_hbh
+    c_layout! { Ip6Hbh: 2, 1 {
+        ip6h_nxt: 0, 1;
+        ip6h_len: 1, 1;
+    } }
+    // struct ip6_dest
+    c_layout! { Ip6Dest: 2, 1 {
+        ip6d_nxt: 0, 1;
+        ip6d_len: 1, 1;
+    } }
+    // struct ip6_opt
+    c_layout! { Ip6Opt: 2, 1 {
+        ip6o_type: 0, 1;
+        ip6o_len: 1, 1;
+    } }
+    // struct ip6_opt_jumbo
+    c_layout! { Ip6OptJumbo: 6, 1 {
+        ip6oj_type: 0, 1;
+        ip6oj_len: 1, 1;
+        ip6oj_jumbo_len: 2, 4;
+    } }
+    // struct ip6_opt_nsap
+    c_layout! { Ip6OptNsap: 4, 1 {
+        ip6on_type: 0, 1;
+        ip6on_len: 1, 1;
+        ip6on_src_nsap_len: 2, 1;
+        ip6on_dst_nsap_len: 3, 1;
+    } }
+    // struct ip6_opt_tunnel
+    c_layout! { Ip6OptTunnel: 3, 1 {
+        ip6ot_type: 0, 1;
+        ip6ot_len: 1, 1;
+        ip6ot_encap_limit: 2, 1;
+    } }
+    // struct ip6_opt_router
+    c_layout! { Ip6OptRouter: 4, 1 {
+        ip6or_type: 0, 1;
+        ip6or_len: 1, 1;
+        ip6or_value: 2, 2;
+    } }
+    // struct ip6_rthdr
+    c_layout! { Ip6Rthdr: 4, 1 {
+        ip6r_nxt: 0, 1;
+        ip6r_len: 1, 1;
+        ip6r_type: 2, 1;
+        ip6r_segleft: 3, 1;
+    } }
+    // struct ip6_rthdr0
+    c_layout! { Ip6Rthdr0: 8, 1 {
+        ip6r0_nxt: 0, 1;
+        ip6r0_len: 1, 1;
+        ip6r0_type: 2, 1;
+        ip6r0_segleft: 3, 1;
+        ip6r0_reserved: 4, 4;
+    } }
+    // struct ip6_frag
+    c_layout! { Ip6Frag: 8, 1 {
+        ip6f_nxt: 0, 1;
+        ip6f_reserved: 1, 1;
+        ip6f_offlg: 2, 2;
+        ip6f_ident: 4, 4;
+    } }
+    c_field_sign! {
+        Ip6Hdr.ip6_flow: unsigned;
+        Ip6Hdr.ip6_plen: unsigned;
+        Ip6Hdr.ip6_nxt: unsigned;
+        Ip6Hdr.ip6_hlim: unsigned;
+        Ip6HdrPseudo.ip6ph_len: unsigned;
+        Ip6HdrPseudo.ip6ph_zero: unsigned;
+        Ip6HdrPseudo.ip6ph_nxt: unsigned;
+        Ip6Ext.ip6e_nxt: unsigned;
+        Ip6Ext.ip6e_len: unsigned;
+        Ip6Hbh.ip6h_nxt: unsigned;
+        Ip6Hbh.ip6h_len: unsigned;
+        Ip6Dest.ip6d_nxt: unsigned;
+        Ip6Dest.ip6d_len: unsigned;
+        Ip6Opt.ip6o_type: unsigned;
+        Ip6Opt.ip6o_len: unsigned;
+        Ip6OptJumbo.ip6oj_type: unsigned;
+        Ip6OptJumbo.ip6oj_len: unsigned;
+        Ip6OptJumbo.ip6oj_jumbo_len: unsigned;
+        Ip6OptNsap.ip6on_type: unsigned;
+        Ip6OptNsap.ip6on_len: unsigned;
+        Ip6OptNsap.ip6on_src_nsap_len: unsigned;
+        Ip6OptNsap.ip6on_dst_nsap_len: unsigned;
+        Ip6OptTunnel.ip6ot_type: unsigned;
+        Ip6OptTunnel.ip6ot_len: unsigned;
+        Ip6OptTunnel.ip6ot_encap_limit: unsigned;
+        Ip6OptRouter.ip6or_type: unsigned;
+        Ip6OptRouter.ip6or_len: unsigned;
+        Ip6OptRouter.ip6or_value: unsigned;
+        Ip6Rthdr.ip6r_nxt: unsigned;
+        Ip6Rthdr.ip6r_len: unsigned;
+        Ip6Rthdr.ip6r_type: unsigned;
+        Ip6Rthdr.ip6r_segleft: unsigned;
+        Ip6Rthdr0.ip6r0_nxt: unsigned;
+        Ip6Rthdr0.ip6r0_len: unsigned;
+        Ip6Rthdr0.ip6r0_type: unsigned;
+        Ip6Rthdr0.ip6r0_segleft: unsigned;
+        Ip6Rthdr0.ip6r0_reserved: unsigned;
+        Ip6Frag.ip6f_nxt: unsigned;
+        Ip6Frag.ip6f_reserved: unsigned;
+        Ip6Frag.ip6f_offlg: unsigned;
+        Ip6Frag.ip6f_ident: unsigned;
+    }
+};
+
+// netinet/ip_ah.rs: netinet/ip_ah.h
+const _: () = {
+    use crate::netinet::ip_ah::*;
+
+    c_value! {
+        AH_FLENGTH = 8;
+        AHCTL_ENABLE = 1;
+        AHCTL_STATS = 2;
+        AHCTL_MAXID = 3;
+        AhstatCounters::AhsHdrops = 0;
+        AhstatCounters::AhsNopf = 1;
+        AhstatCounters::AhsNotdb = 2;
+        AhstatCounters::AhsBadkcr = 3;
+        AhstatCounters::AhsBadauth = 4;
+        AhstatCounters::AhsNoxform = 5;
+        AhstatCounters::AhsQfull = 6;
+        AhstatCounters::AhsWrap = 7;
+        AhstatCounters::AhsReplay = 8;
+        AhstatCounters::AhsBadauthl = 9;
+        AhstatCounters::AhsInput = 10;
+        AhstatCounters::AhsOutput = 11;
+        AhstatCounters::AhsInvalid = 12;
+        AhstatCounters::AhsIbytes = 13;
+        AhstatCounters::AhsObytes = 14;
+        AhstatCounters::AhsToobig = 15;
+        AhstatCounters::AhsPdrops = 16;
+        AhstatCounters::AhsCrypto = 17;
+        AhstatCounters::AhsOutfail = 18;
+        AhstatCounters::AhsNcounters = 19;
+    }
+    // struct ahstat
+    c_layout! { Ahstat: 152, 8 {
+        ahs_hdrops: 0, 8;
+        ahs_nopf: 8, 8;
+        ahs_notdb: 16, 8;
+        ahs_badkcr: 24, 8;
+        ahs_badauth: 32, 8;
+        ahs_noxform: 40, 8;
+        ahs_qfull: 48, 8;
+        ahs_wrap: 56, 8;
+        ahs_replay: 64, 8;
+        ahs_badauthl: 72, 8;
+        ahs_input: 80, 8;
+        ahs_output: 88, 8;
+        ahs_invalid: 96, 8;
+        ahs_ibytes: 104, 8;
+        ahs_obytes: 112, 8;
+        ahs_toobig: 120, 8;
+        ahs_pdrops: 128, 8;
+        ahs_crypto: 136, 8;
+        ahs_outfail: 144, 8;
+    } }
+    // enum ahstat_counters
+    c_layout! { AhstatCounters: 4, _ {} }
+    c_field_sign! {
+        Ahstat.ahs_hdrops: unsigned;
+        Ahstat.ahs_nopf: unsigned;
+        Ahstat.ahs_notdb: unsigned;
+        Ahstat.ahs_badkcr: unsigned;
+        Ahstat.ahs_badauth: unsigned;
+        Ahstat.ahs_noxform: unsigned;
+        Ahstat.ahs_qfull: unsigned;
+        Ahstat.ahs_wrap: unsigned;
+        Ahstat.ahs_replay: unsigned;
+        Ahstat.ahs_badauthl: unsigned;
+        Ahstat.ahs_input: unsigned;
+        Ahstat.ahs_output: unsigned;
+        Ahstat.ahs_invalid: unsigned;
+        Ahstat.ahs_ibytes: unsigned;
+        Ahstat.ahs_obytes: unsigned;
+        Ahstat.ahs_toobig: unsigned;
+        Ahstat.ahs_pdrops: unsigned;
+        Ahstat.ahs_crypto: unsigned;
+        Ahstat.ahs_outfail: unsigned;
+    }
+};
+
+// netinet/ip_divert.rs: netinet/ip_divert.h
+const _: () = {
+    use crate::netinet::ip_divert::*;
+
+    c_value! {
+        DIVERTCTL_RECVSPACE = 1;
+        DIVERTCTL_SENDSPACE = 2;
+        DIVERTCTL_STATS = 3;
+        DIVERTCTL_MAXID = 4;
+        DIVS_NCOUNTERS = 5;
+    }
+    // struct divstat
+    c_layout! { Divstat: 40, 8 {
+        divs_ipackets: 0, 8;
+        divs_noport: 8, 8;
+        divs_fullsock: 16, 8;
+        divs_opackets: 24, 8;
+        divs_errors: 32, 8;
+    } }
+    c_field_sign! {
+        Divstat.divs_ipackets: unsigned;
+        Divstat.divs_noport: unsigned;
+        Divstat.divs_fullsock: unsigned;
+        Divstat.divs_opackets: unsigned;
+        Divstat.divs_errors: unsigned;
+    }
+};
+
+// netinet/ip_esp.rs: netinet/ip_esp.h
+const _: () = {
+    use crate::netinet::ip_esp::*;
+
+    c_value! {
+        ESPCTL_ENABLE = 1;
+        ESPCTL_UDPENCAP_ENABLE = 2;
+        ESPCTL_UDPENCAP_PORT = 3;
+        ESPCTL_STATS = 4;
+        ESPCTL_MAXID = 5;
+        EspstatCounters::EspsHdrops = 0;
+        EspstatCounters::EspsNopf = 1;
+        EspstatCounters::EspsNotdb = 2;
+        EspstatCounters::EspsBadkcr = 3;
+        EspstatCounters::EspsQfull = 4;
+        EspstatCounters::EspsNoxform = 5;
+        EspstatCounters::EspsBadilen = 6;
+        EspstatCounters::EspsWrap = 7;
+        EspstatCounters::EspsBadenc = 8;
+        EspstatCounters::EspsBadauth = 9;
+        EspstatCounters::EspsReplay = 10;
+        EspstatCounters::EspsInput = 11;
+        EspstatCounters::EspsOutput = 12;
+        EspstatCounters::EspsInvalid = 13;
+        EspstatCounters::EspsIbytes = 14;
+        EspstatCounters::EspsObytes = 15;
+        EspstatCounters::EspsToobig = 16;
+        EspstatCounters::EspsPdrops = 17;
+        EspstatCounters::EspsCrypto = 18;
+        EspstatCounters::EspsUdpencin = 19;
+        EspstatCounters::EspsUdpencout = 20;
+        EspstatCounters::EspsUdpinval = 21;
+        EspstatCounters::EspsUdpneeded = 22;
+        EspstatCounters::EspsOutfail = 23;
+        EspstatCounters::EspsNcounters = 24;
+    }
+    // struct espstat
+    c_layout! { Espstat: 192, 8 {
+        esps_hdrops: 0, 8;
+        esps_nopf: 8, 8;
+        esps_notdb: 16, 8;
+        esps_badkcr: 24, 8;
+        esps_qfull: 32, 8;
+        esps_noxform: 40, 8;
+        esps_badilen: 48, 8;
+        esps_wrap: 56, 8;
+        esps_badenc: 64, 8;
+        esps_badauth: 72, 8;
+        esps_replay: 80, 8;
+        esps_input: 88, 8;
+        esps_output: 96, 8;
+        esps_invalid: 104, 8;
+        esps_ibytes: 112, 8;
+        esps_obytes: 120, 8;
+        esps_toobig: 128, 8;
+        esps_pdrops: 136, 8;
+        esps_crypto: 144, 8;
+        esps_udpencin: 152, 8;
+        esps_udpencout: 160, 8;
+        esps_udpinval: 168, 8;
+        esps_udpneeded: 176, 8;
+        esps_outfail: 184, 8;
+    } }
+    // enum espstat_counters
+    c_layout! { EspstatCounters: 4, _ {} }
+    c_field_sign! {
+        Espstat.esps_hdrops: unsigned;
+        Espstat.esps_nopf: unsigned;
+        Espstat.esps_notdb: unsigned;
+        Espstat.esps_badkcr: unsigned;
+        Espstat.esps_qfull: unsigned;
+        Espstat.esps_noxform: unsigned;
+        Espstat.esps_badilen: unsigned;
+        Espstat.esps_wrap: unsigned;
+        Espstat.esps_badenc: unsigned;
+        Espstat.esps_badauth: unsigned;
+        Espstat.esps_replay: unsigned;
+        Espstat.esps_input: unsigned;
+        Espstat.esps_output: unsigned;
+        Espstat.esps_invalid: unsigned;
+        Espstat.esps_ibytes: unsigned;
+        Espstat.esps_obytes: unsigned;
+        Espstat.esps_toobig: unsigned;
+        Espstat.esps_pdrops: unsigned;
+        Espstat.esps_crypto: unsigned;
+        Espstat.esps_udpencin: unsigned;
+        Espstat.esps_udpencout: unsigned;
+        Espstat.esps_udpinval: unsigned;
+        Espstat.esps_udpneeded: unsigned;
+        Espstat.esps_outfail: unsigned;
+    }
+};
+
+// netinet/ip_icmp.rs: netinet/ip_icmp.h
+const _: () = {
+    use crate::netinet::ip_icmp::*;
+
+    c_value! {
+        ICMP_EXT_HDR_VERSION = 32;
+        ICMP_EXT_HDR_VMASK = 240;
+        ICMP_EXT_OFFSET = 128;
+        ICMP_EXT_MPLS = 1;
+        ICMP_EXT_IFINFO = 2;
+        ICMP_MINLEN = 8;
+        ICMP_TSLEN = 20;
+        ICMP_MASKLEN = 12;
+        ICMP_ADVLENMIN = 36;
+        ICMP_V6ADVLENMIN = 68;
+        ICMP_ADVLENMAX = 108;
+        ICMP_ECHOREPLY = 0;
+        ICMP_UNREACH = 3;
+        ICMP_UNREACH_NET = 0;
+        ICMP_UNREACH_HOST = 1;
+        ICMP_UNREACH_PROTOCOL = 2;
+        ICMP_UNREACH_PORT = 3;
+        ICMP_UNREACH_NEEDFRAG = 4;
+        ICMP_UNREACH_SRCFAIL = 5;
+        ICMP_UNREACH_NET_UNKNOWN = 6;
+        ICMP_UNREACH_HOST_UNKNOWN = 7;
+        ICMP_UNREACH_ISOLATED = 8;
+        ICMP_UNREACH_NET_PROHIB = 9;
+        ICMP_UNREACH_HOST_PROHIB = 10;
+        ICMP_UNREACH_TOSNET = 11;
+        ICMP_UNREACH_TOSHOST = 12;
+        ICMP_UNREACH_FILTER_PROHIB = 13;
+        ICMP_UNREACH_HOST_PRECEDENCE = 14;
+        ICMP_UNREACH_PRECEDENCE_CUTOFF = 15;
+        ICMP_SOURCEQUENCH = 4;
+        ICMP_REDIRECT = 5;
+        ICMP_REDIRECT_NET = 0;
+        ICMP_REDIRECT_HOST = 1;
+        ICMP_REDIRECT_TOSNET = 2;
+        ICMP_REDIRECT_TOSHOST = 3;
+        ICMP_ALTHOSTADDR = 6;
+        ICMP_ECHO = 8;
+        ICMP_ROUTERADVERT = 9;
+        ICMP_ROUTERADVERT_NORMAL = 0;
+        ICMP_ROUTERADVERT_NOROUTE_COMMON = 16;
+        ICMP_ROUTERSOLICIT = 10;
+        ICMP_TIMXCEED = 11;
+        ICMP_TIMXCEED_INTRANS = 0;
+        ICMP_TIMXCEED_REASS = 1;
+        ICMP_PARAMPROB = 12;
+        ICMP_PARAMPROB_ERRATPTR = 0;
+        ICMP_PARAMPROB_OPTABSENT = 1;
+        ICMP_PARAMPROB_LENGTH = 2;
+        ICMP_TSTAMP = 13;
+        ICMP_TSTAMPREPLY = 14;
+        ICMP_IREQ = 15;
+        ICMP_IREQREPLY = 16;
+        ICMP_MASKREQ = 17;
+        ICMP_MASKREPLY = 18;
+        ICMP_TRACEROUTE = 30;
+        ICMP_DATACONVERR = 31;
+        ICMP_MOBILE_REDIRECT = 32;
+        ICMP_IPV6_WHEREAREYOU = 33;
+        ICMP_IPV6_IAMHERE = 34;
+        ICMP_MOBILE_REGREQUEST = 35;
+        ICMP_MOBILE_REGREPLY = 36;
+        ICMP_SKIP = 39;
+        ICMP_PHOTURIS = 40;
+        ICMP_PHOTURIS_UNKNOWN_INDEX = 1;
+        ICMP_PHOTURIS_AUTH_FAILED = 2;
+        ICMP_PHOTURIS_DECRYPT_FAILED = 3;
+        ICMP_MAXTYPE = 40;
+    }
+    // struct icmp_ra_addr
+    c_layout! { IcmpRaAddr: 8, 4 {
+        ira_addr: 0, 4;
+        ira_preference: 4, 4;
+    } }
+    // struct ih_exthdr
+    c_layout! { IhExthdr: 2, 1 {
+        iex_pad: 0, 1;
+        iex_length: 1, 1;
+    } }
+    // struct ih_idseq
+    c_layout! { IhIdseq: 4, 2 {
+        icd_id: 0, 2;
+        icd_seq: 2, 2;
+    } }
+    // struct ih_pmtu
+    c_layout! { IhPmtu: 4, 2 {
+        ipm_void: 0, 2;
+        ipm_nextmtu: 2, 2;
+    } }
+    // struct ih_rtradv
+    c_layout! { IhRtradv: 4, 2 {
+        irt_num_addrs: 0, 1;
+        irt_wpa: 1, 1;
+        irt_lifetime: 2, 2;
+    } }
+    // struct id_ts
+    c_layout! { IdTs: 12, 4 {
+        its_otime: 0, 4;
+        its_rtime: 4, 4;
+        its_ttime: 8, 4;
+    } }
+    // struct id_ip
+    c_layout! { IdIp: 20, 4 {
+        idi_ip: 0, 20;
+    } }
+    // struct icmp
+    c_layout! { Icmp: 28, 4 {
+        icmp_type: 0, 1;
+        icmp_code: 1, 1;
+        icmp_cksum: 2, 2;
+        icmp_hun: 4, 4;
+        icmp_dun: 8, 20;
+    } }
+    // struct icmp_ext_hdr
+    c_layout! { IcmpExtHdr: 4, 2 {
+        ieh_version: 0, 1;
+        ieh_res: 1, 1;
+        ieh_cksum: 2, 2;
+    } }
+    // struct icmp_ext_obj_hdr
+    c_layout! { IcmpExtObjHdr: 4, 2 {
+        ieo_length: 0, 2;
+        ieo_cnum: 2, 1;
+        ieo_ctype: 3, 1;
+    } }
+    c_field_sign! {
+        IcmpRaAddr.ira_addr: unsigned;
+        IcmpRaAddr.ira_preference: unsigned;
+        IhExthdr.iex_pad: unsigned;
+        IhExthdr.iex_length: unsigned;
+        IhIdseq.icd_id: unsigned;
+        IhIdseq.icd_seq: unsigned;
+        IhPmtu.ipm_void: unsigned;
+        IhPmtu.ipm_nextmtu: unsigned;
+        IhRtradv.irt_num_addrs: unsigned;
+        IhRtradv.irt_wpa: unsigned;
+        IhRtradv.irt_lifetime: unsigned;
+        IdTs.its_otime: unsigned;
+        IdTs.its_rtime: unsigned;
+        IdTs.its_ttime: unsigned;
+        Icmp.icmp_type: unsigned;
+        Icmp.icmp_code: unsigned;
+        Icmp.icmp_cksum: unsigned;
+        IcmpExtHdr.ieh_version: unsigned;
+        IcmpExtHdr.ieh_res: unsigned;
+        IcmpExtHdr.ieh_cksum: unsigned;
+        IcmpExtObjHdr.ieo_length: unsigned;
+        IcmpExtObjHdr.ieo_cnum: unsigned;
+        IcmpExtObjHdr.ieo_ctype: unsigned;
+    }
+};
+
+// netinet/ip_ipcomp.rs: netinet/ip_ipcomp.h
+const _: () = {
+    use crate::netinet::ip_ipcomp::*;
+
+    c_value! {
+        IPCOMP_HLENGTH = 4;
+        IPCOMPCTL_ENABLE = 1;
+        IPCOMPCTL_STATS = 2;
+        IPCOMPCTL_MAXID = 3;
+        IpcompCounters::IpcompsHdrops = 0;
+        IpcompCounters::IpcompsNopf = 1;
+        IpcompCounters::IpcompsNotdb = 2;
+        IpcompCounters::IpcompsBadkcr = 3;
+        IpcompCounters::IpcompsQfull = 4;
+        IpcompCounters::IpcompsNoxform = 5;
+        IpcompCounters::IpcompsWrap = 6;
+        IpcompCounters::IpcompsInput = 7;
+        IpcompCounters::IpcompsOutput = 8;
+        IpcompCounters::IpcompsInvalid = 9;
+        IpcompCounters::IpcompsIbytes = 10;
+        IpcompCounters::IpcompsObytes = 11;
+        IpcompCounters::IpcompsToobig = 12;
+        IpcompCounters::IpcompsPdrops = 13;
+        IpcompCounters::IpcompsCrypto = 14;
+        IpcompCounters::IpcompsMinlen = 15;
+        IpcompCounters::IpcompsOutfail = 16;
+        IpcompCounters::IpcompsNcounters = 17;
+    }
+    // struct ipcompstat
+    c_layout! { Ipcompstat: 136, 8 {
+        ipcomps_hdrops: 0, 8;
+        ipcomps_nopf: 8, 8;
+        ipcomps_notdb: 16, 8;
+        ipcomps_badkcr: 24, 8;
+        ipcomps_qfull: 32, 8;
+        ipcomps_noxform: 40, 8;
+        ipcomps_wrap: 48, 8;
+        ipcomps_input: 56, 8;
+        ipcomps_output: 64, 8;
+        ipcomps_invalid: 72, 8;
+        ipcomps_ibytes: 80, 8;
+        ipcomps_obytes: 88, 8;
+        ipcomps_toobig: 96, 8;
+        ipcomps_pdrops: 104, 8;
+        ipcomps_crypto: 112, 8;
+        ipcomps_minlen: 120, 8;
+        ipcomps_outfail: 128, 8;
+    } }
+    // enum ipcomp_counters
+    c_layout! { IpcompCounters: 4, _ {} }
+    c_field_sign! {
+        Ipcompstat.ipcomps_hdrops: unsigned;
+        Ipcompstat.ipcomps_nopf: unsigned;
+        Ipcompstat.ipcomps_notdb: unsigned;
+        Ipcompstat.ipcomps_badkcr: unsigned;
+        Ipcompstat.ipcomps_qfull: unsigned;
+        Ipcompstat.ipcomps_noxform: unsigned;
+        Ipcompstat.ipcomps_wrap: unsigned;
+        Ipcompstat.ipcomps_input: unsigned;
+        Ipcompstat.ipcomps_output: unsigned;
+        Ipcompstat.ipcomps_invalid: unsigned;
+        Ipcompstat.ipcomps_ibytes: unsigned;
+        Ipcompstat.ipcomps_obytes: unsigned;
+        Ipcompstat.ipcomps_toobig: unsigned;
+        Ipcompstat.ipcomps_pdrops: unsigned;
+        Ipcompstat.ipcomps_crypto: unsigned;
+        Ipcompstat.ipcomps_minlen: unsigned;
+        Ipcompstat.ipcomps_outfail: unsigned;
+    }
+};
+
+// netinet/ip_ipip.rs: netinet/ip_ipip.h
+const _: () = {
+    use crate::netinet::ip_ipip::*;
+
+    c_value! {
+        IPIPCTL_ALLOW = 1;
+        IPIPCTL_STATS = 2;
+        IPIPCTL_MAXID = 3;
+        IpipstatCounters::IpipsIpackets = 0;
+        IpipstatCounters::IpipsOpackets = 1;
+        IpipstatCounters::IpipsHdrops = 2;
+        IpipstatCounters::IpipsQfull = 3;
+        IpipstatCounters::IpipsIbytes = 4;
+        IpipstatCounters::IpipsObytes = 5;
+        IpipstatCounters::IpipsPdrops = 6;
+        IpipstatCounters::IpipsSpoof = 7;
+        IpipstatCounters::IpipsFamily = 8;
+        IpipstatCounters::IpipsUnspec = 9;
+        IpipstatCounters::IpipsNcounters = 10;
+    }
+    // struct ipipstat
+    c_layout! { Ipipstat: 80, 8 {
+        ipips_ipackets: 0, 8;
+        ipips_opackets: 8, 8;
+        ipips_hdrops: 16, 8;
+        ipips_qfull: 24, 8;
+        ipips_ibytes: 32, 8;
+        ipips_obytes: 40, 8;
+        ipips_pdrops: 48, 8;
+        ipips_spoof: 56, 8;
+        ipips_family: 64, 8;
+        ipips_unspec: 72, 8;
+    } }
+    // enum ipipstat_counters
+    c_layout! { IpipstatCounters: 4, _ {} }
+    c_field_sign! {
+        Ipipstat.ipips_ipackets: unsigned;
+        Ipipstat.ipips_opackets: unsigned;
+        Ipipstat.ipips_hdrops: unsigned;
+        Ipipstat.ipips_qfull: unsigned;
+        Ipipstat.ipips_ibytes: unsigned;
+        Ipipstat.ipips_obytes: unsigned;
+        Ipipstat.ipips_pdrops: unsigned;
+        Ipipstat.ipips_spoof: unsigned;
+        Ipipstat.ipips_family: unsigned;
+        Ipipstat.ipips_unspec: unsigned;
+    }
+};
+
+// netinet/ip_ipsp.rs: netinet/ip_ipsp.h
+const _: () = {
+    use crate::netinet::ip_ipsp::*;
+
+    c_value! {
+        SENT_LEN = 48;
+        IPSP_DIRECTION_IN = 1;
+        IPSP_DIRECTION_OUT = 2;
+        SENT_IP4 = 1;
+        SENT_IP6 = 2;
+        IPSP_IPSEC_USE = 0;
+        IPSP_IPSEC_ACQUIRE = 1;
+        IPSP_IPSEC_REQUIRE = 2;
+        IPSP_PERMIT = 3;
+        IPSP_DENY = 4;
+        IPSP_IPSEC_DONTACQ = 5;
+        AH_HMAC_MAX_HASHLEN = 32;
+        AH_HMAC_RPLENGTH = 4;
+        AH_HMAC_INITIAL_RPL = 1;
+        AH_MD5_ALEN = 16;
+        AH_SHA1_ALEN = 20;
+        AH_RMD160_ALEN = 20;
+        AH_SHA2_256_ALEN = 32;
+        AH_SHA2_384_ALEN = 48;
+        AH_SHA2_512_ALEN = 64;
+        AH_ALEN_MAX = 64;
+        SPI_LOCAL_USE = 0;
+        SPI_RESERVED_MIN = 1;
+        SPI_RESERVED_MAX = 255;
+        CPI_RESERVED_MIN = 1;
+        CPI_RESERVED_MAX = 255;
+        CPI_PRIVATE_MIN = 61440;
+        CPI_PRIVATE_MAX = 65535;
+        IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT = 60;
+        IPSEC_DEFAULT_PFS = 1;
+        IPSEC_DEFAULT_SOFT_ALLOCATIONS = 0;
+        IPSEC_DEFAULT_EXP_ALLOCATIONS = 0;
+        IPSEC_DEFAULT_SOFT_BYTES = 0;
+        IPSEC_DEFAULT_EXP_BYTES = 0;
+        IPSEC_DEFAULT_SOFT_TIMEOUT = 0x13880;
+        IPSEC_DEFAULT_EXP_TIMEOUT = 0x15180;
+        IPSEC_DEFAULT_SOFT_FIRST_USE = 3600;
+        IPSEC_DEFAULT_EXP_FIRST_USE = 7200;
+        IPSEC_DEFAULT_EXPIRE_ACQUIRE = 30;
+        IPSP_POLICY_NONE = 0;
+        IPSP_POLICY_STATIC = 2;
+        IPSP_IDENTITY_NONE = 0;
+        IPSP_IDENTITY_PREFIX = 1;
+        IPSP_IDENTITY_FQDN = 2;
+        IPSP_IDENTITY_USERFQDN = 3;
+        IPSP_IDENTITY_ASN1_DN = 4;
+        TDBF_UNIQUE = 1;
+        TDBF_TIMER = 2;
+        TDBF_BYTES = 4;
+        TDBF_ALLOCATIONS = 8;
+        TDBF_INVALID = 16;
+        TDBF_FIRSTUSE = 32;
+        TDBF_DELETED = 64;
+        TDBF_SOFT_TIMER = 128;
+        TDBF_SOFT_BYTES = 256;
+        TDBF_SOFT_ALLOCATIONS = 512;
+        TDBF_SOFT_FIRSTUSE = 1024;
+        TDBF_PFS = 2048;
+        TDBF_TUNNELING = 4096;
+        TDBF_USEDTUNNEL = 0x10000;
+        TDBF_UDPENCAP = 0x20000;
+        TDBF_PFSYNC = 0x40000;
+        TDBF_PFSYNC_RPL = 0x80000;
+        TDBF_ESN = 0x100000;
+        TDBF_PFSYNC_SNAPPED = 0x200000;
+        TDBF_IFACE = 0x400000;
+        TDB_REPLAYWASTE = 32;
+        TDB_REPLAYMAX = 2132;
+        TDB_NCOUNTERS = 8;
+        XF_IP4 = 1;
+        XF_AH = 2;
+        XF_ESP = 3;
+        XF_TCPSIGNATURE = 5;
+        XF_IPCOMP = 6;
+        XFT_AUTH = 1;
+        XFT_CONF = 256;
+        XFT_COMP = 4096;
+        IPSEC_ZEROES_SIZE = 256;
+        IPSEC_ENCDEBUG = 12;
+        IPSEC_STATS = 13;
+        IPSEC_EXPIRE_ACQUIRE = 14;
+        IPSEC_EMBRYONIC_SA_TIMEOUT = 15;
+        IPSEC_REQUIRE_PFS = 16;
+        IPSEC_SOFT_ALLOCATIONS = 17;
+        IPSEC_ALLOCATIONS = 18;
+        IPSEC_SOFT_BYTES = 19;
+        IPSEC_BYTES = 20;
+        IPSEC_TIMEOUT = 21;
+        IPSEC_SOFT_TIMEOUT = 22;
+        IPSEC_SOFT_FIRSTUSE = 23;
+        IPSEC_FIRSTUSE = 24;
+        IPSEC_MAXID = 25;
+        IPSEC_ENC_AES = 0;
+        IPSEC_ENC_AESCTR = 1;
+        IPSEC_ENC_3DES = 2;
+        IPSEC_ENC_BLOWFISH = 3;
+        IPSEC_ENC_CAST128 = 4;
+        IPSEC_AUTH_HMAC_SHA1 = 0;
+        IPSEC_AUTH_HMAC_RIPEMD160 = 1;
+        IPSEC_AUTH_MD5 = 2;
+        IPSEC_AUTH_SHA2_256 = 3;
+        IPSEC_AUTH_SHA2_384 = 4;
+        IPSEC_AUTH_SHA2_512 = 5;
+        IPSEC_COMP_DEFLATE = 0;
+        IPSP_DF_INHERIT = -1;
+        IPSP_DF_OFF = 0;
+        IPSP_DF_ON = 1;
+        IpsecCounters::IpsecTunnels = 0;
+        IpsecCounters::IpsecPrevtunnels = 1;
+        IpsecCounters::IpsecIpackets = 2;
+        IpsecCounters::IpsecOpackets = 3;
+        IpsecCounters::IpsecIbytes = 4;
+        IpsecCounters::IpsecObytes = 5;
+        IpsecCounters::IpsecIdecompbytes = 6;
+        IpsecCounters::IpsecOuncompbytes = 7;
+        IpsecCounters::IpsecIdrops = 8;
+        IpsecCounters::IpsecOdrops = 9;
+        IpsecCounters::IpsecCrypto = 10;
+        IpsecCounters::IpsecNotdb = 11;
+        IpsecCounters::IpsecNoxform = 12;
+        IpsecCounters::IpsecExctdb = 13;
+        IpsecCounters::IpsecNcounters = 14;
+        TdbCounters::TdbIpackets = 0;
+        TdbCounters::TdbOpackets = 1;
+        TdbCounters::TdbIbytes = 2;
+        TdbCounters::TdbObytes = 3;
+        TdbCounters::TdbIdrops = 4;
+        TdbCounters::TdbOdrops = 5;
+        TdbCounters::TdbIdecompbytes = 6;
+        TdbCounters::TdbOuncompbytes = 7;
+        TdbCounters::TdbNcounters = 8;
+    }
+    c_string! {
+        IPSEC_DEFAULT_DEF_ENC => b"aes";
+        IPSEC_DEFAULT_DEF_AUTH => b"hmac-sha1";
+        IPSEC_DEFAULT_DEF_COMP => b"deflate";
+    }
+    // union sockaddr_union
+    c_layout! { SockaddrUnion: 28, 4 {
+        bytes: 0, 28;
+    } }
+    // struct sockaddr_encap
+    c_layout! { SockaddrEncapLayout: 48, 4 {
+        sen_len: 0, 1;
+        sen_family: 1, 1;
+        sen_type: 2, 2;
+        sen: 4, 44;
+    } }
+    // struct sockaddr_encap.Sen.Sip4
+    c_layout! { SockaddrEncapSip4: 20, 4 {
+        direction: 0, 1;
+        src: 4, 4;
+        dst: 8, 4;
+        proto: 12, 1;
+        sport: 14, 2;
+        dport: 16, 2;
+    } }
+    // struct sockaddr_encap.Sen.Sip6
+    c_layout! { SockaddrEncapSip6: 44, 4 {
+        direction: 0, 1;
+        src: 4, 16;
+        dst: 20, 16;
+        proto: 36, 1;
+        sport: 38, 2;
+        dport: 40, 2;
+    } }
+    // struct ipsecstat
+    c_layout! { Ipsecstat: 112, 8 {
+        ipsec_tunnels: 0, 8;
+        ipsec_prevtunnels: 8, 8;
+        ipsec_ipackets: 16, 8;
+        ipsec_opackets: 24, 8;
+        ipsec_ibytes: 32, 8;
+        ipsec_obytes: 40, 8;
+        ipsec_idecompbytes: 48, 8;
+        ipsec_ouncompbytes: 56, 8;
+        ipsec_idrops: 64, 8;
+        ipsec_odrops: 72, 8;
+        ipsec_crypto: 80, 8;
+        ipsec_notdb: 88, 8;
+        ipsec_noxform: 96, 8;
+        ipsec_exctdb: 104, 8;
+    } }
+    // enum ipsec_counters
+    c_layout! { IpsecCounters: 4, _ {} }
+    // enum tdb_counters
+    c_layout! { TdbCounters: 4, _ {} }
+    // struct tdb_ident
+    c_layout! { TdbIdent: 40, 4 {
+        spi: 0, 4;
+        dst: 4, 28;
+        proto: 32, 1;
+        rdomain: 36, 4;
+    } }
+    c_field_sign! {
+        SockaddrEncapLayout.sen_len: unsigned;
+        SockaddrEncapLayout.sen_family: unsigned;
+        SockaddrEncapLayout.sen_type: unsigned;
+        SockaddrEncapSip4.direction: unsigned;
+        SockaddrEncapSip4.proto: unsigned;
+        SockaddrEncapSip4.sport: unsigned;
+        SockaddrEncapSip4.dport: unsigned;
+        SockaddrEncapSip6.direction: unsigned;
+        SockaddrEncapSip6.proto: unsigned;
+        SockaddrEncapSip6.sport: unsigned;
+        SockaddrEncapSip6.dport: unsigned;
+        Ipsecstat.ipsec_tunnels: unsigned;
+        Ipsecstat.ipsec_prevtunnels: unsigned;
+        Ipsecstat.ipsec_ipackets: unsigned;
+        Ipsecstat.ipsec_opackets: unsigned;
+        Ipsecstat.ipsec_ibytes: unsigned;
+        Ipsecstat.ipsec_obytes: unsigned;
+        Ipsecstat.ipsec_idecompbytes: unsigned;
+        Ipsecstat.ipsec_ouncompbytes: unsigned;
+        Ipsecstat.ipsec_idrops: unsigned;
+        Ipsecstat.ipsec_odrops: unsigned;
+        Ipsecstat.ipsec_crypto: unsigned;
+        Ipsecstat.ipsec_notdb: unsigned;
+        Ipsecstat.ipsec_noxform: unsigned;
+        Ipsecstat.ipsec_exctdb: unsigned;
+        TdbIdent.spi: unsigned;
+        TdbIdent.proto: unsigned;
+        TdbIdent.rdomain: unsigned;
+    }
+};
+
+// netinet/ip_mroute.rs: netinet/ip_mroute.h
+const _: () = {
+    use crate::netinet::ip_mroute::*;
+
+    c_value! {
+        MRT_INIT = 100;
+        MRT_DONE = 101;
+        MRT_ADD_VIF = 102;
+        MRT_DEL_VIF = 103;
+        MRT_ADD_MFC = 104;
+        MRT_DEL_MFC = 105;
+        MRT_VERSION = 106;
+        MRT_ASSERT = 107;
+        MRT_API_SUPPORT = 109;
+        MRT_API_CONFIG = 110;
+    }
+};
+
+// netinet/ip_var.rs: netinet/ip_var.h
+const _: () = {
+    use crate::netinet::ip_var::*;
+
+    c_value! {
+        MAX_IPOPTLEN = 40;
+    }
+    // struct ipovly
+    c_layout! { Ipovly: 20, 4 {
+        ih_x1: 0, 9;
+        ih_pr: 9, 1;
+        ih_len: 10, 2;
+        ih_src: 12, 4;
+        ih_dst: 16, 4;
+    } }
+    // struct ipstat
+    c_layout! { Ipstat: 288, 8 {
+        ips_total: 0, 8;
+        ips_badsum: 8, 8;
+        ips_tooshort: 16, 8;
+        ips_toosmall: 24, 8;
+        ips_badhlen: 32, 8;
+        ips_badlen: 40, 8;
+        ips_fragments: 48, 8;
+        ips_fragdropped: 56, 8;
+        ips_fragtimeout: 64, 8;
+        ips_forward: 72, 8;
+        ips_cantforward: 80, 8;
+        ips_redirectsent: 88, 8;
+        ips_noproto: 96, 8;
+        ips_delivered: 104, 8;
+        ips_localout: 112, 8;
+        ips_odropped: 120, 8;
+        ips_reassembled: 128, 8;
+        ips_fragmented: 136, 8;
+        ips_ofragments: 144, 8;
+        ips_cantfrag: 152, 8;
+        ips_badoptions: 160, 8;
+        ips_noroute: 168, 8;
+        ips_badvers: 176, 8;
+        ips_rawout: 184, 8;
+        ips_badfrags: 192, 8;
+        ips_rcvmemdrop: 200, 8;
+        ips_toolong: 208, 8;
+        ips_nogif: 216, 8;
+        ips_badaddr: 224, 8;
+        ips_inswcsum: 232, 8;
+        ips_outswcsum: 240, 8;
+        ips_notmember: 248, 8;
+        ips_rtcachehit: 256, 8;
+        ips_rtcachemiss: 264, 8;
+        ips_wrongif: 272, 8;
+        ips_idropped: 280, 8;
+    } }
+    // struct ipoption
+    c_layout! { Ipoption: 44, 4 {
+        ipopt_dst: 0, 4;
+        ipopt_list: 4, 40;
+    } }
+    c_field_sign! {
+        Ipovly.ih_x1: unsigned;
+        Ipovly.ih_pr: unsigned;
+        Ipovly.ih_len: unsigned;
+        Ipstat.ips_total: unsigned;
+        Ipstat.ips_badsum: unsigned;
+        Ipstat.ips_tooshort: unsigned;
+        Ipstat.ips_toosmall: unsigned;
+        Ipstat.ips_badhlen: unsigned;
+        Ipstat.ips_badlen: unsigned;
+        Ipstat.ips_fragments: unsigned;
+        Ipstat.ips_fragdropped: unsigned;
+        Ipstat.ips_fragtimeout: unsigned;
+        Ipstat.ips_forward: unsigned;
+        Ipstat.ips_cantforward: unsigned;
+        Ipstat.ips_redirectsent: unsigned;
+        Ipstat.ips_noproto: unsigned;
+        Ipstat.ips_delivered: unsigned;
+        Ipstat.ips_localout: unsigned;
+        Ipstat.ips_odropped: unsigned;
+        Ipstat.ips_reassembled: unsigned;
+        Ipstat.ips_fragmented: unsigned;
+        Ipstat.ips_ofragments: unsigned;
+        Ipstat.ips_cantfrag: unsigned;
+        Ipstat.ips_badoptions: unsigned;
+        Ipstat.ips_noroute: unsigned;
+        Ipstat.ips_badvers: unsigned;
+        Ipstat.ips_rawout: unsigned;
+        Ipstat.ips_badfrags: unsigned;
+        Ipstat.ips_rcvmemdrop: unsigned;
+        Ipstat.ips_toolong: unsigned;
+        Ipstat.ips_nogif: unsigned;
+        Ipstat.ips_badaddr: unsigned;
+        Ipstat.ips_inswcsum: unsigned;
+        Ipstat.ips_outswcsum: unsigned;
+        Ipstat.ips_notmember: unsigned;
+        Ipstat.ips_rtcachehit: unsigned;
+        Ipstat.ips_rtcachemiss: unsigned;
+        Ipstat.ips_wrongif: unsigned;
+        Ipstat.ips_idropped: unsigned;
+        Ipoption.ipopt_list: signed;
+    }
+};
+
+// netinet/tcp.rs: netinet/tcp.h
+const _: () = {
+    use crate::netinet::tcp::*;
+
+    c_value! {
+        TH_FIN = 1;
+        TH_SYN = 2;
+        TH_RST = 4;
+        TH_PUSH = 8;
+        TH_ACK = 16;
+        TH_URG = 32;
+        TH_ECE = 64;
+        TH_CWR = 128;
+        TCPOPT_EOL = 0;
+        TCPOPT_NOP = 1;
+        TCPOPT_MAXSEG = 2;
+        TCPOLEN_MAXSEG = 4;
+        TCPOPT_WINDOW = 3;
+        TCPOLEN_WINDOW = 3;
+        TCPOPT_SACK_PERMITTED = 4;
+        TCPOLEN_SACK_PERMITTED = 2;
+        TCPOPT_SACK = 5;
+        TCPOLEN_SACK = 8;
+        TCPOPT_TIMESTAMP = 8;
+        TCPOLEN_TIMESTAMP = 10;
+        TCPOLEN_TSTAMP_APPA = 12;
+        TCPOPT_SIGNATURE = 19;
+        TCPOLEN_SIGNATURE = 18;
+        TCPOLEN_SIGLEN = 20;
+        MAX_TCPOPTLEN = 40;
+        TCPOPT_TSTAMP_HDR = 0x101080a;
+        TCPOPT_SACK_PERMIT_HDR = 0x1010402;
+        TCPOPT_SACK_HDR = 0x1010500;
+        MAX_SACK_BLKS = 6;
+        TCP_MAX_SACK = 3;
+        TCP_SACKHOLE_LIMIT = 128;
+        TCP_MSS = 512;
+        TCP_MAXWIN = 65535;
+        TCP_MAX_WINSHIFT = 14;
+        TCPI_OPT_TIMESTAMPS = 1;
+        TCPI_OPT_SACK = 2;
+        TCPI_OPT_WSCALE = 4;
+        TCPI_OPT_ECN = 8;
+        TCPI_OPT_TOE = 16;
+        TCP_NODELAY = 1;
+        TCP_MAXSEG = 2;
+        TCP_MD5SIG = 4;
+        TCP_SACK_ENABLE = 8;
+        TCP_INFO = 9;
+        TCP_NOPUSH = 16;
+    }
+    c_sign! {
+        TcpSeq: unsigned;
+    }
+    // tcp_seq
+    c_layout! { TcpSeq: 4, 4 {} }
+    // struct tcphdr
+    c_layout! { Tcphdr: 20, 4 {
+        th_sport: 0, 2;
+        th_dport: 2, 2;
+        th_seq: 4, 4;
+        th_ack: 8, 4;
+        th_x2_off: 12, 1;
+        th_flags: 13, 1;
+        th_win: 14, 2;
+        th_sum: 16, 2;
+        th_urp: 18, 2;
+    } }
+    // struct tcp_info
+    c_layout! { TcpInfo: 212, 4 {
+        tcpi_state: 0, 1;
+        __tcpi_ca_state: 1, 1;
+        __tcpi_retransmits: 2, 1;
+        __tcpi_probes: 3, 1;
+        __tcpi_backoff: 4, 1;
+        tcpi_options: 5, 1;
+        tcpi_snd_wscale: 6, 1;
+        tcpi_rcv_wscale: 7, 1;
+        tcpi_rto: 8, 4;
+        __tcpi_ato: 12, 4;
+        tcpi_snd_mss: 16, 4;
+        tcpi_rcv_mss: 20, 4;
+        __tcpi_unacked: 24, 4;
+        __tcpi_sacked: 28, 4;
+        __tcpi_lost: 32, 4;
+        __tcpi_retrans: 36, 4;
+        __tcpi_fackets: 40, 4;
+        tcpi_last_data_sent: 44, 4;
+        tcpi_last_ack_sent: 48, 4;
+        tcpi_last_data_recv: 52, 4;
+        tcpi_last_ack_recv: 56, 4;
+        __tcpi_pmtu: 60, 4;
+        __tcpi_rcv_ssthresh: 64, 4;
+        tcpi_rtt: 68, 4;
+        tcpi_rttvar: 72, 4;
+        tcpi_snd_ssthresh: 76, 4;
+        tcpi_snd_cwnd: 80, 4;
+        __tcpi_advmss: 84, 4;
+        __tcpi_reordering: 88, 4;
+        __tcpi_rcv_rtt: 92, 4;
+        tcpi_rcv_space: 96, 4;
+        tcpi_snd_wnd: 100, 4;
+        tcpi_snd_nxt: 104, 4;
+        tcpi_rcv_nxt: 108, 4;
+        tcpi_toe_tid: 112, 4;
+        tcpi_snd_rexmitpack: 116, 4;
+        tcpi_rcv_ooopack: 120, 4;
+        tcpi_snd_zerowin: 124, 4;
+        tcpi_rttmin: 128, 4;
+        tcpi_max_sndwnd: 132, 4;
+        tcpi_rcv_adv: 136, 4;
+        tcpi_rcv_up: 140, 4;
+        tcpi_snd_una: 144, 4;
+        tcpi_snd_up: 148, 4;
+        tcpi_snd_wl1: 152, 4;
+        tcpi_snd_wl2: 156, 4;
+        tcpi_snd_max: 160, 4;
+        tcpi_ts_recent: 164, 4;
+        tcpi_ts_recent_age: 168, 4;
+        tcpi_rfbuf_cnt: 172, 4;
+        tcpi_rfbuf_ts: 176, 4;
+        tcpi_so_rcv_sb_cc: 180, 4;
+        tcpi_so_rcv_sb_hiwat: 184, 4;
+        tcpi_so_rcv_sb_lowat: 188, 4;
+        tcpi_so_rcv_sb_wat: 192, 4;
+        tcpi_so_snd_sb_cc: 196, 4;
+        tcpi_so_snd_sb_hiwat: 200, 4;
+        tcpi_so_snd_sb_lowat: 204, 4;
+        tcpi_so_snd_sb_wat: 208, 4;
+    } }
+    c_field_sign! {
+        Tcphdr.th_sport: unsigned;
+        Tcphdr.th_dport: unsigned;
+        Tcphdr.th_seq: unsigned;
+        Tcphdr.th_ack: unsigned;
+        Tcphdr.th_flags: unsigned;
+        Tcphdr.th_win: unsigned;
+        Tcphdr.th_sum: unsigned;
+        Tcphdr.th_urp: unsigned;
+        TcpInfo.tcpi_state: unsigned;
+        TcpInfo.__tcpi_ca_state: unsigned;
+        TcpInfo.__tcpi_retransmits: unsigned;
+        TcpInfo.__tcpi_probes: unsigned;
+        TcpInfo.__tcpi_backoff: unsigned;
+        TcpInfo.tcpi_options: unsigned;
+        TcpInfo.tcpi_snd_wscale: unsigned;
+        TcpInfo.tcpi_rcv_wscale: unsigned;
+        TcpInfo.tcpi_rto: unsigned;
+        TcpInfo.__tcpi_ato: unsigned;
+        TcpInfo.tcpi_snd_mss: unsigned;
+        TcpInfo.tcpi_rcv_mss: unsigned;
+        TcpInfo.__tcpi_unacked: unsigned;
+        TcpInfo.__tcpi_sacked: unsigned;
+        TcpInfo.__tcpi_lost: unsigned;
+        TcpInfo.__tcpi_retrans: unsigned;
+        TcpInfo.__tcpi_fackets: unsigned;
+        TcpInfo.tcpi_last_data_sent: unsigned;
+        TcpInfo.tcpi_last_ack_sent: unsigned;
+        TcpInfo.tcpi_last_data_recv: unsigned;
+        TcpInfo.tcpi_last_ack_recv: unsigned;
+        TcpInfo.__tcpi_pmtu: unsigned;
+        TcpInfo.__tcpi_rcv_ssthresh: unsigned;
+        TcpInfo.tcpi_rtt: unsigned;
+        TcpInfo.tcpi_rttvar: unsigned;
+        TcpInfo.tcpi_snd_ssthresh: unsigned;
+        TcpInfo.tcpi_snd_cwnd: unsigned;
+        TcpInfo.__tcpi_advmss: unsigned;
+        TcpInfo.__tcpi_reordering: unsigned;
+        TcpInfo.__tcpi_rcv_rtt: unsigned;
+        TcpInfo.tcpi_rcv_space: unsigned;
+        TcpInfo.tcpi_snd_wnd: unsigned;
+        TcpInfo.tcpi_snd_nxt: unsigned;
+        TcpInfo.tcpi_rcv_nxt: unsigned;
+        TcpInfo.tcpi_toe_tid: unsigned;
+        TcpInfo.tcpi_snd_rexmitpack: unsigned;
+        TcpInfo.tcpi_rcv_ooopack: unsigned;
+        TcpInfo.tcpi_snd_zerowin: unsigned;
+        TcpInfo.tcpi_rttmin: unsigned;
+        TcpInfo.tcpi_max_sndwnd: unsigned;
+        TcpInfo.tcpi_rcv_adv: unsigned;
+        TcpInfo.tcpi_rcv_up: unsigned;
+        TcpInfo.tcpi_snd_una: unsigned;
+        TcpInfo.tcpi_snd_up: unsigned;
+        TcpInfo.tcpi_snd_wl1: unsigned;
+        TcpInfo.tcpi_snd_wl2: unsigned;
+        TcpInfo.tcpi_snd_max: unsigned;
+        TcpInfo.tcpi_ts_recent: unsigned;
+        TcpInfo.tcpi_ts_recent_age: unsigned;
+        TcpInfo.tcpi_rfbuf_cnt: unsigned;
+        TcpInfo.tcpi_rfbuf_ts: unsigned;
+        TcpInfo.tcpi_so_rcv_sb_cc: unsigned;
+        TcpInfo.tcpi_so_rcv_sb_hiwat: unsigned;
+        TcpInfo.tcpi_so_rcv_sb_lowat: unsigned;
+        TcpInfo.tcpi_so_rcv_sb_wat: unsigned;
+        TcpInfo.tcpi_so_snd_sb_cc: unsigned;
+        TcpInfo.tcpi_so_snd_sb_hiwat: unsigned;
+        TcpInfo.tcpi_so_snd_sb_lowat: unsigned;
+        TcpInfo.tcpi_so_snd_sb_wat: unsigned;
+    }
+};
+
+// netinet/tcp_fsm.rs: netinet/tcp_fsm.h
+const _: () = {
+    use crate::netinet::tcp_fsm::*;
+
+    c_value! {
+        TCP_NSTATES = 11;
+        TCPS_CLOSED = 0;
+        TCPS_LISTEN = 1;
+        TCPS_SYN_SENT = 2;
+        TCPS_SYN_RECEIVED = 3;
+        TCPS_ESTABLISHED = 4;
+        TCPS_CLOSE_WAIT = 5;
+        TCPS_FIN_WAIT_1 = 6;
+        TCPS_CLOSING = 7;
+        TCPS_LAST_ACK = 8;
+        TCPS_FIN_WAIT_2 = 9;
+        TCPS_TIME_WAIT = 10;
+    }
+};
+
+// netinet/tcp_var.rs: netinet/tcp_var.h
+const _: () = {
+    use crate::netinet::tcp_var::*;
+
+    c_value! {
+        TCPCTL_RFC1323 = 1;
+        TCPCTL_KEEPINITTIME = 2;
+        TCPCTL_KEEPIDLE = 3;
+        TCPCTL_KEEPINTVL = 4;
+        TCPCTL_SLOWHZ = 5;
+        TCPCTL_BADDYNAMIC = 6;
+        TCPCTL_RECVSPACE = 7;
+        TCPCTL_SENDSPACE = 8;
+        TCPCTL_IDENT = 9;
+        TCPCTL_SACK = 10;
+        TCPCTL_MSSDFLT = 11;
+        TCPCTL_RSTPPSLIMIT = 12;
+        TCPCTL_ACK_ON_PUSH = 13;
+        TCPCTL_ECN = 14;
+        TCPCTL_SYN_CACHE_LIMIT = 15;
+        TCPCTL_SYN_BUCKET_LIMIT = 16;
+        TCPCTL_RFC3390 = 17;
+        TCPCTL_REASS_LIMIT = 18;
+        TCPCTL_DROP = 19;
+        TCPCTL_SACKHOLE_LIMIT = 20;
+        TCPCTL_STATS = 21;
+        TCPCTL_ALWAYS_KEEPALIVE = 22;
+        TCPCTL_SYN_USE_LIMIT = 23;
+        TCPCTL_ROOTONLY = 24;
+        TCPCTL_SYN_HASH_SIZE = 25;
+        TCPCTL_TSO = 26;
+        TCPCTL_MAXID = 27;
+    }
+    // struct tcpstat
+    c_layout! { Tcpstat: 592, 8 {
+        tcps_connattempt: 0, 4;
+        tcps_accepts: 4, 4;
+        tcps_connects: 8, 4;
+        tcps_drops: 12, 4;
+        tcps_conndrops: 16, 4;
+        tcps_closed: 20, 4;
+        tcps_segstimed: 24, 4;
+        tcps_rttupdated: 28, 4;
+        tcps_delack: 32, 4;
+        tcps_timeoutdrop: 36, 4;
+        tcps_rexmttimeo: 40, 4;
+        tcps_persisttimeo: 44, 4;
+        tcps_persistdrop: 48, 4;
+        tcps_keeptimeo: 52, 4;
+        tcps_keepprobe: 56, 4;
+        tcps_keepdrops: 60, 4;
+        tcps_sndtotal: 64, 4;
+        tcps_sndpack: 68, 4;
+        tcps_sndbyte: 72, 8;
+        tcps_sndrexmitpack: 80, 4;
+        tcps_sndrexmitbyte: 88, 8;
+        tcps_sndrexmitfast: 96, 8;
+        tcps_sndacks: 104, 4;
+        tcps_sndprobe: 108, 4;
+        tcps_sndurg: 112, 4;
+        tcps_sndwinup: 116, 4;
+        tcps_sndctrl: 120, 4;
+        tcps_rcvtotal: 124, 4;
+        tcps_rcvpack: 128, 4;
+        tcps_rcvbyte: 136, 8;
+        tcps_rcvbadsum: 144, 4;
+        tcps_rcvbadoff: 148, 4;
+        tcps_rcvmemdrop: 152, 4;
+        tcps_rcvnosec: 156, 4;
+        tcps_rcvshort: 160, 4;
+        tcps_rcvduppack: 164, 4;
+        tcps_rcvdupbyte: 168, 8;
+        tcps_rcvpartduppack: 176, 4;
+        tcps_rcvpartdupbyte: 184, 8;
+        tcps_rcvoopack: 192, 4;
+        tcps_rcvoobyte: 200, 8;
+        tcps_rcvpackafterwin: 208, 4;
+        tcps_rcvbyteafterwin: 216, 8;
+        tcps_rcvafterclose: 224, 4;
+        tcps_rcvwinprobe: 228, 4;
+        tcps_rcvdupack: 232, 4;
+        tcps_rcvacktoomuch: 236, 4;
+        tcps_rcvacktooold: 240, 4;
+        tcps_rcvackpack: 244, 4;
+        tcps_rcvackbyte: 248, 8;
+        tcps_rcvwinupd: 256, 4;
+        tcps_pawsdrop: 260, 4;
+        tcps_predack: 264, 4;
+        tcps_preddat: 268, 4;
+        tcps_pcbhashmiss: 272, 4;
+        tcps_noport: 276, 4;
+        tcps_closing: 280, 4;
+        tcps_badsyn: 284, 4;
+        tcps_dropsyn: 288, 4;
+        tcps_rcvbadsig: 292, 4;
+        tcps_rcvgoodsig: 296, 8;
+        tcps_inswcsum: 304, 4;
+        tcps_outswcsum: 308, 4;
+        tcps_ecn_accepts: 312, 4;
+        tcps_ecn_rcvece: 316, 4;
+        tcps_ecn_rcvcwr: 320, 4;
+        tcps_ecn_rcvce: 324, 4;
+        tcps_ecn_sndect: 328, 4;
+        tcps_ecn_sndece: 332, 4;
+        tcps_ecn_sndcwr: 336, 4;
+        tcps_cwr_ecn: 340, 4;
+        tcps_cwr_frecovery: 344, 4;
+        tcps_cwr_timeout: 348, 4;
+        tcps_sc_added: 352, 8;
+        tcps_sc_completed: 360, 8;
+        tcps_sc_timed_out: 368, 8;
+        tcps_sc_overflowed: 376, 8;
+        tcps_sc_reset: 384, 8;
+        tcps_sc_unreach: 392, 8;
+        tcps_sc_bucketoverflow: 400, 8;
+        tcps_sc_aborted: 408, 8;
+        tcps_sc_dupesyn: 416, 8;
+        tcps_sc_dropped: 424, 8;
+        tcps_sc_collisions: 432, 8;
+        tcps_sc_retransmitted: 440, 8;
+        tcps_sc_seedrandom: 448, 8;
+        tcps_sc_hash_size: 456, 8;
+        tcps_sc_entry_count: 464, 8;
+        tcps_sc_entry_limit: 472, 8;
+        tcps_sc_bucket_maxlen: 480, 8;
+        tcps_sc_bucket_limit: 488, 8;
+        tcps_sc_uses_left: 496, 8;
+        tcps_conndrained: 504, 8;
+        tcps_sack_recovery_episode: 512, 8;
+        tcps_sack_rexmits: 520, 8;
+        tcps_sack_rexmit_bytes: 528, 8;
+        tcps_sack_rcv_opts: 536, 8;
+        tcps_sack_snd_opts: 544, 8;
+        tcps_sack_drop_opts: 552, 8;
+        tcps_outswtso: 560, 4;
+        tcps_outhwtso: 564, 4;
+        tcps_outpkttso: 568, 4;
+        tcps_outbadtso: 572, 4;
+        tcps_inswlro: 576, 4;
+        tcps_inhwlro: 580, 4;
+        tcps_inpktlro: 584, 4;
+        tcps_inbadlro: 588, 4;
+    } }
+    // struct tcp_ident_mapping
+    c_layout! { TcpIdentMapping: 528, 8 {
+        faddr: 0, 256;
+        laddr: 256, 256;
+        euid: 512, 4;
+        ruid: 516, 4;
+        rdomain: 520, 4;
+    } }
+    c_field_sign! {
+        Tcpstat.tcps_connattempt: unsigned;
+        Tcpstat.tcps_accepts: unsigned;
+        Tcpstat.tcps_connects: unsigned;
+        Tcpstat.tcps_drops: unsigned;
+        Tcpstat.tcps_conndrops: unsigned;
+        Tcpstat.tcps_closed: unsigned;
+        Tcpstat.tcps_segstimed: unsigned;
+        Tcpstat.tcps_rttupdated: unsigned;
+        Tcpstat.tcps_delack: unsigned;
+        Tcpstat.tcps_timeoutdrop: unsigned;
+        Tcpstat.tcps_rexmttimeo: unsigned;
+        Tcpstat.tcps_persisttimeo: unsigned;
+        Tcpstat.tcps_persistdrop: unsigned;
+        Tcpstat.tcps_keeptimeo: unsigned;
+        Tcpstat.tcps_keepprobe: unsigned;
+        Tcpstat.tcps_keepdrops: unsigned;
+        Tcpstat.tcps_sndtotal: unsigned;
+        Tcpstat.tcps_sndpack: unsigned;
+        Tcpstat.tcps_sndbyte: unsigned;
+        Tcpstat.tcps_sndrexmitpack: unsigned;
+        Tcpstat.tcps_sndrexmitbyte: unsigned;
+        Tcpstat.tcps_sndrexmitfast: unsigned;
+        Tcpstat.tcps_sndacks: unsigned;
+        Tcpstat.tcps_sndprobe: unsigned;
+        Tcpstat.tcps_sndurg: unsigned;
+        Tcpstat.tcps_sndwinup: unsigned;
+        Tcpstat.tcps_sndctrl: unsigned;
+        Tcpstat.tcps_rcvtotal: unsigned;
+        Tcpstat.tcps_rcvpack: unsigned;
+        Tcpstat.tcps_rcvbyte: unsigned;
+        Tcpstat.tcps_rcvbadsum: unsigned;
+        Tcpstat.tcps_rcvbadoff: unsigned;
+        Tcpstat.tcps_rcvmemdrop: unsigned;
+        Tcpstat.tcps_rcvnosec: unsigned;
+        Tcpstat.tcps_rcvshort: unsigned;
+        Tcpstat.tcps_rcvduppack: unsigned;
+        Tcpstat.tcps_rcvdupbyte: unsigned;
+        Tcpstat.tcps_rcvpartduppack: unsigned;
+        Tcpstat.tcps_rcvpartdupbyte: unsigned;
+        Tcpstat.tcps_rcvoopack: unsigned;
+        Tcpstat.tcps_rcvoobyte: unsigned;
+        Tcpstat.tcps_rcvpackafterwin: unsigned;
+        Tcpstat.tcps_rcvbyteafterwin: unsigned;
+        Tcpstat.tcps_rcvafterclose: unsigned;
+        Tcpstat.tcps_rcvwinprobe: unsigned;
+        Tcpstat.tcps_rcvdupack: unsigned;
+        Tcpstat.tcps_rcvacktoomuch: unsigned;
+        Tcpstat.tcps_rcvacktooold: unsigned;
+        Tcpstat.tcps_rcvackpack: unsigned;
+        Tcpstat.tcps_rcvackbyte: unsigned;
+        Tcpstat.tcps_rcvwinupd: unsigned;
+        Tcpstat.tcps_pawsdrop: unsigned;
+        Tcpstat.tcps_predack: unsigned;
+        Tcpstat.tcps_preddat: unsigned;
+        Tcpstat.tcps_pcbhashmiss: unsigned;
+        Tcpstat.tcps_noport: unsigned;
+        Tcpstat.tcps_closing: unsigned;
+        Tcpstat.tcps_badsyn: unsigned;
+        Tcpstat.tcps_dropsyn: unsigned;
+        Tcpstat.tcps_rcvbadsig: unsigned;
+        Tcpstat.tcps_rcvgoodsig: unsigned;
+        Tcpstat.tcps_inswcsum: unsigned;
+        Tcpstat.tcps_outswcsum: unsigned;
+        Tcpstat.tcps_ecn_accepts: unsigned;
+        Tcpstat.tcps_ecn_rcvece: unsigned;
+        Tcpstat.tcps_ecn_rcvcwr: unsigned;
+        Tcpstat.tcps_ecn_rcvce: unsigned;
+        Tcpstat.tcps_ecn_sndect: unsigned;
+        Tcpstat.tcps_ecn_sndece: unsigned;
+        Tcpstat.tcps_ecn_sndcwr: unsigned;
+        Tcpstat.tcps_cwr_ecn: unsigned;
+        Tcpstat.tcps_cwr_frecovery: unsigned;
+        Tcpstat.tcps_cwr_timeout: unsigned;
+        Tcpstat.tcps_sc_added: unsigned;
+        Tcpstat.tcps_sc_completed: unsigned;
+        Tcpstat.tcps_sc_timed_out: unsigned;
+        Tcpstat.tcps_sc_overflowed: unsigned;
+        Tcpstat.tcps_sc_reset: unsigned;
+        Tcpstat.tcps_sc_unreach: unsigned;
+        Tcpstat.tcps_sc_bucketoverflow: unsigned;
+        Tcpstat.tcps_sc_aborted: unsigned;
+        Tcpstat.tcps_sc_dupesyn: unsigned;
+        Tcpstat.tcps_sc_dropped: unsigned;
+        Tcpstat.tcps_sc_collisions: unsigned;
+        Tcpstat.tcps_sc_retransmitted: unsigned;
+        Tcpstat.tcps_sc_seedrandom: unsigned;
+        Tcpstat.tcps_sc_hash_size: unsigned;
+        Tcpstat.tcps_sc_entry_count: unsigned;
+        Tcpstat.tcps_sc_entry_limit: unsigned;
+        Tcpstat.tcps_sc_bucket_maxlen: unsigned;
+        Tcpstat.tcps_sc_bucket_limit: unsigned;
+        Tcpstat.tcps_sc_uses_left: signed;
+        Tcpstat.tcps_conndrained: unsigned;
+        Tcpstat.tcps_sack_recovery_episode: unsigned;
+        Tcpstat.tcps_sack_rexmits: unsigned;
+        Tcpstat.tcps_sack_rexmit_bytes: unsigned;
+        Tcpstat.tcps_sack_rcv_opts: unsigned;
+        Tcpstat.tcps_sack_snd_opts: unsigned;
+        Tcpstat.tcps_sack_drop_opts: unsigned;
+        Tcpstat.tcps_outswtso: unsigned;
+        Tcpstat.tcps_outhwtso: unsigned;
+        Tcpstat.tcps_outpkttso: unsigned;
+        Tcpstat.tcps_outbadtso: unsigned;
+        Tcpstat.tcps_inswlro: unsigned;
+        Tcpstat.tcps_inhwlro: unsigned;
+        Tcpstat.tcps_inpktlro: unsigned;
+        Tcpstat.tcps_inbadlro: unsigned;
+        TcpIdentMapping.euid: signed;
+        TcpIdentMapping.ruid: signed;
+        TcpIdentMapping.rdomain: unsigned;
+    }
+};
+
+// netinet/udp.rs: netinet/udp.h
+const _: () = {
+    use crate::netinet::udp::*;
+
+    // struct udphdr
+    c_layout! { Udphdr: 8, 2 {
+        uh_sport: 0, 2;
+        uh_dport: 2, 2;
+        uh_ulen: 4, 2;
+        uh_sum: 6, 2;
+    } }
+    c_field_sign! {
+        Udphdr.uh_sport: unsigned;
+        Udphdr.uh_dport: unsigned;
+        Udphdr.uh_ulen: unsigned;
+        Udphdr.uh_sum: unsigned;
+    }
+};
+
+// netinet/udp_var.rs: netinet/udp_var.h
+const _: () = {
+    use crate::netinet::udp_var::*;
+
+    c_value! {
+        UDPCTL_CHECKSUM = 1;
+        UDPCTL_BADDYNAMIC = 2;
+        UDPCTL_RECVSPACE = 3;
+        UDPCTL_SENDSPACE = 4;
+        UDPCTL_STATS = 5;
+        UDPCTL_ROOTONLY = 6;
+        UDPCTL_MAXID = 7;
+    }
+    // struct udpiphdr
+    c_layout! { Udpiphdr: 28, 4 {
+        ui_i: 0, 20;
+        ui_u: 20, 8;
+    } }
+    // struct udpstat
+    c_layout! { Udpstat: 104, 8 {
+        udps_ipackets: 0, 8;
+        udps_hdrops: 8, 8;
+        udps_badsum: 16, 8;
+        udps_nosum: 24, 8;
+        udps_badlen: 32, 8;
+        udps_noport: 40, 8;
+        udps_noportbcast: 48, 8;
+        udps_nosec: 56, 8;
+        udps_fullsock: 64, 8;
+        udps_pcbhashmiss: 72, 8;
+        udps_inswcsum: 80, 8;
+        udps_opackets: 88, 8;
+        udps_outswcsum: 96, 8;
+    } }
+    c_field_sign! {
+        Udpstat.udps_ipackets: unsigned;
+        Udpstat.udps_hdrops: unsigned;
+        Udpstat.udps_badsum: unsigned;
+        Udpstat.udps_nosum: unsigned;
+        Udpstat.udps_badlen: unsigned;
+        Udpstat.udps_noport: unsigned;
+        Udpstat.udps_noportbcast: unsigned;
+        Udpstat.udps_nosec: unsigned;
+        Udpstat.udps_fullsock: unsigned;
+        Udpstat.udps_pcbhashmiss: unsigned;
+        Udpstat.udps_inswcsum: unsigned;
+        Udpstat.udps_opackets: unsigned;
+        Udpstat.udps_outswcsum: unsigned;
+    }
+};
+
+// netinet6/in6.rs: netinet6/in6.h
+const _: () = {
+    use crate::netinet6::in6::*;
+
+    c_value! {
+        INET6_ADDRSTRLEN = 46;
+        __IPV6_ADDR_INT32_ONE = 0x1000000;
+        __IPV6_ADDR_INT32_TWO = 0x2000000;
+        __IPV6_ADDR_INT32_MNL = 511;
+        __IPV6_ADDR_INT32_MLL = 767;
+        __IPV6_ADDR_INT32_SMP = 0xffff0000;
+        __IPV6_ADDR_INT16_ULL = 33022;
+        __IPV6_ADDR_INT16_USL = 49406;
+        __IPV6_ADDR_INT16_MLL = 767;
+        __IPV6_ADDR_SCOPE_NODELOCAL = 1;
+        __IPV6_ADDR_SCOPE_INTFACELOCAL = 1;
+        __IPV6_ADDR_SCOPE_LINKLOCAL = 2;
+        __IPV6_ADDR_SCOPE_SITELOCAL = 5;
+        __IPV6_ADDR_SCOPE_ORGLOCAL = 8;
+        __IPV6_ADDR_SCOPE_GLOBAL = 14;
+        IPV6_UNICAST_HOPS = 4;
+        IPV6_MULTICAST_IF = 9;
+        IPV6_MULTICAST_HOPS = 10;
+        IPV6_MULTICAST_LOOP = 11;
+        IPV6_JOIN_GROUP = 12;
+        IPV6_LEAVE_GROUP = 13;
+        IPV6_PORTRANGE = 14;
+        ICMP6_FILTER = 18;
+        IPV6_CHECKSUM = 26;
+        IPV6_V6ONLY = 27;
+        IPV6_RTHDRDSTOPTS = 35;
+        IPV6_RECVPKTINFO = 36;
+        IPV6_RECVHOPLIMIT = 37;
+        IPV6_RECVRTHDR = 38;
+        IPV6_RECVHOPOPTS = 39;
+        IPV6_RECVDSTOPTS = 40;
+        IPV6_USE_MIN_MTU = 42;
+        IPV6_RECVPATHMTU = 43;
+        IPV6_PATHMTU = 44;
+        IPV6_PKTINFO = 46;
+        IPV6_HOPLIMIT = 47;
+        IPV6_NEXTHOP = 48;
+        IPV6_HOPOPTS = 49;
+        IPV6_DSTOPTS = 50;
+        IPV6_RTHDR = 51;
+        IPV6_AUTH_LEVEL = 53;
+        IPV6_ESP_TRANS_LEVEL = 54;
+        IPV6_ESP_NETWORK_LEVEL = 55;
+        IPSEC6_OUTSA = 56;
+        IPV6_RECVTCLASS = 57;
+        IPV6_AUTOFLOWLABEL = 59;
+        IPV6_IPCOMP_LEVEL = 60;
+        IPV6_TCLASS = 61;
+        IPV6_DONTFRAG = 62;
+        IPV6_PIPEX = 63;
+        IPV6_RECVDSTPORT = 64;
+        IPV6_MINHOPCOUNT = 65;
+        IPV6_RTABLE = 4129;
+        IPV6_RTHDR_LOOSE = 0;
+        IPV6_RTHDR_TYPE_0 = 0;
+        IPV6_DEFAULT_MULTICAST_HOPS = 1;
+        IPV6_DEFAULT_MULTICAST_LOOP = 1;
+        IPV6_PORTRANGE_DEFAULT = 0;
+        IPV6_PORTRANGE_HIGH = 1;
+        IPV6_PORTRANGE_LOW = 2;
+        IPV6PROTO_MAXID = 259;
+        IPV6CTL_FORWARDING = 1;
+        IPV6CTL_SENDREDIRECTS = 2;
+        IPV6CTL_DEFHLIM = 3;
+        IPV6CTL_FORWSRCRT = 5;
+        IPV6CTL_STATS = 6;
+        IPV6CTL_MRTSTATS = 7;
+        IPV6CTL_MRTPROTO = 8;
+        IPV6CTL_MAXFRAGPACKETS = 9;
+        IPV6CTL_SOURCECHECK = 10;
+        IPV6CTL_SOURCECHECK_LOGINT = 11;
+        IPV6CTL_ACCEPT_RTADV = 12;
+        IPV6CTL_LOG_INTERVAL = 14;
+        IPV6CTL_HDRNESTLIMIT = 15;
+        IPV6CTL_DAD_COUNT = 16;
+        IPV6CTL_AUTO_FLOWLABEL = 17;
+        IPV6CTL_DEFMCASTHLIM = 18;
+        IPV6CTL_MAXFRAGS = 41;
+        IPV6CTL_MFORWARDING = 42;
+        IPV6CTL_MULTIPATH = 43;
+        IPV6CTL_MCAST_PMTU = 44;
+        IPV6CTL_NEIGHBORGCTHRESH = 45;
+        IPV6CTL_MAXDYNROUTES = 48;
+        IPV6CTL_DAD_PENDING = 49;
+        IPV6CTL_MTUDISCTIMEOUT = 50;
+        IPV6CTL_IFQUEUE = 51;
+        IPV6CTL_MRTMIF = 52;
+        IPV6CTL_MRTMFC = 53;
+        IPV6CTL_MAXID = 54;
+    }
+    c_member! {
+        IN6ADDR_ANY_INIT.s6_addr.len() => 16;
+        IN6ADDR_ANY_INIT.s6_addr[0] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[1] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[2] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[3] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[4] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[5] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[6] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[7] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[8] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[9] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[10] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[11] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[12] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[13] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[14] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[15] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr.len() => 16;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[0] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[1] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[2] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[3] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[4] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[5] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[6] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[7] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[8] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[9] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[10] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[11] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[12] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[13] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[14] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[15] => 1;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr.len() => 16;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[0] => 255;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[1] => 1;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[2] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[3] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[4] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[5] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[6] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[7] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[8] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[9] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[10] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[11] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[12] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[13] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[14] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[15] => 1;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr.len() => 16;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[0] => 255;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[1] => 1;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[2] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[3] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[4] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[5] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[6] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[7] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[8] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[9] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[10] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[11] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[12] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[13] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[14] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[15] => 1;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr.len() => 16;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[0] => 255;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[1] => 2;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[2] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[3] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[4] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[5] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[6] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[7] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[8] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[9] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[10] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[11] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[12] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[13] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[14] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[15] => 1;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr.len() => 16;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[0] => 255;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[1] => 2;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[2] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[3] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[4] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[5] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[6] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[7] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[8] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[9] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[10] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[11] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[12] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[13] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[14] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[15] => 2;
+        IN6MASK0.s6_addr.len() => 16;
+        IN6MASK0.s6_addr[0] => 0;
+        IN6MASK0.s6_addr[1] => 0;
+        IN6MASK0.s6_addr[2] => 0;
+        IN6MASK0.s6_addr[3] => 0;
+        IN6MASK0.s6_addr[4] => 0;
+        IN6MASK0.s6_addr[5] => 0;
+        IN6MASK0.s6_addr[6] => 0;
+        IN6MASK0.s6_addr[7] => 0;
+        IN6MASK0.s6_addr[8] => 0;
+        IN6MASK0.s6_addr[9] => 0;
+        IN6MASK0.s6_addr[10] => 0;
+        IN6MASK0.s6_addr[11] => 0;
+        IN6MASK0.s6_addr[12] => 0;
+        IN6MASK0.s6_addr[13] => 0;
+        IN6MASK0.s6_addr[14] => 0;
+        IN6MASK0.s6_addr[15] => 0;
+        IN6MASK32.s6_addr.len() => 16;
+        IN6MASK32.s6_addr[0] => 255;
+        IN6MASK32.s6_addr[1] => 255;
+        IN6MASK32.s6_addr[2] => 255;
+        IN6MASK32.s6_addr[3] => 255;
+        IN6MASK32.s6_addr[4] => 0;
+        IN6MASK32.s6_addr[5] => 0;
+        IN6MASK32.s6_addr[6] => 0;
+        IN6MASK32.s6_addr[7] => 0;
+        IN6MASK32.s6_addr[8] => 0;
+        IN6MASK32.s6_addr[9] => 0;
+        IN6MASK32.s6_addr[10] => 0;
+        IN6MASK32.s6_addr[11] => 0;
+        IN6MASK32.s6_addr[12] => 0;
+        IN6MASK32.s6_addr[13] => 0;
+        IN6MASK32.s6_addr[14] => 0;
+        IN6MASK32.s6_addr[15] => 0;
+        IN6MASK64.s6_addr.len() => 16;
+        IN6MASK64.s6_addr[0] => 255;
+        IN6MASK64.s6_addr[1] => 255;
+        IN6MASK64.s6_addr[2] => 255;
+        IN6MASK64.s6_addr[3] => 255;
+        IN6MASK64.s6_addr[4] => 255;
+        IN6MASK64.s6_addr[5] => 255;
+        IN6MASK64.s6_addr[6] => 255;
+        IN6MASK64.s6_addr[7] => 255;
+        IN6MASK64.s6_addr[8] => 0;
+        IN6MASK64.s6_addr[9] => 0;
+        IN6MASK64.s6_addr[10] => 0;
+        IN6MASK64.s6_addr[11] => 0;
+        IN6MASK64.s6_addr[12] => 0;
+        IN6MASK64.s6_addr[13] => 0;
+        IN6MASK64.s6_addr[14] => 0;
+        IN6MASK64.s6_addr[15] => 0;
+        IN6MASK96.s6_addr.len() => 16;
+        IN6MASK96.s6_addr[0] => 255;
+        IN6MASK96.s6_addr[1] => 255;
+        IN6MASK96.s6_addr[2] => 255;
+        IN6MASK96.s6_addr[3] => 255;
+        IN6MASK96.s6_addr[4] => 255;
+        IN6MASK96.s6_addr[5] => 255;
+        IN6MASK96.s6_addr[6] => 255;
+        IN6MASK96.s6_addr[7] => 255;
+        IN6MASK96.s6_addr[8] => 255;
+        IN6MASK96.s6_addr[9] => 255;
+        IN6MASK96.s6_addr[10] => 255;
+        IN6MASK96.s6_addr[11] => 255;
+        IN6MASK96.s6_addr[12] => 0;
+        IN6MASK96.s6_addr[13] => 0;
+        IN6MASK96.s6_addr[14] => 0;
+        IN6MASK96.s6_addr[15] => 0;
+        IN6MASK128.s6_addr.len() => 16;
+        IN6MASK128.s6_addr[0] => 255;
+        IN6MASK128.s6_addr[1] => 255;
+        IN6MASK128.s6_addr[2] => 255;
+        IN6MASK128.s6_addr[3] => 255;
+        IN6MASK128.s6_addr[4] => 255;
+        IN6MASK128.s6_addr[5] => 255;
+        IN6MASK128.s6_addr[6] => 255;
+        IN6MASK128.s6_addr[7] => 255;
+        IN6MASK128.s6_addr[8] => 255;
+        IN6MASK128.s6_addr[9] => 255;
+        IN6MASK128.s6_addr[10] => 255;
+        IN6MASK128.s6_addr[11] => 255;
+        IN6MASK128.s6_addr[12] => 255;
+        IN6MASK128.s6_addr[13] => 255;
+        IN6MASK128.s6_addr[14] => 255;
+        IN6MASK128.s6_addr[15] => 255;
+    }
+    c_differs! {
+        align In6Addr: not 4;
+    }
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    // struct in6_addr
+    c_layout! { In6Addr: 16, _ {
+        s6_addr: 0, 16;
+    } }
+    // struct sockaddr_in6
+    c_layout! { SockaddrIn6: 28, 4 {
+        sin6_len: 0, 1;
+        sin6_family: 1, 1;
+        sin6_port: 2, 2;
+        sin6_flowinfo: 4, 4;
+        sin6_addr: 8, 16;
+        sin6_scope_id: 24, 4;
+    } }
+    // struct ipv6_mreq
+    c_layout! { Ipv6Mreq: 20, 4 {
+        ipv6mr_multiaddr: 0, 16;
+        ipv6mr_interface: 16, 4;
+    } }
+    // struct in6_pktinfo
+    c_layout! { In6Pktinfo: 20, 4 {
+        ipi6_addr: 0, 16;
+        ipi6_ifindex: 16, 4;
+    } }
+    // struct ip6_mtuinfo
+    c_layout! { Ip6Mtuinfo: 32, 4 {
+        ip6m_addr: 0, 28;
+        ip6m_mtu: 28, 4;
+    } }
+    c_field_sign! {
+        SockaddrIn6.sin6_len: unsigned;
+        SockaddrIn6.sin6_family: unsigned;
+        SockaddrIn6.sin6_port: unsigned;
+        SockaddrIn6.sin6_flowinfo: unsigned;
+        SockaddrIn6.sin6_scope_id: unsigned;
+        Ipv6Mreq.ipv6mr_interface: unsigned;
+        In6Pktinfo.ipi6_ifindex: unsigned;
+        Ip6Mtuinfo.ip6m_mtu: unsigned;
+    }
+};
+
+// netinet6/in6_var.rs: netinet6/in6_var.h
+const _: () = {
+    use crate::netinet6::in6_var::*;
+
+    c_value! {
+        SIOCDIFADDR_IN6 = 0x81206919;
+        SIOCAIFADDR_IN6 = 0x8080691a;
+        SIOCGIFDSTADDR_IN6 = 0xc1206922;
+        SIOCGIFNETMASK_IN6 = 0xc1206925;
+        SIOCGIFAFLAG_IN6 = 0xc1206949;
+        SIOCGIFINFO_IN6 = 0xc018696c;
+        SIOCGNBRINFO_IN6 = 0xc038694e;
+        SIOCGIFALIFETIME_IN6 = 0xc1206951;
+        SIOCGETSGCNT_IN6 = 0xc050756a;
+        SIOCGETMIFCNT_IN6 = 0xc028756b;
+        IN6_IFF_ANYCAST = 1;
+        IN6_IFF_TENTATIVE = 2;
+        IN6_IFF_DUPLICATED = 4;
+        IN6_IFF_DETACHED = 8;
+        IN6_IFF_DEPRECATED = 16;
+        IN6_IFF_AUTOCONF = 64;
+        IN6_IFF_TEMPORARY = 128;
+    }
+    // struct in6_addrlifetime
+    c_layout! { In6Addrlifetime: 24, 8 {
+        ia6t_expire: 0, 8;
+        ia6t_preferred: 8, 8;
+        ia6t_vltime: 16, 4;
+        ia6t_pltime: 20, 4;
+    } }
+    // struct in6_ifstat
+    c_layout! { In6Ifstat: 160, 8 {
+        ifs6_in_receive: 0, 8;
+        ifs6_in_hdrerr: 8, 8;
+        ifs6_in_toobig: 16, 8;
+        ifs6_in_noroute: 24, 8;
+        ifs6_in_addrerr: 32, 8;
+        ifs6_in_protounknown: 40, 8;
+        ifs6_in_truncated: 48, 8;
+        ifs6_in_discard: 56, 8;
+        ifs6_in_deliver: 64, 8;
+        ifs6_out_forward: 72, 8;
+        ifs6_out_request: 80, 8;
+        ifs6_out_discard: 88, 8;
+        ifs6_out_fragok: 96, 8;
+        ifs6_out_fragfail: 104, 8;
+        ifs6_out_fragcreat: 112, 8;
+        ifs6_reass_reqd: 120, 8;
+        ifs6_reass_ok: 128, 8;
+        ifs6_reass_fail: 136, 8;
+        ifs6_in_mcast: 144, 8;
+        ifs6_out_mcast: 152, 8;
+    } }
+    // struct icmp6_ifstat
+    c_layout! { Icmp6Ifstat: 272, 8 {
+        ifs6_in_msg: 0, 8;
+        ifs6_in_error: 8, 8;
+        ifs6_in_dstunreach: 16, 8;
+        ifs6_in_adminprohib: 24, 8;
+        ifs6_in_timeexceed: 32, 8;
+        ifs6_in_paramprob: 40, 8;
+        ifs6_in_pkttoobig: 48, 8;
+        ifs6_in_echo: 56, 8;
+        ifs6_in_echoreply: 64, 8;
+        ifs6_in_routersolicit: 72, 8;
+        ifs6_in_routeradvert: 80, 8;
+        ifs6_in_neighborsolicit: 88, 8;
+        ifs6_in_neighboradvert: 96, 8;
+        ifs6_in_redirect: 104, 8;
+        ifs6_in_mldquery: 112, 8;
+        ifs6_in_mldreport: 120, 8;
+        ifs6_in_mlddone: 128, 8;
+        ifs6_out_msg: 136, 8;
+        ifs6_out_error: 144, 8;
+        ifs6_out_dstunreach: 152, 8;
+        ifs6_out_adminprohib: 160, 8;
+        ifs6_out_timeexceed: 168, 8;
+        ifs6_out_paramprob: 176, 8;
+        ifs6_out_pkttoobig: 184, 8;
+        ifs6_out_echo: 192, 8;
+        ifs6_out_echoreply: 200, 8;
+        ifs6_out_routersolicit: 208, 8;
+        ifs6_out_routeradvert: 216, 8;
+        ifs6_out_neighborsolicit: 224, 8;
+        ifs6_out_neighboradvert: 232, 8;
+        ifs6_out_redirect: 240, 8;
+        ifs6_out_mldquery: 248, 8;
+        ifs6_out_mldreport: 256, 8;
+        ifs6_out_mlddone: 264, 8;
+    } }
+    // struct in6_ifreq
+    c_layout! { In6Ifreq: 288, 8 {
+        ifr_name: 0, 16;
+        ifr_ifru: 16, 272;
+    } }
+    // struct in6_aliasreq
+    c_layout! { In6Aliasreq: 128, 8 {
+        ifra_name: 0, 16;
+        ifra_addr: 16, 28;
+        ifra_dstaddr: 44, 28;
+        ifra_prefixmask: 72, 28;
+        ifra_flags: 100, 4;
+        ifra_lifetime: 104, 24;
+    } }
+    c_field_sign! {
+        In6Addrlifetime.ia6t_expire: signed;
+        In6Addrlifetime.ia6t_preferred: signed;
+        In6Addrlifetime.ia6t_vltime: unsigned;
+        In6Addrlifetime.ia6t_pltime: unsigned;
+        In6Ifstat.ifs6_in_receive: unsigned;
+        In6Ifstat.ifs6_in_hdrerr: unsigned;
+        In6Ifstat.ifs6_in_toobig: unsigned;
+        In6Ifstat.ifs6_in_noroute: unsigned;
+        In6Ifstat.ifs6_in_addrerr: unsigned;
+        In6Ifstat.ifs6_in_protounknown: unsigned;
+        In6Ifstat.ifs6_in_truncated: unsigned;
+        In6Ifstat.ifs6_in_discard: unsigned;
+        In6Ifstat.ifs6_in_deliver: unsigned;
+        In6Ifstat.ifs6_out_forward: unsigned;
+        In6Ifstat.ifs6_out_request: unsigned;
+        In6Ifstat.ifs6_out_discard: unsigned;
+        In6Ifstat.ifs6_out_fragok: unsigned;
+        In6Ifstat.ifs6_out_fragfail: unsigned;
+        In6Ifstat.ifs6_out_fragcreat: unsigned;
+        In6Ifstat.ifs6_reass_reqd: unsigned;
+        In6Ifstat.ifs6_reass_ok: unsigned;
+        In6Ifstat.ifs6_reass_fail: unsigned;
+        In6Ifstat.ifs6_in_mcast: unsigned;
+        In6Ifstat.ifs6_out_mcast: unsigned;
+        Icmp6Ifstat.ifs6_in_msg: unsigned;
+        Icmp6Ifstat.ifs6_in_error: unsigned;
+        Icmp6Ifstat.ifs6_in_dstunreach: unsigned;
+        Icmp6Ifstat.ifs6_in_adminprohib: unsigned;
+        Icmp6Ifstat.ifs6_in_timeexceed: unsigned;
+        Icmp6Ifstat.ifs6_in_paramprob: unsigned;
+        Icmp6Ifstat.ifs6_in_pkttoobig: unsigned;
+        Icmp6Ifstat.ifs6_in_echo: unsigned;
+        Icmp6Ifstat.ifs6_in_echoreply: unsigned;
+        Icmp6Ifstat.ifs6_in_routersolicit: unsigned;
+        Icmp6Ifstat.ifs6_in_routeradvert: unsigned;
+        Icmp6Ifstat.ifs6_in_neighborsolicit: unsigned;
+        Icmp6Ifstat.ifs6_in_neighboradvert: unsigned;
+        Icmp6Ifstat.ifs6_in_redirect: unsigned;
+        Icmp6Ifstat.ifs6_in_mldquery: unsigned;
+        Icmp6Ifstat.ifs6_in_mldreport: unsigned;
+        Icmp6Ifstat.ifs6_in_mlddone: unsigned;
+        Icmp6Ifstat.ifs6_out_msg: unsigned;
+        Icmp6Ifstat.ifs6_out_error: unsigned;
+        Icmp6Ifstat.ifs6_out_dstunreach: unsigned;
+        Icmp6Ifstat.ifs6_out_adminprohib: unsigned;
+        Icmp6Ifstat.ifs6_out_timeexceed: unsigned;
+        Icmp6Ifstat.ifs6_out_paramprob: unsigned;
+        Icmp6Ifstat.ifs6_out_pkttoobig: unsigned;
+        Icmp6Ifstat.ifs6_out_echo: unsigned;
+        Icmp6Ifstat.ifs6_out_echoreply: unsigned;
+        Icmp6Ifstat.ifs6_out_routersolicit: unsigned;
+        Icmp6Ifstat.ifs6_out_routeradvert: unsigned;
+        Icmp6Ifstat.ifs6_out_neighborsolicit: unsigned;
+        Icmp6Ifstat.ifs6_out_neighboradvert: unsigned;
+        Icmp6Ifstat.ifs6_out_redirect: unsigned;
+        Icmp6Ifstat.ifs6_out_mldquery: unsigned;
+        Icmp6Ifstat.ifs6_out_mldreport: unsigned;
+        Icmp6Ifstat.ifs6_out_mlddone: unsigned;
+        In6Ifreq.ifr_name: unsigned;
+        In6Aliasreq.ifra_name: unsigned;
+        In6Aliasreq.ifra_flags: signed;
+    }
+};
+
+// netinet6/ip6_var.rs: netinet6/ip6_var.h
+const _: () = {
+    use crate::netinet6::ip6_var::*;
+
+    c_value! {
+        IP6S_NCOUNTERS = 401;
+        Ip6statCounters::Ip6sTotal = 0;
+        Ip6statCounters::Ip6sTooshort = 1;
+        Ip6statCounters::Ip6sToosmall = 2;
+        Ip6statCounters::Ip6sFragments = 3;
+        Ip6statCounters::Ip6sFragdropped = 4;
+        Ip6statCounters::Ip6sFragtimeout = 5;
+        Ip6statCounters::Ip6sFragoverflow = 6;
+        Ip6statCounters::Ip6sForward = 7;
+        Ip6statCounters::Ip6sCantforward = 8;
+        Ip6statCounters::Ip6sRedirectsent = 9;
+        Ip6statCounters::Ip6sDelivered = 10;
+        Ip6statCounters::Ip6sLocalout = 11;
+        Ip6statCounters::Ip6sOdropped = 12;
+        Ip6statCounters::Ip6sReassembled = 13;
+        Ip6statCounters::Ip6sFragmented = 14;
+        Ip6statCounters::Ip6sOfragments = 15;
+        Ip6statCounters::Ip6sCantfrag = 16;
+        Ip6statCounters::Ip6sBadoptions = 17;
+        Ip6statCounters::Ip6sNoroute = 18;
+        Ip6statCounters::Ip6sBadvers = 19;
+        Ip6statCounters::Ip6sRawout = 20;
+        Ip6statCounters::Ip6sBadscope = 21;
+        Ip6statCounters::Ip6sNotmember = 22;
+        Ip6statCounters::Ip6sNxthist = 23;
+        Ip6statCounters::Ip6sM1 = 279;
+        Ip6statCounters::Ip6sM2m = 280;
+        Ip6statCounters::Ip6sMext1 = 312;
+        Ip6statCounters::Ip6sMext2m = 313;
+        Ip6statCounters::Ip6sNogif = 314;
+        Ip6statCounters::Ip6sToomanyhdr = 315;
+        Ip6statCounters::Ip6sSourcesNone = 316;
+        Ip6statCounters::Ip6sSourcesSameif = 317;
+        Ip6statCounters::Ip6sSourcesOtherif = 333;
+        Ip6statCounters::Ip6sSourcesSamescope = 349;
+        Ip6statCounters::Ip6sSourcesOtherscope = 365;
+        Ip6statCounters::Ip6sSourcesDeprecated = 381;
+        Ip6statCounters::Ip6sRtcachehit = 397;
+        Ip6statCounters::Ip6sRtcachemiss = 398;
+        Ip6statCounters::Ip6sWrongif = 399;
+        Ip6statCounters::Ip6sIdropped = 400;
+        Ip6statCounters::Ip6sNcounters = 401;
+    }
+    // struct ip6stat
+    c_layout! { Ip6stat: 3208, 8 {
+        ip6s_total: 0, 8;
+        ip6s_tooshort: 8, 8;
+        ip6s_toosmall: 16, 8;
+        ip6s_fragments: 24, 8;
+        ip6s_fragdropped: 32, 8;
+        ip6s_fragtimeout: 40, 8;
+        ip6s_fragoverflow: 48, 8;
+        ip6s_forward: 56, 8;
+        ip6s_cantforward: 64, 8;
+        ip6s_redirectsent: 72, 8;
+        ip6s_delivered: 80, 8;
+        ip6s_localout: 88, 8;
+        ip6s_odropped: 96, 8;
+        ip6s_reassembled: 104, 8;
+        ip6s_fragmented: 112, 8;
+        ip6s_ofragments: 120, 8;
+        ip6s_cantfrag: 128, 8;
+        ip6s_badoptions: 136, 8;
+        ip6s_noroute: 144, 8;
+        ip6s_badvers: 152, 8;
+        ip6s_rawout: 160, 8;
+        ip6s_badscope: 168, 8;
+        ip6s_notmember: 176, 8;
+        ip6s_nxthist: 184, 2048;
+        ip6s_m1: 2232, 8;
+        ip6s_m2m: 2240, 256;
+        ip6s_mext1: 2496, 8;
+        ip6s_mext2m: 2504, 8;
+        ip6s_nogif: 2512, 8;
+        ip6s_toomanyhdr: 2520, 8;
+        ip6s_sources_none: 2528, 8;
+        ip6s_sources_sameif: 2536, 128;
+        ip6s_sources_otherif: 2664, 128;
+        ip6s_sources_samescope: 2792, 128;
+        ip6s_sources_otherscope: 2920, 128;
+        ip6s_sources_deprecated: 3048, 128;
+        ip6s_rtcachehit: 3176, 8;
+        ip6s_rtcachemiss: 3184, 8;
+        ip6s_wrongif: 3192, 8;
+        ip6s_idropped: 3200, 8;
+    } }
+    // enum ip6stat_counters
+    c_layout! { Ip6statCounters: 4, _ {} }
+    c_field_sign! {
+        Ip6stat.ip6s_total: unsigned;
+        Ip6stat.ip6s_tooshort: unsigned;
+        Ip6stat.ip6s_toosmall: unsigned;
+        Ip6stat.ip6s_fragments: unsigned;
+        Ip6stat.ip6s_fragdropped: unsigned;
+        Ip6stat.ip6s_fragtimeout: unsigned;
+        Ip6stat.ip6s_fragoverflow: unsigned;
+        Ip6stat.ip6s_forward: unsigned;
+        Ip6stat.ip6s_cantforward: unsigned;
+        Ip6stat.ip6s_redirectsent: unsigned;
+        Ip6stat.ip6s_delivered: unsigned;
+        Ip6stat.ip6s_localout: unsigned;
+        Ip6stat.ip6s_odropped: unsigned;
+        Ip6stat.ip6s_reassembled: unsigned;
+        Ip6stat.ip6s_fragmented: unsigned;
+        Ip6stat.ip6s_ofragments: unsigned;
+        Ip6stat.ip6s_cantfrag: unsigned;
+        Ip6stat.ip6s_badoptions: unsigned;
+        Ip6stat.ip6s_noroute: unsigned;
+        Ip6stat.ip6s_badvers: unsigned;
+        Ip6stat.ip6s_rawout: unsigned;
+        Ip6stat.ip6s_badscope: unsigned;
+        Ip6stat.ip6s_notmember: unsigned;
+        Ip6stat.ip6s_nxthist: unsigned;
+        Ip6stat.ip6s_m1: unsigned;
+        Ip6stat.ip6s_m2m: unsigned;
+        Ip6stat.ip6s_mext1: unsigned;
+        Ip6stat.ip6s_mext2m: unsigned;
+        Ip6stat.ip6s_nogif: unsigned;
+        Ip6stat.ip6s_toomanyhdr: unsigned;
+        Ip6stat.ip6s_sources_none: unsigned;
+        Ip6stat.ip6s_sources_sameif: unsigned;
+        Ip6stat.ip6s_sources_otherif: unsigned;
+        Ip6stat.ip6s_sources_samescope: unsigned;
+        Ip6stat.ip6s_sources_otherscope: unsigned;
+        Ip6stat.ip6s_sources_deprecated: unsigned;
+        Ip6stat.ip6s_rtcachehit: unsigned;
+        Ip6stat.ip6s_rtcachemiss: unsigned;
+        Ip6stat.ip6s_wrongif: unsigned;
+        Ip6stat.ip6s_idropped: unsigned;
+    }
+};
+
+// netinet6/mld6.rs: netinet6/mld6.h
+const _: () = {
+    use crate::netinet6::mld6::*;
+
+    c_value! {
+        MLD_MINLEN = 8;
+        MLD_V2_REPORT_MAXRECS = 65535;
+        MLD_DO_NOTHING = 0;
+        MLD_MODE_IS_INCLUDE = 1;
+        MLD_MODE_IS_EXCLUDE = 2;
+        MLD_CHANGE_TO_INCLUDE_MODE = 3;
+        MLD_CHANGE_TO_EXCLUDE_MODE = 4;
+        MLD_ALLOW_NEW_SOURCES = 5;
+        MLD_BLOCK_OLD_SOURCES = 6;
+        MLD_V2_GENERAL_QUERY = 1;
+        MLD_V2_GROUP_QUERY = 2;
+        MLD_V2_GROUP_SOURCE_QUERY = 3;
+        MLD_V1_MAX_RI = 10;
+        MLD_TIMER_SCALE = 1000;
+        MLD_V2_QUERY_MINLEN = 28;
+    }
+    // struct mldv2_query
+    c_layout! { Mldv2Query: 28, 1 {
+        mld_icmp6_hdr: 0, 8;
+        mld_addr: 8, 16;
+        mld_misc: 24, 1;
+        mld_qqi: 25, 1;
+        mld_numsrc: 26, 2;
+    } }
+    // struct mldv2_report
+    c_layout! { Mldv2Report: 8, 1 {
+        mld_icmp6_hdr: 0, 8;
+    } }
+    // struct mldv2_record
+    c_layout! { Mldv2Record: 20, 1 {
+        mr_type: 0, 1;
+        mr_datalen: 1, 1;
+        mr_numsrc: 2, 2;
+        mr_addr: 4, 16;
+    } }
+    c_field_sign! {
+        Mldv2Query.mld_misc: unsigned;
+        Mldv2Query.mld_qqi: unsigned;
+        Mldv2Query.mld_numsrc: unsigned;
+        Mldv2Record.mr_type: unsigned;
+        Mldv2Record.mr_datalen: unsigned;
+        Mldv2Record.mr_numsrc: unsigned;
+    }
+};
+
+// netinet6/nd6.rs: netinet6/nd6.h
+const _: () = {
+    use crate::netinet6::nd6::*;
+
+    c_value! {
+        ND6_LLINFO_PURGE = -3;
+        ND6_LLINFO_NOSTATE = -2;
+        ND6_LLINFO_INCOMPLETE = 0;
+        ND6_LLINFO_REACHABLE = 1;
+        ND6_LLINFO_STALE = 2;
+        ND6_LLINFO_DELAY = 3;
+        ND6_LLINFO_PROBE = 4;
+        ND6_INFINITE_LIFETIME = 0xffffffff;
+    }
+    // struct nd_ifinfo
+    c_layout! { NdIfinfo: 8, 4 {
+        reachable: 0, 4;
+        recalctm: 4, 4;
+    } }
+    // struct in6_nbrinfo
+    c_layout! { In6Nbrinfo: 56, 8 {
+        ifname: 0, 16;
+        addr: 16, 16;
+        expire: 32, 8;
+        asked: 40, 8;
+        isrouter: 48, 4;
+        state: 52, 4;
+    } }
+    // struct in6_ndireq
+    c_layout! { In6Ndireq: 24, 4 {
+        ifname: 0, 16;
+        ndi: 16, 8;
+    } }
+    c_field_sign! {
+        NdIfinfo.reachable: unsigned;
+        NdIfinfo.recalctm: signed;
+        In6Nbrinfo.ifname: unsigned;
+        In6Nbrinfo.expire: signed;
+        In6Nbrinfo.asked: signed;
+        In6Nbrinfo.isrouter: signed;
+        In6Nbrinfo.state: signed;
+        In6Ndireq.ifname: unsigned;
+    }
+};
+
+// netinet6/raw_ip6.rs: netinet6/raw_ip6.h
+const _: () = {
+    use crate::netinet6::raw_ip6::*;
+
+    c_value! {
+        RIPV6CTL_STATS = 1;
+        RIPV6CTL_MAXID = 2;
+        RIP6S_NCOUNTERS = 7;
+    }
+    // struct rip6stat
+    c_layout! { Rip6stat: 56, 8 {
+        rip6s_ipackets: 0, 8;
+        rip6s_isum: 8, 8;
+        rip6s_badsum: 16, 8;
+        rip6s_nosock: 24, 8;
+        rip6s_nosockmcast: 32, 8;
+        rip6s_fullsock: 40, 8;
+        rip6s_opackets: 48, 8;
+    } }
+    c_field_sign! {
+        Rip6stat.rip6s_ipackets: unsigned;
+        Rip6stat.rip6s_isum: unsigned;
+        Rip6stat.rip6s_badsum: unsigned;
+        Rip6stat.rip6s_nosock: unsigned;
+        Rip6stat.rip6s_nosockmcast: unsigned;
+        Rip6stat.rip6s_fullsock: unsigned;
+        Rip6stat.rip6s_opackets: unsigned;
     }
 };
 

@@ -59,6 +59,14 @@
 //! - N8.6c1a: `IPCOMP_HLENGTH` moved here too, for the kernel's transform.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct ipcompstat = Ipcompstat;
+    kernel enum ipcomp_counters = IpcompCounters;
+}
 
 /// `IPCOMP_HLENGTH`: the length of the IPComp header.
 pub const IPCOMP_HLENGTH: usize = 4;

@@ -103,6 +103,14 @@
 //!   since N8.7. Nothing was renamed and no size, offset or value changed.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct espstat = Espstat;
+    kernel enum espstat_counters = EspstatCounters;
+}
 
 /// `struct espstat`: the ESP statistics as `net.inet.esp.stats` returns them.
 #[repr(C)]
