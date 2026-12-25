@@ -58,18 +58,12 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
-use bsd::machine::Machine;
 use bsd::machine::cons::consinit;
-use bsd::machine::pmap::Pmap;
 use bsd::sys::clockintr::Clockrequest;
-use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
+use bsd::sys::param::PAGE_SIZE;
 use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
-use bsd::sys::types::Vaddr;
 use hal::cpu::clock::ClockFrame;
-use hal::vm::param::atop;
-use hal::vm::uvmexp::UVMEXP;
 use kernel::base::malloc::kmeminit;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
@@ -137,17 +131,9 @@ fn report(name: &str, (min, med, max): (f64, f64, f64)) {
 /// A block of host memory as the physical memory, the page system and `kmeminit`, as bsd's
 /// host tests bring them up (`setup_real_memory`), once for the process.
 fn host_memory() {
-    kernel::testutil::install();
-    UVMEXP.pagesize.store(PAGE_SIZE as i32, Ordering::Relaxed);
-    kernel::vm::page::uvm_setpagesize();
-    let block: &'static mut [u8] = std::vec![0u8; BLOCK_BYTES + PAGE_SIZE].leak();
-    let base = (block.as_ptr() as usize + PAGE_MASK) & !PAGE_MASK;
-    let (start, end) = (atop(base), atop(base + BLOCK_BYTES));
-    uvm_page_physload(start, end, start, end, 0);
-    PHYSMEM.store(end - start, Ordering::Relaxed);
-    let (mut s, mut e) = (Vaddr::new(0), Vaddr::new(0));
-    uvm_page_init(&mut s, &mut e);
-    <Machine as Pmap>::pmap_bootstrap_lazy();
+    // The lock of the page system's tests, held for the run.
+    std::mem::forget(kernel::testutil::pages_install(BLOCK_BYTES));
+    PHYSMEM.store(BLOCK_BYTES / PAGE_SIZE, Ordering::Relaxed);
     kmeminit();
     consinit();
 }

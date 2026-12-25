@@ -204,8 +204,9 @@ use super::include::armreg::{
     PSR_M_EL0t, accesstype, esr_elx_exception,
 };
 use super::include::frame::Trapframe;
+use super::include::param::USPACE;
 use super::include::pcb::Pcb;
-use super::switch::{USPACE, with_curpcb};
+use super::switch::with_curpcb;
 use crate::assert::hal_panic;
 use crate::cpu::trap::{
     DbRecovery, ExecSeed, FaultCause, FaultSource, Faulted, KernelException, db_call_recovery,

@@ -167,7 +167,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::arch::arm64::fpu;
 use crate::arch::arm64::include::frame::{SWITCHFRAME_SZ, Switchframe, Trapframe};
-use crate::arch::arm64::include::param::PAGE_SIZE;
+use crate::arch::arm64::include::param::USPACE;
 use crate::arch::arm64::include::pcb::{PCB_FPU, Pcb};
 use crate::arch::arm64::include::tcb::__aarch64_set_tcb;
 use crate::arch::arm64::pmap::Backend;
@@ -178,11 +178,6 @@ use crate::cpu::usertrap::UserExit;
 use crate::cpu::{CORE_CURPCB, CORE_CURPROC};
 use crate::vm::pmap::{Pmap, PmapBackend};
 use sysdefs::base::types::Register;
-
-/// `UPAGES`: the u-area's pages (arm64 `<machine/param.h>`; `bsd`'s `param.rs` asserts it).
-pub const UPAGES: usize = 6;
-/// `USPACE`: the u-area's size, the `struct user` at its bottom and the kernel stack above.
-pub const USPACE: usize = UPAGES * PAGE_SIZE;
 
 /// `STACKALIGN(p)`: a stack pointer rounded down to 16 bytes.
 const fn stackalign(p: usize) -> usize {

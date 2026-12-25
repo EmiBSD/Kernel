@@ -34,17 +34,11 @@
 pub mod bootinfo;
 pub mod cons;
 pub mod cpu;
-pub use hal::machine::{exec, param, vmparam};
-pub mod pmap;
 pub mod proc;
 
 pub use bootinfo::*;
 pub use cons::*;
 pub use cpu::*;
-pub use hal::machine::exec::*;
-pub use hal::machine::param::*;
-pub use hal::machine::vmparam::*;
-pub use pmap::*;
 pub use proc::*;
 
 /// The selected architecture's implementation of the machine interface.
@@ -52,59 +46,8 @@ pub use crate::arch::current::Machine;
 
 // Compile-time proof that the selected architecture implements the whole contract.
 const _: () = {
-    const fn assert_impl<
-        M: MachineInfo + MachineParam + VmParam + Cpu + Console + Pmap + MachineProc + MachineExec,
-    >() {
-    }
+    const fn assert_impl<M: Cpu + Console + MachineProc>() {}
     assert_impl::<Machine>();
 };
 
-// `hal`'s copy of the machine's page geometry and address-space bounds
-// (`hal::arch::current::{param, vmparam}`, N3.1: the pmap and the page arithmetic read them
-// there) is the one this contract exports.
-const _: () = {
-    use hal::arch::current::{param as hp, vmparam as hv};
-    assert!(<Machine as MachineParam>::PAGE_SHIFT == hp::PAGE_SHIFT);
-    assert!(<Machine as MachineParam>::PAGE_SIZE == hp::PAGE_SIZE);
-    assert!(<Machine as MachineParam>::PAGE_MASK == hp::PAGE_MASK);
-    assert!(<Machine as MachineParam>::KERNBASE == hp::KERNBASE);
-    // N4.7a: the message buffer's size, which kernel::base::log's static takes from hal.
-    assert!(<Machine as MachineParam>::MSGBUFSIZE == hp::MSGBUFSIZE);
-    assert!(<Machine as VmParam>::VM_MIN_ADDRESS == hv::VM_MIN_ADDRESS);
-    assert!(<Machine as VmParam>::VM_MAXUSER_ADDRESS == hv::VM_MAXUSER_ADDRESS);
-    assert!(<Machine as VmParam>::VM_MAX_ADDRESS == hv::VM_MAX_ADDRESS);
-    assert!(<Machine as VmParam>::VM_MIN_KERNEL_ADDRESS == hv::VM_MIN_KERNEL_ADDRESS);
-    assert!(<Machine as VmParam>::VM_MAX_KERNEL_ADDRESS == hv::VM_MAX_KERNEL_ADDRESS);
-    // N3.5 S1: the user layout and the default limits, which the kernel's map reads there.
-    assert!(<Machine as VmParam>::USRSTACK == hv::USRSTACK);
-    assert!(<Machine as VmParam>::MAXTSIZ == hv::MAXTSIZ);
-    assert!(<Machine as VmParam>::DFLDSIZ == hv::DFLDSIZ);
-    assert!(<Machine as VmParam>::MAXDSIZ == hv::MAXDSIZ);
-    assert!(<Machine as VmParam>::BRKSIZ == hv::BRKSIZ);
-    assert!(<Machine as VmParam>::DFLSSIZ == hv::DFLSSIZ);
-    assert!(<Machine as VmParam>::MAXSSIZ == hv::MAXSSIZ);
-    assert!(<Machine as VmParam>::STACKGAP_RANDOM == hv::STACKGAP_RANDOM);
-    assert!(<Machine as VmParam>::VM_MIN_STACK_ADDRESS == hv::VM_MIN_STACK_ADDRESS);
-};
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selected_machine_is_the_host_double_under_test() {
-        assert_eq!(Machine::MACHINE, "host");
-        assert_eq!(Machine::MACHINE_ARCH, "host");
-    }
-
-    #[test]
-    fn host_page_geometry_is_consistent() {
-        assert_eq!(Machine::PAGE_SIZE, 1 << Machine::PAGE_SHIFT);
-        assert_eq!(Machine::PAGE_MASK, Machine::PAGE_SIZE - 1);
-        assert_eq!(Machine::USPACE, Machine::UPAGES * Machine::PAGE_SIZE);
-        const _: () = assert!(Machine::MAX_PAGE_SHIFT >= Machine::PAGE_SHIFT);
-    }
-}
-/* </TESTS> */

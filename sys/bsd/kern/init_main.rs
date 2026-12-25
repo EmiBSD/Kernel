@@ -121,9 +121,7 @@ use kernel::dev::device::Aux;
 use kernel::dev::disk::disk_init;
 use kernel::fs::lockf::lf_init;
 
-use crate::kern::vm_bsd::uvm_init;
 use crate::kern::vm_bsd::uvm_init_limits;
-use crate::machine::{Machine, VmParam};
 use crate::net::if_::{ifinit, softnet_init, softnet_percpu};
 use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
@@ -142,6 +140,7 @@ use kernel::proc::cred::{CredRef, Ucred};
 use kernel::proc::fork::Start;
 use kernel::proc::{MAXPROCESS, MAXTHREAD, ProcGlue as _};
 use kernel::sig::SigactsRef;
+use kernel::vm::init::uvm_init;
 use kernel::vm::map::uvmspace_alloc_kernel;
 
 #[cfg(feature = "qemu")]
@@ -316,7 +315,7 @@ pub fn main() -> ! {
     // kernel's vmspaces have one constructor), which process 0 holds for ever.
     let vm0 = uvmspace_alloc_kernel(
         round_page(0),
-        trunc_page(<Machine as VmParam>::VM_MAX_ADDRESS),
+        trunc_page(hal::arch::current::vmparam::VM_MAX_ADDRESS),
     );
     drop(p.set_vmspace(Some(vm0.clone())));
     let prev = PROCESS0.set_vmspace(Some(vm0));

@@ -299,7 +299,7 @@ driver's own structures.
 | `sys/arch/host/` | | the host test double: what `cargo test` on macOS links in place of a machine |
 | `sys/machine/` | | the `crate::machine` contract: one module per machine-dependent interface (`cpu`, `intr`, `pmap`, `copy`, `bus`, `cons`, `atomic`, `proc`, `signal`, `tcb`, `disklabel`, `autoconf`, `pci_machdep`, ...) dispatching to the arch selected; the only way generic code reaches `sys/arch/` |
 | `sys/hal/arch/` | | the hardware that moved into `hal`: `arm64/` (`pmap`, `trap`, `exception.S`, `syscall`, `copy`, `copystr.S`, `cpuswitch.S`, `switch`, `cpu`, `cpufunc`, `fpu`, `sig`, `timer`, `trampoline.S` for KPTI), `amd64/` (`pmap` only, the rest at N10), `host/` (the test double of each) |
-| `sys/hal/machine/`, `sys/hal/vm/` | | the machine parameters (`param`, `vmparam`, `exec`) and the vm constants (`uvmexp`, `param`) that moved into `hal` (decision 27) |
+| `sys/hal/vm/` | | `hal`'s half of the virtual memory: the pmap, the kernel map's token, `uvmexp` and the page arithmetic (`param`) |
 | `sys/lib/sysdefs/` | | the constant headers of the ABI edge (`errno`, `syscall`, `signal`, `sysctl`, `fcntl`, `mman`, `types`, ...), once `sys/hal/sys/`: moved into `hal` by decision 27 and out into the `sysdefs` leaf crate by decision 54 |
 | `sys/hal/module/` | | gone at the N5 close (decision 47): the loader of the ABI's loadable module (`elf`, `load`, `rt`) |
 

@@ -47,15 +47,70 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*-
+ * Copyright (c) 1990 The Regents of the University of California.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to Berkeley by
+ * William Jolitz.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)vmparam.h	5.9 (Berkeley) 5/12/91
+ */
+
+/*
+ * Copyright (c) 2014 Patrick Wildt <patrick@blueri.se>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
-//! arm64's `machdep.c`: the machine's own part of `sysctl(2)`, `machdep.*` ([`cpu_sysctl`]).
+//! arm64's `machdep.c`: the machine's own part of `sysctl(2)`, `machdep.*` ([`cpu_sysctl`]),
+//! and its numbers for the virtual memory system ([`VM_MACHINE`]).
 //!
 //! Upstream: sys/arch/arm64/arm64/machdep.c @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/include/cpu.h @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/include/vmparam.h @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/include/exec.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/machdep.rs@e8249449d905
 //! LZ: sys/arch/arm64/include/cpu.rs@e8249449d905
+//! LZ: sys/arch/arm64/include/vmparam.rs@e8249449d905
+//! LZ: sys/arch/arm64/include/exec.rs@e8249449d905
 //!
 //! ## Redesign
 //! - `sysctl(2)`'s dispatcher (`kernel::base::sysctl`) calls [`cpu_sysctl`] by its name, as the
@@ -67,19 +122,55 @@
 //!   not an argument.
 //!
 //! ## Deviations
+//! - `dma_constraint` is a constant, every address, where the C narrows it to the device tree's
+//!   `openbsd,dma-constraint` (efiboot writes it for the boards whose devices reach less than
+//!   the whole memory): `bus_dma(9)` has no bounce pages yet, and a machine that needs them is
+//!   told so at boot (inherited).
 //! - `CPU_LED_BLINK` does not start `blink_led_timeout` when it turns on: no LED driver is
 //!   ported, so no `blink_led` is ever registered, and with none the C's function returns at
 //!   once.
 
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
+use hal::arch::current::param::{PAGE_SIZE, USPACE};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::types::Paddr;
 use sysdefs::proc::machdep::arm64::{CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1};
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use super::cpu;
 use crate::base::sysctl::{LID_ACTION, SysctlReq, bounded_arr, int, rdquad, rdstring};
 use crate::dev::ofw::fdt::{OF_finddevice, OF_getprop, OF_getproplen};
+use crate::vm::init::VmMachine;
+use crate::vm::page::{SegPolicy, SegStrat};
+use crate::vm::types::UvmConstraintRange;
+
+/// `VM_PHYSSEG_MAX`: how many segments of physical memory there may be.
+pub const VM_PHYSSEG_MAX: usize = 32;
+/// `USRIOSIZE`: the pages of the map user memory is wired through for physio.
+const USRIOSIZE: usize = 300;
+/// `VM_PHYS_SIZE`: the bytes of that map (`phys_map`).
+pub const VM_PHYS_SIZE: usize = USRIOSIZE * PAGE_SIZE;
+
+/// `dma_constraint`: every address (see the module's deviations).
+static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
+    ucr_low: Paddr::new(0),
+    ucr_high: Paddr::new(usize::MAX),
+};
+
+/// The machine's numbers for the virtual memory system (`vm::init::machine`).
+pub const VM_MACHINE: VmMachine = VmMachine {
+    ldpgsz: 4096,
+    uspace: USPACE,
+    uspace_align: 0,
+    have_uspace_guard: true,
+    dma_constraint: &DMA_CONSTRAINT,
+    md_constraints: &[&DMA_CONSTRAINT],
+    segs: SegPolicy {
+        max: VM_PHYSSEG_MAX,
+        strat: SegStrat::Bsearch,
+    },
+};
 
 /// `CPU_COMPATIBLE`: the root node's `compatible` property.
 const CPU_COMPATIBLE: i32 = 1;
@@ -313,6 +404,24 @@ mod tests {
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_memory_numbers_match_the_c_headers() {
+        let mut defs = crate::reftest::defines("sys/arch/arm64/include/vmparam.h");
+        defs.extend(crate::reftest::defines("sys/arch/arm64/include/exec.h"));
+        for (name, value) in [
+            ("VM_PHYSSEG_MAX", VM_MACHINE.segs.max),
+            ("USRIOSIZE", USRIOSIZE),
+            ("__LDPGSZ", VM_MACHINE.ldpgsz),
+        ] {
+            assert_eq!(
+                crate::reftest::int(&defs, name),
+                Some(value as i64),
+                "{name}"
+            );
         }
     }
 }

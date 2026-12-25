@@ -18,9 +18,13 @@
 
 /* <CODE> */
 //! The host double's `<machine/param.h>` and `<machine/vmparam.h>`: amd64's page geometry and
-//! address-space bounds, so `hal`'s host tests and `bsd`'s host build see the numbers of a real
-//! architecture (the same ones `bsd`'s `sys/arch/host/mod.rs` gives its `MachineParam` and
-//! `VmParam`; `sys/machine/mod.rs` asserts that they agree). Not an OpenBSD file.
+//! address-space bounds, so the host tests see the numbers of a real architecture
+//! (`just test-ref` holds them to its header). Not an OpenBSD file.
+
+/// The machine's name: the host is none of OpenBSD's.
+pub const MACHINE: &str = "host";
+/// The processor architecture's name.
+pub const MACHINE_ARCH: &str = "host";
 
 /// log2 of the page size.
 pub const PAGE_SHIFT: usize = 12;
@@ -30,7 +34,13 @@ pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
 pub const PAGE_MASK: usize = PAGE_SIZE - 1;
 /// Start of kernel virtual space (amd64's).
 pub const KERNBASE: usize = 0xffff_ffff_8000_0000;
-/// Default message buffer size (amd64's, the size `bsd`'s host `MachineParam` gives).
+/// Pages of a thread's u-area (amd64's).
+pub const UPAGES: usize = 6;
+/// Bytes of a thread's u-area.
+pub const USPACE: usize = UPAGES * PAGE_SIZE;
+/// Mbuf clusters at most (amd64's).
+pub const NMBCLUSTERS: usize = 256 * 1024;
+/// Default message buffer size (amd64's).
 pub const MSGBUFSIZE: usize = 32 * PAGE_SIZE;
 
 /// `VM_MIN_ADDRESS`: the lowest user address.
@@ -44,8 +54,7 @@ pub const VM_MIN_KERNEL_ADDRESS: usize = 0xffff_8000_0000_0000;
 /// `VM_MAX_KERNEL_ADDRESS`: where it ends (amd64's).
 pub const VM_MAX_KERNEL_ADDRESS: usize = 0xffff_8080_0000_0000;
 
-// The user layout and the default limits (`vmparam.h`; the values `bsd`'s host `VmParam`
-// has, amd64's but for none; N3.5 S1, for the kernel's map and its limits).
+// The user layout and the default limits (`vmparam.h`, amd64's; N3.5 S1, for the kernel's map and its limits).
 
 /// `USRSTACK`: the top (end) of the user stack.
 pub const USRSTACK: usize = VM_MAXUSER_ADDRESS;

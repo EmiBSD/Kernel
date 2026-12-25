@@ -28,50 +28,30 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::MutexGuard;
-use std::vec;
 
 use hal::ds::pin::pin_static;
 use hal::mem::pool::PoolArc;
-use hal::vm::param::atop;
-use hal::vm::uvmexp::UVMEXP;
 use kernel::proc::StaticOrPooled;
-use kernel::vm::page::{uvm_page_test_reset, uvm_setpagesize};
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
-use crate::sys::param::{PAGE_MASK, PAGE_SIZE};
+use crate::sys::param::PAGE_SIZE;
 use crate::sys::proc::{PgrpRef, Proc, Process, SessionRef};
 use crate::sys::types::Pid;
 
 /// The block each test loads.
 const BLOCK_BYTES: usize = 32 << 20;
 
-/// Loads a fresh block of host memory as the physical memory, brings the page system up and
+/// Loads a fresh block of host memory as the physical memory (`kernel::testutil`'s) and runs
 /// `kmeminit`; holds the page system's lock for the test.
 pub(crate) fn setup_real_memory() -> MutexGuard<'static, ()> {
-    let guard = kernel::testutil::memory();
-    uvm_page_test_reset();
-    // hal::sync::smr's queues may name links in the memory replaced here: forgotten.
-    hal::sync::smr::smr_test_reset();
-    UVMEXP.pagesize.store(PAGE_SIZE as i32, Ordering::Relaxed);
-    uvm_setpagesize();
-
-    let block: &'static mut [u8] = vec![0u8; BLOCK_BYTES + PAGE_SIZE].leak();
-    let base = (block.as_ptr() as usize + PAGE_MASK) & !PAGE_MASK;
-    let (start, end) = (atop(base), atop(base + BLOCK_BYTES));
-    uvm_page_physload(start, end, start, end, 0);
+    let guard = kernel::testutil::pages_install(BLOCK_BYTES);
     // physmem, as the machine's bootstrap records it: nkmempages sizes kmem_map
     // and, under KMEMSTATS, every type's ks_limit from it.
-    crate::sys::systm::PHYSMEM.store(end - start, Ordering::Relaxed);
-
-    let (mut s, mut e) = (
-        crate::sys::types::Vaddr::new(0),
-        crate::sys::types::Vaddr::new(0),
-    );
-    uvm_page_init(&mut s, &mut e);
-    // The host pmap's bootstrap, which a machine's boot glue runs before uvm_init (never
-    // run here): the kernel map's token for the kernel's km_alloc.
-    crate::kern::vm_bsd::uvm_km_test_init();
+    crate::sys::systm::PHYSMEM.store(BLOCK_BYTES / PAGE_SIZE, Ordering::Relaxed);
+    // The pool of the user pmaps, once for the process: its items are the kernel's doubles',
+    // never this memory's.
+    static PMAPS: std::sync::Once = std::sync::Once::new();
+    PMAPS.call_once(hal::vm::pmap::init);
     kernel::base::malloc::kmeminit();
     // The same for the kernel's wscons tables (the mux table, grown with malloc(9) by the
     // tests that attach muxes; the displays, keyboards and mice), and the USB console

@@ -257,7 +257,7 @@ reason = "pmap_do_remove's skip-wired mode is pmap_collect's (not ported, no cal
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_kernel"
-native = ["sys/hal/vm/pmap.rs::kernel", "sys/bsd/machine/pmap.rs::pmap_kernel", "Backend::kernel"]
+native = ["sys/hal/vm/pmap.rs::kernel", "Backend::kernel"]
 kind = "moved"
 
 [[module.fn]]
@@ -297,7 +297,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_map_direct"
-native = ["sys/bsd/machine/pmap.rs::pmap_map_direct"]
+native = ["sys/hal/mem/mapped.rs::KernelMapper::map_direct"]
 kind = "moved"
 
 [[module.fn]]
@@ -340,7 +340,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_bootstrap"
-native = ["Backend::bootstrap", "sys/hal/vm/pmap.rs::bootstrap", "sys/bsd/machine/pmap.rs::pmap_bootstrap"]
+native = ["Backend::bootstrap", "sys/hal/vm/pmap.rs::bootstrap", "sys/kernel/vm/pmap.rs::pmap_bootstrap"]
 kind = "split"
 
 [[module.fn]]
@@ -390,12 +390,12 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_kenter_pa"
-native = ["Backend::kenter", "sys/bsd/machine/pmap.rs::pmap_kenter_pa"]
+native = ["Backend::kenter", "sys/hal/vm/pmap.rs::KernelMapper::kenter"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_kremove"
-native = ["Backend::kremove", "sys/bsd/machine/pmap.rs::pmap_kremove"]
+native = ["Backend::kremove", "sys/hal/vm/pmap.rs::KernelMapper::kremove"]
 kind = "renamed"
 
 [[module.fn]]
@@ -728,7 +728,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_kernel"
-native = ["sys/hal/vm/pmap.rs::kernel", "sys/bsd/machine/pmap.rs::pmap_kernel", "Backend::kernel"]
+native = ["sys/hal/vm/pmap.rs::kernel", "Backend::kernel"]
 kind = "moved"
 
 [[module.fn]]
@@ -783,7 +783,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_map_direct"
-native = ["sys/bsd/machine/pmap.rs::pmap_map_direct"]
+native = ["sys/hal/mem/mapped.rs::KernelMapper::map_direct"]
 kind = "moved"
 
 [[module.fn]]
@@ -859,12 +859,12 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_bootstrap"
-native = ["Backend::bootstrap", "sys/hal/vm/pmap.rs::bootstrap", "sys/bsd/machine/pmap.rs::pmap_bootstrap"]
+native = ["Backend::bootstrap", "sys/hal/vm/pmap.rs::bootstrap", "sys/kernel/vm/pmap.rs::pmap_bootstrap"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_init"
-native = ["Backend::init", "init_lower_half", "sys/bsd/arch/arm64/mod.rs::Machine::pmap_init_md"]
+native = ["Backend::init", "init_lower_half", "sys/kernel/vm/pmap.rs::pmap_init"]
 kind = "split"
 
 [[module.fn]]
@@ -874,7 +874,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_kenter_pa"
-native = ["Backend::kenter", "sys/bsd/machine/pmap.rs::pmap_kenter_pa"]
+native = ["Backend::kenter", "sys/hal/vm/pmap.rs::KernelMapper::kenter"]
 kind = "renamed"
 
 [[module.fn]]
@@ -884,7 +884,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_kremove"
-native = ["Backend::kremove", "sys/bsd/machine/pmap.rs::pmap_kremove"]
+native = ["Backend::kremove", "sys/hal/vm/pmap.rs::KernelMapper::kremove"]
 kind = "renamed"
 
 [[module.fn]]
@@ -1490,7 +1490,7 @@ rust = "sys/hal/arch/amd64/include/vmparam.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/vmparam.rs"]
 status = "redesigned"
-notes = "N3.1 (D17): the user and kernel address-space bounds, for hal's pmap; N3.5 S1: vmparam.h's user layout and default limits (USRSTACK, MAXTSIZ, DFLDSIZ, MAXDSIZ, BRKSIZ, DFLSSIZ, MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS) for the kernel's map, bsd's copies asserted equal in sys/machine/mod.rs"
+notes = "N3.1 (D17): the user and kernel address-space bounds, for hal's pmap; N3.5 S1: vmparam.h's user layout and default limits (USRSTACK, MAXTSIZ, DFLDSIZ, MAXDSIZ, BRKSIZ, DFLSSIZ, MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS) for the kernel's map"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_MIN_ADDRESS"
@@ -2334,11 +2334,6 @@ lz = ["sys/arch/arm64/include/elf.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/exec.rs"
-lz = ["sys/arch/arm64/include/exec.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/arch/arm64/include/frame.rs"
 lz = ["sys/arch/arm64/include/frame.rs"]
 status = "adapted"
@@ -2380,17 +2375,11 @@ status = "inherited"
 license = "none"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/param.rs"
-lz = ["sys/arch/arm64/include/param.rs"]
-status = "redesigned"
-notes = "N3.1: PAGE_SHIFT/PAGE_SIZE/PAGE_MASK/KERNBASE moved into sys/hal/arch/arm64/include/param.rs and re-exported; the MachineParam impl stays"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/param.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/param.rs"]
 status = "redesigned"
-notes = "N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic, pmap and pte.rs; N4.7a: MSGBUFSIZE, for kernel::base::log's static message buffer"
+notes = "N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic, pmap and pte.rs; N4.7a: MSGBUFSIZE, for kernel::base::log's static message buffer; N9.12: MACHINE, MACHINE_ARCH, UPAGES, USPACE and NMBCLUSTERS, the last of bsd's param.rs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_SHIFT"
@@ -2411,6 +2400,124 @@ kind = "moved"
 lz = "sys/arch/arm64/include/param.rs::KERNBASE"
 native = ["KERNBASE"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::NBPG"
+native = ["PAGE_SIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::PGSHIFT"
+native = ["PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::PGOFSET"
+native = ["PAGE_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::USPACE_ALIGN"
+native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::USPACE_ALIGN"
+native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::HAVE_USPACE_GUARD"
+native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::STACKALIGNBYTES"
+native = ["sys/hal/arch/arm64/include/_types.rs::_STACKALIGNBYTES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::stackalign"
+native = ["sys/hal/arch/arm64/sig.rs::stackalign"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::STACKALIGNBYTES"
+native = ["sys/hal/arch/arm64/include/_types.rs::_STACKALIGNBYTES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::ALIGNBYTES"
+native = ["sys/hal/arch/arm64/include/_types.rs::_ALIGNBYTES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::MAX_PAGE_SHIFT"
+native = ["sys/hal/arch/arm64/include/_types.rs::_MAX_PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::aligned_pointer"
+native = ["sys/hal/arch/arm64/include/_types.rs::_aligned_pointer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_SHIFT"
+native = ["PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_SIZE"
+native = ["PAGE_SIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_MASK"
+native = ["PAGE_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::KERNBASE"
+native = ["KERNBASE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::UPAGES"
+native = ["UPAGES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::USPACE"
+native = ["USPACE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::NMBCLUSTERS"
+native = ["NMBCLUSTERS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::MSGBUFSIZE"
+native = ["MSGBUFSIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::HAVE_ACPI"
+native = []
+kind = "dropped"
+reason = "a member of the machine trait: the code of a machine is compiled for it (target_arch), so nothing asks"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::HAVE_FDT"
+native = []
+kind = "dropped"
+reason = "a member of the machine trait: the code of a machine is compiled for it (target_arch), so nothing asks"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/param.rs::Machine::STRICT_ALIGNMENT"
+native = []
+kind = "dropped"
+reason = "a member of the machine trait: the code of a machine is compiled for it (target_arch), so nothing asks"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/pcb.rs"
@@ -2470,17 +2577,11 @@ lz = ["sys/arch/arm64/include/timetc.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/vmparam.rs"
-lz = ["sys/arch/arm64/include/vmparam.rs"]
-status = "redesigned"
-notes = "address-space bounds and physical segment policy; M6-b: USRSTACK and the user limits (MAXTSIZ/DFLDSIZ/MAXDSIZ/BRKSIZ/DFLSSIZ/MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS) through machine::vmparam; M10a: USRIOSIZE and VM_PHYS_SIZE (the physio map), USRIOSIZE in the reference-backed test; SHMMAXPGS not yet; N3.1: the address bounds and USER_SPACE_BITS moved into sys/hal/arch/arm64/include/vmparam.rs and re-exported"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/vmparam.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/vmparam.rs"]
 status = "redesigned"
-notes = "N3.1 (D17): the user and kernel address-space bounds and USER_SPACE_BITS, for hal's pmap; N3.5 S1: vmparam.h's user layout and default limits (USRSTACK, MAXTSIZ, DFLDSIZ, MAXDSIZ, BRKSIZ, DFLSSIZ, MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS) for the kernel's map, bsd's copies asserted equal in sys/machine/mod.rs"
+notes = "N3.1 (D17): the user and kernel address-space bounds and USER_SPACE_BITS, for hal's pmap; N3.5 S1: vmparam.h's user layout and default limits (USRSTACK, MAXTSIZ, DFLDSIZ, MAXDSIZ, BRKSIZ, DFLSSIZ, MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS) for the kernel's map"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/vmparam.rs::VM_MIN_ADDRESS"
@@ -21447,12 +21548,13 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::STRICT_ALIGNMENT"
-native = ["sys/hal/machine/param.rs::MachineParam"]
-kind = "merged"
+native = []
+kind = "dropped"
+reason = "a constant of the machine trait that went with it (N9.12); the code that depends on it asks for the architecture or reads the bytes (kernel::dev::ic::rtl81x9reg, kernel::fs::msdosfs::bpb)"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::aligned_pointer"
-native = ["sys/hal/machine/param.rs::MachineParam"]
+native = ["sys/hal/arch/arm64/include/_types.rs::_aligned_pointer"]
 kind = "merged"
 
 [[module.fn]]
@@ -21478,6 +21580,36 @@ lz = "sys/sys/param.rs::btodb"
 native = []
 kind = "dropped"
 reason = "unit conversions between clicks, bytes and disk blocks with no caller left: each user shifts by PAGE_SHIFT or DEV_BSHIFT where it needs one"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::KERNBASE"
+native = ["sys/hal/arch/arm64/include/param.rs::KERNBASE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::UPAGES"
+native = ["sys/hal/arch/arm64/include/param.rs::UPAGES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::USPACE"
+native = ["sys/hal/arch/arm64/include/param.rs::USPACE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NMBCLUSTERS"
+native = ["sys/hal/arch/arm64/include/param.rs::NMBCLUSTERS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MSGBUFSIZE"
+native = ["sys/hal/arch/arm64/include/param.rs::MSGBUFSIZE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::USPACE_ALIGN"
+native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
@@ -36776,12 +36908,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/uvm/uvm_page.rs::VIRTUAL_SPACE_START"
-native = ["sys/bsd/kern/vm_bsd.rs::uvm_page_init"]
+native = ["sys/kernel/vm/pmap.rs::pmap_virtual_space"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/uvm/uvm_page.rs::VIRTUAL_SPACE_END"
-native = ["sys/bsd/kern/vm_bsd.rs::uvm_page_init"]
+native = ["sys/kernel/vm/pmap.rs::pmap_virtual_space"]
 kind = "moved"
 
 [[module.fn]]
@@ -36827,6 +36959,31 @@ reason = "only the !PMAP_STEAL_MEMORY path of uvm_pageboot_alloc called it, and 
 lz = "sys/uvm/uvm_page.rs::paddr_is_dma_reachable"
 native = ["sys/kernel/vm/glue.rs::paddr_is_dma_reachable"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_page.rs::VM_PSTRAT_RANDOM"
+native = ["SegStrat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_page.rs::VM_PSTRAT_BSEARCH"
+native = ["SegStrat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_page.rs::VM_PSTRAT_BIGFIRST"
+native = ["SegStrat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_page.rs::VM_PHYSSEG_MAX"
+native = ["sys/kernel/dev/arm64/machdep.rs::VM_PHYSSEG_MAX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_page.rs::VM_PHYSSEG_STRAT"
+native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/vm/pmemrange.rs"
@@ -36885,6 +37042,12 @@ kind = "merged"
 lz = "sys/uvm/uvm_km.rs::KP_DMA_ZERO"
 native = ["KmDmaMemory::kp"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_km.rs::KP_DMA_CONTIG"
+native = []
+kind = "dropped"
+reason = "no caller: bus_dma(9) takes its segments from vm::pmemrange and dma_alloc from the constraint itself"
 
 [[module]]
 rust = "sys/kernel/vm/addr.rs"
@@ -37292,6 +37455,11 @@ lz = "sys/uvm/uvm_init.rs::UVM"
 native = []
 kind = "dropped"
 reason = "struct uvm's last fields are elsewhere: the kernel object is vm::aobj's kernel_object, the static map entries vm::map's KENTRY_ARENA"
+
+[[module.fn]]
+lz = "sys/uvm/uvm_init.rs::VM_MIN_KERNEL_ADDRESS"
+native = ["sys/hal/arch/arm64/include/vmparam.rs::VM_MIN_KERNEL_ADDRESS"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/vm/meter.rs"
@@ -40717,9 +40885,9 @@ kind = "moved"
 [[module]]
 rust = "sys/kernel/dev/arm64/machdep.rs"
 crate = "kernel"
-lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs"]
+lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs", "sys/arch/arm64/include/vmparam.rs", "sys/arch/arm64/include/exec.rs"]
 status = "redesigned"
-notes = "N9.12: cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
+notes = "N9.12: VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CTL_MACHDEP_NAMES"
 native = []
@@ -40883,6 +41051,53 @@ lz = "sys/arch/arm64/include/cpu.rs::disable_irq_daif_ret"
 native = []
 kind = "dropped"
 reason = "the interrupt mask is hal's alone, set and put back by a guard: no caller was left outside it"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/vmparam.rs::KERNEL_BASE"
+native = ["sys/hal/arch/arm64/include/param.rs::KERNBASE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/vmparam.rs::VM_PHYSSEG_STRAT"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/vmparam.rs::VM_PHYSSEG_NOADD"
+native = []
+kind = "dropped"
+reason = "no code asks: uvm_page_physload refuses memory once the page array is made, whatever the machine"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::UVM_MD_CONSTRAINTS"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/exec.rs::LDPGSZ"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/exec.rs::ARCH_ELFSIZE"
+native = []
+kind = "dropped"
+reason = "the ELF loader is 64-bit only (kernel::proc::exec_elf)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/exec.rs::ELF_TARG_CLASS"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_CLASS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/exec.rs::ELF_TARG_DATA"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_DATA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/exec.rs::ELF_TARG_MACH"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_MACH"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/ioconf.rs"

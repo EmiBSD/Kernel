@@ -44,17 +44,10 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Init the vm system: `uvm/uvm_init.c`, the kernel's steps of `uvm_init`.
+//! Init the vm system: `uvm/uvm_init.c`.
 //!
 //! Upstream: sys/uvm/uvm_init.c @ 3ce1f3f79392
 //! LZ: sys/uvm/uvm_init.rs@3c62ede68802
-//!
-//! `uvm_init` is three steps here, around what `bsd` still owns (the C's order kept):
-//! `bsd`'s `uvm_init` registers the bridges and hands down the machine's constants, runs the
-//! page system's init over the machine's constraints (`uvm_page_init`), then
-//! [`uvm_init_early`] (the map sub-system, `kernel_map` and the kernel object, the fault's
-//! tuning), then `pmap_init`, `kmeminit` and `dma_alloc_init`, then [`uvm_init_late`] (the
-//! pagers, the amaps, the kernel's swap object, the anons, the best-fit switches).
 //!
 //! ## Deviations
 //! - `uvmexp_counters` (the C's per-CPU `COUNTERS_BOOT_MEMORY`) are the static atomics of
@@ -68,18 +61,24 @@
 //!   `kernel_map` only ("kmem_map waits for kmeminit's suballoc", though `kmeminit` had run).
 //!   Here both, as the C (`uvmexp.kmapent` may count a few entries more than LZ's under
 //!   `kmem_map`'s best-fit; the main session's decision of 2026-10-18).
-//! - The machine's numbers the virtual memory system needs that `hal` does not carry
-//!   (`<machine/param.h>`'s `USPACE`,
-//!   `USPACE_ALIGN` and `HAVE_USPACE_GUARD`, `<machine/exec.h>`'s `__LDPGSZ`,
-//!   `<machine/pmap.h>`'s `dma_constraint`) are the machine's traits in `bsd`'s arch: `bsd`'s
-//!   `uvm_init` hands them down once as a [`VmMachine`] value ([`uvm_machine_init`]), which
-//!   the kernel's modules read through [`machine`]. `<machine/vmparam.h>`'s values
+//! - The machine's numbers the virtual memory system needs and `hal` does not carry
+//!   (`<machine/param.h>`'s `USPACE_ALIGN` and `HAVE_USPACE_GUARD`, `<machine/exec.h>`'s
+//!   `__LDPGSZ`, `<machine/vmparam.h>`'s segment policy, `<machine/pmap.h>`'s
+//!   `dma_constraint` and `uvm_md_constraints`) are one [`VmMachine`], a constant of the
+//!   machine's `machdep` ([`machine`]). Until N9.12 `bsd`'s machine traits had them and
+//!   `uvm_init` handed them down at boot. `<machine/vmparam.h>`'s values
 //!   (`VM_MAXUSER_ADDRESS`, `DFLDSIZ`, `MAXSSIZ`, ...) are `hal`'s
 //!   (`hal::arch::current::vmparam`).
+//! - amd64 (N10) gives its own [`VmMachine`] and two things this file does not know: its
+//!   `dma_constraint` depends on the machine it finds (4 GiB without an IOMMU), and its
+//!   kernel map starts above the direct map, at an address known at boot
+//!   (`vm_min_kernel_address`), which `uvm_maxkaddr` starts from too.
 
 use core::sync::atomic::Ordering;
 
-use hal::sync::once::OnceStatic;
+use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
+use hal::cpu::intr::IPL_MPFLOOR;
+use hal::vm::param::{round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::types::{Vaddr, Vsize};
 
@@ -89,14 +88,15 @@ use super::anon::{uvm_anon_init, uvm_anon_init_percpu};
 use super::aobj::{UAO_FLAG_KERNSWAP, uao_create};
 use super::fault::uvmfault_init;
 use super::km::{VM_KERNEL_SPACE_SIZE, kernel_map, kmem_map, uvm_km_init};
-use super::map::{UVM_MAXKADDR, UaddrSlot, uvm_map_init, uvm_map_set_uaddr};
+use super::map::{UaddrSlot, uvm_map_init, uvm_map_set_uaddr};
+use super::page::{SegPolicy, uvm_page_init};
 use super::pager::uvm_pager_init;
+use super::pmap::{pmap_init, pmap_virtual_space};
 use super::types::UvmConstraintRange;
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 
-/// The machine's constants of the virtual memory system, handed down once by `bsd`'s
-/// `uvm_init` ([`uvm_machine_init`]).
+/// The machine's constants of the virtual memory system.
 #[derive(Clone, Copy, Debug)]
 pub struct VmMachine {
     /// `__LDPGSZ`: the page size the linker assumes (`mmap(2)`'s alignment of a large
@@ -110,56 +110,82 @@ pub struct VmMachine {
     pub have_uspace_guard: bool,
     /// `dma_constraint`: the physical range every DMA-capable device reaches.
     pub dma_constraint: &'static UvmConstraintRange,
+    /// `uvm_md_constraints[]`: the ranges the page allocator is asked for, lowest first.
+    pub md_constraints: &'static [&'static UvmConstraintRange],
+    /// `VM_PHYSSEG_MAX` and `VM_PHYSSEG_STRAT`: how many segments of physical memory, and how
+    /// they are kept.
+    pub segs: SegPolicy,
 }
 
-/// The machine's constants, once `uvm_init` handed them down.
-static MACHINE: OnceStatic<&'static VmMachine> = OnceStatic::new();
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+static MACHINE: VmMachine = crate::dev::arm64::machdep::VM_MACHINE;
 
-/// Records the machine's constants, once (`bsd`'s `uvm_init`, first; the tests' set-up); a
-/// second call keeps the first.
-pub fn uvm_machine_init(m: &'static VmMachine) {
-    let _ = MACHINE.set(m);
-}
+/// The host's, for the tests: amd64's numbers, no DMA constraint.
+#[cfg(not(target_os = "none"))]
+static MACHINE: VmMachine = VmMachine {
+    ldpgsz: 4096,
+    uspace: 5 * 4096,
+    uspace_align: 0,
+    have_uspace_guard: true,
+    dma_constraint: &super::km::NO_CONSTRAINT,
+    md_constraints: &[],
+    segs: SegPolicy {
+        max: 16,
+        strat: super::page::SegStrat::Bigfirst,
+    },
+};
 
-/// The machine's constants; panics before [`uvm_machine_init`] (nothing that reads them runs
-/// before `uvm_init`).
+/// The machine's constants.
 pub fn machine() -> &'static VmMachine {
-    match MACHINE.get() {
-        Some(m) => m,
-        None => kpanic(format_args!(
-            "uvm: the machine's constants used before uvm_init"
-        )),
-    }
+    &MACHINE
 }
 
-/// `uvm_init`'s first part, after `bsd`'s page system init (`uvm_page_init` with the
-/// machine's constraints, whose `kvm_start`/`kvm_end` are `kvm`) and before `pmap_init`:
-/// the map sub-system and the kernel's virtual memory (`kernel_map`, the kernel object), and
-/// the fault's tuning. `base` is `vm_min_kernel_address`.
-pub fn uvm_init_early(base: Vaddr, kvm: (Vaddr, Vaddr)) {
+/// `uvm_init`: brings the virtual memory system up, in the C's order. `main` calls it once, on
+/// the boot processor, after the machine loaded its physical memory
+/// (`vm::page::physload`) and started its pmap.
+pub fn uvm_init() {
     // Ensure that the hardware set the page size.
     if UVMEXP.pagesize.load(Ordering::Relaxed) == 0 {
         kpanic(format_args!("uvm_init: page size not set"));
     }
+
+    // The u-areas `fork1` gives its threads come from here.
+    let _ = hal::cpu::thread::register_uarea_memory(&super::glue::UAREAS);
+
+    // Init the page sub-system: the vm_page structures, stolen from the free memory, and the
+    // page queues. What the pmap has left of the kernel's virtual space is for general use.
+    uvm_page_init(machine().md_constraints);
+    let (start, end) = pmap_virtual_space();
 
     // Init the map sub-system. Allocates the static pool of vm_map_entry structures that are
     // used for "special" kernel maps (e.g. kernel_map, kmem_map, etc...).
     uvm_map_init();
 
     // Setup the kernel's virtual memory data structures. This includes setting up the
-    // kernel_map/kernel_object. uvm_maxkaddr's static initialiser is VM_MIN_KERNEL_ADDRESS;
-    // where that base is a runtime value (amd64 above its direct map) it starts there too.
-    UVM_MAXKADDR.fetch_max(base.as_usize(), Ordering::Relaxed);
-    uvm_km_init(base, kvm.0, kvm.1);
+    // kernel_map/kernel_object.
+    uvm_km_init(
+        Vaddr::new(VM_MIN_KERNEL_ADDRESS),
+        Vaddr::new(round_page(start.as_usize())),
+        Vaddr::new(trunc_page(end.as_usize())),
+    );
 
     // step 4.5: init (tune) the fault recovery code.
     uvmfault_init();
-}
 
-/// `uvm_init`'s last part, after `bsd`'s `pmap_init`, `kmeminit` and `dma_alloc_init` (the
-/// C's order): the pagers, the amaps, the kernel's swap object, the anons, and the switch of
-/// `kernel_map` and `kmem_map` to a best-fit allocator. `ipl` is `IPL_MPFLOOR`, the pools'.
-pub fn uvm_init_late(ipl: i32) {
+    // Init the pmap module. The pmap module is free to allocate memory for its private use
+    // (e.g. pvlists).
+    pmap_init();
+
+    // step 6: init uvm_km_page allocator memory.
+    let _ = unported!("uvm_km_page_init");
+
+    // Make kernel memory allocators ready for use. After this call the malloc memory allocator
+    // can be used.
+    crate::base::malloc::kmeminit();
+
+    // step 7.5: init the dma allocator, which is backed by pools.
+    crate::base::dma_alloc::dma_alloc_init();
+
     // Init all pagers and the pager_map.
     if uvm_pager_init().is_err() {
         kpanic(format_args!(
@@ -168,7 +194,7 @@ pub fn uvm_init_late(ipl: i32) {
     }
 
     // step 9: init anonymous memory system
-    if amap_init(ipl).is_err() {
+    if amap_init(IPL_MPFLOOR).is_err() {
         // init amap module
         kpanic(format_args!("amap_init: cannot make the amap pools"));
     }
@@ -182,7 +208,7 @@ pub fn uvm_init_late(ipl: i32) {
     // DEADBEEF0 / DEADBEEF1: not configured.
 
     // Init anonymous memory systems.
-    if uvm_anon_init(ipl).is_err() {
+    if uvm_anon_init(IPL_MPFLOOR).is_err() {
         kpanic(format_args!("uvm_anon_init: cannot make anonpl"));
     }
 

@@ -64,8 +64,6 @@
 //!   itself, the machine's too: nothing is registered with it any more.
 
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::machine::Machine;
-use crate::machine::param::MachineInfo;
 use kernel::base::vers::Vers;
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
@@ -75,7 +73,7 @@ static VERS: Vers = Vers {
     osrelease: OSRELEASE,
     osversion: OSVERSION,
     version: VERSION,
-    machine: <Machine as MachineInfo>::MACHINE,
+    machine: hal::arch::current::param::MACHINE,
 };
 
 /// Tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with the

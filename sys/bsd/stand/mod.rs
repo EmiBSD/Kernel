@@ -34,7 +34,7 @@
 mod bootarg;
 
 use bsd::kern::init_main::{self, BOOTHOWTO};
-use bsd::machine::{BootInfo, Cpu, Machine, MachineInfo};
+use bsd::machine::{BootInfo, Cpu, Machine};
 use hal::boot::{LoaderArgs, Zone, zone};
 use kernel::assert::kpanic;
 use kernel::base::prf::{Str, printf};
@@ -53,7 +53,7 @@ fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
     }
     printf(format_args!(
         "bsd: booted on {} by {} {}\n",
-        Machine::MACHINE,
+        hal::arch::current::param::MACHINE,
         Str(boot.bootloader_name.to_bytes()),
         Str(boot.bootloader_version.to_bytes())
     ));

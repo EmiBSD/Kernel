@@ -240,7 +240,7 @@ pub(crate) const DIRECT_BASE: usize = 0xffff_0000_0000_0000;
 const INITSTACK_SIZE: usize = 64 * 1024;
 
 /// The least stack a secondary CPU starts on: `USPACE`, the C's `km_alloc(USPACE, ..)`.
-pub(crate) const STACK_MIN: usize = super::switch::USPACE;
+pub(crate) const STACK_MIN: usize = super::include::param::USPACE;
 
 /// What the entry of a secondary CPU reads, with the MMU off, at the physical address the
 /// start passed (the C's `cpu_info` members `ci_self`, `ci_ttbr1`, `ci_el1_stkend`,

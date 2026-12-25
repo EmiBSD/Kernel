@@ -187,11 +187,8 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
 use crate::arch::arm64::include::frame::Trapframe;
-use crate::arch::arm64::include::param::PAGE_SIZE;
-use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
-use crate::kern::vm_bsd::uvm_page_physload;
 use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::sys::buf::bufinit;
@@ -201,6 +198,8 @@ use crate::sys::reboot::RB_KDB;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Paddr, Psize, Vaddr};
 use crate::unported;
+use hal::arch::arm64::param::PAGE_SIZE;
+use hal::arch::arm64::vmparam::VM_MIN_KERNEL_ADDRESS;
 use hal::boot::LoaderArgs;
 use hal::mem::explicit_bzero;
 use hal::mem::fdtblob;
@@ -211,6 +210,7 @@ use hal::vm::uvmexp::UVMEXP;
 use kernel::base::log::initmsgbuf;
 use kernel::base::prf::printf;
 use kernel::dev::arm64::cpu;
+use kernel::dev::arm64::machdep::{VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use kernel::dev::fdt::pluart_fdt::pluart_init_cons;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{
@@ -221,8 +221,9 @@ use kernel::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use kernel::vm::km::{KvMap, install_submap};
 use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
 use kernel::vm::map::VM_MAP_PAGEABLE;
+use kernel::vm::page::physload;
 use kernel::vm::page::{VmPage, uvm_setpagesize};
-use kernel::vm::types::UvmConstraintRange;
+use kernel::vm::pmap::pmap_bootstrap;
 use sysdefs::dev::efi::{
     EFI_MEMORY_DESCRIPTOR_VERSION, EfiACPIMemoryNVS, EfiACPIReclaimMemory, EfiBootServicesCode,
     EfiBootServicesData, EfiConventionalMemory, EfiLoaderCode, EfiLoaderData, EfiMemoryDescriptor,
@@ -231,14 +232,6 @@ use sysdefs::dev::efi::{
 use sysdefs::dev::softraidvar::{SR_CRYPTO_MAXKEYBYTES, SR_UUID_MAX};
 use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 
-/// `dma_constraint`: every address, until the device tree narrows it
-/// (`openbsd,dma-constraint`, M4).
-pub static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
-    ucr_low: Paddr::new(0),
-    ucr_high: Paddr::new(usize::MAX),
-};
-/// `uvm_md_constraints[]`: the machine's DMA ranges.
-pub static UVM_MD_CONSTRAINTS: [&UvmConstraintRange; 1] = [&DMA_CONSTRAINT];
 /// The direct map covers at least this much, by the boot protocol's guarantee.
 const DIRECT_MAP_MIN_SIZE: usize = 4 << 30;
 /// `proc0tf`: dummy trapframe for proc0.
@@ -348,13 +341,13 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
         if end <= start {
             continue;
         }
-        uvm_page_physload(atop(start), atop(end), atop(start), atop(end), 0);
+        physload(atop(start), atop(end));
         PHYSMEM.fetch_add(atop(end - start), Ordering::Relaxed);
     }
 
     // Once, on the boot CPU, with the memory loaded and the MMU on (the C's ram_start and
     // ram_end, which `pmap_bootstrap` does not read, are not passed).
-    let (_, _vstart) = crate::machine::pmap::pmap_bootstrap(&params);
+    let (_, _vstart) = pmap_bootstrap(&params);
 
     // The console, as the C attaches it: right after `pmap_bootstrap`, in the kernel's own
     // map (`pmap_bootstrap_bs_map`; see the module's deviations), before `kmeminit` and
@@ -392,7 +385,7 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     // Make sure that we have enough KVA to initialize UVM. In particular, we need enough KVA
     // to be able to allocate the vm_page structures and nkmempages for malloc(9).
     let nkmempages = kernel::base::malloc::nkmempages();
-    crate::machine::pmap::pmap_growkernel(Vaddr::new(
+    hal::vm::pmap::growkernel(Vaddr::new(
         VM_MIN_KERNEL_ADDRESS
             + 1024 * 1024 * 1024
             + PHYSMEM.load(Ordering::Relaxed) * size_of::<VmPage>()
