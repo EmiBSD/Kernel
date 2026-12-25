@@ -35,14 +35,6 @@
 //! `pcb_onfault` recovery, else `panic(9)`, as an unserved `uvm_fault`); the hooks do nothing
 //! and no debugger answers (`db_ktrap` returns 0, as the C without `DDB`).
 //!
-//! ## Deviations
-//! - The debugger IPI's entry (`ARM_IPI_DDB`'s `db_enter()`, [`db_enter`]) is marked on its
-//!   CPU while it runs, and the debugger's trap entry takes the mark ([`take_ipi_entry`]):
-//!   `bsd`'s `db_ktrap` drops an IPI entry that finds its CPU running (its own rule and
-//!   deviation, `arch/arm64/arm64/db_interface.rs`, U17). The C cannot tell the IPI's trap
-//!   from any other breakpoint. The mark is a fact about the trap, not a policy: `hal`
-//!   decides nothing with it.
-//!
 //! ## Redesign
 //! - Not a port: the C's `trap.c` calls `uvm_fault`, `trapsignal`, `userret`, ... by name.
 //!   Here the machine code is `hal`'s and those are the kernel's, so they are reached through
@@ -59,14 +51,22 @@
 //!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call.
 //! - N9.11: `db_active` is on while a [`DbSession`] lives, which only the token's holder opens
 //!   ([`DbCallToken::session`]); LZ's ddb wrote a public flag.
+//! - N9.11: `db_ktrap`'s last step, which arms or disarms the software step, runs here when the
+//!   debugger returns (`step_state` is its rule), not in ddb; ddb's other two instructions are
+//!   [`breakpoint`] and [`frame_address`].
+//! - N9.11: with ddb in the kernel, [`Debugger`] is its trap entry alone: what else enters it or
+//!   asks it something names `kernel::ddb`, and the debugger IPI's mark is ddb's own.
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use crate::arch::current::trap::single_step;
 use crate::bridges::AlreadyRegistered;
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+use crate::cpu::ident::armreg::{DBG_MDSCR_KDE, DBG_MDSCR_SS, PSR_D, PSR_SS};
 use crate::panic::DbSession;
 use crate::sync::once::OnceStatic;
-use crate::sync::percpu::PerCpu;
 use crate::vm::pmap::{Pmap, VmProt};
 use sysdefs::base::errno::Errno;
 
@@ -101,28 +101,17 @@ pub trait KernelFault: Sync {
     fn page_fault(&self, source: FaultSource, va: usize, access: VmProt) -> Result<(), Errno>;
 }
 
-/// The kernel debugger's entry from a trap (`db_ktrap`), registered by `ddb` (`bsd`'s, N9).
+/// The kernel debugger's entry from a trap (`db_ktrap`): `ddb(4)`, `kernel::ddb`'s, registered by the
+/// boot ([`install_debugger`]).
 pub trait Debugger: Sync {
     /// `db_ktrap(type, frame)`: whether the debugger handled the trap.
+    ///
+    /// The CPU resumes from `frame` as the debugger leaves it: the pc, the stack pointer, the
+    /// saved status (the exception level and the masks) and every register, which its operator
+    /// may have set (`set $elr`). `hal` changes in it only what a software step and a permanent
+    /// breakpoint need and checks nothing of the rest, so the one debugger registered decides what
+    /// runs next at EL1: a trust in it, not a check of this crate (`sys/hal/mem/trust.rs`).
     fn ktrap(&self, kind: i32, frame: &mut Trapframe) -> bool;
-    /// `db_enter()`: enter the debugger on this CPU (an `ARM_IPI_DDB`, N7.2a2's interrupt
-    /// controllers in the kernel). The default is the C without `DDB`: nothing.
-    fn enter(&self) {}
-    /// A BREAK on the console's line (`pluart_intr`'s `UART_DR_BE`, `comintr`'s): `if
-    /// (db_console) db_enter()`, the console's way into the debugger (`ddb.console`), not
-    /// the debugger IPI's. The default is the C without `DDB`: nothing.
-    fn console_break(&self) {}
-    /// `db_console` (`ddb.console`): whether the console may enter the debugger, the gate a
-    /// console keyboard's debugger key tests before its driver's routine or `db_enter()`
-    /// (`wskbd_debugger`). The default is the C without `DDB`: never.
-    fn console_enabled(&self) -> bool {
-        false
-    }
-    /// `db_resize(cols, rows)`: the debugger's page is the console screen's size (the
-    /// console display's `wsdisplay_cnattach`). The default is the C without `DDB`: nothing.
-    fn resize(&self, cols: i32, rows: i32) {
-        let _ = (cols, rows);
-    }
 }
 
 /// The registered kernel-mode fault handler.
@@ -221,14 +210,14 @@ impl fmt::Display for Faulted {
 
 /// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
 /// of any kernel address with ten words, and a read of the word at any address, whose faults
-/// come back as [`Faulted`]; and to be in ddb ([`DbCallToken::session`]). One per kernel, taken once by `bsd`'s boot
+/// come back as [`Faulted`]; and to be in ddb ([`DbCallToken::session`]). One per kernel, taken once by the boot
 /// (`hal_bridges_first`, beside `KcopyToken`, before any code of the kernel or ABI crates
 /// runs: their later takes get `None`), for ddb only.
 ///
 /// The holder's contract (`sys/hal/mem/trust.rs`): every address it passes to
 /// [`DbCallToken::call`] is the one the debugger's operator typed after `call`, and every
-/// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, or the
-/// address typed after `trace`), which ddb trusts, as the C; nothing here checks that a
+/// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, the
+/// address typed after `trace` or `show mbuf`, `socket` and `route`, or one read there), which ddb trusts, as the C; nothing here checks that a
 /// `call` address names a function of ten `long`s, or what a read address holds.
 pub struct DbCallToken {
     _private: (),
@@ -279,7 +268,8 @@ impl DbCallToken {
     /// [`DbCallToken::call`]'s checkpoint, so a fault in it comes back as [`Faulted`] at the
     /// session's interrupt depth, as the C's `db_read_bytes` fault comes back through
     /// `db_recover`. Before the first thread (no pcb) the load is a plain one and a fault in
-    /// it is not recovered.
+    /// it is not recovered. An address is refused only by the machine: on a CPU without PAN the
+    /// word at a mapped user address is read, as in the C; with it that load faults.
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
         crate::arch::current::trap::peek_recoverable(addr)
@@ -359,61 +349,6 @@ pub(crate) const fn db_call_recovery(
     DbRecovery::Resume
 }
 
-/// Per CPU, 1 while the debugger IPI's entry ([`db_enter`]) runs on it: its trap is the
-/// IPI's, which [`take_ipi_entry`] reads (and clears). Its invariant: no other trap on that
-/// CPU comes between the store and `db_ktrap`'s take. `do_el1h_sync` turns the interrupts on
-/// before the debugger (`arch/arm64/trap.rs`), so it holds only because nothing outranks an
-/// active IPI: no interrupt nests there whose own trap could take the mark. Once
-/// `db_write_bytes` is ported, a breakpoint set on `DdbDebugger::enter` or `db_enter` would
-/// be that other trap and take the mark (it would then be seen as the IPI's).
-static IPI_ENTRY: PerCpu<AtomicU32> = PerCpu::new();
-
-/// `db_enter()` of the debugger IPI (`ARM_IPI_DDB`, the interrupt controllers in the
-/// kernel): into the registered debugger, the entry marked on this CPU meanwhile (the
-/// module's deviations); nothing without one (the C without `DDB`).
-pub fn db_enter() {
-    if let Some(d) = DEBUGGER.get() {
-        ipi_entry(|| d.enter());
-    }
-}
-
-/// A console driver saw a BREAK on its line (the kernel's pluart(4)): into the registered
-/// debugger when `ddb.console` allows it ([`Debugger::console_break`]), unmarked (the trap is
-/// no IPI's); nothing without a debugger.
-pub fn console_break() {
-    if let Some(d) = DEBUGGER.get() {
-        d.console_break();
-    }
-}
-
-/// `db_console` of the registered debugger ([`Debugger::console_enabled`]); `false` without
-/// one (the C without `DDB`).
-pub fn db_console() -> bool {
-    DEBUGGER.get().is_some_and(|d| d.console_enabled())
-}
-
-/// `db_resize(cols, rows)` of the console display: the registered debugger's page size
-/// ([`Debugger::resize`]); nothing without a debugger.
-pub fn db_resize(cols: i32, rows: i32) {
-    if let Some(d) = DEBUGGER.get() {
-        d.resize(cols, rows);
-    }
-}
-
-/// `enter` with this CPU's IPI entry marked: the trap it raises is the debugger IPI's.
-fn ipi_entry(enter: impl FnOnce()) {
-    IPI_ENTRY.get().store(1, Ordering::Relaxed);
-    enter();
-    IPI_ENTRY.get().store(0, Ordering::Relaxed);
-}
-
-/// Whether the trap being entered is the debugger IPI's ([`db_enter`]), the mark taken, so
-/// it answers once: the debugger's trap entry asks it (`bsd`'s `db_ktrap`, which decides
-/// what a stale one is; the module's deviations).
-pub fn take_ipi_entry() -> bool {
-    IPI_ENTRY.get().swap(0, Ordering::Relaxed) != 0
-}
-
 /// The registered kernel-mode fault handler, `None` before registration: the machine's trap
 /// code alone asks it.
 #[cfg_attr(
@@ -461,8 +396,45 @@ fn ktrap_counted(
     let depth = core.panic_depth();
     core.set_panic_depth(depth + more);
     let handled = d.ktrap(kind, frame);
+    if handled {
+        single_step(frame);
+    }
     core.set_panic_depth(depth);
     handled
+}
+
+/// The host's `single_step` (`arch/arm64/trap.rs`): no register arms a step there.
+#[cfg(not(target_os = "none"))]
+fn single_step(_frame: &mut Trapframe) {}
+
+/// The rule of the end of `db_ktrap`: the frame's saved status and `MDSCR_EL1` once the debugger
+/// has returned, from what they were. A step (`PSR_SS`, `db_set_single_step`) needs the kernel's
+/// debug exceptions enabled in both; without one they are off in both.
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+pub(crate) const fn step_state(spsr: u64, mdscr: u64) -> (u64, u64) {
+    if spsr & PSR_SS != 0 {
+        (spsr & !PSR_D, mdscr | DBG_MDSCR_KDE | DBG_MDSCR_SS)
+    } else {
+        (spsr | PSR_D, mdscr & !(DBG_MDSCR_KDE | DBG_MDSCR_SS))
+    }
+}
+
+/// `db_enter()`'s breakpoint: enters the registered debugger on this CPU, and goes on once the
+/// operator lets it; without a debugger, `panic(9)` ("No debugger in kernel"), so its callers ask
+/// first whether the console or an IPI may (`ddb.console`, `ARM_IPI_DDB`). Inlined, so the frame the
+/// debugger shows first is its caller's.
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+#[inline(always)]
+pub fn breakpoint() {
+    debug::breakpoint();
+}
+
+/// The caller's frame address (`__builtin_frame_address(0)`), a number: where `db_stack_dump`'s
+/// trace starts, its words read through [`DbCallToken::peek`].
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+#[inline(always)]
+pub fn frame_address() -> usize {
+    debug::frame_address()
 }
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
@@ -567,6 +539,17 @@ pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool, seed: &Exe
     user_regs::set_exec_regs(pm, sp, entry, btcfi, seed);
 }
 
+/// The machine's breakpoint and frame address.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use crate::arch::arm64::trap as debug;
+/// The host's double: the breakpoints are counted, a frame's address is 0.
+#[cfg(not(target_os = "none"))]
+use crate::arch::host::cpu as debug;
+
+/// How many breakpoints the calling thread took, for the host tests of what enters ddb.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::host::cpu::breakpoints;
+
 /// The machine's user frame (arm64's `UserFrame`).
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use crate::arch::arm64::trap as user_regs;
@@ -582,31 +565,30 @@ pub use crate::arch::host::sig::set_user_regs;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::AtomicU32;
+
     use super::*;
 
-    /// A console BREAK with no debugger registered (the C without `DDB`) is nothing, and
-    /// marks no IPI entry.
+    /// A step asked for (`PSR_SS`) unmasks the kernel's debug exceptions in the frame and turns
+    /// them on in `MDSCR_EL1`; no step undoes both; nothing else of either changes.
     #[test]
-    fn a_console_break_without_a_debugger_is_nothing() {
-        console_break();
-        assert!(!take_ipi_entry());
-        assert!(!db_console(), "no debugger, no ddb.console");
-    }
+    fn a_step_changes_the_frame_and_the_register_together() {
+        use crate::cpu::ident::armreg::DBG_MDSCR_TDCC;
 
-    /// The IPI's mark is seen by its trap, once, and by no other trap (U17: the debugger tells
-    /// the IPI's entry from a breakpoint by it).
-    #[test]
-    fn the_debugger_ipi_entry_is_seen_once_by_its_own_trap() {
-        // Not the IPI's (a breakpoint, `db_enter` of a panic).
-        assert!(!take_ipi_entry());
-        // The IPI's: seen, once.
-        ipi_entry(|| {
-            assert!(take_ipi_entry(), "the IPI's trap sees its mark");
-            assert!(!take_ipi_entry(), "the mark answers once");
-        });
-        // The mark does not outlive the entry.
-        ipi_entry(|| {});
-        assert!(!take_ipi_entry());
+        let other = 0x6000_00c5;
+        let on = DBG_MDSCR_KDE | DBG_MDSCR_SS;
+        for psr_d in [0, PSR_D] {
+            for mdscr in [0, on, DBG_MDSCR_TDCC, DBG_MDSCR_TDCC | DBG_MDSCR_SS] {
+                assert_eq!(
+                    step_state(other | PSR_SS | psr_d, mdscr),
+                    (other | PSR_SS, mdscr | on)
+                );
+                assert_eq!(
+                    step_state(other | psr_d, mdscr),
+                    (other | PSR_D, mdscr & !on)
+                );
+            }
+        }
     }
 
     /// U28: the host double cannot call a kernel address, so its recoverable call faults at

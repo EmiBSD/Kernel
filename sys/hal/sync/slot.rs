@@ -69,6 +69,9 @@ pub struct ReadMostly<T> {
 unsafe impl<T: Send + Sync> Sync for ReadMostly<T> {}
 
 impl<T> ReadMostly<T> {
+    /// Where the value is in the cell, for a debugger's read by address (`hal::mem::peek`).
+    pub const VALUE_AT: usize = core::mem::offset_of!(Self, value);
+
     /// A cell holding `value`, no reader inside.
     pub const fn new(value: T) -> Self {
         Self {

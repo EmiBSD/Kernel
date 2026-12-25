@@ -66,6 +66,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.0.7 | the other 108 modules of `sysdefs` bound: a, the 63 outside the network (done 2026-12-25); b, the network's 45 (done 2026-12-25) | N9.0.6 |
 | N9.0.8 | the ABI's records that only `bsd` defines, in `sysdefs` (done 2026-12-25, by N9.0.1, N9.2, N9.5 and N9.6: no slice of its own) | N9.0.6 |
 | N9.0.9 | the headers shipped, with the calls this kernel lacks named, and `kabi` (done 2026-12-25) | N9.0.7 |
+| N9.PRE.8 | nothing: OpenBSD's bugs of rows 1070, 1092, 1098 and 1099 fixed (approved 2026-12-25); beside the others | N9.PRE |
 | N9.2 | pool(9), native in `hal` (done 2026-12-25) | N9.0.1, N9.0.2 |
 | N9.3 | malloc(9) and the global allocator, native in `hal` (done 2026-12-25) | N9.2 |
 | N9.4 | the old locks, lists and trees | N9.1, N9.3 |
@@ -77,13 +78,13 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.9 | the system calls' rows: `kernel::api` calls the kernel directly (done 2026-12-25) | N9.8 |
 | N9.10 | the entry at boot, `hal`'s (done 2026-12-25) | none |
 | N9.11a | printf, log and panic in the kernel (done 2026-12-25) | N9.10 |
-| N9.11b | ddb in the kernel | N9.11a |
+| N9.11b | ddb in the kernel (done 2026-12-25) | N9.11a |
 | N9.1 | the device switch, `cfdata[]` and the protocols' tables | N9.7, N9.8, N9.11 |
 | N9.12 | machdep and autoconf's glue | N9.1, N9.3, N9.5, N9.11 |
 | N9.13 | the self-tests | N9.1, N9.2, N9.7 |
 | N9.14 | `main` and the image crate `sys/stand/` | all above |
 | N9.15 | the crate itself | N9.14 |
-| N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`; may follow the deletion | N9.0.8 |
+| N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`: a, tty, fuse, quota, uvmexp and the duplicates; b, the headers of processes, files and time; may follow the deletion | N9.0.8; b, N9.1 |
 | N9.0.11 | the checks that the generated one repeats, removed | N9.0.10 |
 | N9.16 | the close: `ci-full`, `diff-openbsd`, the benches | N9.15, N9.0 |
 

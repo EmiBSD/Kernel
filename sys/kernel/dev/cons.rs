@@ -646,6 +646,7 @@ pub(crate) mod tests {
 
     use core::cell::RefCell;
     use std::boxed::Box;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::thread_local;
     use std::vec::Vec;
@@ -661,6 +662,7 @@ pub(crate) mod tests {
 
     thread_local! {
         static OUT: RefCell<Vec<(u8, Dev, i32)>> = const { RefCell::new(Vec::new()) };
+        static KEYS: RefCell<VecDeque<u8>> = const { RefCell::new(VecDeque::new()) };
         static POLL: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
         static BELL: RefCell<Vec<(Dev, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
     }
@@ -670,7 +672,7 @@ pub(crate) mod tests {
 
     impl ConsDev for Rec {
         fn getc(&self, _dev: Dev) -> i32 {
-            i32::from(b'x')
+            i32::from(KEYS.with(|k| k.borrow_mut().pop_front()).unwrap_or(b'x'))
         }
         fn putc(&self, dev: Dev, c: i32) {
             OUT.with(|o| o.borrow_mut().push((self.0, dev, c)));
@@ -730,6 +732,12 @@ pub(crate) mod tests {
         cn_select(cn_register(&A_CN, &A, CN_MIDPRI));
         out();
         lock
+    }
+
+    /// What this thread's next [`cngetc`]s on [`recording_console`]'s device answer; with nothing
+    /// left the device answers `x`.
+    pub(crate) fn type_keys(keys: &[u8]) {
+        KEYS.with(|k| k.borrow_mut().extend(keys));
     }
 
     /// The bytes this thread put on [`recording_console`]'s device since the last call.

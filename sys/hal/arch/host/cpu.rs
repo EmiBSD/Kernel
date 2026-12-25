@@ -221,6 +221,23 @@ pub(crate) fn ncpus(_attached: usize) -> usize {
 std::thread_local! {
     /// The hardware id the calling thread's CPU answers ([`hwid`]), 0 until a test sets it.
     static HWID: Cell<u64> = const { Cell::new(0) };
+    /// The breakpoints the calling thread took ([`breakpoints`]).
+    static BREAKPOINTS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// `brk #0xf000` of the host double: counted, no debugger answers.
+pub(crate) fn breakpoint() {
+    BREAKPOINTS.with(|n| n.set(n.get() + 1));
+}
+
+/// How many times the calling thread entered the debugger.
+pub fn breakpoints() -> usize {
+    BREAKPOINTS.with(Cell::get)
+}
+
+/// The frame address of the host double: 0, where a trace ends.
+pub(crate) fn frame_address() -> usize {
+    0
 }
 
 /// `cpu_wfi()` of the host double: a spin-loop hint (no CPU sleeps on the host).

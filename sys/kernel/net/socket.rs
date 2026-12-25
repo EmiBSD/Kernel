@@ -261,8 +261,12 @@
 //!   at its first write (a `OnceStatic`, since the socket is built before it is placed in its
 //!   pool item, where `so_lock`'s identity is known), filled by TCP's attach and emptied by
 //!   `tcp_free` (the pcb and the socket count each other until then), both under the lock.
+//! - N9.11: ddb's [`so_print`] takes the socket's address, which the operator typed, and reads
+//!   each member it prints through `hal::mem::peek::Peek`, by its offset; LZ's took a
+//!   `&Socket` that ddb made of the address with `unsafe`. No lock is taken (LZ's took
+//!   `so_q`'s), and an address that faults ends the command. [`Onq`] is a byte for it.
 
-use core::mem;
+use core::mem::{self, offset_of};
 use core::sync::atomic::{
     AtomicBool, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
     Ordering,
@@ -271,6 +275,7 @@ use core::sync::atomic::{
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::MArc;
+use hal::mem::peek::Peek;
 use hal::mem::pool::{AnyArc, PoolArc, PoolBox, PoolHome};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::netlock::{NETLOCK, NetHeld};
@@ -284,12 +289,13 @@ use sysdefs::net::socket::{PF_INET, PF_INET6, SO_ACCEPTCONN, SOMAXCONN};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::task::Task;
+use crate::ddb::peek::Stopped;
 use crate::net::domain::net;
 use crate::net::mbuf::{Mbuf, MbufBox};
 use crate::net::proto::{PR_SPLICE, Protocol, Usrreqs};
 use crate::net::sockbuf::{
     SB_SPLICE, SB_UPCALL, SS_CANTRCVMORE, SS_CANTSENDMORE, SS_ISCONNECTED, SS_ISCONNECTING,
-    SS_ISDISCONNECTED, SS_ISDISCONNECTING, SS_NOFDREF, Sockbuf,
+    SS_ISDISCONNECTED, SS_ISDISCONNECTING, SS_NOFDREF, Sockbuf, sobuf_print,
 };
 use crate::proc::{ProcGlue, Thread, UidCounts};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_copy, sigio_free, sigio_init};
@@ -340,15 +346,22 @@ sysdefs::abi_pod!(Splice {
 
 const _: () = assert!(size_of::<Splice>() == 32);
 
-/// `so_onq`: which of its listener's queues a socket is on.
+/// `so_onq`: which of its listener's queues a socket is on (a byte, which ddb's [`so_print`]
+/// reads by address).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Onq {
     /// On none.
-    None,
+    None = 0,
     /// `so_q0`: a partial connection.
-    Q0,
+    Q0 = 1,
     /// `so_q`: a connection ready to be accepted.
-    Q,
+    Q = 2,
+}
+
+impl Onq {
+    /// Each one's name for ddb, by its number.
+    const NAMES: [&'static str; 3] = ["None", "Q0", "Q"];
 }
 
 /// The connection queue's state of a socket, under its `cq` mutex: as a listener the
@@ -4233,79 +4246,125 @@ pub fn sogetopt<G: ProcGlue>(
     Ok(())
 }
 
-/// `so_print(v, pr)` (`DDB`): the socket's state, through `pr` (`db_printf`).
-pub fn so_print<G: ProcGlue>(so: &Socket<G>, pr: &mut dyn core::fmt::Write) -> core::fmt::Result {
-    let (q0len, qlen, head, onq) = {
-        let g = cq(so);
-        (
-            g.q0len,
-            g.qlen,
-            g.head.as_ref().map_or(0, |h| PoolArc::as_ptr(h).addr()),
-            g.onq,
-        )
-    };
-    writeln!(pr, "socket {so:p}")?;
-    writeln!(pr, "so_type: {}", so.so_type)?;
-    writeln!(pr, "so_options: 0x{:04x}", so.options())?;
-    writeln!(pr, "so_linger: {}", so.linger())?;
-    writeln!(pr, "so_state: 0x{:04x}", so.state())?;
-    writeln!(pr, "so_pcb: {:#x}", so.legacy_pcb())?;
+/// `so_print(v, pr)` (`DDB`): the state of the socket at `v`, through `pr` (`db_printf`).
+pub fn so_print<G: ProcGlue>(
+    p: &Peek<'_>,
+    v: usize,
+    pr: &mut dyn core::fmt::Write,
+) -> Result<(), Stopped> {
+    let cq = v.wrapping_add(offset_of!(Socket<G>, cq) + Mutexed::<ConnQueue<G>>::VALUE_AT);
+    writeln!(pr, "socket {v:#x}")?;
+    writeln!(pr, "so_type: {}", p.i32(v, offset_of!(Socket<G>, so_type))?)?;
     writeln!(
         pr,
-        "so_proto: {:p}",
-        core::ptr::from_ref(so.proto).cast::<()>()
+        "so_options: 0x{:04x}",
+        p.i32(v, offset_of!(Socket<G>, options))?
     )?;
-    writeln!(pr, "so_sigio: {:#x}", so.sigio.sigio_addr())?;
-    writeln!(pr, "so_head: {head:#x}")?;
-    writeln!(pr, "so_onq: {onq:?}")?;
-    writeln!(pr, "so_q0len: {q0len}")?;
-    writeln!(pr, "so_qlen: {qlen}")?;
-    writeln!(pr, "so_qlimit: {}", so.qlimit())?;
-    writeln!(pr, "so_timeo: {}", so.timeo())?;
-    writeln!(pr, "so_obmark: {}", so.oobmark())?;
-    if let Some(sp) = so.splice() {
-        writeln!(pr, "so_sp: {:p}", core::ptr::from_ref(sp))?;
-        writeln!(pr, "\tssp_len: {}", sp.spliced_len())?;
-        writeln!(pr, "\tssp_max: {}", sp.max.load(Ordering::Relaxed))?;
+    writeln!(
+        pr,
+        "so_linger: {}",
+        p.i16(v, offset_of!(Socket<G>, linger))?
+    )?;
+    writeln!(
+        pr,
+        "so_state: 0x{:04x}",
+        p.u32(v, offset_of!(Socket<G>, state))?
+    )?;
+    writeln!(
+        pr,
+        "so_pcb: {:#x}",
+        p.usize(v, offset_of!(Socket<G>, legacy_pcb))?
+    )?;
+    // The first word of a `&dyn` is the object's address.
+    writeln!(
+        pr,
+        "so_proto: {:#x}",
+        p.usize(v, offset_of!(Socket<G>, proto))?
+    )?;
+    writeln!(
+        pr,
+        "so_sigio: {:#x}",
+        SigioRef::peek(p, v, offset_of!(Socket<G>, sigio))?
+    )?;
+    writeln!(
+        pr,
+        "so_head: {:#x}",
+        SocketRef::<G>::peek(p, cq, offset_of!(ConnQueue<G>, head))?
+    )?;
+    let onq = usize::from(p.u8(cq, offset_of!(ConnQueue<G>, onq))?);
+    writeln!(pr, "so_onq: {}", Onq::NAMES.get(onq).unwrap_or(&"???"))?;
+    writeln!(
+        pr,
+        "so_q0len: {}",
+        p.i16(cq, offset_of!(ConnQueue<G>, q0len))?
+    )?;
+    writeln!(
+        pr,
+        "so_qlen: {}",
+        p.i16(cq, offset_of!(ConnQueue<G>, qlen))?
+    )?;
+    writeln!(
+        pr,
+        "so_qlimit: {}",
+        p.i16(v, offset_of!(Socket<G>, qlimit))?
+    )?;
+    writeln!(pr, "so_timeo: {}", p.i16(v, offset_of!(Socket<G>, timeo))?)?;
+    writeln!(
+        pr,
+        "so_obmark: {}",
+        p.u64(v, offset_of!(Socket<G>, oobmark))?
+    )?;
+    let sp = match OnceStatic::<PoolBox<Sosplice<G>>>::peek(p, v, offset_of!(Socket<G>, sp))? {
+        0 => 0,
+        sp => PoolBox::<Sosplice<G>>::peek(p, sp, 0)?,
+    };
+    writeln!(pr, "so_sp: {sp:#x}")?;
+    if sp != 0 {
+        writeln!(
+            pr,
+            "\tssp_len: {}",
+            p.i64(sp, offset_of!(Sosplice<G>, len))?
+        )?;
+        writeln!(
+            pr,
+            "\tssp_max: {}",
+            p.i64(sp, offset_of!(Sosplice<G>, max))?
+        )?;
         writeln!(
             pr,
             "\tssp_idletv: {} {}",
-            sp.idle_sec.load(Ordering::Relaxed),
-            sp.idle_usec.load(Ordering::Relaxed)
+            p.i64(sp, offset_of!(Sosplice<G>, idle_sec))?,
+            p.i64(sp, offset_of!(Sosplice<G>, idle_usec))?
         )?;
-    } else {
-        writeln!(pr, "so_sp: 0x0")?;
     }
     writeln!(pr, "so_rcv:")?;
-    sobuf_print(&so.so_rcv, pr)?;
+    sobuf_print::<G>(p, v.wrapping_add(offset_of!(Socket<G>, so_rcv)), pr)?;
     writeln!(pr, "so_snd:")?;
-    sobuf_print(&so.so_snd, pr)?;
+    sobuf_print::<G>(p, v.wrapping_add(offset_of!(Socket<G>, so_snd)), pr)?;
     writeln!(
         pr,
         "so_upcall: {} so_upcallarg: {:#x}",
-        so.upcall_kind.load(Ordering::Relaxed),
-        so.upcall_arg.read().as_ref().map_or(0, AnyArc::addr)
+        p.u8(v, offset_of!(Socket<G>, upcall_kind))?,
+        AnyArc::peek(
+            p,
+            v,
+            offset_of!(Socket<G>, upcall_arg) + ReadMostly::<Option<AnyArc>>::VALUE_AT
+        )?
     )?;
-    writeln!(pr, "so_euid: {} so_ruid: {}", so.euid, so.ruid)?;
-    writeln!(pr, "so_egid: {} so_rgid: {}", so.egid, so.rgid)?;
-    writeln!(pr, "so_cpid: {}", so.cpid)
-}
-
-/// `sobuf_print(sb, pr)` (`DDB`).
-pub fn sobuf_print<G: ProcGlue>(
-    sb: &Sockbuf<G>,
-    pr: &mut dyn core::fmt::Write,
-) -> core::fmt::Result {
-    writeln!(pr, "\tsb_cc: {}", sb.cc())?;
-    writeln!(pr, "\tsb_datacc: {}", sb.datacc())?;
-    writeln!(pr, "\tsb_hiwat: {}", sb.hiwat())?;
-    writeln!(pr, "\tsb_wat: {}", sb.wat())?;
-    writeln!(pr, "\tsb_mbcnt: {}", sb.mbcnt())?;
-    writeln!(pr, "\tsb_mbmax: {}", sb.mbmax())?;
-    writeln!(pr, "\tsb_lowat: {}", sb.lowat())?;
-    writeln!(pr, "\tsb_flags: {:04x}", sb.flags())?;
-    writeln!(pr, "\tsb_state: {:04x}", sb.state())?;
-    writeln!(pr, "\tsb_timeo_nsecs: {}", sb.timeo_nsecs())
+    writeln!(
+        pr,
+        "so_euid: {} so_ruid: {}",
+        p.u32(v, offset_of!(Socket<G>, euid))?,
+        p.u32(v, offset_of!(Socket<G>, ruid))?
+    )?;
+    writeln!(
+        pr,
+        "so_egid: {} so_rgid: {}",
+        p.u32(v, offset_of!(Socket<G>, egid))?,
+        p.u32(v, offset_of!(Socket<G>, rgid))?
+    )?;
+    writeln!(pr, "so_cpid: {}", p.i32(v, offset_of!(Socket<G>, cpid))?)?;
+    Ok(())
 }
 
 /// The size of `struct fdpass` (a file in flight in a UNIX domain `SCM_RIGHTS` message), for
@@ -4325,8 +4384,10 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
+    use crate::ddb::peek::tests::peek_host;
     use crate::net::domain::{Domain, domaininit, soinit};
     use crate::net::mbuf::tests::setup;
+    use std::string::String;
 
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);
@@ -5228,6 +5289,126 @@ mod tests {
         );
         so.st_set(SS_NOFDREF);
         drop(sofree(&so, solock(&so), false));
+    }
+
+    /// [`so_print`] over a live socket's members, as it was before ddb read them by address: what
+    /// the test holds the raw one to.
+    fn typed_print<G: ProcGlue>(
+        so: &Socket<G>,
+        pr: &mut dyn core::fmt::Write,
+    ) -> core::fmt::Result {
+        let (q0len, qlen, head, onq) = {
+            let g = cq(so);
+            (
+                g.q0len,
+                g.qlen,
+                g.head.as_ref().map_or(0, |h| PoolArc::as_ptr(h).addr()),
+                g.onq,
+            )
+        };
+        writeln!(pr, "socket {so:p}")?;
+        writeln!(pr, "so_type: {}", so.so_type)?;
+        writeln!(pr, "so_options: 0x{:04x}", so.options())?;
+        writeln!(pr, "so_linger: {}", so.linger())?;
+        writeln!(pr, "so_state: 0x{:04x}", so.state())?;
+        writeln!(pr, "so_pcb: {:#x}", so.legacy_pcb())?;
+        writeln!(
+            pr,
+            "so_proto: {:p}",
+            core::ptr::from_ref(so.proto).cast::<()>()
+        )?;
+        writeln!(pr, "so_sigio: {:#x}", so.sigio.sigio_addr())?;
+        writeln!(pr, "so_head: {head:#x}")?;
+        writeln!(pr, "so_onq: {onq:?}")?;
+        writeln!(pr, "so_q0len: {q0len}")?;
+        writeln!(pr, "so_qlen: {qlen}")?;
+        writeln!(pr, "so_qlimit: {}", so.qlimit())?;
+        writeln!(pr, "so_timeo: {}", so.timeo())?;
+        writeln!(pr, "so_obmark: {}", so.oobmark())?;
+        if let Some(sp) = so.splice() {
+            writeln!(pr, "so_sp: {:p}", core::ptr::from_ref(sp))?;
+            writeln!(pr, "\tssp_len: {}", sp.spliced_len())?;
+            writeln!(pr, "\tssp_max: {}", sp.max.load(Ordering::Relaxed))?;
+            writeln!(
+                pr,
+                "\tssp_idletv: {} {}",
+                sp.idle_sec.load(Ordering::Relaxed),
+                sp.idle_usec.load(Ordering::Relaxed)
+            )?;
+        } else {
+            writeln!(pr, "so_sp: 0x0")?;
+        }
+        writeln!(pr, "so_rcv:")?;
+        typed_sobuf(&so.so_rcv, pr)?;
+        writeln!(pr, "so_snd:")?;
+        typed_sobuf(&so.so_snd, pr)?;
+        writeln!(
+            pr,
+            "so_upcall: {} so_upcallarg: {:#x}",
+            so.upcall_kind.load(Ordering::Relaxed),
+            so.upcall_arg.read().as_ref().map_or(0, AnyArc::addr)
+        )?;
+        writeln!(pr, "so_euid: {} so_ruid: {}", so.euid, so.ruid)?;
+        writeln!(pr, "so_egid: {} so_rgid: {}", so.egid, so.rgid)?;
+        writeln!(pr, "so_cpid: {}", so.cpid)
+    }
+
+    /// [`typed_print`]'s lines of a buffer.
+    fn typed_sobuf<G: ProcGlue>(
+        sb: &Sockbuf<G>,
+        pr: &mut dyn core::fmt::Write,
+    ) -> core::fmt::Result {
+        writeln!(pr, "\tsb_cc: {}", sb.cc())?;
+        writeln!(pr, "\tsb_datacc: {}", sb.datacc())?;
+        writeln!(pr, "\tsb_hiwat: {}", sb.hiwat())?;
+        writeln!(pr, "\tsb_wat: {}", sb.wat())?;
+        writeln!(pr, "\tsb_mbcnt: {}", sb.mbcnt())?;
+        writeln!(pr, "\tsb_mbmax: {}", sb.mbmax())?;
+        writeln!(pr, "\tsb_lowat: {}", sb.lowat())?;
+        writeln!(pr, "\tsb_flags: {:04x}", sb.flags())?;
+        writeln!(pr, "\tsb_state: {:04x}", sb.state())?;
+        writeln!(pr, "\tsb_timeo_nsecs: {}", sb.timeo_nsecs())
+    }
+
+    /// `show socket` prints by address what the members say: a listener, its child on `so_q`
+    /// with a splice, limits and an upcall set.
+    #[test]
+    fn ddb_prints_a_socket_by_its_address() {
+        let _g = net_setup();
+
+        let before = nout();
+        let head = listener(3);
+        let so = connection(&head);
+        so.timeo.store(-7, Ordering::Relaxed);
+        so.linger.store(9, Ordering::Relaxed);
+        so.set_oobmark(11);
+        so.set_legacy_pcb(0x1234);
+        so.set_upcall(Some(PoolArc::erase(head.clone())));
+        let sp = sosplice_alloc(&so).expect("a splice");
+        sp.len.store(-5, Ordering::Relaxed);
+        sp.idle_usec.store(500, Ordering::Relaxed);
+        for so in [&head, &so] {
+            let (mut raw, mut typed) = (String::new(), String::new());
+            peek_host(|p| {
+                let at = core::ptr::from_ref(&**so).expose_provenance();
+                so_print::<Procs>(p, at, &mut raw).expect("printed");
+            });
+            typed_print(so, &mut typed).expect("printed");
+            assert_eq!(raw, typed);
+        }
+        for onq in [Onq::None, Onq::Q0, Onq::Q] {
+            assert_eq!(Onq::NAMES[onq as usize], std::format!("{onq:?}"));
+        }
+        // A socket with a pcb is not freed; the rest is what `soclose` does with the splice's own
+        // references of its socket.
+        so.set_legacy_pcb(0);
+        sp.idleto.clear();
+        sp.task.clear();
+        so.set_upcall(None);
+        drop(so);
+        soclose(&head, 0).expect("close");
+        drop(head);
+        assert_eq!(nout(), before);
     }
 }
 /* </TESTS> */

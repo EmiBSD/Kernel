@@ -73,19 +73,31 @@
 //! holders' contracts in their own docs.
 //!
 //! Another, separate right is the `hal::cpu::trap::DbCallToken` (U28), taken once by the
-//! same boot step for ddb alone (`bsd`'s `db_call_take`, its `DB_CALL`), which reaches no
+//! same boot step for ddb alone (`kernel::ddb::command`'s `db_call_take`), which reaches no
 //! `kcopy`. Its `call` takes only the address the operator typed after `call`, which `hal`
 //! calls as a function of ten words through a per-thread checkpoint whose faults come back
 //! as data; what that function does is the operator's, and nothing here checks it. Its
 //! `peek` takes the addresses ddb reads (arm64's `db_get_value`, `db_trace`'s: the words of
 //! a frame chain that starts at a trap frame, at a panic's own frame or at the address the
-//! operator typed after `trace`), each read by `hal`'s own one-load function through the
+//! operator typed after `trace`; and the members of the mbuf, socket or route at the address
+//! typed after `show mbuf`, `socket` or `route`, and at the addresses those members hold,
+//! `hal::mem::peek`), each read by `hal`'s own one-load function through the
 //! same checkpoint. Nobody vouches for those addresses: ddb trusts its operator, as the C's
 //! `db_read_bytes` does, and the load only reads, into a register, as bytes (an address that
 //! is device memory is read like any other, as in the C); a page that is not mapped is a
-//! fault recovered at the session's depth, so a bad address ends the trace instead of the
+//! fault recovered at the session's depth, so a bad address ends the command instead of the
 //! kernel (with no thread running nothing is armed, and the load is a plain one, as the
-//! C's). The token goes with ddb when the debugger moves into `hal` (N9). The
+//! C's). Nothing refuses a user address either: a CPU without PAN reads a mapped one, as the
+//! C's does.
+//!
+//! The debugger itself (`hal::cpu::trap::Debugger`, registered once by the same boot step) is
+//! trusted with more than that token: `ktrap` lends it the trap's frame, and the CPU resumes at
+//! EL1 from whatever pc, stack pointer, status and registers it leaves there. That is what `set
+//! $elr`, `$sp` and `$spsr` are for, as in the C (`db_ktrap`'s `*regs = ddb_regs`), and nothing
+//! here checks it: it is the operator's word again, passed on by safe code of the kernel crate
+//! (`kernel::ddb`), which its `forbid` does not carry.
+//!
+//! The
 //! other holder of `kcopy` is a `hal::user::ForeignWindow`, which the kernel map's token
 //! alone mints
 //! (`KernelMapper::foreign_window`): nothing checks the range, so a window is a write to any

@@ -171,16 +171,12 @@
 //! (`crate::net::if_::net_held`, a guard), `panic(9)` without the lock where the C's
 //! `NET_ASSERT_LOCKED()` would only print (N6.3a's adapters, the same).
 
-use core::fmt;
-
 use hal::mem::pool::PoolArc;
 use kernel::net::proto::SockaddrView;
 
 use crate::net::if_::net_held;
 use crate::sys::errno::Errno;
-use crate::sys::types::SaFamily;
 use kernel::assert::kpanic;
-use kernel::base::prf::db_printf;
 
 pub use kernel::net::route::{
     LABELID_MAX, RT_RESOLVE, RTCOUNTERS, RTGENERATION, RTS_BADREDIRECT, RTS_DYNAMIC, RTS_NCOUNTERS,
@@ -277,46 +273,6 @@ pub fn rtrequest(
         }
         None => kernel::net::route::rtrequest(req, info, prio, None, tableid, net.net()),
     }
-}
-
-/// ddb's console as a `fmt::Write`.
-struct DbOut;
-
-impl fmt::Write for DbOut {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        db_printf(format_args!("{s}"));
-        Ok(())
-    }
-}
-
-/// `db_show_rtentry(rt, id)` on ddb's console; the interface addresses need the net lock's
-/// proof, so without the lock only that is said.
-pub fn db_show_rtentry(rt: &Rtentry, _id: u32) -> Result<(), Errno> {
-    match crate::net::if_var::sa_token().lend_net() {
-        Some(lend) => {
-            let _ = kernel::net::route::db_show_rtentry(&mut DbOut, rt, lend.net());
-        }
-        None => {
-            db_printf(format_args!("rtentry={rt:p}: the net lock is not held\n"));
-        }
-    }
-    Ok(())
-}
-
-/// `db_show_rtable(af, rtableid)` on ddb's console (as [`db_show_rtentry`] without the net
-/// lock).
-pub fn db_show_rtable(af: SaFamily, rtableid: u32) -> Result<(), Errno> {
-    match crate::net::if_var::sa_token().lend_net() {
-        Some(lend) => {
-            let _ = kernel::net::route::db_show_rtable(&mut DbOut, af, rtableid, lend.net());
-        }
-        None => {
-            db_printf(format_args!(
-                "rtable {rtableid}: the net lock is not held\n"
-            ));
-        }
-    }
-    Ok(())
 }
 
 /* </CODE> */

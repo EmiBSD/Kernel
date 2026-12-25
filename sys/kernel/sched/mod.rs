@@ -309,7 +309,7 @@
 //!   barrier task can only run on CPU0, which ddb keeps frozen (the user's U26, 2026-11-28).
 //!   Sound: the barrier promises that no interrupt handler runs on the target CPU after it
 //!   returns, concurrently with the caller's teardown. In ddb every other CPU is frozen in
-//!   the debugger's wait loop at `splhigh` (arm64's `db_interface.rs`, LZ's deviation), so it
+//!   the debugger's wait loop at `splhigh` (`kernel::ddb`'s `db_ktrap`, LZ's deviation), so it
 //!   runs no device handler, and a handler it was running when it was frozen does not resume
 //!   before the debugger lets the CPU go, which the way down never does; after a panic the
 //!   system runs no handler of the device again before the reset `boot(9)` ends in.

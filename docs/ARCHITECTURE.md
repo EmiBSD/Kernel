@@ -44,7 +44,7 @@ userland interface, linked into the kernel image (decision 47), `forbid`, transl
 userland, linked into the image, `deny(unsafe_code)` with one allowed attribute and no assembly
 (decisions 56 and 58, "The user door" below); and
 `bsd` at `sys/bsd/` (OpenBSD's kernel image is `/bsd`; `sys/` itself until 2026-11-26), the LZ tree with its subsystems as
-modules (`kern`, `uvm`, `dev`, `ddb`, `sys`, `machine`, `arch`), replaced subsystem by subsystem
+modules (`kern`, `uvm`, `dev`, `sys`, `machine`, `arch`), replaced subsystem by subsystem
 and deleted at N9. Under all four, the leaf crate `sys/lib/sysdefs/` (decision 54, 2026-11-26)
 holds OpenBSD's basic types, constants and `#[repr(C)]` ABI structures (what `hal::sys` was),
 `#![forbid(unsafe_code)]`, data only. Dependencies go one way: `bsd -> abi -> kernel -> hal`
@@ -210,11 +210,10 @@ stay in CODE, since they are code for other files' tests. `init/` (a stand-in) i
 `sys/machine/<header>.rs` holds the traits standing in for `<machine/*.h>` and `cpufunc.h`, one
 module per OpenBSD header (`param.rs`, `cpu.rs` with `boot(9)`, `delay(9)` and, since M5, `curcpu()` with the
 `cpu_info` accessors the clock code needs, `cons.rs` for
-`consinit()`, `bus.rs` for `bus_space(9)`, `db_machdep.rs` for what `ddb` needs; later `pmap.rs`,
+`consinit()`, `bus.rs` for `bus_space(9)`; later `pmap.rs`,
 `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's `autoconf.c` give
 `subr_autoconf.c`), all re-exported from `sys/machine/mod.rs`, which also re-exports
-`consinit()`, `bus.rs` for `bus_space(9)` and (M7b) `bus_dma(9)`, `db_machdep.rs` for what `ddb`
-needs; later `pmap.rs`, `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's
+`consinit()`, `bus.rs` for `bus_space(9)` and (M7b) `bus_dma(9)`; later `pmap.rs`, `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's
 `autoconf.c` give `subr_autoconf.c`; `pci_machdep.rs` (M7b) is `<machine/pci_machdep.h>`;
 `conf.rs` (M8) is the device switch each arch's `conf.c` fills; `isa_machdep.rs` (M8) is
 `<machine/isa_machdep.h>`; `disklabel.rs` (M8) is `<machine/disklabel.h>` plus the machine's
@@ -1383,7 +1382,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   lock), and an application processor waiting for `CPUF_GO`, whose GIC CPU interface is not
   enabled yet, then never wakes. The event stream bounds every lost event, as Linux keeps it
   on for the same reason.
-- ddb on MP (M11c): `db_ktrap` stays at `splhigh` for its whole `db_enter_ddb` loop, where
+- ddb (`sys/kernel/ddb/` since N9.11; `hal` has its breakpoint, its step and the trap that enters
+  it) on MP (M11c): `db_ktrap` stays at `splhigh` for its whole `db_enter_ddb` loop, where
   the C drops back to the trapped level between iterations. Reason: a CPU that handed ddb to
   another (`machine ddbcpu`) waits in that loop with interrupts on, and at a low level it
   runs the console's interrupt and eats the active CPU's input. Without `longjmp`, a fault

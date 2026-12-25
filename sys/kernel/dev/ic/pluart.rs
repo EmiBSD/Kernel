@@ -130,7 +130,7 @@
 //!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`): never remapped.
 //!   The KLUDGE (`cdevsw[maj] = pluartdev`) is the lookup's serial slot, set by `bsd`'s
 //!   `consinit` half (`sys/bsd/dev/cfdrivers.rs`, N9) to [`PluartRow`]; the receive interrupt's way into ddb goes through
-//!   `hal::cpu::trap::console_break`.
+//!   `kernel::ddb::trap::console_break`.
 //! - N7.9b1: `struct consdev pluartcons` is [`PLUARTCONS`], the kernel console table's
 //!   [`ConsDev`] over [`pluartcngetc`], [`pluartcnputc`] and [`pluartcnpollc`]
 //!   (`kernel::dev::cons`); the attach writes `cn_tab->cn_dev` itself, its row found by
@@ -161,6 +161,7 @@ use sysdefs::file::fcntl::O_NONBLOCK;
 use crate::assert::kpanic;
 use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
+use crate::ddb::trap::console_break;
 use crate::dev::arm64::intr::IntrHandle;
 use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::cons::{ConsDev, ConsReg};
@@ -697,7 +698,7 @@ impl<G: ProcGlue> Pluart<G> {
         while self.regs.read(UART_FR) & UART_FR_RXFE == 0 {
             match self.rx_push(self.regs.read(UART_DR)) {
                 // DDB
-                RxStep::Break => hal::cpu::trap::console_break(),
+                RxStep::Break => console_break(),
                 RxStep::Flooded { first: true } => {
                     let _ = Pin::static_ref(&self.diag_tmo).add_sec(60);
                 }

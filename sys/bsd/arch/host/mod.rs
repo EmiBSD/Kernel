@@ -46,7 +46,6 @@ use crate::kern::vm_bsd::VM_PSTRAT_BIGFIRST;
 use crate::machine::autoconf::Autoconf;
 use crate::machine::bus::{BusAddr, BusSize, BusSpace};
 use crate::machine::copy::UserCopy;
-use crate::machine::db_machdep::{DbMachdep, PrFn};
 use crate::machine::proc::MachineProc;
 use crate::machine::tcb::Tcb;
 use crate::machine::{
@@ -61,17 +60,6 @@ use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
 use crate::sys::types::{Dev, Paddr, Vaddr};
 use kernel::vm::types::UvmConstraintRange;
-
-/// The host's `<machine/*.h>` types where generic code names them: amd64's.
-pub mod include {
-    /// `<machine/db_machdep.h>`.
-    pub mod db_machdep {
-        /// `db_expr_t`: expression - signed (`long`).
-        pub type DbExpr = i64;
-        /// `db_addr_t`: an address the debugger works on (`vaddr_t`).
-        pub type DbAddr = usize;
-    }
-}
 
 /// The host implementation of the machine interface.
 pub struct Machine;
@@ -505,70 +493,6 @@ impl BusSpace for Machine {
         _length: BusSize,
         _flags: u32,
     ) {
-    }
-}
-
-impl DbMachdep for Machine {
-    fn db_stack_trace_print(
-        _addr: usize,
-        _have_addr: bool,
-        _count: usize,
-        _modif: &[u8],
-        pr: PrFn,
-    ) {
-        pr(format_args!("host: no stack trace\n"));
-    }
-
-    fn frame_address() -> usize {
-        0
-    }
-
-    fn db_enter() {
-        eprintln!("host: db_enter");
-    }
-
-    fn pc_regs() -> usize {
-        0
-    }
-
-    fn db_regs() -> &'static [crate::ddb::db_variables::DbVariable] {
-        &[]
-    }
-
-    const DB_MACHINE_COMMAND_TABLE: &'static [crate::ddb::db_command::DbCommand] = &[];
-
-    fn db_machine_command_table() -> &'static [crate::ddb::db_command::DbCommand] {
-        Self::DB_MACHINE_COMMAND_TABLE
-    }
-
-    fn db_machine_init() {}
-
-    fn set_pc_regs(_pc: usize) {}
-
-    fn fixup_pc_after_break() {}
-
-    fn db_set_single_step() {}
-
-    fn db_clear_single_step() {}
-
-    fn is_breakpoint_trap(_type: i32, _code: i32) -> bool {
-        false
-    }
-
-    fn is_watchpoint_trap(_type: i32, _code: i32) -> bool {
-        false
-    }
-
-    fn inst_trap_return(_ins: i64) -> bool {
-        false
-    }
-
-    fn inst_return(_ins: i64) -> bool {
-        false
-    }
-
-    fn inst_call(_ins: i64) -> bool {
-        false
     }
 }
 

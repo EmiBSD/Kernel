@@ -233,6 +233,9 @@ pub struct Mutexed<T> {
 }
 
 impl<T> Mutexed<T> {
+    /// Where the value is in the mutex, for a debugger's read by address (`hal::mem::peek`).
+    pub const VALUE_AT: usize = core::mem::offset_of!(Self, data);
+
     /// `MUTEX_INITIALIZER(ipl)` around `value`: a free mutex that raises to `ipl`.
     pub const fn new(ipl: i32, value: T) -> Self {
         Self {

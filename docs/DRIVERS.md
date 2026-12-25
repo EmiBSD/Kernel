@@ -388,19 +388,15 @@ named, nothing else of their modules:
   puts them there (`cargo xtask hal-check`'s D2 allows them in `sys/kernel/dev/` too);
 - of `hal::cpu::softintr`, `SoftHandle` and `establish_shared`: a driver's soft interrupt, as
   the C's `softintr_establish` (usb(4));
-- of `hal::cpu::trap`, `console_break` (the user's decision of 2026-12-17, N7.10b, F1): the
-  debugger entered when `ddb.console` allows it, ukbd(4)'s CTL-ALT-ESC (`ukbd_db_enter`'s
-  `db_enter()`), as `wskbd`'s default console `debugger` routine already calls it.;
 - of `hal::user`, `XsKcopyToken` (the user's F1, 2026-12-17, N7.10c): the copy of a SCSI
   transfer's data that the kernel has only as an address (raw-device I/O, a dump), the C's
   `memcpy` to and from `xs->data`; one per kernel, held by the midlayer
   (`kernel::dev::scsi::scsiconf`), which every adapter reaches through `ScsiXfer::data_read`
   and `ScsiXfer::data_write`, never the token itself;
-- four names, each one driver's C dependency (the user's F2, 2026-12-19, N7.14b): `hal::dev::fb`
-  (the frame buffer `hal` maps for the console, simplefb(4) and viogpu(4)), `hal::cpu::ncpus`
-  (vio(4)'s `ncpus > 1` before a queue per CPU, `if_vio.c:666`), `hal::cpu::trap::db_console`
-  (wskbd(4)'s debugger key) and `hal::cpu::trap::db_resize` (wsdisplay(4)'s ddb screen size),
-  safe `pub fn`s and a type, on `console_break`'s precedent.
+- two names, each one driver's C dependency (the user's F2, 2026-12-19, N7.14b): `hal::dev::fb`
+  (the frame buffer `hal` maps for the console, simplefb(4) and viogpu(4)) and `hal::cpu::ncpus`
+  (vio(4)'s `ncpus > 1` before a queue per CPU, `if_vio.c:666`). The debugger
+  is the kernel's since N9.11: a driver enters it with `kernel::ddb`'s functions, by name.
 
 The machine's own drivers implement `hal`'s hardware traits and name more of `hal::cpu`, each
 file by a closed table of `tools/xtask/src/drivers.rs`, `MACHINE_ALLOWED` (the user's F1,
@@ -408,7 +404,7 @@ file by a closed table of `tools/xtask/src/drivers.rs`, `MACHINE_ALLOWED` (the u
 
 | File | Also allowed |
 |---|---|
-| `arm64/agintc.rs`, `arm64/ampintc.rs` | `hal::cpu` (the CPU interface, the interrupt mask, the current CPU, `db_enter`) |
+| `arm64/agintc.rs`, `arm64/ampintc.rs` | `hal::cpu` (the CPU interface, the interrupt mask, the current CPU) |
 | `arm64/cpu.rs` | `hal::cpu` (identification, the AP start, the thread, the timer registers) |
 | `arm64/agtimer.rs` | `hal::cpu::clock`, `hal::cpu::cpu_number`, `hal::cpu::timer` |
 | `arm64/efi_machdep.rs` | `hal::cpu::efi` |

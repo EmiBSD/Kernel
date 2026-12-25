@@ -446,6 +446,20 @@ pub fn witness() -> KernelWitness {
     }
 }
 
+/// [`witness`] for a debugger, which may have stopped a holder of one: `None` when a witness of
+/// the lock is out on this CPU, or when it does not hold the lock.
+pub fn try_witness() -> Option<KernelWitness> {
+    let free = kernel_lock_held() && witnesses().load(Ordering::Relaxed) == 0;
+    free.then(witness)
+}
+
+/// [`reader`] for a debugger, which may have stopped the writer: `None` when the lock's exclusive
+/// witness is out on this CPU, or when it does not hold the lock.
+pub fn try_reader() -> Option<KernelReader> {
+    let free = kernel_lock_held() && witnesses().load(Ordering::Relaxed) >= 0;
+    free.then(reader)
+}
+
 /// A shared witness of the kernel lock, for a holder of it: `panic(9)` when the running CPU
 /// does not hold the lock or has its exclusive witness out.
 pub fn reader() -> KernelReader {

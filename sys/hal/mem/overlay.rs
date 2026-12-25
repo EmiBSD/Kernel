@@ -50,6 +50,7 @@
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
+use core::mem::offset_of;
 use core::slice;
 use core::sync::atomic::{AtomicU16, Ordering};
 
@@ -106,6 +107,16 @@ impl<P: 'static, E: 'static, X: 'static, const PBIT: u16, const EBIT: u16, const
 
     /// Where the bytes [`Body::inline`] lends start while a `P` is live: after it, aligned to 8.
     pub const INLINE_P: usize = round_up(size_of::<P>(), 8);
+
+    /// Where the flags word is, for a debugger's read by address (`hal::mem::peek`), as the two
+    /// that follow.
+    pub const FLAGS_AT: usize = offset_of!(Self, flags);
+
+    /// Where the owner's bytes are.
+    pub const X_AT: usize = offset_of!(Self, x);
+
+    /// Where the storage starts, whose offset 0 is the `P`'s and [`Body::OFF_E`] the `E`'s.
+    pub const STORAGE_AT: usize = offset_of!(Self, storage);
 
     /// The layout's checks, made when a `Body` is built (a compile-time error for a type
     /// that fails them).

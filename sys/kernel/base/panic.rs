@@ -76,8 +76,6 @@
 //! - `panic()` was one function in `bsd`, over a buffer of its own. What must hold when nothing
 //!   else does is `hal`'s; this is reached through `hal::prf`'s slot, with a message that only
 //!   `hal::panic` can make, so nothing prints a `panic:` line that did not claim `panicstr`.
-//! - The debugger is behind [`DdbOut`](crate::base::prf::DdbOut) until it is the kernel's; with
-//!   none a panic prints its line and reboots, as without option `DDB`.
 
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -85,8 +83,11 @@ use hal::panic::PanicMsg;
 use sysdefs::proc::reboot::{RB_AUTOBOOT, RB_DUMP, RB_NOSYNC};
 
 use crate::assert::kpanic;
-use crate::base::prf::{db_printf, ddb_out, printf};
+use crate::base::prf::printf;
 use crate::base::reboot::reboot;
+use crate::ddb::machine::db_enter;
+use crate::ddb::output::{db_printf, db_stack_dump};
+use crate::ddb::var::ddb;
 use crate::proc::ProcGlue;
 
 /// `db_panic`: enter ddb on panic.
@@ -117,14 +118,12 @@ fn before_reboot(msg: &PanicMsg<'_>) -> i32 {
     // do not trigger assertions, we know that we are inconsistent
     SPLASSERT_CTL.store(0, Ordering::Relaxed);
 
-    db_printf(format_args!("panic: {msg}\n"));
+    db_printf(ddb(), format_args!("panic: {msg}\n"));
 
-    if let Some(ddb) = ddb_out() {
-        if DB_PANIC.load(Ordering::Relaxed) {
-            ddb.enter();
-        } else {
-            ddb.stack_dump();
-        }
+    if DB_PANIC.load(Ordering::Relaxed) {
+        db_enter();
+    } else {
+        db_stack_dump(ddb());
     }
     bootopt
 }
@@ -147,11 +146,9 @@ pub(super) fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) -> bool {
     match ctl {
         1 => {}
         2 | 3 => {
-            if let Some(ddb) = ddb_out() {
-                ddb.stack_dump();
-                if ctl == 3 {
-                    ddb.enter();
-                }
+            db_stack_dump(ddb());
+            if ctl == 3 {
+                db_enter();
             }
         }
         _ => kpanic(format_args!("spl assertion failure in {func}")),
@@ -162,39 +159,49 @@ pub(super) fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) -> bool {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // What a panic does by db_panic up to reboot(9), whose end the smokes' panics show
     // (smoke-boot's trap boot, smoke-ddbmp, smoke-bootdie); splassert_fail by splassert_ctl.
 
     use super::*;
     use crate::base::log;
-    use crate::base::prf::tests::{ddb_took, fake_ddb};
+    use hal::cpu::trap::breakpoints;
+
+    use crate::ddb::var::tests::shown;
+    use crate::dev::cons::tests::recording_console;
     use crate::testutil;
 
-    /// `SPLASSERT_CTL` and `DB_PANIC` are the process's: one test at a time.
-    static CTL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The stack traces this thread has printed and its entries into the debugger.
+    fn traces_and_entries() -> (usize, usize) {
+        let traces = testutil::printf_count_here("Starting stack trace...\n");
+        assert_eq!(testutil::printf_count_here("End of stack trace.\n"), traces);
+        (traces, breakpoints())
+    }
+
+    /// `SPLASSERT_CTL`, `DB_PANIC` and `DB_CONSOLE` are the process's: one test at a time.
+    pub(crate) fn switches() -> std::sync::MutexGuard<'static, ()> {
+        static CTL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        CTL.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     #[test]
     fn a_panic_prints_its_line_and_db_panic_decides_the_rest() {
-        let _ctl = CTL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ctl = switches();
         let _b = log::tests::bufs();
-        fake_ddb();
-        // (db_panic, panicstr set already, what ddb is given: T a stack trace, E an entry; howto)
-        for (db_panic, nosync, ddb, howto) in [
-            (false, false, &b"panic: at 3\nT"[..], RB_AUTOBOOT | RB_DUMP),
-            (
-                false,
-                true,
-                b"panic: at 3\nT",
-                RB_AUTOBOOT | RB_DUMP | RB_NOSYNC,
-            ),
-            (true, false, b"panic: at 3\nE", RB_AUTOBOOT | RB_DUMP),
+        let _c = recording_console();
+        testutil::install();
+        // (db_panic, panicstr set already, (stack traces, entries into ddb), howto)
+        for (db_panic, nosync, does, howto) in [
+            (false, false, (1, 0), RB_AUTOBOOT | RB_DUMP),
+            (false, true, (1, 0), RB_AUTOBOOT | RB_DUMP | RB_NOSYNC),
+            (true, false, (0, 1), RB_AUTOBOOT | RB_DUMP),
         ] {
             DB_PANIC.store(db_panic, Ordering::Relaxed);
+            let (traces, entries) = traces_and_entries();
             let got = before_reboot(&PanicMsg::double(format_args!("at {}", 3), nosync));
-            assert_eq!((ddb_took(), got), (ddb.to_vec(), howto));
+            assert_eq!((shown(), got), (b"panic: at 3\n".to_vec(), howto));
+            assert_eq!(traces_and_entries(), (traces + does.0, entries + does.1));
             // No assertion is checked from then on.
             assert_eq!(SPLASSERT_CTL.swap(1, Ordering::Relaxed), 0);
         }
@@ -203,26 +210,29 @@ mod tests {
 
     #[test]
     fn splassert_ctl_decides_what_a_failure_does() {
-        let _ctl = CTL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ctl = switches();
         testutil::install();
-        fake_ddb();
         assert_eq!(SPLASSERT_CTL.load(Ordering::Relaxed), 1);
         assert!(!DB_PANIC.load(Ordering::Relaxed));
-        // (splassert_ctl, what ddb does: T a stack trace, E an entry)
-        for (ctl, ddb) in [(1, &b""[..]), (2, b"T"), (3, b"TE")] {
+        // (splassert_ctl, (stack traces, entries into ddb))
+        for (ctl, does) in [(1, (0, 0)), (2, (1, 0)), (3, (1, 1))] {
+            let (traces, entries) = traces_and_entries();
             SPLASSERT_CTL.store(ctl, Ordering::Relaxed);
             assert!(splassert_fail(7, ctl, "prf_test"));
             let line = std::format!("splassert: prf_test: want 7 have {ctl}\n");
             assert_eq!(testutil::printf_count(&line), 1);
-            assert_eq!(ddb_took(), ddb, "splassert_ctl {ctl}");
+            assert_eq!(
+                traces_and_entries(),
+                (traces + does.0, entries + does.1),
+                "splassert_ctl {ctl}"
+            );
         }
         // kern.splassert=0: nothing
         SPLASSERT_CTL.store(0, Ordering::Relaxed);
+        let before = traces_and_entries();
         assert!(!splassert_fail(7, 0, "prf_test"));
         let quiet = testutil::printf_count("splassert: prf_test: want 7 have 0\n");
-        assert_eq!((quiet, ddb_took()), (0, std::vec![]));
+        assert_eq!((quiet, traces_and_entries()), (0, before));
         SPLASSERT_CTL.store(4, Ordering::Relaxed);
         let died = std::panic::catch_unwind(|| splassert_fail(7, 4, "prf_test"));
         SPLASSERT_CTL.store(1, Ordering::Relaxed);

@@ -57,7 +57,6 @@
 //! `bsd`, and goes with it:
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
-//! - the `ddb` tree: N9.11;
 //! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
 //!
 //! `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
@@ -84,8 +83,8 @@ use kernel::assert::kpanic;
 use kernel::base::sysctl::{SysctlNode, SysctlReq};
 use kernel::base::vers::Vers;
 
-/// A `sysctlfn` of a subsystem still in `bsd` (`net_sysctl`, `cpu_sysctl`, `ddb_sysctl`), a
-/// node (`kernel::base::sysctl::SysctlNode`): it takes the calling thread, `curproc`.
+/// A `sysctlfn` of a subsystem still in `bsd` (`net_sysctl`, `cpu_sysctl`), a node
+/// (`kernel::base::sysctl::SysctlNode`): it takes the calling thread, `curproc`.
 struct ProcNode(Sysctlfn);
 
 impl SysctlNode for ProcNode {
@@ -107,12 +106,11 @@ static VERS: Vers = Vers {
     machine: <Machine as MachineInfo>::MACHINE,
 };
 
-/// The top-level trees of `bsd`'s subsystems, by id (`ddb_sysctl` with `DDB`); `CTL_VFS` is
-/// the kernel's (`kernel::fs::subr::VfsSysctl`, N5.4).
-static TOP_NODES: [(i32, &dyn SysctlNode); 3] = [
+/// The top-level trees of `bsd`'s subsystems, by id; `CTL_VFS` is the kernel's
+/// (`kernel::fs::subr::VfsSysctl`, N5.4), and so is `CTL_DDB` (N9.11).
+static TOP_NODES: [(i32, &dyn SysctlNode); 2] = [
     (CTL_NET, &ProcNode(crate::kern::uipc_domain::net_sysctl)),
     (CTL_MACHDEP, &ProcNode(crate::machine::cpu::cpu_sysctl)),
-    (CTL_DDB, &ProcNode(crate::ddb::db_usrreq::ddb_sysctl)),
 ];
 
 /// Registers `bsd`'s sysctl nodes with the kernel's dispatcher (`kernel::base::sysctl`) and

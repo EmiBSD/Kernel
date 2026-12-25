@@ -105,6 +105,8 @@
 //!   itself before it sets a feature or reads `RNDR` (`arch/arm64/ident.rs`). The kernel's
 //!   CPU driver reads the rest of the header's identification fields from its own copy
 //!   (`kernel::dev::arm64::armreg`). Values are the C's.
+//! - N9.11: `PSR_SS` and `DBG_MDSCR_KDE`, for the software step the debugger asks for
+//!   (`arch/arm64/trap.rs`, `single_step`).
 
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -217,6 +219,8 @@ pub const EXCP_BRK: u32 = 0x3c;
 
 /// `DBG_MDSCR_SS`: software step enable.
 pub const DBG_MDSCR_SS: u64 = 0x1;
+/// `DBG_MDSCR_KDE`: debug exceptions from the kernel's own exception level.
+pub const DBG_MDSCR_KDE: u64 = 0x1 << 13;
 
 /// `PSR_M_MASK`.
 pub const PSR_M_MASK: u64 = 0x0000_001f;
@@ -238,6 +242,8 @@ pub const PSR_C: u64 = 0x2000_0000;
 pub const PSR_M_EL1H: u64 = 0x0000_0005;
 /// `PSR_A`: SError masked.
 pub const PSR_A: u64 = 0x0000_0100;
+/// `PSR_SS`: the return runs one instruction and takes a software step exception.
+pub const PSR_SS: u64 = 0x0020_0000;
 /// `PSR_D`: debug exceptions masked.
 pub const PSR_D: u64 = 0x0000_0200;
 
