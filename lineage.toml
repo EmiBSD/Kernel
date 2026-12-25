@@ -11533,12 +11533,12 @@ kind = "renamed"
 lz = "sys/kern/kern_lock.rs::pc_mprod_enter"
 native = []
 kind = "dropped"
-reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock (tuagg, statclock) is its only one"
+reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
 [[module.fn]]
 lz = "sys/kern/kern_lock.rs::pc_mprod_leave"
 native = []
 kind = "dropped"
-reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock (tuagg, statclock) is its only one"
+reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
 
 [[module]]
 rust = "sys/bsd/kern/kern_malloc.rs"
