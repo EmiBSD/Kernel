@@ -43,6 +43,7 @@ use crate::machine::proc::MachineProc;
 use crate::machine::signal::MachineSignal;
 use crate::machine::tcb::Tcb;
 use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, Pmap, VmParam};
+use hal::boot::LoaderArgs;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
@@ -66,17 +67,20 @@ impl Cpu for Machine {
     type ClockFrame = include::cpu::Clockframe;
     const MAXCPUS: u32 = include::cpu::MAXCPUS;
 
-    unsafe fn early_init(boot: &BootInfo) -> Result<(), &'static str> {
-        // SAFETY: forwarded; `kernel_start` calls this once with the machine as `_start`
-        // left it.
-        unsafe { arm64::machdep::initarm(boot) }
+    fn early_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
+        arm64::machdep::initarm(args, boot)
     }
 
-    /// arm64's entry from efiboot: `hal`'s `_start` passes its `arm64_bootparams`
-    /// (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`).
-    unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
-        // SAFETY: forwarded; `kernel_start` calls this once with `_start`'s parameters.
-        unsafe { arm64::machdep::getbootinfo(arg) }
+    /// arm64's entry from efiboot (`machdep.rs`'s `getbootinfo`, the `/chosen` half of
+    /// `initarm`).
+    fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
+        arm64::machdep::getbootinfo(args)
+    }
+
+    fn panic_early() {
+        if core::ptr::eq(hal::cpu::curcpu(), &hal::cpu::BOOT_CORE) {
+            hal::cpu::set_current(&include::cpu::cpu_info_primary().core);
+        }
     }
 
     fn halt() -> ! {

@@ -196,8 +196,8 @@
 //!   is why its trampoline needs no `tlbi`): a global TLB entry matches every ASID, so one the
 //!   kernel cached would survive the switch to `pmap_tramp` and stay within reach of a
 //!   speculative load from EL0. The C has no direct map and builds every kernel leaf itself;
-//!   here the boot loader's direct map and kernel-half leaves are global (`locore0.S`'s and
-//!   `bootarg_direct_map`'s blocks), so the bootstrap sets `ATTR_nG` on every
+//!   here the boot loader's direct map and kernel-half leaves are global (`start.S`'s and
+//!   `direct_extend`'s blocks), so the bootstrap sets `ATTR_nG` on every
 //!   block and page its root reaches ([`pmap_kernel_nonglobal`], before the switch's
 //!   `tlbi vmalle1is`), the leaves the pmap makes carry it already (`pmap_pte_update`,
 //!   `kernel_leaf`), and `postinit` walks the kernel's tables again and panics on a global
@@ -658,8 +658,8 @@ fn walk_kernel_leaves(table: Paddr, level: usize, leaf: &mut impl FnMut(&'static
 
 /// `pmap_bootstrap`'s half of the C's rule that every mapping is non-global (`pmap_pte_update`'s
 /// `ATTR_nG`, see the redesign): `ATTR_nG` set on every block and page the kernel's root
-/// reaches, the boot loader's direct map and kernel-half leaves included (`locore0.S`'s and
-/// `bootarg_direct_map`'s blocks), before `switch_mmu_kernel_table`, whose
+/// reaches, the boot loader's direct map and kernel-half leaves included (`start.S`'s and
+/// `direct_extend`'s blocks), before `switch_mmu_kernel_table`, whose
 /// `tlbi vmalle1is` drops the global entries cached so far. Only the TLB tagging changes
 /// (nG is one of the bits a live entry may change without break-before-make), so the
 /// mappings the kernel runs on stay as they were. That holds only with the contiguous hint

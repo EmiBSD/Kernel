@@ -318,6 +318,8 @@ pub fn panicstr_claim(buf: *mut u8) {
 /// called twice (i.e. a recursive call) we avoid trying to sync the disk and just reboot (to
 /// avoid recursive panics).
 pub fn panic(args: fmt::Arguments<'_>) -> ! {
+    // Not in the C: before the machine's `getbootinfo` there is no `curcpu()` to panic on.
+    <crate::machine::Machine as crate::machine::Cpu>::panic_early();
     let mut bootopt = RB_AUTOBOOT | RB_DUMP;
     let panicbuf = PANICBUF.as_ptr().cast::<u8>();
     if PANICSTR

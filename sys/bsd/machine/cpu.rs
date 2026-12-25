@@ -50,6 +50,7 @@ use crate::machine::bootinfo::BootInfo;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::sched::SchedstatePercpu;
+use hal::boot::LoaderArgs;
 
 /// Outcome reported through [`Exit::exit`]: `hal`'s since N7.boot9 (`hal::cpu::qemu`, which
 /// the kernel's `boot(9)` names), under its `bsd` path for `bsd`'s readers (scaffolding until
@@ -78,25 +79,22 @@ pub trait Cpu {
     /// the console (`consinit`), so everything after it can `printf`. The error is a fixed
     /// message because there is nowhere to print it yet; the glue turns it into a failure exit.
     ///
-    /// # Safety
-    ///
-    /// Call exactly once, on the boot CPU, with the machine in the state the machine's
-    /// boot(8) entry code leaves at `kernel_start`, and `boot` describing the
-    /// image that was just loaded.
-    unsafe fn early_init(boot: &BootInfo) -> Result<(), &'static str>;
+    /// Once, on the boot CPU, after [`Cpu::getbootinfo`], whose answer `boot` is: only the boot
+    /// has a `LoaderArgs`.
+    fn early_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str>;
 
     /// `getbootinfo` (amd64's `machdep.c`): the boot facts from the machine's own boot
-    /// protocol, OpenBSD's boot(8)/efiboot hand-over, for the boot glue's second entry
-    /// (`sys/stand/bootarg.rs`). `arg` is what the machine's entry code passes on (amd64:
-    /// `locore0.S`'s `first_avail`, the first free physical address after its bootstrap
-    /// tables). A machine whose entry from boot(8) is not ported yet returns an error, as
-    /// does the host. The error is a fixed message: there is no console yet.
+    /// protocol, OpenBSD's boot(8)/efiboot hand-over, for the boot glue
+    /// (`sys/bsd/stand/bootarg.rs`), out of what `hal`'s entry took from the loader (`args`). The
+    /// host is not booted: an error. The error is a fixed message: there is no console yet.
     ///
-    /// # Safety
-    ///
-    /// Call exactly once, on the boot CPU, from the machine's own entry code, before
-    /// `early_init`.
-    unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str>;
+    /// Once, on the boot CPU, before [`Cpu::early_init`].
+    fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str>;
+
+    /// Not in the C: a `panic(9)` before [`Cpu::getbootinfo`] (`hal`'s landing: no device tree)
+    /// has no `curcpu()` yet, which the message buffer's and the debugger's locks ask for.
+    /// Installs the boot CPU's if none is; nothing where `curcpu()` always answers.
+    fn panic_early() {}
 
     /// Masks interrupts and parks the CPU forever.
     fn halt() -> !;

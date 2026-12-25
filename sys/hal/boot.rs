@@ -19,8 +19,8 @@
 /* <CODE> */
 //! The way from the boot loader's jump to the scheduler, as it can be watched: the zones a CPU
 //! goes through while no console exists, their marks, and the image that dies in one of them
-//! on purpose. Not an OpenBSD file: the C's `locore0.S` and `initarm` are silent until
-//! `consinit`.
+//! on purpose; and what the loader left, as the image gets it ([`LoaderArgs`]). Not an OpenBSD
+//! file: the C's `locore0.S` and `initarm` are silent until `consinit`.
 //!
 //! **Where a boot died** (feature `qemu`). Every zone has a one-character mark, which goes to
 //! the emulator's error output when a CPU reaches it, never to the console: the smokes' harness
@@ -42,6 +42,66 @@
 
 use core::fmt;
 
+use crate::arch::current::boot::BootRecord;
+use crate::vm::pmap::KernelImage;
+use sysdefs::base::types::{Paddr, Psize, Vaddr};
+
+/// What the boot loader left, lent to the image's [`KernelStartFn`]. Made once, by the boot
+/// CPU's landing, before any other Rust code runs; there is no public constructor and no copy,
+/// so who has one is the boot, before the kernel's `main`.
+#[repr(transparent)]
+pub struct LoaderArgs(&'static BootRecord);
+
+/// The image's first function, `kernel_start`, which `hal`'s `_start` calls by that name (decision
+/// 74). The image pins its own to this type: `const _: KernelStartFn = kernel_start;`.
+pub type KernelStartFn = extern "C" fn(LoaderArgs) -> !;
+
+/// [`LoaderArgs::read_phys`] refused a range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutOfReach;
+
+impl LoaderArgs {
+    /// The landing's one value.
+    #[cfg(target_os = "none")]
+    pub(crate) fn new(r: &'static BootRecord) -> Self {
+        Self(r)
+    }
+
+    /// The kernel image by section, as the link script places it and the loader loaded it.
+    pub fn image(&self) -> KernelImage {
+        self.0.image()
+    }
+
+    /// `esym`: the end of the symbols the loader put after the image.
+    pub fn symbols_end(&self) -> Vaddr {
+        self.0.symbols_end()
+    }
+
+    /// The block of memory the loader put the image in; what follows the symbols is free.
+    pub fn load_block(&self) -> (Paddr, Psize) {
+        self.0.load_block()
+    }
+
+    /// Where physical address 0 is in the direct map.
+    pub fn direct_base(&self) -> Vaddr {
+        self.0.direct_base()
+    }
+
+    /// Maps physical `[start, end)`, memory, in the direct map; `false` when it cannot reach all
+    /// of it. Panics once the pmap has the tables (`hal::vm::pmap::bootstrap`).
+    pub fn direct_map(&self, start: u64, end: u64) -> bool {
+        self.0.direct_map(start, end)
+    }
+
+    /// Copies what the loader or the firmware left at physical `pa` into `dst`. Refused, with
+    /// `dst` untouched: a range [`LoaderArgs::direct_map`] did not map, one that touches the
+    /// kernel's block or the device tree (which have their owners), and any once the pmap has the
+    /// tables.
+    pub fn read_phys(&self, pa: u64, dst: &mut [u8]) -> Result<(), OutOfReach> {
+        self.0.read_phys(pa, dst)
+    }
+}
+
 /// A step of the boot that Rust code reaches, by its mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -57,11 +117,6 @@ pub enum Zone {
     /// A secondary CPU let go by the boot CPU (`CPUF_GO`), before it reports that it runs.
     ApGo = b'e',
 }
-
-/// Where the machine's entry puts the direct map of physical memory, which the boot glue extends
-/// to the rest of RAM before the pmap takes it.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub const DIRECT_BASE: usize = crate::arch::current::start::DIRECT_BASE;
 
 /// The status the emulator ends with when a CPU takes an exception before its landing
 /// (`start.S`'s `early_trap`, feature `qemu`): not one of `hal::cpu::qemu::ExitStatus`'s, so

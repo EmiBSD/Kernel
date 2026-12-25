@@ -53,7 +53,8 @@
 //! (its `exec.c`). `_start` drops to EL1, turns the MMU off, finds where it runs
 //! (`get_virt_delta`), stores `esym`, builds the bootstrap page tables, turns the MMU on with
 //! them, jumps to the kernel's virtual addresses, sets up the boot stack (`initstack`), zeroes
-//! the BSS, builds the `arm64_bootparams` on the stack and calls `kernel_start`, the image's
+//! the BSS, builds the `arm64_bootparams` on the stack and calls the landing
+//! (`arch/arm64/boot.rs`), then, with the `LoaderArgs` it returned, `kernel_start`, the image's
 //! first function: the one name above `hal` in this crate's assembly beside `entry`'s
 //! (`cargo xtask hal-check`, H8), since nothing can be registered before `_start` runs.
 //!
@@ -78,7 +79,7 @@
 //!   C's 39-bit kernel has three), so `create_pagetables` adds a level-0 table for it, and maps
 //!   beside the kernel's 64 MB block a direct map at [`DIRECT_BASE`] by 1 GB blocks
 //!   (`build_l1_block_pagetable`, not in the C): the gigabytes of the kernel and of the device
-//!   tree; the boot glue adds those of the rest of RAM before `hal`'s pmap adopts the tables
+//!   tree; the boot adds those of the rest of RAM (`boot.rs`) before `hal`'s pmap adopts the tables
 //!   (docs/ARCHITECTURE.md, "The kernel's boot(8) entry (arm64)"). The kernel is linked at
 //!   `0xffffffff80000000` (not `KERNBASE`), so its block is found from that address; all 32
 //!   2 MB entries of the block are mapped (the C maps 31).
@@ -90,6 +91,8 @@
 //!   cache from the entry point to the end of the symbols, so the whole image must follow it.
 //! - `_start` masks the interrupts first (`msr daifset`): the firmware may leave them unmasked
 //!   after `ExitBootServices`, and the kernel expects them masked until it unmasks them itself.
+//! - `SPSel` is set before the boot stack is (not in the C, whose loader enters on `SP_EL1`):
+//!   the kernel's vectors are the "EL1h" ones.
 //! - No proc0 trapframe is carved off the boot stack: proc0's u-area is a static of the kernel's.
 //!   `initstack` is 64 KiB (`USPACE` in C). `kern_l1pt` is passed as the level-0 table's
 //!   physical address (the C converts it with the delta of the wrong sign; nothing reads it).
@@ -333,6 +336,7 @@ global_asm!(
     L1_BLOCK = const L1_BLOCK,
     L2_BLOCK = const L2_BLOCK,
     INITSTACK_SIZE = const INITSTACK_SIZE,
+    BOOT_LANDING = sym super::boot::boot_landing,
 );
 
 // SAFETY: the declarations name the two entries of `start.S` (this crate's `global_asm!`

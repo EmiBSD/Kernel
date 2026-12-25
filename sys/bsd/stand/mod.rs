@@ -37,20 +37,16 @@ use bsd::kern::init_main::{self, BOOTHOWTO};
 use bsd::kern::subr_prf::{Str, panic};
 use bsd::kprintf;
 use bsd::machine::{BootInfo, Cpu, Machine, MachineInfo};
-use hal::boot::{Zone, zone};
+use hal::boot::{LoaderArgs, Zone, zone};
 
 /// What the entry does with its [`BootInfo`]: `boothowto`, boot(8)'s DUID, the machine's
-/// earliest setup (the console), the boot banner, and `main`.
-///
-/// # Safety
-///
-/// Once, on the boot CPU, from the entry, with `boot` describing the image just loaded.
-unsafe fn start_kernel(boot: BootInfo) -> ! {
+/// earliest setup (the console), the boot banner, and `main`. Once, on the boot CPU, from the
+/// entry.
+fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
     if zone(Zone::KernelStart) {
         panic(format_args!("boot-die z3"));
     }
-    // SAFETY: forwarded from the entry.
-    if let Err(why) = unsafe { boot_init(&boot) } {
+    if let Err(why) = boot_init(args, boot) {
         // The machine's earliest setup failed, as `initarm`'s `panic(9)`s: maybe with no
         // console yet (`hal::boot::early_write`).
         panic(format_args!("{why}"));
@@ -69,7 +65,7 @@ unsafe fn start_kernel(boot: BootInfo) -> ! {
     if !boot.cmdline.is_empty() {
         kprintf!("bootargs: {}\n", Str(boot.cmdline.to_bytes()));
     }
-    if let Some(mp) = boot.mp {
+    if let Some(mp) = &boot.mp {
         kprintf!(
             "bsd: {} processors, boot processor hwid {:#x}\n",
             mp.ncpus,
@@ -86,11 +82,7 @@ unsafe fn start_kernel(boot: BootInfo) -> ! {
 }
 
 /// Sets `boothowto` and the boot DUID and brings up the machine's console.
-///
-/// # Safety
-///
-/// As for [`start_kernel`].
-unsafe fn boot_init(boot: &BootInfo) -> Result<(), &'static str> {
+fn boot_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     BOOTHOWTO.store(boot.boothowto(), core::sync::atomic::Ordering::Relaxed);
     // boot(8)'s BOOTARG_BOOTDUID (efiboot's `openbsd,bootduid`): `setroot` finds the boot
     // disk by this label DUID.
@@ -101,7 +93,6 @@ unsafe fn boot_init(boot: &BootInfo) -> Result<(), &'static str> {
     // into this kernel file (`xtask efiboot-image --selftest`).
     #[cfg(feature = "qemu")]
     bsd::kern::selftest::preset_apply();
-    // SAFETY: forwarded from the entry; `boot` describes the image just loaded.
-    unsafe { Machine::early_init(boot) }
+    Machine::early_init(args, boot)
 }
 /* </CODE> */

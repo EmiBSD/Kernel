@@ -896,3 +896,8 @@ metadata:
 - Many mutants from one build: throwaway switches (`mu(n)` reads an environment variable) put in and taken out by a script that saves the clean sources; type-check the mutated tree before building it, and run it once with no mutant. Delete the old copied binary first: after a failed link the script ran the earlier one and its results looked real. (N9.0.3)
 - Killing rustc in the middle of an incremental build can leave object files that do not link (undefined `_anon...llvm`): `just cargo clean -p kernel` in your own target. (N9.0.3)
 - Never edit a shell script that is running (zsh reads it as it goes): write another. In zsh `echo == x` fails (`= not found`): quote it. (N9.0.3)
+- The commit hook runs before the whole Bash command: a fix of the tree in the same call as `git commit` comes too late; make it in an earlier call.
+- An `inherited` file cannot change even in a comment without a new `status`: leave its stale words and fix them when the file moves.
+- `git -C <the main checkout>` is refused to a worktree agent, reading included: use the worktree's own `git log <branch>`, whose refs are shared.
+- A smoke recipe with no `--expect` fails at once: `cargo xtask smoke` wants at least one line to look for.
+- `hal-check` D2: `sys/kernel/dev/` names of `hal` only dev, sync, mem, ds, cpu, user, sysbytes, prf, assert, random, bridges and cons; a boot helper of `hal` for a driver goes through one of them.

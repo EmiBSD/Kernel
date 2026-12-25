@@ -42,25 +42,24 @@
 //! Upstream: sys/dev/ofw/fdt.h @ 3ce1f3f79392
 //! LZ: sys/dev/ofw/fdt.rs@e8249449d905
 //!
-//! The machine's boot names the blob as the C does (`arm64/machdep.c`'s `initarm`): first
-//! [`probe`], with only the header mapped, for the size to map (`fdt_get_size`); then, on
-//! boot(8)'s path only, [`with_boot_mut`], once, with the whole blob mapped, for the C's
-//! `explicit_bzero` of the softraid boot key and UUID in `/chosen`; then [`adopt`], for the
-//! bytes the parser reads for the rest of the run (`fdt_init`). The first address given is the
-//! device tree for the kernel's whole run: another address later is `panic(9)`, and so is a
-//! first one after [`seal`] (the first step of `bsd`'s `hal_bridges_register`, before which no
-//! code of the `forbid` crates picks an address). `adopt` makes the shared slice once and hands
-//! out the same one ever after; once it has run, or once the seal is set, a mutable view is
-//! `panic(9)`, and while the mutable view lives `probe` and `adopt` are.
+//! The boot CPU's landing names the blob (`arch/arm64/boot.rs`, the first Rust code to run),
+//! in the C's order (`arm64/machdep.c`'s `initarm`): `probe`, with only the header mapped, for
+//! the size to map (`fdt_get_size`), then the rest is mapped. The boot above `hal` then calls
+//! [`with_boot_mut`], once, for the C's `explicit_bzero` of the softraid boot key and UUID in
+//! `/chosen`, and [`adopt`], for the bytes the parser reads for the rest of the run
+//! (`fdt_init`). No code outside `hal` can name a tree (`probe` is `hal`'s own), and a second
+//! address is `panic(9)`. `adopt` makes the shared slice once and hands out the same one ever
+//! after; once it has run a mutable view is `panic(9)`, and while the mutable view lives
+//! `probe` and `adopt` are.
 //!
 //! What is checked before a byte is viewed: the address is not null, the range does not wrap
-//! and spans at most `isize::MAX` bytes, the header's magic is FDT's. What the machine's boot
-//! vouches for is the registration contract of `sys/hal/mem/trust.rs` (the device tree): the
-//! header mapped at `probe`, the whole blob (writable) at `with_boot_mut` and at `adopt`, for
-//! the kernel's run, never written after `adopt`, its frames given to no allocator (arm64's
-//! `initarm` refuses a blob in usable memory).
+//! and spans at most `isize::MAX` bytes, the header's magic is FDT's. The landing maps the
+//! header before `probe` and the whole blob, writable, before any other code runs, for the
+//! kernel's run. What the loader vouches for is the boundary of `sys/hal/mem/trust.rs` (the
+//! device tree): the address it passes is a tree's, in memory of its own; that the frames go
+//! to no allocator is arm64's `initarm`'s check (it refuses a blob in usable memory).
 //!
-//! amd64 has no device tree: its boot never calls `probe`, `adopt` answers `None`.
+//! amd64 has no device tree: its landing never calls `probe`, `adopt` answers `None`.
 //!
 //! ## Redesign
 //! - LZ's `Fdt` was five raw pointers into the blob in a `StaticCell`, read by
@@ -71,12 +70,16 @@
 //!   `with_bytes_mut` (the boot's one mutable view, before `adopt`), one `unsafe` each, and the
 //!   kernel parses it in safe code with every read bounded, so a malformed tree reads as no
 //!   tree instead of reading past it.
+//! - N9.10: `probe` was `pub`, called by `bsd`'s boot, and a `seal` closed the naming once the
+//!   bridges were registered. The landing names the tree before any code above `hal` runs, so
+//!   the order of the calls says what the seal enforced: `probe` is `hal`'s own and the seal is
+//!   gone.
 //! - The C (and LZ) never relocate nor check the blob; the size read of `probe` checks the
 //!   magic only, as the C's first look at the header before the blob is mapped
 //!   (`arm64/machdep.c`).
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 use crate::assert::hal_panic;
 use crate::sync::once::OnceStatic;
@@ -96,14 +99,12 @@ const DONE: u8 = 2;
 const ADOPTED: u8 = 3;
 
 /// The device tree the boot named: its address (null until the first [`probe`]), where its
-/// views stand, the seal, and the blob's bytes, made once by the first [`adopt`].
+/// views stand, and the blob's bytes, made once by the first [`adopt`].
 struct Blob {
     /// The address the first `probe` recorded, null before.
     va: AtomicPtr<u8>,
     /// `FREE`, `LENT`, `DONE` or `ADOPTED`.
     state: AtomicU8,
-    /// Set by [`seal`]: no first address after it.
-    sealed: AtomicBool,
     /// The whole blob, once adopted.
     whole: OnceStatic<&'static [u8]>,
 }
@@ -114,12 +115,12 @@ impl Blob {
         Self {
             va: AtomicPtr::new(ptr::null_mut()),
             state: AtomicU8::new(FREE),
-            sealed: AtomicBool::new(false),
             whole: OnceStatic::new(),
         }
     }
 
     /// [`probe`] over this record.
+    #[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
     fn probe(&self, p: *const u8) -> usize {
         if p.is_null() {
             // The C's `fdt_get_size(NULL)`: no tree, nothing recorded.
@@ -132,10 +133,9 @@ impl Blob {
         }
         let prev = self.va.load(Ordering::Acquire).cast_const();
         if prev != p {
-            let sealed = self.sealed.load(Ordering::Acquire);
-            if sealed || !prev.is_null() {
+            if !prev.is_null() {
                 hal_panic(format_args!(
-                    "fdtblob: device tree at {p:p} refused (recorded {prev:p}, sealed {sealed})"
+                    "fdtblob: device tree at {p:p} refused (recorded {prev:p})"
                 ));
             }
             if let Err(now) = self.va.compare_exchange(
@@ -158,9 +158,6 @@ impl Blob {
         let p = self.va.load(Ordering::Acquire);
         if p.is_null() {
             return None;
-        }
-        if self.sealed.load(Ordering::Acquire) {
-            hal_panic(format_args!("fdtblob: a mutable view after the seal"));
         }
         if let Err(s) = self
             .state
@@ -238,16 +235,16 @@ fn check(p: *const u8, len: usize) {
 /// The `len` bytes at `p`, shared, under the registration contract (the module's docs).
 fn bytes(p: *const u8, len: usize) -> &'static [u8] {
     check(p, len);
-    // SAFETY: `p` is the pointer the boot recorded through `probe` (the first one, before the
-    // seal: no `forbid` crate's code can have named another, and a second one panics there),
-    // with the provenance the boot gave it, and `len` is the header's length or the blob's own
-    // `fh_size`. The registration contract (`sys/hal/mem/trust.rs`, the device tree), which
-    // the machine's boot upholds: those bytes are mapped at that address for the kernel's
-    // whole run (the header from `probe`, all `fh_size` bytes from `adopt`: the direct map,
-    // never unmapped, or `stand`'s `FDT_COPY` static in the kernel image), and are part of no
-    // allocation the kernel hands out (their frames are outside every usable region, which
-    // arm64's `initarm` checks; `FDT_COPY`'s one `&mut`, `stand`'s `get_mut` in `_start`, ended
-    // before the boot named the tree). The only write after the boot named them is the one
+    // SAFETY: `p` is the pointer the boot CPU's landing recorded through `probe` (`hal`'s own:
+    // no code outside this crate can name one, and a second one panics there), made from the
+    // address the loader passed, with the direct map's provenance; `len` is the header's
+    // length or the blob's own `fh_size`. The landing (`arch/arm64/boot.rs`) maps the header
+    // before `probe`, and all `fh_size` bytes before it returns, that is before `adopt` or
+    // `with_boot_mut` can be called, in the direct map, which is never unmapped; it refuses a
+    // tree in the kernel's own block, where the image and the boot stack are. The bytes are
+    // part of no allocation the kernel hands out: their frames are outside every usable
+    // region, which arm64's `initarm` checks before the page system gets any (the boundary of
+    // `sys/hal/mem/trust.rs`, the device tree). The only write after the landing named them is the one
     // mutable view of `with_bytes_mut`, and `Blob`'s state keeps the two apart: no shared view
     // lives while the mutable one does (`probe` and `adopt` panic while the state is `LENT`,
     // and `adopt`'s refusal leaves it `LENT`; the header reads of `probe` and `with_boot_mut`
@@ -269,44 +266,35 @@ fn with_bytes_mut<R>(p: *mut u8, len: usize, f: impl FnOnce(&mut [u8]) -> R) -> 
     // other reference to the bytes is alive: `adopt` has not run (it moves the state to
     // `ADOPTED`, from which the compare-exchange fails), so no `'static` shared view exists;
     // `probe`'s header view was dropped before; while the state is `LENT`, `probe` and `adopt`
-    // panic before making one. The machine's boot upholds the rest (`sys/hal/mem/trust.rs`):
-    // the call is boot(8)'s, on the boot CPU, before any other CPU or the `forbid` crates run
-    // (a call after the seal panics), and the whole blob is mapped read-write there (the
-    // direct map over efiboot's `EfiLoaderData` copy). Checked here: `p` not null, the range
+    // panic before making one. The whole blob is mapped read-write since the landing (the direct
+    // map over efiboot's `EfiLoaderData` copy), and no Rust object is there (as in `bytes`). Checked here: `p` not null, the range
     // not wrapping and at most `isize::MAX` bytes; `u8` has no alignment and no invalid value.
     f(unsafe { core::slice::from_raw_parts_mut(p, len) })
 }
 
-/// The device tree at `p`, as the machine's boot names it with only its header mapped: its
+/// The device tree at `p`, as the boot CPU's landing names it with only its header mapped: its
 /// size (the header's `fh_size`) when the magic is FDT's, 0 otherwise or when `p` is null.
-/// The first pointer recorded is the kernel's tree: another one later, or a first one after
-/// [`seal`], is `panic(9)`. The pointer keeps the provenance the boot made it with, which
-/// must allow writes (never one made from a `&[u8]`): [`with_boot_mut`] writes through it.
-pub fn probe(p: *const u8) -> usize {
+/// The first pointer recorded is the kernel's tree: another one later is `panic(9)`. The pointer
+/// keeps the provenance the landing made it with, which must allow writes (never one made from
+/// a `&[u8]`): [`with_boot_mut`] writes through it.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub(crate) fn probe(p: *const u8) -> usize {
     BLOB.probe(p)
 }
 
-/// `f` over the whole device tree [`probe`] recorded, mutably: the boot's one view, for
-/// boot(8)'s wipe of the softraid boot key and UUID (`arm64/machdep.c`), with the whole blob
-/// mapped and before [`adopt`]. `None` (and `f` not called) when no tree was named or its
-/// magic is not FDT's. A second call, a call after `adopt` or after [`seal`], and a `probe` or
-/// `adopt` from inside `f`, are `panic(9)`.
+/// `f` over the whole device tree the loader passed, mutably: the boot's one view, for boot(8)'s
+/// wipe of the softraid boot key and UUID (`arm64/machdep.c`), before [`adopt`]. `None` (and `f` not called) when no tree was named or its
+/// magic is not FDT's. A second call, a call after `adopt`, and an `adopt` from
+/// inside `f`, are `panic(9)`.
 pub fn with_boot_mut<R>(f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
     BLOB.with_boot_mut(f)
 }
 
-/// The whole device tree [`probe`] recorded, once the machine's boot has mapped it all; the
-/// same slice ever after. `None` when no tree was named or its magic is not FDT's.
+/// The whole device tree the loader passed; the same slice ever after. `None` when no tree was named or its magic is not FDT's.
 pub fn adopt() -> Option<&'static [u8]> {
     BLOB.adopt()
 }
 
-/// Ends the boot's naming of the tree: a first address given to [`probe`] afterwards, and a
-/// [`with_boot_mut`], are `panic(9)`. Called first by `bsd`'s `hal_bridges_register`, before
-/// any code of the `forbid` crates may pick an address; sealing can only refuse.
-pub fn seal() {
-    BLOB.sealed.store(true, Ordering::Release);
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -334,8 +322,7 @@ mod tests {
         assert!(b.adopt().is_none(), "nothing named yet");
         let p = leaked(FDT_MAGIC, 96);
         assert_eq!(b.probe(p), 96);
-        b.sealed.store(true, Ordering::Release);
-        assert_eq!(b.probe(p), 96, "the recorded pointer, also after the seal");
+        assert_eq!(b.probe(p), 96, "the recorded pointer again");
         let whole = b.adopt().unwrap();
         assert_eq!(whole.len(), 96);
         assert!(core::ptr::eq(whole.as_ptr(), p));
@@ -401,15 +388,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "after the seal")]
-    fn a_mutable_view_after_the_seal_is_refused() {
-        let b = Blob::new();
-        let _ = b.probe(leaked(FDT_MAGIC, 48));
-        b.sealed.store(true, Ordering::Release);
-        let _ = b.with_boot_mut(|_| ());
-    }
-
-    #[test]
     #[should_panic(expected = "inside the boot's mutable view")]
     fn a_probe_inside_the_mutable_view_is_refused() {
         let b = Blob::new();
@@ -458,9 +436,10 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "refused")]
-    fn a_first_address_after_the_seal_is_refused() {
+    fn a_second_address_is_refused_after_adopt_too() {
         let b = Blob::new();
-        b.sealed.store(true, Ordering::Release);
+        let _ = b.probe(leaked(FDT_MAGIC, 48));
+        let _ = b.adopt();
         let _ = b.probe(leaked(FDT_MAGIC, 48));
     }
 

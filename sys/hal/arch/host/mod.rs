@@ -39,6 +39,8 @@
 /// (the host double's machine identifies as arm64), and its own tests.
 #[path = "../arm64/include/armreg.rs"]
 pub mod armreg;
+/// What the boot loader left (`hal::boot`): nothing.
+pub(crate) mod boot;
 pub mod copy;
 pub(crate) mod cpu;
 /// The UEFI runtime call's double: a per-thread fake firmware (`hal::cpu::efi`).

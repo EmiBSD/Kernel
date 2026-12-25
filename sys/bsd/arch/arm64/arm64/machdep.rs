@@ -82,9 +82,9 @@
 //!   reserved physical pages, until M3.
 //! - `cpu_startup` prints the memory sizes, makes the exec and physio maps and sets up the
 //!   buffer cache (`bufinit`); `cpu_init_extents` and `cpu_init_idt` are not there yet.
-//! - `initarm` sets `VBAR_EL1` itself (the C's `locore.S` does, before `initarm`) and sets
-//!   `tpidr_el1` first thing instead of after the pmap bootstrap, so `curcpu()` and the
-//!   exception vectors work for everything that follows; `x18` is not loaded, as it is a
+//! - `getbootinfo` sets `tpidr_el1` first thing, where the C sets it after the pmap bootstrap,
+//!   so `curcpu()` works for everything that follows (the exception vectors are set by `hal`'s
+//!   landing, as the C's `locore.S` sets them before `initarm`); `x18` is not loaded, as it is a
 //!   general register here (`arm64/exception.rs`, deviations).
 //! - `consinit` runs `pluart_init_cons` only: the other `*_init_cons` are drivers for hardware
 //!   QEMU does not have (`deferred-driver`). The console's receive interrupt is
@@ -101,11 +101,11 @@
 //!   efiboot's `/chosen` and the memory (`collect_kernel_args`, `process_kernel_args`,
 //!   `memreg_add`, `memreg_remove`, the EFI memory map walk, `/reserved-memory`, the 64 MB
 //!   block), into the `BootInfo` the rest of `initarm` takes from either entry. The device
-//!   tree and the EFI memory map are read in place through `start.S`'s direct map (efiboot
-//!   leaves them in loader data, which is never given to uvm) instead of being mapped at the
-//!   first free KVA and copied to stolen pages; the direct map gains the gigabytes of RAM
-//!   there (`bootarg_direct_map`, not in the C; memory it cannot reach, past 512 GB, is
-//!   listed as reserved). `openbsd,dma-constraint` is read but `dma_constraint` is a
+//!   tree is read in place through `start.S`'s direct map (efiboot leaves it in loader data,
+//!   which is never given to uvm) instead of being mapped at the first free KVA and copied to
+//!   stolen pages; the EFI memory map is copied from there. The direct map gains the gigabytes
+//!   of RAM there (`LoaderArgs::direct_map`, not in the C; memory it cannot reach, past 512 GB,
+//!   is listed as reserved). `openbsd,dma-constraint` is read but `dma_constraint` is a
 //!   constant (every address): a narrower one is reported by `initarm`.
 //! - `cpu_info[]` holds `CiPtr`s; `cpu_idle_cycle_fcn` is a `StaticCell` written at attach
 //!   time.
@@ -170,11 +170,18 @@
 //!   (`kernel::dev::ofw::fdt`): a node is `Option<FdtNode>`, `fdt_get_reg` answers the
 //!   `FdtReg`, and `fdt_find_cons` returns the kernel's node (`None` for the C's NULL).
 //!   `bsd`'s adapter (`dev/ofw/fdt.rs`, a node as a pointer into the blob, made and taken
-//!   apart by address arithmetic) is gone; its boot trio is `fdt_init_at` here (`hal`'s
-//!   `fdtblob::probe`, then `adopt`, then the kernel's `fdt_init`) and `fdtblob::probe` for
-//!   `fdt_get_size`.
+//!   apart by address arithmetic) is gone; its boot trio (`fdt_init`, `fdt_get_size`, the
+//!   probe) is `hal`'s landing and `fdt_init(fdtblob::adopt())` here since N9.10.
+//! - N9.10: what the loader left arrives as `hal`'s `LoaderArgs`, which only the boot has.
+//!   `getbootinfo` and `initarm` were `unsafe fn`s over the address of `struct
+//!   arm64_bootparams` (`include/bootconfig.rs`, gone) and over the script's labels (seven of
+//!   them and `esym`, `extern` statics here); both are safe, and the parameters, the labels, the
+//!   mapping and naming of the device tree, the vectors and `SPSel` are `hal`'s
+//!   (`sys/hal/arch/arm64/boot.rs`, `start.S`). The EFI memory map was a slice over the
+//!   loader's memory, copied by `initarm`; it is copied here, once, by `LoaderArgs::read_phys`,
+//!   and its descriptors are read one at a time, so a map too long for `MMAP` still gives its
+//!   memory. The tree is parsed once (`initarm` did it again).
 
-use core::arch::asm;
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -183,7 +190,6 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::autoconf::BOOTMAC;
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
-use crate::arch::arm64::include::bootconfig::Arm64Bootparams;
 use crate::arch::arm64::include::cpu::{
     CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
     CPU_ID_AA64MMFR1, CPU_ID_AA64MMFR2, CPU_ID_AA64PFR0, CPU_ID_AA64PFR1, CPU_ID_AA64SMFR0,
@@ -191,11 +197,7 @@ use crate::arch::arm64::include::cpu::{
     disable_irq_daif, enable_irq_daif,
 };
 use crate::arch::arm64::include::frame::Trapframe;
-use crate::arch::arm64::include::param::{PAGE_MASK, PAGE_SIZE};
-use crate::arch::arm64::include::pte::{
-    ATTR_AF, ATTR_PXN, ATTR_UXN, L1_BLOCK, L1_SHIFT, L2_SIZE, Ln_ENTRIES, PTE_ATTR_WB, SH_INNER,
-    attr_idx, attr_sh,
-};
+use crate::arch::arm64::include::param::PAGE_SIZE;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
 use crate::dev::cfdrivers::pluart_init_cons;
@@ -219,17 +221,18 @@ use crate::sys::sysctl::SysctlBoundedArgs;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Paddr, Psize, Vaddr};
 use crate::unported;
-use hal::boot::DIRECT_BASE;
+use hal::boot::LoaderArgs;
 use hal::mem::explicit_bzero;
 use hal::mem::fdtblob;
+use hal::user::pod_from_bytes;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
-use hal::vm::pmap::{BootstrapParams, KernelImage};
+use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{
-    FdtHead, FdtNode, FdtReg, OF_finddevice, OF_getprop, OF_getproplen, fdt_child_node,
-    fdt_find_node, fdt_get_reg, fdt_is_compatible, fdt_next_node, fdt_node_property,
+    FdtNode, FdtReg, OF_finddevice, OF_getprop, OF_getproplen, fdt_child_node, fdt_find_node,
+    fdt_get_reg, fdt_init, fdt_is_compatible, fdt_next_node, fdt_node_property,
     fdt_node_property_int, fdt_take_property,
 };
 use kernel::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
@@ -244,10 +247,6 @@ use sysdefs::dev::efi::{
     EfiRuntimeServicesCode, EfiRuntimeServicesData, EfiUnusableMemory,
 };
 use sysdefs::dev::softraidvar::{SR_CRYPTO_MAXKEYBYTES, SR_UUID_MAX};
-
-// Descriptor bits (Armv8-A VMSA, 4 KiB granule).
-/// Any descriptor: valid.
-const DESC_VALID: u64 = 1 << 0;
 
 /// `dma_constraint`: every address, until the device tree narrows it
 /// (`openbsd,dma-constraint`, M4).
@@ -320,8 +319,10 @@ pub use kernel::base::sysctl::LID_ACTION;
 pub static LED_BLINK: AtomicI32 = AtomicI32::new(1);
 /// Room for the relocated UEFI memory map (QEMU's has about 60 descriptors of 48 bytes).
 const MMAP_MAX: usize = 16 * 1024;
-/// `mmap`: the UEFI memory map, relocated by `initarm` (see the module's deviations).
+/// `mmap`: the UEFI memory map, relocated by `getbootinfo` (see the module's deviations).
 static MMAP: StaticCell<[u8; MMAP_MAX]> = StaticCell::new([0; MMAP_MAX]);
+/// The bytes of a UEFI memory map too long for `mmap`, which `initarm` reports; 0 for none.
+static MMAP_UNRELOCATED: AtomicU32 = AtomicU32::new(0);
 /// `mmap_size`: bytes of `mmap` in use; 0 without UEFI.
 pub static MMAP_SIZE: AtomicU32 = AtomicU32::new(0);
 /// `mmap_desc_size`: the distance between two descriptors of `mmap`.
@@ -332,29 +333,22 @@ pub static MMAP_DESC_VER: AtomicU32 = AtomicU32::new(0);
 /// `mmap`, `mmap_size` bytes long: the relocated UEFI memory map (empty without UEFI).
 pub fn efi_mmap() -> &'static [u8] {
     let size = (MMAP_SIZE.load(Ordering::Acquire) as usize).min(MMAP_MAX);
-    // SAFETY: `initarm` writes the buffer once, on the boot CPU, before publishing
+    // SAFETY: `getbootinfo` writes the buffer once, on the boot CPU, before publishing
     // `MMAP_SIZE`; it is only read afterwards.
     unsafe { &MMAP.get()[..size] }
 }
 
-/// bootloader left it. Here: the message buffer, the console, the
-/// pmap bootstrap, the physical memory and the `boot -d` hook.
+/// `initarm`, the half after `getbootinfo`: machine-dependent bootstrap, with memory as the
+/// bootloader left it. Here: the message buffer, the console, the pmap bootstrap, the physical
+/// memory and the `boot -d` hook.
 ///
-/// # Safety
-///
-/// Call once, on the boot CPU, before anything else runs, with `boot` describing the loaded
-/// image.
-pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
+/// Once, on the boot CPU, before anything else runs: only the boot has a [`LoaderArgs`].
+pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     // The kernel debugger's entry (`db_ktrap`), for `hal`'s trap code (the per-CPU hooks a
     // trap calls are the kernel's `cpu(4)`'s and `hal`'s since N7.2c c2; `fault()` is
     // `printf`'s, `fault` below).
     let _ =
         hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
-
-    // The device tree efiboot hands over through `start.S` (the C's `config`).
-    if fdt_init_at(boot.dtb.map_or(ptr::null(), |p| p.as_ptr())) == 0 {
-        return Err("initarm: corrupt FDT");
-    }
 
     init_static_msgbuf();
 
@@ -364,33 +358,14 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
     // The lines this part of `initarm` has to say wait for the console, which the C attaches
     // after `pmap_bootstrap` (see the module's deviations): the EFI memory map's length when
     // it is not relocated, and the usable regions skipped for being smaller than a page.
-    let mut unrelocated: Option<usize> = None;
     let mut too_small = 0usize;
     // The memory map efiboot puts in /chosen (see the module's deviations); the system table's
     // address, a local of `initarm` in C, is read again from `/chosen` by `mainbus` and
     // `efi_attach`.
-    // Relocate the EFI memory map too.
-    if let Some(m) = boot.efi_memmap {
-        let len = m.map.len();
-        if len <= MMAP_MAX {
-            // SAFETY: once, on the boot CPU, before anything reads `MMAP` (`efi_mmap`
-            // reads at most `MMAP_SIZE` bytes, published below).
-            unsafe { MMAP.get_mut()[..len].copy_from_slice(m.map) };
-            MMAP_DESC_SIZE.store(m.desc_size, Ordering::Relaxed);
-            MMAP_DESC_VER.store(m.desc_ver, Ordering::Relaxed);
-            MMAP_SIZE.store(len as u32, Ordering::Release);
-            // efi(4)'s `mmap`, `mmap_size` and `mmap_desc_size`: `hal`'s boot record, which the
-            // runtime services' install reads (N7.2b2a).
-            let _ = hal::cpu::efi::set_boot_memory_map(efi_mmap(), m.desc_size);
-        } else {
-            unrelocated = Some(len);
-            // No map for efi(4): the boot record closes empty.
-            let _ = hal::cpu::efi::set_boot_memory_map(&[], 0);
-        }
-    } else {
-        // No UEFI memory map (a non-UEFI boot): the boot record closes empty.
-        let _ = hal::cpu::efi::set_boot_memory_map(&[], 0);
-    }
+    // efi(4)'s `mmap`, `mmap_size` and `mmap_desc_size`, which `getbootinfo` relocated: `hal`'s
+    // boot record, which the runtime services' install reads (N7.2b2a). It closes empty without
+    // a map.
+    let _ = hal::cpu::efi::set_boot_memory_map(efi_mmap(), MMAP_DESC_SIZE.load(Ordering::Relaxed));
 
     // The direct map is the bootloader's (see `hal::vm::pmap`'s arm64 backend).
     let regions = boot.memmap.regions();
@@ -409,40 +384,24 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
         ),
         nx: false,
         first_avail: Paddr::new(0),
-        image: Some(KernelImage {
-            start: Vaddr::new(ptr::addr_of!(__text_start) as usize),
-            text_end: Vaddr::new(ptr::addr_of!(_etext) as usize),
-            rodata_start: Vaddr::new(ptr::addr_of!(__rodata_start) as usize),
-            rodata_end: Vaddr::new(ptr::addr_of!(_erodata) as usize),
-            data_start: Vaddr::new(ptr::addr_of!(__data_start) as usize),
-            end: Vaddr::new(ptr::addr_of!(_end) as usize),
-            phys_off: boot
-                .kernel_phys
-                .as_usize()
-                .wrapping_sub(boot.kernel_virt.as_usize()),
-        }),
+        image: Some(args.image()),
     };
 
     let usable = || regions.iter().filter(|r| r.kind == MemKind::Usable);
 
     // The device tree is read in place for the kernel's whole run (`hal::mem::fdtblob`, where
-    // the C copies it into stolen memory): none of its frames may be memory uvm is given.
-    // boot(8)'s tree is in the direct map; one in the kernel image (Limine's, which `stand`
-    // rewrote for the frame buffer until 2026-11-26) is still checked below.
-    if let Some(dtb) = boot.dtb {
-        let va = dtb.as_ptr() as usize;
-        let len = fdtblob::probe(dtb.as_ptr());
-        let (kvirt, kphys) = (boot.kernel_virt.as_usize(), boot.kernel_phys.as_usize());
-        let image_end = ptr::addr_of!(_end) as usize;
-        let ends_by = |end: usize| va.checked_add(len).is_some_and(|e| e <= end);
-        let pa = if (kvirt..image_end).contains(&va) && ends_by(image_end) {
-            (va - kvirt).wrapping_add(kphys)
-        } else if va >= boot.hhdm_offset && ends_by(params.direct_end.as_usize()) {
-            va - boot.hhdm_offset
-        } else {
-            return Err("initarm: the device tree is outside the direct map and the image");
+    // the C copies it into stolen memory), through the direct map: none of its frames may be
+    // memory uvm is given.
+    if let Some(tree) = fdtblob::adopt() {
+        let Some(pa) = tree
+            .as_ptr()
+            .addr()
+            .checked_sub(boot.hhdm_offset)
+            .filter(|_| tree.as_ptr_range().end.addr() <= params.direct_end.as_usize())
+        else {
+            return Err("initarm: the device tree is outside the direct map");
         };
-        let end = pa.saturating_add(len);
+        let end = pa.saturating_add(tree.len());
         if usable().any(|r| {
             let base = r.base.as_usize();
             base < end && pa < base.saturating_add(r.length.as_usize())
@@ -484,7 +443,8 @@ pub unsafe fn initarm(boot: &BootInfo) -> Result<(), &'static str> {
         crate::kern::subr_prf::panic(format_args!("boot-die z4"));
     }
 
-    if let Some(len) = unrelocated {
+    let len = MMAP_UNRELOCATED.load(Ordering::Relaxed);
+    if len != 0 {
         kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
     }
     for _ in 0..too_small {
@@ -537,34 +497,17 @@ struct Memreg {
     n: usize,
 }
 
+/// [`getbootinfo`] was called: what it writes ([`BOOTARGS`], [`BOOT_DMA_CONSTRAINT`], [`MMAP`]) is
+/// written once.
+static ENTERED: AtomicBool = AtomicBool::new(false);
 /// `bootargs`: the kernel's copy of `/chosen`'s `bootargs` (boot(8)'s entry).
 static BOOTARGS: StaticCell<[u8; 256]> = StaticCell::new([0; 256]);
 /// `openbsd,dma-constraint` as boot(8) passed it, `(low, high)`; `initarm` reports a
 /// narrower one (see the module's deviations).
 static BOOT_DMA_CONSTRAINT: StaticCell<Option<(u64, u64)>> = StaticCell::new(None);
 
-unsafe extern "C" {
-    /// `_start` (`start.S`): the first instruction of the kernel image.
-    static _start: [u8; 0];
-    /// `esym` (`start.S`): the end of the symbols boot(8) loaded, a virtual address.
-    static esym: u64;
-    /// `_end` (`conf/kernel.ld`): the end of the image's BSS.
-    static _end: [u8; 0];
-    /// `__text_start` (`conf/kernel.ld`): the first address of the kernel text, the image's.
-    static __text_start: [u8; 0];
-    /// `_etext` (`conf/kernel.ld`): the end of the kernel text (`etext`, which `random_start`
-    /// samples through the pmap's record of the image, `hal::mem::randomdata::text_sample`).
-    static _etext: [u8; 0];
-    /// `__rodata_start` (`conf/kernel.ld`): the first address of the read-only data.
-    static __rodata_start: [u8; 0];
-    /// `_erodata` (`conf/kernel.ld`): the end of the read-only data, page-aligned.
-    static _erodata: [u8; 0];
-    /// `__data_start` (`conf/kernel.ld`): the first address of the data.
-    static __data_start: [u8; 0];
-}
-
 /// boot(8)'s entry (`Cpu::getbootinfo`): the half of `initarm` that reads what efiboot
-/// passed, the `arm64_bootparams` `start.S` built (`arg`) and the device tree's `/chosen`
+/// passed: what `hal`'s landing took from it (`args`) and the device tree's `/chosen`
 /// (`bootargs`, `openbsd,boothowto`, `openbsd,bootduid`, `openbsd,bootmac`, the softraid
 /// boot volume and key, the UEFI memory map and system table, `openbsd,dma-constraint`),
 /// and the physical memory: the EFI memory map's conventional and boot services memory (the
@@ -573,61 +516,31 @@ unsafe extern "C" {
 /// (`pmap_physload_avail` in C). The direct map `start.S` began covers that memory
 /// afterwards (see the module's deviations).
 ///
-/// # Safety
-///
-/// Once, on the boot CPU, from `kernel_start` with the pointer `start.S` passed, before
-/// anything else.
-pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
-    // locore.S points VBAR_EL1 at exception_vectors before initarm, and initarm sets
-    // tpidr_el1 (and x18, the C's curcpu register) to cpu_info_primary. Here both come first,
-    // so a fault anywhere below lands in do_el1h_sync and curcpu() works, a panic(9)'s too.
+/// Once, on the boot CPU, before anything else: only the boot has a [`LoaderArgs`], and a second
+/// call is refused.
+pub fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
+    // Once: a second call would write the statics below under the references the first gave.
+    if ENTERED.swap(true, Ordering::Relaxed) {
+        return Err("getbootinfo: called twice");
+    }
+    // The C's `initarm` sets tpidr_el1 (and x18, its curcpu register) to cpu_info_primary after
+    // the pmap's bootstrap. Here it comes first, so curcpu() works for everything below, a
+    // panic(9)'s too; the exception vectors are the landing's (`hal`'s `boot.rs`).
     // tpidr_el1 names the boot CPU's cpu_info, whose head is its core (hal::cpu).
     hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
     // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
     // itself (the kernel's ampintc or agintc; N7.2a2, N7.2a3).
-    // SAFETY: a system register write that installs this kernel's stack selection on the boot
-    // CPU, before any exception can be taken. The SPSel switch keeps the stack pointer's
-    // value, so the compiler's view of the stack is unchanged.
-    unsafe {
-        // The kernel runs on SP_EL1 (the "EL1h" vectors), as the C does; the boot protocol
-        // may have entered with SPSel = 0, whose vectors are empty.
-        asm!(
-            "mov {tmp}, sp",
-            "msr spsel, #1",
-            "mov sp, {tmp}",
-            "isb",
-            tmp = out(reg) _,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    // The vector table, `hal`'s (N4.8b).
-    hal::arch::arm64::exception::install_vectors();
-    if hal::boot::zone(hal::boot::Zone::Landing) {
-        crate::kern::subr_prf::panic(format_args!("boot-die z3"));
-    }
 
-    // SAFETY: start.S built the parameters on the boot stack, below the caller's frame.
-    let abp = unsafe { &*(arg as *const Arm64Bootparams) };
-    let kernbase = ptr::addr_of!(_start) as usize & !PAGE_MASK;
-    let kvo = abp.kern_delta as usize;
+    let image = args.image();
+    let kernbase = image.start.as_usize();
+    let kvo = image.phys_off;
     let kernel_phys = kernbase.wrapping_add(kvo);
 
     // The bootloader has loaded us into a 64MB block.
-    let memstart = kernel_phys & !(L2_SIZE - 1);
-    let memend = memstart + 64 * 1024 * 1024;
+    let (block, block_size) = args.load_block();
+    let memstart = block.as_usize();
+    let memend = memstart + block_size.as_usize();
 
-    // The FDT, through the direct map (the C maps it at the first free KVA).
-    let config = abp.arg2 as u64;
-    // SAFETY: once, on the boot CPU, before anything reads the direct map's table.
-    if config == 0 || !unsafe { bootarg_direct_map(config, config + size_of::<FdtHead>() as u64) } {
-        return Err("initarm: no FDT");
-    }
-    let fdt = (DIRECT_BASE + config as usize) as *const u8;
-    let size = fdtblob::probe(fdt);
-    // SAFETY: as above.
-    if size == 0 || !unsafe { bootarg_direct_map(config, config + size as u64) } {
-        return Err("initarm: no FDT");
-    }
     // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` (efiboot's softraid boot volume and
     // key): copied for softraid(4) and wiped from the tree, as the C's `initarm` does, through
     // `hal`'s one mutable view of the blob, before `fdt_init` adopts it for the run and every
@@ -644,8 +557,8 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         }
         explicit_bzero(&mut key);
     });
-    // A blob `fdt_get_size` took by its magic and the kernel's reader refuses.
-    if fdt_init_at(fdt) == 0 {
+    // A blob the landing took by its magic and the kernel's reader refuses.
+    if fdt_init(fdtblob::adopt()) == 0 {
         return Err("initarm: corrupt FDT");
     }
 
@@ -713,26 +626,29 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
 
     let cmdline = process_kernel_args();
 
-    // The UEFI memory map, read in place through the direct map (`initarm` relocates it).
-    let mut efi_memmap = None;
+    // The UEFI memory map, which efiboot left in loader data the kernel never hands to uvm:
+    // read through the direct map, and relocated for efi(4) when it fits.
     let mapped = mmap_start != 0
         && mmap_size != 0
-        // SAFETY: as above.
-        && unsafe { bootarg_direct_map(mmap_start, mmap_start + u64::from(mmap_size)) };
-    if mapped {
-        // SAFETY: efiboot's memory map, `mmap_size` bytes in loader data the kernel never
-        // hands to uvm, mapped by the direct map for the kernel's lifetime.
-        let map = unsafe {
-            core::slice::from_raw_parts(
-                (DIRECT_BASE + mmap_start as usize) as *const u8,
-                mmap_size as usize,
-            )
-        };
+        && args.direct_map(mmap_start, mmap_start.saturating_add(u64::from(mmap_size)));
+    let mut efi_memmap = None;
+    if mapped && mmap_size as usize <= MMAP_MAX {
+        // SAFETY: once (`ENTERED`), on the boot CPU, and no reference to the buffer exists yet:
+        // `efi_mmap` lends its first `MMAP_SIZE` bytes, 0 until the store below.
+        let map = unsafe { &mut MMAP.get_mut()[..mmap_size as usize] };
+        if args.read_phys(mmap_start, map).is_err() {
+            return Err("initarm: the EFI memory map is not the loader's memory");
+        }
+        MMAP_DESC_SIZE.store(mmap_desc_size, Ordering::Relaxed);
+        MMAP_DESC_VER.store(mmap_desc_ver, Ordering::Relaxed);
+        MMAP_SIZE.store(mmap_size, Ordering::Release);
         efi_memmap = Some(EfiMemmap {
-            map,
+            map: efi_mmap(),
             desc_size: mmap_desc_size,
             desc_ver: mmap_desc_ver,
         });
+    } else if mapped {
+        MMAP_UNRELOCATED.store(mmap_size, Ordering::Relaxed);
     }
 
     // Make all other physical memory available to UVM.
@@ -740,28 +656,24 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         reg: [FdtReg::default(); NMEMREG],
         n: 0,
     };
+    // The descriptors, `mmap_desc_size` bytes apart, each copied out of the loader's memory.
     let descs = || {
-        efi_memmap.iter().flat_map(|m| {
-            let n = if m.desc_size == 0 {
-                0
-            } else {
-                m.map.len() / m.desc_size as usize
-            };
-            (0..n).map(move |i| {
-                // SAFETY: descriptor `i` lies inside the map, `desc_size` bytes apart; the
-                // read is unaligned on purpose.
-                unsafe {
-                    ptr::read_unaligned(
-                        m.map
-                            .as_ptr()
-                            .add(i * m.desc_size as usize)
-                            .cast::<EfiMemoryDescriptor>(),
-                    )
-                }
-            })
+        let n = if mapped {
+            mmap_size.checked_div(mmap_desc_size).unwrap_or(0)
+        } else {
+            0
+        };
+        (0..u64::from(n)).filter_map(|i| {
+            let off = i * u64::from(mmap_desc_size);
+            let mut d = [0u8; size_of::<EfiMemoryDescriptor>()];
+            if off + d.len() as u64 > u64::from(mmap_size) {
+                return None;
+            }
+            args.read_phys(mmap_start + off, &mut d).ok()?;
+            pod_from_bytes::<EfiMemoryDescriptor>(&d)
         })
     };
-    if efi_memmap.is_some()
+    if mapped
         && mmap_desc_ver == EFI_MEMORY_DESCRIPTOR_VERSION
         && mmap_desc_size as usize >= size_of::<EfiMemoryDescriptor>()
     {
@@ -823,9 +735,7 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
     );
 
     // The block: the kernel, its symbols and start.S's tables, then free memory.
-    // SAFETY: `esym` is start.S's word, written by `_start` before any Rust ran.
-    let esym_va = unsafe { ptr::addr_of!(esym).read() } as usize;
-    let image_end = esym_va.max(ptr::addr_of!(_end) as usize);
+    let image_end = args.symbols_end().as_usize().max(image.end.as_usize());
     let kernel_end = round_page(image_end)
         .wrapping_add(kvo)
         .clamp(memstart, memend);
@@ -844,14 +754,12 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         kernel_end as u64,
         MemKind::KernelAndModules,
     );
-    // SAFETY: as above.
-    if unsafe { bootarg_direct_map(kernel_end as u64, memend as u64) } {
+    if args.direct_map(kernel_end as u64, memend as u64) {
         ok &= push(kernel_end as u64, memend as u64, MemKind::Usable);
     }
     for r in &memreg.reg[..memreg.n] {
         // Memory the direct map cannot reach stays out of uvm's way (Reserved).
-        // SAFETY: as above.
-        let kind = if unsafe { bootarg_direct_map(r.addr, r.addr + r.size) } {
+        let kind = if args.direct_map(r.addr, r.addr + r.size) {
             MemKind::Usable
         } else {
             MemKind::Reserved
@@ -893,11 +801,11 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         bootloader_name: c"boot(8)",
         bootloader_version: c"efiboot",
         cmdline,
-        hhdm_offset: DIRECT_BASE,
+        hhdm_offset: args.direct_base().as_usize(),
         kernel_phys: Paddr::new(kernel_phys),
         kernel_virt: Vaddr::new(kernbase),
         rsdp: None,
-        dtb: NonNull::new(fdt.cast_mut()),
+        dtb: fdtblob::adopt().map(|t| NonNull::from(t).cast()),
         memmap,
         efi_system_table: (system_table != 0).then(|| Paddr::new(system_table as usize)),
         // efiboot's SMBIOS table is the kernel's smbios(4) business (efi0's smbios0, not
@@ -912,67 +820,6 @@ pub unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
         howto,
         duid,
     })
-}
-
-/// Not in the C: maps the gigabytes of `[start, end)` in `start.S`'s direct map (1 GB
-/// blocks of write-back memory, as `start.S` maps the kernel's and the device tree's) where
-/// they are not mapped yet. False when part of the range is beyond the 512 GB its one table
-/// covers.
-///
-/// # Safety
-///
-/// The boot CPU alone, during boot(8)'s entry: nothing else writes the table.
-unsafe fn bootarg_direct_map(start: u64, end: u64) -> bool {
-    let table: usize;
-    // SAFETY: computes the address of start.S's `pagetable_l1_direct`, no memory access.
-    unsafe {
-        asm!(
-            "adrp {t}, pagetable_l1_direct",
-            "add {t}, {t}, :lo12:pagetable_l1_direct",
-            t = out(reg) table,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    let table = ptr::with_exposed_provenance_mut::<u64>(table);
-    if end <= start {
-        return true;
-    }
-    let first = (start >> L1_SHIFT) as usize;
-    let last = ((end - 1) >> L1_SHIFT) as usize;
-    if last >= Ln_ENTRIES {
-        return false;
-    }
-    for idx in first..=last {
-        // SAFETY: `idx < Ln_ENTRIES`, inside the page-sized table the kernel image holds and
-        // maps; the caller guarantees nothing else writes it.
-        unsafe {
-            let e = table.add(idx);
-            if ptr::read_volatile(e) & DESC_VALID == 0 {
-                let desc = ((idx as u64) << L1_SHIFT)
-                    | L1_BLOCK
-                    | ATTR_AF
-                    | attr_sh(SH_INNER)
-                    | ATTR_UXN
-                    | ATTR_PXN
-                    | attr_idx(PTE_ATTR_WB);
-                ptr::write_volatile(e, desc);
-            }
-        }
-    }
-    // SAFETY: barriers: the new entries are visible to the table walker before the next
-    // access through them (they replace invalid entries, so no TLB entry is stale).
-    unsafe { asm!("dsb ishst", "isb", options(nostack, preserves_flags)) };
-    true
-}
-
-/// `fdt_init(fdt)`: the kernel's tree reader over the blob at `fdt`, which `hal` checks (the
-/// header's magic and size, `fdtblob::probe`) and adopts for the kernel's run first; the
-/// tree's version, 0 when `fdt` is null or not a blob (the reader then has no tree).
-fn fdt_init_at(fdt: *const u8) -> i32 {
-    if fdt.is_null() || fdtblob::probe(fdt) == 0 {
-        return kernel::dev::ofw::fdt::fdt_init(None);
-    }
-    kernel::dev::ofw::fdt::fdt_init(fdtblob::adopt())
 }
 
 /// The `reg` (the MPIDR affinity) of each `cpu` node of `/cpus` under boot(8), in tree

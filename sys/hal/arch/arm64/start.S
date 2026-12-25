@@ -492,6 +492,10 @@ _start:
 .Linitstack_end:
 	.xword initstack_end
 virtdone:
+	/* The kernel runs on SP_EL1 (the "EL1h" vectors); the loader may have left SP_EL0 */
+	msr	spsel, #1
+	isb
+
 	/* Set up the stack (no proc0 trapframe on it: start.rs, deviations) */
 	adr	x25, .Linitstack_end
 	ldr	x25, [x25]
@@ -529,6 +533,8 @@ virtdone:
 
 	/* trace back starts here */
 	mov	fp, #0
+	/* The first Rust code: x0 the words above in, the LoaderArgs out (boot.rs) */
+	bl	{BOOT_LANDING}
 	/* Up to the image's first function, where the C calls initarm and main */
 	bl	kernel_start
 

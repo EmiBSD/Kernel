@@ -207,7 +207,7 @@
 //!   `KernelMapper::map_device` (`sys/hal/dev/mmio.rs`), which refuses managed frames.
 
 use core::ops::Deref;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::current::pmap::{Backend, PmapMd, PvHead};
 use crate::assert::hal_panic;
@@ -1171,14 +1171,22 @@ pub(crate) fn kernel_text() -> Option<(Vaddr, Vaddr)> {
     Backend::kernel_text()
 }
 
+/// Whether [`bootstrap`] was called: from then on the tables the boot built are the pmap's.
+static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
+
+/// [`BOOTSTRAPPED`]: what the boot may do to its own tables, and read through them, ends here.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub(crate) fn bootstrapped() -> bool {
+    BOOTSTRAPPED.load(Ordering::Acquire)
+}
+
 /// `pmap_bootstrap`: adopts the page tables the boot loader left (amd64 `%cr3`'s PML4 and its
 /// recursive slot, arm64 `TTBR1_EL1`'s tables copied into the kernel's own), with `p` and the
 /// page provider `pages`, which the kernel pmap keeps and every user pmap copies. Once, on
 /// the boot CPU, before anything maps; a second call panics. The boot glue's facts in `p` are
 /// trusted, as the bridges' boot registration is (decision 30).
 pub fn bootstrap(p: &BootstrapParams, pages: &'static dyn PhysPages) -> Bootstrapped {
-    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    if DONE.swap(true, Ordering::AcqRel) {
+    if BOOTSTRAPPED.swap(true, Ordering::AcqRel) {
         hal_panic(format_args!("pmap_bootstrap: called twice"));
     }
     if kernel().pages.set(pages).is_err() {

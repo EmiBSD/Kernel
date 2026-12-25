@@ -19,6 +19,8 @@
 /* <CODE> */
 //! arm64 machine code moved into the HAL.
 
+// The boot CPU's landing and what the loader left, `hal::boot`'s (N9.10).
+pub(crate) mod boot;
 // The user copies (N4.8b).
 pub(crate) mod copy;
 pub(crate) mod cpu;

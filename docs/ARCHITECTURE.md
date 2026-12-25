@@ -270,14 +270,16 @@ Three implementors:
 OpenBSD's `boot(8)` on every medium; on arm64 (the only arch built until N10, decision 44)
 QEMU -> EDK2 -> `BOOTAA64.EFI` (`sys/boot/arm64/efiboot`, OpenBSD's efiboot) -> `/bsd` read
 from the FFS root of the boot disk -> `hal`'s `_start` (`sys/hal/arch/arm64/start.S`; MMU on, an
-identity map, `x0` the end of the symbols, `x2` the device tree) -> `kernel_start` in
-`sys/bsd/stand/bootarg.rs`, called by name (decision 74) ->
+identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s landing
+(`sys/hal/arch/arm64/boot.rs`: the vectors, the device tree mapped and named) -> `kernel_start` in
+`sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
+(`hal::boot::LoaderArgs`, the only way to it above `hal`) ->
 `machine::BootInfo` (memory map, direct map offset, kernel load addresses, DTB/RSDP pointers,
 the UEFI system table and memory map (efiboot's `openbsd,uefi-*` properties), command line; it
 lives in `sys/bsd/machine/bootinfo.rs` so the machine traits can name it), filled by
 `Cpu::getbootinfo` -> `stand::start_kernel` -> `boothowto` and the boot DUID (`BootInfo::boothowto`,
 the `boot(8)` letters `-a -c -d -s` as `initarm` parses them) ->
-`machine::Machine::early_init(&BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
+`machine::Machine::early_init(&LoaderArgs, &BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
 ported: the message buffer, `consinit()`, and `db_enter()` for `boot -d`) -> the `bsd: booted on`
 banner -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
@@ -1218,16 +1220,19 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   four-level `TTBR1_EL1` (`T1SZ` 16) with the 64 MB block at the link address by 2 MB
   blocks and a direct map at `0xffff000000000000` by 1 GB blocks, and an
   identity map of the block in `TTBR0_EL1`; `MAIR_EL1` in this kernel's layout
-  (`include/pte.rs`); then it jumps high, zeroes the BSS and calls `kernel_start` on a
-  64 KiB stack with the `arm64_bootparams` (`include/bootconfig.rs`).
+  (`include/pte.rs`); then it jumps high, zeroes the BSS and calls `boot_landing`
+  (`sys/hal/arch/arm64/boot.rs`) on a 64 KiB stack with the `arm64_bootparams`
+  (`bootconfig.h`), and `kernel_start` with the landing's `LoaderArgs`: the image's sections,
+  the symbols' end, the 64 MB block, the direct map until `pmap_bootstrap`, and a copy out of
+  the loader's memory.
 - `Cpu::getbootinfo` (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`) reads
   `bootargs`, `openbsd,boothowto`, `openbsd,bootduid`, `openbsd,bootmac`, the softraid boot
   volume and key, `openbsd,uefi-mmap-*`, `openbsd,uefi-system-table` and
   `openbsd,dma-constraint`, and the memory as `initarm` loads it (the EFI map's conventional
   and boot services memory less `/reserved-memory`'s `no-map` ranges and the 64 MB block,
   whose part after the symbols is usable). It maps those gigabytes in the direct map before
-  handing them over; the device tree and the EFI map are read in place (loader data, never
-  given to uvm).
+  handing them over; the device tree is read in place (loader data, never given to uvm) and
+  the EFI map copied from there (`LoaderArgs::read_phys`).
 - Processors (N7.2c c1): the `/cpus` nodes, each started by its `enable-method` through
   `hal::cpu::start` (psci(4)'s `CPU_ON` conduit and id, `hvc` on QEMU, or the spin table) at
   `hal`'s `start.S` entry, with the physical address of `hal`'s record of the processor (its
