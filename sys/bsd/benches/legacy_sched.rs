@@ -64,7 +64,7 @@ use bsd::machine::intr::{IPL_NONE, IPL_SCHED};
 use bsd::machine::{Cpu, Machine};
 use bsd::sys::mutex::Mutex;
 use bsd::sys::param::PWAIT;
-use bsd::sys::proc::{P_INSCHED, Proc, ProcExt, Process, SONPROC};
+use bsd::sys::proc::{P_INSCHED, Proc, Process, SONPROC};
 use bsd::sys::systm::INFSLP;
 use hal::cpu::thread::sched_lock;
 use kernel::sched::{remrunqueue, setrunqueue};
@@ -100,7 +100,6 @@ fn spread(mut v: Vec<f64>) -> (f64, f64, f64) {
 fn thread() -> &'static Proc {
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
-    p.place();
     p
 }
 

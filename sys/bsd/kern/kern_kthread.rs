@@ -60,9 +60,9 @@
 //! re-exported here under their names.
 //!
 //! ## Deviations
-//! - `kthread_create` returns the new thread (`Result<&'static Proc, Errno>`) instead of an
-//!   `int` plus an out-pointer: the kernel lends it before it can run, `bsd` keeps it as its
-//!   placed `&'static` (`ProcExt::as_static`, N4.8).
+//! - `kthread_create` returns the new thread's id (`Result<Pid, Errno>`) instead of an `int`
+//!   plus an out-pointer: the kernel lends the thread before it can run, and once it runs
+//!   nobody but its process keeps it (LZ's returned a `&'static Proc`, N9.8a).
 //!
 //! ## Redesign
 //! - LZ kept the deferred queue here, a `SIMPLEQ` of `malloc`'d entries behind an
@@ -79,7 +79,7 @@ use kernel::proc::fork::Start;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Proc, ProcExt};
+use crate::sys::types::Pid;
 
 pub use kernel::proc::thread::{
     KTHREAD_CREATE_NOW, kthread_create_deferred, kthread_run_deferred_queue,
@@ -87,20 +87,16 @@ pub use kernel::proc::thread::{
 
 /// `kthread_create`: fork a kernel thread running `func(arg)` (a NULL `arg` is the new
 /// thread itself), named `name`, sharing proc0's address space and descriptors and leaving
-/// no zombie. Returns the new thread (the C's `*newpp`).
-pub fn kthread_create(
-    func: fn(*mut c_void),
-    arg: *mut c_void,
-    name: &[u8],
-) -> Result<&'static Proc, Errno> {
-    let mut made: Option<&'static Proc> = None;
+/// no zombie. Returns the new thread's id (of the C's `*newpp`).
+pub fn kthread_create(func: fn(*mut c_void), arg: *mut c_void, name: &[u8]) -> Result<Pid, Errno> {
+    let mut made = None;
     kernel::proc::thread::kthread_create_with::<BsdProcGlue>(
         name,
         Start::Legacy(func, arg.expose_provenance()),
-        &mut |p| made = Some(p.as_static()),
+        &mut |p| made = Some(p.p_tid.get()),
     )?;
     match made {
-        Some(p) => Ok(p),
+        Some(tid) => Ok(tid),
         None => panic(format_args!("kthread_create: no thread lent")),
     }
 }

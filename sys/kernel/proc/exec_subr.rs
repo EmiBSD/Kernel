@@ -359,14 +359,17 @@ fn map_size(len: usize) -> Result<usize, Errno> {
 /// addresses against the last `VMCMD_BASE` command, then kills the set. The first error
 /// stops the run.
 pub fn exec_process_vmcmds<P: ProcGlue>(p: &Thread<P>, evs: &mut VmcmdSet<P>) -> Result<(), Errno> {
-    let error = run_vmcmds(p, evs);
+    let error = P::with_user_vmspace(p, |vm| run_vmcmds(p, vm.ok_or(Errno::EFAULT)?, evs));
     evs.kill();
     error
 }
 
-/// [`exec_process_vmcmds`]'s loop.
-fn run_vmcmds<P: ProcGlue>(p: &Thread<P>, evs: &mut VmcmdSet<P>) -> Result<(), Errno> {
-    let vm = P::user_vmspace(p).ok_or(Errno::EFAULT)?;
+/// [`exec_process_vmcmds`]'s loop, in `vm`, `p`'s address space.
+fn run_vmcmds<P: ProcGlue>(
+    p: &Thread<P>,
+    vm: &Vmspace,
+    evs: &mut VmcmdSet<P>,
+) -> Result<(), Errno> {
     let mut base: Option<usize> = None;
     for vcp in evs.slots().iter_mut().map_while(Option::as_mut) {
         if vcp.ev_flags & VMCMD_RELATIVE != 0 {

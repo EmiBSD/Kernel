@@ -60,43 +60,38 @@
 //! ## Redesign
 //! - N4.8b: `pin_check`, `mi_syscall`, `mi_syscall_return`, `mi_child_return`, `mi_ast` and
 //!   `SY_NOLOCK_DEFERRED` are `kernel::syscall`'s; each function here is one call to its
-//!   kernel namesake on the thread pinned (`bsd`'s threads are placed: `ProcExt::as_static`),
+//!   kernel namesake on the thread pinned (by its caller),
 //!   `mi_syscall` passing the row's lock (`syscall_lock` of its `sy_flags`) and its function as
 //!   the body. The `MAP_STACK` check LZ reported is made there (the module's redesign).
 
 use core::pin::Pin;
 
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Proc, ProcExt};
+use crate::sys::proc::Proc;
 use crate::sys::systm::{SysArgs, Sysent};
 use crate::sys::types::Register;
 
 pub use kernel::syscall::SY_NOLOCK_DEFERRED;
 
-/// The thread `p` of a system call, pinned.
-fn pinned(p: &Proc) -> Pin<&'static Proc> {
-    hal::ds::pin::pin_static(p.as_static())
-}
-
 /// `pin_check(p, code)` (`kernel::syscall::pin_check`).
 #[inline]
-pub fn pin_check(p: &Proc, code: Register) -> Result<(), Errno> {
-    kernel::syscall::pin_check(pinned(p), code)
+pub fn pin_check(p: Pin<&Proc>, code: Register) -> Result<(), Errno> {
+    kernel::syscall::pin_check(p, code)
 }
 
 /// `mi_syscall(p, code, callp, argp, retval)`: the prologue around row `callp`'s function
 /// (`kernel::syscall::mi_syscall`, under the kernel lock unless the row is `SY_NOLOCK`).
 #[inline]
 pub fn mi_syscall(
-    p: &Proc,
+    p: Pin<&Proc>,
     code: Register,
     callp: &Sysent,
     argp: &SysArgs,
     retval: &mut [Register; 2],
 ) -> Result<(), Errno> {
     let lock = kernel::syscall::syscall_lock(callp.sy_flags, code);
-    kernel::syscall::mi_syscall(pinned(p), code, lock, argp, retval, |args, rval| {
-        (callp.sy_call)(p, args, rval)
+    kernel::syscall::mi_syscall(p, code, lock, argp, retval, |args, rval| {
+        (callp.sy_call)(&p, args, rval)
     })
 }
 

@@ -183,10 +183,11 @@ use crate::proc::{
     FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM,
     P_THREAD, PID_MAX, PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE,
     PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL,
-    PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, PinTable, Placed, ProcGlue, Process,
+    PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, PinTable, ProcGlue, Process,
     ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
 };
 use crate::time::clock::{self, Timespec};
+use crate::vm::map::Vmspace;
 
 /// `SIGSEGV`.
 const SIGSEGV: i32 = 11;
@@ -829,7 +830,7 @@ pub fn fork1<G: ProcGlue>(
     fork1_with(curp, flags, start, &mut |_| {})
 }
 
-/// [`fork1`] that lends the new thread to `child` once it is linked (and placed by the glue)
+/// [`fork1`] that lends the new thread to `child` once it is linked
 /// and before anything can run it: the C's `*rnewprocp` for a caller that keeps the thread.
 pub fn fork1_with<G: ProcGlue>(
     curp: Pin<&Thread<G>>,
@@ -891,7 +892,8 @@ pub fn fork1_with<G: ProcGlue>(
     process_new(p, &pr, &curpr, flags, uid);
 
     // p_fd: the thread reads its process's table (`Thread::fd`).
-    drop(p.set_vmspace(pr.vmspace_share()));
+    let vm = pr.vmspace_share();
+    drop(p.set_vmspace(vm.clone()));
     if pr.ps_flags.load(Ordering::Relaxed) & PS_SYSTEM != 0 {
         p.p_flag.fetch_or(P_SYSTEM, Ordering::Relaxed);
     }
@@ -906,9 +908,9 @@ pub fn fork1_with<G: ProcGlue>(
     // Finish creating the child thread: cpu_fork copies and updates the pcb and makes the
     // child ready to run. A user fork exits to user mode via child_return on its first time
     // slice; a kernel thread runs its entry point.
-    cpu_fork(curp, p, 0, 0, start);
+    cpu_fork(curp, p, vm.as_deref(), (0, 0), start);
 
-    let vmsize = pr.vmspace_share().map_or(0, |vm| {
+    let vmsize = vm.map_or(0, |vm| {
         (i64::from(vm.vm_dsize.load(Ordering::Relaxed))
             + i64::from(vm.vm_ssize.load(Ordering::Relaxed))) as u64
     });
@@ -927,7 +929,6 @@ pub fn fork1_with<G: ProcGlue>(
         fork_join_pgrp(&mut w, &curpr, &pr);
         curpr.ps_children.insert_head(&mut w, pr.as_pin());
     }
-    G::thread_placed(Placed::new(p));
     child(p);
 
     if pr.ps_flags.load(Ordering::Relaxed) & PS_TRACED != 0 {
@@ -993,21 +994,22 @@ pub fn fork1_with<G: ProcGlue>(
     })
 }
 
-/// `cpu_fork(parent, child, stack, tcb, func, arg)`: the child's address space activated
-/// (the machine's `pmap_activate`) and its frames built by `hal` (the parent's pcb and trap
-/// frame copied, the user stack and TCB when not 0, the return registers of a child that
-/// returns from `fork`, the trampoline with the start's words). `cpu_exit` is empty on both
-/// machines (amd64 and arm64 vm_machdep.c:116-118) and has no counterpart.
+/// `cpu_fork(parent, child, stack, tcb, func, arg)`: the child's address space `vm` activated
+/// (the machine's `pmap_activate`; the caller gave it to the child and lends it here, since
+/// only the child may read its `p_vmspace`) and its frames built by `hal` (the parent's pcb
+/// and trap frame copied, the user stack and TCB when not 0, the return registers of a child
+/// that returns from `fork`, the trampoline with the start's words). `cpu_exit` is empty on
+/// both machines (amd64 and arm64 vm_machdep.c:116-118) and has no counterpart.
 fn cpu_fork<G: ProcGlue>(
     parent: Pin<&Thread<G>>,
     child: Pin<&Thread<G>>,
-    stack: usize,
-    tcb: usize,
+    vm: Option<&Vmspace>,
+    (stack, tcb): (usize, usize),
     s: Start,
 ) {
     let me = ptr::from_ref::<Thread<G>>(&child).expose_provenance();
     let (start, arg) = s.words(me);
-    G::pmap_activate(&child);
+    G::pmap_activate(&child, vm);
     let h = hal::cpu::thread::sched_lock();
     let user = hal::cpu::thread::UserStart {
         stack,
@@ -1078,8 +1080,10 @@ pub fn thread_fork<G: ProcGlue>(
     drop(p.set_vmspace(pr.vmspace_share()));
 
     // Finish creating the child thread: it returns to user mode via child_return on its
-    // first time slice.
-    cpu_fork(curp, p, stack, tcb, Start::ChildReturn);
+    // first time slice. Its address space is the caller's.
+    G::with_user_vmspace(&curp, |vm| {
+        cpu_fork(curp, p, vm, (stack, tcb), Start::ChildReturn);
+    });
 
     let tid = alloctid::<G>();
     p.p_tid.set(tid);
@@ -1091,7 +1095,6 @@ pub fn thread_fork<G: ProcGlue>(
         tb.allproc.insert_head(&mut w, p);
         tb.tidhash(tid).insert_head(&mut w, p);
     }
-    G::thread_placed(Placed::new(p));
 
     {
         let mut g = pr.ps_mtx.lock();
@@ -1248,7 +1251,7 @@ mod tests {
             (64, Start::Kernel(3), None),
         ] {
             let child = thread(tid, 50);
-            cpu_fork::<SchedGlue>(me, child, 0, 0, s);
+            cpu_fork::<SchedGlue>(me, child, None, (0, 0), s);
             assert_eq!(hal::cpu::thread::child_return_of(child.get_ref()), want);
         }
         hal::cpu::thread::set_current_static::<Thread<SchedGlue>>(None);

@@ -39,6 +39,7 @@
 //! glue's call). No `unsafe`: every call here is a safe function of `abi`, `bsd`, `hal` or
 //! `kernel`. Deleted at N9 with `bsd`.
 
+use hal::ds::pin::pin_static;
 use kernel::syscall::{LegacySyscalls, install_legacy_syscalls};
 
 use crate::kern::init_sysent::SYSENT;
@@ -72,7 +73,7 @@ pub fn legacy_syscall(code: Register, args: &SysArgs, rval: &mut [Register; 2]) 
     let error = if code <= 0 || code as usize >= SYS_MAXSYSCALL {
         Err(Errno::ENOSYS)
     } else {
-        mi_syscall(p, code, &SYSENT[code as usize], args, rval)
+        mi_syscall(pin_static(p), code, &SYSENT[code as usize], args, rval)
     };
     error.map_err(Errno::as_i32)
 }

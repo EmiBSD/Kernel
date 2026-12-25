@@ -83,13 +83,11 @@
 //!   pointer, the sigio links); what it keeps is listed above, with 0 `unsafe`.
 //! - N8.9d: `coredump`, a stub that stopped before the file, is `kernel::proc::coredump`, whole.
 
-use core::pin::Pin;
-
 use crate::machine::Machine;
 use crate::machine::signal::MachineSignal;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_SIGIO;
-use crate::sys::proc::ProcExt;
+use crate::sys::proc::curproc_pin;
 use crate::sys::proc::{Proc, Process};
 use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sigaction, Sigaltstack, Sigset};
@@ -101,7 +99,6 @@ use crate::sys::syscallargs::{
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::ttycom::{TIOCGPGRP, TIOCSPGRP};
 use crate::sys::types::Register;
-use hal::ds::pin::pin_static;
 use hal::user::UserPtr;
 use kernel::sig::UserTimespec;
 
@@ -113,13 +110,6 @@ pub use kernel::sig::{
     setsigctx, setsigvec, siginit, sigismasked, signal_init, sigstkinit, single_thread_clear,
     single_thread_set,
 };
-
-/// The thread `p`, pinned, for the kernel's calls that make it runnable: a thread of `bsd`
-/// is a `procpl` box its process owns (or `proc0`), at its address until `proc_free`
-/// (`ProcExt::as_static`).
-fn pinned(p: &Proc) -> Pin<&'static Proc> {
-    pin_static(p.as_static())
-}
 
 /// `sys_sigaction`: examine and change a signal's action.
 pub fn sys_sigaction(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
@@ -178,7 +168,7 @@ pub fn sys_kill(cp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(
 pub fn sys_thrkill(cp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysThrkillArgs = sysargs(v);
     kernel::sig::thrkill(
-        pinned(cp),
+        curproc_pin(cp),
         uap.tid.get(),
         uap.signum.get(),
         uap.tcb.get() as usize,
@@ -191,15 +181,15 @@ pub fn prsignal(pr: &Process, signum: i32) {
 }
 
 /// `ptsignal`: `type_` = `SPROCESS`: process signal, can be diverted (sigwait());
-/// `STHREAD`: thread signal, but should be propagated if unhandled.
+/// `STHREAD`: thread signal, but should be propagated if unhandled. For the running thread `p`.
 pub fn ptsignal(p: &Proc, signum: i32, type_: SignalType) {
-    kernel::sig::ptsignal(pinned(p), signum, type_);
+    kernel::sig::ptsignal(curproc_pin(p), signum, type_);
 }
 
 /// `sys_nosys`: nonexistent system call-- signal process (may want to handle it). Flag error
 /// in case process won't see signal immediately (blocked or ignored).
 pub fn sys_nosys(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    Err(kernel::sig::nosys(pinned(p)))
+    Err(kernel::sig::nosys(curproc_pin(p)))
 }
 
 /// `sys___thrsigdivert`: `sigwait(3)`'s system call: wait for one of the signals in

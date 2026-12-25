@@ -71,11 +71,20 @@
 //!   (`kernel::trap::user_exit`, a thread's first exit) is generic. `cpu_fork`'s `stack`, `tcb` and the
 //!   child's return travel as a [`UserStart`]; the host's slot keeps an `md_astpending` (in
 //!   its padding) so the kernel's loop runs in its tests.
-//! - N9.10: the slot has a handle of the thread's pmap ([`set_pmap`]), where the C's switch
+//! - N9.10: the slot has a handle of the thread's pmap ([`set_space`]), where the C's switch
 //!   follows `p->p_vmspace->vm_map.pmap` and the thread's own handle of its address space is
 //!   under its process's lock, which a switch cannot take. [`Next::of`] reads it and the switch
 //!   is given the address, with no call out of `hal`; a fork, an exec and an exit pay for it
 //!   one uncontended lock and one reference more. 16 bytes a thread: the cell's key is a type.
+//! - N9.8a: [`OwnSlot`], a value of a thread's that the thread alone reads and that costs it no
+//!   lock (`p_vmspace`, which the C reads at every system call and user fault with one load),
+//!   and [`current_pin_of`], the running thread pinned from a plain borrow of it.
+//!   [`set_current_static`] takes the scheduler's lock for the thread it makes current, so
+//!   that no writer of a thread not running yet ([`set_space`]) can cross it, and on the machine
+//!   refuses one that sleeps or waits for a CPU (past caring neither: E8). Nobody else reads
+//!   the slot: the scheduler, which weighs threads that wait for a CPU by their resident pages,
+//!   asks the machine slot's pmap under its own lock ([`resident_count`]). N9.10's `set_pmap`
+//!   is part of [`set_space`], the one writer of both.
 //! - N8.9d: [`read_regs`], `process_read_regs` and `process_read_fpregs` of
 //!   `process_machdep.c` in one answer, and [`PACMASK`], for the core dumps' register notes.
 //!   The C's comment ("the process is stopped at the time read_regs is called") is a check:
@@ -118,7 +127,8 @@
 //!   [`boot_uarea`] (`proc0`'s, `hal`'s static) and cleared at a CPU's start by the
 //!   machine's `clear_current_pcb`, only while `curproc` is null; `ci_curproc` by the switch
 //!   and by [`set_current_static`], which takes a thread only on a CPU running none
-//!   (`curproc` null, or the same thread again). So no safe call rewrites them under a
+//!   (`curproc` null, or the same thread again) and which no other CPU runs, past caring
+//!   apart (E8's exception). So no safe call rewrites them under a
 //!   running thread (whose context `switch_to` would then save elsewhere, or whose stack
 //!   `take_uarea` would free), no caller-chosen address reaches either, and the switch checks
 //!   both (`curproc` is the old thread, and on the machine `curpcb` its pcb). Not covered: a
@@ -130,7 +140,9 @@
 //! - E6 (K2 of the closing review): a u-area is given back, or its first frames built, only
 //!   while no context of its thread lives on it. The slot's context state says so in O(1):
 //!   none, then fresh (`thread_setup`/`thread_restart`, refused for a live or dead thread),
-//!   then live (a `Next` made of it, `set_current_static`), then dead (`exit_to_idle` from
+//!   then live (a `Next` made of it, or `set_current_static`, which on the machine refuses one
+//!   that is live already and not this CPU's own: it sleeps or is queued, with frames of its
+//!   own; E8 names the exception), then dead (`exit_to_idle` from
 //!   it, under the hold, so the lock's release on the next thread comes after this CPU left
 //!   its stack). `take_uarea` refuses a live context (running, or suspended in a switch:
 //!   frames, and pinned and linked items, are on that stack); `Next::of` refuses a dead
@@ -139,22 +151,50 @@
 //!   never returns; the C's `exit1` holds nothing either), as the C frees the u-area only in
 //!   the reaper after `exit2` (kern_exit.c:494) and runs `cpu_fork` on an `SIDL` child alone.
 //! - E7: a slot's `pmap` is the thread's counted handle, reached only through a hold of
-//!   [`SCHED_LOCK`] and written by [`set_pmap`] alone, and a slot is dropped only with its
+//!   [`SCHED_LOCK`] and written by [`set_space`] alone, and a slot is dropped only with its
 //!   thread (E2, E3). A [`Next`]'s address comes from that handle under the hold the switch is
 //!   made under (the generation, compared), so the handle is still there when the switch
 //!   loads the pmap: whoever replaces it needs the lock. While the
-//!   thread runs on the pmap nobody else takes the handle away (`set_pmap` refuses a thread
+//!   thread runs on the pmap nobody else takes the handle away (`set_space` refuses a thread
 //!   that is queued, asleep or running elsewhere); and when the thread itself changes it, the
 //!   old pmap is still the CPU's until the new one is loaded: its last handle's drop before
 //!   that is `panic(9)` (the arm64 backend's `release` asks every CPU's record), whatever the
 //!   callers do.
+//! - E8: an [`OwnSlot`] inside a thread is read by that thread alone, while it runs, and
+//!   written by [`set_space`] alone, under [`SCHED_LOCK`]: by the thread itself while it runs
+//!   with none of its loans out, or by anybody while the thread has no context yet or is dead
+//!   (E6). One thread runs on one CPU at a time (two would share its kernel stack: a `Next`
+//!   is made of a thread taken off a queue, E3, and [`set_current_static`] refuses, under the
+//!   lock, one that another CPU runs), and a thread that runs has a live context: whoever
+//!   makes it run marks it so under the lock first. So a reader and a writer are never two
+//!   CPUs at once. On the thread's own CPU only an interrupt comes between two of its instructions, and it
+//!   ends before the thread goes on: it finds the loans as they are and leaves them so, or
+//!   finds the slot being written and is `panic(9)` (the statistics clock, which reads one,
+//!   is kept out by the lock's level). A thread that sleeps with a loan out keeps it: nobody
+//!   else reads or writes the slot meanwhile. One that dies with a loan out took the frame
+//!   that had it along (E6's premise: it left nothing of its stack to others): the count
+//!   goes with the thread, and the writer that finds it dead does not ask for it.
+//!
+//!   The exception to this, to E5's "which no other CPU runs" and to E6's refusal of a live
+//!   thread: past caring (`hal::cpu::past_caring`, a panic or ddb, the trust boundary of
+//!   `hal::cpu::set_panicking`) [`set_current_static`] takes no lock and refuses only a dead
+//!   thread. Its one caller there is ddb's `boot` typed on a CPU that runs no thread, one that
+//!   hatches: `proc0` becomes its current thread, as the C's plain store has it, while `proc0`
+//!   sleeps or another CPU runs it. The lock may be the one that a stopped CPU, or this one,
+//!   holds for ever. It harms nothing there. The other CPUs are stopped in ddb. This one goes
+//!   to `boot(9)`, which never returns, and it cannot leave `proc0` for another thread, whose
+//!   context it would save over the real one: [`switch_to`] finds that `curpcb` is not
+//!   `proc0`'s. And nobody changes `proc0`'s address space any more: `main` gives it
+//!   its own before the first CPU hatches. So two CPUs at most read one slot that nobody writes.
 
 use core::any::TypeId;
+use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering as AtomicOrdering};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering, compiler_fence};
 
 use crate::assert::hal_panic;
 use crate::cpu::intr::IPL_SCHED;
@@ -223,7 +263,7 @@ pub struct MachineSlot {
     /// `p_md`.
     pub md: Mdproc,
     /// The slot's handle of the pmap the switch to the thread loads (`p_vmspace->vm_map.pmap`),
-    /// under the scheduler's lock, written by [`set_pmap`] alone (E7). After `p_md`, so the
+    /// under the scheduler's lock, written by [`set_space`] alone (E7). After `p_md`, so the
     /// offsets the assembly reads are the C's order's.
     pmap: Guarded<Option<PmapRef>, SchedKey>,
 }
@@ -508,6 +548,122 @@ fn slot_of<T: ThreadLayout>(t: &T) -> &MachineSlot {
     slot
 }
 
+/// [`OwnSlot::loans`] while the slot is being written.
+const WRITING: u32 = u32::MAX;
+
+/// A value of type `V` that its thread, a `T`, owns, inside the thread (`p->p_vmspace`): read
+/// by the thread itself while it runs, with no lock and no atomic read-modify-write
+/// ([`with`](Self::with)), and changed by [`set_space`] alone (E8). Another thread that wants
+/// the value asks who shares it (a process's own handle, under its lock), never the slot:
+/// that is `panic(9)`.
+///
+/// The type names the thread's so that a slot has one owner: a `T` cannot be inside another
+/// `T`, so the slot is among the bytes of one `T` at most.
+pub struct OwnSlot<T, V> {
+    /// The value.
+    value: UnsafeCell<Option<V>>,
+    /// How many [`with`](Self::with) of the thread are under way (they nest: a fault or an
+    /// interrupt inside one), or [`WRITING`]. Only its thread touches it while it runs, so
+    /// it is loaded and stored, never exchanged.
+    loans: AtomicU32,
+    /// The owner's type; a slot keeps no thread, so it is `Send` and `Sync` as `V` says.
+    owner: PhantomData<fn(&T)>,
+}
+
+// SAFETY: a shared slot gives another thread two things, and `V` allows both: a `&V`, lent by
+// the owner's `with` to a closure that may share it for the closure's time (`V: Sync`), and the
+// value itself, taken out by whoever calls `set_space` on a thread not running, or put in for
+// it (`V: Send`). The cell behind them is never read and written at once: E8, which `with` and
+// `set_space` check, each at its access. `loans` is an atomic.
+unsafe impl<T, V: Send + Sync> Sync for OwnSlot<T, V> {}
+
+impl<T: ThreadLayout, V> OwnSlot<T, V> {
+    /// A slot with nothing in it (a thread being made).
+    pub const fn empty() -> Self {
+        Self {
+            value: UnsafeCell::new(None),
+            loans: AtomicU32::new(0),
+            owner: PhantomData,
+        }
+    }
+
+    /// The value, for `f`, of the slot of `t`, the running thread (`None`: nothing was put
+    /// there). It may sleep, fault and be interrupted inside `f`, and nest; it cannot change
+    /// the slot there. `panic(9)` for a slot that is not `t`'s, or a `t` that does not run here.
+    #[inline]
+    pub fn with<R>(&self, t: &T, f: impl FnOnce(Option<&V>) -> R) -> R {
+        self.check_inside(t);
+        if !runs_here(t) {
+            hal_panic(format_args!("OwnSlot: read by another thread"));
+        }
+        let _loan = Loan::take(&self.loans);
+        // SAFETY: nobody writes the cell while this reference lives (E8). The slot is among
+        // `t`'s bytes (`check_inside`), so `t` is its one owner (no `T` is inside a `T`), and
+        // `t` is the thread this code runs on (`runs_here`).
+        // The writer is `set_space`: another CPU's refuses `t`, whose context lives, for as
+        // long as it runs or sleeps in `f`; this thread's own refuses while the loan taken
+        // just above is counted, which is until `f` has returned or unwound; and one under way
+        // when this began (this is an interrupt's code, over it) made `Loan::take` panic. `f`
+        // is given the reference for a lifetime of its own choosing, so it cannot leave with
+        // it. If `f` never returns, the thread is dead and so is every user of the reference.
+        // The slot outlives it: `self` is borrowed for the call.
+        let value = unsafe { &*self.value.get() };
+        f(value.as_ref())
+    }
+
+    /// Checks that the slot is inside `t`: its first byte is one of `t`'s, and two values that
+    /// are both alive and not empty overlap only when one is inside the other.
+    #[inline]
+    fn check_inside(&self, t: &T) {
+        let at = core::ptr::from_ref(self)
+            .addr()
+            .wrapping_sub(core::ptr::from_ref(t).addr());
+        if at >= size_of::<T>() {
+            hal_panic(format_args!("OwnSlot: the slot is not the thread's"));
+        }
+    }
+}
+
+impl<T, V> core::fmt::Debug for OwnSlot<T, V> {
+    /// The loans alone: the value is its thread's.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OwnSlot")
+            .field("loans", &self.loans)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One loan of an [`OwnSlot`], counted from [`Loan::take`] to its drop, on a panic's way out
+/// too.
+struct Loan<'a>(&'a AtomicU32);
+
+impl<'a> Loan<'a> {
+    /// Counts a loan of the running thread's; `panic(9)` while the slot is being written.
+    #[inline]
+    fn take(loans: &'a AtomicU32) -> Self {
+        let n = loans.load(Ordering::Relaxed);
+        if n >= WRITING - 1 {
+            hal_panic(format_args!("OwnSlot: read while it is being written"));
+        }
+        loans.store(n + 1, Ordering::Relaxed);
+        // The count is there before the value is read, for an interrupt on this CPU: it is
+        // the compiler alone that could swap the two.
+        compiler_fence(Ordering::SeqCst);
+        Loan(loans)
+    }
+}
+
+impl Drop for Loan<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        // The value's last use comes before the count says so (as above).
+        compiler_fence(Ordering::SeqCst);
+        // Loans end in the order opposite to their taking, so this is what `take` found.
+        self.0
+            .store(self.0.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
+    }
+}
+
 /// `SCHED_LOCK`: the scheduler's mutex (`sched_lock`), at `IPL_SCHED` from its making (the
 /// C's `SCHED_LOCK_INIT` in `main`). It keeps the run and sleep queues and the threads'
 /// `[S]` members; it is held across the context switch (the module's notes).
@@ -766,6 +922,32 @@ pub fn try_with_current<T: ThreadLayout, R>(f: impl FnOnce(Option<Pin<&T>>) -> R
     f(t)
 }
 
+/// Whether `t` is the thread running here: `curproc` is the address of its slot, its first
+/// member ([`slot_of`]). Of any thread type: who has that slot is that thread.
+#[inline]
+fn runs_here<T: ThreadLayout>(t: &T) -> bool {
+    let slot: *const MachineSlot = slot_of(t);
+    crate::cpu::curcpu().curproc() == slot.cast()
+}
+
+/// `t` pinned, when it is the thread running here (`curproc`); `None` for any other thread.
+/// For code that was lent the running thread plainly and calls one that wants it pinned.
+#[inline]
+pub fn current_pin_of<T: ThreadLayout>(t: &T) -> Option<Pin<&T>> {
+    check_type::<T>();
+    if !runs_here(t) {
+        return None;
+    }
+    // SAFETY: `t` is a value already pinned. Its address is this CPU's `ci_curproc`, which
+    // the switch stored from a `Next`, made of a `Pin<&U>`, or `set_current_static` from a
+    // `Pin<&'static U>` (E5), `U` being the one thread type `check_type` accepts, so `T`. That
+    // thread is alive (E2), as `t` is, and two live values of one type that is not empty (it
+    // has a `MachineSlot`) at one address are one value. A pinned value stays pinned until it
+    // is dropped, whoever borrows it, and the pin given out is no longer than the caller's
+    // own borrow.
+    Some(unsafe { Pin::new_unchecked(t) })
+}
+
 /// The running thread's address (`curproc` as a word, 0 when none runs): compared, never
 /// followed (a lock's owner, a map's `busy`).
 pub fn current_addr() -> usize {
@@ -837,36 +1019,64 @@ pub fn need_resched_here() {
 
 /// `curproc = p` on this CPU for a thread that lives for ever (`main`'s `curproc = &proc0`),
 /// or none (`None`: a secondary CPU before its idle thread runs). On the machine only a CPU
-/// running no thread takes one (the C writes `curproc` in `main` and the switch alone, E5):
-/// `curproc` must be null or `t` already, else `panic(9)`; so no running thread's `curproc`
-/// is rewritten under it. The host's tests set and clear it freely (each test thread is a CPU
-/// of its own). Panics everywhere for a thread another CPU runs.
+/// running no thread takes one (the C writes `curproc` in `main`, in ddb's `boot` and in the
+/// switch alone, E5): `curproc` must be null or `t` already, else `panic(9)`; so no running
+/// thread's `curproc` is rewritten under it. The host's tests set and clear it freely (each test
+/// thread is a CPU of its own).
+///
+/// Panics everywhere for a dead thread and for one that another CPU runs, and on the machine for
+/// one that has run and does not run here: it sleeps or waits for a CPU, and a switch alone
+/// brings it back (E6). Past caring only the dead one is refused, and no lock is taken: ddb's
+/// `boot` on a CPU without a thread must not wait for a CPU that ddb stopped (E8).
 pub fn set_current_static<T: ThreadLayout>(t: Option<Pin<&'static T>>) {
+    make_current(t, crate::cpu::past_caring());
+}
+
+/// [`set_current_static`], `past_caring` or not.
+fn make_current<T: ThreadLayout>(t: Option<Pin<&'static T>>, past_caring: bool) {
     check_type::<T>();
     let me = crate::cpu::curcpu();
     let p = t.map_or(core::ptr::null(), |t| {
         core::ptr::from_ref(t.get_ref()).cast::<()>()
     });
-    if cfg!(target_os = "none") && !me.curproc().is_null() && me.curproc() != p {
+    let here = me.curproc() == p;
+    if cfg!(target_os = "none") && !me.curproc().is_null() && !here {
         hal_panic(format_args!("curproc: this CPU runs a thread already"));
     }
+    // Under the scheduler's lock, so that a thread is made current by one CPU, and never while
+    // `set_space` or `take_uarea` changes it as one that does not run (E6, E8).
+    let h = (t.is_some() && !past_caring).then(sched_lock);
     if let Some(t) = t {
-        if crate::cpu::cores().any(|c| !core::ptr::eq(c, me) && c.curproc() == p) {
+        if !past_caring && crate::cpu::cores().any(|c| !core::ptr::eq(c, me) && c.curproc() == p) {
             hal_panic(format_args!("curproc: the thread runs on another CPU"));
         }
         let slot = slot_of(t.get_ref());
-        if slot.ctx() == CTX_DEAD {
-            hal_panic(format_args!("curproc: the thread is dead"));
+        // The host's tests take a thread off its CPU and put it back without a switch.
+        let may_live = here || past_caring || cfg!(not(target_os = "none"));
+        if let Some(why) = not_to_be_current(slot.ctx(), may_live) {
+            hal_panic(format_args!("curproc: {why}"));
         }
         // It runs here from now on (E6).
         slot.ctx.store(CTX_LIVE, AtomicOrdering::Release);
     }
     me.set_curproc(p);
+    drop(h);
     // The host: a test thread that runs no thread any more gives its core up, so the next
     // test's thread can install it (one runner a core, `arch/host/cpu.rs`).
     #[cfg(not(target_os = "none"))]
     if p.is_null() {
         crate::arch::current::cpu::release_current();
+    }
+}
+
+/// Why a thread whose context is `ctx` is not made current without a switch (E6): it is dead, or
+/// it lives, asleep or in a queue, unless a live one is accepted (`may_live`: it runs here
+/// already, or nobody cares any more).
+const fn not_to_be_current(ctx: u8, may_live: bool) -> Option<&'static str> {
+    match ctx {
+        CTX_DEAD => Some("the thread is dead"),
+        CTX_LIVE if !may_live => Some("the thread sleeps or waits for a CPU"),
+        _ => None,
     }
 }
 
@@ -988,27 +1198,71 @@ pub fn child_return_of<T: ThreadLayout>(t: &T) -> Option<crate::syscall::ChildRe
     crate::arch::current::switch::child_return_of(slot_of(t))
 }
 
-/// `t`'s address space, for every switch to it (`p->p_vmspace`'s pmap, which the C's
-/// `pmap_setttb` follows from the thread): the slot keeps `pm`'s handle and gives the old one
-/// back, for the caller to drop with no lock held (it may be the last). It loads nothing: the
+/// `pmap_resident_count(p->p_vmspace->vm_map.pmap)` of any thread, for the scheduler, which
+/// weighs under its lock threads that run elsewhere or wait for a CPU and may not read their
+/// address space: the count of the pmap whose handle `t`'s machine slot keeps (E7), `None` for
+/// a thread that has none. The count alone: neither the pmap nor its handle leaves.
+///
+/// The hold `h` is what makes it sound: [`set_space`], the one writer of the handle, needs the
+/// same lock, so a thread that changes its space meanwhile (an exec on another CPU), a child
+/// whose space is being given to it or a dead thread the reaper empties is found before or
+/// after, with a pmap that its handle keeps alive, never one already freed. The number may be
+/// the old space's or the new one's, and it moves while it is read: an estimate, as in the C.
+pub fn resident_count<T: ThreadLayout>(h: &SchedHold, t: &T) -> Option<i64> {
+    let pm = slot_of(t).pmap.get(h).as_ref()?;
+    Some(pm.resident_count())
+}
+
+/// `p->p_vmspace = space`, with the pmap `pm` the switch loads for it, in one: `slot`, the
+/// thread's own ([`OwnSlot`]), and its machine slot's handle (E7) change under one hold of the
+/// scheduler's lock, so nobody finds one without the other: the handle's readers (the switch,
+/// [`resident_count`]) hold that lock, and the slot's one reader is `t`, which is here or does
+/// not run. The old value and the old handle, for the caller to drop with no lock held (each
+/// may be the last). It loads nothing: the
 /// running thread's caller does, as `pmap_activate`.
 ///
-/// Panics (E7) unless `t` runs here, or has no context yet ([`CTX_NONE`], a child being
+/// Panics (E7, E8) unless `t` runs here, or has no context yet ([`CTX_NONE`], a child being
 /// made), or is dead ([`CTX_DEAD`], the reaper's): the C changes `p_vmspace` in those three
-/// alone (`fork1` and `thread_fork`, exec's `uvmspace_exec`, the reaper). A thread that waits
-/// for a CPU could be switched to with the old one.
-pub fn set_pmap<T: ThreadLayout>(t: &T, pm: Option<PmapRef>) -> Option<PmapRef> {
-    let slot = slot_of(t);
-    let runs = crate::cpu::curcpu().curproc() == core::ptr::from_ref(t).cast();
+/// alone (`fork1` and `thread_fork`, exec's `uvmspace_exec`, the reaper). Panics too for a
+/// running thread inside a [`OwnSlot::with`] of the slot, and for a slot that is not `t`'s.
+pub fn set_space<T: ThreadLayout, V>(
+    t: &T,
+    slot: &OwnSlot<T, V>,
+    space: Option<V>,
+    pm: Option<PmapRef>,
+) -> (Option<V>, Option<PmapRef>) {
+    let machine = slot_of(t);
+    slot.check_inside(t);
+    let runs = runs_here(t);
     let mut h = sched_lock();
-    if !runs && !matches!(slot.ctx(), CTX_NONE | CTX_DEAD) {
+    if !runs && !matches!(machine.ctx(), CTX_NONE | CTX_DEAD) {
         hal_panic(format_args!(
             "p_vmspace: the thread neither runs here nor is new or dead"
         ));
     }
-    let old = core::mem::replace(slot.pmap.get_mut(&mut h), pm);
+    if runs && slot.loans.load(Ordering::Relaxed) != 0 {
+        hal_panic(format_args!("OwnSlot: changed while it is lent"));
+    }
+    slot.loans.store(WRITING, Ordering::Relaxed);
+    // An interrupt on this CPU sees the mark before the value changes, and the value changed
+    // before the mark goes: only the compiler could reorder them.
+    compiler_fence(Ordering::SeqCst);
+    // SAFETY: no reference into the cell is alive or made while this exclusive one is (E8).
+    // References come from `with` alone, and `with` lets through only the slot's one owner,
+    // running, which is `t` (`check_inside`; no `T` is inside a `T`). If `t` is the thread running here, it has none out
+    // (the count was 0) and makes none before this ends, except in an interrupt, which finds
+    // `WRITING` and panics. If it is not, its context is not live, read under the lock: it
+    // never ran, or is dead and left its stack for good before the lock was free again, with
+    // the frames that had references; and it cannot start to run before the lock is released,
+    // as `Next::of` and `set_current_static` need it. Another `set_space` needs it too. What
+    // the old thread did to the value on its CPU is seen here, and what is put here is seen
+    // where the thread runs, through the same lock.
+    let old = unsafe { core::mem::replace(&mut *slot.value.get(), space) };
+    compiler_fence(Ordering::SeqCst);
+    slot.loans.store(0, Ordering::Relaxed);
+    let old_pm = core::mem::replace(machine.pmap.get_mut(&mut h), pm);
     drop(h);
-    old
+    (old, old_pm)
 }
 
 /// The clean slate of a CPU that hatches (`cpu_init_secondary`: `ci_curproc = NULL`,
@@ -1077,6 +1331,8 @@ const _: () = {
 pub(crate) mod tests {
     use core::mem::offset_of;
     use core::sync::atomic::Ordering;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
 
     use super::*;
 
@@ -1107,6 +1363,7 @@ pub(crate) mod tests {
     pub(crate) struct TestThread {
         pub(crate) machine: MachineSlot,
         pub(crate) n: u32,
+        pub(crate) own: OwnSlot<Self, Arc<u32>>,
     }
 
     impl ThreadLayout for TestThread {
@@ -1166,6 +1423,7 @@ pub(crate) mod tests {
         let t = core::pin::pin!(TestThread {
             machine: MachineSlot::new(),
             n: 7,
+            own: OwnSlot::empty(),
         });
         let h = sched_lock();
         let next = Next::of(&h, t.as_ref());
@@ -1190,10 +1448,34 @@ pub(crate) mod tests {
         let t = core::pin::pin!(TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: OwnSlot::empty(),
         });
         let next = Next::of(&sched_lock(), t.as_ref());
         let h = sched_lock();
         next.check(&h);
+    }
+
+    /// `t`'s machine slot given `pm`, with no space: the old handle.
+    fn set_pmap(t: &TestThread, pm: Option<PmapRef>) -> Option<PmapRef> {
+        set_space(t, &t.own, None, pm).1
+    }
+
+    /// The scheduler is told the pages of any thread that has a pmap, whoever runs, and
+    /// follows each change of the space.
+    #[test]
+    fn the_scheduler_weighs_a_thread_that_does_not_run_here() {
+        crate::testutil::install();
+        let t = test_thread();
+        let count = || resident_count(&sched_lock(), t);
+        assert_eq!(count(), None);
+        assert!(set_pmap(t, Some(PmapRef::Kernel)).is_none());
+        for ctx in [CTX_NONE, CTX_FRESH, CTX_LIVE, CTX_DEAD] {
+            t.machine.ctx.store(ctx, AtomicOrdering::Release);
+            assert_eq!(count(), Some(PmapRef::Kernel.resident_count()), "{ctx}");
+        }
+        assert!(matches!(set_pmap(t, None), Some(PmapRef::Kernel)));
+        assert_eq!(count(), None);
+        assert!(!sched_locked());
     }
 
     /// A thread's `Next` names no pmap until one is set, then the one whose handle the slot
@@ -1204,6 +1486,7 @@ pub(crate) mod tests {
         let t = TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: OwnSlot::empty(),
         };
         let named = || {
             let ctx = t.machine.ctx.swap(CTX_NONE, AtomicOrdering::Relaxed);
@@ -1230,6 +1513,7 @@ pub(crate) mod tests {
         let t = TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: OwnSlot::empty(),
         };
         t.machine.ctx.store(CTX_FRESH, AtomicOrdering::Release);
         let _ = set_pmap(&t, Some(PmapRef::Kernel));
@@ -1242,6 +1526,7 @@ pub(crate) mod tests {
         let t = TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: OwnSlot::empty(),
         };
         t.machine.ctx.store(CTX_LIVE, AtomicOrdering::Release);
         let _ = set_pmap(&t, None);
@@ -1253,6 +1538,7 @@ pub(crate) mod tests {
         let t: &'static TestThread = std::boxed::Box::leak(std::boxed::Box::new(TestThread {
             machine: MachineSlot::new(),
             n: 41,
+            own: OwnSlot::empty(),
         }));
         assert!(try_with_current::<TestThread, _>(|p| p.is_none()));
         set_current_static(Some(crate::ds::pin::pin_static(t)));
@@ -1308,6 +1594,7 @@ pub(crate) mod tests {
         std::boxed::Box::leak(std::boxed::Box::new(TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: OwnSlot::empty(),
         }))
     }
 
@@ -1412,6 +1699,48 @@ pub(crate) mod tests {
         set_current_static::<TestThread>(None);
     }
 
+    /// E6: a thread is made current without a switch before its first run, or where it runs
+    /// already; one that sleeps or is queued only past caring, and a dead one never.
+    #[test]
+    fn a_thread_that_waits_is_not_made_current() {
+        for (ctx, may_live, refused) in [
+            (CTX_NONE, false, false),
+            (CTX_FRESH, false, false),
+            (CTX_LIVE, false, true),
+            (CTX_LIVE, true, false),
+            (CTX_DEAD, false, true),
+            (CTX_DEAD, true, true),
+        ] {
+            let why = not_to_be_current(ctx, may_live);
+            assert_eq!(why.is_some(), refused, "{ctx} {may_live}");
+        }
+    }
+
+    /// Past caring (ddb's `boot` on a CPU with no thread) a thread is made current without the
+    /// scheduler's lock, which this CPU may hold or a stopped one, and though another CPU runs
+    /// it; a dead one is refused all the same.
+    #[test]
+    fn past_caring_a_thread_is_made_current_with_no_lock() {
+        crate::testutil::install();
+        let t = test_thread();
+        let pinned = crate::ds::pin::pin_static(t);
+        let other: &'static crate::cpu::CpuCore =
+            std::boxed::Box::leak(std::boxed::Box::new(crate::cpu::CpuCore::new()));
+        crate::cpu::attach(other, 247);
+        other.set_curproc(core::ptr::from_ref(t).cast());
+        let h = sched_lock();
+        make_current(Some(pinned), true); // with the lock taken it would be "locking against myself"
+        assert!(sched_locked(), "still the hold's");
+        assert_eq!(current_addr(), core::ptr::from_ref(t).addr());
+        assert_eq!(t.machine.ctx(), CTX_LIVE);
+        make_current::<TestThread>(None, true);
+        t.machine.ctx.store(CTX_DEAD, AtomicOrdering::Release);
+        let dead = catch_unwind(AssertUnwindSafe(|| make_current(Some(pinned), true)));
+        assert!(dead.is_err());
+        drop(h);
+        other.set_curproc(core::ptr::null());
+    }
+
     /// `need_resched`: the CPU named is asked, and the thread it runs, if any, is owed an AST;
     /// no other CPU's.
     #[test]
@@ -1467,6 +1796,7 @@ pub(crate) mod tests {
         let t = TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: OwnSlot::empty(),
         };
         assert!(core::ptr::eq(slot_of(&t), &t.machine));
     }
@@ -1538,6 +1868,166 @@ pub(crate) mod tests {
         assert_eq!(read_regs(other), None);
         assert!(!sched_locked(), "the lock is released on every way out");
         set_current_static::<TestThread>(None);
+    }
+
+    /// A test thread, leaked, made this host thread's running one.
+    fn running_thread() -> &'static TestThread {
+        crate::testutil::install();
+        let t = test_thread();
+        set_current_static(Some(crate::ds::pin::pin_static(t)));
+        t
+    }
+
+    /// `set_space` of `t`'s slot without a pmap: the old value.
+    fn put(t: &TestThread, v: Option<Arc<u32>>) -> Option<Arc<u32>> {
+        set_space(t, &t.own, v, None).0
+    }
+
+    /// What the running `t` reads in its slot.
+    fn read(t: &TestThread) -> Option<u32> {
+        t.own.with(t, |v| v.map(|v| **v))
+    }
+
+    fn loans(t: &TestThread) -> u32 {
+        t.own.loans.load(Ordering::Relaxed)
+    }
+
+    /// The running thread reads what it put, nests its reads as a fault or an interrupt in
+    /// one does, and gets the old value back when it changes it; the slot drops what it has.
+    #[test]
+    fn a_thread_reads_and_changes_its_own_slot() {
+        let t = running_thread();
+        assert_eq!(read(t), None);
+        let one = Arc::new(1);
+        assert!(put(t, Some(one.clone())).is_none());
+        let both = t.own.with(t, |outer| {
+            assert_eq!(loans(t), 1);
+            let inner = read(t);
+            assert_eq!(loans(t), 1);
+            (outer.map(|v| **v), inner)
+        });
+        assert_eq!(both, (Some(1), Some(1)));
+        assert_eq!(loans(t), 0);
+        let old = put(t, Some(Arc::new(2)));
+        assert!(old.is_some_and(|v| Arc::ptr_eq(&v, &one)));
+        assert_eq!(read(t), Some(2));
+        assert_eq!(put(t, None).as_deref(), Some(&2));
+        assert_eq!(read(t), None);
+        assert_eq!(Arc::strong_count(&one), 1);
+        set_current_static::<TestThread>(None);
+    }
+
+    /// Nobody but its thread reads a slot: not another thread, not code with no thread.
+    #[test]
+    fn a_slot_is_not_read_by_another_thread() {
+        let (t, other) = (running_thread(), test_thread());
+        assert!(put(other, Some(Arc::new(3))).is_none());
+        assert!(catch_unwind(AssertUnwindSafe(|| read(other))).is_err());
+        assert_eq!(loans(other), 0);
+        // Another thread's slot in the running thread's name.
+        let named = catch_unwind(AssertUnwindSafe(|| other.own.with(t, |v| v.is_some())));
+        assert!(named.is_err());
+        let changed = catch_unwind(AssertUnwindSafe(|| set_space(t, &other.own, None, None)));
+        assert!(changed.is_err());
+        set_current_static::<TestThread>(None);
+        assert!(catch_unwind(AssertUnwindSafe(|| read(t))).is_err());
+        assert_eq!(put(other, None).as_deref(), Some(&3), "as it was put");
+    }
+
+    /// A slot is not changed under its own thread's loan, which then goes on reading it; and
+    /// neither an early return nor a panic inside a loan leaves it counted.
+    #[test]
+    fn a_lent_slot_is_not_changed() {
+        let t = running_thread();
+        let _ = put(t, Some(Arc::new(4)));
+        t.own.with(t, |v| {
+            assert!(catch_unwind(AssertUnwindSafe(|| put(t, None))).is_err());
+            assert_eq!(v.map(|v| **v), Some(4));
+        });
+        assert!(!sched_locked());
+        let early = |odd: bool| {
+            t.own.with(t, |v| {
+                if odd {
+                    return None;
+                }
+                v.map(|v| **v)
+            })
+        };
+        assert_eq!((early(true), early(false)), (None, Some(4)));
+        assert_eq!(loans(t), 0);
+        let left = catch_unwind(AssertUnwindSafe(|| {
+            t.own.with(t, |_| -> u32 { panic!("inside a loan") })
+        }));
+        assert!(left.is_err());
+        assert_eq!(loans(t), 0);
+        assert_eq!(put(t, None).as_deref(), Some(&4));
+        set_current_static::<TestThread>(None);
+    }
+
+    /// An interrupt that comes while the slot is being written does not read it.
+    #[test]
+    fn a_slot_being_written_is_not_read() {
+        let t = running_thread();
+        t.own.loans.store(WRITING, Ordering::Relaxed);
+        assert!(catch_unwind(AssertUnwindSafe(|| read(t))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| put(t, None))).is_err());
+        assert_eq!(loans(t), WRITING, "left to its writer");
+        t.own.loans.store(0, Ordering::Relaxed);
+        set_current_static::<TestThread>(None);
+    }
+
+    /// Of a thread that does not run here, only one being made or a dead one has its slot
+    /// changed: not one ready to run, nor one that left its CPU. A loan a dead thread took
+    /// along is forgotten.
+    #[test]
+    fn only_a_new_or_a_dead_thread_s_slot_is_changed_by_another() {
+        crate::testutil::install();
+        let t = test_thread();
+        assert!(put(t, Some(Arc::new(5))).is_none());
+        for ctx in [CTX_FRESH, CTX_LIVE] {
+            t.machine.ctx.store(ctx, AtomicOrdering::Release);
+            assert!(catch_unwind(AssertUnwindSafe(|| put(t, None))).is_err());
+            assert!(!sched_locked());
+        }
+        t.machine.ctx.store(CTX_DEAD, AtomicOrdering::Release);
+        t.own.loans.store(2, Ordering::Relaxed);
+        assert_eq!(put(t, None).as_deref(), Some(&5));
+        assert_eq!(loans(t), 0);
+    }
+
+    /// The value and the pmap change together, and both old ones come back; a refusal changes
+    /// neither.
+    #[test]
+    fn the_space_and_its_pmap_change_together() {
+        let t = running_thread();
+        let named = || t.machine.pmap_of(&sched_lock());
+        let kernel = || Some(PmapRef::Kernel);
+        assert!(
+            set_space(t, &t.own, Some(Arc::new(6)), kernel())
+                .1
+                .is_none()
+        );
+        assert_eq!((read(t), named()), (Some(6), PmapRef::Kernel.as_ptr()));
+        t.own.with(t, |_| {
+            let r = catch_unwind(AssertUnwindSafe(|| set_space(t, &t.own, None, None)));
+            assert!(r.is_err());
+        });
+        assert_eq!((read(t), named()), (Some(6), PmapRef::Kernel.as_ptr()));
+        let (old, old_pm) = set_space(t, &t.own, None, None);
+        assert_eq!(old.as_deref(), Some(&6));
+        assert!(matches!(old_pm, Some(PmapRef::Kernel)));
+        assert!(named().is_null());
+        set_current_static::<TestThread>(None);
+    }
+
+    /// The running thread is pinned from a plain borrow; no other thread is.
+    #[test]
+    fn only_the_running_thread_is_pinned() {
+        let (t, other) = (running_thread(), test_thread());
+        assert!(current_pin_of(t).is_some_and(|p| core::ptr::eq(p.get_ref(), t)));
+        assert!(current_pin_of(other).is_none());
+        set_current_static::<TestThread>(None);
+        assert!(current_pin_of(t).is_none());
     }
 }
 /* </TESTS> */

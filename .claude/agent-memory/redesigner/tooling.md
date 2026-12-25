@@ -936,3 +936,6 @@ metadata:
 - (N9.0.6) `#ifdef X` does not see an enumerator: to ask that a header has no `X`, declare `enum { X };` in the `#else`.
 - needless_pass_by_value on a by-value "token" struct whose fields are all Copy: a `let` that takes it apart does not count as consuming it; take it apart in the parameter, `fn p_free(&self, Retired { page, hdr }: Retired)` (N9.2).
 - A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.
+- To learn a type's size on arm64 with no run: `const _: [(); 1] = [(); size_of::<T>()];` in a target check; the error names both sizes.
+- `lz check` names a method of `impl Trait for T` as `T::method`, never `Trait::method`, in a `[[module.fn]]` target.
+- Two queues of one agent (its own cargo, the machine lock): take your own `mkdir` lock first and give it back when the machine lock is taken, so a wait for the machine never stops your own checks.

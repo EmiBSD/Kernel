@@ -172,8 +172,9 @@ impl ProcGlue for BenchGlue {
             None => std::process::exit(1),
         }
     }
-    fn user_vmspace(_p: &Thread<Self>) -> Option<&Vmspace> {
-        VM.get().map(|v| &**v)
+    /// The thread's own slot, as the kernel's glue: the bench's thread is the running one.
+    fn with_user_vmspace<R>(p: &Thread<Self>, f: impl FnOnce(Option<&Vmspace>) -> R) -> R {
+        p.with_vmspace(f)
     }
 }
 
@@ -206,9 +207,11 @@ fn main() {
         false,
     );
     let serial = vm.vm_map.sserial();
-    let _ = VM.set(vm);
+    let _ = VM.set(vm.clone());
     let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR, ())));
     let p: Pin<&'static Thread<BenchGlue>> = hal::ds::pin::pin_static(t);
+    drop(t.set_vmspace(Some(vm)));
+    hal::cpu::thread::set_current_static(Some(p));
     let mut pins = std::vec![0u32; sysdefs::proc::syscall::SYS_MAXSYSCALL];
     pins[SYS_getpid as usize] = 0x40;
     let Some(pins) = MArray::new(kernel::vm::mmap::M_PINSYSCALL, M_WAITOK, pins.len(), |i| {

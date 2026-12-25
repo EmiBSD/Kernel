@@ -77,11 +77,11 @@
 //!   `thread_setup` itself; `cpu_fork` stays for the machine contract (amd64's, N10).
 
 use core::ffi::c_void;
+use core::pin::Pin;
 use core::ptr;
 
 use crate::machine::pmap::pmap_activate;
 use crate::sys::proc::Proc;
-use crate::sys::proc::ProcExt;
 
 /// `cpu_fork`: finish a fork operation, with process `p2` nearly set up. Copy and update the
 /// kernel stack and pcb, making the child ready to run, and marking it so that it can return
@@ -89,24 +89,28 @@ use crate::sys::proc::ProcExt;
 /// pcb copied, the trap frame copied with the user stack and TCB, the switch frame into the
 /// trampoline with `func`'s number and `arg`).
 pub fn cpu_fork(
-    p1: &Proc,
-    p2: &Proc,
+    p1: Pin<&Proc>,
+    p2: Pin<&Proc>,
     stack: *mut u8,
     tcb: *mut u8,
     func: fn(*mut c_void),
     arg: *mut c_void,
 ) {
-    pmap_activate(p2);
+    // The child's space is its process's: nobody but the child reads its own handle.
+    match p2.process().vmspace_share() {
+        Some(vm) => pmap_activate(&p2, vm.vm_map.pmap()),
+        None => crate::kern::subr_prf::panic(format_args!("cpu_fork: no address space")),
+    }
 
     // Both words of the start: a NULL `arg` is the new thread itself (`words` puts `p2`'s
     // address in the second), as `kernel::proc::fork`'s own `cpu_fork` passes them.
     let (start, arg) = kernel::proc::fork::Start::Legacy(func, arg.expose_provenance())
-        .words(ptr::from_ref(p2).addr());
+        .words(ptr::from_ref(p2.get_ref()).addr());
     let h = hal::cpu::thread::sched_lock();
     hal::cpu::thread::thread_setup(
         &h,
-        hal::ds::pin::pin_static(p1.as_static()),
-        hal::ds::pin::pin_static(p2.as_static()),
+        p1,
+        p2,
         hal::cpu::thread::UserStart {
             stack: stack.addr(),
             tcb: tcb.expose_provenance(),

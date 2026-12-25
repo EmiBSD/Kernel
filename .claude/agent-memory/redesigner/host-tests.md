@@ -820,6 +820,10 @@ metadata:
 - (N9.2) Comparing `bsd`'s and `hal`'s bench rows on the host: `bsd`'s host double answered `cpu_number()` with 0, `hal`'s reads a thread-local (about 1.3 ns a call in release); a row whose whole cost is per-CPU lists shows it, the machine does not.
 - (N9.7) `offset_of!` pins of a default-representation struct: a new field may land after the pinned one, so run the test before changing its number; the feature sets differ (`nfsserver`), so run both.
 - Before a commit body says "the kernel's tests cover the ones removed from bsd", compare assertion by assertion (dump the removed test beside its twin), not test by test: N9.7's review found a drained pipe's empty scan and a helper's short-buffer case lost, and the full comparison found five more.
+- `hal::cpu::thread`'s current thread admits one thread type per test process (`check_type`): among the kernel's test glues only `SchedGlue` may use it; the other glues answer through a hook's default.
+- A test that weighs CPUs (`sched_choosecpu`) wins draws with the lowest number: write the expected choice from `cost <= other`, not `<`.
 - (N9.6) A test file installed with `VNOPS` and no vnode panics when it is closed: give a test's file its own `FileOps`.
 - (N9.6) Where a fixture already holds the kernel lock, assert `klock::depth()` before and after a call, not that the lock is free.
 - (N9.6) Which sysctl names are vslocked shows from outside: with a thread that has no memory, a vslocked name answers `EFAULT` for a buffer and an unlocked one copies.
+- A hal test that attaches a fake CPU takes a number no other test has (`grep "attach(" sys/hal/cpu`): the second attach of a number is a panic, seen only when both tests run.
+- To test the slot of a running thread (`Thread::with_vmspace`) use `sched::tests::{SchedGlue, run_as}` with a `Process::new` of your own, leaked: the shared `PR` would keep limits and spaces of a memory that the next test drops.

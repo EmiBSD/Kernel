@@ -89,7 +89,7 @@ use bsd::machine::{Cpu, Machine};
 use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::malloc::{KERN_MALLOC_BUCKET, M_NOWAIT, M_TEMP};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
-use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
+use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
 use hal::arch::host::copy::{USER_BASE, user_bytes};
@@ -273,7 +273,6 @@ fn running_thread() -> &'static Proc {
     kernel::vm::map::uvm_map_init();
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
-    p.place();
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(
         PAGE_SIZE,
         1 << 30,

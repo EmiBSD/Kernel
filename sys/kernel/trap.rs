@@ -619,10 +619,10 @@ impl<G: ProcGlue> hal::cpu::trap::KernelFault for KernelTrap<G> {
             // map = &p->p_vmspace->vm_map; with no thread (or no address space) the kernel
             // map, where the C dereferences p (hal's trap.rs's deviations).
             FaultSource::KernelUser => G::with_curproc(|p| match p {
-                Some(p) => match G::user_vmspace(p) {
+                Some(p) => G::with_user_vmspace(p, |vm| match vm {
                     Some(vm) => crate::syscall::uvm_user_fault(p, vm, va, access),
                     None => kernel_fault(va, Some(&p.p_ru)),
-                },
+                }),
                 None => kernel_fault(va, None),
             }),
         }

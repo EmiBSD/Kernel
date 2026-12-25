@@ -300,8 +300,8 @@ impl Cpu for Machine {
 
     /// Nothing to set up: the host never switches to the thread.
     fn cpu_fork(
-        _p1: &Proc,
-        _p2: &Proc,
+        _p1: core::pin::Pin<&Proc>,
+        _p2: core::pin::Pin<&Proc>,
         _stack: *mut u8,
         _tcb: *mut u8,
         _func: fn(*mut core::ffi::c_void),

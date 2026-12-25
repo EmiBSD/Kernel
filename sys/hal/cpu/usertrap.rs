@@ -118,6 +118,7 @@ mod tests {
         let t: &'static TestThread = std::boxed::Box::leak(std::boxed::Box::new(TestThread {
             machine: MachineSlot::new(),
             n: 0,
+            own: crate::cpu::thread::OwnSlot::empty(),
         }));
         set_current_static(Some(crate::ds::pin::pin_static(t)));
         let mut g = ExitGate::new();

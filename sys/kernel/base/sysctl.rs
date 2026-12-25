@@ -961,7 +961,9 @@ pub fn sysctl_vslock<G: ProcGlue>(p: &Thread<G>, addr: usize, len: usize) -> Res
         let res = if atop(len) as i64 > max - held {
             Err(Errno::ENOMEM)
         } else {
-            match p.vmspace_share() {
+            // The process's handle, not a loan of the thread's: the lock keeps it until the
+            // buffer is let go.
+            match p.process().vmspace_share() {
                 Some(vm) => crate::vm::glue::uvm_vslock(
                     &vm.vm_map,
                     addr,

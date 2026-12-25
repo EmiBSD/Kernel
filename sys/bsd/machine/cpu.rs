@@ -43,6 +43,7 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
+use core::pin::Pin;
 use core::sync::atomic::AtomicI32;
 
 use crate::machine::Machine;
@@ -166,8 +167,8 @@ pub trait Cpu {
     /// `proc_trampoline_mi` and then `func(arg)`. A non-null `stack`/`tcb` give a user
     /// thread its own stack and TCB.
     fn cpu_fork(
-        p1: &Proc,
-        p2: &Proc,
+        p1: Pin<&Proc>,
+        p2: Pin<&Proc>,
         stack: *mut u8,
         tcb: *mut u8,
         func: fn(*mut c_void),

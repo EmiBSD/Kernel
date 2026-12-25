@@ -12,7 +12,7 @@
 
 [ratchet]
 forbid_floor = 941
-legacy_ceiling = 214
+legacy_ceiling = 212
 legacy_baseline = 8748
 hal_ceiling = 600
 baseline_date = "2026-10-10"
@@ -115,4 +115,4 @@ total = 180
 
 [[subsystem]]
 name = "sys"
-total = 107
+total = 105

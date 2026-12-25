@@ -74,6 +74,7 @@ use crate::net::proto::Protocol;
 use crate::net::socket::{SocketRef, sobind, soclose, socreate, solock, soreceive, sosend};
 use crate::netinet::in_proto::{InetDomain, RipProtocol, TcpProtocol, UdpProtocol, inetsw_set};
 use crate::proc::cred::{CredRef, Ucred};
+use crate::proc::resource::{Plimit, PlimitRef, RLIM_INFINITY};
 use crate::proc::{ProcGlue, Thread, process_alloc, thread_alloc};
 use crate::time::timeout::Timeout;
 
@@ -216,6 +217,13 @@ pub fn new_thread(pid: i32, uid: u32) -> (&'static crate::proc::Process<G>, &'st
     c.cr_ruid.set(uid);
     drop(pr.set_ucred(CredRef::new(c)));
     crate::sig::test_sigacts(&pr);
+    // No limits, as a thread's that writes: `vn_fsizechk` asks for its own.
+    let mut limits = Plimit::new();
+    for l in &mut limits.pl_rlimit {
+        l.rlim_cur = RLIM_INFINITY;
+        l.rlim_max = RLIM_INFINITY;
+    }
+    drop(pr.set_limit(PlimitRef::new(limits)));
     let t = thread_alloc::<G>(&pr, ());
     drop(t.set_cred(pr.ucred()));
     let p: &'static Thread<G> = hal::mem::pool::PoolBox::leak(t);

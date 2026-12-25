@@ -469,9 +469,11 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
 fn uvm_purge<G: ProcGlue>(p: &Thread<G>) {
     kassert!(!klock::kernel_lock_held());
     G::pmap_purge(p);
-    if let Some(vm) = p.vmspace_share() {
-        crate::vm::map::uvmspace_purge(&vm);
-    }
+    G::with_user_vmspace(p, |vm| {
+        if let Some(vm) = vm {
+            crate::vm::map::uvmspace_purge(vm);
+        }
+    });
 }
 
 /// `wakeup(pr)`: the channel a process's parent sleeps on in `wait` ("wait") and `vfork`
@@ -549,11 +551,11 @@ pub fn reaper<G: ProcGlue>() -> ! {
             Dead::Main(pr) => {
                 // The main thread's u-area and address space handle, taken under `ps_mtx`
                 // (the box stays its process's) and freed outside it.
-                let (uarea, (pmap, vm)) = {
+                let (uarea, vm) = {
                     let mut g = pr.ps_mtx.lock();
                     match pr.take_main_locked(&mut g) {
                         Some(b) => {
-                            let vm = b.take_vmspace_locked(&mut g);
+                            let vm = b.set_vmspace(None);
                             let u = b.take_uarea();
                             pr.set_main_locked(&mut g, b);
                             (u, vm)
@@ -565,7 +567,6 @@ pub fn reaper<G: ProcGlue>() -> ! {
                     }
                 };
                 drop(uarea);
-                drop(pmap);
                 drop(vm);
 
                 // Release the rest of the process's vmspace (uvm_exit).
