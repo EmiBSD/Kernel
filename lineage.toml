@@ -30810,6 +30810,13 @@ status = "redesigned"
 notes = "N9.0.10a: <ufs/ufs/quota.h>'s userland interface (struct dqblk, the quotactl commands, the file names, the grace times) out of kernel::fs::ufs::ufs::quota, held to the header by c_abi!"
 
 [[module]]
+rust = "sys/lib/sysdefs/vm/uvmexp.rs"
+lz = ["sys/uvm/uvmexp.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.0.10a: <uvm/uvmexp.h>'s VM_* MIBs and struct uvmexp (UvmexpCopy, abi_pod) out of hal::vm::uvmexp, held to the header by c_abi!; the live counters stay hal's"
+
+[[module]]
 rust = "sys/lib/sysdefs/dev/tty.rs"
 lz = ["sys/sys/tty.rs"]
 status = "redesigned"

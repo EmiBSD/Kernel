@@ -498,8 +498,8 @@
 //!   `ps_libcpin`, a `hal::sync::slot::ReadMostly<kernel::proc::PinTable>` since N4.6a):
 //!   `pin_check` borrows it, `exit` and `exec` replace it and it goes with its owner (the C's
 //!   `free(.., M_PINSYSCALL, ..)`).
-//! - `uvmexp` goes out to `vm.uvmexp` as the bytes `UvmexpCopy::to_ne_bytes` lays out (hal),
-//!   so `bsd`'s `unsafe impl SysctlPlain for UvmexpCopy` is gone.
+//! - `uvmexp` goes out to `vm.uvmexp` as the bytes of `sysdefs::vm::uvmexp::UvmexpCopy`, so
+//!   `bsd`'s `unsafe impl SysctlPlain for UvmexpCopy` is gone.
 
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};

@@ -94,7 +94,6 @@ use core::sync::atomic::Ordering;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::user::UserPtr;
-use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Gid, Pid, Uid, major};
 use sysdefs::dev::audioio::{
@@ -163,6 +162,7 @@ use sysdefs::proc::sysctl::{
 };
 use sysdefs::vm::mman::PROT_EXEC;
 use sysdefs::vm::swap::{SWAP_NSWAP, SWAP_STATS};
+use sysdefs::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 
 use super::acct::APLEDGE;
 use super::cred::groupmember;

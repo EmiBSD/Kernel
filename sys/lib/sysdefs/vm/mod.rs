@@ -24,5 +24,7 @@ pub mod mman;
 #[forbid(unsafe_code)]
 pub mod swap;
 #[forbid(unsafe_code)]
+pub mod uvmexp;
+#[forbid(unsafe_code)]
 pub mod vmmeter;
 /* </CODE> */
