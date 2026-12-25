@@ -482,6 +482,15 @@ fn c_field(name: &str) -> String {
     }
 }
 
+/// A field of ours as Rust writes it: one named by a keyword is `r#type`.
+fn written(name: &str) -> String {
+    if KEYWORDS.contains(&name) {
+        format!("r#{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// What a field with no row is: `_pad`, `_pad0`, ... a hole, any other the C's member.
 fn default_field(name: &str) -> Bound {
     match name.strip_prefix("_pad") {
@@ -1370,7 +1379,7 @@ fn whole(t: &Type) -> String {
         let pattern = if t.fields.is_empty() {
             format!("{r}(_)")
         } else {
-            let fields: Vec<String> = names.map(|f| format!("{f}: _")).collect();
+            let fields: Vec<String> = names.map(|f| format!("{}: _", written(f))).collect();
             format!("{r} {{ {} }}", fields.join(", "))
         };
         format!("    const _: fn(&{r}) = |v| {{\n        let {pattern} = v;\n    }};\n")
@@ -1467,6 +1476,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
             if t.tag != Tag::Enum && matches!(b, Bound::To(_) | Bound::Bits(_)) {
                 let off = int(format!("emi_o_{r}__{f}"))?;
                 let size = int(format!("emi_z_{r}__{f}"))?;
+                let f = written(f);
                 let _ = write!(layouts, "\n        {f}: {off}, {size};");
                 empty = false;
             }
@@ -2492,6 +2502,19 @@ struct fix_head { u_int tag; u_int _pad; };
             "#define FIX_PAIR 1,0",
         );
         assert!(ask("pairp", &ok, &public).is_err());
+    }
+
+    #[test]
+    fn a_member_named_by_a_keyword_of_rusts_is_compared() {
+        let f = with(
+            &fixture(),
+            "    pub limit: u32,\n",
+            "    pub r#type: u32,\n",
+        );
+        let header = with(HEADER, "u_int limit;", "u_int type;");
+        let check = ask("keyword", &f, &header).unwrap();
+        assert!(check.contains("r#type: 0, 4;"), "{check}");
+        build("keyword", &f, &check).unwrap();
     }
 
     #[test]
