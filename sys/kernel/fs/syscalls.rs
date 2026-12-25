@@ -3736,9 +3736,9 @@ mod tests {
                 mp.syncer().is_some(),
             )
         };
-        assert!(mp.found_damage());
+        assert!(mp.found_damage(true));
         assert_eq!(state(), (MNT_RDONLY, true, true));
-        assert!(!mp.found_damage(), "told once");
+        assert!(!mp.found_damage(true), "told once");
         assert_eq!(update(MNT_RELOAD | MNT_RDONLY), Err(Errno::EOPNOTSUPP));
         testfs::set_mount_error(Some(Errno::EROFS));
         assert_eq!(update(0), Err(Errno::EROFS));
@@ -3750,7 +3750,7 @@ mod tests {
         assert_eq!(update(MNT_RELOAD | MNT_RDONLY), Ok(()));
         assert_eq!(update(0), Ok(()));
         assert_eq!(state(), (0, false, true));
-        assert!(mp.found_damage(), "told again");
+        assert!(mp.found_damage(true), "told again");
         assert_eq!(update(0), Ok(()));
         assert_eq!(state(), (0, false, true));
     }

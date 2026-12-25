@@ -102,10 +102,10 @@
 //!   answers 0), out-of-bounds inode offsets; the kernel would panic on the division
 //!   (docs/OPENBSD_BUGS.md, row 64; the main session's keep of N5.6c3 replaced by the slice
 //!   of 2026-12-10, the user's "dale").
-//! - A file system that was found damaged while it was mounted ([`Mount::is_damaged`],
-//!   docs/OPENBSD_BUGS.md, row 1070) keeps `E2FS_ERRORS` in its super block, whatever writes
-//!   that later, and `mount -u` makes it read-write again only with `MNT_FORCE`, as ffs's
-//!   `fs_clean` has it.
+//! - A file system that was found damaged while it was mounted (docs/OPENBSD_BUGS.md, row 1070)
+//!   keeps `E2FS_ERRORS` in its super block, whatever writes that later, and `mount -u` makes it
+//!   read-write again only with `MNT_FORCE`, as ffs's `fs_clean` has it, after a `mount -ur`
+//!   too: until a reload reads a super block that fsck(8) has mended (`um_damaged`).
 //! - It refuses, in the same way, a super block of no group, or whose group descriptors do not
 //!   fit in its first group, where they lie (docs/OPENBSD_BUGS.md, row 1046): the C allocates
 //!   them by the number of groups the super block gives, so that a crafted image panics
@@ -361,9 +361,21 @@ pub fn ext2fs_mount<G: ProcGlue>(
     if mp.flag() & MNT_UPDATE != 0 {
         let u: &UfsmountRef<G> = ump.insert(vfstoufs(mp));
         let fs = u.um_e2fs();
-        // Not in the C (row 1070): what was found damaged is not writable again without force.
-        if mp.is_damaged() && mp.flag() & (MNT_WANTRDWR | MNT_FORCE) == MNT_WANTRDWR {
-            return Err(Errno::EROFS);
+        // Not in the C (row 1070): what was found damaged is not writable again without force,
+        // until fsck(8) ran and it was read again.
+        let mended = || {
+            let damaged = u.um_damaged.load(Ordering::Relaxed);
+            if damaged && mp.flag() & (MNT_WANTRDWR | MNT_FORCE) == MNT_WANTRDWR {
+                printf(format_args!(
+                    "WARNING: R/W mount of {} denied.  Filesystem is not clean - run fsck\n",
+                    fs.fsmnt()
+                ));
+                return Err(Errno::EROFS);
+            }
+            Ok(())
+        };
+        if mp.flag() & MNT_RELOAD == 0 {
+            mended()?;
         }
         if fs.e2fs_ronly.get() == 0 && mp.flag() & MNT_RDONLY != 0 {
             let mut flags = WRITECLOSE;
@@ -383,6 +395,7 @@ pub fn ext2fs_mount<G: ProcGlue>(
         }
         if mp.flag() & MNT_RELOAD != 0 {
             ext2fs_reload(mp, ndp.ni_cnd.cn_cred, p)?;
+            mended()?;
         }
         if fs.e2fs_ronly.get() != 0 && mp.flag() & MNT_WANTRDWR != 0 {
             // Not in the C (docs/OPENBSD_BUGS.md, row 65): the upgrade is refused for what a
@@ -720,6 +733,9 @@ pub fn ext2fs_reload<G: ProcGlue>(
             e2fs_sbload(t.bytes(), fs);
             brelse(t);
             e2fs_sbfill(fs, gd);
+            if fs.e2fs_state() & E2FS_ERRORS == 0 {
+                ump.um_damaged.store(false, Ordering::Relaxed);
+            }
         }
         Err(e) => {
             brelse(t);
@@ -2296,6 +2312,26 @@ mod tests {
     }
 
     #[test]
+    fn a_name_goes_from_an_inode_of_any_link_count() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        for isz in [128, 256] {
+            let d = crafted::prepare(KIND, newfs::mkfs(isz));
+            let ino = |dir, name| crafted::entry_ino(&d[block_at(&d, isz, dir, 0)..], name);
+            let dir = ino(2, b"dir");
+            let counts = [
+                ("/", 2),
+                ("/dir", dir),
+                ("/old", ino(2, b"old")),
+                ("/dir/old", ino(dir, b"old")),
+                ("/link5", ino(2, b"link5")),
+            ]
+            .map(|(what, ino)| (what, ITABLE * B + (ino - 1) * isz + 26));
+            crafted::no_link_goes(KIND, &d, counts[2].1);
+            crafted::sweep_links(KIND, &d, &counts);
+        }
+    }
+
+    #[test]
     fn a_block_of_pointers_to_itself_is_walked_once() {
         // docs/OPENBSD_BUGS.md, 1070: in the file system, and past its end on a longer device.
         let d = crafted::prepare(KIND, newfs::mkfs(128));
@@ -2335,34 +2371,58 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_file_system_found_damaged_takes_no_more_changes_and_keeps_its_errors() {
-        // docs/OPENBSD_BUGS.md, 1070: the block 1 of `/old` is free in the map.
+    /// A disk whose map says that the block 1 of `/old` is free.
+    fn old_block_free() -> Vec<u8> {
         let mut d = crafted::prepare(KIND, newfs::mkfs(128));
         let old = crafted::entry_ino(&d[block_at(&d, 128, 2, 0)..], b"old");
         let bit = block_at(&d, 128, old, 1) / B - 1;
         assert_ne!(d[BBITMAP * B + bit / 8] & 1 << (bit % 8), 0, "in use");
         d[BBITMAP * B + bit / 8] &= !(1 << (bit % 8));
+        d
+    }
+
+    #[test]
+    fn no_directory_is_mended_on_a_damaged_one() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        let d = old_block_free();
+        let dir = crafted::entry_ino(&d[block_at(&d, 128, 2, 0)..], b"dir");
+        crafted::no_size_is_mended(KIND, d, ITABLE * B + (dir - 1) * 128 + 4);
+    }
+
+    #[test]
+    fn a_file_system_found_damaged_takes_no_more_changes_and_keeps_its_errors() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        let d = old_block_free();
         let left = crafted::damage(KIND, d.clone(), &|p, mp| {
             let ump = vfstoufs(mp);
             let fs = ump.um_e2fs();
-            let update = |flags| {
-                let was = mp.flag();
-                mp.set_flag(was | MNT_UPDATE | flags);
-                let r = ext2fs_mount(mp, b"/ext", &mut [], &mut nd(p), p);
-                mp.set_flag(was);
-                r
-            };
-            assert_eq!(update(MNT_WANTRDWR), Err(Errno::EROFS));
+            let update = |flags| crafted::update(p, mp, flags);
+            // `mount -uw` before fsck(8), also after a `mount -ur`; and by force.
+            assert_eq!(update(0), Err(Errno::EROFS));
             assert_eq!(update(MNT_RDONLY), Ok(()));
             assert_eq!((fs.e2fs_ronly.get(), fs.e2fs_fmod.get()), (1, 0));
             assert_ne!(fs.e2fs_state() & E2FS_ERRORS, 0);
-            assert_eq!(update(MNT_WANTRDWR | MNT_FORCE), Ok(()));
-            assert_eq!(fs.e2fs_ronly.get(), 0);
+            assert!(!mp.is_damaged());
+            assert_eq!(update(0), Err(Errno::EROFS));
+            assert_ne!(mp.flag() & MNT_RDONLY, 0);
+            assert_eq!(update(MNT_FORCE), Ok(()));
+            assert_eq!((fs.e2fs_ronly.get(), mp.flag() & MNT_RDONLY), (0, 0));
         });
-        let same = crafted::damage(KIND, d, &|_, _| ());
+        let same = crafted::damage(KIND, d.clone(), &|_, _| ());
+        let at = SB + offset_of!(Ext2fs, e2fs_state);
+        // Read again, without fsck(8) and after it.
+        crafted::damage(KIND, d, &|p, mp| {
+            let update = |flags| crafted::update(p, mp, flags);
+            assert_eq!(update(MNT_RDONLY), Ok(()));
+            assert_eq!(update(MNT_RDONLY | MNT_RELOAD), Ok(()));
+            assert_eq!(update(0), Err(Errno::EROFS));
+            let mut d = disk();
+            d[at..at + 2].copy_from_slice(&E2FS_ISCLEAN.to_le_bytes());
+            set_disk(d);
+            assert_eq!(update(MNT_RDONLY | MNT_RELOAD), Ok(()));
+            assert_eq!(update(0), Ok(()));
+        });
         for d in [left, same] {
-            let at = SB + offset_of!(Ext2fs, e2fs_state);
             let state = u16::from_le_bytes([d[at], d[at + 1]]);
             assert_ne!(state & E2FS_ERRORS, 0, "fsck(8) runs");
         }

@@ -2443,6 +2443,27 @@ mod tests {
     }
 
     #[test]
+    fn a_name_goes_from_an_inode_of_any_link_count() {
+        // docs/OPENBSD_BUGS.md, 1070: "ffs_update: bad link cnt".
+        for &params in FORMATS {
+            let d = full(params);
+            let at = |ino| inode_at(&d, params.ufs2, ino, 0);
+            let ino = |dir, name| crafted::entry_ino(&d[at(dir).1..], name);
+            let dir = ino(2, b"dir");
+            let counts = [
+                ("/", 2),
+                ("/dir", dir),
+                ("/old", ino(2, b"old")),
+                ("/dir/old", ino(dir, b"old")),
+                ("/link5", ino(2, b"link5")),
+            ]
+            .map(|(what, ino)| (what, at(ino).0 + 2));
+            crafted::no_link_goes(KIND, &d, counts[2].1);
+            crafted::sweep_links(KIND, &d, &counts);
+        }
+    }
+
+    #[test]
     fn a_block_of_pointers_to_itself_is_walked_once() {
         // docs/OPENBSD_BUGS.md, 1070: at three levels, a step for each block of a file of
         // terabytes. In the file system, and past its end on a longer device.
@@ -2547,6 +2568,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn no_directory_is_mended_on_a_damaged_one() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        for &params in FORMATS {
+            let mut d = full(params);
+            free_a_block(&mut d, params.ufs2, b"old", 1);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let dir = crafted::entry_ino(&d[root..], b"dir");
+            let size = inode_at(&d, params.ufs2, dir, 0).0 + if params.ufs2 { 16 } else { 8 };
+            crafted::no_size_is_mended(KIND, d, size);
+        }
+    }
+
     /// `then` with `/dir`, of forty names, and what says whether it is hashed, which it is.
     #[cfg(feature = "ufs_dirhash")]
     fn with_a_hash(
@@ -2616,22 +2650,16 @@ mod tests {
             let left = crafted::damage(KIND, d.clone(), &|p, mp| {
                 let ump = vfstoufs(mp);
                 let fs = ump.um_fs();
-                let update = |flags| {
-                    let was = mp.flag();
-                    mp.set_flag(was | MNT_UPDATE | flags);
-                    let r = ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p);
-                    mp.set_flag(was);
-                    r
-                };
+                let update = |flags| crafted::update(p, mp, flags);
                 // `mount -uw` before fsck(8), and `mount -ur`, after which nothing is left to
                 // be written.
-                assert_eq!(update(MNT_WANTRDWR), Err(Errno::EROFS));
+                assert_eq!(update(0), Err(Errno::EROFS));
                 assert_eq!(fs.fs_ronly(), 0);
                 assert_eq!(update(MNT_RDONLY), Ok(()));
                 assert_eq!((fs.fs_ronly(), fs.fs_clean(), fs.fs_fmod()), (1, 0, 0));
-                assert_eq!(update(MNT_WANTRDWR), Err(Errno::EROFS));
+                assert_eq!(update(0), Err(Errno::EROFS));
                 // By force.
-                assert_eq!(update(MNT_WANTRDWR | MNT_FORCE), Ok(()));
+                assert_eq!(update(MNT_FORCE), Ok(()));
                 assert_eq!((fs.fs_ronly(), fs.fs_clean()), (0, 0));
             });
             // Without an update too.

@@ -110,7 +110,7 @@
 //!   way; the variant is the check of `um_fstype` the C leaves to its callers.
 
 use core::fmt;
-use core::sync::atomic::{AtomicI64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
 
 use hal::ds::link::Link;
 use hal::mem::malloc::{M_WAITOK, MArc, nkmempages};
@@ -119,7 +119,6 @@ use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Daddr;
-use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::inode::{I32Word, Inode, U32Word, U64Word};
 use super::quota::MAXQUOTAS;
@@ -174,6 +173,10 @@ pub struct Ufsmount<G: ProcGlue> {
     pub um_itime: [AtomicI64; MAXQUOTAS],
     /// `um_qflags`: quota specific flags.
     pub um_qflags: [AtomicU8; MAXQUOTAS],
+    /// The file system was found damaged ([`ufs_contradiction`]) while it took writes, and its
+    /// super-block was not read again since without the mark of it: whatever `mount -ur`
+    /// settled, ext2fs does not make it writable again without force (ffs has `fs_clean`).
+    pub um_damaged: AtomicBool,
     /// `ufsmount_u`: the in-core super-block, set once by `ffs_mountfs` or `ext2fs_mountfs`.
     fs: OnceStatic<UfsSuper>,
 }
@@ -213,6 +216,7 @@ impl<G: ProcGlue> Ufsmount<G> {
             um_btime: [const { AtomicI64::new(0) }; MAXQUOTAS],
             um_itime: [const { AtomicI64::new(0) }; MAXQUOTAS],
             um_qflags: [const { AtomicU8::new(0) }; MAXQUOTAS],
+            um_damaged: AtomicBool::new(false),
             fs: OnceStatic::new(),
         }
     }
@@ -360,23 +364,30 @@ pub(in crate::fs::ufs) fn ufs_contradiction<G: ProcGlue>(
 ) -> Errno {
     let mp = ip.mount();
     let ump = ip.ump();
-    let rdonly = mp.flag() & MNT_RDONLY != 0;
-    let tell = mp.found_damage();
-    match ump.fs.get() {
+    // By the super-block, not by the mount's flag: `mount -ur` sets that before it has written
+    // what is in core.
+    let rdonly = match ump.fs.get() {
         Some(UfsSuper::Ffs(fs)) => {
+            let rdonly = fs.fs_ronly() != 0;
             if !rdonly {
                 fs.set_fs_flags(fs.fs_flags() | FS_UNCLEAN);
             }
+            rdonly
         }
         #[cfg(feature = "ext2fs")]
         Some(UfsSuper::Ext2(fs)) => {
+            let rdonly = fs.e2fs_ronly.get() != 0;
             if !rdonly {
                 fs.set_e2fs_state(fs.e2fs_state() | E2FS_ERRORS);
             }
+            rdonly
         }
         None => kpanic(format_args!("ufsmount {ump:p}: no super-block")),
+    };
+    if !rdonly {
+        ump.um_damaged.store(true, Ordering::Relaxed);
     }
-    if tell {
+    if mp.found_damage(!rdonly) {
         let now = if rdonly {
             ""
         } else {
@@ -399,6 +410,24 @@ pub(in crate::fs::ufs) fn ufs_undamaged<G: ProcGlue>(ip: &Inode<G>) -> Result<()
         return Err(Errno::EROFS);
     }
     Ok(())
+}
+
+/// That `ip` has a link to lose, asked before one of its names, or a directory in it, goes. A
+/// count of none or fewer contradicts the name that led to it, and the count of FFS, one lower
+/// than its least, is another number than the one in core.
+pub(in crate::fs::ufs) fn ufs_has_links<G: ProcGlue>(ip: &Inode<G>) -> Result<(), Errno> {
+    let links = match ip.ump().fs.get() {
+        #[cfg(feature = "ext2fs")]
+        Some(UfsSuper::Ext2(_)) => i32::from(ip.i_e2din().i_e2fs_nlink()),
+        _ => ip.dip_nlink(),
+    };
+    if links > 0 {
+        return Ok(());
+    }
+    Err(ufs_contradiction(
+        ip,
+        format_args!("inode {} has a name and {links} links", ip.i_number),
+    ))
 }
 
 /// `MNINDIR(ump)`: indirect pointers per block.

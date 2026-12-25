@@ -73,8 +73,9 @@
 //! - `ufs_dirbadentry` returns `bool` (`true` for the C's 1, a bad entry) and takes the block
 //!   and the entry's offset; `ufs_dirempty` returns `bool`.
 //! - A damaged directory of a file system mounted read-write is an `EIO` of the lookup, and the
-//!   file system takes no more changes, where the C's [`ufs_dirbad`] panics ("bad dir"); one of a
-//!   read-only file system is passed over with the C's line, as there. [`ufs_direnter`] looks at
+//!   file system takes no more changes, where the C's [`ufs_dirbad`] panics ("bad dir"); the
+//!   next ones there are errors too, and no size is corrected; one of a file system mounted
+//!   read-only is passed over with the C's line, as there. [`ufs_direnter`] looks at
 //!   the entries of the slot that the lookup found before it moves the first: when they do not
 //!   leave the room (the C's "compact1" and "compact2", or a write past the block, since the
 //!   lookup checks them only with `dirchk`) it answers the same and changes nothing
@@ -138,7 +139,7 @@ use super::ufs_dirhash::{
     ufsdirhash_newblk, ufsdirhash_remove,
 };
 use super::ufs_vnops::ucred;
-use super::ufsmount::ufs_contradiction;
+use super::ufsmount::{ufs_contradiction, ufs_has_links};
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::uio::UioRw;
@@ -689,11 +690,12 @@ fn lookup_round<G: ProcGlue>(
 }
 
 /// `ufs_dirbad`: report a bad directory entry: an error on a read-write file system, whose
-/// contents contradict each other; on a read-only one the caller goes on past it.
+/// contents contradict each other, or on one that was found so ([`Mount::is_damaged`]), where
+/// nothing is corrected any more; on a read-only one the caller goes on past it.
 #[cold]
 pub fn ufs_dirbad<G: ProcGlue>(ip: &Inode<G>, offset: Doff, how: &str) -> Result<(), Errno> {
     let mp = vmount(ip.itov());
-    if mp.flag() & MNT_RDONLY == 0 {
+    if mp.flag() & MNT_RDONLY == 0 || mp.is_damaged() {
         return Err(ufs_contradiction(
             ip,
             format_args!("bad dir ino {} at offset {offset}: {how}", ip.i_number),
@@ -1019,6 +1021,9 @@ pub fn ufs_dirremove<G: ProcGlue>(
     _isrmdir: i32,
 ) -> Result<(), Errno> {
     let dp = vtoi(dvp);
+    if let Some(ip) = ip {
+        ufs_has_links(ip)?;
+    }
 
     let (mut bp, off) = bufatoff(&dp, Off::from(dp.i_offset.get() - dp.i_count.get()))?;
     {
@@ -1089,6 +1094,7 @@ pub fn ufs_dirrewrite<G: ProcGlue>(
     _isrmdir: i32,
 ) -> Result<(), Errno> {
     let vdp = dp.itov();
+    ufs_has_links(oip)?;
 
     let (mut bp, off) = bufatoff(dp, Off::from(dp.i_offset.get()))?;
     {

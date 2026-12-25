@@ -69,7 +69,8 @@
 //!   does.
 //! - `pool_put(&namei_pool, cnp->cn_pnbuf)` is [`pnbuf_free`].
 //! - The times of what was changed before a file system was found damaged are still set, a
-//!   read's no more (`Mount::is_damaged`; docs/OPENBSD_BUGS.md, row 1070).
+//!   read's no more (`Mount::is_damaged`; docs/OPENBSD_BUGS.md, row 1070). A name or a
+//!   directory does not go from an inode that has no link to lose (`ufs_has_links`).
 //! - Credentials that the C dereferences (`cred->cr_uid`) go through [`ucred`], which panics
 //!   on `NOCRED`/`FSCRED`, where the C would follow a bad pointer.
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_rmdir` is under feature `ufs_dirhash`.
@@ -202,6 +203,7 @@ use super::ufs_lookup::{
     buf_alloc, bufatoff, ufs_checkpath, ufs_dirempty, ufs_direnter, ufs_dirremove, ufs_dirrewrite,
     ufs_lookup, ufs_makedirentry, ufs_sticky, vmount,
 };
+use super::ufsmount::ufs_has_links;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
@@ -1147,9 +1149,12 @@ fn rename_source<G: ProcGlue>(
 
     let ip = vtoi(fvp);
     let done = 'checks: {
-        // The name is there, and its inode is not (a damaged disk).
-        if ip.i_effnlink.get() == 0 {
+        // Removed since it was looked up, by a name that is not looked up again.
+        if dots && ip.i_effnlink.get() == 0 {
             break 'checks Err(Errno::ENOENT);
+        }
+        if let Err(e) = ufs_has_links(&ip) {
+            break 'checks Err(e);
         }
         if ip.dip_nlink() as Nlink >= LINK_MAX {
             break 'checks Err(Errno::EMLINK);
@@ -1237,7 +1242,7 @@ fn rename_target<G: ProcGlue>(
     }
 
     // tdvp and tvp locked, and the source
-    if let Err(e) = rename_source_access(ip, fdvp, fcnp)
+    if let Err(e) = rename_source_access(ip, fdvp, fcnp, newparent)
         .and_then(|()| rename_enter(ip, tdvp, tvp, tcnp, newparent))
     {
         for &vp in source {
@@ -1271,15 +1276,20 @@ fn rename_target<G: ProcGlue>(
 
 /// Whether step 3 may remove the source's name, asked before anything of the target is written:
 /// what the lookup of a name to delete asks of its directory, `fdvp`, whose flags were last read
-/// before it was unlocked. `fdvp` is locked, and stays locked until that name is removed, so the
+/// before it was unlocked, and that `fdvp` has a link to lose with a directory that leaves it for
+/// `newparent`. `fdvp` is locked, and stays locked until that name is removed, so the
 /// answer holds. A plain file is not locked, and in a sticky directory its owner may still
 /// change (chown(2) by root).
 fn rename_source_access<G: ProcGlue>(
     ip: &Inode<G>,
     fdvp: &'static Vnode<G>,
     fcnp: &Cn<'_, G>,
+    newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
     let dp = vtoi(fdvp);
+    if newparent.is_some() {
+        ufs_has_links(&dp)?;
+    }
     vop_access(fdvp, VEXEC, fcnp.cn_cred, fcnp.proc())?;
     if vmount(fdvp).flag() & MNT_RDONLY != 0 {
         return Err(Errno::EROFS);
@@ -1393,6 +1403,9 @@ fn rename_enter<G: ProcGlue>(
         return Err(Errno::EISDIR);
     }
 
+    if doingdirectory && newparent.is_none() {
+        ufs_has_links(&dp)?;
+    }
     let isrmdir = match newparent {
         Some(ino) => ino as i32,
         None => i32::from(doingdirectory),
@@ -1635,6 +1648,9 @@ pub fn ufs_rmdir<G: ProcGlue>(
         }
         if dp.dip_flags() & APPEND != 0 || ip.dip_flags() & (IMMUTABLE | APPEND) != 0 {
             break 'out Err(Errno::EPERM);
+        }
+        if let Err(e) = ufs_has_links(&dp) {
+            break 'out Err(e);
         }
         // Delete reference to directory before purging inode. If we crash in between, the
         // directory will be reattached to lost+found,

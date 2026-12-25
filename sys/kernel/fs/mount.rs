@@ -400,16 +400,18 @@ impl<G: ProcGlue> Mount<G> {
     /// What is on the disk contradicts itself (docs/OPENBSD_BUGS.md, row 1070): from now on the
     /// file system is read-only to all that would change it, and keeps what was changed until
     /// now moving to the disk ([`Mount::takes_updates`]), until it is unmounted or `mount -u`
-    /// settles it ([`Mount::damage_settled`]). Whether the console is to be told: each time that
-    /// a writable file system ends so, and once of one that was mounted read-only.
-    pub fn found_damage(&self) -> bool {
+    /// settles it ([`Mount::damage_settled`]). `writable` is whether the file system still
+    /// writes, which one that a `mount -ur` is about to make read-only does. Whether the console
+    /// is to be told: each time that a writable file system ends so, and once of one that was
+    /// mounted read-only.
+    pub fn found_damage(&self, writable: bool) -> bool {
         let told = self.told_damage.swap(true, Ordering::Relaxed);
-        if self.flag() & MNT_RDONLY != 0 {
+        if !writable {
             return !told;
         }
-        self.damaged.store(true, Ordering::Relaxed);
+        let first = !self.damaged.swap(true, Ordering::Relaxed);
         self.flag_set(MNT_RDONLY);
-        true
+        first
     }
 
     /// Whether [`Mount::found_damage`] made the mount read-only.

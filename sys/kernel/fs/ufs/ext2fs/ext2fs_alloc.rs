@@ -69,7 +69,8 @@
 //!   with nothing changed and what it had taken given back, and the file system takes no more
 //!   changes ([`ufs_contradiction`], row 1070). So the allocators, `ext2fs_blkfree` and
 //!   `ext2fs_inode_free` answer a `Result`, and an inode that the map says is free is looked for
-//!   in core before its vnode is asked for.
+//!   in core before its vnode is asked for. Block 0, where a map says that it is free, is such an
+//!   error too: the C takes it and gives nothing.
 //! - `ext2gennumber` is the atomic [`EXT2GENNUMBER`].
 //! - The bitmaps are the buffer's bytes (`char *bbp` in C), searched with `isclr`/`setbit`
 //!   and `skpc` over slices.
@@ -478,6 +479,15 @@ fn ext2fs_alloccg<G: ProcGlue>(
         bno
     };
     // gotit:
+    let block = (cg as u32)
+        .wrapping_mul(fs.e2fs_fpg())
+        .wrapping_add(fs.e2fs_first_dblock())
+        .wrapping_add(bno);
+    if block == 0 {
+        // The boot block's, and this function's "none": taken, it would be lost.
+        brelse(t);
+        return Err(ufs_contradiction(ip, format_args!("block 0 is free")));
+    }
     if cfg!(feature = "diagnostic") && !isclr(bbp, bno as usize) {
         kpanic(format_args!(
             "ext2fs_alloccg: dup alloc: cg={} bno={} fs={}",
@@ -491,10 +501,7 @@ fn ext2fs_alloccg<G: ProcGlue>(
     fs.set_gd_nbfree(cgu, fs.gd_nbfree(cgu).wrapping_sub(1));
     fs.e2fs_fmod.set(1);
     bdwrite(t);
-    Ok((cg as u32)
-        .wrapping_mul(fs.e2fs_fpg())
-        .wrapping_add(fs.e2fs_first_dblock())
-        .wrapping_add(bno))
+    Ok(block)
 }
 
 /// `ext2fs_nodealloccg`: determine whether an inode can be allocated.
@@ -931,6 +938,25 @@ mod tests {
 
     fn fs_ndirs(ip: &Inode<TestGlue>) -> u16 {
         ip.i_e2fs().gd_ndirs(0)
+    }
+
+    #[test]
+    fn block_0_is_nobody_s() {
+        // docs/OPENBSD_BUGS.md, 1070: free in the map of a file system that starts with it.
+        let mut d = newfs::image(false);
+        d[BBITMAP * B..(BBITMAP + 1) * B].fill(0xff);
+        d[BBITMAP * B] &= !1;
+        let (_g, p) = attach(d);
+        let mp = mount(0);
+        let vp = new_file(mp, p);
+        let ip = vtoi(vp);
+        let fs = ip.i_e2fs();
+        fs.set_e2fs_first_dblock(0);
+        let r = ext2fs_alloccg(&ip, 0, 0, B as i32);
+        assert_eq!(r, Err(Errno::EIO));
+        assert_eq!((fs.e2fs_fbcount(), fs.gd_nbfree(0)), (NFREE, NFREE as u16));
+        drop(ip);
+        vput(vp);
     }
 
     #[test]

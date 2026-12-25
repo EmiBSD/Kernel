@@ -80,7 +80,8 @@
 //!   file system takes no more changes ([`ufs_contradiction`], row 1070). To that end the
 //!   allocators and `ffs_blkfree` answer a `Result`, a fragment's bits are all looked at before
 //!   the first is changed, and an inode that the map says is free is looked for in core before
-//!   its vnode is asked for. The panics over the kernel's own numbers stay.
+//!   its vnode is asked for. Block 0, where a map says that it is free, is such an error too:
+//!   the C takes it and gives nothing. The panics over the kernel's own numbers stay.
 //! - `ffs1_blkpref`/`ffs2_blkpref`'s `bap` (the block pointer array the C passes, either the
 //!   dinode's `di_db` or an indirect block's data) is a function that reads entry `i`, or
 //!   `None` for the C's NULL.
@@ -1101,8 +1102,10 @@ pub fn ffs_alloccg<G: ProcGlue>(
             cgp.add_cg_frsum(i as usize, 1);
             break 'done Ok(bno);
         }
-        let Some(bno) = ffs_mapsearch(fs, &mut cgp, bpref, allocsiz) else {
-            break 'done Err(corrupted());
+        // Block 0, the boot block's, is no file's, and is this function's "none".
+        let bno = match ffs_mapsearch(fs, &mut cgp, bpref, allocsiz) {
+            Some(bno) if cgbase(fs, cg) + bno != 0 => bno,
+            _ => break 'done Err(corrupted()),
         };
 
         for i in 0..frags {
@@ -1129,7 +1132,8 @@ pub fn ffs_alloccg<G: ProcGlue>(
 
 /// `ffs_alloccgblk`: allocate a block in a cylinder group. Note that this routine only
 /// allocates `fs_bsize` blocks; these blocks may be fragmented by the routine that allocates
-/// them. `None`, and nothing changed, when the group has none, whatever it counts.
+/// them. `None`, and nothing changed, when the group has none, whatever it counts, or gives
+/// block 0, which is the boot block's.
 pub fn ffs_alloccgblk<G: ProcGlue>(
     ip: &Inode<G>,
     cgp: &mut CgView<'_>,
@@ -1153,10 +1157,15 @@ pub fn ffs_alloccgblk<G: ProcGlue>(
     }
     // If the requested block is available, use it.
     let mut bno = dtogd(fs, blknum(fs, bpref));
-    if !ffs_isblock(fs, cgp.cg_blksfree(), fragstoblks(fs, bno)) {
+    let taken = !ffs_isblock(fs, cgp.cg_blksfree(), fragstoblks(fs, bno));
+    if taken {
         // Take the next available block in this cylinder group.
         bno = ffs_mapsearch(fs, cgp, bpref, fs.fs_frag())?;
-
+    }
+    if cgbase(fs, cgx) + bno == 0 {
+        return None;
+    }
+    if taken {
         // Update cg_rotor only if allocated from the data zone
         if bno >= dtogd(fs, cgdata(fs, cgx)) {
             cgp.set_cg_rotor(bno as u32);
@@ -1651,10 +1660,11 @@ pub fn ffs_clusteracct(fs: &Superblock, cgp: &mut CgView<'_>, blkno: Daddr, cnt:
 #[cfg(test)]
 mod tests {
     use core::cell::RefCell;
+    use core::mem::offset_of;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
-    use super::super::fs::{CgView, FS_UNCLEAN, cgdmin};
+    use super::super::fs::{Cg, CgView, FS_UNCLEAN, cgdmin};
     #[cfg(feature = "ffs2")]
     use super::super::fs::{ino_to_fsba, ino_to_fsbo};
     use super::super::testffs::newfs::{FFS1_1G, FFS2_1G, Image, Params, check_with, super_block};
@@ -1704,6 +1714,40 @@ mod tests {
         let v = CgView::new(t.data()).cg_frsum(i);
         brelse(t);
         v
+    }
+
+    #[test]
+    fn block_0_is_nobody_s() {
+        // docs/OPENBSD_BUGS.md, 1070: the only ones free in the first group's map.
+        for &p in FORMATS {
+            let mut d = Image::new(p).finish();
+            let geom = super_block(&d, p.ufs2);
+            let cg = geom.fs_cblkno as usize * p.fsize as usize;
+            let off = cg + offset_of!(Cg, cg_freeoff);
+            let map = cg + u32::from_ne_bytes(d[off..off + 4].try_into().unwrap()) as usize;
+            d[map..map + geom.fs_fpg as usize / 8].fill(0);
+            let bits = if geom.fs_frag == 8 {
+                0xff
+            } else {
+                (1 << geom.fs_frag) - 1
+            };
+            d[map] = bits;
+            let (_g, th, mp) = setup(d);
+            let vp = new_file(mp, th);
+            let ip = vtoi(vp);
+            let fs = ip.i_fs();
+            let counts = || (fs.fs_cs(0).cs_nbfree(), fs.fs_cstotal_nbfree());
+            let was = counts();
+            for size in [fs.fs_bsize(), fs.fs_fsize()] {
+                assert_eq!(ffs_alloccg(&ip, 0, 0, size), Err(Errno::EIO), "{size}");
+                assert_eq!(counts(), was);
+                let mut t = ffs_cgread(fs, &ip, 0).unwrap();
+                assert_eq!(CgView::new(t.data()).cg_blksfree()[0], bits);
+                brelse(t);
+            }
+            drop(ip);
+            vput(vp);
+        }
     }
 
     #[test]

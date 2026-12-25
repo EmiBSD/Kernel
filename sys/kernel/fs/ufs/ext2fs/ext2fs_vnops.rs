@@ -92,7 +92,8 @@
 //! - Two panics of [`ext2fs_rename`] over a damaged disk are an `EIO`, and the file system takes
 //!   no more changes (row 1070): a directory to be replaced that has one name ("rename: linked
 //!   directory"), found before anything is changed, and one moved whose second entry is not `..`
-//!   ("mangled dir"), whose rename is done to the end all the same.
+//!   ("mangled dir"), whose rename is done to the end all the same. A name or a directory does
+//!   not go from an inode that has no link to lose (`ufs_has_links`).
 //! - `rmdir("d/..")` is `ENOTEMPTY` by its name, as `ufs_rmdir`'s.
 //! - `ext2fs_setattr` keeps the C's precedence in the flags it sets: `SF_APPEND` sets
 //!   `EXT2_APPEND` only, otherwise `SF_IMMUTABLE` sets `EXT2_IMMUTABLE`.
@@ -176,7 +177,7 @@ use crate::fs::ufs::ufs::ufs_vnops::{
     ufs_kqfilter, ufs_lock, ufs_pathconf, ufs_print, ufs_strategy, ufs_unlock, ufsspec_close,
     ufsspec_read, ufsspec_write,
 };
-use crate::fs::ufs::ufs::ufsmount::ufs_contradiction;
+use crate::fs::ufs::ufs::ufsmount::{ufs_contradiction, ufs_has_links};
 use crate::fs::vnode::{
     IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VA_UTIMES_CHANGE, VA_UTIMES_NULL, VBAD, VBLK, VCHR, VDIR,
     VEXEC, VLNK, VNON, VNOVAL, VREG, VTEXT, VWRITE, Vattr, Vnode, iftovt, makeimode, vn_lock,
@@ -571,6 +572,7 @@ pub fn ext2fs_remove<G: ProcGlue>(
     {
         return Err(Errno::EPERM);
     }
+    ufs_has_links(&ip)?;
     let error = ext2fs_dirremove(dvp, cnp);
     if error.is_ok() {
         nlink_add(&ip, -1);
@@ -807,9 +809,12 @@ fn rename_source<G: ProcGlue>(
 
     let ip = vtoi(fvp);
     let done = 'checks: {
-        // The name is there, and its inode is not (a damaged disk).
-        if ip.i_e2din().i_e2fs_nlink() == 0 {
+        // Removed since it was looked up, by a name that is not looked up again.
+        if dots && ip.i_e2din().i_e2fs_nlink() == 0 {
             break 'checks Err(Errno::ENOENT);
+        }
+        if let Err(e) = ufs_has_links(&ip) {
+            break 'checks Err(e);
         }
         if Nlink::from(ip.i_e2din().i_e2fs_nlink()) >= LINK_MAX {
             break 'checks Err(Errno::EMLINK);
@@ -894,7 +899,7 @@ fn rename_target<G: ProcGlue>(
     }
 
     // tdvp and tvp locked, and the source
-    let done = rename_source_access(ip, fdvp, fcnp)
+    let done = rename_source_access(ip, fdvp, fcnp, newparent)
         .and_then(|()| rename_enter(ip, tdvp, tvp, tcnp, newparent));
     if done.is_ok() {
         vput(tdvp);
@@ -915,15 +920,20 @@ fn rename_target<G: ProcGlue>(
 
 /// Whether step 3 may remove the source's name, asked before anything of the target is written:
 /// what the lookup of a name to delete asks of its directory, `fdvp`, whose flags were last read
-/// before it was unlocked. `fdvp` is locked, and stays locked until that name is removed, so the
+/// before it was unlocked, and that `fdvp` has a link to lose with a directory that leaves it for
+/// `newparent`. `fdvp` is locked, and stays locked until that name is removed, so the
 /// answer holds. A plain file is not locked, and in a sticky directory its owner may still
 /// change (chown(2) by root).
 fn rename_source_access<G: ProcGlue>(
     ip: &Inode<G>,
     fdvp: &'static Vnode<G>,
     fcnp: &Cn<'_, G>,
+    newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
     let dp = vtoi(fdvp);
+    if newparent.is_some() {
+        ufs_has_links(&dp)?;
+    }
     vop_access(fdvp, VEXEC, fcnp.cn_cred, fcnp.proc())?;
     if vmount(fdvp).flag() & MNT_RDONLY != 0 {
         return Err(Errno::EROFS);
@@ -1037,6 +1047,10 @@ fn rename_enter<G: ProcGlue>(
         cache_purge(tvp); // a lookup of its `..` that waits for tdvp is told
     } else if doingdirectory {
         return Err(Errno::EISDIR);
+    }
+    ufs_has_links(&x)?;
+    if doingdirectory && newparent.is_none() {
+        ufs_has_links(&dp)?;
     }
     ext2fs_dirrewrite(&dp, ip, tcnp)?;
     // If the target directory is in the same directory as the source directory, decrement
@@ -1331,6 +1345,9 @@ pub fn ext2fs_rmdir<G: ProcGlue>(
             || ip.i_e2din().i_e2fs_flags() & (EXT2_IMMUTABLE | EXT2_APPEND) != 0
         {
             break 'out Err(Errno::EPERM);
+        }
+        if let Err(e) = ufs_has_links(&dp) {
+            break 'out Err(e);
         }
         // Delete reference to directory before purging inode. If we crash in between, the
         // directory will be reattached to lost+found,
