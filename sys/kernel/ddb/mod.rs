@@ -17,7 +17,26 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! ddb(4), the kernel debugger.
+//! ddb(4), the kernel debugger: `sys/ddb/`, and arm64's half of it.
+//!
+//! [`var::Ddb`] holds what the debugger keeps, [`machine`] is how a CPU enters and leaves it,
+//! [`trap`] what a trap does, [`command`] the commands. `hal` calls [`machine::KernDebugger`]
+//! from its trap code; nothing else of the kernel is called from there.
 
+#[cfg(target_arch = "aarch64")]
+pub mod arm64;
+pub mod command;
+pub mod expr;
+pub mod input;
+pub mod lex;
+pub mod output;
 pub mod peek;
+pub mod run;
+pub mod trap;
+pub mod usrreq;
+pub mod var;
+pub mod variables;
+
+#[cfg(target_arch = "aarch64")]
+pub use self::arm64 as machine;
 /* </CODE> */

@@ -2646,7 +2646,7 @@ pub fn cpu_halt() {
 
 /// `arm_send_ipi(ci, id)`: interrupt `id` to CPU `n`, through the controller's sender
 /// (`panic(9)` before one: `arm_no_send_ipi`).
-fn arm_send_ipi(n: usize, id: i32) {
+pub(crate) fn arm_send_ipi(n: usize, id: i32) {
     match intr_send_ipi_func() {
         Some(f) => f(n, id),
         None => kpanic(format_args!("arm_send_ipi() called: no ipi function")),

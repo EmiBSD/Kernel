@@ -407,7 +407,7 @@ fn kputchar_in<G: ProcGlue>(panicking: bool, c: u8, flags: i32, tp: Option<&Tty<
 }
 
 /// `kputchar`'s `TOLOG` leg: `c` to the message buffer, unless [`logs`] leaves it out.
-fn log_putchar(c: u8) {
+pub(crate) fn log_putchar(c: u8) {
     if logs(c) && msgbufmapped() {
         msgbuf_putchar(Buf::Msgbuf, c);
     }
@@ -473,7 +473,7 @@ fn kprintf<G: ProcGlue>(args: fmt::Arguments<'_>, oflags: i32, tp: Option<&Tty<G
 }
 
 /// `kprintf`'s loop: each character of `args` to `put`; how many.
-fn format_to(args: fmt::Arguments<'_>, put: impl FnMut(u8)) -> usize {
+pub(crate) fn format_to(args: fmt::Arguments<'_>, put: impl FnMut(u8)) -> usize {
     let mut sink = Sink { put, ret: 0 };
     // The sink never fails; a `Display` that does ends the text there.
     let _ = fmt::Write::write_fmt(&mut sink, args);

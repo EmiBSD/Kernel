@@ -1883,6 +1883,20 @@ license = "none"
 notes = "N7.boot9: LZ's semihosting exit (bsd's [[extra]], deleted) behind hal::cpu::qemu::exit under hal's feature qemu (bsd's and the kernel's forward it), the status as its number; after the trap the CPU parks with hal's interrupt mask held and cpu_wfi (LZ: bsd's Machine::halt); not OpenBSD code; N7.2c c2: read_window, the self-check window's single-copy atomic ldr (hal::cpu::qemu::TlbWindow's premise); review: read_window's SAFETY names the token holder's kremove (a fault and panic, never a stray read)"
 
 [[module]]
+rust = "sys/kernel/ddb/arm64/interface.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/db_interface.rs"]
+status = "redesigned"
+notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the CPUs turns in the debugger (DbCpus), the registers as variables, the machine commands, db_enter and the IPI entry with its mark; the MDSCR single step is hal since the first commit of N9.11b"
+
+[[module]]
+rust = "sys/kernel/ddb/arm64/trace.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/db_trace.rs"]
+status = "redesigned"
+notes = "N9.11b: db_stack_trace_print from a frame or from the debugger registers, its reads the token checked ones"
+
+[[module]]
 rust = "sys/bsd/arch/arm64/arm64/db_interface.rs"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
@@ -2296,6 +2310,13 @@ lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/cpu/curcpu.rs", "sys/hal/cpu/intr.rs", "sys/kernel/time/clockintr.rs", "sys/hal/arch/arm64/start.rs", "sys/kernel/dev/arm64/cpu.rs", "sys/kernel/dev/rnd.rs", "sys/lib/sysdefs/proc/machdep.rs", "sys/kernel/sched/mod.rs", "sys/hal/panic.rs"]
 notes = "N9.5: ci_schedstate, struct clockframe with the CLKF_* macros and CPU_BUSY_CYCLE gone with their last readers; M0: DAIF helpers (restore_daif, enable/disable_irq_daif[_ret], intr_enable/disable/restore); M4: struct cpu_info (the fields the exception and interrupt paths use, in C order), curcpu (tpidr_el1), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING, CPUF_*, CI_DDB_*; the topology fields, the scheduler state, CTL_MACHDEP and the cache helpers come with M4-b/M5; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = trapframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; M11a: struct cpu_info complete (topology, PSCI idle state, opp table/idx/max, cpu supply, capacity, prev_sleep/last_itime; srp hazards, xcall and ci_uvm still out); fields other CPUs touch are atomics (ci_flags, ci_want_resched, ci_opp_idx/max, ci_ddb_paused) or CiPtr (ci_next, ci_curproc, ci_curpm); ci_dev is a *const Device; CPU_IS_RUNNING true without MULTIPROCESSOR, CPU_INFO_UNIT from ci_dev with it; CPU_BUSY_CYCLE; M16d: cpu_rnd_messybits (CNTVCT_EL0 XOR its bit reversal, low 32 bits), machine::Cpu::cpu_rnd_messybits; N4.8a: ci_queue leaves cpu_info (kernel::time::clockintr::CPUS); N7.2c c2: the members only cpu.c named (ci_dev, ci_node, ci_flags, the PSCI idle state, the operating points, ci_capacity, ci_cputype, ci_flush_bp, ci_serror, ci_trampoline_vectors) are the kernel's cpu(4) record, the start's (ci_self, ci_ttbr1, ci_el1_stkend, ci_mpidr, ci_midr) hal's; CPU_IS_RUNNING reads the kernel's flags, CPU_INFO_UNIT is ci_cpuid (the device's unit); OppTable's import goes; N8.9c: CPU_ID_AA64ISAR0 and CPU_ID_AA64ISAR1 re-exported from sysdefs"
+
+[[module]]
+rust = "sys/kernel/ddb/arm64/machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/include/db_machdep.rs"]
+status = "redesigned"
+notes = "N9.11b: DbRegs, the registers the debugger works on, a copy of the trap frame; the trap tests and the inst_ classifiers"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/db_machdep.rs"
@@ -3633,6 +3654,83 @@ crate = "kernel"
 lz = ["sys/crypto/xform_ipcomp.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/libz/base/zlib.rs", "sys/lib/libz/inflate/inflate.rs", "sys/lib/libz/deflate/deflate.rs"]
+
+[[module]]
+rust = "sys/kernel/ddb/command.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_command.rs"]
+status = "redesigned"
+notes = "N9.11b: the command tables (DbRow over the DbCommand trait, Tables<G> for those that name process code), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken"
+license = "Mach notice"
+
+[[module]]
+rust = "sys/kernel/ddb/expr.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_expr.rs"]
+status = "redesigned"
+notes = "N9.11b: the expression parser over a Ddb, None for no expression"
+license = "Mach notice"
+
+[[module]]
+rust = "sys/kernel/ddb/input.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_input.rs"]
+status = "redesigned"
+notes = "N9.11b: the line editor and its history ring as values of Ddb; the line is edited in a buffer of the caller"
+license = "Mach notice"
+
+[[module]]
+rust = "sys/kernel/ddb/lex.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_lex.rs"]
+status = "redesigned"
+notes = "N9.11b: the lexer as a value of Ddb"
+license = "Mach notice"
+
+[[module]]
+rust = "sys/kernel/ddb/output.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_output.rs"]
+status = "redesigned"
+notes = "N9.11b: the output column, the pager and db_format as DbOutput, atomics of Ddb; db_printf moved here from the prf module; db_stack_dump says the C line for another CPU parallel traceback"
+
+[[module]]
+rust = "sys/kernel/ddb/run.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_run.rs"]
+status = "redesigned"
+notes = "N9.11b: the run mode as an enum and its counts, a value of Ddb"
+license = "Mach notice"
+
+[[module]]
+rust = "sys/kernel/ddb/trap.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_trap.rs"]
+status = "redesigned"
+notes = "N9.11b: db_trap over a Ddb; the trace after a panic asks for the C 14 and two for each of the frames Rust panic adds"
+license = "Mach notice"
+
+[[module]]
+rust = "sys/kernel/ddb/usrreq.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_usrreq.rs"]
+status = "redesigned"
+notes = "N9.11b: ddb_sysctl over a Ddb"
+
+[[module]]
+rust = "sys/kernel/ddb/var.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_var.rs"]
+status = "redesigned"
+notes = "N9.11b: the DBCTL_ names and Ddb, every variable sys/ddb keeps: words as atomics, the rest a DbState taken for one access"
+
+[[module]]
+rust = "sys/kernel/ddb/variables.rs"
+crate = "kernel"
+lz = ["sys/ddb/db_variables.rs"]
+status = "redesigned"
+notes = "N9.11b: a variable is a DbVariable (get, set): an atomic or a register"
+license = "Mach notice"
 
 [[module]]
 rust = "sys/bsd/ddb/db_command.rs"
