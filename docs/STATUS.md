@@ -12,10 +12,10 @@ with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
 a shim (`dev/rnd.rs`).
 C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
-In: N9.0.1 to N9.0.8 (amd64's tree and ntfs in `sys/frozen/`, in no crate until N10; dead code gone; a C compiler
-holds every module of `sysdefs` to the headers), N9.2 pool(9), N9.3 malloc(9), N9.5 the clock, N9.6 sysctl, N9.7 open files, N9.8 the
+In: N9.0.1 to N9.0.9 (amd64's tree and ntfs in `sys/frozen/`, in no crate until N10; dead code gone; a C compiler
+holds every module of `sysdefs` to the headers; the release ships the pin's headers and `kabi`), N9.2 pool(9), N9.3 malloc(9), N9.5 the clock, N9.6 sysctl, N9.7 open files, N9.8 the
 glue of processes, N9.9 the system calls, N9.10 the boot entry, N9.11a printf and panic.
-Next: N9's slices (decision 74, ROADMAP): N9.0.9, N9.11b and N9.1 under way. Four agents at most (the user).
+Next: N9's slices (decision 74, ROADMAP): N9.11b and N9.1 under way. Four agents at most (the user).
 Owed from N8: `tcpbench` through pf, the rows about +7 % with no reason found (N12); the push, tag and pre-release: the user's.
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load; acpibtn(4); `nfs.timer.16q`; N12's `nullsys` items.
 <!-- lz:begin -->

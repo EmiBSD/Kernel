@@ -48,7 +48,10 @@
 //! `include --arch arm64 --out DIR` copies what OpenBSD's `include/Makefile` target `copies`
 //! installs from `sys/`: the `.h` files of `LDIRS` (but `dev/microcode` and `dev/pci/drm`),
 //! keeping subdirectories, and `sys/arch/arm64/include/*.h` as `arm64/` with `machine`
-//! a link to it. The text is the OpenBSD pin's, unchanged. arm64 only (decision 44).
+//! a link to it. The text is the OpenBSD pin's, unchanged, but for one tail (N9.0.9):
+//! `sys/syscall.h` gets, after the pin's text, a `#define _NOSYS_<name> <number>` line for each
+//! `SYS_<name>` it defines whose number is in `MANUAL.toml`'s `absent` list (both come from
+//! [`syscall_lists`]). arm64 only (decision 44).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -87,6 +90,19 @@ const PAGES: &[(&str, &str)] = &[
          visible stubs that report 'unported': print, examine and search, breakpoints and \
          watchpoints, symbol lookup (addresses print as numbers), ps, and most show \
          printers; WITNESS is not configured (sys/ddb/db_command.rs, Deviations).",
+    ),
+    (
+        "kvm(3)",
+        "The kernel's internal structures are not the ones the installed headers describe: \
+         reading or writing /dev/kmem fails, and there is no ksyms(4). So kvm_read(3) on the \
+         running kernel does not work, nor does what needs it: procmap(1), pstat(8) -v and -d, \
+         netstat(1) -P and -A -r, and the -M and -N options of ps(1), netstat(1), vmstat(8), \
+         fstat(1), pstat(8) and others. What these programs read through sysctl(2) works.",
+    ),
+    (
+        "kvm_read(3)",
+        "Reading or writing /dev/kmem fails, so kvm_read and kvm_write on the running kernel \
+         fail.",
     ),
     (
         "boot(8)",
@@ -467,6 +483,47 @@ pub(crate) fn arch_arm64(args: &[&str]) -> Result<()> {
     }
 }
 
+/// The kernel's system calls by list, read from its tables: what `MANUAL.toml` states and what
+/// the tail of the shipped `sys/syscall.h` marks.
+fn syscall_lists(root: &Path) -> Result<Syscalls> {
+    let (consts, max) =
+        parse_syscall_consts(&read(&root.join("sys/lib/sysdefs/proc/syscall.rs"))?)?;
+    let native = parse_native(&read(&root.join("sys/abi/sysent.rs"))?);
+    let rows = parse_flags(&read(&root.join("sys/kernel/syscall/flags.rs"))?)?;
+    let mut syscalls = classify(&rows, &native, &consts, max)?;
+    let header = parse_syscall_h(&read(
+        &root.join("reference/openbsd-src/sys/sys/syscall.h"),
+    )?);
+    name_absent_from_header(&mut syscalls, &header);
+    Ok(syscalls)
+}
+
+/// The text appended to the shipped `sys/syscall.h`: one `_NOSYS_` line for each call of
+/// `absent` whose number `header` (the pin's text) defines as a `SYS_` name. A slot the header
+/// does not define (retired or never assigned) is not a call a program can name. No line of
+/// it matches `#define SYS_<name> <number>`, which Userland reads.
+fn nosys_tail(absent: &[(String, usize)], header: &str) -> Result<String> {
+    let defined = parse_syscall_h(header);
+    let mut out = String::from(
+        "\n/*\n * EmiBSD, appended by the kernel's release (cargo xtask include): the calls above\n \
+         * that this kernel does not have and answers with SIGSYS.  Their numbers stay\n \
+         * defined, since libc needs them.\n */\n",
+    );
+    for (name, number) in absent {
+        let Some(c) = defined.get(number) else {
+            continue;
+        };
+        if c != name {
+            return Err(format!(
+                "syscall {number} is `{name}` in the kernel's table and SYS_{c} in sys/syscall.h"
+            )
+            .into());
+        }
+        let _ = writeln!(out, "#define\t_NOSYS_{name}\t{number}");
+    }
+    Ok(out)
+}
+
 /// `cargo xtask manual --arch arm64 --boot-log LOG --out FILE`.
 pub fn manual(root: &Path, args: &[&str]) -> Result<()> {
     arch_arm64(args)?;
@@ -482,15 +539,7 @@ pub fn manual(root: &Path, args: &[&str]) -> Result<()> {
     if attached.is_empty() {
         return Err("the boot log shows no attach line of a configured driver".into());
     }
-    let (consts, max) =
-        parse_syscall_consts(&read(&root.join("sys/lib/sysdefs/proc/syscall.rs"))?)?;
-    let native = parse_native(&read(&root.join("sys/abi/sysent.rs"))?);
-    let rows = parse_flags(&read(&root.join("sys/kernel/syscall/flags.rs"))?)?;
-    let mut syscalls = classify(&rows, &native, &consts, max)?;
-    let header = parse_syscall_h(&read(
-        &root.join("reference/openbsd-src/sys/sys/syscall.h"),
-    )?);
-    name_absent_from_header(&mut syscalls, &header);
+    let syscalls = syscall_lists(root)?;
     let kernel = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -604,13 +653,25 @@ pub(crate) fn copy_headers(root: &Path, out: &Path) -> Result<usize> {
     Ok(files.len())
 }
 
+/// The release's `include/` in `out`: the pin's headers, and the tail of `sys/syscall.h`. How
+/// many files and how many calls the tail names.
+fn release_headers(root: &Path, out: &Path) -> Result<(usize, usize)> {
+    let files = copy_headers(root, out)?;
+    let path = out.join("sys/syscall.h");
+    let header = read(&path)?;
+    let tail = nosys_tail(&syscall_lists(root)?.absent, &header)?;
+    let calls = tail.lines().filter(|l| l.starts_with("#define")).count();
+    fs::write(&path, header + &tail).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((files, calls))
+}
+
 /// `cargo xtask include --arch arm64 --out DIR`.
 pub fn include(root: &Path, args: &[&str]) -> Result<()> {
     arch_arm64(args)?;
     let out = PathBuf::from(crate::flag(args, "--out")?);
-    let files = copy_headers(root, &out)?;
+    let (files, calls) = release_headers(root, &out)?;
     println!(
-        "include: {}: {files} files, machine -> arm64",
+        "include: {}: {files} files, machine -> arm64; sys/syscall.h names {calls} absent calls",
         out.display()
     );
     Ok(())
@@ -806,6 +867,102 @@ pub const FLAGS: [u8; SYS_MAXSYSCALL] = [
     fn pinned_commit_reads_the_line() {
         assert_eq!(pinned_commit("a\nCommit: abc \n", "x").unwrap(), "abc");
         assert!(pinned_commit("nothing", "x").is_err());
+    }
+
+    /// The `(name, number)` of every line `#define <prefix><name> <number>` of `text`.
+    fn defines(text: &str, prefix: &str) -> BTreeSet<(String, usize)> {
+        text.lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace();
+                let (Some("#define"), Some(sym), Some(num), None) =
+                    (w.next(), w.next(), w.next(), w.next())
+                else {
+                    return None;
+                };
+                Some((sym.strip_prefix(prefix)?.to_string(), num.parse().ok()?))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_tail_names_the_absent_calls_the_header_defines() {
+        let header = "#define\tSYS_read\t3\n#define\tSYS_ptrace\t26\n\
+                      #define\tSYS_shmctl\t296\n#define\tSYS_MAXSYSCALL\t331\n";
+        let absent = [
+            (String::new(), 0),
+            ("ptrace".to_string(), 26),
+            ("4.2 sigreturn".to_string(), 139),
+            ("shmctl".to_string(), 229),
+            ("shmctl".to_string(), 296),
+        ];
+        let tail = nosys_tail(&absent, header).unwrap();
+        let want: BTreeSet<_> = [("ptrace".to_string(), 26), ("shmctl".to_string(), 296)].into();
+        assert_eq!(defines(&tail, "_NOSYS_"), want);
+        assert!(defines(&tail, "SYS_").is_empty(), "{tail}");
+        // Userland's `#define\s+SYS_(\w+)\s+(\d+)\s*` needs `SYS_` right after the blanks.
+        for line in tail.lines() {
+            let rest = line.strip_prefix("#define").map(str::trim_start);
+            assert!(rest.is_none_or(|r| !r.starts_with("SYS_")), "{line}");
+        }
+        assert!(nosys_tail(&[("other".to_string(), 26)], header).is_err());
+    }
+
+    /// The release's headers from the real tables and the pin's text: the tail names every
+    /// `SYS_` call whose number is absent and no other, and the rest of the file is the pin's.
+    #[test]
+    fn the_shipped_syscall_h_marks_every_absent_call_and_no_other() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = std::env::temp_dir().join(format!("xtask-syscall-h-{}", std::process::id()));
+        let (_, calls) = release_headers(&root, &dir).unwrap();
+        let shipped = read(&dir.join("sys/syscall.h")).unwrap();
+        let pin = read(&root.join(crate::REFERENCE_DIR).join("sys/sys/syscall.h")).unwrap();
+        let tail = shipped
+            .strip_prefix(&pin)
+            .expect("the pin's text comes first");
+
+        let lists = syscall_lists(&root).unwrap();
+        let numbers = |v: &[(String, usize)]| v.iter().map(|c| c.1).collect::<BTreeSet<_>>();
+        let absent = numbers(&lists.absent);
+        let present = numbers(&lists.native);
+        let mut called = defines(&pin, "SYS_");
+        called.retain(|c| c.0 != "MAXSYSCALL");
+        let marked = defines(tail, "_NOSYS_");
+        for c in &called {
+            assert_eq!(
+                marked.contains(c),
+                absent.contains(&c.1),
+                "SYS_{} {}",
+                c.0,
+                c.1
+            );
+            assert!(absent.contains(&c.1) != present.contains(&c.1), "{c:?}");
+        }
+        assert!(marked.is_subset(&called), "a mark with no SYS_ define");
+        assert_eq!(marked.len(), calls);
+        assert!(!marked.is_empty());
+        assert!(defines(tail, "SYS_").is_empty());
+
+        // A C file that includes the header still compiles, and sees both names.
+        let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
+        let (name, number) = marked.first().unwrap();
+        let c = format!(
+            "#include <sys/syscall.h>\n\
+             _Static_assert(_NOSYS_{name} == {number} && SYS_{name} == {number}, \"\");\n"
+        );
+        fs::write(dir.join("probe.c"), c).unwrap();
+        let status = Command::new(PathBuf::from(bin).join("clang"))
+            .args([
+                "--target=aarch64-unknown-openbsd",
+                "-nostdinc",
+                "-fsyntax-only",
+            ])
+            .args(["-Wall", "-Werror", "-isystem"])
+            .arg(&dir)
+            .arg(dir.join("probe.c"))
+            .status()
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(status.success());
     }
 
     #[test]
