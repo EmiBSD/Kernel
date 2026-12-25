@@ -1799,7 +1799,7 @@ mod tests {
         assert_eq!(VIOGPU.probe(None, &m, &Aux::Typed(&va)), 1);
         va.devid = 4;
         assert_eq!(VIOGPU.probe(None, &m, &Aux::Typed(&va)), 0);
-        assert_eq!(VIOGPU.probe(None, &m, &Aux::Legacy(0x1000)), 0);
+        assert_eq!(VIOGPU.probe(None, &m, &Aux::Typed(&5i32)), 0);
         assert_eq!(VIOGPU.name(), b"viogpu");
         assert_eq!(VIOGPU.mode(), 0);
         assert_eq!(VIOGPU.class(), DV_DULL);

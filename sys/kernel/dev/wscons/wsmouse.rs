@@ -3448,7 +3448,7 @@ pub(crate) mod tests {
         let dev = Device::new(&id, 0, THIS.make_softc(&id));
         {
             let mut w = crate::dev::autoconf::TREE.lock();
-            let _ = WSMOUSE_UNITS.grow(&mut w, 30);
+            WSMOUSE_UNITS.grow(&mut w, 30);
             let _none = WSMOUSE_UNITS.set(&mut w, 30, Some(dev.clone()));
         }
         let args = WsMouseArgs { ops: unit30_ops };
@@ -3518,7 +3518,7 @@ pub(crate) mod tests {
     /// `wsmousedevprint` leaves a parent's unconfigured child unconfigured, named or not.
     #[test]
     fn devprint_answers_unconf() {
-        let aux = Aux::Legacy(0);
+        let aux = Aux::Typed(&());
         assert_eq!(wsmousedevprint(&aux, Some(b"ums0\0")), UNCONF);
         assert_eq!(wsmousedevprint(&aux, None), UNCONF);
     }

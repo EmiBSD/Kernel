@@ -39705,7 +39705,7 @@ notes = "N9.1: Ioconf is a RowTable; the shim of bsd (LZ's names over a legacy h
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::DeferredConfig"
-native = ["sys/kernel/dev/device.rs::Deferred", "sys/kernel/dev/device.rs::Device"]
+native = ["sys/kernel/dev/device.rs::DeferFn", "sys/kernel/dev/device.rs::Device"]
 kind = "merged"
 
 [[module.fn]]

@@ -524,7 +524,6 @@ mod tests {
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&va)), 1);
         va.devid = 5;
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&va)), 0);
-        assert_eq!(VIORND.probe(None, &m, &Aux::Legacy(0x1000)), 0);
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&4i32)), 0);
         assert_eq!(VIORND.name(), b"viornd");
         assert_eq!(VIORND.mode(), CD_COCOVM);

@@ -185,7 +185,6 @@ use hal::cpu::{CpuCore, MAXCPUS};
 use hal::ds::link::SyncLink;
 use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::{PerCpu, PerCpuInit};
 use sysdefs::base::malloc::M_TEMP;
@@ -198,9 +197,7 @@ use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{ARM_IPI_NOP, arm_intr_cpu_enable, intr_send_ipi_func};
 use crate::dev::autoconf::config_mountroot;
-use crate::dev::device::{
-    DV_DULL, Deferred, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
-};
+use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable};
 use crate::dev::fdt::psci::{
     psci_can_suspend, psci_cpu_off, psci_cpu_on_call, psci_cpu_standby, psci_features,
     psci_flush_bp, psci_flush_bp_smccc_arch_workaround_1, psci_method,
@@ -2801,19 +2798,13 @@ pub fn cpu_opp_init(n: usize, phandle: u32) {
 
     // Do additional checks at mountroot when all the clocks and regulators are available.
     if let Some(dev) = c.dev.get() {
-        config_mountroot(
-            dev,
-            Deferred {
-                func: cpu_opp_mountroot,
-                arg: None,
-            },
-        );
+        config_mountroot(dev, cpu_opp_mountroot);
     }
 }
 
 /// `cpu_opp_mountroot`: checks each table's clock and regulator, picks the initial
 /// performance level and installs `cpu_opp_setperf` as `cpu_setperf`.
-pub fn cpu_opp_mountroot(_self: &DevRef, _arg: Option<&AnyArc>) {
+pub fn cpu_opp_mountroot(_self: &DevRef) {
     // if (cpu_setperf) return; then, per CPU with a table: cpu_opp_kstat_attach (NKSTAT),
     // regulator_enable, clock_get_frequency, clock_set_frequency, regulator_get_voltage and
     // regulator_set_voltage decide whether DVFS works; the first CPU's frequency gives the

@@ -49,8 +49,8 @@
 //!   `mainbus_match`'s 1, its attach [`mainbus_attach`]; `cfdata[]`'s row 0 names it.
 //!   N7.14b (U92, U494): a [`Driver`] on the device tree's [`Root`], whose arguments are `()`,
 //!   the C's `config_rootfound("mainbus", NULL)`: `cpu_configure` hands the kernel's
-//!   `config_rootfound` `Aux::Typed(&())` (the shim's null `void *`, `Aux::Legacy(0)`, and the
-//!   legacy header made for `mainbus0` went), and a probe given anything else answers 0.
+//!   `config_rootfound` `Aux::Typed(&())` (the shim's null `void *` and the legacy header made
+//!   for `mainbus0` went), and a probe given anything else answers 0.
 //! - `struct mainbus_softc` (a zeroed softc LZ wrote through `Cell`s: the root node, the two
 //!   tags, the cells of the pass, the root's `ranges`, the pass under way and the early nodes)
 //!   -> attach locals ([`Attach`], lent by `&mut` to the passes) and a softc, [`Mainbus`],
@@ -88,7 +88,6 @@
 use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
-use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use libkern::string::strlcpy::strlcpy;
 
@@ -100,8 +99,8 @@ use crate::dev::arm64::fdt::{EarlyNodes, FdtArgs, FdtBus, FdtBusRef};
 use crate::dev::arm64::intr::arm_intr_init_fdt;
 use crate::dev::autoconf::{Print, config_found, config_found_sm, config_mountroot};
 use crate::dev::device::{
-    Aux, DV_DULL, Deferred, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, QUIET, Root, Typed,
-    UNCONF, UnitTable,
+    Aux, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, QUIET, Root, Typed, UNCONF,
+    UnitTable,
 };
 use crate::dev::ofw::fdt::{
     OF_child, OF_finddevice, OF_getprop, OF_getpropint, OF_getproplen, OF_is_compatible,
@@ -276,13 +275,7 @@ pub fn mainbus_attach(dev: &DevRef) {
     });
 
     // Delay attaching the framebuffer to give other drivers a chance to claim it.
-    config_mountroot(
-        dev,
-        Deferred {
-            func: mainbus_attach_framebuffer,
-            arg: None,
-        },
-    );
+    config_mountroot(dev, mainbus_attach_framebuffer);
 
     let _ = unported!("thermal_init (ofw_thermal.c)");
 
@@ -458,7 +451,7 @@ pub fn mainbus_attach_apm(dev: &DevRef, st: &Attach) {
 
 /// `mainbus_attach_framebuffer`: the `simple-framebuffer` nodes of `/chosen`, once the root
 /// file system is mounted (`config_mountroot`).
-pub fn mainbus_attach_framebuffer(dev: &DevRef, _arg: Option<&AnyArc>) {
+pub fn mainbus_attach_framebuffer(dev: &DevRef) {
     let sc = softc(dev);
     let mut node = OF_finddevice(b"/chosen");
 
@@ -531,6 +524,7 @@ pub(crate) mod tests {
     // and `ncpusfound`; simplebus's passes below it. Under the page system's lock and the
     // tree's.
 
+    use hal::mem::pool::AnyArc;
     use std::boxed::Box;
     use std::string::String;
     use std::sync::{Mutex, PoisonError};
@@ -882,16 +876,14 @@ pub(crate) mod tests {
 
     #[test]
     fn mainbus_is_found_with_the_roots_arguments_only() {
-        // N7.14b (U494): `Root`'s arguments are `()`; the shim's null `void *`
-        // (`Aux::Legacy(0)`) and another bus's arguments are a probe of 0, so the root is not
-        // configured and nothing attaches; with `()` it is mainbus0.
+        // N7.14b (U494): `Root`'s arguments are `()`; another bus's arguments are a probe of
+        // 0, so the root is not configured and nothing attaches; with `()` it is mainbus0.
         let _m = machine();
         let _t = tree(true, true);
         let not = "root device mainbus not configured\n";
         let before = testutil::printf_count_here(not);
-        assert!(config_rootfound(b"mainbus", &Aux::Legacy(0)).is_none());
         assert!(config_rootfound(b"mainbus", &Aux::Typed(&0u32)).is_none());
-        assert_eq!(testutil::printf_count_here(not), before + 2);
+        assert_eq!(testutil::printf_count_here(not), before + 1);
         assert!(MAINBUS_UNITS.get(0).is_none(), "no mainbus0 attached");
         let root = config_rootfound(b"mainbus", &Aux::Typed(&())).expect("mainbus0");
         assert_eq!(root.xname(), "mainbus0");

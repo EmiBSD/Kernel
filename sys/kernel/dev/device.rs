@@ -100,10 +100,6 @@
 //!   row [`Cfdata`] (N9.1): one driver object in place of `cf_attach` and `cf_driver`; the unit
 //!   and the state, the two members that change once the kernel runs, are atomics, so
 //!   `cfdata[]` is a plain `static`. `ioconf.c`'s tables are an [`Ioconf`].
-//! - N7.2b1a: a native node that legacy code names (the parent of a legacy driver below a
-//!   native bus) carries `bsd`'s legacy header in a set-once slot,
-//!   [`Device::legacy_shadow`], so the header lives exactly as long as the node; nothing in
-//!   the kernel reads it (scaffolding, docs/SCAFFOLDING.md).
 //! - N7.3a: [`ConfigRow::flags`] (`cf_flags`, default 0), for a native driver whose attach
 //!   reads its row's flags (viornd(4)'s request interval).
 //! - N7.6 (decision 45): the typed driver model over [`DriverOps`], which keeps its API and
@@ -129,7 +125,6 @@ use hal::ds::pinlist::PinEntry;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::MutexedGuard;
-use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
 
 use crate::assert::kpanic;
@@ -230,19 +225,13 @@ pub type DevRef = MArc<Device>;
 pub enum Aux<'a> {
     /// A bus's arguments, typed by the bus and read back by its children (`downcast_ref`).
     Typed(&'a (dyn Any + Send + Sync)),
-    /// A legacy bus's `void *`, as an address whose provenance was exposed: handed back to
-    /// the legacy driver that reads it and never read here (scaffolding, docs/SCAFFOLDING.md).
-    Legacy(usize),
 }
 
 impl<'a> Aux<'a> {
-    /// The bus's arguments when they are a `T`; `None` for another bus's and for a legacy
-    /// bus's `void *`.
+    /// The bus's arguments when they are a `T`; `None` for another bus's.
     pub fn downcast_ref<T: Any>(&self) -> Option<&'a T> {
-        match *self {
-            Aux::Typed(a) => a.downcast_ref::<T>(),
-            Aux::Legacy(_) => None,
-        }
+        let Aux::Typed(a) = *self;
+        a.downcast_ref::<T>()
     }
 }
 
@@ -280,17 +269,9 @@ pub struct Ident<'a> {
     pub parent: Option<&'a DevRef>,
 }
 
-/// `dc_func`: a deferred configuration's function, given the device and its argument.
-pub type DeferFn = fn(&DevRef, Option<&AnyArc>);
-
-/// `struct deferred_config` without its device and link, which are the node's: the function
-/// `config_defer`/`config_mountroot` queue and its argument.
-pub struct Deferred {
-    /// `dc_func`.
-    pub func: DeferFn,
-    /// What the function needs besides the device (a legacy driver's `fn(&Device)`).
-    pub arg: Option<AnyArc>,
-}
+/// `dc_func` (`struct deferred_config`): the function `config_defer`/`config_mountroot`
+/// queue, given the device; the record's device and link are the node's.
+pub type DeferFn = fn(&DevRef);
 
 /// `struct device`: a node of the device tree.
 pub struct Device {
@@ -308,10 +289,6 @@ pub struct Device {
     flags: AtomicI32,
     /// The driver's softc, typed by the driver alone.
     softc: AnyArc,
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy header of a native node, made by
-    /// `bsd`'s shim the first time legacy code names the node (a legacy child's parent), and
-    /// owned by the node.
-    legacy: OnceStatic<AnyArc>,
     /// \[TREE\] `dv_list`: `alldevs`.
     pub(crate) all: PinEntry<Device>,
     /// \[TREE\] the `deferred_config_queue` link (`dc_queue`).
@@ -320,9 +297,9 @@ pub struct Device {
     pub(crate) mountroot: PinEntry<Device>,
     /// \[TREE\] the deferred function while `deferred` is linked, with the node's own handle
     /// (the queue's reference: the C's `dc_dev`).
-    pub(crate) defer_slot: Guarded<Option<(Deferred, DevRef)>>,
+    pub(crate) defer_slot: Guarded<Option<(DeferFn, DevRef)>>,
     /// \[TREE\] the same for `mountroot`.
-    pub(crate) mountroot_slot: Guarded<Option<(Deferred, DevRef)>>,
+    pub(crate) mountroot_slot: Guarded<Option<(DeferFn, DevRef)>>,
 }
 
 hal::pin_adapter!(
@@ -352,7 +329,6 @@ impl Device {
             parent: id.parent.cloned(),
             flags: AtomicI32::new(flags),
             softc,
-            legacy: OnceStatic::new(),
             all: PinEntry::new(),
             deferred: PinEntry::new(),
             mountroot: PinEntry::new(),
@@ -408,22 +384,14 @@ impl Device {
         self.flags.load(Ordering::Relaxed)
     }
 
-    /// `dv_flags = flags`, told to the driver (a legacy header's mirror).
+    /// `dv_flags = flags`.
     pub(crate) fn set_flags(&self, flags: i32) {
         self.flags.store(flags, Ordering::Relaxed);
-        self.driver().flags_set(self, flags);
     }
 
     /// The driver's softc, which the driver names by its type (`(struct foo_softc *)self`).
     pub fn softc(&self) -> &AnyArc {
         &self.softc
-    }
-
-    /// Scaffolding (docs/SCAFFOLDING.md): the slot of `bsd`'s legacy header for a native
-    /// node, which `bsd`'s shim fills once and only it names (a legacy driver's node needs
-    /// none: its softc is that header). Freed with the node.
-    pub fn legacy_shadow(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 
     /// `dv_parent == parent`.
@@ -482,12 +450,12 @@ impl UnitTable {
     }
 
     /// `config_make_softc`'s "expand the array": room for `unit`, doubling from
-    /// `MINALLOCSIZE / sizeof(void *)` as the C does. The new length when it grew.
-    pub(crate) fn grow(&self, w: &mut MutexedGuard<'_, ()>, unit: i32) -> Option<usize> {
+    /// `MINALLOCSIZE / sizeof(void *)` as the C does.
+    pub(crate) fn grow(&self, w: &mut MutexedGuard<'_, ()>, unit: i32) {
         let unit = usize::try_from(unit).unwrap_or(0);
         let old = self.len_in(w);
         if unit < old {
-            return None;
+            return;
         }
         let mut new = if old == 0 {
             MINALLOCSIZE / size_of::<usize>()
@@ -498,18 +466,14 @@ impl UnitTable {
             new *= 2;
         }
         self.resize(w, new, old);
-        Some(new)
     }
 
-    /// `cd_ndevs = len` when it is smaller (`rdattach`'s array of exactly its units). The new
-    /// length when it grew.
-    pub(crate) fn grow_exact(&self, w: &mut MutexedGuard<'_, ()>, len: usize) -> Option<usize> {
+    /// `cd_ndevs = len` when it is smaller (`rdattach`'s array of exactly its units).
+    pub(crate) fn grow_exact(&self, w: &mut MutexedGuard<'_, ()>, len: usize) {
         let old = self.len_in(w);
-        if len <= old {
-            return None;
+        if len > old {
+            self.resize(w, len, old);
         }
-        self.resize(w, len, old);
-        Some(len)
     }
 
     /// A new array of `new` slots holding the `old` ones (`mallocarray`, the copy, `free`).
@@ -631,18 +595,11 @@ pub trait DriverOps: Sync + 'static {
     fn activate(&self, _dev: &DevRef, _act: i32) -> Option<Result<(), Errno>> {
         None
     }
-    /// Scaffolding (docs/SCAFFOLDING.md): `dv_flags` changed, for a legacy header's mirror.
-    fn flags_set(&self, _dev: &Device, _flags: i32) {}
-    /// Scaffolding: `cd_devs[unit]` changed, for a legacy `cd_devs` mirror.
-    fn unit_set(&self, _unit: i32, _dev: Option<&Device>) {}
-    /// Scaffolding: `cd_ndevs` changed (0: the array went), for a legacy mirror.
-    fn units_resized(&self, _len: usize) {}
 }
 
 /// One row of `cfdata[]` (`struct cfdata`): its constants, and the two members attach and
-/// detach change. Rows are `'static` (the machine's table); `Any`, so a legacy row is named
-/// back by its type.
-pub trait ConfigRow: Any + Sync {
+/// detach change. Rows are `'static` (the machine's table).
+pub trait ConfigRow: Sync {
     /// `cf_attach` with its `cf_driver`.
     fn driver(&'static self) -> &'static dyn DriverOps;
     /// `cf_parents`: the potential parents, as indices into `cfdata[]` (a negative one ends
@@ -1011,15 +968,16 @@ mod tests {
         let ut = UnitTable::new();
         let mut w = TREE.lock();
         // MINALLOCSIZE / sizeof(void *), then doubling past the unit.
-        assert_eq!(ut.grow(&mut w, 0), Some(2));
-        assert_eq!(ut.grow(&mut w, 1), None);
-        assert_eq!(ut.grow(&mut w, 2), Some(4));
-        assert_eq!(ut.grow(&mut w, 9), Some(16));
-        assert_eq!(ut.grow_exact(&mut w, 8), None);
-        assert_eq!(ut.len_in(&w), 16);
+        for (unit, len) in [(0, 2), (1, 2), (2, 4), (9, 16)] {
+            ut.grow(&mut w, unit);
+            assert_eq!(ut.len_in(&w), len, "unit {unit}");
+        }
+        ut.grow_exact(&mut w, 8);
+        assert_eq!(ut.len_in(&w), 16, "never smaller");
         assert!(ut.release_if_vacant(&mut w).is_some(), "no unit in use");
         assert_eq!(ut.len_in(&w), 0);
-        assert_eq!(ut.grow_exact(&mut w, 1), Some(1), "rdattach's exact array");
+        ut.grow_exact(&mut w, 1);
+        assert_eq!(ut.len_in(&w), 1, "rdattach's exact array");
     }
 
     /// A bus whose arguments are a `u32`.
@@ -1112,13 +1070,8 @@ mod tests {
             0,
             "another bus's arguments"
         );
-        assert_eq!(
-            TEST.probe(None, &m, &Aux::Legacy(0x1000)),
-            0,
-            "a legacy bus's"
-        );
         assert_eq!(Aux::Typed(&7u32).downcast_ref::<u32>(), Some(&7));
-        assert_eq!(Aux::Legacy(0x1000).downcast_ref::<u32>(), None);
+        assert_eq!(Aux::Typed(&7u64).downcast_ref::<u32>(), None);
     }
 
     #[test]
