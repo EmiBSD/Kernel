@@ -21,17 +21,15 @@
 //!
 //! Layout follows OpenBSD: `arm64/` for `.c`/`.S` ports (`locore`, `machdep`, `pmap`, `trap`),
 //! `include/` for header ports (the arch-only drivers of `dev/` are the kernel's since
-//! N7.11a, `kernel::dev::arm64`) and `conf/ioconf.rs` for the autoconfiguration tables; the
+//! N7.11a, `kernel::dev::arm64`, and `conf/`'s tables since N9.1); the
 //! linker script is `hal`'s (`sys/hal/arch/arm64/kernel.ld`).
 
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/arch/arm64/arm64/
 pub mod arm64;
-pub mod conf;
 pub mod include;
 
 use core::arch::asm;
 use core::cell::Cell;
-use core::ffi::c_void;
 
 use crate::machine::bus::{BusAddr, BusSize, BusSpace};
 use crate::sys::proc::ProcExt;
@@ -437,70 +435,7 @@ impl Intr for Machine {
     }
 }
 
-impl crate::machine::fdt::Fdt for Machine {
-    fn fdt_find_cons(name: &[u8]) -> Option<kernel::dev::ofw::fdt::FdtNode> {
-        arm64::machdep::fdt_find_cons(name)
-    }
-
-    fn stdout_node() -> i32 {
-        arm64::machdep::STDOUT_NODE.load(core::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn fdt_cons_bs_tag() -> crate::machine::bus::BusSpaceTag {
-        arm64::bus_space::FDT_CONS_BS_TAG
-    }
-
-    fn lid_action() -> i32 {
-        arm64::machdep::LID_ACTION.load(core::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-/// The autoconfiguration tables `config(8)` would generate (`conf/ioconf.rs`) and the
-/// `autoconf.c` hook.
 impl crate::machine::autoconf::Autoconf for Machine {
-    fn cfdata() -> &'static [crate::sys::device::Cfdata] {
-        // SAFETY: `user_config`, the one writer (through `ioconf_mut`), runs in `cpu_startup`
-        // before anything reads the tables, and its borrow ends there.
-        crate::machine::autoconf::ioconf_cfdata(unsafe { conf::ioconf::CFDATA.get() })
-    }
-
-    fn cfroots() -> &'static [i16] {
-        // SAFETY: as for `cfdata`.
-        unsafe { conf::ioconf::CFROOTS.get() }
-    }
-
-    unsafe fn ioconf_mut() -> crate::machine::autoconf::IoconfTables<'static> {
-        // SAFETY: the caller's contract: no other reference to the tables exists yet, and
-        // this one is dropped before anybody else reads them.
-        unsafe {
-            crate::machine::autoconf::IoconfTables {
-                cfdata: conf::ioconf::CFDATA.get_mut(),
-                cfroots: conf::ioconf::CFROOTS.get_mut(),
-                pdevinit: conf::ioconf::PDEVINIT.get_mut(),
-                pdevnames: &conf::ioconf::PDEVNAMES,
-                locnames: &conf::ioconf::LOCNAMES,
-                locnamp: &conf::ioconf::LOCNAMP,
-            }
-        }
-    }
-
-    fn mainbus_cd() -> &'static crate::sys::device::Cfdriver {
-        &conf::ioconf::MAINBUS_CD
-    }
-
-    fn device_register(dev: &crate::sys::device::Device, aux: *mut c_void) {
-        arm64::autoconf::device_register(dev, aux)
-    }
-
-    fn pdevinit() -> &'static [crate::sys::device::Pdevinit] {
-        // SAFETY: as for `cfdata`.
-        unsafe { conf::ioconf::PDEVINIT.get() }
-    }
-
-    fn nam2blk() -> &'static [crate::sys::device::Nam2blk] {
-        &arm64::autoconf::NAM2BLK
-    }
-
     fn diskconf() {
         arm64::autoconf::diskconf()
     }

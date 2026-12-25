@@ -100,7 +100,6 @@
 
 use kernel::base::sysctl::SysctlReq;
 
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
 
 pub use kernel::net::bpf::{
@@ -108,11 +107,6 @@ pub use kernel::net::bpf::{
     bpf_tap_hdr, bpfattach, bpfdetach, bpfsattach, bpfsdetach, bpfxattach,
 };
 pub use sysdefs::net::bpf::*;
-
-/// `bpfilterattach`: the kernel's, with `bsd`'s glue (`pdevinit[]`).
-pub fn bpfilterattach(n: i32) {
-    kernel::net::bpf::bpfilterattach::<BsdProcGlue>(n);
-}
 
 /// `bpf_sysctl`: `net.bpf.*`, from `net_sysctl`'s `PF_BPF` arm.
 pub fn bpf_sysctl(

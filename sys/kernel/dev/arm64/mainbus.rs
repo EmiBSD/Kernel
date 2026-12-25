@@ -46,8 +46,7 @@
 //!
 //! ## Redesign
 //! - `mainbus_ca`/`mainbus_cd` -> [`MAINBUS`], a `DriverOps` (decision 46): its probe is
-//!   `mainbus_match`'s 1, its attach [`mainbus_attach`]; `cfdata[]`'s row 0 names it
-//!   (`Cfdata::native`) with a stub `Cfdriver` of the name (`bsd`'s `conf/ioconf.rs`).
+//!   `mainbus_match`'s 1, its attach [`mainbus_attach`]; `cfdata[]`'s row 0 names it.
 //!   N7.14b (U92, U494): a [`Driver`] on the device tree's [`Root`], whose arguments are `()`,
 //!   the C's `config_rootfound("mainbus", NULL)`: `cpu_configure` hands the kernel's
 //!   `config_rootfound` `Aux::Typed(&())` (the shim's null `void *`, `Aux::Legacy(0)`, and the
@@ -156,7 +155,7 @@ pub struct Attach {
 /// `mainbus_ca` with `mainbus_cd`'s constants.
 pub struct MainbusDriver;
 
-/// The driver `cfdata[]`'s `mainbus0 at root` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `mainbus0 at root` row names.
 pub static MAINBUS: Typed<MainbusDriver> = Typed::NEW;
 
 /// `mainbus_cd`'s `cd_devs`.

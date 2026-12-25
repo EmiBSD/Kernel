@@ -39,7 +39,7 @@
 //! Upstream: sys/dev/fdt/simplefb.c @ 3ce1f3f79392
 //! LZ: sys/dev/fdt/simplefb.rs@e8249449d905
 //!
-//! `simplefb* at fdt?` (`cfdata[]`'s row, `Cfdata::native`) drives a `simple-framebuffer`
+//! `simplefb* at fdt?` (`cfdata[]`'s row) drives a `simple-framebuffer`
 //! node: a linear frame buffer the firmware (or arm64's efiboot, from the UEFI GOP) set up,
 //! described by its `reg`, `width`, `height`, `stride` and pixel `format`. arm64's mainbus
 //! attaches the nodes of `/chosen` once the root is mounted (`mainbus_attach_framebuffer`), so

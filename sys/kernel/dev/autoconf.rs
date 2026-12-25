@@ -137,7 +137,7 @@ use crate::dev::device::{
     AllLink, Aux, CD_COCOVM, CD_INDIRECT, CD_SKIPHIBERNATE, ConfigRow, DETACH_FORCE, DETACH_QUIET,
     DV_IFNET, DV_TAPE, DVACT_DEACTIVATE, DVACT_POWERDOWN, DVACT_QUIESCE, DVACT_RESUME,
     DVACT_SUSPEND, DVACT_WAKEUP, DVF_ACTIVE, DeferLink, Deferred, DevRef, Device, FSTATE_DNOTFOUND,
-    FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Match, MountrootLink,
+    FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Ioconf, Match, MountrootLink,
     UnitTable,
 };
 use sysdefs::base::errno::Errno;
@@ -203,7 +203,8 @@ static GLUE: OnceStatic<&'static dyn ConfigGlue> = OnceStatic::new();
 
 /// The machine's `cfdata[]`, `cfroots[]` and `mainbus_cd`, its `device_register`, and the
 /// kernel state autoconfiguration reads (`boothowto`, `rootvp`): what `config(8)` and the
-/// machine give `subr_autoconf.c`. A bridge while `bsd` implements it (`bridges.toml`).
+/// machine give `subr_autoconf.c`. The machine's is `kernel::dev::<arch>::autoconf`'s, the
+/// tests' a double.
 pub trait ConfigGlue: Sync {
     /// `cfdata[]`'s rows in use (the C's walks stop at the first free slot), lent to `f` for
     /// one walk: the machine finds the end once, and each row is an index.
@@ -241,6 +242,16 @@ pub trait RowTable {
     }
     /// `&cfdata[i]`, `i < len()`.
     fn row(&self, i: usize) -> &'static dyn ConfigRow;
+}
+
+/// The machine's tables: every row is in use ([`Ioconf`]).
+impl RowTable for Ioconf {
+    fn len(&self) -> usize {
+        self.cfdata.len()
+    }
+    fn row(&self, i: usize) -> &'static dyn ConfigRow {
+        &self.cfdata[i]
+    }
 }
 
 /// The glue's table for one walk: `f`'s result.

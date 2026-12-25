@@ -1903,8 +1903,6 @@ pub fn vio_check() {
 /// ramdisk module` (from `stand`) and `rd0: no image` when the boot image carries none (a
 /// checkout without `just userland`).
 pub fn rd_check() {
-    use crate::dev::rd::rd_root_size;
-    use crate::machine::autoconf::nam2blk;
     use crate::sys::buf::{B_BUSY, B_DONE, B_ERROR, B_INVAL, B_RAW, B_READ, B_WRITE};
     use crate::sys::buf::{biowait, brelse, geteblk};
     use crate::sys::disklabel::makediskdev;
@@ -1920,12 +1918,13 @@ pub fn rd_check() {
         (8192, 0x0001_1954, "ffs1"),  // SBLOCK_UFS1, FS_UFS1_MAGIC
     ];
 
-    let size = rd_root_size();
+    let (_, size) = hal::mem::rdimage::rd_root();
     if size == 0 {
         printf(format_args!("rd0: no image\n"));
         return;
     }
-    let Some(maj) = nam2blk()
+    let Some(maj) = kernel::dev::arm64::autoconf::ioconf()
+        .nam2blk
         .iter()
         .find(|n| n.name == b"rd")
         .map(|n| n.maj as u32)

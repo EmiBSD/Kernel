@@ -74,14 +74,12 @@
 //!
 //! A driver is a [`DriverOps`] (the C's `struct cfattach` with its `struct cfdriver`'s name,
 //! class, mode and units); a row of the machine's table is a [`ConfigRow`] (`struct
-//! cfdata`). Every legacy driver of `bsd` reaches the tree through one implementation of
-//! both, over its `Cfdata` (`sys/kern/subr_autoconf.rs`, `bridges.toml`'s `DriverOps`).
+//! cfdata`), a [`Cfdata`] in the kernel's own ([`Ioconf`], `kernel::dev::<arch>::ioconf`).
 //!
 //! ## Deviations
-//! - The prototypes of the suspend/resume and root-device functions, and the types and
-//!   constants only they use, stay in `bsd`'s `sys/sys/device.rs` with the files that are not
-//!   ported (`subr_suspend.c`), as in LZ. `loadfirmware` and `FIRMWARE_MAX` are the kernel's
-//!   since N7.12b (`kernel::dev::firmload`).
+//! - The suspend and resume functions (`request_sleep`, `sleep_state`, ...: `subr_suspend.c`,
+//!   not ported) are not here; of what only they use, the `SLEEP_*` modes are. `loadfirmware`
+//!   is `kernel::dev::firmload`'s.
 //!
 //! ## Redesign
 //! - LZ's `Device` was the C's header, `#[repr(C)]` first in every softc, every member a
@@ -98,8 +96,10 @@
 //!   which owns the softc made for an indirect bus's probe, so a losing one is dropped, not
 //!   freed by hand.
 //! - `struct cfattach`/`struct cfdriver` -> the trait [`DriverOps`]; `struct cfdata` -> the
-//!   trait [`ConfigRow`] (the machine's table stays `bsd`'s until N7.1c), whose locators are
-//!   [`ConfigRow::loc`] (N7.2b1a).
+//!   trait [`ConfigRow`], whose locators are [`ConfigRow::loc`] (N7.2b1a), and the machine's
+//!   row [`Cfdata`] (N9.1): one driver object in place of `cf_attach` and `cf_driver`; the unit
+//!   and the state, the two members that change once the kernel runs, are atomics, so
+//!   `cfdata[]` is a plain `static`. `ioconf.c`'s tables are an [`Ioconf`].
 //! - N7.2b1a: a native node that legacy code names (the parent of a legacy driver below a
 //!   native bus) carries `bsd`'s legacy header in a set-once slot,
 //!   [`Device::legacy_shadow`], so the header lives exactly as long as the node; nothing in
@@ -123,7 +123,7 @@
 
 use core::any::Any;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI16, AtomicI32, Ordering};
 
 use hal::ds::pinlist::PinEntry;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
@@ -134,6 +134,7 @@ use hal::sync::rwlock::Guarded;
 
 use crate::assert::kpanic;
 use crate::dev::autoconf::TREE;
+use crate::dev::disk::Nam2blk;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::MINALLOCSIZE;
 
@@ -183,6 +184,13 @@ pub const QUIET: i32 = 0;
 pub const UNCONF: i32 = 1;
 /// `UNSUPP`: print " not supported\n".
 pub const UNSUPP: i32 = 2;
+
+/// `SLEEP_RESUME` (`sleep_mode`).
+pub const SLEEP_RESUME: i32 = 0;
+/// `SLEEP_SUSPEND`.
+pub const SLEEP_SUSPEND: i32 = 1;
+/// `SLEEP_HIBERNATE`.
+pub const SLEEP_HIBERNATE: i32 = 2;
 
 /// `FIRMWARE_MAX`: the largest file `loadfirmware` reads (`kernel::dev::firmload`).
 pub const FIRMWARE_MAX: usize = 24 * 1024 * 1024;
@@ -573,7 +581,7 @@ impl Default for UnitTable {
 }
 
 /// The one adapter from a typed [`Driver`] to the [`DriverOps`] autoconfiguration calls and a
-/// `cfdata[]` row names (`Cfdata::native(&VIORND)`, `static VIORND: Typed<ViorndDriver>`):
+/// `cfdata[]` row names (`Cfdata::new(&VIORND, ..)`, `static VIORND: Typed<ViorndDriver>`):
 /// `struct cfattach` with its `cfdriver` for the driver `D`.
 pub struct Typed<D: Driver>(PhantomData<D>);
 
@@ -660,6 +668,163 @@ pub trait ConfigRow: Any + Sync {
     fn flags(&self) -> i32 {
         0
     }
+}
+
+/// One entry of a machine's `cfdata[]` (`struct cfdata`), as `config(8)` writes it. The two
+/// members attach and detach change are atomics (they change at boot and under the kernel
+/// lock, as the C's plain stores do), so the machine's table is a plain `static`; the others
+/// change only in the copy `boot -c` edits ([`crate::dev::userconf::IoconfEdit`]).
+pub struct Cfdata {
+    /// `cf_attach` with its `cf_driver`: the config driver. `None` is a free slot, the C's
+    /// NULL `cf_attach`.
+    pub(crate) driver: Option<&'static dyn DriverOps>,
+    /// `cf_unit`: unit number.
+    unit: AtomicI16,
+    /// `cf_fstate`: finding state (`FSTATE_*`).
+    fstate: AtomicI16,
+    /// `cf_loc`: locators (machine dependent).
+    pub(crate) loc: &'static [i64],
+    /// `cf_flags`: flags from config.
+    pub(crate) flags: i32,
+    /// `cf_parents`: potential parents.
+    pub(crate) parents: &'static [i16],
+    /// `cf_locnames`: where the locators' names start in [`Ioconf::locnamp`].
+    pub(crate) locnames: i32,
+    /// `cf_starunit1`: 1st usable unit number by STAR.
+    pub(crate) starunit1: i16,
+}
+
+impl Cfdata {
+    /// The row of `driver`, its columns in `struct cfdata`'s order.
+    #[allow(clippy::too_many_arguments)] // the C struct's members, in order
+    pub const fn new(
+        driver: &'static dyn DriverOps,
+        unit: i16,
+        fstate: i16,
+        loc: &'static [i64],
+        flags: i32,
+        parents: &'static [i16],
+        locnames: i32,
+        starunit1: i16,
+    ) -> Self {
+        Self {
+            driver: Some(driver),
+            unit: AtomicI16::new(unit),
+            fstate: AtomicI16::new(fstate),
+            loc,
+            flags,
+            parents,
+            locnames,
+            starunit1,
+        }
+    }
+
+    /// `{0}`: one of the free slots `config(8)` leaves at the table's end for UKC's `add`.
+    pub const fn free() -> Self {
+        Self {
+            driver: None,
+            unit: AtomicI16::new(0),
+            fstate: AtomicI16::new(0),
+            loc: &[],
+            flags: 0,
+            parents: &[],
+            locnames: 0,
+            starunit1: 0,
+        }
+    }
+}
+
+/// `cfdata[to] = cfdata[from]`, the C's structure assignment.
+impl Clone for Cfdata {
+    fn clone(&self) -> Self {
+        Self {
+            driver: self.driver,
+            unit: AtomicI16::new(self.unit()),
+            fstate: AtomicI16::new(self.fstate()),
+            loc: self.loc,
+            flags: self.flags,
+            parents: self.parents,
+            locnames: self.locnames,
+            starunit1: self.starunit1,
+        }
+    }
+}
+
+impl ConfigRow for Cfdata {
+    fn driver(&'static self) -> &'static dyn DriverOps {
+        match self.driver {
+            Some(d) => d,
+            // The rows autoconfiguration sees end at the first free slot.
+            None => kpanic(format_args!("cfdata: a free slot has no driver")),
+        }
+    }
+    fn parents(&self) -> &'static [i16] {
+        self.parents
+    }
+    fn starunit1(&self) -> i16 {
+        self.starunit1
+    }
+    fn unit(&self) -> i16 {
+        self.unit.load(Ordering::Relaxed)
+    }
+    fn set_unit(&self, unit: i16) {
+        self.unit.store(unit, Ordering::Relaxed);
+    }
+    fn fstate(&self) -> i16 {
+        self.fstate.load(Ordering::Relaxed)
+    }
+    fn set_fstate(&self, fstate: i16) {
+        self.fstate.store(fstate, Ordering::Relaxed);
+    }
+    fn loc(&self, i: usize) -> Option<i64> {
+        self.loc.get(i).copied()
+    }
+    fn flags(&self) -> i32 {
+        self.flags
+    }
+}
+
+/// One entry of `pdevinit[]` (`struct pdevinit`) with its name (`pdevnames[]`, `config(8)`'s
+/// other array in the same order): pseudo-device attach information.
+#[derive(Clone, Copy)]
+pub struct Pdevinit {
+    /// `pdevnames[i]`.
+    pub name: &'static [u8],
+    /// `pdev_attach`: attach function.
+    pub attach: fn(i32),
+    /// `pdev_count`: how many to attach; a negative count is one `boot -c` disabled.
+    pub count: i32,
+}
+
+impl Pdevinit {
+    /// `pseudo-device <name> <count>`, attached by `attach`.
+    pub const fn new(name: &'static [u8], attach: fn(i32), count: i32) -> Self {
+        Self {
+            name,
+            attach,
+            count,
+        }
+    }
+}
+
+/// `ioconf.c`: the tables `config(8)` writes for a machine, with its `nam2blk[]` (the
+/// machine's `autoconf.c`). The machine's are a `static`
+/// (`kernel::dev::arm64::ioconf::IOCONF`); what `boot -c` leaves is another.
+#[derive(Clone, Copy)]
+pub struct Ioconf {
+    /// `cfdata[]`, in attach order; the first free slot ends it, and a machine's own table has
+    /// none.
+    pub cfdata: &'static [Cfdata],
+    /// `cfroots[]`: the root rows, as indices into `cfdata` (no terminating `-1`).
+    pub roots: &'static [i16],
+    /// `pdevinit[]` with `pdevnames[]`, in attach order (no terminating entry).
+    pub pdevinit: &'static [Pdevinit],
+    /// `locnames[]`: every locator name, once.
+    pub locnames: &'static [&'static [u8]],
+    /// `locnamp[]`: runs of indices into `locnames`, each ended by `-1`.
+    pub locnamp: &'static [i16],
+    /// `nam2blk[]`: the disk drivers' names and block majors.
+    pub nam2blk: &'static [Nam2blk],
 }
 
 /// A bus children attach to (config(8)'s interface attribute: `fdt`, `virtio`, `pci`,
@@ -804,6 +969,29 @@ mod tests {
         }
         assert_eq!(Bare.flags(), 0);
         assert_eq!(Bare.loc(0), None);
+    }
+
+    /// A row of the machine's table: its columns, `cf_flags` among them, nothing past its
+    /// locators, and the driver it names; `cfdata[to] = cfdata[from]` copies every one.
+    #[test]
+    fn a_row_gives_its_columns_and_a_copy_is_the_whole_row() {
+        static ROW: Cfdata = Cfdata::new(&TEST, 1, FSTATE_STAR, &[1, -1], 0x1000, &[0, 3], 6, 2);
+        let copy: &'static Cfdata = std::boxed::Box::leak(std::boxed::Box::new(ROW.clone()));
+        for cf in [&ROW, copy] {
+            let native: &dyn DriverOps = &TEST;
+            assert!(core::ptr::addr_eq(cf.driver(), native));
+            assert_eq!(cf.driver().name(), b"tst");
+            assert_eq!((cf.unit(), cf.fstate()), (1, FSTATE_STAR));
+            assert_eq!([cf.loc(0), cf.loc(1), cf.loc(2)], [Some(1), Some(-1), None]);
+            assert_eq!((cf.flags(), cf.starunit1()), (0x1000, 2));
+            assert_eq!(cf.parents(), [0, 3]);
+            assert_eq!(cf.locnames, 6);
+        }
+        copy.set_unit(7);
+        copy.set_fstate(FSTATE_DSTAR);
+        assert_eq!((copy.unit(), copy.fstate()), (7, FSTATE_DSTAR));
+        assert_eq!((ROW.unit(), ROW.fstate()), (1, FSTATE_STAR));
+        assert!(Cfdata::free().driver.is_none());
     }
 
     #[test]
@@ -995,16 +1183,28 @@ mod tests {
         let defs = crate::reftest::defines("sys/sys/device.h");
         let ours: &[(&str, i64)] = &[
             ("DVACT_DEACTIVATE", DVACT_DEACTIVATE.into()),
+            ("DVACT_QUIESCE", DVACT_QUIESCE.into()),
             ("DVACT_SUSPEND", DVACT_SUSPEND.into()),
+            ("DVACT_RESUME", DVACT_RESUME.into()),
+            ("DVACT_WAKEUP", DVACT_WAKEUP.into()),
             ("DVACT_POWERDOWN", DVACT_POWERDOWN.into()),
             ("DVF_ACTIVE", DVF_ACTIVE.into()),
+            ("FSTATE_NOTFOUND", FSTATE_NOTFOUND.into()),
+            ("FSTATE_FOUND", FSTATE_FOUND.into()),
             ("FSTATE_STAR", FSTATE_STAR.into()),
+            ("FSTATE_DNOTFOUND", FSTATE_DNOTFOUND.into()),
             ("FSTATE_DSTAR", FSTATE_DSTAR.into()),
             ("DETACH_FORCE", DETACH_FORCE.into()),
             ("DETACH_QUIET", DETACH_QUIET.into()),
             ("CD_INDIRECT", CD_INDIRECT.into()),
+            ("CD_SKIPHIBERNATE", CD_SKIPHIBERNATE.into()),
             ("CD_COCOVM", CD_COCOVM.into()),
+            ("QUIET", QUIET.into()),
+            ("UNCONF", UNCONF.into()),
             ("UNSUPP", UNSUPP.into()),
+            ("SLEEP_RESUME", SLEEP_RESUME.into()),
+            ("SLEEP_SUSPEND", SLEEP_SUSPEND.into()),
+            ("SLEEP_HIBERNATE", SLEEP_HIBERNATE.into()),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

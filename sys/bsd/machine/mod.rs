@@ -21,8 +21,7 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`],
-//! [`fdt`], [`proc`], [`signal`], [`tcb`];
-//! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
+//! [`proc`], [`signal`], [`tcb`]; [`autoconf`] is the machine's `diskconf`;
 //! [`bootinfo`] is the record the boot glue hands over), all re-exported here. amd64's own contracts
 //! (`pci_machdep`, `isa_machdep`, `acpi_machdep`, `pciide_machdep` and `x86`) are frozen until
 //! N10 in `sys/frozen/machine/`, in no crate (N9.0.4): arm64's PCI, ACPI and DMA are the
@@ -39,7 +38,6 @@ pub mod cons;
 pub mod copy;
 pub mod cpu;
 pub use hal::machine::{exec, param, vmparam};
-pub mod fdt;
 pub mod intr;
 pub mod pmap;
 pub mod proc;
@@ -52,7 +50,6 @@ pub use bus::*;
 pub use cons::*;
 pub use copy::*;
 pub use cpu::*;
-pub use fdt::*;
 pub use hal::machine::exec::*;
 pub use hal::machine::param::*;
 pub use hal::machine::vmparam::*;
@@ -78,7 +75,6 @@ const _: () = {
             + BusSpace
             + Pmap
             + Intr
-            + Fdt
             + MachineProc
             + UserCopy
             + MachineExec

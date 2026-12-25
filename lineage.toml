@@ -2159,7 +2159,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpiiort.rs::ACPIIORT_CD"
-native = ["AcpiiortDriver", "ACPIIORT_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPIIORT_CD"]
+native = ["AcpiiortDriver", "ACPIIORT_UNITS"]
 kind = "merged"
 
 [[module]]
@@ -2209,7 +2209,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/acpipci.rs::ACPIPCI_CD"
-native = ["AcpipciDriver", "ACPIPCI_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPIPCI_CD"]
+native = ["AcpipciDriver", "ACPIPCI_UNITS"]
 kind = "merged"
 
 [[module.fn]]
@@ -2714,13 +2714,6 @@ kind = "moved"
 lz = "sys/conf/param.rs::bufpages"
 native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
 kind = "moved"
-
-[[module]]
-rust = "sys/bsd/conf/swapgeneric.rs"
-lz = ["sys/conf/swapgeneric.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/disk.rs"]
-notes = "N7.1d: rootdev, dumpdev, swdevt[] and mountroot are the kernel's (kernel::dev::disk), re-exported; swapconf_rdroot safe (LZ 2 unsafe)"
 
 [[module]]
 rust = "sys/bsd/conf/vers.rs"
@@ -4092,7 +4085,7 @@ reason = "N7.11b part G: acpi_maptable_copy returns the table's bytes, an M_DEVB
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::ACPI_CD"
-native = ["ACPI_CD_UNITS", "sys/kernel/dev/arm64/acpi_machdep.rs::AcpiFdtDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPI_CD"]
+native = ["ACPI_CD_UNITS", "sys/kernel/dev/arm64/acpi_machdep.rs::AcpiFdtDriver"]
 kind = "merged"
 
 [[module.fn]]
@@ -4184,7 +4177,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpimcfg.rs::ACPIMCFG_CD"
-native = ["AcpimcfgDriver", "ACPIMCFG_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::ACPIMCFG_CD"]
+native = ["AcpimcfgDriver", "ACPIMCFG_UNITS"]
 kind = "merged"
 
 [[module]]
@@ -4497,12 +4490,6 @@ lz = ["sys/dev/ata/wdvar.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/disk.rs", "sys/kernel/fs/bufq.rs"]
 notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core label read in place by AtaBio::label; databuf a raw pointer; wd a NonNull), ATA_* bio flags, the error codes, struct wd_softc (WdSoftc, repr(C) Softc; sc_params an UnsafeCell with params/params_mut), WDF_*, the drive states RECAL..READY; wdc_ata_bio is ata_wdc.rs's, wddone wd.rs's, wd_hibernate_io not compiled (HIBERNATE not configured). Reference-backed test of every define"
-
-[[module]]
-rust = "sys/bsd/dev/cfdrivers.rs"
-lz = ["sys/dev/ic/pluart.rs", "sys/dev/fdt/pluart_fdt.rs"]
-status = "redesigned"
-notes = "N9.6: sysctl_ucominit gone, the dispatcher asks ucom(4); N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
 
 [[module]]
 rust = "sys/frozen/dev/gpio/gpio.rs"
@@ -5249,8 +5236,8 @@ notes = "N7.8a: re(4) in the kernel: RlCore built whole after the rings and leak
 
 [[module.fn]]
 lz = "sys/dev/ic/re.rs::RE_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::RE_CD"]
-kind = "moved"
+native = ["sys/kernel/dev/pci/if_re_pci.rs::RePciDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/ic/re.rs::re_softc"
@@ -6010,8 +5997,8 @@ native = ["volume_key"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/dev/audio.rs::NAUDIO"
-native = ["sys/bsd/dev/cfdrivers.rs::NAUDIO"]
-kind = "moved"
+native = ["sys/kernel/dev/arm64/ioconf.rs::CFDATA"]
+kind = "merged"
 
 [[module]]
 rust = "sys/hal/mem/fdtblob.rs"
@@ -6343,8 +6330,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/azalia.rs::AZALIA_CD"
-native = ["AzaliaDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::AZALIA_CD"]
-kind = "moved"
+native = ["AzaliaDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/azalia.rs::AZALIA_HW_IF"
@@ -6856,8 +6843,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/if_vmx.rs::VMX_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VMX_CD"]
-kind = "moved"
+native = ["VmxDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/if_vmx.rs::vmxnet3_softc"
@@ -7670,16 +7657,6 @@ adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs"]
 notes = "M16d: the whole file: virtio_console_control(_resize), viocon_ca/cd, match, attach (one port, malloc'ed sc_vqs and sc_ports), viocon_port_create (queues p0rx/p0tx, the soft interrupt, the buffers in DMA memory, the tty), tx_drain, tx_intr, rx_fill, rx_intr, rx_soft, vioconstart, vioconhwiflow, vioconparam, vioconopen/close/read/write/tty/stop/ioctl, the CTASSERT; compiled on every build; cargo feature viocon (amd64 GENERIC's commented-out line) adds viocon* at virtio? to amd64's ioconf and NVIOCON 1 to cdevsw 94 (0 without it: ENXIO, as config(8) counts it); deviations: dev2sc/dev2port return Option (ENXIO or nothing where the C would dereference a missing unit), Result returns; no smoke (in neither GENERIC)"
 
 [[module]]
-rust = "sys/bsd/dev/rd.rs"
-lz = ["sys/dev/rd.rs"]
-status = "redesigned"
-notes = "N7.12b part E: the glue over the kernel's rd(4) (kernel::dev::rd): the image rdsetroot(8) fills under the C's symbol names (ROOT_IMAGE, [AtomicU64; ROOTBYTES / 8] with its banner, and RD_ROOT_SIZE, under miniroot), rdattach (the image lent, swapconf_rdroot, config_attach_by_hand on RD_CF, the fake cfdata naming RD), the stub name RD_CD, RD (the Typed<RdDriver<BsdProcGlue>>), rd_root_size for the selftest, and the device switch's entry points under LZ's names over the kernel's; docs/SCAFFOLDING.md"
-unsafe_left = [
-    { item = "ROOT_IMAGE", paid_by = "N9" },
-    { item = "RD_ROOT_SIZE", paid_by = "N9" },
-]
-
-[[module]]
 rust = "sys/bsd/dev/rnd.rs"
 lz = ["sys/dev/rnd.rs"]
 status = "redesigned"
@@ -8301,8 +8278,8 @@ license = "BSD-4"
 
 [[module.fn]]
 lz = "sys/dev/usb/if_cdce.rs::CDCE_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::CDCE_CD"]
-kind = "moved"
+native = ["CdceDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/if_cdce.rs::CDCE_CA"
@@ -8503,16 +8480,16 @@ kind = "dropped"
 reason = "the bytes of LZ's fixed buffer; sysctl_ucominit answers the bytes"
 [[module.fn]]
 lz = "sys/dev/usb/ucom.rs::UCOM_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UCOM"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UCOM"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/ucom.rs::NUCOM"
-native = ["sys/bsd/dev/cfdrivers.rs::NUCOM"]
-kind = "moved"
+native = ["sys/kernel/dev/arm64/ioconf.rs::CFDATA"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/usb/ucom.rs::UCOM_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UCOM_CD"]
-kind = "moved"
+native = ["UcomDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uftdireg.rs"
@@ -8552,12 +8529,12 @@ kind = "dropped"
 reason = "sc_udev read with a panic when unset; UftdiCore holds its DeviceRef from its making"
 [[module.fn]]
 lz = "sys/dev/usb/uftdi.rs::UFTDI_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UFTDI"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UFTDI"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/uftdi.rs::UFTDI_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UFTDI_CD"]
-kind = "moved"
+native = ["UftdiDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ugen.rs"
@@ -8650,12 +8627,12 @@ native = ["UgenEndpoint::ISOC_FILTOPS"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/usb/ugen.rs::UGEN_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UGEN"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UGEN"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/ugen.rs::UGEN_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UGEN_CD"]
-kind = "moved"
+native = ["UgenDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhid.rs"
@@ -8690,12 +8667,12 @@ native = ["UhidRead"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/usb/uhid.rs::UHID_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UHID"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UHID"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/uhid.rs::UHID_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UHID_CD"]
-kind = "moved"
+native = ["UhidDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhid_rdesc.rs"
@@ -8785,8 +8762,8 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/dev/usb/uaudio.rs::UAUDIO_CD"
-native = ["UAUDIO", "UaudioDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::UAUDIO_CD"]
-kind = "renamed"
+native = ["UAUDIO", "UaudioDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/uaudio.rs::UAUDIO_CA"
@@ -8933,8 +8910,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/uhidev.rs::UHIDEV_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::UHIDEV_CD"]
-kind = "moved"
+native = ["UhidevDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/uhidev.rs::UHIDEV_CA"
@@ -8991,12 +8968,12 @@ native = ["UkbdIntr::intr"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/usb/ukbd.rs::UKBD_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UKBD"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UKBD"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/ukbd.rs::UKBD_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UKBD_CD"]
-kind = "moved"
+native = ["UkbdDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ukbdmap.rs"
@@ -9018,8 +8995,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/umass.rs::UMASS_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::UMASS_CD"]
-kind = "moved"
+native = ["UmassDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/umass.rs::umass_softc"
@@ -9178,12 +9155,12 @@ native = ["UmsIntr::intr"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/usb/ums.rs::UMS_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UMS"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UMS"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/ums.rs::UMS_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UMS_CD"]
-kind = "moved"
+native = ["UmsDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb_quirks.rs"
@@ -10475,8 +10452,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/if_em.rs::EM_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::EM_CD"]
-kind = "moved"
+native = ["EmDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pci/if_em.rs::EM_PCI_OPS"
@@ -11219,8 +11196,8 @@ reason = "kthread_create's out parameter, read by nothing; the abort task thread
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::USB_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::USB_CD"]
-kind = "moved"
+native = ["UsbDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::USB_CA"
@@ -11264,8 +11241,8 @@ kind = "dropped"
 reason = "usb_tap keeps the data length it stores in the header in a local (dlen) and reads that, not the header back"
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::NUSB"
-native = ["sys/bsd/dev/cfdrivers.rs::NUSB"]
-kind = "moved"
+native = ["sys/kernel/dev/arm64/ioconf.rs::CFDATA"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhub.rs"
@@ -11283,8 +11260,8 @@ reason = "the hub's device is the counted handle the explore and the detach are 
 
 [[module.fn]]
 lz = "sys/dev/usb/uhub.rs::UHUB_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::UHUB_CD"]
-kind = "moved"
+native = ["UhubDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/usb/uhub.rs::UHUB_CA"
@@ -11331,12 +11308,12 @@ kind = "dropped"
 reason = "the cast of the uhidev header back to the softc in the interrupt handlers; the kernel's UwacomIntr holds the counted UwacomCore"
 [[module.fn]]
 lz = "sys/dev/usb/uwacom.rs::UWACOM_CA"
-native = ["sys/bsd/dev/cfdrivers.rs::UWACOM"]
+native = ["sys/kernel/dev/arm64/ioconf.rs::UWACOM"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/usb/uwacom.rs::UWACOM_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::UWACOM_CD"]
-kind = "moved"
+native = ["UwacomDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/rasops/cells.rs"
@@ -12443,13 +12420,6 @@ lz = ["sys/kern/kern_xxx.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/syscall.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/reboot.rs", "sys/kernel/proc/sysarch.rs", "sys/kernel/proc/pledge.rs", "sys/kernel/base/prf.rs"]
 notes = "N9.8: scdebug_* went to kernel::syscall; N8.9c: sys_pledge, row 108 over kernel::proc::pledge::sys_pledge; M2: reboot() and rebooting; the curproc KASSERT returns with M5, stop_periodic_resettodr reported unported; sys_reboot, __stack_smash_handler, scdebug_*, sys_sysctl come with their subsystems; M8: sys_reboot (suser, then reboot); M8: reboot calls stop_periodic_resettodr; M8: scdebug_call/scdebug_ret and scdebug (option SYSCALL_DEBUG, feature syscall_debug), called from mi_syscall/mi_syscall_return; M11a: sys_reboot calls sched_stop_secondary_cpus with MULTIPROCESSOR; M13: do_powerdown, powerdown_task and powerbutton_event (acpi(4)'s power button; SUSPEND's resuming() is false while subr_suspend.c is not ported); N4.8a: rebooting and reboot() are kernel::base::reboot's; N7.12b: M13's do_powerdown, powerdown_task and powerbutton_event are kernel::base::reboot's, and powerbutton_event here is a one-line call of the kernel's over BsdProcGlue for acpi(4); lz-sync 0925b8a94390: sys_sysarch, sysarch(2)'s sysent row, a forward to kernel::proc::sysarch (with its two tests: the row's shape and answer, the real pledge_fail under \"error\")"
-
-[[module]]
-rust = "sys/bsd/kern/subr_autoconf.rs"
-lz = ["sys/kern/subr_autoconf.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/fs/init.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
-notes = "N7.14a: the presenter door goes (present_aux, machine::autoconf's present_aux, config_found_typed, the host's HostTypedArgs/HostLegacyArgs and the presenter's test): with_aux lends a legacy argument as it is and answers None for a typed one, so a native bus's argument probes 0 at a legacy row and panics at its attach; N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's); N7.7h: config_found_sm's scsibus turn, config_detach's door and legacy_device_ptr gone with bsd's SCSI edge (scsi/scsi_native.rs, no arm64 user left)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_tree.rs"
@@ -15189,13 +15159,6 @@ lz = ["sys/sys/conf.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/file/event.rs"]
 notes = "N9.7: seltrue_kqfilter(dev, kn) here, over kernel::file::event's, where kern_event.rs had it for this file alone"
-
-[[module]]
-rust = "sys/bsd/sys/device.rs"
-lz = ["sys/sys/device.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/device.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
-notes = "N7.1a: the legacy driver interface over kernel::dev::device: the constants and Devclass re-exported from the kernel, the legacy header written once from its node (dv_list and the alldevs types gone), Cfdriver::cd_units the kernel's unit table with cd_devs/cd_ndevs its mirror; N7.2b1a: a row may name a native driver (Cfdata::cf_native, the const fn Cfdata::native over a row new() wrote, CFATTACH_NATIVE: not free, ca_match 0, ca_attach panics), UKC's Clone keeps it (docs/SCAFFOLDING.md); Device::softc::<T>() panics when T is larger than the row's ca_devsize (a shadow header cast to a legacy softc); N7.4f: Cfdata::native_sized, a native row whose ca_devsize is the legacy header the edge hands the fronts (scsibus's ScsibusSoftc), Cfdata::native over it with CFATTACH_NATIVE; N7.7h: Cfdata::native_sized gone with the edge (scsibus's row is .native)"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/dirent.rs"
@@ -26116,10 +26079,6 @@ rust = "sys/frozen/arch/amd64/conf/ioconf.rs"
 reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, cpu0, pci* at mainbus0 with the pcibus locator bus = -1, virtio* at pci? with dev = -1, function = -1, vio* at virtio?; M8: isa0 at mainbus0, com0..com3 at isa0 with GENERIC's port and irq locators, com3 disabled as in GENERIC), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1), reached through machine::autoconf; M13 (madt): ioapic* at mainbus? (cfdata[32]), acpimadt0 at acpi? (33), acpiprt* at acpi? (34), acpipci* at acpi? (35), PV_ACPI = [31], GENERIC.MP's cpu* now cfdata[36], NCFDATA 36/37"
 
 [[extra]]
-rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD; N7.12b: row 56 (ipmi* at fdt?) is the kernel's ipmi(4) (Cfdata::native of the kernel's IPMI_FDT); N7.11a part C: ACPI_FDT, the kernel's acpi(4) attachment (a Typed<AcpiFdtDriver<BsdProcGlue>>), named by no row until N7.11a part D flips row 41 (acpi0 at mainbus?) from bsd's ACPI_FDT_CA; N7.14b: the last hand-written DriverOps go typed (Typed statics, same rows and order): rows 6 and 45 (pluart) name PLUART_FDT and PLUART_ACPI, the typed PluartFdt and PluartAcpi over BsdProcGlue; N8.4b: pdevinit[]'s wg names the kernel's wgattach::<BsdProcGlue> (kernel::net::if_wg)"
-
-[[extra]]
 rust = "sys/kernel/dev/consfile.rs"
 crate = "kernel"
 reason = "N9.7: in the kernel, generic over the process glue; stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
@@ -28255,6 +28214,23 @@ reason = "hal runtime, written new: KmBuf, an owned run of kernel pages (km_allo
 rust = "sys/hal/mem/pool.rs"
 crate = "hal"
 reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles, over the PoolBackend bridge until N9.2 and since then with pool(9) itself (poolcore.rs) by value in the typed pool's static, RawMade's other arm a static arena or a host double; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe); N7.4h: RawPool::set_lowat and RawPool::prime (pool_setlowat, pool_prime; defaults that do nothing, for backends with no vmstat -m row) forwarded by TypedPool and BoxPool (nothing before init), for scsi_base's scxspl pool (0 unsafe); N8.5a0: ArcSlot<T>, one word holding a PoolArc or nothing (pf's sk_reverse, atomic_cas_ptr): set_if_none under any witness, get lent for the witness's borrow, take under the whole exclusive one, bound to its first lock (1 unsafe, get's deref); PoolArc::park and drop_parked, an index's own reference in one atomic at each end (0 unsafe); N8.5g0: HandleWord<H>, the packet header's two pf words (gone at N8.7 for a Cell of an Option of the handle, 4 unsafe; PoolArc is Unpin for it): put, take, clone_out, dropped with the structure (4 unsafe: the sealed trait's from_word, declared once and written twice, and its one call); ThinArc, an AnyArc of a pool item in one word, its type an entry of a table of four vtables (1 unsafe, view), until Inpcb<G> loses its parameter (N9)"
+
+[[module]]
+rust = "sys/hal/mem/rdimage.rs"
+crate = "hal"
+lz = ["sys/dev/rd.rs"]
+status = "redesigned"
+notes = "N9.1: rd(4)'s root image, bsd's until then (the driver is kernel::dev::rd): rd_root_image[] and rd_root_size under the C's symbol names for rdsetroot(8), the two export_name attributes the one unsafe of the file, lent as a pair by rd_root(); hal's feature miniroot"
+
+[[module.fn]]
+lz = "sys/dev/rd.rs::RD_ROOT_SIZE"
+native = ["ROOT_SIZE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/rd.rs::rd_root_size"
+native = ["rd_root"]
+kind = "merged"
 
 [[extra]]
 rust = "sys/hal/mem/malloc.rs"
@@ -38283,7 +38259,7 @@ rust = "sys/kernel/dev/device.rs"
 crate = "kernel"
 lz = ["sys/sys/device.rs"]
 status = "redesigned"
-notes = "N7.1a: struct device as the kernel's counted node (DevRef = MArc<Device>), written once when made, dv_flags an atomic, linked on alldevs and the deferred queues through PinEntrys keyed to the tree's lock; the driver's softc an erased handle (AnyArc) only the driver names; cd_devs/cd_ndevs a UnitTable (an MArray of handles in a Guarded keyed to TREE, grown as the C's array); void *aux -> Aux, the void *match of cfmatch_t -> Match (owned: an indirect bus's losing softc is dropped); struct cfattach+cfdriver -> trait DriverOps, struct cfdata -> trait ConfigRow; the constants and Devclass moved here and re-exported by bsd's sys/sys/device.rs, which keeps the legacy header, Cfdata/Cfattach/Cfdriver and the suspend/firmware prototypes; N7.2b1a: ConfigRow::loc (cf_loc[i], default none), Device::legacy_shadow (bsd's shadow header of a native node, a set-once AnyArc owned by the node; scaffolding); N7.3a: ConfigRow::flags (cf_flags, default 0; Cfdata answers its member); N7.6 (decision 45): the typed traits Driver (cfattach+cfdriver: constants, type Bus, type Softc, probe/attach/detach/activate over the bus's typed arguments and the lent softc) and Bus (one marker per config(8) attribute, Args and the attach's MISS text) beside DriverOps, which keeps its API, and the one adapter Typed<D> (impl DriverOps for every Driver: the softc's malloc with config_make_softc's panic, the arguments' and the softc's downcasts); Aux::downcast_ref"
+notes = "N9.1: Cfdata (a row naming its driver, cf_unit and cf_fstate atomics as cfdata[] is written while devices attach), Pdevinit and Ioconf (the tables of one machine, constant), with SLEEP_*; bsd's legacy header, Cfattach and Cfdriver went with the shim; N7.1a: struct device as the kernel's counted node (DevRef = MArc<Device>), written once when made, dv_flags an atomic, linked on alldevs and the deferred queues through PinEntrys keyed to the tree's lock; the driver's softc an erased handle (AnyArc) only the driver names; cd_devs/cd_ndevs a UnitTable (an MArray of handles in a Guarded keyed to TREE, grown as the C's array); void *aux -> Aux, the void *match of cfmatch_t -> Match (owned: an indirect bus's losing softc is dropped); struct cfattach+cfdriver -> trait DriverOps, struct cfdata -> trait ConfigRow; the constants and Devclass moved here and re-exported by bsd's sys/sys/device.rs, which keeps the legacy header, Cfdata/Cfattach/Cfdriver and the suspend/firmware prototypes; N7.2b1a: ConfigRow::loc (cf_loc[i], default none), Device::legacy_shadow (bsd's shadow header of a native node, a set-once AnyArc owned by the node; scaffolding); N7.3a: ConfigRow::flags (cf_flags, default 0; Cfdata answers its member); N7.6 (decision 45): the typed traits Driver (cfattach+cfdriver: constants, type Bus, type Softc, probe/attach/detach/activate over the bus's typed arguments and the lent softc) and Bus (one marker per config(8) attribute, Args and the attach's MISS text) beside DriverOps, which keeps its API, and the one adapter Typed<D> (impl DriverOps for every Driver: the softc's malloc with config_make_softc's panic, the arguments' and the softc's downcasts); Aux::downcast_ref"
 
 [[module.fn]]
 lz = "sys/sys/device.rs::Devicelist"
@@ -38299,13 +38275,112 @@ kind = "moved"
 lz = "sys/sys/device.rs::CfscanT"
 native = ["sys/kernel/dev/autoconf.rs::Scan"]
 kind = "moved"
+[[module.fn]]
+lz = "sys/sys/device.rs::Device::cfdata"
+native = ["Device::row"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::Softc"
+native = ["Driver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::Cfdata::is_free"
+native = ["sys/kernel/dev/userconf.rs::IoconfEdit::is_free"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::SoftcMatch"
+native = ["Match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::SoftcMatch::new"
+native = ["Match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::SoftcMatch::device"
+native = ["Match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::SoftcMatch::into_raw"
+native = ["Match"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CfMatch"
+native = ["Match"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CfMatch::cfdata"
+native = ["Match::row"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CfmatchT"
+native = ["Driver", "DriverOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CaAttachFn"
+native = ["Driver", "DriverOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CaDetachFn"
+native = ["Driver", "DriverOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CaActivateFn"
+native = ["Driver", "DriverOps"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::Cfattach"
+native = ["Driver", "Typed"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::Cfdriver"
+native = ["Driver", "UnitTable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::Cfdriver::new"
+native = ["Driver", "UnitTable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::Cfdriver::cd_dev"
+native = ["UnitTable::get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CfprintT"
+native = ["sys/kernel/dev/autoconf.rs::Print"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CFATTACH_NULL"
+native = ["Cfdata::free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/device.rs::CFDRIVER_NULL"
+native = ["Cfdata::free"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/disk.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_disk.rs", "sys/sys/disk.rs", "sys/conf/swapgeneric.rs"]
 status = "redesigned"
-notes = "N7.1d: struct disk a counted block (MArc, Disk::new for disk_construct), its lock a RawRwlock (Disk::lock/lock_nointr, the guard's drop disk_unlock), dk_mtx a Mutexed of the metrics at IPL_BIO, the in-core label 147 relaxed words (label_store, label, geom's LabelGeom on the I/O path), disklist a PinList under DISKS with each disk's list handle parked on it (disk_next walks), the label task a set_shared task; the label code over a LabelBuf (the geteblk token and a Strat closure: strat + biowait); softraid's two callbacks registered (softraid_hooks); LZ's 22 + 7 unsafe gone; N7.boot9: softraid_hooks(attach, map_root, quiesce): sr_quiesce is softraid(4)'s third registered function, called by the kernel's vfs_shutdown, nothing before a registration; N7.7f part D: the hooks gone with softraid(4) in the kernel: disk_attach and disk_detach call softraid::sr_disk_attach (a no-op until sr_attach sets SR_DISK_ATTACH, the C's softraid_disk_attach pointer), setroot sr_map_root and vfs_shutdown sr_quiesce by name"
+notes = "N9.1: swapconf_rdroot, bsd's conf/swapgeneric.rs's until then; N7.1d: struct disk a counted block (MArc, Disk::new for disk_construct), its lock a RawRwlock (Disk::lock/lock_nointr, the guard's drop disk_unlock), dk_mtx a Mutexed of the metrics at IPL_BIO, the in-core label 147 relaxed words (label_store, label, geom's LabelGeom on the I/O path), disklist a PinList under DISKS with each disk's list handle parked on it (disk_next walks), the label task a set_shared task; the label code over a LabelBuf (the geteblk token and a Strat closure: strat + biowait); softraid's two callbacks registered (softraid_hooks); LZ's 22 + 7 unsafe gone; N7.boot9: softraid_hooks(attach, map_root, quiesce): sr_quiesce is softraid(4)'s third registered function, called by the kernel's vfs_shutdown, nothing before a registration; N7.7f part D: the hooks gone with softraid(4) in the kernel: disk_attach and disk_detach call softraid::sr_disk_attach (a no-op until sr_attach sets SR_DISK_ATTACH, the C's softraid_disk_attach pointer), setroot sr_map_root and vfs_shutdown sr_quiesce by name"
 
 [[module.fn]]
 lz = "sys/kern/subr_disk.rs::buf_bytes"
@@ -38622,7 +38697,7 @@ rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "redesigned"
-notes = "N7.1a: autoconfiguration in the kernel crate: config_search/scan/rootsearch/found_sm/rootfound/attach/make_softc/detach/deactivate/defer/mountroot, the deferred queues, config_pending, config_detach_children, config_suspend[_all], config_activate_children, device_lookup, device_mainbus over DevRef nodes; alldevs and the two deferred queues hal::ds::pinlist::PinLists under TREE (a Mutexed<()> at IPL_NONE, never held across a driver's function), autoconf_attdet a Mutexed<i32> at IPL_HIGH slept on with sleep_nsec; a walk carries the next node's handle (unit table or the node's parked slot), the deferred record is the node's slot (no malloc); the machine's table, device_register, boothowto and rootvp through the ConfigGlue bridge; config_mountroot asks root_mounted (LZ's rootvp stub went); config_attach_by_hand for rdattach; hotplug and NMPATH gaps kept"
+notes = "N9.1: Ioconf is a RowTable; the shim of bsd (LZ's names over a legacy header) went, and the ConfigGlue bridge with it: the trait stays for the tests' machines; N7.1a: autoconfiguration in the kernel crate: config_search/scan/rootsearch/found_sm/rootfound/attach/make_softc/detach/deactivate/defer/mountroot, the deferred queues, config_pending, config_detach_children, config_suspend[_all], config_activate_children, device_lookup, device_mainbus over DevRef nodes; alldevs and the two deferred queues hal::ds::pinlist::PinLists under TREE (a Mutexed<()> at IPL_NONE, never held across a driver's function), autoconf_attdet a Mutexed<i32> at IPL_HIGH slept on with sleep_nsec; a walk carries the next node's handle (unit table or the node's parked slot), the deferred record is the node's slot (no malloc); the machine's table, device_register, boothowto and rootvp through the ConfigGlue bridge; config_mountroot asks root_mounted (LZ's rootvp stub went); config_attach_by_hand for rdattach; hotplug and NMPATH gaps kept"
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::DeferredConfig"
@@ -38667,7 +38742,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::rootvp"
-native = ["sys/bsd/kern/subr_autoconf.rs::BsdConfigGlue::root_mounted"]
+native = ["sys/kernel/dev/arm64/autoconf.rs::KernConfig::root_mounted"]
 kind = "moved"
 
 [[module.fn]]
@@ -38675,6 +38750,15 @@ lz = "sys/kern/subr_autoconf.rs::device_mpath"
 native = []
 kind = "dropped"
 reason = "the mpath(4) root: not configured on arm64 (NMPATH is 0, the C answers NULL); amd64's GENERIC has `mpath0 at root`, which config_suspend_all suspends: N10"
+[[module.fn]]
+lz = "sys/kern/subr_autoconf.rs::device_ref"
+native = ["sys/kernel/dev/device.rs::DevRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_autoconf.rs::device_unref"
+native = ["sys/kernel/dev/device.rs::DevRef"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/clock_subr.rs"
@@ -39067,7 +39151,7 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/smmu.rs::SMMU_CD"
-native = ["sys/kernel/dev/arm64/smmu_fdt.rs::SMMU_UNITS", "sys/bsd/arch/arm64/conf/ioconf.rs::SMMU_CD"]
+native = ["sys/kernel/dev/arm64/smmu_fdt.rs::SMMU_UNITS", "sys/kernel/dev/arm64/smmu_acpi.rs::SmmuAcpiDriver", "sys/kernel/dev/arm64/smmu_fdt.rs::SmmuFdtDriver"]
 kind = "merged"
 
 [[module.fn]]
@@ -39517,6 +39601,45 @@ native = ["FdtArgs"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/autoconf.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/autoconf.rs"]
+status = "redesigned"
+notes = "N9.1: what arm64 gives autoconfiguration: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, which the C leaves empty on this machine); cpu_configure and diskconf are still bsd's, in the file of the same name"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/autoconf.rs::device_register"
+native = ["KernConfig::device_register"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/autoconf.rs::NAM2BLK"
+native = ["sys/kernel/dev/arm64/ioconf.rs::NAM2BLK"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/arm64/ioconf.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/conf/ioconf.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.1: replaces config(8)'s generated ioconf.c for arm64's GENERIC, by hand: cfdata[] (78 rows, each naming its driver), its locators and parents, cfroots[], pdevinit[] and the names boot -c prints, as one constant Ioconf, with autoconf.c's nam2blk[]; the attachments of the drivers generic over the glue are its statics, over Kern. bsd's file of the same name until N9.1, whose rows it keeps in order and value"
+[[module.fn]]
+lz = "sys/arch/arm64/conf/ioconf.rs::NFREE"
+native = ["sys/kernel/dev/userconf.rs::NFREE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/conf/ioconf.rs::NCFDATA"
+native = ["CFDATA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/conf/ioconf.rs::PDEVNAMES"
+native = ["PDEVINIT"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/arm64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/dev/mainbus.rs"]
@@ -39541,8 +39664,8 @@ native = ["MAINBUS"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/mainbus.rs::MAINBUS_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::MAINBUS_CD"]
-kind = "moved"
+native = ["MainbusDriver"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/mainbus.rs::MAINBUS_DMA_TAG"
 native = ["sys/kernel/dev/arm64/bus_dma.rs::MAINBUS_DMA_TAG"]
@@ -39604,8 +39727,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/agtimer.rs::AGTIMER_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AGTIMER_CD"]
-kind = "moved"
+native = ["AgtimerDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/agtimer.rs::AGTIMER_INTRCLOCK"
@@ -39651,13 +39774,13 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/agintc.rs::AGINTC_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AGINTC_CD"]
-kind = "moved"
+native = ["AgintcDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/agintc.rs::AGINTCMSI_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AGINTCMSI_CD"]
-kind = "moved"
+native = ["AgintcMsiDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/agintc.rs::ATTACHED"
@@ -39930,13 +40053,13 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/ampintc.rs::AMPINTC_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AMPINTC_CD"]
-kind = "moved"
+native = ["AmpintcDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/ampintc.rs::AMPINTCMSI_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AMPINTCMSI_CD"]
-kind = "moved"
+native = ["AmpintcMsiDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/ampintc.rs::ATTACHED"
@@ -40029,8 +40152,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/simplebus.rs::SIMPLEBUS_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::SIMPLEBUS_CD"]
-kind = "moved"
+native = ["SimplebusDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/dev/simplebus.rs::softc"
@@ -40128,8 +40251,8 @@ native = ["EFI", "EfiDriver"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/efi_machdep.rs::EFI_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::EFI_CD", "EFI_UNITS"]
-kind = "moved"
+native = ["EfiDriver", "EFI_UNITS"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/efi_machdep.rs::softc"
 native = []
@@ -40165,8 +40288,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/ic/nvme.rs::NVME_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::NVME_CD"]
-kind = "moved"
+native = ["sys/kernel/dev/pci/nvme_pci.rs::NvmePciDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/ic/nvme.rs::NVME_SWITCH"
@@ -40683,8 +40806,8 @@ notes = "N7.7b: ahci(4) in the kernel, atascsi's AtaHost: one IPL_BIO lock per p
 
 [[module.fn]]
 lz = "sys/dev/ic/ahci.rs::AHCI_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::AHCI_CD"]
-kind = "moved"
+native = ["sys/kernel/dev/pci/ahci_pci.rs::AhciPciDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/ic/ahci.rs::AHCI_ATASCSI_METHODS"
@@ -41190,6 +41313,10 @@ lz = "sys/dev/ic/pluart.rs::pluartcn_remap"
 native = []
 kind = "dropped"
 reason = "not in the C: LZ mapped the early console on the boot glue's identity block and moved it into the kernel half at pmap_init; the console is mapped in the kernel half from pmap_bootstrap on (pluartcnattach through kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), so nothing remaps it"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::PLUART_CD"
+native = ["PLUART_UNITS", "sys/kernel/dev/fdt/pluart_fdt.rs::PluartFdt"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/fdt/gpiokeys.rs"
@@ -41208,12 +41335,12 @@ kind = "split"
 lines = "L128-L141"
 [[module.fn]]
 lz = "sys/dev/fdt/gpiokeys.rs::GPIOKEYS_CA"
-native = ["GpiokeysDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::GPIOKEYS"]
+native = ["GpiokeysDriver", "sys/kernel/dev/arm64/ioconf.rs::GPIOKEYS"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/gpiokeys.rs::GPIOKEYS_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::GPIOKEYS_CD", "GPIOKEYS_UNITS"]
-kind = "moved"
+native = ["GpiokeysDriver", "GPIOKEYS_UNITS"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/fdt/gpiokeys.rs::desc"
 native = ["gpiokeys_key"]
@@ -41352,16 +41479,11 @@ rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (sys/bsd/dev/cfdrivers.rs since N8.8b); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which; N7.14b (U92): the typed Driver PluartFdt (Bus = Fdt, units PLUART_UNITS, softc PluartDev), the ACPI attachment its own PluartAcpi"
+notes = "N9.1: pluart_init_cons, bsd's until then; machdep hands it the node and stdout_node; N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (sys/bsd/dev/cfdrivers.rs since N8.8b); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which; N7.14b (U92): the typed Driver PluartFdt (Bus = Fdt, units PLUART_UNITS, softc PluartDev), the ACPI attachment its own PluartAcpi"
 [[module.fn]]
 lz = "sys/dev/fdt/pluart_fdt.rs::PLUART_FDT_CA"
 native = ["PluartFdt"]
 kind = "renamed"
-[[module.fn]]
-lz = "sys/dev/fdt/pluart_fdt.rs::pluart_init_cons"
-native = ["sys/bsd/dev/cfdrivers.rs::pluart_init_cons"]
-kind = "moved"
-
 [[module]]
 rust = "sys/kernel/dev/fdt/virtio_mmio.rs"
 crate = "kernel"
@@ -41596,8 +41718,8 @@ native = ["PLGPIO", "PlgpioDriver"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/plgpio.rs::PLGPIO_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::PLGPIO_CD", "PLGPIO_UNITS"]
-kind = "moved"
+native = ["PlgpioDriver", "PLGPIO_UNITS"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/fdt/plgpio.rs::softc"
 native = ["chip"]
@@ -41620,8 +41742,8 @@ native = ["PLRTC", "PlrtcDriver"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/plrtc.rs::PLRTC_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::PLRTC_CD", "PLRTC_UNITS"]
-kind = "moved"
+native = ["PlrtcDriver", "PLRTC_UNITS"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/fdt/plrtc.rs::handle_softc"
 native = []
@@ -41652,8 +41774,8 @@ native = ["PSCI", "PsciDriver"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/psci.rs::PSCI_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::PSCI_CD", "PSCI_UNITS"]
-kind = "moved"
+native = ["PsciDriver", "PSCI_UNITS"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/fdt/psci.rs::CallFn"
 native = []
@@ -41724,7 +41846,7 @@ rust = "sys/kernel/dev/arm64/cpu.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/cpu.rs"]
 status = "redesigned"
-notes = "N9.8: CpuDriver's second parameter, CpuInfos, gives an application processor's cpu_info (ProcGlue::cpu_info_alloc before); N9.5: cpu_idle_enter, cpu_idle_cycle's interrupt window and cpu_idle_leave (machdep.c); N8 pointer authentication keys: init_wants asks for the generic key from GPA, GPI and GPA3; capture_views' X13s mask is mask_pauth; N8.9b: cpu_identify_cleanup stores hwcap and hwcap2 in kernel::proc::exec_elf's statics (clean_views computes them); N7.2c c2: arm64's cpu(4) in the kernel, cpu.c: the identification tables, cpu_identify into a fmt::Write (the console; the tests' String), the four mitigations over hal::cpu::ident::read()'s IdRegs (spectre_bhb_choice and spectre_v4_needs_firmware split out as pure decisions), cpu_identify_cleanup returning (hwcap, hwcap2) for bsd's exec_elf statics (P85), cpu_classify, cpu_match/cpu_attach over FdtArgs (CpuDriver<G>, a DriverOps), cpu_init over hal's cpu_init(Enable from the views), flush_bp (FlushBp, a byte per CPU; Firmware resolved once by psci_flush_bp), the secondary start (cpu_start_secondary, cpu_start_spin_table over hal::cpu::start), cpu_boot_secondary, cpu_hatch_secondary/cpu_init_secondary (event_publish/event_wait/barrier, clear_current, with_idleproc + thread_restart, sched_toidle), cpu_halt (its powerdown suspend a visible unported!, U31.3), cpu_kick, cpu_unidle, the opp tables (leaked OppTables linked by SyncLink), cpu_psci_init whole (U31.5; the local-timer-stop state skipped: the C's cpu.c:2644-2659 slip, fixed and listed), cpu_psci_idle_cycle over psci_cpu_standby, cpu_idle_cycle (IdleCycle), the kstat/SUSPEND/clock stubs visible; struct cpu_info's members cpu.c alone names are the Cpu record of atomics in PerCpu<Cpu> (CPUS); the qemu self-check over hal::cpu::qemu::TlbWindow; review: armreg from hal::cpu::ident (the kernel's copy goes), cpu_init panics on a second call, spectre_bhb_choice_with and flush_bp_with take the firmware's answers (tested), psci_powerdown reads any error as the original format (cpu.c:2649-2650 slip, fixed), the idle cycle falls back to wfi when the standby did not wait, il1p_name prints (null) as the C, the cluster state read zeroed (cpu.c:2749-2752, fixed); N7.3e: cpu_clockspeed closed over kernel::dev::ofw::ofw_clock (hw.cpuspeed, clock_get_frequency(cpu_node, NULL) / 1000000, registered only for a CPU node with clocks, as the C)"
+notes = "N9.1: CpuDriver has one parameter: an application processor's cpu_info comes from the function cpu_info_alloc_set registers (bsd's machdep, until N9.12), the trait CpuInfos gone; N9.8: CpuDriver's second parameter, CpuInfos, gives an application processor's cpu_info (ProcGlue::cpu_info_alloc before); N9.5: cpu_idle_enter, cpu_idle_cycle's interrupt window and cpu_idle_leave (machdep.c); N8 pointer authentication keys: init_wants asks for the generic key from GPA, GPI and GPA3; capture_views' X13s mask is mask_pauth; N8.9b: cpu_identify_cleanup stores hwcap and hwcap2 in kernel::proc::exec_elf's statics (clean_views computes them); N7.2c c2: arm64's cpu(4) in the kernel, cpu.c: the identification tables, cpu_identify into a fmt::Write (the console; the tests' String), the four mitigations over hal::cpu::ident::read()'s IdRegs (spectre_bhb_choice and spectre_v4_needs_firmware split out as pure decisions), cpu_identify_cleanup returning (hwcap, hwcap2) for bsd's exec_elf statics (P85), cpu_classify, cpu_match/cpu_attach over FdtArgs (CpuDriver<G>, a DriverOps), cpu_init over hal's cpu_init(Enable from the views), flush_bp (FlushBp, a byte per CPU; Firmware resolved once by psci_flush_bp), the secondary start (cpu_start_secondary, cpu_start_spin_table over hal::cpu::start), cpu_boot_secondary, cpu_hatch_secondary/cpu_init_secondary (event_publish/event_wait/barrier, clear_current, with_idleproc + thread_restart, sched_toidle), cpu_halt (its powerdown suspend a visible unported!, U31.3), cpu_kick, cpu_unidle, the opp tables (leaked OppTables linked by SyncLink), cpu_psci_init whole (U31.5; the local-timer-stop state skipped: the C's cpu.c:2644-2659 slip, fixed and listed), cpu_psci_idle_cycle over psci_cpu_standby, cpu_idle_cycle (IdleCycle), the kstat/SUSPEND/clock stubs visible; struct cpu_info's members cpu.c alone names are the Cpu record of atomics in PerCpu<Cpu> (CPUS); the qemu self-check over hal::cpu::qemu::TlbWindow; review: armreg from hal::cpu::ident (the kernel's copy goes), cpu_init panics on a second call, spectre_bhb_choice_with and flush_bp_with take the firmware's answers (tested), psci_powerdown reads any error as the original format (cpu.c:2649-2650 slip, fixed), the idle cycle falls back to wfi when the standby did not wait, il1p_name prints (null) as the C, the cluster state read zeroed (cpu.c:2749-2752, fixed); N7.3e: cpu_clockspeed closed over kernel::dev::ofw::ofw_clock (hw.cpuspeed, clock_get_frequency(cpu_node, NULL) / 1000000, registered only for a CPU node with clocks, as the C)"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::TRAMPOLINE_VECTORS_NONE"
@@ -41778,8 +41900,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::CPU_CD"]
-kind = "moved"
+native = ["CpuDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::read_id_aa64zfr0"
@@ -42440,8 +42562,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/dev/pv/if_vio.rs::VIO_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VIO_CD"]
-kind = "moved"
+native = ["VioDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/if_vio.rs::vio_softc"
@@ -42555,8 +42677,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/dev/pv/viomb.rs::VIOMB_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VIOMB_CD"]
-kind = "moved"
+native = ["ViombDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/viomb.rs::viombdebug"
@@ -42636,8 +42758,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/dev/pv/viornd.rs::VIORND_CD"
-native = ["sys/bsd/arch/arm64/conf/ioconf.rs::VIORND_CD"]
-kind = "moved"
+native = ["ViorndDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/viornd.rs::viornd_vq_done"
@@ -42850,8 +42972,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/vioblk.rs::VIOBLK_CD"
-native = ["VioblkDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::VIOBLK_CD"]
-kind = "split"
+native = ["VioblkDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/vioblk.rs::VIOBLK_SWITCH"
@@ -43000,8 +43122,8 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/vioscsi.rs::VIOSCSI_CD"
-native = ["VioscsiDriver", "sys/bsd/arch/arm64/conf/ioconf.rs::VIOSCSI_CD"]
-kind = "split"
+native = ["VioscsiDriver"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/dev/pv/vioscsi.rs::VIOSCSI_SWITCH"
@@ -43400,7 +43522,7 @@ native = ["ScsibusDriver", "SCSIBUS"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::SCSIBUS_CD"
-native = ["ScsibusDriver", "SCSIBUS", "sys/bsd/arch/arm64/conf/ioconf.rs::SCSIBUS_CD"]
+native = ["ScsibusDriver", "SCSIBUS"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/scsi/scsiconf.rs::ScsiIopool::default"
@@ -43486,10 +43608,10 @@ rust = "sys/kernel/dev/rd.rs"
 crate = "kernel"
 lz = ["sys/dev/rd.rs"]
 status = "redesigned"
-notes = "N7.12b part E (N7.7e): rd.c in the kernel: RdDriver<G> attached by hand (ByHand, no parent), RdSoftc owning its DiskRef and the image lent by bsd's rdattach (&'static [AtomicU64], copied by words), the strategy over BufRef (a view, or by address through BufRef::data_read/data_write and a stack sector), the label over the label code's strategy closure, the ioctls as sd's; the empty-image deviation kept; N8.8b: RdDev, its character and block rows of the switch"
+notes = "N9.1: rdattach and the fake cfdata RD_CF, bsd's until then, over the image hal holds (hal::mem::rdimage); N7.12b part E (N7.7e): rd.c in the kernel: RdDriver<G> attached by hand (ByHand, no parent), RdSoftc owning its DiskRef and the image lent by bsd's rdattach (&'static [AtomicU64], copied by words), the strategy over BufRef (a view, or by address through BufRef::data_read/data_write and a stack sector), the label over the label code's strategy closure, the ioctls as sd's; the empty-image deviation kept; N8.8b: RdDev, its character and block rows of the switch"
 [[module.fn]]
 lz = "sys/dev/rd.rs::RootImage"
-native = ["sys/bsd/dev/rd.rs::ROOT_IMAGE"]
+native = ["sys/hal/mem/rdimage.rs::ROOT_IMAGE"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/dev/rd.rs::RD_ROOT_IMAGE"
@@ -43521,6 +43643,15 @@ lines = "L314-L324"
 lz = "sys/dev/rd.rs::copyout_label"
 native = ["ioctl_ret"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/rd.rs::NRD"
+native = ["rdattach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/rd.rs::RD_CD"
+native = ["RdDriver"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/vnd.rs"
@@ -43559,8 +43690,8 @@ native = ["ioctl_ret"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/vnd.rs::NVND"
-native = ["sys/bsd/dev/cfdrivers.rs::NVND"]
-kind = "moved"
+native = ["sys/kernel/dev/arm64/ioconf.rs::PDEVINIT"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/sd.rs"
@@ -43676,7 +43807,7 @@ rust = "sys/kernel/dev/bio.rs"
 crate = "kernel"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
-notes = "N7.7f A2 (U201, U215): bio(4) in the kernel, 0 unsafe: the registry BIOS a Mutexed<Vec<Mapping>> owning each controller's DevRef and BioIoctlFn, sorted by cookie descending (the C's RBT order: bio_lookup's walk, bio_validate a binary search), the cookie hal::random's arc4random retried on collision, try_reserve for M_NOWAIT; bioioctl(cmd, addr) reads bio_locate and bio as sysdefs AbiPod images, BIOCLOCATE's name through UserPtr::copyinstr, the controller's function called outside the lock with a cloned handle; bio_status's vsnprintf over base::log::snprintf, NUL-terminated; the scsibus calls bio_register directly (the Bio bridge and bsd's ScsibusBio gone); bsd's LZ RbtHead, unsafe impl Sync and 2 unsafe gone; N8.8b: BioDev, its row of the device switch"
+notes = "N9.1: bioattach, bsd's until then; N7.7f A2 (U201, U215): bio(4) in the kernel, 0 unsafe: the registry BIOS a Mutexed<Vec<Mapping>> owning each controller's DevRef and BioIoctlFn, sorted by cookie descending (the C's RBT order: bio_lookup's walk, bio_validate a binary search), the cookie hal::random's arc4random retried on collision, try_reserve for M_NOWAIT; bioioctl(cmd, addr) reads bio_locate and bio as sysdefs AbiPod images, BIOCLOCATE's name through UserPtr::copyinstr, the controller's function called outside the lock with a cloned handle; bio_status's vsnprintf over base::log::snprintf, NUL-terminated; the scsibus calls bio_register directly (the Bio bridge and bsd's ScsibusBio gone); bsd's LZ RbtHead, unsafe impl Sync and 2 unsafe gone; N8.8b: BioDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/dev/bio.rs::BioMapping"
 native = ["Mapping"]
@@ -43704,12 +43835,8 @@ native = ["BioIoctlFn"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/bio.rs::NBIO"
-native = ["sys/bsd/dev/cfdrivers.rs::NBIO"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/dev/bio.rs::bioattach"
-native = ["sys/bsd/dev/cfdrivers.rs::bioattach"]
-kind = "moved"
+native = ["sys/kernel/dev/arm64/ioconf.rs::PDEVINIT"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/bio.rs::bioopen"
 native = ["BioDev::open"]
@@ -44230,8 +44357,8 @@ status = "redesigned"
 notes = "N7.7f part B, B1: softraid's I/O engine, 0 unsafe: ccbs and units alloc/free/get/put over SdState's arrays and index queues, each ccb owning a bufpl header token started with Iodone::Shared (the discipline's handle, the ccb's index) and v_numoutput in one CACHE section, the done queue drained by one discipline task, sr_schedule_wu/sr_raid_startwu (16 tokens a section, the REQUEUE double link fixed), sr_raid_recreate_wu before the failed unit leaves the pending queue, the emulated SCSI commands over IoGeom, sr_raid_sync, sr_set_chunk_state/vol_state, sr_validate_io (negative or overflowing LBAs refused); B2: the metadata (SdMeta under its rwlock: probe, attach, read, save with its restart, the native probe/attach/read/write, sr_rw over a bufpl header and biowait, the optional items, validate with the old versions' fix-ups, checksum and uuid) read and written only through softraidvar's bounded views, smd_read/smd_write as closures, sd_meta_type gone; a bad optional item refused with the C's line, not its panic (F2); B3: the SCSI front (SrAdapter for sr_switch, SrIo the pool's source holding the volume, the pool a ReadMostly slot sr_discipline_free takes to break the cycle, sr_scsi_cmd with the transfer in its unit, sr_scsi_probe); nothing attaches it yet (bsd's softraid runs until part D); B5: the done task pops a unit and hands the discipline its completion with the state lock held (scsi_wu_done takes the guard, gives it up only to restart), sr_chunk_states and sr_validate_stripsize (a strip size 0 refused, LZ's fix) shared with the disciplines, the testsr fixtures (a volume over chunk doubles that record each started buffer) for their tests; B4a: the volume's life (sr_discipline_stop for the C's dying == -1 and sr_discipline_shutdown, sr_discipline_free giving back every handle its tasks, pool, target and list place hold, task_del then task_set(NULL), no systq barrier under sc_lock; sr_quiesce and sr_shutdown over SOFTRAID0 under sc_lock), the hot spares (a Vec behind hs_lock, sr_hotspare over sr_meta_save_chunks, sr_hotspare_rebuild in sc_lock then hs_lock order, a deleted volume left alone), sr_rebuild_init, the rebuild thread (thread::Start::Shared, the volume counted) and sr_rebuild (each step's transfers the units' own, set up and scheduled in two sections of the state lock, one more than the C's spl pairs per 64 KB step), the sensors (the refresh over the target table, not sc_dis_list, which sc_lock guards and the sensor task's lock cannot wait for); the C's divisions by zero and a stale vnode after a failed save fixed (docs/OPENBSD_BUGS.md 259-263); B4b: bio(4)'s commands (sr_bio_handler::<G> on the kernel's copy of the argument, each structure read and written back through pod, the status put at bio_status; the adapter's ioctl through the SrBioFn it stores, docs/SCAFFOLDING.md), inq/vol/disk/setstate, createraid split where the volume is listed (sr_ioctl_createraid, sr_createraid_attach), deleteraid (the boot volume refused through SR_BOOT, one Mutexed static for sr_bootuuid and sr_bootkey, U212), the discipline ioctl, installboot split at the DUID (sr_installboot: secsize 0 and a short boot item refused, LZ's, docs/OPENBSD_BUGS.md 265), the hot-plug registration a flag per volume walked through the target table (U213, 264); the I/O state's copy made by sr_io_init; B4c: the boot probe (the header kept by value, no fake discipline), the boot assembly split at the C's steps (sr_boot_scan, sr_boot_volumes, sr_boot_hotspares, sr_boot_createraid) over Vecs of values taken in the C's list order, a chunk id past the device array ignored (LZ's, 266), the boot key copied and wiped, sr_map_root's search sr_root_duid (a short boot item passed over, 267), sr_match/sr_attach/sr_detach (the scsibus a ReadMostly slot the detach empties, the disks' hooks set by the attach, bio's registration kept as the C, 268); the Driver and its row are part D's; review: an optional item no discipline takes refuses the volume with the C's line (F2, 253); sr_meta_native_attach over sr_meta_native_attach_with (a closure as smd_read, as sr_meta_read_with), mixed versions passing over a missing chunk and marking an unread one offline (254); a rebuild retires the failed chunk's vnode into SdMeta::retired (sr_chunk_set_vn), closed by sr_chunks_unwind (262); sd_reb_abort cleared after the save as the C (an atomic of the volume), the target table walked eight volumes a hold (sr_targets_each, replacing sr_next_target's hold per volume); N8.3: CRYPTO and RAID 1C beside it, sr_discipline_init::<G> makes them by name (the SrLegacyDisciplines bridge gone), SrDiscipline::wu_ext gone (never overridden), the items pub for bsd's two disciplines pub(crate) again; bsd's shim (SOFTRAID_CD, SOFTRAID) in cfdrivers.rs"
 [[module.fn]]
 lz = "sys/dev/softraid.rs::SOFTRAID_CD"
-native = ["sys/bsd/dev/cfdrivers.rs::SOFTRAID_CD"]
-kind = "moved"
+native = ["SoftraidDriver"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/dev/softraid.rs::sr_discipline_shutdown"
 native = ["sr_discipline_stop", "sr_discipline_shutdown"]
@@ -44849,14 +44976,14 @@ rust = "sys/kernel/dev/userconf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_userconf.rs"]
 status = "redesigned"
-notes = "N7.1c: subr_userconf.c's UKC editor in the kernel, 0 unsafe, behind the kernel feature boot_config: the same commands, strings and history as LZ's, over a UkcTables trait of ioconf.c's members (bsd's UkcIoconf implements it until N9.1, bridges.toml) and a UkcCons (hal::cons, printf(9), ddb's entry given by the caller); add's shift is the C's loop over slot_copy, the parents renumbered first by the owner (parents_shift); change's working copy the owner's, made before the questions (loc_copy_begin) and kept or freed at the end (loc_copy_end); the locnamp runs walked by index, no Vec"
+notes = "N9.1: IoconfEdit, the owned copy of the machine's tables the prompt edits, with config(8)'s eight free slots, frozen into the tables the kernel boots with (bsd's UkcIoconf over a StaticCell, and the UkcTables bridge, until then); N7.1c: subr_userconf.c's UKC editor in the kernel, 0 unsafe, behind the kernel feature boot_config: the same commands, strings and history as LZ's, over a UkcTables trait of ioconf.c's members (bsd's UkcIoconf implements it until N9.1, bridges.toml) and a UkcCons (hal::cons, printf(9), ddb's entry given by the caller); add's shift is the C's loop over slot_copy, the parents renumbered first by the owner (parents_shift); change's working copy the owner's, made before the questions (loc_copy_begin) and kept or freed at the end (loc_copy_end); the locnamp runs walked by index, no Vec"
 [[module.fn]]
 lz = "sys/kern/subr_userconf.rs::Userconf::locator_names"
 native = ["Userconf::locnamp_at", "Userconf::nlocs"]
 kind = "split"
 [[module.fn]]
 lz = "sys/kern/subr_userconf.rs::user_config"
-native = ["user_config", "sys/bsd/machine/autoconf.rs::user_config"]
+native = ["user_config", "sys/kernel/dev/arm64/autoconf.rs::user_config"]
 kind = "split"
 
 [[extra]]

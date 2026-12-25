@@ -192,7 +192,7 @@ impl<T> CiPtr<T> {
 /// the core's `hwid` and `midr`); what other files read stays here until N9.
 ///
 /// Who touches what (`MULTIPROCESSOR`): `ci_cpuid` is written by the kernel's `cpu_attach`
-/// (through `machdep.rs`'s `CpuInfoTable`) before the CPU is started, which publishes it
+/// (through `machdep.rs`'s `cpu_info_alloc`) before the CPU is started, which publishes it
 /// (`hal::cpu::start`'s firmware call or spin-table release); read-only afterwards. The
 /// boot CPU's `ci_randseed` is written by `main`. The fields other CPUs read or write while
 /// the CPU runs are atomics: the core's and `ci_next` (`ci_curpm` is the

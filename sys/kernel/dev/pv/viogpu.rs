@@ -144,7 +144,7 @@
 //!   between them; the C's order of syncs and descriptors is unchanged.
 //! - `viogpu_ca`/`viogpu_cd` -> [`ViogpuDriver`], a `DriverOps` generic over the glue the
 //!   console's `wsdisplay_cnattach` runs with; `cfdata[]`'s `viogpu* at virtio?` row names a
-//!   static of it (`Cfdata::native`). `viogpu_accessops` -> [`ViogpuDisplay`]'s
+//!   static of it. `viogpu_accessops` -> [`ViogpuDisplay`]'s
 //!   `WsDisplay`; `viogpu_wsmmap` is arm64's `_dmamem_mmap` of the one segment (its address
 //!   plus the offset, no `PMAP_NOCACHE`: `BUS_DMA_WAITOK` asks for none).
 //! - N7.14b (U92): `viogpu_ca` is a [`Driver`] on the `Virtio` bus, generic over the glue as

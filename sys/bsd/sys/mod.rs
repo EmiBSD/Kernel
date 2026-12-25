@@ -29,7 +29,6 @@ pub mod buf;
 pub use ::sysdefs::dev::cdio;
 #[forbid(unsafe_code)]
 pub mod clockintr;
-pub mod device;
 pub use sysdefs::file::dirent;
 pub mod disk;
 pub mod disklabel;

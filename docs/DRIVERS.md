@@ -91,29 +91,25 @@ message and marks the child failed (`sys/kernel/dev/pv/viornd.rs:285`). The atta
 (`viornd0 at virtio1`), the unit number and every message are autoconf's and the C's: the
 model changes none of them.
 
-**The registry row.** Today the machine's `cfdata[]` table, `sys/bsd/arch/arm64/conf/ioconf.rs`
-(the one file of `bsd` this guide touches, until the registry is the kernel's at N9.1,
-decision 45 (3)). Three pieces, beside the other rows:
+**The registry row.** The machine's `cfdata[]` table, `sys/kernel/dev/arm64/ioconf.rs`
+(decision 45 (3)). Two pieces, beside the other rows:
 
 ```rust
-use kernel::dev::pv::viornd::VIORND;
+use crate::dev::pv::viornd::VIORND;
 
-/// `viornd_cd`: the name `cfdata[71]` prints in UKC's listings, `CD_COCOVM` as the C's.
-pub static VIORND_CD: Cfdriver = Cfdriver::new(b"viornd", DV_DULL, CD_COCOVM);
-
-    // 71: viornd* at virtio? (M16d; the kernel's driver, N7.3a)
-    Cfdata::new(&CFATTACH_NATIVE, &VIORND_CD, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0)
-        .native(&VIORND),
+    // 71: viornd* at virtio?
+    Cfdata::new(&VIORND, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
 ```
 
 The row's place, locators, parents (`PV_VIRTIO`), flags and `FSTATE_STAR` are the C's
 `ioconf.c` row for the same line of `GENERIC`: `boot -c` and UKC list it, so they never
 change. A row for a line the table did not have yet goes last, after `cpu*` and before the
-free slots, so no `pv[]` index moves, and `NCFDATA` grows by one in both its values (with
-and without `multiprocessor`); the table's own order is already not `config(8)`'s (N7.14c's
-`77: acpige* at acpi?`). The comment `// N: name* at parent?` is how `cargo xtask drivers` reads the row's
-driver; `.native(&VIORND)` is its attachment. The `Cfdriver` stub only gives UKC its name
-(scaffolding, `docs/SCAFFOLDING.md`). amd64's table is not touched before N10 (decision 44).
+table's end, so no `pv[]` index moves, and the array's length grows by one; the table's own
+order is already not `config(8)`'s (N7.14c's `77: acpige* at acpi?`). The comment
+`// N: name* at parent?` is how `cargo xtask drivers` reads the row's driver; `&VIORND` is its
+attachment, whose `NAME` is what UKC lists. A driver generic over the process glue has its
+`static X: Typed<D<Kern>>` in the table's file, since a static is not generic. amd64's table is
+not touched before N10 (decision 44).
 
 **The test.** Host tests in the file's `<TESTS>` zone drive the driver through its
 attachment, as autoconf does, over a fake bus (`sys/kernel/dev/pv/viornd.rs`, `mod tests`):
@@ -298,7 +294,7 @@ in `GENERIC`.
   counted core, the function's handle (`FnId`) and its number; it reads the function's CIS
   under the bus's lock. Memory cards are the bus's own (`sdmmc_scsi`, over the kernel's
   scsibus). No driver attaches here yet: arm64's `GENERIC` has `bwfm* at sdmmc?`, which the
-  table leaves out (`sys/bsd/arch/arm64/conf/ioconf.rs`, its doc's list).
+  table leaves out (`sys/kernel/dev/arm64/ioconf.rs`, its doc's list).
 - **The function**: the child calls `sdmmc_io_*` with the core and the function's handle,
   holding the bus's lock (`&mut BusState`: the C's `rw_assert_wrlock`), and registers its
   interrupt with `sdmmc_intr_establish`.
@@ -446,21 +442,18 @@ second mapping or a copy of `bsd`'s code.
 ## 8. The checklist
 
 `cargo xtask drivers` lists the drivers per architecture, bus and row (`native`: the row
-names the kernel's attachment; `legacy`: the row is still `bsd`'s driver of that name).
+names the kernel's attachment; `legacy`: the row is a legacy driver's of that name, amd64's
+frozen table).
 `--check` fails on:
 
 1. an `impl Driver` with no `static X: Typed<D>` under `sys/kernel/dev/` or with no row of
-   its name in any table; a native row (`.native(&X)`) whose attachment is not a `Typed<D>`
-   of a driver of the row's name, or that cannot be found. One form is scaffolding: a
-   driver generic over the glue (`impl<G: ProcGlue> Driver for D<G>`, because `disk_attach`,
-   `readdisklabel`, `physio` or `vdevgone` take the glue) is instantiated where its one glue
-   is, so its `static X: Typed<D<BsdProcGlue>>` is `bsd`'s (sd(4), cd(4): `sys/bsd/scsi/`);
-   the kernel cannot name `bsd` (section 6). The checker accepts such a static under
-   `sys/bsd/` only for a generic `impl Driver` (`docs/SCAFFOLDING.md`, paid with the glue
-   parameter at N8/N9). A pseudo-device the C attaches by hand with a fake `cfdata` (rd(4)'s
-   `rdattach`, N7.12b) has no table row: its row is that `static Cfdata` in the glue file,
-   `Cfdata::new(..).native(&X)` naming the file's own `Typed<D<BsdProcGlue>>`, which the
-   checker reads as the driver's row and lists `by hand`;
+   its name in any table; a native row (`Cfdata::new(&X, ..)`) whose attachment is not a `Typed<D>`
+   of a driver of the row's name, or that cannot be found. A driver generic over the glue (`impl<G: ProcGlue> Driver for
+   D<G>`, because `disk_attach`, `readdisklabel`, `physio` or `vdevgone` take the glue) has
+   its one `static X: Typed<D<Kern>>` in the table's file. A pseudo-device the C attaches by
+   hand with a fake `cfdata` (rd(4)'s `rdattach`, N7.12b) has no table row: its row is that
+   `static RD_CF: Cfdata = Cfdata::new(&X, ..)` in the driver's own file, naming the file's
+   own `Typed`, which the checker reads as the driver's row and lists `by hand`;
 2. any hand-written `impl DriverOps` (the ratchet's ceiling, 18 at N7.6, is 0 since N7.14,
    U92): a driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);
@@ -502,7 +495,7 @@ the guide did not give.
 - Under `sys/`, the slice changed `sys/kernel/dev/acpi/acpige.rs` (new),
   `sys/kernel/dev/acpi/mod.rs` (its declaration), `sys/kernel/dev/acpi/acpi.rs` (one task
   variant, below), `sys/kernel/dev/acpi/acpivar.rs` (a doc sentence) and the registry row
-  in `sys/bsd/arch/arm64/conf/ioconf.rs`. Nothing of `hal`, `abi`, `entry`, `sysdefs` or
+  in `sys/bsd/arch/arm64/conf/ioconf.rs` (the kernel's `dev/arm64/ioconf.rs` since N9.1). Nothing of `hal`, `abi`, `entry`, `sysdefs` or
   another `bsd` file; no `unsafe` or `// SAFETY:`; no bridge (35). Outside `sys/`: the
   records every slice carries (`lineage.toml`'s `[[extra]]`, smoke-acpi's expectation,
   these docs) and `tools/xtask` (below).

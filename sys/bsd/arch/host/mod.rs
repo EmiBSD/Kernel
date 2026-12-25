@@ -38,7 +38,6 @@
 //! `PciChipset`; N7.5d) and no PCI segment.
 
 use core::cell::Cell;
-use core::ffi::c_void;
 use std::eprintln;
 use std::io::Write;
 
@@ -54,7 +53,6 @@ use crate::machine::{
 };
 use hal::boot::LoaderArgs;
 
-use crate::sys::device::{Cfdata, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::proc::Proc;
@@ -543,89 +541,9 @@ impl Intr for Machine {
     fn splassert_check(_wantipl: i32, _func: &str) {}
 }
 
-/// The host's `ioconf`: empty until a test installs one with `Machine::set_ioconf`.
-static HOST_IOCONF: crate::sys::staticcell::StaticCell<(&'static [Cfdata], &'static [i16])> =
-    crate::sys::staticcell::StaticCell::new((&[], &[]));
-
-/// The host's `mainbus_cd`, for tests that attach a root named "mainbus".
-static HOST_MAINBUS_CD: Cfdriver = Cfdriver::new(b"mainbus", DV_DULL, 0);
-
-/// The host's autoconfiguration tables are whatever the test installed; `device_register`
-/// does nothing, as on amd64 and arm64.
 impl Autoconf for Machine {
-    fn cfdata() -> &'static [Cfdata] {
-        // SAFETY: written only by `set_ioconf`, under the test's lock.
-        unsafe { HOST_IOCONF.read().0 }
-    }
-
-    fn cfroots() -> &'static [i16] {
-        // SAFETY: as above.
-        unsafe { HOST_IOCONF.read().1 }
-    }
-
-    /// No `ioconf.c` tables to edit on the host: the tests make their own.
-    unsafe fn ioconf_mut() -> crate::machine::autoconf::IoconfTables<'static> {
-        crate::machine::autoconf::IoconfTables {
-            cfdata: &mut [],
-            cfroots: &mut [],
-            pdevinit: &mut [],
-            pdevnames: &[],
-            locnames: &[],
-            locnamp: &[],
-        }
-    }
-
-    fn mainbus_cd() -> &'static Cfdriver {
-        &HOST_MAINBUS_CD
-    }
-
-    fn device_register(_dev: &Device, _aux: *mut c_void) {}
-
-    fn pdevinit() -> &'static [crate::sys::device::Pdevinit] {
-        &[]
-    }
-
     fn diskconf() {
         // No boot device and no root on the host: the tests mount what they make.
-    }
-
-    fn nam2blk() -> &'static [crate::sys::device::Nam2blk] {
-        // No disk driver names a block major on the host, so `disk_attach` queues no label
-        // read on `systq` in the tests.
-        &[]
-    }
-}
-
-#[cfg(test)]
-impl Machine {
-    /// Installs a test's `cfdata[]` and `cfroots[]`.
-    ///
-    /// # Safety
-    ///
-    /// The caller holds the lock that serialises the tests using autoconfiguration.
-    pub unsafe fn set_ioconf(cfdata: &'static [Cfdata], cfroots: &'static [i16]) {
-        // SAFETY: the caller's lock excludes every reader.
-        unsafe { HOST_IOCONF.write((cfdata, cfroots)) };
-    }
-}
-
-/// The host has no device tree.
-impl crate::machine::fdt::Fdt for Machine {
-    fn fdt_find_cons(_name: &[u8]) -> Option<kernel::dev::ofw::fdt::FdtNode> {
-        None
-    }
-
-    fn stdout_node() -> i32 {
-        0
-    }
-
-    fn fdt_cons_bs_tag() -> crate::machine::bus::BusSpaceTag {
-        HostBusSpace
-    }
-
-    /// `lid_action`'s default in both `machdep.c`s: suspend.
-    fn lid_action() -> i32 {
-        1
     }
 }
 

@@ -129,8 +129,8 @@
 //!   mapping, made by the kernel map's token from `pmap_bootstrap` on
 //!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`): never remapped.
 //!   The KLUDGE (`cdevsw[maj] = pluartdev`) is the switch's serial slot
-//!   (`kernel::dev::conf::SerialSlot`), given [`PluartRow`] by `bsd`'s `consinit` half
-//!   (`sys/bsd/dev/cfdrivers.rs`, N9); the receive interrupt's way into ddb goes through
+//!   (`kernel::dev::conf::SerialSlot`), given [`PluartRow`] by the console half
+//!   (`kernel::dev::fdt::pluart_fdt::pluart_init_cons`); the receive interrupt's way into ddb goes through
 //!   `kernel::ddb::trap::console_break`.
 //! - N7.9b1: `struct consdev pluartcons` is [`PLUARTCONS`], the kernel console table's
 //!   [`ConsDev`] over [`pluartcngetc`], [`pluartcnputc`] and [`pluartcnpollc`]
@@ -1257,7 +1257,7 @@ pub fn pluart_sc<G: ProcGlue>(dev: Dev) -> Option<&'static Pluart<G>> {
 /// mapped (`ENOMEM` when it cannot be: the device window full, or `EBUSY` for a second
 /// console), its FIFO disabled, the rate and `c_cflag` recorded. Making [`PLUARTCONS`] the
 /// console (`cn_tab`, its device number) and com's switch row (the KLUDGE) are the caller's
-/// (`bsd`'s `pluart_init_cons`), as the switch stays there.
+/// (`kernel::dev::fdt::pluart_fdt::pluart_init_cons`).
 pub fn pluartcnattach(node: i32, pa: Paddr, rate: i32, cflag: Tcflag) -> Result<(), Errno> {
     if CONS.get().is_some() {
         return Err(Errno::EBUSY);
@@ -1317,7 +1317,7 @@ pub fn pluartcnpollc(_on: bool) {}
 /// (`pluartcnprobe` and `pluartcninit` are the C's empty ones, the trait's defaults).
 pub struct PluartCons;
 
-/// `pluartcons`: the console device `bsd`'s `pluart_init_cons` registers and selects.
+/// `pluartcons`: the console device `pluart_init_cons` registers and selects.
 pub static PLUARTCONS: PluartCons = PluartCons;
 
 /// `pluartcons`'s entry in the console table.

@@ -132,7 +132,7 @@ pub struct SmmuAcpiDev {
 /// `smmu_acpi_ca` with `smmu_cd`'s constants.
 pub struct SmmuAcpiDriver;
 
-/// The driver `cfdata[]`'s `smmu* at acpiiort?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `smmu* at acpiiort?` row names.
 pub static SMMU_ACPI: Typed<SmmuAcpiDriver> = Typed::NEW;
 
 /// `smmu_acpi_match(parent, match, aux)`: an SMMUv2 node.

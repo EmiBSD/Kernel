@@ -96,7 +96,7 @@ pub struct Simplebus;
 /// `simplebus_ca` with `simplebus_cd`'s constants.
 pub struct SimplebusDriver;
 
-/// The driver `cfdata[]`'s `simplebus* at fdt?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `simplebus* at fdt?` row names.
 pub static SIMPLEBUS: Typed<SimplebusDriver> = Typed::NEW;
 
 /// `simplebus_cd`'s `cd_devs`.

@@ -136,9 +136,8 @@
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
 //!   (the panic buffer, ...) until N9; an
-//!   application processor's is a box `bsd` allocates, reached through [`CpuInfos`], the
-//!   driver's second parameter ([`CpuDriver`], scaffolding until N9.12; a method of the
-//!   processes' glue until N9.8).
+//!   application processor's is a box `bsd` allocates, by the function its machdep gives
+//!   ([`cpu_info_alloc_set`], scaffolding until N9.12).
 //! - `ci_flush_bp` (a per-CPU function pointer the identification assigns, PSCI's
 //!   `psci_flush_bp` rewrites on its first call, and every trap from user mode calls) ->
 //!   [`FlushBp`], one byte of the record and a `match` ([`flush_bp`], called by the kernel's
@@ -147,9 +146,9 @@
 //!   -> a set-once slot. The `CpuHooks` bridge through which `hal`'s trap code reached LZ's
 //!   implementation goes (N7.2c c2's last commit).
 //! - `cpu_ca` -> [`CpuDriver`], a `DriverOps` (decision 46) whose probe and attach read the
-//!   bus's `FdtArgs` (`Aux::Typed`), named by `cfdata[]`'s two `cpu` rows (`Cfdata::native`);
-//!   since N7.14b (U92) a `Driver` on the `Fdt` bus, its `Typed` static in `bsd`'s
-//!   `ioconf.rs` (the glue's instance), the softc made by `Typed` as `config_make_softc`.
+//!   bus's `FdtArgs` (`Aux::Typed`), named by `cfdata[]`'s two `cpu` rows;
+//!   since N7.14b (U92) a `Driver` on the `Fdt` bus, its `Typed` static in the
+//!   machine's table, the softc made by `Typed` as `config_make_softc`.
 //! - `cpu_model` -> `kernel::base::sysctl::set_cpu_model` (`hw.model` answers it, U31.4).
 //! - `cpu_identify` prints into a `fmt::Write` (the console in [`cpu_attach`] and
 //!   [`cpu_init_secondary`]), so the tests read its lines; the lines are the C's.
@@ -625,20 +624,21 @@ impl Cpu {
     }
 }
 
-/// Where an application processor's `struct cpu_info` comes from: `bsd`'s `malloc` and its
-/// `cpu_info[]` until N9.12 (scaffolding, docs/SCAFFOLDING.md).
-pub trait CpuInfos: 'static {
-    /// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`,
-    /// `cpu_info[unit] = ci`, and its link at `cpu_info_list`'s tail (`cpu.c:1645-1651`): the
-    /// `struct cpu_info` of the application processor `unit`, which lives for ever, as its
-    /// core ([`CpuCore`], the head the runtime reaches).
-    fn cpu_info_alloc(unit: usize) -> &'static CpuCore;
+/// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, `cpu_info[unit] =
+/// ci`, and its link at `cpu_info_list`'s tail (`cpu.c:1645-1651`): the `struct cpu_info` of
+/// the application processor `unit`, which lives for ever, as its core ([`CpuCore`], the head
+/// the runtime reaches). `bsd`'s until N9.12 (scaffolding, docs/SCAFFOLDING.md).
+static CPU_INFO_ALLOC: OnceStatic<fn(usize) -> &'static CpuCore> = OnceStatic::new();
+
+/// Names the allocator of the `struct cpu_info`s: the machine's `cpu_startup`, before
+/// autoconfiguration.
+pub fn cpu_info_alloc_set(alloc: fn(usize) -> &'static CpuCore) {
+    let _ = CPU_INFO_ALLOC.set(alloc);
 }
 
-/// `cpu_ca` with `cpu_cd`'s constants, over the glue `G` of the threads the CPUs run and the
-/// `struct cpu_info`s `C` (scaffolding, docs/SCAFFOLDING.md): `bsd`'s `conf/ioconf.rs` holds
-/// its one `Typed<CpuDriver<..>>`, which both `cpu` rows name (`Cfdata::native`).
-pub struct CpuDriver<G, C>(PhantomData<fn() -> (G, C)>);
+/// `cpu_ca` with `cpu_cd`'s constants, over the glue `G` of the threads the CPUs run; the
+/// machine's table has its one `Typed` static, which both `cpu` rows name.
+pub struct CpuDriver<G>(PhantomData<fn() -> G>);
 
 /// The device's softc: the state is the CPU's record's.
 pub struct CpuDev;
@@ -2170,7 +2170,7 @@ fn mask_pauth(vendor: Option<&[u8]>, prod: Option<&[u8]>) {
 /// `cpu_attach`: sets up CPU `n` (the device's unit) for the node `fa`: the boot CPU
 /// identifies and initialises itself, an application processor is started and identifies
 /// itself while this waits. Prints the attach line's tail.
-pub fn cpu_attach<G: ProcGlue, C: CpuInfos>(dev: &DevRef, fa: &FdtArgs) {
+pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
     let mut w = Console;
     let Some(reg) = fa.reg().first() else {
         kpanic(format_args!("{}: no reg", dev.xname()));
@@ -2191,7 +2191,10 @@ pub fn cpu_attach<G: ProcGlue, C: CpuInfos>(dev: &DevRef, fa: &FdtArgs) {
         hal::cpu::curcpu()
     } else {
         // `malloc(sizeof(*ci))`, `cpu_info[dev->dv_unit] = ci`, `cpu_info_list`'s tail.
-        let core = C::cpu_info_alloc(n);
+        let Some(alloc) = CPU_INFO_ALLOC.get() else {
+            kpanic(format_args!("{}: no cpu_info", dev.xname()));
+        };
+        let core = alloc(n);
         c.set_flags(CPUF_AP);
         NCPUS.fetch_add(1, Ordering::Relaxed);
         core
@@ -3146,7 +3149,7 @@ pub fn cputype(n: usize) -> i32 {
     CPUS.cpu(n).map_or(0, |c| c.cputype.load(Ordering::Relaxed))
 }
 
-impl<G: ProcGlue, C: CpuInfos> Driver for CpuDriver<G, C> {
+impl<G: ProcGlue> Driver for CpuDriver<G> {
     const NAME: &'static [u8] = b"cpu";
     const CLASS: Devclass = DV_DULL;
     type Bus = Fdt;
@@ -3162,7 +3165,7 @@ impl<G: ProcGlue, C: CpuInfos> Driver for CpuDriver<G, C> {
         cpu_match(fa)
     }
     fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &CpuDev, fa: &FdtArgs) {
-        cpu_attach::<G, C>(dev, fa);
+        cpu_attach::<G>(dev, fa);
     }
 }
 

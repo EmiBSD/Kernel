@@ -51,8 +51,7 @@
 //! ## Redesign
 //! - `plrtc_ca`/`plrtc_cd` -> [`PlrtcDriver`], a [`Driver`] on the [`Fdt`] bus (decision 45,
 //!   N7.6; a hand-written `DriverOps` until then) whose probe is handed the bus's
-//!   [`FdtArgs`]; [`PLRTC`] is its attachment, which `cfdata[]`'s row 7 names
-//!   (`Cfdata::native`) with a stub `Cfdriver` (`bsd`'s `conf/ioconf.rs`).
+//!   [`FdtArgs`]; [`PLRTC`] is its attachment, which `cfdata[]`'s row 7 names.
 //! - `struct plrtc_softc` (LZ: `#[repr(C)]`, `Cell`s of the tag and the handle) and the
 //!   `malloc`ed `todr_chip_handle` whose cookie named it (LZ: two `unsafe` to write and leak it,
 //!   one to cast the cookie back) -> [`Plrtc`], the mapping itself ([`Mmio<Pl031>`]), leaked
@@ -105,7 +104,7 @@ pub struct PlrtcDev;
 /// `plrtc_ca` with `plrtc_cd`'s constants.
 pub struct PlrtcDriver;
 
-/// The driver `cfdata[]`'s `plrtc* at fdt?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `plrtc* at fdt?` row names.
 pub static PLRTC: Typed<PlrtcDriver> = Typed::NEW;
 
 /// `plrtc_cd`'s `cd_devs`.

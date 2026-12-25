@@ -183,7 +183,7 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 | `sys/lib/libkern/strlcpy.c` | `sys/lib/libkern/strlcpy.rs` |
 | `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/bsd/net/if_.rs`, `sys/bsd/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
 | `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/bsd/stand/` (the kernel's own entry from them: `bootarg.rs`). Limine, the stand-in used until M14, was removed (decision 57) |
-| `sys/conf/`, `config(8)`, Makefiles, `newvers.sh` | Cargo features and `tools/xtask`; `ioconf.c` is `sys/bsd/arch/<arch>/conf/ioconf.rs`, by hand (M7b); the `vers.c` that `newvers.sh` generates is `sys/bsd/conf/vers.rs`, fed by `sys/bsd/build.rs` ("The system's identity", below); not ported |
+| `sys/conf/`, `config(8)`, Makefiles, `newvers.sh` | Cargo features and `tools/xtask`; `ioconf.c` is the kernel's `dev/<arch>/ioconf.rs`, by hand (M7b; the kernel's since N9.1, amd64's in `sys/frozen/` until N10); the `vers.c` that `newvers.sh` generates is `sys/bsd/conf/vers.rs`, fed by `sys/bsd/build.rs` ("The system's identity", below); not ported |
 
 Types live where the **header** is; functions live where the **`.c`** is. Rust allows inherent
 `impl` blocks in any module of the defining crate, which is exactly the header/implementation split.
@@ -211,8 +211,7 @@ stay in CODE, since they are code for other files' tests. `init/` (a stand-in) i
 module per OpenBSD header (`param.rs`, `cpu.rs` with `boot(9)`, `delay(9)` and, since M5, `curcpu()` with the
 `cpu_info` accessors the clock code needs, `cons.rs` for
 `consinit()`, `bus.rs` for `bus_space(9)`; later `pmap.rs`,
-`intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's `autoconf.c` give
-`subr_autoconf.c`; `signal.rs` is `<machine/signal.h>` plus `sendsig`, `sys_sigreturn` and the
+`intr.rs`, ...; `autoconf.rs` is the machine's `diskconf`; `signal.rs` is `<machine/signal.h>` plus `sendsig`, `sys_sigreturn` and the
 signal trampoline), all re-exported from `sys/machine/mod.rs`, which also re-exports
 `consinit()`, `bus.rs` for `bus_space(9)` and (M7b) `bus_dma(9)`; later `pmap.rs`, `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's
 `autoconf.c` give `subr_autoconf.c`; `pci_machdep.rs` (M7b) is `<machine/pci_machdep.h>`;
@@ -935,7 +934,7 @@ OpenBSD's installer is run unmodified: `distrib/miniroot/install.sub`, the arch'
 
 **bsd.rd.** OpenBSD's RAMDISK_CD kernel is a smaller GENERIC with `option MINIROOTSIZE`
 and `rdsetroot(8)` patches the file system into it. Here the kernel is our GENERIC MP kernel
-with cargo feature `miniroot` (`sys/dev/rd.rs`): `rd_root_image[ROOTBYTES]` and `rd_root_size`
+with cargo feature `miniroot` (`sys/hal/mem/rdimage.rs`): `rd_root_image[ROOTBYTES]` and `rd_root_size`
 are compiled in under the C names, `ROOTBYTES` is `$EMIBSD_MINIROOTSIZE` sectors (the
 justfile's `miniroot_sectors`, 65536 = 32 MiB, the miniroot is padded to it so one kernel
 serves every run), and `rdattach` roots on `rd0a` itself. `cargo xtask rdsetroot`
@@ -1030,7 +1029,7 @@ its `/etc/rc` run: the programs `userland` does not build (`sort`, `head`, `cut`
 `/dev/ttyC*` (wscons is not ported); installboot cannot add its UEFI boot entry (`/dev/efi`,
 efi(4), is not ported), so the firmware boots the ESP's fallback `\EFI\BOOT\BOOTX64.EFI`
 (`BOOTAA64.EFI`). On arm64 the installed kernel has `rd0` with no image; it once took the
-root disk's DUID from a stale buffer and `fsck` failed (`sys/dev/rd.rs`, deviations: an
+root disk's DUID from a stale buffer and `fsck` failed (`sys/kernel/dev/rd.rs`, deviations: an
 empty `rd0` reads no label now).
 
 ## The release images (M16g)
@@ -1285,7 +1284,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 
 - One kernel is both `bsd` and `bsd.rd` (M8). OpenBSD builds GENERIC (`config bsd swap
   generic`, `swapgeneric.c`) and RAMDISK (`config bsd root on rd0a swap on rd0b`, with
-  `rd(4)` and its image) and boot(8) loads one. Here `sys/conf/swapgeneric.rs` holds the
+  `rd(4)` and its image) and boot(8) loads one. Here `kernel::dev::disk` holds the
   generic values and the kernel stays generic: since decision 57 the smokes boot it from a
   disk root (an FFS `a` partition on the efiboot disk, found by the DUID efiboot passes), as an
   installed OpenBSD does, and `start_init` execs `/sbin/init` from it through `check_exec`.
@@ -1626,12 +1625,13 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `cpu_configure` starts them with `config_rootfound("mainbus")` on both archs. `config(8)`
   is not ported: what it would generate into `ioconf.c` (`cfdata[]` with its locators and
   parent vectors, `cfroots[]`) is written by hand per architecture in
-  `sys/arch/<arch>/conf/ioconf.rs`, following `config(8)`'s layout, for the GENERIC lines
+  `sys/kernel/dev/<arch>/ioconf.rs` (N9.1; LZ's `sys/arch/<arch>/conf/ioconf.rs`), following `config(8)`'s layout, for the GENERIC lines
   whose drivers exist: `mainbus0 at root`, `cpu0 at mainbus?`, `bios0 at mainbus0`,
   `acpi0 at bios0` (M13) and `pci* at mainbus0` on amd64; `mainbus0 at
-  root`, `ampintc* at fdt? early 1` and `agtimer* at fdt?` on arm64. The tables, `mainbus_cd`
-  and `device_register` reach `subr_autoconf.rs` through `machine::autoconf`, so generic code
-  never names an arch; the host double serves whatever table a test installs. A device that
+  root`, `ampintc* at fdt? early 1` and `agtimer* at fdt?` on arm64. The tables, the
+  root's unit table and `device_register` reach `kernel::dev::autoconf` through the
+  `ConfigGlue` that `main` gives `config_init` (`kernel::dev::arm64::autoconf::KERN_CONFIG`), so
+  autoconfiguration never names an arch; a test gives it tables of its own. A device that
   GENERIC configures but whose driver is not ported is reported with `unported!` where its bus
   would probe or attach it (amd64's `efi0`, `mpbios0`, ...); on arm64 every device-tree node
   and on amd64 every PCI function without a driver prints OpenBSD's `not configured` line. The counts
@@ -1641,22 +1641,18 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `config_rootfound` what the boot processor's attach would add (`lapic_enable`,
   `lapic_calibrate_timer`) and mainbus maps the LAPIC at its architectural base (with ACPI,
   `acpimadt` does both from the MADT, M13). Adding a driver means its
-  `cfattach`/`cfdriver` and one `Cfdata` row in each `ioconf.rs` that has it in GENERIC.
-- UKC, `boot -c` (M16e): `kern/subr_userconf.c` edits `ioconf.c`'s tables before
-  autoconfiguration, so they cannot be immutable statics. Each `ioconf.rs` keeps `CFDATA`,
-  `CFROOTS` and `PDEVINIT` in `StaticCell`s: `cpu_startup` (both archs, as the C's machdep.c)
-  calls `machine::autoconf::user_config` when `boothowto` has `RB_CONFIG`, which takes them
-  once through `Autoconf::ioconf_mut` before anything reads them and lends them to the
-  kernel's editor (`kernel::dev::userconf`, N7.1c) as a `UkcTables`; afterwards `cfdata()`
-  hands out shared slices as before. `cfdata[]` ends in `config(8)`'s eight free slots
-  (`Cfdata::free()`, whose `cf_attach` is `CFATTACH_NULL`, the C's NULL) for UKC's `add`, and
-  `machine::autoconf::ioconf_cfdata` cuts them off as the C's loops stop at a NULL
-  `cf_attach`. The tables also carry `LOCNAMES`, `LOCNAMP` (one run per locator attribute,
-  the compression `mkioconf.c`'s XXX asks for) and `PDEVNAMES`, and every entry its
-  `cf_locnames`; an entry with locators and `cf_locnames` 0 prints none of them in UKC (and
-  fails a `kassert!` under `diagnostic`). `cf_loc` and `cf_parents` stay `&'static` slices of
-  constants: UKC's `change` and `add` replace them with `malloc`ed copies instead of writing
-  into them. The option is the default cargo feature `boot_config` (`option BOOT_CONFIG`).
+  `Driver` and one `Cfdata` row in each `ioconf.rs` that has it in GENERIC (`docs/DRIVERS.md`).
+- UKC, `boot -c` (M16e; N9.1): the C's `subr_userconf.c` edits `ioconf.c`'s tables in place
+  before autoconfiguration. Here the machine's tables (`Ioconf`: `cfdata[]`, `cfroots[]`,
+  `pdevinit[]`, the locators' names and `nam2blk[]`) are constant, and `cpu_startup` calls
+  `kernel::dev::arm64::autoconf::user_config` when `boothowto` has `RB_CONFIG`: it copies the
+  first three with `config(8)`'s eight free slots at the end (`IoconfEdit`), lends the copy to
+  the editor (`kernel::dev::userconf`, N7.1c) as a `UkcTables` and publishes it, frozen, as the
+  tables `ioconf()` answers from then on. A row's locators and parents stay the machine's own
+  slices until `change` or `add` gives it a copy. The locators' names are one run per
+  locator attribute (the compression `mkioconf.c`'s XXX asks for); an entry with locators
+  and no names prints none of them in UKC (and fails a `kassert!` under `diagnostic`). The
+  option is the default cargo feature `boot_config` (`option BOOT_CONFIG`).
 - ACPI (M13, amd64): `acpi0 at bios0 at mainbus0`, as in GENERIC. bios0 (`bios.c`) gets the
   RSDP from boot(8)'s (`BootInfo::rsdp`, kept by `init_x86_64` as
   `BIOS_EFIINFO_CONFIG_ACPI`, the C's `bios_efiinfo->config_acpi`), so `acpi_probe` finds it
@@ -2083,8 +2079,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   are OpenBSD's. `netlock` lives in `net/if_.rs` (as in `if.c`) and the `NET_LOCK()` family
   is `sys/systm.rs`'s functions over it; `main` runs `ifinit` and `softnet_init` (one softnet
   task queue, `NET_TASKQ` 1 without `MULTIPROCESSOR`) and attaches the pseudo-devices from
-  `pdevinit[]`, which each `ioconf.rs` lists (only `loop`, so `lo0` attaches at boot) and
-  `machine::autoconf::pdevinit()` hands over. SMR is not ported: the interface index map is
+  `pdevinit[]`, which each `ioconf.rs` lists (only `loop` then, so `lo0` attaches at boot). SMR is not ported: the interface index map is
   read without a lock and replaced under its rwlock as in C, but the old map is freed at once
   (`smr_call`) and `smr_barrier` is empty, which is sound on one CPU with a kernel that is not
   preempted. `MPLS` (and, until M9+, `INET6`) and the pseudo-devices that are not

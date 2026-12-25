@@ -3904,5 +3904,12 @@ mod tests {
         assert_eq!(page[8], 1);
         assert_eq!(page[11], 0x7f);
     }
+
+    /// cd(4) is no swap device: no size, no dump.
+    #[test]
+    fn a_cd_has_no_size_and_does_not_dump() {
+        assert_eq!(cdsize(0), -1);
+        assert_eq!(cddump(0, 0, 0, 0), Err(Errno::ENXIO));
+    }
 }
 /* </TESTS> */

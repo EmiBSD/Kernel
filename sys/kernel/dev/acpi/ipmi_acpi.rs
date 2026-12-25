@@ -114,7 +114,7 @@ pub struct IpmiAcpiRes {
     pub iotype: u8,
 }
 
-/// The driver `cfdata[]`'s `ipmi* at acpi?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `ipmi* at acpi?` row names.
 pub static IPMI_ACPI: Typed<IpmiAcpiDriver> = Typed::NEW;
 
 /// `ipmi_acpi_match(parent, match, aux)`: an `IPI0001` device.

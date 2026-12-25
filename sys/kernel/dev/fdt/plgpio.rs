@@ -53,7 +53,7 @@
 //! ## Redesign
 //! - `plgpio_ca`/`plgpio_cd` -> [`PlgpioDriver`], a [`Driver`] on the [`Fdt`] bus (decision
 //!   45) handed the bus's [`FdtArgs`]; [`PLGPIO`] is its attachment, which `cfdata[]`'s row 49
-//!   names (`Cfdata::native`) with a stub `Cfdriver` (`bsd`'s arm64 `conf/ioconf.rs`).
+//!   names.
 //! - `struct plgpio_softc` (LZ: `#[repr(C)]`, `Cell`s of the tag and the handle, the
 //!   `struct gpio_controller` embedded, a raw cookie naming the softc) -> [`Plgpio`], the
 //!   mapping itself ([`Mmio<Pl061>`]), counted ([`MArc`]) and handed to `ofw_gpio`'s
@@ -106,7 +106,7 @@ pub struct PlgpioDev;
 /// `plgpio_ca` with `plgpio_cd`'s constants.
 pub struct PlgpioDriver;
 
-/// The driver `cfdata[]`'s `plgpio* at fdt? early 1` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `plgpio* at fdt? early 1` row names.
 pub static PLGPIO: Typed<PlgpioDriver> = Typed::NEW;
 
 /// `plgpio_cd`'s `cd_devs`.
