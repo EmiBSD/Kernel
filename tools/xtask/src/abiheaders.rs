@@ -1199,9 +1199,8 @@ fn unread<'a>(through: &'a [String], read: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// The C file that asks the headers of `m` for what is bound: a `const` object per question.
-/// `kernel` picks the questions, those of the `kernel` rows or all the others.
-fn probe(m: &Module, kernel: bool) -> String {
+/// What a question file of `m` begins with: the macros defined first and the includes.
+fn preamble(m: &Module, kernel: bool) -> String {
     let mut c = String::new();
     // What libc defines to read a header that is its own and no program's (`<sys/timetc.h>`).
     if m.libc && !kernel {
@@ -1219,6 +1218,77 @@ fn probe(m: &Module, kernel: bool) -> String {
     for h in after.iter().chain(own) {
         let _ = writeln!(c, "#include <{h}>");
     }
+    c
+}
+
+/// The question of one constant's value, one line: an address, an integer or a string.
+fn value_question(c: &mut String, k: &Const) {
+    let (id, name) = (flat(&k.name), &k.c);
+    if k.class == Class::Pointer {
+        let _ = writeln!(
+            c,
+            "const __int128 emi_c_{id} = (__int128)(__UINTPTR_TYPE__)({name});"
+        );
+    } else if k.form == Form::Value {
+        // `| 0` is an error for what is no integer (a cast would cut `1.5` to 1).
+        let _ = writeln!(c, "const __int128 emi_c_{id} = (__int128)(({name}) | 0);");
+    } else {
+        let _ = writeln!(c, "const unsigned char emi_t_{id}[] = {name};");
+    }
+}
+
+/// The questions of a `compound` row's members, one a line.
+fn compound_questions(c: &mut String, k: &Const, of: &str, members: &[(String, Option<usize>)]) {
+    let (id, name) = (flat(&k.name), &k.c);
+    for (member, len) in members {
+        let Some(len) = len else {
+            let _ = writeln!(
+                c,
+                "const __int128 emi_c_{id}__{member} = (__int128)((({of}){name}).{member});"
+            );
+            continue;
+        };
+        let at = format!("(({of} *)0)->{member}");
+        let _ = writeln!(
+            c,
+            "const __int128 emi_n_{id}__{member} = sizeof({at}) / sizeof({at}[0]);"
+        );
+        for i in 0..*len {
+            let _ = writeln!(
+                c,
+                "const __int128 emi_c_{id}__{member}_{i} = \
+                 (__int128)((({of}){name}).{member}[{i}]);"
+            );
+        }
+    }
+}
+
+/// A constant asked of userland's headers alone: one of no `kernel`, `differs` or other row
+/// that says where its value is.
+fn plain(k: &Const) -> bool {
+    match k.class {
+        Class::C | Class::Pointer => true,
+        Class::Compound(_, _, under) => !under,
+        _ => false,
+    }
+}
+
+/// The plain constants of `m`, asked again of the headers under `_KERNEL`.
+fn again(m: &Module) -> String {
+    let mut c = preamble(m, true);
+    for k in m.consts.iter().filter(|k| plain(k)) {
+        match &k.class {
+            Class::Compound(of, members, _) => compound_questions(&mut c, k, of, members),
+            _ => value_question(&mut c, k),
+        }
+    }
+    c
+}
+
+/// The C file that asks the headers of `m` for what is bound: a `const` object per question.
+/// `kernel` picks the questions, those of the `kernel` rows or all the others.
+fn probe(m: &Module, kernel: bool) -> String {
+    let mut c = preamble(m, kernel);
     for k in &m.consts {
         let (id, name) = (flat(&k.name), &k.c);
         let asked = match k.class {
@@ -1231,41 +1301,13 @@ fn probe(m: &Module, kernel: bool) -> String {
         if let Class::Compound(of, members, under) = &k.class
             && *under == kernel
         {
-            for (member, len) in members {
-                let Some(len) = len else {
-                    let _ = writeln!(
-                        c,
-                        "const __int128 emi_c_{id}__{member} = (__int128)((({of}){name}).{member});"
-                    );
-                    continue;
-                };
-                let at = format!("(({of} *)0)->{member}");
-                let _ = writeln!(
-                    c,
-                    "const __int128 emi_n_{id}__{member} = sizeof({at}) / sizeof({at}[0]);"
-                );
-                for i in 0..*len {
-                    let _ = writeln!(
-                        c,
-                        "const __int128 emi_c_{id}__{member}_{i} = \
-                         (__int128)((({of}){name}).{member}[{i}]);"
-                    );
-                }
-            }
+            compound_questions(&mut c, k, of, members);
         }
         if k.class == Class::KernelValue && !kernel {
             let _ = writeln!(c, "const __int128 emi_u_{id} = (__int128)(({name}) | 0);");
         }
-        if asked && k.class == Class::Pointer {
-            let _ = writeln!(
-                c,
-                "const __int128 emi_c_{id} = (__int128)(__UINTPTR_TYPE__)({name});"
-            );
-        } else if asked && k.form == Form::Value {
-            // `| 0` is an error for what is no integer (a cast would cut `1.5` to 1).
-            let _ = writeln!(c, "const __int128 emi_c_{id} = (__int128)(({name}) | 0);");
-        } else if asked {
-            let _ = writeln!(c, "const unsigned char emi_t_{id}[] = {name};");
+        if asked {
+            value_question(&mut c, k);
         }
         // The C has it, as a macro or as anything `sizeof` takes.
         let there = match k.class {
@@ -1623,6 +1665,7 @@ impl Clang {
                 "-w",
                 "-ffreestanding",
                 "-fno-caret-diagnostics",
+                "-ferror-limit=0",
                 "-nostdinc",
             ])
             .arg("-isystem")
@@ -1652,6 +1695,112 @@ impl Clang {
         }
         fed?;
         Ok(String::from_utf8(out.stdout)?)
+    }
+
+    /// Asks the plain constants of `m` under `_KERNEL` too, where the module has `_KERNEL`
+    /// questions or binds a network header: a value of its own there needs a `kernel_value` row.
+    /// Returns those that differ. What the `_KERNEL` headers cannot be asked is noted in
+    /// `values` (`emi_note_*`), for the report.
+    fn under_kernel(
+        &self,
+        m: &Module,
+        has_kernel: bool,
+        values: &mut BTreeMap<String, Value>,
+    ) -> Vec<String> {
+        let network = ["net/", "netinet/", "netinet6/"]
+            .iter()
+            .any(|d| m.path.starts_with(d));
+        if !(has_kernel || network) || !m.consts.iter().any(plain) {
+            return Vec::new();
+        }
+        let names: BTreeMap<String, &str> = m
+            .consts
+            .iter()
+            .map(|k| (flat(&k.name), k.name.as_str()))
+            .collect();
+        // The constant a question's line asks about: `emi_c_{id}`, `emi_c_{id}__{member}`.
+        let asked_on = |line: &str| {
+            let at = line.find("emi_")?;
+            let symbol = line.get(at + "emi_c_".len()..)?;
+            let symbol = symbol.split([' ', '[']).next()?;
+            let id = names.get(symbol).map(|_| symbol);
+            let id = id.or_else(|| symbol.split_once("__").map(|(id, _)| id));
+            names.get(id?).copied()
+        };
+        let mut lines: Vec<String> = again(m).lines().map(str::to_string).collect();
+        let mut unseen = BTreeSet::new();
+        let answer = loop {
+            let said = match self.emit(&(lines.join("\n") + "\n"), true, IR) {
+                Ok(out) => break read_ir(&out).map_err(|e| e.to_string()),
+                Err(e) => e.to_string(),
+            };
+            // A question clang refuses (a name the kernel does not have) is left out and the
+            // rest asked again; an error of the headers themselves ends it.
+            let refused: BTreeSet<usize> = said
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("<stdin>:"))
+                .filter_map(|l| l.split(':').next()?.parse::<usize>().ok())
+                .collect();
+            let mut left_out = false;
+            for n in refused {
+                let Some(line) = n.checked_sub(1).and_then(|n| lines.get_mut(n)) else {
+                    continue;
+                };
+                if let Some(name) = asked_on(line) {
+                    unseen.insert(name);
+                    line.clear();
+                    left_out = true;
+                }
+            }
+            if !left_out {
+                break Err(said);
+            }
+        };
+        let mut note = |n: usize, text: String| {
+            values.insert(format!("emi_note_{n}"), Value::Bytes(text.into_bytes()));
+        };
+        if !unseen.is_empty() {
+            let unseen: Vec<&str> = unseen.iter().copied().collect();
+            note(
+                0,
+                format!(
+                    "not compared under _KERNEL, which refuses the question: {}",
+                    unseen.join(", ")
+                ),
+            );
+        }
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(e) => {
+                let first = e.lines().next().unwrap_or_default().trim();
+                note(
+                    1,
+                    format!(
+                        "no constant compared under _KERNEL, the headers do not answer: {first}"
+                    ),
+                );
+                return Vec::new();
+            }
+        };
+        let mut differ = BTreeSet::new();
+        for (key, under) in &answer {
+            if values.get(key).is_some_and(|user| user != under) {
+                let symbol = key.get("emi_c_".len()..).unwrap_or_default();
+                let name = names
+                    .get(symbol)
+                    .or_else(|| names.get(symbol.split_once("__")?.0));
+                differ.insert(name.copied().unwrap_or(symbol));
+            }
+        }
+        differ
+            .into_iter()
+            .map(|name| {
+                format!(
+                    "`{name}`: userland's headers and the _KERNEL ones give two values: \
+                     bind the kernel's with a `kernel_value` row"
+                )
+            })
+            .collect()
     }
 
     /// Everything asked of the headers of `m`.
@@ -1702,7 +1851,7 @@ impl Clang {
             values.extend(read_ir(&ask(&(c + &member_sizes(&found)), IR)?)?);
             members.extend(found);
         }
-        let mut errors = Vec::new();
+        let mut errors = self.under_kernel(m, has_kernel, &mut values);
         for k in m.consts.iter().filter(|k| k.class == Class::KernelValue) {
             let id = flat(&k.name);
             if values.get(&format!("emi_u_{id}")) == values.get(&format!("emi_c_{id}")) {
@@ -2075,6 +2224,21 @@ fn ask_all<'a>(
     }
 }
 
+/// What the answers could not compare (`emi_note_*`), a line a module and note.
+fn notes(answers: &[(&Module, BTreeMap<String, Value>)]) -> String {
+    let mut out = String::new();
+    for (m, values) in answers {
+        for (key, value) in values {
+            if key.starts_with("emi_note_")
+                && let Value::Bytes(text) = value
+            {
+                let _ = writeln!(out, "  {}: {}", m.path, String::from_utf8_lossy(text));
+            }
+        }
+    }
+    out
+}
+
 /// The run's report: what is bound, everything a binding leaves out of the comparison with its
 /// reason, and what is not bound yet.
 fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
@@ -2298,7 +2462,12 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
     };
     let answers = ask_all(&clang, &bound)?;
     let text = expectations(&answers)?;
-    print!("{}{}", summary(&bound, &unbound), sign_counts(&answers));
+    print!(
+        "{}{}{}",
+        summary(&bound, &unbound),
+        sign_counts(&answers),
+        notes(&answers)
+    );
     let path = root.join(EXPECTATIONS);
     let tracked = fs::read_to_string(&path).unwrap_or_default();
     if tracked == text {
@@ -2470,6 +2639,16 @@ struct fix_head { u_int tag; u_int _pad; };
     /// The generated file of the fixture `text` over the header `header`, or what stopped it.
     /// It asks DevTools' clang, so it needs `$EMIBSD_LLVM_BIN` (`just cargo test`).
     fn ask(name: &str, text: &str, header: &str) -> std::result::Result<String, String> {
+        let (m, answer) = answers(name, text, header)?;
+        expectations(&[(&m, answer)]).map_err(|e| e.to_string())
+    }
+
+    /// What clang answers to the questions of the fixture `text` over `header`.
+    fn answers(
+        name: &str,
+        text: &str,
+        header: &str,
+    ) -> std::result::Result<(Module, BTreeMap<String, Value>), String> {
         let m = module(text).map_err(|e| e.join("\n"))?;
         let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
         let dir = std::env::temp_dir().join(format!("emi-hdr-{}-{name}", std::process::id()));
@@ -2494,7 +2673,7 @@ struct fix_head { u_int tag; u_int _pad; };
         let answer = clang.ask(&m);
         fs::remove_dir_all(&dir).unwrap();
         let answer = answer.map_err(|e| e.to_string())?;
-        expectations(&[(&m, answer)]).map_err(|e| e.to_string())
+        Ok((m, answer))
     }
 
     /// The generated file for the fixture `text`, over its header as it is.
@@ -2901,6 +3080,31 @@ struct fix_head { u_int tag; u_int _pad; };
         let said = ask("unread-user", &text, &header).unwrap_err();
         assert!(
             said.contains("`through \"sys/other.h\"`") && !said.contains("-D_KERNEL"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_plain_constant_with_a_kernel_value_of_its_own_is_refused() {
+        let order = "#ifdef _KERNEL\n#define FIX_LOOP 0x0100007f\n#else\n\
+                     #define FIX_LOOP 0x7f000001\n#endif\n";
+        let header = format!("{HEADER}{order}");
+        let text = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub const FIX_LOOP: u32 = 0x7f00_0001;\n/* </CODE> */",
+        );
+        let said = ask("two-values", &text, &header).unwrap_err();
+        assert!(
+            said.contains("`FIX_LOOP`") && said.contains("kernel_value"),
+            "{said}"
+        );
+        // A name the kernel does not have is not compared there, and the report says so.
+        let header = format!("{HEADER}#ifndef _KERNEL\n#define FIX_LOOP 0x7f000001\n#endif\n");
+        let (m, answer) = answers("user-only", &text, &header).unwrap();
+        let said = notes(&[(&m, answer)]);
+        assert!(
+            said.contains("which refuses the question: FIX_LOOP"),
             "{said}"
         );
     }

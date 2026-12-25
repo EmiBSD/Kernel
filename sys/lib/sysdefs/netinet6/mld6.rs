@@ -138,6 +138,8 @@ use crate::netinet6::in6::In6Addr;
 
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/ip6.h", "netinet/icmp6.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h", "netinet/ip6.h", "netinet/icmp6.h";
     struct mldv2_query = Mldv2Query;
     struct mldv2_report = Mldv2Report;
     struct mldv2_record = Mldv2Record;

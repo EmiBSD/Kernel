@@ -97,6 +97,8 @@ use crate::netinet6::in6::In6Addr;
 
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "net/if.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h";
     struct nd_ifinfo = NdIfinfo;
     struct in6_nbrinfo = In6Nbrinfo;
     struct in6_ndireq = In6Ndireq;

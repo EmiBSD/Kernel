@@ -101,6 +101,8 @@ use crate::net::pfvar::PfAddr;
 
 crate::c_abi! {
     after "stddef.h", "sys/types.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/tcp_fsm.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "sys/ioctl.h", "netinet/tcp_fsm.h";
     struct pfloghdr = Pfloghdr;
 }
 

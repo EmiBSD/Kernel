@@ -72,6 +72,9 @@
 //! = Y` of a `Y` bound in the module to the C type of `Y`'s row; every `[]` member of a C type
 //! by a `flex` row; a `kernel` type's absence from userland; and a `defines` text, one
 //! identifier, never `_KERNEL`.
+//! In a module with `_KERNEL` questions, or one of a network header, a plain constant must have
+//! the same value under `_KERNEL` (else it wants a `kernel_value` row); what those headers
+//! cannot be asked is printed as not compared.
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
 //! its fields or variants, every one: rustc refuses the generated file when

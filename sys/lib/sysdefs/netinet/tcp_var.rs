@@ -72,6 +72,8 @@ use crate::net::socket::SockaddrStorage;
 
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h", "netinet/in.h", "netinet/tcp.h", "netinet/tcp_timer.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h", "netinet/tcp.h", "netinet/tcp_timer.h", "sys/percpu.h";
     struct tcpstat = Tcpstat;
     struct tcp_ident_mapping = TcpIdentMapping;
 }

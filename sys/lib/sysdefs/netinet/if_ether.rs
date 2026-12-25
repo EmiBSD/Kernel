@@ -121,6 +121,8 @@ use crate::netinet::in_::InAddr;
 
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "net/if.h", "net/if_arp.h", "net/route.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "net/if_arp.h", "net/route.h", "netinet/in.h";
     struct ether_addr = EtherAddr;
     struct ether_header = EtherHeader;
     struct ether_vlan_header = EtherVlanHeader;

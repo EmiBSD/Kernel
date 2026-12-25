@@ -67,6 +67,8 @@
 
 crate::c_abi! {
     after "sys/types.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h";
     struct enchdr = Enchdr;
 }
 

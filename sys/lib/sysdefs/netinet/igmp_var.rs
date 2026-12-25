@@ -73,6 +73,8 @@ use core::mem::size_of;
 
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h", "sys/percpu.h";
     struct igmpstat = Igmpstat;
 }
 
