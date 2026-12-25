@@ -193,15 +193,19 @@
 //!   that is of, and once. Only at the object's end ([`uvn_detach`] of one that
 //!   may not persist, [`uvm_vnp_terminate`]) is a page that cannot be written dropped, with the
 //!   C's message: nobody is left who could ask for it, and an unmount ends whatever the disk
-//!   answers. That last flush is, as every one, under the `RLIMIT_FSIZE` of whoever makes it,
-//!   here who lets go of the object last: what is past his limit is dropped, whoever stored it
-//!   (row 1098, open: the C enforces that limit there too).
+//!   answers.
 //!
 //!   "Written" is what `VOP_WRITE` answers, no more. A file system that leaves the block in the
 //!   buffer cache (ffs, but for an `IO_SYNC` write) or with its server (NFS) has answered by the
 //!   time that a disk or the server refuses it; the page is clean by then, and the error is told
 //!   on the console or at another write of the file, or by nobody, as in the C and as for
 //!   write(2).
+//! - That last flush alone (`PGO_LAST`) is under nobody's `RLIMIT_FSIZE` (`IO_NOLIMIT`) and
+//!   raises no `SIGXFSZ`: who lets go of the object last need not be who stored in it, and there
+//!   is no later flush for what his limit leaves out, which the C loses (uvm_vnode.c:1237; row
+//!   1098). It makes no file longer: a put ends where the object does, whose size is the file's
+//!   while its pages are busy ([`uvn_io`]); it may give a hole of the file its blocks. A flush
+//!   for write(2), msync(2), sync(2) or the page daemon keeps the limit, as in the C.
 //! - The page daemon may drop a page that could not be written, when there are too many of
 //!   them (`vm::pdaemon`; row 1086); who has the file mapped is told by a `SIGBUS` or an `EIO`
 //!   ([`uvn_give_up`]). The C keeps them until the machine has no memory left. A mapping made
@@ -300,6 +304,7 @@ use super::pdaemon::uvm_wait;
 use super::types::{VmProt, Voff};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
+use crate::fs::vnode::IO_NOLIMIT;
 
 // u_flags values
 
@@ -1713,7 +1718,9 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
         };
 
         // ok, mapped in. our pages are PG_BUSY so they are not going to get touched (so we
-        // can look at "offset" without having to lock the object). set up for I/O.
+        // can look at "offset" without having to lock the object). set up for I/O. nor does the
+        // object get shorter than they are: whoever cuts the file has the vnode locked and waits
+        // for them (uvm_vnp_setsize), so with that lock a write below is within the file.
         let mut wanted = npages << PAGE_SHIFT;
         if file_offset.wrapping_add(wanted as Voff) > uvnsize {
             wanted = (uvnsize - file_offset) as usize; // XXX: needed?
@@ -1736,11 +1743,15 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
             let result = if rw == UioRw::Read {
                 vn.read(file_offset, &mut kva.as_slice_mut()[..wanted], 0)
             } else {
-                let ioflag = if flags & PGO_PDFREECLUST != 0 {
-                    IO_NOCACHE
-                } else {
-                    0
-                };
+                let mut ioflag = 0;
+                if flags & PGO_PDFREECLUST != 0 {
+                    ioflag |= IO_NOCACHE;
+                }
+                // the pages' last chance, whoever flushes them: his RLIMIT_FSIZE says nothing of
+                // them (`## Deviations`). `wanted` is within the file.
+                if flags & PGO_LAST != 0 {
+                    ioflag |= IO_NOLIMIT;
+                }
                 vn.write(file_offset, &kva.as_slice()[..wanted], ioflag)
             };
 
@@ -2714,6 +2725,88 @@ mod tests {
             }
             teardown();
         }
+    }
+
+    /// Row 1098: the last flush of an object is under nobody's `RLIMIT_FSIZE`, whether it is the
+    /// last to let go that makes it or an unmount: what every flush before it left dirty for that
+    /// limit is in the file, and none of it was dropped.
+    #[test]
+    fn the_last_flush_of_an_object_is_under_nobody_s_limit() {
+        for unmount in [true, false] {
+            for limit in [0, PAGE_SIZE + 2] {
+                let (_g, vp) = setup(6 * PAGE_SIZE);
+                let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+                let pages = dirty_run(&uobj, 4);
+                vp.cut_writes(limit);
+                let past: Vec<usize> = (limit / PAGE_SIZE..4).collect();
+                assert!(!msync(&uobj, 0));
+                assert_eq!(vp.last_ioflag() & IO_NOLIMIT, 0, "msync(2)");
+                assert_eq!(dirty(&pages), past);
+                uvm_vnp_sync(None);
+                assert_eq!(vp.last_ioflag() & IO_NOLIMIT, 0, "sync(2)");
+                assert_eq!(dirty(&pages), past);
+
+                let u = uvn(&uobj);
+                if unmount {
+                    uvm_vnp_terminate(vp);
+                } else {
+                    assert!(!uvm_vnp_uncache(vp), "mapped");
+                    uobj.detach();
+                }
+                assert_ne!(vp.last_ioflag() & IO_NOLIMIT, 0);
+                assert!((0..4).all(|i| written(vp, i)), "limit {limit}");
+                assert_eq!(vp.contents().len(), 6 * PAGE_SIZE);
+                assert_eq!(u.object().npages(), 0);
+                if unmount {
+                    ObjRef::Vnode(u).detach();
+                }
+                teardown();
+            }
+        }
+    }
+
+    /// Row 1098: with no limit the last flush still writes nothing past the end of the file: the
+    /// page where it ends is written up to there, and one past the end is not.
+    #[test]
+    fn the_last_flush_makes_no_file_longer() {
+        let (_g, vp) = setup(6 * PAGE_SIZE);
+        let was = vp.contents();
+        let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        let pages = dirty_run(&uobj, 3);
+        write_page(pages[2], &[b'Z'; PAGE_SIZE]);
+        // What is past them goes with the end of the file, as uvm_vnp_setsize has it.
+        assert!(
+            flush(
+                &uobj,
+                3 * PAGE_SIZE as Voff,
+                6 * PAGE_SIZE as Voff,
+                PGO_FREE
+            )
+            .0
+        );
+        vp.cut_writes(0);
+        let u = uvn(&uobj);
+        // The file was cut before page 1, whose put comes all the same.
+        u.resize_test(PAGE_SIZE as Voff);
+        {
+            let mut w = uobj.lock().write();
+            pages[1].set_bits(PG_BUSY);
+            let slot = [PageSlot::Page(pages[1])];
+            let put = uvn_put(u, &mut w, &slot, 1, PGO_SYNCIO | PGO_NOWAIT | PGO_LAST);
+            assert_eq!(put, VM_PAGER_BAD);
+            pages[1].clear_bits(PG_BUSY);
+        }
+        assert_eq!(vp.take_asked(), 0);
+        // It ends in page 2.
+        let len = 2 * PAGE_SIZE + 100;
+        u.resize_test(len as Voff);
+        uvm_vnp_terminate(vp);
+        let file = vp.contents();
+        assert!((0..2).all(|i| written(vp, i)));
+        assert!(file[2 * PAGE_SIZE..len].iter().all(|&b| b == b'Z'));
+        assert_eq!(file[len..], was[len..], "past the end");
+        uobj.detach();
+        teardown();
     }
 
     /// Row 1065, sync(2): the object of a page that could not be written, or that another

@@ -36,6 +36,7 @@
  *        mmapstress memhog dir
  *        mmapstress full dir
  *        mmapstress leave dir
+ *        mmapstress flush file
  * prints "mmapstress: ok <file> rounds=N" or "mmapstress: FAILED ..."
  * and exits 0 or 1.
  *
@@ -92,6 +93,11 @@
  * dirty pages behind with nobody to map them, and whose page daemon then
  * waits for itself, hangs (docs/OPENBSD_BUGS.md, row 1095, which says why
  * none does).  Give the machine little memory here too.
+ *
+ * The flush form writes to four pages of a mapped file under an RLIMIT_FSIZE
+ * of one: msync(2) must answer EIO, and munmap(2) keep what msync could not
+ * write, with no SIGXFSZ, in a file as long as it was (docs/OPENBSD_BUGS.md,
+ * row 1098).  Then msync(2) of a range with a hole must be ENOMEM (row 1092).
  */
 
 #include <sys/types.h>
@@ -1216,6 +1222,52 @@ full(const char *dir)
 	return 0;
 }
 
+static int
+flush(const char *file)
+{
+	struct rlimit rl, one;
+	size_t len = 4 * pagesz, off;
+	struct stat st;
+	uint64_t v;
+	char *m;
+	int fd;
+
+	must("open", fd = open(file, O_RDWR | O_CREAT | O_TRUNC, 0644));
+	must("ftruncate", ftruncate(fd, (off_t)len));
+	m = must_map("flush", len, PROT_READ | PROT_WRITE, MAP_SHARED, fd);
+	for (off = 0; off < len; off += pagesz)
+		*(uint64_t *)(m + off) = hog_word(off);
+	must("getrlimit", getrlimit(RLIMIT_FSIZE, &rl));
+	one = rl;
+	one.rlim_cur = pagesz;
+	must("setrlimit", setrlimit(RLIMIT_FSIZE, &one));
+	signal(SIGXFSZ, SIG_IGN);
+	full_msync(m, len);
+	signal(SIGXFSZ, SIG_DFL);
+	must("munmap", munmap(m, len));
+	must("limit back", setrlimit(RLIMIT_FSIZE, &rl));
+	must("fstat", fstat(fd, &st));
+	errno = 0;
+	if (st.st_size != (off_t)len)
+		failed("the file is not as long as it was");
+	for (off = 0; off < len; off += pagesz)
+		if (pread(fd, &v, sizeof(v), (off_t)off) != sizeof(v) ||
+		    v != hog_word(off))
+			failed("munmap lost what was past the limit");
+	close(fd);
+	must("unlink", unlink(file));
+
+	m = must_map("hole", 3 * pagesz, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANON, -1);
+	must("msync", msync(m, 3 * pagesz, MS_SYNC));
+	must("munmap", munmap(m + pagesz, pagesz));
+	errno = 0;
+	if (msync(m, 3 * pagesz, MS_SYNC) != -1 || errno != ENOMEM)
+		failed("msync over a hole is not ENOMEM");
+	printf("mmapstress: flush ok\n");
+	return 0;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1237,7 +1289,8 @@ main(int argc, char *argv[])
 		    "       mmapstress forks\n"
 		    "       mmapstress memhog dir\n"
 		    "       mmapstress full dir\n"
-		    "       mmapstress leave dir\n");
+		    "       mmapstress leave dir\n"
+		    "       mmapstress flush file\n");
 		return 2;
 	}
 	if (argc == 3 && strcmp(argv[1], "limits") == 0) {
@@ -1255,6 +1308,10 @@ main(int argc, char *argv[])
 	if (argc == 3 && strcmp(argv[1], "leave") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);
 		return leave(argv[2]);
+	}
+	if (argc == 3 && strcmp(argv[1], "flush") == 0) {
+		pagesz = sysconf(_SC_PAGESIZE);
+		return flush(argv[2]);
 	}
 	if (argc == 2 && strcmp(argv[1], "forks") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);
