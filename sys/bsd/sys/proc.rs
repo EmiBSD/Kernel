@@ -252,5 +252,8 @@ const _: () = assert!(
     core::mem::offset_of!(Proc, machine) == 0,
     "the machine's slot is the thread's first member: ci_curproc names both (hal::cpu::thread)"
 );
-
+/// `procpl`'s item is a [`Proc`] and nothing else: its size on the machine (the host's, which
+/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+const _: () = assert!(size_of::<Proc>() == 1192, "procpl's item changed size");
 /* </CODE> */

@@ -79,11 +79,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The sockets' glue to what is still `bsd`'s: the call-site adapter of the socket system
-//! calls (`kernel::net::syscalls`, `sys/kernel/net/syscalls.rs`) and of the socket file
-//! (`kernel::net::file`), with 0 `unsafe`, while `sysent[]`, the system call prologue and the
-//! file's operations (`struct fileops`, `FileGlue::Ops`) and object (`FileGlue::Data`) are
-//! `bsd`'s.
+//! The call-site adapter of the socket system calls (`kernel::net::syscalls`,
+//! `sys/kernel/net/syscalls.rs`), with 0 `unsafe`, while `sysent[]` and the system call
+//! prologue are `bsd`'s.
 //!
 //! Upstream: sys/kern/uipc_syscalls.c @ 3ce1f3f79392
 //! Upstream: sys/kern/sys_socket.c @ 3ce1f3f79392
@@ -95,41 +93,32 @@
 //! its `struct sys_*_args` into the kernel function's typed arguments and puts its answer in
 //! `retval[0]`), `setrtable(2)`'s and `getrtable(2)`'s rows over `kernel::proc::prot` (their
 //! `Native` entries, `SOCKET_ENTRIES` until decision 52, are `kernel::api::net`'s:
-//! `mi_syscall` on the same rows), `socketops` over the kernel's
-//! `SocketFileOps` with `fp_install` and `fp_socket` for `bsd`'s callers.
+//! `mi_syscall` on the same rows).
 //!
 //! ## Deviations
 //! - The calls' deviations are `kernel::net::syscalls`'s (its `## Deviations`): `KTRACE`
 //!   not configured, an mbuf or an iovec array that cannot be had.
-//! - [`fp_socket`] is `fp->f_data` of a socket file as the `&'static Socket` LZ's callers
-//!   keep (the file's reference keeps the socket).
 //!
 //! ## Redesign
 //! - A call-site adapter, listed as such (the `pipe_glue` precedent): LZ's
 //!   `uipc_syscalls.rs` and `sys_socket.rs` minus every decision, which moved to
 //!   `sys/kernel/net/syscalls.rs` (N6.2b) and `sys/kernel/net/file.rs` (N6.2a). The rows keep
-//!   LZ's names and signatures, which `cargo xtask gen-syscalls` finds for `init_sysent.rs`;
-//!   `fp_socket` and `socketops` keep theirs for `bsd`'s other users (`kern_descrip`,
-//!   `kern_sysctl`, nfs). nfs's `sockargs` and `getsock` are the kernel's (`park` makes the
+//!   LZ's names and signatures, which `cargo xtask gen-syscalls` finds for `init_sysent.rs`.
+//!   nfs's `sockargs` and `getsock` are the kernel's (`park` makes the
 //!   address mbuf the `&'static` nfs keeps).
 //! - The interface layer's legs of the socket file (`BsdIfLegacy`, the `IfLegacy` row of
 //!   `bridges.toml`), which `sys_socket.rs` held with `ifioctl`'s one `unsafe` call and N6.2b
 //!   moved to `sys/net/if_.rs`, are gone (N6.3a2): the kernel's socket file calls the
 //!   kernel's `ifioctl` and `net_tq` directly.
+//! - N9.7: `socketops` is the kernel's (`kernel::net::file::SOCKETOPS`), and a file's socket is
+//!   `kernel::file::FileData::socket`, lent for as long as the file is, where `fp_socket` made
+//!   it `&'static`.
 
 use hal::user::UserPtr;
-use kernel::file::FileOps;
-use kernel::net::file::SocketFileOps;
 use kernel::net::syscalls as ks;
 
-use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
-use crate::sys::file::{DTYPE_SOCKET, File, Fileops};
 use crate::sys::proc::Proc;
-use crate::sys::socketvar::{Socket, as_static};
-use crate::sys::stat::Stat;
 use crate::sys::syscallargs::{
     SysAccept4Args, SysAcceptArgs, SysBindArgs, SysConnectArgs, SysGetpeernameArgs,
     SysGetsocknameArgs, SysGetsockoptArgs, SysListenArgs, SysRecvfromArgs, SysRecvmmsgArgs,
@@ -138,7 +127,6 @@ use crate::sys::syscallargs::{
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
-use crate::sys::uio::Uio;
 
 /// `socket(2)` (`sysent[]`'s row: `kernel::net::syscalls::sys_socket`).
 pub fn sys_socket(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
@@ -367,68 +355,6 @@ pub fn sys_ypconnect(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Resul
     let uap: &SysYpconnectArgs = sysargs(v);
     retval[0] = ks::sys_ypconnect(p, uap.r#type.get())? as Register;
     Ok(())
-}
-
-/// The kernel's operations of a socket file.
-static OPS: SocketFileOps<BsdProcGlue> = SocketFileOps::NEW;
-
-/// `socketops`.
-pub static SOCKETOPS: Fileops = Fileops {
-    fo_read: soo_read,
-    fo_write: soo_write,
-    fo_ioctl: soo_ioctl,
-    fo_kqfilter: soo_kqfilter,
-    fo_stat: soo_stat,
-    fo_close: soo_close,
-    fo_seek: None,
-};
-
-/// `fp->f_type = DTYPE_SOCKET; fp->f_ops = &socketops; fp->f_data = so`: `so`'s reference
-/// becomes the file's (its last close is the socket's `soclose`).
-pub fn fp_install(fp: &File, so: crate::sys::socketvar::SocketRef) {
-    let (ops, data) =
-        <crate::kern::kern_descrip::BsdFileGlue as kernel::file::FileGlue>::socket_file(so);
-    fp.install(DTYPE_SOCKET, ops, data);
-}
-
-/// `(struct socket *)fp->f_data` of a socket file.
-pub fn fp_socket(fp: &File) -> &'static Socket {
-    match fp.data() {
-        Some(crate::kern::kern_descrip::BsdFileData::Socket(so)) if fp.f_type() == DTYPE_SOCKET => {
-            as_static(so)
-        }
-        _ => panic(format_args!("file {:#x}: not a socket", fp.addr())),
-    }
-}
-
-/// `soo_read(fp, uio, fflags)`.
-pub fn soo_read(fp: &File, uio: &mut Uio<'_>, fflags: i32) -> Result<(), Errno> {
-    OPS.read(fp, uio, fflags)
-}
-
-/// `soo_write(fp, uio, fflags)`.
-pub fn soo_write(fp: &File, uio: &mut Uio<'_>, fflags: i32) -> Result<(), Errno> {
-    OPS.write(fp, uio, fflags)
-}
-
-/// `soo_ioctl(fp, cmd, data, p)`.
-pub fn soo_ioctl(fp: &File, cmd: u64, data: &mut [u8], p: &Proc) -> Result<(), Errno> {
-    OPS.ioctl(fp, cmd, data, p)
-}
-
-/// `soo_kqfilter(fp, kn)`.
-pub fn soo_kqfilter(fp: &File, kn: &Knote) -> Result<(), Errno> {
-    OPS.kqfilter(fp, kn)
-}
-
-/// `soo_stat(fp, ub, p)`.
-pub fn soo_stat(fp: &File, ub: &mut Stat, p: &Proc) -> Result<(), Errno> {
-    OPS.stat(fp, ub, p)
-}
-
-/// `soo_close(fp, p)`.
-pub fn soo_close(fp: &File, p: Option<&Proc>) -> Result<(), Errno> {
-    OPS.close(fp, p)
 }
 
 /* </CODE> */

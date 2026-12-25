@@ -1215,6 +1215,7 @@ pub struct LockId(usize);
 
 impl LockId {
     /// The identity of the mutex whose owner word is `word`.
+    #[inline]
     pub(crate) fn of_mutex(word: &AtomicUsize) -> LockId {
         LockId(ptr::from_ref(word).addr() | LOCKID_MUTEX)
     }
@@ -1493,19 +1494,50 @@ impl Drop for ReadWitness<'_> {
 /// write witness or mutex guard, or, while it is split, the one part of the cell's number);
 /// one `&mut T`, or `&T`s, never both. (A key left from a lock that was freed or moved
 /// matches only a later lock at the same address, whose witnesses exclude each other just the
-/// same.) The kernel lock's cells and the net cells are keyed to words no lock owns
+/// same.) The key is the cell's for good but through `&mut self` (`K`: a word stored beside the
+/// value, [`Key`], or a type that names one lock and takes no room, [`SchedKey`]). The kernel
+/// lock's cells and the net cells are keyed to words no lock owns
 /// (`hal::sync::klock`'s and `hal::sync::netlock`'s identities); their witnesses exist only while the
 /// running CPU holds the kernel lock, or the running process the net lock, and those modules
 /// keep their writer and their readers apart by their own counts (their notes): the same
 /// rule, one `&mut T` or `&T`s.
-pub struct Guarded<T> {
-    key: Key,
+pub struct Guarded<T, K = Key> {
+    key: K,
     data: UnsafeCell<T>,
 }
 
-/// The identity a [`Guarded`] is keyed to, and its part.
+/// What a [`Guarded`] is keyed to. Sealed: [`Key`] and [`SchedKey`], each of whose values
+/// answers the same for as long as it lives, are the only ones.
+pub trait CellKey: sealed::CellKey + Copy + Sync {
+    /// The identity of the cell's lock.
+    fn id(self) -> LockId;
+
+    /// The cell's part.
+    fn part(self) -> u8;
+}
+
+/// The key of a cell of the scheduler's lock, `SCHED_LOCK`, part 0: the type is the key, so a
+/// thread pays no word for it (N9.10).
 #[derive(Clone, Copy)]
-enum Key {
+pub struct SchedKey;
+
+impl sealed::CellKey for SchedKey {}
+
+impl CellKey for SchedKey {
+    #[inline]
+    fn id(self) -> LockId {
+        crate::cpu::thread::SCHED_LOCK.id()
+    }
+
+    #[inline]
+    fn part(self) -> u8 {
+        0
+    }
+}
+
+/// The identity a [`Guarded`] is keyed to, and its part, as a word of the cell's.
+#[derive(Clone, Copy)]
+pub enum Key {
     /// A lock that lives for ever, named in a `const` context ([`Guarded::new_static`]);
     /// part 0.
     Static(&'static RawRwlock),
@@ -1526,7 +1558,11 @@ impl Key {
         }
         Key::Addr(id.0 | (usize::from(part) << PART_SHIFT))
     }
+}
 
+impl sealed::CellKey for Key {}
+
+impl CellKey for Key {
     #[inline]
     fn id(self) -> LockId {
         match self {
@@ -1618,6 +1654,42 @@ impl<T> Guarded<T> {
         }
     }
 
+    /// Keys the cell to `lock` from now on, in the same part: for a value still its maker's
+    /// alone (`&mut self`: no reference into it is alive), as `amap_copy`'s new amap that
+    /// takes a lock of its own before anyone sees it.
+    pub fn rekey(&mut self, lock: &SharedRwlock) {
+        self.rekey_id(lock.id());
+    }
+
+    /// Keys the cell to the embedded `lock` from now on, in the same part (a map placed in its
+    /// pool item, its lock with it).
+    pub fn rekey_raw(&mut self, lock: &RawRwlock) {
+        self.rekey_id(lock.id());
+    }
+
+    /// Keys the cell to the mutex `lock` from now on, in the same part.
+    pub fn rekey_mutexed<U>(&mut self, lock: &Mutexed<U>) {
+        self.rekey_id(lock.id());
+    }
+
+    /// Keys the cell to the lock whose identity is `id` from now on, in the same part.
+    pub fn rekey_id(&mut self, id: LockId) {
+        self.key = Key::of(id, self.key.part());
+    }
+}
+
+impl<T> Guarded<T, SchedKey> {
+    /// `value`, kept under the scheduler's lock (a thread's `[S]` member), made in a `const`
+    /// context; its witness is the scheduler's hold.
+    pub const fn new_sched(value: T) -> Self {
+        Self {
+            key: SchedKey,
+            data: UnsafeCell::new(value),
+        }
+    }
+}
+
+impl<T, K: CellKey> Guarded<T, K> {
     /// The value, for the holder of `w`, a witness that opens the cell (of its lock, in
     /// either mode; a part of its part); any other witness is `panic(9)`. The reference
     /// borrows the cell and the witness, so it ends before the witness sleeps, upgrades or
@@ -1673,29 +1745,6 @@ impl<T> Guarded<T> {
         // made meanwhile. This is the only reference to the data while it lives, and it ends
         // before `w` is released or slept.
         unsafe { &mut *self.data.get() }
-    }
-
-    /// Keys the cell to `lock` from now on, in the same part: for a value still its maker's
-    /// alone (`&mut self`: no reference into it is alive), as `amap_copy`'s new amap that
-    /// takes a lock of its own before anyone sees it.
-    pub fn rekey(&mut self, lock: &SharedRwlock) {
-        self.rekey_id(lock.id());
-    }
-
-    /// Keys the cell to the embedded `lock` from now on, in the same part (a map placed in its
-    /// pool item, its lock with it).
-    pub fn rekey_raw(&mut self, lock: &RawRwlock) {
-        self.rekey_id(lock.id());
-    }
-
-    /// Keys the cell to the mutex `lock` from now on, in the same part.
-    pub fn rekey_mutexed<U>(&mut self, lock: &Mutexed<U>) {
-        self.rekey_id(lock.id());
-    }
-
-    /// Keys the cell to the lock whose identity is `id` from now on, in the same part.
-    pub fn rekey_id(&mut self, id: LockId) {
-        self.key = Key::of(id, self.key.part());
     }
 
     /// The identity of the cell's lock.
@@ -1762,8 +1811,9 @@ fn another_part(p: u8, cell: u8) -> ! {
 
 // SAFETY: sharing `&Guarded<T>` lets the readers of the lock on several CPUs read the `T` at
 // once (`T: Sync`) and the one writer, on any CPU, write it, moving it out included (`T:
-// Send`); the type's invariant keeps the writer and the readers apart, as `Rwlocked`'s.
-unsafe impl<T: Send + Sync> Sync for Guarded<T> {}
+// Send`); the type's invariant keeps the writer and the readers apart, as `Rwlocked`'s. The
+// key is only read through a shared reference, and is `Sync` (`CellKey`).
+unsafe impl<T: Send + Sync, K: CellKey> Sync for Guarded<T, K> {}
 
 /// A [`Guarded`] cell for a value that is `Send` but not `Sync` (an mbuf chain: the tcpcb's
 /// header template, a SYN cache entry's IP options, N6.6a2): opened, mutably or shared, only
@@ -1841,6 +1891,9 @@ static RWOBJ_POOL: TypedPool<RawRwlock> = TypedPool::new();
 mod sealed {
     /// Implemented by the witnesses alone.
     pub trait Sealed {}
+
+    /// Implemented by the keys of a [`Guarded`](super::Guarded) alone.
+    pub trait CellKey {}
 }
 
 /// A proof of holding a lock: a reader-writer lock in either mode, a [`Mutexed`], the
@@ -1920,9 +1973,11 @@ impl<T> Divisible for MutexedGuard<'_, T> {}
 impl sealed::Sealed for crate::cpu::thread::SchedHold {}
 
 impl Witness for crate::cpu::thread::SchedHold {
+    /// `SCHED_LOCK`'s, without a load: a hold is made of that mutex's guard alone (the field is
+    /// `thread.rs`'s own), so a cell keyed by [`SchedKey`] opens with no check left to run.
     #[inline]
     fn lock_id(&self) -> LockId {
-        self.0.lock_id()
+        crate::cpu::thread::SCHED_LOCK.id()
     }
 }
 

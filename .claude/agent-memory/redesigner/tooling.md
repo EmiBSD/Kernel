@@ -896,6 +896,14 @@ metadata:
 - Many mutants from one build: throwaway switches (`mu(n)` reads an environment variable) put in and taken out by a script that saves the clean sources; type-check the mutated tree before building it, and run it once with no mutant. Delete the old copied binary first: after a failed link the script ran the earlier one and its results looked real. (N9.0.3)
 - Killing rustc in the middle of an incremental build can leave object files that do not link (undefined `_anon...llvm`): `just cargo clean -p kernel` in your own target. (N9.0.3)
 - Never edit a shell script that is running (zsh reads it as it goes): write another. In zsh `echo == x` fails (`= not found`): quote it. (N9.0.3)
+- The commit hook runs before the whole Bash command: a fix of the tree in the same call as `git commit` comes too late; make it in an earlier call.
+- An `inherited` file cannot change even in a comment without a new `status`: leave its stale words and fix them when the file moves.
+- `git -C <the main checkout>` is refused to a worktree agent, reading included: use the worktree's own `git log <branch>`, whose refs are shared.
+- A smoke recipe with no `--expect` fails at once: `cargo xtask smoke` wants at least one line to look for.
+- `hal-check` D2: `sys/kernel/dev/` names of `hal` only dev, sync, mem, ds, cpu, user, sysbytes, prf, assert, random, bridges and cons; a boot helper of `hal` for a driver goes through one of them.
+- A smoke that expects only an exit status and a line of the loader proves nothing about where the kernel died: `--expect-marks` compares the boot's zone marks on QEMU's stderr exactly (N9.10).
+- A probe that must show a difference needs its "before" kernel to lack every part of the fix, and an output of its own: a silent hang on both sides says nothing.
+- `git merge-tree --write-tree <branch> main` shows the conflicts of a merge without touching the tree.
 - `just cargo check -p bsd` is the host only: whatever sits under `cfg(target_os = "none")` or in `arch/arm64` is unchecked until `--target aarch64-emibsd-none-softfloat` (about a minute, no lock needed); add `--features qemu` or `selftest.rs` is not compiled either. (N9.5)
 - `lineage.toml`: an `adapted` module cannot carry `[[module.fn]]` rows: put the row of what left it under a redesigned module whose `lz` list names the same LZ file. (N9.5)
 - Do not wrap a cargo run in `timeout` to fit the tool's limit: it kills rustc and reads as a failure; run it in the background. (N9.5)
@@ -906,9 +914,12 @@ metadata:
 - (N9.0.5) `git diff --name-only HEAD | xargs git add` fails WHOLE when one listed path is already staged as deleted, and a commit after it takes only what was staged before: chain with `&&` and read `git show --stat` before the next step.
 - (N9.0.5) A big deletion splits well by tree objects: `git write-tree` over a temporary index saves the end state, `git restore --source=<tree> --staged --worktree -- sys/bsd` goes back to an intermediate one and then to the end.
 - (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.
+- (N9.7) `use super::*` in a test module hides an import that only the tests use: removing it as unused from the module breaks the tests, not the build; put it in the test module.
+- (N9.7) While another cargo compiles in the worktree, `target/debug/xtask lz check` (the binary itself) runs at once; `just check-lineage` waits for the target's lock.
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
 - (N9.0.6) A `macro_rules!` `$n:path` fragment may not be followed by `!=`; `:`, `=`, `=>`, `,` and `;` are fine (`NAME: not 5;`).
 - (N9.0.6) clang gives a C constant with its sign as `const __int128 x = (__int128)(X);`, one `i128 N` in the `-S -emit-llvm` text; no program has to run.
 - (N9.0.6) Write and Edit refuse the main checkout's `target/scratch-backup/` from a worktree agent: keep HANDOFF.md and the logs in the worktree's own `target/` and say so in the report.
 - (N9.0.6) A new `c_abi!` binding changes `sys/lib/sysdefs/check/arm64.rs`: `just abi-headers`, never a hand merge.
+- A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.

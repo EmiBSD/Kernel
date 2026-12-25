@@ -56,10 +56,13 @@
 //!                                          the stick on a usb-ehci (alone) or a
 //!                                          piix3-usb-uhci instead
 //! cargo xtask smoke --arch A (--image tree|init | --kernel K --root ...) [--status N]
-//!                   [--send-after L --send T]... [--until-seen] [--timeout SECS] --expect L...
+//!                   [--send-after L --send T]... [--until-seen] [--timeout SECS]
+//!                   [--expect-marks M] --expect L...
 //!                                          boot an efiboot image headless; pass if every L
 //!                                          appears and QEMU exits with status N (default:
-//!                                          the kernel's success status)
+//!                                          the kernel's success status); with M, the zones of
+//!                                          the boot whose marks came on QEMU's stderr are
+//!                                          exactly M (sys/hal/boot.rs, `--boot-die`)
 //!                   [--https-server DIR:PORT:trusted|untrusted|echo]...
 //!                                          (smoke and smoke2) TLS test servers on this
 //!                                          machine during the run, the guest's
@@ -74,7 +77,7 @@
 //!                                          diff-openbsd installed, never fetched here
 //! cargo xtask smoke|smoke2|qemu ... --image tree|init
 //! cargo xtask smoke|smoke2|qemu ... --kernel K --root bare|init[=FILE]|tree[=DIR]
-//!                   [--owners FILE] [--duid HEX16] [--selftest WORD]
+//!                   [--owners FILE] [--duid HEX16] [--selftest WORD] [--boot-die MARK]
 //!                   [--boot-flags -FLAGS | --boot-manual] [--expect-root] [--boot-on nvme]
 //!                                          boot through efiboot (efiboot.rs): a shared
 //!                                          image of `just efiboot-images-A`, or a per-run
@@ -190,7 +193,7 @@
 //!                                          (userland/comp.rs); N jobs, default half the CPUs
 //! cargo xtask efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR]
 //!                     [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD]
-//!                     (--shared | --out FILE)
+//!                     [--boot-die MARK] (--shared | --out FILE)
 //!                                          an efiboot disk (MBR, label, FFS a with /bsd,
 //!                                          ESP): --shared writes target/efiboot/A/
 //!                                          emibsd-{tree,init}.img, --out a per-run image
@@ -279,7 +282,7 @@ const REFERENCE_DIR: &str = "reference/openbsd-src";
 const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz drift [--fetch] [--security] [--functions] [--strict] | \
                      lz trace <lz path>:<item> | lz trace --rust <path>:<item> | lz trace --c <c path>:<item> | lz patch <commit> | \
                      qemu --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--fb] | gen-syscalls [--check] | \
-                     smoke --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... --expect L... | \
+                     smoke --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... [--expect-marks M] --expect L... | \
                      smoke2 --arch A (--image tree|init | --kernel K --root bare|init|tree) [--timeout S] [--show-transcripts] [--b-openbsd] [--disk-fresh] [--disks N] [--both-|--a-|--b-send-after L --send T]... [--both-|--a-|--b-expect L]... [--reject L]... [--https-server DIR:PORT:MODE]... | \
                      smoke-all [-j N] [--just PATH] RECIPE... | \
                      unsafe-report [--write] [--check] [--shapes] | unsafe-report --json | \
@@ -290,7 +293,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      e2fsck --arch A [--disk-set NAME] [--cat PATH=TEXT]... | fsck-msdos --arch A | \
                      manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | abi-headers --arch arm64 [--check] | \
                      nvme-root --arch A [--duid HEX] [--out FILE] [--root-dev DEV] | \
-                     efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR] [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] (--shared | --out FILE)>";
+                     efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR] [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK] (--shared | --out FILE)>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -387,6 +390,7 @@ fn run(args: &[String]) -> Result<()> {
                     expects: &expects,
                     rejects: &flags(rest, "--reject"),
                     status,
+                    marks: optional_flag(rest, "--expect-marks"),
                     sends: &sends
                         .iter()
                         .map(|(a, t)| (*a, t.as_str()))
@@ -666,16 +670,26 @@ pub(crate) const FROZEN_DIR: &str = "sys/frozen/";
 /// `sys/boot/<arch>/` is LZ's `stand/efiboot/`).
 const AMD64_LIBSA: [&str; 3] = ["disk.rs", "libsa.rs", "mdrandom.rs"];
 
+/// arm64's link script, native and in LZ: `hal`'s, the one file of LZ's `sys/arch/` that is not a
+/// port and moved alone (N9.10).
+const LINK_SCRIPT: (&str, &str) = (
+    "sys/hal/arch/arm64/kernel.ld",
+    "sys/arch/arm64/conf/kernel.ld",
+);
+
 /// A native path as LZ's tree lays it out (LZ's `sys/` is one flat tree): `sys/bsd/<x>`, the
 /// legacy package `bsd`, is LZ's `sys/<x>`, and so is `sys/frozen/<x>`, amd64's and ntfs's files in no
 /// crate until N10 (N9.0.4); `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
 /// `sys/lib/libsa/`, `sys/stand/efi/` and `sys/stand/boot/`; `sys/boot/<arch>/<x>` is LZ's
 /// `sys/arch/<arch>/stand/efiboot/<x>`, except amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`,
-/// which are LZ's `sys/arch/amd64/stand/libsa/`. Every other path is returned as it is. Each rule replaces a
+/// which are LZ's `sys/arch/amd64/stand/libsa/`; arm64's link script is [`LINK_SCRIPT`]. Every other path is returned as it is. Each rule replaces a
 /// prefix and keeps the rest, so the file's path below its directory is the same in both trees.
 /// The tools that name a file by LZ's layout (the lineage's homes, the unsafe report's rows and
 /// crates, the structure that is not ported) read a native path through it.
 pub(crate) fn lz_flat(rel: &str) -> String {
+    if rel == LINK_SCRIPT.0 {
+        return LINK_SCRIPT.1.to_string();
+    }
     for tree in ["sys/bsd/", FROZEN_DIR] {
         if let Some(rest) = rel.strip_prefix(tree) {
             return format!("sys/{rest}");
@@ -709,6 +723,9 @@ pub(crate) fn lz_flat(rel: &str) -> String {
 /// legacy tree's `sys/bsd/<x>`. A path outside `sys/` (LZ's justfile, `tools/`) is the same in
 /// both trees. `is_file` answers for a native path, relative to the root ([`in_tree`]).
 pub(crate) fn native_of_lz(lz: &str, is_file: &dyn Fn(&str) -> bool) -> String {
+    if lz == LINK_SCRIPT.1 {
+        return LINK_SCRIPT.0.to_string();
+    }
     for (native, home) in BOOT_HOMES {
         if let Some(rest) = lz.strip_prefix(home) {
             return format!("{native}{rest}");
@@ -867,7 +884,7 @@ mod tests {
             ),
             (
                 "sys/arch/arm64/conf/kernel.ld",
-                "sys/bsd/arch/arm64/conf/kernel.ld",
+                "sys/hal/arch/arm64/kernel.ld",
             ),
             ("sys/lib/libsa/open.rs", "sys/boot/libsa/open.rs"),
             ("sys/stand/efi/lib.rs", "sys/boot/efi/lib.rs"),

@@ -682,6 +682,8 @@ mod tests {
         // N5.0 (dopipe into kernel::file::pipe): filepl 184 -> 176, bsd's BsdFileData::Pipe holds the
         // PipeEnd alone (the opener's uid and gid copies gone: pipe_stat reads f_cred), so the
         // object enum is 8 bytes smaller.
+        // N9.7: filepl 176 -> 184, f_ops a `&'static dyn FileOps` (a table and a vtable word)
+        // where it was the address of bsd's `struct fileops` of function pointers.
         // N8.8c (/dev/tty into the kernel): sessionpl 160 -> 248, s_verauthto the kernel's
         // Timeout itself in kernel::proc's Session (120: its queue entry, its lock's key and a
         // counted argument) where bsd's was a 32-byte name of one, kept in timeoutpl. No order
@@ -690,6 +692,9 @@ mod tests {
         // in a set-once cell of kernel::proc's Process (48: its address, length, malloc type
         // and allocator, the cell's state) where the glue's word was (8); the counts and flags
         // beside it shrank to two u32s and two bytes (from two words and an int).
+        // N9.10 (the switch loads the pmap whose handle the thread's machine slot keeps): procpl
+        // 1176 -> 1192, the counted handle (a tag and a pointer, 16) in hal's MachineSlot, on
+        // arm64 too (`sys::proc` asserts it there); its cell is keyed to the scheduler's lock by its type, no word.
         // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
         // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
         // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
@@ -731,14 +736,14 @@ mod tests {
             ),
         ];
         std::println!("procpl {proc}, {sizes:?}");
-        assert!(proc <= 1176, "procpl {proc}");
+        assert!(proc <= 1192, "procpl {proc}");
         assert_eq!(
             sizes,
             [
                 ("processpl", 1664),
                 ("pgrppl", 136),
                 ("sessionpl", 248),
-                ("filepl", 176),
+                ("filepl", 184),
                 ("fdescpl", 560),
                 ("ucredpl", 120),
                 ("plimitpl", 160),

@@ -21,8 +21,8 @@
 //!
 //! Layout follows OpenBSD: `arm64/` for `.c`/`.S` ports (`locore`, `machdep`, `pmap`, `trap`),
 //! `include/` for header ports (the arch-only drivers of `dev/` are the kernel's since
-//! N7.11a, `kernel::dev::arm64`), `conf/kernel.ld` for the linker script and `conf/ioconf.rs` for the autoconfiguration
-//! tables.
+//! N7.11a, `kernel::dev::arm64`) and `conf/ioconf.rs` for the autoconfiguration tables; the
+//! linker script is `hal`'s (`sys/hal/arch/arm64/kernel.ld`).
 
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/arch/arm64/arm64/
 pub mod arm64;
@@ -43,6 +43,7 @@ use crate::machine::proc::MachineProc;
 use crate::machine::signal::MachineSignal;
 use crate::machine::tcb::Tcb;
 use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, Pmap, VmParam};
+use hal::boot::LoaderArgs;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
@@ -64,17 +65,20 @@ impl Cpu for Machine {
     type CpuInfo = include::cpu::CpuInfo;
     const MAXCPUS: u32 = include::cpu::MAXCPUS;
 
-    unsafe fn early_init(boot: &BootInfo) -> Result<(), &'static str> {
-        // SAFETY: forwarded; `bootarg_main` calls this once with the machine as `locore0.S`
-        // left it.
-        unsafe { arm64::machdep::initarm(boot) }
+    fn early_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
+        arm64::machdep::initarm(args, boot)
     }
 
-    /// arm64's entry from efiboot: `locore0.S`'s `_start` passes its `arm64_bootparams`
-    /// (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`).
-    unsafe fn getbootinfo(arg: usize) -> Result<BootInfo, &'static str> {
-        // SAFETY: forwarded; `bootarg_main` calls this once with locore0.S's parameters.
-        unsafe { arm64::machdep::getbootinfo(arg) }
+    /// arm64's entry from efiboot (`machdep.rs`'s `getbootinfo`, the `/chosen` half of
+    /// `initarm`).
+    fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
+        arm64::machdep::getbootinfo(args)
+    }
+
+    fn panic_early() {
+        if core::ptr::eq(hal::cpu::curcpu(), &hal::cpu::BOOT_CORE) {
+            hal::cpu::set_current(&include::cpu::cpu_info_primary().core);
+        }
     }
 
     fn halt() -> ! {
@@ -295,18 +299,11 @@ impl Pmap for Machine {
     /// `pmap_init`: the pools (`hal`); then, the bus space mapping through the kernel half
     /// from here on, the boot glue's identity map in `TTBR0_EL1` goes (the console lives in
     /// the kernel half from `pmap_bootstrap` on, the kernel's pluart(4)), and the lower half
-    /// gets its translation registers. Last, the boot CPU records that it runs on the kernel
+    /// gets its translation registers. `hal` records that the boot CPU runs on the kernel
     /// pmap.
     fn pmap_init_md() {
         hal::vm::pmap::init();
         hal::arch::arm64::pmap::init_lower_half();
-        // `curcpu()->ci_curpm = pmap_kernel()` (arm64 pmap.c:1409, in pmap_bootstrap once the
-        // kernel's tables are live; LZ at the end of pmap_init, after TTBR0 moved to the
-        // kernel's empty table, the order kept here): efi_enter/efi_leave on proc0, while
-        // cold and before any cpu_switchto, reload the pmap this records.
-        include::cpu::curcpu()
-            .ci_curpm
-            .set(hal::vm::pmap::kernel().as_ptr());
     }
 
     /// The bounds as `pmap_steal_memory` leaves them, without `pmap_virtual_space`'s side
@@ -319,14 +316,11 @@ impl Pmap for Machine {
     /// is the running thread and the CPU is not on it already.
     fn pmap_activate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) -> bool {
         pm.activate();
-        let ci = include::cpu::curcpu();
-        core::ptr::eq(p, ci.curproc_ptr()) && !core::ptr::eq(pm.as_ptr(), ci.ci_curpm.get())
+        core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()) && !pm.is_current()
     }
 
-    /// `pmap_setttb`'s record: the CPU's pmap, then the branch predictor flush.
-    fn pmap_switched_md(pm: &hal::vm::pmap::Pmap) {
-        let ci = include::cpu::curcpu();
-        ci.ci_curpm.set(pm.as_ptr());
+    /// `pmap_setttb`'s last line: the branch predictor flush (the CPU's record is `hal`'s).
+    fn pmap_switched_md(_pm: &hal::vm::pmap::Pmap) {
         kernel::dev::arm64::cpu::flush_bp();
     }
 
@@ -459,6 +453,11 @@ impl BusSpace for Machine {
 }
 
 impl DbMachdep for Machine {
+    /// `db_ktrap`, for `hal`'s trap code.
+    fn install_debugger() {
+        let _ = hal::cpu::trap::install_debugger(&arm64::db_interface::DDB_DEBUGGER);
+    }
+
     fn db_stack_trace_print(addr: usize, have_addr: bool, count: usize, modif: &[u8], pr: PrFn) {
         arm64::db_trace::db_stack_trace_print(addr, have_addr, count, modif, pr)
     }
@@ -681,6 +680,10 @@ impl crate::machine::conf::Conf for Machine {
         arm64::conf::MEM_NO
     }
 
+    fn mem_kcopy_take() {
+        arm64::mem::mem_kcopy_take();
+    }
+
     fn iskmemdev(dev: crate::sys::types::Dev) -> bool {
         arm64::conf::iskmemdev(dev)
     }
@@ -752,30 +755,6 @@ impl UserCopy for Machine {
 
     fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
         hal::user::UserPtr::<u8>::new(uaddr).copyoutstr(kbuf)
-    }
-
-    /// `kcopy` through `uiomove`'s `hal::user::KcopyToken` (the caller vouches for both
-    /// ranges, the token's contract), a stack buffer at a time; a range that wraps the
-    /// address space is `EFAULT`, never a copy at a wrapped address.
-    unsafe fn kcopy(src: *const u8, dst: *mut u8, len: usize) -> Result<(), Errno> {
-        let token = crate::kern::kern_subr::kcopy_token();
-        let mut chunk = [0u8; 256];
-        let mut off = 0;
-        while off < len {
-            let n = (len - off).min(chunk.len());
-            let from = src
-                .expose_provenance()
-                .checked_add(off)
-                .ok_or(Errno::EFAULT)?;
-            let to = dst
-                .expose_provenance()
-                .checked_add(off)
-                .ok_or(Errno::EFAULT)?;
-            token.kcopy_in(from, &mut chunk[..n])?;
-            token.kcopy_out(&chunk[..n], to)?;
-            off += n;
-        }
-        Ok(())
     }
 }
 

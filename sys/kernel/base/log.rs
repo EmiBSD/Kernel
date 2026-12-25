@@ -210,7 +210,7 @@ use crate::file::event::{
     knote_modify, knote_process,
 };
 use crate::file::uio::{Iovec, Uio, UioMove, UioRw, UioSeg};
-use crate::file::{FileOps, FileRef, FileSlot};
+use crate::file::{FileRef, FileSlot};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::PZERO;
 use crate::sig::sigio::{

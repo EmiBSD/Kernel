@@ -56,7 +56,7 @@
 //!   (`cpuswitch.S`, `exception.S`; `CI_TRAMPOLINE_VECTORS` waits for `trampoline.S`).
 //! - The fields another CPU touches while the CPU runs are atomics (`ci_flags`,
 //!   `ci_want_resched`, `ci_opp_idx`, `ci_opp_max`, `ci_ddb_paused`) or [`CiPtr`]
-//!   (`ci_next`, `ci_curproc`, `ci_curpm`), where the C has plain or `volatile` fields; the
+//!   (`ci_next`, `ci_curproc`), where the C has plain or `volatile` fields; the
 //!   struct's documentation says which protocol orders the rest.
 //! - The `MULTIPROCESSOR`/uniprocessor pairs of `cpu_number`, `CPU_IS_PRIMARY` and
 //!   `CPU_INFO_FOREACH` are one function each: without `MULTIPROCESSOR` `ci_cpuid` is 0,
@@ -73,7 +73,6 @@ use crate::arch::arm64::include::pcb::Pcb;
 use crate::sys::proc::Proc;
 use crate::sys::sysctl::{CTLTYPE_INT, CTLTYPE_QUAD, CTLTYPE_STRING};
 use hal::cpu::CpuCore;
-use hal::vm::pmap::Pmap;
 
 pub use sysdefs::proc::machdep::arm64::{CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1};
 
@@ -148,7 +147,7 @@ pub unsafe fn intr_restore(daif: u64) {
 }
 
 /// A pointer field of `struct cpu_info` that another CPU reads or writes (`ci_curproc`,
-/// `ci_curpm`, `ci_next`): an `AtomicPtr` behind the `get`/`set` of a `Cell`, so the C's
+/// `ci_next`): an `AtomicPtr` behind the `get`/`set` of a `Cell`, so the C's
 /// plain loads and stores stay plain (relaxed) here. `#[repr(transparent)]`: the assembly
 /// reaches `ci_curproc` by its offset (`cpuswitch.S`, `exception.S`).
 #[repr(transparent)]
@@ -196,8 +195,8 @@ impl<T> CiPtr<T> {
 /// (through `ProcGlue::cpu_info_alloc`) before the CPU is started, which publishes it
 /// (`hal::cpu::start`'s firmware call or spin-table release); read-only afterwards. The
 /// boot CPU's `ci_randseed` is written by `main`. The fields other CPUs read or write while
-/// the CPU runs are atomics: the core's, `ci_curpm` (`pmap_rollover_asid`, under
-/// `pmap_asid_mtx`), `ci_next` and `ci_ddb_paused`. Everything else (the panic buffer;
+/// the CPU runs are atomics: the core's, `ci_next` and `ci_ddb_paused` (`ci_curpm` is the
+/// pmap's own record in `hal` since N9.10). Everything else (the panic buffer;
 /// `ci_cpl`, `ci_ipending` and `ci_idepth`, the core's since N4.5c) belongs to the CPU
 /// itself.
 #[repr(C)]
@@ -218,8 +217,6 @@ pub struct CpuInfo {
     pub ci_core_id: Cell<u32>,
     /// `ci_pkg_id`.
     pub ci_pkg_id: Cell<u32>,
-    /// The active pmap.
-    pub ci_curpm: CiPtr<Pmap>,
     /// `ci_randseed`.
     pub ci_randseed: Cell<u32>,
     /// `ci_ctrl`: The CPU control register.
@@ -251,7 +248,6 @@ impl CpuInfo {
             ci_smt_id: Cell::new(0),
             ci_core_id: Cell::new(0),
             ci_pkg_id: Cell::new(0),
-            ci_curpm: CiPtr::null(),
             ci_randseed: Cell::new(0),
             ci_ctrl: Cell::new(0),
 

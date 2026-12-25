@@ -549,7 +549,7 @@ pub fn reaper<G: ProcGlue>() -> ! {
             Dead::Main(pr) => {
                 // The main thread's u-area and address space handle, taken under `ps_mtx`
                 // (the box stays its process's) and freed outside it.
-                let (uarea, vm) = {
+                let (uarea, (pmap, vm)) = {
                     let mut g = pr.ps_mtx.lock();
                     match pr.take_main_locked(&mut g) {
                         Some(b) => {
@@ -565,6 +565,7 @@ pub fn reaper<G: ProcGlue>() -> ! {
                     }
                 };
                 drop(uarea);
+                drop(pmap);
                 drop(vm);
 
                 // Release the rest of the process's vmspace (uvm_exit).

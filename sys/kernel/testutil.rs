@@ -1209,8 +1209,8 @@ pub fn memory_is_the_doubles() -> Option<bool> {
 
 /// `uiomove` of a read out of `buf` for the test glues: a read (`UIO_READ`) copies from
 /// `buf` itself as [`test_uiomove`] does (user iovecs through the user-copy double, kernel
-/// ones through hal's kcopy under [`set_copy_kernel`], else accounted only), no copy of the
-/// source made; a write (never asked of a read out of a buffer) through [`test_uiomove`]
+/// ones through the kernel's `uiomove_out` under [`set_copy_kernel`], else accounted only), no
+/// copy of the source made; a write (never asked of a read out of a buffer) through [`test_uiomove`]
 /// over a copy.
 pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
     buf: &[u8],
@@ -1235,13 +1235,13 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
         if uiomove_fault_now() || uiomove_busy_now(uio.uio_segflg, uio.uio_procp) {
             return Err(sysdefs::base::errno::Errno::EFAULT);
         }
-        let addr = iov.iov_base.addr();
         if uio.uio_segflg == UioSeg::UIO_USERSPACE {
-            hal::user::UserPtr::<u8>::new(addr).copyout_slice(&buf[done..done + cnt])?;
-        } else if COPY_KERNEL.with(Cell::get)
-            && let Some(t) = kcopy_token()
-        {
-            t.kcopy_out(&buf[done..done + cnt], addr)?;
+            hal::user::UserPtr::<u8>::new(iov.iov_base.addr())
+                .copyout_slice(&buf[done..done + cnt])?;
+        } else if COPY_KERNEL.with(Cell::get) {
+            crate::file::uio::uiomove_out(&buf[done..done + cnt], uio)?;
+            done += cnt;
+            continue;
         }
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
@@ -1255,9 +1255,10 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
 }
 
 /// The test glues' `uiomove`: moves `buf` through the uio's iovecs, user addresses through
-/// the user-copy double (`hal::user`), kernel ones accounted only (a test cannot reach a
-/// `UIO_SYSSPACE` iovec's bytes without `bsd`'s `kcopy`); the offset, the residual count and
-/// the iovecs advance as `uiomove(9)`'s.
+/// the user-copy double (`hal::user`), kernel ones accounted only unless [`set_copy_kernel`]
+/// asks for their bytes; the offset, the residual count and the iovecs advance as
+/// `uiomove(9)`'s. It is not `kernel::file::uio::uiomove` itself so that a test can make a leg
+/// fail ([`set_uiomove_fault`], [`set_uiomove_busy`]) and so that a uio with no thread moves.
 pub fn test_uiomove<G: crate::proc::ProcGlue>(
     buf: &mut [u8],
     uio: &mut crate::file::uio::Uio<'_, G>,
@@ -1284,17 +1285,11 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
             } else {
                 hal::user::UserPtr::<u8>::new(addr).copyin_slice(&mut buf[done..done + cnt])?;
             }
-        } else if COPY_KERNEL.with(Cell::get)
-            && let Some(t) = kcopy_token()
-        {
-            // A kernel iovec the uio's maker lent (Uio::kernel_read/kernel_write over a
-            // slice it borrows for the uio's life): the token's contract, as bsd's uiomove.
-            let addr = iov.iov_base.addr();
-            if uio.uio_rw == UioRw::UIO_READ {
-                t.kcopy_out(&buf[done..done + cnt], addr)?;
-            } else {
-                t.kcopy_in(addr, &mut buf[done..done + cnt])?;
-            }
+        } else if COPY_KERNEL.with(Cell::get) {
+            // The kernel's own uiomove of this one iovec's bytes: it holds hal's kcopy token.
+            crate::file::uio::uiomove(&mut buf[done..done + cnt], uio)?;
+            done += cnt;
+            continue;
         }
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
@@ -1337,6 +1332,8 @@ pub fn install() {
         // The host's data abort for kernel-map addresses (N5.9t1): a kernel copy through a
         // window onto an object's pages faults them in, as kdata_abort does.
         hal::arch::host::copy::set_kernel_fault_hook(kernel_fault);
+        // uiomove's token for a kernel uio's iovecs, as bsd's boot takes it.
+        crate::file::uio::kcopy_take();
         // The window leg's token (N5.9t1, review 1's B2), as bsd's boot takes it.
         crate::file::uio::window_kcopy_take();
         // The SCSI data token (N7.10c, the user's F1), as bsd's boot takes it.
@@ -2092,25 +2089,14 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
     }
 }
 
-/// hal's kcopy token, taken by the first [`set_copy_kernel`] of a test process that has no
-/// other taker (a kernel test process: `bsd`, whose `uiomove` holds the token, is not linked
-/// into it); `None` when another took it.
-static KCOPY: OnceLock<Option<&'static hal::user::KcopyToken>> = OnceLock::new();
-
 /// Makes this thread's test glues' `uiomove` copy the bytes of a kernel (`UIO_SYSSPACE`)
-/// iovec too, through hal's kcopy (on), or account them only (off, the default): a test file
-/// system's `VOP_READLINK` then gives namei the link's bytes. Panics where the token is
-/// another's.
+/// iovec too, through the kernel's `uiomove` (on), or account them only (off, the default): a
+/// test file system's `VOP_READLINK` then gives namei the link's bytes.
 pub fn set_copy_kernel(on: bool) {
-    if on && kcopy_token().is_none() {
-        std::panic!("set_copy_kernel: hal's kcopy token is another's in this process");
+    if on {
+        install();
     }
     COPY_KERNEL.with(|c| c.set(on));
-}
-
-/// The token [`set_copy_kernel`] took.
-fn kcopy_token() -> Option<&'static hal::user::KcopyToken> {
-    *KCOPY.get_or_init(hal::user::KcopyToken::take)
 }
 
 /// Records the call of a hot hook of this thread's test glues while [`file_log_on`].
@@ -2241,148 +2227,8 @@ macro_rules! test_file_glue {
                 )));
         }
 
-        /// The operations of a test glue's kqueue file (`kqueueops`).
-        pub struct TestKqueueOps;
-
-        impl $crate::file::FileOps<$name> for TestKqueueOps {
-            fn read(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_rw()
-            }
-            fn write(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_rw()
-            }
-            fn ioctl(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _com: u64,
-                _data: &mut [u8],
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_ioctl()
-            }
-            fn kqfilter(
-                &self,
-                fp: &$crate::file::File<$name>,
-                kn: &$crate::file::event::Knote<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_kqfilter::<$proc>(fp, kn)
-            }
-            fn stat(
-                &self,
-                fp: &$crate::file::File<$name>,
-                st: &mut sysdefs::file::stat::Stat,
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                let (size, _blksize) = $crate::file::event::kqueue_stat::<$proc>(fp);
-                *st = sysdefs::file::stat::Stat::default();
-                st.st_size = size as i64;
-                Ok(())
-            }
-            fn close(
-                &self,
-                fp: &$crate::file::File<$name>,
-                p: Option<&$crate::proc::Thread<$proc>>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_close::<$proc>(fp, p)
-            }
-        }
-
-        static TEST_KQUEUE_OPS: TestKqueueOps = TestKqueueOps;
-
-        /// The operations of a test glue's pipe file (`pipeops`): `kqfilter` is the C's
-        /// `pipe_kqfilter` over the kernel pair (the filter by `EVFILT_*`, `__EV_SELECT` and
-        /// `__EV_POLL` passed); the tests move the bytes through the pair itself.
-        pub struct TestPipeOps;
-
-        impl $crate::file::FileOps<$name> for TestPipeOps {
-            fn read(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Err(sysdefs::base::errno::Errno::ENODEV)
-            }
-            fn write(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Err(sysdefs::base::errno::Errno::ENODEV)
-            }
-            fn ioctl(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _com: u64,
-                _data: &mut [u8],
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Err(sysdefs::base::errno::Errno::ENOTTY)
-            }
-            fn kqfilter(
-                &self,
-                fp: &$crate::file::File<$name>,
-                kn: &$crate::file::event::Knote<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                let Some(end) = fp.data().and_then(|d| d.pipe.as_ref()) else {
-                    return Err(sysdefs::base::errno::Errno::EBADF);
-                };
-                let filter = match kn.kn_filter().get() {
-                    $crate::file::event::EVFILT_READ => Some($crate::file::pipe::PipeFilter::Read),
-                    $crate::file::event::EVFILT_WRITE => {
-                        Some($crate::file::pipe::PipeFilter::Write)
-                    }
-                    $crate::file::event::EVFILT_EXCEPT => {
-                        Some($crate::file::pipe::PipeFilter::Except)
-                    }
-                    _ => None,
-                };
-                end.pair().kqfilter(
-                    end.dir(),
-                    filter,
-                    kn.has_flags($crate::file::event::__EV_SELECT),
-                    kn.has_flags($crate::file::event::__EV_POLL),
-                    kn,
-                )
-            }
-            fn stat(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _st: &mut sysdefs::file::stat::Stat,
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-            /// The end is the file's object, dropped with the file's item (`pipe_destroy`).
-            fn close(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _p: Option<&$crate::proc::Thread<$proc>>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-        }
-
-        static TEST_PIPE_OPS: TestPipeOps = TestPipeOps;
-
-        /// A test glue's vnode files' operations: the kernel's `vnops`.
-        static TEST_VNODE_FILE_OPS: $crate::fs::vnops::VnodeFileOps =
-            $crate::fs::vnops::VnodeFileOps;
-
         impl $crate::file::FileGlue for $name {
             type Proc = $proc;
-            type Ops = dyn $crate::file::FileOps<$name>;
             type Data = $crate::testutil::TestFileData<$proc>;
             type FileList = FileListLink;
             type InodeHash = InodeHashLink;
@@ -2403,9 +2249,9 @@ macro_rules! test_file_glue {
             }
             fn kqueue_file(
                 kq: $crate::file::event::KqRef<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &TEST_KQUEUE_OPS,
+                    &$crate::file::event::KQUEUEOPS,
                     $crate::testutil::TestFileData {
                         id: kq.addr(),
                         kq: Some(kq),
@@ -2432,9 +2278,9 @@ macro_rules! test_file_glue {
             }
             fn vnode_file(
                 vp: &'static $crate::fs::vnode::Vnode<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &TEST_VNODE_FILE_OPS,
+                    &$crate::fs::vnops::VNOPS,
                     $crate::testutil::TestFileData {
                         id: vp.addr(),
                         kvnode: Some(vp),
@@ -2444,9 +2290,9 @@ macro_rules! test_file_glue {
             }
             fn pipe_file(
                 end: $crate::file::pipe::PipeEnd<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &TEST_PIPE_OPS,
+                    &$crate::file::pipe::PIPEOPS,
                     $crate::testutil::TestFileData {
                         id: end.pair().kinfo(end.dir()).addr,
                         pipe: Some(end),
@@ -2476,11 +2322,9 @@ macro_rules! test_file_glue {
             }
             fn socket_file(
                 so: $crate::net::socket::SocketRef<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
-                static SOCKET_OPS: $crate::net::file::SocketFileOps<$proc> =
-                    $crate::net::file::SocketFileOps::NEW;
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &SOCKET_OPS,
+                    &$crate::net::file::SOCKETOPS,
                     $crate::testutil::TestFileData {
                         id: core::ptr::from_ref::<$crate::net::socket::Socket<$proc>>(&so).addr(),
                         socket: Some(so),

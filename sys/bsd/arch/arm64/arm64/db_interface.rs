@@ -269,6 +269,9 @@ fn cpu_infos() -> impl Iterator<Item = (u32, &'static CpuInfo)> {
 /// `db_ktrap`: the debugger's entry from an exception of class `type_`; always returns
 /// `true` (the kernel continues with `regs`).
 pub fn db_ktrap(type_: i32, regs: &mut DbRegs) -> bool {
+    // An exception before `getbootinfo` gave this CPU its `curcpu()`, which every lock below
+    // asks for: without one it would fault again, for ever.
+    <crate::machine::Machine as crate::machine::Cpu>::panic_early();
     let fault = !(type_ == EXCP_BRK as i32
         || type_ == EXCP_WATCHPT_EL1 as i32
         || type_ == EXCP_SOFTSTP_EL1 as i32

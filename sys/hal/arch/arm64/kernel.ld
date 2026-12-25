@@ -4,7 +4,7 @@
  * (chosen as Limine's higher half, kept; arm64/pmap.rs adopts it) with physical addresses
  * from 0 (AT()): efiboot's LOADADDR keeps the low 39 bits of p_paddr and adds its 64 MB
  * block's address (efi_loadaddr), so the image lands at the block's start. The ELF entry is
- * the physical offset of locore0.S's `_start` for the same reason (e_entry goes through
+ * the physical offset of start.S's `_start` for the same reason (e_entry goes through
  * LOADADDR too).
  *
  * The section bounds `__text_start`, `__rodata_start`, `_erodata` and `__data_start` are
@@ -36,7 +36,7 @@ SECTIONS
     PROVIDE(__text_start = .);
 
     .text : AT(ADDR(.text) - __kernel_base) {
-        /* locore0.S's _start first: efiboot cleans the cache from the entry point on. */
+        /* start.S's _start first (asserted below): efiboot cleans the cache from the entry point on. */
         KEEP(*(.text.locore0))
         *(.text .text.*)
     } :text
@@ -75,7 +75,7 @@ SECTIONS
         . = ALIGN(16);
     } :data
 
-    /* locore0.S zeroes __bss_start .. _end; locore.S's esym starts at end. hal's
+    /* start.S zeroes __bss_start .. _end; its esym starts at end. hal's
      * pmap_bootstrap maps the image up to the page holding _end and nothing after it: an
      * allocated section placed after .bss (an orphan lld would put there) would be unmapped.
      * Only .text, .rodata, .openbsd.randomdata, .data and .bss exist today (llvm-objdump);
@@ -96,6 +96,10 @@ ASSERT(_erodata >= ADDR(.openbsd.randomdata) + SIZEOF(.openbsd.randomdata),
 ASSERT(__data_start == ADDR(.data) && _erodata <= __data_start,
     "__data_start is not .data's start")
 ASSERT(_end == ADDR(.bss) + SIZEOF(.bss), "_end is not the end of .bss")
+
+/* efiboot enters at the image's first byte (e_entry is LOADADDR(0)) and cleans the cache from
+ * there. */
+ASSERT(_start == __text_start, "_start is not the first byte of .text")
 
 /* The ELF entry: _start's offset in the image (see above). */
 __start_phys = _start - __kernel_base;

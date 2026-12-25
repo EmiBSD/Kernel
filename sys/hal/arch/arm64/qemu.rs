@@ -32,18 +32,26 @@
 //!   its own `unsafe`); here the same loop is `hal`'s existing safe pieces, the interrupt
 //!   mask's guard held for ever and [`cpu_wfi`].
 
+#[cfg(feature = "qemu")]
 use core::arch::asm;
 
+#[cfg(feature = "qemu")]
 use super::cpufunc::cpu_wfi;
 
+/// Semihosting operation: one character on the emulator's error output (`x1` points at it).
+pub(crate) const SYS_WRITEC: u32 = 0x03;
+/// Semihosting operation: a NUL-ended string on the emulator's error output.
+#[cfg(feature = "qemu")]
+const SYS_WRITE0: u32 = 0x04;
 /// Semihosting operation: exit the application.
-const SYS_EXIT: u32 = 0x18;
+pub(crate) const SYS_EXIT: u32 = 0x18;
 /// Reason code: the application stopped on its own, with the exit code in the second word.
-const ADP_STOPPED_APPLICATION_EXIT: u64 = 0x20026;
+pub(crate) const ADP_STOPPED_APPLICATION_EXIT: u64 = 0x20026;
 
 /// The first word at `va`, a page `hal::cpu::qemu::TlbWindow` keeps mapped (the self-check's
 /// window), read once through its translation (an `asm!` load the compiler cannot merge
 /// with another).
+#[cfg(feature = "qemu")]
 pub(crate) fn read_window(va: usize) -> u32 {
     let v: u32;
     // SAFETY: `va` is a `TlbWindow`'s: its `new` mapped it, read-write, to one of two pages
@@ -69,7 +77,44 @@ pub(crate) fn read_window(va: usize) -> u32 {
     v
 }
 
+/// Whether the emulator answers semihosting calls: not under `--accel hvf`, where the CPU is
+/// the host's, Apple's, and `hlt #0xf000` is UNDEFINED (`start.S`'s `SEMIHOSTED`).
+#[cfg(feature = "qemu")]
+fn semihosted() -> bool {
+    (super::usertrap::midr() >> 24) & 0xff != super::trap::CPU_IMPL_APPLE
+}
+
+/// `text` up to its first NUL on the emulator's error output, for `hal::boot`'s marks and
+/// early lines: nothing reaches the console, and nothing at all is written under `--accel hvf`.
+/// Panics for a `text` without a NUL.
+#[cfg(feature = "qemu")]
+pub(crate) fn write0(text: &[u8]) {
+    if !text.contains(&0) {
+        crate::assert::hal_panic(format_args!("qemu: a string without its NUL"));
+    }
+    if !semihosted() {
+        return;
+    }
+    // SAFETY: `hlt #0xf000` is the AArch64 semihosting trap, as in [`exit`]. For `SYS_WRITE0`
+    // the emulator reads the bytes from `x1` up to the first NUL, which was just found inside
+    // `text`, a borrow that outlives the instruction, and returns to the next instruction with
+    // `x0` undefined (declared an output). It writes no memory of the guest, and the
+    // instruction uses no stack (`nostack`) and leaves the flags alone (`preserves_flags`);
+    // `readonly` tells the compiler `text`'s bytes must be in memory. Without a semihosting
+    // handler it is UNDEFINED, a kernel trap like any other, as `exit` says; `semihosted` keeps
+    // it from the one accelerator that has none.
+    unsafe {
+        asm!(
+            "hlt #0xf000",
+            inout("x0") u64::from(SYS_WRITE0) => _,
+            in("x1") text.as_ptr(),
+            options(nostack, preserves_flags, readonly),
+        );
+    }
+}
+
 /// Ends the emulator so that its process exits with `code`.
+#[cfg(feature = "qemu")]
 pub(crate) fn exit(code: u32) -> ! {
     let block: [u64; 2] = [ADP_STOPPED_APPLICATION_EXIT, u64::from(code)];
     // SAFETY: `hlt #0xf000` is the AArch64 semihosting trap. The emulator's handler reads the

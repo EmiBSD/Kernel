@@ -110,7 +110,6 @@ pub(crate) mod tests {
         use std::sync::MutexGuard;
 
         use super::setup;
-        use crate::kern::kern_subr::uiomove;
         use crate::kern::subr_xxx::eopnotsupp;
         use crate::kern::vfs_init::set_rootvnode;
         use crate::kern::vfs_vops::{VOP_UNLOCK, vop_generic_abortop};
@@ -131,6 +130,7 @@ pub(crate) mod tests {
             VopReadlinkArgs, VopReclaimArgs, VopUnlockArgs, Vops,
         };
         use crate::sys::vnode::{getnewvnode, vfs_mount_alloc, vfs_unbusy, vget, vref};
+        use kernel::file::uio::uiomove;
 
         /// What a node is.
         pub(crate) enum Kind {

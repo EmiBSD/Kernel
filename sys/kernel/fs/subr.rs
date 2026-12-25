@@ -169,8 +169,8 @@
 //!   `si_rdev` (`Vnode::rdev`), one load per element of an alias chain's walk.
 //! - N5.7c2: the file systems' node hashes share [`hashinit`] (`kern_subr.c`'s `hashinit(9)`,
 //!   LZ's `kern_subr.rs` one, which returns its table as a slice of `queue.h` heads: here
-//!   `hal::ds::pinlist` chains in a `malloc(9)` array, `MArray<PinList<A>>`, with the mask; `bsd`
-//!   keeps LZ's for its own file systems, `kern_subr.rs`'s other items stay there) and
+//!   `hal::ds::pinlist` chains in a `malloc(9)` array, `MArray<PinList<A>>`, with the mask;
+//!   `uiomove` and `ureadc`, `kern_subr.rs`'s other items, are `kernel::file::uio`'s) and
 //!   [`siphash_key`] (the C's `arc4random_buf` of a `SIPHASH_KEY`: four `arc4random()`
 //!   words), the UFS inode hash's and msdosfs's denode hash; `VfsTables` gains msdosfs's
 //!   tables (`msdosfs`, feature `msdosfs`), appended last.
@@ -296,6 +296,10 @@ pub struct VfsTables<G: ProcGlue> {
     pub(super) syncer: Mutexed<Wheel<G>>,
     /// `rootvnode`: the root (i.e. "/") vnode.
     pub(super) rootvnode: Link<Vnode<G>>,
+    /// `rootvp`: the vnode of the root device.
+    pub(super) rootvp: Link<Vnode<G>>,
+    /// `swapdev_vp`: the vnode of the swap device.
+    pub(super) swapdev_vp: Link<Vnode<G>>,
     /// `initialvnodes` (`conf/param.c`), as `vfsinit` was given it: the size the file systems'
     /// hashes start from (`ufs_ihashinit`, through `ffs_init`'s `ufs_init`).
     pub initialvnodes: AtomicI32,
@@ -378,6 +382,8 @@ impl<G: ProcGlue> VfsTables<G> {
             clonemaps: TypedPool::new(),
             syncer: Mutexed::new(IPL_BIO, Wheel::new()),
             rootvnode: Link::new(),
+            rootvp: Link::new(),
+            swapdev_vp: Link::new(),
             initialvnodes: AtomicI32::new(0),
             devsw: OnceStatic::new(),
             vfsconf: OnceStatic::new(),
@@ -569,6 +575,8 @@ pub fn vfs_test_reset<G: ProcGlue>() {
     #[cfg(feature = "nfsserver")]
     crate::fs::nfs::nfssvc::nfsrv_test_reset::<G>();
     t.rootvnode.set(None);
+    t.rootvp.set(None);
+    t.swapdev_vp.set(None);
     t.numvnodes.store(0, Ordering::Relaxed);
 }
 
@@ -2823,6 +2831,7 @@ mod tests {
     /// kernel`) it stays at 42,064. N8 (decision 72, row 1039 of docs/OPENBSD_BUGS.md): the
     /// bytes of the replies that wait (`nfsrv_queued`) and the timeout of the look at the
     /// connections (`nfsrv_timer`) grow `nfsrv` by 128: `ufs` sits at 42,520 with the feature.
+    /// N9.7: `rootvp` and `swapdev_vp` (a word each) are laid out after `ufs`: it did not move.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
         let at = if cfg!(feature = "nfsserver") {
@@ -2831,6 +2840,29 @@ mod tests {
             42_064
         };
         assert_eq!(core::mem::offset_of!(VfsTables<TestGlue>, ufs), at);
+    }
+
+    /// `rootvp` and `swapdev_vp` are `None` until a `mountroot` sets them, each its own, and
+    /// again in fresh tables.
+    #[test]
+    fn the_root_s_and_the_swap_s_devices_are_named_once_set() {
+        use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp, swapdev_vp};
+
+        let (_g, _p) = testfs::test_thread();
+        assert!(rootvp::<TestGlue>().is_none() && swapdev_vp::<TestGlue>().is_none());
+        let root = bdevvp::<TestGlue>(makedev(2, 21)).unwrap().unwrap();
+        let swap = bdevvp::<TestGlue>(makedev(2, 22)).unwrap().unwrap();
+        set_rootvp(Some(root));
+        assert!(swapdev_vp::<TestGlue>().is_none());
+        set_swapdev_vp(Some(swap));
+        assert!(rootvp::<TestGlue>().is_some_and(|vp| ptr::eq(vp, root)));
+        assert!(swapdev_vp::<TestGlue>().is_some_and(|vp| ptr::eq(vp, swap)));
+        set_swapdev_vp::<TestGlue>(None);
+        assert!(swapdev_vp::<TestGlue>().is_none() && rootvp::<TestGlue>().is_some());
+        vrele(swap);
+        vrele(root);
+        vfs_test_reset::<TestGlue>();
+        assert!(rootvp::<TestGlue>().is_none());
     }
 
     /// A mount of the test file system made by hand, last on the mount list, unbusied.
