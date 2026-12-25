@@ -11897,7 +11897,7 @@ kind = "renamed"
 lz = "sys/kern/kern_synch.rs::cond_signal_handler"
 native = []
 kind = "dropped"
-reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time::timeout's barrier function); no cond is left to signal"
+reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time::timeout's barrier function, kernel::net::ifq's barrier task); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module]]
 rust = "sys/bsd/kern/kern_sysctl.rs"
@@ -26617,7 +26617,7 @@ reason = "NET_ASSERT_UNLOCKED: the network lock's token cannot be held twice by 
 lz = "sys/sys/systm.rs::cond_signal"
 native = []
 kind = "dropped"
-reason = "cond(9): each barrier that waited on a cond marks its own link or timeout and wakes it (hal::sync::smr, kernel::time::timeout, kernel::sched)"
+reason = "cond(9): each barrier that waited on a cond marks its own link or timeout and wakes it (hal::sync::smr, kernel::time::timeout, kernel::sched, kernel::net::ifq); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::MAXTSLP"
@@ -27062,13 +27062,13 @@ reason = "a conversion with no caller left: the kernel's times are converted by 
 lz = "sys/sys/time.rs::frombcd"
 native = []
 kind = "dropped"
-reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of arm64 has one"
+reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of this kernel on arm64 reads one; the C's arm64 GENERIC has clocks at iic(4) that use them (ds1307, ds3231, isl1208, pcf8523 and others), which LZ never ported: a port of one brings the conversion back"
 
 [[module.fn]]
 lz = "sys/sys/time.rs::tobcd"
 native = []
 kind = "dropped"
-reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of arm64 has one"
+reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of this kernel on arm64 reads one; the C's arm64 GENERIC has clocks at iic(4) that use them (ds1307, ds3231, isl1208, pcf8523 and others), which LZ never ported: a port of one brings the conversion back"
 
 [[module]]
 rust = "sys/kernel/proc/cred.rs"
@@ -27154,19 +27154,19 @@ kind = "merged"
 lz = "sys/sys/proc.rs::Cond"
 native = []
 kind = "dropped"
-reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier, kernel::net::ifq's ifq_barrier); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::Cond::new"
 native = []
 kind = "dropped"
-reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier, kernel::net::ifq's ifq_barrier); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::Cond::default"
 native = []
 kind = "dropped"
-reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+reason = "cond(9)'s one word: each barrier that waited on one waits on its own link's or timeout's run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier, kernel::net::ifq's ifq_barrier); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::ZERO_TIMEVAL"
@@ -28259,13 +28259,13 @@ kind = "merged"
 lz = "sys/kern/kern_synch.rs::cond_init"
 native = []
 kind = "dropped"
-reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier, kernel::net::ifq's ifq_barrier); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module.fn]]
 lz = "sys/kern/kern_synch.rs::cond_wait"
 native = []
 kind = "dropped"
-reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier); no other caller is left"
+reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier, kernel::net::ifq's ifq_barrier); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module]]
 rust = "sys/kernel/sched/futex.rs"
@@ -36403,7 +36403,7 @@ kind = "moved"
 lz = "sys/kern/subr_autoconf.rs::device_mpath"
 native = []
 kind = "dropped"
-reason = "the mpath(4) root: NMPATH is 0 (mpath is not configured), so the C compiles no caller either"
+reason = "the mpath(4) root: not configured on arm64 (NMPATH is 0, the C answers NULL); amd64's GENERIC has `mpath0 at root`, which config_suspend_all suspends: N10"
 
 [[module]]
 rust = "sys/kernel/dev/clock_subr.rs"

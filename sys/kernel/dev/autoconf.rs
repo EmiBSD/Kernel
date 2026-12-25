@@ -77,8 +77,9 @@
 //! ## Deviations
 //! - `hotplug(4)` is in both GENERICs (`NHOTPLUG > 0`) but `dev/hotplug.c` is not ported:
 //!   `hotplug_device_attach`/`hotplug_device_detach` are reported when not `cold`, as in LZ.
-//! - `NMPATH` is 0 (`mpath(4)` is not configured, `scsi/mpath.c` is not ported):
-//!   `config_suspend_all` has no `mpath` tree, as the C compiles it with a count of 0.
+//! - `NMPATH` is 0: `mpath(4)` is not configured on arm64, whose `config_suspend_all` has no
+//!   `mpath` tree, as the C compiles it with a count of 0. amd64's GENERIC has `mpath0 at
+//!   root`, whose `device_mpath` and tree are N10's (`scsi/mpath.c` is not ported).
 //! - `autoconf_verbose` starts at 0 (`AUTOCONF_VERBOSE`, a kernel option not configured).
 //! - `config_attach` tells a preallocated softc from a row by the [`Match`] it is given
 //!   instead of by the parent's `CD_INDIRECT`, which is what produced that variant (LZ's).
@@ -1083,8 +1084,8 @@ pub fn config_suspend(dev: &DevRef, act: i32) -> Result<(), Errno> {
     }
 }
 
-/// `config_suspend_all`: `config_suspend` on the `mpath` (none: `NMPATH` is 0) and `mainbus`
-/// trees, in the order that suits `act`.
+/// `config_suspend_all`: `config_suspend` on the `mpath` tree (none: not configured on arm64;
+/// amd64's GENERIC has it, N10) and the `mainbus` tree, in the order that suits `act`.
 pub fn config_suspend_all(act: i32) -> Result<(), Errno> {
     let mut rv = Ok(());
     let Some(mainbus) = device_mainbus() else {
