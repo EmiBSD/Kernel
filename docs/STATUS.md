@@ -15,7 +15,7 @@ C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
 In: N9.0.1 to N9.0.9 (amd64's tree and ntfs in `sys/frozen/`, in no crate until N10; dead code gone; a C compiler
 holds every module of `sysdefs` to the headers; the release ships the pin's headers and `kabi`), N9.2 pool(9), N9.3 malloc(9), N9.5 the clock, N9.6 sysctl, N9.7 open files, N9.8 the
 glue of processes, N9.9 the system calls, N9.10 the boot entry, N9.11 printf, panic and ddb.
-Next: N9's slices (decision 74, ROADMAP): N9.1 and N9.PRE.8 (rows 1070, 1092, 1098, 1099) under way. Four agents at most (the user).
+Next: N9's slices (decision 74, ROADMAP): N9.1, N9.PRE.8 (rows 1070, 1092, 1098, 1099) and N9.0.10a under way. Four agents at most (the user).
 Owed from N8: `tcpbench` through pf, the rows about +7 % with no reason found (N12); the push, tag and pre-release: the user's.
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load; acpibtn(4); `nfs.timer.16q`; N12's `nullsys` items.
 <!-- lz:begin -->
