@@ -32,7 +32,8 @@
 //! - the module's headers are its `//! Upstream: sys/...h` lines, included in that order;
 //! - a public `const` is the C name of the same spelling;
 //! - a public field is the C member of the same name (`type_` is `type`: a Rust keyword with
-//!   `_` behind it); a field named `_pad`, `_pad0`, ... is a hole and has no C name;
+//!   `_` behind it); a field named `_pad`, `_pad0`, ... is a hole, where the C must have
+//!   no member (one of that name is bound by naming the field: `{ _pad }`);
 //! - an `enum`'s variant is the C enumerator of the same spelling, or of its snake case
 //!   (`AhsHdrops` is `ahs_hdrops`).
 //!
@@ -44,24 +45,25 @@
 //! | `struct ifreq = Ifreq` | size, alignment, and every member's offset and size |
 //! | `struct pf_rule.divert = PfRuleDivert` | the same, for the anonymous type of a member |
 //! | `union pf_addr = PfAddr`, `typedef sigset_t = Sigset` | the same; an integer `type` has its sign checked too |
-//! | `enum ahstat_counters = AhstatCounters` | the value of each enumerator |
-//! | `enum _ = Errno` | the same, of an unnamed `enum` or of macros |
-//! | `... { a = "u.b", c: bits, d: rust }` | after the type: `a` is the member `u.b`; `c` holds merged bit-fields and `d` is no member of the C's, so neither is checked |
+//! | `enum ahstat_counters = AhstatCounters` | the value of each enumerator, and the size; of a Rust `type`, the size and the sign |
+//! | `enum _ = Errno` | the enumerators alone, of an unnamed `enum` or of macros |
+//! | `... { a = "u.b", c: bits "x y", d: rust "reason" }` | after the type: `a` is the member `u.b`; `c` holds the bit-fields `x` and `y`; `d` is no member of the C's |
 //! | `const _FP_CLASS_BITS = FP_CLASS_BITS` | the C name of a constant that is spelled otherwise here |
 //! | `kernel A, B`, `kernel const ...`, `kernel struct ...` | the header has it under `_KERNEL` |
 //! | `kernel after "sys/param.h", ...` | `after`, for those (default: `after`'s) |
 //! | `rust A, B` | ours: the headers define no such name |
-//! | `unchecked A "reason"` | the C has it, but not as a value or a layout that can be compared |
+//! | `unchecked A "reason"`, `unchecked struct a = A "reason"` | the C has it, but not as a value or a layout that can be compared |
 //! | `differs A "reason"` | deliberately not the header's value: asserted to differ |
-//! | `differs align T "reason"` | deliberately not the C type's alignment, likewise |
+//! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
-//! every field to check.
+//! its fields. A constant of an `impl` or of an inline module is named `Errno::ELAST`; its C name
+//! is the last part. Every run of the tool prints the rows that leave something unchecked.
 //!
 //! ```text
 //! crate::c_abi! {
 //!     after "sys/types.h";
-//!     struct ip = Ip { ip_vhl: bits };
+//!     struct ip = Ip { ip_vhl: bits "ip_hl ip_v" };
 //!     rust CMSG_DATA_OFFSET;
 //! }
 //! ```
@@ -92,11 +94,15 @@ macro_rules! c_abi {
         $crate::c_abi! { @name $n $(:: $m)* }
         $crate::c_abi! { $($rest)* }
     };
+    (unchecked $tag:ident $c:ident $(. $member:ident)* = $t:ident $why:literal; $($rest:tt)*) => {
+        $crate::c_abi! { @name $t }
+        $crate::c_abi! { $($rest)* }
+    };
     (unchecked $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $n $(:: $m)* }
         $crate::c_abi! { $($rest)* }
     };
-    (differs align $t:ident $why:literal; $($rest:tt)*) => {
+    (differs $aspect:ident $t:ident $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $t }
         $crate::c_abi! { $($rest)* }
     };
@@ -113,15 +119,21 @@ macro_rules! c_abi {
     (union $($rest:tt)*) => { $crate::c_abi! { @type $($rest)* } };
     (typedef $($rest:tt)*) => { $crate::c_abi! { @type $($rest)* } };
     (@type $c:ident $(. $member:ident)* = $t:ident
-        $({ $($f:ident $(: $mark:ident)? $(= $path:literal)?),* $(,)? })?; $($rest:tt)*) => {
+        $({ $($f:ident $(: $mark:ident $why:literal)? $(= $path:literal)?),* $(,)? })?; $($rest:tt)*) => {
         const _: usize = ::core::mem::size_of::<$t>();
         $($(const _: usize = ::core::mem::offset_of!($t, $f);)*)?
         $crate::c_abi! { $($rest)* }
     };
-    (@name $n:ident $(:: $m:ident)*) => {
+    (@name $n:ident) => {
         #[allow(unused_imports, reason = "the import is the check that the name exists")]
         const _: () = {
-            use self::$n $(:: $m)* as _;
+            use self::$n as _;
+        };
+    };
+    // A constant of an inline module, or of an `impl`, which no `use` reaches.
+    (@name $n:ident :: $m:ident) => {
+        const _: () = {
+            let _ = &$n::$m;
         };
     };
 }

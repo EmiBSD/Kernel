@@ -1116,10 +1116,13 @@ const _: () = {
         align PfAddr: not 4;
         align PfsyncStateKey: not 4;
         align PfiocNatlook: not 4;
+        size PfSnTypes: not 4;
+        sign PfiKifRefs: not unsigned;
     }
     c_sign! {
         PfOsfp: unsigned;
         PfTcpopts: unsigned;
+        PfSnTypes: unsigned;
     }
     // struct pf_addr
     c_layout! { PfAddr: 16, _ {
@@ -1391,6 +1394,8 @@ const _: () = {
         addr: 28, 16;
         rmstates: 44, 4;
     } }
+    // enum pfi_kif_refs
+    c_layout! { PfiKifRefs: 4, _ {} }
     // struct pf_addr_wrap.v
     c_layout! { PfAddrWrapV: 32, 4 {
         bytes: 0, 32;
@@ -2026,6 +2031,7 @@ const _: () = {
     }
     // struct ip
     c_layout! { Ip: 20, 4 {
+        ip_vhl: 0, 1;
         ip_tos: 1, 1;
         ip_len: 2, 2;
         ip_id: 4, 2;
@@ -2046,6 +2052,7 @@ const _: () = {
         ipt_code: 0, 1;
         ipt_len: 1, 1;
         ipt_ptr: 2, 1;
+        ipt_oflwflg: 3, 1;
         ipt_timestamp: 4, 8;
     } }
     // struct ippseudo

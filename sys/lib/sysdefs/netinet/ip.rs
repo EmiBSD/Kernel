@@ -83,9 +83,9 @@ use crate::netinet::in_::InAddr;
 
 crate::c_abi! {
     after "sys/types.h", "netinet/in.h";
-    struct ip = Ip { ip_vhl: bits };
+    struct ip = Ip { ip_vhl: bits "ip_hl ip_v" };
     struct ipt_ta = IptTa;
-    struct ip_timestamp = IpTimestamp { ipt_oflwflg: bits };
+    struct ip_timestamp = IpTimestamp { ipt_oflwflg: bits "ipt_flg ipt_oflw" };
     kernel struct ippseudo = Ippseudo;
     kernel IPQ_MAXLEN;
 }

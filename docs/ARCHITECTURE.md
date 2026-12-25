@@ -446,13 +446,19 @@ header text is OpenBSD's own, kept, and each definition here is proved equal to 
   alignment, offset or sign stops every build for an AArch64 target, the unit tests' on an Apple
   silicon host included, with no C compiler needed;
 - `just check-headers` (in `check` and `ci`) asks clang again and fails when the file is not what
-  the headers say. A public item with no binding, or a row that names nothing, stops both.
+  the headers say. A public item with no binding, one the command does not read, or a row that
+  names nothing, stops both.
 
-A deliberate difference is a `differs` row with its reason, asserted to still differ; what cannot
-be compared (a table of strings) is an `unchecked` row. Every run prints both, and the modules
-with no block yet, which are not checked. Not proved: a function-like macro against its
-`const fn`, a field's C type beyond its size, and that a header has no name `sysdefs` lacks. The
-answers are arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
+What our side says it leaves out is asked of the C too. clang's own list of each type's members
+(`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
+bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
+headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
+asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
+the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
+what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
+function-like macro against its `const fn`, a field's C type beyond its size, the order of the
+bit-fields within their integer, and that `sysdefs` has every name of a header. The answers are
+arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
 compiler, instead of generating them from Rust, keeps their comments, their visibility macros and
 their text, which other programs are compiled with; the compiler's text output is read, instead
 of a program's, because the headers are for a machine this one is not.

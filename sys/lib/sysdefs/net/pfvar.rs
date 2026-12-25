@@ -71,6 +71,9 @@
 //!   the structures that embed it name the holes the C's alignment leaves, so every size and
 //!   offset is the C's. Two of them, [`PfsyncStateKey`] and [`PfiocNatlook`], are therefore
 //!   2-byte aligned where the C's are 4-byte aligned; the bytes a copy moves are the same.
+//! - [`PfSnTypes`] is a `usize` (it indexes) and [`PfiKifRefs`] an `i32`, where a C compiler
+//!   gives `enum pf_sn_types` and `enum pfi_kif_refs` four unsigned bytes. The kernel passes them
+//!   as arguments; no structure holds either, so neither width reaches userland.
 //! - The `struct pf_osfp_entry` inside a `struct pf_osfp_ioctl` is [`PfOsfpIoctlEntry`], its
 //!   list link a plain word (user space neither reads nor writes it); the anonymous `rate`
 //!   member of the limiter ioctls is [`PfiocRate`].
@@ -188,6 +191,8 @@ crate::c_abi! {
     struct pfioc_queue = PfiocQueue;
     struct pfioc_qstats = PfiocQstats;
     struct pfioc_table = PfiocTable;
+    differs size PfSnTypes "an index of the kernel's tables; no structure holds one";
+    differs sign PfiKifRefs "the kernel's argument only; no structure holds one";
     differs align PfAddr "byte aligned, for the packed pfsync_state and for a header in an mbuf";
     differs align PfsyncStateKey "holds a PfAddr; the copies move the same bytes";
     differs align PfiocNatlook "holds PfAddrs; the copies move the same bytes";

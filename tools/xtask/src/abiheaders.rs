@@ -47,9 +47,12 @@
 //! `sys/`. The reference tree must be at its pin with no local change under those two
 //! directories, since the release's headers are copied from that working tree.
 //!
-//! What is not proved: a function-like macro against its `const fn` (their unit tests are), a
-//! field's C type beyond its offset and size, and that no member of the C's hides in a field
-//! named `_pad` (a hole). A `differs` or `unchecked` row is printed with its reason in every run.
+//! No side is taken at its word. A hole of ours, or a field called ours, that lies where the C
+//! has a member is an error (clang's list of each type's members says so, [`cover`]); so is a
+//! `rust` name the headers define, and a public item the scanner does not read. Every run prints
+//! each row that leaves something out, with its reason. What is not proved: a function-like macro
+//! against its `const fn` (their unit tests are), a field's C type beyond its offset and size,
+//! and the order of the bit-fields within the integer that holds them here.
 //!
 //! arm64 only (decision 44): amd64's run is N10's, over the same rows.
 
@@ -87,7 +90,7 @@ enum Class {
     Kernel,
     /// Ours: no such C name.
     Rust,
-    /// The C has it, in a form that cannot be compared; the reason.
+    /// The C has it, asked, in a form that cannot be compared; the reason.
     Unchecked(String),
     /// Deliberately not the header's value; the reason.
     Differs(String),
@@ -124,6 +127,19 @@ enum Tag {
     Enum,
 }
 
+/// What a field of ours (or a variant) is in the C.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bound {
+    /// The member (`u.b` for one inside another) or the enumerator of this name.
+    To(String),
+    /// These bit-fields, in one integer.
+    Bits(String),
+    /// A named hole: no member, which the C's own list of members confirms.
+    Hole,
+    /// No member of the C's; the reason.
+    Ours(String),
+}
+
 /// A type bound to a C one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Type {
@@ -134,10 +150,13 @@ struct Type {
     kernel: bool,
     /// A Rust `type`, whose sign is checked when the C's is an integer.
     alias: bool,
-    /// Fields (or variants) and their C names; `None`: not bound.
-    fields: Vec<(String, Option<String>)>,
-    /// The reason of a `differs align` row.
-    align_differs: Option<String>,
+    /// Made by a macro of the module: its fields are the row's.
+    made: bool,
+    fields: Vec<(String, Bound)>,
+    /// The reasons of its `differs size`, `differs align` and `differs sign` rows.
+    differs: BTreeMap<String, String>,
+    /// The reason of an `unchecked` row: nothing but the C type's existence is asked.
+    unchecked: Option<String>,
 }
 
 /// A module of `sysdefs` with a `c_abi!` block.
@@ -150,8 +169,10 @@ struct Module {
     kernel_after: Vec<String>,
     consts: Vec<Const>,
     types: Vec<Type>,
-    /// Types with no C layout: `rust` and `unchecked` rows.
-    loose_types: Vec<(String, Class)>,
+    /// The types of `rust` rows.
+    our_types: Vec<String>,
+    /// Public constants a macro makes, out of the scanner's sight.
+    hidden: Vec<String>,
 }
 
 /// A module without one: its path and how many public items it defines.
@@ -182,8 +203,11 @@ struct Source {
     /// Name (`aux_id::AUX_null` in an inline module) and type.
     consts: Vec<(String, String)>,
     types: Vec<Item>,
-    /// How many types the module's own macros make, unseen by the scanner.
+    /// How many types the module's own macros make, and which constants.
     made: usize,
+    hidden: Vec<String>,
+    /// An `Upstream:` line, of a header or not.
+    upstream: bool,
     /// The text inside `c_abi! { .. }`.
     rows: Option<String>,
 }
@@ -211,18 +235,31 @@ fn const_decl(line: &str) -> Option<(&str, &str)> {
     Some((name, ty.split(" =").next().unwrap_or(ty).trim()))
 }
 
-/// The header an `//! Upstream: <path> @ <commit>` line names, as C includes it. A `.c` file
-/// and the headers outside `sys/` are none.
-fn upstream_header(line: &str) -> Option<String> {
-    let path = line.strip_prefix("//! Upstream: ")?.split(" @").next()?;
-    let path = path.trim().strip_prefix("sys/")?;
-    if !path.ends_with(".h") {
-        return None;
-    }
-    Some(match path.strip_prefix("arch/arm64/include/") {
-        Some(machine) => format!("machine/{machine}"),
-        None => path.to_string(),
-    })
+/// The headers an `//! Upstream: <path> @ <commit>[, <path> @ <commit>]` line names, as C
+/// includes them. A `.c` file and a header outside `sys/` are none.
+fn upstream_headers(line: &str) -> Vec<String> {
+    let files = line.strip_prefix("//! Upstream: ").unwrap_or("").split(',');
+    files
+        .filter_map(|f| f.split(" @").next()?.trim().strip_prefix("sys/"))
+        .filter(|p| p.ends_with(".h"))
+        .map(|p| match p.strip_prefix("arch/arm64/include/") {
+            Some(machine) => format!("machine/{machine}"),
+            None => p.to_string(),
+        })
+        .collect()
+}
+
+/// Whether a line declares a public constant or type, at any depth.
+fn declares(line: &str) -> bool {
+    let l = line.trim_start();
+    let types = [
+        "pub static ",
+        "pub struct ",
+        "pub enum ",
+        "pub union ",
+        "pub type ",
+    ];
+    const_decl(l).is_some() || types.iter().any(|p| l.starts_with(p))
 }
 
 /// The public items of one file of rustfmt's text, its headers and its `c_abi!` rows.
@@ -231,6 +268,12 @@ fn read_source(text: &str) -> Result<Source> {
     let mut attrs = String::new();
     let mut in_code = false;
     let mut macros: BTreeMap<String, usize> = BTreeMap::new();
+    // Every declaration has to be read below, or the file is refused: none is skipped unseen.
+    let zone = text.lines().skip_while(|l| *l != "/* <CODE> */");
+    let zone = zone.take_while(|l| *l != "/* </CODE> */");
+    let declared = zone.filter(|l| declares(l)).count();
+    // Those that are read and are no item of the module: in a macro's text, in a private `mod`.
+    let mut aside = 0;
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
         match line {
@@ -241,7 +284,8 @@ fn read_source(text: &str) -> Result<Source> {
         if !in_code {
             continue;
         }
-        src.headers.extend(upstream_header(line));
+        src.upstream |= line.starts_with("//! Upstream: ");
+        src.headers.extend(upstream_headers(line));
         if line.starts_with("//") {
             continue;
         }
@@ -299,32 +343,36 @@ fn read_source(text: &str) -> Result<Source> {
                 attrs,
                 fields: Vec::new(),
             });
-        } else if let Some((name, rest)) = decl(line, "pub mod ") {
-            if rest.trim() == "{" {
-                for l in body() {
-                    let l = l.strip_prefix("    ").unwrap_or(&l);
-                    if let Some((c, ty)) = const_decl(l) {
-                        src.consts.push((format!("{name}::{c}"), ty.to_string()));
-                    } else if ["pub struct ", "pub enum ", "pub type "]
-                        .iter()
-                        .any(|p| l.starts_with(p))
-                    {
-                        return Err(format!("`{name}`: a type in an inline module: {l}").into());
-                    }
+        } else if let Some((name, "{" | " {")) =
+            decl(line, "pub mod ").or_else(|| decl(line, "impl "))
+        {
+            // `aux_id::AUX_null`, `Errno::ELAST`.
+            for l in body() {
+                if let Some((c, ty)) = l.strip_prefix("    ").and_then(const_decl) {
+                    src.consts.push((format!("{name}::{c}"), ty.to_string()));
                 }
             }
+        } else if line.starts_with("mod ") && line.ends_with('{') {
+            aside += body().iter().filter(|l| declares(l)).count();
         } else if let Some((name, _)) = decl(line, "macro_rules! ") {
-            // An expansion's own items are two levels in; an `impl`'s are deeper.
-            let made = body()
+            let body = body();
+            let (consts, types): (Vec<&String>, Vec<&String>) = body
                 .iter()
-                .filter_map(|l| l.strip_prefix("        pub "))
-                .filter(|l| {
-                    ["struct ", "enum ", "type "]
-                        .iter()
-                        .any(|p| l.starts_with(p))
-                })
-                .count();
-            macros.insert(name.to_string(), made);
+                .filter(|l| declares(l))
+                .partition(|l| const_decl(l.trim_start()).is_some());
+            let made = consts.len() + types.len();
+            if made > 0 && attrs.contains("macro_export") {
+                return Err(format!(
+                    "{name}! is exported and makes public items, unseen where another module \
+                     uses it"
+                )
+                .into());
+            }
+            aside += made;
+            for c in consts {
+                src.hidden.push(format!("`{}` of {name}!", c.trim()));
+            }
+            macros.insert(name.to_string(), types.len());
         } else if line.starts_with("crate::c_abi! {") {
             // `{}`: every item by its default, and no type.
             let rows = if line.ends_with("{}") {
@@ -340,6 +388,14 @@ fn read_source(text: &str) -> Result<Source> {
         {
             src.made += made;
         }
+    }
+    let read = src.consts.len() + src.types.len() + aside;
+    if read != declared {
+        return Err(format!(
+            "{declared} public constants and types are declared and {read} were read: one is \
+             written where this scanner does not look"
+        )
+        .into());
     }
     Ok(src)
 }
@@ -414,17 +470,20 @@ fn tokens(rows: &str) -> Result<Vec<Tok>> {
     Ok(out)
 }
 
-/// The C name of a field of ours, when it has one by default.
-fn default_field(name: &str) -> Option<String> {
-    if let Some(n) = name.strip_prefix("_pad")
-        && n.chars().all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-    Some(match name.strip_suffix('_') {
+/// The C name of a field named as in C: a keyword of Rust's has `_` behind it here.
+fn c_field(name: &str) -> String {
+    match name.strip_suffix('_') {
         Some(k) if KEYWORDS.contains(&k) => k.to_string(),
         _ => name.to_string(),
-    })
+    }
+}
+
+/// What a field with no row is: `_pad`, `_pad0`, ... a hole, any other the C's member.
+fn default_field(name: &str) -> Bound {
+    match name.strip_prefix("_pad") {
+        Some(n) if n.chars().all(|c| c.is_ascii_digit()) => Bound::Hole,
+        _ => Bound::To(c_field(name)),
+    }
 }
 
 /// The C enumerator of a variant of ours, by default.
@@ -442,17 +501,6 @@ fn default_enumerator(name: &str) -> String {
     out
 }
 
-/// What a row says of one field.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum FieldRow {
-    /// `f`
-    Named,
-    /// `f = "u.b"`
-    Path(String),
-    /// `f: bits`, `f: rust`
-    NotBound,
-}
-
 /// The rows of a `c_abi!` block.
 #[derive(Debug, Default)]
 struct Rows {
@@ -462,7 +510,8 @@ struct Rows {
     renamed: BTreeMap<String, String>,
     /// The names of `kernel`, `rust`, `unchecked` and `differs` rows.
     names: Vec<(String, Class)>,
-    align_differs: Vec<(String, String)>,
+    /// `differs size T "why"`: the type, the aspect, the reason.
+    type_differs: Vec<(String, String, String)>,
     types: Vec<TypeRow>,
 }
 
@@ -473,12 +522,20 @@ struct TypeRow {
     c: String,
     rust: String,
     kernel: bool,
-    fields: Vec<(String, FieldRow)>,
+    /// `None`: named as in C, whatever the default would be.
+    fields: Vec<(String, Option<Bound>)>,
+    unchecked: Option<String>,
 }
 
 /// The rows of a block's text.
 fn read_rows(text: &str) -> Result<Rows> {
     let toks = tokens(text)?;
+    if toks
+        .iter()
+        .any(|t| matches!(t, Tok::Text(s) if s.trim().is_empty()))
+    {
+        return Err("c_abi!: an empty reason or name".into());
+    }
     let mut rows = Rows::default();
     for row in toks.split(|t| *t == Tok::Mark(';')) {
         if row.is_empty() {
@@ -522,6 +579,12 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
         "kernel" => (true, &row[1..]),
         _ => (false, row),
     };
+    let (unchecked, row) = match row {
+        [Tok::Name(u), type_row @ .., Tok::Text(why)] if u == "unchecked" && type_row.len() > 1 => {
+            (Some(why.clone()), type_row)
+        }
+        _ => (None, row),
+    };
     let tag = match word(row.first())?.as_str() {
         "struct" => Some(Tag::Struct),
         "union" => Some(Tag::Union),
@@ -538,12 +601,16 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             [Tok::Mark('{'), list @ .., Tok::Mark('}')] => comma_list(list)
                 .iter()
                 .map(|one| match one {
-                    [Tok::Name(f)] => Some((f.clone(), FieldRow::Named)),
-                    [Tok::Name(f), Tok::Mark('='), Tok::Text(p)] => {
-                        Some((f.clone(), FieldRow::Path(p.clone())))
+                    [Tok::Name(f)] => Some((f.clone(), None)),
+                    [Tok::Name(f), Tok::Mark('='), Tok::Text(c)] => {
+                        Some((f.clone(), Some(Bound::To(c.clone()))))
                     }
-                    [Tok::Name(f), Tok::Mark(':'), Tok::Name(m)] if m == "bits" || m == "rust" => {
-                        Some((f.clone(), FieldRow::NotBound))
+                    [Tok::Name(f), Tok::Mark(':'), Tok::Name(m), Tok::Text(s)] => {
+                        match m.as_str() {
+                            "bits" => Some((f.clone(), Some(Bound::Bits(s.clone())))),
+                            "rust" => Some((f.clone(), Some(Bound::Ours(s.clone())))),
+                            _ => None,
+                        }
                     }
                     _ => None,
                 })
@@ -556,6 +623,7 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             rust: rust.clone(),
             kernel,
             fields,
+            unchecked,
         });
         return Some(());
     }
@@ -585,8 +653,11 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
                 rows.names.push((n.clone(), class.clone()));
             }
         }
-        ("differs", [_, Tok::Name(a), Tok::Name(t), Tok::Text(why)]) if a == "align" => {
-            rows.align_differs.push((t.clone(), why.clone()));
+        ("differs", [_, Tok::Name(a), Tok::Name(t), Tok::Text(why)])
+            if ["size", "align", "sign"].contains(&a.as_str()) =>
+        {
+            let row = (t.clone(), a.clone(), why.clone());
+            rows.type_differs.push(row);
         }
         ("differs", [_, Tok::Name(n), Tok::Text(why)]) => {
             rows.names.push((n.clone(), Class::Differs(why.clone())));
@@ -618,12 +689,16 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             errors.push(format!("`{n}` has two rows"));
         }
     }
-    let mut aligns: BTreeMap<String, String> = rows.align_differs.into_iter().collect();
+    let mut differs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (t, aspect, why) in rows.type_differs {
+        differs.entry(t).or_default().insert(aspect, why);
+    }
     let mut m = Module {
         path: path.to_string(),
         headers: src.headers.clone(),
         after: rows.after,
         kernel_after: rows.kernel_after,
+        hidden: src.hidden.clone(),
         ..Module::default()
     };
     if m.headers.is_empty() {
@@ -669,11 +744,13 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
     for item in &src.types {
         let name = &item.name;
         if let Some(class) = names.remove(name) {
-            match class {
-                Class::Rust | Class::Unchecked(_) => m.loose_types.push((name.clone(), class)),
-                _ => errors.push(format!(
-                    "`{name}` is a type: `kernel struct x = {name};`, or `differs align`"
-                )),
+            if class == Class::Rust {
+                m.our_types.push(name.clone());
+            } else {
+                errors.push(format!(
+                    "`{name}` is a type: its row says which C type it is (`unchecked struct x = \
+                     {name} \"why\";`)"
+                ));
             }
             continue;
         }
@@ -685,6 +762,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             continue;
         };
         if item.kind == ItemKind::Struct
+            && row.unchecked.is_none()
             && !["repr(C", "repr(transparent)"]
                 .iter()
                 .any(|r| item.attrs.contains(r))
@@ -696,7 +774,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
                 "`{name}`: an `enum` row binds a Rust `enum` or `type`"
             ));
         }
-        let mut given: BTreeMap<String, FieldRow> = BTreeMap::new();
+        let mut given: BTreeMap<String, Option<Bound>> = BTreeMap::new();
         for (f, r) in row.fields {
             if given.insert(f.clone(), r).is_some() {
                 errors.push(format!("`{name}.{f}` is named twice"));
@@ -704,23 +782,24 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         }
         let mut fields = Vec::new();
         for (f, public) in &item.fields {
-            let c = match given.remove(f) {
-                Some(FieldRow::Path(p)) => Some(p),
-                Some(FieldRow::NotBound) => None,
-                Some(FieldRow::Named) | None if item.kind == ItemKind::Enum => {
-                    Some(default_enumerator(f))
+            let bound = match given.remove(f) {
+                Some(Some(b)) => b,
+                Some(None) | None if item.kind == ItemKind::Enum => {
+                    Bound::To(default_enumerator(f))
                 }
                 // A tuple structure is its one field: the size and the alignment say it.
-                Some(FieldRow::Named) | None if f == "0" => None,
-                Some(FieldRow::Named) => Some(f.clone()),
+                Some(None) | None if f == "0" => Bound::Hole,
+                Some(None) => Bound::To(c_field(f)),
                 None => default_field(f),
             };
-            if c.is_some() && !public {
+            if matches!(bound, Bound::To(_) | Bound::Bits(_)) && !public && row.unchecked.is_none()
+            {
                 errors.push(format!(
-                    "`{name}.{f}` is private, out of the check's reach: `{f}: rust`"
+                    "`{name}.{f}` is private, out of the check's reach: make it `pub`, or \
+                     `{f}: rust \"why\"` when the C has no such member"
                 ));
             }
-            fields.push((f.clone(), c));
+            fields.push((f.clone(), bound));
         }
         for f in given.keys() {
             errors.push(format!("`{name}` has no field `{f}`"));
@@ -731,8 +810,10 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             c: row.c,
             kernel: row.kernel,
             alias: item.kind == ItemKind::Alias,
+            made: false,
             fields,
-            align_differs: aligns.remove(name),
+            differs: differs.remove(name).unwrap_or_default(),
+            unchecked: row.unchecked,
         });
     }
     // The rows left name types the scanner did not see: the module's macros make them, and the
@@ -751,25 +832,29 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             fields: row
                 .fields
                 .into_iter()
-                .map(|(f, r)| {
-                    let c = match r {
-                        FieldRow::Path(p) => Some(p),
-                        FieldRow::NotBound => None,
-                        FieldRow::Named if row.tag == Tag::Enum => Some(default_enumerator(&f)),
-                        FieldRow::Named => default_field(&f),
-                    };
-                    (f, c)
+                .map(|(f, b)| {
+                    let b = b.unwrap_or_else(|| match row.tag {
+                        Tag::Enum => Bound::To(default_enumerator(&f)),
+                        _ => Bound::To(c_field(&f)),
+                    });
+                    (f, b)
                 })
                 .collect(),
             tag: row.tag,
             c: row.c,
             kernel: row.kernel,
             alias: false,
-            align_differs: aligns.remove(&name),
+            made: true,
+            differs: differs.remove(&name).unwrap_or_default(),
+            unchecked: row.unchecked,
             rust: name,
         });
     }
-    for n in names.keys().chain(aligns.keys()).chain(rows.renamed.keys()) {
+    for n in names
+        .keys()
+        .chain(differs.keys())
+        .chain(rows.renamed.keys())
+    {
         errors.push(format!(
             "a row names `{n}`, which the module does not define"
         ));
@@ -790,7 +875,7 @@ fn scan(dir: &Path) -> Result<(Vec<Module>, Vec<Unbound>)> {
     for file in files {
         let path = file.strip_prefix(dir)?.to_string_lossy().into_owned();
         let src = read_source(&fs::read_to_string(&file)?).map_err(|e| format!("{path}: {e}"))?;
-        let items = src.consts.len() + src.types.len() + src.made;
+        let items = src.consts.len() + src.types.len() + src.made + src.hidden.len();
         match &src.rows {
             Some(text) => {
                 let rows = read_rows(text).map_err(|e| format!("{path}: {e}"))?;
@@ -799,7 +884,8 @@ fn scan(dir: &Path) -> Result<(Vec<Module>, Vec<Unbound>)> {
                     Err(es) => errors.extend(es.into_iter().map(|e| format!("{path}: {e}"))),
                 }
             }
-            None if items > 0 => unbound.push((path, items)),
+            // A port of the C's in which nothing is recognised is named too.
+            None if items > 0 || src.upstream => unbound.push((path, items)),
             None => {}
         }
     }
@@ -834,6 +920,13 @@ fn c_type(t: &Type) -> String {
     }
 }
 
+/// Asks that the headers have no `name`: a `rust` name they define is not ours, a `kernel` one
+/// userland sees is not the kernel's alone. A macro answers through `emi_d_`; an enumerator, a
+/// function, an object or a type is a redefinition, which clang refuses by its name.
+fn absent(id: &str, name: &str) -> String {
+    format!("#ifdef {name}\nconst __int128 emi_d_{id} = 1;\n#else\nenum {{ {name} }};\n#endif\n")
+}
+
 /// The C file that asks the headers of `m` for what is bound: a `const` object per question.
 /// `kernel` picks the questions, those of the `kernel` rows or all the others.
 fn probe(m: &Module, kernel: bool) -> String {
@@ -854,15 +947,24 @@ fn probe(m: &Module, kernel: bool) -> String {
             Class::Rust | Class::Unchecked(_) => false,
         };
         if asked && k.form == Form::Value {
-            let _ = writeln!(c, "const __int128 emi_c_{id} = (__int128)({name});");
+            // `| 0` is an error for what is no integer (a cast would cut `1.5` to 1).
+            let _ = writeln!(c, "const __int128 emi_c_{id} = (__int128)(({name}) | 0);");
         } else if asked {
             let _ = writeln!(c, "const unsigned char emi_t_{id}[] = {name};");
         }
-        // A `rust` name the headers define is not ours, a `kernel` one that userland sees is
-        // not the kernel's alone. The preprocessor answers, so for macros only.
-        if k.class == Class::Rust || (k.class == Class::Kernel && !kernel) {
-            let _ = writeln!(c, "#ifdef {name}\nconst __int128 emi_d_{id} = 1;\n#endif");
+        // The C has it, as a macro or as anything `sizeof` takes.
+        if matches!(k.class, Class::Unchecked(_)) && !kernel {
+            let _ = writeln!(
+                c,
+                "#ifndef {name}\nconst __int128 emi_e_{id} = sizeof({name});\n#endif"
+            );
         }
+        if k.class == Class::Rust || (k.class == Class::Kernel && !kernel) {
+            c.push_str(&absent(&id, name));
+        }
+    }
+    for t in &m.our_types {
+        c.push_str(&absent(t, t));
     }
     for t in m.types.iter().filter(|t| t.kernel == kernel) {
         let r = &t.rust;
@@ -871,16 +973,10 @@ fn probe(m: &Module, kernel: bool) -> String {
             let _ = writeln!(c, "typedef {} emi_{r};", c_type(t));
             let _ = writeln!(c, "const __int128 emi_s_{r} = sizeof(emi_{r});");
         }
-        if t.tag == Tag::Enum {
-            for (f, e) in &t.fields {
-                if let Some(e) = e {
-                    let _ = writeln!(c, "const __int128 emi_c_{r}__{f} = {e};");
-                }
-            }
+        if t.unchecked.is_some() {
             continue;
         }
-        let _ = writeln!(c, "const __int128 emi_a_{r} = _Alignof(emi_{r});");
-        if t.alias {
+        if t.alias && t.c != "_" {
             // 1 for a signed integer type, 2 for an unsigned one, 0 for any other.
             let _ = writeln!(
                 c,
@@ -890,8 +986,20 @@ fn probe(m: &Module, kernel: bool) -> String {
                  unsigned int *: 2, unsigned long *: 2, unsigned long long *: 2, default: 0);"
             );
         }
+        if t.tag == Tag::Enum {
+            for (f, e) in &t.fields {
+                if let Bound::To(e) = e {
+                    let _ = writeln!(c, "const __int128 emi_c_{r}__{f} = ({e}) | 0;");
+                }
+            }
+            continue;
+        }
+        let _ = writeln!(c, "const __int128 emi_a_{r} = _Alignof(emi_{r});");
+        // One name for the dump of any type's members, unnamed ones included (`read_members`).
+        let _ = writeln!(c, "struct emi_w_{r} {{ emi_{r} w; }};");
+        let _ = writeln!(c, "const __int128 emi_x_{r} = sizeof(struct emi_w_{r});");
         for (f, member) in &t.fields {
-            if let Some(member) = member {
+            if let Bound::To(member) = member {
                 let _ = writeln!(
                     c,
                     "const __int128 emi_o_{r}__{f} = __builtin_offsetof(emi_{r}, {member}), \
@@ -958,6 +1066,142 @@ fn ir_bytes(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A member of a C type, one inside another member included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Member {
+    name: String,
+    ty: String,
+    /// How deep it is; a member followed by a deeper one is made of those.
+    depth: usize,
+    /// The bits it starts and ends at; the end only of a bit-field.
+    start: i128,
+    bit_end: Option<i128>,
+}
+
+/// The members of each bound type, by our name of it, out of clang's `-fdump-record-layouts`:
+/// the lines below the one member `w` of its `struct emi_w_T`, `8 |     long l` or, for a
+/// bit-field (byte, first and last bit), `0:4-7 |     u_char vh`.
+fn read_members(dump: &str) -> Result<BTreeMap<String, Vec<Member>>> {
+    let mut out: BTreeMap<String, Vec<Member>> = BTreeMap::new();
+    let mut ours: Option<String> = None;
+    for line in dump.lines() {
+        let Some((at, what)) = line.split_once(" | ") else {
+            ours = None;
+            continue;
+        };
+        if let Some(t) = what.strip_prefix("struct emi_w_") {
+            ours = Some(t.to_string());
+            out.insert(t.to_string(), Vec::new());
+        }
+        let member = what.trim_start();
+        let depth = what.len() - member.len();
+        let Some(t) = ours.as_ref().filter(|_| depth >= 4) else {
+            continue;
+        };
+        let unread = || format!("clang's layout not understood: {line}");
+        let number = |s: &str| s.parse::<i128>().map_err(|_| unread());
+        let (start, bit_end) = match at.trim().split_once(':') {
+            None => (number(at.trim())? * 8, None),
+            Some((byte, bits)) => {
+                let (first, last) = bits.split_once('-').ok_or_else(unread)?;
+                let byte = number(byte)? * 8;
+                (byte + number(first)?, Some(byte + number(last)? + 1))
+            }
+        };
+        let (ty, name) = member.rsplit_once(' ').ok_or_else(unread)?;
+        let member = Member {
+            name: name.to_string(),
+            ty: ty.to_string(),
+            depth,
+            start,
+            bit_end,
+        };
+        out.entry(t.clone()).or_default().push(member);
+    }
+    Ok(out)
+}
+
+/// The members of `all` that are made of no others, each with its number.
+fn leaves(all: &[Member]) -> impl Iterator<Item = (usize, &Member)> {
+    let deeper = |i: usize| all.get(i + 1).is_some_and(|n| n.depth > all[i].depth);
+    all.iter().enumerate().filter(move |(i, _)| !deeper(*i))
+}
+
+/// Asks the size of each of those members, which the layouts do not give. A flexible array has
+/// none: no byte of the type is its own.
+fn member_sizes(members: &BTreeMap<String, Vec<Member>>) -> String {
+    let mut c = String::new();
+    for (t, all) in members {
+        for (i, m) in leaves(all) {
+            if m.bit_end.is_none() && !m.ty.ends_with("[]") {
+                let _ = writeln!(c, "const __int128 emi_m_{t}__{i} = sizeof({});", m.ty);
+            }
+        }
+    }
+    c
+}
+
+/// Places the `bits` fields of `t` among the C's `members`, as `emi_o_` and `emi_z_` in
+/// `values` like the others', then finds each member with a byte that no field of ours covers: a
+/// hole or a `rust` field is not taken at its word.
+fn cover(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) -> Vec<String> {
+    let r = &t.rust;
+    let mut errors = Vec::new();
+    let mut named = BTreeSet::new();
+    for (f, b) in &t.fields {
+        let Bound::Bits(list) = b else { continue };
+        let mut span: Option<(i128, i128)> = None;
+        for bit in list.split_whitespace() {
+            let found = members.iter().find(|m| m.name == bit);
+            let Some((start, end)) = found.and_then(|m| Some((m.start, m.bit_end?))) else {
+                errors.push(format!("`{r}.{f}`: the C type has no bit-field `{bit}`"));
+                continue;
+            };
+            named.insert(bit);
+            let (a, z) = span.unwrap_or((start, end));
+            span = Some((a.min(start), z.max(end)));
+        }
+        if let Some((a, z)) = span {
+            let bytes = (z + 7) / 8 - a / 8;
+            values.insert(format!("emi_o_{r}__{f}"), Value::Int(a / 8));
+            values.insert(format!("emi_z_{r}__{f}"), Value::Int(bytes));
+        }
+    }
+    let int = |key: String| match values.get(&key) {
+        Some(Value::Int(n)) => *n * 8,
+        _ => 0,
+    };
+    let checked: Vec<(i128, i128)> = t
+        .fields
+        .iter()
+        .filter(|(_, b)| matches!(b, Bound::To(_)))
+        .map(|(f, _)| {
+            let start = int(format!("emi_o_{r}__{f}"));
+            (start, start + int(format!("emi_z_{r}__{f}")))
+        })
+        .collect();
+    // A tuple structure is its one field.
+    if t.fields.iter().any(|(f, _)| f == "0") {
+        return errors;
+    }
+    for (i, m) in leaves(members) {
+        let end = m
+            .bit_end
+            .unwrap_or_else(|| m.start + int(format!("emi_m_{r}__{i}")));
+        let inside = |bit: i128| checked.iter().any(|(a, z)| (*a..*z).contains(&bit));
+        let missed = (m.start / 8..(end + 7) / 8).find(|byte| !inside(byte * 8));
+        if let Some(byte) = missed
+            && !named.contains(m.name.as_str())
+        {
+            errors.push(format!(
+                "`{r}`: no field covers byte {byte}, of the C member `{}`",
+                m.name
+            ));
+        }
+    }
+    errors
+}
+
 /// The compiler and where it finds the headers.
 struct Clang {
     program: PathBuf,
@@ -967,12 +1211,17 @@ struct Clang {
     sys: PathBuf,
 }
 
+/// clang's arguments for its LLVM text and for the records' layouts.
+const IR: &[&str] = &["-S", "-emit-llvm", "-O0", "-o", "-"];
+const LAYOUTS: &[&str] = &["-fsyntax-only", "-Xclang", "-fdump-record-layouts"];
+
 impl Clang {
-    /// The LLVM text of the C file `c`.
-    fn emit(&self, c: &str, kernel: bool) -> Result<String> {
+    /// What clang writes for the C file `c`: `what` is `IR` or `LAYOUTS`.
+    fn emit(&self, c: &str, kernel: bool, what: &[&str]) -> Result<String> {
         let mut cmd = Command::new(&self.program);
         cmd.arg(format!("--target={TARGET}"))
-            .args(["-x", "c", "-", "-S", "-emit-llvm", "-O0", "-o", "-"])
+            .args(["-x", "c", "-"])
+            .args(what)
             .args([
                 "-w",
                 "-ffreestanding",
@@ -1011,32 +1260,48 @@ impl Clang {
     /// Everything asked of the headers of `m`.
     fn ask(&self, m: &Module) -> Result<BTreeMap<String, Value>> {
         let mut values = BTreeMap::new();
-        let has_kernel =
-            m.types.iter().any(|t| t.kernel) || m.consts.iter().any(|k| k.class == Class::Kernel);
+        let mut members = BTreeMap::new();
+        let ours = |k: &Const| matches!(k.class, Class::Kernel | Class::Rust);
+        let has_kernel = m.types.iter().any(|t| t.kernel)
+            || m.consts.iter().any(ours)
+            || !m.our_types.is_empty();
         for kernel in [false, true] {
             if kernel && !has_kernel {
                 continue;
             }
-            let ir = self.emit(&probe(m, kernel), kernel).map_err(|e| {
-                format!(
-                    "{}{}: the headers do not answer:\n{e}",
-                    m.path,
-                    if kernel { " (-D_KERNEL)" } else { "" }
-                )
-            })?;
-            values.extend(read_ir(&ir)?);
+            let c = probe(m, kernel);
+            let ask = |c: &str, what| {
+                self.emit(c, kernel, what).map_err(|e| {
+                    format!(
+                        "{}{}: the headers do not answer:\n{e}",
+                        m.path,
+                        if kernel { " (-D_KERNEL)" } else { "" }
+                    )
+                })
+            };
+            let found = read_members(&ask(&c, LAYOUTS)?)?;
+            values.extend(read_ir(&ask(&(c + &member_sizes(&found)), IR)?)?);
+            members.extend(found);
         }
-        let public: Vec<&str> = m
-            .consts
-            .iter()
-            .filter(|k| values.contains_key(&format!("emi_d_{}", flat(&k.name))))
-            .map(|k| k.name.as_str())
+        let mut errors = Vec::new();
+        for t in &m.types {
+            if let Some(c) = members.get(&t.rust) {
+                errors.extend(cover(t, c, &mut values));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(format!("{}: {}", m.path, errors.join(&format!("\n{}: ", m.path))).into());
+        }
+        let consts = m.consts.iter().map(|k| k.name.as_str());
+        let public: Vec<&str> = consts
+            .chain(m.our_types.iter().map(String::as_str))
+            .filter(|n| values.contains_key(&format!("emi_d_{}", flat(n))))
             .collect();
         if public.is_empty() {
             Ok(values)
         } else {
             Err(format!(
-                "{}: a `rust` or `kernel` row names what the header defines for userland: {}",
+                "{}: a `rust` or `kernel` row names what the header defines: {}",
                 m.path,
                 public.join(", ")
             )
@@ -1089,42 +1354,59 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
             }
         }
     }
-    for t in &m.types {
+    for t in m.types.iter().filter(|t| t.unchecked.is_none()) {
         let r = &t.rust;
+        let mut compared = BTreeSet::new();
+        // What a `differs` row names is asserted to differ, and `_` in the layout.
+        let mut aspect = |name: &str, value: String| {
+            compared.insert(name.to_string());
+            if t.differs.contains_key(name) {
+                let _ = writeln!(differs, "        {name} {r}: not {value};");
+                "_".to_string()
+            } else {
+                value
+            }
+        };
+        if t.alias && t.c != "_" {
+            let sign = match int(format!("emi_g_{r}"))?.as_str() {
+                "1" => "signed",
+                "2" => "unsigned",
+                _ => "_",
+            };
+            if sign != "_" && aspect("sign", sign.to_string()) != "_" {
+                let _ = writeln!(signs, "        {r}: {sign};");
+            }
+        }
+        let size = match t.c.as_str() {
+            "_" => "_".to_string(),
+            _ => aspect("size", int(format!("emi_s_{r}"))?),
+        };
+        let align = match t.tag {
+            Tag::Enum => "_".to_string(),
+            _ => aspect("align", int(format!("emi_a_{r}"))?),
+        };
         if t.tag == Tag::Enum {
             for (f, e) in &t.fields {
-                if e.is_some() {
+                if matches!(e, Bound::To(_)) {
                     let v = int(format!("emi_c_{r}__{f}"))?;
                     let _ = writeln!(vals, "        {r}::{f} = {v};");
                 }
             }
+        }
+        if let Some(a) = t.differs.keys().find(|a| !compared.contains(*a)) {
+            return Err(format!("{}: `differs {a} {r}`: its {a} is not compared", m.path).into());
+        }
+        if size == "_" && align == "_" && t.tag == Tag::Enum {
             continue;
         }
-        let align = int(format!("emi_a_{r}"))?;
-        if t.align_differs.is_some() {
-            let _ = writeln!(differs, "        align {r}: not {align};");
-        }
-        if t.alias {
-            match int(format!("emi_g_{r}"))?.as_str() {
-                "1" => signs.push_str(&format!("        {r}: signed;\n")),
-                "2" => signs.push_str(&format!("        {r}: unsigned;\n")),
-                _ => {}
-            }
-        }
+        let label = c_label(t);
         let _ = write!(
             layouts,
-            "    // {}\n    c_layout! {{ {r}: {}, {} {{",
-            c_label(t),
-            int(format!("emi_s_{r}"))?,
-            if t.align_differs.is_some() {
-                "_"
-            } else {
-                &align
-            }
+            "    // {label}\n    c_layout! {{ {r}: {size}, {align} {{"
         );
         let mut empty = true;
-        for (f, c) in &t.fields {
-            if c.is_some() {
+        for (f, b) in &t.fields {
+            if t.tag != Tag::Enum && matches!(b, Bound::To(_) | Bound::Bits(_)) {
                 let off = int(format!("emi_o_{r}__{f}"))?;
                 let size = int(format!("emi_z_{r}__{f}"))?;
                 let _ = write!(layouts, "\n        {f}: {off}, {size};");
@@ -1251,52 +1533,69 @@ fn ask_all<'a>(
     }
 }
 
-/// The run's report: what is bound, each exception with its reason, and what is not bound yet.
+/// The run's report: what is bound, everything a binding leaves out of the comparison with its
+/// reason, and what is not bound yet.
 fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
     let consts = || bound.iter().flat_map(|m| &m.consts);
-    let types = || bound.iter().flat_map(|m| &m.types);
-    let of = |c: Class| consts().filter(|k| k.class == c).count();
-    let fields = types().flat_map(|t| &t.fields).filter(|f| f.1.is_some());
-    let mut notes = Vec::new();
+    let types = || {
+        let all = bound.iter().flat_map(|m| &m.types);
+        all.filter(|t| t.unchecked.is_none())
+    };
+    let is = |k: &&Const| matches!(k.class, Class::C | Class::Kernel);
+    let fields = types().flat_map(|t| &t.fields);
+    let mut out = format!(
+        "abi-headers: arm64: {} modules bound: {} constants and {} types ({} fields and \
+         enumerators) held to the C headers, {} constants and {} types of them under _KERNEL\n",
+        bound.len(),
+        consts().filter(is).count(),
+        types().count(),
+        fields
+            .filter(|f| matches!(f.1, Bound::To(_) | Bound::Bits(_)))
+            .count(),
+        consts().filter(|k| k.class == Class::Kernel).count(),
+        types().filter(|t| t.kernel).count(),
+    );
     for m in bound {
-        let names = m.consts.iter().map(|k| (&k.name, &k.class));
-        for (name, class) in names.chain(m.loose_types.iter().map(|(n, c)| (n, c))) {
-            match class {
-                Class::Differs(why) => notes.push(format!("differs: {}: {name}: {why}", m.path)),
-                Class::Unchecked(why) => {
-                    notes.push(format!("unchecked: {}: {name}: {why}", m.path));
-                }
-                _ => {}
+        let mut note = |s: String| {
+            let _ = writeln!(out, "  {}: {s}", m.path);
+        };
+        let mut ours: Vec<&str> = m.our_types.iter().map(String::as_str).collect();
+        for k in &m.consts {
+            match &k.class {
+                Class::Differs(why) => note(format!("differs: {}: {why}", k.name)),
+                Class::Unchecked(why) => note(format!("unchecked: {}: {why}", k.name)),
+                Class::Rust => ours.push(&k.name),
+                Class::C | Class::Kernel => {}
             }
         }
         for t in &m.types {
-            if let Some(why) = &t.align_differs {
-                notes.push(format!("differs: {}: align {}: {why}", m.path, t.rust));
+            let r = &t.rust;
+            for (aspect, why) in &t.differs {
+                note(format!("differs: {aspect} of {r}: {why}"));
+            }
+            if let Some(why) = &t.unchecked {
+                note(format!("unchecked: {r}: {why}"));
+            }
+            for (f, b) in &t.fields {
+                match b {
+                    Bound::Bits(l) => {
+                        note(format!("bits: {r}.{f}: their order is not checked: {l}"))
+                    }
+                    Bound::Ours(why) => note(format!("no member of the C's: {r}.{f}: {why}")),
+                    Bound::To(_) | Bound::Hole => {}
+                }
+            }
+            if t.made {
+                let fields: Vec<&str> = t.fields.iter().map(|f| f.0.as_str()).collect();
+                note(format!("made by a macro: {r}: {}", fields.join(", ")));
             }
         }
-    }
-    let rust_types = bound
-        .iter()
-        .flat_map(|m| &m.loose_types)
-        .filter(|(_, c)| *c == Class::Rust)
-        .count();
-    let mut out = format!(
-        "abi-headers: arm64: {} modules bound: {} constants and {} types ({} fields and \
-         enumerators) held to the C headers, {} constants and {} types of them under _KERNEL; {} \
-         names of ours alone; {} differ or are unchecked\n",
-        bound.len(),
-        consts()
-            .filter(|k| matches!(k.class, Class::C | Class::Kernel))
-            .count(),
-        types().count(),
-        fields.count(),
-        of(Class::Kernel),
-        types().filter(|t| t.kernel).count(),
-        of(Class::Rust) + rust_types,
-        notes.len(),
-    );
-    for n in notes {
-        let _ = writeln!(out, "  {n}");
+        if !ours.is_empty() {
+            note(format!("ours, not the C's: {}", ours.join(", ")));
+        }
+        for h in &m.hidden {
+            note(format!("NOT CHECKED: {h}: a macro makes it"));
+        }
     }
     if unbound.is_empty() {
         out.push_str("abi-headers: every module of sysdefs is bound\n");
@@ -1329,6 +1628,15 @@ fn difference(old: &str, new: &str) -> String {
 
 /// `cargo xtask abi-headers --arch arm64 [--check]`.
 pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
+    // A slip in `--check` must not write the file it was to compare.
+    let check = match args {
+        ["--arch", _] => false,
+        ["--arch", _, "--check"] | ["--check", "--arch", _] => true,
+        _ => {
+            let args = args.join(" ");
+            return Err(format!("abi-headers {args}: usage: --arch arm64 [--check]").into());
+        }
+    };
     crate::manual::arch_arm64(args)?;
     let bin = std::env::var_os("EMIBSD_LLVM_BIN").ok_or(
         "$EMIBSD_LLVM_BIN is not set: the bin/ of DevTools' LLVM (the justfile sets it: `just \
@@ -1351,7 +1659,7 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
     let tracked = fs::read_to_string(&path).unwrap_or_default();
     if tracked == text {
         println!("abi-headers: {EXPECTATIONS} is up to date");
-    } else if args.contains(&"--check") {
+    } else if check {
         return Err(format!(
             "{EXPECTATIONS} is not what the headers say:\n{}\nrun `just abi-headers` and `just \
              build`: a definition that fails is the one to look at",
@@ -1381,10 +1689,15 @@ mod tests {
 crate::c_abi! {
     after "sys/types.h"; // for u_int
     kernel after "sys/param.h";
-    struct fix = Fix { f_vhl: bits, f_data = "f_un.data" };
+    struct fix = Fix { f_vhl: bits "vl vh", f_data = "f_un.data" };
     struct fix.f_rate = FixRate;
     typedef fix_t = FixT;
     enum fix_kind = FixKind;
+    enum fix_side = FixSide;
+    enum fix_wide = FixWide;
+    differs size FixWide "wider here";
+    differs sign FixWide "signed here";
+    struct fix_head = FixHead { _pad };
     kernel FIX_KERNEL, aux_id::FIX_AUX;
     rust FIX_OURS, FixOurs;
     unchecked FIX_TABLE "a table";
@@ -1410,7 +1723,13 @@ pub mod aux_id {
     pub const FIX_AUX: u64 = 6;
 }
 
+mod private {
+    pub const FIX_UNSEEN: u64 = 6;
+}
+
 pub type FixT = i32;
+pub type FixSide = u32;
+pub type FixWide = i64;
 
 #[repr(C)]
 #[derive(
@@ -1437,6 +1756,12 @@ pub struct FixTag {
     pub tag: [u8; 4],
 }
 
+#[repr(C)]
+pub struct FixHead {
+    pub tag: u32,
+    pub _pad: u32,
+}
+
 pub struct FixOurs {
     private: u32,
 }
@@ -1447,73 +1772,42 @@ pub enum FixKind {
     FIX_LAST = 7,
 }
 
+impl FixKind {
+    pub const FIX_LIMIT: usize = 12;
+}
+
 pub const fn fix_round(x: usize) -> usize {
     x + FIX_PRIVATE as usize
 }
 @END@
 "#;
 
-    /// Recorded from DevTools' clang (`llvm-23.1.4+emibsd.7`): the fixture's two probes over
-    /// ```c
-    /// #define FIX_MAX 0x200000
-    /// #define FIX_NEG -2
-    /// #define FIX_NAME "fix"
-    /// #define FIX_WORD "a\"b"
-    /// #define FIX_LESS 9
-    /// #define _FIX_OLD 1
-    /// #ifdef _KERNEL
-    /// #define FIX_KERNEL 3
-    /// #define FIX_AUX 6
-    /// #endif
-    /// typedef int fix_t;
-    /// enum fix_kind { fix_none, FIX_LAST = 7 };
-    /// struct fix {
-    ///     u_char vl:4, vh:4;
-    ///     int type;
-    ///     union { long l; void *data; } f_un;
-    ///     struct { u_int limit; u_int seconds; } f_rate;
-    /// };
-    /// struct fix_tag { u_int tag; };
-    /// ```
-    const IR: &str = r#"
-source_filename = "-"
-target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
-target triple = "aarch64-unknown-openbsd"
-@emi_c_FIX_MAX = dso_local constant i128 2097152, align 16
-@emi_c_FIX_NEG = dso_local constant i128 -2, align 16
-@emi_t_FIX_NAME = dso_local constant [4 x i8] c"fix\00", align 1
-@emi_t_FIX_WORD = dso_local constant [4 x i8] c"a\22b\00", align 1
-@emi_c_FIX_LESS = dso_local constant i128 9, align 16
-@emi_c_FIX_OLD = dso_local constant i128 1, align 16
-@emi_s_FixT = dso_local constant i128 4, align 16
-@emi_a_FixT = dso_local constant i128 4, align 16
-@emi_g_FixT = dso_local constant i128 1, align 16
-@emi_s_Fix = dso_local constant i128 24, align 16
-@emi_a_Fix = dso_local constant i128 8, align 16
-@emi_o_Fix__type_ = dso_local constant i128 4, align 16
-@emi_z_Fix__type_ = dso_local constant i128 4, align 16
-@emi_o_Fix__f_data = dso_local constant i128 8, align 16
-@emi_z_Fix__f_data = dso_local constant i128 8, align 16
-@emi_o_Fix__f_rate = dso_local constant i128 16, align 16
-@emi_z_Fix__f_rate = dso_local constant i128 8, align 16
-@emi_s_FixRate = dso_local constant i128 8, align 16
-@emi_a_FixRate = dso_local constant i128 4, align 16
-@emi_o_FixRate__limit = dso_local constant i128 0, align 16
-@emi_z_FixRate__limit = dso_local constant i128 4, align 16
-@emi_o_FixRate__seconds = dso_local constant i128 4, align 16
-@emi_z_FixRate__seconds = dso_local constant i128 4, align 16
-@emi_s_FixTag = dso_local constant i128 4, align 16
-@emi_a_FixTag = dso_local constant i128 4, align 16
-@emi_o_FixTag__tag = dso_local constant i128 0, align 16
-@emi_z_FixTag__tag = dso_local constant i128 4, align 16
-@emi_s_FixKind = dso_local constant i128 4, align 16
-@emi_c_FixKind__FixNone = dso_local constant i128 0, align 16
-@emi_c_FixKind__FIX_LAST = dso_local constant i128 7, align 16
-source_filename = "-"
-target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
-target triple = "aarch64-unknown-openbsd"
-@emi_c_FIX_KERNEL = dso_local constant i128 3, align 16
-@emi_c_aux_id__FIX_AUX = dso_local constant i128 6, align 16
+    /// Its header; `<sys/types.h>` and `<sys/param.h>` have `u_int` and `u_char`.
+    const HEADER: &str = r#"
+#define FIX_MAX 0x200000
+#define FIX_NEG -2
+#define FIX_NAME "fix"
+#define FIX_WORD "a\"b"
+#define FIX_TABLE { "a", "b" }
+#define FIX_LESS 9
+#define FIX_LIMIT 12
+#define _FIX_OLD 1
+#ifdef _KERNEL
+#define FIX_KERNEL 3
+#define FIX_AUX 6
+#endif
+typedef int fix_t;
+enum fix_wide { FW_ONE };
+enum fix_kind { fix_none, FIX_LAST = 7 };
+enum fix_side { FS_LEFT, FS_RIGHT };
+struct fix {
+	u_char vl:4, vh:4;
+	int type;
+	union { long l; void *data; } f_un;
+	struct { u_int limit; u_int seconds; } f_rate;
+};
+struct fix_tag { u_int tag; };
+struct fix_head { u_int tag; u_int _pad; };
 "#;
 
     fn fixture() -> String {
@@ -1529,11 +1823,32 @@ target triple = "aarch64-unknown-openbsd"
         bind("net/fix.rs", &src, rows)
     }
 
-    /// The generated file for the fixture `text`, with the recorded answers.
-    fn generated(text: &str) -> String {
-        let m = module(text).unwrap();
-        let values = read_ir(IR).unwrap();
-        expectations(&[(&m, values)]).unwrap()
+    /// The generated file of the fixture `text` over the header `header`, or what stopped it.
+    /// It asks DevTools' clang, so it needs `$EMIBSD_LLVM_BIN` (`just cargo test`).
+    fn ask(name: &str, text: &str, header: &str) -> std::result::Result<String, String> {
+        let m = module(text).map_err(|e| e.join("\n"))?;
+        let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
+        let dir = std::env::temp_dir().join(format!("emi-hdr-{}-{name}", std::process::id()));
+        fs::create_dir_all(dir.join("sys")).unwrap();
+        let types = "typedef unsigned int u_int; typedef unsigned char u_char;\n";
+        for (file, text) in [("types.h", types), ("param.h", types), ("fix.h", header)] {
+            fs::write(dir.join("sys").join(file), text).unwrap();
+        }
+        let clang = Clang {
+            program: PathBuf::from(bin).join("clang"),
+            include: dir.clone(),
+            libc: dir.clone(),
+            sys: dir.clone(),
+        };
+        let answer = clang.ask(&m);
+        fs::remove_dir_all(&dir).unwrap();
+        let answer = answer.map_err(|e| e.to_string())?;
+        expectations(&[(&m, answer)]).map_err(|e| e.to_string())
+    }
+
+    /// The generated file for the fixture `text`, over its header as it is.
+    fn generated(name: &str, text: &str) -> String {
+        ask(name, text, HEADER).unwrap()
     }
 
     /// What rustc says of a crate made of `sysdefs`' macros, the fixture `text` as `net::fix`
@@ -1607,25 +1922,22 @@ target triple = "aarch64-unknown-openbsd"
                 ("FIX_LESS", "FIX_LESS", Form::Value, &less),
                 ("FIX_OLD", "_FIX_OLD", Form::Value, &Class::C),
                 ("aux_id::FIX_AUX", "FIX_AUX", Form::Value, &Class::Kernel),
+                ("FixKind::FIX_LIMIT", "FIX_LIMIT", Form::Value, &Class::C),
             ]
         );
         let fix = m.types.iter().find(|t| t.rust == "Fix").unwrap();
-        let fields: Vec<(&str, Option<&str>)> = fix
-            .fields
-            .iter()
-            .map(|(f, c)| (f.as_str(), c.as_deref()))
-            .collect();
+        let to = |c: &str| Bound::To(c.to_string());
         assert_eq!(
-            fields,
+            fix.fields,
             [
-                ("f_vhl", None),
-                ("_pad", None),
-                ("type_", Some("type")),
-                ("f_data", Some("f_un.data")),
-                ("f_rate", Some("f_rate")),
+                ("f_vhl".to_string(), Bound::Bits("vl vh".to_string())),
+                ("_pad".to_string(), Bound::Hole),
+                ("type_".to_string(), to("type")),
+                ("f_data".to_string(), to("f_un.data")),
+                ("f_rate".to_string(), to("f_rate")),
             ]
         );
-        assert_eq!(m.loose_types, [("FixOurs".to_string(), Class::Rust)]);
+        assert_eq!(m.our_types, ["FixOurs"]);
     }
 
     #[test]
@@ -1655,7 +1967,7 @@ target triple = "aarch64-unknown-openbsd"
                 "",
                 "names `FIX_OLD`, which the module does not define",
             ),
-            ("f_vhl: bits", "f_gone: bits", "has no field `f_gone`"),
+            ("f_vhl: bits \"", "f_gone: bits \"", "has no field `f_gone`"),
             (
                 "typedef fix_t = FixT;",
                 "typedef fix_t = FixT; typedef fix_t = Gone;",
@@ -1681,6 +1993,27 @@ target triple = "aarch64-unknown-openbsd"
                 "//! Upstream: sys/sys/fix.h",
                 "//! From: sys/sys/fix.h",
                 "names a header",
+            ),
+            // A row that leaves something out says why.
+            (
+                "unchecked FIX_TABLE \"a table\"",
+                "unchecked FIX_TABLE \"\"",
+                "an empty reason or name",
+            ),
+            ("f_vhl: bits \"vl vh\"", "f_vhl: bits", "not a row"),
+            // An item the scanner does not read.
+            (
+                "    pub const FIX_AUX: u64 = 6;\n",
+                "    pub const FIX_AUX: u64 = 6;\n    pub mod deep {\n        \
+                 pub const FIX_DEEP: u64 = 6;\n    }\n",
+                "written where this scanner does not look",
+            ),
+            (
+                "pub type FixT = i32;\n",
+                "pub type FixT = i32;\n\n#[macro_export]\nmacro_rules! fix_max {\n    \
+                 ($n:ident) => {\n        pub const $n: u32 = 1;\n        \
+                 pub const FIX_M: u32 = 1;\n    };\n}\n",
+                "fix_max! is exported and makes public items",
             ),
         ] {
             let errors = module(&with(&f, from, to)).unwrap_err().join("\n");
@@ -1710,21 +2043,133 @@ target triple = "aarch64-unknown-openbsd"
         );
         let m = module(&f).unwrap();
         let two = m.types.iter().find(|t| t.rust == "Two").unwrap();
-        assert_eq!(two.fields, [("a".to_string(), Some("a".to_string()))]);
+        assert_eq!(two.fields, [("a".to_string(), Bound::To("a".to_string()))]);
+        let said = summary(&[m], &[]);
+        assert!(
+            said.contains("net/fix.rs: made by a macro: Two: a"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn what_the_headers_contradict_is_an_error() {
+        let f = fixture();
+        // A row, or a hole, that says of the C what is not so.
+        for (i, (from, to, says)) in [
+            (
+                "{ _pad }",
+                "",
+                "`FixHead`: no field covers byte 4, of the C member `_pad`",
+            ),
+            (
+                "f_data = \"f_un.data\"",
+                "f_data = \"f_un.data\", f_rate: rust \"no such thing\"",
+                "`Fix`: no field covers byte 16, of the C member `limit`",
+            ),
+            (
+                "bits \"vl vh\"",
+                "bits \"vl\"",
+                "`Fix`: no field covers byte 0, of the C member `vh`",
+            ),
+            (
+                "bits \"vl vh\"",
+                "bits \"vl vh type\"",
+                "`Fix.f_vhl`: the C type has no bit-field `type`",
+            ),
+            (
+                "differs align FixTag",
+                "differs sign Fix \"what\"; differs align FixTag",
+                "`differs sign Fix`: its sign is not compared",
+            ),
+            (
+                "typedef fix_t = FixT;",
+                "unchecked struct fix_gone = FixT \"gone\";",
+                "incomplete type 'emi_FixT'",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = ask(&format!("row{i}"), &with(&f, from, to), HEADER).unwrap_err();
+            assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+        // The same of a header that has more, or less, than the rows say.
+        let limit = "#define FIX_LIMIT 12\n";
+        for (i, (from, to, says)) in [
+            (limit, "#define FIX_LIMIT 12.5\n", "invalid operands"),
+            (
+                limit,
+                "#define FIX_LIMIT 12\n#define FIX_OURS 4\n",
+                "names what the header defines: FIX_OURS",
+            ),
+            (
+                limit,
+                "#define FIX_LIMIT 12\nenum { FIX_OURS };\n",
+                "redefinition of enumerator 'FIX_OURS'",
+            ),
+            (
+                "#define FIX_AUX 6\n",
+                "#define FIX_AUX 6\nenum { FIX_OURS };\n",
+                "(-D_KERNEL): the headers do not answer:\n  <stdin>",
+            ),
+            (
+                "#ifdef _KERNEL\n#define FIX_KERNEL 3\n",
+                "enum { FIX_KERNEL = 3 };\n#ifdef _KERNEL\n",
+                "redefinition of enumerator 'FIX_KERNEL'",
+            ),
+            (
+                "#define FIX_TABLE { \"a\", \"b\" }\n",
+                "",
+                "undeclared identifier 'FIX_TABLE'",
+            ),
+            // A longer arm of the union reaches into what follows it.
+            (
+                "u_int _pad; }",
+                "union { u_int _pad; char more[8]; }; }",
+                "`FixHead`: no field covers byte 8, of the C member `more`",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = ask(&format!("hdr{i}"), &f, &with(HEADER, from, to)).unwrap_err();
+            assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn the_command_takes_no_argument_it_does_not_know() {
+        for args in [
+            &["--arch", "arm64", "--chek"][..],
+            &["--arch", "arm64", "--check", "x"],
+            &["--check"],
+            &[],
+        ] {
+            let said = abi_headers(Path::new("/nonexistent"), args).unwrap_err();
+            assert!(said.to_string().contains("usage: "), "{args:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_port_in_which_nothing_is_recognised_is_named() {
+        let dir = std::env::temp_dir().join(format!("emi-scan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |doc: &str| format!("/* <CODE> */\n//! {doc}\n/* </CODE> */\n");
+        fs::write(
+            dir.join("a.rs"),
+            file("Upstream: sys/sys/a.h @ 3ce1f3f79392"),
+        )
+        .unwrap();
+        fs::write(dir.join("b.rs"), file("Ours.")).unwrap();
+        let found = scan(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        let (bound, unbound) = found.unwrap();
+        assert_eq!(unbound, [("a.rs".to_string(), 0)]);
+        assert!(summary(&bound, &unbound).contains("  a.rs (0)\n"));
     }
 
     #[test]
     fn clangs_text_gives_numbers_with_their_sign_and_strings_without_their_nul() {
-        let v = read_ir(IR).unwrap();
-        for (name, value) in [
-            ("emi_c_FIX_MAX", Value::Int(0x20_0000)),
-            ("emi_c_FIX_NEG", Value::Int(-2)),
-            ("emi_o_Fix__f_data", Value::Int(8)),
-            ("emi_t_FIX_NAME", Value::Bytes(b"fix".to_vec())),
-            ("emi_t_FIX_WORD", Value::Bytes(b"a\"b".to_vec())),
-        ] {
-            assert_eq!(v.get(name), Some(&value), "{name}");
-        }
         let more = "@emi_c_A = dso_local constant i128 18446744073709551615, align 16\n\
                     @emi_c_B = dso_local constant i128 -9223372036854775808, align 16\n\
                     @emi_t_C = dso_local constant [1 x i8] zeroinitializer, align 1\n\
@@ -1753,9 +2198,13 @@ target triple = "aarch64-unknown-openbsd"
         assert!(user.starts_with("#include <sys/types.h>\n#include <sys/fix.h>\n"));
         assert!(kernel.starts_with("#include <sys/param.h>\n#include <sys/fix.h>\n"));
         for (text, line, there) in [
-            (&user, "emi_c_FIX_OLD = (__int128)(_FIX_OLD);", true),
+            (&user, "emi_c_FIX_OLD = (__int128)((_FIX_OLD) | 0);", true),
             (&user, "emi_c_FIX_KERNEL", false),
-            (&kernel, "emi_c_FIX_KERNEL = (__int128)(FIX_KERNEL);", true),
+            (
+                &kernel,
+                "emi_c_FIX_KERNEL = (__int128)((FIX_KERNEL) | 0);",
+                true,
+            ),
             // Userland must not see a `kernel` name, nor anyone a `rust` one.
             (
                 &user,
@@ -1777,14 +2226,14 @@ target triple = "aarch64-unknown-openbsd"
     #[test]
     fn a_module_that_agrees_with_its_header_builds() {
         let f = fixture();
-        build("good", &f, &generated(&f)).unwrap();
+        build("good", &f, &generated("good", &f)).unwrap();
     }
 
     #[test]
     fn a_definition_that_is_not_the_headers_does_not_build() {
         let f = fixture();
         // The header's answers stay; the definition slips.
-        let check = generated(&f);
+        let check = generated("bad", &f);
         for (i, (from, to, says)) in [
             (
                 "FIX_MAX: usize = 0x20_0000",
@@ -1832,6 +2281,32 @@ target triple = "aarch64-unknown-openbsd"
                 "type FixT = u32",
                 "the C typedef of FixT is signed",
             ),
+            // An `enum` has a width, and a Rust `type` for one its sign too.
+            (
+                "#[repr(u32)]",
+                "#[repr(usize)]",
+                "the C type of FixKind has size 4",
+            ),
+            (
+                "type FixSide = u32",
+                "type FixSide = usize",
+                "the C type of FixSide has size 4",
+            ),
+            (
+                "type FixSide = u32",
+                "type FixSide = i32",
+                "the C typedef of FixSide is unsigned",
+            ),
+            (
+                "FIX_LIMIT: usize = 12",
+                "FIX_LIMIT: usize = 13",
+                "the C header has FixKind::FIX_LIMIT = 12",
+            ),
+            (
+                "    pub f_vhl: u8,\n    pub _pad: [u8; 3],",
+                "    pub f_vhl: u16,\n    pub _pad: [u8; 2],",
+                "the C member of Fix.f_vhl has size 1",
+            ),
             // A `differs` row that is no longer true.
             (
                 "FIX_LESS: usize = 8",
@@ -1842,6 +2317,16 @@ target triple = "aarch64-unknown-openbsd"
                 "    pub tag: [u8; 4],",
                 "    pub tag: u32,",
                 "its `differs align` row is stale",
+            ),
+            (
+                "type FixWide = i64",
+                "type FixWide = i32",
+                "its `differs size` row is stale",
+            ),
+            (
+                "type FixWide = i64",
+                "type FixWide = u64",
+                "its `differs sign` row is stale",
             ),
         ]
         .into_iter()
@@ -1855,7 +2340,7 @@ target triple = "aarch64-unknown-openbsd"
     #[test]
     fn a_row_that_names_nothing_does_not_build() {
         let f = fixture();
-        let check = generated(&f);
+        let check = generated("gone", &f);
         for (i, name) in ["FIX_OLD", "FixTag"].into_iter().enumerate() {
             let bad = with(
                 &f,
@@ -1872,12 +2357,15 @@ target triple = "aarch64-unknown-openbsd"
         let bound = [module(&fixture()).unwrap()];
         let said = summary(&bound, &[("net/other.rs".to_string(), 12)]);
         for line in [
-            "1 modules bound: 7 constants and 5 types (8 fields and enumerators)",
+            "1 modules bound: 8 constants and 8 types (11 fields and enumerators)",
             "NOT BOUND, so not checked: 1 modules, 12 public constants and types",
             "  net/other.rs (12)",
-            "  unchecked: net/fix.rs: FIX_TABLE: a table",
-            "  differs: net/fix.rs: FIX_LESS: fewer here",
-            "  differs: net/fix.rs: align FixTag: byte aligned",
+            "  net/fix.rs: unchecked: FIX_TABLE: a table\n",
+            "  net/fix.rs: differs: FIX_LESS: fewer here\n",
+            "  net/fix.rs: differs: align of FixTag: byte aligned\n",
+            "  net/fix.rs: differs: size of FixWide: wider here\n",
+            "  net/fix.rs: bits: Fix.f_vhl: their order is not checked: vl vh\n",
+            "  net/fix.rs: ours, not the C's: FixOurs, FIX_OURS\n",
         ] {
             assert!(said.contains(line), "{line}\n{said}");
         }
@@ -1895,7 +2383,8 @@ target triple = "aarch64-unknown-openbsd"
             ("_pad12", None),
             ("_padding", Some("_padding")),
         ] {
-            assert_eq!(default_field(ours).as_deref(), c, "{ours}");
+            let bound = c.map_or(Bound::Hole, |c| Bound::To(c.to_string()));
+            assert_eq!(default_field(ours), bound, "{ours}");
         }
         for (ours, c) in [
             ("AhsHdrops", "ahs_hdrops"),
@@ -1904,19 +2393,22 @@ target triple = "aarch64-unknown-openbsd"
         ] {
             assert_eq!(default_enumerator(ours), c);
         }
-        for (line, header) in [
+        for (line, headers) in [
             (
                 "//! Upstream: sys/net/if.h @ 3ce1f3f79392",
-                Some("net/if.h"),
+                &["net/if.h"][..],
             ),
             (
                 "//! Upstream: sys/arch/arm64/include/param.h @ 3ce1f3f79392",
-                Some("machine/param.h"),
+                &["machine/param.h"],
             ),
-            ("//! Upstream: sys/net/if.c @ 3ce1f3f79392", None),
-            ("//! LZ: sys/net/if_.rs@3c62ede68802", None),
+            (
+                "//! Upstream: sys/net/if.c @ 3ce1f3f79392, sys/net/if.h @ 3ce1f3f79392",
+                &["net/if.h"],
+            ),
+            ("//! LZ: sys/net/if_.rs@3c62ede68802", &[]),
         ] {
-            assert_eq!(upstream_header(line).as_deref(), header, "{line}");
+            assert_eq!(upstream_headers(line), headers, "{line}");
         }
     }
 }

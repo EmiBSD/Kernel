@@ -85,6 +85,7 @@ crate::c_abi! {
     struct timespec = Timespec;
     struct stat = Stat;
     kernel OPAQUE, APPEND, IMMUTABLE;
+    rust Timespec::ZERO, Stat::SIZE;
 }
 
 /// `struct timespec` (`<sys/_timespec.h>`): seconds and nanoseconds, the layout userland shares

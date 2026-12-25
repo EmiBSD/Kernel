@@ -255,7 +255,7 @@ crate::c_abi! {
     struct sockaddr_dl = SockaddrDl;
     kernel IF_MAX_VECTORS;
     rust SDL_DATA_OFFSET;
-    unchecked IfStatusDescription "its string is a slice, the C's a pointer";
+    unchecked struct if_status_description = IfStatusDescription "its string is a slice, the C's a pointer";
     unchecked LINK_STATE_DESCRIPTIONS "a table of strings, the C's an initializer";
 }
 

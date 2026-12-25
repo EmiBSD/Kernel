@@ -64,6 +64,27 @@ macro_rules! c_sign {
 #[allow(unused_macros, reason = "a set of headers may have nothing for it")]
 macro_rules! c_differs {
     () => {};
+    (size $t:ident: not $v:literal; $($rest:tt)*) => {
+        const _: () = assert!(
+            size_of::<$t>() != $v,
+            concat!(stringify!($t), " has the C's size: its `differs size` row is stale")
+        );
+        c_differs! { $($rest)* }
+    };
+    (sign $t:ident: not signed; $($rest:tt)*) => {
+        const _: () = assert!(
+            $t::MIN == 0,
+            concat!(stringify!($t), " has the C's sign: its `differs sign` row is stale")
+        );
+        c_differs! { $($rest)* }
+    };
+    (sign $t:ident: not unsigned; $($rest:tt)*) => {
+        const _: () = assert!(
+            $t::MIN != 0,
+            concat!(stringify!($t), " has the C's sign: its `differs sign` row is stale")
+        );
+        c_differs! { $($rest)* }
+    };
     (align $t:ident: not $v:literal; $($rest:tt)*) => {
         const _: () = assert!(
             align_of::<$t>() != $v,
@@ -83,12 +104,9 @@ macro_rules! c_differs {
 /// Holds a type to its C declaration: `Type: size, alignment { field: offset, size; }`; the
 /// alignment is `_` where a `differs align` row says so.
 macro_rules! c_layout {
-    ($t:ident: $size:literal, $align:tt { $($f:ident: $off:literal, $fsize:literal;)* }) => {
+    ($t:ident: $size:tt, $align:tt { $($f:ident: $off:literal, $fsize:literal;)* }) => {
         const _: () = {
-            assert!(
-                size_of::<$t>() == $size,
-                concat!("the C type of ", stringify!($t), " has size ", stringify!($size))
-            );
+            c_layout!(@size $t $size);
             c_layout!(@align $t $align);
             $(
                 assert!(
@@ -107,6 +125,13 @@ macro_rules! c_layout {
                 );
             )*
         };
+    };
+    (@size $t:ident _) => {};
+    (@size $t:ident $size:literal) => {
+        assert!(
+            size_of::<$t>() == $size,
+            concat!("the C type of ", stringify!($t), " has size ", stringify!($size))
+        );
     };
     (@align $t:ident _) => {};
     (@align $t:ident $align:literal) => {
