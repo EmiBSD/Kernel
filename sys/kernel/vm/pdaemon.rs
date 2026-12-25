@@ -607,7 +607,7 @@ fn put_pages(
     // un-busies them all, too, after one that failed.
     let (mut first, mut npages) = (0, pps.len() as i32);
     let result = uvm_pager_put(
-        &ObjRef::Vnode(uvn),
+        &ObjRef::Vnode(uvn, false),
         w,
         pg,
         pps,
@@ -1654,7 +1654,7 @@ mod tests {
         let uvn = obj.uvn().expect("a vnode object");
         let old = pages[1];
         let anew = move || {
-            let obj = ObjRef::Vnode(uvn);
+            let obj = ObjRef::Vnode(uvn, false);
             let w = obj.lock().write();
             uvm_pagefree(old, owner_of(&obj));
             let pg = crate::vm::page::uvm_pagealloc(owner_of(&obj), PAGE_SIZE as Voff, 0);
@@ -1850,13 +1850,13 @@ mod tests {
         vp.refuse_pages(&[0], Errno::ENOSPC);
         let pg = pages[0];
         assert_eq!((gain(100, 0), unwritten_pages()), (freed(0), 1));
-        deactivate(&ObjRef::Vnode(uvn), &pages);
+        deactivate(&ObjRef::Vnode(uvn, false), &pages);
         vp.during_write(move || pg.pin(false));
         assert_eq!(gain(100, 0), freed(0));
         assert!(pg.has_owner());
         crate::vm::page::uvm_page_unpin(pg);
 
-        deactivate(&ObjRef::Vnode(uvn), &pages);
+        deactivate(&ObjRef::Vnode(uvn, false), &pages);
         assert_eq!(gain(100, 0), freed(1));
         assert_eq!((uvn.object().npages(), unwritten_pages()), (0, 0));
         let obj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");

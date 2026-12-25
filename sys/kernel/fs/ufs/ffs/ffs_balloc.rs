@@ -68,6 +68,10 @@
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
 //!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - An indirect block that cannot be read back to undo a failed allocation leaves the blocks
+//!   with the file, and the first error is the answer: the C panics ("Could not unwind indirect
+//!   block", "ffs2_balloc: unwind failed") over a disk that failed (row 1070). It is read before
+//!   anything is given back.
 //! - The buffer the C returns in `*bpp` is the result: every caller asks for it
 //!   (`UFS_BUF_ALLOC` always passes a `bpp`: ufs_lookup.c, ufs_vnops.c, ffs_inode.c,
 //!   ffs_vnops.c), so the C's `bpp == NULL` branches have no caller and the block is always
@@ -105,8 +109,7 @@ use super::fs::{blkoff, blksize, fragroundup, fsbtodb, lblkno, lblktosize};
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
 use crate::fs::bio::{
-    bawrite, bdwrite, bread_at_least, bread_whole, bread_whole_or_release, brelse, btodb,
-    buf_adjcnt, bwrite,
+    bawrite, bdwrite, bread_at_least, bread_whole_or_release, brelse, btodb, buf_adjcnt, bwrite,
 };
 use crate::fs::buf::{B_CLRBUF, B_SYNC, BufRef};
 #[cfg(feature = "ffs2")]
@@ -405,21 +408,25 @@ pub fn ffs1_balloc<G: ProcGlue>(
     // common occurrence. The error return from fsync is ignored as we already have an error
     // to return to the user.
     fsync_wait(vp);
+    let top = if allocib.is_none() && unwindidx >= 0 {
+        let lbn = indirs[unwindidx as usize].in_lbn;
+        let Ok(bp) = bread_whole_or_release(&vp.bufs, lbn, bsize) else {
+            // The file has the blocks, and cannot be told otherwise.
+            return Err(error);
+        };
+        Some(bp)
+    } else {
+        None
+    };
     let mut deallocated: i64 = 0;
     for &blk in &allociblk[..nalloc] {
-        ffs_blkfree(ip, blk, i64::from(bsize));
+        // Allocated above, so none is free.
+        let _ = ffs_blkfree(ip, blk, i64::from(bsize));
         deallocated += i64::from(bsize);
     }
     if let Some(k) = allocib {
         ip.dip_set_ib(k, 0);
-    } else if unwindidx >= 0 {
-        let (mut bp, r) = bread_whole(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
-        if let Err(r) = r {
-            kpanic(format_args!(
-                "Could not unwind indirect block, error {}",
-                r as i32
-            ));
-        }
+    } else if let Some(mut bp) = top {
         set_daddr32_at(bp.data(), indirs[unwindidx as usize].in_off as usize, 0);
         write_or_delay(bp, flags);
     }
@@ -666,10 +673,11 @@ pub fn ffs2_balloc<G: ProcGlue>(
             }
             ip.set_flag(IN_CHANGE | IN_UPDATE);
         } else {
-            let (mut bp, r) = bread_whole(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
-            if r.is_err() {
-                kpanic(format_args!("ffs2_balloc: unwind failed"));
-            }
+            let lbn = indirs[unwindidx as usize].in_lbn;
+            let Ok(mut bp) = bread_whole_or_release(&vp.bufs, lbn, bsize) else {
+                // The file has the blocks, and cannot be told otherwise.
+                return Err(error);
+            };
 
             set_daddr64_at(bp.data(), indirs[unwindidx as usize].in_off as usize, 0);
             let _ = bwrite(bp);
@@ -684,7 +692,8 @@ pub fn ffs2_balloc<G: ProcGlue>(
 
     let mut deallocated: i64 = 0;
     for &blk in &allociblk[..nalloc] {
-        ffs_blkfree(ip, blk, i64::from(bsize));
+        // Allocated above, so none is free.
+        let _ = ffs_blkfree(ip, blk, i64::from(bsize));
         deallocated += i64::from(bsize);
     }
 

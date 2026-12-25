@@ -90,13 +90,16 @@
 //!   buffer.
 //! - `ext2fs_search_dirblock` takes the next entry from `offset` at the top of its loop. The
 //!   C's `continue` after a mangled entry leaves `ep` where it was, so on a read-only mount
-//!   (where `ufs_dirbad` does not panic) it would report the same entry forever; here the
+//!   (where `ufs_dirbad` goes on) it would report the same entry forever; here the
 //!   skip to the end of the block ends the block's search, as in `ufs_lookup`. A name whose
 //!   bytes would run past the block does not match. It returns whether it found the name
-//!   (the C's `*foundp`; its error is always 0, so `ext2fs_lookup` has no error to take from
-//!   it).
+//!   (the C's `*foundp`), or the error of a damaged directory on a read-write mount.
+//! - A damaged directory of a file system mounted read-write is an `EIO` of the operation, and
+//!   the file system takes no more changes, where the C panics ("bad dir",
+//!   "ext2fs_dirbadentry"); one of a read-only file system is passed over (`ufs_dirbad`,
+//!   docs/OPENBSD_BUGS.md, row 1070).
 //! - `ext2fs_dirbadentry` takes the super-block its caller holds (the C's
-//!   `VTOI(dp)->i_e2fs`) and returns `false` (the C's 0: it panics on a bad entry);
+//!   `VTOI(dp)->i_e2fs`) and returns whether the entry is bad, once reported;
 //!   `ext2fs_dirempty` returns `bool`.
 //! - [`ext2fs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk)
 //!   is `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
@@ -107,12 +110,13 @@
 //! - `ext2fs_direnter` zeroes the new entry's name padding: the C copies the byte after the
 //!   name (`cn_namelen + 1`) and leaves the rest of its stack `struct ext2fs_direct` as it
 //!   was.
-//! - `ext2fs_direnter`'s compaction checks each entry it moves or trims, and the new entry,
-//!   against the block: a corrupt entry (one running past the block, or of no length) is
-//!   `panic(9)` naming the directory and the offset, where the C writes past the block (or,
-//!   on a zero length, loops). No errno exists there to return (`ext2fs_lookup` has already
-//!   panicked on a zero length of a read-write mount, `ufs_dirbad`, and checks the rest only
-//!   under `dirchk`).
+//! - `ext2fs_direnter` looks at the entries of the slot that the lookup found before it moves the
+//!   first, as `ufs_direnter` ([`ufs_slot_is_sound`]): when they do not leave the room it is the
+//!   same `EIO`, and nothing is changed. The C writes past the block or loops there, and panics
+//!   with `DIAGNOSTIC` ("compact1", "compact2"), since the lookup checks them only with
+//!   `dirchk` (row 1070). An entry of no file takes no room, whatever its name's length says.
+//! - `ext2fs_direnter` answers success once the entry is written, also when the directory cannot be
+//!   shortened then, as `ufs_direnter` (row 1285).
 //! - `dirchk` is `ufs_lookup.rs`'s [`DIRCHK`], the C's `extern int dirchk`.
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
@@ -165,7 +169,7 @@ use crate::fs::bio::brelse;
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
 use crate::fs::getcwd::M_TEMP;
-use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled, rename_is_written};
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
     RENAME, SAVENAME, WANTPARENT,
@@ -173,8 +177,9 @@ use crate::fs::namei::{
 use crate::fs::subr::{vput, vref};
 use crate::fs::ufs::ufs::dinode::{ISVTX, ROOTINO, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, vtoi};
-use crate::fs::ufs::ufs::ufs_lookup::{DIRCHK, ufs_dirbad, vmount};
+use crate::fs::ufs::ufs::ufs_lookup::{DIRCHK, ufs_dirbad, ufs_slot_is_sound, vmount};
 use crate::fs::ufs::ufs::ufs_vnops::ucred;
+use crate::fs::ufs::ufs::ufsmount::ufs_contradiction;
 use crate::fs::vnode::Vnode;
 use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, VDIR, VEXEC, VWRITE};
 use crate::fs::vnops::{RdwrBuf, vn_rdwr};
@@ -392,6 +397,7 @@ fn lookup_round<G: ProcGlue>(
     if flags & ISLASTCN != 0
         && vmount(vdp).flag() & MNT_RDONLY != 0
         && (nameiop == DELETE || nameiop == RENAME)
+        && !rename_is_written(vdp, cnp)
     {
         return Err(Errno::EROFS);
     }
@@ -459,7 +465,7 @@ fn lookup_round<G: ProcGlue>(
             }
 
             let data = b.bytes();
-            if ext2fs_search_dirblock(
+            let here = match ext2fs_search_dirblock(
                 &dp,
                 data,
                 cnp,
@@ -468,6 +474,13 @@ fn lookup_round<G: ProcGlue>(
                 &mut enduseful,
                 &mut ss,
             ) {
+                Ok(here) => here,
+                Err(e) => {
+                    brelse(b);
+                    return Err(e);
+                }
+            };
+            if here {
                 let ep = (entryoffsetinblock & bmask) as usize;
                 // foundentry:
                 dp.i_ino.set(e2d_ino(data, ep));
@@ -555,8 +568,8 @@ fn lookup_round<G: ProcGlue>(
     // Check that directory length properly reflects presence of this entry.
     let reach = entryoffsetinblock as u64 + ext2fs_dirsiz(usize::from(namlen)) as u64;
     if reach > ext2fs_size(&dp) {
-        ufs_dirbad(&dp, dp.i_offset.get(), "i_size too small");
-        if let Err(e) = ext2fs_setsize(&dp, reach) {
+        let bad = ufs_dirbad(&dp, dp.i_offset.get(), "i_size too small");
+        if let Err(e) = bad.and_then(|()| ext2fs_setsize(&dp, reach)) {
             brelse(b);
             return Err(e);
         }
@@ -579,7 +592,9 @@ fn lookup_round<G: ProcGlue>(
     // ndp->ni_dvp), otherwise we go on and lock the inode, being careful with ".".
     if nameiop == DELETE && flags & ISLASTCN != 0 {
         // Write access to directory required to delete files.
-        vop_access(vdp, VWRITE, cred, cnp.proc())?;
+        if !rename_is_written(vdp, cnp) {
+            vop_access(vdp, VWRITE, cred, cnp.proc())?;
+        }
         // Return pointer to current entry in dp->i_offset, and distance past previous entry
         // (if there is a previous entry in this block) in dp->i_count. Save directory inode
         // pointer in ndp->ni_dvp for dirremove().
@@ -685,7 +700,7 @@ pub fn ext2fs_search_dirblock<G: ProcGlue>(
     prevoffp: &mut Doff,
     endusefulp: &mut Doff,
     ssp: &mut Ext2fsSearchslot,
-) -> bool {
+) -> Result<bool, Errno> {
     let mut offset = *entryoffsetinblockp;
     let fs = ip.i_e2fs();
     let dirblksize = fs.e2fs_bsize.get();
@@ -700,7 +715,7 @@ pub fn ext2fs_search_dirblock<G: ProcGlue>(
         if reclen == 0
             || (DIRCHK.load(Ordering::Relaxed) != 0 && ext2fs_dirbadentry(fs, data, offset))
         {
-            ufs_dirbad(ip, ip.i_offset.get(), "mangled entry");
+            ufs_dirbad(ip, ip.i_offset.get(), "mangled entry")?;
             let i = dirblksize - (offset & (dirblksize - 1));
             ip.i_offset.set(ip.i_offset.get() + i);
             offset += i;
@@ -741,7 +756,7 @@ pub fn ext2fs_search_dirblock<G: ProcGlue>(
             if namlen as i64 == cnp.namelen() && name.len() == namlen && name == cnp.name() {
                 // Save directory entry's inode number and reclen in ndp->ni_ufs area, and
                 // release directory buffer.
-                return true;
+                return Ok(true);
             }
         }
         *prevoffp = ip.i_offset.get();
@@ -753,7 +768,7 @@ pub fn ext2fs_search_dirblock<G: ProcGlue>(
         }
     }
 
-    false
+    Ok(false)
 }
 
 /// `ext2fs_dirbadentry`: do consistency checking on the directory entry at
@@ -761,7 +776,7 @@ pub fn ext2fs_search_dirblock<G: ProcGlue>(
 /// to Linux's `ext2fs_check_dir_entry`): record length must be a multiple of 4 and at least
 /// the size of an entry with a one-byte name; record must be large enough to contain the
 /// entry; entry must fit in the rest of its block; inode number must be in the file system.
-/// A bad entry is reported and the system panics; `false` otherwise.
+/// `true` for a bad entry, which is reported.
 pub fn ext2fs_dirbadentry(fs: &Ext2Superblock, de: &[u8], entryoffsetinblock: i32) -> bool {
     let dirblksize = fs.e2fs_bsize.get();
     let off = entryoffsetinblock as usize;
@@ -783,6 +798,7 @@ pub fn ext2fs_dirbadentry(fs: &Ext2Superblock, de: &[u8], entryoffsetinblock: i3
         None
     };
 
+    let bad = error_msg.is_some();
     if let Some(msg) = error_msg {
         printf(format_args!(
             "bad directory entry: {}\noffset={}, inode={}, rec_len={}, name_len={} \n",
@@ -792,9 +808,8 @@ pub fn ext2fs_dirbadentry(fs: &Ext2Superblock, de: &[u8], entryoffsetinblock: i3
             reclen,
             namlen
         ));
-        kpanic(format_args!("ext2fs_dirbadentry"));
     }
-    false
+    bad
 }
 
 /// `ext2fs_direnter`: write a directory entry after a call to namei, using the parameters
@@ -862,79 +877,74 @@ pub fn ext2fs_direnter<G: ProcGlue>(
 
     // Get the block containing the space for the new directory entry.
     let (mut bp, boff) = ext2fs_bufatoff(&dp, Off::from(dp.i_offset.get()))?;
+    // What an entry takes of its record: nothing when it is of no file.
+    let used = |b: &[u8], at: usize| {
+        if e2d_ino(b, at) != 0 {
+            ext2fs_dirsiz(usize::from(e2d_namlen(b, at)))
+        } else {
+            0
+        }
+    };
+    let sound = {
+        let data = bp.bytes();
+        let left = data.len().min(dirblksize as usize).saturating_sub(boff);
+        ufs_slot_is_sound(dp.i_count.get() as usize, left, newentrysize, |at| {
+            let at = boff + at;
+            (usize::from(e2d_reclen(data, at)), used(data, at))
+        })
+    };
+    if !sound {
+        brelse(bp);
+        return Err(ufs_contradiction(
+            &dp,
+            format_args!(
+                "bad dir ino {} at offset {}: no room for an entry",
+                dp.i_number,
+                dp.i_offset.get()
+            ),
+        ));
+    }
     {
         let dirbuf = &mut bp.data()[boff..];
-        // A corrupt entry in the region would have the C write past the block: panic(9)
-        // naming the directory and the entry (the module's deviations).
-        let end = dirbuf.len();
-        let check = |at: usize, len: usize, reclen: u16| {
-            if at + len > end || reclen == 0 {
-                kpanic(format_args!(
-                    "ext2fs_direnter: bad entry at {} in directory {} (reclen {}, {} bytes left)",
-                    dp.i_offset.get() as usize + at,
-                    dp.i_number,
-                    reclen,
-                    end.saturating_sub(at)
-                ));
-            }
-        };
         // Find space for the new entry. In the simple case, the entry at offset base will
         // have the space. If it does not, then namei arranged that compacting the region
         // dp->i_offset to dp->i_offset + dp->i_count would yield the space.
         let mut ep = 0usize;
-        let mut dsize = ext2fs_dirsiz(usize::from(e2d_namlen(dirbuf, ep)));
-        let mut spacefree = i32::from(e2d_reclen(dirbuf, ep)) - dsize as i32;
-        let mut loc = i32::from(e2d_reclen(dirbuf, ep));
-        while loc < dp.i_count.get() {
-            let nep = loc as usize;
-            check(
-                nep,
-                ext2fs_dirsiz(usize::from(e2d_namlen(dirbuf, nep))),
-                e2d_reclen(dirbuf, nep),
-            );
-            check(ep, dsize, e2d_reclen(dirbuf, ep));
-            if e2d_ino(dirbuf, ep) != 0 {
+        let mut dsize = used(dirbuf, ep);
+        let mut loc = usize::from(e2d_reclen(dirbuf, ep));
+        let mut spacefree = loc - dsize;
+        while loc < dp.i_count.get() as usize {
+            let nep = loc;
+            if dsize != 0 {
                 // trim the existing slot
                 set_e2d_reclen(dirbuf, ep, dsize as u16);
                 ep += dsize;
+            } // else overwrite; nothing there; header is ours
+            let reclen = usize::from(e2d_reclen(dirbuf, nep));
+            dsize = used(dirbuf, nep);
+            spacefree += reclen - dsize;
+            loc += reclen;
+            if dsize != 0 {
+                dirbuf.copy_within(nep..nep + dsize, ep);
             } else {
-                // overwrite; nothing there; header is ours
-                spacefree += dsize as i32;
+                set_e2d_ino(dirbuf, ep, 0);
             }
-            dsize = ext2fs_dirsiz(usize::from(e2d_namlen(dirbuf, nep)));
-            spacefree += i32::from(e2d_reclen(dirbuf, nep)) - dsize as i32;
-            loc += i32::from(e2d_reclen(dirbuf, nep));
-            dirbuf.copy_within(nep..nep + dsize, ep);
         }
         // Update the pointer fields in the previous entry (if any), copy in the new entry,
         // and write out the block.
-        check(ep, dsize, e2d_reclen(dirbuf, ep));
-        if e2d_ino(dirbuf, ep) == 0 {
-            #[cfg(feature = "diagnostic")]
-            if spacefree + (dsize as i32) < newentrysize as i32 {
-                kpanic(format_args!("ext2fs_direnter: compact1"));
-            }
-            newdir.e2d_reclen = (spacefree + dsize as i32) as u16;
-        } else {
-            #[cfg(feature = "diagnostic")]
-            if spacefree < newentrysize as i32 {
-                printf(format_args!(
-                    "ext2fs_direnter: compact2 {} {}",
-                    spacefree as u32, newentrysize
-                ));
-                kpanic(format_args!("ext2fs_direnter: compact2"));
-            }
-            newdir.e2d_reclen = spacefree as u16;
+        if dsize != 0 {
             set_e2d_reclen(dirbuf, ep, dsize as u16);
             ep += dsize;
         }
-        check(ep, newentrysize, 1);
+        newdir.e2d_reclen = spacefree as u16;
         newdir.write_to(dirbuf, ep, newentrysize);
     }
-    let mut error = vop_bwrite::<G>(IoBuf::Token(bp));
+    let error = vop_bwrite::<G>(IoBuf::Token(bp));
     dp.set_flag(IN_CHANGE | IN_UPDATE);
+    // The name is there, whatever the truncation answers: a directory that is longer than it
+    // needs to be is no error of the call (docs/OPENBSD_BUGS.md, row 1285).
     if error.is_ok() && dp.i_endoff.get() != 0 && (dp.i_endoff.get() as u64) < ext2fs_size(&dp) {
-        error = ext2fs_truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cnp.cn_cred);
+        let _ = ext2fs_truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cnp.cn_cred);
     }
     error
 }
@@ -1148,7 +1158,6 @@ mod tests {
     // bounds of an entry (`e2d_reclen`, `e2d_namlen`), and `ext2fs_lookup`'s three answers
     // (found, `ENOENT`, the `CREATE` slot) with `ext2fs_direnter` and `ext2fs_dirremove`.
 
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::vec::Vec;
     use std::{assert, assert_eq, format};
 
@@ -1249,8 +1258,7 @@ mod tests {
             (101, 12, 1, 0, "inode out of bounds"),
         ] {
             let b = entry(ino, reclen, namlen);
-            let r = catch_unwind(AssertUnwindSafe(|| ext2fs_dirbadentry(&fs, &b, off)));
-            assert!(r.is_err(), "{msg}: no panic");
+            assert!(ext2fs_dirbadentry(&fs, &b, off), "{msg}: not found");
             let line = format!(
                 "bad directory entry: {msg}\noffset={off}, inode={ino}, rec_len={reclen}, name_len={namlen} \n"
             );

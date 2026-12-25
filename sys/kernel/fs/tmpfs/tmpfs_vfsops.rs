@@ -65,6 +65,8 @@
 //!   the pointer it is given (LZ's).
 //! - `tmpfs_mount_update` panics when the root node has no vnode, where the C would follow
 //!   the NULL `tn_vnode` (LZ's).
+//! - An update to read-only finds the files that are mapped to be written too
+//!   (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
 //! - `tmpfs_root`, `tmpfs_vget` and `tmpfs_fhtovp` return the vnode (`Vfs`'s shape).
 //! - `vfs_quotactl`'s `(void *)eopnotsupp` is [`tmpfs_quotactl`]; `vfs_sysctl`'s is the
 //!   trait's default (`EOPNOTSUPP`); `vfs_checkexp`'s is `Vfs::checkexp`'s `EOPNOTSUPP`.
@@ -125,7 +127,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::fs::export::ExportGrant;
 use crate::fs::mount::{Mount, Vfsconf};
-use crate::fs::subr::{copy_statfs_info, vflush, vfs, vfs_getnewfsid};
+use crate::fs::subr::{copy_statfs_info, vflush, vfs, vfs_end_writes, vfs_getnewfsid};
 use crate::fs::tmpfs::tmpfs::{
     TMPFS_MAXNAMLEN, TMPFS_NODE_CHARGE, TmpfsDirent, TmpfsFid, TmpfsMount, TmpfsNode, TmpfsNodeRef,
     tmpfs_node_gen, vfstotmpfs, vptonode,
@@ -220,7 +222,7 @@ pub fn tmpfs_init<G: ProcGlue>() -> Result<(), Errno> {
 
 /// `tmpfs_mount_update`: `mount -u`. Only a read-write to read-only change is supported:
 /// it flushes the files opened for writing.
-pub fn tmpfs_mount_update<G: ProcGlue>(mp: &'static Mount<G>) -> Result<(), Errno> {
+pub fn tmpfs_mount_update<G: ProcGlue>(mp: &'static Mount<G>, p: &Thread<G>) -> Result<(), Errno> {
     if mp.flag() & MNT_RDONLY == 0 {
         return Err(Errno::EOPNOTSUPP);
     }
@@ -235,20 +237,22 @@ pub fn tmpfs_mount_update<G: ProcGlue>(mp: &'static Mount<G>) -> Result<(), Errn
         kpanic(format_args!("tmpfs_mount_update: the root has no vnode"));
     };
 
-    // Lock root to prevent lookups.
-    vn_lock(rootvp, LK_EXCLUSIVE | LK_RETRY)?;
+    vfs_end_writes(mp, p, |_| {
+        // Lock root to prevent lookups.
+        vn_lock(rootvp, LK_EXCLUSIVE | LK_RETRY)?;
 
-    // Lock mount point to prevent nodes from being added/removed.
-    let error = {
-        let _w = tmp.tm_lock.write();
+        // Lock mount point to prevent nodes from being added/removed.
+        let error = {
+            let _w = tmp.tm_lock.write();
 
-        // Flush files opened for writing; skip rootvp.
-        vflush(mp, Some(rootvp), WRITECLOSE)
-    };
+            // Flush files opened for writing; skip rootvp. Not by force (`MNT_FORCE`) either.
+            vflush(mp, Some(rootvp), WRITECLOSE)
+        };
 
-    let _ = vop_unlock(rootvp);
+        let _ = vop_unlock(rootvp);
 
-    error
+        error
+    })
 }
 
 /// `roundup(x, PAGE_SIZE)` over the C's `off_t` (a negative size wraps as in C).
@@ -264,10 +268,10 @@ pub fn tmpfs_mount<G: ProcGlue>(
     path: &[u8],
     data: &mut [u8],
     _ndp: &mut Nd<'_, G>,
-    _p: &Thread<G>,
+    p: &Thread<G>,
 ) -> Result<(), Errno> {
     if mp.flag() & MNT_UPDATE != 0 {
-        return tmpfs_mount_update(mp);
+        return tmpfs_mount_update(mp, p);
     }
 
     let Some(args) = hal::user::pod_from_bytes::<TmpfsArgs>(data) else {
@@ -900,6 +904,23 @@ mod tests {
         vput(dvp);
         drop(tmp);
         tmpfs_unmount(mp, 0, p).expect("unmount");
+    }
+
+    #[test]
+    fn a_mapping_that_stores_keeps_its_file_system_writable() {
+        // docs/OPENBSD_BUGS.md, 1281. `mount -urf` closes no file here, as in the C.
+        use crate::file::descrip::{sys_close, sys_pwrite};
+        use crate::fs::syscalls::sys_open;
+        use crate::fs::testfs::{UBUF, up};
+        use crate::fs::ufs::ffs::testffs::{crafted, unmount_root};
+        use sysdefs::file::fcntl::{O_CREAT, O_RDWR};
+        let _clock = crafted::clock();
+        let (_g, p, mp) = testtmpfs::setup_root();
+        let fd = sys_open(p, up(0, b"/old"), O_RDWR | O_CREAT, 0o644).unwrap();
+        sys_pwrite(p, fd, UBUF, 100, 0).unwrap();
+        sys_close(p, fd).unwrap();
+        crafted::update_a_mapped(p, mp, false);
+        unmount_root(p, mp);
     }
 
     #[test]

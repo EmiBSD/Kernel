@@ -1979,7 +1979,7 @@ mod tests {
         // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
         let files: &[&[u8]] = &[b"/f", b"/hello.txt", b"/sub/link", b"/sub"];
         for d in [image::image_bytes(), one_file(&testffs::pattern(5000, 9))] {
-            crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d), &[]);
+            crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d));
         }
     }
 

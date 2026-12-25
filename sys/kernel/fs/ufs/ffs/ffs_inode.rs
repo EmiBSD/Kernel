@@ -58,6 +58,11 @@
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
 //!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - A truncation ends at the first block that cannot be freed: one that the map says is free
+//!   (`ufs_contradiction`'s `EIO`, where the C panics), or a block of pointers that the C only
+//!   reports, which could name itself at every level ([`Truncated`]). The file has the length
+//!   asked for and none of the blocks past it; those not freed yet stay allocated for fsck(8)
+//!   (row 1070).
 //! - The dinode copies between the inode and its block go through `inode.rs`'s
 //!   `set_dinode1_at` (FFS1) and `set_dinode2_at` (FFS2); the block pointers in an indirect
 //!   block are read and written at their index in the bytes (`BAP`/`BAP_ASSIGN`).
@@ -107,6 +112,7 @@ use crate::fs::ufs::ufs::inode::{
 #[cfg(feature = "ffs2")]
 use crate::fs::ufs::ufs::inode::{daddr64_at, set_daddr64_at};
 use crate::fs::ufs::ufs::quota::{getinoquota, ufs_quota_free_blocks};
+use crate::fs::ufs::ufs::ufs_inode::Truncated;
 use crate::fs::ufs::ufs::ufs_lookup::buf_alloc;
 use crate::fs::ufs::ufs::ufs_vnops::itimes;
 #[cfg(feature = "ffs2")]
@@ -334,9 +340,10 @@ pub fn ffs_truncate<G: ProcGlue>(
 
     oip.dip_set_size(osize as u64);
     let vflags = (if length > 0 { V_SAVE } else { 0 }) | V_SAVEMETA;
-    let mut allerror = G::with_curproc(|p| vinvalbuf(ovp, vflags, cred, p, 0, INFSLP));
+    let mut out = Truncated::new(G::with_curproc(|p| {
+        vinvalbuf(ovp, vflags, cred, p, 0, INFSLP)
+    }));
 
-    let mut blocksreleased: i64 = 0;
     'done: {
         // Indirect blocks first.
         let mut indir_lbn = [0 as Daddr; NIADDR];
@@ -346,25 +353,21 @@ pub fn ffs_truncate<G: ProcGlue>(
         for level in (SINGLE..=TRIPLE).rev() {
             let bn = oip.dip_ib(level);
             if bn != 0 {
-                let mut count = 0;
-                if let Err(e) = ffs_indirtrunc(
+                ffs_indirtrunc(
                     oip,
                     indir_lbn[level],
                     fsbtodb(fs, bn),
                     lastiblock[level],
                     level,
-                    &mut count,
-                ) {
-                    allerror = Err(e);
-                }
-                blocksreleased += count;
-                if lastiblock[level] < 0 {
+                    &mut out,
+                );
+                if lastiblock[level] < 0 && !out.stopped {
                     oip.dip_set_ib(level, 0);
-                    ffs_blkfree(oip, bn, i64::from(fs.fs_bsize()));
-                    blocksreleased += nblocks;
+                    let freed = ffs_blkfree(oip, bn, i64::from(fs.fs_bsize()));
+                    out.release(oip, nblocks, true, freed);
                 }
             }
-            if lastiblock[level] >= 0 {
+            if lastiblock[level] >= 0 || out.stopped {
                 break 'done;
             }
         }
@@ -376,8 +379,10 @@ pub fn ffs_truncate<G: ProcGlue>(
             if bn != 0 {
                 oip.dip_set_db(i as usize, 0);
                 let bsize = blksize(fs, oip, i) as i64;
-                ffs_blkfree(oip, bn, bsize);
-                blocksreleased += btodb(bsize);
+                out.release(oip, btodb(bsize), false, ffs_blkfree(oip, bn, bsize));
+                if out.stopped {
+                    break 'done;
+                }
             }
             i -= 1;
         }
@@ -400,12 +405,21 @@ pub fn ffs_truncate<G: ProcGlue>(
                 // Block number of space to be free'd is the old block # plus the number of
                 // frags required for the storage we're keeping.
                 bn += numfrags(fs, newspace);
-                ffs_blkfree(oip, bn, oldspace - newspace);
-                blocksreleased += btodb(oldspace - newspace);
+                let freed = ffs_blkfree(oip, bn, oldspace - newspace);
+                out.release(oip, btodb(oldspace - newspace), false, freed);
             }
         }
     }
     // done:
+    if out.stopped {
+        // The blocks left are the file's no more, as its inode on the disk says.
+        for (i, &blk) in newblks.iter().enumerate() {
+            match i.checked_sub(NDADDR) {
+                None => oip.dip_set_db(i, blk),
+                Some(level) => oip.dip_set_ib(level, blk),
+            }
+        }
+    }
     #[cfg(feature = "diagnostic")]
     {
         for level in SINGLE..=TRIPLE {
@@ -419,10 +433,9 @@ pub fn ffs_truncate<G: ProcGlue>(
             }
         }
     }
-    #[cfg(not(feature = "diagnostic"))]
-    let _ = newblks;
     // Put back the real size.
     oip.dip_set_size(length as u64);
+    let blocksreleased = out.gone(length, oip.dip_blocks());
     if oip.dip_blocks() >= blocksreleased {
         oip.dip_set_blocks(oip.dip_blocks() - blocksreleased);
     } else {
@@ -431,7 +444,7 @@ pub fn ffs_truncate<G: ProcGlue>(
     }
     oip.set_flag(IN_CHANGE);
     let _ = ufs_quota_free_blocks(oip, blocksreleased, Cred::NOCRED);
-    allerror
+    out.error
 }
 
 /// `BAP(ip, i)`: block pointer `i` of an indirect block's bytes.
@@ -457,22 +470,20 @@ fn bap_assign<G: ProcGlue>(ip: &Inode<G>, b: &mut [u8], i: usize, value: Daddr) 
 /// `ffs_indirtrunc`: release blocks associated with the inode `ip` and stored in the
 /// indirect block `bn`. Blocks are free'd in LIFO order up to (but not including) `lastbn`.
 /// If level is greater than `SINGLE`, the block is an indirect block and recursive calls to
-/// indirtrunc must be used to cleanse other indirect blocks. `*countp` is the number of
-/// `DEV_BSIZE` blocks released.
+/// indirtrunc must be used to cleanse other indirect blocks. `out` has the number of
+/// `DEV_BSIZE` blocks released and the last error, and says whether to go on.
 ///
 /// NB: triple indirect blocks are untested.
-pub fn ffs_indirtrunc<G: ProcGlue>(
+fn ffs_indirtrunc<G: ProcGlue>(
     ip: &Inode<G>,
     lbn: Daddr,
     dbn: Daddr,
     lastbn: Daddr,
     level: usize,
-    countp: &mut i64,
-) -> Result<(), Errno> {
+    out: &mut Truncated,
+) {
     let fs = ip.i_fs();
     let bsize = fs.fs_bsize();
-    let mut blocksreleased: i64 = 0;
-    let mut allerror = Ok(());
 
     // Calculate index in current block of last block to be kept. -1 indicates the entire
     // block so we need not calculate the index.
@@ -513,15 +524,15 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
         t = back;
         if let Err(e) = error {
             brelse(t);
-            *countp = 0;
-            return Err(e);
+            out.error = Err(e);
+            return;
         }
     }
     // An indirect block that the disk's end cuts.
     if !has_bytes(&t, bsize as usize) {
         brelse_short(t);
-        *countp = 0;
-        return Err(Errno::EIO);
+        out.error = Err(Errno::EIO);
+        return;
     }
 
     // The block pointers: the buffer's, or a copy of them once the buffer is written.
@@ -545,7 +556,7 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
         if doingasync(vp) {
             bawrite(t);
         } else if let Err(e) = bwrite(t) {
-            allerror = Err(e);
+            out.error = Err(e);
         }
     }
     let baps: &[u8] = match (&copy, &mut held) {
@@ -557,37 +568,27 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
     // Recursively free totally unused blocks.
     let mut i = nindir(fs) - 1;
     let mut nlbn = lbn + 1 - i * factor;
-    while i > last {
+    while i > last && !out.stopped {
         let nb = bap(ip, baps, i as usize);
         if nb != 0 {
             if level > SINGLE {
-                let mut blkcount = 0;
-                if let Err(e) =
-                    ffs_indirtrunc(ip, nlbn, fsbtodb(fs, nb), -1, level - 1, &mut blkcount)
-                {
-                    allerror = Err(e);
-                }
-                blocksreleased += blkcount;
+                ffs_indirtrunc(ip, nlbn, fsbtodb(fs, nb), -1, level - 1, out);
             }
-            ffs_blkfree(ip, nb, i64::from(bsize));
-            blocksreleased += nblocks;
+            if !out.stopped {
+                let freed = ffs_blkfree(ip, nb, i64::from(bsize));
+                out.release(ip, nblocks, level > SINGLE, freed);
+            }
         }
         i -= 1;
         nlbn += factor;
     }
 
     // Recursively free last partial block.
-    if level > SINGLE && lastbn >= 0 {
+    if level > SINGLE && lastbn >= 0 && !out.stopped {
         let last = lastbn % factor;
         let nb = bap(ip, baps, i as usize);
         if nb != 0 {
-            let mut blkcount = 0;
-            if let Err(e) =
-                ffs_indirtrunc(ip, nlbn, fsbtodb(fs, nb), last, level - 1, &mut blkcount)
-            {
-                allerror = Err(e);
-            }
-            blocksreleased += blkcount;
+            ffs_indirtrunc(ip, nlbn, fsbtodb(fs, nb), last, level - 1, out);
         }
     }
     // free(copy, M_TEMP, fs->fs_bsize): the copy's drop; or the buffer released invalid.
@@ -596,9 +597,6 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
         t.buf().set(B_INVAL);
         brelse(t);
     }
-
-    *countp = blocksreleased;
-    allerror
 }
 /* </CODE> */
 
