@@ -81,10 +81,10 @@ const PAGES: &[(&str, &str)] = &[
     ),
     (
         "ddb(4)",
-        "ddb is built in and its command loop is ported (sys/ddb), but several commands are \
+        "ddb is built in and its command loop is ported (sys/kernel/ddb), but several commands are \
          visible stubs that report 'unported': print, examine and search, breakpoints and \
          watchpoints, symbol lookup (addresses print as numbers), ps, and most show \
-         printers; WITNESS is not configured (sys/ddb/db_command.rs, Deviations).",
+         printers; WITNESS is not configured (sys/kernel/ddb/command.rs, Deviations).",
     ),
     (
         "boot(8)",

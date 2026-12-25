@@ -185,7 +185,7 @@
 //! - N9.11: the end of `db_ktrap` that arms the software step is [`single_step`], done where the
 //!   debugger returns, so `MDSCR_EL1` and the frame that is resumed change in one place; `db_enter`'s
 //!   `brk #0xf000` is [`breakpoint`] and `db_stack_dump`'s frame address [`frame_address`]:
-//!   the three instructions `bsd`'s ddb held.
+//!   the three instructions ddb needs.
 //! - N4.8d: `do_el0_sync` read the frame's `elr` or `sp` in the arm that used it, not once
 //!   for every exception, and `udata_abort` handed `PROC_STACK(p)`, read from the frame it
 //!   held, to the kernel's `MAP_STACK` check: a user fault borrows the frame once instead of

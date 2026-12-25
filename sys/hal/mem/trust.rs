@@ -73,7 +73,7 @@
 //! holders' contracts in their own docs.
 //!
 //! Another, separate right is the `hal::cpu::trap::DbCallToken` (U28), taken once by the
-//! same boot step for ddb alone (`bsd`'s `db_call_take`, its `DB_CALL`), which reaches no
+//! same boot step for ddb alone (`kernel::ddb::command`'s `db_call_take`), which reaches no
 //! `kcopy`. Its `call` takes only the address the operator typed after `call`, which `hal`
 //! calls as a function of ten words through a per-thread checkpoint whose faults come back
 //! as data; what that function does is the operator's, and nothing here checks it. Its
@@ -87,7 +87,7 @@
 //! is device memory is read like any other, as in the C); a page that is not mapped is a
 //! fault recovered at the session's depth, so a bad address ends the command instead of the
 //! kernel (with no thread running nothing is armed, and the load is a plain one, as the
-//! C's). The token goes with ddb when the debugger moves into `hal` (N9). The
+//! C's). The
 //! other holder of `kcopy` is a `hal::user::ForeignWindow`, which the kernel map's token
 //! alone mints
 //! (`KernelMapper::foreign_window`): nothing checks the range, so a window is a write to any
