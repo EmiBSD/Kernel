@@ -26,7 +26,8 @@
 
 #![allow(
     clippy::wildcard_imports,
-    reason = "generated: each block names all of one module"
+    clippy::used_underscore_binding,
+    reason = "generated: each block names all of one module, by the C's member names"
 )]
 
 // base/endian.rs: sys/endian.h, sys/_endian.h

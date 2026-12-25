@@ -1620,7 +1620,8 @@ fn expectations(modules: &[(&Module, BTreeMap<String, Value>)]) -> Result<String
          //! from the `c_abi!` rows. An assertion that fails here says that a definition of this\n\
          //! crate is not the header's: fix the definition, never this file.\n\n\
          #![allow(\n    clippy::wildcard_imports,\n    \
-         reason = \"generated: each block names all of one module\"\n)]\n",
+         clippy::used_underscore_binding,\n    \
+         reason = \"generated: each block names all of one module, by the C's member names\"\n)]\n",
     );
     for (m, values) in modules {
         code.push('\n');
