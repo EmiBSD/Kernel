@@ -169,8 +169,8 @@
 //!   now holds (`cold` is arm64's `machdep.c`'s and amd64's `autoconf.c`'s, so its home is
 //!   machine-independent).
 //! - N7.12b: `powerdown_task`, `do_powerdown` and `powerbutton_event` (LZ's in `bsd`'s
-//!   `kern_xxx.rs`, which keeps `powerbutton_event` as a one-line call for acpi(4)) are the
-//!   kernel's, generic over the process glue for init's signal. The task's function and
+//!   `kern_xxx.rs`, gone since N9.9) are the kernel's, generic over the process glue for
+//!   init's signal. The task's function and
 //!   argument are a pair fixed once, by the first press ([`Task::set_ref`] while
 //!   [`Task::is_fixed`] says it is not): [`powerdown_task`] for the glue, and
 //!   `allowpowerdown` ([`ALLOWPOWERDOWN`]) as its argument, where the C's

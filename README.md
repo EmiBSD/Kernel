@@ -189,7 +189,7 @@ Everything the port had at `lz-origin`; every smoke here is also LZ's, and a red
 change what they see. Seven are this repository's own: `smoke-pauth`, `smoke-vlan`, `smoke-fbcons`,
 `smoke-pfx`, `smoke-pfstress`, `smoke-abi` (N2; the ABI linked into the
 kernel image since the N5 close, decision 47) checks the line its registration prints
-(`abi: 331 syscalls, 193 native`, as `smoke-efiboot` checks under boot(8)) and runs a pipeline
+(`abi: 331 syscalls, 206 native`, as `smoke-efiboot` checks under boot(8)) and runs a pipeline
 through it (`abi-pipe-43`); `smoke-mmap` (N3) races
 msync(2) against madvise(2) on a shared file mapping, on tmpfs and on FFS, 1,000 rounds each
 (`mmapstress: ok /tmp/m rounds=1000`).

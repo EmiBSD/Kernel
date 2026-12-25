@@ -915,8 +915,8 @@ Makefile order, not shuffled (`sort -R`), and no relink kits (`/usr/share/relink
 builds), `smoke-cc` is that test. The kernel side is `uvm_mmap.c`'s file half
 (`uvm_mmapfile` over `uvn_attach`; device mappings other than `/dev/zero` report the
 unported `udv_attach`). `__thrsleep`/`__thrwakeup` (`kern_synch.c`) are `kernel::sched::thrsleep`'s
-(LZ 9fd12af2c575, taken by `lz-sync`), reached through `bsd`'s `sysent` rows (`Legacy` in the
-ABI); the one compiled caller at the pin is the shared librthread's `_rthread_dl_lock`, when
+(LZ 9fd12af2c575, taken by `lz-sync`), reached through `kernel::api::proc` as every call is
+(N9.9); the one compiled caller at the pin is the shared librthread's `_rthread_dl_lock`, when
 two threads contend for ld.so's lock (libc's `FILE` locks and the pthread mutexes are
 `futex(2)`'s on arm64 and amd64).
 
@@ -1347,8 +1347,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   unlocked. printf takes `kprintf_mutex` and the message buffer `log_mtx`, so CPUs do not
   interleave characters. Unlocked as in OpenBSD since M11a: the scheduler and the idle loop,
   `mi_switch`, the clock interrupt (`clockintr_dispatch`), the SMR thread and the IPIs.
-  Deviations: poll's rate-limit static (`poll_lasterr`, `sys_generic.rs`) and wg's
-  `wg_last_underload` are guarded (by the kernel lock and a mutex): the C touches them
+  Deviations: poll's rate-limit static (`poll_lasterr`, `kernel::file::select`) and wg's
+  `wg_last_underload` are guarded (each by its own mutex): the C touches them
   unlocked, which is a data race in Rust. The network takes SMR as in C for the ART, the
   rtable maps (the C's SRP is `smr_call` here), `rt_next`, bpf's listener lists and filters,
   pflow's list and pfsync's softc (`SMR_SLIST` is ported for them). Open, a deviation: the
@@ -1510,8 +1510,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (`trampoline.S`) on arm64, so `VBAR_EL1` keeps the kernel vectors. `pin_check` is the C's
   since M8: a system call must come from the site the executable's `PT_OPENBSD_SYSCALLS`
   (`ps_pin`) or `pinsyscalls(2)` (`ps_libcpin`) names for its number, or be `sigreturn` from
-  the trampoline (`machine::signal`'s `sigcodecall`/`sigcoderet` give the instruction's
-  length), else the process gets `SIGABRT`. `copyin(9)` is each arch's
+  the trampoline (`hal::cpu::sig`'s `sigcodecall_offset`/`sigcoderet_offset` give the
+  instruction's length), else the process gets `SIGABRT`. `copyin(9)` is each arch's
   `copy.S` behind the `machine::copy` contract, with `pcb_onfault` recovery in both page fault
   handlers (amd64 validates it against the `.nofault` table the linker script collects);
   amd64 runs without SMAP's `stac`/`clac` (no `codepatch`, `CR4.SMAP` not set).
