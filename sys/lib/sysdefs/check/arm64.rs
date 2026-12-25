@@ -7949,6 +7949,552 @@ const _: () = {
     }
 };
 
+// net/if_pflog.rs: net/if_pflog.h
+const _: () = {
+    use crate::net::if_pflog::*;
+
+    c_value! {
+        PFLOG_RULESET_NAME_SIZE = 16;
+        PFLOG_HDRLEN = 100;
+        PFLOG_REAL_HDRLEN = 100;
+        PFLOG_OLD_HDRLEN = 63;
+    }
+    // struct pfloghdr
+    c_layout! { Pfloghdr: 100, 4 {
+        length: 0, 1;
+        af: 1, 1;
+        action: 2, 1;
+        reason: 3, 1;
+        ifname: 4, 16;
+        ruleset: 20, 16;
+        rulenr: 36, 4;
+        subrulenr: 40, 4;
+        uid: 44, 4;
+        pid: 48, 4;
+        rule_uid: 52, 4;
+        rule_pid: 56, 4;
+        dir: 60, 1;
+        rewritten: 61, 1;
+        naf: 62, 1;
+        pad: 63, 1;
+        saddr: 64, 16;
+        daddr: 80, 16;
+        sport: 96, 2;
+        dport: 98, 2;
+    } }
+    c_field_sign! {
+        Pfloghdr.length: unsigned;
+        Pfloghdr.af: unsigned;
+        Pfloghdr.action: unsigned;
+        Pfloghdr.reason: unsigned;
+        Pfloghdr.ifname: unsigned;
+        Pfloghdr.ruleset: unsigned;
+        Pfloghdr.rulenr: unsigned;
+        Pfloghdr.subrulenr: unsigned;
+        Pfloghdr.uid: unsigned;
+        Pfloghdr.pid: signed;
+        Pfloghdr.rule_uid: unsigned;
+        Pfloghdr.rule_pid: signed;
+        Pfloghdr.dir: unsigned;
+        Pfloghdr.rewritten: unsigned;
+        Pfloghdr.naf: unsigned;
+        Pfloghdr.pad: unsigned;
+        Pfloghdr.sport: unsigned;
+        Pfloghdr.dport: unsigned;
+    }
+};
+
+// net/if_pflow.rs: net/if_pflow.h
+const _: () = {
+    use crate::net::if_pflow::*;
+
+    c_value! {
+        PFLOW_ID_LEN = 8;
+        PFLOW_MAXFLOWS = 30;
+        PFLOW_ENGINE_TYPE = 42;
+        PFLOW_ENGINE_ID = 42;
+        PFLOW_MAXBYTES = 0xffffffff;
+        PFLOW_TIMEOUT = 30;
+        PFLOW_TMPL_TIMEOUT = 30;
+        PFLOW_IPFIX_TMPL_SET_ID = 2;
+        PFIX_IE_octetDeltaCount = 1;
+        PFIX_IE_packetDeltaCount = 2;
+        PFIX_IE_protocolIdentifier = 4;
+        PFIX_IE_ipClassOfService = 5;
+        PFIX_IE_sourceTransportPort = 7;
+        PFIX_IE_sourceIPv4Address = 8;
+        PFIX_IE_ingressInterface = 10;
+        PFIX_IE_destinationTransportPort = 11;
+        PFIX_IE_destinationIPv4Address = 12;
+        PFIX_IE_egressInterface = 14;
+        PFIX_IE_flowEndSysUpTime = 21;
+        PFIX_IE_flowStartSysUpTime = 22;
+        PFIX_IE_sourceIPv6Address = 27;
+        PFIX_IE_destinationIPv6Address = 28;
+        PFIX_IE_flowStartMilliseconds = 152;
+        PFIX_IE_flowEndMilliseconds = 153;
+        PFIX_IE_postNATSourceIPv4Address = 225;
+        PFIX_IE_postNATDestinationIPv4Address = 226;
+        PFIX_IE_postNAPTSourceTransportPort = 227;
+        PFIX_IE_postNAPTDestinationTransportPort = 228;
+        PFLOW_SET_HDRLEN = 4;
+        PFLOW_IPFIX_TMPL_IPV4_FIELD_COUNT = 12;
+        PFLOW_IPFIX_TMPL_IPV4_ID = 256;
+        PFLOW_IPFIX_TMPL_NAT_IPV4_FIELD_COUNT = 16;
+        PFLOW_IPFIX_TMPL_NAT_IPV4_ID = 257;
+        PFLOW_IPFIX_TMPL_IPV6_FIELD_COUNT = 12;
+        PFLOW_IPFIX_TMPL_IPV6_ID = 258;
+        PFLOW_HDRLEN = 24;
+        PFLOW_IPFIX_HDRLEN = 16;
+        PFLOW_PROTO_5 = 5;
+        PFLOW_PROTO_10 = 10;
+        PFLOW_PROTO_MAX = 11;
+        PFLOW_PROTO_DEFAULT = 5;
+        PFLOW_MASK_SRCIP = 1;
+        PFLOW_MASK_DSTIP = 2;
+        PFLOW_MASK_VERSION = 4;
+    }
+    // struct pflow_flow
+    c_layout! { PflowFlow: 48, 1 {
+        src_ip: 0, 4;
+        dest_ip: 4, 4;
+        nexthop_ip: 8, 4;
+        if_index_in: 12, 2;
+        if_index_out: 14, 2;
+        flow_packets: 16, 4;
+        flow_octets: 20, 4;
+        flow_start: 24, 4;
+        flow_finish: 28, 4;
+        src_port: 32, 2;
+        dest_port: 34, 2;
+        pad1: 36, 1;
+        tcp_flags: 37, 1;
+        protocol: 38, 1;
+        tos: 39, 1;
+        src_as: 40, 2;
+        dest_as: 42, 2;
+        src_mask: 44, 1;
+        dest_mask: 45, 1;
+        pad2: 46, 2;
+    } }
+    // struct pflow_set_header
+    c_layout! { PflowSetHeader: 4, 1 {
+        set_id: 0, 2;
+        set_length: 2, 2;
+    } }
+    // struct pflow_tmpl_hdr
+    c_layout! { PflowTmplHdr: 4, 1 {
+        tmpl_id: 0, 2;
+        field_count: 2, 2;
+    } }
+    // struct pflow_tmpl_fspec
+    c_layout! { PflowTmplFspec: 4, 1 {
+        field_id: 0, 2;
+        len: 2, 2;
+    } }
+    // struct pflow_ipfix_tmpl_ipv4
+    c_layout! { PflowIpfixTmplIpv4: 52, 1 {
+        h: 0, 4;
+        src_ip: 4, 4;
+        dest_ip: 8, 4;
+        if_index_in: 12, 4;
+        if_index_out: 16, 4;
+        packets: 20, 4;
+        octets: 24, 4;
+        start: 28, 4;
+        finish: 32, 4;
+        src_port: 36, 4;
+        dest_port: 40, 4;
+        tos: 44, 4;
+        protocol: 48, 4;
+    } }
+    // struct pflow_ipfix_tmpl_nat_ipv4
+    c_layout! { PflowIpfixTmplNatIpv4: 68, 1 {
+        h: 0, 4;
+        src_ip: 4, 4;
+        dest_ip: 8, 4;
+        if_index_in: 12, 4;
+        if_index_out: 16, 4;
+        packets: 20, 4;
+        octets: 24, 4;
+        start: 28, 4;
+        finish: 32, 4;
+        post_src_ip: 36, 4;
+        post_dest_ip: 40, 4;
+        post_src_port: 44, 4;
+        post_dest_port: 48, 4;
+        src_port: 52, 4;
+        dest_port: 56, 4;
+        tos: 60, 4;
+        protocol: 64, 4;
+    } }
+    // struct pflow_ipfix_tmpl_ipv6
+    c_layout! { PflowIpfixTmplIpv6: 52, 1 {
+        h: 0, 4;
+        src_ip: 4, 4;
+        dest_ip: 8, 4;
+        if_index_in: 12, 4;
+        if_index_out: 16, 4;
+        packets: 20, 4;
+        octets: 24, 4;
+        start: 28, 4;
+        finish: 32, 4;
+        src_port: 36, 4;
+        dest_port: 40, 4;
+        tos: 44, 4;
+        protocol: 48, 4;
+    } }
+    // struct pflow_ipfix_tmpl
+    c_layout! { PflowIpfixTmpl: 176, 1 {
+        set_header: 0, 4;
+        ipv4_tmpl: 4, 52;
+        ipv4_nat_tmpl: 56, 68;
+        ipv6_tmpl: 124, 52;
+    } }
+    // struct pflow_ipfix_flow4
+    c_layout! { PflowIpfixFlow4: 54, 1 {
+        src_ip: 0, 4;
+        dest_ip: 4, 4;
+        if_index_in: 8, 4;
+        if_index_out: 12, 4;
+        flow_packets: 16, 8;
+        flow_octets: 24, 8;
+        flow_start: 32, 8;
+        flow_finish: 40, 8;
+        src_port: 48, 2;
+        dest_port: 50, 2;
+        tos: 52, 1;
+        protocol: 53, 1;
+    } }
+    // struct pflow_ipfix_nat_flow4
+    c_layout! { PflowIpfixNatFlow4: 66, 1 {
+        src_ip: 0, 4;
+        dest_ip: 4, 4;
+        if_index_in: 8, 4;
+        if_index_out: 12, 4;
+        flow_packets: 16, 8;
+        flow_octets: 24, 8;
+        flow_start: 32, 8;
+        flow_finish: 40, 8;
+        post_src_ip: 48, 4;
+        post_dest_ip: 52, 4;
+        post_src_port: 56, 2;
+        post_dest_port: 58, 2;
+        src_port: 60, 2;
+        dest_port: 62, 2;
+        tos: 64, 1;
+        protocol: 65, 1;
+    } }
+    // struct pflow_ipfix_flow6
+    c_layout! { PflowIpfixFlow6: 78, 1 {
+        src_ip: 0, 16;
+        dest_ip: 16, 16;
+        if_index_in: 32, 4;
+        if_index_out: 36, 4;
+        flow_packets: 40, 8;
+        flow_octets: 48, 8;
+        flow_start: 56, 8;
+        flow_finish: 64, 8;
+        src_port: 72, 2;
+        dest_port: 74, 2;
+        tos: 76, 1;
+        protocol: 77, 1;
+    } }
+    // struct pflow_header
+    c_layout! { PflowHeader: 24, 1 {
+        version: 0, 2;
+        count: 2, 2;
+        uptime_ms: 4, 4;
+        time_sec: 8, 4;
+        time_nanosec: 12, 4;
+        flow_sequence: 16, 4;
+        engine_type: 20, 1;
+        engine_id: 21, 1;
+        reserved1: 22, 1;
+        reserved2: 23, 1;
+    } }
+    // struct pflow_v10_header
+    c_layout! { PflowV10Header: 16, 1 {
+        version: 0, 2;
+        length: 2, 2;
+        time_sec: 4, 4;
+        flow_sequence: 8, 4;
+        observation_dom: 12, 4;
+    } }
+    // struct pflowstats
+    c_layout! { Pflowstats: 32, 8 {
+        pflow_flows: 0, 8;
+        pflow_packets: 8, 8;
+        pflow_onomem: 16, 8;
+        pflow_oerrors: 24, 8;
+    } }
+    // struct pflowreq
+    c_layout! { Pflowreq: 520, 8 {
+        flowsrc: 0, 256;
+        flowdst: 256, 256;
+        addrmask: 512, 2;
+        version: 514, 1;
+    } }
+    c_field_sign! {
+        PflowFlow.src_ip: unsigned;
+        PflowFlow.dest_ip: unsigned;
+        PflowFlow.nexthop_ip: unsigned;
+        PflowFlow.if_index_in: unsigned;
+        PflowFlow.if_index_out: unsigned;
+        PflowFlow.flow_packets: unsigned;
+        PflowFlow.flow_octets: unsigned;
+        PflowFlow.flow_start: unsigned;
+        PflowFlow.flow_finish: unsigned;
+        PflowFlow.src_port: unsigned;
+        PflowFlow.dest_port: unsigned;
+        PflowFlow.pad1: unsigned;
+        PflowFlow.tcp_flags: unsigned;
+        PflowFlow.protocol: unsigned;
+        PflowFlow.tos: unsigned;
+        PflowFlow.src_as: unsigned;
+        PflowFlow.dest_as: unsigned;
+        PflowFlow.src_mask: unsigned;
+        PflowFlow.dest_mask: unsigned;
+        PflowFlow.pad2: unsigned;
+        PflowSetHeader.set_id: unsigned;
+        PflowSetHeader.set_length: unsigned;
+        PflowTmplHdr.tmpl_id: unsigned;
+        PflowTmplHdr.field_count: unsigned;
+        PflowTmplFspec.field_id: unsigned;
+        PflowTmplFspec.len: unsigned;
+        PflowIpfixFlow4.src_ip: unsigned;
+        PflowIpfixFlow4.dest_ip: unsigned;
+        PflowIpfixFlow4.if_index_in: unsigned;
+        PflowIpfixFlow4.if_index_out: unsigned;
+        PflowIpfixFlow4.flow_packets: unsigned;
+        PflowIpfixFlow4.flow_octets: unsigned;
+        PflowIpfixFlow4.flow_start: signed;
+        PflowIpfixFlow4.flow_finish: signed;
+        PflowIpfixFlow4.src_port: unsigned;
+        PflowIpfixFlow4.dest_port: unsigned;
+        PflowIpfixFlow4.tos: unsigned;
+        PflowIpfixFlow4.protocol: unsigned;
+        PflowIpfixNatFlow4.src_ip: unsigned;
+        PflowIpfixNatFlow4.dest_ip: unsigned;
+        PflowIpfixNatFlow4.if_index_in: unsigned;
+        PflowIpfixNatFlow4.if_index_out: unsigned;
+        PflowIpfixNatFlow4.flow_packets: unsigned;
+        PflowIpfixNatFlow4.flow_octets: unsigned;
+        PflowIpfixNatFlow4.flow_start: signed;
+        PflowIpfixNatFlow4.flow_finish: signed;
+        PflowIpfixNatFlow4.post_src_ip: unsigned;
+        PflowIpfixNatFlow4.post_dest_ip: unsigned;
+        PflowIpfixNatFlow4.post_src_port: unsigned;
+        PflowIpfixNatFlow4.post_dest_port: unsigned;
+        PflowIpfixNatFlow4.src_port: unsigned;
+        PflowIpfixNatFlow4.dest_port: unsigned;
+        PflowIpfixNatFlow4.tos: unsigned;
+        PflowIpfixNatFlow4.protocol: unsigned;
+        PflowIpfixFlow6.if_index_in: unsigned;
+        PflowIpfixFlow6.if_index_out: unsigned;
+        PflowIpfixFlow6.flow_packets: unsigned;
+        PflowIpfixFlow6.flow_octets: unsigned;
+        PflowIpfixFlow6.flow_start: signed;
+        PflowIpfixFlow6.flow_finish: signed;
+        PflowIpfixFlow6.src_port: unsigned;
+        PflowIpfixFlow6.dest_port: unsigned;
+        PflowIpfixFlow6.tos: unsigned;
+        PflowIpfixFlow6.protocol: unsigned;
+        PflowHeader.version: unsigned;
+        PflowHeader.count: unsigned;
+        PflowHeader.uptime_ms: unsigned;
+        PflowHeader.time_sec: unsigned;
+        PflowHeader.time_nanosec: unsigned;
+        PflowHeader.flow_sequence: unsigned;
+        PflowHeader.engine_type: unsigned;
+        PflowHeader.engine_id: unsigned;
+        PflowHeader.reserved1: unsigned;
+        PflowHeader.reserved2: unsigned;
+        PflowV10Header.version: unsigned;
+        PflowV10Header.length: unsigned;
+        PflowV10Header.time_sec: unsigned;
+        PflowV10Header.flow_sequence: unsigned;
+        PflowV10Header.observation_dom: unsigned;
+        Pflowstats.pflow_flows: unsigned;
+        Pflowstats.pflow_packets: unsigned;
+        Pflowstats.pflow_onomem: unsigned;
+        Pflowstats.pflow_oerrors: unsigned;
+        Pflowreq.addrmask: unsigned;
+        Pflowreq.version: unsigned;
+    }
+};
+
+// net/if_pfsync.rs: net/if_pfsync.h
+const _: () = {
+    use crate::net::if_pfsync::*;
+
+    c_value! {
+        PFSYNC_VERSION = 6;
+        PFSYNC_DFLTTL = 255;
+        PFSYNC_ACT_CLR = 0;
+        PFSYNC_ACT_OINS = 1;
+        PFSYNC_ACT_INS_ACK = 2;
+        PFSYNC_ACT_OUPD = 3;
+        PFSYNC_ACT_UPD_C = 4;
+        PFSYNC_ACT_UPD_REQ = 5;
+        PFSYNC_ACT_DEL = 6;
+        PFSYNC_ACT_DEL_C = 7;
+        PFSYNC_ACT_INS_F = 8;
+        PFSYNC_ACT_DEL_F = 9;
+        PFSYNC_ACT_BUS = 10;
+        PFSYNC_ACT_OTDB = 11;
+        PFSYNC_ACT_EOF = 12;
+        PFSYNC_ACT_INS = 13;
+        PFSYNC_ACT_UPD = 14;
+        PFSYNC_ACT_TDB = 15;
+        PFSYNC_ACT_MAX = 16;
+        PFSYNC_BUS_START = 1;
+        PFSYNC_BUS_END = 2;
+        PFSYNC_HDRLEN = 20;
+        PFSYNCCTL_STATS = 1;
+        PFSYNCCTL_MAXID = 2;
+    }
+    // struct pfsync_header
+    c_layout! { PfsyncHeader: 20, 1 {
+        version: 0, 1;
+        _pad: 1, 1;
+        len: 2, 2;
+        spare: 4, 16;
+    } }
+    // struct pfsync_subheader
+    c_layout! { PfsyncSubheader: 4, 1 {
+        action: 0, 1;
+        len: 1, 1;
+        count: 2, 2;
+    } }
+    // struct pfsync_clr
+    c_layout! { PfsyncClr: 20, 1 {
+        ifname: 0, 16;
+        creatorid: 16, 4;
+    } }
+    // struct pfsync_ins_ack
+    c_layout! { PfsyncInsAck: 12, 1 {
+        id: 0, 8;
+        creatorid: 8, 4;
+    } }
+    // struct pfsync_upd_c
+    c_layout! { PfsyncUpdC: 84, 1 {
+        id: 0, 8;
+        src: 8, 32;
+        dst: 40, 32;
+        creatorid: 72, 4;
+        expire: 76, 4;
+        timeout: 80, 1;
+        state_flags: 81, 1;
+        _pad: 82, 2;
+    } }
+    // struct pfsync_upd_req
+    c_layout! { PfsyncUpdReq: 12, 4 {
+        id: 0, 8;
+        creatorid: 8, 4;
+    } }
+    // struct pfsync_del_c
+    c_layout! { PfsyncDelC: 12, 1 {
+        id: 0, 8;
+        creatorid: 8, 4;
+    } }
+    // struct pfsync_bus
+    c_layout! { PfsyncBus: 12, 1 {
+        creatorid: 0, 4;
+        endtime: 4, 4;
+        status: 8, 1;
+        _pad: 9, 3;
+    } }
+    // struct pfsync_tdb
+    c_layout! { PfsyncTdb: 52, 1 {
+        spi: 0, 4;
+        dst: 4, 28;
+        rpl: 32, 8;
+        cur_bytes: 40, 8;
+        sproto: 48, 1;
+        updates: 49, 1;
+        rdomain: 50, 2;
+    } }
+    // struct pfsyncstats
+    c_layout! { Pfsyncstats: 128, 8 {
+        pfsyncs_ipackets: 0, 8;
+        pfsyncs_ipackets6: 8, 8;
+        pfsyncs_badif: 16, 8;
+        pfsyncs_badttl: 24, 8;
+        pfsyncs_hdrops: 32, 8;
+        pfsyncs_badver: 40, 8;
+        pfsyncs_badact: 48, 8;
+        pfsyncs_badlen: 56, 8;
+        pfsyncs_badauth: 64, 8;
+        pfsyncs_stale: 72, 8;
+        pfsyncs_badval: 80, 8;
+        pfsyncs_badstate: 88, 8;
+        pfsyncs_opackets: 96, 8;
+        pfsyncs_opackets6: 104, 8;
+        pfsyncs_onomem: 112, 8;
+        pfsyncs_oerrors: 120, 8;
+    } }
+    // struct pfsyncreq
+    c_layout! { Pfsyncreq: 28, 4 {
+        pfsyncr_syncdev: 0, 16;
+        pfsyncr_syncpeer: 16, 4;
+        pfsyncr_maxupdates: 20, 4;
+        pfsyncr_defer: 24, 4;
+    } }
+    c_field_sign! {
+        PfsyncHeader.version: unsigned;
+        PfsyncHeader._pad: unsigned;
+        PfsyncHeader.len: unsigned;
+        PfsyncHeader.spare: unsigned;
+        PfsyncSubheader.action: unsigned;
+        PfsyncSubheader.len: unsigned;
+        PfsyncSubheader.count: unsigned;
+        PfsyncClr.ifname: unsigned;
+        PfsyncClr.creatorid: unsigned;
+        PfsyncInsAck.id: unsigned;
+        PfsyncInsAck.creatorid: unsigned;
+        PfsyncUpdC.id: unsigned;
+        PfsyncUpdC.creatorid: unsigned;
+        PfsyncUpdC.expire: unsigned;
+        PfsyncUpdC.timeout: unsigned;
+        PfsyncUpdC.state_flags: unsigned;
+        PfsyncUpdC._pad: unsigned;
+        PfsyncUpdReq.id: unsigned;
+        PfsyncUpdReq.creatorid: unsigned;
+        PfsyncDelC.id: unsigned;
+        PfsyncDelC.creatorid: unsigned;
+        PfsyncBus.creatorid: unsigned;
+        PfsyncBus.endtime: unsigned;
+        PfsyncBus.status: unsigned;
+        PfsyncBus._pad: unsigned;
+        PfsyncTdb.spi: unsigned;
+        PfsyncTdb.rpl: unsigned;
+        PfsyncTdb.cur_bytes: unsigned;
+        PfsyncTdb.sproto: unsigned;
+        PfsyncTdb.updates: unsigned;
+        PfsyncTdb.rdomain: unsigned;
+        Pfsyncstats.pfsyncs_ipackets: unsigned;
+        Pfsyncstats.pfsyncs_ipackets6: unsigned;
+        Pfsyncstats.pfsyncs_badif: unsigned;
+        Pfsyncstats.pfsyncs_badttl: unsigned;
+        Pfsyncstats.pfsyncs_hdrops: unsigned;
+        Pfsyncstats.pfsyncs_badver: unsigned;
+        Pfsyncstats.pfsyncs_badact: unsigned;
+        Pfsyncstats.pfsyncs_badlen: unsigned;
+        Pfsyncstats.pfsyncs_badauth: unsigned;
+        Pfsyncstats.pfsyncs_stale: unsigned;
+        Pfsyncstats.pfsyncs_badval: unsigned;
+        Pfsyncstats.pfsyncs_badstate: unsigned;
+        Pfsyncstats.pfsyncs_opackets: unsigned;
+        Pfsyncstats.pfsyncs_opackets6: unsigned;
+        Pfsyncstats.pfsyncs_onomem: unsigned;
+        Pfsyncstats.pfsyncs_oerrors: unsigned;
+        Pfsyncreq.pfsyncr_syncdev: unsigned;
+        Pfsyncreq.pfsyncr_maxupdates: signed;
+        Pfsyncreq.pfsyncr_defer: signed;
+    }
+};
+
 // net/if_vlan_var.rs: net/if_vlan_var.h
 const _: () = {
     use crate::net::if_vlan_var::*;

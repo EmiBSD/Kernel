@@ -79,11 +79,34 @@
 //!   `abi_pod!` too. Compile-time checks of every structure's size, alignment and field
 //!   offsets, the literals of the C header on LP64 (checked against it with clang, as were the
 //!   40 constants).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::net::socket::SockaddrStorage;
 use crate::netinet6::in6::In6Addr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/if.h", "netinet/in.h";
+    struct pflow_flow = PflowFlow;
+    struct pflow_set_header = PflowSetHeader;
+    struct pflow_tmpl_hdr = PflowTmplHdr;
+    struct pflow_tmpl_fspec = PflowTmplFspec;
+    struct pflow_ipfix_tmpl_ipv4 = PflowIpfixTmplIpv4;
+    struct pflow_ipfix_tmpl_nat_ipv4 = PflowIpfixTmplNatIpv4;
+    struct pflow_ipfix_tmpl_ipv6 = PflowIpfixTmplIpv6;
+    struct pflow_ipfix_tmpl = PflowIpfixTmpl;
+    struct pflow_ipfix_flow4 = PflowIpfixFlow4;
+    struct pflow_ipfix_nat_flow4 = PflowIpfixNatFlow4;
+    struct pflow_ipfix_flow6 = PflowIpfixFlow6;
+    struct pflow_header = PflowHeader;
+    struct pflow_v10_header = PflowV10Header;
+    struct pflowstats = Pflowstats;
+    struct pflowreq = Pflowreq;
+rust PFLOW_MINMTU;
+kernel after "sys/param.h", "sys/mutex.h", "sys/rwlock.h", "sys/timeout.h", "sys/task.h", "sys/mbuf.h", "sys/socket.h", "net/if.h", "net/if_var.h", "netinet/in.h";
+}
 
 /// `PFLOW_ID_LEN`.
 pub const PFLOW_ID_LEN: usize = size_of::<u64>();

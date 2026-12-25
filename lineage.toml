@@ -14900,19 +14900,19 @@ notes = "N9.0.7: c_abi! binds it to its C header. N6.2a: sockio.h's socket group
 rust = "sys/lib/sysdefs/net/if_pfsync.rs"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.0d: if_pfsync.h's wire records, action numbers and names, pfsyncstats, pfsyncreq and if_pfsync.c's subheader pairs, moved from bsd; bsd re-exports them"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: if_pfsync.h's wire records, action numbers and names, pfsyncstats, pfsyncreq and if_pfsync.c's subheader pairs, moved from bsd; bsd re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_pflow.rs"
 lz = ["sys/net/if_pflow.rs"]
 status = "redesigned"
-notes = "N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them; N8.5i: pflowreq and PFLOW_MINMTU too"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them; N8.5i: pflowreq and PFLOW_MINMTU too"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_pflog.rs"
 lz = ["sys/net/if_pflog.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/if_pflog.h>'s struct pfloghdr (abi_pod!, compile-time layout checks verified against the C header), PFLOG_RULESET_NAME_SIZE, PFLOG_HDRLEN, PFLOG_REAL_HDRLEN, PFLOG_OLD_HDRLEN moved from bsd's if_pflog.rs, which re-exports them"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <net/if_pflog.h>'s struct pfloghdr (abi_pod!, compile-time layout checks verified against the C header), PFLOG_RULESET_NAME_SIZE, PFLOG_HDRLEN, PFLOG_REAL_HDRLEN, PFLOG_OLD_HDRLEN moved from bsd's if_pflog.rs, which re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/pfvar.rs"

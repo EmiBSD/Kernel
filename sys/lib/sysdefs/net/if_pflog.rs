@@ -92,10 +92,17 @@
 //! - [`Pfloghdr`] is `abi_pod!` (LZ had no `AbiPod` impl; `pflog_packet` views its bytes
 //!   through `unsafe`), with compile-time checks of its size, alignment and every field
 //!   offset, the literals of the C header on LP64 (checked against it with clang).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::{Pid, SaFamily, Uid};
 use crate::net::if_::IFNAMSIZ;
 use crate::net::pfvar::PfAddr;
+
+crate::c_abi! {
+    after "stddef.h", "sys/types.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/tcp_fsm.h";
+    struct pfloghdr = Pfloghdr;
+}
 
 /// `PFLOG_RULESET_NAME_SIZE`.
 pub const PFLOG_RULESET_NAME_SIZE: usize = 16;

@@ -115,10 +115,9 @@
 //! LZ: sys/net/if_pfsync.rs@e8249449d905
 //!
 //! ## Deviations
-//! - [`PfsyncUpdReq`], [`PfsyncSubhClr`] and [`PfsyncSubhBus`] are `__packed __aligned(4)` in
-//!   the C; a Rust type cannot be both packed and aligned, so they are byte aligned (LZ's
-//!   choice). Their sizes and offsets are the C's, and they are only copied in and out of
-//!   mbuf data, so the bytes on the wire are the same.
+//! - [`PfsyncSubhClr`] and [`PfsyncSubhBus`] stand for structures `if_pfsync.c` declares
+//!   `__packed __aligned(4)` in place; they are byte aligned (LZ's). Their sizes and offsets are
+//!   the C's, and they are only copied in and out of mbuf data.
 //! - `struct pfsync_tdb`'s `dst`, a `union sockaddr_union` (4-byte aligned, which a packed
 //!   structure cannot hold), is its 28 bytes, the size of its largest member.
 //!
@@ -136,6 +135,10 @@
 //!   checks of every structure's size, alignment and field offsets, the literals of the C
 //!   header on LP64 (checked against it with clang, as were the 23 numeric constants; the
 //!   three alignments above excepted, as the deviation says).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//!   It found `PfsyncUpdReq` byte aligned where the C's is `__aligned(4)`: it has the C's now
+//!   (12 bytes either way, the same offsets).
 
 use core::mem::size_of;
 
@@ -143,6 +146,24 @@ use crate::net::if_::IFNAMSIZ;
 use crate::net::pfvar::PfsyncStatePeer;
 use crate::netinet::in_::InAddr;
 use crate::netinet6::in6::SockaddrIn6;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/in.h", "netinet/ip_ipsp.h", "netinet/tcp_fsm.h", "net/pfvar.h";
+    struct pfsync_header = PfsyncHeader { _pad };
+    struct pfsync_subheader = PfsyncSubheader;
+    struct pfsync_clr = PfsyncClr;
+    struct pfsync_ins_ack = PfsyncInsAck;
+    struct pfsync_upd_c = PfsyncUpdC { _pad };
+    struct pfsync_upd_req = PfsyncUpdReq;
+    struct pfsync_del_c = PfsyncDelC;
+    struct pfsync_bus = PfsyncBus { _pad };
+    struct pfsync_tdb = PfsyncTdb;
+    rust PfsyncSubhClr, PfsyncSubhBus;
+    struct pfsyncstats = Pfsyncstats;
+    struct pfsyncreq = Pfsyncreq;
+unchecked PFSYNC_ACTIONS "a table of strings, the C's an initializer; a test-ref test compares it";
+kernel after "sys/param.h", "sys/refcnt.h", "sys/mutex.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/in.h", "netinet/ip_ipsp.h", "netinet/tcp_fsm.h", "net/pfvar.h";
+}
 
 /// `PFSYNC_VERSION`.
 pub const PFSYNC_VERSION: u8 = 6;
@@ -328,9 +349,8 @@ crate::abi_pod!(PfsyncUpdC {
     _pad: [u8; 2],
 });
 
-/// `struct pfsync_upd_req` (`__packed __aligned(4)`): UPD_REQ. Packed here (alignment 1, the
-/// same 12 bytes): it is only ever copied in and out of mbuf data.
-#[repr(C, packed)]
+/// `struct pfsync_upd_req` (`__packed __aligned(4)`): UPD_REQ.
+#[repr(C, packed(4))]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct PfsyncUpdReq {
     /// `id`.
@@ -568,7 +588,7 @@ const _: () = {
     assert!(offset_of!(PfsyncUpdC, state_flags) == 81);
     assert!(offset_of!(PfsyncUpdC, _pad) == 82);
 
-    assert!(size_of::<PfsyncUpdReq>() == 12 && align_of::<PfsyncUpdReq>() == 1);
+    assert!(size_of::<PfsyncUpdReq>() == 12 && align_of::<PfsyncUpdReq>() == 4);
     assert!(offset_of!(PfsyncUpdReq, id) == 0);
     assert!(offset_of!(PfsyncUpdReq, creatorid) == 8);
 
@@ -653,6 +673,23 @@ mod tests {
             .chain(["PFSYNC_ACTIONS", "PFSYNC_HDRLEN", "PFSYNCCTL_NAMES"])
             .collect();
         crate::base::reftest::assert_complete(&defs, "PFSYNC", &[&ours[..], &elsewhere].concat());
+    }
+
+    /// `PFSYNC_ACTIONS` string by string against the header's text.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_action_names_match_the_c_header() {
+        let path = crate::base::reftest::openbsd_src().join("sys/net/if_pfsync.h");
+        let text = std::fs::read_to_string(path).unwrap();
+        let start = text.find("#define PFSYNC_ACTIONS").unwrap();
+        let mut names = std::vec::Vec::new();
+        for line in text[start..].lines() {
+            names.extend(line.split('"').skip(1).step_by(2));
+            if !line.ends_with('\\') {
+                break;
+            }
+        }
+        assert_eq!(names, PFSYNC_ACTIONS);
     }
 }
 /* </TESTS> */
