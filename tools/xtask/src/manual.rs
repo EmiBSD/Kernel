@@ -91,18 +91,15 @@ const PAGES: &[(&str, &str)] = &[
          watchpoints, symbol lookup (addresses print as numbers), ps, and most show \
          printers; WITNESS is not configured (sys/ddb/db_command.rs, Deviations).",
     ),
-    (
-        "kvm(3)",
-        "The kernel's internal structures are not the ones the installed headers describe: \
-         reading or writing /dev/kmem fails, and there is no ksyms(4). So kvm_read(3) on the \
-         running kernel does not work, nor does what needs it: procmap(1), pstat(8) -v and -d, \
-         netstat(1) -P and -A -r, and the -M and -N options of ps(1), netstat(1), vmstat(8), \
-         fstat(1), pstat(8) and others. What these programs read through sysctl(2) works.",
-    ),
+    // kvm(3) has no row: it describes the whole library, and what goes through sysctl(2) works
+    // (the user's decision of 2026-12-25).
     (
         "kvm_read(3)",
-        "Reading or writing /dev/kmem fails, so kvm_read and kvm_write on the running kernel \
-         fail.",
+        "Reading or writing /dev/kmem fails, and the kernel's internal structures are not the \
+         ones the installed headers describe. So kvm_read and kvm_write on the running kernel \
+         fail, and so does what needs them: procmap(1), pstat(8) -v and -d, netstat(1) -P and \
+         -A -r, and the -M and -N options of ps(1), netstat(1), vmstat(8), fstat(1), pstat(8) \
+         and others. What these programs read through sysctl(2) works.",
     ),
     (
         "boot(8)",
