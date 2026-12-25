@@ -44,6 +44,7 @@
 //! | `after "sys/types.h", ...` | included before the module's headers |
 //! | `libc` | the headers are libc's own (`#error` without `_LIBC`): ask as libc does |
 //! | `defines "DKTYPENAMES"` | defined before the headers: they show some names only then |
+//! | `through "netinet6/in6.h"` | that header of the module's refuses a direct include: `after` names the one that brings it |
 //! | `struct ifreq = Ifreq` | size, alignment, and every member's offset and size |
 //! | `struct pf_rule.divert = PfRuleDivert` | the same, for the anonymous type of a member |
 //! | `struct audio_mixer_set.member[] = AudioMixerSetMember` | the same, for the elements of a member that is an array |
@@ -61,6 +62,7 @@
 //! | `differs A "reason"` | deliberately not the header's value: asserted to differ |
 //! | `pointer A, B` | the C's is a pointer, ours that address as an integer: compared |
 //! | `compound A = "T" "m n[8]"` | the C's is the initializer of a `T`: its members are compared, all of ours |
+//! | `kernel compound A = "T" "m n[8]"` | the same, of an initializer the header has under `_KERNEL` |
 //! | `samebits A "reason"` | the header's bits in a type of the other sign (a flag at bit 31 of an `int`): asserted |
 //! | `differs sign T.f "reason"` | the member `f` is deliberately not of the C member's sign |
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
@@ -93,12 +95,16 @@ macro_rules! c_abi {
     (defines $($d:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
+    (through $($h:literal),+ $(,)?; $($rest:tt)*) => {
+        $crate::c_abi! { $($rest)* }
+    };
     (after $($h:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
     (kernel after $($h:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
+    (kernel compound $($rest:tt)*) => { $crate::c_abi! { compound $($rest)* } };
     (kernel unchecked $($rest:tt)*) => { $crate::c_abi! { unchecked $($rest)* } };
     (kernel struct $($rest:tt)*) => { $crate::c_abi! { struct $($rest)* } };
     (kernel union $($rest:tt)*) => { $crate::c_abi! { union $($rest)* } };

@@ -105,7 +105,8 @@ enum Class {
     Pointer,
     /// The C's is the initializer of a structure of this type, compared member by member:
     /// `compound A = "T" "m n[8]";`, an array member with its length.
-    Compound(String, Vec<(String, Option<usize>)>),
+    /// The last field: the header has it under `_KERNEL` (`kernel compound`).
+    Compound(String, Vec<(String, Option<usize>)>, bool),
 }
 
 /// How a constant's value is compared.
@@ -190,6 +191,8 @@ struct Module {
     libc: bool,
     /// The `defines` rows.
     defines: Vec<String>,
+    /// The `through` rows: headers of `headers` that refuse to be included by themselves.
+    through: Vec<String>,
     after: Vec<String>,
     kernel_after: Vec<String>,
     consts: Vec<Const>,
@@ -555,6 +558,8 @@ struct Rows {
     libc: bool,
     /// The `defines "X"` rows: macros a program defines to ask for more of a header.
     defines: Vec<String>,
+    /// The `through "X"` rows: a header read through one of `after`, which includes it.
+    through: Vec<String>,
     after: Vec<String>,
     kernel_after: Vec<String>,
     /// The `const C = RUST` rows, by our name.
@@ -702,6 +707,29 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             .then_some(());
     }
     match (first.as_str(), row) {
+        (
+            _,
+            [
+                Tok::Name(k),
+                Tok::Name(n),
+                Tok::Mark('='),
+                Tok::Text(c),
+                Tok::Text(members),
+            ],
+        ) if k == "compound" => {
+            let members = members
+                .split_whitespace()
+                .map(|w| match w.split_once('[') {
+                    None => Some((w.to_string(), None)),
+                    Some((m, len)) => {
+                        let len = len.strip_suffix(']')?.parse().ok()?;
+                        Some((m.to_string(), Some(len)))
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            rows.names
+                .push((n.clone(), Class::Compound(c.clone(), members, kernel)));
+        }
         ("kernel", [Tok::Name(u), Tok::Name(n), Tok::Text(why)]) if u == "unchecked" => {
             let class = Class::UncheckedKernel(why.clone());
             rows.names.push((n.clone(), class));
@@ -713,6 +741,7 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
         }
         ("after", [_, list @ ..]) => rows.after.extend(texts(list)?),
         ("defines", [_, list @ ..]) => rows.defines.extend(texts(list)?),
+        ("through", [_, list @ ..]) => rows.through.extend(texts(list)?),
         ("kernel", list) | ("rust", [_, list @ ..]) => {
             let class = if kernel { Class::Kernel } else { Class::Rust };
             for one in comma_list(list) {
@@ -743,29 +772,6 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
                 let [Tok::Name(n)] = one else { return None };
                 rows.names.push((n.clone(), Class::Pointer));
             }
-        }
-        (
-            "compound",
-            [
-                _,
-                Tok::Name(n),
-                Tok::Mark('='),
-                Tok::Text(c),
-                Tok::Text(members),
-            ],
-        ) => {
-            let members = members
-                .split_whitespace()
-                .map(|w| match w.split_once('[') {
-                    None => Some((w.to_string(), None)),
-                    Some((m, len)) => {
-                        let len = len.strip_suffix(']')?.parse().ok()?;
-                        Some((m.to_string(), Some(len)))
-                    }
-                })
-                .collect::<Option<Vec<_>>>()?;
-            rows.names
-                .push((n.clone(), Class::Compound(c.clone(), members)));
         }
         ("unchecked", [_, Tok::Name(n), Tok::Text(why)]) => {
             rows.names.push((n.clone(), Class::Unchecked(why.clone())));
@@ -812,6 +818,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         headers: src.headers.clone(),
         libc: rows.libc,
         defines: rows.defines,
+        through: rows.through,
         after: rows.after,
         kernel_after: rows.kernel_after,
         hidden: src.hidden.clone(),
@@ -819,6 +826,14 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
     };
     if m.headers.is_empty() {
         errors.push("no `//! Upstream: sys/...h` line names a header".to_string());
+    }
+    // A header left out of the probe is one the module names, and another has to bring it.
+    for h in &m.through {
+        if !m.headers.contains(h) {
+            errors.push(format!(
+                "`through \"{h}\"`: no `//! Upstream:` line names it"
+            ));
+        }
     }
     // The text goes into the probe as it is: a name alone, and never the one that turns the
     // question to userland into the kernel's.
@@ -1185,7 +1200,8 @@ fn probe(m: &Module, kernel: bool) -> String {
     } else {
         &m.after
     };
-    for h in after.iter().chain(&m.headers) {
+    let own = m.headers.iter().filter(|h| !m.through.contains(h));
+    for h in after.iter().chain(own) {
         let _ = writeln!(c, "#include <{h}>");
     }
     for k in &m.consts {
@@ -1197,8 +1213,8 @@ fn probe(m: &Module, kernel: bool) -> String {
             Class::KernelValue => kernel,
             Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_) => false,
         };
-        if let Class::Compound(of, members) = &k.class
-            && !kernel
+        if let Class::Compound(of, members, under) = &k.class
+            && *under == kernel
         {
             for (member, len) in members {
                 let Some(len) = len else {
@@ -1248,7 +1264,10 @@ fn probe(m: &Module, kernel: bool) -> String {
                 "#ifndef {name}\nconst __int128 emi_e_{id} = sizeof({name});\n#endif"
             );
         }
-        let kernels = matches!(k.class, Class::Kernel | Class::UncheckedKernel(_));
+        let kernels = matches!(
+            k.class,
+            Class::Kernel | Class::UncheckedKernel(_) | Class::Compound(_, _, true)
+        );
         if k.class == Class::Rust || (kernels && !kernel) {
             c.push_str(&absent(&id, name));
         }
@@ -1625,7 +1644,11 @@ impl Clang {
         let ours = |k: &Const| {
             matches!(
                 k.class,
-                Class::Kernel | Class::KernelValue | Class::Rust | Class::UncheckedKernel(_)
+                Class::Kernel
+                    | Class::KernelValue
+                    | Class::Rust
+                    | Class::UncheckedKernel(_)
+                    | Class::Compound(_, _, true)
             )
         };
         let has_kernel = m.types.iter().any(|t| t.kernel)
@@ -1754,7 +1777,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
             (Class::SameBits(_), _) => {
                 let _ = writeln!(same, "        {name} = {};", int(format!("emi_c_{id}"))?);
             }
-            (Class::Compound(_, members), _) => {
+            (Class::Compound(_, members, _), _) => {
                 let mut fields = Vec::new();
                 for (member, len) in members {
                     fields.push(format!("{}: _", written(member)));
@@ -2046,7 +2069,9 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
         fields
             .filter(|f| matches!(f.1, Bound::To(_) | Bound::Bits(_)))
             .count(),
-        consts().filter(|k| k.class == Class::Kernel).count(),
+        consts()
+            .filter(|k| matches!(k.class, Class::Kernel | Class::Compound(_, _, true)))
+            .count(),
         types().filter(|t| t.kernel).count(),
     );
     for m in bound {
@@ -2109,6 +2134,13 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
         }
         if !m.defines.is_empty() {
             note(format!("asked with {} defined", m.defines.join(", ")));
+        }
+        if !m.through.is_empty() {
+            note(format!(
+                "read through {}: {}",
+                m.after.join(", "),
+                m.through.join(", ")
+            ));
         }
         if !ours.is_empty() {
             note(format!("ours, not the C's: {}", ours.join(", ")));
@@ -2413,7 +2445,13 @@ struct fix_head { u_int tag; u_int _pad; };
         let dir = std::env::temp_dir().join(format!("emi-hdr-{}-{name}", std::process::id()));
         fs::create_dir_all(dir.join("sys")).unwrap();
         let types = "typedef unsigned int u_int; typedef unsigned char u_char;\n";
-        for (file, text) in [("types.h", types), ("param.h", types), ("fix.h", header)] {
+        let via = "#define FIX_VIA\n#include <sys/fix.h>\n#undef FIX_VIA\n";
+        for (file, text) in [
+            ("types.h", types),
+            ("param.h", types),
+            ("via.h", via),
+            ("fix.h", header),
+        ] {
             fs::write(dir.join("sys").join(file), text).unwrap();
         }
         let clang = Clang {
@@ -2771,6 +2809,33 @@ struct fix_head { u_int tag; u_int _pad; };
         ] {
             assert!(read_ir(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_header_that_refuses_a_direct_include_is_read_through_another() {
+        let guard = "#ifndef FIX_VIA\n#error \"include sys/via.h\"\n#endif\n";
+        let header = format!("{guard}{HEADER}");
+        let after = "after \"sys/types.h\";";
+        let direct = ask("through-no", &fixture(), &header).unwrap_err();
+        assert!(direct.contains("include sys/via.h"), "{direct}");
+        // Including the other header first is not enough: the header is then asked again.
+        let via = "after \"sys/types.h\", \"sys/via.h\";";
+        let text = with(&fixture(), after, via);
+        let again = ask("through-again", &text, &header).unwrap_err();
+        assert!(again.contains("include sys/via.h"), "{again}");
+        let row = format!("{via}\n    through \"sys/fix.h\";");
+        let text = with(&fixture(), after, &row);
+        // `kernel after` is the `_KERNEL` questions' own list, and needs the other header too.
+        let under = "kernel after \"sys/param.h\";";
+        let both = with(&text, under, "kernel after \"sys/param.h\", \"sys/via.h\";");
+        ask("through-yes", &both, &header).unwrap();
+        let text = with(
+            &fixture(),
+            after,
+            &format!("{after}\n    through \"sys/no.h\";"),
+        );
+        let unnamed = module(&text).unwrap_err().join("\n");
+        assert!(unnamed.contains("names it"), "{unnamed}");
     }
 
     #[test]
@@ -3150,6 +3215,25 @@ struct fix_head { u_int tag; u_int _pad; };
             said.contains("pattern does not mention field `four`"),
             "{said}"
         );
+        // The same initializer under `_KERNEL`: a `kernel compound` row asks there, and no
+        // other row finds it.
+        let under = header.replace(
+            "#define FIX_THE_ID { 7, { 1, 2, 3, 4 } }\n",
+            "#ifdef _KERNEL\n#define FIX_THE_ID { 7, { 1, 2, 3, 4 } }\n#endif\n",
+        );
+        assert!(ask("comp-hidden", &good, &under).is_err());
+        let kernel = with(&good, "compound FIX_THE_ID", "kernel compound FIX_THE_ID");
+        let check = ask("comp-kernel", &kernel, &under).unwrap();
+        build("comp-kernel", &kernel, &check).unwrap();
+        let slip = with(&kernel, "one: 7,", "one: 8,");
+        let said = build("comp-kslip", &slip, &check).unwrap_err();
+        assert!(
+            said.contains("the C header has FIX_THE_ID.one = 7"),
+            "{said}"
+        );
+        // And it says so of a name userland has too.
+        let both = ask("comp-shown", &kernel, &header).unwrap_err();
+        assert!(both.contains("FIX_THE_ID"), "{both}");
     }
 
     #[test]
