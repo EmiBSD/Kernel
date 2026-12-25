@@ -161,12 +161,11 @@ for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/init.rs
 paid_by = "N10"
 frozen = true
 
-# bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
-# kernel::base::sysctl's dispatcher by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
-# hal_bridges_register, N4.6b): the net tree (N9.1) and machdep's (N9.12). Each registration
-# leaves with its subsystem. Every other name is the dispatcher's own since N9.6: it names the
-# kernel's nodes and variables, as the C's switch does. Decision 46: the C's sysctlfn dispatch as
-# one trait.
+# bsd: the machine's sysctl(2) tree, machdep, registered with kernel::base::sysctl's dispatcher
+# (register_machdep) by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
+# hal_bridges_register, N4.6b); it goes with machdep (N9.12). Every other name is the
+# dispatcher's own since N9.6, net since N9.1: it names the kernel's functions and variables, as
+# the C's switch does. Decision 46: the C's sysctlfn dispatch as one trait.
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"

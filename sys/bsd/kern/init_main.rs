@@ -106,7 +106,6 @@ use crate::kern::kern_task::taskq_init;
 use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::tty::tty_init;
-use crate::kern::uipc_domain::domaininit;
 use crate::kern::uipc_mbuf::{mbcpuinit, mbinit};
 use crate::kern::uipc_socket::soinit;
 use crate::kern::vfs_init::{set_rootvnode, vfsinit};
@@ -127,7 +126,6 @@ use crate::kern::vm_bsd::uvm_init;
 use crate::kern::vm_bsd::uvm_init_limits;
 use crate::machine::{Machine, VmParam};
 use crate::net::if_::{ifinit, softnet_init, softnet_percpu};
-use crate::net::rtable::rtable_init;
 use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
 use crate::sys::proc::{
@@ -392,7 +390,7 @@ pub fn main() -> ! {
     // SYSVSHM / SYSVSEM / SYSVMSG: not configured.
 
     // Create default routing table before attaching lo0.
-    rtable_init();
+    kernel::net::rtable::rtable_init(&kernel::net::domain::DOMAINS);
 
     // Attach pseudo-devices.
     for pdev in ioconf().pdevinit {
@@ -409,7 +407,7 @@ pub fn main() -> ! {
     kernel::crypto::cryptosoft::swcr_init();
 
     // Initialize protocols.
-    domaininit();
+    kernel::net::domain::kern_domaininit();
 
     kernel::base::log::initconsbuf();
 

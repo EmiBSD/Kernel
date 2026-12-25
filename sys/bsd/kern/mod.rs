@@ -72,7 +72,6 @@ pub(crate) mod testmem;
 pub mod tty;
 #[forbid(unsafe_code)]
 pub mod tty_subr;
-pub mod uipc_domain;
 pub mod uipc_mbuf;
 pub mod uipc_mbuf2;
 #[forbid(unsafe_code)]

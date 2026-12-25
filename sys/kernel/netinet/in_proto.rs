@@ -121,12 +121,11 @@
 //! LZ: sys/netinet/in_proto.rs@3c62ede68802
 //!
 //! ## Deviations
-//! - The table's entries are the kernel's IP, UDP, TCP, raw IP, ICMP, IGMP, divert and the raw
+//! - [`INETSW`]'s entries are IP, UDP, TCP, raw IP, ICMP, IGMP, divert and the raw
 //!   wildcard ([`IpProtocol`], [`UdpProtocol`] since N6.6b0, [`TcpProtocol`] since N6.6a5,
 //!   [`IcmpProtocol`], [`IgmpProtocol`], [`RipProtocol`] and [`DivertProtocol`] since N6.6b1)
 //!   and IP in IP's, IPsec's ([`EncapProtocol`]) and pfsync's ([`PfsyncProtocol`]) since N8.7,
-//!   in the C's order; `bsd` assembles the slice and records it ([`inetsw_set`],
-//!   `sys/bsd/kern/uipc_domain.rs`).
+//!   in the C's order.
 //!   `IPSEC` is configured (AH, ESP and IPComp after IGMP), `NPFSYNC` (pfsync's entry) and
 //!   `NPF` (divert's); `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and, with
 //!   `INET6`, `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and `NETHERIP` are not configured,
@@ -139,10 +138,10 @@
 //! ## Redesign
 //! - LZ's `ip_protox[]` (a static array of atomics in `bsd`'s `in_proto.rs`) and the table's
 //!   address are [`InetTables`], one per glue in the network's tables (`NetTables::inet`,
-//!   D-9: the protocols are generic over the glue, `inetsw[]` cannot be a `static` of the
-//!   kernel): the table and the index of its raw entry, recorded together by [`inetsw_set`]
-//!   (N6.5d: so no reader sees the table without its raw entry; until then the index
-//!   was stored at `ip_init`, 0 before it), and `ip_protox[]`, filled by [`inetsw_init`] as
+//!   D-9: the protocols are generic over the glue, and a test's glue has a table of its own;
+//!   the kernel's is the constant [`INETSW`] since N9.1): the table and the index of its raw
+//!   entry, recorded together by [`inetsw_set`] (N6.5d: so no reader sees the table without
+//!   its raw entry; until then the index was stored at `ip_init`, 0 before it), and `ip_protox[]`, filled by [`inetsw_init`] as
 //!   the C's `ip_init` fills it. A lookup is two loads and an index ([`ip_protocol`],
 //!   `#[inline]`: per packet), the C's `inetsw[ip_protox[nxt]]`.
 //! - LZ's `inetsw[]` of `Protosw` structs of function pointers and `inetdomain` -> the
@@ -174,6 +173,7 @@ use sysdefs::netinet::in_::{
 
 use crate::assert::kpanic;
 use crate::base::sysctl::SysctlReq;
+use crate::kern::Kern;
 use crate::net::domain::{Domain, net};
 use crate::net::if_pfsync::pfsync_sysctl;
 use crate::net::if_pfsync_input::pfsync_input4;
@@ -258,9 +258,26 @@ fn raw_entry<G: ProcGlue>(sw: &[&'static dyn Protocol<G>]) -> Option<usize> {
     })
 }
 
-/// `inetsw[]` recorded with its raw entry, once (the glue's boot, before `domaininit`: `bsd`
-/// assembles it of its rows and the kernel's entries; a second call, a test's, keeps the first
-/// table). The raw entry is the table's from here on, before `ip_init`.
+/// `inetsw[]`: the internet protocol switch, in the C's order with the options of GENERIC.
+pub static INETSW: [&dyn Protocol<Kern>; 14] = [
+    &IpProtocol::<Kern>::NEW,
+    &UdpProtocol::<Kern>::NEW,
+    &TcpProtocol::<Kern>::NEW,
+    &RipProtocol::<Kern>::RAW,
+    &IcmpProtocol::<Kern>::NEW,
+    &EncapProtocol::<Kern>::IPV4,
+    &EncapProtocol::<Kern>::IPV6,
+    &IgmpProtocol::<Kern>::NEW,
+    &EncapProtocol::<Kern>::AH,
+    &EncapProtocol::<Kern>::ESP,
+    &EncapProtocol::<Kern>::IPCOMP,
+    &PfsyncProtocol::<Kern>::NEW,
+    &DivertProtocol::<Kern>::NEW,
+    &RipProtocol::<Kern>::WILD,
+];
+
+/// `inetsw[]` recorded with its raw entry, once (before `domaininit`; a second call, a test's,
+/// keeps the first table). The raw entry is the table's from here on, before `ip_init`.
 pub fn inetsw_set<G: ProcGlue>(sw: &'static [&'static dyn Protocol<G>]) {
     let raw = raw_entry(sw).unwrap_or(usize::MAX);
     let _ = tables::<G>().sw.set(Inetsw { sw, raw });
@@ -301,9 +318,8 @@ pub fn ip_protocol<G: ProcGlue>(nxt: i32) -> Option<&'static dyn Protocol<G>> {
     t.sw.get()?.sw.get(usize::from(i)).copied()
 }
 
-/// `inetdomain`: the internet domain, its protocols the glue's `inetsw[]` ([`inetsw_set`], in
-/// the C's order: the kernel's IP, ICMP and IGMP entries beside `bsd`'s transports and IPsec
-/// until they move).
+/// `inetdomain`: the internet domain, its protocols the glue's `inetsw[]` ([`inetsw_set`]: the
+/// kernel's is [`INETSW`]).
 pub struct InetDomain<G: ProcGlue>(PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> InetDomain<G> {
@@ -1094,6 +1110,98 @@ mod tests {
             assert!(pr.has_ctloutput() && pr.usrreqs().is_some());
             assert_eq!(pr.domain().family(), i32::from(AF_INET));
         }
+    }
+
+    /// The kernel's own table: each protocol found by its number and type, the raw wildcard, and
+    /// the rows in in_proto.c's order.
+    #[test]
+    fn the_inet_protocols_are_found_by_number_and_type() {
+        use crate::net::domain::{pffinddomain, pffindproto, pffindtype};
+        use sysdefs::net::socket::{AF_ROUTE, AF_UNIX, PF_UNSPEC, SOCK_DGRAM};
+        crate::net::domain::kern_domains_set();
+        let f = i32::from(AF_INET);
+        assert!(pffinddomain::<Kern>(f).is_some_and(|d| d.name() == "inet"));
+        assert!(pffinddomain::<Kern>(i32::from(AF_ROUTE)).is_some());
+        assert!(pffinddomain::<Kern>(i32::from(AF_UNIX)).is_some());
+        assert!(pffinddomain::<Kern>(i32::from(PF_UNSPEC)).is_none());
+
+        let icmp = pffindproto::<Kern>(f, IPPROTO_ICMP, SOCK_RAW).expect("icmp");
+        assert_eq!(i32::from(icmp.protocol()), IPPROTO_ICMP);
+        let udp = pffindproto::<Kern>(f, IPPROTO_UDP, SOCK_DGRAM).expect("UDP");
+        assert!(udp.usrreqs().is_some() && udp.has_ctloutput());
+        assert!(udp.has_sysctl());
+        // An unknown raw protocol gets the raw wildcard; IPPROTO_RAW has its own entry.
+        let wild = pffindproto::<Kern>(f, 200, SOCK_RAW).expect("the raw wildcard");
+        assert_eq!((wild.ty(), wild.protocol()), (SOCK_RAW as i16, 0));
+        let raw = pffindproto::<Kern>(f, IPPROTO_RAW, SOCK_RAW).expect("raw IP");
+        assert_eq!(i32::from(raw.protocol()), IPPROTO_RAW);
+        for pr in [wild, raw, icmp] {
+            assert!(pr.usrreqs().is_some() && pr.has_ctloutput());
+        }
+        let div = pffindproto::<Kern>(f, sysdefs::netinet::in_::IPPROTO_DIVERT, SOCK_RAW)
+            .expect("divert");
+        assert!(div.has_sysctl());
+        // IPsec's and IP-in-IP's sockets are raw IP's; IP-in-IP's have no sysctls of their own
+        // but IPv4's.
+        for (n, sysctl) in [
+            (sysdefs::netinet::in_::IPPROTO_IPV4, true),
+            (sysdefs::netinet::in_::IPPROTO_IPV6, false),
+            (sysdefs::netinet::in_::IPPROTO_AH, true),
+            (sysdefs::netinet::in_::IPPROTO_ESP, true),
+            (sysdefs::netinet::in_::IPPROTO_IPCOMP, true),
+        ] {
+            let pr = pffindproto::<Kern>(f, n, SOCK_RAW).expect("an entry");
+            assert_eq!(i32::from(pr.protocol()), n);
+            assert!(pr.usrreqs().is_some() && pr.has_ctloutput());
+            assert_eq!(pr.has_sysctl(), sysctl, "{n}");
+        }
+        // pfsync's, a raw socket with a sysctl: without its entry the number would
+        // go to the raw wildcard, whose own is 0, and no peer's states would come in.
+        let sync = pffindproto::<Kern>(f, sysdefs::netinet::in_::IPPROTO_PFSYNC, SOCK_RAW);
+        let sync = sync.expect("pfsync");
+        assert_eq!(
+            i32::from(sync.protocol()),
+            sysdefs::netinet::in_::IPPROTO_PFSYNC
+        );
+        assert!(sync.usrreqs().is_some() && sync.has_ctloutput());
+        assert!(sync.has_sysctl() && sync.flags() & PR_MPSYSCTL != 0);
+        // in_proto.c's order, with the options of GENERIC.
+        let rows: std::vec::Vec<i32> = pffinddomain::<Kern>(f)
+            .expect("the domain")
+            .protocols()
+            .iter()
+            .map(|p| i32::from(p.protocol()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                0,
+                IPPROTO_UDP,
+                sysdefs::netinet::in_::IPPROTO_TCP,
+                IPPROTO_RAW,
+                IPPROTO_ICMP,
+                sysdefs::netinet::in_::IPPROTO_IPV4,
+                sysdefs::netinet::in_::IPPROTO_IPV6,
+                sysdefs::netinet::in_::IPPROTO_IGMP,
+                sysdefs::netinet::in_::IPPROTO_AH,
+                sysdefs::netinet::in_::IPPROTO_ESP,
+                sysdefs::netinet::in_::IPPROTO_IPCOMP,
+                sysdefs::netinet::in_::IPPROTO_PFSYNC,
+                sysdefs::netinet::in_::IPPROTO_DIVERT,
+                0,
+            ]
+        );
+        let dgram = pffindtype::<Kern>(f, SOCK_DGRAM).expect("a datagram protocol");
+        assert!(
+            core::ptr::addr_eq(dgram, udp),
+            "UDP, the first SOCK_DGRAM entry"
+        );
+        let tcp = pffindtype::<Kern>(f, sysdefs::net::socket::SOCK_STREAM).expect("TCP");
+        assert_eq!(
+            i32::from(tcp.protocol()),
+            sysdefs::netinet::in_::IPPROTO_TCP
+        );
+        assert!(tcp.usrreqs().is_some() && tcp.has_ctloutput());
     }
 }
 /* </TESTS> */

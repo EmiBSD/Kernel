@@ -528,11 +528,13 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 | `ffs` | `option FFS` | the fast file system (`sys/ufs`) and its `vfsconflist[]` entry; default |
 | `ffs2` | `option FFS2` | FFS2 (UFS2 dinodes, the 64 KB super-block) in ffs; default |
 | `qemu` | — | QEMU-only exits (`isa-debug-exit`, semihosting), the boot self-tests, the TSC under TCG and the `uptime went backwards` check |
-| `inet6` | `option INET6` | IPv6: the `#ifdef INET6` sites outside `sys/netinet6` and `inet6domain` in `domains[]`; default, as in GENERIC. `sys/netinet6` itself (and the IPv6 tables and usrreqs it names, `route6_cache`, `tcp6_usrreqs`, ...) always compiles, like a library nothing reaches without the option, so the tree builds both ways |
 | `multiprocessor` | `option MULTIPROCESSOR` | a default since decision 40 (the user, 2026-10-17): the MULTIPROCESSOR kernel is the only one built (every recipe, image, smoke and host test; `hal`, `kernel` and `abi` have no such option, their code is MULTIPROCESSOR only), and `bsd`'s `lib.rs` refuses a build without it. Until then it was off by default and `smoke-up` booted a kernel built without it; now `smoke-up` boots this one with `-smp 1`. The uniprocessor branches still in `bsd`'s inherited and adapted modules are unbuilt and go when N4 redesigns those files. Since M11e every `just smoke` recipe boots it, since 2026-10-07 with `-smp 2` but for the `smp4` group ("Parallel smokes"). M11a: `MAXCPUS` 255/256, the kernel lock and the spinning mutex (`kern_lock.c`), the Limine MP request and the application processors' start (see "Deviations"); `just smoke-mp` boots it with `-smp 4`. M11d: `NET_TASKQ` 8 softnet queues, `softnet_percpu` keeps one per CPU; `just smoke-net-mp` runs both VMs of the two-VM smokes on it |
 | `fuse` | `option FUSE` | FUSE (`sys/miscfs/fuse`), its `vfsconflist[]` entry, `cdevsw[]` 92 (`/dev/fuse0`) and `fuseattach` in `pdevinit[]`; default, as in GENERIC |
 
 More appear as they are needed (`small_kernel`, ...), one per `option(4)`.
+
+IPv6 (`option INET6`, in GENERIC) is no feature since N9.1: `kernel` always has it, and `bsd`'s
+`inet6` gated the protocol tables that are now the kernel's constants.
 
 An `option` that only some architectures' GENERIC sets (`option NTFS`, in amd64's alone), a driver
 `files.<arch>` lists only for amd64 (the ISA stack, VT-d, the VGA console) and amd64 GENERIC's
@@ -2096,11 +2098,10 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 - IPv4 and routing (M7b): `net/art.c`, `net/rtable.c`, `net/route.c`, `netinet/in.c`,
   `if_ether.c` (ARP), `ip_input.c`, `ip_output.c`, `ip_icmp.c` and the checksums are OpenBSD's.
   `main` calls `rtable_init` before the pseudo-devices and `domaininit` after them, as in C;
-  `domains[]` (`kern/uipc_domain.rs`) holds `inetdomain` and `routedomain`, and `unixdomain`
-  is reported until sockets exist. There are no sockets: the routing socket half of
-  `net/rtsock.c` that `route.c` calls (`rtm_miss`, `rtm_addr`, `rtm_ifchg`, ...) builds its
-  messages and reports their delivery, and a kernel caller of `in_control` passes a NULL
-  socket, which counts as privileged. SMR and SRP are not ported, so routes and ART tables
+  `domains[]` is the constant `kernel::net::domain::DOMAINS` since N9.1 (`pfkey`, `inet6`,
+  `inet`, `unix`, `route`), with `inetsw[]` and `inet6sw[]` beside it (`INETSW`, `INET6SW`). At
+  M7b it held `inetdomain` and `routedomain` alone and there were no sockets: a kernel caller
+  of `in_control` passes a NULL socket, which counts as privileged. SMR and SRP are not ported, so routes and ART tables
   are freed at once instead of after a grace period, sound on one CPU with a kernel that is
   not preempted. At M7b the socket options waited for sockets, and most protocols were not
   configured. Since then TCP, UDP, raw IP, IGMP and IPv6 are the kernel's (N6), and so are
@@ -2187,7 +2188,7 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   so is `stoeplitz` (pf's state hashes, `inp_flowid`), and so are `pseudo-device pfsync` and
   `pflow` (the user's decision of 2026-10-03): `pfsyncattach` and `pflowattach` in
   `pdevinit[]`, `IPPROTO_PFSYNC` in `inetsw[]`, `net.pflow` in `net_sysctl`, the pf and IPsec
-  hooks. `INET6` is configured since M9+ (feature `inet6`), so pf's IPv6 and NAT64 (`af-to`, `netinet/inet_nat64.c`) paths are real.
+  hooks. `INET6` is configured since M9+, so pf's IPv6 and NAT64 (`af-to`, `netinet/inet_nat64.c`) paths are real.
   All of it is the kernel's since N8.7 (`sys/kernel/net/pf/`, `if_pflog.rs`, `if_pfsync.rs`,
   `if_pflow.rs`), with bpf(4)'s taps on `pflog0` and `divert-packet` to the divert sockets
   (`sys/kernel/netinet/ip_divert.rs`). The ABI structures pf shares with pfctl(8) keep the C
