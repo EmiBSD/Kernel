@@ -843,7 +843,6 @@ mod tests {
     // offset), the dirent helpers, and the constants against the C header (`just test-ref`).
 
     use core::mem::offset_of;
-    use std::{assert, assert_eq};
 
     use super::*;
 

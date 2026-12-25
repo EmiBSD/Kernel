@@ -119,6 +119,7 @@
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
+#[cfg(feature = "nfsclient")]
 use sysdefs::vm::swap::NETDEV;
 
 use hal::cpu::intr::{IPL_BIO, splraise};
