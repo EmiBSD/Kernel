@@ -247,7 +247,7 @@ macro_rules! c_field_sign {
         matches!(c_field_sign!(@of $t $f), (true, true) | (false, false))
     };
     (@ $t:ident $f:ident pointer unsigned) => {
-        matches!(c_field_sign!(@of $t $f), (true, false) | (false, false))
+        matches!(c_field_sign!(@of $t $f), (_, false))
     };
     (@of $t:ident $f:ident) => {
         $crate::check::assert::field_sign(|v: &$t| &raw const v.$f)
