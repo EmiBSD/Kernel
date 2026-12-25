@@ -59,8 +59,8 @@
 //! trees: the nodes whose state is the kernel's (`kern.proc`, `kern.proc_args`,
 //! `kern.proc_cwd`, `kern.securelevel`, `kern.hostname`, `kern.forkstat`, `hw.disknames`,
 //! `hw.diskstats`, `hw.cpuspeed`, `hw.battery`, `hw.vendor`, ...) are served here, `kern.file`
-//! by [`sysctl_file`](super::sysctl_file), the others by the [`SysctlNode`]s their subsystems
-//! register.
+//! by [`sysctl_file`](super::sysctl_file), those of the kernel's other modules by theirs, and
+//! the few of `bsd` by the [`SysctlNode`]s it registers.
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
@@ -73,14 +73,19 @@
 //!   in and out (a size query passes `oldp` 0 and gets the length back). No node of `kern`
 //!   takes the process.
 //! - The copy-out is `hal::user::UserPtr`'s (the `UserCopy` bridge), not `bsd`'s `copyout`.
-//! - N4.6b: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's `switch`es
-//!   over a registry: the kernel serves the ids whose state is its own and a subsystem still
-//!   in `bsd` registers a [`SysctlNode`] for each of its ids ([`register_top`],
-//!   [`register_kern`], [`register_hw`]) and its `sysctl_bounded_arr` variables
-//!   ([`register_kern_vars`], [`register_hw_vars`]); one `bridges.toml` row (`SysctlNode`,
-//!   paid when the last subsystem moves in). An id nobody registered answers as the C does
-//!   for a case its configuration compiled out (`EOPNOTSUPP` at the top and for a leaf,
-//!   `ENOTDIR` for a `kern` directory), never a panic.
+//! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
+//!   `switch`es, which name the functions and variables of the kernel's modules, as the C
+//!   does. A subsystem still in `bsd` registers a [`SysctlNode`] for each of its ids:
+//!   `net`, `machdep` and `ddb` ([`register_top`]), `kern.malloc`, `kern.pool` and
+//!   `kern.pool_debug` ([`register_kern`]), and the variable of `kern.splassert`
+//!   ([`register_kern_vars`]); one `bridges.toml` row (`SysctlNode`, paid when the last
+//!   subsystem moves in). An id nobody registered answers as the C does for a case its
+//!   configuration compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a
+//!   `kern` directory), never a panic.
+//! - N9.6: the variables of `conf/param.c` are where they are used: `maxprocess` and
+//!   `maxthread` in `kernel::proc`, `utc_offset` in `kernel::time`, `physmem` in
+//!   `kernel::vm::page`; `ncpus` is here, with `ncpusfound`, and cpu(4) counts it. The
+//!   version strings and the machine's name are [`vers`]'s, which the image hands over once.
 //! - The vslock rule is the dispatcher's data, not a node's property: which top-level trees
 //!   are vslocked (`vm`, `vfs`, `machdep`, `ddb`; not `kern`, `hw`, `net`), which `kern`
 //!   leaves and directories are served without the lock and which inside it (`kern_sysctl`
@@ -112,14 +117,14 @@
 //!   (a test glue stands in for a terminal it does not make). `ps_mainproc` is the
 //!   process's main-thread slot.
 //! - `kern.ttycount` is the kernel's (`kernel::tty::tty_count`, N4.7b) and `kern.tty` is
-//!   `kernel::tty::TtyNode`, which `bsd` registers over its glue.
+//!   `kernel::tty::TtyNode`.
 //! - `kern.cp_time`, `kern.cp_time2`, `kern.cpustats`, `kern.clockrate`, `hw.smt` and
 //!   `hw.blockcpu` are the kernel's own since N9.5 (`bsd`'s registered nodes until then): each
 //!   CPU's times are its `kernel::sched::SchedCpu`'s, found by its number, which is its unit.
 //! - `kern.file` is [`sysctl_file`](super::sysctl_file)'s since N9.6, which the dispatcher
 //!   names.
 //! - `kern.timecounter` is `kernel::time::tc::TcNode` and `kern.clockintr`
-//!   `kernel::time::clockintr::ClockintrNode` (N4.8a), which `bsd` registers; N4.8a's helpers
+//!   `kernel::time::clockintr::ClockintrNode` (N4.8a); N4.8a's helpers
 //!   (`rdint`, `int_bounded`, `string`, `rdstring`) are this module's.
 //! - `fill_kproc` runs under the caller's `ps_mtx` (a `MutexedGuard` it borrows), so the
 //!   vmspace reference it takes comes back as a [`KprocVm`] the caller drops after the
@@ -136,7 +141,9 @@
 //! ## Deviations
 //! - Every node whose subsystem is not ported reports itself with `unported!` and fails with
 //!   `ENOSYS`: `kern.proc_vmmap` after its checks (`fill_vmmap`),
-//!   `hw.setperf`/`hw.perfpolicy` (`sched_bsd.c`). `kern.proc_cwd` of a process without a
+//!   `hw.setperf`/`hw.perfpolicy` (`sched_bsd.c`). `resettodr` after a new `kern.utc_offset`
+//!   is reported and skipped (inherited): the clock is stepped, the chip keeps its time until
+//!   the next periodic `resettodr`. `kern.proc_cwd` of a process without a
 //!   current directory (none has one before a root file system is mounted) is `ENOENT`.
 //! - Options this kernel does not configure are compiled out as in C: `DEBUG_SYSCTL`
 //!   (`CTL_DEBUG` is `EOPNOTSUPP`), `SYSVMSG`/`SYSVSEM`/`SYSVSHM` (0), `NDT` (`kern.allowdt`),
@@ -174,39 +181,42 @@ use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::SHRT_MAX;
+use sysdefs::base::param::OpenBSD;
 use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX, PATH_MAX};
 use sysdefs::base::types::{Dev, Pid};
+use sysdefs::dev::disklabel::{MAXPARTITIONS, RAW_PART};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
 use sysdefs::proc::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use sysdefs::proc::sysctl::{
     CTL_DDB, CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_MAXID, CTL_MAXNAME, CTL_NET, CTL_VFS, CTL_VM,
     EPROC_CTTY, EPROC_LKUNVEIL, EPROC_UNVEIL, HW_ALLOWPOWERDOWN, HW_BATTERY, HW_BATTERY_CHARGEMODE,
     HW_BATTERY_CHARGESTART, HW_BATTERY_CHARGESTOP, HW_BLOCKCPU, HW_BYTEORDER, HW_CPUSPEED,
-    HW_DISKNAMES, HW_DISKSTATS, HW_MAXID, HW_MODEL, HW_NCPUONLINE, HW_PAGESIZE, HW_PERFPOLICY,
-    HW_PHYSMEM, HW_PHYSMEM64, HW_POWER, HW_PRODUCT, HW_SENSORS, HW_SERIALNO, HW_SETPERF, HW_SMT,
-    HW_UCOMNAMES, HW_USERMEM, HW_USERMEM64, HW_UUID, HW_VENDOR, HW_VERSION, KERN_ALLOWKMEM,
-    KERN_ARGMAX, KERN_AUDIO, KERN_AUTOCONF_SERIAL, KERN_BOOTTIME, KERN_CACHEPCT, KERN_CCPU,
-    KERN_CLOCKINTR, KERN_CLOCKRATE, KERN_CONSBUF, KERN_CONSBUFSIZE, KERN_CONSDEV, KERN_CPTIME,
-    KERN_CPTIME2, KERN_CPUSTATS, KERN_DOMAINNAME, KERN_EVCOUNT, KERN_FILE, KERN_FORKSTAT,
-    KERN_FSCALE, KERN_FSYNC, KERN_GLOBAL_PTRACE, KERN_HOSTID, KERN_HOSTNAME, KERN_INTRCNT,
-    KERN_JOB_CONTROL, KERN_MALLOCSTATS, KERN_MAXCLUSTERS, KERN_MAXFILES, KERN_MAXID,
-    KERN_MAXPARTITIONS, KERN_MAXPROC, KERN_MAXTHREAD, KERN_MBSTAT, KERN_MSGBUF, KERN_MSGBUFSIZE,
-    KERN_NCHSTATS, KERN_NETLIVELOCKS, KERN_NFILES, KERN_NGROUPS, KERN_NOSUIDCOREDUMP, KERN_NPROCS,
-    KERN_NTHREADS, KERN_NUMVNODES, KERN_OSRELEASE, KERN_OSREV, KERN_OSTYPE, KERN_OSVERSION,
-    KERN_PFSTATUS, KERN_POOL, KERN_POOL_DEBUG, KERN_POSIX1, KERN_PROC, KERN_PROC_ALL,
-    KERN_PROC_ARGS, KERN_PROC_ARGV, KERN_PROC_CWD, KERN_PROC_ENV, KERN_PROC_KTHREAD,
-    KERN_PROC_NARGV, KERN_PROC_NENV, KERN_PROC_NOBROADCASTKILL, KERN_PROC_PGRP, KERN_PROC_PID,
-    KERN_PROC_RUID, KERN_PROC_SESSION, KERN_PROC_SHOW_THREADS, KERN_PROC_TTY, KERN_PROC_UID,
-    KERN_PROC_VMMAP, KERN_RAWPARTITION, KERN_SAVED_IDS, KERN_SECURELVL, KERN_SOMAXCONN,
-    KERN_SOMINCONN, KERN_STACKGAPRANDOM, KERN_SYSVMSG, KERN_SYSVSEM, KERN_SYSVSHM,
-    KERN_TIMECOUNTER, KERN_TIMEOUT_STATS, KERN_TTY, KERN_TTYCOUNT, KERN_UTC_OFFSET, KERN_VERSION,
-    KERN_WATCHDOG, KERN_WXABORT, KI_NOCPU, KinfoProc, KinfoVmentry, SYSCTL_INT_READONLY,
-    SysctlBoundedArgs,
+    HW_DISKCOUNT, HW_DISKNAMES, HW_DISKSTATS, HW_MACHINE, HW_MODEL, HW_NCPU, HW_NCPUFOUND,
+    HW_NCPUONLINE, HW_PAGESIZE, HW_PERFPOLICY, HW_PHYSMEM, HW_PHYSMEM64, HW_POWER, HW_PRODUCT,
+    HW_SENSORS, HW_SERIALNO, HW_SETPERF, HW_SMT, HW_UCOMNAMES, HW_USERMEM, HW_USERMEM64, HW_UUID,
+    HW_VENDOR, HW_VERSION, KERN_ALLOWKMEM, KERN_ARGMAX, KERN_AUDIO, KERN_AUTOCONF_SERIAL,
+    KERN_BOOTTIME, KERN_CACHEPCT, KERN_CCPU, KERN_CLOCKINTR, KERN_CLOCKRATE, KERN_CONSBUF,
+    KERN_CONSBUFSIZE, KERN_CONSDEV, KERN_CPTIME, KERN_CPTIME2, KERN_CPUSTATS, KERN_DOMAINNAME,
+    KERN_EVCOUNT, KERN_FILE, KERN_FORKSTAT, KERN_FSCALE, KERN_FSYNC, KERN_GLOBAL_PTRACE,
+    KERN_HOSTID, KERN_HOSTNAME, KERN_INTRCNT, KERN_JOB_CONTROL, KERN_MALLOCSTATS, KERN_MAXCLUSTERS,
+    KERN_MAXFILES, KERN_MAXID, KERN_MAXLOCKSPERUID, KERN_MAXPARTITIONS, KERN_MAXPROC,
+    KERN_MAXTHREAD, KERN_MAXVNODES, KERN_MBSTAT, KERN_MSGBUF, KERN_MSGBUFSIZE, KERN_NCHSTATS,
+    KERN_NETLIVELOCKS, KERN_NFILES, KERN_NGROUPS, KERN_NOSUIDCOREDUMP, KERN_NPROCS, KERN_NTHREADS,
+    KERN_NUMVNODES, KERN_OSRELEASE, KERN_OSREV, KERN_OSTYPE, KERN_OSVERSION, KERN_PFSTATUS,
+    KERN_POOL, KERN_POOL_DEBUG, KERN_POSIX1, KERN_PROC, KERN_PROC_ALL, KERN_PROC_ARGS,
+    KERN_PROC_ARGV, KERN_PROC_CWD, KERN_PROC_ENV, KERN_PROC_KTHREAD, KERN_PROC_NARGV,
+    KERN_PROC_NENV, KERN_PROC_NOBROADCASTKILL, KERN_PROC_PGRP, KERN_PROC_PID, KERN_PROC_RUID,
+    KERN_PROC_SESSION, KERN_PROC_SHOW_THREADS, KERN_PROC_TTY, KERN_PROC_UID, KERN_PROC_VMMAP,
+    KERN_RAWPARTITION, KERN_SAVED_IDS, KERN_SECURELVL, KERN_SOMAXCONN, KERN_SOMINCONN,
+    KERN_STACKGAPRANDOM, KERN_SYSVMSG, KERN_SYSVSEM, KERN_SYSVSHM, KERN_TIMECOUNTER,
+    KERN_TIMEOUT_STATS, KERN_TTY, KERN_TTYCOUNT, KERN_UTC_OFFSET, KERN_VERSION, KERN_WATCHDOG,
+    KERN_WXABORT, KI_NOCPU, KinfoProc, KinfoVmentry, SYSCTL_INT_READONLY, SysctlBoundedArgs,
 };
 use sysdefs::proc::unistd::_POSIX_VERSION;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
 use crate::assert::kpanic;
+use crate::base::vers;
 use crate::file::uio::UioMove;
 use crate::proc::pledge::pledge_sysctl;
 use crate::proc::resource::{RLIMIT_RSS, TU_ITICKS, TU_STICKS, TU_UTICKS, Tusage};
@@ -216,6 +226,7 @@ use crate::proc::{
     THREAD_PID_OFFSET, Thread, prfind, suser,
 };
 use crate::sched::SchedCpu;
+use crate::time::UTC_OFFSET;
 use crate::vm::map::{VmMap, VmspaceRef};
 
 /// The user side of a sysctl request (`oldp`, `oldlenp`, `newp`, `newlen`).
@@ -270,16 +281,6 @@ fn copyin_int(newp: usize) -> Result<i32, Errno> {
 /// `copyout(&v, oldp, sizeof(int))`.
 fn copyout_int(v: i32, oldp: usize) -> Result<(), Errno> {
     UserPtr::<i32>::new(oldp).copyout(&v)
-}
-
-/// A read-only string leaf the registering subsystem names (`kern.ostype`, `hw.machine`):
-/// [`rdstring`] of its bytes.
-pub struct RdString(pub &'static [u8]);
-
-impl SysctlNode for RdString {
-    fn sysctl(&self, _name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-        rdstring(req, self.0)
-    }
 }
 
 /// `sysctl_int_lower`: reads, or writes that lower the value (the C's unsigned comparison:
@@ -687,6 +688,10 @@ pub fn set_cpu_model(model: &[u8]) {
     CPU_MODEL.replace(buf);
 }
 
+/// `ncpus`: number of CPUs running the kernel (`hw.ncpu`): 1 for the boot CPU, one more for
+/// each application processor that cpu(4) attaches.
+pub static NCPUS: AtomicI32 = AtomicI32::new(1);
+
 /// `ncpusfound`: number of CPUs we find (`hw.ncpufound`), counted by the machine's root bus
 /// as it walks its CPUs (arm64's `mainbus_attach_cpus`, amd64's `bsd` mainbus); 1 until then.
 pub static NCPUSFOUND: AtomicI32 = AtomicI32::new(1);
@@ -716,34 +721,32 @@ static CCPU: AtomicI32 = AtomicI32::new(crate::sched::CCPU as i32);
 /// `byte_order`.
 static BYTE_ORDER: AtomicI32 = AtomicI32::new(BYTE_ORDER_C);
 
-/// `kern_vars[]`, the kernel's entries: the `kern` integers `sysctl_bounded_arr` serves whose
-/// variable is the kernel's. The others (`maxvnodes`, `maxproc`, `maxfiles`, `nfiles`,
-/// `ttycount`, ...) are their subsystems' table ([`register_kern_vars`]), searched after this
-/// one: the C's one array in two pieces, the same lookup.
-static KERN_VARS: [SysctlBoundedArgs; 17] = [
+/// `openbsd`: morally const, as the four below.
+static OPENBSD: AtomicI32 = AtomicI32::new(OpenBSD as i32);
+/// `maxpartitions`.
+static MAXPARTITIONS_VAR: AtomicI32 = AtomicI32::new(MAXPARTITIONS as i32);
+/// `raw_part`: the 'c' partition.
+static RAW_PART_VAR: AtomicI32 = AtomicI32::new(RAW_PART as i32);
+/// `fscale`, read-only: the scheduler's constant.
+static FSCALE: AtomicI32 = AtomicI32::new(crate::sched::FSCALE as i32);
+
+/// `kern_vars[]`: the `kern` integers `sysctl_bounded_arr` serves. Two of the C's entries are
+/// arms of the dispatcher, whose variables each glue has its own (`maxvnodes`, `tty_count`),
+/// and `splassert_ctl` is a subsystem's ([`register_kern_vars`]), searched after this table.
+static KERN_VARS: [SysctlBoundedArgs; 27] = [
+    SysctlBoundedArgs::readonly(KERN_OSREV, &OPENBSD),
+    SysctlBoundedArgs::new(KERN_MAXPROC, &crate::proc::MAXPROCESS, 0, i32::MAX),
+    SysctlBoundedArgs::new(KERN_MAXFILES, &crate::file::MAXFILES, 0, i32::MAX),
+    SysctlBoundedArgs::readonly(KERN_NFILES, &crate::file::NUMFILES),
     SysctlBoundedArgs::readonly(KERN_ARGMAX, &ARG_MAX_VAR),
     SysctlBoundedArgs::readonly(KERN_POSIX1, &POSIX_VERSION),
     SysctlBoundedArgs::readonly(KERN_NGROUPS, &NGROUPS_MAX_VAR),
     SysctlBoundedArgs::readonly(KERN_JOB_CONTROL, &INT_ONE),
     SysctlBoundedArgs::readonly(KERN_SAVED_IDS, &INT_ONE),
+    SysctlBoundedArgs::readonly(KERN_MAXPARTITIONS, &MAXPARTITIONS_VAR),
+    SysctlBoundedArgs::readonly(KERN_RAWPARTITION, &RAW_PART_VAR),
+    SysctlBoundedArgs::new(KERN_MAXTHREAD, &crate::proc::MAXTHREAD, 0, i32::MAX),
     SysctlBoundedArgs::readonly(KERN_NTHREADS, &crate::proc::fork::NTHREADS),
-    SysctlBoundedArgs::readonly(KERN_FSYNC, &INT_ONE),
-    // SYSVMSG, SYSVSEM, SYSVSHM: not configured.
-    SysctlBoundedArgs::readonly(KERN_SYSVMSG, &INT_ZERO),
-    SysctlBoundedArgs::readonly(KERN_SYSVSEM, &INT_ZERO),
-    SysctlBoundedArgs::readonly(KERN_SYSVSHM, &INT_ZERO),
-    SysctlBoundedArgs::readonly(KERN_CCPU, &CCPU),
-    SysctlBoundedArgs::readonly(KERN_NPROCS, &crate::proc::fork::NPROCESSES),
-    SysctlBoundedArgs::new(
-        KERN_NOSUIDCOREDUMP,
-        &crate::proc::coredump::NOSUIDCOREDUMP,
-        0,
-        3,
-    ),
-    SysctlBoundedArgs::new(KERN_WXABORT, &crate::vm::mmap::UVM_WXABORT, 0, 1),
-    SysctlBoundedArgs::readonly(KERN_NETLIVELOCKS, &INT_ZERO),
-    // KERN_GLOBAL_PTRACE: PTRACE is not configured.
-    // `somaxconn` and `sominconn`: the socket layer's (`kernel::net::socket`, N6.2b).
     SysctlBoundedArgs::new(
         KERN_SOMAXCONN,
         &crate::net::socket::SOMAXCONN_VAR,
@@ -756,39 +759,58 @@ static KERN_VARS: [SysctlBoundedArgs; 17] = [
         0,
         SHRT_MAX as i32,
     ),
+    SysctlBoundedArgs::new(
+        KERN_NOSUIDCOREDUMP,
+        &crate::proc::coredump::NOSUIDCOREDUMP,
+        0,
+        3,
+    ),
+    SysctlBoundedArgs::readonly(KERN_FSYNC, &INT_ONE),
+    // SYSVMSG, SYSVSEM, SYSVSHM: not configured.
+    SysctlBoundedArgs::readonly(KERN_SYSVMSG, &INT_ZERO),
+    SysctlBoundedArgs::readonly(KERN_SYSVSEM, &INT_ZERO),
+    SysctlBoundedArgs::readonly(KERN_SYSVSHM, &INT_ZERO),
+    SysctlBoundedArgs::readonly(KERN_FSCALE, &FSCALE),
+    SysctlBoundedArgs::readonly(KERN_CCPU, &CCPU),
+    SysctlBoundedArgs::readonly(KERN_NPROCS, &crate::proc::fork::NPROCESSES),
+    SysctlBoundedArgs::new(
+        KERN_MAXLOCKSPERUID,
+        &crate::fs::lockf::MAXLOCKSPERUID,
+        0,
+        i32::MAX,
+    ),
+    SysctlBoundedArgs::new(KERN_WXABORT, &crate::vm::mmap::UVM_WXABORT, 0, 1),
+    SysctlBoundedArgs::readonly(KERN_NETLIVELOCKS, &INT_ZERO),
+    // KERN_GLOBAL_PTRACE: PTRACE is not configured.
+    SysctlBoundedArgs::readonly(KERN_AUTOCONF_SERIAL, &crate::dev::autoconf::AUTOCONF_SERIAL),
 ];
 
-/// `hw_vars[]`, the kernel's entries; `ncpu`, `ncpufound` and `diskcount` are `bsd`'s table
-/// ([`register_hw_vars`]).
-static HW_VARS: [SysctlBoundedArgs; 3] = [
+/// `hw_vars[]`.
+static HW_VARS: [SysctlBoundedArgs; 6] = [
+    SysctlBoundedArgs::readonly(HW_NCPU, &NCPUS),
+    SysctlBoundedArgs::readonly(HW_NCPUFOUND, &NCPUSFOUND),
     SysctlBoundedArgs::readonly(HW_BYTEORDER, &BYTE_ORDER),
     SysctlBoundedArgs::readonly(HW_PAGESIZE, &UVMEXP.pagesize),
+    SysctlBoundedArgs::readonly(HW_DISKCOUNT, &crate::dev::disk::DISK_COUNT),
     SysctlBoundedArgs::readonly(HW_POWER, &hw_power),
 ];
 
 /// A registered node's slot.
 type NodeSlot = OnceStatic<&'static dyn SysctlNode>;
 
-/// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `vfs_sysctl`,
-/// `cpu_sysctl`, `ddb_sysctl`), by `CTL_*` id.
+/// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`,
+/// `ddb_sysctl`), by `CTL_*` id.
 static TOP: [NodeSlot; CTL_MAXID] = [const { OnceStatic::new() }; CTL_MAXID];
-/// The `kern` nodes of the subsystems still in `bsd`, by `KERN_*` id (leaves and
-/// directories alike; the dispatcher says which are locked).
+/// The `kern` nodes of the subsystems still in `bsd` ([`KERN_REGISTERED`]), by `KERN_*` id.
 static KERN: [NodeSlot; KERN_MAXID] = [const { OnceStatic::new() }; KERN_MAXID];
-/// The `hw` nodes of the subsystems still in `bsd`, by `HW_*` id.
-static HW: [NodeSlot; HW_MAXID] = [const { OnceStatic::new() }; HW_MAXID];
-/// The `kern_vars[]` entries of `bsd`'s variables.
+/// The `kern_vars[]` entry of `bsd`'s variable, `splassert_ctl`.
 static KERN_VARS_EXT: OnceStatic<&'static [SysctlBoundedArgs]> = OnceStatic::new();
-/// The `hw_vars[]` entries of `bsd`'s variables.
-static HW_VARS_EXT: OnceStatic<&'static [SysctlBoundedArgs]> = OnceStatic::new();
 /// `cpu_cpuspeed`: the machine's CPU frequency reader, if it has one.
 static CPU_CPUSPEED: OnceStatic<CpuSpeedFn> = OnceStatic::new();
 /// `int (*)(int *)`: the type of `cpu_cpuspeed`, which stores the CPU's frequency in MHz.
 pub type CpuSpeedFn = fn(&mut i32) -> Result<(), Errno>;
 /// The battery driver's setters (`hw_battery_set*`).
 static BATTERY: OnceStatic<&'static dyn BatteryCharge> = OnceStatic::new();
-/// `physmem`: physical memory, in pages (the machine's `bsd` variable).
-static PHYSMEM: OnceStatic<&'static core::sync::atomic::AtomicUsize> = OnceStatic::new();
 
 /// The slot of `id` in `table`, `None` for an id outside it (negative or too large).
 fn slot(table: &'static [NodeSlot], id: i32) -> Option<&'static NodeSlot> {
@@ -823,23 +845,14 @@ pub fn register_top(ctl: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyR
     register(&TOP, ctl, n, "SysctlNode (top)")
 }
 
-/// Registers the `kern` node `id` (a leaf or a directory of the dispatcher's registered
-/// sets), once.
+/// Registers the `kern` node `id` (one of [`KERN_REGISTERED`]), once.
 pub fn register_kern(id: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
-    if !kern_registrable(id) {
+    if !KERN_REGISTERED.contains(&id) {
         return Err(AlreadyRegistered(
             "SysctlNode (kern: not a registered node)",
         ));
     }
     register(&KERN, id, n, "SysctlNode (kern)")
-}
-
-/// Registers the `hw` node `id` (`machine`, `sensors`, `ucomnames`, `smt`, `blockcpu`), once.
-pub fn register_hw(id: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
-    if !HW_REGISTERED.contains(&id) {
-        return Err(AlreadyRegistered("SysctlNode (hw: not a registered node)"));
-    }
-    register(&HW, id, n, "SysctlNode (hw)")
 }
 
 /// Registers the `kern_vars[]` entries whose variables are `bsd`'s, once.
@@ -849,25 +862,11 @@ pub fn register_kern_vars(t: &'static [SysctlBoundedArgs]) -> Result<(), Already
         .map_err(|_| AlreadyRegistered("SysctlNode (kern_vars)"))
 }
 
-/// Registers the `hw_vars[]` entries whose variables are `bsd`'s, once.
-pub fn register_hw_vars(t: &'static [SysctlBoundedArgs]) -> Result<(), AlreadyRegistered> {
-    HW_VARS_EXT
-        .set(t)
-        .map_err(|_| AlreadyRegistered("SysctlNode (hw_vars)"))
-}
-
 /// `cpu_cpuspeed = f`: the machine's CPU frequency reader, once.
 pub fn register_cpuspeed(f: CpuSpeedFn) -> Result<(), AlreadyRegistered> {
     CPU_CPUSPEED
         .set(f)
         .map_err(|_| AlreadyRegistered("cpu_cpuspeed"))
-}
-
-/// `physmem`'s variable (the machine's, in pages), once.
-pub fn register_physmem(
-    v: &'static core::sync::atomic::AtomicUsize,
-) -> Result<(), AlreadyRegistered> {
-    PHYSMEM.set(v).map_err(|_| AlreadyRegistered("physmem"))
 }
 
 /// One of the three battery knobs of `hw.battery`.
@@ -1114,17 +1113,9 @@ fn top_sysctl<G: ProcGlue>(
     }
 }
 
-/// The `kern` leaves `kern_sysctl` serves without the vslock whose subsystem registers them
-/// (the C's first `switch`; the kernel's own are matched by [`kern_sysctl`] itself).
-const KERN_LEAVES_UNLOCKED: [i32; 7] = [
-    KERN_OSTYPE,
-    KERN_OSRELEASE,
-    KERN_OSVERSION,
-    KERN_VERSION,
-    KERN_NUMVNODES,
-    KERN_BOOTTIME,
-    KERN_POOL_DEBUG,
-];
+/// The `kern` nodes of the subsystems still in `bsd`, all three served without the vslock: the
+/// leaf `kern.pool_debug`, the directories `kern.malloc` and `kern.pool`.
+const KERN_REGISTERED: [i32; 3] = [KERN_POOL_DEBUG, KERN_MALLOCSTATS, KERN_POOL];
 
 /// The `kern` integers of `kern_vars[]` that `kern_sysctl` serves without the vslock (the
 /// rest of the table, `maxvnodes`, `splassert`, `maxlocksperuid`, is served inside it, by
@@ -1160,73 +1151,17 @@ const KERN_VARS_UNLOCKED: [i32; 28] = [
     KERN_NPROCS,
 ];
 
-/// The `kern` leaves `kern_sysctl_locked` serves whose subsystem registers them.
-const KERN_LEAVES_LOCKED: [i32; 6] = [
-    KERN_NCHSTATS,
-    KERN_STACKGAPRANDOM,
-    KERN_CACHEPCT,
-    KERN_PFSTATUS,
-    KERN_CONSDEV,
-    KERN_UTC_OFFSET,
-];
-
-/// The `kern` directories `kern_sysctl_dirs` serves without the vslock whose subsystem
-/// registers them (`kern.file`, `kern.cp_time2` and `kern.cpustats` are the kernel's).
-const KERN_DIRS_UNLOCKED: [i32; 3] = [KERN_MALLOCSTATS, KERN_POOL, KERN_AUDIO];
-
-/// The `kern` directories `kern_sysctl_dirs_locked` serves whose subsystem registers them
-/// (`kern.proc`, `proc_args`, `proc_cwd`, `proc_nobroadcastkill` and `proc_vmmap` are the
-/// kernel's).
-const KERN_DIRS_LOCKED: [i32; 6] = [
-    KERN_INTRCNT,
-    KERN_WATCHDOG,
-    KERN_EVCOUNT,
-    KERN_CLOCKINTR,
-    KERN_TTY,
-    KERN_TIMECOUNTER,
-];
-
-/// The `hw` nodes whose subsystem registers them: `machine` and `sensors` served without the
-/// vslock, `ucomnames` inside it.
-const HW_REGISTERED: [i32; 3] = [HW_MACHINE_ID, HW_SENSORS, HW_UCOMNAMES];
-
-/// `HW_MACHINE`.
-const HW_MACHINE_ID: i32 = sysdefs::proc::sysctl::HW_MACHINE;
-
-/// Whether a subsystem may register the `kern` node `id`: the dispatcher consults only these.
-fn kern_registrable(id: i32) -> bool {
-    KERN_LEAVES_UNLOCKED.contains(&id)
-        || KERN_LEAVES_LOCKED.contains(&id)
-        || KERN_DIRS_UNLOCKED.contains(&id)
-        || KERN_DIRS_LOCKED.contains(&id)
-}
-
-/// `sysctl_bounded_arr(table, ...)` over the kernel's entries of a table and the ones its
-/// subsystems registered: the C's one array, found by `mib`.
-fn vars_arr(
-    own: &[SysctlBoundedArgs],
-    ext: &OnceStatic<&'static [SysctlBoundedArgs]>,
-    name: &[i32],
-    req: &mut SysctlReq<'_>,
-) -> Result<(), Errno> {
+/// `sysctl_bounded_arr(kern_vars, nitems(kern_vars), ...)`: the C's one array, a subsystem's
+/// registered entry after the kernel's own.
+fn kern_vars(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let [mib] = name else {
         return Err(Errno::ENOTDIR);
     };
-    let ext: &[SysctlBoundedArgs] = ext.get().copied().unwrap_or(&[]);
-    match own.iter().chain(ext).find(|v| v.mib == *mib) {
+    let ext: &[SysctlBoundedArgs] = KERN_VARS_EXT.get().copied().unwrap_or(&[]);
+    match KERN_VARS.iter().chain(ext).find(|v| v.mib == *mib) {
         Some(v) => int_bounded(req, v.var, v.minimum, v.maximum),
         None => Err(Errno::EOPNOTSUPP),
     }
-}
-
-/// `sysctl_bounded_arr(kern_vars, nitems(kern_vars), ...)`.
-fn kern_vars(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    vars_arr(&KERN_VARS, &KERN_VARS_EXT, name, req)
-}
-
-/// `sysctl_bounded_arr(hw_vars, nitems(hw_vars), ...)`.
-fn hw_vars(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    vars_arr(&HW_VARS, &HW_VARS_EXT, name, req)
 }
 
 /// `kern_sysctl`: kernel related system variables. The non-terminal nodes first
@@ -1290,6 +1225,12 @@ fn kern_leaf_unlocked<G: ProcGlue>(
             }
         }
         // KERN_ALLOWDT: NDT is 0.
+        KERN_OSTYPE => rdstring(req, vers::get().ostype.as_bytes()),
+        KERN_OSRELEASE => rdstring(req, vers::get().osrelease.as_bytes()),
+        KERN_OSVERSION => rdstring(req, vers::get().osversion.as_bytes()),
+        KERN_VERSION => rdstring(req, vers::get().version.as_bytes()),
+        KERN_NUMVNODES => crate::fs::subr::NumvnodesNode::<G>::NODE.sysctl(&[], req),
+        KERN_BOOTTIME => rdstruct(req, crate::time::tc::microboottime().as_bytes()),
         KERN_HOSTID => int(req, &HOSTID),
         KERN_ALLOWKMEM => securelevel_int(req, &ALLOWKMEM),
         KERN_TIMEOUT_STATS => timeout_stats(req),
@@ -1304,7 +1245,7 @@ fn kern_leaf_unlocked<G: ProcGlue>(
             int_bounded(req, &count, SYSCTL_INT_READONLY.0, SYSCTL_INT_READONLY.1)
         }
         _ if KERN_VARS_UNLOCKED.contains(&id) => kern_vars(name, req),
-        _ if KERN_LEAVES_UNLOCKED.contains(&id) => node(&KERN, id)?.sysctl(&[], req),
+        KERN_POOL_DEBUG => node(&KERN, id)?.sysctl(&[], req),
         _ => return None,
     })
 }
@@ -1399,6 +1340,31 @@ fn mbstat(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     rdstruct(req, bytes_of(core::slice::from_ref(&mbs)))
 }
 
+/// `sysctl_utc_offset`: `kern.utc_offset`, in minutes; a change steps the real-time clock by
+/// the difference.
+fn sysctl_utc_offset(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let old_offset_minutes = UTC_OFFSET.load(Ordering::Relaxed) / 60; // seconds -> minutes
+    let new_offset_minutes = AtomicI32::new(old_offset_minutes);
+    securelevel_int(req, &new_offset_minutes)?;
+    let new_offset_minutes = new_offset_minutes.into_inner();
+    if !(-24 * 60..=24 * 60).contains(&new_offset_minutes) {
+        return Err(Errno::EINVAL);
+    }
+    if new_offset_minutes == old_offset_minutes {
+        return Ok(());
+    }
+
+    UTC_OFFSET.store(new_offset_minutes * 60, Ordering::Relaxed); // minutes -> seconds
+    let adjustment_seconds = (new_offset_minutes - old_offset_minutes) * 60;
+
+    let mut adjusted = crate::time::tc::nanotime();
+    adjusted.tv_sec -= i64::from(adjustment_seconds);
+    crate::time::tc::tc_setrealtimeclock(&adjusted);
+    let _ = crate::base::prf::unported!("kern.utc_offset: resettodr (kern_time.c)");
+
+    Ok(())
+}
+
 /// `kern_sysctl_locked`: the `kern` leaves served under `sysctl_lock`.
 fn kern_sysctl_locked<G: ProcGlue>(
     p: &Thread<G>,
@@ -1429,10 +1395,20 @@ fn kern_sysctl_locked<G: ProcGlue>(
             error
         }
         KERN_FORKSTAT => rdstruct(req, &forkstat_bytes()),
-        id if KERN_LEAVES_LOCKED.contains(&id) => match node(&KERN, id) {
-            Some(n) => n.sysctl(&[], req),
-            None => kern_vars(name, req),
-        },
+        KERN_NCHSTATS => crate::fs::cache::NchstatsNode::<G>::NODE.sysctl(&[], req),
+        KERN_STACKGAPRANDOM => {
+            // Safety harness: the value goes through a copy, which exec checks before it
+            // keeps it.
+            let stackgap = AtomicI32::new(crate::proc::exec::stackgap_random());
+            int(req, &stackgap)?;
+            crate::proc::exec::set_stackgap_random(stackgap.into_inner())
+        }
+        KERN_CACHEPCT => crate::fs::bio::BufcachepercentNode.sysctl(&[], req),
+        KERN_PFSTATUS => crate::net::pf::pf_ioctl::pf_sysctl(req),
+        KERN_CONSDEV => crate::dev::cons::ConsdevNode.sysctl(&[], req),
+        KERN_UTC_OFFSET => sysctl_utc_offset(req),
+        // `kern_vars[]`'s `maxvnodes`, the glue's tables' own.
+        KERN_MAXVNODES => int_bounded(req, &crate::fs::subr::vfs::<G>().maxvnodes, 0, i32::MAX),
         _ => kern_vars(name, req),
     }
 }
@@ -1470,12 +1446,13 @@ fn kern_sysctl_dirs<G: ProcGlue>(
         KERN_FILE => return super::sysctl_file::sysctl_file(p, name, req),
         KERN_CPTIME2 => return sysctl_cptime2::<G>(name, req),
         KERN_CPUSTATS => return sysctl_cpustats::<G>(name, req),
+        KERN_AUDIO => return crate::dev::audio::AudioNode.sysctl(name, req),
+        KERN_MALLOCSTATS | KERN_POOL => {
+            if let Some(n) = node(&KERN, top_name) {
+                return n.sysctl(name, req);
+            }
+        }
         _ => {}
-    }
-    if KERN_DIRS_UNLOCKED.contains(&top_name)
-        && let Some(n) = node(&KERN, top_name)
-    {
-        return n.sysctl(name, req);
     }
 
     let _vs = sysctl_vslock(p, req.oldp, *req.oldlenp)?;
@@ -1497,19 +1474,19 @@ fn kern_sysctl_dirs_locked<G: ProcGlue>(
         KERN_PROC_VMMAP => sysctl_proc_vmmap(p, name, req),
         // KERN_PROF: GPROF and DDBPROF are not configured. KERN_WITNESSWATCH, KERN_WITNESS:
         // WITNESS is not configured.
-        id if KERN_DIRS_LOCKED.contains(&id) => match node(&KERN, id) {
-            Some(n) => n.sysctl(name, req),
-            None => Err(Errno::ENOTDIR),
-        },
+        KERN_INTRCNT => crate::dev::evcount::IntrcntNode.sysctl(name, req),
+        KERN_WATCHDOG => crate::dev::watchdog::WatchdogNode.sysctl(name, req),
+        KERN_EVCOUNT => crate::dev::evcount::EvcountNode.sysctl(name, req),
+        KERN_CLOCKINTR => crate::time::clockintr::ClockintrNode.sysctl(name, req),
+        KERN_TTY => crate::tty::TtyNode::<G>::NODE.sysctl(name, req),
+        KERN_TIMECOUNTER => crate::time::tc::TcNode.sysctl(name, req),
         _ => Err(Errno::ENOTDIR), // overloaded
     }
 }
 
-/// `physmem`, in pages (0 before the machine registered it).
+/// `physmem`, in pages (0 before the machine counted it).
 pub(crate) fn physmem() -> i64 {
-    PHYSMEM
-        .get()
-        .map_or(0, |v| v.load(Ordering::Relaxed) as i64)
+    crate::vm::page::PHYSMEM.load(Ordering::Relaxed) as i64
 }
 
 /// `hw_sysctl`: hardware related system variables.
@@ -1531,11 +1508,8 @@ pub fn hw_sysctl<G: ProcGlue>(
     let wired = i64::from(UVMEXP.wired.load(Ordering::Relaxed));
 
     match top {
-        HW_MACHINE_ID | HW_SENSORS => match node(&HW, top) {
-            Some(n) => n.sysctl(&name[1..], req),
-            // The C's case compiled out: the default's table.
-            None => hw_vars(name, req),
-        },
+        HW_MACHINE => rdstring(req, vers::get().machine.as_bytes()),
+        HW_SENSORS => crate::dev::sensors::SensorsNode.sysctl(&name[1..], req),
         HW_MODEL => {
             let model = *CPU_MODEL.read();
             rdstring(req, &model)
@@ -1556,7 +1530,7 @@ pub fn hw_sysctl<G: ProcGlue>(
         HW_UUID => hw_string(&hw_uuid, req),
         HW_PHYSMEM64 => rdquad(req, physmem() * page),
         HW_USERMEM64 => rdquad(req, (physmem() - wired) * page),
-        _ => hw_vars(name, req),
+        _ => bounded_arr(&HW_VARS, name, req),
     }
 }
 
@@ -1600,11 +1574,7 @@ fn hw_sysctl_locked<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Resul
             "hw.perfpolicy: sysctl_hwperfpolicy (sched_bsd.c)"
         )),
         HW_ALLOWPOWERDOWN => securelevel_int(req, &ALLOWPOWERDOWN),
-        // NUCOM 0: the empty string.
-        HW_UCOMNAMES => match node(&HW, HW_UCOMNAMES) {
-            Some(n) => n.sysctl(&[], req),
-            None => rdstring(req, b""),
-        },
+        HW_UCOMNAMES => rdstring(req, &crate::dev::usb::ucom::sysctl_ucominit::<G>()),
         HW_SMT => crate::sched::sysctl_hwsmt::<G>(req),
         HW_BLOCKCPU => crate::sched::sysctl_hwblockcpu::<G>(req),
         HW_BATTERY => sysctl_hwbattery(&name[1..], req),
@@ -2690,7 +2660,7 @@ mod tests {
     use hal::mem::pool::PoolBox;
     use sysdefs::base::types::Uid;
     use sysdefs::proc::sysctl::{
-        CTL_DEBUG, HW_NCPU, KERN_PROC_SHOW_THREADS, KinfoFile, SYSCTL_INT_READONLY,
+        CTL_DEBUG, KERN_PROC_SHOW_THREADS, KERN_SPLASSERT, KinfoFile, SYSCTL_INT_READONLY,
     };
 
     use super::*;
@@ -3467,6 +3437,10 @@ mod tests {
     static NET: LockProbe = LockProbe {
         seen: StdMutex::new(None),
     };
+    /// A node that the registry refuses.
+    static REFUSED: LockProbe = LockProbe {
+        seen: StdMutex::new(None),
+    };
 
     /// The registrations of these tests, once per process.
     fn registered() {
@@ -3474,8 +3448,8 @@ mod tests {
         ONCE.call_once(|| {
             register_top(CTL_MACHDEP, &MACHDEP).unwrap();
             register_top(CTL_NET, &NET).unwrap();
-            static OSTYPE: RdString = RdString(b"EmiBSD");
-            register_kern(KERN_OSTYPE, &OSTYPE).unwrap();
+            // vers's own test may have said it already, the same one.
+            let _ = vers::set(&vers::tests::TEST);
         });
     }
 
@@ -3537,9 +3511,8 @@ mod tests {
         assert_eq!((r, len), (Ok(()), Some(4)));
         assert_eq!(get_int(old), crate::net::mbuf::nmbclust() as i32);
         // No subsystem registers them any more.
-        static NODE: RdString = RdString(b"x");
-        assert!(register_kern(KERN_MBSTAT, &NODE).is_err());
-        assert!(register_kern(KERN_MAXCLUSTERS, &NODE).is_err());
+        assert!(register_kern(KERN_MBSTAT, &REFUSED).is_err());
+        assert!(register_kern(KERN_MAXCLUSTERS, &REFUSED).is_err());
     }
 
     #[test]
@@ -3616,7 +3589,17 @@ mod tests {
             sysctl(&p, at, &[CTL_HW, HW_NCPU, 1], 0, Some(0), 0, 0).0,
             Err(Errno::ENOTDIR)
         );
-        // A registered leaf, read through sysctl(2): kern.ostype.
+        // The registered leaf no subsystem registered (kern.pool_debug in these tests): the
+        // default's table, vslocked, which has no such integer.
+        assert_eq!(
+            sysctl(&p, at, &[CTL_KERN, KERN_POOL_DEBUG], 0, Some(0), 0, 0).0,
+            Err(Errno::EOPNOTSUPP)
+        );
+        assert_eq!(
+            sysctl(&p, at, &[CTL_KERN, KERN_POOL_DEBUG], old, Some(4), 0, 0).0,
+            Err(Errno::EFAULT)
+        );
+        // A leaf read through sysctl(2): kern.ostype.
         let (r, len) = sysctl(&p, at, &[CTL_KERN, KERN_OSTYPE], old, Some(32), 0, 0);
         assert_eq!((r, len), (Ok(()), Some(7)));
         assert_eq!(get(old, 7), b"EmiBSD\0".to_vec());
@@ -3698,19 +3681,24 @@ mod tests {
 
     #[test]
     fn the_registry_refuses_ids_the_dispatcher_does_not_consult() {
-        static N: RdString = RdString(b"x");
         // The kernel's own leaves and trees are not registrable.
-        assert!(register_kern(KERN_PROC, &N).is_err());
-        assert!(register_kern(KERN_HOSTNAME, &N).is_err());
-        assert!(register_kern(-1, &N).is_err());
-        assert!(register_hw(HW_DISKNAMES, &N).is_err());
-        assert!(register_top(CTL_KERN, &N).is_err());
-        assert!(register_top(CTL_VM, &N).is_err());
-        assert!(register_top(CTL_VFS, &N).is_err());
-        assert!(register_top(99, &N).is_err());
+        for id in [
+            KERN_PROC,
+            KERN_HOSTNAME,
+            KERN_OSTYPE,
+            KERN_TTY,
+            KERN_AUDIO,
+            -1,
+            KERN_MAXID as i32,
+        ] {
+            assert!(register_kern(id, &REFUSED).is_err(), "kern {id}");
+        }
+        for ctl in [CTL_KERN, CTL_HW, CTL_VM, CTL_VFS, 99] {
+            assert!(register_top(ctl, &REFUSED).is_err(), "top {ctl}");
+        }
         // A registered id is registered once.
         registered();
-        assert!(register_top(CTL_MACHDEP, &N).is_err());
+        assert!(register_top(CTL_MACHDEP, &REFUSED).is_err());
     }
 
     #[test]
@@ -3926,13 +3914,15 @@ mod tests {
             Ok(())
         );
         assert_eq!(get_int(out), UVMEXP.pagesize.load(Ordering::Relaxed));
-        // No vendor recorded; no machine registered (the default's table); no cpuspeed.
+        // The machine's name; no vendor recorded; no cpuspeed.
+        let mut len = 16;
+        assert_eq!(
+            hw_sysctl(&p, &[HW_MACHINE], &mut req(out, &mut len, 0, 0)),
+            Ok(())
+        );
+        assert_eq!(get(out, len), b"host\0".to_vec());
         assert_eq!(
             hw_sysctl(&p, &[HW_VENDOR], &mut req(out, &mut len, 0, 0)),
-            Err(Errno::EOPNOTSUPP)
-        );
-        assert_eq!(
-            hw_sysctl(&p, &[HW_MACHINE_ID], &mut req(out, &mut len, 0, 0)),
             Err(Errno::EOPNOTSUPP)
         );
         assert_eq!(
@@ -3956,6 +3946,372 @@ mod tests {
             Ok(())
         );
         assert_eq!(len, 1);
+    }
+
+    /// This half of the module's range of the user-copy double: 0x6500..0x6700.
+    const V: usize = testutil::USER_BASE + 0x6500;
+
+    /// The identity: EmiBSD 8.0, whose revision is the `OpenBSD` date that programs test.
+    #[test]
+    fn the_system_reports_emibsd_8_0() {
+        registered();
+        let (_pr, p) = caller(5200, 1000);
+        let ask = |name: &[i32], room: usize| {
+            let mut len = room;
+            kern_sysctl(&p, name, &mut req(V, &mut len, 0, 0)).map(|()| get(V, len))
+        };
+        assert_eq!(ask(&[KERN_OSTYPE], 32), Ok(b"EmiBSD\0".to_vec()));
+        assert_eq!(ask(&[KERN_OSRELEASE], 32), Ok(b"8.0\0".to_vec()));
+        assert_eq!(ask(&[KERN_OSVERSION], 32), Ok(b"GENERIC#0\0".to_vec()));
+        assert_eq!(ask(&[KERN_OSREV], 4), Ok(202_610i32.to_ne_bytes().to_vec()));
+        // PTRACE is not configured: kern.global_ptrace is nobody's.
+        assert_eq!(ask(&[KERN_GLOBAL_PTRACE], 4), Err(Errno::EOPNOTSUPP));
+        // A size query counts the NUL; a new value is refused.
+        let mut len = 0;
+        assert_eq!(
+            kern_sysctl(&p, &[KERN_VERSION], &mut req(0, &mut len, 0, 0)),
+            Ok(())
+        );
+        assert_eq!(len, vers::tests::TEST.version.len() + 1);
+        put(V, b"x\0");
+        for id in [KERN_OSTYPE, KERN_OSRELEASE, KERN_OSVERSION, KERN_VERSION] {
+            assert_eq!(
+                kern_sysctl(&p, &[id], &mut req(0, &mut len, V, 2)),
+                Err(Errno::EPERM),
+                "kern {id}"
+            );
+        }
+        let mut len = 4;
+        assert_eq!(
+            hw_sysctl(&p, &[HW_NCPU], &mut req(V, &mut len, 0, 0)),
+            Ok(())
+        );
+        assert_eq!(get_int(V), NCPUS.load(Ordering::Relaxed));
+    }
+
+    /// `kern_vars[]` and `hw_vars[]` against the C's rows, written again: each variable's
+    /// value where it is a constant of the configuration, and its bounds, `None` for a
+    /// read-only one. A value outside them is refused. `kern.splassert`'s variable is not the
+    /// kernel's yet.
+    #[test]
+    fn the_variables_keep_the_c_s_bounds() {
+        const MAX: i32 = i32::MAX;
+        const KERN_ROWS: [(i32, Option<i32>, Option<(i32, i32)>); 29] = [
+            (KERN_OSREV, Some(202_610), None),
+            (KERN_MAXVNODES, None, Some((0, MAX))),
+            (KERN_MAXPROC, Some(1310), Some((0, MAX))),
+            (KERN_MAXFILES, Some(7030), Some((0, MAX))),
+            (KERN_NFILES, None, None),
+            (KERN_TTYCOUNT, None, None),
+            (KERN_ARGMAX, Some(512 * 1024), None),
+            (KERN_POSIX1, Some(200_809), None),
+            (KERN_NGROUPS, Some(16), None),
+            (KERN_JOB_CONTROL, Some(1), None),
+            (KERN_SAVED_IDS, Some(1), None),
+            (KERN_MAXPARTITIONS, Some(16), None),
+            (KERN_RAWPARTITION, Some(2), None),
+            (KERN_MAXTHREAD, Some(2620), Some((0, MAX))),
+            (KERN_NTHREADS, None, None),
+            (KERN_SOMAXCONN, None, Some((0, 32767))),
+            (KERN_SOMINCONN, None, Some((0, 32767))),
+            (KERN_NOSUIDCOREDUMP, None, Some((0, 3))),
+            (KERN_FSYNC, Some(1), None),
+            (KERN_SYSVMSG, Some(0), None),
+            (KERN_SYSVSEM, Some(0), None),
+            (KERN_SYSVSHM, Some(0), None),
+            (KERN_FSCALE, Some(2048), None),
+            (KERN_CCPU, Some(1948), None),
+            (KERN_NPROCS, None, None),
+            (KERN_MAXLOCKSPERUID, Some(1024), Some((0, MAX))),
+            (KERN_WXABORT, None, Some((0, 1))),
+            (KERN_NETLIVELOCKS, Some(0), None),
+            (KERN_AUTOCONF_SERIAL, None, None),
+        ];
+        const HW_ROWS: [i32; 6] = [
+            HW_NCPU,
+            HW_NCPUFOUND,
+            HW_BYTEORDER,
+            HW_PAGESIZE,
+            HW_DISKCOUNT,
+            HW_POWER,
+        ];
+        let _mem = testutil::pages_reset();
+        let (_pr, p) = caller(5201, 0);
+        // `sysctl(name)` with the new value `new`, and what it answers with no old buffer.
+        let set = |id: i32, new: i32| {
+            put(V + 0x20, &new.to_ne_bytes());
+            let mut len = 0;
+            kern_sysctl(&p, &[id], &mut req(0, &mut len, V + 0x20, 4))
+        };
+
+        for (id, value, bounds) in KERN_ROWS {
+            let entry = KERN_VARS.iter().find(|v| v.mib == id);
+            assert_eq!(
+                entry.is_none(),
+                matches!(id, KERN_MAXVNODES | KERN_TTYCOUNT),
+                "kern {id}"
+            );
+            if let (Some(want), Some(v)) = (value, entry) {
+                assert_eq!(v.var.load(Ordering::Relaxed), want, "kern {id}");
+            }
+            match bounds {
+                None => assert_eq!(set(id, 1), Err(Errno::EPERM), "kern {id}"),
+                Some((min, max)) => {
+                    if let Some(v) = entry {
+                        assert_eq!((v.minimum, v.maximum), (min, max), "kern {id}");
+                    }
+                    assert_eq!(set(id, min - 1), Err(Errno::EINVAL), "kern {id}");
+                    if max < MAX {
+                        assert_eq!(set(id, max + 1), Err(Errno::EINVAL), "kern {id}");
+                    }
+                }
+            }
+        }
+        for id in HW_ROWS {
+            put(V + 0x20, &1i32.to_ne_bytes());
+            let mut len = 0;
+            assert_eq!(
+                hw_sysctl(&p, &[id], &mut req(0, &mut len, V + 0x20, 4)),
+                Err(Errno::EPERM),
+                "hw {id}"
+            );
+        }
+        // kern.maxvnodes is the glue's tables': both bounds, inclusive.
+        let maxvnodes = &crate::fs::subr::vfs::<Procs>().maxvnodes;
+        assert_eq!(set(KERN_MAXVNODES, MAX), Ok(()));
+        assert_eq!(maxvnodes.load(Ordering::Relaxed), MAX);
+        assert_eq!(set(KERN_MAXVNODES, 0), Ok(()));
+        assert_eq!(maxvnodes.load(Ordering::Relaxed), 0);
+        // A new value that is not an int's size.
+        let mut len = 0;
+        assert_eq!(
+            kern_sysctl(&p, &[KERN_MAXPROC], &mut req(0, &mut len, V + 0x20, 8)),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    /// Which names are answered with the user's buffer wired and `sysctl_lock` held, and which
+    /// are not: `EFAULT` tells the first from a thread that has no memory to wire.
+    #[test]
+    fn each_node_is_served_under_the_c_s_lock() {
+        const LEAVES: [i32; 7] = [
+            KERN_OSTYPE,
+            KERN_OSRELEASE,
+            KERN_OSVERSION,
+            KERN_VERSION,
+            KERN_NUMVNODES,
+            KERN_BOOTTIME,
+            KERN_MAXPROC,
+        ];
+        const LEAVES_LOCKED: [i32; 9] = [
+            KERN_NCHSTATS,
+            KERN_STACKGAPRANDOM,
+            KERN_CACHEPCT,
+            KERN_PFSTATUS,
+            KERN_CONSDEV,
+            KERN_UTC_OFFSET,
+            KERN_MAXVNODES,
+            KERN_SPLASSERT,
+            KERN_MAXLOCKSPERUID,
+        ];
+        const DIRS_LOCKED: [i32; 6] = [
+            KERN_INTRCNT,
+            KERN_WATCHDOG,
+            KERN_EVCOUNT,
+            KERN_CLOCKINTR,
+            KERN_TTY,
+            KERN_TIMECOUNTER,
+        ];
+        let _mem = testutil::pages_reset();
+        registered();
+        let (_pr, p) = caller(5202, 0);
+        // One byte of room: too little for every value.
+        let kern = |name: &[i32]| kern_sysctl(&p, name, &mut req(V + 0x40, &mut 1, 0, 0));
+        let hw = |name: &[i32]| hw_sysctl(&p, name, &mut req(V + 0x40, &mut 1, 0, 0));
+
+        for id in LEAVES {
+            assert_eq!(kern(&[id]), Err(Errno::ENOMEM), "kern {id}");
+        }
+        for id in LEAVES_LOCKED {
+            assert_eq!(kern(&[id]), Err(Errno::EFAULT), "kern {id}");
+        }
+        for id in DIRS_LOCKED {
+            assert_eq!(kern(&[id, 1]), Err(Errno::EFAULT), "kern {id}.1");
+        }
+        // Without it: whatever audio(4) answers for a name of its own.
+        assert_ne!(kern(&[KERN_AUDIO, 1]), Err(Errno::EFAULT));
+        assert_eq!(hw(&[HW_MACHINE]), Err(Errno::ENOMEM));
+        assert_ne!(hw(&[HW_SENSORS, 0]), Err(Errno::EFAULT));
+        assert_eq!(hw(&[HW_UCOMNAMES]), Err(Errno::EFAULT));
+    }
+
+    /// `kern.utc_offset`: minutes, within a day of UTC; a change moves the clock by the
+    /// difference and none is allowed above securelevel 0.
+    #[test]
+    fn kern_utc_offset_is_bounded_and_steps_the_clock() {
+        // The clock, the wheel, then the memory, under which other tests raise securelevel.
+        let _c = crate::time::tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _mem = testutil::memory();
+        let (_pr, p) = caller(5203, 0);
+        let (old, new) = (V + 0x60, V + 0x64);
+        let set = |minutes: i32| {
+            put(new, &minutes.to_ne_bytes());
+            let mut len = 4;
+            let r = kern_sysctl_locked(&p, &[KERN_UTC_OFFSET], &mut req(old, &mut len, new, 4));
+            (r, get_int(old))
+        };
+        let offset = || UTC_OFFSET.load(Ordering::Relaxed);
+        let boot = || crate::time::tc::microboottime().tv_sec;
+
+        assert_eq!(offset(), 0);
+        let start = boot();
+        for minutes in [-1441, 1441, i32::MIN, i32::MAX] {
+            assert_eq!(set(minutes), (Err(Errno::EINVAL), 0), "{minutes}");
+        }
+        assert_eq!((offset(), boot()), (0, start));
+        // Both ends are inside; a step is the difference with the last one.
+        assert_eq!(set(1440), (Ok(()), 0));
+        assert_eq!(offset(), 86400);
+        assert!((boot() - (start - 86400)).abs() <= 1);
+        assert_eq!(set(-1440), (Ok(()), 1440));
+        assert_eq!(offset(), -86400);
+        assert!((boot() - (start + 86400)).abs() <= 1);
+        // The same value again changes nothing.
+        let here = boot();
+        assert_eq!(set(-1440), (Ok(()), -1440));
+        assert_eq!(boot(), here);
+        assert_eq!(set(0), (Ok(()), -1440));
+        assert!((boot() - start).abs() <= 1);
+
+        // Read-only at securelevel 1.
+        let level = SECURELEVEL.swap(1, Ordering::Relaxed);
+        let refused = set(60).0;
+        let mut len = 4;
+        let read = kern_sysctl_locked(&p, &[KERN_UTC_OFFSET], &mut req(old, &mut len, 0, 0));
+        SECURELEVEL.store(level, Ordering::Relaxed);
+        assert_eq!((refused, read), (Err(Errno::EPERM), Ok(())));
+        assert_eq!((offset(), get_int(old)), (0, 0));
+    }
+
+    /// `kern.stackgap_random` gives the old value back and keeps a new one that exec takes;
+    /// `kern.boottime` is a `struct timeval`; `hw.physmem` and `hw.usermem` count bytes.
+    #[test]
+    fn the_leaves_of_other_modules_answer_through_the_dispatcher() {
+        let _mem = testutil::pages_reset();
+        let (_pr, p) = caller(5204, 0);
+        let (old, new) = (V + 0x80, V + 0xa0);
+        let was = crate::proc::exec::stackgap_random();
+        put(new, &(was + 1).to_ne_bytes());
+        let mut len = 4;
+        assert_eq!(
+            kern_sysctl_locked(&p, &[KERN_STACKGAPRANDOM], &mut req(old, &mut len, new, 4)),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(get_int(old), was);
+        assert_eq!(crate::proc::exec::stackgap_random(), was);
+        put(new, &was.to_ne_bytes());
+        assert_eq!(
+            kern_sysctl_locked(&p, &[KERN_STACKGAPRANDOM], &mut req(old, &mut len, new, 4)),
+            Ok(())
+        );
+
+        let mut len = 64;
+        assert_eq!(
+            kern_sysctl(&p, &[KERN_BOOTTIME], &mut req(old, &mut len, 0, 0)),
+            Ok(())
+        );
+        assert_eq!(len, 16);
+
+        let pages = crate::vm::page::PHYSMEM.swap(3 << 20, Ordering::Relaxed);
+        let wired = i64::from(UVMEXP.wired.load(Ordering::Relaxed));
+        let ask = |id: i32, room: usize| {
+            let mut len = room;
+            let r = hw_sysctl(&p, &[id], &mut req(old, &mut len, 0, 0));
+            (r, get(old, room))
+        };
+        let answers = [HW_PHYSMEM64, HW_USERMEM64].map(|id| ask(id, 8));
+        let int = ask(HW_PHYSMEM, 4);
+        crate::vm::page::PHYSMEM.store(pages, Ordering::Relaxed);
+        let page = hal::arch::current::param::PAGE_SIZE as i64;
+        let all = (3i64 << 20) * page;
+        assert_eq!(answers[0], (Ok(()), all.to_ne_bytes().to_vec()));
+        assert_eq!(
+            answers[1],
+            (Ok(()), (all - wired * page).to_ne_bytes().to_vec())
+        );
+        // The C's int: the low half of twelve gigabytes.
+        assert_eq!(int, (Ok(()), (all as i32).to_ne_bytes().to_vec()));
+    }
+
+    /// `fill_kproc` and `sysctl_proc_args` read a live process's address space under a
+    /// reference of their own, which they give back whatever they answer, and only that one:
+    /// the count is the same after the read and the map keeps its entries.
+    #[test]
+    fn kern_proc_readers_give_back_only_the_reference_they_took() {
+        use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
+        use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
+        use hal::arch::current::param::PAGE_SIZE;
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
+
+        let _mem = testutil::pages_install(1024 * 4096);
+        testutil::init_shared_once();
+        let _ = crate::vm::anon::uvm_anon_init(0);
+        let _ = crate::vm::amap::amap_init(0);
+        let _ = crate::vm::aobj::uao_init();
+        hal::vm::pmap::init();
+        uvm_map_init();
+        crate::vm::fault::uvmfault_init();
+
+        let pr = listed(5205, 0);
+        let vm = uvmspace_alloc(0x1000, 0x4000_0000, true, false);
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(
+            rw,
+            rw,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
+        );
+        let mut at = 0x10_0000;
+        assert_eq!(
+            uvm_mapanon(&vm.vm_map, &mut at, PAGE_SIZE, 0, flags),
+            Ok(())
+        );
+        assert!(pr.set_vmspace(Some(vm.clone())).is_none());
+        let refs = || vm.vm_refcnt.load(Ordering::Relaxed);
+        assert_eq!(refs(), 1);
+
+        let mut ki = hal::user::zeroed::<KinfoProc>();
+        for _ in 0..2 {
+            let r = klock::reader();
+            let g = pr.ps_mtx.lock();
+            let held = fill_kproc(&r, pr, &mut ki, None, false, &g);
+            drop((g, r));
+            // The fill's reference outlives ps_mtx: the caller gives it back after it.
+            assert_eq!(refs(), 2);
+            drop(held);
+        }
+        assert_eq!(refs(), 1);
+
+        // kern.procargs.<pid>.nargv: the victim's ps_strings (0, never mapped) read through
+        // its map; the answer is an error, the reference is given back all the same.
+        let (_pr, p) = caller(5206, 0);
+        let mut len = size_of::<i32>();
+        let mut nargv = req(V + 0xc0, &mut len, 0, 0);
+        assert!(sysctl_proc_args(&p, &[pr.ps_pid, KERN_PROC_NARGV], &mut nargv).is_err());
+        assert_eq!(refs(), 1);
+
+        // The map still describes the page mapped above.
+        let g = vm.vm_map.lock_read();
+        let e = g.lookup(at);
+        assert!(e.is_some_and(|e| e.start() == at && e.end() == at + PAGE_SIZE));
+        drop(g);
+        drop(pr.set_vmspace(None));
     }
 
     #[test]

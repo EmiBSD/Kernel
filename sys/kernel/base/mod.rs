@@ -32,4 +32,5 @@ pub mod smr;
 pub mod sysctl;
 pub mod sysctl_file;
 pub mod task;
+pub mod vers;
 /* </CODE> */

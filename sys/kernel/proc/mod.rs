@@ -276,6 +276,10 @@ pub const _MAXCOMLEN: usize = 24;
 pub const LOGIN_NAME_MAX: usize = 32;
 /// `M_PROC`: the malloc type of the hash tables and the uid entries.
 pub const M_PROC: i32 = 41;
+/// `MAXUSERS`: `maxusers 80` of `GENERIC` (`conf/param.c`).
+pub const MAXUSERS: i32 = 80;
+/// `NPROCESS` (`conf/param.c`): `maxprocess`' value at boot, half of `maxthread`'s.
+pub const NPROCESS: i32 = 30 + 16 * MAXUSERS;
 
 /// `SIGHUP`, sent by `orphanpg`.
 const SIGHUP: i32 = 1;
@@ -928,14 +932,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     // The process code's calls into what is still `bsd`'s (`kernel::proc::fork`, `kernel::proc::exit`,
     // N4.6a). The defaults are what a glue without that subsystem does (the kernel's tests).
 
-    /// `maxprocess` (`conf/param.c`, `kern.maxproc`).
-    fn maxprocess() -> i32 {
-        i32::MAX
-    }
-    /// `maxthread` (`kern.maxthread`).
-    fn maxthread() -> i32 {
-        i32::MAX
-    }
     /// `log(level, fmt, ...)` (`subr_log.c`): `tablefull`'s and accounting's messages.
     fn log(_level: i32, _args: core::fmt::Arguments<'_>) {}
     /// A new thread is linked (`fork1`, `thread_fork`): `bsd`'s record of its `&'static`,
@@ -995,7 +991,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
         })
     }
     /// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, `cpu_info[unit] =
-    /// ci`, its link at `cpu_info_list`'s tail and `ncpus++` (`cpu.c:1645-1652`): the
+    /// ci`, and its link at `cpu_info_list`'s tail (`cpu.c:1645-1651`): the
     /// `struct cpu_info` of the application processor `unit`, which lives for ever, as its
     /// core (`hal::cpu::CpuCore`, the head the runtime reaches). The machine's `cpu_info` is
     /// `bsd`'s until N9 (scaffolding, docs/SCAFFOLDING.md); the default, for the kernel's test
@@ -1282,6 +1278,10 @@ fn hashinit<A: PinAdapter>(elements: i32) -> MArray<PinList<A>> {
 
 /// `rusage_pool`, `zombiepl`: an exited process's usage (`ps_ru`).
 static RUSAGE_POOL: BoxPool<Rusage> = BoxPool::new();
+/// \[a\] `maxprocess`: the most processes the system may have (`kern.maxproc`).
+pub static MAXPROCESS: AtomicI32 = AtomicI32::new(NPROCESS);
+/// \[a\] `maxthread`: the most threads the system may have (`kern.maxthread`).
+pub static MAXTHREAD: AtomicI32 = AtomicI32::new(2 * NPROCESS);
 
 /// `uidinfolk`.
 static UIDINFOLK: RawRwlock = RawRwlock::new("uidinfo");

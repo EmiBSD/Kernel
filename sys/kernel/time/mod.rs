@@ -302,6 +302,10 @@ impl<'a> PpsLocked<'a> {
     }
 }
 
+/// `utc_offset`: seconds east of UTC (`kern.utc_offset`, in minutes there). No clock driver of
+/// arm64 reads it: the C's readers keep local time in the chip (i386, amd64, macppc).
+pub static UTC_OFFSET: AtomicI32 = AtomicI32::new(0);
+
 /// `ratecheck_mtx`.
 static RATECHECK_MTX: Mutexed<()> = Mutexed::new(IPL_HIGH, ());
 

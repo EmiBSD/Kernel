@@ -166,7 +166,7 @@
 
 use core::fmt::{self, Write};
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 #[allow(
     clippy::wildcard_imports,
@@ -189,7 +189,7 @@ use sysdefs::base::types::Paddr;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
-use crate::base::sysctl::{hw_prod, hw_vendor, register_cpuspeed, set_cpu_model};
+use crate::base::sysctl::{NCPUS, hw_prod, hw_vendor, register_cpuspeed, set_cpu_model};
 use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::arm64::intr::{ARM_IPI_NOP, arm_intr_cpu_enable, intr_send_ipi_func};
@@ -708,10 +708,6 @@ static OPP_TABLES: SyncLink<OppTable> = SyncLink::new();
 
 /// The boot CPU's kernel stack (`ci_el1_stkend`'s pages), kept for good as the C's.
 static BOOT_KSTACK: OnceStatic<KmBuf> = OnceStatic::new();
-
-/// `ncpus` as `cpu.c` counts it (`ncpus++` for each application processor attached): 1 for
-/// the boot CPU, which `cpu_match` compares with `MAXCPUS`.
-static NCPUS: AtomicUsize = AtomicUsize::new(1);
 
 /// `cpu_suspended`: drivers clear it to wake a suspended machine.
 pub static CPU_SUSPENDED: AtomicI32 = AtomicI32::new(0);
@@ -2089,7 +2085,7 @@ pub fn cpu_match(fa: &FdtArgs) -> i32 {
         return 0;
     }
 
-    if NCPUS.load(Ordering::Relaxed) < MAXCPUS
+    if (NCPUS.load(Ordering::Relaxed) as usize) < MAXCPUS
         || fa
             .reg()
             .first()

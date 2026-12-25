@@ -51,25 +51,21 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` minus what moved into the
-//! kernel crate (`kernel::base::sysctl`: the dispatcher of `sys_sysctl`, `kern_sysctl` and
-//! `hw_sysctl`, the vslock, the nodes whose state is the kernel's, `kern.proc` and its
-//! siblings, the disk exports, the hostname; `kernel::base::sysctl_file`: `kern.file`). What
-//! stays here is what reaches subsystems still in `bsd`: the helpers every `bsd` node is
-//! written with (`sysctl_int`,
-//! `sysctl_rdint`, `sysctl_string`, `sysctl_rdstruct`, `sysctl_bounded_arr`, ...), and the
-//! registration of `bsd`'s nodes with the kernel's dispatcher
-//! ([`sysctl_register_legacy`]): the `net`, `vfs`, `machdep` and `ddb` trees, the `kern` and
-//! `hw` leaves and directories whose state is `bsd`'s (`kern.ostype`, `kern.clockrate`,
-//! `kern.cp_time`, `kern.tty`, `kern.timecounter`,
-//! `hw.machine`, ...), their bounded integers, the disk list's export and `physmem`.
+//! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` minus what is the kernel
+//! crate's (`kernel::base::sysctl`: the dispatcher, the vslock, `kern` and `hw`;
+//! `kernel::base::sysctl_file`: `kern.file`). What stays here reaches subsystems still in
+//! `bsd`: the helpers their nodes are written with (`sysctl_int`, `sysctl_rdint`,
+//! `sysctl_string`, `sysctl_rdstruct`, `sysctl_bounded_arr`, ...), and the registration of
+//! those nodes with the kernel's dispatcher ([`sysctl_register_legacy`]): the `net`, `machdep`
+//! and `ddb` trees, `kern.malloc`, `kern.pool`, `kern.pool_debug` and the variable of
+//! `kern.splassert`.
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
 //!
-//! The system identifies itself as EmiBSD 8.0 (`kern.ostype`, `kern.osrelease`,
-//! `kern.version`, `kern.osversion` come from `conf/vers.rs`); `kern.osrevision` stays the
-//! `OpenBSD` API date of `<sys/param.h>`, which is what programs test.
+//! The system identifies itself as EmiBSD 8.0: the strings of `conf/vers.rs` go to
+//! `kernel::base::vers`, which the kernel's `kern.ostype`, `kern.osrelease`, `kern.osversion`
+//! and `kern.version` read, with the machine's name for `hw.machine`.
 //!
 //! ## Deviations
 //! - Names are slices (`&[i32]`), `oldp`/`newp` user addresses as `usize` (0 is NULL),
@@ -82,25 +78,19 @@
 //!   `kernel::base::sysctl` has the same helpers over `hal::user::UserPtr` for its own nodes (the
 //!   same machine routines through the `UserCopy` bridge). Each `bsd` node moves to the
 //!   kernel's with its subsystem.
-//! - `resettodr` after a new `kern.utc_offset` is reported and skipped. (`kern.clockintr`,
-//!   LZ's `unported!`, is the kernel's `kernel::time::clockintr::ClockintrNode` since N4.8a, and
-//!   `kern.timecounter` is `kernel::time::tc::TcNode`: both registered from [`KERN_NODES`].)
-//! - The morally-const values `sysctl_bounded_arr` reports (`openbsd`, `maxpartitions`,
-//!   `raw_part`) are `AtomicI32` statics like the C's `static int`s.
 //!
 //! ## Redesign
 //! - N4.6b: the dispatch (`sys_sysctl`, `kern_sysctl`, `hw_sysctl`), `sysctl_vslock`, the
 //!   nodes whose state is the kernel's and `kern.proc` with `fill_kproc` moved into
 //!   `kernel::base::sysctl` (its `## Redesign` has the shape). What stays here registers `bsd`'s
 //!   nodes with that dispatcher ([`sysctl_register_legacy`], called from the bridges'
-//!   registration): the `CTL_*` trees, the `kern` and `hw` leaves and directories as
-//!   `SysctlNode`s (`Node`, a function over a name and a `SysctlReq`; `ProcNode`, one that
-//!   wants the calling thread), the `kern_vars[]`/`hw_vars[]` entries whose variables are
-//!   `bsd`'s, `hw.machine` and `physmem`.
+//!   registration) as `SysctlNode`s: `Node`, a function over a name and a `SysctlReq`;
+//!   `ProcNode`, one that wants the calling thread.
 //! - N7.1d: `BsdDiskExport`, the `DiskExport` bridge, is paid: the disk list and
 //!   `sysctl_diskinit` are the kernel's (`kernel::dev::disk`, `kernel::base::sysctl`).
 //! - N9.6: `kern.file` (`fill_file`, `sysctl_file` and its walks) is the kernel's
-//!   (`kernel::base::sysctl_file`), named by its dispatcher.
+//!   (`kernel::base::sysctl_file`), named by its dispatcher; so are every leaf and variable
+//!   whose state is the kernel's, `kern.utc_offset` with its skipped `resettodr` among them.
 //! - `sysctl(2)`'s `Native` entry (`native_sysctl` in the `KernelApi` table until decision
 //!   52) is `kernel::api::base::sysctl`, which runs [`sys_sysctl`]'s row.
 //! - `sysctl_vslock` returns the kernel's `VsLock` guard (its drop is `sysctl_vsunlock`);
@@ -109,13 +99,9 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use libkern::string::strnlen::strnlen;
 
-use crate::conf::param::{FSCALE, MAXFILES, MAXPROCESS, MAXTHREAD, UTC_OFFSET};
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::dev::cfdrivers::sysctl_ucominit;
-use crate::kern::init_main::{NCPUS, NCPUSFOUND};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_autoconf::AUTOCONF_SERIAL;
 use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
 use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
 use crate::machine::Machine;
@@ -123,24 +109,14 @@ use crate::machine::copy::{copyin, copyout};
 use crate::machine::cpu::curproc;
 use crate::machine::param::MachineInfo;
 use crate::sys::errno::Errno;
-use crate::sys::param::OpenBSD;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::SysSysctlArgs;
 use crate::sys::sysctl::*;
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
-use crate::unported;
 use hal::user::UserPtr;
-use kernel::base::sysctl::{RdString, SysctlNode, SysctlReq};
-use kernel::file::NUMFILES;
-use kernel::fs::lockf::MAXLOCKSPERUID;
-use kernel::time::tc::{microboottime, nanotime, tc_setrealtimeclock};
-
-/// `MAXPARTITIONS` (`<machine/disklabel.h>`, 16 on amd64 and arm64): number of partitions.
-/// The disklabel headers are not ported.
-const MAXPARTITIONS_C: i32 = 16;
-/// `RAW_PART` (`<sys/disklabel.h>`): the 'c' partition.
-const RAW_PART_C: i32 = 2;
+use kernel::base::sysctl::{SysctlNode, SysctlReq};
+use kernel::base::vers::Vers;
 
 pub use kernel::base::sysctl::{
     ALLOWKMEM, ALLOWPOWERDOWN, HOSTID, SECURELEVEL, SYSCTL_LOCK, hw_battery_chargemode,
@@ -148,41 +124,10 @@ pub use kernel::base::sysctl::{
     hw_vendor, hw_ver,
 };
 
-/// `openbsd`: morally const, reported by `sysctl_bounded_arr`.
-static OPENBSD: AtomicI32 = AtomicI32::new(OpenBSD as i32);
-/// `maxpartitions`.
-static MAXPARTITIONS: AtomicI32 = AtomicI32::new(MAXPARTITIONS_C);
-/// `raw_part`.
-static RAW_PART: AtomicI32 = AtomicI32::new(RAW_PART_C);
-
-/// `kern_vars[]`, the entries whose variables are `bsd`'s (the kernel has the others):
-/// registered with the kernel's dispatcher, which searches its own entries first.
-static KERN_VARS: [SysctlBoundedArgs; 12] = [
-    SysctlBoundedArgs::readonly(KERN_OSREV, &OPENBSD),
-    SysctlBoundedArgs::new(
-        KERN_MAXVNODES,
-        &crate::kern::kern_descrip::VFS_TABLES.maxvnodes,
-        0,
-        i32::MAX,
-    ),
-    SysctlBoundedArgs::new(KERN_MAXPROC, &MAXPROCESS, 0, i32::MAX),
-    SysctlBoundedArgs::new(KERN_MAXFILES, &MAXFILES, 0, i32::MAX),
-    SysctlBoundedArgs::readonly(KERN_NFILES, &NUMFILES),
-    SysctlBoundedArgs::readonly(KERN_MAXPARTITIONS, &MAXPARTITIONS),
-    SysctlBoundedArgs::readonly(KERN_RAWPARTITION, &RAW_PART),
-    SysctlBoundedArgs::new(KERN_MAXTHREAD, &MAXTHREAD, 0, i32::MAX),
-    SysctlBoundedArgs::readonly(KERN_FSCALE, &FSCALE),
-    SysctlBoundedArgs::new(KERN_SPLASSERT, &SPLASSERT_CTL, 0, 3),
-    SysctlBoundedArgs::new(KERN_MAXLOCKSPERUID, &MAXLOCKSPERUID, 0, i32::MAX),
-    SysctlBoundedArgs::readonly(KERN_AUTOCONF_SERIAL, &AUTOCONF_SERIAL),
-];
-
-/// `hw_vars[]`, the entries whose variables are `bsd`'s.
-static HW_VARS: [SysctlBoundedArgs; 3] = [
-    SysctlBoundedArgs::readonly(HW_NCPU, &NCPUS),
-    SysctlBoundedArgs::readonly(HW_NCPUFOUND, &NCPUSFOUND),
-    SysctlBoundedArgs::readonly(HW_DISKCOUNT, &kernel::dev::disk::DISK_COUNT),
-];
+/// `kern_vars[]`, the entry whose variable is `bsd`'s: registered with the kernel's
+/// dispatcher, which searches its own entries first.
+static KERN_VARS: [SysctlBoundedArgs; 1] =
+    [SysctlBoundedArgs::new(KERN_SPLASSERT, &SPLASSERT_CTL, 0, 3)];
 
 /// `sysctl_vslock(addr, len)` for `curproc` (the network's protocol handlers that are not
 /// `PR_MPSYSCTL`): the kernel's [`kernel::base::sysctl::VsLock`], whose drop is `sysctl_vsunlock`.
@@ -504,12 +449,6 @@ impl SysctlNode for ProcNode {
     }
 }
 
-/// `kern.boottime`.
-fn kern_boottime(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let bt = microboottime();
-    sysctl_rdstruct(req.oldp, req.oldlenp, req.newp, bt.as_bytes())
-}
-
 /// `kern.pool_debug`: a change reclaims every pool.
 fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let oldval = POOL_DEBUG.load(Ordering::Relaxed);
@@ -529,25 +468,6 @@ fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
     error
 }
 
-/// `kern.stackgap_random`: the value read or written through a copy, which
-/// `kernel::proc::exec` checks before it keeps it.
-fn kern_stackgaprandom(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let stackgap = AtomicI32::new(kernel::proc::exec::stackgap_random());
-    sysctl_int(req.oldp, req.oldlenp, req.newp, req.newlen, &stackgap)?;
-    // Safety harness.
-    kernel::proc::exec::set_stackgap_random(stackgap.into_inner())
-}
-
-/// `kern.pfstatus` (`NPF`).
-fn kern_pfstatus(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    kernel::net::pf::pf_ioctl::pf_sysctl(req)
-}
-
-/// `kern.utc_offset`.
-fn kern_utc_offset(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_utc_offset(req.oldp, req.oldlenp, req.newp, req.newlen)
-}
-
 /// `kern.malloc`.
 fn kern_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_malloc(name, req.oldp, req.oldlenp, req.newp, req.newlen)
@@ -558,95 +478,22 @@ fn kern_pool(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_dopool(name, req.oldp, req.oldlenp)
 }
 
-/// `hw.ucomnames` (`NUCOM > 0`).
-fn hw_ucomnames(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let names = sysctl_ucominit();
-    sysctl_rdstring(req.oldp, req.oldlenp, req.newp, &names)
-}
-
-static OSTYPE_NODE: RdString = RdString(OSTYPE.as_bytes());
-static OSRELEASE_NODE: RdString = RdString(OSRELEASE.as_bytes());
-static OSVERSION_NODE: RdString = RdString(OSVERSION.as_bytes());
-static VERSION_NODE: RdString = RdString(VERSION.as_bytes());
-static MACHINE_NODE: RdString = RdString(<Machine as MachineInfo>::MACHINE.as_bytes());
-
 /// The `kern` nodes of `bsd`'s subsystems, by id.
-static KERN_NODES: [(i32, &dyn SysctlNode); 22] = [
-    (KERN_OSTYPE, &OSTYPE_NODE),
-    (KERN_OSRELEASE, &OSRELEASE_NODE),
-    (KERN_OSVERSION, &OSVERSION_NODE),
-    (KERN_VERSION, &VERSION_NODE),
-    // `kern.numvnodes` and `kern.bufcachepercent`: the kernel's nodes (N5.4), over this
-    // glue's vnode table and the buffer cache.
-    (
-        KERN_NUMVNODES,
-        &kernel::fs::subr::NumvnodesNode::<BsdProcGlue>::NODE,
-    ),
-    (KERN_BOOTTIME, &Node(kern_boottime)),
+static KERN_NODES: [(i32, &dyn SysctlNode); 3] = [
     (KERN_POOL_DEBUG, &Node(kern_pool_debug)),
-    // `kern.nchstats`: the kernel's node (N5.3), over this glue's name cache.
-    (
-        KERN_NCHSTATS,
-        &kernel::fs::cache::NchstatsNode::<BsdProcGlue>::NODE,
-    ),
-    (KERN_STACKGAPRANDOM, &Node(kern_stackgaprandom)),
-    (KERN_CACHEPCT, &kernel::fs::bio::BufcachepercentNode),
-    (KERN_PFSTATUS, &Node(kern_pfstatus)),
-    // `kern.consdev`: the kernel's node (N7.9b1).
-    (KERN_CONSDEV, &kernel::dev::cons::ConsdevNode),
-    (KERN_UTC_OFFSET, &Node(kern_utc_offset)),
     (KERN_MALLOCSTATS, &Node(kern_malloc)),
     (KERN_POOL, &Node(kern_pool)),
-    (KERN_AUDIO, &kernel::dev::audio::AudioNode),
-    // `kern.intrcnt`, `kern.watchdog` and `kern.evcount`: the kernel's nodes (N7.1b).
-    (KERN_INTRCNT, &kernel::dev::evcount::IntrcntNode),
-    (KERN_WATCHDOG, &kernel::dev::watchdog::WatchdogNode),
-    (KERN_EVCOUNT, &kernel::dev::evcount::EvcountNode),
-    // `kern.clockintr` and `kern.timecounter`: the kernel's nodes (N4.8a).
-    (KERN_CLOCKINTR, &kernel::time::clockintr::ClockintrNode),
-    // `kern.tty`: the kernel's node (N4.7b), over this glue's terminals.
-    (KERN_TTY, &kernel::tty::TtyNode::<BsdProcGlue>::NODE),
-    (KERN_TIMECOUNTER, &kernel::time::tc::TcNode),
 ];
 
-/// `sysctl_utc_offset`: `kern.utc_offset`, in minutes; a change steps the real-time clock
-/// by the difference.
-pub fn sysctl_utc_offset(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let old_offset_minutes = UTC_OFFSET.load(Ordering::Relaxed) / 60; // seconds -> minutes
-    let new_offset_minutes = AtomicI32::new(old_offset_minutes);
-    sysctl_securelevel_int(oldp, oldlenp, newp, newlen, &new_offset_minutes)?;
-    let new_offset_minutes = new_offset_minutes.into_inner();
-    if !(-24 * 60..=24 * 60).contains(&new_offset_minutes) {
-        return Err(Errno::EINVAL);
-    }
-    if new_offset_minutes == old_offset_minutes {
-        return Ok(());
-    }
-
-    UTC_OFFSET.store(new_offset_minutes * 60, Ordering::Relaxed); // minutes -> seconds
-    let adjustment_seconds = (new_offset_minutes - old_offset_minutes) * 60;
-
-    let now = nanotime();
-    let mut adjusted = now;
-    adjusted.tv_sec -= i64::from(adjustment_seconds);
-    tc_setrealtimeclock(&adjusted);
-    let _ = unported!("kern.utc_offset: resettodr (kern_time.c)");
-
-    Ok(())
-}
-
-/// The `hw` nodes of `bsd`'s subsystems, by id.
-static HW_NODES: [(i32, &dyn SysctlNode); 3] = [
-    (HW_MACHINE, &MACHINE_NODE),
-    // `hw.sensors`: the kernel's node (N7.1b).
-    (HW_SENSORS, &kernel::dev::sensors::SensorsNode),
-    (HW_UCOMNAMES, &Node(hw_ucomnames)),
-];
+/// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
+/// `conf/vers.rs`, and the machine's name.
+static VERS: Vers = Vers {
+    ostype: OSTYPE,
+    osrelease: OSRELEASE,
+    osversion: OSVERSION,
+    version: VERSION,
+    machine: <Machine as MachineInfo>::MACHINE,
+};
 
 /// The top-level trees of `bsd`'s subsystems, by id (`ddb_sysctl` with `DDB`); `CTL_VFS` is
 /// the kernel's (`kernel::fs::subr::VfsSysctl`, N5.4).
@@ -656,9 +503,9 @@ static TOP_NODES: [(i32, &dyn SysctlNode); 3] = [
     (CTL_DDB, &ProcNode(crate::ddb::db_usrreq::ddb_sysctl)),
 ];
 
-/// Registers `bsd`'s sysctl nodes, bounded variables, disk list and `physmem` with the
-/// kernel's dispatcher (`kernel::base::sysctl`), once, before the first `sysctl(2)` (`main`, with
-/// the other bridges); a second call changes nothing.
+/// Registers `bsd`'s sysctl nodes and its bounded variable with the kernel's dispatcher
+/// (`kernel::base::sysctl`) and tells the kernel the system's identity, once, before the first
+/// `sysctl(2)` (`main`, with the other bridges); a second call changes nothing.
 pub fn sysctl_register_legacy() {
     for &(ctl, n) in &TOP_NODES {
         let _ = kernel::base::sysctl::register_top(ctl, n);
@@ -666,12 +513,8 @@ pub fn sysctl_register_legacy() {
     for &(id, n) in &KERN_NODES {
         let _ = kernel::base::sysctl::register_kern(id, n);
     }
-    for &(id, n) in &HW_NODES {
-        let _ = kernel::base::sysctl::register_hw(id, n);
-    }
     let _ = kernel::base::sysctl::register_kern_vars(&KERN_VARS);
-    let _ = kernel::base::sysctl::register_hw_vars(&HW_VARS);
-    let _ = kernel::base::sysctl::register_physmem(&crate::sys::systm::PHYSMEM);
+    let _ = kernel::base::vers::set(&VERS);
 }
 
 /* </CODE> */
@@ -680,10 +523,8 @@ pub fn sysctl_register_legacy() {
 #[cfg(test)]
 mod tests {
     // Host tests for `kern_sysctl.rs`: the helpers' C semantics on old and new buffers (sizes,
-    // `ENOMEM`/`EPERM`/`EINVAL`, truncation, bounds), the bounded tables, the identity nodes,
-    // `hw` nodes that need no hardware, `kern.proc` sizing and `fill_kproc` over a process built
-    // by hand, the `hw.disk*` nodes over a disk put on the list by hand, and `sysctl(2)`
-    // itself through its argument registers.
+    // `ENOMEM`/`EPERM`/`EINVAL`, truncation, bounds), a bounded table, the image's identity,
+    // and `sysctl(2)` itself through its argument registers.
 
     use std::assert_eq;
     use std::sync::MutexGuard;
@@ -693,8 +534,6 @@ mod tests {
     use crate::kern::subr_pool::tests::setup_real_memory;
     use kernel::proc::cred::CredRef;
     use kernel::proc::cred::Ucred;
-
-    use crate::sys::systm::{kernel_lock, kernel_unlock};
 
     /// A user address for a buffer of the test.
     fn ua<T>(b: &mut T) -> usize {
@@ -928,111 +767,14 @@ mod tests {
         kernel::testutil::user_bytes(at, n).unwrap()
     }
 
-    /// The identity nodes `bsd` registers with the kernel's dispatcher: EmiBSD 8.0, and the
-    /// bounded integers of `bsd`'s table after the kernel's own.
+    /// The kernel's identity is the image's: the strings the build wrote and the machine.
     #[test]
-    fn the_registered_nodes_report_emibsd_8_0() {
-        let _g = setup();
+    fn the_kernel_has_the_image_s_identity() {
         sysctl_register_legacy();
-        let p = thread(1000);
-        let out = UB;
-
-        let mut len = 32;
-        let mut req = SysctlReq {
-            oldp: out,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert_eq!(
-            kernel::base::sysctl::kern_sysctl(p, &[KERN_OSTYPE], &mut req),
-            Ok(())
-        );
-        assert_eq!(user(out, len), b"EmiBSD\0".to_vec());
-
-        let mut len = 32;
-        let mut req = SysctlReq {
-            oldp: out,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert_eq!(
-            kernel::base::sysctl::kern_sysctl(p, &[KERN_OSRELEASE], &mut req),
-            Ok(())
-        );
-        assert_eq!(user(out, len), b"8.0\0".to_vec());
-
-        let mut len = 0;
-        let mut req = SysctlReq {
-            oldp: 0,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert_eq!(
-            kernel::base::sysctl::kern_sysctl(p, &[KERN_VERSION], &mut req),
-            Ok(())
-        );
-        assert_eq!(len, VERSION.len() + 1);
-
-        // A read-only node refuses a new value; kern.osrevision is bsd's table's.
-        let mut len = 4;
-        let mut req = SysctlReq {
-            oldp: 0,
-            oldlenp: &mut len,
-            newp: out,
-            newlen: 8,
-        };
-        assert_eq!(
-            kernel::base::sysctl::kern_sysctl(p, &[KERN_OSTYPE], &mut req),
-            Err(Errno::EPERM)
-        );
-        let mut len = 4;
-        let mut req = SysctlReq {
-            oldp: out,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert_eq!(
-            kernel::base::sysctl::kern_sysctl(p, &[KERN_OSREV], &mut req),
-            Ok(())
-        );
-        assert_eq!(user(out, 4), (OpenBSD as i32).to_ne_bytes().to_vec());
-        // PTRACE is not configured: kern.global_ptrace is nobody's.
-        assert_eq!(
-            kernel::base::sysctl::kern_sysctl(p, &[KERN_GLOBAL_PTRACE], &mut req),
-            Err(Errno::EOPNOTSUPP)
-        );
-        // hw.machine and hw.ncpu are bsd's.
-        let mut len = 16;
-        let mut req = SysctlReq {
-            oldp: out,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert_eq!(
-            kernel::base::sysctl::hw_sysctl(p, &[HW_MACHINE], &mut req),
-            Ok(())
-        );
-        assert_eq!(user(out, len), b"host\0".to_vec());
-        let mut len = 4;
-        let mut req = SysctlReq {
-            oldp: out,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert_eq!(
-            kernel::base::sysctl::hw_sysctl(p, &[HW_NCPU], &mut req),
-            Ok(())
-        );
-        assert_eq!(
-            user(out, 4),
-            NCPUS.load(Ordering::Relaxed).to_ne_bytes().to_vec()
-        );
+        let v = kernel::base::vers::get();
+        assert_eq!((v.ostype, v.osrelease), ("EmiBSD", "8.0"));
+        assert_eq!((v.osversion, v.version), (OSVERSION, VERSION));
+        assert_eq!(v.machine, "host");
     }
 
     /// `sysctl(2)` through its `sysent[]` row, the kernel's dispatcher behind it.
@@ -1074,90 +816,6 @@ mod tests {
         put(name, &ids);
         let args = [name as Register, 2, 0, 0, 0, 0];
         assert_eq!(sys_sysctl(p, &args, &mut retval), Err(Errno::EOPNOTSUPP));
-    }
-
-    #[test]
-    fn kern_proc_readers_give_back_only_the_reference_they_took() {
-        // kernel::base::sysctl's fill_kproc and sysctl_proc_args read a live process's vmspace
-        // under a reference of their own (the C's uvmspace_addref ... uvmspace_free,
-        // kern_sysctl.c:2073-2074 and 2124, 2208-2209 and 2362): the process's vm_refcnt is
-        // the same after the read, and its map keeps its entries. Without the addref the free
-        // dropped the process's own reference, and `ps` purged every address space it
-        // listed, its own first (smoke-diag's `uvm_map_pageable: ... has no entry`; main's
-        // 2536a3e6 fixed bsd's copies, this is the kernel's).
-        use crate::sys::param::PAGE_SIZE;
-        use kernel::base::sysctl::{SysctlReq, fill_kproc, sysctl_proc_args};
-
-        let _g = setup();
-        // The map pools (the pmap's are up: setup_real_memory's pmap_bootstrap_lazy).
-        kernel::vm::map::uvm_map_init();
-        // A pooled process (what prfind counts), in its own group and session.
-        let p = crate::kern::proc_glue::test_proc(43, CredRef::new(Ucred::new()));
-        let pr = p.process();
-        core::mem::forget(test_setsid(pr));
-        let vm = kernel::vm::map::uvmspace_alloc(0x1000, 0x4000_0000, true, false);
-        let rw = crate::sys::mman::PROT_READ | crate::sys::mman::PROT_WRITE;
-        let flags = kernel::vm::types::uvm_mapflag(
-            rw,
-            rw,
-            sysdefs::vm::mman::MAP_INHERIT_COPY,
-            sysdefs::vm::mman::MADV_NORMAL,
-            kernel::vm::types::UVM_FLAG_FIXED | kernel::vm::types::UVM_FLAG_COPYONW,
-        );
-        let mut at = 0x10_0000;
-        assert_eq!(
-            kernel::vm::map::uvm_mapanon(&vm.vm_map, &mut at, PAGE_SIZE, 0, flags),
-            Ok(())
-        );
-        assert!(pr.set_vmspace(Some(vm.clone())).is_none());
-        assert_eq!(vm.vm_refcnt.load(Ordering::Relaxed), 1);
-
-        let mut ki = hal::user::zeroed::<KinfoProc>();
-        for _ in 0..2 {
-            kernel_lock();
-            let r = hal::sync::klock::reader();
-            let g = pr.ps_mtx.lock();
-            let held = fill_kproc(&r, pr, &mut ki, None, false, &g);
-            drop((g, r));
-            // The fill's reference outlives ps_mtx: the caller gives it back after it.
-            assert_eq!(vm.vm_refcnt.load(Ordering::Relaxed), 2);
-            drop(held);
-            kernel_unlock();
-        }
-        assert_eq!(vm.vm_refcnt.load(Ordering::Relaxed), 1);
-
-        // kern.procargs.<pid>.nargv: the victim found on the pid hash, its ps_strings (0,
-        // never mapped) read through its map; the answer is an error, the reference is
-        // given back all the same.
-        kernel_lock();
-        {
-            let mut w = hal::sync::klock::witness();
-            let t = crate::kern::proc_glue::proc_tables();
-            t.pidhash(pr.ps_pid)
-                .insert_head(&mut w, core::pin::Pin::static_ref(pr));
-        }
-        let mut len = size_of::<i32>();
-        let mut req = SysctlReq {
-            oldp: UB + 0x200,
-            oldlenp: &mut len,
-            newp: 0,
-            newlen: 0,
-        };
-        assert!(sysctl_proc_args(p, &[pr.ps_pid, KERN_PROC_NARGV], &mut req).is_err());
-        {
-            let mut w = hal::sync::klock::witness();
-            let t = crate::kern::proc_glue::proc_tables();
-            t.pidhash(pr.ps_pid).remove(&mut w, pr);
-        }
-        kernel_unlock();
-        assert_eq!(vm.vm_refcnt.load(Ordering::Relaxed), 1);
-
-        // The map still describes the page mapped above.
-        let g = vm.vm_map.lock_read();
-        let e = g.lookup(at);
-        assert!(e.is_some_and(|e| e.start() == at && e.end() == at + PAGE_SIZE));
-        drop(g);
-        drop(pr.set_vmspace(None));
     }
 }
 /* </TESTS> */

@@ -63,8 +63,8 @@
 //!
 //! Status: `wip`. Milestone M2 ports the skeleton of `main()`: the console comes up, the
 //! copyright prints, and every later step is called in the C's order, each one reporting itself
-//! as unported until its subsystem lands. `copyright`, `boothowto`, `db_active`, `ncpus`,
-//! `ncpusfound`, `proc0`, `process0`, `pgrp0` and `session0` are here; `start_init`,
+//! as unported until its subsystem lands. `copyright`, `boothowto`, `db_active`,
+//! `proc0`, `process0`, `pgrp0` and `session0` are here; `start_init`,
 //! `check_console` and the kernel threads arrive with M5-b2 and M6; M7b brings `ifinit`,
 //! `softnet_init` and the pseudo-device attach (`pdevinit[]`, `pdevinit_done`), then
 //! `rtable_init` and `domaininit` (the IPv4 and routing domains); the socket layer adds
@@ -184,8 +184,6 @@ Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n
 pub use kernel::base::reboot::BOOTHOWTO;
 /// `db_active`: running currently inside `ddb(4)`.
 pub static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// `ncpus`: number of CPUs running the kernel.
-pub static NCPUS: AtomicI32 = AtomicI32::new(1);
 /// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since
 /// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::sysctl::NCPUSFOUND;

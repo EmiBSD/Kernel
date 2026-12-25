@@ -405,7 +405,7 @@ impl Nchstats {
 
 /// `kern.nchstats`: the glue `G`'s name cache statistics, read-only (kern_sysctl.c's
 /// `sysctl_rdstruct` of `struct nchstats`: twelve `u_int64_t` in the C's member order). The
-/// glue registers [`NchstatsNode::NODE`] in its `kern` table, as `kern.tty`'s node.
+/// dispatcher (`kernel::base::sysctl`) names [`NchstatsNode::NODE`].
 pub struct NchstatsNode<G>(PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> NchstatsNode<G> {

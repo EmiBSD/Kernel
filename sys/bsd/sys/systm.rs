@@ -80,14 +80,15 @@
 //!   parameter; `SCARG(uap, k)` is `sysargs::<T>(v).k.get()` (`sys/syscallargs.rs`).
 
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicUsize};
+use core::sync::atomic::AtomicI32;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::types::Register;
 
-/// `physmem`: physical memory, in pages (an `int` in C).
-pub static PHYSMEM: AtomicUsize = AtomicUsize::new(0);
+/// `physmem`: the kernel's since N9.6 (its `hw.physmem`, `hw.usermem`), under its `bsd` path
+/// for the machine that counts it and `bsd`'s readers (scaffolding until N9.12).
+pub use kernel::vm::page::PHYSMEM;
 
 /// `cold`: cold start flag, set in locore, cleared by `cpu_configure` once the devices are
 /// attached and interrupts can be taken: the kernel's since N7.boot9 (its `boot(9)` sets it

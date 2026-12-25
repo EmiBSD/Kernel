@@ -2584,9 +2584,53 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/conf/param.rs"
 lz = ["sys/conf/param.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/bio.rs", "sys/kernel/file/mod.rs"]
-notes = "M2: hz, tick, tick_nsec, utc_offset as atomics; maxprocess/maxthread/maxfiles/nmbclust/bufcachepercent/bufpages/fscale, SysV IPC limits and utsname come with their subsystems; M5: MAXUSERS (80, GENERIC), NPROCESS/NTEXT/NVNODE, maxprocess, maxthread, maxfiles; M7b: nmbclust (AtomicI64, NMBCLUSTERS); kern_sysctl.c: fscale; vfs stage 1: initialvnodes (INITIALVNODES = NVNODE); vfs stage 2: bufcachepercent (BUFCACHEPERCENT 20) and bufpages (BUFPAGES 0), lowercase atomics beside the constants"
+status = "redesigned"
+notes = "N9.6: maxprocess, maxthread, utc_offset and fscale are the kernel's (maxfiles since N9.7, bufcachepercent and bufpages since N5.1); left: hz, tick, tick_nsec, nmbclust and initialvnodes, which main hands over"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXUSERS"
+native = ["sys/kernel/proc/mod.rs::MAXUSERS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::NPROCESS"
+native = ["sys/kernel/proc/mod.rs::NPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXPROCESS"
+native = ["sys/kernel/proc/mod.rs::MAXPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXTHREAD"
+native = ["sys/kernel/proc/mod.rs::MAXTHREAD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXFILES"
+native = ["sys/kernel/file/mod.rs::MAXFILES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::UTC_OFFSET"
+native = ["sys/kernel/time/mod.rs::UTC_OFFSET"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::FSCALE"
+native = ["sys/kernel/base/sysctl.rs::FSCALE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufcachepercent"
+native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufpages"
+native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
+kind = "moved"
 
 [[module]]
 rust = "sys/bsd/conf/swapgeneric.rs"
@@ -4088,7 +4132,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 rust = "sys/bsd/dev/cfdrivers.rs"
 lz = ["sys/dev/ic/pluart.rs", "sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
+notes = "N9.6: sysctl_ucominit gone, the dispatcher asks ucom(4); N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
@@ -11871,7 +11915,7 @@ rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/glue.rs", "sys/kernel/vm/io.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/mmap.rs", "sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/disk.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/proc/exec.rs", "sys/kernel/proc/coredump.rs", "sys/kernel/net/pf/pf_ioctl.rs"]
-notes = "N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
+notes = "N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
 rust = "sys/bsd/kern/kern_time.rs"
@@ -25360,7 +25404,7 @@ notes = "N4.7a: the adapter of kernel::base::log's <sys/syslog.h> (every constan
 rust = "sys/bsd/sys/systm.rs"
 lz = ["sys/sys/systm.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs"]
+adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/vm/page.rs"]
 notes = "physmem only (defined here, filled by the machdeps; the C defines it per arch); the hostname/boottime globals, copyin/copyout, tsleep/wakeup and the other prototypes come with their files; M5-b2: cold and safepri (defined here like physmem), INFSLP, MAXTSLP; M6-a: struct sysent (Sysent::new for the generated table), sy_call_t (Result plus the retval registers), SY_NOLOCK, SCARG as sysargs; M6-b: sy_call_t takes &SysArgs (the six registers) and sysargs::<T> is safe; M7b: NET_LOCK/NET_UNLOCK/NET_LOCK_SHARED/NET_UNLOCK_SHARED and the NET_ASSERT_* (DIAGNOSTIC, splassert_ctl) as functions over netlock (defined in net/if_.rs), the assertions taking the caller's name for __func__; vfs stage 1: mountroot (MOUNTROOT, a StaticCell<Option<MountrootFn>> defined here like cold; NULL until setroot exists); ffs: rootdev as the ROOTDEV atomic (NODEV until setroot sets it); swapdev comes from the arch conf.c (machine::conf::swapdev); M11a: KERNEL_LOCK_INIT/KERNEL_LOCK/KERNEL_UNLOCK/KERNEL_ASSERT_LOCKED/KERNEL_ASSERT_UNLOCKED as kernel_lock_init()..kernel_assert_unlocked(), nothing without MULTIPROCESSOR; M11a: cond_signal; N7.boot9: cold is the kernel's (kernel::base::reboot::COLD, whose boot(9) sets it again on the way down), re-exported here under its path for bsd's readers"
 
 [[module]]
@@ -27962,6 +28006,16 @@ native = ["sys/kernel/net/if_.rs::PDEVINIT_DONE"]
 kind = "moved"
 
 [[module.fn]]
+lz = "sys/kern/init_main.rs::NCPUS"
+native = ["sys/kernel/base/sysctl.rs::NCPUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::PHYSMEM"
+native = ["sys/kernel/vm/page.rs::PHYSMEM"]
+kind = "moved"
+
+[[module.fn]]
 lz = "sys/kern/init_main.rs::NCPUSFOUND"
 native = ["sys/kernel/base/sysctl.rs::NCPUSFOUND"]
 kind = "moved"
@@ -29785,11 +29839,18 @@ native = ["allprocess_foreach"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/base/vers.rs"
+crate = "kernel"
+lz = ["sys/conf/vers.rs"]
+status = "redesigned"
+notes = "N9.6: the identity the kernel's sysctl nodes read (ostype, osrelease, osversion, version, MACHINE), which the image's conf/vers.rs builds and hands over once (vers::set)"
+
+[[module]]
 rust = "sys/kernel/base/sysctl.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "redesigned"
-notes = "N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
+notes = "N9.6: the dispatcher names every kern and hw node and variable that is the kernel's, one by one as the C's switch, and three kern nodes, three trees and splassert_ctl stay registered; ncpus here; sysctl_utc_offset; N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::PLEDGE_UNVEIL"
@@ -29835,6 +29896,26 @@ kind = "merged"
 lz = "sys/kern/kern_sysctl.rs::DISKSTATSLEN"
 native = ["DiskExports"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::MAXPARTITIONS_C"
+native = ["sys/lib/sysdefs/dev/disklabel.rs::MAXPARTITIONS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::RAW_PART_C"
+native = ["sys/lib/sysdefs/dev/disklabel.rs::RAW_PART"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::MAXPARTITIONS"
+native = ["MAXPARTITIONS_VAR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::RAW_PART"
+native = ["RAW_PART_VAR"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::ARG_MAX"

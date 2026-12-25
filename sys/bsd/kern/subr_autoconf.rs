@@ -118,7 +118,7 @@ use core::sync::atomic::Ordering;
 use hal::mem::malloc::MArc;
 use hal::mem::pool::AnyArc;
 use kernel::dev::autoconf::{self as kac, ConfigGlue, RowTable};
-pub use kernel::dev::autoconf::{AUTOCONF_SERIAL, AUTOCONF_VERBOSE, CONFIG_PENDING};
+pub use kernel::dev::autoconf::{AUTOCONF_VERBOSE, CONFIG_PENDING};
 use kernel::dev::device::{
     Aux, ConfigRow, DevRef, Device as Node, DriverOps, Ident, Match, UnitTable,
 };

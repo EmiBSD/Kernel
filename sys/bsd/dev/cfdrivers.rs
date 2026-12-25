@@ -36,8 +36,8 @@
 /* <CODE> */
 //! What `cfdata[]`, `pdevinit[]` and `consinit` name of the drivers that are the kernel's: the
 //! `cfdriver` names (`struct cfdriver sd_cd` and its like), the typed attachments over
-//! `bsd`'s glue, `config(8)`'s counts, the pseudo-device attach stubs, `pluart_init_cons`
-//! (`pluart_fdt.c`) and `sysctl_ucominit`. The legacy device switch's entry points those files
+//! `bsd`'s glue, `config(8)`'s counts, the pseudo-device attach stubs and
+//! `pluart_init_cons` (`pluart_fdt.c`). The legacy device switch's entry points those files
 //! also held are gone: the switch's rows are the drivers' own roles (`sys::specdev`).
 //!
 //! Upstream: sys/dev/ic/pluart.c @ 3ce1f3f79392
@@ -56,15 +56,12 @@
 //!   to it at N10. Since N8.3 also softraid(4)'s two names, which kept a file of their own
 //!   while CRYPTO and RAID 1C were `bsd`'s.
 
-use alloc::vec::Vec;
-
 use kernel::dev::audio::Audio;
 use kernel::dev::device::Typed;
 use kernel::dev::ic::pluart as kpluart;
 use kernel::dev::scsi::cd::CdDriver;
 use kernel::dev::scsi::sd::SdDriver;
 use kernel::dev::softraid::SoftraidDriver;
-use kernel::dev::usb::ucom as kucom;
 use kernel::dev::usb::ucom::UcomDriver;
 use kernel::dev::usb::uftdi::UftdiDriver;
 use kernel::dev::usb::ugen as kugen;
@@ -191,11 +188,6 @@ static PLUART_ROW: kpluart::PluartRow<BsdProcGlue> = kpluart::PluartRow::NEW;
 
 /// `bioattach`: the pseudo-device's attach function; nothing to do.
 pub fn bioattach(_nunits: i32) {}
-
-/// `sysctl_ucominit`: `hw.ucomnames`.
-pub fn sysctl_ucominit() -> Vec<u8> {
-    kucom::sysctl_ucominit::<BsdProcGlue>()
-}
 
 /// `pluart_init_cons` (`pluart_fdt.c`) with `pluartcnattach`'s half that is the console
 /// table's: the PL011 `/chosen` names becomes the console (the kernel's `pluartcnattach`

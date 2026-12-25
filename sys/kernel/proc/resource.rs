@@ -182,7 +182,7 @@ use sysdefs::time::pclock::PcLock;
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use crate::assert::{kassert, kpanic};
-use crate::proc::{ProcGlue, Process, ProcessRef, PsMtx, Thread};
+use crate::proc::{MAXPROCESS, ProcGlue, Process, ProcessRef, PsMtx, Thread};
 use crate::time::clock::Timespec;
 /// `struct timeval`: the kernel's one (`kernel::time::clock`, N4.8a).
 pub use crate::time::clock::Timeval;
@@ -1234,7 +1234,7 @@ pub fn dosetrlimit<G: ProcGlue>(p: &Thread<G>, which: u32, lim: Rlimit) -> Resul
         RLIMIT_DATA => MAXDMAP.load(Ordering::Relaxed),
         RLIMIT_STACK => MAXSMAP.load(Ordering::Relaxed),
         RLIMIT_NOFILE => <G::FileGlue as crate::file::FileGlue>::maxfiles() as Rlim,
-        RLIMIT_NPROC => G::maxprocess() as Rlim,
+        RLIMIT_NPROC => MAXPROCESS.load(Ordering::Relaxed) as Rlim,
         _ => RLIM_INFINITY,
     };
 
