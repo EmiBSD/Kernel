@@ -53,17 +53,8 @@
 //!
 //! Upstream: sys/sys/socketvar.h @ 3ce1f3f79392
 //!
-//! `bsd`'s pcb adapters and tests (its protocols and its pf until N8.7) reach the kernel's
-//! socket through this adapter: the types and constants re-exported, the header's
-//! inline functions over the kernel's, and the `&'static Socket` LZ's code keeps
-//! ([`as_static`]).
-//!
-//! ## Deviations
-//! - A [`Socket`] `bsd` holds by `&'static` is counted by its holder, as the C's convention
-//!   says (a file, a control block, a queue, a parked reference of [`soref`]): see
-//!   [`as_static`].
-
-use hal::mem::pool::PoolArc;
+//! Its types and constants re-exported, for ddb and `bsd`'s tests; a socket is held by the
+//! kernel's counted [`SocketRef`] since N9.6.
 
 pub use kernel::net::sockbuf::{
     SB_ASYNC, SB_MAX, SB_MAX_VAR, SB_NOINTR, SB_SPLICE, SB_WAIT, SBL_NOINTR, SBL_WAIT,
@@ -78,41 +69,5 @@ pub use kernel::net::socket::{
 pub type Socket = kernel::net::socket::Socket<crate::kern::proc_glue::BsdProcGlue>;
 /// A counted socket of `bsd`'s processes.
 pub type SocketRef = kernel::net::socket::SocketRef<crate::kern::proc_glue::BsdProcGlue>;
-
-/// `so` as the `&'static Socket` LZ's code keeps (`Inpcb::inp_socket`, the protocols'
-/// arguments): the reference of the holder that lent `so` keeps the socket for as long as
-/// `bsd` uses it.
-pub(crate) fn as_static(so: &Socket) -> &'static Socket {
-    // SAFETY: `so` is a socket of `sockpl` (a `PoolArc` item, which stays allocated, its
-    // value in place, until its last handle's drop). Every `&Socket` `bsd` holds was lent by
-    // a holder of one of its counted references, under the C's convention every `bsd`
-    // caller already follows: a socket reached through a file (the file's `SocketRef`), a
-    // protocol control block (`inp_socket`, set at attach and cleared with `so_pcb` before
-    // `sofree`), a listener's queue (the queue's parked reference), a kernel request's own
-    // argument (the caller's reference), or a reference `soref` parked (taken back by
-    // `sorele`); no `bsd` path frees a socket it did not count, and every `bsd` use of the
-    // `&'static` ends before its holder lets the reference go (the detach that clears
-    // `inp_socket` runs before the socket's last reference can go, `sofree` adopting the
-    // existence reference only once the pcb is gone). The kernel never lends a
-    // `&'static Socket` and never takes one. So the socket outlives every use of this
-    // reference; `Socket` is `Sync` (its members are atomics, mutexes and locked cells).
-    unsafe { &*core::ptr::from_ref(so) }
-}
-
-/// `soref(so)`: one more reference to `so`, parked on the socket for [`sorele`] (the
-/// C's `refcnt_take(&so->so_refcnt)` of a `bsd` holder that keeps `so` by address).
-pub fn soref(so: Option<&'static Socket>) -> Option<&'static Socket> {
-    let so = so?;
-    PoolArc::forget(kernel::net::socket::soref(so));
-    Some(so)
-}
-
-/// `sorele(so)`: the reference [`soref`] parked given back; the last one frees the socket.
-pub fn sorele(so: &Socket) {
-    match PoolArc::adopt(so) {
-        Some(r) => drop(r),
-        None => kernel::assert::kpanic(format_args!("sorele: socket {so:p} not soref'd")),
-    }
-}
 
 /* </CODE> */

@@ -127,7 +127,7 @@ mod tests {
         const OPS: usize = 1_000_000;
         const REPS: usize = 7;
 
-        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        let _g = crate::kern::testmem::setup_real_memory();
         box_trip([0; 8]);
         let calls = bucket_calls(size_of::<Boxed>());
         let mut v: Vec<f64> = (0..=REPS)

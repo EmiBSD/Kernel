@@ -35,7 +35,8 @@
 //!     lies past its end and that read faults, as the C's copy of a negative length does);
 //!     one of 64 KiB or more mounts from FFS1's slot at 8 KiB. `0x2_8000..0x2_c000` is also
 //!     bpf(4)'s tests' (`kernel::net::bpf`: a program, a read or write buffer, a word) and
-//!     PF_KEY's (`kernel::net::pfkeyv2_sa`: the dumps of `net.key`), which hold the memory
+//!     PF_KEY's (`kernel::net::pfkeyv2_sa`: the dumps of `net.key`) and `kern.file`'s
+//!     (`kernel::base::sysctl_file`: its elements), which hold the memory
 //!     lock as the fixture does, so no two of them run at once; and, under the same lock,
 //!     `0x2_c000..0x2_c020` is `uiomove`'s (`kernel::file::uio`),
 //!     `0x2_c020..0x2_c080` the pipe's file operations' (`kernel::file::pipe`).

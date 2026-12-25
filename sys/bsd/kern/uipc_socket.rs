@@ -54,34 +54,14 @@
 //!
 //! Upstream: sys/kern/uipc_socket.c @ 3ce1f3f79392
 //!
-//! A socket `bsd` makes with [`socreate`] is held by a reference parked on it (the C's
-//! file reference of a socket a kernel subsystem owns), which [`soclose`] takes back after
-//! the kernel's `soclose`. The mbufs `bsd` keeps by address are unparked into the kernel's
-//! calls and parked again for the ones it hands back.
-//!
-//! ## Deviations
-//! - `socreate` and `sosetopt` act for `curproc` (the C's `socreate` uses it, `sosetopt`'s
-//!   `SO_SPLICE` its thread's descriptors).
-
 pub use kernel::net::socket::{
     SOMAXCONN_VAR as somaxconn, SOMINCONN_VAR as sominconn, sohasoutofband, sorwakeup, sowwakeup,
 };
 
-pub use crate::sys::socketvar::sorele;
-
 use crate::kern::proc_glue::BsdProcGlue as G;
-use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
-use crate::sys::socketvar::{Socket, as_static};
-use kernel::assert::kpanic;
-
-/// `curproc`, which the calls below act for.
-fn curproc_or_panic(func: &str) -> &'static Proc {
-    match crate::machine::cpu::curproc() {
-        Some(p) => p,
-        None => kpanic(format_args!("{func}: no curproc")),
-    }
-}
+use crate::sys::socketvar::Socket;
+#[cfg(test)]
+use crate::sys::socketvar::SocketRef;
 
 /// `soinit`: the socket and splice pools.
 pub fn soinit() {
@@ -89,15 +69,14 @@ pub fn soinit() {
 }
 
 /// `soalloc(prp, wait)` of `bsd`'s protocol tests: a socket of `prp` of type `so_type` (the
-/// kernel's sets the type at allocation, which LZ's tests wrote after), its existence
-/// reference parked as [`socreate`]'s.
+/// kernel's sets the type at allocation, which LZ's tests wrote after), the caller's.
 #[cfg(test)]
 pub(crate) fn soalloc(
     prp: &'static dyn kernel::net::proto::Protocol<G>,
     so_type: i32,
     wait: i32,
-) -> Option<&'static Socket> {
-    let so = kernel::net::socket::soalloc(
+) -> Option<SocketRef> {
+    kernel::net::socket::soalloc(
         prp,
         wait,
         kernel::net::socket::SoInit {
@@ -112,31 +91,7 @@ pub(crate) fn soalloc(
             rgid: 0,
             cpid: 0,
         },
-    )?;
-    let r = as_static(&so);
-    hal::mem::pool::PoolArc::forget(so);
-    Some(r)
-}
-
-/// `socreate(dom, aso, type, proto)` for `curproc`: the socket, its reference parked on it
-/// for [`soclose`].
-pub fn socreate(dom: i32, type_: i32, proto: i32) -> Result<&'static Socket, Errno> {
-    let p = curproc_or_panic("socreate");
-    let so = kernel::net::socket::socreate(p, dom, type_, proto)?;
-    let r = as_static(&so);
-    hal::mem::pool::PoolArc::forget(so);
-    Ok(r)
-}
-
-/// `soclose(so, flags)` of a socket [`socreate`] made: the kernel's `soclose`, then the
-/// parked reference given back.
-pub fn soclose(so: &Socket, flags: i32) -> Result<(), Errno> {
-    let error = kernel::net::socket::soclose(so, flags);
-    match hal::mem::pool::PoolArc::adopt(so) {
-        Some(r) => drop(r),
-        None => kpanic(format_args!("soclose: socket {so:p} not socreate'd")),
-    }
-    error
+    )
 }
 
 /// `so_print(so, pr)` of ddb.

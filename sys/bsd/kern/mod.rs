@@ -31,8 +31,6 @@ pub mod abi_module;
 // (docs/SCAFFOLDING.md).
 pub use kernel::dev::clock_subr;
 #[forbid(unsafe_code)]
-pub mod dma_alloc;
-#[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
 #[forbid(unsafe_code)]
@@ -81,8 +79,6 @@ pub mod socket_glue;
 pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
-pub mod subr_percpu;
-pub mod subr_pool;
 pub mod subr_tree;
 #[forbid(unsafe_code)]
 pub mod subr_xxx;
@@ -92,6 +88,8 @@ pub mod sys_futex;
 pub mod sys_generic;
 #[forbid(unsafe_code)]
 pub mod syscalls;
+#[cfg(test)]
+pub(crate) mod testmem;
 #[forbid(unsafe_code)]
 pub mod tty;
 #[forbid(unsafe_code)]
@@ -103,8 +101,6 @@ pub mod uipc_mbuf;
 pub mod uipc_mbuf2;
 #[forbid(unsafe_code)]
 pub mod uipc_socket;
-#[forbid(unsafe_code)]
-pub mod uipc_socket2;
 #[forbid(unsafe_code)]
 pub mod unported;
 pub mod vfs_init;

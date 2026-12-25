@@ -65,14 +65,12 @@ use crate::ddb::db_var::{
     DBCTL_CONSOLE, DBCTL_LOG, DBCTL_MAXLINE, DBCTL_MAXWIDTH, DBCTL_PANIC, DBCTL_RADIX,
     DBCTL_SUSPEND, DBCTL_TABSTOP, DBCTL_TRIGGER,
 };
-use crate::kern::kern_sysctl::{
-    SECURELEVEL, sysctl_bounded_arr, sysctl_int_bounded, sysctl_int_lower, sysctl_rdint,
-};
 use crate::machine::db_machdep::db_enter;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{PS_CONTROLT, Proc};
 use crate::sys::sysctl::SysctlBoundedArgs;
 use kernel::base::panic::{DB_CONSOLE, DB_PANIC};
+use kernel::base::sysctl::{SECURELEVEL, SysctlReq, bounded_arr, int_bounded, int_lower, rdint};
 use kernel::dev::cons::cn_tab;
 
 /// `db_log`: copy `ddb(4)` output into the kernel message buffer (0 or 1).
@@ -124,17 +122,11 @@ static DDB_VARS: [SysctlBoundedArgs; 6] = [
 
 /// `ddb.panic`, `ddb.console` and `ddb.profile`: once the securelevel is raised the value can
 /// only be lowered, before it is 0 or 1.
-fn ddb_sysctl_secure_int(
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    var: &AtomicI32,
-) -> Result<(), Errno> {
+fn ddb_sysctl_secure_int(req: &mut SysctlReq<'_>, var: &AtomicI32) -> Result<(), Errno> {
     if SECURELEVEL.load(Ordering::Relaxed) > 0 {
-        sysctl_int_lower(oldp, oldlenp, newp, newlen, var)
+        int_lower(req, var)
     } else {
-        sysctl_int_bounded(oldp, oldlenp, newp, newlen, var, 0, 1)
+        int_bounded(req, var, 0, 1)
     }
 }
 
@@ -171,29 +163,34 @@ pub fn ddb_sysctl(
     let [mib] = name else {
         return Err(Errno::ENOTDIR);
     };
+    let req = &mut SysctlReq {
+        oldp,
+        oldlenp,
+        newp,
+        newlen,
+    };
 
     match *mib {
         DBCTL_PANIC => {
             let v = AtomicI32::new(i32::from(DB_PANIC.load(Ordering::Relaxed)));
-            let r = ddb_sysctl_secure_int(oldp, oldlenp, newp, newlen, &v);
+            let r = ddb_sysctl_secure_int(req, &v);
             DB_PANIC.store(v.load(Ordering::Relaxed) != 0, Ordering::Relaxed);
             r
         }
-        DBCTL_CONSOLE => ddb_sysctl_secure_int(oldp, oldlenp, newp, newlen, &DB_CONSOLE),
+        DBCTL_CONSOLE => ddb_sysctl_secure_int(req, &DB_CONSOLE),
         DBCTL_TRIGGER => {
-            let mut newp = newp;
-            if newp != 0 && DB_CONSOLE.load(Ordering::Relaxed) != 0 {
+            if req.newp != 0 && DB_CONSOLE.load(Ordering::Relaxed) != 0 {
                 if SECURELEVEL.load(Ordering::Relaxed) < 1 || ddb_on_console(p) {
                     db_enter();
-                    newp = 0;
+                    req.newp = 0;
                 } else {
                     return Err(Errno::ENODEV);
                 }
             }
-            sysctl_rdint(oldp, oldlenp, newp, 0)
+            rdint(req, 0)
         }
         // DBCTL_PROFILE: DDBPROF is not configured.
-        _ => sysctl_bounded_arr(&DDB_VARS, name, oldp, oldlenp, newp, newlen),
+        _ => bounded_arr(&DDB_VARS, name, req),
     }
 }
 /* </CODE> */
@@ -230,6 +227,61 @@ mod tests {
             ddb_sysctl(&[profile], 0, &mut oldlen, 0, 0, &p),
             Err(Errno::EOPNOTSUPP)
         );
+    }
+
+    /// A new value inside the bounds goes in and the old one comes back, through the user's
+    /// addresses; one outside, or of another size, changes nothing.
+    #[test]
+    fn the_variables_are_bounded() {
+        const OLD: usize = kernel::testutil::USER_BASE + 0x5000;
+        const NEW: usize = OLD + 8;
+        let _g = crate::kern::testmem::setup_real_memory();
+        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let put = |v: i32| {
+            hal::user::UserPtr::<i32>::new(NEW)
+                .copyout(&v)
+                .expect("the test's user memory");
+        };
+        let old = || {
+            let b = kernel::testutil::user_bytes(OLD, 4).expect("the test's user memory");
+            i32::from_ne_bytes(b.try_into().expect("four bytes"))
+        };
+        let set = |mib: i32, newlen: usize| {
+            let mut oldlen = 4;
+            ddb_sysctl(&[mib], OLD, &mut oldlen, NEW, newlen, &p)
+        };
+
+        let was = DB_TAB_STOP_WIDTH.load(Ordering::Relaxed);
+        put(16);
+        assert_eq!(set(DBCTL_TABSTOP, 4), Ok(()));
+        assert_eq!(
+            (old(), DB_TAB_STOP_WIDTH.load(Ordering::Relaxed)),
+            (was, 16)
+        );
+        for bad in [0, 17, -1] {
+            put(bad);
+            assert_eq!(set(DBCTL_TABSTOP, 4), Err(Errno::EINVAL));
+        }
+        put(8);
+        assert_eq!(set(DBCTL_TABSTOP, 8), Err(Errno::EINVAL));
+        assert_eq!(DB_TAB_STOP_WIDTH.load(Ordering::Relaxed), 16);
+        DB_TAB_STOP_WIDTH.store(was, Ordering::Relaxed);
+
+        // `ddb.panic` is kept as a flag: what is refused leaves it, what goes in is read back.
+        let was = DB_PANIC.load(Ordering::Relaxed);
+        put(2);
+        assert_eq!(set(DBCTL_PANIC, 4), Err(Errno::EINVAL));
+        assert_eq!(DB_PANIC.load(Ordering::Relaxed), was);
+        put(i32::from(was));
+        assert_eq!(set(DBCTL_PANIC, 4), Ok(()));
+        assert_eq!(
+            (old(), DB_PANIC.load(Ordering::Relaxed)),
+            (i32::from(was), was)
+        );
+        // The trigger takes no new value while the console may not enter ddb.
+        if DB_CONSOLE.load(Ordering::Relaxed) == 0 {
+            assert_eq!(set(DBCTL_TRIGGER, 4), Err(Errno::EPERM));
+        }
     }
 }
 /* </TESTS> */

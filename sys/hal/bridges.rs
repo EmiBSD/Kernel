@@ -40,11 +40,11 @@
 //! [`crate::mem::kmbuf::PageMemory`] and its callers pass it down as a value (N3.2), as the pmap's
 //! page provider is (D16).
 //!
-//! **The boot contract.** Every bridge is a safe trait (decision 30). The two memory
-//! bridges (`PoolBackend`, `Malloc`) are registered once by the kernel's boot
+//! **The boot contract.** Every bridge is a safe trait (decision 30). The memory
+//! bridge (`Malloc`) and the pools' host (`MemHost`) are registered once by the kernel's boot
 //! path (`bsd`'s `hal_bridges_register`, called by `stand::start_kernel` before `main()`, on
 //! the boot CPU, before interrupts and before any user of the pieces) with the kernel's own
-//! `pool(9)` and `malloc(9)`; `hal`'s soundness rests on that registration: the
+//! `malloc(9)` and page allocators; `hal`'s soundness rests on that registration: the
 //! blocks they return are kernel memory of the size granted, exclusively the caller's until
 //! freed through the same bridge (`sys/hal/mem/trust.rs` checks every answer for alignment and
 //! size). A slot is set once, so nothing registered later can replace them.
@@ -56,6 +56,8 @@
 
 use crate::cons::Console;
 use crate::mem::malloc::Malloc;
+use crate::mem::memhost::MemHost;
+#[cfg(not(target_os = "none"))]
 use crate::mem::pool::PoolBackend;
 use crate::prf::Printf;
 use crate::sync::once::OnceStatic;
@@ -99,10 +101,10 @@ bridge!(
     sleep
 );
 
+#[cfg(not(target_os = "none"))]
 bridge!(
-    /// Registers `pool(9)` (`sys/kern/subr_pool.rs`). The boot contract (module docs): called
-    /// once by the kernel's boot path, before interrupts and before any user, with the
-    /// kernel's own pool allocator; `hal`'s soundness rests on it. Paid by N9.
+    /// Registers what makes a host test's or a bench's pools instead of `pool(9)`; not in a
+    /// kernel image, whose pools are `hal`'s own (`hal::mem::poolcore`).
     POOL_BACKEND: PoolBackend,
     register_pool_backend,
     pool_backend
@@ -116,6 +118,15 @@ bridge!(
     MALLOC: Malloc,
     register_malloc,
     malloc
+);
+
+bridge!(
+    /// Registers what `hal`'s own allocators ask of the kernel ([`crate::mem::memhost`]): the
+    /// page sources, the clock and `yield()`. Called once by the boot path, before the first
+    /// pool is made. Not a bridge to legacy code: the kernel implements it for good.
+    MEM_HOST: MemHost,
+    register_mem_host,
+    mem_host
 );
 
 bridge!(

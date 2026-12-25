@@ -220,6 +220,13 @@
 //!                                          the C headers of the ABI as OpenBSD's
 //!                                          include/Makefile installs them from sys/ (the
 //!                                          pin's text), for the release tarball (manual.rs)
+//! cargo xtask abi-headers --arch arm64 [--check]
+//!                                          sysdefs' constants and types held to the pin's
+//!                                          C headers: DevTools' clang gives each value and
+//!                                          layout, and sys/lib/sysdefs/check/arm64.rs asserts
+//!                                          them in every build; --check only compares that
+//!                                          file; the modules with no `c_abi!` rows yet are
+//!                                          named as not checked (abiheaders.rs)
 //! cargo xtask fsck-msdos --arch A          check the USB smokes' stick's FAT32 file system
 //!                                          with macOS's fsck_msdos -n (devices.rs)
 //! ```
@@ -236,6 +243,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod abicheck;
+mod abiheaders;
 mod bench;
 mod boot;
 mod bridges;
@@ -283,7 +291,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--profile debug|release] | bench compare BEFORE AFTER | \
                      symbolize --arch A [--kernel K] | userland --arch A | devtools-hello --arch A --llvm DIR --rust DIR | devtools-native --arch A --llvm TAR --llvm-sha256 HEX --rust TAR --rust-sha256 HEX | comp --arch A [--jobs N] | ntfs-image OUT [--check] | \
                      e2fsck --arch A [--disk-set NAME] [--cat PATH=TEXT]... | fsck-msdos --arch A | \
-                     manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | \
+                     manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | abi-headers --arch arm64 [--check] | \
                      nvme-root --arch A [--duid HEX] [--out FILE] [--root-dev DEV] | \
                      efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR] [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK] (--shared | --out FILE)>";
 
@@ -429,6 +437,7 @@ fn run(args: &[String]) -> Result<()> {
         ["bench", rest @ ..] => bench::bench(&root, rest),
         ["manual", rest @ ..] => manual::manual(&root, rest),
         ["include", rest @ ..] => manual::include(&root, rest),
+        ["abi-headers", rest @ ..] => abiheaders::abi_headers(&root, rest),
         ["hal-check"] => halcheck::hal_check(&root),
         ["abi-check"] => abicheck::abi_check(&root),
         ["entry-check"] => entrycheck::entry_check(&root),

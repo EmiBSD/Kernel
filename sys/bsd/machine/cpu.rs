@@ -248,7 +248,7 @@ pub trait Cpu {
 
     /// The `struct cpu_info` of the application processor `unit` the kernel's `cpu(4)`
     /// attaches (`ProcGlue::cpu_info_alloc`): allocated, numbered `unit`, in `cpu_info[]` and
-    /// `cpu_info_list`, `ncpus` counted; its core. Only a machine whose CPU driver is the
+    /// `cpu_info_list`; its core. Only a machine whose CPU driver is the
     /// kernel's (arm64, N7.2c c2) has one; the default panics (amd64's `cpu.c` is `bsd`'s
     /// until N10).
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {

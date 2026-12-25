@@ -74,10 +74,21 @@
 //!   for the kernel's Ethernet layer. N6.4a: the whole header, moved from LZ's module into
 //!   `hal` (the header has no `_KERNEL` part), every structure an `abi_pod!` image; `bsd`'s
 //!   importers reach it under LZ's path through `sys/netinet/mod.rs`'s re-export.
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::netinet::in_::InAddr;
+
+crate::c_abi! {
+    after "sys/types.h", "netinet/in.h";
+    struct ip = Ip { ip_vhl: bits "ip_hl ip_v" };
+    struct ipt_ta = IptTa;
+    struct ip_timestamp = IpTimestamp { ipt_oflwflg: bits "ipt_flg ipt_oflw" };
+    kernel struct ippseudo = Ippseudo;
+    kernel IPQ_MAXLEN;
+}
 
 /// `IPVERSION`.
 pub const IPVERSION: u8 = 4;

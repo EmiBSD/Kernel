@@ -25,7 +25,8 @@
 //! The modules the kernel's `kernel::netinet` and `sysdefs::netinet::*` absorbed (N6.4a) keep
 //! their LZ paths here as re-exports while something in `bsd` names them
 //! (docs/SCAFFOLDING.md). TCP is the kernel's since N6.6a5, UDP since N6.6b0, raw IP and
-//! divert since N6.6b1, IPsec, pf and the protocol tables since N8.7.
+//! divert since N6.6b1, IPsec, pf and the protocol tables since N8.7; the control blocks since
+//! N6.4c1, with nothing of them here since N9.6.
 
 pub use kernel::netinet::{in_cksum, in4_cksum};
 pub use sysdefs::netinet::ip;
@@ -35,7 +36,6 @@ pub use sysdefs::netinet::udp_var;
 #[forbid(unsafe_code)]
 pub mod icmp_var;
 pub mod in_;
-pub mod in_pcb;
 pub mod ip_icmp;
 pub mod ip_var;
 /* </CODE> */

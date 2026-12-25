@@ -150,9 +150,10 @@ use core::sync::atomic::Ordering;
 use hal::ds::link::Link;
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::Witness;
-use kernel::proc::{Placed, ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind};
+use kernel::proc::{
+    MAXPROCESS, MAXTHREAD, Placed, ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind,
+};
 
-use crate::conf::param::{MAXPROCESS, MAXTHREAD};
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef};
 use crate::sys::syscallargs::{
@@ -330,14 +331,6 @@ impl ProcGlue for BsdProcGlue {
         hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
         crate::kern::kern_xxx::scdebug_ret(p, code, error.err().map_or(0, |e| e as i32), retval);
         hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
-    }
-
-    fn maxprocess() -> i32 {
-        MAXPROCESS.load(Ordering::Relaxed)
-    }
-
-    fn maxthread() -> i32 {
-        MAXTHREAD.load(Ordering::Relaxed)
     }
 
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
@@ -629,7 +622,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
 
     fn setup() -> MutexGuard<'static, ()> {

@@ -63,8 +63,8 @@
 //!
 //! Status: `wip`. Milestone M2 ports the skeleton of `main()`: the console comes up, the
 //! copyright prints, and every later step is called in the C's order, each one reporting itself
-//! as unported until its subsystem lands. `copyright`, `boothowto`, `db_active`, `ncpus`,
-//! `ncpusfound`, `proc0`, `process0`, `pgrp0` and `session0` are here; `start_init`,
+//! as unported until its subsystem lands. `copyright`, `boothowto`, `db_active`,
+//! `proc0`, `process0`, `pgrp0` and `session0` are here; `start_init`,
 //! `check_console` and the kernel threads arrive with M5-b2 and M6; M7b brings `ifinit`,
 //! `softnet_init` and the pseudo-device attach (`pdevinit[]`, `pdevinit_done`), then
 //! `rtable_init` and `domaininit` (the IPv4 and routing domains); the socket layer adds
@@ -182,8 +182,6 @@ Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n
 /// since N7.boot9 (its `boot(9)` stores the flags of the way down), under its `bsd` path for
 /// `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::reboot::BOOTHOWTO;
-/// `ncpus`: number of CPUs running the kernel.
-pub static NCPUS: AtomicI32 = AtomicI32::new(1);
 /// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since
 /// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::sysctl::NCPUSFOUND;
@@ -407,7 +405,7 @@ pub fn main() -> ! {
     }
 
     // Per CPU memory allocation
-    crate::kern::subr_percpu::percpu_init();
+    hal::mem::pool::percpu_init();
 
     // Reduce softnet threads to number of CPU
     softnet_percpu();
@@ -453,7 +451,7 @@ pub fn main() -> ! {
     // Enable per-CPU data.
     mbcpuinit();
     crate::kern::kern_event::kqueue_init_percpu();
-    let _ = unported!("pmap_init_percpu");
+    hal::vm::pmap::init_percpu();
     kernel::vm::init::uvm_init_percpu();
     kernel::dev::evcount::evcount_init_percpu();
 
@@ -656,7 +654,7 @@ pub fn main() -> ! {
 
     // Start the idle pool page garbage collector
     #[cfg(feature = "multiprocessor")]
-    crate::kern::subr_pool::pool_gc_pages(ptr::null_mut());
+    kernel::base::pool::pool_gc_start();
 
     crate::kern::kern_time::start_periodic_resettodr();
 

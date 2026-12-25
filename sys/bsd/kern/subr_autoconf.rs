@@ -118,7 +118,7 @@ use core::sync::atomic::Ordering;
 use hal::mem::malloc::MArc;
 use hal::mem::pool::AnyArc;
 use kernel::dev::autoconf::{self as kac, ConfigGlue, RowTable};
-pub use kernel::dev::autoconf::{AUTOCONF_SERIAL, AUTOCONF_VERBOSE, CONFIG_PENDING};
+pub use kernel::dev::autoconf::{AUTOCONF_VERBOSE, CONFIG_PENDING};
 use kernel::dev::device::{
     Aux, ConfigRow, DevRef, Device as Node, DriverOps, Ident, Match, UnitTable,
 };
@@ -841,7 +841,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::machine::Machine;
     use crate::sys::device::{
         CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,

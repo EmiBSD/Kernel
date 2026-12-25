@@ -1546,8 +1546,8 @@ pub fn printlockedvnodes<G: ProcGlue>() {
 }
 
 /// `kern.numvnodes` (XXX numvnodes is a long): the vnodes `G`'s table has allocated, read
-/// as an `int` (kern_sysctl.c's `sysctl_rdint(oldp, oldlenp, newp, numvnodes)`). The glue
-/// registers [`NumvnodesNode::NODE`] in its `kern` table, as `kern.nchstats`'s node.
+/// as an `int` (kern_sysctl.c's `sysctl_rdint(oldp, oldlenp, newp, numvnodes)`). The
+/// dispatcher (`kernel::base::sysctl`) names [`NumvnodesNode::NODE`].
 pub struct NumvnodesNode<G>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> NumvnodesNode<G> {
@@ -2831,15 +2831,24 @@ mod tests {
     /// kernel`) it stays at 42,064. N8 (decision 72, row 1039 of docs/OPENBSD_BUGS.md): the
     /// bytes of the replies that wait (`nfsrv_queued`) and the timeout of the look at the
     /// connections (`nfsrv_timer`) grow `nfsrv` by 128: `ufs` sits at 42,520 with the feature.
+    /// N9.2: a pool holds `pool(9)` itself, as the C's `struct pool` in its `static`, not a
+    /// reference to one of `bsd`'s: 480 bytes more each, three pools before `ufs` (43,504) and
+    /// five with the feature (44,920). The UFS tables' own pools grow behind the same offset.
+    /// Under `diagnostic` each of those pools is 8 bytes more (its cache keeps the items' size,
+    /// for the text that fills a free one): 44,960 with both features.
     /// N9.7: `rootvp` and `swapdev_vp` (a word each) are laid out after `ufs`: it did not move.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
-        let at = if cfg!(feature = "nfsserver") {
-            42_520
+        let (at, pools) = if cfg!(feature = "nfsserver") {
+            (44_920, 5)
         } else {
-            42_064
+            (43_504, 3)
         };
-        assert_eq!(core::mem::offset_of!(VfsTables<TestGlue>, ufs), at);
+        let more = if cfg!(feature = "diagnostic") { 8 } else { 0 };
+        assert_eq!(
+            core::mem::offset_of!(VfsTables<TestGlue>, ufs),
+            at + pools * more
+        );
     }
 
     /// `rootvp` and `swapdev_vp` are `None` until a `mountroot` sets them, each its own, and

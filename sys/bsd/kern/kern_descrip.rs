@@ -371,8 +371,7 @@ mod tests {
             M_WAIT,
         )
         .unwrap();
-        // socreate's reference, parked by the adapter, becomes the file's.
-        let so = hal::mem::pool::PoolArc::adopt(so).unwrap();
+        // Its reference becomes the file's.
         let fp = fnew(p).unwrap();
         let addr = hal::mem::pool::PoolArc::as_ptr(&so);
         let (ops, data) = BsdFileGlue::socket_file(so);
