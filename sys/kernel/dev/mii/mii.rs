@@ -876,7 +876,7 @@ pub(crate) mod tests {
         add_row(row_loc(&RGEPHY, &[0], &[-1], 0, FSTATE_STAR, 0));
         add_row(row_loc(&RLPHY, &[0], &[-1], 0, FSTATE_STAR, 0));
         add_row(row_loc(&UKPHY, &[0], &[-1], 0, FSTATE_STAR, 0));
-        let Some(dev) = config_rootfound(nic.name, &Aux::Legacy(0)) else {
+        let Some(dev) = config_rootfound(nic.name, &Aux::Typed(&())) else {
             panic!("the network driver");
         };
         let td: &'static TestDriver = Box::leak(Box::new(TestDriver::new()));

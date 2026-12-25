@@ -56,8 +56,8 @@
 //! `<sys/conf.h>`'s device switches as the kernel's roles: `struct cdevsw` is
 //! [`CharDevice`], `struct bdevsw` is [`BlockDevice`], one method per member of the C's
 //! structures, and a row of either switch is a value that implements the role (decisions 45
-//! and 46). The tables themselves (`cdevsw[]`, `bdevsw[]`, `nchrdev`, `chrtoblktbl[]`) stay
-//! each machine's `conf.c`, reached through the device switch (`kernel::fs::spec::Devsw`).
+//! and 46). The tables themselves (`cdevsw[]`, `bdevsw[]`, `nchrdev`, `chrtoblktbl[]`) are
+//! each machine's `conf.c`, reached through the device switch (`kernel::fs::spec::DevSwitch`).
 //!
 //! Upstream: sys/sys/conf.h @ 3ce1f3f79392
 //! LZ: sys/sys/conf.rs@e8249449d905
@@ -68,8 +68,8 @@
 //!   recognises by the function, not the value): both mean "no mapping" (LZ's, kept).
 //!
 //! ## Redesign
-//! - LZ's `struct Cdevsw` and `struct Bdevsw` (`sys/sys/conf.rs`, still `bsd`'s for its
-//!   tables) are records of `fn` pointers filled by the `cdev_*_init` constructors, a slot the
+//! - LZ's `struct Cdevsw` and `struct Bdevsw` (`sys/frozen/sys/conf.rs`, for amd64's tables
+//!   until N10) are records of `fn` pointers filled by the `cdev_*_init` constructors, a slot the
 //!   macro leaves empty being `enodev`, `nullop` or NULL cast to the slot's type. Here a row
 //!   is a type that implements [`CharDevice`] (or [`BlockDevice`]); the trait's default for
 //!   each member is what `cdev_notdef()` (`bdev_notdef()`) puts there (`enodev`, `d_tty` 0,
@@ -77,6 +77,11 @@
 //!   0), so a driver writes exactly the entries its `cdev_*_init` macro names, a `nullop`
 //!   entry as an explicit `Ok(())`, a NULL `d_kqfilter` as `Err(EOPNOTSUPP)` (what
 //!   `spec_kqfilter` answers for it). [`NotDef`] is `cdev_notdef()` and `bdev_notdef()`.
+//! - A driver the C's table names with a count of 0 (`cdev_disk_init(NWD,wd)`, `NWD` 0 on
+//!   arm64), or that has no unit on this machine, is [`NoUnit`]: `enxio` where the macros'
+//!   `dev_init` puts it, with the row's `d_type`. The C's rows differ among themselves in the
+//!   entries their macros leave `enodev` (lpt's `d_read`); those are asked only of an open
+//!   device, and none opens.
 //! - A row's identity is its driver's type (a `TypeId`), never a
 //!   function's address: the C asks "is this row audio(4)'s?" as `cdevsw[maj].d_open ==
 //!   audioopen` (pledge(2), the "locate the major number" loops), and in Rust two instances
@@ -92,8 +97,13 @@
 //!   kernel's tty is counted, and a borrowed pointer would have to leak a count per call.
 //! - `d_dump` takes the bytes as a slice where the C takes an address and a length.
 //! - `d_strategy` takes the buffer as the vnode layer passes it on ([`IoBuf`]: its owner's
-//!   token or a buffer `bsd` lent).
+//!   token or a lent buffer, which only `bsd`'s boot self-test still passes).
+//! - `pluartcnattach`'s `cdevsw[maj] = pluartdev` (a console driver that is not com(4) takes
+//!   com's slot) is [`SerialSlot`], the one row of a table that changes: a row that passes
+//!   every entry on, to com's row until a console driver gives it its own, once. The table is
+//!   constant data; the slot costs one indirect call more than a plain row.
 
+use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Off, Paddr};
 
@@ -126,18 +136,6 @@ pub enum DevKind {
     Disk = D_DISK,
     /// `D_TTY`.
     Tty = D_TTY,
-}
-
-impl DevKind {
-    /// The kind of the C's `d_type` word: a word that is neither `D_DISK` nor `D_TTY` is
-    /// [`DevKind::Other`] (no row of the C's tables has another value).
-    pub const fn of(d_type: u32) -> Self {
-        match d_type {
-            D_DISK => DevKind::Disk,
-            D_TTY => DevKind::Tty,
-            _ => DevKind::Other,
-        }
-    }
 }
 
 /// The rows' identity, out of the drivers' reach.
@@ -301,6 +299,189 @@ pub trait BlockDevice<G: ProcGlue>: sealed::RowType + Sync {
 impl<G: ProcGlue> CharDevice<G> for NotDef {}
 
 impl<G: ProcGlue> BlockDevice<G> for NotDef {}
+
+/// The row of a driver without a unit: every entry `enxio`, what `dev_init` puts there for a
+/// count of 0, and the kind of its macro, which the special files ask before the open (a
+/// disk's under `securelevel(7)`).
+pub struct NoUnit(pub DevKind);
+
+impl<G: ProcGlue> CharDevice<G> for NoUnit {
+    fn open(&self, _dev: Dev, _oflags: i32, _devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn close(
+        &self,
+        _dev: Dev,
+        _fflag: i32,
+        _devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn read(&self, _dev: Dev, _uio: &mut Uio<'_, G>, _ioflag: i32) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn write(&self, _dev: Dev, _uio: &mut Uio<'_, G>, _ioflag: i32) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn ioctl(
+        &self,
+        _dev: Dev,
+        _cmd: u64,
+        _data: &mut [u8],
+        _fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn stop(&self, _tp: &Tty<G>, _rw: i32) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn kind(&self) -> DevKind {
+        self.0
+    }
+}
+
+/// `bdev_disk_init(0, ..)`: a `d_psize` of 0 and a strategy that leaves the buffer as it came
+/// are the trait's own.
+impl<G: ProcGlue> BlockDevice<G> for NoUnit {
+    fn open(&self, _dev: Dev, _oflags: i32, _devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn close(
+        &self,
+        _dev: Dev,
+        _fflag: i32,
+        _devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn ioctl(
+        &self,
+        _dev: Dev,
+        _cmd: u64,
+        _data: &mut [u8],
+        _fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn dump(&self, _dev: Dev, _blkno: Daddr, _data: &[u8]) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    fn kind(&self) -> DevKind {
+        self.0
+    }
+}
+
+/// com(4)'s slot of `cdevsw[]`, which the driver of the serial console takes over at boot when
+/// it is not com (`pluartcnattach`'s `cdevsw[maj] = pluartdev`): every entry is that driver's
+/// row's once it took the slot, and the row's of before until then.
+pub struct SerialSlot<G: ProcGlue> {
+    /// The row that answers until a console driver takes the slot.
+    before: &'static dyn CharDevice<G>,
+    /// The console driver's row.
+    taken: OnceStatic<&'static dyn CharDevice<G>>,
+}
+
+impl<G: ProcGlue> SerialSlot<G> {
+    /// A slot that `before` answers.
+    pub const fn new(before: &'static dyn CharDevice<G>) -> Self {
+        Self {
+            before,
+            taken: OnceStatic::new(),
+        }
+    }
+
+    /// `cdevsw[maj] = row`: once, while the console attaches; `false` when a driver has the
+    /// slot already.
+    pub fn take(&self, row: &'static dyn CharDevice<G>) -> bool {
+        self.taken.set(row).is_ok()
+    }
+
+    /// Whether a console driver has the slot.
+    pub fn is_taken(&self) -> bool {
+        self.taken.get().is_some()
+    }
+
+    /// The row that answers now.
+    fn row(&self) -> &'static dyn CharDevice<G> {
+        match self.taken.get() {
+            Some(row) => *row,
+            None => self.before,
+        }
+    }
+}
+
+impl<G: ProcGlue> CharDevice<G> for SerialSlot<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        self.row().open(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        self.row().close(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        self.row().read(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        self.row().write(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        self.row().ioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        self.row().stop(tp, rw)
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        self.row().tty(dev)
+    }
+
+    fn mmap(&self, dev: Dev, off: Off, prot: i32) -> Option<Paddr> {
+        self.row().mmap(dev, off, prot)
+    }
+
+    fn kind(&self) -> DevKind {
+        self.row().kind()
+    }
+
+    fn flags(&self) -> u32 {
+        self.row().flags()
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        self.row().kqfilter(dev, kn)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -319,10 +500,34 @@ mod tests {
         assert_eq!(DevKind::Other as u32, 0);
         assert_eq!(DevKind::Disk as u32, D_DISK);
         assert_eq!(DevKind::Tty as u32, D_TTY);
-        for k in [DevKind::Other, DevKind::Disk, DevKind::Tty] {
-            assert_eq!(DevKind::of(k as u32), k);
+    }
+
+    /// `NoUnit` answers `enxio`, `dev_init`'s for a count of 0, with its macro's kind.
+    #[test]
+    fn a_driver_without_a_unit_answers_enxio() {
+        let (_g, p) = test_thread();
+        for kind in [DevKind::Disk, DevKind::Tty, DevKind::Other] {
+            let row = NoUnit(kind);
+            let c: &dyn CharDevice<TestGlue> = &row;
+            let mut iov = [Iovec::new()];
+            let mut b = [0u8; 4];
+            let mut uio = Uio::kernel_read(&mut iov, &mut b, None);
+            assert_eq!(c.open(0, 0, 0, p), Err(Errno::ENXIO));
+            assert_eq!(c.close(0, 0, 0, None), Err(Errno::ENXIO));
+            assert_eq!(c.read(0, &mut uio, 0), Err(Errno::ENXIO));
+            assert_eq!(c.write(0, &mut uio, 0), Err(Errno::ENXIO));
+            assert_eq!(uio.uio_resid, 4);
+            assert_eq!(c.ioctl(0, 0, &mut [], 0, p), Err(Errno::ENXIO));
+            assert_eq!(c.mmap(0, 0, 0), None);
+            assert!(c.tty(0).is_none());
+            assert_eq!((c.kind(), c.flags()), (kind, 0));
+            let b: &dyn BlockDevice<TestGlue> = &row;
+            assert_eq!(b.open(0, 0, 0, p), Err(Errno::ENXIO));
+            assert_eq!(b.close(0, 0, 0, None), Err(Errno::ENXIO));
+            assert_eq!(b.ioctl(0, 0, &mut [], 0, p), Err(Errno::ENXIO));
+            assert_eq!(b.dump(0, 0, &[]), Err(Errno::ENXIO));
+            assert_eq!((b.psize(0), b.kind()), (0, kind));
         }
-        assert_eq!(DevKind::of(7), DevKind::Other);
     }
 
     /// `NotDef` answers as `cdev_notdef()` and `bdev_notdef()`, entry by entry.
@@ -393,6 +598,100 @@ mod tests {
         assert_ne!(a.row_type(), b.row_type());
         assert_ne!(b.row_type(), c.row_type());
         assert_eq!(a.kind(), DevKind::Tty);
+    }
+
+    /// The serial slot passes every entry on to com's row, and to the console driver's once
+    /// that took it; the slot is taken once.
+    #[test]
+    fn the_serial_slot_passes_on_to_the_row_that_has_it() {
+        /// A row whose every entry answers `E`, a word of its own where the entry has one.
+        struct Row(Errno, u32);
+        impl CharDevice<TestGlue> for Row {
+            fn open(&self, _: Dev, _: i32, _: i32, _: &Thread<TestGlue>) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn close(
+                &self,
+                _: Dev,
+                _: i32,
+                _: i32,
+                _: Option<&Thread<TestGlue>>,
+            ) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn read(&self, _: Dev, _: &mut Uio<'_, TestGlue>, _: i32) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn write(&self, _: Dev, _: &mut Uio<'_, TestGlue>, _: i32) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn ioctl(
+                &self,
+                _: Dev,
+                _: u64,
+                _: &mut [u8],
+                _: i32,
+                _: &Thread<TestGlue>,
+            ) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn stop(&self, _: &Tty<TestGlue>, _: i32) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn tty(&self, _: Dev) -> Option<TtyRef<TestGlue>> {
+                Some(crate::tty::ttymalloc::<TestGlue>(self.1 as i32))
+            }
+            fn mmap(&self, _: Dev, _: Off, _: i32) -> Option<Paddr> {
+                Some(Paddr::new(self.1 as usize))
+            }
+            fn kind(&self) -> DevKind {
+                DevKind::Tty
+            }
+            fn flags(&self) -> u32 {
+                self.1
+            }
+            fn kqfilter(&self, _: Dev, _: &Knote<TestGlue>) -> Result<(), Errno> {
+                Err(self.0)
+            }
+        }
+        static COM: Row = Row(Errno::ENXIO, 4096);
+        static CONSOLE: Row = Row(Errno::EIO, 8192);
+        static SLOT: SerialSlot<TestGlue> = SerialSlot::new(&COM);
+
+        let (_g, p) = test_thread();
+        let dev = sysdefs::base::types::makedev(8, 0);
+        let _ = kqueue_init::<TestGlue>();
+        let kq = kqueue_alloc::<TestGlue>(p.process().fd_ref()).expect("kqueue");
+        let hold = test_knote(&kq, 1);
+        let ask = |want: &Row| {
+            let row: &dyn CharDevice<TestGlue> = &SLOT;
+            let no = Err(want.0);
+            assert_eq!(row.open(dev, 0, 0, p), no);
+            assert_eq!(row.close(dev, 0, 0, None), no);
+            let mut iov = [Iovec::default()];
+            assert_eq!(
+                row.read(dev, &mut Uio::kernel_read(&mut iov, &mut [], None), 0),
+                no
+            );
+            let mut iov = [Iovec::default()];
+            assert_eq!(
+                row.write(dev, &mut Uio::kernel_write(&mut iov, &[], None), 0),
+                no
+            );
+            assert_eq!(row.ioctl(dev, 0, &mut [], 0, p), no);
+            assert_eq!(row.stop(&crate::tty::ttymalloc::<TestGlue>(0), 0), no);
+            assert!(row.tty(dev).is_some());
+            assert_eq!(row.mmap(dev, 0, 0), Some(Paddr::new(want.1 as usize)));
+            assert_eq!((row.kind(), row.flags()), (DevKind::Tty, want.1));
+            assert_eq!(row.kqfilter(dev, hold.kn()), no);
+        };
+        assert!(!SLOT.is_taken());
+        ask(&COM);
+        assert!(SLOT.take(&CONSOLE) && SLOT.is_taken());
+        ask(&CONSOLE);
+        assert!(!SLOT.take(&COM));
+        ask(&CONSOLE);
+        test_knote_drop(&kq, hold);
     }
 }
 /* </TESTS> */

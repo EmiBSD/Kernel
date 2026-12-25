@@ -62,13 +62,12 @@
 //! the special file, the protection of the mapped file is ignored (effectively, by using
 //! root credentials in all transactions).
 //!
-//! `bsd`'s `vndattach` (`pseudo-device vnd 4` in `pdevinit[]`) calls [`vndattach`], which
-//! makes the units `vnd0` .. `vnd3`; they are not in the device tree and have no
-//! `cfdriver`, as in C. vnconfig(8) configures a unit over a file with `VNDIOCSET`
-//! (`/dev/rvndNc`), which opens the file, records its size and attaches the disk. The block
-//! (`bdevsw[14]`) and character (`cdevsw[41]`) entries, `bsd`'s thunks until the device
-//! switch moves (N8), read and write the file through [`vndstrategy`], which turns each
-//! buffer into a `vn_rdwr` on the file at the partition's offset; an image with no
+//! `pseudo-device vnd 4` in the machine's `pdevinit[]` calls [`vndattach`], which makes the
+//! units `vnd0` .. `vnd3`; they are not in the device tree and have no `cfdriver`, as in C.
+//! vnconfig(8) configures a unit over a file with `VNDIOCSET` (`/dev/rvndNc`), which opens the
+//! file, records its size and attaches the disk. The block (`bdevsw[14]`) and character
+//! (`cdevsw[41]`) entries, [`VndDev`]'s, read and write the file through [`vndstrategy`], which
+//! turns each buffer into a `vn_rdwr` on the file at the partition's offset; an image with no
 //! disklabel gets the label [`vndgetdisklabel`] fabricates (the raw partition covers the
 //! whole file) plus what `readdisklabel` spoofs from its first sector (a FAT boot sector
 //! gives partition `i`).

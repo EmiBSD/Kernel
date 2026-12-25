@@ -100,7 +100,7 @@ pub struct SmmuFdtDev {
 /// `smmu_fdt_ca` with `smmu_cd`'s constants.
 pub struct SmmuFdtDriver;
 
-/// The driver `cfdata[]`'s `smmu* at fdt?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `smmu* at fdt?` row names.
 pub static SMMU_FDT: Typed<SmmuFdtDriver> = Typed::NEW;
 
 /// `smmu_cd`'s `cd_devs`: the SMMUs of every attachment.

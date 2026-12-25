@@ -121,7 +121,7 @@
 //!   lock), a poll step one; the section raises to `IPL_MPFLOOR` (an `ICC_PMR` write each
 //!   way under TCG). No allocation, lookup or walk the C does not make.
 //! - `vioscsi_ca`/`vioscsi_cd` -> [`VioscsiDriver`], a [`Driver`] on the [`Virtio`] bus
-//!   ([`VIOSCSI`], which `cfdata[]`'s row 27 names with a stub `Cfdriver` of the name);
+//!   ([`VIOSCSI`], which `cfdata[]`'s row 27 names);
 //!   `vioscsi_switch` -> [`VioscsiAdapter`]'s `ScsiAdapter` (`scsi_cmd` only, the others the
 //!   trait's defaults, as the C's NULLs); `vioscsi_req_get`/`put` -> [`VioscsiIo`]'s
 //!   `IoSource`; `vioscsi_vq_done` -> [`VioscsiCore`]'s `VirtioChild::vq_intr` (with
@@ -612,7 +612,7 @@ pub struct VioscsiIo(MArc<VioscsiCore>);
 /// `vioscsi_ca` with `vioscsi_cd`'s constants.
 pub struct VioscsiDriver;
 
-/// The driver `cfdata[]`'s `vioscsi* at virtio?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `vioscsi* at virtio?` row names.
 pub static VIOSCSI: Typed<VioscsiDriver> = Typed::NEW;
 
 /// `vioscsi_cd`'s `cd_devs`.

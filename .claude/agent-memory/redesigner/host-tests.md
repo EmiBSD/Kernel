@@ -843,3 +843,5 @@ metadata:
 - (N9.PRE.8) A test that maps a file (`uvn_attach`) passes in the whole run and fails alone unless its fixture calls `init_shared_once` and `uvn_init`: run each new test by itself once.
 - (N9.PRE.8) `mount -u` through `sys_mount` in a host test needs the mount's syncer (`vfs_allocate_syncvnode`) if it writes, or the end of `sys_mount` replaces the file system's error with its own.
 - (N9.PRE.8) To show that a test fails without its fix when a build takes minutes: compile temporary switches (`testutil::off("x")`, an environment variable) into one binary, run it once for each, and take them out by a script that matches the exact text.
+- (N9.1) A test that types at the `UKC>` prompt runs out of keys silently (`cngetc` spins): each answer ends in `\r`, and `add` asks for two numbers after the device's name. Count the prompts in the C's function before writing the string.
+- (N9.1) Tests over `kernel::Kern`'s own tables take `kern::PROC0` as the calling thread and a `*_set` helper (`net::domain::kern_domains_set`) that records the constant tables without the protocols' inits; the inits stay each fixture's, over its own memory.

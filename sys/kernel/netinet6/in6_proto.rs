@@ -97,13 +97,12 @@
 //! array.
 //!
 //! ## Deviations
-//! - The table's entries are the kernel's IPv6, UDP (N6.6b0), TCP (N6.6a5), raw IPv6, ICMPv6,
+//! - [`INET6SW`]'s entries are IPv6, UDP (N6.6b0), TCP (N6.6a5), raw IPv6, ICMPv6,
 //!   destination options, routing header, fragment header, divert and the raw wildcard
 //!   ([`Ip6Protocol`], [`Udp6Protocol`], [`Tcp6Protocol`], [`Rip6Protocol`] and
 //!   [`Divert6Protocol`] (N6.6b1), [`Icmp6Protocol`], [`Dest6Protocol`], [`Route6Protocol`],
 //!   [`Frag6Protocol`]) and, since N8.7, AH's, ESP's, IPComp's, IPv4's and IPv6's in IPv6
-//!   ([`Encap6Protocol`]), in the C's order; `bsd` assembles the slice and records it
-//!   ([`inet6sw_set`], `sys/bsd/kern/uipc_domain.rs`).
+//!   ([`Encap6Protocol`]), in the C's order.
 //!   `IPSEC` is configured (AH, ESP and IPComp after the fragment header); so is
 //!   `NPF` (divert's entry, the kernel's). `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and
 //!   `IPPROTO_IPV6`); `MPLS`, `NCARP`, `NETHERIP` and `NGRE` are not configured, their entries
@@ -160,6 +159,7 @@ use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::assert::kpanic;
 use crate::base::sysctl::SysctlReq;
+use crate::kern::Kern;
 use crate::net::domain::{Domain, net};
 use crate::net::if_var::Netstack;
 use crate::net::mbuf::{Mbuf, MbufBox};
@@ -236,9 +236,27 @@ fn raw_entry<G: ProcGlue>(sw: &[&'static dyn Protocol<G>]) -> Option<usize> {
     })
 }
 
-/// `inet6sw[]` recorded with its raw entry, once (the glue's boot, before `domaininit`: `bsd`
-/// assembles it of its rows and the kernel's entries; a second call, a test's, keeps the first
-/// table). The raw entry is the table's from here on, before `ip6_init`.
+/// `inet6sw[]`: the IPv6 protocol switch, in the C's order with the options of GENERIC.
+pub static INET6SW: [&dyn Protocol<Kern>; 15] = [
+    &Ip6Protocol::<Kern>::NEW,
+    &Udp6Protocol::<Kern>::NEW,
+    &Tcp6Protocol::<Kern>::NEW,
+    &Rip6Protocol::<Kern>::RAW,
+    &Icmp6Protocol::<Kern>::NEW,
+    &Dest6Protocol::<Kern>::NEW,
+    &Route6Protocol::<Kern>::NEW,
+    &Frag6Protocol::<Kern>::NEW,
+    &Encap6Protocol::<Kern>::AH,
+    &Encap6Protocol::<Kern>::ESP,
+    &Encap6Protocol::<Kern>::IPCOMP,
+    &Encap6Protocol::<Kern>::IPV4,
+    &Encap6Protocol::<Kern>::IPV6,
+    &Divert6Protocol::<Kern>::NEW,
+    &Rip6Protocol::<Kern>::WILD,
+];
+
+/// `inet6sw[]` recorded with its raw entry, once (before `domaininit`; a second call, a
+/// test's, keeps the first table). The raw entry is the table's from here on, before `ip6_init`.
 pub fn inet6sw_set<G: ProcGlue>(sw: &'static [&'static dyn Protocol<G>]) {
     let raw = raw_entry(sw).unwrap_or(usize::MAX);
     let _ = tables::<G>().sw.set(Inet6sw { sw, raw });
@@ -281,9 +299,8 @@ pub fn inet6_protocol<G: ProcGlue>(nxt: i32) -> Option<&'static dyn Protocol<G>>
     t.sw.get()?.sw.get(usize::from(i)).copied()
 }
 
-/// `inet6domain`: the IPv6 domain, its protocols the glue's `inet6sw[]` ([`inet6sw_set`], in
-/// the C's order: the kernel's IPv6, ICMPv6 and extension header entries beside `bsd`'s
-/// transports, raw IPv6, IPsec, IP-in-IP and divert until they move). No `dom_init`, as the C.
+/// `inet6domain`: the IPv6 domain, its protocols the glue's `inet6sw[]` ([`inet6sw_set`]:
+/// the kernel's is [`INET6SW`]). No `dom_init`, as the C.
 pub struct Inet6Domain<G: ProcGlue>(PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> Inet6Domain<G> {
@@ -1124,7 +1141,7 @@ mod tests {
     // number past the array), `ip_deliver` walks the table, queueing on `ip6intrq` the
     // protocols without `PR_MPINPUT`, and the kernel's entries take their headers (the
     // extension headers' inputs chained to UDP's entry, ICMPv6's counted by `icmp6_input`).
-    // The table is the tests' `testsw6::SW6`, `bsd`'s rows doubled, and `ip6_init` fills
+    // The table is the tests' `testsw6::SW6`, its transports doubled, and `ip6_init` fills
     // `ip6_protox[]` from it.
 
     use core::sync::atomic::Ordering::Relaxed;
@@ -1409,6 +1426,120 @@ mod tests {
             assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
             assert!(pr.has_ctloutput() && pr.usrreqs().is_some());
             assert_eq!(pr.domain().family(), i32::from(AF_INET6));
+        }
+    }
+
+    /// The IPv6 domain the kernel's socket layer walks: the kernel's `Inet6Domain`, its table
+    /// in the C's order, found by the kernel's `pffindproto`/`pffindtype`, and `ip6_init`'s
+    /// `ip6_protox[]` over it.
+    #[test]
+    fn the_inet6_table_is_the_kernel_s() {
+        use crate::net::domain::{
+            pffinddomain as kfinddomain, pffindproto as kfindproto, pffindtype as kfindtype,
+        };
+        use crate::net::proto::{PR_ADDR, PR_ATOMIC};
+        use sysdefs::net::socket::{SOCK_DGRAM, SOCK_STREAM};
+        use sysdefs::netinet::in_::{
+            IPPROTO_DIVERT, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_ICMPV6, IPPROTO_IPV6,
+            IPPROTO_ROUTING,
+        };
+
+        crate::net::domain::kern_domains_set();
+        let f = i32::from(PF_INET6);
+        let dom = kfinddomain::<Kern>(f).expect("the IPv6 domain");
+        assert_eq!(
+            (dom.name(), dom.sasize(), dom.rtoffset(), dom.maxplen()),
+            ("inet6", 28, 8, 128)
+        );
+        // Every entry sockets can be made of has its requests.
+        assert_eq!(
+            dom.protocols()
+                .iter()
+                .filter(|p| p.usrreqs().is_some())
+                .count(),
+            11,
+            "all but IPv6's and the three extension headers'"
+        );
+        // (type, protocol) of each entry, in6_proto.c's order.
+        let rows: std::vec::Vec<(i32, i32)> = dom
+            .protocols()
+            .iter()
+            .map(|p| (i32::from(p.ty()), i32::from(p.protocol())))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, IPPROTO_IPV6),
+                (SOCK_DGRAM, IPPROTO_UDP),
+                (SOCK_STREAM, sysdefs::netinet::in_::IPPROTO_TCP),
+                (SOCK_RAW, IPPROTO_RAW),
+                (SOCK_RAW, IPPROTO_ICMPV6),
+                (SOCK_RAW, IPPROTO_DSTOPTS),
+                (SOCK_RAW, IPPROTO_ROUTING),
+                (SOCK_RAW, IPPROTO_FRAGMENT),
+                (SOCK_RAW, sysdefs::netinet::in_::IPPROTO_AH),
+                (SOCK_RAW, sysdefs::netinet::in_::IPPROTO_ESP),
+                (SOCK_RAW, sysdefs::netinet::in_::IPPROTO_IPCOMP),
+                (SOCK_RAW, sysdefs::netinet::in_::IPPROTO_IPV4),
+                (SOCK_RAW, IPPROTO_IPV6),
+                (SOCK_RAW, IPPROTO_DIVERT),
+                (SOCK_RAW, 0),
+            ]
+        );
+
+        let udp6 = kfindproto::<Kern>(f, IPPROTO_UDP, SOCK_DGRAM).expect("UDP");
+        assert!(udp6.domain().family() == f && udp6.has_sysctl());
+        let tcp6 = kfindtype::<Kern>(f, SOCK_STREAM).expect("TCP");
+        assert!(tcp6.domain().family() == f);
+        // Raw IPv6, divert and the raw wildcard are the kernel's (N6.6b1).
+        let raw6 = kfindproto::<Kern>(f, IPPROTO_RAW, SOCK_RAW).expect("raw IPv6");
+        let div6 = kfindproto::<Kern>(f, IPPROTO_DIVERT, SOCK_RAW).expect("divert6");
+        let wild6 = kfindproto::<Kern>(f, 200, SOCK_RAW).expect("the raw wildcard");
+        assert_eq!((wild6.ty(), wild6.protocol()), (SOCK_RAW as i16, 0));
+        for pr in [raw6, div6, wild6] {
+            assert!(pr.has_ctloutput());
+        }
+        assert!(raw6.has_sysctl() && !div6.has_sysctl() && !wild6.has_sysctl());
+        // IPsec's and IPv4 and IPv6 in IPv6 (N8.7): raw sockets of the raw IPv6 requests.
+        let encap = [
+            sysdefs::netinet::in_::IPPROTO_AH,
+            sysdefs::netinet::in_::IPPROTO_ESP,
+            sysdefs::netinet::in_::IPPROTO_IPCOMP,
+            sysdefs::netinet::in_::IPPROTO_IPV4,
+            IPPROTO_IPV6,
+        ];
+        for n in encap {
+            let pr = kfindproto::<Kern>(f, n, SOCK_RAW).expect("an entry");
+            assert_eq!(i32::from(pr.protocol()), n);
+            assert!(pr.usrreqs().is_some() && pr.has_ctloutput(), "{n}");
+        }
+        // ICMPv6's entry is the kernel's, the raw sockets' requests and options its own.
+        let icmp6 = kfindproto::<Kern>(f, IPPROTO_ICMPV6, SOCK_RAW).expect("ICMPv6");
+        assert_eq!(icmp6.flags(), PR_ATOMIC | PR_ADDR | PR_MPSYSCTL);
+        assert!(icmp6.usrreqs().is_some() && icmp6.has_ctloutput());
+        assert_eq!(icmp6.domain().family(), f);
+
+        // ip6_init's switch over the table: each number to its entry, IPv6 in IPv6 for 41,
+        // the raw protocol for the rest.
+        inet6sw_init::<Kern>();
+        assert!(inet6_protocol::<Kern>(IPPROTO_UDP).is_some_and(|p| core::ptr::addr_eq(p, udp6)));
+        for n in encap {
+            let pr = inet6_protocol::<Kern>(n).expect("an entry");
+            assert_eq!((pr.ty(), i32::from(pr.protocol())), (SOCK_RAW as i16, n));
+        }
+        let other = inet6_protocol::<Kern>(99).expect("the raw entry");
+        assert_eq!(
+            (other.ty(), i32::from(other.protocol())),
+            (SOCK_RAW as i16, IPPROTO_RAW)
+        );
+        for n in [
+            IPPROTO_ICMPV6,
+            IPPROTO_DSTOPTS,
+            IPPROTO_ROUTING,
+            IPPROTO_FRAGMENT,
+        ] {
+            let pr = inet6_protocol::<Kern>(n).expect("an entry");
+            assert_eq!(i32::from(pr.protocol()), n);
         }
     }
 }

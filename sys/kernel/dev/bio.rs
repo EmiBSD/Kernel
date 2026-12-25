@@ -141,6 +141,9 @@ fn bio_search(bios: &[Mapping], cookie: usize) -> Result<usize, usize> {
     bios.binary_search_by(|m| cookie.cmp(&m.cookie))
 }
 
+/// `bioattach`: the pseudo-device's attach function; nothing to do.
+pub fn bioattach(_nunits: i32) {}
+
 /// `bioioctl`: `BIOCLOCATE` names a controller's cookie; every other bio ioctl goes to the
 /// controller whose cookie its `struct bio` carries.
 pub fn bioioctl(cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {

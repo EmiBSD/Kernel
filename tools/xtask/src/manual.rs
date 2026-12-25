@@ -24,8 +24,8 @@
 //! interface inventory, generated from the tree and never by hand:
 //!
 //! - `[drivers]`: `configured` is every device and pseudo-device of the arm64 kernel by its
-//!   man4 name, read from `sys/bsd/arch/arm64/conf/ioconf.rs` (the driver of each `Cfdata::new`
-//!   entry, named by its `*_CD` static, and `PDEVNAMES`); `attached_qemu_virt` is the subset
+//!   man4 name, read from `sys/kernel/dev/arm64/ioconf.rs` (the driver of each `CFDATA`
+//!   row, by the row's comment, and each `Pdevinit::new`); `attached_qemu_virt` is the subset
 //!   whose attach line (`<name><unit> at <parent>`) is in the boot log of the release kernel.
 //! - `[syscalls]`: every number below `SYS_MAXSYSCALL` in exactly one list. `native` is
 //!   `sys/abi/sysent.rs`'s `Sysent::Native` entries; `absent` is every number that the
@@ -75,7 +75,7 @@ const PAGES: &[(&str, &str)] = &[
     (
         "config(8)",
         "EmiBSD's kernel is not configured with config(8): the autoconfiguration tables are \
-         hand-written (sys/bsd/arch/arm64/conf/ioconf.rs) and there is no kernel configuration \
+         hand-written (sys/kernel/dev/arm64/ioconf.rs) and there is no kernel configuration \
          file to build.",
     ),
     (
@@ -130,41 +130,29 @@ fn after<'a>(src: &'a str, marker: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("`{marker}` not found").into())
 }
 
-/// The identifier that starts `s` after an `&`, skipping blanks, and the rest.
-fn amp_ident(s: &str) -> Option<(&str, &str)> {
-    let s = s.trim_start().strip_prefix('&')?;
-    let end = s
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(s.len());
-    Some((&s[..end], &s[end..]))
-}
+/// arm64's `cfdata[]` and `pdevinit[]`.
+const IOCONF_RS: &str = "sys/kernel/dev/arm64/ioconf.rs";
 
 /// Every device and pseudo-device of `ioconf.rs`, by its man4 name, sorted and unique.
 fn parse_ioconf(src: &str) -> Result<Vec<String>> {
+    let rows = crate::drivers::cf_rows(src);
     let mut names = BTreeSet::new();
-    let cfdata = after(src, "pub static CFDATA")?;
-    let end = cfdata.find("pub static CFROOTS").unwrap_or(cfdata.len());
-    for part in cfdata[..end].split("Cfdata::new(").skip(1) {
-        let (_ca, rest) = amp_ident(part).ok_or("Cfdata::new: no attachment argument")?;
-        let rest = rest
-            .trim_start()
-            .strip_prefix(',')
-            .ok_or("Cfdata::new: no comma")?;
-        let (cd, _) = amp_ident(rest).ok_or("Cfdata::new: no driver argument")?;
-        let name = cd
-            .strip_suffix("_CD")
-            .ok_or_else(|| format!("Cfdata::new: driver `{cd}` does not end in _CD"))?;
-        names.insert(name.to_ascii_lowercase());
+    for row in &rows {
+        if row.name.is_empty() || row.native.is_none() {
+            return Err(format!("ioconf.rs:{}: a row without a driver", row.line).into());
+        }
+        names.insert(row.name.clone());
     }
-    let pdev = after(src, "pub static PDEVNAMES")?;
-    let pdev = &pdev[pdev.find('=').ok_or("PDEVNAMES: no `=`")?..];
-    let pdev = &pdev[..pdev.find("];").ok_or("PDEVNAMES: no end")?];
-    for line in pdev.lines() {
-        if let Some(rest) = line.trim().strip_prefix("b\"") {
-            let name = rest.split('"').next().unwrap_or("");
-            if !name.is_empty() {
-                names.insert(name.to_string());
-            }
+    let entries = after(src, "static CFDATA")?;
+    let entries = &entries[..entries.find("static CFROOTS").unwrap_or(entries.len())];
+    let entries = entries.matches("Cfdata::new(").count();
+    if entries != rows.len() {
+        return Err(format!("ioconf.rs: {entries} rows, {} with a comment", rows.len()).into());
+    }
+    for part in src.split("Pdevinit::new(b\"").skip(1) {
+        let name = part.split('"').next().unwrap_or("");
+        if !name.is_empty() {
+            names.insert(name.to_string());
         }
     }
     if names.is_empty() {
@@ -526,7 +514,7 @@ pub fn manual(root: &Path, args: &[&str]) -> Result<()> {
     arch_arm64(args)?;
     let log = read(Path::new(crate::flag(args, "--boot-log")?))?;
     let out = PathBuf::from(crate::flag(args, "--out")?);
-    let configured = parse_ioconf(&read(&root.join("sys/bsd/arch/arm64/conf/ioconf.rs"))?)?;
+    let configured = parse_ioconf(&read(&root.join(IOCONF_RS))?)?;
     let seen = parse_attached(&log);
     let attached: Vec<String> = configured
         .iter()
@@ -681,26 +669,26 @@ mod tests {
     use super::*;
 
     const IOCONF: &str = r#"
-use crate::x::{FOO_CA, FOO_CD};
-pub static CFDATA: StaticCell<[Cfdata; 3]> = StaticCell::new([
+use crate::x::{FOO, MAINBUS};
+pub static CFDATA: [Cfdata; 4] = [
     // 0: mainbus0 at root
-    Cfdata::new(&MAINBUS_CA, &MAINBUS_CD, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
+    Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: uhub* at uhub?
     Cfdata::new(
-        &UHUB_UHUB_CA,
-        &UHUB_CD,
+        &UHUB,
         0,
     ),
-    #[cfg(feature = "multiprocessor")]
-    Cfdata::new(&CPU_CA, &CPU_CD, 1),
-    Cfdata::new(&CPU_CA, &CPU_CD, 1),
-]);
-pub static CFROOTS: StaticCell<[i16; 2]> = StaticCell::new([0, 11]);
-pub static PDEVNAMES: [&[u8]; 3] = [
-    b"pf",
+    // 2: cpu0 at mainbus?
+    Cfdata::new(&CPU, 0),
+    // 3: cpu* at mainbus? (GENERIC.MP)
+    Cfdata::new(&CPU, 1),
+];
+static CFROOTS: [i16; 2] = [0, 11];
+pub static PDEVINIT: [Pdevinit; 3] = [
+    Pdevinit::new(b"pf", pfattach::<Kern>, 1),
     #[cfg(feature = "fuse")]
-    b"fuse",
-    b"pty",
+    Pdevinit::new(b"fuse", fuseattach::<Kern>, NFUSE),
+    Pdevinit::new(b"pty", ptyattach::<Kern>, 16),
 ];
 "#;
 
@@ -711,9 +699,11 @@ pub static PDEVNAMES: [&[u8]; 3] = [
     }
 
     #[test]
-    fn ioconf_refuses_a_driver_not_named_cd() {
-        let src = "pub static CFDATA: X = [ Cfdata::new(&A_CA, &A_XX, 0) ]; pub static CFROOTS: Y;";
-        assert!(parse_ioconf(src).is_err());
+    fn ioconf_refuses_a_row_that_names_no_driver() {
+        let without_its_comment = IOCONF.replace("    // 2: cpu0 at mainbus?\n", "");
+        assert!(parse_ioconf(&without_its_comment).is_err());
+        let legacy = IOCONF.replace("Cfdata::new(&CPU, 1)", "Cfdata::new(&CPU_CA, &CPU_CD, 1)");
+        assert!(parse_ioconf(&legacy).is_err());
     }
 
     #[test]

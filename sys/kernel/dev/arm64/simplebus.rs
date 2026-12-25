@@ -96,7 +96,7 @@ pub struct Simplebus;
 /// `simplebus_ca` with `simplebus_cd`'s constants.
 pub struct SimplebusDriver;
 
-/// The driver `cfdata[]`'s `simplebus* at fdt?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `simplebus* at fdt?` row names.
 pub static SIMPLEBUS: Typed<SimplebusDriver> = Typed::NEW;
 
 /// `simplebus_cd`'s `cd_devs`.
@@ -281,9 +281,8 @@ mod tests {
         assert_eq!(at(b"/uart"), 0);
         assert_eq!(simplebus_match(&FdtArgs::named(b"efi", &root)), 0);
         let m = Match::Row(row_loc(&SIMPLEBUS, &[], &[], 0, 0, 0));
-        // Another bus's argument, or a legacy one, is not a device-tree node.
+        // Another bus's argument is not a device-tree node.
         assert_eq!(SIMPLEBUS.probe(None, &m, &Aux::Typed(&3u8)), 0);
-        assert_eq!(SIMPLEBUS.probe(None, &m, &Aux::Legacy(0)), 0);
     }
 }
 /* </TESTS> */

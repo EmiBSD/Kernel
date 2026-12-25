@@ -25,7 +25,9 @@
 //! c2); the PCI host bridges' MSI and MSI-X programming, `pci_machdep` (N7.5b); ACPI's
 //! machine half, `acpi_machdep` (the table mappings and the global lock, N7.11a); the System
 //! MMU, `smmu(4)` with its registers, its state and its device-tree attachment (N7.11b);
-//! `bus_dma(9)`'s tag and maps, `bus_dma` (N7.11c).
+//! `bus_dma(9)`'s tag and maps, `bus_dma` (N7.11c); mm(4), `mem`, the device switch's tables,
+//! `conf`, what `config(8)` would generate from GENERIC, `ioconf`, and what the machine gives
+//! autoconfiguration, `autoconf` (N9.1).
 
 pub mod acpi_machdep;
 pub mod acpiiort;
@@ -33,12 +35,16 @@ pub mod acpipci;
 pub mod agintc;
 pub mod agtimer;
 pub mod ampintc;
+pub mod autoconf;
 pub mod bus_dma;
+pub mod conf;
 pub mod cpu;
 pub mod efi_machdep;
 pub mod fdt;
 pub mod intr;
+pub mod ioconf;
 pub mod mainbus;
+pub mod mem;
 pub mod pci_machdep;
 pub mod simplebus;
 pub mod smmu;

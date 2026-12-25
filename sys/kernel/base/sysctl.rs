@@ -75,11 +75,11 @@
 //! - The copy-out is `hal::user::UserPtr`'s (the `UserCopy` bridge), not `bsd`'s `copyout`.
 //! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
 //!   `switch`es, which name the functions and variables of the kernel's modules, as the C
-//!   does. A subsystem still in `bsd` registers a [`SysctlNode`] for each of its ids:
-//!   `net` and `machdep` ([`register_top`]); one `bridges.toml` row (`SysctlNode`, paid when the
-//!   last subsystem moves in). An id nobody registered answers as the C does for a case its
-//!   configuration compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a `kern`
-//!   directory), never a panic.
+//!   does. `machdep` alone is `bsd`'s still, a [`SysctlNode`] it registers
+//!   ([`register_machdep`]; one `bridges.toml` row, `SysctlNode`, until N9.12). A tree or a
+//!   leaf the configuration left out, and `machdep` before it is registered, answer as the C
+//!   does for a case it compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a
+//!   `kern` directory), never a panic.
 //! - N9.6: the variables of `conf/param.c` are where they are used: `maxprocess` and
 //!   `maxthread` in `kernel::proc`, `utc_offset` in `kernel::time`, `physmem` in
 //!   `kernel::vm::page`; `ncpus` is here, with `ncpusfound`, and cpu(4) counts it. The
@@ -186,8 +186,8 @@ use sysdefs::dev::disklabel::{MAXPARTITIONS, RAW_PART};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
 use sysdefs::proc::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use sysdefs::proc::sysctl::{
-    CTL_DDB, CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_MAXID, CTL_MAXNAME, CTL_NET, CTL_VFS, CTL_VM,
-    EPROC_CTTY, EPROC_LKUNVEIL, EPROC_UNVEIL, HW_ALLOWPOWERDOWN, HW_BATTERY, HW_BATTERY_CHARGEMODE,
+    CTL_DDB, CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_MAXNAME, CTL_NET, CTL_VFS, CTL_VM, EPROC_CTTY,
+    EPROC_LKUNVEIL, EPROC_UNVEIL, HW_ALLOWPOWERDOWN, HW_BATTERY, HW_BATTERY_CHARGEMODE,
     HW_BATTERY_CHARGESTART, HW_BATTERY_CHARGESTOP, HW_BLOCKCPU, HW_BYTEORDER, HW_CPUSPEED,
     HW_DISKCOUNT, HW_DISKNAMES, HW_DISKSTATS, HW_MACHINE, HW_MODEL, HW_NCPU, HW_NCPUFOUND,
     HW_NCPUONLINE, HW_PAGESIZE, HW_PERFPOLICY, HW_PHYSMEM, HW_PHYSMEM64, HW_POWER, HW_PRODUCT,
@@ -793,12 +793,8 @@ static HW_VARS: [SysctlBoundedArgs; 6] = [
     SysctlBoundedArgs::readonly(HW_POWER, &hw_power),
 ];
 
-/// A registered node's slot.
-type NodeSlot = OnceStatic<&'static dyn SysctlNode>;
-
-/// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`), by
-/// `CTL_*` id.
-static TOP: [NodeSlot; CTL_MAXID] = [const { OnceStatic::new() }; CTL_MAXID];
+/// `cpu_sysctl`: the machine's tree, `bsd`'s until N9.12.
+static MACHDEP: OnceStatic<&'static dyn SysctlNode> = OnceStatic::new();
 /// `cpu_cpuspeed`: the machine's CPU frequency reader, if it has one.
 static CPU_CPUSPEED: OnceStatic<CpuSpeedFn> = OnceStatic::new();
 /// `int (*)(int *)`: the type of `cpu_cpuspeed`, which stores the CPU's frequency in MHz.
@@ -806,37 +802,11 @@ pub type CpuSpeedFn = fn(&mut i32) -> Result<(), Errno>;
 /// The battery driver's setters (`hw_battery_set*`).
 static BATTERY: OnceStatic<&'static dyn BatteryCharge> = OnceStatic::new();
 
-/// The slot of `id` in `table`, `None` for an id outside it (negative or too large).
-fn slot(table: &'static [NodeSlot], id: i32) -> Option<&'static NodeSlot> {
-    usize::try_from(id).ok().and_then(|i| table.get(i))
-}
-
-/// The node registered for `id` in `table`.
-fn node(table: &'static [NodeSlot], id: i32) -> Option<&'static dyn SysctlNode> {
-    slot(table, id).and_then(|s| s.get().copied())
-}
-
-/// Registers in `table` the node of `id`, once.
-fn register(
-    table: &'static [NodeSlot],
-    id: i32,
-    n: &'static dyn SysctlNode,
-    what: &'static str,
-) -> Result<(), AlreadyRegistered> {
-    match slot(table, id) {
-        Some(s) => s.set(n).map_err(|_| AlreadyRegistered(what)),
-        None => Err(AlreadyRegistered(what)),
-    }
-}
-
-/// Registers the top-level node `ctl` (`CTL_NET`, `CTL_MACHDEP`), once; a second registration
-/// of an id, or an id the dispatcher serves itself (`CTL_KERN`, `CTL_HW`, `CTL_VM`, `CTL_VFS`,
-/// `CTL_DDB`) or never consults, is refused.
-pub fn register_top(ctl: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
-    if !matches!(ctl, CTL_NET | CTL_MACHDEP) {
-        return Err(AlreadyRegistered("SysctlNode (top: not a registered tree)"));
-    }
-    register(&TOP, ctl, n, "SysctlNode (top)")
+/// Registers the machine's tree (`CTL_MACHDEP`), once.
+pub fn register_machdep(n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
+    MACHDEP
+        .set(n)
+        .map_err(|_| AlreadyRegistered("SysctlNode (machdep)"))
 }
 
 /// `cpu_cpuspeed = f`: the machine's CPU frequency reader, once.
@@ -994,17 +964,16 @@ impl Top {
     /// without `DEBUG_SYSCTL`, the gaps), or whose subsystem registered no node (a tree
     /// compiled out).
     fn of(ctl: i32) -> Option<Self> {
-        let t = match ctl {
-            CTL_KERN => return Some(Self::Kern),
-            CTL_HW => return Some(Self::Hw),
-            CTL_VM => return Some(Self::Vm),
-            CTL_VFS => return Some(Self::Vfs),
-            CTL_DDB => return Some(Self::Ddb),
+        Some(match ctl {
+            CTL_KERN => Self::Kern,
+            CTL_HW => Self::Hw,
+            CTL_VM => Self::Vm,
+            CTL_VFS => Self::Vfs,
+            CTL_DDB => Self::Ddb,
             CTL_NET => Self::Net,
-            CTL_MACHDEP => Self::Machdep,
+            CTL_MACHDEP if MACHDEP.get().is_some() => Self::Machdep,
             _ => return None,
-        };
-        node(&TOP, ctl).map(|_| t)
+        })
     }
 
     /// `dolock`: the trees served under `sysctl_vslock` (all but `kern`, `hw` and `net`).
@@ -1060,7 +1029,7 @@ pub fn sys_sysctl<G: ProcGlue>(
             newp: new,
             newlen,
         };
-        top_sysctl(p, top, mib[0], &mib[1..], &mut req)
+        top_sysctl(p, top, &mib[1..], &mut req)
         // `_vs` drops here: sysctl_vsunlock(old, savelen), on the error path too.
     };
 
@@ -1071,12 +1040,11 @@ pub fn sys_sysctl<G: ProcGlue>(
     Ok(())
 }
 
-/// The `(*fn)(&name[1], namelen - 1, ...)` call of `sys_sysctl`: the tree `top` (id `ctl`)
-/// for the rest of the name.
+/// The `(*fn)(&name[1], namelen - 1, ...)` call of `sys_sysctl`: the tree `top` for the
+/// rest of the name.
 fn top_sysctl<G: ProcGlue>(
     p: &Thread<G>,
     top: Top,
-    ctl: i32,
     name: &[i32],
     req: &mut SysctlReq<'_>,
 ) -> Result<(), Errno> {
@@ -1086,7 +1054,8 @@ fn top_sysctl<G: ProcGlue>(
         Top::Vm => crate::vm::meter::uvm_sysctl(p, name, req),
         Top::Vfs => crate::fs::subr::VfsSysctl::<G>::NODE.sysctl(name, req),
         Top::Ddb => ddb_sysctl(ddb(), p, name, req),
-        Top::Net | Top::Machdep => match node(&TOP, ctl) {
+        Top::Net => crate::net::domain::net_sysctl(p, name, req),
+        Top::Machdep => match MACHDEP.get() {
             Some(n) => n.sysctl(name, req),
             None => Err(Errno::EOPNOTSUPP),
         },
@@ -3408,10 +3377,7 @@ mod tests {
         }
     }
 
-    static MACHDEP: LockProbe = LockProbe {
-        seen: StdMutex::new(None),
-    };
-    static NET: LockProbe = LockProbe {
+    static PROBE: LockProbe = LockProbe {
         seen: StdMutex::new(None),
     };
     /// A node that the registry refuses.
@@ -3423,8 +3389,7 @@ mod tests {
     fn registered() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
-            register_top(CTL_MACHDEP, &MACHDEP).unwrap();
-            register_top(CTL_NET, &NET).unwrap();
+            register_machdep(&PROBE).unwrap();
             // vers's own test may have said it already, the same one.
             let _ = vers::set(&vers::tests::TEST);
         });
@@ -3651,15 +3616,18 @@ mod tests {
             sysctl(&p, at, &[CTL_MACHDEP, 1], 0, Some(0), 0, 0),
             (Ok(()), Some(4))
         );
-        assert_eq!(*MACHDEP.seen.lock().unwrap(), Some((true, true)));
+        assert_eq!(*PROBE.seen.lock().unwrap(), Some((true, true)));
         assert_eq!(SYSCTL_LOCK.status(), 0, "released after");
-        // net: not vslocked by the dispatcher (the protocols lock themselves).
+        // net: `net_sysctl`, not vslocked by the dispatcher (`net_sysctl` locks for the
+        // protocols that ask it: its own test). `PF_UNSPEC` answers nothing, no error.
         assert_eq!(
-            sysctl(&p, at, &[CTL_NET, 1], 0, Some(0), 0, 0),
-            (Ok(()), Some(4))
+            sysctl(&p, at, &[CTL_NET, 0, 1], 0, Some(0), 0, 0),
+            (Ok(()), Some(0))
         );
-        assert_eq!(MACHDEP.seen.lock().unwrap().map(|s| s.0), Some(true));
-        assert_eq!(NET.seen.lock().unwrap().map(|s| s.0), Some(false));
+        assert_eq!(
+            sysctl(&p, at, &[CTL_NET, 0], 0, Some(0), 0, 0).0,
+            Err(Errno::EISDIR)
+        );
         assert!(Top::Ddb.dolock() && Top::Vm.dolock() && Top::Vfs.dolock());
         assert!(!Top::Kern.dolock() && !Top::Hw.dolock() && !Top::Net.dolock());
     }
@@ -3695,14 +3663,11 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_refuses_ids_the_dispatcher_does_not_consult() {
-        // The kernel's own trees are not registrable.
-        for ctl in [CTL_KERN, CTL_HW, CTL_VM, CTL_VFS, CTL_DDB, 99] {
-            assert!(register_top(ctl, &REFUSED).is_err(), "top {ctl}");
-        }
-        // A registered id is registered once.
+    fn the_machine_s_tree_is_registered_once() {
         registered();
-        assert!(register_top(CTL_MACHDEP, &REFUSED).is_err());
+        assert!(register_machdep(&REFUSED).is_err());
+        // An id the C's `switch` has no case for.
+        assert!(Top::of(99).is_none() && Top::of(0).is_none());
     }
 
     #[test]

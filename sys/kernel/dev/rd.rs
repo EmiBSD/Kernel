@@ -39,19 +39,19 @@
 //! Upstream: sys/dev/rd.c @ 3ce1f3f79392
 //! LZ: sys/dev/rd.rs@e8249449d905
 //!
-//! `bsd`'s `rdattach` (a pseudo-device of `pdevinit[]`) lends the image with
-//! [`rd_root_image_set`] and attaches `rd0` by hand ([`RdDriver`], no parent, as the C's
-//! fake `cfdata`); the block (`bdevsw[17]`) and character (`cdevsw[47]`) entries, `bsd`'s
-//! thunks until the device switch moves (N8), open, read and write the image through
+//! [`rdattach`] (a pseudo-device of `pdevinit[]`) takes the image `hal` holds
+//! ([`hal::mem::rdimage`]) and attaches `rd0` by hand ([`RdDriver`], no parent, the C's fake
+//! `cfdata` [`RD_CF`]); the block (`bdevsw[17]`) and character (`cdevsw[47]`) rows ([`RdDev`])
+//! open, read and write the image through
 //! [`rdstrategy`], with the label [`rdgetdisklabel`] spoofs and `readdisklabel` reads from
 //! sector 1 of the image (`disklabel(5)`'s `rdroot`: partition `a` holds the root file
 //! system).
 //!
 //! ## Deviations
-//! - The image is the compiled-in one or none: with `bsd`'s feature `miniroot` (the C's
+//! - The image is the compiled-in one or none: with the feature `miniroot` (the C's
 //!   `option MINIROOTSIZE`) it is the array `rd_root_image[ROOTBYTES]` that `rdsetroot(8)`
 //!   (`cargo xtask rdsetroot`) fills in the kernel file, under the C's symbol names, lent to
-//!   this module at attach; without it the image is empty (size 0) and `rd0` still attaches,
+//!   the device at attach; without it the image is empty (size 0) and `rd0` still attaches,
 //!   as the C always attaches one. An empty image has no label to read: [`rdgetdisklabel`]
 //!   returns the spoofed label (initialised, DUID zero) without calling `readdisklabel`
 //!   (M14c). The C never runs with an empty image; there the read of sector 1 hits the end
@@ -77,7 +77,7 @@
 //!   the image it was lent: `&'static [AtomicU64]`, memory every CPU reads and writes with
 //!   no lock (the C has none: a disk is serialised by its users), copied a word at a time
 //!   with relaxed loads and stores (the C's `memcpy`; a sector is 64 words). The exported
-//!   array itself, its banner and `rd_root_size` stay in `bsd`'s rd (`unsafe_left`, N9):
+//!   array itself, its banner and `rd_root_size` are `hal`'s (`hal::mem::rdimage`, N9.1):
 //!   their two `export_name`s are the only `unsafe` the image needs.
 //! - The strategy takes the busy buffer as its token ([`BufRef`]); a mapped buffer is
 //!   copied through its view (the C's one copy), a buffer the kernel has by address only
@@ -97,6 +97,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
 use hal::mem::pod;
+use hal::mem::rdimage::rd_root;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
@@ -111,12 +112,15 @@ use sysdefs::dev::dkio::{
 use sysdefs::file::fcntl::FWRITE;
 
 use crate::assert::kpanic;
-use crate::dev::autoconf::device_lookup;
+use crate::dev::autoconf::{config_attach_by_hand, device_lookup};
 use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
-use crate::dev::device::{Bus, DV_DISK, DevRef, Devclass, Device, Driver, Ident, Match, UnitTable};
+use crate::dev::device::{
+    Aux, Bus, Cfdata, DV_DISK, DevRef, Devclass, Device, Driver, FSTATE_NOTFOUND, Ident, Match,
+    Typed, UnitTable,
+};
 use crate::dev::disk::{
     Disk, DiskRef, LabelGeom, bounds_check_with_label, disk_attach, disk_closepart, disk_detach,
-    disk_openpart, dkcksum, findblkmajor, initdisklabel, setdisklabel,
+    disk_openpart, dkcksum, findblkmajor, initdisklabel, setdisklabel, swapconf_rdroot,
 };
 use crate::dev::disksubr::{readdisklabel, writedisklabel};
 use crate::file::uio::Uio;
@@ -127,6 +131,7 @@ use crate::fs::spec::chr_major_of;
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{VBLK, VCHR};
 use crate::fs::vops::IoBuf;
+use crate::kern::Kern;
 use crate::proc::{ProcGlue, Thread};
 
 /// `DEV_BSIZE`, `DEV_BSHIFT`.
@@ -136,7 +141,7 @@ const DEV_BSHIFT: u32 = 9;
 /// The image's bytes in a word.
 const WORD: usize = size_of::<AtomicU64>();
 
-/// The image `bsd`'s `rdattach` lends (`rd_root_image`, `rd_root_size`): its words and its
+/// The image [`rdattach`] lends (`rd_root_image`, `rd_root_size`): its words and its
 /// size in bytes, at most the words' bytes.
 #[derive(Clone, Copy)]
 struct Image {
@@ -217,8 +222,8 @@ impl RdSoftc {
 /// parent and no arguments).
 pub struct ByHand;
 
-/// rd(4)'s driver (`rd_ca`, `rd_cd`) over the process glue `G`; `bsd`'s rd holds its
-/// `Typed` static and the fake `cfdata` that names it.
+/// rd(4)'s driver (`rd_ca`, `rd_cd`) over the process glue `G`; the
+/// kernel's is [`RD`].
 pub struct RdDriver<G>(PhantomData<fn() -> G>);
 
 /// rd(4)'s two rows of the device switch, `cdev_disk_init(NRD,rd)` and
@@ -241,7 +246,7 @@ impl Bus for ByHand {
     const MISS: &'static str = "not attached by hand";
 }
 
-/// `rd_root_image`, `rd_root_size`: lends the driver the image `bsd`'s `rdattach` holds,
+/// `rd_root_image`, `rd_root_size`: lends the driver its image,
 /// `bytes` bytes of `words` (clamped to them, and to the C's 32-bit `rd_root_size`). Called
 /// before `rd0` attaches; the unit attached afterwards keeps it.
 pub fn rd_root_image_set(words: &'static [AtomicU64], bytes: usize) {
@@ -249,6 +254,32 @@ pub fn rd_root_image_set(words: &'static [AtomicU64], bytes: usize) {
         .min(words.len().saturating_mul(WORD))
         .min(u32::MAX as usize);
     *RD_IMAGE.lock() = Image { words, bytes };
+}
+
+/// rd(4) over the kernel's own glue: the attachment of [`rdattach`]'s row.
+static RD: Typed<RdDriver<Kern>> = Typed::NEW;
+
+/// `rdattach`'s fake `cf`.
+static RD_CF: Cfdata = Cfdata::new(&RD, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0);
+
+/// `rdattach(num)`: attaches the one unit there is, over the kernel's root image. A kernel
+/// that carries one is `bsd.rd` and roots on it (`config bsd root on rd0a swap on rd0b`).
+pub fn rdattach(_num: i32) {
+    let (words, bytes) = rd_root();
+    if !words.is_empty() {
+        rd_root_image_set(words, bytes as usize);
+        swapconf_rdroot();
+    }
+    // There's only one rd_root_image, so only attach one rd.
+    let num = 1i32;
+
+    // XXX: Fake up more?
+
+    for i in 0..num {
+        // Allocate the softc and initialize it, attach it to the device tree (rd_cd's array
+        // of exactly `num` units, alldevs), and finish initializing (rd_attach, no parent).
+        let _ = config_attach_by_hand(&RD_CF, i, &Aux::Typed(&()));
+    }
 }
 
 impl<G: ProcGlue> Driver for RdDriver<G> {
@@ -707,8 +738,7 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use super::*;
-    use crate::dev::autoconf::config_attach_by_hand;
-    use crate::dev::device::{Aux, ConfigRow, DriverOps, Typed};
+    use crate::dev::device::{ConfigRow, DriverOps};
     use crate::fs::bio::geteblk;
     use crate::fs::buf::{B_BUSY, B_DONE, Buf};
     use crate::fs::testfs::TestGlue;
@@ -988,6 +1018,24 @@ mod tests {
         let t = mapped(raw, 0, DEV_BSIZE, true, 0x11);
         assert!(!t.buf().isset(B_ERROR));
         crate::fs::bio::brelse(t);
+    }
+
+    /// `pseudo-device rd 1`: one unit whatever the count, over the kernel's image: none in a
+    /// kernel without `miniroot`, which then keeps its generic root.
+    #[test]
+    fn the_pseudo_device_is_one_unit_over_the_kernel_s_image() {
+        let _g = crate::testutil::bufcache_install(4 << 20, 64);
+        crate::dev::autoconf::autoconf_test_reset();
+        crate::dev::disk::disk_test_reset();
+        rd_test_reset();
+        rdattach(4);
+        let dv = RD_UNITS.get(0).unwrap();
+        assert_eq!((dv.xname(), RD_UNITS.len()), ("rd0", 1));
+        assert_eq!(dv.softc().downcast_ref::<RdSoftc>().unwrap().image.bytes, 0);
+        drop(dv);
+        rd_test_reset();
+        crate::dev::autoconf::autoconf_test_reset();
+        crate::dev::disk::disk_test_reset();
     }
 }
 /* </TESTS> */

@@ -49,9 +49,9 @@
 //!   kernel scheduler's, between `hal`'s two steps).
 
 use hal::cpu::softintr::SoftintrFn;
+use hal::sync::sleep::assertwaitok;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_xxx::assertwaitok;
 
 pub use hal::cpu::softintr::{
     SIF_MPSAFE, SIS_DYING, SIS_PENDING, SIS_RESTART, SoftHandle, SoftintrHand,

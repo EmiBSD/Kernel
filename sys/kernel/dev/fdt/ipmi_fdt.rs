@@ -41,7 +41,7 @@
 //! Upstream: sys/dev/fdt/ipmi_fdt.c @ 3ce1f3f79392
 //! LZ: sys/dev/fdt/ipmi_fdt.rs@e8249449d905
 //!
-//! arm64's GENERIC has `ipmi* at fdt?` (`cfdata[]`'s row, `Cfdata::native`); QEMU's `virt`
+//! arm64's GENERIC has `ipmi* at fdt?` (`cfdata[]`'s row); QEMU's `virt`
 //! has no `ipmi-kcs` node, so it attaches nowhere in the smokes.
 //!
 //! ## Deviations
@@ -84,7 +84,7 @@ pub struct IpmiFdt {
     core: OnceStatic<MArc<IpmiCore>>,
 }
 
-/// The driver `cfdata[]`'s `ipmi* at fdt?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `ipmi* at fdt?` row names.
 pub static IPMI_FDT: Typed<IpmiFdtDriver> = Typed::NEW;
 
 /// `ipmi_fdt_match(parent, match, aux)`: an `ipmi-kcs` node.

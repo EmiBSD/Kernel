@@ -61,8 +61,7 @@
 //! - `gpiokeys_ca`/`gpiokeys_cd` -> [`GpiokeysDriver`], a [`Driver`] on the [`Fdt`] bus
 //!   (decision 45) handed the bus's [`FdtArgs`], generic over the process glue for the power
 //!   button's signal to init (`kernel::base::reboot::powerbutton_event`), which it hands to
-//!   [`gpiokeys_attach`] as a plain function; `cfdata[]`'s row 50 names it over `bsd`'s glue
-//!   with a stub `Cfdriver` (`bsd`'s arm64 `conf/ioconf.rs`).
+//!   [`gpiokeys_attach`] as a plain function; `cfdata[]`'s row 50 names it over the kernel's own glue.
 //! - `struct gpiokeys_softc` (LZ: `#[repr(C)]` with `Cell`s, an intrusive `SLIST` of leaked
 //!   `Box`es, a raw softc cast in the attach) -> [`GpiokeysCore`], leaked once, after the
 //!   keys are read: the sensor device, the name the handlers are established under and the

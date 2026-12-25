@@ -3101,7 +3101,6 @@ mod tests {
         let aux = Aux::Typed(&va);
         let got = aux.downcast_ref::<VirtioArgs>().expect("a virtio argument");
         assert_eq!((got.devid, got.nintr), (4, 1));
-        assert!(Aux::Legacy(0x1234).downcast_ref::<VirtioArgs>().is_none());
         assert!(Aux::Typed(&5u32).downcast_ref::<VirtioArgs>().is_none());
     }
 

@@ -26,7 +26,6 @@
 
 #[forbid(unsafe_code)]
 pub mod param;
-pub mod swapgeneric;
 #[forbid(unsafe_code)]
 pub mod vers;
 /* </CODE> */

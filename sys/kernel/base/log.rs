@@ -1408,7 +1408,7 @@ pub(crate) mod tests {
     use crate::file::event::tests::{Kf, Kg, T, new_kqueue, setup};
     use crate::file::event::{EVFILT_WRITE, test_knote, test_knote_drop};
     use crate::file::{File, FileOps};
-    use crate::fs::spec::{Devsw, register_devsw};
+    use crate::fs::spec::{DevSwitch, register_devsw};
     use crate::proc::Thread;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil::{self, TestFileData, USER_BASE};
@@ -1899,33 +1899,6 @@ pub(crate) mod tests {
         }
     }
 
-    impl Devsw<Kg> for Console {
-        fn nchrdev(&self) -> u32 {
-            100
-        }
-        fn nblkdev(&self) -> u32 {
-            0
-        }
-        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
-            self
-        }
-        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
-            &crate::dev::conf::NotDef
-        }
-        fn chrtoblk(&self, _dev: Dev) -> Dev {
-            crate::fs::bio::NODEV
-        }
-        fn iskmemdev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn iszerodev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn getnulldev(&self) -> Dev {
-            crate::fs::bio::NODEV
-        }
-    }
-
     fn put_user(addr: usize, s: &[u8]) {
         UserPtr::<u8>::new(addr).copyout_slice(s).unwrap();
     }
@@ -1942,7 +1915,14 @@ pub(crate) mod tests {
         let console: &'static Console = std::boxed::Box::leak(std::boxed::Box::new(Console {
             seen: Mutex::new(Vec::new()),
         }));
-        assert!(register_devsw::<Kg>(console));
+        assert!(register_devsw::<Kg>(DevSwitch::of_rows(
+            100,
+            &[],
+            console,
+            0,
+            &[],
+            &crate::dev::conf::NotDef
+        )));
         // `constty` names the device: `cnwrite` goes to it (`console_tty` is true).
         let tp = crate::tty::ttymalloc::<Kg>(0);
         tp.t_dev.set(CONS_TTY);

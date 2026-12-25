@@ -24,25 +24,21 @@
 //! `type Bus`, its name from `const NAME`, the `static S: Typed<T>` that is its attachment,
 //! its role from the role traits its file implements) and the `cfdata[]` rows of each
 //! architecture's `ioconf.rs` (a row's driver from its `// N: name* at ..` comment, its
-//! attachment from `.native(&S)`). A driver is listed per architecture whose table has a row
-//! of its name: `native` when the row names its attachment, `legacy` when the row is still a
-//! legacy driver's of the same name (a driver written beside `bsd`'s copy before its flip, or
-//! amd64's frozen table).
+//! attachment `&S` from `Cfdata::new(&S, ..)`). A driver is listed per architecture whose table
+//! has a row of its name: `native` when the row names its attachment, `legacy` when the row is
+//! still a legacy driver's of the same name (amd64's frozen table, LZ's form: a `cfattach` and
+//! a `cfdriver`).
 //!
 //! `--check` fails on:
 //! 1. an `impl Driver` with no attachment or no row of its name in any table; a native row
-//!    (`.native(&S)`) whose attachment is neither a `Typed<T>` of an `impl Driver` (of the
-//!    row's name) nor a type with a hand-written `impl DriverOps` (the model before N7.6), or
-//!    that cannot be found. The attachment is a `static` under
-//!    `sys/kernel/dev/`; a driver generic over the glue (`impl<G: ProcGlue> Driver for
-//!    D<G>`) is instantiated where its one glue is, so its `Typed<D<Glue>>` is a `static`
-//!    under [`GLUE_DIR`] (sd(4) and cd(4): `docs/DRIVERS.md` section 8,
-//!    `docs/SCAFFOLDING.md`, paid with the glue parameter at N8/N9). A pseudo-device the C
-//!    attaches by hand (rd(4)'s `rdattach`, with a fake `cfdata`) has its row in the glue
-//!    instead of a table: a `static NAME: Cfdata = Cfdata::new(..).native(&S)` under
-//!    [`GLUE_DIR`] whose `S` is that file's `Typed<D<Glue>>` ([`hand_rows`], N7.12b);
-//! 2. more hand-written `impl DriverOps` (outside `sys/kernel/dev/device.rs`, test code and
-//!    `bsd`'s `Cfdata`) than [`DRIVEROPS_CEILING`], 0 since N7.14 moved the last eighteen
+//!    whose attachment is neither a `Typed<T>` of an `impl Driver` (of the row's name) nor a
+//!    type with a hand-written `impl DriverOps` (the model before N7.6), or that cannot be
+//!    found. The attachment is a `static` under `sys/kernel/dev/`; a driver generic over the
+//!    process glue (`impl<G: ProcGlue> Driver for D<G>`) has its one `Typed<D<Kern>>` in the
+//!    table's own file. A pseudo-device the C attaches by hand (rd(4)'s `rdattach`, with a
+//!    fake `cfdata`) has its row in its own file instead of a table: a `static NAME: Cfdata =
+//!    Cfdata::new(&S, ..)` whose `S` is that file's `Typed` ([`hand_rows`], N7.12b);
+//! 2. more hand-written `impl DriverOps` (outside `sys/kernel/dev/device.rs` and test code) than [`DRIVEROPS_CEILING`], 0 since N7.14 moved the last eighteen
 //!    native drivers to `Driver` (U92): a driver is a `Driver`;
 //! 3. a driver file outside the directory of its sources' name: `sys/kernel/dev/<dir>/` is
 //!    LZ's (or, for an `[[extra]]` with `upstream`, the C's) `sys/dev/<dir>/`,
@@ -71,10 +67,6 @@ use crate::unsafereport::{Tok, lex_pos};
 /// Where the drivers live.
 const DEV_DIR: &str = "sys/kernel/dev/";
 
-/// Where the legacy glue lives: a driver generic over `ProcGlue` has its `Typed<D<Glue>>`
-/// there (rule 1), since its one glue is `bsd`'s and the kernel cannot name it.
-const GLUE_DIR: &str = "sys/bsd/";
-
 /// The C's driver directories outside `sys/dev/` (rule 3), each `sys/kernel/dev/<name>/`:
 /// the SCSI midlayer and its device drivers (`sys/scsi/sd.c`, N7.4).
 const TOP_DIRS: [(&str, &str); 1] = [("sys/scsi/", "scsi")];
@@ -86,7 +78,7 @@ const DEVICE_RS: &str = "sys/kernel/dev/device.rs";
 /// Every architecture's `cfdata[]`.
 const IOCONFS: [(&str, &str); 2] = [
     ("amd64", "sys/frozen/arch/amd64/conf/ioconf.rs"),
-    ("arm64", "sys/bsd/arch/arm64/conf/ioconf.rs"),
+    ("arm64", "sys/kernel/dev/arm64/ioconf.rs"),
 ];
 
 /// The hand-written `impl DriverOps` allowed: none since N7.14 (N7.6 counted eighteen, the
@@ -210,8 +202,6 @@ pub(crate) struct Typed {
     pub(crate) bus: String,
     /// The roles its file implements.
     pub(crate) roles: Vec<String>,
-    /// `impl<..> Driver for`: generic (over the glue), so its attachment may be the glue's.
-    pub(crate) generic: bool,
 }
 
 /// A hand-written `impl DriverOps for T`.
@@ -230,8 +220,6 @@ pub(crate) struct Static {
     pub(crate) ty: String,
     /// For a `Typed<T>`, `T`'s name (`SdDriver` of `Typed<SdDriver<BsdProcGlue>>`).
     pub(crate) typed: Option<String>,
-    /// For a `Typed<T<..>>`, whether `T` takes arguments: a generic driver instantiated.
-    pub(crate) instantiated: bool,
 }
 
 /// One row of a `cfdata[]`.
@@ -241,7 +229,7 @@ pub(crate) struct CfRow {
     pub(crate) line: usize,
     /// The driver's name, from the row's comment (`viornd` of `viornd* at virtio?`).
     pub(crate) name: String,
-    /// `.native(&S)`: the attachment's static.
+    /// The attachment's static, `None` for a legacy row.
     pub(crate) native: Option<String>,
 }
 
@@ -465,9 +453,8 @@ pub(crate) fn scan_file(rel: &str, src: &str) -> (Vec<Typed>, Vec<HandOps>, Vec<
                 let line = lexed.lines[i];
                 if tr == "Driver" {
                     let close = close_brace(toks, open).unwrap_or(toks.len() - 1);
-                    let generic = toks.get(i + 1) == Some(&Tok::Punct('<'));
-                    impls.push((ty, line, open, close, generic));
-                } else if tr == "DriverOps" && rel != DEVICE_RS && ty != "Cfdata" {
+                    impls.push((ty, line, open, close));
+                } else if tr == "DriverOps" && rel != DEVICE_RS {
                     hand.push(HandOps {
                         ty,
                         file: rel.to_string(),
@@ -485,14 +472,13 @@ pub(crate) fn scan_file(rel: &str, src: &str) -> (Vec<Typed>, Vec<HandOps>, Vec<
     }
     let typed = impls
         .into_iter()
-        .map(|(ty, line, open, close, generic)| Typed {
+        .map(|(ty, line, open, close)| Typed {
             name: const_name(&code, lexed.lines[open], lexed.lines[close]).unwrap_or_default(),
             bus: assoc_type(toks, open, close, "Bus").unwrap_or_default(),
             ty,
             file: rel.to_string(),
             line,
             roles: roles.iter().cloned().collect(),
-            generic,
         })
         .collect();
     (typed, hand, statics)
@@ -519,9 +505,8 @@ fn static_at(toks: &[Tok], i: usize) -> Option<Static> {
     }
     let ty = ty?;
     let mut typed = None;
-    let mut instantiated = false;
     if ty == "Typed" && toks.get(j) == Some(&Tok::Punct('<')) {
-        // The argument's path: its last identifier, then whether arguments follow it.
+        // The argument's path: its last identifier.
         let mut k = j + 1;
         while let Some(Tok::Ident(w)) = toks.get(k) {
             typed = Some(plain(w).to_string());
@@ -530,24 +515,33 @@ fn static_at(toks: &[Tok], i: usize) -> Option<Static> {
             {
                 k += 3;
             } else {
-                k += 1;
                 break;
             }
         }
-        instantiated = toks.get(k) == Some(&Tok::Punct('<'));
     }
     Some(Static {
         name: plain(name).to_string(),
         ty,
         typed,
-        instantiated,
     })
 }
 
-/// A table's rows: from `static CFDATA` to its `]);`, each starting at its `// N: name ..`
-/// comment; its attachment is the argument of `.native(&S)`.
+/// The attachment a row names, from its text (`Cfdata::new(&S, 0, ..)`): the last segment of
+/// `S`. `None` for LZ's form, whose first two arguments are the `cfattach` and the `cfdriver`.
+fn attachment(row: &str) -> Option<String> {
+    let mut args = row.split_once("Cfdata::new(")?.1.split(',').map(str::trim);
+    let native = args.next()?.strip_prefix('&')?;
+    if args.next()?.starts_with('&') {
+        return None;
+    }
+    Some(native.rsplit("::").next()?.to_string())
+}
+
+/// A table's rows: from `static CFDATA` to its closing bracket, each starting at its
+/// `// N: name ..` comment.
 pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
     let mut rows: Vec<CfRow> = Vec::new();
+    let mut text = String::new();
     let mut inside = false;
     for (n, line) in src.lines().enumerate() {
         let l = line.trim();
@@ -555,13 +549,21 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
             inside = l.contains("static CFDATA");
             continue;
         }
-        if l == "]);" {
+        let start = l
+            .strip_prefix("// ")
+            .and_then(|rest| rest.split_once(": "))
+            .and_then(|(idx, tail)| Some((idx.parse::<usize>().ok()?, tail)));
+        let end = l == "];" || l == "]);";
+        if start.is_some() || end {
+            if let Some(row) = rows.last_mut() {
+                row.native = attachment(&text);
+            }
+            text.clear();
+        }
+        if end {
             break;
         }
-        if let Some(rest) = l.strip_prefix("// ")
-            && let Some((idx, tail)) = rest.split_once(": ")
-            && let Ok(index) = idx.parse::<usize>()
-        {
+        if let Some((index, tail)) = start {
             let word: String = tail
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -575,27 +577,15 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
                 name,
                 native: None,
             });
-        } else if let Some(rest) = l.strip_prefix(".native(&")
-            && let Some(row) = rows.last_mut()
-        {
-            row.native = Some(
-                rest.split([',', ')', ';'])
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .rsplit("::")
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
-            );
+        } else if !l.starts_with("//") {
+            text.push_str(l);
         }
     }
     rows
 }
 
-/// A glue file's rows written by hand (a pseudo-device's fake `cfdata`): each `static NAME:
-/// Cfdata = ..` of its code with the attachment of its `.native(&S)` or
-/// `.native_sized(&S, ..)`, and the line of the `static`.
+/// A file's rows written by hand (a pseudo-device's fake `cfdata`): each `static NAME:
+/// Cfdata = ..` of its code with the attachment it names, and the line of the `static`.
 pub(crate) fn hand_rows(src: &str) -> Vec<(usize, String)> {
     let code = code_only(src);
     let mut rows = Vec::new();
@@ -613,20 +603,7 @@ pub(crate) fn hand_rows(src: &str) -> Vec<(usize, String)> {
         if let Some((at, text)) = open.as_mut() {
             text.push_str(l);
             if l.contains(';') {
-                let found = text
-                    .split_once(".native(&")
-                    .or_else(|| text.split_once(".native_sized(&"))
-                    .map(|(_, rest)| {
-                        rest.split([',', ')', ';'])
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .rsplit("::")
-                            .next()
-                            .unwrap_or("")
-                            .to_string()
-                    });
-                if let Some(native) = found {
+                if let Some(native) = attachment(text) {
                     rows.push((*at, native));
                 }
                 open = None;
@@ -724,11 +701,13 @@ fn leaf_path(prefix: &[String]) -> String {
     }
 }
 
-/// The file a module path names: `crate::a::b` in `bsd`, `kernel::a::b` in the kernel.
-fn module_file(files: &BTreeMap<String, String>, path: &str) -> Option<String> {
+/// The file a module path named in `from` is of: `crate::a::b` in `from`'s own crate,
+/// `kernel::a::b` in the kernel.
+fn module_file(files: &BTreeMap<String, String>, from: &str, path: &str) -> Option<String> {
     let mut segs: Vec<&str> = path.split("::").collect();
     segs.pop();
     let base = match *segs.first()? {
+        "crate" if from.starts_with("sys/kernel/") => "sys/kernel",
         "crate" => "sys/bsd",
         "kernel" => "sys/kernel",
         _ => return None,
@@ -854,21 +833,12 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
         .iter()
         .map(|t| (t.ty.as_str(), t.name.as_str()))
         .collect();
-    let generic: BTreeSet<&str> = r
-        .typed
-        .iter()
-        .filter(|t| t.generic)
-        .map(|t| t.ty.as_str())
-        .collect();
     let hand_types: BTreeSet<&str> = r.hand.iter().map(|h| h.ty.as_str()).collect();
     for (file, st) in &statics {
         for s in st {
             if let Some(t) = &s.typed
                 && typed_names.contains_key(t.as_str())
-                && (file.starts_with(DEV_DIR)
-                    || (file.starts_with(GLUE_DIR)
-                        && s.instantiated
-                        && generic.contains(t.as_str())))
+                && file.starts_with(DEV_DIR)
             {
                 r.statics_of
                     .entry(t.clone())
@@ -878,9 +848,9 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
         }
     }
 
-    // Rule 1, the rows written by hand in the glue.
+    // Rule 1, the rows written by hand.
     for (file, src) in &inputs.files {
-        if !file.starts_with(GLUE_DIR) || inputs.ioconfs.iter().any(|(_, p)| p == file) {
+        if !file.starts_with(DEV_DIR) || inputs.ioconfs.iter().any(|(_, p)| p == file) {
             continue;
         }
         for (line, native) in hand_rows(src) {
@@ -889,16 +859,12 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
                 .get(file)
                 .and_then(|st| st.iter().find(|s| s.name == native));
             match found {
-                Some(Static {
-                    typed: Some(t),
-                    instantiated: true,
-                    ..
-                }) if generic.contains(t.as_str()) => {
+                Some(Static { typed: Some(t), .. }) if typed_names.contains_key(t.as_str()) => {
                     r.by_hand
                         .insert(typed_names[t.as_str()].to_string(), at);
                 }
                 _ => r.findings.push(format!(
-                    "{at}: a row written by hand names {native}, which is not this file's Typed<D<..>> of a driver generic over the glue"
+                    "{at}: a row written by hand names {native}, which is not this file's Typed<T> of an impl Driver"
                 )),
             }
         }
@@ -912,7 +878,7 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
         for row in &rows {
             let Some(native) = &row.native else { continue };
             let file = match uses.get(native) {
-                Some(p) => module_file(&inputs.files, p),
+                Some(p) => module_file(&inputs.files, path, p),
                 None => Some(path.clone()),
             };
             let found = file
@@ -962,16 +928,8 @@ pub(crate) fn analyse(inputs: &Inputs) -> Report {
             ));
         }
         if !r.statics_of.contains_key(&t.ty) {
-            let glue = if t.generic {
-                format!(
-                    " nor, generic over the glue, a `Typed<{}<..>>` under {GLUE_DIR}",
-                    t.ty
-                )
-            } else {
-                String::new()
-            };
             r.findings.push(format!(
-                "{at}: impl Driver for {} has no `static ..: Typed<{}>` under {DEV_DIR}{glue}",
+                "{at}: impl Driver for {} has no `static ..: Typed<{}>` under {DEV_DIR}",
                 t.ty, t.ty
             ));
         }
@@ -1192,24 +1150,28 @@ impl DriverOps for PsciDriver {
 impl<G: ProcGlue> DriverOps for CpuDriver<G> {}
 ";
 
-    /// A table with a typed row, a hand-written row, a legacy row and a row whose driver is
-    /// in the table itself.
-    const IOCONF: &str = "use kernel::dev::pv::viornd::VIORND;
-use kernel::dev::fdt::psci::{PSCI, PSCI_X as Other};
-static CPU: CpuDriver<crate::kern::proc_glue::BsdProcGlue> = CpuDriver::new();
-pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
-    // 0: viornd* at virtio? (the kernel's)
-    Cfdata::new(&CFATTACH_NATIVE, &VIORND_CD, 0)
-    .native(&VIORND),
+    /// The table's path.
+    const TABLE: &str = "sys/kernel/dev/arm64/ioconf.rs";
+
+    /// A table with a typed row, a hand-written row, a row in LZ's form (a legacy driver's)
+    /// and a row whose driver is in the table itself.
+    const IOCONF: &str = "use crate::dev::pv::viornd::VIORND;
+use crate::dev::fdt::psci::{PSCI, PSCI_X as Other};
+static CPU: CpuDriver<Kern> = CpuDriver::new();
+static CFDATA: [Cfdata; 4] = [
+    // 0: viornd* at virtio?
+    Cfdata::new(&VIORND, 0, FSTATE_STAR, &LOC[0], 0, &PV[0], 0, 0),
     // 1: psci0 at fdt?
-    Cfdata::new(&CFATTACH_NATIVE, &PSCI_CD, 0)
-    .native(&PSCI),
+    Cfdata::new(
+        &PSCI,
+        0,
+        FSTATE_NOTFOUND,
+    ),
     // 2: pci* at pcibus?
     Cfdata::new(&PCI_CA, &PCI_CD, 0),
     // 3: cpu0 at mainbus0
-    Cfdata::new(&CFATTACH_NATIVE, &CPU_CD, 0)
-    .native(&CPU),
-]);
+    Cfdata::new(&CPU, 0, FSTATE_NOTFOUND),
+];
 ";
 
     /// The findings of `r` but rule 2's: [`inputs`] is a tree of before N7.14, whose two
@@ -1226,14 +1188,11 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
         for (p, s) in [
             ("sys/kernel/dev/pv/viornd.rs", viornd().as_str()),
             ("sys/kernel/dev/fdt/psci.rs", PSCI),
-            ("sys/bsd/arch/arm64/conf/ioconf.rs", IOCONF),
+            (TABLE, IOCONF),
         ] {
             i.files.insert(p.to_string(), s.to_string());
         }
-        i.ioconfs = vec![(
-            "arm64".to_string(),
-            "sys/bsd/arch/arm64/conf/ioconf.rs".to_string(),
-        )];
+        i.ioconfs = vec![("arm64".to_string(), TABLE.to_string())];
         i.sources.insert(
             "sys/kernel/dev/pv/viornd.rs".to_string(),
             vec!["sys/dev/pv/viornd.rs".to_string()],
@@ -1258,18 +1217,13 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
     }
 
     #[test]
-    fn hand_written_driverops_are_counted_but_cfdata_and_the_adapter() {
+    fn hand_written_driverops_are_counted_but_the_adapter() {
         let (_, hand, statics) = scan_file("sys/kernel/dev/fdt/psci.rs", PSCI);
         let tys: Vec<&str> = hand.iter().map(|h| h.ty.as_str()).collect();
         assert_eq!(tys, ["PsciDriver", "CpuDriver"]);
         assert_eq!(statics[0].ty, "PsciDriver");
         let (_, hand, _) = scan_file(DEVICE_RS, "impl<D: Driver> DriverOps for Typed<D> {}\n");
         assert!(hand.is_empty(), "the adapter");
-        let (_, hand, _) = scan_file(
-            "sys/bsd/kern/subr_autoconf.rs",
-            "impl DriverOps for Cfdata {}\n",
-        );
-        assert!(hand.is_empty(), "bsd's rows");
     }
 
     #[test]
@@ -1289,14 +1243,36 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
             ]
         );
         let uses = use_map(IOCONF);
-        assert_eq!(uses["VIORND"], "kernel::dev::pv::viornd::VIORND");
-        assert_eq!(uses["PSCI"], "kernel::dev::fdt::psci::PSCI");
-        assert_eq!(uses["Other"], "kernel::dev::fdt::psci::PSCI_X");
+        assert_eq!(uses["VIORND"], "crate::dev::pv::viornd::VIORND");
+        assert_eq!(uses["PSCI"], "crate::dev::fdt::psci::PSCI");
+        assert_eq!(uses["Other"], "crate::dev::fdt::psci::PSCI_X");
         let nested = use_map("use a::{b::{C, D}, E};\nuse crate::x::Y;\n");
         assert_eq!(nested["C"], "a::b::C");
         assert_eq!(nested["D"], "a::b::D");
         assert_eq!(nested["E"], "a::E");
         assert_eq!(nested["Y"], "crate::x::Y");
+    }
+
+    #[test]
+    fn a_crate_path_is_of_the_file_s_own_crate() {
+        let mut files = BTreeMap::new();
+        for p in ["sys/kernel/dev/x.rs", "sys/bsd/dev/x.rs"] {
+            files.insert(p.to_string(), String::new());
+        }
+        let of = |from: &str, path: &str| module_file(&files, from, path);
+        assert_eq!(
+            of(TABLE, "crate::dev::x::X").as_deref(),
+            Some("sys/kernel/dev/x.rs")
+        );
+        assert_eq!(
+            of("sys/bsd/kern/y.rs", "crate::dev::x::X").as_deref(),
+            Some("sys/bsd/dev/x.rs")
+        );
+        assert_eq!(
+            of("sys/bsd/kern/y.rs", "kernel::dev::x::X").as_deref(),
+            Some("sys/kernel/dev/x.rs")
+        );
+        assert_eq!(of(TABLE, "hal::dev::x::X"), None);
     }
 
     #[test]
@@ -1370,10 +1346,9 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
     #[test]
     fn rule_1_a_row_that_names_neither_model() {
         let mut i = inputs();
-        let src = IOCONF.replace(".native(&CPU)", ".native(&CPU_CD)")
+        let src = IOCONF.replace("Cfdata::new(&CPU,", "Cfdata::new(&CPU_CD,")
             + "pub static CPU_CD: Cfdriver = Cfdriver::new(b\"cpu\", DV_DULL, 0);\n";
-        i.files
-            .insert("sys/bsd/arch/arm64/conf/ioconf.rs".into(), src);
+        i.files.insert(TABLE.into(), src);
         let r = analyse(&i);
         assert!(
             r.findings
@@ -1461,7 +1436,7 @@ pub static CFDATA: StaticCell<[Cfdata; 4]> = StaticCell::new([
         assert!(f[3].contains(":3: names `bsd::dev::x`; a driver never names bsd"));
     }
 
-    /// sd(4) generic over the glue and scsibus on its own: the kernel's files.
+    /// sd(4) generic over the glue and scsibus on its own.
     const SD_SRC: &str = "pub struct SdDriver<G>(PhantomData<fn() -> G>);
 impl<G: ProcGlue> Driver for SdDriver<G> {
     const NAME: &'static [u8] = b\"sd\";
@@ -1475,28 +1450,26 @@ impl Driver for ScsibusDriver {
     type Bus = Scsi;
 }
 ";
-    /// sd(4)'s glue in `bsd`: its one instantiation.
-    const SD_GLUE: &str = "use kernel::dev::scsi::sd::SdDriver;
-pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
-";
+    /// sd(4)'s one instantiation, in the table's own file.
+    const SD_STATIC: &str = "static SD: Typed<SdDriver<Kern>> = Typed::NEW;\n";
 
-    /// [`inputs`] with scsibus and sd(4) (its attachment in the glue).
-    fn scsi_inputs(glue: &str) -> Inputs {
+    /// [`inputs`] with scsibus and sd(4), whose attachment is `sd` in the table.
+    fn scsi_inputs(sd: &str) -> Inputs {
         let mut i = inputs();
-        let ioconf = IOCONF
-            .replace(
-                "use kernel::dev::pv::viornd::VIORND;\n",
-                "use kernel::dev::pv::viornd::VIORND;\nuse kernel::dev::scsi::scsiconf::SCSIBUS;\nuse crate::scsi::sd::{SD, SD_CD};\n",
-            )
-            .replace(
-                "]);\n",
-                "    // 4: scsibus* at scsi? (the kernel's)\n    Cfdata::new(&CFATTACH_NATIVE, &SCSIBUS_CD, 0)\n    .native(&SCSIBUS),\n    // 5: sd* at scsibus?\n    Cfdata::new(&CFATTACH_NATIVE, &SD_CD, 0)\n    .native(&SD),\n]);\n",
-            );
+        let ioconf = sd.to_string()
+            + &IOCONF
+                .replace(
+                    "use crate::dev::pv::viornd::VIORND;\n",
+                    "use crate::dev::pv::viornd::VIORND;\nuse crate::dev::scsi::scsiconf::SCSIBUS;\n",
+                )
+                .replace(
+                    "];\n",
+                    "    // 4: scsibus* at scsi?\n    Cfdata::new(&SCSIBUS, 0),\n    // 5: sd* at scsibus?\n    Cfdata::new(&SD, 0),\n];\n",
+                );
         for (p, s) in [
-            ("sys/bsd/arch/arm64/conf/ioconf.rs", ioconf.as_str()),
+            (TABLE, ioconf.as_str()),
             ("sys/kernel/dev/scsi/sd.rs", SD_SRC),
             ("sys/kernel/dev/scsi/scsiconf.rs", SCSIBUS_SRC),
-            ("sys/bsd/scsi/sd.rs", glue),
         ] {
             i.files.insert(p.to_string(), s.to_string());
         }
@@ -1514,19 +1487,16 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
     }
 
     #[test]
-    fn a_driver_generic_over_the_glue_is_attached_in_the_glue() {
+    fn a_driver_generic_over_the_glue_is_attached_in_the_table() {
         let st = static_at(
-            &lex_pos("static SD: Typed<crate::x::SdDriver<BsdProcGlue>> = Typed::NEW;").toks,
+            &lex_pos("static SD: Typed<crate::x::SdDriver<Kern>> = Typed::NEW;").toks,
             0,
         );
         assert_eq!(
             st.as_ref().and_then(|s| s.typed.as_deref()),
             Some("SdDriver")
         );
-        assert!(st.is_some_and(|s| s.instantiated));
-        let (typed, _, _) = scan_file("sys/kernel/dev/scsi/sd.rs", SD_SRC);
-        assert!(typed[0].generic, "{typed:?}");
-        let r = analyse(&scsi_inputs(SD_GLUE));
+        let r = analyse(&scsi_inputs(SD_STATIC));
         assert!(but_rule_2(&r).is_empty(), "{:?}", r.findings);
         let list = listing(&r);
         assert!(
@@ -1539,17 +1509,20 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
             list.contains("arm64  Scsi     -        scsibus    native"),
             "a native row: {list}"
         );
-        // No instantiation in the glue: no attachment.
+        // No instantiation: no attachment, and the row names a static that is nowhere.
         let r = analyse(&scsi_inputs(""));
-        assert!(
-            r.findings.iter().any(|f| f.contains(
-                "impl Driver for SdDriver has no `static ..: Typed<SdDriver>` under sys/kernel/dev/ nor, generic over the glue"
-            )),
-            "{:?}",
-            r.findings
-        );
-        // A driver that is not generic has its attachment in the kernel, never in the glue.
-        let mut i = scsi_inputs(SD_GLUE);
+        for finding in [
+            "impl Driver for SdDriver has no `static ..: Typed<SdDriver>` under sys/kernel/dev/",
+            "row 5 names SD, whose static was not found",
+        ] {
+            assert!(
+                r.findings.iter().any(|f| f.ends_with(finding)),
+                "{finding}: {:?}",
+                r.findings
+            );
+        }
+        // An attachment is the kernel's: one in `bsd` counts for nothing.
+        let mut i = scsi_inputs(SD_STATIC);
         let src = viornd().replace("pub static VIORND: Typed<ViorndDriver> = Typed::NEW;", "");
         i.files.insert("sys/kernel/dev/pv/viornd.rs".into(), src);
         i.files.insert(
@@ -1567,8 +1540,11 @@ pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
         );
     }
 
-    /// rd(4): a driver generic over the glue whose row is written by hand in the glue.
+    /// rd(4): a driver whose row is written by hand in its own file.
     const RD_SRC: &str = "pub struct RdDriver<G>(PhantomData<fn() -> G>);
+static RD: Typed<RdDriver<Kern>> = Typed::NEW;
+static RD_CF: Cfdata =
+    Cfdata::new(&RD, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0);
 impl<G: ProcGlue> Driver for RdDriver<G> {
     const NAME: &'static [u8] = b\"rd\";
     type Bus = ByHand;
@@ -1576,34 +1552,29 @@ impl<G: ProcGlue> Driver for RdDriver<G> {
 ";
 
     #[test]
-    fn a_pseudo_device_attached_by_hand_has_its_row_in_the_glue() {
-        let glue = "pub static RD: Typed<RdDriver<BsdProcGlue>> = Typed::NEW;
-static RD_CF: Cfdata =
-    Cfdata::new(&CFATTACH_NATIVE, &RD_CD, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0).native(&RD);
-";
-        assert_eq!(hand_rows(glue), vec![(2, "RD".to_string())]);
-        let with = |glue: &str| {
+    fn a_pseudo_device_attached_by_hand_has_its_row_in_its_file() {
+        assert_eq!(hand_rows(RD_SRC), vec![(3, "RD".to_string())]);
+        let with = |src: &str| {
             let mut i = inputs();
             i.files
-                .insert("sys/kernel/dev/rd.rs".into(), RD_SRC.to_string());
-            i.files.insert("sys/bsd/dev/rd.rs".into(), glue.to_string());
+                .insert("sys/kernel/dev/rd.rs".into(), src.to_string());
             i.sources
                 .insert("sys/kernel/dev/rd.rs".into(), vec!["sys/dev/rd.rs".into()]);
             analyse(&i)
         };
-        let r = with(glue);
+        let r = with(RD_SRC);
         assert!(but_rule_2(&r).is_empty(), "{:?}", r.findings);
         assert_eq!(
             r.by_hand.get("rd").map(String::as_str),
-            Some("sys/bsd/dev/rd.rs:2")
+            Some("sys/kernel/dev/rd.rs:3")
         );
         assert!(
-            listing(&r).contains("rd         by hand   sys/bsd/dev/rd.rs:2"),
+            listing(&r).contains("rd         by hand   sys/kernel/dev/rd.rs:3"),
             "{}",
             listing(&r)
         );
         // Without the row: no row anywhere.
-        let r = with("pub static RD: Typed<RdDriver<BsdProcGlue>> = Typed::NEW;\n");
+        let r = with(&RD_SRC.replace("RD_CF: Cfdata", "RD_CF: Other"));
         assert!(
             r.findings
                 .iter()
@@ -1612,7 +1583,7 @@ static RD_CF: Cfdata =
             r.findings
         );
         // A row by hand that names something else.
-        let r = with(&glue.replace(".native(&RD)", ".native(&OTHER)"));
+        let r = with(&RD_SRC.replace("Cfdata::new(&RD,", "Cfdata::new(&OTHER,"));
         assert!(
             r.findings
                 .iter()

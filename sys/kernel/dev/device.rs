@@ -74,14 +74,12 @@
 //!
 //! A driver is a [`DriverOps`] (the C's `struct cfattach` with its `struct cfdriver`'s name,
 //! class, mode and units); a row of the machine's table is a [`ConfigRow`] (`struct
-//! cfdata`). Every legacy driver of `bsd` reaches the tree through one implementation of
-//! both, over its `Cfdata` (`sys/kern/subr_autoconf.rs`, `bridges.toml`'s `DriverOps`).
+//! cfdata`), a [`Cfdata`] in the kernel's own ([`Ioconf`], `kernel::dev::<arch>::ioconf`).
 //!
 //! ## Deviations
-//! - The prototypes of the suspend/resume and root-device functions, and the types and
-//!   constants only they use, stay in `bsd`'s `sys/sys/device.rs` with the files that are not
-//!   ported (`subr_suspend.c`), as in LZ. `loadfirmware` and `FIRMWARE_MAX` are the kernel's
-//!   since N7.12b (`kernel::dev::firmload`).
+//! - The suspend and resume functions (`request_sleep`, `sleep_state`, ...: `subr_suspend.c`,
+//!   not ported) are not here; of what only they use, the `SLEEP_*` modes are. `loadfirmware`
+//!   is `kernel::dev::firmload`'s.
 //!
 //! ## Redesign
 //! - LZ's `Device` was the C's header, `#[repr(C)]` first in every softc, every member a
@@ -98,12 +96,10 @@
 //!   which owns the softc made for an indirect bus's probe, so a losing one is dropped, not
 //!   freed by hand.
 //! - `struct cfattach`/`struct cfdriver` -> the trait [`DriverOps`]; `struct cfdata` -> the
-//!   trait [`ConfigRow`] (the machine's table stays `bsd`'s until N7.1c), whose locators are
-//!   [`ConfigRow::loc`] (N7.2b1a).
-//! - N7.2b1a: a native node that legacy code names (the parent of a legacy driver below a
-//!   native bus) carries `bsd`'s legacy header in a set-once slot,
-//!   [`Device::legacy_shadow`], so the header lives exactly as long as the node; nothing in
-//!   the kernel reads it (scaffolding, docs/SCAFFOLDING.md).
+//!   trait [`ConfigRow`], whose locators are [`ConfigRow::loc`] (N7.2b1a), and the machine's
+//!   row [`Cfdata`] (N9.1): one driver object in place of `cf_attach` and `cf_driver`; the unit
+//!   and the state, the two members that change once the kernel runs, are atomics, so
+//!   `cfdata[]` is a plain `static`. `ioconf.c`'s tables are an [`Ioconf`].
 //! - N7.3a: [`ConfigRow::flags`] (`cf_flags`, default 0), for a native driver whose attach
 //!   reads its row's flags (viornd(4)'s request interval).
 //! - N7.6 (decision 45): the typed driver model over [`DriverOps`], which keeps its API and
@@ -123,17 +119,17 @@
 
 use core::any::Any;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI16, AtomicI32, Ordering};
 
 use hal::ds::pinlist::PinEntry;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::MutexedGuard;
-use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
 
 use crate::assert::kpanic;
 use crate::dev::autoconf::TREE;
+use crate::dev::disk::Nam2blk;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::MINALLOCSIZE;
 
@@ -184,6 +180,13 @@ pub const UNCONF: i32 = 1;
 /// `UNSUPP`: print " not supported\n".
 pub const UNSUPP: i32 = 2;
 
+/// `SLEEP_RESUME` (`sleep_mode`).
+pub const SLEEP_RESUME: i32 = 0;
+/// `SLEEP_SUSPEND`.
+pub const SLEEP_SUSPEND: i32 = 1;
+/// `SLEEP_HIBERNATE`.
+pub const SLEEP_HIBERNATE: i32 = 2;
+
 /// `FIRMWARE_MAX`: the largest file `loadfirmware` reads (`kernel::dev::firmload`).
 pub const FIRMWARE_MAX: usize = 24 * 1024 * 1024;
 
@@ -222,19 +225,13 @@ pub type DevRef = MArc<Device>;
 pub enum Aux<'a> {
     /// A bus's arguments, typed by the bus and read back by its children (`downcast_ref`).
     Typed(&'a (dyn Any + Send + Sync)),
-    /// A legacy bus's `void *`, as an address whose provenance was exposed: handed back to
-    /// the legacy driver that reads it and never read here (scaffolding, docs/SCAFFOLDING.md).
-    Legacy(usize),
 }
 
 impl<'a> Aux<'a> {
-    /// The bus's arguments when they are a `T`; `None` for another bus's and for a legacy
-    /// bus's `void *`.
+    /// The bus's arguments when they are a `T`; `None` for another bus's.
     pub fn downcast_ref<T: Any>(&self) -> Option<&'a T> {
-        match *self {
-            Aux::Typed(a) => a.downcast_ref::<T>(),
-            Aux::Legacy(_) => None,
-        }
+        let Aux::Typed(a) = *self;
+        a.downcast_ref::<T>()
     }
 }
 
@@ -272,17 +269,9 @@ pub struct Ident<'a> {
     pub parent: Option<&'a DevRef>,
 }
 
-/// `dc_func`: a deferred configuration's function, given the device and its argument.
-pub type DeferFn = fn(&DevRef, Option<&AnyArc>);
-
-/// `struct deferred_config` without its device and link, which are the node's: the function
-/// `config_defer`/`config_mountroot` queue and its argument.
-pub struct Deferred {
-    /// `dc_func`.
-    pub func: DeferFn,
-    /// What the function needs besides the device (a legacy driver's `fn(&Device)`).
-    pub arg: Option<AnyArc>,
-}
+/// `dc_func` (`struct deferred_config`): the function `config_defer`/`config_mountroot`
+/// queue, given the device; the record's device and link are the node's.
+pub type DeferFn = fn(&DevRef);
 
 /// `struct device`: a node of the device tree.
 pub struct Device {
@@ -300,10 +289,6 @@ pub struct Device {
     flags: AtomicI32,
     /// The driver's softc, typed by the driver alone.
     softc: AnyArc,
-    /// Scaffolding (docs/SCAFFOLDING.md): `bsd`'s legacy header of a native node, made by
-    /// `bsd`'s shim the first time legacy code names the node (a legacy child's parent), and
-    /// owned by the node.
-    legacy: OnceStatic<AnyArc>,
     /// \[TREE\] `dv_list`: `alldevs`.
     pub(crate) all: PinEntry<Device>,
     /// \[TREE\] the `deferred_config_queue` link (`dc_queue`).
@@ -312,9 +297,9 @@ pub struct Device {
     pub(crate) mountroot: PinEntry<Device>,
     /// \[TREE\] the deferred function while `deferred` is linked, with the node's own handle
     /// (the queue's reference: the C's `dc_dev`).
-    pub(crate) defer_slot: Guarded<Option<(Deferred, DevRef)>>,
+    pub(crate) defer_slot: Guarded<Option<(DeferFn, DevRef)>>,
     /// \[TREE\] the same for `mountroot`.
-    pub(crate) mountroot_slot: Guarded<Option<(Deferred, DevRef)>>,
+    pub(crate) mountroot_slot: Guarded<Option<(DeferFn, DevRef)>>,
 }
 
 hal::pin_adapter!(
@@ -344,7 +329,6 @@ impl Device {
             parent: id.parent.cloned(),
             flags: AtomicI32::new(flags),
             softc,
-            legacy: OnceStatic::new(),
             all: PinEntry::new(),
             deferred: PinEntry::new(),
             mountroot: PinEntry::new(),
@@ -400,22 +384,14 @@ impl Device {
         self.flags.load(Ordering::Relaxed)
     }
 
-    /// `dv_flags = flags`, told to the driver (a legacy header's mirror).
+    /// `dv_flags = flags`.
     pub(crate) fn set_flags(&self, flags: i32) {
         self.flags.store(flags, Ordering::Relaxed);
-        self.driver().flags_set(self, flags);
     }
 
     /// The driver's softc, which the driver names by its type (`(struct foo_softc *)self`).
     pub fn softc(&self) -> &AnyArc {
         &self.softc
-    }
-
-    /// Scaffolding (docs/SCAFFOLDING.md): the slot of `bsd`'s legacy header for a native
-    /// node, which `bsd`'s shim fills once and only it names (a legacy driver's node needs
-    /// none: its softc is that header). Freed with the node.
-    pub fn legacy_shadow(&self) -> &OnceStatic<AnyArc> {
-        &self.legacy
     }
 
     /// `dv_parent == parent`.
@@ -474,12 +450,12 @@ impl UnitTable {
     }
 
     /// `config_make_softc`'s "expand the array": room for `unit`, doubling from
-    /// `MINALLOCSIZE / sizeof(void *)` as the C does. The new length when it grew.
-    pub(crate) fn grow(&self, w: &mut MutexedGuard<'_, ()>, unit: i32) -> Option<usize> {
+    /// `MINALLOCSIZE / sizeof(void *)` as the C does.
+    pub(crate) fn grow(&self, w: &mut MutexedGuard<'_, ()>, unit: i32) {
         let unit = usize::try_from(unit).unwrap_or(0);
         let old = self.len_in(w);
         if unit < old {
-            return None;
+            return;
         }
         let mut new = if old == 0 {
             MINALLOCSIZE / size_of::<usize>()
@@ -490,18 +466,14 @@ impl UnitTable {
             new *= 2;
         }
         self.resize(w, new, old);
-        Some(new)
     }
 
-    /// `cd_ndevs = len` when it is smaller (`rdattach`'s array of exactly its units). The new
-    /// length when it grew.
-    pub(crate) fn grow_exact(&self, w: &mut MutexedGuard<'_, ()>, len: usize) -> Option<usize> {
+    /// `cd_ndevs = len` when it is smaller (`rdattach`'s array of exactly its units).
+    pub(crate) fn grow_exact(&self, w: &mut MutexedGuard<'_, ()>, len: usize) {
         let old = self.len_in(w);
-        if len <= old {
-            return None;
+        if len > old {
+            self.resize(w, len, old);
         }
-        self.resize(w, len, old);
-        Some(len)
     }
 
     /// A new array of `new` slots holding the `old` ones (`mallocarray`, the copy, `free`).
@@ -573,7 +545,7 @@ impl Default for UnitTable {
 }
 
 /// The one adapter from a typed [`Driver`] to the [`DriverOps`] autoconfiguration calls and a
-/// `cfdata[]` row names (`Cfdata::native(&VIORND)`, `static VIORND: Typed<ViorndDriver>`):
+/// `cfdata[]` row names (`Cfdata::new(&VIORND, ..)`, `static VIORND: Typed<ViorndDriver>`):
 /// `struct cfattach` with its `cfdriver` for the driver `D`.
 pub struct Typed<D: Driver>(PhantomData<D>);
 
@@ -623,18 +595,11 @@ pub trait DriverOps: Sync + 'static {
     fn activate(&self, _dev: &DevRef, _act: i32) -> Option<Result<(), Errno>> {
         None
     }
-    /// Scaffolding (docs/SCAFFOLDING.md): `dv_flags` changed, for a legacy header's mirror.
-    fn flags_set(&self, _dev: &Device, _flags: i32) {}
-    /// Scaffolding: `cd_devs[unit]` changed, for a legacy `cd_devs` mirror.
-    fn unit_set(&self, _unit: i32, _dev: Option<&Device>) {}
-    /// Scaffolding: `cd_ndevs` changed (0: the array went), for a legacy mirror.
-    fn units_resized(&self, _len: usize) {}
 }
 
 /// One row of `cfdata[]` (`struct cfdata`): its constants, and the two members attach and
-/// detach change. Rows are `'static` (the machine's table); `Any`, so a legacy row is named
-/// back by its type.
-pub trait ConfigRow: Any + Sync {
+/// detach change. Rows are `'static` (the machine's table).
+pub trait ConfigRow: Sync {
     /// `cf_attach` with its `cf_driver`.
     fn driver(&'static self) -> &'static dyn DriverOps;
     /// `cf_parents`: the potential parents, as indices into `cfdata[]` (a negative one ends
@@ -660,6 +625,163 @@ pub trait ConfigRow: Any + Sync {
     fn flags(&self) -> i32 {
         0
     }
+}
+
+/// One entry of a machine's `cfdata[]` (`struct cfdata`), as `config(8)` writes it. The two
+/// members attach and detach change are atomics (they change at boot and under the kernel
+/// lock, as the C's plain stores do), so the machine's table is a plain `static`; the others
+/// change only in the copy `boot -c` edits ([`crate::dev::userconf::IoconfEdit`]).
+pub struct Cfdata {
+    /// `cf_attach` with its `cf_driver`: the config driver. `None` is a free slot, the C's
+    /// NULL `cf_attach`.
+    pub(crate) driver: Option<&'static dyn DriverOps>,
+    /// `cf_unit`: unit number.
+    unit: AtomicI16,
+    /// `cf_fstate`: finding state (`FSTATE_*`).
+    fstate: AtomicI16,
+    /// `cf_loc`: locators (machine dependent).
+    pub(crate) loc: &'static [i64],
+    /// `cf_flags`: flags from config.
+    pub(crate) flags: i32,
+    /// `cf_parents`: potential parents.
+    pub(crate) parents: &'static [i16],
+    /// `cf_locnames`: where the locators' names start in [`Ioconf::locnamp`].
+    pub(crate) locnames: i32,
+    /// `cf_starunit1`: 1st usable unit number by STAR.
+    pub(crate) starunit1: i16,
+}
+
+impl Cfdata {
+    /// The row of `driver`, its columns in `struct cfdata`'s order.
+    #[allow(clippy::too_many_arguments)] // the C struct's members, in order
+    pub const fn new(
+        driver: &'static dyn DriverOps,
+        unit: i16,
+        fstate: i16,
+        loc: &'static [i64],
+        flags: i32,
+        parents: &'static [i16],
+        locnames: i32,
+        starunit1: i16,
+    ) -> Self {
+        Self {
+            driver: Some(driver),
+            unit: AtomicI16::new(unit),
+            fstate: AtomicI16::new(fstate),
+            loc,
+            flags,
+            parents,
+            locnames,
+            starunit1,
+        }
+    }
+
+    /// `{0}`: one of the free slots `config(8)` leaves at the table's end for UKC's `add`.
+    pub const fn free() -> Self {
+        Self {
+            driver: None,
+            unit: AtomicI16::new(0),
+            fstate: AtomicI16::new(0),
+            loc: &[],
+            flags: 0,
+            parents: &[],
+            locnames: 0,
+            starunit1: 0,
+        }
+    }
+}
+
+/// `cfdata[to] = cfdata[from]`, the C's structure assignment.
+impl Clone for Cfdata {
+    fn clone(&self) -> Self {
+        Self {
+            driver: self.driver,
+            unit: AtomicI16::new(self.unit()),
+            fstate: AtomicI16::new(self.fstate()),
+            loc: self.loc,
+            flags: self.flags,
+            parents: self.parents,
+            locnames: self.locnames,
+            starunit1: self.starunit1,
+        }
+    }
+}
+
+impl ConfigRow for Cfdata {
+    fn driver(&'static self) -> &'static dyn DriverOps {
+        match self.driver {
+            Some(d) => d,
+            // The rows autoconfiguration sees end at the first free slot.
+            None => kpanic(format_args!("cfdata: a free slot has no driver")),
+        }
+    }
+    fn parents(&self) -> &'static [i16] {
+        self.parents
+    }
+    fn starunit1(&self) -> i16 {
+        self.starunit1
+    }
+    fn unit(&self) -> i16 {
+        self.unit.load(Ordering::Relaxed)
+    }
+    fn set_unit(&self, unit: i16) {
+        self.unit.store(unit, Ordering::Relaxed);
+    }
+    fn fstate(&self) -> i16 {
+        self.fstate.load(Ordering::Relaxed)
+    }
+    fn set_fstate(&self, fstate: i16) {
+        self.fstate.store(fstate, Ordering::Relaxed);
+    }
+    fn loc(&self, i: usize) -> Option<i64> {
+        self.loc.get(i).copied()
+    }
+    fn flags(&self) -> i32 {
+        self.flags
+    }
+}
+
+/// One entry of `pdevinit[]` (`struct pdevinit`) with its name (`pdevnames[]`, `config(8)`'s
+/// other array in the same order): pseudo-device attach information.
+#[derive(Clone, Copy)]
+pub struct Pdevinit {
+    /// `pdevnames[i]`.
+    pub name: &'static [u8],
+    /// `pdev_attach`: attach function.
+    pub attach: fn(i32),
+    /// `pdev_count`: how many to attach; a negative count is one `boot -c` disabled.
+    pub count: i32,
+}
+
+impl Pdevinit {
+    /// `pseudo-device <name> <count>`, attached by `attach`.
+    pub const fn new(name: &'static [u8], attach: fn(i32), count: i32) -> Self {
+        Self {
+            name,
+            attach,
+            count,
+        }
+    }
+}
+
+/// `ioconf.c`: the tables `config(8)` writes for a machine, with its `nam2blk[]` (the
+/// machine's `autoconf.c`). The machine's are a `static`
+/// (`kernel::dev::arm64::ioconf::IOCONF`); what `boot -c` leaves is another.
+#[derive(Clone, Copy)]
+pub struct Ioconf {
+    /// `cfdata[]`, in attach order; the first free slot ends it, and a machine's own table has
+    /// none.
+    pub cfdata: &'static [Cfdata],
+    /// `cfroots[]`: the root rows, as indices into `cfdata` (no terminating `-1`).
+    pub roots: &'static [i16],
+    /// `pdevinit[]` with `pdevnames[]`, in attach order (no terminating entry).
+    pub pdevinit: &'static [Pdevinit],
+    /// `locnames[]`: every locator name, once.
+    pub locnames: &'static [&'static [u8]],
+    /// `locnamp[]`: runs of indices into `locnames`, each ended by `-1`.
+    pub locnamp: &'static [i16],
+    /// `nam2blk[]`: the disk drivers' names and block majors.
+    pub nam2blk: &'static [Nam2blk],
 }
 
 /// A bus children attach to (config(8)'s interface attribute: `fdt`, `virtio`, `pci`,
@@ -806,6 +928,29 @@ mod tests {
         assert_eq!(Bare.loc(0), None);
     }
 
+    /// A row of the machine's table: its columns, `cf_flags` among them, nothing past its
+    /// locators, and the driver it names; `cfdata[to] = cfdata[from]` copies every one.
+    #[test]
+    fn a_row_gives_its_columns_and_a_copy_is_the_whole_row() {
+        static ROW: Cfdata = Cfdata::new(&TEST, 1, FSTATE_STAR, &[1, -1], 0x1000, &[0, 3], 6, 2);
+        let copy: &'static Cfdata = std::boxed::Box::leak(std::boxed::Box::new(ROW.clone()));
+        for cf in [&ROW, copy] {
+            let native: &dyn DriverOps = &TEST;
+            assert!(core::ptr::addr_eq(cf.driver(), native));
+            assert_eq!(cf.driver().name(), b"tst");
+            assert_eq!((cf.unit(), cf.fstate()), (1, FSTATE_STAR));
+            assert_eq!([cf.loc(0), cf.loc(1), cf.loc(2)], [Some(1), Some(-1), None]);
+            assert_eq!((cf.flags(), cf.starunit1()), (0x1000, 2));
+            assert_eq!(cf.parents(), [0, 3]);
+            assert_eq!(cf.locnames, 6);
+        }
+        copy.set_unit(7);
+        copy.set_fstate(FSTATE_DSTAR);
+        assert_eq!((copy.unit(), copy.fstate()), (7, FSTATE_DSTAR));
+        assert_eq!((ROW.unit(), ROW.fstate()), (1, FSTATE_STAR));
+        assert!(Cfdata::free().driver.is_none());
+    }
+
     #[test]
     fn a_unit_table_starts_without_units() {
         static UT: UnitTable = UnitTable::new();
@@ -823,15 +968,16 @@ mod tests {
         let ut = UnitTable::new();
         let mut w = TREE.lock();
         // MINALLOCSIZE / sizeof(void *), then doubling past the unit.
-        assert_eq!(ut.grow(&mut w, 0), Some(2));
-        assert_eq!(ut.grow(&mut w, 1), None);
-        assert_eq!(ut.grow(&mut w, 2), Some(4));
-        assert_eq!(ut.grow(&mut w, 9), Some(16));
-        assert_eq!(ut.grow_exact(&mut w, 8), None);
-        assert_eq!(ut.len_in(&w), 16);
+        for (unit, len) in [(0, 2), (1, 2), (2, 4), (9, 16)] {
+            ut.grow(&mut w, unit);
+            assert_eq!(ut.len_in(&w), len, "unit {unit}");
+        }
+        ut.grow_exact(&mut w, 8);
+        assert_eq!(ut.len_in(&w), 16, "never smaller");
         assert!(ut.release_if_vacant(&mut w).is_some(), "no unit in use");
         assert_eq!(ut.len_in(&w), 0);
-        assert_eq!(ut.grow_exact(&mut w, 1), Some(1), "rdattach's exact array");
+        ut.grow_exact(&mut w, 1);
+        assert_eq!(ut.len_in(&w), 1, "rdattach's exact array");
     }
 
     /// A bus whose arguments are a `u32`.
@@ -924,13 +1070,8 @@ mod tests {
             0,
             "another bus's arguments"
         );
-        assert_eq!(
-            TEST.probe(None, &m, &Aux::Legacy(0x1000)),
-            0,
-            "a legacy bus's"
-        );
         assert_eq!(Aux::Typed(&7u32).downcast_ref::<u32>(), Some(&7));
-        assert_eq!(Aux::Legacy(0x1000).downcast_ref::<u32>(), None);
+        assert_eq!(Aux::Typed(&7u64).downcast_ref::<u32>(), None);
     }
 
     #[test]
@@ -995,16 +1136,28 @@ mod tests {
         let defs = crate::reftest::defines("sys/sys/device.h");
         let ours: &[(&str, i64)] = &[
             ("DVACT_DEACTIVATE", DVACT_DEACTIVATE.into()),
+            ("DVACT_QUIESCE", DVACT_QUIESCE.into()),
             ("DVACT_SUSPEND", DVACT_SUSPEND.into()),
+            ("DVACT_RESUME", DVACT_RESUME.into()),
+            ("DVACT_WAKEUP", DVACT_WAKEUP.into()),
             ("DVACT_POWERDOWN", DVACT_POWERDOWN.into()),
             ("DVF_ACTIVE", DVF_ACTIVE.into()),
+            ("FSTATE_NOTFOUND", FSTATE_NOTFOUND.into()),
+            ("FSTATE_FOUND", FSTATE_FOUND.into()),
             ("FSTATE_STAR", FSTATE_STAR.into()),
+            ("FSTATE_DNOTFOUND", FSTATE_DNOTFOUND.into()),
             ("FSTATE_DSTAR", FSTATE_DSTAR.into()),
             ("DETACH_FORCE", DETACH_FORCE.into()),
             ("DETACH_QUIET", DETACH_QUIET.into()),
             ("CD_INDIRECT", CD_INDIRECT.into()),
+            ("CD_SKIPHIBERNATE", CD_SKIPHIBERNATE.into()),
             ("CD_COCOVM", CD_COCOVM.into()),
+            ("QUIET", QUIET.into()),
+            ("UNCONF", UNCONF.into()),
             ("UNSUPP", UNSUPP.into()),
+            ("SLEEP_RESUME", SLEEP_RESUME.into()),
+            ("SLEEP_SUSPEND", SLEEP_SUSPEND.into()),
+            ("SLEEP_HIBERNATE", SLEEP_HIBERNATE.into()),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

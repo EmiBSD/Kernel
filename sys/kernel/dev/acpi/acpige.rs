@@ -138,7 +138,7 @@ impl Acpige {
     }
 }
 
-/// The driver `cfdata[]`'s `acpige* at acpi?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `acpige* at acpi?` row names.
 pub static ACPIGE: Typed<AcpigeDriver> = Typed::NEW;
 
 /// `acpige_cd`'s `cd_devs`.

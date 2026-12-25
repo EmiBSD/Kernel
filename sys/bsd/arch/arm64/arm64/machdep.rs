@@ -202,7 +202,6 @@ use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::PAGE_SIZE;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
-use crate::dev::cfdrivers::pluart_init_cons;
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
 use crate::kern::vm_bsd::uvm_page_physload;
 use crate::machine::bootinfo::{BootCpu, BootMp};
@@ -229,6 +228,7 @@ use kernel::base::log::initmsgbuf;
 use kernel::base::prf::printf;
 use kernel::base::sysctl::{SysctlReq, bounded_arr, int, rdquad, rdstring};
 use kernel::dev::arm64::cpu;
+use kernel::dev::fdt::pluart_fdt::pluart_init_cons;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{
     FdtNode, FdtReg, OF_finddevice, OF_getprop, OF_getproplen, fdt_child_node, fdt_find_node,
@@ -277,18 +277,8 @@ pub fn cpu_info_list() -> &'static CpuInfo {
     &CPU_INFO_PRIMARY
 }
 
-/// `bsd`'s `struct cpu_info`s, for the kernel's `cpu(4)` (scaffolding until N9.12,
-/// docs/SCAFFOLDING.md).
-pub struct CpuInfoTable;
-
-impl kernel::dev::arm64::cpu::CpuInfos for CpuInfoTable {
-    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        &cpu_info_alloc(unit).core
-    }
-}
-
 /// The `cpu_info` of the application processor `unit` for the kernel's `cpu_attach`
-/// ([`CpuInfoTable`]): a block of `M_DEVBUF`, `M_WAITOK`, never freed (the C's live for ever),
+/// (`cpu_info_alloc_set`, scaffolding until N9.12, docs/SCAFFOLDING.md): a block of `M_DEVBUF`, `M_WAITOK`, never freed (the C's live for ever),
 /// `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at `cpu_info_list`'s tail
 /// (`cpu.c:1645-1651`; the kernel's driver counts `ncpus`).
 fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
@@ -982,6 +972,9 @@ fn memreg_remove(m: &mut Memreg, reg: &FdtReg) {
 
 /// `cpu_startup`: machine-dependent startup code (see the module's deviations).
 pub fn cpu_startup() {
+    // The kernel's cpu(4) attaches the application processors with `bsd`'s records.
+    cpu::cpu_info_alloc_set(|unit| &cpu_info_alloc(unit).core);
+
     // proc0.p_addr = proc0paddr, curpcb = &proc0paddr->u_pcb: hal's static u-area (E4).
     hal::cpu::thread::boot_uarea(hal::ds::pin::pin_static(&PROC0));
 
@@ -1051,7 +1044,7 @@ pub fn cpu_startup() {
         != 0
     {
         #[cfg(feature = "boot_config")]
-        crate::machine::autoconf::user_config();
+        kernel::dev::arm64::autoconf::user_config();
         #[cfg(not(feature = "boot_config"))]
         printf(format_args!("kernel does not support -c; continuing..\n"));
     }
@@ -1068,7 +1061,8 @@ pub fn consinit() {
 
     // amluart, cduart, com_fdt, exuart, imxuart, mvuart and qcuart consoles: hardware QEMU
     // virt does not have (deferred drivers).
-    let _ = pluart_init_cons();
+    let node = fdt_find_cons(b"arm,pl011");
+    let _ = pluart_init_cons(node, STDOUT_NODE.load(Ordering::Relaxed));
     // The frame buffer is the console only when /chosen's stdout-path names it; QEMU's
     // names the PL011 unless efiboot's `fb0` console is chosen.
     simplefb_init_cons();

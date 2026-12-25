@@ -15,6 +15,7 @@ path = "lib.rs"
 diagnostic = []     # `option DIAGNOSTIC` -> the runtime's KASSERT(9)s are active
 pool_debug = []     # `option POOL_DEBUG` -> kern.pool_debug starts at 1 (hal::mem::poolcore)
 kmemstats = []      # `option KMEMSTATS` -> malloc(9)'s types counted and limited (hal::mem::kmem)
+miniroot = []       # `option MINIROOTSIZE` -> the ramdisk image compiled in (hal::mem::rdimage, bsd.rd), sized by $EMIBSD_MINIROOTSIZE (sectors)
 qemu = []           # the emulator's exit (hal::cpu::qemu::exit: arm64's semihosting SYS_EXIT); not an OpenBSD option
 # No `multiprocessor`: hal is MULTIPROCESSOR code only (decision 40, 2026-10-17); the locks
 # always spin for other CPUs.
