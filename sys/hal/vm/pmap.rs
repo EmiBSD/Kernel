@@ -207,7 +207,7 @@
 //!   `KernelMapper::map_device` (`sys/hal/dev/mmio.rs`), which refuses managed frames.
 
 use core::ops::Deref;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::current::pmap::{Backend, PmapMd, PvHead};
 use crate::assert::hal_panic;
@@ -505,8 +505,10 @@ impl Pmap {
     /// The pmap's half of `pmap_activate`'s switch on the running CPU: amd64 `lcr3` of
     /// [`Pmap::cr3`]; arm64 `pmap_setttb`'s body (a new ASID if its generation is old, under
     /// `pmap_asid_mtx`, then `TTBR0_EL1` to the empty table and `cpu_setttb(asid, pt0pa)`).
-    /// The process half (`pcb_pmap`, `ci_proc_pmap`, `ci_curpm`, `ci_flush_bp`) is the
-    /// caller's.
+    /// The process half (`pcb_pmap`, `ci_proc_pmap`, `ci_flush_bp`) is the caller's. arm64's
+    /// switch loads the new thread's by itself, without the token
+    /// (`hal::arch::arm64::switch`, the handle that `hal::cpu::thread::set_pmap` put in its slot); the token
+    /// is `pmap_activate`'s, for the running thread.
     ///
     /// The [`Switcher`] is the proof that the caller is the context switch (its token, handed
     /// out once by [`bootstrap`], lives with the scheduler's adapter): that the CPU's record
@@ -518,6 +520,14 @@ impl Pmap {
     /// another running CPU's record still names it, so a loaded root is never freed.
     pub fn load(&self, _switch: &Switcher) {
         Backend::load(self);
+    }
+
+    /// `curcpu()->ci_curpm == pm`: whether this is the pmap this CPU loaded last
+    /// (`pmap_activate`'s test before it loads one). For the running thread's own pmap the
+    /// answer holds wherever the thread moves: every switch to it loads that one.
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    pub fn is_current(&self) -> bool {
+        crate::arch::current::pmap::is_curpm(self)
     }
 
     /// The pmap's half of `pmap_activate(p)`: one more thread uses it (arm64 `pm_active`;
@@ -1166,14 +1176,22 @@ pub(crate) fn kernel_text() -> Option<(Vaddr, Vaddr)> {
     Backend::kernel_text()
 }
 
+/// Whether [`bootstrap`] was called: from then on the tables the boot built are the pmap's.
+static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
+
+/// [`BOOTSTRAPPED`]: what the boot may do to its own tables, and read through them, ends here.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub(crate) fn bootstrapped() -> bool {
+    BOOTSTRAPPED.load(Ordering::Acquire)
+}
+
 /// `pmap_bootstrap`: adopts the page tables the boot loader left (amd64 `%cr3`'s PML4 and its
 /// recursive slot, arm64 `TTBR1_EL1`'s tables copied into the kernel's own), with `p` and the
 /// page provider `pages`, which the kernel pmap keeps and every user pmap copies. Once, on
 /// the boot CPU, before anything maps; a second call panics. The boot glue's facts in `p` are
 /// trusted, as the bridges' boot registration is (decision 30).
 pub fn bootstrap(p: &BootstrapParams, pages: &'static dyn PhysPages) -> Bootstrapped {
-    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    if DONE.swap(true, Ordering::AcqRel) {
+    if BOOTSTRAPPED.swap(true, Ordering::AcqRel) {
         hal_panic(format_args!("pmap_bootstrap: called twice"));
     }
     if kernel().pages.set(pages).is_err() {

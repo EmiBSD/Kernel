@@ -51,7 +51,7 @@
 //! - `pmap_rollover_asid` walks `CPU_INFO_FOREACH` for each CPU's `ci_curpm`; the CPUs'
 //!   `struct cpu_info` is still `bsd`'s (N4), so the backend keeps its own record of each
 //!   CPU's loaded pmap ([`set_curpm`], written by `Backend::load` where `pmap_setttb` writes
-//!   `ci_curpm`, which the caller still does), indexed by `cpu_number()`.
+//!   `ci_curpm`; `bsd`'s copy went at N9.10), indexed by `cpu_number()`.
 //!
 //! ## Redesign
 //! - LZ caps the ASIDs at 256 (`PMAP_NASID`, an 8-word bitmap): the C's probe of
@@ -155,6 +155,11 @@ pub(super) fn generation() -> u64 {
 /// Records `pm` as the pmap this CPU runs on (`ci->ci_curpm = pm`).
 pub(super) fn set_curpm(pm: &Pmap) {
     CURPM[cpu_number()].store(ptr::from_ref(pm).cast_mut(), Ordering::Release);
+}
+
+/// `curcpu()->ci_curpm == pm`: whether this CPU's record names `pm`.
+pub(crate) fn is_curpm(pm: &Pmap) -> bool {
+    ptr::eq(CURPM[cpu_number()].load(Ordering::Relaxed), pm)
 }
 
 /// `curcpu()->ci_curpm` for `efi_leave` (N7.2b2a): runs `f` on the pmap this CPU's record
@@ -279,7 +284,7 @@ pub(super) fn pmap_allocate_asid(pm: &Pmap) {
 /// `pmap_free_asid`: drops `pm`'s TLB entries on every CPU and frees its pair if it is of the
 /// current generation.
 pub(super) fn pmap_free_asid(pm: &Pmap) {
-    kassert!(!ptr::eq(CURPM[cpu_number()].load(Ordering::Relaxed), pm));
+    kassert!(!is_curpm(pm));
     let asid = pm.md.asid();
     cpu_tlb_flush_asid_all(tlbi_asid(asid));
     cpu_tlb_flush_asid_all(tlbi_asid(asid | ASID_USER));

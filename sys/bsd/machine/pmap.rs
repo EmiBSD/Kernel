@@ -39,9 +39,9 @@
 //!   Their bodies hold no `unsafe` block. `pmap_steal_memory`'s wrapper went with its caller,
 //!   `uvm_page` (N3.3): the kernel's boot allocations are `hal::mem::bootmem`'s.
 //! - Loading a pmap's root takes `hal::vm::pmap::Switcher`, the other token: private here too,
-//!   used only by [`pmap_activate`] and the machine's switch path ([`pmap_setttb`]), each of
-//!   which records the switch (`ci_proc_pmap`, `ci_curpm`) where the shootdowns and the ASID
-//!   allocator look, through the machine's hooks of [`Pmap`].
+//!   used only by [`pmap_activate`], which makes the machine's record of the switch
+//!   (`ci_proc_pmap`) through the hooks of [`Pmap`]. The context switch loads the new thread's
+//!   pmap inside `hal` (N9.10: `hal::cpu::thread::set_pmap`).
 //! - The page allocator the pmap needs (`uvm_pagealloc`, `uvm_pagefree`, `PHYS_TO_VM_PAGE`,
 //!   `uvm_page_physsteal`, `uvm.page_init_done`) is the kernel's page system's
 //!   `hal::vm::pmap::PhysPages`, `kernel::vm::page::PHYS_PAGES` (N3.3), given to
@@ -109,7 +109,7 @@ pub trait Pmap {
     fn pmap_activate_md(p: &Proc, pm: &MachinePmap) -> bool;
 
     /// The record of a switch, right after `pm`'s root was loaded on this CPU (arm64:
-    /// `ci_curpm` and the branch-predictor flush; nothing on amd64).
+    /// the branch-predictor flush; nothing on amd64).
     fn pmap_switched_md(pm: &MachinePmap);
 
     /// `pmap_deactivate(p)` on the running CPU (amd64: `ci_proc_pmap` cleared; arm64:
@@ -255,12 +255,6 @@ pub fn pmap_activate(p: &Proc) {
     if Machine::pmap_activate_md(p, pm) {
         switch_to(pm);
     }
-}
-
-/// `pmap_setttb(p)` (arm64): the switch path's load of `p`'s address space, for every
-/// context switch (`cpu_switchto`), and `pmap_activate`'s.
-pub fn pmap_setttb(p: &Proc) {
-    switch_to(p.vmspace().vm_map.pmap());
 }
 
 /// `pmap_deactivate(p)`: the inverse, at exit.

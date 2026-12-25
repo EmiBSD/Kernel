@@ -205,7 +205,7 @@ pub fn uiomove_out(cp: &[u8], uio: &mut Uio<'_>) -> Result<(), Errno> {
 const TOKEN_TAKE_SPINS: u32 = 1 << 20;
 
 /// Takes one of `hal`'s take-once tokens (`take`, its `take()`) into `slot`, once: the
-/// shape of [`kcopy_take`] and ddb's `db_call_take`, which `hal_bridges_register` calls
+/// shape of [`kcopy_take`] and ddb's `db_call_take`, which `hal_bridges_first` calls
 /// first, before any code of the kernel or ABI crates runs, so none of them can hold the
 /// token. Another call keeps what is held. `panic(9)` naming `what` when the token is gone
 /// and was not stored here: someone else took it.

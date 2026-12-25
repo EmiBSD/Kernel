@@ -44,11 +44,14 @@
 //!   boot(8) passes the label's DUID
 //!   (`BOOTARG_BOOTDUID`, arm64's `openbsd,bootduid`), by which the kernel finds its root.
 //! - `cargo xtask efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR]
-//!   [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] (--shared | --out FILE)`:
+//!   [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK]
+//!   (--shared | --out FILE)`:
 //!   one such image. `--selftest WORD` writes `selftest=WORD` into the self-test preset of
 //!   the image's copy of the kernel (`sys/bsd/kern/selftest.rs`, feature `qemu`), as
 //!   rdsetroot(8) writes a ramdisk into `bsd.rd`: boot(8) passes the kernel only its flags,
-//!   so the word Limine's command line carried has no other channel. `--shared` writes one of the two images every recipe may boot
+//!   so the word Limine's command line carried has no other channel. `--boot-die MARK` writes
+//!   the mark of a zone of the boot into `BOOT_DIE` (`sys/hal/boot.rs`) the same way: the CPU
+//!   that reaches it dies there. `--shared` writes one of the two images every recipe may boot
 //!   ([`Shared`], `target/efiboot/<arch>/emibsd-{tree,init}.img`, made by `just
 //!   efiboot-images-arm64`); a VM attaches it with `snapshot=on`, so it is never written and
 //!   is as fresh at each QEMU start as a ramdisk. `--out FILE` is a per-run image in the run
@@ -86,6 +89,12 @@ pub(crate) const DUID: [u8; 8] = *b"EFIBOOT0";
 const PRESET_MAGIC: [u8; 16] = *b"EMIBSD-SELFTEST\0";
 /// The preset's slot after the magic, which [`write_preset`] fills.
 const PRESET_SLOT: usize = 48;
+/// The magic of the kernel's `BOOT_DIE` (`sys/hal/boot.rs`, feature `qemu`): the same 16
+/// bytes, which a host test checks against that file. Its slot is one byte.
+const DIE_MAGIC: [u8; 16] = *b"EMIBSD-BOOTDIE\0\0";
+/// The zones an image can be made to die in (`--boot-die`), by their marks: `start.S`'s, then
+/// those of `sys/hal/boot.rs`'s `Zone`.
+pub(crate) const DIE_MARKS: &str = "12345abc678de";
 
 /// `boot.conf` on the disk: efiboot runs it before its prompt. It sets no `boot` command,
 /// so the prompt comes, and turns the prompt's timeout off so that the smoke types at it.
@@ -214,6 +223,8 @@ pub(crate) struct ImageSpec {
     /// `--selftest WORD`: `selftest=WORD` written into the kernel's preset ([`write_preset`])
     /// in the image's copy of the kernel.
     pub selftest: Option<String>,
+    /// `--boot-die MARK`: the zone of the boot this image dies in ([`write_die`]).
+    pub boot_die: Option<char>,
 }
 
 /// The two images every recipe may boot ([`shared_path`]).
@@ -395,27 +406,63 @@ fn write_preset(kernel: &mut [u8], word: &str) -> std::result::Result<(), String
             "--selftest {word}: longer than the preset's {PRESET_SLOT} bytes"
         ));
     }
+    fill_slot(
+        kernel,
+        PRESET_MAGIC,
+        PRESET_SLOT,
+        text.as_bytes(),
+        "the self-test preset",
+    )
+}
+
+/// Writes `mark`, one of [`DIE_MARKS`], into the kernel's `BOOT_DIE`: the CPU that reaches
+/// that zone of the boot dies in it.
+fn write_die(kernel: &mut [u8], mark: char) -> std::result::Result<(), String> {
+    let Ok(byte) = u8::try_from(mark) else {
+        return Err(format!("--boot-die {mark}: one of {DIE_MARKS}"));
+    };
+    fill_slot(kernel, DIE_MAGIC, 1, &[byte], "BOOT_DIE")
+}
+
+/// `--boot-die`'s value: one of [`DIE_MARKS`].
+fn parse_die(s: &str) -> std::result::Result<char, String> {
+    let mut c = s.chars();
+    match (c.next(), c.next()) {
+        (Some(m), None) if DIE_MARKS.contains(m) => Ok(m),
+        _ => Err(format!("--boot-die {s}: one of {DIE_MARKS}")),
+    }
+}
+
+/// `text` into the empty (zero) slot of `len` bytes after the one `magic` of `kernel`; `what`
+/// names it in an error. `text` fits.
+fn fill_slot(
+    kernel: &mut [u8],
+    magic: [u8; 16],
+    len: usize,
+    text: &[u8],
+    what: &str,
+) -> std::result::Result<(), String> {
     let at: Vec<usize> = kernel
-        .windows(PRESET_MAGIC.len())
+        .windows(magic.len())
         .enumerate()
-        .filter(|(_, w)| *w == PRESET_MAGIC)
+        .filter(|(_, w)| *w == magic)
         .map(|(i, _)| i)
         .collect();
     let [i] = at[..] else {
         return Err(format!(
-            "{} copies of the self-test preset's magic, not one (a kernel built without \
-             feature qemu has none)",
+            "{} copies of the magic of {what}, not one (a kernel built without feature qemu \
+             has none)",
             at.len()
         ));
     };
-    let start = i + PRESET_MAGIC.len();
+    let start = i + magic.len();
     let slot = kernel
-        .get_mut(start..start + PRESET_SLOT)
-        .ok_or("the self-test preset's slot runs past the file's end")?;
+        .get_mut(start..start + len)
+        .ok_or_else(|| format!("the slot of {what} runs past the file's end"))?;
     if slot.iter().any(|&b| b != 0) {
-        return Err("the self-test preset's slot is not empty".into());
+        return Err(format!("the slot of {what} is not empty"));
     }
-    slot[..text.len()].copy_from_slice(text.as_bytes());
+    slot[..text.len()].copy_from_slice(text);
     Ok(())
 }
 
@@ -472,9 +519,14 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     fs::create_dir_all(staging.join("etc")).map_err(|e| format!("{}: {e}", staging.display()))?;
     let bsd = staging.join("bsd");
     stage_kernel(&spec.kernel, &bsd)?;
-    if let Some(word) = &spec.selftest {
+    if spec.selftest.is_some() || spec.boot_die.is_some() {
         let mut k = fs::read(&bsd).map_err(|e| format!("{}: {e}", bsd.display()))?;
-        write_preset(&mut k, word).map_err(|e| format!("{}: {e}", spec.kernel.display()))?;
+        if let Some(word) = &spec.selftest {
+            write_preset(&mut k, word).map_err(|e| format!("{}: {e}", spec.kernel.display()))?;
+        }
+        if let Some(mark) = spec.boot_die {
+            write_die(&mut k, mark).map_err(|e| format!("{}: {e}", spec.kernel.display()))?;
+        }
         fs::write(&bsd, k)?;
     }
     fs::write(staging.join("etc/boot.conf"), BOOT_CONF)?;
@@ -621,7 +673,7 @@ pub(crate) fn image(root: &Path, spec: &ImageSpec, out: &Path) -> Result<()> {
     };
     println!(
         "efiboot-image: {} ({} sectors, DUID {}; a = ffs of {} sectors with /bsd ({kernel_kib} \
-         KiB, debug sections stripped{}){what}, /etc/boot.conf, /etc/random.seed; ESP with \
+         KiB, debug sections stripped{}{}){what}, /etc/boot.conf, /etc/random.seed; ESP with \
          EFI/BOOT/{} ({} KiB); made in {:.1}s)",
         out.display(),
         disk.len() as u64 / SECTOR,
@@ -630,6 +682,9 @@ pub(crate) fn image(root: &Path, spec: &ImageSpec, out: &Path) -> Result<()> {
         spec.selftest
             .as_ref()
             .map(|w| format!(", preset selftest={w}"))
+            .unwrap_or_default(),
+        spec.boot_die
+            .map(|m| format!(", dies at mark {m}"))
             .unwrap_or_default(),
         efi_name(spec.arch),
         efi_bytes.len() / 1024,
@@ -640,7 +695,7 @@ pub(crate) fn image(root: &Path, spec: &ImageSpec, out: &Path) -> Result<()> {
 
 /// The image `args` describe, as `efiboot-image` and a per-run boot (`--kernel K --root ...`)
 /// spell it: `--kernel`, `--root` (with `--owners`), `--duid` (the default [`DUID`]),
-/// `--selftest`; the default efiboot of `arch`; the kernel always stripped of its debug
+/// `--selftest`, `--boot-die`; the default efiboot of `arch`; the kernel always stripped of its debug
 /// sections (ddb prints addresses alone, with or without them).
 fn spec_from_args(root: &Path, arch: Arch, args: &[&str]) -> Result<ImageSpec> {
     let duid = optional_flag(args, "--duid")
@@ -659,6 +714,9 @@ fn spec_from_args(root: &Path, arch: Arch, args: &[&str]) -> Result<ImageSpec> {
         )?,
         duid,
         selftest: optional_flag(args, "--selftest").map(str::to_string),
+        boot_die: optional_flag(args, "--boot-die")
+            .map(parse_die)
+            .transpose()?,
     })
 }
 
@@ -677,10 +735,13 @@ pub(crate) fn image_command(root: &Path, args: &[&str]) -> Result<()> {
             // The shared images are the standard ones: the default tree or stand-in, the
             // default DUID (what `--image` and `--expect-root` assume), no preset.
             let which = Shared::parse(flag(args, "--root")?)?;
-            if optional_flag(args, "--duid").is_some() || spec.selftest.is_some() {
+            if optional_flag(args, "--duid").is_some()
+                || spec.selftest.is_some()
+                || spec.boot_die.is_some()
+            {
                 return Err(
                     "--shared images carry the default DUID and no preset: no --duid, no \
-                     --selftest"
+                     --selftest, no --boot-die"
                         .into(),
                 );
             }
@@ -711,6 +772,7 @@ pub(crate) fn tree_image(root: &Path, arch: Arch, kernel: &Path, out: &Path) -> 
             root: default_tree(root, arch),
             duid: DUID,
             selftest: None,
+            boot_die: None,
         },
         out,
     )?;
@@ -828,7 +890,7 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     let (image_path, duid) = match (shared, root_spec) {
         (Some(_), Some(_)) => return Err("--image and --root: one or the other".into()),
         (Some(name), None) => {
-            let fixed: Vec<&str> = ["--kernel", "--duid", "--selftest", "--owners"]
+            let fixed: Vec<&str> = ["--kernel", "--duid", "--selftest", "--boot-die", "--owners"]
                 .into_iter()
                 .filter(|o| optional_flag(args, o).is_some())
                 .collect();
@@ -1126,6 +1188,43 @@ mod tests {
         assert!(text.contains("const PRESET_MAGIC: [u8; 16] = *b\"EMIBSD-SELFTEST\\0\";"));
         assert!(text.contains(&format!("const PRESET_SLOT: usize = {PRESET_SLOT};")));
         assert_eq!(PRESET_MAGIC, *b"EMIBSD-SELFTEST\0");
+    }
+
+    #[test]
+    fn the_zone_to_die_in_is_one_mark() {
+        let mut k = vec![0u8; 64];
+        k[8..24].copy_from_slice(&DIE_MAGIC);
+        write_die(&mut k, 'd').unwrap();
+        assert_eq!(k[24], b'd');
+        assert!(k[25..].iter().all(|&b| b == 0));
+        assert!(write_die(&mut k, '1').unwrap_err().contains("not empty"));
+        assert!(
+            write_die(&mut [0u8; 64], '1')
+                .unwrap_err()
+                .contains("0 copies")
+        );
+        for m in DIE_MARKS.chars() {
+            assert_eq!(parse_die(&m.to_string()), Ok(m));
+        }
+        for bad in ["", "9", "f", "12", "\u{e9}"] {
+            assert!(parse_die(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_zones_are_the_kernels() {
+        let hal = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sys/hal");
+        let boot = fs::read_to_string(hal.join("boot.rs")).unwrap();
+        assert!(boot.contains("const DIE_MAGIC: [u8; 16] = *b\"EMIBSD-BOOTDIE\\0\\0\";"));
+        assert_eq!(DIE_MAGIC, *b"EMIBSD-BOOTDIE\0\0");
+        for m in DIE_MARKS[8..].chars() {
+            assert!(boot.contains(&format!(" = b'{m}',")), "{m}");
+        }
+        assert_eq!(
+            boot.matches(" = b'").count(),
+            DIE_MARKS[8..].len(),
+            "a zone of boot.rs that --boot-die does not name"
+        );
     }
 
     #[test]

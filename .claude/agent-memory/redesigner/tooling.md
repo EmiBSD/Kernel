@@ -901,6 +901,14 @@ metadata:
 - The session's scratchpad may be shared with the coordinator and other agents: make a directory of your own in it first and write only there. (N9.2)
 - `cargo test -p bsd -p kernel` unifies their features: a kernel test that asserts a feature is off fails there and not in `just test`, which runs each crate alone. (N9.2)
 - arm64's target is `aarch64-emibsd-none-softfloat` (the justfile's `arm64`), for a bare `just cargo check -p bsd --target ...`. (N9.2)
+- The commit hook runs before the whole Bash command: a fix of the tree in the same call as `git commit` comes too late; make it in an earlier call.
+- An `inherited` file cannot change even in a comment without a new `status`: leave its stale words and fix them when the file moves.
+- `git -C <the main checkout>` is refused to a worktree agent, reading included: use the worktree's own `git log <branch>`, whose refs are shared.
+- A smoke recipe with no `--expect` fails at once: `cargo xtask smoke` wants at least one line to look for.
+- `hal-check` D2: `sys/kernel/dev/` names of `hal` only dev, sync, mem, ds, cpu, user, sysbytes, prf, assert, random, bridges and cons; a boot helper of `hal` for a driver goes through one of them.
+- A smoke that expects only an exit status and a line of the loader proves nothing about where the kernel died: `--expect-marks` compares the boot's zone marks on QEMU's stderr exactly (N9.10).
+- A probe that must show a difference needs its "before" kernel to lack every part of the fix, and an output of its own: a silent hang on both sides says nothing.
+- `git merge-tree --write-tree <branch> main` shows the conflicts of a merge without touching the tree.
 - `just cargo check -p bsd` is the host only: whatever sits under `cfg(target_os = "none")` or in `arch/arm64` is unchecked until `--target aarch64-emibsd-none-softfloat` (about a minute, no lock needed); add `--features qemu` or `selftest.rs` is not compiled either. (N9.5)
 - `lineage.toml`: an `adapted` module cannot carry `[[module.fn]]` rows: put the row of what left it under a redesigned module whose `lz` list names the same LZ file. (N9.5)
 - Do not wrap a cargo run in `timeout` to fit the tool's limit: it kills rustc and reads as a failure; run it in the background. (N9.5)
@@ -914,3 +922,4 @@ metadata:
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
 - needless_pass_by_value on a by-value "token" struct whose fields are all Copy: a `let` that takes it apart does not count as consuming it; take it apart in the parameter, `fn p_free(&self, Retired { page, hdr }: Retired)` (N9.2).
+- A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.

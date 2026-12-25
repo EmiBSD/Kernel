@@ -196,8 +196,8 @@
 //!   is why its trampoline needs no `tlbi`): a global TLB entry matches every ASID, so one the
 //!   kernel cached would survive the switch to `pmap_tramp` and stay within reach of a
 //!   speculative load from EL0. The C has no direct map and builds every kernel leaf itself;
-//!   here the boot loader's direct map and kernel-half leaves are global (`locore0.S`'s and
-//!   `bootarg_direct_map`'s blocks), so the bootstrap sets `ATTR_nG` on every
+//!   here the boot loader's direct map and kernel-half leaves are global (`start.S`'s and
+//!   `direct_extend`'s blocks), so the bootstrap sets `ATTR_nG` on every
 //!   block and page its root reaches ([`pmap_kernel_nonglobal`], before the switch's
 //!   `tlbi vmalle1is`), the leaves the pmap makes carry it already (`pmap_pte_update`,
 //!   `kernel_leaf`), and `postinit` walks the kernel's tables again and panics on a global
@@ -224,9 +224,9 @@
 //!   after dropping `pv_mtx` (`pmap_page_protect`) rebuilds a counted handle
 //!   ([`pmap_reference_pted`], `PoolArc::from_value`), dropped once both locks are released.
 //! - `pmap_setttb`'s body is `Backend::load` (the ASID generation check, the empty table,
-//!   `cpu_setttb`); its unmangled symbol, `ci_curpm`, `ci_flush_bp` stay in `bsd`'s
-//!   `cpuswitch.rs` (the caller). `pmap_activate`'s and `pmap_deactivate`'s process halves are
-//!   the caller's too; `efi_enter`'s and `efi_leave`'s register switches are `efi_enter` and
+//!   `cpu_setttb`, `ci_curpm`), which the context switch calls with the pmap of the thread's
+//!   slot (`switch.rs`, N9.10); `ci_flush_bp` is the kernel's to call after it.
+//!   `pmap_activate`'s and `pmap_deactivate`'s process halves are the caller's; `efi_enter`'s and `efi_leave`'s register switches are `efi_enter` and
 //!   `efi_leave_current`, for `hal::cpu::efi`'s transaction (N7.2b2a).
 //! - `pmap_destroy` + `pmap_release` are the last handle's drop: the ASIDs freed (their TLB
 //!   entries dropped on every CPU) before the tables go back to the provider, where the C
@@ -253,9 +253,8 @@
 //!   size and attributes (break-before-make); `TTBR0_EL1` and its `TCR_EL1` fields go back
 //!   as they were after it. The identity table stays (since N7.2c c1 no application
 //!   processor switches through it: each comes up on the kernel's tables with `start_mmu` on
-//!   `locore0.S`'s identity map, `arch/arm64/start.rs`'s `AP_TTBR0`), as do the boot loader's
-//!   tables, which
-//!   nothing walks any more: under boot(8) `locore.S`'s `pagetable` pages in the kernel's
+//!   `start.S`'s identity map, `pagetable_l0_ttbr0`), as do `start.S`'s own tables, which
+//!   nothing walks any more: `start.S`'s `pagetable` pages in the kernel's
 //!   `.data` (the direct map's level-1 table among them, still in use; with Limine, removed
 //!   by decision 57, they had been bootloader-reclaimable pages). N3.1 8b: the
 //!   switch builds its `TTBR1_EL1` value itself (the kernel root, ASID 0, `CnP` clear) and
@@ -659,8 +658,8 @@ fn walk_kernel_leaves(table: Paddr, level: usize, leaf: &mut impl FnMut(&'static
 
 /// `pmap_bootstrap`'s half of the C's rule that every mapping is non-global (`pmap_pte_update`'s
 /// `ATTR_nG`, see the redesign): `ATTR_nG` set on every block and page the kernel's root
-/// reaches, the boot loader's direct map and kernel-half leaves included (`locore0.S`'s and
-/// `bootarg_direct_map`'s blocks), before `switch_mmu_kernel_table`, whose
+/// reaches, the boot loader's direct map and kernel-half leaves included (`start.S`'s and
+/// `direct_extend`'s blocks), before `switch_mmu_kernel_table`, whose
 /// `tlbi vmalle1is` drops the global entries cached so far. Only the TLB tagging changes
 /// (nG is one of the bits a live entry may change without break-before-make), so the
 /// mappings the kernel runs on stay as they were. That holds only with the contiguous hint
