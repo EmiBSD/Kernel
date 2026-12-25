@@ -94,11 +94,18 @@
 //!   `trampoline.S`) is one constant here, which `trampoline.S` takes as a `const` operand of
 //!   `global_asm!`, and the `TTBR1_EL1` arithmetic of the trampoline's two switches is
 //!   mirrored by [`tramp_ttbr1`] and [`kernel_ttbr1`], which the host tests pin.
+//! - N9.10: the arithmetic of the direct map as the boot builds it (`arch/arm64/boot.rs`; LZ's
+//!   `bootarg_direct_map` wrote its table through a raw pointer): the gigabytes of a range
+//!   ([`direct_slots`]), their entries ([`direct_leaf`], [`direct_extend`]), and which bytes of
+//!   the loader's may be read through it ([`loader_bytes_ok`]).
+
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::include::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use super::super::include::pte::{
-    ATTR_AF, ATTR_PXN, ATTR_UXN, ATTR_nG, L3_P, PTE_ATTR_WB, PTE_RPGN, SH_INNER, attr_ap, attr_idx,
-    attr_sh,
+    ATTR_AF, ATTR_PXN, ATTR_UXN, ATTR_nG, L1_BLOCK, L3_P, PTE_ATTR_WB, PTE_RPGN, SH_INNER, attr_ap,
+    attr_idx, attr_sh,
 };
 use super::super::include::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use crate::vm::pmap::{KernelImage, PG_PMAP2, PMAP_MD0, PMAP_MD1, PMAP_MD2, PMAP_MD3, VmProt};
@@ -465,6 +472,63 @@ pub const fn kernel_map_slot(l1: usize) -> bool {
     vp_idx(1, VM_MIN_KERNEL_ADDRESS) <= l1 && l1 <= vp_idx(1, VM_MAX_KERNEL_ADDRESS)
 }
 
+/// The level-1 slots of the boot's direct map that hold physical `[start, end)`, a gigabyte
+/// each; none for an empty range. `None` when part of it is past the 512 GB of the one table.
+pub fn direct_slots(start: u64, end: u64) -> Option<Range<usize>> {
+    if end <= start {
+        return Some(0..0);
+    }
+    let last = (end - 1) >> VP_IDX1_POS;
+    (last < VP_IDX1_CNT as u64).then(|| (start >> VP_IDX1_POS) as usize..last as usize + 1)
+}
+
+/// The entry of `slot`: its gigabyte as write-back memory, data only and global (`start.S`'s
+/// `build_l1_block_pagetable`).
+pub const fn direct_leaf(slot: usize) -> u64 {
+    ((slot as u64) << VP_IDX1_POS)
+        | L1_BLOCK
+        | ATTR_AF
+        | attr_sh(SH_INNER)
+        | ATTR_UXN
+        | ATTR_PXN
+        | attr_idx(PTE_ATTR_WB)
+}
+
+/// Whether a level-1 entry maps something.
+fn valid(e: &AtomicU64) -> bool {
+    e.load(Ordering::Relaxed) & 1 != 0
+}
+
+/// Maps in `table` the gigabytes of physical `[start, end)` it does not map: how many it
+/// added, or `None` (and nothing added) when part of the range is past the table. An entry that
+/// is there stays as it is.
+pub fn direct_extend(table: &[AtomicU64; VP_IDX1_CNT], start: u64, end: u64) -> Option<usize> {
+    let mut added = 0;
+    for slot in direct_slots(start, end)? {
+        if !valid(&table[slot]) {
+            table[slot].store(direct_leaf(slot), Ordering::Release);
+            added += 1;
+        }
+    }
+    Some(added)
+}
+
+/// Whether the `len` bytes at physical `start` may be read through `table`: all of them in
+/// gigabytes it maps, and none in the `refused` ranges.
+pub fn loader_bytes_ok(
+    table: &[AtomicU64; VP_IDX1_CNT],
+    start: u64,
+    len: usize,
+    refused: &[Range<u64>],
+) -> bool {
+    let Some(end) = start.checked_add(len as u64) else {
+        return false;
+    };
+    let clear = |r: &Range<u64>| end <= r.start || r.end <= start;
+    direct_slots(start, end).is_some_and(|mut slots| slots.all(|i| valid(&table[i])))
+        && refused.iter().all(clear)
+}
+
 const _: () = {
     assert!(PMAP_CACHE_BITS & (PTED_VA_MANAGED_M | PTED_VA_WIRED_M) == 0);
     assert!(
@@ -484,6 +548,71 @@ const _: () = {
 mod tests {
     use super::*;
     use sysdefs::vm::mman::PROT_NONE;
+
+    const GB: u64 = 1 << VP_IDX1_POS;
+
+    fn no_table() -> [AtomicU64; VP_IDX1_CNT] {
+        [const { AtomicU64::new(0) }; VP_IDX1_CNT]
+    }
+
+    #[test]
+    fn a_range_takes_the_gigabytes_it_touches() {
+        for (start, end, want) in [
+            (0, 0, Some(0..0)),
+            (5 * GB, 5 * GB, Some(0..0)),
+            (7, 3, Some(0..0)),
+            (0, 1, Some(0..1)),
+            (GB - 1, GB, Some(0..1)),
+            (GB - 1, GB + 1, Some(0..2)),
+            (GB, 3 * GB, Some(1..3)),
+            (511 * GB, 512 * GB, Some(511..512)),
+            (511 * GB, 512 * GB + 1, None),
+            (u64::MAX - 8, u64::MAX, None),
+        ] {
+            assert_eq!(direct_slots(start, end), want, "{start:#x}..{end:#x}");
+        }
+    }
+
+    #[test]
+    fn the_direct_map_gains_what_it_lacks_and_keeps_the_rest() {
+        let t = no_table();
+        t[2].store(0xdead_0001, Ordering::Relaxed);
+        assert_eq!(direct_extend(&t, GB + 5, 4 * GB), Some(2));
+        let got: std::vec::Vec<u64> = t[..5].iter().map(|e| e.load(Ordering::Relaxed)).collect();
+        assert_eq!(got, [0, direct_leaf(1), 0xdead_0001, direct_leaf(3), 0]);
+        assert_eq!(direct_extend(&t, GB + 5, 4 * GB), Some(0), "nothing left");
+        assert_eq!(direct_extend(&t, 600 * GB, 601 * GB), None);
+        assert_eq!(direct_extend(&t, 510 * GB, 513 * GB), None);
+        assert!(!valid(&t[510]) && !valid(&t[511]), "all or nothing");
+    }
+
+    #[test]
+    fn a_direct_entry_is_data_only_write_back_memory() {
+        let e = direct_leaf(3);
+        assert_eq!(e & 0x0000_ffff_c000_0000, 3 * GB);
+        assert_eq!(e & 3, L1_BLOCK, "a block, not a table");
+        assert_eq!(e & (ATTR_UXN | ATTR_PXN), ATTR_UXN | ATTR_PXN);
+        assert_eq!(e & ATTR_nG, 0);
+    }
+
+    #[test]
+    fn loader_bytes_are_mapped_and_outside_what_is_refused() {
+        let t = no_table();
+        let _ = direct_extend(&t, GB, 3 * GB);
+        let refused = [GB + 0x1000..GB + 0x2000, 2 * GB..2 * GB + 0x100];
+        let ok = |pa, len| loader_bytes_ok(&t, pa, len, &refused);
+        assert!(ok(GB, 0x1000), "up to a refused range");
+        assert!(ok(GB + 0x2000, 48), "right after it");
+        assert!(ok(3 * GB - 1, 1), "the last byte mapped");
+        assert!(!ok(3 * GB - 1, 2), "a byte past it");
+        assert!(!ok(0, 8), "a gigabyte not mapped");
+        assert!(!ok(GB + 0xfff, 2), "into a refused range");
+        assert!(!ok(GB + 0x1800, 1), "inside it");
+        assert!(!ok(GB, 0x4000), "around it");
+        assert!(!ok(2 * GB - 8, 16), "into the other one");
+        assert!(!ok(u64::MAX - 3, 8), "a range that wraps");
+        assert!(!ok(512 * GB, 1), "past the table");
+    }
 
     #[test]
     fn the_indices_split_a_va_by_level() {

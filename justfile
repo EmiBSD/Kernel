@@ -94,6 +94,10 @@ smp := if ncpu == "2" { "--smp 2" } else if ncpu == "4" { "--smp 4" } else { \
     error("EMIBSD_NCPU (ncpu) must be 2 or 4, not '" + ncpu + "'") }
 smp4 := "--smp 4"
 aps := if ncpu == "4" { "3" } else { "1" }
+# The boot's marks (`--expect-marks`) when no application processor reports (`smoke-bootdie-ap1`)
+# and when the first one let go stops (`-ap2`).
+ap1_marks := if ncpu == "4" { "12345678abcdabcdabcd" } else { "12345678abcd" }
+ap2_marks := if ncpu == "4" { "12345678abcdabcdabcde" } else { "12345678abcde" }
 
 # M16f: the interrupt controller of arm64's `virt`. `gic` 2 (the default, QEMU's) is the GICv2
 # with its GICv2m MSI frame, ampintc(4) and ampintcmsi; `EMIBSD_GIC=3` (or `just gic=3
@@ -200,7 +204,8 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
-    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename"
+    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename " + \
+    "smoke-bootdie-z1 smoke-bootdie-z2 smoke-bootdie-z3 smoke-bootdie-z4 smoke-bootdie-ap0 smoke-bootdie-ap1 smoke-bootdie-ap2"
 
 smoke: smoke-build
     cargo xtask smoke-all -j {{jobs}} --just {{quote(just_executable())}} {{smokes}}
@@ -373,6 +378,61 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --expect "selftest: taskq ok"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --selftest vio \
         --expect "selftest: vio up ok" --expect "selftest: vio rx ok"
+
+# N9.10: a boot that dies before the console works must say where. `--boot-die MARK` writes a
+# zone's mark into the image's copy of the kernel (`sys/hal/boot.rs`), and the CPU that
+# reaches the zone dies in it. The zones a boot reached are on QEMU's error output, and
+# `--expect-marks` compares them exactly: a boot that dies in another zone fails here.
+# z1 (marks 1, 2, 3) and z2 (4, 5): an undefined instruction in `_start` before and after
+# `start_mmu`, which the early vectors end with status 37; at mark 1 they are not loaded yet and
+# the firmware's say it on the serial line. z3 (6, 7): a panic in the first Rust
+# code and one in `kernel_start` before `consinit`, status 35, the text on QEMU's error output
+# after the marks. z4 (8): a panic right after `consinit` reads as any other. ap0 (b, c): a
+# secondary CPU's undefined instruction before and after its MMU is on, status 37. ap1 (d): one
+# that never reports is given up and the boot goes on; ap2 (e): one that stops after `CPUF_GO`
+# is named after ten seconds and still waited for (docs/OPENBSD_BUGS.md 1130: the C says
+# nothing).
+# Mark a has no recipe: a secondary CPU has no vectors at all there, so it runs astray in the
+# firmware's flash while the boot goes on without it as in ap1, and slows it to about a minute.
+smoke-bootdie-z1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 1 --until-seen --expect-marks 1 \
+        --expect "booting sd0a:/bsd:" --expect "Synchronous Exception at 0x"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 2 --status 37 --expect-marks 12 \
+        --expect "booting sd0a:/bsd:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 3 --status 37 --expect-marks 123 \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-z2: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 4 --status 37 --expect-marks 1234 \
+        --expect "booting sd0a:/bsd:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 5 --status 37 --expect-marks 12345 \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-z3: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 6 --status 35 --expect-marks 123456 \
+        --expect "booting sd0a:/bsd:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 7 --status 35 --expect-marks 1234567 \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-z4: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 8 --status 35 --expect-marks 12345678 \
+        --expect "panic: boot-die 8: the console" --expect "Starting stack trace..." \
+        --expect "End of stack trace."
+
+smoke-bootdie-ap0: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die b --status 37 --expect-marks 12345678ab \
+        --expect "booting sd0a:/bsd:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die c --status 37 --expect-marks 12345678abc \
+        --expect "booting sd0a:/bsd:"
+
+smoke-bootdie-ap1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die d --expect-marks {{ap1_marks}} \
+        --expect " failed to identify" --expect "init: processes ok" \
+        --expect "init exited with status 0 (signal 0)"
+
+smoke-bootdie-ap2: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die e --until-seen --expect-marks {{ap2_marks}} \
+        --expect "cpu1: not running"
 
 # M8: OpenBSD's init(8) and ksh(1) from the ffs ramdisk, driven over the serial console. Needs
 # `just userland` (the ramdisk image); stops once every expected line was seen.

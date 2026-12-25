@@ -321,6 +321,7 @@ impl<T> Mutexed<T> {
 
     /// The mutex's identity (the address of its owner word, as a mutex's), for the
     /// [`crate::sync::rwlock::Guarded`] cells keyed to it: its guard is their witness.
+    #[inline]
     pub fn id(&self) -> LockId {
         LockId::of_mutex(&self.owner)
     }

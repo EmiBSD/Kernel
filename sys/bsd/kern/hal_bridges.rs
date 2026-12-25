@@ -32,11 +32,19 @@
 //! storage is its own: the `struct pool`s of the first pools `hal` makes (`pmap_init`'s, before
 //! `kmeminit`, as the C's static pools) are a static array, handed out once each.
 //!
-//! [`hal_bridges_register`] is called by `stand::start_kernel` (sys/stand/mod.rs), on the boot
-//! CPU, after the machine's earliest setup and the console and just before `main()`: before
-//! interrupts, before any other CPU runs, and before any user of a `hal` piece (the kernel
-//! crate's subsystems are initialised from `main()`, after `uvm_init`, `kmeminit` and the
-//! pools). That is the boot contract `hal`'s soundness rests on (`sys/hal/bridges.rs`,
+//! They are registered in two groups around the machine's early init, both on the boot CPU,
+//! before interrupts and before any other CPU runs:
+//!
+//! - [`hal_bridges_first`], the first thing the image does (`stand`'s `kernel_start`): what the
+//!   early init itself may need and what reads nothing. The seven take-once tokens, so no other
+//!   code can hold one; the console table, `printf(9)` and the debugger, so a line, a panic or
+//!   `boot -d` before `main()` goes where it goes later.
+//! - [`hal_bridges_register`], by `stand::start_kernel` after the early init and the banner and
+//!   just before `main()`: the rest, whose users are initialised from `main()` (after `uvm_init`,
+//!   `kmeminit` and the pools). The trap handlers wait on purpose: an early fault must end in the
+//!   debugger, not in `uvm_fault` with no kernel map.
+//!
+//! That is the boot contract `hal`'s soundness rests on (`sys/hal/bridges.rs`,
 //! `sys/hal/mem/trust.rs`): the memory bridges are the kernel's own allocators, registered once.
 //! The interrupt controller (`hal::cpu::intr::IntrHardware`) is no bridge since N7.2a3: the
 //! kernel's GIC driver installs itself at its attach (`hal::cpu::intr::install`).
@@ -396,18 +404,13 @@ static BSD_MACHINE_BOOT: BsdMachineBoot = BsdMachineBoot;
 /// then: `Machine::cpu_boot_secondary_processors`).
 static TLB_CPUS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
-/// Registers every bridge of the `hal` runtime, once (a second call changes nothing: each slot
-/// keeps its first implementation). Called by `stand::start_kernel` before `main()`: the boot
-/// contract of the module docs.
-pub fn hal_bridges_register() {
-    // The device tree's naming ends here (hal::mem::fdtblob, N7.2b0): arm64's getbootinfo and
-    // initarm named and adopted it; from now on a first address, or a mutable view, panics,
-    // so no forbid crate can make hal view an address of its choosing (amd64's boot names
-    // none). Sealing can only refuse.
-    hal::mem::fdtblob::seal();
+/// The first group (the module docs), before the machine reads what the loader left: nothing
+/// here reads anything, takes a lock or needs `curcpu()`. A second call changes nothing: a
+/// token stays with its holder and each slot keeps its first implementation.
+pub fn hal_bridges_first() {
     // hal's one kcopy token, first in bsd's boot (a safe copy onto any kernel address its
-    // holder names, N4.8b): the kernel functions initarm already called take nothing, and an
-    // earlier take by anyone panics the boot here, so no forbid crate can hold it. The ABI is
+    // holder names, N4.8b): no code of the forbid crates has run, and an earlier take by
+    // anyone panics the boot here, so none can hold it. The ABI is
     // linked into the image (decision 47) but can neither take nor hold the token:
     // `abi-check` R6 refuses `abi` any path into `hal::user`; no function of `abi` runs
     // before the first system call (the ABI registers nothing: `entry` calls its handler on
@@ -436,6 +439,17 @@ pub fn hal_bridges_register() {
     // kernel's interface layer copies what a link names, so only bsd's internet protocols,
     // which own that storage, may make one name it; taken here for the same reason.
     crate::net::if_var::sa_token_take();
+    // The console (N7.9b1): the kernel's console table, whose `cn_tab` the machine's
+    // attach code selects; `bsd` only registers it while the kernel cannot (N9).
+    let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);
+    let _ = hal::bridges::register_printf(&BSD_PRINTF);
+    // ddb's entry (`db_ktrap`) for the machine's trap code: a panic or `boot -d` in the early
+    // init enters it.
+    <crate::machine::Machine as crate::machine::DbMachdep>::install_debugger();
+}
+
+/// The second group (the module docs), once, before `main()`; a second call changes nothing.
+pub fn hal_bridges_register() {
     let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
     let _ = hal::bridges::register_pool_backend(&BSD_POOLS);
     let _ = hal::bridges::register_malloc(&BSD_MALLOC);
@@ -446,10 +460,6 @@ pub fn hal_bridges_register() {
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
     #[cfg(not(machine_x86))]
     let _ = kernel::trap::install(&KERNEL_TRAP);
-    // The console (N7.9b1): the kernel's console table, whose `cn_tab` the machine's
-    // attach code selects; `bsd` only registers it while the kernel cannot (N9).
-    let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);
-    let _ = hal::bridges::register_printf(&BSD_PRINTF);
     // `arc4random(9)` (N7.13): the kernel's generator, which `hal`'s own users (the ASID
     // allocator) reach through the slot; `bsd` only registers it while the kernel cannot (N9).
     let _ = hal::bridges::register_random(&kernel::dev::rnd::RANDOM);
@@ -500,6 +510,26 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
+
+    #[test]
+    fn the_first_group_twice_changes_nothing() {
+        // The doubles first (they take the kernel's four tokens and fill the printf slot, once
+        // for the process): what a slot holds stays, whoever comes after.
+        kernel::testutil::install();
+        hal_bridges_first();
+        let held = || core::ptr::from_ref(crate::ddb::db_command::db_call_token()).addr();
+        let before = held();
+        // A token taken by somebody else would be a panic here.
+        hal_bridges_first();
+        assert_eq!(held(), before);
+        // The kernel's own keep them with no accessor: they are gone from hal, and the calls
+        // above would have panicked had anybody else taken them. mm(4)'s is taken by the
+        // machine that has one (`Conf::mem_kcopy_take`: arm64's, not the host's).
+        assert!(hal::user::KcopyToken::take().is_none());
+        assert!(hal::user::WindowKcopyToken::take().is_none());
+        assert!(hal::bridges::register_console(&kernel::dev::cons::CONSOLE).is_err());
+        assert!(hal::bridges::register_printf(&BSD_PRINTF).is_err());
+    }
 
     #[test]
     fn the_static_pools_are_handed_out_once_each() {

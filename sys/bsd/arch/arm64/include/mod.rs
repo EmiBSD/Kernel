@@ -23,7 +23,6 @@
 
 pub use hal::arch::arm64::include::_types;
 pub mod armreg;
-pub mod bootconfig;
 pub mod bus;
 pub mod cpu;
 pub mod db_machdep;
