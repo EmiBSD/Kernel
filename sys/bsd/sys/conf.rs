@@ -85,7 +85,6 @@
 //! - The `cdev_decl`/`bdev_decl` prototypes and the `ptstty`/`ptctty`/`ptsioctl`/`ptcioctl`
 //!   aliases are the drivers' own functions in their modules.
 
-use crate::kern::kern_event::seltrue_kqfilter;
 use crate::kern::subr_xxx::{enodev, enxio, nullop};
 use crate::kern::tty::ttkqfilter;
 use crate::sys::buf::Buf;
@@ -95,6 +94,11 @@ use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
 use crate::sys::types::{Daddr, Dev, Off, Paddr};
 use crate::sys::uio::Uio;
+
+/// `seltrue_kqfilter(dev, kn)`: the kqfilter of a device that is always ready.
+pub fn seltrue_kqfilter(_dev: Dev, kn: &Knote) -> Result<(), Errno> {
+    kernel::file::event::seltrue_kqfilter(kn)
+}
 
 /// `swdevt[]`: the swap device table, defined by the kernel configuration
 /// (`sys/conf/swapgeneric.rs`).

@@ -84,13 +84,11 @@
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use kernel::file::LockOwner;
 
-use crate::kern::kern_descrip::BsdFileGlue;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::buf::Buf;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::fcntl::Flock;
-use crate::sys::file::Fileops;
 use crate::sys::mount::Mount;
 use crate::sys::namei::Componentname;
 use crate::sys::proc::Proc;
@@ -135,18 +133,6 @@ pub use kernel::fs::subr::{
 pub use kernel::fs::vnode::vn_lock;
 pub use kernel::fs::vnops::{
     RdwrBuf, vn_close, vn_isunder, vn_marktext, vn_open, vn_rdwr, vn_stat, vn_writechk,
-};
-
-/// `vnops`: the vnode files' operations, the kernel's (`kernel::fs::vnops::VnodeFileOps`,
-/// N5.3) as `bsd`'s table holds them.
-pub static VNOPS: Fileops = Fileops {
-    fo_read: kernel::fs::vnops::vn_read::<BsdFileGlue>,
-    fo_write: kernel::fs::vnops::vn_write::<BsdFileGlue>,
-    fo_ioctl: kernel::fs::vnops::vn_ioctl::<BsdFileGlue>,
-    fo_kqfilter: kernel::fs::vnops::vn_kqfilter::<BsdFileGlue>,
-    fo_stat: kernel::fs::vnops::vn_statfile::<BsdFileGlue>,
-    fo_close: kernel::fs::vnops::vn_closefile::<BsdFileGlue>,
-    fo_seek: Some(kernel::fs::vnops::vn_seek::<BsdFileGlue>),
 };
 
 /// Return the next vnode from the free list (`kernel::fs::subr::getnewvnode`).

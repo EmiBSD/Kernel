@@ -36,7 +36,7 @@
 //! before interrupts and before any other CPU runs:
 //!
 //! - [`hal_bridges_first`], the first thing the image does (`stand`'s `kernel_start`): what the
-//!   early init itself may need and what reads nothing. The six take-once tokens, so no other
+//!   early init itself may need and what reads nothing. The seven take-once tokens, so no other
 //!   code can hold one; the console table, `printf(9)` and the debugger, so a line, a panic or
 //!   `boot -d` before `main()` goes where it goes later.
 //! - [`hal_bridges_register`], by `stand::start_kernel` after the early init and the banner and
@@ -414,10 +414,12 @@ pub fn hal_bridges_first() {
     // linked into the image (decision 47) but can neither take nor hold the token:
     // `abi-check` R6 refuses `abi` any path into `hal::user`; no function of `abi` runs
     // before the first system call (the ABI registers nothing: `entry` calls its handler on
-    // a trap from user mode, long after this function returns with both takes done); any
+    // a trap from user mode, long after this function returns with every take below done); any
     // later take gets `None`; and R5 refuses `abi` a static of interior mutability that
     // could keep one.
-    crate::kern::kern_subr::kcopy_take();
+    kernel::file::uio::kcopy_take();
+    // And mm(4) its own (hal::user::PhysKcopyToken, N9.7): /dev/mem's copies of physical memory.
+    crate::machine::conf::mem_kcopy_take();
     // And ddb's `call` its token (hal::cpu::trap::DbCallToken, U28: a call of any kernel
     // address, whose faults come back), taken here for the same reason: only the debugger's
     // operator names those addresses.
@@ -511,20 +513,20 @@ mod tests {
 
     #[test]
     fn the_first_group_twice_changes_nothing() {
-        // The doubles first (they take the kernel's three tokens and fill the printf slot, once
+        // The doubles first (they take the kernel's four tokens and fill the printf slot, once
         // for the process): what a slot holds stays, whoever comes after.
         kernel::testutil::install();
         hal_bridges_first();
-        let held = || {
-            (
-                core::ptr::from_ref(crate::kern::kern_subr::kcopy_token()).addr(),
-                core::ptr::from_ref(crate::ddb::db_command::db_call_token()).addr(),
-            )
-        };
+        let held = || core::ptr::from_ref(crate::ddb::db_command::db_call_token()).addr();
         let before = held();
         // A token taken by somebody else would be a panic here.
         hal_bridges_first();
         assert_eq!(held(), before);
+        // The kernel's own keep them with no accessor: they are gone from hal, and the calls
+        // above would have panicked had anybody else taken them. mm(4)'s is taken by the
+        // machine that has one (`Conf::mem_kcopy_take`: arm64's, not the host's).
+        assert!(hal::user::KcopyToken::take().is_none());
+        assert!(hal::user::WindowKcopyToken::take().is_none());
         assert!(hal::bridges::register_console(&kernel::dev::cons::CONSOLE).is_err());
         assert!(hal::bridges::register_printf(&BSD_PRINTF).is_err());
     }

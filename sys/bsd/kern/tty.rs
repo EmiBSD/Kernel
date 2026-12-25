@@ -75,15 +75,11 @@
 //!   kernel's for `BsdProcGlue`; `ttymalloc` hands the drivers a `&'static Tty` (the counted
 //!   handle given up, `PoolArc::leak`); `ttkqfilter(dev, kn)` finds the tty through the
 //!   device switch's `d_tty`; `sysctl_tty` turns `kern_sysctl`'s arguments into a
-//!   `SysctlReq`; a driver's `struct uio` reaches the kernel's read and write as a
-//!   [`TtyUio`] (`uiomove(9)`).
+//!   `SysctlReq`; a driver's `struct uio` goes to the kernel's read and write as it is.
 //! - N9.0.5: the names no driver here calls any more went; each was one call of the kernel's.
 
 use core::ffi::c_void;
 
-use kernel::file::uio::UioMove;
-
-use crate::kern::kern_subr::uiomove;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::cdevsw;
 use crate::sys::errno::Errno;
@@ -91,40 +87,11 @@ use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
 use crate::sys::types::{Dev, major};
-use crate::sys::uio::{Uio, UioRw};
 
 pub use kernel::tty::{
     CCLASSMASK, CHAR_TYPE, TK_CANCC, TK_NIN, TK_NOUT, TK_RAWCC, TTCLOS, TTOPEN, TTYBG, TTYIN,
     TTYOUT,
 };
-
-/// A driver's `struct uio` as the kernel's terminal moves bytes through it (`uiomove(9)`).
-pub struct TtyUio<'a, 'b> {
-    /// The uio.
-    pub uio: &'a mut Uio<'b>,
-}
-
-impl UioMove for TtyUio<'_, '_> {
-    fn resid(&self) -> usize {
-        self.uio.uio_resid
-    }
-
-    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
-        uiomove(buf, self.uio)
-    }
-
-    fn nonblock(&self) -> bool {
-        false
-    }
-
-    fn is_write(&self) -> bool {
-        self.uio.uio_rw == UioRw::UIO_WRITE
-    }
-
-    fn set_resid(&mut self, resid: usize) {
-        self.uio.uio_resid = resid;
-    }
-}
 
 /// `ttyclose`: handle close() on a tty line.
 pub fn ttyclose(tp: &Tty) -> Result<(), Errno> {

@@ -72,7 +72,6 @@
 //!   discipline again from its `t_line` (`kernel::tty::linesw`): one more array index than the
 //!   C's `linesw[tp->t_line]` per received character.
 
-use crate::kern::tty::TtyUio;
 use crate::sys::conf::Linesw;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
@@ -94,12 +93,12 @@ fn l_close(tp: &Tty, flag: i32, p: Option<&Proc>) -> Result<(), Errno> {
 
 /// `l_read`.
 fn l_read(tp: &Tty, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::tty::linesw(tp).read(tp, &mut TtyUio { uio }, flag)
+    kernel::tty::linesw(tp).read(tp, uio, flag)
 }
 
 /// `l_write`.
 fn l_write(tp: &Tty, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::tty::linesw(tp).write(tp, &mut TtyUio { uio }, flag)
+    kernel::tty::linesw(tp).write(tp, uio, flag)
 }
 
 /// `l_ioctl`.

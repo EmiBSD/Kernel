@@ -102,19 +102,6 @@ trait = "Printf"
 for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
-# bsd: uiomove over a Uio (sys/kern/kern_subr.rs; the Uio itself is kernel::file::uio's since
-# N4.3, bsd's alias in sys/sys/uio.rs), passed down by the glue's fo_read/fo_write as
-# &mut dyn UioMove; N3.5 S1: uio_rw (is_write) for uvm_io (kern.proc_args). N4.7b: set_resid (ttwrite's give-back of
-# what it copied in but did not queue) for the terminal's read and write paths.
-# Paid by N9: the implementers are bsd's kern glue (vm_bsd.rs, tty.rs, subr_log.rs,
-# pipe_glue.rs), which N9.1 deletes; kern_sig, kern_descrip, vfs_vops and rtsock build their
-# UIO_SYSSPACE until N9.
-# kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
-[[bridge]]
-trait = "UioMove"
-for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N9"
-
 # bsd: what a file is open on and the calls the descriptors make into the subsystems still in
 # bsd (sys/kern/kern_descrip.rs, BsdFileGlue, the glue kernel::file and kernel::file::descrip are
 # instantiated with: the objects (vnode, socket, pipe, kqueue), struct fileops, the vnode
@@ -145,6 +132,10 @@ paid_by = "N9"
 # (vop_generic_revoke's forced unmount calls kernel::fs::syscalls::dounmount). N5.6c3:
 # the UFS members InodeG and UfsmountG and the ext2fs methods inode_e2fs_nlink,
 # ext2fs_itimes and ext2fs_size left it (ext2fs is the kernel's).
+# N9.7: struct fileops left it (the type Ops: a file holds a &'static dyn FileOps), and what
+# the object hooks answer is kernel::file::FileData, the glue's Data but in the tests; the
+# trait's maxfiles() defaults to the kernel's word; rootvp, set_rootvp and set_swapdev_vp left it
+# (kernel::fs::init's, in the VFS tables).
 # kernel::file::FileGlue
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.
@@ -507,8 +498,8 @@ for = ["sys/kernel/net/if_media.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: the machine's cfdata[]/cfroots[]/mainbus_cd, its device_register, boothowto and rootvp
-# for the kernel's autoconfiguration (N7.1a), implemented by sys/kern/subr_autoconf.rs's
+# bsd: the machine's cfdata[]/cfroots[]/mainbus_cd, its device_register, boothowto and whether
+# the root is mounted for the kernel's autoconfiguration (N7.1a), implemented by sys/kern/subr_autoconf.rs's
 # BsdConfigGlue over machine::autoconf and registered by bsd's config_init. Paid when the
 # tables become the registry (decision 45 (3), N9.1).
 # N7.1d: also nam2blk[], conf.c's swapdev and boothowto |= RB_ASKNAME, for the kernel's root

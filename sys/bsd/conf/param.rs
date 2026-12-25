@@ -98,8 +98,9 @@ pub static INITIALVNODES: AtomicI32 = AtomicI32::new(NVNODE);
 pub static MAXPROCESS: AtomicI32 = AtomicI32::new(NPROCESS);
 /// \[a\] `maxthread`.
 pub static MAXTHREAD: AtomicI32 = AtomicI32::new(2 * NPROCESS);
-/// \[a\] `maxfiles`.
-pub static MAXFILES: AtomicI32 = AtomicI32::new(5 * (NPROCESS + MAXUSERS) + 80);
+/// \[a\] `maxfiles`: the kernel's word, whose value at boot is this file's.
+pub use kernel::file::MAXFILES;
+const _: () = assert!(kernel::file::MAXFILES_DEFAULT == 5 * (NPROCESS + MAXUSERS) + 80);
 /// \[a\] `nmbclust`: the limit on the number of mbuf clusters.
 pub static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
 

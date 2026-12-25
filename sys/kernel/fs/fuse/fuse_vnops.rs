@@ -110,8 +110,8 @@
 //!   queued; a reply's data is moved out of the request (`take_dat`) for the copy that can
 //!   sleep (`fusefs_read`, `fusefs_readdir`, `fusefs_readlink`) and a write's is filled in
 //!   the moved-out block and put back before the request is queued: LZ's five raw slices of
-//!   the block (`fb_dat_slice`, 5 `unsafe`) are gone. The copies are `bsd`'s `uiomove`
-//!   through the `FileGlue::uiomove` bridge (N7), the device's.
+//!   the block (`fb_dat_slice`, 5 `unsafe`) are gone. The copies are `uiomove`'s
+//!   (`FileGlue::uiomove`), as the device's.
 //! - The three `filterops` are `impl Filter<G>` for [`FusefsRead`], [`FusefsWrite`] and
 //!   [`FusefsVnode`] with their tables `FusefsFiltops::<G>::READ`/`WRITE`/`VNODE`; a knote's
 //!   vnode is its typed hook (`set_hook_vnode`, ufs's `kn_vnode`) where LZ cast `kn_hook` back

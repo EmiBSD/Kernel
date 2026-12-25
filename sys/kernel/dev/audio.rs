@@ -4648,8 +4648,8 @@ mod tests {
 
     /// audio(4)'s row moves bytes through the uio the switch hands it (`Uio` as the
     /// driver's `UioMove`, through the glue's `uiomove`): a write fills the play ring, a
-    /// read takes the recorded block, with `uio_resid` and `uio_offset` as the shim's
-    /// `TtyUio` over `bsd`'s `uiomove` left them; `kqfilter` is the driver's.
+    /// read takes the recorded block, with `uio_resid` and `uio_offset` as `uiomove(9)`
+    /// leaves them; `kqfilter` is the driver's.
     #[test]
     fn the_audio_row_reads_and_writes_through_the_uio() {
         use crate::dev::conf::CharDevice;

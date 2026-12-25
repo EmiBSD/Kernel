@@ -921,11 +921,5 @@ impl UserCopy for Machine {
         }
         Err(Errno::ENAMETOOLONG)
     }
-
-    unsafe fn kcopy(src: *const u8, dst: *mut u8, len: usize) -> Result<(), Errno> {
-        // SAFETY: the caller's guarantee; the host has no faults to catch.
-        unsafe { core::ptr::copy(src, dst, len) };
-        Ok(())
-    }
 }
 /* </CODE> */

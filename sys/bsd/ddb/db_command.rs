@@ -145,7 +145,7 @@
 //!   address into a function (LZ's `DbFncallFn` and its `unsafe` went): it calls through
 //!   `hal::cpu::trap::DbCallToken::call`, whose fault comes back as data that this prints
 //!   with `db_printf` (the deviation above). The token is taken once at boot
-//!   ([`db_call_take`], from `hal_bridges_first`, through `kern_subr`'s `take_token`) and
+//!   ([`db_call_take`], from `hal_bridges_first`, through [`take_token`]) and
 //!   held here ([`db_call_token`]), which arm64's trace also reads through.
 //! - Earlier call sites followed the kernel's redesigns (adapted before U28): `kernel::vm::
 //!   meter`'s `uvmexp_print`, `kernel::proc`'s process tables (`show proc`, `ps`),
@@ -180,7 +180,6 @@ use crate::ddb::db_run::{
 };
 use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
-use crate::kern::kern_subr::{held_token, take_token};
 use crate::kern::kern_xxx::reboot;
 use crate::kern::proc_glue::tfind;
 use crate::kern::subr_log::Buf;
@@ -969,11 +968,62 @@ pub fn db_error(s: Option<&str>) -> DbError {
     DbError
 }
 
+/// How long [`take_token`] waits for a concurrent first taker's store before it calls the
+/// token stolen.
+const TOKEN_TAKE_SPINS: u32 = 1 << 20;
+
+/// Takes one of `hal`'s take-once tokens (`take`, its `take()`) into `slot`, once: ddb's
+/// ([`db_call_take`]) and mm(4)'s, which `hal_bridges_first` asks for before any user process
+/// runs. Another call keeps what is held. `panic(9)` naming `what` when the token is gone
+/// and was not stored here: someone else took it. mm(4) (`arch/arm64/arm64/mem.rs`) imports it
+/// from here, so the slice that moves ddb leaves mm(4) a take of its own (docs/SCAFFOLDING.md).
+pub(crate) fn take_token<T: Sync + 'static>(
+    slot: &OnceStatic<&'static T>,
+    take: fn() -> Option<&'static T>,
+    what: &str,
+) {
+    if slot.get().is_some() {
+        return;
+    }
+    if let Some(t) = take() {
+        let _ = slot.set(t);
+        return;
+    }
+    // Taken already: by a first caller about to store it (two host test threads at once), or
+    // by someone else.
+    for _ in 0..TOKEN_TAKE_SPINS {
+        if slot.get().is_some() {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    crate::kern::subr_prf::panic(format_args!(
+        "{what}: hal's token was taken outside bsd's boot"
+    ));
+}
+
+/// The token [`take_token`] stored in `slot` at boot (the host tests, which have no boot,
+/// take it here).
+fn held_token<T: Sync + 'static>(
+    slot: &OnceStatic<&'static T>,
+    take: fn() -> Option<&'static T>,
+    what: &str,
+) -> &'static T {
+    if let Some(t) = slot.get() {
+        return t;
+    }
+    take_token(slot, take, what);
+    match slot.get() {
+        Some(t) => t,
+        None => crate::kern::subr_prf::panic(format_args!("{what}: no token")),
+    }
+}
+
 /// The one `hal::cpu::trap::DbCallToken`, ddb's `call` and reads (U28).
 static DB_CALL: OnceStatic<&'static DbCallToken> = OnceStatic::new();
 
 /// Takes `hal`'s one `DbCallToken` for ddb's `call` and its reads. `hal_bridges_first`
-/// calls it beside `kcopy_take`, before any code of the kernel or ABI crates runs, so none of
+/// calls it beside the other tokens' takes, before any code of the kernel or ABI crates runs, so none of
 /// them can hold the token (a call of any kernel address); another call keeps what is held.
 /// `panic(9)` when the token is gone and was not stored here: someone else took it.
 pub fn db_call_take() {

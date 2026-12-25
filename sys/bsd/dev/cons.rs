@@ -57,9 +57,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `dev/cons.c` as `bsd`'s device switch names it: row 0's entry points (`cnopen` ..
-//! `cnkqfilter`, `CONSMAJOR`) over the kernel's console table (`kernel::dev::cons`, N7.9b1)
-//! with `bsd`'s glue, and `constty` on that glue.
+//! What is left of `dev/cons.c` in `bsd`: `constty` on its glue, for `subr_prf`. The console
+//! table and its entry points are `kernel::dev::cons`'s.
 //!
 //! Upstream: sys/dev/cons.h @ 3ce1f3f79392
 //! Upstream: sys/dev/cons.c @ 3ce1f3f79392
@@ -71,21 +70,14 @@
 //! ## Redesign
 //! - N7.9b1: the table (`struct consdev`, `cn_tab`, `cn_devvp`, the `CN_*` priorities) and
 //!   the polled routines are the kernel's; LZ's three unchecked sites (the `Sync` of
-//!   `Consdev`, the two atomic pointers read back) are gone. What stays is what the device switch's row 0
-//!   names until the switch moves (N8): the seven entry points with `bsd`'s signatures, each
-//!   one call into the kernel's over [`BsdProcGlue`], and the glue's `constty`
-//!   ([`constty`], [`set_constty`], for `subr_prf`). `bsd`'s readers of the table call the
-//!   kernel's functions directly.
-
-pub use kernel::dev::cons::CONSMAJOR;
+//!   `Consdev`, the two atomic pointers read back) are gone. `bsd`'s readers of
+//!   the table call the kernel's functions directly.
+//! - N9.7: the seven entry points with `bsd`'s signatures (`cnopen` .. `cnkqfilter`) went with
+//!   their last user, the console file of init (`kernel::dev::consfile`); what stays is the
+//!   glue's `constty` ([`constty`], [`set_constty`]).
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
-use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
-use crate::sys::types::Dev;
-use crate::sys::uio::Uio;
 
 /// A counted reference to a tty (`constty`'s).
 type TtyRef = kernel::tty::TtyRef<BsdProcGlue>;
@@ -99,35 +91,5 @@ pub fn constty() -> Option<TtyRef> {
 /// `constty = tp` (the kernel's, counted: `tp` is a tty of `ttymalloc`, which every tty is).
 pub fn set_constty(tp: Option<&Tty>) {
     kernel::tty::set_constty::<BsdProcGlue>(tp.and_then(hal::mem::pool::PoolArc::from_ref));
-}
-
-/// `cnopen` (the kernel's).
-pub fn cnopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::dev::cons::cnopen(dev, flag, mode, p)
-}
-
-/// `cnclose` (the kernel's).
-pub fn cnclose(dev: Dev, flag: i32, mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::dev::cons::cnclose(dev, flag, mode, p)
-}
-
-/// `cnread` (the kernel's).
-pub fn cnread(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::dev::cons::cnread(dev, uio, flag)
-}
-
-/// `cnwrite` (the kernel's).
-pub fn cnwrite(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::dev::cons::cnwrite(dev, uio, flag)
-}
-
-/// `cnioctl` (the kernel's).
-pub fn cnioctl(dev: Dev, cmd: u64, data: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::dev::cons::cnioctl(dev, cmd, data, flag, p)
-}
-
-/// `cnkqfilter` (the kernel's).
-pub fn cnkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    kernel::dev::cons::cnkqfilter(dev, kn)
 }
 /* </CODE> */

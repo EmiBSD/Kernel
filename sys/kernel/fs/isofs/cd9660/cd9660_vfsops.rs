@@ -150,10 +150,10 @@ use sysdefs::fs::mount::{
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::file::FileGlue;
 use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::export::{ExportGrant, check, vfs_export};
+use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
 use crate::fs::isofs::cd9660::cd9660_extern::{
     ISO_FTYPE_9660, ISO_FTYPE_DEFAULT, ISO_FTYPE_RRIP, ISOFSMNT_ROOT, IsoMnt, M_ISOFSMNT, blkoff,
     lblkno, vfstoisofs,
@@ -300,7 +300,7 @@ pub fn cd9660_mountroot<G: ProcGlue>(rootdev: Dev, swapdev: Dev) -> Result<(), E
 
         // Get vnodes for swapdev and rootdev.
         let made = bdevvp::<G>(swapdev).and_then(|svp| {
-            <G::FileGlue as FileGlue>::set_swapdev_vp(svp);
+            set_swapdev_vp(svp);
             bdevvp::<G>(rootdev)
         });
         let rvp = match made {
@@ -314,7 +314,7 @@ pub fn cd9660_mountroot<G: ProcGlue>(rootdev: Dev, swapdev: Dev) -> Result<(), E
                 return Err(e);
             }
         };
-        <G::FileGlue as FileGlue>::set_rootvp(Some(rvp));
+        set_rootvp(Some(rvp));
 
         let mp = vfs_rootmountalloc::<G>(b"cd9660", b"root_device")?;
         let Some(mut args) = hal::user::pod_from_bytes::<IsoArgs>(&[0u8; IsoArgs::SIZE]) else {
@@ -438,8 +438,7 @@ pub fn iso_mountfs<G: ProcGlue>(
     // currently in use (except for root, which might share swap device for miniroot). Flush
     // out any old buffers remaining from a previous use.
     vfs_mountedon(devvp)?;
-    if vcount(devvp) > 1 && !<G::FileGlue as FileGlue>::rootvp().is_some_and(|r| ptr::eq(r, devvp))
-    {
+    if vcount(devvp) > 1 && !rootvp::<G>().is_some_and(|r| ptr::eq(r, devvp)) {
         return Err(Errno::EBUSY);
     }
     let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);

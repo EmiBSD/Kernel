@@ -131,8 +131,7 @@
 //!   (`Klist::owner`), `fd_lock`, as the C's `klist_init_rwlock(&fd_rklist, &fd_lock)`; the
 //!   filter reads the input queue's length from `fd_nin`, a word written under `fd_lock` with
 //!   each change of the queue (`filt_fuse_read` is given no witness).
-//! - The copies are the C's, through `bsd`'s `uiomove` (the `FileGlue::uiomove` bridge, N7,
-//!   for a slice): `fuseread` copies the header and the input structure out of stack
+//! - The copies are the C's, through `uiomove` over a slice (`FileGlue::uiomove`): `fuseread` copies the header and the input structure out of stack
 //!   copies (40 and at most 128 bytes, LZ's for the header), and the data out of the request's
 //!   block, moved out of its cell for the copy and freed after it as the C's; `fusewrite`
 //!   copies the output structure into a stack array then the union's words (at most 128

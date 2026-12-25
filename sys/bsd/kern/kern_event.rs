@@ -45,11 +45,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `bsd`'s `kern_event.c` over the kernel's (`kernel::file::event`): the names `bsd`'s event sources
-//! call (`klist_insert_locked`, `knote_locked`, `seltrue_kqfilter`, ...), the `struct
-//! fileops` of a kqueue file (`kqueueops`, the `bsd` object a kqueue descriptor is), the
-//! `sysent[]` rows of `kqueue(2)`, `kqueue1(2)` and `kevent(2)`, and the host tests' helpers
-//! for the modules whose objects deliver events.
+//! `bsd`'s `kern_event.c` over the kernel's (`kernel::file::event`): the `sysent[]` rows of
+//! `kqueue(2)`, `kqueue1(2)` and `kevent(2)`, the pools made at boot, and the host tests'
+//! helpers for the modules whose objects deliver events.
 //!
 //! Upstream: sys/kern/kern_event.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_event.rs@3c62ede68802
@@ -58,9 +56,8 @@
 //! - N4.4: every decision of `kern_event.c` is `kernel::file::event`'s (`sys/kernel/file/event.rs`
 //!   says what changed shape). This module keeps LZ's path, which the filters of 18 files and
 //!   their callers import (their `use` lines unchanged), with 0 `unsafe` (LZ: 70).
-//! - `kqueueops` is a `struct fileops` of this glue's, each operation the kernel's
-//!   (`kqueue_kqfilter`, `kqueue_close`) or the C's constant answer; `kqueue_stat` fills
-//!   `bsd`'s `struct stat` from the kernel's count.
+//! - N9.7: `kqueueops` and its functions are the kernel's (`kernel::file::event::KQUEUEOPS`),
+//!   and so are the `klist_*` calls, methods of `Klist` where their callers are.
 
 use hal::user::UserPtr;
 
@@ -69,30 +66,15 @@ pub use kernel::file::event::{
     kqueue_register, kqueue_scan, kqueue_scan_setup,
 };
 
-use crate::kern::kern_descrip::BsdFileData;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
 use crate::sys::event::{Klist, Knote};
 use crate::sys::eventvar::KqRef;
-use crate::sys::file::{File, Fileops};
 use crate::sys::proc::Proc;
-use crate::sys::stat::{S_IFIFO, Stat};
 use crate::sys::syscallargs::{SysKeventArgs, SysKqueue1Args};
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::{Dev, Register};
-use crate::sys::uio::Uio;
-
-/// `kqueueops`: the file operations of a `kqueue(2)` descriptor.
-pub static KQUEUEOPS: Fileops = Fileops {
-    fo_read: kqueue_read,
-    fo_write: kqueue_write,
-    fo_ioctl: kqueue_ioctl,
-    fo_kqfilter: kqueue_kqfilter,
-    fo_stat: kqueue_stat,
-    fo_close: kqueue_close,
-    fo_seek: None,
-};
+use crate::sys::types::Register;
 
 /// `kqueue_init`: the knote, kqueue and timer pools.
 pub fn kqueue_init() {
@@ -104,81 +86,6 @@ pub fn kqueue_init() {
 /// `kqueue_init_percpu`: the knote pool's per-CPU caches.
 pub fn kqueue_init_percpu() {
     kernel::file::event::kqueue_init_percpu::<BsdProcGlue>();
-}
-
-/// The kqueue a kqueue file holds (`fp->f_data`), counted.
-pub fn fp_kqueue(fp: &File) -> KqRef {
-    match fp.data() {
-        Some(BsdFileData::Kqueue(kq)) => kq.clone(),
-        _ => panic(format_args!("file {:#x}: not a kqueue", fp.addr())),
-    }
-}
-
-/// `kqueue_read`.
-pub fn kqueue_read(_fp: &File, _uio: &mut Uio<'_>, _fflags: i32) -> Result<(), Errno> {
-    kernel::file::event::kqueue_rw()
-}
-
-/// `kqueue_write`.
-pub fn kqueue_write(_fp: &File, _uio: &mut Uio<'_>, _fflags: i32) -> Result<(), Errno> {
-    kernel::file::event::kqueue_rw()
-}
-
-/// `kqueue_ioctl`.
-pub fn kqueue_ioctl(_fp: &File, _com: u64, _data: &mut [u8], _p: &Proc) -> Result<(), Errno> {
-    kernel::file::event::kqueue_ioctl()
-}
-
-/// `kqueue_kqfilter`: a kqueue is readable when it has pending events.
-pub fn kqueue_kqfilter(fp: &File, kn: &Knote) -> Result<(), Errno> {
-    kernel::file::event::kqueue_kqfilter::<BsdProcGlue>(fp, kn)
-}
-
-/// `kqueue_stat`: the pending count as the size, a FIFO.
-pub fn kqueue_stat(fp: &File, st: &mut Stat, _p: &Proc) -> Result<(), Errno> {
-    let (size, blksize) = kernel::file::event::kqueue_stat::<BsdProcGlue>(fp);
-
-    *st = Stat::default();
-    st.st_size = size; // unlocked read
-    st.st_blksize = blksize as _;
-    st.st_mode = S_IFIFO;
-    Ok(())
-}
-
-/// `kqueue_close`: the descriptor's last close.
-pub fn kqueue_close(fp: &File, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::file::event::kqueue_close::<BsdProcGlue>(fp, p)
-}
-
-/// `seltrue_kqfilter(dev, kn)`: the kqfilter of a device that is always ready.
-pub fn seltrue_kqfilter(_dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    kernel::file::event::seltrue_kqfilter(kn)
-}
-
-/// `knote_locked(list, hint)`: the caller holds the list's lock.
-pub fn knote_locked(list: &Klist, hint: i64) {
-    list.knote_legacy(hint);
-}
-
-/// `klist_free(klist)`: the list must be empty.
-pub fn klist_free(klist: &Klist) {
-    klist.free();
-}
-
-/// `klist_insert(klist, kn)`: hooks a knote on the list, taking the list's lock.
-pub fn klist_insert(klist: &Klist, kn: &Knote) {
-    klist.insert(kn);
-}
-
-/// `klist_remove(klist, kn)`: unhooks a knote, taking the list's lock.
-pub fn klist_remove(klist: &Klist, kn: &Knote) {
-    klist.remove(kn);
-}
-
-/// `klist_invalidate(list)`: detach all knotes from klist; the descriptor knotes are
-/// rewired to indicate EOF.
-pub fn klist_invalidate(list: &Klist) {
-    list.invalidate();
 }
 
 /// `kqueue(2)`.
@@ -209,13 +116,6 @@ pub fn sys_kevent(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(
     Ok(())
 }
 
-/// `kinfo_file`'s kqueue fields of a kqueue file: `kq_count`, `kq_state` (unlocked reads, as
-/// the C's `fill_file`).
-pub fn kqueue_kinfo(fp: &File) -> (u32, u32) {
-    let kq = fp_kqueue(fp);
-    (kq.count() as u32, kq.state() as u32)
-}
-
 const _: () = {
     const fn send_sync<T: Send + Sync>() {}
     send_sync::<Knote>();
@@ -227,22 +127,17 @@ const _: () = {
 /* </CODE> */
 
 /* <TESTS> */
-/// The host tests' helpers of the modules whose objects deliver events (pipe, tty, socket,
-/// fuse): a thread with a table, kqueues, one scan, the descriptors placed and closed by
-/// hand, one non-blocking `poll`/`select`.
+/// The host tests' helpers of the modules whose objects deliver events: a thread with a table,
+/// a kqueue and a knote that it owns.
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::MutexGuard;
 
     use super::*;
-    use crate::kern::kern_descrip::{fdinit, fdinsert, filedesc_init};
+    use crate::kern::kern_descrip::{fdinit, filedesc_init};
     use crate::kern::kern_prot::crget;
     use crate::kern::proc_glue::procinit;
     use crate::kern::subr_pool::tests::setup_real_memory;
-    use crate::sys::event::Kevent;
-    use crate::sys::file::FileRef;
-    use crate::sys::filedesc::fdplock;
-    use kernel::file::select::Pollfd;
 
     /// Real memory, the process, file and kqueue pools.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {
@@ -293,111 +188,6 @@ pub(crate) mod tests {
     ) {
         kernel::file::event::test_knote_drop(&kq, h);
         close_kqueue(p, kq);
-    }
-
-    /// One non-blocking scan: the events, and the scan's error.
-    pub(crate) fn scan(p: &Proc, kq: &KqRef, out: &mut [Kevent]) -> (usize, Result<(), Errno>) {
-        let start = core::pin::pin!(Knote::marker(kq));
-        let end = core::pin::pin!(Knote::marker(kq));
-        let s = kqueue_scan_setup(kq, start.as_ref(), end.as_ref());
-        let mut ts = kernel::time::clock::Timespec::ZERO;
-        let n = out.len();
-        kqueue_scan(&s, n, out, Some(&mut ts), p)
-    }
-
-    /// Places `fp` (fresh from `fnew`) at descriptor `fd`, as `falloc` and `fdinsert` do:
-    /// the slot takes its own reference.
-    pub(crate) fn install(p: &Proc, fd: i32, fp: &FileRef) {
-        let mut g = fdplock(p.fd());
-        g.fd_used(fd);
-        fdinsert(&mut g, fd, 0, fp);
-    }
-
-    /// `close(2)` of `fd` (`fdrelease`: off the table, its knotes removed, closed).
-    pub(crate) fn close_fd(p: &Proc, fd: i32) {
-        let g = fdplock(p.fd());
-        crate::kern::kern_descrip::fdrelease(p, g, fd).unwrap();
-    }
-
-    /// `doppoll` without the copies: register the pollfds on the thread's poll kqueue,
-    /// collect what is ready without sleeping.
-    pub(crate) fn poll_once(p: &Proc, pl: &mut [Pollfd]) -> usize {
-        use kernel::file::select::{ppollcollect, ppollregister};
-        let nfds = pl.len() as u32;
-        assert_eq!(kqpoll_init(p, nfds), Ok(()));
-        let (mut nevents, mut ncollected) = (0, 0);
-        ppollregister(p, pl, &mut nevents, &mut ncollected);
-        if nevents > 0 {
-            let kq = kernel::file::event::thread_kq(p).clone();
-            let mut kev = [Kevent::default(); crate::sys::eventvar::KQ_NEVENTS];
-            let count = nevents.min(kev.len());
-            let (ready, error) = scan(p, &kq, &mut kev[..count]);
-            assert_eq!(error, Ok(()));
-            for k in &kev[..ready] {
-                ncollected += ppollcollect(p, k, pl);
-            }
-        }
-        kqpoll_done(p, nfds);
-        ncollected
-    }
-
-    /// `dopselect` likewise, over one word of each fd set: the three output words.
-    pub(crate) fn select_once(
-        p: &Proc,
-        nd: usize,
-        r: kernel::file::select::FdMask,
-        w: kernel::file::select::FdMask,
-    ) -> Result<[kernel::file::select::FdMask; 3], Errno> {
-        use kernel::file::select::{FdMask, pselcollect, pselregister};
-        assert_eq!(kqpoll_init(p, nd as u32), Ok(()));
-        let pibits = [r, w, 0];
-        let mut pobits = [0 as FdMask; 3];
-        let mut ncollected = 0;
-        let result = pselregister(p, &pibits, 1, nd).and_then(|nevents| {
-            let kq = kernel::file::event::thread_kq(p).clone();
-            let mut kev = [Kevent::default(); crate::sys::eventvar::KQ_NEVENTS];
-            let count = nevents.min(kev.len());
-            let (ready, mut error) = scan(p, &kq, &mut kev[..count]);
-            for k in &kev[..ready] {
-                if error.is_ok() {
-                    error = pselcollect(p, k, &mut pobits, 1, &mut ncollected);
-                }
-            }
-            error
-        });
-        kqpoll_done(p, nd as u32);
-        result.map(|()| pobits)
-    }
-
-    #[test]
-    fn a_kqueue_file_s_operations_answer_as_kqueueops() {
-        use kernel::file::FileGlue;
-        let _g = setup();
-        let p = thread();
-        // A kqueue file as `dokqueue` makes one: the glue's ops and object.
-        let kq = new_kqueue(p);
-        let fp = crate::kern::kern_descrip::fnew(p).unwrap();
-        let (ops, data) = crate::kern::kern_descrip::BsdFileGlue::kqueue_file(kq.clone());
-        fp.install(crate::sys::file::DTYPE_KQUEUE, ops, data);
-        assert!(core::ptr::eq(ops, &KQUEUEOPS));
-        let mut st = Stat::default();
-        assert_eq!(kqueue_stat(&fp, &mut st, p), Ok(()));
-        assert_eq!(
-            (st.st_size, st.st_blksize as usize, st.st_mode),
-            (0, 32, S_IFIFO)
-        );
-        assert_eq!(kqueue_ioctl(&fp, 0, &mut [], p), Err(Errno::ENOTTY));
-        assert_eq!(kqueue_kinfo(&fp), (0, 0));
-        assert_eq!(
-            fp_kqueue(&fp).addr(),
-            fp.data().map_or(0, |d| match d {
-                BsdFileData::Kqueue(kq) => kq.addr(),
-                _ => 0,
-            })
-        );
-        // The file's last reference: kqueue_close terminates the queue.
-        drop(kq);
-        assert_eq!(fp.frele(Some(p)), Ok(()));
     }
 }
 /* </TESTS> */

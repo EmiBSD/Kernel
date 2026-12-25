@@ -50,14 +50,54 @@
  *
  *	@(#)vfs_init.c	8.3 (Berkeley) 1/4/94
  */
+
+/*
+ * Copyright (c) 1995 Christopher G. Demetriou.  All rights reserved.
+ * Copyright (c) 1982, 1986, 1989, 1991, 1992, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)init_main.c	8.9 (Berkeley) 1/21/94
+ */
 /* </LICENSES> */
 
 /* <CODE> */
 //! File system initialisation: `vfsinit` (the vnode table, each type's `vfs_init`), the
-//! root vnode and the lookups by type name and number over the configured types.
+//! root vnode, the root and swap devices' (`rootvp` and `swapdev_vp`, `init_main.c`'s) and the
+//! lookups by type name and number over the configured types.
 //!
 //! Upstream: sys/kern/vfs_init.c @ 3ce1f3f79392
+//! Upstream: sys/kern/init_main.c @ 3ce1f3f79392
 //! LZ: sys/kern/vfs_init.rs@3c62ede68802
+//! LZ: sys/kern/init_main.rs@e8249449d905
 //!
 //! ## Redesign
 //! - `vfsconflist[]` (its `cfg`s, order and type numbers) stays `bsd`'s, which knows the file
@@ -67,6 +107,8 @@
 //! - `rootvnode` is a link of the tables (LZ's `AtomicPtr` and its `unsafe` deref,
 //!   vfs_init.rs:197, go). `initialvnodes` (`conf/param.c`'s) is recorded in the tables by
 //!   [`vfsinit`] for the types' `vfs_init`s (`ffs_init`'s `ufs_init`, N5.5b2).
+//! - N9.7: `rootvp` and `swapdev_vp` are links beside it, where they were raw pointers of
+//!   `bsd`'s `init_main.rs`, read back with `unsafe` and reached by three `FileGlue` hooks.
 
 use core::sync::atomic::Ordering;
 
@@ -86,6 +128,27 @@ pub fn rootvnode<G: ProcGlue>() -> Option<&'static Vnode<G>> {
 /// `rootvnode = vp`.
 pub fn set_rootvnode<G: ProcGlue>(vp: Option<&'static Vnode<G>>) {
     vfs::<G>().rootvnode.set(vp);
+}
+
+/// `rootvp`: the vnode of the root device (`rootdev`), `None` until a `mountroot` makes it. The
+/// file systems let it share its device with the swap partition (a miniroot's).
+pub fn rootvp<G: ProcGlue>() -> Option<&'static Vnode<G>> {
+    vfs::<G>().rootvp.get()
+}
+
+/// `rootvp = vp`.
+pub(crate) fn set_rootvp<G: ProcGlue>(vp: Option<&'static Vnode<G>>) {
+    vfs::<G>().rootvp.set(vp);
+}
+
+/// `swapdev_vp`: the vnode of the swap device (`swapdev`), `None` until a `mountroot` makes it.
+pub fn swapdev_vp<G: ProcGlue>() -> Option<&'static Vnode<G>> {
+    vfs::<G>().swapdev_vp.get()
+}
+
+/// `swapdev_vp = vp`.
+pub(crate) fn set_swapdev_vp<G: ProcGlue>(vp: Option<&'static Vnode<G>>) {
+    vfs::<G>().swapdev_vp.set(vp);
 }
 
 /// Initialize the vnode structures and initialize each file system type of `table`
