@@ -126,13 +126,12 @@
 //!   operations over these functions.
 //! - `vn_ioctl`'s `TIOCSCTTY` keeps the controlling terminal's vnode in the kernel's
 //!   `Session::ttyvp` (D-N5.2-9).
-//! - `vn_fsizechk`'s `psignal(uio->uio_procp, SIGXFSZ)` takes the thread pinned from its
-//!   caller (`p`, the uio's thread): a signal goes to a pinned thread.
+//! - `vn_fsizechk`'s `psignal(uio->uio_procp, SIGXFSZ)` goes to a pinned thread: the glue pins
+//!   the uio's (`ProcGlue::thread_pin`) there, at the overrun, so no other write pays for it.
 //! - `vn_closefile`'s `VOP_ADVLOCK(vp, (caddr_t)fp, ...)` names the owner as
 //!   [`LockOwner::File`] (D-N5.3-11).
 
 use crate::file::LockOwner;
-use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
@@ -377,20 +376,23 @@ pub fn vn_writechk<G: ProcGlue>(vp: &'static Vnode<G>) -> Result<(), Errno> {
 /// Check whether a write operation would exceed the file size rlimit for the process, if
 /// one should be applied for this operation. If a partial write should take place, the uio
 /// is adjusted and the amount by which the request would have exceeded the limit is
-/// returned. `p` is the uio's thread (`uio_procp`), pinned for the signal.
+/// returned. The thread (`uio_procp`) is the running one, and is pinned only for the signal:
+/// `panic(9)` for a glue that cannot pin it, since the signal is never lost in silence.
 pub fn vn_fsizechk<G: ProcGlue>(
     vp: &'static Vnode<G>,
     uio: &mut Uio<'_, G>,
     ioflag: i32,
-    p: Option<Pin<&Thread<G>>>,
 ) -> Result<usize, Errno> {
     let mut overrun = 0;
-    if let Some(p) = p
-        && let Some(limit) = fsize_limit(vp, ioflag, &p)
+    if let Some(p) = uio.uio_procp
+        && let Some(limit) = fsize_limit(vp, ioflag, p)
     {
         // if already at or over the limit, send the signal and fail
         if uio.uio_offset >= limit {
-            crate::sig::psignal(p, SIGXFSZ);
+            match G::thread_pin(p) {
+                Some(p) => crate::sig::psignal(p, SIGXFSZ),
+                None => kpanic(format_args!("vn_fsizechk: the glue pins no thread")),
+            }
             return Err(Errno::EFBIG);
         }
 
@@ -1362,19 +1364,34 @@ mod tests {
                 .set_limit(crate::proc::resource::PlimitRef::new(limits)),
         );
         let vp = open(p, b"/f", FREAD).unwrap();
-        let pin = hal::ds::pin::pin_static(p);
         let mut iov = [Iovec::new()];
         let buf = [0u8; 200];
+        // A clamp sends no signal, so it asks for no pin (the glue has none for `p` yet).
         let mut uio = Uio::kernel_write(&mut iov, &buf, Some(p));
         uio.uio_offset = 900;
-        assert_eq!(vn_fsizechk(vp, &mut uio, 0, Some(pin)), Ok(100));
+        assert_eq!(vn_fsizechk(vp, &mut uio, 0), Ok(100));
         assert_eq!(uio.uio_resid, 100);
         // No limit with IO_NOLIMIT, nor without a thread, nor for a directory.
         let mut uio = Uio::kernel_write(&mut iov, &buf, Some(p));
         uio.uio_offset = 900;
-        assert_eq!(vn_fsizechk(vp, &mut uio, IO_NOLIMIT, Some(pin)), Ok(0));
-        assert_eq!(vn_fsizechk(vp, &mut uio, 0, None), Ok(0));
+        assert_eq!(vn_fsizechk(vp, &mut uio, IO_NOLIMIT), Ok(0));
+        uio.uio_procp = None;
+        assert_eq!(vn_fsizechk(vp, &mut uio, 0), Ok(0));
         assert_eq!(uio.uio_resid, 200);
+        // At the limit: the signal and EFBIG; a glue that cannot pin the thread for the signal
+        // never goes on without it.
+        let signal = || crate::sig::sigpending_all(p) & sysdefs::sig::signal::sigmask(SIGXFSZ) != 0;
+        let mut uio = Uio::kernel_write(&mut iov, &buf, Some(p));
+        uio.uio_offset = 1000;
+        let unpinned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vn_fsizechk(vp, &mut uio, 0)
+        }));
+        assert!(unpinned.is_err() && !signal());
+        crate::testutil::pin_thread(p);
+        crate::sig::test_sigacts(p.process());
+        assert_eq!(vn_fsizechk(vp, &mut uio, 0), Err(Errno::EFBIG));
+        assert!(signal());
+        assert_eq!((uio.uio_offset, uio.uio_resid), (1000, 200));
         close(p, vp, FREAD);
     }
 

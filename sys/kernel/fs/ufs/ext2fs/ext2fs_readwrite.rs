@@ -66,9 +66,6 @@
 //! - `ext2_ind_read`'s read-ahead is `breadn` with the next block, as in C.
 //! - When `ext2fs_setsize` refuses the new size, `ext2fs_write` releases the block's buffer
 //!   before it stops; the C leaves it busy.
-//! - `ext2fs_write`'s file size limit check (`vn_fsizechk`) signals the uio's thread pinned by
-//!   the glue (`ProcGlue::thread_pin`), as the kernel's `ffs_write`; a thread the glue cannot
-//!   pin (the host tests') is checked as the C checks a NULL `uio_procp`, not at all.
 //! - The setuid and setgid bits are cleared for a real credential that is not root's
 //!   (`a_cred && a_cred->cr_uid != 0`); `NOCRED` and `FSCRED`, which the C would follow, clear
 //!   nothing.
@@ -354,8 +351,7 @@ pub fn ext2fs_write<G: ProcGlue>(
     }
 
     // do the filesize rlimit check
-    let p = uio.uio_procp.and_then(G::thread_pin);
-    let overrun = vn_fsizechk(vp, uio, ioflag, p)?;
+    let overrun = vn_fsizechk(vp, uio, ioflag)?;
 
     let resid = uio.uio_resid;
     let osize = ext2fs_size(&ip) as Off;

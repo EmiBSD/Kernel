@@ -482,7 +482,7 @@ pub fn nfs_write<G: ProcGlue>(
     }
 
     // do the filesize rlimit check
-    let overrun = vn_fsizechk(vp, uio, ioflag, p.and_then(G::thread_pin))?;
+    let overrun = vn_fsizechk(vp, uio, ioflag)?;
 
     // update the cache write creds for this node.
     nfs_setcred(&np, cr, true);
@@ -860,8 +860,9 @@ fn nfs_doio_np<G: ProcGlue>(
                         p.process(),
                         format_args!("Process killed due to text file modification\n"),
                     );
-                    if let Some(pp) = G::thread_pin(p) {
-                        crate::sig::psignal(pp, SIGKILL);
+                    match G::thread_pin(p) {
+                        Some(p) => crate::sig::psignal(p, SIGKILL),
+                        None => kpanic(format_args!("nfs_doio: the glue pins no thread")),
                     }
                 }
             }

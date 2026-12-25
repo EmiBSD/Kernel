@@ -1193,10 +1193,7 @@ impl Vnops<TestGlue> for TestVops {
     ) -> Result<(), Errno> {
         // The bytes go nowhere but under `keep_files`; the call is recorded (`last_write`).
         let overrun = if WRITE_LIMITED.with(core::cell::Cell::get) {
-            let p = uio
-                .uio_procp
-                .and_then(<TestGlue as crate::proc::ProcGlue>::thread_pin);
-            super::vnops::vn_fsizechk(vp, uio, ioflag, p)?
+            super::vnops::vn_fsizechk(vp, uio, ioflag)?
         } else {
             0
         };

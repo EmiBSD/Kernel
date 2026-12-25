@@ -950,13 +950,12 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     }
     /// `log(level, fmt, ...)` (`subr_log.c`): `tablefull`'s and accounting's messages.
     fn log(_level: i32, _args: core::fmt::Arguments<'_>) {}
-    /// `p` pinned, for a call that names a thread a `struct uio` holds (`uio_procp`) and links
-    /// it (`vn_fsizechk`'s `psignal`), and for the `SIGABRT` of a broken promise
+    /// `p` pinned, for a signal to a thread a `struct uio` holds (`uio_procp`: `vn_fsizechk`'s
+    /// at the overrun, `nfs_doio`'s) and for the `SIGABRT` of a broken promise
     /// ([`pledge::pledge_fail`]): each is the running thread, and `bsd`'s glue pins that one
     /// (`hal::cpu::thread::current_pin_of`, docs/SCAFFOLDING.md). `None` for a glue whose
-    /// threads do not run here (the tests'): a write then takes the uio as the C takes a NULL
-    /// `uio_procp`, and `pledge_fail` panics, since the kill is never skipped (only under
-    /// "error", where there is none, it needs no pin).
+    /// threads do not run here (the tests'): whoever has a signal to send then panics, since
+    /// none is lost in silence (`pledge_fail` under "error" has none and needs no pin).
     fn thread_pin(_p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
         None
     }
