@@ -94,6 +94,8 @@ smp := if ncpu == "2" { "--smp 2" } else if ncpu == "4" { "--smp 4" } else { \
     error("EMIBSD_NCPU (ncpu) must be 2 or 4, not '" + ncpu + "'") }
 smp4 := "--smp 4"
 aps := if ncpu == "4" { "3" } else { "1" }
+# An item of the pool "percpumem": a pointer for each processor (`smoke-diag`'s `vmstat -m`).
+percpumem := if ncpu == "4" { "32" } else { "16" }
 
 # M16f: the interrupt controller of arm64's `virt`. `gic` 2 (the default, QEMU's) is the GICv2
 # with its GICv2m MSI frame, ampintc(4) and ampintcmsi; `EMIBSD_GIC=3` (or `just gic=3
@@ -608,7 +610,7 @@ smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --expect "bytes per page" --expect "Memory statistics by bucket size" \
         --expect "Memory resource pool statistics" --expect "/dev/sd1a       " \
         --expect "phpool       112" --expect "mbufpl       256" \
-        --expect "percpumem     16" --expect "plcache      128" \
+        --expect "percpumem     {{percpumem}}" --expect "plcache      128" \
         --expect "/dev/sd1a on / type ffs (local)" --expect "diag-42" --expect "rc=143" \
         --expect "ctty-42" --expect "/dev/ttyp" --expect "Script done, output file is /dev/null" \
         --expect "terminal device" --expect "  tty00 " \
