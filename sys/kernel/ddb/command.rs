@@ -355,7 +355,7 @@ static DB_COMMAND_TABLE: &[DbRow] = &[
 
 /// The debugger's console as a `core::fmt::Write`, for the kernel's printers; it fails once the
 /// operator has seen enough (`db_more`'s `q`), which ends the printer.
-struct DbOut<'a>(&'a Ddb);
+pub(super) struct DbOut<'a>(pub(super) &'a Ddb);
 
 impl fmt::Write for DbOut<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -1143,9 +1143,7 @@ fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
 /// `db_stack_trace_cmd`: `trace[/tu] [addr][,count]`, `bt`. A count of -1 (none given) is "no
 /// limit", as the C's signed counter makes it.
 fn db_stack_trace_cmd(ddb: &Ddb, addr: DbExpr, have_addr: bool, count: DbExpr, modif: &[u8]) {
-    db_stack_trace_print(ddb, addr as usize, have_addr, count, modif, &mut |args| {
-        db_printf(ddb, args);
-    });
+    db_stack_trace_print(ddb, addr as usize, have_addr, count, modif, &mut DbOut(ddb));
 }
 
 /// `db_find_xtrn_sym_and_offset` (`db_sym.c`): the symbol at or before `value` and the

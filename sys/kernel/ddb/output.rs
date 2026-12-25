@@ -71,6 +71,8 @@
 //!   reaches is the last column. The C divides by 0, or never leaves `db_force_whitespace`
 //!   (docs/OPENBSD_BUGS.md, row 1165). A `$maxwidth` far below 0 does not wrap around in
 //!   `db_end_line`.
+//! - `db_stack_dump`'s limit is 128 frames: the C's 256, which counts two a frame on arm64
+//!   (docs/OPENBSD_BUGS.md, row 1183).
 //!
 //! ## Redesign
 //! - The variables are a [`DbOutput`], a member of the debugger ([`Ddb`]); each is an atomic,
@@ -78,7 +80,7 @@
 //! - `db_stack_dump` reads its own frame's address with `hal::cpu::trap::frame_address` and is
 //!   not inlined, so the trace starts at the function that calls it.
 
-use core::fmt::Arguments;
+use core::fmt::{self, Arguments};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use hal::cpu::cpu_number;
@@ -349,6 +351,20 @@ pub fn db_format<'a>(
     &buf[..end]
 }
 
+/// `printf(9)` as the writer of a trace, each line one call of it.
+struct Printf;
+
+impl fmt::Write for Printf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.write_fmt(format_args!("{s}"))
+    }
+
+    fn write_fmt(&mut self, args: Arguments<'_>) -> fmt::Result {
+        printf(args);
+        Ok(())
+    }
+}
+
 /// `db_stack_dump`: prints a stack trace of the current CPU through `printf`, guarding against
 /// a fault while tracing.
 #[inline(never)]
@@ -369,11 +385,9 @@ pub fn db_stack_dump(ddb: &Ddb) {
         ddb,
         frame_address(),
         true,
-        256, /* low limit */
+        128, /* low limit */
         b"",
-        &mut |args| {
-            printf(args);
-        },
+        &mut Printf,
     );
     printf(format_args!("End of stack trace.\n"));
     intrace.store(0, Ordering::Release);

@@ -62,10 +62,11 @@
 //!   the threads on a CPU after a panic, is `kern_proc.c`'s and a visible stub.
 //! - The "ddb.html" notice, which asks for an OpenBSD bug report, is not printed by this
 //!   kernel; `ddb_msg_shown` is still set, so the thread list prints once.
-//! - The backtrace after a panic asks for 20, not the C's 14. The limit counts two a frame on
-//!   arm64, as the C's loop does, and a panic has three frames of Rust's between the one that
-//!   prints (the C's `panic`) and the caller: the panic handler, `core`'s `panic_fmt` and
-//!   `kpanic` or `hal_panic`. So as many callers are shown as in OpenBSD.
+//! - The backtrace after a panic is of 10 frames. The C asks for 14 and gets 7 of them on
+//!   arm64, where its loop counts two a frame (docs/OPENBSD_BUGS.md, row 1183), and a panic has
+//!   three frames of Rust's between the one that prints (the C's `panic`) and the caller: the
+//!   panic handler, `core`'s `panic_fmt` and `kpanic` or `hal_panic`. So as many callers are
+//!   shown as in OpenBSD.
 //!
 //! ## Redesign
 //! - `ddb_msg_shown` and the registers are members of the debugger, which is an argument.
@@ -73,7 +74,7 @@
 
 use core::sync::atomic::Ordering;
 
-use super::command::{db_command_loop, db_print_loc_and_inst, db_show_all_procs};
+use super::command::{DbOut, db_command_loop, db_print_loc_and_inst, db_show_all_procs};
 use super::machine::{
     DbExpr, db_enter, db_stack_trace_print, is_breakpoint_trap, is_watchpoint_trap,
 };
@@ -82,9 +83,9 @@ use super::run::{db_restart_at_pc, db_stop_at_pc};
 use super::var::Ddb;
 use crate::base::panic::DB_CONSOLE;
 
-/// The backtrace's limit after a panic: the C's arbitrary 14, and two for each of the three
-/// frames Rust's panic adds (see the module's deviations).
-const PANIC_TRACE: DbExpr = 14 + 2 * 3;
+/// The backtrace's frames after a panic: the 7 that the C's arbitrary 14 gives, and the three
+/// that Rust's panic adds (see the module's deviations).
+const PANIC_TRACE: DbExpr = 7 + 3;
 
 /// `db_trap`: the debugger's entry from a trap of `kind`, with its registers in the debugger's
 /// state.
@@ -117,9 +118,7 @@ pub fn db_trap(ddb: &Ddb, kind: i32) {
                 let _ = db_show_all_procs(ddb, 0, false, 0, b"o");
             }
             // then the backtrace
-            db_stack_trace_print(ddb, pc, false, PANIC_TRACE, b"", &mut |args| {
-                db_printf(ddb, args);
-            });
+            db_stack_trace_print(ddb, pc, false, PANIC_TRACE, b"", &mut DbOut(ddb));
 
             if db_print_position(ddb) != 0 {
                 db_printf(ddb, format_args!("\n"));
