@@ -65,7 +65,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.2 | pool(9), native in `hal` | N9.0.1, N9.0.2 |
 | N9.3 | malloc(9) and the global allocator, native in `hal` | N9.2 |
 | N9.4 | the old locks, lists and trees | N9.1, N9.3 |
-| N9.5 | the clock's work and each processor's data | N9.0.1 |
+| N9.5 | the clock's work and each processor's data (done 2026-12-24) | N9.0.1 |
 | N9.6 | the remaining sysctl values | N9.7 |
 | N9.7 | the glue of open files and `uiomove` | N9.0.5 |
 | N9.8 | the glue of processes: the kernel implements its own | N9.5, N9.7 |
