@@ -61,6 +61,10 @@
 //!   the threads on a CPU after a panic, is `kern_proc.c`'s and a visible stub.
 //! - The "ddb.html" notice, which asks for an OpenBSD bug report, is not printed by this
 //!   kernel; `ddb_msg_shown` is still set, so the thread list prints once.
+//! - The backtrace after a panic asks for 20, not the C's 14. The limit counts two a frame on
+//!   arm64, as the C's loop does, and a panic has three frames of Rust's between the one that
+//!   prints (the C's `panic`) and the caller: the panic handler, `core`'s `panic_fmt` and
+//!   `kpanic` or `hal_panic`. So as many callers are shown as in OpenBSD.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,6 +79,10 @@ use kernel::base::prf::db_printf;
 /// `ddb_msg_shown`: the thread list (and, in OpenBSD, the bug-report notice) was printed
 /// after a panic.
 static DDB_MSG_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// The backtrace's limit after a panic: the C's arbitrary 14, and two for each of the three
+/// frames Rust's panic adds (see the module's deviations).
+const PANIC_TRACE: usize = 14 + 2 * 3;
 
 /// `db_trap`: the debugger's entry from a trap of `type_` with `code`, with the registers in
 /// `ddb_regs`.
@@ -108,7 +116,7 @@ pub fn db_trap(type_: i32, code: i32) {
                 let _ = db_show_all_procs(0, false, 0, b"o");
             }
             // then the backtrace
-            db_stack_trace_print(db_dot, false, 14 /* arbitrary */, b"", pr);
+            db_stack_trace_print(db_dot, false, PANIC_TRACE, b"", pr);
 
             if db_print_position() != 0 {
                 db_printf(format_args!("\n"));
