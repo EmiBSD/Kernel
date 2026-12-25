@@ -32,7 +32,6 @@ pub mod proc;
 pub mod queue;
 pub mod refcnt;
 pub mod rwlock;
-pub mod staticcell;
 pub use sysdefs::base::syslimits;
 pub mod systm;
 pub mod tree;

@@ -36,8 +36,6 @@ paths = [
     "sys/boot/**",
     "sys/bsd/stand/**",
     # Runtime: the primitives every subsystem builds on.
-    # Statics.
-    "sys/bsd/sys/staticcell.rs",
     # Locks and reference counts.
     "sys/bsd/sys/mutex.rs",
     "sys/bsd/kern/kern_lock.rs",
