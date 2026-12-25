@@ -901,3 +901,6 @@ metadata:
 - `git -C <the main checkout>` is refused to a worktree agent, reading included: use the worktree's own `git log <branch>`, whose refs are shared.
 - A smoke recipe with no `--expect` fails at once: `cargo xtask smoke` wants at least one line to look for.
 - `hal-check` D2: `sys/kernel/dev/` names of `hal` only dev, sync, mem, ds, cpu, user, sysbytes, prf, assert, random, bridges and cons; a boot helper of `hal` for a driver goes through one of them.
+- A smoke that expects only an exit status and a line of the loader proves nothing about where the kernel died: `--expect-marks` compares the boot's zone marks on QEMU's stderr exactly (N9.10).
+- A probe that must show a difference needs its "before" kernel to lack every part of the fix, and an output of its own: a silent hang on both sides says nothing.
+- `git merge-tree --write-tree <branch> main` shows the conflicts of a merge without touching the tree.

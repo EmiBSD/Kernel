@@ -98,3 +98,7 @@ metadata:
 - A `global_asm!` text must not hold a literal `{NAME}` even in a comment, and its macros' names are one namespace for the whole crate.
 - A boot value handed to Rust from assembly is best a type with no public constructor that is neither `Copy` nor `Clone` (`hal::boot::LoaderArgs`): the functions that take it become safe, since who has one is the boot.
 - The memory lines of a boot (`avail mem`) move by a page when the image grows by one: compare the rest of the serial output, not that number.
+- arm64's `_start` before `VBAR_EL1` is loaded: a boot CPU's exception goes to EDK2's vectors (`Synchronous Exception at 0x..`), a secondary CPU's has none and runs astray in flash.
+- An early exception reaches `fault()`/`db_ktrap()` before `curcpu()` works: anything they read first must be preceded by `Cpu::panic_early`; ddb with no console then waits in `cngetc` for ever, as the C.
+- A token that carries what a hot path needs (the pmap's address in `Next`) stays cheap in dev builds only if the read is a non-generic function compiled in `hal`: a generic one is compiled in the caller's crate without folding.
+- A size pinned for arm64 is a `const _: () = assert!(size_of::<T>() == N)` under the target's `cfg`; the host's size is not evidence.
