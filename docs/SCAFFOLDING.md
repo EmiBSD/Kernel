@@ -497,4 +497,4 @@ does.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `pub use sysdefs::..` of the names userland sees that moved into `sysdefs` (`pool.h`'s `KERN_POOL_*` and `Kinfo*`; `param.h`'s `BSD`, `OpenBSD`, `MAXCOMLEN`, `MAXLOGNAME`, `_DEV_BSHIFT`, `dbtob`, `powerof2`; `CLOCKS_PER_SEC` and `clock_encode`; `Loadavg`; `OFILESIZE`) | `sys/bsd/sys/{pool,malloc,param,_time,resource,filedesc}.rs` | `bsd`'s importers name the header by LZ's path (decision 54 has no re-export outside `bsd`) | N9, each with its file, `bsd` at the latest |
+| `pub use sysdefs::..` of the names userland sees that moved into `sysdefs` (`param.h`'s `BSD`, `OpenBSD`, `MAXCOMLEN`, `MAXLOGNAME`, `_DEV_BSHIFT`, `dbtob`, `powerof2`; `OFILESIZE`) | `sys/bsd/sys/{param,filedesc}.rs` | `bsd`'s importers name the header by LZ's path (decision 54 has no re-export outside `bsd`) | N9, each with its file, `bsd` at the latest |

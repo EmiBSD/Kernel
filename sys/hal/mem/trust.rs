@@ -27,9 +27,9 @@
 //! `pool(9)` and `malloc(9)` were bridges too (`PoolBackend`, `Malloc`) until N9.2 and N9.3:
 //! they are `hal::mem::poolcore` and `hal::mem::kmem` now, so an item and a block are argued
 //! there and only their pages cross the boundary. What is left of `RawPool` here is the static
-//! arena, and off the target the doubles tests register, of both. That the block is the kernel's memory,
-//! exclusively the caller's until it is freed through the same implementation, is the
-//! **registration contract** (`sys/hal/bridges.rs`; for the page provider, the contract of
+//! arena, and off the target the doubles tests register, of both. That the block is the
+//! kernel's memory, exclusively the caller's until it is freed through the same implementation,
+//! is the **registration contract** (`sys/hal/bridges.rs`; for the page provider, the contract of
 //! `crate::mem::kmbuf::PageMemory`), on which the `// SAFETY:` of every site that makes a
 //! reference or a slice of such a block rests. It is a documented trust boundary, not a
 //! compile-time proof, and it goes with the bridges (N9) and, for the pages, when the kernel

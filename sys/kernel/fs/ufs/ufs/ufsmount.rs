@@ -65,11 +65,9 @@
 //!   `UfsmountG` member, `bsd`'s ext2fs's `um_e2fs`, went with it). By the types,
 //!   FFS's is 112 bytes and EXT2FS's 120 since N9.3 (an owned array says no longer whose
 //!   allocator it is of; 144 each before), asserted below, so an FFS mount pays the enum's tag
-//!   and 8 bytes; the block stays in
-//!   `malloc`'s 512-byte bucket (asserted too), so `vmstat -m`'s `UFS mount` row should not change (the
-//!   requests are the C's).
-//!   `um_export` (`struct netexport`, the
-//!   NFS server's) is the mount's own since N6.7b0 (`Mount::export`, `kernel::fs::export`;
+//!   and 8 bytes; the block stays in `malloc`'s 512-byte bucket (asserted too), so
+//!   `vmstat -m`'s `UFS mount` row should not change (the requests are the C's).
+//!   `um_export` (`struct netexport`, the NFS server's) is the mount's own since N6.7b0 (`Mount::export`, `kernel::fs::export`;
 //!   N5.5b0 to N6.7a the glue's member): `vfs_export` and `vfs_export_lookup` read it from the
 //!   mount, which all three of its readers hold. The quota members (`um_quotas`, `um_cred`, `um_btime`,
 //!   `um_itime`, `um_qflags`) are the structure's own since N5.5a2.

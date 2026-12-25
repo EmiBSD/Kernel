@@ -631,9 +631,10 @@ pub struct MArray<T> {
 impl<T> MArray<T> {
     /// `mallocarray(n, sizeof(T), ty, flags)`, element `i` set to `init(i)`: `None` when
     /// `malloc` returns `NULL` (`M_NOWAIT`, `M_CANFAIL`), and when `n * size_of::<T>()`
-    /// overflows under `M_CANFAIL`; the overflow without it is `panic(9)`, as the C's. With `M_WAITOK` alone it sleeps for the memory. `n` may be 0
-    /// (`malloc(0)`, a block of the smallest bucket, as the C asks for one). A panic in
-    /// `init` leaks the block and the elements made so far.
+    /// overflows under `M_CANFAIL`; the overflow without it is `panic(9)`, as the C's. With
+    /// `M_WAITOK` alone it sleeps for the memory. `n` may be 0 (`malloc(0)`, a block of the
+    /// smallest bucket, as the C asks for one). A panic in `init` leaks the block and the
+    /// elements made so far.
     pub fn new(ty: i32, flags: i32, n: usize, mut init: impl FnMut(usize) -> T) -> Option<Self> {
         const {
             assert!(size_of::<T>() != 0, "MArray of a zero-sized type");

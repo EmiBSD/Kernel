@@ -19,7 +19,8 @@
 /* <CODE> */
 //! Host microbenchmarks of the allocators `hal` holds (decision 43): pool(9)
 //! (`hal::mem::poolcore`, `hal::mem::poolcache`; N9.2) behind the typed pools every subsystem
-//! uses, and malloc(9) (`hal::mem::kmem`; N9.3) behind its owned boxes. Never part of a kernel image; it measures and changes nothing.
+//! uses, and malloc(9) (`hal::mem::kmem`; N9.3) behind its owned boxes. Never part of a kernel
+//! image; it measures and changes nothing.
 //!
 //! `cargo bench -p kernel --features doubles --bench mem` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).

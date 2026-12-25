@@ -88,8 +88,9 @@
 //! - `cd_devs` is an owned array of `Option<NonNull<Device>>` slots (the C's `void *`), read
 //!   through [`Cfdriver::cd_dev`], and `cd_ndevs` its length; a [`Device`] owns the block it
 //!   heads (`dv_block`, N9.3); `dv_ref` is atomic, as `atomic_inc_int` makes it in C.
-//! - Fields autoconfiguration changes after boot (`cf_unit`, `cf_fstate`, `cd_devs`, every `struct device` member) are `Cell`s: the C changes them under the
-//!   kernel lock, which a single CPU without preemption provides here.
+//! - Fields autoconfiguration changes after boot (`cf_unit`, `cf_fstate`, `cd_devs`, every
+//!   `struct device` member) are `Cell`s: the C changes them under the kernel lock, which a
+//!   single CPU without preemption provides here.
 //! - The prototypes of the suspend/resume (`request_sleep`, `sleep_state`, ...), root-device
 //!   (`findblkmajor`, `setroot`, `parsedisk`, ...) functions belong to files that are not
 //!   ported (`subr_suspend.c`, `kern/subr_disk.c`); only their types and constants are here.
