@@ -462,7 +462,8 @@ fn read(path: &Path) -> Result<String> {
     fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
-fn arch_arm64(args: &[&str]) -> Result<()> {
+/// Refuses any `--arch` but arm64.
+pub(crate) fn arch_arm64(args: &[&str]) -> Result<()> {
     match crate::flag(args, "--arch")? {
         "arm64" => Ok(()),
         other => Err(format!("--arch {other}: only arm64 until N10 (decision 44)").into()),
@@ -589,13 +590,11 @@ fn include_files(sys: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
-/// `cargo xtask include --arch arm64 --out DIR`.
-pub fn include(root: &Path, args: &[&str]) -> Result<()> {
-    arch_arm64(args)?;
-    let out = PathBuf::from(crate::flag(args, "--out")?);
+/// Copies the headers of `include/` to `out`, which is made afresh; how many files.
+pub(crate) fn copy_headers(root: &Path, out: &Path) -> Result<usize> {
     let files = include_files(&root.join(crate::REFERENCE_DIR).join("sys"))?;
     if out.exists() {
-        fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        fs::remove_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     }
     for (rel, src) in &files {
         let dst = out.join(rel);
@@ -606,10 +605,17 @@ pub fn include(root: &Path, args: &[&str]) -> Result<()> {
     }
     std::os::unix::fs::symlink("arm64", out.join("machine"))
         .map_err(|e| format!("{}/machine: {e}", out.display()))?;
+    Ok(files.len())
+}
+
+/// `cargo xtask include --arch arm64 --out DIR`.
+pub fn include(root: &Path, args: &[&str]) -> Result<()> {
+    arch_arm64(args)?;
+    let out = PathBuf::from(crate::flag(args, "--out")?);
+    let files = copy_headers(root, &out)?;
     println!(
-        "include: {}: {} files, machine -> arm64",
-        out.display(),
-        files.len()
+        "include: {}: {files} files, machine -> arm64",
+        out.display()
     );
     Ok(())
 }

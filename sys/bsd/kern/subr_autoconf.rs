@@ -840,7 +840,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::machine::Machine;
     use crate::sys::device::{
         CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,

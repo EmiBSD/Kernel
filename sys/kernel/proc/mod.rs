@@ -253,6 +253,7 @@ use hal::sync::refcnt::Refcnt;
 use hal::sync::rwlock::{Guarded, RawRwlock, Witness};
 use hal::sync::seqlock::StrSlot;
 use hal::sync::slot::ReadMostly;
+use hal::vm::pmap::PmapRef;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Pid, Uid};
 
@@ -2555,27 +2556,35 @@ impl<G: ProcGlue> Thread<G> {
 
     /// `p->p_vmspace = vm` (`fork1`'s copy of the process's, exec's, the reaper's `NULL`): the
     /// old handle. The word keeps the address exposed: `bsd`'s `vmspace()` turns it back into
-    /// a reference until N4.5.
+    /// a reference until N4.5. The switch to the thread loads `vm`'s pmap from now on
+    /// (`hal::cpu::thread::set_pmap`, which takes only the running thread, a new one or a dead
+    /// one); the running thread's caller loads it here (`pmap_activate`).
     pub fn set_vmspace(&self, vm: Option<VmspaceRef>) -> Option<VmspaceRef> {
         let addr = vm
             .as_ref()
             .map_or(0, |v| PoolArc::as_ptr(v).expose_provenance());
-        let mut g = self.p_p.ps_mtx.lock();
-        let old = core::mem::replace(self.vmspace.get_mut(&mut g), vm);
-        self.vmspace_word.store(addr, Ordering::Release);
+        let pmap = vm.as_ref().map(|v| v.vm_map.pmap().clone());
+        let old = {
+            let mut g = self.p_p.ps_mtx.lock();
+            let old = core::mem::replace(self.vmspace.get_mut(&mut g), vm);
+            self.vmspace_word.store(addr, Ordering::Release);
+            old
+        };
+        // Never the pmap's last handle: `old` has one, and the caller drops it.
+        drop(hal::cpu::thread::set_pmap(self, pmap));
         old
     }
 
     /// `p->p_vmspace = None` under the caller's guard of its process's `ps_mtx` (the reaper's
-    /// zap of a dead main thread's copy, which its process keeps): the old handle, which the
-    /// caller drops outside the lock.
+    /// zap of a dead main thread's copy, which its process keeps): the old handle and the
+    /// switch's of its pmap, which the caller drops outside the lock, in this order.
     pub fn take_vmspace_locked(
         &self,
         g: &mut hal::sync::mutex::MutexedGuard<'_, PsMtx<G>>,
-    ) -> Option<VmspaceRef> {
+    ) -> (Option<PmapRef>, Option<VmspaceRef>) {
         let old = self.vmspace.get_mut(g).take();
         self.vmspace_word.store(0, Ordering::Release);
-        old
+        (hal::cpu::thread::set_pmap(self, None), old)
     }
 
     /// `p->p_vmspace` as an address, read without the lock (the fault and syscall paths' read

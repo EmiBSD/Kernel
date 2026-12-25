@@ -145,7 +145,7 @@
 //!   address into a function (LZ's `DbFncallFn` and its `unsafe` went): it calls through
 //!   `hal::cpu::trap::DbCallToken::call`, whose fault comes back as data that this prints
 //!   with `db_printf` (the deviation above). The token is taken once at boot
-//!   ([`db_call_take`], from `hal_bridges_register`, through [`take_token`]) and
+//!   ([`db_call_take`], from `hal_bridges_first`, through [`take_token`]) and
 //!   held here ([`db_call_token`]), which arm64's trace also reads through.
 //! - Earlier call sites followed the kernel's redesigns (adapted before U28): `kernel::vm::
 //!   meter`'s `uvmexp_print`, `kernel::proc`'s process tables (`show proc`, `ps`),
@@ -973,7 +973,7 @@ pub fn db_error(s: Option<&str>) -> DbError {
 const TOKEN_TAKE_SPINS: u32 = 1 << 20;
 
 /// Takes one of `hal`'s take-once tokens (`take`, its `take()`) into `slot`, once: ddb's
-/// ([`db_call_take`]) and mm(4)'s, which `hal_bridges_register` asks for before any user process
+/// ([`db_call_take`]) and mm(4)'s, which `hal_bridges_first` asks for before any user process
 /// runs. Another call keeps what is held. `panic(9)` naming `what` when the token is gone
 /// and was not stored here: someone else took it. mm(4) (`arch/arm64/arm64/mem.rs`) imports it
 /// from here, so the slice that moves ddb leaves mm(4) a take of its own (docs/SCAFFOLDING.md).
@@ -1022,7 +1022,7 @@ fn held_token<T: Sync + 'static>(
 /// The one `hal::cpu::trap::DbCallToken`, ddb's `call` and reads (U28).
 static DB_CALL: OnceStatic<&'static DbCallToken> = OnceStatic::new();
 
-/// Takes `hal`'s one `DbCallToken` for ddb's `call` and its reads. `hal_bridges_register`
+/// Takes `hal`'s one `DbCallToken` for ddb's `call` and its reads. `hal_bridges_first`
 /// calls it beside the other tokens' takes, before any code of the kernel or ABI crates runs, so none of
 /// them can hold the token (a call of any kernel address); another call keeps what is held.
 /// `panic(9)` when the token is gone and was not stored here: someone else took it.

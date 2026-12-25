@@ -17,14 +17,17 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The trust boundary of the memory bridges: the checks `hal` makes on every block the
+//! The trust boundary of the memory providers: the checks `hal` makes on every block the
 //! kernel's allocators hand it, before it trusts the block.
 //!
-//! The memory bridges (`PoolBackend`/`RawPool`, `Malloc`) and the kernel map's page provider
-//! (`PageMemory`) are safe traits (decision 30): their implementations (the bridges registered
-//! once by the kernel's boot path with the kernel's own `pool(9)` and `malloc(9)`; the
-//! provider the kernel's own `km` is and passes down as a value, N3.2) build nothing unsafe;
-//! they return a pointer and the size they granted. That the block is the kernel's memory,
+//! What gives `hal` memory from outside is a safe trait (decision 30): the `Malloc` bridge,
+//! registered once by the kernel's boot path with the kernel's own `malloc(9)` (until N9.3); a
+//! pool's pages (`PageSource`: the kernel's `KmPages`, and the mbufs' own) and the kernel map's
+//! page provider (`PageMemory`), which the kernel's own `km` is and passes down as a value
+//! (N3.2). They build nothing unsafe; they return a pointer and the size they granted.
+//! `pool(9)` was a bridge too (`PoolBackend`) until N9.2: it is `hal::mem::poolcore` now, so
+//! a pool's items are argued there and only its pages cross the boundary. What is left of
+//! `RawPool` here is the static arena, and off the target the doubles tests register. That the block is the kernel's memory,
 //! exclusively the caller's until it is freed through the same implementation, is the
 //! **registration contract** (`sys/hal/bridges.rs`; for the page provider, the contract of
 //! `crate::mem::kmbuf::PageMemory`), on which the `// SAFETY:` of every site that makes a
@@ -46,8 +49,8 @@
 //! The machine's `kcopy` (`kcopy_in`/`kcopy_out` of `arch/<machine>/copy.rs`, `hal`'s own since
 //! N4.8b; the `UserCopy` bridge's before) writes and reads kernel memory named by an address.
 //! `hal` calls it for the holders of `hal::user`'s take-once tokens and for its windows.
-//! Every token is taken at boot (`hal_bridges_register`'s first steps, before any user process
-//! runs; a token already gone panics the boot) and kept by one module in a private static.
+//! Every token is taken at boot (`hal_bridges_first`, the image's first act, before any user
+//! process runs; a token already gone panics the boot) and kept by one module in a private static.
 //!
 //! The `hal::user::KcopyToken` is `uiomove`'s, for its `UIO_SYSSPACE` leg: held by
 //! `kernel::file::uio` (decision 74, D3), which gives no other module the token nor a function
@@ -125,10 +128,10 @@
 //! A pool's page source (`hal::mem::pool::PageSource`, N6.0) is a value the kernel passes when it
 //! makes the pool (`BoxPool::init_with_source`, `TypedPool::init_with_source`): its pages
 //! are kernel memory the pool may write its items into, nothing else's until `free` takes them
-//! back. `bsd`'s pool backend asks for them through `hal::mem::pool::source_page`, which runs
-//! every page through [`check_block`] (the length asked for, aligned to it when the pool
-//! wants it aligned) before `pool(9)` writes a header into it. The one production source is
-//! the kernel's (N6.1's mbuf pages over `km_alloc`).
+//! back. `pool(9)` (`hal::mem::poolcore`) asks for them through `hal::mem::pool::source_page`,
+//! which runs every page through [`check_block`] (the length asked for, aligned to it when the
+//! page's header goes in it, else to the pool's items) before it writes into the page. The
+//! production sources are the kernel's: the default ones (`kernel::base::pool`) and the mbufs'.
 //!
 //! The SMR CPU walk (`hal::sync::smr::CpuWalk`, N6.0) is a value the SMR thread passes to
 //! `hal::sync::smr::Batch::run`: the kernel's scheduler (`kernel::base::smr::SchedCpus`), the one
@@ -181,33 +184,25 @@
 //! device's writes race nothing the language sees, and a discarded line loses nothing a
 //! reference observes.
 //!
-//! The bootloader's device tree (`hal::mem::fdtblob`, N7.2b0) is an eighth, the machine's boot's
-//! word, as `PhysPages::steal`'s frames are the provider's: the first pointer given to
-//! `fdtblob::probe` is the device tree the bootloader handed over, with the provenance the boot
-//! made it with, which allows writes (made from an address, or from a `&mut`/`*mut` of the
-//! memory, never from a `&[u8]`: `with_boot_mut` writes through it), its 40-byte header mapped there when `probe` is called and all its `fh_size`
-//! bytes when `fdtblob::with_boot_mut` or `fdtblob::adopt` is, for the kernel's whole run (the
-//! direct map, never torn down, or `stand`'s `FDT_COPY` static in the kernel image, whose one
-//! `&mut`, `stand`'s `get_mut` in `_start`, ends before the boot names the tree), and none of
-//! its frames given to an allocator. It is written once, by the boot, before `adopt`: boot(8)'s
-//! path (arm64's `getbootinfo`) takes `with_boot_mut`'s one mutable view to copy the softraid
-//! boot UUID and key out of `/chosen` and zero them (the C's `explicit_bzero` in `initarm`),
-//! with the blob mapped read-write (efiboot's `EfiLoaderData` copy through the direct map), and
-//! nothing writes it after `adopt` (the kernel has no write side of the tree). What `fdtblob`
-//! enforces: one mutable view ever, refused once `adopt` has run or the seal is set, and no
-//! `probe` or `adopt` while it lives, so it never aliases a shared view; the address not null,
-//! the range not wrapping and at most `isize::MAX` bytes, the magic FDT's. Who upholds the rest:
-//! the machine's boot, on the boot CPU, which names the tree first (arm64's `getbootinfo` and
-//! `initarm`, through `bsd`'s `fdt_get_size`/`fdt_init`); a later caller gets that blob or
-//! `panic(9)` (another address), and `fdtblob::seal`, the first step of `bsd`'s
-//! `hal_bridges_register` (before which no `forbid` crate's code picks an address), makes a
-//! first address or a mutable view `panic(9)` too, so on amd64, whose boot names none, no tree
-//! is ever viewed. What arm64's `initarm` checks: the blob's physical range (through the
-//! direct map or the image, each bounded by its map's end) overlaps no usable region, so the
-//! page allocator never hands out its frames; that `fh_size` is no larger than what the boot
-//! mapped is the boot's word (boot(8)'s path maps exactly `fh_size` bytes, `getbootinfo`). The
-//! `// SAFETY:` of `fdtblob`'s two views rests on it. The boundary goes when the blob is
-//! relocated into memory the kernel owns (the C's copy into stolen pages, N9's `initarm`).
+//! What the boot loader passed is an eighth (`hal::boot`, N9.10; the device tree alone since
+//! N7.2b0). The loader is trusted, as in the C; no caller is. The words efiboot leaves in
+//! registers reach Rust once, in the boot CPU's landing (`arch/arm64/boot.rs`), before any code
+//! above `hal` runs, so nobody else can name an address the loader left. Taken on its word:
+//! that the image, its symbols and free memory fill the 64 MB block it runs in, and that the
+//! address in `x2` is a flattened device tree of `fh_size` bytes in memory of the loader's own
+//! (`EfiLoaderData`), which no firmware or device writes any more. The landing maps the header,
+//! reads the size, maps the rest (the direct map, never torn down) and refuses a tree without
+//! FDT's magic, past the direct map or inside the block. The tree is written once, before
+//! `fdtblob::adopt`: the boot takes `with_boot_mut`'s one mutable view to copy the softraid boot
+//! UUID and key out of `/chosen` and zero them (the C's `explicit_bzero` in `initarm`), and
+//! `fdtblob` refuses that view once the shared one exists, and the shared one while it lives. That
+//! its frames go to no allocator is a check of arm64's `initarm` (they overlap no usable
+//! region), which `hal` cannot see. Other memory of the loader's is only copied out
+//! (`LoaderArgs::read_phys`: the EFI memory map), through gigabytes `direct_map` mapped, never
+//! from the block or the tree, and never after the pmap's bootstrap, the first time any of it
+//! may hold a Rust object. The `// SAFETY:` of `fdtblob`'s two views and of `read_phys` rest on
+//! it. The boundary narrows to the landing when the blob is relocated into memory the kernel
+//! owns (the C's copy into stolen pages; N9's `initarm`).
 //!
 //! ## Redesign
 //! - Not a port: the C trusts `km_alloc`, `pool_get` and `malloc` silently. Here the trust is

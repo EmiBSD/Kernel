@@ -23,9 +23,11 @@
 // aarch64 host; amd64's goes beside it at N10.
 #[cfg(target_arch = "aarch64")]
 pub mod boot;
+pub mod dma_alloc;
 pub mod extent;
 pub mod idxq;
 pub mod log;
+pub mod pool;
 pub mod prf;
 pub mod reboot;
 pub mod smr;

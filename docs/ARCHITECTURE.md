@@ -73,7 +73,7 @@ whole LZ tree, legacy, deleted at N9; and `boot/`, the boot loaders, separate bi
 the zero-unsafe plan: `libsa/`, `efi/`, `loader/` (boot(8)), `arm64/` and `amd64/` (the efiboot crates, amd64's with
 its three libsa files; frozen, decision 44). Package names did not change but `boot`, now `loader`
 (`bsd`, `libsa`, `efi`, `efiboot-arm64`, `efiboot-amd64`), nor did any module path. `bsd/stand/` is not
-a loader: it is the kernel binary's own boot entry (`bsd`'s `mod stand`: boot(8)'s `bootarg_main` and `start_kernel`; `mod.rs` and `bootarg.rs`
+a loader: it is the kernel binary's own boot entry (`bsd`'s `mod stand`: `hal`'s `_start` calls its `kernel_start`, then `start_kernel`; `mod.rs` and `bootarg.rs`
 are all that is left), and `unsafe-report` counts it with `bsd` since decision 57, because it is
 compiled into the kernel image. `init/` stays at the root.
 
@@ -159,7 +159,7 @@ write guard sleeps with `rwsleep` and runs a closure unlocked), `hal::sync::perc
 `hal::sync::refcnt::Refcnt`, `hal::cpu::intr::splraise` (a guard that restores only a level it raised),
 `hal::cpu` (the CPU's identity), `hal::mem::kmbuf::KmBuf` (pageable kernel memory it owns),
 `hal::mem::pool::TypedPool<T>` with `PoolArc<T>` (one `pool(9)` per type, so `vmstat -m` and
-`systat pool` name it), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type),
+`systat pool` name it; `pool(9)` itself is `hal::mem::poolcore` and `poolcache` since N9.2), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type),
 `hal::user::UserPtr<T>` with `abi_pod!` (typed user copies), `hal::sync::sleep` (`wakeup`) and
 `hal::cons` (the console primitive). What still lives in `bsd` is reached through
 `hal::bridges`, a registry of safe traits `bsd` fills at boot (`sys/kern/hal_bridges.rs`,
@@ -167,7 +167,7 @@ called by `stand::start_kernel` before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
-`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9). N3 paid
+`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
 implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
@@ -275,16 +275,20 @@ Three implementors:
 
 OpenBSD's `boot(8)` on every medium; on arm64 (the only arch built until N10, decision 44)
 QEMU -> EDK2 -> `BOOTAA64.EFI` (`sys/boot/arm64/efiboot`, OpenBSD's efiboot) -> `/bsd` read
-from the FFS root of the boot disk -> `locore0.S`'s `_start` (MMU on, an identity map, `x0` the
-end of the symbols, `x2` the device tree) -> `bootarg_main` in `sys/bsd/stand/bootarg.rs` ->
+from the FFS root of the boot disk -> `hal`'s `_start` (`sys/hal/arch/arm64/start.S`; MMU on, an
+identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s landing
+(`sys/hal/arch/arm64/boot.rs`: the vectors, the device tree mapped and named) -> `kernel_start` in
+`sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
+(`hal::boot::LoaderArgs`, the only way to it above `hal`) -> the first registrations
+(`hal_bridges_first`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
 `machine::BootInfo` (memory map, direct map offset, kernel load addresses, DTB/RSDP pointers,
 the UEFI system table and memory map (efiboot's `openbsd,uefi-*` properties), command line; it
 lives in `sys/bsd/machine/bootinfo.rs` so the machine traits can name it), filled by
 `Cpu::getbootinfo` -> `stand::start_kernel` -> `boothowto` and the boot DUID (`BootInfo::boothowto`,
 the `boot(8)` letters `-a -c -d -s` as `initarm` parses them) ->
-`machine::Machine::early_init(&BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
-ported: the message buffer, `consinit()`, and `db_enter()` for `boot -d`) -> the `bsd: booted on`
-banner -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
+`machine::Machine::early_init(&LoaderArgs, &BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
+ported: `consinit()`, and `db_enter()` for `boot -d`; `getbootinfo` set up the message buffer) -> the
+`bsd: booted on` banner -> the other registrations (`hal_bridges_register`) and `abi_boot` -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
 exit where proc0 would go to sleep. The root is the boot disk's, found by the DUID efiboot
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
@@ -306,7 +310,15 @@ halts.
 What efiboot guarantees at entry is the C's contract (`reference/openbsd-src/sys/arch/arm64/stand/efiboot/exec_arm64.c`):
 the kernel loaded into a 64 MB block, the MMU on with an identity map, interrupts masked, the
 device tree and the EFI memory map in loader data. The kernel builds its own direct map and
-trap vectors (`locore0.S`, then `hal`'s pmap bootstrap) before reclaiming loader memory.
+trap vectors (`hal`'s `start.S`, then its pmap bootstrap) before reclaiming loader memory.
+
+Where a boot died, before the console can say it (N9.10): from `drop_to_el1` until its landing a
+CPU's exceptions go to `early_vectors` (`sys/hal/arch/arm64/start.S`), which stop it there, under
+feature `qemu` with the emulator's status 37; each step writes its zone mark on the emulator's
+error output (`hal::boot::Zone`: `1` to `8`, a secondary CPU's `a` to `e`), and so does `panic(9)`
+its text. The smokes' harness prints that output when a boot fails; no serial line changes. An
+image made with `--boot-die MARK` dies at that mark, which the `smoke-bootdie-*` recipes use to
+prove each one. A release kernel has the early vectors and none of the marks.
 
 ### Why Limine, and why it went (history)
 
@@ -353,7 +365,8 @@ and `#[unsafe(link_section)]` are stable; `core` and `alloc` ship precompiled fo
 
 ## Linking
 
-`sys/arch/<arch>/conf/kernel.ld` (arm64: base `0xffffffff80000000` with physical addresses
+arm64's script is `sys/hal/arch/arm64/kernel.ld`, beside the assembly whose labels it orders
+(N9.10; the image package's `build.rs` names it); amd64's is its tree's `conf/kernel.ld` (arm64: base `0xffffffff80000000` with physical addresses
 from 0 and the entry at `_start`'s offset, from M14; amd64: OpenBSD's layout from
 M14, `KERNTEXTOFF` with physical addresses from `0x1000000`, "Boot loaders"),
 `PHDRS` text/rodata/data, `.eh_frame`/`.note` discarded.
@@ -410,7 +423,7 @@ missing; decision 47 records what went with it. The pieces now:
   `kernel::proc::fork::init`.
   `abi` registers nothing: `abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone,
   and `entry` calls `abi`'s one function for `svc` directly. The kcopy tokens are taken before
-  it (`hal_bridges_register`'s first steps), and `abi-check` R6 keeps `abi` out of `hal::user`.
+  it (`hal_bridges_first`), and `abi-check` R6 keeps `abi` out of `hal::user`.
 - **The dispatch** (decision 53, N7.abi2; the caller changed in decision 56's E2). `entry`
   calls `abi::arch::current::svc` with the trapping thread's registers as a
   `&hal::syscall::UserRegs` (three methods: read registers named by the machine's `Gpr`, write
@@ -429,7 +442,39 @@ missing; decision 47 records what went with it. The pieces now:
   `smoke-abi` also runs a pipeline through the handler (`abi-pipe-43`).
 - **The media.** Nothing but the kernel: the boot loaders, the images, install80, cd80, the
   base set and the release tarball carry no ABI file (decision 47).
-- **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log) and `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text until N9.0 generates them); both are covered by the tarball's `SHA256`.
+- **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log) and `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text, which `sysdefs` is held to, below); both are covered by the tarball's `SHA256`.
+
+### sysdefs against the C headers (N9.0.6)
+
+Userland compiles the C headers of the release's `include/`; the kernel compiles `sysdefs`. The
+header text is OpenBSD's own, kept, and each definition here is proved equal to it:
+
+- a module of `sysdefs` has one `c_abi!` block (`sys/lib/sysdefs/base/cabi.rs`, which describes
+  the rows): the C name of each type, and of whatever else is not spelled as in C;
+- `cargo xtask abi-headers --arch arm64` (`just abi-headers`) copies the headers as
+  `cargo xtask include` does, writes one C file per module, a `const` object per question, has
+  DevTools' clang compile it for `aarch64-unknown-openbsd` to LLVM's text (nothing is run), and
+  writes the answers to `sys/lib/sysdefs/check/arm64.rs`;
+- that file is tracked, and its `const` assertions are part of `sysdefs`: a wrong value, size,
+  alignment, offset or sign stops every build for an AArch64 target, the unit tests' on an Apple
+  silicon host included, with no C compiler needed;
+- `just check-headers` (in `check` and `ci`) asks clang again and fails when the file is not what
+  the headers say. A public item with no binding, one the command does not read, or a row that
+  names nothing, stops both.
+
+What our side says it leaves out is asked of the C too. clang's own list of each type's members
+(`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
+bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
+headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
+asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
+the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
+what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
+function-like macro against its `const fn`, a field's C type beyond its size, the order of the
+bit-fields within their integer, and that `sysdefs` has every name of a header. The answers are
+arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
+compiler, instead of generating them from Rust, keeps their comments, their visibility macros and
+their text, which other programs are compiled with; the compiler's text output is read, instead
+of a program's, because the headers are for a machine this one is not.
 
 ## The user door (`entry`)
 
@@ -466,7 +511,7 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 | `diagnostic` | `option DIAGNOSTIC` | `kassert!` active |
 | `debug` | `option DEBUG` | `kdassert!` active |
 | `kmemstats` | `option KMEMSTATS` | `malloc(9)` statistics and per-type limits |
-| `pool_debug` | `option POOL_DEBUG` | `pool_debug = 1` (poisoning, once `subr_poison.c` is here) |
+| `pool_debug` | `option POOL_DEBUG` | `pool_debug = 1` (with `diagnostic`, free pool items are filled with a known text and checked, `hal::mem::poison`, N9.2) |
 | `ffs` | `option FFS` | the fast file system (`sys/ufs`) and its `vfsconflist[]` entry; default |
 | `ffs2` | `option FFS2` | FFS2 (UFS2 dinodes, the 64 KB super-block) in ffs; default |
 | `qemu` | — | QEMU-only exits (`isa-debug-exit`, semihosting), the boot self-tests, the TSC under TCG and the `uptime went backwards` check |
@@ -1173,36 +1218,39 @@ amd64 is not booted before N10).
 
 The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Limine).
 
-- Link: `conf/kernel.ld` keeps the image at `0xffffffff80000000` (the higher half
+- Link: `sys/hal/arch/arm64/kernel.ld` keeps the image at `0xffffffff80000000` (the higher half
   `hal`'s pmap adopts) and gives it physical addresses from 0 (`AT()`): efiboot's
   `LOADADDR` keeps the low 39 bits of an address and adds its 64 MB block's
   (`efi_loadaddr`), which puts the image at the block's start. The ELF entry is
-  `__start_phys`, the offset of `locore0.S`'s `_start` in the image, because `e_entry` goes
-  through `LOADADDR` too; `_start` is first in `.text` (`.text.locore0`), so efiboot's
-  cache clean from the entry to the end of the symbols covers the whole image. `locore0.S`
-  zeroes `__bss_start`..`_end`, and `locore.S`'s `esym` starts at `end`.
-- `sys/arch/arm64/arm64/locore0.S` (with the boot half of `locore.S`: `drop_to_el1`,
-  `get_virt_delta`, `start_mmu`, the page tables, `initstack`): efiboot enters with the MMU
+  `__start_phys`, the offset of `start.S`'s `_start` in the image, because `e_entry` goes
+  through `LOADADDR` too; `_start` is first in `.text` (`.text.locore0`, asserted), so efiboot's
+  cache clean from the entry to the end of the symbols covers the whole image. `start.S`
+  zeroes `__bss_start`..`_end`, and its `esym` starts at `end`.
+- `sys/hal/arch/arm64/start.S` (`locore0.S` with the boot half of `locore.S`: `drop_to_el1`,
+  `get_virt_delta`, `start_mmu`, the page tables, `initstack`; `hal`'s since N9.10): efiboot enters with the MMU
   on and an identity map, `x0` its end of the symbols, `x2` the device tree. `_start` drops
   to EL1, turns the MMU off and builds the kernel's own tables: a
   four-level `TTBR1_EL1` (`T1SZ` 16) with the 64 MB block at the link address by 2 MB
   blocks and a direct map at `0xffff000000000000` by 1 GB blocks, and an
   identity map of the block in `TTBR0_EL1`; `MAIR_EL1` in this kernel's layout
-  (`include/pte.rs`); then it jumps high, zeroes the BSS and calls `bootarg_main` on a
-  64 KiB stack with the `arm64_bootparams` (`include/bootconfig.rs`).
+  (`include/pte.rs`); then it jumps high, zeroes the BSS and calls `boot_landing`
+  (`sys/hal/arch/arm64/boot.rs`) on a 64 KiB stack with the `arm64_bootparams`
+  (`bootconfig.h`), and `kernel_start` with the landing's `LoaderArgs`: the image's sections,
+  the symbols' end, the 64 MB block, the direct map until `pmap_bootstrap`, and a copy out of
+  the loader's memory.
 - `Cpu::getbootinfo` (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`) reads
   `bootargs`, `openbsd,boothowto`, `openbsd,bootduid`, `openbsd,bootmac`, the softraid boot
   volume and key, `openbsd,uefi-mmap-*`, `openbsd,uefi-system-table` and
   `openbsd,dma-constraint`, and the memory as `initarm` loads it (the EFI map's conventional
   and boot services memory less `/reserved-memory`'s `no-map` ranges and the 64 MB block,
   whose part after the symbols is usable). It maps those gigabytes in the direct map before
-  handing them over; the device tree and the EFI map are read in place (loader data, never
-  given to uvm).
+  handing them over; the device tree is read in place (loader data, never given to uvm) and
+  the EFI map copied from there (`LoaderArgs::read_phys`).
 - Processors (N7.2c c1): the `/cpus` nodes, each started by its `enable-method` through
   `hal::cpu::start` (psci(4)'s `CPU_ON` conduit and id, `hvc` on QEMU, or the spin table) at
   `hal`'s `start.S` entry, with the physical address of `hal`'s record of the processor (its
   core, the kernel's `TTBR1_EL1`, its stack) as context, as the C passes the `cpu_info`'s:
-  the entry brings the MMU up with `start_mmu` on `locore0.S`'s identity map, installs the
+  the entry brings the MMU up with `start_mmu` on `start.S`'s identity map, installs the
   core in `TPIDR_EL1`, moves onto the stack `cpu_attach` allocated and lands in `cpu.rs`'s
   `cpu_hatch_secondary`, which runs `cpu_init_secondary`. The boot protocol's `BootMp` only
   counts the processors for the banner (`bsd: N processors`).
@@ -1306,7 +1354,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   pool cache is commented out in the C too) and
   `pool_gc_pages` runs every second; `evcount` and `mbstat` have per-CPU counters. A
   `PR_WAITOK` `pool_get` with no memory sleeps for a request as in C, except while cold or on
-  proc0, where it fails (the C panics under `DIAGNOSTIC`). M11e: `uvm.pageqlock` is the C's
+  proc0, where it fails (the C panics under `DIAGNOSTIC`). N9.2: `pool(9)` is `hal`'s
+  (`sys/hal/mem/poolcore.rs`, `poolcache.rs`), `kern.pool` and the GC the kernel's
+  (`sys/kernel/base/pool.rs`). M11e: `uvm.pageqlock` is the C's
   mutex at `IPL_VM`; the pmaps take their `pm_mtx` where the C does (amd64's
   `pmap_map_ptes`/`pmap_unmap_ptes` only lock: the page tables are walked through the direct
   map, with no `%cr3` borrow); pmap and `uvm_object` reference counts are atomics. The per-CPU
@@ -2085,7 +2135,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `kmemusage` has one entry per loaded page frame. `pool(9)` and `malloc(9)` are ported on top
   with their locks reduced to assertion flags (M5), no sleeping (`PR_WAITOK`/`M_WAITOK` fail
   where the C would wait), no idle-page timestamps (`getnsecuptime` is in `kern_tc.c`, whose
-  beerware licence needs the user's decision) and the freelist poison (`subr_poison.c`) reported.
+  beerware licence needs the user's decision) and the freelist poison (`subr_poison.c`) reported
+  (what M3 had; `pool(9)`'s state today is "Memory allocators under MP" above).
   `dev/rnd.rs` was a placeholder stream (SplitMix64, constant seed, NOT random) behind
   `arc4random`, which pools and `XSIMPLEQ` need for their cookies, until M16d ported `rnd.c`
   whole (the entropy pool, ChaCha20, `random_start`, `/dev/random`). `kern/rust_alloc.rs` is the Rust `GlobalAlloc` over `malloc(9)`

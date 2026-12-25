@@ -54,7 +54,7 @@
 //! LZ: sys/sys/pool.rs@e8249449d905
 //!
 //! The rest of the header (`struct pool`, the allocators, `PR_*`) is under `_KERNEL`: it is
-//! `bsd`'s `sys/pool.rs` until N9.2, which re-exports the names of this module.
+//! `hal::mem::poolcore`, which fills these records, and `kernel::base::pool`, which copies them.
 //!
 //! ## Redesign
 //! - N9.0.1: the user-visible half of LZ's header, moved out of `bsd` before it is deleted. The

@@ -235,7 +235,7 @@ mod tests {
     fn the_variables_are_bounded() {
         const OLD: usize = kernel::testutil::USER_BASE + 0x5000;
         const NEW: usize = OLD + 8;
-        let _g = crate::kern::subr_pool::tests::setup_real_memory();
+        let _g = crate::kern::testmem::setup_real_memory();
         let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
         let put = |v: i32| {
             hal::user::UserPtr::<i32>::new(NEW)

@@ -81,12 +81,28 @@
 //!   (`_pad0`, `_pad1`, `_pad`), so the images are `AbiPod` and a `recvmsg(2)` copies the
 //!   structure back out whole, the user's padding bytes with it, as the C's `copyout(&msg)`
 //!   of the structure it copied in (LZ copied field by field and zeroed the holes).
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::ffi::c_long;
 
 use crate::base::types::{Gid, Pid, SaFamily, Socklen, Uid};
 
 // Types
+
+crate::c_abi! {
+    kernel after "sys/types.h";
+    struct linger = Linger;
+    struct sockaddr = Sockaddr;
+    struct sockaddr_storage = SockaddrStorage;
+    kernel struct sockproto = Sockproto;
+    struct sockpeercred = Sockpeercred;
+    struct cmsghdr = Cmsghdr;
+    struct msghdr = Msghdr;
+    struct mmsghdr = Mmsghdr;
+    kernel SOCK_TYPE_MASK, SOCK_NONBLOCK_INHERIT;
+    rust CMSG_DATA_OFFSET;
+}
 
 /// Stream socket.
 pub const SOCK_STREAM: i32 = 1;

@@ -620,7 +620,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
 
     fn setup() -> MutexGuard<'static, ()> {
@@ -685,6 +685,9 @@ mod tests {
         // in a set-once cell of kernel::proc's Process (48: its address, length, malloc type
         // and allocator, the cell's state) where the glue's word was (8); the counts and flags
         // beside it shrank to two u32s and two bytes (from two words and an int).
+        // N9.10 (the switch loads the pmap whose handle the thread's machine slot keeps): procpl
+        // 1176 -> 1192, the counted handle (a tag and a pointer, 16) in hal's MachineSlot, on
+        // arm64 too (`sys::proc` asserts it there); its cell is keyed to the scheduler's lock by its type, no word.
         // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
         // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
         // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
@@ -726,7 +729,7 @@ mod tests {
             ),
         ];
         std::println!("procpl {proc}, {sizes:?}");
-        assert!(proc <= 1176, "procpl {proc}");
+        assert!(proc <= 1192, "procpl {proc}");
         assert_eq!(
             sizes,
             [

@@ -30,6 +30,8 @@
 //! `sysdefs::net::if_`. `hal-check` L1 keeps the root to `lib.rs` and the groups.
 #![no_std]
 #![forbid(unsafe_code)]
+// `c_abi!` takes its rows one by one, a recursion a row (`base/cabi.rs`): `net/pfvar.rs` has 60.
+#![recursion_limit = "512"]
 // `clippy::pedantic` is on in this crate (the user's decision of 2026-10-29, measured first:
 // docs/JOURNAL.md). What it asks and this crate declines, each with its reason; the three cast
 // lints are allowed until N11 types their sites one by one (docs/ROADMAP.md, N11).
@@ -73,6 +75,10 @@
 
 #[forbid(unsafe_code)]
 pub mod base;
+// The definitions held to the C headers' values and layouts (`cargo xtask abi-headers`).
+#[cfg(target_arch = "aarch64")]
+#[forbid(unsafe_code)]
+mod check;
 #[forbid(unsafe_code)]
 pub mod dev;
 #[forbid(unsafe_code)]
@@ -102,6 +108,7 @@ pub mod vm;
 pub(crate) mod sys {
     pub(crate) use crate::base::{ioccom, param, syslimits, types};
 }
+pub(crate) use base::cabi::c_abi;
 #[cfg(test)]
 pub(crate) use base::reftest;
 

@@ -228,7 +228,7 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::specdev::BSD_DEVSW;
     use crate::sys::types::makedev;
     use kernel::dev::usb::usb as kusb;

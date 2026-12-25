@@ -303,7 +303,7 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
     #[cfg(feature = "diagnostic")]
     if flags & M_NOWAIT == 0 {
         crate::kern::subr_xxx::assertwaitok();
-        if crate::kern::subr_pool::POOL_DEBUG.load(Ordering::Relaxed) == 2 {
+        if hal::mem::pool::POOL_DEBUG.load(Ordering::Relaxed) == 2 {
             kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
         }
     }
@@ -937,7 +937,7 @@ pub fn mallocarray(nmemb: usize, size: usize, type_: i32, flags: i32) -> Option<
     malloc(size * nmemb, type_, flags)
 }
 
-/// Host tests: forget every type's usage. `setup_real_memory` (`subr_pool.rs`) replaces
+/// Host tests: forget every type's usage. `setup_real_memory` (`testmem.rs`) replaces
 /// the memory the counted allocations lived in, which nobody frees, so the counts start over
 /// with it; otherwise each test that sets the vfs up again (`ufs_ihashinit`'s table, ...)
 /// leaves its usage behind until a type passes its `ks_limit`.
@@ -954,7 +954,7 @@ pub(crate) fn kmemstats_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `malloc(9)` over real memory (see `subr_pool.rs` for the setup).
+    // Host tests for `malloc(9)` over real memory (see `testmem.rs` for the setup).
 
     use std::vec::Vec;
     use std::{assert, assert_eq};
@@ -962,7 +962,7 @@ mod tests {
     use kernel::time::tc::getmicrouptime;
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::malloc::{M_DEVBUF, M_TEMP};
 
     #[test]

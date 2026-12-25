@@ -29,6 +29,7 @@ flowchart TB
     L4["4 · hardware · QEMU amd64 / arm64, real machines"]
     L0 -->|"trap: svc, fault, interrupt"| L3
     L3 -->|"one link-time symbol, from hal's assembly"| LE
+    L3 -->|"kernel_start, once, from _start (decision 74)"| B
     LE -->|"a system call"| L1
     LE -->|"kernel::trap: fault, signal, the work before the return"| L2
     LE -->|"interrupt · the exit token"| L3
@@ -50,10 +51,12 @@ flowchart TB
     B -->|"primitives, until its users move"| C
 ```
 
-The arrows go down only, but for the first: a trap from userland enters `hal`'s vectors
+The arrows go down only, but for two. A trap from userland enters `hal`'s vectors
 (assembly) and `hal`'s four EL0 handlers `bl` one symbol of `entry`, resolved when the image
 is linked, which `hal` never stores (decision 56 as amended by decision 58, `docs/ENTRY.md`).
-From there `entry` -> `abi` -> `kernel` -> `hal` (decision 52). `entry` classifies and calls
+The other arrow up is the boot's: `hal`'s `_start` ends with a `bl` to `kernel_start`, the image's
+first function (decision 74), before which nothing can be registered.
+A trap goes on `entry` -> `abi` -> `kernel` -> `hal` (decision 52). `entry` classifies and calls
 down: `abi` for a system call, `kernel::trap` for a fault, a signal and the work before the
 return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave the kernel.
 `abi` registers nothing (`abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone;
@@ -61,8 +64,8 @@ return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave 
 gone with them. What still goes up below `entry` is a registration made by `bsd`'s boot glue
 before `main()`, each with its date: the kernel's table of `bsd`'s trap glue
 (`kernel::trap::UserTraps`, N9), `bsd`'s interrupt dispatch (N7; `CpuHooks` gone at N7.2c c2), the
-registered interrupt handlers, the debugger, the thread start and the symbol `pmap_setttb`
-(`bsd`'s, N7-N9), plus the bridge implementations. This is the whole of it:
+registered interrupt handlers, the debugger and the thread start, plus the bridge
+implementations. This is the whole of it:
 
 ```mermaid
 sequenceDiagram
@@ -93,7 +96,8 @@ call (decision 52: the `KernelApi` table of `hal::api`, needed while `abi` was a
 module, is gone, so a system call is a direct call where it was an indirect one). Only the
 image crate names `abi` and `entry` (`bsd` until N9, then the `kernel` + `abi` + `entry` + `hal` binary); `kernel`
 and `hal` never name `abi` or `entry`, and `kernel`, `abi` and `entry` never name `bsd`. Arrows up exist only as
-registrations made by `bsd`'s boot glue before `main()` (listed above) and the one link-time call.
+registrations made by `bsd`'s boot glue before `main()` (listed above) and the two link-time calls,
+`entry_user_trap` and `kernel_start`.
 
 
 | Crate | Path | `unsafe` | Holds |
@@ -140,8 +144,8 @@ and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -
   second `unsafe` item or a signature other than `hal`'s `UserTrapFn`, on a name of `abi`,
   `kernel` or `hal` outside its list, and on a catch-all arm that is not `trap.c`'s `default:`;
   `hal-check` H7 and H8 hold the other end: `Arrival` is named outside `hal` only in `entry` and
-  `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and `bsd`'s
-  `pmap_setttb` (until N7-N9). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
+  `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and the
+  image's `kernel_start`, each only by `bl` (`bsd`'s `pmap_setttb` went at N9.10). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
 
 What it does not guarantee yet (`hal`'s known soundness gaps, one row each; a gap is safe
 code that could break a premise of `hal`'s `unsafe`, kept as a documented convention until a
@@ -566,7 +570,7 @@ found the two boot defects fixed in 74eabc4d and 6e996212); `sys/uvm/` is gone f
 - **The boot fixes** (74eabc4d, 6e996212, ae33901a, 799ca7ad): the amd64 kernel window is one
   whole PML4 slot from `roundup(direct_end, NBPD_L4)`, always the C's 512 GiB (Limine's HHDM
   reaches slot 258 on QEMU's 1 TiB map); the pools made before `kmeminit` take a static
-  `struct pool` (`NSTATIC_POOLS`, 16 at the close), since the Rust allocator is `malloc(9)`.
+  `struct pool` (`NSTATIC_POOLS`, 16 at the close; gone at N9.2, a pool is in its own `static`), since the Rust allocator is `malloc(9)`.
 - **N3.3, the page system** (8f5e43c0 .. c5a55961): `hal` gained `Link`, `List` and `Tree`
   over `'static` elements (no `unsafe`, a broken precondition panics before anything changes),
   boot memory stolen by `Layout` and the `uvmexp` statistics with their symbol;
@@ -643,7 +647,7 @@ adds an operation the C's switch lacks.
 | C table | `reference/openbsd-src/sys/` | Trait | Milestone | State |
 |---|---|---|---|---|
 | `struct fileops` | `sys/file.h` | `FileOps<G>`; since N9.7 a file holds it as `&'static dyn FileOps<G>`, the four tables statics of the kernel's | N4.3 | done, `sys/kernel/file/mod.rs` |
-| `struct pool_allocator` | `sys/pool.h` | `PoolBackend`, `RawPool`; N6.0: `PageSource`, the `pa_alloc`/`pa_free`/`pa_pagesz` half a pool of the kernel's takes (`PoolBackend::create_with`) | N2 | done, `hal` |
+| `struct pool_allocator` | `sys/pool.h` | `PageSource`, the `pa_alloc`/`pa_free`/`pa_pagesz` half (N6.0); the default allocators are the kernel's `KmPages`, reached through `MemHost` (N9.2: `PoolBackend` paid, `RawPool` the static arena's and the hosts' doubles') | N2, N9.2 | done, `hal` |
 | `struct uvm_pagerops` | `uvm/uvm_pager.h` | `PageObject`, `FaultObject`; the vnode pager behind `VnodeOps` until N5 | N3 | done |
 | `struct consdev` | `dev/cons.h` | `Console` | N2 | done, `hal` |
 | `struct sysent`, `KernelApi` | `sys/systm.h` | the `Native`/`Legacy` table (`abi`'s); `abi` calls the kernel through `KernelApi` until decision 52, through `kernel::api` since (N7), the rows still `bsd`'s behind the `LegacySyscalls` bridge | N2 | done, `abi` |
@@ -1108,7 +1112,8 @@ Taken by the user on 2026-10-16, answering the question decisions 32-36 below le
     soundness rests on that registration until the bridges go (N3, N9); it is a documented
     trust boundary, not a compiler-checked one. (`sys/hal/mem/trust.rs` holds the checks;
     `sys/kern/hal_bridges.rs` the registrations, called by `stand::start_kernel` before
-    `main()`.)
+    `main()`.) N9.2 closed the pools' part: `pool(9)` is `hal`'s own, so an item's validity is
+    argued in one crate and only its pages come from outside (`PageSource`).
 
 Taken by the user on 2026-10-16, on the day's runs:
 

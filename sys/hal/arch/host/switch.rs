@@ -45,6 +45,7 @@ use super::reg::{Fpreg, Reg};
 use crate::cpu::CpuCore;
 use crate::cpu::thread::{MachineSlot, SONPROC, UserStart};
 use crate::syscall::ChildReturn;
+use crate::vm::pmap::Pmap;
 
 /// `proc0`'s u-area on the host: bytes enough for `bsd`'s host `struct user` (whose pcb is a
 /// word), page aligned; the host builds no frames in it.
@@ -120,6 +121,7 @@ pub(crate) fn switch(
     old: Option<&MachineSlot>,
     new_slot: NonNull<MachineSlot>,
     new_thread: NonNull<()>,
+    _new_pmap: *const Pmap,
 ) {
     let core = crate::cpu::curcpu();
     let new_addr = new_slot.addr().get();

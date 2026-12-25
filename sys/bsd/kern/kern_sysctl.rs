@@ -55,8 +55,10 @@
 //! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
 //! `kernel::base::sysctl_file`: `kern.file`). What is left here reaches a subsystem still in
 //! `bsd`, and goes with it:
-//! - `kern.pool`, `kern.pool_debug` (`kern_pool`, `kern_pool_debug`): N9.2;
 //! - `kern.malloc` (`kern_malloc`): N9.3;
+//! - `kern.pool`, `kern.pool_debug` (`kern_pool`, `kern_pool_debug`): the kernel's since N9.2
+//!   (`kernel::base::pool`), only registered here; they go with `kern.malloc`, the last of the
+//!   `kern` nodes (N9.3);
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
 //! - the `ddb` tree and the variable of `kern.splassert` (`SPLASSERT_VAR`): N9.11;
@@ -77,12 +79,10 @@
 //!   `rdstruct`, `bounded_arr`, ...) over a `SysctlReq`; their copies over `bsd`'s `copyin`
 //!   and `copyout` are gone, and so is the wrapper of `sysctl_vslock`, which `net_sysctl`
 //!   calls in the kernel.
-use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
 use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
 use crate::machine::Machine;
 use crate::machine::cpu::curproc;
@@ -142,21 +142,7 @@ impl SysctlNode for ProcNode {
 
 /// `kern.pool_debug`: a change reclaims every pool.
 fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let oldval = POOL_DEBUG.load(Ordering::Relaxed);
-    let newval = AtomicI32::new(oldval);
-
-    let error = kernel::base::sysctl::int(req, &newval);
-    let newval = newval.into_inner();
-    if error.is_ok()
-        && oldval != newval
-        && POOL_DEBUG
-            .compare_exchange(oldval, newval, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
-        pool_reclaim_all();
-    }
-
-    error
+    kernel::base::pool::sysctl_pool_debug(req)
 }
 
 /// `kern.malloc`.
@@ -166,7 +152,7 @@ fn kern_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 
 /// `kern.pool`.
 fn kern_pool(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_dopool(name, req.oldp, req.oldlenp)
+    kernel::base::pool::sysctl_dopool(name, req)
 }
 
 /// The `kern` nodes of `bsd`'s subsystems, by id.
@@ -221,7 +207,7 @@ mod tests {
 
     use super::*;
     use crate::kern::proc_glue::{procinit, test_process, test_setsid, test_thread};
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use kernel::proc::cred::CredRef;
     use kernel::proc::cred::Ucred;
 

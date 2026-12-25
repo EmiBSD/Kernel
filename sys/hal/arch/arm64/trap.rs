@@ -532,7 +532,7 @@ pub(crate) extern "C" fn do_el1h_sync(frame: &mut Trapframe) {
 }
 
 /// `CPU_IMPL_APPLE`: Apple's implementer code in `MIDR_EL1`.
-const CPU_IMPL_APPLE: u64 = 0x61;
+pub(super) const CPU_IMPL_APPLE: u64 = 0x61;
 
 /// `serror`: reports a system error interrupt taken at `elr` (the frame's) and calls the
 /// CPU's handler, if any: `ci->ci_serror()`, which `cpu_identify` sets to `cpu_serror_apple`

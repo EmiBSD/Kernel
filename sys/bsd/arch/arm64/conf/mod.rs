@@ -19,8 +19,8 @@
 /* <CODE> */
 //! Kernel configuration: OpenBSD `sys/arch/arm64/conf/`.
 //!
-//! `kernel.ld` is the linker script (`sys/build.rs`); `ioconf` stands in for the `ioconf.c`
-//! that `config(8)` would generate from `GENERIC`.
+//! `ioconf` stands in for the `ioconf.c` that `config(8)` would generate from `GENERIC`. The
+//! linker script is `hal`'s (`sys/hal/arch/arm64/kernel.ld`, which `sys/bsd/build.rs` names).
 
 pub mod ioconf;
 /* </CODE> */

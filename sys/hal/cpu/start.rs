@@ -230,6 +230,12 @@ pub fn event_wait() {
     machine::wfe();
 }
 
+/// The running CPU was let go by the boot CPU: its zone mark ([`crate::boot`]), and whether this
+/// image must stop it here (`--boot-die`, feature `qemu`; `false` in any other).
+pub fn stops_after_go() -> bool {
+    crate::boot::zone(crate::boot::Zone::ApGo)
+}
+
 /// `__asm volatile("dsb sy")`: the caller's stores complete before anything after it.
 pub fn barrier() {
     machine::dsb_sy(false);

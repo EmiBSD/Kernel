@@ -400,6 +400,7 @@ fn child_return_for(start: Start) -> Option<ChildReturn> {
 /// (`kernel::trap::user_exit`, the C's `do_ast`) runs here, and its token goes back to the
 /// trampoline for the return.
 fn thread_start<G: ProcGlue>(hold: SchedHold, start: usize, arg: usize) -> UserExit {
+    crate::sched::switched_in();
     crate::sched::trampoline_mi::<G>(hold);
     let Some(s) = Start::from_words(start, arg) else {
         kpanic(format_args!("proc_trampoline: no thread start {start:#x}"));

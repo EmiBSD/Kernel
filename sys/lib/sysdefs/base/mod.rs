@@ -20,6 +20,8 @@
 //! Group `base` of `sysdefs`: the basic types and the constants every header leans on.
 
 #[forbid(unsafe_code)]
+pub(crate) mod cabi;
+#[forbid(unsafe_code)]
 pub mod endian;
 #[forbid(unsafe_code)]
 pub mod errno;

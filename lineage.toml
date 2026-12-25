@@ -753,7 +753,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/pmap.rs::pmap_setttb"
-native = ["sys/bsd/arch/arm64/arm64/cpuswitch.rs::pmap_setttb", "sys/bsd/machine/pmap.rs::pmap_setttb", "sys/bsd/arch/arm64/mod.rs::Machine::pmap_switched_md", "Backend::load"]
+native = ["sys/hal/arch/arm64/switch.rs::switch_pmap", "Backend::load", "sys/kernel/sched/mod.rs::switched_in", "sys/bsd/arch/arm64/mod.rs::Machine::pmap_switched_md"]
 kind = "split"
 
 [[module.fn]]
@@ -1150,7 +1150,7 @@ rust = "sys/hal/arch/arm64/pmap/layout.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/pmap.rs", "sys/arch/arm64/arm64/pmap.rs"]
 status = "redesigned"
-notes = "N3.1 commit 5 (D15): include/pmap.h's vp geometry, cache and pted flags as pure constants, with pmap.c's arithmetic that needs no machine (vp_idx, cache_of_pa, asid_slot, the tlbi operands, the ASID width probe, the TCR fields; at commit 7 the module window's placement and protection checks, gone with the window at the N5 close, decision 47); compiled for the host tests by #[path] (sys/hal/arch/host/mod.rs); N4.8d: TRAMP_ROOT_OFFSET (the C's 2 * PAGE_SIZE literal, one constant for pmap.c and trampoline.S) and the TTBR1_EL1 arithmetic of the trampoline's switches, tramp_ttbr1 and kernel_ttbr1, pinned by host tests"
+notes = "N9.10 c3: the direct map before pmap_bootstrap (direct_extend, from machdep.rs's bootarg_direct_map) and what may be read through it (loader_bytes_ok), over atomics, host tested; N3.1 commit 5 (D15): include/pmap.h's vp geometry, cache and pted flags as pure constants, with pmap.c's arithmetic that needs no machine (vp_idx, cache_of_pa, asid_slot, the tlbi operands, the ASID width probe, the TCR fields; at commit 7 the module window's placement and protection checks, gone with the window at the N5 close, decision 47); compiled for the host tests by #[path] (sys/hal/arch/host/mod.rs); N4.8d: TRAMP_ROOT_OFFSET (the C's 2 * PAGE_SIZE literal, one constant for pmap.c and trampoline.S) and the TTBR1_EL1 arithmetic of the trampoline's switches, tramp_ttbr1 and kernel_ttbr1, pinned by host tests"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/amd64/spl.rs"
@@ -1794,11 +1794,34 @@ native = ["trap"]
 kind = "merged"
 
 [[module]]
+rust = "sys/hal/arch/arm64/boot.rs"
+crate = "hal"
+lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/bootconfig.rs"]
+status = "redesigned"
+notes = "N9.10 c3: the boot CPU's landing, the first Rust code after _start: getbootinfo's and initarm's first steps (the vectors, struct arm64_bootparams, the tree mapped and named to fdtblob, the 64 MB block, the script's labels as KernelImage, esym) into a BootRecord that hal::boot::LoaderArgs lends to kernel_start; read_phys, the one read of loader memory (the EFI memory map), is a checked copy"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::getbootinfo"
+native = ["sys/bsd/arch/arm64/arm64/machdep.rs::getbootinfo", "boot_landing", "tree", "BootRecord::image", "BootRecord::load_block", "BootRecord::symbols_end"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::initarm"
+native = ["sys/bsd/arch/arm64/arm64/machdep.rs::initarm", "boot_landing", "BootRecord::image"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_direct_map"
+native = ["BootRecord::direct_map", "extend", "sys/hal/arch/arm64/pmap/layout.rs::direct_extend"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::DESC_VALID"
+native = ["sys/hal/arch/arm64/pmap/layout.rs::valid"]
+kind = "merged"
+
+[[module]]
 rust = "sys/hal/arch/arm64/start.rs"
 crate = "hal"
-lz = ["sys/arch/arm64/arm64/cpu.rs", "sys/arch/arm64/arm64/locore.rs"]
+lz = ["sys/arch/arm64/arm64/cpu.rs", "sys/arch/arm64/arm64/locore.rs", "sys/arch/arm64/arm64/locore0.rs"]
 status = "redesigned"
-notes = "N7.2c c1 (U32, U33): the secondary CPUs' start, hal::cpu::start's arm64 half: locore.S's drop_to_el1 (with hyp_vectors), start_mmu and its mair/tcr/sctlr_set/sctlr_clear words moved from bsd's locore.S into start.S (bsd's locore0.S calls them downward; get_virt_delta stays bsd's, it names _start), start_mmu keeping the identity table's root in AP_TTBR0 for the entry; the C's cpu_hatch_secondary and cpu_hatch_secondary_spin as hal_ap_entry and hal_ap_entry_spin (the record's physical address as CPU_ON's context, as the C's cpu_info; the record carries ttbr1, core, stack, hwid; the spin entry takes AP_PENDING, the C's cpu_hatch_ci, by an exclusive pair only when the record names its MPIDR affinity), TPIDR_EL1 from the record, SPSel and the FP/SVE trap, then hal_ap_landing (registry and claim check, MPIDR check, vectors, main); start() fills and cleans the record and makes CPU_ON through smccc's trap at hal_ap_entry's physical address (the status is the result) or writes hal_ap_entry_spin's through the caller's mapping of the release page with dsb sy; sev. switch_mmu_kernel (dead since N3.1) is gone. license: locore.rs's source is the .S, whose FreeBSD notice start.S keeps; cpu.rs's notice in start.rs"
+notes = "N9.10: _start (locore0.S whole), get_virt_delta, esym, the boot page tables and initstack moved here from bsd's locore0.S and locore.S (both gone; abort, which nothing names, dropped), calling kernel_start, the second symbol above hal (H8, decision 74); AP_TTBR0 gone: the secondary entry takes pagetable_l0_ttbr0 by its label, as the C; N7.2c c1 (U32, U33): the secondary CPUs' start, hal::cpu::start's arm64 half: locore.S's drop_to_el1 (with hyp_vectors), start_mmu and its mair/tcr/sctlr_set/sctlr_clear words moved from bsd's locore.S into start.S (bsd's locore0.S calls them downward; get_virt_delta stays bsd's, it names _start), start_mmu keeping the identity table's root in AP_TTBR0 for the entry; the C's cpu_hatch_secondary and cpu_hatch_secondary_spin as hal_ap_entry and hal_ap_entry_spin (the record's physical address as CPU_ON's context, as the C's cpu_info; the record carries ttbr1, core, stack, hwid; the spin entry takes AP_PENDING, the C's cpu_hatch_ci, by an exclusive pair only when the record names its MPIDR affinity), TPIDR_EL1 from the record, SPSel and the FP/SVE trap, then hal_ap_landing (registry and claim check, MPIDR check, vectors, main); start() fills and cleans the record and makes CPU_ON through smccc's trap at hal_ap_entry's physical address (the status is the result) or writes hal_ap_entry_spin's through the caller's mapping of the release page with dsb sy; sev. switch_mmu_kernel (dead since N3.1) is gone. license: locore.rs's source is the .S, whose FreeBSD notice start.S keeps; cpu.rs's notice in start.rs"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::AP_MAIR"
 native = []
@@ -1860,12 +1883,6 @@ license = "none"
 notes = "N7.boot9: LZ's semihosting exit (bsd's [[extra]], deleted) behind hal::cpu::qemu::exit under hal's feature qemu (bsd's and the kernel's forward it), the status as its number; after the trap the CPU parks with hal's interrupt mask held and cpu_wfi (LZ: bsd's Machine::halt); not OpenBSD code; N7.2c c2: read_window, the self-check window's single-copy atomic ldr (hal::cpu::qemu::TlbWindow's premise); review: read_window's SAFETY names the token holder's kremove (a fault and panic, never a stray read)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/cpuswitch.rs"
-lz = ["sys/arch/arm64/arm64/cpuswitch.rs", "sys/arch/arm64/arm64/pmap.rs"]
-status = "redesigned"
-notes = "N3.1 commit 6 (redesigned at 6d): the C-named pmap_setttb entry cpuswitch.S calls, moved from LZ's arm64/pmap.rs (an unsafe extern \"C\" fn over machine::pmap::pmap_setttb); the licence zone holds pmap.c's block (Dale Rahn, ISC); cpuswitch.S carries Dale Rahn's 2015 ISC notice too (lines 2-15; LZ recorded license = \"none\" for it, a slip of LZ's ports.toml), so both C sources are ISC and no license field is needed"
-
-[[module]]
 rust = "sys/bsd/arch/arm64/arm64/db_interface.rs"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
@@ -1892,24 +1909,10 @@ adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/hal/cpu/intr.rs", "sys/hal/arch/arm64
 notes = "N7.14a: the establish half goes with its last callers (machine::fdt's legacy fdt_intr_*, include/fdt.rs, the PCI edge): raw, NativeIntrHandle, handle, alloc, new_handle, the arm_intr_establish_fdt* family, arm_intr_disestablish_fdt, arm_intr_enable/disable/route, intr_barrier, intr_set_wakeup and the re-exports of the kernel's functions; the spl half and arm_send_ipi stay (N9); N7.5d: Handle::Legacy goes with bsd's PCI chipsets (its only maker): every handle is a NativeIntrHandle (pub, with new), handle() one read, native_intr_handle gone; N7.2b2b: the clock table goes with bsd's agtimer (ArmClockFunc, ARM_CLOCK_FUNC, arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate: kernel::time::clock's, the kernel's agtimer its ClockHardware; rows under sys/kernel/dev/arm64/intr.rs). N7.2a3 (review S1): LegacyIc (and its unsafe impl Sync), legacy_cookie, word, ci_of, arm_intr_register_fdt and arm_intr_parent_establish_fdt/_disestablish_fdt go: no driver registers a legacy struct interrupt_controller any more (bsd's agintc was the last), so none could be found; new_handle makes the native kind alone; pciecam's hand-made handles keep the Handle::Legacy path. N7.2a3: the legacy GIC's slots go with bsd's agintc: arm_intr_func (ARM_INTR_FUNC, ArmIntrHardware, ARM_INTR_HARDWARE), arm_set_intr_handler, ARM_IRQ_DISPATCH/ARM_FIQ_DISPATCH with arm_dflt_irq/fiq, INTR_SEND_IPI_FUNC (arm_send_ipi reads the kernel's slot alone, arm_no_send_ipi before it); intr_enable_wakeup/intr_disable_wakeup re-exported from the kernel's core (the installed controller's hooks). N7.2a2 (U12): LegacyIc::has_msi (ic_establish_msi != NULL); new_handle, NativeIntrHandle::new and native_intr_handle lent (pub(crate)) to acpi_machdep and acpipci, whose walks are the kernel's registry. N7.2a1: the adapter over kernel::dev::arm64::intr under LZ's names and signatures: LegacyIc (a driver's struct interrupt_controller as the kernel's trait), arm_intr_register_fdt registering it and linking the mirror list interrupt_controllers() serves (legacy structures only), handles as LZ's MachineIntrHandle on a legacy controller and a NativeIntrHandle (null ih_ic) on a native one, the pre-registration, cell parsing and lists gone; the clock table, the spl table and the IPI slot stay (N7.2b2, N7.2a3, N7.2a2). M2: arm_clock_func, arm_clock_register, arm_dflt_delay, delay, cpu_initclocks, cpu_startclock, setstatclockrate; M4: arm_dflt_irq/fiq, arm_irq/fiq_dispatch, arm_cpu_irq/fiq, arm_smask, arm_intr_func with the arm_dflt_* spl, arm_do_pending_intr, arm_set_intr_handler, arm_init_smask, splraise/spllower/splx/softintr, arm_splassert_check, intr_enable/disable_wakeup, arm_intr_get_parent, the pre-registration (arm_intr_prereg_*, arm_intr_init_fdt), arm_intr_register_fdt, arm_intr_establish_fdt/_cpu/_idx/_idx_cpu, arm_intr_disestablish_fdt, arm_intr_enable/disable, arm_intr_parent_establish/disestablish_fdt, arm_intr_route, arm_intr_cpu_enable, intr_barrier, intr_set_wakeup (lists behind a Sync wrapper, NonNull handles); the imap/msi variants and arm_intr_map_msi come with PCI (M5), the IPIs with MULTIPROCESSOR; M11a: the MULTIPROCESSOR IPI implementation: intr_send_ipi_func (a StaticCell set by the controller's attach), arm_send_ipi, arm_no_send_ipi; SOFTINTR_XCALL stays out (NXCALL 0 on arm64); ; M12: arm_intr_map_msi (msi-map with msi-map-mask and #msi-cells, else the first msi-parent up the tree), arm_intr_establish_fdt_imap/_imap_cpu (interrupt-map with interrupt-map-mask, the parent's #address-cells; reg as a 4-cell slice), arm_intr_establish_fdt_msi/_msi_cpu (through ic_establish_msi); interrupt_controllers() for ampintc.c's extern use of the list; N4.5c: gains ArmIntrHardware (hal::cpu::intr::IntrHardware over ARM_INTR_FUNC, registered by initarm); arm_smask, arm_init_smask, the arm_dflt_* bodies, arm_do_pending_intr and softintr forward to hal::cpu::intr (the table and ci_cpl/ci_ipending/ci_idepth are hal's)"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/arm64/locore.rs"
-lz = ["sys/arch/arm64/arm64/locore.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/arch/arm64/pmap/cpufunc.rs", "sys/hal/arch/arm64/start.rs", "sys/hal/arch/arm64/sigcode.rs"]
-license = "none"
-notes = "N8.9b: the signal trampoline and its four accessors are hal's (sys/hal/arch/arm64/sigcode.S); N7.2c c0: locore.S's start_mmu and switch_mmu_kernel issue their broadcast tlbi vmalle1is; dsb ish twice (CVE-2025-10263, the C's CPTAG_REPEAT_TLBI text before any identification), as hal's flushes do, and the deviation says so; pin_check (SIGABRT through sigabort, the message by printf: no uprintf without a tty; KTRACE not configured), mi_syscall (refreshcreds, pin_check, pledge_syscall/pledge_fail, the MAP_STACK check uvm_map_inentry reported; SYSCALL_DEBUG as feature syscall_debug; KTRACE and dt(4) not configured), mi_syscall_return, mi_child_return, mi_ast (ADDUPROF reported, subr_prof.c); M11a: the kernel lock at the C's sites; M11e: SY_NOLOCK honoured as in C for the audited bodies (kern_prot.c ids, kern_sig.c sigprocmask/sigsuspend/__thrsigdivert, kern_time.c, getrlimit, futex, sched_yield, getentropy, utrace, __set_tcb/__get_tcb; the files audit: open, openat, __pledge_open, stat, lstat, fstatat, __realpath, dup, flock, lseek, kqueue, kqueue1, pipe, pipe2, getrtable, getdtablecount; the uvm audit: munmap, mprotect, minherit, kbind, and setrlimit); MULTIPROCESSOR deviation: SY_NOLOCK_DEFERRED lists the NOLOCK system calls still run under the kernel lock: after the whole M11e audit only the unported __thrsleep/__thrwakeup; host tests check the table against sysent (syscall_mi/tests.rs); M14 (A3): the boot half for boot(8)'s entry: drop_to_el1 + hyp_vectors, get_virt_delta, start_mmu, switch_mmu_kernel, mair/tcr/sctlr words (this kernel's MAIR layout, T1SZ 16), abort, esym, the page tables (+ L0 TTBR1 and the direct map's L1), initstack (64 KiB), MULTIPROCESSOR cpu_hatch_secondary (PSCI CPU_ON entry: context = the cpu_info's VA, TTBR1 from cpu.rs AP_TTBR1, then cpu_hatch_entry); no RETGUARD/CODEPATCH; hyp_vectors by adr alone (the C subtracts x29 before get_virt_delta sets it); cpu_hatch_secondary_spin/cpu_hatch_ci (spin tables) not ported; N7.2c c1: drop_to_el1, start_mmu, their words and cpu_hatch_secondary are hal's (sys/hal/arch/arm64/start.S); switch_mmu_kernel and cpu_hatch_bootarg are gone"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/locore0.rs"
-lz = ["sys/arch/arm64/arm64/locore0.rs"]
-status = "inherited"
-license = "none"
-
-[[module]]
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N9.6: cpu_sysctl over kernel::base::sysctl's helpers; N9.5: need_resched, clear_resched, signotify, aston, setsoftast, need_proftick and the idle loop's three gone with their Machine methods (kernel::sched, kernel::sig, the kernel's cpu(4)); N8.9b: setregs gone with bsd's kern_exec.rs, exec calls hal::cpu::trap::set_exec_regs; N8.9b (U7b): setregs is one call, hal::cpu::trap::set_exec_regs(pm, sp, entry, btcfi): the pmap's guard and the FP state's reset (one unsafe) are hal's; N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone; N7.12b: LID_ACTION moved to kernel::base::sysctl (read by the kernel's gpiokeys(4)), re-exported here for machdep.lidaction"
+notes = "N9.6: cpu_sysctl over kernel::base::sysctl's helpers; N9.10 c3: getbootinfo and initarm are safe functions of hal's LoaderArgs; the bootparams, the labels, the direct map, the tree's naming and the vectors went to sys/hal/arch/arm64/boot.rs, the EFI memory map is copied once in getbootinfo; N9.5: need_resched, clear_resched, signotify, aston, setsoftast, need_proftick and the idle loop's three gone with their Machine methods (kernel::sched, kernel::sig, the kernel's cpu(4)); N8.9b: setregs gone with bsd's kern_exec.rs, exec calls hal::cpu::trap::set_exec_regs; N8.9b (U7b): setregs is one call, hal::cpu::trap::set_exec_regs(pm, sp, entry, btcfi): the pmap's guard and the FP state's reset (one unsafe) are hal's; N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone; N7.12b: LID_ACTION moved to kernel::base::sysctl (read by the kernel's gpiokeys(4)), re-exported here for machdep.lidaction"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::setregs"
 native = ["sys/hal/cpu/trap.rs::set_exec_regs"]
@@ -2278,11 +2281,6 @@ rust = "sys/bsd/arch/arm64/include/armreg.rs"
 lz = ["sys/arch/arm64/include/armreg.rs"]
 status = "inherited"
 notes = "M4: INSN_SIZE, READ_SPECIALREG/WRITE_SPECIALREG (macros taking the register name as a literal), the ESR_ELx exception classes and the ISS bits the trap handler reads, ISS_BRK_COMMENT_MASK, DBG_MDSCR_*, PSR_*; the ID registers, SCTLR/TCR/CPACR/MAIR fields, the cache, timer and GIC system registers come with CPU identification (M4-b) and their subsystems; M5: CNTKCTL_EL0VCTEN, CNTV_CTL_*, CURRENTEL_EL_*; M5-b2: the CPACR_EL1 fields; M6-b: PSR_M_EL0t, PSR_DIT; M7b: MPIDR_AFF0..3 and MPIDR_AFF (mainbus_match_primary); kern_sig.c: PSR_BTYPE; efi(4): TCR_T0SZ_SHIFT, TCR_T0SZ (tcr_t0sz); M11a: CCSIDR (both formats), CLIDR, CSSELR, CTR_IL1P, every ID_AA64* field constant (the NAME(x) accessors are NAME_MASK masks at the use), ISS_MSR_* (iss_msr_field for the accessors), SCTLR_*, TCR_A1, DBG_MDSCR_TDCC; CNTKCTL_EVNTEN/EVNTDIR/EVNTI_SHIFT/EVNTI_MASK are not in the C header (CNTKCTL_EL1's event stream fields, for agtimer_evtstrm_enable).; M14 (A3): TCR_AS, TCR_IPS_SHIFT, TCR_TG1_4K, TCR_SH1_IS, TCR_ORGN1_WBWA, TCR_IRGN1_WBWA, TCR_TG0_4K, TCR_SH0_IS, TCR_ORGN0_WBWA, TCR_IRGN0_WBWA, TCR_CACHE_ATTRS, TCR_SMP_ATTRS, TCR_T1SZ (tcr_t1sz), CNTHCTL_EL1PCEN/EL1PCTEN, ICC_SRE_EL2_SRE/EN (locore.S)"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/include/bootconfig.rs"
-lz = ["sys/arch/arm64/include/bootconfig.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/bus.rs"
@@ -3637,7 +3635,7 @@ unsafe_left = [
     { item = "db_addr_as", paid_by = "N9" },
     { item = "DB_LAST_COMMAND", paid_by = "N9" },
 ]
-notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register; its take_token and held_token, kern_subr's until N9.7, live here; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
+notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_first; its take_token and held_token, kern_subr's until N9.7, live here; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
 license = "Mach notice"
 [[module.fn]]
 lz = "sys/ddb/db_command.rs::DbFncallFn"
@@ -5652,7 +5650,7 @@ rust = "sys/hal/mem/fdtblob.rs"
 crate = "hal"
 lz = ["sys/dev/ofw/fdt.rs"]
 status = "redesigned"
-notes = "N7.2b0: the bootloader's device tree as bytes, the raw reads of LZ's fdt.rs (be32, cstr, the header's fields, a property's value) replaced by one view: probe(p) records the first pointer (another later, or a first one after fdtblob::seal, is panic(9)) and answers fh_size when the magic is FDT's; adopt() makes the &'static [u8] of the whole blob once (OnceStatic); one unsafe (bytes), the boot's word a paragraph of sys/hal/mem/trust.rs; review fixes: with_boot_mut (the boot's one mutable view, before adopt, refused after it or after the seal, no probe/adopt while it lives, a refused adopt leaving LENT in place; with_bytes_mut, the second unsafe) for boot(8)'s wipe of the softraid boot UUID and key, probe takes the pointer (its provenance kept, stand's FDT_COPY named in the SAFETY), seal() called first by hal_bridges_register instead of reading the KcopyToken"
+notes = "N9.10 c3: probe is hal's own (the boot CPU's landing calls it before any code above hal runs) and seal, with its state, is gone; N7.2b0: the bootloader's device tree as bytes, the raw reads of LZ's fdt.rs (be32, cstr, the header's fields, a property's value) replaced by one view: probe(p) records the first pointer (another later, or a first one after fdtblob::seal, is panic(9)) and answers fh_size when the magic is FDT's; adopt() makes the &'static [u8] of the whole blob once (OnceStatic); one unsafe (bytes), the boot's word a paragraph of sys/hal/mem/trust.rs; review fixes: with_boot_mut (the boot's one mutable view, before adopt, refused after it or after the seal, no probe/adopt while it lives, a refused adopt leaving LENT in place; with_bytes_mut, the second unsafe) for boot(8)'s wipe of the softraid boot UUID and key, probe takes the pointer (its provenance kept, stand's FDT_COPY named in the SAFETY), seal() called first by hal_bridges_register instead of reading the KcopyToken"
 
 [[module]]
 rust = "sys/hal/mem/randomdata.rs"
@@ -11507,17 +11505,10 @@ native = ["wsfont_reversed"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/kern/dma_alloc.rs"
-lz = ["sys/kern/dma_alloc.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/kern/vm_bsd.rs"]
-notes = "M16d: the whole file, for viornd(4) and viomb(4): dmapools (dma16 .. dma65536 on kp_dma_contig), dma_alloc_init (called by uvm_init after kmeminit, replacing its unported! report), dma_alloc_index, dma_alloc, dma_free; deviations: dmanames is a compile-time table of &'static str (pool_init keeps the name), dma_alloc_index returns Option, dma_alloc Option<NonNull<u8>>; the earlier ports that stood in malloc(9) for it (scsiconf, scsi_ioctl, atascsi, ahci, sd, cd, softraid_crypto) keep their notes; host tests (bucket choice, names, a PR_ZERO item round trip)"
-
-[[module]]
 rust = "sys/bsd/kern/init_main.rs"
 lz = ["sys/kern/init_main.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/kernel/proc/exec.rs", "sys/kernel/fs/init.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/kernel/proc/exec.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/fs/init.rs"]
 notes = "N8.9b: start_init execs through proc_glue's sys_execve, the kernel's; M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
 
 [[module]]
@@ -11597,7 +11588,7 @@ reason = "no caller in the C outside kern_lock.c nor here: every producer of a p
 rust = "sys/bsd/kern/kern_malloc.rs"
 lz = ["sys/kern/kern_malloc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs", "sys/kernel/sched/mod.rs", "sys/kernel/base/sysctl.rs"]
+adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs", "sys/kernel/sched/mod.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/base/sysctl.rs"]
 notes = "N9.6: kern.malloc over kernel::base::sysctl's helpers; malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out as their image; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
 
 [[module]]
@@ -11864,7 +11855,8 @@ notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONC
 rust = "sys/bsd/kern/kern_rwlock.rs"
 lz = ["sys/kern/kern_rwlock.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/cpu/curcpu.rs"]
+adapted_by = ["sys/hal/cpu/curcpu.rs", "sys/hal/sync/rwlock.rs"]
+notes = "N9.2: the rw_obj_* went with bsd's pool(9), whose item they were: every shared lock is hal's SharedRwlock"
 
 [[module]]
 rust = "sys/bsd/kern/kern_sig.rs"
@@ -11915,7 +11907,7 @@ reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/base/pool.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
 notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
@@ -11944,19 +11936,6 @@ rust = "sys/bsd/kern/subr_log.rs"
 lz = ["sys/kern/subr_log.rs"]
 status = "redesigned"
 notes = "N4.7a: the adapter of kernel::base::log (0 unsafe, forbid): init_static_msgbuf, initconsbuf, log_open, logwakeup, msgbufmapped and msgbuf_putchar(which, c) re-exported, sendsyslog's sysent row, /dev/klog's five cdevsw entry points (arm64 cdevsw[7]); LZ's 12 unsafe went with the buffers into kernel::base::log"
-
-[[module]]
-rust = "sys/bsd/kern/subr_percpu.rs"
-lz = ["sys/kern/subr_percpu.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/sched/mod.rs"]
-
-[[module]]
-rust = "sys/bsd/kern/subr_pool.rs"
-lz = ["sys/kern/subr_pool.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/lib/sysdefs/base/pool.rs", "sys/kernel/sched/mod.rs"]
-notes = "N9.6: kern.pool over kernel::base::sysctl's helpers; pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign; N8.7: pool_walk and its types are gone, the nfs client's ddb printers walk its own lists (kernel::fs::nfs::nfs_debug)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_prf.rs"
@@ -14840,8 +14819,8 @@ notes = "M2: HZ only; hostname/hostnamelen/domainname/domainnamelen/hostid are d
 [[module]]
 rust = "sys/lib/sysdefs/base/limits.rs"
 lz = ["sys/sys/limits.rs"]
-status = "inherited"
-notes = "M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
+status = "redesigned"
+notes = "N9.0.6: CHAR_MAX and CHAR_MIN are each machine's (arm64's char is unsigned). M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
 
 [[module]]
 rust = "sys/bsd/sys/malloc.rs"
@@ -21285,11 +21264,6 @@ lz = ["sys/sys/pclock.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/sys/percpu.rs"
-lz = ["sys/sys/percpu.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/lib/sysdefs/proc/machdep.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "redesigned"
@@ -21307,12 +21281,6 @@ kind = "moved"
 rust = "sys/lib/sysdefs/proc/pledge.rs"
 lz = ["sys/sys/pledge.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/sys/pool.rs"
-lz = ["sys/sys/pool.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/lib/sysdefs/base/pool.rs"]
 
 [[module]]
 rust = "sys/lib/sysdefs/base/pool.rs"
@@ -25650,6 +25618,10 @@ rust = "sys/bsd/kern/rust_alloc.rs"
 reason = "project helper: the Rust GlobalAlloc over malloc(9)/free(9), feature alloc"
 
 [[extra]]
+rust = "sys/bsd/kern/testmem.rs"
+reason = "test helper of bsd's host tests: setup_real_memory, the kernel's page system, maps and bsd's malloc over fresh host memory with the resets every global needs (testing.md); it was pool(9)'s test module's until N9.2 took that file out of bsd, and it goes with bsd's last test (N9.12)"
+
+[[extra]]
 rust = "sys/bsd/kern/selftest.rs"
 reason = "project helper: boot-time self-tests under feature qemu, one line per subsystem for xtask smoke; selftest=trap asks for the deliberate bad access, selftest=uart for the console echo (M4; since M8 it opens the console's tty through cdevsw and reads a line through the line discipline) and selftest=clock for hz clock interrupts plus a timeout (M5); mbuf_chains after mbinit (M7b); bus_dma_check, called by each cpu_configure after bus_dma_init with the machine's tag (M7b); selftest=vio: vio_check brings vio0 up through ifioctl, sends a hand-built ARP request and waits for a frame through the rx interrupt (M7b); the kernel ping to 10.0.2.2 (M7b); buffer_cache (mapped anonymous buffers after bufinit) and pager_map (a three-page cluster through uvm_pagermapin) after cpu_startup (vfs stage 2); M11b: clockintr_percpu (MULTIPROCESSOR: every running CPU checks 20 more uptimes in clockintr_dispatch, none behind); M13: selftest=fb and (wsdisplay) selftest=wscons, whose drawing and printing (fb_attached, fb_check, wscons_grid) moved into the kernel at N7.9a/c (sys/kernel/dev/rasops/fbtest.rs, U80): this file keeps their requests (fb_requested, wscons_requested); N7.0: bus_dma_check also allocates two pages of hal::dev::dma::DmaBuf from kernel::vm::km::bus_dma_memory(true) (zeroed, the first and last words and a copy across the page boundary written and read back, each sync, the drop), then the same on bus_dma_memory(false), whose syncs run the cache operations (review S2), before its unchanged line selftest: bus_dma ok; the removal of Limine (2026-11-26, S0): PRESET, 64 atomic bytes (the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, as rdsetroot writes bsd.rd (boot(8) passes only its flags), and preset_apply, which the boot glue's boot_init calls (since S3, 2026-11-27, without reading the command line first: boot(8) passes only its flags) and which hands the slot's words to parse_bootargs, so the requests are those a command line's words would make; host tests under --features qemu"
 
@@ -25854,6 +25826,11 @@ crate = "hal"
 reason = "hal runtime, written new (N7.2b2a): the SMC Calling Convention's value class, call(conduit, fid, a1, a2, a3) admitting only fast calls of OEN 0 (the Arm architecture) and of OEN 4 PSCI's function numbers 0x00-0x15 that take no address, and a PSCI 0.1 firmware's recorded system_off/system_reset/cpu_off (record_psci_0_1, replaced by each psci attach until seal_psci_0_1, mainbus's at the end of its attach, fixes it; R16, N7: a seqlock of atomics, read without a lock, a call does not seal it), answering PSCI_NOT_SUPPORTED without trapping for every other id (SiP, OEM, trusted OS, vendor hypervisor, yielding, the entry-point functions) before the machine's trap (hal::arch::arm64::smccc; the host's per-thread fake firmware); N7.2c c2 (U31.5): cpu_standby(conduit, cpu_suspend, power_state), psci_cpu_suspend(param, 0, 0) of the idle loop: CPU_SUSPEND only (PSCI's in either width or a 0.1 node's), a standby state in the power-state format the firmware's own PSCI_FEATURES(CPU_SUSPEND) reports (asked once, SUSPEND_FORMAT; the original format without an answer), no entry point and no context; a powerdown state refused (StandbyRefused); review: any PSCI_FEATURES error status (bit 31) is the original format (the C tests -1 alone)"
 
 [[extra]]
+rust = "sys/hal/boot.rs"
+crate = "hal"
+reason = "hal runtime, written new (N9.10 c0): the zones a boot goes through before the console works, by their marks (Zone, zone()), early_write (a panic's text on the emulator's error output) and BOOT_DIE, the byte an image made with --boot-die carries (feature qemu; the smoke-bootdie-* recipes); not OpenBSD code: the C's locore0.S and initarm are silent until consinit; c3: LoaderArgs, what the loader left as hal lends it to the image (the per-arch record is arch::current::boot's), KernelStartFn"
+
+[[extra]]
 rust = "sys/hal/cpu/qemu.rs"
 crate = "hal"
 reason = "hal runtime, written new (N7.boot9): the emulator's exit, ExitStatus (Success 33, Failure 35: amd64's isa-debug-exit can only make odd statuses; bsd's machine::cpu re-exports it) always compiled, and exit(status) under feature qemu over the machine's (arm64's semihosting SYS_EXIT, sys/hal/arch/arm64/qemu.rs; the host's double panics \"qemu exit <n>\"; amd64's at N10), for the kernel's boot(9) and bsd's Machine::exit; not OpenBSD code; N7.2c c2: TlbWindow (feature qemu, arm64), the kernel's self-check window over the KernelMapper token: kenter to the old page, remap by kenter over the valid entry (no gap), read through hal's one block (arch/arm64/qemu.rs read_window), kremove at the drop"
@@ -25955,7 +25932,7 @@ crate = "hal"
 lz = ["sys/arch/arm64/arm64/cpuswitch.rs"]
 status = "redesigned"
 license = "none"
-notes = "N9.5: need_resched (machdep.c) under the scheduler's hold and need_resched_here; N4.2 (decision P1): MachineSlot, the #[repr(C)] members of a thread both machines' assembly reaches by offset (p_stat, p_cpu, p_addr, p_md; genassym.cf), first in kernel::proc::Thread; N4.5a: SCHED_LOCK (a SharedMutex at IPL_SCHED) and its witness SchedHold (dormant across the switch, adopted by a new thread's trampoline), Next (the chosen thread's token, its generation checked under DIAGNOSTIC), ThreadLayout and the one-thread-type check, the machine-independent half of cpu_switchto (switch_to, exit_to_idle), cpu_fork's (thread_setup, thread_restart), the trampoline's (the adopted hold, the registered start: bridges.toml ThreadStart), and curproc as with_current (a pinned reference for a closure, the one deref of ci_curproc, E2 upheld by the threads' pool release check); the machine halves are arch/<machine>/switch.rs. The LZ source cpuswitch.rs has no licence text of its own (cpuswitch.S's notice travels with the .S); N4.8b: MachineSlot::aston (md_astpending for the kernel's signotify); N4.8b b3c: tcb_get, tcb_set and tcb_invalid (TCB_GET, TCB_SET, TCB_INVALID: another thread's TCB read under the scheduler's lock, which the running thread's set takes too; the machine's half in arch/*/switch.rs, the host's a side table by slot that cpu_fork copies); N7.2c c2: clear_current::<T>(), the hatching CPU's clean slate (curproc and curpcb null) under the facade, for the kernel's cpu_init_secondary; N8.9d: read_regs (process_read_regs and process_read_fpregs of the running thread or of one that left its CPU, None otherwise), PACMASK, Reg and Fpreg; the host's set_thread_regs"
+notes = "N9.10 c1: set_pmap and the slot's pmap (E7), what the switch loads; N9.5: need_resched (machdep.c) under the scheduler's hold and need_resched_here; N4.2 (decision P1): MachineSlot, the #[repr(C)] members of a thread both machines' assembly reaches by offset (p_stat, p_cpu, p_addr, p_md; genassym.cf), first in kernel::proc::Thread; N4.5a: SCHED_LOCK (a SharedMutex at IPL_SCHED) and its witness SchedHold (dormant across the switch, adopted by a new thread's trampoline), Next (the chosen thread's token, its generation checked under DIAGNOSTIC), ThreadLayout and the one-thread-type check, the machine-independent half of cpu_switchto (switch_to, exit_to_idle), cpu_fork's (thread_setup, thread_restart), the trampoline's (the adopted hold, the registered start: bridges.toml ThreadStart), and curproc as with_current (a pinned reference for a closure, the one deref of ci_curproc, E2 upheld by the threads' pool release check); the machine halves are arch/<machine>/switch.rs. The LZ source cpuswitch.rs has no licence text of its own (cpuswitch.S's notice travels with the .S); N4.8b: MachineSlot::aston (md_astpending for the kernel's signotify); N4.8b b3c: tcb_get, tcb_set and tcb_invalid (TCB_GET, TCB_SET, TCB_INVALID: another thread's TCB read under the scheduler's lock, which the running thread's set takes too; the machine's half in arch/*/switch.rs, the host's a side table by slot that cpu_fork copies); N7.2c c2: clear_current::<T>(), the hatching CPU's clean slate (curproc and curpcb null) under the facade, for the kernel's cpu_init_secondary; N8.9d: read_regs (process_read_regs and process_read_fpregs of the running thread or of one that left its CPU, None otherwise), PACMASK, Reg and Fpreg; the host's set_thread_regs"
 
 [[module]]
 rust = "sys/hal/arch/arm64/timer.rs"
@@ -25984,9 +25961,9 @@ notes = "N7.2a3: agintc.c's CPU interface half: the ICC_*_EL1 system registers (
 [[module]]
 rust = "sys/hal/arch/arm64/switch.rs"
 crate = "hal"
-lz = ["sys/arch/arm64/arm64/cpuswitch.rs", "sys/arch/arm64/arm64/vm_machdep.rs", "sys/arch/arm64/arm64/machdep.rs"]
+lz = ["sys/arch/arm64/arm64/cpuswitch.rs", "sys/arch/arm64/arm64/vm_machdep.rs", "sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/arm64/pmap.rs"]
 status = "redesigned"
-notes = "N4.5a: arm64's half of hal::cpu::thread: cpuswitch.S (git mv'd to sys/hal/arch/arm64/, hal_cpu_switchto taking the two slots and the new thread apart, offsets from MachineSlot, CpuCore and Pcb; proc_trampoline as hal_proc_trampoline, reaching trampoline_run by a sym operand), machdep.c cpu_switchto's FPU work (switch), vm_machdep.c cpu_fork's frames (thread_setup) and cpu_init_secondary's idle frame (thread_restart), the running thread's pcb (with_curpcb, set_current_pcb). The assembly still calls bsd's pmap_setttb and syscall_return by name (N4.8); module-rt did not compile it (the feature went with the module at the N5 close, decision 47). cpuswitch.rs (LZ) has no licence text, so license is not none; N4.8b b3c: tcb_of and set_tcb (pcb_tcb through with_pcb_of, then __aarch64_set_tcb) and tcb_invalid for hal::cpu::thread"
+notes = "N9.10 c1: switch_pmap, the switch's pmap_setttb, loads the pmap of the thread's slot (hal::cpu::thread::set_pmap): bsd's symbol of that name and its cpuswitch.rs are gone, pmap.c's notice came with it. N4.5a: arm64's half of hal::cpu::thread: cpuswitch.S (git mv'd to sys/hal/arch/arm64/, hal_cpu_switchto taking the two slots and the new thread apart, offsets from MachineSlot, CpuCore and Pcb; proc_trampoline as hal_proc_trampoline, reaching trampoline_run by a sym operand), machdep.c cpu_switchto's FPU work (switch), vm_machdep.c cpu_fork's frames (thread_setup) and cpu_init_secondary's idle frame (thread_restart), the running thread's pcb (with_curpcb, set_current_pcb). module-rt did not compile it (the feature went with the module at the N5 close, decision 47). cpuswitch.rs (LZ) has no licence text, so license is not none; N4.8b b3c: tcb_of and set_tcb (pcb_tcb through with_pcb_of, then __aarch64_set_tcb) and tcb_invalid for hal::cpu::thread"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpuswitch.rs::proc_trampoline_run"
@@ -26256,16 +26233,1006 @@ kind = "dropped"
 reason = "witness(4)'s flags of mtx_init_flags: WITNESS is not configured and no mutex of the kernel is made with flags"
 
 [[module]]
+rust = "sys/hal/mem/poolcache.rs"
+crate = "hal"
+lz = ["sys/kern/subr_pool.rs", "sys/kern/subr_percpu.rs"]
+status = "redesigned"
+notes = "N9.2: pool(9)'s per-CPU caches, with subr_percpu.rs's percpu_init for their arrays"
+
+[[extra]]
+rust = "sys/hal/mem/poison.rs"
+crate = "hal"
+reason = "subr_poison.c, which LZ never ported, written here from the C (N9.2): the known text of a free item, filled and looked for by pool(9) under diagnostic, over the item's words lent by its allocator (0 unsafe here)"
+upstream = ["sys/kern/subr_poison.c"]
+
+[[extra]]
+rust = "sys/hal/mem/memhost.rs"
+crate = "hal"
+reason = "hal runtime, written new: MemHost, what pool(9) and malloc(9) ask of the kernel (the page allocators of vm::km, the uptime, yield(), whether a get may wait)"
+
+[[module]]
+rust = "sys/hal/mem/poolcore.rs"
+crate = "hal"
+lz = ["sys/kern/subr_pool.rs", "sys/sys/pool.rs"]
+status = "redesigned"
+notes = "N9.2: pool(9)'s pages, items, limits and waits"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolWalkPr"
+native = []
+kind = "dropped"
+reason = "gone at N8.7: its one user, the nfs client's ddb printers, walk its own lists (kernel::fs::nfs::nfs_debug)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolWalkFn"
+native = []
+kind = "dropped"
+reason = "gone at N8.7: its one user, the nfs client's ddb printers, walk its own lists (kernel::fs::nfs::nfs_debug)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_walk"
+native = []
+kind = "dropped"
+reason = "gone at N8.7: its one user, the nfs client's ddb printers, walk its own lists (kernel::fs::nfs::nfs_debug)"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolAllocFn"
+native = []
+kind = "dropped"
+reason = "a page source is hal::mem::pool::PageSource, a trait: no function pointer"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolFreeFn"
+native = []
+kind = "dropped"
+reason = "a page source is hal::mem::pool::PageSource, a trait: no function pointer"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolAllocator"
+native = ["sys/hal/mem/pool.rs::PageSource"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::pool_alloc_size"
+native = ["sys/hal/mem/pool.rs::PageSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::pool_alloc_sizes"
+native = ["sys/hal/mem/pool.rs::PageSource"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::POOL_ALLOC_DEFAULT"
+native = []
+kind = "dropped"
+reason = "the alignment bit of pa_pagesz is poolcore's POOL_ALLOC_ALIGNED; the default size comes from the source's sizes()"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolLock"
+native = ["Locked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolLock::new"
+native = ["Locked::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolLock::default"
+native = []
+kind = "dropped"
+reason = "a pool's lock is made with the pool (Locked::new), never empty"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PR_WAITOK"
+native = ["sys/hal/mem/pool.rs::PR_WAITOK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PR_NOWAIT"
+native = ["sys/hal/mem/pool.rs::PR_NOWAIT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PR_LIMITFAIL"
+native = ["sys/hal/mem/pool.rs::PR_LIMITFAIL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PR_RWLOCK"
+native = ["sys/hal/mem/pool.rs::PR_RWLOCK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PR_ZERO"
+native = []
+kind = "dropped"
+reason = "a zeroed item is a method of the typed pool (BoxPool::get_zeroed, get_bytes_zeroed): the core never writes an item it does not own"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PR_WANTED"
+native = []
+kind = "dropped"
+reason = "whether a get waits is the count of the wait queue (PoolCore's WaitQueue), not a flag"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::Pool"
+native = ["PoolCore"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::Pool::new"
+native = ["PoolCore::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::Pool::default"
+native = []
+kind = "dropped"
+reason = "a pool is made whole by its first init (PoolCore::new inside the typed pool's OnceStatic)"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolRequestHandler"
+native = []
+kind = "dropped"
+reason = "no caller outside pool_get asks for items by callback: a waiter is a Waiter on its own stack, woken by run_queue"
+
+[[module.fn]]
+lz = "sys/sys/pool.rs::PoolRequest"
+native = ["Waiter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolItem"
+native = ["FreeSlot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_imagic"
+native = ["PageHdr::imagic"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolPageHeader"
+native = ["PageHdr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolPageHeader::new"
+native = ["PageHdr::mint"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolPageHeader::default"
+native = []
+kind = "dropped"
+reason = "a page header is minted whole (PageHdr::mint)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_MAGICBIT"
+native = ["MAGICBIT", "page_magic"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_phpoison"
+native = ["PageHdr::poisoned"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_CACHE_LIST_MIN"
+native = ["sys/hal/mem/poolcache.rs::LIST_MIN"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_CACHE_LIST_INC"
+native = ["sys/hal/mem/poolcache.rs::LIST_INC"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_CACHE_LIST_DEC"
+native = ["sys/hal/mem/poolcache.rs::LIST_DEC"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolCacheItem"
+native = ["sys/hal/mem/poolcache.rs::CacheItem"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_CACHE_ITEM_NITEMS_MASK"
+native = ["sys/hal/mem/poolcache.rs::CacheItem::len"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_CACHE_ITEM_NITEMS_POISON"
+native = ["sys/hal/mem/poolcache.rs::NITEMS_POISON"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_item_nitems"
+native = ["sys/hal/mem/poolcache.rs::CacheItem::len"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_item_poisoned"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::check_poison"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolLockOps"
+native = []
+kind = "dropped"
+reason = "the lock's kind is an enum of the core (Locked, Held), chosen when the pool is made: no table of functions"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_LOCK_OPS_MTX"
+native = []
+kind = "dropped"
+reason = "the lock's kind is an enum of the core (Locked, Held), chosen when the pool is made: no table of functions"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_LOCK_OPS_RW"
+native = []
+kind = "dropped"
+reason = "the lock's kind is an enum of the core (Locked, Held), chosen when the pool is made: no table of functions"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::lock_ops"
+native = []
+kind = "dropped"
+reason = "the lock's kind is an enum of the core (Locked, Held), chosen when the pool is made: no table of functions"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_init"
+native = ["Locked::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_init"
+native = ["Locked::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_init"
+native = ["Locked::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_enter"
+native = ["Locked::enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_enter"
+native = ["Locked::enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_enter"
+native = ["Locked::enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_enter_try"
+native = ["Locked::try_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_enter_try"
+native = ["Locked::try_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_enter_try"
+native = ["Locked::try_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_leave"
+native = []
+kind = "dropped"
+reason = "the guard's drop leaves the lock (Held)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_leave"
+native = []
+kind = "dropped"
+reason = "the guard's drop leaves the lock (Held)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_leave"
+native = []
+kind = "dropped"
+reason = "the guard's drop leaves the lock (Held)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_assert_locked"
+native = []
+kind = "dropped"
+reason = "what the lock guards is reached only through its guard (Held): the assertion is the type"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_assert_locked"
+native = []
+kind = "dropped"
+reason = "what the lock guards is reached only through its guard (Held): the assertion is the type"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_assert_locked"
+native = []
+kind = "dropped"
+reason = "what the lock guards is reached only through its guard (Held): the assertion is the type"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_assert_unlocked"
+native = []
+kind = "dropped"
+reason = "what the lock guards is reached only through its guard (Held): the assertion is the type"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_assert_unlocked"
+native = []
+kind = "dropped"
+reason = "what the lock guards is reached only through its guard (Held): the assertion is the type"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_assert_unlocked"
+native = []
+kind = "dropped"
+reason = "what the lock guards is reached only through its guard (Held): the assertion is the type"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pl_sleep"
+native = ["PoolCore::wait"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_mtx_sleep"
+native = ["PoolCore::wait"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_lock_rw_sleep"
+native = ["PoolCore::wait"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolHead"
+native = ["Pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_HEAD"
+native = ["Pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_SERIAL"
+native = ["Pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_COUNT"
+native = ["Pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_LOCK"
+native = ["POOLS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_CACHES"
+native = ["sys/hal/mem/poolcache.rs::PLCACHE", "sys/hal/mem/poolcache.rs::percpu_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_ALLOCATOR_SINGLE"
+native = ["sys/kernel/base/pool.rs::pages"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_page_alloc"
+native = ["sys/kernel/base/pool.rs::KmPages::alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_page_free"
+native = ["sys/kernel/base/pool.rs::KmPages::free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_ALLOCATOR_MULTI"
+native = ["sys/kernel/base/pool.rs::pages"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_multi_alloc"
+native = ["sys/kernel/base/pool.rs::KmPages::alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_multi_free"
+native = ["sys/kernel/base/pool.rs::KmPages::free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::POOL_ALLOCATOR_MULTI_NI"
+native = ["sys/kernel/base/pool.rs::pages"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_multi_alloc_ni"
+native = ["sys/kernel/base/pool.rs::KmPages::alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_multi_free_ni"
+native = ["sys/kernel/base/pool.rs::KmPages::free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_inpghdr"
+native = ["Cfg::inpage"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::phtree_compare"
+native = []
+kind = "dropped"
+reason = "the off-page headers' tree is hal::ds::tree's, keyed by the page's address"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::ph_ref"
+native = []
+kind = "dropped"
+reason = "a page header is reached as &'static PageHdr (hdr_at), never from a raw pointer at each use"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pr_find_pagehead"
+native = ["PoolState::find_pagehead"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_init"
+native = ["PoolCore::new", "PoolCore::register"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_destroy"
+native = ["PoolCore::destroy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_request_init"
+native = []
+kind = "dropped"
+reason = "the request queue is of the threads that wait inside pool_get, the one caller the C's pool_request has: a Waiter each, on its own stack"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_request"
+native = []
+kind = "dropped"
+reason = "the request queue is of the threads that wait inside pool_get, the one caller the C's pool_request has: a Waiter each, on its own stack"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::PoolGetMemory"
+native = []
+kind = "dropped"
+reason = "the request queue is of the threads that wait inside pool_get, the one caller the C's pool_request has: a Waiter each, on its own stack"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_get_done"
+native = []
+kind = "dropped"
+reason = "the request queue is of the threads that wait inside pool_get, the one caller the C's pool_request has: a Waiter each, on its own stack"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_get"
+native = ["PoolCore::get", "PoolCore::get_slow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_get_good"
+native = ["PoolCore::get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_get_fail"
+native = ["PoolCore::get_slow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_runqueue"
+native = ["PoolCore::run_queue", "PoolCore::give"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_do_get"
+native = ["PoolCore::do_get", "PoolState::take"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_put"
+native = ["PoolCore::put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_wakeup"
+native = ["PoolCore::wakeup"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_do_put"
+native = ["PoolState::do_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_prime"
+native = ["PoolCore::prime"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_p_alloc"
+native = ["PoolCore::p_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_p_free"
+native = ["PoolCore::p_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_p_insert"
+native = ["PoolState::p_insert"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_p_remove"
+native = ["PoolState::p_remove"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_update_curpage"
+native = ["PoolState::update_curpage"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_setlowat"
+native = ["PoolCore::set_lowat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_sethiwat"
+native = ["PoolCore::set_hiwat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_sethardlimit"
+native = ["PoolCore::set_hardlimit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_set_constraints"
+native = []
+kind = "dropped"
+reason = "where a pool's pages may be is its page source's (KmPages' mode, asked at each page); no pool changes it after its init"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_reclaim"
+native = ["PoolCore::reclaim"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_reclaim_all"
+native = ["reclaim_all"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_count"
+native = ["npools"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_allocator_alloc"
+native = ["PoolCore::p_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_allocator_free"
+native = ["PoolCore::p_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pr_cache"
+native = ["sys/hal/mem/poolcache.rs::PoolCache"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_at"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::ci_ref"
+native = []
+kind = "dropped"
+reason = "a cached item's words are read and written by value (CacheItem::read, write)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_init"
+native = ["PoolCore::cache_init", "sys/hal/mem/poolcache.rs::PoolCache::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::ci_magic_words"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::seal"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_item_magic"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::seal"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_item_magic_check"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::open", "sys/hal/mem/poolcache.rs::PoolCache::check"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_list_enter"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::depot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_list_leave"
+native = []
+kind = "dropped"
+reason = "the depot's guard's drop (MutexedGuard)"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pc_inc"
+native = ["sys/hal/mem/poolcache.rs::count"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_list_alloc"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::list_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_list_free"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::list_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_enter"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_leave"
+native = ["sys/hal/mem/poolcache.rs::Entered::drop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_get"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_put"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_list_put"
+native = ["PoolCore::cache_list_put"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_destroy"
+native = ["PoolCore::cache_flush"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_gc"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::gc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_pool_info"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::pool_info"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_info"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::info"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_pool.rs::pool_cache_cpus_info"
+native = ["sys/hal/mem/poolcache.rs::PoolCache::cpus_info"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/hal/sync/percpu.rs"
 crate = "hal"
 lz = ["sys/kern/subr_percpu.rs", "sys/sys/percpu.rs"]
 status = "redesigned"
-notes = "N2.3: PerCpu<T> and Counters<N>, percpu(9)'s behaviour by value; the legacy cpumem stays in bsd for its users and is deleted with the last one (N9)"
+notes = "N2.3: PerCpu<T> and Counters<N>, percpu(9)'s behaviour by value; N9.2: bsd's cpumem went with its last user, bsd's pool(9)"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::CPUMEM_PL"
+native = ["sys/hal/mem/poolcache.rs::PERCPUMEM"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::percpu_init"
+native = ["sys/hal/mem/poolcache.rs::percpu_init"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::ncpusfound"
+native = ["ncpus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_get"
+native = ["sys/hal/mem/poolcache.rs::cpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::malloc_waitok"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::pool_get_waitok"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_slots"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_put"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_malloc"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_malloc_ncpus"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_free"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::ncpusfound_of"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::words_at"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::counters_alloc_ncpus"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::counters_free"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_first"
+native = ["PerCpu::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::cpumem_next"
+native = ["PerCpu::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::COUNTERS_GEN"
+native = ["CounterWords"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::counters_alloc"
+native = ["Counters::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::counters_read"
+native = ["Counters::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_percpu.rs::counters_zero"
+native = ["Counters::zero"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CACHELINESIZE"
+native = ["Slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::Cpumem"
+native = ["Slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::Cpumem::new"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::Cpumem::default"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr"
+native = ["PerCpu"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr::unsafe"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr::as_ptr"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr::size"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr::slots"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr::cpu_mem"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemPtr::cpu_words"
+native = []
+kind = "dropped"
+reason = "percpu(9)'s memory by hand has no user left: a per-CPU value is PerCpu<T>, one slot a CPU by value, and the pools' caches allocate theirs in poolcache's percpu_init"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemIter"
+native = []
+kind = "dropped"
+reason = "PerCpu::iter gives an iterator"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::cpumem_enter"
+native = ["PerCpu::get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::cpumem_leave"
+native = []
+kind = "dropped"
+reason = "PerCpu::get lends the slot; there is nothing to leave"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::cpumem_foreach"
+native = ["PerCpu::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemBootMemory"
+native = []
+kind = "dropped"
+reason = "every CPU's slot exists from the start (PerCpu<T>): no boot CPU memory apart"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemBootMemory::new"
+native = []
+kind = "dropped"
+reason = "every CPU's slot exists from the start (PerCpu<T>): no boot CPU memory apart"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemBootMemory::initializer"
+native = []
+kind = "dropped"
+reason = "every CPU's slot exists from the start (PerCpu<T>): no boot CPU memory apart"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::CpumemBootMemory::default"
+native = []
+kind = "dropped"
+reason = "every CPU's slot exists from the start (PerCpu<T>): no boot CPU memory apart"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::COUNTERS_GEN"
+native = ["CounterWords"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_boot_words"
+native = []
+kind = "dropped"
+reason = "as CpumemBootMemory"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_enter"
+native = ["Counters::enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_leave"
+native = ["CountersRef::drop"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_inc"
+native = ["Counters::inc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_dec"
+native = ["Counters::dec"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_add"
+native = ["Counters::add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/percpu.rs::counters_pkt"
+native = ["Counters::pkt"]
+kind = "renamed"
 
 [[extra]]
 rust = "sys/hal/sync/sleep.rs"
 crate = "hal"
-reason = "hal runtime, written new: the Sleep bridge (sleep queues, tsleep/wakeup) and the sleep priorities; N3.5 S0: curproc_word and cold public (the map's busy owner, uvm_mapent_alloc's cold test); N3.5 S1: sched_pause (uvm_map_teardown's yield, a Sleep method); docs/ZERO_UNSAFE.md 0.1"
+reason = "hal runtime, written new: the Sleep bridge (sleep queues, tsleep/wakeup) and the sleep priorities; N3.5 S0: curproc_word and cold public (the map's busy owner, uvm_mapent_alloc's cold test); N3.5 S1: sched_pause (uvm_map_teardown's yield, a Sleep method); N9.2: assertwaitok, crate-private, for pool(9)'s waiting get; docs/ZERO_UNSAFE.md 0.1"
 
 [[module]]
 rust = "sys/hal/sync/spinlock.rs"
@@ -26631,7 +27598,56 @@ rust = "sys/hal/sync/rwlock.rs"
 crate = "hal"
 lz = ["sys/kern/kern_rwlock.rs", "sys/sys/rwlock.rs", "sys/kern/kern_synch.rs"]
 status = "redesigned"
-notes = "N2.3: Rwlocked<T>, rw_enter(9)'s behaviour re-expressed as a lock that owns its data, with rwsleep on the guard; the legacy Rwlock and kern_rwlock.rs stay in bsd for their users (the timing rule) and are deleted with the last one (N9). N3.4a: kern_rwlock.rs's rw_obj_* re-expressed as SharedRwlock (a counted handle over pool rwobjpl, a static arm), its WriteWitness/ReadWitness (sleep_nsec, into_sleep = PNORELOCK) and Guarded<T>, a cell keyed to a lock's identity; bsd's rw_obj_* stay, by name, until uvm's last caller moves (N3.4b/c). N3.5 S0: RawRwlock's own witnesses (write/read/enter and their flags/try forms) for a lock embedded beside what it guards (the map's vmmaplk), Guarded::new_keyed/new_mutexed/keyed(id, part)/rekey_raw/rekey_mutexed/rekey_id, a MutexedGuard as a witness (INTRSAFE maps; LockId tags a mutex's), get_mut over any Exclusive witness, Divisible::split into WitnessParts that open disjoint cells at once; N6.5e: Guarded::new_net (a net cell, keyed to hal::sync::netlock's own identity) and the net cells' witnesses NetReader (Witness) and NetWriter (Witness, Exclusive), Guarded's invariant and its two SAFETY arguments extended to them (hal::sync::netlock's checks); N6.5e review 1 (B1): RawRwlock::join_read (one more reader without waiting, for netlock's lend) and WriteWitness's release paths (drop, sleeps, unlocked, downgrade) calling hal::sync::netlock::before_write_release (one address compare; for NETLOCK the lend and borrow checks); review 2: downgrade and into_sleep_nsec give the witness up before the check (a refusal leaves the holding held, no drop runs during the unwinding); waiters_for_test (cfg(test)); N6.6a0: DetachableRwlock::attach, detach's inverse (a compare-and-swap of the detached word from the running process's writer word to 0, then the witness; 0 unsafe), for the kernel's internet sockets held by witness (solocked_legacy's lent proof, later tcp_input_mlist's kept socket and sonewconn's); N6.6a0 (D-15, the user's decision of 2026-11-16): ExclGuarded<T>, a Guarded opened only by exclusive witnesses, Sync for T: Send (+1 unsafe impl), for the tcpcb's and the SYN cache's mbuf members (6a2)"
+notes = "N2.3: Rwlocked<T>, rw_enter(9)'s behaviour re-expressed as a lock that owns its data, with rwsleep on the guard; the legacy Rwlock and kern_rwlock.rs stay in bsd for their users (the timing rule) and are deleted with the last one (N9). N3.4a: kern_rwlock.rs's rw_obj_* re-expressed as SharedRwlock (a counted handle over pool rwobjpl, a static arm), its WriteWitness/ReadWitness (sleep_nsec, into_sleep = PNORELOCK) and Guarded<T>, a cell keyed to a lock's identity; bsd's rw_obj_* stayed until N9.2; they were to stay, by name, until uvm's last caller moves (N3.4b/c). N3.5 S0: RawRwlock's own witnesses (write/read/enter and their flags/try forms) for a lock embedded beside what it guards (the map's vmmaplk), Guarded::new_keyed/new_mutexed/keyed(id, part)/rekey_raw/rekey_mutexed/rekey_id, a MutexedGuard as a witness (INTRSAFE maps; LockId tags a mutex's), get_mut over any Exclusive witness, Divisible::split into WitnessParts that open disjoint cells at once; N6.5e: Guarded::new_net (a net cell, keyed to hal::sync::netlock's own identity) and the net cells' witnesses NetReader (Witness) and NetWriter (Witness, Exclusive), Guarded's invariant and its two SAFETY arguments extended to them (hal::sync::netlock's checks); N6.5e review 1 (B1): RawRwlock::join_read (one more reader without waiting, for netlock's lend) and WriteWitness's release paths (drop, sleeps, unlocked, downgrade) calling hal::sync::netlock::before_write_release (one address compare; for NETLOCK the lend and borrow checks); review 2: downgrade and into_sleep_nsec give the witness up before the check (a refusal leaves the holding held, no drop runs during the unwinding); waiters_for_test (cfg(test)); N6.6a0: DetachableRwlock::attach, detach's inverse (a compare-and-swap of the detached word from the running process's writer word to 0, then the witness; 0 unsafe), for the kernel's internet sockets held by witness (solocked_legacy's lent proof, later tcp_input_mlist's kept socket and sonewconn's); N6.6a0 (D-15, the user's decision of 2026-11-16): ExclGuarded<T>, a Guarded opened only by exclusive witnesses, Sync for T: Send (+1 unsafe impl), for the tcpcb's and the SYN cache's mbuf members (6a2)"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::RWLOCK_OBJ_MAGIC"
+native = []
+kind = "dropped"
+reason = "a shared lock is reached only through its counted handle (SharedRwlock): there is no word to check"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::RwlockObj"
+native = ["SharedRwlock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::RWLOCK_OBJ_POOL"
+native = ["RWOBJ_POOL"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_obj_init"
+native = ["init_shared"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_obj_alloc_flags"
+native = ["SharedRwlock::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_obj_alloc"
+native = ["SharedRwlock::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_obj_of"
+native = []
+kind = "dropped"
+reason = "the handle is the object (SharedRwlock)"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_obj_hold"
+native = []
+kind = "dropped"
+reason = "the handle's clone"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_obj_free"
+native = []
+kind = "dropped"
+reason = "the handle's drop"
 
 [[module.fn]]
 lz = "sys/kern/kern_synch.rs::rwsleep"
@@ -26663,7 +27679,7 @@ reason = "hal runtime, written new: KmBuf, an owned run of kernel pages (km_allo
 [[extra]]
 rust = "sys/hal/mem/pool.rs"
 crate = "hal"
-reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles over the PoolBackend bridge; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe); N7.4h: RawPool::set_lowat and RawPool::prime (pool_setlowat, pool_prime; defaults that do nothing, for backends with no vmstat -m row) forwarded by TypedPool and BoxPool (nothing before init), for scsi_base's scxspl pool (0 unsafe); N8.5a0: ArcSlot<T>, one word holding a PoolArc or nothing (pf's sk_reverse, atomic_cas_ptr): set_if_none under any witness, get lent for the witness's borrow, take under the whole exclusive one, bound to its first lock (1 unsafe, get's deref); PoolArc::park and drop_parked, an index's own reference in one atomic at each end (0 unsafe); N8.5g0: HandleWord<H>, the packet header's two pf words (gone at N8.7 for a Cell of an Option of the handle, 4 unsafe; PoolArc is Unpin for it): put, take, clone_out, dropped with the structure (4 unsafe: the sealed trait's from_word, declared once and written twice, and its one call); ThinArc, an AnyArc of a pool item in one word, its type an entry of a table of four vtables (1 unsafe, view), until Inpcb<G> loses its parameter (N9)"
+reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles, over the PoolBackend bridge until N9.2 and since then with pool(9) itself (poolcore.rs) by value in the typed pool's static, RawMade's other arm a static arena or a host double; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe); N7.4h: RawPool::set_lowat and RawPool::prime (pool_setlowat, pool_prime; defaults that do nothing, for backends with no vmstat -m row) forwarded by TypedPool and BoxPool (nothing before init), for scsi_base's scxspl pool (0 unsafe); N8.5a0: ArcSlot<T>, one word holding a PoolArc or nothing (pf's sk_reverse, atomic_cas_ptr): set_if_none under any witness, get lent for the witness's borrow, take under the whole exclusive one, bound to its first lock (1 unsafe, get's deref); PoolArc::park and drop_parked, an index's own reference in one atomic at each end (0 unsafe); N8.5g0: HandleWord<H>, the packet header's two pf words (gone at N8.7 for a Cell of an Option of the handle, 4 unsafe; PoolArc is Unpin for it): put, take, clone_out, dropped with the structure (4 unsafe: the sealed trait's from_word, declared once and written twice, and its one call); ThinArc, an AnyArc of a pool item in one word, its type an entry of a table of four vtables (1 unsafe, view), until Inpcb<G> loses its parameter (N9)"
 
 [[extra]]
 rust = "sys/hal/mem/malloc.rs"
@@ -26761,7 +27777,7 @@ reason = "hal runtime, written new: the trust boundary of the memory bridges (al
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1); N9.7: kernel::file::uio takes hal::user::KcopyToken here itself (kcopy_take), and arm64's mem.rs hal::user::PhysKcopyToken through Conf::mem_kcopy_take"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered in two groups around the machine's early init (N9.10: hal_bridges_first from kernel_start, the tokens, the console, printf and the debugger; hal_bridges_register from stand::start_kernel before main(), the rest); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1); N9.7: kernel::file::uio takes hal::user::KcopyToken here itself (kcopy_take), and arm64's mem.rs hal::user::PhysKcopyToken through Conf::mem_kcopy_take; N9.2: the pool half gone (BsdPools, STATIC_POOLS, their tests), kernel::base::pool::install::<BsdProcGlue> in its place"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -27668,7 +28684,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_mem.rs"
-reason = "decision 43, N9.0.2: host microbenchmarks of bsd's pool(9) (plain, through the bridge, with an off-page header, with a per-CPU cache, at the hard limit, 64 items filled and drained), malloc(9) (a small block, a page, three pages), and statclock through its dispatch, the \"before\" of N9.2, N9.3 and N9.5 (uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, N9.0.2: host microbenchmarks of bsd's malloc(9) (a small block, a page, three pages) and statclock through its dispatch, the \"before\" of N9.3 and N9.5 (its rows of bsd's pool(9), N9.2's, are sys/kernel/benches/mem.rs's over the native one; uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"
@@ -27724,6 +28740,11 @@ reason = "N8.9c: pledge.syscall-check, pledge_syscall of SYS_read under stdio rp
 rust = "sys/kernel/benches/proc.rs"
 crate = "kernel"
 reason = "decision 43: host microbenchmarks of N4.2's hot paths (the credentials' copy, hold and refresh, getuid, lim_cur, the process list and pid chain insert/remove under the kernel lock witness) over the doubles and a recycling pool backend (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/kernel/benches/mem.rs"
+crate = "kernel"
+reason = "decision 43, N9.2: host microbenchmarks of pool(9) itself behind hal's typed pools (a get and its drop, with an off-page header, with a per-CPU cache, at the hard limit, 64 items filled and drained) over the kernel's page sources on host memory, the rows bsd's legacy_mem had at N9.0.2; a harness = false bench target of kernel under the doubles feature, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/timeout.rs"
@@ -27994,6 +29015,59 @@ crate = "kernel"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
 notes = "N7.boot9: arm64's boot(9) from bsd's machdep.rs (LZ's boot and waittime), generic over the process glue for vfs_shutdown(curproc) (G::with_curproc), in machdep.c's order with its two labels as go_down (to haltsys's config_suspend_all, handing back the raised spl's guard, which boot keeps in its frame) and haltsys/doreset; cold and boothowto are kernel::base::reboot's statics; reboot calls it directly on the arm64 target (the MachineBoot bridge compiled for amd64 and the host only) and bsd's Machine::boot forwards to it for ddb's boot reboot; under feature qemu the key wait is hal::cpu::qemu::exit(Failure); doreset ends in the C's for (;;) (LZ: bsd's Machine::halt); compiled for the arm64 target and an aarch64 host (its tests); N7.boot9 (U19, U25): dumpconf and dumpsys written from the C, which LZ never ported (arm64 machdep.c:511-779): dumpmag, dumpsize, dumplo, cpu_dump (ENOSYS: the C's header write is #if 0), cpu_dumpsize (1), cpu_dump_mempagecnt (0: no memory dump on arm64), ctod; dumpconf asks bdevsw[].d_psize through Devsw::bdev_psize, called by arm64's diskconf after setroot; dumpsys prints 'dump to dev M,m not possible' (nothing without a dump device), every later line of the C kept unreached as there; no LZ item, so no fn row"
+
+[[module]]
+rust = "sys/kernel/base/dma_alloc.rs"
+crate = "kernel"
+lz = ["sys/kern/dma_alloc.rs"]
+status = "redesigned"
+notes = "N9.2: dma_alloc(9), a typed pool per size"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::dma_alloc_index"
+native = ["dma_pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMANAMES"
+native = ["dma_pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMAPOOLS"
+native = ["dma_pools"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::NDMAPOOLS"
+native = []
+kind = "dropped"
+reason = "the pools are written out, one per size that is a type (dma_pools!)"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMA_PAGE_SHIFT"
+native = []
+kind = "dropped"
+reason = "the largest pool is written out, one per size that is a type (dma_pools!)"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::DMA_BUCKET_OFFSET"
+native = []
+kind = "dropped"
+reason = "the smallest pool is written out, one per size that is a type (dma_pools!)"
+
+[[module.fn]]
+lz = "sys/kern/dma_alloc.rs::dma_free"
+native = []
+kind = "dropped"
+reason = "the drop of the PoolBox that dma_alloc returns"
+
+[[module]]
+rust = "sys/kernel/base/pool.rs"
+crate = "kernel"
+lz = ["sys/kern/subr_pool.rs"]
+status = "redesigned"
+notes = "N9.2: the kernel's half of pool(9): the page allocators over vm::km (KmPages), what hal's pools ask (PoolHost), kern.pool and kern.pool_debug, the GC task"
 
 [[module]]
 rust = "sys/kernel/base/reboot.rs"
@@ -42986,6 +44060,18 @@ kind = "split"
 rust = "sys/hal/sysbytes.rs"
 crate = "hal"
 reason = "decision 54: the byte views of sysdefs' data shapes (Disklabel's from_bytes and cksum_words, Icmp's icmp_dun words, the ifreq address members viewed in place, Nfsfh's fh_generic) as extension traits over hal::user's bytes_of and hal::mem::pod, and the tests of those views, which cannot live in a crate that forbids unsafe"
+
+[[extra]]
+rust = "sys/lib/sysdefs/base/cabi.rs"
+reason = "N9.0.6: c_abi!, the rows that give each public item of a sysdefs module its C name; read by cargo xtask abi-headers and expanded to compile-time checks that the names exist"
+
+[[extra]]
+rust = "sys/lib/sysdefs/check/assert.rs"
+reason = "N9.0.6: the assertion macros the generated files of sysdefs::check are written with"
+
+[[extra]]
+rust = "sys/lib/sysdefs/check/arm64.rs"
+reason = "N9.0.6: generated by cargo xtask abi-headers --arch arm64 from the pin's C headers with DevTools' clang: their values and layouts, asserted of sysdefs in every build"
 
 [[extra]]
 rust = "sys/lib/sysdefs/base/pod.rs"

@@ -45,15 +45,27 @@
 //! `<sys/limits.h>`: common definitions for limits.h.
 //!
 //! Upstream: sys/sys/limits.h @ 3ce1f3f79392
+//! LZ: sys/sys/limits.rs@e8249449d905
 //!
-//! Status: `wip`. Milestone M6 (part b) needs `SSIZE_MAX` (`sys_write`); the integer
-//! limits come along. The floating point legacy values (`FLT_DIG` and friends) and the
-//! `machine/_float.h` include are not kernel material.
+//! The floating point legacy values (`FLT_DIG` and friends) and the `machine/_float.h` include
+//! are not kernel material.
 //!
 //! ## Deviations
 //! - `<machine/limits.h>` of amd64 and arm64 both define `SSIZE_MAX` as `LONG_MAX` and
 //!   `SIZE_MAX` as `ULONG_MAX`; with every target 64-bit (`__LP64__`) they are given here
 //!   instead of through a per-architecture module.
+//! - The header asks the compiler whether `char` is signed (`__CHAR_UNSIGNED__`); `CHAR_MAX`
+//!   and `CHAR_MIN` ask `target_arch`: unsigned on arm64, signed elsewhere. Rust's
+//!   `core::ffi::c_char` does not answer for OpenBSD on every host of the unit tests.
+//!
+//! ## Redesign
+//! - LZ had amd64's signed `CHAR_MAX` and `CHAR_MIN` for both machines; arm64's `char` is
+//!   unsigned (0xff and 0), and each machine now has its own (N9.0.6). Nothing in the kernel
+//!   uses either, so nothing userland sees moves.
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {}
 
 /// `CHAR_BIT`: number of bits in a char.
 pub const CHAR_BIT: u32 = 8;
@@ -64,9 +76,17 @@ pub const SCHAR_MAX: i8 = 0x7f;
 pub const SCHAR_MIN: i8 = -0x7f - 1;
 /// `UCHAR_MAX`: max value for an unsigned char.
 pub const UCHAR_MAX: u8 = 0xff;
-/// `CHAR_MAX` (`char` is signed).
+/// `CHAR_MAX`: max value for a char (unsigned on arm64).
+#[cfg(target_arch = "aarch64")]
+pub const CHAR_MAX: u8 = 0xff;
+/// `CHAR_MIN`: min value for a char.
+#[cfg(target_arch = "aarch64")]
+pub const CHAR_MIN: u8 = 0;
+/// `CHAR_MAX`: max value for a char (signed on amd64).
+#[cfg(not(target_arch = "aarch64"))]
 pub const CHAR_MAX: i8 = 0x7f;
-/// `CHAR_MIN`.
+/// `CHAR_MIN`: min value for a char.
+#[cfg(not(target_arch = "aarch64"))]
 pub const CHAR_MIN: i8 = -0x7f - 1;
 
 /// `MB_LEN_MAX`: allow UTF-8 (RFC 3629).

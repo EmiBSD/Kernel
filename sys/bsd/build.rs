@@ -138,7 +138,11 @@ fn main() {
         other => panic!("bsd: unsupported target_arch `{other}`; expected aarch64"),
     };
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let ld = format!("{manifest_dir}/arch/{arch}/conf/kernel.ld");
+    // arm64's script is `hal`'s, beside the assembly whose labels it orders (N9.10).
+    let ld = match arch {
+        "arm64" => format!("{manifest_dir}/../hal/arch/arm64/kernel.ld"),
+        _ => format!("{manifest_dir}/arch/{arch}/conf/kernel.ld"),
+    };
     println!("cargo:rustc-link-arg-bins=-T{ld}");
     println!("cargo:rerun-if-changed={ld}");
 }

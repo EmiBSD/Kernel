@@ -54,6 +54,9 @@
 //!   thread's idle check): a boot then stalled for ever in `cpu_boot_secondary` (LZ, M11e).
 //!   The event stream bounds every such lost event; Linux keeps it on for the same reason.
 //!   LZ's deviation, kept.
+//! - A diagnostic the C lacks: [`cpu_boot_secondary`] says `cpuN: not running`, once, when a CPU
+//!   it let go has not reported within ten seconds. The wait itself is the C's, with no limit:
+//!   a CPU that never comes still stops the boot there (docs/OPENBSD_BUGS.md 1130).
 //! - The spin table (U31.2, N7.2c c1): `cpu_start_spin_table` maps the release page
 //!   non-cacheable with the kernel's `map_device` where the C maps it at the zero page's slot
 //!   for the CPU with `pmap_kenter_cache`, and refuses a release page that is managed memory
@@ -74,9 +77,9 @@
 //!   stack and a restart of a live idle thread; it reports itself once (`unported!`) and is
 //!   taken as a failed call (the C's `ci_psci_suspend_param = 0`, then the suspend cycle).
 //!   LZ dropped it silently. Its only sender, `ARM_IPI_HALT` from `apm.c`, is not ported.
-//! - `ci_curpm = NULL` of the clean slate is not here: `ci_curpm` is `bsd`'s pmap member
-//!   (N9), and a hatching CPU's `cpu_info` is fresh (`malloc(M_ZERO)`), so it is null already;
-//!   the path that would find it set, SUSPEND's resume, is unported.
+//! - `ci_curpm = NULL` of the clean slate is not here: the record is the pmap's own in `hal`,
+//!   null for a CPU that never loaded one, as a hatching CPU; the path that would find it set,
+//!   SUSPEND's resume, is unported.
 //! - Hardened here: `cpu_psci_init` reads any error status of `psci_features(CPU_SUSPEND)`
 //!   as the original power-state format. The C (`cpu.c:2649-2650`) tests
 //!   `PSCI_NOT_SUPPORTED` alone, which is the only error PSCI_FEATURES may answer (PSCI 1.1,
@@ -132,7 +135,7 @@
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
-//!   (`ci_curpm`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
+//!   (`ci_ddb_paused`, the panic buffer, ...) until N9; an
 //!   application processor's is `bsd`'s `malloc`, reached through
 //!   `ProcGlue::cpu_info_alloc`, so the driver is generic over the glue
 //!   ([`CpuDriver<G>`], scaffolding until N9).
@@ -177,6 +180,7 @@ use hal::cpu::ident::{self, BhbMitigation, Enable, IdRegs};
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, spllower, splraise_raw};
 use hal::cpu::start::{
     ApStart, StartError, StartMethod, barrier, event_publish, event_wait, start_secondary,
+    stops_after_go,
 };
 use hal::cpu::{CpuCore, MAXCPUS};
 use hal::ds::link::SyncLink;
@@ -2328,7 +2332,8 @@ fn init_wants() -> Enable {
 /// `curcpu()->ci_flush_bp()`: the branch predictor flushed (Spectre-V2) as the running
 /// CPU's identification chose; the firmware's choice (`cpu_flush_bp_psci`) decided at the
 /// first call (`psci_flush_bp`) and recorded. Nothing before the CPU identified. Every trap
-/// from user mode calls it (the kernel's `trap.rs`), and the pmap's switch.
+/// from user mode calls it (the kernel's `trap.rs`), every switch to another thread
+/// (`kernel::sched`'s `switched_in`) and `pmap_activate` when it loads a pmap.
 pub fn flush_bp() {
     flush_bp_with(
         CPUS.get(),
@@ -2445,8 +2450,42 @@ fn cpu_start_secondary<G: ProcGlue>(
     r.is_ok()
 }
 
+/// How long [`cpu_boot_secondary`] waits before it says that a CPU does not run: as long as
+/// `cpu_attach` gives one to identify itself.
+const GO_PATIENCE: u64 = 10 * 1_000_000_000;
+
+/// The wait of [`cpu_boot_secondary`] for one CPU, which says once that it is taking too
+/// long.
+struct GoWait {
+    /// The CPU let go.
+    n: usize,
+    /// `nsecuptime()` when it was, `None` once the line is out.
+    since: Option<u64>,
+}
+
+impl GoWait {
+    /// CPU `n` was just let go.
+    fn new(n: usize) -> Self {
+        Self {
+            n,
+            since: Some(crate::time::tc::nsecuptime()),
+        }
+    }
+
+    /// One more turn of the wait: `cpuN: not running` after [`GO_PATIENCE`], once.
+    fn turn(&mut self) {
+        if let Some(since) = self.since
+            && crate::time::tc::nsecuptime().saturating_sub(since) >= GO_PATIENCE
+        {
+            self.since = None;
+            printf(format_args!("cpu{}: not running\n", self.n));
+        }
+    }
+}
+
 /// `cpu_boot_secondary`: `CPUF_GO` for CPU `n`, an IPI in case it sleeps in `wfi`, then wait
-/// until it runs.
+/// until it runs. Not in the C: a CPU that does not is named once, after ten seconds, and the
+/// wait goes on.
 pub fn cpu_boot_secondary(n: usize) {
     let c = cpu(n);
 
@@ -2460,13 +2499,16 @@ pub fn cpu_boot_secondary(n: usize) {
     // a WFE or a WFI loop.
     arm_send_ipi(n, ARM_IPI_NOP);
 
+    let mut wait = GoWait::new(n);
+
     #[cfg(all(feature = "qemu", target_os = "none"))]
     if window {
-        selfcheck::remap();
+        selfcheck::remap(&mut wait);
     }
 
     while c.flags() & CPUF_RUNNING == 0 {
         event_wait();
+        wait.turn();
     }
 
     #[cfg(all(feature = "qemu", target_os = "none"))]
@@ -2509,6 +2551,12 @@ pub fn cpu_init_secondary<G: ProcGlue>(n: usize) -> ! {
         event_wait();
     }
     barrier();
+    // Not in the C: an image made to die here (`--boot-die e`) goes no further.
+    if stops_after_go() {
+        loop {
+            event_wait();
+        }
+    }
 
     // HIBERNATE (CPUF_PARK, cpu_park): not configured.
 
@@ -3161,7 +3209,7 @@ mod selfcheck {
     use hal::mem::kmbuf::KmBuf;
     use hal::sync::slot::ReadMostly;
 
-    use super::{CPUF_AP, CPUF_RUNNING, CPUS, arm_send_ipi, delay, printf};
+    use super::{CPUF_AP, CPUF_RUNNING, CPUS, GoWait, arm_send_ipi, delay, printf};
     use crate::dev::arm64::agintc::agintc_ipi_count;
     use crate::dev::arm64::ampintc::ampintc_ipi_count;
     use crate::dev::arm64::intr::ARM_IPI_NOP;
@@ -3224,10 +3272,11 @@ mod selfcheck {
     /// again. There is no timeout: `cpu_boot_secondary` waits for `CPUF_RUNNING` without one
     /// anyway, and remapping before the AP's first read (as a 10 s timeout once did, while the
     /// AP slept in `wfe` after QEMU lost its `sev`, before the event stream) moves the window
-    /// under it.
-    pub(super) fn remap() {
+    /// under it. `wait` says when it takes too long.
+    pub(super) fn remap(wait: &mut GoWait) {
         while STAGE.load(Ordering::Acquire) != 1 {
             delay(100);
+            wait.turn();
         }
         if let Some(w) = WINDOW.read().as_ref() {
             w.remap();

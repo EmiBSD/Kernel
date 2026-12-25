@@ -22,8 +22,8 @@
 //!
 //! Not an OpenBSD file. `printf(9)`, its lock and the message buffer stay in `bsd`
 //! (`sys/kern/subr_prf.rs`, deleted at N9), so they arrive through the [`Printf`] bridge
-//! (bridges.toml; paid by N9), registered by `bsd`'s boot path before `main()`
-//! (`hal_bridges_register`). [`crate::cons::Cons`] is the console primitive and skips the
+//! (bridges.toml; paid by N9), registered by `bsd`'s boot path before the machine's early init
+//! (`hal_bridges_first`). [`crate::cons::Cons`] is the console primitive and skips the
 //! message buffer; a line the C prints with `printf` goes through [`printf`] instead.
 //!
 //! **Before registration** (the host tests that register none) a line is dropped and
