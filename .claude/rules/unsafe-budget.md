@@ -10,7 +10,9 @@ listed piece: 2,150 at N2, 2,230 by N7); `sys/bsd/` (`bsd`, the LZ tree) is lega
 unsafe-report` prints, beside its rows, a `crates` block: `kernel`, `abi`, `hal`, `lib` (the leaf crates under `sys/lib/`:
 `sysdefs`, `libkern`, `libz`, forbid like `kernel` and `abi`), `bsd` and `boot` (`sys/boot/`, the
 loaders, with `bsd`'s boot entry `sys/bsd/stand/`), files and
-`unsafe` each, and the headline ends with them. A file that has not moved is in `bsd`; under the
+`unsafe` each, and the headline ends with them. Since N9.0.4 it also prints `frozen` (`sys/frozen/`, in no
+crate until N10): its `unsafe` left `bsd` by a move, not a reduction, and no budget, floor or ceiling
+reads it; `unsafe-report` refuses a crate file that names one of its files. A file that has not moved is in `bsd`; under the
 `bsd` line an informative line gives the part N2 moves into `hal` (the hardware and the lists
 and trees): a move, not a reduction. `--check` fails when `kernel`, `abi` or `lib` is above 0,
 `hal` above `hal_ceiling` (`[ratchet]`, lowered by `--write`, raised only by the user), or the
