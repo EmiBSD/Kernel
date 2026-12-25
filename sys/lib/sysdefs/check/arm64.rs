@@ -2375,6 +2375,786 @@ const _: () = {
     } }
 };
 
+// dev/usb/usb.rs: dev/usb/usb.h
+const _: () = {
+    use crate::dev::usb::usb::*;
+
+    c_value! {
+        USB_STACK_VERSION = 2;
+        USB_MAX_DEVICES = 128;
+        USB_START_ADDR = 0;
+        USB_CONTROL_ENDPOINT = 0;
+        USB_MAX_ENDPOINTS = 16;
+        USB_FRAMES_PER_SECOND = 1000;
+        UT_WRITE = 0;
+        UT_READ = 128;
+        UT_STANDARD = 0;
+        UT_CLASS = 32;
+        UT_VENDOR = 64;
+        UT_DEVICE = 0;
+        UT_INTERFACE = 1;
+        UT_ENDPOINT = 2;
+        UT_OTHER = 3;
+        UT_READ_DEVICE = 128;
+        UT_READ_INTERFACE = 129;
+        UT_READ_ENDPOINT = 130;
+        UT_WRITE_DEVICE = 0;
+        UT_WRITE_INTERFACE = 1;
+        UT_WRITE_ENDPOINT = 2;
+        UT_READ_CLASS_DEVICE = 160;
+        UT_READ_CLASS_INTERFACE = 161;
+        UT_READ_CLASS_OTHER = 163;
+        UT_READ_CLASS_ENDPOINT = 162;
+        UT_WRITE_CLASS_DEVICE = 32;
+        UT_WRITE_CLASS_INTERFACE = 33;
+        UT_WRITE_CLASS_OTHER = 35;
+        UT_WRITE_CLASS_ENDPOINT = 34;
+        UT_READ_VENDOR_DEVICE = 192;
+        UT_READ_VENDOR_INTERFACE = 193;
+        UT_READ_VENDOR_OTHER = 195;
+        UT_READ_VENDOR_ENDPOINT = 194;
+        UT_WRITE_VENDOR_DEVICE = 64;
+        UT_WRITE_VENDOR_INTERFACE = 65;
+        UT_WRITE_VENDOR_OTHER = 67;
+        UT_WRITE_VENDOR_ENDPOINT = 66;
+        UR_GET_STATUS = 0;
+        UR_CLEAR_FEATURE = 1;
+        UR_SET_FEATURE = 3;
+        UR_SET_ADDRESS = 5;
+        UR_GET_DESCRIPTOR = 6;
+        UDESC_DEVICE = 1;
+        UDESC_CONFIG = 2;
+        UDESC_STRING = 3;
+        UDESC_INTERFACE = 4;
+        UDESC_ENDPOINT = 5;
+        UDESC_DEVICE_QUALIFIER = 6;
+        UDESC_OTHER_SPEED_CONFIGURATION = 7;
+        UDESC_INTERFACE_POWER = 8;
+        UDESC_OTG = 9;
+        UDESC_DEBUG = 10;
+        UDESC_IFACE_ASSOC = 11;
+        UDESC_BOS = 15;
+        UDESC_DEVICE_CAPABILITY = 16;
+        UDESC_CS_DEVICE = 33;
+        UDESC_CS_CONFIG = 34;
+        UDESC_CS_STRING = 35;
+        UDESC_CS_INTERFACE = 36;
+        UDESC_CS_ENDPOINT = 37;
+        UDESC_HUB = 41;
+        UDESC_SS_HUB = 42;
+        UDESC_ENDPOINT_SS_COMP = 48;
+        UR_SET_DESCRIPTOR = 7;
+        UR_GET_CONFIG = 8;
+        UR_SET_CONFIG = 9;
+        UR_GET_INTERFACE = 10;
+        UR_SET_INTERFACE = 11;
+        UR_SYNCH_FRAME = 12;
+        UF_ENDPOINT_HALT = 0;
+        UF_DEVICE_REMOTE_WAKEUP = 1;
+        UF_TEST_MODE = 2;
+        USB_MAX_IPACKET = 8;
+        USB_2_MAX_CTRL_PACKET = 64;
+        USB_2_MAX_BULK_PACKET = 512;
+        USB_DEVICE_DESCRIPTOR_SIZE = 18;
+        UC_BUS_POWERED = 128;
+        UC_SELF_POWERED = 64;
+        UC_REMOTE_WAKEUP = 32;
+        UC_POWER_FACTOR = 2;
+        USB_CONFIG_DESCRIPTOR_SIZE = 9;
+        USB_INTERFACE_DESCRIPTOR_SIZE = 9;
+        USB_INTERFACE_ASSOC_DESCRIPTOR_SIZE = 8;
+        UE_DIR_IN = 128;
+        UE_DIR_OUT = 0;
+        UE_ADDR = 15;
+        UE_XFERTYPE = 3;
+        UE_CONTROL = 0;
+        UE_ISOCHRONOUS = 1;
+        UE_BULK = 2;
+        UE_INTERRUPT = 3;
+        UE_ISO_TYPE = 12;
+        UE_ISO_ASYNC = 4;
+        UE_ISO_ADAPT = 8;
+        UE_ISO_SYNC = 12;
+        USB_ENDPOINT_DESCRIPTOR_SIZE = 7;
+        USB_ENDPOINT_SS_COMP_DESCRIPTOR_SIZE = 6;
+        USB_MAX_STRING_LEN = 127;
+        USB_LANGUAGE_TABLE = 0;
+        UR_GET_BUS_STATE = 2;
+        UR_CLEAR_TT_BUFFER = 8;
+        UR_RESET_TT = 9;
+        UR_GET_TT_STATE = 10;
+        UR_STOP_TT = 11;
+        UR_SET_DEPTH = 12;
+        UHF_C_HUB_LOCAL_POWER = 0;
+        UHF_C_HUB_OVER_CURRENT = 1;
+        UHF_PORT_CONNECTION = 0;
+        UHF_PORT_ENABLE = 1;
+        UHF_PORT_SUSPEND = 2;
+        UHF_PORT_OVER_CURRENT = 3;
+        UHF_PORT_RESET = 4;
+        UHF_PORT_POWER = 8;
+        UHF_PORT_LOW_SPEED = 9;
+        UHF_C_PORT_CONNECTION = 16;
+        UHF_C_PORT_ENABLE = 17;
+        UHF_C_PORT_SUSPEND = 18;
+        UHF_C_PORT_OVER_CURRENT = 19;
+        UHF_C_PORT_RESET = 20;
+        UHF_PORT_TEST = 21;
+        UHF_PORT_INDICATOR = 22;
+        UHF_C_PORT_L1 = 23;
+        UHF_PORT_DISOWN_TO_1_1 = 30;
+        UHF_PORT_U1_TIMEOUT = 23;
+        UHF_PORT_U2_TIMEOUT = 24;
+        UHF_C_PORT_LINK_STATE = 25;
+        UHF_C_PORT_CONFIG_ERROR = 26;
+        UHF_PORT_REMOTE_WAKE_MASK = 27;
+        UHF_BH_PORT_RESET = 28;
+        UHF_C_BH_PORT_RESET = 29;
+        UHF_FORCE_LINKPM_ACCEPT = 30;
+        UHD_PWR = 3;
+        UHD_PWR_GANGED = 0;
+        UHD_PWR_INDIVIDUAL = 1;
+        UHD_PWR_NO_SWITCH = 2;
+        UHD_COMPOUND = 4;
+        UHD_OC = 24;
+        UHD_OC_GLOBAL = 0;
+        UHD_OC_INDIVIDUAL = 8;
+        UHD_OC_NONE = 16;
+        UHD_TT_THINK = 96;
+        UHD_TT_THINK_8 = 0;
+        UHD_TT_THINK_16 = 32;
+        UHD_TT_THINK_24 = 64;
+        UHD_TT_THINK_32 = 96;
+        UHD_PORT_IND = 128;
+        UHD_PWRON_FACTOR = 2;
+        USB_HUB_DESCRIPTOR_SIZE = 8;
+        USB_HUB_SS_DESCRIPTOR_SIZE = 11;
+        USB_DEVICE_QUALIFIER_SIZE = 10;
+        UOTG_SRP = 1;
+        UOTG_HNP = 2;
+        UOTG_B_HNP_ENABLE = 3;
+        UOTG_A_HNP_SUPPORT = 4;
+        UOTG_A_ALT_HNP_SUPPORT = 5;
+        UDS_SELF_POWERED = 1;
+        UDS_REMOTE_WAKEUP = 2;
+        UES_HALT = 1;
+        UHS_LOCAL_POWER = 1;
+        UHS_OVER_CURRENT = 2;
+        UPS_CURRENT_CONNECT_STATUS = 1;
+        UPS_PORT_ENABLED = 2;
+        UPS_SUSPEND = 4;
+        UPS_OVERCURRENT_INDICATOR = 8;
+        UPS_RESET = 16;
+        UPS_PORT_L1 = 32;
+        UPS_PORT_LS_U0 = 0;
+        UPS_PORT_LS_U1 = 1;
+        UPS_PORT_LS_U2 = 2;
+        UPS_PORT_LS_U3 = 3;
+        UPS_PORT_LS_SS_DISABLED = 4;
+        UPS_PORT_LS_RX_DETECT = 5;
+        UPS_PORT_LS_SS_INACTIVE = 6;
+        UPS_PORT_LS_POLLING = 7;
+        UPS_PORT_LS_RECOVERY = 8;
+        UPS_PORT_LS_HOT_RESET = 9;
+        UPS_PORT_LS_COMP_MOD = 10;
+        UPS_PORT_LS_LOOPBACK = 11;
+        UPS_PORT_LS_RESUME = 15;
+        UPS_PORT_POWER = 256;
+        UPS_PORT_POWER_SS = 512;
+        UPS_FULL_SPEED = 0;
+        UPS_LOW_SPEED = 512;
+        UPS_HIGH_SPEED = 1024;
+        UPS_PORT_TEST = 2048;
+        UPS_PORT_INDICATOR = 4096;
+        UPS_C_CONNECT_STATUS = 1;
+        UPS_C_PORT_ENABLED = 2;
+        UPS_C_SUSPEND = 4;
+        UPS_C_OVERCURRENT_INDICATOR = 8;
+        UPS_C_PORT_RESET = 16;
+        UPS_C_PORT_L1 = 32;
+        UPS_C_BH_PORT_RESET = 32;
+        UPS_C_PORT_LINK_STATE = 64;
+        UPS_C_PORT_CONFIG_ERROR = 128;
+        UDCLASS_IN_INTERFACE = 0;
+        UDCLASS_COMM = 2;
+        UDCLASS_HUB = 9;
+        UDSUBCLASS_HUB = 0;
+        UDPROTO_FSHUB = 0;
+        UDPROTO_HSHUBSTT = 1;
+        UDPROTO_HSHUBMTT = 2;
+        UDPROTO_SSHUB = 3;
+        UDCLASS_DIAGNOSTIC = 220;
+        UDCLASS_WIRELESS = 224;
+        UDCLASS_VIDEO = 239;
+        UDSUBCLASS_RF = 1;
+        UDPROTO_BLUETOOTH = 1;
+        UDCLASS_VENDOR = 255;
+        UICLASS_UNSPEC = 0;
+        UICLASS_AUDIO = 1;
+        UISUBCLASS_AUDIOCONTROL = 1;
+        UISUBCLASS_AUDIOSTREAM = 2;
+        UISUBCLASS_MIDISTREAM = 3;
+        UICLASS_CDC = 2;
+        UISUBCLASS_DIRECT_LINE_CONTROL_MODEL = 1;
+        UISUBCLASS_ABSTRACT_CONTROL_MODEL = 2;
+        UISUBCLASS_TELEPHONE_CONTROL_MODEL = 3;
+        UISUBCLASS_MULTICHANNEL_CONTROL_MODEL = 4;
+        UISUBCLASS_CAPI_CONTROLMODEL = 5;
+        UISUBCLASS_ETHERNET_NETWORKING_CONTROL_MODEL = 6;
+        UISUBCLASS_ATM_NETWORKING_CONTROL_MODEL = 7;
+        UISUBCLASS_MOBILE_DIRECT_LINE_MODEL = 10;
+        UISUBCLASS_NETWORK_CONTROL_MODEL = 13;
+        UISUBCLASS_MOBILE_BROADBAND_INTERFACE_MODEL = 14;
+        UIPROTO_CDC_NOCLASS = 0;
+        UIPROTO_CDC_AT = 1;
+        UICLASS_HID = 3;
+        UISUBCLASS_BOOT = 1;
+        UIPROTO_BOOT_KEYBOARD = 1;
+        UIPROTO_BOOT_MOUSE = 2;
+        UICLASS_PHYSICAL = 5;
+        UICLASS_IMAGE = 6;
+        UICLASS_PRINTER = 7;
+        UISUBCLASS_PRINTER = 1;
+        UIPROTO_PRINTER_UNI = 1;
+        UIPROTO_PRINTER_BI = 2;
+        UIPROTO_PRINTER_1284 = 3;
+        UICLASS_MASS = 8;
+        UISUBCLASS_RBC = 1;
+        UISUBCLASS_SFF8020I = 2;
+        UISUBCLASS_QIC157 = 3;
+        UISUBCLASS_UFI = 4;
+        UISUBCLASS_SFF8070I = 5;
+        UISUBCLASS_SCSI = 6;
+        UIPROTO_MASS_CBI_I = 0;
+        UIPROTO_MASS_CBI = 1;
+        UIPROTO_MASS_BBB_OLD = 2;
+        UIPROTO_MASS_BBB = 80;
+        UICLASS_HUB = 9;
+        UISUBCLASS_HUB = 0;
+        UIPROTO_FSHUB = 0;
+        UIPROTO_HSHUBSTT = 0;
+        UIPROTO_HSHUBMTT = 1;
+        UICLASS_CDC_DATA = 10;
+        UISUBCLASS_DATA = 0;
+        UIPROTO_DATA_MBIM = 2;
+        UIPROTO_DATA_ISDNBRI = 48;
+        UIPROTO_DATA_HDLC = 49;
+        UIPROTO_DATA_TRANSPARENT = 50;
+        UIPROTO_DATA_Q921M = 80;
+        UIPROTO_DATA_Q921 = 81;
+        UIPROTO_DATA_Q921TM = 82;
+        UIPROTO_DATA_V42BIS = 144;
+        UIPROTO_DATA_Q931 = 145;
+        UIPROTO_DATA_V120 = 146;
+        UIPROTO_DATA_CAPI = 147;
+        UIPROTO_DATA_HOST_BASED = 253;
+        UIPROTO_DATA_PUF = 254;
+        UIPROTO_DATA_VENDOR = 255;
+        UICLASS_SMARTCARD = 11;
+        UICLASS_SECURITY = 13;
+        UICLASS_VIDEO = 14;
+        UISUBCLASS_VIDEOCONTROL = 1;
+        UISUBCLASS_VIDEOSTREAM = 2;
+        UISUBCLASS_VIDEO_IF_COLLECTION = 3;
+        UICLASS_DIAGNOSTIC = 220;
+        UICLASS_WIRELESS = 224;
+        UISUBCLASS_RF = 1;
+        UIPROTO_BLUETOOTH = 1;
+        UIPROTO_RNDIS = 3;
+        UICLASS_MISC = 239;
+        UISUBCLASS_SYNC = 1;
+        UIPROTO_ACTIVESYNC = 1;
+        UICLASS_APPL_SPEC = 254;
+        UISUBCLASS_FIRMWARE_DOWNLOAD = 1;
+        UISUBCLASS_IRDA = 2;
+        UIPROTO_IRDA = 0;
+        UICLASS_VENDOR = 255;
+        USB_HUB_MAX_DEPTH = 5;
+        USB_POWER_DOWN_TIME = 200;
+        USB_PORT_POWER_DOWN_TIME = 100;
+        USB_PORT_RESET_DELAY = 50;
+        USB_PORT_ROOT_RESET_DELAY = 100;
+        USB_PORT_RESET_RECOVERY = 250;
+        USB_PORT_POWERUP_DELAY = 300;
+        USB_SET_ADDRESS_SETTLE = 10;
+        USB_RESUME_DELAY = 250;
+        USB_RESUME_WAIT = 50;
+        USB_RESUME_RECOVERY = 50;
+        USB_EXTRA_POWER_UP_TIME = 20;
+        USB_MIN_POWER = 100;
+        USB_MAX_POWER = 500;
+        USB_BUS_RESET_DELAY = 100;
+        USB_UNCONFIG_NO = 0;
+        USB_UNCONFIG_INDEX = -1;
+        USBD_SHORT_XFER_OK = 4;
+        USB_CURRENT_CONFIG_INDEX = -1;
+        USB_CURRENT_ALT_INDEX = -1;
+        USB_MAX_DEVNAMES = 4;
+        USB_MAX_DEVNAMELEN = 16;
+        USB_SPEED_LOW = 1;
+        USB_SPEED_FULL = 2;
+        USB_SPEED_HIGH = 3;
+        USB_SPEED_SUPER = 4;
+        USB_REQUEST = 0xc0205501;
+        USB_SETDEBUG = 0x80045502;
+        USB_DEVICEINFO = 0xc21c5504;
+        USB_DEVICESTATS = 0x40205505;
+        USB_DEVICE_GET_CDESC = 0xc0145506;
+        USB_DEVICE_GET_FDESC = 0xc0185507;
+        USB_DEVICE_GET_DDESC = 0xc0145508;
+        USB_GET_REPORT_DESC = 0x44045515;
+        USB_GET_REPORT = 0xc4045517;
+        USB_SET_REPORT = 0x84045518;
+        USB_GET_REPORT_ID = 0x40045519;
+        USB_GET_CONFIG = 0x40045564;
+        USB_SET_CONFIG = 0x80045565;
+        USB_GET_ALTINTERFACE = 0xc00c5566;
+        USB_SET_ALTINTERFACE = 0xc00c5567;
+        USB_GET_NO_ALT = 0xc00c5568;
+        USB_GET_DEVICE_DESC = 0x40125569;
+        USB_GET_CONFIG_DESC = 0xc010556a;
+        USB_GET_INTERFACE_DESC = 0xc018556b;
+        USB_GET_ENDPOINT_DESC = 0xc018556c;
+        USB_GET_FULL_DESC = 0xc010556d;
+        USB_DO_REQUEST = 0xc020556f;
+        USB_GET_DEVICEINFO = 0x421c5570;
+        USB_SET_SHORT_XFER = 0x80045571;
+        USB_SET_TIMEOUT = 0x80045572;
+    }
+    c_sign! {
+        UByte: unsigned;
+    }
+    // uByte
+    c_layout! { UByte: 1, 1 {} }
+    // uWord
+    c_layout! { UWord: 2, 1 {} }
+    // uDWord
+    c_layout! { UDWord: 4, 1 {} }
+    // struct usb_device_request
+    c_layout! { UsbDeviceRequest: 8, 1 {
+        bmRequestType: 0, 1;
+        bRequest: 1, 1;
+        wValue: 2, 2;
+        wIndex: 4, 2;
+        wLength: 6, 2;
+    } }
+    // struct usb_descriptor
+    c_layout! { UsbDescriptor: 3, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+    } }
+    // struct usb_device_descriptor
+    c_layout! { UsbDeviceDescriptor: 18, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bcdUSB: 2, 2;
+        bDeviceClass: 4, 1;
+        bDeviceSubClass: 5, 1;
+        bDeviceProtocol: 6, 1;
+        bMaxPacketSize: 7, 1;
+        idVendor: 8, 2;
+        idProduct: 10, 2;
+        bcdDevice: 12, 2;
+        iManufacturer: 14, 1;
+        iProduct: 15, 1;
+        iSerialNumber: 16, 1;
+        bNumConfigurations: 17, 1;
+    } }
+    // struct usb_config_descriptor
+    c_layout! { UsbConfigDescriptor: 9, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        wTotalLength: 2, 2;
+        bNumInterfaces: 4, 1;
+        bConfigurationValue: 5, 1;
+        iConfiguration: 6, 1;
+        bmAttributes: 7, 1;
+        bMaxPower: 8, 1;
+    } }
+    // struct usb_interface_descriptor
+    c_layout! { UsbInterfaceDescriptor: 9, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bInterfaceNumber: 2, 1;
+        bAlternateSetting: 3, 1;
+        bNumEndpoints: 4, 1;
+        bInterfaceClass: 5, 1;
+        bInterfaceSubClass: 6, 1;
+        bInterfaceProtocol: 7, 1;
+        iInterface: 8, 1;
+    } }
+    // struct usb_interface_assoc_descriptor
+    c_layout! { UsbInterfaceAssocDescriptor: 8, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bFirstInterface: 2, 1;
+        bInterfaceCount: 3, 1;
+        bFunctionClass: 4, 1;
+        bFunctionSubClass: 5, 1;
+        bFunctionProtocol: 6, 1;
+        iFunction: 7, 1;
+    } }
+    // struct usb_endpoint_descriptor
+    c_layout! { UsbEndpointDescriptor: 7, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bEndpointAddress: 2, 1;
+        bmAttributes: 3, 1;
+        wMaxPacketSize: 4, 2;
+        bInterval: 6, 1;
+    } }
+    // struct usb_endpoint_ss_comp_descriptor
+    c_layout! { UsbEndpointSsCompDescriptor: 6, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bMaxBurst: 2, 1;
+        bmAttributes: 3, 1;
+        wBytesPerInterval: 4, 2;
+    } }
+    // struct usb_string_descriptor
+    c_layout! { UsbStringDescriptor: 254, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bString: 2, 252;
+    } }
+    // struct usb_hub_descriptor
+    c_layout! { UsbHubDescriptor: 39, 1 {
+        bDescLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bNbrPorts: 2, 1;
+        wHubCharacteristics: 3, 2;
+        bPwrOn2PwrGood: 5, 1;
+        bHubContrCurrent: 6, 1;
+        DeviceRemovable: 7, 32;
+    } }
+    // struct usb_hub_ss_descriptor
+    c_layout! { UsbHubSsDescriptor: 42, 1 {
+        bDescLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bNbrPorts: 2, 1;
+        wHubCharacteristics: 3, 2;
+        bPwrOn2PwrGood: 5, 1;
+        bHubContrCurrent: 6, 1;
+        bHubHdrDecLat: 7, 1;
+        wHubDelay: 8, 2;
+        DeviceRemovable: 10, 32;
+    } }
+    // struct usb_device_qualifier
+    c_layout! { UsbDeviceQualifier: 10, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bcdUSB: 2, 2;
+        bDeviceClass: 4, 1;
+        bDeviceSubClass: 5, 1;
+        bDeviceProtocol: 6, 1;
+        bMaxPacketSize0: 7, 1;
+        bNumConfigurations: 8, 1;
+        bReserved: 9, 1;
+    } }
+    // struct usb_otg_descriptor
+    c_layout! { UsbOtgDescriptor: 3, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bmAttributes: 2, 1;
+    } }
+    // struct usb_status
+    c_layout! { UsbStatus: 2, 1 {
+        wStatus: 0, 2;
+    } }
+    // struct usb_hub_status
+    c_layout! { UsbHubStatus: 4, 1 {
+        wHubStatus: 0, 2;
+        wHubChange: 2, 2;
+    } }
+    // struct usb_port_status
+    c_layout! { UsbPortStatus: 4, 1 {
+        wPortStatus: 0, 2;
+        wPortChange: 2, 2;
+    } }
+    // struct usb_ctl_request
+    c_layout! { UsbCtlRequest: 32, 8 {
+        ucr_addr: 0, 4;
+        ucr_request: 4, 8;
+        ucr_data: 16, 8;
+        ucr_flags: 24, 4;
+        ucr_actlen: 28, 4;
+    } }
+    // struct usb_alt_interface
+    c_layout! { UsbAltInterface: 12, 4 {
+        uai_config_index: 0, 4;
+        uai_interface_index: 4, 4;
+        uai_alt_no: 8, 4;
+    } }
+    // struct usb_config_desc
+    c_layout! { UsbConfigDesc: 16, 4 {
+        ucd_config_index: 0, 4;
+        ucd_desc: 4, 9;
+    } }
+    // struct usb_device_cdesc
+    c_layout! { UsbDeviceCdesc: 20, 4 {
+        udc_bus: 0, 1;
+        udc_addr: 1, 1;
+        udc_config_index: 4, 4;
+        udc_desc: 8, 9;
+    } }
+    // struct usb_interface_desc
+    c_layout! { UsbInterfaceDesc: 24, 4 {
+        uid_config_index: 0, 4;
+        uid_interface_index: 4, 4;
+        uid_alt_index: 8, 4;
+        uid_desc: 12, 9;
+    } }
+    // struct usb_endpoint_desc
+    c_layout! { UsbEndpointDesc: 24, 4 {
+        ued_config_index: 0, 4;
+        ued_interface_index: 4, 4;
+        ued_alt_index: 8, 4;
+        ued_endpoint_index: 12, 4;
+        ued_desc: 16, 7;
+    } }
+    // struct usb_full_desc
+    c_layout! { UsbFullDesc: 16, 8 {
+        ufd_config_index: 0, 4;
+        ufd_size: 4, 4;
+        ufd_data: 8, 8;
+    } }
+    // struct usb_device_fdesc
+    c_layout! { UsbDeviceFdesc: 24, 8 {
+        udf_bus: 0, 1;
+        udf_addr: 1, 1;
+        udf_config_index: 4, 4;
+        udf_size: 8, 4;
+        udf_data: 16, 8;
+    } }
+    // struct usb_device_ddesc
+    c_layout! { UsbDeviceDdesc: 20, 1 {
+        udd_bus: 0, 1;
+        udd_addr: 1, 1;
+        udd_desc: 2, 18;
+    } }
+    // struct usb_string_desc
+    c_layout! { UsbStringDesc: 264, 4 {
+        usd_string_index: 0, 4;
+        usd_language_id: 4, 4;
+        usd_desc: 8, 254;
+    } }
+    // struct usb_ctl_report_desc
+    c_layout! { UsbCtlReportDesc: 1028, 4 {
+        ucrd_size: 0, 4;
+        ucrd_data: 4, 1024;
+    } }
+    // struct usb_device_info
+    c_layout! { UsbDeviceInfo: 540, 4 {
+        udi_bus: 0, 1;
+        udi_addr: 1, 1;
+        udi_product: 2, 127;
+        udi_vendor: 129, 127;
+        udi_release: 256, 8;
+        udi_productNo: 264, 2;
+        udi_vendorNo: 266, 2;
+        udi_releaseNo: 268, 2;
+        udi_class: 270, 1;
+        udi_subclass: 271, 1;
+        udi_protocol: 272, 1;
+        udi_config: 273, 1;
+        udi_speed: 274, 1;
+        udi_port: 275, 1;
+        udi_power: 276, 4;
+        udi_nports: 280, 4;
+        udi_devnames: 284, 64;
+        udi_ports: 348, 64;
+        udi_serial: 412, 127;
+    } }
+    // struct usb_ctl_report
+    c_layout! { UsbCtlReport: 1028, 4 {
+        ucr_report: 0, 4;
+        ucr_data: 4, 1024;
+    } }
+    // struct usb_device_stats
+    c_layout! { UsbDeviceStats: 32, 8 {
+        uds_requests: 0, 32;
+    } }
+};
+
+// dev/usb/usbcdc.rs: dev/usb/usbcdc.h
+const _: () = {
+    use crate::dev::usb::usbcdc::*;
+
+    c_value! {
+        UDESCSUB_CDC_HEADER = 0;
+        UDESCSUB_CDC_CM = 1;
+        UDESCSUB_CDC_ACM = 2;
+        UDESCSUB_CDC_DLM = 3;
+        UDESCSUB_CDC_TRF = 4;
+        UDESCSUB_CDC_TCLSR = 5;
+        UDESCSUB_CDC_UNION = 6;
+        UDESCSUB_CDC_CS = 7;
+        UDESCSUB_CDC_TOM = 8;
+        UDESCSUB_CDC_USBT = 9;
+        UDESCSUB_CDC_NCT = 10;
+        UDESCSUB_CDC_PUF = 11;
+        UDESCSUB_CDC_EUF = 12;
+        UDESCSUB_CDC_MCMF = 13;
+        UDESCSUB_CDC_CCMF = 14;
+        UDESCSUB_CDC_ENF = 15;
+        UDESCSUB_CDC_ANF = 16;
+        USB_CDC_CM_DOES_CM = 1;
+        USB_CDC_CM_OVER_DATA = 2;
+        USB_CDC_ACM_HAS_FEATURE = 1;
+        USB_CDC_ACM_HAS_LINE = 2;
+        USB_CDC_ACM_HAS_BREAK = 4;
+        USB_CDC_ACM_HAS_NETWORK_CONN = 8;
+        UCDC_SEND_ENCAPSULATED_COMMAND = 0;
+        UCDC_GET_ENCAPSULATED_RESPONSE = 1;
+        UCDC_SET_COMM_FEATURE = 2;
+        UCDC_GET_COMM_FEATURE = 3;
+        UCDC_ABSTRACT_STATE = 1;
+        UCDC_COUNTRY_SETTING = 2;
+        UCDC_CLEAR_COMM_FEATURE = 4;
+        UCDC_SET_LINE_CODING = 32;
+        UCDC_GET_LINE_CODING = 33;
+        UCDC_SET_CONTROL_LINE_STATE = 34;
+        UCDC_LINE_DTR = 1;
+        UCDC_LINE_RTS = 2;
+        UCDC_SEND_BREAK = 35;
+        UCDC_BREAK_ON = 65535;
+        UCDC_BREAK_OFF = 0;
+        UCDC_IDLE_SETTING = 1;
+        UCDC_DATA_MULTIPLEXED = 2;
+        UCDC_ABSTRACT_STATE_LENGTH = 2;
+        UCDC_STOP_BIT_1 = 0;
+        UCDC_STOP_BIT_1_5 = 1;
+        UCDC_STOP_BIT_2 = 2;
+        UCDC_PARITY_NONE = 0;
+        UCDC_PARITY_ODD = 1;
+        UCDC_PARITY_EVEN = 2;
+        UCDC_PARITY_MARK = 3;
+        UCDC_PARITY_SPACE = 4;
+        UCDC_LINE_STATE_LENGTH = 7;
+        UCDC_NOTIFICATION = 161;
+        UCDC_N_NETWORK_CONNECTION = 0;
+        UCDC_N_RESPONSE_AVAILABLE = 1;
+        UCDC_N_AUX_JACK_HOOK_STATE = 8;
+        UCDC_N_RING_DETECT = 9;
+        UCDC_N_SERIAL_STATE = 32;
+        UCDC_N_CALL_STATE_CHANGED = 40;
+        UCDC_N_LINE_STATE_CHANGED = 41;
+        UCDC_N_CONNECTION_SPEED_CHANGE = 42;
+        UCDC_NOTIFICATION_LENGTH = 8;
+        UCDC_CONNECTION_SPEED_LENGTH = 8;
+        UCDC_N_SERIAL_OVERRUN = 64;
+        UCDC_N_SERIAL_PARITY = 32;
+        UCDC_N_SERIAL_FRAMING = 16;
+        UCDC_N_SERIAL_RI = 8;
+        UCDC_N_SERIAL_BREAK = 4;
+        UCDC_N_SERIAL_DSR = 2;
+        UCDC_N_SERIAL_DCD = 1;
+    }
+    // struct usb_cdc_header_descriptor
+    c_layout! { UsbCdcHeaderDescriptor: 5, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bcdCDC: 3, 2;
+    } }
+    // struct usb_cdc_cm_descriptor
+    c_layout! { UsbCdcCmDescriptor: 5, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bmCapabilities: 3, 1;
+        bDataInterface: 4, 1;
+    } }
+    // struct usb_cdc_acm_descriptor
+    c_layout! { UsbCdcAcmDescriptor: 4, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bmCapabilities: 3, 1;
+    } }
+    // struct usb_cdc_union_descriptor
+    c_layout! { UsbCdcUnionDescriptor: 5, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bMasterInterface: 3, 1;
+        bSlaveInterface: 4, 1;
+    } }
+    // struct usb_cdc_ethernet_descriptor
+    c_layout! { UsbCdcEthernetDescriptor: 13, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        iMacAddress: 3, 1;
+        bmEthernetStatistics: 4, 4;
+        wMaxSegmentSize: 8, 2;
+        wNumberMCFilters: 10, 2;
+        bNumberPowerFilters: 12, 1;
+    } }
+    // struct usb_cdc_abstract_state
+    c_layout! { UsbCdcAbstractState: 2, 1 {
+        wState: 0, 2;
+    } }
+    // struct usb_cdc_line_state
+    c_layout! { UsbCdcLineState: 7, 1 {
+        dwDTERate: 0, 4;
+        bCharFormat: 4, 1;
+        bParityType: 5, 1;
+        bDataBits: 6, 1;
+    } }
+    // struct usb_cdc_notification
+    c_layout! { UsbCdcNotification: 24, 1 {
+        bmRequestType: 0, 1;
+        bNotification: 1, 1;
+        wValue: 2, 2;
+        wIndex: 4, 2;
+        wLength: 6, 2;
+        data: 8, 16;
+    } }
+    // struct usb_cdc_connection_speed
+    c_layout! { UsbCdcConnectionSpeed: 8, 1 {
+        dwUSBitRate: 0, 4;
+        dwDSBitRate: 4, 4;
+    } }
+};
+
+// dev/usb/usbhid.rs: dev/usb/usbhid.h
+const _: () = {
+    use crate::dev::usb::usbhid::*;
+
+    c_value! {
+        UR_GET_HID_DESCRIPTOR = 6;
+        UDESC_HID = 33;
+        UDESC_REPORT = 34;
+        UDESC_PHYSICAL = 35;
+        UR_SET_HID_DESCRIPTOR = 7;
+        UR_GET_REPORT = 1;
+        UR_SET_REPORT = 9;
+        UR_GET_IDLE = 2;
+        UR_SET_IDLE = 10;
+        UR_GET_PROTOCOL = 3;
+        UR_SET_PROTOCOL = 11;
+        UHID_INPUT_REPORT = 1;
+        UHID_OUTPUT_REPORT = 2;
+        UHID_FEATURE_REPORT = 3;
+    }
+    // struct usb_hid_descriptor.descrs[]
+    c_layout! { UsbHidDescr: 3, 1 {
+        bDescriptorType: 0, 1;
+        wDescriptorLength: 1, 2;
+    } }
+    // struct usb_hid_descriptor
+    c_layout! { UsbHidDescriptor: 9, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bcdHID: 2, 2;
+        bCountryCode: 4, 1;
+        bNumDescriptors: 5, 1;
+        descrs: 6, 3;
+    } }
+};
+
 // dev/vndioctl.rs: dev/vndioctl.h
 const _: () = {
     use crate::dev::vndioctl::*;

@@ -36763,7 +36763,7 @@ rust = "sys/lib/sysdefs/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod!, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stayed in bsd, which implemented UsbWire for every type of the safe UsbPacked marker (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path. N7.10e part Z: the byte views went with bsd's USB edge and UsbPacked with them (no reader left); the kernel reads the structures as AbiPod through hal::mem::pod's checked views"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod!, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stayed in bsd, which implemented UsbWire for every type of the safe UsbPacked marker (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path. N7.10e part Z: the byte views went with bsd's USB edge and UsbPacked with them (no reader left); the kernel reads the structures as AbiPod through hal::mem::pod's checked views"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::usb_abi"
@@ -36786,14 +36786,14 @@ rust = "sys/lib/sysdefs/dev/usb/usbcdc.rs"
 lz = ["sys/dev/usb/usbcdc.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usbcdc.h>, moved unchanged from bsd; its 9 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbcdc"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.10a.d: <dev/usb/usbcdc.h>, moved unchanged from bsd; its 9 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbcdc"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/usb/usbhid.rs"
 lz = ["sys/dev/usb/usbhid.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usbhid.h>, moved unchanged from bsd; its 2 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbhid"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.10a.d: <dev/usb/usbhid.h>, moved unchanged from bsd; its 2 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbhid"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/sensors.rs"
