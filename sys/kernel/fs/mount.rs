@@ -107,7 +107,8 @@
 //!   where the C's ffs and ext2fs panic over a disk that contradicts itself, the operation
 //!   fails and the mount is read-only (`MNT_RDONLY`, which statfs(2) shows) until it is
 //!   unmounted or updated; what it had changed until then is still written
-//!   ([`Mount::takes_updates`]).
+//!   ([`Mount::takes_updates`]). So it is while a `mount -ur` ends the writes, after `mount(2)`
+//!   has set the flag ([`Mount::set_ending_writes`]; row 1281).
 //!
 //! ## Redesign
 //! - A mount is never freed (D-N5.2-2, the user's): `vfs_mount_alloc` takes a mount from the
@@ -298,6 +299,8 @@ pub struct Mount<G: ProcGlue> {
     damaged: AtomicBool,
     /// Whether the console was told of its damage.
     told_damage: AtomicBool,
+    /// Whether a `mount -ur` is writing what there is ([`Mount::set_ending_writes`]).
+    ending_writes: AtomicBool,
     /// `mnt_stat`: cache of filesystem stats (but the four I/O counters).
     stat: Mutexed<Statfs>,
     /// `mnt_stat.f_syncwrites`, `f_syncreads`, `f_asyncwrites`, `f_asyncreads`.
@@ -333,6 +336,7 @@ impl<G: ProcGlue> Mount<G> {
             flag: AtomicI32::new(0),
             damaged: AtomicBool::new(false),
             told_damage: AtomicBool::new(false),
+            ending_writes: AtomicBool::new(false),
             stat: Mutexed::new(IPL_NONE, Statfs::new()),
             io: [const { AtomicU64::new(0) }; 4],
             words: [const { AtomicU32::new(0) }; 6],
@@ -424,7 +428,18 @@ impl<G: ProcGlue> Mount<G> {
     /// read-only, on which nothing was changed. One found damaged has what it changed before.
     #[inline]
     pub fn takes_updates(&self) -> bool {
-        self.flag() & MNT_RDONLY == 0 || self.is_damaged()
+        self.flag() & MNT_RDONLY == 0 || self.is_damaged() || self.ending_writes()
+    }
+
+    /// Whether a `mount -ur` is writing what there is before the file system is read-only
+    /// ([`super::subr::vfs_end_writes`]).
+    fn ending_writes(&self) -> bool {
+        self.ending_writes.load(Ordering::Relaxed)
+    }
+
+    /// Such a `mount -ur` begins, or is over.
+    pub(super) fn set_ending_writes(&self, on: bool) {
+        self.ending_writes.store(on, Ordering::Relaxed);
     }
 
     /// `mount -u` made the damaged file system one mounted read-only, or, by force, one mounted

@@ -62,6 +62,8 @@
 //!   (`fs.rs`'s deviations): `ffs_sbupdate` writes 0 in `fs_csp`, `fs_contigdirs` and, with a
 //!   cluster summary, `fs_maxcluster` (fsck ignores them); `ffs_reload` keeps the slots of the
 //!   copy in core as the C restores its pointers.
+//! - An update to read-only finds the files that are mapped to be written too, and frees those
+//!   with no name that it closes by force (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
 //! - A reload throws the hashes of the directories away with the inodes that it reads again: the
 //!   C keeps those of the directories as they were (docs/OPENBSD_BUGS.md, row 1284).
 //! - `ffs_mount` looks the device name up in a `Nameidata` of its own (`ndinit` around the
@@ -209,8 +211,9 @@ use crate::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_free, vf
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::fs::spec::devsw;
 use crate::fs::subr::{
-    bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_mount_foreach_vnode,
-    vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput, vref, vrele,
+    bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_end_writes,
+    vfs_mount_foreach_vnode, vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput,
+    vref, vrele,
 };
 use crate::fs::ufs::ufs::dinode::{
     MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, ROOTINO, Ufs1Dinode, Ufs2Dinode, Ufsino,
@@ -233,10 +236,10 @@ use crate::fs::ufs::ufs::ufsmount::UM_UFS2;
 use crate::fs::ufs::ufs::ufsmount::{UM_UFS1, Ufsmount, UfsmountRef, vfstoufs};
 use crate::fs::vnode::{
     FORCECLOSE, IGNORECLEAN, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, SKIPSYSTEM, V_SAVE, VBLK, VNON,
-    VT_UFS, Vnode, WRITECLOSE, vn_lock,
+    VT_UFS, Vnode, vn_lock,
 };
 use crate::fs::vops::{
-    Cred, IoBuf, Nd, VFS_STATFS, VFS_SYNC, Vfs, vop_close, vop_fsync, vop_open, vop_unlock,
+    Cred, IoBuf, Nd, VFS_STATFS, Vfs, vop_close, vop_fsync, vop_open, vop_unlock,
 };
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
@@ -440,18 +443,9 @@ pub fn ffs_mount<G: ProcGlue>(
                 let mut error = Ok(());
 
                 if ronly == 0 && mp.flag() & MNT_RDONLY != 0 {
-                    // Flush any dirty data
-                    let _ = VFS_SYNC(mp, MNT_WAIT, 0, Cred::real(p.ucred()), p);
-
-                    // Get rid of files open for writing.
-                    let mut flags = WRITECLOSE;
-                    if args.is_none() {
-                        flags |= IGNORECLEAN;
-                    }
-                    if mp.flag() & MNT_FORCE != 0 {
-                        flags |= FORCECLOSE;
-                    }
-                    error = ffs_flushfiles(mp, flags, p);
+                    // Flush any dirty data, and get rid of files open for writing.
+                    let clean = if args.is_none() { IGNORECLEAN } else { 0 };
+                    error = vfs_end_writes(mp, p, |flags| ffs_flushfiles(mp, flags | clean, p));
                     mp.set_flag(mp.flag() | MNT_RDONLY);
                     ronly = 1;
                 }
@@ -2596,6 +2590,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_mapping_that_stores_keeps_its_file_system_writable() {
+        // docs/OPENBSD_BUGS.md, 1281.
+        for &params in FORMATS {
+            let left = crafted::update_mapped(KIND, full(params));
+            assert_eq!(super_block(&left, params.ufs2).fs_clean, 1);
+        }
+    }
+
     /// `then` with `/dir`, of forty names, and what says whether it is hashed, which it is.
     #[cfg(feature = "ufs_dirhash")]
     fn with_a_hash(
@@ -2677,9 +2680,10 @@ mod tests {
                 assert_eq!(update(MNT_FORCE), Ok(()));
                 assert_eq!((fs.fs_ronly(), fs.fs_clean()), (0, 0));
             });
-            // Without an update too.
-            let same = crafted::damage(KIND, d, &|_, _| ());
-            for d in [left, same] {
+            // Without an update too, and found by a `mount -ur`.
+            let same = crafted::damage(KIND, d.clone(), &|_, _| ());
+            let down = crafted::damage_going_down(KIND, d);
+            for d in [left, same, down] {
                 let fs = super_block(&d, params.ufs2);
                 assert_eq!(fs.fs_clean, 0);
                 assert_ne!(fs.fs_flags & FS_UNCLEAN, 0);

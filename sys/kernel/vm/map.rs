@@ -6114,6 +6114,9 @@ fn uvm_mapent_forkcopy(
     )?;
 
     ne.etype_set(new.ew, UVM_ET_COPYONWRITE | UVM_ET_NEEDSCOPY);
+    if let EntryObject::Obj(uobj) = &mut ne.handles_mut(new.ew).object {
+        uobj.stores_no_more();
+    }
 
     // the new entry will need an amap. it will either need to be copied from the old entry
     // or created from scratch (if the old entry does not have an amap). can we defer this
@@ -9597,6 +9600,37 @@ pub(crate) mod tests {
             sane(map);
         }
         uvmspace_free(child);
+        uvmspace_free(vm);
+        hal::sync::klock::kernel_unlock();
+    }
+
+    /// Row 1281: a shared mapping that may store in its file, a clip of it and a child's share of
+    /// it, count until they go; a child's copy does not.
+    #[test]
+    fn a_file_is_written_until_its_last_mapping_that_stores_goes() {
+        use crate::vm::vnode::uvm_vnp_writable;
+        let _g = setup();
+        crate::testutil::init_shared_once();
+        let _ = crate::vm::vnode::uvn_init();
+        hal::sync::klock::kernel_lock();
+        let vp = testutil::mem_vnode(std::vec![7; 3 * PAGE_SIZE]);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let len = 3 * PAGE_SIZE;
+        for (inherit, child_stores) in [(MAP_INHERIT_COPY, false), (MAP_INHERIT_SHARE, true)] {
+            let o = crate::vm::vnode::uvn_attach(vp, RW).expect("attached");
+            let mut va = 0x5000_0000;
+            let flags = uvm_mapflag(PROT_READ, RW, inherit, MADV_NORMAL, UVM_FLAG_FIXED);
+            uvm_map(map, &mut va, len, Some(o), 0, 0, flags).expect("mapped");
+            let child = uvmspace_fork(&vm);
+            uvm_unmap(map, va + PAGE_SIZE, va + 2 * PAGE_SIZE);
+            uvm_unmap(map, va, va + PAGE_SIZE);
+            assert!(uvm_vnp_writable(vp), "its last page is mapped");
+            uvm_unmap(map, va, va + len);
+            assert_eq!(uvm_vnp_writable(vp), child_stores);
+            uvmspace_free(child);
+            assert!(!uvm_vnp_writable(vp));
+        }
         uvmspace_free(vm);
         hal::sync::klock::kernel_unlock();
     }

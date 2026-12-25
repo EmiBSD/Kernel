@@ -1116,6 +1116,7 @@ pub mod crafted {
     use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
     use sysdefs::file::stat::Stat;
     use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE, MNT_RDONLY, MNT_UPDATE};
+    use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
     use hal::sync::sleep::INFSLP;
     use hal::user::UserPtr;
@@ -1137,6 +1138,8 @@ pub mod crafted {
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, VLNK, Vattr, vn_lock};
     use crate::fs::vops::{vop_read, vop_setattr};
     use crate::time::clock::Timespec;
+    use crate::vm::vnode::tests::{gone, store};
+    use crate::vm::vnode::{uvn_attach, uvn_init};
 
     /// The file system the disks are of.
     #[derive(Clone, Copy)]
@@ -1169,7 +1172,7 @@ pub mod crafted {
 
     /// The clock set to 2023, under its tests' lock, which is taken before the memory's: ext2fs
     /// marks a deleted inode by the time, and the epoch is no mark.
-    fn clock() -> MutexGuard<'static, ()> {
+    pub fn clock() -> MutexGuard<'static, ()> {
         let g = crate::time::tc::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -1354,6 +1357,93 @@ pub mod crafted {
         sys_sync(p).unwrap();
         unmount_root(p, mp);
         super::disk()
+    }
+
+    /// A `mount -urf` of `disk`, whose maps say that a block of `/old` is free, finds it: the
+    /// disk after that and an unmount.
+    pub fn damage_going_down(kind: Kind, disk: Vec<u8>) -> Vec<u8> {
+        with_mounted(kind, disk, &|p, mp| {
+            let fd = sys_open(p, up(0, b"/old"), O_RDWR, 0).unwrap();
+            sys_unlink(p, up(0, b"/old")).unwrap();
+            assert_eq!(update(p, mp, MNT_RDONLY), Err(Errno::EBUSY));
+            assert!(!mp.is_damaged());
+            assert_eq!(update(p, mp, MNT_RDONLY | MNT_FORCE), Ok(()));
+            assert_eq!(update(p, mp, 0), Err(Errno::EROFS));
+            sys_close(p, fd).unwrap();
+        })
+    }
+
+    /// The first bytes of `/old`.
+    fn old_has(p: &'static Thread<TestGlue>, n: usize) -> Vec<u8> {
+        let fd = sys_open(p, up(0, b"/old"), O_RDONLY, 0).unwrap();
+        assert_eq!(sys_pread(p, fd, UBUF, n, 0), Ok(n));
+        sys_close(p, fd).unwrap();
+        let mut b = vec![0; n];
+        UserPtr::<u8>::new(UBUF).copyin_slice(&mut b).unwrap();
+        b
+    }
+
+    /// `mount -ur` of `mp`, writable and mounted at `/`, with `/old` mapped and its descriptor
+    /// closed (docs/OPENBSD_BUGS.md, row 1281). `forces`: whether `-f` closes what is open.
+    pub fn update_a_mapped(
+        p: &'static Thread<TestGlue>,
+        mp: &'static Mount<TestGlue>,
+        forces: bool,
+    ) {
+        crate::testutil::init_shared_once();
+        let _ = uvn_init();
+        let map = |prot| {
+            let mut nd = ndinit(LOOKUP, FOLLOW, NiDirp::Sys(b"/old"), p);
+            namei(&mut nd).unwrap();
+            let vp = nd.ni_vp.unwrap();
+            let obj = uvn_attach(vp, prot).expect("attached");
+            vrele(vp);
+            obj
+        };
+        let writes = || mp.flag() & MNT_RDONLY == 0;
+        let update = |flags| update(p, mp, flags);
+        // One that only reads, a private one's.
+        let obj = map(PROT_READ);
+        assert_eq!(update(MNT_RDONLY), Ok(()));
+        assert!(!writes());
+        assert_eq!(update(0), Ok(()));
+        obj.detach();
+
+        // One that stores: refused, but what it stored until then is in the file.
+        let obj = map(PROT_READ | PROT_WRITE);
+        assert_eq!(update(MNT_RDONLY), Err(Errno::EBUSY));
+        assert!(writes());
+        store(&obj, 0, b"one");
+        assert_eq!(update(MNT_RDONLY), Err(Errno::EBUSY));
+        assert_eq!(old_has(p, 3), b"one");
+        store(&obj, 0, b"two");
+        // The mapping gone, nothing is busy.
+        obj.detach();
+        assert_eq!(update(MNT_RDONLY), Ok(()));
+        assert_eq!(old_has(p, 3), b"two");
+        assert_eq!(update(0), Ok(()));
+
+        // By force: written, and the mapping has no file any more.
+        let obj = map(PROT_READ | PROT_WRITE);
+        store(&obj, 0, b"three");
+        if !forces {
+            assert_eq!(update(MNT_RDONLY | MNT_FORCE), Err(Errno::EBUSY));
+            obj.detach();
+            return;
+        }
+        assert_eq!(update(MNT_RDONLY | MNT_FORCE), Ok(()));
+        assert!(!writes());
+        assert_eq!(obj.npages(), 0, "no page is left to be written");
+        assert!(gone(&obj));
+        obj.detach();
+        assert_eq!(old_has(p, 5), b"three");
+        assert_eq!(update(0), Ok(()));
+        assert_eq!(update(MNT_RDONLY), Ok(()));
+    }
+
+    /// [`update_a_mapped`] of `disk`, which has a `/old`; the disk that leaves.
+    pub fn update_mapped(kind: Kind, disk: Vec<u8>) -> Vec<u8> {
+        with_mounted(kind, disk, &|p, mp| update_a_mapped(p, mp, true))
     }
 
     /// `disk`, whose maps say that a block of `/old` is free, and whose `/dir`, of the size at

@@ -106,6 +106,9 @@
 //!   keeps `E2FS_ERRORS` in its super block, whatever writes that later, and `mount -u` makes it
 //!   read-write again only with `MNT_FORCE`, as ffs's `fs_clean` has it, after a `mount -ur`
 //!   too: until a reload reads a super block that fsck(8) has mended (`um_damaged`).
+//! - An update to read-only writes what is pending, which the C does not, finds the files that are
+//!   mapped to be written too, and writes the inodes of those that it closes by force
+//!   (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
 //! - [`ext2fs_sync`] of a read-only file system panics only when its super block was changed, as
 //!   ffs_sync: the C does always, and a suspend syncs every mount (docs/OPENBSD_BUGS.md, row
 //!   1283).
@@ -209,8 +212,9 @@ use crate::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_free, vf
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::fs::spec::devsw;
 use crate::fs::subr::{
-    bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_mount_foreach_vnode,
-    vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput, vref, vrele,
+    bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_end_writes,
+    vfs_mount_foreach_vnode, vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput,
+    vref, vrele,
 };
 use crate::fs::ufs::ffs::ffs_vfsops::mname_copy;
 use crate::fs::ufs::ufs::dinode::{IFMT, IFREG, Ufsino};
@@ -224,7 +228,7 @@ use crate::fs::ufs::ufs::ufs_vfsops::{stale, ufs_init, ufs_root, ufs_start};
 use crate::fs::ufs::ufs::ufsmount::{UM_EXT2FS, Ufsmount, UfsmountRef, vfstoufs};
 use crate::fs::vnode::{
     FORCECLOSE, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, V_SAVE, VBAD, VBLK, VNON, VT_EXT2FS, Vnode,
-    WRITECLOSE, vn_lock,
+    vn_lock,
 };
 use crate::fs::vops::{Cred, Nd, VFS_VGET, Vfs, vop_close, vop_fsync, vop_open, vop_unlock};
 use crate::net::mbuf::Mbuf;
@@ -381,11 +385,7 @@ pub fn ext2fs_mount<G: ProcGlue>(
             mended()?;
         }
         if fs.e2fs_ronly.get() == 0 && mp.flag() & MNT_RDONLY != 0 {
-            let mut flags = WRITECLOSE;
-            if mp.flag() & MNT_FORCE != 0 {
-                flags |= FORCECLOSE;
-            }
-            let error = ext2fs_flushfiles(mp, flags, p);
+            let error = vfs_end_writes(mp, p, |flags| ext2fs_flushfiles(mp, flags, p));
             if error.is_ok()
                 && ext2fs_cgupdate(u, MNT_WAIT).is_ok()
                 && fs.e2fs_state() & E2FS_ERRORS == 0
@@ -2406,6 +2406,15 @@ mod tests {
     }
 
     #[test]
+    fn a_mapping_that_stores_keeps_its_file_system_writable() {
+        // docs/OPENBSD_BUGS.md, 1281.
+        let d = crafted::prepare(KIND, newfs::mkfs(128));
+        let left = crafted::update_mapped(KIND, d);
+        let at = SB + offset_of!(Ext2fs, e2fs_state);
+        assert_eq!(left[at..at + 2], E2FS_ISCLEAN.to_le_bytes());
+    }
+
+    #[test]
     fn a_file_system_found_damaged_takes_no_more_changes_and_keeps_its_errors() {
         // docs/OPENBSD_BUGS.md, 1070.
         let d = old_block_free();
@@ -2427,7 +2436,7 @@ mod tests {
         let same = crafted::damage(KIND, d.clone(), &|_, _| ());
         let at = SB + offset_of!(Ext2fs, e2fs_state);
         // Read again, without fsck(8) and after it.
-        crafted::damage(KIND, d, &|p, mp| {
+        crafted::damage(KIND, d.clone(), &|p, mp| {
             let update = |flags| crafted::update(p, mp, flags);
             assert_eq!(update(MNT_RDONLY), Ok(()));
             assert_eq!(update(MNT_RDONLY | MNT_RELOAD), Ok(()));
@@ -2438,7 +2447,8 @@ mod tests {
             assert_eq!(update(MNT_RDONLY | MNT_RELOAD), Ok(()));
             assert_eq!(update(0), Ok(()));
         });
-        for d in [left, same] {
+        let down = crafted::damage_going_down(KIND, d);
+        for d in [left, same, down] {
             let state = u16::from_le_bytes([d[at], d[at + 1]]);
             assert_ne!(state & E2FS_ERRORS, 0, "fsck(8) runs");
         }

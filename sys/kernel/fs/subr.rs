@@ -114,6 +114,11 @@
 //! - `getnewvnode` cleans a free vnode of type `VBAD` that still has its node: the C takes the
 //!   type for the mark of a cleaned one, but an inode of type `S_IFMT` has it too, and goes on
 //!   in its hash with another file's vnode (docs/OPENBSD_BUGS.md, row 1073).
+//! - `mount -ur` counts a file that a mapping may still write to as open for writing
+//!   ([`vflush`] with `WRITECLOSE`), and what is pending goes to the disk before the file system
+//!   is read-only, in one place for all that update so ([`vfs_end_writes`]): the C looks at the
+//!   descriptors alone, and each file system writes more or less (docs/OPENBSD_BUGS.md, row
+//!   1281).
 //! - `vinvalbuf` panics if it finds dirty buffers with no thread to `VOP_FSYNC` them (the C
 //!   always has `curproc`; LZ's, kept).
 //! - `vprint` is compiled under feature `diagnostic` or `debug`, `printlockedvnodes` under
@@ -1142,6 +1147,7 @@ pub fn vfs_mount_foreach_vnode<G: ProcGlue>(
 
 /// `struct vflush_args`.
 struct VflushArgs<G: ProcGlue> {
+    mp: &'static Mount<G>,
     skipvp: Option<&'static Vnode<G>>,
     busy: i32,
     flags: i32,
@@ -1157,9 +1163,20 @@ fn vflush_vnode<G: ProcGlue>(vp: &'static Vnode<G>, va: &mut VflushArgs<G>, p: O
         return;
     }
 
-    // If WRITECLOSE is set, only flush out regular file vnodes open for writing.
-    if va.flags & WRITECLOSE != 0 && (vp.writecount() == 0 || vp.vtype() != VREG) {
-        return;
+    // If WRITECLOSE is set, only flush out regular file vnodes open for writing, or that a
+    // mapping may write to with no descriptor left (not in the C: docs/OPENBSD_BUGS.md, row
+    // 1281).
+    if va.flags & WRITECLOSE != 0 {
+        if vp.vtype() != VREG {
+            return;
+        }
+        if vp.writecount() == 0 {
+            // That may wait for the pages' lock: the vnode may be another mount's by then.
+            let stores = crate::vm::vnode::uvm_vnp_writable(vp);
+            if !stores || !vp.mount().is_some_and(|m| ptr::eq(m, va.mp)) {
+                return;
+            }
+        }
     }
 
     // With v_usecount == 0, all we need to do is clear out the vnode data structures and we
@@ -1204,6 +1221,7 @@ pub fn vflush<G: ProcGlue>(
     flags: i32,
 ) -> Result<(), Errno> {
     let mut va = VflushArgs {
+        mp,
         skipvp,
         busy: 0,
         flags,
@@ -1220,6 +1238,26 @@ pub fn vflush<G: ProcGlue>(
         return Err(Errno::EBUSY);
     }
     Ok(())
+}
+
+/// What a `mount -ur` of `mp` does before the file system is read-only: what was stored in the
+/// mappings of its files, and what is in core, goes to the disk, and `close`, which is given the
+/// flags of the [`vflush`] to make, finds the files that may still be written, busy, or by force
+/// (`MNT_FORCE`) ends them, as an unmount does. `MNT_RDONLY`, which `mount(2)` has set, lets
+/// nobody open another to write it, and so nobody map one, and what was changed before is still
+/// written until this returns ([`Mount::takes_updates`]).
+pub fn vfs_end_writes<G: ProcGlue>(
+    mp: &'static Mount<G>,
+    p: &Thread<G>,
+    close: impl FnOnce(i32) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    mp.set_ending_writes(true);
+    crate::vm::vnode::uvm_vnp_sync(Some(mp.addr()));
+    let _ = VFS_SYNC(mp, MNT_WAIT, 0, Cred::real(p.ucred()), p);
+    let force = mp.flag() & MNT_FORCE != 0;
+    let error = close(WRITECLOSE | if force { FORCECLOSE } else { 0 });
+    mp.set_ending_writes(false);
+    error
 }
 
 /// Disassociate the underlying file system from a vnode.

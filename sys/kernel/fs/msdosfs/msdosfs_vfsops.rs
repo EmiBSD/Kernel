@@ -77,6 +77,9 @@
 //!   one around the kernel copy of the name) instead of reinitialising the caller's `ndp`,
 //!   whose lifetime cannot hold a local name, as `ffs_mount` does. A mount that is not an
 //!   update and has no arguments (the C would dereference NULL) answers `EINVAL`.
+//! - An update to read-only finds the files that are mapped to be written too, and writes the
+//!   entries and the FATs of those that it closes by force, which the C loses, its flag being
+//!   set (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
 //! - `nblkdev`'s device switch is reached through `fs::spec::devsw` and `rootvp` is
 //!   `kernel::fs::init`'s (N9.7; `disk_map` is the kernel's since N7.1d), as ffs's and
 //!   ext2fs's. The export list (`pm_export`) is the mount's (`Mount::export`, N6.7b0), which
@@ -198,16 +201,14 @@ use crate::fs::msdosfs::msdosfsmount::{
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::fs::spec::devsw;
 use crate::fs::subr::{
-    copy_statfs_info, vcount, vflush, vfs_mount_foreach_vnode, vfs_mountedon, vget, vinvalbuf,
-    vput, vrele,
+    copy_statfs_info, vcount, vflush, vfs_end_writes, vfs_mount_foreach_vnode, vfs_mountedon, vget,
+    vinvalbuf, vput, vrele,
 };
 use crate::fs::ufs::ffs::ffs_vfsops::mname_copy;
 use crate::fs::vnode::{
-    FORCECLOSE, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, V_SAVE, VBLK, VNON, Vnode, WRITECLOSE, vn_lock,
+    FORCECLOSE, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, V_SAVE, VBLK, VNON, Vnode, vn_lock,
 };
-use crate::fs::vops::{
-    Cred, Nd, VFS_SYNC, Vfs, vop_close, vop_fsync, vop_ioctl, vop_open, vop_unlock,
-};
+use crate::fs::vops::{Cred, Nd, Vfs, vop_close, vop_fsync, vop_ioctl, vop_open, vop_unlock};
 use crate::fs::word::U32Word;
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
@@ -265,15 +266,15 @@ pub fn msdosfs_mount<G: ProcGlue>(
         let pmp = updpmp.insert(vfstomsdosfs(mp));
         let mut error = Ok(());
         if pmp.pm_flags.get() & MSDOSFSMNT_RONLY == 0 && mp.flag() & MNT_RDONLY != 0 {
-            mp.set_flag(mp.flag() & !MNT_RDONLY);
-            let _ = VFS_SYNC(mp, MNT_WAIT, 0, Cred::real(p.ucred()), p);
-            mp.set_flag(mp.flag() | MNT_RDONLY);
-
-            let mut flags = WRITECLOSE;
-            if mp.flag() & MNT_FORCE != 0 {
-                flags |= FORCECLOSE;
-            }
-            error = vflush(mp, None, flags);
+            error = vfs_end_writes(mp, p, |flags| {
+                vflush(mp, None, flags)?;
+                // The entries and the FATs of what was closed by force.
+                let devvp = pmp.pm_devvp;
+                let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);
+                let _ = vop_fsync(devvp, Cred::real(p.ucred()), MNT_WAIT, p);
+                let _ = vop_unlock(devvp);
+                Ok(())
+            });
             if error.is_ok() {
                 let mut force = 0i32.to_ne_bytes();
 
@@ -1725,6 +1726,15 @@ mod tests {
             for flags in [0, MNT_RDONLY] {
                 crafted::sweep(KIND, flags, FILES, &d, &edits);
             }
+        }
+    }
+
+    #[test]
+    fn a_mapping_that_stores_keeps_its_file_system_writable() {
+        // docs/OPENBSD_BUGS.md, 1281.
+        for params in SMALL {
+            let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
+            crafted::update_mapped(KIND, d);
         }
     }
 
