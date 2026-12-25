@@ -15095,13 +15095,6 @@ status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
-rust = "sys/bsd/sys/gpio.rs"
-lz = ["sys/sys/gpio.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/dev/gpio.rs"]
-notes = "N7.12b A: a re-export of sysdefs::dev::gpio"
-
-[[module]]
 rust = "sys/lib/sysdefs/dev/intrmap.rs"
 lz = ["sys/sys/intrmap.rs"]
 status = "redesigned"
@@ -21959,7 +21952,7 @@ reason = "the GUIDs' derived ==, which is what the C's callers test (efi_guidcmp
 rust = "sys/lib/sysdefs/dev/gpio.rs"
 lz = ["sys/sys/gpio.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <sys/gpio.h> in sysdefs; the four ioctl structures AbiPod through abi_pod!, sizes and offsets pinned against the C; bsd's sys/gpio.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <sys/gpio.h> in sysdefs; the four ioctl structures AbiPod through abi_pod!, sizes and offsets pinned against the C"
 [[module.fn]]
 lz = "sys/sys/gpio.rs::_"
 native = []
@@ -25719,12 +25712,6 @@ status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
-rust = "sys/bsd/sys/syslog.rs"
-lz = ["sys/sys/syslog.rs"]
-status = "redesigned"
-notes = "N4.7a: the adapter of kernel::base::log's <sys/syslog.h> (every constant and LOG_PRI/LOG_FAC/LOG_MASK/LOG_UPTO re-exported at the path of its 37 users)"
-
-[[module]]
 rust = "sys/bsd/sys/systm.rs"
 lz = ["sys/sys/systm.rs"]
 status = "adapted"
@@ -25737,12 +25724,6 @@ lz = ["sys/sys/task.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/task.rs"]
 notes = "N4.1: carries kern_task.rs's legacy API (task_add, task_del, taskq_create/destroy, the barriers) over kernel::base::task (crate::kern::kern_task names it) and keeps LZ's one unsafe impl Sync for Task, for the lists if_.rs and ifq.rs keep of their own (t_entry, t_flags); it becomes redesigned (forbid, lz with kern_task.rs) when those callers move (N6/N7): an adapted module may list only its own LZ path, a redesigned bsd one must be forbid (the main session's decision of 2026-10-21)"
-
-[[module]]
-rust = "sys/bsd/sys/termios.rs"
-lz = ["sys/sys/termios.rs"]
-status = "redesigned"
-notes = "N4.7b: an adapter of kernel::tty::termios (0 unsafe, forbid): every item re-exported; LZ's unsafe impl AbiPod went with the type"
 
 [[module]]
 rust = "sys/bsd/sys/time.rs"
@@ -25774,12 +25755,6 @@ rust = "sys/bsd/sys/ttycom.rs"
 lz = ["sys/sys/ttycom.rs"]
 status = "redesigned"
 notes = "N4.7b: an adapter of kernel::tty::termios (0 unsafe, forbid): every item re-exported; LZ's two unsafe impl AbiPod went with the types"
-
-[[module]]
-rust = "sys/bsd/sys/ttydefaults.rs"
-lz = ["sys/sys/ttydefaults.rs"]
-status = "redesigned"
-notes = "N4.7b: an adapter of kernel::tty::termios (0 unsafe, forbid): every item re-exported"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/types.rs"
@@ -30757,7 +30732,7 @@ rust = "sys/kernel/tty/termios.rs"
 crate = "kernel"
 lz = ["sys/sys/termios.rs", "sys/sys/ttycom.rs", "sys/sys/ttydefaults.rs"]
 status = "redesigned"
-notes = "N4.7a: the terminal's ABI headers in one module: struct termios, winsize and tstamps by hal::abi_pod! (LZ's three unsafe impl AbiPod gone), every constant, the TIOC* commands, the defaults; bsd's three headers stay until N4.7b makes them aliases"
+notes = "N4.7a: the terminal's ABI headers in one module: struct termios, winsize and tstamps by hal::abi_pod! (LZ's three unsafe impl AbiPod gone), every constant, the TIOC* commands, the defaults; bsd's termios.rs and ttydefaults.rs, aliases, went at N9.1"
 
 [[module]]
 rust = "sys/kernel/sig/sigio.rs"
