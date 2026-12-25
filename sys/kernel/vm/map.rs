@@ -9641,6 +9641,51 @@ pub(crate) mod tests {
         hal::sync::klock::kernel_unlock();
     }
 
+    /// Row 1092: `msync` of a range with a hole says `ENOMEM`; `madvise` keeps the C's `EFAULT`,
+    /// and what the C finds before the hole is found before it.
+    #[test]
+    fn msync_of_a_range_with_a_hole_is_enomem() {
+        use crate::vm::mmap::{sys_madvise, sys_mimmutable, sys_msync};
+        use sysdefs::vm::mman::{MADV_DONTNEED, MADV_FREE, MS_ASYNC, MS_INVALIDATE, MS_SYNC};
+
+        const P: usize = PAGE_SIZE;
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let va = 0x5000_0000;
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        // pages 0 and 2 are mapped, page 1 is not
+        for at in [va, va + 2 * P] {
+            let mut at = at;
+            uvm_mapanon(map, &mut at, P, 0, flags).expect("mapped");
+        }
+
+        for flags in [MS_SYNC, MS_ASYNC, MS_INVALIDATE, MS_SYNC | MS_INVALIDATE] {
+            for (from, pages) in [(va, 2), (va, 3), (va + P, 1), (va + P, 2), (va + 2 * P, 2)] {
+                let r = sys_msync(&vm, from, pages * P, flags);
+                assert_eq!(r, Err(Errno::ENOMEM), "{flags:#x} {from:#x} {pages}");
+            }
+            for from in [va, va + 2 * P] {
+                assert_eq!(sys_msync(&vm, from, P, flags), Ok(()), "{flags:#x}");
+            }
+        }
+        for advice in [MADV_DONTNEED, MADV_FREE] {
+            assert_eq!(sys_madvise(&vm, va, 2 * P, advice), Err(Errno::EFAULT));
+        }
+
+        // the errors that the C has before the hole's
+        assert_eq!(sys_msync(&vm, va, 2 * P, 0), Err(Errno::EINVAL));
+        let past = map.max_offset() - P;
+        assert_eq!(sys_msync(&vm, past, 2 * P, MS_SYNC), Err(Errno::EINVAL));
+        assert_eq!(sys_msync(&vm, 0, P, MS_SYNC), Err(Errno::EINVAL));
+        // and the one it has after it
+        sys_mimmutable(&vm, va, P).expect("immutable");
+        let gone = MS_SYNC | MS_INVALIDATE;
+        assert_eq!(sys_msync(&vm, va, 2 * P, gone), Err(Errno::ENOMEM));
+        uvmspace_free(vm);
+    }
+
     /// Row 1010: `madvise` of a large mapping that holds few pages looks at those it holds, and
     /// treats those of its range alone.
     #[test]

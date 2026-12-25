@@ -77,6 +77,9 @@
 //!   `super::map`'s `vm_dused`).
 //! - A soft RLIMIT_MEMLOCK of 0 lets `uvm_mmaplock` wire nothing (`ENOMEM`), as `mlock(2)`:
 //!   the C takes that 0 for no limit there (`uvm_mmap.c:957`; docs/OPENBSD_BUGS.md row 1035).
+//! - `msync(2)` of a range that is not all mapped answers `ENOMEM`, as its manual and POSIX say;
+//!   the C's is `uvm_map_clean`'s `EFAULT` (`uvm_mmap.c:486`; docs/OPENBSD_BUGS.md row 1092),
+//!   which `madvise(2)` still answers.
 //! - `pmap_wired_count` exists on both machines, so the `suser` branches of `mlock(2)` and
 //!   friends are not compiled, as in the C.
 //!
@@ -654,7 +657,12 @@ pub fn sys_msync(vm: &Vmspace, addr: usize, size: usize, flags: i32) -> Result<(
     // MS_SYNC, and MS_ASYNC too: XXXCDC: force sync for now!
     uvmflags |= PGO_SYNCIO;
 
-    uvm_map_clean(&vm.vm_map, start, end, uvmflags)
+    // a hole in the range: the C gives uvm_map_clean's EFAULT away (`## Deviations`). what could
+    // not be written is its EIO, so EFAULT is nothing else.
+    uvm_map_clean(&vm.vm_map, start, end, uvmflags).map_err(|e| match e {
+        Errno::EFAULT => Errno::ENOMEM,
+        e => e,
+    })
 }
 
 /// `sys_munmap`: unmap a users memory.
