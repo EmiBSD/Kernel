@@ -97,19 +97,18 @@
 //! ## Redesign
 //! - N4.3: `kern_descrip.c`'s descriptor management moved into `kernel::file::descrip` and
 //!   `struct file` into `kernel::file`; this module is what stays `bsd`'s until the
-//!   subsystems a file points at move: [`BsdFileData`] (`f_data` by kind: a vnode link, a
-//!   socket's address word, a pipe's end, a counted kqueue), the hooks of
+//!   subsystems a file points at move: the hooks of
 //!   [`BsdFileGlue`] (a `bridges.toml` row, `FileGlue`), the open files' tables, the
 //!   `sysent[]` rows (`sys_dup` ... `sys_getdtablecount`, which call the kernel's typed
 //!   entries) and `filedescopen`; the twenty `Native` entries (`FD_ENTRIES` until decision
 //!   52) are `kernel::api::file`'s, each running `mi_syscall` on its own `sysent[]` row, so
 //!   the prologue, pledge and the pinned syscalls stay on the path as for the vm calls. The module keeps LZ's path, which the frozen amd64
 //!   `conf.rs` imports `filedescopen` from (decision 44).
+//! - N9.7: `f_data`'s enum is `kernel::file::FileData` ([`BsdFileData`] names it over `bsd`'s
+//!   processes), which gives each object with the kernel's operations; `struct fileops`,
+//!   `numfiles` and `maxfiles` are the kernel's too.
 
-use core::sync::atomic::{AtomicI32, Ordering};
-
-use hal::ds::link::Link;
-use kernel::file::{FileGlue, FileTables};
+use kernel::file::{FileGlue, FileOps, FileTables, NUMFILES};
 
 pub use kernel::file::descrip::{
     dupfdopen, fd_checkclosed, fd_getfile, fd_getfile_flags, fd_iterfile, fdalloc, fdcopy,
@@ -117,14 +116,13 @@ pub use kernel::file::descrip::{
 };
 pub use kernel::file::fdrop;
 
-use crate::conf::param::MAXFILES;
 use crate::kern::kern_sig::ptsignal;
 use crate::kern::subr_prf::tablefull;
 #[cfg(not(test))]
 use crate::machine::intr::IPL_MPFLOOR;
 use crate::sys::errno::Errno;
 use crate::sys::eventvar::KqRef;
-use crate::sys::file::{FileRef, Fileops};
+use crate::sys::file::FileRef;
 use crate::sys::filedesc::FdGuard;
 use crate::sys::proc::Proc;
 use crate::sys::signal::SIGPIPE;
@@ -138,27 +136,8 @@ use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
 use crate::sys::vnode::Vnode;
 
-/// `f_data`: what a `bsd` file is open on.
-pub enum BsdFileData {
-    /// `DTYPE_VNODE`: the vnode the file holds a use count on.
-    Vnode(Link<Vnode>),
-    /// `DTYPE_SOCKET`: the socket, counted (its last reference goes with the file's).
-    Socket(crate::sys::socketvar::SocketRef),
-    /// `DTYPE_PIPE`: the pipe this file reads (and whose peer it writes).
-    Pipe(kernel::file::pipe::PipeEnd<crate::kern::proc_glue::BsdProcGlue>),
-    /// `DTYPE_KQUEUE`: the kqueue, a counted reference the file drops with its last
-    /// reference (`kqueue_close` terminates the queue first).
-    Kqueue(KqRef),
-    /// A file with no object (the console stand-in, `DTYPE_CONSFILE`).
-    None,
-}
-
-impl BsdFileData {
-    /// A vnode file's object.
-    pub fn vnode(vp: &'static Vnode) -> Self {
-        Self::Vnode(Link::to(vp))
-    }
-}
+/// `f_data` of `bsd`'s files: the kernel's.
+pub type BsdFileData = kernel::file::FileData<crate::kern::proc_glue::BsdProcGlue>;
 
 /// `bsd`'s instantiation of `kernel::file` and `kernel::file::descrip` (a `bridges.toml` row while
 /// `bsd` implements it).
@@ -166,9 +145,6 @@ pub struct BsdFileGlue;
 
 kernel::file_glue_links!(BsdFileGlue);
 kernel::ufs_glue_links!(crate::kern::proc_glue::BsdProcGlue);
-
-/// `numfiles`: actual number of open files (`kern.nfiles`).
-pub static NUMFILES: AtomicI32 = AtomicI32::new(0);
 
 /// The open files and the pools of `bsd`'s descriptors.
 #[cfg(not(test))]
@@ -199,7 +175,6 @@ static NET_TABLES: kernel::net::domain::NetTables<crate::kern::proc_glue::BsdPro
 
 impl FileGlue for BsdFileGlue {
     type Proc = crate::kern::proc_glue::BsdProcGlue;
-    type Ops = Fileops;
     type Data = BsdFileData;
     type FileList = FileListLink;
     type InodeHash = InodeHashLink;
@@ -210,56 +185,40 @@ impl FileGlue for BsdFileGlue {
         file_tables()
     }
 
-    fn maxfiles() -> i32 {
-        MAXFILES.load(Ordering::Relaxed)
-    }
-
     fn tablefull(tab: &str) {
         tablefull(tab);
     }
 
     fn dns_socket(d: &BsdFileData) -> bool {
-        match d {
-            BsdFileData::Socket(so) => so.has_state(SS_DNS),
-            _ => false,
-        }
+        d.socket().is_some_and(|so| so.has_state(SS_DNS))
     }
 
-    fn kqueue_file(kq: KqRef) -> (&'static Fileops, BsdFileData) {
-        (&crate::kern::kern_event::KQUEUEOPS, BsdFileData::Kqueue(kq))
+    fn kqueue_file(kq: KqRef) -> (&'static dyn FileOps<Self>, BsdFileData) {
+        BsdFileData::kqueue_file(kq)
     }
 
-    fn vnode_file(vp: &'static Vnode) -> (&'static Fileops, BsdFileData) {
-        (&crate::sys::vnode::VNOPS, BsdFileData::vnode(vp))
+    fn vnode_file(vp: &'static Vnode) -> (&'static dyn FileOps<Self>, BsdFileData) {
+        BsdFileData::vnode_file(vp)
     }
 
     fn pipe_file(
         end: kernel::file::pipe::PipeEnd<crate::kern::proc_glue::BsdProcGlue>,
-    ) -> (&'static Fileops, BsdFileData) {
-        (&crate::kern::pipe_glue::PIPEOPS, BsdFileData::Pipe(end))
+    ) -> (&'static dyn FileOps<Self>, BsdFileData) {
+        BsdFileData::pipe_file(end)
     }
 
     fn kqueue_of(d: &BsdFileData) -> Option<&KqRef> {
-        match d {
-            BsdFileData::Kqueue(kq) => Some(kq),
-            _ => None,
-        }
+        d.kqueue()
     }
 
     fn pipe_of(
         d: &BsdFileData,
     ) -> Option<&kernel::file::pipe::PipeEnd<crate::kern::proc_glue::BsdProcGlue>> {
-        match d {
-            BsdFileData::Pipe(end) => Some(end),
-            _ => None,
-        }
+        d.pipe()
     }
 
     fn vnode_of(d: &BsdFileData) -> Option<&'static Vnode> {
-        match d {
-            BsdFileData::Vnode(v) => v.get(),
-            _ => None,
-        }
+        d.vnode()
     }
 
     fn sigpipe(p: &Proc) {
@@ -290,19 +249,13 @@ impl FileGlue for BsdFileGlue {
     fn socket_of(
         d: &Self::Data,
     ) -> Option<&kernel::net::socket::SocketRef<crate::kern::proc_glue::BsdProcGlue>> {
-        match d {
-            BsdFileData::Socket(so) => Some(so),
-            _ => None,
-        }
+        d.socket()
     }
-    /// `socketops` (`bsd`'s table over the kernel's `SocketFileOps`) and the socket.
+    /// `socketops` and the socket.
     fn socket_file(
         so: kernel::net::socket::SocketRef<crate::kern::proc_glue::BsdProcGlue>,
-    ) -> (&'static Self::Ops, Self::Data) {
-        (
-            &crate::kern::socket_glue::SOCKETOPS,
-            BsdFileData::Socket(so),
-        )
+    ) -> (&'static dyn FileOps<Self>, Self::Data) {
+        BsdFileData::socket_file(so)
     }
 }
 
@@ -434,13 +387,13 @@ mod tests {
         // socreate's reference, parked by the adapter, becomes the file's.
         let so = hal::mem::pool::PoolArc::adopt(so).unwrap();
         let fp = fnew(p).unwrap();
-        crate::kern::socket_glue::fp_install(&fp, so);
+        let addr = hal::mem::pool::PoolArc::as_ptr(&so);
+        let (ops, data) = BsdFileGlue::socket_file(so);
+        fp.install(crate::sys::file::DTYPE_SOCKET, ops, data);
         let data = fp.data().unwrap();
-        let s = <BsdFileGlue as kernel::file::FileGlue>::socket_of(data).unwrap();
-        assert!(core::ptr::eq(
-            &**s,
-            crate::kern::socket_glue::fp_socket(&fp)
-        ));
+        let s = BsdFileGlue::socket_of(data).unwrap();
+        assert_eq!(hal::mem::pool::PoolArc::as_ptr(s), addr);
+        assert!(fp.has_ops::<kernel::net::file::SocketFileOps>());
         assert!(!BsdFileGlue::dns_socket(data));
         assert_eq!(fp.f_type(), crate::sys::file::DTYPE_SOCKET);
         // The last reference closes the socket (no protocol attached: soclose's discard).

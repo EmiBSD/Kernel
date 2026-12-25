@@ -229,7 +229,7 @@ use crate::file::descrip::{
     fdplock, fdpunlock, fdremove,
 };
 use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
-use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileOps, FileRef, LockOwner, foffset};
+use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileRef, LockOwner, foffset};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_refresh};
 use crate::proc::resource::{RLIMIT_FSIZE, lim_cur_proc};

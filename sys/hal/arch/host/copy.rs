@@ -37,7 +37,8 @@
 //!     bpf(4)'s tests' (`kernel::net::bpf`: a program, a read or write buffer, a word) and
 //!     PF_KEY's (`kernel::net::pfkeyv2_sa`: the dumps of `net.key`), which hold the memory
 //!     lock as the fixture does, so no two of them run at once; and, under the same lock,
-//!     `0x2_c000..0x2_c020` is `uiomove`'s (`kernel::file::uio`).
+//!     `0x2_c000..0x2_c020` is `uiomove`'s (`kernel::file::uio`),
+//!     `0x2_c020..0x2_c080` the pipe's file operations' (`kernel::file::pipe`).
 //!   - `0x3_0000..0x4_0000`: the end of the memory, for the copies that must fault past it:
 //!     `kern.msgbuf`'s copy (`kernel::base::log`'s tests: the 40-byte header and 256-byte chunks
 //!     from `0x3_0000`, so its last whole chunk ends 216 bytes before the end and the next

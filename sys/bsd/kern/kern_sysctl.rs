@@ -130,15 +130,12 @@ use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use crate::dev::cfdrivers::sysctl_ucominit;
 use crate::kern::init_main::{NCPUS, NCPUSFOUND};
 use crate::kern::kern_clock::sysctl_clockrate;
-use crate::kern::kern_descrip::{BsdFileData, NUMFILES, fd_getfile, fd_iterfile};
-use crate::kern::kern_event::kqueue_kinfo;
+use crate::kern::kern_descrip::{fd_getfile, fd_iterfile};
 use crate::kern::kern_lock::{pc_cons_enter, pc_cons_leave};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::kern_prot::suser;
 use crate::kern::kern_sched::{cpu_is_online, sysctl_hwblockcpu, sysctl_hwsmt};
-use crate::kern::pipe_glue::pipe_kinfo;
 use crate::kern::proc_glue::{BsdProcGlue, proc_tables, process_ref};
-use crate::kern::socket_glue::fp_socket;
 use crate::kern::subr_autoconf::AUTOCONF_SERIAL;
 use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
 use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
@@ -154,7 +151,6 @@ use crate::netinet::in_pcb::{
 };
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::{FREAD, FWRITE};
-use crate::sys::file::FileExt;
 use crate::sys::file::{DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, File, FileRef, frele};
 use crate::sys::filedesc::{Filedesc, fdplock, fdpunlock};
 use crate::sys::param::OpenBSD;
@@ -174,6 +170,7 @@ use crate::unported;
 use hal::sync::klock;
 use hal::user::UserPtr;
 use kernel::base::sysctl::{RdString, SysctlNode, SysctlReq};
+use kernel::file::{FileData, NUMFILES};
 use kernel::fs::lockf::MAXLOCKSPERUID;
 use kernel::netinet::in_pcb::in_pcbsolock;
 use kernel::time::tc::{microboottime, nanotime, tc_setrealtimeclock};
@@ -581,15 +578,17 @@ pub fn fill_file(
         kf.f_count = fp.count()
             - kernel::net::unix::unp_file_refs::<crate::kern::proc_glue::BsdProcGlue>(fp);
         if show_pointers {
-            kf.f_ucred = ptrtoint64(fp.f_cred_ptr());
+            kf.f_ucred = ptrtoint64(kernel::proc::cred::CredRef::as_ptr(cred));
         }
         kf.f_uid = cred.cr_uid.get();
         kf.f_gid = cred.cr_gid.get();
         if show_pointers {
-            kf.f_ops = fp.installed().map_or(0, |i| ptrtoint64(i.ops));
+            kf.f_ops = fp
+                .installed()
+                .map_or(0, |i| core::ptr::from_ref(i.ops).addr() as u64);
         }
         if show_pointers {
-            kf.f_data = file_data_addr(fp);
+            kf.f_data = fp.data().map_or(0, |d| d.addr() as u64);
         }
         kf.f_usecount = 0;
 
@@ -622,7 +621,7 @@ pub fn fill_file(
     match (kf.f_type as i32, fp) {
         (DTYPE_VNODE, _) => {
             let vp = match (fp, vp) {
-                (Some(fp), _) => Some(fp.vnode()),
+                (Some(fp), _) => file_object(fp, FileData::vnode),
                 (None, vp) => vp,
             };
             if let Some(vp) = vp {
@@ -635,25 +634,28 @@ pub fn fill_file(
             match (so, fp) {
                 (Some((so, w)), _) => fill_file_socket(kf, so, w, show_pointers),
                 (None, Some(fp)) => {
-                    let so = fp_socket(fp);
-                    let mut w = kernel::net::socket::solock_shared(so);
-                    fill_file_socket(kf, so, &mut w, show_pointers);
+                    if let Some(so) = file_object(fp, FileData::socket) {
+                        let mut w = kernel::net::socket::solock_shared(so);
+                        fill_file_socket(kf, so, &mut w, show_pointers);
+                    }
                 }
                 (None, None) => {}
             }
         }
         (DTYPE_PIPE, Some(fp)) => {
-            // The pipe's own address is `f_data`'s column (its `f_data` stays null).
-            if let Some(pipe) = pipe_kinfo(fp) {
+            if let Some(end) = file_object(fp, FileData::pipe) {
+                let pipe = end.pair().kinfo(end.dir());
                 if show_pointers {
-                    kf.f_data = pipe.addr as u64;
                     kf.pipe_peer = pipe.peer as u64;
                 }
                 kf.pipe_state = pipe.state;
             }
         }
         (DTYPE_KQUEUE, Some(fp)) => {
-            (kf.kq_count, kf.kq_state) = kqueue_kinfo(fp);
+            if let Some(kq) = file_object(fp, FileData::kqueue) {
+                kf.kq_count = kq.count() as u32;
+                kf.kq_state = kq.state() as u32;
+            }
         }
         _ => {}
     }
@@ -674,14 +676,22 @@ pub fn fill_file(
     }
 }
 
-/// `fp->f_data`'s address, as `kinfo_file` prints it: the vnode, the socket or the kqueue (a
-/// pipe's own address is its own column, set by the caller; a file with no object prints 0).
-fn file_data_addr(fp: &File) -> u64 {
+/// `fp->f_data` as the object of its `f_type`: a file that says one type and holds another's
+/// object is a kernel bug, and stops the machine where the C would read the wrong structure.
+fn file_object<'a, T>(
+    fp: &'a File,
+    get: impl FnOnce(&'a FileData<BsdProcGlue>) -> Option<T>,
+) -> Option<T> {
     match fp.data() {
-        Some(BsdFileData::Vnode(v)) => v.get().map_or(0, |vp| ptrtoint64(vp)),
-        Some(BsdFileData::Socket(so)) => hal::mem::pool::PoolArc::as_ptr(so).addr() as u64,
-        Some(BsdFileData::Kqueue(kq)) => kq.addr() as u64,
-        _ => 0,
+        None => None, // not set up yet
+        Some(d) => match get(d) {
+            None => panic(format_args!(
+                "file {:#x}: type {} without its object",
+                fp.addr(),
+                fp.f_type()
+            )),
+            object => object,
+        },
     }
 }
 
@@ -1096,8 +1106,8 @@ pub fn sysctl_file(name: &[i32], where_: usize, sizep: &mut usize, p: &Proc) -> 
                     continue;
                 }
                 let skip = arg == DTYPE_SOCKET && {
-                    let af = fp_socket(f).dom_family();
-                    af == i32::from(AF_INET) || af == i32::from(AF_INET6)
+                    let af = file_object(f, FileData::socket).map(|so| so.dom_family());
+                    af == Some(i32::from(AF_INET)) || af == Some(i32::from(AF_INET6))
                 };
                 if !skip {
                     kernel_lock();
@@ -1775,8 +1785,8 @@ mod tests {
         // test.
         fp.install(
             crate::sys::file::DTYPE_DMABUF,
-            &crate::sys::vnode::VNOPS,
-            BsdFileData::None,
+            &kernel::fs::vnops::VNOPS,
+            FileData::None,
         );
         fp.f_flag.store((FREAD | FWRITE) as u32, Ordering::Relaxed);
         let other_ref = fp.clone();

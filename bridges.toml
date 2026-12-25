@@ -102,15 +102,6 @@ trait = "Printf"
 for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
-# bsd: a pipe file's uio with the file's FNONBLOCK beside it (sys/kern/pipe_glue.rs's UioAdapter),
-# passed to the kernel's pipe as &mut dyn UioMove; the Uio is kernel::file::uio's since N4.3 and
-# is itself a UioMove, uiomove(9) with it since N9.7. The last implementer of bsd's.
-# kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
-[[bridge]]
-trait = "UioMove"
-for = ["sys/kernel/file/pipe.rs", "sys/kernel/vm/io.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N9"
-
 # bsd: what a file is open on and the calls the descriptors make into the subsystems still in
 # bsd (sys/kern/kern_descrip.rs, BsdFileGlue, the glue kernel::file and kernel::file::descrip are
 # instantiated with: the objects (vnode, socket, pipe, kqueue), struct fileops, the vnode
@@ -141,6 +132,9 @@ paid_by = "N9"
 # (vop_generic_revoke's forced unmount calls kernel::fs::syscalls::dounmount). N5.6c3:
 # the UFS members InodeG and UfsmountG and the ext2fs methods inode_e2fs_nlink,
 # ext2fs_itimes and ext2fs_size left it (ext2fs is the kernel's).
+# N9.7: struct fileops left it (the type Ops: a file holds a &'static dyn FileOps), and what
+# the object hooks answer is kernel::file::FileData, the glue's Data but in the tests; the
+# trait's maxfiles() defaults to the kernel's word.
 # kernel::file::FileGlue
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.

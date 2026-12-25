@@ -894,6 +894,8 @@ mod tests {
         // N5.0 (dopipe into kernel::file::pipe): filepl 184 -> 176, bsd's BsdFileData::Pipe holds the
         // PipeEnd alone (the opener's uid and gid copies gone: pipe_stat reads f_cred), so the
         // object enum is 8 bytes smaller.
+        // N9.7: filepl 176 -> 184, f_ops a `&'static dyn FileOps` (a table and a vtable word)
+        // where it was the address of bsd's `struct fileops` of function pointers.
         // N8.8c (/dev/tty into the kernel): sessionpl 160 -> 248, s_verauthto the kernel's
         // Timeout itself in kernel::proc's Session (120: its queue entry, its lock's key and a
         // counted argument) where bsd's was a 32-byte name of one, kept in timeoutpl. No order
@@ -947,7 +949,7 @@ mod tests {
                 ("processpl", 1560),
                 ("pgrppl", 136),
                 ("sessionpl", 248),
-                ("filepl", 176),
+                ("filepl", 184),
                 ("fdescpl", 560),
                 ("ucredpl", 120),
                 ("plimitpl", 160),

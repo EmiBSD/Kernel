@@ -185,8 +185,14 @@ use crate::syscall::uvm_user_fault;
 use crate::tty::termios::TIOCSCTTY;
 use crate::vm::fault::uvm_fault_pause;
 
-/// `vnops`: the file operations of a `DTYPE_VNODE` file.
-pub struct VnodeFileOps;
+/// The file operations of a `DTYPE_VNODE` file ([`VNOPS`]).
+pub struct VnodeFileOps {
+    /// Never read: it gives the table a size, so an address of its own (`kinfo_file.f_ops`).
+    _id: u8,
+}
+
+/// `vnops`.
+pub static VNOPS: VnodeFileOps = VnodeFileOps { _id: 1 };
 
 /// The vnode a vnode file's object is (`(struct vnode *)fp->f_data`): `panic(9)` for another
 /// object, which `vnops` is never installed with.
@@ -1377,7 +1383,7 @@ mod tests {
         fp.f_flag.store(flag as u32, Mem::SeqCst);
         fp.install(
             DTYPE_VNODE,
-            &VnodeFileOps,
+            &VNOPS,
             TestFileData {
                 kvnode: Some(vp),
                 ..TestFileData::default()
@@ -1407,39 +1413,33 @@ mod tests {
             uio_rw: UioRw::UIO_READ,
             uio_procp: Some(p),
         };
-        VnodeFileOps.read(&fp, &mut uio, 0).unwrap();
+        VNOPS.read(&fp, &mut uio, 0).unwrap();
         assert_eq!(fp.offset(), 8);
         // seek: SET, CUR, END (the size, 512), and the refusals.
         let mut off = 10;
-        VnodeFileOps.seek(&fp, &mut off, SEEK_SET, p).unwrap();
+        VNOPS.seek(&fp, &mut off, SEEK_SET, p).unwrap();
         assert_eq!((off, fp.offset()), (10, 10));
         let mut off = 5;
-        VnodeFileOps.seek(&fp, &mut off, SEEK_CUR, p).unwrap();
+        VNOPS.seek(&fp, &mut off, SEEK_CUR, p).unwrap();
         assert_eq!(fp.offset(), 15);
         let mut off = -2;
-        VnodeFileOps.seek(&fp, &mut off, SEEK_END, p).unwrap();
+        VNOPS.seek(&fp, &mut off, SEEK_END, p).unwrap();
         assert_eq!(fp.offset(), 510);
-        assert_eq!(VnodeFileOps.seek(&fp, &mut 0, 9, p), Err(Errno::EINVAL));
-        assert_eq!(
-            VnodeFileOps.seek(&fp, &mut -1, SEEK_SET, p),
-            Err(Errno::EINVAL)
-        );
+        assert_eq!(VNOPS.seek(&fp, &mut 0, 9, p), Err(Errno::EINVAL));
+        assert_eq!(VNOPS.seek(&fp, &mut -1, SEEK_SET, p), Err(Errno::EINVAL));
         // ioctl: FIONREAD is what is left after the offset.
         let mut data = [0u8; 4];
-        VnodeFileOps.ioctl(&fp, FIONREAD, &mut data, p).unwrap();
+        VNOPS.ioctl(&fp, FIONREAD, &mut data, p).unwrap();
         assert_eq!(i32::from_ne_bytes(data), 512 - 510);
-        assert_eq!(VnodeFileOps.ioctl(&fp, FIOASYNC, &mut data, p), Ok(()));
-        assert_eq!(
-            VnodeFileOps.ioctl(&fp, 0x1234, &mut data, p),
-            Err(Errno::ENOTTY)
-        );
+        assert_eq!(VNOPS.ioctl(&fp, FIOASYNC, &mut data, p), Ok(()));
+        assert_eq!(VNOPS.ioctl(&fp, 0x1234, &mut data, p), Err(Errno::ENOTTY));
         // stat.
         let mut st = Stat::default();
-        VnodeFileOps.stat(&fp, &mut st, p).unwrap();
+        VNOPS.stat(&fp, &mut st, p).unwrap();
         assert_eq!(st.st_ino, 105);
         // close: the vnode's reference goes (vn_close).
         let uses = vp.usecount();
-        VnodeFileOps.close(&fp, Some(p)).unwrap();
+        VNOPS.close(&fp, Some(p)).unwrap();
         assert_eq!(vp.usecount(), uses - 1);
         assert!(!any_locked());
         core::mem::forget(fp);
@@ -1516,7 +1516,7 @@ mod tests {
             crate::testutil::set_uiomove_busy(1, 3);
             let mut iov = iovs([50, 70]);
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_READ, from);
-            assert_eq!(VnodeFileOps.read(&fp, &mut uio, flags), Ok(()));
+            assert_eq!(VNOPS.read(&fp, &mut uio, flags), Ok(()));
             assert_eq!((uio.uio_resid, uio.uio_offset), (0, from + 120));
             assert_eq!(fp.offset(), offset, "the file's offset");
             assert_eq!(brought.replace(0), 3, "one fault-in a refusal");
@@ -1529,7 +1529,7 @@ mod tests {
         crate::testutil::set_uiomove_busy(1, 1);
         let mut iov = iovs([50, 70]);
         let mut uio = user_uio(p, &mut iov, UioRw::UIO_READ, 100);
-        assert_eq!(VnodeFileOps.read(&fp, &mut uio, FO_POSITION), Ok(()));
+        assert_eq!(VNOPS.read(&fp, &mut uio, FO_POSITION), Ok(()));
         assert_eq!((uio.uio_resid, uio.uio_offset), (20, 200));
         assert_eq!(crate::testutil::uiomove_waits(), 0, "no copy waited locked");
         vn_close(vp, FREAD, Cred::real(p.ucred()), Some(p)).unwrap();
@@ -1557,7 +1557,7 @@ mod tests {
             crate::testutil::set_uiomove_busy(1, times);
             let mut iov = iovs([50, 70]);
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_READ, 0);
-            let r = VnodeFileOps.read(&fp, &mut uio, 0);
+            let r = VNOPS.read(&fp, &mut uio, 0);
             let got = (r, uio.uio_resid, fp.offset(), brought.replace(0));
             assert_eq!(got, want, "signal {sig}, {times} times");
             assert!(!any_locked());
@@ -1636,7 +1636,7 @@ mod tests {
         crate::testutil::set_uiomove_busy(9, 1);
         let mut iov = iovs([3; 10]);
         let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
-        assert_eq!(VnodeFileOps.write(&fp, &mut uio, 0), Ok(()));
+        assert_eq!(VNOPS.write(&fp, &mut uio, 0), Ok(()));
         assert_eq!((uio.uio_resid, uio.uio_offset, fp.offset()), (0, 35, 35));
         let mut want = std::vec![b'-'; 5];
         want.extend_from_slice(&bytes);
@@ -1689,7 +1689,7 @@ mod tests {
             fp.f_flag.fetch_or(append as u32, Mem::Relaxed);
             let mut iov = iovs([2 * bs + 100]);
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
-            let r = VnodeFileOps.write(&fp, &mut uio, 0);
+            let r = VNOPS.write(&fp, &mut uio, 0);
             (r, uio.uio_resid, fp.offset())
         };
 
@@ -1846,7 +1846,7 @@ mod tests {
                     let mut iov = iovs(lens);
                     fp.set_offset(off as Off);
                     let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
-                    let r = VnodeFileOps.write(&fp, &mut uio, 0);
+                    let r = VNOPS.write(&fp, &mut uio, 0);
                     crate::testutil::set_uiomove_busy(0, 0);
                     assert_eq!(looks.get(), 1, "{name}: backed out once");
                     for when in ["at the end", "on the disk"] {
@@ -1918,7 +1918,7 @@ mod tests {
             crate::testutil::set_uiomove_busy(1, 20);
             let mut iov = iovs([10, 20]);
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 0);
-            let r = VnodeFileOps.write(&fp, &mut uio, 0);
+            let r = VNOPS.write(&fp, &mut uio, 0);
             assert_eq!((r, uio.uio_resid), (Err(Errno::EINTR), 30));
             assert_eq!((fp.offset(), brought.replace(0)), (5, 1));
             assert!(!any_locked());
@@ -1986,7 +1986,7 @@ mod tests {
         crate::testutil::set_uiomove_served(1, 3);
         let mut iov = iovs([50, 70]);
         let mut uio = user_uio(p, &mut iov, UioRw::UIO_READ, 0);
-        assert_eq!(VnodeFileOps.read(&fp, &mut uio, 0), Ok(()));
+        assert_eq!(VNOPS.read(&fp, &mut uio, 0), Ok(()));
         assert_eq!((uio.uio_resid, fp.offset(), brought.get()), (0, 120, 3));
         assert_eq!(user_bytes(120), &bytes[..120]);
         assert_eq!(crate::testutil::uiomove_waits(), 0);
@@ -2024,7 +2024,7 @@ mod tests {
             let mut iov = [iovs([LEG])[0]; N];
             iov[N - 1].iov_base = core::ptr::without_provenance_mut(last);
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 5);
-            let r = VnodeFileOps.write(&fp, &mut uio, flags);
+            let r = VNOPS.write(&fp, &mut uio, flags);
             assert!(!any_locked());
             assert_eq!(p.p_copyfault.get(), COPYFAULT_OFF);
             crate::testutil::set_uiomove_busy(0, 0);
@@ -2132,7 +2132,7 @@ mod tests {
             crate::testutil::set_uiomove_served(1, 9);
             let mut iov = [iovs([LEG])[0]; N];
             let mut uio = user_uio(p, &mut iov, UioRw::UIO_WRITE, 2 * PIECE);
-            let r = VnodeFileOps.write(&fp, &mut uio, 0);
+            let r = VNOPS.write(&fp, &mut uio, 0);
             assert!(!any_locked());
             crate::testutil::set_uiomove_busy(0, 0);
             (r, uio.uio_resid, fp.offset())
@@ -2209,8 +2209,8 @@ mod tests {
             let mut iov = iovs([10]);
             let mut uio = user_uio(p, &mut iov, rw, 0);
             let r = match rw {
-                UioRw::UIO_READ => VnodeFileOps.read(&fp, &mut uio, flags),
-                UioRw::UIO_WRITE => VnodeFileOps.write(&fp, &mut uio, flags),
+                UioRw::UIO_READ => VNOPS.read(&fp, &mut uio, flags),
+                UioRw::UIO_WRITE => VNOPS.write(&fp, &mut uio, flags),
             };
             (r, crate::testutil::uiomove_waits())
         };

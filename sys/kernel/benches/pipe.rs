@@ -66,10 +66,9 @@ use kernel::file::descrip::{
     falloc, fd_getfile, fdinit, fdinsert, fdplock, fdrelease, filedesc_init,
 };
 use kernel::file::event::{
-    __EV_POLL, __EV_SELECT, EV_ADD, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE, Knote, KqRef, ev_set,
-    kqueue_alloc, kqueue_init, kqueue_register,
+    EV_ADD, EVFILT_READ, KqRef, ev_set, kqueue_alloc, kqueue_init, kqueue_register,
 };
-use kernel::file::pipe::{Dir, PipeEnd, PipeFilter, Pipes, UioMove};
+use kernel::file::pipe::{Dir, PipeEnd, Pipes, UioMove};
 use kernel::file::uio::{Iovec, Uio, UioRw, UioSeg, uiomove};
 use kernel::file::{File, FileGlue, FileOps, FileTables};
 use kernel::proc::resource::{self, PlimitRef};
@@ -354,13 +353,6 @@ pub enum BenchData {
     Socket(kernel::net::socket::SocketRef<BenchGlue>),
 }
 
-/// A socket file's operations: the kernel's socketops.
-static BENCH_SOCKET_OPS: kernel::net::file::SocketFileOps<BenchGlue> =
-    kernel::net::file::SocketFileOps::NEW;
-
-/// A vnode file's operations: the kernel's `vnops`.
-static BENCH_VNODE_OPS: kernel::fs::vnops::VnodeFileOps = kernel::fs::vnops::VnodeFileOps;
-
 /// The bench's file glue.
 pub struct BenchFiles;
 
@@ -371,59 +363,8 @@ kernel::ufs_glue_links!(BenchGlue);
 static NUMFILES: AtomicI32 = AtomicI32::new(0);
 static FILE_TABLES: FileTables<BenchFiles> = FileTables::new(0, &NUMFILES);
 
-/// `kqueueops` of the bench's kqueue files.
-pub struct BenchKqueueOps;
-
-impl FileOps<BenchFiles> for BenchKqueueOps {
-    fn read(
-        &self,
-        _fp: &File<BenchFiles>,
-        _uio: &mut kernel::file::uio::Uio<'_, BenchGlue>,
-        _fflags: i32,
-    ) -> Result<(), Errno> {
-        kernel::file::event::kqueue_rw()
-    }
-    fn write(
-        &self,
-        _fp: &File<BenchFiles>,
-        _uio: &mut kernel::file::uio::Uio<'_, BenchGlue>,
-        _fflags: i32,
-    ) -> Result<(), Errno> {
-        kernel::file::event::kqueue_rw()
-    }
-    fn ioctl(
-        &self,
-        _fp: &File<BenchFiles>,
-        _com: u64,
-        _data: &mut [u8],
-        _p: &Thread<BenchGlue>,
-    ) -> Result<(), Errno> {
-        kernel::file::event::kqueue_ioctl()
-    }
-    fn kqfilter(&self, fp: &File<BenchFiles>, kn: &Knote<BenchGlue>) -> Result<(), Errno> {
-        kernel::file::event::kqueue_kqfilter::<BenchGlue>(fp, kn)
-    }
-    fn stat(
-        &self,
-        fp: &File<BenchFiles>,
-        st: &mut sysdefs::file::stat::Stat,
-        _p: &Thread<BenchGlue>,
-    ) -> Result<(), Errno> {
-        let (size, _blksize) = kernel::file::event::kqueue_stat::<BenchGlue>(fp);
-        *st = sysdefs::file::stat::Stat::default();
-        st.st_size = size as i64;
-        Ok(())
-    }
-    fn close(&self, fp: &File<BenchFiles>, p: Option<&Thread<BenchGlue>>) -> Result<(), Errno> {
-        kernel::file::event::kqueue_close::<BenchGlue>(fp, p)
-    }
-}
-
-static BENCH_KQUEUE_OPS: BenchKqueueOps = BenchKqueueOps;
-
 impl FileGlue for BenchFiles {
     type Proc = BenchGlue;
-    type Ops = dyn FileOps<BenchFiles>;
     type Data = BenchData;
     type FileList = FileListLink;
     type InodeHash = InodeHashLink;
@@ -440,8 +381,8 @@ impl FileGlue for BenchFiles {
     fn dns_socket(_d: &Self::Data) -> bool {
         false
     }
-    fn kqueue_file(kq: KqRef<BenchGlue>) -> (&'static Self::Ops, Self::Data) {
-        (&BENCH_KQUEUE_OPS, BenchData::Kqueue(kq))
+    fn kqueue_file(kq: KqRef<BenchGlue>) -> (&'static dyn FileOps<Self>, Self::Data) {
+        (&kernel::file::event::KQUEUEOPS, BenchData::Kqueue(kq))
     }
     fn kqueue_of(d: &Self::Data) -> Option<&KqRef<BenchGlue>> {
         match d {
@@ -457,11 +398,11 @@ impl FileGlue for BenchFiles {
     }
     fn vnode_file(
         vp: &'static kernel::fs::vnode::Vnode<BenchGlue>,
-    ) -> (&'static Self::Ops, Self::Data) {
-        (&BENCH_VNODE_OPS, BenchData::Vnode(vp))
+    ) -> (&'static dyn FileOps<Self>, Self::Data) {
+        (&kernel::fs::vnops::VNOPS, BenchData::Vnode(vp))
     }
-    fn pipe_file(end: PipeEnd<BenchGlue>) -> (&'static Self::Ops, Self::Data) {
-        (&BENCH_PIPEOPS, BenchData::Pipe(end))
+    fn pipe_file(end: PipeEnd<BenchGlue>) -> (&'static dyn FileOps<Self>, Self::Data) {
+        (&kernel::file::pipe::PIPEOPS, BenchData::Pipe(end))
     }
     fn sigpipe(_p: &Thread<BenchGlue>) {}
     fn uiomove(
@@ -486,8 +427,8 @@ impl FileGlue for BenchFiles {
     }
     fn socket_file(
         so: kernel::net::socket::SocketRef<BenchGlue>,
-    ) -> (&'static Self::Ops, Self::Data) {
-        (&BENCH_SOCKET_OPS, BenchData::Socket(so))
+    ) -> (&'static dyn FileOps<Self>, Self::Data) {
+        (&kernel::net::file::SOCKETOPS, BenchData::Socket(so))
     }
     fn vnode_of(d: &Self::Data) -> Option<&'static kernel::fs::vnode::Vnode<BenchGlue>> {
         match d {
@@ -515,68 +456,6 @@ fn pipe_of(
         _ => std::process::exit(1),
     }
 }
-
-/// `pipeops`: what the rows reach of a pipe file (the I/O rows call the pair directly).
-struct BenchPipeOps;
-
-impl FileOps<BenchFiles> for BenchPipeOps {
-    fn read(
-        &self,
-        _fp: &File<BenchFiles>,
-        _uio: &mut kernel::file::uio::Uio<'_, BenchGlue>,
-        _fflags: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENODEV)
-    }
-    fn write(
-        &self,
-        _fp: &File<BenchFiles>,
-        _uio: &mut kernel::file::uio::Uio<'_, BenchGlue>,
-        _fflags: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENODEV)
-    }
-    fn ioctl(
-        &self,
-        _fp: &File<BenchFiles>,
-        _com: u64,
-        _data: &mut [u8],
-        _p: &Thread<BenchGlue>,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENOTTY)
-    }
-    /// `pipe_kqfilter`: the knote's filter as the pipe's.
-    fn kqfilter(&self, fp: &File<BenchFiles>, kn: &Knote<BenchGlue>) -> Result<(), Errno> {
-        let (pair, dir) = pipe_of(fp);
-        let filter = match kn.kn_filter().get() {
-            EVFILT_READ => Some(PipeFilter::Read),
-            EVFILT_WRITE => Some(PipeFilter::Write),
-            EVFILT_EXCEPT => Some(PipeFilter::Except),
-            _ => None,
-        };
-        pair.kqfilter(
-            dir,
-            filter,
-            kn.has_flags(__EV_SELECT),
-            kn.has_flags(__EV_POLL),
-            kn,
-        )
-    }
-    fn stat(
-        &self,
-        _fp: &File<BenchFiles>,
-        _st: &mut sysdefs::file::stat::Stat,
-        _p: &Thread<BenchGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    /// The end is the file's object, dropped with the file's item.
-    fn close(&self, _fp: &File<BenchFiles>, _p: Option<&Thread<BenchGlue>>) -> Result<(), Errno> {
-        Ok(())
-    }
-}
-
-static BENCH_PIPEOPS: BenchPipeOps = BenchPipeOps;
 
 /// `pipe2(2)` of the bench's thread into its user buffer: the two descriptors.
 fn pipe2(p: &Thread<BenchGlue>) -> [i32; 2] {
@@ -709,7 +588,7 @@ fn main() {
         };
         fp.install(
             kernel::file::DTYPE_KQUEUE,
-            &BENCH_KQUEUE_OPS,
+            &kernel::file::event::KQUEUEOPS,
             BenchData::Kqueue(kq),
         );
         fdinsert(&mut g, fd, 0, &fp);

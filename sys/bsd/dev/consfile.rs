@@ -57,11 +57,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use kernel::dev::cons::{cn_tab, cngetc, cnpollc, cnputc};
 
 use crate::dev::cons::{CONSMAJOR, cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnwrite};
-use crate::kern::kern_descrip::{BsdFileData, falloc, fdalloc, fdexpand, fdinsert};
+use crate::kern::kern_descrip::{BsdFileData, BsdFileGlue, falloc, fdalloc, fdexpand, fdinsert};
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::fcntl::{FNONBLOCK, FREAD, FWRITE};
-use crate::sys::file::{File, Fileops, frele};
+use crate::sys::file::{File, frele};
 use crate::sys::filedesc::{fdplock, fdpunlock};
 use crate::sys::filio::{FIOASYNC, FIONBIO};
 use crate::sys::proc::Proc;
@@ -70,6 +70,7 @@ use crate::sys::systm::{kernel_lock, kernel_unlock};
 use crate::sys::types::{Dev, makedev};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::IO_NDELAY;
+use kernel::file::FileOps;
 use kernel::file::uio::{uiomove, ureadc};
 
 /// The descriptor type of the console stand-in: outside OpenBSD's `DTYPE_*` range, so no
@@ -85,16 +86,33 @@ const CONSDEV: Dev = makedev(CONSMAJOR, 0);
 /// Whether `cnopen` succeeded: the stand-in goes through the console's tty.
 static CONSFILE_TTY: AtomicBool = AtomicBool::new(false);
 
-/// The stand-in's operations.
-static CONSFILEOPS: Fileops = Fileops {
-    fo_read: consfile_read,
-    fo_write: consfile_write,
-    fo_ioctl: consfile_ioctl,
-    fo_kqfilter: consfile_kqfilter,
-    fo_stat: consfile_stat,
-    fo_close: consfile_close,
-    fo_seek: None,
-};
+/// The stand-in's operations: a byte of its own, so that the table's address is no other's.
+struct ConsFileOps {
+    _id: u8,
+}
+
+static CONSFILEOPS: ConsFileOps = ConsFileOps { _id: 5 };
+
+impl FileOps<BsdFileGlue> for ConsFileOps {
+    fn read(&self, fp: &File, uio: &mut Uio<'_>, fflags: i32) -> Result<(), Errno> {
+        consfile_read(fp, uio, fflags)
+    }
+    fn write(&self, fp: &File, uio: &mut Uio<'_>, fflags: i32) -> Result<(), Errno> {
+        consfile_write(fp, uio, fflags)
+    }
+    fn ioctl(&self, fp: &File, com: u64, data: &mut [u8], p: &Proc) -> Result<(), Errno> {
+        consfile_ioctl(fp, com, data, p)
+    }
+    fn kqfilter(&self, fp: &File, kn: &Knote) -> Result<(), Errno> {
+        consfile_kqfilter(fp, kn)
+    }
+    fn stat(&self, fp: &File, ub: &mut Stat, p: &Proc) -> Result<(), Errno> {
+        consfile_stat(fp, ub, p)
+    }
+    fn close(&self, fp: &File, p: Option<&Proc>) -> Result<(), Errno> {
+        consfile_close(fp, p)
+    }
+}
 
 /// `IO_NDELAY` for a non-blocking file, as `vn_read`/`vn_write` compute it.
 fn ioflag(fp: &File) -> i32 {

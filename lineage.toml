@@ -2552,7 +2552,7 @@ status = "inherited"
 rust = "sys/bsd/conf/param.rs"
 lz = ["sys/conf/param.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/bio.rs"]
+adapted_by = ["sys/kernel/fs/bio.rs", "sys/kernel/file/mod.rs"]
 notes = "M2: hz, tick, tick_nsec, utc_offset as atomics; maxprocess/maxthread/maxfiles/nmbclust/bufcachepercent/bufpages/fscale, SysV IPC limits and utsname come with their subsystems; M5: MAXUSERS (80, GENERIC), NPROCESS/NTEXT/NVNODE, maxprocess, maxthread, maxfiles; M7b: nmbclust (AtomicI64, NMBCLUSTERS); kern_sysctl.c: fscale; vfs stage 1: initialvnodes (INITIALVNODES = NVNODE); vfs stage 2: bufcachepercent (BUFCACHEPERCENT 20) and bufpages (BUFPAGES 0), lowercase atomics beside the constants"
 
 [[module]]
@@ -11466,13 +11466,18 @@ notes = "M5: clockintr_cpu_init, clockintr_trigger, clockintr_dispatch, clockint
 rust = "sys/bsd/kern/kern_descrip.rs"
 lz = ["sys/kern/kern_descrip.rs", "sys/sys/file.rs"]
 status = "redesigned"
-notes = "N8.9c: BsdFileGlue's three pledge legs gone (kernel::proc::pledge); N4.3: the glue of bsd's descriptors over kernel::file and kernel::file::descrip (BsdFileGlue, BsdFileData, BsdFdKq, the open files' tables and NUMFILES, the sysent[] rows of dup..getdtablecount, filedescopen, the bsd-signature wrappers falloc/fnew/closef/fd_getfile_mode/file_count); LZ's path kept (the frozen amd64 conf.rs imports filedescopen from it), so no [[dropped]]; N5.3: BsdFileGlue's namei members (LZ's Componentname and Nameidata, UnveilMatch, vnode_of) until the switch; its Stat and Vnode types and vref, vrele and stat legs gone; then the namei, cache, lockf, abortop and session_ttyvp_take legs with the switch, and the vnode file legs (stall_wait, advlock, pathconf, isatty, position_check, vnode_revoked, vnode_ops, getcwd: the kernel's descriptors, kqueue and sysctl read the kernel vnode through vnode_of)"
+notes = "N9.7: BsdFileData is the alias of kernel::file::FileData over BsdProcGlue, FileGlue::Ops, NUMFILES and maxfiles left the glue; N8.9c: BsdFileGlue's three pledge legs gone (kernel::proc::pledge); N4.3: the glue of bsd's descriptors over kernel::file and kernel::file::descrip (BsdFileGlue, BsdFileData, BsdFdKq, the open files' tables and NUMFILES, the sysent[] rows of dup..getdtablecount, filedescopen, the bsd-signature wrappers falloc/fnew/closef/fd_getfile_mode/file_count); LZ's path kept (the frozen amd64 conf.rs imports filedescopen from it), so no [[dropped]]; N5.3: BsdFileGlue's namei members (LZ's Componentname and Nameidata, UnveilMatch, vnode_of) until the switch; its Stat and Vnode types and vref, vrele and stat legs gone; then the namei, cache, lockf, abortop and session_ttyvp_take legs with the switch, and the vnode file legs (stall_wait, advlock, pathconf, isatty, position_check, vnode_revoked, vnode_ops, getcwd: the kernel's descriptors, kqueue and sysctl read the kernel vnode through vnode_of)"
+
+[[module.fn]]
+lz = "sys/kern/kern_descrip.rs::NUMFILES"
+native = ["sys/kernel/file/mod.rs::NUMFILES"]
+kind = "moved"
 
 [[module]]
 rust = "sys/bsd/kern/kern_event.rs"
 lz = ["sys/kern/kern_event.rs"]
 status = "redesigned"
-notes = "N4.4: kern_event.c's body is sys/kernel/file/event.rs; this path keeps bsd's glue (KQUEUEOPS, dead_filtops, the klist_*/knote names over kernel::file::event::Klist, the sysent[] rows, kqueue_kinfo) with 0 unsafe (LZ 70), forbid on its mod line"
+notes = "N4.4: kern_event.c's body is sys/kernel/file/event.rs, and since N9.7 kqueueops, the klist_* calls and kqueue_kinfo too; this path keeps the three sysent[] rows, the pools' boot calls, the re-exports and the host tests' helpers, 0 unsafe (LZ 70), forbid on its mod line"
 
 [[module]]
 rust = "sys/bsd/kern/kern_kthread.rs"
@@ -11497,7 +11502,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/socket_glue.rs"
 lz = ["sys/kern/uipc_syscalls.rs", "sys/kern/sys_socket.rs"]
 status = "redesigned"
-notes = "N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and sys/kernel/net/file.rs (the pipe_glue precedent), bsd's uipc_syscalls.rs and sys_socket.rs gone: the sysent[] rows of the nineteen socket calls (struct sys_*_args unpacked into the kernel's typed arguments, retval[0] set) and of setrtable/getrtable over kernel::proc::prot, SOCKET_ENTRIES (KernelApi::socket, mi_syscall on the same rows through kern_descrip::native), socketops over SocketFileOps with fp_install and fp_socket for kern_descrip, kern_sysctl and nfs; forbid (0 unsafe): BsdIfLegacy, sys_socket.rs's other item, is sys/net/if_.rs's (the interface layer's legs, beside ifioctl and net_tq)"
+notes = "N9.7: socketops, fp_install and fp_socket gone (kernel::net::file::SOCKETOPS, kernel::file::FileData::socket): the sysent[] rows alone; N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and sys/kernel/net/file.rs (the pipe_glue precedent), bsd's uipc_syscalls.rs and sys_socket.rs gone: the sysent[] rows of the nineteen socket calls (struct sys_*_args unpacked into the kernel's typed arguments, retval[0] set) and of setrtable/getrtable over kernel::proc::prot, SOCKET_ENTRIES (KernelApi::socket, mi_syscall on the same rows through kern_descrip::native), socketops over SocketFileOps with fp_install and fp_socket for kern_descrip, kern_sysctl and nfs; forbid (0 unsafe): BsdIfLegacy, sys_socket.rs's other item, is sys/net/if_.rs's (the interface layer's legs, beside ifioctl and net_tq)"
 
 [[module]]
 rust = "sys/bsd/kern/proc_glue.rs"
@@ -12023,11 +12028,11 @@ notes = "N4.3: read/write/ioctl/utrace bodies moved into sys/kernel/file/descrip
 rust = "sys/bsd/kern/pipe_glue.rs"
 lz = ["sys/kern/sys_pipe.rs"]
 status = "redesigned"
-notes = "N2.6: the 0-unsafe call-site adapter of sys/kernel/file/pipe.rs (listed as such, docs/ROADMAP.md N2): PIPEOPS and the three filterops over the kernel pair, dopipe's descriptor work (PipeFiles), the per-pipe klist and sigio (PipeGlue, recycled PipeKlists), the sysent entries and pipe_init; goes at N4 with descriptors and kqueue (N4.4: the klist, N4.5b: the sigio left; N5.0: the clock, the filterops and their filt_pipe* functions are the kernel's, BsdPipeGlue gone, BsdFileGlue::pipe_of answers a pipe file's end; dopipe is kernel::file::pipe::Pipes::dopipe over the kernel's descriptors, BsdFiles/PipeFile go, BsdFileGlue::pipe_file gives PIPEOPS and BsdFileData::Pipe(end), pipe_stat reads f_cred)"
+notes = "N9.7: what is left of the 0-unsafe adapter of sys/kernel/file/pipe.rs: PIPES, the one Pipes over BsdProcGlue, the two sysent[] rows and pipe_init; pipeops and its functions are kernel::file::pipe's (N2.6: the pair; N4.4: the klist; N4.5b: the sigio; N5.0: the clock, the filters and dopipe)"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::fp_pipe"
-native = ["pipe_of"]
+native = ["sys/kernel/file/pipe.rs::pipe_of"]
 kind = "renamed"
 
 [[module.fn]]
@@ -12053,32 +12058,32 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_read"
-native = ["pipe_read", "sys/kernel/file/pipe.rs::PipePair::read"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::read", "sys/kernel/file/pipe.rs::PipePair::read"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_write"
-native = ["pipe_write", "sys/kernel/file/pipe.rs::PipePair::write"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::write", "sys/kernel/file/pipe.rs::PipePair::write"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_ioctl"
-native = ["pipe_ioctl", "sys/kernel/file/pipe.rs::PipePair::ioctl"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::ioctl", "sys/kernel/file/pipe.rs::PipePair::ioctl"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_stat"
-native = ["pipe_stat", "sys/kernel/file/pipe.rs::PipePair::stat"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::stat", "sys/kernel/file/pipe.rs::PipePair::stat"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_close"
-native = ["pipe_close", "sys/kernel/file/pipe.rs::PipeEnd::drop"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::close", "sys/kernel/file/pipe.rs::PipeEnd::drop"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_kqfilter"
-native = ["pipe_kqfilter", "sys/kernel/file/pipe.rs::PipePair::kqfilter"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::kqfilter", "sys/kernel/file/pipe.rs::PipePair::kqfilter"]
 kind = "split"
 
 [[module.fn]]
@@ -14727,7 +14732,9 @@ notes = "N4.8a: the structures and constants are kernel::time::clockintr's (re-e
 [[module]]
 rust = "sys/bsd/sys/conf.rs"
 lz = ["sys/sys/conf.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/file/event.rs"]
+notes = "N9.7: seltrue_kqfilter(dev, kn) here, over kernel::file::event's, where kern_event.rs had it for this file alone"
 
 [[module]]
 rust = "sys/bsd/sys/device.rs"
@@ -14808,7 +14815,7 @@ status = "inherited"
 rust = "sys/bsd/sys/file.rs"
 lz = ["sys/sys/file.rs"]
 status = "redesigned"
-notes = "N4.3: the adapter of kernel::file: File/FileRef over BsdFileGlue, the DTYPE/FIF/FO constants, struct fileops as bsd's vectors are written (FileOps implemented over its fn pointers), FileExt (vnode, f_cred_ptr), fref/frele/foffset"
+notes = "N4.3: the adapter of kernel::file: File/FileRef over BsdFileGlue, the DTYPE/FIF/FO constants, frele; N9.7: struct fileops and FileExt gone (kernel::file::FileOps as a dyn, kernel::file::FileData)"
 
 [[module]]
 rust = "sys/bsd/sys/filedesc.rs"
@@ -21529,7 +21536,7 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/tty/tty_tty.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/kernel/proc/pledge.rs"]
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/tty/tty_tty.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/kernel/proc/pledge.rs", "sys/kernel/file/mod.rs"]
 notes = "N8.9c: the six tests of pledge(2)'s device ioctls over this switch's rows (ptc, bpf, pf, disklabel, ptm, audio), from bsd's kern_pledge.rs; N8.9b: getnulldev, the machine's, through the switch; N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs; N8.8b: cn(4)'s row (0) native, the serial slot (SERIAL_ROW, set once by pluart_init_cons in place of cdevsw[maj] = pluartdev, answered for major 8), legacy_major_of (the C's open-address loop over the rows still legacy: com_major, chr_major), chr_major's pluart arm gone; the literal table of the native rows (macro, members, type, flags) and its tests against the rows, the old table and conf.c; the ptys, ptm and the disks (bdev_role_native, bdevsw[]'s native rows) are native too, chr_major's sd and cd arms gone; klog, filedesc, bpf, random, bio, fuse and ipmi native; wsdisplay, wskbd, wsmouse and wsmux native, their chr_major arms gone; usb, uhid, ugen and ucom native, chr_major knows no name left"
 
 [[module]]
@@ -24962,7 +24969,7 @@ native = ["sys/kernel/fs/bio.rs::VnodeBufs"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/kern/vfs_vnops.rs::File::vnode"
-native = ["sys/bsd/sys/file.rs::File::vnode"]
+native = ["sys/kernel/file/mod.rs::FileData::vnode"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/sys/vnode.rs::Vnode::op"
@@ -28618,7 +28625,17 @@ rust = "sys/kernel/file/mod.rs"
 crate = "kernel"
 lz = ["sys/sys/file.rs"]
 status = "redesigned"
-notes = "N8.9c: FileGlue's three pledge legs gone (kernel::proc::pledge); N8.9a: FileGlue::UnveilMatch is gone; N4.3: struct file as a TypedPool item (filepl, recorded) behind FileRef (a PoolArc: f_count is the handle count; FREF a clone, FRELE PoolArc::try_last -> fdrop with the close's error, a plain last drop closes with no thread); f_ops/f_data/f_type installed once (Installed, OnceStatic), f_mtx a Mutexed<FileStats>, filehead a PinList under fhdlk (FileTables); a message's descriptor a parked reference (forget/adopt). FileGlue: the bsd hooks (vnode, socket, kqueue, pledge, signals), a bridge row; N5.3: FileGlue's namei members (the Componentname and Nameidata GATs, UnveilMatch, vnode_of) for kernel::fs's names until the switch; FileGlue's Stat and Vnode types and its vref, vrele and stat legs gone (hal's Stat, kernel::fs's vnodes)"
+notes = "N9.7: f_ops a &'static dyn FileOps<G> (FileGlue::Ops gone), FileData<P> the enum of the four objects with the constructors that pair each with its operations, File::has_ops the typed form of a compare of f_ops, MAXFILES and NUMFILES; N8.9c: FileGlue's three pledge legs gone (kernel::proc::pledge); N8.9a: FileGlue::UnveilMatch is gone; N4.3: struct file as a TypedPool item (filepl, recorded) behind FileRef (a PoolArc: f_count is the handle count; FREF a clone, FRELE PoolArc::try_last -> fdrop with the close's error, a plain last drop closes with no thread); f_ops/f_data/f_type installed once (Installed, OnceStatic), f_mtx a Mutexed<FileStats>, filehead a PinList under fhdlk (FileTables); a message's descriptor a parked reference (forget/adopt). FileGlue: the bsd hooks (vnode, socket, kqueue, pledge, signals), a bridge row; N5.3: FileGlue's namei members (the Componentname and Nameidata GATs, UnveilMatch, vnode_of) for kernel::fs's names until the switch; FileGlue's Stat and Vnode types and its vref, vrele and stat legs gone (hal's Stat, kernel::fs's vnodes)"
+
+[[module.fn]]
+lz = "sys/sys/file.rs::Fileops"
+native = ["FileOps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/file.rs::FoSeek"
+native = ["FileOps"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/file.rs::File::default"
@@ -28767,7 +28784,52 @@ rust = "sys/kernel/file/event.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_event.rs", "sys/sys/event.rs", "sys/sys/eventvar.rs"]
 status = "redesigned"
-notes = "N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
+notes = "N9.7: KqueueFileOps and KQUEUEOPS, from bsd's kern_event.rs; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_read"
+native = ["KqueueFileOps::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_write"
+native = ["KqueueFileOps::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_ioctl"
+native = ["KqueueFileOps::ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_stat"
+native = ["KqueueFileOps::stat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::knote_locked"
+native = ["Klist::knote_locked", "Klist::knote_legacy"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_free"
+native = ["Klist::free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_insert"
+native = ["Klist::insert"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_remove"
+native = ["Klist::remove"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_invalidate"
+native = ["Klist::invalidate"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/sys/eventvar.rs::Proc::kq"
@@ -30510,22 +30572,62 @@ rust = "sys/kernel/net/file.rs"
 crate = "kernel"
 lz = ["sys/kern/sys_socket.rs", "sys/kern/uipc_socket.rs"]
 status = "redesigned"
-notes = "N6.2a: socketops as SocketFileOps<G> (FileOps over the glue's counted socket of the file, FileGlue::socket_of/socket_file): soo_read, soo_write, soo_ioctl (FIOASYNC, FIONREAD, the owner, SIOCATMARK; the 'i' group through the glue's IfLegacy until N6.3a2, the kernel's ifioctl since, 'r' EOPNOTSUPP, else pru_control unlocked), soo_kqfilter, soo_stat, soo_close; the three socket filters (soread/sowrite/soexcept_filtops) as the Filter impls SoRead, SoWrite, SoExcept over Filterops::of, the knote holding a counted handle of its socket in its hook (the tty's shape) and the buffers' klists under sb_mtx"
+notes = "N9.7: SocketFileOps one type for every glue, SOCKETOPS its static, the filters' tables SoRead::filtops and its two kin; N6.2a: socketops as SocketFileOps<G> (FileOps over the glue's counted socket of the file, FileGlue::socket_of/socket_file): soo_read, soo_write, soo_ioctl (FIOASYNC, FIONREAD, the owner, SIOCATMARK; the 'i' group through the glue's IfLegacy until N6.3a2, the kernel's ifioctl since, 'r' EOPNOTSUPP, else pru_control unlocked), soo_kqfilter, soo_stat, soo_close; the three socket filters (soread/sowrite/soexcept_filtops) as the Filter impls SoRead, SoWrite, SoExcept over Filterops::of, the knote holding a counted handle of its socket in its hook (the tty's shape) and the buffers' klists under sb_mtx"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::fp_socket"
+native = ["socket_of", "sys/kernel/file/mod.rs::FileData::socket"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::int_arg"
+native = ["sys/kernel/file/mod.rs::int_arg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::set_int_arg"
+native = ["sys/kernel/file/mod.rs::set_int_arg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_read"
+native = ["SocketFileOps::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_write"
+native = ["SocketFileOps::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_ioctl"
+native = ["SocketFileOps::ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_stat"
+native = ["SocketFileOps::stat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_close"
+native = ["SocketFileOps::close"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::SOREAD_FILTOPS"
-native = ["SocketFileOps::SOREAD_FILTOPS"]
-kind = "moved"
+native = ["SoRead::filtops"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::SOWRITE_FILTOPS"
-native = ["SocketFileOps::SOWRITE_FILTOPS"]
-kind = "moved"
+native = ["SoWrite::filtops"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::SOEXCEPT_FILTOPS"
-native = ["SocketFileOps::SOEXCEPT_FILTOPS"]
-kind = "moved"
+native = ["SoExcept::filtops"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::soo_kqfilter"
@@ -33031,7 +33133,17 @@ rust = "sys/kernel/file/pipe.rs"
 crate = "kernel"
 lz = ["sys/kern/sys_pipe.rs", "sys/sys/pipe.rs"]
 status = "redesigned"
-notes = "N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
+notes = "N9.7: PipeFileOps and PIPEOPS, pipeops over FileData's end, from bsd's pipe_glue.rs; PipePair::read and write generic over the UioMove; N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::int_arg"
+native = ["sys/kernel/file/mod.rs::int_arg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::set_int_arg"
+native = ["sys/kernel/file/mod.rs::set_int_arg"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::PipePair::default"

@@ -247,6 +247,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC};
+use sysdefs::file::stat::{S_IFIFO, Stat};
 use sysdefs::proc::pledge::PLEDGE_PROC;
 use sysdefs::proc::wait::w_exitcode;
 
@@ -255,6 +256,7 @@ use crate::base::task::{SYSTQMP, Task, task_add, taskq_del_barrier};
 use crate::file::descrip::{
     FdRef, UF_EXCLOSE, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock,
 };
+use crate::file::uio::Uio;
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
 use crate::proc::pledge::{pledge_fail, pledged};
 use crate::proc::{
@@ -1816,7 +1818,7 @@ impl<G: ProcGlue> Filter<G> for FileFilter {
 
 /// `kqueue_kqfilter`: a kqueue is readable when it has pending events (`fo_kqfilter` of a
 /// kqueue file).
-pub fn kqueue_kqfilter<G: ProcGlue>(fp: &File<Files<G>>, kn: &Knote<G>) -> Result<(), Errno> {
+fn kqueue_kqfilter<G: ProcGlue>(fp: &File<Files<G>>, kn: &Knote<G>) -> Result<(), Errno> {
     let kq = fp_kqueue::<G>(fp);
 
     if kn.kn_filter().get() != EVFILT_READ {
@@ -3383,23 +3385,55 @@ pub fn kqueue_scan_setup<'m, G: ProcGlue>(
     }
 }
 
-/// `kqueue_read`, `kqueue_write`: XXX This could be expanded to call kqueue_scan, if
-/// desired.
-pub fn kqueue_rw() -> Result<(), Errno> {
-    Err(Errno::ENXIO)
+/// The operations of a kqueue file ([`KQUEUEOPS`]).
+pub struct KqueueFileOps {
+    /// Never read: it gives the table a size, so an address of its own (`kinfo_file.f_ops`).
+    _id: u8,
 }
 
-/// `kqueue_ioctl`.
-pub fn kqueue_ioctl() -> Result<(), Errno> {
-    Err(Errno::ENOTTY)
-}
+/// `kqueueops`.
+pub static KQUEUEOPS: KqueueFileOps = KqueueFileOps { _id: 4 };
 
-/// `kqueue_stat`'s numbers: `st_size` is the pending count (an unlocked read, as the C),
-/// `st_blksize` the size of a `struct kevent`; the mode is `S_IFIFO`.
-pub fn kqueue_stat<G: ProcGlue>(fp: &File<Files<G>>) -> (i64, u32) {
-    let kq = fp_kqueue::<G>(fp);
+impl<F: FileGlue> FileOps<F> for KqueueFileOps {
+    /// `kqueue_read`: XXX This could be expanded to call kqueue_scan, if desired.
+    fn read(&self, _fp: &File<F>, _uio: &mut Uio<'_, F::Proc>, _: i32) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
 
-    (i64::from(kq.count()), size_of::<Kevent>() as u32)
+    /// `kqueue_write`.
+    fn write(&self, _fp: &File<F>, _uio: &mut Uio<'_, F::Proc>, _: i32) -> Result<(), Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    /// `kqueue_ioctl`.
+    fn ioctl(
+        &self,
+        _fp: &File<F>,
+        _com: u64,
+        _data: &mut [u8],
+        _p: &Thread<F::Proc>,
+    ) -> Result<(), Errno> {
+        Err(Errno::ENOTTY)
+    }
+
+    fn kqfilter(&self, fp: &File<F>, kn: &Knote<F::Proc>) -> Result<(), Errno> {
+        kqueue_kqfilter(fp, kn)
+    }
+
+    /// `kqueue_stat`: a FIFO whose size is the pending count (an unlocked read, as the C's).
+    fn stat(&self, fp: &File<F>, st: &mut Stat, _p: &Thread<F::Proc>) -> Result<(), Errno> {
+        let kq = fp_kqueue::<F::Proc>(fp);
+
+        *st = Stat::default();
+        st.st_size = i64::from(kq.count());
+        st.st_blksize = size_of::<Kevent>() as i32;
+        st.st_mode = S_IFIFO;
+        Ok(())
+    }
+
+    fn close(&self, fp: &File<F>, p: Option<&Thread<F::Proc>>) -> Result<(), Errno> {
+        kqueue_close(fp, p)
+    }
 }
 
 /// `kqueue_purge(p, kq)`: drops every knote of the kqueue.
@@ -3446,7 +3480,7 @@ pub fn kqueue_terminate<G: ProcGlue>(_p: Option<&Thread<G>>, kq: &KqRef<G>) {
 }
 
 /// `kqueue_close`: the descriptor's last close; the file's reference goes with the file.
-pub fn kqueue_close<G: ProcGlue>(fp: &File<Files<G>>, p: Option<&Thread<G>>) -> Result<(), Errno> {
+fn kqueue_close<G: ProcGlue>(fp: &File<Files<G>>, p: Option<&Thread<G>>) -> Result<(), Errno> {
     let kq = fp_kqueue::<G>(fp);
 
     kqueue_purge(p, &kq);
@@ -4005,12 +4039,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::file::descrip::{fdinit, fdrelease, filedesc_init};
-    use crate::file::uio::Uio;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::resource::{Plimit, PlimitRef, RLIMIT_NOFILE};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData};
-    use sysdefs::file::stat::Stat;
     use sysdefs::proc::pledge::PLEDGE_STDIO;
 
     crate::test_file_glue!(Kf, Kg);
@@ -5053,9 +5085,20 @@ pub(crate) mod tests {
             (wfd as usize, EVFILT_READ, 1)
         );
 
-        // kqueue_stat: the pending count and the size of a kevent.
+        // kqueueops: a FIFO of the pending count and the size of a kevent; no ioctl, no
+        // bytes, no offset.
         let fp = fd_getfile(p.fd(), wfd).unwrap();
-        assert_eq!(kqueue_stat::<Kg>(&fp), (1, 32));
+        assert!(fp.has_ops::<KqueueFileOps>());
+        let mut st = Stat::default();
+        assert_eq!(fp.ops().stat(&fp, &mut st, p), Ok(()));
+        assert_eq!((st.st_mode, st.st_size, st.st_blksize), (S_IFIFO, 1, 32));
+        assert_eq!(fp.ops().ioctl(&fp, 0, &mut [], p), Err(Errno::ENOTTY));
+        let mut iov = [crate::file::uio::Iovec::default()];
+        let mut buf = [0u8; 4];
+        let mut uio = Uio::kernel_read(&mut iov, &mut buf, Some(p));
+        assert_eq!(fp.ops().read(&fp, &mut uio, 0), Err(Errno::ENXIO));
+        assert_eq!(fp.ops().write(&fp, &mut uio, 0), Err(Errno::ENXIO));
+        assert_eq!(fp.ops().seek(&fp, &mut 0, 0, p), Err(Errno::ESPIPE));
         fp.frele(Some(p)).unwrap();
 
         // Closing the watched kqueue's descriptor removes the watcher's knote on it first.

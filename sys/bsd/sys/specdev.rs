@@ -1300,7 +1300,7 @@ mod tests {
 
     use crate::sys::file::DTYPE_VNODE;
     use crate::sys::proc::PS_PLEDGE;
-    use crate::sys::vnode::{VBLK, VNOPS, bdevvp};
+    use crate::sys::vnode::{VBLK, bdevvp};
     use kernel::proc::pledge::pledge_ioctl;
     use kernel::tty::PTMGET;
     use kernel::tty::termios::TIOCUCNTL;
@@ -1334,11 +1334,8 @@ mod tests {
         let vp = cdevvp(dev).unwrap().unwrap();
         assert_eq!(vp.vtype(), VCHR);
         let fp = crate::kern::kern_descrip::fnew(p).unwrap();
-        fp.install(
-            DTYPE_VNODE,
-            &VNOPS,
-            crate::kern::kern_descrip::BsdFileData::vnode(vp),
-        );
+        let (ops, data) = kernel::file::FileData::vnode_file(vp);
+        fp.install(DTYPE_VNODE, ops, data);
         fp
     }
 
@@ -1436,11 +1433,8 @@ mod tests {
         let vp = bdevvp(makedev(4, 0)).unwrap().unwrap();
         assert_eq!(vp.vtype(), VBLK);
         let block = crate::kern::kern_descrip::fnew(disklabel).unwrap();
-        block.install(
-            DTYPE_VNODE,
-            &VNOPS,
-            crate::kern::kern_descrip::BsdFileData::vnode(vp),
-        );
+        let (ops, data) = kernel::file::FileData::vnode_file(vp);
+        block.install(DTYPE_VNODE, ops, data);
         for com in [DIOCGDINFO, DIOCGPDINFO, DIOCRLDINFO, DIOCWDINFO, BIOCDISK] {
             for disk in [&diskmap, &sd, &block] {
                 assert_eq!(pledge_ioctl(disklabel, com, disk), Ok(()), "{com:#x}");

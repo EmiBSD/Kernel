@@ -80,11 +80,9 @@
 //! `cpipe`: the I/O lock (`pipeiolk`), the reader (`piperd`), the writer (`pipewr`), all
 //! `PRIBIO | PCATCH`, and `pipe_destroy`'s rundown (`pipecl`, `PRIBIO`).
 //!
-//! The kernel holds every decision here; what is still `bsd`'s (the file's operations and
-//! object, the `uio`) is reached through the file glue (`FileGlue::pipe_file`, the
-//! operations and object of a new pipe file; `FileGlue::pipe_of`, a pipe file's pipe) and
-//! [`UioMove`] (the copy), which `bsd`'s glue implements (`sys/kern/pipe_glue.rs`,
-//! `bridges.toml`). `dopipe` is this module's over the kernel's descriptor table
+//! A pipe's file has [`PIPEOPS`], whose [`PipeFileOps`] finds the pipe by `FileGlue::pipe_of`
+//! and moves the bytes through a [`UioMove`]: the uio with the file's `FNONBLOCK` beside it.
+//! `dopipe` is this module's over the kernel's descriptor table
 //! (`kernel::file::descrip`, N5.0). A pipe's `SIGIO` registration is [`crate::sig::sigio`]'s (N4.5b),
 //! its clock `kernel::time::tc`'s `getnanotime` and its three filters this module's (N5.0).
 //!
@@ -132,9 +130,8 @@
 //!   [`PipeRead`], [`PipeWrite`] and [`PipeExcept`] (decision 46), erased once as
 //!   `PipePair::PIPE_RFILTOPS`, `PIPE_WFILTOPS`, `PIPE_EFILTOPS` (`Filterops::of`), whose
 //!   functions find the pair through the knote's file and `FileGlue::pipe_of`. The ioctl
-//!   commands and the kqueue filters arrive as [`PipeIoctl`] and [`PipeFilter`], translated by
-//!   the glue from `bsd`'s numbers; `pipe_stat` returns a [`PipeStat`] and `kern_sysctl`'s
-//!   fill a [`PipeKinfo`], which the glue writes into `bsd`'s structures.
+//!   commands and the kqueue filters arrive as [`PipeIoctl`] and [`PipeFilter`], which
+//!   [`PipeFileOps`] reads from the numbers; `kern_sysctl`'s fill is a [`PipeKinfo`].
 //! - A knote's `kn_hook` is the [`Dir`] of the pipe whose klist holds it, not a pointer.
 //! - `fp_pipe`, `kn_pipe`, `Pipe::lock`, `pipe_peer`'s raw link and the `int` ioctl argument
 //!   helpers have no counterpart: the glue reaches the pair through its file's typed slot,
@@ -144,7 +141,12 @@
 //!   ends dropped on a failed `falloc`, the C's `free3`/`free2`), each file set up with the
 //!   glue's `pipeops` and object (`FileGlue::pipe_file`, which takes the end); the
 //!   `PipeFiles` bridge `bsd` implemented is gone, and so are `pipe_stat`'s copied uid and
-//!   gid (`bsd` reads the file's own `f_cred`).
+//!   gid (the file's own `f_cred` is read).
+//! - N9.7: `struct fileops`' table of a pipe came here from `bsd`'s glue ([`PipeFileOps`]).
+//!   Each operation borrows the file's pipe for its length, since the caller holds the file,
+//!   where the glue counted the pair once more. [`PipePair::read`] and [`PipePair::write`] are
+//!   generic over the uio, so that nothing between `read(2)`'s one indirect call (`fo_read`)
+//!   and the copy is another, as in the C.
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -156,8 +158,12 @@ use hal::sync::sleep::{PCATCH, wakeup};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
+use sysdefs::file::stat::{S_IFIFO, Stat};
+use sysdefs::net::sockio::{SIOCGPGRP, SIOCSPGRP};
 use sysdefs::sig::signal::SIGIO;
 
+use crate::file::uio::Uio;
 pub use crate::file::uio::UioMove;
 
 use crate::assert::{kassert, kpanic};
@@ -165,12 +171,15 @@ use crate::file::descrip::{
     UF_EXCLOSE, UF_FORKCLOSE, closef, falloc, fdinsert, fdplock, fdrelease, fdremove,
 };
 use crate::file::event::{
-    __EV_HUP, __EV_POLL, EV_EOF, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist,
-    Knote, knote_modify, knote_process,
+    __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote, knote_modify,
+    knote_process,
 };
-use crate::file::{DTYPE_PIPE, FileGlue};
+use crate::file::{DTYPE_PIPE, File, FileGlue, FileOps, int_arg, set_int_arg};
 use crate::proc::{ProcGlue, Thread};
-use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
+use crate::sig::sigio::{
+    SigioRef, TIOCGPGRP, TIOCSPGRP, pgsigio, sigio_free, sigio_getown, sigio_setown,
+};
 /// `struct timespec` as the pipe keeps its times: the kernel's one (`kernel::time::clock`, N4.8a).
 pub use crate::time::clock::Timespec;
 
@@ -430,7 +439,7 @@ impl<G: ProcGlue> PipeEnd<G> {
     }
 }
 
-/// `fo_ioctl`'s commands as the pipe knows them; the glue maps `bsd`'s numbers.
+/// `fo_ioctl`'s commands as the pipe knows them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PipeIoctl {
     /// `FIOASYNC` with its `int` argument, non-zero to set.
@@ -454,7 +463,7 @@ pub enum PipeIoctl {
     Other,
 }
 
-/// The kqueue filters a pipe supports; the glue maps `EVFILT_*`.
+/// The kqueue filters a pipe supports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PipeFilter {
     /// `EVFILT_READ` (`pipe_rfiltops`).
@@ -478,7 +487,8 @@ pub struct FilterAnswer {
     pub hup: bool,
 }
 
-/// The fields `pipe_stat` fills from the pipe; the glue adds `S_IFIFO` and the credentials.
+/// The fields `pipe_stat` fills from the pipe; [`PipeFileOps`] adds `S_IFIFO` and the file's
+/// credentials.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct PipeStat {
     /// `st_blksize`: the buffer's size.
@@ -852,7 +862,7 @@ impl<G: ProcGlue> PipePair<G> {
 
     /// `fo_read` of a pipe: copies out what pipe `dir` buffers, waiting for data unless the
     /// file is non-blocking ([`UioMove::nonblock`], read at every check); 0 bytes at EOF.
-    pub fn read(&self, dir: Dir, uio: &mut dyn UioMove) -> Result<(), Errno> {
+    pub fn read<U: UioMove + ?Sized>(&self, dir: Dir, uio: &mut U) -> Result<(), Errno> {
         let rpipe = self.end(dir);
         let d = dir.index();
         let mut nread: usize = 0;
@@ -960,7 +970,7 @@ impl<G: ProcGlue> PipePair<G> {
     /// `fo_write` of a pipe: copies into the buffer of `dir`'s peer, waiting for space
     /// unless the file is non-blocking ([`UioMove::nonblock`], read at every check); `EPIPE`
     /// once the reader is gone. Writes of at most `PIPE_BUF` bytes are atomic.
-    pub fn write(&self, dir: Dir, uio: &mut dyn UioMove) -> Result<(), Errno> {
+    pub fn write<U: UioMove + ?Sized>(&self, dir: Dir, uio: &mut U) -> Result<(), Errno> {
         let mut g = self.lock.write();
 
         // Detect loss of pipe read side, issue SIGPIPE if lost.
@@ -1141,7 +1151,7 @@ impl<G: ProcGlue> PipePair<G> {
     }
 
     /// `fo_stat` of a pipe: what is buffered, the buffer's size and the times, under the
-    /// lock shared. Left as 0 (by the glue): `st_dev`, `st_ino`, `st_nlink`, `st_rdev`,
+    /// lock shared. Left as 0: `st_dev`, `st_ino`, `st_nlink`, `st_rdev`,
     /// `st_flags`, `st_gen`; (`st_dev`, `st_ino`) should be unique, as the C says.
     pub fn stat(&self, dir: Dir) -> PipeStat {
         let pipe = self.end(dir);
@@ -1470,6 +1480,135 @@ impl<G: ProcGlue> Filter<G> for PipeExcept {
     }
 }
 
+/// The operations of a pipe's file ([`PIPEOPS`]).
+pub struct PipeFileOps {
+    /// Never read: it gives the table a size, so an address of its own (`kinfo_file.f_ops`).
+    _id: u8,
+}
+
+/// `pipeops`: the interfaces to the outside world.
+pub static PIPEOPS: PipeFileOps = PipeFileOps { _id: 3 };
+
+/// The uio of a `read(2)` or `write(2)` of a pipe and its file, whose `FNONBLOCK` the pipe reads
+/// at every check.
+struct PipeUio<'a, 'b, F: FileGlue> {
+    uio: &'a mut Uio<'b, F::Proc>,
+    fp: &'a File<F>,
+}
+
+impl<F: FileGlue> UioMove for PipeUio<'_, '_, F> {
+    fn resid(&self) -> usize {
+        self.uio.resid()
+    }
+
+    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
+        self.uio.uiomove(buf)
+    }
+
+    fn nonblock(&self) -> bool {
+        self.fp.flag() & FNONBLOCK != 0
+    }
+
+    fn is_write(&self) -> bool {
+        self.uio.is_write()
+    }
+
+    fn set_resid(&mut self, resid: usize) {
+        self.uio.set_resid(resid);
+    }
+}
+
+/// The pipe of a pipe's file (`fp->f_data`): `panic(9)` for another file, which `pipeops` is
+/// never installed with.
+fn pipe_of<F: FileGlue>(fp: &File<F>) -> &PipeEnd<F::Proc> {
+    match fp.data().and_then(F::pipe_of) {
+        Some(end) => end,
+        None => kpanic(format_args!("file {:#x}: not a pipe", fp.addr())),
+    }
+}
+
+impl<F: FileGlue> FileOps<F> for PipeFileOps {
+    /// `pipe_read`.
+    fn read(&self, fp: &File<F>, uio: &mut Uio<'_, F::Proc>, _fflags: i32) -> Result<(), Errno> {
+        let end = pipe_of(fp);
+        end.pair.read(end.dir, &mut PipeUio { uio, fp })
+    }
+
+    /// `pipe_write`.
+    fn write(&self, fp: &File<F>, uio: &mut Uio<'_, F::Proc>, _fflags: i32) -> Result<(), Errno> {
+        let end = pipe_of(fp);
+        end.pair.write(end.dir, &mut PipeUio { uio, fp })
+    }
+
+    /// `pipe_ioctl`.
+    fn ioctl(
+        &self,
+        fp: &File<F>,
+        cmd: u64,
+        data: &mut [u8],
+        _p: &Thread<F::Proc>,
+    ) -> Result<(), Errno> {
+        let end = pipe_of(fp);
+        let what = match cmd {
+            FIOASYNC => PipeIoctl::Async(int_arg(data) != 0),
+            FIONREAD => PipeIoctl::Nread,
+            FIOSETOWN | SIOCSPGRP | TIOCSPGRP => PipeIoctl::SetOwn {
+                cmd,
+                arg: int_arg(data),
+            },
+            FIOGETOWN | SIOCGPGRP | TIOCGPGRP => PipeIoctl::GetOwn { cmd },
+            _ => PipeIoctl::Other,
+        };
+        if let Some(v) = end.pair.ioctl(end.dir, what)? {
+            set_int_arg(data, v);
+        }
+        Ok(())
+    }
+
+    /// `pipe_kqfilter`.
+    fn kqfilter(&self, fp: &File<F>, kn: &Knote<F::Proc>) -> Result<(), Errno> {
+        let end = pipe_of(fp);
+        let filter = match kn.kn_filter().get() {
+            EVFILT_READ => Some(PipeFilter::Read),
+            EVFILT_WRITE => Some(PipeFilter::Write),
+            EVFILT_EXCEPT => Some(PipeFilter::Except),
+            _ => None,
+        };
+        end.pair.kqfilter(
+            end.dir,
+            filter,
+            kn.has_flags(__EV_SELECT),
+            kn.has_flags(__EV_POLL),
+            kn,
+        )
+    }
+
+    /// `pipe_stat`: a FIFO whose size is what is buffered, the file's opener its owner.
+    fn stat(&self, fp: &File<F>, ub: &mut Stat, _p: &Thread<F::Proc>) -> Result<(), Errno> {
+        let end = pipe_of(fp);
+        let cred = fp.cred();
+        let st = end.pair.stat(end.dir);
+
+        *ub = Stat::default();
+        ub.st_mode = S_IFIFO;
+        ub.st_blksize = st.blksize;
+        ub.st_size = st.size;
+        ub.st_blocks = st.blocks;
+        ub.st_atim = st.atime;
+        ub.st_mtim = st.mtime;
+        ub.st_ctim = st.ctime;
+        ub.st_uid = cred.cr_uid.get();
+        ub.st_gid = cred.cr_gid.get();
+        Ok(())
+    }
+
+    /// `pipe_close`: the file's last reference is gone. The pipe is the file's object, whose
+    /// drop is `pipe_destroy`, after `numfiles` falls: nothing to do here.
+    fn close(&self, _fp: &File<F>, _p: Option<&Thread<F::Proc>>) -> Result<(), Errno> {
+        Ok(())
+    }
+}
+
 impl<G: ProcGlue> Drop for PipeEnd<G> {
     fn drop(&mut self) {
         self.pair.destroy(self.dir);
@@ -1506,8 +1645,15 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use super::*;
+    use crate::file::FileRef;
+    use crate::file::descrip::fd_getfile;
+    use crate::file::event::tests::Kf;
     use crate::file::event::tests::Kg;
-    use crate::file::event::{EV_ADD, EV_DELETE, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE, ev_set};
+    use crate::file::event::{EV_ADD, EV_DELETE, EV_ONESHOT, ev_set};
+    use crate::file::select::{
+        FdMask, POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd, sys_poll, sys_pselect,
+    };
+    use crate::file::uio::Iovec;
     use crate::testutil;
 
     /// A process `pid` of `Kg` with its actions, `SIGIO` caught, and one thread on its list,
@@ -2006,8 +2152,8 @@ mod tests {
         w.close();
     }
 
-    /// `pipe(2)` of the shared pipes on `p`'s table (the test glue's `pipe_file`: its
-    /// `TestPipeOps`, whose `kqfilter` is `pipe_kqfilter`): the descriptors and the pair.
+    /// `pipe(2)` of the shared pipes on `p`'s table (the test glue's `pipe_file`, whose
+    /// operations are [`PIPEOPS`]): the descriptors and the pair.
     fn pipe_files(p: crate::file::event::tests::T) -> ([i32; 2], PoolArc<PipePair<Kg>>) {
         let ufds = UserPtr::new(testutil::USER_BASE + 72);
         setup(&PIPES).sys_pipe(p, ufds).unwrap();
@@ -2105,6 +2251,178 @@ mod tests {
 
         drop(pp);
         crate::file::event::tests::close_fd(p, wfd);
+    }
+
+    /// A uio of the thread `p` over the kernel bytes `buf`, through the operations of `fp`: how
+    /// many moved.
+    fn file_write(
+        fp: &FileRef<Kf>,
+        p: crate::file::event::tests::T,
+        buf: &[u8],
+    ) -> (Result<(), Errno>, usize) {
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::kernel_write(&mut iov, buf, Some(p));
+        let error = fp.ops().write(fp, &mut uio, 0);
+        (error, buf.len() - uio.uio_resid)
+    }
+
+    /// As [`file_write`], a read of at most `n` bytes.
+    fn file_read(
+        fp: &FileRef<Kf>,
+        p: crate::file::event::tests::T,
+        n: usize,
+    ) -> (Result<(), Errno>, Vec<u8>) {
+        let mut buf = vec![0u8; n];
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::kernel_read(&mut iov, &mut buf, Some(p));
+        let error = fp.ops().read(fp, &mut uio, 0);
+        let got = n - uio.uio_resid;
+        buf.truncate(got);
+        (error, buf)
+    }
+
+    /// `pipeops`: `read(2)`, `write(2)`, `ioctl(2)` and `fstat(2)` of the files that `pipe(2)`
+    /// makes, by the numbers that userland sends; a read of a file made non-blocking.
+    #[test]
+    fn the_file_s_operations_move_bytes_and_answer_ioctl_and_stat() {
+        let p = crate::file::event::tests::setup(71);
+        testutil::set_copy_kernel(true);
+        let (fds, pp) = pipe_files(p);
+        let [rf, wf] = fds.map(|fd| fd_getfile(p.fd(), fd).unwrap());
+        assert!(rf.has_ops::<PipeFileOps>() && wf.has_ops::<PipeFileOps>());
+        assert_eq!(rf.flag() & (FREAD | FWRITE), FREAD | FWRITE);
+
+        assert_eq!(file_write(&wf, p, b"abc"), (Ok(()), 3));
+        let ioctl = |com: u64, arg: i32| {
+            let mut data = arg.to_ne_bytes();
+            let error = rf.ops().ioctl(&rf, com, &mut data, p);
+            error.map(|()| i32::from_ne_bytes(data))
+        };
+        assert_eq!(ioctl(FIONREAD, 9), Ok(3));
+        assert_eq!(ioctl(FIOASYNC, 1), Ok(1));
+        assert!(pp.end(Dir::Rd).has(PIPE_ASYNC) && !pp.end(Dir::Wr).has(PIPE_ASYNC));
+        assert_eq!(ioctl(FIOASYNC, 0), Ok(0));
+        assert!(!pp.end(Dir::Rd).has(PIPE_ASYNC));
+        // The owner, by each of its names: a process that is not there; none.
+        for set in [FIOSETOWN, SIOCSPGRP, TIOCSPGRP] {
+            assert_eq!(ioctl(set, 99_999), Err(Errno::ESRCH), "{set:#x}");
+            assert_eq!(ioctl(set, 0), Ok(0), "{set:#x}");
+        }
+        for get in [FIOGETOWN, SIOCGPGRP, TIOCGPGRP] {
+            assert_eq!(ioctl(get, 7), Ok(0), "{get:#x}");
+        }
+        // sys_ioctl handles FIONBIO itself; the pipe does not.
+        assert_eq!(ioctl(sysdefs::file::filio::FIONBIO, 1), Err(Errno::ENOTTY));
+
+        let mut st = Stat {
+            st_nlink: 9,
+            ..Stat::default()
+        };
+        assert_eq!(rf.ops().stat(&rf, &mut st, p), Ok(()));
+        assert_eq!((st.st_mode, st.st_nlink), (S_IFIFO, 0));
+        assert_eq!(
+            (st.st_size, st.st_blksize, st.st_blocks),
+            (3, PIPE_SIZE as i32, 1)
+        );
+        let cred = rf.cred();
+        assert_eq!(
+            (st.st_uid, st.st_gid),
+            (cred.cr_uid.get(), cred.cr_gid.get())
+        );
+        assert_eq!(rf.ops().seek(&rf, &mut 0, 0, p), Err(Errno::ESPIPE));
+
+        assert_eq!(file_read(&rf, p, 8), (Ok(()), b"abc".to_vec()));
+        rf.f_flag.fetch_or(FNONBLOCK as u32, Ordering::Relaxed);
+        assert_eq!(file_read(&rf, p, 8), (Err(Errno::EAGAIN), Vec::new()));
+
+        testutil::set_copy_kernel(false);
+        drop((pp, rf, wf));
+        for fd in fds {
+            crate::file::event::tests::close_fd(p, fd);
+        }
+    }
+
+    /// What a kqueue, `poll(2)` and `select(2)` tell of a pipe's files: data, room, and the end
+    /// of file once the writer is closed.
+    #[test]
+    fn kevent_poll_and_select_see_a_pipe_s_data_and_its_end() {
+        /// This test's own user memory: two pollfds, two sets and a time.
+        const AT: usize = testutil::USER_BASE + 0x2_c020;
+
+        let p = crate::file::event::tests::setup(72);
+        let (_kfd, kq) = crate::file::event::tests::new_kqueue(p);
+        let ([rfd, wfd], pp) = pipe_files(p);
+        let mut out = [Kevent::default(); 4];
+        let poll = |fds: [(i32, i16); 2]| {
+            let upl = UserPtr::<Pollfd>::new(AT);
+            let set = fds.map(|(fd, events)| Pollfd {
+                fd,
+                events,
+                revents: 0,
+            });
+            upl.copyout_slice(&set).unwrap();
+            let n = sys_poll(p, upl, 2, 0).unwrap();
+            let mut back = [Pollfd::default(); 2];
+            upl.copyin_slice(&mut back).unwrap();
+            (n, back.map(|f| f.revents))
+        };
+        let select = |r: u32, w: u32| {
+            let [ur, uw] = [AT + 0x20, AT + 0x28].map(UserPtr::<FdMask>::new);
+            let time = UserPtr::<[i64; 2]>::new(AT + 0x30);
+            ur.copyout(&r).unwrap();
+            uw.copyout(&w).unwrap();
+            time.copyout(&[0, 0]).unwrap();
+            let nd = rfd.max(wfd) + 1;
+            sys_pselect(p, nd, [ur, uw, UserPtr::new(0)], time, None)
+                .map(|n| (n, ur.copyin().unwrap(), uw.copyin().unwrap()))
+        };
+
+        // Empty: only the end that writes is ready.
+        assert_eq!(poll([(rfd, POLLIN), (wfd, POLLOUT)]), (1, [0, POLLOUT]));
+        assert_eq!(select(1 << rfd, 1 << wfd), Ok((1, 0, 1 << wfd)));
+
+        let reg = |fd: i32, filter: i16, flags: u16| {
+            crate::file::event::tests::reg(p, &kq, ev_set(fd as usize, filter, flags, 0, 0, 7))
+        };
+        assert_eq!(reg(rfd, EVFILT_READ, EV_ADD), Ok(()));
+        assert_eq!(reg(wfd, EVFILT_WRITE, EV_ADD | EV_ONESHOT), Ok(()));
+        assert_eq!(write(&pp, Dir::Wr, b"ping", false), (Ok(()), 4));
+        assert_eq!(
+            poll([(rfd, POLLIN), (wfd, POLLOUT)]),
+            (2, [POLLIN, POLLOUT])
+        );
+        assert_eq!(select(1 << rfd, 1 << wfd), Ok((2, 1 << rfd, 1 << wfd)));
+        let (n, _) = crate::file::event::tests::scan(p, &kq, &mut out);
+        assert_eq!(n, 2);
+        // The writer's knote went with its one event.
+        let (n, _) = crate::file::event::tests::scan(p, &kq, &mut out);
+        assert_eq!((n, out[0].ident, out[0].data), (1, rfd as usize, 4));
+        assert_eq!((out[0].udata, out[0].flags & EV_EOF), (7, 0));
+
+        // The writer closes: end of file, after what is left.
+        crate::file::event::tests::close_fd(p, wfd);
+        let (n, _) = crate::file::event::tests::scan(p, &kq, &mut out);
+        assert_eq!((n, out[0].flags & EV_EOF), (1, EV_EOF));
+        assert_eq!(
+            poll([(rfd, POLLIN), (wfd, POLLIN)]),
+            (2, [POLLIN | POLLHUP, POLLNVAL])
+        );
+        assert_eq!(select(1 << rfd, 0), Ok((1, 1 << rfd, 0)));
+        assert_eq!(select(1 << wfd, 0), Err(Errno::EBADF));
+
+        drop(pp);
+        crate::file::event::tests::close_fd(p, rfd);
+        assert_eq!(kq.nknotes(), 0);
+        crate::file::event::kqpoll_exit(p);
+    }
+
+    /// A knote's hook is the index of the pipe whose list it is on.
+    #[test]
+    fn a_pipe_is_found_by_its_index() {
+        for d in [Dir::Rd, Dir::Wr] {
+            assert_eq!(Dir::from_index(d.index()), Some(d));
+        }
+        assert_eq!(Dir::from_index(2), None);
     }
 
     /// The erased tables are the filters' own: `FILTEROP_ISFD | FILTEROP_MPSAFE` and every

@@ -2227,148 +2227,8 @@ macro_rules! test_file_glue {
                 )));
         }
 
-        /// The operations of a test glue's kqueue file (`kqueueops`).
-        pub struct TestKqueueOps;
-
-        impl $crate::file::FileOps<$name> for TestKqueueOps {
-            fn read(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_rw()
-            }
-            fn write(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_rw()
-            }
-            fn ioctl(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _com: u64,
-                _data: &mut [u8],
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_ioctl()
-            }
-            fn kqfilter(
-                &self,
-                fp: &$crate::file::File<$name>,
-                kn: &$crate::file::event::Knote<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_kqfilter::<$proc>(fp, kn)
-            }
-            fn stat(
-                &self,
-                fp: &$crate::file::File<$name>,
-                st: &mut sysdefs::file::stat::Stat,
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                let (size, _blksize) = $crate::file::event::kqueue_stat::<$proc>(fp);
-                *st = sysdefs::file::stat::Stat::default();
-                st.st_size = size as i64;
-                Ok(())
-            }
-            fn close(
-                &self,
-                fp: &$crate::file::File<$name>,
-                p: Option<&$crate::proc::Thread<$proc>>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::file::event::kqueue_close::<$proc>(fp, p)
-            }
-        }
-
-        static TEST_KQUEUE_OPS: TestKqueueOps = TestKqueueOps;
-
-        /// The operations of a test glue's pipe file (`pipeops`): `kqfilter` is the C's
-        /// `pipe_kqfilter` over the kernel pair (the filter by `EVFILT_*`, `__EV_SELECT` and
-        /// `__EV_POLL` passed); the tests move the bytes through the pair itself.
-        pub struct TestPipeOps;
-
-        impl $crate::file::FileOps<$name> for TestPipeOps {
-            fn read(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Err(sysdefs::base::errno::Errno::ENODEV)
-            }
-            fn write(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _uio: &mut $crate::file::uio::Uio<'_, $proc>,
-                _fflags: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Err(sysdefs::base::errno::Errno::ENODEV)
-            }
-            fn ioctl(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _com: u64,
-                _data: &mut [u8],
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Err(sysdefs::base::errno::Errno::ENOTTY)
-            }
-            fn kqfilter(
-                &self,
-                fp: &$crate::file::File<$name>,
-                kn: &$crate::file::event::Knote<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                let Some(end) = fp.data().and_then(|d| d.pipe.as_ref()) else {
-                    return Err(sysdefs::base::errno::Errno::EBADF);
-                };
-                let filter = match kn.kn_filter().get() {
-                    $crate::file::event::EVFILT_READ => Some($crate::file::pipe::PipeFilter::Read),
-                    $crate::file::event::EVFILT_WRITE => {
-                        Some($crate::file::pipe::PipeFilter::Write)
-                    }
-                    $crate::file::event::EVFILT_EXCEPT => {
-                        Some($crate::file::pipe::PipeFilter::Except)
-                    }
-                    _ => None,
-                };
-                end.pair().kqfilter(
-                    end.dir(),
-                    filter,
-                    kn.has_flags($crate::file::event::__EV_SELECT),
-                    kn.has_flags($crate::file::event::__EV_POLL),
-                    kn,
-                )
-            }
-            fn stat(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _st: &mut sysdefs::file::stat::Stat,
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-            /// The end is the file's object, dropped with the file's item (`pipe_destroy`).
-            fn close(
-                &self,
-                _fp: &$crate::file::File<$name>,
-                _p: Option<&$crate::proc::Thread<$proc>>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-        }
-
-        static TEST_PIPE_OPS: TestPipeOps = TestPipeOps;
-
-        /// A test glue's vnode files' operations: the kernel's `vnops`.
-        static TEST_VNODE_FILE_OPS: $crate::fs::vnops::VnodeFileOps =
-            $crate::fs::vnops::VnodeFileOps;
-
         impl $crate::file::FileGlue for $name {
             type Proc = $proc;
-            type Ops = dyn $crate::file::FileOps<$name>;
             type Data = $crate::testutil::TestFileData<$proc>;
             type FileList = FileListLink;
             type InodeHash = InodeHashLink;
@@ -2389,9 +2249,9 @@ macro_rules! test_file_glue {
             }
             fn kqueue_file(
                 kq: $crate::file::event::KqRef<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &TEST_KQUEUE_OPS,
+                    &$crate::file::event::KQUEUEOPS,
                     $crate::testutil::TestFileData {
                         id: kq.addr(),
                         kq: Some(kq),
@@ -2418,9 +2278,9 @@ macro_rules! test_file_glue {
             }
             fn vnode_file(
                 vp: &'static $crate::fs::vnode::Vnode<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &TEST_VNODE_FILE_OPS,
+                    &$crate::fs::vnops::VNOPS,
                     $crate::testutil::TestFileData {
                         id: vp.addr(),
                         kvnode: Some(vp),
@@ -2430,9 +2290,9 @@ macro_rules! test_file_glue {
             }
             fn pipe_file(
                 end: $crate::file::pipe::PipeEnd<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &TEST_PIPE_OPS,
+                    &$crate::file::pipe::PIPEOPS,
                     $crate::testutil::TestFileData {
                         id: end.pair().kinfo(end.dir()).addr,
                         pipe: Some(end),
@@ -2462,11 +2322,9 @@ macro_rules! test_file_glue {
             }
             fn socket_file(
                 so: $crate::net::socket::SocketRef<$proc>,
-            ) -> (&'static Self::Ops, Self::Data) {
-                static SOCKET_OPS: $crate::net::file::SocketFileOps<$proc> =
-                    $crate::net::file::SocketFileOps::NEW;
+            ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
                 (
-                    &SOCKET_OPS,
+                    &$crate::net::file::SOCKETOPS,
                     $crate::testutil::TestFileData {
                         id: core::ptr::from_ref::<$crate::net::socket::Socket<$proc>>(&so).addr(),
                         socket: Some(so),

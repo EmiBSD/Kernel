@@ -2227,7 +2227,7 @@ mod tests {
         let (fp, fd) = crate::file::descrip::falloc(p, &mut g).unwrap();
         fp.install(
             crate::file::DTYPE_VNODE,
-            &crate::fs::vnops::VnodeFileOps,
+            &crate::fs::vnops::VNOPS,
             crate::testutil::TestFileData {
                 kvnode: Some(avp),
                 ..Default::default()
@@ -2240,7 +2240,7 @@ mod tests {
             let (fp2, fd2) = crate::file::descrip::falloc(p, &mut g).unwrap();
             fp2.install(
                 crate::file::DTYPE_VNODE,
-                &crate::fs::vnops::VnodeFileOps,
+                &crate::fs::vnops::VNOPS,
                 crate::testutil::TestFileData {
                     kvnode: Some(bvp),
                     ..Default::default()

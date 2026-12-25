@@ -233,8 +233,8 @@ use crate::file::event::Knote;
 use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg, iovec_copyin};
 use crate::file::{
     DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, FDUP_MAX_COUNT, FIF_HASLOCK, FIF_INSERTED,
-    FO_POSITION, File, FileGlue, FileOps, FileRef, FileSlot, LockOwner, VFS_STALLING, fnew,
-    foffset, vfs_stall_barrier,
+    FO_POSITION, File, FileGlue, FileRef, FileSlot, LockOwner, VFS_STALLING, fnew, foffset,
+    vfs_stall_barrier,
 };
 use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VCHR, VFIFO, VISTTY, Vnode, vn_lock};
@@ -2314,7 +2314,7 @@ mod tests {
     use sysdefs::base::ioccom::{_ior, _iow, _iowr};
 
     use super::*;
-    use crate::file::FileTables;
+    use crate::file::{FileOps, FileTables};
     use crate::fs::vnode::VREG;
     use crate::fs::vnode::{VDIR, Vnode};
     use crate::proc::cred::{CredRef, Ucred};
