@@ -811,6 +811,661 @@ const _: () = {
     } }
 };
 
+// fs/mount.rs: sys/mount.h, sys/ucred.h
+const _: () = {
+    use crate::fs::mount::*;
+
+    c_value! {
+        MAXFIDSZ = 16;
+        MFSNAMELEN = 16;
+        MNAMELEN = 90;
+        MNT_RDONLY = 1;
+        MNT_SYNCHRONOUS = 2;
+        MNT_NOEXEC = 4;
+        MNT_NOSUID = 8;
+        MNT_NODEV = 16;
+        MNT_NOPERM = 32;
+        MNT_ASYNC = 64;
+        MNT_WXALLOWED = 2048;
+        MNT_EXRDONLY = 128;
+        MNT_EXPORTED = 256;
+        MNT_DEFEXPORTED = 512;
+        MNT_EXPORTANON = 1024;
+        MNT_LOCAL = 4096;
+        MNT_QUOTA = 8192;
+        MNT_ROOTFS = 16384;
+        MNT_NOATIME = 32768;
+        MNT_VISFLAGMASK = 0x400ffff;
+        MNT_UPDATE = 0x10000;
+        MNT_DELEXPORT = 0x20000;
+        MNT_RELOAD = 0x40000;
+        MNT_FORCE = 0x80000;
+        MNT_STALLED = 0x100000;
+        MNT_SWAPPABLE = 0x200000;
+        MNT_UNMOUNT = 0x1000000;
+        MNT_WANTRDWR = 0x2000000;
+        MNT_SOFTDEP = 0x4000000;
+        MNT_DOOMED = 0x8000000;
+        MNT_OP_FLAGS = 0x20d0000;
+        MNT_WAIT = 1;
+        MNT_NOWAIT = 2;
+        MNT_LAZY = 3;
+        VFS_GENERIC = 0;
+        VFS_MAXTYPENUM = 1;
+        VFS_CONF = 2;
+        VFS_BCACHESTAT = 3;
+        VB_READ = 1;
+        VB_WRITE = 2;
+        VB_NOWAIT = 4;
+        VB_WAIT = 8;
+        VB_DUPOK = 16;
+        ISOFSMNT_NORRIP = 1;
+        ISOFSMNT_GENS = 2;
+        ISOFSMNT_EXTATT = 4;
+        ISOFSMNT_NOJOLIET = 8;
+        ISOFSMNT_SESS = 16;
+        NFS_ARGSVERSION = 4;
+        NFSMNT_RESVPORT = 0;
+        NFSMNT_SOFT = 1;
+        NFSMNT_WSIZE = 2;
+        NFSMNT_RSIZE = 4;
+        NFSMNT_TIMEO = 8;
+        NFSMNT_RETRANS = 16;
+        NFSMNT_MAXGRPS = 32;
+        NFSMNT_INT = 64;
+        NFSMNT_NOCONN = 128;
+        NFSMNT_NQNFS = 256;
+        NFSMNT_NFSV3 = 512;
+        NFSMNT_KERB = 1024;
+        NFSMNT_DUMBTIMR = 2048;
+        NFSMNT_LEASETERM = 4096;
+        NFSMNT_READAHEAD = 8192;
+        NFSMNT_DEADTHRESH = 16384;
+        NFSMNT_NOAC = 32768;
+        NFSMNT_RDIRPLUS = 0x10000;
+        NFSMNT_READDIRSIZE = 0x20000;
+        NFSMNT_ACREGMIN = 0x40000;
+        NFSMNT_ACREGMAX = 0x80000;
+        NFSMNT_ACDIRMIN = 0x100000;
+        NFSMNT_ACDIRMAX = 0x200000;
+        NFSMNT_HASWRITEVERF = 0x40000;
+        NFSMNT_GOTPATHCONF = 0x80000;
+        NFSMNT_GOTFSINFO = 0x100000;
+        NFSMNT_MNTD = 0x200000;
+        NFSMNT_DISMINPROG = 0x400000;
+        NFSMNT_DISMNT = 0x800000;
+        NFSMNT_SNDLOCK = 0x1000000;
+        NFSMNT_WANTSND = 0x2000000;
+        NFSMNT_RCVLOCK = 0x4000000;
+        NFSMNT_WANTRCV = 0x8000000;
+        NFSMNT_WAITAUTH = 0x10000000;
+        NFSMNT_HASAUTH = 0x20000000;
+        NFSMNT_WANTAUTH = 0x40000000;
+        MSDOSFSMNT_SHORTNAME = 1;
+        MSDOSFSMNT_LONGNAME = 2;
+        MSDOSFSMNT_NOWIN95 = 4;
+        NTFS_MFLAG_CASEINS = 1;
+        NTFS_MFLAG_ALLNAMES = 2;
+        TMPFS_ARGS_VERSION = 1;
+    }
+    c_string! {
+        MOUNT_FFS => b"ffs";
+        MOUNT_UFS => b"ffs";
+        MOUNT_NFS => b"nfs";
+        MOUNT_MFS => b"mfs";
+        MOUNT_MSDOS => b"msdos";
+        MOUNT_AFS => b"afs";
+        MOUNT_CD9660 => b"cd9660";
+        MOUNT_EXT2FS => b"ext2fs";
+        MOUNT_NCPFS => b"ncpfs";
+        MOUNT_NTFS => b"ntfs";
+        MOUNT_UDF => b"udf";
+        MOUNT_TMPFS => b"tmpfs";
+        MOUNT_FUSEFS => b"fuse";
+        MNT_BITS => b"\x10\x01RDONLY\x02SYNCHRONOUS\x03NOEXEC\x04NOSUID\x05NODEV\x06NOPERM\x07ASYNC\x08EXRDONLY\tEXPORTED\nDEFEXPORTED\x0bEXPORTANON\x0cWXALLOWED\rLOCAL\x0eQUOTA\x0fROOTFS\x10NOATIME\x11UPDATE\x12DELEXPORT\x13RELOAD\x14FORCE\x15STALLED\x16SWAPPABLE\x19UNMOUNT\x1aWANTRDWR\x1bSOFTDEP\x1cDOOMED";
+    }
+    c_same_bits! {
+        NFSMNT_INTERNAL = 0xfffc0000;
+        NFSMNT_AUTHERR = 0x80000000;
+    }
+    // struct bcachestats
+    c_layout! { Bcachestats: 104, 8 {
+        numbufs: 0, 8;
+        numbufpages: 8, 8;
+        numdirtypages: 16, 8;
+        numcleanpages: 24, 8;
+        pendingwrites: 32, 8;
+        pendingreads: 40, 8;
+        numwrites: 48, 8;
+        numreads: 56, 8;
+        cachehits: 64, 8;
+        busymapped: 72, 8;
+        delwribufs: 80, 8;
+        kvaslots: 88, 8;
+        kvaslots_avail: 96, 8;
+    } }
+    // fsid_t
+    c_layout! { Fsid: 8, 4 {
+        val: 0, 8;
+    } }
+    // struct fid
+    c_layout! { Fid: 20, 2 {
+        fid_len: 0, 2;
+        fid_reserved: 2, 2;
+        fid_data: 4, 16;
+    } }
+    // union mount_info
+    c_layout! { MountInfo: 160, 8 {
+        __align: 0, 160;
+    } }
+    // struct statfs
+    c_layout! { Statfs: 568, 8 {
+        f_flags: 0, 4;
+        f_bsize: 4, 4;
+        f_iosize: 8, 4;
+        f_blocks: 16, 8;
+        f_bfree: 24, 8;
+        f_bavail: 32, 8;
+        f_files: 40, 8;
+        f_ffree: 48, 8;
+        f_favail: 56, 8;
+        f_syncwrites: 64, 8;
+        f_syncreads: 72, 8;
+        f_asyncwrites: 80, 8;
+        f_asyncreads: 88, 8;
+        f_fsid: 96, 8;
+        f_namemax: 104, 4;
+        f_owner: 108, 4;
+        f_ctime: 112, 8;
+        f_fstypename: 120, 16;
+        f_mntonname: 136, 90;
+        f_mntfromname: 226, 90;
+        f_mntfromspec: 316, 90;
+        mount_info: 408, 160;
+    } }
+    // struct fhandle
+    c_layout! { Fhandle: 28, 4 {
+        fh_fsid: 0, 8;
+        fh_fid: 8, 20;
+    } }
+    // struct vfsconf
+    c_layout! { VfsconfAbi: 48, 8 {
+        vfc_vfsops: 0, 8;
+        vfc_name: 8, 16;
+        vfc_typenum: 24, 4;
+        vfc_refcount: 28, 4;
+        vfc_flags: 32, 4;
+        vfc_datasize: 40, 8;
+    } }
+    // struct xucred
+    c_layout! { Xucred: 76, 4 {
+        cr_uid: 0, 4;
+        cr_gid: 4, 4;
+        cr_ngroups: 8, 2;
+        cr_groups: 12, 64;
+    } }
+    // struct export_args
+    c_layout! { ExportArgs: 120, 8 {
+        ex_flags: 0, 4;
+        ex_root: 4, 4;
+        ex_anon: 8, 76;
+        ex_addr: 88, 8;
+        ex_addrlen: 96, 4;
+        ex_mask: 104, 8;
+        ex_masklen: 112, 4;
+    } }
+    // struct ufs_args
+    c_layout! { UfsArgs: 128, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+    } }
+    // struct mfs_args
+    c_layout! { MfsArgs: 144, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        base: 128, 8;
+        size: 136, 8;
+    } }
+    // struct iso_args
+    c_layout! { IsoArgs: 136, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        flags: 128, 4;
+        sess: 132, 4;
+    } }
+    // struct nfs_args
+    c_layout! { NfsArgs: 112, 8 {
+        version: 0, 4;
+        addr: 8, 8;
+        addrlen: 16, 4;
+        sotype: 20, 4;
+        proto: 24, 4;
+        fh: 32, 8;
+        fhsize: 40, 4;
+        flags: 44, 4;
+        wsize: 48, 4;
+        rsize: 52, 4;
+        readdirsize: 56, 4;
+        timeo: 60, 4;
+        retrans: 64, 4;
+        maxgrouplist: 68, 4;
+        readahead: 72, 4;
+        leaseterm: 76, 4;
+        deadthresh: 80, 4;
+        hostname: 88, 8;
+        acregmin: 96, 4;
+        acregmax: 100, 4;
+        acdirmin: 104, 4;
+        acdirmax: 108, 4;
+    } }
+    // struct msdosfs_args
+    c_layout! { MsdosfsArgs: 144, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        uid: 128, 4;
+        gid: 132, 4;
+        mask: 136, 4;
+        flags: 140, 4;
+    } }
+    // struct ntfs_args
+    c_layout! { NtfsArgs: 152, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        uid: 128, 4;
+        gid: 132, 4;
+        mode: 136, 4;
+        flag: 144, 8;
+    } }
+    // struct udf_args
+    c_layout! { UdfArgs: 16, 8 {
+        fspec: 0, 8;
+        lastblock: 8, 4;
+    } }
+    // struct tmpfs_args
+    c_layout! { TmpfsArgs: 40, 8 {
+        ta_version: 0, 4;
+        ta_nodes_max: 8, 8;
+        ta_size_max: 16, 8;
+        ta_root_uid: 24, 4;
+        ta_root_gid: 28, 4;
+        ta_root_mode: 32, 4;
+    } }
+    // struct fusefs_args
+    c_layout! { FusefsArgs: 24, 8 {
+        name: 0, 8;
+        fd: 8, 4;
+        max_read: 12, 4;
+        allow_other: 16, 4;
+    } }
+};
+
+// fs/nfs/nfs.rs: nfs/nfs.h
+const _: () = {
+    use crate::fs::nfs::nfs::*;
+
+    c_value! {
+        NFS_TICKINTVL = 5;
+        NFS_TIMEOUTMUL = 2;
+        NFS_MAXREXMIT = 100;
+        NFS_RETRANS = 10;
+        NFS_MAXGRPS = 16;
+        NFS_MINATTRTIMO = 5;
+        NFS_MAXATTRTIMO = 60;
+        NFS_WSIZE = 8192;
+        NFS_RSIZE = 8192;
+        NFS_READDIRSIZE = 8192;
+        NFS_DEFRAHEAD = 1;
+        NFS_MAXRAHEAD = 4;
+        NFS_MAXASYNCDAEMON = 20;
+        NFS_DIRBLKSIZ = 1024;
+        NFS_READDIRBLKSIZ = 512;
+        NFSSVC_NFSD = 4;
+        NFSSVC_ADDSOCK = 8;
+        NFS_NFSSTATS = 1;
+        NFS_NIOTHREADS = 2;
+        NFS_MAXID = 3;
+    }
+    // struct nfsd_args
+    c_layout! { NfsdArgs: 24, 8 {
+        sock: 0, 4;
+        name: 8, 8;
+        namelen: 16, 4;
+    } }
+    // struct nfsd_srvargs
+    c_layout! { NfsdSrvargs: 144, 8 {
+        nsd_nfsd: 0, 8;
+        nsd_uid: 8, 4;
+        nsd_haddr: 12, 4;
+        nsd_cr: 16, 76;
+        nsd_authlen: 92, 4;
+        nsd_authstr: 96, 8;
+        nsd_verflen: 104, 4;
+        nsd_verfstr: 112, 8;
+        nsd_timestamp: 120, 16;
+        nsd_ttl: 136, 4;
+    } }
+    // struct nfsstats
+    c_layout! { Nfsstats: 624, 8 {
+        attrcache_hits: 0, 8;
+        attrcache_misses: 8, 8;
+        lookupcache_hits: 16, 8;
+        lookupcache_misses: 24, 8;
+        direofcache_hits: 32, 8;
+        direofcache_misses: 40, 8;
+        biocache_reads: 48, 8;
+        read_bios: 56, 8;
+        read_physios: 64, 8;
+        biocache_writes: 72, 8;
+        write_bios: 80, 8;
+        write_physios: 88, 8;
+        biocache_readlinks: 96, 8;
+        readlink_bios: 104, 8;
+        biocache_readdirs: 112, 8;
+        readdir_bios: 120, 8;
+        rpccnt: 128, 184;
+        rpcretries: 312, 8;
+        srvrpccnt: 320, 184;
+        srvrpc_errs: 504, 8;
+        srv_errs: 512, 8;
+        rpcrequests: 520, 8;
+        rpctimeouts: 528, 8;
+        rpcunexpected: 536, 8;
+        rpcinvalid: 544, 8;
+        srvcache_inproghits: 552, 8;
+        srvcache_idemdonehits: 560, 8;
+        srvcache_nonidemdonehits: 568, 8;
+        srvcache_misses: 576, 8;
+        forcedsync: 584, 8;
+        srvnqnfs_leases: 592, 8;
+        srvnqnfs_maxleases: 600, 8;
+        srvnqnfs_getleases: 608, 8;
+        srvvop_writes: 616, 8;
+    } }
+};
+
+// fs/nfs/nfsproto.rs: nfs/nfsproto.h
+const _: () = {
+    use crate::fs::nfs::nfsproto::*;
+
+    c_value! {
+        NFS_PORT = 2049;
+        NFS_PROG = 0x186a3;
+        NFS_VER2 = 2;
+        NFS_VER3 = 3;
+        NFS_VER4 = 4;
+        NFS_V2MAXDATA = 8192;
+        NFS_MAXDGRAMDATA = 32768;
+        NFS_MAXDATA = 0x10000;
+        NFS_MAXPATHLEN = 1024;
+        NFS_MAXNAMLEN = 255;
+        NFS_MAXPKTHDR = 404;
+        NFS_MAXPACKET = 0x10194;
+        NFS_MINPACKET = 20;
+        NFS_FABLKSIZE = 512;
+        NFS_OK = 0;
+        NFSERR_PERM = 1;
+        NFSERR_NOENT = 2;
+        NFSERR_IO = 5;
+        NFSERR_NXIO = 6;
+        NFSERR_ACCES = 13;
+        NFSERR_EXIST = 17;
+        NFSERR_XDEV = 18;
+        NFSERR_NODEV = 19;
+        NFSERR_NOTDIR = 20;
+        NFSERR_ISDIR = 21;
+        NFSERR_INVAL = 22;
+        NFSERR_FBIG = 27;
+        NFSERR_NOSPC = 28;
+        NFSERR_ROFS = 30;
+        NFSERR_MLINK = 31;
+        NFSERR_NAMETOL = 63;
+        NFSERR_NOTEMPTY = 66;
+        NFSERR_DQUOT = 69;
+        NFSERR_STALE = 70;
+        NFSERR_REMOTE = 71;
+        NFSERR_WFLUSH = 99;
+        NFSERR_BADHANDLE = 10001;
+        NFSERR_NOT_SYNC = 10002;
+        NFSERR_BAD_COOKIE = 10003;
+        NFSERR_NOTSUPP = 10004;
+        NFSERR_TOOSMALL = 10005;
+        NFSERR_SERVERFAULT = 10006;
+        NFSERR_BADTYPE = 10007;
+        NFSERR_JUKEBOX = 10008;
+        NFSERR_TRYLATER = 10008;
+        NFSERR_STALEWRITEVERF = 30001;
+        NFSERR_RETVOID = 0x20000000;
+        NFSERR_AUTHERR = 0x40000000;
+        NFSX_UNSIGNED = 4;
+        NFSX_V2FH = 32;
+        NFSX_V2FATTR = 68;
+        NFSX_V2SATTR = 32;
+        NFSX_V2COOKIE = 4;
+        NFSX_V2STATFS = 20;
+        NFSX_V3FH = 28;
+        NFSX_V3FHMAX = 64;
+        NFSX_V3FATTR = 84;
+        NFSX_V3SATTR = 60;
+        NFSX_V3SRVSATTR = 44;
+        NFSX_V3POSTOPATTR = 88;
+        NFSX_V3WCCDATA = 120;
+        NFSX_V3COOKIEVERF = 8;
+        NFSX_V3WRITEVERF = 8;
+        NFSX_V3CREATEVERF = 8;
+        NFSX_V3STATFS = 52;
+        NFSX_V3FSINFO = 48;
+        NFSX_V3PATHCONF = 24;
+        NFSPROC_NULL = 0;
+        NFSPROC_GETATTR = 1;
+        NFSPROC_SETATTR = 2;
+        NFSPROC_LOOKUP = 3;
+        NFSPROC_ACCESS = 4;
+        NFSPROC_READLINK = 5;
+        NFSPROC_READ = 6;
+        NFSPROC_WRITE = 7;
+        NFSPROC_CREATE = 8;
+        NFSPROC_MKDIR = 9;
+        NFSPROC_SYMLINK = 10;
+        NFSPROC_MKNOD = 11;
+        NFSPROC_REMOVE = 12;
+        NFSPROC_RMDIR = 13;
+        NFSPROC_RENAME = 14;
+        NFSPROC_LINK = 15;
+        NFSPROC_READDIR = 16;
+        NFSPROC_READDIRPLUS = 17;
+        NFSPROC_FSSTAT = 18;
+        NFSPROC_FSINFO = 19;
+        NFSPROC_PATHCONF = 20;
+        NFSPROC_COMMIT = 21;
+        NFSPROC_NOOP = 22;
+        NFS_NPROCS = 23;
+        NFSV2PROC_NULL = 0;
+        NFSV2PROC_GETATTR = 1;
+        NFSV2PROC_SETATTR = 2;
+        NFSV2PROC_NOOP = 3;
+        NFSV2PROC_ROOT = 3;
+        NFSV2PROC_LOOKUP = 4;
+        NFSV2PROC_READLINK = 5;
+        NFSV2PROC_READ = 6;
+        NFSV2PROC_WRITECACHE = 3;
+        NFSV2PROC_WRITE = 8;
+        NFSV2PROC_CREATE = 9;
+        NFSV2PROC_REMOVE = 10;
+        NFSV2PROC_RENAME = 11;
+        NFSV2PROC_LINK = 12;
+        NFSV2PROC_SYMLINK = 13;
+        NFSV2PROC_MKDIR = 14;
+        NFSV2PROC_RMDIR = 15;
+        NFSV2PROC_READDIR = 16;
+        NFSV2PROC_STATFS = 17;
+        NFSV3SATTRTIME_DONTCHANGE = 0;
+        NFSV3SATTRTIME_TOSERVER = 1;
+        NFSV3SATTRTIME_TOCLIENT = 2;
+        NFSV3ACCESS_READ = 1;
+        NFSV3ACCESS_LOOKUP = 2;
+        NFSV3ACCESS_MODIFY = 4;
+        NFSV3ACCESS_EXTEND = 8;
+        NFSV3ACCESS_DELETE = 16;
+        NFSV3ACCESS_EXECUTE = 32;
+        NFSV3WRITE_UNSTABLE = 0;
+        NFSV3WRITE_DATASYNC = 1;
+        NFSV3WRITE_FILESYNC = 2;
+        NFSV3CREATE_UNCHECKED = 0;
+        NFSV3CREATE_GUARDED = 1;
+        NFSV3CREATE_EXCLUSIVE = 2;
+        NFSV3FSINFO_LINK = 1;
+        NFSV3FSINFO_SYMLINK = 2;
+        NFSV3FSINFO_HOMOGENEOUS = 8;
+        NFSV3FSINFO_CANSETTIME = 16;
+        NFS_MAXFHSIZE = 64;
+        Nfstype::NFNON = 0;
+        Nfstype::NFREG = 1;
+        Nfstype::NFDIR = 2;
+        Nfstype::NFBLK = 3;
+        Nfstype::NFCHR = 4;
+        Nfstype::NFLNK = 5;
+        Nfstype::NFSOCK = 6;
+        Nfstype::NFFIFO = 7;
+    }
+    c_same_bits! {
+        NFSERR_RETERR = 0x80000000;
+    }
+    // union nfsfh
+    c_layout! { Nfsfh: 64, 4 {
+        fh_bytes: 0, 64;
+    } }
+    // struct nfs_uquad
+    c_layout! { Nfsuint64: 8, 4 {
+        nfsuquad: 0, 8;
+    } }
+    // struct nfs_fattr
+    c_layout! { NfsFattr: 84, 4 {
+        fa_type: 0, 4;
+        fa_mode: 4, 4;
+        fa_nlink: 8, 4;
+        fa_uid: 12, 4;
+        fa_gid: 16, 4;
+        fa_un: 20, 64;
+    } }
+    // struct nfsv2_sattr
+    c_layout! { Nfsv2Sattr: 32, 4 {
+        sa_mode: 0, 4;
+        sa_uid: 4, 4;
+        sa_gid: 8, 4;
+        sa_size: 12, 4;
+        sa_atime: 16, 8;
+        sa_mtime: 24, 8;
+    } }
+    // struct nfsv3_sattr
+    c_layout! { Nfsv3Sattr: 44, 4 {
+        sa_modetrue: 0, 4;
+        sa_mode: 4, 4;
+        sa_uidfalse: 8, 4;
+        sa_gidfalse: 12, 4;
+        sa_sizefalse: 16, 4;
+        sa_atimetype: 20, 4;
+        sa_atime: 24, 8;
+        sa_mtimetype: 32, 4;
+        sa_mtime: 36, 8;
+    } }
+    // struct nfs_statfs
+    c_layout! { NfsStatfs: 52, 4 {
+        sf_un: 0, 52;
+    } }
+    // struct nfsv3_fsinfo
+    c_layout! { Nfsv3Fsinfo: 48, 4 {
+        fs_rtmax: 0, 4;
+        fs_rtpref: 4, 4;
+        fs_rtmult: 8, 4;
+        fs_wtmax: 12, 4;
+        fs_wtpref: 16, 4;
+        fs_wtmult: 20, 4;
+        fs_dtpref: 24, 4;
+        fs_maxfilesize: 28, 8;
+        fs_timedelta: 36, 8;
+        fs_properties: 44, 4;
+    } }
+    // struct nfsv3_pathconf
+    c_layout! { Nfsv3Pathconf: 24, 4 {
+        pc_linkmax: 0, 4;
+        pc_namemax: 4, 4;
+        pc_notrunc: 8, 4;
+        pc_chownrestricted: 12, 4;
+        pc_caseinsensitive: 16, 4;
+        pc_casepreserving: 20, 4;
+    } }
+    // struct nfsv2_time
+    c_layout! { Nfsv2Time: 8, 4 {
+        nfsv2_sec: 0, 4;
+        nfsv2_usec: 4, 4;
+    } }
+    // struct nfsv3_spec
+    c_layout! { Nfsv3Spec: 8, 4 {
+        specdata1: 0, 4;
+        specdata2: 4, 4;
+    } }
+    // struct nfsv3_time
+    c_layout! { Nfsv3Time: 8, 4 {
+        nfsv3_sec: 0, 4;
+        nfsv3_nsec: 4, 4;
+    } }
+    const _: fn(&Nfsv2Time) = |v| {
+        let Nfsv2Time { nfsv2_sec: _, nfsv2_usec: _ } = v;
+    };
+    const _: fn(&Nfsv3Spec) = |v| {
+        let Nfsv3Spec { specdata1: _, specdata2: _ } = v;
+    };
+    const _: fn(&Nfsv3Time) = |v| {
+        let Nfsv3Time { nfsv3_sec: _, nfsv3_nsec: _ } = v;
+    };
+};
+
+// fs/nfs/rpcv2.rs: nfs/rpcv2.h
+const _: () = {
+    use crate::fs::nfs::rpcv2::*;
+
+    c_value! {
+        RPC_VER2 = 2;
+        RPCAUTH_NULL = 0;
+        RPCAUTH_UNIX = 1;
+        RPCAUTH_SHORT = 2;
+        RPCAUTH_KERB4 = 4;
+        RPCAUTH_MAXSIZ = 400;
+        RPCVERF_MAXSIZ = 12;
+        RPCAUTH_UNIXGIDS = 16;
+        RPCAKN_FULLNAME = 0;
+        RPCAKN_NICKNAME = 1;
+        RPC_CALL = 0;
+        RPC_REPLY = 1;
+        RPC_MSGACCEPTED = 0;
+        RPC_MSGDENIED = 1;
+        RPC_PROGUNAVAIL = 1;
+        RPC_PROGMISMATCH = 2;
+        RPC_PROCUNAVAIL = 3;
+        RPC_GARBAGE = 4;
+        RPC_MISMATCH = 0;
+        RPC_AUTHERR = 1;
+        AUTH_BADCRED = 1;
+        AUTH_REJECTCRED = 2;
+        AUTH_BADVERF = 3;
+        AUTH_REJECTVERF = 4;
+        AUTH_TOOWEAK = 5;
+        RPC_SIZ = 24;
+        RPC_REPLYSIZ = 28;
+        RPCPROG_MNT = 0x186a5;
+        RPCMNT_VER1 = 1;
+        RPCMNT_VER3 = 3;
+        RPCMNT_MOUNT = 1;
+        RPCMNT_DUMP = 2;
+        RPCMNT_UMOUNT = 3;
+        RPCMNT_UMNTALL = 4;
+        RPCMNT_EXPORT = 5;
+        RPCMNT_NAMELEN = 255;
+        RPCMNT_PATHLEN = 1024;
+        RPCPROG_NFS = 0x186a3;
+    }
+};
+
 // net/if_.rs: net/if.h, net/if_types.h, net/if_dl.h
 const _: () = {
     use crate::net::if_::*;

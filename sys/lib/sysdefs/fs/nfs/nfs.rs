@@ -75,9 +75,20 @@
 //!   holes the C compiler leaves on LP64 named (`_pad*`) and their user addresses `usize`;
 //!   `nsd_timestamp`'s `struct timeval` is its two words (`tv_sec`, `tv_usec`), which the
 //!   kernel never reads (the C copies the structure in to check it is readable, and drops it).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::fs::nfs::nfsproto::NFS_NPROCS;
 use crate::proc::sysctl::{CTLTYPE_INT, CTLTYPE_STRUCT, Ctlname};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/time.h", "sys/ucred.h", "sys/mount.h", "nfs/nfsproto.h";
+    struct nfsd_args = NfsdArgs;
+    struct nfsd_srvargs = NfsdSrvargs;
+    struct nfsstats = Nfsstats;
+    unchecked FS_NFS_NAMES "a table of names and types, the C's an initializer";
+    rust Nfsstats::NWORDS;
+}
 
 /// `NFS_TICKINTVL`: desired time for a tick (msec).
 pub const NFS_TICKINTVL: i32 = 5;

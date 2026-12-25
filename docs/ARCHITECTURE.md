@@ -466,7 +466,8 @@ What our side says it leaves out is asked of the C too. clang's own list of each
 (`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
 bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
 headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
-asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
+asserted to still differ; a flag whose bit 31 sits in a signed word of ours is a `samebits` row,
+which asserts the header's bits and that the number differs; what cannot be compared (a table of strings) is an `unchecked` row, and
 the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
 what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
 function-like macro against its `const fn`, a field's C type beyond its size, the order of the

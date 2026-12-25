@@ -91,8 +91,27 @@
 //!   (LZ: `xdr_subs`'s raw byte views).
 //! - The conversion macros (`vtonfsv2_mode`, `nfsv3tov_type`, ...) need the vnode types and
 //!   the tables of `nfs_subs.c`: they are the kernel's (`kernel::fs::nfs::nfsproto`).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::fs::mount::Fhandle;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/param.h", "sys/mount.h";
+    enum _ = Nfstype;
+    samebits NFSERR_RETERR "a flag bit of an int error number; the C's literal is unsigned";
+    union nfsfh = Nfsfh;
+    struct nfsv2_time = Nfsv2Time { nfsv2_sec, nfsv2_usec };
+    struct nfsv3_time = Nfsv3Time { nfsv3_sec, nfsv3_nsec };
+    struct nfsv3_spec = Nfsv3Spec { specdata1, specdata2 };
+    struct nfs_uquad = Nfsuint64;
+    struct nfs_fattr = NfsFattr;
+    struct nfsv2_sattr = Nfsv2Sattr;
+    struct nfsv3_sattr = Nfsv3Sattr;
+    struct nfs_statfs = NfsStatfs;
+    struct nfsv3_fsinfo = Nfsv3Fsinfo;
+    struct nfsv3_pathconf = Nfsv3Pathconf;
+}
 
 /// `NFS_PORT`.
 pub const NFS_PORT: u16 = 2049;

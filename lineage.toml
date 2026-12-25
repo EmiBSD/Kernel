@@ -13304,13 +13304,13 @@ notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the
 rust = "sys/lib/sysdefs/fs/nfs/nfs.rs"
 lz = ["sys/nfs/nfs.rs"]
 status = "redesigned"
-notes = "N6.7a0 (D-10): nfs.h's userland part: the tunables, the nfssvc(2) flags, the vfs.nfs ids and FS_NFS_NAMES, struct nfsstats as a plain abi_pod! image (78 u64, 624 bytes; LZ's atomics-as-words cast, two unsafe, gone: the counters are the kernel's NfsCounters); bsd's nfs.rs re-exports them. N6.7b2 (D-8): struct nfsd_args and struct nfsd_srvargs, nfssvc(2)'s arguments, as abi_pod! images (24 and 144 bytes, the LP64 holes named; LZ's hand-written unsafe AbiPod impl of NfsdArgs gone)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.7a0 (D-10): nfs.h's userland part: the tunables, the nfssvc(2) flags, the vfs.nfs ids and FS_NFS_NAMES, struct nfsstats as a plain abi_pod! image (78 u64, 624 bytes; LZ's atomics-as-words cast, two unsafe, gone: the counters are the kernel's NfsCounters); bsd's nfs.rs re-exports them. N6.7b2 (D-8): struct nfsd_args and struct nfsd_srvargs, nfssvc(2)'s arguments, as abi_pod! images (24 and 144 bytes, the LP64 holes named; LZ's hand-written unsafe AbiPod impl of NfsdArgs gone)"
 
 [[module]]
 rust = "sys/lib/sysdefs/fs/nfs/nfsproto.rs"
 lz = ["sys/nfs/nfsproto.rs"]
 status = "redesigned"
-notes = "N6.7a0 (D-10): nfsproto.h's constants and wire structures, LZ's eleven unsafe impl AbiPod as abi_pod!, Nfsfh's fhandle_t member through hal::user's pod_from_bytes/pod_to_bytes; the conversions are kernel::fs::nfs::nfsproto's; bsd's nfs::nfsproto is the kernel's module, which re-exports this one"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.7a0 (D-10): nfsproto.h's constants and wire structures, LZ's eleven unsafe impl AbiPod as abi_pod!, Nfsfh's fhandle_t member through hal::user's pod_from_bytes/pod_to_bytes; the conversions are kernel::fs::nfs::nfsproto's; bsd's nfs::nfsproto is the kernel's module, which re-exports this one"
 
 [[module.fn]]
 lz = "sys/nfs/nfsproto.rs::Nfsfh::fh_generic"
@@ -13326,7 +13326,7 @@ kind = "moved"
 rust = "sys/lib/sysdefs/fs/nfs/rpcv2.rs"
 lz = ["sys/nfs/rpcv2.rs"]
 status = "redesigned"
-notes = "N6.7a0 (D-10): rpcv2.h's constants, unchanged; bsd's nfs::rpcv2 re-exports this module"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.7a0 (D-10): rpcv2.h's constants, unchanged; bsd's nfs::rpcv2 re-exports this module"
 
 [[module]]
 rust = "sys/kernel/fs/nfs/krpc_subr.rs"
@@ -21533,7 +21533,7 @@ kind = "merged"
 rust = "sys/lib/sysdefs/fs/mount.rs"
 lz = ["sys/sys/mount.rs", "sys/kern/vfs_subr.rs"]
 status = "redesigned"
-notes = "N5.1: struct bcachestats moved into hal so kernel::fs::bio (bcstats' owner) and bsd (vfs.generic.bcachestat) share one copy, AbiPod through hal::abi_pod! (LZ declared it in vfs_bio.rs); bsd's sys/sys/mount.rs re-exports it; N5.2: the ABI half of mount.h (struct statfs, fsid_t, struct fid, fhandle_t, MountInfo, the MOUNT_*, MNT_*, VB_*, VFS_* constants) and vfs.generic.conf's VfsconfAbi (LZ's private struct of vfs_subr.rs) moved here, Statfs, Fhandle, Fsid, Fid and MountInfo AbiPod through abi_pod! (LZ's two unsafe impl AbiPod go); N5.4 (D-N5.4-3): the mount arguments moved here, ExportArgs, UfsArgs, MfsArgs, IsoArgs, NfsArgs, MsdosfsArgs, NtfsArgs, UdfArgs, TmpfsArgs and FusefsArgs with their constants, and <sys/ucred.h>'s struct xucred (Xucred, which export_args embeds; ucred.h's licence block and Upstream/LZ lines with it), each AbiPod through abi_pod! with its holes named and from_bytes over hal::user::pod_from_bytes; bsd's sys/sys/mount.rs and sys/sys/ucred.rs re-export them"
+notes = "N9.0.7: c_abi! binds it to its C header. N5.1: struct bcachestats moved into hal so kernel::fs::bio (bcstats' owner) and bsd (vfs.generic.bcachestat) share one copy, AbiPod through hal::abi_pod! (LZ declared it in vfs_bio.rs); bsd's sys/sys/mount.rs re-exports it; N5.2: the ABI half of mount.h (struct statfs, fsid_t, struct fid, fhandle_t, MountInfo, the MOUNT_*, MNT_*, VB_*, VFS_* constants) and vfs.generic.conf's VfsconfAbi (LZ's private struct of vfs_subr.rs) moved here, Statfs, Fhandle, Fsid, Fid and MountInfo AbiPod through abi_pod! (LZ's two unsafe impl AbiPod go); N5.4 (D-N5.4-3): the mount arguments moved here, ExportArgs, UfsArgs, MfsArgs, IsoArgs, NfsArgs, MsdosfsArgs, NtfsArgs, UdfArgs, TmpfsArgs and FusefsArgs with their constants, and <sys/ucred.h>'s struct xucred (Xucred, which export_args embeds; ucred.h's licence block and Upstream/LZ lines with it), each AbiPod through abi_pod! with its holes named and from_bytes over hal::user::pod_from_bytes; bsd's sys/sys/mount.rs and sys/sys/ucred.rs re-export them"
 
 [[module.fn]]
 lz = "sys/sys/mount.rs::UfsArgs::from_bytes"

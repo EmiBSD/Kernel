@@ -153,6 +153,37 @@
 //!   layout asserts came with them. `ntfs_args` and `fusefs_args` lose their `cfg`s here
 //!   (ntfs, whose reader waits for N10 in `sys/frozen/ntfs/`, and `fuse`): a type costs nothing, and `bsd` builds their readers under
 //!   them.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//!   `NFSMNT_INTERNAL` and `NFSMNT_AUTHERR` are `i32` with the bits of the C's unsigned
+//!   literals, as `nfs_args.flags` (an `int`) holds them (`samebits`).
+
+crate::c_abi! {
+    after "sys/types.h";
+    kernel after "sys/types.h", "sys/ucred.h", "sys/refcnt.h";
+    struct bcachestats = Bcachestats;
+    typedef fsid_t = Fsid;
+    struct fid = Fid;
+    union mount_info = MountInfo;
+    struct statfs = Statfs;
+    struct fhandle = Fhandle;
+    struct vfsconf = VfsconfAbi;
+    struct xucred = Xucred;
+    struct export_args = ExportArgs;
+    struct ufs_args = UfsArgs;
+    struct mfs_args = MfsArgs;
+    struct iso_args = IsoArgs;
+    struct nfs_args = NfsArgs;
+    struct msdosfs_args = MsdosfsArgs;
+    struct ntfs_args = NtfsArgs;
+    struct udf_args = UdfArgs;
+    struct tmpfs_args = TmpfsArgs;
+    struct fusefs_args = FusefsArgs;
+    rust UfsArgs::SIZE, MfsArgs::SIZE;
+    samebits NFSMNT_INTERNAL "a bit of `nfs_args.flags`, an int; the C's literal is unsigned";
+    samebits NFSMNT_AUTHERR "a bit of `nfs_args.flags`, an int; the C's literal is unsigned";
+    kernel MNT_OP_FLAGS, VB_READ, VB_WRITE, VB_NOWAIT, VB_WAIT, VB_DUPOK;
+}
 
 /// `struct bcachestats`: buffer cache statistics.
 #[repr(C)]
