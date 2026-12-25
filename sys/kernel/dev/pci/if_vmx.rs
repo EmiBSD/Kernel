@@ -160,6 +160,7 @@ use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::dev::intrmap::INTRMAP_POWEROF2;
 use sysdefs::net::bpf::{BPF_DIRECTION_OUT, DLT_EN10MB};
 use sysdefs::net::if_::{
@@ -250,9 +251,6 @@ use crate::net::mbuf::{
 use crate::net::toeplitz::stoeplitz_to_key;
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_add, tcpstat_inc};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-
-/// `M_TEMP` (`sys/malloc.h`).
-const M_TEMP: i32 = 127;
 
 /// `NVLAN` (`vlan.h`): `vlan(4)` is configured (the kernel's `net::if_vlan`, N7.8d).
 pub const NVLAN: i32 = 1;

@@ -36,7 +36,7 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmarks of bsd's malloc(9) and statclock, N9's "before"
+# Host microbenchmarks of statclock over bsd's glue, N9.5's "before"
 # (decision 43; benches/legacy_mem.rs), over host memory loaded as the physical memory, never
 # a kernel image: `cargo bench -p bsd --bench legacy_mem [--profile dev]`.
 [[bench]]
@@ -47,11 +47,11 @@ harness = false
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
 default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
-alloc = []        # enables `extern crate alloc` and the GlobalAlloc over malloc(9)
+alloc = []        # enables `extern crate alloc`, whose allocator is hal's (malloc(9), N9.3)
 boot_config = ["alloc", "kernel/boot_config"] # OpenBSD `option BOOT_CONFIG` -> `boot -c`, the UKC> prompt (kernel::dev::userconf, over machine::autoconf's tables); default (both GENERICs have it)
 diagnostic = ["hal/diagnostic", "kernel/diagnostic", "crypto/diagnostic"]   # OpenBSD `option DIAGNOSTIC` -> kassert! active (and hal's, the kernel crate's and the crypto primitives')
 debug = ["kernel/debug"] # OpenBSD `option DEBUG` -> kdassert! active (and the kernel crate's)
-kmemstats = []    # OpenBSD `option KMEMSTATS`  -> malloc(9) statistics; default (GENERIC has it)
+kmemstats = ["hal/kmemstats"] # OpenBSD `option KMEMSTATS` -> malloc(9) statistics (hal's since N9.3); default (GENERIC has it)
 pool_debug = ["hal/pool_debug"] # OpenBSD `option POOL_DEBUG` -> pool_debug = 1 (hal's pool(9))
 vmmap_debug = []  # OpenBSD `option VMMAP_DEBUG` -> uvm_tree_sanity, uvm_tree_size_chk, vmspace_validate
 ffs = []          # OpenBSD `option FFS`  -> the fast file system (sys/ufs), in vfsconflist[]

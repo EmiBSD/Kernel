@@ -155,6 +155,7 @@ use hal::sync::once::OnceStatic;
 use hal::user::{UserPtr, bytes_of_mut};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev, Off, major};
 use sysdefs::dev::disklabel::{
@@ -190,9 +191,6 @@ use ::crypto::cipher::blf::{BLF_MAXUTILIZED, BlfCtx};
 
 /// `DEV_BSIZE`.
 const DEV_BSIZE: usize = 512;
-
-/// `M_TEMP`.
-const M_TEMP: i32 = 127;
 
 // sc_flags
 /// `VNF_INITED`: the unit is configured over a file.

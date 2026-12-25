@@ -97,7 +97,7 @@ use crate::fs::vnode::{VT_MFS, Vnode};
 use crate::proc::ProcGlue;
 
 /// `M_MFSNODE`: the malloc type of the mfsnodes (`<sys/malloc.h>`; `vmstat -m`'s `MFS node`).
-pub const M_MFSNODE: i32 = 46;
+pub use sysdefs::base::malloc::M_MFSNODE;
 
 /// `struct mfsnode`: this structure defines the control data for the memory based file system.
 pub struct Mfsnode<G: ProcGlue> {

@@ -193,8 +193,8 @@ use crate::net::pf::pfvar_priv::{
 use crate::net::pf::src_node::pf_init_threshold;
 use crate::net::pf::tag::pf_tag_init;
 
-/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
-pub(super) const M_PF: i32 = 6;
+/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`).
+pub(super) use sysdefs::base::malloc::M_PF;
 /// The part of `PF_LOCK`'s witness that opens a rule's `run` (the walk's).
 pub(crate) const PF_PART_RUN: u8 = 0;
 /// The part of `PF_LOCK`'s witness that opens a rule's `skip[]` (`pf_calc_skip_steps`').

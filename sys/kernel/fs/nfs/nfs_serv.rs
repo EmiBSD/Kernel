@@ -204,15 +204,12 @@ use crate::time::tc::microboottime;
 use crate::vm::vnode::uvm_vnp_uncache;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::{Dev, Mode, Off, Register, Uid, makedev};
 use sysdefs::file::dirent::Dirent;
 use sysdefs::fs::mount::{Fhandle, Fid, MNT_RDONLY, MNT_WAIT, Statfs};
 use sysdefs::net::socket::SOCK_DGRAM;
 use sysdefs::proc::unistd::{_PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC};
-
-/// `malloc(9)`'s `M_TEMP`: the read and write iovec arrays, the readdir buffer, the symlink
-/// target.
-const M_TEMP: i32 = 127;
 
 /// `va_size` of a `vattr_null`ed `struct vattr` (`(u_quad_t)VNOVAL`): no size given.
 const VNOVAL_SIZE: u64 = u64::MAX;

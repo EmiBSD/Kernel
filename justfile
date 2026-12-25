@@ -5385,12 +5385,12 @@ cc_script := disk_login + " " + \
 # features forward to it (QUOTA, UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
 test:
     cargo test -p libkern -p libz -p sysdefs -p crypto -p bsd -p xtask
-    cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
-    cargo test -p hal --features diagnostic
+    cargo test -p hal -p kernel -p abi --features hal/kmemstats,kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
+    cargo test -p hal --features diagnostic,kmemstats
     cargo test -p crypto --features diagnostic
     # The kernel's own checks (`option DIAGNOSTIC`) with every option of the line above (row 1079
     # showed only so), and the kernel without the test doubles' feature.
-    cargo test -p kernel --lib --features kernel/diagnostic,kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
+    cargo test -p kernel --lib --features hal/kmemstats,kernel/diagnostic,kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     # The kernel with none of those options: the modules that they change (no image is built so).
     cargo test -p kernel --lib -- fs:: netinet::if_ether:: vm::aobj:: dev::disk dev::vnd:: dev::rd:: dev::wscons:: dev::hid::
     # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.

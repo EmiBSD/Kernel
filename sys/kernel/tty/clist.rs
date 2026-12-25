@@ -148,7 +148,7 @@ use crate::proc::I32Word;
 pub const TTY_QUOTE: i32 = 0x0000_0100;
 
 /// `M_TTYS`: allocated tty structures (`vmstat -m`'s `ttys`).
-pub const M_TTYS: i32 = 62;
+pub use sysdefs::base::malloc::M_TTYS;
 
 /// Bits per byte (`NBBY`, `<sys/select.h>`).
 const NBBY: usize = u8::BITS as usize;

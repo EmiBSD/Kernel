@@ -151,6 +151,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
+use sysdefs::base::malloc::M_NOWAIT;
 use sysdefs::net::if_::{IFF_LOOPBACK, IFT_ENC};
 use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::socket::{
@@ -245,9 +246,6 @@ use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 /// `sizeof(struct ip)`.
 const IP_HDR_LEN: usize = size_of::<Ip>();
-
-/// `M_NOWAIT` of `m_tag_get`.
-const M_NOWAIT: i32 = 0x0002;
 
 /// `struct ip_srcrt`: the IP options of an incoming packet saved in case a protocol wants to
 /// respond to it over the same route if it got here using IP source routing. This allows

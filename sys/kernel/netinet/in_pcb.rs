@@ -235,7 +235,8 @@
 //!   copy the three scalars it reads out of the cell ([`Inpcb::moptions_out`], a read, since
 //!   `ip_output` sleeps). `in_pcbconnect` and `in_pcbselsrc` read the socket's interface for
 //!   multicasts themselves: their `mcast_ifidx` parameter (`bsd`'s read of its word) is gone.
-//!   The cell is 40 bytes where `bsd`'s word was 8 (the box's malloc type and allocator).
+//!   The cell was 40 bytes where `bsd`'s word was 8 (the box's malloc type and allocator; 24
+//!   since N9.3, which took the allocator out of every box).
 //! - The "inpcb" item (D-3, the user's class: `vmstat -m` shows it under the C's pool name):
 //!   the C's `struct inpcb` is 328 bytes on LP64 (measured: a `repr(C)` replica of in_pcb.h's
 //!   members in the size test; the three queue entries 48, the two address unions 32,
@@ -255,7 +256,8 @@
 //!   where the two cells were 80. The item was 568 B (552 and the header); 560 since N6.6a5,
 //!   `bsd`'s `inp_ppcb` word gone with `bsd`'s TCP; 552 since N6.6b0, `inp_upcall`'s function
 //!   a fn pointer (D-3) where it was an erased fat pointer; 576 since N6.6b1 (D-7: the ICMPv6
-//!   filter's words and flag, +24 over `bsd`'s pointer word).
+//!   filter's words and flag, +24 over `bsd`'s pointer word); 584 since N8.7 (pf's slot) and
+//!   552 since N9.3 (the two cells' boxes, 16 bytes less each).
 //! - The IPv6 packet and multicast options are the kernel's typed cells since N6.5c (D-10),
 //!   lent by [`Inpcb::outputopts6`] and [`Inpcb::moptions6`] under the socket lock (the C's
 //!   union of `inp_options` and `inp_outputopts6` is two members here, as in LZ).
@@ -352,6 +354,7 @@ use hal::sync::slot::{LoanSlot, ReadMostly, SlotLoan};
 use hal::user::bytes_of;
 use libkern::hash::siphash::AtomicSiphashKey;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_PCB;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::if_::IFF_UP;
 use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
@@ -536,9 +539,6 @@ pub const IN_PCBLOCK_GRAB: i32 = 2;
 const fn inpcbhash_loadfactor(x: i32) -> i32 {
     (x * 3) / 4
 }
-
-/// `M_PCB`: protocol control blocks (`malloc.h`; `hashinit`'s type here).
-const M_PCB: i32 = 4;
 
 /// `inp_upcall` (`in_pcb.h`) with `inp_upcall_arg` as the receiver (decision 46, N8.4b): who
 /// sees a UDP datagram before the socket buffer, wg(4)'s interface (`wg_input`), set on its
@@ -3496,6 +3496,7 @@ pub(crate) mod testinet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sysdefs::base::malloc::M_IPMOPTS;
 
     /// The "inpcb" item's size, field by field (D-3: `vmstat -m` shows it under the C's pool
     /// name; the hand-off and the commit record the three columns).
@@ -3561,9 +3562,10 @@ mod tests {
         // and its flag (which fills the byte of padding the layout had) where `bsd`'s 8-byte
         // pointer word was: 536 -> 560, the item 552 -> 576, within N6.6b's S11 (584). N8.7: pf's
         // slot (16: the key's handle and its lock's identity) where the address of `bsd`'s
-        // state key was (8): 568, the item 584, S11's bound.
-        assert_eq!(sum, 568);
-        assert_eq!(size_of::<Inpcb<G>>(), 568);
+        // state key was (8): 568, the item 584, S11's bound. N9.3: the options' boxes hold no
+        // allocator's address, 16 bytes less in each of the two cells: 536, the item 552.
+        assert_eq!(sum, 536);
+        assert_eq!(size_of::<Inpcb<G>>(), 536);
         assert!(size_of::<Inpcb<G>>() + 16 <= 584, "S11: the \"inpcb\" item");
 
         // The C's struct inpcb on LP64, as repr(C) lays out in_pcb.h's members in order (the
@@ -3931,7 +3933,7 @@ mod tests {
         assert_eq!(nout(), before + 1);
         assert_eq!(
             crate::net::domain::net::<Tg>().inpcb.pool.item_size(),
-            Some(584),
+            Some(552),
             "vmstat -m's size of an \"inpcb\" item: the value and the counted item's header"
         );
         assert_eq!(inp.legacy_count(), 1, "refcnt_init: the socket's");
@@ -4103,8 +4105,7 @@ mod tests {
         let (_g, _p) = testinet::setup();
         let (so, inp) = testinet::pcb(testinet::table(16));
         let w = NETLOCK.write();
-        let imo =
-            MBox::new(M_IPMOPTS_TEST, M_WAITOK, IpMoptions::output(3, 7, 1)).expect("the options");
+        let imo = MBox::new(M_IPMOPTS, M_WAITOK, IpMoptions::output(3, 7, 1)).expect("the options");
         let before = inp.moptions().is_none();
         *inp.moptions() = Some(imo);
         let out = inp.moptions_out();
@@ -4124,16 +4125,13 @@ mod tests {
         testinet::release(so, inp);
     }
 
-    /// `M_IPMOPTS` (`malloc.h`), the multicast options' type.
-    const M_IPMOPTS_TEST: i32 = 53;
-
     #[test]
     #[should_panic(expected = "inp_moptions6: the multicast options of a pcb of the other family")]
     fn an_ipv4_pcbs_options_are_not_lent_as_ipv6_ones() {
         let (_g, _p) = testinet::setup();
         let (_so, inp) = testinet::pcb(testinet::table(16));
         let w = NETLOCK.write();
-        *inp.moptions() = MBox::new(M_IPMOPTS_TEST, M_WAITOK, IpMoptions::output(1, 1, 0));
+        *inp.moptions() = MBox::new(M_IPMOPTS, M_WAITOK, IpMoptions::output(1, 1, 0));
         // The C's union read as the other member: refused (the net lock is a RAII witness,
         // let go by the unwind).
         let _ = inp.moptions6();

@@ -155,7 +155,7 @@
 //!   `MArc` of a `!Unpin` value can live in an `Unpin` box.
 //! - `scsi_xfer_pool` ("scxspl", `pool_setlowat(8)` and `pool_prime(8)` as the C, N7.4h's
 //!   `BoxPool::set_lowat`/`prime`) is a `BoxPool<ScsiXfer>`: `vmstat -m`'s item size for it
-//!   is this type's (272 bytes), not the C's `struct scsi_xfer` (216 bytes on arm64), as
+//!   is this type's (256 bytes), not the C's `struct scsi_xfer` (216 bytes on arm64), as
 //!   for `bufpl` (the pinned test `scxspl_items_are_the_measured_size`).
 //! - The transfer handler's dispatch clones the link only when it gives the handler no
 //!   transfer (the failure arm needs it once the queue's borrow ended); a transfer made
@@ -3451,11 +3451,11 @@ pub(crate) mod tests {
     #[test]
     fn scxspl_items_are_the_measured_size() {
         // vmstat -m's scxspl item size: the C's struct scsi_xfer is 216 bytes on arm64; the
-        // native transfer (272 bytes) carries the owned data, the owner, the `done` and the
+        // native transfer (256 bytes) carries the owned data, the owner, the `done` and the
         // chain link.
         setup();
         assert_eq!(SCSI_XFER_POOL.item_size(), Some(size_of::<ScsiXfer>()));
-        assert_eq!(size_of::<ScsiXfer>(), 272);
+        assert_eq!(size_of::<ScsiXfer>(), 256);
     }
 
     // The commands, execution and sense: a fake adapter that records each CDB and answers

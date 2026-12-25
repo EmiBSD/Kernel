@@ -105,6 +105,7 @@ use hal::sync::rwlock::RawRwlock;
 use hal::sync::sleep::PCATCH;
 use hal::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::types::{Dev, major, makedev, minor};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::FIONREAD;
@@ -176,9 +177,6 @@ pub const PF_REMOTE: i32 = 0x20;
 pub const PF_NOSTOP: i32 = 0x40;
 /// User control mode.
 pub const PF_UCNTL: i32 = 0x80;
-
-/// `M_DEVBUF`: device driver memory (`vmstat -m`'s `devbuf`).
-const M_DEVBUF: i32 = 2;
 
 /// A second in nanoseconds.
 const SEC_NSEC: u64 = 1_000_000_000;

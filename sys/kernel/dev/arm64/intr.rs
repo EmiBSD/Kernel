@@ -165,9 +165,7 @@ use crate::dev::ofw::fdt::{
 };
 use crate::proc::ProcGlue;
 use crate::sched::sched_barrier;
-
-/// `M_TEMP` (`<sys/malloc.h>`): the cell buffers.
-const M_TEMP: i32 = 127;
+use sysdefs::base::malloc::M_TEMP;
 
 /// `MAX_INTERRUPT_CELLS`: the most `#interrupt-cells` a controller may have.
 pub const MAX_INTERRUPT_CELLS: usize = 4;

@@ -245,7 +245,7 @@ pub const CRYPTOCAP_F_SOFTWARE: u8 = 0x02;
 pub const CRYPTOCAP_F_MPSAFE: u8 = 0x04;
 
 /// `M_CRYPTO_DATA` (`<sys/malloc.h>`): the malloc(9) type of crypto(9)'s memory.
-pub(super) const M_CRYPTO_DATA: i32 = 108;
+pub(super) use sysdefs::base::malloc::M_CRYPTO_DATA;
 /// The descriptors a request embeds (`crp_sdesc[2]`).
 pub(super) const CRP_SDESC: usize = 2;
 

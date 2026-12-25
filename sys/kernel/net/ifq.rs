@@ -121,6 +121,7 @@ use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::sleep::INFSLP;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::net::bpf::BPF_DIRECTION_IN;
 use sysdefs::net::if_::{IFF_RUNNING, IFQ_MAXPRIO, IFQ_NQUEUES, IFXF_MONITOR, IfData};
 
@@ -136,10 +137,6 @@ use crate::net::mbuf::{
 
 /// `IFQ_MAXLEN`: the default length of a send queue.
 pub const IFQ_MAXLEN: u32 = 256;
-
-/// `M_DEVBUF`: the `malloc(9)` type of `struct priq` (`<sys/malloc.h>`, `bsd`'s; a copy,
-/// docs/SCAFFOLDING.md "copies").
-const M_DEVBUF: i32 = 2;
 
 /// `struct priq`: priq internal structures, one packet list per priority.
 pub struct Priq {

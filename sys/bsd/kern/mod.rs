@@ -20,9 +20,8 @@
 //! Machine-independent kernel core: OpenBSD `sys/kern/*.c`.
 //!
 //! Scheduler, processes, synchronisation, VFS glue, syscalls, `printf(9)`/`panic(9)`.
-//! `unported` is the project's visible-stub helper, `rust_alloc` the `GlobalAlloc` over
-//! `malloc(9)` and `selftest` the boot-time checks under feature `qemu` (`ports.toml`,
-//! `[[extra]]`).
+//! `unported` is the project's visible-stub helper and `selftest` the boot-time checks under
+//! feature `qemu` (`[[extra]]`).
 
 #[forbid(unsafe_code)]
 pub mod abi_module;
@@ -45,7 +44,6 @@ pub mod kern_event;
 pub mod kern_kthread;
 #[forbid(unsafe_code)]
 pub mod kern_lock;
-pub mod kern_malloc;
 #[forbid(unsafe_code)]
 pub mod kern_prot;
 pub mod kern_rwlock;
@@ -72,8 +70,6 @@ pub mod pipe_glue;
 pub mod proc_glue {
     pub use kernel::Kern as BsdProcGlue;
 }
-#[cfg(feature = "alloc")]
-pub mod rust_alloc;
 #[cfg(feature = "qemu")]
 pub mod selftest;
 #[forbid(unsafe_code)]

@@ -224,6 +224,7 @@ use hal::sync::slot::LoanSlot;
 use hal::user::{bytes_of, bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::dev::biovar::{
@@ -294,9 +295,6 @@ pub const MPI_F_RAID: u32 = 1 << 1;
 pub const MPI_PG_EXTENDED: i32 = 1 << 0;
 /// `MPI_PG_POLL`: the configuration request is polled, not slept on.
 pub const MPI_PG_POLL: i32 = 1 << 1;
-
-/// `M_TEMP` (`<sys/malloc.h>`): the configuration pages' scratch buffers.
-const M_TEMP: i32 = 127;
 
 /// `mpi_wait_eq`/`mpi_wait_ne`'s tries, a millisecond apart.
 const MPI_WAIT_TRIES: u32 = 10000;

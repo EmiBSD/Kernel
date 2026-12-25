@@ -212,6 +212,7 @@ use hal::sync::once::OnceStatic;
 use hal::user::{bytes_of_mut, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev};
 use sysdefs::dev::disklabel::{
@@ -288,9 +289,6 @@ use crate::proc::{ProcGlue, Thread};
 
 /// `DEV_BSIZE` (`<sys/param.h>`).
 const DEV_BSIZE: u32 = 512;
-
-/// `M_TEMP` (`<sys/malloc.h>`): `sd_thin_pages`' page.
-const M_TEMP: i32 = 127;
 
 /// `SDF_THIN`: disk is thin provisioned.
 pub const SDF_THIN: i32 = 0x01;

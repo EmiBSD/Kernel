@@ -908,6 +908,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
+    use sysdefs::base::malloc::M_USB;
 
     /// A page of the double's memory.
     #[derive(Clone, Copy)]
@@ -1204,9 +1205,6 @@ mod tests {
         b.sync(8, 0, DmaSync::PREWRITE);
         assert_eq!(cache::ops(), before + 5);
     }
-
-    /// `M_USB` (`<sys/malloc.h>`), what `usb_allocmem` counts its fragments under.
-    const M_USB: i32 = 101;
 
     /// A block of `len` bytes split in `chunk`-byte chunks over `mem`.
     fn chunks_of(mem: &'static Double, len: usize, chunk: usize) -> DmaChunks {

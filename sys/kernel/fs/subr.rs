@@ -196,7 +196,7 @@ use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::link::Link;
 use hal::ds::list::{List, ListEntry};
 use hal::ds::pinlist::{PinAdapter, PinList};
-use hal::mem::malloc::{MArray, MBox};
+use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
@@ -243,9 +243,7 @@ use crate::vm::types::Voff;
 use crate::vm::vnode::{Uvn, VType, VnodeOps};
 
 /// `M_VNODE`: the malloc type of `struct specinfo` (`<sys/malloc.h>`).
-pub const M_VNODE: i32 = 25;
-/// `M_WAITOK` (`<sys/malloc.h>`).
-const M_WAITOK: i32 = 0x0001;
+pub use sysdefs::base::malloc::M_VNODE;
 
 /// `v_freelist`'s adapter: the free list and the hold list.
 pub struct ByFreelist<G: ProcGlue>(core::marker::PhantomData<G>);
@@ -2836,11 +2834,13 @@ mod tests {
     /// five with the feature (44,920). The UFS tables' own pools grow behind the same offset.
     /// Under `diagnostic` each of those pools is 8 bytes more (its cache keeps the items' size,
     /// for the text that fills a free one): 44,960 with both features.
+    /// N9.3: an owned array no longer holds its allocator's address: 16 bytes less before `ufs`
+    /// with the feature, whose tables hold one (44,904).
     /// N9.7: `rootvp` and `swapdev_vp` (a word each) are laid out after `ufs`: it did not move.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
         let (at, pools) = if cfg!(feature = "nfsserver") {
-            (44_920, 5)
+            (44_904, 5)
         } else {
             (43_504, 3)
         };

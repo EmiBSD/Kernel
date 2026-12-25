@@ -150,7 +150,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
 
 /// `M_UVMAOBJ` (`<sys/malloc.h>`): the malloc type of the swap slot arrays and hash tables.
-pub const M_UVMAOBJ: i32 = 99;
+pub use sysdefs::base::malloc::M_UVMAOBJ;
 
 // flags
 
