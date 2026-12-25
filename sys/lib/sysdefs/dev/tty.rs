@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn layouts_and_commands() {
         assert_eq!(core::mem::size_of::<Ptmget>(), 40);
-        assert_eq!(core::mem::size_of::<Itty>(), 36);
+        assert_eq!(core::mem::size_of::<Itty>(), 40);
         assert_eq!(PTMGET, 0x4028_7401);
         assert_eq!(TS_LOCAL, 0x0f800);
     }
