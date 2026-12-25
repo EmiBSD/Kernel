@@ -556,7 +556,6 @@ fn running_thread() -> &'static Proc {
     kernel::vm::map::uvm_map_init();
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
-    p.place();
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(
         PAGE_SIZE,
         1 << 30,

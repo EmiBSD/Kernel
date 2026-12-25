@@ -104,7 +104,7 @@ use crate::machine::intr::splx;
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{PCATCH, PNORELOCK, PRIMASK, PWAIT};
-use crate::sys::proc::{Proc, ProcExt};
+use crate::sys::proc::{Proc, curproc_pin};
 use crate::sys::refcnt::Refcnt;
 use crate::sys::rwlock::Rwlock;
 use crate::sys::syscallargs::{SysThrsleepArgs, SysThrwakeupArgs};
@@ -259,7 +259,7 @@ pub fn wakeup<T: ?Sized>(chan: *const T) {
 /// `sched_yield(2)`: give the CPU up; a thread of a multi-threaded process drops to the
 /// lowest priority among its siblings so that they can make some progress.
 pub fn sys_sched_yield(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    kernel::sched::sched_yield::<G>(hal::ds::pin::pin_static(p.as_static()));
+    kernel::sched::sched_yield::<G>(curproc_pin(p));
     Ok(())
 }
 

@@ -1270,7 +1270,7 @@ pub fn kthread_pingpong() {
     let nthreads_start = NTHREADS.load(Ordering::Relaxed);
 
     let ping_tid = match kthread_create(pingpong_thread, ptr::without_provenance_mut(1), b"ping") {
-        Ok(p) => p.p_tid.get(),
+        Ok(tid) => tid,
         Err(e) => {
             kprintf!(
                 "selftest: kthread ping-pong FAILED: kthread_create: {:?}\n",
@@ -1280,7 +1280,7 @@ pub fn kthread_pingpong() {
         }
     };
     let pong_tid = match kthread_create(pingpong_thread, ptr::without_provenance_mut(2), b"pong") {
-        Ok(p) => p.p_tid.get(),
+        Ok(tid) => tid,
         Err(e) => {
             kprintf!(
                 "selftest: kthread ping-pong FAILED: kthread_create: {:?}\n",

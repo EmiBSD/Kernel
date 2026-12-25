@@ -169,8 +169,8 @@ impl Cpu for Machine {
     }
 
     fn cpu_fork(
-        p1: &Proc,
-        p2: &Proc,
+        p1: core::pin::Pin<&Proc>,
+        p2: core::pin::Pin<&Proc>,
         stack: *mut u8,
         tcb: *mut u8,
         func: fn(*mut c_void),

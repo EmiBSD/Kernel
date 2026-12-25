@@ -217,7 +217,6 @@ pub fn main() -> ! {
     // simplify trap processing.
     let ci = curcpu();
     let p: &'static Proc = &PROC0;
-    p.place();
     Machine::set_curproc(ci, Some(p));
     kernel::sched::set_thread_cpu(p, hal::cpu::cpu_number());
 

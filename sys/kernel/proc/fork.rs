@@ -183,8 +183,7 @@ use crate::proc::{
     FORK_SYSTEM, FORK_VFORK, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PID_MAX,
     PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT,
     PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL, PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM,
-    PS_TRACED, PinTable, Placed, ProcGlue, Process, ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK,
-    Thread,
+    PS_TRACED, PinTable, ProcGlue, Process, ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
 };
 use crate::time::clock::{self, Timespec};
 use crate::vm::map::Vmspace;
@@ -830,7 +829,7 @@ pub fn fork1<G: ProcGlue>(
     fork1_with(curp, flags, start, &mut |_| {})
 }
 
-/// [`fork1`] that lends the new thread to `child` once it is linked (and placed by the glue)
+/// [`fork1`] that lends the new thread to `child` once it is linked
 /// and before anything can run it: the C's `*rnewprocp` for a caller that keeps the thread.
 pub fn fork1_with<G: ProcGlue>(
     curp: Pin<&Thread<G>>,
@@ -929,7 +928,6 @@ pub fn fork1_with<G: ProcGlue>(
         fork_join_pgrp(&mut w, &curpr, &pr);
         curpr.ps_children.insert_head(&mut w, pr.as_pin());
     }
-    G::thread_placed(Placed::new(p));
     child(p);
 
     if pr.ps_flags.load(Ordering::Relaxed) & PS_TRACED != 0 {
@@ -1096,7 +1094,6 @@ pub fn thread_fork<G: ProcGlue>(
         tb.allproc.insert_head(&mut w, p);
         tb.tidhash(tid).insert_head(&mut w, p);
     }
-    G::thread_placed(Placed::new(p));
 
     {
         let mut g = pr.ps_mtx.lock();

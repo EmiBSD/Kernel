@@ -100,7 +100,6 @@ fn spread(mut v: Vec<f64>) -> (f64, f64, f64) {
 fn thread() -> &'static Proc {
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
-    p.place();
     p
 }
 

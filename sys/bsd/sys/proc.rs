@@ -72,7 +72,8 @@
 //! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the one read of a thread's
 //! words that `bsd` still turns into a reference (`pcb()`), LZ's `unsafe` deref, and the
 //! thread's address space for the callers that cannot do without one (`with_space()`: its
-//! own slot since N9.8a, no deref).
+//! own slot since N9.8a, no deref). A thread is named by its pin (N9.8a): the running
+//! one's is [`curproc_pin`]'s, any other's its caller's.
 //!
 //! ## Deviations
 //! - `SESSHOLD`/`SESSRELE` are the kernel's counted `SessionRef`s (a clone, a drop); a
@@ -80,9 +81,9 @@
 //! - A thread's `p_wchan` is the sleep address as a number (`kernel::proc`'s word), compared,
 //!   never followed.
 
+use core::pin::Pin;
 use core::ptr;
 
-use kernel::proc::Placed;
 use kernel::vm::map::Vmspace;
 
 use crate::kassert;
@@ -139,12 +140,6 @@ pub trait ProcExt {
     fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R;
     /// `p->p_addr->u_pcb`: the thread's process control block.
     fn pcb(&self) -> &Pcb;
-    /// Records the thread's own `&'static` (`p_self`), once, where it is placed:
-    /// `thread_new` for a pool item, `main` for `proc0`, a test for a leaked one.
-    fn place(&'static self);
-    /// The thread as the `&'static` the run, sleep and dead-thread queues hold (`p_self`);
-    /// panics for a thread never placed.
-    fn as_static(&self) -> &'static Proc;
 }
 
 impl ProcExt for Proc {
@@ -169,44 +164,19 @@ impl ProcExt for Proc {
         // borrow is the thread's, so the thread is alive and its u-area is too.
         unsafe { &(*u).u_pcb }
     }
-
-    fn place(&'static self) {
-        self.p_self.set(Some(self));
-    }
-
-    fn as_static(&self) -> &'static Proc {
-        match self.p_self.get() {
-            Some(s) if ptr::eq(s, self) => s,
-            _ => {
-                crate::kern::subr_prf::panic(format_args!("thread {} not placed", self.p_tid.get()))
-            }
-        }
-    }
 }
 
-/// The glue's `thread_placed` (`kernel::proc::fork`'s `fork1` and `thread_fork`, N4.6a): records
-/// the new thread's own `&'static` (`ProcExt::place`), which `bsd`'s run, sleep and signal
-/// adapters lend the kernel (`as_static`, until N4.8 retires them with `curproc()`'s). Only
-/// the glue calls it, with the kernel's witness: no other safe caller can name a thread here.
-pub(crate) fn place_thread(placed: Placed<'_, BsdProcGlue>) {
-    let at = ptr::from_ref::<Proc>(placed.thread().get_ref());
-    // SAFETY: `placed` is a `kernel::proc::Placed`, which only `kernel::proc::fork` makes (its
-    // constructor is `pub(crate)` in `kernel`, its field private, it is neither `Clone` nor
-    // `Copy`), once per thread, in `fork1` or `thread_fork`, right after linking the thread,
-    // with the pin of a `procpl` box it then gives to the thread's process (its slot for the
-    // main thread, its tree for another). The process keeps the box until `exit1` hands a
-    // secondary thread's box to the thread itself and the reaper or `process_zap` frees it
-    // (`proc_free`), after the thread has left every list, hash and queue and no other thread
-    // names it: the pool item stays at this address, initialised, until then (a pinned item
-    // is not moved), and nothing mutates it but through its atomics and cells (shared
-    // references only), so a shared reference to it is valid for the thread's life.
-    // `'static` is LZ's convention for a thread reference (the C's `struct proc *` from
-    // `pool_get` to `pool_put`), the one `curproc()` and the run queues rest on (LZ's
-    // `thread_join` deref, moved here from `kern_fork.rs` with the creation). This function
-    // is `pub(crate)`; its one caller, `BsdProcGlue::thread_placed`, passes the witness it
-    // was given.
-    let p: &'static Proc = unsafe { &*at };
-    p.place();
+/// The running thread `p`, pinned: what a system call's row, lent it plainly, hands to the
+/// kernel's functions that link it. `panic(9)` for any other thread, which its caller must
+/// name by the pin it has.
+#[inline]
+pub(crate) fn curproc_pin(p: &Proc) -> Pin<&Proc> {
+    match hal::cpu::thread::current_pin_of(p) {
+        Some(p) => p,
+        None => {
+            crate::kern::subr_prf::panic(format_args!("thread {} is not curproc", p.p_tid.get()))
+        }
+    }
 }
 
 /*
@@ -242,7 +212,8 @@ const _: () = assert!(
     "the machine's slot is the thread's first member: ci_curproc names both (hal::cpu::thread)"
 );
 /// `procpl`'s item is a [`Proc`] and nothing else: its size on the machine (the host's, which
-/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 -> 1176.
+/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 ->
+/// 1168.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-const _: () = assert!(size_of::<Proc>() == 1176, "procpl's item changed size");
+const _: () = assert!(size_of::<Proc>() == 1168, "procpl's item changed size");
 /* </CODE> */

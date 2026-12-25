@@ -1020,7 +1020,8 @@ mod tests {
             assert_eq!((t.start, t.end), (0, PAGE_SIZE));
             assert_eq!(t.npins(), SYS_MAXSYSCALL);
         }
-        assert_eq!(pin_check(&p, SYS_getpid as Register), Ok(()));
+        let p = hal::ds::pin::pin_static(p);
+        assert_eq!(pin_check(p, SYS_getpid as Register), Ok(()));
         // The table goes with its owner (the kernel test double's malloc).
         drop(pr.ps_libcpin.replace(kernel::proc::PinTable::NONE));
     }

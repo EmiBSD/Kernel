@@ -950,15 +950,11 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     }
     /// `log(level, fmt, ...)` (`subr_log.c`): `tablefull`'s and accounting's messages.
     fn log(_level: i32, _args: core::fmt::Arguments<'_>) {}
-    /// A new thread is linked (`fork1`, `thread_fork`): `bsd`'s record of its `&'static`,
-    /// which its run, sleep and signal adapters lend (N4.8 retires it with `curproc`'s).
-    /// The witness is the kernel's alone ([`Placed`]).
-    fn thread_placed(_p: Placed<'_, Self>) {}
     /// `p` pinned, for a call that names a thread a `struct uio` holds (`uio_procp`) and links
     /// it (`vn_fsizechk`'s `psignal`), and for the `SIGABRT` of a broken promise
-    /// ([`pledge::pledge_fail`]): `bsd`'s threads know their own `&'static` (`p_self`,
-    /// [`ProcGlue::thread_placed`]'s record, docs/SCAFFOLDING.md). `None` for a glue whose
-    /// threads do not (the tests'): a write then takes the uio as the C takes a NULL
+    /// ([`pledge::pledge_fail`]): each is the running thread, and `bsd`'s glue pins that one
+    /// (`hal::cpu::thread::current_pin_of`, docs/SCAFFOLDING.md). `None` for a glue whose
+    /// threads do not run here (the tests'): a write then takes the uio as the C takes a NULL
     /// `uio_procp`, and `pledge_fail` panics, since the kill is never skipped (only under
     /// "error", where there is none, it needs no pin).
     fn thread_pin(_p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
@@ -2607,26 +2603,6 @@ impl<G: ProcGlue> hal::cpu::thread::ThreadLayout for Thread<G> {
     #[inline]
     fn machine(&self) -> &MachineSlot {
         &self.machine
-    }
-}
-
-/// A thread `kernel::proc::fork` has just linked (`fork1`, `thread_fork`), the one argument of
-/// [`ProcGlue::thread_placed`]. Only this crate makes one ([`Placed::new`] is `pub(crate)`,
-/// the field private, no `Clone`), once per thread, after the thread joined the lists and
-/// before its box goes to its process: so the glue's record of the thread (`bsd`'s
-/// `&'static`, until N4.8) is made of a pool box that lives until `proc_free`, never of a
-/// pin a caller made of anything else.
-pub struct Placed<'a, G: ProcGlue>(Pin<&'a Thread<G>>);
-
-impl<'a, G: ProcGlue> Placed<'a, G> {
-    /// The witness of `p`, which `fork1` or `thread_fork` has just linked.
-    pub(crate) fn new(p: Pin<&'a Thread<G>>) -> Self {
-        Self(p)
-    }
-
-    /// The thread placed.
-    pub fn thread(&self) -> Pin<&'a Thread<G>> {
-        self.0
     }
 }
 

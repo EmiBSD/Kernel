@@ -103,11 +103,6 @@
 //! for.
 //!
 //! ## Deviations
-//! - [`BsdThreadG::p_self`] records the thread's `&'static` where it is placed (`thread_new`,
-//!   `proc0`): the run, sleep and dead-thread queues (`hal::ds::list`, until N4.5) take one, and
-//!   LZ's convention is that a thread reference lives until the reaper (`curproc()`,
-//!   `curthread`).
-//!
 //! The switch-over's, in the callers it adapted (N4.2; none is visible to userland):
 //! - `fork1` makes the process (its pid chosen before the item,
 //!   `process_alloc(allocpid(), ..)`) before the thread, where the C makes the thread first.
@@ -147,14 +142,13 @@ use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::ds::link::Link;
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::Witness;
-use kernel::proc::{Placed, ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind};
+use kernel::proc::{ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind};
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef};
+use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, curproc_pin};
 use crate::sys::syscallargs::{
     SysAcctArgs, SysExecveArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args,
     SysWaitidArgs,
@@ -165,19 +159,14 @@ use crate::sys::types::{Pid, Register};
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
 
-/// The members of `struct proc` of `bsd`'s subsystems; a thread dereferences to them.
-pub struct BsdThreadG {
-    /// \[I\] The thread's own `&'static`, recorded where it is placed (`thread_new`,
-    /// `proc0`): what `ProcExt::as_static` lends the queues' inserts. Not the C's.
-    pub p_self: Link<Proc>,
-}
+/// The members of `struct proc` of `bsd`'s subsystems: none since N9.8a (`p_self`, the
+/// thread's own `&'static`: a thread is named by its pin).
+pub struct BsdThreadG;
 
 impl BsdThreadG {
     /// The members of a new thread.
     pub const fn new() -> Self {
-        Self {
-            p_self: Link::new(),
-        }
+        Self
     }
 }
 
@@ -341,16 +330,10 @@ impl ProcGlue for BsdProcGlue {
         crate::kern::subr_prf::log(level, args);
     }
 
-    /// The thread's `&'static`, which `bsd`'s run, sleep and signal adapters lend.
-    fn thread_placed(p: Placed<'_, Self>) {
-        crate::sys::proc::place_thread(p);
-    }
-
-    /// The thread's `&'static` (`p_self`, recorded by `thread_placed`) pinned, for the
-    /// kernel's `ffs_write`'s `vn_fsizechk` (LZ's `vn_fsizechk` adapter's pin).
-    fn thread_pin(p: &Proc) -> Option<core::pin::Pin<&Proc>> {
-        use crate::sys::proc::ProcExt;
-        Some(hal::ds::pin::pin_static(p.as_static()))
+    /// The thread of a write or of a broken promise is the running one: a `uio` names
+    /// `curproc` or nobody, and `pledge(2)`'s checks are the thread's own.
+    fn thread_pin(p: &Proc) -> Option<Pin<&Proc>> {
+        Some(curproc_pin(p))
     }
 
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
@@ -451,20 +434,15 @@ pub fn chgproccnt(uid: crate::sys::types::Uid, diff: i64) -> i64 {
     kernel::proc::chgproccnt::<BsdProcGlue>(uid, diff)
 }
 
-/// The thread `p` of a system call, pinned (`bsd`'s threads are placed, `ProcExt::as_static`).
-fn pinned(p: &Proc) -> Pin<&'static Proc> {
-    hal::ds::pin::pin_static(crate::sys::proc::ProcExt::as_static(p))
-}
-
 /// `fork(2)`.
 pub fn sys_fork(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    retval[0] = kernel::proc::fork::sys_fork(pinned(p))? as Register;
+    retval[0] = kernel::proc::fork::sys_fork(curproc_pin(p))? as Register;
     Ok(())
 }
 
 /// `vfork(2)`.
 pub fn sys_vfork(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    retval[0] = kernel::proc::fork::sys_vfork(pinned(p))? as Register;
+    retval[0] = kernel::proc::fork::sys_vfork(curproc_pin(p))? as Register;
     Ok(())
 }
 
@@ -472,8 +450,9 @@ pub fn sys_vfork(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(
 #[allow(non_snake_case)] // the C name, verbatim: the syscall table finds it by name
 pub fn sys___tfork(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysTforkArgs = sysargs(v);
-    retval[0] = kernel::proc::fork::sys___tfork(pinned(p), uap.param.get().addr(), uap.psize.get())?
-        as Register;
+    retval[0] =
+        kernel::proc::fork::sys___tfork(curproc_pin(p), uap.param.get().addr(), uap.psize.get())?
+            as Register;
     Ok(())
 }
 
@@ -541,15 +520,13 @@ pub(crate) fn test_process(pid: Pid) -> &'static Process {
     std::boxed::Box::leak(std::boxed::Box::new(Process::new(pid)))
 }
 
-/// A thread of the host tests of `pr`, placed, leaked, on none of the process's lists.
+/// A thread of the host tests of `pr`, leaked, on none of the process's lists.
 #[cfg(test)]
 pub(crate) fn test_thread(pr: &'static Process) -> &'static Proc {
-    let p: &'static Proc = std::boxed::Box::leak(std::boxed::Box::new(Proc::new_static(
+    std::boxed::Box::leak(std::boxed::Box::new(Proc::new_static(
         pr,
         BsdThreadG::new(),
-    )));
-    p.p_self.set(Some(p));
-    p
+    )))
 }
 
 /// A process of the host tests with pid `pid` placed in `processpl`, as `process_new` places
@@ -639,6 +616,17 @@ mod tests {
         guard
     }
 
+    /// The glue pins the running thread, at its own address. (Any other is `panic(9)`, which
+    /// is the whole process's here: that `hal` refuses it is tested there.)
+    #[test]
+    fn the_glue_pins_the_running_thread() {
+        let me = test_thread(test_process(7));
+        hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(me)));
+        let pin = BsdProcGlue::thread_pin(me).expect("the running thread");
+        assert!(ptr::eq(pin.get_ref(), me));
+        hal::cpu::thread::set_current_static::<Proc>(None);
+    }
+
     #[test]
     fn the_pool_items_are_the_measured_sizes() {
         // vmstat -m's item sizes, which userland reads, as each pool reports them (`pr_size`,
@@ -699,7 +687,8 @@ mod tests {
         // 1176 -> 1192, the counted handle (a tag and a pointer, 16) in hal's MachineSlot, on
         // arm64 too (`sys::proc` asserts it there); its cell is keyed to the scheduler's lock by its type, no word.
         // N9.8a (p_vmspace is the thread's own slot): procpl 1192 -> 1176, no lock's cell around
-        // the handle and no word beside it for the readers without the lock.
+        // the handle and no word beside it for the readers without the lock; then 1168, p_self
+        // gone.
         // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
         // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
         // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
@@ -741,7 +730,7 @@ mod tests {
             ),
         ];
         std::println!("procpl {proc}, {sizes:?}");
-        assert!(proc <= 1176, "procpl {proc}");
+        assert!(proc <= 1168, "procpl {proc}");
         assert_eq!(
             sizes,
             [
