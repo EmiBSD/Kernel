@@ -182,7 +182,8 @@
 //!   and its descriptors are read one at a time, so a map too long for `MMAP` still gives its
 //!   memory. The tree is parsed once (`initarm` did it again). The message buffer is set up
 //!   right after `curcpu()`, before anything can print, and the debugger is registered before
-//!   both (`kern::hal_bridges::hal_bridges_first`).
+//!   both (`kern::hal_bridges::hal_bridges_first`): an exception between the two gives the CPU
+//!   its `curcpu()` first ([`fault`], `db_ktrap`: `Cpu::panic_early`).
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
@@ -1238,6 +1239,9 @@ pub fn cpu_idle_leave() {
 /// `panicstr` claimed for this CPU's `ci_panicbuf`, the message formatted into it and printed
 /// with `db_printf` (the `DDB` build's).
 pub fn fault(args: core::fmt::Arguments<'_>) {
+    // An exception before `getbootinfo` gave this CPU its `curcpu()`: without one the lines
+    // below would fault again, for ever.
+    <crate::machine::Machine as crate::machine::Cpu>::panic_early();
     let ci = curcpu();
     crate::kern::subr_prf::panicstr_claim(ci.ci_panicbuf.get().cast::<u8>());
 

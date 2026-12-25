@@ -91,8 +91,8 @@ pub trait Cpu {
     /// Once, on the boot CPU, before [`Cpu::early_init`].
     fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str>;
 
-    /// Not in the C: a `panic(9)` before [`Cpu::getbootinfo`] (`hal`'s landing: no device tree)
-    /// has no `curcpu()` yet, which the message buffer's and the debugger's locks ask for.
+    /// Not in the C: a `panic(9)` or an exception before [`Cpu::getbootinfo`] (`hal`'s landing:
+    /// no device tree) has no `curcpu()` yet, which the message buffer's and the debugger's locks ask for.
     /// Installs the boot CPU's if none is; nothing where `curcpu()` always answers.
     fn panic_early() {}
 
