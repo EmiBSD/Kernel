@@ -91,10 +91,34 @@
 //!   each, and the byte views of `bsd`'s `unsafe trait SysctlPlain`).
 //! - `struct kinfo_vmentry` keeps its tail padding (seven bytes after `kve_flags`): it is
 //!   never copied out while `fill_vmmap` is unported, so it is not `AbiPod`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::sync::atomic::AtomicI32;
 
 use crate::base::syslimits::_MAXCOMLEN;
+
+crate::c_abi! {
+    after "sys/types.h";
+    unchecked CTL_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_AUDIO_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_VIDEO_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_WITNESS_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_INTRCNT_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_WATCHDOG_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_TIMECOUNTER_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_KERN_CLOCKINTR_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_HW_NAMES "a table of names and types, the C's an initializer";
+    unchecked CTL_HW_BATTERY_NAMES "a table of names and types, the C's an initializer";
+    rust Ctlname::NONE;
+    kernel unchecked SYSCTL_INT_READONLY "a pair, the C's two macro arguments `1,0`";
+    unchecked struct ctlname = Ctlname "the kernel's table entry: a slice for the pointer; never copied out";
+    struct kinfo_proc = KinfoProc { p_pad0: rust "the compiler's hole, named here" };
+    struct kinfo_vmentry = KinfoVmentry;
+    struct kinfo_file = KinfoFile { kf_pad0: rust "the compiler's hole, named here", kf_pad1: rust "the compiler's hole, named here" };
+    kernel unchecked struct sysctl_bounded_args = SysctlBoundedArgs "`var` is a reference to an atomic; never copied out";
+}
 
 /// `CTL_MAXNAME`: largest number of components supported.
 pub const CTL_MAXNAME: usize = 12;

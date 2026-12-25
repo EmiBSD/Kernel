@@ -64,8 +64,15 @@
 //! - The holes the C compiler leaves are members (`_pad0`, ...), so a record is `AbiPod`: its
 //!   bytes are the record's image, and a zeroed hole leaks nothing, as the C's `memset` before
 //!   it fills one.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::Fixpt;
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct loadavg = Loadavg;
+}
 
 /// `struct loadavg`: load average structure.
 #[repr(C)]

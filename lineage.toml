@@ -14724,7 +14724,7 @@ notes = "N4.4: eventvar.h's struct kqueue is sys/kernel/file/event.rs's Kqueue<G
 rust = "sys/lib/sysdefs/proc/exec_elf.rs"
 lz = ["sys/sys/exec_elf.rs"]
 status = "redesigned"
-notes = "N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
 [[module.fn]]
 lz = "sys/sys/exec_elf.rs::Aux64Info::to_bytes"
 native = []
@@ -14735,7 +14735,7 @@ reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole aft
 rust = "sys/lib/sysdefs/proc/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
 [[module.fn]]
 lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []
@@ -14775,7 +14775,8 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 [[module]]
 rust = "sys/lib/sysdefs/proc/futex.rs"
 lz = ["sys/sys/futex.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/gpio.rs"
@@ -21265,7 +21266,7 @@ status = "inherited"
 rust = "sys/lib/sysdefs/proc/machdep.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "redesigned"
-notes = "N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR0"
 native = ["arm64::CPU_ID_AA64ISAR0"]
@@ -21278,7 +21279,8 @@ kind = "moved"
 [[module]]
 rust = "sys/lib/sysdefs/proc/pledge.rs"
 lz = ["sys/sys/pledge.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/pool.rs"
@@ -21323,7 +21325,8 @@ status = "redesigned"
 [[module]]
 rust = "sys/lib/sysdefs/proc/reboot.rs"
 lz = ["sys/sys/reboot.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/refcnt.rs"
@@ -21334,7 +21337,7 @@ status = "inherited"
 rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
-notes = "N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
 rust = "sys/bsd/sys/resourcevar.rs"
@@ -21352,7 +21355,7 @@ status = "inherited"
 rust = "sys/lib/sysdefs/proc/sched.rs"
 lz = ["sys/sys/sched.rs"]
 status = "redesigned"
-notes = "N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_ONLINE, struct cpustats AbiPod), moved out of bsd, whose sys/sched.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_ONLINE, struct cpustats AbiPod), moved out of bsd, whose sys/sched.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
@@ -21488,7 +21491,8 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 [[module]]
 rust = "sys/lib/sysdefs/proc/syscall.rs"
 lz = ["sys/sys/syscall.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header (the block comes from gen-syscalls)"
 license = "none"
 
 [[module]]
@@ -21513,7 +21517,7 @@ notes = "N4.6b: an adapter over hal::sys::sysctl (the header re-exported), the s
 rust = "sys/lib/sysdefs/proc/sysctl.rs"
 lz = ["sys/sys/sysctl.rs"]
 status = "redesigned"
-notes = "N4.6b: sysctl.h's ids, name tables and structures moved into hal so kernel::base::sysctl and bsd share one copy; kinfo_proc and kinfo_file AbiPod through hal::abi_pod! (LZ: two MaybeUninit::zeroed and bsd's SysctlPlain impls); bsd's sys/sys/sysctl.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.6b: sysctl.h's ids, name tables and structures moved into hal so kernel::base::sysctl and bsd share one copy; kinfo_proc and kinfo_file AbiPod through hal::abi_pod! (LZ: two MaybeUninit::zeroed and bsd's SysctlPlain impls); bsd's sys/sys/sysctl.rs re-exports it"
 
 [[module.fn]]
 lz = "sys/sys/sysctl.rs::KinfoProc::zeroed"
@@ -25454,7 +25458,8 @@ notes = "N4.3: the adapter of kernel::file::uio: re-exports Iovec, UioRw, UioSeg
 [[module]]
 rust = "sys/lib/sysdefs/proc/unistd.rs"
 lz = ["sys/sys/unistd.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/user.rs"
@@ -25483,7 +25488,8 @@ notes = "N5.2: the face of kernel::fs::vnode for the bsd file systems: Vnode the
 [[module]]
 rust = "sys/lib/sysdefs/proc/wait.rs"
 lz = ["sys/sys/wait.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/hal/vm/param.rs"

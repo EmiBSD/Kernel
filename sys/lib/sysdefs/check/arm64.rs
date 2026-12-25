@@ -2739,6 +2739,1065 @@ const _: () = {
     } }
 };
 
+// proc/exec.rs: sys/exec.h
+const _: () = {
+    use crate::proc::exec::*;
+
+    // struct ps_strings
+    c_layout! { PsStrings: 32, 8 {
+        ps_argvstr: 0, 8;
+        ps_nargvstr: 8, 4;
+        ps_envstr: 16, 8;
+        ps_nenvstr: 24, 4;
+    } }
+};
+
+// proc/exec_elf.rs: sys/exec_elf.h
+const _: () = {
+    use crate::proc::exec_elf::*;
+
+    c_value! {
+        EI_NIDENT = 16;
+        EI_MAG0 = 0;
+        EI_MAG1 = 1;
+        EI_MAG2 = 2;
+        EI_MAG3 = 3;
+        EI_CLASS = 4;
+        EI_DATA = 5;
+        EI_VERSION = 6;
+        EI_OSABI = 7;
+        EI_ABIVERSION = 8;
+        ELFCLASS64 = 2;
+        ELFDATA2LSB = 1;
+        EV_CURRENT = 1;
+        ELFOSABI_SYSV = 0;
+        ELFOSABI_OPENBSD = 12;
+        ET_EXEC = 2;
+        ET_DYN = 3;
+        ET_CORE = 4;
+        EM_AMD64 = 62;
+        EM_AARCH64 = 183;
+        PN_XNUM = 65535;
+        SHT_NULL = 0;
+        SHT_STRTAB = 3;
+        PT_NULL = 0;
+        PT_LOAD = 1;
+        PT_DYNAMIC = 2;
+        PT_INTERP = 3;
+        PT_NOTE = 4;
+        PT_SHLIB = 5;
+        PT_PHDR = 6;
+        PT_TLS = 7;
+        PT_GNU_EH_FRAME = 0x6474e550;
+        PT_GNU_RELRO = 0x6474e552;
+        PT_OPENBSD_MUTABLE = 0x65a3dbe5;
+        PT_OPENBSD_RANDOMIZE = 0x65a3dbe6;
+        PT_OPENBSD_WXNEEDED = 0x65a3dbe7;
+        PT_OPENBSD_NOBTCFI = 0x65a3dbe8;
+        PT_OPENBSD_SYSCALLS = 0x65a3dbe9;
+        PT_OPENBSD_BOOTDATA = 0x65a41be6;
+        PF_X = 1;
+        PF_W = 2;
+        PF_R = 4;
+        PF_ISVNODE = 0x100000;
+        PF_OPENBSD_MUTABLE = 0x8000000;
+        DT_NULL = 0;
+        DT_TEXTREL = 22;
+        NT_OPENBSD_PROF = 2;
+        NT_OPENBSD_PROCINFO = 10;
+        NT_OPENBSD_AUXV = 11;
+        NT_OPENBSD_REGS = 20;
+        NT_OPENBSD_FPREGS = 21;
+        NT_OPENBSD_PACMASK = 24;
+        ELFCORE_PROCINFO_VERSION = 1;
+        ELFROUNDSIZE = 4;
+        ELF_NO_ADDR = 0xffffffffffffffff;
+        aux_id::AUX_null = 0;
+        aux_id::AUX_ignore = 1;
+        aux_id::AUX_execfd = 2;
+        aux_id::AUX_phdr = 3;
+        aux_id::AUX_phent = 4;
+        aux_id::AUX_phnum = 5;
+        aux_id::AUX_pagesz = 6;
+        aux_id::AUX_base = 7;
+        aux_id::AUX_flags = 8;
+        aux_id::AUX_entry = 9;
+        aux_id::AUX_hwcap = 25;
+        aux_id::AUX_hwcap2 = 26;
+        aux_id::AUX_sun_uid = 2000;
+        aux_id::AUX_sun_ruid = 2001;
+        aux_id::AUX_sun_gid = 2002;
+        aux_id::AUX_sun_rgid = 2003;
+        aux_id::AUX_openbsd_timekeep = 4000;
+        aux_id::AUX_openbsd_execpath = 4001;
+        ELF_AUX_ENTRIES = 12;
+        ELF_AUX_WORDS = 24;
+    }
+    c_string! {
+        &ELFMAG => b"\x7fELF";
+        ELF_SHSTRTAB.as_bytes() => b".shstrtab";
+    }
+    c_sign! {
+        Elf64Addr: unsigned;
+        Elf64Off: unsigned;
+        Elf64Word: unsigned;
+        Elf64Xword: unsigned;
+        Elf64Half: unsigned;
+        Elf64Shalf: signed;
+    }
+    // Elf64_Addr
+    c_layout! { Elf64Addr: 8, 8 {} }
+    // Elf64_Off
+    c_layout! { Elf64Off: 8, 8 {} }
+    // Elf64_Word
+    c_layout! { Elf64Word: 4, 4 {} }
+    // Elf64_Xword
+    c_layout! { Elf64Xword: 8, 8 {} }
+    // Elf64_Half
+    c_layout! { Elf64Half: 2, 2 {} }
+    // Elf64_Ehdr
+    c_layout! { Elf64Ehdr: 64, 8 {
+        e_ident: 0, 16;
+        e_type: 16, 2;
+        e_machine: 18, 2;
+        e_version: 20, 4;
+        e_entry: 24, 8;
+        e_phoff: 32, 8;
+        e_shoff: 40, 8;
+        e_flags: 48, 4;
+        e_ehsize: 52, 2;
+        e_phentsize: 54, 2;
+        e_phnum: 56, 2;
+        e_shentsize: 58, 2;
+        e_shnum: 60, 2;
+        e_shstrndx: 62, 2;
+    } }
+    // Elf64_Shdr
+    c_layout! { Elf64Shdr: 64, 8 {
+        sh_name: 0, 4;
+        sh_type: 4, 4;
+        sh_flags: 8, 8;
+        sh_addr: 16, 8;
+        sh_offset: 24, 8;
+        sh_size: 32, 8;
+        sh_link: 40, 4;
+        sh_info: 44, 4;
+        sh_addralign: 48, 8;
+        sh_entsize: 56, 8;
+    } }
+    // Elf64_Phdr
+    c_layout! { Elf64Phdr: 56, 8 {
+        p_type: 0, 4;
+        p_flags: 4, 4;
+        p_offset: 8, 8;
+        p_vaddr: 16, 8;
+        p_paddr: 24, 8;
+        p_filesz: 32, 8;
+        p_memsz: 40, 8;
+        p_align: 48, 8;
+    } }
+    // Elf64_Note
+    c_layout! { Elf64Note: 12, 4 {
+        namesz: 0, 4;
+        descsz: 4, 4;
+        r#type: 8, 4;
+    } }
+    // Elf64_Dyn
+    c_layout! { Elf64Dyn: 16, 8 {
+        d_tag: 0, 8;
+        d_un: 8, 8;
+    } }
+    // struct elfcore_procinfo
+    c_layout! { ElfcoreProcinfo: 104, 4 {
+        cpi_version: 0, 4;
+        cpi_cpisize: 4, 4;
+        cpi_signo: 8, 4;
+        cpi_sigcode: 12, 4;
+        cpi_sigpend: 16, 4;
+        cpi_sigmask: 20, 4;
+        cpi_sigignore: 24, 4;
+        cpi_sigcatch: 28, 4;
+        cpi_pid: 32, 4;
+        cpi_ppid: 36, 4;
+        cpi_pgrp: 40, 4;
+        cpi_sid: 44, 4;
+        cpi_ruid: 48, 4;
+        cpi_euid: 52, 4;
+        cpi_svuid: 56, 4;
+        cpi_rgid: 60, 4;
+        cpi_egid: 64, 4;
+        cpi_svgid: 68, 4;
+        cpi_name: 72, 32;
+    } }
+    // Elf64_Shalf
+    c_layout! { Elf64Shalf: 4, 4 {} }
+    // Aux64Info
+    c_layout! { Aux64Info: 16, 8 {
+        au_id: 0, 4;
+        au_v: 8, 8;
+    } }
+};
+
+// proc/futex.rs: sys/futex.h
+const _: () = {
+    use crate::proc::futex::*;
+
+    c_value! {
+        FUTEX_OP_MASK = 127;
+        FUTEX_WAIT = 1;
+        FUTEX_WAKE = 2;
+        FUTEX_REQUEUE = 3;
+        FUTEX_FLAG_MASK = 65408;
+        FUTEX_PRIVATE_FLAG = 128;
+        FUTEX_WAIT_PRIVATE = 129;
+        FUTEX_WAKE_PRIVATE = 130;
+        FUTEX_REQUEUE_PRIVATE = 131;
+    }
+};
+
+// proc/machdep.rs: machine/cpu.h
+const _: () = {
+    use crate::proc::machdep::*;
+
+    c_value! {
+        arm64::CPU_ID_AA64ISAR0 = 2;
+        arm64::CPU_ID_AA64ISAR1 = 3;
+    }
+};
+
+// proc/pledge.rs: sys/pledge.h
+const _: () = {
+    use crate::proc::pledge::*;
+
+    c_value! {
+        PLEDGE_ALWAYS = 0xffffffffffffffff;
+        PLEDGE_RPATH = 1;
+        PLEDGE_WPATH = 2;
+        PLEDGE_CPATH = 4;
+        PLEDGE_STDIO = 8;
+        PLEDGE_DNS = 32;
+        PLEDGE_INET = 64;
+        PLEDGE_FLOCK = 128;
+        PLEDGE_UNIX = 256;
+        PLEDGE_ID = 512;
+        PLEDGE_TAPE = 1024;
+        PLEDGE_GETPW = 2048;
+        PLEDGE_PROC = 4096;
+        PLEDGE_SETTIME = 8192;
+        PLEDGE_FATTR = 16384;
+        PLEDGE_PROTEXEC = 32768;
+        PLEDGE_TTY = 0x10000;
+        PLEDGE_SENDFD = 0x20000;
+        PLEDGE_RECVFD = 0x40000;
+        PLEDGE_EXEC = 0x80000;
+        PLEDGE_ROUTE = 0x100000;
+        PLEDGE_MCAST = 0x200000;
+        PLEDGE_VMINFO = 0x400000;
+        PLEDGE_PS = 0x800000;
+        PLEDGE_DISKLABEL = 0x2000000;
+        PLEDGE_PF = 0x4000000;
+        PLEDGE_AUDIO = 0x8000000;
+        PLEDGE_DPATH = 0x10000000;
+        PLEDGE_DRM = 0x20000000;
+        PLEDGE_VMM = 0x40000000;
+        PLEDGE_CHOWN = 0x80000000;
+        PLEDGE_CHOWNUID = 0x100000000;
+        PLEDGE_BPF = 0x200000000;
+        PLEDGE_ERROR = 0x400000000;
+        PLEDGE_WROUTE = 0x800000000;
+        PLEDGE_UNVEIL = 0x1000000000;
+        PLEDGE_VIDEO = 0x2000000000;
+        PLEDGE_USERSET = 0xfffffffffffffff;
+    }
+};
+
+// proc/reboot.rs: sys/reboot.h
+const _: () = {
+    use crate::proc::reboot::*;
+
+    c_value! {
+        RB_AUTOBOOT = 0;
+        RB_ASKNAME = 1;
+        RB_SINGLE = 2;
+        RB_NOSYNC = 4;
+        RB_HALT = 8;
+        RB_INITNAME = 16;
+        RB_DFLTROOT = 32;
+        RB_KDB = 64;
+        RB_RDONLY = 128;
+        RB_DUMP = 256;
+        RB_MINIROOT = 512;
+        RB_CONFIG = 1024;
+        RB_TIMEBAD = 2048;
+        RB_POWERDOWN = 4096;
+        RB_SERCONS = 8192;
+        RB_USERREQ = 16384;
+        RB_RESET = 32768;
+        RB_GOODRANDOM = 0x10000;
+        RB_UNHIBERNATE = 0x20000;
+        RB_COCOVM = 0x40000;
+        B_ADAPTORSHIFT = 24;
+        B_ADAPTORMASK = 15;
+        B_CONTROLLERSHIFT = 20;
+        B_CONTROLLERMASK = 15;
+        B_UNITSHIFT = 16;
+        B_UNITMASK = 15;
+        B_PARTITIONSHIFT = 8;
+        B_PARTITIONMASK = 255;
+        B_TYPESHIFT = 0;
+        B_TYPEMASK = 255;
+        B_MAGICMASK = 0xf0000000;
+        B_DEVMAGIC = 0xa0000000;
+    }
+};
+
+// proc/resource.rs: sys/resource.h
+const _: () = {
+    use crate::proc::resource::*;
+
+    // struct loadavg
+    c_layout! { Loadavg: 24, 8 {
+        ldavg: 0, 12;
+        fscale: 16, 8;
+    } }
+};
+
+// proc/sched.rs: sys/sched.h
+const _: () = {
+    use crate::proc::sched::*;
+
+    c_value! {
+        CP_USER = 0;
+        CP_NICE = 1;
+        CP_SYS = 2;
+        CP_SPIN = 3;
+        CP_INTR = 4;
+        CP_IDLE = 5;
+        CPUSTATES = 6;
+        CPUSTATS_ONLINE = 1;
+    }
+    // struct cpustats
+    c_layout! { Cpustats: 56, 8 {
+        cs_time: 0, 48;
+        cs_flags: 48, 8;
+    } }
+};
+
+// proc/syscall.rs: sys/syscall.h
+const _: () = {
+    use crate::proc::syscall::*;
+
+    c_value! {
+        SYS_exit = 1;
+        SYS_fork = 2;
+        SYS_read = 3;
+        SYS_write = 4;
+        SYS_open = 5;
+        SYS_close = 6;
+        SYS_getentropy = 7;
+        SYS___tfork = 8;
+        SYS_link = 9;
+        SYS_unlink = 10;
+        SYS_wait4 = 11;
+        SYS_chdir = 12;
+        SYS_fchdir = 13;
+        SYS_mknod = 14;
+        SYS_chmod = 15;
+        SYS_chown = 16;
+        SYS_break = 17;
+        SYS_getdtablecount = 18;
+        SYS_getrusage = 19;
+        SYS_getpid = 20;
+        SYS_mount = 21;
+        SYS_unmount = 22;
+        SYS_setuid = 23;
+        SYS_getuid = 24;
+        SYS_geteuid = 25;
+        SYS_recvmsg = 27;
+        SYS_sendmsg = 28;
+        SYS_recvfrom = 29;
+        SYS_accept = 30;
+        SYS_getpeername = 31;
+        SYS_getsockname = 32;
+        SYS_access = 33;
+        SYS_chflags = 34;
+        SYS_fchflags = 35;
+        SYS_sync = 36;
+        SYS_stat = 38;
+        SYS_getppid = 39;
+        SYS_lstat = 40;
+        SYS_dup = 41;
+        SYS_fstatat = 42;
+        SYS_getegid = 43;
+        SYS_sigaction = 46;
+        SYS_getgid = 47;
+        SYS_sigprocmask = 48;
+        SYS_mmap = 49;
+        SYS_setlogin = 50;
+        SYS_acct = 51;
+        SYS_sigpending = 52;
+        SYS_fstat = 53;
+        SYS_ioctl = 54;
+        SYS_reboot = 55;
+        SYS_revoke = 56;
+        SYS_symlink = 57;
+        SYS_readlink = 58;
+        SYS_execve = 59;
+        SYS_umask = 60;
+        SYS_chroot = 61;
+        SYS_getfsstat = 62;
+        SYS_statfs = 63;
+        SYS_fstatfs = 64;
+        SYS_fhstatfs = 65;
+        SYS_vfork = 66;
+        SYS_gettimeofday = 67;
+        SYS_settimeofday = 68;
+        SYS_setitimer = 69;
+        SYS_getitimer = 70;
+        SYS_select = 71;
+        SYS_kevent = 72;
+        SYS_munmap = 73;
+        SYS_mprotect = 74;
+        SYS_madvise = 75;
+        SYS_utimes = 76;
+        SYS_futimes = 77;
+        SYS_mquery = 78;
+        SYS_getgroups = 79;
+        SYS_setgroups = 80;
+        SYS_getpgrp = 81;
+        SYS_setpgid = 82;
+        SYS_futex = 83;
+        SYS_utimensat = 84;
+        SYS_futimens = 85;
+        SYS_kbind = 86;
+        SYS_clock_gettime = 87;
+        SYS_clock_settime = 88;
+        SYS_clock_getres = 89;
+        SYS_dup2 = 90;
+        SYS_nanosleep = 91;
+        SYS_fcntl = 92;
+        SYS_accept4 = 93;
+        SYS___thrsleep = 94;
+        SYS_fsync = 95;
+        SYS_setpriority = 96;
+        SYS_socket = 97;
+        SYS_connect = 98;
+        SYS_getdents = 99;
+        SYS_getpriority = 100;
+        SYS_pipe2 = 101;
+        SYS_dup3 = 102;
+        SYS_sigreturn = 103;
+        SYS_bind = 104;
+        SYS_setsockopt = 105;
+        SYS_listen = 106;
+        SYS_chflagsat = 107;
+        SYS_pledge = 108;
+        SYS_ppoll = 109;
+        SYS_pselect = 110;
+        SYS_sigsuspend = 111;
+        SYS_sendsyslog = 112;
+        SYS_unveil = 114;
+        SYS___realpath = 115;
+        SYS_recvmmsg = 116;
+        SYS_sendmmsg = 117;
+        SYS_getsockopt = 118;
+        SYS_thrkill = 119;
+        SYS_readv = 120;
+        SYS_writev = 121;
+        SYS_kill = 122;
+        SYS_fchown = 123;
+        SYS_fchmod = 124;
+        SYS___pledge_open = 125;
+        SYS_setreuid = 126;
+        SYS_setregid = 127;
+        SYS_rename = 128;
+        SYS_flock = 131;
+        SYS_mkfifo = 132;
+        SYS_sendto = 133;
+        SYS_shutdown = 134;
+        SYS_socketpair = 135;
+        SYS_mkdir = 136;
+        SYS_rmdir = 137;
+        SYS_adjtime = 140;
+        SYS_getlogin_r = 141;
+        SYS_getthrname = 142;
+        SYS_setthrname = 143;
+        SYS_setsid = 147;
+        SYS_quotactl = 148;
+        SYS_ypconnect = 150;
+        SYS_nfssvc = 155;
+        SYS_pinsyscalls = 158;
+        SYS_mimmutable = 159;
+        SYS_waitid = 160;
+        SYS_getfh = 161;
+        SYS_sysarch = 165;
+        SYS_lseek = 166;
+        SYS_truncate = 167;
+        SYS_ftruncate = 168;
+        SYS_pread = 169;
+        SYS_pwrite = 170;
+        SYS_preadv = 171;
+        SYS_pwritev = 172;
+        SYS_profil = 175;
+        SYS_setgid = 181;
+        SYS_setegid = 182;
+        SYS_seteuid = 183;
+        SYS_pathconfat = 190;
+        SYS_pathconf = 191;
+        SYS_fpathconf = 192;
+        SYS_swapctl = 193;
+        SYS_getrlimit = 194;
+        SYS_setrlimit = 195;
+        SYS_sysctl = 202;
+        SYS_mlock = 203;
+        SYS_munlock = 204;
+        SYS_getpgid = 207;
+        SYS_utrace = 209;
+        SYS_minherit = 250;
+        SYS_poll = 252;
+        SYS_issetugid = 253;
+        SYS_lchown = 254;
+        SYS_getsid = 255;
+        SYS_msync = 256;
+        SYS_pipe = 263;
+        SYS_fhopen = 264;
+        SYS_kqueue = 269;
+        SYS_kqueue1 = 270;
+        SYS_mlockall = 271;
+        SYS_munlockall = 272;
+        SYS_getresuid = 281;
+        SYS_setresuid = 282;
+        SYS_getresgid = 283;
+        SYS_setresgid = 284;
+        SYS_closefrom = 287;
+        SYS_sigaltstack = 288;
+        SYS_fhstat = 294;
+        SYS_sched_yield = 298;
+        SYS_getthrid = 299;
+        SYS___thrwakeup = 301;
+        SYS___threxit = 302;
+        SYS___thrsigdivert = 303;
+        SYS___getcwd = 304;
+        SYS_adjfreq = 305;
+        SYS_setrtable = 310;
+        SYS_getrtable = 311;
+        SYS_faccessat = 313;
+        SYS_fchmodat = 314;
+        SYS_fchownat = 315;
+        SYS_linkat = 317;
+        SYS_mkdirat = 318;
+        SYS_mkfifoat = 319;
+        SYS_mknodat = 320;
+        SYS_openat = 321;
+        SYS_readlinkat = 322;
+        SYS_renameat = 323;
+        SYS_symlinkat = 324;
+        SYS_unlinkat = 325;
+        SYS___set_tcb = 329;
+        SYS___get_tcb = 330;
+        SYS_MAXSYSCALL = 331;
+    }
+};
+
+// proc/sysctl.rs: sys/sysctl.h
+const _: () = {
+    use crate::proc::sysctl::*;
+
+    c_value! {
+        CTL_MAXNAME = 12;
+        CTLTYPE_NODE = 1;
+        CTLTYPE_INT = 2;
+        CTLTYPE_STRING = 3;
+        CTLTYPE_QUAD = 4;
+        CTLTYPE_STRUCT = 5;
+        CTL_UNSPEC = 0;
+        CTL_KERN = 1;
+        CTL_VM = 2;
+        CTL_NET = 4;
+        CTL_DEBUG = 5;
+        CTL_HW = 6;
+        CTL_MACHDEP = 7;
+        CTL_DDB = 9;
+        CTL_VFS = 10;
+        CTL_MAXID = 11;
+        KERN_OSTYPE = 1;
+        KERN_OSRELEASE = 2;
+        KERN_OSREV = 3;
+        KERN_VERSION = 4;
+        KERN_MAXVNODES = 5;
+        KERN_MAXPROC = 6;
+        KERN_MAXFILES = 7;
+        KERN_ARGMAX = 8;
+        KERN_SECURELVL = 9;
+        KERN_HOSTNAME = 10;
+        KERN_HOSTID = 11;
+        KERN_CLOCKRATE = 12;
+        KERN_PROF = 16;
+        KERN_POSIX1 = 17;
+        KERN_NGROUPS = 18;
+        KERN_JOB_CONTROL = 19;
+        KERN_SAVED_IDS = 20;
+        KERN_BOOTTIME = 21;
+        KERN_DOMAINNAME = 22;
+        KERN_MAXPARTITIONS = 23;
+        KERN_RAWPARTITION = 24;
+        KERN_MAXTHREAD = 25;
+        KERN_NTHREADS = 26;
+        KERN_OSVERSION = 27;
+        KERN_SOMAXCONN = 28;
+        KERN_SOMINCONN = 29;
+        KERN_NOSUIDCOREDUMP = 32;
+        KERN_FSYNC = 33;
+        KERN_SYSVMSG = 34;
+        KERN_SYSVSEM = 35;
+        KERN_SYSVSHM = 36;
+        KERN_MSGBUFSIZE = 38;
+        KERN_MALLOCSTATS = 39;
+        KERN_CPTIME = 40;
+        KERN_NCHSTATS = 41;
+        KERN_FORKSTAT = 42;
+        KERN_TTY = 44;
+        KERN_CCPU = 45;
+        KERN_FSCALE = 46;
+        KERN_NPROCS = 47;
+        KERN_MSGBUF = 48;
+        KERN_POOL = 49;
+        KERN_STACKGAPRANDOM = 50;
+        KERN_SYSVIPC_INFO = 51;
+        KERN_ALLOWKMEM = 52;
+        KERN_WITNESSWATCH = 53;
+        KERN_SPLASSERT = 54;
+        KERN_PROC_ARGS = 55;
+        KERN_NFILES = 56;
+        KERN_TTYCOUNT = 57;
+        KERN_NUMVNODES = 58;
+        KERN_MBSTAT = 59;
+        KERN_WITNESS = 60;
+        KERN_SEMINFO = 61;
+        KERN_SHMINFO = 62;
+        KERN_INTRCNT = 63;
+        KERN_WATCHDOG = 64;
+        KERN_ALLOWDT = 65;
+        KERN_PROC = 66;
+        KERN_MAXCLUSTERS = 67;
+        KERN_EVCOUNT = 68;
+        KERN_TIMECOUNTER = 69;
+        KERN_MAXLOCKSPERUID = 70;
+        KERN_CPTIME2 = 71;
+        KERN_CACHEPCT = 72;
+        KERN_FILE = 73;
+        KERN_WXABORT = 74;
+        KERN_CONSDEV = 75;
+        KERN_NETLIVELOCKS = 76;
+        KERN_POOL_DEBUG = 77;
+        KERN_PROC_CWD = 78;
+        KERN_PROC_NOBROADCASTKILL = 79;
+        KERN_PROC_VMMAP = 80;
+        KERN_GLOBAL_PTRACE = 81;
+        KERN_CONSBUFSIZE = 82;
+        KERN_CONSBUF = 83;
+        KERN_AUDIO = 84;
+        KERN_CPUSTATS = 85;
+        KERN_PFSTATUS = 86;
+        KERN_TIMEOUT_STATS = 87;
+        KERN_UTC_OFFSET = 88;
+        KERN_VIDEO = 89;
+        KERN_CLOCKINTR = 90;
+        KERN_AUTOCONF_SERIAL = 91;
+        KERN_MAXID = 92;
+        KERN_PROC_ALL = 0;
+        KERN_PROC_PID = 1;
+        KERN_PROC_PGRP = 2;
+        KERN_PROC_SESSION = 3;
+        KERN_PROC_TTY = 4;
+        KERN_PROC_UID = 5;
+        KERN_PROC_RUID = 6;
+        KERN_PROC_KTHREAD = 7;
+        KERN_PROC_SHOW_THREADS = 0x40000000;
+        KERN_SYSVIPC_MSG_INFO = 1;
+        KERN_SYSVIPC_SEM_INFO = 2;
+        KERN_SYSVIPC_SHM_INFO = 3;
+        KERN_PROC_ARGV = 1;
+        KERN_PROC_NARGV = 2;
+        KERN_PROC_ENV = 3;
+        KERN_PROC_NENV = 4;
+        KERN_AUDIO_RECORD = 1;
+        KERN_AUDIO_KBDCONTROL = 2;
+        KERN_AUDIO_MAXID = 3;
+        KERN_VIDEO_RECORD = 1;
+        KERN_VIDEO_MAXID = 2;
+        KERN_WITNESS_WATCH = 1;
+        KERN_WITNESS_LOCKTRACE = 2;
+        KERN_WITNESS_MAXID = 3;
+        KI_NGROUPS = 16;
+        KI_MAXCOMLEN = 24;
+        KI_WMESGLEN = 8;
+        KI_MAXLOGNAME = 32;
+        KI_EMULNAMELEN = 8;
+        KI_NOCPU = 0xffffffffffffffff;
+        EPROC_CTTY = 1;
+        EPROC_SLEADER = 2;
+        EPROC_UNVEIL = 4;
+        EPROC_LKUNVEIL = 8;
+        KVE_ET_OBJ = 1;
+        KVE_ET_SUBMAP = 2;
+        KVE_ET_COPYONWRITE = 4;
+        KVE_ET_NEEDSCOPY = 8;
+        KVE_ET_HOLE = 16;
+        KVE_ET_NOFAULT = 32;
+        KVE_ET_STACK = 64;
+        KVE_ET_WC = 128;
+        KVE_ET_CONCEAL = 256;
+        KVE_ET_SYSCALL = 512;
+        KVE_ET_FREEMAPPED = 2048;
+        KVE_PROT_NONE = 0;
+        KVE_PROT_READ = 1;
+        KVE_PROT_WRITE = 2;
+        KVE_PROT_EXEC = 4;
+        KVE_ADV_NORMAL = 0;
+        KVE_ADV_RANDOM = 1;
+        KVE_ADV_SEQUENTIAL = 2;
+        KVE_INH_SHARE = 0;
+        KVE_INH_COPY = 16;
+        KVE_INH_NONE = 32;
+        KVE_INH_ZERO = 48;
+        KVE_F_STATIC = 1;
+        KVE_F_KMEM = 2;
+        KERN_FILE_BYFILE = 1;
+        KERN_FILE_BYPID = 2;
+        KERN_FILE_BYUID = 3;
+        KERN_FILESLOP = 10;
+        KERN_FILE_TEXT = -1;
+        KERN_FILE_CDIR = -2;
+        KERN_FILE_RDIR = -3;
+        KERN_FILE_TRACE = -4;
+        KI_MNAMELEN = 96;
+        KI_UNPPATHLEN = 104;
+        KERN_INTRCNT_NUM = 1;
+        KERN_INTRCNT_CNT = 2;
+        KERN_INTRCNT_NAME = 3;
+        KERN_INTRCNT_VECTOR = 4;
+        KERN_INTRCNT_MAXID = 5;
+        KERN_WATCHDOG_PERIOD = 1;
+        KERN_WATCHDOG_AUTO = 2;
+        KERN_WATCHDOG_MAXID = 3;
+        KERN_TIMECOUNTER_TICK = 1;
+        KERN_TIMECOUNTER_TIMESTEPWARNINGS = 2;
+        KERN_TIMECOUNTER_HARDWARE = 3;
+        KERN_TIMECOUNTER_CHOICE = 4;
+        KERN_TIMECOUNTER_MAXID = 5;
+        KERN_CLOCKINTR_STATS = 1;
+        KERN_CLOCKINTR_MAXID = 2;
+        HW_MACHINE = 1;
+        HW_MODEL = 2;
+        HW_NCPU = 3;
+        HW_BYTEORDER = 4;
+        HW_PHYSMEM = 5;
+        HW_USERMEM = 6;
+        HW_PAGESIZE = 7;
+        HW_DISKNAMES = 8;
+        HW_DISKSTATS = 9;
+        HW_DISKCOUNT = 10;
+        HW_SENSORS = 11;
+        HW_CPUSPEED = 12;
+        HW_SETPERF = 13;
+        HW_VENDOR = 14;
+        HW_PRODUCT = 15;
+        HW_VERSION = 16;
+        HW_SERIALNO = 17;
+        HW_UUID = 18;
+        HW_PHYSMEM64 = 19;
+        HW_USERMEM64 = 20;
+        HW_NCPUFOUND = 21;
+        HW_ALLOWPOWERDOWN = 22;
+        HW_PERFPOLICY = 23;
+        HW_SMT = 24;
+        HW_NCPUONLINE = 25;
+        HW_POWER = 26;
+        HW_BATTERY = 27;
+        HW_UCOMNAMES = 28;
+        HW_BLOCKCPU = 29;
+        HW_MAXID = 30;
+        HW_BATTERY_CHARGEMODE = 1;
+        HW_BATTERY_CHARGESTART = 2;
+        HW_BATTERY_CHARGESTOP = 3;
+        HW_BATTERY_MAXID = 4;
+        CTL_DEBUG_NAME = 0;
+        CTL_DEBUG_VALUE = 1;
+        CTL_DEBUG_MAXID = 20;
+    }
+    // struct kinfo_proc
+    c_layout! { KinfoProc: 648, 8 {
+        p_forw: 0, 8;
+        p_back: 8, 8;
+        p_paddr: 16, 8;
+        p_addr: 24, 8;
+        p_fd: 32, 8;
+        p_stats: 40, 8;
+        p_limit: 48, 8;
+        p_vmspace: 56, 8;
+        p_sigacts: 64, 8;
+        p_sess: 72, 8;
+        p_tsess: 80, 8;
+        p_ru: 88, 8;
+        p_eflag: 96, 4;
+        p_exitsig: 100, 4;
+        p_flag: 104, 4;
+        p_pid: 108, 4;
+        p_ppid: 112, 4;
+        p_sid: 116, 4;
+        p__pgid: 120, 4;
+        p_tpgid: 124, 4;
+        p_uid: 128, 4;
+        p_ruid: 132, 4;
+        p_gid: 136, 4;
+        p_rgid: 140, 4;
+        p_groups: 144, 64;
+        p_ngroups: 208, 2;
+        p_jobc: 210, 2;
+        p_tdev: 212, 4;
+        p_estcpu: 216, 4;
+        p_rtime_sec: 220, 4;
+        p_rtime_usec: 224, 4;
+        p_cpticks: 228, 4;
+        p_pctcpu: 232, 4;
+        p_swtime: 236, 4;
+        p_slptime: 240, 4;
+        p_schedflags: 244, 4;
+        p_uticks: 248, 8;
+        p_sticks: 256, 8;
+        p_iticks: 264, 8;
+        p_tracep: 272, 8;
+        p_traceflag: 280, 4;
+        p_holdcnt: 284, 4;
+        p_siglist: 288, 4;
+        p_sigmask: 292, 4;
+        p_sigignore: 296, 4;
+        p_sigcatch: 300, 4;
+        p_stat: 304, 1;
+        p_priority: 305, 1;
+        p_usrpri: 306, 1;
+        p_nice: 307, 1;
+        p_xstat: 308, 2;
+        p_spare: 310, 2;
+        p_comm: 312, 24;
+        p_wmesg: 336, 8;
+        p_wchan: 344, 8;
+        p_login: 352, 32;
+        p_vm_rssize: 384, 4;
+        p_vm_tsize: 388, 4;
+        p_vm_dsize: 392, 4;
+        p_vm_ssize: 396, 4;
+        p_uvalid: 400, 8;
+        p_ustart_sec: 408, 8;
+        p_ustart_usec: 416, 4;
+        p_uutime_sec: 420, 4;
+        p_uutime_usec: 424, 4;
+        p_ustime_sec: 428, 4;
+        p_ustime_usec: 432, 4;
+        p_uru_maxrss: 440, 8;
+        p_uru_ixrss: 448, 8;
+        p_uru_idrss: 456, 8;
+        p_uru_isrss: 464, 8;
+        p_uru_minflt: 472, 8;
+        p_uru_majflt: 480, 8;
+        p_uru_nswap: 488, 8;
+        p_uru_inblock: 496, 8;
+        p_uru_oublock: 504, 8;
+        p_uru_msgsnd: 512, 8;
+        p_uru_msgrcv: 520, 8;
+        p_uru_nsignals: 528, 8;
+        p_uru_nvcsw: 536, 8;
+        p_uru_nivcsw: 544, 8;
+        p_uctime_sec: 552, 4;
+        p_uctime_usec: 556, 4;
+        p_psflags: 560, 4;
+        p_acflag: 564, 4;
+        p_svuid: 568, 4;
+        p_svgid: 572, 4;
+        p_emul: 576, 8;
+        p_rlim_rss_cur: 584, 8;
+        p_cpuid: 592, 8;
+        p_vm_map_size: 600, 8;
+        p_tid: 608, 4;
+        p_rtableid: 612, 4;
+        p_pledge: 616, 8;
+        p_name: 624, 24;
+    } }
+    // struct kinfo_vmentry
+    c_layout! { KinfoVmentry: 80, 8 {
+        kve_start: 0, 8;
+        kve_end: 8, 8;
+        kve_guard: 16, 8;
+        kve_fspace: 24, 8;
+        kve_fspace_augment: 32, 8;
+        kve_offset: 40, 8;
+        kve_wired_count: 48, 4;
+        kve_etype: 52, 4;
+        kve_protection: 56, 4;
+        kve_max_protection: 60, 4;
+        kve_advice: 64, 4;
+        kve_inheritance: 68, 4;
+        kve_flags: 72, 1;
+    } }
+    // struct kinfo_file
+    c_layout! { KinfoFile: 632, 8 {
+        f_fileaddr: 0, 8;
+        f_flag: 8, 4;
+        f_iflags: 12, 4;
+        f_type: 16, 4;
+        f_count: 20, 4;
+        f_msgcount: 24, 4;
+        f_usecount: 28, 4;
+        f_ucred: 32, 8;
+        f_uid: 40, 4;
+        f_gid: 44, 4;
+        f_ops: 48, 8;
+        f_offset: 56, 8;
+        f_data: 64, 8;
+        f_rxfer: 72, 8;
+        f_rwfer: 80, 8;
+        f_seek: 88, 8;
+        f_rbytes: 96, 8;
+        f_wbytes: 104, 8;
+        v_un: 112, 8;
+        v_type: 120, 4;
+        v_tag: 124, 4;
+        v_flag: 128, 4;
+        va_rdev: 132, 4;
+        v_data: 136, 8;
+        v_mount: 144, 8;
+        va_fileid: 152, 8;
+        va_size: 160, 8;
+        va_mode: 168, 4;
+        va_fsid: 172, 4;
+        f_mntonname: 176, 96;
+        so_type: 272, 4;
+        so_state: 276, 4;
+        so_pcb: 280, 8;
+        so_protocol: 288, 4;
+        so_family: 292, 4;
+        inp_ppcb: 296, 8;
+        inp_lport: 304, 4;
+        inp_laddru: 308, 16;
+        inp_fport: 324, 4;
+        inp_faddru: 328, 16;
+        unp_conn: 344, 8;
+        pipe_peer: 352, 8;
+        pipe_state: 360, 4;
+        kq_count: 364, 4;
+        kq_state: 368, 4;
+        __unused1: 372, 4;
+        p_pid: 376, 4;
+        fd_fd: 380, 4;
+        fd_ofileflags: 384, 4;
+        p_uid: 388, 4;
+        p_gid: 392, 4;
+        p_tid: 396, 4;
+        p_comm: 400, 24;
+        inp_rtableid: 424, 4;
+        so_splice: 432, 8;
+        so_splicelen: 440, 8;
+        so_rcv_cc: 448, 8;
+        so_snd_cc: 456, 8;
+        unp_refs: 464, 8;
+        unp_nextref: 472, 8;
+        unp_addr: 480, 8;
+        unp_path: 488, 104;
+        inp_proto: 592, 4;
+        t_state: 596, 4;
+        t_rcv_wnd: 600, 8;
+        t_snd_wnd: 608, 8;
+        t_snd_cwnd: 616, 8;
+        va_nlink: 624, 4;
+    } }
+};
+
+// proc/unistd.rs: sys/unistd.h
+const _: () = {
+    use crate::proc::unistd::*;
+
+    c_value! {
+        _POSIX_VDISABLE = 255;
+        _POSIX_ASYNC_IO = -1;
+        _POSIX_PRIO_IO = -1;
+        _POSIX_SYNC_IO = -1;
+        _POSIX_VERSION = 0x31069;
+        F_OK = 0;
+        X_OK = 1;
+        W_OK = 2;
+        R_OK = 4;
+        SEEK_SET = 0;
+        SEEK_CUR = 1;
+        SEEK_END = 2;
+        L_SET = 0;
+        L_INCR = 1;
+        L_XTND = 2;
+        KBIND_BLOCK_MAX = 2;
+        KBIND_DATA_MAX = 24;
+        _PC_LINK_MAX = 1;
+        _PC_MAX_CANON = 2;
+        _PC_MAX_INPUT = 3;
+        _PC_NAME_MAX = 4;
+        _PC_PATH_MAX = 5;
+        _PC_PIPE_BUF = 6;
+        _PC_CHOWN_RESTRICTED = 7;
+        _PC_NO_TRUNC = 8;
+        _PC_VDISABLE = 9;
+        _PC_2_SYMLINKS = 10;
+        _PC_ALLOC_SIZE_MIN = 11;
+        _PC_ASYNC_IO = 12;
+        _PC_FILESIZEBITS = 13;
+        _PC_PRIO_IO = 14;
+        _PC_REC_INCR_XFER_SIZE = 15;
+        _PC_REC_MAX_XFER_SIZE = 16;
+        _PC_REC_MIN_XFER_SIZE = 17;
+        _PC_REC_XFER_ALIGN = 18;
+        _PC_SYMLINK_MAX = 19;
+        _PC_SYNC_IO = 20;
+        _PC_TIMESTAMP_RESOLUTION = 21;
+    }
+    // struct __tfork
+    c_layout! { Tfork: 24, 8 {
+        tf_tcb: 0, 8;
+        tf_tid: 8, 8;
+        tf_stack: 16, 8;
+    } }
+    // struct __kbind
+    c_layout! { Kbind: 16, 8 {
+        kb_addr: 0, 8;
+        kb_size: 8, 8;
+    } }
+};
+
+// proc/wait.rs: sys/wait.h
+const _: () = {
+    use crate::proc::wait::*;
+
+    c_value! {
+        _WSTOPPED = 127;
+        _WCONTINUED = 65535;
+        WCOREFLAG = 128;
+        WNOHANG = 1;
+        WUNTRACED = 2;
+        WCONTINUED = 8;
+        WEXITED = 4;
+        WSTOPPED = 2;
+        WNOWAIT = 16;
+        WTRAPPED = 32;
+        P_ALL = 0;
+        P_PGID = 1;
+        P_PID = 2;
+        WAIT_ANY = -1;
+        WAIT_MYPGRP = 0;
+    }
+    c_differs! {
+        sign Idtype: not unsigned;
+    }
+    // idtype_t
+    c_layout! { Idtype: 4, 4 {} }
+};
+
 // sig/siginfo.rs: sys/siginfo.h
 const _: () = {
     use crate::sig::siginfo::*;
