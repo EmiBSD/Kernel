@@ -457,9 +457,8 @@
 //!   u-area with the legacy pointer.
 //! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here: the page system's
 //!   machine inputs (`uvm_page.c`: the segment policy and `uvm_page_physload`'s lines,
-//!   `uvm_page_init` over the machine's constraints, `uvm_pagealloc`
-//!   with the `(obj, anon)` pair (N5.1: `uvm_pagealloc_multi` is the kernel's `vm::page`'s,
-//!   with the buffer cache; N7.boot9: `uvm_shutdown` too, for the kernel's `boot(9)`),
+//!   `uvm_page_init` over the machine's constraints; `uvm_pagealloc_multi` went to the kernel's
+//!   `vm::page` with the buffer cache, N5.1, and `uvm_shutdown` with `boot(9)`, N7.boot9),
 //!   `paddr_is_dma_reachable`, `uvm_pmr_print`); the vnode as the
 //!   kernel's pager reaches it (`uvm_vnode.c`: `impl VnodeOps for Vnode`; N5.0: `BsdSysInfo` is
 //!   gone, the pager reads `kernel::time::tc` and `kernel::base::reboot` itself) and the
@@ -506,14 +505,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal::vm::param::{round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
-use kernel::vm::anon::Anon;
 use kernel::vm::init::VmMachine;
 use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode, pa_mode};
 use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
-use kernel::vm::object::Object;
-use kernel::vm::page::{MAX_SEGS, Owner, PhysloadError, SegPolicy, SegStrat, VmPage};
-
-use kernel::vm::types::Voff;
+use kernel::vm::page::{MAX_SEGS, PhysloadError, SegPolicy, SegStrat};
 
 use crate::machine::exec::MachineExec;
 use crate::machine::param::MachineParam;
@@ -524,7 +519,6 @@ use crate::sys::types::Rlim;
 use crate::sys::types::Vaddr;
 use kernel::assert::kpanic;
 use kernel::base::prf::printf;
-use kernel::kassert;
 use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 
 /// The machine's constants `kernel::vm` reads (`kernel::vm::init::VmMachine`), handed down
@@ -630,16 +624,6 @@ const SEG_POLICY: SegPolicy = SegPolicy {
     },
 };
 
-/// The C's `(obj, anon)` pair (at most one of them) as the kernel's [`Owner`].
-pub fn owner<'a>(obj: Option<&'a Object>, anon: Option<&'a Anon>) -> Owner<'a> {
-    kassert!(obj.is_none() || anon.is_none());
-    match (obj, anon) {
-        (Some(o), _) => Owner::Object(o),
-        (None, Some(a)) => Owner::Anon(a),
-        (None, None) => Owner::None,
-    }
-}
-
 /// `uvm_page_init`: init the page system (the kernel's, with the machine's DMA constraints
 /// and the buffer cache's statistics). Called from `uvm_init()`. Returns the range of kernel
 /// virtual memory left after the boot allocations in `kvm_startp`/`kvm_endp`.
@@ -686,18 +670,6 @@ pub fn uvm_page_physload(
             printf(format_args!("\tignoring {:#x} -> {:#x}\n", start, end));
         }
     }
-}
-
-/// `uvm_pagealloc`: allocate vm_page from a particular free list. Returns `None` if no pages
-/// free; only one of obj or anon can be non-null; caller must activate/deactivate page if it
-/// is not wired.
-pub fn uvm_pagealloc(
-    obj: Option<&Object>,
-    off: Voff,
-    anon: Option<&Anon>,
-    flags: i32,
-) -> Option<&'static VmPage> {
-    kernel::vm::page::uvm_pagealloc(owner(obj, anon), off, flags)
 }
 
 const _: () = {

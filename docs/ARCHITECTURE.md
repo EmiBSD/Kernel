@@ -181,7 +181,7 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 | `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |
 | `sys/arch/amd64/include/pte.h` | `sys/frozen/arch/amd64/include/pte.rs` |
 | `sys/lib/libkern/strlcpy.c` | `sys/lib/libkern/strlcpy.rs` |
-| `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/bsd/net/if_.rs`, `sys/bsd/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
+| `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/kernel/net/if_.rs`, `sys/kernel/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
 | `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/bsd/stand/` (the kernel's own entry from them: `bootarg.rs`). Limine, the stand-in used until M14, was removed (decision 57) |
 | `sys/conf/`, `config(8)`, Makefiles, `newvers.sh` | Cargo features and `tools/xtask`; `ioconf.c` is the kernel's `dev/<arch>/ioconf.rs`, by hand (M7b; the kernel's since N9.1, amd64's in `sys/frozen/` until N10); the `vers.c` that `newvers.sh` generates is `sys/bsd/conf/vers.rs`, fed by `sys/bsd/build.rs` ("The system's identity", below); not ported |
 

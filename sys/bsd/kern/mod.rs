@@ -64,8 +64,8 @@ pub mod proc_glue {
 pub mod subr_tree;
 #[cfg(test)]
 pub(crate) mod testmem;
+#[forbid(unsafe_code)]
 pub mod uipc_mbuf;
-pub mod uipc_mbuf2;
 #[forbid(unsafe_code)]
 pub mod uipc_socket;
 #[forbid(unsafe_code)]

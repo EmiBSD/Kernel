@@ -216,12 +216,6 @@ pub fn buf_daemon(_arg: *mut c_void) {
     bio::buf_daemon()
 }
 
-/// `biowait(bp)`: waits for the I/O of the busy buffer (its token parked in it by the
-/// driver's `biodone`) and gives its error value.
-pub fn biowait(bp: &'static Buf) -> Result<(), Errno> {
-    bio::biowait_buf(bp)
-}
-
 /* </CODE> */
 
 /* <TESTS> */

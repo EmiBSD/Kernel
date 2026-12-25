@@ -50,7 +50,6 @@ pub use sysdefs::base::limits;
 pub use sysdefs::dev::intrmap;
 pub use sysdefs::file::filio;
 pub use sysdefs::proc::futex;
-pub mod mbuf;
 pub use sysdefs::vm::mman;
 pub mod mount;
 pub use ::sysdefs::dev::mtio;
@@ -75,8 +74,6 @@ pub use sysdefs::sig::signal;
 pub mod signalvar;
 pub mod socket;
 pub mod socketvar;
-#[forbid(unsafe_code)]
-pub mod sockio;
 pub use sysdefs::dev::softintr;
 pub use sysdefs::file::stat;
 pub mod staticcell;
