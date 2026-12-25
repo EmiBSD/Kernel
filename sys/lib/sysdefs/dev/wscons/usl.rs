@@ -28,13 +28,25 @@
 //! - The header has no licence text, only its `$OpenBSD$` and `$NetBSD$` lines (not kept).
 //! - The `_IO*` numbers are `sysdefs::base::ioccom`'s `const fn`s; `vtmode_t` is
 //!   [`VtMode`]; `unchar`/`ushort` are `u8`/`u16`.
+//! - `vt_mode`'s `mode` and `waitv` are `char`, unsigned on arm64 (signed on amd64), and `i8`
+//!   here; they hold 0 or 1, and the `c_abi!` check compares a member's size, not its sign.
 //!
 //! ## Redesign
 //! - N7.9b1: the header is `sysdefs`' (decision 54); `bsd`'s `dev/wscons/wsdisplay_usl_io.rs`
 //!   re-exports it. `vt_mode`, `vt_stat` and `kbentry` are `AbiPod` through
 //!   [`crate::abi_pod!`] (LZ: three `unsafe impl AbiPod`); names and numbers are LZ's.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    struct vt_mode = VtMode;
+    unchecked typedef vtmode_t = VtmodeT "an alias of VtMode, whose layout is compared";
+    struct vt_stat = VtStat;
+    struct kbentry = Kbentry;
+}
 
 /// `struct vt_mode`.
 #[repr(C)]

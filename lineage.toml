@@ -21416,7 +21416,7 @@ notes = "M7b: the 106 socket and interface ioctls whose argument structures are 
 rust = "sys/lib/sysdefs/dev/wscons/io.rs"
 lz = ["sys/dev/wscons/wsconsio.rs"]
 status = "redesigned"
-notes = "N7.9b1: <dev/wscons/wsconsio.h>; 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept. N7.9b3: struct wsdisplay_font (its pointers usizes, the padding named) and WSDISPLAYIO_LDFONT, LSFONT, DELFONT, USEFONT for the kernel's wsdisplay; bsd's copy stays until N7.9a/c"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsconsio.h>; 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept. N7.9b3: struct wsdisplay_font (its pointers usizes, the padding named) and WSDISPLAYIO_LDFONT, LSFONT, DELFONT, USEFONT for the kernel's wsdisplay; bsd's copy stays until N7.9a/c"
 
 [[module.fn]]
 lz = "sys/dev/wscons/wsconsio.rs::WsdisplayFont::zeroed"
@@ -21432,7 +21432,7 @@ kind = "moved"
 rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
 lz = ["sys/dev/wscons/wsksymdef.rs", "sys/dev/wscons/wsksymvar.rs"]
 status = "redesigned"
-notes = "N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
 
 [[module.fn]]
 lz = "sys/dev/wscons/wsksymvar.rs::WskbdMapdata"
@@ -21462,7 +21462,7 @@ rust = "sys/lib/sysdefs/dev/wscons/usl.rs"
 lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
 status = "redesigned"
 license = "none"
-notes = "N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/softintr.rs"

@@ -86,12 +86,42 @@
 //!   argument structures are `AbiPod` through [`crate::abi_pod!`], which proves at compile
 //!   time what LZ's 23 `unsafe impl AbiPod` of them asserted in comments. Names, values and
 //!   sizes are LZ's (the size checks below and the ioctl numbers' tests are kept).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 use crate::dev::wscons::ksym::KbdT;
 use crate::file::stat::Timespec;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/time.h";
+    struct wscons_event = WsconsEvent;
+    struct wskbd_bell_data = WskbdBellData;
+    struct wskbd_keyrepeat_data = WskbdKeyrepeatData;
+    struct wskbd_map_data = WskbdMapData;
+    struct wskbd_backlight = WskbdBacklight;
+    struct wskbd_encoding_data = WskbdEncodingData;
+    struct wsmouse_calibcoord = WsmouseCalibcoord;
+    struct wsmouse_calibcoords = WsmouseCalibcoords;
+    struct wsmouse_param = WsmouseParam;
+    struct wsmouse_parameters = WsmouseParameters;
+    struct wsdisplay_fbinfo = WsdisplayFbinfo;
+    struct wsdisplay_cmap = WsdisplayCmap;
+    struct wsdisplay_curpos = WsdisplayCurpos;
+    struct wsdisplay_cursor = WsdisplayCursor;
+    struct wsdisplay_font = WsdisplayFont;
+    struct wsdisplay_burner = WsdisplayBurner;
+    struct wsdisplay_addscreendata = WsdisplayAddscreendata;
+    struct wsdisplay_delscreendata = WsdisplayDelscreendata;
+    struct wsdisplay_param = WsdisplayParam;
+    struct wsdisplay_gfx_mode = WsdisplayGfxMode;
+    struct wsdisplay_screentype = WsdisplayScreentype;
+    struct wsdisplay_emultype = WsdisplayEmultype;
+    struct wsmux_device = WsmuxDevice;
+    struct wsmux_device_list = WsmuxDeviceList;
+}
 
 /// `WSSCREEN_NAME_SIZE`.
 pub const WSSCREEN_NAME_SIZE: usize = 16;
