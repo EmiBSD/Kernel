@@ -46,6 +46,7 @@
 //! | `defines "DKTYPENAMES"` | defined before the headers: they show some names only then |
 //! | `struct ifreq = Ifreq` | size, alignment, and every member's offset and size |
 //! | `struct pf_rule.divert = PfRuleDivert` | the same, for the anonymous type of a member |
+//! | `struct audio_mixer_set.member[] = AudioMixerSetMember` | the same, for the elements of a member that is an array |
 //! | `union pf_addr = PfAddr`, `typedef sigset_t = Sigset` | the same; an integer `type` has its sign checked too |
 //! | `enum ahstat_counters = AhstatCounters` | the value of each enumerator, and the size; of a Rust `type`, the size and the sign |
 //! | `enum _ = Errno` | the enumerators alone, of an unnamed `enum` or of macros |
@@ -134,7 +135,7 @@ macro_rules! c_abi {
     (struct $($rest:tt)*) => { $crate::c_abi! { @type $($rest)* } };
     (union $($rest:tt)*) => { $crate::c_abi! { @type $($rest)* } };
     (typedef $($rest:tt)*) => { $crate::c_abi! { @type $($rest)* } };
-    (@type $c:ident $(. $member:ident)* = $t:ident
+    (@type $c:ident $(. $member:ident $([$($index:tt)?])?)* = $t:ident
         $({ $($f:ident $(: $mark:ident $why:literal)? $(= $path:literal)?),* $(,)? })?; $($rest:tt)*) => {
         const _: usize = ::core::mem::size_of::<$t>();
         $($(const _: usize = ::core::mem::offset_of!($t, $f);)*)?

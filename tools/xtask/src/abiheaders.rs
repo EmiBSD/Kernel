@@ -468,6 +468,10 @@ fn tokens(rows: &str) -> Result<Vec<Tok>> {
                         len += sep.len() + ident(next).len();
                     }
                 }
+                // `outer.member[]`: the type of the elements of a member that is an array.
+                if s[..len].contains('.') && s[len..].starts_with("[]") {
+                    len += 2;
+                }
                 out.push(Tok::Name(s[..len].to_string()));
                 s = &s[len..];
             } else {
@@ -963,7 +967,10 @@ fn c_type(t: &Type) -> String {
         Tag::Typedef => "",
     };
     match t.c.split_once('.') {
-        Some((outer, member)) => format!("__typeof__((({word}{outer} *)0)->{member})"),
+        Some((outer, member)) => {
+            let member = member.replace("[]", "[0]");
+            format!("__typeof__((({word}{outer} *)0)->{member})")
+        }
         None => format!("{word}{}", t.c),
     }
 }
@@ -2566,6 +2573,28 @@ struct fix_head { u_int tag; u_int _pad; };
         build("define", &f, &check).unwrap();
         let m = module(&f).unwrap();
         assert!(summary(&[m], &[]).contains("asked with FIX_WANT defined"));
+    }
+
+    #[test]
+    fn the_element_of_an_array_member_of_an_unnamed_type_is_compared() {
+        let header = format!(
+            "{HEADER}\nstruct fix_set {{ int n; struct {{ u_int a; u_int b; }} member[4]; }};\n"
+        );
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixMember {\n    pub a: u32,\n    pub b: u32,\n}\n\
+             /* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    struct fix_set.member[] = FixMember;\n",
+        );
+        let check = ask("element", &f, &header).unwrap();
+        build("element", &f, &check).unwrap();
+        let wider = with(&header, "u_int b; } member", "u_int b; u_int c; } member");
+        assert!(ask("wider", &f, &wider).is_err());
     }
 
     #[test]
