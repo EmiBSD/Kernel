@@ -14894,7 +14894,7 @@ reason = "a cast between socket address types: an address is read as a view of i
 rust = "sys/lib/sysdefs/net/sockio.rs"
 lz = ["sys/sys/sockio.rs"]
 status = "redesigned"
-notes = "N6.2a: sockio.h's socket group (SIOCATMARK, SIOCSPGRP, SIOCGPGRP) moved into hal for kernel::net::file; N6.3a: the interface group ('i') followed, sized by hal::sys::net_if's images; bsd's sys/sys/sockio.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.2a: sockio.h's socket group (SIOCATMARK, SIOCSPGRP, SIOCGPGRP) moved into hal for kernel::net::file; N6.3a: the interface group ('i') followed, sized by hal::sys::net_if's images; bsd's sys/sys/sockio.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_pfsync.rs"
@@ -14924,13 +14924,13 @@ notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_as
 rust = "sys/lib/sysdefs/net/fq_codel.rs"
 lz = ["sys/net/fq_codel.rs"]
 status = "redesigned"
-notes = "N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/hfsc.rs"
 lz = ["sys/net/hfsc.rs"]
 status = "redesigned"
-notes = "N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::ifq_hif"
@@ -14972,7 +14972,7 @@ reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-ex
 rust = "sys/lib/sysdefs/net/if_enc.rs"
 lz = ["sys/net/if_enc.rs"]
 status = "redesigned"
-notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them; N8.7: bsd's copy is gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
@@ -15031,7 +15031,7 @@ kind = "moved"
 rust = "sys/lib/sysdefs/net/un.rs"
 lz = ["sys/sys/un.rs"]
 status = "redesigned"
-notes = "N6.2a: un.h moved into hal with the UNIX domain's redesign; struct sockaddr_un AbiPod through hal::abi_pod!"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.2a: un.h moved into hal with the UNIX domain's redesign; struct sockaddr_un AbiPod through hal::abi_pod!"
 
 [[module]]
 rust = "sys/kernel/net/if_var.rs"
@@ -20925,19 +20925,19 @@ reason = "a cast between socket address types: an address is read as a view of i
 rust = "sys/lib/sysdefs/net/route.rs"
 lz = ["sys/net/route.rs"]
 status = "redesigned"
-notes = "N6.3b: net/route.h's ABI moved into hal for kernel::net's routing and bsd's callers: the RTF_/RTP_/RTM_/RTV_/RTA_/RTAX_/ROUTE_ constants, RTM_VERSION, RTM_MAXSIZE, RTABLE_ANY, the RTLABEL/RTDNS/RTSTATIC/RTSEARCH lengths, route_filter (ROUTE_FILTER), and the AbiPod images rt_metrics (56), rtstat (20), rt_tableinfo (4), rt_msghdr (96), sockaddr_rtlabel (34) and sockaddr_rtdns/rtstatic/rtsearch (130), their LP64 sizes const-asserted; bsd's sys/net/route.rs keeps its own copies until N6.3b2 re-exports these"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3b: net/route.h's ABI moved into hal for kernel::net's routing and bsd's callers: the RTF_/RTP_/RTM_/RTV_/RTA_/RTAX_/ROUTE_ constants, RTM_VERSION, RTM_MAXSIZE, RTABLE_ANY, the RTLABEL/RTDNS/RTSTATIC/RTSEARCH lengths, route_filter (ROUTE_FILTER), and the AbiPod images rt_metrics (56), rtstat (20), rt_tableinfo (4), rt_msghdr (96), sockaddr_rtlabel (34) and sockaddr_rtdns/rtstatic/rtsearch (130), their LP64 sizes const-asserted; bsd's sys/net/route.rs keeps its own copies until N6.3b2 re-exports these"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/bpf.rs"
 lz = ["sys/net/bpf.rs"]
 status = "redesigned"
-notes = "N6.3c1: net/bpf.h's ABI moved into hal for kernel::net's bpf and bpf_filter and bsd's drivers: BPF_RELEASE, BPF_ALIGNMENT, BPF_MAXINSNS, BPF_MAXBUFSIZE, BPF_MINBUFSIZE, the version, the 29 BIOC* numbers (the timeouts sized by IfTimeval, GETIF/SETIF by Ifreq), BPF_DIRECTION_*, BPF_FILDROP_*, BPF_F_*, SIZEOF_BPF_HDR, the DLT_* values, the opcode constants, BPF_MEMWORDS, the field macros and BPF_STMT/BPF_JUMP as const fns, and the AbiPod images bpf_program (16), bpf_stat (8), bpf_version (4), bpf_timeval (8), bpf_hdr (28), bpf_insn (8), bpf_dltlist (16), sizes const-asserted; bsd's sys/net/bpf.rs keeps its own copies until its adapter re-exports these (commit 4)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c1: net/bpf.h's ABI moved into hal for kernel::net's bpf and bpf_filter and bsd's drivers: BPF_RELEASE, BPF_ALIGNMENT, BPF_MAXINSNS, BPF_MAXBUFSIZE, BPF_MINBUFSIZE, the version, the 29 BIOC* numbers (the timeouts sized by IfTimeval, GETIF/SETIF by Ifreq), BPF_DIRECTION_*, BPF_FILDROP_*, BPF_F_*, SIZEOF_BPF_HDR, the DLT_* values, the opcode constants, BPF_MEMWORDS, the field macros and BPF_STMT/BPF_JUMP as const fns, and the AbiPod images bpf_program (16), bpf_stat (8), bpf_version (4), bpf_timeval (8), bpf_hdr (28), bpf_insn (8), bpf_dltlist (16), sizes const-asserted; bsd's sys/net/bpf.rs keeps its own copies until its adapter re-exports these (commit 4)"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/ethertypes.rs"
 lz = ["sys/net/ethertypes.rs"]
 status = "redesigned"
-notes = "N6.3c1: LZ's net/ethertypes.h constants moved whole into hal (with the reference-backed test), for kernel::net and, through bsd's re-export, bsd's importers"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c1: LZ's net/ethertypes.h constants moved whole into hal (with the reference-backed test), for kernel::net and, through bsd's re-export, bsd's importers"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/in_.rs"
@@ -21119,7 +21119,7 @@ notes = "N6.6b0: udp_var.h's userland part: UDPCTL_* (net.inet.udp's names), str
 rust = "sys/lib/sysdefs/net/if_arp.rs"
 lz = ["sys/net/if_arp.rs"]
 status = "redesigned"
-notes = "N6.4b: LZ's net/if_arp.h moved whole into hal (struct arphdr an abi_pod with its const size assert, the ARPHRD_*/ARPOP_* constants, the reference-backed test), for the kernel's ARP and, through bsd's re-export, bsd's importers"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4b: LZ's net/if_arp.h moved whole into hal (struct arphdr an abi_pod with its const size assert, the ARPHRD_*/ARPOP_* constants, the reference-backed test), for the kernel's ARP and, through bsd's re-export, bsd's importers"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/if_ether.rs"
@@ -21155,13 +21155,13 @@ notes = "N6.4a: netinet/igmp_var.h's userland part: struct igmpstat (9 u64, net.
 rust = "sys/lib/sysdefs/net/if_media.rs"
 lz = ["sys/net/if_media.rs"]
 status = "redesigned"
-notes = "N6.3a: net/if_media.h's IFM_* words, the media word macros and IFM_BAUDRATE_DESCRIPTIONS moved into hal; struct ifmedia and if_media.c stay in bsd's sys/net/if_media.rs until N6.3a2"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3a: net/if_media.h's IFM_* words, the media word macros and IFM_BAUDRATE_DESCRIPTIONS moved into hal; struct ifmedia and if_media.c stay in bsd's sys/net/if_media.rs until N6.3a2"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/mbuf.rs"
 lz = ["sys/sys/mbuf.rs"]
 status = "redesigned"
-notes = "N6.1: mbuf.h's userland part moved into hal so kernel::net::mbuf, kernel::base::sysctl and bsd share one copy: MT_* and MT_NTYPES, struct mbstat AbiPod through hal::abi_pod! (kern.mbstat's bytes)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.1: mbuf.h's userland part moved into hal so kernel::net::mbuf, kernel::base::sysctl and bsd share one copy: MT_* and MT_NTYPES, struct mbstat AbiPod through hal::abi_pod! (kern.mbstat's bytes)"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/mman.rs"

@@ -59,8 +59,15 @@
 //!   (`kernel::net::mbuf`), so `kernel::base::sysctl` and `bsd` name one copy (the N4.6b
 //!   `sysctl.h` precedent): `Mbstat` is `AbiPod` through [`crate::abi_pod!`] (its bytes are
 //!   `kern.mbstat`'s), no `unsafe`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 // mbuf types
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct mbstat = Mbstat;
+}
 
 /// `MT_FREE`: should be on free list.
 pub const MT_FREE: i32 = 0;

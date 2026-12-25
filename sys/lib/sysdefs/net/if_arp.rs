@@ -70,8 +70,15 @@
 //!   user there; N6.4a's R3), `struct arphdr` an `abi_pod!` with its `const` size assert;
 //!   `bsd`'s `sys/net/if_arp.rs` re-exports it for its importers (the `ethertypes.rs`
 //!   precedent). The constants and the reference-backed test are LZ's.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct arphdr = Arphdr;
+}
 
 /// Ethernet hardware format.
 pub const ARPHRD_ETHER: u16 = 1;

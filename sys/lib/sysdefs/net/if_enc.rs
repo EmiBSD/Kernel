@@ -62,6 +62,13 @@
 //! - N8.6c2a: `struct enchdr`, `ENC_HDRLEN` and `ENCMTU` moved here from `bsd`'s
 //!   `sys/bsd/net/if_enc.rs`, gone since N8.7. No name, size, offset or value changed. The
 //!   structure is an `abi_pod!` with its layout checked at compile time.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct enchdr = Enchdr;
+}
 
 /// `ENCMTU`: XXX should be bigger, maybe `LOMTU`.
 pub const ENCMTU: u32 = 1536;

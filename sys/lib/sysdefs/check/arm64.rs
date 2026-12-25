@@ -6470,6 +6470,543 @@ const _: () = {
     }
 };
 
+// net/bpf.rs: net/bpf.h
+const _: () = {
+    use crate::net::bpf::*;
+
+    c_value! {
+        BPF_RELEASE = 0x30bb6;
+        BPF_ALIGNMENT = 4;
+        BPF_MAXINSNS = 512;
+        BPF_MAXBUFSIZE = 0x200000;
+        BPF_MINBUFSIZE = 32;
+        BPF_MAJOR_VERSION = 1;
+        BPF_MINOR_VERSION = 1;
+        BIOCGBLEN = 0x40044266;
+        BIOCSBLEN = 0xc0044266;
+        BIOCSETF = 0x80104267;
+        BIOCFLUSH = 0x20004268;
+        BIOCPROMISC = 0x20004269;
+        BIOCGDLT = 0x4004426a;
+        BIOCGETIF = 0x4020426b;
+        BIOCSETIF = 0x8020426c;
+        BIOCSRTIMEOUT = 0x8010426d;
+        BIOCGRTIMEOUT = 0x4010426e;
+        BIOCGSTATS = 0x4008426f;
+        BIOCIMMEDIATE = 0x80044270;
+        BIOCVERSION = 0x40044271;
+        BIOCSRSIG = 0x80044272;
+        BIOCGRSIG = 0x40044273;
+        BIOCGHDRCMPLT = 0x40044274;
+        BIOCSHDRCMPLT = 0x80044275;
+        BIOCLOCK = 0x20004276;
+        BIOCSETWF = 0x80104277;
+        BIOCGFILDROP = 0x40044278;
+        BIOCSFILDROP = 0x80044279;
+        BIOCSDLT = 0x8004427a;
+        BIOCGDLTLIST = 0xc010427b;
+        BIOCGDIRFILT = 0x4004427c;
+        BIOCSDIRFILT = 0x8004427d;
+        BIOCSWTIMEOUT = 0x8010427e;
+        BIOCGWTIMEOUT = 0x4010427e;
+        BIOCDWTIMEOUT = 0x2000427e;
+        BIOCSETFNR = 0x8010427f;
+        BPF_DIRECTION_IN = 1;
+        BPF_DIRECTION_OUT = 2;
+        BPF_FILDROP_PASS = 0;
+        BPF_FILDROP_CAPTURE = 1;
+        BPF_FILDROP_DROP = 2;
+        BPF_F_PRI_MASK = 7;
+        BPF_F_FLOWID = 8;
+        BPF_F_DIR_SHIFT = 4;
+        BPF_F_DIR_MASK = 48;
+        BPF_F_DIR_IN = 16;
+        BPF_F_DIR_OUT = 32;
+        SIZEOF_BPF_HDR = 28;
+        DLT_NULL = 0;
+        DLT_EN10MB = 1;
+        DLT_EN3MB = 2;
+        DLT_AX25 = 3;
+        DLT_PRONET = 4;
+        DLT_CHAOS = 5;
+        DLT_IEEE802 = 6;
+        DLT_ARCNET = 7;
+        DLT_SLIP = 8;
+        DLT_PPP = 9;
+        DLT_FDDI = 10;
+        DLT_ATM_RFC1483 = 11;
+        DLT_LOOP = 12;
+        DLT_ENC = 13;
+        DLT_RAW = 14;
+        DLT_SLIP_BSDOS = 15;
+        DLT_PPP_BSDOS = 16;
+        DLT_PFSYNC = 18;
+        DLT_PPP_SERIAL = 50;
+        DLT_PPP_ETHER = 51;
+        DLT_C_HDLC = 104;
+        DLT_IEEE802_11 = 105;
+        DLT_PFLOG = 117;
+        DLT_IEEE802_11_RADIO = 127;
+        DLT_USER0 = 147;
+        DLT_USER1 = 148;
+        DLT_USER2 = 149;
+        DLT_USER3 = 150;
+        DLT_USER4 = 151;
+        DLT_USER5 = 152;
+        DLT_USER6 = 153;
+        DLT_USER7 = 154;
+        DLT_USER8 = 155;
+        DLT_USER9 = 156;
+        DLT_USER10 = 157;
+        DLT_USER11 = 158;
+        DLT_USER12 = 159;
+        DLT_USER13 = 160;
+        DLT_USER14 = 161;
+        DLT_USER15 = 162;
+        DLT_USBPCAP = 249;
+        DLT_MPLS = 219;
+        DLT_OPENFLOW = 267;
+        BPF_LD = 0;
+        BPF_LDX = 1;
+        BPF_ST = 2;
+        BPF_STX = 3;
+        BPF_ALU = 4;
+        BPF_JMP = 5;
+        BPF_RET = 6;
+        BPF_MISC = 7;
+        BPF_W = 0;
+        BPF_H = 8;
+        BPF_B = 16;
+        BPF_IMM = 0;
+        BPF_ABS = 32;
+        BPF_IND = 64;
+        BPF_MEM = 96;
+        BPF_LEN = 128;
+        BPF_MSH = 160;
+        BPF_RND = 192;
+        BPF_ADD = 0;
+        BPF_SUB = 16;
+        BPF_MUL = 32;
+        BPF_DIV = 48;
+        BPF_OR = 64;
+        BPF_AND = 80;
+        BPF_LSH = 96;
+        BPF_RSH = 112;
+        BPF_NEG = 128;
+        BPF_MOD = 144;
+        BPF_XOR = 160;
+        BPF_JA = 0;
+        BPF_JEQ = 16;
+        BPF_JGT = 32;
+        BPF_JGE = 48;
+        BPF_JSET = 64;
+        BPF_K = 0;
+        BPF_X = 8;
+        BPF_A = 16;
+        BPF_TAX = 0;
+        BPF_TXA = 128;
+        BPF_MEMWORDS = 16;
+    }
+    // struct bpf_program
+    c_layout! { BpfProgram: 16, 8 {
+        bf_len: 0, 4;
+        bf_insns: 8, 8;
+    } }
+    // struct bpf_stat
+    c_layout! { BpfStat: 8, 4 {
+        bs_recv: 0, 4;
+        bs_drop: 4, 4;
+    } }
+    // struct bpf_version
+    c_layout! { BpfVersion: 4, 2 {
+        bv_major: 0, 2;
+        bv_minor: 2, 2;
+    } }
+    // struct bpf_timeval
+    c_layout! { BpfTimeval: 8, 4 {
+        tv_sec: 0, 4;
+        tv_usec: 4, 4;
+    } }
+    // struct bpf_hdr
+    c_layout! { BpfHdr: 28, 4 {
+        bh_tstamp: 0, 8;
+        bh_caplen: 8, 4;
+        bh_datalen: 12, 4;
+        bh_hdrlen: 16, 2;
+        bh_ifidx: 18, 2;
+        bh_flowid: 20, 2;
+        bh_flags: 22, 1;
+        bh_drops: 23, 1;
+        bh_csumflags: 24, 2;
+    } }
+    // struct bpf_insn
+    c_layout! { BpfInsn: 8, 4 {
+        code: 0, 2;
+        jt: 2, 1;
+        jf: 3, 1;
+        k: 4, 4;
+    } }
+    // struct bpf_dltlist
+    c_layout! { BpfDltlist: 16, 8 {
+        bfl_len: 0, 4;
+        bfl_list: 8, 8;
+    } }
+    c_field_sign! {
+        BpfProgram.bf_len: unsigned;
+        BpfStat.bs_recv: unsigned;
+        BpfStat.bs_drop: unsigned;
+        BpfVersion.bv_major: unsigned;
+        BpfVersion.bv_minor: unsigned;
+        BpfTimeval.tv_sec: unsigned;
+        BpfTimeval.tv_usec: unsigned;
+        BpfHdr.bh_caplen: unsigned;
+        BpfHdr.bh_datalen: unsigned;
+        BpfHdr.bh_hdrlen: unsigned;
+        BpfHdr.bh_ifidx: unsigned;
+        BpfHdr.bh_flowid: unsigned;
+        BpfHdr.bh_flags: unsigned;
+        BpfHdr.bh_drops: unsigned;
+        BpfHdr.bh_csumflags: unsigned;
+        BpfInsn.code: unsigned;
+        BpfInsn.jt: unsigned;
+        BpfInsn.jf: unsigned;
+        BpfInsn.k: unsigned;
+        BpfDltlist.bfl_len: unsigned;
+        BpfDltlist.bfl_list: pointer unsigned;
+    }
+};
+
+// net/ethertypes.rs: net/ethertypes.h
+const _: () = {
+    use crate::net::ethertypes::*;
+
+    c_value! {
+        ETHERTYPE_8023 = 4;
+        ETHERTYPE_PUP = 512;
+        ETHERTYPE_PUPAT = 512;
+        ETHERTYPE_SPRITE = 1280;
+        ETHERTYPE_NS = 1536;
+        ETHERTYPE_NSAT = 1537;
+        ETHERTYPE_DLOG1 = 1632;
+        ETHERTYPE_DLOG2 = 1633;
+        ETHERTYPE_IP = 2048;
+        ETHERTYPE_X75 = 2049;
+        ETHERTYPE_NBS = 2050;
+        ETHERTYPE_ECMA = 2051;
+        ETHERTYPE_CHAOS = 2052;
+        ETHERTYPE_X25 = 2053;
+        ETHERTYPE_ARP = 2054;
+        ETHERTYPE_NSCOMPAT = 2055;
+        ETHERTYPE_FRARP = 2056;
+        ETHERTYPE_UBDEBUG = 2304;
+        ETHERTYPE_IEEEPUP = 2560;
+        ETHERTYPE_IEEEPUPAT = 2561;
+        ETHERTYPE_VINES = 2989;
+        ETHERTYPE_VINESLOOP = 2990;
+        ETHERTYPE_VINESECHO = 2991;
+        ETHERTYPE_TRAIL = 4096;
+        ETHERTYPE_NTRAILER = 16;
+        ETHERTYPE_DCA = 4660;
+        ETHERTYPE_VALID = 5632;
+        ETHERTYPE_DOGFIGHT = 6537;
+        ETHERTYPE_RCL = 6549;
+        ETHERTYPE_NHRP = 8193;
+        ETHERTYPE_NBPVCD = 15360;
+        ETHERTYPE_NBPSCD = 15361;
+        ETHERTYPE_NBPCREQ = 15362;
+        ETHERTYPE_NBPCRSP = 15363;
+        ETHERTYPE_NBPCC = 15364;
+        ETHERTYPE_NBPCLREQ = 15365;
+        ETHERTYPE_NBPCLRSP = 15366;
+        ETHERTYPE_NBPDG = 15367;
+        ETHERTYPE_NBPDGB = 15368;
+        ETHERTYPE_NBPCLAIM = 15369;
+        ETHERTYPE_NBPDLTE = 15370;
+        ETHERTYPE_NBPRAS = 15371;
+        ETHERTYPE_NBPRAR = 15372;
+        ETHERTYPE_NBPRST = 15373;
+        ETHERTYPE_PCS = 16962;
+        ETHERTYPE_IMLBLDIAG = 16972;
+        ETHERTYPE_DIDDLE = 17185;
+        ETHERTYPE_IMLBL = 19522;
+        ETHERTYPE_SIMNET = 21000;
+        ETHERTYPE_DECEXPER = 24576;
+        ETHERTYPE_MOPDL = 24577;
+        ETHERTYPE_MOPRC = 24578;
+        ETHERTYPE_DECnet = 24579;
+        ETHERTYPE_DN = 24579;
+        ETHERTYPE_LAT = 24580;
+        ETHERTYPE_DECDIAG = 24581;
+        ETHERTYPE_DECCUST = 24582;
+        ETHERTYPE_SCA = 24583;
+        ETHERTYPE_AMBER = 24584;
+        ETHERTYPE_DECMUMPS = 24585;
+        ETHERTYPE_TRANSETHER = 25944;
+        ETHERTYPE_RAWFR = 25945;
+        ETHERTYPE_UBDL = 28672;
+        ETHERTYPE_UBNIU = 28673;
+        ETHERTYPE_UBDIAGLOOP = 28674;
+        ETHERTYPE_UBNMC = 28675;
+        ETHERTYPE_UBBST = 28677;
+        ETHERTYPE_OS9 = 28679;
+        ETHERTYPE_OS9NET = 28681;
+        ETHERTYPE_RACAL = 28720;
+        ETHERTYPE_PRIMENTS = 28721;
+        ETHERTYPE_CABLETRON = 28724;
+        ETHERTYPE_CRONUSVLN = 32771;
+        ETHERTYPE_CRONUS = 32772;
+        ETHERTYPE_HP = 32773;
+        ETHERTYPE_NESTAR = 32774;
+        ETHERTYPE_ATTSTANFORD = 32776;
+        ETHERTYPE_EXCELAN = 32784;
+        ETHERTYPE_SG_DIAG = 32787;
+        ETHERTYPE_SG_NETGAMES = 32788;
+        ETHERTYPE_SG_RESV = 32789;
+        ETHERTYPE_SG_BOUNCE = 32790;
+        ETHERTYPE_APOLLODOMAIN = 32793;
+        ETHERTYPE_TYMSHARE = 32814;
+        ETHERTYPE_TIGAN = 32815;
+        ETHERTYPE_REVARP = 32821;
+        ETHERTYPE_AEONIC = 32822;
+        ETHERTYPE_IPXNEW = 32823;
+        ETHERTYPE_LANBRIDGE = 32824;
+        ETHERTYPE_DSMD = 32825;
+        ETHERTYPE_ARGONAUT = 32826;
+        ETHERTYPE_VAXELN = 32827;
+        ETHERTYPE_DECDNS = 32828;
+        ETHERTYPE_ENCRYPT = 32829;
+        ETHERTYPE_DECDTS = 32830;
+        ETHERTYPE_DECLTM = 32831;
+        ETHERTYPE_DECNETBIOS = 32832;
+        ETHERTYPE_DECLAST = 32833;
+        ETHERTYPE_PLANNING = 32836;
+        ETHERTYPE_DECAM = 32840;
+        ETHERTYPE_EXPERDATA = 32841;
+        ETHERTYPE_VEXP = 32859;
+        ETHERTYPE_VPROD = 32860;
+        ETHERTYPE_ES = 32861;
+        ETHERTYPE_LITTLE = 32864;
+        ETHERTYPE_COUNTERPOINT = 32866;
+        ETHERTYPE_VEECO = 32871;
+        ETHERTYPE_GENDYN = 32872;
+        ETHERTYPE_ATT = 32873;
+        ETHERTYPE_AUTOPHON = 32874;
+        ETHERTYPE_COMDESIGN = 32876;
+        ETHERTYPE_COMPUGRAPHIC = 32877;
+        ETHERTYPE_MATRA = 32890;
+        ETHERTYPE_DDE = 32891;
+        ETHERTYPE_MERIT = 32892;
+        ETHERTYPE_VLTLMAN = 32896;
+        ETHERTYPE_ATALK = 32923;
+        ETHERTYPE_AT = 32923;
+        ETHERTYPE_APPLETALK = 32923;
+        ETHERTYPE_SPIDER = 32927;
+        ETHERTYPE_PACER = 32966;
+        ETHERTYPE_APPLITEK = 32967;
+        ETHERTYPE_SNA = 32981;
+        ETHERTYPE_VARIAN = 32989;
+        ETHERTYPE_RETIX = 33010;
+        ETHERTYPE_AARP = 33011;
+        ETHERTYPE_APOLLO = 33015;
+        ETHERTYPE_VLAN = 33024;
+        ETHERTYPE_BOFL = 33026;
+        ETHERTYPE_WELLFLEET = 33027;
+        ETHERTYPE_TALARIS = 33067;
+        ETHERTYPE_WATERLOO = 33072;
+        ETHERTYPE_HAYES = 33072;
+        ETHERTYPE_VGLAB = 33073;
+        ETHERTYPE_IPX = 33079;
+        ETHERTYPE_NOVELL = 33080;
+        ETHERTYPE_MUMPS = 33087;
+        ETHERTYPE_AMOEBA = 33093;
+        ETHERTYPE_FLIP = 33094;
+        ETHERTYPE_VURESERVED = 33095;
+        ETHERTYPE_LOGICRAFT = 33096;
+        ETHERTYPE_NCD = 33097;
+        ETHERTYPE_ALPHA = 33098;
+        ETHERTYPE_SNMP = 33100;
+        ETHERTYPE_TEC = 33103;
+        ETHERTYPE_RATIONAL = 33104;
+        ETHERTYPE_XTP = 33149;
+        ETHERTYPE_SGITW = 33150;
+        ETHERTYPE_HIPPI_FP = 33152;
+        ETHERTYPE_STP = 33153;
+        ETHERTYPE_MOTOROLA = 33165;
+        ETHERTYPE_NETBEUI = 33169;
+        ETHERTYPE_ACCTON = 33680;
+        ETHERTYPE_TALARISMC = 34091;
+        ETHERTYPE_KALPANA = 34178;
+        ETHERTYPE_SECTRA = 34523;
+        ETHERTYPE_IPV6 = 34525;
+        ETHERTYPE_DELTACON = 34526;
+        ETHERTYPE_ATOMIC = 34527;
+        ETHERTYPE_RDP = 34617;
+        ETHERTYPE_MICP = 34618;
+        ETHERTYPE_TCPCOMP = 34667;
+        ETHERTYPE_IPAS = 34668;
+        ETHERTYPE_SECUREDATA = 34669;
+        ETHERTYPE_FLOWCONTROL = 34824;
+        ETHERTYPE_SLOW = 34825;
+        ETHERTYPE_PPP = 34827;
+        ETHERTYPE_HITACHI = 34848;
+        ETHERTYPE_MPLS = 34887;
+        ETHERTYPE_MPLS_MCAST = 34888;
+        ETHERTYPE_AXIS = 34902;
+        ETHERTYPE_PPPOEDISC = 34915;
+        ETHERTYPE_PPPOE = 34916;
+        ETHERTYPE_LANPROBE = 34952;
+        ETHERTYPE_EAPOL = 34958;
+        ETHERTYPE_AOE = 34978;
+        ETHERTYPE_QINQ = 34984;
+        ETHERTYPE_LLDP = 35020;
+        ETHERTYPE_802_EX1 = 34997;
+        ETHERTYPE_802_EX2 = 34998;
+        ETHERTYPE_MACSEC = 35045;
+        ETHERTYPE_PBB = 35047;
+        ETHERTYPE_PTP = 35063;
+        ETHERTYPE_CFM = 35074;
+        ETHERTYPE_NSH = 35151;
+        ETHERTYPE_LOOPBACK = 36864;
+        ETHERTYPE_LBACK = 36864;
+        ETHERTYPE_XNSSM = 36865;
+        ETHERTYPE_TCPSM = 36866;
+        ETHERTYPE_BCLOOP = 36867;
+        ETHERTYPE_DEBNI = 43690;
+        ETHERTYPE_SONIX = 64245;
+        ETHERTYPE_VITAL = 65280;
+        ETHERTYPE_MAX = 65535;
+    }
+};
+
+// net/fq_codel.rs: net/fq_codel.h
+const _: () = {
+    use crate::net::fq_codel::*;
+
+    // struct fqcodel_pktcntr
+    c_layout! { FqcodelPktcntr: 16, 8 {
+        packets: 0, 8;
+        bytes: 8, 8;
+    } }
+    // struct fqcodel_stats
+    c_layout! { FqcodelStats: 72, 8 {
+        xmit_cnt: 0, 16;
+        drop_cnt: 16, 16;
+        qlength: 32, 4;
+        qlimit: 36, 4;
+        flows: 40, 4;
+        _unused: 44, 4;
+        target: 48, 4;
+        interval: 52, 4;
+        delaysum: 56, 8;
+        delaysumsq: 64, 8;
+    } }
+    c_field_sign! {
+        FqcodelPktcntr.packets: unsigned;
+        FqcodelPktcntr.bytes: unsigned;
+        FqcodelStats.qlength: unsigned;
+        FqcodelStats.qlimit: unsigned;
+        FqcodelStats.flows: unsigned;
+        FqcodelStats._unused: unsigned;
+        FqcodelStats.target: unsigned;
+        FqcodelStats.interval: unsigned;
+        FqcodelStats.delaysum: unsigned;
+        FqcodelStats.delaysumsq: unsigned;
+    }
+};
+
+// net/hfsc.rs: net/hfsc.h
+const _: () = {
+    use crate::net::hfsc::*;
+
+    c_value! {
+        HFSC_DEFAULTCLASS = 4096;
+        HFSC_ROOT_CLASS = 0x10000;
+        HFSC_DEFAULT_CLASSES = 64;
+        HFSC_MAX_CLASSES = 65535;
+        HFSC_REALTIMESC = 1;
+        HFSC_LINKSHARINGSC = 2;
+        HFSC_UPPERLIMITSC = 4;
+        HFSC_DEFAULTSC = 3;
+        HFSC_DEFAULT_QLIMIT = 50;
+    }
+    // struct hfsc_pktcntr
+    c_layout! { HfscPktcntr: 16, 8 {
+        packets: 0, 8;
+        bytes: 8, 8;
+    } }
+    // struct hfsc_sc
+    c_layout! { HfscSc: 24, 8 {
+        m1: 0, 8;
+        m2: 8, 8;
+        d: 16, 4;
+    } }
+    // struct hfsc_class_stats
+    c_layout! { HfscClassStats: 272, 8 {
+        xmit_cnt: 0, 16;
+        drop_cnt: 16, 16;
+        qlength: 32, 4;
+        qlimit: 36, 4;
+        period: 40, 4;
+        class_id: 44, 4;
+        class_handle: 48, 4;
+        rsc: 56, 24;
+        fsc: 80, 24;
+        usc: 104, 24;
+        total: 128, 8;
+        cumul: 136, 8;
+        d: 144, 8;
+        e: 152, 8;
+        vt: 160, 8;
+        f: 168, 8;
+        initvt: 176, 8;
+        vtoff: 184, 8;
+        cvtmax: 192, 8;
+        myf: 200, 8;
+        cfmin: 208, 8;
+        cvtmin: 216, 8;
+        myfadj: 224, 8;
+        vtadj: 232, 8;
+        cur_time: 240, 8;
+        machclk_freq: 248, 4;
+        vtperiod: 252, 4;
+        parentperiod: 256, 4;
+        nactive: 260, 4;
+        qtype: 264, 4;
+    } }
+    c_field_sign! {
+        HfscPktcntr.packets: unsigned;
+        HfscPktcntr.bytes: unsigned;
+        HfscSc.m1: unsigned;
+        HfscSc.m2: unsigned;
+        HfscSc.d: unsigned;
+        HfscClassStats.qlength: unsigned;
+        HfscClassStats.qlimit: unsigned;
+        HfscClassStats.period: unsigned;
+        HfscClassStats.class_id: unsigned;
+        HfscClassStats.class_handle: unsigned;
+        HfscClassStats.total: unsigned;
+        HfscClassStats.cumul: unsigned;
+        HfscClassStats.d: unsigned;
+        HfscClassStats.e: unsigned;
+        HfscClassStats.vt: unsigned;
+        HfscClassStats.f: unsigned;
+        HfscClassStats.initvt: unsigned;
+        HfscClassStats.vtoff: unsigned;
+        HfscClassStats.cvtmax: unsigned;
+        HfscClassStats.myf: unsigned;
+        HfscClassStats.cfmin: unsigned;
+        HfscClassStats.cvtmin: unsigned;
+        HfscClassStats.myfadj: unsigned;
+        HfscClassStats.vtadj: unsigned;
+        HfscClassStats.cur_time: unsigned;
+        HfscClassStats.machclk_freq: unsigned;
+        HfscClassStats.vtperiod: unsigned;
+        HfscClassStats.parentperiod: unsigned;
+        HfscClassStats.nactive: signed;
+        HfscClassStats.qtype: signed;
+    }
+};
+
 // net/if_.rs: net/if.h, net/if_types.h, net/if_dl.h
 const _: () = {
     use crate::net::if_::*;
@@ -7095,6 +7632,381 @@ const _: () = {
         SockaddrDl.sdl_alen: unsigned;
         SockaddrDl.sdl_slen: unsigned;
         SockaddrDl.sdl_data: unsigned;
+    }
+};
+
+// net/if_arp.rs: net/if_arp.h
+const _: () = {
+    use crate::net::if_arp::*;
+
+    c_value! {
+        ARPHRD_ETHER = 1;
+        ARPHRD_IEEE802 = 6;
+        ARPHRD_FRELAY = 15;
+        ARPHRD_IEEE1394 = 24;
+        ARPOP_REQUEST = 1;
+        ARPOP_REPLY = 2;
+        ARPOP_REVREQUEST = 3;
+        ARPOP_REVREPLY = 4;
+        ARPOP_INVREQUEST = 8;
+        ARPOP_INVREPLY = 9;
+    }
+    // struct arphdr
+    c_layout! { Arphdr: 8, 2 {
+        ar_hrd: 0, 2;
+        ar_pro: 2, 2;
+        ar_hln: 4, 1;
+        ar_pln: 5, 1;
+        ar_op: 6, 2;
+    } }
+    c_field_sign! {
+        Arphdr.ar_hrd: unsigned;
+        Arphdr.ar_pro: unsigned;
+        Arphdr.ar_hln: unsigned;
+        Arphdr.ar_pln: unsigned;
+        Arphdr.ar_op: unsigned;
+    }
+};
+
+// net/if_enc.rs: net/if_enc.h
+const _: () = {
+    use crate::net::if_enc::*;
+
+    c_value! {
+        ENCMTU = 1536;
+        ENC_HDRLEN = 12;
+    }
+    // struct enchdr
+    c_layout! { Enchdr: 12, 4 {
+        af: 0, 4;
+        spi: 4, 4;
+        flags: 8, 4;
+    } }
+    c_field_sign! {
+        Enchdr.af: unsigned;
+        Enchdr.spi: unsigned;
+        Enchdr.flags: unsigned;
+    }
+};
+
+// net/if_media.rs: net/if_media.h
+const _: () = {
+    use crate::net::if_media::*;
+
+    c_value! {
+        IFM_ETHER = 256;
+        IFM_10_T = 3;
+        IFM_10_2 = 4;
+        IFM_10_5 = 5;
+        IFM_100_TX = 6;
+        IFM_100_FX = 7;
+        IFM_100_T4 = 8;
+        IFM_100_VG = 9;
+        IFM_100_T2 = 10;
+        IFM_1000_SX = 11;
+        IFM_10_STP = 12;
+        IFM_10_FL = 13;
+        IFM_1000_LX = 14;
+        IFM_1000_CX = 15;
+        IFM_1000_T = 16;
+        IFM_1000_TX = 16;
+        IFM_HPNA_1 = 17;
+        IFM_10G_LR = 18;
+        IFM_10G_SR = 19;
+        IFM_10G_CX4 = 20;
+        IFM_2500_SX = 21;
+        IFM_10G_T = 22;
+        IFM_10G_SFP_CU = 23;
+        IFM_10G_LRM = 24;
+        IFM_40G_CR4 = 25;
+        IFM_40G_SR4 = 26;
+        IFM_40G_LR4 = 27;
+        IFM_1000_KX = 28;
+        IFM_10G_KX4 = 29;
+        IFM_10G_KR = 30;
+        IFM_10G_CR1 = 31;
+        IFM_20G_KR2 = 32;
+        IFM_2500_KX = 33;
+        IFM_2500_T = 34;
+        IFM_5000_T = 35;
+        IFM_1000_SGMII = 36;
+        IFM_10G_SFI = 37;
+        IFM_40G_XLPPI = 38;
+        IFM_1000_CX_SGMII = 39;
+        IFM_40G_KR4 = 40;
+        IFM_10G_ER = 41;
+        IFM_100G_CR4 = 42;
+        IFM_100G_SR4 = 43;
+        IFM_100G_KR4 = 44;
+        IFM_100G_LR4 = 45;
+        IFM_56G_R4 = 46;
+        IFM_25G_CR = 47;
+        IFM_25G_KR = 48;
+        IFM_25G_SR = 49;
+        IFM_50G_CR2 = 50;
+        IFM_50G_KR2 = 51;
+        IFM_25G_LR = 52;
+        IFM_25G_ER = 53;
+        IFM_10G_AOC = 54;
+        IFM_25G_AOC = 55;
+        IFM_40G_AOC = 56;
+        IFM_100G_AOC = 57;
+        IFM_ETH_MASTER = 0x10000;
+        IFM_ETH_RXPAUSE = 0x20000;
+        IFM_ETH_TXPAUSE = 0x40000;
+        IFM_FDDI = 768;
+        IFM_FDDI_SMF = 3;
+        IFM_FDDI_MMF = 4;
+        IFM_FDDI_UTP = 5;
+        IFM_FDDI_DA = 256;
+        IFM_IEEE80211 = 1024;
+        IFM_IEEE80211_FH1 = 3;
+        IFM_IEEE80211_FH2 = 4;
+        IFM_IEEE80211_DS2 = 5;
+        IFM_IEEE80211_DS5 = 6;
+        IFM_IEEE80211_DS11 = 7;
+        IFM_IEEE80211_DS1 = 8;
+        IFM_IEEE80211_DS22 = 9;
+        IFM_IEEE80211_OFDM6 = 10;
+        IFM_IEEE80211_OFDM9 = 11;
+        IFM_IEEE80211_OFDM12 = 12;
+        IFM_IEEE80211_OFDM18 = 13;
+        IFM_IEEE80211_OFDM24 = 14;
+        IFM_IEEE80211_OFDM36 = 15;
+        IFM_IEEE80211_OFDM48 = 16;
+        IFM_IEEE80211_OFDM54 = 17;
+        IFM_IEEE80211_OFDM72 = 18;
+        IFM_IEEE80211_HT_MCS0 = 19;
+        IFM_IEEE80211_HT_MCS1 = 20;
+        IFM_IEEE80211_HT_MCS2 = 21;
+        IFM_IEEE80211_HT_MCS3 = 22;
+        IFM_IEEE80211_HT_MCS4 = 23;
+        IFM_IEEE80211_HT_MCS5 = 24;
+        IFM_IEEE80211_HT_MCS6 = 25;
+        IFM_IEEE80211_HT_MCS7 = 26;
+        IFM_IEEE80211_HT_MCS8 = 27;
+        IFM_IEEE80211_HT_MCS9 = 28;
+        IFM_IEEE80211_HT_MCS10 = 29;
+        IFM_IEEE80211_HT_MCS11 = 30;
+        IFM_IEEE80211_HT_MCS12 = 31;
+        IFM_IEEE80211_HT_MCS13 = 32;
+        IFM_IEEE80211_HT_MCS14 = 33;
+        IFM_IEEE80211_HT_MCS15 = 34;
+        IFM_IEEE80211_HT_MCS16 = 35;
+        IFM_IEEE80211_HT_MCS17 = 36;
+        IFM_IEEE80211_HT_MCS18 = 37;
+        IFM_IEEE80211_HT_MCS19 = 38;
+        IFM_IEEE80211_HT_MCS20 = 39;
+        IFM_IEEE80211_HT_MCS21 = 40;
+        IFM_IEEE80211_HT_MCS22 = 41;
+        IFM_IEEE80211_HT_MCS23 = 42;
+        IFM_IEEE80211_HT_MCS24 = 43;
+        IFM_IEEE80211_HT_MCS25 = 44;
+        IFM_IEEE80211_HT_MCS26 = 45;
+        IFM_IEEE80211_HT_MCS27 = 46;
+        IFM_IEEE80211_HT_MCS28 = 47;
+        IFM_IEEE80211_HT_MCS29 = 48;
+        IFM_IEEE80211_HT_MCS30 = 49;
+        IFM_IEEE80211_HT_MCS31 = 50;
+        IFM_IEEE80211_HT_MCS32 = 51;
+        IFM_IEEE80211_HT_MCS33 = 52;
+        IFM_IEEE80211_HT_MCS34 = 53;
+        IFM_IEEE80211_HT_MCS35 = 54;
+        IFM_IEEE80211_HT_MCS36 = 55;
+        IFM_IEEE80211_HT_MCS37 = 56;
+        IFM_IEEE80211_HT_MCS38 = 57;
+        IFM_IEEE80211_HT_MCS39 = 58;
+        IFM_IEEE80211_HT_MCS40 = 59;
+        IFM_IEEE80211_HT_MCS41 = 60;
+        IFM_IEEE80211_HT_MCS42 = 61;
+        IFM_IEEE80211_HT_MCS43 = 62;
+        IFM_IEEE80211_HT_MCS44 = 63;
+        IFM_IEEE80211_HT_MCS45 = 64;
+        IFM_IEEE80211_HT_MCS46 = 65;
+        IFM_IEEE80211_HT_MCS47 = 66;
+        IFM_IEEE80211_HT_MCS48 = 67;
+        IFM_IEEE80211_HT_MCS49 = 68;
+        IFM_IEEE80211_HT_MCS50 = 69;
+        IFM_IEEE80211_HT_MCS51 = 70;
+        IFM_IEEE80211_HT_MCS52 = 71;
+        IFM_IEEE80211_HT_MCS53 = 72;
+        IFM_IEEE80211_HT_MCS54 = 73;
+        IFM_IEEE80211_HT_MCS55 = 74;
+        IFM_IEEE80211_HT_MCS56 = 75;
+        IFM_IEEE80211_HT_MCS57 = 76;
+        IFM_IEEE80211_HT_MCS58 = 77;
+        IFM_IEEE80211_HT_MCS59 = 78;
+        IFM_IEEE80211_HT_MCS60 = 79;
+        IFM_IEEE80211_HT_MCS61 = 80;
+        IFM_IEEE80211_HT_MCS62 = 81;
+        IFM_IEEE80211_HT_MCS63 = 82;
+        IFM_IEEE80211_HT_MCS64 = 83;
+        IFM_IEEE80211_HT_MCS65 = 84;
+        IFM_IEEE80211_HT_MCS66 = 85;
+        IFM_IEEE80211_HT_MCS67 = 86;
+        IFM_IEEE80211_HT_MCS68 = 87;
+        IFM_IEEE80211_HT_MCS69 = 88;
+        IFM_IEEE80211_HT_MCS70 = 89;
+        IFM_IEEE80211_HT_MCS71 = 90;
+        IFM_IEEE80211_HT_MCS72 = 91;
+        IFM_IEEE80211_HT_MCS73 = 92;
+        IFM_IEEE80211_HT_MCS74 = 93;
+        IFM_IEEE80211_HT_MCS75 = 94;
+        IFM_IEEE80211_HT_MCS76 = 95;
+        IFM_IEEE80211_VHT_MCS0 = 96;
+        IFM_IEEE80211_VHT_MCS1 = 97;
+        IFM_IEEE80211_VHT_MCS2 = 98;
+        IFM_IEEE80211_VHT_MCS3 = 99;
+        IFM_IEEE80211_VHT_MCS4 = 100;
+        IFM_IEEE80211_VHT_MCS5 = 101;
+        IFM_IEEE80211_VHT_MCS6 = 102;
+        IFM_IEEE80211_VHT_MCS7 = 103;
+        IFM_IEEE80211_VHT_MCS8 = 104;
+        IFM_IEEE80211_VHT_MCS9 = 105;
+        IFM_IEEE80211_HE_MCS0 = 106;
+        IFM_IEEE80211_HE_MCS1 = 107;
+        IFM_IEEE80211_HE_MCS2 = 108;
+        IFM_IEEE80211_HE_MCS3 = 109;
+        IFM_IEEE80211_HE_MCS4 = 110;
+        IFM_IEEE80211_HE_MCS5 = 111;
+        IFM_IEEE80211_HE_MCS6 = 112;
+        IFM_IEEE80211_HE_MCS7 = 113;
+        IFM_IEEE80211_HE_MCS8 = 114;
+        IFM_IEEE80211_HE_MCS9 = 115;
+        IFM_IEEE80211_HE_MCS10 = 116;
+        IFM_IEEE80211_HE_MCS11 = 117;
+        IFM_IEEE80211_ADHOC = 0x10000;
+        IFM_IEEE80211_HOSTAP = 0x20000;
+        IFM_IEEE80211_IBSS = 0x40000;
+        IFM_IEEE80211_IBSSMASTER = 0x80000;
+        IFM_IEEE80211_MONITOR = 0x100000;
+        IFM_IEEE80211_11A = 0x100000000;
+        IFM_IEEE80211_11B = 0x200000000;
+        IFM_IEEE80211_11G = 0x300000000;
+        IFM_IEEE80211_FH = 0x400000000;
+        IFM_IEEE80211_11N = 0x800000000;
+        IFM_IEEE80211_11AC = 0x1000000000;
+        IFM_IEEE80211_11AX = 0x2000000000;
+        IFM_TDM = 1280;
+        IFM_TDM_T1 = 3;
+        IFM_TDM_T1_AMI = 4;
+        IFM_TDM_E1 = 5;
+        IFM_TDM_E1_G704 = 6;
+        IFM_TDM_E1_AMI = 7;
+        IFM_TDM_E1_AMI_G704 = 8;
+        IFM_TDM_T3 = 9;
+        IFM_TDM_T3_M13 = 10;
+        IFM_TDM_E3 = 11;
+        IFM_TDM_E3_G751 = 12;
+        IFM_TDM_E3_G832 = 13;
+        IFM_TDM_E1_G704_CRC4 = 14;
+        IFM_TDM_HDLC_CRC16 = 256;
+        IFM_TDM_PPP = 512;
+        IFM_TDM_FR_ANSI = 1024;
+        IFM_TDM_FR_CISCO = 2048;
+        IFM_TDM_FR_ITU = 4096;
+        IFM_TDM_MASTER = 0x100000000;
+        IFM_CARP = 1536;
+        IFM_AUTO = 0;
+        IFM_MANUAL = 1;
+        IFM_NONE = 2;
+        IFM_FDX = 0x10000000000;
+        IFM_HDX = 0x20000000000;
+        IFM_FLOW = 0x40000000000;
+        IFM_FLAG0 = 0x100000000000;
+        IFM_FLAG1 = 0x200000000000;
+        IFM_FLAG2 = 0x400000000000;
+        IFM_LOOP = 0x800000000000;
+        IFM_NMASK = 65280;
+        IFM_NSHIFT = 8;
+        IFM_TMASK = 255;
+        IFM_TSHIFT = 0;
+        IFM_IMASK = 0xff00000000000000;
+        IFM_ISHIFT = 56;
+        IFM_OMASK = 0xffff0000;
+        IFM_OSHIFT = 16;
+        IFM_MMASK = 0xff00000000;
+        IFM_MSHIFT = 32;
+        IFM_GMASK = 0xffff0000000000;
+        IFM_GSHIFT = 40;
+        IFM_ETH_FMASK = 0x40000060000;
+        IFM_NMIN = 256;
+        IFM_NMAX = 65280;
+        IFM_AVALID = 1;
+        IFM_ACTIVE = 2;
+        IFM_STATUS_VALID = 1;
+        IFM_INST_MAX = 255;
+        IFM_INST_ANY = 0xffffffffffffffff;
+    }
+    // struct ifmedia_baudrate
+    c_layout! { IfmediaBaudrate: 16, 8 {
+        ifmb_word: 0, 8;
+        ifmb_baudrate: 8, 8;
+    } }
+    c_field_sign! {
+        IfmediaBaudrate.ifmb_word: unsigned;
+        IfmediaBaudrate.ifmb_baudrate: unsigned;
+    }
+};
+
+// net/if_vlan_var.rs: net/if_vlan_var.h
+const _: () = {
+    use crate::net::if_vlan_var::*;
+
+    c_value! {
+        VLANCTL_PROTO = 1;
+        VLANCTL_MAX = 2;
+    }
+    // struct vlanreq
+    c_layout! { Vlanreq: 18, 2 {
+        vlr_parent: 0, 16;
+        vlr_tag: 16, 2;
+    } }
+    c_field_sign! {
+        Vlanreq.vlr_parent: unsigned;
+        Vlanreq.vlr_tag: unsigned;
+    }
+};
+
+// net/mbuf.rs: sys/mbuf.h
+const _: () = {
+    use crate::net::mbuf::*;
+
+    c_value! {
+        MT_FREE = 0;
+        MT_DATA = 1;
+        MT_HEADER = 2;
+        MT_SONAME = 3;
+        MT_SOOPTS = 4;
+        MT_FTABLE = 5;
+        MT_CONTROL = 6;
+        MT_OOBDATA = 7;
+        MT_NTYPES = 8;
+    }
+    // struct mbstat
+    c_layout! { Mbstat: 136, 8 {
+        m_drops: 0, 8;
+        m_wait: 8, 8;
+        m_drain: 16, 8;
+        m_mtypes: 24, 64;
+        m_defrag_alloc: 88, 8;
+        m_prepend_alloc: 96, 8;
+        m_pullup_alloc: 104, 8;
+        m_pullup_copy: 112, 8;
+        m_pulldown_alloc: 120, 8;
+        m_pulldown_copy: 128, 8;
+    } }
+    c_field_sign! {
+        Mbstat.m_drops: unsigned;
+        Mbstat.m_wait: unsigned;
+        Mbstat.m_drain: unsigned;
+        Mbstat.m_mtypes: unsigned;
+        Mbstat.m_defrag_alloc: unsigned;
+        Mbstat.m_prepend_alloc: unsigned;
+        Mbstat.m_pullup_alloc: unsigned;
+        Mbstat.m_pullup_copy: unsigned;
+        Mbstat.m_pulldown_alloc: unsigned;
+        Mbstat.m_pulldown_copy: unsigned;
     }
 };
 
@@ -8493,6 +9405,248 @@ const _: () = {
     }
 };
 
+// net/route.rs: net/route.h
+const _: () = {
+    use crate::net::route::*;
+
+    c_value! {
+        RTF_UP = 1;
+        RTF_GATEWAY = 2;
+        RTF_HOST = 4;
+        RTF_REJECT = 8;
+        RTF_DYNAMIC = 16;
+        RTF_MODIFIED = 32;
+        RTF_DONE = 64;
+        RTF_CLONING = 256;
+        RTF_MULTICAST = 512;
+        RTF_LLINFO = 1024;
+        RTF_STATIC = 2048;
+        RTF_BLACKHOLE = 4096;
+        RTF_PROTO3 = 8192;
+        RTF_PROTO2 = 16384;
+        RTF_ANNOUNCE = 16384;
+        RTF_PROTO1 = 32768;
+        RTF_CLONED = 0x10000;
+        RTF_CACHED = 0x20000;
+        RTF_MPATH = 0x40000;
+        RTF_MPLS = 0x100000;
+        RTF_LOCAL = 0x200000;
+        RTF_BROADCAST = 0x400000;
+        RTF_CONNECTED = 0x800000;
+        RTF_BFD = 0x1000000;
+        RTF_FMASK = 0x110fc08;
+        RTP_NONE = 0;
+        RTP_LOCAL = 1;
+        RTP_CONNECTED = 4;
+        RTP_STATIC = 8;
+        RTP_EIGRP = 28;
+        RTP_OSPF = 32;
+        RTP_ISIS = 36;
+        RTP_RIP = 40;
+        RTP_BGP = 48;
+        RTP_DEFAULT = 56;
+        RTP_PROPOSAL_STATIC = 57;
+        RTP_PROPOSAL_DHCLIENT = 58;
+        RTP_PROPOSAL_SLAAC = 59;
+        RTP_PROPOSAL_UMB = 60;
+        RTP_PROPOSAL_PPP = 61;
+        RTP_PROPOSAL_SOLICIT = 62;
+        RTP_MAX = 63;
+        RTP_ANY = 64;
+        RTP_MASK = 127;
+        RTP_DOWN = 128;
+        RTM_VERSION = 5;
+        RTM_RTTUNIT = 0xf4240;
+        RTM_MAXSIZE = 2048;
+        RTM_ADD = 1;
+        RTM_DELETE = 2;
+        RTM_CHANGE = 3;
+        RTM_GET = 4;
+        RTM_LOSING = 5;
+        RTM_REDIRECT = 6;
+        RTM_MISS = 7;
+        RTM_RESOLVE = 11;
+        RTM_NEWADDR = 12;
+        RTM_DELADDR = 13;
+        RTM_IFINFO = 14;
+        RTM_IFANNOUNCE = 15;
+        RTM_DESYNC = 16;
+        RTM_INVALIDATE = 17;
+        RTM_BFD = 18;
+        RTM_PROPOSAL = 19;
+        RTM_CHGADDRATTR = 20;
+        RTM_80211INFO = 21;
+        RTM_SOURCE = 22;
+        RTV_MTU = 1;
+        RTV_HOPCOUNT = 2;
+        RTV_EXPIRE = 4;
+        RTV_RPIPE = 8;
+        RTV_SPIPE = 16;
+        RTV_SSTHRESH = 32;
+        RTV_RTT = 64;
+        RTV_RTTVAR = 128;
+        RTA_DST = 1;
+        RTA_GATEWAY = 2;
+        RTA_NETMASK = 4;
+        RTA_GENMASK = 8;
+        RTA_IFP = 16;
+        RTA_IFA = 32;
+        RTA_AUTHOR = 64;
+        RTA_BRD = 128;
+        RTA_SRC = 256;
+        RTA_SRCMASK = 512;
+        RTA_LABEL = 1024;
+        RTA_BFD = 2048;
+        RTA_DNS = 4096;
+        RTA_STATIC = 8192;
+        RTA_SEARCH = 16384;
+        RTAX_DST = 0;
+        RTAX_GATEWAY = 1;
+        RTAX_NETMASK = 2;
+        RTAX_GENMASK = 3;
+        RTAX_IFP = 4;
+        RTAX_IFA = 5;
+        RTAX_AUTHOR = 6;
+        RTAX_BRD = 7;
+        RTAX_SRC = 8;
+        RTAX_SRCMASK = 9;
+        RTAX_LABEL = 10;
+        RTAX_BFD = 11;
+        RTAX_DNS = 12;
+        RTAX_STATIC = 13;
+        RTAX_SEARCH = 14;
+        RTAX_MAX = 15;
+        ROUTE_MSGFILTER = 1;
+        ROUTE_TABLEFILTER = 2;
+        ROUTE_PRIOFILTER = 3;
+        ROUTE_FLAGFILTER = 4;
+        RTABLE_ANY = 0xffffffff;
+        RTLABEL_LEN = 32;
+        RTDNS_LEN = 128;
+        RTSTATIC_LEN = 128;
+        RTSEARCH_LEN = 128;
+    }
+    // struct rt_metrics
+    c_layout! { RtMetrics: 56, 8 {
+        rmx_pksent: 0, 8;
+        rmx_expire: 8, 8;
+        rmx_locks: 16, 4;
+        rmx_mtu: 20, 4;
+        rmx_refcnt: 24, 4;
+        rmx_hopcount: 28, 4;
+        rmx_recvpipe: 32, 4;
+        rmx_sendpipe: 36, 4;
+        rmx_ssthresh: 40, 4;
+        rmx_rtt: 44, 4;
+        rmx_rttvar: 48, 4;
+        rmx_pad: 52, 4;
+    } }
+    // struct rtstat
+    c_layout! { Rtstat: 20, 4 {
+        rts_badredirect: 0, 4;
+        rts_dynamic: 4, 4;
+        rts_newgateway: 8, 4;
+        rts_unreach: 12, 4;
+        rts_wildcard: 16, 4;
+    } }
+    // struct rt_tableinfo
+    c_layout! { RtTableinfo: 4, 2 {
+        rti_tableid: 0, 2;
+        rti_domainid: 2, 2;
+    } }
+    // struct rt_msghdr
+    c_layout! { RtMsghdr: 96, 8 {
+        rtm_msglen: 0, 2;
+        rtm_version: 2, 1;
+        rtm_type: 3, 1;
+        rtm_hdrlen: 4, 2;
+        rtm_index: 6, 2;
+        rtm_tableid: 8, 2;
+        rtm_priority: 10, 1;
+        rtm_mpls: 11, 1;
+        rtm_addrs: 12, 4;
+        rtm_flags: 16, 4;
+        rtm_fmask: 20, 4;
+        rtm_pid: 24, 4;
+        rtm_seq: 28, 4;
+        rtm_errno: 32, 4;
+        rtm_inits: 36, 4;
+        rtm_rmx: 40, 56;
+    } }
+    // struct sockaddr_rtlabel
+    c_layout! { SockaddrRtlabel: 34, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_label: 2, 32;
+    } }
+    // struct sockaddr_rtdns
+    c_layout! { SockaddrRtdns: 130, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_dns: 2, 128;
+    } }
+    // struct sockaddr_rtstatic
+    c_layout! { SockaddrRtstatic: 130, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_static: 2, 128;
+    } }
+    // struct sockaddr_rtsearch
+    c_layout! { SockaddrRtsearch: 130, 1 {
+        sr_len: 0, 1;
+        sr_family: 1, 1;
+        sr_search: 2, 128;
+    } }
+    c_field_sign! {
+        RtMetrics.rmx_pksent: unsigned;
+        RtMetrics.rmx_expire: signed;
+        RtMetrics.rmx_locks: unsigned;
+        RtMetrics.rmx_mtu: unsigned;
+        RtMetrics.rmx_refcnt: unsigned;
+        RtMetrics.rmx_hopcount: unsigned;
+        RtMetrics.rmx_recvpipe: unsigned;
+        RtMetrics.rmx_sendpipe: unsigned;
+        RtMetrics.rmx_ssthresh: unsigned;
+        RtMetrics.rmx_rtt: unsigned;
+        RtMetrics.rmx_rttvar: unsigned;
+        RtMetrics.rmx_pad: unsigned;
+        Rtstat.rts_badredirect: unsigned;
+        Rtstat.rts_dynamic: unsigned;
+        Rtstat.rts_newgateway: unsigned;
+        Rtstat.rts_unreach: unsigned;
+        Rtstat.rts_wildcard: unsigned;
+        RtTableinfo.rti_tableid: unsigned;
+        RtTableinfo.rti_domainid: unsigned;
+        RtMsghdr.rtm_msglen: unsigned;
+        RtMsghdr.rtm_version: unsigned;
+        RtMsghdr.rtm_type: unsigned;
+        RtMsghdr.rtm_hdrlen: unsigned;
+        RtMsghdr.rtm_index: unsigned;
+        RtMsghdr.rtm_tableid: unsigned;
+        RtMsghdr.rtm_priority: unsigned;
+        RtMsghdr.rtm_mpls: unsigned;
+        RtMsghdr.rtm_addrs: signed;
+        RtMsghdr.rtm_flags: signed;
+        RtMsghdr.rtm_fmask: signed;
+        RtMsghdr.rtm_pid: signed;
+        RtMsghdr.rtm_seq: signed;
+        RtMsghdr.rtm_errno: signed;
+        RtMsghdr.rtm_inits: unsigned;
+        SockaddrRtlabel.sr_len: unsigned;
+        SockaddrRtlabel.sr_family: unsigned;
+        SockaddrRtlabel.sr_label: unsigned;
+        SockaddrRtdns.sr_len: unsigned;
+        SockaddrRtdns.sr_family: unsigned;
+        SockaddrRtdns.sr_dns: unsigned;
+        SockaddrRtstatic.sr_len: unsigned;
+        SockaddrRtstatic.sr_family: unsigned;
+        SockaddrRtstatic.sr_static: unsigned;
+        SockaddrRtsearch.sr_len: unsigned;
+        SockaddrRtsearch.sr_family: unsigned;
+        SockaddrRtsearch.sr_search: unsigned;
+    }
+};
+
 // net/socket.rs: sys/socket.h
 const _: () = {
     use crate::net::socket::*;
@@ -8744,6 +9898,137 @@ const _: () = {
         Msghdr.msg_controllen: unsigned;
         Msghdr.msg_flags: signed;
         Mmsghdr.msg_len: unsigned;
+    }
+};
+
+// net/sockio.rs: sys/sockio.h
+const _: () = {
+    use crate::net::sockio::*;
+
+    c_value! {
+        SIOCATMARK = 0x40047307;
+        SIOCSPGRP = 0x80047308;
+        SIOCGPGRP = 0x40047309;
+        SIOCSIFADDR = 0x8020690c;
+        SIOCGIFADDR = 0xc0206921;
+        SIOCSIFDSTADDR = 0x8020690e;
+        SIOCGIFDSTADDR = 0xc0206922;
+        SIOCSIFFLAGS = 0x80206910;
+        SIOCGIFFLAGS = 0xc0206911;
+        SIOCGIFBRDADDR = 0xc0206923;
+        SIOCSIFBRDADDR = 0x80206913;
+        SIOCGIFCONF = 0xc0106924;
+        SIOCGIFNETMASK = 0xc0206925;
+        SIOCSIFNETMASK = 0x80206916;
+        SIOCGIFMETRIC = 0xc0206917;
+        SIOCSIFMETRIC = 0x80206918;
+        SIOCDIFADDR = 0x80206919;
+        SIOCAIFADDR = 0x8040691a;
+        SIOCGIFDATA = 0xc020691b;
+        SIOCSIFLLADDR = 0x8020691f;
+        SIOCADDMULTI = 0x80206931;
+        SIOCDELMULTI = 0x80206932;
+        SIOCSIFMEDIA = 0xc0206937;
+        SIOCGIFMEDIA = 0xc0406938;
+        SIOCGIFSFFPAGE = 0xc1126939;
+        SIOCDIFPHYADDR = 0x80206949;
+        SIOCSLIFPHYADDR = 0x8218694a;
+        SIOCGLIFPHYADDR = 0xc218694b;
+        SIOCSIFMTU = 0x8020697f;
+        SIOCGIFMTU = 0xc020697e;
+        SIOCIFCREATE = 0x8020697a;
+        SIOCIFDESTROY = 0x80206979;
+        SIOCIFGCLONERS = 0xc0106978;
+        SIOCAIFGROUP = 0x80286987;
+        SIOCGIFGROUP = 0xc0286988;
+        SIOCDIFGROUP = 0x80286989;
+        SIOCGIFGMEMB = 0xc028698a;
+        SIOCGIFGATTR = 0xc028698b;
+        SIOCSIFGATTR = 0x8028698c;
+        SIOCGIFGLIST = 0xc028698d;
+        SIOCSIFDESCR = 0x80206980;
+        SIOCGIFDESCR = 0xc0206981;
+        SIOCSIFRTLABEL = 0x80206982;
+        SIOCGIFRTLABEL = 0xc0206983;
+        SIOCSETVLAN = 0x8020698f;
+        SIOCGETVLAN = 0xc0206990;
+        SIOCSSPPPPARAMS = 0x80206993;
+        SIOCGSPPPPARAMS = 0xc0206994;
+        SIOCDELLABEL = 0x80206997;
+        SIOCGPWE3 = 0xc0206998;
+        SIOCSETLABEL = 0x80206999;
+        SIOCGETLABEL = 0x8020699a;
+        SIOCSIFPRIORITY = 0x8020699b;
+        SIOCGIFPRIORITY = 0xc020699c;
+        SIOCSIFXFLAGS = 0x8020699d;
+        SIOCGIFXFLAGS = 0xc020699e;
+        SIOCSIFRDOMAIN = 0x8020699f;
+        SIOCGIFRDOMAIN = 0xc02069a0;
+        SIOCSLIFPHYRTABLE = 0x802069a1;
+        SIOCGLIFPHYRTABLE = 0xc02069a2;
+        SIOCSETKALIVE = 0x801869a3;
+        SIOCGETKALIVE = 0xc01869a4;
+        SIOCGIFHARDMTU = 0xc02069a5;
+        SIOCSVNETID = 0x802069a6;
+        SIOCGVNETID = 0xc02069a7;
+        SIOCSLIFPHYTTL = 0x802069a8;
+        SIOCGLIFPHYTTL = 0xc02069a9;
+        SIOCGIFRXR = 0x802069aa;
+        SIOCIFAFATTACH = 0x801169ab;
+        SIOCIFAFDETACH = 0x801169ac;
+        SIOCSETMPWCFG = 0x802069ad;
+        SIOCGETMPWCFG = 0xc02069ae;
+        SIOCDVNETID = 0x802069af;
+        SIOCSIFPAIR = 0x802069b0;
+        SIOCGIFPAIR = 0xc02069b1;
+        SIOCSIFPARENT = 0x802069b2;
+        SIOCGIFPARENT = 0xc02069b3;
+        SIOCDIFPARENT = 0x802069b4;
+        SIOCSIFLLPRIO = 0x802069b5;
+        SIOCGIFLLPRIO = 0xc02069b6;
+        SIOCGUMBINFO = 0xc02069be;
+        SIOCSUMBPARAM = 0x802069bf;
+        SIOCGUMBPARAM = 0xc02069c0;
+        SIOCSLIFPHYDF = 0x802069c1;
+        SIOCGLIFPHYDF = 0xc02069c2;
+        SIOCSVNETFLOWID = 0x802069c3;
+        SIOCGVNETFLOWID = 0xc02069c4;
+        SIOCSTXHPRIO = 0x802069c5;
+        SIOCGTXHPRIO = 0xc02069c6;
+        SIOCSLIFPHYECN = 0x802069c7;
+        SIOCGLIFPHYECN = 0xc02069c8;
+        SIOCSRXHPRIO = 0x802069db;
+        SIOCGRXHPRIO = 0xc02069db;
+        SIOCSPWE3CTRLWORD = 0x802069dc;
+        SIOCGPWE3CTRLWORD = 0xc02069dc;
+        SIOCSPWE3FAT = 0x802069dd;
+        SIOCGPWE3FAT = 0xc02069dd;
+        SIOCSPWE3NEIGHBOR = 0x821869de;
+        SIOCGPWE3NEIGHBOR = 0xc21869de;
+        SIOCDPWE3NEIGHBOR = 0x802069de;
+        SIOCSVH = 0xc02069f5;
+        SIOCGVH = 0xc02069f6;
+        SIOCSETPFSYNC = 0x802069f7;
+        SIOCGETPFSYNC = 0xc02069f8;
+        SIOCSETPFLOW = 0x802069fd;
+        SIOCGETPFLOW = 0xc02069fe;
+    }
+};
+
+// net/un.rs: sys/un.h
+const _: () = {
+    use crate::net::un::*;
+
+    // struct sockaddr_un
+    c_layout! { SockaddrUn: 106, 1 {
+        sun_len: 0, 1;
+        sun_family: 1, 1;
+        sun_path: 2, 104;
+    } }
+    c_field_sign! {
+        SockaddrUn.sun_len: unsigned;
+        SockaddrUn.sun_family: unsigned;
+        SockaddrUn.sun_path: unsigned;
     }
 };
 
