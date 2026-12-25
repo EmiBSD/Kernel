@@ -922,4 +922,7 @@ metadata:
 - (N9.0.6) clang gives a C constant with its sign as `const __int128 x = (__int128)(X);`, one `i128 N` in the `-S -emit-llvm` text; no program has to run.
 - (N9.0.6) Write and Edit refuse the main checkout's `target/scratch-backup/` from a worktree agent: keep HANDOFF.md and the logs in the worktree's own `target/` and say so in the report.
 - (N9.0.6) A new `c_abi!` binding changes `sys/lib/sysdefs/check/arm64.rs`: `just abi-headers`, never a hand merge.
+- (N9.0.6) A checker counts as "held" only what it emitted an assertion for: count from the assertions, and make each thing it skips an error or a printed line, or a review finds rows that assert nothing.
+- (N9.0.6) clang's `-Xclang -fdump-record-layouts` lists the members of any type, unnamed ones too, with their bits; it gives no member's size, so ask `sizeof` of the type it prints.
+- (N9.0.6) `#ifdef X` does not see an enumerator: to ask that a header has no `X`, declare `enum { X };` in the `#else`.
 - A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.
