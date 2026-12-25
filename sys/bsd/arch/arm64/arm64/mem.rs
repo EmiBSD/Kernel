@@ -97,8 +97,8 @@
 //!   `pmap_enter` under `physlock`. Here `vmmap` is the device mapping window
 //!   (`sys/hal/arch/arm64/pmap/backend.rs`), and the kernel has a direct map, which the C's
 //!   arm64 does not; the page is reached through it, a page at a time under `physlock` as in C, and copied
-//!   through a small buffer with `kcopy` (`uiomove`'s `hal::user::KcopyToken` since N4.8b), so
-//!   an address with nothing behind it fails with `EFAULT`.
+//!   through a small buffer with `kcopy` (mm(4)'s own `hal::user::PhysKcopyToken`, N9.7), so
+//!   an address with nothing behind it, or past the direct map, fails with `EFAULT`.
 //! - `/dev/kmem` (minor 1) checks the range with `uvm_kernacc` (`uvm_glue.c`), which is not
 //!   ported: the read or write is reported and fails.
 //! - `/dev/zero` reads come from a zeroed buffer on the stack, `MEM_CHUNK` bytes per step,
@@ -108,7 +108,7 @@ use core::sync::atomic::Ordering;
 
 use crate::kern::kern_prot::suser;
 use crate::kern::kern_rwlock::{rw_enter, rw_exit};
-use crate::kern::kern_subr::{kcopy_token, uiomove};
+use crate::kern::kern_subr::{take_token, uiomove};
 use crate::kern::kern_sysctl::{ALLOWKMEM, SECURELEVEL};
 use crate::kern::subr_prf::panic;
 
@@ -122,13 +122,22 @@ use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Dev, Off, Paddr, minor};
 use crate::sys::uio::{Uio, UioRw};
 use crate::unported;
-use hal::vm::pmap::direct_map as pmap_direct_map;
+use hal::sync::once::OnceStatic;
+use hal::user::PhysKcopyToken;
 
 /// The bytes `/dev/mem` and `/dev/zero` move per step.
 const MEM_CHUNK: usize = 512;
 
 /// `physlock`: lock against other uses of shared vmmap.
 static PHYSLOCK: Rwlock = Rwlock::new("mmrw");
+
+/// The one token for physical memory, `/dev/mem`'s alone.
+static PHYS_KCOPY: OnceStatic<&'static PhysKcopyToken> = OnceStatic::new();
+
+/// Takes [`PHYS_KCOPY`] at boot, before any user process runs.
+pub fn mem_kcopy_take() {
+    take_token(&PHYS_KCOPY, PhysKcopyToken::take, "/dev/mem");
+}
 
 /// `mmopen`.
 pub fn mmopen(dev: Dev, _flag: i32, _mode: i32, _p: &Proc) -> Result<(), Errno> {
@@ -158,17 +167,20 @@ fn mm_physrw(uio: &mut Uio<'_>) -> Result<(), Errno> {
     let mut buf = [0u8; MEM_CHUNK];
     let o = uio.uio_offset as usize & PGOFSET;
     let c = uio.uio_resid.min(PAGE_SIZE - o).min(MEM_CHUNK);
-    let v = pmap_direct_map(Paddr::new(uio.uio_offset as usize)).as_usize();
+    let pa = Paddr::new(uio.uio_offset as usize);
+    let Some(phys) = PHYS_KCOPY.get() else {
+        panic(format_args!("/dev/mem before its token was taken"));
+    };
 
-    // The direct-map side is the C's `uiomove((caddr_t)vmmap + o, c, uio)`'s kernel buffer,
-    // copied with `uiomove`'s token (`kcopy`: a fault there is `EFAULT`); `/dev/mem` writes are
-    // the superuser's (`mmopen`'s securelevel check), as in C.
+    // The physical side is the C's `uiomove((caddr_t)vmmap + o, c, uio)`'s kernel buffer (a
+    // fault there is `EFAULT`); `/dev/mem` writes are the superuser's (`mmopen`'s securelevel
+    // check), as in C.
     if uio.uio_rw == UioRw::UIO_READ {
-        kcopy_token().kcopy_in(v, &mut buf[..c])?;
+        phys.phys_in(pa, &mut buf[..c])?;
         uiomove(&mut buf[..c], uio)
     } else {
         uiomove(&mut buf[..c], uio)?;
-        kcopy_token().kcopy_out(&buf[..c], v)
+        phys.phys_out(&buf[..c], pa)
     }
 }
 

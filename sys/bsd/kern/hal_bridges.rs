@@ -414,6 +414,8 @@ pub fn hal_bridges_register() {
     // later take gets `None`; and R5 refuses `abi` a static of interior mutability that
     // could keep one.
     crate::kern::kern_subr::kcopy_take();
+    // And mm(4) its own (hal::user::PhysKcopyToken, N9.7): /dev/mem's copies of physical memory.
+    crate::machine::conf::mem_kcopy_take();
     // And ddb's `call` its token (hal::cpu::trap::DbCallToken, U28: a call of any kernel
     // address, whose faults come back), taken here for the same reason: only the debugger's
     // operator names those addresses.

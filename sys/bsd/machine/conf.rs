@@ -106,6 +106,10 @@ pub trait Conf {
     /// `iskmemdev(dev)`: whether `dev` is `/dev/mem` or `/dev/kmem`.
     fn iskmemdev(dev: Dev) -> bool;
 
+    /// mm(4) takes `hal`'s token for physical memory (`hal::user::PhysKcopyToken`), at boot.
+    /// The default takes none: a machine whose `/dev/mem` does not copy through it.
+    fn mem_kcopy_take() {}
+
     /// `iszerodev(dev)`: whether `dev` is `/dev/zero`.
     fn iszerodev(dev: Dev) -> bool;
 
@@ -176,6 +180,11 @@ pub fn mem_no() -> u32 {
 /// `iskmemdev` on the selected machine.
 pub fn iskmemdev(dev: Dev) -> bool {
     Machine::iskmemdev(dev)
+}
+
+/// mm(4)'s take of its token on the selected machine ([`Conf::mem_kcopy_take`]).
+pub fn mem_kcopy_take() {
+    Machine::mem_kcopy_take();
 }
 
 /// `iszerodev` on the selected machine.

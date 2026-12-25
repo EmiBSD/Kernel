@@ -735,6 +735,10 @@ impl crate::machine::conf::Conf for Machine {
         arm64::conf::MEM_NO
     }
 
+    fn mem_kcopy_take() {
+        arm64::mem::mem_kcopy_take();
+    }
+
     fn iskmemdev(dev: crate::sys::types::Dev) -> bool {
         arm64::conf::iskmemdev(dev)
     }

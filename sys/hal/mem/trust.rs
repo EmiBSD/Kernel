@@ -45,14 +45,31 @@
 //!
 //! The machine's `kcopy` (`kcopy_in`/`kcopy_out` of `arch/<machine>/copy.rs`, `hal`'s own since
 //! N4.8b; the `UserCopy` bridge's before) writes and reads kernel memory named by an address.
-//! `hal` calls it for two holders only. One is the `hal::user::KcopyToken`, taken once by
-//! `bsd`'s boot (`hal_bridges_register`'s first step, before any user process runs; an
-//! earlier take panics the boot, so no `forbid` crate can hold it) for
-//! `uiomove`'s `UIO_SYSSPACE` leg and
-//! `/dev/mem`: its holder vouches that every address it
-//! passes is a kernel buffer of the length copied that its builder owns for the copy
-//! (`struct uio`'s contract), nothing here checks it, and it goes with `UioMove` (N7). A
-//! second, separate right is the `hal::cpu::trap::DbCallToken` (U28), taken once by the
+//! `hal` calls it for the holders of `hal::user`'s take-once tokens and for its windows.
+//! Every token is taken at boot (`hal_bridges_register`'s first steps, before any user process
+//! runs; a token already gone panics the boot) and kept by one module in a private static.
+//!
+//! The `hal::user::KcopyToken` is `uiomove`'s, for its `UIO_SYSSPACE` leg: held by
+//! `kernel::file::uio` (decision 74, D3), which gives no other module the token nor a function
+//! that takes an address. What it copies onto is a `UIO_SYSSPACE` iovec's buffer: whoever builds
+//! the uio vouches that the address is a kernel buffer of the iovec's length that it owns
+//! for the copy (`struct uio`'s contract), and nothing here checks it. The builders are safe code
+//! of the kernel crate, and an iovec is an address (`Iovec`'s fields are public), so this is a
+//! trust in that crate's code that its `forbid` does not carry: it is written down here
+//! instead, and it ends when a `UIO_SYSSPACE` iovec is a type that lends its buffer.
+//!
+//! The `hal::user::PhysKcopyToken` is `/dev/mem`'s (mm(4) alone, N9.7; `uiomove`'s token served
+//! both before). Its holder names a physical address, which `hal` maps itself: outside the
+//! direct map it is `EFAULT`, so no other kernel address can be named. Inside, nobody vouches for
+//! what is there: a superuser who may open `/dev/mem` (`mmopen`: below securelevel 1, or with
+//! `kern.allowkmem`) may read and write all of physical memory, the kernel's objects included, as
+//! in the C. That is the operator's word, as ddb's below, and no soundness argument covers a
+//! kernel written over from outside. A read takes bytes and only bytes.
+//!
+//! The SCSI data's and the buffers' tokens (`XsKcopyToken`, `BufKcopyToken`) state their
+//! holders' contracts in their own docs.
+//!
+//! Another, separate right is the `hal::cpu::trap::DbCallToken` (U28), taken once by the
 //! same boot step for ddb alone (`bsd`'s `db_call_take`, its `DB_CALL`), which reaches no
 //! `kcopy`. Its `call` takes only the address the operator typed after `call`, which `hal`
 //! calls as a function of ten words through a per-thread checkpoint whose faults come back
