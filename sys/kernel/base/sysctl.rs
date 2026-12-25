@@ -76,9 +76,8 @@
 //! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
 //!   `switch`es, which name the functions and variables of the kernel's modules, as the C
 //!   does. A subsystem still in `bsd` registers a [`SysctlNode`] for each of its ids:
-//!   `net`, `machdep` and `ddb` ([`register_top`]), `kern.malloc`, `kern.pool` and
-//!   `kern.pool_debug` ([`register_kern`]), and the variable of `kern.splassert`
-//!   ([`register_kern_vars`]); one `bridges.toml` row (`SysctlNode`, paid when the last
+//!   `net`, `machdep` and `ddb` ([`register_top`]), `kern.malloc` ([`register_kern`]), and
+//!   the variable of `kern.splassert` ([`register_kern_vars`]); one `bridges.toml` row (`SysctlNode`, paid when the last
 //!   subsystem moves in). An id nobody registered answers as the C does for a case its
 //!   configuration compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a
 //!   `kern` directory), never a panic.
@@ -799,7 +798,7 @@ type NodeSlot = OnceStatic<&'static dyn SysctlNode>;
 /// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`,
 /// `ddb_sysctl`), by `CTL_*` id.
 static TOP: [NodeSlot; CTL_MAXID] = [const { OnceStatic::new() }; CTL_MAXID];
-/// The `kern` nodes of the subsystems still in `bsd` ([`KERN_REGISTERED`]), by `KERN_*` id.
+/// The `kern` node of the subsystem still in `bsd` ([`KERN_REGISTERED`]), by `KERN_*` id.
 static KERN: [NodeSlot; KERN_MAXID] = [const { OnceStatic::new() }; KERN_MAXID];
 /// The `kern_vars[]` entry of `bsd`'s variable, `splassert_ctl`.
 static KERN_VARS_EXT: OnceStatic<&'static [SysctlBoundedArgs]> = OnceStatic::new();
@@ -1111,9 +1110,9 @@ fn top_sysctl<G: ProcGlue>(
     }
 }
 
-/// The `kern` nodes of the subsystems still in `bsd`, all three served without the vslock: the
-/// leaf `kern.pool_debug`, the directories `kern.malloc` and `kern.pool`.
-const KERN_REGISTERED: [i32; 3] = [KERN_POOL_DEBUG, KERN_MALLOCSTATS, KERN_POOL];
+/// The `kern` node of the subsystem still in `bsd`, served without the vslock: the directory
+/// `kern.malloc`.
+const KERN_REGISTERED: [i32; 1] = [KERN_MALLOCSTATS];
 
 /// The `kern` integers of `kern_vars[]` that `kern_sysctl` serves without the vslock (the
 /// rest of the table, `maxvnodes`, `splassert`, `maxlocksperuid`, is served inside it, by
@@ -1243,7 +1242,7 @@ fn kern_leaf_unlocked<G: ProcGlue>(
             int_bounded(req, &count, SYSCTL_INT_READONLY.0, SYSCTL_INT_READONLY.1)
         }
         _ if KERN_VARS_UNLOCKED.contains(&id) => kern_vars(name, req),
-        KERN_POOL_DEBUG => node(&KERN, id)?.sysctl(&[], req),
+        KERN_POOL_DEBUG => super::pool::sysctl_pool_debug(req),
         _ => return None,
     })
 }
@@ -1446,7 +1445,8 @@ fn kern_sysctl_dirs<G: ProcGlue>(
         KERN_CPTIME2 => return sysctl_cptime2::<G>(name, req),
         KERN_CPUSTATS => return sysctl_cpustats::<G>(name, req),
         KERN_AUDIO => return crate::dev::audio::AudioNode.sysctl(name, req),
-        KERN_MALLOCSTATS | KERN_POOL => {
+        KERN_POOL => return super::pool::sysctl_dopool(name, req),
+        KERN_MALLOCSTATS => {
             if let Some(n) = node(&KERN, top_name) {
                 return n.sysctl(name, req);
             }
@@ -2659,6 +2659,7 @@ mod tests {
 
     use crate::time::clock::Timeval;
     use hal::mem::pool::PoolBox;
+    use sysdefs::base::pool::KERN_POOL_NPOOLS;
     use sysdefs::base::types::Uid;
     use sysdefs::proc::sysctl::{
         CTL_DEBUG, KERN_PROC_SHOW_THREADS, KERN_SPLASSERT, KinfoFile, SYSCTL_INT_READONLY,
@@ -3591,15 +3592,40 @@ mod tests {
             sysctl(&p, at, &[CTL_HW, HW_NCPU, 1], 0, Some(0), 0, 0).0,
             Err(Errno::ENOTDIR)
         );
-        // The registered leaf no subsystem registered (kern.pool_debug in these tests): the
-        // default's table, vslocked, which has no such integer.
+        // It is the default's table that says so, vslocked: a buffer that cannot be wired is
+        // the first answer.
         assert_eq!(
-            sysctl(&p, at, &[CTL_KERN, KERN_POOL_DEBUG], 0, Some(0), 0, 0).0,
-            Err(Errno::EOPNOTSUPP)
+            sysctl(&p, at, &[CTL_KERN, 99_999], old, Some(4), 0, 0).0,
+            Err(Errno::EFAULT)
+        );
+        // kern.pool_debug and kern.pool are the kernel's, served without the vslock.
+        assert_eq!(
+            sysctl(&p, at, &[CTL_KERN, KERN_POOL_DEBUG], 0, Some(0), 0, 0),
+            (Ok(()), Some(4))
         );
         assert_eq!(
-            sysctl(&p, at, &[CTL_KERN, KERN_POOL_DEBUG], old, Some(4), 0, 0).0,
-            Err(Errno::EFAULT)
+            sysctl(&p, at, &[CTL_KERN, KERN_POOL_DEBUG], old, Some(4), 0, 0),
+            (Ok(()), Some(4))
+        );
+        assert_eq!(
+            get_int(old),
+            hal::mem::pool::POOL_DEBUG.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            sysctl(
+                &p,
+                at,
+                &[CTL_KERN, KERN_POOL, KERN_POOL_NPOOLS],
+                old,
+                Some(4),
+                0,
+                0
+            ),
+            (Ok(()), Some(4))
+        );
+        assert_eq!(
+            sysctl(&p, at, &[CTL_KERN, KERN_POOL, 99], old, Some(4), 0, 0).0,
+            Err(Errno::EOPNOTSUPP)
         );
         // A leaf read through sysctl(2): kern.ostype.
         let (r, len) = sysctl(&p, at, &[CTL_KERN, KERN_OSTYPE], old, Some(32), 0, 0);
@@ -3690,6 +3716,8 @@ mod tests {
             KERN_OSTYPE,
             KERN_TTY,
             KERN_AUDIO,
+            KERN_POOL,
+            KERN_POOL_DEBUG,
             -1,
             KERN_MAXID as i32,
         ] {

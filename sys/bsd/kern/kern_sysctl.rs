@@ -56,9 +56,6 @@
 //! `kernel::base::sysctl_file`: `kern.file`). What is left here reaches a subsystem still in
 //! `bsd`, and goes with it:
 //! - `kern.malloc` (`kern_malloc`): N9.3;
-//! - `kern.pool`, `kern.pool_debug` (`kern_pool`, `kern_pool_debug`): the kernel's since N9.2
-//!   (`kernel::base::pool`), only registered here; they go with `kern.malloc`, the last of the
-//!   `kern` nodes (N9.3);
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
 //! - the `ddb` tree and the variable of `kern.splassert` (`SPLASSERT_VAR`): N9.11;
@@ -140,27 +137,13 @@ impl SysctlNode for ProcNode {
     }
 }
 
-/// `kern.pool_debug`: a change reclaims every pool.
-fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    kernel::base::pool::sysctl_pool_debug(req)
-}
-
 /// `kern.malloc`.
 fn kern_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_malloc(name, req.oldp, req.oldlenp, req.newp, req.newlen)
 }
 
-/// `kern.pool`.
-fn kern_pool(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    kernel::base::pool::sysctl_dopool(name, req)
-}
-
 /// The `kern` nodes of `bsd`'s subsystems, by id.
-static KERN_NODES: [(i32, &dyn SysctlNode); 3] = [
-    (KERN_POOL_DEBUG, &Node(kern_pool_debug)),
-    (KERN_MALLOCSTATS, &Node(kern_malloc)),
-    (KERN_POOL, &Node(kern_pool)),
-];
+static KERN_NODES: [(i32, &dyn SysctlNode); 1] = [(KERN_MALLOCSTATS, &Node(kern_malloc))];
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
 /// `conf/vers.rs`, and the machine's name.
