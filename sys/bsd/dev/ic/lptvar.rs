@@ -139,7 +139,8 @@ pub struct LptSoftc {
 }
 
 // SAFETY: `#[repr(C)]` with the device first; the other members are `Cell`s of integers,
-// pointers and `Option`s of bus handles, and the timeout, all valid as zero bits.
+// pointers and `Option`s of bus handles, `sc_block`, an optional array whose zero bytes are
+// `None` (`hal::mem::malloc`'s compile-time assertion), and the timeout, all valid as zero bits.
 unsafe impl Softc for LptSoftc {}
 /* </CODE> */
 

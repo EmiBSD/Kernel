@@ -275,9 +275,12 @@ fn new_header(id: &Ident<'_>, flags: i32) -> NonNull<Device> {
     let devp = NonNull::from(&mut mem[..]).cast::<Device>();
     kassert!(devp.as_ptr().is_aligned());
     // SAFETY: at least `ca_devsize` zeroed bytes, at least a `Device` (checked above), aligned
-    // as malloc(9)'s blocks are; all-zero is a valid `Device`. The block is `mem`'s, which the
-    // header keeps from here on (`dv_block`) and nothing reads through again: what the drivers
-    // write through this pointer has no other way to it.
+    // as malloc(9)'s blocks are. All-zero is a valid `Device`: its class (0 is `DV_DULL`),
+    // numbers, options of pointers and of references, whose null is `None`, and `dv_block`, an
+    // optional array whose zero bytes are `None` by `hal::mem::malloc`'s compile-time assertion
+    // that it has no tag. The block is `mem`'s, which the header keeps from here on
+    // (`dv_block`) and nothing reads through again: what the drivers write through this pointer
+    // has no other way to it.
     let dev = unsafe { devp.as_ref() };
 
     dev.dv_block.set(Some(mem));
