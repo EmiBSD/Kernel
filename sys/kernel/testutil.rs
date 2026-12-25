@@ -818,12 +818,19 @@ pub struct MemVnode {
     at_last_vrele: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
     vtype: Mutex<crate::vm::vnode::VType>,
+    /// `va_flags`, for `VOP_GETATTR`.
+    va_flags: std::sync::atomic::AtomicU32,
 }
 
 impl MemVnode {
     /// Sets `v_type` (`vgone` makes it `VBAD`).
     pub fn set_vtype(&self, t: crate::vm::vnode::VType) {
         *lock_any(&self.vtype) = t;
+    }
+
+    /// Sets `va_flags` (`chflags(2)`), what `VOP_GETATTR` reports.
+    pub fn set_va_flags(&self, flags: u32) {
+        self.va_flags.store(flags, Ordering::Relaxed);
     }
 
     /// `v_usecount`.
@@ -959,7 +966,7 @@ impl VnodeOps for MemVnode {
     }
 
     fn attr_flags(&'static self) -> Result<u64, Errno> {
-        Ok(0)
+        Ok(u64::from(self.va_flags.load(Ordering::Relaxed)))
     }
 
     fn served_by_process(&self) -> bool {
@@ -1146,6 +1153,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         served: std::sync::atomic::AtomicBool::new(false),
         at_last_vrele: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
+        va_flags: std::sync::atomic::AtomicU32::new(0),
     }))
 }
 static TEST_INTR: TestIntr = TestIntr;
