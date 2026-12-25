@@ -70,7 +70,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.7 | the glue of open files and `uiomove` | N9.0.5 |
 | N9.8 | the glue of processes: the kernel implements its own | N9.5, N9.7 |
 | N9.9 | the system calls' rows: `kernel::api` calls the kernel directly | N9.8 |
-| N9.10 | the entry at boot, `hal`'s | none |
+| N9.10 | the entry at boot, `hal`'s (done 2026-12-25) | none |
 | N9.11 | printf, panic and ddb | N9.10 |
 | N9.1 | the device switch, `cfdata[]` and the protocols' tables | N9.7, N9.8, N9.11 |
 | N9.12 | machdep and autoconf's glue | N9.1, N9.3, N9.5, N9.11 |

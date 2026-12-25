@@ -11,7 +11,7 @@
 # /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
-forbid_floor = 935
+forbid_floor = 936
 legacy_ceiling = 221
 legacy_baseline = 8748
 hal_ceiling = 600
@@ -31,11 +31,11 @@ total = 131
 
 [[subsystem]]
 name = "arch/arm64"
-total = 263
+total = 239
 
 [[subsystem]]
 name = "arch/host"
-total = 18
+total = 16
 
 [[subsystem]]
 name = "benches"
@@ -99,7 +99,7 @@ total = 0
 
 [[subsystem]]
 name = "machine"
-total = 20
+total = 18
 
 [[subsystem]]
 name = "net"
@@ -111,7 +111,7 @@ total = 7
 
 [[subsystem]]
 name = "stand"
-total = 187
+total = 180
 
 [[subsystem]]
 name = "sys"
