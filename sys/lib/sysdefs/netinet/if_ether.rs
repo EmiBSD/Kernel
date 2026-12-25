@@ -110,12 +110,25 @@
 //!   ether_arp` (28 bytes, `struct arphdr` of `sysdefs::net::if_arp` first, with the C's
 //!   `arp_hrd`.. `#define`s as accessors), `struct sockaddr_inarp` (16), `SIN_PROXY`,
 //!   `RTF_USETRAILERS` and `RTF_PERMANENT_ARP` (`arp(8)` reads them); `bsd`'s copies went.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::net::if_arp::Arphdr;
 use crate::net::route::{RTF_PROTO1, RTF_PROTO3};
 use crate::netinet::in_::InAddr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/if.h", "net/if_arp.h", "net/route.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "net/if_arp.h", "net/route.h", "netinet/in.h";
+    struct ether_addr = EtherAddr;
+    struct ether_header = EtherHeader;
+    struct ether_vlan_header = EtherVlanHeader;
+    struct ether_arp = EtherArp;
+    struct sockaddr_inarp = SockaddrInarp;
+}
 
 /// `ETHER_ADDR_LEN`: an Ethernet address's length.
 pub const ETHER_ADDR_LEN: usize = 6;

@@ -81,8 +81,17 @@
 //! - [`Tcphdr`] and [`TcpInfo`] are `abi_pod!` images (their fields' tiling checked at compile
 //!   time), so they are copied as bytes (`hal::user::bytes_of`, `hal::mem::pod::view`) where LZ
 //!   transmuted or cast.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
+
+crate::c_abi! {
+    after "sys/types.h";
+    typedef tcp_seq = TcpSeq;
+    struct tcphdr = Tcphdr { th_x2_off: bits "th_x2 th_off" };
+    struct tcp_info = TcpInfo;
+}
 
 /// `tcp_seq`: a TCP sequence number, compared modulo 2^32 (`netinet/tcp_seq.rs`).
 pub type TcpSeq = u32;

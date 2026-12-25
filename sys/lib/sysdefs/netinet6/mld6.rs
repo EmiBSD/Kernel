@@ -126,12 +126,24 @@
 //! ## Redesign
 //! - N6.5a: the header half of LZ's `bsd` `sys/netinet6/mld6.rs` (which `mld6.c` shared)
 //!   moved here, each structure an `abi_pod!` image.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: [`Mldv2Query`] and [`Mldv2Record`] are packed as the C's `__packed` declares them.
 
 use core::mem::size_of;
 
 use crate::base::endian::ntohs;
 use crate::netinet::icmp6::Icmp6Hdr;
 use crate::netinet6::in6::In6Addr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/ip6.h", "netinet/icmp6.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h", "netinet/ip6.h", "netinet/icmp6.h";
+    struct mldv2_query = Mldv2Query;
+    struct mldv2_report = Mldv2Report;
+    struct mldv2_record = Mldv2Record;
+}
 
 /// Minimum length of any MLD protocol message.
 pub const MLD_MINLEN: usize = size_of::<Icmp6Hdr>();
@@ -172,7 +184,7 @@ pub const MLD_V1_MAX_RI: u32 = 10;
 pub const MLD_TIMER_SCALE: u32 = 1000;
 
 /// `struct mldv2_query`: MLD v2 query format (followed by 1..numsrc source addresses).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mldv2Query {
     /// ICMPv6 header.
@@ -226,7 +238,7 @@ impl Mldv2Report {
 }
 
 /// `struct mldv2_record`: a report record (followed by 1..numsrc source addresses).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mldv2Record {
     /// Record type.

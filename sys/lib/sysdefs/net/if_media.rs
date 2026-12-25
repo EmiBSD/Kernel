@@ -165,8 +165,19 @@
 //! - N6.3a: the header's words and the baudrate table moved from `bsd`'s
 //!   `sys/net/if_media.rs` into `hal`, beside `<net/if.h>`'s (`crate::net::if_`), so the
 //!   kernel's interface layer and `bsd`'s drivers share one copy; `bsd` re-exports them.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: `IfmediaBaudrate` is `#[repr(C)]` (the check asks it); its two words lie where they did.
+//!   No header names `IFMEDIA_BAUDRATE_DESCRIPTIONS` (it is `if_media.c`'s array of the macro
+//!   `IFM_BAUDRATE_DESCRIPTIONS`): a test-ref test compares it row by row.
 
 use crate::net::if_::{if_gbps, if_kbps, if_mbps};
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct ifmedia_baudrate = IfmediaBaudrate;
+    rust IFMEDIA_BAUDRATE_DESCRIPTIONS;
+}
 
 // Ethernet
 
@@ -682,6 +693,7 @@ pub const IFM_INST_MAX: u64 = ifm_inst(IFM_IMASK);
 pub const IFM_INST_ANY: u64 = u64::MAX;
 
 /// `struct ifmedia_baudrate`: the baudrate of a media word.
+#[repr(C)]
 pub struct IfmediaBaudrate {
     /// `ifmb_word`: media word.
     pub ifmb_word: u64,

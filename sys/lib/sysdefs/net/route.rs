@@ -181,10 +181,26 @@
 //! - LZ's `#[repr(C)]` structures with a runtime size check -> `AbiPod` images, so a message
 //!   is built and read in a byte buffer through `hal::mem::pod` with no padding byte left
 //!   uninitialised; LZ's size asserts (route.rs's) are `const` here.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::base::types::{Pid, SaFamily};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/if.h";
+    struct rt_metrics = RtMetrics;
+    struct rtstat = Rtstat;
+    struct rt_tableinfo = RtTableinfo;
+    struct rt_msghdr = RtMsghdr;
+    struct sockaddr_rtlabel = SockaddrRtlabel;
+    struct sockaddr_rtdns = SockaddrRtdns;
+    struct sockaddr_rtstatic = SockaddrRtstatic;
+    struct sockaddr_rtsearch = SockaddrRtsearch;
+    kernel RTM_RTTUNIT;
+    kernel after "sys/param.h", "sys/refcnt.h", "sys/socket.h", "net/if.h";
+}
 
 /// `RTF_UP`: route usable.
 pub const RTF_UP: u32 = 0x1;

@@ -66,8 +66,17 @@
 //! ## Redesign
 //! - LZ's image in `bsd`'s `sys/netinet/igmp_var.rs` -> `hal`, an `abi_pod!`; the `_KERNEL`
 //!   part (the counters, `struct igmp_pktinfo`) is `kernel::netinet::igmp_var`'s.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
+        "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h", "sys/percpu.h";
+    struct igmpstat = Igmpstat;
+}
 
 /// `IGMPCTL_STATS`: IGMP statistics.
 pub const IGMPCTL_STATS: i32 = 1;

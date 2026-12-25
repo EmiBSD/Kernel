@@ -63,8 +63,19 @@
 //! - The structures are `abi_pod!`: the listed fields are proved at compile time to tile each
 //!   one, so the holes the C compiler leaves are named members, zero in a zeroed image. Every
 //!   size and offset is checked below against the literals of the C header on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct hfsc_pktcntr = HfscPktcntr;
+    struct hfsc_sc = HfscSc;
+    struct hfsc_class_stats = HfscClassStats;
+    kernel HFSC_DEFAULT_QLIMIT;
+}
 
 // hfsc class flags
+
 /// `HFSC_DEFAULTCLASS`: the default class.
 pub const HFSC_DEFAULTCLASS: i32 = 0x1000;
 

@@ -127,10 +127,17 @@
 //! - LZ's constants and image in `bsd`'s `sys/netinet/igmp.rs` (beside igmp.c) -> `hal`, the
 //!   image an `abi_pod!`; the protocol (igmp.c, and the header's `_KERNEL` prototype
 //!   `rti_delete`) is `kernel::netinet::igmp`'s.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::netinet::in_::InAddr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct igmp = Igmp;
+}
 
 /// `IGMP_MINLEN`.
 pub const IGMP_MINLEN: usize = 8;

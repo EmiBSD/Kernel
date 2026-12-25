@@ -128,11 +128,25 @@
 //! - The `BIOCSRTIMEOUT`/`BIOCGRTIMEOUT`/`BIOCSWTIMEOUT`/`BIOCGWTIMEOUT` numbers are sized by
 //!   `struct timeval`'s image in `hal`, [`IfTimeval`] (16 bytes on LP64, as `kernel::time::clock`'s
 //!   `Timeval`), and `BIOCGETIF`/`BIOCSETIF` by [`Ifreq`].
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 use crate::net::if_::{IfTimeval, Ifreq};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/time.h", "sys/ioctl.h", "sys/socket.h", "net/if.h";
+    struct bpf_program = BpfProgram;
+    struct bpf_stat = BpfStat;
+    struct bpf_version = BpfVersion;
+    struct bpf_timeval = BpfTimeval;
+    struct bpf_hdr = BpfHdr;
+    struct bpf_insn = BpfInsn;
+    struct bpf_dltlist = BpfDltlist;
+    kernel BPF_MAXINSNS, SIZEOF_BPF_HDR;
+}
 
 /// `BPF_RELEASE`: BSD style release date.
 pub const BPF_RELEASE: i32 = 199606;
