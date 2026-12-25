@@ -439,12 +439,12 @@ mod tests {
         let armed = || ddb.with(|s| s.regs.single_steps());
         db_restart_at_pc(ddb, false);
         assert!(!armed());
-        db_single_step_cmd(ddb, 0, false, -1, b"").unwrap();
+        db_single_step_cmd(ddb, 0, false, -1, b"");
         db_restart_at_pc(ddb, false);
         assert!(armed());
         assert!(db_stop_at_pc(ddb, &mut false));
         assert!(!armed());
-        db_continue_cmd(ddb, 0, false, -1, b"").unwrap();
+        db_continue_cmd(ddb, 0, false, -1, b"");
         db_restart_at_pc(ddb, false);
         assert!(!armed());
         db_restart_at_pc(ddb, true);
@@ -458,13 +458,13 @@ mod tests {
     #[test]
     fn instructions_are_counted() {
         let ddb = &Ddb::new();
-        db_continue_cmd(ddb, 0, false, -1, b"c").unwrap();
+        db_continue_cmd(ddb, 0, false, -1, b"c");
         for _ in 0..3 {
             db_restart_at_pc(ddb, false);
             assert!(!db_stop_at_pc(ddb, &mut true));
         }
         assert_eq!(ddb.with(|s| s.run.inst_count), 3);
-        db_continue_cmd(ddb, 0, false, -1, b"").unwrap();
+        db_continue_cmd(ddb, 0, false, -1, b"");
         assert_eq!(ddb.with(|s| s.run.inst_count), 0);
     }
 }
