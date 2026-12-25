@@ -72,6 +72,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use super::machine::db_enter;
+use super::output::{DB_MAX_TAB_STOP, DB_MIN_TAB_STOP};
 use super::var::{
     DBCTL_CONSOLE, DBCTL_LOG, DBCTL_MAXLINE, DBCTL_MAXWIDTH, DBCTL_PANIC, DBCTL_RADIX,
     DBCTL_SUSPEND, DBCTL_TABSTOP, DBCTL_TRIGGER, Ddb,
@@ -153,7 +154,12 @@ pub fn ddb_sysctl<G: ProcGlue>(
             let ddb_vars = [
                 bounded(DBCTL_RADIX, &ddb.out.radix, 8, 16),
                 bounded(DBCTL_MAXWIDTH, &ddb.out.max_width, 0, i32::MAX),
-                bounded(DBCTL_TABSTOP, &ddb.out.tab_stop_width, 1, 16),
+                bounded(
+                    DBCTL_TABSTOP,
+                    &ddb.out.tab_stop_width,
+                    DB_MIN_TAB_STOP,
+                    DB_MAX_TAB_STOP,
+                ),
                 bounded(DBCTL_MAXLINE, &ddb.out.max_line, 0, i32::MAX),
                 bounded(DBCTL_LOG, &ddb.log, 0, 1),
                 bounded(DBCTL_SUSPEND, &ddb.suspend, 0, 1),
