@@ -339,7 +339,8 @@ fn create_ticket<G: crate::proc::ProcGlue>(name: &[u8], t: usize) -> Result<(), 
 /// pegged to the primary CPU.
 fn peg_primary<G: crate::proc::ProcGlue>() {
     let t = G::sched();
-    let primary = (0..hal::cpu::MAXCPUS).find(|&n| t.all_cpus.isset(n) && G::cpu_is_primary(n));
+    let primary =
+        (0..hal::cpu::MAXCPUS).find(|&n| t.all_cpus.isset(n) && crate::sched::cpu_is_primary(n));
     let Some(n) = primary else {
         kpanic(format_args!("softclock_thread: no primary CPU"));
     };

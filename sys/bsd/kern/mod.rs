@@ -37,7 +37,6 @@ pub mod hal_bridges;
 pub mod init_main;
 #[forbid(unsafe_code)]
 pub mod init_sysent;
-pub mod kern_clock;
 #[forbid(unsafe_code)]
 pub mod kern_clockintr;
 #[forbid(unsafe_code)]
@@ -54,8 +53,6 @@ pub mod kern_prot;
 #[forbid(unsafe_code)]
 pub mod kern_resource;
 pub mod kern_rwlock;
-#[forbid(unsafe_code)]
-pub mod kern_sched;
 #[forbid(unsafe_code)]
 pub mod kern_sig;
 #[forbid(unsafe_code)]
@@ -78,8 +75,6 @@ pub mod pipe_glue;
 pub mod proc_glue;
 #[cfg(feature = "alloc")]
 pub mod rust_alloc;
-#[forbid(unsafe_code)]
-pub mod sched_bsd;
 #[cfg(feature = "qemu")]
 pub mod selftest;
 #[forbid(unsafe_code)]
@@ -92,7 +87,6 @@ pub mod subr_log;
 pub mod subr_percpu;
 pub mod subr_pool;
 pub mod subr_prf;
-pub mod subr_prof;
 pub mod subr_tree;
 #[forbid(unsafe_code)]
 pub mod subr_xxx;

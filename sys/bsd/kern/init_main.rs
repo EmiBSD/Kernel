@@ -106,12 +106,10 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::dev::consfile::consfile_attach;
 use crate::dev::rnd::{arc4random, random_start};
-use crate::kern::kern_clock::initclocks;
 use crate::kern::kern_clockintr::clockqueue_init;
 use crate::kern::kern_descrip::{fdinit, filedesc_init};
 use crate::kern::kern_kthread::{kthread_create, kthread_run_deferred_queue};
 use crate::kern::kern_resource::lim_startup;
-use crate::kern::kern_sched::{sched_init, sched_init_cpu};
 use crate::kern::kern_sig::{siginit, signal_init};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_task::taskq_init;
@@ -119,7 +117,6 @@ use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
 use crate::kern::pipe_glue::pipe_init;
 use crate::kern::proc_glue::sys_execve;
 use crate::kern::proc_glue::{BsdProcGlue, chgproccnt, proc_tables, procinit};
-use crate::kern::sched_bsd::scheduler_start;
 use crate::kern::subr_autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use crate::kern::subr_prf::{Str, panic};
 use crate::kern::tty::tty_init;
@@ -152,8 +149,8 @@ use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
 use crate::sys::proc::{
-    BsdPgrpG, BsdProcessG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc,
-    ProcExt, Process, SONPROC, Session, SessionRef,
+    BsdPgrpG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc, ProcExt, Process,
+    SONPROC, Session, SessionRef,
 };
 use crate::sys::reboot::{RB_GOODRANDOM, RB_SINGLE};
 use crate::sys::resourcevar::{Plimit, PlimitRef};
@@ -242,7 +239,7 @@ pub const LIMIT0: Plimit = Plimit::new();
 pub static START_INIT_EXEC: AtomicI32 = AtomicI32::new(0);
 
 /// `process0`: process slot for kernel threads (a `static`, P4).
-pub static PROCESS0: Process = Process::new(0, BsdProcessG::new());
+pub static PROCESS0: Process = Process::new(0);
 
 /// `sigacts0`: process 0's signal actions.
 pub static SIGACTS0: Sigacts = Sigacts::new_static(&PROCESS0.ps_mtx);
@@ -410,19 +407,14 @@ pub fn main() -> ! {
     chgproccnt(0, 1);
 
     // Initialize run queues
-    sched_init();
+    kernel::sched::sched_init::<BsdProcGlue>();
     // sleep_queue_init(): the sleep queues are kernel::sched's, empty when made.
-    clockqueue_init(
-        crate::kern::kern_sched::cpu_number_of(ci),
-        Machine::cpu_is_primary(ci),
-    );
-    sched_init_cpu(ci);
+    let cpu = hal::cpu::cpu_number();
+    clockqueue_init(cpu, kernel::sched::cpu_is_primary(cpu));
+    kernel::sched::sched_init_cpu::<BsdProcGlue>(cpu);
     Machine::ci_randseed(ci).set((arc4random() & 0x7fff_ffff) + 1);
     // The randomized statclock's seed, the queue's own (N4.8a).
-    kernel::time::clockintr::set_randseed(
-        crate::kern::kern_sched::cpu_number_of(ci),
-        Machine::ci_randseed(ci).get(),
-    );
+    kernel::time::clockintr::set_randseed(cpu, Machine::ci_randseed(ci).get());
 
     // Initialize timeouts in process context.
     timeout_proc_init();
@@ -466,7 +458,7 @@ pub fn main() -> ! {
     vfsinit();
 
     // Start real time and statistics clocks.
-    initclocks();
+    kernel::time::clock::initclocks();
     #[cfg(feature = "qemu")]
     if crate::kern::selftest::clock_requested() {
         crate::kern::selftest::clock_check();
@@ -509,7 +501,7 @@ pub fn main() -> ! {
     // constant table here, so exec_maxhdrsz is a const fn (sys/exec.rs).
 
     // Start the scheduler
-    scheduler_start();
+    kernel::sched::scheduler_start::<BsdProcGlue>();
 
     // Create process 1 (init(8)). We do this now, as Unix has historically had init be
     // process 1, and changing this would probably upset a lot of people.

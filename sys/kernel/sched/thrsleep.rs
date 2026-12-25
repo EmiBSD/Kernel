@@ -557,7 +557,7 @@ mod tests {
 
     /// A thread of a process of its own.
     fn stranger() -> &'static T {
-        let other: &'static Process<G> = Box::leak(Box::new(Process::new(3, ())));
+        let other: &'static Process<G> = Box::leak(Box::new(Process::new(3)));
         Box::leak(Box::new(Thread::new_static(other, ())))
     }
 

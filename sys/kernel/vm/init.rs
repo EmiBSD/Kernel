@@ -61,7 +61,7 @@
 //!   `hal::vm::uvmexp`, so `uvm_init_percpu` does not call `counters_alloc_ncpus` (LZ's).
 //! - `uvm_km_page_init` and `uvm_km_page_lateinit` (`!__HAVE_PMAP_DIRECT`'s single-page
 //!   allocator) report themselves `unported`, as in LZ: both machines have a direct map.
-//! - `averunnable.fscale = FSCALE` is `bsd`'s scheduler's (`sched_bsd`), set there (LZ's).
+//! - `averunnable.fscale` is a constant, `kernel::sched::FSCALE`: `vm.loadavg` writes it (`vm::meter`).
 //!
 //! ## Redesign
 //! - The C switches both `kernel_map` and `kmem_map` to a best-fit allocator; LZ switched

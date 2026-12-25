@@ -95,7 +95,7 @@ impl<G> Default for SchedCpus<G> {
 
 impl<G: ProcGlue> CpuWalk for SchedCpus<G> {
     fn running(&self, n: usize) -> bool {
-        G::cpu_is_running(n)
+        crate::sched::cpu_is_running(n)
     }
 
     fn peg(&self, n: usize) {

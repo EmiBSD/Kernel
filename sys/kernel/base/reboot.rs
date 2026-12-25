@@ -142,9 +142,10 @@
 //!
 //! ## Redesign
 //! - `reboot` ends in the machine's `boot(9)`: on the arm64 target the kernel's own
-//!   (`kernel::base::boot::boot`, N7.boot9), called directly; elsewhere (amd64 until N10,
-//!   the host's double) through the `MachineBoot` bridge (bridges.toml), `bsd`'s machdep,
-//!   registered at boot, which the arm64 target does not compile. LZ called
+//!   (`kernel::base::boot::boot`, N7.boot9), called directly; elsewhere through the
+//!   `MachineBoot` bridge (bridges.toml), which the arm64 target does not compile and which
+//!   nothing registers since N9.0.4: it waits for amd64's `boot` at N10, and on the host
+//!   `reboot` ends in `machine_boot`'s `panic(9)`. LZ called
 //!   `crate::machine::cpu::boot` directly. `reboot` is generic over the process glue for
 //!   the kernel's `boot`'s `vfs_shutdown(curproc)`.
 //! - `rebooting` is read by the kernel crate here ([`rebooting`]), not through `SysInfo`.
@@ -233,9 +234,10 @@ static POWERDOWNFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 /// first [`powerbutton_event`].
 static POWERDOWN_TASK: Task = Task::unset();
 
-/// The machine's `boot(9)` where it is still `bsd`'s machdep (amd64's, until N10, and the
-/// host's double): the sync, the halt, power-down or reset `howto` asks for. The arm64
-/// target compiles none: its `boot` is the kernel's (N7.boot9).
+/// The machine's `boot(9)` where it is not the kernel's yet (amd64's, until N10): the sync,
+/// the halt, power-down or reset `howto` asks for. Nothing implements it since N9.0.4 but a
+/// dead item of `bsd` (`NEVER_SET` in its `build.rs`). The arm64 target compiles none: its
+/// `boot` is the kernel's (N7.boot9).
 #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 pub trait MachineBoot: Sync {
     /// `boot(howto)`: never returns.
@@ -256,7 +258,7 @@ pub fn sys_reboot<G: ProcGlue>(p: &Thread<G>, opt: i32) -> Result<Infallible, Er
     suser(p)?;
 
     sched_stop_secondary_cpus::<G>();
-    kassert!(G::cpu_is_primary(hal::cpu::cpu_number()));
+    kassert!(crate::sched::cpu_is_primary(hal::cpu::cpu_number()));
     reboot::<G>(opt)
     // NOTREACHED
 }

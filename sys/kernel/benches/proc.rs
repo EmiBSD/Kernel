@@ -325,7 +325,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
     type FileGlue = BenchFiles;
@@ -344,17 +343,6 @@ impl ProcGlue for BenchGlue {
     }
     fn exit1(_p: &proc::Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
         std::panic!("exit1 in a bench (signal {xsig})")
-    }
-    /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
-    fn setitimer(
-        _which: i32,
-        _itv: Option<&kernel::time::Itimerval>,
-        _olditv: Option<&mut kernel::time::Itimerval>,
-    ) {
-    }
-    /// No per-CPU slice start: the uptime itself (no running part).
-    fn spc_runtime() -> kernel::time::clock::Timespec {
-        kernel::time::tc::nanouptime()
     }
     fn process_ref(pr: &Process<Self>) -> proc::ProcessRef<Self> {
         match hal::mem::pool::PoolArc::from_ref(pr) {
@@ -444,7 +432,7 @@ fn main() {
     klock::kernel_lock();
     proc::procinit::<BenchGlue>(1024, 1024);
 
-    let pr = proc::process_alloc::<BenchGlue>(42, ());
+    let pr = proc::process_alloc::<BenchGlue>(42);
     let a = ids(1000);
     let b = ids(1001);
     drop(pr.set_ucred(a.clone()));
@@ -469,9 +457,9 @@ fn main() {
         drop(g);
         let _ = fp.frele(Some(&t));
     }
-    let other = proc::process_alloc::<BenchGlue>(4242, ());
+    let other = proc::process_alloc::<BenchGlue>(4242);
     let pid: Pid = 4242;
-    let joined = proc::process_alloc::<BenchGlue>(43, ());
+    let joined = proc::process_alloc::<BenchGlue>(43);
     {
         let mut g = joined.ps_mtx.lock();
         for i in 0..8 {
@@ -485,7 +473,7 @@ fn main() {
     // The joining thread's order number, as `exit1` reads it from the thread (`p_seq`).
     let next_seq = std::cell::Cell::new(8u64);
 
-    let mainpr = proc::process_alloc::<BenchGlue>(44, ());
+    let mainpr = proc::process_alloc::<BenchGlue>(44);
     let main = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&mainpr, ())));
 
     // N8.9b: the kernel buffer of exec.args-64, 80 strings of 8 bytes and their NULs, its
@@ -691,7 +679,7 @@ fn main() {
 
     // N4.6b: the sysctl core. A process in a session of its own, with its main thread, on
     // the lists (pid 4545), and a registered leaf.
-    let listed = proc::process_alloc::<BenchGlue>(4545, ());
+    let listed = proc::process_alloc::<BenchGlue>(4545);
     drop(listed.set_ucred(ids(1000)));
     proc::enternewpgrp(
         &listed,

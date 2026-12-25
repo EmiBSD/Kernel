@@ -1583,10 +1583,10 @@ pub(crate) mod tests {
 
     /// The thread of a new process of `G`, the `curproc`-to-be of the test: root's
     /// credentials, signal actions, on its process's list.
-    fn thread<G: ProcGlue<ProcessG = (), ThreadG = ()>>() -> &'static Thread<G> {
+    fn thread<G: ProcGlue<ThreadG = ()>>() -> &'static Thread<G> {
         testutil::install();
         procinit::<G>(64, 64);
-        let pr = process_alloc::<G>(PID, ());
+        let pr = process_alloc::<G>(PID);
         pr.set_comm(b"prog");
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         {
