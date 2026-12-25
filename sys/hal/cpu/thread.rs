@@ -80,7 +80,8 @@
 //!   lock (`p_vmspace`, which the C reads at every system call and user fault with one load),
 //!   and [`current_pin_of`], the running thread pinned from a plain borrow of it.
 //!   [`set_current_static`] takes the scheduler's lock for the thread it makes current, so
-//!   that no writer of a thread not running yet ([`set_space`]) can cross it. Nobody else reads
+//!   that no writer of a thread not running yet ([`set_space`]) can cross it, and on the machine
+//!   refuses one that sleeps or waits for a CPU (past caring neither: E8). Nobody else reads
 //!   the slot: the scheduler, which weighs threads that wait for a CPU by their resident pages,
 //!   asks the machine slot's pmap under its own lock ([`resident_count`]). N9.10's `set_pmap`
 //!   is part of [`set_space`], the one writer of both.
@@ -126,7 +127,8 @@
 //!   [`boot_uarea`] (`proc0`'s, `hal`'s static) and cleared at a CPU's start by the
 //!   machine's `clear_current_pcb`, only while `curproc` is null; `ci_curproc` by the switch
 //!   and by [`set_current_static`], which takes a thread only on a CPU running none
-//!   (`curproc` null, or the same thread again). So no safe call rewrites them under a
+//!   (`curproc` null, or the same thread again) and which no other CPU runs, past caring
+//!   apart (E8's exception). So no safe call rewrites them under a
 //!   running thread (whose context `switch_to` would then save elsewhere, or whose stack
 //!   `take_uarea` would free), no caller-chosen address reaches either, and the switch checks
 //!   both (`curproc` is the old thread, and on the machine `curpcb` its pcb). Not covered: a
@@ -138,7 +140,9 @@
 //! - E6 (K2 of the closing review): a u-area is given back, or its first frames built, only
 //!   while no context of its thread lives on it. The slot's context state says so in O(1):
 //!   none, then fresh (`thread_setup`/`thread_restart`, refused for a live or dead thread),
-//!   then live (a `Next` made of it, `set_current_static`), then dead (`exit_to_idle` from
+//!   then live (a `Next` made of it, or `set_current_static`, which on the machine refuses one
+//!   that is live already and not this CPU's own: it sleeps or is queued, with frames of its
+//!   own; E8 names the exception), then dead (`exit_to_idle` from
 //!   it, under the hold, so the lock's release on the next thread comes after this CPU left
 //!   its stack). `take_uarea` refuses a live context (running, or suspended in a switch:
 //!   frames, and pinned and linked items, are on that stack); `Next::of` refuses a dead
@@ -170,6 +174,18 @@
 //!   else reads or writes the slot meanwhile. One that dies with a loan out took the frame
 //!   that had it along (E6's premise: it left nothing of its stack to others): the count
 //!   goes with the thread, and the writer that finds it dead does not ask for it.
+//!
+//!   The exception to this, to E5's "which no other CPU runs" and to E6's refusal of a live
+//!   thread: past caring (`hal::cpu::past_caring`, a panic or ddb, the trust boundary of
+//!   `hal::cpu::set_panicking`) [`set_current_static`] takes no lock and refuses only a dead
+//!   thread. Its one caller there is ddb's `boot` typed on a CPU that runs no thread, one that
+//!   hatches: `proc0` becomes its current thread, as the C's plain store has it, while `proc0`
+//!   sleeps or another CPU runs it. The lock may be the one that a stopped CPU, or this one,
+//!   holds for ever. It harms nothing there. The other CPUs are stopped in ddb. This one goes
+//!   to `boot(9)`, which never returns, and it cannot leave `proc0` for another thread, whose
+//!   context it would save over the real one: [`switch_to`] finds that `curpcb` is not
+//!   `proc0`'s. And nobody changes `proc0`'s address space any more: `main` gives it
+//!   its own before the first CPU hatches. So two CPUs at most read one slot that nobody writes.
 
 use core::any::TypeId;
 use core::cell::UnsafeCell;
@@ -1003,29 +1019,42 @@ pub fn need_resched_here() {
 
 /// `curproc = p` on this CPU for a thread that lives for ever (`main`'s `curproc = &proc0`),
 /// or none (`None`: a secondary CPU before its idle thread runs). On the machine only a CPU
-/// running no thread takes one (the C writes `curproc` in `main` and the switch alone, E5):
-/// `curproc` must be null or `t` already, else `panic(9)`; so no running thread's `curproc`
-/// is rewritten under it. The host's tests set and clear it freely (each test thread is a CPU
-/// of its own). Panics everywhere for a thread another CPU runs.
+/// running no thread takes one (the C writes `curproc` in `main`, in ddb's `boot` and in the
+/// switch alone, E5): `curproc` must be null or `t` already, else `panic(9)`; so no running
+/// thread's `curproc` is rewritten under it. The host's tests set and clear it freely (each test
+/// thread is a CPU of its own).
+///
+/// Panics everywhere for a dead thread and for one that another CPU runs, and on the machine for
+/// one that has run and does not run here: it sleeps or waits for a CPU, and a switch alone
+/// brings it back (E6). Past caring only the dead one is refused, and no lock is taken: ddb's
+/// `boot` on a CPU without a thread must not wait for a CPU that ddb stopped (E8).
 pub fn set_current_static<T: ThreadLayout>(t: Option<Pin<&'static T>>) {
+    make_current(t, crate::cpu::past_caring());
+}
+
+/// [`set_current_static`], `past_caring` or not.
+fn make_current<T: ThreadLayout>(t: Option<Pin<&'static T>>, past_caring: bool) {
     check_type::<T>();
     let me = crate::cpu::curcpu();
     let p = t.map_or(core::ptr::null(), |t| {
         core::ptr::from_ref(t.get_ref()).cast::<()>()
     });
-    if cfg!(target_os = "none") && !me.curproc().is_null() && me.curproc() != p {
+    let here = me.curproc() == p;
+    if cfg!(target_os = "none") && !me.curproc().is_null() && !here {
         hal_panic(format_args!("curproc: this CPU runs a thread already"));
     }
     // Under the scheduler's lock, so that a thread is made current by one CPU, and never while
     // `set_space` or `take_uarea` changes it as one that does not run (E6, E8).
-    let h = t.is_some().then(sched_lock);
+    let h = (t.is_some() && !past_caring).then(sched_lock);
     if let Some(t) = t {
-        if crate::cpu::cores().any(|c| !core::ptr::eq(c, me) && c.curproc() == p) {
+        if !past_caring && crate::cpu::cores().any(|c| !core::ptr::eq(c, me) && c.curproc() == p) {
             hal_panic(format_args!("curproc: the thread runs on another CPU"));
         }
         let slot = slot_of(t.get_ref());
-        if slot.ctx() == CTX_DEAD {
-            hal_panic(format_args!("curproc: the thread is dead"));
+        // The host's tests take a thread off its CPU and put it back without a switch.
+        let may_live = here || past_caring || cfg!(not(target_os = "none"));
+        if let Some(why) = not_to_be_current(slot.ctx(), may_live) {
+            hal_panic(format_args!("curproc: {why}"));
         }
         // It runs here from now on (E6).
         slot.ctx.store(CTX_LIVE, AtomicOrdering::Release);
@@ -1037,6 +1066,17 @@ pub fn set_current_static<T: ThreadLayout>(t: Option<Pin<&'static T>>) {
     #[cfg(not(target_os = "none"))]
     if p.is_null() {
         crate::arch::current::cpu::release_current();
+    }
+}
+
+/// Why a thread whose context is `ctx` is not made current without a switch (E6): it is dead, or
+/// it lives, asleep or in a queue, unless a live one is accepted (`may_live`: it runs here
+/// already, or nobody cares any more).
+const fn not_to_be_current(ctx: u8, may_live: bool) -> Option<&'static str> {
+    match ctx {
+        CTX_DEAD => Some("the thread is dead"),
+        CTX_LIVE if !may_live => Some("the thread sleeps or waits for a CPU"),
+        _ => None,
     }
 }
 
@@ -1657,6 +1697,48 @@ pub(crate) mod tests {
         other.set_curproc(core::ptr::null());
         set_current_static(Some(crate::ds::pin::pin_static(t)));
         set_current_static::<TestThread>(None);
+    }
+
+    /// E6: a thread is made current without a switch before its first run, or where it runs
+    /// already; one that sleeps or is queued only past caring, and a dead one never.
+    #[test]
+    fn a_thread_that_waits_is_not_made_current() {
+        for (ctx, may_live, refused) in [
+            (CTX_NONE, false, false),
+            (CTX_FRESH, false, false),
+            (CTX_LIVE, false, true),
+            (CTX_LIVE, true, false),
+            (CTX_DEAD, false, true),
+            (CTX_DEAD, true, true),
+        ] {
+            let why = not_to_be_current(ctx, may_live);
+            assert_eq!(why.is_some(), refused, "{ctx} {may_live}");
+        }
+    }
+
+    /// Past caring (ddb's `boot` on a CPU with no thread) a thread is made current without the
+    /// scheduler's lock, which this CPU may hold or a stopped one, and though another CPU runs
+    /// it; a dead one is refused all the same.
+    #[test]
+    fn past_caring_a_thread_is_made_current_with_no_lock() {
+        crate::testutil::install();
+        let t = test_thread();
+        let pinned = crate::ds::pin::pin_static(t);
+        let other: &'static crate::cpu::CpuCore =
+            std::boxed::Box::leak(std::boxed::Box::new(crate::cpu::CpuCore::new()));
+        crate::cpu::attach(other, 247);
+        other.set_curproc(core::ptr::from_ref(t).cast());
+        let h = sched_lock();
+        make_current(Some(pinned), true); // with the lock taken it would be "locking against myself"
+        assert!(sched_locked(), "still the hold's");
+        assert_eq!(current_addr(), core::ptr::from_ref(t).addr());
+        assert_eq!(t.machine.ctx(), CTX_LIVE);
+        make_current::<TestThread>(None, true);
+        t.machine.ctx.store(CTX_DEAD, AtomicOrdering::Release);
+        let dead = catch_unwind(AssertUnwindSafe(|| make_current(Some(pinned), true)));
+        assert!(dead.is_err());
+        drop(h);
+        other.set_curproc(core::ptr::null());
     }
 
     /// `need_resched`: the CPU named is asked, and the thread it runs, if any, is owed an AST;
