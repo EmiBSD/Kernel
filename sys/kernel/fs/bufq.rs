@@ -394,7 +394,15 @@ pub fn bufq_destroy(bq: &Bufq) {
 pub fn bufq_queue(bq: &BufqRef, t: BufRef) {
     let m = bufq_member(&t);
     Buf::park_queued(t, bq.clone());
-    bufq_queue_member(bq, m);
+
+    let mut st = bq.st.lock();
+    while bq.stop.load(Ordering::Relaxed) != 0 {
+        let _ = st.sleep_nsec(&raw const bq.stop, PRIBIO, "bqqueue", INFSLP);
+    }
+
+    bq.outstanding.fetch_add(1, Ordering::Relaxed);
+    note_queued(m.get(), bq);
+    st.discipline().queue(m);
 }
 
 /// The link a discipline orders the token `t`'s buffer by: counted for a cache buffer, the
@@ -435,52 +443,10 @@ pub fn bufq_unpark(m: Member<ByBufhead>) -> BufRef {
     }
 }
 
-/// [`bufq_queue`] of a cache or physio buffer a legacy strategy routine holds by address, its
-/// token parked in it (`bsd`'s boundary): the token stays parked and the buffer is queued by a
-/// counted link of its own, so neither a take nor a park of the token costs a section of the
-/// cache's lock (one section sets `b_bq`). `false`, with nothing done, for a buffer with no
-/// token parked or one a driver embeds (the caller queues its token).
-pub fn bufq_queue_parked(bq: &BufqRef, bp: &Buf) -> bool {
-    // The caller holds the buffer busy: its parked token, which holds a counted link, stays
-    // until the caller gives the buffer back.
-    if !bp.is_parked() || !bp.is_owned() {
-        return false;
-    }
-    bp.set_bq(Some(bq.clone()));
-    bufq_queue_member(bq, Member::counted(bp));
-    true
-}
-
-/// [`bufq_queue`]'s part under the queue's lock: `m`'s buffer, its token parked and its
-/// `b_bq` set, onto `bq`.
-fn bufq_queue_member(bq: &BufqRef, m: Member<ByBufhead>) {
-    let mut st = bq.st.lock();
-    while bq.stop.load(Ordering::Relaxed) != 0 {
-        let _ = st.sleep_nsec(&raw const bq.stop, PRIBIO, "bqqueue", INFSLP);
-    }
-
-    bq.outstanding.fetch_add(1, Ordering::Relaxed);
-    note_queued(m.get(), bq);
-    st.discipline().queue(m);
-}
-
 /// `bufq_dequeue(bq)`: the next buffer for the disk, its token taken back.
 pub fn bufq_dequeue(bq: &Bufq) -> Option<BufRef> {
     let m = bq.st.lock().discipline().dequeue()?;
     Some(bufq_unpark(m))
-}
-
-/// [`bufq_dequeue`] for a legacy driver: the next buffer with its token left parked, as the
-/// queue's link to it (counted, or a driver's `'static` buffer's), which the caller turns
-/// into the address it hands on (`bsd`'s boundary). No section of the cache's lock.
-pub fn bufq_dequeue_parked(bq: &Bufq) -> Option<Member<ByBufhead>> {
-    let m = bq.st.lock().discipline().dequeue()?;
-    if !m.get().is_parked() {
-        kpanic(format_args!(
-            "bufq_dequeue: a queued buffer without its token"
-        ));
-    }
-    Some(m)
 }
 
 /// `bufq_peek(bq)`: whether a buffer is queued.
@@ -674,56 +640,6 @@ mod tests {
         v
     }
 
-    /// The legacy boundary's queue: a cache buffer whose token is parked goes through the
-    /// queue with the token left parked (queued and dequeued by a counted link); a driver's
-    /// own buffer, or one without a parked token, is refused before anything changes (its
-    /// token is queued instead, and the dequeue gives its uncounted link, the token parked).
-    #[test]
-    fn a_parked_token_stays_parked_through_the_queue() {
-        let _g = setup();
-        let bq = queue(BUFQ_FIFO);
-        let bp = buf(7);
-        assert!(!bufq_queue_parked(&bq, bp), "no token parked");
-        Buf::park(BufRef::foreign(bp));
-        assert!(!bufq_queue_parked(&bq, bp), "a driver's own buffer");
-        assert!(!bufq_peek(&bq) && bp.bq(&CACHE.lock()).is_none());
-        bufq_queue(&bq, bp.take_parked().expect("still parked"));
-        assert!(bp.is_parked() && bq.outstanding() == 1);
-        let m = bufq_dequeue_parked(&bq).expect("the buffer");
-        assert!(core::ptr::eq(m.get(), bp) && !m.is_counted() && bp.is_parked());
-        done(m.get());
-        drop(m);
-        let t = bp.take_parked().expect("still parked");
-        t.release_unlocked();
-
-        // A cache buffer: queued by a counted link, which the dequeue gives back; its b_bq
-        // set by the queue, a handle of its own.
-        let tv = BufTestVnode::new(64);
-        let t = getblk(
-            &tv.bufs,
-            3,
-            sysdefs::base::param::PAGE_SIZE as i32,
-            0,
-            INFSLP,
-        )
-        .expect("a buffer");
-        let r = t.counted().expect("a cache buffer");
-        let cb = r.get().expect("the buffer");
-        Buf::park(t);
-        assert_eq!(handles(&bq), 2);
-        assert!(bufq_queue_parked(&bq, cb));
-        assert_eq!(handles(&bq), 3, "b_bq's");
-        assert!(cb.bq(&CACHE.lock()).is_some_and(|q| core::ptr::eq(q, &*bq)));
-        let m = bufq_dequeue_parked(&bq).expect("the cache buffer");
-        assert!(core::ptr::eq(m.get(), cb) && m.is_counted());
-        done(m.get());
-        assert_eq!(handles(&bq), 2, "biodone's take");
-        drop(m);
-        brelse(cb.take_parked().expect("still parked"));
-        drop(r);
-        bufq_destroy(&bq);
-    }
-
     #[test]
     fn fifo_serves_in_arrival_order() {
         let _g = setup();
@@ -845,12 +761,19 @@ mod tests {
         let tv = BufTestVnode::new(64);
         let bq = queue(BUFQ_NSCAN);
         let t = getblk(&tv.bufs, 8, 4096, 0, INFSLP).expect("a buffer");
-        let bp: *const Buf = t.buf();
+        let r = t.counted().expect("a cache buffer");
+        let bp = r.get().expect("the buffer");
         bufq_queue(&bq, t);
-        // Parked, counted: the cache cannot free it while it waits.
+        // Parked, counted: the cache cannot free it while it waits. Its b_bq names the queue
+        // by a handle of its own until biodone takes it.
+        assert!(bp.is_parked());
+        assert!(bp.bq(&CACHE.lock()).is_some_and(|q| core::ptr::eq(q, &*bq)));
+        assert_eq!(handles(&bq), 3, "the owner's, bufqs's and b_bq's");
         let t = bufq_dequeue(&bq).expect("the buffer");
-        assert!(core::ptr::eq(t.buf(), bp) && !t.buf().is_parked());
+        assert!(core::ptr::eq(t.buf(), bp) && !bp.is_parked());
         done(t.buf());
+        assert_eq!(handles(&bq), 2, "biodone's take");
+        drop(r);
         brelse(t);
         bufq_destroy(&bq);
     }

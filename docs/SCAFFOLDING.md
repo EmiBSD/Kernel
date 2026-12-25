@@ -239,7 +239,6 @@ Locations are on `main` at the commit that last edited this file.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `bufq_queue_parked`, `bufq_dequeue_parked` | `sys/kernel/fs/bufq.rs` | The legacy strategy routines hold a buffer by address with its token parked: the queue links the buffer by a counted link of its own and leaves the token where it is; since N7.4p the first costs one section of the cache's lock (it sets `b_bq`, a handle) and a handle clone per queued buffer, where the kernel's `bufq_queue` sets it in the park's own section | With the last legacy driver: N10 (wd, fd); sd and cd are paid (N7.4f) |
 
 ## The device tree reader's legacy edge (N7.2b0)
 
