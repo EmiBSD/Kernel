@@ -640,16 +640,19 @@ pub fn splassert(wantipl: i32, func: &str) {
 /// `arm_splassert_check(wantipl, func)`: a level below `wantipl` reported
 /// (`splassert_fail`, `hal::prf`'s, the kernel's `splassert_ctl` policy behind it) and, if
 /// that returns, the level raised to `wantipl` in a feeble attempt to reduce damage; and
-/// `IPL_NONE` asked inside an interrupt reported (`-1` and the depth).
+/// `IPL_NONE` asked inside an interrupt reported (`-1` and the depth). With `splassert_ctl` at 0
+/// or less nothing is done: the C asks it before the check (`splassert()`), this after a level
+/// that is wrong, so a right one costs no call.
 pub fn splassert_check(wantipl: i32, func: &str) {
     let c = curcpu();
     let oldipl = c.cpl();
 
     if oldipl < wantipl {
-        crate::prf::splassert_fail(wantipl, oldipl, func);
-        // If the splassert_ctl is set to not panic, raise the ipl in a feeble attempt to
-        // reduce damage.
-        setipl(wantipl);
+        if crate::prf::splassert_fail(wantipl, oldipl, func) {
+            // If the splassert_ctl is set to not panic, raise the ipl in a feeble attempt to
+            // reduce damage.
+            setipl(wantipl);
+        }
     }
 
     if wantipl == IPL_NONE && c.idepth() != 0 {
@@ -907,6 +910,20 @@ mod tests {
         assert!(order(0).is_empty());
         let levels: std::vec::Vec<_> = pass(u64::MAX).map(|(_, ipl)| ipl).collect();
         assert_eq!(levels, [IPL_SOFTTTY, IPL_SOFTNET, IPL_SOFTCLOCK]);
+    }
+
+    /// `kern.splassert=0`: a level below the one asserted is neither said nor raised.
+    #[test]
+    fn a_failed_splassert_raises_the_level_unless_it_is_off() {
+        testutil::install();
+        for (ctl, level) in [(0, IPL_NONE), (1, IPL_BIO)] {
+            testutil::SPLASSERT_CTL.set(ctl);
+            splassert_check(IPL_BIO, "intr_test");
+            assert_eq!(curcpu().cpl(), level, "splassert_ctl {ctl}");
+            let said = testutil::printf_saw("splassert: intr_test: want");
+            assert_eq!(said, ctl > 0);
+        }
+        setipl(IPL_NONE);
     }
 }
 /* </TESTS> */

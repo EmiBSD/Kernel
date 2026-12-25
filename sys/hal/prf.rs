@@ -73,12 +73,14 @@ pub trait Printf: Sync {
     }
 
     /// `splassert_fail(wantipl, haveipl, func)`: an `spl` assertion failed; the kernel's
-    /// `splassert_ctl` decides what follows (print, a stack trace, ddb, `panic(9)`). The
+    /// `splassert_ctl` decides what follows (print, a stack trace, ddb, `panic(9)`); `false`
+    /// when it says that nobody checks (`splassert_ctl <= 0`), and then nothing was done. The
     /// default prints the C's line.
-    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) {
+    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) -> bool {
         self.printf(format_args!(
             "splassert: {func}: want {wantipl} have {haveipl}\n"
         ));
+        true
     }
 }
 
@@ -108,11 +110,10 @@ pub(crate) fn fault(args: fmt::Arguments<'_>) {
 }
 
 /// `splassert_fail(wantipl, haveipl, func)` (`hal::cpu::intr::splassert_check`'s report),
-/// through the registered `printf`; nothing before it (no console yet).
-pub fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) {
-    if let Some(p) = bridges::printf() {
-        p.splassert_fail(wantipl, haveipl, func);
-    }
+/// through the registered `printf`; nothing before it (no console yet). Whether the assertions
+/// are on ([`Printf::splassert_fail`]), as they are before it (`splassert_ctl` starts at 1).
+pub fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) -> bool {
+    bridges::printf().is_none_or(|p| p.splassert_fail(wantipl, haveipl, func))
 }
 
 /// `log(9)`: `args` at priority `level` (`LOG_ERR`, ...) into the message buffer, and onto the

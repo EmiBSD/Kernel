@@ -469,6 +469,22 @@ impl Printf for TestPrintf {
     fn printf(&self, args: core::fmt::Arguments<'_>) {
         let _ = core::fmt::Write::write_fmt(&mut *lock(&PRINTF_OUT), args);
     }
+
+    /// The C's line while the thread's `splassert_ctl` is above 0.
+    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) -> bool {
+        let on = SPLASSERT_CTL.with(std::cell::Cell::get) > 0;
+        if on {
+            self.printf(format_args!(
+                "splassert: {func}: want {wantipl} have {haveipl}\n"
+            ));
+        }
+        on
+    }
+}
+
+std::thread_local! {
+    /// The `printf(9)` double's `splassert_ctl`.
+    pub(crate) static SPLASSERT_CTL: std::cell::Cell<i32> = const { std::cell::Cell::new(1) };
 }
 
 /// What the `printf(9)` double was given.

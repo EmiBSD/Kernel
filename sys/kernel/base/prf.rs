@@ -320,8 +320,8 @@ impl<G: ProcGlue> hal::prf::Printf for KernPrintf<G> {
         panic::panicked::<G>(msg)
     }
 
-    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) {
-        panic::splassert_fail(wantipl, haveipl, func);
+    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) -> bool {
+        panic::splassert_fail(wantipl, haveipl, func)
     }
 }
 

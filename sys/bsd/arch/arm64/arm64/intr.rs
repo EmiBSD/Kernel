@@ -174,10 +174,11 @@ pub fn arm_splassert_check(wantipl: i32, func: &str) {
     let oldipl = curcpu().core.cpl();
 
     if oldipl < wantipl {
-        splassert_fail(wantipl, oldipl, func);
-        // If the splassert_ctl is set to not panic, raise the ipl in a feeble attempt to
-        // reduce damage.
-        hal::cpu::intr::setipl(wantipl);
+        if splassert_fail(wantipl, oldipl, func) {
+            // If the splassert_ctl is set to not panic, raise the ipl in a feeble attempt to
+            // reduce damage.
+            hal::cpu::intr::setipl(wantipl);
+        }
     }
 
     if wantipl == IPL_NONE && curcpu().core.idepth() != 0 {

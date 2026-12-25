@@ -70,7 +70,7 @@
 //!   `ddb_sysctl` reads and writes it as an `int`.
 //! - [`splassert_fail`] asks `splassert_ctl > 0`, which in the C the `splassert()` macro does
 //!   before it calls: the kernel's assertions come through `hal::cpu::intr::splassert`, which
-//!   cannot see the variable. Without it `kern.splassert=0`, "quiet", printed and panicked.
+//!   cannot see the variable, and leaves the level alone when the answer is no.
 //!
 //! ## Redesign
 //! - `panic()` was one function in `bsd`, over a buffer of its own. What must hold when nothing
@@ -122,14 +122,15 @@ pub(super) fn panicked<G: ProcGlue>(msg: &PanicMsg<'_>) -> ! {
 }
 
 /// `splassert_fail`: reports an spl assertion failure. We print only the function name. The
-/// file name is usually very long and would eat tons of space in the kernel.
-pub(super) fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) {
-    if hal::cpu::past_caring() {
-        return;
-    }
+/// file name is usually very long and would eat tons of space in the kernel. `false` when
+/// `splassert_ctl` is not above 0: the check is off.
+pub(super) fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) -> bool {
     let ctl = SPLASSERT_CTL.load(Ordering::Relaxed);
     if ctl <= 0 {
-        return;
+        return false;
+    }
+    if hal::cpu::past_caring() {
+        return true;
     }
 
     printf(format_args!(
@@ -155,6 +156,7 @@ pub(super) fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) {
 mod tests {
     // splassert_fail by splassert_ctl. `panicked` ends in reboot(9): the smokes' panics show it
     // (smoke-boot's trap boot, smoke-ddbmp, smoke-bootdie).
+    true
 
     use super::*;
     use crate::base::prf::tests::{ddb_took, fake_ddb};
@@ -169,14 +171,14 @@ mod tests {
         // (splassert_ctl, what ddb does: T a stack trace, E an entry)
         for (ctl, ddb) in [(1, &b""[..]), (2, b"T"), (3, b"TE")] {
             SPLASSERT_CTL.store(ctl, Ordering::Relaxed);
-            splassert_fail(7, ctl, "prf_test");
+            assert!(splassert_fail(7, ctl, "prf_test"));
             let line = std::format!("splassert: prf_test: want 7 have {ctl}\n");
             assert_eq!(testutil::printf_count(&line), 1);
             assert_eq!(ddb_took(), ddb, "splassert_ctl {ctl}");
         }
         // kern.splassert=0: nothing
         SPLASSERT_CTL.store(0, Ordering::Relaxed);
-        splassert_fail(7, 0, "prf_test");
+        assert!(!splassert_fail(7, 0, "prf_test"));
         let quiet = testutil::printf_count("splassert: prf_test: want 7 have 0\n");
         assert_eq!((quiet, ddb_took()), (0, std::vec![]));
         SPLASSERT_CTL.store(4, Ordering::Relaxed);
