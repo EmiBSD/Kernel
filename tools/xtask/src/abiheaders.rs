@@ -947,7 +947,12 @@ fn c_type(t: &Type) -> String {
 /// userland sees is not the kernel's alone. A macro answers through `emi_d_`; an enumerator, a
 /// function, an object or a type is a redefinition, which clang refuses by its name.
 fn absent(id: &str, name: &str) -> String {
-    format!("#ifdef {name}\nconst __int128 emi_d_{id} = 1;\n#else\nenum {{ {name} }};\n#endif\n")
+    // The enumerator is written once for each C name: two Rust paths may end in it
+    // (`UfsArgs::SIZE`, `MfsArgs::SIZE`), and a second one would be refused by itself.
+    format!(
+        "#ifdef {name}\nconst __int128 emi_d_{id} = 1;\n#elif !defined(emi_once_{name})\n\
+         #define emi_once_{name}\nenum {{ {name} }};\n#endif\n"
+    )
 }
 
 /// The C file that asks the headers of `m` for what is bound: a `const` object per question.
@@ -2515,6 +2520,30 @@ struct fix_head { u_int tag; u_int _pad; };
         let check = ask("keyword", &f, &header).unwrap();
         assert!(check.contains("r#type: 0, 4;"), "{check}");
         build("keyword", &f, &check).unwrap();
+    }
+
+    #[test]
+    fn two_names_of_ours_that_end_alike_are_asked_once() {
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub mod one {\n    pub const SIZE: u32 = 1;\n}\npub mod two {\n    \
+             pub const SIZE: u32 = 2;\n}\n/* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS",
+            "    rust one::SIZE, two::SIZE;\n    rust FIX_OURS",
+        );
+        ask("alike", &f, HEADER).unwrap();
+        // A header that does define the name is still caught.
+        let header = with(
+            HEADER,
+            "#define FIX_LIMIT 12\n",
+            "#define FIX_LIMIT 12\n#define SIZE 4\n",
+        );
+        let said = ask("alike-hdr", &f, &header).unwrap_err();
+        assert!(said.contains("names what the header defines"), "{said}");
     }
 
     #[test]
