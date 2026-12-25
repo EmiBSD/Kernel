@@ -219,7 +219,8 @@
 //!   (the socket's, the C's `refcnt_init`), which [`in_pcbdetach`] drops; `bsd` takes more with
 //!   [`Inpcb::legacy_ref`] and drops them with [`Inpcb::legacy_rele`], which takes the
 //!   [`LegacyKey`] only `bsd`'s boot holds, so no safe kernel code can drop a count `bsd`'s
-//!   `&'static` rests on. docs/SCAFFOLDING.md row; docs/IDIOMS.md row.
+//!   `&'static` rests on. docs/SCAFFOLDING.md row; docs/IDIOMS.md row. Since N9.6 `bsd` has no
+//!   holder left (its adapter of this file is gone): only the socket's count is ever taken.
 //! - The \[s\] route cache is a `hal::sync::slot::ReadMostly` (the kernel's pcb must be `Sync`; LZ's
 //!   was a `Cell`) lent out and back as LZ's `RouteCell` was ([`Inpcb::route`]), checked
 //!   against the socket lock at run time as LZ checked it (D-5's fallback, R1: the brief's

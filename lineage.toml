@@ -1912,7 +1912,7 @@ notes = "N7.14a: the establish half goes with its last callers (machine::fdt's l
 rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
 lz = ["sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N9.10 c3: getbootinfo and initarm are safe functions of hal's LoaderArgs; the bootparams, the labels, the direct map, the tree's naming and the vectors went to sys/hal/arch/arm64/boot.rs, the EFI memory map is copied once in getbootinfo; N9.5: need_resched, clear_resched, signotify, aston, setsoftast, need_proftick and the idle loop's three gone with their Machine methods (kernel::sched, kernel::sig, the kernel's cpu(4)); N8.9b: setregs gone with bsd's kern_exec.rs, exec calls hal::cpu::trap::set_exec_regs; N8.9b (U7b): setregs is one call, hal::cpu::trap::set_exec_regs(pm, sp, entry, btcfi): the pmap's guard and the FP state's reset (one unsafe) are hal's; N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone; N7.12b: LID_ACTION moved to kernel::base::sysctl (read by the kernel's gpiokeys(4)), re-exported here for machdep.lidaction"
+notes = "N9.6: cpu_sysctl over kernel::base::sysctl's helpers; N9.10 c3: getbootinfo and initarm are safe functions of hal's LoaderArgs; the bootparams, the labels, the direct map, the tree's naming and the vectors went to sys/hal/arch/arm64/boot.rs, the EFI memory map is copied once in getbootinfo; N9.5: need_resched, clear_resched, signotify, aston, setsoftast, need_proftick and the idle loop's three gone with their Machine methods (kernel::sched, kernel::sig, the kernel's cpu(4)); N8.9b: setregs gone with bsd's kern_exec.rs, exec calls hal::cpu::trap::set_exec_regs; N8.9b (U7b): setregs is one call, hal::cpu::trap::set_exec_regs(pm, sp, entry, btcfi): the pmap's guard and the FP state's reset (one unsafe) are hal's; N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone; N7.12b: LID_ACTION moved to kernel::base::sysctl (read by the kernel's gpiokeys(4)), re-exported here for machdep.lidaction"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::setregs"
 native = ["sys/hal/cpu/trap.rs::set_exec_regs"]
@@ -2078,7 +2078,7 @@ kind = "moved"
 rust = "sys/bsd/arch/arm64/arm64/mem.rs"
 lz = ["sys/arch/arm64/arm64/mem.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs"]
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs", "sys/kernel/base/sysctl.rs"]
 notes = "mmopen, mmclose, mmrw (/dev/mem a page at a time under physlock through the direct map instead of a pmap_enter at vmmap, copied with kcopy; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; wip until uvm_kernacc; N9.7: the physical copy goes through its own hal::user::PhysKcopyToken, taken at boot"
 
 [[module]]
@@ -2582,9 +2582,53 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/conf/param.rs"
 lz = ["sys/conf/param.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/fs/bio.rs", "sys/kernel/file/mod.rs"]
-notes = "M2: hz, tick, tick_nsec, utc_offset as atomics; maxprocess/maxthread/maxfiles/nmbclust/bufcachepercent/bufpages/fscale, SysV IPC limits and utsname come with their subsystems; M5: MAXUSERS (80, GENERIC), NPROCESS/NTEXT/NVNODE, maxprocess, maxthread, maxfiles; M7b: nmbclust (AtomicI64, NMBCLUSTERS); kern_sysctl.c: fscale; vfs stage 1: initialvnodes (INITIALVNODES = NVNODE); vfs stage 2: bufcachepercent (BUFCACHEPERCENT 20) and bufpages (BUFPAGES 0), lowercase atomics beside the constants"
+status = "redesigned"
+notes = "N9.6: maxprocess, maxthread, utc_offset and fscale are the kernel's (maxfiles since N9.7, bufcachepercent and bufpages since N5.1); left: hz, tick, tick_nsec, nmbclust and initialvnodes, which main hands over"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXUSERS"
+native = ["sys/kernel/proc/mod.rs::MAXUSERS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::NPROCESS"
+native = ["sys/kernel/proc/mod.rs::NPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXPROCESS"
+native = ["sys/kernel/proc/mod.rs::MAXPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXTHREAD"
+native = ["sys/kernel/proc/mod.rs::MAXTHREAD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXFILES"
+native = ["sys/kernel/file/mod.rs::MAXFILES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::UTC_OFFSET"
+native = ["sys/kernel/time/mod.rs::UTC_OFFSET"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::FSCALE"
+native = ["sys/kernel/base/sysctl.rs::FSCALE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufcachepercent"
+native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufpages"
+native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
+kind = "moved"
 
 [[module]]
 rust = "sys/bsd/conf/swapgeneric.rs"
@@ -3648,7 +3692,8 @@ license = "Mach notice"
 rust = "sys/bsd/ddb/db_usrreq.rs"
 lz = ["sys/ddb/db_usrreq.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/cons.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/tty/mod.rs", "sys/kernel/dev/cons.rs", "sys/kernel/base/sysctl.rs"]
+notes = "N9.6: ddb_sysctl over kernel::base::sysctl's helpers"
 
 [[module]]
 rust = "sys/bsd/ddb/db_var.rs"
@@ -4086,7 +4131,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 rust = "sys/bsd/dev/cfdrivers.rs"
 lz = ["sys/dev/ic/pluart.rs", "sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
+notes = "N9.6: sysctl_ucominit gone, the dispatcher asks ucom(4); N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
@@ -4098,7 +4143,7 @@ notes = "N9.7: only constty()/set_constty() on the glue stay (subr_prf): the ent
 rust = "sys/bsd/dev/gpio/gpio.rs"
 lz = ["sys/dev/gpio/gpio.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs"]
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/base/sysctl.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/gpio/gpiovar.rs"
@@ -11543,8 +11588,8 @@ reason = "no caller in the C outside kern_lock.c nor here: every producer of a p
 rust = "sys/bsd/kern/kern_malloc.rs"
 lz = ["sys/kern/kern_malloc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs", "sys/kernel/sched/mod.rs", "sys/hal/mem/poolcore.rs"]
-notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out as their image; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
+adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs", "sys/kernel/sched/mod.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/base/sysctl.rs"]
+notes = "N9.6: kern.malloc over kernel::base::sysctl's helpers; malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out as their image; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -11862,8 +11907,8 @@ reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/pipe.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/glue.rs", "sys/kernel/vm/io.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/mmap.rs", "sys/kernel/vm/page.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/base/log.rs", "sys/kernel/tty/mod.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/disk.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/proc/exec.rs", "sys/kernel/proc/coredump.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/hal/mem/poolcore.rs"]
-notes = "N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): kern.file, the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; adapted, not redesigned, until kern.file moves (N5/N6): its unsafe blocks (three at N4.6b: the bound address mbuf viewed as a slice, in_pcb_iterator and its abort; two since N6.4c1, DISKLIST's insert and remove, the pcb's gone with the kernel's pcb) keep the file from the forbid a redesigned bsd module needs (lz check, ZERO_UNSAFE section 5); N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
+notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
 rust = "sys/bsd/kern/kern_time.rs"
@@ -12058,12 +12103,6 @@ rust = "sys/bsd/kern/uipc_socket.rs"
 lz = ["sys/kern/uipc_socket.rs"]
 status = "adapted"
 adapted_by = ["sys/bsd/sys/timeout.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/sync/mutex.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs"]
-
-[[module]]
-rust = "sys/bsd/kern/uipc_socket2.rs"
-lz = ["sys/kern/uipc_socket2.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/vfs_init.rs"
@@ -12910,12 +12949,6 @@ lz = ["sys/netinet/in_.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/lib/sysdefs/netinet/in_.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/hal/sync/netlock.rs"]
 notes = "M7b: module in_ (in is a Rust keyword), with in.c; every constant, the kernel's __IPADDR as htonl so INADDR_*/IN_CLASS*_NET/HOST are network order; in_addr (s_addr u32), sockaddr_in, ip_opts, ip_mreq, ip_mreqn; IN_CLASSA..D, IN_MULTICAST, IN_RFC3021_SUBNET, IN_EXPERIMENTAL, IN_BADCLASS, IN_LOCAL_GROUP, IN_CLASSFULBROADCAST, in_hosteq, in_nullhost as const fns; satosin/satosin_const/sintosa pointer casts; inetctlerrmap and the ip_* globals are netinet/ip_input.rs; CTL_IPPROTO_NAMES/IPCTL_NAMES wait for sys/sysctl.h (so wip); INADDR_NONE and bindresvport are userland"
-
-[[module]]
-rust = "sys/bsd/netinet/in_pcb.rs"
-lz = ["sys/netinet/in_pcb.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
@@ -25340,7 +25373,7 @@ notes = "N4.7a: the adapter of kernel::base::log's <sys/syslog.h> (every constan
 rust = "sys/bsd/sys/systm.rs"
 lz = ["sys/sys/systm.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs"]
+adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/vm/page.rs"]
 notes = "physmem only (defined here, filled by the machdeps; the C defines it per arch); the hostname/boottime globals, copyin/copyout, tsleep/wakeup and the other prototypes come with their files; M5-b2: cold and safepri (defined here like physmem), INFSLP, MAXTSLP; M6-a: struct sysent (Sysent::new for the generated table), sy_call_t (Result plus the retval registers), SY_NOLOCK, SCARG as sysargs; M6-b: sy_call_t takes &SysArgs (the six registers) and sysargs::<T> is safe; M7b: NET_LOCK/NET_UNLOCK/NET_LOCK_SHARED/NET_UNLOCK_SHARED and the NET_ASSERT_* (DIAGNOSTIC, splassert_ctl) as functions over netlock (defined in net/if_.rs), the assertions taking the caller's name for __func__; vfs stage 1: mountroot (MOUNTROOT, a StaticCell<Option<MountrootFn>> defined here like cold; NULL until setroot exists); ffs: rootdev as the ROOTDEV atomic (NODEV until setroot sets it); swapdev comes from the arch conf.c (machine::conf::swapdev); M11a: KERNEL_LOCK_INIT/KERNEL_LOCK/KERNEL_UNLOCK/KERNEL_ASSERT_LOCKED/KERNEL_ASSERT_UNLOCKED as kernel_lock_init()..kernel_assert_unlocked(), nothing without MULTIPROCESSOR; M11a: cond_signal; N7.boot9: cold is the kernel's (kernel::base::reboot::COLD, whose boot(9) sets it again on the way down), re-exported here under its path for bsd's readers"
 
 [[module]]
@@ -27550,6 +27583,16 @@ lz = "sys/sys/systm.rs::MAXTSLP"
 native = ["sys/kernel/time/mod.rs::MAXTSLP", "sys/kernel/file/select.rs::MAXTSLP", "sys/kernel/file/event.rs::MAXTSLP", "sys/kernel/net/bpf.rs::MAXTSLP", "sys/kernel/sched/thrsleep.rs::MAXTSLP", "sys/kernel/sched/futex.rs::MAXTSLP"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_lock_shared"
+native = ["lock_shared"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_unlock_shared"
+native = ["unlock_shared"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/hal/sync/rwlock.rs"
 crate = "hal"
@@ -29035,6 +29078,16 @@ notes = "N4.8a: rebooting and reboot(): stop_periodic_resettodr, rebooting set, 
 [[module.fn]]
 lz = "sys/kern/init_main.rs::PDEVINIT_DONE"
 native = ["sys/kernel/net/if_.rs::PDEVINIT_DONE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/init_main.rs::NCPUS"
+native = ["sys/kernel/base/sysctl.rs::NCPUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::PHYSMEM"
+native = ["sys/kernel/vm/page.rs::PHYSMEM"]
 kind = "moved"
 
 [[module.fn]]
@@ -30839,11 +30892,40 @@ kind = "dropped"
 reason = "sysctl(8)'s name table of kern.tty (userland's CTL_KERN_TTY_NAMES): the kernel dispatches by number and never read it"
 
 [[module]]
+rust = "sys/kernel/base/sysctl_file.rs"
+crate = "kernel"
+lz = ["sys/kern/kern_sysctl.rs"]
+status = "redesigned"
+notes = "N9.6: kern.file (fill_file, sysctl_file) generic over G: ProcGlue; what an element is of is the enum Subject (a file, a process's vnode, a pcb's socket with its lock); the walks hold a file, a process or a pcb by a counted handle across the copyout; the reader's show_pointers and uid are asked once"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::vnode_un_ptr"
+native = ["fill_file_vnode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::fill_file_tcpcb"
+native = ["fill_file_inpcb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::file_skips"
+native = ["allprocess_foreach"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/base/vers.rs"
+crate = "kernel"
+lz = ["sys/conf/vers.rs"]
+status = "redesigned"
+notes = "N9.6: the identity the kernel's sysctl nodes read (ostype, osrelease, osversion, version, MACHINE), which the image's conf/vers.rs builds and hands over once (vers::set)"
+
+[[module]]
 rust = "sys/kernel/base/sysctl.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "redesigned"
-notes = "N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
+notes = "N9.6: the dispatcher names every kern and hw node and variable that is the kernel's, one by one as the C's switch, and kern.malloc, three trees and splassert_ctl stay registered; ncpus here; sysctl_utc_offset; N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::PLEDGE_UNVEIL"
@@ -30889,6 +30971,26 @@ kind = "merged"
 lz = "sys/kern/kern_sysctl.rs::DISKSTATSLEN"
 native = ["DiskExports"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::MAXPARTITIONS_C"
+native = ["sys/lib/sysdefs/dev/disklabel.rs::MAXPARTITIONS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::RAW_PART_C"
+native = ["sys/lib/sysdefs/dev/disklabel.rs::RAW_PART"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::MAXPARTITIONS"
+native = ["MAXPARTITIONS_VAR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::RAW_PART"
+native = ["RAW_PART_VAR"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::ARG_MAX"
@@ -30938,6 +31040,50 @@ lz = "sys/kern/kern_sysctl.rs::sysctl_ci_cp_time"
 native = ["sys/kernel/sched/mod.rs::SchedCpu::cp_time"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_int_lower"
+native = ["int_lower"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_int"
+native = ["int"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_rdint"
+native = ["rdint"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_securelevel_int"
+native = ["securelevel_int"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_int_bounded"
+native = ["int_bounded"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_bounded_arr"
+native = ["bounded_arr"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_rdquad"
+native = ["rdquad"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_string"
+native = ["string"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl__string"
+native = ["string_"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_rdstring"
+native = ["rdstring"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_sysctl.rs::sysctl_rdstruct"
+native = ["rdstruct"]
+kind = "renamed"
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::sysctl_tstring"
 native = ["tstring"]
@@ -31351,8 +31497,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::sorele"
-native = ["Socket::drop", "sys/bsd/sys/socketvar.rs::sorele"]
-kind = "split"
+native = ["Socket::drop"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::sbsync"
@@ -31382,7 +31528,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/sys/socketvar.rs::Socket::set_state"
-native = ["Socket::st_set", "Socket::set_state_legacy"]
+native = ["Socket::st_set"]
 kind = "split"
 
 [[module.fn]]
@@ -31404,6 +31550,27 @@ kind = "merged"
 lz = "sys/sys/socketvar.rs::Sosplice::default"
 native = ["sosplice"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket.rs::curproc_or_panic"
+native = []
+kind = "dropped"
+reason = "a helper of LZ's, whose socreate and sosetopt took no thread: the kernel's take the calling thread as a parameter"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sounlock"
+native = ["SoLocked::drop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::soassertlocked"
+native = ["SoLocked"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::is_inet"
+native = ["Socket::is_inet"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket2.rs::sounlock_nonet"
@@ -31713,8 +31880,9 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_usrreq.rs::curproc_or_panic"
-native = ["sys/bsd/kern/uipc_socket.rs::curproc_or_panic"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "a helper of LZ's, whose socket functions took no thread: the kernel's take the calling thread as a parameter (bsd's last copy went at N9.6)"
 
 [[module.fn]]
 lz = "sys/kern/uipc_usrreq.rs::same_unp"
@@ -33049,6 +33217,17 @@ native = []
 kind = "dropped"
 reason = "the sockaddr_in6 of an in_pcb address union: the kernel's IPv6 code takes typed socket addresses (kernel::netinet6::in6_pcb)"
 
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::inp_static"
+native = []
+kind = "dropped"
+reason = "it made a &'static Inpcb of a borrow in unsafe for the C-style holders of bsd: a holder has a counted handle, InpcbRef (bsd's adapter, its last file, went at N9.6)"
+
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::in_pcbunref"
+native = ["Inpcb::legacy_rele"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/netinet6/in6_cksum.rs"
 crate = "kernel"
@@ -33331,8 +33510,9 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet6/in6_pcb.rs::inp_static"
-native = ["sys/bsd/netinet/in_pcb.rs::inp_static"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "it made a &'static Inpcb of a borrow in unsafe: every holder has a counted handle, kernel::netinet::in_pcb::InpcbRef (bsd's copy went with its last user, kern.file, at N9.6)"
 
 [[module.fn]]
 lz = "sys/netinet6/in6_pcb.rs::in6_pcbaddrisavail_lock"

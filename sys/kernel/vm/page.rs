@@ -984,6 +984,10 @@ impl PageQueues {
 /// The page provider of `hal::vm::pmap` (`hal::vm::pmap::PhysPages`), over this module's functions.
 pub struct PhysPagesImpl;
 
+/// `physmem`: physical memory, in pages (an `int` in C; `hw.physmem`): the machine counts it
+/// while it loads its segments.
+pub static PHYSMEM: AtomicUsize = AtomicUsize::new(0);
+
 /// The segment table while the system boots.
 static BOOT: Mutexed<BootSegs> = Mutexed::new(IPL_VM, BootSegs::new());
 /// The frozen table, set by [`uvm_page_init`] (`None` before; a host test's reset empties it).

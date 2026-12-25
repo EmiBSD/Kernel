@@ -923,6 +923,10 @@ metadata:
 - (N9.7) While another cargo compiles in the worktree, `target/debug/xtask lz check` (the binary itself) runs at once; `just check-lineage` waits for the target's lock.
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
+- (N9.6) `lz trace` takes `<LZ path>:<item>` with one colon, and says nothing for an item whose only module is `adapted`: a file that is reduced to its last items is made `redesigned` with its `[[module.fn]]` rows.
+- (N9.6) `forbid_floor` counts the modules of `sys/kernel/` too: a new kernel file adds one, so it pays for a deleted `forbid` module of `bsd`.
+- (N9.6) LZ's files are read with `git show 3c62ede68802:sys/<path>` in this repository, never with git inside the shared LZ clone, which the worktree guard refuses.
+- (N9.6) Count what a commit body names (helpers, tests, rows) before the commit: it cannot be amended.
 - (N9.0.6) A `macro_rules!` `$n:path` fragment may not be followed by `!=`; `:`, `=`, `=>`, `,` and `;` are fine (`NAME: not 5;`).
 - (N9.0.6) clang gives a C constant with its sign as `const __int128 x = (__int128)(X);`, one `i128 N` in the `-S -emit-llvm` text; no program has to run.
 - (N9.0.6) Write and Edit refuse the main checkout's `target/scratch-backup/` from a worktree agent: keep HANDOFF.md and the logs in the worktree's own `target/` and say so in the report.

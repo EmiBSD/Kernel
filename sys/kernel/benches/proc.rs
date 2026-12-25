@@ -73,8 +73,8 @@
 //! - `prim.copyout-int`: one `int` copied out through the kernel's user-copy double (the
 //!   floor every `sysctl.*` op below pays at least once).
 //! - `sysctl.rdint`: `sysctl_rdint` of a 4-byte buffer.
-//! - `sysctl.kern-ostype`: `kern_sysctl` of `KERN_OSTYPE`, a registered leaf (one slot
-//!   load, one vtable call) into a 32-byte buffer: `sysctl_rdstring`'s two copies.
+//! - `sysctl.kern-ostype`: `kern_sysctl` of `KERN_OSTYPE`, a string of `kernel::base::vers`
+//!   (one slot load; a registered leaf until N9.6) into a 32-byte buffer: `sysctl_rdstring`'s two copies.
 //! - `sysctl.kern-proc-pid`: `sysctl_doproc` of `KERN_PROC_PID` of one process among the
 //!   bench's, one 648-byte `kinfo_proc` filled and copied out, under the kernel lock's
 //!   reader (what `sysctl_vslock` gives the C).
@@ -699,8 +699,14 @@ fn main() {
         listed.join_locked(&mut g, lt.as_pin());
         listed.set_main_locked(&mut g, lt);
     }
-    static OSTYPE: kernel::base::sysctl::RdString = kernel::base::sysctl::RdString(b"EmiBSD");
-    let _ = kernel::base::sysctl::register_kern(sysdefs::proc::sysctl::KERN_OSTYPE, &OSTYPE);
+    static VERS: kernel::base::vers::Vers = kernel::base::vers::Vers {
+        ostype: "EmiBSD",
+        osrelease: "8.0",
+        osversion: "GENERIC#0",
+        version: "EmiBSD 8.0",
+        machine: "host",
+    };
+    let _ = kernel::base::vers::set(&VERS);
     let ubuf = testutil::USER_BASE + 0x7000;
     benches.push(Bench {
         name: "prim.copyout-int",

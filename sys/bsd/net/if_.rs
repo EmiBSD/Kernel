@@ -307,6 +307,8 @@ pub(crate) mod tests {
     use core::ptr;
 
     use super::*;
+    use crate::machine::Machine;
+    use crate::machine::cpu::Cpu;
 
     // net/if.c
 
@@ -351,10 +353,44 @@ pub(crate) mod tests {
         guard
     }
 
+    /// [`setup_net`] with what sockets need: a thread with credentials made `curproc` (sockets
+    /// read it), the socket pool, the kernel's control blocks and the protocols' tables. With
+    /// the timeouts' lock, taken after the network's.
+    pub(crate) fn setup() -> (
+        MutexGuard<'static, ()>,
+        MutexGuard<'static, ()>,
+        &'static Proc,
+    ) {
+        let g = setup_net();
+        let t = crate::kern::kern_timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::kern::kern_timeout::timeout_startup();
+        // The interface queues name their softnet task queue (no thread runs it here).
+        softnet_init();
+        // The kernel's tables and labels of an earlier test live in the memory just reset.
+        kernel::net::rtable::rtable_test_reset();
+        kernel::net::route::rtlabel_test_reset();
+        crate::net::rtable::rtable_init();
+        kernel::net::route::route_init();
+        crate::kern::proc_glue::procinit();
+        let p = crate::kern::proc_glue::test_proc(1, crate::kern::kern_prot::crget());
+        Machine::set_curproc(Machine::curcpu(), Some(p));
+        crate::kern::uipc_socket::soinit();
+        crate::kern::uipc_domain::net_tables_for_tests();
+        kernel::netinet::in_pcb::in_init::<BsdProcGlue>();
+        (g, t, p)
+    }
+
+    /// Undoes what outlives the reset memory: `curproc`.
+    pub(crate) fn teardown() {
+        Machine::set_curproc(Machine::curcpu(), None);
+    }
+
     #[test]
     fn the_raw_entry_reaches_the_kernel_s_ifioctl_with_its_socket() {
         use crate::sys::sockio::{SIOCGIFADDR, SIOCGIFFLAGS, SIOCGLIFPHYADDR};
-        let (_g, _t, p) = crate::netinet::in_pcb::tests::setup();
+        let (_g, _t, p) = setup();
         // The C holds the kernel lock across an attach (bpf_ifattach asserts it).
         hal::sync::klock::kernel_lock();
         crate::net::if_loop::loop_clone_create(&crate::net::if_loop::LOOP_CLONER, 0).expect("lo0");
@@ -366,7 +402,7 @@ pub(crate) mod tests {
             crate::sys::mbuf::M_WAIT,
         )
         .unwrap();
-        let sop = ptr::from_ref(so).cast::<c_void>();
+        let sop = hal::mem::pool::PoolArc::as_ptr(&so).cast::<c_void>();
 
         // A request longer than STK_PARAMS (536 bytes, sys_ioctl's heap buffer) on an
         // interface that is not there.
@@ -389,7 +425,7 @@ pub(crate) mod tests {
         // SAFETY: as above, for SIOCGIFADDR.
         let r = unsafe { ifioctl(sop, SIOCGIFADDR, ptr::from_mut(&mut ifr).cast(), p) };
         assert_eq!(r, Err(Errno::EADDRNOTAVAIL));
-        crate::netinet::in_pcb::tests::teardown();
+        teardown();
     }
 }
 /* </TESTS> */
