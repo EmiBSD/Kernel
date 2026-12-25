@@ -2826,14 +2826,20 @@ mod tests {
     /// N9.2: a pool holds `pool(9)` itself, as the C's `struct pool` in its `static`, not a
     /// reference to one of `bsd`'s: 480 bytes more each, three pools before `ufs` (43,504) and
     /// five with the feature (44,920). The UFS tables' own pools grow behind the same offset.
+    /// Under `diagnostic` each of those pools is 8 bytes more (its cache keeps the items' size,
+    /// for the text that fills a free one): 44,960 with both features.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
-        let at = if cfg!(feature = "nfsserver") {
-            44_920
+        let (at, pools) = if cfg!(feature = "nfsserver") {
+            (44_920, 5)
         } else {
-            43_504
+            (43_504, 3)
         };
-        assert_eq!(core::mem::offset_of!(VfsTables<TestGlue>, ufs), at);
+        let more = if cfg!(feature = "diagnostic") { 8 } else { 0 };
+        assert_eq!(
+            core::mem::offset_of!(VfsTables<TestGlue>, ufs),
+            at + pools * more
+        );
     }
 
     /// A mount of the test file system made by hand, last on the mount list, unbusied.
