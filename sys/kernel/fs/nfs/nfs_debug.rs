@@ -50,6 +50,9 @@
 //! - `show nfsreq addr` and `show nfsnode addr` print the request or the node at `addr` only
 //!   when one is there (on a mount's queue, on the node hash); the C reads whatever lies at
 //!   the address as one.
+//! - The commands wait for nobody: they say `mount list locked` when a CPU holds the list's
+//!   mutex, and `kernel lock in use` when ddb stopped a thread in the middle of a change that the
+//!   kernel lock guards. The C reads its pools with no lock.
 //! - `r_procp` is printed as the requester's thread id (`proc 0x..`, 0 for none), `r_nmp` as
 //!   the mount the request waits on, `r_md` as the reply's first mbuf (the
 //!   reply is a chain and the bytes consumed, `nfs`'s Redesign); the C prints pointers.
@@ -73,8 +76,13 @@ use super::nfs::NfsReq;
 use super::nfs_node::nfs_nhash_foreach;
 use super::nfsmount::NfsMount;
 use super::nfsnode::{NfsNode, nfstov};
-use crate::fs::mount::mountlist;
+use crate::fs::mount::{mountlist, mountlist_is_locked};
 use crate::proc::ProcGlue;
+
+/// What a command says when a CPU holds the mutex of the mounts' list.
+const MOUNTS_LOCKED: &str = "mount list locked\n";
+/// What it says when the thread ddb stopped has the kernel lock's witness out.
+const KERNEL_LOCK_IN_USE: &str = "kernel lock in use\n";
 
 /// `nfs_request_print(v, full, pr)`: prints the request `rep` of the mount `nmp` (`None`
 /// when unknown), its chains read under `w`.
@@ -123,11 +131,16 @@ pub fn nfs_request_print<G: ProcGlue, W: Exclusive + ?Sized>(
 /// `db_show_all_nfsreqs(expr, haddr, count, modif)`: `show all nfsreqs[/f]`: every request
 /// waiting on an NFS mount of the glue `G`, in full with `full` (`/f`).
 pub fn db_show_all_nfsreqs<G: ProcGlue>(full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+    if mountlist_is_locked::<G>() {
+        return pr.write_str(MOUNTS_LOCKED);
+    }
+    let Some(w) = klock::try_witness() else {
+        return pr.write_str(KERNEL_LOCK_IN_USE);
+    };
     for mp in mountlist::<G>(false) {
         let Some(nmp) = mp.node_arc::<NfsMount<G>>() else {
             continue;
         };
-        let w = klock::witness();
         for rep in nmp.nm_reqsq.iter(&w) {
             nfs_request_print(rep, Some(&nmp), full, &w, pr)?;
         }
@@ -142,11 +155,16 @@ pub fn db_nfsreq_print<G: ProcGlue>(
     full: bool,
     pr: &mut dyn fmt::Write,
 ) -> fmt::Result {
+    if mountlist_is_locked::<G>() {
+        return pr.write_str(MOUNTS_LOCKED);
+    }
+    let Some(w) = klock::try_witness() else {
+        return pr.write_str(KERNEL_LOCK_IN_USE);
+    };
     for mp in mountlist::<G>(false) {
         let Some(nmp) = mp.node_arc::<NfsMount<G>>() else {
             continue;
         };
-        let w = klock::witness();
         if let Some(rep) = nmp
             .nm_reqsq
             .iter(&w)
@@ -199,7 +217,9 @@ pub fn db_nfsnode_print<G: ProcGlue>(
     full: bool,
     pr: &mut dyn fmt::Write,
 ) -> fmt::Result {
-    let r = klock::reader();
+    let Some(r) = klock::try_reader() else {
+        return pr.write_str(KERNEL_LOCK_IN_USE);
+    };
     let mut res = Ok(());
     nfs_nhash_foreach::<G>(&r, |np| {
         if res.is_ok() && core::ptr::from_ref(np).addr() == addr {
@@ -212,7 +232,9 @@ pub fn db_nfsnode_print<G: ProcGlue>(
 /// `db_show_all_nfsnodes(expr, haddr, count, modif)`: `show all nfsnodes[/f]`: every node of
 /// the glue `G`'s NFS mounts, in full with `full` (`/f`).
 pub fn db_show_all_nfsnodes<G: ProcGlue>(full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
-    let r = klock::reader();
+    let Some(r) = klock::try_reader() else {
+        return pr.write_str(KERNEL_LOCK_IN_USE);
+    };
     let mut res = Ok(());
     nfs_nhash_foreach::<G>(&r, |np| {
         if res.is_ok() {
@@ -306,6 +328,22 @@ mod tests {
         assert!(s.starts_with("size 4096 flag 4 vnode"), "{s}");
         let mut s = String::new();
         db_nfsnode_print::<G>(at + 8, false, &mut s).unwrap();
+        assert!(s.is_empty(), "{s}");
+        // Stopped in the middle of a change under the kernel lock, they say so.
+        let w = klock::witness();
+        for show in [
+            |s: &mut String| db_show_all_nfsnodes::<G>(false, s),
+            |s: &mut String| db_nfsnode_print::<G>(1, false, s),
+            |s: &mut String| db_show_all_nfsreqs::<G>(false, s),
+            |s: &mut String| db_nfsreq_print::<G>(1, false, s),
+        ] {
+            let mut s = String::new();
+            show(&mut s).unwrap();
+            assert_eq!(s, KERNEL_LOCK_IN_USE);
+        }
+        drop(w);
+        let mut s = String::new();
+        db_show_all_nfsreqs::<G>(false, &mut s).unwrap();
         assert!(s.is_empty(), "{s}");
         crate::fs::nfs::nfs_node::nfs_nremove(&np);
         let mut s = String::new();

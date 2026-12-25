@@ -104,9 +104,9 @@
 //!   the printers of an address the operator typed (`show mbuf`, `socket`, `route`: `peek.rs`)
 //!   read through the same checkpoint (`DbCallToken::peek`); faults in other commands are not
 //!   recovered: `x` and `w` do not read memory (`db_get_value`/`db_put_value` not ported).
-//! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
-//!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
-//!   the lock's reader).
+//! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock in use" when ddb stopped its
+//!   CPU in the middle of a change under the kernel lock (the tid hash opens only through the
+//!   lock's reader).
 //! - `show route` and `show all routes` say "the net lock is not held" when nobody holds it, and
 //!   the latter "locked" of a table whose lock somebody holds or waits for: the C sleeps for that
 //!   lock (docs/OPENBSD_BUGS.md, row 1169). No command waits for a lock: those that need one say
@@ -810,13 +810,13 @@ fn db_proc_print_cmd(
         hal::sync::sleep::curproc_word() as i32
     };
     if modif.first() == Some(&b't') {
-        // The tid hash is `[K]`: it opens through a reader of the kernel lock, which only
-        // the CPU holding that lock can make; ddb entered without it says so.
-        if !hal::sync::klock::kernel_lock_held() {
-            db_printf(ddb, format_args!("kernel lock not held\n"));
+        // The tid hash is `[K]`: it opens through a reader of the kernel lock, which a thread
+        // stopped in the middle of a change under that lock does not lend.
+        let Some(r) = hal::sync::klock::try_reader() else {
+            db_printf(ddb, format_args!("kernel lock in use\n"));
             return Ok(());
-        }
-        if tfind::<Kern, _>(&hal::sync::klock::reader(), tid).is_none() {
+        };
+        if tfind::<Kern, _>(&r, tid).is_none() {
             db_printf(ddb, format_args!("not found\n"));
             return Ok(());
         }
