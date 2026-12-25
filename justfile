@@ -5654,7 +5654,7 @@ ci-full:
 #   (`cargo xtask kabi`; a copy of it is checked for arm64 before packing);
 # - `BUILDINFO`: the commit, the OpenBSD pin, the dates, the toolchain, the profiles, the
 #   ramdisk's size, what MANUAL.toml, include/ and kabi/ are, and the counts of
-#   `abi-headers --check` (run first) with the definitions that differ from the headers on
+#   `abi-headers --check` (run before the boot check) with the definitions that differ from the headers on
 #   purpose.
 # Built from a commit, never a working tree (`dist-clean-tree`); the release kernel boots once,
 # from a per-run efiboot image with the init stand-in as /sbin/init (`--root init`, so the
