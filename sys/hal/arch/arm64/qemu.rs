@@ -58,14 +58,16 @@ pub(crate) fn read_window(va: usize) -> u32 {
     // of kernel memory that live for ever (leaked slices of `AtomicU32`, initialised), its
     // `remap` replaces the entry without a gap (`kenter` over a valid entry), and only its
     // drop, which owns the value and so has not run while this `&TlbWindow` read runs,
-    // removes it through the object. The kernel's `KernelMapper` token could also remove the
-    // page directly (`kremove`; the window's space is `kernel::vm::km`'s, which hands it to
-    // `tlb_window` alone and never unmaps it otherwise): the load would then fault, a data
-    // abort at a kernel address that `uvm_fault` cannot serve, i.e. `panic(9)` in the trap,
-    // never a read of memory the window does not name. `va` is page-aligned (checked by
-    // `new`), so the word is aligned and inside the page: the `ldr` of an aligned word is
-    // single-copy atomic, so a concurrent atomic store into the slice is no data race. It
-    // only reads (`readonly`), uses no stack and leaves the flags alone.
+    // removes it through the object. The kernel's `KernelMapper` token could also remove
+    // the page directly (`kremove`; the window's space is `kernel::vm::km`'s, which hands
+    // it to `tlb_window` alone and never unmaps it otherwise): the load would then fault, a
+    // data abort at a kernel address that `uvm_fault` cannot serve, i.e. `panic(9)` in the
+    // trap, never a read of memory the window does not name. (That nobody enters another
+    // page there is the token's contract: [`write_window`]'s argument, which needs it.)
+    // `va` is page-aligned (checked by `new`), so the word is aligned and inside the page:
+    // the `ldr` of an aligned word is single-copy atomic, so a concurrent atomic store into
+    // the slice is no data race. It only reads (`readonly`), uses no stack and leaves the
+    // flags alone.
     unsafe {
         asm!(
             "ldr {v:w}, [{a}]",
@@ -81,17 +83,24 @@ pub(crate) fn read_window(va: usize) -> u32 {
 /// read-write, through its translation (an `asm!` store, as [`read_window`]'s load).
 #[cfg(feature = "qemu")]
 pub(crate) fn write_window(va: usize, word: u32) {
-    // SAFETY: `va` is a `TlbWindow`'s, so what [`read_window`] says of it holds: a page-aligned
-    // address that its `new` mapped read-write and only its drop removes, which cannot run
-    // while this call borrows the value. The page is one of the two leaked slices of
-    // `AtomicU32` that `new` was given: memory that is shared, lives for ever and holds
-    // integers, so no reference anywhere claims that it does not change and every bit pattern
-    // is a value of it. The `str` of an aligned word is single-copy atomic, a relaxed store
-    // to the slice's first element, so it races with no atomic access to the slice. Were the
-    // page removed through the kernel's mapping token meanwhile, the store would fault
-    // (`panic(9)` in the trap) and write nothing. The instruction uses no stack and leaves the
-    // flags alone; the compiler is told nothing about memory (neither `readonly` nor `nomem`),
-    // so it keeps no copy of the page across it.
+    // SAFETY: `va` is a `TlbWindow`'s, so what [`read_window`] says of it holds: a
+    // page-aligned address that its `new` mapped read-write and only its drop removes,
+    // which cannot run while this call borrows the value. That the store lands in one of
+    // the two pages `new` was given, and in no other, rests on who owns the address, since
+    // a holder of the kernel's `KernelMapper` token could enter another page there. The
+    // token's contract is that its holder maps only addresses it owns, and this one is the
+    // window's: `kernel::vm::km`, to which `bootstrap` handed the one token, reserved it in
+    // `kernel_map` for the window alone (`tlb_window`, `new`'s one caller:
+    // `km_alloc(kv_any, kp_none)`) and never gives it back, so nobody else is ever given
+    // it, and the window's own `remap` enters `new`'s page. (Were the page removed through
+    // the token, the store would fault, `panic(9)` in the trap, and write nothing.) Those
+    // two pages are leaked slices of `AtomicU32`: memory that is shared, lives for ever and
+    // holds integers, so no reference anywhere claims that it does not change and every bit
+    // pattern is a value of it. The `str` of an aligned word is single-copy atomic, a
+    // relaxed store to the slice's first element, so it races with no atomic access to the
+    // slice. The instruction uses no stack and leaves the flags alone; the compiler is told
+    // nothing about memory (neither `readonly` nor `nomem`), so it keeps no copy of the
+    // page across it.
     unsafe {
         asm!(
             "str {v:w}, [{a}]",
@@ -104,10 +113,11 @@ pub(crate) fn write_window(va: usize, word: u32) {
 
 /// The eight bytes at `va`, read by one load instruction, for `hal::cpu::qemu`'s `phys_word`
 /// and `fault_read`, whose checks are its premise: `va` is either inside the direct map or a
-/// kernel address that nothing is mapped at. `None` when it is not a multiple of eight.
+/// kernel address that nothing is mapped at. `None` when it is not a multiple of eight or is
+/// in the device window (`probe_allowed`).
 #[cfg(feature = "qemu")]
 pub(crate) fn probe_word(va: usize) -> Option<u64> {
-    if !va.is_multiple_of(size_of::<u64>()) {
+    if !crate::cpu::qemu::probe_allowed(sysdefs::base::types::Vaddr::new(va)) {
         return None;
     }
     let v: u64;
@@ -115,17 +125,31 @@ pub(crate) fn probe_word(va: usize) -> Option<u64> {
     // nothing about the bytes' type or initialisation, and what it returns is only a
     // number. It is an aligned `ldr` (checked above), single-copy atomic, so a store to the
     // same word by another CPU, or by code that holds a `&mut` to it, gives the old or the
-    // new word and nothing else. Both callers check what the address is first, and in each
-    // case the load can only do one of two things. In the direct map (`phys_word`:
-    // `direct_unmap` gives the address back) it reads through a mapping nothing takes down:
-    // whole gigabytes, cached, of those the loader's memory map says hold memory, so the
-    // read has no side effect that Rust code could see (`LoaderArgs::direct_map` says what
-    // a wrong map would do); a gigabyte the map does not have has no translation. At a
-    // kernel address with no translation (`fault_read`: `extract` found none), or in such a
-    // gigabyte, the load raises a data abort instead of reading: the trap serves it if it
-    // is pageable kernel memory, as any first touch of it, and `panic(9)`s if not, so no
-    // value is made up. It writes nothing (`readonly`; without `pure`, so it is made even
-    // if the value goes unused), uses no stack and leaves the flags alone.
+    // new word and nothing else. So whatever the address, it changes no memory of the
+    // program; what is left to say is what it reads, and that no device is read by it: the
+    // device window is refused above.
+    //
+    // In the direct map (`phys_word`: `direct_unmap` gives the address back) the mapping is
+    // never taken down, and is cached memory in whole gigabytes, of those the loader's
+    // memory map says hold memory (`LoaderArgs::direct_map` says what a wrong map would
+    // do). A gigabyte the map does not have has no translation. A hole in a gigabyte it
+    // does have, or what lies past the end of memory in the last one, has a translation and
+    // nothing behind it: the load is then an external abort, `panic(9)` in the trap, and no
+    // value; the caller asks `PHYS_TO_VM_PAGE` first to stay off it
+    // (`kernel::selftest::mem`'s `read_phys`).
+    //
+    // At a kernel address the pmap does not translate (`fault_read`: `extract` found none
+    // just before) the load raises a data abort instead of reading: the trap serves it if
+    // it is pageable kernel memory, as any first touch of it, and `panic(9)`s if not, so no
+    // value is made up. That nobody maps the address between `extract` and the load is its
+    // owner's: the caller reserved it (`km_alloc(kv_any, kp_none)`), and a holder of the
+    // kernel's mapping token enters pages only at addresses it owns (`KernelMapper`'s
+    // contract). For a caller that broke this the load would return a word of the page
+    // mapped meanwhile, which is still only a number (or, past a full device window, read a
+    // device's register, as any driver's safe register read does).
+    //
+    // It writes nothing (`readonly`; without `pure`, so it is made even if the value goes
+    // unused), uses no stack and leaves the flags alone.
     unsafe {
         asm!(
             "ldr {v}, [{a}]",

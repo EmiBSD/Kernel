@@ -43,7 +43,8 @@
 //! self-tests (`kernel::selftest`) cannot make in safe code: the word that is in a page of
 //! memory now, whoever owns the page, and a word that is not there at all, for the kernel's
 //! fatal trap. Both are one load instruction (`arch/arm64/qemu.rs`) at an address checked
-//! here. An image built without the feature holds neither.
+//! here, never one of the device window's (`probe_allowed`), whose registers a load could
+//! change. An image built without the feature holds neither.
 
 /// The outcome a test kernel reports through [`exit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +127,9 @@ impl TlbWindow {
     }
 
     /// `word` written as the first word of the page the window shows now, through the
-    /// window. The page's own slice sees it as a relaxed store to its first element.
+    /// window. The page's own slice sees it as a relaxed store to its first element. The
+    /// window's address is the holder's alone (`kernel::vm::km` reserved it for
+    /// [`TlbWindow::new`] and maps nothing else there), so the page is `old`'s or `new`'s.
     pub fn write(&self, word: u32) {
         crate::arch::current::qemu::write_window(self.va.as_usize(), word);
     }
@@ -153,11 +156,34 @@ impl Drop for TlbWindow {
     }
 }
 
+/// Whether the probes may load the eight bytes at `va`: a multiple of eight, outside the
+/// device window (`KernelMapper::device_va`'s space), where a load reads a device's register
+/// and may change the device (a FIFO popped, an interrupt acknowledged).
+/// The arm64 probe asks it; the host's double reads nothing.
+#[cfg(all(
+    feature = "qemu",
+    any(test, all(target_os = "none", target_arch = "aarch64"))
+))]
+pub(crate) fn probe_allowed(va: sysdefs::base::types::Vaddr) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::arch::current::pmap::Backend;
+        use crate::vm::pmap::PmapBackend as _;
+
+        if Backend::in_device_window(va) {
+            return false;
+        }
+    }
+    va.as_usize().is_multiple_of(size_of::<u64>())
+}
+
 /// The eight bytes at physical address `pa` as they are now, read through the direct map:
 /// `None` when `pa` is not a multiple of eight or the direct map does not reach it. Which
-/// pages are the kernel's to ask about is the caller's question (`PHYS_TO_VM_PAGE`); the
-/// answer may be out of date as soon as it is given, if someone else writes the page. The
-/// host's double answers `None`.
+/// pages are the kernel's to ask about is the caller's question (`PHYS_TO_VM_PAGE`): the
+/// direct map is whole gigabytes, so a hole in the memory of one, or the rest of the last
+/// one, is mapped with nothing behind it, and a load there is an external abort, `panic(9)`
+/// in the trap. The answer may be out of date as soon as it is given, if someone else writes
+/// the page. The host's double answers `None`.
 #[cfg(all(
     feature = "qemu",
     any(not(target_os = "none"), target_arch = "aarch64")
@@ -174,8 +200,11 @@ pub fn phys_word(pa: sysdefs::base::types::Paddr) -> Option<u64> {
 
 /// Reads the eight bytes at `va`, a kernel address with nothing mapped at it, so that the
 /// kernel takes the fault it would take for a dangling pointer. `None`, and no read, when `va`
-/// is not a multiple of eight, is not in the kernel's half, or is mapped (this is no way to
-/// read kernel memory); otherwise it returns only if the fault was served. The host's double
+/// is not a multiple of eight, is not in the kernel's half, is in the device window, or is
+/// mapped (this is no way to read kernel memory); otherwise it returns only if the fault was
+/// served. The caller owns `va` (space it reserved, `km_alloc(kv_any, kp_none)`), so nobody
+/// maps it between the question and the load; for one that does not, the answer may be a
+/// number out of whatever page, or device, was mapped there meanwhile. The host's double
 /// answers `None`.
 #[cfg(all(
     feature = "qemu",
@@ -233,6 +262,25 @@ mod tests {
         // An address of this process is not the kernel's.
         let here = 0u64;
         assert_eq!(fault_read(Vaddr::new((&raw const here).addr())), None);
+    }
+
+    /// The device window is `device_va`'s: its first and last words, and none on either side.
+    #[cfg(all(feature = "qemu", target_arch = "aarch64"))]
+    #[test]
+    fn the_probes_refuse_the_device_window_and_a_ragged_address() {
+        use crate::arch::host::pmap::{DEVICE_BASE, DEVICE_SIZE};
+        use sysdefs::base::types::Vaddr;
+
+        let end = DEVICE_BASE + DEVICE_SIZE;
+        for (va, allowed) in [
+            (DEVICE_BASE - 8, true),
+            (DEVICE_BASE, false),
+            (end - 8, false),
+            (end, true),
+            (end + 4, false),
+        ] {
+            assert_eq!(probe_allowed(Vaddr::new(va)), allowed, "{va:#x}");
+        }
     }
 }
 /* </TESTS> */
