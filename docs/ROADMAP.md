@@ -62,6 +62,10 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.0.1 to N9.0.3 | the preparation: ABI names, benches, tests (done 2026-12-24) | N9.PRE |
 | N9.0.4 | the amd64 tree, ntfs and the drivers arm64 does not configure, moved to `sys/frozen/` (done 2026-12-24) | none |
 | N9.0.5 | the code that nothing on arm64 reaches (done 2026-12-24) | N9.0.4 |
+| N9.0.6 | `sysdefs` held to the C headers by a C compiler: the check, six modules bound (done 2026-12-25) | N9.0.1 |
+| N9.0.7 | the other 108 modules of `sysdefs` bound | N9.0.6 |
+| N9.0.8 | the ABI's records that only `bsd` defines, in `sysdefs` | N9.0.6 |
+| N9.0.9 | the headers shipped, with the calls this kernel lacks named | N9.0.7 |
 | N9.2 | pool(9), native in `hal` | N9.0.1, N9.0.2 |
 | N9.3 | malloc(9) and the global allocator, native in `hal` | N9.2 |
 | N9.4 | the old locks, lists and trees | N9.1, N9.3 |
@@ -77,6 +81,8 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.13 | the self-tests | N9.1, N9.2, N9.7 |
 | N9.14 | `main` and the image crate `sys/stand/` | all above |
 | N9.15 | the crate itself | N9.14 |
+| N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`; may follow the deletion | N9.0.8 |
+| N9.0.11 | the checks that the generated one repeats, removed | N9.0.10 |
 | N9.16 | the close: `ci-full`, `diff-openbsd`, the benches | N9.15, N9.0 |
 
 ## Rolling: LZ sync
