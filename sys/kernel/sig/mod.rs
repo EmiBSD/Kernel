@@ -98,9 +98,8 @@
 //! LZ: sys/kern/kern_sig.rs@3c62ede68802
 //! LZ: sys/sys/signalvar.rs@3c62ede68802
 //!
-//! What stays `bsd`'s is reached through [`ProcGlue`]: `exit1` (`kern_exit.c`, N4.6), the
-//! core dump (the file systems, N5), and the machine's part (`sendsig`, the thread's stack
-//! pointer and TCB, `signotify`'s AST and kick, N4.8). The system calls' argument decoding,
+//! `exit1` (`kern_exit.c`) is reached through [`ProcGlue`], since a test's threads do not
+//! exit. The system calls' argument decoding,
 //! `sys_kill`'s call of [`pledge_kill`](crate::proc::pledge::pledge_kill) and
 //! `sys_sigreturn` are `bsd`'s `sysent[]` rows (`sys/kern/kern_sig.rs`);
 //! the `sigio` registrations are [`crate::sig::sigio`]'s.
@@ -929,13 +928,12 @@ pub fn sigaltstack<G: ProcGlue>(
         return Err(Errno::ENOMEM);
     }
 
-    let Some(vm) = p.vmspace_share() else {
-        kpanic(format_args!(
+    G::with_user_vmspace(p, |vm| match vm {
+        Some(vm) => crate::vm::map::uvm_map_remap_as_stack(&vm.vm_map, ss.ss_sp, ss.ss_size),
+        None => kpanic(format_args!(
             "sigaltstack: a thread without an address space"
-        ));
-    };
-    crate::vm::map::uvm_map_remap_as_stack(&vm.vm_map, ss.ss_sp, ss.ss_size)?;
-    drop(vm);
+        )),
+    })?;
 
     p.p_sigstk.set(ss);
     Ok(())
@@ -2511,7 +2509,7 @@ mod tests {
             t.pidhash(pid).insert_head(&mut w, pr.as_pin());
         }
         test_sigacts(&pr);
-        let t = thread_alloc::<Sg>(&pr, ());
+        let t = thread_alloc::<Sg>(&pr);
         drop(t.set_cred(pr.ucred()));
         let t: &'static PoolBox<Thread<Sg>> = Box::leak(Box::new(t));
         let p = pin_static::<Thread<Sg>>(t);

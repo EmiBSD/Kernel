@@ -118,12 +118,51 @@
 //! The members keep the C's names.
 //!
 //! [`AbiPod`]: crate::base::pod::AbiPod
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 
 use core::mem::{align_of, offset_of, size_of};
 
 use crate::abi_pod;
 use crate::base::ioccom::{_ior, _iow, _iowr};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    typedef uByte = UByte;
+    typedef uWord = UWord;
+    typedef uDWord = UDWord;
+    struct usb_device_request = UsbDeviceRequest;
+    struct usb_descriptor = UsbDescriptor;
+    struct usb_device_descriptor = UsbDeviceDescriptor;
+    struct usb_config_descriptor = UsbConfigDescriptor;
+    struct usb_interface_descriptor = UsbInterfaceDescriptor;
+    struct usb_interface_assoc_descriptor = UsbInterfaceAssocDescriptor;
+    struct usb_endpoint_descriptor = UsbEndpointDescriptor;
+    struct usb_endpoint_ss_comp_descriptor = UsbEndpointSsCompDescriptor;
+    struct usb_string_descriptor = UsbStringDescriptor;
+    struct usb_hub_descriptor = UsbHubDescriptor;
+    struct usb_hub_ss_descriptor = UsbHubSsDescriptor;
+    struct usb_device_qualifier = UsbDeviceQualifier;
+    struct usb_otg_descriptor = UsbOtgDescriptor;
+    struct usb_status = UsbStatus;
+    struct usb_hub_status = UsbHubStatus;
+    struct usb_port_status = UsbPortStatus;
+    struct usb_ctl_request = UsbCtlRequest;
+    struct usb_alt_interface = UsbAltInterface;
+    struct usb_config_desc = UsbConfigDesc;
+    struct usb_device_cdesc = UsbDeviceCdesc;
+    struct usb_interface_desc = UsbInterfaceDesc;
+    struct usb_endpoint_desc = UsbEndpointDesc;
+    struct usb_full_desc = UsbFullDesc;
+    struct usb_device_fdesc = UsbDeviceFdesc;
+    struct usb_device_ddesc = UsbDeviceDdesc;
+    struct usb_string_desc = UsbStringDesc;
+    struct usb_ctl_report_desc = UsbCtlReportDesc;
+    struct usb_device_info = UsbDeviceInfo;
+    struct usb_ctl_report = UsbCtlReport;
+    struct usb_device_stats = UsbDeviceStats;
+}
 
 /*
  * USB_STACK_VERSION and the bus limits.

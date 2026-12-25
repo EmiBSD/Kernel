@@ -117,11 +117,9 @@ use kernel::dev::cons::{
 
 use crate::dev::ic::comreg::*;
 use crate::dev::ic::comvar::*;
-use crate::kern::kern_prot::suser;
 use crate::kern::kern_softintr::{softintr_disestablish, softintr_establish, softintr_schedule};
 use crate::kern::kern_synch::wakeup;
 use crate::kern::kern_timeout::{timeout_add_sec, timeout_del, timeout_set};
-use crate::kern::subr_prf::{DB_CONSOLE, Str, panic, printf};
 use crate::kern::tty::{
     TTOPEN, ttioctl, ttsetwater, ttwakeupwr, ttychars, ttyclose, ttyfree, ttymalloc, ttysleep,
     ttytstamp,
@@ -167,6 +165,10 @@ use crate::sys::types::{Dev, makedev, minor};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::VCHR;
 use crate::sys::vnode::vdevgone;
+use kernel::assert::kpanic;
+use kernel::base::panic::DB_CONSOLE;
+use kernel::base::prf::{Str, log, printf};
+use kernel::proc::suser;
 
 /// `#define com_lcr com_cfcr`.
 const COM_LCR: BusSize = COM_CFCR;
@@ -1099,14 +1101,16 @@ pub fn comdiag(arg: *mut c_void) {
     let overflows = sc.sc_overflows.replace(0);
     let floods = sc.sc_floods.replace(0);
     splx(s);
-    crate::log!(
+    log(
         LOG_WARNING,
-        "{}: {} silo overflow{}, {} ibuf overflow{}\n",
-        Str(sc.sc_dev.xname().as_bytes()),
-        overflows,
-        if overflows == 1 { "" } else { "s" },
-        floods,
-        if floods == 1 { "" } else { "s" }
+        format_args!(
+            "{}: {} silo overflow{}, {} ibuf overflow{}\n",
+            Str(sc.sc_dev.xname().as_bytes()),
+            overflows,
+            if overflows == 1 { "" } else { "s" },
+            floods,
+            if floods == 1 { "" } else { "s" }
+        ),
     );
 }
 
@@ -1353,7 +1357,7 @@ pub fn comcninit(_cp: &ConsEntry) {
     // SAFETY: `comconsaddr` names the console UART the machine code found (see its doc).
     let ioh = iot.and_then(|iot| unsafe { bus_space_map(iot, addr, COM_NPORTS, 0) }.ok());
     let (Some(iot), Some(ioh)) = (iot, ioh) else {
-        panic(format_args!("comcninit: mapping failed"));
+        kpanic(format_args!("comcninit: mapping failed"));
     };
     set_comcons_io(iot, ioh);
 
@@ -1635,7 +1639,7 @@ pub fn com_attach_subr(sc: &'static ComSoftc) {
             printf(format_args!(": pxa2x0, 32 byte fifo\n"));
             set_fifo(32);
         }
-        _ => panic(format_args!("comattach: bad fifo type")),
+        _ => kpanic(format_args!("comattach: bad fifo type")),
     }
 
     if sc.sc_hwflags.get() & COM_HW_CONSOLE == 0 && sc.sc_fifolen.get() < 256 {
@@ -1672,7 +1676,7 @@ pub fn com_attach_subr(sc: &'static ComSoftc) {
         // locate the major number
         let maj = com_major();
 
-        crate::kassert!(maj < nchrdev());
+        kernel::kassert!(maj < nchrdev());
         if let Some(cn) = cn_tab() {
             cn.cn_dev.set(makedev(maj, sc.sc_dev.dv_unit.get() as u32));
         }
@@ -1688,7 +1692,7 @@ pub fn com_attach_subr(sc: &'static ComSoftc) {
     timeout_set(&sc.sc_dtr_tmo, com_raisedtr, arg);
     sc.sc_si.set(softintr_establish(IPL_TTY, comsoft, arg));
     if sc.sc_si.get().is_none() {
-        panic(format_args!(
+        kpanic(format_args!(
             "{}: can't establish soft interrupt",
             Str(sc.sc_dev.xname().as_bytes())
         ));

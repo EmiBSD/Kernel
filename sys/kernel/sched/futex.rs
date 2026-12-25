@@ -296,11 +296,11 @@ fn futex_addrs<G: ProcGlue>(p: &Thread<G>, uaddr: usize, flags: i32) -> FutexKey
             off: uaddr as Voff,
         };
     }
-    match p.vmspace_share() {
+    G::with_user_vmspace(p, |vm| match vm {
         Some(vm) => futex_shared_key(&vm.vm_map, uaddr),
         // The C follows `p->p_vmspace` unchecked; a thread in a system call has one.
         None => kpanic(format_args!("futex: a thread without an address space")),
-    }
+    })
 }
 
 /// `futex_addrs`' shared half: under the map's read lock, the object and offset of the entry
@@ -769,7 +769,7 @@ mod tests {
         assert!(f3.waiting() && g1.waiting());
         // Another process's word at the same address is another key.
         let other: &'static Process<G> = Box::leak(Box::new(Process::new(2)));
-        let q: &'static T = Box::leak(Box::new(Thread::new_static(other, ())));
+        let q: &'static T = Box::leak(Box::new(Thread::new_static(other)));
         assert_eq!(futex(q, a, FUTEX_WAKE_PRIVATE, 9, 0, 0), Ok(0));
         assert_eq!(futex(&p, a, FUTEX_WAKE_PRIVATE, 9, 0, 0), Ok(1));
         assert_eq!(futex(&p, b, FUTEX_WAKE_PRIVATE, 1, 0, 0), Ok(1));

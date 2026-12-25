@@ -51,6 +51,7 @@
 //! `ioctl(2)` command encoding: `<sys/ioccom.h>`.
 //!
 //! Upstream: sys/sys/ioccom.h @ 3ce1f3f79392
+//! LZ: sys/sys/ioccom.rs@e8249449d905
 //!
 //! An ioctl command keeps its number and group in the low 16 bits, the size of its argument in
 //! the next 13 and the direction of the copy (`IOC_IN`, `IOC_OUT`, `IOC_VOID`) in the top
@@ -64,10 +65,18 @@
 //!   C's character constant as a byte, the number a `u8`: the encoding has eight bits for each.
 //! - The function-like macros are lowercase `const fn`s (`docs/C_TO_RUST.md`): `_ioc`, `_io`,
 //!   `_ior`, `_iow`, `_iowr`, `iocparm_len`, `iocbasecmd`, `iocgroup`.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::sys::param::PAGE_SIZE;
+
+crate::c_abi! {
+    after "sys/param.h";
+}
 
 /// Parameter length, at most 13 bits.
 pub const IOCPARM_MASK: u64 = 0x1fff;

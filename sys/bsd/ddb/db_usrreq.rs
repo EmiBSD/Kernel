@@ -51,7 +51,7 @@
 //! `ddb.console` allows it and the caller is on the console (or the securelevel is below 1).
 //!
 //! ## Deviations
-//! - `db_panic` stays an `AtomicBool` (`kern/subr_prf.rs`; the arch `db_ktrap` reads it as
+//! - `db_panic` stays an `AtomicBool` (`kernel::base::panic`; the arch `db_ktrap` reads it as
 //!   one): `ddb.panic` is read and written through an `int` copy.
 //! - `DDBPROF` is not configured: `ddb.profile` is not a name here, as in GENERIC
 //!   (`DBCTL_PROFILE` falls to the bounded table and is `EOPNOTSUPP`).
@@ -65,11 +65,11 @@ use crate::ddb::db_var::{
     DBCTL_CONSOLE, DBCTL_LOG, DBCTL_MAXLINE, DBCTL_MAXWIDTH, DBCTL_PANIC, DBCTL_RADIX,
     DBCTL_SUSPEND, DBCTL_TABSTOP, DBCTL_TRIGGER,
 };
-use crate::kern::subr_prf::{DB_CONSOLE, DB_PANIC};
 use crate::machine::db_machdep::db_enter;
 use crate::sys::errno::Errno;
-use crate::sys::proc::{PS_CONTROLT, Proc};
+use crate::sys::proc::{PS_CONTROLT, Proc, Process, SessionRef};
 use crate::sys::sysctl::SysctlBoundedArgs;
+use kernel::base::panic::{DB_CONSOLE, DB_PANIC};
 use kernel::base::sysctl::{SECURELEVEL, SysctlReq, bounded_arr, int_bounded, int_lower, rdint};
 use kernel::dev::cons::cn_tab;
 
@@ -130,6 +130,12 @@ fn ddb_sysctl_secure_int(req: &mut SysctlReq<'_>, var: &AtomicI32) -> Result<(),
     }
 }
 
+/// `pr->ps_session`, counted: ddb's reader of the kernel lock does not outlive the look.
+fn session_of(pr: &Process) -> Option<SessionRef> {
+    let r = hal::sync::klock::reader();
+    pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone())
+}
+
 /// Whether `p`'s process has the console as its controlling terminal: `pr->ps_flags &
 /// PS_CONTROLT && cn_tab && cn_tab->cn_dev == pr->ps_session->s_ttyp->t_dev`.
 fn ddb_on_console(p: &Proc) -> bool {
@@ -140,7 +146,7 @@ fn ddb_on_console(p: &Proc) -> bool {
     let Some(cn) = cn_tab() else {
         return false;
     };
-    let Some(s) = crate::kern::proc_glue::session_of(pr) else {
+    let Some(s) = session_of(pr) else {
         return false;
     };
     // With PS_CONTROLT the session has its terminal.
@@ -202,7 +208,7 @@ mod tests {
 
     #[test]
     fn names_and_sizes() {
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let mut oldlen = 0;
         assert_eq!(
             ddb_sysctl(&[DBCTL_RADIX, 1], 0, &mut oldlen, 0, 0, &p),
@@ -236,7 +242,7 @@ mod tests {
         const OLD: usize = kernel::testutil::USER_BASE + 0x5000;
         const NEW: usize = OLD + 8;
         let _g = crate::kern::testmem::setup_real_memory();
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let put = |v: i32| {
             hal::user::UserPtr::<i32>::new(NEW)
                 .copyout(&v)

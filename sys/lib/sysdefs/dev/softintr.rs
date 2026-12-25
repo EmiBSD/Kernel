@@ -37,8 +37,18 @@
 //! which both architectures define).
 //!
 //! Upstream: sys/sys/softintr.h @ 3ce1f3f79392
+//! LZ: sys/sys/softintr.rs@e8249449d905
 //!
 //! Status: `ported`. The functions it declares are `kern/kern_softintr.rs`.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    kernel after "sys/types.h", "machine/intr.h";
+    kernel SOFTINTR_CLOCK, SOFTINTR_NET, SOFTINTR_TTY, NSOFTINTR;
+}
 
 /// `SOFTINTR_CLOCK`: the soft clock level (timeouts).
 pub const SOFTINTR_CLOCK: i32 = 0;

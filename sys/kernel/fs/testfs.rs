@@ -79,13 +79,16 @@ use crate::proc::Thread;
 crate::test_file_glue!(TestFiles, TestGlue);
 crate::test_proc_glue!(TestGlue, TestFiles, {
     /// The address space the test gave its threads ([`set_user_vmspace`]).
-    fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
+    fn with_user_vmspace<R>(
+        _p: &Thread<Self>,
+        f: impl FnOnce(Option<&crate::vm::map::Vmspace>) -> R,
+    ) -> R {
         VMSPACE_HOOK.with(|h| {
             if let Some(f) = h.borrow_mut().as_mut() {
                 f();
             }
         });
-        USER_VM.with(core::cell::Cell::get)
+        f(USER_VM.with(core::cell::Cell::get))
     }
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
         LOG.with(|l| l.borrow_mut().push((level, std::format!("{args}"))));
@@ -621,6 +624,11 @@ fn contents_at(idx: usize, off: i64, len: usize) -> Option<Vec<u8>> {
 /// takes it off.
 pub fn set_user_vmspace(vm: Option<&'static crate::vm::map::Vmspace>) {
     USER_VM.with(|c| c.set(vm));
+}
+
+/// The address space [`set_user_vmspace`] gave.
+pub fn user_vmspace() -> Option<&'static crate::vm::map::Vmspace> {
+    USER_VM.with(core::cell::Cell::get)
 }
 
 /// Runs `f` each time a test thread's address space is asked for (`vn_fault_in`'s tests);
@@ -1185,10 +1193,7 @@ impl Vnops<TestGlue> for TestVops {
     ) -> Result<(), Errno> {
         // The bytes go nowhere but under `keep_files`; the call is recorded (`last_write`).
         let overrun = if WRITE_LIMITED.with(core::cell::Cell::get) {
-            let p = uio
-                .uio_procp
-                .and_then(<TestGlue as crate::proc::ProcGlue>::thread_pin);
-            super::vnops::vn_fsizechk(vp, uio, ioflag, p)?
+            super::vnops::vn_fsizechk(vp, uio, ioflag)?
         } else {
             0
         };
@@ -2124,7 +2129,7 @@ pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlu
     limits.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
     drop(pr.set_limit(crate::proc::resource::PlimitRef::new(limits)));
     pr.set_fd(crate::file::descrip::fdinit());
-    let t = crate::proc::thread_alloc::<TestGlue>(&pr, ());
+    let t = crate::proc::thread_alloc::<TestGlue>(&pr);
     drop(t.set_cred(pr.ucred()));
     let p: &'static Thread<TestGlue> = hal::mem::pool::PoolBox::leak(t);
     core::mem::forget(pr);

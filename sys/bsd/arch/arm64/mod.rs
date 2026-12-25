@@ -145,7 +145,7 @@ impl Cpu for Machine {
     }
 
     fn set_curproc(ci: &include::cpu::CpuInfo, p: Option<&'static Proc>) {
-        crate::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
+        kernel::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
         hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
     }
 
@@ -162,21 +162,6 @@ impl Cpu for Machine {
         p: &crate::sys::proc::Proc,
     ) -> Result<(), crate::sys::errno::Errno> {
         arm64::machdep::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
-    }
-
-    fn cpu_exit(p: &Proc) {
-        arm64::vm_machdep::cpu_exit(p)
-    }
-
-    fn cpu_fork(
-        p1: &Proc,
-        p2: &Proc,
-        stack: *mut u8,
-        tcb: *mut u8,
-        func: fn(*mut c_void),
-        arg: *mut c_void,
-    ) {
-        arm64::vm_machdep::cpu_fork(p1, p2, stack, tcb, func, arg)
     }
 
     fn proc_pc(p: &Proc) -> usize {
@@ -226,14 +211,6 @@ impl Cpu for Machine {
         ci.ci_smt_id.get()
     }
 
-    fn fault(args: core::fmt::Arguments<'_>) {
-        arm64::machdep::fault(args);
-    }
-
-    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        &arm64::machdep::cpu_info_alloc(unit).core
-    }
-
     fn intr_disable() -> u64 {
         include::cpu::intr_disable()
     }
@@ -261,7 +238,7 @@ impl Cpu for Machine {
         // processors at its own entry and lands them in the kernel's `cpu_hatch_secondary`.
         // The method stays for amd64's `mptramp` (N10).
         let _ = arg;
-        crate::kern::subr_prf::panic(format_args!("cpu_hatch: arm64 hatches through hal"))
+        kernel::assert::kpanic(format_args!("cpu_hatch: arm64 hatches through hal"))
     }
 }
 
@@ -310,31 +287,6 @@ impl Pmap for Machine {
     /// effect (once it ran, the vp tables are no longer stolen).
     fn pmap_steal_bounds() -> (Vaddr, Vaddr) {
         hal::arch::arm64::pmap::stolen_bounds()
-    }
-
-    /// `pmap_activate`: one more thread uses the pmap (`pm_active`); switched in now when `p`
-    /// is the running thread and the CPU is not on it already.
-    fn pmap_activate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) -> bool {
-        pm.activate();
-        core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()) && !pm.is_current()
-    }
-
-    /// `pmap_setttb`'s last line: the branch predictor flush (the CPU's record is `hal`'s).
-    fn pmap_switched_md(_pm: &hal::vm::pmap::Pmap) {
-        kernel::dev::arm64::cpu::flush_bp();
-    }
-
-    /// `pmap_deactivate`, on the running thread.
-    fn pmap_deactivate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) {
-        crate::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
-        pm.deactivate();
-    }
-
-    /// `pmap_purge`: the last thread of the exiting process, on its CPU.
-    fn pmap_purge_md(p: &Proc, pm: &hal::vm::pmap::Pmap) {
-        crate::kassert!(p.process().ps_threadcnt.get() == 0);
-        crate::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
-        pm.purge();
     }
 
     /// `initarm` bootstraps the pmap (`machdep.rs`).

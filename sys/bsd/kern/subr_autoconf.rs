@@ -125,17 +125,17 @@ use kernel::dev::device::{
 };
 use kernel::fs::init::rootvp;
 
-use crate::kassert;
 use crate::kern::init_main::BOOTHOWTO;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::{Str, panic};
 use crate::machine::autoconf::{cfdata, cfroots, device_register, mainbus_cd};
 use crate::sys::device::{
     CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, DVF_ACTIVE, Devclass, Device, SoftcChunk,
     SoftcMatch,
 };
 use crate::sys::errno::Errno;
-
+use kernel::assert::kpanic;
+use kernel::base::prf::Str;
+use kernel::kassert;
 use sysdefs::base::malloc::{M_DEVBUF, M_NOWAIT};
 
 /// The softc a legacy driver's node holds: the `struct device` heading the block LZ's
@@ -240,7 +240,7 @@ fn shadow(n: &Node) -> &LegacySoftc {
     }
     match slot.get().and_then(|s| s.downcast_ref::<LegacySoftc>()) {
         Some(ls) => ls,
-        None => panic(format_args!("autoconf: {} has no legacy header", n.xname())),
+        None => kpanic(format_args!("autoconf: {} has no legacy header", n.xname())),
     }
 }
 
@@ -249,7 +249,7 @@ fn cfdata_of(row: &'static dyn ConfigRow) -> &'static Cfdata {
     let any: &'static dyn Any = row;
     match any.downcast_ref::<Cfdata>() {
         Some(cf) => cf,
-        None => panic(format_args!("autoconf: a native row for a legacy driver")),
+        None => kpanic(format_args!("autoconf: a native row for a legacy driver")),
     }
 }
 
@@ -262,13 +262,13 @@ fn new_header(id: &Ident<'_>, flags: i32) -> NonNull<Device> {
     let cf = cfdata_of(id.row);
     let ca = cf.cf_attach;
     if ca.ca_devsize < size_of::<Device>() {
-        panic(format_args!("config_make_softc"));
+        kpanic(format_args!("config_make_softc"));
     }
 
     // get memory for all device vars
     let chunks = ca.ca_devsize.div_ceil(size_of::<SoftcChunk>());
     let Some(mut mem) = MArray::new(M_DEVBUF, M_NOWAIT, chunks, |_| SoftcChunk::ZERO) else {
-        panic(format_args!(
+        kpanic(format_args!(
             "config_make_softc: allocation for device softc failed"
         ));
     };
@@ -313,7 +313,7 @@ fn with_aux<R>(aux: &Aux<'_>, f: impl FnOnce(*mut c_void) -> R) -> Option<R> {
 /// A native bus's argument at a legacy driver's attach: chosen by the bus's own submatch
 /// (its probe answers 0 for such an argument), the driver cannot read it.
 fn unpresented(what: &str, name: &[u8]) -> ! {
-    panic(format_args!(
+    kpanic(format_args!(
         "autoconf: {what} of '{}': a native bus's arguments no presenter knows",
         Str(name)
     ))
@@ -323,7 +323,7 @@ fn unpresented(what: &str, name: &[u8]) -> ! {
 fn new_softc(ls: LegacySoftc) -> AnyArc {
     match MArc::new(M_DEVBUF, hal::mem::malloc::M_NOWAIT, ls) {
         Some(a) => MArc::erase(a),
-        None => panic(format_args!(
+        None => kpanic(format_args!(
             "config_make_softc: allocation for device softc failed"
         )),
     }
@@ -368,7 +368,7 @@ fn legacy_softc(d: &Node) -> Option<&Device> {
 fn claimed_softc<'a>(d: &'a Node, what: &str) -> &'a Device {
     match legacy_softc(d) {
         Some(dv) => dv,
-        None => panic(format_args!(
+        None => kpanic(format_args!(
             "autoconf: {}'s native softc for a legacy indirect bus's {what}",
             d.xname()
         )),
@@ -455,7 +455,7 @@ fn mirror_set(cd: &Cfdriver, unit: i32, dev: Option<NonNull<Device>>) {
     // by value.
     let slot = usize::try_from(unit).ok().and_then(|u| cd.devs().get(u));
     let Some(slot) = slot else {
-        panic(format_args!(
+        kpanic(format_args!(
             "autoconf: unit {unit} outside the cd_devs mirror"
         ));
     };
@@ -474,7 +474,7 @@ fn mirror_resize(cd: &Cfdriver, len: usize) {
         Cell::new(old.get(i).and_then(Cell::get))
     });
     if nsp.is_none() {
-        panic(format_args!(
+        kpanic(format_args!(
             "config_make_softc: {}ing dev array",
             if old.is_empty() { "creat" } else { "expand" }
         ));
@@ -713,7 +713,7 @@ impl DriverOps for Cfdata {
 
     fn probe(&self, parent: Option<&DevRef>, m: &Match, aux: &Aux<'_>) -> i32 {
         let Some(ca_match) = self.cf_attach.ca_match else {
-            panic(format_args!(
+            kpanic(format_args!(
                 "mapply: no match function for '{}' device",
                 Str(self.cf_driver.cd_name)
             ));
@@ -772,7 +772,7 @@ impl RowTable for CfTable {
     fn row(&self, i: usize) -> &'static dyn ConfigRow {
         match self.0.get(i) {
             Some(cf) => cf,
-            None => panic(format_args!("autoconf: cfdata[{i}] out of the table")),
+            None => kpanic(format_args!("autoconf: cfdata[{i}] out of the table")),
         }
     }
 }

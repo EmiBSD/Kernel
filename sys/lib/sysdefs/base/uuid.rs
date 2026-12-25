@@ -48,12 +48,23 @@
 //! `<sys/uuid.h>`: a DCE 1.1 compatible source representation of UUIDs.
 //!
 //! Upstream: sys/sys/uuid.h @ 3ce1f3f79392
+//! LZ: sys/sys/uuid.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `uuid_snprintf` and `uuid_printf` (`kern/kern_uuid.c`) are not ported: nothing calls
 //!   them yet.
 //! - [`Uuid::from_bytes`]/[`Uuid::as_bytes`] move a UUID through its in-memory bytes (the
 //!   C's `memcpy`/`memcmp`), in the host's byte order, as the C's struct is.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    kernel UUID_NODE_LEN, UUID_BUF_LEN;
+    after "sys/types.h";
+    struct uuid = Uuid;
+}
 
 /// `_UUID_NODE_LEN`: length of a node address (an IEEE 802 address).
 pub const UUID_NODE_LEN: usize = 6;

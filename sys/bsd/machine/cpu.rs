@@ -25,7 +25,8 @@
 //! clock and scheduler code reach (`ci_randseed`, `ci_curproc`) and the
 //! clock entry points `cpu_initclocks`/`cpu_startclock`/`setstatclockrate`; M5-b adds
 //! `curproc` (`ci_curproc`, `set_curproc`), `proc0paddr`, the context switch
-//! (`cpu_switchto`, `cpu_fork`), `CPU_INFO_FOREACH` and the mutex
+//! (`cpu_switchto`; `cpu_fork` and `cpu_exit` left at N9.8, `kernel::proc::fork`'s and nothing),
+//! `CPU_INFO_FOREACH` and the mutex
 //! nesting counter. What only the clock and the scheduler asked (`ci_schedstate`, the `CLKF_*`
 //! macros, `need_resched`, `clear_resched`, `cpu_unidle`, the idle loop's three, `signotify`,
 //! `need_proftick`, `ci_cputype`) left the contract at N9.5 with them: `kernel::sched` asks
@@ -42,7 +43,6 @@
 //! `hal::mem::randomdata::text_sample`; amd64's implementations go at N10, decision 44).
 
 use core::cell::Cell;
-use core::ffi::c_void;
 use core::sync::atomic::AtomicI32;
 
 use crate::machine::Machine;
@@ -155,25 +155,6 @@ pub trait Cpu {
         p: &Proc,
     ) -> Result<(), Errno>;
 
-    /// `cpu_exit(p)` (`vm_machdep.c`): the machine-dependent part of a thread's exit, before
-    /// its address space goes (nothing on amd64 and arm64).
-    fn cpu_exit(p: &Proc);
-
-    /// `cpu_fork(p1, p2, stack, tcb, func, arg)` (`vm_machdep.c`): finish a fork operation,
-    /// with process `p2` nearly set up. Copy and update the kernel stack and pcb, making the
-    /// child ready to run, and marking it so that it can return differently than the
-    /// parent: the first time `p2` is switched to it runs `proc_trampoline`, which calls
-    /// `proc_trampoline_mi` and then `func(arg)`. A non-null `stack`/`tcb` give a user
-    /// thread its own stack and TCB.
-    fn cpu_fork(
-        p1: &Proc,
-        p2: &Proc,
-        stack: *mut u8,
-        tcb: *mut u8,
-        func: fn(*mut c_void),
-        arg: *mut c_void,
-    );
-
     /// `PROC_PC(p)`: the user program counter of `p` (its trap frame's).
     fn proc_pc(p: &Proc) -> usize;
 
@@ -245,25 +226,6 @@ pub trait Cpu {
     /// clears; `None` where the machine has no such variable (wskbd compiles the case only
     /// `#if defined(__i386__) || defined(__amd64__)`).
     fn kbd_reset() -> Option<&'static AtomicI32>;
-
-    /// `fault(fmt, ...)` of the machine's trap code (`hal::prf::Printf::fault`): `panicstr`
-    /// claimed for the running CPU's panic buffer, the message formatted into it and printed
-    /// (`db_printf`). The default prints the line (a machine whose trap code has no `fault()`:
-    /// amd64's, N10).
-    fn fault(args: core::fmt::Arguments<'_>) {
-        let _ = crate::kern::subr_prf::printf(format_args!("{args}\n"));
-    }
-
-    /// The `struct cpu_info` of the application processor `unit` the kernel's `cpu(4)`
-    /// attaches (`ProcGlue::cpu_info_alloc`): allocated, numbered `unit`, in `cpu_info[]` and
-    /// `cpu_info_list`; its core. Only a machine whose CPU driver is the
-    /// kernel's (arm64, N7.2c c2) has one; the default panics (amd64's `cpu.c` is `bsd`'s
-    /// until N10).
-    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        crate::kern::subr_prf::panic(format_args!(
-            "cpu_info_alloc: cpu{unit}: the machine's cpu(4) is not the kernel's"
-        ))
-    }
 
     /// `cpu_boot_secondary_processors()` (`MULTIPROCESSOR`): `main` calls it once the
     /// scheduler and the idle threads exist; lets every attached application processor run

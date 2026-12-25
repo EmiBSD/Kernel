@@ -38,11 +38,24 @@
 //! in `ni_pledge` to say what a lookup is for, and the `pledgenames[]` table.
 //!
 //! Upstream: sys/sys/pledge.h @ 3ce1f3f79392
+//! LZ: sys/sys/pledge.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `pledgenames[]` is a slice without the `{ 0, NULL }` terminator; it is always compiled
 //!   (the C hides it behind `PLEDGENAMES`).
 //! - The prototypes are the functions of `kern_pledge.rs`.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/_null.h";
+    // The C's table is `pledgenames[]`, compiled only when `PLEDGENAMES` is defined.
+    defines "PLEDGENAMES";
+    const pledgenames = PLEDGENAMES;
+    unchecked PLEDGENAMES "a table of bits and names; a test-ref test compares it";
+}
 
 /// `PLEDGE_ALWAYS`.
 pub const PLEDGE_ALWAYS: u64 = 0xffff_ffff_ffff_ffff;
@@ -196,6 +209,33 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn names_match_the_c_table() {
+        let path = crate::reftest::openbsd_src().join("sys/sys/pledge.h");
+        let header = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let table = header
+            .split("pledgenames[] = {")
+            .nth(1)
+            .expect("pledgenames[]");
+        let defs = crate::reftest::defines("sys/sys/pledge.h");
+        let mut theirs = std::vec::Vec::new();
+        for line in table.lines().map(str::trim) {
+            let Some(row) = line.strip_prefix("{ PLEDGE_") else {
+                continue;
+            };
+            let (name, rest) = row.split_once(',').expect("a pair");
+            let word = rest.split('"').nth(1).expect("a string");
+            let bits = crate::reftest::int(&defs, &std::format!("PLEDGE_{name}"));
+            theirs.push((bits, word.as_bytes()));
+        }
+        let ours: std::vec::Vec<_> = PLEDGENAMES
+            .iter()
+            .map(|&(bits, name)| (Some(bits as i64), name.strip_suffix(b"\0").unwrap_or(name)))
+            .collect();
+        assert_eq!(ours, theirs);
     }
 }
 /* </TESTS> */

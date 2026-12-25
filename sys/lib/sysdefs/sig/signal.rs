@@ -82,6 +82,19 @@
 //!   [`crate::abi_pod!`] declarations, which prove at compile time that the fields tile the
 //!   structure. `ucontext_t`, the machine's `struct sigcontext`, stays `bsd`'s
 //!   (`machine::signal::MachineSignal::Sigcontext`): no code named the alias.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    pointer SIG_DFL, SIG_IGN, SIG_ERR, BADSIG;
+    const _MAX_PAGE_SHIFT = MAX_PAGE_SHIFT;
+    typedef sig_t = Sig;
+    typedef sigset_t = Sigset;
+    struct sigaction = Sigaction;
+    struct sigvec = Sigvec;
+    struct sigaltstack = Sigaltstack;
+    typedef stack_t = Stack;
+}
 
 /// `_MAX_PAGE_SHIFT` of `<machine/_types.h>`: the largest page shift, 12 on amd64 and arm64.
 pub const MAX_PAGE_SHIFT: usize = 12;

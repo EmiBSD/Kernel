@@ -25,7 +25,7 @@
 //!
 //! Its machine parameters mirror amd64's `<machine/param.h>` and `<machine/_types.h>`, so tests
 //! see the page geometry of a real architecture (`just test-ref` checks that they stay equal).
-//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and reads nothing, so `kprintf!` in a test
+//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and reads nothing, so what a test prints
 //! shows up with `--nocapture`; its bus space accepts every map, reads 0 and drops writes.
 //! Its pmap is `hal`'s host backend (`sys/hal/arch/host/pmap.rs`: a `BTreeMap` per pmap)
 //! behind the same adapter as the machines' (`sys/machine/pmap.rs`); physical pages are
@@ -296,19 +296,6 @@ impl Cpu for Machine {
         Err(crate::sys::errno::Errno::EOPNOTSUPP)
     }
 
-    fn cpu_exit(_p: &Proc) {}
-
-    /// Nothing to set up: the host never switches to the thread.
-    fn cpu_fork(
-        _p1: &Proc,
-        _p2: &Proc,
-        _stack: *mut u8,
-        _tcb: *mut u8,
-        _func: fn(*mut core::ffi::c_void),
-        _arg: *mut core::ffi::c_void,
-    ) {
-    }
-
     /// The host double has no user mode: no program counter to report.
     fn proc_pc(_p: &Proc) -> usize {
         0
@@ -398,17 +385,6 @@ impl Pmap for Machine {
         hal::vm::pmap::virtual_space()
     }
 
-    /// The host switches nothing.
-    fn pmap_activate_md(_p: &Proc, _pm: &hal::vm::pmap::Pmap) -> bool {
-        false
-    }
-
-    fn pmap_switched_md(_pm: &hal::vm::pmap::Pmap) {}
-
-    fn pmap_deactivate_md(_p: &Proc, _pm: &hal::vm::pmap::Pmap) {}
-
-    fn pmap_purge_md(_p: &Proc, _pm: &hal::vm::pmap::Pmap) {}
-
     /// The host has no boot path: the pmap is bootstrapped on first use, once per process,
     /// over `hal`'s host backend. Its page provider reads `uvm`'s globals on each call, so the
     /// fresh memory every test loads (`setup_real_memory`) needs no reset here. A test process
@@ -430,10 +406,8 @@ impl Pmap for Machine {
             {
                 // The kernel's doubles, once per process inside every test's
                 // `setup_real_memory` (`uvm_page_init`), before any other caller of
-                // `kernel::testutil::install` in this binary (`pipe_glue`'s tests reach it
-                // through `kern_event::tests::setup`, which sets up the memory first). The
-                // kernel lock and the net lock are `hal`'s own (N4.2, N6.0): no bridge of
-                // bsd's to register before them.
+                // `kernel::testutil::install` in this binary. The kernel lock and the net lock
+                // are `hal`'s own (N4.2, N6.0): no bridge of bsd's to register before them.
                 kernel::testutil::install();
                 hal::vm::pmap::init();
             }

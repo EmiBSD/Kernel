@@ -1935,8 +1935,6 @@ static TEST_VM_MACHINE: crate::vm::init::VmMachine = crate::vm::init::VmMachine 
 pub struct TestFileData<P: crate::proc::ProcGlue> {
     /// The object's number, its "address".
     pub id: usize,
-    /// `SS_DNS` of the socket.
-    pub dns: bool,
     /// A kqueue file's kqueue.
     pub kq: Option<crate::file::event::KqRef<P>>,
     /// A vnode file's vnode (`vnode_ops`): a [`MemVnode`] or any other double.
@@ -1954,7 +1952,6 @@ impl<P: crate::proc::ProcGlue> Default for TestFileData<P> {
     fn default() -> Self {
         Self {
             id: 0,
-            dns: false,
             kq: None,
             vnode: None,
             kvnode: None,
@@ -2269,9 +2266,6 @@ macro_rules! test_file_glue {
             fn tablefull(tab: &str) {
                 $crate::testutil::file_log_push(std::format!("tablefull {tab}"));
             }
-            fn dns_socket(d: &Self::Data) -> bool {
-                d.dns
-            }
             fn kqueue_file(
                 kq: $crate::file::event::KqRef<$proc>,
             ) -> (&'static dyn $crate::file::FileOps<Self>, Self::Data) {
@@ -2397,8 +2391,6 @@ macro_rules! test_proc_glue {
         }
 
         impl $crate::proc::ProcGlue for $name {
-            type ThreadG = ();
-            type PgrpG = ();
             type FileGlue = $files;
             $crate::proc_glue_link_types!();
 

@@ -61,63 +61,6 @@ trait = "ConsDev"
 for = ["sys/kernel/dev/cons.rs"]
 paid_by = "N9"
 
-# bsd: printf of sys/kern/subr_prf.rs (the console and the message buffer, under printf's lock),
-# and its log(9) (N4.7b: kernel::tty::pty's tablefull; N4.8a: kernel::time::tc's clock-step line),
-# implemented by sys/kern/hal_bridges.rs (BsdPrintf) and registered before main(); the kernel
-# crate's lines (kernel::base::prf: unported!, vm::page, vm::pmemrange, vm::km) go through it.
-# N7.2a2: splassert_fail (hal::cpu::intr::splassert_check's report, under bsd's
-# splassert_ctl), so the kernel's GICs check splassert as LZ's table did (both since N7.2a3).
-# N7.2c c2: fault (the trap code's fault(): bsd's panicstr claimed for the machine's ci_panicbuf,
-# db_printf; arm64's Machine::fault), which the gone CpuHooks bridge carried; default the line.
-# subr_prf goes with the bsd crate.
-# hal::prf::Printf
-[[bridge]]
-trait = "Printf"
-for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N9"
-
-# bsd: what a file is open on and the calls the descriptors make into the subsystems still in
-# bsd (sys/kern/kern_descrip.rs, BsdFileGlue, the glue kernel::file and kernel::file::descrip are
-# instantiated with: the objects (vnode, socket, pipe, kqueue), struct fileops, the vnode
-# layer's VOP_ADVLOCK/VOP_PATHCONF/VISTTY and the positioned-I/O checks (N5), SS_DNS (N6),
-# SIGPIPE (N4.5), the stall wait (N5), pledge's fcntl/flock/ioctl hooks (N8.9c: gone),
-# maxfiles and tablefull). N4.4: knote_fdclose, fdkq_free and the Knote/FdKq types left (kqueue
-# is kernel::file::event's); a kqueue file's fileops and object (kqueue_file, kqueue_of) and a vnode
-# file's revocation (vnode_revoked, N5) came. N4.6b: getcwd (kern.proc_cwd's
-# vfs_getcwd_common, N5). N5.0: a vnode file's vnode as the pager sees it (vnode_ops, N5:
-# mmap(2)'s and mquery(2)'s getvnode, with the VmProc bridge's end), and a pipe file's pipe
-# (pipe_of, N8 with Data: the pipe's kernel filters find the pair through it, with the
-# PipeGlue bridge's end) and a new pipe file's pipeops and object (pipe_file, N8 with Ops and
-# Data: kernel::file::pipe's dopipe installs them, with the PipeFiles bridge's end). N5.3:
-# UnveilMatch (the unveil node a lookup matched; N8.9a: gone, the kernel's own index) and vnode_of (a vnode
-# file's kernel vnode, for namei's fd-relative start and the vnode files' operations) joined
-# it; the Stat and Vnode types and the vref, vrele, stat_hide_gen and stat_copyout legs left
-# it (hal's Stat, kernel::fs's vnodes), and with the switch to kernel::fs the names' types
-# (the kernel's Componentname and Nameidata), vnode_g_init (the vnode's name cache heads are
-# its own), cache_purge, lf_purgelocks, spec_advlock (the kernel's cache and record locks)
-# and abortop (vop_generic_abortop gives the pathname buffer back itself); then
-# session_ttyvp_take (spec_close reads the kernel's Session::ttyvp); then the vnode file
-# legs: stall_wait (kernel::fs::subr's vfs_stall_barrier), advlock, pathconf, isatty and
-# position_check (kernel::file::descrip's VOP_ADVLOCK, VOP_PATHCONF, VISTTY and v_type on the
-# vnode vnode_of gives), vnode_revoked (kqueue_scan's dead_vops test), getcwd (kern.proc_cwd's
-# vfs_getcwd_common); vnode_ops stays a provided member whose default is the kernel's vnode
-# (a test glue answers with a pager double). N5.4: vnode_file (a new vnode file's vnops and
-# object, open(2)'s and fhopen(2)'s) joined it (kernel::fs::syscalls); dounmount left it
-# (vop_generic_revoke's forced unmount calls kernel::fs::syscalls::dounmount). N5.6c3:
-# the UFS members InodeG and UfsmountG and the ext2fs methods inode_e2fs_nlink,
-# ext2fs_itimes and ext2fs_size left it (ext2fs is the kernel's).
-# N9.7: struct fileops left it (the type Ops: a file holds a &'static dyn FileOps), and what
-# the object hooks answer is kernel::file::FileData, the glue's Data but in the tests; the
-# trait's maxfiles() defaults to the kernel's word; rootvp, set_rootvp and set_swapdev_vp left it
-# (kernel::fs::init's, in the VFS tables).
-# kernel::file::FileGlue
-# paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
-# switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.
-[[bridge]]
-trait = "FileGlue"
-for = ["sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/syscalls.rs"]
-paid_by = "N9"
-
 # bsd: CPU_INFO_FOREACH, cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with
 # LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB and wbinvd_on_all_cpus (sys/arch/amd64/amd64/{cpu,ipi}.rs),
 # for amd64's TLB shootdown and cache flush, implemented by sys/kern/hal_bridges.rs
@@ -268,78 +211,14 @@ paid_by = "N9"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
 # kernel::base::sysctl's dispatcher by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
-# hal_bridges_register, N4.6b): the net tree (N9.1), machdep's (N9.12) and ddb's (N9.11),
-# and the variable of kern.splassert (N9.11). Each registration leaves with
-# its subsystem. Every other name is the dispatcher's own since N9.6: it names the kernel's nodes
-# and variables, as the C's switch does. Decision 46: the C's sysctlfn dispatch as one trait.
+# hal_bridges_register, N4.6b): the net tree (N9.1), machdep's (N9.12) and ddb's (N9.11).
+# Each registration leaves with its subsystem. Every other name is the dispatcher's own since
+# N9.6: it names the kernel's nodes and variables, as the C's switch does. Decision 46: the C's
+# sysctlfn dispatch as one trait.
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"
 for = ["sys/kernel/base/sysctl.rs"]
-paid_by = "N9"
-
-# bsd: the members of bsd's subsystems a process, thread, group and session carry (sigacts,
-# the descriptor tables, the kqueues, the timeouts, the klist and its mutex,
-# the run-queue link), the tables' storage, and the hooks into kern_sig (pgsignal, prsignal),
-# tty (a group's terminal until N4.7b, when pgdelete calls kernel::tty::pgrp_gone and
-# s_ttyp became the kernel Session's; a session's hang-up and s_verauthto until N8.8c, which
-# are kernel::proc's); implemented by
-# sys/kern/proc_glue.rs (BsdProcGlue, N4.2), which kernel::proc receives as its type
-# parameter. N4.4: the knote and kqueue list adapters (proc_glue_links!), with_curproc
-# (bsd's reads hal::cpu::thread's curproc since N4.5a),
-# pledge_fail (N8.9c: gone) and process_ref (filt_procattach's counted process); the klist store
-# left (ps_klist is the kernel's). N4.5a: the scheduler's hooks (kernel::sched):
-# cold and cold_yield, assertwaitok, spl0 and the machine's idle cycle (N9.5: gone from it,
-# being kernel::sched's own: exit_account, the clock interrupts' stop and start,
-# tuagg_add_runtime and spc_runtime, cpu_unidle and need_resched, the idle loop's entry and
-# exit, CPU_IS_PRIMARY, CPU_IS_RUNNING, the CPU topology, pmap_resident_count and
-# stathz); the scheduler's hal::sync::sleep::Sleep is
-# kernel::sched::KernelSleep (the Sleep row is gone, decision 39). N4.5b: the signals are
-# kernel::sig's (sleep_signal_check is kernel::sched's, pgsignal and prsignal left the trait);
-# their calls out: coredump (the file systems; N8.9d: gone, kernel::proc::coredump is the
-# whole of it), and the machine's sendsig, signotify,
-# PROC_STACK and TCB_GET (N4.8). N4.6a: exit1 and initprocess's address left the trait (the
-# kernel's own: kernel::proc::exit, ProcTables::initprocess); the process code's calls out joined
-# it: maxprocess and maxthread (conf/param), log(9), thread_placed (bsd's &'static of a new
-# thread, N4.8), process_initialized (ps_realit_to; N9.5: gone, kernel::time::itimer), process_forked (N8.9a: gone,
-# the unveils are kernel::fs::unveil's) and textvp_release (the text vnode, N5), session_has_tty_vnode and session_ttydev (N4.7b),
-# pmap_activate, pmap_deactivate, pmap_purge, tcb_invalid and tcb_set (the machine,
-# N4.8/N10; child_return left with decision 56's E1: the child's registers are written by
-# hal at cpu_fork, its first run is the kernel's own), start_init (N9.1), init_exited (the QEMU exit), cancel_all_itimers
-# (N9.5: gone with setitimer and ProcessG), unveil_destroy (N8.9a: gone), rtable_exists (N6) and pgrp_ref. N4.8b: the system call
-# prologue's calls out joined it (kernel::syscall): proc_pc and sigcode_svc_offset (the
-# machine; N8.9b: gone, the trampoline and its offsets are hal::cpu::sig's), user_vmspace
-# (the thread's word, until its [o] members are typed), pledge_syscall (N8.9c: gone) and scdebug_call/scdebug_ret (SYSCALL_DEBUG,
-# kern_xxx); hal's trap handler, kernel::syscall's own (KernelTrap), had no row (since decision 56's
-# E2 it is KernelFault, a row of its own below). N4.8b b3:
-# sendsig, signotify, proc_stack and proc_pc left the trait (hal::cpu::sig's frame, kernel::sig's
-# signotify over hal::cpu::thread's aston and cpu_unidle, hal::cpu::trap::proc_pc/proc_stack); b3c:
-# tcb_get, tcb_set and tcb_invalid left it (hal::cpu::thread). Re-dated N8 (the user's
-# decision 11 of N4.6): its members reach N5 and N8. N4.6b: sysctl's calls out joined it:
-# pledge_sysctl (N8.9c: gone), session_tty (s_ttyp's t_dev, t_pgrp and t_session, N4.7b), unveil_state
-# (N8.9a: gone) and cpu_unit (CPU_INFO_UNIT; N9.5: gone, a CPU's number). N5.0: vm's calls
-# out joined it with the VmProc bridge's end: pledge_protexec (N8.9c: gone) and
-# textvp_wxallowed (ps_textvp's MNT_WXALLOWED, N5 with
-# textvp_release). N5.3: namei's hooks joined it (kernel::fs::lookup): pledge_namei,
-# (N8.9c: gone; the three unveil hooks beside it went with N8.9a, namei
-# calls kernel::fs::unveil) and checkzoneinfopath; session_has_tty_vnode left it
-# (the kernel's Session::ttyvp, which TIOCSCTTY sets, D-N5.2-9), and textvp_release and
-# textvp_wxallowed with it (the kernel's Process::textvp: process_new's vref, process_zap's
-# vrele and uvm_wxcheck's MNT_WXALLOWED read the member, D-N5.2-9). N5.4: the system calls'
-# hooks joined it (kernel::fs::syscalls): pledge_chown (N8.9c: gone), and unveil's
-# three, gone with N8.9a.
-# N6.0: smr_idle left it (hal::sync::smr::idle, called by the scheduler itself). N6.2a: the UNIX
-# domain's descriptor passing joined it (kernel::net::unix): pledge_recvfd and pledge_sendfd
-# (N8.9c: gone). N6.2b: the socket system calls' hooks joined it (kernel::net::syscalls):
-# pledge_socket, pledge_sendit and pledge_sockopt (N8.9c: gone). N8.9b: unveil_clear_done, gone with
-# N8.9a: every unveil leg is a call of kernel::fs::unveil. N8.9c: every pledge leg is a call of
-# kernel::proc::pledge, which asks thread_pin for the violation's SIGABRT.
-# kernel::proc::ProcGlue
-# paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
-# switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.
-[[bridge]]
-trait = "ProcGlue"
-for = ["sys/kernel/proc/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sched/mod.rs", "sys/kernel/sig/mod.rs", "sys/kernel/proc/fork.rs", "sys/kernel/proc/exit.rs", "sys/kernel/proc/acct.rs", "sys/kernel/proc/prot.rs", "sys/kernel/proc/resource.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/proc/sysarch.rs", "sys/kernel/proc/exec.rs", "sys/kernel/proc/exec_elf.rs", "sys/kernel/proc/exec_subr.rs"]
 paid_by = "N9"
 
 # bsd: an interface's driver (if_var.h's procedure handles: if_input, if_enqueue, if_start,
@@ -510,7 +389,7 @@ paid_by = "N9"
 # that classifies the trap asks the kernel (refreshcreds, a user fault and its signal,
 # trapsignal, sigexit, userret and the AST loop, ast(), mi_syscall_return), a table because
 # that code cannot name the glue the kernel's process code is generic over. Implemented by the
-# kernel's own KernelTrap<G>, installed over bsd's glue (KernelTrap<BsdProcGlue>) by
+# kernel's own KernelTrap<G>, installed over the kernel's glue (KernelTrap<Kern>) by
 # hal_bridges_register (sys/kern/hal_bridges.rs). Paid when the glue's generic goes (N9): the
 # door's functions then call the kernel's code directly.
 # kernel::trap::UserTraps

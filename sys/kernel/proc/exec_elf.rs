@@ -173,7 +173,7 @@ use crate::proc::exec_subr::{
     VmcmdSet, exec_process_vmcmds, exec_setup_stack,
 };
 use crate::proc::{BOGO_PC, PinTable, ProcGlue, Thread};
-use crate::vm::map::{VM_MAP_PINSYSCALL_ONCE, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
+use crate::vm::map::{VM_MAP_PINSYSCALL_ONCE, Vmspace, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
 use crate::vm::mmap::M_PINSYSCALL;
 use crate::vm::types::{UVM_UNKNOWN_OFFSET, VmProt};
 
@@ -652,7 +652,13 @@ fn elf_load_vnode<P: ProcGlue>(
 /// A segment that does not fit moves the base forward to where it does, and the walk starts
 /// over; the base only grows, below the address space's end, so the walk ends.
 fn elf_place<P: ProcGlue>(p: &Thread<P>, ph: &Phdrs, file_align: u64) -> Result<u64, Errno> {
-    let vm = P::user_vmspace(p).ok_or(Errno::EFAULT)?;
+    P::with_user_vmspace(p, |vm| {
+        elf_place_in(vm.ok_or(Errno::EFAULT)?, ph, file_align)
+    })
+}
+
+/// [`elf_place`] in `vm`, `p`'s address space.
+fn elf_place_in(vm: &Vmspace, ph: &Phdrs, file_align: u64) -> Result<u64, Errno> {
     let brk = vm.vm_daddr.load(Ordering::Relaxed);
     let brk_end = brk.wrapping_add(BRKSIZ);
 
@@ -933,9 +939,11 @@ pub fn exec_elf_fixup<P: ProcGlue>(
         // disable kbind() and pinsyscalls() in programs that don't use ld.so
         None => {
             p.process().ps_kbind_addr.set(BOGO_PC);
-            if let Some(vm) = P::user_vmspace(p) {
-                vm.vm_map.modflags(VM_MAP_PINSYSCALL_ONCE, 0);
-            }
+            P::with_user_vmspace(p, |vm| {
+                if let Some(vm) = vm {
+                    vm.vm_map.modflags(VM_MAP_PINSYSCALL_ONCE, 0);
+                }
+            });
         }
         Some(interp) => {
             let len = interp.iter().position(|&c| c == 0).unwrap_or(MAXPATHLEN);

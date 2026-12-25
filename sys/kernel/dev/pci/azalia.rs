@@ -189,8 +189,6 @@
 //!   direction, number and format instead of `stream_t` (whose `az` reached the codec): the
 //!   stream belongs to the controller ([`StreamId`], [`StreamCfg`]).
 //! - `AudioFormat` loses `driver_data`, a pointer the C never sets for azalia.
-//! - A node's name is written with [`snprintf_name`], which terminates after what fit as
-//!   `snprintf(9)` does (the kernel's `snprintf` leaves the terminator to its caller).
 //! - Cost against the C: every walk is an index loop over a `Vec` (widgets, connections,
 //!   pins, formats), O(1) a step as the C's array walk; the path finders recurse as the C,
 //!   under its depth bound of ten.
@@ -273,8 +271,7 @@ use sysdefs::dev::audioio::{
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::audio::{AUDIO_LOCK, audio_attach_mi, audio_blksz_bytes};
 use crate::dev::audio_if::{
     AUDIO_ENCODING_SLINEAR_LE, AUDIO_ENCODING_ULINEAR_LE, AudioGuard, AudioHw, AudioParams,
@@ -2552,17 +2549,6 @@ pub const fn mi_target_inamp(x: i32) -> i32 {
 /// `VALID_WIDGET_NID(nid, codec)`.
 pub fn valid_widget_nid(nid: NidT, codec: &Codec) -> bool {
     nid == codec.audiofunc || (nid >= codec.wstart && nid < codec.wend)
-}
-
-/// `snprintf(9)` into a node's or a control's name: the kernel's [`snprintf`] leaves the
-/// terminator to its caller (as uaudio(4)'s `snprintf_name`), and `snprintf(9)` writes it
-/// after what fit, so a shorter name never keeps the tail of the one it replaces.
-pub(crate) fn snprintf_name(buf: &mut [u8], args: core::fmt::Arguments<'_>) -> usize {
-    let n = snprintf(buf, args);
-    if let Some(last) = buf.len().checked_sub(1) {
-        buf[n.min(last)] = 0;
-    }
-    n
 }
 
 /// `{ PCI_VENDOR_INTEL, product }` of `azalia_pci_devices`.
@@ -5279,7 +5265,7 @@ fn azalia_widget_label_conv(w: &mut Widget, group: &Convgroup, prefix: &str) {
     let mut schan = 0;
     for &conv in &group.conv[..group.nconv as usize] {
         if w.nid == conv {
-            snprintf_name(
+            snprintf(
                 &mut w.name,
                 format_args!(
                     "{prefix}{}-{}:{}",
@@ -5328,7 +5314,7 @@ pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
         };
         // default for disabled/unused widgets
         let nid = w.nid;
-        snprintf_name(&mut w.name, format_args!("u-wid{nid:02x}"));
+        snprintf(&mut w.name, format_args!("u-wid{nid:02x}"));
         if !w.enable {
             continue;
         }
@@ -5338,7 +5324,7 @@ pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
                 let dev = pin.device as usize;
                 pins[dev] += 1;
                 if use_colors && pin.device == CORB_CD_LINEOUT {
-                    snprintf_name(
+                    snprintf(
                         &mut w.name,
                         format_args!(
                             "{}-{}",
@@ -5347,12 +5333,12 @@ pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
                         ),
                     );
                 } else if pins[dev] > 1 {
-                    snprintf_name(
+                    snprintf(
                         &mut w.name,
                         format_args!("{}{}", Str(PIN_DEVICES[dev]), pins[dev]),
                     );
                 } else {
-                    snprintf_name(&mut w.name, format_args!("{}", Str(PIN_DEVICES[dev])));
+                    snprintf(&mut w.name, format_args!("{}", Str(PIN_DEVICES[dev])));
                 }
             }
             COP_AWTYPE_AUDIO_OUTPUT => {
@@ -5380,9 +5366,9 @@ pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
                 let t = t as usize;
                 types[t] += 1;
                 if types[t] > 1 {
-                    snprintf_name(&mut w.name, format_args!("{}{}", WTYPES[t], types[t]));
+                    snprintf(&mut w.name, format_args!("{}{}", WTYPES[t], types[t]));
                 } else {
-                    snprintf_name(&mut w.name, format_args!("{}", WTYPES[t]));
+                    snprintf(&mut w.name, format_args!("{}", WTYPES[t]));
                 }
             }
         }
@@ -5431,7 +5417,7 @@ pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
             if !codec.wi(j).enable {
                 if let Some(w) = codec.wi_mut(i) {
                     w.enable = false;
-                    snprintf_name(&mut w.name, format_args!("u-wid{i:02x}"));
+                    snprintf(&mut w.name, format_args!("u-wid{i:02x}"));
                 }
                 continue;
             }
@@ -5440,7 +5426,7 @@ pub fn azalia_widget_label_widgets(codec: &mut Codec) -> Result<(), Errno> {
             let Some(w) = codec.wi_mut(i) else {
                 continue;
             };
-            snprintf_name(&mut w.name, format_args!("{}", Str(&name)));
+            snprintf(&mut w.name, format_args!("{}", Str(&name)));
             if jclass == AZ_CLASS_RECORD {
                 w.mixer_class = AZ_CLASS_RECORD;
             }

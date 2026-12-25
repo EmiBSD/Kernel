@@ -90,8 +90,21 @@
 //!   `ipmi_system_interface_addr` 1 at the end) are named `_padN` fields, so each structure
 //!   is [`crate::abi_pod!`]: copied to and from the ioctl's bytes whole. Sizes, offsets and
 //!   the `IPMICTL_*` numbers are pinned by table tests against the C compiler's (LP64).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_ior, _iow, _iowr};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    struct ipmi_msg = IpmiMsg;
+    struct ipmi_req = IpmiReq;
+    struct ipmi_recv = IpmiRecv;
+    struct ipmi_cmdspec = IpmiCmdspec;
+    struct ipmi_addr = IpmiAddr;
+    struct ipmi_system_interface_addr = IpmiSystemInterfaceAddr;
+    struct ipmi_ipmb_addr = IpmiIpmbAddr;
+}
 
 /// `IPMI_MAX_ADDR_SIZE`.
 pub const IPMI_MAX_ADDR_SIZE: usize = 0x20;

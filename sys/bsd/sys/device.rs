@@ -179,7 +179,7 @@ impl Device {
     pub fn cfdata(&self) -> &'static Cfdata {
         match self.dv_cfdata.get() {
             Some(cf) => cf,
-            None => crate::kern::subr_prf::panic(format_args!("device without cfdata")),
+            None => kernel::assert::kpanic(format_args!("device without cfdata")),
         }
     }
 
@@ -207,7 +207,7 @@ impl Device {
         if let Some(cf) = self.dv_cfdata.get()
             && size_of::<T>() > cf.cf_attach.ca_devsize
         {
-            crate::kern::subr_prf::panic(format_args!(
+            kernel::assert::kpanic(format_args!(
                 "{}: a softc of {} bytes in a block of {}",
                 self.xname(),
                 size_of::<T>(),
@@ -528,7 +528,7 @@ pub static CFATTACH_NATIVE: Cfattach = Cfattach {
     ca_devsize: size_of::<Device>(),
     ca_match: Some(|_, _, _| 0),
     ca_attach: |_, self_, _| {
-        crate::kern::subr_prf::panic(format_args!(
+        kernel::assert::kpanic(format_args!(
             "autoconf: {} is a native device",
             self_.xname()
         ))

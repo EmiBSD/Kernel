@@ -57,8 +57,8 @@
 //! since the last printing character so that we don't print trailing spaces. This avoids most
 //! of the wraparounds.
 //!
-//! `db_printf` and `db_vprintf`, declared in the header, are implemented in
-//! `kern/subr_prf.rs` as in C.
+//! `db_printf` and `db_vprintf`, declared in the header, are `printf(9)`'s file's as in C:
+//! `kernel::base::prf`'s one `db_printf`, which reaches `db_putchar` through `DdbOut`.
 //!
 //! Status: `wip`.
 //!
@@ -76,9 +76,9 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::ddb::db_command::db_error;
-use crate::kern::subr_prf::{printf, snprintf};
 use crate::machine::Machine;
 use crate::machine::db_machdep::{DbMachdep, db_stack_trace_print};
+use kernel::base::prf::{db_printf, printf, snprintf};
 use kernel::dev::cons::{cngetc, cnputc};
 
 /// Maximum line.
@@ -241,7 +241,7 @@ pub fn db_end_line(space: i32) {
     if DB_OUTPUT_POSITION.load(Ordering::Relaxed)
         >= DB_MAX_WIDTH_VAR.load(Ordering::Relaxed) - space
     {
-        crate::db_printf!("\n");
+        db_printf(format_args!("\n"));
     }
 }
 

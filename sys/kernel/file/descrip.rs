@@ -239,6 +239,7 @@ use crate::file::{
 use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VCHR, VFIFO, VISTTY, Vnode, vn_lock};
 use crate::fs::vops::{vop_advlock, vop_pathconf, vop_unlock};
+use crate::net::sockbuf::SS_DNS;
 use crate::proc::pledge::{pledge_fcntl, pledge_flock, pledge_ioctl};
 use crate::proc::resource::RLIMIT_NOFILE;
 use crate::proc::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Process, Thread, suser};
@@ -2201,7 +2202,9 @@ pub fn sys_ioctl<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     let mut heap: Option<MArray<u8>> = None;
 
     let error = 'out: {
-        if fp.f_type() == DTYPE_SOCKET && G::dns_socket(data_of(&fp)) {
+        if fp.f_type() == DTYPE_SOCKET
+            && G::socket_of(data_of(&fp)).is_some_and(|so| so.has_state(SS_DNS))
+        {
             break 'out Err(Errno::EINVAL);
         }
 
@@ -2317,11 +2320,16 @@ mod tests {
     use crate::file::{FileOps, FileTables};
     use crate::fs::vnode::VREG;
     use crate::fs::vnode::{VDIR, Vnode};
+    use crate::net::domain::soinit;
+    use crate::net::mbuf::M_WAIT;
+    use crate::net::socket::{SoInit, soalloc};
+    use crate::netinet::in_proto::UdpProtocol;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::resource::{Plimit, PlimitRef};
     use crate::proc::{ProcessRef, process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData, file_log};
     use sysdefs::file::stat::Stat;
+    use sysdefs::net::socket::SOCK_DGRAM;
 
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);
@@ -2419,7 +2427,7 @@ mod tests {
         limits.pl_rlimit[RLIMIT_NOFILE].rlim_cur = lim;
         limits.pl_rlimit[RLIMIT_NOFILE].rlim_max = lim;
         drop(pr.set_limit(PlimitRef::new(limits)));
-        let t = thread_alloc::<Procs>(&pr, ());
+        let t = thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }
@@ -2733,18 +2741,34 @@ mod tests {
         assert_eq!(sys_fcntl(&p, vn, F_ISATTY, 0), Err(Errno::ENOTTY));
         let tty = open_vnode(&p, 42, VCHR, VISTTY);
         assert_eq!(sys_fcntl(&p, tty, F_ISATTY, 0), Ok(1));
-        // A DNS socket refuses every ioctl.
-        let dns = open_with(
-            &p,
-            DTYPE_SOCKET,
-            FREAD | FWRITE,
-            TestFileData {
-                id: 43,
-                dns: true,
-                ..TestFileData::default()
-            },
-        );
-        assert_eq!(sys_ioctl(&p, dns, FIONBIO, 0), Err(Errno::EINVAL));
+        // A DNS socket refuses every ioctl; without SS_DNS the call reaches the file.
+        soinit::<Procs>();
+        for (state, want) in [(SS_DNS, Err(Errno::EINVAL)), (0, Ok(()))] {
+            let init = SoInit {
+                so_type: SOCK_DGRAM,
+                state,
+                options: 0,
+                linger: 0,
+                timeo: 0,
+                euid: 0,
+                ruid: 0,
+                egid: 0,
+                rgid: 0,
+                cpid: 9,
+            };
+            let so = soalloc(&UdpProtocol::<Procs>::NEW, M_WAIT, init).expect("a socket");
+            let fd = open_with(
+                &p,
+                DTYPE_SOCKET,
+                FREAD | FWRITE,
+                TestFileData {
+                    id: 43,
+                    socket: Some(so),
+                    ..TestFileData::default()
+                },
+            );
+            assert_eq!(sys_ioctl(&p, fd, FIOCLEX, 0), want, "{state:#x}");
+        }
     }
 
     #[test]

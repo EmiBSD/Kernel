@@ -78,7 +78,7 @@
 //!   deviations). The memory is loaded before
 //!   `pmap_bootstrap` (after it in the C) because `pmap_bootstrap` steals its tables from
 //!   `vm_physmem[]`.
-//! - The message buffer is a static area (`kern/subr_log.rs`, `init_static_msgbuf`) instead of
+//! - The message buffer is a static area (`kernel::base::log`, `initmsgbuf`) instead of
 //!   reserved physical pages, until M3.
 //! - `cpu_startup` prints the memory sizes, makes the exec and physio maps and sets up the
 //!   buffer cache (`bufinit`); `cpu_init_extents` and `cpu_init_idt` are not there yet.
@@ -183,7 +183,7 @@
 //!   memory. The tree is parsed once (`initarm` did it again). The message buffer is set up
 //!   right after `curcpu()`, before anything can print, and the debugger is registered before
 //!   both (`kern::hal_bridges::hal_bridges_first`): an exception between the two gives the CPU
-//!   its `curcpu()` first ([`fault`], `db_ktrap`: `Cpu::panic_early`).
+//!   its `curcpu()` first (`db_ktrap`, and ddb's stack trace: `Cpu::panic_early`).
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
@@ -196,7 +196,7 @@ use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
 use crate::arch::arm64::include::cpu::{
     CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
     CPU_ID_AA64MMFR1, CPU_ID_AA64MMFR2, CPU_ID_AA64PFR0, CPU_ID_AA64PFR1, CPU_ID_AA64SMFR0,
-    CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION, CiPtr, CpuInfo, MAXCPUS, curcpu,
+    CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION, CiPtr, CpuInfo, MAXCPUS,
 };
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::PAGE_SIZE;
@@ -204,9 +204,7 @@ use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, 
 use crate::conf::vers::{CODENAME, VERSION};
 use crate::dev::cfdrivers::pluart_init_cons;
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
-use crate::kern::subr_log::init_static_msgbuf;
 use crate::kern::vm_bsd::uvm_page_physload;
-use crate::kprintf;
 use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::machine::db_machdep::{db_enter, db_machine_init};
@@ -228,6 +226,8 @@ use hal::user::pod_from_bytes;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::log::initmsgbuf;
+use kernel::base::prf::printf;
 use kernel::base::sysctl::{SysctlReq, bounded_arr, int, rdquad, rdstring};
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
@@ -278,13 +278,23 @@ pub fn cpu_info_list() -> &'static CpuInfo {
     &CPU_INFO_PRIMARY
 }
 
+/// `bsd`'s `struct cpu_info`s, for the kernel's `cpu(4)` (scaffolding until N9.12,
+/// docs/SCAFFOLDING.md).
+pub struct CpuInfoTable;
+
+impl kernel::dev::arm64::cpu::CpuInfos for CpuInfoTable {
+    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
+        &cpu_info_alloc(unit).core
+    }
+}
+
 /// The `cpu_info` of the application processor `unit` for the kernel's `cpu_attach`
-/// (`ProcGlue::cpu_info_alloc`): a block of `M_DEVBUF`, `M_WAITOK`, never
-/// freed (the C's live for ever), `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at
-/// `cpu_info_list`'s tail (`cpu.c:1645-1651`; the kernel's driver counts `ncpus`).
-pub fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
+/// ([`CpuInfoTable`]): a block of `M_DEVBUF`, `M_WAITOK`, never freed (the C's live for ever),
+/// `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at `cpu_info_list`'s tail
+/// (`cpu.c:1645-1651`; the kernel's driver counts `ncpus`).
+fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
     let Some(ci) = MBox::new(M_DEVBUF, M_WAITOK, CpuInfo::new()) else {
-        crate::kern::subr_prf::panic(format_args!("cpu_attach: no memory for cpu_info"));
+        kernel::assert::kpanic(format_args!("cpu_attach: no memory for cpu_info"));
     };
     let ci = MBox::leak(ci);
     ci.ci_cpuid.set(unit as u32);
@@ -423,15 +433,18 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     // `pmap_growkernel`, so nothing is printed before here but into the message buffer.
     consinit();
     if hal::boot::zone(hal::boot::Zone::Console) {
-        crate::kern::subr_prf::panic(format_args!("boot-die 8: the console"));
+        kernel::assert::kpanic(format_args!("boot-die 8: the console"));
     }
 
     let len = MMAP_UNRELOCATED.load(Ordering::Relaxed);
     if len != 0 {
-        kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
+        printf(format_args!(
+            "initarm: EFI memory map of {} bytes not relocated\n",
+            len
+        ));
     }
     for _ in 0..too_small {
-        kprintf!(" skipped - too small\n");
+        printf(format_args!(" skipped - too small\n"));
     }
     // `openbsd,dma-constraint`: `dma_constraint` is a constant here (every address, what
     // efiboot passes on QEMU); a narrower one is reported (see the module's deviations).
@@ -439,11 +452,10 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     if let Some((low, high)) = unsafe { BOOT_DMA_CONSTRAINT.read() }
         && (low != 0 || high != u64::MAX)
     {
-        kprintf!(
+        printf(format_args!(
             "initarm: dma constraint {:#x}-{:#x} not applied\n",
-            low,
-            high
-        );
+            low, high
+        ));
         let _ = unported!("dma_constraint from openbsd,dma-constraint");
     }
 
@@ -512,7 +524,7 @@ pub fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
     hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
     // The message buffer, a static here (the C's waits for its stolen pages): what is printed
     // from now on is in `dmesg`. Its lock raises the level, which asks `curcpu()`.
-    init_static_msgbuf();
+    initmsgbuf();
     // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
     // itself (the kernel's ampintc or agintc; N7.2a2, N7.2a3).
 
@@ -873,7 +885,7 @@ fn bootarg_mp_cpu(i: usize) -> BootCpu {
 /// `hal::cpu::start` (the kernel's `cpu(4)`, N7.2c c1, c2), which owns the entry
 /// point, the context and the stack; the record's start is amd64's (N10).
 fn bootarg_mp_start(i: usize, _arg: usize) {
-    crate::kern::subr_prf::panic(format_args!(
+    kernel::assert::kpanic(format_args!(
         "bootarg_mp_start: cpu {i}: arm64 starts its processors through hal"
     ));
 }
@@ -983,16 +995,16 @@ pub fn cpu_startup() {
     // The message buffer mapping and initmsgbuf: the message buffer is static (M2).
 
     // Identify ourselves for the msgbuf (everything printed earlier will not be buffered).
-    kprintf!("{}", VERSION);
+    printf(format_args!("{}", VERSION));
     // The release's code name on a line of its own (N6.8; `conf/vers.rs`, Redesign).
-    kprintf!("{}\n", CODENAME);
+    printf(format_args!("{}\n", CODENAME));
 
     let physmem = PHYSMEM.load(Ordering::Relaxed);
-    kprintf!(
+    printf(format_args!(
         "real mem  = {} ({}MB)\n",
         ptoa(physmem),
         ptoa(physmem) / 1024 / 1024
-    );
+    ));
 
     // Allocate a submap for exec arguments. This map effectively limits the number of
     // processes exec'ing at any time.
@@ -1025,11 +1037,11 @@ pub fn cpu_startup() {
     bufinit();
 
     let free = UVMEXP.free.load(Ordering::Relaxed).max(0) as usize;
-    kprintf!(
+    printf(format_args!(
         "avail mem = {} ({}MB)\n",
         ptoa(free),
         ptoa(free) / 1024 / 1024
-    );
+    ));
 
     // curpcb = &proc0paddr->u_pcb (hal::cpu::thread::boot_uarea, above).
     let curpcb = PROC0.pcb();
@@ -1044,7 +1056,7 @@ pub fn cpu_startup() {
         #[cfg(feature = "boot_config")]
         crate::machine::autoconf::user_config();
         #[cfg(not(feature = "boot_config"))]
-        kprintf!("kernel does not support -c; continuing..\n");
+        printf(format_args!("kernel does not support -c; continuing..\n"));
     }
     // HIBERNATE: not configured.
 }
@@ -1156,24 +1168,6 @@ fn atoi(s: &[u8]) -> i32 {
         n = n.wrapping_mul(10).wrapping_add(i32::from(c - b'0'));
     }
     n
-}
-
-/// `fault()` of the trap code (`hal::prf::Printf::fault`, through `bsd`'s `printf`):
-/// `panicstr` claimed for this CPU's `ci_panicbuf`, the message formatted into it and printed
-/// with `db_printf` (the `DDB` build's).
-pub fn fault(args: core::fmt::Arguments<'_>) {
-    // An exception before `getbootinfo` gave this CPU its `curcpu()`: without one the lines
-    // below would fault again, for ever.
-    <crate::machine::Machine as crate::machine::Cpu>::panic_early();
-    let ci = curcpu();
-    crate::kern::subr_prf::panicstr_claim(ci.ci_panicbuf.get().cast::<u8>());
-
-    // SAFETY: this CPU's buffer, written only by this CPU, with no other reference alive.
-    let buf = unsafe { &mut *ci.ci_panicbuf.get() };
-    crate::kern::subr_prf::vsnprintf(buf, args);
-    // Not in the C (feature `qemu`), as in `panic`: the text for a boot with no console yet.
-    hal::boot::early_write(format_args!("fault: {}\n", crate::kern::subr_prf::Str(buf)));
-    crate::kern::subr_prf::db_printf(format_args!("{}\n", crate::kern::subr_prf::Str(buf)));
 }
 
 /// `cpuctl_vars[]`: the `machdep` integers `sysctl_bounded_arr` serves.

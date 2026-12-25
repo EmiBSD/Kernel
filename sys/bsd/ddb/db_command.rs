@@ -135,8 +135,6 @@
 //!   [`db_put_value`], [`db_printsym`] and [`db_print_loc_and_inst`] are visible stand-ins
 //!   (the first two fail the command, the last two print the address as a number);
 //!   `db_find_xtrn_sym_and_offset` finds no symbol, as the C does with an empty table.
-//! - `show panic` reads `panicstr`'s message (`subr_prf.rs` keeps one panic buffer, not one
-//!   per CPU) and names the CPU running the debugger.
 //! - `db_fncall` refuses the address 0 ("Bad function"), which Rust cannot call; any other
 //!   address is called as C does, with ten `long` arguments.
 //!
@@ -180,10 +178,7 @@ use crate::ddb::db_run::{
 };
 use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
-use crate::kern::kern_xxx::reboot;
-use crate::kern::proc_glue::tfind;
-use crate::kern::subr_log::Buf;
-use crate::kern::subr_prf::{Str, db_printf, panicstr_message};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
@@ -200,8 +195,12 @@ use crate::sys::reboot::{
 use crate::sys::socket::{AF_INET, AF_INET6};
 use crate::sys::socketvar::Socket;
 use crate::unported;
+use kernel::base::log::Buf;
 use kernel::base::log::{msgbuf_header, msgbuf_read};
+use kernel::base::prf::{Str, db_printf};
+use kernel::base::reboot::reboot;
 use kernel::netinet::ip_ipsp::db_show_tdb;
+use kernel::proc::tfind;
 use kernel::vm::meter::uvmexp_print;
 
 /// `CS_OWN`: non-standard syntax.
@@ -654,16 +653,16 @@ fn db_swap_print_cmd(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]) 
     db_stub!("swap_print_all (uvm_swap.c)")
 }
 
-/// `db_show_panic_cmd`: `show panic`: the panic message, `*` before the panicking CPU.
+/// `db_show_panic_cmd`: `show panic`: the message of each CPU that panicked, `*` before the
+/// first.
 fn db_show_panic_cmd(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]) -> DbResult {
-    let mut msg = [0u8; 512];
-    if panicstr_message(&mut msg) {
-        db_printf(format_args!(
-            "*cpu{}: {}\n",
-            Machine::cpu_info_unit(curcpu()),
-            Str(&msg)
-        ));
-    } else {
+    let mut panicked = false;
+    for (first, cpu, msg) in hal::panic::messages() {
+        let prefix = if first { "*" } else { " " };
+        db_printf(format_args!("{prefix}cpu{}: {msg}\n", cpu.number()));
+        panicked = true;
+    }
+    if !panicked {
         db_printf(format_args!("the kernel did not panic\n")); // yet
     }
     Ok(())
@@ -694,7 +693,8 @@ fn db_proc_print_cmd(addr: DbExpr, have_addr: bool, _count: DbExpr, modif: &[u8]
             return Ok(());
         }
         let r = hal::sync::klock::reader();
-        addr = tfind(&r, addr as i32).map_or(0, |p| core::ptr::from_ref(p) as DbExpr);
+        addr = tfind::<BsdProcGlue, _>(&r, addr as i32)
+            .map_or(0, |p| core::ptr::from_ref(p) as DbExpr);
         if addr == 0 {
             db_printf(format_args!("not found\n"));
             return Ok(());
@@ -945,6 +945,7 @@ pub fn db_command_loop() {
         #[cfg(not(feature = "multiprocessor"))]
         db_printf(format_args!("ddb> "));
         let _ = db_read_line();
+        db_call_token().answered();
 
         // SAFETY: only the CPU in the debugger runs the command loop, and nothing a command
         // does touches db_last_command.
@@ -997,7 +998,7 @@ pub(crate) fn take_token<T: Sync + 'static>(
         }
         core::hint::spin_loop();
     }
-    crate::kern::subr_prf::panic(format_args!(
+    kernel::assert::kpanic(format_args!(
         "{what}: hal's token was taken outside bsd's boot"
     ));
 }
@@ -1015,7 +1016,7 @@ fn held_token<T: Sync + 'static>(
     take_token(slot, take, what);
     match slot.get() {
         Some(t) => t,
-        None => crate::kern::subr_prf::panic(format_args!("{what}: no token")),
+        None => kernel::assert::kpanic(format_args!("{what}: no token")),
     }
 }
 
@@ -1104,7 +1105,7 @@ fn db_reboot(howto: i32) -> ! {
     if curproc().is_none() {
         Machine::set_curproc(curcpu(), Some(&PROC0));
     }
-    reboot(howto)
+    reboot::<BsdProcGlue>(howto)
 }
 
 /// `db_boot_sync_cmd`: `boot sync`.

@@ -29,9 +29,9 @@
 //! `locore0.S` still calls it `bootarg_main` (N10).
 
 use bsd::kern::hal_bridges::hal_bridges_first;
-use bsd::kern::subr_prf::panic;
 use bsd::machine::{Cpu, Machine};
 use hal::boot::{KernelStartFn, LoaderArgs};
+use kernel::assert::kpanic;
 
 /// The image's first function, called once by the machine's entry code (arm64: `_start`'s last
 /// instruction) on the boot CPU and its boot stack, with the bootstrap page tables loaded and the
@@ -45,7 +45,7 @@ pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
         Ok(boot) => super::start_kernel(&args, &boot),
         // No console yet: the text is in the message buffer, and under feature `qemu` on the
         // emulator's error output (`hal::boot::early_write`).
-        Err(why) => panic(format_args!("{why}")),
+        Err(why) => kpanic(format_args!("{why}")),
     }
 }
 

@@ -37,12 +37,23 @@
 //! `kern/kern_lock.rs`.
 //!
 //! Upstream: sys/sys/pclock.h @ 3ce1f3f79392
+//! LZ: sys/sys/pclock.rs@e8249449d905
 //!
 //! Status: `ported` (M5).
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: `PcLock` is `#[repr(C)]` (the check asks it); one word, where it was.
 
 use core::sync::atomic::AtomicU32;
 
+crate::c_abi! {
+    struct pc_lock = PcLock;
+}
+
 /// `struct pc_lock`.
+#[repr(C)]
 pub struct PcLock {
     /// `pcl_gen` (volatile): the generation; odd while a producer is inside.
     pub pcl_gen: AtomicU32,

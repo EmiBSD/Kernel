@@ -64,7 +64,7 @@
 //!   the C's constants.
 
 use core::arch::asm;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
@@ -192,7 +192,7 @@ impl<T> CiPtr<T> {
 /// the core's `hwid` and `midr`); what other files read stays here until N9.
 ///
 /// Who touches what (`MULTIPROCESSOR`): `ci_cpuid` is written by the kernel's `cpu_attach`
-/// (through `ProcGlue::cpu_info_alloc`) before the CPU is started, which publishes it
+/// (through `machdep.rs`'s `CpuInfoTable`) before the CPU is started, which publishes it
 /// (`hal::cpu::start`'s firmware call or spin-table release); read-only afterwards. The
 /// boot CPU's `ci_randseed` is written by `main`. The fields other CPUs read or write while
 /// the CPU runs are atomics: the core's, `ci_next` and `ci_ddb_paused` (`ci_curpm` is the
@@ -229,8 +229,7 @@ pub struct CpuInfo {
     pub ci_ddb_paused: AtomicI32,
     // ci_gmon, ci_gmonclock: GPROF.
     // ci_queue: the CPU's clock interrupt queue is `kernel::time::clockintr::CPUS`' (N4.8a).
-    /// The first panic message of this CPU.
-    pub ci_panicbuf: UnsafeCell<[u8; 512]>,
+    // ci_panicbuf: the core's.
 }
 
 // SAFETY: see the struct's documentation: the fields other CPUs touch are atomics; the plain cells are written before the CPU is
@@ -252,8 +251,6 @@ impl CpuInfo {
             ci_ctrl: Cell::new(0),
 
             ci_ddb_paused: AtomicI32::new(0),
-
-            ci_panicbuf: UnsafeCell::new([0; 512]),
         }
     }
 }

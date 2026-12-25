@@ -168,8 +168,7 @@ use sysdefs::dev::vndioctl::{VNDIOCCLR, VNDIOCGET, VNDIOCSET, VNDNLEN, VndIoctl,
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::printf;
+use crate::base::prf::{printf, snprintf};
 use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::disk::{

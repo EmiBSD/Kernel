@@ -67,7 +67,7 @@
 use hal::ds::link::SaToken;
 use hal::sync::once::OnceStatic;
 
-use crate::kern::subr_prf::panic;
+use kernel::assert::kpanic;
 
 pub use crate::net::if_::{IF_TMPLIST_LOCK, IFNETLIST};
 pub use kernel::net::if_var::{
@@ -107,7 +107,7 @@ pub fn sa_token_take() {
         }
         core::hint::spin_loop();
     }
-    panic(format_args!(
+    kpanic(format_args!(
         "SaToken: hal's token was taken outside bsd's boot"
     ));
 }
@@ -121,7 +121,7 @@ pub fn sa_token() -> &'static SaToken {
     sa_token_take();
     match SA_TOKEN.get() {
         Some(t) => t,
-        None => panic(format_args!("SaToken: no token")),
+        None => kpanic(format_args!("SaToken: no token")),
     }
 }
 

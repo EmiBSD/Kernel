@@ -122,7 +122,7 @@
 //!   anything else (decision 11), so the three `unsafe` slices of LZ are safe slices; only
 //!   the holder of `PIPE_LOCK` takes it.
 //! - The kernel names nothing of `bsd`: the pair is generic over the process glue, `G:
-//!   ProcGlue`, which `bsd` instantiates once (`Pipes<BsdProcGlue>`); the klist is the
+//!   ProcGlue`, which the kernel instantiates once (`Pipes<Kern>`); the klist is the
 //!   kernel's (`Klist<G>`, by value in each pipe, since N4.4) and so is the sigio
 //!   registration (`SigioRef`, one word in each pipe, since N4.5b). N5.0: the `PipeGlue`
 //!   bridge (its clock and the three filterops) is gone: the clock is `kernel::time::tc`'s

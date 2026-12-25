@@ -167,7 +167,7 @@ called by `stand::start_kernel` before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
-`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2, `Malloc` at N9.3). N3 paid
+`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2, `Malloc` at N9.3, `Printf` by N9.11). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
 implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
@@ -175,7 +175,7 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
 | OpenBSD | Here |
 |---|---|
-| `sys/kern/subr_prf.c` | `sys/bsd/kern/subr_prf.rs` |
+| `sys/kern/subr_prf.c` | `sys/hal/panic.rs` (`panicstr`, the messages), `sys/kernel/base/prf.rs` (`printf`, `log`), `sys/kernel/base/panic.rs` (the rest of `panic`), `sys/kernel/assert.rs` |
 | `sys/sys/proc.h` (`struct proc`) | `sys/bsd/sys/proc.rs` (`pub struct Proc`) |
 | `sys/kern/kern_fork.c` (`fork1()`) | `sys/bsd/kern/kern_fork.rs` (`impl Proc { pub fn fork1 }` or `pub fn fork1`) |
 | `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |
@@ -296,7 +296,11 @@ passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as i
 `BOOTX64.EFI` and `locore0.S`'s 32-bit `start` (sections "The kernel's boot(8) entry"); it
 cannot be booted until N10's first step.
 
-A panic anywhere (`panic!` is `kern::subr_prf::panic` through the crate's panic handler) prints
+A panic anywhere (`panic!` in any crate) ends in the image's one panic handler, `hal::panic`: it
+claims `panicstr`, keeps the CPU's first message (`ci_panicbuf`), and gives the rest of `panic(9)` to
+the registered `hal::prf::Printf::panic`. It stops the machine itself before that is
+registered, and at the third nested panic of a CPU, which is `panic(9)` or ddb failing: that one's
+text goes to the polled console and the firmware (PSCI) resets the machine. The kernel's part prints
 `panic: <message>` through `db_printf`, a frame-pointer stack trace (`db_stack_dump` ->
 `machine::DbMachdep::db_stack_trace_print`, addresses only; `cargo xtask symbolize --arch A` names
 them offline from the ELF symbol table) and reaches `reboot` -> `machine::Cpu::boot`, which, cold,
@@ -466,11 +470,18 @@ What our side says it leaves out is asked of the C too. clang's own list of each
 (`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
 bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
 headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
-asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
-the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
-what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
-function-like macro against its `const fn`, a field's C type beyond its size, the order of the
-bit-fields within their integer, and that `sysdefs` has every name of a header. The answers are
+asserted to still differ; a flag whose bit 31 sits in a signed word of ours is a `samebits` row,
+which asserts the header's bits and that the number differs; what cannot be compared (a table of strings) is an `unchecked` row, and
+the C must have it. A C pointer constant is compared as an address (`pointer`) and a structure
+constant member by member (`compound`); the name tables a row cannot take are compared by
+test-ref tests. An integer member's sign is compared too, of an array's elements and of a
+pointer's target (`differs sign T.f` otherwise), and an alias of a bound type is the same C
+type. Every run prints those, the names and members that are ours, the bit-fields,
+what a macro makes, how many members' signs were not asked, and the modules with no block yet,
+which are not checked. Not proved: a function-like macro against its `const fn`; a member's C
+type beyond its size and its integer sign (which structure, which pointed-to structure or
+function, arrays of those or of two dimensions, `_Bool`); the order of the bit-fields within
+their integer and their sign; and that `sysdefs` has every name of a header. The answers are
 arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
 compiler, instead of generating them from Rust, keeps their comments, their visibility macros and
 their text, which other programs are compiled with; the compiler's text output is read, instead

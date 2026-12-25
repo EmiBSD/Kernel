@@ -89,7 +89,7 @@
 
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use hal::cpu::intr::{IPL_BIO, IPL_NONE, splassert, splraise};
+use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
 use hal::ds::owned::{Member, SecondaryList};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_NOWAIT, MArc};
@@ -465,30 +465,11 @@ pub fn bufq_drain(bq: &Bufq) {
     }
 }
 
-/// `assertwaitok()` (`subr_xxx.c`): the caller may sleep: at no interrupt level
-/// (`splassert(IPL_NONE)`) and, under `diagnostic`, holding no mutex; nothing is checked
-/// after a panic or inside ddb (`hal::cpu::past_caring`, the C's `panicstr || db_active`),
-/// and `SMR_ASSERT_NONCRITICAL()` (`hal::sync::smr`'s depth, since N6.0).
-fn assertwaitok() {
-    if hal::cpu::past_caring() {
-        return;
-    }
-    splassert(IPL_NONE, "assertwaitok");
-    hal::sync::smr::assert_noncritical(); // SMR_ASSERT_NONCRITICAL()
-    #[cfg(feature = "diagnostic")]
-    {
-        let level = hal::cpu::curcpu().mutex_level();
-        if level != 0 {
-            kpanic(format_args!("assertwaitok: non-zero mutex count: {level}"));
-        }
-    }
-}
-
 /// `bufq_wait(bq)`: a writer sleeps while the queue has `bufq_hi` buffers outstanding.
 pub fn bufq_wait(bq: &Bufq) {
     let hi = bq.hi.load(Ordering::Relaxed);
     if hi != 0 {
-        assertwaitok();
+        hal::sync::sleep::assertwaitok();
         let mut st = bq.st.lock();
         while bq.outstanding.load(Ordering::Relaxed) >= hi {
             bq.waiting.fetch_add(1, Ordering::Relaxed);

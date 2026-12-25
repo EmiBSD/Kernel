@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn status_bits_are_named_for_printf_b() {
-        use crate::kern::subr_prf::Bitmask;
+        use kernel::base::prf::Bitmask;
         use std::string::ToString;
         let st = ICH_SMB_HS_BUSY | ICH_SMB_HS_FAILED | ICH_SMB_HS_BDONE;
         assert_eq!(

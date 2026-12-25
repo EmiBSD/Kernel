@@ -940,7 +940,7 @@ pub(crate) mod testkrpc {
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(ids)));
-        let t = crate::proc::thread_alloc::<G>(&pr, ());
+        let t = crate::proc::thread_alloc::<G>(&pr);
         drop(t.set_cred(pr.ucred()));
         core::mem::forget(pr);
         hal::mem::pool::PoolBox::leak(t)

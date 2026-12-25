@@ -325,7 +325,7 @@ fn is_red<T: RbType>(node: Option<RbNode<'_, T>>) -> bool {
 #[cold]
 #[cfg(not(test))]
 fn rb_panic(args: core::fmt::Arguments<'_>) -> ! {
-    crate::kern::subr_prf::panic(args)
+    kernel::assert::kpanic(args)
 }
 
 /// The host tests' `rb_panic`: an unwinding panic, so that `#[should_panic]` sees it (the

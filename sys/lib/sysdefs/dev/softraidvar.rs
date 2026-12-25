@@ -53,6 +53,11 @@
 //!   `_scm_invariant`.
 //! - `struct sr_crypto_kdfpair`'s two `struct sr_crypto_kdfinfo *` are `usize` user addresses,
 //!   its holes the named `_pad0`, `_pad1`.
+//! - [`SrMetaInvariant`] and [`SrMetaChunkInvariant`] have alignment 1; the C's
+//!   `struct sr_meta_invariant` and `struct sr_meta_chunk_invariant` are not `__packed`
+//!   themselves and have alignment 8. They only ever sit at offset 0 of the packed
+//!   `sr_metadata` and `sr_meta_chunk`, so no byte moves, and `ssdi()` and `scmi()` can
+//!   borrow them there.
 //!
 //! ## Redesign
 //! - N7.7f: the on-disk and key-derivation structures are `sysdefs`' (decision 54). LZ's were
@@ -63,8 +68,33 @@
 //!   with `hal::mem::pod::view`, with no `unsafe`, and reads and writes a member at a time by
 //!   value. Sizes and offsets are pinned by table tests against the C compiler's. `bsd`'s
 //!   `dev/softraidvar.rs` keeps LZ's cell views until softraid moves (N7.7f part D).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::Daddr;
+
+crate::c_abi! {
+    kernel SR_OPT_KEYDISK, SR_CRYPTOA_AES_XTS_128, SR_CRYPTOA_AES_XTS_256, SR_CRYPTOF_INVALID, SR_CRYPTOF_KEY, SR_CRYPTOF_KDFHINT, SR_CRYPTOM_AES_ECB_256, SR_CRYPTOC_HMAC_SHA1, SR_MAX_BOOT_DISKS, SR_OLD_META_OPT_SIZE, SR_OLD_META_OPT_OFFSET, SR_OLD_META_OPT_MD5;
+    kernel MD5_DIGEST_LENGTH, SR_META_V3_SIZE, SR_META_V3_OFFSET, SR_META_V3_DATA_OFFSET, SR_META_F_NATIVE, SR_META_F_INVALID, SR_HEADER_SIZE, SR_DATA_OFFSET, SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_KEYDISK_LEVEL, SR_KEYDISK_VOLID, SR_UUID_MAX, SR_MAGIC, SR_META_DIRTY, SR_OPT_INVALID, SR_OPT_CRYPTO, SR_OPT_BOOT;
+    kernel after "sys/types.h", "sys/queue.h", "sys/stdarg.h", "sys/device.h", "sys/uio.h", "sys/time.h", "sys/sensors.h";
+    after "sys/types.h";
+    struct sr_crypto_genkdf = SrCryptoGenkdf;
+    struct sr_crypto_pbkdf = SrCryptoPbkdf;
+    struct sr_crypto_kdfinfo = SrCryptoKdfinfo;
+    struct sr_crypto_kdfpair = SrCryptoKdfpair;
+    kernel struct sr_uuid = SrUuid;
+    kernel struct sr_meta_invariant = SrMetaInvariant;
+    kernel struct sr_metadata = SrMetadata;
+    kernel struct sr_meta_chunk_invariant = SrMetaChunkInvariant;
+    kernel struct sr_meta_chunk = SrMetaChunk;
+    kernel struct sr_crypto_chk_hmac_sha1 = SrCryptoChkHmacSha1;
+    kernel struct sr_meta_opt_hdr = SrMetaOptHdr;
+    kernel struct sr_meta_crypto = SrMetaCrypto;
+    kernel struct sr_meta_boot = SrMetaBoot;
+    kernel struct sr_meta_keydisk = SrMetaKeydisk;
+    differs align SrMetaInvariant "packed here, borrowed inside the packed sr_metadata; the C's alone is 8";
+    differs align SrMetaChunkInvariant "packed here, borrowed inside the packed sr_meta_chunk; the C's alone is 8";
+}
 
 /// `MD5_DIGEST_LENGTH` (`<crypto/md5.h>`): the size of the checksums the metadata carries.
 pub const MD5_DIGEST_LENGTH: usize = 16;
@@ -623,7 +653,8 @@ mod tests {
 
     #[test]
     fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64)
+        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64; the alignments of
+        // the two invariant structures are ours alone, see Deviations)
         let table: &[(&str, usize, usize)] = &[
             ("sizeof(struct sr_uuid)", size_of::<SrUuid>(), 16),
             (

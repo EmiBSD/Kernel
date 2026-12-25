@@ -230,8 +230,7 @@ use sysdefs::file::stat::{S_IFBLK, S_IFCHR};
 use sysdefs::proc::reboot::RB_POWERDOWN;
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::autoconf::{config_boothowto, device_lookup};
 use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::{

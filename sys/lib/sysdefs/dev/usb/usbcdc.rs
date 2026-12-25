@@ -66,10 +66,25 @@
 //! - N7.10a.d: moved unchanged from `bsd`'s `usbcdc.rs`; the structures are declared by
 //!   [`usb_wire!`](crate::usb_wire), so LZ's `unsafe impl UsbWire` for each of them is a
 //!   compile-time-checked `abi_pod!` with its alignment of 1 checked (0 `unsafe`).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 
 use super::usb::{UByte, UDWord, UWord};
+
+crate::c_abi! {
+    after "sys/types.h", "dev/usb/usb.h";
+    struct usb_cdc_header_descriptor = UsbCdcHeaderDescriptor;
+    struct usb_cdc_cm_descriptor = UsbCdcCmDescriptor;
+    struct usb_cdc_acm_descriptor = UsbCdcAcmDescriptor;
+    struct usb_cdc_union_descriptor = UsbCdcUnionDescriptor;
+    struct usb_cdc_ethernet_descriptor = UsbCdcEthernetDescriptor;
+    struct usb_cdc_abstract_state = UsbCdcAbstractState;
+    struct usb_cdc_line_state = UsbCdcLineState;
+    struct usb_cdc_notification = UsbCdcNotification;
+    struct usb_cdc_connection_speed = UsbCdcConnectionSpeed;
+}
 
 /// `UDESCSUB_CDC_HEADER`.
 pub const UDESCSUB_CDC_HEADER: u8 = 0;

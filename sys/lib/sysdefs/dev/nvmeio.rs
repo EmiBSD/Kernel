@@ -50,9 +50,17 @@
 //!   `NvmePtStatus::to_bytes` (the 20 bytes in member order, by hand) is
 //!   `hal::user::bytes_of` at the copyout. The sizes and member offsets are pinned by a
 //!   table test against the C compiler's values for arm64 (LZ: compile-time asserts).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::_iowr;
 use crate::dev::biovar::Bio;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h", "dev/biovar.h";
+    struct nvme_pt_status = NvmePtStatus;
+    struct nvme_pt_cmd = NvmePtCmd;
+}
 
 /// `NVME_PASSTHROUGH_CMD`: `_IOWR('n', 0, struct nvme_pt_cmd)`.
 pub const NVME_PASSTHROUGH_CMD: u64 = _iowr::<NvmePtCmd>(b'n', 0);

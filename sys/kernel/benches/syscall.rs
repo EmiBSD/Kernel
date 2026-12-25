@@ -147,8 +147,6 @@ const PC: usize = 0x2000_0040;
 const SP: usize = 0x7f00_0000;
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -172,8 +170,9 @@ impl ProcGlue for BenchGlue {
             None => std::process::exit(1),
         }
     }
-    fn user_vmspace(_p: &Thread<Self>) -> Option<&Vmspace> {
-        VM.get().map(|v| &**v)
+    /// The thread's own slot, as the kernel's glue: the bench's thread is the running one.
+    fn with_user_vmspace<R>(p: &Thread<Self>, f: impl FnOnce(Option<&Vmspace>) -> R) -> R {
+        p.with_vmspace(f)
     }
 }
 
@@ -206,9 +205,11 @@ fn main() {
         false,
     );
     let serial = vm.vm_map.sserial();
-    let _ = VM.set(vm);
-    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR, ())));
+    let _ = VM.set(vm.clone());
+    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR)));
     let p: Pin<&'static Thread<BenchGlue>> = hal::ds::pin::pin_static(t);
+    drop(t.set_vmspace(Some(vm)));
+    hal::cpu::thread::set_current_static(Some(p));
     let mut pins = std::vec![0u32; sysdefs::proc::syscall::SYS_MAXSYSCALL];
     pins[SYS_getpid as usize] = 0x40;
     let Some(pins) = MArray::new(kernel::vm::mmap::M_PINSYSCALL, M_WAITOK, pins.len(), |i| {
@@ -250,7 +251,7 @@ fn main() {
     }
     // The pledged process: pledge("stdio rpath", NULL). read(2) is covered, socket(2) needs
     // inet, unix or dns.
-    let pledged: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PLEDGED, ())));
+    let pledged: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PLEDGED)));
     let promises = UserPtr::<u8>::new(UBUF + 0x200);
     if promises.copyout_slice(b"stdio rpath\0").is_err()
         || kernel::proc::pledge::sys_pledge(pledged, promises, UserPtr::new(0)).is_err()

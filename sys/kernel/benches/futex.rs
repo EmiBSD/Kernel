@@ -120,8 +120,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -144,6 +142,13 @@ impl ProcGlue for BenchGlue {
             Some(a) => proc::StaticOrPooled::Pooled(a),
             None => std::process::exit(1),
         }
+    }
+    /// The thread's own slot, as the kernel's glue: the bench's thread is the running one.
+    fn with_user_vmspace<R>(
+        p: &Thread<Self>,
+        f: impl FnOnce(Option<&kernel::vm::map::Vmspace>) -> R,
+    ) -> R {
+        p.with_vmspace(f)
     }
 }
 
@@ -169,9 +174,10 @@ fn main() {
     kernel::vm::map::uvm_map_init();
     kernel::sched::futex::futex_init();
 
-    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR, ())));
+    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR)));
     let vm = kernel::vm::map::uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, false);
     drop(t.set_vmspace(Some(vm)));
+    hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(t)));
     if UserPtr::<u32>::new(WORD).copyout(&1).is_err() {
         eprintln!("bench: the futex word is not in the user-copy double");
         std::process::exit(1);
@@ -241,9 +247,13 @@ fn main() {
         })),
     });
     benches.push(Bench {
-        name: "prim.vmspace-share",
+        name: "prim.vmspace-lend",
         ops: PRIM,
-        f: Box::new(prim(|| drop(black_box(t.vmspace_share())))),
+        f: Box::new(prim(|| {
+            t.with_vmspace(|vm| {
+                let _ = black_box(vm);
+            });
+        })),
     });
 
     let reps = 7;

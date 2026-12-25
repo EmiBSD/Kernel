@@ -715,13 +715,16 @@ fn charge_thread<G: ProcGlue>(p: &Thread<G>, ticks: usize, count: u64) {
 
     let g = tu.enter();
     add(&tu.tu_ticks[ticks], count);
-    if ticks != TU_ITICKS
-        && let Some(vm) = G::user_vmspace(p)
-    {
-        let kb = |pages: i64| ((pages as u64) << (PAGE_SHIFT - 10)).wrapping_mul(count);
-        add(&tu.tu_ixrss, kb(vm.vm_tsize.load(Ordering::Relaxed).into()));
-        add(&tu.tu_idrss, kb(vm.vm_dused.load(Ordering::Relaxed)));
-        add(&tu.tu_isrss, kb(vm.vm_ssize.load(Ordering::Relaxed).into()));
+    if ticks != TU_ITICKS {
+        G::with_user_vmspace(p, |vm| {
+            let Some(vm) = vm else {
+                return;
+            };
+            let kb = |pages: i64| ((pages as u64) << (PAGE_SHIFT - 10)).wrapping_mul(count);
+            add(&tu.tu_ixrss, kb(vm.vm_tsize.load(Ordering::Relaxed).into()));
+            add(&tu.tu_idrss, kb(vm.vm_dused.load(Ordering::Relaxed)));
+            add(&tu.tu_isrss, kb(vm.vm_ssize.load(Ordering::Relaxed).into()));
+        });
     }
     tu.leave(g);
 }
@@ -866,8 +869,11 @@ pub(crate) mod tests {
 
         crate::test_file_glue!(Sf, Sg);
         crate::test_proc_glue!(Sg, Sf, {
-            fn user_vmspace(_p: &crate::proc::Thread<Self>) -> Option<&Vmspace> {
-                VM.with(core::cell::Cell::get)
+            fn with_user_vmspace<R>(
+                _p: &crate::proc::Thread<Self>,
+                f: impl FnOnce(Option<&Vmspace>) -> R,
+            ) -> R {
+                f(VM.with(core::cell::Cell::get))
             }
         });
     }
@@ -947,7 +953,7 @@ pub(crate) mod tests {
         let spc = Sg::sched().curcpu();
         let new_thread = |tid: i32| -> &'static Thread<Sg> {
             let pr: &'static Process<Sg> = Box::leak(Box::new(Process::new(tid)));
-            let p: &'static Thread<Sg> = Box::leak(Box::new(Thread::new_static(pr, ())));
+            let p: &'static Thread<Sg> = Box::leak(Box::new(Thread::new_static(pr)));
             pr.ps_threads
                 .insert_tail(&mut pr.ps_mtx.lock(), hal::ds::pin::pin_static(p));
             p

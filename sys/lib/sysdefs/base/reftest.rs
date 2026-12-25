@@ -73,6 +73,40 @@ pub(crate) fn defines(rel: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// The `{ name, type }` pairs of the initializer that `#define table` of a header is, in
+/// order: a name of `0` is `None`, a type is resolved through `types`.
+pub(crate) fn name_table(
+    rel: &str,
+    table: &str,
+    types: &BTreeMap<String, String>,
+) -> std::vec::Vec<(Option<String>, Option<i64>)> {
+    let path = openbsd_src().join(rel);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut lines = text.lines().skip_while(|l| {
+        let mut words = l.split_whitespace();
+        words.next() != Some("#define") || words.next() != Some(table)
+    });
+    let mut body = String::new();
+    for line in lines.by_ref() {
+        let part = strip_comment(line).trim_end();
+        body.push_str(part.trim_end_matches('\\'));
+        if !line.trim_end().ends_with('\\') {
+            break;
+        }
+    }
+    assert!(!body.is_empty(), "{rel}: no `#define {table}`");
+    body.split('{')
+        .filter_map(|part| part.split_once('}'))
+        .map(|(pair, _)| {
+            let (name, ty) = pair.split_once(',').expect("a name and a type");
+            let name = name.trim();
+            let name = (name != "0").then(|| name.trim_matches('"').to_string());
+            let ty = ty.trim();
+            (name, parse_int(ty).or_else(|| int(types, ty)))
+        })
+        .collect()
+}
+
 /// The integer value of `name`, following aliases and evaluating the operators above; `None`
 /// when the define is absent or too complex.
 #[inline]

@@ -1421,7 +1421,7 @@ mod tests {
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(
             crate::proc::cred::Ucred::new(),
         )));
-        let t = crate::proc::thread_alloc::<G>(&pr, ());
+        let t = crate::proc::thread_alloc::<G>(&pr);
         drop(t.set_cred(pr.ucred()));
         let p: &'static Thread<G> = hal::mem::pool::PoolBox::leak(t);
         core::mem::forget(pr);

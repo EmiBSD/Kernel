@@ -149,9 +149,7 @@
 //!   calls went through one registered trait of `hal::cpu::trap` (`KernelFault` since decision
 //!   56's E2, the kernel-mode fault alone), the running thread's pcb
 //!   through `hal::cpu::thread`'s `with_curpcb` (its premise E5), and the handlers are entered by
-//!   `sym` (no `#[no_mangle]`). `fault()`'s `panicstr` claim and `ci_panicbuf` are
-//!   `printf`'s (`hal::prf::Printf::fault`, `bsd`'s until N9; N7.2c c2: they were the
-//!   `CpuHooks` bridge's), `db_ktrap` the `Debugger` registration (absent:
+//!   `sym` (no `#[no_mangle]`). `fault()` is `crate::panic`'s (N9.11), `db_ktrap` the `Debugger` registration (absent:
 //!   the C without `DDB`, `panic("No debugger in kernel")` for a kernel breakpoint).
 //! - `ast.c`'s `ast()` and `intr.c`'s `arm_cpu_irq`/`arm_cpu_fiq` join the trap: the IRQ
 //!   entry dispatches through `hal::cpu::intr::IntrHardware::dispatch_irq` (the controller's
@@ -190,7 +188,6 @@
 //!   twice, a system call not at all here (kept by `entry`'s `SyncTrap` calls).
 
 use core::arch::{asm, global_asm};
-use core::fmt;
 use core::mem::offset_of;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
@@ -210,6 +207,7 @@ use crate::cpu::trap::{
     DbRecovery, ExecSeed, FaultCause, FaultSource, Faulted, KernelException, db_call_recovery,
 };
 use crate::cpu::{CORE_CURPCB, MAXCPUS, cpu_number, curcpu};
+use crate::panic::fault;
 use crate::vm::param::trunc_page;
 use crate::vm::pmap::Pmap;
 use crate::vm::uvmexp::UVMEXP;
@@ -391,13 +389,6 @@ fn is_unpriv_ldst(elr: u64) -> bool {
     false
 }
 
-/// `fault`: `panicstr` claimed for this CPU's `ci_panicbuf`, the fatal fault's message
-/// formatted into it and printed (`hal::prf::Printf::fault`, `bsd`'s `panicstr` until N9);
-/// the `panic()` that follows is then the second one on this CPU.
-fn fault(args: fmt::Arguments<'_>) {
-    crate::prf::fault(args);
-}
-
 /// `kdata_abort`: a data or instruction abort taken at EL1.
 fn kdata_abort(frame: &mut Trapframe, esr: u64, far: u64, exe: bool) {
     let access_type = accesstype(esr, exe);
@@ -418,7 +409,7 @@ fn kdata_abort(frame: &mut Trapframe, esr: u64, far: u64, exe: bool) {
             if exe { "execute" } else { "access" },
             far
         ));
-        let _ = crate::cpu::trap::debugger_ktrap(esr_elx_exception(esr) as i32, frame);
+        let _ = crate::cpu::trap::debugger_fault(esr_elx_exception(esr) as i32, frame);
         FaultSource::Kernel
     } else {
         hal_panic(format_args!(
@@ -523,7 +514,7 @@ pub(crate) extern "C" fn do_el1h_sync(frame: &mut Trapframe) {
             "esr 0x{:08x} far 0x{:016x} elr 0x{:016x}",
             esr, far, frame.tf_elr
         ));
-        let _ = crate::cpu::trap::debugger_ktrap(exception as i32, frame);
+        let _ = crate::cpu::trap::debugger_fault(exception as i32, frame);
         hal_panic(format_args!(
             "esr 0x{:08x} far 0x{:016x} elr 0x{:016x}",
             esr, far, frame.tf_elr

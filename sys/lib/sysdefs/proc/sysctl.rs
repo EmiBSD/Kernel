@@ -91,10 +91,34 @@
 //!   each, and the byte views of `bsd`'s `unsafe trait SysctlPlain`).
 //! - `struct kinfo_vmentry` keeps its tail padding (seven bytes after `kve_flags`): it is
 //!   never copied out while `fill_vmmap` is unported, so it is not `AbiPod`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::sync::atomic::AtomicI32;
 
 use crate::base::syslimits::_MAXCOMLEN;
+
+crate::c_abi! {
+    after "sys/types.h";
+    unchecked CTL_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_AUDIO_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_VIDEO_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_WITNESS_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_INTRCNT_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_WATCHDOG_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_TIMECOUNTER_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_KERN_CLOCKINTR_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_HW_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_HW_BATTERY_NAMES "a table of names and types; a test-ref test compares it";
+    rust Ctlname::NONE;
+    kernel unchecked SYSCTL_INT_READONLY "a pair, the C's two macro arguments `1,0`";
+    unchecked struct ctlname = Ctlname "the kernel's table entry: a slice for the pointer; never copied out";
+    struct kinfo_proc = KinfoProc { p_pad0: rust "the compiler's hole, named here" };
+    struct kinfo_vmentry = KinfoVmentry;
+    struct kinfo_file = KinfoFile { kf_pad0: rust "the compiler's hole, named here", kf_pad1: rust "the compiler's hole, named here" };
+    kernel unchecked struct sysctl_bounded_args = SysctlBoundedArgs "`var` is a reference to an atomic; never copied out";
+}
 
 /// `CTL_MAXNAME`: largest number of components supported.
 pub const CTL_MAXNAME: usize = 12;
@@ -1459,6 +1483,42 @@ mod tests {
     /// `(name, value)` pairs for the reference check.
     macro_rules! defs {
         ($($name:ident),* $(,)?) => { [$((stringify!($name), $name as i64)),*] };
+    }
+
+    /// The name tables, which the `c_abi!` block cannot compare: every `{ name, type }` of
+    /// the C's initializers, in order.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn name_tables_match_the_c_initializers() {
+        const HEADER: &str = "sys/sys/sysctl.h";
+        let defs = crate::base::reftest::defines(HEADER);
+        let tables: [(&str, &[Ctlname]); 11] = [
+            ("CTL_NAMES", &CTL_NAMES[..]),
+            ("CTL_KERN_NAMES", &CTL_KERN_NAMES[..]),
+            ("CTL_KERN_AUDIO_NAMES", &CTL_KERN_AUDIO_NAMES[..]),
+            ("CTL_KERN_VIDEO_NAMES", &CTL_KERN_VIDEO_NAMES[..]),
+            ("CTL_KERN_WITNESS_NAMES", &CTL_KERN_WITNESS_NAMES[..]),
+            ("CTL_KERN_INTRCNT_NAMES", &CTL_KERN_INTRCNT_NAMES[..]),
+            ("CTL_KERN_WATCHDOG_NAMES", &CTL_KERN_WATCHDOG_NAMES[..]),
+            (
+                "CTL_KERN_TIMECOUNTER_NAMES",
+                &CTL_KERN_TIMECOUNTER_NAMES[..],
+            ),
+            ("CTL_KERN_CLOCKINTR_NAMES", &CTL_KERN_CLOCKINTR_NAMES[..]),
+            ("CTL_HW_NAMES", &CTL_HW_NAMES[..]),
+            ("CTL_HW_BATTERY_NAMES", &CTL_HW_BATTERY_NAMES[..]),
+        ];
+        for (table, ours) in tables {
+            let theirs = crate::base::reftest::name_table(HEADER, table, &defs);
+            let ours: std::vec::Vec<_> = ours
+                .iter()
+                .map(|c| {
+                    let name = c.ctl_name.map(|n| std::string::String::from_utf8_lossy(n));
+                    (name.map(Into::into), Some(i64::from(c.ctl_type)))
+                })
+                .collect();
+            assert_eq!(ours, theirs, "{table}");
+        }
     }
 
     #[test]

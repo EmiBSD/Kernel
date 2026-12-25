@@ -87,9 +87,29 @@
 //!   [`crate::user::bytes_of`], the C's cast of `b_data`; LZ's two `unsafe` casts go. The
 //!   machine's constants come from `hal`'s arch include instead of `bsd`'s
 //!   `MachineDisklabel` trait, whose functions are the kernel's `disksubr`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::{Dev, major, makedev, minor};
 use crate::base::uuid::Uuid;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/_null.h";
+    rust DISKLABEL_SIZE, DISKLABEL_PARTITIONS_OFFSET, GptHeader::CSUM_OFF;
+    struct partition = Partition;
+    struct disklabel = Disklabel;
+    struct gpt_header = GptHeader;
+    struct gpt_partition = GptPartition;
+    struct dos_partition = DosPartition;
+    struct dos_mbr = DosMbr;
+    defines "DKTYPENAMES";
+    const dktypenames = DKTYPENAMES;
+    const fstypenames = FSTYPENAMES;
+    const fstypesnames = FSTYPESNAMES;
+    unchecked DKTYPENAMES "a table of strings; a test-ref test compares it";
+    unchecked FSTYPENAMES "a table of strings; a test-ref test compares it";
+    unchecked FSTYPESNAMES "a table of strings; a test-ref test compares it";
+}
 
 /// `DEV_BSIZE` (`<sys/param.h>`): the size of a disk block, as the kernel's file systems
 /// define it.
@@ -1056,6 +1076,28 @@ mod tests {
                 Some(*value),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn names_match_the_c_tables() {
+        let path = crate::base::reftest::openbsd_src().join("sys/sys/disklabel.h");
+        let header = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        for (name, ours) in [
+            ("dktypenames", &DKTYPENAMES[..]),
+            ("fstypenames", &FSTYPENAMES[..]),
+            ("fstypesnames", &FSTYPESNAMES[..]),
+        ] {
+            let start = header.split(&std::format!("{name}[] = {{")).nth(1);
+            let table = start.and_then(|t| t.split("NULL").next()).expect(name);
+            // Each row is one string, then perhaps a comment.
+            let theirs: std::vec::Vec<&str> = table
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix('"'))
+                .filter_map(|line| line.split('"').next())
+                .collect();
+            assert_eq!(ours, &theirs[..], "{name}");
         }
     }
 }

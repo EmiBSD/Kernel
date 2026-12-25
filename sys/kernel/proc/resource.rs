@@ -1252,7 +1252,10 @@ pub fn dosetrlimit<G: ProcGlue>(p: &Thread<G>, which: u32, lim: Rlimit) -> Resul
     if which == RLIMIT_STACK && limp.rlim_cur != alimp.rlim_cur {
         // Stack is allocated to the max at exec time with only "rlim_cur" bytes accessible.
         // If stack limit is going up make more accessible, if going down make inaccessible.
-        if let Some(vm) = p.vmspace_share() {
+        G::with_user_vmspace(p, |vm| {
+            let Some(vm) = vm else {
+                return Ok(());
+            };
             let minsaddr = vm.vm_minsaddr.load(Ordering::Relaxed);
             // MACHINE_STACK_GROWS_UP: neither amd64 nor arm64.
             let (prot, size, addr) = if limp.rlim_cur > alimp.rlim_cur {
@@ -1285,7 +1288,8 @@ pub fn dosetrlimit<G: ProcGlue>(p: &Thread<G>, which: u32, lim: Rlimit) -> Resul
             if moved == Err(Errno::ENOMEM) {
                 return Err(Errno::ENOMEM);
             }
-        }
+            Ok(())
+        })?;
     }
 
     limit.pl_rlimit[which] = limp;
@@ -1435,7 +1439,7 @@ mod tests {
         uvm_mapanon(&vm.vm_map, &mut base, 16 * PAGE, 0, flags).expect("the stack");
         let (map, open) = (&vm.vm_map, top - 4 * PAGE);
         uvm_map_protect(p, map, open, top, rw, UVM_ET_STACK, false, false).expect("open");
-        drop(p.set_vmspace(Some(vm.clone())));
+        drop(p.process().set_vmspace(Some(vm.clone())));
         uvm_map_pageable_all(map, MCL_FUTURE, 0, None).expect("mlockall(MCL_FUTURE)");
         let wired = UVMEXP.wired.load(Ordering::Relaxed);
         let max = UVMEXP.wiredmax.swap(wired + 100, Ordering::Relaxed);
@@ -1454,13 +1458,60 @@ mod tests {
         limits(4, 4);
         let raised = (raise(8), p.lim_cur(RLIMIT_STACK), is_open(8), is_open(9));
         let lowered = (raise(4), p.lim_cur(RLIMIT_STACK), is_open(4), is_open(5));
-        drop(p.set_vmspace(None));
+        drop(p.process().set_vmspace(None));
         uvmspace_free(vm);
         UVMEXP.wiredmax.store(max, Ordering::Relaxed);
         let four = (4 * PAGE) as u64;
         assert_eq!(refused, (Err(Errno::ENOMEM), four, true, false));
         assert_eq!(raised, (Ok(()), 2 * four, true, false));
         assert_eq!(lowered, (Ok(()), four, true, false));
+    }
+
+    /// The stack that a new limit opens or closes is the running thread's own slot's (the
+    /// kernel's glue, whose thread `hal` runs): its process has no address space here.
+    #[test]
+    fn a_stack_limit_changes_the_running_thread_s_own_space() {
+        use crate::sched::tests::{SchedGlue, VCPUS, run_as};
+        use crate::vm::map::{UVM_ET_STACK, uvm_map_checkprot, uvm_map_protect, uvm_mapanon};
+        use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_STACK, uvm_mapflag};
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
+        const PAGE: usize = 4096;
+        let _s = crate::sched::tests::setup();
+        let _g = crate::vm::map::tests::setup();
+        let vm = crate::vm::map::tests::user_vmspace();
+        let pr = std::boxed::Box::leak(std::boxed::Box::new(crate::proc::Process::new(214)));
+        let p = std::boxed::Box::leak(std::boxed::Box::new(Thread::<SchedGlue>::new_static(pr)));
+        let p = hal::ds::pin::pin_static(&*p);
+        run_as(VCPUS[0], p);
+        let rw = PROT_READ | PROT_WRITE;
+        let mut l = lim_startup(7030, 1 << 30, 4096);
+        l.pl_rlimit[RLIMIT_STACK].rlim_cur = (4 * PAGE) as u64;
+        drop(p.process().set_limit(PlimitRef::new(l)));
+        let top = vm.vm_minsaddr.load(Ordering::Relaxed);
+        let mut base = top - 16 * PAGE;
+        let how = UVM_FLAG_FIXED | UVM_FLAG_STACK | UVM_FLAG_COPYONW;
+        let flags = uvm_mapflag(PROT_NONE, rw, MAP_INHERIT_COPY, MADV_NORMAL, how);
+        uvm_mapanon(&vm.vm_map, &mut base, 16 * PAGE, 0, flags).expect("the stack");
+        let (map, open) = (&vm.vm_map, top - 4 * PAGE);
+        uvm_map_protect(p.get_ref(), map, open, top, rw, UVM_ET_STACK, false, false).expect("open");
+        assert!(p.set_vmspace(Some(vm.clone())).is_none());
+
+        let is_open = |pages: usize| {
+            let g = map.lock_read();
+            uvm_map_checkprot(&g, top - pages * PAGE, top, rw)
+        };
+        let mut set = |pages: usize| {
+            l.pl_rlimit[RLIMIT_STACK].rlim_cur = (pages * PAGE) as u64;
+            dosetrlimit(p.get_ref(), RLIMIT_STACK as u32, l.pl_rlimit[RLIMIT_STACK])
+        };
+        let raised = (set(8), is_open(8), is_open(9));
+        let lowered = (set(4), is_open(4), is_open(5));
+        drop(p.set_vmspace(None));
+        let shared = p.process().vmspace_share().is_some();
+        hal::cpu::thread::set_current_static::<Thread<SchedGlue>>(None);
+        assert_eq!(raised, (Ok(()), true, false));
+        assert_eq!(lowered, (Ok(()), true, false));
+        assert!(!shared);
     }
 
     #[test]

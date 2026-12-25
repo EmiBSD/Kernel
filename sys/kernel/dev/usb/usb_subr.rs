@@ -152,8 +152,7 @@ use sysdefs::dev::usb::usb::{
 };
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::autoconf::{config_detach, config_found};
 use crate::dev::device::{Aux, DETACH_FORCE, DevRef, QUIET, UNCONF};
 use crate::dev::usb::usb::USBPALOCK;
@@ -241,9 +240,7 @@ impl<'a> CBuf<'a> {
         let Some(room) = rest.len().checked_sub(1) else {
             return;
         };
-        let w = snprintf(rest, args).min(room);
-        rest[w] = 0;
-        self.len += w;
+        self.len += snprintf(rest, args).min(room);
     }
 }
 

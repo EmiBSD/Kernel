@@ -71,7 +71,7 @@
 /* <TESTS> */
 #[cfg(test)]
 pub(crate) mod tests {
-    // Host tests of the kernel's vnode table with bsd's glue (`getnewvnode`, the use counts
+    // Host tests of the kernel's vnode table with its own glue (`getnewvnode`, the use counts
     // and free lists of `vref`/`vrele`/`vput`/`vget`, `vgone`, `insmntque`, `vflush`, through
     // `sys/vnode.rs`'s names), `vattr_null`, `vaccess`, the mount helpers and the export list;
     // and `testfs`, a small in-memory file system (a fixed tree of directories, a file and
@@ -84,10 +84,10 @@ pub(crate) mod tests {
     use std::{assert, assert_eq};
 
     use crate::kern::kern_descrip::{fdinit, filedesc_init};
-    use crate::kern::kern_prot::crget;
     use crate::kern::proc_glue::BsdProcGlue;
-    use crate::kern::proc_glue::{procinit, test_proc};
+    use crate::kern::testmem::procinit;
     use crate::kern::testmem::setup_real_memory;
+    use crate::kern::testmem::test_proc;
     use crate::kern::vfs_init::{set_rootvnode, vfsinit};
     use crate::kern::vfs_vops::{VOP_ISLOCKED, VOP_UNLOCK};
     use crate::sys::errno::Errno;
@@ -101,6 +101,7 @@ pub(crate) mod tests {
         vhold, vput, vref, vrele,
     };
     use kernel::proc::cred::Ucred;
+    use kernel::proc::cred::crget;
 
     /// `testfs`: the file system the vfs tests mount as root.
     pub(crate) mod testfs {

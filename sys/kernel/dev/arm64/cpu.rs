@@ -136,9 +136,9 @@
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
 //!   (`ci_ddb_paused`, the panic buffer, ...) until N9; an
-//!   application processor's is a box `bsd` allocates, reached through
-//!   `ProcGlue::cpu_info_alloc`, so the driver is generic over the glue
-//!   ([`CpuDriver<G>`], scaffolding until N9).
+//!   application processor's is a box `bsd` allocates, reached through [`CpuInfos`], the
+//!   driver's second parameter ([`CpuDriver`], scaffolding until N9.12; a method of the
+//!   processes' glue until N9.8).
 //! - `ci_flush_bp` (a per-CPU function pointer the identification assigns, PSCI's
 //!   `psci_flush_bp` rewrites on its first call, and every trap from user mode calls) ->
 //!   [`FlushBp`], one byte of the record and a `match` ([`flush_bp`], called by the kernel's
@@ -625,11 +625,20 @@ impl Cpu {
     }
 }
 
-/// `cpu_ca` with `cpu_cd`'s constants, over the glue `G` that holds `bsd`'s `struct
-/// cpu_info` and the scheduler's per-CPU state (scaffolding, docs/SCAFFOLDING.md): `bsd`'s
-/// `conf/ioconf.rs` holds its one `Typed<CpuDriver<..>>`, which both `cpu` rows name
-/// (`Cfdata::native`).
-pub struct CpuDriver<G>(PhantomData<fn() -> G>);
+/// Where an application processor's `struct cpu_info` comes from: `bsd`'s `malloc` and its
+/// `cpu_info[]` until N9.12 (scaffolding, docs/SCAFFOLDING.md).
+pub trait CpuInfos: 'static {
+    /// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`,
+    /// `cpu_info[unit] = ci`, and its link at `cpu_info_list`'s tail (`cpu.c:1645-1651`): the
+    /// `struct cpu_info` of the application processor `unit`, which lives for ever, as its
+    /// core ([`CpuCore`], the head the runtime reaches).
+    fn cpu_info_alloc(unit: usize) -> &'static CpuCore;
+}
+
+/// `cpu_ca` with `cpu_cd`'s constants, over the glue `G` of the threads the CPUs run and the
+/// `struct cpu_info`s `C` (scaffolding, docs/SCAFFOLDING.md): `bsd`'s `conf/ioconf.rs` holds
+/// its one `Typed<CpuDriver<..>>`, which both `cpu` rows name (`Cfdata::native`).
+pub struct CpuDriver<G, C>(PhantomData<fn() -> (G, C)>);
 
 /// The device's softc: the state is the CPU's record's.
 pub struct CpuDev;
@@ -2161,7 +2170,7 @@ fn mask_pauth(vendor: Option<&[u8]>, prod: Option<&[u8]>) {
 /// `cpu_attach`: sets up CPU `n` (the device's unit) for the node `fa`: the boot CPU
 /// identifies and initialises itself, an application processor is started and identifies
 /// itself while this waits. Prints the attach line's tail.
-pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
+pub fn cpu_attach<G: ProcGlue, C: CpuInfos>(dev: &DevRef, fa: &FdtArgs) {
     let mut w = Console;
     let Some(reg) = fa.reg().first() else {
         kpanic(format_args!("{}: no reg", dev.xname()));
@@ -2182,7 +2191,7 @@ pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         hal::cpu::curcpu()
     } else {
         // `malloc(sizeof(*ci))`, `cpu_info[dev->dv_unit] = ci`, `cpu_info_list`'s tail.
-        let core = G::cpu_info_alloc(n);
+        let core = C::cpu_info_alloc(n);
         c.set_flags(CPUF_AP);
         NCPUS.fetch_add(1, Ordering::Relaxed);
         core
@@ -3137,7 +3146,7 @@ pub fn cputype(n: usize) -> i32 {
     CPUS.cpu(n).map_or(0, |c| c.cputype.load(Ordering::Relaxed))
 }
 
-impl<G: ProcGlue> Driver for CpuDriver<G> {
+impl<G: ProcGlue, C: CpuInfos> Driver for CpuDriver<G, C> {
     const NAME: &'static [u8] = b"cpu";
     const CLASS: Devclass = DV_DULL;
     type Bus = Fdt;
@@ -3153,7 +3162,7 @@ impl<G: ProcGlue> Driver for CpuDriver<G> {
         cpu_match(fa)
     }
     fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &CpuDev, fa: &FdtArgs) {
-        cpu_attach::<G>(dev, fa);
+        cpu_attach::<G, C>(dev, fa);
     }
 }
 

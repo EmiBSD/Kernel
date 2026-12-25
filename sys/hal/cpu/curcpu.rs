@@ -36,8 +36,7 @@
 //! The running CPU: the members of `struct cpu_info` the runtime, the context switch and the
 //! assembly reach ([`CpuCore`]), the running CPU's core (`curcpu()`), its index (for
 //! [`crate::sync::percpu::PerCpu`]), a word that names it (the owner of a
-//! [`crate::sync::mutex::Mutexed`]), its scheduler's spin counter, and whether the kernel is past
-//! caring about locks.
+//! [`crate::sync::mutex::Mutexed`]) and its scheduler's spin counter.
 //!
 //! Upstream: sys/arch/arm64/include/cpu.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/cpu.rs@3c62ede68802
@@ -64,9 +63,7 @@
 //!   is gone (N4.5a). `cpu_number()` is the core's copy of `ci_cpuid`, set by [`attach`];
 //!   `ncpusfound` is one past the highest attached number (the per-CPU readers sum the
 //!   copies of the CPUs that ever ran: a CPU in the device tree that never attached has an
-//!   untouched copy); `panicstr || db_active` is a flag pair `bsd`'s `panic` and ddb set
-//!   ([`set_panicking`], [`set_db_active`]); N7.boot9: [`panicking`] reads the first alone,
-//!   for the kernel's `vfs_shutdown` (its `panicstr == NULL` test).
+//!   untouched copy); `panicstr || db_active` is [`crate::panic`]'s (N9.11).
 //! - The registry of attached cores ([`attach`], [`cores`], [`by_number`]) replaces
 //!   `CPU_INFO_FOREACH` and `cpuset_infos` for the runtime and the kernel crate, which cannot
 //!   name the machine's `cpu_info`.
@@ -88,6 +85,8 @@
 //!   [`CpuCore::midr`]), recorded by `bsd`'s `cpu_attach` and `cpu_identify` beside their own
 //!   copies, for the kernel's GICv3 (its redistributors, routes and SGIs name a CPU by its
 //!   affinity) and the ITS's Oryon test.
+//! - N9.11: `ci_panicbuf` is the core's ([`crate::panic::PanicBuf`]), with how deep the CPU's
+//!   panics are nested; LZ had it in `bsd`'s `cpu_info`, written through an `UnsafeCell`.
 
 use core::marker::PhantomData;
 use core::sync::atomic::{
@@ -95,6 +94,7 @@ use core::sync::atomic::{
 };
 
 use crate::arch::current::cpu as machine;
+use crate::panic::PanicBuf;
 use crate::sync::once::OnceStatic;
 
 /// `MAXCPUS`: the most CPUs a kernel supports, at least the machine's (255 on amd64, 256 on
@@ -146,6 +146,11 @@ pub struct CpuCore {
     /// core has one number for good (its [`cpu_number`], and the key of `hal::cpu::start`'s
     /// claim) whichever CPUs attach at once.
     attached: AtomicBool,
+    /// `ci_panicbuf`: the CPU's first panic message (`crate::panic`), read by any CPU in ddb.
+    panicbuf: PanicBuf,
+    /// Not in the C: how many of the CPU's panics are under way, one inside the other. The
+    /// CPU's own.
+    panic_depth: AtomicU32,
 }
 
 impl CpuCore {
@@ -165,6 +170,8 @@ impl CpuCore {
             hwid: AtomicU64::new(0),
             midr: AtomicU64::new(0),
             attached: AtomicBool::new(false),
+            panicbuf: PanicBuf::new(),
+            panic_depth: AtomicU32::new(0),
         }
     }
 
@@ -350,6 +357,28 @@ impl CpuCore {
     pub fn set_midr(&self, midr: u64) {
         self.midr.store(midr, Ordering::Relaxed);
     }
+
+    /// `ci_panicbuf`.
+    pub(crate) fn panicbuf(&self) -> &PanicBuf {
+        &self.panicbuf
+    }
+
+    /// How deep this CPU's panics are nested; 0 when it has not panicked.
+    pub(crate) fn panic_depth(&self) -> u32 {
+        self.panic_depth.load(Ordering::Relaxed)
+    }
+
+    /// One more panic of this CPU's begins: how deep it is.
+    #[cfg(any(target_os = "none", test))]
+    pub(crate) fn panic_deeper(&self) -> u32 {
+        self.panic_depth.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// The nesting set to `depth`: the debugger's entry and end, and its prompt
+    /// (`hal::cpu::trap`).
+    pub(crate) fn set_panic_depth(&self, depth: u32) {
+        self.panic_depth.store(depth, Ordering::Relaxed);
+    }
 }
 
 impl Default for CpuCore {
@@ -376,12 +405,6 @@ static CORES: [OnceStatic<&'static CpuCore>; MAXCPUS] = [const { OnceStatic::new
 
 /// One past the highest number [`attach`] recorded.
 static NCORES: AtomicUsize = AtomicUsize::new(0);
-
-/// `panicstr` is set: the kernel panicked.
-static PANICKING: AtomicBool = AtomicBool::new(false);
-
-/// `db_active`: a CPU is in ddb.
-static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// `curcpu()`: the running CPU's core ([`BOOT_CORE`] before [`set_current`]).
 #[inline]
@@ -529,40 +552,6 @@ pub fn spinning(delta: isize) {
     }
 }
 
-/// `panicstr` is set: `bsd`'s `panic` (and the trap handlers' claim of `panicstr`) call it
-/// once the kernel has panicked.
-///
-/// A trust boundary (`sys/hal/mem/trust.rs`): past caring ([`set_panicking`], [`set_db_active`])
-/// the kernel lock's release stops checking that no witness of it is out, and mutexes answer
-/// `owned` to every CPU, as the C's checks give up after a panic or in ddb. The two are
-/// called only by `bsd`'s `panic` and ddb's entry and exit (no other caller exists, a
-/// reviewer's grep); a caller that set them otherwise would let a witness holder read `[K]`
-/// cells another CPU changes. They move with `panic(9)` and ddb (N9), when `hal` owns both.
-pub fn set_panicking() {
-    PANICKING.store(true, Ordering::Release);
-}
-
-/// `db_active = on`: ddb is entered (`true`) or left (`false`) on some CPU. Under the
-/// premise of [`set_panicking`]: ddb's entry and exit alone call it.
-pub fn set_db_active(on: bool) {
-    DB_ACTIVE.store(on, Ordering::Release);
-}
-
-/// `panicstr != NULL`: the kernel panicked ([`set_panicking`]). Unlike [`past_caring`], ddb
-/// alone does not make it true: `vfs_shutdown` syncs the file systems from ddb's `boot sync`
-/// but not after a panic, as the C tests `panicstr` there.
-#[inline]
-pub fn panicking() -> bool {
-    PANICKING.load(Ordering::Acquire)
-}
-
-/// `panicstr || db_active`: after a panic or inside ddb the locks stop excluding, so a CPU
-/// that stopped holding one cannot deadlock the debugger or the dump.
-#[inline]
-pub fn past_caring() -> bool {
-    PANICKING.load(Ordering::Acquire) || DB_ACTIVE.load(Ordering::Acquire)
-}
-
 /// The machine's interrupts masked on this CPU (`intr_disable()`) until the guard drops
 /// (`intr_restore(s)` of the state it saved). Not `Send`: the state is this CPU's.
 #[must_use = "dropping the guard at once restores the interrupts"]
@@ -635,6 +624,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::cpu::past_caring;
 
     #[test]
     fn each_test_thread_is_a_cpu_of_its_own() {

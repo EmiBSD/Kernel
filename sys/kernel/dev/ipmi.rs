@@ -216,8 +216,7 @@ use super::ipmivar::{
     Sdrtype1, Sdrtype2,
 };
 use crate::assert::kassert;
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::base::task::{SYSTQ, TASKQ_MPSAFE, Task, TaskqRef, task_add, task_del, taskq_create};
 use crate::dev::conf::CharDevice;
 use crate::dev::device::{DVACT_POWERDOWN, M_DEVBUF, UnitTable};

@@ -108,160 +108,37 @@
 //!   processes), which gives each object with the kernel's operations; `struct fileops`,
 //!   `numfiles` and `maxfiles` are the kernel's too.
 
-use kernel::file::{FileGlue, FileOps, FileTables, NUMFILES};
-
 pub use kernel::file::descrip::{
     dupfdopen, fd_checkclosed, fd_getfile, fd_getfile_flags, fd_iterfile, fdalloc, fdcopy,
     fdexpand, fdfree, fdinit, fdinsert, fdprepforexec, fdrelease, fdremove, fdshare, finishdup,
 };
 pub use kernel::file::fdrop;
 
-use crate::kern::kern_sig::ptsignal;
-use crate::kern::subr_prf::tablefull;
-#[cfg(not(test))]
-use crate::machine::intr::IPL_MPFLOOR;
 use crate::sys::errno::Errno;
-use crate::sys::eventvar::KqRef;
 use crate::sys::file::FileRef;
 use crate::sys::filedesc::FdGuard;
 use crate::sys::proc::Proc;
-use crate::sys::signal::SIGPIPE;
-use crate::sys::signalvar::SignalType;
-use crate::sys::socketvar::SS_DNS;
 use crate::sys::syscallargs::{
     SysCloseArgs, SysClosefromArgs, SysDup2Args, SysDup3Args, SysDupArgs, SysFcntlArgs,
     SysFlockArgs, SysFpathconfArgs, SysFstatArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
-use crate::sys::vnode::Vnode;
 
 /// `f_data` of `bsd`'s files: the kernel's.
 pub type BsdFileData = kernel::file::FileData<crate::kern::proc_glue::BsdProcGlue>;
 
-/// `bsd`'s instantiation of `kernel::file` and `kernel::file::descrip` (a `bridges.toml` row while
-/// `bsd` implements it).
-pub struct BsdFileGlue;
-
-kernel::file_glue_links!(BsdFileGlue);
-kernel::ufs_glue_links!(crate::kern::proc_glue::BsdProcGlue);
-
-/// The open files and the pools of `bsd`'s descriptors.
-#[cfg(not(test))]
-static FILE_TABLES: FileTables<BsdFileGlue> = FileTables::new(IPL_MPFLOOR, &NUMFILES);
-
-#[cfg(test)]
-std::thread_local! {
-    /// Each host test thread's own tables ([`filedesc_init`] makes fresh ones).
-    static TEST_TABLES: core::cell::Cell<&'static FileTables<BsdFileGlue>> =
-        core::cell::Cell::new(std::boxed::Box::leak(std::boxed::Box::new(FileTables::new(0, &NUMFILES))));
-}
-
-/// The tables of `bsd`'s open files.
-pub fn file_tables() -> &'static FileTables<BsdFileGlue> {
-    #[cfg(not(test))]
-    {
-        &FILE_TABLES
-    }
-    #[cfg(test)]
-    {
-        TEST_TABLES.with(core::cell::Cell::get)
-    }
-}
-
-/// The network's tables of `bsd`'s processes (`FileGlue::net`).
-static NET_TABLES: kernel::net::domain::NetTables<crate::kern::proc_glue::BsdProcGlue> =
-    kernel::net::domain::NetTables::new();
-
-impl FileGlue for BsdFileGlue {
-    type Proc = crate::kern::proc_glue::BsdProcGlue;
-    type Data = BsdFileData;
-    type FileList = FileListLink;
-    type InodeHash = InodeHashLink;
-    type DqHash = DqHashLink;
-    type DqFree = DqFreeLink;
-
-    fn tables() -> &'static FileTables<Self> {
-        file_tables()
-    }
-
-    fn tablefull(tab: &str) {
-        tablefull(tab);
-    }
-
-    fn dns_socket(d: &BsdFileData) -> bool {
-        d.socket().is_some_and(|so| so.has_state(SS_DNS))
-    }
-
-    fn kqueue_file(kq: KqRef) -> (&'static dyn FileOps<Self>, BsdFileData) {
-        BsdFileData::kqueue_file(kq)
-    }
-
-    fn vnode_file(vp: &'static Vnode) -> (&'static dyn FileOps<Self>, BsdFileData) {
-        BsdFileData::vnode_file(vp)
-    }
-
-    fn pipe_file(
-        end: kernel::file::pipe::PipeEnd<crate::kern::proc_glue::BsdProcGlue>,
-    ) -> (&'static dyn FileOps<Self>, BsdFileData) {
-        BsdFileData::pipe_file(end)
-    }
-
-    fn kqueue_of(d: &BsdFileData) -> Option<&KqRef> {
-        d.kqueue()
-    }
-
-    fn pipe_of(
-        d: &BsdFileData,
-    ) -> Option<&kernel::file::pipe::PipeEnd<crate::kern::proc_glue::BsdProcGlue>> {
-        d.pipe()
-    }
-
-    fn vnode_of(d: &BsdFileData) -> Option<&'static Vnode> {
-        d.vnode()
-    }
-
-    fn sigpipe(p: &Proc) {
-        ptsignal(p, SIGPIPE, SignalType::STHREAD);
-    }
-
-    fn vfs() -> &'static kernel::fs::subr::VfsTables<crate::kern::proc_glue::BsdProcGlue> {
-        &VFS_TABLES
-    }
-    /// The network's tables (`kernel::net`): the socket layer's pools and domains.
-    fn net() -> &'static kernel::net::domain::NetTables<crate::kern::proc_glue::BsdProcGlue> {
-        &NET_TABLES
-    }
-    /// A socket file's socket (`fp->f_data`).
-    fn socket_of(
-        d: &Self::Data,
-    ) -> Option<&kernel::net::socket::SocketRef<crate::kern::proc_glue::BsdProcGlue>> {
-        d.socket()
-    }
-    /// `socketops` and the socket.
-    fn socket_file(
-        so: kernel::net::socket::SocketRef<crate::kern::proc_glue::BsdProcGlue>,
-    ) -> (&'static dyn FileOps<Self>, Self::Data) {
-        BsdFileData::socket_file(so)
-    }
-}
-
-/// The kernel VFS core's tables of `bsd`'s processes: the vnode table, the mounts, the
-/// special-device aliases, the syncer's wheel, the operations registry and the device switch.
-pub static VFS_TABLES: kernel::fs::subr::VfsTables<crate::kern::proc_glue::BsdProcGlue> =
-    kernel::fs::subr::VfsTables::new();
+/// The kernel's glue of its open files, under the name `bsd`'s files have for it.
+pub use kernel::Kern as BsdFileGlue;
+pub use kernel::kern::VFS_TABLES;
 
 /// `filedesc_init`: the pools of open files and descriptor tables. A host test calls it once
 /// per test: its thread gets fresh tables first.
 pub fn filedesc_init() {
     #[cfg(test)]
-    TEST_TABLES.with(|t| {
-        t.set(std::boxed::Box::leak(std::boxed::Box::new(
-            FileTables::new(0, &NUMFILES),
-        )))
-    });
+    kernel::kern::file_test_reset();
     if kernel::file::descrip::filedesc_init::<BsdFileGlue>().is_err() {
-        crate::kern::subr_prf::panic(format_args!("filedesc_init: cannot make the pools"));
+        kernel::assert::kpanic(format_args!("filedesc_init: cannot make the pools"));
     }
 }
 
@@ -349,41 +226,3 @@ pub fn sys_getdtablecount(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) ->
 }
 
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kern::kern_event::tests::{setup, thread};
-
-    #[test]
-    fn a_socket_file_s_object_is_its_socket() {
-        use crate::sys::mbuf::M_WAIT;
-        use crate::sys::socket::SOCK_DGRAM;
-        let _g = setup();
-        crate::kern::uipc_mbuf::tests::mbinit_again();
-        crate::kern::uipc_socket::soinit();
-        let p = thread();
-        // A datagram socket of the internet domain, no protocol attached.
-        let so = crate::kern::uipc_socket::soalloc(
-            &kernel::netinet::in_proto::UdpProtocol::<crate::kern::proc_glue::BsdProcGlue>::NEW,
-            SOCK_DGRAM,
-            M_WAIT,
-        )
-        .unwrap();
-        // Its reference becomes the file's.
-        let fp = fnew(p).unwrap();
-        let addr = hal::mem::pool::PoolArc::as_ptr(&so);
-        let (ops, data) = BsdFileGlue::socket_file(so);
-        fp.install(crate::sys::file::DTYPE_SOCKET, ops, data);
-        let data = fp.data().unwrap();
-        let s = BsdFileGlue::socket_of(data).unwrap();
-        assert_eq!(hal::mem::pool::PoolArc::as_ptr(s), addr);
-        assert!(fp.has_ops::<kernel::net::file::SocketFileOps>());
-        assert!(!BsdFileGlue::dns_socket(data));
-        assert_eq!(fp.f_type(), crate::sys::file::DTYPE_SOCKET);
-        // The last reference closes the socket (no protocol attached: soclose's discard).
-        let _ = closef(fp, Some(p));
-    }
-}
-/* </TESTS> */

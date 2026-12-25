@@ -57,7 +57,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
+use bsd::kern::proc_glue::BsdProcGlue;
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
 use bsd::machine::cpu::curcpu;
@@ -66,7 +66,7 @@ use bsd::machine::pmap::Pmap;
 use bsd::machine::{Cpu, Machine};
 use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
-use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
+use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
 use hal::cpu::clock::ClockFrame;
@@ -171,8 +171,7 @@ fn running_thread() -> &'static Proc {
     hal::vm::pmap::init();
     kernel::vm::map::uvm_map_init();
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
-    let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
-    p.place();
+    let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr)));
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(
         PAGE_SIZE,
         1 << 30,
@@ -225,7 +224,6 @@ fn clock_row(func: ClockintrFn) -> (f64, f64, f64) {
 
 fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let n = hal::cpu::cpu_number();
-    kernel::sched::sched_cpu_join::<BsdProcGlue>(n);
     clockqueue_init(n, false);
     STATCLOCK_IS_RANDOMIZED.store(true, Ordering::Relaxed);
     STATCLOCK_MIN.store(1996, Ordering::Relaxed);

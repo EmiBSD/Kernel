@@ -273,7 +273,7 @@
 //!   `dt(4)` is not ported (`sys/dev/dt` is absent; `bsd`'s `rwl_traceidx` is never read).
 //! - `NET_ASSERT_LOCKED()`, `NET_ASSERT_LOCKED_EXCLUSIVE()` and `NET_ASSERT_UNLOCKED()` are not
 //!   here: the C reports a failure through `splassert_fail()` under `splassert_ctl`, both
-//!   `bsd`'s (`kern/subr_prf.rs`), out of `hal`'s reach; `bsd`'s three wrappers
+//!   the kernel's (`kernel::base::panic`), above `hal`; `bsd`'s three wrappers
 //!   (`sys/sys/systm.rs`) make the C's tests over [`status`] and report through them. The
 //!   kernel's first caller (N6.2) decides their shape.
 //! - The vnode pager lets go of a *detached* write holding only ([`held_detached`]), where the C

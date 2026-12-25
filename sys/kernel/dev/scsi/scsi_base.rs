@@ -178,8 +178,7 @@ use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::scsi::scsi_all::{
     INQUIRY, MODE_SELECT, MODE_SELECT_BIG, MODE_SENSE, MODE_SENSE_BIG, PREVENT_ALLOW, REPORT_LUNS,

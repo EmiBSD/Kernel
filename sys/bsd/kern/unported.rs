@@ -27,8 +27,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::kern::subr_prf::printf;
 use crate::sys::errno::Errno;
+use kernel::base::prf::printf;
 
 /// Reports the gap `name` once per `once` flag and yields `ENOSYS`. [`unported!`] is the way to
 /// call it.

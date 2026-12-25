@@ -61,7 +61,7 @@
 //! `stat`, `pathconf`, `readlink`, `chflags`, `chmod`, `chown`, `utimes`, `truncate`),
 //! `lseek`, `fsync`, `getdents`, `umask`, `revoke` and the positioned reads and writes, and
 //! since N6.7b4 also the NFS server's `nfssvc(2)`, `sysent[155]`'s row over
-//! `kernel::fs::nfs::nfssvc`, `subr_log`'s form for `sendsyslog(2)`. Their `Native` entries
+//! `kernel::fs::nfs::nfssvc`, `kern_xxx`'s form for `sendsyslog(2)`. Their `Native` entries
 //! (`VFS_ENTRIES`, `native_nfssvc`) moved to `kernel::api::fs` (decision 52, N7).
 //!
 //! Upstream: sys/kern/vfs_syscalls.c @ 3ce1f3f79392
@@ -79,9 +79,7 @@
 //!   `unveil(2)`'s `unveil_path`, `option FIFO` not configured (`mkfifo` answers
 //!   `EOPNOTSUPP` as the C does without it), `KTRACE` not configured.
 //! - `truncate(2)` and `ftruncate(2)` pin the thread for the kernel's calls (the
-//!   `RLIMIT_FSIZE` overrun's `psignal`), as `proc_glue`'s rows do for `fork(2)`.
-
-use core::pin::Pin;
+//!   `RLIMIT_FSIZE` overrun's `psignal`), as `kern_prot`'s rows do for `fork(2)`.
 
 use hal::user::UserPtr;
 use kernel::fs::syscalls as fs;
@@ -89,7 +87,7 @@ use kernel::fs::syscalls as fs;
 pub use kernel::fs::syscalls::{dounmount, getvnode};
 
 use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
+use crate::sys::proc::{Proc, curproc_pin};
 use crate::sys::syscallargs::*;
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
@@ -97,11 +95,6 @@ use crate::sys::types::Register;
 /// The user address an argument holds (`SCARG(uap, x)` as the kernel's typed pointer).
 fn uptr<T, U>(a: *const T) -> UserPtr<U> {
     UserPtr::new(a.addr())
-}
-
-/// The thread pinned, as the kernel's `truncate` calls take it (`proc_glue`'s `pinned`).
-fn pinned(p: &Proc) -> Pin<&'static Proc> {
-    hal::ds::pin::pin_static(crate::sys::proc::ProcExt::as_static(p))
 }
 
 /// Mount a file system.
@@ -538,13 +531,13 @@ pub fn sys_futimens(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resul
 /// Truncate a file given its path name.
 pub fn sys_truncate(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysTruncateArgs = sysargs(v);
-    fs::sys_truncate(pinned(p), uptr(uap.path.get()), uap.length.get())
+    fs::sys_truncate(curproc_pin(p), uptr(uap.path.get()), uap.length.get())
 }
 
 /// Truncate a file given a file descriptor.
 pub fn sys_ftruncate(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysFtruncateArgs = sysargs(v);
-    fs::sys_ftruncate(pinned(p), uap.fd.get(), uap.length.get())
+    fs::sys_ftruncate(curproc_pin(p), uap.fd.get(), uap.length.get())
 }
 
 /// Sync an open file.
@@ -685,7 +678,7 @@ pub fn sys_nfssvc(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
     {
         let _ = uap;
         // Must be super user
-        crate::kern::kern_prot::suser(p)?;
+        kernel::proc::suser(p)?;
         Err(Errno::ENOSYS)
     }
 }

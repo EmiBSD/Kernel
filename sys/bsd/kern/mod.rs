@@ -20,8 +20,8 @@
 //! Machine-independent kernel core: OpenBSD `sys/kern/*.c`.
 //!
 //! Scheduler, processes, synchronisation, VFS glue, syscalls, `printf(9)`/`panic(9)`.
-//! `unported` is the project's visible-stub helper and `selftest` the boot-time checks under feature `qemu` (`ports.toml`,
-//! `[[extra]]`).
+//! `unported` is the project's visible-stub helper and `selftest` the boot-time checks under
+//! feature `qemu` (`[[extra]]`).
 
 #[forbid(unsafe_code)]
 pub mod abi_module;
@@ -46,8 +46,6 @@ pub mod kern_kthread;
 pub mod kern_lock;
 #[forbid(unsafe_code)]
 pub mod kern_prot;
-#[forbid(unsafe_code)]
-pub mod kern_resource;
 pub mod kern_rwlock;
 #[forbid(unsafe_code)]
 pub mod kern_sig;
@@ -59,6 +57,7 @@ pub mod kern_sysctl;
 // task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still
 // reached at this path by its callers.
 pub use crate::sys::task as kern_task;
+#[forbid(unsafe_code)]
 pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
@@ -66,8 +65,11 @@ pub use crate::sys::timeout as kern_timeout;
 pub mod kern_xxx;
 #[forbid(unsafe_code)]
 pub mod pipe_glue;
-#[forbid(unsafe_code)]
-pub mod proc_glue;
+/// The kernel's glue of its processes and files, under the path and the name `bsd`'s files have
+/// for it (docs/SCAFFOLDING.md; it goes with the last of them, N9.15).
+pub mod proc_glue {
+    pub use kernel::Kern as BsdProcGlue;
+}
 #[cfg(feature = "qemu")]
 pub mod selftest;
 #[forbid(unsafe_code)]
@@ -75,9 +77,6 @@ pub mod socket_glue;
 pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
-#[forbid(unsafe_code)]
-pub mod subr_log;
-pub mod subr_prf;
 pub mod subr_tree;
 #[forbid(unsafe_code)]
 pub mod subr_xxx;

@@ -67,7 +67,6 @@ pub use kernel::file::event::{
 };
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
 use crate::sys::event::{Klist, Knote};
 use crate::sys::eventvar::KqRef;
@@ -75,11 +74,12 @@ use crate::sys::proc::Proc;
 use crate::sys::syscallargs::{SysKeventArgs, SysKqueue1Args};
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
+use kernel::assert::kpanic;
 
 /// `kqueue_init`: the knote, kqueue and timer pools.
 pub fn kqueue_init() {
     if kernel::file::event::kqueue_init::<BsdProcGlue>().is_err() {
-        panic(format_args!("kqueue_init: cannot make the pools"));
+        kpanic(format_args!("kqueue_init: cannot make the pools"));
     }
 }
 
@@ -127,34 +127,11 @@ const _: () = {
 /* </CODE> */
 
 /* <TESTS> */
-/// The host tests' helpers of the modules whose objects deliver events: a thread with a table,
-/// a kqueue and a knote that it owns.
+/// The host tests' helpers of the modules whose objects deliver events: a
+/// kqueue and a knote that it owns.
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::MutexGuard;
-
     use super::*;
-    use crate::kern::kern_descrip::{fdinit, filedesc_init};
-    use crate::kern::kern_prot::crget;
-    use crate::kern::proc_glue::procinit;
-    use crate::kern::testmem::setup_real_memory;
-
-    /// Real memory, the process, file and kqueue pools.
-    pub(crate) fn setup() -> MutexGuard<'static, ()> {
-        let guard = setup_real_memory();
-        crate::machine::cons::consinit();
-        procinit();
-        filedesc_init();
-        kqueue_init();
-        guard
-    }
-
-    /// A thread of a fresh process with credentials and a new descriptor table.
-    pub(crate) fn thread() -> &'static Proc {
-        let p = crate::kern::proc_glue::test_proc(1, crget());
-        p.process().set_fd(fdinit());
-        p
-    }
 
     /// `dokqueue` without the descriptor: a kqueue on the thread's table.
     pub(crate) fn new_kqueue(p: &Proc) -> KqRef {

@@ -66,11 +66,21 @@
 //! - N7.4d: `DIOCGPART` and [`Partinfo`] join the header (LZ: `bsd`'s, the structure with two
 //!   raw pointers), for the kernel's sd and cd, which write `Disk`'s two label addresses as
 //!   numbers; `bsd`'s `sys/dkio.rs` re-exports `DIOCGPART` from here (same number).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 use crate::dev::disklabel::Disklabel;
 
 // get and set disklabel; DIOCGPART used internally
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h", "sys/disklabel.h";
+    struct partinfo = Partinfo;
+    struct dk_inquiry = DkInquiry;
+    struct dk_cache = DkCache;
+    struct dk_diskmap = DkDiskmap;
+}
 
 /// `DIOCGDINFO`: get.
 pub const DIOCGDINFO: u64 = _ior::<Disklabel>(b'd', 101);

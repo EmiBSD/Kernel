@@ -149,7 +149,6 @@ use core::ffi::c_void;
 use core::slice;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::{Str, panic, printf};
 use crate::net::if_var::IfnetHead;
 use crate::sys::errno::Errno;
 use crate::sys::ioccom::iocparm_len;
@@ -158,6 +157,8 @@ use crate::sys::proc::Proc;
 use crate::sys::socket::Sockaddr;
 use crate::sys::socketvar::Socket;
 use crate::unported;
+use kernel::assert::kpanic;
+use kernel::base::prf::{Str, printf};
 #[cfg(feature = "inet6")]
 use kernel::netinet6::nd6::In6Ntop;
 
@@ -233,7 +234,7 @@ unsafe fn sa_bytes<'a>(sa: *const Sockaddr) -> &'a [u8] {
 pub(crate) fn net_held(what: &str) -> hal::sync::netlock::NetLend {
     match crate::net::if_var::sa_token().lend_net() {
         Some(lend) => lend,
-        None => panic(format_args!("{what}: the net lock is not held")),
+        None => kpanic(format_args!("{what}: the net lock is not held")),
     }
 }
 
@@ -373,8 +374,8 @@ pub(crate) mod tests {
         kernel::net::route::rtlabel_test_reset();
         crate::net::rtable::rtable_init();
         kernel::net::route::route_init();
-        crate::kern::proc_glue::procinit();
-        let p = crate::kern::proc_glue::test_proc(1, crate::kern::kern_prot::crget());
+        crate::kern::testmem::procinit();
+        let p = crate::kern::testmem::test_proc(1, kernel::proc::cred::crget());
         Machine::set_curproc(Machine::curcpu(), Some(p));
         crate::kern::uipc_socket::soinit();
         crate::kern::uipc_domain::net_tables_for_tests();

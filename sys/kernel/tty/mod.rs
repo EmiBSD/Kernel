@@ -4181,6 +4181,17 @@ impl<G: ProcGlue> fmt::Write for TtyWriter<'_, '_, G> {
         }
         Ok(())
     }
+
+    /// `%c`: a character that is a byte is that byte, as `printf(9)`'s ([`ByteStr`], `prf::Str`).
+    fn write_char(&mut self, c: char) -> fmt::Result {
+        match u8::try_from(c) {
+            Ok(b) => {
+                let _ = tputchar_s(i32::from(b), self.s);
+                Ok(())
+            }
+            Err(_) => self.write_str(c.encode_utf8(&mut [0; 4])),
+        }
+    }
 }
 
 /// `ttyprintf(tp, fmt, ...)`: kernel output to a terminal (`uprintf`, `tprintf`), every byte
@@ -4630,7 +4641,7 @@ const _: () = assert!(size_of::<Ptmget>() == 40);
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The line discipline over the kernel's test glue: canonical input (erase, kill, word
     // erase, end of file), signals, raw input, output processing, the termios and job
     // control ioctls with real sessions and groups, the driver's hooks, pending input, the
@@ -4656,7 +4667,7 @@ mod tests {
     const TTY_MAJOR: u32 = 12;
 
     /// The ttys' row of the device switch: the `d_stop` calls it saw.
-    struct StopRow {
+    pub(crate) struct StopRow {
         stops: Mutex<Vec<(Dev, i32)>>,
     }
 
@@ -4678,7 +4689,7 @@ mod tests {
 
     /// The test thread's world: a process `pid` (its thread the `curproc`), the device
     /// switch double registered.
-    fn world(pid: i32) -> (T, &'static StopRow) {
+    pub(crate) fn world(pid: i32) -> (T, &'static StopRow) {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         crate::sig::siginit(p.process());
@@ -4699,7 +4710,7 @@ mod tests {
     }
 
     /// A tty set up as a driver's open would: default termios, open, carrier on.
-    fn test_tty() -> TtyRef<Kg> {
+    pub(crate) fn test_tty() -> TtyRef<Kg> {
         let tp = ttymalloc::<Kg>(9600);
         tp.t_dev.set(sysdefs::base::types::makedev(TTY_MAJOR, 0));
         ttychars(&tp);
@@ -4720,7 +4731,13 @@ mod tests {
         }
     }
 
-    fn drain(q: &Clist) -> Vec<u8> {
+    /// `f` while this CPU holds `tp`'s state, as the tty's own code does.
+    pub(crate) fn while_held<R>(tp: &Tty<Kg>, f: impl FnOnce() -> R) -> R {
+        let _held = tp.st.lock();
+        f()
+    }
+
+    pub(crate) fn drain(q: &Clist) -> Vec<u8> {
         let mut out = Vec::new();
         loop {
             let c = q.getc();
@@ -4795,10 +4812,10 @@ mod tests {
     }
 
     /// `setsid()` for `p`'s process: a new session and group it leads.
-    fn setsid(p: T) {
+    pub(crate) fn setsid(p: T) {
         enternewpgrp(
             p.process_ref(),
-            pgrp_alloc::<Kg>(()),
+            pgrp_alloc::<Kg>(),
             Some(session_alloc::<Kg>()),
         );
     }
@@ -5455,6 +5472,10 @@ mod tests {
         // `ttyoutput`'s ONLCR pair), as the C's.
         uprintf(pr, format_args!("[{}]{}: pin\n", "sh", 9030));
         assert_eq!(drain(&tp.t_outq), b"[sh]9030: pin\r\r\n");
+        // A command name's bytes as they are, one for one; a string's too.
+        let comm = crate::base::prf::Str(b"s\xe9\x01h\0");
+        uprintf(pr, format_args!("[{comm}]\u{e9}"));
+        assert_eq!(drain(&tp.t_outq), b"[s\xe9\x01h]\xc3\xa9");
 
         // A session whose terminal has no vnode (revoked): nothing.
         tty_vnode(false);
@@ -5477,7 +5498,7 @@ mod tests {
         assert_eq!(ioctl_int(&tp, TIOCSCTTY, 0, p).0, Ok(true));
         let pg = pgrp_of(p);
         // Another group of no session's terminal changes nothing.
-        let lone: crate::proc::PgrpRef<Kg> = pgrp_alloc::<Kg>(());
+        let lone: crate::proc::PgrpRef<Kg> = pgrp_alloc::<Kg>();
         pgrp_gone::<Kg>(&lone);
         assert!(tp.pgrp().is_some());
         pgrp_gone::<Kg>(&pg);
@@ -5493,7 +5514,7 @@ mod tests {
         // Another group of the session (orphaned: no parent outside it) in the foreground.
         let q = thread_of(9018);
         enterthispgrp(q.process_ref(), pgrp_of(p));
-        enternewpgrp(q.process_ref(), pgrp_alloc::<Kg>(()), None);
+        enternewpgrp(q.process_ref(), pgrp_alloc::<Kg>(), None);
         let qpg = pgrp_of(q);
         assert_eq!(ioctl_int(&tp, TIOCSPGRP, 9018, p).0, Ok(true));
         assert!(isbackground(p.process(), &tp));

@@ -78,6 +78,7 @@
 
 use crate::sys::staticcell::StaticCell;
 
+use crate::arch::arm64::arm64::machdep::CpuInfoTable;
 use crate::dev::cfdrivers::{
     AUDIO, AUDIO_CD, CD, CD_CD, NVND, PLUART_ACPI, PLUART_CD, PLUART_FDT, SD, SD_CD, SOFTRAID,
     SOFTRAID_CD, UCOM, UCOM_CD, UFTDI, UFTDI_CD, UGEN, UGEN_CD, UHID, UHID_CD, UKBD, UKBD_CD, UMS,
@@ -199,7 +200,8 @@ pub static CPU_CD: Cfdriver = Cfdriver::new(b"cpu", DV_DULL, 0);
 
 /// The kernel's `cpu(4)` over `bsd`'s glue (its `struct cpu_info` and scheduler state), the
 /// attachment both `cpu` rows name: scaffolding until N8/N9 (docs/SCAFFOLDING.md).
-static CPU: kernel::dev::device::Typed<CpuDriver<BsdProcGlue>> = kernel::dev::device::Typed::NEW;
+static CPU: kernel::dev::device::Typed<CpuDriver<BsdProcGlue, CpuInfoTable>> =
+    kernel::dev::device::Typed::NEW;
 
 /// `psci_cd`: the name `cfdata[29]` prints in UKC's listings; the driver is the kernel's
 /// (`kernel::dev::fdt::psci::PSCI`, the row's `Cfdata::native`, N7.2b2a). Scaffolding

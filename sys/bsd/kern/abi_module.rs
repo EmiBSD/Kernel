@@ -39,16 +39,18 @@
 //! glue's call). No `unsafe`: every call here is a safe function of `abi`, `bsd`, `hal` or
 //! `kernel`. Deleted at N9 with `bsd`.
 
+use hal::ds::pin::pin_static;
 use kernel::syscall::{LegacySyscalls, install_legacy_syscalls};
 
 use crate::kern::init_sysent::SYSENT;
-use crate::kern::subr_prf::panic;
 use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;
 use crate::sys::syscall::SYS_MAXSYSCALL;
 use crate::sys::syscall_mi::mi_syscall;
 use crate::sys::systm::SysArgs;
 use crate::sys::types::Register;
+use kernel::assert::kpanic;
+use kernel::base::prf::printf;
 
 /// The `sysent[]` rows, the kernel's `LegacySyscalls` bridge (`bridges.toml`, paid by N9).
 struct BsdLegacySyscalls;
@@ -56,6 +58,17 @@ struct BsdLegacySyscalls;
 impl LegacySyscalls for BsdLegacySyscalls {
     fn syscall(&self, code: Register, args: &SysArgs, rval: &mut [Register; 2]) -> Result<(), i32> {
         legacy_syscall(code, args, rval)
+    }
+
+    #[cfg(feature = "syscall_debug")]
+    fn row(&self, code: Register) -> Option<kernel::syscall::SyscallRow> {
+        let c = usize::try_from(code).ok()?;
+        let e = SYSENT.get(c)?;
+        Some(kernel::syscall::SyscallRow {
+            name: crate::kern::syscalls::SYSCALLNAMES[c],
+            argsize: e.sy_argsize as usize,
+            nosys: e.sy_call as *const () == crate::kern::kern_sig::sys_nosys as *const (),
+        })
     }
 }
 
@@ -67,12 +80,12 @@ static LEGACY_SYSCALLS: BsdLegacySyscalls = BsdLegacySyscalls;
 /// CPU.
 pub fn legacy_syscall(code: Register, args: &SysArgs, rval: &mut [Register; 2]) -> Result<(), i32> {
     let Some(p) = curproc() else {
-        panic(format_args!("syscall: no curproc"));
+        kpanic(format_args!("syscall: no curproc"));
     };
     let error = if code <= 0 || code as usize >= SYS_MAXSYSCALL {
         Err(Errno::ENOSYS)
     } else {
-        mi_syscall(p, code, &SYSENT[code as usize], args, rval)
+        mi_syscall(pin_static(p), code, &SYSENT[code as usize], args, rval)
     };
     error.map_err(Errno::as_i32)
 }
@@ -83,10 +96,13 @@ pub fn legacy_syscall(code: Register, args: &SysArgs, rval: &mut [Register; 2]) 
 /// before it, which no system call may find out later.
 pub fn abi_boot() {
     if install_legacy_syscalls(&LEGACY_SYSCALLS).is_err() {
-        panic(format_args!("abi: the sysent[] rows were registered twice"));
+        kpanic(format_args!("abi: the sysent[] rows were registered twice"));
     }
     let info = abi::sysent::INFO;
-    crate::kprintf!("abi: {} syscalls, {} native\n", info.syscalls, info.native);
+    printf(format_args!(
+        "abi: {} syscalls, {} native\n",
+        info.syscalls, info.native
+    ));
 }
 /* </CODE> */
 

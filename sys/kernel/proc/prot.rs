@@ -234,7 +234,7 @@ pub fn sys_setsid<G: ProcGlue>(p: &Thread<G>) -> Result<Pid, Errno> {
     let pid = pr.ps_pid;
 
     let newsess = crate::proc::session_alloc::<G>();
-    let newpgrp = crate::proc::pgrp_alloc::<G>(G::PgrpG::default());
+    let newpgrp = crate::proc::pgrp_alloc::<G>();
 
     let taken = {
         let r = klock::reader();
@@ -281,7 +281,7 @@ pub fn sys_setpgid<G: ProcGlue>(curp: &Thread<G>, pid: Pid, pgid: Pid) -> Result
         return Err(Errno::EINVAL);
     }
 
-    let newpgrp = crate::proc::pgrp_alloc::<G>(G::PgrpG::default());
+    let newpgrp = crate::proc::pgrp_alloc::<G>();
 
     let decided: Result<Move<G>, Errno> = 'out: {
         let r = klock::reader();
@@ -996,7 +996,7 @@ mod tests {
         ids.cr_svgid.set(sg);
         drop(pr.set_ucred(CredRef::new(ids)));
         crate::proc::chgproccnt::<Procs>(r, 1);
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }
@@ -1147,6 +1147,142 @@ mod tests {
 
         assert_eq!(sys_setgroups(&t, 0, set), Ok(()));
         assert_eq!(pr.ucred().cr_ngroups.get(), 0);
+    }
+
+    /// setreuid(2) (kern_prot.c:606-664): the saved uid follows the real one when that is
+    /// given, and stays when only the effective one is.
+    #[test]
+    fn setreuid_resets_the_saved_uid_with_the_real_one() {
+        const NONE: Uid = Uid::MAX;
+        let (pr, t) = thread_as(380, (0, 0, 0), (0, 0, 0));
+        assert_eq!(sys_setreuid(&t, NONE, 1000), Ok(()));
+        assert_eq!(uids(&pr), (0, 1000, 0));
+        t.refresh_cred();
+        assert_eq!(sys_setreuid(&t, 1000, NONE), Ok(()));
+        assert_eq!(uids(&pr), (1000, 1000, 1000));
+        t.refresh_cred();
+        assert_eq!(sys_setreuid(&t, 0, NONE), Err(Errno::EPERM));
+    }
+
+    /// The process has the new ids at once, and the thread goes on with its own until it
+    /// refreshes them (`refreshcreds`, at its next entry): a user whose saved uid is still
+    /// root becomes root again only then.
+    #[test]
+    fn a_thread_keeps_its_ids_until_it_refreshes_them() {
+        const NONE: Uid = Uid::MAX;
+        let (pr, t) = thread_as(381, (1000, 1000, 0), (100, 100, 100));
+        let before = pr.ucred();
+        assert_eq!(sys_setresuid(&t, NONE, NONE, NONE), Ok(()));
+        assert_eq!(sys_setresuid(&t, NONE, 2000, NONE), Err(Errno::EPERM));
+        assert!(CredRef::ptr_eq(&pr.ucred(), &before) && !sugid(&pr));
+        assert_eq!(sys_setresuid(&t, NONE, 0, NONE), Ok(()));
+        assert!(!CredRef::ptr_eq(&pr.ucred(), &before) && sugid(&pr));
+        assert_eq!(uids(&pr), (1000, 0, 0));
+        assert_eq!(t.ucred().cr_uid.get(), 1000);
+        assert_eq!(sys_setgid(&t, 200), Err(Errno::EPERM));
+        dorefreshcreds(&t);
+        assert_eq!(t.ucred().cr_uid.get(), 0);
+        assert!(CredRef::ptr_eq(&t.cred_ref(), &pr.ucred()));
+        assert_eq!(sys_setresuid(&t, 3000, 3000, 3000), Ok(()));
+        dorefreshcreds(&t);
+        assert_eq!(sys_setresuid(&t, 0, NONE, NONE), Err(Errno::EPERM));
+    }
+
+    /// setegid(2) (kern_prot.c:817-847): the real or saved gid, or anything for root.
+    #[test]
+    fn setegid_takes_the_real_or_saved_gid() {
+        let u = (1000, 1000, 1000);
+        for (i, (ids, target, result, after)) in [
+            (u, 10, Ok(()), (10, 10, 12)),
+            (u, 12, Ok(()), (10, 12, 12)),
+            (u, 13, Err(Errno::EPERM), (10, 11, 12)),
+            ((0, 0, 0), 13, Ok(()), (10, 13, 12)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (pr, t) = thread_as(385 + i as Pid, ids, (10, 11, 12));
+            assert_eq!(sys_setegid(&t, target), result, "row {i}");
+            assert_eq!(gids(&pr), after, "row {i}");
+        }
+    }
+
+    /// `len` bytes of the user-copy double at `at`.
+    fn uget(at: usize, len: usize) -> std::vec::Vec<u8> {
+        let mut v = std::vec![0u8; len];
+        UserPtr::<u8>::new(at).copyin_slice(&mut v).unwrap();
+        v
+    }
+
+    /// The `n` ids of the user-copy double at `at`.
+    fn ids_at(at: usize, n: usize) -> std::vec::Vec<u32> {
+        uget(at, 4 * n)
+            .chunks(4)
+            .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    }
+
+    /// getgroups(2) and getresuid(2): root's groups read back as they were set, a list too
+    /// short is `EINVAL`, 0 asks for the number alone; a null pointer's id is not copied.
+    #[test]
+    fn the_get_calls_copy_out_and_the_groups_round_trip() {
+        const GROUPS: usize = UGIDS + 0x400;
+        const BACK: usize = UGIDS + 0x500;
+        const RESID: usize = UGIDS + 0x600;
+        let put = |at: usize, v: &[u32]| {
+            let b: std::vec::Vec<u8> = v.iter().flat_map(|g| g.to_ne_bytes()).collect();
+            UserPtr::<u8>::new(at).copyout_slice(&b).unwrap();
+        };
+        let (_pr, t) = thread_as(390, (0, 0, 0), (0, 0, 0));
+        put(GROUPS, &[100, 20, 30]);
+        assert_eq!(sys_setgroups(&t, 3, UserPtr::new(GROUPS)), Ok(()));
+        dorefreshcreds(&t);
+        assert_eq!(sys_getgroups(&t, 0, UserPtr::new(0)), Ok(3));
+        put(BACK, &[0; 4]);
+        let back = || UserPtr::new(BACK);
+        assert_eq!(sys_getgroups(&t, 2, back()), Err(Errno::EINVAL));
+        assert_eq!(sys_getgroups(&t, 4, back()), Ok(3));
+        assert_eq!(ids_at(BACK, 4), [100, 20, 30, 0]);
+
+        let (_pr, q) = thread_as(391, (1000, 1000, 7), (100, 100, 100));
+        put(RESID, &[9, 9, 9]);
+        let r = sys_getresuid(
+            &q,
+            UserPtr::new(RESID),
+            UserPtr::new(0),
+            UserPtr::new(RESID + 8),
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(ids_at(RESID, 3), [1000, 9, 7]);
+    }
+
+    /// `__set_tcb(2)` and `__get_tcb(2)`, setthrname(2) and getthrname(2): what was set is
+    /// read back; a buffer too short is `ERANGE` as the value (the C's `return`), a thread
+    /// that is not there `ESRCH`.
+    #[test]
+    fn the_tcb_and_the_thread_name_round_trip() {
+        const NAME: usize = UGIDS + 0x700;
+        const OUT: usize = UGIDS + 0x740;
+        let (_pr, t) = thread_as(392, (0, 0, 0), (0, 0, 0));
+        t.install_uarea(hal::cpu::thread::UArea::alloc().expect("a test u-area"));
+        assert_eq!(sys___set_tcb(&t, 0x1234_5000), Ok(()));
+        assert_eq!(sys___get_tcb(&t), 0x1234_5000);
+
+        let name = b"worker\0";
+        UserPtr::<u8>::new(NAME).copyout_slice(name).unwrap();
+        assert_eq!(sys_setthrname(&t, 0, UserPtr::new(NAME)), Ok(0));
+        assert_eq!(&*t.name(), &b"worker"[..]);
+        let out = || UserPtr::<u8>::new(OUT);
+        out().copyout_slice(&[0xffu8; _MAXCOMLEN]).unwrap();
+        assert_eq!(sys_getthrname(&t, 0, out(), 4), Ok(Errno::ERANGE as i32));
+        assert_eq!(sys_getthrname(&t, 0, out(), _MAXCOMLEN), Ok(0));
+        assert_eq!(uget(OUT, 7), name);
+        // A tid is looked up among the caller's threads, under the kernel lock, as a system
+        // call runs.
+        hal::sync::klock::kernel_lock();
+        let r = sys_getthrname(&t, 12345, out(), 4);
+        hal::sync::klock::kernel_unlock();
+        assert_eq!(r, Err(Errno::ESRCH));
     }
 }
 /* </TESTS> */

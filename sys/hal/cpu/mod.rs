@@ -21,6 +21,7 @@
 
 #[forbid(unsafe_code)]
 mod curcpu;
+pub use crate::panic::{db_active, panicking, past_caring};
 pub use curcpu::*;
 pub mod thread;
 // What the machine's trap code asks the kernel (N4.8b): wherever a machine's trap code is

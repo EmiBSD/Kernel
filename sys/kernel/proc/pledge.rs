@@ -1579,7 +1579,7 @@ pub(crate) mod tests {
 
     /// The thread of a new process of `G`, the `curproc`-to-be of the test: root's
     /// credentials, signal actions, on its process's list.
-    fn thread<G: ProcGlue<ThreadG = ()>>() -> &'static Thread<G> {
+    fn thread<G: ProcGlue>() -> &'static Thread<G> {
         testutil::install();
         procinit::<G>(64, 64);
         let pr = process_alloc::<G>(PID);
@@ -1593,7 +1593,7 @@ pub(crate) mod tests {
         }
         test_sigacts(&pr);
         siginit(&pr);
-        let t = thread_alloc::<G>(&pr, ());
+        let t = thread_alloc::<G>(&pr);
         drop(t.set_cred(pr.ucred()));
         let t: &'static PoolBox<Thread<G>> = Box::leak(Box::new(t));
         pr.ps_threads
@@ -1632,7 +1632,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl<G: ProcGlue<PgrpG = ()>> World<G> {
+    impl<G: ProcGlue> World<G> {
         /// The world of `p`, the `curproc` of another module's fixture, whose glue takes
         /// `thread_pin` from [`testutil::pinned_thread`]: what a check at its place in a system
         /// call does to the program.
@@ -1656,7 +1656,7 @@ pub(crate) mod tests {
             tp.t_state_set(TS_ISOPEN | TS_CARR_ON);
             enternewpgrp(
                 p.process_ref(),
-                pgrp_alloc::<G>(()),
+                pgrp_alloc::<G>(),
                 Some(session_alloc::<G>()),
             );
             assert_eq!(ttioctl(&tp, TIOCSCTTY, &mut [0; 4], 0, p), Ok(true));
@@ -2074,10 +2074,7 @@ pub(crate) mod tests {
         let (_g, p) = testfs::test_thread();
         let pr = p.process();
         // Asleep in `namei` when it was stopped, so that nothing is waited for.
-        let sibling = Box::leak(Box::new(thread_alloc::<testfs::TestGlue>(
-            p.process_ref(),
-            (),
-        )));
+        let sibling = Box::leak(Box::new(thread_alloc::<testfs::TestGlue>(p.process_ref())));
         sibling.set_stat(SSTOP);
         sibling.p_wchan.set(1);
         let sibling: Pin<&'static Thread<testfs::TestGlue>> = pin_static(&**sibling);
@@ -2294,7 +2291,7 @@ pub(crate) mod tests {
     fn a_violation_stops_the_siblings() {
         let w = World::new();
         let (p, pr) = (w.pledged(PLEDGE_STDIO).p, w.process());
-        let sibling = Box::leak(Box::new(thread_alloc::<Pg>(p.process_ref(), ())));
+        let sibling = Box::leak(Box::new(thread_alloc::<Pg>(p.process_ref())));
         // Stopped already, so that nothing is waited for.
         sibling.set_stat(SSTOP);
         pr.ps_threads

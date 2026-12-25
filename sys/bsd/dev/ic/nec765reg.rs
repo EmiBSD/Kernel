@@ -59,7 +59,7 @@
 //! (`fdreg.h` includes this header).
 //!
 //! ## Deviations
-//! - The `NE7_ST*BITS` `%b` strings are byte strings for `subr_prf`'s `Bitmask` (the C's
+//! - The `NE7_ST*BITS` `%b` strings are byte strings for `kernel::base::prf`'s `Bitmask` (the C's
 //!   octal escapes in hexadecimal).
 //! - `NE7_SPEC_1(srt, hut)` and `NE7_SPEC_2(hlt, nd)` are the `const fn`s `ne7_spec_1` and
 //!   `ne7_spec_2`.
@@ -230,7 +230,7 @@ pub const fn ne7_spec_2(hlt: u8, nd: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kern::subr_prf::Bitmask;
+    use kernel::base::prf::Bitmask;
     use std::format;
 
     #[test]

@@ -76,10 +76,10 @@
 //! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
 //!   `switch`es, which name the functions and variables of the kernel's modules, as the C
 //!   does. A subsystem still in `bsd` registers a [`SysctlNode`] for each of its ids:
-//!   `net`, `machdep` and `ddb` ([`register_top`]), and the variable of `kern.splassert` ([`register_kern_vars`]); one `bridges.toml` row (`SysctlNode`, paid when the last
-//!   subsystem moves in). An id nobody registered answers as the C does for a case its
-//!   configuration compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a
-//!   `kern` directory), never a panic.
+//!   `net`, `machdep` and `ddb` ([`register_top`]); one `bridges.toml` row (`SysctlNode`,
+//!   paid when the last subsystem moves in). An id nobody registered answers as the C does for
+//!   a case its configuration compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR`
+//!   for a `kern` directory), never a panic.
 //! - N9.6: the variables of `conf/param.c` are where they are used: `maxprocess` and
 //!   `maxthread` in `kernel::proc`, `utc_offset` in `kernel::time`, `physmem` in
 //!   `kernel::vm::page`; `ncpus` is here, with `ncpusfound`, and cpu(4) counts it. The
@@ -203,10 +203,10 @@ use sysdefs::proc::sysctl::{
     KERN_PROC_CWD, KERN_PROC_ENV, KERN_PROC_KTHREAD, KERN_PROC_NARGV, KERN_PROC_NENV,
     KERN_PROC_NOBROADCASTKILL, KERN_PROC_PGRP, KERN_PROC_PID, KERN_PROC_RUID, KERN_PROC_SESSION,
     KERN_PROC_SHOW_THREADS, KERN_PROC_TTY, KERN_PROC_UID, KERN_PROC_VMMAP, KERN_RAWPARTITION,
-    KERN_SAVED_IDS, KERN_SECURELVL, KERN_SOMAXCONN, KERN_SOMINCONN, KERN_STACKGAPRANDOM,
-    KERN_SYSVMSG, KERN_SYSVSEM, KERN_SYSVSHM, KERN_TIMECOUNTER, KERN_TIMEOUT_STATS, KERN_TTY,
-    KERN_TTYCOUNT, KERN_UTC_OFFSET, KERN_VERSION, KERN_WATCHDOG, KERN_WXABORT, KI_NOCPU, KinfoProc,
-    KinfoVmentry, SYSCTL_INT_READONLY, SysctlBoundedArgs,
+    KERN_SAVED_IDS, KERN_SECURELVL, KERN_SOMAXCONN, KERN_SOMINCONN, KERN_SPLASSERT,
+    KERN_STACKGAPRANDOM, KERN_SYSVMSG, KERN_SYSVSEM, KERN_SYSVSHM, KERN_TIMECOUNTER,
+    KERN_TIMEOUT_STATS, KERN_TTY, KERN_TTYCOUNT, KERN_UTC_OFFSET, KERN_VERSION, KERN_WATCHDOG,
+    KERN_WXABORT, KI_NOCPU, KinfoProc, KinfoVmentry, SYSCTL_INT_READONLY, SysctlBoundedArgs,
 };
 use sysdefs::proc::unistd::_POSIX_VERSION;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
@@ -727,9 +727,8 @@ static RAW_PART_VAR: AtomicI32 = AtomicI32::new(RAW_PART as i32);
 static FSCALE: AtomicI32 = AtomicI32::new(crate::sched::FSCALE as i32);
 
 /// `kern_vars[]`: the `kern` integers `sysctl_bounded_arr` serves. Two of the C's entries are
-/// arms of the dispatcher, whose variables each glue has its own (`maxvnodes`, `tty_count`),
-/// and `splassert_ctl` is a subsystem's ([`register_kern_vars`]), searched after this table.
-static KERN_VARS: [SysctlBoundedArgs; 27] = [
+/// arms of the dispatcher, whose variables each glue has its own (`maxvnodes`, `tty_count`).
+static KERN_VARS: [SysctlBoundedArgs; 28] = [
     SysctlBoundedArgs::readonly(KERN_OSREV, &OPENBSD),
     SysctlBoundedArgs::new(KERN_MAXPROC, &crate::proc::MAXPROCESS, 0, i32::MAX),
     SysctlBoundedArgs::new(KERN_MAXFILES, &crate::file::MAXFILES, 0, i32::MAX),
@@ -769,6 +768,7 @@ static KERN_VARS: [SysctlBoundedArgs; 27] = [
     SysctlBoundedArgs::readonly(KERN_FSCALE, &FSCALE),
     SysctlBoundedArgs::readonly(KERN_CCPU, &CCPU),
     SysctlBoundedArgs::readonly(KERN_NPROCS, &crate::proc::fork::NPROCESSES),
+    SysctlBoundedArgs::new(KERN_SPLASSERT, &crate::base::panic::SPLASSERT_CTL, 0, 3),
     SysctlBoundedArgs::new(
         KERN_MAXLOCKSPERUID,
         &crate::fs::lockf::MAXLOCKSPERUID,
@@ -797,8 +797,6 @@ type NodeSlot = OnceStatic<&'static dyn SysctlNode>;
 /// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`,
 /// `ddb_sysctl`), by `CTL_*` id.
 static TOP: [NodeSlot; CTL_MAXID] = [const { OnceStatic::new() }; CTL_MAXID];
-/// The `kern_vars[]` entry of `bsd`'s variable, `splassert_ctl`.
-static KERN_VARS_EXT: OnceStatic<&'static [SysctlBoundedArgs]> = OnceStatic::new();
 /// `cpu_cpuspeed`: the machine's CPU frequency reader, if it has one.
 static CPU_CPUSPEED: OnceStatic<CpuSpeedFn> = OnceStatic::new();
 /// `int (*)(int *)`: the type of `cpu_cpuspeed`, which stores the CPU's frequency in MHz.
@@ -837,13 +835,6 @@ pub fn register_top(ctl: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyR
         return Err(AlreadyRegistered("SysctlNode (top: not a registered tree)"));
     }
     register(&TOP, ctl, n, "SysctlNode (top)")
-}
-
-/// Registers the `kern_vars[]` entries whose variables are `bsd`'s, once.
-pub fn register_kern_vars(t: &'static [SysctlBoundedArgs]) -> Result<(), AlreadyRegistered> {
-    KERN_VARS_EXT
-        .set(t)
-        .map_err(|_| AlreadyRegistered("SysctlNode (kern_vars)"))
 }
 
 /// `cpu_cpuspeed = f`: the machine's CPU frequency reader, once.
@@ -948,7 +939,9 @@ pub fn sysctl_vslock<G: ProcGlue>(p: &Thread<G>, addr: usize, len: usize) -> Res
         let res = if atop(len) as i64 > max - held {
             Err(Errno::ENOMEM)
         } else {
-            match p.vmspace_share() {
+            // The process's handle, not a loan of the thread's: the lock keeps it until the
+            // buffer is let go.
+            match p.process().vmspace_share() {
                 Some(vm) => crate::vm::glue::uvm_vslock(
                     &vm.vm_map,
                     addr,
@@ -1131,14 +1124,12 @@ const KERN_VARS_UNLOCKED: [i32; 28] = [
     KERN_NPROCS,
 ];
 
-/// `sysctl_bounded_arr(kern_vars, nitems(kern_vars), ...)`: the C's one array, a subsystem's
-/// registered entry after the kernel's own.
+/// `sysctl_bounded_arr(kern_vars, nitems(kern_vars), ...)`.
 fn kern_vars(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let [mib] = name else {
         return Err(Errno::ENOTDIR);
     };
-    let ext: &[SysctlBoundedArgs] = KERN_VARS_EXT.get().copied().unwrap_or(&[]);
-    match KERN_VARS.iter().chain(ext).find(|v| v.mib == *mib) {
+    match KERN_VARS.iter().find(|v| v.mib == *mib) {
         Some(v) => int_bounded(req, v.var, v.minimum, v.maximum),
         None => Err(Errno::EOPNOTSUPP),
     }
@@ -2641,7 +2632,7 @@ mod tests {
     use sysdefs::base::pool::KERN_POOL_NPOOLS;
     use sysdefs::base::types::Uid;
     use sysdefs::proc::sysctl::{
-        CTL_DEBUG, KERN_PROC_SHOW_THREADS, KERN_SPLASSERT, KinfoFile, SYSCTL_INT_READONLY,
+        CTL_DEBUG, KERN_PROC_SHOW_THREADS, KinfoFile, SYSCTL_INT_READONLY,
     };
 
     use super::*;
@@ -3025,7 +3016,7 @@ mod tests {
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);
         drop(pr.set_ucred(CredRef::new(ids)));
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }
@@ -3036,7 +3027,7 @@ mod tests {
         let (pr, t) = caller(pid, uid);
         crate::proc::enternewpgrp(
             &pr,
-            crate::proc::pgrp_alloc::<Procs>(()),
+            crate::proc::pgrp_alloc::<Procs>(),
             Some(crate::proc::session_alloc::<Procs>()),
         );
         pr.set_comm(b"test");
@@ -3997,12 +3988,11 @@ mod tests {
 
     /// `kern_vars[]` and `hw_vars[]` against the C's rows, written again: each variable's
     /// value where it is a constant of the configuration, and its bounds, `None` for a
-    /// read-only one. A value outside them is refused. `kern.splassert`'s variable is not the
-    /// kernel's yet.
+    /// read-only one. A value outside them is refused.
     #[test]
     fn the_variables_keep_the_c_s_bounds() {
         const MAX: i32 = i32::MAX;
-        const KERN_ROWS: [(i32, Option<i32>, Option<(i32, i32)>); 29] = [
+        const KERN_ROWS: [(i32, Option<i32>, Option<(i32, i32)>); 30] = [
             (KERN_OSREV, Some(202_610), None),
             (KERN_MAXVNODES, None, Some((0, MAX))),
             (KERN_MAXPROC, Some(1310), Some((0, MAX))),
@@ -4028,6 +4018,7 @@ mod tests {
             (KERN_FSCALE, Some(2048), None),
             (KERN_CCPU, Some(1948), None),
             (KERN_NPROCS, None, None),
+            (KERN_SPLASSERT, None, Some((0, 3))),
             (KERN_MAXLOCKSPERUID, Some(1024), Some((0, MAX))),
             (KERN_WXABORT, None, Some((0, 1))),
             (KERN_NETLIVELOCKS, Some(0), None),

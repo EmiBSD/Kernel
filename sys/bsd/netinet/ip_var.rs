@@ -87,16 +87,14 @@ use crate::sys::mbuf::{Mbuf, mtod};
 pub fn mtod_ip(m: &Mbuf) -> Ip {
     match hal::mem::pod::at::<Ip>(m.data(), 0) {
         Some(ip) => ip,
-        None => {
-            crate::kern::subr_prf::panic(format_args!("mtod_ip: mbuf shorter than an ip header"))
-        }
+        None => kernel::assert::kpanic(format_args!("mtod_ip: mbuf shorter than an ip header")),
     }
 }
 
 /// Writes `ip` back as the IP header at the start of `m`'s data (see [`mtod_ip`]).
 pub fn mtod_ip_store(m: &Mbuf, ip: &Ip) {
     if (m.m_len().get() as usize) < size_of::<Ip>() {
-        crate::kern::subr_prf::panic(format_args!(
+        kernel::assert::kpanic(format_args!(
             "mtod_ip_store: mbuf shorter than an ip header"
         ));
     }
