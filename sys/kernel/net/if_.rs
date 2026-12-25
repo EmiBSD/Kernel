@@ -3478,7 +3478,7 @@ fn if_setflags(
     // low sixteen bits of the sign-extended request.
     let rflags = i32::from(req_view::<Ifreq>(req)?.ifr_flags());
     ifp.if_flags.set(
-        ((ifp.if_flags.get() & IFF_CANTCHANGE) | (rflags & !IFF_CANTCHANGE)) & USHRT_MAX as i32,
+        ((ifp.if_flags.get() & IFF_CANTCHANGE) | (rflags & !IFF_CANTCHANGE)) & i32::from(USHRT_MAX),
     );
     let error = if_ioctl(ifp, SIOCSIFFLAGS, req_arg(req, SIOCSIFFLAGS));
     if error.is_err() {
