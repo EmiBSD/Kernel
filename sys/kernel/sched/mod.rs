@@ -666,7 +666,7 @@ impl<G: ProcGlue> SchedCpu<G> {
     pub(crate) fn schedtick(&self) -> bool {
         let ticks = self.schedticks.load(Ordering::Relaxed).wrapping_add(1);
         self.schedticks.store(ticks, Ordering::Relaxed);
-        ticks & 3 == 0
+        ticks.is_multiple_of(4)
     }
 
     /// `p == spc->spc_idleproc`.
