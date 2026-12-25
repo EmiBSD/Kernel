@@ -552,15 +552,19 @@ const _: () = {
     c_layout! { Vaddr: 8, 8 {} }
     // vsize_t
     c_layout! { Vsize: 8, 8 {} }
+    #[rustfmt::skip]
     const _: fn(&Paddr) = |v| {
         let Paddr(_) = v;
     };
+    #[rustfmt::skip]
     const _: fn(&Psize) = |v| {
         let Psize(_) = v;
     };
+    #[rustfmt::skip]
     const _: fn(&Vaddr) = |v| {
         let Vaddr(_) = v;
     };
+    #[rustfmt::skip]
     const _: fn(&Vsize) = |v| {
         let Vsize(_) = v;
     };
@@ -5202,12 +5206,15 @@ const _: () = {
         nfsv3_sec: 0, 4;
         nfsv3_nsec: 4, 4;
     } }
+    #[rustfmt::skip]
     const _: fn(&Nfsv2Time) = |v| {
         let Nfsv2Time { nfsv2_sec: _, nfsv2_usec: _ } = v;
     };
+    #[rustfmt::skip]
     const _: fn(&Nfsv3Spec) = |v| {
         let Nfsv3Spec { specdata1: _, specdata2: _ } = v;
     };
+    #[rustfmt::skip]
     const _: fn(&Nfsv3Time) = |v| {
         let Nfsv3Time { nfsv3_sec: _, nfsv3_nsec: _ } = v;
     };

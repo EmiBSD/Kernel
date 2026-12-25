@@ -1466,7 +1466,10 @@ fn whole(t: &Type) -> String {
             let fields: Vec<String> = names.map(|f| format!("{}: _", written(f))).collect();
             format!("{r} {{ {} }}", fields.join(", "))
         };
-        format!("    const _: fn(&{r}) = |v| {{\n        let {pattern} = v;\n    }};\n")
+        // rustfmt would break a long pattern over lines, and the file is compared as written.
+        format!(
+            "    #[rustfmt::skip]\n    const _: fn(&{r}) = |v| {{\n        let {pattern} = v;\n    }};\n"
+        )
     }
 }
 
