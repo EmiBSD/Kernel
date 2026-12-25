@@ -106,3 +106,4 @@ metadata:
 - A size pinned for arm64 is a `const _: () = assert!(size_of::<T>() == N)` under the target's `cfg`; the host's size is not evidence.
 - A per-thread value read with no lock needs the list of every reader before its type: the scheduler weighs a thread that does not run (`sched_proc_to_cpu_cost`), so a slot of the owner's alone was not enough; what it wants (a count) comes from the handle that hal already keeps under the scheduler's lock.
 - arm64's `pmap_activate(p2)` for a forked child is not a no-op: it counts the pmap active; only the `TTBR0` load asks whether `p2` is `curproc`.
+- A lock added to a function of `hal` that ddb calls (`db_reboot` calls `set_current_static`) can hang the debugger: a `Mutexed` locks past caring too, so ask `cpu::past_caring()` first, and grep `sys/bsd/ddb` for the callers.

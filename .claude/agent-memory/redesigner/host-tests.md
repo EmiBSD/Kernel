@@ -825,3 +825,5 @@ metadata:
 - (N9.6) A test file installed with `VNOPS` and no vnode panics when it is closed: give a test's file its own `FileOps`.
 - (N9.6) Where a fixture already holds the kernel lock, assert `klock::depth()` before and after a call, not that the lock is free.
 - (N9.6) Which sysctl names are vslocked shows from outside: with a thread that has no memory, a vslocked name answers `EFAULT` for a buffer and an unlocked one copies.
+- A hal test that attaches a fake CPU takes a number no other test has (`grep "attach(" sys/hal/cpu`): the second attach of a number is a panic, seen only when both tests run.
+- To test the slot of a running thread (`Thread::with_vmspace`) use `sched::tests::{SchedGlue, run_as}` with a `Process::new` of your own, leaked: the shared `PR` would keep limits and spaces of a memory that the next test drops.
