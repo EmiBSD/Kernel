@@ -3404,6 +3404,105 @@ const _: () = {
     }
 };
 
+// dev/tty.rs: sys/tty.h
+const _: () = {
+    use crate::dev::tty::*;
+
+    c_value! {
+        KERN_TTY_TKNIN = 1;
+        KERN_TTY_TKNOUT = 2;
+        KERN_TTY_TKRAWCC = 3;
+        KERN_TTY_TKCANCC = 4;
+        KERN_TTY_INFO = 5;
+        KERN_TTY_MAXID = 8;
+        PTMGET = 0x40287401;
+        TTY_GID = 4;
+        TTIPRI = 25;
+        TTOPRI = 26;
+        OBUFSIZ = 512;
+        TS_ASLEEP = 1;
+        TS_ASYNC = 2;
+        TS_BUSY = 4;
+        TS_CARR_ON = 8;
+        TS_FLUSH = 16;
+        TS_ISOPEN = 32;
+        TS_TBLOCK = 64;
+        TS_TIMEOUT = 128;
+        TS_TTSTOP = 256;
+        TS_WOPEN = 512;
+        TS_XCLUDE = 1024;
+        TS_BKSL = 2048;
+        TS_CNTTB = 4096;
+        TS_ERASE = 8192;
+        TS_LNCH = 16384;
+        TS_TYPEN = 32768;
+        TS_LOCAL = 63488;
+        TS_TSTAMPDCDSET = 0x10000;
+        TS_TSTAMPDCDCLR = 0x20000;
+        TS_TSTAMPCTSSET = 0x40000;
+        TS_TSTAMPCTSCLR = 0x80000;
+        ORDINARY = 0;
+        CONTROL = 1;
+        BACKSPACE = 2;
+        NEWLINE = 3;
+        TAB = 4;
+        VTAB = 5;
+        RETURN = 6;
+        DMSET = 0;
+        DMBIS = 1;
+        DMBIC = 2;
+        DMGET = 3;
+        TTY_CHARMASK = 255;
+        TTY_QUOTE = 256;
+        TTY_FE = 0x1000000;
+        TTY_PE = 0x2000000;
+    }
+    c_string! {
+        PATH_PTMDEV => b"/dev/ptm";
+    }
+    c_same_bits! {
+        TTY_ERRORMASK = 0xff000000;
+    }
+    // struct ptmget
+    c_layout! { Ptmget: 40, 4 {
+        cfd: 0, 4;
+        sfd: 4, 4;
+        cn: 8, 16;
+        sn: 24, 16;
+    } }
+    // struct itty
+    c_layout! { Itty: 40, 4 {
+        t_dev: 0, 4;
+        t_rawq_c_cc: 4, 4;
+        t_canq_c_cc: 8, 4;
+        t_outq_c_cc: 12, 4;
+        t_hiwat: 16, 2;
+        t_lowat: 18, 2;
+        t_column: 20, 2;
+        t_state: 24, 4;
+        t_session_id: 28, 4;
+        t_pgrp_pg_id: 32, 4;
+        t_line: 36, 1;
+    } }
+    c_field_sign! {
+        Ptmget.cfd: signed;
+        Ptmget.sfd: signed;
+        Ptmget.cn: unsigned;
+        Ptmget.sn: unsigned;
+        Itty.t_dev: signed;
+        Itty.t_rawq_c_cc: signed;
+        Itty.t_canq_c_cc: signed;
+        Itty.t_outq_c_cc: signed;
+        Itty.t_hiwat: signed;
+        Itty.t_lowat: signed;
+        Itty.t_column: signed;
+        Itty.t_state: signed;
+        Itty.t_session_id: signed;
+        Itty.t_pgrp_pg_id: signed;
+        Itty.t_line: unsigned;
+    }
+};
+
 // dev/usb/usb.rs: dev/usb/usb.h
 const _: () = {
     use crate::dev::usb::usb::*;

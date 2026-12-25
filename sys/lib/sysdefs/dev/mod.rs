@@ -60,6 +60,8 @@ pub mod softraidvar;
 #[forbid(unsafe_code)]
 pub mod termios;
 #[forbid(unsafe_code)]
+pub mod tty;
+#[forbid(unsafe_code)]
 pub mod usb;
 #[forbid(unsafe_code)]
 pub mod vndioctl;

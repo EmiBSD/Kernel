@@ -1302,7 +1302,6 @@ mod tests {
     use crate::sys::proc::PS_PLEDGE;
     use crate::sys::vnode::{VBLK, bdevvp};
     use kernel::proc::pledge::pledge_ioctl;
-    use kernel::tty::PTMGET;
     use sysdefs::dev::audioio::{
         AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
         AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
@@ -1310,6 +1309,7 @@ mod tests {
     use sysdefs::dev::biovar::BIOCDISK;
     use sysdefs::dev::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
     use sysdefs::dev::termios::TIOCUCNTL;
+    use sysdefs::dev::tty::PTMGET;
     use sysdefs::net::bpf::BIOCGSTATS;
     use sysdefs::net::pfvar::{DIOCNATLOOK, DIOCXCOMMIT};
     use sysdefs::proc::pledge::{

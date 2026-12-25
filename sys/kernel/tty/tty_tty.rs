@@ -286,10 +286,11 @@ mod tests {
         SessionRef, enternewpgrp, enterthispgrp, killjobc, pgrp_alloc, process_alloc,
         session_alloc, thread_alloc,
     };
+    use crate::tty::TtyRef;
     use crate::tty::pty::{PtcDev, PtsDev, ptyattach};
-    use crate::tty::{TS_ISOPEN, TtyRef};
     use sysdefs::base::types::makedev;
     use sysdefs::dev::termios::{TIOCGPGRP, TIOCGWINSZ};
+    use sysdefs::dev::tty::TS_ISOPEN;
 
     type G = TestGlue;
     type T = &'static Thread<G>;

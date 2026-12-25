@@ -61,6 +61,8 @@
 //! LZ: sys/sys/tty.rs@3c62ede68802
 //!
 //! ## Redesign
+//! - N9.0.10a: the userland interface (the MIBs, `struct ptmget`, `struct itty`, the flags) is
+//!   `sysdefs::dev::tty`'s.
 //! - N4.7b: `struct tty` and `struct clist` are the kernel's (`kernel::tty::Tty`,
 //!   `kernel::tty::clist::Clist`: their modules' documentation has the shape); `Tty` here is the
 //!   kernel's bound to `BsdProcGlue`, so the drivers' `&Tty`, `tp.t_state_isset(..)`,
@@ -71,14 +73,15 @@
 use crate::kern::proc_glue::BsdProcGlue;
 
 pub use kernel::tty::clist::Clist;
-pub use kernel::tty::{
+pub use kernel::tty::{Speedtab, TTHIWATMINSPACE, TTMAXLOWAT, TTMINHIWAT, TTMINLOWAT};
+pub use sysdefs::dev::tty::{
     BACKSPACE, CONTROL, DMBIC, DMBIS, DMGET, DMSET, Itty, KERN_TTY_INFO, KERN_TTY_MAXID,
     KERN_TTY_TKCANCC, KERN_TTY_TKNIN, KERN_TTY_TKNOUT, KERN_TTY_TKRAWCC, NEWLINE, OBUFSIZ,
-    ORDINARY, PATH_PTMDEV, PTMGET, Ptmget, RETURN, Speedtab, TAB, TS_ASLEEP, TS_ASYNC, TS_BKSL,
-    TS_BUSY, TS_CARR_ON, TS_CNTTB, TS_ERASE, TS_FLUSH, TS_ISOPEN, TS_LNCH, TS_LOCAL, TS_TBLOCK,
-    TS_TIMEOUT, TS_TSTAMPCTSCLR, TS_TSTAMPCTSSET, TS_TSTAMPDCDCLR, TS_TSTAMPDCDSET, TS_TTSTOP,
-    TS_TYPEN, TS_WOPEN, TS_XCLUDE, TTHIWATMINSPACE, TTIPRI, TTMAXLOWAT, TTMINHIWAT, TTMINLOWAT,
-    TTOPRI, TTY_CHARMASK, TTY_ERRORMASK, TTY_FE, TTY_GID, TTY_PE, TTY_QUOTE, VTAB,
+    ORDINARY, PATH_PTMDEV, PTMGET, Ptmget, RETURN, TAB, TS_ASLEEP, TS_ASYNC, TS_BKSL, TS_BUSY,
+    TS_CARR_ON, TS_CNTTB, TS_ERASE, TS_FLUSH, TS_ISOPEN, TS_LNCH, TS_LOCAL, TS_TBLOCK, TS_TIMEOUT,
+    TS_TSTAMPCTSCLR, TS_TSTAMPCTSSET, TS_TSTAMPDCDCLR, TS_TSTAMPDCDSET, TS_TTSTOP, TS_TYPEN,
+    TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_CHARMASK, TTY_ERRORMASK, TTY_FE, TTY_GID, TTY_PE,
+    TTY_QUOTE, VTAB,
 };
 
 /// `struct tty` of `bsd`'s glue.

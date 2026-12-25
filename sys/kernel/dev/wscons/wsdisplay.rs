@@ -364,12 +364,14 @@ use crate::sched::{tsleep_nsec, wakeup_all};
 use crate::time::timeout::{KCLOCK_NONE, Timeout, hz};
 use crate::tty::clist::Clist;
 use crate::tty::{
-    TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_XCLUDE, Tty, TtyDriver,
-    TtyRef, linesw, ttioctl, ttkqfilter, ttsetwater, ttwakeupwr, ttychars, ttyclose, ttyfree,
-    ttymalloc,
+    Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter, ttsetwater, ttwakeupwr, ttychars,
+    ttyclose, ttyfree, ttymalloc,
 };
 use sysdefs::dev::termios::{
     TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, TTYDEF_SPEED, Termios,
+};
+use sysdefs::dev::tty::{
+    TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_XCLUDE,
 };
 
 /// `WS_DEFAULT_FG`: white on black, except on Sun hardware (black on white there, to match

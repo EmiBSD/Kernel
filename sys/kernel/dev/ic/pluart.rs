@@ -173,14 +173,17 @@ use crate::proc::{ProcGlue, Thread, suser};
 use crate::time::clock::delay;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 use crate::tty::{
-    TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
-    TTOPEN, TTOPRI, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater,
-    ttwakeupwr, ttychars, ttyclose, ttymalloc, ttysleep,
+    TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater, ttwakeupwr,
+    ttychars, ttyclose, ttymalloc, ttysleep,
 };
 use sysdefs::dev::termios::{
     B38400, CLOCAL, CRTSCTS, CS5, CS6, CSIZE, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCGFLAGS, TIOCMBIC,
     TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS, TTYDEF_CFLAG, TTYDEF_IFLAG,
     TTYDEF_LFLAG, TTYDEF_OFLAG, Tcflag, Termios,
+};
+use sysdefs::dev::tty::{
+    TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
+    TTOPRI,
 };
 
 /// `pluartdev`, `cdev_tty_init(3/*XXX NUART */ ,pluart)`: pluart(4)'s row of the device switch,

@@ -136,10 +136,9 @@ use crate::proc::{I32Word, PS_PPWAIT, ProcGlue, Thread, U8Word, suser};
 use crate::sig::{pgsignal, sigismasked};
 use crate::time::tc::getnanotime;
 use crate::tty::{
-    IO_NDELAY, PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
-    TTOPEN, TTOPRI, TTY_GID, TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw,
-    ttioctl, ttkqfilter_row, ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush,
-    ttyinfo, ttymalloc, ttysleep, ttysleep_nsec,
+    IO_NDELAY, TTOPEN, TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw, ttioctl,
+    ttkqfilter_row, ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyinfo,
+    ttymalloc, ttysleep, ttysleep_nsec,
 };
 use sysdefs::dev::termios::TIOCGPGRP;
 use sysdefs::dev::termios::{
@@ -147,6 +146,9 @@ use sysdefs::dev::termios::{
     TIOCPKT_IOCTL, TIOCPKT_NOSTOP, TIOCPKT_START, TIOCPKT_STOP, TIOCREMOTE, TIOCSBRK, TIOCSETA,
     TIOCSETAF, TIOCSETAW, TIOCSETD, TIOCSIG, TIOCUCNTL, TIOCUCNTL_CBRK, TIOCUCNTL_SBRK,
     TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, VSTART, VSTOP, cceq, ctrl, uioccmd,
+};
+use sysdefs::dev::tty::{
+    PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_GID,
 };
 
 /// Chunk size iomoved to/from user.
