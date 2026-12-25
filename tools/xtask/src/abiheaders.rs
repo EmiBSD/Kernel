@@ -2947,37 +2947,69 @@ struct fix_head { u_int tag; u_int _pad; };
 
     #[test]
     fn a_kernel_type_userland_sees_is_not_the_kernels() {
-        let f = with(
-            &fixture(),
-            "/* </CODE> */",
-            "#[repr(C)]\npub struct FixSecret {\n    pub a: u32,\n}\n\
-             pub type FixHandle = u32;\n/* </CODE> */",
-        );
-        let f = with(
-            &f,
-            "    rust FIX_OURS, FixOurs;\n",
-            "    rust FIX_OURS, FixOurs;\n    kernel struct fix_secret = FixSecret;\n    \
-             kernel typedef fix_handle_t = FixHandle;\n",
-        );
-        let secret = "struct fix_secret { u_int a; };\n";
-        let handle = "typedef u_int fix_handle_t;\n";
-        let kernel = format!("{HEADER}\n#ifdef _KERNEL\n{secret}{handle}#endif\n");
-        let check = ask("secret", &f, &kernel).unwrap();
-        build("secret", &f, &check).unwrap();
-        for (name, header, says) in [
+        // The row's tag, the C's declaration of it, ours, and what clang says of the second one.
+        let cases = [
             (
-                "seen-struct",
-                format!("{HEADER}\n{secret}#ifdef _KERNEL\n{handle}#endif\n"),
+                "struct fix_secret = FixSecret",
+                "struct fix_secret { u_int a; };\n",
+                "#[repr(C)]\npub struct FixSecret {\n    pub a: u32,\n}\n",
                 "redefinition of 'fix_secret'",
             ),
             (
-                "seen-typedef",
-                format!("{HEADER}\n{handle}#ifdef _KERNEL\n{secret}#endif\n"),
+                "typedef fix_handle_t = FixHandle",
+                "typedef u_int fix_handle_t;\n",
+                "pub type FixHandle = u32;\n",
                 "typedef redefinition with different types",
             ),
-        ] {
-            let said = ask(name, &f, &header).unwrap_err();
-            assert!(said.contains(says), "{name}: {said}");
+            (
+                "union fix_either = FixEither",
+                "union fix_either { u_int a; };\n",
+                "#[repr(C)]\npub struct FixEither {\n    pub a: u32,\n}\n",
+                "redefinition of 'fix_either'",
+            ),
+            (
+                "enum fix_mood = FixMood",
+                "enum fix_mood { MOOD_GOOD };\n",
+                "#[repr(C)]\npub enum FixMood {\n    MOOD_GOOD,\n}\n",
+                "redefinition of 'fix_mood'",
+            ),
+            (
+                "enum _ = FixAnon",
+                "enum { ANON_ONE };\n",
+                "#[repr(C)]\npub enum FixAnon {\n    ANON_ONE,\n}\n",
+                "redefinition of enumerator 'ANON_ONE'",
+            ),
+        ];
+        let (mut ours, mut rows) = (String::new(), String::new());
+        for (row, _, item, _) in cases {
+            ours.push_str(item);
+            let _ = write!(rows, "    kernel {row};\n");
+        }
+        let f = with(&fixture(), "/* </CODE> */", &format!("{ours}/* </CODE> */"));
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            &format!("    rust FIX_OURS, FixOurs;\n{rows}"),
+        );
+        // `seen` is the case userland has; the others are the kernel's.
+        let header = |seen: Option<usize>| {
+            let mut kernel = String::new();
+            let mut user = String::new();
+            for (i, (_, c, ..)) in cases.iter().enumerate() {
+                let to = if seen == Some(i) {
+                    &mut user
+                } else {
+                    &mut kernel
+                };
+                to.push_str(c);
+            }
+            format!("{HEADER}\n{user}#ifdef _KERNEL\n{kernel}#endif\n")
+        };
+        let check = ask("secret", &f, &header(None)).unwrap();
+        build("secret", &f, &check).unwrap();
+        for (i, (row, .., says)) in cases.iter().enumerate() {
+            let said = ask(&format!("seen{i}"), &f, &header(Some(i))).unwrap_err();
+            assert!(said.contains(says), "{row}: {said}");
         }
     }
 
