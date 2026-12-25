@@ -165,6 +165,8 @@ struct Module {
     /// Relative to the crate: `net/if_.rs`.
     path: String,
     headers: Vec<String>,
+    /// The `libc` row: the headers refuse a program that is not libc.
+    libc: bool,
     after: Vec<String>,
     kernel_after: Vec<String>,
     consts: Vec<Const>,
@@ -504,6 +506,7 @@ fn default_enumerator(name: &str) -> String {
 /// The rows of a `c_abi!` block.
 #[derive(Debug, Default)]
 struct Rows {
+    libc: bool,
     after: Vec<String>,
     kernel_after: Vec<String>,
     /// The `const C = RUST` rows, by our name.
@@ -575,6 +578,10 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             .collect()
     };
     let first = word(row.first())?;
+    if first == "libc" && row.len() == 1 {
+        rows.libc = true;
+        return Some(());
+    }
     let (kernel, row) = match first.as_str() {
         "kernel" => (true, &row[1..]),
         _ => (false, row),
@@ -696,6 +703,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
     let mut m = Module {
         path: path.to_string(),
         headers: src.headers.clone(),
+        libc: rows.libc,
         after: rows.after,
         kernel_after: rows.kernel_after,
         hidden: src.hidden.clone(),
@@ -931,6 +939,10 @@ fn absent(id: &str, name: &str) -> String {
 /// `kernel` picks the questions, those of the `kernel` rows or all the others.
 fn probe(m: &Module, kernel: bool) -> String {
     let mut c = String::new();
+    // What libc defines to read a header that is its own and no program's (`<sys/timetc.h>`).
+    if m.libc && !kernel {
+        c.push_str("#define _LIBC\n");
+    }
     let after = if kernel && !m.kernel_after.is_empty() {
         &m.kernel_after
     } else {
@@ -1621,6 +1633,9 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
                 let fields: Vec<&str> = t.fields.iter().map(|f| f.0.as_str()).collect();
                 note(format!("made by a macro: {r}: {}", fields.join(", ")));
             }
+        }
+        if m.libc {
+            note("asked with _LIBC defined, as libc reads these headers".to_string());
         }
         if !ours.is_empty() {
             note(format!("ours, not the C's: {}", ours.join(", ")));
@@ -2411,6 +2426,25 @@ struct fix_head { u_int tag; u_int _pad; };
             let said = build(&format!("short{i}"), &bad, &check).unwrap_err();
             assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
         }
+    }
+
+    #[test]
+    fn a_header_that_is_libcs_own_is_asked_as_libc_does() {
+        let header = format!(
+            "#if !defined(_KERNEL) && !defined(_LIBC)\n#error \"no user-serviceable parts\"\n\
+             #endif\n{HEADER}"
+        );
+        let said = ask("nolibc", &fixture(), &header).unwrap_err();
+        assert!(said.contains("no user-serviceable parts"), "{said}");
+        let f = with(
+            &fixture(),
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    libc;\n",
+        );
+        let check = ask("libc", &f, &header).unwrap();
+        build("libc", &f, &check).unwrap();
+        let m = module(&f).unwrap();
+        assert!(summary(&[m], &[]).contains("asked with _LIBC defined"));
     }
 
     #[test]
