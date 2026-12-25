@@ -80,14 +80,22 @@
 //! - before `consinit`: as later, the console's characters going nowhere;
 //! - on a CPU with no `curcpu()` yet: with [`BOOT_CORE`](crate::cpu::BOOT_CORE)'s buffer;
 //! - inside a panic on the same CPU: the text is printed and not kept, and the reboot does not
-//!   sync ([`PanicMsg::nosync`]); from [`DEPTH_MAX`] on the CPU, the machine stops at once;
+//!   sync ([`PanicMsg::nosync`]);
+//! - past [`DEPTH_MAX`] on the CPU: `panic()` itself is what fails, so the text goes to the polled
+//!   console ([`crate::cons`]), which takes no lock, and the firmware resets the machine
+//!   ([`stop`]); if formatting that text panics, a fixed line and the reset; if the console panics,
+//!   the reset alone. Each step does less than the last, so the reset is reached;
 //! - on two CPUs at once: one of them has `panicstr`, the other does not sync; both print, their
 //!   characters mixed, and both reboot, as in the C.
 //!
 //! ## Deviations
-//! - The nesting is bounded ([`DEPTH_MAX`]). The C recurses until the stack faults. A trap
-//!   into ddb starts the count again, so an operator's `call` that panics is not cut
-//!   (`debugger_ktrap`).
+//! - The nesting is bounded ([`DEPTH_MAX`]). The C recurses until the stack faults, through ddb
+//!   too: a fault in what ddb shows before its first prompt enters ddb again. Here a trap into ddb
+//!   goes on with the CPU's count, and only a line that the operator typed starts it again
+//!   (`hal::cpu::trap::DbCallToken::answered`): an operator's `call` that panics comes back to a
+//!   prompt every time, and a ddb that cannot reach its prompt ends in the reset.
+//! - That reset is PSCI's alone ([`crate::cpu::smccc`]): on a machine that resets another way,
+//!   and before psci(4) attaches, the CPU is parked.
 //! - A character that the 511-byte cut divides is dropped whole; the C keeps its first bytes.
 //!
 //! ## Redesign
@@ -105,15 +113,15 @@
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
+use crate::cons::{Cons, cnputs};
 use crate::cpu::{BOOT_CORE, CpuCore, cores, curcpu};
 
 /// `sizeof(ci->ci_panicbuf)`: a message of 511 bytes and its NUL.
 pub const PANICBUFSIZE: usize = 512;
 
-/// How deep a CPU's panics may nest: the panic that would be this deep prints nothing more and
-/// stops the machine.
-#[cfg(any(target_os = "none", test))]
-const DEPTH_MAX: u32 = 3;
+/// How deep a CPU's panics may nest and still have the whole of `panic()`: a deeper one has
+/// [`last_words`] and the reset.
+pub(crate) const DEPTH_MAX: u32 = 2;
 
 /// `ci_panicbuf`: a CPU's panic message, up to its first NUL; empty while the CPU has not
 /// panicked.
@@ -221,6 +229,18 @@ impl PanicMsg<'_> {
     }
 }
 
+#[cfg(not(target_os = "none"))]
+impl<'a> PanicMsg<'a> {
+    /// A test's message, of no panic: `panicstr` is not claimed.
+    pub fn double(args: fmt::Arguments<'a>, nosync: bool) -> Self {
+        Self {
+            kept: None,
+            args,
+            nosync,
+        }
+    }
+}
+
 impl fmt::Display for PanicMsg<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kept {
@@ -264,42 +284,33 @@ static PANICSTR: Panicstr = Panicstr::new();
 /// The kernel's `db_active`.
 static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// The image's panic handler: [`panic`] with the message `panic!` was given.
+/// The image's panic handler, and `panic()`: handle an unresolvable fatal error. What is not
+/// here is [`Printf::panic`](crate::prf::Printf::panic)'s. One function, since every frame here
+/// is one less of the caller's in ddb's stack trace.
 #[cfg(target_os = "none")]
 #[panic_handler]
-fn handler(info: &core::panic::PanicInfo<'_>) -> ! {
-    panic(format_args!("{}", info.message()))
-}
-
-/// `panic`: handle an unresolvable fatal error. What is not here is
-/// [`Printf::panic`](crate::prf::Printf::panic)'s.
-#[cfg(target_os = "none")]
-fn panic(args: fmt::Arguments<'_>) -> ! {
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    let message = info.message();
+    let args = format_args!("{message}");
     let core = curcpu();
-    if let Some(msg) = begin(&PANICSTR, core, args) {
+    let depth = core.panic_deeper();
+    if depth <= DEPTH_MAX {
+        let msg = begin(&PANICSTR, core, args);
         // Not in the C: the text for a boot with no console yet.
         crate::boot::early_write(format_args!("panic: {args}\n"));
-        if core.panic_depth() < DEPTH_MAX
-            && let Some(p) = crate::bridges::printf()
-        {
-            p.panic(&msg);
+        if let Some(p) = crate::bridges::printf() {
+            p.panic(&msg)
         }
+    } else {
+        last_words(depth, args);
     }
     stop()
 }
 
 /// A panic of `core`'s begins: `panicstr` claimed, `args` kept if they are the CPU's first.
-/// `None` when even formatting `args` is one panic too many.
 #[cfg(any(target_os = "none", test))]
-fn begin<'a>(
-    panicstr: &Panicstr,
-    core: &'a CpuCore,
-    args: fmt::Arguments<'a>,
-) -> Option<PanicMsg<'a>> {
+fn begin<'a>(panicstr: &Panicstr, core: &'a CpuCore, args: fmt::Arguments<'a>) -> PanicMsg<'a> {
     let nosync = !panicstr.claim(core);
-    if core.panic_deeper() > DEPTH_MAX {
-        return None;
-    }
     // All panic messages are printed, but only the first panic on a given CPU is written to
     // its panicbuf.
     let buf = core.panicbuf();
@@ -307,11 +318,36 @@ fn begin<'a>(
         buf.write(args);
         buf
     });
-    Some(PanicMsg { kept, args, nosync })
+    PanicMsg { kept, args, nosync }
+}
+
+/// What a panic nested `depth` deep, past [`DEPTH_MAX`], says before [`stop`]: `args`, on the
+/// polled console. Formatting `args` may be what panics, and then the console: one deeper says
+/// a fixed line, and the next nothing.
+#[cfg_attr(
+    not(any(all(target_os = "none", target_arch = "aarch64"), test)),
+    allow(
+        dead_code,
+        reason = "the panic handler and the machine's trap code call it"
+    )
+)]
+fn last_words(depth: u32, args: fmt::Arguments<'_>) {
+    match depth.saturating_sub(DEPTH_MAX) {
+        1 => {
+            cnputs(b"panic: ");
+            // `Cons` never fails.
+            let _ = fmt::Write::write_fmt(&mut Cons, args);
+            cnputs(b"\n");
+            crate::boot::early_write(format_args!("panic: {args}\n"));
+        }
+        2 => cnputs(b"\npanic: the text of a panic panicked\n"),
+        _ => {}
+    }
 }
 
 /// The end of a panic that nothing above can finish: the emulator's exit with a failure
-/// (feature `qemu`), else the CPU parked with its interrupts masked.
+/// (feature `qemu`), else the machine reset by its firmware, else the CPU parked with its
+/// interrupts masked.
 pub(crate) fn stop() -> ! {
     #[cfg(all(
         feature = "qemu",
@@ -323,6 +359,8 @@ pub(crate) fn stop() -> ! {
         any(not(target_os = "none"), target_arch = "aarch64")
     )))]
     {
+        #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+        crate::cpu::smccc::reset();
         let _masked = crate::cpu::intr_disable();
         loop {
             crate::cpu::cpu_wfi();
@@ -332,14 +370,20 @@ pub(crate) fn stop() -> ! {
 
 /// `fault(fmt, ...)` of the machine's trap code (`machdep.c`): `panicstr` claimed for this CPU, `args`
 /// written to its buffer, whatever it held, and printed
-/// ([`Printf::fault`](crate::prf::Printf::fault)). The `panic()` that follows is then the CPU's
-/// second.
+/// ([`Printf::fault`](crate::prf::Printf::fault)). The `panic()` that follows then finds
+/// `panicstr` set. A fault as deep as [`DEPTH_MAX`] in the CPU's panics ends as a panic there
+/// would: the debugger that would take it is what faults.
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn fault(args: fmt::Arguments<'_>) {
     let core = curcpu();
+    let depth = core.panic_depth() + 1;
+    if depth > DEPTH_MAX {
+        last_words(depth, args);
+        stop();
+    }
     PANICSTR.claim(core);
     let buf = core.panicbuf();
     buf.write(args);
@@ -384,9 +428,13 @@ pub fn past_caring() -> bool {
 #[cfg(test)]
 mod tests {
     use std::boxed::Box;
+    use std::cell::RefCell;
     use std::string::{String, ToString};
+    use std::vec::Vec;
 
     use super::*;
+    use crate::cpu::smccc::{self, Conduit};
+    use crate::testutil;
 
     /// A CPU of the test's own; its panics are not the process's, whose other tests' locks a
     /// real `panicstr` would open.
@@ -398,10 +446,10 @@ mod tests {
     fn the_first_cpu_has_panicstr_and_the_others_do_not_sync() {
         let (panicstr, a, b) = (Panicstr::new(), cpu(), cpu());
         assert!(!panicstr.is_set());
-        let first = begin(&panicstr, a, format_args!("one {}", 1)).unwrap();
+        let first = begin(&panicstr, a, format_args!("one {}", 1));
         assert!(!first.nosync() && panicstr.is_set());
         assert_eq!(first.to_string(), "one 1");
-        let second = begin(&panicstr, b, format_args!("two")).unwrap();
+        let second = begin(&panicstr, b, format_args!("two"));
         assert!(second.nosync());
         assert_eq!(second.to_string(), "two");
         // Each CPU keeps its own message; the first one's is `panicstr`.
@@ -412,35 +460,49 @@ mod tests {
     }
 
     #[test]
-    fn a_cpu_keeps_its_first_message_and_stops_after_the_third() {
+    fn a_cpu_keeps_its_first_message() {
         let (panicstr, c) = (Panicstr::new(), cpu());
-        assert!(!begin(&panicstr, c, format_args!("a")).unwrap().nosync());
-        assert_eq!(c.panic_depth(), 1);
-        let nested = begin(&panicstr, c, format_args!("b")).unwrap();
+        assert!(!begin(&panicstr, c, format_args!("a")).nosync());
+        let nested = begin(&panicstr, c, format_args!("b"));
         assert!(nested.nosync());
         assert_eq!(nested.to_string(), "b", "printed");
         assert_eq!(c.panicbuf().to_string(), "a", "and not kept");
-        assert_eq!(c.panic_depth(), 2);
-        // The third is said on the emulator's error output and no more (`panic`).
-        assert!(begin(&panicstr, c, format_args!("c")).is_some());
-        assert!(c.panic_depth() >= DEPTH_MAX);
-        // The fourth, a panic while the third is formatted, says nothing.
-        assert!(begin(&panicstr, c, format_args!("d")).is_none());
     }
 
+    std::thread_local! {
+        /// What the thread's firmware was asked, and whether the text was out by then.
+        static RESETS: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The panic past the bound: its text on the console, then the reset, and only a reset that
+    /// comes back leaves the CPU to be parked. A panic while that text is formatted says the
+    /// fixed line, and one in the console nothing: both reset too.
     #[test]
-    fn the_debugger_starts_the_count_again() {
-        let (panicstr, c) = (Panicstr::new(), cpu());
-        let _ = begin(&panicstr, c, format_args!("a"));
-        let _ = begin(&panicstr, c, format_args!("b"));
-        let outer = c.set_panic_depth(0);
-        assert_eq!(outer, 2);
-        for _ in 0..2 {
-            assert!(begin(&panicstr, c, format_args!("a call's")).is_some());
+    fn a_panic_too_deep_says_its_text_then_resets() {
+        /// `SYSTEM_RESET` that comes back.
+        fn firmware(_: Conduit, fid: u32, _: u64, _: u64, _: u64) -> u64 {
+            let said = testutil::console_saw(b"panic: too deep 3\n");
+            RESETS.with(|r| r.borrow_mut().push((fid, said)));
+            u64::MAX
         }
-        assert!(c.panic_depth() < DEPTH_MAX);
-        c.set_panic_depth(outer);
-        assert_eq!(c.panic_depth(), 2);
+        testutil::install();
+        assert!(smccc::record_reset(Conduit::Hvc, 0x8400_0009));
+        smccc::set_firmware(Some(firmware));
+
+        last_words(DEPTH_MAX, format_args!("the whole of panic()'s, not this"));
+        assert!(!testutil::console_saw(b"not this"));
+        last_words(DEPTH_MAX + 1, format_args!("too deep {}", 3));
+        smccc::reset(); // `stop`'s, before it parks
+        assert_eq!(RESETS.take(), [(0x8400_0009, true)]);
+
+        last_words(DEPTH_MAX + 2, format_args!("its text panics"));
+        assert!(testutil::console_saw(
+            b"\npanic: the text of a panic panicked\n"
+        ));
+        last_words(DEPTH_MAX + 3, format_args!("the console panics"));
+        assert!(!testutil::console_saw(b"its text panics"));
+        assert!(!testutil::console_saw(b"the console panics"));
+        smccc::set_firmware(None);
     }
 
     #[test]
@@ -498,7 +560,7 @@ mod tests {
     #[test]
     fn a_message_reads_the_same_twice() {
         fn read(c: &CpuCore, args: fmt::Arguments<'_>) -> [String; 2] {
-            let msg = begin(&Panicstr::new(), c, args).unwrap();
+            let msg = begin(&Panicstr::new(), c, args);
             [msg.to_string(), msg.to_string()]
         }
         let c = cpu();
