@@ -72,9 +72,8 @@
 //!   starts it empty, and `vfs_checkexp` is `ufs_check_export`'s body,
 //!   `kernel::fs::export::check`.
 //! - `rootdev` and `swapdev` are the caller's ([`ffs_mountroot`]'s arguments: `bsd`'s
-//!   `ROOTDEV` and the machine's `conf.c` until N7); `rootvp` and `swapdev_vp` are `bsd`'s
-//!   `init_main.c` globals, reached through the glue (`FileGlue::rootvp`, `set_rootvp`,
-//!   `set_swapdev_vp`, docs/SCAFFOLDING.md); the error paths release the swap vnode they
+//!   `ROOTDEV` and the machine's `conf.c` until N7); `rootvp` and `swapdev_vp` are
+//!   `kernel::fs::init`'s (N9.7); the error paths release the swap vnode they
 //!   made, which the C reads back from its global.
 //! - Two paths where the C dereferences NULL answer an error: [`ffs_mountroot`] returns
 //!   `ENODEV` for a `NODEV` root (`bdevvp` succeeds with a NULL `rootvp`, which the C's
@@ -198,11 +197,11 @@ use super::fs::{
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, bounded_arr};
-use crate::file::FileGlue;
 use crate::fs::bio::getblk_whole;
 use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
 use crate::fs::buf::{B_INVAL, B_NOCACHE, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
+use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_free, vfs_unbusy};
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
@@ -346,11 +345,11 @@ pub fn ffs_mountroot<G: ProcGlue>(rootdev: Dev, swapdev: Dev) -> Result<(), Errn
         };
 
         // Get vnodes for swapdev and rootdev.
-        <G::FileGlue as FileGlue>::set_swapdev_vp(None);
+        set_swapdev_vp::<G>(None);
         let mut svp = None;
         let made = bdevvp::<G>(swapdev).and_then(|vp| {
             svp = vp;
-            <G::FileGlue as FileGlue>::set_swapdev_vp(vp);
+            set_swapdev_vp(vp);
             bdevvp::<G>(rootdev)
         });
         let rvp = match made {
@@ -364,7 +363,7 @@ pub fn ffs_mountroot<G: ProcGlue>(rootdev: Dev, swapdev: Dev) -> Result<(), Errn
                 return Err(r.err().unwrap_or(Errno::ENODEV));
             }
         };
-        <G::FileGlue as FileGlue>::set_rootvp(Some(rvp));
+        set_rootvp(Some(rvp));
 
         let release = || {
             if let Some(svp) = svp {
@@ -969,8 +968,7 @@ pub fn ffs_mountfs<G: ProcGlue>(
     // currently in use (except for root, which might share swap device for miniroot). Flush
     // out any old buffers remaining from a previous use.
     vfs_mountedon(devvp)?;
-    if vcount(devvp) > 1 && !<G::FileGlue as FileGlue>::rootvp().is_some_and(|r| ptr::eq(r, devvp))
-    {
+    if vcount(devvp) > 1 && !rootvp::<G>().is_some_and(|r| ptr::eq(r, devvp)) {
         return Err(Errno::EBUSY);
     }
     let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);
@@ -2703,6 +2701,23 @@ mod tests {
         let mp = mount(p, 0).unwrap();
         assert_eq!(mount(p, 0).err(), Some(Errno::EBUSY), "vfs_mountedon");
         ffs_unmount(mp, 0, p).unwrap();
+    }
+
+    /// A device somebody else holds is busy (`vcount(devvp) > 1`), except the root's
+    /// (`devvp != rootvp`, the C's `ffs_mountfs`).
+    #[test]
+    fn a_device_in_use_is_ebusy_except_the_root_s() {
+        let (_g, p) = attach(Image::new(FORMATS[0]).finish());
+        let devvp = devvp();
+        vref(devvp);
+        assert!(rootvp::<TestGlue>().is_none());
+        assert_eq!(mount(p, 0).err(), Some(Errno::EBUSY));
+
+        set_rootvp(Some(devvp));
+        let mp = mount(p, 0).unwrap();
+        ffs_unmount(mp, 0, p).unwrap();
+        set_rootvp::<TestGlue>(None);
+        vrele(devvp);
     }
 
     #[test]

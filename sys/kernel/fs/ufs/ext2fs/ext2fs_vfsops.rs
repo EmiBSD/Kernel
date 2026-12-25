@@ -90,9 +90,8 @@
 //!   `VFIFO` without fifofs leaves it cached), and the C releases there a reference it never
 //!   took (LZ's deviation, kept by the user's decision of 2026-11-05).
 //! - `rootdev` and `swapdev` are the caller's ([`ext2fs_mountroot`]'s arguments: `bsd`'s
-//!   `ROOTDEV` and the machine's `conf.c` until N7); `rootvp` and `swapdev_vp` are `bsd`'s
-//!   `init_main.c` globals, reached through the glue (`FileGlue::rootvp`, `set_rootvp`,
-//!   `set_swapdev_vp`, docs/SCAFFOLDING.md), as ffs's.
+//!   `ROOTDEV` and the machine's `conf.c` until N7); `rootvp` and `swapdev_vp` are
+//!   `kernel::fs::init`'s (N9.7), as ffs's.
 //! - `e2fs_sbcheck` also refuses, after every check the C makes (so a super block the C
 //!   refuses keeps the C's errno and line) and `EIO` with a line of its own as the C refuses
 //!   a group of no block, a super block whose `e2fs_ipg` is 0 or (revision 1) whose
@@ -193,11 +192,11 @@ use super::ext2fs_inode::ext2fs_setsize;
 use super::ext2fs_subr::ext2fs_vinit;
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
-use crate::file::FileGlue;
 use crate::fs::bio::{
     DEV_BSHIFT, bawrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole,
 };
 use crate::fs::export::{ExportGrant, check, vfs_export};
+use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_free, vfs_unbusy};
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
@@ -297,15 +296,15 @@ pub fn ext2fs_mountroot<G: ProcGlue>(rootdev: Dev, swapdev: Dev) -> Result<(), E
         };
 
         // Get vnodes for swapdev and rootdev.
-        <G::FileGlue as FileGlue>::set_swapdev_vp(None);
+        set_swapdev_vp::<G>(None);
         let made = bdevvp::<G>(swapdev).and_then(|vp| {
-            <G::FileGlue as FileGlue>::set_swapdev_vp(vp);
+            set_swapdev_vp(vp);
             bdevvp::<G>(rootdev)
         });
         let Ok(Some(rvp)) = made else {
             kpanic(format_args!("ext2fs_mountroot: can't setup bdevvp's"));
         };
-        <G::FileGlue as FileGlue>::set_rootvp(Some(rvp));
+        set_rootvp(Some(rvp));
 
         let mp = match vfs_rootmountalloc::<G>(b"ext2fs", b"root_device") {
             Ok(mp) => mp,
@@ -737,8 +736,7 @@ pub fn ext2fs_mountfs<G: ProcGlue>(
     // currently in use (except for root, which might share swap device for miniroot). Flush
     // out any old buffers remaining from a previous use.
     vfs_mountedon(devvp)?;
-    if vcount(devvp) > 1 && !<G::FileGlue as FileGlue>::rootvp().is_some_and(|r| ptr::eq(r, devvp))
-    {
+    if vcount(devvp) > 1 && !rootvp::<G>().is_some_and(|r| ptr::eq(r, devvp)) {
         return Err(Errno::EBUSY);
     }
     let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);

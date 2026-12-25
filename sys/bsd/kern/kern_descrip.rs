@@ -225,19 +225,6 @@ impl FileGlue for BsdFileGlue {
         ptsignal(p, SIGPIPE, SignalType::STHREAD);
     }
 
-    /// `rootvp`: `init_main.rs`'s (until N7).
-    fn rootvp() -> Option<&'static Vnode> {
-        crate::kern::init_main::rootvp()
-    }
-    /// `rootvp = vp`.
-    fn set_rootvp(vp: Option<&'static Vnode>) {
-        crate::kern::init_main::set_rootvp(vp);
-    }
-    /// `swapdev_vp = vp`.
-    fn set_swapdev_vp(vp: Option<&'static Vnode>) {
-        crate::kern::init_main::set_swapdev_vp(vp);
-    }
-
     fn vfs() -> &'static kernel::fs::subr::VfsTables<crate::kern::proc_glue::BsdProcGlue> {
         &VFS_TABLES
     }

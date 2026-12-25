@@ -389,7 +389,7 @@ pub fn nfs_mountroot<G: ProcGlue>(swdev0: &AtomicI32, swapdev: i32) -> Result<()
     use super::nfs_boot::{nfs_boot_getfh, nfs_boot_init};
     use super::nfsdiskless::NfsDiskless;
     use crate::base::prf::{Str, printf};
-    use crate::file::FileGlue;
+    use crate::fs::init::{set_rootvp, set_swapdev_vp};
     use crate::fs::mount::{mountlist_insert_tail, vfs_unbusy};
     use crate::fs::subr::bdevvp;
     use crate::fs::vnode::VREG;
@@ -419,7 +419,7 @@ pub fn nfs_mountroot<G: ProcGlue>(swdev0: &AtomicI32, swapdev: i32) -> Result<()
 
         // Link it into the mount list.
         mountlist_insert_tail(mp);
-        <G::FileGlue as FileGlue>::set_rootvp(Some(vp));
+        set_rootvp(Some(vp));
         vfs_unbusy(mp);
 
         // Get root attributes (for the time).
@@ -436,7 +436,7 @@ pub fn nfs_mountroot<G: ProcGlue>(swdev0: &AtomicI32, swapdev: i32) -> Result<()
         let sw0 = swdev0.load(Ordering::Relaxed);
         if sw0 != NODEV {
             match bdevvp::<G>(swapdev) {
-                Ok(Some(svp)) => <G::FileGlue as FileGlue>::set_swapdev_vp(Some(svp)),
+                Ok(Some(svp)) => set_swapdev_vp(Some(svp)),
                 _ => kpanic(format_args!("nfs_mountroot: can't setup swap vp")),
             }
             printf(format_args!("swap on device {sw0:#x}\n"));

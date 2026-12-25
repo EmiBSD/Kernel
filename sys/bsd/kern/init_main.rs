@@ -102,7 +102,7 @@
 //!   process 0 and init.
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::dev::consfile::consfile_attach;
 use crate::dev::rnd::{arc4random, random_start};
@@ -195,44 +195,6 @@ pub use kernel::base::sysctl::NCPUSFOUND;
 
 /// `proc0`: process slot for swapper (process 0's `static` thread, P4).
 pub static PROC0: Proc = Proc::new_static(&PROCESS0, BsdThreadG::new());
-
-/// `rootvp`: the vnode of the root device (`rootdev`), made by the root file system's
-/// `mountroot` (`ffs_mountroot`).
-pub static ROOTVP: AtomicPtr<crate::sys::vnode::Vnode> = AtomicPtr::new(core::ptr::null_mut());
-/// `swapdev_vp`: the vnode of the swap device (`swapdev`).
-pub static SWAPDEV_VP: AtomicPtr<crate::sys::vnode::Vnode> = AtomicPtr::new(core::ptr::null_mut());
-
-/// `rootvp`, `None` until a root file system is mounted.
-pub fn rootvp() -> Option<&'static crate::sys::vnode::Vnode> {
-    // SAFETY: only `set_rootvp` stores here, and only vnodes, which are never freed.
-    unsafe { ROOTVP.load(core::sync::atomic::Ordering::Acquire).as_ref() }
-}
-
-/// `rootvp = vp`.
-pub fn set_rootvp(vp: Option<&'static crate::sys::vnode::Vnode>) {
-    let p = vp.map_or(core::ptr::null_mut(), |vp| {
-        core::ptr::from_ref(vp).cast_mut()
-    });
-    ROOTVP.store(p, core::sync::atomic::Ordering::Release);
-}
-
-/// `swapdev_vp`, `None` until made.
-pub fn swapdev_vp() -> Option<&'static crate::sys::vnode::Vnode> {
-    // SAFETY: only `set_swapdev_vp` stores here, and only vnodes, which are never freed.
-    unsafe {
-        SWAPDEV_VP
-            .load(core::sync::atomic::Ordering::Acquire)
-            .as_ref()
-    }
-}
-
-/// `swapdev_vp = vp`.
-pub fn set_swapdev_vp(vp: Option<&'static crate::sys::vnode::Vnode>) {
-    let p = vp.map_or(core::ptr::null_mut(), |vp| {
-        core::ptr::from_ref(vp).cast_mut()
-    });
-    SWAPDEV_VP.store(p, core::sync::atomic::Ordering::Release);
-}
 
 /// `limit0`: the resource limits of process 0 as a `static struct plimit` starts (all
 /// zero); `main` fills a copy (`lim_startup`, then `uvm_init_limits`) and places it as

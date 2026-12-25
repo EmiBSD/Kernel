@@ -134,7 +134,8 @@ paid_by = "N9"
 # ext2fs_itimes and ext2fs_size left it (ext2fs is the kernel's).
 # N9.7: struct fileops left it (the type Ops: a file holds a &'static dyn FileOps), and what
 # the object hooks answer is kernel::file::FileData, the glue's Data but in the tests; the
-# trait's maxfiles() defaults to the kernel's word.
+# trait's maxfiles() defaults to the kernel's word; rootvp, set_rootvp and set_swapdev_vp left it
+# (kernel::fs::init's, in the VFS tables).
 # kernel::file::FileGlue
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.
@@ -496,8 +497,8 @@ for = ["sys/kernel/net/if_media.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: the machine's cfdata[]/cfroots[]/mainbus_cd, its device_register, boothowto and rootvp
-# for the kernel's autoconfiguration (N7.1a), implemented by sys/kern/subr_autoconf.rs's
+# bsd: the machine's cfdata[]/cfroots[]/mainbus_cd, its device_register, boothowto and whether
+# the root is mounted for the kernel's autoconfiguration (N7.1a), implemented by sys/kern/subr_autoconf.rs's
 # BsdConfigGlue over machine::autoconf and registered by bsd's config_init. Paid when the
 # tables become the registry (decision 45 (3), N9.1).
 # N7.1d: also nam2blk[], conf.c's swapdev and boothowto |= RB_ASKNAME, for the kernel's root

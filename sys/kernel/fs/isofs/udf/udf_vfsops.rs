@@ -169,10 +169,10 @@ use sysdefs::fs::mount::{
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::file::FileGlue;
 use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::export::ExportGrant;
+use crate::fs::init::rootvp;
 use crate::fs::isofs::udf::ecma167_udf::{
     AnchorVdp, DescTag, ExtentAd, ExtfileEntry, FileEntry, FilesetDesc, LogvolDesc, LongAd,
     PartDesc, PartMap1, PartMap2, PartMapMeta, PartMapSpare, SpareMapEntry, TAGID_ANCHOR,
@@ -406,8 +406,7 @@ pub fn udf_mountfs<G: ProcGlue>(
     // currently in use (except for root, which might share swap device for miniroot). Flush
     // out any old buffers remaining from a previous use.
     vfs_mountedon(devvp)?;
-    if vcount(devvp) > 1 && !<G::FileGlue as FileGlue>::rootvp().is_some_and(|r| ptr::eq(r, devvp))
-    {
+    if vcount(devvp) > 1 && !rootvp::<G>().is_some_and(|r| ptr::eq(r, devvp)) {
         return Err(Errno::EBUSY);
     }
     let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);
