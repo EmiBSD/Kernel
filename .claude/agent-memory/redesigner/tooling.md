@@ -908,3 +908,7 @@ metadata:
 - (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
+- (N9.0.6) A `macro_rules!` `$n:path` fragment may not be followed by `!=`; `:`, `=`, `=>`, `,` and `;` are fine (`NAME: not 5;`).
+- (N9.0.6) clang gives a C constant with its sign as `const __int128 x = (__int128)(X);`, one `i128 N` in the `-S -emit-llvm` text; no program has to run.
+- (N9.0.6) Write and Edit refuse the main checkout's `target/scratch-backup/` from a worktree agent: keep HANDOFF.md and the logs in the worktree's own `target/` and say so in the report.
+- (N9.0.6) A new `c_abi!` binding changes `sys/lib/sysdefs/check/arm64.rs`: `just abi-headers`, never a hand merge.
