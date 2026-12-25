@@ -84,9 +84,6 @@ pub use sysdefs::file::stat;
 pub mod staticcell;
 pub use sysdefs::proc::syscall;
 #[forbid(unsafe_code)]
-pub mod syscall_mi;
-pub mod syscallargs;
-#[forbid(unsafe_code)]
 pub mod sysctl;
 pub use sysdefs::base::syslimits;
 #[forbid(unsafe_code)]

@@ -4,6 +4,7 @@ paths:
   - "sys/boot/loader/**"
   - "sys/boot/efi/**"
   - "sys/bsd/arch/*/conf/**"
+  - "sys/hal/arch/arm64/{start.S,start.rs,boot.rs,kernel.ld}"
   - "sys/bsd/build.rs"
   - "sys/bsd/main.rs"
   - ".cargo/**"
@@ -24,25 +25,26 @@ paths:
   target/efiboot`, its `ldscript.<arch>` with the hand-written PE header first, and
   `cargo xtask efiboot` (`llvm-objcopy -O binary`). Code that runs before `self_reloc` may not
   use statics, the GOT, formatting or panics.
-- `sys/bsd/stand/` holds `mod.rs` and `bootarg.rs` only (N9 owns them): both archs' `locore0.S`
-  call `bootarg_main`, which takes the arch-neutral `BootInfo` (memory map, DTB/RSDP, the
-  boot DUID, the MP description) from `machine::Cpu::getbootinfo` (boot(8)'s `bootarg` list
-  on amd64, efiboot's `/chosen` on arm64) and calls `stand::start_kernel`: `boothowto`, the
-  DUID, `machine::Machine::early_init`, the banner, then `kern::init_main::main`. The symbol
-  `_start` is arm64's `locore0.S` entry.
-- `sys/bsd/arch/{amd64,arm64}/conf/kernel.ld`: `PHDRS` text/rodata/data (M16d: and the C's
+- arm64's entry is `hal`'s since N9.10: `sys/hal/arch/arm64/start.S` (`_start`), then `boot.rs`'s
+  `boot_landing`, which calls the image's `kernel_start` by name with a `LoaderArgs`.
+  `sys/bsd/stand/` holds `mod.rs` and `bootarg.rs` only (N9.14 owns them): `kernel_start` takes
+  the arch-neutral `BootInfo` (memory map, DTB/RSDP, the boot DUID, the MP description) from
+  `machine::Cpu::getbootinfo` (efiboot's `/chosen` on arm64) and calls `stand::start_kernel`:
+  `boothowto`, the DUID, `machine::Machine::early_init`, the banner, then
+  `kern::init_main::main`. amd64's entry is frozen as it was until N10.
+- `sys/hal/arch/arm64/kernel.ld` and the frozen `sys/frozen/arch/amd64/conf/kernel.ld`: `PHDRS` text/rodata/data (M16d: and the C's
   `openbsd_randomize` `PT_OPENBSD_RANDOMIZE` header over `.openbsd.randomdata` inside rodata,
   which boot(8) fills with the seed; `etext` on both archs), no `.requests` section,
   `.eh_frame*`/`.note*` discarded. arm64 (M14, so efiboot can load it): base
   `0xffffffff80000000`, physical addresses from 0 by `AT()` (efiboot's `LOADADDR` keeps 39
   bits and adds its 64 MB block), `.text.locore0` first, `__bss_start`/`_end`/`end` for
-  `locore0.S`, `ENTRY(__start_phys)` (`_start`'s offset: `e_entry` goes through `LOADADDR`
+  `start.S`, `ENTRY(__start_phys)` (`_start`'s offset: `e_entry` goes through `LOADADDR`
   too). amd64 (M14, so efiboot can
   load it): OpenBSD's `ld.script` layout, `KERNTEXTOFF` `0xffffffff81000000`, physical addresses
   from `0x1000000` by `AT()`, page-aligned sections with the symbols `locore0.S` reads, `.got`
   inside `.data` (nothing after `end`), `ENTRY(start)` (the 32-bit boot(8) entry). The two
   scripts no longer have to be identical.
-  `sys/bsd/build.rs` passes the script with `rustc-link-arg-bins` only when `target_os = "none"`.
+  `sys/bsd/build.rs` (the image package's) passes the script with `rustc-link-arg-bins` only when `target_os = "none"`.
 - `.cargo/config.toml` never sets `[build] target`: a plain `cargo test`/`cargo check` must build
   for the host. Kernel builds always name the target through `just`.
 - Rustflags are per target: `relocation-model=static` (non-PIE higher-half kernel) and

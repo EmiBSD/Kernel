@@ -64,9 +64,8 @@
 //! and `getrtable(2)`, the C file's other two, are `kernel::proc::prot`'s (N4.6a).
 //!
 //! The ABI reaches these through `kernel::api::net` (decision 52; `KernelApi::socket` before
-//! it), whose functions run the system call prologue (pledge, the pinned system calls; every
-//! row is `NOLOCK`) on their `sysent[]` row, still `bsd`'s, whose function is a one-line
-//! adapter to the function here (`sys/kern/socket_glue.rs`, until N9).
+//! it), whose functions run them after the system call prologue (pledge, the pinned system
+//! calls; every one is `NOLOCK`).
 //!
 //! ## Deviations
 //! - `KTRACE` is not configured (`ktrsockaddr`, `ktrmsghdr`, `ktrmmsghdr`, `ktriovec`,
@@ -2681,6 +2680,25 @@ mod tests {
                 testudp::close(so);
             }
         }
+    }
+
+    /// The `<netinet/in.h>` and `<netinet6/in6.h>` items kept here as constants are the
+    /// headers' (from the test of `bsd`'s rows of these calls, gone at N9.9).
+    #[test]
+    fn the_netinet_constants_are_the_headers() {
+        use core::mem::offset_of;
+        use sysdefs::netinet::in_::{self as h, SockaddrIn};
+        use sysdefs::netinet6::in6::SockaddrIn6;
+
+        assert_eq!(i32::from(super::IPPORT_RESERVED), h::IPPORT_RESERVED);
+        assert_eq!(super::IPPROTO_IP, h::IPPROTO_IP);
+        assert_eq!(super::IP_PORTRANGE, h::IP_PORTRANGE);
+        assert_eq!(super::IP_PORTRANGE_LOW, h::IP_PORTRANGE_LOW);
+        assert_eq!(SOCKADDR_IN_SIZE, size_of::<SockaddrIn>());
+        assert_eq!(SIN_PORT_OFFSET, offset_of!(SockaddrIn, sin_port));
+        assert_eq!(SIN_ADDR_OFFSET, offset_of!(SockaddrIn, sin_addr));
+        assert_eq!(SOCKADDR_IN6_SIZE, size_of::<SockaddrIn6>());
+        assert_eq!(SIN_PORT_OFFSET, offset_of!(SockaddrIn6, sin6_port));
     }
 }
 /* </TESTS> */

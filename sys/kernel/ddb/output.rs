@@ -64,13 +64,17 @@
 //! - `db_more`'s `q` calls `db_error(0)`, which cannot unwind out of `db_printf` here
 //!   (`docs/C_TO_RUST.md`, the `db_error` row): it sets [`DbOutput::quit`] instead, which
 //!   drops every character `db_putchar` is given until `db_command_loop` clears it before its
-//!   next prompt. The command runs to its end, silently.
+//!   next prompt. Every walk that prints ends there too: it writes through a `core::fmt::Write`
+//!   that fails (`command.rs`'s `DbOut`) or asks `quit`; what goes on in silence is a list with
+//!   its own end.
 //! - `db_format` returns the formatted bytes as a slice of `buf`; its `#` alternate form is
 //!   Rust's (`0x`, `0o`), which differs from C's `%#lo` (`0`) for octal.
-//! - `set $tabstops` takes any value: a width below 1 is a width of 1, and one that no column
-//!   reaches is the last column. The C divides by 0, or never leaves `db_force_whitespace`
-//!   (docs/OPENBSD_BUGS.md, row 1165). A `$maxwidth` far below 0 does not wrap around in
+//! - `set $tabstops` takes any value, which counts as the nearest of the 1 to 16 that
+//!   `sysctl ddb.tab_stop_width` takes. The C divides by 0, never leaves `db_force_whitespace` or
+//!   prints two thousand million spaces (docs/OPENBSD_BUGS.md, row 1165). A `$maxwidth` far below 0 does not wrap around in
 //!   `db_end_line`.
+//! - `db_stack_dump`'s limit is 128 frames: the C's 256, which counts two a frame on arm64
+//!   (docs/OPENBSD_BUGS.md, row 1183).
 //!
 //! ## Redesign
 //! - The variables are a [`DbOutput`], a member of the debugger ([`Ddb`]); each is an atomic,
@@ -78,7 +82,7 @@
 //! - `db_stack_dump` reads its own frame's address with `hal::cpu::trap::frame_address` and is
 //!   not inlined, so the trace starts at the function that calls it.
 
-use core::fmt::Arguments;
+use core::fmt::{self, Arguments};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use hal::cpu::cpu_number;
@@ -99,6 +103,11 @@ pub const DB_MAX_WIDTH: i32 = 80;
 const DB_MIN_MAX_WIDTH: i32 = 20;
 /// Minimum max line.
 const DB_MIN_MAX_LINE: i32 = 3;
+
+/// The least width of a tab stop (`sysctl ddb.tab_stop_width`'s bounds, `db_usrreq.c`).
+pub const DB_MIN_TAB_STOP: i32 = 1;
+/// The greatest.
+pub const DB_MAX_TAB_STOP: i32 = 16;
 
 /// `CTRL(c)` as `db_output.c` defines it: `(c) & 0xff`, which on a byte is the byte itself.
 #[allow(clippy::identity_op)] // the C expression, kept so the quirk stays visible
@@ -173,7 +182,8 @@ impl DbOutput {
 
     /// `NEXT_TAB(i)`: the first tab stop after column `i`.
     fn next_tab(&self, i: i32) -> i32 {
-        let w = self.tab_stop_width.load(Ordering::Relaxed).max(1);
+        let w = self.tab_stop_width.load(Ordering::Relaxed);
+        let w = w.clamp(DB_MIN_TAB_STOP, DB_MAX_TAB_STOP);
         (i / w).saturating_add(1).saturating_mul(w)
     }
 
@@ -349,6 +359,20 @@ pub fn db_format<'a>(
     &buf[..end]
 }
 
+/// `printf(9)` as the writer of a trace, each line one call of it.
+struct Printf;
+
+impl fmt::Write for Printf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.write_fmt(format_args!("{s}"))
+    }
+
+    fn write_fmt(&mut self, args: Arguments<'_>) -> fmt::Result {
+        printf(args);
+        Ok(())
+    }
+}
+
 /// `db_stack_dump`: prints a stack trace of the current CPU through `printf`, guarding against
 /// a fault while tracing.
 #[inline(never)]
@@ -369,11 +393,9 @@ pub fn db_stack_dump(ddb: &Ddb) {
         ddb,
         frame_address(),
         true,
-        256, /* low limit */
+        128, /* low limit */
         b"",
-        &mut |args| {
-            printf(args);
-        },
+        &mut Printf,
     );
     printf(format_args!("End of stack trace.\n"));
     intrace.store(0, Ordering::Release);
@@ -432,15 +454,19 @@ mod tests {
         assert_eq!(output(ddb, b"a\tb  \n"), b"a       b\n");
     }
 
-    /// `set $tabstops` with what is no width: the C divides by 0 or never comes back (row 1165).
+    /// `set $tabstops` with what is no width: the C divides by 0, never comes back or prints as
+    /// many spaces as it says (row 1165).
     #[test]
-    fn a_tab_stop_of_no_width_is_one_column() {
+    fn a_tab_stop_of_any_width_is_of_1_to_16() {
         for width in [0, -1, -8, i32::MIN] {
             let ddb = &tabs(width);
             assert_eq!(output(ddb, b"a\tb\n"), b"a b\n", "$tabstops = {width}");
         }
-        for width in [i32::MAX, i32::MAX - 1, 0x4000_0001] {
+        for width in [i32::MAX, i32::MAX - 1, 0x4000_0001, 17] {
             let ddb = &tabs(width);
+            let mut wide = std::vec![b' '; 18];
+            (wide[0], wide[16], wide[17]) = (b'a', b'b', b'\n');
+            assert_eq!(output(ddb, b"a\tb\n"), wide, "$tabstops = {width}");
             for i in [0, 1, 79, 0x4000_0001, i32::MAX - 1] {
                 assert!(ddb.out.next_tab(i) > i, "$tabstops = {width}, column {i}");
             }

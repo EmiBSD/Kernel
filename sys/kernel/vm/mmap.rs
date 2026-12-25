@@ -83,8 +83,7 @@
 //! ## Redesign
 //! - The system calls are functions of the address space (`&Vmspace`) and of their typed
 //!   arguments, returning `Result` (the value of `*retval` in the `Ok` of `mmap` and
-//!   `mquery`); `bsd`'s `sysent[]` adapters (`sys/kern/vm_bsd.rs`) unpack the `sysargs` and
-//!   pass the thread and `p->p_vmspace`. N5.0: the thread is the C's `struct proc *p`
+//!   `mquery`); `kernel::api::vm` passes the thread and `p->p_vmspace`. N5.0: the thread is the C's `struct proc *p`
 //!   (`&Thread<G>`), whose fields the calls read themselves (the limits, `ps_wxcounter`, the
 //!   kbind words under `ps_mtx`, `ps_libcpin`, `P_HASSIBLING`); `sigexit` is
 //!   `kernel::sig`'s and `PROC_PC` `hal::cpu::trap::proc_pc`. What is not the kernel's yet is the

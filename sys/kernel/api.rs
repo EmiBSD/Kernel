@@ -23,19 +23,23 @@
 //! `abi` -> `kernel` -> `hal`; this crate never names `abi`.
 //!
 //! The functions are grouped as the kernel's modules are, and as `abi`'s files are:
-//! [`proc`] (the processes, futex(2), sigreturn(2)), [`vm`], [`file`] (pipe(2) and the
-//! descriptors), [`event`], [`time`], [`base`] (sysctl(2), sendsyslog(2), reboot(2)),
-//! [`fs`] (the VFS and nfssvc(2)) and [`net`] (the sockets), plus [`syscall_legacy`], the
-//! `Legacy` path of the system calls nothing translates yet, and [`syscall_return`], the
+//! [`proc`] (the processes and the scheduler's calls), [`sig`], [`vm`], [`file`] (pipe(2) and
+//! the descriptors), [`event`], [`time`], [`base`] (sysctl(2), sendsyslog(2), reboot(2),
+//! getentropy(2)), [`fs`] (the VFS and nfssvc(2)) and [`net`] (the sockets), plus [`nosys`],
+//! a number no system call has, and [`syscall_return`], the
 //! end of every system call (`mi_syscall_return`), which the ABI calls once it wrote the
 //! trapping thread's return registers (decision 53: the per-arch convention is the ABI's).
 //!
-//! Every one of them still runs its call's `sysent[]` row, which `bsd` holds, through
-//! `mi_syscall` (the credentials, the `MAP_STACK` check, the pinned syscalls, pledge, the
-//! kernel lock): the same prologue and the same row as the `Legacy` path, so the two paths
-//! cannot diverge. The rows are reached through one bridge, [`crate::syscall::LegacySyscalls`]
-//! (`bridges.toml`, paid by N9, when the rows and `bsd` go); a function moves to call the
-//! kernel's own function directly when its row leaves `bsd`.
+//! Upstream: sys/sys/syscallargs.h @ 3ce1f3f79392
+//! LZ: sys/sys/syscallargs.rs@e8249449d905
+//!
+//! Every system call has one prologue, [`run`]: the call's own number checked, then
+//! `mi_syscall` (the credentials, the `MAP_STACK` check, the pinned system calls, `pledge(2)`,
+//! the kernel lock unless the call is `SY_NOLOCK`) on the running thread, around the kernel's
+//! function for the call. A function here is that function's name and the arguments, typed as
+//! `syscalls.master` declares them and named as it names them, in its order (`cargo xtask
+//! gen-syscalls --check`); it decides nothing. A number that no system call has is [`nosys`]'s,
+//! through the same prologue, as the C's `sys_nosys` entry.
 //!
 //! ## Redesign
 //! - Decision 22 (N2.4) made this module the kernel's side of `hal::api::KernelApi`: a table
@@ -52,9 +56,21 @@
 //!   `kern_time.rs`, `kern_sig.rs`, `vfs_syscalls.rs`, `socket_glue.rs`, `kern_xxx.rs`);
 //!   they move here as they were, named after their `KernelApi` member (`native_read` is
 //!   [`file::read`]), with `bsd`'s `kern_descrip::native` and `vm_bsd`'s `native` as
-//!   [`native`] and [`native_rval`] over the bridge. Same arguments, same number check, same
+//!   `native` and `native_rval` over the bridge. Same arguments, same number check, same
 //!   return registers (the vm calls and pipe(2) still run the row over registers of their
 //!   own), same errno.
+//! - N9.9: the functions ran their call's row of `sysent[]`, which `bsd` held, through the
+//!   `LegacySyscalls` bridge: the arguments were packed into registers again, and unpacked by
+//!   the row's `struct sys_*_args`. The row's few lines are the body here, over typed
+//!   arguments, and the table is gone; [`run`] is `mi_syscall` over the kernel's own threads
+//!   (`kernel::kern::Kern`) with the flags of `kernel::syscall::flags`.
+//! - `<sys/syscallargs.h>`'s `struct sys_*_args`, a register-wide union per argument over the
+//!   block of registers, are these functions' parameters: `abi::scarg` reads each argument
+//!   from its register by its C type, and `gen-syscalls --check` compares the names and the
+//!   order with `syscalls.master`.
+//!
+//! ## Deviations
+//! - `swapctl(2)` is not ported: its number is [`nosys`]'s.
 
 pub mod base;
 pub mod event;
@@ -62,31 +78,56 @@ pub mod file;
 pub mod fs;
 pub mod net;
 pub mod proc;
+pub mod sig;
 pub mod time;
 pub mod vm;
 
-use hal::syscall::{ENOSYS, Register, Rval, SysArgs, SysResult};
+use core::pin::Pin;
 
-pub use crate::syscall::legacy_syscall as syscall_legacy;
+use hal::syscall::{ENOSYS, Register, Rval, SysResult};
+use sysdefs::base::errno::Errno;
+use sysdefs::proc::syscall::SYS_MAXSYSCALL;
+
+use crate::kern::Kern;
+use crate::proc::Thread;
+use crate::syscall::flags::FLAGS;
+use crate::syscall::{mi_syscall, syscall_lock};
+
 /// `mi_syscall_return`, which the ABI's per-arch handler calls after it wrote the return
-/// registers (decision 53), through the kernel's own trap table (`kernel::trap`, decision 56).
+/// registers (decision 53): `kernel::trap`'s door (decision 56).
 pub use crate::trap::syscall_return;
 
-/// A `Native` call: `ENOSYS` unless `nr` is `want`'s number, else row `nr` of `sysent[]`
-/// through `mi_syscall` with `args` and the trap's return registers, as on the `Legacy` path.
-fn native(nr: Register, want: i32, args: SysArgs, rval: &mut Rval) -> SysResult {
+/// System call `want`, entered with number `nr`: `ENOSYS` before anything else when the number
+/// is another call's (the ABI's table would have a wrong entry), else `mi_syscall` for the
+/// running thread around `body`, the kernel's function for the call over its return registers.
+#[inline]
+fn run(
+    nr: Register,
+    want: i32,
+    rval: &mut Rval,
+    body: impl FnOnce(Pin<&Thread<Kern>>, &mut Rval) -> Result<(), Errno>,
+) -> SysResult {
     if nr != want as Register {
         return Err(ENOSYS);
     }
-    syscall_legacy(nr, &args, rval)
+    let lock = syscall_lock(FLAGS[want as usize], nr);
+    hal::cpu::thread::with_current::<Thread<Kern>, _>(|p| {
+        mi_syscall(p, nr, lock, rval, |rv| body(p, rv))
+    })
+    .map_err(Errno::as_i32)
 }
 
-/// A `Native` call whose row writes return registers of its own (the vm calls): as
-/// [`native`], with `rval[0]` back in the `Ok`.
-fn native_rval(nr: Register, want: i32, args: SysArgs) -> Result<Register, i32> {
-    let mut rval: Rval = [0, 0];
-    native(nr, want, args, &mut rval)?;
-    Ok(rval[0])
+/// A number that no system call has: `ENOSYS` for one outside the table, which the C's traps
+/// refuse before `mi_syscall`, else the prologue and `sys_nosys`, which signals the thread
+/// (`SIGSYS`) under the kernel lock and answers `ENOSYS`.
+pub fn nosys(nr: Register, rval: &mut Rval) -> SysResult {
+    if nr <= 0 || nr >= SYS_MAXSYSCALL as Register {
+        return Err(ENOSYS);
+    }
+    hal::cpu::thread::with_current::<Thread<Kern>, _>(|p| {
+        mi_syscall(p, nr, true, rval, |_| Err(crate::sig::nosys(p)))
+    })
+    .map_err(Errno::as_i32)
 }
 /* </CODE> */
 
@@ -98,130 +139,14 @@ fn native_rval(nr: Register, want: i32, args: SysArgs) -> Result<Register, i32> 
 )]
 mod tests {
     use super::*;
-    use crate::syscall::{LegacySyscalls, install_legacy_syscalls};
     use sysdefs::proc::syscall::{
-        SYS_clock_gettime, SYS_close, SYS_dup, SYS_fork, SYS_getdtablecount, SYS_kevent, SYS_mmap,
-        SYS_munlockall, SYS_open, SYS_pipe, SYS_pipe2, SYS_pwritev, SYS_read, SYS_reboot,
-        SYS_recvfrom, SYS_socket,
+        SYS_close, SYS_dup, SYS_getdtablecount, SYS_read, SYS_reboot, SYS_socket,
     };
 
-    /// The `sysent[]` rows of the kernel's test process: the number into `rval[0]`, the
-    /// first argument into `rval[1]`; `Ok` when the first argument is 8, else the number
-    /// times a million plus the six arguments as decimal digits (9 outside 0..=9).
-    struct Rows;
-
-    impl LegacySyscalls for Rows {
-        fn syscall(&self, code: Register, args: &SysArgs, rval: &mut Rval) -> SysResult {
-            rval[0] = code;
-            rval[1] = args[0];
-            if args[0] == 8 {
-                return Ok(());
-            }
-            let digits = args.iter().fold(0, |acc, &a| {
-                acc * 10 + if (0..=9).contains(&a) { a as i32 } else { 9 }
-            });
-            Err(code as i32 * 1_000_000 + digits)
-        }
-    }
-
-    static ROWS: Rows = Rows;
-
-    /// Registers [`ROWS`] once per process, every test waiting until it is visible (a second
-    /// `OnceStatic::set` racing the first fails at once and may still read `None`).
-    fn rows() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let _ = install_legacy_syscalls(&ROWS);
-        });
-    }
-
-    /// Each group's functions run their own number's row with the arguments in
-    /// `<sys/syscallargs.h>`'s order and zeros after, over the trap's return registers.
-    #[test]
-    fn each_call_runs_its_own_row_with_its_arguments_in_order() {
-        rows();
-        let mut rval = [-7; 2];
-        let n = |nr: i32| nr as Register;
-        let e = |nr: i32, digits: i32| Err(nr * 1_000_000 + digits);
-        assert_eq!(
-            file::read(n(SYS_read), 1, 2, 3, &mut rval),
-            e(SYS_read, 123_000)
-        );
-        assert_eq!(rval, [n(SYS_read), 1]);
-        assert_eq!(
-            file::close(n(SYS_close), 1, &mut rval),
-            e(SYS_close, 100_000)
-        );
-        assert_eq!(
-            file::pwritev(n(SYS_pwritev), 1, 2, 3, 4, &mut rval),
-            e(SYS_pwritev, 123_400)
-        );
-        assert_eq!(
-            event::kevent(n(SYS_kevent), 1, (2, 3), (4, 5), 6, &mut rval),
-            e(SYS_kevent, 123_456)
-        );
-        assert_eq!(
-            fs::open(n(SYS_open), 1, 2, 3, &mut rval),
-            e(SYS_open, 123_000)
-        );
-        assert_eq!(
-            net::recvfrom(n(SYS_recvfrom), 1, 2, 3, 4, 5, 6, &mut rval),
-            e(SYS_recvfrom, 123_456)
-        );
-        assert_eq!(
-            net::socket(n(SYS_socket), 1, 2, 3, &mut rval),
-            e(SYS_socket, 123_000)
-        );
-        assert_eq!(proc::fork(n(SYS_fork), &mut rval), e(SYS_fork, 0));
-        assert_eq!(
-            time::clock_gettime(n(SYS_clock_gettime), 1, 2, &mut rval),
-            e(SYS_clock_gettime, 120_000)
-        );
-        assert_eq!(
-            base::reboot(n(SYS_reboot), 1, &mut rval),
-            e(SYS_reboot, 100_000)
-        );
-        assert_eq!(rval, [n(SYS_reboot), 1]);
-        let mut rval = [-7; 2];
-        assert_eq!(
-            syscall_legacy(9, &[1, 2, 3, 4, 5, 6], &mut rval),
-            e(9, 123_456)
-        );
-        assert_eq!(rval, [9, 1]);
-    }
-
-    /// The vm calls and pipe(2) run their row over registers of their own: the trap's are
-    /// not the row's, and `mmap(2)`'s address is the row's `rval[0]`, in the `Ok`.
-    #[test]
-    fn the_vm_calls_and_pipe_keep_their_own_return_registers() {
-        rows();
-        assert_eq!(
-            vm::mmap(SYS_mmap as Register, 8, 2, 3, 4, 5, 6),
-            Ok(SYS_mmap as usize)
-        );
-        assert_eq!(
-            vm::mmap(SYS_mmap as Register, 1, 2, 3, 4, 5, 6),
-            Err(SYS_mmap * 1_000_000 + 123_456)
-        );
-        assert_eq!(
-            vm::munlockall(SYS_munlockall as Register),
-            Err(SYS_munlockall * 1_000_000)
-        );
-        assert_eq!(
-            file::pipe2(SYS_pipe as Register, 1, 0),
-            Err(SYS_pipe * 1_000_000 + 100_000)
-        );
-        assert_eq!(
-            file::pipe2(SYS_pipe2 as Register, 1, 2),
-            Err(SYS_pipe2 * 1_000_000 + 120_000)
-        );
-    }
-
-    /// A function reached with another call's number answers `ENOSYS` before it reaches a
-    /// row, and leaves the return registers alone (`bsd`'s glue's check, kept).
+    /// A function reached with another call's number answers `ENOSYS` before the prologue (no
+    /// thread runs here: the prologue would `panic(9)`), and leaves the return registers alone.
     #[test]
     fn a_call_refuses_another_number() {
-        rows();
         let enosys = Err(ENOSYS);
         let mut rval: Rval = [-7, -7];
         let nr = SYS_dup as Register;
@@ -240,8 +165,25 @@ mod tests {
         );
         assert_eq!(net::ypconnect(SYS_socket as Register, 1, &mut rval), enosys);
         assert_eq!(rval, [-7, -7]);
+        assert_eq!(base::reboot(SYS_read as Register, 0, &mut rval), enosys);
+        assert_eq!(
+            base::getentropy(SYS_reboot as Register, 0, 0, &mut rval),
+            enosys
+        );
+        assert_eq!(rval, [-7, -7]);
         assert_eq!(file::pipe2(SYS_read as Register, 0, 0), enosys);
         assert_eq!(vm::munlockall(SYS_read as Register), enosys);
+    }
+
+    /// A number outside the table is `ENOSYS` with no prologue, as the C's traps have it: 0,
+    /// a negative one and `SYS_MAXSYSCALL`.
+    #[test]
+    fn a_number_outside_the_table_is_enosys_at_once() {
+        let mut rval: Rval = [-7, -7];
+        for nr in [0, -1, Register::MIN, SYS_MAXSYSCALL as Register, 100_000] {
+            assert_eq!(nosys(nr, &mut rval), Err(ENOSYS), "{nr}");
+        }
+        assert_eq!(rval, [-7, -7]);
     }
 }
 /* </TESTS> */

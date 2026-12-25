@@ -1039,6 +1039,47 @@ pub fn rtable_walk(
     Ok(())
 }
 
+/// [`rtable_walk`] for ddb's `show all routes`, in a kernel that is stopped: `func(rt)` on every
+/// route of the table, whose lock is kept until the end, since nobody else runs; the first `Err`
+/// stops the walk and is answered. `None`, at once, when somebody holds the table's lock or waits
+/// for it. `Some(Ok(()))` without a table. It waits for no lock and wakes nobody.
+pub fn rtable_walk_stopped<E>(
+    rtableid: u32,
+    af: SaFamily,
+    mut func: impl FnMut(&Rtentry) -> Result<(), E>,
+) -> Option<Result<(), E>> {
+    let Some(tbl) = rtable_get(rtableid, af) else {
+        return Some(Ok(()));
+    };
+    // The process ddb stopped may be the writer: asking for the lock again would be panic(9).
+    // And letting go of a lock that somebody waits for wakes him.
+    if tbl.r_lock.status() != 0 || tbl.r_lock.has_waiters() {
+        return None;
+    }
+    let w = tbl.r_lock.try_write()?;
+    let g = smr::read();
+    let mut ai = ArtIter::new();
+    let mut rt = tbl
+        .r_art
+        .art_iter_open(&mut ai, &w, &g)
+        .map(|an| an.get().an_value.load(&g).map(SmrRef::arc));
+    while let Some(first) = rt {
+        let mut next = first;
+        while let Some(rt) = next {
+            if let Err(e) = func(&rt) {
+                tbl.r_art.art_iter_close(&mut ai, &w, &g);
+                return Some(Err(e));
+            }
+            next = rt.rt_next.load(&g).map(SmrRef::arc);
+        }
+        rt = tbl
+            .r_art
+            .art_iter_next(&mut ai, &w, &g)
+            .map(|an| an.get().an_value.load(&g).map(SmrRef::arc));
+    }
+    Some(Ok(()))
+}
+
 /// `rtable_read(rtableid, af, func)`: `func(rt, rtableid)` on every route of the table, in
 /// the tree's order, the table's lock held throughout (the callback may sleep, as
 /// `sysctl_dumpentry`'s copyout does: each route is lent through a counted handle taken in a
@@ -1551,6 +1592,27 @@ mod tests {
         );
         assert!(at.as_ref().is_some_and(|r| PoolArc::ptr_eq(r, &net)));
         drop(at);
+        // ddb's walk sees the same, and stops at the first error with the table as it was.
+        let mut seen = Vec::new();
+        let walked = rtable_walk_stopped(0, AF_INET, |rt| {
+            seen.push(rt.rt_plen());
+            Ok::<(), ()>(())
+        });
+        assert_eq!((walked, &seen[..]), (Some(Ok(())), &[0, 24, 32][..]));
+        let first = rtable_walk_stopped(0, AF_INET, |rt| Err::<(), u32>(rt.rt_plen()));
+        assert_eq!(first, Some(Err(0)));
+        assert_eq!(rtable_walk_stopped(9, AF_INET, |_| Err(())), Some(Ok(())));
+        // It never waits: neither for a writer (this thread may be it, whom the lock would tell
+        // `enter write deadlock`) nor for a reader.
+        let lock = &rtable_get(0, AF_INET).expect("table 0").r_lock;
+        let w = lock.write();
+        assert_eq!(rtable_walk_stopped(0, AF_INET, |_| Err(())), None);
+        drop(w);
+        let r = lock.read();
+        assert_eq!(rtable_walk_stopped(0, AF_INET, |_| Err(())), None);
+        drop(r);
+        assert_eq!(rtable_walk_stopped(0, AF_INET, |_| Err(())), Some(Err(())));
+        assert_eq!(lock.status(), 0);
 
         assert_eq!(
             rtable_delete(0, v(&sin([10, 0, 3, 0])), Some(v(&m24)), &net),

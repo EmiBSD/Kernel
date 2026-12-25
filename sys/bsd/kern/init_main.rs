@@ -104,7 +104,6 @@ use crate::kern::kern_sig::{siginit, signal_init};
 use crate::kern::kern_synch::tsleep_nsec;
 use crate::kern::kern_task::taskq_init;
 use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
-use crate::kern::pipe_glue::pipe_init;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::tty::tty_init;
 use crate::kern::uipc_domain::domaininit;
@@ -250,13 +249,13 @@ pub fn main() -> ! {
     filedesc_init();
 
     // Initialize pipes.
-    pipe_init();
+    kernel::file::pipe::pipe_init();
 
     // Initialize kqueues.
     crate::kern::kern_event::kqueue_init();
 
     // Initialize futexes.
-    crate::kern::sys_futex::futex_init();
+    kernel::sched::futex::futex_init();
     // tslp_init: `kernel::sched::thrsleep`'s buckets are const initialisers; nothing to run.
 
     // Create credentials.

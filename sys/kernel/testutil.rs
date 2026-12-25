@@ -22,9 +22,9 @@
 //! in `lib.rs`), in safe code: this crate forbids `unsafe`, its tests included.
 //!
 //! `hal` keeps its own doubles crate-private (`sys/hal/testutil.rs`); this crate's tests, and
-//! `bsd`'s (`sys/kern/pipe_glue.rs`), run in a process of their own, so they register these
-//! instead (never the real bridges), once, the first time a test calls [`install`]. What they keep per test thread (the running "process" and "CPU"
-//! words, the pending sleep) lets two test threads contend for a lock and sleep and wake each
+//! `bsd`'s and `abi`'s, run in a process of their own, so they register these instead (never
+//! the real bridges), once, the first time a test calls [`install`]. What they keep per test
+//! thread (the running "process" and "CPU" words, the pending sleep) lets two test threads contend for a lock and sleep and wake each
 //! other as two processes do.
 //!
 //! - `IntrHardware` (installed as a controller is, `hal::cpu::intr::install`; no bridge since
@@ -1973,6 +1973,131 @@ std::thread_local! {
     static UIOMOVE_WAITS: Cell<usize> = const { Cell::new(0) };
     static WAKEUP_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static UIOMOVE_HOOK: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Where a test program's instruction for system call `code` is ([`on_stack`]'s pins).
+pub const fn pc_of(code: i32) -> usize {
+    0x1000_0000 + 8 * (code + 1) as usize
+}
+
+/// A thread that the whole system call prologue lets by ([`on_stack`]).
+pub struct OnStack<G: ProcGlue> {
+    _pages: MutexGuard<'static, ()>,
+    /// The thread, alone in its process, the `curproc`.
+    pub p: core::pin::Pin<&'static Thread<G>>,
+    /// A `MAP_STACK` mapping of four pages.
+    pub stk: usize,
+    /// Another, a plain one.
+    pub plain: usize,
+}
+
+impl<G: ProcGlue> OnStack<G> {
+    /// The thread enters system call `code` as a program does: from its pinned instruction, on
+    /// a `MAP_STACK` stack.
+    pub fn enters(&self, code: i32) {
+        hal::cpu::trap::set_user_regs(
+            pc_of(code),
+            self.stk + 2 * hal::arch::current::param::PAGE_SIZE,
+        );
+    }
+}
+
+impl<G: ProcGlue> Drop for OnStack<G> {
+    fn drop(&mut self) {
+        hal::cpu::trap::set_user_regs(0, 0);
+    }
+}
+
+/// A thread of glue `G`, alone in process `pid` with a real address space, that may make the
+/// system calls `calls`: its libc's pin table names each at [`pc_of`]. `SIGSEGV` is caught,
+/// so that `trapsignal` delivers it through the machine's frame (recorded). `enter` makes it
+/// the running thread and gives it the address space, as its glue has them.
+pub fn on_stack<G: ProcGlue>(
+    pid: sysdefs::base::types::Pid,
+    calls: &[i32],
+    enter: impl FnOnce(core::pin::Pin<&'static Thread<G>>, crate::vm::map::VmspaceRef),
+) -> OnStack<G> {
+    use crate::proc::cred::{CredRef, Ucred};
+    use crate::proc::{PinTable, process_alloc, procinit, thread_alloc};
+    use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
+    use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_STACK, uvm_mapflag};
+    use hal::arch::current::param::PAGE_SIZE;
+    use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
+    use hal::mem::malloc::{M_WAITOK, MArray};
+    use sysdefs::proc::syscall::SYS_MAXSYSCALL;
+    use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
+
+    let pages = pages_install(1024 * 4096);
+    init_shared_once();
+    let _ = crate::vm::anon::uvm_anon_init(0);
+    let _ = crate::vm::amap::amap_init(0);
+    let _ = crate::vm::aobj::uao_init();
+    hal::vm::pmap::init();
+    uvm_map_init();
+    crate::vm::fault::uvmfault_init();
+
+    let vm = uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, false);
+    let map = |mut va: usize, extra| {
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(
+            rw,
+            rw | PROT_EXEC,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_COPYONW | UVM_FLAG_FIXED | extra,
+        );
+        uvm_mapanon(&vm.vm_map, &mut va, 4 * PAGE_SIZE, 0, flags).expect("mapped");
+        va
+    };
+    let stk = map(0x4800_0000, UVM_FLAG_STACK);
+    let plain = map(0x4900_0000, 0);
+
+    hal::sync::klock::kernel_lock();
+    procinit::<G>(64, 64);
+    let pr = process_alloc::<G>(pid);
+    drop(pr.set_ucred(CredRef::new(Ucred::new())));
+    crate::sig::test_sigacts(&pr);
+    let t = thread_alloc::<G>(&pr);
+    drop(t.set_cred(pr.ucred()));
+    hal::sync::klock::kernel_unlock();
+    // libc's pins.
+    let start = pc_of(-1);
+    drop(pr.ps_libcpin.replace(PinTable {
+        start,
+        end: start + 0x1000,
+        pins: MArray::new(
+            crate::vm::mmap::M_PINSYSCALL,
+            M_WAITOK,
+            SYS_MAXSYSCALL,
+            |i| {
+                if calls.contains(&(i as i32)) {
+                    (pc_of(i as i32) - start) as u32
+                } else {
+                    0
+                }
+            },
+        ),
+    }));
+    let t: &'static hal::mem::pool::PoolBox<Thread<G>> = Box::leak(Box::new(t));
+    let p = hal::ds::pin::pin_static::<Thread<G>>(t);
+    {
+        let mut g = pr.ps_mtx.lock();
+        pr.ps_threads.insert_tail(&mut g, p);
+    }
+    pr.ps_threadcnt.set(1);
+    enter(p, vm);
+    let mut sa = sysdefs::sig::signal::Sigaction {
+        sa_handler: 0x4000,
+        ..Default::default()
+    };
+    crate::sig::setsigvec(&p, sysdefs::sig::signal::SIGSEGV, &mut sa);
+    core::mem::forget(pr);
+    OnStack {
+        _pages: pages,
+        p,
+        stk,
+        plain,
+    }
 }
 
 /// Runs `f` with the process of `p` pledged to `promises` and "error", its thread as in a system

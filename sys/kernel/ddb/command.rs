@@ -104,10 +104,13 @@
 //!   the printers of an address the operator typed (`show mbuf`, `socket`, `route`: `peek.rs`)
 //!   read through the same checkpoint (`DbCallToken::peek`); faults in other commands are not
 //!   recovered: `x` and `w` do not read memory (`db_get_value`/`db_put_value` not ported).
-//! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
-//!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
-//!   the lock's reader).
-//! - `show route` and `show all routes` say "the net lock is not held" when nobody holds it.
+//! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock in use" when ddb stopped its
+//!   CPU in the middle of a change under the kernel lock (the tid hash opens only through the
+//!   lock's reader).
+//! - `show route` and `show all routes` say "the net lock is not held" when nobody holds it, and
+//!   the latter "locked" of a table whose lock somebody holds or waits for: the C sleeps for that
+//!   lock (docs/OPENBSD_BUGS.md, row 1169). No command waits for a lock: those that need one say
+//!   that it is held.
 //! - `db_error` does not `longjmp` to `db_recover`: it returns a [`DbError`], which every
 //!   function that can reach it propagates as the `Err` of a [`DbResult`] up to
 //!   `db_command_loop`, where the C's `setjmp` was (`docs/C_TO_RUST.md`). Commands return a
@@ -355,7 +358,7 @@ static DB_COMMAND_TABLE: &[DbRow] = &[
 
 /// The debugger's console as a `core::fmt::Write`, for the kernel's printers; it fails once the
 /// operator has seen enough (`db_more`'s `q`), which ends the printer.
-struct DbOut<'a>(&'a Ddb);
+pub(super) struct DbOut<'a>(pub(super) &'a Ddb);
 
 impl fmt::Write for DbOut<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -807,13 +810,13 @@ fn db_proc_print_cmd(
         hal::sync::sleep::curproc_word() as i32
     };
     if modif.first() == Some(&b't') {
-        // The tid hash is `[K]`: it opens through a reader of the kernel lock, which only
-        // the CPU holding that lock can make; ddb entered without it says so.
-        if !hal::sync::klock::kernel_lock_held() {
-            db_printf(ddb, format_args!("kernel lock not held\n"));
+        // The tid hash is `[K]`: it opens through a reader of the kernel lock, which a thread
+        // stopped in the middle of a change under that lock does not lend.
+        let Some(r) = hal::sync::klock::try_reader() else {
+            db_printf(ddb, format_args!("kernel lock in use\n"));
             return Ok(());
-        }
-        if tfind::<Kern, _>(&hal::sync::klock::reader(), tid).is_none() {
+        };
+        if tfind::<Kern, _>(&r, tid).is_none() {
             db_printf(ddb, format_args!("not found\n"));
             return Ok(());
         }
@@ -1123,7 +1126,7 @@ fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     let mut chunk = [0u8; 64];
     for (from, to) in [(off, bufs), (0, off)] {
         let mut p = from;
-        while p < to {
+        while p < to && !ddb.out.quit.load(Ordering::Relaxed) {
             let want = (to - p).min(chunk.len());
             let n = msgbuf_read(Buf::Msgbuf, p, &mut chunk[..want]);
             if n == 0 {
@@ -1143,9 +1146,7 @@ fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
 /// `db_stack_trace_cmd`: `trace[/tu] [addr][,count]`, `bt`. A count of -1 (none given) is "no
 /// limit", as the C's signed counter makes it.
 fn db_stack_trace_cmd(ddb: &Ddb, addr: DbExpr, have_addr: bool, count: DbExpr, modif: &[u8]) {
-    db_stack_trace_print(ddb, addr as usize, have_addr, count, modif, &mut |args| {
-        db_printf(ddb, args);
-    });
+    db_stack_trace_print(ddb, addr as usize, have_addr, count, modif, &mut DbOut(ddb));
 }
 
 /// `db_find_xtrn_sym_and_offset` (`db_sym.c`): the symbol at or before `value` and the

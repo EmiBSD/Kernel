@@ -86,8 +86,8 @@
 /* <CODE> */
 //! `bsd`'s descriptors over the kernel's (`kernel::file`, `kernel::file::descrip`): the glue the
 //! kernel's open files and tables are instantiated with ([`BsdFileGlue`]: the objects a
-//! file holds, the hooks into the vnode layer, the sockets, kqueue and signals), the
-//! `sysent[]` rows of the descriptor system calls, and the `/dev/fd` driver.
+//! file holds, the hooks into the vnode layer, the sockets, kqueue and signals), and the
+//! names the rest of `bsd` calls.
 //!
 //! Upstream: sys/kern/kern_descrip.c @ 3ce1f3f79392
 //! Upstream: sys/sys/file.h @ 3ce1f3f79392
@@ -98,15 +98,14 @@
 //! - N4.3: `kern_descrip.c`'s descriptor management moved into `kernel::file::descrip` and
 //!   `struct file` into `kernel::file`; this module is what stays `bsd`'s until the
 //!   subsystems a file points at move: the hooks of
-//!   [`BsdFileGlue`] (a `bridges.toml` row, `FileGlue`), the open files' tables, the
-//!   `sysent[]` rows (`sys_dup` ... `sys_getdtablecount`, which call the kernel's typed
-//!   entries) and `filedescopen`; the twenty `Native` entries (`FD_ENTRIES` until decision
-//!   52) are `kernel::api::file`'s, each running `mi_syscall` on its own `sysent[]` row, so
-//!   the prologue, pledge and the pinned syscalls stay on the path as for the vm calls. The module keeps LZ's path, which the frozen amd64
-//!   `conf.rs` imports `filedescopen` from (decision 44).
+//!   [`BsdFileGlue`] (a `bridges.toml` row, `FileGlue`) and the open files' tables. The
+//!   module keeps LZ's path, which the frozen amd64 `conf.rs` imports `filedescopen` from
+//!   (decision 44).
 //! - N9.7: `f_data`'s enum is `kernel::file::FileData` ([`BsdFileData`] names it over `bsd`'s
 //!   processes), which gives each object with the kernel's operations; `struct fileops`,
 //!   `numfiles` and `maxfiles` are the kernel's too.
+//! - N9.9: the `sysent[]` rows (`sys_dup` ... `sys_getdtablecount`) are gone: each call's body
+//!   is `kernel::api::file`'s.
 
 pub use kernel::file::descrip::{
     dupfdopen, fd_checkclosed, fd_getfile, fd_getfile_flags, fd_iterfile, fdalloc, fdcopy,
@@ -118,12 +117,6 @@ use crate::sys::errno::Errno;
 use crate::sys::file::FileRef;
 use crate::sys::filedesc::FdGuard;
 use crate::sys::proc::Proc;
-use crate::sys::syscallargs::{
-    SysCloseArgs, SysClosefromArgs, SysDup2Args, SysDup3Args, SysDupArgs, SysFcntlArgs,
-    SysFlockArgs, SysFpathconfArgs, SysFstatArgs,
-};
-use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::Register;
 
 /// `f_data` of `bsd`'s files: the kernel's.
 pub type BsdFileData = kernel::file::FileData<crate::kern::proc_glue::BsdProcGlue>;
@@ -156,73 +149,6 @@ pub fn fnew(p: &Proc) -> Option<FileRef> {
 /// POSIX locks are released (a thread's close).
 pub fn closef<'a>(fp: FileRef, p: impl Into<Option<&'a Proc>>) -> Result<(), Errno> {
     kernel::file::descrip::closef(fp, p.into())
-}
-
-/// Duplicate a file descriptor.
-pub fn sys_dup(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysDupArgs = sysargs(v);
-    retval[0] = kernel::file::descrip::sys_dup(p, uap.fd.get())? as Register;
-    Ok(())
-}
-
-/// Duplicate a file descriptor to a particular value.
-pub fn sys_dup2(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysDup2Args = sysargs(v);
-    retval[0] = kernel::file::descrip::sys_dup2(p, uap.from.get(), uap.to.get())? as Register;
-    Ok(())
-}
-
-/// `dup3(2)`: `dup2` with `O_CLOEXEC`/`O_CLOFORK`, refusing `from == to`.
-pub fn sys_dup3(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysDup3Args = sysargs(v);
-    retval[0] = kernel::file::descrip::sys_dup3(p, uap.from.get(), uap.to.get(), uap.flags.get())?
-        as Register;
-    Ok(())
-}
-
-/// The file control system call.
-pub fn sys_fcntl(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysFcntlArgs = sysargs(v);
-    retval[0] =
-        kernel::file::descrip::sys_fcntl(p, uap.fd.get(), uap.cmd.get(), uap.arg.get() as usize)?;
-    Ok(())
-}
-
-/// Close a file descriptor.
-pub fn sys_close(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysCloseArgs = sysargs(v);
-    kernel::file::descrip::sys_close(p, uap.fd.get())
-}
-
-/// Return status information about a file descriptor.
-pub fn sys_fstat(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysFstatArgs = sysargs(v);
-    kernel::file::descrip::sys_fstat(p, uap.fd.get(), uap.sb.get() as usize)
-}
-
-/// Return pathconf information about a file descriptor.
-pub fn sys_fpathconf(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysFpathconfArgs = sysargs(v);
-    retval[0] = kernel::file::descrip::sys_fpathconf(p, uap.fd.get(), uap.name.get())?;
-    Ok(())
-}
-
-/// Apply an advisory lock on a file descriptor.
-pub fn sys_flock(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysFlockArgs = sysargs(v);
-    kernel::file::descrip::sys_flock(p, uap.fd.get(), uap.how.get())
-}
-
-/// `closefrom(2)`: closes every descriptor from `fd` on.
-pub fn sys_closefrom(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysClosefromArgs = sysargs(v);
-    kernel::file::descrip::sys_closefrom(p, uap.fd.get())
-}
-
-/// `getdtablecount(2)`: the number of descriptors open.
-pub fn sys_getdtablecount(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    retval[0] = kernel::file::descrip::sys_getdtablecount(p) as Register;
-    Ok(())
 }
 
 /* </CODE> */

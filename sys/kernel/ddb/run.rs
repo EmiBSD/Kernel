@@ -72,12 +72,16 @@
 //!   amd64 or arm64; its code is not compiled here either.
 //! - `step`'s count is an `int` as in the C: `step ,80000000` is the most negative one, whose
 //!   first step overflows in the C and stays there here (docs/OPENBSD_BUGS.md, row 1166).
+//! - `q` at the end of a page of `step/p`'s lines stops the kernel there. The C's `db_error` has
+//!   no command loop to go back to then and returns, so the steps go on to their count.
 //!
 //! ## Redesign
 //! - The run state is a [`DbRun`], a member of the debugger's state, and `db_run_mode` a
 //!   [`RunMode`]: a mode that does not exist cannot be held.
 //! - What `db_stop_at_pc` does with the mode is one step on the state
 //!   ([`DbRun::stop_at`]); the caller prints what it says, with the state free again.
+
+use core::sync::atomic::Ordering;
 
 use super::command::{db_get_value, db_print_loc_and_inst};
 use super::machine::{DbExpr, inst_call, inst_return, inst_trap_return};
@@ -295,7 +299,12 @@ pub fn db_stop_at_pc(ddb: &Ddb, is_breakpoint: &mut bool) -> bool {
     }
     db_print_loc_and_inst(ddb, pc);
     db_printf(ddb, format_args!("\n"));
-    false // continue
+    // continue, unless the operator has seen enough
+    let quit = ddb.out.quit.swap(false, Ordering::Relaxed);
+    if quit {
+        ddb.with(|s| s.run.mode = RunMode::None);
+    }
+    quit
 }
 
 /// `db_restart_at_pc`: arms the run mode before the kernel resumes from `ddb_regs`.
@@ -393,10 +402,9 @@ pub fn db_continue_cmd(ddb: &Ddb, _addr: DbExpr, _have_addr: bool, _count: DbExp
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::Ordering;
-
     use super::*;
     use crate::ddb::command::DbCommand;
+    use crate::dev::cons::tests::{recording_console, type_keys};
 
     /// A run command (`count` as typed, -1 for none) and what the traps that follow it do, one
     /// character each: `S`top or `c`ontinue.
@@ -429,6 +437,27 @@ mod tests {
         assert_eq!(&traps(&db_continue_cmd, -1, b"c"), b"ccc");
         // `continue` runs until a trap that is not a step's.
         assert_eq!(&traps(&db_continue_cmd, -1, b""), b"SS");
+    }
+
+    /// `step/p`'s lines are pages too, and `q` ends the steps, not their lines alone.
+    #[test]
+    fn the_operator_s_q_ends_the_steps() {
+        let _console = recording_console();
+        let ddb = &Ddb::new();
+        ddb.log.store(0, Ordering::Relaxed);
+        ddb.out.max_line.store(4, Ordering::Relaxed);
+        type_keys(b"q");
+        db_single_step_cmd(ddb, 0, false, 1000, b"p");
+        let mut steps = 0;
+        let mut stopped = false;
+        while !stopped {
+            db_restart_at_pc(ddb, false);
+            stopped = db_stop_at_pc(ddb, &mut false);
+            steps += 1;
+        }
+        assert!((2..=4).contains(&steps), "{steps}");
+        assert_eq!(ddb.with(|s| s.run.mode), RunMode::None);
+        assert!(!ddb.out.quit.load(Ordering::Relaxed));
     }
 
     /// The hardware's single step is armed for a stepping mode and never for `continue`, but

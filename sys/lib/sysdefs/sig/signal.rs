@@ -81,7 +81,7 @@
 //!   one `struct sigaction`. The two `unsafe impl AbiPod` (`Sigaction`, `Sigaltstack`) are
 //!   [`crate::abi_pod!`] declarations, which prove at compile time that the fields tile the
 //!   structure. `ucontext_t`, the machine's `struct sigcontext`, stays `bsd`'s
-//!   (`machine::signal::MachineSignal::Sigcontext`): no code named the alias.
+//!   (`machine::signal`, gone at N9.9; `hal`'s `Sigcontext`): no code named the alias.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 

@@ -26,7 +26,7 @@ Four tiers. Every change lands with the tier it belongs to.
    and bell hook; `bsd`'s `legacy_test_reset` went with the legacy input adapter at
    N7.10b),
    `autoconf_test_reset` (`autoconf_attdet`),
-   `pf_osfp_test_reset` (the fingerprint list), `kmemstats_test_reset`, (N7.5b) `hal`'s host
+   `pf_osfp_test_reset` (the fingerprint list), (N7.5b) `hal`'s host
    `device_window_test_reset` (`hal::arch::host`: the host pmap's device window, arm64's
    `vmmap` double of 1,024 pages, its cursor back at the start and its kernel mappings
    removed), called by the kernel's `testutil::pages_reset` (so by every `pages_install`
@@ -232,6 +232,12 @@ Four tiers. Every change lands with the tier it belongs to.
    sets forgotten, the debug ring zeroed), called by the kernel's TCP fixture (`testtcp::setup`)
    before `tcp_init`, and (N6.6a5, `bsd`'s tests run the kernel's TCP over their glue) by
    `bsd`'s `setup_net` (`pub` under the `doubles` feature, as `igmp_test_reset`); the server cache by `nfsrv_initcache` in the nfs tests' setup; (N6.7a2) the kernel's `nfs_test_reset` (the nfs client's queues and kq list; the node hash's chains are fixed and not reset), called by `vfs_test_reset`; (N6.7b2) the kernel's nfs server tables by `kernel::fs::nfs::nfssvc::nfsrv_test_reset` (its sockets and nfsds unlinked and forgotten, the flags and counts, and the duplicate request cache's `nfsrv_cache_test_reset`), called by `vfs_test_reset` under `nfsserver`; (N6.7b4) the kernel's `nfs_init` makes the server's tables (`nfsrv_init(0)`, `nfsrv_initcache`), so a fixture that calls it without `vfs_test_reset` (the nfs client's mount fixture in `kernel::fs::nfs::nfs_socket`'s tests) calls `nfsrv_test_reset` first: otherwise the new tables would drop an earlier test's records and hash table into that test's memory.
+   (N9.6) A test that attaches a time-of-day chip takes `kernel::time::tests::LOCK` first, then
+   the clock's (`tc::tests::LOCK`), and calls `todr_test_reset` before it attaches the chip and
+   when it ends. (N9.8) `kernel::Kern`'s process, scheduler and open file tables are each host
+   thread's own under `doubles`; `bsd`'s tests make fresh ones with `testmem::procinit()`
+   (`kernel::kern::proc_test_reset`) and `filedesc_init()` (`kernel::kern::file_test_reset`),
+   which forget the old ones and never free them.
    Process 0 is recorded once per test thread for a test glue that needs it (`set_process0`
    behind a `thread_local!` flag: a `test_proc_glue!` glue's process tables are the
    thread's; the diskless boot's `testkrpc` for `TestGlue`, `testnfs` for its own glue): the
@@ -241,6 +247,9 @@ Four tiers. Every change lands with the tier it belongs to.
 2. **Reference-backed tests**: `just test-ref`. Marked `#[ignore]`; they read `$OPENBSD_SRC`
    (set by the recipe to `reference/openbsd-src`) and cross-check constants against the C headers
    (`errno.h`, `param.h`, syscall numbers). They parse simple `#define` lines, nothing more.
+   Beside them (N9.0.6), a C compiler holds every module of `sysdefs` to the headers of the pin:
+   a changed or new public item there needs its row in the module's `c_abi!` block and
+   `just abi-headers`; `just check-headers`, part of `just check`, says whether they agree.
 3. **QEMU smoke tests**: `just smoke`. Boot the archs of `EMIBSD_ARCHS` headless (arm64 only
    until N10, decision 44), assert serial lines and the exit
    code (amd64 `isa-debug-exit`, arm64 semihosting). Every change to boot, console, traps or

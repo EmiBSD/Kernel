@@ -75,9 +75,13 @@ fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
     // main() and so before any user of a hal piece, on the boot CPU with interrupts off: the
     // boot contract of sys/hal/bridges.rs.
     bsd::kern::hal_bridges::hal_bridges_register();
-    // The system call path (docs/ZERO_UNSAFE.md 0.1, decision 47): the ABI, linked into the
-    // image, registers its handler before main() and so before the first system call.
-    bsd::kern::abi_module::abi_boot();
+    // What the ABI's table of system calls holds (decision 47: the ABI is linked into the
+    // image; decision 56: it registers nothing).
+    let info = abi::sysent::INFO;
+    printf(format_args!(
+        "abi: {} syscalls, {} native\n",
+        info.syscalls, info.native
+    ));
     init_main::main()
 }
 

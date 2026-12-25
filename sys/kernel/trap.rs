@@ -72,12 +72,8 @@
 //! LZ: sys/arch/arm64/arm64/ast.rs@3c62ede68802
 //!
 //! The door is plain functions ([`enter`], [`fault`], [`signal`], [`kill`], [`leave`],
-//! [`exit`], [`syscall_return`]): the code that calls them cannot name the glue the kernel's
-//! process code is generic over ([`Kern`](crate::kern::Kern) when it boots), so they reach it through one table the
-//! image's boot glue installs once, [`UserTraps`], whose one implementation is the kernel's
-//! own [`KernelTrap`] over that glue (docs/SCAFFOLDING.md: the `dyn` goes when the glue's
-//! generic does, or N9.9 before it). [`exit`], an interrupt's way back, calls through it only for a pending
-//! AST.
+//! [`exit`], [`syscall_return`]) over the running thread, one of the kernel's own
+//! ([`Kern`]): a call down, direct, as `trap.c`'s are.
 //!
 //! The C's `do_ast` (`exception.S`) is the loop, in assembly, around `ast()`: the interrupts
 //! masked, `md_astpending` tested and cleared, the interrupts restored and `ast()` called
@@ -101,12 +97,16 @@
 //!   `KERNEL_LOCK(); sigexit()`, `userret`), `ast.c`'s `ast()` and `syscall.c`'s
 //!   `mi_syscall_return` were asked by `hal`'s trap code through the trap handler `bsd`
 //!   registered in `hal`; they are the kernel's door, called downward by `entry`, and the
-//!   table behind it is the kernel's own ([`install`]). `udata_abort` is split: the decode
+//!   table behind it was the kernel's own (`UserTraps`, gone at N9.9). `udata_abort` is split: the decode
 //!   (the alignment fault, the branch predictor flush for a kernel address) is the trap's,
 //!   the fault and the errno's signal ([`udata_abort_signal`]) are here. The system call's
-//!   return (`kernel::api::syscall_return`) reaches the kernel through this table, where it
-//!   went through `hal`'s registry and back. What is left of `hal`'s trait is the kernel-mode
-//!   page fault (`hal::cpu::trap::KernelFault`), which [`KernelTrap`] implements too.
+//!   return (`kernel::api::syscall_return`) is a call of this door, where it went through
+//!   `hal`'s registry and back. What is left of `hal`'s trait is the kernel-mode
+//!   page fault (`hal::cpu::trap::KernelFault`), which [`KernelTrap`] implements.
+//! - N9.9: the door's functions name the kernel's own glue ([`Kern`], N9.8) and call its code
+//!   directly: the table of trait objects between them (`UserTraps`, its registration and the
+//!   panic for a missing one) is gone, four or five indirect calls per system call less.
+//!   None of them is `#[inline]`: they are compiled here, where the glue's types are.
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -117,10 +117,8 @@ use hal::arch::current::include::armreg::{ISS_DATA_DFSC_ALIGN, ISS_DATA_DFSC_MAS
 use hal::arch::current::usertrap::{Arrival, SyncTrap, Syndrome, midr};
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
-use hal::bridges::AlreadyRegistered;
 use hal::cpu::trap::FaultSource;
 use hal::cpu::usertrap::{AstPending, ExitGate, UserExit};
-use hal::sync::once::OnceStatic;
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use hal::syscall::UserRegs;
 use hal::syscall::{Register, Rval, SysResult};
@@ -136,7 +134,7 @@ use sysdefs::sig::signal::{SIGBUS, SIGKILL, SIGSEGV};
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use sysdefs::sig::signal::{SIGILL, SIGTRAP};
 
-use crate::assert::kpanic;
+use crate::kern::Kern;
 use crate::proc::{ProcGlue, Thread};
 
 /// A fault from user mode as the trap decoded it (`udata_abort`'s arguments): the faulting
@@ -155,31 +153,9 @@ pub struct UserFault {
     pub addr: usize,
 }
 
-/// What the kernel answers a trap from user mode with, on the running thread, for the glue its
-/// process code is generic over. The kernel's [`KernelTrap`] is the one implementation; the
-/// image's boot glue installs it ([`install`]) before the first thread runs in user mode.
-pub trait UserTraps: Sync {
-    /// `refreshcreds(p)`, the first thing a synchronous trap does once the frame is recorded.
-    fn enter(&self);
-    /// `udata_abort`'s kernel half: the `MAP_STACK` check of `f.sp`, then
-    /// `pmap_fault_fixup`, `uvm_fault` and `uvm_grow` on the process's map; a fault it cannot
-    /// serve is the signal its errno names ([`udata_abort_signal`]).
-    fn fault(&self, f: UserFault);
-    /// `trapsignal(p, sig, trapno, code, sv)` with `sv.sival_ptr = addr`.
-    fn signal(&self, sig: i32, trapno: u64, code: i32, addr: usize);
-    /// `KERNEL_LOCK(); sigexit(p, sig)`: the process killed; never returns.
-    fn kill(&self, sig: i32) -> !;
-    /// `userret(p)`, then the AST loop ([`user_exit`]): the end of a synchronous trap.
-    fn leave(&self) -> UserExit;
-    /// `ast()`'s work on the running thread ([`ast`]).
-    fn ast(&self);
-    /// `mi_syscall_return(p, code, error, rval)`, after the ABI wrote the return registers.
-    fn syscall_return(&self, code: Register, error: SysResult, rval: &Rval);
-}
-
-/// The kernel's answers to a trap from user mode ([`UserTraps`]) and to a page fault taken in
-/// kernel mode (`hal::cpu::trap::KernelFault`), over the threads of glue `G`: installed once by
-/// the image's boot glue (`bsd`'s `hal_bridges_register`, until N9).
+/// The kernel's answer to a page fault taken in kernel mode (`hal::cpu::trap::KernelFault`),
+/// over the threads of glue `G`: installed in `hal` once by the image's boot glue (`bsd`'s
+/// `hal_bridges_register`, until N9.14).
 pub struct KernelTrap<G: ProcGlue>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> KernelTrap<G> {
@@ -195,75 +171,68 @@ impl<G: ProcGlue> Default for KernelTrap<G> {
     }
 }
 
-/// The installed table.
-static TRAPS: OnceStatic<&'static dyn UserTraps> = OnceStatic::new();
-
-/// Installs the table, once; a second call keeps the first and names it.
-pub fn install(t: &'static dyn UserTraps) -> Result<(), AlreadyRegistered> {
-    TRAPS.set(t).map_err(|_| AlreadyRegistered("UserTraps"))
+/// The running thread, for `f`; a trap without one is `panic(9)` (the trap checked it).
+#[inline]
+fn with_trapped<R>(f: impl FnOnce(Pin<&Thread<Kern>>) -> R) -> R {
+    hal::cpu::thread::with_current::<Thread<Kern>, R>(f)
 }
 
-/// The installed table; `panic(9)` for `what` before it is installed, which no trap from user
-/// mode can see (the boot glue installs it before the first thread leaves for user mode).
-#[inline]
-fn traps(what: &str) -> &'static dyn UserTraps {
-    match TRAPS.get() {
-        Some(t) => *t,
-        None => kpanic(format_args!("{what}: no user trap table")),
-    }
-}
-
-/// `refreshcreds(p)` for the thread that trapped ([`UserTraps::enter`]).
-#[inline]
+/// `refreshcreds(p)` for the thread that trapped, the first thing a synchronous trap does once
+/// the frame is recorded: the thread's cache of the process's credentials.
 pub fn enter() {
-    traps("enter").enter();
+    with_trapped(|p| crate::syscall::refreshcreds(&p));
 }
 
-/// A fault from user mode ([`UserTraps::fault`]).
-#[inline]
+/// A fault from user mode, `udata_abort`'s kernel half: the `MAP_STACK` check of `f.sp`, then
+/// `pmap_fault_fixup`, `uvm_fault` and `uvm_grow` on the process's map; a fault it cannot serve
+/// is the signal its errno names ([`udata_abort_signal`]).
 pub fn fault(f: UserFault) {
-    traps("fault").fault(f);
+    with_trapped(|p| {
+        let served = crate::syscall::user_page_fault(p, f.sp, |vm| {
+            crate::syscall::uvm_user_fault(&p, vm, f.va, f.access)
+        });
+        if let Err(error) = served {
+            let (sig, code) = udata_abort_signal(error);
+            crate::sig::trapsignal(p, sig, f.trapno, code, Sigval::from_ptr(f.addr));
+        }
+    });
 }
 
-/// `trapsignal` for the thread that trapped ([`UserTraps::signal`]).
-#[inline]
+/// `trapsignal(p, sig, trapno, code, sv)` with `sv.sival_ptr = addr`, for the thread that
+/// trapped.
 pub fn signal(sig: i32, trapno: u64, code: i32, addr: usize) {
-    traps("signal").signal(sig, trapno, code, addr);
+    with_trapped(|p| {
+        crate::sig::trapsignal(p, sig, trapno, code, Sigval::from_ptr(addr));
+    });
 }
 
-/// The thread that trapped killed by `sig` ([`UserTraps::kill`]).
+/// `KERNEL_LOCK(); sigexit(p, sig)`: the process of the thread that trapped killed; never
+/// returns.
 pub fn kill(sig: i32) -> ! {
-    traps("kill").kill(sig)
+    hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
+    with_trapped(|p| crate::sig::sigexit(&p, sig))
+    // KERNEL_UNLOCK(): sigexit does not return.
 }
 
-/// The end of a synchronous trap: `userret` and the AST loop ([`UserTraps::leave`]), the
-/// gate's token for the return to user mode.
-#[inline]
+/// The end of a synchronous trap: `userret(p)` and the AST loop ([`user_exit`]), the gate's
+/// token for the return to user mode.
 pub fn leave() -> UserExit {
-    traps("leave").leave()
+    with_trapped(crate::sig::userret);
+    user_exit::<Kern>()
 }
 
 /// The end of an interrupt taken in user mode (the C's `do_ast` after `arm_cpu_irq`): the AST
-/// loop alone, which calls through the table only for a pending AST.
-#[inline]
+/// loop alone, which asks for the running thread only for a pending AST.
 pub fn exit() -> UserExit {
-    let mut gate = ExitGate::new();
-    loop {
-        match gate.pass() {
-            Ok(exit) => return exit,
-            // handle the ast
-            Err(AstPending) => traps("ast").ast(),
-        }
-    }
+    user_exit::<Kern>()
 }
 
 /// `mi_syscall_return(p, code, error, rval)` for the running thread, which the ABI calls
 /// (`kernel::api::syscall_return`) once it wrote the return registers or rewound the pc
-/// (decision 53): the end of the C's `svc_handler`, through the table, since this function is
-/// not generic over the glue.
-#[inline]
+/// (decision 53): the end of the C's `svc_handler`.
 pub fn syscall_return(code: Register, error: SysResult, rval: &Rval) {
-    traps("syscall_return").syscall_return(code, error, rval);
+    let error = error.map_err(|e| Errno::from_raw(e).unwrap_or(Errno::EINVAL));
+    with_trapped(|p| crate::syscall::mi_syscall_return(p, code, error, rval));
 }
 
 /// `udata_abort`'s choice of signal for a fault `uvm_fault` could not serve: no memory kills
@@ -548,55 +517,6 @@ pub fn user_exit<G: ProcGlue>() -> UserExit {
     }
 }
 
-/// The running thread, for `f`; a trap without one is `panic(9)` (the trap checked it).
-fn with_trapped<G: ProcGlue, R>(f: impl FnOnce(Pin<&Thread<G>>) -> R) -> R {
-    hal::cpu::thread::with_current::<Thread<G>, R>(f)
-}
-
-impl<G: ProcGlue> UserTraps for KernelTrap<G> {
-    fn enter(&self) {
-        // refresh the thread's cache of the process's creds
-        with_trapped::<G, _>(|p| crate::syscall::refreshcreds(&p));
-    }
-
-    fn fault(&self, f: UserFault) {
-        with_trapped::<G, _>(|p| {
-            let served = crate::syscall::user_page_fault(p, f.sp, |vm| {
-                crate::syscall::uvm_user_fault(&p, vm, f.va, f.access)
-            });
-            if let Err(error) = served {
-                let (sig, code) = udata_abort_signal(error);
-                crate::sig::trapsignal(p, sig, f.trapno, code, Sigval::from_ptr(f.addr));
-            }
-        });
-    }
-
-    fn signal(&self, sig: i32, trapno: u64, code: i32, addr: usize) {
-        with_trapped::<G, _>(|p| {
-            crate::sig::trapsignal(p, sig, trapno, code, Sigval::from_ptr(addr));
-        });
-    }
-
-    fn kill(&self, sig: i32) -> ! {
-        hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
-        with_trapped::<G, _>(|p| crate::sig::sigexit(&p, sig))
-        // KERNEL_UNLOCK(): sigexit does not return.
-    }
-
-    fn leave(&self) -> UserExit {
-        with_trapped::<G, _>(crate::sig::userret);
-        user_exit::<G>()
-    }
-
-    fn ast(&self) {
-        with_trapped::<G, _>(ast::<G>);
-    }
-
-    fn syscall_return(&self, code: Register, error: SysResult, rval: &Rval) {
-        let error = error.map_err(|e| Errno::from_raw(e).unwrap_or(Errno::EINVAL));
-        with_trapped::<G, _>(|p| crate::syscall::mi_syscall_return(p, code, error, rval));
-    }
-}
 impl<G: ProcGlue> hal::cpu::trap::KernelFault for KernelTrap<G> {
     /// `kdata_abort`'s `pmap_fault_fixup`, `uvm_fault` and `uvm_grow` on the map the trap
     /// chose.
@@ -641,9 +561,6 @@ mod tests {
         i64::from(UVMEXP.softs.load(Ordering::Relaxed))
     }
 
-    /// The table the tests install: the kernel's own, over the scheduler tests' glue.
-    static KT: KernelTrap<SchedGlue> = KernelTrap::new();
-
     /// Nothing pending: the gate opens at once and no AST runs.
     #[test]
     fn no_ast_pending_leaves_at_once() {
@@ -672,26 +589,17 @@ mod tests {
         hal::cpu::thread::set_current_static::<Thread<SchedGlue>>(None);
     }
 
-    /// An interrupt's way back ([`exit`]): through the installed table only for a pending AST,
-    /// once, then the gate opens.
+    /// An interrupt's way back ([`exit`]) with nothing pending opens the gate and asks nothing of
+    /// the running thread, here one of another glue than the door's, which `with_current` would
+    /// refuse; with an AST pending it is [`user_exit`], above.
     #[test]
-    fn an_interrupts_exit_runs_a_pending_ast_through_the_table() {
+    fn an_interrupts_exit_with_nothing_pending_asks_for_no_thread() {
         let _g = setup();
-        let first = install(&KT);
-        assert!(first.is_ok() || first == Err(AlreadyRegistered("UserTraps")));
-        assert_eq!(install(&KT), Err(AlreadyRegistered("UserTraps")));
         let me = thread(42, 50);
         run_as(VCPUS[0], me);
         let before = softs();
         let _exit = exit();
-        assert_eq!(
-            softs(),
-            before,
-            "nothing pending: no call through the table"
-        );
-        me.machine.aston();
-        let _exit = exit();
-        assert_eq!(softs(), before + 1);
+        assert_eq!(softs(), before);
         hal::cpu::thread::set_current_static::<Thread<SchedGlue>>(None);
     }
 

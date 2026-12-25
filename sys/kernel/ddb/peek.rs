@@ -19,7 +19,9 @@
 /* <CODE> */
 //! What stops a printer of raw memory (`show mbuf`, `show socket`, `show route`), which reads an
 //! address the operator typed through `hal::mem::peek::Peek`: a read that faults, or the
-//! operator's `q`, after which the writer refuses (so a list that links to itself ends).
+//! operator's `q`, after which the writer refuses. So a printer that writes a line at each step
+//! of a list ends even if the list links to itself; one that does not bounds its walk
+//! (`m_print_packet`'s count of a chain).
 
 use core::fmt;
 
