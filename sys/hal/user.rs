@@ -734,7 +734,7 @@ impl XsKcopyToken {
 /// The right to `kcopy` between a slice and a busy buffer's data that the kernel has only as
 /// an address (`kernel::fs::buf`'s `BufRef::data_read`/`data_write`, N7.12b, the user's F1 of
 /// 2026-12-19): physio's window or bounce buffer, softraid's chunk I/O (whose data is a SCSI
-/// transfer's, by address), `bsd`'s foreign buffers. A disk driver that moves a buffer's bytes
+/// transfer's, by address). A disk driver that moves a buffer's bytes
 /// with the CPU (the C's `memcpy` to and from `bp->b_data`: rd(4), vnd(4)) goes through those
 /// two methods, never the token. One per kernel, the [`KcopyToken`]'s shape: taken once, by
 /// `kernel::fs::buf` at `bsd`'s boot (`hal_bridges_first`, before any user process runs,
@@ -747,16 +747,15 @@ impl XsKcopyToken {
 /// is copied as its slice). That this range is kernel memory, mapped and named by no Rust
 /// reference until `biodone` gives the buffer back, is upheld by whoever stores `b_data`
 /// with `Buf::set_data_addr` (`pub`, so it is trust, not a type): physio
-/// (`sys/kernel/fs/physio.rs:206`, the bounce, and `:211`, the window, both kept until the
-/// transfer's `biowait`; `:251` puts the user's address back once the transfer is done and
-/// the buffer no longer goes to a driver), softraid (`sys/kernel/dev/softraid.rs:840`, its
-/// own DMA buffer for a metadata transfer until its `biowait`; `:2341`, a SCSI transfer's
-/// data, which the transfer's issuer keeps until `scsi_done`) and `bsd`'s legacy drivers and
-/// file systems (`BufLegacy::set_data_ptr`, `sys/bsd/sys/buf.rs:202`, their own memory for
-/// the buffer's life). The cluster read's `set_data_addr(0)` (`sys/kernel/fs/bio.rs:1344`,
-/// a child buffer over its master's pages) is harmless: the holder refuses a NULL `b_data`
-/// (`data_kva`, `EINVAL`) and copies nothing. Nothing here can check either half. A page that is not mapped is
-/// `EFAULT`. Gone when typed pages give `b_data` a type of its own (`MappedBytes`, STATUS's
+/// (`sys/kernel/fs/physio.rs:230`, the bounce, and `:235`, the window, both kept until the
+/// transfer's `biowait`; `:275` puts the user's address back once the transfer is done and
+/// the buffer no longer goes to a driver) and softraid (`sys/kernel/dev/softraid.rs:827`, its
+/// own DMA buffer for a metadata transfer until its `biowait`; `:2336`, a SCSI transfer's
+/// data, which the transfer's issuer keeps until `scsi_done`); `bsd`'s own callers are gone
+/// (N9.4). The cluster read's `set_data_addr(0)` (`sys/kernel/fs/bio.rs:1454`, a child buffer
+/// over its master's pages) is harmless: the holder refuses a NULL `b_data` (`data_kva`,
+/// `EINVAL`) and copies nothing. Nothing here can check either half. A page that is not mapped
+/// is `EFAULT`. Gone when typed pages give `b_data` a type of its own (`MappedBytes`, STATUS's
 /// blocker).
 pub struct BufKcopyToken {
     _private: (),

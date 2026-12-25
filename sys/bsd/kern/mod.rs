@@ -17,27 +17,17 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Machine-independent kernel core: OpenBSD `sys/kern/*.c`.
-//!
-//! Scheduler, processes, synchronisation, VFS glue, syscalls, `printf(9)`/`panic(9)`.
-//! `unported` is the project's visible-stub helper (`[[extra]]`); the boot-time checks under
-//! feature `qemu` are `kernel::selftest`'s.
+//! What boots the kernel: `main()` (`init_main`), the registrations it makes first
+//! (`hal_bridges`), the image's identity (`kern_sysctl`) and the visible stubs of the parts of
+//! `main()` not ported (`unported`, an `[[extra]]`).
 
-#[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
-#[forbid(unsafe_code)]
-pub mod kern_lock;
-pub mod kern_rwlock;
-#[forbid(unsafe_code)]
-pub mod kern_synch;
 pub mod kern_sysctl;
 /// The kernel's glue of its processes and files, under the path and the name `hal_bridges` has
 /// for it (docs/SCAFFOLDING.md; it goes with that file, N9.14).
 pub mod proc_glue {
     pub use kernel::Kern as BsdProcGlue;
 }
-pub mod subr_tree;
-#[forbid(unsafe_code)]
 pub mod unported;
 /* </CODE> */

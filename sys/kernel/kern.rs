@@ -222,7 +222,7 @@
 //! - LZ's `PROC0`, `PROCESS0`, `PGRP0`, `SESSION0` and `SIGACTS0` were `init_main.rs`'s, and
 //!   `ALLPROCESS`, `ALLPROC`, the hash tables and the pools statics of `kern_proc.rs` one by
 //!   one: they are this file's statics, the lists one [`ProcTables`].
-//! - With the doubles (a host test, `bsd`'s among them, or a bench) the tables are each
+//! - With the doubles (a host test or a bench) the tables are each
 //!   thread's own, made at its first use: tests run side by side and none sees another's
 //!   processes ([`proc_test_reset`], [`file_test_reset`]).
 

@@ -112,8 +112,8 @@ The boot loaders (`sys/boot/`, LZ's `sys/stand`, `sys/lib/libsa` and `sys/arch/*
 binaries that run before the kernel; they are outside the crates of the design and unchanged. `libkern`,
 `libz` and `sysdefs` stay crates of their own, leaves below `hal`, and since decision 55 (the
 user, 2026-11-26) each is `#![forbid(unsafe_code)]` at its root: `explicit_bzero` is
-`hal::mem::explicit_bzero`, and `StaticCell` is `bsd`'s (`sys/bsd/sys/staticcell.rs`, dying with its
-last user at N9) and `libsa`'s (the boot loaders' own copy; `libsa`, `sys/lib/libsa` until
+`hal::mem::explicit_bzero`, and `StaticCell` is the frozen files' (`sys/frozen/sys/staticcell.rs` since N9.4: `bsd` has no
+user left, and N10 replaces the last) and `libsa`'s (the boot loaders' own copy; `libsa`, `sys/lib/libsa` until
 2026-11-26 and `sys/boot/libsa` since, keeps `unsafe`, as the boot loaders' exception). `hal::OnceStatic` replaces
 `StaticCell`'s uses one by one.
 

@@ -5380,7 +5380,7 @@ cc_script := disk_login + " " + \
 
 # --- quality -----------------------------------------------------------------
 
-# host unit tests (libkern + libz + sysdefs + crypto + bsd through sys/bsd/arch/host, plus xtask's own), built
+# host unit tests (libkern + libz + sysdefs + crypto + bsd over the host double, sys/hal/arch/host, plus xtask's own), built
 # MULTIPROCESSOR as every kernel is (decision 40); the kernel with the options bsd's default
 # features forward to it (QUOTA, UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
 test:

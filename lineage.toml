@@ -13048,43 +13048,6 @@ adapted_by = ["sys/kernel/time/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/i
 notes = "N9.4: main names the kernel's and hal's functions themselves, at the same places and in the same order (bsd's adapters went); N9.8: start_init, check_console and initpaths[] are kernel::base::init's, proc0, process0, pgrp0, session0 and sigacts0 kernel::kern's; LIMIT0 gone (kernel::proc::resource::lim_startup returns the limits); procinit, chgproccnt and the tables named as the kernel's; M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
 
 [[module]]
-rust = "sys/bsd/kern/kern_lock.rs"
-lz = ["sys/kern/kern_lock.rs"]
-status = "redesigned"
-notes = "M4: the uniprocessor mutex (__mtx_init, _mtx_init, mtx_init, mtx_init_flags, mtx_enter, mtx_enter_try, mtx_leave) through the machine::intr spl and Cpu::curcpu_ptr contracts; M5: pc_lock_init, pc_sprod_enter/leave, pc_mprod_enter/leave (= sprod without MULTIPROCESSOR), pc_cons_enter/leave (membar_* are fences); M11a (feature multiprocessor): kernel_lock (KERNEL_LOCK static), _kernel_lock_init/_kernel_lock/_kernel_unlock/_kernel_lock_held, the ticket lock (___mp_lock_init, __mp_lock_spin, __mp_lock, __mp_unlock, __mp_release_all, __mp_acquire_count, __mp_lock_held indexed by ci_cpuid), the spinning mutex with its 128 parking lots (mtx_init_parking, mtx_park, mtx_enter_park/leave_park, mtx_cas, mtx_enter with the slow path split out as mtx_enter_slow, mtx_enter_try, mtx_leave), the interlocking pc_mprod_enter/leave; db_mtx_enter/leave and mtx_print_parks are ddb on MP (M11c); WITNESS and MP_LOCKDEBUG not configured; M11c: db_mtx_enter/db_mtx_leave (DDB, uniprocessor too; CPU_MIN_BUSY_CYCLES and CPU_MAX_BUSY_CYCLES = ncpusfound back-off); mtx_print_parks (a printer nothing calls) is not here. N4.5c: bsd's names over hal::sync::klock and hal::sync::mutex (the kernel lock, the ticket lock, the mutexes and the lots moved into hal), the pc_lock functions kept; 0 unsafe (LZ 8), forbid on its mod line; the uniprocessor branches gone (decision 40)"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_lock_init"
-native = []
-kind = "dropped"
-reason = "PcLock::new, the lock's const constructor (hal's atomic word, all zero), is what the C's macro and function wrote"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_sprod_enter"
-native = ["sys/kernel/proc/resource.rs::sprod_enter"]
-kind = "renamed"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_sprod_leave"
-native = ["sys/kernel/proc/resource.rs::sprod_leave"]
-kind = "renamed"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_cons_enter"
-native = ["sys/kernel/proc/resource.rs::cons_enter"]
-kind = "renamed"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_cons_leave"
-native = ["sys/kernel/proc/resource.rs::cons_leave"]
-kind = "renamed"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_mprod_enter"
-native = []
-kind = "dropped"
-reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
-[[module.fn]]
-lz = "sys/kern/kern_lock.rs::pc_mprod_leave"
-native = []
-kind = "dropped"
-reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
-
-[[module]]
 rust = "sys/hal/mem/galloc.rs"
 crate = "hal"
 lz = ["sys/kern/rust_alloc.rs"]
@@ -13486,71 +13449,11 @@ native = ["sys/kernel/proc/mod.rs::Process::sess_leader"]
 kind = "moved"
 
 [[module]]
-rust = "sys/bsd/kern/kern_rwlock.rs"
-lz = ["sys/kern/kern_rwlock.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/cpu/curcpu.rs", "sys/hal/sync/rwlock.rs", "sys/hal/panic.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.2: the rw_obj_* went with bsd's pool(9), whose item they were: every shared lock is hal's SharedRwlock"
-
-[[module]]
-rust = "sys/bsd/kern/kern_synch.rs"
-lz = ["sys/kern/kern_synch.rs"]
-status = "redesigned"
-notes = "N9.9: the sched_yield, __thrsleep and __thrwakeup rows gone (kernel::api::proc); N4.5a: the 0-unsafe adapter of kernel::sched's sleep half: tsleep/msleep/rwsleep with their interlocks and LZ's signatures (a channel as any pointer), sleep_setup/sleep_finish/wakeup_n/wakeup/wakeup_one/unsleep/wakeup_proc forwarding (the last two take the caller's scheduler hold), sys_sched_yield, refcnt_*, cond_init/cond_wait, sleep_signal_check (kern_sig.c's until N4.5b, the glue's hook); lz-sync of LZ 9fd12af2c575: the __thrsleep/__thrwakeup sysent rows, forwards to kernel::sched::thrsleep (Legacy in the ABI); cond_signal_handler moved to sys/sys/proc.rs (its unsafe deref) and re-exported. Before: wakeup(9) and wakeup_one(9) report themselves unported: nothing sleeps before the scheduler (M5); tsleep/msleep/wakeup_n/yield/mi_switch arrive then; M5-b1: refcnt_init[_trace], refcnt_take, refcnt_rele[_wake], refcnt_read, refcnt_shared, cond_init, cond_signal_handler; M5-b2: the sleep queues (sleep_queue_init, slpque), tsleep[_nsec], msleep[_nsec], sleep_setup, sleep_finish (sleep_signal_check reports the signals, M6), wakeup_proc, endtsleep, unsleep, wakeup_n/wakeup/wakeup_one, refcnt_finalize, cond_wait; M7a: rwsleep_nsec and rwsleep; sys_sched_yield and __thrsleep/__thrwakeup M6; kern_sig.c: sleep_signal_check (proc_suspend_check deep, the stop dance before sleeping, cursig deep: EINTR/ERESTART); M8: sys_sched_yield; M11a: the MULTIPROCESSOR KASSERT and kernel lock release/reacquire of the cold||panicstr paths of tsleep_nsec and msleep_nsec (one helper, kernel_lock_bounce)"
-
-[[module.fn]]
-lz = "sys/kern/kern_synch.rs::Slpque"
-native = ["sys/kernel/sched/mod.rs::SchedTables"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_synch.rs::SLPQUE"
-native = ["sys/kernel/sched/mod.rs::SchedTables"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/kern_synch.rs::sleep_queue_init"
-native = []
-kind = "dropped"
-reason = "the sleep queues are kernel::sched's PinLists in SchedTables, empty when made (SchedTables::new): nothing is left to initialise, and main no longer calls it"
-
-[[module.fn]]
-lz = "sys/kern/kern_synch.rs::sleeper"
-native = ["sys/kernel/sched/mod.rs::with_curproc"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/kern_synch.rs::cond_signal_handler"
-native = []
-kind = "dropped"
-reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time::timeout's barrier function, kernel::net::ifq's barrier task); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
-
-[[module]]
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/usrreq.rs", "sys/hal/mem/kmem.rs"]
 notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
-
-[[module]]
-rust = "sys/bsd/kern/subr_tree.rs"
-lz = ["sys/kern/subr_tree.rs"]
-status = "redesigned"
-
-[[module.fn]]
-lz = "sys/kern/subr_tree.rs::e"
-native = ["RbNode::entry"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/subr_tree.rs::rbe_rotate_left"
-native = ["rbe_rotate"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/kern/subr_tree.rs::rbe_rotate_right"
-native = ["rbe_rotate"]
-kind = "merged"
 
 [[module]]
 rust = "sys/frozen/kern/tty_conf.rs"
@@ -22462,18 +22365,6 @@ status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. PROT_*, MAP_PRIVATE/MAP_ANON, MADV_*, MAP_INHERIT_* and MCL_CURRENT/MCL_FUTURE only; the mmap(2) family prototypes and the remaining MAP_* flags come with uvm_mmap.c (M7a-3); M7a-3b: MAP_SHARED/FIXED/__MAP_NOREPLACE/__MAP_NOFAULT/STACK/CONCEAL, MAP_FLAGMASK, the deprecated MAP_* aliases, MS_*"
 
 [[module]]
-rust = "sys/bsd/sys/mutex.rs"
-lz = ["sys/sys/mutex.rs"]
-status = "redesigned"
-notes = "M4: struct mutex (the MI one), MUTEX_INITIALIZER (Mutex::new), __MUTEX_IPL (the ipl without MULTIPROCESSOR; M11a: at least IPL_MPFLOOR with it), mtx_curcpu/mtx_owner/mtx_owned, MUTEX_ASSERT_LOCKED/UNLOCKED, MTX_NOWITNESS/DUPOK; WITNESS is not configured; M11c: struct db_mutex (DbMutex: the owner as mtx_curcpu() in an AtomicUsize, mtx_intr_state a Cell) and DB_MUTEX_INITIALIZER (DbMutex::new). N4.5c: struct mutex is hal::sync::mutex::RawMutex (re-exported as Mutex), struct db_mutex hal::sync::mutex::DbMutex; the helpers over their methods; 0 unsafe (LZ 2), forbid on its mod line"
-
-[[module]]
-rust = "sys/bsd/sys/param.rs"
-lz = ["sys/sys/param.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/base/param.rs"]
-
-[[module]]
 rust = "sys/lib/sysdefs/base/param.rs"
 lz = ["sys/sys/param.rs"]
 status = "redesigned"
@@ -22579,6 +22470,216 @@ lz = "sys/sys/param.rs::USPACE_ALIGN"
 native = ["sys/kernel/base/arm64/machdep.rs::VM_MACHINE"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/sys/param.rs::BSD4_3"
+native = []
+kind = "dropped"
+reason = "a feature macro for programs to test at compile time; the kernel's sources, the C's and these, test none of the three"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::BSD4_4"
+native = []
+kind = "dropped"
+reason = "a feature macro for programs to test at compile time; the kernel's sources, the C's and these, test none of the three"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::OpenBSD8_0"
+native = []
+kind = "dropped"
+reason = "a feature macro for programs to test at compile time; the kernel's sources, the C's and these, test none of the three"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXINTERP"
+native = ["sys/kernel/proc/exec_script.rs::MAXINTERP"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXUPRC"
+native = ["sys/kernel/proc/resource.rs::MAXUPRC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NCARGS"
+native = ["sys/kernel/proc/exec.rs::NCARGS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NGROUPS"
+native = ["sys/lib/sysdefs/base/syslimits.rs::NGROUPS_MAX"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NOFILE"
+native = ["sys/kernel/proc/resource.rs::NOFILE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NOFILE_MAX"
+native = ["sys/kernel/proc/resource.rs::NOFILE_MAX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NOGROUP"
+native = []
+kind = "dropped"
+reason = "the marker of an empty group set member, which nothing in the C's kernel reads, nor here"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXHOSTNAMELEN"
+native = ["sys/kernel/base/sysctl.rs::MAXHOSTNAMELEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PSWP"
+native = ["sys/hal/sync/sleep.rs::PSWP"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PVM"
+native = ["sys/hal/sync/sleep.rs::PVM"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PINOD"
+native = ["sys/kernel/fs/vnode.rs::PINOD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PRIBIO"
+native = ["sys/hal/sync/sleep.rs::PRIBIO"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PVFS"
+native = []
+kind = "dropped"
+reason = "a sleep priority at which nothing in the C sleeps, nor here"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PZERO"
+native = ["sys/kernel/sched/mod.rs::PZERO"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PSOCK"
+native = ["sys/kernel/net/sockbuf.rs::PSOCK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PWAIT"
+native = ["sys/hal/sync/sleep.rs::PWAIT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PLOCK"
+native = ["sys/hal/sync/sleep.rs::PLOCK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PPAUSE"
+native = ["sys/kernel/sig/mod.rs::PPAUSE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PUSER"
+native = ["sys/kernel/sched/mod.rs::PUSER"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXPRI"
+native = ["sys/kernel/sched/mod.rs::MAXPRI"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NZERO"
+native = ["sys/kernel/sched/mod.rs::NZERO"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PRIMASK"
+native = ["sys/hal/sync/sleep.rs::PRIMASK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PCATCH"
+native = ["sys/hal/sync/sleep.rs::PCATCH"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PNORELOCK"
+native = ["sys/hal/sync/rwlock.rs::WriteWitness::into_sleep_nsec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::NODEV"
+native = ["sys/kernel/fs/bio.rs::NODEV"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::PGOFSET"
+native = ["PAGE_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::ALIGNBYTES"
+native = ["sys/kernel/base/init.rs::ALIGNBYTES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXPHYS"
+native = ["sys/kernel/fs/buf.rs::MAXPHYS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXBSIZE"
+native = ["sys/kernel/vm/io.rs::MAXBSIZE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::DEV_BSIZE"
+native = ["sys/kernel/dev/disk.rs::DEV_BSIZE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::DEV_BSHIFT"
+native = ["sys/kernel/dev/disk.rs::DEV_BSHIFT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXPATHLEN"
+native = ["sys/kernel/fs/namei.rs::MAXPATHLEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::MAXSYMLINKS"
+native = ["sys/lib/sysdefs/base/syslimits.rs::SYMLOOP_MAX"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::_FSHIFT"
+native = ["sys/kernel/sched/mod.rs::FSHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::FSHIFT"
+native = ["sys/kernel/sched/mod.rs::FSHIFT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::FSCALE"
+native = ["sys/kernel/sched/mod.rs::FSCALE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::align"
+native = ["sys/kernel/net/rtsock.rs::align"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/param.rs::roundup"
+native = ["sys/kernel/dev/arm64/agintc.rs::roundup"]
+kind = "moved"
+
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
 lz = ["sys/sys/pclock.rs"]
@@ -22628,38 +22729,16 @@ native = ["KinfoPoolCacheCpu"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/sys/proc.rs"
-lz = ["sys/sys/proc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/prot.rs", "sys/kernel/kern.rs", "sys/kernel/vm/map.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/sched/mod.rs", "sys/hal/cpu/thread.rs", "sys/kernel/file/event.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.8: curproc_pin is the kernel's, the adapters' names kernel::kern's; M5-b1: session, pgrp, tusage, process and proc (the members the scheduler, the sleep queues and the kernel threads use; the sigio/ptrace/unveil/pinsyscall/vnode/ucred/filedesc/plimit/vmspace/sigacts members are opaque pointers or left out, each named in a comment), the S* states, P_*/PS_* flags with their %b strings, THREAD_PID_OFFSET, uidinfo, PID_MAX/TID_MASK/NO_PID, SESS_LEADER, FORK_*/EXIT_*/SINGLE_*, cond, cpuset, tu_enter/tu_leave; the function prototypes live with their .c files; M8: s_ttyvp/s_ttyp are Cell<*const Vnode>/Cell<*const Tty>, SESSHOLD/SESSRELE are sesshold/sessrele; M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_prot.c (N4.2, replacing the *const Ucred of M6-a): ps_ucred is the process's counted kernel::proc::cred::CredRef under ps_mtx (Process::ucred, set_ucred), p_ucred the thread's own copy (Thread::ucred, ucred_ptr), refreshcreds calls dorefreshcreds when the process's credential word changed; kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M8: ps_textvp is Option<&'static Vnode>; PSI_WXNEEDED/NOBTCFI/PROFILE and BOGO_PC; M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M8: ps_textvp is Option<&'static Vnode>; PSI_WXNEEDED/NOBTCFI/PROFILE and BOGO_PC; M8: ps_opptr (null: no ptrace); M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M8: ps_textvp is Option<&'static Vnode>; PSI_WXNEEDED/NOBTCFI/PROFILE and BOGO_PC; M8: ps_opptr (null: no ptrace); M8: ps_timer[3] (Itimerspec Cells); kern_unveil.c: ps_uvpaths (*mut Unveil, the malloc'ed table), ps_uvvcount (isize), ps_uvncount, ps_uvdone; kern_event.c: ps_klist (struct klist, klist_init_mutex'd in process_initialize), p_kq (raw pointer, Proc::kq() in eventvar.rs) and p_kq_serial (u64); M11a: the Sync notes of Proc and Process name the C's locks ([S] sched_lock, [o], [K], [m], [a]) instead of the one-CPU argument; ; M11e: ps_pledge is an AtomicU64 (written under ps_mtx, read unlocked by pledge_syscall: the C's READ_ONCE); N3.5 S2 (adapted at the edge, by sys/kernel/vm/map.rs's VmspaceRef): ps_vmspace is the kernel's counted handle in the pointer's word (Cell<Option<VmspaceRef>>), with its own API: vmspace_opt, vmspace_share, vmspace_ptr, set_vmspace, take_vmspace (and vmspace() over them), the slot's one unsafe deref; p_vmspace stays the raw address of the kernel's Vmspace; Pinsyscall::install takes the kernel's MArray table (MArray::into_raw); PInentry (LZ's struct) is now an alias of kernel::vm::map::InentryCache, whose fields are start, end, serial (the C's ie_start, ie_end, ie_serial)"
-
-[[module]]
-rust = "sys/bsd/sys/queue.rs"
-lz = ["sys/sys/queue.rs"]
-status = "redesigned"
-
-[[module]]
 rust = "sys/lib/sysdefs/proc/reboot.rs"
 lz = ["sys/sys/reboot.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
-rust = "sys/bsd/sys/refcnt.rs"
-lz = ["sys/sys/refcnt.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
-
-[[module]]
-rust = "sys/bsd/sys/rwlock.rs"
-lz = ["sys/sys/rwlock.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/sched.rs"
@@ -27254,18 +27333,6 @@ status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
-rust = "sys/bsd/sys/systm.rs"
-lz = ["sys/sys/systm.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/vm/page.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.9: struct sysent, sy_call_t, SY_NOLOCK and SCARG gone with the table (one unsafe less); physmem only (defined here, filled by the machdeps; the C defines it per arch); the hostname/boottime globals, copyin/copyout, tsleep/wakeup and the other prototypes come with their files; M5-b2: cold and safepri (defined here like physmem), INFSLP, MAXTSLP; M6-a: struct sysent (Sysent::new for the generated table), sy_call_t (Result plus the retval registers), SY_NOLOCK, SCARG as sysargs; M6-b: sy_call_t takes &SysArgs (the six registers) and sysargs::<T> is safe; M7b: NET_LOCK/NET_UNLOCK/NET_LOCK_SHARED/NET_UNLOCK_SHARED and the NET_ASSERT_* (DIAGNOSTIC, splassert_ctl) as functions over netlock (defined in net/if_.rs), the assertions taking the caller's name for __func__; vfs stage 1: mountroot (MOUNTROOT, a StaticCell<Option<MountrootFn>> defined here like cold; NULL until setroot exists); ffs: rootdev as the ROOTDEV atomic (NODEV until setroot sets it); swapdev comes from the arch conf.c (machine::conf::swapdev); M11a: KERNEL_LOCK_INIT/KERNEL_LOCK/KERNEL_UNLOCK/KERNEL_ASSERT_LOCKED/KERNEL_ASSERT_UNLOCKED as kernel_lock_init()..kernel_assert_unlocked(), nothing without MULTIPROCESSOR; M11a: cond_signal; N7.boot9: cold is the kernel's (kernel::base::reboot::COLD, whose boot(9) sets it again on the way down), re-exported here under its path for bsd's readers"
-
-[[module]]
-rust = "sys/bsd/sys/tree.rs"
-lz = ["sys/sys/tree.rs"]
-status = "redesigned"
-
-[[module]]
 rust = "sys/lib/sysdefs/base/types.rs"
 lz = ["sys/sys/types.rs"]
 status = "redesigned"
@@ -27760,6 +27827,393 @@ lz = ["sys/sys/queue.rs"]
 status = "redesigned"
 notes = "N3.3: List<A>, queue(3)'s TAILQ re-expressed over 'static elements with safe mutators (Link links, no pointer into the head), list_adapter!; the page system's queues; sys/sys/queue.rs stays for the legacy tree (the 50-module rule), so every LZ item keeps its name there"
 
+[[module.fn]]
+lz = "sys/sys/queue.rs::Q_INVALID"
+native = []
+kind = "dropped"
+reason = "_Q_INVALIDATE's poison of a removed element's links: a hal entry records the list it is on, so using a removed element panics by name (removing_an_unlinked_element_panics) with or without DIAGNOSTIC"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::queue_adapter"
+native = ["list_adapter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListEntry::clear_prev"
+native = ["List::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead"
+native = ["List"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::new"
+native = ["List::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::init"
+native = ["List::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::first"
+native = ["List::first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::is_empty"
+native = ["List::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::next"
+native = ["List::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::iter"
+native = ["List::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::insert_head"
+native = ["List::insert_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::insert_after"
+native = ["List::insert_after"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::insert_before"
+native = ["List::insert_before"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::remove"
+native = ["List::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::replace"
+native = []
+kind = "dropped"
+reason = "LIST_REPLACE and TAILQ_REPLACE have no caller in this kernel, nor in the C it is written from"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::ListHead::default"
+native = ["List::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqEntry"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqEntry::new"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqEntry::default"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::new"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::init"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::xor"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::decode"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::first"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::is_empty"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::next"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::iter"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::last_link"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::insert_head"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::insert_tail"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::insert_after"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::remove_head"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::remove_after"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqHead::default"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqIter"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqIter::Item"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqIter::next"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqEntry"
+native = ["ListEntry"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqEntry::new"
+native = ["ListEntry::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqEntry::is_linked"
+native = ["ListEntry::is_linked"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqEntry::clear_prev"
+native = ["List::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqEntry::set_prev_self"
+native = []
+kind = "dropped"
+reason = "pf's default rule marked itself as linked so that nothing freed it; the kernel's is a set-once item that the process keeps (kernel::net::pf::rule::PF_DEFAULT_RULE)"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqEntry::default"
+native = ["ListEntry::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead"
+native = ["List"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::new"
+native = ["List::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::init"
+native = ["List::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::first"
+native = ["List::first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::last"
+native = ["List::last"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::is_empty"
+native = ["List::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::next"
+native = ["List::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::prev"
+native = ["List::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::iter"
+native = ["List::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::iter_reverse"
+native = ["List::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::last_link"
+native = ["List::last"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::set_last"
+native = ["List::insert_tail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::insert_head"
+native = ["List::insert_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::insert_tail"
+native = ["List::insert_tail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::insert_after"
+native = ["List::insert_after"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::insert_before"
+native = ["List::insert_before"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::remove"
+native = ["List::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::replace"
+native = []
+kind = "dropped"
+reason = "LIST_REPLACE and TAILQ_REPLACE have no caller in this kernel, nor in the C it is written from"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::concat"
+native = ["List::concat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqHead::default"
+native = ["List::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqIter"
+native = ["Iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqIter::Item"
+native = ["Iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqIter::next"
+native = ["Iter::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqIterReverse"
+native = ["List::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqIterReverse::Item"
+native = ["List::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqIterReverse::next"
+native = ["List::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::Adapter"
+native = ["ListAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::XsimpleqAdapter"
+native = ["sys/hal/mem/poolcore.rs::PageHdr", "sys/hal/mem/kmem.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::TailqAdapter"
+native = ["ListAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::invalidate"
+native = []
+kind = "dropped"
+reason = "_Q_INVALIDATE's poison of a removed element's links: a hal entry records the list it is on, so using a removed element panics by name (removing_an_unlinked_element_panics) with or without DIAGNOSTIC"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::container_of"
+native = []
+kind = "dropped"
+reason = "a list links whole elements (`&'static Elem`), so none is recovered from the address of its entry"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time check of the poison value, which is gone with it"
+
 [[module]]
 rust = "sys/hal/ds/tree.rs"
 crate = "hal"
@@ -27767,12 +28221,1051 @@ lz = ["sys/kern/subr_tree.rs", "sys/sys/tree.rs"]
 status = "redesigned"
 notes = "N3.3: Tree<A>, the RBT red-black tree of tree.h/subr_tree.c (rbe_insert_color, rbe_remove_color, rbe_remove, the rotations) re-expressed over 'static elements with safe mutators (Link links), find_by/nfind_by without a key element, tree_adapter!; the page system's trees; sys/sys/tree.rs and sys/kern/subr_tree.rs stay for the legacy tree, so every LZ item keeps its name there"
 
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::RbType"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rb_n2e"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rb_e2n"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::e"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_set"
+native = ["Tree::insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_set_blackred"
+native = ["Tree::insert_color"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_augment"
+native = ["sys/hal/ds/owned.rs::rb_augment"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_if_augment"
+native = ["sys/hal/ds/owned.rs::rb_augment"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_rotate_left"
+native = ["Tree::rotate_left"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_rotate_right"
+native = ["Tree::rotate_right"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_insert_color"
+native = ["Tree::insert_color"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_remove_color"
+native = ["Tree::remove_color"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::rbe_remove"
+native = ["Tree::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_remove"
+native = ["Tree::remove"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_insert"
+native = ["Tree::insert"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_find"
+native = ["Tree::find"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_nfind"
+native = ["Tree::nfind"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_next"
+native = ["Tree::next"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_prev"
+native = ["Tree::prev"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_root"
+native = ["Tree::root"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_min"
+native = ["Tree::min"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_max"
+native = ["Tree::max"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_left"
+native = ["Tree::left"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_right"
+native = ["Tree::right"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_parent"
+native = ["Tree::parent"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::entry_or_null"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_set_left"
+native = ["Tree::replace_child"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_set_right"
+native = ["Tree::replace_child"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_set_parent"
+native = ["Tree::replace_child"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_poison"
+native = []
+kind = "dropped"
+reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+
+[[module.fn]]
+lz = "sys/kern/subr_tree.rs::_rb_check"
+native = []
+kind = "dropped"
+reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RB_BLACK"
+native = ["Tree::is_red"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RB_RED"
+native = ["Tree::is_red"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayEntry"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayEntry::new"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayEntry::default"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::new"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::init"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::root"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::is_empty"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::left"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::right"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::splay"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::splay_minmax"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::rotate_right"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::rotate_left"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::linkleft"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::linkright"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::assemble"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::insert"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::remove"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::find"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::next"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::min"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::max"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::iter"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayHead::default"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayIter"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayIter::Item"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayIter::next"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtEntry"
+native = ["TreeEntry"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtEntry::new"
+native = ["TreeEntry::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtEntry::color"
+native = ["TreeEntry"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtEntry::default"
+native = ["TreeEntry::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbTree"
+native = ["Tree"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbTree::new"
+native = ["Tree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbTree::init"
+native = ["Tree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbTree::is_empty"
+native = ["Tree::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbTree::default"
+native = ["Tree::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbEntry"
+native = ["TreeEntry"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbEntry::new"
+native = ["TreeEntry::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbEntry::default"
+native = ["TreeEntry::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtInfo"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtInfo::Elem"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtInfo::OFFSET"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtInfo::AUGMENTED"
+native = ["sys/hal/ds/owned.rs::OwnedAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtInfo::compare"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtInfo::augment"
+native = ["sys/hal/ds/owned.rs::OwnedAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbInfo"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbInfo::Elem"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbInfo::OFFSET"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbInfo::AUGMENTED"
+native = ["sys/hal/ds/owned.rs::OwnedAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbInfo::compare"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbInfo::augment"
+native = ["sys/hal/ds/owned.rs::OwnedAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead"
+native = ["Tree"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::new"
+native = ["Tree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::init"
+native = ["Tree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::insert"
+native = ["Tree::insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::remove"
+native = ["Tree::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::find"
+native = ["Tree::find"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::nfind"
+native = ["Tree::nfind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::root"
+native = ["Tree::root"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::is_empty"
+native = ["Tree::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::min"
+native = ["Tree::min"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::max"
+native = ["Tree::max"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::next"
+native = ["Tree::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::prev"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::left"
+native = ["Tree::left"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::right"
+native = ["Tree::right"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::parent"
+native = ["Tree::parent"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::set_left"
+native = ["Tree::replace_child"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::set_right"
+native = ["Tree::replace_child"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::set_parent"
+native = ["Tree::replace_child"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::poison"
+native = []
+kind = "dropped"
+reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::check"
+native = []
+kind = "dropped"
+reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::iter"
+native = ["Tree::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::iter_reverse"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtHead::default"
+native = ["Tree::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead"
+native = ["Tree"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::new"
+native = ["Tree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::init"
+native = ["Tree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::insert"
+native = ["Tree::insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::remove"
+native = ["Tree::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::find"
+native = ["Tree::find"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::nfind"
+native = ["Tree::nfind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::root"
+native = ["Tree::root"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::is_empty"
+native = ["Tree::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::min"
+native = ["Tree::min"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::max"
+native = ["Tree::max"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::next"
+native = ["Tree::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::prev"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::left"
+native = ["Tree::left"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::right"
+native = ["Tree::right"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::parent"
+native = ["Tree::parent"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::color"
+native = ["Tree::is_red"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::iter"
+native = ["Tree::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::iter_reverse"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbHead::default"
+native = ["Tree::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbIter"
+native = ["Iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbIter::Item"
+native = ["Iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbIter::next"
+native = ["Iter::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbIterReverse"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbIterReverse::Item"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbIterReverse::next"
+native = ["Tree::prev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::SplayAdapter"
+native = []
+kind = "dropped"
+reason = "SPLAY_*: no file of this kernel, nor of the C it is written from, has a splay tree; the C's only users are hppa's astro(4), sparc64's iommu(4) and drm(4), none of them configured or ported"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbAdapter"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::RbtAdapter"
+native = ["TreeAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/tree.rs::_"
+native = []
+kind = "dropped"
+reason = "LZ's compile-time checks that its entry has struct rb_entry's size and places: nothing outside the kernel reads an entry"
+
 [[module]]
 rust = "sys/hal/ds/owned.rs"
 crate = "hal"
 lz = ["sys/kern/subr_tree.rs", "sys/sys/tree.rs", "sys/sys/queue.rs"]
 status = "redesigned"
 notes = "N3.5 S0: OwnedTree<A>/OwnedList<A>, the RBT tree of subr_tree.c with RBT_GENERATE_AUGMENT (the augment at each of the C's call sites, walked up while it changes, as uvm_map_addr_augment) and the TAILQ of queue.h, owning their elements as PoolBox (insert/push consume the box, take_by/pop/drop give it back, drain_into for uvm_map_teardown); SecondaryTree<S>/SecondaryRef<A>, links to owned elements counted in the owner entry, which refuses to give back a counted element; container identities, the entry-within-element check and poisoning make every adapter safe; uvm's map entries (N3.5); sys/sys/tree.rs, sys/kern/subr_tree.rs and sys/sys/queue.rs stay for the legacy tree, so every LZ item keeps its name there. N5.1: SecondaryList<S>, queue.h's TAILQ/LIST/SIMPLEQ over a SecondaryEntry (push_head, push_tail, insert_before_first for bufq_simple_nscan, pop_head, remove, the walks), whose links are Member<A> values moved in and out with their count: counted for an owned element (Member::counted) or uncounted for a &'static one (Member::of_static, refused for an owned element; the entry records which), the buffer cache's queues and a disk's bufq; N6.0: OwnedSlist<A> over SlistLink (an element's link owns the next element: m_next, m_nextpkt, sb_mb) with the O(1) tail (ml_tail, sb_mbtail), push_head/push_tail/pop_head/concat, iter, and a cursor with split_after (m_split) and remove_next; slist_adapter!; the drop pops one at a time; N6.1: SlistLink by address (the item's pointer alone, 8 bytes, the box rebuilt with Pooled::POOL; get, get_mut, set, take for a bare chain: m_next, ph_tags) and OwnedSlist::into_head (a chain built at its tail handed over whole); N8.5a0: the red-black engine (Rb, View::new, get, put, fresh_id, rb_min, rb_next, rb_link, rb_remove, BLACK, RED) pub(super) for pintree.rs, its second implementor; visibility only, no behaviour changed"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistEntry"
+native = ["SlistLink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistEntry::new"
+native = ["SlistLink::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistEntry::default"
+native = ["SlistLink::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead"
+native = ["OwnedSlist"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::new"
+native = ["OwnedSlist::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::init"
+native = ["OwnedSlist::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::first"
+native = ["OwnedSlist::first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::is_empty"
+native = ["OwnedSlist::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::next"
+native = ["OwnedSlist::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::iter"
+native = ["OwnedSlist::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::insert_head"
+native = ["OwnedSlist::push_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::insert_after"
+native = ["SlistCursor::split_after"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::remove_head"
+native = ["OwnedSlist::pop_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::remove_after"
+native = ["SlistCursor::remove_next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::remove"
+native = ["SlistCursor::remove_next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SlistHead::default"
+native = ["OwnedSlist::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqEntry"
+native = ["SlistLink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqEntry::new"
+native = ["SlistLink::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqEntry::default"
+native = ["SlistLink::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead"
+native = ["OwnedSlist"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::new"
+native = ["OwnedSlist::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::init"
+native = ["OwnedSlist::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::first"
+native = ["OwnedSlist::first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::is_empty"
+native = ["OwnedSlist::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::next"
+native = ["OwnedSlist::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::iter"
+native = ["OwnedSlist::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::last_link"
+native = ["OwnedSlist::push_tail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::insert_head"
+native = ["OwnedSlist::push_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::insert_tail"
+native = ["OwnedSlist::push_tail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::insert_after"
+native = ["SlistCursor::split_after"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::remove_head"
+native = ["OwnedSlist::pop_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::remove_after"
+native = ["SlistCursor::remove_next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::concat"
+native = ["OwnedSlist::concat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqHead::default"
+native = ["OwnedSlist::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqIter"
+native = ["SlistIter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqIter::Item"
+native = ["SlistIter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqIter::next"
+native = ["SlistIter::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqEntry"
+native = ["SlistLink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqEntry::new"
+native = ["SlistLink::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqEntry::default"
+native = ["SlistLink::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead"
+native = ["OwnedSlist"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::new"
+native = ["OwnedSlist::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::init"
+native = ["OwnedSlist::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::first"
+native = ["OwnedSlist::first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::last"
+native = ["OwnedSlist::last"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::is_empty"
+native = ["OwnedSlist::is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::next"
+native = ["OwnedSlist::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::iter"
+native = ["OwnedSlist::iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::last_link"
+native = ["OwnedSlist::push_tail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::insert_head"
+native = ["OwnedSlist::push_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::insert_tail"
+native = ["OwnedSlist::push_tail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::insert_after"
+native = ["SlistCursor::split_after"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::remove_head"
+native = ["OwnedSlist::pop_head"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::remove_after"
+native = ["SlistCursor::remove_next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::remove"
+native = ["SlistCursor::remove_next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::concat"
+native = ["OwnedSlist::concat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqHead::default"
+native = ["OwnedSlist::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqIter"
+native = ["SlistIter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqIter::Item"
+native = ["SlistIter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqIter::next"
+native = ["SlistIter::next"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::SimpleqAdapter"
+native = ["SlistAdapter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/queue.rs::StailqAdapter"
+native = ["SlistAdapter"]
+kind = "merged"
 
 [[module]]
 rust = "sys/hal/ds/pinlist.rs"
@@ -28335,6 +29828,84 @@ native = []
 kind = "dropped"
 reason = "MpLockCpu is private to hal::sync::klock, built only by MpLockCpu::new in MpLock::new; nothing needs a Default"
 
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::_kernel_lock_init"
+native = ["init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::_kernel_lock"
+native = ["kernel_lock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::_kernel_unlock"
+native = ["kernel_unlock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::_kernel_lock_held"
+native = ["kernel_lock_held"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::__mp_lock"
+native = ["MpLock::lock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::__mp_unlock"
+native = ["MpLock::unlock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::__mp_release_all"
+native = ["MpLock::release_all"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::__mp_acquire_count"
+native = ["MpLock::acquire_count"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_lock_init"
+native = []
+kind = "dropped"
+reason = "PcLock::new, the lock's const constructor (hal's atomic word, all zero), is what the C's macro and function wrote"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_sprod_enter"
+native = ["sys/kernel/proc/resource.rs::sprod_enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_sprod_leave"
+native = ["sys/kernel/proc/resource.rs::sprod_leave"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_mprod_enter"
+native = []
+kind = "dropped"
+reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_mprod_leave"
+native = []
+kind = "dropped"
+reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_cons_enter"
+native = ["sys/kernel/proc/resource.rs::cons_enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::pc_cons_leave"
+native = ["sys/kernel/proc/resource.rs::cons_leave"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/hal/sync/mutex.rs"
 crate = "hal"
@@ -28391,6 +29962,76 @@ lz = "sys/sys/mutex.rs::MTX_DUPOK"
 native = []
 kind = "dropped"
 reason = "witness(4)'s flags of mtx_init_flags: WITNESS is not configured and no mutex of the kernel is made with flags"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::__mtx_init"
+native = ["RawMutex::init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::_mtx_init"
+native = ["RawMutex::init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::mtx_init_flags"
+native = ["RawMutex::init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::mtx_init"
+native = ["RawMutex::init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::mtx_enter_try"
+native = ["RawMutex::enter_try"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::mtx_enter"
+native = ["RawMutex::enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::mtx_leave"
+native = ["RawMutex::leave"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::db_mtx_enter"
+native = ["DbMutex::enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_lock.rs::db_mtx_leave"
+native = ["DbMutex::leave"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/mutex.rs::mtx_owner"
+native = ["RawMutex::owner"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/mutex.rs::mutex_assert_locked"
+native = ["Mutexed::owned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/mutex.rs::mutex_assert_unlocked"
+native = ["Mutexed::owned"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::msleep_nsec"
+native = ["MutexedGuard::sleep_nsec"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::wakeup_one"
+native = ["sys/hal/sync/sleep.rs::wakeup_one"]
+kind = "moved"
 
 [[module]]
 rust = "sys/hal/mem/poolcache.rs"
@@ -29761,6 +31402,46 @@ lz = "sys/sys/systm.rs::net_unlock"
 native = ["unlock"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/sys/systm.rs::SAFEPRI"
+native = ["sys/kernel/sched/mod.rs::cold_yield"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::INFSLP"
+native = ["sys/hal/sync/sleep.rs::INFSLP"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::kernel_lock_init"
+native = ["sys/hal/sync/klock.rs::init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::kernel_lock"
+native = ["sys/hal/sync/klock.rs::kernel_lock"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::kernel_unlock"
+native = ["sys/hal/sync/klock.rs::kernel_unlock"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::kernel_assert_locked"
+native = ["sys/hal/sync/klock.rs::kernel_assert_locked"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_assert_locked"
+native = ["NetHeld"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_assert_locked_exclusive"
+native = ["NetHeld::writer"]
+kind = "merged"
+
 [[module]]
 rust = "sys/hal/sync/rwlock.rs"
 crate = "hal"
@@ -29822,6 +31503,278 @@ lz = "sys/kern/kern_synch.rs::rwsleep"
 native = ["ReadGuard::sleep_nsec", "WriteGuard::sleep_nsec"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::rwsleep_nsec"
+native = ["ReadGuard::sleep_nsec", "WriteGuard::sleep_nsec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::RW_SLEEP_TMO"
+native = []
+kind = "dropped"
+reason = "RWDIAG's complaint of a long wait is not configured: a waiter sleeps with no limit (INFSLP)"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_cas"
+native = ["RawRwlock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_inc"
+native = ["RawRwlock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_dec"
+native = ["RawRwlock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_enter_read"
+native = ["RawRwlock::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_enter_write"
+native = ["RawRwlock::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_exit_read"
+native = ["RawRwlock::exit_read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_do_exit_read"
+native = ["RawRwlock::exit_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_exit_write"
+native = ["RawRwlock::exit_write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_init_flags_witness"
+native = ["RawRwlock::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_init_flags_trace"
+native = ["RawRwlock::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_init_flags"
+native = ["RawRwlock::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_init"
+native = ["RawRwlock::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_enter"
+native = ["RawRwlock::enter_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_do_enter_write"
+native = ["RawRwlock::write_wait"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_read_incr"
+native = ["RawRwlock::try_read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_do_enter_read"
+native = ["RawRwlock::read_wait"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_downgrade"
+native = ["WriteWitness::downgrade"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_upgrade"
+native = ["ReadWitness::try_upgrade"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_exit"
+native = ["SplitRwlock::exit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_exited"
+native = ["RawRwlock::wake_next"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_status"
+native = ["RawRwlock::status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_assert_skip"
+native = []
+kind = "dropped"
+reason = "rw_assert_*: who holds a lock is shown by its witness or guard (WriteWitness, ReadWitness, RwWitness), which the callee takes by type, and Guarded's key checks which lock it is of"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_assert_wrlock"
+native = []
+kind = "dropped"
+reason = "rw_assert_*: who holds a lock is shown by its witness or guard (WriteWitness, ReadWitness, RwWitness), which the callee takes by type, and Guarded's key checks which lock it is of"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_assert_rdlock"
+native = []
+kind = "dropped"
+reason = "rw_assert_*: who holds a lock is shown by its witness or guard (WriteWitness, ReadWitness, RwWitness), which the callee takes by type, and Guarded's key checks which lock it is of"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_assert_anylock"
+native = []
+kind = "dropped"
+reason = "rw_assert_*: who holds a lock is shown by its witness or guard (WriteWitness, ReadWitness, RwWitness), which the callee takes by type, and Guarded's key checks which lock it is of"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rw_assert_unlocked"
+native = []
+kind = "dropped"
+reason = "rw_assert_*: who holds a lock is shown by its witness or guard (WriteWitness, ReadWitness, RwWitness), which the callee takes by type, and Guarded's key checks which lock it is of"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rrw_init_flags"
+native = ["RecursiveRwlock::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rrw_init"
+native = ["RecursiveRwlock::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rrw_enter"
+native = ["RecursiveRwlock::enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rrw_exit"
+native = ["RecursiveRwlock::exit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_rwlock.rs::rrw_status"
+native = ["RecursiveRwlock::status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RWL_DUPOK"
+native = []
+kind = "dropped"
+reason = "a flag of witness(4)'s lock order checker, which is not configured"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RWL_NOWITNESS"
+native = []
+kind = "dropped"
+reason = "a flag of witness(4)'s lock order checker, which is not configured"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RWL_IS_VNODE"
+native = []
+kind = "dropped"
+reason = "a flag of witness(4)'s lock order checker, which is not configured"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RWLOCK_READER_SHIFT"
+native = ["RawRwlock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RW_DOWNGRADE"
+native = ["WriteWitness::downgrade"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RW_UPGRADE"
+native = ["ReadWitness::try_upgrade"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::RW_DUPOK"
+native = []
+kind = "dropped"
+reason = "a flag of witness(4)'s lock order checker, which is not configured"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::DT_RWLOCK_IDX_NETLOCK"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::DT_RWLOCK_IDX_SOLOCK"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rwlock"
+native = ["RawRwlock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rwlock::new"
+native = ["RawRwlock::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rwlock::new_trace"
+native = ["RawRwlock::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rwlock::name"
+native = ["RawRwlock::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rwlock::owner"
+native = ["RawRwlock::status"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rrwlock"
+native = ["RecursiveRwlock"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::Rrwlock::new"
+native = ["RecursiveRwlock::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::rw_read_held"
+native = ["RawRwlock::status"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::rw_write_held"
+native = ["RawRwlock::status"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/rwlock.rs::rw_lock_held"
+native = ["RawRwlock::status"]
+kind = "merged"
+
 [[module]]
 rust = "sys/hal/sync/refcnt.rs"
 crate = "hal"
@@ -29838,6 +31791,84 @@ kind = "renamed"
 lz = "sys/kern/kern_synch.rs::refcnt_shared"
 native = ["Refcnt::shared"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_init"
+native = ["Refcnt::init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_init_trace"
+native = ["Refcnt::init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_take"
+native = ["Refcnt::take"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_rele"
+native = ["Refcnt::rele"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_rele_wake"
+native = ["Refcnt::rele_wake"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::refcnt_finalize"
+native = ["Refcnt::finalize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_ETHMULTI"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_IFADDR"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_IFMADDR"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_INPCB"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_RTENTRY"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_SOCKET"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_SYNCACHE"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+
+[[module.fn]]
+lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_TDB"
+native = []
+kind = "dropped"
+reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
 
 [[extra]]
 rust = "sys/hal/mem/kmbuf.rs"
@@ -31532,6 +33563,26 @@ lz = "sys/sys/proc.rs::Proc::pcb"
 native = ["sys/hal/arch/arm64/switch.rs::with_curpcb"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/sys/proc.rs::Proc"
+native = ["Thread"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::tu_enter"
+native = ["sys/kernel/proc/resource.rs::Tusage::enter"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::tu_leave"
+native = ["sys/kernel/proc/resource.rs::Tusage::leave"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::refreshcreds"
+native = ["sys/kernel/syscall.rs::refreshcreds"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/proc/fork.rs"
 crate = "kernel"
@@ -32977,6 +35028,43 @@ reason = "cond(9): each barrier that waited on a cond waits on its own run mark 
 lz = "sys/kern/kern_synch.rs::sys_sched_yield"
 native = ["sys/kernel/api/proc.rs::sched_yield", "sys/kernel/sched/mod.rs::sched_yield"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::Slpque"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::SLPQUE"
+native = ["SchedTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::sleep_queue_init"
+native = []
+kind = "dropped"
+reason = "the sleep queues are kernel::sched's PinLists in SchedTables, empty when made (SchedTables::new): nothing is left to initialise, and main no longer calls it"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::nowake"
+native = ["NOWAKE"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::sleeper"
+native = ["with_curproc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::kernel_lock_bounce"
+native = ["cold_yield"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::cond_signal_handler"
+native = []
+kind = "dropped"
+reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time::timeout's barrier function, kernel::net::ifq's barrier task); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
 [[module]]
 rust = "sys/kernel/sched/futex.rs"

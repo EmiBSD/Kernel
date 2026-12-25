@@ -23,6 +23,8 @@
 //! `kernel::{base, dev}::arm64`'s. It goes at N9 (`docs/ROADMAP.md`).
 
 #![no_std]
+// No `unsafe` in what is left (N9.4): the locks, lists and trees of LZ, which held it, are gone.
+#![forbid(unsafe_code)]
 // Whether an mbuf may cross CPUs is proved through the state key its header names, so through all
 // of pf's objects; behind a socket or a process that proof is deeper than the default, 128.
 #![recursion_limit = "256"]
@@ -46,5 +48,4 @@ compile_error!(
 pub mod conf;
 pub mod kern;
 pub mod net;
-pub mod sys;
 /* </CODE> */
