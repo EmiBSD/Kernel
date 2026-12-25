@@ -62,6 +62,10 @@
 //! - LZ had amd64's signed `CHAR_MAX` and `CHAR_MIN` for both machines; arm64's `char` is
 //!   unsigned (0xff and 0), and each machine now has its own (N9.0.6). Nothing in the kernel
 //!   uses either, so nothing userland sees moves.
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {}
 
 /// `CHAR_BIT`: number of bits in a char.
 pub const CHAR_BIT: u32 = 8;

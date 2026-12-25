@@ -1,0 +1,175 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! What the generated files of `crate::check` are written with (N9.0.6): the assertions that
+//! hold this crate's constants and types to the C headers' values and layouts, evaluated in
+//! every build. `cargo xtask abi-headers` writes the numbers; `crate::base::cabi` is the
+//! binding of the names.
+//!
+//! The headers' numbers are compared as `i128`, which holds every value of every C integer type
+//! with its sign: `-1` and `~0UL` differ. Each constant and each type is an item of its own, so
+//! one build reports every difference, not the first alone.
+
+/// Holds constants to their headers: `NAME = value;`.
+macro_rules! c_value {
+    ($($n:path = $v:literal;)*) => {
+        $(const _: () = assert!(
+            $n as i128 == $v,
+            concat!("the C header has ", stringify!($n), " = ", stringify!($v))
+        );)*
+    };
+}
+
+/// Holds byte strings to their headers: `NAME => b"text";`, the C's bytes without its NUL.
+macro_rules! c_string {
+    ($($n:expr => $v:literal;)*) => {
+        $(const _: () = assert!(
+            $crate::check::assert::same_text($n, $v),
+            concat!("the C header has ", stringify!($n), " = ", stringify!($v))
+        );)*
+    };
+}
+
+/// Holds integer types to the sign of their C typedefs: `Type: signed;` or `unsigned`.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_sign {
+    ($($t:ident: $sign:ident;)*) => {
+        $(const _: () = assert!(
+            c_sign!(@ $sign $t),
+            concat!("the C typedef of ", stringify!($t), " is ", stringify!($sign))
+        );)*
+    };
+    (@ signed $t:ident) => { $t::MIN != 0 };
+    (@ unsigned $t:ident) => { $t::MIN == 0 };
+}
+
+/// Keeps a deliberate difference honest: `NAME: not value;`, or `align Type: not
+/// value;`.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_differs {
+    () => {};
+    (align $t:ident: not $v:literal; $($rest:tt)*) => {
+        const _: () = assert!(
+            align_of::<$t>() != $v,
+            concat!(stringify!($t), " has the C's alignment: its `differs align` row is stale")
+        );
+        c_differs! { $($rest)* }
+    };
+    ($n:path: not $v:literal; $($rest:tt)*) => {
+        const _: () = assert!(
+            $n as i128 != $v,
+            concat!(stringify!($n), " has the C header's value: its `differs` row is stale")
+        );
+        c_differs! { $($rest)* }
+    };
+}
+
+/// Holds a type to its C declaration: `Type: size, alignment { field: offset, size; }`; the
+/// alignment is `_` where a `differs align` row says so.
+macro_rules! c_layout {
+    ($t:ident: $size:literal, $align:tt { $($f:ident: $off:literal, $fsize:literal;)* }) => {
+        const _: () = {
+            assert!(
+                size_of::<$t>() == $size,
+                concat!("the C type of ", stringify!($t), " has size ", stringify!($size))
+            );
+            c_layout!(@align $t $align);
+            $(
+                assert!(
+                    ::core::mem::offset_of!($t, $f) == $off,
+                    concat!(
+                        "the C member of ", stringify!($t), ".", stringify!($f),
+                        " is at offset ", stringify!($off)
+                    )
+                );
+                assert!(
+                    $crate::check::assert::field_size(|v: &$t| &raw const v.$f) == $fsize,
+                    concat!(
+                        "the C member of ", stringify!($t), ".", stringify!($f),
+                        " has size ", stringify!($fsize)
+                    )
+                );
+            )*
+        };
+    };
+    (@align $t:ident _) => {};
+    (@align $t:ident $align:literal) => {
+        assert!(
+            align_of::<$t>() == $align,
+            concat!("the C type of ", stringify!($t), " has alignment ", stringify!($align))
+        );
+    };
+}
+
+/// The size of the field `f` projects to. Only its type is read: a raw pointer to a member of a
+/// packed structure is fine, and nothing is ever called.
+pub(super) const fn field_size<T, F>(_f: fn(&T) -> *const F) -> usize {
+    size_of::<F>()
+}
+
+/// Whether `rust` is the C string `c` (given without its NUL), with or without the NUL.
+pub(super) const fn same_text(rust: &[u8], c: &[u8]) -> bool {
+    let nul = rust.len() == c.len() + 1 && rust[c.len()] == 0;
+    if rust.len() != c.len() && !nul {
+        return false;
+    }
+    let mut i = 0;
+    while i < c.len() {
+        if rust[i] != c[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_c_string_is_the_same_with_or_without_its_nul() {
+        for (rust, c, same) in [
+            (&b"all"[..], &b"all"[..], true),
+            (b"all\0", b"all", true),
+            (b"all\0\0", b"all", false),
+            (b"alls", b"all", false),
+            (b"al", b"all", false),
+            (b"alL", b"all", false),
+            (b"", b"", true),
+            (b"\0", b"", true),
+        ] {
+            assert_eq!(same_text(rust, c), same, "{rust:?} {c:?}");
+        }
+    }
+
+    #[test]
+    fn the_size_of_a_field_is_its_types_even_in_a_packed_structure() {
+        #[repr(C, packed)]
+        struct Packed {
+            a: u8,
+            b: [u32; 3],
+        }
+        assert_eq!(field_size(|v: &Packed| &raw const v.a), 1);
+        assert_eq!(field_size(|v: &Packed| &raw const v.b), 12);
+    }
+}
+/* </TESTS> */

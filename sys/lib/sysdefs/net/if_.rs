@@ -221,9 +221,43 @@
 //!   of LZ's `sys/net/if_.rs` is here.
 //! - The three headers are one module: `if_types.h` and `if_dl.h` are the constants and the
 //!   one structure `if.h`'s users need beside it (`if_alloc_sadl`, the routing socket).
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::SaFamily;
 use crate::net::socket::{Sockaddr, SockaddrStorage};
+
+crate::c_abi! {
+    struct if_clonereq = IfClonereq;
+    struct if_rxring = IfRxring;
+    struct if_rxring_info = IfRxringInfo;
+    struct if_rxrinfo = IfRxrinfo;
+    struct timeval = IfTimeval;
+    struct if_data = IfData;
+    struct if_msghdr = IfMsghdr;
+    struct ifa_msghdr = IfaMsghdr;
+    struct if_announcemsghdr = IfAnnouncemsghdr;
+    struct if_ieee80211_data = IfIeee80211Data;
+    struct if_ieee80211_msghdr = IfIeee80211Msghdr;
+    struct if_nameindex_msg = IfNameindexMsg;
+    struct ifg_req = IfgReq;
+    struct ifg_attrib = IfgAttrib;
+    struct ifgroupreq = Ifgroupreq;
+    struct ifreq = Ifreq;
+    struct ifaliasreq = Ifaliasreq;
+    struct ifmediareq = Ifmediareq;
+    struct ifkalivereq = Ifkalivereq;
+    struct ifconf = Ifconf;
+    struct if_laddrreq = IfLaddrreq;
+    struct if_afreq = IfAfreq;
+    struct if_parent = IfParent;
+    struct if_sffpage = IfSffpage;
+    struct sockaddr_dl = SockaddrDl;
+    kernel IF_MAX_VECTORS;
+    rust SDL_DATA_OFFSET;
+    unchecked IfStatusDescription "its string is a slice, the C's a pointer";
+    unchecked LINK_STATE_DESCRIPTIONS "a table of strings, the C's an initializer";
+}
 
 /// Length of interface external name, including terminating '\0'. Note: this is the same size
 /// as a generic device's external name.

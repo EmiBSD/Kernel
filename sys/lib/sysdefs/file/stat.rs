@@ -74,10 +74,18 @@
 //!   `struct timespec` as the structure embeds it (two `i64`, `#[repr(C)]`): `hal` cannot name
 //!   the kernel's `kernel::time::clock::Timespec`, which is this type (decision 54). The layout,
 //!   the offsets the `const` block asserts and `to_bytes` are LZ's.
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::offset_of;
 
 use crate::base::types::{Blkcnt, Blksize, Dev, Gid, Ino, Mode, Nlink, Off, Uid};
+
+crate::c_abi! {
+    struct timespec = Timespec;
+    struct stat = Stat;
+    kernel OPAQUE, APPEND, IMMUTABLE;
+}
 
 /// `struct timespec` (`<sys/_timespec.h>`): seconds and nanoseconds, the layout userland shares
 /// (`#[repr(C)]`, two `i64`: `time_t` and `long` on both machines). The one definition of the

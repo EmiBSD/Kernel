@@ -73,6 +73,10 @@
 
 #[forbid(unsafe_code)]
 pub mod base;
+// The definitions held to the C headers' values and layouts (`cargo xtask abi-headers`).
+#[cfg(target_arch = "aarch64")]
+#[forbid(unsafe_code)]
+mod check;
 #[forbid(unsafe_code)]
 pub mod dev;
 #[forbid(unsafe_code)]
@@ -102,6 +106,7 @@ pub mod vm;
 pub(crate) mod sys {
     pub(crate) use crate::base::{ioccom, param, syslimits, types};
 }
+pub(crate) use base::cabi::c_abi;
 #[cfg(test)]
 pub(crate) use base::reftest;
 
