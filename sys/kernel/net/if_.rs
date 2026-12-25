@@ -4412,7 +4412,7 @@ pub fn ifa_del(ifp: &Ifnet, ifa: &Ifaddr, net: &NetHeld<'_>) -> IfaddrRef {
 /// the C either.
 pub fn ifa_print_all(net: &NetHeld<'_>) {
     let r = net.reader();
-    for ifp in IFNETLIST.iter() {
+    for ifp in &IFNETLIST {
         for ifa in ifp.if_addrlist().iter(&r) {
             if let Some(ia) = crate::netinet::in_var::InIfaddr::of(ifa) {
                 printf(format_args!("{}", InAddrFmt(ia.ia_addr.addr())));

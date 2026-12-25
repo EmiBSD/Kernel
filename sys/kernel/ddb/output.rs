@@ -140,7 +140,7 @@ pub struct DbOutput {
 
 impl DbOutput {
     /// Column 0 of the first line, with the defaults of `db_output.c`.
-    pub const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             position: AtomicI32::new(0),
             line: AtomicI32::new(0),

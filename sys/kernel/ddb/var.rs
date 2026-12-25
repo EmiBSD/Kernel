@@ -172,7 +172,7 @@ pub struct Ddb {
 
 impl Ddb {
     /// A debugger no CPU has entered.
-    pub const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             state: Mutexed::new(
                 IPL_HIGH,

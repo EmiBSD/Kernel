@@ -155,7 +155,7 @@ use hal::sync::percpu::PerCpu;
 use super::machdep::{
     DDB_STATE_EXITING, DDB_STATE_NOT_RUNNING, DDB_STATE_RUNNING, DbExpr, DbRegs, Reg,
 };
-use crate::ddb::command::{DbResult, DbRow, db_call_token};
+use crate::ddb::command::{DbRow, db_call_token};
 use crate::ddb::output::db_printf;
 use crate::ddb::trap::db_trap;
 use crate::ddb::var::{Ddb, ddb};
@@ -546,7 +546,8 @@ const fn db_nested_exit(asked: bool, pending_switch: bool, pending_done: bool) -
 }
 
 /// `db_enter`: enters the debugger with a breakpoint, which the trap code hands to `db_ktrap`
-/// and then steps over.
+/// and then steps over. In its caller's frame: ddb's stack trace starts at who entered it.
+#[inline(always)]
 pub fn db_enter() {
     breakpoint();
 }
@@ -572,7 +573,7 @@ fn db_other_cpu(addr: DbExpr) -> Option<usize> {
 }
 
 /// `db_cpuinfo_cmd`: `machine cpuinfo`, every CPU's ddb state; `*` marks this one.
-fn db_cpuinfo_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_cpuinfo_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     for cpu in cpus() {
         let mark = if cpu == cpu_number() { '*' } else { ' ' };
         db_printf(ddb, format_args!("{mark}{cpu:4}: "));
@@ -585,11 +586,10 @@ fn db_cpuinfo_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResul
             paused => db_printf(ddb, format_args!("? ({paused})\n")),
         };
     }
-    Ok(())
 }
 
 /// `to` each of the CPUs a command names: the one at `addr`, or every other one.
-fn db_each_cpu(ddb: &Ddb, addr: DbExpr, have_addr: bool, to: impl Fn(usize)) -> DbResult {
+fn db_each_cpu(ddb: &Ddb, addr: DbExpr, have_addr: bool, to: impl Fn(usize)) {
     if have_addr {
         match db_other_cpu(addr) {
             Some(cpu) => to(cpu),
@@ -600,31 +600,30 @@ fn db_each_cpu(ddb: &Ddb, addr: DbExpr, have_addr: bool, to: impl Fn(usize)) -> 
     } else {
         cpus().filter(|&cpu| cpu != cpu_number()).for_each(to);
     }
-    Ok(())
 }
 
 /// `db_startproc_cmd`: `machine startcpu [cpu]`, lets one held CPU (or all of them) run.
-fn db_startproc_cmd(ddb: &Ddb, addr: DbExpr, have: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_each_cpu(ddb, addr, have, |cpu| DB_CPUS.startcpu(cpu))
+fn db_startproc_cmd(ddb: &Ddb, addr: DbExpr, have: bool, _: DbExpr, _: &[u8]) {
+    db_each_cpu(ddb, addr, have, |cpu| DB_CPUS.startcpu(cpu));
 }
 
 /// `db_stopproc_cmd`: `machine stopcpu [cpu]`, holds one CPU (or all of them) in ddb.
-fn db_stopproc_cmd(ddb: &Ddb, addr: DbExpr, have: bool, _: DbExpr, _: &[u8]) -> DbResult {
-    db_each_cpu(ddb, addr, have, |cpu| DB_CPUS.stopcpu(cpu))
+fn db_stopproc_cmd(ddb: &Ddb, addr: DbExpr, have: bool, _: DbExpr, _: &[u8]) {
+    db_each_cpu(ddb, addr, have, |cpu| DB_CPUS.stopcpu(cpu));
 }
 
 /// `db_ddbproc_cmd`: `machine ddbcpu cpu`, hands the debugger to another CPU: it is stopped,
 /// this command loop ends, and `db_enter_ddb` makes it the active CPU.
-fn db_ddbproc_cmd(ddb: &Ddb, addr: DbExpr, have: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_ddbproc_cmd(ddb: &Ddb, addr: DbExpr, have: bool, _: DbExpr, _: &[u8]) {
     if !have {
         db_printf(ddb, format_args!("CPU not specified\n"));
-        return Ok(());
+        return;
     }
     db_each_cpu(ddb, addr, have, |cpu| {
         DB_CPUS.stopcpu(cpu);
         DB_CPUS.switch_to(cpu);
         ddb.end_command_loop();
-    })
+    });
 }
 /* </CODE> */
 

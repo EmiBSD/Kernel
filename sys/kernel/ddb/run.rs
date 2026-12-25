@@ -79,7 +79,7 @@
 //! - What `db_stop_at_pc` does with the mode is one step on the state
 //!   ([`DbRun::stop_at`]); the caller prints what it says, with the state free again.
 
-use super::command::{DbResult, db_get_value, db_print_loc_and_inst};
+use super::command::{db_get_value, db_print_loc_and_inst};
 use super::machine::{DbExpr, inst_call, inst_return, inst_trap_return};
 use super::output::db_printf;
 use super::var::Ddb;
@@ -138,7 +138,7 @@ enum Stop {
 
 impl DbRun {
     /// Nothing runs.
-    pub const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             mode: RunMode::None,
             sstep_print: false,
@@ -201,11 +201,11 @@ impl DbRun {
                     };
                 }
             }
-            (RunMode::Callt, Some(ins)) => {
+            (RunMode::Callt, Some(ins))
+                if !inst_call(ins) && !inst_return(ins) && !inst_trap_return(ins) =>
+            {
                 // continue until call or return
-                if !inst_call(ins) && !inst_return(ins) && !inst_trap_return(ins) {
-                    return Stop::GoOn;
-                }
+                return Stop::GoOn;
             }
             _ => {}
         }
@@ -335,25 +335,18 @@ pub fn db_single_step(ddb: &Ddb) {
 }
 
 /// A run command: sets the run state and ends the command loop.
-fn run(ddb: &Ddb, start: impl FnOnce(&mut DbRun)) -> DbResult {
+fn run(ddb: &Ddb, start: impl FnOnce(&mut DbRun)) {
     ddb.with(|s| start(&mut s.run));
     ddb.end_command_loop();
-    Ok(())
 }
 
 /// `db_single_step_cmd`: `step[/p] [,count]`, single-step.
-pub fn db_single_step_cmd(
-    ddb: &Ddb,
-    _addr: DbExpr,
-    _have_addr: bool,
-    count: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+pub fn db_single_step_cmd(ddb: &Ddb, _addr: DbExpr, _have_addr: bool, count: DbExpr, modif: &[u8]) {
     let print = modif.first() == Some(&b'p');
     run(ddb, |r| {
         r.start(RunMode::Once, print);
         r.loop_count = if count == -1 { 1 } else { count as i32 };
-    })
+    });
 }
 
 /// `db_trace_until_call_cmd`: `until[/p]`, trace and print until call/return.
@@ -363,9 +356,9 @@ pub fn db_trace_until_call_cmd(
     _have_addr: bool,
     _count: DbExpr,
     modif: &[u8],
-) -> DbResult {
+) {
     let print = modif.first() == Some(&b'p');
-    run(ddb, |r| r.start(RunMode::Callt, print))
+    run(ddb, |r| r.start(RunMode::Callt, print));
 }
 
 /// `db_trace_until_matching_cmd`: `next[/p]` and `match[/p]`, until the matching return.
@@ -375,22 +368,16 @@ pub fn db_trace_until_matching_cmd(
     _have_addr: bool,
     _count: DbExpr,
     modif: &[u8],
-) -> DbResult {
+) {
     let print = modif.first() == Some(&b'p');
     run(ddb, |r| {
         r.start(RunMode::Return, print);
         r.call_depth = 1;
-    })
+    });
 }
 
 /// `db_continue_cmd`: `continue[/c]`, the `c` modifier counts instructions.
-pub fn db_continue_cmd(
-    ddb: &Ddb,
-    _addr: DbExpr,
-    _have_addr: bool,
-    _count: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+pub fn db_continue_cmd(ddb: &Ddb, _addr: DbExpr, _have_addr: bool, _count: DbExpr, modif: &[u8]) {
     let mode = if modif.first() == Some(&b'c') {
         RunMode::Count
     } else {
@@ -399,7 +386,7 @@ pub fn db_continue_cmd(
     run(ddb, |r| {
         let print = r.sstep_print;
         r.start(mode, print);
-    })
+    });
 }
 /* </CODE> */
 

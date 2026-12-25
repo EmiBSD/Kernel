@@ -385,9 +385,28 @@ pub trait DbCommand: Sync {
     ) -> DbResult;
 }
 
-impl<F> DbCommand for F
+/// What a command's function returns: nothing, or [`DbResult`] if it can end in a `db_error`.
+pub trait DbDone {
+    /// The command loop's view of it.
+    fn done(self) -> DbResult;
+}
+
+impl DbDone for () {
+    fn done(self) -> DbResult {
+        Ok(())
+    }
+}
+
+impl DbDone for DbResult {
+    fn done(self) -> DbResult {
+        self
+    }
+}
+
+impl<F, R> DbCommand for F
 where
-    F: Fn(&Ddb, DbExpr, bool, DbExpr, &[u8]) -> DbResult + Sync,
+    F: Fn(&Ddb, DbExpr, bool, DbExpr, &[u8]) -> R + Sync,
+    R: DbDone,
 {
     fn run(
         &self,
@@ -397,7 +416,7 @@ where
         count: DbExpr,
         modif: &[u8],
     ) -> DbResult {
-        self(ddb, addr, have_addr, count, modif)
+        self(ddb, addr, have_addr, count, modif).done()
     }
 }
 
@@ -639,12 +658,11 @@ fn db_show_all_bufs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbRes
 }
 
 /// `db_show_all_tdbs`: `show all tdbs[/f]`.
-fn db_show_all_tdbs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
+fn db_show_all_tdbs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) {
     let full = modif.first() == Some(&b'f');
 
     // The printer never fails.
     let _ = db_show_tdb(None, full, &mut DbOut(ddb));
-    Ok(())
 }
 
 /// Whether the net lock is held, by this thread or by a reader: the routes do not change while
@@ -717,36 +735,32 @@ fn db_vnode_print_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbR
 
 /// `db_show_all_nfsreqs`: `show all nfsreqs[/f]`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_show_all_nfsreqs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
+fn db_show_all_nfsreqs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) {
     let full = modif.first() == Some(&b'f');
     let _ = crate::fs::nfs::nfs_debug::db_show_all_nfsreqs::<Kern>(full, &mut DbOut(ddb));
-    Ok(())
 }
 
 /// `db_show_all_nfsnodes`: `show all nfsnodes[/f]`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_show_all_nfsnodes(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
+fn db_show_all_nfsnodes(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, modif: &[u8]) {
     let full = modif.first() == Some(&b'f');
     let _ = crate::fs::nfs::nfs_debug::db_show_all_nfsnodes::<Kern>(full, &mut DbOut(ddb));
-    Ok(())
 }
 
 /// `db_nfsreq_print_cmd`: `show nfsreq[/f] addr`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_nfsreq_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
+fn db_nfsreq_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) {
     let full = modif.first() == Some(&b'f');
     let _ =
         crate::fs::nfs::nfs_debug::db_nfsreq_print::<Kern>(addr as usize, full, &mut DbOut(ddb));
-    Ok(())
 }
 
 /// `db_nfsnode_print_cmd`: `show nfsnode[/f] addr`, the kernel's (N6.7a5).
 #[cfg(feature = "nfsclient")]
-fn db_nfsnode_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
+fn db_nfsnode_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) {
     let full = modif.first() == Some(&b'f');
     let _ =
         crate::fs::nfs::nfs_debug::db_nfsnode_print::<Kern>(addr as usize, full, &mut DbOut(ddb));
-    Ok(())
 }
 
 /// `db_swap_print_cmd`: `show swap`.
@@ -756,7 +770,7 @@ fn db_swap_print_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbRe
 
 /// `db_show_panic_cmd`: `show panic`: the message of each CPU that panicked, `*` before the
 /// first.
-fn db_show_panic_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_show_panic_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     let mut panicked = false;
     for (first, cpu, msg) in hal::panic::messages() {
         let prefix = if first { "*" } else { " " };
@@ -766,7 +780,6 @@ fn db_show_panic_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbRe
     if !panicked {
         db_printf(ddb, format_args!("the kernel did not panic\n")); // yet
     }
-    Ok(())
 }
 
 /// `db_extent_print_cmd`: `show extents`.
@@ -810,19 +823,17 @@ fn db_proc_print_cmd(
 }
 
 /// `db_tdb_print_cmd`: `show tdb[/f] addr`.
-fn db_tdb_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) -> DbResult {
+fn db_tdb_print_cmd(ddb: &Ddb, addr: DbExpr, _: bool, _: DbExpr, modif: &[u8]) {
     let full = modif.first() == Some(&b'f');
 
     let _ = db_show_tdb(Some(addr as usize), full, &mut DbOut(ddb));
-    Ok(())
 }
 
 /// `db_uvmexp_print_cmd`: `show uvmexp`.
-fn db_uvmexp_print_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_uvmexp_print_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     uvmexp_print(&mut |args| {
         db_printf(ddb, args);
     });
-    Ok(())
 }
 
 /// `db_bcstats_print_cmd`: `show bcstats`.
@@ -921,9 +932,8 @@ fn db_hangman(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
 }
 
 /// `db_help_cmd`: `help`, the list of commands.
-fn db_help_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_help_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     db_cmd_list(ddb, DB_COMMAND_TABLE);
-    Ok(())
 }
 
 /// `db_command_loop`: the debugger's read-eval loop, until a command sets
@@ -1099,10 +1109,10 @@ fn db_boot_poweroff_cmd(_: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbR
 }
 
 /// `db_dmesg_cmd`: `dmesg`, the kernel message buffer from its oldest byte.
-fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     // msgbufp == NULL or a corrupted buffer: nothing (the kernel's reader answers both).
     let Some(h) = msgbuf_header(Buf::Msgbuf) else {
-        return Ok(());
+        return;
     };
     let bufs = usize::try_from(h.msg_bufs).unwrap_or(0);
     let mut off = usize::try_from(h.msg_bufx).unwrap_or(0);
@@ -1128,22 +1138,14 @@ fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult 
         }
     }
     db_putchar(ddb, i32::from(b'\n'));
-    Ok(())
 }
 
 /// `db_stack_trace_cmd`: `trace[/tu] [addr][,count]`, `bt`. A count of -1 (none given) is "no
 /// limit", as the C's signed counter makes it.
-fn db_stack_trace_cmd(
-    ddb: &Ddb,
-    addr: DbExpr,
-    have_addr: bool,
-    count: DbExpr,
-    modif: &[u8],
-) -> DbResult {
+fn db_stack_trace_cmd(ddb: &Ddb, addr: DbExpr, have_addr: bool, count: DbExpr, modif: &[u8]) {
     db_stack_trace_print(ddb, addr as usize, have_addr, count, modif, &mut |args| {
         db_printf(ddb, args);
     });
-    Ok(())
 }
 
 /// `db_find_xtrn_sym_and_offset` (`db_sym.c`): the symbol at or before `value` and the
@@ -1154,7 +1156,7 @@ fn db_find_xtrn_sym_and_offset(_value: usize) -> Option<(&'static str, DbExpr)> 
 }
 
 /// `db_show_regs`: `show registers`, the registers of `ddb_regs` and where the PC is.
-fn db_show_regs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult {
+fn db_show_regs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     let mut tmpfmt = [0u8; DB_FORMAT_BUF_SIZE];
 
     // Reported before the listing, so the console line does not land inside it.
@@ -1178,7 +1180,6 @@ fn db_show_regs(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) -> DbResult 
         db_printf(ddb, format_args!("\n"));
     }
     db_print_loc_and_inst(ddb, ddb.with(|s| s.regs.pc()));
-    Ok(())
 }
 
 /// `db_write_cmd`: `write[/bhlq] addr expr [expr ...]`, write to memory.

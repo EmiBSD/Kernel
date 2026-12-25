@@ -121,7 +121,7 @@ pub struct DbHistory {
 
 impl DbHistory {
     /// No line.
-    pub const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             buf: [0; DB_HISTORY_SIZE],
             curr: 0,

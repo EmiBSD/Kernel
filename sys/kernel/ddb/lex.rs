@@ -178,7 +178,7 @@ enum LexError {
 
 impl DbLex {
     /// No line.
-    pub const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             line: [0; DB_LINE_SIZE],
             lp: 0,

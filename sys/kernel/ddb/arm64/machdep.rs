@@ -111,7 +111,7 @@ pub struct DbRegs {
 
 impl DbRegs {
     /// All zero: the debugger was not entered.
-    pub const fn new() -> Self {
+    pub(in crate::ddb) const fn new() -> Self {
         Self {
             x: [0; 30],
             lr: 0,
