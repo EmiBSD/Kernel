@@ -4938,7 +4938,7 @@ status = "inherited"
 notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: struct channel_queue (TAILQ of WdcXferChain), struct channel_softc (ChannelSoftc, repr(C) so a front-end embeds it first: Cells, bus tags/handles Cell<Option> with panicking accessors), enum wdc_regs as the newtype WdcRegs with the wdr_* constants (equal values), WDC_NREG, struct channel_softc_vtbl (raw multi transfers take Option<slice>, None the bit bucket) and the CHP_* macros as ChannelSoftc methods, struct wdc_softc (WdcSoftc, repr(C) Softc; dma hooks unsafe fns over dma_arg, dma_init returning Result; channels a slice), struct wdc_xfer (WdcXfer: cmd a void pointer, chp a NonNull; struct atapi_return_args opaque), every WDCF_/WDC_/C_ constant, wdcwait/wait_for_drq/wait_for_unbusy/wait_for_ready as functions (Err(ETIMEDOUT) for -1). Reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/ipmi.rs"
+rust = "sys/frozen/dev/ipmi.rs"
 lz = ["sys/dev/ipmi.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/dev/acpi/ipmi_acpi.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
@@ -12576,7 +12576,7 @@ status = "redesigned"
 notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq (its TtyUio is gone since N9.7: a kernel Uio is the UioMove the kernel's tty takes), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
 
 [[module]]
-rust = "sys/bsd/kern/tty_conf.rs"
+rust = "sys/frozen/kern/tty_conf.rs"
 lz = ["sys/kern/tty_conf.rs"]
 status = "redesigned"
 notes = "N4.7b: struct linesw is kernel::tty::LineDiscipline; LINESW stays a table of fn's for the drivers, every row forwarding to the tty's discipline (linesw(tp)), until N7"
@@ -15184,7 +15184,7 @@ status = "redesigned"
 notes = "N4.8a: the structures and constants are kernel::time::clockintr's (re-exported), 0 unsafe (LZ 2), forbid"
 
 [[module]]
-rust = "sys/bsd/sys/conf.rs"
+rust = "sys/frozen/sys/conf.rs"
 lz = ["sys/sys/conf.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/file/event.rs"]
@@ -36849,7 +36849,7 @@ rust = "sys/kernel/dev/conf.rs"
 crate = "kernel"
 lz = ["sys/sys/conf.rs"]
 status = "redesigned"
-notes = "N9.1: NoUnit(DevKind), the row cdev_tty_init(0, ..) and its kin make of a driver with no unit; N8.8a: struct cdevsw and struct bdevsw as the roles CharDevice<G> and BlockDevice<G> (one method per member, every default cdev_notdef()'s or bdev_notdef()'s entry, NotDef the empty row), d_type the DevKind enum, D_DISK/D_TTY/D_CLONE; a row's identity its driver's TypeId, never a d_open address (N8.8b: the sealed supertrait RowType's, one impl for every type, so no row answers for another); d_tty a counted TtyRef, d_dump a slice, d_strategy an IoBuf. bsd's Cdevsw/Bdevsw and the cdev_*_init constructors stay in sys/bsd/sys/conf.rs (inherited) for the machine's tables until N9"
+notes = "N9.1: NoUnit(DevKind), the row cdev_tty_init(0, ..) and its kin make of a driver with no unit; N8.8a: struct cdevsw and struct bdevsw as the roles CharDevice<G> and BlockDevice<G> (one method per member, every default cdev_notdef()'s or bdev_notdef()'s entry, NotDef the empty row), d_type the DevKind enum, D_DISK/D_TTY/D_CLONE; a row's identity its driver's TypeId, never a d_open address (N8.8b: the sealed supertrait RowType's, one impl for every type, so no row answers for another); d_tty a counted TtyRef, d_dump a slice, d_strategy an IoBuf. bsd's Cdevsw/Bdevsw and the cdev_*_init constructors are in sys/frozen/sys/conf.rs (inherited) for amd64's tables until N10"
 
 [[module]]
 rust = "sys/kernel/dev/cons.rs"

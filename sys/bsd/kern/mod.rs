@@ -91,8 +91,6 @@ pub(crate) mod testmem;
 #[forbid(unsafe_code)]
 pub mod tty;
 #[forbid(unsafe_code)]
-pub mod tty_conf;
-#[forbid(unsafe_code)]
 pub mod tty_subr;
 pub mod uipc_domain;
 pub mod uipc_mbuf;

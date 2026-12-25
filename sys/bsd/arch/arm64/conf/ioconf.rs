@@ -80,12 +80,11 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::machdep::CpuInfoTable;
 use crate::dev::cfdrivers::{
-    AUDIO, AUDIO_CD, CD, CD_CD, NVND, PLUART_ACPI, PLUART_CD, PLUART_FDT, SD, SD_CD, SOFTRAID,
-    SOFTRAID_CD, UCOM, UCOM_CD, UFTDI, UFTDI_CD, UGEN, UGEN_CD, UHID, UHID_CD, UKBD, UKBD_CD, UMS,
-    UMS_CD, UWACOM, UWACOM_CD, WSDISPLAY, WSDISPLAY_CD, WSKBD, WSKBD_CD, WSMOUSE, WSMOUSE_CD,
-    bioattach,
+    AUDIO, AUDIO_CD, CD, CD_CD, IPMI_CD, NVND, PLUART_ACPI, PLUART_CD, PLUART_FDT, SD, SD_CD,
+    SOFTRAID, SOFTRAID_CD, UCOM, UCOM_CD, UFTDI, UFTDI_CD, UGEN, UGEN_CD, UHID, UHID_CD, UKBD,
+    UKBD_CD, UMS, UMS_CD, UWACOM, UWACOM_CD, WSDISPLAY, WSDISPLAY_CD, WSKBD, WSKBD_CD, WSMOUSE,
+    WSMOUSE_CD, bioattach,
 };
-use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::net::bpf::bpfilterattach;

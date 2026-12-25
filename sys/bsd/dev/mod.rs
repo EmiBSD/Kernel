@@ -19,17 +19,16 @@
 /* <CODE> */
 //! Device drivers: OpenBSD `sys/dev/`.
 //!
-//! What is left of them in `bsd`: `rd`, `rnd`, the names of `cfdata[]` (`cfdrivers`, `ipmi`)
-//! and register headers. Every other driver arm64 configures is the kernel's (`kernel::dev`);
+//! What is left of them in `bsd`: `rd`, `rnd`, the names of `cfdata[]` (`cfdrivers`) and
+//! register headers. Every other driver arm64 configures is the kernel's (`kernel::dev`);
 //! the drivers only amd64 configures (`ata/`, `isa/`, `pckbc/`, `puc/` and files of `acpi/`,
 //! `ic/`, `mii/`, `pci/`, `pv/`) are frozen until N10 in `sys/frozen/dev/`, in no crate
 //! (N9.0.4), and so are the drivers arm64 configures and gives no unit (`gpio/`, `i2c/`, `midi`,
-//! com(4) and lpt(4) of `ic/`, N9.1).
+//! com(4) and lpt(4) of `ic/`) and amd64's part of `ipmi` (N9.1).
 
 #[forbid(unsafe_code)]
 pub mod cfdrivers;
 pub mod ic;
-pub mod ipmi;
 pub mod microcode;
 pub mod mii;
 pub mod pci;

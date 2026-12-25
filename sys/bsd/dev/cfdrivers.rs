@@ -123,6 +123,8 @@ pub static AUDIO: Typed<Audio<BsdProcGlue>> = Typed::NEW;
 pub static CD_CD: Cfdriver = Cfdriver::new(b"cd", DV_DISK, CD_COCOVM);
 /// cd(4), the kernel's driver over `bsd`'s glue: `cfdata[]`'s row.
 pub static CD: Typed<CdDriver<BsdProcGlue>> = Typed::NEW;
+/// `ipmi_cd`: both `ipmi*` rows', whose drivers number from the kernel's `IPMI_CD_UNITS`.
+pub static IPMI_CD: Cfdriver = Cfdriver::new(b"ipmi", DV_DULL, 0);
 /// `sd_cd`.
 pub static SD_CD: Cfdriver = Cfdriver::new(b"sd", DV_DISK, CD_COCOVM);
 /// sd(4), the kernel's driver over `bsd`'s glue: `cfdata[]`'s row.
@@ -235,9 +237,10 @@ mod tests {
 
     #[test]
     fn the_driver_names_are_the_c_s() {
-        let names: [(&Cfdriver, &[u8]); 14] = [
+        let names: [(&Cfdriver, &[u8]); 15] = [
             (&AUDIO_CD, b"audio"),
             (&CD_CD, b"cd"),
+            (&IPMI_CD, b"ipmi"),
             (&PLUART_CD, b"pluart"),
             (&SD_CD, b"sd"),
             (&UCOM_CD, b"ucom"),
