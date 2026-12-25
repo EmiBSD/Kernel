@@ -40,17 +40,13 @@ use crate::sys::proc::ProcExt;
 use crate::machine::copy::UserCopy;
 use crate::machine::exec::MachineExec;
 use crate::machine::proc::MachineProc;
-use crate::machine::signal::MachineSignal;
 use crate::machine::tcb::Tcb;
 use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, Pmap, VmParam};
 use hal::boot::LoaderArgs;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::siginfo::Siginfo;
-use crate::sys::signal::{Sig, Sigset};
-use crate::sys::systm::SysArgs;
-use crate::sys::types::{Register, Vaddr};
+use crate::sys::types::Vaddr;
 use kernel::vm::types::UvmConstraintRange;
 
 /// The arm64 implementation of the machine interface.
@@ -707,37 +703,6 @@ impl UserCopy for Machine {
 
     fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
         hal::user::UserPtr::<u8>::new(uaddr).copyoutstr(kbuf)
-    }
-}
-
-impl MachineSignal for Machine {
-    type Sigcontext = include::signal::Sigcontext;
-
-    /// The kernel's (`kernel::sig::sendsig`, over `hal::cpu::sig`'s frame, N4.8b) for the running
-    /// thread; `EFAULT` without one.
-    fn sendsig(
-        catcher: Sig,
-        sig: i32,
-        mask: Sigset,
-        ksip: &Siginfo,
-        info: bool,
-        onstack: bool,
-    ) -> Result<(), Errno> {
-        let Some(p) = crate::machine::cpu::curproc() else {
-            return Err(Errno::EFAULT);
-        };
-        kernel::sig::sendsig::<crate::kern::proc_glue::BsdProcGlue>(
-            p, catcher, sig, mask, ksip, info, onstack,
-        )
-    }
-
-    /// The kernel's (`kernel::sig::sys_sigreturn`, over `hal::cpu::sig`'s frame, N4.8b).
-    fn sys_sigreturn(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-        let uap: &crate::sys::syscallargs::SysSigreturnArgs = crate::sys::systm::sysargs(v);
-        kernel::sig::sys_sigreturn::<crate::kern::proc_glue::BsdProcGlue>(
-            p,
-            uap.sigcntxp.get() as usize,
-        )
     }
 }
 /* </CODE> */

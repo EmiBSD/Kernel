@@ -45,6 +45,42 @@
  *
  *	@(#)kern_xxx.c	8.2 (Berkeley) 11/14/93
  */
+
+/*-
+ * Copyright (c) 1982, 1988, 1991, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)systm.h	8.4 (Berkeley) 2/23/94
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -54,16 +90,17 @@
 //!
 //! Upstream: sys/sys/syscall_mi.h @ 3ce1f3f79392
 //! Upstream: sys/kern/kern_xxx.c @ 3ce1f3f79392
+//! Upstream: sys/sys/systm.h @ 3ce1f3f79392
 //! LZ: sys/sys/syscall_mi.rs@3c62ede68802
 //! LZ: sys/kern/kern_xxx.rs@3c62ede68802
+//! LZ: sys/sys/systm.rs@e8249449d905
 //!
 //! [`mi_syscall`] is the C's prologue around a system call's body: the thread's credentials
 //! refreshed, the stack pointer checked to lie in a `MAP_STACK` mapping (`uvm_map_inentry`),
 //! the call site checked against the pinned system calls ([`pin_check`]), `pledge(2)`, and
 //! the kernel lock around the body unless the call is `SY_NOLOCK`. Every path into a system
-//! call's body comes through it: `bsd`'s `Legacy` path (`sysent[]`) and each `Native`
-//! entry of the ABI's table (`bsd`'s wrappers over the kernel's functions), the body
-//! a closure over the row. The fault on a process's map is [`uvm_user_fault`], which
+//! call's body comes through it: each function of `kernel::api`, the body a closure over its
+//! arguments, and `kernel::api::nosys` for a number no system call has. The fault on a process's map is [`uvm_user_fault`], which
 //! `kernel::trap` serves a trap from user mode and a kernel access to a user address with.
 //!
 //! ## Deviations
@@ -79,11 +116,9 @@
 //!   where a process would have to bring the page in, which the C asks for (row 1080).
 //!
 //! ## Redesign
-//! - N4.8b: from `bsd`'s `sys/sys/syscall_mi.rs` (which stays as the adapter of its callers,
-//!   amd64's trap code among them) into the kernel, generic over the glue. `mi_syscall`
-//!   takes the row's body as a closure and its lock as a value (`syscall_lock` over the
-//!   row's `sy_flags`), so the table stays the caller's (`bsd`'s `sysent[]`, the ABI
-//!   module's).
+//! - N4.8b: from `bsd`'s `sys/sys/syscall_mi.rs` into the kernel, generic over the glue.
+//!   `mi_syscall` takes the call's body as a closure and its lock as a value (`syscall_lock`
+//!   over the call's flags).
 //! - The `MAP_STACK` check is made (LZ reported it `unported!` and went on: gap 1 of the
 //!   brief, the user's decision 5 of N4.8): a system call whose stack pointer is not in a
 //!   `MAP_STACK` mapping gets `SIGSEGV` (from `uvm_map_inentry`) and fails with `EPERM`, as
@@ -108,15 +143,11 @@
 //!   registry); the fault on a process's map is [`uvm_user_fault`], which the door's fault and
 //!   the kernel access to a user address (`hal::cpu::trap::KernelFault`, `kernel::trap`'s
 //!   impl) share.
-//! - Decision 52 (N7): the `sysent[]` rows still `bsd`'s are reached through one bridge,
-//!   [`LegacySyscalls`] (`bridges.toml`, paid by N9), which `kernel::api` calls for every
-//!   system call, `Native` or `Legacy`: `mi_syscall` on the row for the thread on this CPU,
-//!   as both machines' traps did in the C. It replaces the `KernelApi` table's
-//!   `syscall_legacy` member and the `native_*` glue `bsd` filled that table with.
 //! - N9.8: `kern_xxx.c`'s `scdebug_call` and `scdebug_ret` (`SYSCALL_DEBUG`) are here, beside
 //!   the prologue that calls them, where they were `bsd`'s behind two hooks of the processes'
 //!   glue.
-//! - N9.9: `sysent[]` is gone. A call's flags are [`flags::FLAGS`] and its name
+//! - N9.9: `sysent[]` is gone, and with it the `LegacySyscalls` bridge that reached the rows
+//!   `bsd` held (decision 52). A call's flags are [`flags::FLAGS`] and its name
 //!   [`names::SYSCALLNAMES`], both generated from `syscalls.master`; its function is what its
 //!   `kernel::api` function gives [`mi_syscall`] as the body, over typed arguments, so
 //!   `mi_syscall` takes no argument registers. `scdebug_call`, which prints them, reads them
@@ -128,9 +159,7 @@ use core::pin::Pin;
 use core::sync::atomic::AtomicI32;
 use core::sync::atomic::Ordering;
 
-use hal::bridges::AlreadyRegistered;
-use hal::sync::once::OnceStatic;
-use hal::syscall::{ENOSYS, Register, Rval, SysArgs, SysResult};
+use hal::syscall::{Register, Rval};
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_sigreturn};
 
@@ -200,19 +229,6 @@ impl core::fmt::Display for Comm<'_> {
         }
         Ok(())
     }
-}
-
-/// The `sysent[]` rows still `bsd`'s, registered once at boot.
-static LEGACY_SYSCALLS: OnceStatic<&'static dyn LegacySyscalls> = OnceStatic::new();
-
-/// The `sysent[]` rows still `bsd`'s (LZ's `init_sysent.c` table and the row functions over
-/// the kernel's): `bsd`'s boot glue registers its implementation before the ABI registers
-/// its handler, so before the first system call. Paid by N9, when the rows leave `bsd`.
-pub trait LegacySyscalls: Sync {
-    /// `mi_syscall` on row `code` of `sysent[]` for the thread on this CPU, with `args` and
-    /// the trap's return registers; `ENOSYS` for a number outside the table (the C's traps'
-    /// `sys_nosys` choice).
-    fn syscall(&self, code: Register, args: &SysArgs, rval: &mut Rval) -> SysResult;
 }
 
 /// `SCDEBUG_CALLS`: show calls.
@@ -306,24 +322,6 @@ fn scdebug_ret<G: ProcGlue>(
         printf(format_args!("\n"));
     }
     hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
-}
-
-/// Registers the `sysent[]` rows, once; a second call keeps the first and names it.
-pub fn install_legacy_syscalls(imp: &'static dyn LegacySyscalls) -> Result<(), AlreadyRegistered> {
-    LEGACY_SYSCALLS
-        .set(imp)
-        .map_err(|_| AlreadyRegistered("LegacySyscalls"))
-}
-
-/// System call `code` on its `sysent[]` row ([`LegacySyscalls::syscall`]); `ENOSYS` while
-/// no row is registered (host tests that register none), as `hal`'s dispatch point answers
-/// with no handler.
-#[inline]
-pub fn legacy_syscall(code: Register, args: &SysArgs, rval: &mut Rval) -> SysResult {
-    match LEGACY_SYSCALLS.get() {
-        Some(rows) => rows.syscall(code, args, rval),
-        None => Err(ENOSYS),
-    }
 }
 
 /// Whether system call `code` with `sysent[]` flags `sy_flags` runs under the kernel lock:

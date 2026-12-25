@@ -96,7 +96,7 @@ pub trait Cpu {
     fn halt() -> !;
 
     /// `boot(9)`: halts or reboots the machine according to the `RB_*` flags in `howto`
-    /// (`sys/sys/reboot.rs`). `reboot()` in `kern/kern_xxx.rs` is its only caller.
+    /// (`sys/sys/reboot.rs`). `kernel::base::reboot::reboot` is its only caller.
     fn boot(howto: i32) -> !;
 
     /// `delay(9)`: busy-waits for at least `usec` microseconds.

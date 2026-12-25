@@ -23,12 +23,15 @@
 //! `abi` -> `kernel` -> `hal`; this crate never names `abi`.
 //!
 //! The functions are grouped as the kernel's modules are, and as `abi`'s files are:
-//! [`proc`] (the processes, futex(2), sigreturn(2)), [`vm`], [`file`] (pipe(2) and the
-//! descriptors), [`event`], [`time`], [`base`] (sysctl(2), sendsyslog(2), reboot(2)),
-//! [`fs`] (the VFS and nfssvc(2)) and [`net`] (the sockets), plus [`syscall_legacy`], the
-//! `Legacy` path of the system calls nothing translates yet, and [`syscall_return`], the
+//! [`proc`] (the processes and the scheduler's calls), [`sig`], [`vm`], [`file`] (pipe(2) and
+//! the descriptors), [`event`], [`time`], [`base`] (sysctl(2), sendsyslog(2), reboot(2),
+//! getentropy(2)), [`fs`] (the VFS and nfssvc(2)) and [`net`] (the sockets), plus [`nosys`],
+//! a number no system call has, and [`syscall_return`], the
 //! end of every system call (`mi_syscall_return`), which the ABI calls once it wrote the
 //! trapping thread's return registers (decision 53: the per-arch convention is the ABI's).
+//!
+//! Upstream: sys/sys/syscallargs.h @ 3ce1f3f79392
+//! LZ: sys/sys/syscallargs.rs@e8249449d905
 //!
 //! Every system call has one prologue, [`run`]: the call's own number checked, then
 //! `mi_syscall` (the credentials, the `MAP_STACK` check, the pinned system calls, `pledge(2)`,
@@ -53,7 +56,7 @@
 //!   `kern_time.rs`, `kern_sig.rs`, `vfs_syscalls.rs`, `socket_glue.rs`, `kern_xxx.rs`);
 //!   they move here as they were, named after their `KernelApi` member (`native_read` is
 //!   [`file::read`]), with `bsd`'s `kern_descrip::native` and `vm_bsd`'s `native` as
-//!   [`native`] and [`native_rval`] over the bridge. Same arguments, same number check, same
+//!   `native` and `native_rval` over the bridge. Same arguments, same number check, same
 //!   return registers (the vm calls and pipe(2) still run the row over registers of their
 //!   own), same errno.
 //! - N9.9: the functions ran their call's row of `sysent[]`, which `bsd` held, through the
@@ -61,6 +64,13 @@
 //!   the row's `struct sys_*_args`. The row's few lines are the body here, over typed
 //!   arguments, and the table is gone; [`run`] is `mi_syscall` over the kernel's own threads
 //!   (`kernel::kern::Kern`) with the flags of `kernel::syscall::flags`.
+//! - `<sys/syscallargs.h>`'s `struct sys_*_args`, a register-wide union per argument over the
+//!   block of registers, are these functions' parameters: `abi::scarg` reads each argument
+//!   from its register by its C type, and `gen-syscalls --check` compares the names and the
+//!   order with `syscalls.master`.
+//!
+//! ## Deviations
+//! - `swapctl(2)` is not ported: its number is [`nosys`]'s.
 
 pub mod base;
 pub mod event;
@@ -68,6 +78,7 @@ pub mod file;
 pub mod fs;
 pub mod net;
 pub mod proc;
+pub mod sig;
 pub mod time;
 pub mod vm;
 
@@ -82,7 +93,6 @@ use crate::proc::Thread;
 use crate::syscall::flags::FLAGS;
 use crate::syscall::{mi_syscall, syscall_lock};
 
-pub use crate::syscall::legacy_syscall as syscall_legacy;
 /// `mi_syscall_return`, which the ABI's per-arch handler calls after it wrote the return
 /// registers (decision 53), through the kernel's own trap table (`kernel::trap`, decision 56).
 pub use crate::trap::syscall_return;

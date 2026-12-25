@@ -21,23 +21,23 @@
 //! for the Rust tree. Reads `reference/openbsd-src/sys/kern/syscalls.master` and writes
 //!
 //! - `sys/lib/sysdefs/proc/syscall.rs` (the `SYS_*` numbers, `syscall.h`; in `hal` since N2.2),
-//! - `sys/sys/syscallargs.rs` (the argument structs, `syscallargs.h`),
-//! - `sys/kern/init_sysent.rs` (the switch table, `init_sysent.c`),
 //! - `sys/kernel/syscall/flags.rs` (what the kernel's prologue asks of a number, `sy_flags`),
 //! - `sys/kernel/syscall/names.rs` (the names and argument counts, `syscalls.c`).
 //!
-//! The switch table points every entry at `sys_nosys` unless a `pub fn sys_<name>(` exists
-//! in a file directly under `sys/kern/` or `sys/dev/` (`getentropy(2)` lives in `dev/rnd.c`;
-//! the vm calls' `sysent` adapters in `kern/vm_bsd.rs` since `sys/uvm/` went into the kernel,
-//! N3.5, and `nfssvc(2)`'s in `kern/vfs_syscalls.rs` since `sys/nfs/` did, N6.7b4), so
-//! porting a syscall is: write the function, rerun the generator. `--check` regenerates in memory and fails if the files on
+//! Then it compares `kernel::api` (`sys/kernel/api/`) with the master file: every system call
+//! has one function there, and its parameters are the call's arguments, by the master file's
+//! names and in its order (the types are `abi-check`'s R7). LZ's argument structs
+//! (`syscallargs.h`) and switch table (`init_sysent.c`) are not written since N9.9: the
+//! parameters are the first, and `abi::sysent::SYSENT` the second.
+//!
+//! `--check` regenerates in memory and fails if the files on
 //! disk differ (`just ci`). Of the kernel options the master file tests, `ACCOUNTING`,
 //! `NFSCLIENT` and `NFSSERVER` are configured (as in GENERIC); for `PTRACE`, `KTRACE` and
 //! `SYSV*` the `#else` branches are taken. `NFSCLIENT` and `NFSSERVER` are cargo features of
 //! the kernel (`nfsclient`, `nfsserver`), so an entry they guard (`nfssvc`) is in [`GATED`]: its
-//! table row is `cfg`-selected between the function and the `#else` branch's `sys_nosys`.
+//! flags are `cfg`-selected between the call's and the `#else` branch's `SY_NOSYS`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -77,8 +77,8 @@ enum Kind {
 const CONFIGURED_OPTIONS: &[&str] = &["ACCOUNTING", "NFSCLIENT", "NFSSERVER"];
 
 /// Syscalls whose `sys_*` function exists only with a cargo feature (the C kernel option):
-/// (function, `cfg` predicate). Without it the table entry is `sys_nosys`, which is what
-/// the master file's `#else` branch (`UNIMPL`) gives.
+/// (function, `cfg` predicate). Without it the number is `SY_NOSYS`, which is what the master
+/// file's `#else` branch (`UNIMPL`) gives.
 const GATED: &[(&str, &str)] = &[(
     "sys_nfssvc",
     "any(feature = \"nfsclient\", feature = \"nfsserver\")",
@@ -87,92 +87,6 @@ const GATED: &[(&str, &str)] = &[(
 /// Syscalls the master file has and the kernel does not: their numbers answer as unimplemented
 /// ones (`SY_NOSYS`).
 const NOT_PORTED: &[&str] = &["sys_swapctl"];
-
-/// The C types the master file uses, mapped to Rust. Scalars keep their `sys/types.rs`
-/// alias; pointers to kernel structures the tree does not have yet are opaque.
-fn rust_type(ctype: &str) -> Result<(String, bool)> {
-    let t = ctype.split_whitespace().collect::<Vec<_>>().join(" ");
-    let scalar = |s: &str| Some(s.to_string());
-    let base: Option<String> = match t.as_str() {
-        "int" => scalar("i32"),
-        "u_int" | "unsigned int" | "uint32_t" | "sigset_t" => scalar("u32"),
-        "long" | "int64_t" => scalar("i64"),
-        "u_long" => scalar("u64"),
-        "size_t" => scalar("usize"),
-        "ssize_t" => scalar("isize"),
-        "off_t" => scalar("Off"),
-        "pid_t" => scalar("Pid"),
-        "uid_t" => scalar("Uid"),
-        "gid_t" => scalar("Gid"),
-        "mode_t" => scalar("Mode"),
-        "dev_t" => scalar("Dev"),
-        "id_t" => scalar("Id"),
-        "key_t" => scalar("Key"),
-        "clockid_t" => scalar("Clockid"),
-        "socklen_t" => scalar("Socklen"),
-        "caddr_t" | "char *" => scalar("*mut u8"),
-        "const char *" => scalar("*const u8"),
-        "char * const *" | "char *const *" => scalar("*const *const u8"),
-        "void *" => scalar("*mut c_void"),
-        "const void *" | "const volatile void *" => scalar("*const c_void"),
-        "int *" => scalar("*mut i32"),
-        "const int *" => scalar("*const i32"),
-        "u_int *" | "uint32_t *" => scalar("*mut u32"),
-        "int64_t *" => scalar("*mut i64"),
-        "const int64_t *" => scalar("*const i64"),
-        "size_t *" => scalar("*mut usize"),
-        "socklen_t *" => scalar("*mut Socklen"),
-        "gid_t *" => scalar("*mut Gid"),
-        "const gid_t *" => scalar("*const Gid"),
-        "uid_t *" => scalar("*mut Uid"),
-        "pid_t *" => scalar("*mut Pid"),
-        "const sigset_t *" => scalar("*const u32"),
-        _ => None,
-    };
-    if let Some(b) = base {
-        return Ok((b, false));
-    }
-    // Pointers to structures the kernel does not define yet (`struct stat *`, `fd_set *`,
-    // `siginfo_t *`, ...): opaque, the C type stays in the field's doc comment.
-    if let Some(stripped) = t.strip_suffix('*') {
-        let constness = if stripped.trim().starts_with("const ") {
-            "*const c_void"
-        } else {
-            "*mut c_void"
-        };
-        return Ok((constness.to_string(), true));
-    }
-    Err(format!("gen-syscalls: no Rust type for C `{t}`; add it to rust_type()").into())
-}
-
-/// `CamelCase` of a C identifier: `sys___tfork_args` -> `SysTforkArgs`.
-fn camel(ident: &str) -> String {
-    let mut out = String::new();
-    for part in ident.split('_').filter(|p| !p.is_empty()) {
-        let mut chars = part.chars();
-        if let Some(c) = chars.next() {
-            out.extend(c.to_uppercase());
-            out.push_str(chars.as_str());
-        }
-    }
-    out
-}
-
-/// A field name, raw when it is a Rust keyword (`type` -> `r#type`).
-fn field(name: &str) -> String {
-    const KEYWORDS: &[&str] = &[
-        "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn",
-        "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
-        "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
-        "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final",
-        "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "gen",
-    ];
-    if KEYWORDS.contains(&name) {
-        format!("r#{name}")
-    } else {
-        name.to_string()
-    }
-}
 
 /// Parses the master file: the sed+awk of `makesyscalls.sh`.
 fn parse(master: &str) -> Result<(String, Vec<Entry>)> {
@@ -401,47 +315,6 @@ fn join_type(tokens: &[&str]) -> String {
     s
 }
 
-/// The `sys_*` functions the tree defines: name -> module path.
-fn ported_syscalls(root: &Path) -> Result<BTreeMap<String, String>> {
-    let mut found = BTreeMap::new();
-    for (dir, module) in [
-        ("sys/bsd/kern", "crate::kern"),
-        ("sys/bsd/dev", "crate::dev"),
-    ] {
-        let mut names: Vec<_> = fs::read_dir(root.join(dir))?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            .collect();
-        names.sort();
-        for path in names {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_string();
-            if stem == "init_sysent" {
-                continue;
-            }
-            let text = fs::read_to_string(&path)?;
-            let mut rest = text.as_str();
-            while let Some(i) = rest.find("pub fn sys_") {
-                let after = &rest[i + "pub fn ".len()..];
-                let name: String = after
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
-                let len = name.len();
-                if after[len..].starts_with('(') {
-                    found.insert(name, format!("{module}::{stem}"));
-                }
-                rest = &after[len..];
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// The pinned commit, from `reference/PINNED.md`.
 fn pin(root: &Path) -> Result<String> {
     let text = fs::read_to_string(root.join("reference/PINNED.md"))?;
@@ -451,13 +324,147 @@ fn pin(root: &Path) -> Result<String> {
         .ok_or_else(|| "reference/PINNED.md: no Commit: line".into())
 }
 
+/// A function of `kernel::api`: its name, its parameters' names (the number and the return
+/// registers apart) and the system calls (`SYS_*`) its body names.
+#[derive(Debug, PartialEq, Eq)]
+struct ApiFn {
+    name: String,
+    params: Vec<String>,
+    calls: BTreeSet<String>,
+}
+
+/// The identifiers of `s`, without the `r#` of a raw one.
+fn idents(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '#')
+        .map(|w| w.strip_prefix("r#").unwrap_or(w))
+        .filter(|w| !w.is_empty())
+}
+
+/// The `pub fn`s of one file of `kernel::api`, its tests apart.
+fn api_fns(src: &str) -> Result<Vec<ApiFn>> {
+    let code = src.split("/* <TESTS> */").next().unwrap_or_default();
+    let mut fns = Vec::new();
+    for item in code.split("\npub fn ").skip(1) {
+        let item = item.split("\n}\n").next().unwrap_or_default();
+        let (name, rest) = item
+            .split_once('(')
+            .ok_or("gen-syscalls: a pub fn with no parameters")?;
+        // The parameter list, cut at its own commas.
+        let (mut depth, mut list, mut end) = (0u32, vec![String::new()], None);
+        for (i, c) in rest.char_indices() {
+            match c {
+                '(' | '[' | '<' => depth += 1,
+                ')' if depth == 0 => {
+                    end = Some(i);
+                    break;
+                }
+                ')' | ']' | '>' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    list.push(String::new());
+                    continue;
+                }
+                _ => {}
+            }
+            if let Some(p) = list.last_mut() {
+                p.push(c);
+            }
+        }
+        let end = end.ok_or_else(|| format!("gen-syscalls: {name}: no end of parameters"))?;
+        let params = list
+            .iter()
+            .filter_map(|p| p.rsplit_once(':'))
+            .map(|(pat, ty)| (pat.trim(), ty.trim()))
+            .filter(|&(pat, ty)| pat != "nr" && ty != "&mut Rval")
+            .flat_map(|(pat, _)| idents(pat))
+            .map(String::from)
+            .collect();
+        let calls = idents(&rest[end..])
+            .filter_map(|w| w.strip_prefix("SYS_"))
+            .map(String::from)
+            .collect();
+        fns.push(ApiFn {
+            name: name.to_string(),
+            params,
+            calls,
+        });
+    }
+    Ok(fns)
+}
+
+/// What is wrong with `fns` (the functions of `kernel::api`'s groups) next to the master file:
+/// a call with no function or two, a function with no call or with a name that is no call's, a
+/// parameter that is not the argument in its place. A function may serve two calls (`pipe(2)`
+/// and `pipe2(2)`): it takes the arguments of the one with more, and the other's come first
+/// among them.
+fn api_findings(fns: &[ApiFn], entries: &[Entry]) -> Vec<String> {
+    let calls: BTreeMap<&str, &Entry> = entries
+        .iter()
+        .filter(|e| !matches!(e.kind, Kind::Obsol | Kind::Unimpl))
+        .filter(|e| !NOT_PORTED.contains(&e.func.as_str()))
+        .map(|e| (e.alias.as_str(), e))
+        .collect();
+    let mut out = Vec::new();
+    for f in fns {
+        let mut most = 0;
+        for c in &f.calls {
+            let Some(e) = calls.get(c.as_str()) else {
+                out.push(format!("{}: SYS_{c} is no system call", f.name));
+                continue;
+            };
+            let args: Vec<&str> = e.args.iter().map(|(_, n)| n.as_str()).collect();
+            most = most.max(args.len());
+            if !f.params.iter().take(args.len()).eq(args.iter()) {
+                out.push(format!(
+                    "{}: its parameters are ({}), SYS_{c}'s arguments ({})",
+                    f.name,
+                    f.params.join(", "),
+                    args.join(", ")
+                ));
+            }
+        }
+        if f.calls.is_empty() {
+            out.push(format!("{}: names no SYS_ call", f.name));
+        } else if f.params.len() > most {
+            out.push(format!("{}: more parameters than arguments", f.name));
+        }
+    }
+    for c in calls.keys() {
+        match fns.iter().filter(|f| f.calls.contains(*c)).count() {
+            1 => {}
+            n => out.push(format!("SYS_{c}: {n} functions of kernel::api name it")),
+        }
+    }
+    out
+}
+
+/// Compares `kernel::api` with the master file ([`api_findings`]); the number of functions.
+fn check_api(root: &Path) -> Result<usize> {
+    let (_, entries) = parse(&fs::read_to_string(root.join(MASTER))?)?;
+    let mut fns = Vec::new();
+    for f in fs::read_dir(root.join("sys/kernel/api"))? {
+        fns.extend(api_fns(&fs::read_to_string(f?.path())?)?);
+    }
+    let findings = api_findings(&fns, &entries);
+    if findings.is_empty() {
+        Ok(fns.len())
+    } else {
+        Err(format!(
+            "gen-syscalls: kernel::api and syscalls.master disagree:\n{}",
+            findings.join("\n")
+        )
+        .into())
+    }
+}
+
+/// The master file.
+const MASTER: &str = "reference/openbsd-src/sys/kern/syscalls.master";
+
 /// The generated files, as (path, contents).
 pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
-    let master = fs::read_to_string(root.join("reference/openbsd-src/sys/kern/syscalls.master"))?;
+    let master = fs::read_to_string(root.join(MASTER))?;
     let (created_from, entries) = parse(&master)?;
     // doc comments may not hold tabs (clippy::tabs_in_doc_comments)
     let created_from = created_from.replace('\t', " ");
-    let ported = ported_syscalls(root)?;
     let pin = pin(root)?;
     let lz = crate::lz::commit_line(root, "lz/PINNED.md")?;
     let lz = lz.get(..12).ok_or("lz/PINNED.md: a short commit")?;
@@ -513,187 +520,6 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
     numbers.push_str(&format!(
         "/// `SYS_MAXSYSCALL`: one past the last system call number.\npub const SYS_MAXSYSCALL: usize = {maxsyscall};\n"
     ));
-
-    // --- sys/sys/syscallargs.rs ----------------------------------------------------------
-    let mut args = String::new();
-    args.push_str("//! `<sys/syscallargs.h>`: system call argument lists.\n//!\n");
-    args.push_str(&banner("sys/sys/syscallargs.h"));
-    args.push_str(
-        "//!\n//! ## Deviations\n\
-         //! - `syscallarg(x)` is the `Syscallarg<T>` union: one `register_t` slot per argument with\n\
-         //!   the datum in the low bytes (the C's little-endian arm); `SCARG(uap, k)` is `uap.k.get()`.\n\
-         //! - Pointers to structures the kernel does not define yet are `*mut c_void`/`*const c_void`;\n\
-         //!   the C type is in the field's doc comment.\n\n",
-    );
-    let mut used_aliases: Vec<&str> = vec!["Register"];
-    for e in &entries {
-        if !matches!(e.kind, Kind::Std | Kind::NoDef) {
-            continue;
-        }
-        for (ctype, _) in &e.args {
-            let (rtype, _) = rust_type(ctype)?;
-            for alias in [
-                "Clockid", "Dev", "Gid", "Id", "Key", "Mode", "Off", "Pid", "Socklen", "Uid",
-            ] {
-                if rtype.contains(alias) && !used_aliases.contains(&alias) {
-                    used_aliases.push(alias);
-                }
-            }
-        }
-    }
-    used_aliases.sort_unstable();
-    args.push_str(&format!(
-        "use core::ffi::c_void;\n\nuse crate::sys::types::{{{}}};\n\n",
-        used_aliases.join(", ")
-    ));
-    args.push_str(
-        "/// `syscallarg(x)`: one system call argument slot, `register_t` wide.\n\
-         #[repr(C)]\n#[derive(Clone, Copy)]\npub union Syscallarg<T: Copy> {\n    /// `pad`: the whole register.\n    pub pad: Register,\n    /// `datum`: the argument in the register's low bytes.\n    pub datum: T,\n}\n\n\
-         impl<T: Copy> Syscallarg<T> {\n    /// `SCARG(uap, k)`: the argument as its C type.\n    pub fn get(self) -> T {\n        // SAFETY: the slot holds a register the caller filled; every bit pattern of a\n        // register is a valid `T` (an integer, a pointer or an alias of one), and on this\n        // little-endian machine `T` is the register's low bytes.\n        unsafe { self.datum }\n    }\n}\n\n",
-    );
-    let mut seen_structs = BTreeMap::new();
-    for e in &entries {
-        if e.args.is_empty() || !matches!(e.kind, Kind::Std | Kind::NoDef) {
-            continue;
-        }
-        let name = format!("{}Args", camel(&e.func));
-        if let Some(prev) = seen_structs.insert(name.clone(), e.func.clone()) {
-            return Err(format!(
-                "gen-syscalls: {name} is both {prev}_args and {}_args",
-                e.func
-            )
-            .into());
-        }
-        args.push_str(&format!(
-            "/// `struct {}_args`.\n#[repr(C)]\n#[derive(Clone, Copy)]\npub struct {name} {{\n",
-            e.func
-        ));
-        for (ctype, cname) in &e.args {
-            let (rtype, opaque) = rust_type(ctype)?;
-            let note = if opaque {
-                " (opaque until the structure is ported)"
-            } else {
-                ""
-            };
-            args.push_str(&format!(
-                "    /// `{cname}`: `{ctype}`{note}.\n    pub {}: Syscallarg<{rtype}>,\n",
-                field(cname)
-            ));
-        }
-        args.push_str("}\n\n");
-    }
-    let mut args = args.trim_end().to_string();
-    args.push('\n');
-
-    // --- sys/kern/init_sysent.rs ---------------------------------------------------------
-    let mut sysent = String::new();
-    sysent.push_str("//! System call switch table.\n//!\n");
-    sysent.push_str(&banner("sys/kern/init_sysent.c"));
-    sysent.push_str(
-        "//!\n//! ## Deviations\n\
-         //! - An entry points at its `sys_*` function only when `sys/kern` or `sys/dev` defines\n\
-         //!   it (`pub fn sys_<name>(`); the others are `sys_nosys` with a note,\n\
-         //!   so the table always compiles. Rerun the generator after porting a syscall.\n\
-         //! - An entry whose function exists only with a kernel option (`nfssvc`: `NFSCLIENT` or\n\
-         //!   `NFSSERVER`, cargo features `nfsclient`, `nfsserver`) has two rows, one per `cfg`; the\n\
-         //!   second is the master file's `#else` branch, `sys_nosys`.\n\n",
-    );
-    let mut imports: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut gated_imports: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    let mut used_structs: Vec<String> = Vec::new();
-    let mut rows = String::new();
-    for e in &entries {
-        match e.kind {
-            Kind::Obsol | Kind::Unimpl => {
-                rows.push_str(&format!(
-                    "    Sysent::new(0, 0, 0, sys_nosys), // {} = {}\n",
-                    e.number, e.comment
-                ));
-            }
-            _ => {
-                let argsize = if e.args.is_empty() || e.kind == Kind::NoArgs {
-                    "0".to_string()
-                } else {
-                    let name = format!("{}Args", camel(&e.func));
-                    used_structs.push(name.clone());
-                    format!("size_of::<{name}>()")
-                };
-                let flags = if e.nolock { "SY_NOLOCK" } else { "0" };
-                let gate = GATED
-                    .iter()
-                    .find(|(func, _)| *func == e.func)
-                    .map(|(_, cfg)| *cfg);
-                let (call, note) = match ported.get(&e.func) {
-                    Some(module) => {
-                        match gate {
-                            Some(cfg) => gated_imports
-                                .entry(cfg.to_string())
-                                .or_default()
-                                .push((module.clone(), e.func.clone())),
-                            None => imports
-                                .entry(module.clone())
-                                .or_default()
-                                .push(e.func.clone()),
-                        }
-                        (e.func.clone(), String::new())
-                    }
-                    None => ("sys_nosys".to_string(), format!(" ({} not ported)", e.func)),
-                };
-                match gate {
-                    Some(cfg) if call == e.func => {
-                        // The entry's argument structure is named in full: `used_structs` is
-                        // for the ungated rows (the import would be unused without the feature).
-                        let argsize =
-                            argsize.replace("size_of::<", "size_of::<crate::sys::syscallargs::");
-                        used_structs.pop();
-                        rows.push_str(&format!(
-                            "    #[cfg({cfg})]\n    Sysent::new({}, {argsize}, {flags}, {call}), // {} = {}\n",
-                            e.args.len(),
-                            e.number,
-                            e.alias
-                        ));
-                        rows.push_str(&format!(
-                            "    #[cfg(not({cfg}))]\n    Sysent::new(0, 0, 0, sys_nosys), // {} = {} ({} needs {cfg})\n",
-                            e.number, e.alias, e.func
-                        ));
-                    }
-                    _ => rows.push_str(&format!(
-                        "    Sysent::new({}, {argsize}, {flags}, {call}), // {} = {}{note}\n",
-                        e.args.len(),
-                        e.number,
-                        e.alias
-                    )),
-                }
-            }
-        }
-    }
-    sysent.push_str("use crate::kern::kern_sig::sys_nosys;\n");
-    for (module, funcs) in &imports {
-        let mut funcs = funcs.clone();
-        funcs.sort();
-        funcs.dedup();
-        sysent.push_str(&format!("use {module}::{{{}}};\n", funcs.join(", ")));
-    }
-    for (cfg, funcs) in &gated_imports {
-        for (module, func) in funcs {
-            sysent.push_str(&format!("#[cfg({cfg})]\nuse {module}::{func};\n"));
-        }
-    }
-    sysent.push_str("use crate::sys::syscall::SYS_MAXSYSCALL;\n");
-    if !used_structs.is_empty() {
-        used_structs.sort();
-        used_structs.dedup();
-        sysent.push_str("use crate::sys::syscallargs::{\n");
-        for s in &used_structs {
-            sysent.push_str(&format!("    {s},\n"));
-        }
-        sysent.push_str("};\n");
-    }
-    sysent.push_str("use crate::sys::systm::{SY_NOLOCK, Sysent};\n\n");
-    sysent.push_str("/// `sysent[]`: the system call switch table, indexed by `SYS_*`.\n");
-    sysent.push_str("pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [\n");
-    sysent.push_str(&rows);
-    sysent.push_str("];\n");
 
     // --- sys/kernel/syscall/names.rs -------------------------------------------------------
     let mut names = String::new();
@@ -785,11 +611,6 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
         (
             "sys/lib/sysdefs/proc/syscall.rs",
             rustfmt(root, &zoned(&numbers))?,
-        ),
-        ("sys/bsd/sys/syscallargs.rs", rustfmt(root, &zoned(&args))?),
-        (
-            "sys/bsd/kern/init_sysent.rs",
-            rustfmt(root, &zoned(&sysent))?,
         ),
         (
             "sys/kernel/syscall/names.rs",
@@ -888,8 +709,12 @@ pub fn gen_syscalls(root: &Path, check: bool) -> Result<()> {
         )
         .into());
     }
+    let fns = check_api(root)?;
     if check {
-        println!("gen-syscalls: {} files up to date", files.len());
+        println!(
+            "gen-syscalls: {} files up to date; the {fns} functions of kernel::api take their calls' arguments as syscalls.master names them",
+            files.len()
+        );
     }
     Ok(())
 }
@@ -942,24 +767,87 @@ mod tests {
         assert_eq!(entries[6].alias, "break");
     }
 
+    /// The functions of a `kernel::api` made of `src`, against [`SAMPLE`].
+    fn findings(src: &str) -> Vec<String> {
+        let (_, entries) = parse(SAMPLE).unwrap();
+        api_findings(&api_fns(src).unwrap(), &entries)
+    }
+
+    const API: &str = "
+pub fn exit(nr: Register, rval: i32, retval: &mut Rval) -> SysResult {
+    run(nr, SYS_exit, retval, |p, _| x(p, rval))
+}
+
+pub fn write(
+    nr: Register,
+    fd: i32,
+    (buf, nbyte): (usize, usize),
+    rval: &mut Rval,
+) -> SysResult {
+    run(nr, SYS_write, rval, |_, _| Ok(()))
+}
+
+pub fn open(nr: Register, path: usize, flags: i32, mode: u32, rval: &mut Rval) -> SysResult {
+    run(nr, SYS_open, rval, |_, _| Ok(()))
+}
+
+pub fn obreak(nr: Register, nsize: usize) -> SysResult {
+    run(nr, SYS_break, &mut [0; 2], |_, _| Ok(()))
+}
+// /* <TESTS> */
+pub fn other(a: i32) {
+    SYS_write;
+}
+";
+
     #[test]
-    fn types_and_names_map_like_the_c() {
-        assert_eq!(
-            rust_type("const void *").unwrap(),
-            ("*const c_void".into(), false)
-        );
-        assert_eq!(
-            rust_type("struct stat *").unwrap(),
-            ("*mut c_void".into(), true)
-        );
-        assert_eq!(
-            rust_type("const struct timespec *").unwrap(),
-            ("*const c_void".into(), true)
-        );
-        assert!(rust_type("struct foo").is_err());
-        assert_eq!(camel("sys___tfork_args"), "SysTforkArgs");
-        assert_eq!(field("type"), "r#type");
-        assert_eq!(field("fd"), "fd");
+    fn an_api_function_takes_its_calls_arguments() {
+        assert_eq!(findings(API), Vec::<String>::new());
+        let fns = api_fns(API).unwrap();
+        assert_eq!(fns.len(), 4);
+        assert_eq!(fns[0].params, ["rval"]);
+        assert_eq!(fns[1].params, ["fd", "buf", "nbyte"]);
+        assert!(fns[1].calls.iter().eq(["write"]));
+        for (from, to, want) in [
+            // Two arguments the wrong way round, one too many, one of another name.
+            ("path: usize, flags: i32", "flags: i32, path: usize", 1),
+            ("nsize: usize", "nsize: usize, extra: i32", 1),
+            ("(buf, nbyte)", "(buf, len)", 1),
+            // One call's body under another's name: its arguments, two functions, none.
+            ("SYS_open", "SYS_write", 3),
+            // A number that is no call: that, and a call with no function.
+            ("SYS_exit", "SYS_ptrace", 3),
+            ("SYS_exit", "number", 2),
+        ] {
+            assert!(API.contains(from), "{from}");
+            let got = findings(&API.replace(from, to));
+            assert_eq!(got.len(), want, "{to}: {got:?}");
+        }
+    }
+
+    /// A function that serves two calls takes the arguments of the one with more.
+    #[test]
+    fn a_function_may_serve_a_call_and_its_shorter_form() {
+        let entry = |args: &[&str], func: &str| Entry {
+            number: 1,
+            kind: Kind::Std,
+            nolock: false,
+            func: format!("sys_{func}"),
+            alias: func.into(),
+            ret: "int".into(),
+            args: args.iter().map(|a| ("int".into(), (*a).into())).collect(),
+            varargc: None,
+            comment: String::new(),
+        };
+        let two = [entry(&["fdp"], "pipe"), entry(&["fdp", "flags"], "pipe2")];
+        let f = |params: &[&str]| ApiFn {
+            name: "pipe2".into(),
+            params: params.iter().map(|p| (*p).into()).collect(),
+            calls: ["pipe".into(), "pipe2".into()].into(),
+        };
+        assert!(api_findings(&[f(&["fdp", "flags"])], &two).is_empty());
+        assert_eq!(api_findings(&[f(&["fdp"])], &two).len(), 1);
+        assert_eq!(api_findings(&[f(&["fdp", "flags", "x"])], &two).len(), 1);
     }
 }
 /* </TESTS> */

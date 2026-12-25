@@ -18,8 +18,9 @@
 
 /* <CODE> */
 //! The process system calls (`kernel::proc`: fork, exec, exit, wait, the limits, the ids and
-//! credentials, accounting, the TCB, the thread names, pledge(2), the routing table), futex(2)
-//! (`kernel::sched::futex`) and sigreturn(2) (`kernel::sig`).
+//! credentials, accounting, the TCB, the thread names, pledge(2), sysarch(2), the routing table)
+//! and the scheduler's (`kernel::sched`: futex(2), `__thrsleep(2)`, `__thrwakeup(2)`,
+//! sched_yield(2)).
 //!
 //! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
 //! system call's number and its arguments, typed as `syscalls.master` declares them and in its
@@ -30,14 +31,15 @@ use hal::syscall::{Register, Rval, SysResult};
 use hal::user::UserPtr;
 
 use sysdefs::proc::syscall::{
-    SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS_acct, SYS_execve, SYS_exit,
-    SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r,
-    SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid,
-    SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid,
-    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_pledge, SYS_setegid, SYS_seteuid, SYS_setgid,
-    SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid,
-    SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname,
-    SYS_setuid, SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
+    SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS___thrsleep, SYS___thrwakeup,
+    SYS_acct, SYS_execve, SYS_exit, SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid,
+    SYS_getgroups, SYS_getlogin_r, SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid,
+    SYS_getpriority, SYS_getresgid, SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage,
+    SYS_getsid, SYS_getthrid, SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_pledge,
+    SYS_sched_yield, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups, SYS_setlogin,
+    SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid, SYS_setreuid,
+    SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid, SYS_sysarch, SYS_vfork,
+    SYS_wait4, SYS_waitid,
 };
 
 use super::run;
@@ -471,10 +473,45 @@ pub fn futex(
     })
 }
 
-/// `sigreturn(2)`: `EJUSTRETURN` once the context is restored.
-pub fn sigreturn(nr: Register, sigcntxp: usize, rval: &mut Rval) -> SysResult {
-    run(nr, SYS_sigreturn, rval, |p, _| {
-        crate::sig::sys_sigreturn(&p, sigcntxp)
+/// `__thrsleep(2)`: its error is what it returns, in `rval[0]`.
+pub fn thrsleep(
+    nr: Register,
+    ident: usize,
+    clock_id: i32,
+    tp: usize,
+    lock: usize,
+    abort: usize,
+    rval: &mut Rval,
+) -> SysResult {
+    run(nr, SYS___thrsleep, rval, |p, rv| {
+        let ident = ident.cast_signed();
+        let error = crate::sched::thrsleep::sys___thrsleep(&p, ident, clock_id, tp, lock, abort);
+        rv[0] = error as Register;
+        Ok(())
+    })
+}
+
+/// `__thrwakeup(2)`: its error is what it returns, in `rval[0]`.
+pub fn thrwakeup(nr: Register, ident: usize, n: i32, rval: &mut Rval) -> SysResult {
+    run(nr, SYS___thrwakeup, rval, |p, rv| {
+        let error = crate::sched::thrsleep::sys___thrwakeup(&p, ident.cast_signed(), n);
+        rv[0] = error as Register;
+        Ok(())
+    })
+}
+
+/// `sched_yield(2)`.
+pub fn sched_yield(nr: Register, rval: &mut Rval) -> SysResult {
+    run(nr, SYS_sched_yield, rval, |p, _| {
+        crate::sched::sched_yield(p);
+        Ok(())
+    })
+}
+
+/// `sysarch(2)`.
+pub fn sysarch(nr: Register, op: i32, parms: usize, rval: &mut Rval) -> SysResult {
+    run(nr, SYS_sysarch, rval, |p, _| {
+        crate::proc::sysarch::sys_sysarch(&p, op, parms)
     })
 }
 /* </CODE> */

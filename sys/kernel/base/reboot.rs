@@ -134,7 +134,7 @@
 //! [`sys_reboot`] (`reboot(2)`: its `suser`, the secondary CPUs' stop, then `reboot`) is
 //! here since N4.8's a6, generic over the process glue; `powerbutton_event` and
 //! `do_powerdown` (a signal to init) since N7.12b, for gpiokeys(4); the `SYSCALL_DEBUG`
-//! printers stay `bsd`'s `kern_xxx.rs` until the system call entry moves (N4.8b).
+//! printers are `kernel::syscall`'s (N9.8).
 //!
 //! ## Deviations
 //! - `powerbutton_event`'s `SUSPEND` check, `resuming()` (`subr_suspend.c`, not ported), is

@@ -3136,7 +3136,7 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
         --expect "BlkSiz" \
         --expect "booting hd0a:/bsd: " --expect "]=0x" --expect "entry point at 0x1000000" \
         --expect "bsd: booted on amd64 by boot(8) efiboot" --expect "bsd: boot(8) bootarg protocol, " \
-        --expect "abi: 331 syscalls, 193 native" \
+        --expect "abi: 331 syscalls, 206 native" \
         --expect "bsd: {{ncpu}} processors, boot processor hwid 0x0" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "random: good seed from bootblocks" --reject "warning: no entropy supplied by boot loader" \
         --expect "cpu0 at mainbus0: apid 0 (boot processor)" \
@@ -3158,7 +3158,7 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
         --expect ">> EmiBSD/arm64 BOOTAA64 1.26" --expect "efiboot: boot.conf read" --expect "boot> " \
         --expect "-r-xr-xr-x 0,0" --expect "booting sd0a:/bsd: " --expect "]=0x" \
         --expect "bsd: booted on arm64 by boot(8) efiboot" --expect "bsd: boot(8) bootarg protocol, " \
-        --expect "abi: 331 syscalls, 193 native" \
+        --expect "abi: 331 syscalls, 206 native" \
         --expect "bsd: {{ncpu}} processors, boot processor hwid 0x0" --expect "EmiBSD 8.0 (GENERIC) #" --expect "Arica" \
         --expect "random: good seed from bootblocks" --reject "warning: no entropy supplied by boot loader" \
         --expect "cpu0 at mainbus0 mpidr 0: ARM Cortex-A72" --expect "cpu{{aps}} at mainbus0 mpidr {{aps}}: ARM Cortex-A72" \
@@ -3395,7 +3395,7 @@ smoke-abi: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{abi_steps}}
 
 # `smoke-abi`'s expectations and session.
-abi_steps := "--expect 'abi: 331 syscalls, 193 native' " + \
+abi_steps := "--expect 'abi: 331 syscalls, 206 native' " + \
     "--send-after 'RETURN for sh:' --send '\\n' " + \
     "--send-after '# ' --send 'ls / >/dev/null && echo abi-ok-$((40+2))\\n' " + \
     "--expect 'abi-ok-42' " + \
@@ -5453,8 +5453,8 @@ check-entry:
     {{xtask}} entry-check
 
 # Regenerate the system call tables from reference/.../syscalls.master (sys/lib/sysdefs/proc/syscall.rs,
-# sys/kernel/syscall/{flags,names}.rs, sys/bsd/sys/syscallargs.rs, sys/bsd/kern/init_sysent.rs). Rerun
-# after porting a sys_* function.
+# sys/kernel/syscall/{flags,names}.rs). Rerun after porting a system call. `--check` also compares the
+# parameters of every function of kernel::api (sys/kernel/api/) with the master file's arguments.
 gen-syscalls:
     {{xtask}} gen-syscalls
 
@@ -5645,7 +5645,7 @@ ci-full:
 # - `BOOTAA64.EFI`, as `just build` makes it;
 # - `MANUAL.toml`: the kernel's interface inventory for Userland's manual pages, generated
 #   by `cargo xtask manual` from the tree and from the serial log of the boot check below
-#   (drivers configured and attached on QEMU's virt, syscalls native, legacy and absent, the
+#   (drivers configured and attached on QEMU's virt, syscalls native and absent, the
 #   pages whose text is not true here);
 # - `include/`: the C headers of the ABI, as OpenBSD's include/Makefile installs them from
 #   sys/ (`cargo xtask include`: the pin's text, `arm64/` with `machine` linked to it);
@@ -5677,7 +5677,7 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
     rm -rf target/smoke/dist
     mkdir -p target/smoke/dist
     EMIBSD_RUN_DIR=target/smoke/dist {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/release/bsd --root init --expect-root --until-seen \
-        --expect "bsd: booted on arm64" --expect "abi: 331 syscalls, 193 native" --expect "EmiBSD 8.0 (GENERIC) #" \
+        --expect "bsd: booted on arm64" --expect "abi: 331 syscalls, 206 native" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "Arica" --expect "init: hello from user mode" --expect "init: EmiBSD 8.0" --expect "init: processes ok" \
         --expect "init: unveil ok" --expect "panic: init died (signal 0, exit " | tee target/smoke/dist/boot.log
     rdsize=$({{xtask}} rdsetroot -s target/bsdrd/{{arm64}}/release/bsd)

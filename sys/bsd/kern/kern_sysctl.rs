@@ -82,7 +82,6 @@ use crate::machine::Machine;
 use crate::machine::cpu::curproc;
 use crate::machine::param::MachineInfo;
 use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
 use crate::sys::sysctl::*;
 use kernel::assert::kpanic;
 use kernel::base::sysctl::{SysctlNode, SysctlReq};
@@ -165,6 +164,7 @@ mod tests {
     use crate::kern::testmem::procinit;
     use crate::kern::testmem::setup_real_memory;
     use crate::kern::testmem::{test_process, test_setsid, test_thread};
+    use crate::sys::proc::Proc;
     use hal::user::UserPtr;
     use kernel::proc::cred::CredRef;
     use kernel::proc::cred::Ucred;

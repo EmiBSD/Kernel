@@ -24,8 +24,6 @@
 //! `malloc(9)` and `selftest` the boot-time checks under feature `qemu` (`ports.toml`,
 //! `[[extra]]`).
 
-#[forbid(unsafe_code)]
-pub mod abi_module;
 // `kern/clock_subr.c` is `kernel::dev::clock_subr` since N7.1b; the time-of-day chips still in
 // `bsd` (amd64's `isa/clock.rs`, frozen until N10) keep LZ's path through this alias
 // (docs/SCAFFOLDING.md).
@@ -33,8 +31,6 @@ pub use kernel::dev::clock_subr;
 #[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
-#[forbid(unsafe_code)]
-pub mod init_sysent;
 #[forbid(unsafe_code)]
 pub mod kern_clockintr;
 #[forbid(unsafe_code)]
@@ -46,8 +42,6 @@ pub mod kern_kthread;
 #[forbid(unsafe_code)]
 pub mod kern_lock;
 pub mod kern_malloc;
-#[forbid(unsafe_code)]
-pub mod kern_prot;
 pub mod kern_rwlock;
 #[forbid(unsafe_code)]
 pub mod kern_sig;
@@ -59,12 +53,9 @@ pub mod kern_sysctl;
 // task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still
 // reached at this path by its callers.
 pub use crate::sys::task as kern_task;
-#[forbid(unsafe_code)]
-pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
 pub use crate::sys::timeout as kern_timeout;
-pub mod kern_xxx;
 /// The kernel's glue of its processes and files, under the path and the name `bsd`'s files have
 /// for it (docs/SCAFFOLDING.md; it goes with the last of them, N9.15).
 pub mod proc_glue {
@@ -74,18 +65,12 @@ pub mod proc_glue {
 pub mod rust_alloc;
 #[cfg(feature = "qemu")]
 pub mod selftest;
-#[forbid(unsafe_code)]
-pub mod socket_glue;
 pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
 pub mod subr_tree;
 #[forbid(unsafe_code)]
 pub mod subr_xxx;
-#[forbid(unsafe_code)]
-pub mod sys_futex;
-#[forbid(unsafe_code)]
-pub mod sys_generic;
 #[cfg(test)]
 pub(crate) mod testmem;
 #[forbid(unsafe_code)]
@@ -103,7 +88,6 @@ pub mod uipc_socket;
 pub mod unported;
 pub mod vfs_init;
 pub mod vfs_subr;
-pub mod vfs_syscalls;
 #[forbid(unsafe_code)]
 pub mod vfs_vops;
 #[forbid(unsafe_code)]

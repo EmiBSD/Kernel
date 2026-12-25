@@ -44,6 +44,9 @@
 //! [`arch`].
 #![no_std]
 #![forbid(unsafe_code)]
+// The tests make a thread of the kernel's own glue, whose types nest deeper than rustc's
+// default (as `kernel`'s own root says).
+#![cfg_attr(test, recursion_limit = "256")]
 // `clippy::pedantic` is on in this crate (the user's decision of 2026-10-29, measured first:
 // docs/JOURNAL.md). What it asks and this crate declines, each with its reason. The three cast
 // lints are not among them: every system call argument is read through `scarg`, the C's
@@ -92,6 +95,7 @@ pub mod fs;
 pub mod net;
 pub mod proc;
 pub mod scarg;
+pub mod sig;
 pub mod sysent;
 pub mod time;
 pub mod vm;

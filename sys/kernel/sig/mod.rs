@@ -99,10 +99,8 @@
 //! LZ: sys/sys/signalvar.rs@3c62ede68802
 //!
 //! `exit1` (`kern_exit.c`) is reached through [`ProcGlue`], since a test's threads do not
-//! exit. The system calls' argument decoding,
-//! `sys_kill`'s call of [`pledge_kill`](crate::proc::pledge::pledge_kill) and
-//! `sys_sigreturn` are `bsd`'s `sysent[]` rows (`sys/kern/kern_sig.rs`);
-//! the `sigio` registrations are [`crate::sig::sigio`]'s.
+//! exit. The system calls' entries are `kernel::api::sig`'s (`kill(2)`'s call of
+//! [`pledge_kill`](crate::proc::pledge::pledge_kill) among them); the `sigio` registrations are [`crate::sig::sigio`]'s.
 //!
 //! Locks, as the C's annotations: `[m]` the process's `ps_mtx` (the signal actions, the
 //! thread list), `[S]` `SCHED_LOCK` (`hal::cpu::thread::sched_lock`: a thread's state, its sleep),

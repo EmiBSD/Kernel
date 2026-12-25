@@ -212,8 +212,7 @@ module per OpenBSD header (`param.rs`, `cpu.rs` with `boot(9)`, `delay(9)` and, 
 `cpu_info` accessors the clock code needs, `cons.rs` for
 `consinit()`, `bus.rs` for `bus_space(9)`, `db_machdep.rs` for what `ddb` needs; later `pmap.rs`,
 `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's `autoconf.c` give
-`subr_autoconf.c`; `signal.rs` is `<machine/signal.h>` plus `sendsig`, `sys_sigreturn` and the
-signal trampoline), all re-exported from `sys/machine/mod.rs`, which also re-exports
+`subr_autoconf.c`), all re-exported from `sys/machine/mod.rs`, which also re-exports
 `consinit()`, `bus.rs` for `bus_space(9)` and (M7b) `bus_dma(9)`, `db_machdep.rs` for what `ddb`
 needs; later `pmap.rs`, `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's
 `autoconf.c` give `subr_autoconf.c`; `pci_machdep.rs` (M7b) is `<machine/pci_machdep.h>`;
@@ -288,7 +287,7 @@ lives in `sys/bsd/machine/bootinfo.rs` so the machine traits can name it), fille
 the `boot(8)` letters `-a -c -d -s` as `initarm` parses them) ->
 `machine::Machine::early_init(&LoaderArgs, &BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
 ported: `consinit()`, and `db_enter()` for `boot -d`; `getbootinfo` set up the message buffer) -> the
-`bsd: booted on` banner -> the other registrations (`hal_bridges_register`) and `abi_boot` -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
+`bsd: booted on` banner -> the other registrations (`hal_bridges_register`) and the ABI's boot line -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
 exit where proc0 would go to sleep. The root is the boot disk's, found by the DUID efiboot
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
@@ -401,29 +400,31 @@ read by boot(8) or handed over by Limine (history), placed, relocated and mapped
 window beside the image (decision 37), with the `Legacy` fallback of decision 29 when it was
 missing; decision 47 records what went with it. The pieces now:
 
-- **The table.** `sys/abi/sysent.rs`: one `Native(fn) | Legacy` entry per number of
-  `<sys/syscall.h>` (`sysdefs::proc::syscall`), 170 of 331 `Native` (`NATIVE`; pipe and pipe2 the
-  first, at N2.6). The translations are one file per group of the kernel (`proc.rs`, `vm.rs`,
-  `file.rs`, `event.rs`, `time.rs`, `base.rs`, `fs.rs`, `net.rs`, N7). A `Native` entry calls
-  its `kernel::api` function, which runs the same `sysent[]` row through `mi_syscall` (the
-  hop, docs/SCAFFOLDING.md), so the `Legacy` path, `kernel::api::syscall_legacy` (`bsd`'s
-  `sysent[]` and `mi_syscall`), gives the same answer; a `Legacy` entry and a number outside
-  the table take that path.
+- **The table.** `sys/abi/sysent.rs`: one `Native(fn) | Nosys` entry per number of
+  `<sys/syscall.h>` (`sysdefs::proc::syscall`): 206 of 331 `Native` (`NATIVE`), every system
+  call there is, since N9.9; the other 125 numbers no system call has. The translations are one
+  file per group of the kernel (`proc.rs`, `sig.rs`, `vm.rs`, `file.rs`, `event.rs`, `time.rs`,
+  `base.rs`, `fs.rs`, `net.rs`). A `Native` entry reads the arguments by their C types and
+  calls its `kernel::api` function; a `Nosys` entry and a number outside the table call
+  `kernel::api::nosys`. `abi-check` R7 compares each translation's arguments with
+  `syscalls.master`.
 - **The kernel's door.** `kernel::api` (decision 52, 2026-11-26): one plain function per
-  `Native` system call, grouped as the kernel is (`kernel::api::{proc, vm, file, event, time,
-  base, fs, net}`), and `syscall_legacy`. `abi` depends on `kernel` and calls them directly;
+  system call, grouped as the kernel is (`kernel::api::{proc, sig, vm, file, event, time,
+  base, fs, net}`), and `nosys`. `abi` depends on `kernel` and calls them directly;
   `abi-check` R6 confines it to `kernel::api` and, of `hal`, to `hal::syscall`'s
   passive types (`set_handler` is gone), since the rest of both crates' public API acts on the kernel's own
-  state. Each function still reaches its row, which `bsd` holds, through one bridge,
-  `kernel::syscall::LegacySyscalls` (`bridges.toml`, paid by N9). Until decision 52 the door
+  state. Each function is one call of `kernel::api`'s `run`, the one prologue of a system call:
+  the number checked, the call's flags read from `kernel::syscall::flags` (generated from
+  `syscalls.master`), and `mi_syscall` on the running thread around the kernel's function, over
+  typed arguments. Until N9.9 each ran its row of `bsd`'s `sysent[]` through a bridge
+  (`LegacySyscalls`), which packed the arguments into registers again. Until decision 52 the door
   was `hal::api::KernelApi`, a table of `fn` pointers in `hal` (so the loadable module of
   decision 22 named no `kernel`), filled by `bsd`'s glue and handed to `abi_init`: one
   indirect call per system call that the direct calls remove, and the kernel's trampoline
   (`abi_syscall`) with it.
-- **No registration** (decision 56's E2, as amended by decision 58). `stand::start_kernel` calls
-  `bsd`'s `abi_module::abi_boot` right after `hal_bridges_register`, before `main()`: it
-  registers the `sysent[]` rows as the kernel's `LegacySyscalls` and prints the boot line from
-  the constant `abi::sysent::INFO`; `hal_bridges_register` hands `abi`'s `CHILD_RETURN` to
+- **No registration** (decision 56's E2, as amended by decision 58). `stand::start_kernel`
+  prints the boot line from the constant `abi::sysent::INFO` right after
+  `hal_bridges_register`, before `main()`; `hal_bridges_register` hands `abi`'s `CHILD_RETURN` to
   `kernel::proc::fork::init`.
   `abi` registers nothing: `abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone,
   and `entry` calls `abi`'s one function for `svc` directly. The kcopy tokens are taken before
@@ -440,9 +441,9 @@ missing; decision 47 records what went with it. The pieces now:
   builds the child's frame (decision 56's E1). amd64's frozen trap still names
   `kern::abi_module::syscall` and `dispatch`, both gone, until N10 writes `abi::arch::amd64`.
   Errnos cross `hal` as `i32`.
-- **The boot line.** `abi: 331 syscalls, 193 native` (the module's line, which named its file,
+- **The boot line.** `abi: 331 syscalls, 206 native` (the module's line, which named its file,
   until the N5 close; the count has followed every `Native` flip: 2, 17, 37, 44, 94, 105,
-  170, 189 with the socket calls at N6.2b, 190 with nfssvc(2) at N6.7b4, 191 with getentropy(2) at N8.8b, 192 with execve(2) at N8.9b, 193 with pledge(2) at N8.9c). `just smoke-abi`, `smoke-efiboot` (both archs) and `dist-arm64`'s boot check expect it;
+  170, 189 with the socket calls at N6.2b, 190 with nfssvc(2) at N6.7b4, 191 with getentropy(2) at N8.8b, 192 with execve(2) at N8.9b, 193 with pledge(2) at N8.9c, 206 at N9.9: the signals', `sched_yield`, `sysarch`, `profil`, `__thrsleep` and `__thrwakeup`; every number a system call has). `just smoke-abi`, `smoke-efiboot` (both archs) and `dist-arm64`'s boot check expect it;
   `smoke-abi` also runs a pipeline through the handler (`abi-pipe-43`).
 - **The media.** Nothing but the kernel: the boot loaders, the images, install80, cd80, the
   base set and the release tarball carry no ABI file (decision 47).
@@ -1340,7 +1341,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   TIMEOUT_MPSAFE` timeouts (the `softclockmp` thread: TCP, ARP, TDB, syn cache, socket
   timers) run without it, and so do `IPL_MPSAFE` interrupt handlers (vio's). `mi_syscall`
   honours `SY_NOLOCK`, except for the system calls in `SY_NOLOCK_DEFERRED`
-  (`sys/sys/syscall_mi.rs`), each group with the reason it still takes the lock; a host test
+  (`sys/kernel/syscall.rs`, empty now), each group with the reason it still takes the lock; a host test
   keeps the unlocked set equal to the audited list. `uvm_fault` and `uvm_grow` run unlocked
   in both machines' traps, `exit1` drops the lock around `uvm_purge` and the reaper runs
   unlocked. printf takes `kprintf_mutex` and the message buffer `log_mtx`, so CPUs do not
@@ -1497,9 +1498,11 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   are `sys/systm.rs` statics like `physmem`. The `selftest=kthread` boot runs two kernel
   threads passing a turn with `msleep`/`wakeup` through the run queues and the idle thread.
 - System calls (M6-a): the tables are generated, as in C, but by `cargo xtask gen-syscalls`
-  from `syscalls.master` instead of `makesyscalls.sh`; every syscall the tree does not define
-  is `sys_nosys` in `init_sysent.rs`, and the generator's `--check` keeps the four files
-  current in `just ci`. The entry paths are OpenBSD's: amd64 `Xsyscall` (`syscall`
+  from `syscalls.master` instead of `makesyscalls.sh`: the numbers
+  (`sys/lib/sysdefs/proc/syscall.rs`), the flags and the names
+  (`sys/kernel/syscall/{flags,names}.rs`), a number with no system call marked `SY_NOSYS`; the
+  generator's `--check` keeps the three files current in `just ci` and compares the parameters
+  of every `kernel::api` function with the master file's arguments. The entry paths are OpenBSD's: amd64 `Xsyscall` (`syscall`
   instruction, `MSR_LSTAR`) building the trap frame on `ci_kern_rsp`, `syscall()`,
   `mi_syscall` and the AST loop before `sysretq`; arm64 `handle_el0_sync` → `entry_user_trap`
   (`entry`, which replaced `do_el0_sync`, `svc_handler` and `do_ast`; "The user door" below), the kernel's AST loop over `hal`'s exit gate and `eret`. Not here: the Meltdown U-K page and `Xsyscall_meltdown`,
@@ -1594,9 +1597,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `kqfilter` (pipes already compute their filters, `PipeFilter`).
 - Signals (M7, `kern_sig.c`): the whole file is OpenBSD's, and the traps of both archs call
   its `trapsignal`. The machine half (`sendsig`, `sys_sigreturn`, the `sigcode` trampoline of
-  each `locore.S`) is the `machine::MachineSignal` contract; `sys_sigreturn` is entered from
-  the table through a forwarding `sys_sigreturn` in `kern_sig.rs`, because the syscall
-  generator only scans `sys/kern` and `sys/uvm`. `exec_image` maps the trampoline with the
+  each `locore.S`) is `hal::cpu::sig`'s, called by `kernel::sig`. `exec_image` maps the trampoline with the
   C's `exec_sigcode_map` (one shared aobj, `PROT_EXEC`, immutable) and draws a new
   `ps_sigcookie`. amd64 has no FPU code yet (`fpu.c`): `sendsig` copies out the pcb's
   `fxsave`-sized area as it is and `sigreturn` copies it back without `xrstor`, so a handler

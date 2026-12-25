@@ -45,7 +45,7 @@ flowchart TB
     L2 -->|"primitives"| C
     C -->|"the wipe, nothing else"| L3
     C -->|"data"| S
-    B["bsd · sys/bsd/ · the LZ tree, legacy · 10,196 unsafe at the N3 close → the crate is deleted at N9<br/>boots and passes every smoke throughout · calls kernel and hal, never the reverse<br/>registers at boot: the bridge impls, the sysent[] rows (LegacySyscalls) · names entry in the image (extern crate)"]
+    B["bsd · sys/bsd/ · the LZ tree, legacy · 10,196 unsafe at the N3 close → the crate is deleted at N9<br/>boots and passes every smoke throughout · calls kernel and hal, never the reverse<br/>registers at boot: the bridge impls · names entry in the image (extern crate)"]
     B -->|"calls down"| L2
     B -->|"calls down"| L3
     B -->|"primitives, until its users move"| C
@@ -76,11 +76,11 @@ sequenceDiagram
     participant B as bsd (until N9)
     HAL->>HAL: init hardware
     B->>HAL: register the bridge impls (dyn Trait in OnceStatic)
-    B->>K: register the sysent[] rows (kernel::syscall::LegacySyscalls) and the trap glue (kernel::trap::UserTraps)
+    B->>K: register the trap glue (kernel::trap::UserTraps)
     Note over HAL: abi registers nothing. From here every trap from userland: hal's vectors save the registers and bl entry_user_trap (no pointer)
     HAL->>E: the Arrival and the vector slot
     E->>A: a system call: abi's svc (the registers as UserRegs, decision 53)
-    A->>K: kernel::api (a Native function or syscall_legacy, reaching bsd's sysent[] row through LegacySyscalls and mi_syscall); then abi writes x0 and the carry and calls kernel::api::syscall_return
+    A->>K: kernel::api (the call's function, or nosys, through mi_syscall); then abi writes x0 and the carry and calls kernel::api::syscall_return
     E->>K: any other class: kernel::trap's function of it, then the work before the return
     E-->>HAL: the exit token; hal restores the registers and returns
 ```
@@ -650,7 +650,7 @@ adds an operation the C's switch lacks.
 | `struct pool_allocator` | `sys/pool.h` | `PageSource`, the `pa_alloc`/`pa_free`/`pa_pagesz` half (N6.0); the default allocators are the kernel's `KmPages`, reached through `MemHost` (N9.2: `PoolBackend` paid, `RawPool` the static arena's and the hosts' doubles') | N2, N9.2 | done, `hal` |
 | `struct uvm_pagerops` | `uvm/uvm_pager.h` | `PageObject`, `FaultObject`; the vnode pager behind `VnodeOps` until N5 | N3 | done |
 | `struct consdev` | `dev/cons.h` | `Console` | N2 | done, `hal` |
-| `struct sysent`, `KernelApi` | `sys/systm.h` | the `Native`/`Legacy` table (`abi`'s); `abi` calls the kernel through `KernelApi` until decision 52, through `kernel::api` since (N7), the rows still `bsd`'s behind the `LegacySyscalls` bridge | N2 | done, `abi` |
+| `struct sysent`, `KernelApi` | `sys/systm.h` | the `Native`/`Nosys` table (`abi`'s); `abi` calls the kernel through `KernelApi` until decision 52, through `kernel::api` since (N7), which runs the kernel's function itself since N9.9 (the rows were `bsd`'s until then) | N2 | done, `abi` |
 | `struct filterops` | `sys/event.h:234` | `Filter<G>`; `Filterops<G>` stays as the erased table for `bsd`'s 41 statics (44 at N4.4b; the pipe's three are `kernel::file::pipe`'s impls since N5.0) | N4.4b | **corrective slice** (below) |
 | `struct arm_intr_func` (`raise`, `lower`, `x`, `setipl`, the wakeup hooks) | `arch/arm64/include/intr.h` | `hal::cpu::intr::IntrHardware` (default methods: the `arm_dflt_*`); `bsd`'s `ArmIntrHardware` over the table the GIC drivers fill, registered by `initarm`; since N7.2a2 the slot is `hal::cpu::intr::install`'s, the kernel's `ampintc` implements the trait and installs itself, `ArmIntrHardware` is installed by `bsd`'s `arm_set_intr_handler` for the legacy `agintc` | N4.5c | done, `hal` (the bridge is paid N7.2a3) |
 | `struct interrupt_controller` (`ic_establish`, `ic_disestablish`, `ic_route`, `ic_barrier`, ...) | `arch/arm64/include/intr.h` | `kernel::dev::arm64::intr::InterruptController` (default methods: the C's `NULL` entries; `barrier` answers the CPU, `intr_barrier::<G>` waits), registered as an `IcDesc`, the handle `IntrHandle` by value; implemented by the pre-registration (`PreregIc`) by the kernel's `ampintc` and its GICv2m frames (N7.2a2; `has_msi` and `IcReg::establish`/`establish_msi` with them), and by `bsd`'s `LegacyIc` over the legacy tables (`agintc` until N7.2a3, pciecam until N7.5d, acpipci until N7.11a) | N7.2a1 | done, `kernel` |

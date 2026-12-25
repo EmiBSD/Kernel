@@ -28,17 +28,19 @@
 //!   entry, named by its `*_CD` static, and `PDEVNAMES`); `attached_qemu_virt` is the subset
 //!   whose attach line (`<name><unit> at <parent>`) is in the boot log of the release kernel.
 //! - `[syscalls]`: every number below `SYS_MAXSYSCALL` in exactly one list. `native` is
-//!   `sys/abi/sysent.rs`'s `Sysent::Native` entries; the rest are `Legacy`, which `bsd`'s
-//!   generated table `sys/bsd/kern/init_sysent.rs` answers: a row whose handler is `sys_nosys`
-//!   (unimplemented, obsolete, or "not ported") is `absent`, the others `legacy`. A call that
-//!   is implemented but reaches an `unported!` path inside is not told apart here: no
+//!   `sys/abi/sysent.rs`'s `Sysent::Native` entries; `absent` is every number that the
+//!   kernel's generated `sys/kernel/syscall/flags.rs` marks `SY_NOSYS` (unimplemented,
+//!   obsolete, or not ported). The two must cover the table: a call of the kernel's with no
+//!   entry in the ABI's table, or an entry whose number the kernel marks absent, is an error.
+//!   `legacy`, the calls that the LandingZone tree answered, is empty since N9.9 and stays in
+//!   the file, whose schema Userland reads. A call that is implemented but reaches an `unported!` path inside is not told apart here: no
 //!   `partial` list is written, because no reliable mechanical mapping from a handler to
 //!   the `unported!` sites under it exists.
 //!   A slot with no name in `syscalls.master` has the empty name; an `obsolete` one keeps the
 //!   master file's words (`4.2 sigreturn`), so a name is never another call's. An `absent`
 //!   slot whose row has no name takes the name the shipped `sys/syscall.h` defines for its
 //!   number (the pin's text, which names the `#ifdef` branch of `SYSVSEM`, `SYSVSHM` and
-//!   `SYSVMSG` where `init_sysent.rs` has the `#else` one: `__semctl` 295, `shmctl` 296,
+//!   `SYSVMSG` where `flags.rs` has the `#else` one: `__semctl` 295, `shmctl` 296,
 //!   `msgctl` 297), so every `SYS_` name of that header is in a list by name and number.
 //! - `[[pages]]`: manual pages whose text is not true for this kernel, reviewed data in
 //!   [`PAGES`], not generated.
@@ -93,7 +95,7 @@ const PAGES: &[(&str, &str)] = &[
     ),
 ];
 
-/// One row of `init_sysent.rs`: a number, OpenBSD's name and whether the handler is `sys_nosys`.
+/// One row of `flags.rs`: a number, OpenBSD's name and whether it is `SY_NOSYS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     number: usize,
@@ -105,7 +107,6 @@ struct Row {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Syscalls {
     native: Vec<(String, usize)>,
-    legacy: Vec<(String, usize)>,
     absent: Vec<(String, usize)>,
 }
 
@@ -274,61 +275,46 @@ fn row_name(comment: &str) -> String {
     }
 }
 
-/// The rows of `init_sysent.rs`'s `SYSENT`, in table order. A row under `#[cfg(not(...))]`
+/// The rows of `flags.rs`'s `FLAGS`, in table order. A row under `#[cfg(not(...))]`
 /// is the master file's `#else` branch and is left out; the one it replaces is kept.
-fn parse_init_sysent(src: &str) -> Result<Vec<Row>> {
-    let start = src
-        .find("pub static SYSENT")
-        .ok_or("init_sysent.rs: no SYSENT")?;
+fn parse_flags(src: &str) -> Result<Vec<Row>> {
+    let start = src.find("pub const FLAGS").ok_or("flags.rs: no FLAGS")?;
     let mut rows = Vec::new();
-    let mut buf = String::new();
     let mut skip = false;
     for line in src[start..].lines().skip(1) {
         let t = line.trim();
         if t == "];" {
-            break;
-        }
-        if t.starts_with("#[cfg(not(") {
-            skip = true;
-            continue;
+            return Ok(rows);
         }
         if t.starts_with("#[cfg(") {
+            skip = t.starts_with("#[cfg(not(");
             continue;
         }
-        if t.starts_with("Sysent::new(") || !buf.is_empty() {
-            buf.push_str(t);
-            buf.push(' ');
-        } else {
-            continue;
-        }
-        let Some((code, comment)) = buf.split_once(" // ") else {
-            continue;
+        let Some((code, comment)) = t.split_once("//") else {
+            return Err(format!("flags.rs: row without `// N = name`: {t}").into());
         };
         let Some((num, name)) = comment.split_once(" = ") else {
-            return Err(format!("init_sysent.rs: row without `// N = name`: {buf}").into());
+            return Err(format!("flags.rs: row without `// N = name`: {t}").into());
         };
         let number: usize = num
             .trim()
             .parse()
-            .map_err(|_| format!("init_sysent.rs: bad number in `{buf}`"))?;
+            .map_err(|_| format!("flags.rs: bad number in `{t}`"))?;
         if !skip {
             rows.push(Row {
                 number,
                 name: row_name(name),
-                nosys: code.contains("sys_nosys"),
+                nosys: code.contains("SY_NOSYS"),
             });
         }
         skip = false;
-        buf.clear();
     }
-    if !buf.is_empty() {
-        return Err(format!("init_sysent.rs: unterminated row `{buf}`").into());
-    }
-    Ok(rows)
+    Err("flags.rs: FLAGS does not end".into())
 }
 
 /// Puts every number below `max` in exactly one list. Errors when a number is missing or
-/// repeated, or when a native entry has no number or a different name.
+/// repeated, when a native entry has no number, a different name or an absent number, or when a
+/// call of the kernel's has no native entry.
 fn classify(
     rows: &[Row],
     native: &[String],
@@ -338,12 +324,12 @@ fn classify(
     let mut by_number: BTreeMap<usize, &Row> = BTreeMap::new();
     for r in rows {
         if by_number.insert(r.number, r).is_some() {
-            return Err(format!("init_sysent.rs: number {} appears twice", r.number).into());
+            return Err(format!("flags.rs: number {} appears twice", r.number).into());
         }
     }
     if by_number.len() != max || (0..max).any(|n| !by_number.contains_key(&n)) {
         return Err(format!(
-            "init_sysent.rs has {} rows for numbers 0..{max}: every number needs exactly one",
+            "flags.rs has {} rows for numbers 0..{max}: every number needs exactly one",
             by_number.len()
         )
         .into());
@@ -370,12 +356,23 @@ fn classify(
     let mut out = Syscalls::default();
     for (num, row) in by_number {
         let item = (row.name.clone(), num);
-        if native_numbers.contains(&num) {
-            out.native.push(item);
-        } else if row.nosys {
-            out.absent.push(item);
-        } else {
-            out.legacy.push(item);
+        match (native_numbers.contains(&num), row.nosys) {
+            (true, false) => out.native.push(item),
+            (false, true) => out.absent.push(item),
+            (true, true) => {
+                return Err(format!(
+                    "sysent.rs: SYS_{} has an entry, and flags.rs says that {num} is no system call",
+                    row.name
+                )
+                .into());
+            }
+            (false, false) => {
+                return Err(format!(
+                    "sysent.rs: no entry for SYS_{}, which flags.rs says is a system call",
+                    row.name
+                )
+                .into());
+            }
         }
     }
     Ok(out)
@@ -445,7 +442,7 @@ fn render(m: &Manual) -> String {
     put_list(&mut out, "attached_qemu_virt", m.attached);
     out.push_str("\n[syscalls]\n");
     put_calls(&mut out, "native", &m.syscalls.native);
-    put_calls(&mut out, "legacy", &m.syscalls.legacy);
+    put_calls(&mut out, "legacy", &[]);
     put_calls(&mut out, "absent", &m.syscalls.absent);
     for (page, reason) in PAGES {
         let _ = writeln!(
@@ -488,7 +485,7 @@ pub fn manual(root: &Path, args: &[&str]) -> Result<()> {
     let (consts, max) =
         parse_syscall_consts(&read(&root.join("sys/lib/sysdefs/proc/syscall.rs"))?)?;
     let native = parse_native(&read(&root.join("sys/abi/sysent.rs"))?);
-    let rows = parse_init_sysent(&read(&root.join("sys/bsd/kern/init_sysent.rs"))?)?;
+    let rows = parse_flags(&read(&root.join("sys/kernel/syscall/flags.rs"))?)?;
     let mut syscalls = classify(&rows, &native, &consts, max)?;
     let header = parse_syscall_h(&read(
         &root.join("reference/openbsd-src/sys/sys/syscall.h"),
@@ -519,12 +516,11 @@ pub fn manual(root: &Path, args: &[&str]) -> Result<()> {
     });
     fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
     println!(
-        "manual: {}: {} drivers configured, {} attached; syscalls {} native, {} legacy, {} absent; {} pages",
+        "manual: {}: {} drivers configured, {} attached; syscalls {} native, {} absent; {} pages",
         out.display(),
         configured.len(),
         attached.len(),
         syscalls.native.len(),
-        syscalls.legacy.len(),
         syscalls.absent.len(),
         PAGES.len()
     );
@@ -673,28 +669,23 @@ pub static PDEVNAMES: [&[u8]; 3] = [
         assert!(parse_attached("a0 at b0\n----- serial transcript\n").is_empty());
     }
 
-    const MASTER: &str = r#"
-pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
-    Sysent::new(0, 0, 0, sys_nosys), // 0 = unimplemented syscall
-    Sysent::new(1, size_of::<SysExitArgs>(), 0, sys_exit), // 1 = exit
-    Sysent::new(0, 0, 0, sys_nosys), // 2 = obsolete msyscall
-    Sysent::new(5, 8, SY_NOLOCK, sys_nosys), // 3 = __thrsleep (sys___thrsleep not ported)
-    Sysent::new(2, 8, 0, sys_read), // 4 = read
+    const FLAGS: &str = r#"
+pub const FLAGS: [u8; SYS_MAXSYSCALL] = [
+    SY_NOSYS,  // 0 = unimplemented syscall
+    0,         // 1 = exit
+    SY_NOSYS,  // 2 = obsolete msyscall
+    SY_NOSYS,  // 3 = __thrsleep (sys___thrsleep not ported)
+    SY_NOLOCK, // 4 = read
     #[cfg(any(feature = "nfsclient"))]
-    Sysent::new(
-        2,
-        8,
-        0,
-        sys_nfssvc,
-    ), // 5 = nfssvc
+    0, // 5 = nfssvc
     #[cfg(not(any(feature = "nfsclient")))]
-    Sysent::new(0, 0, 0, sys_nosys), // 5 = nfssvc (sys_nfssvc needs ...)
+    SY_NOSYS, // 5 = nfssvc without any(...)
 ];
 "#;
 
     #[test]
-    fn init_sysent_rows_keep_one_per_number() {
-        let rows = parse_init_sysent(MASTER).unwrap();
+    fn flags_rows_keep_one_per_number() {
+        let rows = parse_flags(FLAGS).unwrap();
         let got: Vec<_> = rows
             .iter()
             .map(|r| (r.number, r.name.as_str(), r.nosys))
@@ -714,20 +705,28 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
 
     #[test]
     fn every_number_is_in_exactly_one_list() {
-        let rows = parse_init_sysent(MASTER).unwrap();
+        let rows = parse_flags(FLAGS).unwrap();
+        assert!(parse_flags("pub const FLAGS: X = [\n    0, // 1 = exit\n").is_err());
         let src = "table[SYS_read as usize] = Sysent::Native(sys_read);\n\
+                   table[SYS_nfssvc as usize] = Sysent::Native(sys_nfssvc);\n\
                    table[SYS_exit as usize] = Sysent::Native(sys_exit);\n";
         let native = parse_native(src);
-        assert_eq!(native, ["read", "exit"]);
-        let consts: BTreeMap<String, usize> = [("read".into(), 4), ("exit".into(), 1)]
-            .into_iter()
-            .collect();
+        assert_eq!(native, ["read", "nfssvc", "exit"]);
+        let consts: BTreeMap<String, usize> =
+            [("read".into(), 4), ("exit".into(), 1), ("nfssvc".into(), 5)]
+                .into_iter()
+                .collect();
         let c = classify(&rows, &native, &consts, 6).unwrap();
         let numbers = |v: &[(String, usize)]| v.iter().map(|x| x.1).collect::<Vec<_>>();
-        assert_eq!(numbers(&c.native), [1, 4]);
-        assert_eq!(numbers(&c.legacy), [5]);
+        assert_eq!(numbers(&c.native), [1, 4, 5]);
         assert_eq!(numbers(&c.absent), [0, 2, 3]);
-        assert_eq!(c.native.len() + c.legacy.len() + c.absent.len(), 6);
+        assert_eq!(c.native.len() + c.absent.len(), 6);
+        // A call with no entry, and an entry for a number that is no call.
+        assert!(classify(&rows, &native[..2], &consts, 6).is_err());
+        let mut more = consts.clone();
+        more.insert("msyscall".into(), 2);
+        let all: Vec<String> = native.iter().cloned().chain(["msyscall".into()]).collect();
+        assert!(classify(&rows, &all, &more, 6).is_err());
     }
 
     #[test]
@@ -756,7 +755,7 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
 
     #[test]
     fn classify_refuses_a_gap_a_wrong_name_and_an_unknown_native() {
-        let rows = parse_init_sysent(MASTER).unwrap();
+        let rows = parse_flags(FLAGS).unwrap();
         let consts: BTreeMap<String, usize> = [("read".into(), 1)].into_iter().collect();
         assert!(classify(&rows, &[], &consts, 7).is_err());
         assert!(classify(&rows, &["read".into()], &consts, 6).is_err());
@@ -774,7 +773,6 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     fn render_is_valid_toml_with_every_table() {
         let sc = Syscalls {
             native: vec![("exit".into(), 1)],
-            legacy: vec![("fork".into(), 2)],
             absent: vec![("syscall".into(), 0)],
         };
         let text = render(&Manual {
@@ -789,6 +787,7 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
         assert_eq!(v["meta"]["schema"].as_integer(), Some(1));
         assert_eq!(v["drivers"]["configured"].as_array().map(Vec::len), Some(2));
         assert_eq!(v["syscalls"]["absent"][0]["number"].as_integer(), Some(0));
+        assert_eq!(v["syscalls"]["legacy"].as_array().map(Vec::len), Some(0));
         assert_eq!(v["pages"].as_array().map(Vec::len), Some(PAGES.len()));
     }
 

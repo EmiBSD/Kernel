@@ -24,12 +24,12 @@
 //! arguments through [`crate::scarg`] and makes one kernel call; the table that names it
 //! is [`crate::sysent::SYSENT`].
 
-use crate::scarg::{int, ptr};
+use crate::scarg::{int, ptr, size_t, u_int, u_long};
 use hal::syscall::{Register, Rval, SysArgs, SysResult};
 
 use sysdefs::proc::syscall::{
     SYS_adjfreq, SYS_adjtime, SYS_clock_getres, SYS_clock_gettime, SYS_clock_settime,
-    SYS_getitimer, SYS_gettimeofday, SYS_nanosleep, SYS_setitimer, SYS_settimeofday,
+    SYS_getitimer, SYS_gettimeofday, SYS_nanosleep, SYS_profil, SYS_setitimer, SYS_settimeofday,
 };
 
 /// 87 = `clock_gettime(clockid_t clock_id, struct timespec *tp)`.
@@ -109,6 +109,21 @@ pub(crate) fn sys_setitimer(args: &SysArgs, rval: &mut Rval) -> SysResult {
         int(args[0]),
         ptr(args[1]),
         ptr(args[2]),
+        rval,
+    )
+}
+
+/// 175 = `profil(void *buf, size_t buflen, size_t samplesize, u_long offset, u_int scale,
+/// int dirfd)`.
+pub(crate) fn sys_profil(args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::time::profil(
+        SYS_profil as Register,
+        ptr(args[0]),
+        size_t(args[1]),
+        size_t(args[2]),
+        u_long(args[3]),
+        u_int(args[4]),
+        int(args[5]),
         rval,
     )
 }

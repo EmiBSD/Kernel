@@ -234,8 +234,8 @@ sequenceDiagram
     H->>P: the program continues after svc
 ```
 
-Until N9, `kernel::api::write` still runs the call's row in `bsd`'s table (the
-`LegacySyscalls` bridge), and `kernel::trap` reaches the kernel's own functions through a
+`kernel::api::write` runs `mi_syscall` around the kernel's own `write` (since N9.9; the
+call's row in `bsd`'s table before). Until N9, `kernel::trap` reaches the kernel's own functions through a
 table `bsd` installs, because the kernel is generic over `bsd`'s glue (section 9, Gap 6).
 
 ### The other arrivals

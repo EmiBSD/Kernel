@@ -61,46 +61,26 @@
 //!
 //! N4.5b: the signals' logic is `kernel::sig` (`sys/kernel/sig/mod.rs`): the actions, the
 //! generation and delivery of signals, job control and the debugger's stops,
-//! single-threading and the system calls' bodies. What stays here is what `bsd` still owns:
-//! - the `sysent[]` rows (`sys_sigaction` ... `sys___thrsigdivert`, `sys_nosys`,
-//!   `sys_sigreturn`), which decode their arguments and call the kernel's bodies (`sys_kill`
-//!   checks `kernel::proc::pledge::pledge_kill` first, as the C);
-//! - the names the rest of `bsd` calls, with their LZ signatures over `bsd`'s `Proc`
-//!   (`psignal`, `ptsignal`, `trapsignal`, `userret`, `sigabort`, `sigonstack`, ...),
-//!   which pin a thread where the kernel makes it runnable;
+//! single-threading and the system calls' bodies. What stays here is the names the rest of `bsd`
+//! calls, with their LZ signatures over `bsd`'s `Proc` (`prsignal`, `ptsignal`), which pin a
+//! thread where the kernel makes it runnable.
 //!
 //! ## Deviations
 //! - `KTRACE` is not configured.
-//! - `sys_sigreturn` lives in `machdep.c` (amd64) and `sig_machdep.c` (arm64); the system
-//!   call table finds `pub fn sys_*` only under `sys/kern` and `sys/uvm`, so the entry here
-//!   forwards to `machine::MachineSignal::sys_sigreturn` (since N4.8b arm64's is the
-//!   kernel's `kernel::sig::sys_sigreturn` over `hal::cpu::sig`'s frame; its `Native` entry is
-//!   `kernel::api::proc::sigreturn` since decision 52).
 //!
 //! ## Redesign
 //! - N4.5b: the module is `bsd`'s edge of `kernel::sig` and `kernel::sig::sigio` (LZ: the whole of
 //!   `kern_sig.c`, 17 `unsafe`: the `sigacts` pool item written in place, `initprocess`'s
 //!   pointer, the sigio links); what it keeps is listed above, with 0 `unsafe`.
+//! - N9.9: the `sysent[]` rows are gone: each call's body is `kernel::api::sig`'s, and with
+//!   `sys_sigreturn`'s the machine's trait for it (`machine::MachineSignal`).
 //! - N8.9d: `coredump`, a stub that stopped before the file, is `kernel::proc::coredump`, whole.
 
-use crate::machine::Machine;
-use crate::machine::signal::MachineSignal;
-use crate::sys::errno::Errno;
 use crate::sys::malloc::M_SIGIO;
 use crate::sys::proc::curproc_pin;
 use crate::sys::proc::{Proc, Process};
-use crate::sys::siginfo::Siginfo;
-use crate::sys::signal::{Sigaction, Sigaltstack, Sigset};
 use crate::sys::signalvar::SignalType;
-use crate::sys::syscallargs::{
-    SysKillArgs, SysSigactionArgs, SysSigaltstackArgs, SysSigprocmaskArgs, SysSigsuspendArgs,
-    SysThrkillArgs, SysThrsigdivertArgs,
-};
-use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::ttycom::{TIOCGPGRP, TIOCSPGRP};
-use crate::sys::types::Register;
-use hal::user::UserPtr;
-use kernel::sig::UserTimespec;
 
 pub use kernel::sig::sigio::{sigio_copy, sigio_free, sigio_freelist_process};
 pub use kernel::sig::{
@@ -111,70 +91,6 @@ pub use kernel::sig::{
     single_thread_set,
 };
 
-/// `sys_sigaction`: examine and change a signal's action.
-pub fn sys_sigaction(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysSigactionArgs = sysargs(v);
-    kernel::sig::sigaction(
-        p,
-        uap.signum.get(),
-        UserPtr::<Sigaction>::new(uap.nsa.get() as usize),
-        UserPtr::<Sigaction>::new(uap.osa.get() as usize),
-    )
-}
-
-/// `sys_sigprocmask`: manipulate signal mask. Note that we receive new mask, not pointer,
-/// and return old mask as return value; the library stub does the rest.
-pub fn sys_sigprocmask(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysSigprocmaskArgs = sysargs(v);
-    // The old mask is the return value even when `how` is refused, as the C stores it
-    // first.
-    retval[0] = p.p_sigmask.get() as Register;
-    kernel::sig::sigprocmask(p, uap.how.get(), uap.mask.get()).map(|_| ())
-}
-
-/// `sys_sigpending`: the signals pending for the thread and its process.
-pub fn sys_sigpending(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    retval[0] = kernel::sig::sigpending_all(p) as Register;
-    Ok(())
-}
-
-/// `sys_sigsuspend`: suspend thread until signal, providing mask to be set in the meantime.
-/// Note nonstandard calling convention: libc stub passes mask, not pointer, to save a copyin.
-pub fn sys_sigsuspend(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysSigsuspendArgs = sysargs(v);
-    Err(kernel::sig::sigsuspend(p, uap.mask.get() as Sigset))
-}
-
-/// `sys_sigaltstack`: set and/or get the alternate signal stack.
-pub fn sys_sigaltstack(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysSigaltstackArgs = sysargs(v);
-    kernel::sig::sigaltstack(
-        p,
-        UserPtr::<Sigaltstack>::new(uap.nss.get() as usize),
-        UserPtr::<Sigaltstack>::new(uap.oss.get() as usize),
-    )
-}
-
-/// `sys_kill`: send `signum` to a process, a process group or every process.
-pub fn sys_kill(cp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysKillArgs = sysargs(v);
-    let pid = uap.pid.get();
-
-    kernel::proc::pledge::pledge_kill(cp, pid)?;
-    kernel::sig::kill(cp, pid, uap.signum.get())
-}
-
-/// `sys_thrkill`: send `signum` to a thread of the calling process.
-pub fn sys_thrkill(cp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysThrkillArgs = sysargs(v);
-    kernel::sig::thrkill(
-        curproc_pin(cp),
-        uap.tid.get(),
-        uap.signum.get(),
-        uap.tcb.get() as usize,
-    )
-}
-
 /// `prsignal`: send the signal to the process `pr`.
 pub fn prsignal(pr: &Process, signum: i32) {
     kernel::sig::prsignal(pr, signum);
@@ -184,32 +100,6 @@ pub fn prsignal(pr: &Process, signum: i32) {
 /// `STHREAD`: thread signal, but should be propagated if unhandled. For the running thread `p`.
 pub fn ptsignal(p: &Proc, signum: i32, type_: SignalType) {
     kernel::sig::ptsignal(curproc_pin(p), signum, type_);
-}
-
-/// `sys_nosys`: nonexistent system call-- signal process (may want to handle it). Flag error
-/// in case process won't see signal immediately (blocked or ignored).
-pub fn sys_nosys(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    Err(kernel::sig::nosys(curproc_pin(p)))
-}
-
-/// `sys___thrsigdivert`: `sigwait(3)`'s system call: wait for one of the signals in
-/// `sigmask`, which are taken out of the normal delivery.
-#[allow(non_snake_case)] // the generator finds the C's name, `sys___thrsigdivert`
-pub fn sys___thrsigdivert(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysThrsigdivertArgs = sysargs(v);
-    let signo = kernel::sig::thrsigdivert(
-        p,
-        uap.sigmask.get(),
-        UserPtr::<Siginfo>::new(uap.info.get() as usize),
-        UserPtr::<UserTimespec>::new(uap.timeout.get() as usize),
-    )?;
-    retval[0] = signo as Register;
-    Ok(())
-}
-
-/// `sys_sigreturn`: the machine-dependent `sigreturn(2)` (see the module's deviations).
-pub fn sys_sigreturn(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    <Machine as MachineSignal>::sys_sigreturn(p, v, retval)
 }
 
 // The ioctl numbers `kernel::sig::sigio` compares are `<sys/ttycom.h>`'s.

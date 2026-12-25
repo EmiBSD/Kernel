@@ -35,7 +35,7 @@
 //! * **R5** no `static` whose type names `Cell`, `RefCell`, `Atomic*`, `OnceStatic`,
 //!   `Mutexed`, `Rwlocked` or `UnsafeCell`: no state in `abi`; plain tables are fine.
 //! * **R6** (decision 52, the user, 2026-11-26) `kernel` named only through `kernel::api`
-//!   (whole: its group modules and their functions, `kernel::api::syscall_legacy`), the
+//!   (whole: its group modules and their functions, `kernel::api::nosys`), the
 //!   door of one function per system call; `hal` named only through, of `hal::syscall`, its types (`Register`, `Rval`, `SysArgs`,
 //!   `SysResult`, `ENOSYS`; the registration of the ABI's handler went with decision 56's
 //!   E2: `entry` calls it); decision 53 (the user, 2026-11-26, N7.abi2) adds `UserRegs` (the view of the
@@ -1141,18 +1141,15 @@ mod tests {
         // Decision 52: the door, its groups and functions, by their whole path.
         clean("fn f() -> R { kernel::api::file::read(1, 2) }\n");
         clean("fn f() { let g = kernel::api::fs::open; }\n");
-        clean("fn f() { ::kernel::api::syscall_legacy(1, &A, &mut R); }\n");
+        clean("fn f() { ::kernel::api::nosys(1, &mut R); }\n");
         clean("fn f() { r#kernel::api::vm::mmap(1); }\n");
         // Another crate's module, a field, a comment and test code are not the crate.
         clean("use other::kernel::proc;\nuse crate::kernel::x;\nfn f(s: S) { s.kernel.proc(); }\n");
         clean("//! `kernel::proc::fork`.\nfn f() {}\n");
-        clean("#[cfg(test)]\nmod tests {\n    use kernel::syscall::install_legacy_syscalls;\n}\n");
+        clean("#[cfg(test)]\nmod tests {\n    use kernel::syscall::mi_syscall_return;\n}\n");
         // Any other module of the kernel, a glob, the crate alone (in a `use`, R3 refuses it
         // first, whatever it names).
-        one(
-            "fn f() { kernel::syscall::install_legacy_syscalls(&R); }\n",
-            "R6",
-        );
+        one("fn f() { kernel::syscall::mi_syscall_return(&R); }\n", "R6");
         one("fn f() { ::kernel::file::descrip::fdalloc(); }\n", "R6");
         one("fn f() { let x = kernel::proc::P; }\n", "R6");
         one("fn f() { kernel; }\n", "R6");

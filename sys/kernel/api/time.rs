@@ -30,7 +30,7 @@ use hal::user::UserPtr;
 
 use sysdefs::proc::syscall::{
     SYS_adjfreq, SYS_adjtime, SYS_clock_getres, SYS_clock_gettime, SYS_clock_settime,
-    SYS_getitimer, SYS_gettimeofday, SYS_nanosleep, SYS_setitimer, SYS_settimeofday,
+    SYS_getitimer, SYS_gettimeofday, SYS_nanosleep, SYS_profil, SYS_setitimer, SYS_settimeofday,
 };
 
 use super::run;
@@ -102,6 +102,27 @@ pub fn getitimer(nr: Register, which: i32, itv: usize, rval: &mut Rval) -> SysRe
 pub fn setitimer(nr: Register, which: i32, itv: usize, oitv: usize, rval: &mut Rval) -> SysResult {
     run(nr, SYS_setitimer, rval, |p, _| {
         crate::time::sys_setitimer(&p, which, UserPtr::new(itv), UserPtr::new(oitv))
+    })
+}
+
+/// `profil(2)`, whose checks read only `scale`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the call's shape: the number, six arguments, the return registers"
+)]
+pub fn profil(
+    nr: Register,
+    buf: usize,
+    buflen: usize,
+    samplesize: usize,
+    offset: u64,
+    scale: u32,
+    dirfd: i32,
+    rval: &mut Rval,
+) -> SysResult {
+    run(nr, SYS_profil, rval, |p, _| {
+        let _ = (buf, buflen, samplesize, offset, dirfd);
+        crate::time::prof::sys_profil(&p, scale)
     })
 }
 /* </CODE> */

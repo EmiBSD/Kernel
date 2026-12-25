@@ -255,7 +255,7 @@ pub fn main() -> ! {
     crate::kern::kern_event::kqueue_init();
 
     // Initialize futexes.
-    crate::kern::sys_futex::futex_init();
+    kernel::sched::futex::futex_init();
     // tslp_init: `kernel::sched::thrsleep`'s buckets are const initialisers; nothing to run.
 
     // Create credentials.
