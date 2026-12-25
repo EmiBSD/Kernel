@@ -62,6 +62,8 @@
 //! ## Deviations
 //! - Status `wip`: of the display section only `WSDISPLAYIO_GPCIID` is missing: its
 //!   argument, `struct pcisel`, is `<dev/pci/pciio.h>`'s, not ported.
+//! - `wsmouse_param.key` is `i32` where the C's `enum wsmousecfg` is unsigned; its values are
+//!   small and the same.
 //! - `enum wsmousecfg` is the `WSMOUSECFG_*` `i32` constants (the type of
 //!   `wsmouse_param.key`); `WSMOUSECFG_MAX` is computed from them as in C.
 //! - The function-like macros are the lowercase `const fn`s `is_motion_event`,
@@ -106,6 +108,7 @@ crate::c_abi! {
     struct wsmouse_calibcoord = WsmouseCalibcoord;
     struct wsmouse_calibcoords = WsmouseCalibcoords;
     struct wsmouse_param = WsmouseParam;
+    differs sign WsmouseParam.key "the C's is enum wsmousecfg, unsigned; ours an i32 of its values";
     struct wsmouse_parameters = WsmouseParameters;
     struct wsdisplay_fbinfo = WsdisplayFbinfo;
     struct wsdisplay_cmap = WsdisplayCmap;

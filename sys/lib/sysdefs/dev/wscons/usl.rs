@@ -28,10 +28,11 @@
 //! - The header has no licence text, only its `$OpenBSD$` and `$NetBSD$` lines (not kept).
 //! - The `_IO*` numbers are `sysdefs::base::ioccom`'s `const fn`s; `vtmode_t` is
 //!   [`VtMode`]; `unchar`/`ushort` are `u8`/`u16`.
-//! - `vt_mode`'s `mode` and `waitv` are `char`, unsigned on arm64 (signed on amd64), and `i8`
-//!   here; they hold 0 or 1, and the `c_abi!` check compares a member's size, not its sign.
 //!
 //! ## Redesign
+//! - N9.0.7: `mode`, `waitv`, `VT_AUTO` and `VT_PROCESS` are `u8`, the sign of the C's
+//!   `char` on arm64 (LZ: `i8`); the bytes are the same. Its one reader, the kernel's
+//!   `wsdisplay_compat_usl`, only compares `mode` with the two constants and writes them.
 //! - N7.9b1: the header is `sysdefs`' (decision 54); `bsd`'s `dev/wscons/wsdisplay_usl_io.rs`
 //!   re-exports it. `vt_mode`, `vt_stat` and `kbentry` are `AbiPod` through
 //!   [`crate::abi_pod!`] (LZ: three `unsafe impl AbiPod`); names and numbers are LZ's.
@@ -53,9 +54,9 @@ crate::c_abi! {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VtMode {
     /// `mode`: `VT_AUTO` or `VT_PROCESS`.
-    pub mode: i8,
+    pub mode: u8,
     /// `waitv`: not implemented yet SOS.
-    pub waitv: i8,
+    pub waitv: u8,
     /// `relsig`.
     pub relsig: i16,
     /// `acqsig`.
@@ -65,8 +66,8 @@ pub struct VtMode {
 }
 
 crate::abi_pod!(VtMode {
-    mode: i8,
-    waitv: i8,
+    mode: u8,
+    waitv: u8,
     relsig: i16,
     acqsig: i16,
     frsig: i16
@@ -83,9 +84,9 @@ pub const VT_SETMODE: u64 = _iow::<VtmodeT>(b'v', 2);
 pub const VT_GETMODE: u64 = _ior::<VtmodeT>(b'v', 3);
 
 /// `VT_AUTO`: switching controlled by drvr.
-pub const VT_AUTO: i8 = 0;
+pub const VT_AUTO: u8 = 0;
 /// `VT_PROCESS`: switching controlled by prog.
-pub const VT_PROCESS: i8 = 1;
+pub const VT_PROCESS: u8 = 1;
 
 /// `VT_RELDISP`.
 pub const VT_RELDISP: u64 = _io(b'v', 4);

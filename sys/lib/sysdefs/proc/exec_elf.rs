@@ -66,7 +66,7 @@
 //!   operands come from the file (LZ's plain `-` and `+` panicked a kernel built with
 //!   overflow checks for `p_align == 0` or an address near the end of the space).
 //! - N8.9d: `struct elfcore_procinfo`'s `cpi_name` is bytes (the C's `int8_t`): it holds the
-//!   process's name, which the kernel keeps as bytes; the layout is the same.
+//!   process's name, which the kernel keeps as bytes; the layout is the same, the sign is not.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -95,6 +95,7 @@ crate::c_abi! {
     typedef Elf64_Note = Elf64Note;
     typedef Elf64_Dyn = Elf64Dyn;
     struct elfcore_procinfo = ElfcoreProcinfo;
+    differs sign ElfcoreProcinfo.cpi_name "the C's is int8_t, ours the bytes of a name";
     kernel typedef Aux64Info = Aux64Info;
     typedef Elf64_Shdr = ElfShdr;
     typedef Elf64_Ehdr = ElfEhdr;

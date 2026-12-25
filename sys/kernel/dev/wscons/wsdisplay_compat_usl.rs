@@ -741,7 +741,7 @@ mod tests {
 
     /// `ioctl(VT_SETMODE)` on `scr` by `p`: `VT_PROCESS` released by `SIGUSR1`, acquired by
     /// `SIGUSR2`, or `VT_AUTO`.
-    fn setmode(sc: &Sc, scr: &MArc<WsScreen<Kg>>, p: T, mode: i8) -> Result<bool, Errno> {
+    fn setmode(sc: &Sc, scr: &MArc<WsScreen<Kg>>, p: T, mode: u8) -> Result<bool, Errno> {
         let m = VtMode {
             mode,
             waitv: 0,

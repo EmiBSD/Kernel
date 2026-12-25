@@ -343,6 +343,22 @@ const _: () = {
         kb_highwat: 56, 8;
         kb_couldfree: 64, 8;
     } }
+    c_field_sign! {
+        Kmemstats.ks_inuse: signed;
+        Kmemstats.ks_calls: signed;
+        Kmemstats.ks_memuse: signed;
+        Kmemstats.ks_limblocks: unsigned;
+        Kmemstats.ks_maxused: signed;
+        Kmemstats.ks_limit: signed;
+        Kmemstats.ks_size: signed;
+        Kmemstats.ks_spare: signed;
+        Kmembuckets.kb_calls: unsigned;
+        Kmembuckets.kb_total: unsigned;
+        Kmembuckets.kb_totalfree: unsigned;
+        Kmembuckets.kb_elmpercl: unsigned;
+        Kmembuckets.kb_highwat: unsigned;
+        Kmembuckets.kb_couldfree: unsigned;
+    }
 };
 
 // base/param.rs: sys/param.h
@@ -408,6 +424,35 @@ const _: () = {
         pr_nlfail: 40, 8;
         pr_nlput: 48, 8;
     } }
+    c_field_sign! {
+        KinfoPool.pr_size: unsigned;
+        KinfoPool.pr_pgsize: unsigned;
+        KinfoPool.pr_itemsperpage: unsigned;
+        KinfoPool.pr_minpages: unsigned;
+        KinfoPool.pr_maxpages: unsigned;
+        KinfoPool.pr_hardlimit: unsigned;
+        KinfoPool.pr_npages: unsigned;
+        KinfoPool.pr_nout: unsigned;
+        KinfoPool.pr_nitems: unsigned;
+        KinfoPool.pr_nget: unsigned;
+        KinfoPool.pr_nput: unsigned;
+        KinfoPool.pr_nfail: unsigned;
+        KinfoPool.pr_npagealloc: unsigned;
+        KinfoPool.pr_npagefree: unsigned;
+        KinfoPool.pr_hiwat: unsigned;
+        KinfoPool.pr_nidle: unsigned;
+        KinfoPoolCache.pr_ngc: unsigned;
+        KinfoPoolCache.pr_len: unsigned;
+        KinfoPoolCache.pr_nitems: unsigned;
+        KinfoPoolCache.pr_contention: unsigned;
+        KinfoPoolCacheCpu.pr_cpu: unsigned;
+        KinfoPoolCacheCpu.pr_nget: unsigned;
+        KinfoPoolCacheCpu.pr_nfail: unsigned;
+        KinfoPoolCacheCpu.pr_nput: unsigned;
+        KinfoPoolCacheCpu.pr_nlget: unsigned;
+        KinfoPoolCacheCpu.pr_nlfail: unsigned;
+        KinfoPoolCacheCpu.pr_nlput: unsigned;
+    }
 };
 
 // base/syslimits.rs: sys/syslimits.h
@@ -588,6 +633,14 @@ const _: () = {
         clock_seq_low: 9, 1;
         node: 10, 6;
     } }
+    c_field_sign! {
+        Uuid.time_low: unsigned;
+        Uuid.time_mid: unsigned;
+        Uuid.time_hi_and_version: unsigned;
+        Uuid.clock_seq_hi_and_reserved: unsigned;
+        Uuid.clock_seq_low: unsigned;
+        Uuid.node: unsigned;
+    }
 };
 
 // dev/ataio.rs: sys/ataio.h
@@ -627,6 +680,23 @@ const _: () = {
         bytes_copied: 16, 4;
         bytes_left: 20, 4;
     } }
+    c_field_sign! {
+        Atareq.flags: unsigned;
+        Atareq.command: unsigned;
+        Atareq.features: unsigned;
+        Atareq.sec_count: unsigned;
+        Atareq.sec_num: unsigned;
+        Atareq.head: unsigned;
+        Atareq.cylinder: unsigned;
+        Atareq.databuf: pointer unsigned;
+        Atareq.datalen: unsigned;
+        Atareq.timeout: signed;
+        Atareq.retsts: unsigned;
+        Atareq.error: unsigned;
+        Atagettrace.buf_size: unsigned;
+        Atagettrace.bytes_copied: unsigned;
+        Atagettrace.bytes_left: unsigned;
+    }
 };
 
 // dev/audioio.rs: sys/audioio.h
@@ -802,6 +872,47 @@ const _: () = {
         type_: 4, 4;
         un: 8, 12;
     } }
+    c_field_sign! {
+        AudioSwpar.sig: unsigned;
+        AudioSwpar.le: unsigned;
+        AudioSwpar.bits: unsigned;
+        AudioSwpar.bps: unsigned;
+        AudioSwpar.msb: unsigned;
+        AudioSwpar.rate: unsigned;
+        AudioSwpar.pchan: unsigned;
+        AudioSwpar.rchan: unsigned;
+        AudioSwpar.nblks: unsigned;
+        AudioSwpar.round: unsigned;
+        AudioSwpar._spare: unsigned;
+        AudioStatus.mode: signed;
+        AudioStatus.pause: signed;
+        AudioStatus.active: signed;
+        AudioStatus._spare: signed;
+        AudioDevice.name: unsigned;
+        AudioDevice.version: unsigned;
+        AudioDevice.config: unsigned;
+        AudioPos.play_pos: unsigned;
+        AudioPos.play_xrun: unsigned;
+        AudioPos.rec_pos: unsigned;
+        AudioPos.rec_xrun: unsigned;
+        MixerLevel.num_channels: signed;
+        MixerLevel.level: unsigned;
+        AudioMixerName.name: unsigned;
+        AudioMixerName.msg_id: signed;
+        AudioMixerEnumMember.ord: signed;
+        AudioMixerEnum.num_mem: signed;
+        AudioMixerSetMember.mask: signed;
+        AudioMixerSet.num_mem: signed;
+        AudioMixerValue.num_channels: signed;
+        AudioMixerValue.delta: signed;
+        MixerDevinfo.index: signed;
+        MixerDevinfo.type_: signed;
+        MixerDevinfo.mixer_class: signed;
+        MixerDevinfo.next: signed;
+        MixerDevinfo.prev: signed;
+        MixerCtrl.dev: signed;
+        MixerCtrl.type_: signed;
+    }
 };
 
 // dev/biovar.rs: dev/biovar.h
@@ -1052,6 +1163,73 @@ const _: () = {
         bp_autonext: 712, 4;
         bp_autonow: 716, 4;
     } }
+    c_field_sign! {
+        BioMsg.bm_type: signed;
+        BioMsg.bm_msg: unsigned;
+        BioStatus.bs_controller: unsigned;
+        BioStatus.bs_status: signed;
+        BioStatus.bs_msg_count: signed;
+        BioLocate.bl_name: pointer unsigned;
+        BiocInq.bi_dev: unsigned;
+        BiocInq.bi_novol: signed;
+        BiocInq.bi_nodisk: signed;
+        BiocDiskPatrol.bdp_percent: signed;
+        BiocDiskPatrol.bdp_seconds: signed;
+        BiocDisk.bd_channel: unsigned;
+        BiocDisk.bd_target: unsigned;
+        BiocDisk.bd_lun: unsigned;
+        BiocDisk.bd_other_id: unsigned;
+        BiocDisk.bd_volid: signed;
+        BiocDisk.bd_diskid: signed;
+        BiocDisk.bd_status: signed;
+        BiocDisk.bd_size: unsigned;
+        BiocDisk.bd_vendor: unsigned;
+        BiocDisk.bd_serial: unsigned;
+        BiocDisk.bd_procdev: unsigned;
+        BiocVol.bv_volid: signed;
+        BiocVol.bv_percent: signed;
+        BiocVol.bv_seconds: unsigned;
+        BiocVol.bv_status: signed;
+        BiocVol.bv_size: unsigned;
+        BiocVol.bv_level: signed;
+        BiocVol.bv_nodisk: signed;
+        BiocVol.bv_cache: signed;
+        BiocVol.bv_dev: unsigned;
+        BiocVol.bv_vendor: unsigned;
+        BiocAlarm.ba_opcode: signed;
+        BiocAlarm.ba_status: signed;
+        BiocBlink.bb_channel: unsigned;
+        BiocBlink.bb_target: unsigned;
+        BiocBlink.bb_status: signed;
+        BiocSetstate.bs_channel: unsigned;
+        BiocSetstate.bs_target: unsigned;
+        BiocSetstate.bs_lun: unsigned;
+        BiocSetstate.bs_other_id_type: unsigned;
+        BiocSetstate.bs_other_id: signed;
+        BiocSetstate.bs_status: signed;
+        BiocSetstate.bs_volid: signed;
+        BiocCreateraid.bc_dev_list_len: unsigned;
+        BiocCreateraid.bc_key_disk: signed;
+        BiocCreateraid.bc_level: unsigned;
+        BiocCreateraid.bc_flags: unsigned;
+        BiocCreateraid.bc_opaque_size: unsigned;
+        BiocCreateraid.bc_opaque_flags: unsigned;
+        BiocCreateraid.bc_opaque_status: unsigned;
+        BiocDeleteraid.bd_flags: unsigned;
+        BiocDeleteraid.bd_dev: unsigned;
+        BiocDiscipline.bd_dev: unsigned;
+        BiocDiscipline.bd_cmd: unsigned;
+        BiocDiscipline.bd_size: unsigned;
+        BiocInstallboot.bb_dev: unsigned;
+        BiocInstallboot.bb_bootblk_size: unsigned;
+        BiocInstallboot.bb_bootldr_size: unsigned;
+        BiocPatrol.bp_opcode: signed;
+        BiocPatrol.bp_mode: signed;
+        BiocPatrol.bp_status: signed;
+        BiocPatrol.bp_autoival: signed;
+        BiocPatrol.bp_autonext: signed;
+        BiocPatrol.bp_autonow: signed;
+    }
 };
 
 // dev/cdio.rs: sys/cdio.h
@@ -1363,6 +1541,118 @@ const _: () = {
     c_layout! { DvdAuthinfo: 16, 4 {
         bytes: 0, 16;
     } }
+    c_field_sign! {
+        MsfLba.addr: unsigned;
+        CdTocEntry.nothing1: unsigned;
+        CdTocEntry.track: unsigned;
+        CdTocEntry.nothing2: unsigned;
+        CdSubChannelHeader.nothing1: unsigned;
+        CdSubChannelHeader.audio_status: unsigned;
+        CdSubChannelHeader.data_len: unsigned;
+        CdSubChannelQData.data_format: unsigned;
+        CdSubChannelQData.track_number: unsigned;
+        CdSubChannelQData.index_number: unsigned;
+        CdSubChannelQData.absaddr: unsigned;
+        CdSubChannelQData.reladdr: unsigned;
+        CdSubChannelQData.mc_number: unsigned;
+        CdSubChannelQData.ti_number: unsigned;
+        CdSubChannelPositionData.data_format: unsigned;
+        CdSubChannelPositionData.track_number: unsigned;
+        CdSubChannelPositionData.index_number: unsigned;
+        CdSubChannelMediaCatalog.data_format: unsigned;
+        CdSubChannelMediaCatalog.nothing1: unsigned;
+        CdSubChannelMediaCatalog.nothing2: unsigned;
+        CdSubChannelMediaCatalog.nothing3: unsigned;
+        CdSubChannelMediaCatalog.mc_number: unsigned;
+        CdSubChannelTrackInfo.data_format: unsigned;
+        CdSubChannelTrackInfo.nothing1: unsigned;
+        CdSubChannelTrackInfo.track_number: unsigned;
+        CdSubChannelTrackInfo.nothing2: unsigned;
+        CdSubChannelTrackInfo.ti_number: unsigned;
+        IocPlayTrack.start_track: unsigned;
+        IocPlayTrack.start_index: unsigned;
+        IocPlayTrack.end_track: unsigned;
+        IocPlayTrack.end_index: unsigned;
+        IocPlayBlocks.blk: signed;
+        IocPlayBlocks.len: signed;
+        IocReadSubchannel.address_format: unsigned;
+        IocReadSubchannel.data_format: unsigned;
+        IocReadSubchannel.track: unsigned;
+        IocReadSubchannel.data_len: signed;
+        IocTocHeader.len: unsigned;
+        IocTocHeader.starting_track: unsigned;
+        IocTocHeader.ending_track: unsigned;
+        IocReadTocEntry.address_format: unsigned;
+        IocReadTocEntry.starting_track: unsigned;
+        IocReadTocEntry.data_len: unsigned;
+        IocPatch.patch: unsigned;
+        IocVol.vol: unsigned;
+        IocPlayMsf.start_m: unsigned;
+        IocPlayMsf.start_s: unsigned;
+        IocPlayMsf.start_f: unsigned;
+        IocPlayMsf.end_m: unsigned;
+        IocPlayMsf.end_s: unsigned;
+        IocPlayMsf.end_f: unsigned;
+        IocLoadUnload.options: unsigned;
+        IocLoadUnload.slot: unsigned;
+        DvdLayer.book_version: unsigned;
+        DvdLayer.book_type: unsigned;
+        DvdLayer.min_rate: unsigned;
+        DvdLayer.disc_size: unsigned;
+        DvdLayer.layer_type: unsigned;
+        DvdLayer.track_path: unsigned;
+        DvdLayer.nlayers: unsigned;
+        DvdLayer.track_density: unsigned;
+        DvdLayer.linear_density: unsigned;
+        DvdLayer.bca: unsigned;
+        DvdLayer.start_sector: unsigned;
+        DvdLayer.end_sector: unsigned;
+        DvdLayer.end_sector_l0: unsigned;
+        DvdPhysical.r#type: unsigned;
+        DvdPhysical.layer_num: unsigned;
+        DvdCopyright.r#type: unsigned;
+        DvdCopyright.layer_num: unsigned;
+        DvdCopyright.cpst: unsigned;
+        DvdCopyright.rmi: unsigned;
+        DvdDisckey.r#type: unsigned;
+        DvdDisckey.agid: unsigned;
+        DvdDisckey.value: unsigned;
+        DvdBca.r#type: unsigned;
+        DvdBca.len: signed;
+        DvdBca.value: unsigned;
+        DvdManufact.r#type: unsigned;
+        DvdManufact.layer_num: unsigned;
+        DvdManufact.len: signed;
+        DvdManufact.value: unsigned;
+        DvdLuSendAgid.r#type: unsigned;
+        DvdLuSendAgid.agid: unsigned;
+        DvdHostSendChallenge.r#type: unsigned;
+        DvdHostSendChallenge.agid: unsigned;
+        DvdHostSendChallenge.chal: unsigned;
+        DvdSendKey.r#type: unsigned;
+        DvdSendKey.agid: unsigned;
+        DvdSendKey.key: unsigned;
+        DvdLuSendChallenge.r#type: unsigned;
+        DvdLuSendChallenge.agid: unsigned;
+        DvdLuSendChallenge.chal: unsigned;
+        DvdLuSendTitleKey.r#type: unsigned;
+        DvdLuSendTitleKey.agid: unsigned;
+        DvdLuSendTitleKey.title_key: unsigned;
+        DvdLuSendTitleKey.lba: signed;
+        DvdLuSendTitleKey.cpm: unsigned;
+        DvdLuSendTitleKey.cp_sec: unsigned;
+        DvdLuSendTitleKey.cgms: unsigned;
+        DvdLuSendAsf.r#type: unsigned;
+        DvdLuSendAsf.agid: unsigned;
+        DvdLuSendAsf.asf: unsigned;
+        DvdHostSendRpcstate.r#type: unsigned;
+        DvdHostSendRpcstate.pdrc: unsigned;
+        DvdLuSendRpcstate.r#type: unsigned;
+        DvdLuSendRpcstate.vra: unsigned;
+        DvdLuSendRpcstate.ucca: unsigned;
+        DvdLuSendRpcstate.region_mask: unsigned;
+        DvdLuSendRpcstate.rpc_scheme: unsigned;
+    }
 };
 
 // dev/disk.rs: sys/disk.h
@@ -1396,6 +1686,15 @@ const _: () = {
         ds_timestamp: 80, 16;
         ds_time: 96, 16;
     } }
+    c_field_sign! {
+        Diskstats.ds_name: unsigned;
+        Diskstats.ds_busy: signed;
+        Diskstats.ds_rxfer: unsigned;
+        Diskstats.ds_wxfer: unsigned;
+        Diskstats.ds_seek: unsigned;
+        Diskstats.ds_rbytes: unsigned;
+        Diskstats.ds_wbytes: unsigned;
+    }
 };
 
 // dev/disklabel.rs: sys/disklabel.h
@@ -1585,6 +1884,71 @@ const _: () = {
         dmbr_parts: 446, 64;
         dmbr_sign: 510, 2;
     } }
+    c_field_sign! {
+        Partition.p_size: unsigned;
+        Partition.p_offset: unsigned;
+        Partition.p_offseth: unsigned;
+        Partition.p_sizeh: unsigned;
+        Partition.p_fstype: unsigned;
+        Partition.p_fragblock: unsigned;
+        Partition.p_cpg: unsigned;
+        Disklabel.d_magic: unsigned;
+        Disklabel.d_type: unsigned;
+        Disklabel.d_subtype: unsigned;
+        Disklabel.d_typename: unsigned;
+        Disklabel.d_packname: unsigned;
+        Disklabel.d_secsize: unsigned;
+        Disklabel.d_nsectors: unsigned;
+        Disklabel.d_ntracks: unsigned;
+        Disklabel.d_ncylinders: unsigned;
+        Disklabel.d_secpercyl: unsigned;
+        Disklabel.d_secperunit: unsigned;
+        Disklabel.d_uid: unsigned;
+        Disklabel.d_acylinders: unsigned;
+        Disklabel.d_bstarth: unsigned;
+        Disklabel.d_bendh: unsigned;
+        Disklabel.d_bstart: unsigned;
+        Disklabel.d_bend: unsigned;
+        Disklabel.d_flags: unsigned;
+        Disklabel.d_spare4: unsigned;
+        Disklabel.d_secperunith: unsigned;
+        Disklabel.d_version: unsigned;
+        Disklabel.d_spare: unsigned;
+        Disklabel.d_magic2: unsigned;
+        Disklabel.d_checksum: unsigned;
+        Disklabel.d_npartitions: unsigned;
+        Disklabel.d_spare2: unsigned;
+        Disklabel.d_spare3: unsigned;
+        GptHeader.gh_sig: unsigned;
+        GptHeader.gh_rev: unsigned;
+        GptHeader.gh_size: unsigned;
+        GptHeader.gh_csum: unsigned;
+        GptHeader.gh_rsvd: unsigned;
+        GptHeader.gh_lba_self: unsigned;
+        GptHeader.gh_lba_alt: unsigned;
+        GptHeader.gh_lba_start: unsigned;
+        GptHeader.gh_lba_end: unsigned;
+        GptHeader.gh_part_lba: unsigned;
+        GptHeader.gh_part_num: unsigned;
+        GptHeader.gh_part_size: unsigned;
+        GptHeader.gh_part_csum: unsigned;
+        GptPartition.gp_lba_start: unsigned;
+        GptPartition.gp_lba_end: unsigned;
+        GptPartition.gp_attrs: unsigned;
+        GptPartition.gp_name: unsigned;
+        DosPartition.dp_flag: unsigned;
+        DosPartition.dp_shd: unsigned;
+        DosPartition.dp_ssect: unsigned;
+        DosPartition.dp_scyl: unsigned;
+        DosPartition.dp_typ: unsigned;
+        DosPartition.dp_ehd: unsigned;
+        DosPartition.dp_esect: unsigned;
+        DosPartition.dp_ecyl: unsigned;
+        DosPartition.dp_start: unsigned;
+        DosPartition.dp_size: unsigned;
+        DosMbr.dmbr_boot: unsigned;
+        DosMbr.dmbr_sign: unsigned;
+    }
 };
 
 // dev/dkio.rs: sys/dkio.h
@@ -1629,6 +1993,17 @@ const _: () = {
         fd: 8, 4;
         flags: 12, 4;
     } }
+    c_field_sign! {
+        DkInquiry.vendor: unsigned;
+        DkInquiry.product: unsigned;
+        DkInquiry.revision: unsigned;
+        DkInquiry.serial: unsigned;
+        DkCache.wrcache: unsigned;
+        DkCache.rdcache: unsigned;
+        DkDiskmap.device: pointer unsigned;
+        DkDiskmap.fd: signed;
+        DkDiskmap.flags: signed;
+    }
 };
 
 // dev/efi.rs: dev/efi/efi.h
@@ -1866,6 +2241,46 @@ const _: () = {
         FwResourceVersion: 8, 8;
         Entries: 16, 0;
     } }
+    c_field_sign! {
+        EfiGuid.Data1: unsigned;
+        EfiGuid.Data2: unsigned;
+        EfiGuid.Data3: unsigned;
+        EfiGuid.Data4: unsigned;
+        EfiMemoryDescriptor.Type: unsigned;
+        EfiMemoryDescriptor.Pad: unsigned;
+        EfiMemoryDescriptor.PhysicalStart: unsigned;
+        EfiMemoryDescriptor.VirtualStart: unsigned;
+        EfiMemoryDescriptor.NumberOfPages: unsigned;
+        EfiMemoryDescriptor.Attribute: unsigned;
+        EfiTableHeader.Signature: unsigned;
+        EfiTableHeader.Revision: unsigned;
+        EfiTableHeader.HeaderSize: unsigned;
+        EfiTableHeader.CRC32: unsigned;
+        EfiTableHeader.Reserved: unsigned;
+        EfiTime.Year: unsigned;
+        EfiTime.Month: unsigned;
+        EfiTime.Day: unsigned;
+        EfiTime.Hour: unsigned;
+        EfiTime.Minute: unsigned;
+        EfiTime.Second: unsigned;
+        EfiTime.Pad1: unsigned;
+        EfiTime.Nanosecond: unsigned;
+        EfiTime.TimeZone: signed;
+        EfiTime.Daylight: unsigned;
+        EfiTime.Pad2: unsigned;
+        EfiSystemTable.FirmwareVendor: pointer unsigned;
+        EfiSystemTable.FirmwareRevision: unsigned;
+        EfiSystemTable.NumberOfTableEntries: unsigned;
+        EfiSystemResourceEntry.FwType: unsigned;
+        EfiSystemResourceEntry.FwVersion: unsigned;
+        EfiSystemResourceEntry.LowestSupportedFwVersion: unsigned;
+        EfiSystemResourceEntry.CapsuleFlags: unsigned;
+        EfiSystemResourceEntry.LastAttemptVersion: unsigned;
+        EfiSystemResourceEntry.LastAttemptStatus: unsigned;
+        EfiSystemResourceTable.FwResourceCount: unsigned;
+        EfiSystemResourceTable.FwResourceCountMax: unsigned;
+        EfiSystemResourceTable.FwResourceVersion: unsigned;
+    }
     c_element! {
         EfiSystemResourceTable.Entries = 40;
     }
@@ -1925,6 +2340,21 @@ const _: () = {
         ga_mask: 20, 4;
         ga_flags: 24, 4;
     } }
+    c_field_sign! {
+        GpioInfo.gpio_npins: signed;
+        GpioPinOp.gp_name: unsigned;
+        GpioPinOp.gp_pin: signed;
+        GpioPinOp.gp_value: signed;
+        GpioPinSet.gp_name: unsigned;
+        GpioPinSet.gp_pin: signed;
+        GpioPinSet.gp_caps: signed;
+        GpioPinSet.gp_flags: signed;
+        GpioPinSet.gp_name2: unsigned;
+        GpioAttach.ga_dvname: unsigned;
+        GpioAttach.ga_offset: signed;
+        GpioAttach.ga_mask: unsigned;
+        GpioAttach.ga_flags: unsigned;
+    }
 };
 
 // dev/intrmap.rs: sys/intrmap.h
@@ -2026,6 +2456,31 @@ const _: () = {
         slave_addr: 6, 1;
         lun: 7, 1;
     } }
+    c_field_sign! {
+        IpmiMsg.netfn: unsigned;
+        IpmiMsg.cmd: unsigned;
+        IpmiMsg.data_len: unsigned;
+        IpmiMsg.data: pointer unsigned;
+        IpmiReq.addr: pointer unsigned;
+        IpmiReq.addr_len: unsigned;
+        IpmiReq.msgid: signed;
+        IpmiRecv.recv_type: signed;
+        IpmiRecv.addr: pointer unsigned;
+        IpmiRecv.addr_len: unsigned;
+        IpmiRecv.msgid: signed;
+        IpmiCmdspec.netfn: unsigned;
+        IpmiCmdspec.cmd: unsigned;
+        IpmiAddr.addr_type: signed;
+        IpmiAddr.channel: signed;
+        IpmiAddr.data: unsigned;
+        IpmiSystemInterfaceAddr.addr_type: signed;
+        IpmiSystemInterfaceAddr.channel: signed;
+        IpmiSystemInterfaceAddr.lun: unsigned;
+        IpmiIpmbAddr.addr_type: signed;
+        IpmiIpmbAddr.channel: signed;
+        IpmiIpmbAddr.slave_addr: unsigned;
+        IpmiIpmbAddr.lun: unsigned;
+    }
 };
 
 // dev/mtio.rs: sys/mtio.h
@@ -2109,6 +2564,20 @@ const _: () = {
         mt_mblksiz: 24, 4;
         mt_mdensity: 28, 4;
     } }
+    c_field_sign! {
+        Mtop.mt_op: signed;
+        Mtop.mt_count: signed;
+        Mtget.mt_type: signed;
+        Mtget.mt_dsreg: signed;
+        Mtget.mt_erreg: signed;
+        Mtget.mt_resid: signed;
+        Mtget.mt_fileno: signed;
+        Mtget.mt_blkno: signed;
+        Mtget.mt_blksiz: signed;
+        Mtget.mt_density: signed;
+        Mtget.mt_mblksiz: signed;
+        Mtget.mt_mdensity: signed;
+    }
 };
 
 // dev/nvmeio.rs: dev/ic/nvmeio.h
@@ -2142,6 +2611,25 @@ const _: () = {
         pt_databuf: 744, 8;
         pt_databuflen: 752, 4;
     } }
+    c_field_sign! {
+        NvmePtStatus.ps_dv_unit: signed;
+        NvmePtStatus.ps_nsid: signed;
+        NvmePtStatus.ps_flags: signed;
+        NvmePtStatus.ps_csts: unsigned;
+        NvmePtStatus.ps_cc: unsigned;
+        NvmePtCmd.pt_opcode: unsigned;
+        NvmePtCmd.pt_nsid: unsigned;
+        NvmePtCmd.pt_cdw10: unsigned;
+        NvmePtCmd.pt_cdw11: unsigned;
+        NvmePtCmd.pt_cdw12: unsigned;
+        NvmePtCmd.pt_cdw13: unsigned;
+        NvmePtCmd.pt_cdw14: unsigned;
+        NvmePtCmd.pt_cdw15: unsigned;
+        NvmePtCmd.pt_status: pointer unsigned;
+        NvmePtCmd.pt_statuslen: unsigned;
+        NvmePtCmd.pt_databuf: pointer unsigned;
+        NvmePtCmd.pt_databuflen: unsigned;
+    }
 };
 
 // dev/scsiio.rs: sys/scsiio.h
@@ -2203,6 +2691,27 @@ const _: () = {
         sd_target: 8, 4;
         sd_lun: 12, 4;
     } }
+    c_field_sign! {
+        Scsireq.flags: unsigned;
+        Scsireq.timeout: unsigned;
+        Scsireq.cmd: unsigned;
+        Scsireq.cmdlen: unsigned;
+        Scsireq.databuf: pointer unsigned;
+        Scsireq.datalen: unsigned;
+        Scsireq.datalen_used: unsigned;
+        Scsireq.sense: unsigned;
+        Scsireq.senselen: unsigned;
+        Scsireq.senselen_used: unsigned;
+        Scsireq.status: unsigned;
+        Scsireq.retsts: unsigned;
+        Scsireq.error: signed;
+        ScsiAddr.r#type: signed;
+        ScsiAddr.scbus: signed;
+        ScsiAddr.target: signed;
+        ScsiAddr.lun: signed;
+        SbiocDevice.sd_target: signed;
+        SbiocDevice.sd_lun: signed;
+    }
 };
 
 // dev/sensors.rs: sys/sensors.h
@@ -2273,6 +2782,18 @@ const _: () = {
         maxnumt: 20, 92;
         sensors_count: 112, 4;
     } }
+    c_field_sign! {
+        Sensor.desc: unsigned;
+        Sensor.value: signed;
+        Sensor.r#type: not unsigned;
+        Sensor.status: not unsigned;
+        Sensor.numt: signed;
+        Sensor.flags: signed;
+        Sensordev.num: signed;
+        Sensordev.xname: unsigned;
+        Sensordev.maxnumt: signed;
+        Sensordev.sensors_count: signed;
+    }
 };
 
 // dev/softintr.rs: sys/softintr.h
@@ -2463,6 +2984,61 @@ const _: () = {
         skm_hdr: 0, 24;
         skm_maskkey: 24, 32;
     } }
+    c_field_sign! {
+        SrCryptoGenkdf.len: unsigned;
+        SrCryptoGenkdf.r#type: unsigned;
+        SrCryptoPbkdf.rounds: unsigned;
+        SrCryptoPbkdf.salt: unsigned;
+        SrCryptoKdfinfo.len: unsigned;
+        SrCryptoKdfinfo.flags: unsigned;
+        SrCryptoKdfinfo.maskkey: unsigned;
+        SrCryptoKdfpair.kdfsize1: unsigned;
+        SrCryptoKdfpair.kdfsize2: unsigned;
+        SrUuid.sui_id: unsigned;
+        SrMetaInvariant.ssd_magic: unsigned;
+        SrMetaInvariant.ssd_version: unsigned;
+        SrMetaInvariant.ssd_vol_flags: unsigned;
+        SrMetaInvariant.ssd_chunk_no: unsigned;
+        SrMetaInvariant.ssd_chunk_id: unsigned;
+        SrMetaInvariant.ssd_opt_no: unsigned;
+        SrMetaInvariant.ssd_secsize: unsigned;
+        SrMetaInvariant.ssd_volid: unsigned;
+        SrMetaInvariant.ssd_level: unsigned;
+        SrMetaInvariant.ssd_size: signed;
+        SrMetaInvariant.ssd_vendor: unsigned;
+        SrMetaInvariant.ssd_product: unsigned;
+        SrMetaInvariant.ssd_revision: unsigned;
+        SrMetaInvariant.ssd_strip_size: unsigned;
+        SrMetadata.ssd_checksum: unsigned;
+        SrMetadata.ssd_devname: unsigned;
+        SrMetadata.ssd_meta_flags: unsigned;
+        SrMetadata.ssd_data_blkno: unsigned;
+        SrMetadata.ssd_ondisk: unsigned;
+        SrMetadata.ssd_rebuild: signed;
+        SrMetaChunkInvariant.scm_volid: unsigned;
+        SrMetaChunkInvariant.scm_chunk_id: unsigned;
+        SrMetaChunkInvariant.scm_devname: unsigned;
+        SrMetaChunkInvariant.scm_size: signed;
+        SrMetaChunkInvariant.scm_coerced_size: signed;
+        SrMetaChunk.scm_checksum: unsigned;
+        SrMetaChunk.scm_status: unsigned;
+        SrCryptoChkHmacSha1.sch_mac: unsigned;
+        SrMetaOptHdr.som_type: unsigned;
+        SrMetaOptHdr.som_length: unsigned;
+        SrMetaOptHdr.som_checksum: unsigned;
+        SrMetaCrypto.scm_alg: unsigned;
+        SrMetaCrypto.scm_flags: unsigned;
+        SrMetaCrypto.scm_mask_alg: unsigned;
+        SrMetaCrypto.scm_pad1: unsigned;
+        SrMetaCrypto.scm_reserved: unsigned;
+        SrMetaCrypto.scm_kdfhint: unsigned;
+        SrMetaCrypto.scm_check_alg: unsigned;
+        SrMetaCrypto.scm_pad2: unsigned;
+        SrMetaBoot.sbm_bootblk_size: unsigned;
+        SrMetaBoot.sbm_bootldr_size: unsigned;
+        SrMetaBoot.sbm_root_duid: unsigned;
+        SrMetaKeydisk.skm_maskkey: unsigned;
+    }
 };
 
 // dev/usb/usb.rs: dev/usb/usb.h
@@ -3065,6 +3641,153 @@ const _: () = {
     c_layout! { UsbDeviceStats: 32, 8 {
         uds_requests: 0, 32;
     } }
+    c_field_sign! {
+        UsbDeviceRequest.bmRequestType: unsigned;
+        UsbDeviceRequest.bRequest: unsigned;
+        UsbDeviceRequest.wValue: unsigned;
+        UsbDeviceRequest.wIndex: unsigned;
+        UsbDeviceRequest.wLength: unsigned;
+        UsbDescriptor.bLength: unsigned;
+        UsbDescriptor.bDescriptorType: unsigned;
+        UsbDescriptor.bDescriptorSubtype: unsigned;
+        UsbDeviceDescriptor.bLength: unsigned;
+        UsbDeviceDescriptor.bDescriptorType: unsigned;
+        UsbDeviceDescriptor.bcdUSB: unsigned;
+        UsbDeviceDescriptor.bDeviceClass: unsigned;
+        UsbDeviceDescriptor.bDeviceSubClass: unsigned;
+        UsbDeviceDescriptor.bDeviceProtocol: unsigned;
+        UsbDeviceDescriptor.bMaxPacketSize: unsigned;
+        UsbDeviceDescriptor.idVendor: unsigned;
+        UsbDeviceDescriptor.idProduct: unsigned;
+        UsbDeviceDescriptor.bcdDevice: unsigned;
+        UsbDeviceDescriptor.iManufacturer: unsigned;
+        UsbDeviceDescriptor.iProduct: unsigned;
+        UsbDeviceDescriptor.iSerialNumber: unsigned;
+        UsbDeviceDescriptor.bNumConfigurations: unsigned;
+        UsbConfigDescriptor.bLength: unsigned;
+        UsbConfigDescriptor.bDescriptorType: unsigned;
+        UsbConfigDescriptor.wTotalLength: unsigned;
+        UsbConfigDescriptor.bNumInterfaces: unsigned;
+        UsbConfigDescriptor.bConfigurationValue: unsigned;
+        UsbConfigDescriptor.iConfiguration: unsigned;
+        UsbConfigDescriptor.bmAttributes: unsigned;
+        UsbConfigDescriptor.bMaxPower: unsigned;
+        UsbInterfaceDescriptor.bLength: unsigned;
+        UsbInterfaceDescriptor.bDescriptorType: unsigned;
+        UsbInterfaceDescriptor.bInterfaceNumber: unsigned;
+        UsbInterfaceDescriptor.bAlternateSetting: unsigned;
+        UsbInterfaceDescriptor.bNumEndpoints: unsigned;
+        UsbInterfaceDescriptor.bInterfaceClass: unsigned;
+        UsbInterfaceDescriptor.bInterfaceSubClass: unsigned;
+        UsbInterfaceDescriptor.bInterfaceProtocol: unsigned;
+        UsbInterfaceDescriptor.iInterface: unsigned;
+        UsbInterfaceAssocDescriptor.bLength: unsigned;
+        UsbInterfaceAssocDescriptor.bDescriptorType: unsigned;
+        UsbInterfaceAssocDescriptor.bFirstInterface: unsigned;
+        UsbInterfaceAssocDescriptor.bInterfaceCount: unsigned;
+        UsbInterfaceAssocDescriptor.bFunctionClass: unsigned;
+        UsbInterfaceAssocDescriptor.bFunctionSubClass: unsigned;
+        UsbInterfaceAssocDescriptor.bFunctionProtocol: unsigned;
+        UsbInterfaceAssocDescriptor.iFunction: unsigned;
+        UsbEndpointDescriptor.bLength: unsigned;
+        UsbEndpointDescriptor.bDescriptorType: unsigned;
+        UsbEndpointDescriptor.bEndpointAddress: unsigned;
+        UsbEndpointDescriptor.bmAttributes: unsigned;
+        UsbEndpointDescriptor.wMaxPacketSize: unsigned;
+        UsbEndpointDescriptor.bInterval: unsigned;
+        UsbEndpointSsCompDescriptor.bLength: unsigned;
+        UsbEndpointSsCompDescriptor.bDescriptorType: unsigned;
+        UsbEndpointSsCompDescriptor.bMaxBurst: unsigned;
+        UsbEndpointSsCompDescriptor.bmAttributes: unsigned;
+        UsbEndpointSsCompDescriptor.wBytesPerInterval: unsigned;
+        UsbStringDescriptor.bLength: unsigned;
+        UsbStringDescriptor.bDescriptorType: unsigned;
+        UsbHubDescriptor.bDescLength: unsigned;
+        UsbHubDescriptor.bDescriptorType: unsigned;
+        UsbHubDescriptor.bNbrPorts: unsigned;
+        UsbHubDescriptor.wHubCharacteristics: unsigned;
+        UsbHubDescriptor.bPwrOn2PwrGood: unsigned;
+        UsbHubDescriptor.bHubContrCurrent: unsigned;
+        UsbHubDescriptor.DeviceRemovable: unsigned;
+        UsbHubSsDescriptor.bDescLength: unsigned;
+        UsbHubSsDescriptor.bDescriptorType: unsigned;
+        UsbHubSsDescriptor.bNbrPorts: unsigned;
+        UsbHubSsDescriptor.wHubCharacteristics: unsigned;
+        UsbHubSsDescriptor.bPwrOn2PwrGood: unsigned;
+        UsbHubSsDescriptor.bHubContrCurrent: unsigned;
+        UsbHubSsDescriptor.bHubHdrDecLat: unsigned;
+        UsbHubSsDescriptor.wHubDelay: unsigned;
+        UsbHubSsDescriptor.DeviceRemovable: unsigned;
+        UsbDeviceQualifier.bLength: unsigned;
+        UsbDeviceQualifier.bDescriptorType: unsigned;
+        UsbDeviceQualifier.bcdUSB: unsigned;
+        UsbDeviceQualifier.bDeviceClass: unsigned;
+        UsbDeviceQualifier.bDeviceSubClass: unsigned;
+        UsbDeviceQualifier.bDeviceProtocol: unsigned;
+        UsbDeviceQualifier.bMaxPacketSize0: unsigned;
+        UsbDeviceQualifier.bNumConfigurations: unsigned;
+        UsbDeviceQualifier.bReserved: unsigned;
+        UsbOtgDescriptor.bLength: unsigned;
+        UsbOtgDescriptor.bDescriptorType: unsigned;
+        UsbOtgDescriptor.bmAttributes: unsigned;
+        UsbStatus.wStatus: unsigned;
+        UsbHubStatus.wHubStatus: unsigned;
+        UsbHubStatus.wHubChange: unsigned;
+        UsbPortStatus.wPortStatus: unsigned;
+        UsbPortStatus.wPortChange: unsigned;
+        UsbCtlRequest.ucr_addr: signed;
+        UsbCtlRequest.ucr_flags: signed;
+        UsbCtlRequest.ucr_actlen: signed;
+        UsbAltInterface.uai_config_index: signed;
+        UsbAltInterface.uai_interface_index: signed;
+        UsbAltInterface.uai_alt_no: signed;
+        UsbConfigDesc.ucd_config_index: signed;
+        UsbDeviceCdesc.udc_bus: unsigned;
+        UsbDeviceCdesc.udc_addr: unsigned;
+        UsbDeviceCdesc.udc_config_index: signed;
+        UsbInterfaceDesc.uid_config_index: signed;
+        UsbInterfaceDesc.uid_interface_index: signed;
+        UsbInterfaceDesc.uid_alt_index: signed;
+        UsbEndpointDesc.ued_config_index: signed;
+        UsbEndpointDesc.ued_interface_index: signed;
+        UsbEndpointDesc.ued_alt_index: signed;
+        UsbEndpointDesc.ued_endpoint_index: signed;
+        UsbFullDesc.ufd_config_index: signed;
+        UsbFullDesc.ufd_size: unsigned;
+        UsbFullDesc.ufd_data: pointer unsigned;
+        UsbDeviceFdesc.udf_bus: unsigned;
+        UsbDeviceFdesc.udf_addr: unsigned;
+        UsbDeviceFdesc.udf_config_index: signed;
+        UsbDeviceFdesc.udf_size: unsigned;
+        UsbDeviceFdesc.udf_data: pointer unsigned;
+        UsbDeviceDdesc.udd_bus: unsigned;
+        UsbDeviceDdesc.udd_addr: unsigned;
+        UsbStringDesc.usd_string_index: signed;
+        UsbStringDesc.usd_language_id: signed;
+        UsbCtlReportDesc.ucrd_size: signed;
+        UsbCtlReportDesc.ucrd_data: unsigned;
+        UsbDeviceInfo.udi_bus: unsigned;
+        UsbDeviceInfo.udi_addr: unsigned;
+        UsbDeviceInfo.udi_product: unsigned;
+        UsbDeviceInfo.udi_vendor: unsigned;
+        UsbDeviceInfo.udi_release: unsigned;
+        UsbDeviceInfo.udi_productNo: unsigned;
+        UsbDeviceInfo.udi_vendorNo: unsigned;
+        UsbDeviceInfo.udi_releaseNo: unsigned;
+        UsbDeviceInfo.udi_class: unsigned;
+        UsbDeviceInfo.udi_subclass: unsigned;
+        UsbDeviceInfo.udi_protocol: unsigned;
+        UsbDeviceInfo.udi_config: unsigned;
+        UsbDeviceInfo.udi_speed: unsigned;
+        UsbDeviceInfo.udi_port: unsigned;
+        UsbDeviceInfo.udi_power: signed;
+        UsbDeviceInfo.udi_nports: signed;
+        UsbDeviceInfo.udi_ports: unsigned;
+        UsbDeviceInfo.udi_serial: unsigned;
+        UsbCtlReport.ucr_report: signed;
+        UsbCtlReport.ucr_data: unsigned;
+        UsbDeviceStats.uds_requests: unsigned;
+    }
 };
 
 // dev/usb/usbcdc.rs: dev/usb/usbcdc.h
@@ -3207,6 +3930,47 @@ const _: () = {
         dwUSBitRate: 0, 4;
         dwDSBitRate: 4, 4;
     } }
+    c_field_sign! {
+        UsbCdcHeaderDescriptor.bLength: unsigned;
+        UsbCdcHeaderDescriptor.bDescriptorType: unsigned;
+        UsbCdcHeaderDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcHeaderDescriptor.bcdCDC: unsigned;
+        UsbCdcCmDescriptor.bLength: unsigned;
+        UsbCdcCmDescriptor.bDescriptorType: unsigned;
+        UsbCdcCmDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcCmDescriptor.bmCapabilities: unsigned;
+        UsbCdcCmDescriptor.bDataInterface: unsigned;
+        UsbCdcAcmDescriptor.bLength: unsigned;
+        UsbCdcAcmDescriptor.bDescriptorType: unsigned;
+        UsbCdcAcmDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcAcmDescriptor.bmCapabilities: unsigned;
+        UsbCdcUnionDescriptor.bLength: unsigned;
+        UsbCdcUnionDescriptor.bDescriptorType: unsigned;
+        UsbCdcUnionDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcUnionDescriptor.bMasterInterface: unsigned;
+        UsbCdcUnionDescriptor.bSlaveInterface: unsigned;
+        UsbCdcEthernetDescriptor.bLength: unsigned;
+        UsbCdcEthernetDescriptor.bDescriptorType: unsigned;
+        UsbCdcEthernetDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcEthernetDescriptor.iMacAddress: unsigned;
+        UsbCdcEthernetDescriptor.bmEthernetStatistics: unsigned;
+        UsbCdcEthernetDescriptor.wMaxSegmentSize: unsigned;
+        UsbCdcEthernetDescriptor.wNumberMCFilters: unsigned;
+        UsbCdcEthernetDescriptor.bNumberPowerFilters: unsigned;
+        UsbCdcAbstractState.wState: unsigned;
+        UsbCdcLineState.dwDTERate: unsigned;
+        UsbCdcLineState.bCharFormat: unsigned;
+        UsbCdcLineState.bParityType: unsigned;
+        UsbCdcLineState.bDataBits: unsigned;
+        UsbCdcNotification.bmRequestType: unsigned;
+        UsbCdcNotification.bNotification: unsigned;
+        UsbCdcNotification.wValue: unsigned;
+        UsbCdcNotification.wIndex: unsigned;
+        UsbCdcNotification.wLength: unsigned;
+        UsbCdcNotification.data: unsigned;
+        UsbCdcConnectionSpeed.dwUSBitRate: unsigned;
+        UsbCdcConnectionSpeed.dwDSBitRate: unsigned;
+    }
 };
 
 // dev/usb/usbhid.rs: dev/usb/usbhid.h
@@ -3243,6 +4007,15 @@ const _: () = {
         bNumDescriptors: 5, 1;
         descrs: 6, 3;
     } }
+    c_field_sign! {
+        UsbHidDescr.bDescriptorType: unsigned;
+        UsbHidDescr.wDescriptorLength: unsigned;
+        UsbHidDescriptor.bLength: unsigned;
+        UsbHidDescriptor.bDescriptorType: unsigned;
+        UsbHidDescriptor.bcdHID: unsigned;
+        UsbHidDescriptor.bCountryCode: unsigned;
+        UsbHidDescriptor.bNumDescriptors: unsigned;
+    }
 };
 
 // dev/vndioctl.rs: dev/vndioctl.h
@@ -3273,6 +4046,20 @@ const _: () = {
         vnu_dev: 1028, 4;
         vnu_ino: 1032, 8;
     } }
+    c_field_sign! {
+        VndIoctl.vnd_file: pointer unsigned;
+        VndIoctl.vnd_secsize: unsigned;
+        VndIoctl.vnd_nsectors: unsigned;
+        VndIoctl.vnd_ntracks: unsigned;
+        VndIoctl.vnd_size: signed;
+        VndIoctl.vnd_key: pointer unsigned;
+        VndIoctl.vnd_keylen: signed;
+        VndIoctl.vnd_type: unsigned;
+        VndUser.vnu_file: unsigned;
+        VndUser.vnu_unit: signed;
+        VndUser.vnu_dev: signed;
+        VndUser.vnu_ino: unsigned;
+    }
 };
 
 // dev/wscons/io.rs: dev/wscons/wsconsio.h
@@ -3763,6 +4550,93 @@ const _: () = {
         ndevices: 0, 4;
         devices: 4, 256;
     } }
+    c_field_sign! {
+        WsconsEvent.type_: unsigned;
+        WsconsEvent.value: signed;
+        WskbdBellData.which: unsigned;
+        WskbdBellData.pitch: unsigned;
+        WskbdBellData.period: unsigned;
+        WskbdBellData.volume: unsigned;
+        WskbdKeyrepeatData.which: unsigned;
+        WskbdKeyrepeatData.del1: unsigned;
+        WskbdKeyrepeatData.delN: unsigned;
+        WskbdMapData.maplen: unsigned;
+        WskbdBacklight.min: unsigned;
+        WskbdBacklight.max: unsigned;
+        WskbdBacklight.curval: unsigned;
+        WskbdEncodingData.nencodings: signed;
+        WskbdEncodingData.encodings: pointer unsigned;
+        WsmouseCalibcoord.rawx: signed;
+        WsmouseCalibcoord.rawy: signed;
+        WsmouseCalibcoord.x: signed;
+        WsmouseCalibcoord.y: signed;
+        WsmouseCalibcoords.minx: signed;
+        WsmouseCalibcoords.miny: signed;
+        WsmouseCalibcoords.maxx: signed;
+        WsmouseCalibcoords.maxy: signed;
+        WsmouseCalibcoords.swapxy: signed;
+        WsmouseCalibcoords.resx: signed;
+        WsmouseCalibcoords.resy: signed;
+        WsmouseCalibcoords.samplelen: signed;
+        WsmouseParam.key: not unsigned;
+        WsmouseParam.value: signed;
+        WsmouseParameters.nparams: unsigned;
+        WsdisplayFbinfo.height: unsigned;
+        WsdisplayFbinfo.width: unsigned;
+        WsdisplayFbinfo.depth: unsigned;
+        WsdisplayFbinfo.stride: unsigned;
+        WsdisplayFbinfo.offset: unsigned;
+        WsdisplayFbinfo.cmsize: unsigned;
+        WsdisplayCmap.index: unsigned;
+        WsdisplayCmap.count: unsigned;
+        WsdisplayCmap.red: pointer unsigned;
+        WsdisplayCmap.green: pointer unsigned;
+        WsdisplayCmap.blue: pointer unsigned;
+        WsdisplayCurpos.x: unsigned;
+        WsdisplayCurpos.y: unsigned;
+        WsdisplayCursor.which: unsigned;
+        WsdisplayCursor.enable: unsigned;
+        WsdisplayCursor.image: pointer unsigned;
+        WsdisplayCursor.mask: pointer unsigned;
+        WsdisplayFont.name: unsigned;
+        WsdisplayFont.index: signed;
+        WsdisplayFont.firstchar: signed;
+        WsdisplayFont.numchars: signed;
+        WsdisplayFont.encoding: signed;
+        WsdisplayFont.fontwidth: unsigned;
+        WsdisplayFont.fontheight: unsigned;
+        WsdisplayFont.stride: unsigned;
+        WsdisplayFont.bitorder: signed;
+        WsdisplayFont.byteorder: signed;
+        WsdisplayBurner.off: unsigned;
+        WsdisplayBurner.on: unsigned;
+        WsdisplayBurner.flags: unsigned;
+        WsdisplayAddscreendata.idx: signed;
+        WsdisplayAddscreendata.screentype: unsigned;
+        WsdisplayAddscreendata.emul: unsigned;
+        WsdisplayDelscreendata.idx: signed;
+        WsdisplayDelscreendata.flags: signed;
+        WsdisplayParam.param: signed;
+        WsdisplayParam.min: signed;
+        WsdisplayParam.max: signed;
+        WsdisplayParam.curval: signed;
+        WsdisplayParam.reserved: signed;
+        WsdisplayGfxMode.width: signed;
+        WsdisplayGfxMode.height: signed;
+        WsdisplayGfxMode.depth: signed;
+        WsdisplayScreentype.idx: signed;
+        WsdisplayScreentype.nidx: signed;
+        WsdisplayScreentype.name: unsigned;
+        WsdisplayScreentype.ncols: signed;
+        WsdisplayScreentype.nrows: signed;
+        WsdisplayScreentype.fontwidth: signed;
+        WsdisplayScreentype.fontheight: signed;
+        WsdisplayEmultype.idx: signed;
+        WsdisplayEmultype.name: unsigned;
+        WsmuxDevice.type_: signed;
+        WsmuxDevice.idx: signed;
+        WsmuxDeviceList.ndevices: signed;
+    }
 };
 
 // dev/wscons/ksym.rs: dev/wscons/wsksymdef.h, dev/wscons/wsksymvar.h
@@ -4404,6 +5278,11 @@ const _: () = {
         group1: 2, 4;
         group2: 6, 4;
     } }
+    c_field_sign! {
+        WsconsKeymap.command: unsigned;
+        WsconsKeymap.group1: unsigned;
+        WsconsKeymap.group2: unsigned;
+    }
 };
 
 // dev/wscons/usl.rs: dev/wscons/wsdisplay_usl_io.h
@@ -4468,6 +5347,19 @@ const _: () = {
         kb_index: 1, 1;
         kb_value: 2, 2;
     } }
+    c_field_sign! {
+        VtMode.mode: unsigned;
+        VtMode.waitv: unsigned;
+        VtMode.relsig: signed;
+        VtMode.acqsig: signed;
+        VtMode.frsig: signed;
+        VtStat.v_active: unsigned;
+        VtStat.v_signal: unsigned;
+        VtStat.v_state: unsigned;
+        Kbentry.kb_table: unsigned;
+        Kbentry.kb_index: unsigned;
+        Kbentry.kb_value: unsigned;
+    }
 };
 
 // file/dirent.rs: sys/dirent.h
@@ -4495,6 +5387,15 @@ const _: () = {
         __d_padding: 20, 4;
         d_name: 24, 256;
     } }
+    c_field_sign! {
+        Dirent.d_fileno: unsigned;
+        Dirent.d_off: signed;
+        Dirent.d_reclen: unsigned;
+        Dirent.d_type: unsigned;
+        Dirent.d_namlen: unsigned;
+        Dirent.__d_padding: unsigned;
+        Dirent.d_name: unsigned;
+    }
 };
 
 // file/fcntl.rs: sys/fcntl.h
@@ -4573,6 +5474,13 @@ const _: () = {
         l_type: 20, 2;
         l_whence: 22, 2;
     } }
+    c_field_sign! {
+        Flock.l_start: signed;
+        Flock.l_len: signed;
+        Flock.l_pid: signed;
+        Flock.l_type: signed;
+        Flock.l_whence: signed;
+    }
 };
 
 // file/filedesc.rs: sys/filedesc.h
@@ -4617,6 +5525,9 @@ const _: () = {
     c_layout! { FdSet: 128, 4 {
         fds_bits: 0, 128;
     } }
+    c_field_sign! {
+        FdSet.fds_bits: unsigned;
+    }
 };
 
 // file/stat.rs: sys/stat.h
@@ -4694,6 +5605,22 @@ const _: () = {
         st_gen: 104, 4;
         __st_birthtim: 112, 16;
     } }
+    c_field_sign! {
+        Timespec.tv_sec: signed;
+        Timespec.tv_nsec: signed;
+        Stat.st_mode: unsigned;
+        Stat.st_dev: signed;
+        Stat.st_ino: unsigned;
+        Stat.st_nlink: unsigned;
+        Stat.st_uid: unsigned;
+        Stat.st_gid: unsigned;
+        Stat.st_rdev: signed;
+        Stat.st_size: signed;
+        Stat.st_blocks: signed;
+        Stat.st_blksize: signed;
+        Stat.st_flags: unsigned;
+        Stat.st_gen: unsigned;
+    }
 };
 
 // fs/mount.rs: sys/mount.h, sys/ucred.h
@@ -4982,6 +5909,109 @@ const _: () = {
         max_read: 12, 4;
         allow_other: 16, 4;
     } }
+    c_field_sign! {
+        Bcachestats.numbufs: signed;
+        Bcachestats.numbufpages: signed;
+        Bcachestats.numdirtypages: signed;
+        Bcachestats.numcleanpages: signed;
+        Bcachestats.pendingwrites: signed;
+        Bcachestats.pendingreads: signed;
+        Bcachestats.numwrites: signed;
+        Bcachestats.numreads: signed;
+        Bcachestats.cachehits: signed;
+        Bcachestats.busymapped: signed;
+        Bcachestats.delwribufs: signed;
+        Bcachestats.kvaslots: signed;
+        Bcachestats.kvaslots_avail: signed;
+        Fsid.val: signed;
+        Fid.fid_len: unsigned;
+        Fid.fid_reserved: unsigned;
+        Fid.fid_data: unsigned;
+        MountInfo.__align: unsigned;
+        Statfs.f_flags: unsigned;
+        Statfs.f_bsize: unsigned;
+        Statfs.f_iosize: unsigned;
+        Statfs.f_blocks: unsigned;
+        Statfs.f_bfree: unsigned;
+        Statfs.f_bavail: signed;
+        Statfs.f_files: unsigned;
+        Statfs.f_ffree: unsigned;
+        Statfs.f_favail: signed;
+        Statfs.f_syncwrites: unsigned;
+        Statfs.f_syncreads: unsigned;
+        Statfs.f_asyncwrites: unsigned;
+        Statfs.f_asyncreads: unsigned;
+        Statfs.f_namemax: unsigned;
+        Statfs.f_owner: unsigned;
+        Statfs.f_ctime: unsigned;
+        Statfs.f_fstypename: unsigned;
+        Statfs.f_mntonname: unsigned;
+        Statfs.f_mntfromname: unsigned;
+        Statfs.f_mntfromspec: unsigned;
+        VfsconfAbi.vfc_name: unsigned;
+        VfsconfAbi.vfc_typenum: signed;
+        VfsconfAbi.vfc_refcount: unsigned;
+        VfsconfAbi.vfc_flags: signed;
+        VfsconfAbi.vfc_datasize: unsigned;
+        Xucred.cr_uid: unsigned;
+        Xucred.cr_gid: unsigned;
+        Xucred.cr_ngroups: signed;
+        Xucred.cr_groups: unsigned;
+        ExportArgs.ex_flags: signed;
+        ExportArgs.ex_root: unsigned;
+        ExportArgs.ex_addrlen: signed;
+        ExportArgs.ex_masklen: signed;
+        UfsArgs.fspec: pointer unsigned;
+        MfsArgs.fspec: pointer unsigned;
+        MfsArgs.base: pointer unsigned;
+        MfsArgs.size: unsigned;
+        IsoArgs.fspec: pointer unsigned;
+        IsoArgs.flags: signed;
+        IsoArgs.sess: signed;
+        NfsArgs.version: signed;
+        NfsArgs.addrlen: signed;
+        NfsArgs.sotype: signed;
+        NfsArgs.proto: signed;
+        NfsArgs.fh: pointer unsigned;
+        NfsArgs.fhsize: signed;
+        NfsArgs.flags: signed;
+        NfsArgs.wsize: signed;
+        NfsArgs.rsize: signed;
+        NfsArgs.readdirsize: signed;
+        NfsArgs.timeo: signed;
+        NfsArgs.retrans: signed;
+        NfsArgs.maxgrouplist: signed;
+        NfsArgs.readahead: signed;
+        NfsArgs.leaseterm: signed;
+        NfsArgs.deadthresh: signed;
+        NfsArgs.hostname: pointer unsigned;
+        NfsArgs.acregmin: signed;
+        NfsArgs.acregmax: signed;
+        NfsArgs.acdirmin: signed;
+        NfsArgs.acdirmax: signed;
+        MsdosfsArgs.fspec: pointer unsigned;
+        MsdosfsArgs.uid: unsigned;
+        MsdosfsArgs.gid: unsigned;
+        MsdosfsArgs.mask: unsigned;
+        MsdosfsArgs.flags: signed;
+        NtfsArgs.fspec: pointer unsigned;
+        NtfsArgs.uid: unsigned;
+        NtfsArgs.gid: unsigned;
+        NtfsArgs.mode: unsigned;
+        NtfsArgs.flag: unsigned;
+        UdfArgs.fspec: pointer unsigned;
+        UdfArgs.lastblock: unsigned;
+        TmpfsArgs.ta_version: signed;
+        TmpfsArgs.ta_nodes_max: unsigned;
+        TmpfsArgs.ta_size_max: signed;
+        TmpfsArgs.ta_root_uid: unsigned;
+        TmpfsArgs.ta_root_gid: unsigned;
+        TmpfsArgs.ta_root_mode: unsigned;
+        FusefsArgs.name: pointer unsigned;
+        FusefsArgs.fd: signed;
+        FusefsArgs.max_read: signed;
+        FusefsArgs.allow_other: signed;
+    }
 };
 
 // fs/nfs/nfs.rs: nfs/nfs.h
@@ -5066,6 +6096,52 @@ const _: () = {
         srvnqnfs_getleases: 608, 8;
         srvvop_writes: 616, 8;
     } }
+    c_field_sign! {
+        NfsdArgs.sock: signed;
+        NfsdArgs.name: pointer unsigned;
+        NfsdArgs.namelen: signed;
+        NfsdSrvargs.nsd_uid: unsigned;
+        NfsdSrvargs.nsd_haddr: unsigned;
+        NfsdSrvargs.nsd_authlen: signed;
+        NfsdSrvargs.nsd_authstr: pointer unsigned;
+        NfsdSrvargs.nsd_verflen: signed;
+        NfsdSrvargs.nsd_verfstr: pointer unsigned;
+        NfsdSrvargs.nsd_ttl: unsigned;
+        Nfsstats.attrcache_hits: unsigned;
+        Nfsstats.attrcache_misses: unsigned;
+        Nfsstats.lookupcache_hits: unsigned;
+        Nfsstats.lookupcache_misses: unsigned;
+        Nfsstats.direofcache_hits: unsigned;
+        Nfsstats.direofcache_misses: unsigned;
+        Nfsstats.biocache_reads: unsigned;
+        Nfsstats.read_bios: unsigned;
+        Nfsstats.read_physios: unsigned;
+        Nfsstats.biocache_writes: unsigned;
+        Nfsstats.write_bios: unsigned;
+        Nfsstats.write_physios: unsigned;
+        Nfsstats.biocache_readlinks: unsigned;
+        Nfsstats.readlink_bios: unsigned;
+        Nfsstats.biocache_readdirs: unsigned;
+        Nfsstats.readdir_bios: unsigned;
+        Nfsstats.rpccnt: unsigned;
+        Nfsstats.rpcretries: unsigned;
+        Nfsstats.srvrpccnt: unsigned;
+        Nfsstats.srvrpc_errs: unsigned;
+        Nfsstats.srv_errs: unsigned;
+        Nfsstats.rpcrequests: unsigned;
+        Nfsstats.rpctimeouts: unsigned;
+        Nfsstats.rpcunexpected: unsigned;
+        Nfsstats.rpcinvalid: unsigned;
+        Nfsstats.srvcache_inproghits: unsigned;
+        Nfsstats.srvcache_idemdonehits: unsigned;
+        Nfsstats.srvcache_nonidemdonehits: unsigned;
+        Nfsstats.srvcache_misses: unsigned;
+        Nfsstats.forcedsync: unsigned;
+        Nfsstats.srvnqnfs_leases: unsigned;
+        Nfsstats.srvnqnfs_maxleases: unsigned;
+        Nfsstats.srvnqnfs_getleases: unsigned;
+        Nfsstats.srvvop_writes: unsigned;
+    }
 };
 
 // fs/nfs/nfsproto.rs: nfs/nfsproto.h
@@ -5294,6 +6370,46 @@ const _: () = {
         nfsv3_sec: 0, 4;
         nfsv3_nsec: 4, 4;
     } }
+    c_field_sign! {
+        Nfsfh.fh_bytes: unsigned;
+        Nfsuint64.nfsuquad: unsigned;
+        NfsFattr.fa_type: unsigned;
+        NfsFattr.fa_mode: unsigned;
+        NfsFattr.fa_nlink: unsigned;
+        NfsFattr.fa_uid: unsigned;
+        NfsFattr.fa_gid: unsigned;
+        Nfsv2Sattr.sa_mode: unsigned;
+        Nfsv2Sattr.sa_uid: unsigned;
+        Nfsv2Sattr.sa_gid: unsigned;
+        Nfsv2Sattr.sa_size: unsigned;
+        Nfsv3Sattr.sa_modetrue: unsigned;
+        Nfsv3Sattr.sa_mode: unsigned;
+        Nfsv3Sattr.sa_uidfalse: unsigned;
+        Nfsv3Sattr.sa_gidfalse: unsigned;
+        Nfsv3Sattr.sa_sizefalse: unsigned;
+        Nfsv3Sattr.sa_atimetype: unsigned;
+        Nfsv3Sattr.sa_mtimetype: unsigned;
+        Nfsv3Fsinfo.fs_rtmax: unsigned;
+        Nfsv3Fsinfo.fs_rtpref: unsigned;
+        Nfsv3Fsinfo.fs_rtmult: unsigned;
+        Nfsv3Fsinfo.fs_wtmax: unsigned;
+        Nfsv3Fsinfo.fs_wtpref: unsigned;
+        Nfsv3Fsinfo.fs_wtmult: unsigned;
+        Nfsv3Fsinfo.fs_dtpref: unsigned;
+        Nfsv3Fsinfo.fs_properties: unsigned;
+        Nfsv3Pathconf.pc_linkmax: unsigned;
+        Nfsv3Pathconf.pc_namemax: unsigned;
+        Nfsv3Pathconf.pc_notrunc: unsigned;
+        Nfsv3Pathconf.pc_chownrestricted: unsigned;
+        Nfsv3Pathconf.pc_caseinsensitive: unsigned;
+        Nfsv3Pathconf.pc_casepreserving: unsigned;
+        Nfsv2Time.nfsv2_sec: unsigned;
+        Nfsv2Time.nfsv2_usec: unsigned;
+        Nfsv3Spec.specdata1: unsigned;
+        Nfsv3Spec.specdata2: unsigned;
+        Nfsv3Time.nfsv3_sec: unsigned;
+        Nfsv3Time.nfsv3_nsec: unsigned;
+    }
     #[rustfmt::skip]
     const _: fn(&Nfsv2Time) = |v| {
         let Nfsv2Time { nfsv2_sec: _, nfsv2_usec: _ } = v;
@@ -5866,6 +6982,120 @@ const _: () = {
         sdl_slen: 7, 1;
         sdl_data: 8, 24;
     } }
+    c_field_sign! {
+        IfClonereq.ifcr_total: signed;
+        IfClonereq.ifcr_count: signed;
+        IfClonereq.ifcr_buffer: pointer unsigned;
+        IfRxring.rxr_adjusted: signed;
+        IfRxring.rxr_alive: unsigned;
+        IfRxring.rxr_cwm: unsigned;
+        IfRxring.rxr_lwm: unsigned;
+        IfRxring.rxr_hwm: unsigned;
+        IfRxringInfo.ifr_name: unsigned;
+        IfRxringInfo.ifr_size: unsigned;
+        IfRxrinfo.ifri_total: unsigned;
+        IfTimeval.tv_sec: signed;
+        IfTimeval.tv_usec: signed;
+        IfData.ifi_type: unsigned;
+        IfData.ifi_addrlen: unsigned;
+        IfData.ifi_hdrlen: unsigned;
+        IfData.ifi_link_state: unsigned;
+        IfData.ifi_mtu: unsigned;
+        IfData.ifi_metric: unsigned;
+        IfData.ifi_rdomain: unsigned;
+        IfData.ifi_baudrate: unsigned;
+        IfData.ifi_ipackets: unsigned;
+        IfData.ifi_ierrors: unsigned;
+        IfData.ifi_opackets: unsigned;
+        IfData.ifi_oerrors: unsigned;
+        IfData.ifi_collisions: unsigned;
+        IfData.ifi_ibytes: unsigned;
+        IfData.ifi_obytes: unsigned;
+        IfData.ifi_imcasts: unsigned;
+        IfData.ifi_omcasts: unsigned;
+        IfData.ifi_iqdrops: unsigned;
+        IfData.ifi_oqdrops: unsigned;
+        IfData.ifi_noproto: unsigned;
+        IfData.ifi_capabilities: unsigned;
+        IfMsghdr.ifm_msglen: unsigned;
+        IfMsghdr.ifm_version: unsigned;
+        IfMsghdr.ifm_type: unsigned;
+        IfMsghdr.ifm_hdrlen: unsigned;
+        IfMsghdr.ifm_index: unsigned;
+        IfMsghdr.ifm_tableid: unsigned;
+        IfMsghdr.ifm_pad1: unsigned;
+        IfMsghdr.ifm_pad2: unsigned;
+        IfMsghdr.ifm_addrs: signed;
+        IfMsghdr.ifm_flags: signed;
+        IfMsghdr.ifm_xflags: signed;
+        IfaMsghdr.ifam_msglen: unsigned;
+        IfaMsghdr.ifam_version: unsigned;
+        IfaMsghdr.ifam_type: unsigned;
+        IfaMsghdr.ifam_hdrlen: unsigned;
+        IfaMsghdr.ifam_index: unsigned;
+        IfaMsghdr.ifam_tableid: unsigned;
+        IfaMsghdr.ifam_pad1: unsigned;
+        IfaMsghdr.ifam_pad2: unsigned;
+        IfaMsghdr.ifam_addrs: signed;
+        IfaMsghdr.ifam_flags: signed;
+        IfaMsghdr.ifam_metric: signed;
+        IfAnnouncemsghdr.ifan_msglen: unsigned;
+        IfAnnouncemsghdr.ifan_version: unsigned;
+        IfAnnouncemsghdr.ifan_type: unsigned;
+        IfAnnouncemsghdr.ifan_hdrlen: unsigned;
+        IfAnnouncemsghdr.ifan_index: unsigned;
+        IfAnnouncemsghdr.ifan_what: unsigned;
+        IfAnnouncemsghdr.ifan_name: unsigned;
+        IfIeee80211Data.ifie_channel: unsigned;
+        IfIeee80211Data.ifie_nwid_len: unsigned;
+        IfIeee80211Data.ifie_flags: unsigned;
+        IfIeee80211Data.ifie_xflags: unsigned;
+        IfIeee80211Data.ifie_nwid: unsigned;
+        IfIeee80211Data.ifie_addr: unsigned;
+        IfIeee80211Msghdr.ifim_msglen: unsigned;
+        IfIeee80211Msghdr.ifim_version: unsigned;
+        IfIeee80211Msghdr.ifim_type: unsigned;
+        IfIeee80211Msghdr.ifim_hdrlen: unsigned;
+        IfIeee80211Msghdr.ifim_index: unsigned;
+        IfIeee80211Msghdr.ifim_tableid: unsigned;
+        IfNameindexMsg.if_index: unsigned;
+        IfNameindexMsg.if_name: unsigned;
+        IfgAttrib.ifg_carp_demoted: signed;
+        Ifgroupreq.ifgr_name: unsigned;
+        Ifgroupreq.ifgr_len: unsigned;
+        Ifreq.ifr_name: unsigned;
+        Ifaliasreq.ifra_name: unsigned;
+        Ifmediareq.ifm_name: unsigned;
+        Ifmediareq.ifm_current: unsigned;
+        Ifmediareq.ifm_mask: unsigned;
+        Ifmediareq.ifm_status: unsigned;
+        Ifmediareq.ifm_active: unsigned;
+        Ifmediareq.ifm_count: signed;
+        Ifmediareq.ifm_ulist: pointer unsigned;
+        Ifkalivereq.ikar_name: unsigned;
+        Ifkalivereq.ikar_timeo: signed;
+        Ifkalivereq.ikar_cnt: signed;
+        Ifconf.ifc_len: signed;
+        IfLaddrreq.iflr_name: unsigned;
+        IfLaddrreq.flags: unsigned;
+        IfLaddrreq.prefixlen: unsigned;
+        IfAfreq.ifar_name: unsigned;
+        IfAfreq.ifar_af: unsigned;
+        IfParent.ifp_name: unsigned;
+        IfParent.ifp_parent: unsigned;
+        IfSffpage.sff_ifname: unsigned;
+        IfSffpage.sff_addr: unsigned;
+        IfSffpage.sff_page: unsigned;
+        IfSffpage.sff_data: unsigned;
+        SockaddrDl.sdl_len: unsigned;
+        SockaddrDl.sdl_family: unsigned;
+        SockaddrDl.sdl_index: unsigned;
+        SockaddrDl.sdl_type: unsigned;
+        SockaddrDl.sdl_nlen: unsigned;
+        SockaddrDl.sdl_alen: unsigned;
+        SockaddrDl.sdl_slen: unsigned;
+        SockaddrDl.sdl_data: unsigned;
+    }
 };
 
 // net/pfvar.rs: net/pfvar.h
@@ -6929,6 +8159,338 @@ const _: () = {
         pfrio_flags: 1096, 4;
         pfrio_ticket: 1100, 4;
     } }
+    c_field_sign! {
+        PfAddr.addr8: unsigned;
+        PfOsfpIoctl.fp_tcpopts: unsigned;
+        PfOsfpIoctl.fp_wsize: unsigned;
+        PfOsfpIoctl.fp_psize: unsigned;
+        PfOsfpIoctl.fp_mss: unsigned;
+        PfOsfpIoctl.fp_flags: unsigned;
+        PfOsfpIoctl.fp_optcnt: unsigned;
+        PfOsfpIoctl.fp_wscale: unsigned;
+        PfOsfpIoctl.fp_ttl: unsigned;
+        PfOsfpIoctl.fp_getnum: signed;
+        PfOsfpIoctlEntry.fp_os: unsigned;
+        PfOsfpIoctlEntry.fp_enflags: signed;
+        PfOsfpIoctlEntry.fp_class_nm: unsigned;
+        PfOsfpIoctlEntry.fp_version_nm: unsigned;
+        PfOsfpIoctlEntry.fp_subtype_nm: unsigned;
+        PfsyncStateScrub.pfss_flags: unsigned;
+        PfsyncStateScrub.pfss_ttl: unsigned;
+        PfsyncStateScrub.scrub_flag: unsigned;
+        PfsyncStateScrub.pfss_ts_mod: unsigned;
+        PfsyncStatePeer.seqlo: unsigned;
+        PfsyncStatePeer.seqhi: unsigned;
+        PfsyncStatePeer.seqdiff: unsigned;
+        PfsyncStatePeer.max_win: unsigned;
+        PfsyncStatePeer.mss: unsigned;
+        PfsyncStatePeer.state: unsigned;
+        PfsyncStatePeer.wscale: unsigned;
+        PfsyncStatePeer.pad: unsigned;
+        PfsyncStateKey.port: unsigned;
+        PfsyncStateKey.rdomain: unsigned;
+        PfsyncStateKey.af: unsigned;
+        PfsyncStateKey.pad: unsigned;
+        PfsyncState.id: unsigned;
+        PfsyncState.ifname: unsigned;
+        PfsyncState.rule: unsigned;
+        PfsyncState.anchor: unsigned;
+        PfsyncState.nat_rule: unsigned;
+        PfsyncState.creation: unsigned;
+        PfsyncState.expire: unsigned;
+        PfsyncState.creatorid: unsigned;
+        PfsyncState.rtableid: signed;
+        PfsyncState.max_mss: unsigned;
+        PfsyncState.af: unsigned;
+        PfsyncState.proto: unsigned;
+        PfsyncState.direction: unsigned;
+        PfsyncState.log: unsigned;
+        PfsyncState.rt: unsigned;
+        PfsyncState.timeout: unsigned;
+        PfsyncState.sync_flags: unsigned;
+        PfsyncState.updates: unsigned;
+        PfsyncState.min_ttl: unsigned;
+        PfsyncState.set_tos: unsigned;
+        PfsyncState.state_flags: unsigned;
+        PfsyncState.set_prio: unsigned;
+        PfrAddr.pfra_ifname: unsigned;
+        PfrAddr.pfra_states: unsigned;
+        PfrAddr.pfra_weight: unsigned;
+        PfrAddr.pfra_af: unsigned;
+        PfrAddr.pfra_net: unsigned;
+        PfrAddr.pfra_not: unsigned;
+        PfrAddr.pfra_fback: unsigned;
+        PfrAddr.pfra_type: unsigned;
+        PfrAddr.pad: unsigned;
+        PfrAstats.pfras_tzero: signed;
+        PfrTable.pfrt_anchor: unsigned;
+        PfrTable.pfrt_name: unsigned;
+        PfrTable.pfrt_flags: unsigned;
+        PfrTable.pfrt_fback: unsigned;
+        PfrTstats.pfrts_match: unsigned;
+        PfrTstats.pfrts_nomatch: unsigned;
+        PfrTstats.pfrts_tzero: signed;
+        PfrTstats.pfrts_cnt: signed;
+        PfrTstats.pfrts_refcnt: signed;
+        PfiocNatlook.rdomain: unsigned;
+        PfiocNatlook.rrdomain: unsigned;
+        PfiocNatlook.sport: unsigned;
+        PfiocNatlook.dport: unsigned;
+        PfiocNatlook.rsport: unsigned;
+        PfiocNatlook.rdport: unsigned;
+        PfiocNatlook.af: unsigned;
+        PfiocNatlook.proto: unsigned;
+        PfiocNatlook.direction: unsigned;
+        PfiocStates.ps_len: unsigned;
+        PfiocStates.ps_buf: pointer unsigned;
+        PfiocSrcNodes.psn_len: unsigned;
+        PfiocSrcNodes.psn_buf: pointer unsigned;
+        PfiocTm.timeout: signed;
+        PfiocTm.seconds: signed;
+        PfiocLimit.index: signed;
+        PfiocLimit.limit: unsigned;
+        PfiocRuleset.nr: unsigned;
+        PfiocRuleset.path: unsigned;
+        PfiocRuleset.name: unsigned;
+        PfiocTrans.size: signed;
+        PfiocTrans.esize: signed;
+        PfiocTransE.type_: signed;
+        PfiocTransE.anchor: unsigned;
+        PfiocTransE.ticket: unsigned;
+        PfiocIface.pfiio_name: unsigned;
+        PfiocIface.pfiio_esize: signed;
+        PfiocIface.pfiio_size: signed;
+        PfiocIface.pfiio_nzero: signed;
+        PfiocIface.pfiio_flags: signed;
+        PfiocSynflwats.hiwat: unsigned;
+        PfiocSynflwats.lowat: unsigned;
+        PfiocRate.limit: unsigned;
+        PfiocRate.seconds: unsigned;
+        PfiocStatelim.ticket: unsigned;
+        PfiocStatelim.name: unsigned;
+        PfiocStatelim.id: unsigned;
+        PfiocStatelim.limit: unsigned;
+        PfiocStatelim.description: unsigned;
+        PfiocStatelim.inuse: unsigned;
+        PfiocStatelim.admitted: unsigned;
+        PfiocStatelim.hardlimited: unsigned;
+        PfiocStatelim.ratelimited: unsigned;
+        PfiocSourcelim.ticket: unsigned;
+        PfiocSourcelim.name: unsigned;
+        PfiocSourcelim.id: unsigned;
+        PfiocSourcelim.entries: unsigned;
+        PfiocSourcelim.limit: unsigned;
+        PfiocSourcelim.overload_tblname: unsigned;
+        PfiocSourcelim.overload_hwm: unsigned;
+        PfiocSourcelim.overload_lwm: unsigned;
+        PfiocSourcelim.inet_prefix: unsigned;
+        PfiocSourcelim.inet6_prefix: unsigned;
+        PfiocSourcelim.description: unsigned;
+        PfiocSourcelim.nentries: unsigned;
+        PfiocSourcelim.inuse: unsigned;
+        PfiocSourcelim.addrallocs: unsigned;
+        PfiocSourcelim.addrnomem: unsigned;
+        PfiocSourcelim.admitted: unsigned;
+        PfiocSourcelim.addrlimited: unsigned;
+        PfiocSourcelim.hardlimited: unsigned;
+        PfiocSourcelim.ratelimited: unsigned;
+        PfiocSourceEntry.af: unsigned;
+        PfiocSourceEntry.rdomain: unsigned;
+        PfiocSourceEntry.inuse: unsigned;
+        PfiocSourceEntry.admitted: unsigned;
+        PfiocSourceEntry.hardlimited: unsigned;
+        PfiocSourceEntry.ratelimited: unsigned;
+        PfiocSource.name: unsigned;
+        PfiocSource.id: unsigned;
+        PfiocSource.inet_prefix: unsigned;
+        PfiocSource.inet6_prefix: unsigned;
+        PfiocSource.limit: unsigned;
+        PfiocSource.entry_size: unsigned;
+        PfiocSource.entrieslen: unsigned;
+        PfiocSourceKill.name: unsigned;
+        PfiocSourceKill.id: unsigned;
+        PfiocSourceKill.rdomain: unsigned;
+        PfiocSourceKill.af: unsigned;
+        PfiocSourceKill.rmstates: unsigned;
+        PfAddrWrapV.bytes: unsigned;
+        PfAddrWrapWire.type_: unsigned;
+        PfAddrWrapWire.iflags: unsigned;
+        PfRuleUid.uid: unsigned;
+        PfRuleUid.op: unsigned;
+        PfRuleGid.gid: unsigned;
+        PfRuleGid.op: unsigned;
+        PfRuleAddrWire.port: unsigned;
+        PfRuleAddrWire.neg: unsigned;
+        PfRuleAddrWire.port_op: unsigned;
+        PfRuleAddrWire.weight: unsigned;
+        PfThreshold.limit: unsigned;
+        PfThreshold.seconds: unsigned;
+        PfThreshold.count: unsigned;
+        PfThreshold.last: unsigned;
+        PfPoolhashkey.key8: unsigned;
+        PfPoolWire.ifname: unsigned;
+        PfPoolWire.tblidx: signed;
+        PfPoolWire.states: unsigned;
+        PfPoolWire.curweight: signed;
+        PfPoolWire.weight: unsigned;
+        PfPoolWire.proxy_port: unsigned;
+        PfPoolWire.port_op: unsigned;
+        PfPoolWire.opts: unsigned;
+        PfRuleConnRate.limit: unsigned;
+        PfRuleConnRate.seconds: unsigned;
+        PfRuleLimiter.id: unsigned;
+        PfRuleLimiter.limiter_action: signed;
+        PfRuleDivert.port: unsigned;
+        PfRuleDivert.type_: unsigned;
+        PfRuleWire.label: unsigned;
+        PfRuleWire.ifname: unsigned;
+        PfRuleWire.rcv_ifname: unsigned;
+        PfRuleWire.qname: unsigned;
+        PfRuleWire.pqname: unsigned;
+        PfRuleWire.tagname: unsigned;
+        PfRuleWire.match_tagname: unsigned;
+        PfRuleWire.overload_tblname: unsigned;
+        PfRuleWire.evaluations: unsigned;
+        PfRuleWire.packets: unsigned;
+        PfRuleWire.bytes: unsigned;
+        PfRuleWire.os_fingerprint: unsigned;
+        PfRuleWire.rtableid: signed;
+        PfRuleWire.onrdomain: signed;
+        PfRuleWire.timeout: unsigned;
+        PfRuleWire.states_cur: unsigned;
+        PfRuleWire.states_tot: unsigned;
+        PfRuleWire.max_states: unsigned;
+        PfRuleWire.src_nodes: unsigned;
+        PfRuleWire.max_src_nodes: unsigned;
+        PfRuleWire.max_src_states: unsigned;
+        PfRuleWire.max_src_conn: unsigned;
+        PfRuleWire.qid: unsigned;
+        PfRuleWire.pqid: unsigned;
+        PfRuleWire.rt_listid: unsigned;
+        PfRuleWire.nr: unsigned;
+        PfRuleWire.prob: unsigned;
+        PfRuleWire.cuid: unsigned;
+        PfRuleWire.cpid: signed;
+        PfRuleWire.return_icmp: unsigned;
+        PfRuleWire.return_icmp6: unsigned;
+        PfRuleWire.max_mss: unsigned;
+        PfRuleWire.tag: unsigned;
+        PfRuleWire.match_tag: unsigned;
+        PfRuleWire.scrub_flags: unsigned;
+        PfRuleWire.delay: unsigned;
+        PfRuleWire.rule_flag: unsigned;
+        PfRuleWire.action: unsigned;
+        PfRuleWire.direction: unsigned;
+        PfRuleWire.log: unsigned;
+        PfRuleWire.logif: unsigned;
+        PfRuleWire.quick: unsigned;
+        PfRuleWire.ifnot: unsigned;
+        PfRuleWire.match_tag_not: unsigned;
+        PfRuleWire.keep_state: unsigned;
+        PfRuleWire.af: unsigned;
+        PfRuleWire.proto: unsigned;
+        PfRuleWire.type_: unsigned;
+        PfRuleWire.code: unsigned;
+        PfRuleWire.flags: unsigned;
+        PfRuleWire.flagset: unsigned;
+        PfRuleWire.min_ttl: unsigned;
+        PfRuleWire.allow_opts: unsigned;
+        PfRuleWire.rt: unsigned;
+        PfRuleWire.return_ttl: unsigned;
+        PfRuleWire.tos: unsigned;
+        PfRuleWire.set_tos: unsigned;
+        PfRuleWire.anchor_relative: unsigned;
+        PfRuleWire.anchor_wildcard: unsigned;
+        PfRuleWire.flush: unsigned;
+        PfRuleWire.prio: unsigned;
+        PfRuleWire.set_prio: unsigned;
+        PfRuleWire.naf: unsigned;
+        PfRuleWire.rcvifnot: unsigned;
+        PfRuleWire.exptime: signed;
+        PfSrcNodeWire.bytes: unsigned;
+        PfSrcNodeWire.packets: unsigned;
+        PfSrcNodeWire.states: unsigned;
+        PfSrcNodeWire.conn: unsigned;
+        PfSrcNodeWire.creation: signed;
+        PfSrcNodeWire.expire: signed;
+        PfSrcNodeWire.af: unsigned;
+        PfSrcNodeWire.naf: unsigned;
+        PfSrcNodeWire.type_: unsigned;
+        PfiKifWire.pfik_name: unsigned;
+        PfiKifWire.pfik_tzero: signed;
+        PfiKifWire.pfik_flags: signed;
+        PfiKifWire.pfik_flags_new: signed;
+        PfiKifWire.pfik_states: signed;
+        PfiKifWire.pfik_rules: signed;
+        PfiKifWire.pfik_routes: signed;
+        PfiKifWire.pfik_srcnodes: signed;
+        PfiKifWire.pfik_flagrefs: signed;
+        PfStatusWire.counters: unsigned;
+        PfStatusWire.lcounters: unsigned;
+        PfStatusWire.fcounters: unsigned;
+        PfStatusWire.scounters: unsigned;
+        PfStatusWire.ncounters: unsigned;
+        PfStatusWire.stateid: unsigned;
+        PfStatusWire.syncookies_inflight: unsigned;
+        PfStatusWire.since: signed;
+        PfStatusWire.running: unsigned;
+        PfStatusWire.states: unsigned;
+        PfStatusWire.states_halfopen: unsigned;
+        PfStatusWire.src_nodes: unsigned;
+        PfStatusWire.fragments: unsigned;
+        PfStatusWire.debug: unsigned;
+        PfStatusWire.hostid: unsigned;
+        PfStatusWire.reass: unsigned;
+        PfStatusWire.syncookies_active: unsigned;
+        PfStatusWire.syncookies_mode: unsigned;
+        PfStatusWire.pad: unsigned;
+        PfStatusWire.ifname: unsigned;
+        PfStatusWire.pf_chksum: unsigned;
+        PfQueueBwspec.absolute: unsigned;
+        PfQueueBwspec.percent: unsigned;
+        PfQueueScspec.d: unsigned;
+        PfQueueFqspec.flows: unsigned;
+        PfQueueFqspec.quantum: unsigned;
+        PfQueueFqspec.target: unsigned;
+        PfQueueFqspec.interval: unsigned;
+        PfQueuespecWire.qname: unsigned;
+        PfQueuespecWire.parent: unsigned;
+        PfQueuespecWire.ifname: unsigned;
+        PfQueuespecWire.flags: unsigned;
+        PfQueuespecWire.qlimit: unsigned;
+        PfQueuespecWire.qid: unsigned;
+        PfQueuespecWire.parent_qid: unsigned;
+        PfStateCmp.id: unsigned;
+        PfStateCmp.creatorid: unsigned;
+        PfStateCmp.direction: unsigned;
+        PfStateCmp.pad: unsigned;
+        PfiocRule.action: unsigned;
+        PfiocRule.ticket: unsigned;
+        PfiocRule.nr: unsigned;
+        PfiocRule.anchor: unsigned;
+        PfiocRule.anchor_call: unsigned;
+        PfiocSrcNodeKill.psnk_af: unsigned;
+        PfiocSrcNodeKill.psnk_killed: unsigned;
+        PfiocStateKill.psk_af: unsigned;
+        PfiocStateKill.psk_proto: signed;
+        PfiocStateKill.psk_ifname: unsigned;
+        PfiocStateKill.psk_label: unsigned;
+        PfiocStateKill.psk_killed: unsigned;
+        PfiocStateKill.psk_rdomain: unsigned;
+        PfiocQueue.ticket: unsigned;
+        PfiocQueue.nr: unsigned;
+        PfiocQstats.ticket: unsigned;
+        PfiocQstats.nr: unsigned;
+        PfiocQstats.nbytes: signed;
+        PfiocTable.pfrio_esize: signed;
+        PfiocTable.pfrio_size: signed;
+        PfiocTable.pfrio_size2: signed;
+        PfiocTable.pfrio_nadd: signed;
+        PfiocTable.pfrio_ndel: signed;
+        PfiocTable.pfrio_nchange: signed;
+        PfiocTable.pfrio_flags: signed;
+        PfiocTable.pfrio_ticket: unsigned;
+    }
 };
 
 // net/socket.rs: sys/socket.h
@@ -7158,6 +8720,31 @@ const _: () = {
         msg_hdr: 0, 48;
         msg_len: 48, 4;
     } }
+    c_field_sign! {
+        Linger.l_onoff: signed;
+        Linger.l_linger: signed;
+        Sockaddr.sa_len: unsigned;
+        Sockaddr.sa_family: unsigned;
+        Sockaddr.sa_data: unsigned;
+        SockaddrStorage.ss_len: unsigned;
+        SockaddrStorage.ss_family: unsigned;
+        SockaddrStorage.__ss_pad1: unsigned;
+        SockaddrStorage.__ss_pad2: unsigned;
+        SockaddrStorage.__ss_pad3: unsigned;
+        Sockproto.sp_family: unsigned;
+        Sockproto.sp_protocol: unsigned;
+        Sockpeercred.uid: unsigned;
+        Sockpeercred.gid: unsigned;
+        Sockpeercred.pid: signed;
+        Cmsghdr.cmsg_len: unsigned;
+        Cmsghdr.cmsg_level: signed;
+        Cmsghdr.cmsg_type: signed;
+        Msghdr.msg_namelen: unsigned;
+        Msghdr.msg_iovlen: unsigned;
+        Msghdr.msg_controllen: unsigned;
+        Msghdr.msg_flags: signed;
+        Mmsghdr.msg_len: unsigned;
+    }
 };
 
 // netinet/ip.rs: netinet/ip.h
@@ -7280,6 +8867,22 @@ const _: () = {
         ippseudo_p: 9, 1;
         ippseudo_len: 10, 2;
     } }
+    c_field_sign! {
+        Ip.ip_tos: unsigned;
+        Ip.ip_len: unsigned;
+        Ip.ip_id: unsigned;
+        Ip.ip_off: unsigned;
+        Ip.ip_ttl: unsigned;
+        Ip.ip_p: unsigned;
+        Ip.ip_sum: unsigned;
+        IptTa.ipt_time: unsigned;
+        IpTimestamp.ipt_code: unsigned;
+        IpTimestamp.ipt_len: unsigned;
+        IpTimestamp.ipt_ptr: unsigned;
+        Ippseudo.ippseudo_pad: unsigned;
+        Ippseudo.ippseudo_p: unsigned;
+        Ippseudo.ippseudo_len: unsigned;
+    }
 };
 
 // proc/exec.rs: sys/exec.h
@@ -7293,6 +8896,10 @@ const _: () = {
         ps_envstr: 16, 8;
         ps_nenvstr: 24, 4;
     } }
+    c_field_sign! {
+        PsStrings.ps_nargvstr: signed;
+        PsStrings.ps_nenvstr: signed;
+    }
 };
 
 // proc/exec_elf.rs: sys/exec_elf.h
@@ -7491,6 +9098,65 @@ const _: () = {
     } }
     // Aux64Info
     c_layout! { AuxInfo: 16, 8 {} }
+    c_field_sign! {
+        Elf64Ehdr.e_ident: unsigned;
+        Elf64Ehdr.e_type: unsigned;
+        Elf64Ehdr.e_machine: unsigned;
+        Elf64Ehdr.e_version: unsigned;
+        Elf64Ehdr.e_entry: unsigned;
+        Elf64Ehdr.e_phoff: unsigned;
+        Elf64Ehdr.e_shoff: unsigned;
+        Elf64Ehdr.e_flags: unsigned;
+        Elf64Ehdr.e_ehsize: unsigned;
+        Elf64Ehdr.e_phentsize: unsigned;
+        Elf64Ehdr.e_phnum: unsigned;
+        Elf64Ehdr.e_shentsize: unsigned;
+        Elf64Ehdr.e_shnum: unsigned;
+        Elf64Ehdr.e_shstrndx: unsigned;
+        Elf64Shdr.sh_name: unsigned;
+        Elf64Shdr.sh_type: unsigned;
+        Elf64Shdr.sh_flags: unsigned;
+        Elf64Shdr.sh_addr: unsigned;
+        Elf64Shdr.sh_offset: unsigned;
+        Elf64Shdr.sh_size: unsigned;
+        Elf64Shdr.sh_link: unsigned;
+        Elf64Shdr.sh_info: unsigned;
+        Elf64Shdr.sh_addralign: unsigned;
+        Elf64Shdr.sh_entsize: unsigned;
+        Elf64Phdr.p_type: unsigned;
+        Elf64Phdr.p_flags: unsigned;
+        Elf64Phdr.p_offset: unsigned;
+        Elf64Phdr.p_vaddr: unsigned;
+        Elf64Phdr.p_paddr: unsigned;
+        Elf64Phdr.p_filesz: unsigned;
+        Elf64Phdr.p_memsz: unsigned;
+        Elf64Phdr.p_align: unsigned;
+        Elf64Note.namesz: unsigned;
+        Elf64Note.descsz: unsigned;
+        Elf64Note.r#type: unsigned;
+        Elf64Dyn.d_tag: unsigned;
+        ElfcoreProcinfo.cpi_version: unsigned;
+        ElfcoreProcinfo.cpi_cpisize: unsigned;
+        ElfcoreProcinfo.cpi_signo: unsigned;
+        ElfcoreProcinfo.cpi_sigcode: unsigned;
+        ElfcoreProcinfo.cpi_sigpend: unsigned;
+        ElfcoreProcinfo.cpi_sigmask: unsigned;
+        ElfcoreProcinfo.cpi_sigignore: unsigned;
+        ElfcoreProcinfo.cpi_sigcatch: unsigned;
+        ElfcoreProcinfo.cpi_pid: signed;
+        ElfcoreProcinfo.cpi_ppid: signed;
+        ElfcoreProcinfo.cpi_pgrp: signed;
+        ElfcoreProcinfo.cpi_sid: signed;
+        ElfcoreProcinfo.cpi_ruid: unsigned;
+        ElfcoreProcinfo.cpi_euid: unsigned;
+        ElfcoreProcinfo.cpi_svuid: unsigned;
+        ElfcoreProcinfo.cpi_rgid: unsigned;
+        ElfcoreProcinfo.cpi_egid: unsigned;
+        ElfcoreProcinfo.cpi_svgid: unsigned;
+        ElfcoreProcinfo.cpi_name: not signed;
+        Aux64Info.au_id: signed;
+        Aux64Info.au_v: unsigned;
+    }
 };
 
 // proc/futex.rs: sys/futex.h
@@ -7615,6 +9281,10 @@ const _: () = {
         ldavg: 0, 12;
         fscale: 16, 8;
     } }
+    c_field_sign! {
+        Loadavg.ldavg: unsigned;
+        Loadavg.fscale: signed;
+    }
 };
 
 // proc/sched.rs: sys/sched.h
@@ -7636,6 +9306,10 @@ const _: () = {
         cs_time: 0, 48;
         cs_flags: 48, 8;
     } }
+    c_field_sign! {
+        Cpustats.cs_time: unsigned;
+        Cpustats.cs_flags: unsigned;
+    }
 };
 
 // proc/syscall.rs: sys/syscall.h
@@ -8266,6 +9940,184 @@ const _: () = {
         t_snd_cwnd: 616, 8;
         va_nlink: 624, 4;
     } }
+    c_field_sign! {
+        KinfoProc.p_forw: unsigned;
+        KinfoProc.p_back: unsigned;
+        KinfoProc.p_paddr: unsigned;
+        KinfoProc.p_addr: unsigned;
+        KinfoProc.p_fd: unsigned;
+        KinfoProc.p_stats: unsigned;
+        KinfoProc.p_limit: unsigned;
+        KinfoProc.p_vmspace: unsigned;
+        KinfoProc.p_sigacts: unsigned;
+        KinfoProc.p_sess: unsigned;
+        KinfoProc.p_tsess: unsigned;
+        KinfoProc.p_ru: unsigned;
+        KinfoProc.p_eflag: signed;
+        KinfoProc.p_exitsig: signed;
+        KinfoProc.p_flag: signed;
+        KinfoProc.p_pid: signed;
+        KinfoProc.p_ppid: signed;
+        KinfoProc.p_sid: signed;
+        KinfoProc.p__pgid: signed;
+        KinfoProc.p_tpgid: signed;
+        KinfoProc.p_uid: unsigned;
+        KinfoProc.p_ruid: unsigned;
+        KinfoProc.p_gid: unsigned;
+        KinfoProc.p_rgid: unsigned;
+        KinfoProc.p_groups: unsigned;
+        KinfoProc.p_ngroups: signed;
+        KinfoProc.p_jobc: signed;
+        KinfoProc.p_tdev: unsigned;
+        KinfoProc.p_estcpu: unsigned;
+        KinfoProc.p_rtime_sec: unsigned;
+        KinfoProc.p_rtime_usec: unsigned;
+        KinfoProc.p_cpticks: signed;
+        KinfoProc.p_pctcpu: unsigned;
+        KinfoProc.p_swtime: unsigned;
+        KinfoProc.p_slptime: unsigned;
+        KinfoProc.p_schedflags: signed;
+        KinfoProc.p_uticks: unsigned;
+        KinfoProc.p_sticks: unsigned;
+        KinfoProc.p_iticks: unsigned;
+        KinfoProc.p_tracep: unsigned;
+        KinfoProc.p_traceflag: signed;
+        KinfoProc.p_holdcnt: signed;
+        KinfoProc.p_siglist: signed;
+        KinfoProc.p_sigmask: unsigned;
+        KinfoProc.p_sigignore: unsigned;
+        KinfoProc.p_sigcatch: unsigned;
+        KinfoProc.p_stat: signed;
+        KinfoProc.p_priority: unsigned;
+        KinfoProc.p_usrpri: unsigned;
+        KinfoProc.p_nice: unsigned;
+        KinfoProc.p_xstat: unsigned;
+        KinfoProc.p_spare: unsigned;
+        KinfoProc.p_comm: unsigned;
+        KinfoProc.p_wmesg: unsigned;
+        KinfoProc.p_wchan: unsigned;
+        KinfoProc.p_login: unsigned;
+        KinfoProc.p_vm_rssize: signed;
+        KinfoProc.p_vm_tsize: signed;
+        KinfoProc.p_vm_dsize: signed;
+        KinfoProc.p_vm_ssize: signed;
+        KinfoProc.p_uvalid: signed;
+        KinfoProc.p_ustart_sec: unsigned;
+        KinfoProc.p_ustart_usec: unsigned;
+        KinfoProc.p_uutime_sec: unsigned;
+        KinfoProc.p_uutime_usec: unsigned;
+        KinfoProc.p_ustime_sec: unsigned;
+        KinfoProc.p_ustime_usec: unsigned;
+        KinfoProc.p_uru_maxrss: unsigned;
+        KinfoProc.p_uru_ixrss: unsigned;
+        KinfoProc.p_uru_idrss: unsigned;
+        KinfoProc.p_uru_isrss: unsigned;
+        KinfoProc.p_uru_minflt: unsigned;
+        KinfoProc.p_uru_majflt: unsigned;
+        KinfoProc.p_uru_nswap: unsigned;
+        KinfoProc.p_uru_inblock: unsigned;
+        KinfoProc.p_uru_oublock: unsigned;
+        KinfoProc.p_uru_msgsnd: unsigned;
+        KinfoProc.p_uru_msgrcv: unsigned;
+        KinfoProc.p_uru_nsignals: unsigned;
+        KinfoProc.p_uru_nvcsw: unsigned;
+        KinfoProc.p_uru_nivcsw: unsigned;
+        KinfoProc.p_uctime_sec: unsigned;
+        KinfoProc.p_uctime_usec: unsigned;
+        KinfoProc.p_psflags: unsigned;
+        KinfoProc.p_acflag: unsigned;
+        KinfoProc.p_svuid: unsigned;
+        KinfoProc.p_svgid: unsigned;
+        KinfoProc.p_emul: unsigned;
+        KinfoProc.p_rlim_rss_cur: unsigned;
+        KinfoProc.p_cpuid: unsigned;
+        KinfoProc.p_vm_map_size: unsigned;
+        KinfoProc.p_tid: signed;
+        KinfoProc.p_rtableid: unsigned;
+        KinfoProc.p_pledge: unsigned;
+        KinfoProc.p_name: unsigned;
+        KinfoVmentry.kve_start: unsigned;
+        KinfoVmentry.kve_end: unsigned;
+        KinfoVmentry.kve_guard: unsigned;
+        KinfoVmentry.kve_fspace: unsigned;
+        KinfoVmentry.kve_fspace_augment: unsigned;
+        KinfoVmentry.kve_offset: unsigned;
+        KinfoVmentry.kve_wired_count: signed;
+        KinfoVmentry.kve_etype: signed;
+        KinfoVmentry.kve_protection: signed;
+        KinfoVmentry.kve_max_protection: signed;
+        KinfoVmentry.kve_advice: signed;
+        KinfoVmentry.kve_inheritance: signed;
+        KinfoVmentry.kve_flags: unsigned;
+        KinfoFile.f_fileaddr: unsigned;
+        KinfoFile.f_flag: unsigned;
+        KinfoFile.f_iflags: unsigned;
+        KinfoFile.f_type: unsigned;
+        KinfoFile.f_count: unsigned;
+        KinfoFile.f_msgcount: unsigned;
+        KinfoFile.f_usecount: unsigned;
+        KinfoFile.f_ucred: unsigned;
+        KinfoFile.f_uid: unsigned;
+        KinfoFile.f_gid: unsigned;
+        KinfoFile.f_ops: unsigned;
+        KinfoFile.f_offset: unsigned;
+        KinfoFile.f_data: unsigned;
+        KinfoFile.f_rxfer: unsigned;
+        KinfoFile.f_rwfer: unsigned;
+        KinfoFile.f_seek: unsigned;
+        KinfoFile.f_rbytes: unsigned;
+        KinfoFile.f_wbytes: unsigned;
+        KinfoFile.v_un: unsigned;
+        KinfoFile.v_type: unsigned;
+        KinfoFile.v_tag: unsigned;
+        KinfoFile.v_flag: unsigned;
+        KinfoFile.va_rdev: unsigned;
+        KinfoFile.v_data: unsigned;
+        KinfoFile.v_mount: unsigned;
+        KinfoFile.va_fileid: unsigned;
+        KinfoFile.va_size: unsigned;
+        KinfoFile.va_mode: unsigned;
+        KinfoFile.va_fsid: unsigned;
+        KinfoFile.f_mntonname: unsigned;
+        KinfoFile.so_type: unsigned;
+        KinfoFile.so_state: unsigned;
+        KinfoFile.so_pcb: unsigned;
+        KinfoFile.so_protocol: unsigned;
+        KinfoFile.so_family: unsigned;
+        KinfoFile.inp_ppcb: unsigned;
+        KinfoFile.inp_lport: unsigned;
+        KinfoFile.inp_laddru: unsigned;
+        KinfoFile.inp_fport: unsigned;
+        KinfoFile.inp_faddru: unsigned;
+        KinfoFile.unp_conn: unsigned;
+        KinfoFile.pipe_peer: unsigned;
+        KinfoFile.pipe_state: unsigned;
+        KinfoFile.kq_count: unsigned;
+        KinfoFile.kq_state: unsigned;
+        KinfoFile.__unused1: unsigned;
+        KinfoFile.p_pid: unsigned;
+        KinfoFile.fd_fd: signed;
+        KinfoFile.fd_ofileflags: unsigned;
+        KinfoFile.p_uid: unsigned;
+        KinfoFile.p_gid: unsigned;
+        KinfoFile.p_tid: unsigned;
+        KinfoFile.p_comm: unsigned;
+        KinfoFile.inp_rtableid: unsigned;
+        KinfoFile.so_splice: unsigned;
+        KinfoFile.so_splicelen: signed;
+        KinfoFile.so_rcv_cc: unsigned;
+        KinfoFile.so_snd_cc: unsigned;
+        KinfoFile.unp_refs: unsigned;
+        KinfoFile.unp_nextref: unsigned;
+        KinfoFile.unp_addr: unsigned;
+        KinfoFile.unp_path: unsigned;
+        KinfoFile.inp_proto: unsigned;
+        KinfoFile.t_state: unsigned;
+        KinfoFile.t_rcv_wnd: unsigned;
+        KinfoFile.t_snd_wnd: unsigned;
+        KinfoFile.t_snd_cwnd: unsigned;
+        KinfoFile.va_nlink: unsigned;
+    }
 };
 
 // proc/unistd.rs: sys/unistd.h
@@ -8323,6 +10175,10 @@ const _: () = {
         kb_addr: 0, 8;
         kb_size: 8, 8;
     } }
+    c_field_sign! {
+        Tfork.tf_tid: pointer signed;
+        Kbind.kb_size: unsigned;
+    }
 };
 
 // proc/wait.rs: sys/wait.h
@@ -8413,6 +10269,11 @@ const _: () = {
         si_errno: 8, 4;
         data: 16, 120;
     } }
+    c_field_sign! {
+        Siginfo.si_signo: signed;
+        Siginfo.si_code: signed;
+        Siginfo.si_errno: signed;
+    }
 };
 
 // sig/signal.rs: sys/signal.h
@@ -8505,6 +10366,14 @@ const _: () = {
     } }
     // stack_t
     c_layout! { Stack: 24, 8 {} }
+    c_field_sign! {
+        Sigaction.sa_mask: unsigned;
+        Sigaction.sa_flags: signed;
+        Sigvec.sv_mask: signed;
+        Sigvec.sv_flags: signed;
+        Sigaltstack.ss_size: unsigned;
+        Sigaltstack.ss_flags: signed;
+    }
 };
 
 // time/_time.rs: sys/_time.h
@@ -8524,6 +10393,9 @@ const _: () = {
     c_layout! { PcLock: 4, 4 {
         pcl_gen: 0, 4;
     } }
+    c_field_sign! {
+        PcLock.pcl_gen: unsigned;
+    }
 };
 
 // time/timetc.rs: sys/timetc.h
@@ -8567,6 +10439,24 @@ const _: () = {
         tk_user: 76, 4;
         tk_counter_mask: 80, 4;
     } }
+    c_field_sign! {
+        TkBintime.sec: signed;
+        TkBintime.frac: unsigned;
+        Timekeep.tk_version: unsigned;
+        Timekeep.tk_scale: unsigned;
+        Timekeep.tk_offset_count: unsigned;
+        Timekeep.tk_generation: unsigned;
+        Timekeep.tk_user: signed;
+        Timekeep.tk_counter_mask: unsigned;
+        AtomicTkBintime.sec: signed;
+        AtomicTkBintime.frac: unsigned;
+        TimekeepAtomic.tk_version: unsigned;
+        TimekeepAtomic.tk_scale: unsigned;
+        TimekeepAtomic.tk_offset_count: unsigned;
+        TimekeepAtomic.tk_generation: unsigned;
+        TimekeepAtomic.tk_user: signed;
+        TimekeepAtomic.tk_counter_mask: unsigned;
+    }
 };
 
 // vm/mman.rs: sys/mman.h
@@ -8641,6 +10531,14 @@ const _: () = {
         se_priority: 16, 4;
         se_path: 20, 1024;
     } }
+    c_field_sign! {
+        Swapent.se_dev: signed;
+        Swapent.se_flags: signed;
+        Swapent.se_nblks: signed;
+        Swapent.se_inuse: signed;
+        Swapent.se_priority: signed;
+        Swapent.se_path: unsigned;
+    }
 };
 
 // vm/vmmeter.rs: sys/vmmeter.h
@@ -8675,5 +10573,29 @@ const _: () = {
         siztfork: 32, 8;
         sizkthread: 40, 8;
     } }
+    c_field_sign! {
+        Vmtotal.t_rq: unsigned;
+        Vmtotal.t_dw: unsigned;
+        Vmtotal.t_pw: unsigned;
+        Vmtotal.t_sl: unsigned;
+        Vmtotal.t_sw: unsigned;
+        Vmtotal.t_vm: unsigned;
+        Vmtotal.t_avm: unsigned;
+        Vmtotal.t_rm: unsigned;
+        Vmtotal.t_arm: unsigned;
+        Vmtotal.t_vmshr: unsigned;
+        Vmtotal.t_avmshr: unsigned;
+        Vmtotal.t_rmshr: unsigned;
+        Vmtotal.t_armshr: unsigned;
+        Vmtotal.t_free: unsigned;
+        Forkstat.cntfork: unsigned;
+        Forkstat.cntvfork: unsigned;
+        Forkstat.cnttfork: unsigned;
+        Forkstat.cntkthread: unsigned;
+        Forkstat.sizfork: unsigned;
+        Forkstat.sizvfork: unsigned;
+        Forkstat.siztfork: unsigned;
+        Forkstat.sizkthread: unsigned;
+    }
 };
 /* </CODE> */

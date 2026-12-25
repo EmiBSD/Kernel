@@ -52,7 +52,8 @@
 //! ## Deviations
 //! - `enum sensor_type` and `enum sensor_status` are `#[repr(i32)]` Rust enums with the C's
 //!   names and values ([`SensorType`], [`SensorStatus`]); the user structures keep plain `i32`
-//!   members (`r#type`, `status`), valid for every bit pattern (LZ's).
+//!   members (`r#type`, `status`), valid for every bit pattern (LZ's); the C's `enum`s are
+//!   unsigned, so their sign differs. No value of theirs has bit 31 set.
 //! - `sensor_type_s[]` is `#ifndef _KERNEL` (userland only) and is not part of the kernel
 //!   (LZ's).
 //!
@@ -73,6 +74,8 @@ crate::c_abi! {
     enum sensor_status = SensorStatus;
     struct sensor = Sensor;
     struct sensordev = Sensordev;
+    differs sign Sensor.r#type "the C's is an unsigned enum, ours an i32 of the same bits";
+    differs sign Sensor.status "the C's is an unsigned enum, ours an i32 of the same bits";
     rust SensorType::ALL, SensorStatus::ALL;
 }
 
