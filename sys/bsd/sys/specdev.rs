@@ -79,7 +79,7 @@ use crate::sys::uio::Uio;
 use kernel::base::log::KlogDev;
 use kernel::dev::audio::AudioDev;
 use kernel::dev::bio::BioDev;
-use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef, SerialSlot};
+use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NoUnit, NotDef, SerialSlot};
 use kernel::dev::cons::{CONSMAJOR, CnDev};
 use kernel::dev::diskmap::DiskmapDev;
 use kernel::dev::ipmi::IpmiDev;
@@ -168,13 +168,20 @@ pub const AUDIO_MAJOR: u32 = 42;
 /// slot a console driver that is not com takes over (`cdevsw[maj] = pluartdev`).
 pub const SERIAL_MAJOR: u32 = 8;
 
-/// The serial slot: com's row until a console driver takes it.
-static SERIAL_SLOT: SerialSlot<BsdProcGlue> = SerialSlot::new(&LEGACY_CDEV[SERIAL_MAJOR as usize]);
+/// The serial slot: `cdev_tty_init(NCOM,com)` until a console driver takes it. com(4)'s source
+/// is frozen until N10 and none has a unit here, so its open's answer is `ENXIO`.
+static SERIAL_SLOT: SerialSlot<BsdProcGlue> = SerialSlot::new(&NoUnit(DevKind::Tty));
 
 /// `cdevsw[maj] = pluartdev` (`pluartcnattach`'s KLUDGE), `maj` com's: once, on the boot CPU
 /// in `consinit`; `false` when a driver has the slot already.
 pub fn serial_row_set(row: &'static dyn CharDevice<BsdProcGlue>) -> bool {
     SERIAL_SLOT.take(row)
+}
+
+/// Whether a console driver has the serial slot: `cdevsw[maj].d_open` is no longer `comopen`,
+/// what `pluartcnattach`'s loop finds out by running off the table.
+pub fn serial_row_is_taken() -> bool {
+    SERIAL_SLOT.is_taken()
 }
 
 /// audio(4), `cdev_audio_init(NAUDIO,audio)`.
@@ -234,8 +241,10 @@ static UGEN_ROW: UgenDev<BsdProcGlue> = UgenDev::NEW;
 static UCOM_ROW: UcomDev<BsdProcGlue> = UcomDev::NEW;
 
 /// The character rows of a machine whose native rows are this tree's: the row of each driver
-/// the kernel has, by the major both machines' `conf.c` give it; every other major the legacy
-/// row. A row the C counts (`NAUDIO`) is native when its count is not 0.
+/// the kernel has, by the major both machines' `conf.c` give it; [`NoUnit`] where the driver
+/// has no unit on arm64 (wd and lpt, whose count is 0; midi and gpio, which nothing attaches);
+/// every other major the legacy row. A row the C counts (`NAUDIO`) is native when its count is
+/// not 0.
 static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
     let mut t: [&dyn CharDevice<BsdProcGlue>; 101] = [&NotDef; 101];
     let mut maj = 0;
@@ -245,6 +254,7 @@ static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
     }
     t[CONSMAJOR as usize] = &CN_ROW;
     t[1] = &CTTY_ROW;
+    t[3] = &NoUnit(DevKind::Disk);
     t[5] = &PTS_ROW;
     t[6] = &PTC_ROW;
     t[7] = &KLOG_ROW;
@@ -252,6 +262,7 @@ static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
     t[12] = &WSDISPLAY_ROW;
     t[13] = &SD_ROW;
     t[15] = &CD_ROW;
+    t[16] = &NoUnit(DevKind::Other);
     t[22] = &FILEDESC_ROW;
     t[23] = &BPF_ROW;
     t[41] = &VND_ROW;
@@ -260,6 +271,7 @@ static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
     }
     t[45] = &RANDOM_ROW;
     t[47] = &RD_ROW;
+    t[52] = &NoUnit(DevKind::Other);
     t[61] = &USB_ROW;
     t[62] = &UHID_ROW;
     t[63] = &UGEN_ROW;
@@ -270,6 +282,7 @@ static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
     t[73] = &PF_ROW;
     t[79] = &BIO_ROW;
     t[81] = &PTM_ROW;
+    t[88] = &NoUnit(DevKind::Other);
     t[90] = &DISKMAP_ROW;
     #[cfg(feature = "fuse")]
     {
@@ -280,7 +293,7 @@ static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
 };
 
 /// The block rows (as [`CDEV_ROWS`]): the disks the kernel has, by the majors both machines'
-/// `bdevsw[]` give them.
+/// `bdevsw[]` give them, and wd's, without a unit.
 static BDEV_ROWS: [&dyn BlockDevice<BsdProcGlue>; 19] = {
     let mut t: [&dyn BlockDevice<BsdProcGlue>; 19] = [&NotDef; 19];
     let mut maj = 0;
@@ -288,6 +301,7 @@ static BDEV_ROWS: [&dyn BlockDevice<BsdProcGlue>; 19] = {
         t[maj] = &LEGACY_BDEV[maj];
         maj += 1;
     }
+    t[0] = &NoUnit(DevKind::Disk);
     t[4] = &SD_ROW;
     t[6] = &CD_ROW;
     t[14] = &VND_ROW;
@@ -315,13 +329,12 @@ pub fn bdev_role_native(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
 
 /// `for (maj = 0; maj < nchrdev; maj++) if (cdevsw[maj].d_open == open) break;` for a driver
 /// whose row is still legacy: the first major whose row in the switch is the table's and
-/// opens with `open`, `None` when no row does (a console driver took the slot, too).
+/// opens with `open`, `None` when no row does. com(4) alone asks, until its source is frozen.
 pub fn legacy_major_of(open: DevTypeOpen) -> Option<u32> {
-    let legacy = |maj| {
+    (0..nchrdev()).find(|&maj| {
         cdev_role(maj).row_type() == TypeId::of::<LegacyCdev>()
-            || (maj == SERIAL_MAJOR && !SERIAL_SLOT.is_taken())
-    };
-    (0..nchrdev()).find(|&maj| legacy(maj) && core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))
+            && core::ptr::fn_addr_eq(cdevsw(maj).d_open, open)
+    })
 }
 
 impl CharDevice<BsdProcGlue> for LegacyCdev {
@@ -509,15 +522,15 @@ mod tests {
         let (_g, _p) = crate::kern::vfs_subr::tests::setup();
         let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let sw = bsd_devsw();
-        // The host's row 3 is empty (cdev_notdef()), every bdevsw[] row too.
-        assert!(ptr::fn_addr_eq(cdevsw(3).d_ioctl, cdevsw(200).d_ioctl));
+        // The host's row 4 is empty (cdev_notdef()), every bdevsw[] row too.
+        assert!(ptr::fn_addr_eq(cdevsw(4).d_ioctl, cdevsw(200).d_ioctl));
         let mut data = [0u8; 4];
         assert_eq!(
-            sw.cdev_ioctl(makedev(3, 0), 0, &mut data, 0, p),
+            sw.cdev_ioctl(makedev(4, 0), 0, &mut data, 0, p),
             Err(Errno::ENODEV)
         );
-        assert_eq!(sw.cdev_open(makedev(3, 0), 0, 0, p), Err(Errno::ENODEV));
-        assert_eq!(sw.cdev_close(makedev(3, 0), 0, 0, None), Err(Errno::ENODEV));
+        assert_eq!(sw.cdev_open(makedev(4, 0), 0, 0, p), Err(Errno::ENODEV));
+        assert_eq!(sw.cdev_close(makedev(4, 0), 0, 0, None), Err(Errno::ENODEV));
         assert_eq!(sw.bdev_open(makedev(1, 0), 0, 0, p), Err(Errno::ENODEV));
         assert_eq!(sw.bdev_psize(makedev(1, 0)), 0);
         for maj in 0..nchrdev() {
@@ -641,6 +654,15 @@ mod tests {
         #[cfg(feature = "fuse")]
         native::<FuseDev<BsdProcGlue>>(92, "cdev_fuse_init", "fuse"),
         native::<IpmiDev<BsdProcGlue>>(96, "cdev_ipmi_init", "ipmi"),
+    ];
+
+    /// The majors of the drivers without a unit here, their macros and their drivers' names.
+    const NO_UNIT: &[(u32, &str, &str)] = &[
+        (3, "cdev_disk_init", "wd"),
+        (SERIAL_MAJOR, "cdev_tty_init", "com"),
+        (16, "cdev_lpt_init", "lpt"),
+        (52, "cdev_midi_init", "midi"),
+        (88, "cdev_gpio_init", "gpio"),
     ];
 
     fn macro_of(init: &str) -> &'static Macro {
@@ -1124,8 +1146,17 @@ mod tests {
             .filter(|&maj| maj != SERIAL_MAJOR)
             .filter(|&maj| cdev_role(maj).row_type() != TypeId::of::<LegacyCdev>())
             .collect();
+        let (without, with): (Vec<u32>, Vec<u32>) = routed
+            .iter()
+            .partition(|&&maj| cdev_role(maj).row_type() == TypeId::of::<NoUnit>());
         let named: Vec<u32> = NATIVE.iter().map(|n| n.maj).collect();
-        assert_eq!(routed, named);
+        assert_eq!(with, named);
+        let none: Vec<u32> = NO_UNIT
+            .iter()
+            .map(|n| n.0)
+            .filter(|&maj| maj != SERIAL_MAJOR)
+            .collect();
+        assert_eq!(without, none);
         // past the table: the empty row
         for maj in nchrdev()..NMAJOR as u32 {
             assert_eq!(cdev_role(maj).row_type(), TypeId::of::<NotDef>(), "{maj}");
@@ -1149,8 +1180,8 @@ mod tests {
     const DISKS: [(u32, u32); 4] = [(4, 13), (6, 15), (14, 41), (17, 47)];
 
     /// The block rows: a disk's is its driver's type, the one of its character row, and
-    /// answers as its driver does for a unit that is not there; every other major of the table
-    /// is the legacy row.
+    /// answers as its driver does for a unit that is not there; wd's has no unit; every other
+    /// major of the table is the legacy row.
     #[test]
     fn the_disks_block_rows_are_their_character_rows_drivers() {
         let (_g, p) = crate::kern::vfs_subr::tests::setup();
@@ -1161,7 +1192,12 @@ mod tests {
         for maj in 0..nblkdev() {
             let row = bdev_role(maj);
             let Some(&(_, cmaj)) = DISKS.iter().find(|d| d.0 == maj) else {
-                assert_eq!(row.row_type(), TypeId::of::<LegacyBdev>(), "{maj}");
+                let want = if maj == 0 {
+                    TypeId::of::<NoUnit>()
+                } else {
+                    TypeId::of::<LegacyBdev>()
+                };
+                assert_eq!(row.row_type(), want, "{maj}");
                 continue;
             };
             assert_eq!(row.row_type(), cdev_role(cmaj).row_type(), "{maj}");
@@ -1206,23 +1242,28 @@ mod tests {
         }
     }
 
-    /// The serial slot (`cdevsw[maj] = pluartdev`): com's row answers its major until a
-    /// console driver takes the slot; then the driver's does, com is on no major (the C's
-    /// loops for `comopen` run off the table), and a second driver is refused.
+    /// The serial slot (`cdevsw[maj] = pluartdev`): a tty without a unit answers com's major
+    /// until a console driver takes the slot; then the driver's row does, and a second driver
+    /// is refused (the C's loops for `comopen` run off the table).
     #[test]
     fn the_serial_slot_is_com_s_until_a_console_takes_it() {
-        use crate::dev::ic::com::comopen;
         use kernel::dev::ic::pluart::PluartRow;
         static ROW: PluartRow<BsdProcGlue> = PluartRow::NEW;
         let (_g, p) = crate::kern::vfs_subr::tests::setup();
         // No other test takes the slot, and this one runs once in the process.
-        assert_eq!(legacy_major_of(comopen), Some(SERIAL_MAJOR));
+        assert!(!serial_row_is_taken());
+        let before = cdev_role(SERIAL_MAJOR);
+        assert_eq!(before.kind(), DevKind::Tty);
+        assert_eq!(
+            before.open(makedev(SERIAL_MAJOR, 0), 0, 0, p),
+            Err(Errno::ENXIO)
+        );
         assert_eq!(
             spec::chr_major_of::<BsdProcGlue, SerialSlot<BsdProcGlue>>(),
             Some(SERIAL_MAJOR)
         );
         assert!(serial_row_set(&ROW));
-        assert_eq!(legacy_major_of(comopen), None);
+        assert!(serial_row_is_taken());
         assert!(!serial_row_set(&CN_ROW));
         row_is_its_macro_s(
             cdev_role(SERIAL_MAJOR),
@@ -1232,9 +1273,9 @@ mod tests {
         );
     }
 
-    /// The table of these tests against the C: each native row's line in both machines'
-    /// `conf.c` (`cdev_xxx_init(count,name), /* maj: .. */`) has its macro, its driver's name
-    /// and its major.
+    /// The table of these tests against the C: the line of each native row, and of each driver
+    /// without a unit, in both machines' `conf.c` (`cdev_xxx_init(count,name), /* maj: .. */`)
+    /// has its macro, its driver's name and its major.
     #[test]
     #[ignore = "reads the C reference ($OPENBSD_SRC)"]
     fn the_native_rows_are_conf_c_s() {
@@ -1243,8 +1284,9 @@ mod tests {
         for arch in ["arm64", "amd64"] {
             let path = std::format!("{src}/sys/arch/{arch}/{arch}/conf.c");
             let text = std::fs::read_to_string(&path).unwrap();
-            for n in NATIVE {
-                let at = std::format!("/* {}:", n.maj);
+            let rows = NATIVE.iter().map(|n| (n.maj, n.init, n.name));
+            for (maj, init, name) in rows.chain(NO_UNIT.iter().copied()) {
+                let at = std::format!("/* {maj}:");
                 // An entry is one line, or two when its arguments wrap (wsdisplay, wsmouse):
                 // then the next line, which closes it, belongs to it.
                 let all: Vec<&str> = text.lines().collect();
@@ -1266,14 +1308,12 @@ mod tests {
                     })
                     .collect();
                 let [line] = lines.as_slice() else {
-                    std::panic!("{path}: {} lines for major {}", lines.len(), n.maj);
+                    std::panic!("{path}: {} lines for major {}", lines.len(), maj);
                 };
                 assert!(
-                    line.starts_with(&std::format!("{}(", n.init))
-                        && line.contains(&std::format!(",{})", n.name)),
-                    "{path}: {line}: not {}(.., {})",
-                    n.init,
-                    n.name
+                    line.starts_with(&std::format!("{init}("))
+                        && line.contains(&std::format!(",{name})")),
+                    "{path}: {line}: not {init}(.., {name})"
                 );
             }
         }

@@ -57,15 +57,14 @@
 //! - A slot whose driver is not ported holds `cdev_notdef()` (`bdev_notdef()`), where the C
 //!   writes the driver's initialiser with a count (`cdev_disk_init(NWD,wd)`): its entry points
 //!   answer `ENODEV` instead of the `ENXIO` a count of 0 would give, and `d_type` is 0. The
-//!   drivers whose entries are in these tables are `wd` (0 block, 3 character, M16a; `NWD` is
-//!   0 on arm64, and since N7.7h wd(4) is not built here: its slots are
-//!   `bdev_disk_init(NWD, ..)` and `cdev_disk_init(NWD, ..)` over stand-ins that answer
-//!   `ENXIO`, which a count of 0 never stores, as the C's macros never read the names they
-//!   paste), `mm` (2), `com` (8), `lpt` (16, `NLPT` 0), `midi` (52), `pf` (73) and
-//!   `gpio` (88). Every other driver present (`cn` 0, `ctty` 1, `pts`/`ptc` 5 and 6, `log` 7,
+//!   one driver whose entries are in these tables is `mm` (2). `wd` (0 block, 3 character),
+//!   `com` (8), `lpt` (16), `midi` (52) and `gpio` (88) have no unit here (`NWD` and `NLPT`
+//!   are 0; no `com`, `midi` or `gpio` attaches): their row is the kernel's `NoUnit` (N9.1),
+//!   whose open answers `ENXIO`, and their sources are frozen until N10.
+//!   Every other driver present (`cn` 0, `ctty` 1, `pts`/`ptc` 5 and 6, `log` 7,
 //!   `wsdisplay` 12, `sd` 4 block and 13 character, `cd` 6 and 15, `filedesc` 22, `bpf` 23,
 //!   `vnd` 14 and 41, `audio` 42, `random` 45, `rd` 17 and 47, `usb` 61, `uhid` 62, `ugen` 63,
-//!   `ucom` 66, `wskbd`, `wsmouse` and `wsmux` 67 to 69, `bio` 79, `ptm` 81, `diskmap` 90,
+//!   `ucom` 66, `wskbd`, `wsmouse` and `wsmux` 67 to 69, `pf` 73, `bio` 79, `ptm` 81, `diskmap` 90,
 //!   `fuse` 92 (feature `fuse`) and `ipmi` 96) is a native row of the kernel's switch
 //!   (`sys::specdev::cdev_role`, N8.8b): its slot here holds `cdev_notdef()`
 //!   (`bdev_notdef()`), which the lookup never reads.
@@ -82,32 +81,10 @@
 use core::cell::Cell;
 
 use crate::arch::arm64::arm64::mem::{mmclose, mmioctl, mmmmap, mmopen, mmrw};
-use crate::dev::gpio::gpio::{NGPIO, gpioclose, gpioioctl, gpioopen};
-use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
-use crate::dev::ic::lpt::{lptclose, lptopen, lptwrite};
-use crate::dev::midi::{NMIDI, midiclose, midiioctl, midikqfilter, midiopen, midiread, midiwrite};
 use crate::machine::conf::Devsw;
-use crate::sys::conf::{
-    Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_disk_init, cdev_gpio_init, cdev_lpt_init,
-    cdev_midi_init, cdev_mm_init, cdev_notdef, cdev_tty_init,
-};
-use crate::sys::errno::Errno;
+use crate::sys::conf::{Bdevsw, Cdevsw, bdev_notdef, cdev_mm_init, cdev_notdef};
 use crate::sys::param::NODEV;
 use crate::sys::types::{Dev, major, makedev, minor};
-
-/// `NLPT`: arm64's GENERIC has no `lpt` (M16d).
-pub const NLPT: i32 = 0;
-
-/// `NCOM`: `com* at fdt?` and `com* at acpi?` in GENERIC.
-pub const NCOM: i32 = 1;
-
-/// `NWSDISPLAY`: `wsdisplay* at simplefb?` in GENERIC (M13; its other lines wait for viogpu, the drm drivers, ssdfb and udl).
-pub const NWSDISPLAY: i32 = 1;
-
-/// `NWD`: config(8)'s count for `wd*` (`wd.h`): GENERIC has no `wd`: the entry points answer `ENXIO`, as the C's `NWD` of 0 makes them
-/// (wd(4) is built for `machine_x86` only since N7.7h: its slots pass stand-ins that answer `ENXIO`,
-/// which `bdev_disk_init`/`cdev_disk_init` never store with a count of 0).
-pub const NWD: i32 = 0;
 
 /// An empty block slot.
 const fn bnotdef() -> Cell<Bdevsw> {
@@ -121,16 +98,7 @@ const fn cnotdef() -> Cell<Cdevsw> {
 
 /// `bdevsw[]`.
 pub static BDEVSW: Devsw<Bdevsw, 19> = Devsw([
-    // 0: ST506/ESDI/IDE disk (`bdev_disk_init(NWD,wd)`, `NWD` 0: wd is not built)
-    Cell::new(bdev_disk_init(
-        NWD,
-        |_, _, _, _| Err(Errno::ENXIO),
-        |_, _, _, _| Err(Errno::ENXIO),
-        |_| {},
-        |_, _, _, _, _| Err(Errno::ENXIO),
-        |_, _, _, _| Err(Errno::ENXIO),
-        |_| 0,
-    )),
+    bnotdef(), // 0: ST506/ESDI/IDE disk (no unit: the kernel's row)
     bnotdef(), // 1: swap pseudo-device (sw: uvm_swap.c, not ported)
     bnotdef(), // 2: was floppy diskette
     bnotdef(), // 3
@@ -159,23 +127,12 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     Cell::new(cdev_mm_init(
         1, mmopen, mmclose, mmrw, mmrw, mmioctl, mmmmap,
     )),
-    // 3: ST506/ESDI/IDE disk (`cdev_disk_init(NWD,wd)`, `NWD` 0: wd is not built)
-    Cell::new(cdev_disk_init(
-        NWD,
-        |_, _, _, _| Err(Errno::ENXIO),
-        |_, _, _, _| Err(Errno::ENXIO),
-        |_, _, _| Err(Errno::ENXIO),
-        |_, _, _| Err(Errno::ENXIO),
-        |_, _, _, _, _| Err(Errno::ENXIO),
-    )),
+    cnotdef(), // 3: ST506/ESDI/IDE disk (no unit: the kernel's row)
     cnotdef(), // 4 was /dev/drum
     cnotdef(), // 5: pseudo-tty slave (the kernel's row)
     cnotdef(), // 6: pseudo-tty master (the kernel's row)
     cnotdef(), // 7: /dev/klog (the kernel's row)
-    // 8: serial port
-    Cell::new(cdev_tty_init(
-        NCOM, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
-    )),
+    cnotdef(), // 8: serial port (the kernel's row)
     cnotdef(), // 9: was floppy disk
     cnotdef(), // 10
     cnotdef(), // 11: Sony CD-ROM
@@ -183,8 +140,7 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 13: SCSI disk (the kernel's row)
     cnotdef(), // 14: was: SCSI tape
     cnotdef(), // 15: SCSI CD-ROM (the kernel's row)
-    // 16: parallel printer (NLPT 0: every slot answers ENXIO, as in the C)
-    Cell::new(cdev_lpt_init(NLPT, lptopen, lptclose, lptwrite)),
+    cnotdef(), // 16: parallel printer (no unit: the kernel's row)
     cnotdef(), // 17: SCSI autochanger (ch: not ported)
     cnotdef(), // 18: was: concatenated disk driver
     cnotdef(), // 19
@@ -220,22 +176,13 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 49: Bt848 video capture device (bktr: not ported)
     cnotdef(), // 50: Kernel symbols device (ksyms: not ported)
     cnotdef(), // 51: kernel statistics (kstat: not ported)
-    // 52: MIDI I/O
-    Cell::new(cdev_midi_init(
-        NMIDI,
-        midiopen,
-        midiclose,
-        midiread,
-        midiwrite,
-        midiioctl,
-        midikqfilter,
-    )),
+    cnotdef(), // 52: MIDI I/O (no unit: the kernel's row)
     cnotdef(), // 53 was: sequencer I/O
     cnotdef(), // 54 was: RAIDframe disk driver
     cnotdef(), // 55:
     // The following slots are reserved for isdn4bsd.
-    cnotdef(),                                                        // 56: i4b main device
-    cnotdef(),                                                        // 57: i4b control device
+    cnotdef(), // 56: i4b main device
+    cnotdef(), // 57: i4b control device
     cnotdef(), // 58: i4b raw b-channel access
     cnotdef(), // 59: i4b trace device
     cnotdef(), // 60: i4b phone device
@@ -266,7 +213,7 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 85
     cnotdef(), // 86
     cnotdef(), // 87: drm (not ported)
-    Cell::new(cdev_gpio_init(NGPIO, gpioopen, gpioclose, gpioioctl)), // 88: GPIO interface
+    cnotdef(), // 88: GPIO interface (no unit: the kernel's row)
     cnotdef(), // 89: vscsi (not ported)
     cnotdef(), // 90: disk mapper (the kernel's row)
     cnotdef(), // 91: pppx (not ported)

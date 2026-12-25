@@ -75,12 +75,11 @@ use kernel::dev::wscons::wskbd::WskbdDriver;
 use kernel::dev::wscons::wsmouse::WsmouseDriver;
 use sysdefs::base::types::Paddr;
 
-use crate::dev::ic::com::comopen;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::fdt::{fdt_find_cons, stdout_node};
 use crate::sys::device::{CD_COCOVM, Cfdriver, DV_DISK, DV_DULL, DV_TTY};
 use crate::sys::errno::Errno;
-use crate::sys::specdev::{SERIAL_MAJOR, legacy_major_of, serial_row_set};
+use crate::sys::specdev::{SERIAL_MAJOR, serial_row_is_taken, serial_row_set};
 use crate::sys::termios::B115200;
 use crate::sys::ttydefaults::TTYDEF_CFLAG;
 use crate::sys::types::makedev;
@@ -192,7 +191,8 @@ pub fn bioattach(_nunits: i32) {}
 /// `pluart_init_cons` (`pluart_fdt.c`) with `pluartcnattach`'s half that is the console
 /// table's: the PL011 `/chosen` names becomes the console (the kernel's `pluartcnattach`
 /// maps it), in com's character device slot. `ENOMEM` when its registers cannot be mapped,
-/// `ENXIO` when no `com` slot exists, as the C's.
+/// `ENXIO` when another console driver has the slot, as the C's (whose loop then finds no
+/// `comopen`).
 pub fn pluart_init_cons() -> Result<(), Errno> {
     let Some(node) = fdt_find_cons(b"arm,pl011") else {
         return Ok(());
@@ -208,8 +208,8 @@ pub fn pluart_init_cons() -> Result<(), Errno> {
         TTYDEF_CFLAG,
     )?;
 
-    // Look for major of com(4) to replace (the lookup's slot is that major's).
-    if legacy_major_of(comopen) != Some(SERIAL_MAJOR) {
+    // Look for major of com(4) to replace: its slot, unless a console driver has it.
+    if serial_row_is_taken() {
         return Err(Errno::ENXIO);
     }
 
