@@ -131,7 +131,7 @@ crate::c_abi! {
     struct ip6_rthdr0 = Ip6Rthdr0;
     struct ip6_frag = Ip6Frag;
     struct ip6_hdr = Ip6Hdr { ip6_flow = "ip6_ctlun.ip6_un1.ip6_un1_flow", ip6_plen = "ip6_ctlun.ip6_un1.ip6_un1_plen", ip6_nxt = "ip6_ctlun.ip6_un1.ip6_un1_nxt", ip6_hlim = "ip6_ctlun.ip6_un1.ip6_un1_hlim" };
-kernel after "sys/param.h", "sys/systm.h", "sys/mbuf.h", "sys/socket.h", "netinet/in.h";
+    kernel after "sys/param.h", "sys/systm.h", "sys/mbuf.h", "sys/socket.h", "netinet/in.h";
 }
 
 /// `IPV6_VERSION`: the version in `ip6_vfc`.

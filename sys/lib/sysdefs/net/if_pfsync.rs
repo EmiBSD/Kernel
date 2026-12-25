@@ -163,8 +163,8 @@ crate::c_abi! {
     rust PfsyncSubhClr, PfsyncSubhBus;
     struct pfsyncstats = Pfsyncstats;
     struct pfsyncreq = Pfsyncreq;
-unchecked PFSYNC_ACTIONS "a table of strings, the C's an initializer; a test-ref test compares it";
-kernel after "sys/param.h", "sys/refcnt.h", "sys/mutex.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/in.h", "netinet/ip_ipsp.h", "netinet/tcp_fsm.h", "net/pfvar.h";
+    unchecked PFSYNC_ACTIONS "a table of strings, the C's an initializer; a test-ref test compares it";
+    kernel after "sys/param.h", "sys/refcnt.h", "sys/mutex.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/in.h", "netinet/ip_ipsp.h", "netinet/tcp_fsm.h", "net/pfvar.h";
 }
 
 /// `PFSYNC_VERSION`.

@@ -104,8 +104,8 @@ crate::c_abi! {
     struct pflow_v10_header = PflowV10Header;
     struct pflowstats = Pflowstats;
     struct pflowreq = Pflowreq;
-rust PFLOW_MINMTU;
-kernel after "sys/param.h", "sys/mutex.h", "sys/rwlock.h", "sys/timeout.h", "sys/task.h", "sys/mbuf.h", "sys/socket.h", "net/if.h", "net/if_var.h", "netinet/in.h";
+    rust PFLOW_MINMTU;
+    kernel after "sys/param.h", "sys/mutex.h", "sys/rwlock.h", "sys/timeout.h", "sys/task.h", "sys/mbuf.h", "sys/socket.h", "net/if.h", "net/if_var.h", "netinet/in.h";
 }
 
 /// `PFLOW_ID_LEN`.

@@ -76,13 +76,13 @@ use core::mem::size_of;
 use crate::netinet::ip_var::Ipovly;
 use crate::netinet::udp::Udphdr;
 
-// Names for UDP sysctl objects.
-
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/ip.h", "netinet/ip_var.h", "netinet/udp.h";
     struct udpiphdr = Udpiphdr;
     struct udpstat = Udpstat;
 }
+
+// Names for UDP sysctl objects.
 
 /// Checksum UDP packets.
 pub const UDPCTL_CHECKSUM: i32 = 1;

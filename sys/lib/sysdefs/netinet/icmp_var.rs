@@ -71,7 +71,7 @@ use crate::netinet::ip_icmp::ICMP_MAXTYPE;
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/in_systm.h", "netinet/ip.h", "netinet/ip_icmp.h";
     struct icmpstat = Icmpstat;
-rust ICMP_NHIST;
+    rust ICMP_NHIST;
 }
 
 /// The histograms' length: one counter per ICMP type, `ICMP_MAXTYPE + 1`.

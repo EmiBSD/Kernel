@@ -66,8 +66,6 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-// hfsc class flags
-
 crate::c_abi! {
     after "sys/types.h";
     struct hfsc_pktcntr = HfscPktcntr;
@@ -75,6 +73,8 @@ crate::c_abi! {
     struct hfsc_class_stats = HfscClassStats;
     kernel HFSC_DEFAULT_QLIMIT;
 }
+
+// hfsc class flags
 
 /// `HFSC_DEFAULTCLASS`: the default class.
 pub const HFSC_DEFAULTCLASS: i32 = 0x1000;

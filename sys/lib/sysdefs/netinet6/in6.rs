@@ -212,8 +212,8 @@ crate::c_abi! {
     struct ipv6_mreq = Ipv6Mreq;
     struct in6_pktinfo = In6Pktinfo;
     struct ip6_mtuinfo = Ip6Mtuinfo;
-unchecked CTL_IPV6PROTO_NAMES "a table of names and types; a test-ref test compares it";
-unchecked IPV6CTL_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked CTL_IPV6PROTO_NAMES "a table of names and types; a test-ref test compares it";
+    unchecked IPV6CTL_NAMES "a table of names and types; a test-ref test compares it";
 }
 
 /// Buffer length for strings containing printable IPv6 addresses.
@@ -952,6 +952,7 @@ mod tests {
         assert_complete(&defs, "IPV6CTL_", &[&ctl[..], &["IPV6CTL_NAMES"]].concat());
         assert_eq!(defs["IPV6PROTO_MAXID"], "(IPPROTO_DIVERT + 1)");
     }
+
     /// The sysctl name tables pair by pair against the header's initializers.
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

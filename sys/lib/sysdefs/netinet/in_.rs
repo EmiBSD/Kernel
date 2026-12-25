@@ -145,8 +145,6 @@ use core::mem::size_of;
 use crate::base::endian::htonl;
 use crate::base::types::{InPort, SaFamily};
 
-// Protocols
-
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "netinet/in.h";
     struct in_addr = InAddr;
@@ -160,6 +158,8 @@ crate::c_abi! {
         INADDR_ALLHOSTS_GROUP, INADDR_ALLROUTERS_GROUP, INADDR_CARP_GROUP, INADDR_PFSYNC_GROUP,
         INADDR_MAX_LOCAL_GROUP;
 }
+
+// Protocols
 
 /// Dummy for IP.
 pub const IPPROTO_IP: i32 = 0;

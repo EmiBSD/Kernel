@@ -173,13 +173,13 @@
 
 use crate::net::if_::{if_gbps, if_kbps, if_mbps};
 
-// Ethernet
-
 crate::c_abi! {
     after "sys/types.h";
     struct ifmedia_baudrate = IfmediaBaudrate;
     rust IFMEDIA_BAUDRATE_DESCRIPTIONS;
 }
+
+// Ethernet
 
 /// `IFM_ETHER`.
 pub const IFM_ETHER: u64 = 0x0000_0000_0000_0100;

@@ -151,8 +151,8 @@ crate::c_abi! {
     differs align Icmp6Dataun "byte aligned, so the packed headers can hold it; the C's union is 4-byte aligned";
     kernel enum icmp6stat_counters = Icmp6statCounters;
     kernel const icp6s_ncounters = ICP6S_NCOUNTERS;
-unchecked ICMPV6CTL_NAMES "a table of names and types; a test-ref test compares it";
-kernel after "sys/param.h", "sys/mutex.h", "sys/refcnt.h", "sys/socket.h", "net/route.h", "netinet/in.h";
+    unchecked ICMPV6CTL_NAMES "a table of names and types; a test-ref test compares it";
+    kernel after "sys/param.h", "sys/mutex.h", "sys/refcnt.h", "sys/socket.h", "net/route.h", "netinet/in.h";
 }
 
 /// `IPV6_MMTU - sizeof(struct ip6_hdr) - sizeof(struct icmp6_hdr)`.
@@ -1622,6 +1622,7 @@ mod tests {
             assert_eq!(*ours, htonl(*host), "{name}");
         }
     }
+
     /// The sysctl name tables pair by pair against the header's initializers.
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

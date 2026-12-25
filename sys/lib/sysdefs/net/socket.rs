@@ -88,8 +88,6 @@ use core::ffi::c_long;
 
 use crate::base::types::{Gid, Pid, SaFamily, Socklen, Uid};
 
-// Types
-
 crate::c_abi! {
     kernel after "sys/types.h";
     struct linger = Linger;
@@ -103,6 +101,8 @@ crate::c_abi! {
     kernel SOCK_TYPE_MASK, SOCK_NONBLOCK_INHERIT;
     rust CMSG_DATA_OFFSET;
 }
+
+// Types
 
 /// Stream socket.
 pub const SOCK_STREAM: i32 = 1;

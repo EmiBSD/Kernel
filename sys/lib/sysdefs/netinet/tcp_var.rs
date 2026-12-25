@@ -68,8 +68,6 @@ use core::mem::size_of;
 
 use crate::net::socket::SockaddrStorage;
 
-// Names for TCP sysctl objects.
-
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h", "netinet/in.h", "netinet/tcp.h", "netinet/tcp_timer.h";
     kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
@@ -77,6 +75,8 @@ crate::c_abi! {
     struct tcpstat = Tcpstat;
     struct tcp_ident_mapping = TcpIdentMapping;
 }
+
+// Names for TCP sysctl objects.
 
 /// Enable RFC1323 timestamps/scaling.
 pub const TCPCTL_RFC1323: i32 = 1;

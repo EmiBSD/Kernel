@@ -62,12 +62,12 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-// mbuf types
-
 crate::c_abi! {
     after "sys/types.h";
     struct mbstat = Mbstat;
 }
+
+// mbuf types
 
 /// `MT_FREE`: should be on free list.
 pub const MT_FREE: i32 = 0;

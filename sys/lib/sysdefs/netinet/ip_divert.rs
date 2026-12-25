@@ -51,13 +51,13 @@
 
 use core::mem::size_of;
 
-// Names for divert sysctl objects.
-
 crate::c_abi! {
     after "sys/types.h", "sys/socket.h", "netinet/in.h";
     struct divstat = Divstat;
-kernel const divs_ncounters = DIVS_NCOUNTERS;
+    kernel const divs_ncounters = DIVS_NCOUNTERS;
 }
+
+// Names for divert sysctl objects.
 
 /// Receive buffer space.
 pub const DIVERTCTL_RECVSPACE: i32 = 1;
