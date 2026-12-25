@@ -1161,6 +1161,9 @@ struct Member {
     bit_end: Option<i128>,
 }
 
+/// How deep a member of the type itself is in clang's dump of `struct emi_w_T`.
+const TOP: usize = 4;
+
 /// The members of each bound type, by our name of it, out of clang's `-fdump-record-layouts`:
 /// the lines below the one member `w` of its `struct emi_w_T`, `8 |     long l` or, for a
 /// bit-field (byte, first and last bit), `0:4-7 |     u_char vh`.
@@ -1178,7 +1181,7 @@ fn read_members(dump: &str) -> Result<BTreeMap<String, Vec<Member>>> {
         }
         let member = what.trim_start();
         let depth = what.len() - member.len();
-        let Some(t) = ours.as_ref().filter(|_| depth >= 4) else {
+        let Some(t) = ours.as_ref().filter(|_| depth >= TOP) else {
             continue;
         };
         let unread = || format!("clang's layout not understood: {line}");
@@ -1217,7 +1220,14 @@ fn member_sizes(members: &BTreeMap<String, Vec<Member>>) -> String {
     for (t, all) in members {
         for (i, m) in leaves(all) {
             if m.bit_end.is_none() && !m.ty.ends_with("[]") {
-                let _ = writeln!(c, "const __int128 emi_m_{t}__{i} = sizeof({});", m.ty);
+                // A structure with no name cannot be written; a member of the type itself
+                // is asked through it instead.
+                let of = if m.ty.contains("(unnamed") && m.depth == TOP {
+                    format!("((emi_{t} *)0)->{}", m.name)
+                } else {
+                    m.ty.clone()
+                };
+                let _ = writeln!(c, "const __int128 emi_m_{t}__{i} = sizeof({of});");
             }
         }
     }
@@ -1268,6 +1278,10 @@ fn cover(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) -> 
         return errors;
     }
     for (i, m) in leaves(members) {
+        // `int :7;`: padding the C cannot name, so nothing here stands for it.
+        if m.name.is_empty() && m.bit_end.is_some() {
+            continue;
+        }
         let end = m
             .bit_end
             .unwrap_or_else(|| m.start + int(format!("emi_m_{r}__{i}")));
@@ -2593,8 +2607,52 @@ struct fix_head { u_int tag; u_int _pad; };
         );
         let check = ask("element", &f, &header).unwrap();
         build("element", &f, &check).unwrap();
+        // The parent, whose member's type has no name, is measured too.
+        let parent = with(
+            &f,
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixSet {\n    pub n: i32,\n    pub member: [FixMember; 4],\n}\n\
+             /* </CODE> */",
+        );
+        let parent = with(
+            &parent,
+            "struct fix_set.member[] = FixMember;\n",
+            "struct fix_set.member[] = FixMember;\n    struct fix_set = FixSet;\n",
+        );
+        let check = ask("parent", &parent, &header).unwrap();
+        build("parent", &parent, &check).unwrap();
         let wider = with(&header, "u_int b; } member", "u_int b; u_int c; } member");
         assert!(ask("wider", &f, &wider).is_err());
+    }
+
+    #[test]
+    fn a_bit_field_with_no_name_is_no_member() {
+        let header = format!("{HEADER}\nstruct fix_bits {{ u_int :7; u_int set:1; u_char n; }};\n");
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C, align(4))]\npub struct FixBits {\n    pub flags: u8,\n    pub n: u8,\n}\n\
+             /* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    struct fix_bits = FixBits { flags: bits \"set\" };\n",
+        );
+        let check = ask("unnamed", &f, &header).unwrap();
+        build("unnamed", &f, &check).unwrap();
+        // A named one still has to be somewhere.
+        let named = with(&header, "u_int :7;", "u_int other:7;");
+        let said = ask(
+            "named",
+            &f,
+            &with(
+                &named,
+                "u_int set:1; u_char n;",
+                "u_int set:1; u_char n; u_char m;",
+            ),
+        );
+        assert!(said.is_err(), "{said:?}");
     }
 
     #[test]
