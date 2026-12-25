@@ -129,11 +129,14 @@
 //!   system-wide where the C reads its own list's emptiness: the same answer when no
 //!   registration exists, one locked walk when some do.
 
+use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal::cpu::intr::IPL_HIGH;
+use hal::cpu::trap::Faulted;
 use hal::mem::malloc::{M_WAITOK, MBox};
+use hal::mem::peek::Peek;
 use hal::sync::klock;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
@@ -174,6 +177,11 @@ impl SigioRef {
     /// stale number after its owner's death reads as the C's pointer before it was cleared).
     pub fn sigio_addr(&self) -> usize {
         self.sir_sigio.load(Ordering::Relaxed)
+    }
+
+    /// [`SigioRef::sigio_addr`] of the slot at `at + off`, for ddb (`hal::mem::peek`).
+    pub(crate) fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        p.usize(at.wrapping_add(off), offset_of!(Self, sir_sigio))
     }
 
     /// The address of this registration slot, which a registration records (`sio_myref`).

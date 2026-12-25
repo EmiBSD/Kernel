@@ -79,11 +79,13 @@
 //! as data; what that function does is the operator's, and nothing here checks it. Its
 //! `peek` takes the addresses ddb reads (arm64's `db_get_value`, `db_trace`'s: the words of
 //! a frame chain that starts at a trap frame, at a panic's own frame or at the address the
-//! operator typed after `trace`), each read by `hal`'s own one-load function through the
+//! operator typed after `trace`; and the members of the mbuf, socket or route at the address
+//! typed after `show mbuf`, `socket` or `route`, and at the addresses those members hold,
+//! `hal::mem::peek`), each read by `hal`'s own one-load function through the
 //! same checkpoint. Nobody vouches for those addresses: ddb trusts its operator, as the C's
 //! `db_read_bytes` does, and the load only reads, into a register, as bytes (an address that
 //! is device memory is read like any other, as in the C); a page that is not mapped is a
-//! fault recovered at the session's depth, so a bad address ends the trace instead of the
+//! fault recovered at the session's depth, so a bad address ends the command instead of the
 //! kernel (with no thread running nothing is armed, and the load is a plain one, as the
 //! C's). The token goes with ddb when the debugger moves into `hal` (N9). The
 //! other holder of `kcopy` is a `hal::user::ForeignWindow`, which the kernel map's token

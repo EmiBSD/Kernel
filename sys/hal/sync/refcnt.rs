@@ -102,10 +102,13 @@
 //!   reported where it happens. `Refcnt` frees nothing itself; the owning handles that free
 //!   at zero ([`crate::mem::pool::PoolArc`]) keep a count of their own.
 
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicU32, Ordering, fence};
 
 use crate::assert::hal_panic;
 use crate::bridges;
+use crate::cpu::trap::Faulted;
+use crate::mem::peek::Peek;
 use crate::sync::sleep::{self, INFSLP, PWAIT, chan};
 
 /// `struct refcnt`: a reference count.
@@ -115,6 +118,12 @@ pub struct Refcnt {
 }
 
 impl Refcnt {
+    /// [`Refcnt::read`] of the count at `at + off`: a debugger's read by address
+    /// (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<u32, Faulted> {
+        p.u32(at.wrapping_add(off), offset_of!(Self, refs))
+    }
+
     /// `REFCNT_INITIALIZER()` / `refcnt_init`: one reference, the creator's.
     pub const fn new() -> Self {
         Self {

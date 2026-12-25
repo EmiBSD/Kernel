@@ -198,13 +198,15 @@
 //!   `&mut`) and put back, O(k) for the C's walk of k mbufs. `tcp_output` reads
 //!   `SS_ISSENDING` as the atomic it is instead of the C's `sb_mtx` section for it, so it
 //!   takes the mutex once per data segment, as the C takes it once per call (N6.2a).
+//! - N9.11: `sobuf_print` (`uipc_socket.c`) is here, beside the members it reads by address.
 
-use core::mem;
+use core::mem::{self, offset_of};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_MPFLOOR;
 use hal::ds::owned::{OwnedSlist, SlistIter};
 use hal::mem::malloc::MArc;
+use hal::mem::peek::Peek;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::rwlock::{RW_INTR, RW_NOSLEEP, RawRwlock, WriteWitness};
 use hal::sync::sleep::PCATCH;
@@ -213,6 +215,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::socket::{Cmsghdr, cmsg_align, cmsg_len, cmsg_space};
 
 use crate::assert::{kassert, kpanic};
+use crate::ddb::peek::Stopped;
 use crate::file::event::Klist;
 use crate::net::mbuf::{
     Ext, M_DONTWAIT, M_EOR, M_EXT, M_ZEROIZE, MAXMCLBYTES, MBUF_MEM_LIMIT, MCLBYTES, MLEN, MNext,
@@ -1923,6 +1926,42 @@ pub fn sbcheck<G: ProcGlue>(g: &SbGuard<'_, G>) {
         ));
         kpanic(format_args!("sbcheck"));
     }
+}
+
+/// `sobuf_print(sb, pr)` (`DDB`): the state of the buffer at `sb`.
+pub(super) fn sobuf_print<G: ProcGlue>(
+    p: &Peek<'_>,
+    sb: usize,
+    pr: &mut dyn core::fmt::Write,
+) -> Result<(), Stopped> {
+    let n = |off| p.u64(sb, off);
+    writeln!(pr, "\tsb_cc: {}", n(offset_of!(Sockbuf<G>, cc))?)?;
+    writeln!(pr, "\tsb_datacc: {}", n(offset_of!(Sockbuf<G>, datacc))?)?;
+    writeln!(pr, "\tsb_hiwat: {}", n(offset_of!(Sockbuf<G>, hiwat))?)?;
+    writeln!(pr, "\tsb_wat: {}", n(offset_of!(Sockbuf<G>, wat))?)?;
+    writeln!(pr, "\tsb_mbcnt: {}", n(offset_of!(Sockbuf<G>, mbcnt))?)?;
+    writeln!(pr, "\tsb_mbmax: {}", n(offset_of!(Sockbuf<G>, mbmax))?)?;
+    writeln!(
+        pr,
+        "\tsb_lowat: {}",
+        p.i64(sb, offset_of!(Sockbuf<G>, lowat))?
+    )?;
+    writeln!(
+        pr,
+        "\tsb_flags: {:04x}",
+        p.u16(sb, offset_of!(Sockbuf<G>, flags))?
+    )?;
+    writeln!(
+        pr,
+        "\tsb_state: {:04x}",
+        p.u32(sb, offset_of!(Sockbuf<G>, state))?
+    )?;
+    writeln!(
+        pr,
+        "\tsb_timeo_nsecs: {}",
+        n(offset_of!(Sockbuf<G>, timeo_nsecs))?
+    )?;
+    Ok(())
 }
 /* </CODE> */
 

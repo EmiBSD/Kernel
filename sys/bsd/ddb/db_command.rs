@@ -150,9 +150,11 @@
 //!   `hal::cpu::thread`, `kernel::base::log`'s message buffer (`show msgbuf`) and
 //!   `kernel::fs::nfs::nfs_debug`'s printers.
 //! - U34 (the user, 2026-11-28): the module is redesigned but not `forbid`; `lineage.toml`
-//!   lists what still holds `unsafe` (`unsafe_left`): `db_addr_as` and its callers' typed
-//!   views of an operator's address (`show mbuf`, `socket`, `route`) and
-//!   `DB_LAST_COMMAND`, all until ddb moves (N9).
+//!   lists what still holds `unsafe` (`unsafe_left`): `DB_LAST_COMMAND`, until ddb moves (N9).
+//! - N9.11: `show mbuf`, `socket` and `route` no longer make a typed reference of the operator's
+//!   address (LZ's `db_addr_as`, `unsafe`): the kernel's printers read what they show through
+//!   the token's `peek`, and an address that faults ends the command as a fault in `call` does,
+//!   where it entered ddb again and panicked.
 //! - `show tdb` and `show all tdbs` (N8.7) are the kernel's `db_show_tdb`, which looks for the
 //!   operator's address among the SAs on the tables and never follows it: an address that is
 //!   no SA's prints nothing where the C reads what is there.
@@ -162,6 +164,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 use hal::cpu::trap::DbCallToken;
+use hal::mem::peek::Peek;
 use hal::sync::once::OnceStatic;
 
 use crate::ddb::db_expr::db_expression;
@@ -180,26 +183,27 @@ use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::proc_glue::tfind;
-use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
-use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, boot, curcpu, curproc};
 use crate::machine::db_machdep::{
     DB_MACHINE_COMMAND_TABLE, DbAddr, DbExpr, PrFn, db_regs, db_stack_trace_print, pc_regs,
 };
 use crate::machine::intr::spl0;
-use crate::net::route::{db_show_rtable, db_show_rtentry};
-use crate::sys::mbuf::Mbuf;
+use crate::net::if_var::sa_token;
 use crate::sys::reboot::{
     RB_AUTOBOOT, RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
 use crate::sys::socket::{AF_INET, AF_INET6};
-use crate::sys::socketvar::Socket;
+use crate::sys::types::SaFamily;
 use crate::unported;
 use kernel::base::log::Buf;
 use kernel::base::log::{msgbuf_header, msgbuf_read};
 use kernel::base::prf::{Str, db_printf};
 use kernel::base::reboot::reboot;
+use kernel::ddb::peek::Stopped;
+use kernel::net::mbuf::{m_print, m_print_chain, m_print_packet};
+use kernel::net::route;
+use kernel::net::socket::so_print;
 use kernel::netinet::ip_ipsp::db_show_tdb;
 use kernel::vm::meter::uvmexp_print;
 
@@ -466,14 +470,20 @@ pub fn db_command(
     Ok(())
 }
 
-/// The address a printer command was given, as a reference to a `T`; `None` for 0.
-///
-/// # Safety
-///
-/// `addr` is 0 or the address of a live `T`: the debugger's user vouches for it, as in C.
-unsafe fn db_addr_as<'a, T>(addr: DbExpr) -> Option<&'a T> {
-    // SAFETY: the caller's guarantee.
-    unsafe { (addr as usize as *const T).as_ref() }
+/// A printer that reads the address the operator typed (`show mbuf`, `socket`, `route`): its
+/// reads are the token's (`hal::mem::peek`), and one that faults ends the command as a fault in
+/// `call` does.
+fn db_peeked(
+    print: impl FnOnce(&Peek<'_>, &mut dyn fmt::Write) -> Result<(), Stopped>,
+) -> DbResult {
+    let token = db_call_token();
+    match print(&Peek::new(&|addr| token.peek(addr)), &mut DbOut) {
+        Err(Stopped::Fault(fault)) => {
+            db_printf(format_args!("{fault}"));
+            Err(db_error(Some("Faulted in DDB; continuing...\n")))
+        }
+        Ok(()) | Err(Stopped::Fmt) => Ok(()),
+    }
 }
 
 /// `db_buf_print_cmd`: `show buf[/f] addr`.
@@ -494,28 +504,24 @@ fn db_malloc_print_cmd(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]
 /// `db_mbuf_print_cmd`: `show mbuf[/cp] addr`: one mbuf, its chain (`c`) or its packet
 /// (`p`; `cp` deep).
 fn db_mbuf_print_cmd(addr: DbExpr, _have_addr: bool, _count: DbExpr, modif: &[u8]) -> DbResult {
-    // SAFETY: the user named an mbuf (db_addr_as).
-    let m: Option<&Mbuf> = unsafe { db_addr_as(addr) };
-    match modif {
-        [b'c', b'p', ..] | [b'p', b'c', ..] => m_print_packet(m, true, db_pr),
-        [b'c', ..] => m_print_chain(m, false, db_pr),
-        [b'p', ..] => m_print_packet(m, false, db_pr),
-        _ => {
-            if let Some(m) = m {
-                m_print(m, db_pr);
-            }
-        }
+    let m = addr as usize;
+    if m == 0 {
+        return Ok(());
     }
-    Ok(())
+    db_peeked(|p, pr| match modif {
+        [b'c', b'p', ..] | [b'p', b'c', ..] => m_print_packet(p, m, true, pr),
+        [b'c', ..] => m_print_chain(p, m, false, pr),
+        [b'p', ..] => m_print_packet(p, m, false, pr),
+        _ => m_print(p, m, pr),
+    })
 }
 
 /// `db_socket_print_cmd`: `show socket addr`.
 fn db_socket_print_cmd(addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]) -> DbResult {
-    // SAFETY: the user named a socket (db_addr_as).
-    if let Some(so) = unsafe { db_addr_as::<Socket>(addr) } {
-        so_print(so, db_pr);
+    match addr as usize {
+        0 => Ok(()),
+        so => db_peeked(|p, pr| so_print::<BsdProcGlue>(p, so, pr)),
     }
-    Ok(())
 }
 
 /// `db_mount_print_cmd`: `show mount[/f] addr`.
@@ -560,23 +566,38 @@ fn db_show_all_routes(addr: DbExpr, have_addr: bool, count: DbExpr, modif: &[u8]
     while count != 0 {
         count -= 1;
         if modif.first() != Some(&b'I') {
-            let _ = db_show_rtable(AF_INET, rtableid);
+            db_show_rtable(AF_INET, rtableid)?;
         }
         if modif.first() != Some(&b'i') {
-            let _ = db_show_rtable(AF_INET6, rtableid);
+            db_show_rtable(AF_INET6, rtableid)?;
         }
         rtableid = rtableid.wrapping_add(1);
     }
     Ok(())
 }
 
+/// The routes of a table, when the net lock is held.
+fn db_show_rtable(af: SaFamily, rtableid: u32) -> DbResult {
+    if sa_token().lend_net().is_none() {
+        db_printf(format_args!(
+            "rtable {rtableid}: the net lock is not held\n"
+        ));
+        return Ok(());
+    }
+    db_peeked(|p, pr| route::db_show_rtable(pr, p, af, rtableid))
+}
+
 /// `db_show_route`: `show route addr`.
 fn db_show_route(addr: DbExpr, _have_addr: bool, _count: DbExpr, _modif: &[u8]) -> DbResult {
-    // SAFETY: the user named a route (db_addr_as).
-    if let Some(rt) = unsafe { db_addr_as(addr) } {
-        let _ = db_show_rtentry(rt, u32::MAX);
+    let rt = addr as usize;
+    if rt == 0 {
+        return Ok(());
     }
-    Ok(())
+    if sa_token().lend_net().is_none() {
+        db_printf(format_args!("rtentry={rt:#x}: the net lock is not held\n"));
+        return Ok(());
+    }
+    db_peeked(|p, pr| route::db_show_rtentry(pr, p, rt))
 }
 
 /// `db_object_print_cmd`: `show object[/f] addr`.

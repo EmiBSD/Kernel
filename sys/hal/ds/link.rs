@@ -103,13 +103,15 @@
 //!   composed outside; no reference to the item outlives the call.
 
 use core::marker::PhantomData;
-use core::mem::align_of;
+use core::mem::{align_of, offset_of};
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
+use crate::cpu::trap::Faulted;
 use crate::ds::pinlist::{PinAdapter, PinList};
+use crate::mem::peek::Peek;
 use crate::mem::pool::{PoolBox, Pooled};
 use crate::sync::mutex::Mutexed;
 use crate::sync::netlock::NetLend;
@@ -132,6 +134,12 @@ pub struct Link<T: 'static> {
 }
 
 impl<T: 'static> Link<T> {
+    /// The address the link at `at + off` names, 0 for none: a debugger's read by address
+    /// (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        p.usize(at.wrapping_add(off), offset_of!(Self, ptr))
+    }
+
     /// No target (`NULL`).
     pub const fn new() -> Self {
         Self {
@@ -535,6 +543,14 @@ pub struct TaggedLink<A: Tagged, B: Tagged> {
 }
 
 impl<A: Tagged, B: Tagged> TaggedLink<A, B> {
+    /// The address the link at `at + off` names, its tag cleared, 0 for
+    /// none ([`TaggedLink::addr`]): a debugger's read by address
+    /// (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        p.usize(at.wrapping_add(off), offset_of!(Self, word))
+            .map(|w| w & !TAGS)
+    }
+
     /// An empty word (`NULL`).
     pub const fn new() -> Self {
         const {

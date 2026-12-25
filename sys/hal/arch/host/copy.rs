@@ -375,4 +375,16 @@ pub fn set_foreign_bytes(kva: usize, b: &[u8]) -> bool {
         Err(_) => false,
     }
 }
+
+/// The word at the aligned address `addr` of this process, as ddb's checked load reads the
+/// kernel's: for the tests of [`crate::mem::peek`], over objects of their own.
+#[cfg(test)]
+pub(crate) fn host_word(addr: usize) -> Result<u64, crate::cpu::trap::Faulted> {
+    // SAFETY: the tests that read through this give the address of a member of an object of
+    // theirs that is alive and that no other thread writes, and `Peek` reads the aligned words
+    // that overlap the member: each lies in a page the object is in, so it is mapped, and the
+    // value is only copied. Volatile, so bytes around the member (padding, a neighbour's) are
+    // read as the memory has them.
+    Ok(unsafe { core::ptr::with_exposed_provenance::<u64>(addr).read_volatile() })
+}
 /* </CODE> */

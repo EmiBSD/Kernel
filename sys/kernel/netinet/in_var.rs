@@ -124,6 +124,7 @@ pub const M_IPMADDR: i32 = 54;
 /// A `struct sockaddr_in` the kernel owns: its bytes in atomic words (`hal::ds::link::SaWords`).
 /// Valid all zero.
 #[derive(Debug, Default)]
+#[repr(transparent)]
 pub struct SinWords(SaWords);
 
 impl SinWords {

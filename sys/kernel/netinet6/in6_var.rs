@@ -175,6 +175,7 @@ const SIN6_ADDR: usize = 8;
 /// A `struct sockaddr_in6` the kernel owns: its bytes in atomic words (`hal::ds::link::SaWords`).
 /// Valid all zero.
 #[derive(Debug, Default)]
+#[repr(transparent)]
 pub struct Sin6Words(SaWords);
 
 impl Sin6Words {

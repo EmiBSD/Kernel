@@ -234,8 +234,8 @@ impl fmt::Display for Faulted {
 ///
 /// The holder's contract (`sys/hal/mem/trust.rs`): every address it passes to
 /// [`DbCallToken::call`] is the one the debugger's operator typed after `call`, and every
-/// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, or the
-/// address typed after `trace`), which ddb trusts, as the C; nothing here checks that a
+/// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, the
+/// address typed after `trace` or `show mbuf`, `socket` and `route`, or one read there), which ddb trusts, as the C; nothing here checks that a
 /// `call` address names a function of ten `long`s, or what a read address holds.
 pub struct DbCallToken {
     _private: (),
