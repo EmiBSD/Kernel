@@ -1855,8 +1855,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   the caches of those managed pages first (`cpu_idcache_wbinv_range`), as in C. agintc's
   attach puts back the boot CPU's interrupt mask as it found it (ampintc's unmasks), so the
   `qemu` self-tests that wait for an interrupt before the first context switch
-  (`selftest=uart`, `selftest=clock`) unmask it themselves through `machine::cpu::intr_enable`
-  (`intr_enable()`, new in the machine contract). The extents are absent
+  (`selftest=uart`, `selftest=clock`) unmask it themselves through `hal::cpu::intr_enable`
+  (`intr_enable()`). The extents are absent
   there too, so BARs must be assigned by the firmware (EDK2 does). `virtio* at pci?` is
   configured on arm64 as in GENERIC. PCI-PCI bridges (M16e, `ppb.c`, both archs): with no
   extents, a bridge needs its bus numbers and windows from the firmware too (EDK2 and OVMF
@@ -2054,7 +2054,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (transmit spreads over them by flow id; QEMU receives on queue 0 only). `kstat(4)` is
   compiled out (`NKSTAT` 0), its `NVLAN` blocks stay out (vlan(4) tags in software over it
   since N7.8d, U84). Its `init` calls `intr_barrier` for each queue vector, which waits for that vector's CPU to go through the
-  scheduler; so the kernel's `qemu` network self-test (`selftest::ping_gateway`, which
+  scheduler; so the kernel's `qemu` network self-test (`kernel::selftest::net::ping_gateway`, which
   configures the first Ethernet interface) runs after `cpu_boot_secondary_processors`, as
   OpenBSD's netstart(8) runs with every processor up.
 - `disklabel(8)` and `fdisk(8)` embed their manual page in a generated `manual.c` rendered

@@ -583,7 +583,7 @@ sys/                    seven directories, one purpose each
   lib/                  leaf crates, forbid: sysdefs/ (OpenBSD's types, constants and
                         shared structures), libkern/, libz/
   bsd/                  package `bsd`: the LandingZone tree still being replaced, deleted at N9
-                        kern/ uvm/ dev/ net/ netinet/ ... (LZ's sys/<x>), stand/ the kernel's boot entry
+                        kern/ uvm/ dev/ net/ ... (LZ's sys/<x>), stand/ the kernel's boot entry
   boot/                 the boot loaders, outside the zero-unsafe plan
                         libsa/ loader/ (boot(8)) efi/ arm64/ amd64/ (efiboot per arch)
 init/                   the Rust init, the kernel's self-test
