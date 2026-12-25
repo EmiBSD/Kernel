@@ -1207,6 +1207,21 @@ fn read_members(dump: &str) -> Result<BTreeMap<String, Vec<Member>>> {
     Ok(out)
 }
 
+/// The member `all[i]` as written from its outer type: `un.e.member`.
+fn path(all: &[Member], i: usize) -> String {
+    let mut names = vec![all[i].name.as_str()];
+    let mut depth = all[i].depth;
+    for m in all[..i].iter().rev() {
+        if m.depth < depth {
+            depth = m.depth;
+            names.push(m.name.as_str());
+        }
+    }
+    names.retain(|n| !n.is_empty());
+    names.reverse();
+    names.join(".")
+}
+
 /// The members of `all` that are made of no others, each with its number.
 fn leaves(all: &[Member]) -> impl Iterator<Item = (usize, &Member)> {
     let deeper = |i: usize| all.get(i + 1).is_some_and(|n| n.depth > all[i].depth);
@@ -1220,10 +1235,10 @@ fn member_sizes(members: &BTreeMap<String, Vec<Member>>) -> String {
     for (t, all) in members {
         for (i, m) in leaves(all) {
             if m.bit_end.is_none() && !m.ty.ends_with("[]") {
-                // A structure with no name cannot be written; a member of the type itself
-                // is asked through it instead.
-                let of = if m.ty.contains("(unnamed") && m.depth == TOP {
-                    format!("((emi_{t} *)0)->{}", m.name)
+                // A structure with no name cannot be written; the member is asked through
+                // the type itself instead.
+                let of = if m.ty.contains("(unnamed") {
+                    format!("((emi_{t} *)0)->{}", path(all, i))
                 } else {
                     m.ty.clone()
                 };
@@ -2621,6 +2636,25 @@ struct fix_head { u_int tag; u_int _pad; };
         );
         let check = ask("parent", &parent, &header).unwrap();
         build("parent", &parent, &check).unwrap();
+        // The same member one union and one structure deeper.
+        let nest = with(
+            &header,
+            "struct fix_set { int n; struct { u_int a; u_int b; } member[4]; };",
+            "struct fix_set { int n; union { struct { struct { u_int a; u_int b; } member[4]; } e; \
+             } un; };",
+        );
+        let parent = with(
+            &parent,
+            "pub member: [FixMember; 4],",
+            "pub un: [FixMember; 4],",
+        );
+        let parent = with(
+            &parent,
+            "struct fix_set.member[] = FixMember;\n",
+            "struct fix_set.un.e.member[] = FixMember;\n",
+        );
+        let check = ask("nest", &parent, &nest).unwrap();
+        build("nest", &parent, &check).unwrap();
         let wider = with(&header, "u_int b; } member", "u_int b; u_int c; } member");
         assert!(ask("wider", &f, &wider).is_err());
     }
