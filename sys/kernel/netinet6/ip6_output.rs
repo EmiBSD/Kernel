@@ -143,8 +143,8 @@
 //!   the C's errnos, `MLD6_HBH`'s is asserted at compile time: N6.5c review N5), and
 //!   [`ip6_copyexthdr`] copies the slice.
 //! - The IPv6 header: LZ's `mtod_ip6`/`mtod_ip6_store` (an unaligned copy through `unsafe`)
-//!   -> [`ip6_load`]/[`ip6_store`], `hal::mem::pod`'s view of the first mbuf's bytes when aligned
-//!   (the transports' packets), a copy otherwise; `ip6_output` loads the header once, works on
+//!   -> [`ip6_load`]/[`ip6_store`], `hal::mem::pod`'s view of the first mbuf's bytes (the
+//!   header is byte aligned, as the C's `__packed` one); `ip6_output` loads the header once, works on
 //!   the copy and stores it before each step that reads the packet (IPsec, the loopback copy,
 //!   the hop-by-hop check, pf, the checksums, the interface), as `ip_output` does, and only
 //!   when the copy changed since the packet's header was last written or read (`dirty`: pf's
@@ -331,17 +331,13 @@ struct Ip6Exthdrs {
     ip6e_dest2: Option<MbufBox>,
 }
 
-/// `mtod(m, struct ip6_hdr *)`, read: the IPv6 header at the start of `m`'s data, in place
-/// when it is aligned for one, copied otherwise. `panic(9)` when the first mbuf holds less
-/// than a header, where the C reads past it.
+/// `mtod(m, struct ip6_hdr *)`, read: the IPv6 header at the start of `m`'s data. `panic(9)`
+/// when the first mbuf holds less than a header, where the C reads past it.
 #[inline]
 pub fn ip6_load(m: &Mbuf) -> Ip6Hdr {
     let d = m.data();
-    if let Some(ip6) = pod::view::<Ip6Hdr>(d, 0) {
-        return *ip6;
-    }
-    match pod::at::<Ip6Hdr>(d, 0) {
-        Some(ip6) => ip6,
+    match pod::view::<Ip6Hdr>(d, 0) {
+        Some(ip6) => *ip6,
         None => kpanic(format_args!(
             "ip6_output: an IPv6 header in {} bytes",
             d.len()
@@ -350,21 +346,16 @@ pub fn ip6_load(m: &Mbuf) -> Ip6Hdr {
 }
 
 /// `*mtod(m, struct ip6_hdr *) = *ip6`: the header written back at the start of `m`'s data,
-/// in place when the data is writable, through `m_copyback` (a copy of a shared cluster first)
-/// when it is not. `false`, nothing written, when no cluster can be had for that copy: the
+/// in place when the data is writable and holds a header, through `m_copyback` (a copy of a
+/// shared cluster first) when not. `false`, nothing written, when no cluster can be had: the
 /// caller drops the packet. The output path's first mbuf is writable (the transports' and the
 /// split header's, made fresh), so the copy is not taken in practice.
 #[inline]
 #[must_use]
 pub fn ip6_store(m: &mut Mbuf, ip6: &Ip6Hdr) -> bool {
-    if let Some(d) = m.data_mut() {
-        if let Some(v) = pod::view_mut::<Ip6Hdr>(d, 0) {
-            *v = *ip6;
-            return true;
-        }
-        if pod::put(d, 0, ip6) {
-            return true;
-        }
+    if let Some(v) = m.data_mut().and_then(|d| pod::view_mut::<Ip6Hdr>(d, 0)) {
+        *v = *ip6;
+        return true;
     }
     let mut b = [0u8; IP6_HDR_LEN];
     let _ = pod::put(&mut b, 0, ip6);
