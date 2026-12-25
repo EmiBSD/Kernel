@@ -691,6 +691,8 @@ mod tests {
         // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
         // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
         // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
+        // N9.3 (malloc(9) in hal): processpl 1664 -> 1616 and fdescpl 560 -> 536, whose owned
+        // arrays and boxes no longer hold their allocator's address.
         let _g = setup();
         crate::kern::kern_descrip::filedesc_init();
         let t = proc_tables();
@@ -733,11 +735,11 @@ mod tests {
         assert_eq!(
             sizes,
             [
-                ("processpl", 1664),
+                ("processpl", 1616),
                 ("pgrppl", 136),
                 ("sessionpl", 248),
                 ("filepl", 184),
-                ("fdescpl", 560),
+                ("fdescpl", 536),
                 ("ucredpl", 120),
                 ("plimitpl", 160),
                 ("zombiepl", 144),

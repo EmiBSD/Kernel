@@ -5763,7 +5763,8 @@ mod tests {
         let _tp = test_tty();
         // vmstat -m's new ttypl row (decision 2 of N4.7), the user's rule: sizes pinned.
         let size = Kg::tables().tty.ttypl.item_size().unwrap();
-        assert_eq!(size, 912);
+        // 912 before N9.3: six arrays of 40 bytes are of 24.
+        assert_eq!(size, 816);
     }
 
     #[test]

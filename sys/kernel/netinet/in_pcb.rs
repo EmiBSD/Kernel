@@ -235,7 +235,8 @@
 //!   copy the three scalars it reads out of the cell ([`Inpcb::moptions_out`], a read, since
 //!   `ip_output` sleeps). `in_pcbconnect` and `in_pcbselsrc` read the socket's interface for
 //!   multicasts themselves: their `mcast_ifidx` parameter (`bsd`'s read of its word) is gone.
-//!   The cell is 40 bytes where `bsd`'s word was 8 (the box's malloc type and allocator).
+//!   The cell was 40 bytes where `bsd`'s word was 8 (the box's malloc type and allocator; 24
+//!   since N9.3, which took the allocator out of every box).
 //! - The "inpcb" item (D-3, the user's class: `vmstat -m` shows it under the C's pool name):
 //!   the C's `struct inpcb` is 328 bytes on LP64 (measured: a `repr(C)` replica of in_pcb.h's
 //!   members in the size test; the three queue entries 48, the two address unions 32,
@@ -255,7 +256,8 @@
 //!   where the two cells were 80. The item was 568 B (552 and the header); 560 since N6.6a5,
 //!   `bsd`'s `inp_ppcb` word gone with `bsd`'s TCP; 552 since N6.6b0, `inp_upcall`'s function
 //!   a fn pointer (D-3) where it was an erased fat pointer; 576 since N6.6b1 (D-7: the ICMPv6
-//!   filter's words and flag, +24 over `bsd`'s pointer word).
+//!   filter's words and flag, +24 over `bsd`'s pointer word); 584 since N8.7 (pf's slot) and
+//!   552 since N9.3 (the two cells' boxes, 16 bytes less each).
 //! - The IPv6 packet and multicast options are the kernel's typed cells since N6.5c (D-10),
 //!   lent by [`Inpcb::outputopts6`] and [`Inpcb::moptions6`] under the socket lock (the C's
 //!   union of `inp_options` and `inp_outputopts6` is two members here, as in LZ).
@@ -3560,9 +3562,10 @@ mod tests {
         // and its flag (which fills the byte of padding the layout had) where `bsd`'s 8-byte
         // pointer word was: 536 -> 560, the item 552 -> 576, within N6.6b's S11 (584). N8.7: pf's
         // slot (16: the key's handle and its lock's identity) where the address of `bsd`'s
-        // state key was (8): 568, the item 584, S11's bound.
-        assert_eq!(sum, 568);
-        assert_eq!(size_of::<Inpcb<G>>(), 568);
+        // state key was (8): 568, the item 584, S11's bound. N9.3: the options' boxes hold no
+        // allocator's address, 16 bytes less in each of the two cells: 536, the item 552.
+        assert_eq!(sum, 536);
+        assert_eq!(size_of::<Inpcb<G>>(), 536);
         assert!(size_of::<Inpcb<G>>() + 16 <= 584, "S11: the \"inpcb\" item");
 
         // The C's struct inpcb on LP64, as repr(C) lays out in_pcb.h's members in order (the
@@ -3930,7 +3933,7 @@ mod tests {
         assert_eq!(nout(), before + 1);
         assert_eq!(
             crate::net::domain::net::<Tg>().inpcb.pool.item_size(),
-            Some(584),
+            Some(552),
             "vmstat -m's size of an \"inpcb\" item: the value and the counted item's header"
         );
         assert_eq!(inp.legacy_count(), 1, "refcnt_init: the socket's");

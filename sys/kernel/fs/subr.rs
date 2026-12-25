@@ -2834,13 +2834,14 @@ mod tests {
     /// five with the feature (44,920). The UFS tables' own pools grow behind the same offset.
     /// Under `diagnostic` each of those pools is 8 bytes more (its cache keeps the items' size,
     /// for the text that fills a free one): 44,960 with both features.
+    /// N9.3: an owned array no longer holds its allocator's address, 16 bytes less before `ufs`.
     /// N9.7: `rootvp` and `swapdev_vp` (a word each) are laid out after `ufs`: it did not move.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
         let (at, pools) = if cfg!(feature = "nfsserver") {
-            (44_920, 5)
+            (44_904, 5)
         } else {
-            (43_504, 3)
+            (43_488, 3)
         };
         let more = if cfg!(feature = "diagnostic") { 8 } else { 0 };
         assert_eq!(

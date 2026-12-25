@@ -881,9 +881,9 @@ mod tests {
     /// malloc rows count their blocks): the C's `struct ip6_pktopts` is 56 bytes on LP64 (an
     /// `int`, four pointers, three `int`s, padded), its `struct ip6_moptions` 16 (a list head and
     /// four bytes); LZ's were the same structures (`NonNull`s, a `ListHead`). The kernel's
-    /// options own their allocations: an `MBox` is 32 bytes (the pointer, its malloc type, its
-    /// allocator), an `MArray` 40, so `Ip6Pktopts` is 168 (a 256-byte bucket where the C's fits 64) and
-    /// `Ip6Moptions` 56 (64 where the C's fits 16, the memberships' array and count in place of
+    /// options own their allocations: an `MBox` is 16 bytes (the pointer and its malloc type), an
+    /// `MArray` 24, so `Ip6Pktopts` is 104 (a 128-byte bucket where the C's fits 64) and
+    /// `Ip6Moptions` 40 (64 where the C's fits 16, the memberships' array and count in place of
     /// the list head). The view `ip6_output` takes is nine words.
     #[test]
     fn the_options_sizes_against_the_c() {
@@ -918,8 +918,9 @@ mod tests {
         );
         assert_eq!(size_of::<CIp6Pktopts>(), 56);
         assert_eq!(size_of::<CIp6Moptions>(), 16);
-        assert_eq!(size_of::<Ip6Pktopts>(), 168);
-        assert_eq!(size_of::<Ip6Moptions>(), 56);
+        // 168 and 56 before N9.3, when a box and an array held their allocator's address too.
+        assert_eq!(size_of::<Ip6Pktopts>(), 104);
+        assert_eq!(size_of::<Ip6Moptions>(), 40);
         assert_eq!(size_of::<Ip6OutOpts<'_>>(), 72);
     }
 
