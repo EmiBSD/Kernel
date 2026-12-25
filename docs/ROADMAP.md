@@ -60,8 +60,8 @@ They do not go in the order of their numbers: what each one needs is in the last
 | Slice | What leaves `bsd` | Needs |
 |---|---|---|
 | N9.0.1 to N9.0.3 | the preparation: ABI names, benches, tests (done 2026-12-24) | N9.PRE |
-| N9.0.4 | the amd64 tree and ntfs, moved to `sys/frozen/` | none |
-| N9.0.5 | the code that nothing on arm64 reaches | N9.0.4 |
+| N9.0.4 | the amd64 tree, ntfs and the drivers arm64 does not configure, moved to `sys/frozen/` (done 2026-12-24) | none |
+| N9.0.5 | the code that nothing on arm64 reaches (done 2026-12-24) | N9.0.4 |
 | N9.2 | pool(9), native in `hal` | N9.0.1, N9.0.2 |
 | N9.3 | malloc(9) and the global allocator, native in `hal` | N9.2 |
 | N9.4 | the old locks, lists and trees | N9.1, N9.3 |
