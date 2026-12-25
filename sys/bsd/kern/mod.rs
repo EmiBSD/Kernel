@@ -65,8 +65,6 @@ pub mod kern_time;
 // still reached at this path by its callers.
 pub use crate::sys::timeout as kern_timeout;
 pub mod kern_xxx;
-#[forbid(unsafe_code)]
-pub mod pipe_glue;
 /// The kernel's glue of its processes and files, under the path and the name `bsd`'s files have
 /// for it (docs/SCAFFOLDING.md; it goes with the last of them, N9.15).
 pub mod proc_glue {

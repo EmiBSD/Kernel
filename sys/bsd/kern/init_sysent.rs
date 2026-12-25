@@ -34,7 +34,6 @@
 //!   `NFSSERVER`, cargo features `nfsclient`, `nfsserver`) has two rows, one per `cfg`; the
 //!   second is the master file's `#else` branch, `sys_nosys`.
 
-use crate::dev::rnd::sys_getentropy;
 use crate::kern::kern_descrip::{
     sys_close, sys_closefrom, sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_flock, sys_fpathconf,
     sys_fstat, sys_getdtablecount,
@@ -55,13 +54,11 @@ use crate::kern::kern_sig::{
     sys_sigreturn, sys_sigsuspend, sys_thrkill,
 };
 use crate::kern::kern_synch::{sys___thrsleep, sys___thrwakeup, sys_sched_yield};
-use crate::kern::kern_sysctl::sys_sysctl;
 use crate::kern::kern_time::{
     sys_adjfreq, sys_adjtime, sys_clock_getres, sys_clock_gettime, sys_clock_settime,
     sys_getitimer, sys_gettimeofday, sys_nanosleep, sys_profil, sys_setitimer, sys_settimeofday,
 };
-use crate::kern::kern_xxx::{sys_pledge, sys_reboot, sys_sendsyslog, sys_sysarch};
-use crate::kern::pipe_glue::{sys_pipe, sys_pipe2};
+use crate::kern::kern_xxx::{sys_pledge, sys_sysarch};
 use crate::kern::socket_glue::{
     sys_accept, sys_accept4, sys_bind, sys_connect, sys_getpeername, sys_getrtable,
     sys_getsockname, sys_getsockopt, sys_listen, sys_recvfrom, sys_recvmmsg, sys_recvmsg,
@@ -140,25 +137,25 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     Sysent::new(3, size_of::<SysWriteArgs>(), SY_NOLOCK, sys_write), // 4 = write
     Sysent::new(3, size_of::<SysOpenArgs>(), SY_NOLOCK, sys_open), // 5 = open
     Sysent::new(1, size_of::<SysCloseArgs>(), SY_NOLOCK, sys_close), // 6 = close
-    Sysent::new(2, size_of::<SysGetentropyArgs>(), SY_NOLOCK, sys_getentropy), // 7 = getentropy
-    Sysent::new(2, size_of::<SysTforkArgs>(), 0, sys___tfork), // 8 = __tfork
-    Sysent::new(2, size_of::<SysLinkArgs>(), 0, sys_link), // 9 = link
-    Sysent::new(1, size_of::<SysUnlinkArgs>(), 0, sys_unlink), // 10 = unlink
-    Sysent::new(4, size_of::<SysWait4Args>(), 0, sys_wait4), // 11 = wait4
-    Sysent::new(1, size_of::<SysChdirArgs>(), 0, sys_chdir), // 12 = chdir
-    Sysent::new(1, size_of::<SysFchdirArgs>(), 0, sys_fchdir), // 13 = fchdir
-    Sysent::new(3, size_of::<SysMknodArgs>(), 0, sys_mknod), // 14 = mknod
-    Sysent::new(2, size_of::<SysChmodArgs>(), 0, sys_chmod), // 15 = chmod
-    Sysent::new(3, size_of::<SysChownArgs>(), 0, sys_chown), // 16 = chown
-    Sysent::new(1, size_of::<SysObreakArgs>(), 0, sys_obreak), // 17 = break
-    Sysent::new(0, 0, SY_NOLOCK, sys_getdtablecount), // 18 = getdtablecount
-    Sysent::new(2, size_of::<SysGetrusageArgs>(), 0, sys_getrusage), // 19 = getrusage
-    Sysent::new(0, 0, SY_NOLOCK, sys_getpid), // 20 = getpid
-    Sysent::new(4, size_of::<SysMountArgs>(), 0, sys_mount), // 21 = mount
-    Sysent::new(2, size_of::<SysUnmountArgs>(), 0, sys_unmount), // 22 = unmount
-    Sysent::new(1, size_of::<SysSetuidArgs>(), 0, sys_setuid), // 23 = setuid
-    Sysent::new(0, 0, SY_NOLOCK, sys_getuid), // 24 = getuid
-    Sysent::new(0, 0, SY_NOLOCK, sys_geteuid), // 25 = geteuid
+    Sysent::new(2, size_of::<SysGetentropyArgs>(), SY_NOLOCK, sys_nosys), // 7 = getentropy (sys_getentropy not ported)
+    Sysent::new(2, size_of::<SysTforkArgs>(), 0, sys___tfork),            // 8 = __tfork
+    Sysent::new(2, size_of::<SysLinkArgs>(), 0, sys_link),                // 9 = link
+    Sysent::new(1, size_of::<SysUnlinkArgs>(), 0, sys_unlink),            // 10 = unlink
+    Sysent::new(4, size_of::<SysWait4Args>(), 0, sys_wait4),              // 11 = wait4
+    Sysent::new(1, size_of::<SysChdirArgs>(), 0, sys_chdir),              // 12 = chdir
+    Sysent::new(1, size_of::<SysFchdirArgs>(), 0, sys_fchdir),            // 13 = fchdir
+    Sysent::new(3, size_of::<SysMknodArgs>(), 0, sys_mknod),              // 14 = mknod
+    Sysent::new(2, size_of::<SysChmodArgs>(), 0, sys_chmod),              // 15 = chmod
+    Sysent::new(3, size_of::<SysChownArgs>(), 0, sys_chown),              // 16 = chown
+    Sysent::new(1, size_of::<SysObreakArgs>(), 0, sys_obreak),            // 17 = break
+    Sysent::new(0, 0, SY_NOLOCK, sys_getdtablecount),                     // 18 = getdtablecount
+    Sysent::new(2, size_of::<SysGetrusageArgs>(), 0, sys_getrusage),      // 19 = getrusage
+    Sysent::new(0, 0, SY_NOLOCK, sys_getpid),                             // 20 = getpid
+    Sysent::new(4, size_of::<SysMountArgs>(), 0, sys_mount),              // 21 = mount
+    Sysent::new(2, size_of::<SysUnmountArgs>(), 0, sys_unmount),          // 22 = unmount
+    Sysent::new(1, size_of::<SysSetuidArgs>(), 0, sys_setuid),            // 23 = setuid
+    Sysent::new(0, 0, SY_NOLOCK, sys_getuid),                             // 24 = getuid
+    Sysent::new(0, 0, SY_NOLOCK, sys_geteuid),                            // 25 = geteuid
     Sysent::new(0, 0, 0, sys_nosys), // 26 = unimplemented ptrace
     Sysent::new(3, size_of::<SysRecvmsgArgs>(), SY_NOLOCK, sys_recvmsg), // 27 = recvmsg
     Sysent::new(3, size_of::<SysSendmsgArgs>(), SY_NOLOCK, sys_sendmsg), // 28 = sendmsg
@@ -203,7 +200,7 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     Sysent::new(0, 0, 0, sys_sigpending), // 52 = sigpending
     Sysent::new(2, size_of::<SysFstatArgs>(), SY_NOLOCK, sys_fstat), // 53 = fstat
     Sysent::new(3, size_of::<SysIoctlArgs>(), SY_NOLOCK, sys_ioctl), // 54 = ioctl
-    Sysent::new(1, size_of::<SysRebootArgs>(), 0, sys_reboot), // 55 = reboot
+    Sysent::new(1, size_of::<SysRebootArgs>(), 0, sys_nosys), // 55 = reboot (sys_reboot not ported)
     Sysent::new(1, size_of::<SysRevokeArgs>(), 0, sys_revoke), // 56 = revoke
     Sysent::new(2, size_of::<SysSymlinkArgs>(), 0, sys_symlink), // 57 = symlink
     Sysent::new(3, size_of::<SysReadlinkArgs>(), 0, sys_readlink), // 58 = readlink
@@ -274,10 +271,10 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     Sysent::new(3, size_of::<SysConnectArgs>(), SY_NOLOCK, sys_connect), // 98 = connect
     Sysent::new(3, size_of::<SysGetdentsArgs>(), 0, sys_getdents), // 99 = getdents
     Sysent::new(2, size_of::<SysGetpriorityArgs>(), 0, sys_getpriority), // 100 = getpriority
-    Sysent::new(2, size_of::<SysPipe2Args>(), SY_NOLOCK, sys_pipe2), // 101 = pipe2
-    Sysent::new(3, size_of::<SysDup3Args>(), SY_NOLOCK, sys_dup3), // 102 = dup3
+    Sysent::new(2, size_of::<SysPipe2Args>(), SY_NOLOCK, sys_nosys), // 101 = pipe2 (sys_pipe2 not ported)
+    Sysent::new(3, size_of::<SysDup3Args>(), SY_NOLOCK, sys_dup3),   // 102 = dup3
     Sysent::new(1, size_of::<SysSigreturnArgs>(), 0, sys_sigreturn), // 103 = sigreturn
-    Sysent::new(3, size_of::<SysBindArgs>(), SY_NOLOCK, sys_bind), // 104 = bind
+    Sysent::new(3, size_of::<SysBindArgs>(), SY_NOLOCK, sys_bind),   // 104 = bind
     Sysent::new(5, size_of::<SysSetsockoptArgs>(), SY_NOLOCK, sys_setsockopt), // 105 = setsockopt
     Sysent::new(2, size_of::<SysListenArgs>(), SY_NOLOCK, sys_listen), // 106 = listen
     Sysent::new(4, size_of::<SysChflagsatArgs>(), 0, sys_chflagsat), // 107 = chflagsat
@@ -285,7 +282,7 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     Sysent::new(4, size_of::<SysPpollArgs>(), SY_NOLOCK, sys_ppoll), // 109 = ppoll
     Sysent::new(6, size_of::<SysPselectArgs>(), SY_NOLOCK, sys_pselect), // 110 = pselect
     Sysent::new(1, size_of::<SysSigsuspendArgs>(), SY_NOLOCK, sys_sigsuspend), // 111 = sigsuspend
-    Sysent::new(3, size_of::<SysSendsyslogArgs>(), SY_NOLOCK, sys_sendsyslog), // 112 = sendsyslog
+    Sysent::new(3, size_of::<SysSendsyslogArgs>(), SY_NOLOCK, sys_nosys), // 112 = sendsyslog (sys_sendsyslog not ported)
     Sysent::new(0, 0, 0, sys_nosys), // 113 = unimplemented fktrace
     Sysent::new(2, size_of::<SysUnveilArgs>(), 0, sys_unveil), // 114 = unveil
     Sysent::new(2, size_of::<SysRealpathArgs>(), SY_NOLOCK, sys___realpath), // 115 = __realpath
@@ -388,43 +385,43 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     Sysent::new(0, 0, 0, sys_nosys),                           // 199 = obsolete pad_lseek
     Sysent::new(0, 0, 0, sys_nosys),                           // 200 = obsolete pad_truncate
     Sysent::new(0, 0, 0, sys_nosys),                           // 201 = obsolete pad_ftruncate
-    Sysent::new(6, size_of::<SysSysctlArgs>(), SY_NOLOCK, sys_sysctl), // 202 = sysctl
-    Sysent::new(2, size_of::<SysMlockArgs>(), 0, sys_mlock),   // 203 = mlock
-    Sysent::new(2, size_of::<SysMunlockArgs>(), 0, sys_munlock), // 204 = munlock
-    Sysent::new(0, 0, 0, sys_nosys),                           // 205 = unimplemented sys_undelete
-    Sysent::new(0, 0, 0, sys_nosys),                           // 206 = obsolete t32_futimes
+    Sysent::new(6, size_of::<SysSysctlArgs>(), SY_NOLOCK, sys_nosys), // 202 = sysctl (sys_sysctl not ported)
+    Sysent::new(2, size_of::<SysMlockArgs>(), 0, sys_mlock),          // 203 = mlock
+    Sysent::new(2, size_of::<SysMunlockArgs>(), 0, sys_munlock),      // 204 = munlock
+    Sysent::new(0, 0, 0, sys_nosys), // 205 = unimplemented sys_undelete
+    Sysent::new(0, 0, 0, sys_nosys), // 206 = obsolete t32_futimes
     Sysent::new(1, size_of::<SysGetpgidArgs>(), 0, sys_getpgid), // 207 = getpgid
-    Sysent::new(0, 0, 0, sys_nosys),                           // 208 = obsolete nnpfspioctl
+    Sysent::new(0, 0, 0, sys_nosys), // 208 = obsolete nnpfspioctl
     Sysent::new(3, size_of::<SysUtraceArgs>(), SY_NOLOCK, sys_utrace), // 209 = utrace
-    Sysent::new(0, 0, 0, sys_nosys),                           // 210 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 211 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 212 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 213 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 214 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 215 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 216 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 217 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 218 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 219 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys),                           // 220 = unimplemented semctl
-    Sysent::new(0, 0, 0, sys_nosys),                           // 221 = unimplemented semget
-    Sysent::new(0, 0, 0, sys_nosys),                           // 222 = obsolete semop35
-    Sysent::new(0, 0, 0, sys_nosys),                           // 223 = obsolete semconfig35
-    Sysent::new(0, 0, 0, sys_nosys),                           // 224 = unimplemented msgctl
-    Sysent::new(0, 0, 0, sys_nosys),                           // 225 = unimplemented msgget
-    Sysent::new(0, 0, 0, sys_nosys),                           // 226 = unimplemented msgsnd
-    Sysent::new(0, 0, 0, sys_nosys),                           // 227 = unimplemented msgrcv
-    Sysent::new(0, 0, 0, sys_nosys),                           // 228 = unimplemented shmat
-    Sysent::new(0, 0, 0, sys_nosys),                           // 229 = unimplemented shmctl
-    Sysent::new(0, 0, 0, sys_nosys),                           // 230 = unimplemented shmdt
-    Sysent::new(0, 0, 0, sys_nosys),                           // 231 = obsolete shmget35
-    Sysent::new(0, 0, 0, sys_nosys),                           // 232 = obsolete t32_clock_gettime
-    Sysent::new(0, 0, 0, sys_nosys),                           // 233 = obsolete t32_clock_settime
-    Sysent::new(0, 0, 0, sys_nosys),                           // 234 = obsolete t32_clock_getres
-    Sysent::new(0, 0, 0, sys_nosys),                           // 235 = unimplemented timer_create
-    Sysent::new(0, 0, 0, sys_nosys),                           // 236 = unimplemented timer_delete
-    Sysent::new(0, 0, 0, sys_nosys),                           // 237 = unimplemented timer_settime
-    Sysent::new(0, 0, 0, sys_nosys),                           // 238 = unimplemented timer_gettime
+    Sysent::new(0, 0, 0, sys_nosys), // 210 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 211 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 212 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 213 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 214 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 215 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 216 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 217 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 218 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 219 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys), // 220 = unimplemented semctl
+    Sysent::new(0, 0, 0, sys_nosys), // 221 = unimplemented semget
+    Sysent::new(0, 0, 0, sys_nosys), // 222 = obsolete semop35
+    Sysent::new(0, 0, 0, sys_nosys), // 223 = obsolete semconfig35
+    Sysent::new(0, 0, 0, sys_nosys), // 224 = unimplemented msgctl
+    Sysent::new(0, 0, 0, sys_nosys), // 225 = unimplemented msgget
+    Sysent::new(0, 0, 0, sys_nosys), // 226 = unimplemented msgsnd
+    Sysent::new(0, 0, 0, sys_nosys), // 227 = unimplemented msgrcv
+    Sysent::new(0, 0, 0, sys_nosys), // 228 = unimplemented shmat
+    Sysent::new(0, 0, 0, sys_nosys), // 229 = unimplemented shmctl
+    Sysent::new(0, 0, 0, sys_nosys), // 230 = unimplemented shmdt
+    Sysent::new(0, 0, 0, sys_nosys), // 231 = obsolete shmget35
+    Sysent::new(0, 0, 0, sys_nosys), // 232 = obsolete t32_clock_gettime
+    Sysent::new(0, 0, 0, sys_nosys), // 233 = obsolete t32_clock_settime
+    Sysent::new(0, 0, 0, sys_nosys), // 234 = obsolete t32_clock_getres
+    Sysent::new(0, 0, 0, sys_nosys), // 235 = unimplemented timer_create
+    Sysent::new(0, 0, 0, sys_nosys), // 236 = unimplemented timer_delete
+    Sysent::new(0, 0, 0, sys_nosys), // 237 = unimplemented timer_settime
+    Sysent::new(0, 0, 0, sys_nosys), // 238 = unimplemented timer_gettime
     Sysent::new(0, 0, 0, sys_nosys), // 239 = unimplemented timer_getoverrun
     Sysent::new(0, 0, 0, sys_nosys), // 240 = obsolete t32_nanosleep
     Sysent::new(0, 0, 0, sys_nosys), // 241 = unimplemented
@@ -449,16 +446,16 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = [
     Sysent::new(0, 0, 0, sys_nosys), // 260 = unimplemented
     Sysent::new(0, 0, 0, sys_nosys), // 261 = unimplemented
     Sysent::new(0, 0, 0, sys_nosys), // 262 = unimplemented
-    Sysent::new(1, size_of::<SysPipeArgs>(), SY_NOLOCK, sys_pipe), // 263 = pipe
-    Sysent::new(2, size_of::<SysFhopenArgs>(), 0, sys_fhopen), // 264 = fhopen
-    Sysent::new(0, 0, 0, sys_nosys), // 265 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys), // 266 = unimplemented
-    Sysent::new(0, 0, 0, sys_nosys), // 267 = obsolete pad_preadv
-    Sysent::new(0, 0, 0, sys_nosys), // 268 = obsolete pad_pwritev
-    Sysent::new(0, 0, SY_NOLOCK, sys_kqueue), // 269 = kqueue
+    Sysent::new(1, size_of::<SysPipeArgs>(), SY_NOLOCK, sys_nosys), // 263 = pipe (sys_pipe not ported)
+    Sysent::new(2, size_of::<SysFhopenArgs>(), 0, sys_fhopen),      // 264 = fhopen
+    Sysent::new(0, 0, 0, sys_nosys),                                // 265 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys),                                // 266 = unimplemented
+    Sysent::new(0, 0, 0, sys_nosys),                                // 267 = obsolete pad_preadv
+    Sysent::new(0, 0, 0, sys_nosys),                                // 268 = obsolete pad_pwritev
+    Sysent::new(0, 0, SY_NOLOCK, sys_kqueue),                       // 269 = kqueue
     Sysent::new(1, size_of::<SysKqueue1Args>(), SY_NOLOCK, sys_kqueue1), // 270 = kqueue1
-    Sysent::new(1, size_of::<SysMlockallArgs>(), 0, sys_mlockall), // 271 = mlockall
-    Sysent::new(0, 0, 0, sys_munlockall), // 272 = munlockall
+    Sysent::new(1, size_of::<SysMlockallArgs>(), 0, sys_mlockall),  // 271 = mlockall
+    Sysent::new(0, 0, 0, sys_munlockall),                           // 272 = munlockall
     Sysent::new(0, 0, 0, sys_nosys), // 273 = unimplemented sys_getpeereid
     Sysent::new(0, 0, 0, sys_nosys), // 274 = unimplemented sys_extattrctl
     Sysent::new(0, 0, 0, sys_nosys), // 275 = unimplemented sys_extattr_set_file

@@ -11975,73 +11975,6 @@ status = "redesigned"
 notes = "N4.3: read/write/ioctl/utrace bodies moved into sys/kernel/file/descrip.rs and sys/kernel/file/uio.rs; N4.4: select/pselect/poll/ppoll, the register/collect helpers, pollout and selwakeup into sys/kernel/file/select.rs; this path keeps the sysent[] rows over the kernel's typed entries (the pselect/ppoll mask copied in, the timeout checked first), 0 unsafe (LZ 3), forbid on its mod line"
 
 [[module]]
-rust = "sys/bsd/kern/pipe_glue.rs"
-lz = ["sys/kern/sys_pipe.rs"]
-status = "redesigned"
-notes = "N9.7: what is left of the 0-unsafe adapter of sys/kernel/file/pipe.rs: PIPES, the one Pipes over BsdProcGlue, the two sysent[] rows and pipe_init; pipeops and its functions are kernel::file::pipe's (N2.6: the pair; N4.4: the klist; N4.5b: the sigio; N5.0: the clock, the filters and dopipe)"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::fp_pipe"
-native = ["sys/kernel/file/pipe.rs::pipe_of"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::kn_pipe"
-native = []
-kind = "dropped"
-reason = "kn_hook holds the index of the pipe whose klist the knote is on (filt_pipedetach reads it with Dir::from_index); there is no pointer to cast back"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::sys_pipe"
-native = ["sys_pipe", "sys/kernel/file/pipe.rs::Pipes::sys_pipe"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::sys_pipe2"
-native = ["sys_pipe2", "sys/kernel/file/pipe.rs::Pipes::sys_pipe2"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::dopipe"
-native = ["sys/kernel/file/pipe.rs::Pipes::dopipe"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_read"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::read", "sys/kernel/file/pipe.rs::PipePair::read"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_write"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::write", "sys/kernel/file/pipe.rs::PipePair::write"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_ioctl"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::ioctl", "sys/kernel/file/pipe.rs::PipePair::ioctl"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_stat"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::stat", "sys/kernel/file/pipe.rs::PipePair::stat"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_close"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::close", "sys/kernel/file/pipe.rs::PipeEnd::drop"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_kqfilter"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::kqfilter", "sys/kernel/file/pipe.rs::PipePair::kqfilter"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_init"
-native = ["pipe_init", "sys/kernel/file/pipe.rs::Pipes::init"]
-kind = "split"
-
-[[module]]
 rust = "sys/bsd/kern/vm_bsd.rs"
 lz = ["sys/uvm/uvm_mmap.rs", "sys/uvm/uvm_unix.rs", "sys/uvm/uvm_glue.rs", "sys/uvm/uvm_meter.rs", "sys/uvm/uvm_init.rs", "sys/uvm/uvm_page.rs", "sys/uvm/uvm_vnode.rs", "sys/uvm/uvm_km.rs"]
 status = "redesigned"
@@ -31191,11 +31124,6 @@ lz = ["sys/sys/syscall_mi.rs", "sys/kern/kern_xxx.rs"]
 status = "redesigned"
 notes = "N9.8: scdebug_call and scdebug_ret (kern_xxx.c, SYSCALL_DEBUG) beside the prologue, the row asked of LegacySyscalls::row; ProcGlue::scdebug_call and scdebug_ret gone; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9b: pin_check steps back by SVC_LEN, a constant of hal::cpu::sig's trampoline offsets, not through the glue; N4.8b: syscall_mi.h generic over ProcGlue: pin_check (a pure pin_verdict and the die path), mi_syscall (refreshcreds, SYSCALL_DEBUG through the glue, the MAP_STACK check made: gap 1, the user's decision 5, EPERM after uvm_map_inentry's SIGSEGV, a glue naming no address space fails it; pledge through ProcGlue::pledge_syscall/pledge_fail; the kernel lock around the body unless lock is false), syscall_lock over a row's sy_flags, SY_NOLOCK_DEFERRED, mi_syscall_return, mi_child_return, mi_ast (ADDUPROF unported!), and KernelTrap<G>: hal::cpu::trap::TrapHandler (the fault on the chosen map with pmap_fault_fixup, uvm_fault, uvm_grow; trapsignal, sigexit, refreshcreds, userret and the three above); N4.8b b3: PROC_PC and PROC_STACK from hal::cpu::trap (the glue's proc_pc and proc_stack are gone)"
 
-[[module.fn]]
-lz = "sys/kern/kern_xxx.rs::scdebug_wanted"
-native = ["scdebug_row"]
-kind = "renamed"
-
 [[module]]
 rust = "sys/kernel/syscall/flags.rs"
 crate = "kernel"
@@ -34644,7 +34572,7 @@ rust = "sys/kernel/file/pipe.rs"
 crate = "kernel"
 lz = ["sys/kern/sys_pipe.rs", "sys/sys/pipe.rs"]
 status = "redesigned"
-notes = "N9.7: PipeFileOps and PIPEOPS, pipeops over FileData's end, from bsd's pipe_glue.rs; PipePair::read and write generic over the UioMove; N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
+notes = "N9.9: PIPES, the kernel's one Pipes, and pipe_init are here; bsd's pipe_glue.rs is gone; N9.7: PipeFileOps and PIPEOPS, pipeops over FileData's end, from bsd's pipe_glue.rs; PipePair::read and write generic over the UioMove; N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::int_arg"
@@ -34789,6 +34717,62 @@ lz = "sys/sys/pipe.rs::Pipe::default"
 native = []
 kind = "dropped"
 reason = "a Pipe is built only by Pipe::new with its glue, inside PipePair::new"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::fp_pipe"
+native = ["pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::kn_pipe"
+native = []
+kind = "dropped"
+reason = "kn_hook holds the index of the pipe whose klist the knote is on (filt_pipedetach reads it with Dir::from_index); there is no pointer to cast back"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::sys_pipe"
+native = ["Pipes::sys_pipe", "sys/kernel/api/file.rs::pipe2"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::sys_pipe2"
+native = ["Pipes::sys_pipe2", "sys/kernel/api/file.rs::pipe2"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::dopipe"
+native = ["Pipes::dopipe"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_read"
+native = ["PipeFileOps::read", "PipePair::read"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_write"
+native = ["PipeFileOps::write", "PipePair::write"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_ioctl"
+native = ["PipeFileOps::ioctl", "PipePair::ioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_stat"
+native = ["PipeFileOps::stat", "PipePair::stat"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_close"
+native = ["PipeFileOps::close", "PipeEnd::drop"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_kqfilter"
+native = ["PipeFileOps::kqfilter", "PipePair::kqfilter"]
+kind = "split"
 
 [[extra]]
 rust = "sys/kernel/fs/ufs/ufs/testufs.rs"

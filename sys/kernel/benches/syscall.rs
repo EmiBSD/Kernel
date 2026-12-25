@@ -230,9 +230,8 @@ fn main() {
     };
     t.p_spinentry.set(cache);
     let code = SYS_getpid as Register;
-    let sargs = [0 as Register; 6];
     let mut rval = [0 as Register; 2];
-    if kernel::syscall::mi_syscall(p, code, false, &sargs, &mut rval, |_, _| Ok(())).is_err() {
+    if kernel::syscall::mi_syscall(p, code, false, &mut rval, |_| Ok(())).is_err() {
         eprintln!("bench: the prologue refused the bench's call");
         std::process::exit(1);
     }
@@ -306,17 +305,11 @@ fn main() {
         name: "prim.mi-syscall-prologue",
         ops: PRIM,
         f: Box::new(prim(|| {
-            let r = kernel::syscall::mi_syscall(
-                black_box(p),
-                black_box(code),
-                false,
-                &sargs,
-                &mut rval,
-                |_, r| {
+            let r =
+                kernel::syscall::mi_syscall(black_box(p), black_box(code), false, &mut rval, |r| {
                     r[0] = 7;
                     Ok(())
-                },
-            );
+                });
             let _ = black_box(r);
         })),
     });

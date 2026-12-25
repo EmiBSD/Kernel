@@ -90,8 +90,8 @@ pub fn mi_syscall(
     retval: &mut [Register; 2],
 ) -> Result<(), Errno> {
     let lock = kernel::syscall::syscall_lock(callp.sy_flags as u8, code);
-    kernel::syscall::mi_syscall(p, code, lock, argp, retval, |args, rval| {
-        (callp.sy_call)(&p, args, rval)
+    kernel::syscall::mi_syscall(p, code, lock, retval, |rval| {
+        (callp.sy_call)(&p, argp, rval)
     })
 }
 

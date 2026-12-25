@@ -59,17 +59,6 @@ impl LegacySyscalls for BsdLegacySyscalls {
     fn syscall(&self, code: Register, args: &SysArgs, rval: &mut [Register; 2]) -> Result<(), i32> {
         legacy_syscall(code, args, rval)
     }
-
-    #[cfg(feature = "syscall_debug")]
-    fn row(&self, code: Register) -> Option<kernel::syscall::SyscallRow> {
-        let c = usize::try_from(code).ok()?;
-        let e = SYSENT.get(c)?;
-        Some(kernel::syscall::SyscallRow {
-            name: kernel::syscall::names::SYSCALLNAMES[c],
-            argsize: e.sy_argsize as usize,
-            nosys: e.sy_call as *const () == crate::kern::kern_sig::sys_nosys as *const (),
-        })
-    }
 }
 
 /// The one implementation the boot step registers.
@@ -105,64 +94,3 @@ pub fn abi_boot() {
     ));
 }
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the test rows fold the number and the arguments into one i32"
-)]
-mod tests {
-    use super::*;
-    use abi::sysent::Sysent as AbiSysent;
-
-    /// The rows of `bsd`'s test process (the image registers [`BsdLegacySyscalls`]): the
-    /// number times a million plus the six arguments as decimal digits (9 outside 0..=9).
-    struct Rows;
-
-    impl LegacySyscalls for Rows {
-        fn syscall(
-            &self,
-            code: Register,
-            args: &SysArgs,
-            rval: &mut [Register; 2],
-        ) -> Result<(), i32> {
-            rval[0] = code;
-            let digits = args.iter().fold(0, |acc, &a| {
-                acc * 10 + if (0..=9).contains(&a) { a as i32 } else { 9 }
-            });
-            Err(code as i32 * 1_000_000 + digits)
-        }
-    }
-
-    static ROWS: Rows = Rows;
-
-    /// Decision 52's path end to end: every `Native` entry of the ABI's table, through its
-    /// `kernel::api` function, hands its row exactly the arguments the row reads, in order,
-    /// as the `Legacy` path hands them: the first `sy_narg` of `sysent[]` (LZ's
-    /// `init_sysent.rs`, generated from `syscalls.master`) as the trap gave them, zeros
-    /// after. A translation that dropped, swapped or added an argument fails here.
-    #[test]
-    fn every_native_call_passes_the_arguments_its_row_reads() {
-        let _ = install_legacy_syscalls(&ROWS);
-        let args: SysArgs = [1, 2, 3, 4, 5, 6];
-        let mut native = 0;
-        for nr in 1..SYS_MAXSYSCALL {
-            if !matches!(abi::sysent::SYSENT[nr], AbiSysent::Native(_)) {
-                continue;
-            }
-            native += 1;
-            let k = SYSENT[nr].sy_narg as u32;
-            let digits = 123_456 / 10i32.pow(6 - k) * 10i32.pow(6 - k);
-            let mut rval = [-7; 2];
-            assert_eq!(
-                abi::sysent::dispatch(&abi::sysent::SYSENT, nr as Register, &args, &mut rval),
-                Err(nr as i32 * 1_000_000 + digits),
-                "SYS {nr}: sy_narg {k}"
-            );
-        }
-        assert_eq!(native, abi::sysent::NATIVE);
-    }
-}
-/* </TESTS> */

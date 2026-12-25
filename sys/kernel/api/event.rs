@@ -21,94 +21,111 @@
 //! `kevent(2)`, `select(2)`, `poll(2)` and their siblings).
 //!
 //! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
-//! system call's number and its arguments as `<sys/syscallargs.h>` types them, and runs
-//! the call's `sysent[]` row, still `bsd`'s, through `mi_syscall` (pledge, the pinned
-//! syscalls, the kernel lock; [`super`]'s `LegacySyscalls` bridge), the row calling the
-//! kernel's own function; a number that is not the function's own is `ENOSYS`. Moved from
-//! `bsd`'s glue, which filled `hal::api::KernelApi` with them until decision 52.
+//! system call's number and its arguments, typed as `syscalls.master` declares them and in its
+//! order, and runs the kernel's own function through the prologue of every system call
+//! ([`super`]'s `run`).
 
 use hal::syscall::{Register, Rval, SysResult};
+use hal::user::UserPtr;
 
+use sysdefs::base::errno::Errno;
 use sysdefs::proc::syscall::{
     SYS_kevent, SYS_kqueue, SYS_kqueue1, SYS_poll, SYS_ppoll, SYS_pselect, SYS_select,
 };
+use sysdefs::sig::signal::Sigset;
 
-use super::native;
+use super::run;
+use crate::sig::{dosigsuspend, sigcantmask};
+
+/// The signal mask at `umask` (`NULL`: none), copied in.
+fn copyin_mask(umask: usize) -> Result<Option<Sigset>, Errno> {
+    if umask == 0 {
+        return Ok(None);
+    }
+    UserPtr::<Sigset>::new(umask).copyin().map(Some)
+}
 
 /// `kevent(2)`.
 pub fn kevent(
     nr: Register,
     fd: i32,
-    changes: (usize, i32),
-    events: (usize, i32),
+    (changelist, nchanges): (usize, i32),
+    (eventlist, nevents): (usize, i32),
     timeout: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        fd as Register,
-        changes.0 as Register,
-        changes.1 as Register,
-        events.0 as Register,
-        events.1 as Register,
-        timeout as Register,
-    ];
-    native(nr, SYS_kevent, args, rval)
+    run(nr, SYS_kevent, rval, |p, rv| {
+        rv[0] = crate::file::event::sys_kevent(
+            &p,
+            fd,
+            UserPtr::new(changelist),
+            nchanges,
+            UserPtr::new(eventlist),
+            nevents,
+            timeout,
+        )? as Register;
+        Ok(())
+    })
 }
 
 /// `kqueue(2)`.
 pub fn kqueue(nr: Register, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_kqueue, [0; 6], rval)
+    run(nr, SYS_kqueue, rval, |p, rv| {
+        rv[0] = crate::file::event::sys_kqueue(&p)? as Register;
+        Ok(())
+    })
 }
 
 /// `kqueue1(2)`.
 pub fn kqueue1(nr: Register, flags: i32, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_kqueue1, [flags as Register, 0, 0, 0, 0, 0], rval)
+    run(nr, SYS_kqueue1, rval, |p, rv| {
+        rv[0] = crate::file::event::sys_kqueue1(&p, flags)? as Register;
+        Ok(())
+    })
 }
 
 /// `select(2)`.
-pub fn select(nr: Register, nd: i32, sets: [usize; 3], tv: usize, rval: &mut Rval) -> SysResult {
-    let args = [
-        nd as Register,
-        sets[0] as Register,
-        sets[1] as Register,
-        sets[2] as Register,
-        tv as Register,
-        0,
-    ];
-    native(nr, SYS_select, args, rval)
+pub fn select(
+    nr: Register,
+    nd: i32,
+    [r#in, ou, ex]: [usize; 3],
+    tv: usize,
+    rval: &mut Rval,
+) -> SysResult {
+    run(nr, SYS_select, rval, |p, rv| {
+        let sets = [UserPtr::new(r#in), UserPtr::new(ou), UserPtr::new(ex)];
+        rv[0] = crate::file::select::sys_select(&p, nd, sets, UserPtr::new(tv))? as Register;
+        Ok(())
+    })
 }
 
 /// `pselect(2)`.
 pub fn pselect(
     nr: Register,
     nd: i32,
-    sets: [usize; 3],
+    [r#in, ou, ex]: [usize; 3],
     ts: usize,
     mask: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        nd as Register,
-        sets[0] as Register,
-        sets[1] as Register,
-        sets[2] as Register,
-        ts as Register,
-        mask as Register,
-    ];
-    native(nr, SYS_pselect, args, rval)
+    run(nr, SYS_pselect, rval, |p, rv| {
+        let sets = [UserPtr::new(r#in), UserPtr::new(ou), UserPtr::new(ex)];
+        // The timeout is copied in and checked before the mask, as in the C.
+        let tsp = crate::file::select::copyin_timespec(UserPtr::new(ts))?;
+        let mask = copyin_mask(mask)?;
+        let sigsuspend = mask.map(|m| move || dosigsuspend(&p, m & !sigcantmask()));
+        let sigsuspend = sigsuspend.as_ref().map(|f| f as &dyn Fn());
+        rv[0] = crate::file::select::dopselect(&p, nd, sets, tsp, sigsuspend)? as Register;
+        Ok(())
+    })
 }
 
 /// `poll(2)`.
 pub fn poll(nr: Register, fds: usize, nfds: u32, timeout: i32, rval: &mut Rval) -> SysResult {
-    let args = [
-        fds as Register,
-        nfds as Register,
-        timeout as Register,
-        0,
-        0,
-        0,
-    ];
-    native(nr, SYS_poll, args, rval)
+    run(nr, SYS_poll, rval, |p, rv| {
+        rv[0] = crate::file::select::sys_poll(&p, UserPtr::new(fds), nfds, timeout)? as Register;
+        Ok(())
+    })
 }
 
 /// `ppoll(2)`.
@@ -120,14 +137,14 @@ pub fn ppoll(
     mask: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        fds as Register,
-        nfds as Register,
-        ts as Register,
-        mask as Register,
-        0,
-        0,
-    ];
-    native(nr, SYS_ppoll, args, rval)
+    run(nr, SYS_ppoll, rval, |p, rv| {
+        let tsp = crate::file::select::copyin_timespec(UserPtr::new(ts))?;
+        let mask = copyin_mask(mask)?;
+        let sigsuspend = mask.map(|m| move || dosigsuspend(&p, m & !sigcantmask()));
+        let sigsuspend = sigsuspend.as_ref().map(|f| f as &dyn Fn());
+        rv[0] =
+            crate::file::select::doppoll(&p, UserPtr::new(fds), nfds, tsp, sigsuspend)? as Register;
+        Ok(())
+    })
 }
 /* </CODE> */

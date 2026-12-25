@@ -104,7 +104,6 @@ use crate::kern::kern_sig::{siginit, signal_init};
 use crate::kern::kern_synch::tsleep_nsec;
 use crate::kern::kern_task::taskq_init;
 use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
-use crate::kern::pipe_glue::pipe_init;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use crate::kern::tty::tty_init;
@@ -250,7 +249,7 @@ pub fn main() -> ! {
     filedesc_init();
 
     // Initialize pipes.
-    pipe_init();
+    kernel::file::pipe::pipe_init();
 
     // Initialize kqueues.
     crate::kern::kern_event::kqueue_init();

@@ -422,7 +422,6 @@ const _: () = assert!(SYS_MAXSYSCALL <= u32::MAX as usize);
 )]
 mod tests {
     use super::*;
-    use crate::scarg::u_int;
     use kernel::syscall::{LegacySyscalls, install_legacy_syscalls};
 
     /// `ENOSYS`, the answer of a number outside the table.
@@ -686,12 +685,6 @@ mod tests {
         SYS_ypconnect,
     ];
 
-    /// The calls that run their row over return registers of their own (`kernel::api`'s
-    /// vm functions and pipe(2)): the trap's are left alone.
-    fn own_rval(nr: i32) -> bool {
-        nr == SYS_pipe || nr == SYS_pipe2 || VM_CALLS.contains(&nr)
-    }
-
     /// The other `Native` calls, one each.
     const OTHER_CALLS: [i32; 8] = [
         SYS_pipe,
@@ -787,53 +780,6 @@ mod tests {
         assert_eq!(native, NATIVE);
     }
 
-    /// Every `Native` translation reaches its `kernel::api` function, which runs its own
-    /// number's row with the arguments in `<sys/syscallargs.h>`'s order: the first `k` as
-    /// given, zeros after (`bsd`'s tests check `k` against `sysent[]`'s `sy_narg`). The trap's
-    /// return registers are the row's, but for the calls that keep their own.
-    #[test]
-    fn every_native_entry_runs_its_own_row_with_its_arguments_in_order() {
-        rows();
-        let args: SysArgs = [1, 2, 3, 4, 5, 6];
-        for nr in 1..SYS_MAXSYSCALL as i32 {
-            if !matches!(SYSENT[nr as usize], Sysent::Native(_)) {
-                continue;
-            }
-            let mut rval = [-7; 2];
-            let r = syscall(nr as Register, &args, &mut rval);
-            let Some(k) = (0..=6).find(|&k| r == answer(nr, k)) else {
-                panic!("SYS {nr}: {r:?} is not its own row with a prefix of the arguments");
-            };
-            if own_rval(nr) {
-                assert_eq!(rval, [-7, -7], "SYS {nr} left the trap's registers alone");
-            } else {
-                let first = if k == 0 { 0 } else { 1 };
-                assert_eq!(
-                    rval,
-                    [nr as Register, first],
-                    "SYS {nr} ran over the trap's registers"
-                );
-            }
-        }
-    }
-
-    /// pipe(2) reaches `kernel::api::file::pipe2` with its own number and no flags.
-    #[test]
-    fn pipe_passes_no_flags() {
-        rows();
-        let mut rval = [-7; 2];
-        let args: SysArgs = [1, 2, 3, 4, 5, 6];
-        assert_eq!(
-            syscall(SYS_pipe as Register, &args, &mut rval),
-            answer(SYS_pipe, 1)
-        );
-        assert_eq!(
-            syscall(SYS_pipe2 as Register, &args, &mut rval),
-            answer(SYS_pipe2, 2)
-        );
-        assert_eq!(rval, [-7, -7]);
-    }
-
     #[test]
     fn a_number_without_an_entry_goes_to_the_fallback() {
         rows();
@@ -863,30 +809,6 @@ mod tests {
             "past this table: the Legacy path with the number unchanged"
         );
         assert_eq!(rval[0], 3);
-    }
-
-    /// The `int` and `u_int` families read the low 32 bits of their register, the first
-    /// with its sign, the second unsigned, and the kernel's function receives that value:
-    /// close(2)'s `int fd` and umask(2)'s `mode_t`, seen as the row's first argument.
-    #[test]
-    fn the_arguments_are_read_as_scarg_reads_their_c_type() {
-        rows();
-        let cases: [(i32, Register, Register); 4] = [
-            (SYS_close, 0x1_0000_0003, 3),
-            (SYS_close, -1, -1),
-            (SYS_umask, 0x1_0000_0005, 5),
-            (SYS_umask, -1, 0xffff_ffff),
-        ];
-        for (nr, reg, want) in cases {
-            let mut rval = [-7; 2];
-            let _ = syscall(nr as Register, &[reg, 9, 9, 9, 9, 9], &mut rval);
-            assert_eq!(rval, [nr as Register, want], "SYS {nr} with {reg:#x}");
-        }
-        assert_eq!(
-            u_int(-1),
-            0xffff_ffff,
-            "umask(2)'s -1 is the C's (mode_t)-1"
-        );
     }
 }
 /* </TESTS> */

@@ -115,8 +115,13 @@
 //!   `syscall_legacy` member and the `native_*` glue `bsd` filled that table with.
 //! - N9.8: `kern_xxx.c`'s `scdebug_call` and `scdebug_ret` (`SYSCALL_DEBUG`) are here, beside
 //!   the prologue that calls them, where they were `bsd`'s behind two hooks of the processes'
-//!   glue; what they print of a call's row (its name, its arguments' size, whether it is
-//!   `sys_nosys`) is asked of the rows' own bridge ([`LegacySyscalls::row`]).
+//!   glue.
+//! - N9.9: `sysent[]` is gone. A call's flags are [`flags::FLAGS`] and its name
+//!   [`names::SYSCALLNAMES`], both generated from `syscalls.master`; its function is what its
+//!   `kernel::api` function gives [`mi_syscall`] as the body, over typed arguments, so
+//!   `mi_syscall` takes no argument registers. `scdebug_call`, which prints them, reads them
+//!   from the thread's frame. What comes before the body is [`mi_syscall_prologue`], one copy
+//!   for every call.
 
 use core::pin::Pin;
 #[cfg(feature = "syscall_debug")]
@@ -144,6 +149,9 @@ use crate::vm::unix::uvm_grow;
 
 pub mod flags;
 pub mod names;
+
+#[cfg(any(test, feature = "syscall_debug"))]
+use flags::FLAGS;
 
 /// `SY_NOLOCK` (`<sys/systm.h>`): a system call whose body runs without the kernel lock.
 pub const SY_NOLOCK: u8 = 0x01;
@@ -205,24 +213,6 @@ pub trait LegacySyscalls: Sync {
     /// the trap's return registers; `ENOSYS` for a number outside the table (the C's traps'
     /// `sys_nosys` choice).
     fn syscall(&self, code: Register, args: &SysArgs, rval: &mut Rval) -> SysResult;
-
-    /// What `SYSCALL_DEBUG` prints of row `code`, `None` for a number outside the table
-    /// (and for the rows of a test, which have none to tell).
-    #[cfg(feature = "syscall_debug")]
-    fn row(&self, _code: Register) -> Option<SyscallRow> {
-        None
-    }
-}
-
-/// Row `code` of `sysent[]` as `scdebug_call` and `scdebug_ret` ask for it.
-#[cfg(feature = "syscall_debug")]
-pub struct SyscallRow {
-    /// `syscallnames[code]`.
-    pub name: &'static str,
-    /// `sy_argsize`, in bytes.
-    pub argsize: usize,
-    /// `sy_call == sys_nosys`: the call is not implemented.
-    pub nosys: bool,
 }
 
 /// `SCDEBUG_CALLS`: show calls.
@@ -242,36 +232,40 @@ pub const SCDEBUG_SHOWARGS: i32 = 0x0008;
 #[cfg(feature = "syscall_debug")]
 pub static SCDEBUG: AtomicI32 = AtomicI32::new(SCDEBUG_CALLS | SCDEBUG_RETURNS | SCDEBUG_SHOWARGS);
 
-/// Row `code` when `scdebug` has every bit of `what` and asks about the call: every call with
-/// `SCDEBUG_ALL`, else only the out-of-range (`Some(None)`) and unimplemented ones.
+/// Whether `scdebug` has every bit of `what` and asks about call `code`: every call with
+/// `SCDEBUG_ALL`, else only the out-of-range and unimplemented ones. `Some` of its index in the
+/// tables, or of `None` for a number outside them.
 #[cfg(feature = "syscall_debug")]
-fn scdebug_row(what: i32, code: Register) -> Option<Option<SyscallRow>> {
+fn scdebug_wanted(what: i32, code: Register) -> Option<Option<usize>> {
     let scdebug = SCDEBUG.load(Ordering::Relaxed);
-    let row = LEGACY_SYSCALLS.get().and_then(|rows| rows.row(code));
-    let wanted = scdebug & SCDEBUG_ALL != 0 || row.as_ref().is_none_or(|r| r.nosys);
-    (scdebug & what != 0 && wanted).then_some(row)
+    let c = usize::try_from(code).ok().filter(|&c| c < SYS_MAXSYSCALL);
+    let wanted = scdebug & SCDEBUG_ALL != 0 || c.is_none_or(|c| FLAGS[c] & SY_NOSYS != 0);
+    (scdebug & what != 0 && wanted).then_some(c)
 }
 
 /// `scdebug_call`: prints a system call (`SYSCALL_DEBUG`), under the kernel lock as its caller
-/// in the C holds it.
+/// in the C holds it. The arguments are the thread's own argument registers, read back from
+/// its trap frame, where they still are (`syscall_return` is what writes it): arm64's x0 to x5.
 #[cfg(feature = "syscall_debug")]
-fn scdebug_call<G: ProcGlue>(p: &Thread<G>, code: Register, args: &SysArgs) {
+fn scdebug_call<G: ProcGlue>(p: &Thread<G>, code: Register) {
     hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
-    if let Some(row) = scdebug_row(SCDEBUG_CALLS, code) {
+    if let Some(row) = scdebug_wanted(SCDEBUG_CALLS, code) {
         let pr = p.process();
         printf(format_args!(
             "proc {} ({}): num ",
             pr.ps_pid,
             Str(&pr.comm())
         ));
-        if let Some(row) = row {
-            printf(format_args!("{code} call: {}", row.name));
+        if let Some(c) = row {
+            printf(format_args!("{code} call: {}", names::SYSCALLNAMES[c]));
             if SCDEBUG.load(Ordering::Relaxed) & SCDEBUG_SHOWARGS != 0 {
                 printf(format_args!("("));
-                let n = row.argsize / size_of::<Register>();
-                for (i, a) in args.iter().take(n).enumerate() {
-                    let sep = if i == 0 { "" } else { ", " };
-                    printf(format_args!("{sep}{a:#x}"));
+                if let Some((regs, _)) = hal::cpu::thread::read_regs(p) {
+                    let n = usize::from(names::NARGS[c]);
+                    for (i, a) in regs.r_reg.iter().take(n).enumerate() {
+                        let sep = if i == 0 { "" } else { ", " };
+                        printf(format_args!("{sep}{a:#x}"));
+                    }
                 }
                 printf(format_args!(")"));
             }
@@ -292,7 +286,7 @@ fn scdebug_ret<G: ProcGlue>(
     retval: &Rval,
 ) {
     hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
-    if let Some(row) = scdebug_row(SCDEBUG_RETURNS, code) {
+    if let Some(row) = scdebug_wanted(SCDEBUG_RETURNS, code) {
         let pr = p.process();
         printf(format_args!(
             "proc {} ({}): num ",
@@ -578,23 +572,16 @@ pub(crate) fn uvm_user_fault<G: ProcGlue>(
     }
 }
 
-/// `mi_syscall`: the MD setup for a system call has been done; here's the MI part. `lock`
-/// is [`syscall_lock`] of the call's row, `body` its function over the arguments and the
-/// return registers.
-#[inline]
-pub fn mi_syscall<G: ProcGlue>(
-    p: Pin<&Thread<G>>,
-    code: Register,
-    lock: bool,
-    argp: &SysArgs,
-    retval: &mut Rval,
-    body: impl FnOnce(&SysArgs, &mut Rval) -> Result<(), Errno>,
-) -> Result<(), Errno> {
+/// What `mi_syscall` does before a call's body, whatever the call: the thread's credentials
+/// refreshed, the `MAP_STACK` check, the pinned system calls and `pledge(2)`, in the C's order;
+/// the error of the first that refuses. A function of its own, so that the 206 calls share one.
+#[inline(never)]
+fn mi_syscall_prologue<G: ProcGlue>(p: Pin<&Thread<G>>, code: Register) -> Result<(), Errno> {
     // refresh the thread's cache of the process's creds
     refreshcreds(&p);
 
     #[cfg(feature = "syscall_debug")]
-    scdebug_call(&p, code, argp);
+    scdebug_call(&p, code);
     // dt(4), KTRACE: not configured.
 
     // PROC_PC and PROC_STACK, in one access to the frame.
@@ -614,10 +601,24 @@ pub fn mi_syscall<G: ProcGlue>(
         hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
         return Err(error);
     }
+    Ok(())
+}
+
+/// `mi_syscall`: the MD setup for a system call has been done; here's the MI part. `lock`
+/// is [`syscall_lock`] of the call's flags, `body` its function over the return registers.
+#[inline]
+pub fn mi_syscall<G: ProcGlue>(
+    p: Pin<&Thread<G>>,
+    code: Register,
+    lock: bool,
+    retval: &mut Rval,
+    body: impl FnOnce(&mut Rval) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    mi_syscall_prologue(p, code)?;
     if lock {
         hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
     }
-    let error = body(argp, retval);
+    let error = body(retval);
     if lock {
         hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
     }
@@ -668,7 +669,6 @@ pub fn mi_ast<G: ProcGlue>(p: Pin<&Thread<G>>, resched: bool) {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use super::flags::FLAGS;
     use super::*;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{process_alloc, procinit, thread_alloc};
@@ -811,17 +811,10 @@ mod tests {
         let t: &'static PoolBox<Thread<Yg>> = std::boxed::Box::leak(std::boxed::Box::new(t));
         let p = pin_static::<Thread<Yg>>(t);
         let mut ran = false;
-        let r = mi_syscall(
-            p,
-            SYS_getpid as Register,
-            true,
-            &[0; 6],
-            &mut [0; 2],
-            |_, _| {
-                ran = true;
-                Ok(())
-            },
-        );
+        let r = mi_syscall(p, SYS_getpid as Register, true, &mut [0; 2], |_| {
+            ran = true;
+            Ok(())
+        });
         assert_eq!(r, Err(Errno::EPERM));
         assert!(!ran, "the body ran past a failed MAP_STACK check");
         core::mem::forget(pr);
@@ -847,103 +840,37 @@ mod tests {
     }
     use vmglue::{VG_VM, Vg};
 
-    /// A thread that the whole prologue lets by: the `curproc`, alone in its process, with
+    /// A thread that the whole prologue lets by ([`testutil::on_stack`]), over [`Vg`], with
     /// `getpid(2)` pinned at [`PC_GETPID`] and `open(2)` at [`PC_OPEN`].
-    struct OnStack {
-        _pages: std::sync::MutexGuard<'static, ()>,
-        p: Pin<&'static Thread<Vg>>,
-        /// A `MAP_STACK` mapping of four pages.
-        stk: usize,
-        /// Another, a plain one.
-        plain: usize,
+    struct OnStack(testutil::OnStack<Vg>);
+
+    impl core::ops::Deref for OnStack {
+        type Target = testutil::OnStack<Vg>;
+        fn deref(&self) -> &testutil::OnStack<Vg> {
+            &self.0
+        }
     }
 
     /// Where the program's `getpid(2)` instruction is.
-    const PC_GETPID: usize = 0x1000_0040;
+    const PC_GETPID: usize = testutil::pc_of(SYS_getpid);
     /// Where its `open(2)` instruction is.
-    const PC_OPEN: usize = 0x1000_0048;
+    const PC_OPEN: usize = testutil::pc_of(SYS_open);
 
     fn on_stack(pid: sysdefs::base::types::Pid) -> OnStack {
-        use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
-        use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_STACK, uvm_mapflag};
-        use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
-        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
-
-        let pages = testutil::pages_install(1024 * 4096);
-        testutil::init_shared_once();
-        let _ = crate::vm::anon::uvm_anon_init(0);
-        let _ = crate::vm::amap::amap_init(0);
-        let _ = crate::vm::aobj::uao_init();
-        hal::vm::pmap::init();
-        uvm_map_init();
-        crate::vm::fault::uvmfault_init();
-
-        let vm = uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, false);
-        let rw = PROT_READ | PROT_WRITE;
-        let flags = |extra| {
-            uvm_mapflag(
-                rw,
-                rw | PROT_EXEC,
-                MAP_INHERIT_COPY,
-                MADV_NORMAL,
-                UVM_FLAG_COPYONW | extra,
-            )
-        };
-        let len = 4 * PAGE_SIZE;
-        let mut stk = 0x4800_0000;
-        uvm_mapanon(
-            &vm.vm_map,
-            &mut stk,
-            len,
-            0,
-            flags(UVM_FLAG_FIXED | UVM_FLAG_STACK),
-        )
-        .expect("the stack");
-        let mut plain = 0x4900_0000;
-        uvm_mapanon(&vm.vm_map, &mut plain, len, 0, flags(UVM_FLAG_FIXED)).expect("plain");
-        let vm: &'static crate::vm::map::VmspaceRef =
-            std::boxed::Box::leak(std::boxed::Box::new(vm));
-        VG_VM.with(|c| c.set(Some(&**vm)));
-
-        hal::sync::klock::kernel_lock();
-        procinit::<Vg>(64, 64);
-        let pr = process_alloc::<Vg>(pid);
-        drop(pr.set_ucred(CredRef::new(Ucred::new())));
-        crate::sig::test_sigacts(&pr);
-        let t = thread_alloc::<Vg>(&pr);
-        drop(t.set_cred(pr.ucred()));
-        hal::sync::klock::kernel_unlock();
-        // libc's pins.
-        let mut pins = [0u32; 32];
-        pins[SYS_getpid as usize] = 0x40;
-        pins[SYS_open as usize] = 0x48;
-        drop(pr.ps_libcpin.replace(table(0x1000_0000, &pins)));
-        let t: &'static PoolBox<Thread<Vg>> = std::boxed::Box::leak(std::boxed::Box::new(t));
-        let p = pin_static::<Thread<Vg>>(t);
-        {
-            let mut g = pr.ps_mtx.lock();
-            pr.ps_threads.insert_tail(&mut g, p);
-        }
-        pr.ps_threadcnt.set(1);
-        Vg::set_curproc(Some(t));
-        // SIGSEGV caught: trapsignal delivers it through the machine's frame (recorded).
-        let mut sa = sysdefs::sig::signal::Sigaction {
-            sa_handler: 0x4000,
-            ..Default::default()
-        };
-        crate::sig::setsigvec(&p, sysdefs::sig::signal::SIGSEGV, &mut sa);
-        core::mem::forget(pr);
-        OnStack {
-            _pages: pages,
-            p,
-            stk,
-            plain,
-        }
+        OnStack(testutil::on_stack::<Vg>(
+            pid,
+            &[SYS_getpid, SYS_open],
+            |p, vm| {
+                let vm: &'static crate::vm::map::VmspaceRef =
+                    std::boxed::Box::leak(std::boxed::Box::new(vm));
+                VG_VM.with(|c| c.set(Some(&**vm)));
+                Vg::set_curproc(Some(Pin::get_ref(p)));
+            },
+        ))
     }
 
     impl Drop for OnStack {
         fn drop(&mut self) {
-            hal::cpu::trap::set_user_regs(0, 0);
             VG_VM.with(|c| c.set(None));
             Vg::set_curproc(None);
         }
@@ -960,7 +887,7 @@ mod tests {
         let call = |code: i32, pc: usize, lock: bool| {
             hal::cpu::trap::set_user_regs(pc, sp);
             let mut ran = None;
-            let r = mi_syscall(w.p, code as Register, lock, &[0; 6], &mut [0; 2], |_, _| {
+            let r = mi_syscall(w.p, code as Register, lock, &mut [0; 2], |_| {
                 ran = Some(hal::sync::klock::kernel_lock_held());
                 Ok(())
             });
@@ -993,14 +920,7 @@ mod tests {
         w.p.p_pledge_syscall.set(0);
         testutil::with_pledge(&w.p, PLEDGE_STDIO, || {
             hal::cpu::trap::set_user_regs(PC_OPEN, w.plain + PAGE_SIZE);
-            let r = mi_syscall(
-                w.p,
-                SYS_open as Register,
-                false,
-                &[0; 6],
-                &mut [0; 2],
-                |_, _| Ok(()),
-            );
+            let r = mi_syscall(w.p, SYS_open as Register, false, &mut [0; 2], |_| Ok(()));
             assert_eq!(r, Err(Errno::EPERM));
         });
         assert_eq!(w.p.p_pledge_syscall.get(), 0);
@@ -1019,7 +939,7 @@ mod tests {
 
         hal::cpu::trap::set_user_regs(pc, stk + 2 * PAGE_SIZE);
         let mut ran = false;
-        let r = mi_syscall(p, getpid, false, &[0; 6], &mut [0; 2], |_, _| {
+        let r = mi_syscall(p, getpid, false, &mut [0; 2], |_| {
             ran = true;
             Ok(())
         });
@@ -1029,7 +949,7 @@ mod tests {
 
         hal::cpu::trap::set_user_regs(pc, plain + PAGE_SIZE);
         let mut ran = false;
-        let r = mi_syscall(p, getpid, false, &[0; 6], &mut [0; 2], |_, _| {
+        let r = mi_syscall(p, getpid, false, &mut [0; 2], |_| {
             ran = true;
             Ok(())
         });
@@ -1585,7 +1505,8 @@ mod tests {
             assert_eq!(absent(c), names::SYSCALLNAMES[c].starts_with('#'), "{c}");
         }
         assert_eq!(names::SYSCALLNAMES[4], "write");
-        assert_eq!((names::NARGS[4], names::NARGS[197]), (3, 6));
+        // write(2) and mmap(2)
+        assert_eq!((names::NARGS[4], names::NARGS[49]), (3, 6));
     }
 }
 /* </TESTS> */
