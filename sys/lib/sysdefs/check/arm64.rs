@@ -8514,6 +8514,100 @@ const _: () = {
     }
 };
 
+// net/if_wg.rs: net/if_wg.h
+const _: () = {
+    use crate::net::if_wg::*;
+
+    c_value! {
+        WG_KEY_LEN = 32;
+        SIOCSWG = 0xc02069d2;
+        SIOCGWG = 0xc02069d3;
+        WG_PEER_HAS_PUBLIC = 1;
+        WG_PEER_HAS_PSK = 2;
+        WG_PEER_HAS_PKA = 4;
+        WG_PEER_HAS_ENDPOINT = 8;
+        WG_PEER_REPLACE_AIPS = 16;
+        WG_PEER_REMOVE = 32;
+        WG_PEER_UPDATE = 64;
+        WG_PEER_SET_DESCRIPTION = 128;
+        WG_INTERFACE_HAS_PUBLIC = 1;
+        WG_INTERFACE_HAS_PRIVATE = 2;
+        WG_INTERFACE_HAS_PORT = 4;
+        WG_INTERFACE_HAS_RTABLE = 8;
+        WG_INTERFACE_REPLACE_PEERS = 16;
+    }
+    // union wg_aip_addr
+    c_layout! { WgAipAddr: 16, 4 {
+        addr_bytes: 0, 16;
+    } }
+    // struct wg_aip_io
+    c_layout! { WgAipIo: 24, 4 {
+        a_af: 0, 1;
+        a_cidr: 4, 4;
+        a_addr: 8, 16;
+    } }
+    // union wg_peer_endpoint
+    c_layout! { WgPeerEndpoint: 28, 4 {
+        sa_bytes: 0, 28;
+    } }
+    // struct wg_peer_io
+    c_layout! { WgPeerIo: 208, 8 {
+        p_flags: 0, 4;
+        p_protocol_version: 4, 4;
+        p_public: 8, 32;
+        p_psk: 40, 32;
+        p_pka: 72, 2;
+        p_endpoint: 76, 28;
+        p_txbytes: 104, 8;
+        p_rxbytes: 112, 8;
+        p_last_handshake: 120, 16;
+        p_description: 136, 64;
+        p_aips_count: 200, 8;
+        p_aips: 208, 0;
+    } }
+    // struct wg_interface_io
+    c_layout! { WgInterfaceIo: 80, 8 {
+        i_flags: 0, 1;
+        i_port: 2, 2;
+        i_rtable: 4, 4;
+        i_public: 8, 32;
+        i_private: 40, 32;
+        i_peers_count: 72, 8;
+        i_peers: 80, 0;
+    } }
+    // struct wg_data_io
+    c_layout! { WgDataIo: 32, 8 {
+        wgd_name: 0, 16;
+        wgd_size: 16, 8;
+        wgd_interface: 24, 8;
+    } }
+    c_field_sign! {
+        WgAipIo.a_af: unsigned;
+        WgAipIo.a_cidr: signed;
+        WgPeerIo.p_flags: signed;
+        WgPeerIo.p_protocol_version: signed;
+        WgPeerIo.p_public: unsigned;
+        WgPeerIo.p_psk: unsigned;
+        WgPeerIo.p_pka: unsigned;
+        WgPeerIo.p_txbytes: unsigned;
+        WgPeerIo.p_rxbytes: unsigned;
+        WgPeerIo.p_description: unsigned;
+        WgPeerIo.p_aips_count: unsigned;
+        WgInterfaceIo.i_flags: unsigned;
+        WgInterfaceIo.i_port: unsigned;
+        WgInterfaceIo.i_rtable: signed;
+        WgInterfaceIo.i_public: unsigned;
+        WgInterfaceIo.i_private: unsigned;
+        WgInterfaceIo.i_peers_count: unsigned;
+        WgDataIo.wgd_name: unsigned;
+        WgDataIo.wgd_size: unsigned;
+    }
+    c_element! {
+        WgPeerIo.p_aips = 24;
+        WgInterfaceIo.i_peers = 208;
+    }
+};
+
 // net/mbuf.rs: sys/mbuf.h
 const _: () = {
     use crate::net::mbuf::*;
@@ -8553,6 +8647,460 @@ const _: () = {
         Mbstat.m_pullup_copy: unsigned;
         Mbstat.m_pulldown_alloc: unsigned;
         Mbstat.m_pulldown_copy: unsigned;
+    }
+};
+
+// net/pfkeyv2.rs: net/pfkeyv2.h
+const _: () = {
+    use crate::net::pfkeyv2::*;
+
+    c_value! {
+        PF_KEY_V2 = 2;
+        PFKEYV2_REVISION = 0x30c7e;
+        _OPENBSD_IPSEC_API_VERSION = 2;
+        SADB_RESERVED = 0;
+        SADB_GETSPI = 1;
+        SADB_UPDATE = 2;
+        SADB_ADD = 3;
+        SADB_DELETE = 4;
+        SADB_GET = 5;
+        SADB_ACQUIRE = 6;
+        SADB_REGISTER = 7;
+        SADB_EXPIRE = 8;
+        SADB_FLUSH = 9;
+        SADB_DUMP = 10;
+        SADB_X_PROMISC = 11;
+        SADB_X_ADDFLOW = 12;
+        SADB_X_DELFLOW = 13;
+        SADB_X_GRPSPIS = 14;
+        SADB_X_ASKPOLICY = 15;
+        SADB_X_SPDDUMP = 16;
+        SADB_MAX = 16;
+        SADB_EXT_RESERVED = 0;
+        SADB_EXT_SA = 1;
+        SADB_EXT_LIFETIME_CURRENT = 2;
+        SADB_EXT_LIFETIME_HARD = 3;
+        SADB_EXT_LIFETIME_SOFT = 4;
+        SADB_EXT_ADDRESS_SRC = 5;
+        SADB_EXT_ADDRESS_DST = 6;
+        SADB_EXT_ADDRESS_PROXY = 7;
+        SADB_EXT_KEY_AUTH = 8;
+        SADB_EXT_KEY_ENCRYPT = 9;
+        SADB_EXT_IDENTITY_SRC = 10;
+        SADB_EXT_IDENTITY_DST = 11;
+        SADB_EXT_SENSITIVITY = 12;
+        SADB_EXT_PROPOSAL = 13;
+        SADB_EXT_SUPPORTED_AUTH = 14;
+        SADB_EXT_SUPPORTED_ENCRYPT = 15;
+        SADB_EXT_SPIRANGE = 16;
+        SADB_X_EXT_SRC_MASK = 17;
+        SADB_X_EXT_DST_MASK = 18;
+        SADB_X_EXT_PROTOCOL = 19;
+        SADB_X_EXT_FLOW_TYPE = 20;
+        SADB_X_EXT_SRC_FLOW = 21;
+        SADB_X_EXT_DST_FLOW = 22;
+        SADB_X_EXT_SA2 = 23;
+        SADB_X_EXT_DST2 = 24;
+        SADB_X_EXT_POLICY = 25;
+        SADB_X_EXT_LOCAL_CREDENTIALS = 26;
+        SADB_X_EXT_REMOTE_CREDENTIALS = 27;
+        SADB_X_EXT_LOCAL_AUTH = 28;
+        SADB_X_EXT_REMOTE_AUTH = 29;
+        SADB_X_EXT_SUPPORTED_COMP = 30;
+        SADB_X_EXT_UDPENCAP = 31;
+        SADB_X_EXT_LIFETIME_LASTUSE = 32;
+        SADB_X_EXT_TAG = 33;
+        SADB_X_EXT_TAP = 34;
+        SADB_X_EXT_SATYPE2 = 35;
+        SADB_X_EXT_COUNTER = 36;
+        SADB_X_EXT_RDOMAIN = 37;
+        SADB_X_EXT_MTU = 38;
+        SADB_X_EXT_REPLAY = 39;
+        SADB_X_EXT_IFACE = 40;
+        SADB_EXT_MAX = 40;
+        SADB_SATYPE_UNSPEC = 0;
+        SADB_SATYPE_AH = 1;
+        SADB_SATYPE_ESP = 2;
+        SADB_SATYPE_RSVP = 3;
+        SADB_SATYPE_OSPFV2 = 4;
+        SADB_SATYPE_RIPV2 = 5;
+        SADB_SATYPE_MIP = 6;
+        SADB_X_SATYPE_IPIP = 7;
+        SADB_X_SATYPE_TCPSIGNATURE = 8;
+        SADB_X_SATYPE_IPCOMP = 9;
+        SADB_SATYPE_MAX = 9;
+        SADB_SASTATE_LARVAL = 0;
+        SADB_SASTATE_MATURE = 1;
+        SADB_SASTATE_DYING = 2;
+        SADB_SASTATE_DEAD = 3;
+        SADB_SASTATE_MAX = 3;
+        SADB_AALG_NONE = 0;
+        SADB_AALG_MD5HMAC = 2;
+        SADB_AALG_SHA1HMAC = 3;
+        SADB_X_AALG_SHA2_256 = 5;
+        SADB_X_AALG_SHA2_384 = 6;
+        SADB_X_AALG_SHA2_512 = 7;
+        SADB_X_AALG_RIPEMD160HMAC = 8;
+        SADB_X_AALG_AES128GMAC = 9;
+        SADB_X_AALG_AES192GMAC = 10;
+        SADB_X_AALG_AES256GMAC = 11;
+        SADB_X_AALG_CHACHA20POLY1305 = 12;
+        SADB_AALG_MAX = 12;
+        SADB_EALG_NONE = 0;
+        SADB_EALG_3DESCBC = 3;
+        SADB_X_EALG_CAST = 6;
+        SADB_X_EALG_BLF = 7;
+        SADB_EALG_NULL = 11;
+        SADB_X_EALG_AES = 12;
+        SADB_X_EALG_AESCTR = 13;
+        SADB_X_EALG_AESGCM8 = 18;
+        SADB_X_EALG_AESGCM12 = 19;
+        SADB_X_EALG_AESGCM16 = 20;
+        SADB_X_EALG_AESGMAC = 21;
+        SADB_X_EALG_CHACHA20POLY1305 = 22;
+        SADB_EALG_MAX = 22;
+        SADB_X_CALG_NONE = 0;
+        SADB_X_CALG_OUI = 1;
+        SADB_X_CALG_DEFLATE = 2;
+        SADB_X_CALG_MAX = 2;
+        SADB_SAFLAGS_PFS = 1;
+        SADB_X_SAFLAGS_TUNNEL = 4;
+        SADB_X_SAFLAGS_CHAINDEL = 8;
+        SADB_X_SAFLAGS_UDPENCAP = 512;
+        SADB_X_SAFLAGS_ESN = 1024;
+        SADB_X_POLICYFLAGS_POLICY = 1;
+        SADB_IDENTTYPE_RESERVED = 0;
+        SADB_IDENTTYPE_PREFIX = 1;
+        SADB_IDENTTYPE_FQDN = 2;
+        SADB_IDENTTYPE_USERFQDN = 3;
+        SADB_IDENTTYPE_ASN1_DN = 4;
+        SADB_IDENTTYPE_MAX = 4;
+        SADB_KEY_FLAGS_MAX = 0;
+        SADB_X_FLOW_TYPE_USE = 1;
+        SADB_X_FLOW_TYPE_ACQUIRE = 2;
+        SADB_X_FLOW_TYPE_REQUIRE = 3;
+        SADB_X_FLOW_TYPE_BYPASS = 4;
+        SADB_X_FLOW_TYPE_DENY = 5;
+        SADB_X_FLOW_TYPE_DONTACQ = 6;
+    }
+    // struct sadb_msg
+    c_layout! { SadbMsg: 16, 4 {
+        sadb_msg_version: 0, 1;
+        sadb_msg_type: 1, 1;
+        sadb_msg_errno: 2, 1;
+        sadb_msg_satype: 3, 1;
+        sadb_msg_len: 4, 2;
+        sadb_msg_reserved: 6, 2;
+        sadb_msg_seq: 8, 4;
+        sadb_msg_pid: 12, 4;
+    } }
+    // struct sadb_ext
+    c_layout! { SadbExt: 4, 2 {
+        sadb_ext_len: 0, 2;
+        sadb_ext_type: 2, 2;
+    } }
+    // struct sadb_sa
+    c_layout! { SadbSa: 16, 4 {
+        sadb_sa_len: 0, 2;
+        sadb_sa_exttype: 2, 2;
+        sadb_sa_spi: 4, 4;
+        sadb_sa_replay: 8, 1;
+        sadb_sa_state: 9, 1;
+        sadb_sa_auth: 10, 1;
+        sadb_sa_encrypt: 11, 1;
+        sadb_sa_flags: 12, 4;
+    } }
+    // struct sadb_lifetime
+    c_layout! { SadbLifetime: 32, 8 {
+        sadb_lifetime_len: 0, 2;
+        sadb_lifetime_exttype: 2, 2;
+        sadb_lifetime_allocations: 4, 4;
+        sadb_lifetime_bytes: 8, 8;
+        sadb_lifetime_addtime: 16, 8;
+        sadb_lifetime_usetime: 24, 8;
+    } }
+    // struct sadb_address
+    c_layout! { SadbAddress: 8, 4 {
+        sadb_address_len: 0, 2;
+        sadb_address_exttype: 2, 2;
+        sadb_address_reserved: 4, 4;
+    } }
+    // struct sadb_key
+    c_layout! { SadbKey: 8, 2 {
+        sadb_key_len: 0, 2;
+        sadb_key_exttype: 2, 2;
+        sadb_key_bits: 4, 2;
+        sadb_key_reserved: 6, 2;
+    } }
+    // struct sadb_ident
+    c_layout! { SadbIdent: 16, 8 {
+        sadb_ident_len: 0, 2;
+        sadb_ident_exttype: 2, 2;
+        sadb_ident_type: 4, 2;
+        sadb_ident_reserved: 6, 2;
+        sadb_ident_id: 8, 8;
+    } }
+    // struct sadb_sens
+    c_layout! { SadbSens: 16, 4 {
+        sadb_sens_len: 0, 2;
+        sadb_sens_exttype: 2, 2;
+        sadb_sens_dpd: 4, 4;
+        sadb_sens_sens_level: 8, 1;
+        sadb_sens_sens_len: 9, 1;
+        sadb_sens_integ_level: 10, 1;
+        sadb_sens_integ_len: 11, 1;
+        sadb_sens_reserved: 12, 4;
+    } }
+    // struct sadb_prop
+    c_layout! { SadbProp: 8, 2 {
+        sadb_prop_len: 0, 2;
+        sadb_prop_exttype: 2, 2;
+        sadb_prop_num: 4, 1;
+        sadb_prop_replay: 5, 1;
+        sadb_prop_reserved: 6, 2;
+    } }
+    // struct sadb_comb
+    c_layout! { SadbComb: 72, 8 {
+        sadb_comb_auth: 0, 1;
+        sadb_comb_encrypt: 1, 1;
+        sadb_comb_flags: 2, 2;
+        sadb_comb_auth_minbits: 4, 2;
+        sadb_comb_auth_maxbits: 6, 2;
+        sadb_comb_encrypt_minbits: 8, 2;
+        sadb_comb_encrypt_maxbits: 10, 2;
+        sadb_comb_reserved: 12, 4;
+        sadb_comb_soft_allocations: 16, 4;
+        sadb_comb_hard_allocations: 20, 4;
+        sadb_comb_soft_bytes: 24, 8;
+        sadb_comb_hard_bytes: 32, 8;
+        sadb_comb_soft_addtime: 40, 8;
+        sadb_comb_hard_addtime: 48, 8;
+        sadb_comb_soft_usetime: 56, 8;
+        sadb_comb_hard_usetime: 64, 8;
+    } }
+    // struct sadb_supported
+    c_layout! { SadbSupported: 8, 4 {
+        sadb_supported_len: 0, 2;
+        sadb_supported_exttype: 2, 2;
+        sadb_supported_reserved: 4, 4;
+    } }
+    // struct sadb_alg
+    c_layout! { SadbAlg: 8, 2 {
+        sadb_alg_id: 0, 1;
+        sadb_alg_ivlen: 1, 1;
+        sadb_alg_minbits: 2, 2;
+        sadb_alg_maxbits: 4, 2;
+        sadb_alg_reserved: 6, 2;
+    } }
+    // struct sadb_spirange
+    c_layout! { SadbSpirange: 16, 4 {
+        sadb_spirange_len: 0, 2;
+        sadb_spirange_exttype: 2, 2;
+        sadb_spirange_min: 4, 4;
+        sadb_spirange_max: 8, 4;
+        sadb_spirange_reserved: 12, 4;
+    } }
+    // struct sadb_protocol
+    c_layout! { SadbProtocol: 8, 2 {
+        sadb_protocol_len: 0, 2;
+        sadb_protocol_exttype: 2, 2;
+        sadb_protocol_proto: 4, 1;
+        sadb_protocol_direction: 5, 1;
+        sadb_protocol_flags: 6, 1;
+        sadb_protocol_reserved2: 7, 1;
+    } }
+    // struct sadb_x_policy
+    c_layout! { SadbXPolicy: 8, 4 {
+        sadb_x_policy_len: 0, 2;
+        sadb_x_policy_exttype: 2, 2;
+        sadb_x_policy_seq: 4, 4;
+    } }
+    // struct sadb_x_udpencap
+    c_layout! { SadbXUdpencap: 8, 2 {
+        sadb_x_udpencap_len: 0, 2;
+        sadb_x_udpencap_exttype: 2, 2;
+        sadb_x_udpencap_port: 4, 2;
+        sadb_x_udpencap_reserved: 6, 2;
+    } }
+    // struct sadb_x_tag
+    c_layout! { SadbXTag: 8, 4 {
+        sadb_x_tag_len: 0, 2;
+        sadb_x_tag_exttype: 2, 2;
+        sadb_x_tag_taglen: 4, 4;
+    } }
+    // struct sadb_x_replay
+    c_layout! { SadbXReplay: 16, 8 {
+        sadb_x_replay_len: 0, 2;
+        sadb_x_replay_exttype: 2, 2;
+        sadb_x_replay_reserved: 4, 4;
+        sadb_x_replay_count: 8, 8;
+    } }
+    // struct sadb_x_rdomain
+    c_layout! { SadbXRdomain: 8, 2 {
+        sadb_x_rdomain_len: 0, 2;
+        sadb_x_rdomain_exttype: 2, 2;
+        sadb_x_rdomain_dom1: 4, 2;
+        sadb_x_rdomain_dom2: 6, 2;
+    } }
+    // struct sadb_x_tap
+    c_layout! { SadbXTap: 8, 4 {
+        sadb_x_tap_len: 0, 2;
+        sadb_x_tap_exttype: 2, 2;
+        sadb_x_tap_unit: 4, 4;
+    } }
+    // struct sadb_x_counter
+    c_layout! { SadbXCounter: 72, 8 {
+        sadb_x_counter_len: 0, 2;
+        sadb_x_counter_exttype: 2, 2;
+        sadb_x_counter_pad: 4, 4;
+        sadb_x_counter_ipackets: 8, 8;
+        sadb_x_counter_opackets: 16, 8;
+        sadb_x_counter_ibytes: 24, 8;
+        sadb_x_counter_obytes: 32, 8;
+        sadb_x_counter_idrops: 40, 8;
+        sadb_x_counter_odrops: 48, 8;
+        sadb_x_counter_idecompbytes: 56, 8;
+        sadb_x_counter_ouncompbytes: 64, 8;
+    } }
+    // struct sadb_x_mtu
+    c_layout! { SadbXMtu: 8, 4 {
+        sadb_x_mtu_len: 0, 2;
+        sadb_x_mtu_exttype: 2, 2;
+        sadb_x_mtu_mtu: 4, 4;
+    } }
+    // struct sadb_x_iface
+    c_layout! { SadbXIface: 16, 4 {
+        sadb_x_iface_len: 0, 2;
+        sadb_x_iface_exttype: 2, 2;
+        sadb_x_iface_unit: 4, 4;
+        sadb_x_iface_direction: 8, 1;
+        sadb_x_iface_reserved: 9, 7;
+    } }
+    c_field_sign! {
+        SadbMsg.sadb_msg_version: unsigned;
+        SadbMsg.sadb_msg_type: unsigned;
+        SadbMsg.sadb_msg_errno: unsigned;
+        SadbMsg.sadb_msg_satype: unsigned;
+        SadbMsg.sadb_msg_len: unsigned;
+        SadbMsg.sadb_msg_reserved: unsigned;
+        SadbMsg.sadb_msg_seq: unsigned;
+        SadbMsg.sadb_msg_pid: unsigned;
+        SadbExt.sadb_ext_len: unsigned;
+        SadbExt.sadb_ext_type: unsigned;
+        SadbSa.sadb_sa_len: unsigned;
+        SadbSa.sadb_sa_exttype: unsigned;
+        SadbSa.sadb_sa_spi: unsigned;
+        SadbSa.sadb_sa_replay: unsigned;
+        SadbSa.sadb_sa_state: unsigned;
+        SadbSa.sadb_sa_auth: unsigned;
+        SadbSa.sadb_sa_encrypt: unsigned;
+        SadbSa.sadb_sa_flags: unsigned;
+        SadbLifetime.sadb_lifetime_len: unsigned;
+        SadbLifetime.sadb_lifetime_exttype: unsigned;
+        SadbLifetime.sadb_lifetime_allocations: unsigned;
+        SadbLifetime.sadb_lifetime_bytes: unsigned;
+        SadbLifetime.sadb_lifetime_addtime: unsigned;
+        SadbLifetime.sadb_lifetime_usetime: unsigned;
+        SadbAddress.sadb_address_len: unsigned;
+        SadbAddress.sadb_address_exttype: unsigned;
+        SadbAddress.sadb_address_reserved: unsigned;
+        SadbKey.sadb_key_len: unsigned;
+        SadbKey.sadb_key_exttype: unsigned;
+        SadbKey.sadb_key_bits: unsigned;
+        SadbKey.sadb_key_reserved: unsigned;
+        SadbIdent.sadb_ident_len: unsigned;
+        SadbIdent.sadb_ident_exttype: unsigned;
+        SadbIdent.sadb_ident_type: unsigned;
+        SadbIdent.sadb_ident_reserved: unsigned;
+        SadbIdent.sadb_ident_id: unsigned;
+        SadbSens.sadb_sens_len: unsigned;
+        SadbSens.sadb_sens_exttype: unsigned;
+        SadbSens.sadb_sens_dpd: unsigned;
+        SadbSens.sadb_sens_sens_level: unsigned;
+        SadbSens.sadb_sens_sens_len: unsigned;
+        SadbSens.sadb_sens_integ_level: unsigned;
+        SadbSens.sadb_sens_integ_len: unsigned;
+        SadbSens.sadb_sens_reserved: unsigned;
+        SadbProp.sadb_prop_len: unsigned;
+        SadbProp.sadb_prop_exttype: unsigned;
+        SadbProp.sadb_prop_num: unsigned;
+        SadbProp.sadb_prop_replay: unsigned;
+        SadbProp.sadb_prop_reserved: unsigned;
+        SadbComb.sadb_comb_auth: unsigned;
+        SadbComb.sadb_comb_encrypt: unsigned;
+        SadbComb.sadb_comb_flags: unsigned;
+        SadbComb.sadb_comb_auth_minbits: unsigned;
+        SadbComb.sadb_comb_auth_maxbits: unsigned;
+        SadbComb.sadb_comb_encrypt_minbits: unsigned;
+        SadbComb.sadb_comb_encrypt_maxbits: unsigned;
+        SadbComb.sadb_comb_reserved: unsigned;
+        SadbComb.sadb_comb_soft_allocations: unsigned;
+        SadbComb.sadb_comb_hard_allocations: unsigned;
+        SadbComb.sadb_comb_soft_bytes: unsigned;
+        SadbComb.sadb_comb_hard_bytes: unsigned;
+        SadbComb.sadb_comb_soft_addtime: unsigned;
+        SadbComb.sadb_comb_hard_addtime: unsigned;
+        SadbComb.sadb_comb_soft_usetime: unsigned;
+        SadbComb.sadb_comb_hard_usetime: unsigned;
+        SadbSupported.sadb_supported_len: unsigned;
+        SadbSupported.sadb_supported_exttype: unsigned;
+        SadbSupported.sadb_supported_reserved: unsigned;
+        SadbAlg.sadb_alg_id: unsigned;
+        SadbAlg.sadb_alg_ivlen: unsigned;
+        SadbAlg.sadb_alg_minbits: unsigned;
+        SadbAlg.sadb_alg_maxbits: unsigned;
+        SadbAlg.sadb_alg_reserved: unsigned;
+        SadbSpirange.sadb_spirange_len: unsigned;
+        SadbSpirange.sadb_spirange_exttype: unsigned;
+        SadbSpirange.sadb_spirange_min: unsigned;
+        SadbSpirange.sadb_spirange_max: unsigned;
+        SadbSpirange.sadb_spirange_reserved: unsigned;
+        SadbProtocol.sadb_protocol_len: unsigned;
+        SadbProtocol.sadb_protocol_exttype: unsigned;
+        SadbProtocol.sadb_protocol_proto: unsigned;
+        SadbProtocol.sadb_protocol_direction: unsigned;
+        SadbProtocol.sadb_protocol_flags: unsigned;
+        SadbProtocol.sadb_protocol_reserved2: unsigned;
+        SadbXPolicy.sadb_x_policy_len: unsigned;
+        SadbXPolicy.sadb_x_policy_exttype: unsigned;
+        SadbXPolicy.sadb_x_policy_seq: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_len: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_exttype: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_port: unsigned;
+        SadbXUdpencap.sadb_x_udpencap_reserved: unsigned;
+        SadbXTag.sadb_x_tag_len: unsigned;
+        SadbXTag.sadb_x_tag_exttype: unsigned;
+        SadbXTag.sadb_x_tag_taglen: unsigned;
+        SadbXReplay.sadb_x_replay_len: unsigned;
+        SadbXReplay.sadb_x_replay_exttype: unsigned;
+        SadbXReplay.sadb_x_replay_reserved: unsigned;
+        SadbXReplay.sadb_x_replay_count: unsigned;
+        SadbXRdomain.sadb_x_rdomain_len: unsigned;
+        SadbXRdomain.sadb_x_rdomain_exttype: unsigned;
+        SadbXRdomain.sadb_x_rdomain_dom1: unsigned;
+        SadbXRdomain.sadb_x_rdomain_dom2: unsigned;
+        SadbXTap.sadb_x_tap_len: unsigned;
+        SadbXTap.sadb_x_tap_exttype: unsigned;
+        SadbXTap.sadb_x_tap_unit: unsigned;
+        SadbXCounter.sadb_x_counter_len: unsigned;
+        SadbXCounter.sadb_x_counter_exttype: unsigned;
+        SadbXCounter.sadb_x_counter_pad: unsigned;
+        SadbXCounter.sadb_x_counter_ipackets: unsigned;
+        SadbXCounter.sadb_x_counter_opackets: unsigned;
+        SadbXCounter.sadb_x_counter_ibytes: unsigned;
+        SadbXCounter.sadb_x_counter_obytes: unsigned;
+        SadbXCounter.sadb_x_counter_idrops: unsigned;
+        SadbXCounter.sadb_x_counter_odrops: unsigned;
+        SadbXCounter.sadb_x_counter_idecompbytes: unsigned;
+        SadbXCounter.sadb_x_counter_ouncompbytes: unsigned;
+        SadbXMtu.sadb_x_mtu_len: unsigned;
+        SadbXMtu.sadb_x_mtu_exttype: unsigned;
+        SadbXMtu.sadb_x_mtu_mtu: unsigned;
+        SadbXIface.sadb_x_iface_len: unsigned;
+        SadbXIface.sadb_x_iface_exttype: unsigned;
+        SadbXIface.sadb_x_iface_unit: unsigned;
+        SadbXIface.sadb_x_iface_direction: unsigned;
+        SadbXIface.sadb_x_iface_reserved: unsigned;
     }
 };
 

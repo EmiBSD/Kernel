@@ -15002,13 +15002,13 @@ notes = "N8.0d: <netinet/ip_esp.h>'s struct espstat (abi_pod!, compile-time layo
 rust = "sys/lib/sysdefs/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland constants moved from bsd's pfkeyv2.rs, which re-exports them; every structure abi_pod! with compile-time layout checks (LP64 literals, verified against the C header); SADB_X_GETSPROTO and the _KERNEL PFKEYV2_* constants stay in bsd; N8.7: bsd's copy is gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland constants moved from bsd's pfkeyv2.rs, which re-exports them; every structure abi_pod! with compile-time layout checks (LP64 literals, verified against the C header); SADB_X_GETSPROTO and the _KERNEL PFKEYV2_* constants stay in bsd; N8.7: bsd's copy is gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs (the kernel's wg(4) since N8.4b); abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage dropped at N8.4a, the cookie functions take the union"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs (the kernel's wg(4) since N8.4b); abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage dropped at N8.4a, the cookie functions take the union"
 
 [[module.fn]]
 lz = "sys/net/if_wg.rs::WgPeerEndpoint::as_storage"

@@ -68,6 +68,10 @@
 //!   sockaddr_storage` for the cookie functions, went at N8.4a: they take the union itself.
 //! - Compile-time checks of every structure's size, alignment and field offsets and of the two
 //!   ioctl numbers, the literals the C header gives on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//!   The C's flexible members `p_aips[]` and `i_peers[]` are zero-length arrays now (the check
+//!   asks for them); no size and no offset moved.
 
 use crate::base::ioccom::_iowr;
 use crate::base::types::{InPort, SaFamily};
@@ -76,6 +80,16 @@ use crate::net::if_::{IFDESCRSIZE, IFNAMSIZ};
 use crate::net::socket::Sockaddr;
 use crate::netinet::in_::{InAddr, SockaddrIn};
 use crate::netinet6::in6::{In6Addr, SockaddrIn6};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioctl.h", "sys/socket.h", "netinet/in.h";
+    union wg_aip_addr = WgAipAddr { addr_bytes = "addr_ipv6" };
+    struct wg_aip_io = WgAipIo;
+    union wg_peer_endpoint = WgPeerEndpoint { sa_bytes = "sa_sin6" };
+    struct wg_peer_io = WgPeerIo { p_aips: flex "p_aips" };
+    struct wg_interface_io = WgInterfaceIo { i_peers: flex "i_peers" };
+    struct wg_data_io = WgDataIo;
+}
 
 /// `WG_KEY_LEN`.
 pub const WG_KEY_LEN: usize = 32;
@@ -310,7 +324,8 @@ pub struct WgPeerIo {
     pub p_description: [u8; IFDESCRSIZE],
     /// `p_aips_count`.
     pub p_aips_count: usize,
-    // p_aips[]: the allowed IPs follow.
+    /// `p_aips[]`: the allowed IPs follow.
+    pub p_aips: [WgAipIo; 0],
 }
 
 crate::abi_pod!(WgPeerIo {
@@ -326,6 +341,7 @@ crate::abi_pod!(WgPeerIo {
     p_last_handshake: Timespec,
     p_description: [u8; IFDESCRSIZE],
     p_aips_count: usize,
+    p_aips: [WgAipIo; 0],
 });
 
 impl Default for WgPeerIo {
@@ -343,6 +359,7 @@ impl Default for WgPeerIo {
             p_last_handshake: Timespec::default(),
             p_description: [0; IFDESCRSIZE],
             p_aips_count: 0,
+            p_aips: [],
         }
     }
 }
@@ -376,7 +393,8 @@ pub struct WgInterfaceIo {
     pub i_private: [u8; WG_KEY_LEN],
     /// `i_peers_count`.
     pub i_peers_count: usize,
-    // i_peers[]: the peers follow.
+    /// `i_peers[]`: the peers follow.
+    pub i_peers: [WgPeerIo; 0],
 }
 
 crate::abi_pod!(WgInterfaceIo {
@@ -387,6 +405,7 @@ crate::abi_pod!(WgInterfaceIo {
     i_public: [u8; WG_KEY_LEN],
     i_private: [u8; WG_KEY_LEN],
     i_peers_count: usize,
+    i_peers: [WgPeerIo; 0],
 });
 
 /// `struct wg_data_io`: the argument of `SIOCSWG`/`SIOCGWG`.
