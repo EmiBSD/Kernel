@@ -547,8 +547,8 @@ mod tests {
 
     #[test]
     fn values_match_the_lz_header() {
-        // namei.h's values, as LZ's sys/sys/namei.rs had them (its reference test reads the
-        // C header under `just test-ref`).
+        // namei.h's values, as LZ's sys/sys/namei.rs had them (`values_match_the_c_header` reads
+        // the C header under `just test-ref`).
         assert_eq!(
             [
                 LOCKLEAF,
@@ -570,6 +570,30 @@ mod tests {
             (31, -100, 0x20)
         );
         assert_eq!(MAXPATHLEN, 1024);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/sys/namei.h");
+        for (name, value) in [
+            ("LOCKLEAF", LOCKLEAF as i64),
+            ("WANTPARENT", WANTPARENT as i64),
+            ("FOLLOW", FOLLOW as i64),
+            ("MODMASK", MODMASK as i64),
+            ("NOCROSSMOUNT", NOCROSSMOUNT as i64),
+            ("SAVESTART", SAVESTART as i64),
+            ("ISSYMLINK", ISSYMLINK as i64),
+            ("STRIPSLASHES", STRIPSLASHES as i64),
+            ("PDIRUNLOCK", PDIRUNLOCK as i64),
+            ("KERNELPATH", KERNELPATH as i64),
+            ("EXECPATH", EXECPATH as i64),
+            ("NAMECACHE_MAXLEN", NAMECACHE_MAXLEN as i64),
+            ("AT_FDCWD", i64::from(AT_FDCWD)),
+            ("UNVEIL_PLEDGEOPEN", i64::from(UNVEIL_PLEDGEOPEN)),
+        ] {
+            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
+        }
     }
 }
 /* </TESTS> */

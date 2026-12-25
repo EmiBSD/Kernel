@@ -458,6 +458,32 @@ impl FileGlue for Kern {
     }
 }
 
+/// The machine's slot is a thread's first member: `ci_curproc` names both (`hal::cpu::thread`).
+const _: () = assert!(core::mem::offset_of!(Thread<Kern>, machine) == 0);
+/// `procpl`'s item is a [`Thread`] and nothing else, of this size on the machine. N9.10: 1176 ->
+/// 1192; N9.8a: 1192 -> 1168.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+const _: () = assert!(
+    size_of::<Thread<Kern>>() == 1168,
+    "procpl's item changed size"
+);
+/// A process's address space is its counted handle where the C has the pointer, in the same
+/// word: `processpl`'s item does not grow by it.
+const _: () = assert!(
+    size_of::<core::cell::Cell<Option<crate::vm::map::VmspaceRef>>>()
+        == size_of::<*const Vmspace>()
+);
+/// What the pools of the files, the events and the credentials hold crosses CPUs.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<crate::file::event::Knote<Kern>>();
+    shared::<crate::file::event::Klist<Kern>>();
+    shared::<crate::file::event::Kqueue<Kern>>();
+    shared::<KqRef<Kern>>();
+    shared::<FileData<Kern>>();
+    shared::<crate::proc::cred::CredRef>();
+};
+
 /// `v`, leaked: a host thread's tables, which no test frees.
 #[cfg(any(test, feature = "doubles"))]
 fn leaked<T>(v: T) -> &'static T {

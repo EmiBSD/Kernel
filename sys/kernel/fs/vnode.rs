@@ -1350,5 +1350,29 @@ mod tests {
         }
         assert_eq!(makeimode(VREG, 0o755), stat::S_IFREG | 0o755);
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/sys/vnode.h");
+        for (name, value) in [
+            ("VROOT", i64::from(VROOT)),
+            ("VTEXT", i64::from(VTEXT)),
+            ("VISTTY", i64::from(VISTTY)),
+            ("VXLOCK", i64::from(VXLOCK)),
+            ("VXWANT", i64::from(VXWANT)),
+            ("VALIASED", i64::from(VALIASED)),
+            ("VCLONE", i64::from(VCLONE)),
+            ("VBIOONFREELIST", i64::from(VBIOONFREELIST)),
+            ("VA_UTIMES_CHANGE", i64::from(VA_UTIMES_CHANGE)),
+            ("IO_NOCACHE", i64::from(IO_NOCACHE)),
+            ("VEXEC", i64::from(VEXEC)),
+            ("VSUID", i64::from(VSUID)),
+            ("IGNORECLEAN", i64::from(IGNORECLEAN)),
+            ("REVOKEALL", i64::from(REVOKEALL)),
+        ] {
+            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
+        }
+    }
 }
 /* </TESTS> */

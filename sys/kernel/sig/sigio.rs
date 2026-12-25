@@ -154,6 +154,10 @@ pub use sysdefs::base::malloc::M_SIGIO;
 pub const TIOCGPGRP: u64 = _ior::<i32>(b't', 119);
 /// `TIOCSPGRP` (`<sys/ttycom.h>`): set pgrp of tty.
 pub const TIOCSPGRP: u64 = _iow::<i32>(b't', 118);
+const _: () = {
+    assert!(TIOCGPGRP == crate::tty::termios::TIOCGPGRP);
+    assert!(TIOCSPGRP == crate::tty::termios::TIOCSPGRP);
+};
 
 /// `struct sigio_ref`: sigio registration.
 ///
