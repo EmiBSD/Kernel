@@ -5648,9 +5648,14 @@ ci-full:
 #   (drivers configured and attached on QEMU's virt, syscalls native, legacy and absent, the
 #   pages whose text is not true here);
 # - `include/`: the C headers of the ABI, as OpenBSD's include/Makefile installs them from
-#   sys/ (`cargo xtask include`: the pin's text, `arm64/` with `machine` linked to it);
+#   sys/ (`cargo xtask include`: the pin's text, `arm64/` with `machine` linked to it); only
+#   sys/syscall.h gets a tail, a `_NOSYS_<name> <number>` line per call this kernel lacks;
+# - `kabi/`: sysdefs' own source without its tests, a Rust crate with no dependency
+#   (`cargo xtask kabi`; a copy of it is checked for arm64 before packing);
 # - `BUILDINFO`: the commit, the OpenBSD pin, the dates, the toolchain, the profiles, the
-#   ramdisk's size, and what MANUAL.toml and include/ are.
+#   ramdisk's size, what MANUAL.toml, include/ and kabi/ are, and the counts of
+#   `abi-headers --check` (run first) with the definitions that differ from the headers on
+#   purpose.
 # Built from a commit, never a working tree (`dist-clean-tree`); the release kernel boots once,
 # from a per-run efiboot image with the init stand-in as /sbin/init (`--root init`, so the
 # check needs `just userland`'s makefs; until the removal of Limine, 2026-11-26, a Limine
@@ -5676,6 +5681,7 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
     EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p bsd --release --target {{arm64}} --features miniroot --target-dir target/bsdrd
     rm -rf target/smoke/dist
     mkdir -p target/smoke/dist
+    {{xtask}} abi-headers --arch arm64 --check | tee target/smoke/dist/abi.log
     EMIBSD_RUN_DIR=target/smoke/dist {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/release/bsd --root init --expect-root --until-seen \
         --expect "bsd: booted on arm64" --expect "abi: 331 syscalls, 193 native" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "Arica" --expect "init: hello from user mode" --expect "init: EmiBSD 8.0" --expect "init: processes ok" \
@@ -5694,6 +5700,13 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
     cp target/efiboot/arm64/BOOTAA64.EFI "$out/$name/BOOTAA64.EFI"
     {{xtask}} manual --arch arm64 --boot-log target/smoke/dist/boot.log --out "$out/$name/MANUAL.toml"
     {{xtask}} include --arch arm64 --out "$out/$name/include"
+    {{xtask}} kabi --out "$out/$name/kabi"
+    # A copy is checked: cargo writes a Cargo.lock beside the manifest.
+    cp -R "$out/$name/kabi" target/smoke/dist/kabi
+    cargo check --manifest-path target/smoke/dist/kabi/Cargo.toml --target {{arm64}} --target-dir target/smoke/dist/kabi-target
+    abi_counts=$(sed -n 's/^abi-headers: arm64: //p' target/smoke/dist/abi.log)
+    abi_differs=$(sed -n 's/^  \(.*\): differs: \([^:]*\):.*/\1: \2/p' target/smoke/dist/abi.log)
+    [[ -n "$abi_counts" ]] || { echo "dist: no counts in abi-headers' output" >&2; exit 1; }
     {
         print "EmiBSD kernel $tag arm64"
         print "Commit: $commit"
@@ -5707,18 +5720,20 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
         print "bsd.RAMDISK: release profile, features default + miniroot (no qemu), rd_root_size $rdsize ($(( rdsize / 512 )) sectors), empty: cargo xtask rdsetroot fills it"
         print "BOOTAA64.EFI: dev profile, as just build makes it"
         print "MANUAL.toml: the interface inventory (drivers, syscalls, pages), cargo xtask manual, from the tree and the boot check's serial log"
-        print "include/: the OpenBSD pin's C headers as include/Makefile installs them from sys/ (arm64/ and machine -> arm64), cargo xtask include; _KERNEL sections kept"
+        print "include/: the OpenBSD pin's C headers as include/Makefile installs them from sys/ (arm64/ and machine -> arm64), cargo xtask include; _KERNEL sections kept; sys/syscall.h ends with a _NOSYS_<name> line for each call this kernel answers with SIGSYS"
+        print "kabi/: the kernel's sysdefs crate, its own source without the tests, no dependency (cargo xtask kabi); it builds for {{arm64}}, and its check/arm64.rs asserts the headers' values and layouts"
+        print "abi-headers: $abi_counts; $(print -r -- "$abi_differs" | grep -c .) differences on purpose: ${(j:; :)${(f)abi_differs}}"
     } > "$out/$name/BUILDINFO"
     stamp=$(TZ=UTC date -r $SOURCE_DATE_EPOCH +%Y%m%d%H%M.%S)
     (cd "$out/$name" && { shasum -a 256 --tag BOOTAA64.EFI BUILDINFO MANUAL.toml bsd.RAMDISK bsd.mp; \
-            find include -type f | LC_ALL=C sort | xargs shasum -a 256 --tag; } > SHA256 \
+            find include kabi -type f | LC_ALL=C sort | xargs shasum -a 256 --tag; } > SHA256 \
         && chmod 644 BOOTAA64.EFI BUILDINFO MANUAL.toml SHA256 bsd.RAMDISK bsd.mp \
-        && find include -type d -exec chmod 755 '{}' + && find include -type f -exec chmod 644 '{}' + \
+        && find include kabi -type d -exec chmod 755 '{}' + && find include kabi -type f -exec chmod 644 '{}' + \
         && TZ=UTC touch -t $stamp . BOOTAA64.EFI BUILDINFO MANUAL.toml SHA256 bsd.RAMDISK bsd.mp \
-        && TZ=UTC find include -exec touch -h -t $stamp '{}' +)
+        && TZ=UTC find include kabi -exec touch -h -t $stamp '{}' +)
     members="$out/$name.members"
     { print -l "$name" "$name/SHA256" "$name/BUILDINFO" "$name/BOOTAA64.EFI" "$name/MANUAL.toml" "$name/bsd.RAMDISK" "$name/bsd.mp"; \
-        (cd "$out" && find "$name/include" | LC_ALL=C sort); } > "$members"
+        (cd "$out" && find "$name/include" "$name/kabi" | LC_ALL=C sort); } > "$members"
     (cd "$out" && COPYFILE_DISABLE=1 tar -n --format ustar --uid 0 --gid 0 --uname root --gname wheel --no-xattrs --no-mac-metadata \
         -cf - -T "$name.members" \
         | zstd -19 -q -o "$name.tar.zst" && shasum -a 256 "$name.tar.zst" > "$name.tar.zst.sha256")
