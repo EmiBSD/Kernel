@@ -133,7 +133,7 @@
 //!   kernel's buffers: `iv_buf_alloc` and `iv_bufatoff` return the busy buffers' tokens
 //!   (`IoBuf::Token`).
 //! - N5.5b2: LZ's `FFS_VFSOPS` (a `bsd` `Vfsops` of function pointers over `bsd`'s mount)
-//!   -> `impl Vfs<G> for Ffs<G>` and its constant [`Ffs::VFS`], which `bsd`'s `vfsconflist[]`
+//!   -> `impl Vfs<G> for Ffs<G>` and its constant [`Ffs::VFS`], which `vfsconflist[]`
 //!   names (`&Ffs::<BsdProcGlue>::VFS`); the functions are the C's, generic over the glue,
 //!   in its order, and each `Vfs` method calls its function. The in-core super-block is the
 //!   UFS mount's own `Superblock` (`fs.rs`): [`ffs_mountfs`] builds it from the buffer's

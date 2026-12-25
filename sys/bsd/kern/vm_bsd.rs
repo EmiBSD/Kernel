@@ -495,28 +495,12 @@
 
 use core::ptr::NonNull;
 
-use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode};
 use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
 
-use crate::sys::resourcevar::Plimit;
-use crate::sys::types::{Rlim, Vaddr};
+use crate::sys::types::Vaddr;
 
-/// `uvm_init_limits`: init per-process VM limits, the kernel's numbers
-/// (`kernel::vm::glue::default_limits`) on `limit0`.
-pub fn uvm_init_limits(limit0: &mut Plimit) {
-    let l = kernel::vm::glue::default_limits();
-    let mut set = |which: usize, cur: Rlim, max: Option<Rlim>| {
-        let r = &mut limit0.pl_rlimit[which];
-        r.rlim_cur = cur;
-        if let Some(m) = max {
-            r.rlim_max = m;
-        }
-    };
-    set(RLIMIT_STACK, l.stack.0 as Rlim, Some(l.stack.1 as Rlim));
-    set(RLIMIT_DATA, l.data.0 as Rlim, Some(l.data.1 as Rlim));
-    set(RLIMIT_RSS, l.rss_cur as Rlim, None);
-}
+pub use kernel::vm::glue::uvm_init_limits;
 
 const _: () = {
     // Process::ps_vmspace holds the counted handle where the C has the pointer, in the same

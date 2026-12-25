@@ -53,122 +53,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! File system initialisation: the configured file system types (`vfsconflist[]`) and
-//! `vfsinit`'s `bsd` half (the `namei` buffer pool, the name cache and the export lists' radix
-//! keys); since N5.2 the vnode table, each type's `vfs_init`, the root vnode and the lookups by
-//! type name and number are the kernel crate's (`kernel::fs::init`), over this table.
+//! File system initialisation: the kernel's (`kernel::fs::init`, with `vfsconflist[]` since
+//! N9.4), under LZ's names for `bsd`'s tests.
 //!
 //! Upstream: sys/kern/vfs_init.c @ 3ce1f3f79392
-//!
-//! ## Deviations
-//! - `vfsconflist[]` holds the ported file systems in `vfs_init.c`'s order: `ffs` (feature `ffs`,
-//!   `option FFS`), `mfs` (feature `mfs`, `option MFS`), `ext2fs` (feature `ext2fs`, `option
-//!   EXT2FS`), `cd9660` (feature `cd9660`, `option CD9660`), `msdos` (feature `msdosfs`, `option
-//!   MSDOSFS`; the kernel's `fs::msdosfs` since N5.7c3), `nfs` (feature `nfsclient`, `option
-//!   NFSCLIENT`), `udf` (feature `udf`, `option UDF`), `fuse` (feature `fuse`, `option FUSE`),
-//!   `tmpfs` (feature `tmpfs`, `option TMPFS`, commented out in GENERIC). `ntfs`'s (`option NTFS`,
-//!   in amd64's GENERIC only) went with the file system to `sys/frozen/ntfs/` until N10 (N9.0.4). A new entry joins as a `Vfsconf::new(...)` line behind a
-//!   cargo feature named after the `option(4)`.
-//! - `ffs`'s entry names the kernel's `ffs_vfsops` (`Ffs::<BsdProcGlue>::VFS`, N5.5b2), `mfs`'s
-//!   the kernel's `mfs_vfsops` (`Mfs::<BsdProcGlue>::VFS`, N5.5b3), and `ext2fs`'s (N5.6c3),
-//!   `msdos`'s (N5.7c3), `cd9660`'s (N5.8c2) and `udf`'s (`UdfVfs::<BsdProcGlue>::VFS`,
-//!   N5.8u2), `tmpfs`'s (`TmpfsVfs::<BsdProcGlue>::VFS`, N5.9t2) and `fuse`'s
-//!   (`FusefsVfs::<BsdProcGlue>::VFS`, N5.9f2) and `nfs`'s (`NfsVfs::<BsdProcGlue>::VFS`,
-//!   N6.7a5) the kernel's.
 
 use core::sync::atomic::Ordering;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::sys::mount::Vfsconf;
 use crate::sys::vnode::Vnode;
-
-/// `vfsconflist[]`: the filesystem types this kernel is configured with (see the module's
-/// deviations).
-static VFSCONFLIST: [Vfsconf; NVFSCONF] = [
-    #[cfg(feature = "ffs")]
-    Vfsconf::new(
-        &kernel::fs::ufs::ffs::ffs_vfsops::Ffs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_FFS,
-        1,
-        crate::sys::mount::MNT_LOCAL | crate::sys::mount::MNT_SWAPPABLE,
-        crate::sys::mount::UfsArgs::SIZE,
-    ),
-    #[cfg(feature = "mfs")]
-    Vfsconf::new(
-        &kernel::fs::ufs::mfs::mfs_vfsops::Mfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_MFS,
-        3,
-        crate::sys::mount::MNT_LOCAL,
-        crate::sys::mount::MfsArgs::SIZE,
-    ),
-    #[cfg(feature = "ext2fs")]
-    Vfsconf::new(
-        &kernel::fs::ufs::ext2fs::ext2fs_vfsops::Ext2fsVfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_EXT2FS,
-        17,
-        crate::sys::mount::MNT_LOCAL | crate::sys::mount::MNT_SWAPPABLE,
-        crate::sys::mount::UfsArgs::SIZE,
-    ),
-    #[cfg(feature = "cd9660")]
-    Vfsconf::new(
-        &kernel::fs::isofs::cd9660::cd9660_vfsops::Cd9660Vfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_CD9660,
-        14,
-        crate::sys::mount::MNT_LOCAL,
-        crate::sys::mount::IsoArgs::SIZE,
-    ),
-    #[cfg(feature = "msdosfs")]
-    Vfsconf::new(
-        &kernel::fs::msdosfs::msdosfs_vfsops::MsdosfsVfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_MSDOS,
-        4,
-        crate::sys::mount::MNT_LOCAL | crate::sys::mount::MNT_SWAPPABLE,
-        crate::sys::mount::MsdosfsArgs::SIZE,
-    ),
-    #[cfg(feature = "nfsclient")]
-    Vfsconf::new(
-        &kernel::fs::nfs::nfs_vfsops::NfsVfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_NFS,
-        2,
-        crate::sys::mount::MNT_SWAPPABLE,
-        crate::sys::mount::NfsArgs::SIZE,
-    ),
-    #[cfg(feature = "udf")]
-    Vfsconf::new(
-        &kernel::fs::isofs::udf::udf_vfsops::UdfVfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_UDF,
-        13,
-        crate::sys::mount::MNT_LOCAL,
-        crate::sys::mount::UdfArgs::SIZE,
-    ),
-    #[cfg(feature = "fuse")]
-    Vfsconf::new(
-        &kernel::fs::fuse::fuse_vfsops::FusefsVfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_FUSEFS,
-        18,
-        0,
-        crate::sys::mount::FusefsArgs::SIZE,
-    ),
-    #[cfg(feature = "tmpfs")]
-    Vfsconf::new(
-        &kernel::fs::tmpfs::tmpfs_vfsops::TmpfsVfs::<BsdProcGlue>::VFS,
-        crate::sys::mount::MOUNT_TMPFS,
-        19,
-        crate::sys::mount::MNT_LOCAL,
-        crate::sys::mount::TmpfsArgs::SIZE,
-    ),
-];
-
-/// The number of entries of `vfsconflist[]`: one per configured file system.
-const NVFSCONF: usize = cfg!(feature = "ffs") as usize
-    + cfg!(feature = "mfs") as usize
-    + cfg!(feature = "ext2fs") as usize
-    + cfg!(feature = "cd9660") as usize
-    + cfg!(feature = "msdosfs") as usize
-    + cfg!(feature = "nfsclient") as usize
-    + cfg!(feature = "udf") as usize
-    + cfg!(feature = "fuse") as usize
-    + cfg!(feature = "tmpfs") as usize;
 
 /// `rootvnode = vp`.
 pub fn set_rootvnode(vp: Option<&'static Vnode>) {
@@ -180,7 +73,7 @@ pub fn set_rootvnode(vp: Option<&'static Vnode>) {
 /// type's `vfs_init`).
 pub fn vfsinit() {
     kernel::fs::init::vfsinit::<BsdProcGlue>(
-        &VFSCONFLIST,
+        &kernel::fs::init::VFSCONFLIST,
         crate::conf::param::INITIALVNODES.load(Ordering::Relaxed),
     );
 }

@@ -15,6 +15,7 @@ path = "lib.rs"
 diagnostic = ["hal/diagnostic", "crypto/diagnostic"] # `option DIAGNOSTIC` -> the kernel's KASSERT(9)s are active (and the crypto primitives')
 debug = []                      # `option DEBUG` -> the kernel's KDASSERT(9)s are active (uvm_pmr_assertvalid)
 tmpfs = []                      # `option TMPFS` -> vm::aobj's uao_grow/uao_shrink (tmpfs's regular files)
+ffs = []                        # `option FFS` -> the fast file system's entry in fs::init's vfsconflist[] (its code, fs::ufs::ffs, is always compiled)
 ffs2 = []                       # `option FFS2` -> fs::ufs::ffs's FFS2 (UFS2 dinodes) paths: ffs2_blkpref, ffs2_balloc, the lazy inode blocks
 quota = []                      # `option QUOTA` -> fs::ufs::ufs's disk quotas (ufs_quota.c); without it ufs_quota_stub.c's answers
 ufs_dirhash = []                # `option UFS_DIRHASH` -> fs::ufs::ufs::ufs_dirhash, hashed lookups in large directories

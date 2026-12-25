@@ -102,7 +102,7 @@
 //! ## Redesign
 //! - LZ's `CD9660_VFSOPS` (a `bsd` `Vfsops` of function pointers over `bsd`'s mount, its
 //!   `vfs_checkexp` LZ's `cd9660_check_export`) -> `impl Vfs<G> for Cd9660Vfs<G>` and its
-//!   constant [`Cd9660Vfs::VFS`], which `bsd`'s `vfsconflist[]` names; the functions are the
+//!   constant [`Cd9660Vfs::VFS`], which `vfsconflist[]` names; the functions are the
 //!   C's, generic over the glue, in its order (msdosfs's `MsdosfsVfs` shape).
 //! - `iso_mountfs` reads each volume descriptor's members where they are in the buffer's
 //!   token (`offset_of!` of `iso.rs`'s images, no 2,048-byte copy), checks them in the C's
