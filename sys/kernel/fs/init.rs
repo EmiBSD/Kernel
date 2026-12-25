@@ -115,6 +115,18 @@ use core::sync::atomic::Ordering;
 use hal::cpu::intr::IPL_NONE;
 use hal::mem::pool::PR_WAITOK;
 
+#[cfg(any(
+    test,
+    feature = "ffs",
+    feature = "mfs",
+    feature = "ext2fs",
+    feature = "cd9660",
+    feature = "msdosfs",
+    feature = "nfsclient",
+    feature = "udf",
+    feature = "fuse",
+    feature = "tmpfs"
+))]
 use sysdefs::fs::mount as m;
 
 use super::mount::Vfsconf;

@@ -91,6 +91,21 @@ path = "benches/proc.rs"
 harness = false
 required-features = ["doubles"]
 
+# Host microbenchmarks of the run and sleep queues (decision 43; benches/sched.rs) and of the
+# statistics clock (benches/statclock.rs), `bsd`'s until N9.4, over the doubles, never a kernel
+# image: `cargo bench -p kernel --features doubles --bench sched [--profile dev]`.
+[[bench]]
+name = "sched"
+path = "benches/sched.rs"
+harness = false
+required-features = ["doubles"]
+
+[[bench]]
+name = "statclock"
+path = "benches/statclock.rs"
+harness = false
+required-features = ["doubles"]
+
 # Host microbenchmarks of kqueue's and select/poll's hot paths (N4.4, decision 43) over the
 # doubles, never a kernel image: `cargo bench -p kernel --features doubles --bench event
 # [--profile dev]`.

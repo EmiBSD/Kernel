@@ -31624,16 +31624,14 @@ native = ["stats", "sys/kernel/base/sysctl.rs::timeout_stats"]
 kind = "split"
 
 [[extra]]
-rust = "sys/bsd/benches/legacy_timeout.rs"
-reason = "decision 43: host microbenchmarks of the legacy timeout(9) adapter's paths (timeout_set of a served wrapper, of a fresh wrapper at a known address, of a new address) over the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+rust = "sys/kernel/benches/sched.rs"
+crate = "kernel"
+reason = "decision 43: host microbenchmarks of the run and sleep queues (setrunqueue, remrunqueue, a sleep_setup and unsleep trip, a sleep that lost to its wakeup, the scheduler lock) over the kernel's doubles, a harness = false bench target, never a kernel image; bsd's legacy_sched until N9.4; no OpenBSD or LZ source"
 
 [[extra]]
-rust = "sys/bsd/benches/legacy_sched.rs"
-reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setrunqueue, remrunqueue, a sleep_setup and unsleep trip) over the host machine double and the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_mem.rs"
-reason = "decision 43, N9.0.2: host microbenchmark of statclock through its dispatch, the \"before\" of N9.5 (its rows of bsd's pool(9), N9.2's, and of bsd's malloc(9), N9.3's, are sys/kernel/benches/mem.rs's over the native ones; uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+rust = "sys/kernel/benches/statclock.rs"
+crate = "kernel"
+reason = "decision 43, N9.0.2: host microbenchmark of statclock through its dispatch over the kernel's page system on host memory, a harness = false bench target, never a kernel image; bsd's legacy_mem until N9.4; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"

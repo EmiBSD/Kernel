@@ -17,13 +17,16 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host microbenchmarks of the statistics clock (`kernel::time::clock` since N9.5) over `bsd`'s
-//! glue (decision 43; slice N9.0.2, G5 of N9's plan), the "before" of N9.5. Its rows of pool(9)
-//! and of malloc(9) went with `bsd`'s at N9.2 and N9.3: the native ones are
-//! `sys/kernel/benches/mem.rs`'s. Never part of a kernel image; it measures and changes nothing.
+//! Host microbenchmarks of the statistics clock (decision 43; `kernel::time::clock`) over the
+//! threads of the kernel that boots (`Kern`). Never part of a kernel image; it measures and
+//! changes nothing.
 //!
-//! `cargo bench -p bsd --bench legacy_mem` (release: the `bench` profile) or with
-//! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
+//! `cargo bench -p kernel --features doubles --bench statclock` (release: the `bench` profile)
+//! or with `--profile dev`. Arguments: `list`; the names of the benches to run (all by
+//! default).
+//!
+//! The rows are those `bsd`'s `legacy_mem` had until N9.4, with the same loops, so that a number
+//! of either is the other's before.
 //!
 //! A block of host memory is loaded as the physical memory, in the boot's order
 //! (`uvm_page_physload`, `uvm_page_init`, `kmeminit`). `kernel::testutil`'s
@@ -40,12 +43,6 @@
 //!
 //! Each row proves what it ran, or the run stops: the CPU's and the thread's counters rise by
 //! the ops it timed.
-//!
-//! The rows that exist already and are N9's baseline too, in `sys/kernel/benches/`: `syscall`
-//! (the entry and return, N9.9), `proc` (fork, exit and the switch, N9.8 and N9.10), `vm`
-//! (fork's and exec's map work, the fault), `pipe`, `event` and `tty` (the calls through
-//! a file's operations, N9.7; over their benches' own glues and pools, so without `bsd`'s
-//! hop, and `uiomove`'s rows `uio.move-4k` and `uio.move-4k.kernel` with `pipe`'s); and here `legacy_sched` (the run queues, N9.5).
 
 #![forbid(unsafe_code)]
 // The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
@@ -57,21 +54,24 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::arch::host::consinit;
-use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::sys::clockintr::Clockrequest;
-use bsd::sys::param::PAGE_SIZE;
-use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
+use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::clock::ClockFrame;
+use kernel::Kern;
 use kernel::base::malloc::kmeminit;
+use kernel::proc::SONPROC;
+use kernel::proc::resource::TU_UTICKS;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
-    Clockintr, ClockintrFn, Slot, clockintr_bind, clockintr_cancel, clockintr_dispatch,
-    clockintr_schedule, clockintr_unbind, clockqueue_init, clockrequest_advance_random,
+    Clockintr, ClockintrFn, Clockrequest, Slot, clockintr_bind, clockintr_cancel,
+    clockintr_dispatch, clockintr_schedule, clockintr_unbind, clockqueue_init,
+    clockrequest_advance_random,
 };
 use kernel::time::tc;
 use kernel::vm::page::PHYSMEM;
 use sysdefs::proc::sched::CP_USER;
+
+type Proc = kernel::proc::Thread<Kern>;
+type Process = kernel::proc::Process<Kern>;
 
 /// Ops per measurement.
 const OPS: usize = 2_000_000;
@@ -87,7 +87,7 @@ const BLOCK_BYTES: usize = 32 << 20;
 
 /// Stops the run with `why`.
 fn fail(why: &str) -> ! {
-    eprintln!("legacy_mem: {why}");
+    eprintln!("statclock: {why}");
     std::process::exit(1);
 }
 
@@ -128,14 +128,13 @@ fn report(name: &str, (min, med, max): (f64, f64, f64)) {
 
 // Set-up.
 
-/// A block of host memory as the physical memory, the page system and `kmeminit`, as bsd's
-/// host tests bring them up (`setup_real_memory`), once for the process.
+/// A block of host memory as the physical memory, the page system and `kmeminit`, once for the
+/// process.
 fn host_memory() {
     // The lock of the page system's tests, held for the run.
     std::mem::forget(kernel::testutil::pages_install(BLOCK_BYTES));
     PHYSMEM.store(BLOCK_BYTES / PAGE_SIZE, Ordering::Relaxed);
     kmeminit();
-    consinit();
 }
 
 // The rows.
@@ -215,7 +214,7 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let p = running_thread();
 
     if wanted(names[0]) {
-        let spc = <BsdProcGlue as kernel::proc::ProcGlue>::sched().curcpu();
+        let spc = <Kern as kernel::proc::ProcGlue>::sched().curcpu();
         let of = || {
             (
                 spc.cp_time()[CP_USER],
@@ -224,7 +223,7 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
             )
         };
         let before = of();
-        let r = clock_row(statclock::<BsdProcGlue>);
+        let r = clock_row(statclock::<Kern>);
         let after = of();
         // One tick a dispatch: a second would raise the count over the ops.
         check("cp_time[CP_USER]", after.0 - before.0, run_ops(OPS));

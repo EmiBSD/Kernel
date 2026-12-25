@@ -17,13 +17,16 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host microbenchmarks of the run and sleep queues over `bsd`'s threads (decision 43;
-//! `kernel::sched`, `sys/kern/kern_synch.rs`): what putting a thread on and off a queue costs over the host's
-//! machine double (`sys/arch/host`) and the kernel's doubles (`kernel::testutil`). Never part
-//! of a kernel image; it measures and changes nothing.
+//! Host microbenchmarks of the run and sleep queues (decision 43; `kernel::sched`), over the
+//! threads of the kernel that boots (`Kern`): what putting a thread on and off a queue costs
+//! over the host's machine double and the kernel's (`kernel::testutil`). Never part of a
+//! kernel image; it measures and changes nothing.
 //!
-//! `cargo bench -p bsd --bench legacy_sched` (release: the `bench` profile) or with
-//! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
+//! `cargo bench -p kernel --features doubles --bench sched` (release: the `bench` profile) or
+//! with `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
+//!
+//! The rows are those `bsd`'s `legacy_sched` had until N9.4, with the same loops, so that a
+//! number of either is the other's before; its two rows of `bsd`'s own `mutex(9)` went with it.
 //!
 //! What an op is:
 //! - `prim.setrunqueue`: `setrunqueue(ci, p, prio)` of a thread on no queue, under the
@@ -34,13 +37,11 @@
 //!   takes and releases the scheduler lock itself) and its `unsleep` under the lock: a
 //!   thread's trip through a sleep queue without the switch.
 //! - `prim.tsleep-wakeup`: `sleep_setup` of the current thread, `wakeup` of its channel, then
-//!   `sleep_finish(INFSLP, true)`, which finds the thread awake and returns without a switch:
-//!   a sleep that lost its race with the wakeup (N4.5a).
+//!   `sleep_finish(INFSLP, true)`, which finds the thread awake and returns without a switch: a
+//!   sleep that lost its race with the wakeup (N4.5a).
 //! - `prim.sched-lock`: the scheduler lock taken and released (`SCHED_LOCK`/`SCHED_UNLOCK`).
-//! - `prim.mtx-enter-leave`: a `mutex(9)` at `IPL_NONE` entered and left (the control: no
-//!   scheduler change touches it).
-//! - `prim.mtx-sched`, `prim.hal-mutex-sched`: a `mutex(9)` and a `hal::sync::mutex::Mutexed` at
-//!   `IPL_SCHED` entered and left: what the legacy and the `hal` scheduler lock are made of.
+//! - `prim.hal-mutex-sched`: a `hal::sync::mutex::Mutexed` at `IPL_SCHED` entered and left: what
+//!   the scheduler lock is made of.
 //! - `prim.curcpu-hal`: `hal::cpu::curcpu()`, the running CPU's core (a thread-local on the
 //!   host, `TPIDR_EL1` on arm64), which every `hal` mutex reads for its owner word.
 
@@ -55,16 +56,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::kern_lock::{mtx_enter, mtx_leave};
-use bsd::kern::kern_synch::{sleep_finish, sleep_setup, unsleep, wakeup};
-use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::sys::mutex::Mutex;
-use bsd::sys::param::PWAIT;
-use bsd::sys::proc::{P_INSCHED, Proc, Process, SONPROC};
-use bsd::sys::systm::INFSLP;
-use hal::cpu::intr::{IPL_NONE, IPL_SCHED};
+use hal::cpu::intr::IPL_SCHED;
 use hal::cpu::thread::sched_lock;
-use kernel::sched::{remrunqueue, setrunqueue};
+use hal::sync::sleep::{INFSLP, PWAIT};
+use kernel::Kern;
+use kernel::proc::{P_INSCHED, SONPROC};
+use kernel::sched::{remrunqueue, setrunqueue, sleep_finish, sleep_setup, unsleep, wakeup_all};
+
+type Proc = kernel::proc::Thread<Kern>;
+type Process = kernel::proc::Process<Kern>;
 
 /// Threads per round.
 const N: usize = 1000;
@@ -107,7 +107,7 @@ fn main() {
         .collect();
     kernel::testutil::install();
     // The running CPU's scheduler state, which the doubles' tables make at their first use.
-    let _ = <BsdProcGlue as kernel::proc::ProcGlue>::sched();
+    let _ = <Kern as kernel::proc::ProcGlue>::sched();
     let n = hal::cpu::cpu_number();
 
     let names = [
@@ -116,8 +116,6 @@ fn main() {
         "prim.sleep-queue-insert",
         "prim.tsleep-wakeup",
         "prim.sched-lock",
-        "prim.mtx-enter-leave",
-        "prim.mtx-sched",
         "prim.hal-mutex-sched",
         "prim.curcpu-hal",
     ];
@@ -187,11 +185,11 @@ fn main() {
         let p = threads[0];
         p.set_stat(SONPROC);
         hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
-        let ident = ptr::from_ref(&threads).cast::<core::ffi::c_void>();
+        let ident = ptr::from_ref(&threads).addr();
         let r = measure(N * ROUNDS, || {
             let t = Instant::now();
             for _ in 0..N * ROUNDS {
-                sleep_setup(black_box(ident), PWAIT, "bench");
+                sleep_setup::<Kern>(black_box(ident), PWAIT, "bench");
                 let mut h = sched_lock();
                 unsleep(&mut h, p);
                 p.set_stat(SONPROC);
@@ -208,13 +206,13 @@ fn main() {
         let p = threads[0];
         p.set_stat(SONPROC);
         hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
-        let ident = ptr::from_ref(&threads).cast::<core::ffi::c_void>();
+        let ident = ptr::from_ref(&threads).addr();
         let r = measure(N * ROUNDS, || {
             let t = Instant::now();
             for _ in 0..N * ROUNDS {
-                sleep_setup(black_box(ident), PWAIT, "bench");
-                wakeup(black_box(ident));
-                let _ = black_box(sleep_finish(INFSLP, true));
+                sleep_setup::<Kern>(black_box(ident), PWAIT, "bench");
+                wakeup_all::<Kern>(black_box(ident));
+                let _ = black_box(sleep_finish::<Kern>(INFSLP, true));
             }
             t.elapsed()
         });
@@ -235,32 +233,6 @@ fn main() {
     }
 
     if wanted(names[5]) {
-        let mtx = Mutex::new(IPL_NONE);
-        let r = measure(N * ROUNDS, || {
-            let t = Instant::now();
-            for _ in 0..N * ROUNDS {
-                mtx_enter(black_box(&mtx));
-                mtx_leave(&mtx);
-            }
-            t.elapsed()
-        });
-        report(names[5], r);
-    }
-
-    if wanted(names[6]) {
-        let mtx = Mutex::new(IPL_SCHED);
-        let r = measure(N * ROUNDS, || {
-            let t = Instant::now();
-            for _ in 0..N * ROUNDS {
-                mtx_enter(black_box(&mtx));
-                mtx_leave(&mtx);
-            }
-            t.elapsed()
-        });
-        report(names[6], r);
-    }
-
-    if wanted(names[7]) {
         let mtx: &'static hal::sync::mutex::Mutexed<()> =
             Box::leak(Box::new(hal::sync::mutex::Mutexed::new(IPL_SCHED, ())));
         let r = measure(N * ROUNDS, || {
@@ -270,10 +242,10 @@ fn main() {
             }
             t.elapsed()
         });
-        report(names[7], r);
+        report(names[5], r);
     }
 
-    if wanted(names[8]) {
+    if wanted(names[6]) {
         let r = measure(N * ROUNDS, || {
             let t = Instant::now();
             for _ in 0..N * ROUNDS {
@@ -281,7 +253,7 @@ fn main() {
             }
             t.elapsed()
         });
-        report(names[8], r);
+        report(names[6], r);
     }
 }
 /* </CODE> */

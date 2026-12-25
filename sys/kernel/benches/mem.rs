@@ -25,7 +25,7 @@
 //! `cargo bench -p kernel --features doubles --bench mem` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
 //!
-//! The rows and their loops are those of `sys/bsd/benches/legacy_mem.rs` at N9.0.2 over `bsd`'s
+//! The rows and their loops are those of `bsd`'s bench `legacy_mem` at N9.0.2 over `bsd`'s
 //! pool(9), the "before" of N9.2, with a typed get and a drop where that one had `pool_get` and
 //! `pool_put` of an address. So `pool.get-put` here is to be read against its `pool.get-put.dyn`,
 //! what a typed pool cost then without its own check and write. The pools are pool(9) itself
