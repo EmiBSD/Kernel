@@ -68,7 +68,6 @@ use crate::machine::bus::{
     bus_dmamap_load, bus_dmamap_load_mbuf, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
     bus_dmamem_alloc, bus_dmamem_free, bus_dmamem_mmap,
 };
-use crate::machine::conf::cdev_role;
 use crate::machine::copy::copyin;
 #[cfg(feature = "multiprocessor")]
 use crate::machine::cpu::CpuInfo;
@@ -1090,7 +1089,7 @@ pub fn uart_echo() {
         ));
         return;
     }
-    let cdev = cdev_role(major(dev));
+    let cdev = kernel::fs::spec::devsw::<kernel::Kern>().cdev(major(dev));
     if let Err(e) = cdev.open(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
         printf(format_args!("selftest: uart echo FAILED: open: {:?}\n", e));
         return;
@@ -1904,9 +1903,6 @@ pub fn vio_check() {
 /// ramdisk module` (from `stand`) and `rd0: no image` when the boot image carries none (a
 /// checkout without `just userland`).
 pub fn rd_check() {
-    use crate::dev::rd::rd_root_size;
-    use crate::machine::autoconf::nam2blk;
-    use crate::machine::conf::bdev_role;
     use crate::sys::buf::{B_BUSY, B_DONE, B_ERROR, B_INVAL, B_RAW, B_READ, B_WRITE};
     use crate::sys::buf::{biowait, brelse, geteblk};
     use crate::sys::disklabel::makediskdev;
@@ -1922,12 +1918,13 @@ pub fn rd_check() {
         (8192, 0x0001_1954, "ffs1"),  // SBLOCK_UFS1, FS_UFS1_MAGIC
     ];
 
-    let size = rd_root_size();
+    let (_, size) = hal::mem::rdimage::rd_root();
     if size == 0 {
         printf(format_args!("rd0: no image\n"));
         return;
     }
-    let Some(maj) = nam2blk()
+    let Some(maj) = kernel::dev::arm64::autoconf::ioconf()
+        .nam2blk
         .iter()
         .find(|n| n.name == b"rd")
         .map(|n| n.maj as u32)
@@ -1936,7 +1933,7 @@ pub fn rd_check() {
         return;
     };
     let dev = makediskdev(maj, 0, 0); // rd0a
-    let sw = bdev_role(maj);
+    let sw = kernel::fs::spec::devsw::<kernel::Kern>().bdev(maj);
     if let Err(e) = sw.open(dev, FREAD, S_IFBLK as i32, &PROC0) {
         printf(format_args!(
             "rd0: {} bytes, open rd0a: error {}\n",

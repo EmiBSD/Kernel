@@ -862,7 +862,7 @@ static VIO_UNITS: UnitTable = UnitTable::new();
 /// `vio_ca` with `vio_cd`'s constants.
 pub struct VioDriver;
 
-/// The driver `cfdata[]`'s `vio* at virtio?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `vio* at virtio?` row names.
 pub static VIO: Typed<VioDriver> = Typed::NEW;
 
 /// `vio_match`: the virtio network device.

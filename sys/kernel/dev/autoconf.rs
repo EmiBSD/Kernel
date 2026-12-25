@@ -100,7 +100,7 @@
 //!   table steps only, never across a driver's function or a sleep. A walk carries an owning
 //!   handle for the element it is at (from the driver's unit table for `alldevs`, from the
 //!   node's own slot for a queue), so a driver's function runs with no lock and no
-//!   reference into the list. The deferred record is the node's slot ([`Deferred`]), which
+//!   reference into the list. The deferred record is the node's slot ([`DeferFn`]), which
 //!   also holds the queue's handle: no allocation per deferral.
 //! - `autoconf_attdet` and its mutex -> [`ATTDET`], a `Mutexed<i32>` at `IPL_HIGH` slept on
 //!   with `sleep_nsec` (the C's `msleep_nsec(&autoconf_attdet, ..)`).
@@ -115,8 +115,7 @@
 //!   is O(rows x parents) as the C's, one indirect call per member read; a walk of `alldevs` from a driver's function (activate, detach
 //!   children) takes [`TREE`] once a step to get the next node's handle (the C follows a
 //!   pointer under the kernel lock); attach takes it three times, detach twice; these are
-//!   attach-time paths (decision 43's `device_lookup` of `bsd`'s drivers stays the legacy
-//!   mirror's, unchanged).
+//!   attach-time paths.
 
 use core::fmt::{self, Write as _};
 use core::ptr;
@@ -136,8 +135,8 @@ use crate::base::prf::{Str, printf};
 use crate::dev::device::{
     AllLink, Aux, CD_COCOVM, CD_INDIRECT, CD_SKIPHIBERNATE, ConfigRow, DETACH_FORCE, DETACH_QUIET,
     DV_IFNET, DV_TAPE, DVACT_DEACTIVATE, DVACT_POWERDOWN, DVACT_QUIESCE, DVACT_RESUME,
-    DVACT_SUSPEND, DVACT_WAKEUP, DVF_ACTIVE, DeferLink, Deferred, DevRef, Device, FSTATE_DNOTFOUND,
-    FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Match, MountrootLink,
+    DVACT_SUSPEND, DVACT_WAKEUP, DVF_ACTIVE, DeferFn, DeferLink, DevRef, Device, FSTATE_DNOTFOUND,
+    FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Ioconf, Match, MountrootLink,
     UnitTable,
 };
 use sysdefs::base::errno::Errno;
@@ -203,7 +202,8 @@ static GLUE: OnceStatic<&'static dyn ConfigGlue> = OnceStatic::new();
 
 /// The machine's `cfdata[]`, `cfroots[]` and `mainbus_cd`, its `device_register`, and the
 /// kernel state autoconfiguration reads (`boothowto`, `rootvp`): what `config(8)` and the
-/// machine give `subr_autoconf.c`. A bridge while `bsd` implements it (`bridges.toml`).
+/// machine give `subr_autoconf.c`. The machine's is `kernel::dev::<arch>::autoconf`'s, the
+/// tests' a double.
 pub trait ConfigGlue: Sync {
     /// `cfdata[]`'s rows in use (the C's walks stop at the first free slot), lent to `f` for
     /// one walk: the machine finds the end once, and each row is an index.
@@ -241,6 +241,16 @@ pub trait RowTable {
     }
     /// `&cfdata[i]`, `i < len()`.
     fn row(&self, i: usize) -> &'static dyn ConfigRow;
+}
+
+/// The machine's tables: every row is in use ([`Ioconf`]).
+impl RowTable for Ioconf {
+    fn len(&self) -> usize {
+        self.cfdata.len()
+    }
+    fn row(&self, i: usize) -> &'static dyn ConfigRow {
+        &self.cfdata[i]
+    }
 }
 
 /// The glue's table for one walk: `f`'s result.
@@ -618,7 +628,6 @@ pub fn config_attach(
         kassert!(usize::try_from(unit).is_ok_and(|u| u < units.len_in(&w)));
         kassert!(units.get_in(&w, unit).is_none());
         let _none = units.set(&mut w, unit, Some(dev.clone()));
-        drv.unit_set(unit, Some(&dev));
 
         // If this is a "STAR" device and we used the last unit, prepare for another one.
         if cf.fstate() == FSTATE_STAR {
@@ -726,9 +735,7 @@ pub fn config_make_softc(parent: Option<&DevRef>, cf: &'static dyn ConfigRow) ->
         let xname = xname_of(drv.name(), unit);
 
         // put this device in the devices array
-        if let Some(len) = units.grow(&mut w, unit) {
-            drv.units_resized(len);
-        }
+        units.grow(&mut w, unit);
         if units.get_in(&w, unit).is_some() {
             kpanic(format_args!("config_make_softc: duplicate {}", Str(&xname)));
         }
@@ -747,13 +754,6 @@ pub fn config_make_softc(parent: Option<&DevRef>, cf: &'static dyn ConfigRow) ->
     Device::new(&id, DVF_ACTIVE, softc)
 }
 
-/// A node around a softc its driver made outside `config_make_softc` (a legacy indirect
-/// bus's preallocated softc, given back to be attached; a device a legacy test made by
-/// hand): scaffolding (docs/SCAFFOLDING.md), not in the tree until attached.
-pub fn device_adopt(id: &Ident<'_>, flags: i32, softc: hal::mem::pool::AnyArc) -> DevRef {
-    Device::new(id, flags, softc)
-}
-
 /// `rdattach`'s attach by hand: a node for `row`'s unit `unit`, in its driver's unit table
 /// (an array of exactly `unit + 1` slots when it had fewer) and on `alldevs`, then the
 /// driver's attach with no parent. No message, no row state, no attach serialisation, as the
@@ -765,9 +765,7 @@ pub fn config_attach_by_hand(row: &'static dyn ConfigRow, unit: i32, aux: &Aux<'
     {
         let mut w = TREE.lock();
         let len = usize::try_from(unit).unwrap_or(0) + 1;
-        if let Some(len) = units.grow_exact(&mut w, len) {
-            drv.units_resized(len);
-        }
+        units.grow_exact(&mut w, len);
     }
     let id = Ident {
         class: drv.class(),
@@ -780,7 +778,6 @@ pub fn config_attach_by_hand(row: &'static dyn ConfigRow, unit: i32, aux: &Aux<'
     {
         let mut w = TREE.lock();
         let _none = units.set(&mut w, unit, Some(dev.clone()));
-        drv.unit_set(unit, Some(&dev));
         ALLDEVS.insert_tail(&mut w, dev.as_pin());
     }
     drv.attach(None, &dev, aux);
@@ -873,9 +870,7 @@ pub fn config_detach(dev: DevRef, flags: i32) -> Result<(), Errno> {
 
             // Unlink from device list, and remove from cfdriver's array.
             ALLDEVS.remove(&mut w, &dev);
-            let old = units.set(&mut w, unit, None);
-            drv.unit_set(unit, None);
-            old
+            units.set(&mut w, unit, None)
         });
         // The array's reference (the C's `device_unref` of `config_attach`'s).
         drop(old);
@@ -888,11 +883,7 @@ pub fn config_detach(dev: DevRef, flags: i32) -> Result<(), Errno> {
         // If the device now has no units in use, deallocate its softc array.
         let array = {
             let mut w = TREE.lock();
-            let array = units.release_if_vacant(&mut w);
-            if array.is_some() {
-                drv.units_resized(0);
-            }
-            array
+            units.release_if_vacant(&mut w)
         };
         drop(array);
 
@@ -930,7 +921,7 @@ pub fn config_deactivate(dev: &DevRef) -> Result<(), Errno> {
 
 /// `config_defer`: defer the configuration of the specified device until all of its parent's
 /// devices have been attached.
-pub fn config_defer(dev: &DevRef, d: Deferred) {
+pub fn config_defer(dev: &DevRef, func: DeferFn) {
     if dev.parent().is_none() {
         kpanic(format_args!(
             "config_defer: can't defer config of a root device"
@@ -942,7 +933,7 @@ pub fn config_defer(dev: &DevRef, d: Deferred) {
         if dev.deferred.is_linked() {
             kpanic(format_args!("config_defer: deferred twice"));
         }
-        *dev.defer_slot.get_mut(&mut w) = Some((d, dev.clone()));
+        *dev.defer_slot.get_mut(&mut w) = Some((func, dev.clone()));
         DEFERRED_CONFIG_QUEUE.insert_tail(&mut w, dev.as_pin());
     }
     config_pending_incr();
@@ -950,10 +941,10 @@ pub fn config_defer(dev: &DevRef, d: Deferred) {
 
 /// `config_mountroot`: defer the configuration of the specified device until after root file
 /// system is mounted.
-pub fn config_mountroot(dev: &DevRef, d: Deferred) {
+pub fn config_mountroot(dev: &DevRef, func: DeferFn) {
     // No need to defer if root file system is already mounted.
     if glue().root_mounted() {
-        (d.func)(dev, d.arg.as_ref());
+        func(dev);
         return;
     }
 
@@ -961,7 +952,7 @@ pub fn config_mountroot(dev: &DevRef, d: Deferred) {
     if dev.mountroot.is_linked() {
         kpanic(format_args!("config_mountroot: deferred twice"));
     }
-    *dev.mountroot_slot.get_mut(&mut w) = Some((d, dev.clone()));
+    *dev.mountroot_slot.get_mut(&mut w) = Some((func, dev.clone()));
     MOUNTROOT_CONFIG_QUEUE.insert_tail(&mut w, dev.as_pin());
 }
 
@@ -971,7 +962,7 @@ pub fn config_mountroot(dev: &DevRef, d: Deferred) {
 fn next_deferred_child(
     parent: &DevRef,
     from: Option<&DevRef>,
-) -> Option<(DevRef, Deferred, Option<DevRef>)> {
+) -> Option<(DevRef, DeferFn, Option<DevRef>)> {
     let mut w = TREE.lock();
     let (me, next) = {
         let mut e = match from {
@@ -991,8 +982,8 @@ fn next_deferred_child(
         (parked(&w, d, false), next)
     };
     DEFERRED_CONFIG_QUEUE.remove(&mut w, &me);
-    let (rec, _queue_ref) = me.defer_slot.get_mut(&mut w).take()?;
-    Some((me, rec, next))
+    let (func, _queue_ref) = me.defer_slot.get_mut(&mut w).take()?;
+    Some((me, func, next))
 }
 
 /// `config_process_deferred_children`: process the deferred configuration queue for a
@@ -1004,11 +995,11 @@ pub fn config_process_deferred_children(parent: &DevRef) {
         if started && from.is_none() {
             return;
         }
-        let Some((dev, d, next)) = next_deferred_child(parent, from.as_ref()) else {
+        let Some((dev, func, next)) = next_deferred_child(parent, from.as_ref()) else {
             return;
         };
         started = true;
-        (d.func)(&dev, d.arg.as_ref());
+        func(&dev);
         config_pending_decr();
         from = next;
     }
@@ -1018,7 +1009,7 @@ pub fn config_process_deferred_children(parent: &DevRef) {
 /// root file system is mounted.
 pub fn config_process_deferred_mountroot() {
     loop {
-        let (dev, d) = {
+        let (dev, func) = {
             let mut w = TREE.lock();
             let Some(first) = MOUNTROOT_CONFIG_QUEUE
                 .first(&w)
@@ -1027,12 +1018,12 @@ pub fn config_process_deferred_mountroot() {
                 return;
             };
             MOUNTROOT_CONFIG_QUEUE.remove(&mut w, &first);
-            let Some((d, _queue_ref)) = first.mountroot_slot.get_mut(&mut w).take() else {
+            let Some((func, _queue_ref)) = first.mountroot_slot.get_mut(&mut w).take() else {
                 return;
             };
-            (first, d)
+            (first, func)
         };
-        (d.func)(&dev, d.arg.as_ref());
+        func(&dev);
     }
 }
 
@@ -1289,7 +1280,7 @@ pub(crate) mod tests {
         driver_with(name, mode, bonus, true)
     }
 
-    fn deferred(dev: &DevRef, _arg: Option<&AnyArc>) {
+    fn deferred(dev: &DevRef) {
         log(format!("deferred {}", dev.xname()));
     }
 
@@ -1318,12 +1309,8 @@ pub(crate) mod tests {
             if parent.is_none() {
                 return 1;
             }
-            match aux {
-                Aux::Typed(a) => a
-                    .downcast_ref::<Args>()
-                    .map_or(0, |a| if a.pri == 0 { 0 } else { a.pri + self.bonus }),
-                Aux::Legacy(_) => 0,
-            }
+            aux.downcast_ref::<Args>()
+                .map_or(0, |a| if a.pri == 0 { 0 } else { a.pri + self.bonus })
         }
         fn attach(&self, parent: Option<&DevRef>, dev: &DevRef, _aux: &Aux<'_>) {
             assert!(dev.softc().downcast_ref::<Softc>().is_some());
@@ -1333,13 +1320,7 @@ pub(crate) mod tests {
                 parent.map_or("root", |p| p.xname())
             ));
             if self.defer.load(Ordering::Relaxed) {
-                config_defer(
-                    dev,
-                    Deferred {
-                        func: deferred,
-                        arg: None,
-                    },
-                );
+                config_defer(dev, deferred);
             }
         }
         fn detach(&self, dev: &DevRef, _flags: i32) -> Result<(), Errno> {
@@ -1562,7 +1543,7 @@ pub(crate) mod tests {
         s.root.pass_down.store(true, Ordering::Relaxed);
         let child = new_driver(b"tpc", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"tpd", &Aux::Legacy(0)).expect("tpd0");
+        let root = config_rootfound(b"tpd", &Aux::Typed(&())).expect("tpd0");
         let a = args(1);
         let kids: Vec<DevRef> = (0..3)
             .map(|_| config_found(&root, &Aux::Typed(&a), None).expect("a child"))
@@ -1602,13 +1583,13 @@ pub(crate) mod tests {
     fn rootfound_attaches_the_named_root_and_prints_it() {
         let s = setup(b"tra", 0);
         let before = testutil::printf_count("root device nosuchroot not configured\n");
-        assert!(config_rootfound(b"nosuchroot", &Aux::Legacy(0)).is_none());
+        assert!(config_rootfound(b"nosuchroot", &Aux::Typed(&())).is_none());
         assert_eq!(
             testutil::printf_count("root device nosuchroot not configured\n"),
             before + 1
         );
         let at = testutil::printf_count("tra0 at root");
-        let root = config_rootfound(b"tra", &Aux::Legacy(0)).expect("tra0");
+        let root = config_rootfound(b"tra", &Aux::Typed(&())).expect("tra0");
         assert_eq!(testutil::printf_count("tra0 at root"), at + 1);
         assert_eq!(root.xname(), "tra0");
         assert!(root.parent().is_none());
@@ -1625,7 +1606,7 @@ pub(crate) mod tests {
         let _s = setup(b"trb", 0);
         let child = new_driver(b"tcb", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trb", &Aux::Legacy(0)).expect("trb0");
+        let root = config_rootfound(b"trb", &Aux::Typed(&())).expect("trb0");
         let a = args(1);
         let aux = Aux::Typed(&a);
         let c0 = config_found(&root, &aux, None).expect("tcb0");
@@ -1653,7 +1634,7 @@ pub(crate) mod tests {
         let _s = setup(b"trc", 0);
         let child = new_driver(b"tcc", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trc", &Aux::Legacy(0)).expect("trc0");
+        let root = config_rootfound(b"trc", &Aux::Typed(&())).expect("trc0");
         let printed = AtomicUsize::new(0);
         let print = |_: &Aux<'_>, pnp: Option<&[u8]>| {
             printed.fetch_add(1, Ordering::Relaxed);
@@ -1681,7 +1662,7 @@ pub(crate) mod tests {
         let strong = new_driver(b"tds", 0, 5);
         add_row(row(weak, &[0], 0, FSTATE_NOTFOUND, 0));
         add_row(row(strong, &[0], 0, FSTATE_NOTFOUND, 0));
-        let root = config_rootfound(b"trd", &Aux::Legacy(0)).expect("trd0");
+        let root = config_rootfound(b"trd", &Aux::Typed(&())).expect("trd0");
         let a = args(1);
         let aux = Aux::Typed(&a);
         assert_eq!(
@@ -1705,7 +1686,7 @@ pub(crate) mod tests {
         let _s = setup(b"tre", CD_INDIRECT);
         let child = new_driver(b"tce", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"tre", &Aux::Legacy(0)).expect("tre0");
+        let root = config_rootfound(b"tre", &Aux::Typed(&())).expect("tre0");
         let alive = SOFTCS.load(Ordering::Relaxed);
         let a = args(3);
         let m = config_search(None, &root, &Aux::Typed(&a)).expect("a match");
@@ -1738,7 +1719,7 @@ pub(crate) mod tests {
         let _s = setup(b"trf", 0);
         let child = new_driver(b"tcf", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trf", &Aux::Legacy(0)).expect("trf0");
+        let root = config_rootfound(b"trf", &Aux::Typed(&())).expect("trf0");
         let at = testutil::printf_count("tcf0 at trf0");
         let a = args(1);
         let print = |_: &Aux<'_>, _: Option<&[u8]>| {
@@ -1764,7 +1745,7 @@ pub(crate) mod tests {
         let s = setup(b"trg", 0);
         let child = new_driver(b"tcg", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trg", &Aux::Legacy(0)).expect("trg0");
+        let root = config_rootfound(b"trg", &Aux::Typed(&())).expect("trg0");
         let a = args(1);
         let c0 = config_found(&root, &Aux::Typed(&a), None).expect("tcg0");
         let c1 = config_found(&root, &Aux::Typed(&a), None).expect("tcg1");
@@ -1806,7 +1787,7 @@ pub(crate) mod tests {
         let _s = setup(b"trh", 0);
         let child = driver_with(b"tch", 0, 0, false);
         add_row(row(child, &[0], 0, FSTATE_NOTFOUND, 0));
-        let root = config_rootfound(b"trh", &Aux::Legacy(0)).expect("trh0");
+        let root = config_rootfound(b"trh", &Aux::Typed(&())).expect("trh0");
         let a = args(1);
         let c = config_found(&root, &Aux::Typed(&a), None).expect("tch0");
         assert_eq!(
@@ -1823,7 +1804,7 @@ pub(crate) mod tests {
         let _s = setup(b"tri", 0);
         let child = new_driver(b"tci", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"tri", &Aux::Legacy(0)).expect("tri0");
+        let root = config_rootfound(b"tri", &Aux::Typed(&())).expect("tri0");
         let a = args(1);
         let c = config_found(&root, &Aux::Typed(&a), None).expect("tci0");
         let held = device_lookup(&child.units, 0).expect("active");
@@ -1856,7 +1837,7 @@ pub(crate) mod tests {
         leaf.defer.store(true, Ordering::Relaxed);
         add_row(row(bus, &[0], 0, FSTATE_NOTFOUND, 0));
         add_row(row(leaf, &[1], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trj", &Aux::Legacy(0)).expect("trj0");
+        let root = config_rootfound(b"trj", &Aux::Typed(&())).expect("trj0");
         let a = args(1);
         let aux = Aux::Typed(&a);
 
@@ -1881,20 +1862,16 @@ pub(crate) mod tests {
         let _s = setup(b"trk", 0);
         let child = new_driver(b"tck", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trk", &Aux::Legacy(0)).expect("trk0");
+        let root = config_rootfound(b"trk", &Aux::Typed(&())).expect("trk0");
         let a = args(1);
         let c = config_found(&root, &Aux::Typed(&a), None).expect("tck0");
         let _ = take_log();
-        let d = || Deferred {
-            func: deferred,
-            arg: None,
-        };
-        config_mountroot(&c, d());
+        config_mountroot(&c, deferred);
         assert!(take_log().is_empty(), "no root file system yet");
         config_process_deferred_mountroot();
         assert_eq!(take_log(), ["deferred tck0"]);
         GLUE_DOUBLE.root_mounted.store(true, Ordering::Relaxed);
-        config_mountroot(&c, d());
+        config_mountroot(&c, deferred);
         assert_eq!(take_log(), ["deferred tck0"], "run at once");
     }
 
@@ -1903,7 +1880,7 @@ pub(crate) mod tests {
         let _s = setup(b"trl", 0);
         let child = new_driver(b"tcl", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trl", &Aux::Legacy(0)).expect("trl0");
+        let root = config_rootfound(b"trl", &Aux::Typed(&())).expect("trl0");
         let a = args(1);
         let kids: Vec<DevRef> = (0..3)
             .map(|_| config_found(&root, &Aux::Typed(&a), None).expect("a child"))
@@ -1959,7 +1936,7 @@ pub(crate) mod tests {
         let rd = new_driver(b"trd", 0, 0);
         let r = row(rd, &[], 0, FSTATE_NOTFOUND, 0);
         let at = testutil::printf_count("trd0 at");
-        let dev = config_attach_by_hand(r, 0, &Aux::Legacy(0));
+        let dev = config_attach_by_hand(r, 0, &Aux::Typed(&()));
         assert_eq!(testutil::printf_count("trd0 at"), at);
         assert_eq!(dev.xname(), "trd0");
         assert_eq!(rd.units.len(), 1);
@@ -1975,7 +1952,7 @@ pub(crate) mod tests {
         for _ in 0..8 {
             add_row(row(child, &[0], 0, FSTATE_STAR, 0));
         }
-        let root = config_rootfound(b"tro", &Aux::Legacy(0)).expect("tro0");
+        let root = config_rootfound(b"tro", &Aux::Typed(&())).expect("tro0");
         let a = args(0);
         let before = WALKS.load(Ordering::Relaxed);
         assert!(config_search(None, &root, &Aux::Typed(&a)).is_none());
@@ -2010,7 +1987,7 @@ pub(crate) mod tests {
         // A detach in flight (`config_detach` between its two halves).
         attdet_enter(false);
         let (waited, h) = blocked_for(50, || {
-            config_rootfound(b"trp", &Aux::Legacy(0)).map(|d| String::from(d.xname()))
+            config_rootfound(b"trp", &Aux::Typed(&())).map(|d| String::from(d.xname()))
         });
         assert!(waited, "the attach waits");
         assert_eq!(names(), Vec::<String>::new());
@@ -2024,7 +2001,7 @@ pub(crate) mod tests {
         let _s = setup(b"trq", 0);
         let child = new_driver(b"tcq", 0, 0);
         add_row(row(child, &[0], 0, FSTATE_STAR, 0));
-        let root = config_rootfound(b"trq", &Aux::Legacy(0)).expect("trq0");
+        let root = config_rootfound(b"trq", &Aux::Typed(&())).expect("trq0");
         let a = args(1);
         let c = config_found(&root, &Aux::Typed(&a), None).expect("tcq0");
         // An attach in flight.
@@ -2078,7 +2055,7 @@ pub(crate) mod tests {
     #[test]
     fn the_reset_forgets_the_unit_tables() {
         let s = setup(b"trs", 0);
-        let _root = config_rootfound(b"trs", &Aux::Legacy(0)).expect("trs0");
+        let _root = config_rootfound(b"trs", &Aux::Typed(&())).expect("trs0");
         assert_eq!(s.root.units.len(), 2);
         autoconf_test_reset();
         assert!(s.root.units.is_empty(), "forgotten, not freed");

@@ -5484,7 +5484,7 @@ lz-sync:
 # --- the install media (M14c) ---------------------------------------------------------
 
 # `rd0`'s image size in sectors: the ramdisk of `bsd.rd` is built into the kernel
-# (`EMIBSD_MINIROOTSIZE`, feature `miniroot`: sys/bsd/dev/rd.rs, OpenBSD's `option MINIROOTSIZE`)
+# (`EMIBSD_MINIROOTSIZE`, feature `miniroot`: sys/hal/mem/rdimage.rs, OpenBSD's `option MINIROOTSIZE`)
 # and `cargo xtask miniroot` pads its image to exactly this (userland/miniroot.rs,
 # `MINIROOT_SECTORS`: change both).
 miniroot_sectors := "65536"

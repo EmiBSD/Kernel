@@ -146,7 +146,7 @@
 //!   raises to `IPL_MPFLOOR` (an `ICC_PMR` write each way under TCG). No allocation,
 //!   lookup or walk the C does not make; `benches/dev.rs`'s `vioblk.rw` measures it.
 //! - `vioblk_ca`/`vioblk_cd` -> [`VioblkDriver`], a [`Driver`] on the [`Virtio`] bus
-//!   ([`VIOBLK`], which `cfdata[]`'s row 5 names with a stub `Cfdriver` of the name);
+//!   ([`VIOBLK`], which `cfdata[]`'s row 5 names);
 //!   `vioblk_switch` -> [`VioblkAdapter`]'s `ScsiAdapter` (`scsi_cmd` only, the others the
 //!   trait's defaults, as the C's NULLs); `vioblk_req_get`/`put` -> [`VioblkIo`]'s
 //!   `IoSource`; `vioblk_vq_done` -> [`VioblkCore`]'s `VirtioChild::vq_intr` (with
@@ -739,7 +739,7 @@ pub struct VioblkIo(MArc<VioblkCore>);
 /// `vioblk_ca` with `vioblk_cd`'s constants.
 pub struct VioblkDriver;
 
-/// The driver `cfdata[]`'s `vioblk* at virtio?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `vioblk* at virtio?` row names.
 pub static VIOBLK: Typed<VioblkDriver> = Typed::NEW;
 
 /// `vioblk_cd`'s `cd_devs`.

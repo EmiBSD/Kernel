@@ -132,7 +132,6 @@
 //!   `PciChipset::legacy` had gone at N7.11b part G, as the FDT's `FdtArgs::legacy`.
 
 use alloc::boxed::Box;
-use core::any::Any;
 use core::fmt;
 
 use sysdefs::base::errno::Errno;
@@ -385,13 +384,7 @@ pub struct PciBusArgs {
 impl PciBusArgs {
     /// The `PciBusArgs` a bridge handed as `aux`, `None` for another bus's argument.
     pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciBusArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<PciBusArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
+        aux.downcast_ref()
     }
 }
 
@@ -496,13 +489,7 @@ impl PciArgs {
     /// The `PciArgs` pci(4) handed as `aux`, `None` for another bus's argument: how a PCI
     /// driver's probe tells its bus.
     pub fn of_aux<'a>(aux: &'a Aux<'_>) -> Option<&'a PciArgs> {
-        match aux {
-            Aux::Typed(a) => {
-                let a: &'a (dyn Any + Send + Sync) = *a;
-                a.downcast_ref::<PciArgs>()
-            }
-            Aux::Legacy(_) => None,
-        }
+        aux.downcast_ref()
     }
 }
 
@@ -960,7 +947,7 @@ mod tests {
         assert!(PciBusArgs::of_aux(&aux).is_none());
         let aux = Aux::Typed(&bus);
         assert!(PciBusArgs::of_aux(&aux).is_some());
-        assert!(PciArgs::of_aux(&Aux::Legacy(0)).is_none());
+        assert!(PciArgs::of_aux(&Aux::Typed(&())).is_none());
     }
 
     // ppb(4)'s `pci_intr_map` arguments: the pin written into a copy, line 0, the rest and

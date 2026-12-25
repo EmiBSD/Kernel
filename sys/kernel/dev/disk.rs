@@ -2184,6 +2184,20 @@ pub fn mountroot_set(m: Option<Mountroot>) {
     MOUNTROOT.store(v, Ordering::Relaxed);
 }
 
+/// The block major of rd(4), on every architecture (`nam2blk[]` of their `autoconf.c`).
+const RD_BMAJOR: u32 = 17;
+
+/// What `swapbsd.c` holds for `config bsd root on rd0a swap on rd0b`, arm64's RAMDISK line:
+/// `rootdev` rd0a, `dumpdev` and `swdevt[0]` rd0b, `mountroot` `dk_mountroot`. rd(4) calls it
+/// when the kernel carries a root image, before `main` reads `mountroot`.
+pub fn swapconf_rdroot() {
+    ROOTDEV.store(makediskdev(RD_BMAJOR, 0, 0), Ordering::Relaxed);
+    DUMPDEV.store(makediskdev(RD_BMAJOR, 0, 1), Ordering::Relaxed);
+    SWDEVT[0].store(makediskdev(RD_BMAJOR, 0, 1), Ordering::Relaxed);
+    SWDEVT[1].store(NODEV, Ordering::Relaxed);
+    mountroot_set(Some(Mountroot::Disk));
+}
+
 /// `mountroot`.
 pub fn mountroot_get() -> Option<Mountroot> {
     match MOUNTROOT.load(Ordering::Relaxed) {
@@ -3338,6 +3352,27 @@ mod tests {
             crate::testutil::printf_count("disk_unbusy: wd7: dk_busy < 0") - before,
             1
         );
+    }
+
+    /// `config bsd root on rd0a swap on rd0b`, as `swapbsd.c` has it; the kernel's own
+    /// configuration, generic, put back.
+    #[test]
+    fn a_ramdisk_kernel_roots_on_rd0a_and_swaps_on_rd0b() {
+        let _g = crate::testutil::memory();
+        swapconf_rdroot();
+        let dev = |a: &AtomicI32| {
+            let d = a.load(Ordering::Relaxed);
+            (major(d), minor(d))
+        };
+        assert_eq!(dev(&ROOTDEV), (17, 0));
+        assert_eq!(dev(&DUMPDEV), (17, 1));
+        assert_eq!(dev(&SWDEVT[0]), (17, 1));
+        assert_eq!(SWDEVT[1].load(Ordering::Relaxed), NODEV);
+        assert_eq!(mountroot_get(), Some(Mountroot::Disk));
+        for d in [&ROOTDEV, &DUMPDEV, &SWDEVT[0]] {
+            d.store(NODEV, Ordering::Relaxed);
+        }
+        mountroot_set(None);
     }
 }
 /* </TESTS> */

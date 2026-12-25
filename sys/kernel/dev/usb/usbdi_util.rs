@@ -602,5 +602,26 @@ mod tests {
         assert_eq!(crate::testutil::printf_count(line), before + 2);
         assert_eq!(hc.take_requests(), Vec::<UsbDeviceRequest>::new());
     }
+
+    /// `<dev/usb/usb.h>`'s structures read through `hal::mem::pod`'s checked views: a short or
+    /// overflowing range is no structure, and the fields are the bytes'.
+    #[test]
+    fn the_headers_structures_read_through_the_checked_views() {
+        use hal::mem::pod::{view, view_mut};
+        use sysdefs::dev::usb::usb::{
+            UsbConfigDescriptor, UsbDescriptor, UsbHubDescriptor, uhd_not_remov,
+        };
+        let bytes = [9u8, UDESC_CONFIG, 0x20, 0x00, 1, 1, 0, 0x80, 50, 0xff];
+        let cd = view::<UsbConfigDescriptor>(&bytes, 0).unwrap();
+        assert_eq!(ugetw(cd.wTotalLength), 32);
+        assert_eq!(cd.bMaxPower, 50);
+        assert!(view::<UsbConfigDescriptor>(&bytes, 2).is_none());
+        assert!(view::<UsbDescriptor>(&bytes, usize::MAX).is_none());
+        let mut raw = [0u8; core::mem::size_of::<UsbHubDescriptor>()];
+        let hd = view_mut::<UsbHubDescriptor>(&mut raw, 0).unwrap();
+        hd.DeviceRemovable[1] = 0x04;
+        assert_eq!(uhd_not_remov(hd, 10), 1);
+        assert_eq!(uhd_not_remov(hd, 9), 0);
+    }
 }
 /* </TESTS> */

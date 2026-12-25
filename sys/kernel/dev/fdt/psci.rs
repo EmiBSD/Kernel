@@ -67,8 +67,7 @@
 //!
 //! ## Redesign
 //! - `psci_ca`/`psci_cd` -> [`PSCI`], a [`DriverOps`] (decision 46) whose probe reads the bus's
-//!   [`FdtArgs`] back from [`Aux::Typed`]; `cfdata[]`'s row 29 names it (`Cfdata::native`)
-//!   with a stub `Cfdriver` of the name (`bsd`'s `conf/ioconf.rs`).
+//!   [`FdtArgs`] back from [`Aux::Typed`]; `cfdata[]`'s row 29 names it.
 //! - `struct psci_softc` (LZ: a `#[repr(C)]` softc of `Cell`s behind an `unsafe impl Softc`, and
 //!   `psci_sc` an `AtomicPtr` read back with an `unsafe` block) -> [`Psci`], built whole from
 //!   the node, kept for ever (`malloc(9)`, never freed, as the C's device softc) and named by
@@ -393,7 +392,7 @@ pub struct PsciDev;
 /// `psci_ca` with `psci_cd`'s constants.
 pub struct PsciDriver;
 
-/// The driver `cfdata[]`'s `psci* at fdt? early 1` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `psci* at fdt? early 1` row names.
 pub static PSCI: Typed<PsciDriver> = Typed::NEW;
 
 /// `psci_cd`'s `cd_devs`.

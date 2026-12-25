@@ -77,7 +77,7 @@ pub struct AcpimcfgDriver;
 /// `acpimcfg_cd`'s `cd_devs`.
 static ACPIMCFG_UNITS: UnitTable = UnitTable::new();
 
-/// The driver `cfdata[]`'s `acpimcfg* at acpi?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `acpimcfg* at acpi?` row names.
 pub static ACPIMCFG: Typed<AcpimcfgDriver> = Typed::NEW;
 
 /// `acpimcfg_match(parent, match, aux)`: the MCFG table.

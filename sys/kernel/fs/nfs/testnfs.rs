@@ -173,38 +173,6 @@ struct TestVops;
 
 impl Vnops<G> for TestVops {}
 
-/// The device switch of the glue (`vfs_getnewfsid` reads `nblkdev`): every row empty
-/// (`NotDef`), no device answers.
-struct NfsDevsw;
-
-impl crate::fs::spec::Devsw<G> for NfsDevsw {
-    fn nchrdev(&self) -> u32 {
-        8
-    }
-    fn nblkdev(&self) -> u32 {
-        8
-    }
-    fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<G> {
-        &crate::dev::conf::NotDef
-    }
-    fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<G> {
-        &crate::dev::conf::NotDef
-    }
-    fn chrtoblk(&self, _dev: i32) -> i32 {
-        crate::fs::bio::NODEV
-    }
-    fn iskmemdev(&self, _dev: i32) -> bool {
-        false
-    }
-    fn iszerodev(&self, _dev: i32) -> bool {
-        false
-    }
-    fn getnulldev(&self) -> i32 {
-        crate::fs::bio::NODEV
-    }
-}
-
-static NFS_DEVSW: NfsDevsw = NfsDevsw;
 static TEST_VFS: TestVfs = TestVfs;
 static TEST_VOPS: TestVops = TestVops;
 static CONF: [Vfsconf<G>; 1] = [Vfsconf::new(&TEST_VFS, b"nfs", 2, 0, 0)];
@@ -370,7 +338,15 @@ fn setup_with(g: MutexGuard<'static, ()>, uid: u32) -> Fixture {
 
     vfs_test_reset::<G>();
     crate::fs::init::vfsinit::<G>(&CONF, 64);
-    let _ = crate::fs::spec::register_devsw::<G>(&NFS_DEVSW);
+    // `vfs_getnewfsid` reads `nblkdev`; no device answers.
+    let _ = crate::fs::spec::register_devsw::<G>(crate::fs::spec::DevSwitch::of_rows(
+        8,
+        &[],
+        &crate::dev::conf::NotDef,
+        8,
+        &[],
+        &crate::dev::conf::NotDef,
+    ));
     let mp = vfs_mount_alloc(None, &CONF[0]);
     vfs_unbusy(mp);
     let vp = getnewvnode(VT_NFS, Some(mp), &TEST_VOPS).expect("a vnode");

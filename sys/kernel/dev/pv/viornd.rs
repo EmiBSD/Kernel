@@ -87,8 +87,7 @@
 //! - `viornd_ca`/`viornd_cd` -> [`ViorndDriver`], a [`Driver`] on the [`Virtio`] bus (N7.6;
 //!   a hand-written `DriverOps` until then), whose probe is handed the transport's
 //!   [`VirtioArgs`] and whose attach the node's softc ([`Viornd`]); [`VIORND`] is its
-//!   attachment, which `cfdata[]`'s row 71 names (`Cfdata::native`) with a stub `Cfdriver` of
-//!   the name, `CD_COCOVM` (`bsd`'s `conf/ioconf.rs`).
+//!   attachment, which `cfdata[]`'s row 71 names.
 //! - `viornd_vq_done` is [`ViorndCore`]'s `VirtioChild::vq_intr` (with `virtio_check_vq`'s
 //!   test of the queue first), `viornd_tick` its `tick`, a shared timeout function.
 
@@ -186,7 +185,7 @@ impl ViorndCore {
 /// `viornd_ca` with `viornd_cd`'s constants.
 pub struct ViorndDriver;
 
-/// The driver `cfdata[]`'s `viornd* at virtio?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `viornd* at virtio?` row names.
 pub static VIORND: Typed<ViorndDriver> = Typed::NEW;
 
 /// `viornd_cd`'s `cd_devs`.
@@ -525,7 +524,6 @@ mod tests {
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&va)), 1);
         va.devid = 5;
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&va)), 0);
-        assert_eq!(VIORND.probe(None, &m, &Aux::Legacy(0x1000)), 0);
         assert_eq!(VIORND.probe(None, &m, &Aux::Typed(&4i32)), 0);
         assert_eq!(VIORND.name(), b"viornd");
         assert_eq!(VIORND.mode(), CD_COCOVM);

@@ -103,8 +103,8 @@ use crate::assert::kpanic;
 use crate::base::prf::{printf, snprintf};
 use crate::dev::autoconf::{config_defer, config_detach_children, config_found};
 use crate::dev::device::{
-    Aux, CD_SKIPHIBERNATE, DV_DULL, DVACT_RESUME, Deferred, DevRef, Devclass, Driver, Ident,
-    M_DEVBUF, Match, Typed, UnitTable,
+    Aux, CD_SKIPHIBERNATE, DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match,
+    Typed, UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
@@ -348,13 +348,7 @@ pub fn uhci_pci_attach(dev: &DevRef, psc: &UhciPci, pa: &PciArgs) {
         let _ = uhci_run(sc, false); // stop the controller
         sc.uwrite2(UHCI_INTR, 0); // disable interrupts
 
-        config_defer(
-            dev,
-            Deferred {
-                func: uhci_pci_attach_deferred,
-                arg: None,
-            },
-        );
+        config_defer(dev, uhci_pci_attach_deferred);
 
         drop(s);
         return;
@@ -401,7 +395,7 @@ fn uhci_pci_map(
 
 /// `uhci_pci_attach_deferred`: the controller initialised and usb(4) attached once the
 /// other devices are; on a failure the interrupt disestablished and the registers given up.
-pub fn uhci_pci_attach_deferred(dev: &DevRef, _arg: Option<&AnyArc>) {
+pub fn uhci_pci_attach_deferred(dev: &DevRef) {
     let Some(psc) = dev.softc().downcast_ref::<UhciPci>() else {
         return;
     };

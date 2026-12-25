@@ -39,14 +39,13 @@
 //! Upstream: sys/dev/fdt/pluart_fdt.c @ 3ce1f3f79392
 //! LZ: sys/dev/fdt/pluart_fdt.rs@e8249449d905
 //!
-//! The FDT attachment of pluart(4), [`PluartFdt`] (`cfdata[]`'s `pluart* at fdt?`,
-//! `Cfdata::native`):
+//! The FDT attachment of pluart(4), [`PluartFdt`] (`cfdata[]`'s `pluart* at fdt?`):
 //! a node compatible with `arm,pl011` gets its registers mapped through its bus, its clock
 //! read (`uartclk`, for the divisor `pluart_param` programs), its interrupt established at
 //! `IPL_TTY` with the port's counted handle, its `default` pin state applied, and the
 //! common attach ([`Pluart::attach_common`]), as the console when it is the node
-//! `pluartcnattach` was given. `pluart_init_cons` is `bsd`'s (`fdt_find_cons`, the console
-//! table: `sys/bsd/dev/cfdrivers.rs`).
+//! `pluartcnattach` was given; [`pluart_init_cons`] gives it, with the rest of
+//! `pluartcnattach` (`pluart.c`): the console table's entry and com's slot of the switch.
 //!
 //! The clock is read and enabled through the kernel's `ofw_clock(9)`
 //! ([`crate::dev::ofw::ofw_clock`]: `clock_enable_all`, `clock_get_frequency`). On QEMU's
@@ -80,25 +79,32 @@
 use core::marker::PhantomData;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::types::{Paddr, makedev};
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
+use crate::dev::arm64::conf::{SERIAL, SERIAL_MAJOR};
 use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::arm_intr_establish_fdt;
+use crate::dev::cons::{CN_MIDPRI, cn_entry, cn_register, cn_select};
 use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
-use crate::dev::ic::pluart::{Hw, PLUART_UNITS, Pl011, Pluart, PluartDev, cons_node, pluart_intr};
+use crate::dev::ic::pluart::{
+    Hw, PLUART_UNITS, PLUARTCN, PLUARTCONS, Pl011, Pluart, PluartDev, PluartRow, cons_node,
+    pluart_intr, pluartcnattach,
+};
 use crate::dev::intr::IntrHandler;
-use crate::dev::ofw::fdt::{OF_getpropint, OF_is_compatible};
+use crate::dev::ofw::fdt::{FdtNode, OF_getpropint, OF_is_compatible, fdt_get_reg};
 use crate::dev::ofw::ofw_clock::{clock_enable_all, clock_get_frequency};
 use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
+use crate::kern::Kern;
 use crate::proc::ProcGlue;
+use crate::tty::termios::{B115200, TTYDEF_CFLAG};
 use hal::cpu::intr::IPL_TTY;
 use hal::dev::mmio::DevCache;
 use hal::sync::once::OnceStatic;
 
 /// `pluart_fdt_ca` with `pluart_cd`: pluart(4) on the device tree, over `G`'s processes (the
-/// tty's). `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartFdt<..>>`
-/// (`sys/bsd/dev/cfdrivers.rs`'s `PLUART_FDT`).
+/// tty's); the machine's table has its `Typed` static.
 pub struct PluartFdt<G>(PhantomData<fn() -> G>);
 
 /// `pluart_fdt_match`: a node compatible with `arm,pl011`.
@@ -184,6 +190,42 @@ pub fn pluart_fdt_attach<G: ProcGlue>(
     Some(sc)
 }
 
+/// `pluartdev`: the row the console puts in com's slot.
+static PLUART_ROW: PluartRow<Kern> = PluartRow::NEW;
+
+/// `pluart_init_cons` with the end of `pluartcnattach`: the PL011 at `node`, the console
+/// `/chosen` names (`fdt_find_cons("arm,pl011")`'s; `None` when it names none), becomes the
+/// console, in com's character device slot; `stdout` is that node as machdep's `stdout_node`.
+/// `ENOMEM` when its registers cannot be mapped, `ENXIO` when another console driver has the
+/// slot, as the C's (whose loop then finds no `comopen`).
+pub fn pluart_init_cons(node: Option<FdtNode>, stdout: i32) -> Result<(), Errno> {
+    if node.is_none() {
+        return Ok(());
+    }
+    let Ok(reg) = fdt_get_reg(node, 0) else {
+        return Ok(());
+    };
+
+    pluartcnattach(
+        stdout,
+        Paddr::new(reg.addr as usize),
+        B115200 as i32,
+        TTYDEF_CFLAG,
+    )?;
+
+    // Look for major of com(4) to replace: its slot, unless a console driver has it.
+    if SERIAL.is_taken() {
+        return Err(Errno::ENXIO);
+    }
+
+    let cn = cn_register(&PLUARTCN, &PLUARTCONS, CN_MIDPRI);
+    cn_select(cn);
+    cn_entry(cn).cn_dev.set(makedev(SERIAL_MAJOR, 0));
+    let _ = SERIAL.take(&PLUART_ROW); // KLUDGE
+
+    Ok(())
+}
+
 /// `bus_space_map(sc->sc_iot, faa->fa_reg[0].addr, faa->fa_reg[0].size, 0, &sc->sc_ioh)`.
 fn map(bus: &FdtBusRef, addr: u64, size: u64) -> Result<hal::dev::mmio::Mmio<Pl011>, Errno> {
     bus.map::<Pl011>(addr, size, DevCache::Device)
@@ -202,8 +244,9 @@ mod tests {
 
     use super::*;
     use crate::dev::arm64::fdt::FdtBus;
-    use crate::dev::ofw::fdt::OF_finddevice;
+    use crate::dev::ic::pluart::CONS_NODE_LOCK;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
+    use crate::dev::ofw::fdt::{OF_finddevice, fdt_find_node};
 
     const APB: u32 = 0x8000;
     const FF: u32 = 0x8001;
@@ -302,6 +345,20 @@ mod tests {
         );
     }
 
+    /// Another console's node, or one without registers, leaves com's slot and the console as
+    /// they are, and is no error (the C's `return`s).
+    #[test]
+    fn no_node_or_no_registers_makes_no_console() {
+        let _t = install(tree());
+        let _c = CONS_NODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = (SERIAL.is_taken(), cons_node());
+        assert_eq!(pluart_init_cons(None, 0), Ok(()));
+        let node = fdt_find_node(b"/nonames");
+        assert!(node.is_some());
+        assert_eq!(pluart_init_cons(node, 7), Ok(()));
+        assert_eq!((SERIAL.is_taken(), cons_node()), before);
+    }
+
     /// A page of host memory standing for the PL011's registers, its transmitter empty
     /// (`FR.TXFE`), and its address for the node's `reg`.
     fn device_page() -> u64 {
@@ -316,11 +373,11 @@ mod tests {
     fn the_attach_maps_the_node_and_takes_the_console_by_cons_node() {
         use crate::dev::autoconf::{TREE, autoconf_test_reset, config_attach_by_hand};
         use crate::dev::device::{Aux, ConfigRow, DriverOps, Typed};
-        use crate::dev::ic::pluart::{CONS_NODE_LOCK, cons_node_test_set, pluart_sc};
+        use crate::dev::ic::pluart::{cons_node_test_set, pluart_sc};
         use crate::file::event::tests::Kg;
         use sysdefs::base::types::makedev;
 
-        /// The attachment, as `bsd`'s `conf/ioconf.rs` names it.
+        /// The attachment, as the machine's table names it.
         static FDT: Typed<PluartFdt<Kg>> = Typed::NEW;
         /// Its fake `cfdata` row.
         struct Row;

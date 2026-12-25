@@ -61,21 +61,11 @@ pub mod proc_glue {
 }
 #[cfg(feature = "qemu")]
 pub mod selftest;
-pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
 pub mod subr_tree;
-#[forbid(unsafe_code)]
-pub mod subr_xxx;
 #[cfg(test)]
 pub(crate) mod testmem;
-#[forbid(unsafe_code)]
-pub mod tty;
-#[forbid(unsafe_code)]
-pub mod tty_conf;
-#[forbid(unsafe_code)]
-pub mod tty_subr;
-pub mod uipc_domain;
 pub mod uipc_mbuf;
 pub mod uipc_mbuf2;
 #[forbid(unsafe_code)]

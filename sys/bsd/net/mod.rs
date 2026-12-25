@@ -30,8 +30,6 @@
 pub use kernel::net::toeplitz;
 
 #[forbid(unsafe_code)]
-pub mod bpf;
-#[forbid(unsafe_code)]
 pub mod ethertypes;
 pub mod if_;
 pub mod if_loop;
@@ -39,5 +37,4 @@ pub mod if_loop;
 pub mod if_types;
 pub mod if_var;
 pub mod route;
-pub mod rtable;
 /* </CODE> */

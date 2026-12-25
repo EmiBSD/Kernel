@@ -252,7 +252,7 @@ pub struct AcpipciDriver;
 /// `acpipci_cd`'s `cd_devs`.
 static ACPIPCI_UNITS: UnitTable = UnitTable::new();
 
-/// The driver `cfdata[]`'s `acpipci* at acpi?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `acpipci* at acpi?` row names.
 pub static ACPIPCI: Typed<AcpipciDriver> = Typed::NEW;
 
 /// `acpipci_mcfgs`: appended while acpi0 attaches its tables, read afterwards.

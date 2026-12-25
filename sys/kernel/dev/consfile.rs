@@ -375,33 +375,6 @@ mod tests {
         }
     }
 
-    impl crate::fs::spec::Devsw<Kg> for Row {
-        fn nchrdev(&self) -> u32 {
-            256
-        }
-        fn nblkdev(&self) -> u32 {
-            0
-        }
-        fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<Kg> {
-            self
-        }
-        fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<Kg> {
-            &crate::dev::conf::NotDef
-        }
-        fn chrtoblk(&self, _dev: Dev) -> Dev {
-            NODEV
-        }
-        fn iskmemdev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn iszerodev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn getnulldev(&self) -> Dev {
-            NODEV
-        }
-    }
-
     /// `f` with a uio of `len` user bytes at [`AT`]; what was left of it.
     fn with_uio(
         rw: UioRw,
@@ -510,7 +483,9 @@ mod tests {
         let row: &'static Row = Box::leak(Box::new(Row {
             seen: Mutex::new(Vec::new()),
         }));
-        assert!(crate::fs::spec::register_devsw::<Kg>(row));
+        assert!(crate::fs::spec::register_devsw::<Kg>(
+            crate::fs::spec::DevSwitch::of_rows(256, &[], row, 0, &[], &crate::dev::conf::NotDef)
+        ));
         assert_eq!(consfile_attach::<Kg>(p), Ok(()));
         let opened = row.take();
         assert_eq!(opened.len(), 1);

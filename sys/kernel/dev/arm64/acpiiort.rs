@@ -169,7 +169,7 @@ static ACPIIORT_SMMU_LIST: List<AcpiiortSmmuList> = List::new();
 /// `acpiiort_cd`'s `cd_devs`.
 static ACPIIORT_UNITS: UnitTable = UnitTable::new();
 
-/// The driver `cfdata[]`'s `acpiiort* at acpi?` row names (`Cfdata::native`).
+/// The driver `cfdata[]`'s `acpiiort* at acpi?` row names.
 pub static ACPIIORT: Typed<AcpiiortDriver> = Typed::NEW;
 
 /// Reads a `T` at `offset` in the table `iort`; `None` when it does not fit.

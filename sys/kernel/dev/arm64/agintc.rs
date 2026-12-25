@@ -1004,7 +1004,7 @@ impl AgintcMsiSoftc {
 pub static AGINTC: OnceStatic<MArc<AgintcSoftc>> = OnceStatic::new();
 
 /// `agintc_ca` with `agintc_cd`'s constants (`cfdata[]`'s `agintc* at fdt? early 1` row
-/// names it, `Cfdata::native`).
+/// names it).
 pub struct AgintcDriver;
 
 /// The driver of `agintc*`.
