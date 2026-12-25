@@ -36,6 +36,21 @@ macro_rules! c_value {
     };
 }
 
+/// Holds a constant whose type is of the other sign than the C's to the header's bits:
+/// `NAME = value;`. The value fits the constant's width, has its bits, and is not the same
+/// number (that would be a plain `c_value`).
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_same_bits {
+    ($($n:path = $v:literal;)*) => {
+        $(const _: () = assert!(
+            $n as i128 != $v
+                && ($v as i128) >> (8 * size_of_val(&$n)) == 0
+                && $n == ($v as i128) as _,
+            concat!("the C header has ", stringify!($n), " = ", stringify!($v))
+        );)*
+    };
+}
+
 /// Holds byte strings to their headers: `NAME => b"text";`, the C's bytes without its NUL.
 macro_rules! c_string {
     ($($n:expr => $v:literal;)*) => {

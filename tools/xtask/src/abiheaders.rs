@@ -94,6 +94,8 @@ enum Class {
     Unchecked(String),
     /// Deliberately not the header's value; the reason.
     Differs(String),
+    /// The C's bits in a type of ours of the other sign: `samebits NAME "why";`.
+    SameBits(String),
     /// `Unchecked`, of a name the headers have under `_KERNEL` alone; the reason.
     UncheckedKernel(String),
 }
@@ -684,6 +686,9 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
         ("differs", [_, Tok::Name(n), Tok::Text(why)]) => {
             rows.names.push((n.clone(), Class::Differs(why.clone())));
         }
+        ("samebits", [_, Tok::Name(n), Tok::Text(why)]) => {
+            rows.names.push((n.clone(), Class::SameBits(why.clone())));
+        }
         ("unchecked", [_, Tok::Name(n), Tok::Text(why)]) => {
             rows.names.push((n.clone(), Class::Unchecked(why.clone())));
         }
@@ -735,15 +740,18 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
         }
         let class = names.remove(name).unwrap_or(Class::C);
         let form = form(ty);
-        let compared = matches!(class, Class::C | Class::Kernel | Class::Differs(_));
+        let compared = matches!(
+            class,
+            Class::C | Class::Kernel | Class::Differs(_) | Class::SameBits(_)
+        );
         if compared && form == Form::Other {
             errors.push(format!(
                 "`{name}`: a `{ty}` cannot be compared: `unchecked {name} \"why\";`"
             ));
         }
-        if matches!(class, Class::Differs(_)) && form != Form::Value {
+        if matches!(class, Class::Differs(_) | Class::SameBits(_)) && form != Form::Value {
             errors.push(format!(
-                "`{name}`: only an integer can have a `differs` row"
+                "`{name}`: only an integer can have a `differs` or `samebits` row"
             ));
         }
         // An inline module is ours, not the C's.
@@ -974,7 +982,7 @@ fn probe(m: &Module, kernel: bool) -> String {
     for k in &m.consts {
         let (id, name) = (flat(&k.name), &k.c);
         let asked = match k.class {
-            Class::C | Class::Differs(_) => !kernel,
+            Class::C | Class::Differs(_) | Class::SameBits(_) => !kernel,
             Class::Kernel => kernel,
             Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_) => false,
         };
@@ -1399,10 +1407,14 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     };
     let (mut vals, mut texts, mut signs) = (String::new(), String::new(), String::new());
     let (mut differs, mut layouts) = (String::new(), String::new());
+    let mut same = String::new();
     for k in &m.consts {
         let (name, id) = (&k.name, flat(&k.name));
         match (&k.class, k.form) {
             (Class::Rust | Class::Unchecked(_) | Class::UncheckedKernel(_), _) => {}
+            (Class::SameBits(_), _) => {
+                let _ = writeln!(same, "        {name} = {};", int(format!("emi_c_{id}"))?);
+            }
             (Class::Differs(_), _) => {
                 let _ = writeln!(
                     differs,
@@ -1498,6 +1510,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
         ("c_value", vals),
         ("c_string", texts),
         ("c_differs", differs),
+        ("c_same_bits", same),
         ("c_sign", signs),
     ] {
         if !body.is_empty() {
@@ -1639,6 +1652,7 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
         for k in &m.consts {
             match &k.class {
                 Class::Differs(why) => note(format!("differs: {}: {why}", k.name)),
+                Class::SameBits(why) => note(format!("same bits: {}: {why}", k.name)),
                 Class::Unchecked(why) | Class::UncheckedKernel(why) => {
                     note(format!("unchecked: {}: {why}", k.name));
                 }
@@ -2415,6 +2429,38 @@ struct fix_head { u_int tag; u_int _pad; };
         {
             let said = build(&format!("bad{i}"), &with(&f, from, to), &check).unwrap_err();
             assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_flag_of_the_other_sign_is_held_to_the_headers_bits() {
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub const FIX_HIGH: i32 = 0x8000_0000_u32 as i32;\n/* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    samebits FIX_HIGH \"an int flags word\";\n",
+        );
+        let header = |v: &str| {
+            let line = format!("#define FIX_LIMIT 12\n#define FIX_HIGH {v}\n");
+            with(HEADER, "#define FIX_LIMIT 12\n", &line)
+        };
+        for (i, (v, holds)) in [
+            ("0x80000000", true),
+            // Another bit, a value wider than ours, and the very number (a stale row).
+            ("0x40000000", false),
+            ("0x180000000", false),
+            ("(-0x7fffffff - 1)", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let check = ask(&format!("bits{i}"), &f, &header(v)).unwrap();
+            let built = build(&format!("bits{i}"), &f, &check);
+            assert_eq!(built.is_ok(), holds, "{v}: {built:?}");
         }
     }
 

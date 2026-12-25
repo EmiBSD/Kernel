@@ -55,6 +55,7 @@
 //! | `rust A, B` | ours: the headers define no such name |
 //! | `unchecked A "reason"`, `unchecked struct a = A "reason"` | the C has it, but not as a value or a layout that can be compared |
 //! | `differs A "reason"` | deliberately not the header's value: asserted to differ |
+//! | `samebits A "reason"` | the header's bits in a type of the other sign (a flag at bit 31 of an `int`): asserted |
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
@@ -105,6 +106,10 @@ macro_rules! c_abi {
         $crate::c_abi! { $($rest)* }
     };
     (unchecked $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
+        $crate::c_abi! { @name $n $(:: $m)* }
+        $crate::c_abi! { $($rest)* }
+    };
+    (samebits $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $n $(:: $m)* }
         $crate::c_abi! { $($rest)* }
     };
