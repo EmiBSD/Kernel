@@ -52,12 +52,12 @@
 use sysdefs::base::errno::Errno;
 
 use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
-use crate::fs::fuse::fusebuf_h::{
-    FUSE_OPEN, FUSE_OPENDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FuseOpenIn, FuseOpenOut, FuseReleaseIn,
-};
 use crate::fs::fuse::fusefs::FusefsMnt;
 use crate::fs::fuse::fusefs_node::{FUFH_INVALID, FufhKind, FusefsFilehandle, FusefsNode};
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::fs::fusebuf::{
+    FUSE_OPEN, FUSE_OPENDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FuseOpenIn, FuseOpenOut, FuseReleaseIn,
+};
 
 /// `fusefs_file_open`: asks the daemon to open the node (a directory when `isdir`) with
 /// `flags` and records the handle it returns as the node's handle of kind `fufh_type`.
@@ -169,13 +169,13 @@ mod tests {
 
     use super::*;
     use crate::fs::fuse::fuse_device::fuseclose;
-    use crate::fs::fuse::fusebuf_h::{FUSE_RELEASE, FuseReleaseIn};
     use crate::fs::fuse::fusefs_node::FUFH_RDONLY;
     use crate::fs::fuse::testfuse::{
         fake_fmp, mount_fmp, node, open_dev, read_req, reply, set_daemon, setup,
     };
     use crate::fs::testfs::TestGlue;
     use hal::user::bytes_of;
+    use sysdefs::fs::fusebuf::{FUSE_RELEASE, FuseReleaseIn};
 
     std::thread_local! {
         /// The requests the daemon saw: (opcode, nodeid, release.fh).

@@ -112,10 +112,6 @@ use crate::fs::fuse::fuse_device::{
 };
 use crate::fs::fuse::fuse_ihash::{fuse_ihashget, fuse_ihashinit, fuse_ihashins};
 use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
-use crate::fs::fuse::fusebuf_h::{
-    FUSE_DESTROY, FUSE_INIT, FUSE_KERNEL_MINOR_VERSION, FUSE_KERNEL_VERSION, FUSE_ROOT_ID,
-    FUSE_STATFS, FUSEBUFMAXSIZE, FuseInitIn, FuseStatfsOut,
-};
 use crate::fs::fuse::fusefs::{
     FUSEFS_INFBUFS, FUSEFS_OPENDEVS, FUSEFS_POOL_NBPAGES, FUSEFS_WAITFBUFS, FusefsMnt,
     FusefsMntRef, M_FUSEFS, vfstofusefs,
@@ -130,6 +126,10 @@ use crate::fs::word::{I32Word, U32Word};
 use crate::net::mbuf::Mbuf;
 use crate::proc::cred::suser_ucred;
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::fs::fusebuf::{
+    FUSE_DESTROY, FUSE_INIT, FUSE_KERNEL_MINOR_VERSION, FUSE_KERNEL_VERSION, FUSE_ROOT_ID,
+    FUSE_STATFS, FUSEBUFMAXSIZE, FuseInitIn, FuseStatfsOut,
+};
 
 /// `PENDING`: `FUSE_INIT` reply not yet received.
 pub const PENDING: i32 = 2;
@@ -639,10 +639,6 @@ mod tests {
 
     use super::*;
     use crate::fs::fuse::fuse_device::fuseclose;
-    use crate::fs::fuse::fusebuf_h::{
-        FUSE_FORGET, FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPENDIR, FUSE_READDIR, FUSE_RELEASE,
-        FUSE_RELEASEDIR, FuseInitOut,
-    };
     use crate::fs::fuse::fusefs_node::{FUFH_RDONLY, FUFH_WRONLY};
     use crate::fs::fuse::testfuse::{
         args, content, hello_fs, install_dev_fd, install_vnode_fd, mount, open_dev, rdwr, read_req,
@@ -658,6 +654,10 @@ mod tests {
     use sysdefs::base::types::Off;
     use sysdefs::file::dirent::{DT_DIR, DT_REG};
     use sysdefs::file::fcntl::{FREAD, FWRITE, O_RDONLY, O_WRONLY};
+    use sysdefs::fs::fusebuf::{
+        FUSE_FORGET, FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPENDIR, FUSE_READDIR, FUSE_RELEASE,
+        FUSE_RELEASEDIR, FuseInitOut,
+    };
 
     type P = &'static Thread<TestGlue>;
     type M = &'static Mount<TestGlue>;
@@ -872,9 +872,7 @@ mod tests {
         assert_eq!(
             (
                 forget.hdr.nodeid,
-                forget
-                    .op::<crate::fs::fuse::fusebuf_h::FuseForgetIn>()
-                    .nlookup
+                forget.op::<sysdefs::fs::fusebuf::FuseForgetIn>().nlookup
             ),
             (2, 2)
         );
@@ -1117,7 +1115,7 @@ mod tests {
         let (dev, mp) = mount_unit(p, 0);
         let fmp = vfstofusefs(mp);
         // FUSE_INIT unanswered on the input queue, and a FUSE_FORGET beside it.
-        let f = fb_setup(0, 9, crate::fs::fuse::fusebuf_h::FUSE_FORGET, p);
+        let f = fb_setup(0, 9, sysdefs::fs::fusebuf::FUSE_FORGET, p);
         assert!(fuse_device_queue_fbuf::<TestGlue>(dev, f));
         assert_eq!(stats().1, 2);
         assert_eq!(vfs::<TestGlue>().fuse.fbuf_pool.nout(), out0 + 2);

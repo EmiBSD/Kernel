@@ -118,7 +118,6 @@ use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Daddr;
 
 use super::inode::{I32Word, U32Word, U64Word};
-use super::quota::MAXQUOTAS;
 use crate::assert::kpanic;
 use crate::fs::mount::Mount;
 #[cfg(feature = "ext2fs")]
@@ -127,6 +126,7 @@ use crate::fs::ufs::ffs::fs::Superblock;
 use crate::fs::vnode::Vnode;
 use crate::proc::ProcGlue;
 use crate::proc::cred::CredRef;
+use sysdefs::fs::quota::MAXQUOTAS;
 
 /// `ufsmount_u`: the in-core super-block of the file system the mount holds, FFS's or EXT2FS's
 /// (the C's union of the two pointers, told apart by `um_fstype`; here by the variant).

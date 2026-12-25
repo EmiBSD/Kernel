@@ -6085,6 +6085,376 @@ const _: () = {
     }
 };
 
+// fs/fusebuf.rs: sys/fusebuf.h
+const _: () = {
+    use crate::fs::fusebuf::*;
+
+    c_value! {
+        FUSEBUFMAXSIZE = 0x400000;
+        FUSE_KERNEL_VERSION = 7;
+        FUSE_KERNEL_MINOR_VERSION = 19;
+        FUSE_ROOT_ID = 1;
+        FUSE_FATTR_MODE = 1;
+        FUSE_FATTR_UID = 2;
+        FUSE_FATTR_GID = 4;
+        FUSE_FATTR_SIZE = 8;
+        FUSE_FATTR_ATIME = 16;
+        FUSE_FATTR_MTIME = 32;
+        FUSE_LOOKUP = 1;
+        FUSE_GETATTR = 3;
+        FUSE_SETATTR = 4;
+        FUSE_READLINK = 5;
+        FUSE_SYMLINK = 6;
+        FUSE_MKNOD = 8;
+        FUSE_MKDIR = 9;
+        FUSE_UNLINK = 10;
+        FUSE_RMDIR = 11;
+        FUSE_RENAME = 12;
+        FUSE_LINK = 13;
+        FUSE_OPEN = 14;
+        FUSE_READ = 15;
+        FUSE_WRITE = 16;
+        FUSE_STATFS = 17;
+        FUSE_RELEASE = 18;
+        FUSE_FSYNC = 20;
+        FUSE_FLUSH = 25;
+        FUSE_INIT = 26;
+        FUSE_OPENDIR = 27;
+        FUSE_READDIR = 28;
+        FUSE_RELEASEDIR = 29;
+        FUSE_DESTROY = 38;
+        FUSE_FORGET = 2;
+        FUSE_NAME_OFFSET = 24;
+    }
+    // struct fuse_attr
+    c_layout! { FuseAttr: 88, 8 {
+        ino: 0, 8;
+        size: 8, 8;
+        blocks: 16, 8;
+        atime: 24, 8;
+        mtime: 32, 8;
+        ctime: 40, 8;
+        atimensec: 48, 4;
+        mtimensec: 52, 4;
+        ctimensec: 56, 4;
+        mode: 60, 4;
+        nlink: 64, 4;
+        uid: 68, 4;
+        gid: 72, 4;
+        rdev: 76, 4;
+        blksize: 80, 4;
+        padding: 84, 4;
+    } }
+    // struct fuse_entry_out
+    c_layout! { FuseEntryOut: 128, 8 {
+        nodeid: 0, 8;
+        generation: 8, 8;
+        entry_valid: 16, 8;
+        attr_valid: 24, 8;
+        entry_valid_nsec: 32, 4;
+        attr_valid_nsec: 36, 4;
+        attr: 40, 88;
+    } }
+    // struct fuse_forget_in
+    c_layout! { FuseForgetIn: 8, 8 {
+        nlookup: 0, 8;
+    } }
+    // struct fuse_getattr_in
+    c_layout! { FuseGetattrIn: 16, 8 {
+        getattr_flags: 0, 4;
+        dummy: 4, 4;
+        fh: 8, 8;
+    } }
+    // struct fuse_attr_out
+    c_layout! { FuseAttrOut: 104, 8 {
+        attr_valid: 0, 8;
+        attr_valid_nsec: 8, 4;
+        dummy: 12, 4;
+        attr: 16, 88;
+    } }
+    // struct fuse_mknod_in
+    c_layout! { FuseMknodIn: 16, 4 {
+        mode: 0, 4;
+        rdev: 4, 4;
+        umask: 8, 4;
+        padding: 12, 4;
+    } }
+    // struct fuse_mkdir_in
+    c_layout! { FuseMkdirIn: 8, 4 {
+        mode: 0, 4;
+        umask: 4, 4;
+    } }
+    // struct fuse_rename_in
+    c_layout! { FuseRenameIn: 8, 8 {
+        newdir: 0, 8;
+    } }
+    // struct fuse_link_in
+    c_layout! { FuseLinkIn: 8, 8 {
+        oldnodeid: 0, 8;
+    } }
+    // struct fuse_setattr_in
+    c_layout! { FuseSetattrIn: 88, 8 {
+        valid: 0, 4;
+        padding: 4, 4;
+        fh: 8, 8;
+        size: 16, 8;
+        lock_owner: 24, 8;
+        atime: 32, 8;
+        mtime: 40, 8;
+        unused2: 48, 8;
+        atimensec: 56, 4;
+        mtimensec: 60, 4;
+        unused3: 64, 4;
+        mode: 68, 4;
+        unused4: 72, 4;
+        uid: 76, 4;
+        gid: 80, 4;
+        unused5: 84, 4;
+    } }
+    // struct fuse_open_in
+    c_layout! { FuseOpenIn: 8, 4 {
+        flags: 0, 4;
+        unused: 4, 4;
+    } }
+    // struct fuse_open_out
+    c_layout! { FuseOpenOut: 16, 8 {
+        fh: 0, 8;
+        open_flags: 8, 4;
+        padding: 12, 4;
+    } }
+    // struct fuse_release_in
+    c_layout! { FuseReleaseIn: 24, 8 {
+        fh: 0, 8;
+        flags: 8, 4;
+        release_flags: 12, 4;
+        lock_owner: 16, 8;
+    } }
+    // struct fuse_flush_in
+    c_layout! { FuseFlushIn: 24, 8 {
+        fh: 0, 8;
+        unused: 8, 4;
+        padding: 12, 4;
+        lock_owner: 16, 8;
+    } }
+    // struct fuse_read_in
+    c_layout! { FuseReadIn: 40, 8 {
+        fh: 0, 8;
+        offset: 8, 8;
+        size: 16, 4;
+        read_flags: 20, 4;
+        lock_owner: 24, 8;
+        flags: 32, 4;
+        padding: 36, 4;
+    } }
+    // struct fuse_write_in
+    c_layout! { FuseWriteIn: 40, 8 {
+        fh: 0, 8;
+        offset: 8, 8;
+        size: 16, 4;
+        write_flags: 20, 4;
+        lock_owner: 24, 8;
+        flags: 32, 4;
+        padding: 36, 4;
+    } }
+    // struct fuse_write_out
+    c_layout! { FuseWriteOut: 8, 4 {
+        size: 0, 4;
+        padding: 4, 4;
+    } }
+    // struct fuse_kstatfs
+    c_layout! { FuseKstatfs: 80, 8 {
+        blocks: 0, 8;
+        bfree: 8, 8;
+        bavail: 16, 8;
+        files: 24, 8;
+        ffree: 32, 8;
+        bsize: 40, 4;
+        namelen: 44, 4;
+        frsize: 48, 4;
+        padding: 52, 4;
+        spare: 56, 24;
+    } }
+    // struct fuse_statfs_out
+    c_layout! { FuseStatfsOut: 80, 8 {
+        st: 0, 80;
+    } }
+    // struct fuse_fsync_in
+    c_layout! { FuseFsyncIn: 16, 8 {
+        fh: 0, 8;
+        fsync_flags: 8, 4;
+        padding: 12, 4;
+    } }
+    // struct fuse_init_in
+    c_layout! { FuseInitIn: 16, 4 {
+        major: 0, 4;
+        minor: 4, 4;
+        max_readahead: 8, 4;
+        flags: 12, 4;
+    } }
+    // struct fuse_init_out
+    c_layout! { FuseInitOut: 24, 4 {
+        major: 0, 4;
+        minor: 4, 4;
+        max_readahead: 8, 4;
+        flags: 12, 4;
+        max_background: 16, 2;
+        congestion_threshold: 18, 2;
+        max_write: 20, 4;
+    } }
+    // struct fuse_in_header
+    c_layout! { FuseInHeader: 40, 8 {
+        len: 0, 4;
+        opcode: 4, 4;
+        unique: 8, 8;
+        nodeid: 16, 8;
+        uid: 24, 4;
+        gid: 28, 4;
+        pid: 32, 4;
+        padding: 36, 4;
+    } }
+    // struct fuse_out_header
+    c_layout! { FuseOutHeader: 16, 8 {
+        len: 0, 4;
+        error: 4, 4;
+        unique: 8, 8;
+    } }
+    // struct fuse_dirent
+    c_layout! { FuseDirent: 24, 8 {
+        ino: 0, 8;
+        off: 8, 8;
+        namelen: 16, 4;
+        r#type: 20, 4;
+        name: 24, 0;
+    } }
+    c_field_sign! {
+        FuseAttr.ino: unsigned;
+        FuseAttr.size: unsigned;
+        FuseAttr.blocks: unsigned;
+        FuseAttr.atime: unsigned;
+        FuseAttr.mtime: unsigned;
+        FuseAttr.ctime: unsigned;
+        FuseAttr.atimensec: unsigned;
+        FuseAttr.mtimensec: unsigned;
+        FuseAttr.ctimensec: unsigned;
+        FuseAttr.mode: unsigned;
+        FuseAttr.nlink: unsigned;
+        FuseAttr.uid: unsigned;
+        FuseAttr.gid: unsigned;
+        FuseAttr.rdev: unsigned;
+        FuseAttr.blksize: unsigned;
+        FuseAttr.padding: unsigned;
+        FuseEntryOut.nodeid: unsigned;
+        FuseEntryOut.generation: unsigned;
+        FuseEntryOut.entry_valid: unsigned;
+        FuseEntryOut.attr_valid: unsigned;
+        FuseEntryOut.entry_valid_nsec: unsigned;
+        FuseEntryOut.attr_valid_nsec: unsigned;
+        FuseForgetIn.nlookup: unsigned;
+        FuseGetattrIn.getattr_flags: unsigned;
+        FuseGetattrIn.dummy: unsigned;
+        FuseGetattrIn.fh: unsigned;
+        FuseAttrOut.attr_valid: unsigned;
+        FuseAttrOut.attr_valid_nsec: unsigned;
+        FuseAttrOut.dummy: unsigned;
+        FuseMknodIn.mode: unsigned;
+        FuseMknodIn.rdev: unsigned;
+        FuseMknodIn.umask: unsigned;
+        FuseMknodIn.padding: unsigned;
+        FuseMkdirIn.mode: unsigned;
+        FuseMkdirIn.umask: unsigned;
+        FuseRenameIn.newdir: unsigned;
+        FuseLinkIn.oldnodeid: unsigned;
+        FuseSetattrIn.valid: unsigned;
+        FuseSetattrIn.padding: unsigned;
+        FuseSetattrIn.fh: unsigned;
+        FuseSetattrIn.size: unsigned;
+        FuseSetattrIn.lock_owner: unsigned;
+        FuseSetattrIn.atime: unsigned;
+        FuseSetattrIn.mtime: unsigned;
+        FuseSetattrIn.unused2: unsigned;
+        FuseSetattrIn.atimensec: unsigned;
+        FuseSetattrIn.mtimensec: unsigned;
+        FuseSetattrIn.unused3: unsigned;
+        FuseSetattrIn.mode: unsigned;
+        FuseSetattrIn.unused4: unsigned;
+        FuseSetattrIn.uid: unsigned;
+        FuseSetattrIn.gid: unsigned;
+        FuseSetattrIn.unused5: unsigned;
+        FuseOpenIn.flags: unsigned;
+        FuseOpenIn.unused: unsigned;
+        FuseOpenOut.fh: unsigned;
+        FuseOpenOut.open_flags: unsigned;
+        FuseOpenOut.padding: unsigned;
+        FuseReleaseIn.fh: unsigned;
+        FuseReleaseIn.flags: unsigned;
+        FuseReleaseIn.release_flags: unsigned;
+        FuseReleaseIn.lock_owner: unsigned;
+        FuseFlushIn.fh: unsigned;
+        FuseFlushIn.unused: unsigned;
+        FuseFlushIn.padding: unsigned;
+        FuseFlushIn.lock_owner: unsigned;
+        FuseReadIn.fh: unsigned;
+        FuseReadIn.offset: unsigned;
+        FuseReadIn.size: unsigned;
+        FuseReadIn.read_flags: unsigned;
+        FuseReadIn.lock_owner: unsigned;
+        FuseReadIn.flags: unsigned;
+        FuseReadIn.padding: unsigned;
+        FuseWriteIn.fh: unsigned;
+        FuseWriteIn.offset: unsigned;
+        FuseWriteIn.size: unsigned;
+        FuseWriteIn.write_flags: unsigned;
+        FuseWriteIn.lock_owner: unsigned;
+        FuseWriteIn.flags: unsigned;
+        FuseWriteIn.padding: unsigned;
+        FuseWriteOut.size: unsigned;
+        FuseWriteOut.padding: unsigned;
+        FuseKstatfs.blocks: unsigned;
+        FuseKstatfs.bfree: unsigned;
+        FuseKstatfs.bavail: unsigned;
+        FuseKstatfs.files: unsigned;
+        FuseKstatfs.ffree: unsigned;
+        FuseKstatfs.bsize: unsigned;
+        FuseKstatfs.namelen: unsigned;
+        FuseKstatfs.frsize: unsigned;
+        FuseKstatfs.padding: unsigned;
+        FuseKstatfs.spare: unsigned;
+        FuseFsyncIn.fh: unsigned;
+        FuseFsyncIn.fsync_flags: unsigned;
+        FuseFsyncIn.padding: unsigned;
+        FuseInitIn.major: unsigned;
+        FuseInitIn.minor: unsigned;
+        FuseInitIn.max_readahead: unsigned;
+        FuseInitIn.flags: unsigned;
+        FuseInitOut.major: unsigned;
+        FuseInitOut.minor: unsigned;
+        FuseInitOut.max_readahead: unsigned;
+        FuseInitOut.flags: unsigned;
+        FuseInitOut.max_background: unsigned;
+        FuseInitOut.congestion_threshold: unsigned;
+        FuseInitOut.max_write: unsigned;
+        FuseInHeader.len: unsigned;
+        FuseInHeader.opcode: unsigned;
+        FuseInHeader.unique: unsigned;
+        FuseInHeader.nodeid: unsigned;
+        FuseInHeader.uid: unsigned;
+        FuseInHeader.gid: unsigned;
+        FuseInHeader.pid: unsigned;
+        FuseInHeader.padding: unsigned;
+        FuseOutHeader.len: unsigned;
+        FuseOutHeader.error: signed;
+        FuseOutHeader.unique: unsigned;
+        FuseDirent.ino: unsigned;
+        FuseDirent.off: unsigned;
+        FuseDirent.namelen: unsigned;
+        FuseDirent.r#type: unsigned;
+        FuseDirent.name: unsigned;
+    }
+    c_element! {
+        FuseDirent.name = 1;
+    }
+};
+
 // fs/mount.rs: sys/mount.h, sys/ucred.h
 const _: () = {
     use crate::fs::mount::*;
@@ -6929,6 +7299,52 @@ const _: () = {
         RPCMNT_NAMELEN = 255;
         RPCMNT_PATHLEN = 1024;
         RPCPROG_NFS = 0x186a3;
+    }
+};
+
+// fs/quota.rs: ufs/ufs/quota.h
+const _: () = {
+    use crate::fs::quota::*;
+
+    c_value! {
+        MAX_IQ_TIME = 0x93a80;
+        MAX_DQ_TIME = 0x93a80;
+        MAXQUOTAS = 2;
+        USRQUOTA = 0;
+        GRPQUOTA = 1;
+        SUBCMDMASK = 255;
+        SUBCMDSHIFT = 8;
+        Q_QUOTAON = 256;
+        Q_QUOTAOFF = 512;
+        Q_GETQUOTA = 768;
+        Q_SETQUOTA = 1024;
+        Q_SETUSE = 1280;
+        Q_SYNC = 1536;
+    }
+    c_string! {
+        QUOTAFILENAME.as_bytes() => b"quota";
+        QUOTAGROUP.as_bytes() => b"operator";
+    }
+    // struct dqblk
+    c_layout! { Dqblk: 32, 4 {
+        dqb_bhardlimit: 0, 4;
+        dqb_bsoftlimit: 4, 4;
+        dqb_curblocks: 8, 4;
+        dqb_ihardlimit: 12, 4;
+        dqb_isoftlimit: 16, 4;
+        dqb_curinodes: 20, 4;
+        dqb_btime: 24, 4;
+        dqb_itime: 28, 4;
+    } }
+    c_field_sign! {
+        Dqblk.dqb_bhardlimit: unsigned;
+        Dqblk.dqb_bsoftlimit: unsigned;
+        Dqblk.dqb_curblocks: unsigned;
+        Dqblk.dqb_ihardlimit: unsigned;
+        Dqblk.dqb_isoftlimit: unsigned;
+        Dqblk.dqb_curinodes: unsigned;
+        Dqblk.dqb_btime: unsigned;
+        Dqblk.dqb_itime: unsigned;
     }
 };
 

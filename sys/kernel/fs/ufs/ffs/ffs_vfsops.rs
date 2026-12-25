@@ -221,7 +221,7 @@ use crate::fs::ufs::ufs::inode::{
     Dinode, IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, InodeOps,
     Ufid, Ufs1Din, dinode1_at, size_counts, vtoi,
 };
-use crate::fs::ufs::ufs::quota::{MAXQUOTAS, qsync, quotaoff, ufs_quotactl};
+use crate::fs::ufs::ufs::quota::{qsync, quotaoff, ufs_quotactl};
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
 use crate::fs::ufs::ufs::ufs_vfsops::{ufs_fhtovp, ufs_init, ufs_root, ufs_start};
 #[cfg(feature = "ffs2")]
@@ -240,6 +240,7 @@ use crate::time::inittodr;
 use crate::time::tc::gettime;
 use crate::vm::pager::MAXBSIZE;
 use sysdefs::dev::disk::DM_OPENBLCK;
+use sysdefs::fs::quota::MAXQUOTAS;
 
 /// `DEV_BSIZE`.
 const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;

@@ -30798,6 +30798,18 @@ native = ["sys/kernel/api.rs::nosys", "sys/kernel/sig/mod.rs::nosys"]
 kind = "split"
 
 [[module]]
+rust = "sys/lib/sysdefs/fs/fusebuf.rs"
+lz = ["sys/sys/fusebuf.rs"]
+status = "redesigned"
+notes = "N9.0.10a: <sys/fusebuf.h>'s constants and fuse_* wire structures out of kernel::fs::fuse::fusebuf_h, held to the header by c_abi!; struct fusebuf stays the kernel's"
+
+[[module]]
+rust = "sys/lib/sysdefs/fs/quota.rs"
+lz = ["sys/ufs/ufs/quota.rs"]
+status = "redesigned"
+notes = "N9.0.10a: <ufs/ufs/quota.h>'s userland interface (struct dqblk, the quotactl commands, the file names, the grace times) out of kernel::fs::ufs::ufs::quota, held to the header by c_abi!"
+
+[[module]]
 rust = "sys/lib/sysdefs/dev/tty.rs"
 lz = ["sys/sys/tty.rs"]
 status = "redesigned"

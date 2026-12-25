@@ -154,14 +154,6 @@ use crate::fs::fuse::fuse_file::{fusefs_fd_get, fusefs_file_close, fusefs_file_o
 use crate::fs::fuse::fuse_ihash::fuse_ihashrem;
 use crate::fs::fuse::fuse_lookup::fusefs_lookup;
 use crate::fs::fuse::fusebuf::{FusebufRef, fb_delete, fb_queue, fb_setup};
-use crate::fs::fuse::fusebuf_h::{
-    FUSE_FATTR_ATIME, FUSE_FATTR_GID, FUSE_FATTR_MODE, FUSE_FATTR_MTIME, FUSE_FATTR_SIZE,
-    FUSE_FATTR_UID, FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_LINK, FUSE_MKDIR,
-    FUSE_MKNOD, FUSE_NAME_OFFSET, FUSE_READ, FUSE_READDIR, FUSE_READLINK, FUSE_RENAME, FUSE_RMDIR,
-    FUSE_ROOT_ID, FUSE_SETATTR, FUSE_SYMLINK, FUSE_UNLINK, FUSE_WRITE, FuseAttrOut, FuseDirent,
-    FuseEntryOut, FuseFlushIn, FuseForgetIn, FuseFsyncIn, FuseLinkIn, FuseMkdirIn, FuseMknodIn,
-    FuseReadIn, FuseRenameIn, FuseSetattrIn, FuseWriteIn, FuseWriteOut, fuse_dirent_size,
-};
 use crate::fs::fuse::fusefs::{
     UNDEF_FLUSH, UNDEF_FSYNC, UNDEF_LINK, UNDEF_MKDIR, UNDEF_MKNOD, UNDEF_READLINK, UNDEF_REMOVE,
     UNDEF_RENAME, UNDEF_RMDIR, UNDEF_SETATTR, UNDEF_SYMLINK,
@@ -184,6 +176,14 @@ use crate::fs::vops::{Cn, Cred, IoBuf, VFS_VGET, Vnops, vop_abortop, vop_getattr
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
 use sysdefs::file::dirent::{Dirent, MAXNAMLEN, dirent_recsize};
+use sysdefs::fs::fusebuf::{
+    FUSE_FATTR_ATIME, FUSE_FATTR_GID, FUSE_FATTR_MODE, FUSE_FATTR_MTIME, FUSE_FATTR_SIZE,
+    FUSE_FATTR_UID, FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_LINK, FUSE_MKDIR,
+    FUSE_MKNOD, FUSE_NAME_OFFSET, FUSE_READ, FUSE_READDIR, FUSE_READLINK, FUSE_RENAME, FUSE_RMDIR,
+    FUSE_ROOT_ID, FUSE_SETATTR, FUSE_SYMLINK, FUSE_UNLINK, FUSE_WRITE, FuseAttrOut, FuseDirent,
+    FuseEntryOut, FuseFlushIn, FuseForgetIn, FuseFsyncIn, FuseLinkIn, FuseMkdirIn, FuseMknodIn,
+    FuseReadIn, FuseRenameIn, FuseSetattrIn, FuseWriteIn, FuseWriteOut, fuse_dirent_size,
+};
 
 /// `fusefs_vops`: the operations of a FUSE vnode (the glue's `FuseTables::vops`, one
 /// address).
@@ -2107,10 +2107,6 @@ mod tests {
     use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::fuse::fuse_device::fuseclose;
     use crate::fs::fuse::fuse_vfsops::fusefs_unmount;
-    use crate::fs::fuse::fusebuf_h::{
-        FUSE_LOOKUP, FUSE_OPEN, FUSE_OPENDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FuseOpenIn,
-        FuseOpenOut, FuseReleaseIn,
-    };
     use crate::fs::fuse::testfuse::{
         Answer, content, dirents, hello_attr, hello_fs, mounted, rdwr, readdir, script, scripted,
         set_daemon, take_ops, take_seen,
@@ -2126,6 +2122,10 @@ mod tests {
         VFS_ROOT, vop_close, vop_create, vop_fsync, vop_ioctl, vop_islocked, vop_link, vop_lookup,
         vop_mkdir, vop_mknod, vop_open, vop_pathconf, vop_readlink, vop_remove, vop_rename,
         vop_rmdir, vop_symlink,
+    };
+    use sysdefs::fs::fusebuf::{
+        FUSE_LOOKUP, FUSE_OPEN, FUSE_OPENDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FuseOpenIn,
+        FuseOpenOut, FuseReleaseIn,
     };
     use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
     use sysdefs::proc::unistd::_PC_LINK_MAX;
