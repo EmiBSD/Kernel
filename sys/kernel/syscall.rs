@@ -113,7 +113,6 @@
 //!   system call, `Native` or `Legacy`: `mi_syscall` on the row for the thread on this CPU,
 //!   as both machines' traps did in the C. It replaces the `KernelApi` table's
 //!   `syscall_legacy` member and the `native_*` glue `bsd` filled that table with.
-
 //! - N9.8: `kern_xxx.c`'s `scdebug_call` and `scdebug_ret` (`SYSCALL_DEBUG`) are here, beside
 //!   the prologue that calls them, where they were `bsd`'s behind two hooks of the processes'
 //!   glue; what they print of a call's row (its name, its arguments' size, whether it is

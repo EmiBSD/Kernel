@@ -25,7 +25,8 @@
 //! clock and scheduler code reach (`ci_randseed`, `ci_curproc`) and the
 //! clock entry points `cpu_initclocks`/`cpu_startclock`/`setstatclockrate`; M5-b adds
 //! `curproc` (`ci_curproc`, `set_curproc`), `proc0paddr`, the context switch
-//! (`cpu_switchto`, `cpu_fork`), `CPU_INFO_FOREACH` and the mutex
+//! (`cpu_switchto`; `cpu_fork` and `cpu_exit` left at N9.8, `kernel::proc::fork`'s and nothing),
+//! `CPU_INFO_FOREACH` and the mutex
 //! nesting counter. What only the clock and the scheduler asked (`ci_schedstate`, the `CLKF_*`
 //! macros, `need_resched`, `clear_resched`, `cpu_unidle`, the idle loop's three, `signotify`,
 //! `need_proftick`, `ci_cputype`) left the contract at N9.5 with them: `kernel::sched` asks
@@ -42,8 +43,6 @@
 //! `hal::mem::randomdata::text_sample`; amd64's implementations go at N10, decision 44).
 
 use core::cell::Cell;
-use core::ffi::c_void;
-use core::pin::Pin;
 use core::sync::atomic::AtomicI32;
 
 use crate::machine::Machine;
@@ -155,25 +154,6 @@ pub trait Cpu {
         newlen: usize,
         p: &Proc,
     ) -> Result<(), Errno>;
-
-    /// `cpu_exit(p)` (`vm_machdep.c`): the machine-dependent part of a thread's exit, before
-    /// its address space goes (nothing on amd64 and arm64).
-    fn cpu_exit(p: &Proc);
-
-    /// `cpu_fork(p1, p2, stack, tcb, func, arg)` (`vm_machdep.c`): finish a fork operation,
-    /// with process `p2` nearly set up. Copy and update the kernel stack and pcb, making the
-    /// child ready to run, and marking it so that it can return differently than the
-    /// parent: the first time `p2` is switched to it runs `proc_trampoline`, which calls
-    /// `proc_trampoline_mi` and then `func(arg)`. A non-null `stack`/`tcb` give a user
-    /// thread its own stack and TCB.
-    fn cpu_fork(
-        p1: Pin<&Proc>,
-        p2: Pin<&Proc>,
-        stack: *mut u8,
-        tcb: *mut u8,
-        func: fn(*mut c_void),
-        arg: *mut c_void,
-    );
 
     /// `PROC_PC(p)`: the user program counter of `p` (its trap frame's).
     fn proc_pc(p: &Proc) -> usize;

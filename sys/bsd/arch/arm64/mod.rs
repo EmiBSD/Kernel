@@ -164,21 +164,6 @@ impl Cpu for Machine {
         arm64::machdep::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
     }
 
-    fn cpu_exit(p: &Proc) {
-        arm64::vm_machdep::cpu_exit(p)
-    }
-
-    fn cpu_fork(
-        p1: core::pin::Pin<&Proc>,
-        p2: core::pin::Pin<&Proc>,
-        stack: *mut u8,
-        tcb: *mut u8,
-        func: fn(*mut c_void),
-        arg: *mut c_void,
-    ) {
-        arm64::vm_machdep::cpu_fork(p1, p2, stack, tcb, func, arg)
-    }
-
     fn proc_pc(p: &Proc) -> usize {
         // SAFETY: `pcb_tf` is the thread's trap frame at the top of its u-area (`cpu_fork`),
         // set before the thread first runs in user mode; read without a reference kept.

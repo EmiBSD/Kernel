@@ -296,19 +296,6 @@ impl Cpu for Machine {
         Err(crate::sys::errno::Errno::EOPNOTSUPP)
     }
 
-    fn cpu_exit(_p: &Proc) {}
-
-    /// Nothing to set up: the host never switches to the thread.
-    fn cpu_fork(
-        _p1: core::pin::Pin<&Proc>,
-        _p2: core::pin::Pin<&Proc>,
-        _stack: *mut u8,
-        _tcb: *mut u8,
-        _func: fn(*mut core::ffi::c_void),
-        _arg: *mut core::ffi::c_void,
-    ) {
-    }
-
     /// The host double has no user mode: no program counter to report.
     fn proc_pc(_p: &Proc) -> usize {
         0
