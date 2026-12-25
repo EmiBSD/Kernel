@@ -38,6 +38,8 @@
 //!   put finds it in the tree of a pool of 64 pages, 63 of them full.
 //! - `pool.get-put.cached`: the same with 128-byte items through the CPU's cache, never
 //!   reaching the pool's lock or its lists.
+//!   `bsd`'s host double was one CPU, whose number was a constant; here it is read from the
+//!   thread's own, twice a round: 2.6 ns of this row that neither pool pays on the machine.
 //! - `pool.get-put.hardlimit`: a pool one item under its hard limit: the get that reaches it, a
 //!   second get refused there, and the put. Three lock pairs, not two.
 //! - `pool.fill-drain-64`: one item's share of 64 gets and their 64 puts, in the same order, of
