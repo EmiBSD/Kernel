@@ -3187,7 +3187,8 @@ pub fn m_print_chain(
 }
 
 /// `m_print_packet` (`DDB`): one line per packet of the list at `v` (or every chain, when
-/// `deep`).
+/// `deep`). A chain that links back to itself says `chain loops`, where the C never ends
+/// (docs/OPENBSD_BUGS.md, row 1182).
 pub fn m_print_packet(
     p: &Peek<'_>,
     v: usize,
@@ -3207,18 +3208,41 @@ pub fn m_print_packet(
             next = m.nextpkt()?;
             continue;
         }
+        // Nothing is printed in here, so the operator's `q` cannot end a chain that links back
+        // to itself: it goes on until it meets an mbuf it passed (Brent's search: `passed` is
+        // the one seen last at a power of two, `steps` how far behind).
+        let (mut passed, mut steps, mut power) = (m.at, 0usize, 1usize);
+        let mut loops = false;
         let mut n = Some(PeekMbuf::new(p, m.at)?);
         while let Some(nn) = n {
             chain += 1;
             len = len.wrapping_add(nn.len as usize);
             size = size.wrapping_add(nn.size()?);
             n = nn.next()?;
+            loops = n.as_ref().is_some_and(|n| n.at == passed);
+            if loops {
+                break;
+            }
+            steps += 1;
+            if steps == power {
+                passed = n.as_ref().map_or(0, |n| n.at);
+                power = power.wrapping_mul(2);
+                steps = 0;
+            }
         }
-        write!(pr, "{indent} mbuf {:#x}, chain {chain}", m.at)?;
+        write!(pr, "{indent} mbuf {:#x}, chain ", m.at)?;
+        if loops {
+            write!(pr, "loops")?;
+        } else {
+            write!(pr, "{chain}")?;
+        }
         if let Some(n) = m.pktlen()? {
             write!(pr, ", pktlen {n}")?;
         }
-        writeln!(pr, ", len {len}, size {size}")?;
+        if !loops {
+            write!(pr, ", len {len}, size {size}")?;
+        }
+        writeln!(pr)?;
         next = m.nextpkt()?;
     }
     indent = "\\--";
@@ -4722,6 +4746,34 @@ pub(crate) mod tests {
         assert!(out.contains("\\-- total packets 1\n"), "{out}");
         drop(m);
         all_back();
+    }
+
+    /// `show mbuf/p` of a chain that links back to itself, which only an overwritten mbuf's
+    /// does: its count writes nothing, so nothing but its own end can end it.
+    #[test]
+    fn ddb_ends_a_chain_that_loops() {
+        /// Bytes laid out as `mbufs` of `Mbuf`'s size, whose `m_next` are theirs to name.
+        fn looped(mbufs: usize, back_to: usize) -> String {
+            const WORDS: usize = size_of::<Mbuf>().div_ceil(8);
+            let next = offset_of!(Mbuf, m_next) / 8;
+            let mut ram = vec![0u64; mbufs * WORDS];
+            let base = ram.as_ptr().expose_provenance();
+            let at = |i: usize| base + i * WORDS * 8;
+            for i in 0..mbufs {
+                let to = if i + 1 < mbufs { i + 1 } else { back_to };
+                ram[i * WORDS + next] = at(to) as u64;
+            }
+            let mut out = String::new();
+            peek_host(|p| m_print_packet(p, at(0), false, &mut out)).expect("printed");
+            drop(ram);
+            out.replace(&std::format!("{base:#x}"), "FIRST")
+        }
+        let said = "+-- mbuf FIRST, chain loops\n\\-- total packets 1\n";
+        for mbufs in 1..12 {
+            for back_to in 0..mbufs {
+                assert_eq!(looped(mbufs, back_to), said, "{mbufs} back to {back_to}");
+            }
+        }
     }
 
     #[test]
