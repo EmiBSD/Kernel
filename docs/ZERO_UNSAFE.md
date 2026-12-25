@@ -62,8 +62,7 @@ return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave 
 `abi` registers nothing (`abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone;
 `ChildFn` went with decision 56's E1); `SyscallFn` and the user half of `TrapHandler` are
 gone with them. What still goes up below `entry` is a registration made by `bsd`'s boot glue
-before `main()`, each with its date: the kernel's table of `bsd`'s trap glue
-(`kernel::trap::UserTraps`, N9), `bsd`'s interrupt dispatch (N7; `CpuHooks` gone at N7.2c c2), the
+before `main()`, each with its date: `bsd`'s interrupt dispatch (N7; `CpuHooks` gone at N7.2c c2), the
 registered interrupt handlers, the debugger and the thread start, plus the bridge
 implementations. This is the whole of it:
 
@@ -76,7 +75,6 @@ sequenceDiagram
     participant B as bsd (until N9)
     HAL->>HAL: init hardware
     B->>HAL: register the bridge impls (dyn Trait in OnceStatic)
-    B->>K: register the trap glue (kernel::trap::UserTraps)
     Note over HAL: abi registers nothing. From here every trap from userland: hal's vectors save the registers and bl entry_user_trap (no pointer)
     HAL->>E: the Arrival and the vector slot
     E->>A: a system call: abi's svc (the registers as UserRegs, decision 53)

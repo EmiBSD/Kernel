@@ -94,7 +94,7 @@ use crate::syscall::flags::FLAGS;
 use crate::syscall::{mi_syscall, syscall_lock};
 
 /// `mi_syscall_return`, which the ABI's per-arch handler calls after it wrote the return
-/// registers (decision 53), through the kernel's own trap table (`kernel::trap`, decision 56).
+/// registers (decision 53): `kernel::trap`'s door (decision 56).
 pub use crate::trap::syscall_return;
 
 /// System call `want`, entered with number `nr`: `ENOSYS` before anything else when the number

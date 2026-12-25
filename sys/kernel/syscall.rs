@@ -139,8 +139,7 @@
 //!   its `ast` is `ast()`'s whole work (`kernel::trap::ast`), and [`mi_child_return`] is
 //!   called by the kernel's own `child_return` (`kernel::proc::fork`), not through `hal`.
 //!   Decision 56 (E2): `KernelTrap` is `kernel::trap`'s, the kernel's door for a trap from
-//!   user mode, and `syscall_return` went with it (the kernel's own table, not `hal`'s
-//!   registry); the fault on a process's map is [`uvm_user_fault`], which the door's fault and
+//!   user mode, and `syscall_return` went with it (a call down since N9.9, no table); the fault on a process's map is [`uvm_user_fault`], which the door's fault and
 //!   the kernel access to a user address (`hal::cpu::trap::KernelFault`, `kernel::trap`'s
 //!   impl) share.
 //! - N9.8: `kern_xxx.c`'s `scdebug_call` and `scdebug_ret` (`SYSCALL_DEBUG`) are here, beside

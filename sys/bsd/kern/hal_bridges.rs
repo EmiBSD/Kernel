@@ -156,9 +156,8 @@ impl DdbOut for BsdDdb {
 static KERNEL_SLEEP: kernel::sched::KernelSleep<crate::kern::proc_glue::BsdProcGlue> =
     kernel::sched::KernelSleep::new();
 static BSD_MALLOC: BsdMalloc = BsdMalloc;
-/// What `hal`'s trap code asks for a kernel-mode fault (`hal::cpu::trap::KernelFault`, N4.8b) and what a trap from
-/// user mode asks the kernel through its door (`kernel::trap::UserTraps`, decision 56): the
-/// kernel's, over `bsd`'s threads.
+/// What `hal`'s trap code asks for a kernel-mode fault (`hal::cpu::trap::KernelFault`, N4.8b):
+/// the kernel's answer, over its threads.
 #[cfg(not(machine_x86))]
 static KERNEL_TRAP: kernel::trap::KernelTrap<crate::kern::proc_glue::BsdProcGlue> =
     kernel::trap::KernelTrap::new();
@@ -273,13 +272,10 @@ pub fn hal_bridges_register() {
     // pool; installed here while the kernel cannot name the threads' glue (N9.14).
     let _ = kernel::base::pool::install::<crate::kern::proc_glue::BsdProcGlue>();
     let _ = hal::bridges::register_malloc(&BSD_MALLOC);
-    // What the machine's trap code asks (N4.8b), and the kernel's door for a trap from user
-    // mode (decision 56: the kernel's own table, which the kernel cannot fill itself while its
-    // process code is generic over the glue): before the first thread runs.
+    // What the machine's trap code asks for a kernel-mode fault (N4.8b), before the first
+    // thread runs.
     #[cfg(not(machine_x86))]
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
-    #[cfg(not(machine_x86))]
-    let _ = kernel::trap::install(&KERNEL_TRAP);
     // `arc4random(9)` (N7.13): the kernel's generator, which `hal`'s own users (the ASID
     // allocator) reach through the slot; `bsd` only registers it while the kernel cannot (N9).
     let _ = hal::bridges::register_random(&kernel::dev::rnd::RANDOM);

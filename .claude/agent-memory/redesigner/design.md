@@ -771,3 +771,4 @@ metadata:
 - (N9.11a) A printer that only the debugger uses needs no glue: give `db_printf` its own sink instead of a flag of the glue-generic `kputchar`, and hal's panic path stays callable before any glue exists.
 - (N9.6) A legacy `sysctlfn` over `oldp`/`oldlenp`/`newp`/`newlen` moves onto the kernel's helpers by building one `SysctlReq` at its top: the signature, its callers and the machine contract stay for the slice that owns them.
 - (N9.8) A forwarding hook goes at once from the trait, the test macros and every glue; what stays a hook is what a test doubles or what only the booting kernel has. Count the doubles (`grep` the test modules) before choosing.
+- (N9.9) A non-generic function of `kernel` that names `Kern` is not `#[inline]` when `entry` or `abi` calls it: the inlined body is compiled in the caller, whose recursion limit is the default (E0275, only on the arm64 build).

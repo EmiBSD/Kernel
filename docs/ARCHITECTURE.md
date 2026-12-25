@@ -509,7 +509,7 @@ Why: decision 56 wanted nothing registered at run time and the dispatch going do
 58 (the user, 2026-11-27) kept that and withdrew moving the vectors into `entry`, which would
 have split the save from the restore across crates and amended decision 20. The one call up
 is therefore a link-time call. What is still registered below `entry`, with its date:
-`kernel::trap`'s `UserTraps` table that `bsd` installs (N9), `CpuHooks`
+`CpuHooks`
 (gone at N7.2c c2; the legacy interrupt establish path at N7.14), the registered interrupt handlers and the thread start (for ever). Enforced by
 `cargo xtask entry-check` and `hal-check` H7 and H8; measured by `diff-openbsd`
 syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
