@@ -285,7 +285,7 @@ impl CpuCore {
         self.mutex_level.store(0, Ordering::Relaxed);
     }
 
-    /// How many of the runtime's locks this CPU spins for now (`spc_spinning`'s share).
+    /// How many locks this CPU spins for now (`spc_spinning`).
     #[inline]
     pub fn spinning(&self) -> u32 {
         self.spinning.load(Ordering::Relaxed)
@@ -517,10 +517,10 @@ pub(crate) fn curcpu_word() -> usize {
     curcpu().word()
 }
 
-/// `spc_spinning += delta`: the running CPU spins for one of the runtime's locks (1), or
-/// stopped (-1).
+/// `spc_spinning += delta`: the running CPU spins for a lock (1), or stopped (-1). A count for
+/// the statistics clock and the scheduler's estimate: no lock and no reference rests on it.
 #[inline]
-pub(crate) fn spinning(delta: isize) {
+pub fn spinning(delta: isize) {
     let s = &curcpu().spinning;
     if delta >= 0 {
         s.fetch_add(delta.unsigned_abs() as u32, Ordering::Relaxed);

@@ -11,8 +11,8 @@
 # /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
-forbid_floor = 977
-legacy_ceiling = 1330
+forbid_floor = 935
+legacy_ceiling = 221
 legacy_baseline = 8748
 hal_ceiling = 600
 baseline_date = "2026-10-10"
@@ -27,11 +27,11 @@ total = 0
 
 [[subsystem]]
 name = "arch/amd64"
-total = 773
+total = 131
 
 [[subsystem]]
 name = "arch/arm64"
-total = 268
+total = 263
 
 [[subsystem]]
 name = "arch/host"
@@ -46,28 +46,12 @@ name = "conf"
 total = 0
 
 [[subsystem]]
-name = "crypto"
-total = 0
-
-[[subsystem]]
 name = "ddb"
 total = 10
 
 [[subsystem]]
 name = "dev"
 total = 45
-
-[[subsystem]]
-name = "dev/acpi"
-total = 146
-
-[[subsystem]]
-name = "dev/ata"
-total = 33
-
-[[subsystem]]
-name = "dev/fdt"
-total = 0
 
 [[subsystem]]
 name = "dev/gpio"
@@ -79,11 +63,7 @@ total = 7
 
 [[subsystem]]
 name = "dev/ic"
-total = 342
-
-[[subsystem]]
-name = "dev/isa"
-total = 106
+total = 30
 
 [[subsystem]]
 name = "dev/microcode"
@@ -91,26 +71,10 @@ total = 0
 
 [[subsystem]]
 name = "dev/mii"
-total = 10
+total = 0
 
 [[subsystem]]
 name = "dev/pci"
-total = 376
-
-[[subsystem]]
-name = "dev/pckbc"
-total = 28
-
-[[subsystem]]
-name = "dev/puc"
-total = 4
-
-[[subsystem]]
-name = "dev/pv"
-total = 18
-
-[[subsystem]]
-name = "dev/usb"
 total = 0
 
 [[subsystem]]
@@ -119,7 +83,7 @@ total = 11
 
 [[subsystem]]
 name = "kern"
-total = 166
+total = 158
 
 [[subsystem]]
 name = "lib/libkern"
@@ -135,23 +99,15 @@ total = 0
 
 [[subsystem]]
 name = "machine"
-total = 74
+total = 20
 
 [[subsystem]]
 name = "net"
-total = 16
+total = 7
 
 [[subsystem]]
 name = "netinet"
-total = 10
-
-[[subsystem]]
-name = "netinet6"
-total = 0
-
-[[subsystem]]
-name = "ntfs"
-total = 52
+total = 7
 
 [[subsystem]]
 name = "stand"
@@ -159,8 +115,4 @@ total = 187
 
 [[subsystem]]
 name = "sys"
-total = 123
-
-[[subsystem]]
-name = "ufs"
-total = 0
+total = 116

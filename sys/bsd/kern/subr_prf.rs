@@ -102,13 +102,11 @@ use crate::dev::cons::{constty, set_constty};
 use crate::kern::init_main::DB_ACTIVE;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_xxx::reboot;
-use crate::kern::proc_glue::session_of;
 use crate::kern::subr_log::{Buf, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
 use crate::kern::tty::tputchar;
 use crate::machine::db_machdep::db_enter;
 use crate::machine::intr::{IPL_HIGH, splhigh, splx};
 use crate::sys::mutex::{Mutex, mutex_assert_locked};
-use crate::sys::proc::PS_CONTROLT;
 use crate::sys::reboot::{RB_AUTOBOOT, RB_DUMP, RB_NOSYNC};
 use crate::sys::syslog::LOG_ERR;
 use crate::sys::tty::Tty;
@@ -131,10 +129,6 @@ pub const TOCOUNT: i32 = 0x20;
 
 /// Max size buffer kprintf needs to print quad_t \[size in base 8 + \0\].
 pub const KPRINTF_BUFSIZE: usize = (u64::BITS as usize) / 3 + 2;
-
-/// `__KASSERTSTR`, as a Rust format string: the assertion kind, the expression, the file and
-/// the line.
-pub const KASSERTSTR: &str = "kernel {}assertion \"{}\" failed: file \"{}\", line {}";
 
 /// `panicstr`: arg to first call to panic (used as a flag to indicate that panic has already
 /// been called).
@@ -482,34 +476,6 @@ pub fn kputchar(c: i32, flags: i32, tp: Option<&Tty>) {
     }
 }
 
-/// `uprintf`: print to the controlling tty of the current process.
-///
-/// We may block if the tty queue is full; no message is printed if the queue doesn't clear
-/// in a reasonable time.
-pub fn uprintf(args: fmt::Arguments<'_>) {
-    let Some(p) = crate::machine::cpu::curproc() else {
-        return;
-    };
-    let pr = p.process();
-
-    // A process's session lives while the process is in it (counted here).
-    let Some(sess) = session_of(pr) else {
-        return;
-    };
-    if pr.ps_flags.load(Ordering::Relaxed) & PS_CONTROLT != 0 && sess.ttyvp.get().is_some() {
-        let tp = kernel::tty::session_tty(&sess);
-        kprintf_tp(args, TOTTY, tp.as_deref(), None);
-    }
-}
-
-/// `ttyprintf`: send a message to a specific tty.
-///
-/// Should be used only by tty driver or anything that knows the underlying tty will not be
-/// revoke(2)'d away. \[otherwise, use tprintf\]
-pub fn ttyprintf(tp: &Tty, args: fmt::Arguments<'_>) {
-    kprintf_tp(args, TOTTY, Some(tp), None);
-}
-
 /// `db_printf` / `db_vprintf`: `ddb(4)`'s `printf`, paginated through `db_putchar` and logged
 /// when `db_log` is set.
 pub fn db_printf(args: fmt::Arguments<'_>) -> usize {
@@ -690,12 +656,14 @@ macro_rules! kdassert {
         }
     };
 }
+
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::proc::PS_CONTROLT;
     use std::format;
     use std::string::ToString;
 
@@ -735,22 +703,6 @@ mod tests {
     #[test]
     fn kprintf_without_a_sink_counts() {
         assert_eq!(kprintf(format_args!("{:>5}", 42), TOLOG, None), 5);
-    }
-
-    #[test]
-    fn bitmask_follows_the_c_descriptor_format() {
-        let desc = b"\x10\x01READ\x02WRITE\x03EXEC";
-        assert_eq!(Bitmask(0x5, desc).to_string(), "5<READ,EXEC>");
-        assert_eq!(Bitmask(0x0, desc).to_string(), "0");
-        assert_eq!(Bitmask(0x8, desc).to_string(), "8");
-        assert_eq!(Bitmask(0xff, b"\x0a\x01A\x08H").to_string(), "255<A,H>");
-        assert_eq!(Bitmask(0x7, b"\x08\x81A").to_string(), "7<A>");
-        assert_eq!(
-            Bitmask(0x7, b"\x07").to_string(),
-            "",
-            "unknown base prints nothing"
-        );
-        assert_eq!(Bitmask(0x7, b"").to_string(), "");
     }
 
     #[test]

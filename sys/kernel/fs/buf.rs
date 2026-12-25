@@ -690,15 +690,6 @@ impl Buf {
         self.owned.get(g).bq.as_deref()
     }
 
-    /// `bp->b_bq = bq` (`bufq_queue` of a buffer whose token is parked already: `bsd`'s
-    /// boundary), the cache's lock taken; the handle it held before, if any, dropped after.
-    pub(crate) fn set_bq(&self, bq: Option<BufqRef>) {
-        let mut g = CACHE.lock();
-        let old = mem::replace(&mut self.owned.get_mut(&mut g).bq, bq);
-        drop(g);
-        drop(old);
-    }
-
     /// `bp->b_bq` taken (`biodone`'s `bufq_done(bp->b_bq, bp)`, the C's `bp->b_bq = NULL`):
     /// the handle the buffer held, for the caller to call `bufq_done` with and drop.
     pub(crate) fn take_bq_locked(&self, g: &mut Cache) -> Option<BufqRef> {
@@ -872,12 +863,6 @@ impl Buf {
     /// check, or a hint).
     pub fn is_parked(&self) -> bool {
         self.state.load(Mem::Acquire) == PARKED
-    }
-
-    /// Whether an owning list owns the buffer (`bufhead`, physio's own): a `bufpl` item, not a
-    /// buffer a driver embeds.
-    pub fn is_owned(&self) -> bool {
-        self.b_list.is_linked()
     }
 }
 

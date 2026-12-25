@@ -153,12 +153,6 @@ pub fn bucketindx(sz: usize) -> usize {
 /// `kmem_map_store`.
 static KMEM_MAP_STORE: VmMap = VmMap::new(0, 0);
 
-/// `kmem_map`, once `kmeminit` made it (the kernel's slot, `kernel::vm::km::kmem_map`,
-/// which `kmeminit` installs).
-pub fn kmem_map() -> &'static VmMap {
-    kernel::vm::km::kmem_map()
-}
-
 /// `NKMEMPAGES`: the configured number of pages in `kmem_map`; -1 asks for the run-time
 /// calculation.
 const NKMEMPAGES_OPTION: i64 = -1;
@@ -310,7 +304,7 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
     if flags & M_NOWAIT == 0 {
         crate::kern::subr_xxx::assertwaitok();
         if crate::kern::subr_pool::POOL_DEBUG.load(Ordering::Relaxed) == 2 {
-            crate::kern::sched_bsd::r#yield();
+            kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
         }
     }
 
@@ -948,6 +942,7 @@ pub(crate) fn kmemstats_test_reset() {
         ks.ks_memuse.set(0);
     }
 }
+
 /* </CODE> */
 
 /* <TESTS> */

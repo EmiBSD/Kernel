@@ -47,23 +47,24 @@ compile_error!(
 
 pub mod arch;
 pub mod conf;
-pub mod crypto;
 pub mod ddb;
 pub mod dev;
 pub mod kern;
 pub mod machine;
 pub mod net;
 pub mod netinet;
-pub mod netinet6;
-#[cfg(option_ntfs)]
-pub mod ntfs;
 pub mod sys;
-#[cfg(feature = "ffs")]
-pub mod ufs;
 
 #[cfg(test)]
 #[forbid(unsafe_code)]
 pub(crate) mod reftest;
+
+/// LZ's path of the reference tests' `c_table`, for `dev/microcode/siop/siop.rs`, which stays
+/// byte-identical to LZ's until its driver is frozen (N9.1).
+#[cfg(test)]
+pub(crate) mod crypto {
+    pub(crate) use ::crypto::base::testutil;
+}
 
 /// Kernel panic entry point for bare-metal targets: `panic!("...")` anywhere in the kernel is
 /// OpenBSD's `panic(9)`, in `kern/subr_prf.rs`. The message is the one `panic!` was given; the

@@ -18,6 +18,8 @@
 # `cargo xtask unsafe-report` and `cargo xtask lz check` read this file.
 #
 # A path joins the list only with the user's OK, in a commit of its own, like a budget raise.
+# The frozen tree (sys/frozen/, amd64's files and ntfs, in no crate until N10) is in no group:
+# no path of it belongs here.
 # Patterns: an exact file path, or a directory followed by `/**` (everything below it).
 
 [core]
@@ -30,7 +32,6 @@ paths = [
     # item exports the symbol hal's assembly calls, #[unsafe(no_mangle)], its only `unsafe`.
     "sys/entry/arch/arm64/trap.rs",
     # Hardware: MMIO, page tables, traps, context switch, copyin/copyout, atomics.
-    "sys/bsd/arch/amd64/**",
     "sys/bsd/arch/arm64/**",
     "sys/bsd/machine/**",
     # Boot: the boot loaders, a separate binary that runs before the kernel, and the kernel
@@ -47,7 +48,6 @@ paths = [
     "sys/bsd/kern/kern_lock.rs",
     "sys/bsd/sys/rwlock.rs",
     "sys/bsd/kern/kern_rwlock.rs",
-    "sys/bsd/sys/mplock.rs",
     "sys/bsd/sys/refcnt.rs",
     # Per-CPU data and SMR.
     "sys/bsd/sys/percpu.rs",
@@ -65,5 +65,4 @@ paths = [
     "sys/bsd/kern/kern_subr.rs",
     "sys/bsd/kern/subr_prf.rs",
     "sys/bsd/sys/systm.rs",
-    "sys/bsd/kern/kern_tc.rs",
 ]

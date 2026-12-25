@@ -50,7 +50,7 @@
 
 use hal::cpu::softintr::SoftintrFn;
 
-use crate::kern::kern_sched::{cpu_info_by_number, sched_barrier};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_xxx::assertwaitok;
 
 pub use hal::cpu::softintr::{
@@ -60,13 +60,6 @@ pub use hal::cpu::softintr::{
 /// `softintr_init`: the queues (`hal::cpu::softintr::init`).
 pub fn softintr_init() {
     hal::cpu::softintr::init();
-}
-
-/// `softintr_dispatch`: runs the handlers pending at `level`, from the soft interrupt stub.
-pub fn softintr_dispatch(level: i32) {
-    if let Ok(level) = usize::try_from(level) {
-        hal::cpu::softintr::dispatch(level);
-    }
 }
 
 /// `softintr_establish`: registers `func(arg)` to run at the soft level that serves `ipl`;
@@ -84,7 +77,7 @@ pub fn softintr_establish(
 pub fn softintr_disestablish(sih: SoftHandle) {
     assertwaitok();
     if let Some(runner) = sih.disestablish() {
-        sched_barrier(cpu_info_by_number(runner));
+        kernel::sched::sched_barrier::<BsdProcGlue>(Some(runner));
     }
     sih.release();
 }
@@ -94,4 +87,5 @@ pub fn softintr_disestablish(sih: SoftHandle) {
 pub fn softintr_schedule(sih: SoftHandle) {
     sih.schedule();
 }
+
 /* </CODE> */

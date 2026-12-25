@@ -2111,7 +2111,7 @@ fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static T
 /// A thread of a new process `pid`, made as [`test_thread`]'s (which must have run) and not
 /// `curproc`: another process of the same file systems.
 pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlue> {
-    let pr = crate::proc::process_alloc::<TestGlue>(pid, ());
+    let pr = crate::proc::process_alloc::<TestGlue>(pid);
     drop(pr.set_ucred(crate::proc::cred::CredRef::new(
         crate::proc::cred::Ucred::new(),
     )));

@@ -826,7 +826,7 @@ mod tests {
         testutil::install();
         procinit::<Procs>(64, 64);
         let _ = filedesc_init::<Files>();
-        let pr = process_alloc::<Procs>(pid, ());
+        let pr = process_alloc::<Procs>(pid);
         drop(pr.set_ucred(crget()));
         pr.set_fd(fdinit());
         let t = thread_alloc::<Procs>(&pr, ());

@@ -492,8 +492,8 @@
 //!   `kernel`.
 //! - The process's address space is the kernel's counted handle in the C pointer's slot
 //!   (`Process::ps_vmspace`, a `Cell<Option<VmspaceRef>>` of a pointer's size: the
-//!   `processpl` item does not grow); `fork1` sets it ([`uvmspace_fork_or_share`]), `exec`
-//!   replaces it (`kernel::proc::exec`), the reaper takes it ([`uvm_exit`]); the threads' copy
+//!   `processpl` item does not grow); `fork1` sets it, `exec`
+//!   replaces it (`kernel::proc::exec`), the reaper takes it; the threads' copy
 //!   `p_vmspace` stays the raw pointer until N4.2. A reader that keeps the vmspace while it
 //!   reads it (`fill_kproc`, `kern.proc_args`) holds a handle of its own
 //!   (`Process::vmspace_share`) and a reference (the C's `uvmspace_addref`), given back by
@@ -505,51 +505,44 @@
 //! - `uvmexp` goes out to `vm.uvmexp` as the bytes `UvmexpCopy::to_ne_bytes` lays out (hal),
 //!   so `bsd`'s `unsafe impl SysctlPlain for UvmexpCopy` is gone.
 
-use core::fmt;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use hal::user::UserPtr;
 use hal::vm::param::{round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
-use kernel::file::pipe::UioMove;
 use kernel::vm::anon::Anon;
 use kernel::vm::init::VmMachine;
 use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode, pa_mode};
-use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef, uvmspace_free, uvmspace_purge};
+use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
 use kernel::vm::mmap::MmapArgs;
-use kernel::vm::object::{ObjRef, Object};
+use kernel::vm::object::Object;
 use kernel::vm::page::{
     MAX_SEGS, Owner, PhysloadError, SegPolicy, SegStrat, VmPage, VmPhysseg, boot_segments,
     page_init_done, vm_physmem,
 };
 
-use kernel::vm::types::{VmProt, Voff};
+use kernel::vm::types::Voff;
 
-use crate::kern::kern_subr::uiomove;
 use crate::kern::subr_prf::panic;
-use crate::machine::cpu::curproc;
 use crate::machine::exec::MachineExec;
 use crate::machine::param::MachineParam;
 use crate::machine::{Machine, Pmap, VmParam};
 use crate::sys::errno::Errno;
-use crate::sys::mount::Mount;
 use crate::sys::param::{USPACE, USPACE_ALIGN};
+use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
-use crate::sys::proc::{Proc, Process};
-use crate::sys::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 use crate::sys::resourcevar::Plimit;
 use crate::sys::syscallargs::{
     SysKbindArgs, SysMadviseArgs, SysMimmutableArgs, SysMinheritArgs, SysMlockArgs,
     SysMlockallArgs, SysMmapArgs, SysMprotectArgs, SysMqueryArgs, SysMsyncArgs, SysMunlockArgs,
     SysMunmapArgs, SysObreakArgs, SysPinsyscallsArgs,
 };
-use crate::sys::systm::{SysArgs, kernel_assert_unlocked, sysargs};
-use crate::sys::types::{Paddr, Vaddr};
+use crate::sys::systm::{SysArgs, sysargs};
+use crate::sys::types::Vaddr;
 use crate::sys::types::{Register, Rlim};
-use crate::sys::uio::{Uio, UioRw};
-use crate::sys::vnode::Vnode;
 use crate::{kassert, kprintf};
+use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 
 /// The machine's constants `kernel::vm` reads (`kernel::vm::init::VmMachine`), handed down
 /// by [`uvm_init`].
@@ -561,48 +554,9 @@ pub static VM_MACHINE: VmMachine = VmMachine {
     dma_constraint: <Machine as Pmap>::DMA_CONSTRAINT,
 };
 
-/// The thread on this CPU; a system call or a fault always has one.
-fn curp(who: &str) -> &'static Proc {
-    match curproc() {
-        Some(p) => p,
-        None => panic(format_args!("{who}: no curproc")),
-    }
-}
-
 /// `p->p_vmspace`, the kernel's address space.
 fn vmspace_of(p: &Proc) -> &'static KVmspace {
     p.vmspace()
-}
-
-/// `vm = pr->ps_vmspace; pr->ps_vmspace = NULL`: the process's handle.
-fn vmspace_take(pr: &Process) -> Option<VmspaceRef> {
-    pr.set_vmspace(None)
-}
-
-/// A `struct uio` as `uvm_io` moves bytes through it (`kernel::file::pipe::UioMove`): `uiomove`
-/// in the uio's own direction; no file, so never non-blocking.
-pub struct VmUio<'a, 'b>(pub &'a mut Uio<'b>);
-
-impl UioMove for VmUio<'_, '_> {
-    fn resid(&self) -> usize {
-        self.0.uio_resid
-    }
-
-    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
-        uiomove(buf, self.0)
-    }
-
-    fn nonblock(&self) -> bool {
-        false
-    }
-
-    fn is_write(&self) -> bool {
-        self.0.uio_rw == UioRw::UIO_WRITE
-    }
-
-    fn set_resid(&mut self, resid: usize) {
-        self.0.uio_resid = resid;
-    }
 }
 
 /// `sysent[]`'s `mquery(2)`.
@@ -793,57 +747,6 @@ pub fn uvm_init() {
     kernel::vm::init::uvm_init_late(crate::machine::intr::IPL_MPFLOOR);
 }
 
-/// `uvm_purge`: teardown a virtual address space. If multi-threaded, must be called by the
-/// last thread of a process.
-pub fn uvm_purge() {
-    let p = curp("uvm_purge");
-    let vm = vmspace_of(p);
-
-    kernel_assert_unlocked();
-
-    // __HAVE_PMAP_PURGE: arm64's; nothing on a machine without it.
-    crate::machine::pmap::pmap_purge(p);
-    uvmspace_purge(vm);
-}
-
-/// `uvm_exit`: exit a virtual address space.
-pub fn uvm_exit(pr: &Process) {
-    if let Some(vm) = vmspace_take(pr) {
-        uvmspace_free(vm);
-    }
-}
-
-/// `pr->ps_vmspace = uvmspace_share(parent)` or `uvmspace_fork(parent)` (`process_new`'s
-/// `FORK_SHAREVM` choice): the child's handle, set before the child is reachable.
-pub fn uvmspace_fork_or_share(parent: &Process, pr: &Process, share: bool) {
-    let vm = if share {
-        match parent.vmspace_share() {
-            Some(vm) => vm,
-            None => panic(format_args!("process_new: the parent has no vmspace")),
-        }
-    } else {
-        match parent.vmspace_share() {
-            Some(pvm) => kernel::vm::map::uvmspace_fork(&pvm),
-            None => panic(format_args!("process_new: the parent has no vmspace")),
-        }
-    };
-    let prev = pr.set_vmspace(Some(vm));
-    // process_new's child had no address space before this.
-    kassert!(prev.is_none());
-}
-
-/// `uvm_uarea_alloc`: a thread's u-area (`kernel::vm::glue::uvm_uarea_alloc`), as the
-/// legacy pointer `thread_new` stores in `p_addr`.
-pub fn uvm_uarea_alloc() -> Option<hal::cpu::thread::UArea> {
-    hal::cpu::thread::UArea::alloc()
-}
-
-/// `uvm_uarea_free(p)`: frees `p`'s u-area (`kernel::vm::glue::uvm_uarea_free`) and clears
-/// `p_addr`.
-pub fn uvm_uarea_free(p: &Proc) {
-    drop(p.take_uarea());
-}
-
 /// `uvm_init_limits`: init per-process VM limits, the kernel's numbers
 /// (`kernel::vm::glue::default_limits`) on `limit0`.
 pub fn uvm_init_limits(limit0: &mut Plimit) {
@@ -899,12 +802,6 @@ pub fn owner<'a>(obj: Option<&'a Object>, anon: Option<&'a Anon>) -> Owner<'a> {
         (None, Some(a)) => Owner::Anon(a),
         (None, None) => Owner::None,
     }
-}
-
-/// `PADDR_IS_DMA_REACHABLE(paddr)`.
-pub fn paddr_is_dma_reachable(paddr: Paddr) -> bool {
-    let c = <Machine as Pmap>::DMA_CONSTRAINT;
-    c.ucr_low <= paddr && c.ucr_high > paddr
 }
 
 /// `uvm_page_init`: init the page system (the kernel's, with the machine's DMA constraints
@@ -986,18 +883,6 @@ pub fn uvm_page_physdump() {
     };
 }
 
-/// `uvm_pmr_print` for ddb: the kernel allocator's ranges through `printf`.
-pub fn uvm_pmr_print() {
-    struct Printf;
-    impl fmt::Write for Printf {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            kprintf!("{}", s);
-            Ok(())
-        }
-    }
-    kernel::vm::pmemrange::uvm_pmr_print(&mut Printf);
-}
-
 /// `uvm_pagealloc`: allocate vm_page from a particular free list. Returns `None` if no pages
 /// free; only one of obj or anon can be non-null; caller must activate/deactivate page if it
 /// is not wired.
@@ -1031,53 +916,6 @@ const _: () = {
  * reaches it, `VnodeOps`, is the kernel's own since N5.2: `kernel::fs::subr`).
  */
 
-/// A mount's identity for the pager (its address as a number, 0 for none).
-fn mount_id(mp: Option<&'static Mount>) -> usize {
-    mp.map_or(0, |m| core::ptr::from_ref(m).addr())
-}
-
-/// uvn_attach
-///
-/// attach a vnode structure to a VM object. if the vnode is already attached, then just bump
-/// the reference count by one and return the VM object. if not already attached, attach and
-/// return the new VM obj. the "accessprot" tells the max access the attaching thread wants to
-/// our pages.
-///
-/// => in fact, nothing should be locked so that we can sleep here.
-pub fn uvn_attach(vp: &'static Vnode, accessprot: VmProt) -> Option<ObjRef> {
-    kernel::vm::vnode::uvn_attach(vp, accessprot)
-}
-
-/// uvm_vnp_terminate: external hook to clear out a vnode's VM
-///
-/// called in two cases: \[1\] when a persisting vnode vm object (i.e. one with a zero
-/// reference count) needs to be freed so that a vnode can be reused, \[2\] at "umount -f" and
-/// during a "reboot/halt" operation.
-///
-/// => the caller must XLOCK and VOP_LOCK the vnode before calling us
-pub fn uvm_vnp_terminate(vp: &'static Vnode) {
-    kernel::vm::vnode::uvm_vnp_terminate(vp);
-}
-
-/// uvm_vnp_setsize: grow or shrink a vnode uvn
-///
-/// grow   => just update size value
-/// shrink => toss un-needed pages
-///
-/// => we assume that the caller has a reference of some sort to the vnode in question so that
-///    it will not be yanked out from under us.
-pub fn uvm_vnp_setsize(vp: &'static Vnode, newsize: Voff) {
-    kernel::vm::vnode::uvm_vnp_setsize(vp, newsize);
-}
-
-/// uvm_vnp_sync: flush all dirty VM pages back to their backing vnodes.
-///
-/// => called from sys_sync with no VM structures locked
-/// => only one process can do a sync at a time (the sync queue's lock).
-pub fn uvm_vnp_sync(mp: Option<&'static Mount>) {
-    kernel::vm::vnode::uvm_vnp_sync(mp.map(|m| mount_id(Some(m))));
-}
-
 /*
  * Kernel memory with bsd's shapes (uvm_km.c): the DMA modes over the machine's constraint,
  * km_alloc/km_free with the legacy pointer, and the kernel's first virtual address.
@@ -1088,18 +926,9 @@ pub fn uvm_vnp_sync(mp: Option<&'static Mount>) {
 pub static VM_MIN_KERNEL_ADDRESS: AtomicUsize =
     AtomicUsize::new(<Machine as VmParam>::VM_MIN_KERNEL_ADDRESS);
 
-/// `kp_dma`: pages every DMA-capable device can reach.
-pub static KP_DMA: KmemPaMode = pa_mode(<Machine as Pmap>::DMA_CONSTRAINT);
-
 /// `kp_dma_contig`: one physically contiguous DMA-reachable segment.
 pub static KP_DMA_CONTIG: KmemPaMode = KmemPaMode {
     kp_maxseg: 1,
-    ..pa_mode(<Machine as Pmap>::DMA_CONSTRAINT)
-};
-
-/// `kp_dma_zero`: zeroed DMA-reachable pages.
-pub static KP_DMA_ZERO: KmemPaMode = KmemPaMode {
-    kp_zero: true,
     ..pa_mode(<Machine as Pmap>::DMA_CONSTRAINT)
 };
 
@@ -1127,6 +956,7 @@ pub fn km_free(v: NonNull<u8>, sz: usize, kv: &KmemVaMode, kp: &KmemPaMode) {
 pub(crate) fn uvm_km_test_init() {
     <Machine as Pmap>::pmap_bootstrap_lazy();
 }
+
 /* </CODE> */
 
 /* <TESTS> */

@@ -27,7 +27,6 @@
 //! (`sigcode`) is `hal`'s (`hal::cpu::sig`, N8.9b), and exec maps it into every process
 //! (`kernel::proc::exec`).
 
-use crate::machine::Machine;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::siginfo::Siginfo;
@@ -60,18 +59,4 @@ pub trait MachineSignal {
     fn sys_sigreturn(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno>;
 }
 
-/// `struct sigcontext` on the selected machine.
-pub type Sigcontext = <Machine as MachineSignal>::Sigcontext;
-
-/// `sendsig` on the selected machine.
-pub fn sendsig(
-    catcher: Sig,
-    sig: i32,
-    mask: Sigset,
-    ksip: &Siginfo,
-    info: bool,
-    onstack: bool,
-) -> Result<(), Errno> {
-    Machine::sendsig(catcher, sig, mask, ksip, info, onstack)
-}
 /* </CODE> */

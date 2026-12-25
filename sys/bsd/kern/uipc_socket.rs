@@ -63,8 +63,6 @@
 //! - `socreate` and `sosetopt` act for `curproc` (the C's `socreate` uses it, `sosetopt`'s
 //!   `SO_SPLICE` its thread's descriptors).
 
-use kernel::net::mbuf::MbufBox;
-
 pub use kernel::net::socket::{
     SOMAXCONN_VAR as somaxconn, SOMINCONN_VAR as sominconn, sohasoutofband, sorwakeup, sowwakeup,
 };
@@ -74,10 +72,8 @@ pub use crate::sys::socketvar::sorele;
 use crate::kern::proc_glue::BsdProcGlue as G;
 use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
-use crate::sys::mbuf::{Mbuf, mut_of, park, unpark};
 use crate::sys::proc::Proc;
 use crate::sys::socketvar::{Socket, as_static};
-use crate::sys::uio::Uio;
 
 /// `curproc`, which the calls below act for.
 fn curproc_or_panic(func: &str) -> &'static Proc {
@@ -143,75 +139,6 @@ pub fn soclose(so: &Socket, flags: i32) -> Result<(), Errno> {
     error
 }
 
-/// `sosend(so, addr, uio, top, control, flags)`: the data, the control and the address are
-/// the caller's parked mbufs; the data and the control are freed on return.
-pub fn sosend(
-    so: &Socket,
-    addr: Option<&'static Mbuf>,
-    uio: Option<&mut Uio<'_>>,
-    top: Option<&'static Mbuf>,
-    control: Option<&'static Mbuf>,
-    flags: i32,
-) -> Result<(), Errno> {
-    kernel::net::socket::sosend(so, addr, uio, top.map(unpark), control.map(unpark), flags)
-}
-
-/// The mbuf the kernel handed out into the caller's slot, parked.
-fn park_into(slot: Option<&mut Option<&'static Mbuf>>, m: Option<MbufBox>) {
-    match slot {
-        Some(s) => *s = m.map(park),
-        None => drop(m),
-    }
-}
-
-/// `soreceive(so, paddr, uio, mp0, controlp, flagsp, controllen)`: the address, the data and
-/// the control handed out parked into the caller's slots.
-#[allow(clippy::too_many_arguments, reason = "the C's argument list")]
-pub fn soreceive(
-    so: &Socket,
-    paddr: Option<&mut Option<&'static Mbuf>>,
-    uio: &mut Uio<'_>,
-    mp0: Option<&mut Option<&'static Mbuf>>,
-    controlp: Option<&mut Option<&'static Mbuf>>,
-    flagsp: Option<&mut i32>,
-    controllen: u32,
-) -> Result<(), Errno> {
-    let (want_addr, want_mp, want_ctl) = (paddr.is_some(), mp0.is_some(), controlp.is_some());
-    let mut addr = None;
-    let mut mp = None;
-    let mut ctl = None;
-    let error = kernel::net::socket::soreceive(
-        so,
-        want_addr.then_some(&mut addr),
-        uio,
-        want_mp.then_some(&mut mp),
-        want_ctl.then_some(&mut ctl),
-        flagsp,
-        controllen,
-    );
-    park_into(paddr, addr);
-    park_into(mp0, mp);
-    park_into(controlp, ctl);
-    error
-}
-
-/// `sosetopt(so, level, optname, m)` for `curproc`; `m` is the caller's (parked) and stays
-/// the caller's.
-pub fn sosetopt(
-    so: &Socket,
-    level: i32,
-    optname: i32,
-    m: Option<&'static Mbuf>,
-) -> Result<(), Errno> {
-    let p = curproc_or_panic("sosetopt");
-    kernel::net::socket::sosetopt(so, p, level, optname, m.map(mut_of))
-}
-
-/// `sogetopt(so, level, optname, m)`: the value into the caller's (parked) mbuf.
-pub fn sogetopt(so: &Socket, level: i32, optname: i32, m: &'static Mbuf) -> Result<(), Errno> {
-    kernel::net::socket::sogetopt(so, level, optname, mut_of(m))
-}
-
 /// `so_print(so, pr)` of ddb.
 pub fn so_print(so: &Socket, pr: crate::machine::db_machdep::PrFn) {
     struct Out(crate::machine::db_machdep::PrFn);
@@ -223,4 +150,5 @@ pub fn so_print(so: &Socket, pr: crate::machine::db_machdep::PrFn) {
     }
     let _ = kernel::net::socket::so_print(so, &mut Out(pr));
 }
+
 /* </CODE> */

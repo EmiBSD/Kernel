@@ -986,7 +986,7 @@ mod tests {
         if !MADE.with(|m| m.replace(true)) {
             crate::proc::procinit::<Procs>(64, 64);
         }
-        let pr = crate::proc::process_alloc::<Procs>(pid, ());
+        let pr = crate::proc::process_alloc::<Procs>(pid);
         let mut ids = Ucred::new();
         ids.cr_ruid.set(r);
         ids.cr_uid.set(e);

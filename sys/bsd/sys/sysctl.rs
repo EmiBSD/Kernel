@@ -98,11 +98,6 @@ pub trait SysctlPlain: sysdefs::base::pod::AbiPod {
     fn as_bytes(&self) -> &[u8] {
         hal::user::bytes_of(core::slice::from_ref(self))
     }
-
-    /// The structure's bytes, as `copyin` writes them.
-    fn as_bytes_mut(&mut self) -> &mut [u8] {
-        hal::user::bytes_of_mut(core::slice::from_mut(self))
-    }
 }
 
 impl<T: sysdefs::base::pod::AbiPod> SysctlPlain for T {}
@@ -122,13 +117,14 @@ const _: () = {
     assert!(size_of::<Timeval>() == 16);
     assert!(size_of::<Clockinfo>() == 16);
 };
+
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::sched::Cpustats;
+    use sysdefs::proc::sched::Cpustats;
 
     #[test]
     fn the_byte_views_are_the_structures_sizes() {
@@ -138,17 +134,6 @@ mod tests {
         let kf = hal::user::zeroed::<KinfoFile>();
         assert_eq!(kf.as_bytes().len(), 632);
         assert_eq!(Cpustats::default().as_bytes().len(), 56);
-    }
-
-    #[test]
-    fn as_bytes_mut_writes_the_structure() {
-        let mut c = Clockinfo::default();
-        c.as_bytes_mut()[..4].copy_from_slice(&100i32.to_ne_bytes());
-        c.as_bytes_mut()[12..].copy_from_slice(&1024i32.to_ne_bytes());
-        assert_eq!((c.hz, c.profhz), (100, 1024));
-        let mut v = 0u64;
-        v.as_bytes_mut().copy_from_slice(&7u64.to_ne_bytes());
-        assert_eq!(v, 7);
     }
 }
 /* </TESTS> */

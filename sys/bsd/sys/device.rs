@@ -376,9 +376,6 @@ impl CfMatch {
 /// `cfmatch_t`: returns a match level, 0 for no match; `parent` is `None` for a root.
 pub type CfmatchT = fn(parent: Option<&Device>, match_: &CfMatch, aux: *mut c_void) -> i32;
 
-/// `cfscan_t`: called for every potential child; it owns the match.
-pub type CfscanT = fn(parent: &Device, match_: CfMatch);
-
 /// The type of `ca_attach`: `void (*)(struct device *, struct device *, void *)`.
 pub type CaAttachFn = fn(parent: Option<&Device>, self_: &Device, aux: *mut c_void);
 
@@ -511,6 +508,7 @@ pub static CFATTACH_NATIVE: Cfattach = Cfattach {
     ca_detach: None,
     ca_activate: None,
 };
+
 /* </CODE> */
 
 /* <TESTS> */

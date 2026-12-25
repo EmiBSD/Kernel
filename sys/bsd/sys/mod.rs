@@ -23,8 +23,6 @@
 //! that the corresponding `.c` file implements live in that file's module (`kern/`), as `impl`
 //! blocks on the types defined here.
 
-#[forbid(unsafe_code)]
-pub mod _time;
 pub use ::kernel::proc::acct;
 pub use ::sysdefs::dev::ataio;
 pub mod buf;
@@ -37,19 +35,14 @@ pub mod device;
 pub use sysdefs::file::dirent;
 pub mod disk;
 pub mod disklabel;
-#[forbid(unsafe_code)]
-pub mod dkio;
 pub use sysdefs::base::endian;
 pub use sysdefs::base::errno;
-pub mod evcount;
 #[forbid(unsafe_code)]
 pub mod event;
 #[forbid(unsafe_code)]
 pub mod eventvar;
-pub use sysdefs::proc::exec_elf;
-#[forbid(unsafe_code)]
-pub mod extent;
 pub use sysdefs::file::fcntl;
+pub use sysdefs::proc::exec_elf;
 #[forbid(unsafe_code)]
 pub mod file;
 #[forbid(unsafe_code)]
@@ -62,16 +55,10 @@ pub use sysdefs::dev::intrmap;
 pub mod ioctl;
 pub use sysdefs::base::kernel;
 pub use sysdefs::base::limits;
-#[forbid(unsafe_code)]
-pub mod lock;
-#[forbid(unsafe_code)]
-pub mod lockf;
 pub mod malloc;
 pub mod mbuf;
 pub use sysdefs::vm::mman;
 pub mod mount;
-#[forbid(unsafe_code)]
-pub mod mplock;
 pub use ::sysdefs::dev::mtio;
 #[forbid(unsafe_code)]
 pub mod mutex;
@@ -81,25 +68,16 @@ pub mod param;
 pub use sysdefs::time::pclock;
 pub mod percpu;
 pub use sysdefs::proc::pledge;
-#[forbid(unsafe_code)]
-pub mod poll;
 pub mod pool;
 pub mod proc;
 pub mod queue;
 pub use sysdefs::proc::reboot;
 pub mod refcnt;
-pub mod resource;
 pub mod resourcevar;
 pub mod rwlock;
-pub mod sched;
 pub use ::sysdefs::dev::scsiio;
 pub use sysdefs::file::select;
-#[forbid(unsafe_code)]
-pub mod selinfo;
-pub mod sensors;
 pub use sysdefs::sig::siginfo;
-#[forbid(unsafe_code)]
-pub mod sigio;
 pub use sysdefs::sig::signal;
 #[forbid(unsafe_code)]
 pub mod signalvar;
@@ -129,7 +107,6 @@ pub mod termios;
 pub mod time;
 #[forbid(unsafe_code)]
 pub mod timeout;
-pub mod timetc;
 pub mod tree;
 #[forbid(unsafe_code)]
 pub mod tty;
@@ -138,8 +115,6 @@ pub mod ttycom;
 #[forbid(unsafe_code)]
 pub mod ttydefaults;
 pub use sysdefs::base::types;
-#[forbid(unsafe_code)]
-pub mod ucred;
 
 #[forbid(unsafe_code)]
 pub mod uio;
@@ -151,4 +126,5 @@ pub use sysdefs::base::uuid;
 pub use sysdefs::vm::vmmeter;
 pub mod vnode;
 pub use sysdefs::proc::wait;
+
 /* </CODE> */

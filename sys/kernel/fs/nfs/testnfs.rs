@@ -210,7 +210,7 @@ static CONF: [Vfsconf<G>; 1] = [Vfsconf::new(&TEST_VFS, b"nfs", 2, 0, 0)];
 
 /// A thread of a process of its own, the credential's user `uid`.
 pub fn new_thread(pid: i32, uid: u32) -> (&'static crate::proc::Process<G>, &'static Thread<G>) {
-    let pr = process_alloc::<G>(pid, ());
+    let pr = process_alloc::<G>(pid);
     let mut c = Ucred::new();
     c.cr_uid.set(uid);
     c.cr_ruid.set(uid);

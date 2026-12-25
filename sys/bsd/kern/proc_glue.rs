@@ -94,10 +94,9 @@
 //! LZ: sys/kern/kern_proc.rs@3c62ede68802
 //!
 //! Every list, hash, group and session decision is the kernel crate's; this file holds what
-//! N4 owns: the members of `struct process`, `struct proc` and `struct pgrp` that belong to
-//! subsystems still in `bsd` (the glue's values [`BsdProcessG`], [`BsdThreadG`],
-//! [`BsdPgrpG`], which the kernel's types dereference to, so `pr.ps_fd` names the glue's
-//! member as LZ named its own), the tables `bsd`'s processes live in ([`proc_tables`]), and
+//! N4 owns: the members of `struct proc` and `struct pgrp` that belong to subsystems still in
+//! `bsd` (the glue's values [`BsdThreadG`] and [`BsdPgrpG`], which the kernel's types
+//! dereference to; a process has none since N9.5), the tables `bsd`'s processes live in ([`proc_tables`]), and
 //! the calls `kern_proc.c` makes into `bsd` (`pgsignal`, `prsignal`, `pgdelete`'s sigio and
 //! terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`, `procinit`, ...)
 //! are here, over the kernel's, with the kernel lock's witness the C's `[K]` annotation asks
@@ -135,9 +134,8 @@
 //!   `ps_textvp` and `s_ttyvp` (and `s_ttyp` until N4.7b, when it became the kernel
 //!   `Session`'s counted handle and `pgrp_destroy` went with it), whose targets the legacy
 //!   code treats as `'static`, were `hal::ds::link::Link`s, read without `unsafe`, until N5.3
-//!   made them the kernel's (`Process::textvp`, `Session::ttyvp`); the plain members are
-//!   atomic words with LZ's `get()`/`set()` ([`ItimerWord`]), so every value is `Send` and
-//!   `Sync` without a premise, as a pooled kernel object requires.
+//!   made them the kernel's (`Process::textvp`, `Session::ttyvp`); the interval timers, atomic
+//!   words here, followed at N9.5 (`kernel::time::itimer`).
 //! - N4.5b: `ps_sigacts`, `p_sigstk` and `p_sigval` are `kernel::proc`'s own members
 //!   (`kernel::sig`); the glue gives the signals `exit1` and the machine's `sendsig`,
 //!   `signotify`, `PROC_STACK` and `TCB_GET`.
@@ -145,95 +143,27 @@
 //!   `kernel::proc::ProcTables` (one `static`; each host test thread its own,
 //!   [`proc_test_reset`]).
 
-use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
-use core::sync::atomic::{AtomicI64, Ordering};
+use core::sync::atomic::Ordering;
 
 use hal::ds::link::Link;
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::Witness;
-use kernel::proc::{
-    Placed, ProcGlue, ProcTables, StaticOrPooled, pgfind as k_pgfind, prfind as k_prfind,
-    tfind as k_tfind, tfind_user as k_tfind_user, zombiefind as k_zombiefind,
-};
+use kernel::proc::{Placed, ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind};
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
-use crate::machine::Machine;
-use crate::machine::cpu::{Cpu, curcpu};
-use crate::sys::_time::Itimerspec;
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
+use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef};
 use crate::sys::syscallargs::{
     SysAcctArgs, SysExecveArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args,
     SysWaitidArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::time::Timespec;
-use crate::sys::timeout::Timeout;
 use crate::sys::types::{Pid, Register};
 
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
-
-/// `struct itimerspec ps_timer[i]`: four words, written whole under `itimer_mtx` (or the
-/// process's `ps_mtx` for `ITIMER_REAL`) and read under it.
-#[derive(Debug, Default)]
-pub struct ItimerWord([AtomicI64; 4]);
-
-impl ItimerWord {
-    /// All zero.
-    pub const fn new() -> Self {
-        Self([const { AtomicI64::new(0) }; 4])
-    }
-
-    /// The timer.
-    pub fn get(&self) -> Itimerspec {
-        let w = |i: usize| self.0[i].load(Ordering::Relaxed);
-        Itimerspec {
-            it_interval: Timespec::new(w(0), w(1)),
-            it_value: Timespec::new(w(2), w(3)),
-        }
-    }
-
-    /// Stores `it`.
-    pub fn set(&self, it: Itimerspec) {
-        let v = [
-            it.it_interval.tv_sec,
-            it.it_interval.tv_nsec,
-            it.it_value.tv_sec,
-            it.it_value.tv_nsec,
-        ];
-        for (w, x) in self.0.iter().zip(v) {
-            w.store(x, Ordering::Relaxed);
-        }
-    }
-}
-
-/// The members of `struct process` of `bsd`'s subsystems; a process dereferences to them
-/// (`ps_textvp` is the kernel's `Process::textvp` since N5.3).
-pub struct BsdProcessG {
-    /// \[m\] `ps_realit_to`: `ITIMER_REAL` timeout.
-    pub ps_realit_to: Timeout,
-    /// \[m\] `ps_timer[ITIMER_REAL]`, \[T\] `ps_timer[ITIMER_VIRTUAL, ITIMER_PROF]`.
-    pub ps_timer: [ItimerWord; 3],
-}
-
-impl BsdProcessG {
-    /// The members of a new process.
-    pub const fn new() -> Self {
-        Self {
-            ps_realit_to: Timeout::zeroed(),
-            ps_timer: [const { ItimerWord::new() }; 3],
-        }
-    }
-}
-
-impl Default for BsdProcessG {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// The members of `struct proc` of `bsd`'s subsystems; a thread dereferences to them.
 pub struct BsdThreadG {
@@ -305,7 +235,7 @@ fn sched_tables() -> &'static kernel::sched::SchedTables<BsdProcGlue> {
         let t: &'static kernel::sched::SchedTables<BsdProcGlue> =
             std::boxed::Box::leak(std::boxed::Box::new(kernel::sched::SchedTables::new()));
         TEST_SCHED.with(|c| c.set(Some(t)));
-        kernel::sched::sched_init_cpu::<BsdProcGlue>(hal::cpu::cpu_number());
+        kernel::sched::sched_cpu_join::<BsdProcGlue>(hal::cpu::cpu_number());
         t
     }
 }
@@ -334,7 +264,6 @@ pub fn proc_tables() -> &'static ProcTables<BsdProcGlue> {
 }
 
 impl ProcGlue for BsdProcGlue {
-    type ProcessG = BsdProcessG;
     type ThreadG = BsdThreadG;
     type PgrpG = BsdPgrpG;
 
@@ -361,105 +290,12 @@ impl ProcGlue for BsdProcGlue {
         crate::machine::intr::splx(s);
     }
 
-    fn tuagg_add_runtime() {
-        crate::kern::kern_resource::tuagg_add_runtime();
-    }
-
-    /// `clockintr_cancel` of the running CPU's `spc_itimer` and `spc_profclock`, as asked.
-    fn clocks_stop(itimer: bool, profclock: bool) {
-        use kernel::time::clockintr::{Clockintr, Slot, clockintr_cancel};
-        let n = hal::cpu::cpu_number();
-        if itimer {
-            clockintr_cancel(Clockintr::of(n, Slot::Itimer));
-        }
-        if profclock {
-            clockintr_cancel(Clockintr::of(n, Slot::Profclock));
-        }
-    }
-
-    /// `clockintr_advance` of the running CPU's `spc_itimer` and `spc_profclock`, as asked,
-    /// and `spc_runtime = nanouptime()`.
-    fn clocks_start(itimer: bool, profclock: bool) {
-        use kernel::time::clockintr::{Clockintr, Slot, clockintr_advance};
-        let spc = Machine::ci_schedstate(curcpu());
-        let n = hal::cpu::cpu_number();
-        if itimer {
-            clockintr_advance(
-                Clockintr::of(n, Slot::Itimer),
-                crate::kern::kern_clock::hardclock_period(),
-            );
-        }
-        if profclock {
-            clockintr_advance(
-                Clockintr::of(n, Slot::Profclock),
-                crate::kern::subr_prof::profclock_period(),
-            );
-        }
-        spc.spc_runtime.set(crate::kern::kern_tc::nanouptime());
-    }
-
     fn assertwaitok() {
         crate::kern::subr_xxx::assertwaitok();
     }
 
     fn spl0() {
         crate::machine::intr::spl0();
-    }
-
-    /// `exit2`'s `tuagg_add_process(p->p_p, p)` under `ps_mtx`: the remainder of the time
-    /// spent in `exit1`.
-    fn exit_account(p: &Proc) {
-        let pr = p.process();
-        let g = pr.ps_mtx.lock();
-        kernel::proc::resource::tuagg_add_process(pr, p, &g);
-        drop(g);
-    }
-
-    fn cpu_unidle(n: usize) {
-        if let Some(ci) = crate::kern::kern_sched::cpu_info_by_number(n) {
-            Machine::cpu_unidle(ci);
-        }
-    }
-
-    fn need_resched(n: usize) {
-        if let Some(ci) = crate::kern::kern_sched::cpu_info_by_number(n) {
-            Machine::need_resched(ci);
-        }
-    }
-
-    fn idle_enter() {
-        Machine::cpu_idle_enter();
-    }
-
-    fn idle_cycle() {
-        Machine::cpu_idle_cycle();
-    }
-
-    fn idle_leave() {
-        Machine::cpu_idle_leave();
-    }
-
-    fn cpu_is_primary(n: usize) -> bool {
-        crate::kern::kern_sched::cpu_info_by_number(n).is_some_and(Machine::cpu_is_primary)
-    }
-
-    fn cpu_is_running(n: usize) -> bool {
-        crate::kern::kern_sched::cpu_info_by_number(n).is_some_and(Machine::cpu_is_running)
-    }
-
-    fn cputype(n: usize) -> i32 {
-        crate::kern::kern_sched::cpu_info_by_number(n).map_or(0, Machine::ci_cputype)
-    }
-
-    /// `pmap_resident_count(p->p_vmspace->vm_map.pmap)` of a thread with an address space.
-    fn resident_count(p: &Proc) -> Option<i64> {
-        use crate::sys::proc::ProcExt;
-        (p.vmspace_word() != 0)
-            .then(|| crate::machine::pmap::pmap_resident_count(p.vmspace().vm_map.pmap()))
-    }
-
-    fn stathz() -> i32 {
-        crate::kern::kern_clock::STATHZ.load(Ordering::Relaxed)
     }
 
     fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {
@@ -520,40 +356,8 @@ impl ProcGlue for BsdProcGlue {
         Some(hal::ds::pin::pin_static(p.as_static()))
     }
 
-    /// `timeout_set_flags(&pr->ps_realit_to, realitexpire, pr, KCLOCK_UPTIME, 0)`.
-    fn process_initialized(pr: &Process) {
-        crate::kern::kern_timeout::timeout_set_flags(
-            &pr.ps_realit_to,
-            crate::kern::kern_time::realitexpire,
-            ptr::from_ref(pr).cast_mut().cast::<c_void>(),
-            crate::sys::timeout::KCLOCK_UPTIME,
-            0,
-        );
-    }
-
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
         <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
-    }
-
-    /// `sched_init_cpu(ci)` of CPU `n`'s `cpu_info` (found on `cpu_info_list`: the kernel's
-    /// `cpu_attach` numbered it, attach time only).
-    fn md_sched_init_cpu(n: usize) {
-        let mut found = None;
-        Machine::cpu_info_foreach(&mut |ci| {
-            if Machine::ci_cpuid(ci) as usize == n {
-                found = Some(ci);
-            }
-        });
-        match found {
-            Some(ci) => crate::kern::kern_sched::sched_init_cpu(ci),
-            None => crate::kern::subr_prf::panic(format_args!("sched_init_cpu: no cpu{n}")),
-        }
-    }
-
-    fn cpu_unit(n: usize) -> Option<u64> {
-        crate::kern::kern_sched::cpu_info_by_number(n).map(|ci| {
-            u64::from(<crate::machine::Machine as crate::machine::Cpu>::cpu_info_unit(ci))
-        })
     }
 
     fn pmap_activate(p: &Proc) {
@@ -591,23 +395,6 @@ impl ProcGlue for BsdProcGlue {
         #[cfg(not(feature = "qemu"))]
         crate::kern::subr_prf::panic(format_args!("init died (signal {xsig}, exit {xexit})"));
     }
-
-    fn cancel_all_itimers() {
-        crate::kern::kern_time::cancel_all_itimers();
-    }
-
-    fn setitimer(
-        which: i32,
-        itv: Option<&kernel::time::Itimerval>,
-        olditv: Option<&mut kernel::time::Itimerval>,
-    ) {
-        crate::kern::kern_time::setitimer(which, itv, olditv);
-    }
-
-    /// `curcpu()->ci_schedstate.spc_runtime`.
-    fn spc_runtime() -> kernel::time::clock::Timespec {
-        Machine::ci_schedstate(curcpu()).spc_runtime.get()
-    }
 }
 
 /// `procinit()`: the hash tables and pools (`maxthread / 4`, `maxprocess / 4` chains). A host
@@ -626,26 +413,6 @@ pub fn tfind<W: Witness + ?Sized>(w: &W, tid: Pid) -> Option<&Proc> {
     k_tfind::<BsdProcGlue, W>(w, tid)
 }
 
-/// `tfind_user(tid, pr)`.
-pub fn tfind_user<'a, W: Witness + ?Sized>(w: &'a W, tid: Pid, pr: &Process) -> Option<&'a Proc> {
-    k_tfind_user::<BsdProcGlue, W>(w, tid, pr)
-}
-
-/// `prfind(pid)`.
-pub fn prfind<W: Witness + ?Sized>(w: &W, pid: Pid) -> Option<&Process> {
-    k_prfind::<BsdProcGlue, W>(w, pid)
-}
-
-/// `pgfind(pgid)`.
-pub fn pgfind<W: Witness + ?Sized>(w: &W, pgid: Pid) -> Option<&Pgrp> {
-    k_pgfind::<BsdProcGlue, W>(w, pgid)
-}
-
-/// `zombiefind(pid)`.
-pub fn zombiefind<W: Witness + ?Sized>(w: &W, pid: Pid) -> Option<&Process> {
-    k_zombiefind::<BsdProcGlue, W>(w, pid)
-}
-
 /// A counted reference to `pr` (`process0`'s `static` or a `processpl` item), for a caller
 /// that keeps a process found under a witness past it.
 pub fn process_ref(pr: &Process) -> ProcessRef {
@@ -658,30 +425,10 @@ pub fn process_ref(pr: &Process) -> ProcessRef {
     }
 }
 
-/// `prfind(pid)`, counted, for a holder of the kernel lock who keeps the process past the
-/// lookup (a sleep, a copy, a signal).
-pub fn prfind_ref(pid: Pid) -> Option<ProcessRef> {
-    let r = hal::sync::klock::reader();
-    prfind(&r, pid).map(process_ref)
-}
-
-/// `pr->ps_pgrp`, counted, for a holder of the kernel lock who keeps it past the reader
-/// (a sleep, a signal); `None` for a process in no group yet.
-pub fn pgrp_of(pr: &Process) -> Option<PgrpRef> {
-    let r = hal::sync::klock::reader();
-    pr.pgrp(&r).cloned()
-}
-
 /// `pr->ps_session`, counted, for a holder of the kernel lock who keeps it past the reader.
 pub fn session_of(pr: &Process) -> Option<crate::sys::proc::SessionRef> {
     let r = hal::sync::klock::reader();
     pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone())
-}
-
-/// `sess->s_leader`, the process the session's leader pid names (`None` once the leader is
-/// gone: `killjobc` cleared it before the process left the pid hash).
-pub fn session_leader<'a, W: Witness + ?Sized>(w: &'a W, sess: &Session) -> Option<&'a Process> {
-    prfind(w, sess.leader_pid()?)
 }
 
 /// A counted reference to `pg` (`pgrp0`'s `static` or a `pgrppl` item), for a caller that
@@ -699,15 +446,6 @@ pub fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
 /// `chgproccnt(uid, diff)` in `bsd`'s uid table ([`kernel::proc::chgproccnt`]).
 pub fn chgproccnt(uid: crate::sys::types::Uid, diff: i64) -> i64 {
     kernel::proc::chgproccnt::<BsdProcGlue>(uid, diff)
-}
-
-/// `uid_find(uid)` ... `uid_release(uip)` in `bsd`'s uid table
-/// ([`kernel::proc::with_uidinfo`]).
-pub fn with_uidinfo<R>(
-    uid: crate::sys::types::Uid,
-    f: impl FnOnce(&kernel::proc::Uidinfo) -> R,
-) -> R {
-    kernel::proc::with_uidinfo::<BsdProcGlue, R>(uid, f)
 }
 
 /// The thread `p` of a system call, pinned (`bsd`'s threads are placed, `ProcExt::as_static`).
@@ -797,7 +535,7 @@ pub fn sys_acct(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<()
 /// live for the run).
 #[cfg(test)]
 pub(crate) fn test_process(pid: Pid) -> &'static Process {
-    std::boxed::Box::leak(std::boxed::Box::new(Process::new(pid, BsdProcessG::new())))
+    std::boxed::Box::leak(std::boxed::Box::new(Process::new(pid)))
 }
 
 /// A thread of the host tests of `pr`, placed, leaked, on none of the process's lists.
@@ -816,7 +554,7 @@ pub(crate) fn test_thread(pr: &'static Process) -> &'static Proc {
 /// [`procinit`].
 #[cfg(test)]
 pub(crate) fn test_pooled_process(pid: Pid) -> &'static Process {
-    match kernel::proc::process_alloc::<BsdProcGlue>(pid, BsdProcessG::new()) {
+    match kernel::proc::process_alloc::<BsdProcGlue>(pid) {
         StaticOrPooled::Pooled(a) => PoolArc::leak(a),
         StaticOrPooled::Static(s) => s,
     }
@@ -832,29 +570,6 @@ pub(crate) fn test_proc(pid: Pid, cr: kernel::proc::cred::CredRef) -> &'static P
     drop(p.set_cred(cr.clone()));
     drop(pr.set_ucred(cr));
     p
-}
-
-/// The limits of the tests' processes: none but `RLIMIT_NOFILE`, `nofile` (what `fdalloc`
-/// reads), for `p`'s process, and `p`'s copy forgotten so its next read takes them.
-#[cfg(test)]
-pub(crate) fn test_set_limits(p: &Proc, nofile: sysdefs::base::types::Rlim) {
-    use crate::sys::resource::{RLIM_INFINITY, RLIMIT_NOFILE, Rlimit};
-    let mut limit = crate::sys::resourcevar::Plimit::new();
-    for l in &mut limit.pl_rlimit {
-        *l = Rlimit {
-            rlim_cur: RLIM_INFINITY,
-            rlim_max: RLIM_INFINITY,
-        };
-    }
-    limit.pl_rlimit[RLIMIT_NOFILE] = Rlimit {
-        rlim_cur: nofile,
-        rlim_max: nofile,
-    };
-    drop(
-        p.process()
-            .set_limit(kernel::proc::resource::PlimitRef::new(limit)),
-    );
-    p.p_limit.clear();
 }
 
 /// `setsid` for a test process: a new session `pr` leads and a new group of its own (pgid
@@ -894,11 +609,10 @@ pub(crate) fn proc_test_reset() {
 
 const _: () = {
     const fn send_sync<T: Send + Sync>() {}
-    send_sync::<Timeout>();
-    send_sync::<BsdProcessG>();
     send_sync::<BsdThreadG>();
     send_sync::<BsdPgrpG>();
 };
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -920,23 +634,6 @@ mod tests {
         let guard = setup_real_memory();
         procinit();
         guard
-    }
-
-    /// `pr` on `allprocess` and its pid chain (what `fork1` does), under the kernel lock.
-    fn link(pr: &'static Process) {
-        let mut w = hal::sync::klock::witness();
-        let t = proc_tables();
-        t.allprocess.insert_head(&mut w, Pin::static_ref(pr));
-        t.pidhash(pr.ps_pid)
-            .insert_head(&mut w, Pin::static_ref(pr));
-    }
-
-    /// `pr` off them again.
-    fn unlink(pr: &'static Process) {
-        let mut w = hal::sync::klock::witness();
-        let t = proc_tables();
-        t.allprocess.remove(&mut w, pr);
-        t.pidhash(pr.ps_pid).remove(&mut w, pr);
     }
 
     #[test]
@@ -996,6 +693,9 @@ mod tests {
         // N9.10 (the switch loads the pmap whose handle the thread's machine slot keeps): procpl
         // 1176 -> 1192, the counted handle (a tag and a pointer, 16) in hal's MachineSlot, on
         // arm64 too (`sys::proc` asserts it there); its cell is keyed to the scheduler's lock by its type, no word.
+        // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
+        // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
+        // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
         let _g = setup();
         crate::kern::kern_descrip::filedesc_init();
         let t = proc_tables();
@@ -1038,7 +738,7 @@ mod tests {
         assert_eq!(
             sizes,
             [
-                ("processpl", 1560),
+                ("processpl", 1664),
                 ("pgrppl", 136),
                 ("sessionpl", 248),
                 ("filepl", 176),
@@ -1048,50 +748,6 @@ mod tests {
                 ("zombiepl", 144),
             ]
         );
-    }
-
-    #[test]
-    fn a_pooled_process_is_found_counted_and_walked() {
-        let _g = setup();
-        let pr = test_pooled_process(77);
-        kernel_lock();
-        link(pr);
-        let found = prfind_ref(77).expect("on the pid hash");
-        assert!(ptr::eq(&*found, pr));
-        assert!(prfind_ref(78).is_none());
-        assert!(StaticOrPooled::ptr_eq(&process_ref(pr), &found));
-        drop(found);
-        unlink(pr);
-        kernel_unlock();
-    }
-
-    #[test]
-    fn a_session_is_reached_from_its_members() {
-        let _g = setup();
-        let pr = test_pooled_process(90);
-        kernel_lock();
-        link(pr);
-        kernel_unlock();
-        let (pg, sess) = test_setsid(pr);
-        kernel_lock();
-        assert!(StaticOrPooled::ptr_eq(&pgrp_of(pr).expect("a group"), &pg));
-        assert!(StaticOrPooled::ptr_eq(
-            &session_of(pr).expect("a session"),
-            &sess
-        ));
-        {
-            let r = hal::sync::klock::reader();
-            assert!(ptr::eq(session_leader(&r, &sess).expect("its leader"), pr));
-            assert!(ptr::eq(pgfind(&r, 90).expect("the group"), &*pg));
-            assert!(StaticOrPooled::ptr_eq(&pgrp_ref(&pg), &pg));
-        }
-        sess.set_leader(None);
-        {
-            let r = hal::sync::klock::reader();
-            assert!(session_leader(&r, &sess).is_none());
-        }
-        unlink(pr);
-        kernel_unlock();
     }
 
     #[test]
@@ -1112,7 +768,7 @@ mod tests {
         let q = test_thread(parent);
         let child = |pid: Pid, uid: u32, flags: u32| {
             let pr = test_pooled_process(pid);
-            let mut cr = crate::sys::ucred::Ucred::new();
+            let mut cr = kernel::proc::cred::Ucred::new();
             cr.cr_uid.set(uid);
             cr.cr_ruid.set(uid);
             drop(pr.set_ucred(CredRef::new(cr)));
@@ -1202,19 +858,6 @@ mod tests {
         }
         // The group stays linked with its members, all leaked, as the tests' processes.
         kernel_unlock();
-    }
-
-    #[test]
-    fn procinit_gives_each_test_fresh_user_counts() {
-        // The uid table lives in the tables proc_test_reset replaces: a count an earlier
-        // test left is not seen after the next procinit. The kernel's process-wide pools are
-        // kept, which is sound because they are the heap doubles (checked by the reset).
-        let _g = setup();
-        assert_eq!(chgproccnt(64_010, 2), 2);
-        assert_eq!(with_uidinfo(64_010, |u| u.ui_proccnt.get()), 2);
-        procinit();
-        assert_eq!(chgproccnt(64_010, 1), 1);
-        assert_eq!(kernel::testutil::memory_is_the_doubles(), Some(true));
     }
 }
 /* </TESTS> */

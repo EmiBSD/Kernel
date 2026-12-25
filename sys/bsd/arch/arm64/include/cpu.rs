@@ -40,12 +40,12 @@
 //! Status: `wip`. Milestone M0 ports the DAIF helpers (`restore_daif`, `enable_irq_daif`,
 //! `disable_irq_daif`, `disable_irq_daif_ret`, `intr_enable`, `intr_disable`, `intr_restore`);
 //! M4 adds `struct cpu_info` (the fields the exception and interrupt paths use), `curcpu()`,
-//! `cpu_info_primary`, the `CPUF_*` flags and the `CI_DDB_*` states; M5 adds `ci_schedstate`,
-//! `ci_queue`, `MAXCPUS`, `CPU_INFO_UNIT`, `struct clockframe` (the `trapframe`) and the
-//! `CLKF_*` macros. M11a (`cpu.c`) completes `struct cpu_info` (the topology, the PSCI idle
+//! `cpu_info_primary`, the `CPUF_*` flags and the `CI_DDB_*` states; M5 adds
+//! `MAXCPUS` and `CPU_INFO_UNIT`. M11a (`cpu.c`) completes `struct cpu_info` (the topology, the PSCI idle
 //! state, the operating points, the capacity) and the `MULTIPROCESSOR` side:
-//! `cpu_number()`, `CPU_IS_RUNNING`, `CPU_INFO_UNIT` from `ci_dev`, `MAXCPUS` 256 and
-//! `CPU_BUSY_CYCLE`. The `CTL_MACHDEP` names and `CTL_MACHDEP_NAMES` (`cpu_sysctl`) come with
+//! `cpu_number()`, `CPU_IS_RUNNING`, `CPU_INFO_UNIT` from `ci_dev` and `MAXCPUS` 256.
+//! N9.5: `ci_schedstate` is `kernel::sched`'s, the clock frame and its `CLKF_*` macros
+//! `hal::cpu::clock::ClockFrame`'s, and `CPU_BUSY_CYCLE` is `core::hint::spin_loop`. The `CTL_MACHDEP` names and `CTL_MACHDEP_NAMES` (`cpu_sysctl`) come with
 //! M13; the cache helpers arrive with their subsystems.
 //!
 //! ## Deviations
@@ -68,11 +68,9 @@ use core::cell::{Cell, UnsafeCell};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
-use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::pcb::Pcb;
 
 use crate::sys::proc::Proc;
-use crate::sys::sched::SchedstatePercpu;
 use crate::sys::sysctl::{CTLTYPE_INT, CTLTYPE_QUAD, CTLTYPE_STRING};
 use hal::cpu::CpuCore;
 
@@ -209,8 +207,6 @@ pub struct CpuInfo {
     pub core: CpuCore,
     /// The next CPU (`cpu_info_list`).
     pub ci_next: CiPtr<CpuInfo>,
-    /// Scheduler state.
-    pub ci_schedstate: SchedstatePercpu,
     /// `ci_cpuid`.
     pub ci_cpuid: Cell<u32>,
     /// `ci_acpi_proc_id`.
@@ -237,8 +233,7 @@ pub struct CpuInfo {
     pub ci_panicbuf: UnsafeCell<[u8; 512]>,
 }
 
-// SAFETY: see the struct's documentation: the fields other CPUs touch are atomics (or own
-// their lock, `ci_schedstate`/`ci_queue`); the plain cells are written before the CPU is
+// SAFETY: see the struct's documentation: the fields other CPUs touch are atomics; the plain cells are written before the CPU is
 // published or only by the CPU itself.
 unsafe impl Sync for CpuInfo {}
 
@@ -248,7 +243,6 @@ impl CpuInfo {
         Self {
             core: CpuCore::new(),
             ci_next: CiPtr::null(),
-            ci_schedstate: SchedstatePercpu::new(),
             ci_cpuid: Cell::new(0),
             ci_acpi_proc_id: Cell::new(0),
             ci_smt_id: Cell::new(0),
@@ -371,9 +365,6 @@ pub const CTL_MACHDEP_NAMES: [Option<(&str, i32)>; CPU_MAXID as usize] = [
     Some(("led_blink", CTLTYPE_INT)),
 ];
 
-/// `struct clockframe`: all the `CLKF_*` macros take a struct clockframe * as an argument.
-pub type Clockframe = Trapframe;
-
 /// `curcpu()`: this CPU's `cpu_info`, from `TPIDR_EL1` (set by `initarm` for the boot CPU
 /// and by `cpu_start_secondary` for the others).
 #[inline]
@@ -419,32 +410,6 @@ pub fn cpu_info_unit(ci: &CpuInfo) -> u32 {
         return 0;
     }
     ci.ci_cpuid.get()
-}
-
-/// `CPU_BUSY_CYCLE()`: `yield`.
-#[inline]
-pub fn cpu_busy_cycle() {
-    // SAFETY: a hint instruction with no architectural effect.
-    unsafe { asm!("yield", options(nomem, nostack, preserves_flags)) };
-}
-
-/// `CLKF_USERMODE(frame)`: return TRUE/FALSE (1/0) depending on whether the frame came from
-/// USR mode or not.
-#[inline]
-pub fn clkf_usermode(frame: &Clockframe) -> bool {
-    (frame.tf_elr as u64) & (1u64 << 63) == 0
-}
-
-/// `CLKF_INTR(frame)`: true if we took the interrupt from inside another interrupt handler.
-#[inline]
-pub fn clkf_intr(_frame: &Clockframe) -> bool {
-    curcpu().core.idepth() > 1
-}
-
-/// `CLKF_PC(frame)`: extract the program counter from a clockframe.
-#[inline]
-pub fn clkf_pc(frame: &Clockframe) -> usize {
-    frame.tf_elr as usize
 }
 /* </CODE> */
 

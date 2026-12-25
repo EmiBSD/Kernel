@@ -4167,7 +4167,7 @@ pub(crate) mod tests {
     /// A thread of a new process `pid` (on `allprocess` and its pid chain, never taken off:
     /// the tests' processes live for the run).
     pub(crate) fn thread_of(pid: i32) -> T {
-        let pr = process_alloc::<Kg>(pid, ());
+        let pr = process_alloc::<Kg>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         pr.set_fd(fdinit());
         let mut limits = Plimit::new();

@@ -17,8 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host microbenchmarks of `bsd`'s run and sleep queues (decision 43; `sys/kern/kern_sched.rs`,
-//! `sys/kern/kern_synch.rs`): what putting a thread on and off a queue costs over the host's
+//! Host microbenchmarks of the run and sleep queues over `bsd`'s threads (decision 43;
+//! `kernel::sched`, `sys/kern/kern_synch.rs`): what putting a thread on and off a queue costs over the host's
 //! machine double (`sys/arch/host`) and the kernel's doubles (`kernel::testutil`). Never part
 //! of a kernel image; it measures and changes nothing.
 //!
@@ -56,11 +56,9 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use bsd::kern::kern_lock::{mtx_enter, mtx_leave};
-use bsd::kern::kern_sched::{remrunqueue, setrunqueue};
 use bsd::kern::kern_synch::{sleep_finish, sleep_setup, unsleep, wakeup};
 use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::kern::proc_glue::{BsdProcessG, BsdThreadG};
-use bsd::kern::sched_bsd::{sched_lock, sched_unlock};
+use bsd::kern::proc_glue::BsdThreadG;
 use bsd::machine::cpu::curcpu;
 use bsd::machine::intr::{IPL_NONE, IPL_SCHED};
 use bsd::machine::{Cpu, Machine};
@@ -68,6 +66,8 @@ use bsd::sys::mutex::Mutex;
 use bsd::sys::param::PWAIT;
 use bsd::sys::proc::{P_INSCHED, Proc, ProcExt, Process, SONPROC};
 use bsd::sys::systm::INFSLP;
+use hal::cpu::thread::sched_lock;
+use kernel::sched::{remrunqueue, setrunqueue};
 
 /// Threads per round.
 const N: usize = 1000;
@@ -98,7 +98,7 @@ fn spread(mut v: Vec<f64>) -> (f64, f64, f64) {
 /// A thread on no queue, placed, as `thread_new` leaves one, of a process of its own
 /// (leaked: the bench's threads live for the run).
 fn thread() -> &'static Proc {
-    let pr: &'static Process = Box::leak(Box::new(Process::new(1, BsdProcessG::new())));
+    let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
     p.place();
     p
@@ -111,7 +111,7 @@ fn main() {
         .collect();
     kernel::testutil::install();
     // The running CPU's scheduler state (`sched_init_cpu`'s scheduler part, N4.5a).
-    kernel::sched::sched_init_cpu::<BsdProcGlue>(hal::cpu::cpu_number());
+    kernel::sched::sched_cpu_join::<BsdProcGlue>(hal::cpu::cpu_number());
     let n = hal::cpu::cpu_number();
 
     let names = [
@@ -160,7 +160,12 @@ fn main() {
                 let mut h = sched_lock();
                 let t = Instant::now();
                 for &p in &threads {
-                    setrunqueue(&mut h, Some(n), black_box(p), prio);
+                    setrunqueue(
+                        &mut h,
+                        Some(n),
+                        hal::ds::pin::pin_static(black_box(p)),
+                        prio,
+                    );
                 }
                 on += t.elapsed();
                 let t = Instant::now();
@@ -168,7 +173,7 @@ fn main() {
                     remrunqueue(&mut h, black_box(p));
                 }
                 off += t.elapsed();
-                sched_unlock(h);
+                drop(h);
             }
             if rep > 0 {
                 ons.push(on.as_nanos() as f64 / (N * ROUNDS) as f64);
@@ -196,7 +201,7 @@ fn main() {
                 unsleep(&mut h, p);
                 p.set_stat(SONPROC);
                 p.p_flag.fetch_and(!P_INSCHED, Ordering::Relaxed);
-                sched_unlock(h);
+                drop(h);
             }
             t.elapsed()
         });
@@ -227,7 +232,7 @@ fn main() {
             let t = Instant::now();
             for _ in 0..N * ROUNDS {
                 let h = sched_lock();
-                sched_unlock(black_box(h));
+                drop(black_box(h));
             }
             t.elapsed()
         });

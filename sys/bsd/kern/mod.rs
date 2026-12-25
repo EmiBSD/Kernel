@@ -37,7 +37,6 @@ pub mod hal_bridges;
 pub mod init_main;
 #[forbid(unsafe_code)]
 pub mod init_sysent;
-pub mod kern_clock;
 #[forbid(unsafe_code)]
 pub mod kern_clockintr;
 #[forbid(unsafe_code)]
@@ -55,8 +54,6 @@ pub mod kern_prot;
 pub mod kern_resource;
 pub mod kern_rwlock;
 #[forbid(unsafe_code)]
-pub mod kern_sched;
-#[forbid(unsafe_code)]
 pub mod kern_sig;
 #[forbid(unsafe_code)]
 pub mod kern_softintr;
@@ -67,8 +64,6 @@ pub mod kern_sysctl;
 // task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still
 // reached at this path by its callers.
 pub use crate::sys::task as kern_task;
-#[forbid(unsafe_code)]
-pub mod kern_tc;
 pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
@@ -80,8 +75,6 @@ pub mod pipe_glue;
 pub mod proc_glue;
 #[cfg(feature = "alloc")]
 pub mod rust_alloc;
-#[forbid(unsafe_code)]
-pub mod sched_bsd;
 #[cfg(feature = "qemu")]
 pub mod selftest;
 #[forbid(unsafe_code)]
@@ -89,13 +82,11 @@ pub mod socket_glue;
 pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
-pub use crate::sys::extent as subr_extent;
 #[forbid(unsafe_code)]
 pub mod subr_log;
 pub mod subr_percpu;
 pub mod subr_pool;
 pub mod subr_prf;
-pub mod subr_prof;
 pub mod subr_tree;
 #[forbid(unsafe_code)]
 pub mod subr_xxx;

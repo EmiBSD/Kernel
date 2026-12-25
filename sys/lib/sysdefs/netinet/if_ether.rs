@@ -403,6 +403,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::reftest::{assert_complete, assert_defines};
 
     #[test]
     fn the_address_tests_read_the_c_bits() {
@@ -428,13 +429,20 @@ mod tests {
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn lengths_match_the_c_header() {
         let defs = crate::base::reftest::defines("sys/netinet/if_ether.h");
-        let _ = crate::base::reftest::assert_defines!(defs;
-            ETHER_ADDR_LEN, ETHER_TYPE_LEN, ETHER_CRC_LEN, ETHER_MIN_LEN, ETHER_MAX_LEN,
-            ETHER_MAX_DIX_LEN, ETHER_VLAN_ENCAP_LEN, ETHER_ALIGN, ETHER_MAX_HARDMTU_LEN,
-            EVL_VLID_MASK, EVL_VLID_NULL, EVL_VLID_MIN, EVL_VLID_MAX, EVL_PRIO_MAX, EVL_PRIO_BITS,
-            EVL_ENCAPLEN, ETHER_CRC_POLY_LE, ETHER_CRC_POLY_BE,
+        let ether = assert_defines!(defs;
+            ETHER_ADDR_LEN, ETHER_TYPE_LEN, ETHER_CRC_LEN, ETHER_HDR_LEN, ETHER_MIN_LEN,
+            ETHER_MAX_LEN, ETHER_MAX_DIX_LEN, ETHER_VLAN_ENCAP_LEN, ETHER_ALIGN,
+            ETHER_MAX_HARDMTU_LEN, ETHER_CRC_POLY_LE, ETHER_CRC_POLY_BE,
         );
-        let _ = crate::base::reftest::assert_defines!(defs; ETHERMTU, ETHERMIN, SIN_PROXY);
+        assert_complete(&defs, "ETHER_", &ether);
+        let evl = assert_defines!(defs;
+            EVL_VLID_MASK, EVL_VLID_NULL, EVL_VLID_MIN, EVL_VLID_MAX, EVL_PRIO_MAX, EVL_PRIO_BITS,
+            EVL_ENCAPLEN,
+        );
+        assert_complete(&defs, "EVL_", &evl);
+        let eth64 = assert_defines!(defs; ETH64_8021_RSVD_PREFIX, ETH64_8021_RSVD_MASK);
+        assert_complete(&defs, "ETH64_", &eth64);
+        let _ = assert_defines!(defs; ETHERMTU, ETHERMIN, SIN_PROXY);
         assert_eq!(defs["RTF_USETRAILERS"], "RTF_PROTO1");
         assert_eq!(defs["RTF_PERMANENT_ARP"], "RTF_PROTO3");
     }

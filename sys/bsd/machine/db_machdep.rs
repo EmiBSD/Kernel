@@ -132,11 +132,6 @@ pub fn db_regs() -> &'static [DbVariable] {
     Machine::db_regs()
 }
 
-/// `db_machine_command_table[]` on the selected machine.
-pub fn db_machine_command_table() -> &'static [DbCommand] {
-    Machine::db_machine_command_table()
-}
-
 /// `db_machine_init` on the selected machine.
 pub fn db_machine_init() {
     Machine::db_machine_init()
@@ -186,4 +181,5 @@ pub fn inst_return(ins: DbExpr) -> bool {
 pub fn inst_call(ins: DbExpr) -> bool {
     Machine::inst_call(ins)
 }
+
 /* </CODE> */

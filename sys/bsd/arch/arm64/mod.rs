@@ -47,7 +47,6 @@ use hal::boot::LoaderArgs;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::sched::SchedstatePercpu;
 use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sig, Sigset};
 use crate::sys::systm::SysArgs;
@@ -64,7 +63,6 @@ impl MachineInfo for Machine {
 
 impl Cpu for Machine {
     type CpuInfo = include::cpu::CpuInfo;
-    type ClockFrame = include::cpu::Clockframe;
     const MAXCPUS: u32 = include::cpu::MAXCPUS;
 
     fn early_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
@@ -138,10 +136,6 @@ impl Cpu for Machine {
         include::cpu::cpu_info_unit(ci)
     }
 
-    fn ci_schedstate(ci: &include::cpu::CpuInfo) -> &SchedstatePercpu {
-        &ci.ci_schedstate
-    }
-
     fn ci_randseed(ci: &include::cpu::CpuInfo) -> &Cell<u32> {
         &ci.ci_randseed
     }
@@ -159,26 +153,6 @@ impl Cpu for Machine {
         ci.core.idepth()
     }
 
-    fn clkf_usermode(frame: &include::cpu::Clockframe) -> bool {
-        include::cpu::clkf_usermode(frame)
-    }
-
-    fn clkf_pc(frame: &include::cpu::Clockframe) -> usize {
-        include::cpu::clkf_pc(frame)
-    }
-
-    fn clkf_intr(frame: &include::cpu::Clockframe) -> bool {
-        include::cpu::clkf_intr(frame)
-    }
-
-    fn need_resched(ci: &include::cpu::CpuInfo) {
-        arm64::machdep::need_resched(ci)
-    }
-
-    fn clear_resched(ci: &include::cpu::CpuInfo) {
-        arm64::machdep::clear_resched(ci)
-    }
-
     fn cpu_sysctl(
         name: &[i32],
         oldp: usize,
@@ -188,22 +162,6 @@ impl Cpu for Machine {
         p: &crate::sys::proc::Proc,
     ) -> Result<(), crate::sys::errno::Errno> {
         arm64::machdep::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
-    }
-
-    fn cpu_unidle(ci: &include::cpu::CpuInfo) {
-        kernel::dev::arm64::cpu::cpu_unidle(ci.ci_cpuid.get() as usize)
-    }
-
-    fn cpu_idle_enter() {
-        arm64::machdep::cpu_idle_enter()
-    }
-
-    fn cpu_idle_cycle() {
-        arm64::machdep::cpu_idle_cycle()
-    }
-
-    fn cpu_idle_leave() {
-        arm64::machdep::cpu_idle_leave()
     }
 
     fn cpu_exit(p: &Proc) {
@@ -219,14 +177,6 @@ impl Cpu for Machine {
         arg: *mut c_void,
     ) {
         arm64::vm_machdep::cpu_fork(p1, p2, stack, tcb, func, arg)
-    }
-
-    fn signotify(p: &Proc) {
-        arm64::machdep::signotify(p)
-    }
-
-    fn need_proftick(p: &Proc) {
-        arm64::machdep::aston(p)
     }
 
     fn proc_pc(p: &Proc) -> usize {
@@ -274,10 +224,6 @@ impl Cpu for Machine {
 
     fn ci_smt_id(ci: &include::cpu::CpuInfo) -> u32 {
         ci.ci_smt_id.get()
-    }
-
-    fn ci_cputype(ci: &include::cpu::CpuInfo) -> i32 {
-        kernel::dev::arm64::cpu::cputype(ci.ci_cpuid.get() as usize)
     }
 
     fn fault(args: core::fmt::Arguments<'_>) {
@@ -628,95 +574,6 @@ impl Intr for Machine {
 
     fn splassert_check(wantipl: i32, func: &str) {
         arm64::intr::arm_splassert_check(wantipl, func)
-    }
-}
-
-/// No I/O APIC and no MP configuration tables: the x86 ACPI drivers (`acpimadt`,
-/// `acpiprt`) are not configured here, so nothing calls this; it answers "none".
-impl crate::machine::mpconfig::MpConfig for Machine {
-    type Ioapic = crate::machine::mpconfig::NoIoapic;
-
-    const MPS_INTPO_DEF: i32 = 0;
-    const MPS_INTPO_ACTHI: i32 = 0;
-    const MPS_INTPO_ACTLO: i32 = 0;
-    const MPS_INTPO_SHIFT: i32 = 0;
-    const MPS_INTPO_MASK: i32 = 0;
-    const MPS_INTTR_DEF: i32 = 0;
-    const MPS_INTTR_EDGE: i32 = 0;
-    const MPS_INTTR_LEVEL: i32 = 0;
-    const MPS_INTTR_SHIFT: i32 = 0;
-    const MPS_INTTR_MASK: i32 = 0;
-    const IOAPIC_REDLO_DEL_MASK: u32 = 0;
-    const IOAPIC_REDLO_DEL_SHIFT: u32 = 0;
-    const IOAPIC_REDLO_DEL_LOPRI: u32 = 0;
-    const IOAPIC_REDLO_DEL_NMI: u32 = 0;
-    const IOAPIC_REDLO_ACTLO: u32 = 0;
-    const IOAPIC_REDLO_LEVEL: u32 = 0;
-    const APIC_INT_VIA_APIC: i32 = 0;
-    const APIC_INT_APIC_SHIFT: i32 = 0;
-    const APIC_INT_PIN_SHIFT: i32 = 0;
-    const ICU_LEN: i32 = 0;
-    const NIOAPIC: bool = false;
-
-    fn lapic_boot_init(_lapic_base: crate::sys::types::Paddr) {}
-
-    fn lapic_cpu_number() -> u32 {
-        0
-    }
-
-    fn mp_attach_cpu(
-        _parent: &crate::sys::device::Device,
-        _apic_id: u32,
-        _acpi_proc_id: u32,
-        _bp: bool,
-        _print: crate::sys::device::CfprintT,
-    ) {
-    }
-
-    fn mp_attach_ioapic(
-        _parent: &crate::sys::device::Device,
-        _memt: crate::machine::bus::BusSpaceTag,
-        _apic_id: i32,
-        _address: crate::machine::bus::BusAddr,
-        _vecbase: i32,
-        _print: crate::sys::device::CfprintT,
-    ) {
-    }
-
-    fn ioapic_find_bybase(_vec: i32) -> Option<&'static Self::Ioapic> {
-        None
-    }
-
-    fn ioapic_apicid(apic: &Self::Ioapic) -> i32 {
-        match *apic {}
-    }
-
-    fn ioapic_vecbase(apic: &Self::Ioapic) -> i32 {
-        match *apic {}
-    }
-
-    fn ioapic_set_ip_map(
-        apic: &Self::Ioapic,
-        _pin: i32,
-        _map: &'static crate::machine::mpconfig::MpIntrMap,
-    ) {
-        match *apic {}
-    }
-
-    fn nioapics() -> i32 {
-        0
-    }
-
-    fn mp_set_busses(
-        _busses: &'static [crate::machine::mpconfig::MpBus],
-        _isa: &'static crate::machine::mpconfig::MpBus,
-    ) {
-    }
-
-    fn mp_set_intrs(_intrs: &'static [crate::machine::mpconfig::MpIntrMap]) {}
-
-    fn mp_busses() -> Option<&'static [crate::machine::mpconfig::MpBus]> {
-        None
     }
 }
 

@@ -22,10 +22,11 @@ draws them.
 | 0 | userland | | outside this repository | | OpenBSD's own programs, binaries unchanged; what they see never changes |
 | 0' | `entry` | | `sys/entry/`, linked into the kernel image (decisions 56 and 58) | 1 (the `no_mangle` attribute that exports its one symbol), 0 assembly, `#![deny(unsafe_code)]` at the root | the door of userland: classifies every trap from a user program (the vector slot, then the exception class) and calls down, `abi` for a system call, `kernel::trap` for the rest, `hal` for an interrupt; no state, nothing registered (`docs/ENTRY.md`) |
 | 1 | `abi` | Application Binary Interface | `sys/abi/`, linked into the kernel image (decision 47) | 0, `#![forbid(unsafe_code)]` | the contract in bytes between the kernel and the binaries of userland: the syscall numbers, the `#[repr(C)]` structs (`stat`, `kevent`, `sockaddr`, `kinfo_*`), the ioctl and sysctl encodings, errno. Translation only, no logic (decision 21): bytes to the kernel's types, one `KernelApi` entry per syscall, an errno from its `Result`. Byte-identical to OpenBSD's, so its userland runs unchanged |
-| 2 | `kernel` | | `sys/kernel/` | 0, `#![forbid(unsafe_code)]` at the root; the compiler refuses one | every decision the operating system makes: memory, processes, the scheduler, signals, descriptors, kqueue, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first. Reaches what has not moved out of `bsd` only through a bridge trait registered in `hal` (`bridges.toml`, 0 rows at N9) |
+| 2 | `kernel` | | `sys/kernel/` | 0, `#![forbid(unsafe_code)]` at the root; the compiler refuses one | every decision the operating system makes: memory, processes, the scheduler, signals, descriptors, kqueue, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first. Reaches what has not moved out of `bsd` only through a bridge trait registered in `hal` (`bridges.toml`, no open row at N9 but those only amd64's frozen tree uses, N10's) |
 | 3 | `hal` | Hardware Abstraction Layer | `sys/hal/` | the only `unsafe` of the system, under `hal_ceiling`, every site with a soundness proof, Miri on its host tests | the hardware (page tables and the pmaps, traps, the syscall entry, the context switch, the interrupt level, MMIO, caches, early boot) and the runtime written new (locks that own their data, typed pools, owned memory, `OnceStatic`, the typed user copy, per-CPU data, the bridge registry, the system call trap's registration and `UserRegs`, the view of the trap frame it hands `abi`, decision 53). Its API towards `kernel` is safe: `cargo xtask hal-check` refuses a `pub unsafe fn` |
 | 3' | `lib` | | `sys/lib/libkern/`, `sys/lib/libz/` | 0 (`unsafe-report`, 141 files at 701f187b; 10 at N1) | the leaf crates below `hal`: `libkern`, what the C kernel takes from libc (string and memory routines, `strlcpy`, `crc32`, siphash; `StaticCell` is `bsd`'s, `sys/bsd/sys/staticcell.rs`, and `explicit_bzero` is `hal`'s, decision 55), and `libz`, what the kernel compiles of zlib (crc32, adler32, deflate, inflate). Both depend on nothing of ours; `hal` depends on `libkern` |
 | legacy | `bsd` | | `sys/bsd/` (`sys/` itself until 2026-11-26), named after OpenBSD's kernel image `/bsd` | 9,490 at the N4 close, 0 files at N9 | the LandingZone tree: OpenBSD's kernel ported file by file, the kernel that boots and passes every smoke while its subsystems move into `kernel` and `hal`. Calls down into the three crates, never the reverse; registers the bridge implementations in `hal` at boot and hands `KernelApi` to `abi::abi_init` |
+| frozen | | | `sys/frozen/` (N9.0.4) | counted apart, gates nothing | amd64's half of the LandingZone tree and ntfs(4), which only amd64's GENERIC has: in no crate, not compiled, not one byte changed (decision 44). N10 redesigns it into `hal` and `kernel` |
 | 4 | hardware | | | | QEMU amd64 and arm64, real machines |
 
 Beside the layers, outside the crates of the design and unchanged: the boot loaders (`sys/boot/`: LZ's `sys/stand/`,
@@ -66,7 +67,7 @@ No `src/` directory (`[lib] path = "lib.rs"`), so C and Rust paths differ only b
 
 ### Repository layout (2026-11-26)
 
-`sys/` holds seven purpose directories (the user's decision of 2026-11-26, `entry/` added by decisions 56 and 58): `abi/`, `entry/`, `hal/`,
+`sys/` holds seven purpose directories (the user's decision of 2026-11-26, `entry/` added by decisions 56 and 58) and, since N9.0.4, `frozen/` (below): `abi/`, `entry/`, `hal/`,
 `kernel/` and `lib/` (`sysdefs`, `libkern`, `libz`), the crates of the design; `bsd/`, the
 whole LZ tree, legacy, deleted at N9; and `boot/`, the boot loaders, separate binaries outside
 the zero-unsafe plan: `libsa/`, `efi/`, `loader/` (boot(8)), `arm64/` and `amd64/` (the efiboot crates, amd64's with
@@ -76,13 +77,18 @@ a loader: it is the kernel binary's own boot entry (`bsd`'s `mod stand`: `hal`'s
 are all that is left), and `unsafe-report` counts it with `bsd` since decision 57, because it is
 compiled into the kernel image. `init/` stays at the root.
 
+`frozen/` is what N9 leaves of LZ's tree for N10 (N9.0.4, 2026-12-24): amd64's `arch/amd64/`, the
+drivers and machine files only it compiled, and `ntfs/`. No crate names it, no cfg reaches it and
+`lz check` keeps it byte-identical to LZ (`inherited`) or as its last adaptation left it; its
+names of what `bsd` has deleted since are amd64's rows of `docs/SCAFFOLDING.md`.
+
 LZ's tree is flat (`sys/kern/`, `sys/lib/libsa/`, `sys/stand/`, `sys/arch/<arch>/stand/`), and
 every LZ path in this repository is LZ's: `lineage.toml`'s `lz` lists and fn rows, the
 `lz-sync.toml` records, ROADMAP's scope cells, the citations of `reference/emibsd-lz`, the
 `LZ:` trailers. One map turns a native path into LZ's, `lz_flat` in `tools/xtask/src/main.rs`:
 `sys/bsd/<x>` is `sys/<x>`; `sys/boot/libsa/`, `efi/`, `loader/` are `sys/lib/libsa/`,
 `sys/stand/efi/`, `sys/stand/boot/`; `sys/boot/<arch>/<x>` is `sys/arch/<arch>/stand/efiboot/<x>`
-(amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`: `sys/arch/amd64/stand/libsa/`).
+(amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`: `sys/arch/amd64/stand/libsa/`); `sys/frozen/<x>` is `sys/<x>`.
 `lz check` compares an inherited module with the LZ file it names that way, `unsafe-report`
 keeps LZ's row names (`kern`, `dev/pci`, `arch/arm64`, `lib/libsa`), `/progress` matches
 ROADMAP's rows through it, and `cargo xtask lz patch` applies an LZ commit through its inverse
@@ -172,8 +178,8 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 | `sys/kern/subr_prf.c` | `sys/bsd/kern/subr_prf.rs` |
 | `sys/sys/proc.h` (`struct proc`) | `sys/bsd/sys/proc.rs` (`pub struct Proc`) |
 | `sys/kern/kern_fork.c` (`fork1()`) | `sys/bsd/kern/kern_fork.rs` (`impl Proc { pub fn fork1 }` or `pub fn fork1`) |
-| `sys/arch/amd64/amd64/pmap.c` | `sys/bsd/arch/amd64/amd64/pmap.rs` |
-| `sys/arch/amd64/include/pte.h` | `sys/bsd/arch/amd64/include/pte.rs` |
+| `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |
+| `sys/arch/amd64/include/pte.h` | `sys/frozen/arch/amd64/include/pte.rs` |
 | `sys/lib/libkern/strlcpy.c` | `sys/lib/libkern/strlcpy.rs` |
 | `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/bsd/net/if_.rs`, `sys/bsd/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
 | `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/bsd/stand/` (the kernel's own entry from them: `bootarg.rs`). Limine, the stand-in used until M14, was removed (decision 57) |
@@ -479,45 +485,19 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 | `qemu` | — | QEMU-only exits (`isa-debug-exit`, semihosting), the boot self-tests, the TSC under TCG and the `uptime went backwards` check |
 | `inet6` | `option INET6` | IPv6: the `#ifdef INET6` sites outside `sys/netinet6` and `inet6domain` in `domains[]`; default, as in GENERIC. `sys/netinet6` itself (and the IPv6 tables and usrreqs it names, `route6_cache`, `tcp6_usrreqs`, ...) always compiles, like a library nothing reaches without the option, so the tree builds both ways |
 | `multiprocessor` | `option MULTIPROCESSOR` | a default since decision 40 (the user, 2026-10-17): the MULTIPROCESSOR kernel is the only one built (every recipe, image, smoke and host test; `hal`, `kernel` and `abi` have no such option, their code is MULTIPROCESSOR only), and `bsd`'s `lib.rs` refuses a build without it. Until then it was off by default and `smoke-up` booted a kernel built without it; now `smoke-up` boots this one with `-smp 1`. The uniprocessor branches still in `bsd`'s inherited and adapted modules are unbuilt and go when N4 redesigns those files. Since M11e every `just smoke` recipe boots it, since 2026-10-07 with `-smp 2` but for the `smp4` group ("Parallel smokes"). M11a: `MAXCPUS` 255/256, the kernel lock and the spinning mutex (`kern_lock.c`), the Limine MP request and the application processors' start (see "Deviations"); `just smoke-mp` boots it with `-smp 4`. M11d: `NET_TASKQ` 8 softnet queues, `softnet_percpu` keeps one per CPU; `just smoke-net-mp` runs both VMs of the two-VM smokes on it |
-| `ntfs` | `option NTFS` | the read-only NTFS file system (`sys/ntfs`) and its `vfsconflist[]` entry; default, but compiled only where the architecture's GENERIC has it (amd64): see below |
 | `fuse` | `option FUSE` | FUSE (`sys/miscfs/fuse`), its `vfsconflist[]` entry, `cdevsw[]` 92 (`/dev/fuse0`) and `fuseattach` in `pdevinit[]`; default, as in GENERIC |
-| `viocon` | amd64 GENERIC's commented-out `#viocon* at virtio?` | viocon(4) (M16d) in neither GENERIC: the feature stands for uncommenting the line, so amd64's `ioconf.rs` gets the `viocon* at virtio?` entry and `cdevsw[]` 94 its entry points (`NVIOCON` 1, 0 without the feature as `config(8)` counts it: `ENXIO`); arm64's GENERIC has no such line, so nothing changes there. `dev/pv/viocon.rs` compiles on every build, so `just clippy` and the host tests cover it either way; off by default |
 
 More appear as they are needed (`small_kernel`, ...), one per `option(4)`.
 
-An `option` that only some architectures' GENERIC sets (M10d: `option NTFS`, in
-`arch/amd64/conf/GENERIC` alone) cannot be a per-target cargo feature, so `sys/build.rs` plays
-`config(8)`'s part: its `ARCH_OPTIONS` table names the feature, a cfg and the architectures,
-and it emits the cfg (`option_ntfs`) when the feature is on and the target is one of them, or
-a host build (so the host tests cover the code). The code is gated on the cfg, not on the
-feature: the arm64 kernel has no NTFS, as OpenBSD's arm64 GENERIC has none, and generic code
-still never names an architecture.
-
-A machine-independent driver that `files.<arch>` lists only for some architectures and whose
-C uses those machines' headers directly (M12: `dev/fdt/pciecam.c`, written against `struct
-machine_pci_chipset`, `struct bus_space`, `struct machine_intr_handle`) is gated the same
-way: `sys/build.rs`'s `ARCH_MACHINE` table emits cfg `machine_pci_chipset` for arm64
-bare-metal builds (never for host, whose double has none of these headers), the driver's
-module is `#[cfg(machine_pci_chipset)]`, and it reaches the machine items through
-`sys/machine/pci_chipset.rs`, which re-exports them from `crate::arch::current` under the
-same cfg. Generic code still never names an architecture; the alternative, a dozen contract
-methods with fake amd64 and host implementations, would make the driver unlike its C and the
-fakes untestable anyway. The price: such a driver has no host tests, like arch code.
-M16e adds the x86 counterpart, cfg `machine_x86` (amd64 only) with `sys/machine/x86.rs`, for
-`dev/acpi/acpidmar.c` (the VT-d and AMD-Vi IOMMUs), which builds its own `struct pic` and
-`struct bus_dma_tag` over the `_bus_dma*` functions, walks page tables through the direct map
-with `pmap_flush_cache`, reads `bios_memmap` and builds an MSI `pci_intr_handle_t`. There the
-driver's items carry the cfg one by one, so the header part of the file (registers, table
-entries, source ids, the device scope parser) still compiles on every target and keeps its
-host tests. `dev/acpi/acpicpu_x86.c` (acpicpu(4), M16e) is written against it the same way: it
-sets the machine's `cpu_idle_cycle_fcn` and `cpu_suspend_cycle_fcn`, links itself into
-`struct cpu_info` (`ci_acpicpudev`, `ci_mwait`) and idles with `hlt`, `inb` or
-`monitor`/`mwait`; its `_CST`/`_PSS` parsing and its choice of an idle state are plain
-functions with host tests. M16a's ISA floppy stack is the third user: isadma(4)'s maps ask
-for `BUS_DMA_24BIT` (its attachment carries the cfg, the rest of `isadma.c` is generic), and
-fdc(4), fd(4) and `fdlink.h` are gated as whole modules, since nearly every item names
-`<machine/ioctl_fd.h>`'s `struct fd_type` or the RTC's NVRAM diskette byte; their register
-headers (`fdreg.h`, `nec765reg.h`) compile everywhere with their host tests.
+An `option` that only some architectures' GENERIC sets (`option NTFS`, in amd64's alone), a driver
+`files.<arch>` lists only for amd64 (the ISA stack, VT-d, the VGA console) and amd64 GENERIC's
+commented-out `viocon` were cfgs and cargo features of `bsd` until N9.0.4: `sys/bsd/build.rs`
+played `config(8)`'s part with `ARCH_OPTIONS` (`option_ntfs`, `bsd_machine_*`) and `ARCH_MACHINE`
+(`machine_pci_chipset`, `machine_x86`). arm64 is the only machine built until N10 (decision 44) and
+what those cfgs gated is in `sys/frozen/`, in no crate, so the tables, the cfgs' settings and the two features
+are gone; the build script only declares, unset, the names that dead text of files later N9
+slices delete still carries (`NEVER_SET`). N10 decides, crate by crate, how an amd64-only driver is
+selected. `docs/SCAFFOLDING.md` has the rows.
 
 ## Dependencies
 
@@ -526,7 +506,7 @@ headers (`fdreg.h`, `nec765reg.h`) compile everywhere with their host tests.
 | (none for Limine) | (history: `sys/stand/limine.rs`, deleted by decision 57) | the `limine` crate was dropped: 0.6+ needs nightly (`ptr_metadata`), 0.5 is stable but frozen at base revision 3. The protocol was about twenty `#[repr(C)]` structs written from `PROTOCOL.md` |
 | `bitflags` | `sys/` | typed flag sets for `#define` groups; a macro, no runtime |
 | (none for lists and trees) | `sys/sys/queue.rs`, `sys/sys/tree.rs` | `intrusive-collections` was dropped at M1: the OpenBSD macros are short, their semantics are the project's to keep, and a crate's policy changes would bind us as the `limine` crate's did |
-| `libsa`, `loader` (was `boot`), `efi` | `sys/lib/libsa`, `sys/stand/boot`, `sys/stand/efi` | not crates.io crates: OpenBSD code ported here (M14), split into crates as OpenBSD builds libsa as a library and compiles `sys/stand/boot` into every boot program; the boot loaders (`sys/arch/amd64/stand/efiboot`, package `efiboot-amd64`) depend on them, the kernel does not. `libsa` dev-depends on `bsd` for the host tests that pin its header layouts to the kernel's |
+| `libsa`, `loader` (was `boot`), `efi` | `sys/lib/libsa`, `sys/stand/boot`, `sys/stand/efi` | not crates.io crates: OpenBSD code ported here (M14), split into crates as OpenBSD builds libsa as a library and compiles `sys/stand/boot` into every boot program; the boot loaders (`sys/arch/amd64/stand/efiboot`, package `efiboot-amd64`) depend on them, the kernel does not. `libsa` dev-depends on `kernel` (FFS's structures on the disk) and `sysdefs` for the host tests that pin its header layouts to the kernel's (on `bsd` until N9.0.5) |
 | `sysdefs` | `sys/lib/sysdefs` | not a crates.io crate: our own leaf crate (decision 54), OpenBSD's basic types, constants and `#[repr(C)]` ABI structures, `forbid(unsafe_code)`, no dependencies |
 | `crypto` | `sys/lib/crypto` | not a crates.io crate: our own leaf crate (decision 59, U5 and U6; built by N8.1), OpenBSD's cryptographic primitives moved out of `kernel::crypto` and `bsd` so the framework, IPsec, WireGuard and softraid stand on one copy; `forbid(unsafe_code)`, no state, no allocation; depends on `sysdefs`, `libkern` and `hal` (the wipe alone: `hal::mem::explicit_bzero`, `explicit_bzero_pod`) |
 | `proptest` | dev-only | property tests for libkern |
@@ -1306,7 +1286,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `mp_*` globals and the x86 attach arguments through the `machine::mpconfig` contract
   (`<machine/mpconfig.h>`; `struct mp_bus`/`struct mp_intr_map` are defined there because
   the generic drivers build them, the MP-spec and I/O APIC constants are associated
-  constants), which arm64 and the host double implement as a machine without I/O APICs.
+  constants), frozen with them (`sys/frozen/machine/mpconfig.rs`, N9.0.5): nothing on arm64
+  or the host reaches it.
 - The kernel lock (M11a, audited in M11e). M11a took it around everything ported against one
   CPU, OpenBSD's own way of bringing code under MP. M11e audited every `MULTIPROCESSOR` site
   and every `KERNEL_LOCK` the port had kept as a comment, module by module, and now the lock
@@ -1803,8 +1784,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   tested on the machines instead, by a boot self-test each `cpu_configure` runs on its own tag
   (`selftest: bus_dma ok`). Since `km_alloc` maps `kernel_map` space (`kp_none` gives virtual
   space only), `bus_dmamem_map` and the bounce maps work on both machines.
-  Since N7.14a `machine::bus`'s `BusDma` is amd64's alone (`machine_x86`, until N10): arm64's
-  DMA is the kernel's (`kernel::dev::bus_dma`'s traits, `kernel::dev::arm64::bus_dma`'s tag).
+  `machine::bus`'s `BusDma` was amd64's alone from N7.14a and left at N9.0.4 (N10 reads it in the
+  history, at ca034ec11): arm64's DMA is the kernel's (`kernel::dev::bus_dma`'s traits, `kernel::dev::arm64::bus_dma`'s tag).
 - PCI (M7b): `dev/pci/pci.c`, `pci_map.c`, `pci_subr.c`, `pci_quirks.c` and the headers are
   OpenBSD's; the machine side is `machine::pci_machdep`. On amd64, without ACPI, mainbus
   attaches `pci0` for bus 0 (as the C does when `acpi_haspci` is false) and configuration

@@ -152,7 +152,7 @@ version = "0.0.1"
 name = "libsa"
 version = "0.0.1"
 dependencies = [
- "bsd",
+ "kernel",
  "libkern",
  "libz",
  "sysdefs",

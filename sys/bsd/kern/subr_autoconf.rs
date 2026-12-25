@@ -103,10 +103,11 @@
 //!   call that names it makes a shadow node for the call, not in the tree, which gives no
 //!   reference back.
 //! - `parsedisk` returns the device it names as `&'static Device` (the C's pointer kept as
-//!   `bootdv`): it takes one `dv_ref` it never gives back ([`device_hold`]), so the block is
+//!   `bootdv`): it takes one `dv_ref` it never gives back (the C's `device_ref`), so the block is
 //!   never freed (docs/SCAFFOLDING.md).
-//! - `NMPATH` is 0: `mpath(4)` is not in the machines' `ioconf.rs` (`scsi/mpath.c` is not
-//!   ported), so `device_mpath` returns `None`, as the C compiles it with a count of 0.
+//! - `NMPATH` is 0: `mpath(4)` is not configured on arm64; amd64's GENERIC has it
+//!   (`mpath0 at root`), and `scsi/mpath.c` is not ported. `device_mpath` went at
+//!   N9.0.5: on arm64 it could only answer that there is none; N10 needs amd64's.
 //! - The `hotplug(4)` gap and `autoconf_verbose` are the kernel's (`kernel::dev::autoconf`).
 
 use core::any::Any;
@@ -119,7 +120,7 @@ use hal::mem::pool::AnyArc;
 use kernel::dev::autoconf::{self as kac, ConfigGlue, RowTable};
 pub use kernel::dev::autoconf::{AUTOCONF_SERIAL, AUTOCONF_VERBOSE, CONFIG_PENDING};
 use kernel::dev::device::{
-    Aux, ConfigRow, Deferred, DevRef, Device as Node, DriverOps, Ident, Match, UnitTable,
+    Aux, ConfigRow, DevRef, Device as Node, DriverOps, Ident, Match, UnitTable,
 };
 
 use crate::kassert;
@@ -128,8 +129,7 @@ use crate::kern::kern_malloc::{free, malloc, mallocarray};
 use crate::kern::subr_prf::{Str, panic};
 use crate::machine::autoconf::{cfdata, cfroots, device_register, mainbus_cd};
 use crate::sys::device::{
-    CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, CfscanT, DVF_ACTIVE, Devclass, Device,
-    SoftcMatch,
+    CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, DVF_ACTIVE, Devclass, Device, SoftcMatch,
 };
 use crate::sys::errno::Errno;
 use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
@@ -164,10 +164,6 @@ impl Drop for LegacySoftc {
         }
     }
 }
-
-/// A legacy driver's `fn(&Device)` deferred by `config_defer`/`config_mountroot`, the
-/// kernel's [`Deferred::arg`].
-struct LegacyFn(fn(&Device));
 
 /// The machine's table and the state autoconfiguration reads, for the kernel.
 struct BsdConfigGlue;
@@ -242,17 +238,6 @@ fn shadow(n: &Node) -> &LegacySoftc {
         Some(ls) => ls,
         None => panic(format_args!("autoconf: {} has no legacy header", n.xname())),
     }
-}
-
-/// `parsedisk`'s device, kept for ever: one `dv_ref` taken and never given back, so the
-/// block is never freed (the boot device the C keeps as a pointer).
-pub fn device_hold(n: &Node) -> &'static Device {
-    let dv = legacy_device(n);
-    device_ref(dv);
-    // SAFETY: the reference just taken is never given back, so `dv_ref` never reaches 0 and
-    // `device_unref`, the only place the block is freed, never frees it: it lives for the
-    // rest of the kernel's life. Only shared references to the header are made.
-    unsafe { NonNull::from(dv).as_ref() }
 }
 
 /// A kernel node's handle for the legacy `cfdata` row.
@@ -521,32 +506,6 @@ pub fn config_search(fn_: Option<CfmatchT>, parent: &Device, aux: *mut c_void) -
     .map(release)
 }
 
-/// `config_scan`: iterate over all potential children of some device, calling the given
-/// function for each one.
-pub fn config_scan(fn_: CfscanT, parent: &Device) {
-    let p = node_of(parent);
-    kac::config_scan(
-        &|par: &DevRef, m: Match| fn_(legacy_device(par), release(m)),
-        &p,
-    );
-}
-
-/// `config_rootsearch`: find the given root device. This is much like `config_search`, but
-/// there is no parent.
-pub fn config_rootsearch(
-    fn_: Option<CfmatchT>,
-    rootname: &[u8],
-    aux: *mut c_void,
-) -> Option<CfMatch> {
-    let sub = fn_.map(|f| submatch(f, aux));
-    kac::config_rootsearch(
-        sub.as_ref().map(|s| s as kac::Submatch<'_>),
-        rootname,
-        &aux_of(aux),
-    )
-    .map(release)
-}
-
 /// `config_found_sm`: the given `aux` argument describes a device that has been found on the
 /// given parent, but not necessarily configured. Locate the configuration data for that
 /// device (using the submatch function provided, or using candidates' `ca_match`
@@ -579,12 +538,6 @@ pub fn config_found(
     config_found_sm(parent, aux, print, None)
 }
 
-/// `config_rootfound`: as `config_found_sm`, but for root devices.
-pub fn config_rootfound(rootname: &[u8], aux: *mut c_void) -> Option<NonNull<Device>> {
-    let d = kac::config_rootfound(rootname, &aux_of(aux))?;
-    Some(NonNull::from(legacy_device(&d)))
-}
-
 /// `config_attach`: attach a found device. Allocates memory for device variables.
 pub fn config_attach(
     parent: Option<&Device>,
@@ -602,14 +555,6 @@ pub fn config_attach(
         pr.as_ref().map(|f| f as kac::Print<'_>),
     );
     NonNull::from(legacy_device(&d))
-}
-
-/// `config_make_softc`: allocates the softc of a device `cf` describes below `parent`, picks
-/// its unit, names it and makes room for it in the driver's `cd_devs`; the caller owns it
-/// (it attaches it or frees it).
-pub fn config_make_softc(parent: Option<&Device>, cf: &'static Cfdata) -> NonNull<Device> {
-    let p = parent.map(node_of);
-    release_softc(kac::config_make_softc(p.as_ref(), cf)).into_raw()
 }
 
 /// `config_detach`: detach a device. Optionally forced (e.g. because of hardware removal) and
@@ -630,88 +575,10 @@ pub unsafe fn config_detach(dev: NonNull<Device>, flags: i32) -> Result<(), Errn
     kac::config_detach(n, flags)
 }
 
-/// `config_deactivate`: clears `DVF_ACTIVE` and tells the device (`DVACT_DEACTIVATE`); the
-/// flag comes back if the device refuses.
-pub fn config_deactivate(dev: &Device) -> Result<(), Errno> {
-    kac::config_deactivate(&node_of(dev))
-}
-
-/// The legacy function of a deferral, for the kernel.
-fn run_deferred(dev: &DevRef, arg: Option<&AnyArc>) {
-    match arg.and_then(|a| a.downcast_ref::<LegacyFn>()) {
-        Some(f) => (f.0)(legacy_device(dev)),
-        None => panic(format_args!(
-            "autoconf: a legacy deferral without its function"
-        )),
-    }
-}
-
-/// The kernel's record of a legacy deferral (the C's `malloc`ed `struct deferred_config`).
-fn deferred(func: fn(&Device), what: &str) -> Deferred {
-    match MArc::new(M_DEVBUF, hal::mem::malloc::M_NOWAIT, LegacyFn(func)) {
-        Some(f) => Deferred {
-            func: run_deferred,
-            arg: Some(MArc::erase(f)),
-        },
-        None => panic(format_args!("{what}: can't allocate defer structure")),
-    }
-}
-
-/// `config_defer`: defer the configuration of the specified device until all of its parent's
-/// devices have been attached.
-pub fn config_defer(dev: &Device, func: fn(&Device)) {
-    kac::config_defer(&node_of(dev), deferred(func, "config_defer"));
-}
-
-/// `config_mountroot`: defer the configuration of the specified device until after root file
-/// system is mounted.
-pub fn config_mountroot(dev: &Device, func: fn(&Device)) {
-    kac::config_mountroot(&node_of(dev), deferred(func, "config_mountroot"));
-}
-
-/// `config_process_deferred_children`: process the deferred configuration queue for a
-/// device.
-pub fn config_process_deferred_children(parent: &Device) {
-    kac::config_process_deferred_children(&node_of(parent));
-}
-
 /// `config_process_deferred_mountroot`: process the deferred configuration queue after the
 /// root file system is mounted.
 pub fn config_process_deferred_mountroot() {
     kac::config_process_deferred_mountroot();
-}
-
-/// `config_pending_incr`: manipulate the `config_pending` semaphore.
-pub fn config_pending_incr() {
-    kac::config_pending_incr();
-}
-
-/// `config_pending_decr`.
-pub fn config_pending_decr() {
-    kac::config_pending_decr();
-}
-
-/// `config_detach_children`: detaches every child of `parent`, last attached first.
-pub fn config_detach_children(parent: &Device, flags: i32) -> Result<(), Errno> {
-    kac::config_detach_children(&node_of(parent), flags)
-}
-
-/// `config_suspend`: hands `act` to the device's `ca_activate`, or to its children when it
-/// has none.
-pub fn config_suspend(dev: &Device, act: i32) -> Result<(), Errno> {
-    kac::config_suspend(&node_of(dev), act)
-}
-
-/// `config_suspend_all`: `config_suspend` on the `mpath` and `mainbus` trees, in the order
-/// that suits `act`.
-pub fn config_suspend_all(act: i32) -> Result<(), Errno> {
-    kac::config_suspend_all(act)
-}
-
-/// `config_activate_children`: call the `ca_activate` for each of our children, letting each
-/// decide whether they wish to do the same for their children and more.
-pub fn config_activate_children(parent: &Device, act: i32) -> Result<(), Errno> {
-    kac::config_activate_children(&node_of(parent), act)
 }
 
 /// `device_lookup`: lookup a device in the cfdriver device array. Does not return a device if
@@ -733,20 +600,6 @@ pub fn device_lookup(cd: &Cfdriver, unit: i32) -> Option<NonNull<Device>> {
 
     device_ref(d);
     Some(dv)
-}
-
-/// `device_mainbus`: the root bus, once it is attached.
-pub fn device_mainbus() -> Option<NonNull<Device>> {
-    let cd = mainbus_cd();
-    if cd.cd_ndevs.get() < 1 {
-        return None;
-    }
-    cd.cd_dev(0)
-}
-
-/// `device_mpath`: the `mpath(4)` root; `NMPATH` is 0 (see the module's deviations).
-pub fn device_mpath() -> Option<NonNull<Device>> {
-    None
 }
 
 /// `device_ref`: increments the ref count on the device structure. The device structure is
@@ -968,6 +821,7 @@ impl ConfigGlue for BsdConfigGlue {
         BOOTHOWTO.fetch_or(flags, Ordering::Relaxed);
     }
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -984,12 +838,11 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::init_main::set_rootvp;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::machine::Machine;
     use crate::sys::device::{
-        CD_INDIRECT, CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,
-        FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, QUIET, UNCONF,
+        CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,
+        FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR,
     };
 
     /// A C string up to its first NUL.
@@ -1046,16 +899,6 @@ mod tests {
             RESUMED.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
-    }
-
-    fn child_print(_aux: *mut c_void, pnp: Option<&[u8]>) -> i32 {
-        PRINTED.fetch_add(1, Ordering::Relaxed);
-        if pnp.is_some() { UNCONF } else { QUIET }
-    }
-
-    fn deferred(dev: &Device) {
-        assert_eq!(dev.cfdata().cf_driver.cd_name, b"tchild");
-        DEFERRED_RAN.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A fresh test `ioconf` (state lives in the tables, so every test gets its own) with
@@ -1171,6 +1014,13 @@ mod tests {
             d = kac::alldevs_next(Some(&n));
         }
         v
+    }
+
+    /// The root device `rootname`, attached by the kernel as mainbus is (`cpu_configure`),
+    /// by its legacy header: a legacy root's own, a native one's shadow.
+    fn rootfound(rootname: &[u8]) -> Option<NonNull<Device>> {
+        let d = kac::config_rootfound(rootname, &aux_of(ptr::null_mut()))?;
+        Some(NonNull::from(legacy_device(&d)))
     }
 
     /// A native driver (a kernel `DriverOps`, as `Cfdata::native` names one) with its own
@@ -1304,38 +1154,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rootfound_attaches_the_named_root() {
-        let (_g, table, root_cd, _) = setup(0);
-        assert!(config_rootfound(b"nosuchroot", ptr::null_mut()).is_none());
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        assert_eq!(name(root), b"troot0");
-        assert_eq!(ROOT_ATTACHED.load(Ordering::Relaxed), 1);
-        assert_eq!(table[0].cf_fstate.get(), FSTATE_FOUND);
-        assert_eq!(root_cd.cd_dev(0), Some(root));
-        assert_eq!(alldevs(), [b"troot0".to_vec()]);
-        // SAFETY: just attached.
-        let r = unsafe { root.as_ref() };
-        assert_eq!(
-            r.dv_ref.load(Ordering::Relaxed),
-            1,
-            "the node's (config_make_softc's and config_attach's are its handles)"
-        );
-        assert!(r.dv_flags.get() & DVF_ACTIVE != 0);
-        assert!(r.parent().is_none());
-        // The header mirrors its node, which the driver's unit table holds.
-        let n = root_cd.cd_units.get(0).expect("troot0's node");
-        assert!(ptr::eq(legacy_device(&n), r));
-        assert_eq!(n.xname(), "troot0");
-        assert_eq!(root_cd.cd_ndevs.get() as usize, root_cd.cd_units.len());
-    }
-
     /// The block goes only when the node's last handle and the last legacy `device_ref` are
     /// both gone.
     #[test]
     fn a_legacy_block_outlives_both_counts() {
         let (_g, _, _, child_cd) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
+        let root = rootfound(b"troot").expect("troot0");
         // SAFETY: attached above.
         let r = unsafe { root.as_ref() };
         let mut yes = ChildArgs { pri: 1 };
@@ -1359,188 +1183,13 @@ mod tests {
     }
 
     #[test]
-    fn starred_children_take_increasing_units() {
-        let (_g, table, _, child_cd) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut yes = ChildArgs { pri: 1 };
-        let a = config_found(r, aux(&mut yes), Some(child_print)).expect("tchild0");
-        let b = config_found(r, aux(&mut yes), Some(child_print)).expect("tchild1");
-        assert_eq!(name(a), b"tchild0");
-        assert_eq!(name(b), b"tchild1");
-        assert_eq!(table[1].cf_unit.get(), 2);
-        assert_eq!(table[1].cf_fstate.get(), FSTATE_STAR);
-        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 2);
-        assert_eq!(
-            PRINTED.load(Ordering::Relaxed),
-            2,
-            "once each, with pnp == NULL"
-        );
-        assert_eq!(child_cd.cd_dev(1), Some(b));
-        assert_eq!(alldevs().len(), 3);
-    }
-
-    #[test]
-    fn an_unmatched_device_is_printed_not_configured() {
-        let (_g, _, _, _) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut no = ChildArgs { pri: 0 };
-        assert!(config_found(r, aux(&mut no), Some(child_print)).is_none());
-        assert_eq!(PRINTED.load(Ordering::Relaxed), 1);
-        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn indirect_parents_match_against_softcs() {
-        let (_g, _, _, child_cd) = setup(CD_INDIRECT);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut yes = ChildArgs { pri: 3 };
-        let m = config_search(None, r, aux(&mut yes)).expect("a match");
-        assert!(matches!(m, CfMatch::Softc(_)));
-        let child = config_attach(Some(r), m, aux(&mut yes), None);
-        assert_eq!(name(child), b"tchild0");
-        assert_eq!(child_cd.cd_dev(0), Some(child));
-        // A losing softc is freed: nothing is left behind in cd_devs.
-        let mut no = ChildArgs { pri: 0 };
-        assert!(config_search(None, r, aux(&mut no)).is_none());
-        assert!(child_cd.cd_dev(1).is_none());
-    }
-
-    #[test]
-    fn detach_frees_the_unit_for_reuse() {
-        let (_g, table, _, child_cd) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut yes = ChildArgs { pri: 1 };
-        let a = config_found(r, aux(&mut yes), None).expect("tchild0");
-        let b = config_found(r, aux(&mut yes), None).expect("tchild1");
-        let serial = AUTOCONF_SERIAL.load(Ordering::Relaxed);
-
-        // SAFETY: attached, not used afterwards.
-        assert_eq!(unsafe { config_detach(b, DETACH_QUIET) }, Ok(()));
-        assert_eq!(table[1].cf_unit.get(), 1, "the last starred unit is reused");
-        assert!(child_cd.cd_dev(1).is_none());
-        assert_eq!(AUTOCONF_SERIAL.load(Ordering::Relaxed), serial + 1);
-        let c = config_found(r, aux(&mut yes), None).expect("tchild1 again");
-        assert_eq!(name(c), b"tchild1");
-
-        // The root has no ca_detach: it fails after the deactivation, which the C keeps (and
-        // which reached the children through config_activate_children).
-        // SAFETY: attached; on failure it stays attached.
-        let rv = unsafe { config_detach(root, DETACH_QUIET) };
-        assert_eq!(rv, Err(Errno::EOPNOTSUPP));
-        assert!(r.dv_flags.get() & DVF_ACTIVE == 0);
-        // SAFETY: still attached.
-        assert!(unsafe { a.as_ref() }.dv_flags.get() & DVF_ACTIVE == 0);
-
-        assert_eq!(config_detach_children(r, DETACH_QUIET), Ok(()));
-        assert_eq!(alldevs(), [b"troot0".to_vec()]);
-        assert_eq!(
-            child_cd.cd_ndevs.get(),
-            0,
-            "the empty cd_devs array is freed"
-        );
-    }
-
-    #[test]
-    fn device_lookup_takes_a_reference_on_active_devices() {
-        let (_g, _, _, child_cd) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut yes = ChildArgs { pri: 1 };
-        let a = config_found(r, aux(&mut yes), None).expect("tchild0");
-        // SAFETY: attached above.
-        let d = unsafe { a.as_ref() };
-
-        assert!(device_lookup(child_cd, 1).is_none());
-        assert!(device_lookup(child_cd, -1).is_none());
-        assert_eq!(device_lookup(child_cd, 0), Some(a));
-        assert_eq!(
-            d.dv_ref.load(Ordering::Relaxed),
-            2,
-            "the node's and the lookup's"
-        );
-        // SAFETY: gives back the lookup's reference.
-        unsafe { device_unref(a) };
-        assert_eq!(d.dv_ref.load(Ordering::Relaxed), 1);
-
-        assert_eq!(config_deactivate(d), Ok(()));
-        assert!(device_lookup(child_cd, 0).is_none(), "inactive");
-    }
-
-    #[test]
-    fn deferred_configuration_runs_after_the_parent_attach() {
-        let (_g, _, _, _) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut yes = ChildArgs { pri: 1 };
-        let a = config_found(r, aux(&mut yes), None).expect("tchild0");
-        // SAFETY: attached above.
-        let d = unsafe { a.as_ref() };
-        // No root file system for config_mountroot below (an earlier test may have set one).
-        let saved_root = rootvp();
-        set_rootvp(None);
-
-        config_defer(d, deferred);
-        assert_eq!(CONFIG_PENDING.load(Ordering::Relaxed), 1);
-        config_process_deferred_children(d);
-        assert_eq!(
-            DEFERRED_RAN.load(Ordering::Relaxed),
-            0,
-            "not a child of itself"
-        );
-        config_process_deferred_children(r);
-        assert_eq!(DEFERRED_RAN.load(Ordering::Relaxed), 1);
-        assert_eq!(CONFIG_PENDING.load(Ordering::Relaxed), 0);
-
-        config_mountroot(d, deferred);
-        assert_eq!(
-            DEFERRED_RAN.load(Ordering::Relaxed),
-            1,
-            "no root file system yet"
-        );
-        config_process_deferred_mountroot();
-        assert_eq!(DEFERRED_RAN.load(Ordering::Relaxed), 2);
-        set_rootvp(saved_root);
-    }
-
-    #[test]
-    fn a_refused_suspend_resumes_the_earlier_siblings() {
-        let (_g, _, _, _) = setup(0);
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
-        // SAFETY: attached above.
-        let r = unsafe { root.as_ref() };
-        let mut yes = ChildArgs { pri: 1 };
-        for _ in 0..3 {
-            config_found(r, aux(&mut yes), None).expect("a child");
-        }
-        ACTIVATE_FAIL_UNIT.store(2, Ordering::Relaxed);
-        assert_eq!(config_suspend(r, DVACT_SUSPEND), Err(Errno::EBUSY));
-        assert_eq!(
-            RESUMED.load(Ordering::Relaxed),
-            2,
-            "tchild1 and tchild0 resumed"
-        );
-        ACTIVATE_FAIL_UNIT.store(-1, Ordering::Relaxed);
-        assert_eq!(config_suspend(r, DVACT_SUSPEND), Ok(()));
-    }
-
-    #[test]
     fn a_native_root_lends_its_legacy_children_a_shadow_header() {
         let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
         let (table, drv, child_cd) = native_ioconf(root_cd);
         let _g = setup_with(table);
 
-        // config_rootfound attaches the native root and returns its shadow header.
-        let root = config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
+        // The native root is attached; legacy code names it by its shadow header.
+        let root = rootfound(b"troot").expect("troot0");
         assert_eq!(NATIVE_ATTACHED.load(Ordering::Relaxed), 1);
         assert_eq!(table[0].cf_fstate.get(), FSTATE_FOUND);
         let node = drv.units.get(0).expect("troot0's node");
@@ -1595,7 +1244,7 @@ mod tests {
         let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
         let (table, drv, _) = native_ioconf(root_cd);
         let _g = setup_with(table);
-        config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
+        rootfound(b"troot").expect("troot0");
         let node = drv.units.get(0).expect("troot0's node");
 
         assert!(kac::config_found(&node, &Aux::Typed(&Unknown), None).is_none());
@@ -1613,7 +1262,7 @@ mod tests {
         let cd = mainbus_cd();
         let (table, drv, _) = native_ioconf(cd);
         let _g = setup_with(table);
-        config_rootfound(b"mainbus", ptr::null_mut()).expect("mainbus0");
+        rootfound(b"mainbus").expect("mainbus0");
         let units = BSD_GLUE.mainbus();
         assert!(ptr::eq(units, drv.units), "a native root's units");
         assert_eq!(units.get(0).expect("mainbus0").xname(), "mainbus0");
@@ -1715,7 +1364,7 @@ mod tests {
             legacy[1].clone(),
         ]));
         let _g = setup_with(table);
-        config_rootfound(b"troot", ptr::null_mut()).expect("troot0");
+        rootfound(b"troot").expect("troot0");
         let node = root.units.get(0).expect("troot0's node");
 
         let c = kac::config_found(&node, &Aux::Typed(&Unknown), None).expect("tnchild0");

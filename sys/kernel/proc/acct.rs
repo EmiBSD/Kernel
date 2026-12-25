@@ -430,7 +430,7 @@ pub fn acct_process<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     // (2) The amount of user and system time that was used
     let tu = Tusage::new();
     tuagg_get_process(&tu, pr);
-    let (ut, st_, _) = calctsru(&tu, G::stathz());
+    let (ut, st_, _) = calctsru(&tu, crate::time::clock::stathz());
 
     // (3) The elapsed time the command ran (and its starting time)
     let uptime = clock::nanouptime();
@@ -840,13 +840,13 @@ mod tests {
     /// A process `pid` of glue `G`, in a session of its own when `session`, with
     /// `PS_CONTROLT` when `controlt`; leaked by the caller (a member of its group, which the
     /// tests do not take apart).
-    fn process_of<G: ProcGlue<ProcessG = (), PgrpG = ()>>(
+    fn process_of<G: ProcGlue<PgrpG = ()>>(
         pid: Pid,
         session: bool,
         controlt: bool,
     ) -> crate::proc::ProcessRef<G> {
         setup();
-        let pr = crate::proc::process_alloc::<G>(pid, ());
+        let pr = crate::proc::process_alloc::<G>(pid);
         if session {
             crate::proc::enternewpgrp(
                 &pr,

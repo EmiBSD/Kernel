@@ -566,7 +566,7 @@ mod tests {
 
     /// A process `pid` with its actions and one thread, on the process lists, for the run.
     fn process(pid: Pid) -> &'static ProcessRef<Og> {
-        let pr = process_alloc::<Og>(pid, ());
+        let pr = process_alloc::<Og>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         {
             let t = Og::tables();
