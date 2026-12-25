@@ -88,7 +88,7 @@ static SA_TOKEN: OnceStatic<&'static SaToken> = OnceStatic::new();
 /// token stolen.
 const SA_TOKEN_TAKE_SPINS: u32 = 1 << 20;
 
-/// Takes `hal`'s one `SaToken` for `bsd`. `hal_bridges_register` calls it in the boot, before
+/// Takes `hal`'s one `SaToken` for `bsd`. `hal_bridges_first` calls it in the boot, before
 /// any code of the kernel or ABI crates runs; another call keeps what is held. `panic(9)` when
 /// the token is gone and was not stored here: someone else took it.
 pub fn sa_token_take() {

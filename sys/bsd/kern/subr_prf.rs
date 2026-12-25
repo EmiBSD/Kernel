@@ -312,6 +312,8 @@ pub fn panicstr_claim(buf: *mut u8) {
 /// called twice (i.e. a recursive call) we avoid trying to sync the disk and just reboot (to
 /// avoid recursive panics).
 pub fn panic(args: fmt::Arguments<'_>) -> ! {
+    // Not in the C: before the machine's `getbootinfo` there is no `curcpu()` to panic on.
+    <crate::machine::Machine as crate::machine::Cpu>::panic_early();
     let mut bootopt = RB_AUTOBOOT | RB_DUMP;
     let panicbuf = PANICBUF.as_ptr().cast::<u8>();
     if PANICSTR
@@ -330,6 +332,9 @@ pub fn panic(args: fmt::Arguments<'_>) -> ! {
 
     // do not trigger assertions, we know that we are inconsistent
     SPLASSERT_CTL.store(0, Ordering::Relaxed);
+
+    // Not in the C (feature `qemu`): the text for a boot with no console yet.
+    hal::boot::early_write(format_args!("panic: {args}\n"));
 
     // All panic messages are printed, but only the first panic on a given CPU is written to its
     // panicbuf. The message is formatted on the stack and copied, so no reference to the

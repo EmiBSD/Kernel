@@ -831,7 +831,7 @@ fn reclaimed<T: Tagged>(p: NonNull<T>) -> PoolBox<T> {
 
 /// The capability to be lent a proof of the net lock with no witness of it
 /// ([`SaToken::lend_net`]): one per kernel, taken by `bsd`'s boot before any code of the kernel
-/// or ABI crates runs (`hal_bridges_register`'s first steps), for its adapters, which hold the
+/// or ABI crates runs (`hal_bridges_first`), for its adapters, which hold the
 /// net lock C-style. (Until N8.7 it also let `bsd` publish the storage of an interface
 /// address.)
 pub struct SaToken {

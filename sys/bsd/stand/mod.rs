@@ -20,7 +20,7 @@
 //! Boot glue: the kernel's entry from OpenBSD's boot(8) (efiboot, M14), ending in
 //! [`start_kernel`].
 //!
-//! The machine's entry code (`locore0.S` on both archs) calls `bootarg.rs`'s `bootarg_main`,
+//! The machine's entry code (`hal`'s `_start` on arm64) calls `bootarg.rs`'s `kernel_start`,
 //! which takes the [`BootInfo`] from `Machine::getbootinfo` (boot(8)'s `bootarg` list on
 //! amd64, efiboot's `/chosen` on arm64) and calls [`start_kernel`]: it sets `boothowto` and
 //! the boot DUID, lets the machine do its earliest setup (OpenBSD's `init_x86_64` /
@@ -34,30 +34,22 @@
 mod bootarg;
 
 use bsd::kern::init_main::{self, BOOTHOWTO};
-use bsd::kern::subr_prf::Str;
+use bsd::kern::subr_prf::{Str, panic};
 use bsd::kprintf;
-use bsd::machine::{BootInfo, Cpu, Exit, ExitStatus, Machine, MachineInfo};
-
-/// Why the boot glue gave up before a console existed: the machine's earliest setup failed.
-/// It ends in a failure exit; under QEMU the exit status (`ExitStatus::Failure`) is the only
-/// trace, so the message `early_init` returns is dropped here until a console-less channel
-/// (semihosting) can carry it.
-#[derive(Debug)]
-enum BootError {
-    EarlyInit,
-}
+use bsd::machine::{BootInfo, Cpu, Machine, MachineInfo};
+use hal::boot::{LoaderArgs, Zone, zone};
 
 /// What the entry does with its [`BootInfo`]: `boothowto`, boot(8)'s DUID, the machine's
-/// earliest setup (the console), the boot banner, and `main`.
-///
-/// # Safety
-///
-/// Once, on the boot CPU, from the entry, with `boot` describing the image just loaded.
-unsafe fn start_kernel(boot: BootInfo) -> ! {
-    // SAFETY: forwarded from the entry.
-    if let Err(_unprintable) = unsafe { boot_init(&boot) } {
-        // No console yet: the failure exit status is the only trace.
-        Machine::exit(ExitStatus::Failure)
+/// earliest setup (the console), the boot banner, and `main`. Once, on the boot CPU, from the
+/// entry.
+fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
+    if zone(Zone::KernelStart) {
+        panic(format_args!("boot-die 7: kernel_start"));
+    }
+    if let Err(why) = boot_init(args, boot) {
+        // The machine's earliest setup failed, as `initarm`'s `panic(9)`s: maybe with no
+        // console yet (`hal::boot::early_write`).
+        panic(format_args!("{why}"));
     }
     kprintf!(
         "bsd: booted on {} by {} {}\n",
@@ -73,15 +65,16 @@ unsafe fn start_kernel(boot: BootInfo) -> ! {
     if !boot.cmdline.is_empty() {
         kprintf!("bootargs: {}\n", Str(boot.cmdline.to_bytes()));
     }
-    if let Some(mp) = boot.mp {
+    if let Some(mp) = &boot.mp {
         kprintf!(
             "bsd: {} processors, boot processor hwid {:#x}\n",
             mp.ncpus,
             mp.bsp_hwid
         );
     }
-    // The hal runtime's bridges, before main() and so before any user of a hal piece, on
-    // the boot CPU with interrupts off: the boot contract of sys/hal/bridges.rs.
+    // The hal runtime's other bridges (`kernel_start` registered the first group), before
+    // main() and so before any user of a hal piece, on the boot CPU with interrupts off: the
+    // boot contract of sys/hal/bridges.rs.
     bsd::kern::hal_bridges::hal_bridges_register();
     // The system call path (docs/ZERO_UNSAFE.md 0.1, decision 47): the ABI, linked into the
     // image, registers its handler before main() and so before the first system call.
@@ -90,11 +83,7 @@ unsafe fn start_kernel(boot: BootInfo) -> ! {
 }
 
 /// Sets `boothowto` and the boot DUID and brings up the machine's console.
-///
-/// # Safety
-///
-/// As for [`start_kernel`].
-unsafe fn boot_init(boot: &BootInfo) -> Result<(), BootError> {
+fn boot_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     BOOTHOWTO.store(boot.boothowto(), core::sync::atomic::Ordering::Relaxed);
     // boot(8)'s BOOTARG_BOOTDUID (efiboot's `openbsd,bootduid`): `setroot` finds the boot
     // disk by this label DUID.
@@ -105,7 +94,6 @@ unsafe fn boot_init(boot: &BootInfo) -> Result<(), BootError> {
     // into this kernel file (`xtask efiboot-image --selftest`).
     #[cfg(feature = "qemu")]
     bsd::kern::selftest::preset_apply();
-    // SAFETY: forwarded from the entry; `boot` describes the image just loaded.
-    unsafe { Machine::early_init(boot) }.map_err(|_unprintable| BootError::EarlyInit)
+    Machine::early_init(args, boot)
 }
 /* </CODE> */

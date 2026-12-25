@@ -211,10 +211,11 @@ pub(crate) fn hal_check(root: &Path) -> Result<()> {
         return Err(format!("hal-check: {} finding(s)", findings.len()).into());
     }
     println!(
-        "hal-check: {} files, {sites} unsafe sites <= hal_ceiling {}; no pub unsafe fn, every block proved, no static mut; {} files of sys/: PinAdapter only through pin_adapter!, PinTreeAdapter only through pin_tree_adapter!, no impl Unpin in kernel or abi; D1, D2, L1, C1, H7 and H8 hold (hal's assembly names entry_user_trap and pmap_setttb above it, nothing else)",
+        "hal-check: {} files, {sites} unsafe sites <= hal_ceiling {}; no pub unsafe fn, every block proved, no static mut; {} files of sys/: PinAdapter only through pin_adapter!, PinTreeAdapter only through pin_tree_adapter!, no impl Unpin in kernel or abi; D1, D2, L1, C1, H7 and H8 hold (hal's assembly names above it: {})",
         files.len(),
         ceiling.unwrap_or(0),
-        all.len()
+        all.len(),
+        crate::entrycheck::HAL_EXTERNALS.join(", ")
     );
     Ok(())
 }

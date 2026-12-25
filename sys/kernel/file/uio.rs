@@ -615,7 +615,7 @@ pub fn iovec_resid(iov: &[Iovec]) -> Result<usize, Errno> {
 static WINDOW_KCOPY: OnceStatic<&'static WindowKcopyToken> = OnceStatic::new();
 
 /// Takes `hal`'s one `WindowKcopyToken` for [`uiomove_window`]'s kernel iovecs: `bsd`'s boot
-/// calls it in `hal_bridges_register` right after `kcopy_take` (before any user process
+/// calls it in `hal_bridges_first` right after `kcopy_take` (before any user process
 /// runs, so no other module of any crate can take it first), the host tests' doubles in
 /// `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
 /// and was not stored here: someone else took it.
@@ -634,7 +634,7 @@ pub fn window_kcopy_take() {
 }
 
 /// The token [`window_kcopy_take`] stored; `panic(9)` when the boot did not take it (a
-/// `UIO_SYSSPACE` uio through a window before `hal_bridges_register`, which nothing does).
+/// `UIO_SYSSPACE` uio through a window before `hal_bridges_first`, which nothing does).
 fn window_kcopy() -> &'static WindowKcopyToken {
     match WINDOW_KCOPY.get() {
         Some(t) => t,

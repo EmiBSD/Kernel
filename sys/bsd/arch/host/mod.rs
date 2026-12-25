@@ -53,6 +53,7 @@ use crate::machine::tcb::Tcb;
 use crate::machine::{
     BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, MachineParam, Pmap, VmParam,
 };
+use hal::boot::LoaderArgs;
 
 use crate::sys::device::{Cfdata, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
@@ -210,12 +211,12 @@ impl Cpu for Machine {
     type CpuInfo = HostCpuInfo;
     const MAXCPUS: u32 = 1;
 
-    unsafe fn early_init(_boot: &BootInfo) -> Result<(), &'static str> {
+    fn early_init(_args: &LoaderArgs, _boot: &BootInfo) -> Result<(), &'static str> {
         Ok(())
     }
 
     /// The host is not booted.
-    unsafe fn getbootinfo(_arg: usize) -> Result<BootInfo, &'static str> {
+    fn getbootinfo(_args: &LoaderArgs) -> Result<BootInfo, &'static str> {
         Err("getbootinfo: the host is not booted")
     }
 

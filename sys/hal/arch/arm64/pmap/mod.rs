@@ -43,6 +43,7 @@ pub mod layout;
 mod vp;
 
 pub use asid::asid_width;
+pub(crate) use asid::is_curpm;
 pub use backend::postinit;
 pub(crate) use backend::{Backend, PmapMd, pauth_claim, setpauthkeys_current};
 // `VMMAP`, the device window's cursor, is the backend's alone since N7.0: only the kernel map's

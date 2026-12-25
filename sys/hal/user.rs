@@ -535,7 +535,7 @@ impl UserPtr<u32> {
 
 /// The right to `kcopy` onto kernel addresses its holder names itself (`bsd`'s `uiomove`'s
 /// `UIO_SYSSPACE` leg, the user's decision 13 of N4.8): one per kernel, taken once, by
-/// `bsd`'s boot (`hal_bridges_register`'s first step, before any user process runs; an
+/// `bsd`'s boot (`hal_bridges_first`, its first act, before any user process runs; an
 /// earlier take by anyone panics the boot there), so no `forbid` crate can hold it: their
 /// later takes get `None`. The ABI, linked into the image (decision 47), cannot name it
 /// (`abi-check` R6 keeps `abi` to `kernel::api`, `sysdefs` and `hal::syscall`'s types), runs
@@ -632,7 +632,7 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
 /// [`ForeignWindow::kcopy_from`]), the [`KcopyToken`]'s shape for the kernel's window leg
 /// of `uiomove` (`kernel::file::uio::uiomove_window`, N5.9t1, the main session's decision on
 /// review 1): one per kernel, taken once, by `kernel::file::uio` at `bsd`'s boot right after the
-/// `KcopyToken` (`hal_bridges_register`, before any user process runs, the
+/// `KcopyToken` (`hal_bridges_first`, before any user process runs, the
 /// [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, so no other module of any crate can hold it, and `kernel::file::uio` keeps it private
 /// (never `Clone`, never lent).
@@ -669,7 +669,7 @@ impl WindowKcopyToken {
 /// buffers and a crash dump's range. Any adapter that moves a transfer's bytes itself (the
 /// C's `memcpy` to and from `xs->data`: umass(4), softraid's disciplines, a PIO controller)
 /// goes through it. One per kernel, the [`KcopyToken`]'s shape: taken once, by
-/// `kernel::dev::scsi::scsiconf` at `bsd`'s boot (`hal_bridges_register`, before any user
+/// `kernel::dev::scsi::scsiconf` at `bsd`'s boot (`hal_bridges_first`, before any user
 /// process runs, the [`KcopyToken`]'s argument) and by the host tests' doubles' install;
 /// later takes get `None`, and its holder keeps it private (never `Clone`, never lent).
 ///
@@ -718,7 +718,7 @@ impl XsKcopyToken {
 /// transfer's, by address), `bsd`'s foreign buffers. A disk driver that moves a buffer's bytes
 /// with the CPU (the C's `memcpy` to and from `bp->b_data`: rd(4), vnd(4)) goes through those
 /// two methods, never the token. One per kernel, the [`KcopyToken`]'s shape: taken once, by
-/// `kernel::fs::buf` at `bsd`'s boot (`hal_bridges_register`, before any user process runs,
+/// `kernel::fs::buf` at `bsd`'s boot (`hal_bridges_first`, before any user process runs,
 /// the [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, and its holder keeps it private (never `Clone`, never lent).
 ///

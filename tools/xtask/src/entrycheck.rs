@@ -46,9 +46,13 @@
 //! - H8 (`hal-check`, R1 and R3): each `handle_el0_*` of `hal`'s `exception.S` holds exactly one
 //!   `bl entry_user_trap`; no `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0`,
 //!   `arm_cpu_fiq_el0` function and no `do_ast` macro under `sys/hal/`; the symbol appears under
-//!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; the external
-//!   symbols `hal`'s assembly references are `entry_user_trap` and `bsd`'s `pmap_setttb`
-//!   (until `bsd`'s arm64 glue moves, N7 to N9).
+//!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; it is one of
+//!   the two external symbols `hal`'s assembly references (`HAL_EXTERNALS`), with the image's
+//!   `kernel_start`, which `_start` calls (N9.10, decision 74), each only by `bl`: exactly one
+//!   `bl kernel_start` in the whole of `hal`, in arm64's `start.S` and outside a macro, and the
+//!   name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
+//!   script. No name above `hal` is reached by a data word (`.quad` and its kin), a literal
+//!   (`ldr x0, =name`) or a relocation (`:lo12:name`) either: those would store its address.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -66,8 +70,12 @@ const IMAGE_MANIFEST: &str = "sys/bsd/Cargo.toml";
 const IMAGE_MAIN: &str = "sys/bsd/main.rs";
 /// The one symbol `hal`'s assembly calls.
 const SYMBOL: &str = "entry_user_trap";
-/// The symbols above `hal` its assembly may name.
-const HAL_EXTERNALS: [&str; 2] = [SYMBOL, "pmap_setttb"];
+/// The image's first function, which `hal`'s `_start` calls (decision 74).
+const START_SYMBOL: &str = "kernel_start";
+/// The one file of `hal` that calls [`START_SYMBOL`], once.
+const START_FILE: &str = "sys/hal/arch/arm64/start.S";
+/// The symbols above `hal` its assembly may name: two for good, each only as a `bl` operand.
+pub const HAL_EXTERNALS: [&str; 2] = [SYMBOL, START_SYMBOL];
 /// The dependencies `entry` may have.
 const ENTRY_DEPS: [&str; 4] = ["abi", "hal", "kernel", "sysdefs"];
 /// The paths of `hal` `entry` may name (E5): types and the exception classes (`EXCP_`).
@@ -806,11 +814,17 @@ fn catch_all_pat(pat: &[Tok]) -> bool {
 /// H7 and H8 over `tree`.
 pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
     let mut out = Vec::new();
-    let hal_labels: BTreeSet<String> = tree
-        .iter()
-        .filter(|(k, _)| k.starts_with("sys/hal/") && k.ends_with(".S"))
+    let hal_files = || tree.iter().filter(|(k, _)| k.starts_with("sys/hal/"));
+    let hal_labels: BTreeSet<String> = hal_files()
+        .filter(|(k, _)| k.ends_with(".S"))
         .flat_map(|(_, t)| labels(t))
+        .chain(
+            hal_files()
+                .filter(|(k, _)| k.ends_with(".ld"))
+                .flat_map(|(_, t)| ld_symbols(t)),
+        )
         .collect();
+    let mut starts: Vec<(&str, usize)> = Vec::new();
     for (path, text) in tree {
         let in_hal = path.starts_with("sys/hal/");
         if path.ends_with(".rs") {
@@ -868,19 +882,155 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                             format!("H8: a string names `{SYMBOL}`"),
                         ));
                     }
+                    Tok::Ident(w) if in_hal && w == START_SYMBOL => {
+                        out.push(finding(
+                            path,
+                            line,
+                            format!("H8: `{START_SYMBOL}` named in hal's Rust"),
+                        ));
+                    }
+                    Tok::Str(s) if in_hal && s.contains(START_SYMBOL) => {
+                        out.push(finding(
+                            path,
+                            line,
+                            format!("H8: a string of hal's names `{START_SYMBOL}`"),
+                        ));
+                    }
                     _ => {}
                 }
             }
-        } else if path.ends_with(".ld") && text.contains(SYMBOL) {
-            out.push(finding(
-                path,
-                1,
-                format!("H8: the linker script names `{SYMBOL}`"),
-            ));
+        } else if path.ends_with(".ld") {
+            for name in HAL_EXTERNALS {
+                if text.contains(name) && (in_hal || name == SYMBOL) {
+                    out.push(finding(
+                        path,
+                        1,
+                        format!("H8: the linker script names `{name}`"),
+                    ));
+                }
+            }
         } else if path.ends_with(".S") && in_hal {
             check_hal_s(path, text, &hal_labels, &mut out);
+            starts.extend(start_calls(text).into_iter().map(|n| (path.as_str(), n)));
         }
     }
+    match starts[..] {
+        [(START_FILE, _)] => {}
+        [] => out.push(finding(
+            START_FILE,
+            1,
+            format!("H8: no `bl {START_SYMBOL}` in hal; exactly one, here"),
+        )),
+        _ => {
+            for (path, line) in starts {
+                out.push(finding(
+                    path,
+                    line,
+                    format!("H8: a `bl {START_SYMBOL}`; exactly one in hal, in {START_FILE}"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The symbols a linker script defines (`name = .`, `PROVIDE(name = .)`).
+fn ld_symbols(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let (left, right) = l.split_once('=')?;
+            let name = left.trim().trim_start_matches("PROVIDE(").trim();
+            (!right.starts_with('=')
+                && !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Whether `s` is one of `hal`'s own symbols: a label, or one a macro's label (`name_\arg`)
+/// makes.
+fn is_hals(hal_labels: &BTreeSet<String>, s: &str) -> bool {
+    hal_labels.contains(s)
+        || hal_labels.iter().any(|l| {
+            l.split_once('\\')
+                .is_some_and(|(p, _)| !p.is_empty() && s.starts_with(p) && s.len() > p.len())
+        })
+}
+
+/// The statements of a `.S` line's code: its words, one list per statement (`;` ends one);
+/// a label before an instruction is its first word.
+fn statements(code: &str) -> Vec<Vec<&str>> {
+    code.split(';')
+        .map(|s| {
+            s.split(|c: char| !(c.is_ascii_alphanumeric() || "_.\\{}".contains(c)))
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|ws| !ws.is_empty())
+        .collect()
+}
+
+/// The lines of a `.S` with a `bl kernel_start`; one in a macro's or a repeat's body counts
+/// twice, since the assembler may write it any number of times.
+fn start_calls(text: &str) -> Vec<usize> {
+    let mut in_comment = false;
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let code = code_of(line, &mut in_comment);
+        for ws in statements(&code) {
+            match ws[0] {
+                ".macro" | ".rept" | ".irp" | ".irpc" => depth += 1,
+                ".endm" | ".endr" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if ws == ["bl", START_SYMBOL] {
+                out.push(i + 1);
+                if depth > 0 {
+                    out.push(i + 1);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The names of `code` whose address it stores or computes other than by a branch: a data
+/// word's (`.quad name`), a literal's (`=name`), a relocation's (`:lo12:name`).
+fn addressed(code: &str) -> Vec<&str> {
+    const DATA: [&str; 12] = [
+        ".quad", ".xword", ".8byte", ".octa", ".word", ".long", ".4byte", ".int", ".hword",
+        ".short", ".2byte", ".byte",
+    ];
+    let word = |s: &str| -> usize {
+        s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .unwrap_or(s.len())
+    };
+    let mut out = Vec::new();
+    for ws in statements(code) {
+        if let Some(k) = ws.iter().position(|w| DATA.contains(w)) {
+            out.extend(&ws[k + 1..]);
+        }
+    }
+    for (k, c) in code.char_indices() {
+        let rest = &code[k + c.len_utf8()..];
+        let name = match c {
+            '=' => rest.trim_start(),
+            ':' => match rest.split_once(':') {
+                Some((op, after))
+                    if !op.is_empty()
+                        && op.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+                {
+                    after
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
+        out.push(&name[..word(name)]);
+    }
+    out.retain(|w| w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '.'));
     out
 }
 
@@ -972,12 +1122,28 @@ fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut 
             ));
         }
         let op = ws.first().copied().unwrap_or("");
-        if ws.contains(&SYMBOL) && op != "bl" {
-            out.push(finding(
-                path,
-                n,
-                format!("H8: `{SYMBOL}` is not a `bl` operand here (never adr, adrp, ldr or data)"),
-            ));
+        for name in HAL_EXTERNALS {
+            if statements(&code)
+                .iter()
+                .any(|s| s.contains(&name) && *s != ["bl", name])
+            {
+                out.push(finding(
+                    path,
+                    n,
+                    format!(
+                        "H8: `{name}` is not a `bl` operand here (never adr, adrp, ldr or data)"
+                    ),
+                ));
+            }
+        }
+        for s in addressed(&code) {
+            if !is_hals(hal_labels, s) && !HAL_EXTERNALS.contains(&s) {
+                out.push(finding(
+                    path,
+                    n,
+                    format!("H8: hal's assembly takes the address of `{s}`, above hal"),
+                ));
+            }
         }
         if handler.is_some() && (op == "blr" || op == "bl" && ws.get(1) != Some(&SYMBOL)) {
             out.push(finding(
@@ -1005,17 +1171,15 @@ fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut 
                 .chars()
                 .all(|c| c.is_ascii_digit());
             let operand = s.starts_with('{') || s.contains('\\') || s.starts_with('#');
-            let macro_label = hal_labels.iter().any(|l| {
-                l.split_once('\\')
-                    .is_some_and(|(p, _)| s.starts_with(p) && s.len() > p.len())
-            });
-            if !local
-                && !operand
-                && !macro_label
-                && !hal_labels.contains(s)
-                && !HAL_EXTERNALS.contains(&s)
-            {
-                out.push(finding(path, n, format!("H8: hal's assembly names `{s}`, above hal; only {SYMBOL} and pmap_setttb (N7-N9)")));
+            if !local && !operand && !is_hals(hal_labels, s) && !HAL_EXTERNALS.contains(&s) {
+                out.push(finding(
+                    path,
+                    n,
+                    format!(
+                        "H8: hal's assembly names `{s}`, above hal; only {}",
+                        HAL_EXTERNALS.join(" and ")
+                    ),
+                ));
             }
         }
     }
@@ -1027,6 +1191,9 @@ fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `hal`'s `start.S`, with its one call and the names its data words may have.
+    const GOOD_START: &str = "/* calls kernel_start */\n_start:\n\tadrp\tx0, pagetable\n\tadd\tx0, x0, :lo12:pagetable\n\tbl\tkernel_start\n.Lbss:\n\t.quad\t__bss_start\nesym:\t.xword\tend\n\t.quad\t{MAIR}, 0x10\npagetable:\n\t.byte\t\\c, 0, 0\n";
 
     /// A tree that holds every rule: entry's root, its exported function and match, the image,
     /// hal's handler.
@@ -1068,7 +1235,12 @@ mod tests {
         );
         t.insert(
             "sys/hal/arch/arm64/exception.S".into(),
-            "handle_el0_sync:\n\tmov\tx0, sp\n\tbl\tentry_user_trap\n\tb\thal_user_return\nhal_user_return:\n\tbl\tpmap_setttb\n\tb\t1f\n1:\n".into(),
+            "handle_el0_sync:\n\tmov\tx0, sp\n\tbl\tentry_user_trap\n\tb\thal_user_return\nhal_user_return:\n\tbl\thal_user_return\n\tb\t1f\n1:\n".into(),
+        );
+        t.insert(START_FILE.into(), GOOD_START.into());
+        t.insert(
+            "sys/hal/arch/arm64/kernel.ld".into(),
+            "PROVIDE(end = .);\n__bss_start = .;\n".into(),
         );
         t
     }
@@ -1344,7 +1516,10 @@ mod tests {
             )
         });
         fails("H8", |t| {
-            edit_s(t, "\tbl\tpmap_setttb\n", "\tbl\tkern_foo\n")
+            edit_s(t, "\tbl\thal_user_return\n", "\tbl\tkern_foo\n")
+        });
+        fails("H8", |t| {
+            edit_s(t, "\tbl\thal_user_return\n", "\tbl\tpmap_setttb\n")
         });
         fails("H8", |t| {
             edit_s(
@@ -1367,10 +1542,112 @@ mod tests {
         });
         fails("H8", |t| {
             t.insert(
-                "sys/bsd/arch/arm64/conf/kernel.ld".into(),
+                "sys/hal/arch/arm64/kernel.ld".into(),
                 "EXTERN(entry_user_trap)\n".into(),
             );
         });
+    }
+
+    /// H8's findings of `good()` with `text` added to `file`.
+    fn h8_with(file: &str, text: &str) -> Vec<String> {
+        let mut t = good();
+        t.entry(file.into()).or_default().push_str(text);
+        rules(&t)
+    }
+
+    /// `_start`'s call of the image is `hal`'s one mention of `kernel_start`.
+    #[test]
+    fn h8_the_images_first_function_is_called_once() {
+        let mut t = good();
+        t.insert(
+            START_FILE.into(),
+            GOOD_START.replace("\tbl\tkernel_start\n", ""),
+        );
+        assert_eq!(rules(&t), ["H8"], "no call");
+        for (file, text) in [
+            // A second call, in the same file, in another, in a macro of either.
+            (START_FILE, "\tbl\tkernel_start\n"),
+            ("sys/hal/arch/arm64/copy.S", "f:\n\tbl\tkernel_start\n"),
+            (START_FILE, "\t.macro G\n\tbl\tkernel_start\n\t.endm\n"),
+            // Rust that names it, as an item or in assembly.
+            (
+                "sys/hal/boot.rs",
+                "unsafe extern \"C\" { fn kernel_start(); }\n",
+            ),
+            (
+                "sys/hal/boot.rs",
+                "fn f() { unsafe { asm!(\"bl kernel_start\") } }\n",
+            ),
+            (
+                "sys/hal/boot.rs",
+                "global_asm!(\"g: .quad kernel_start\");\n",
+            ),
+            ("sys/hal/arch/arm64/kernel.ld", "ENTRY(kernel_start)\n"),
+        ] {
+            let r = h8_with(file, text);
+            assert!(
+                !r.is_empty() && r.iter().all(|x| x == "H8"),
+                "{text}: {r:?}"
+            );
+        }
+        // The one call moved out of `start.S`, or into a macro.
+        let mut t = good();
+        t.insert(
+            START_FILE.into(),
+            GOOD_START.replace("\tbl\tkernel_start\n", "\tbl\tg\n"),
+        );
+        t.insert(
+            "sys/hal/arch/arm64/copy.S".into(),
+            "g:\n\tbl\tkernel_start\n".into(),
+        );
+        assert_eq!(rules(&t), ["H8"], "another file");
+        let mut t = good();
+        t.insert(
+            START_FILE.into(),
+            GOOD_START.replace(
+                "\tbl\tkernel_start\n",
+                "\t.macro G\n\tbl\tkernel_start\n\t.endm\n\tG\n\tG\n",
+            ),
+        );
+        assert_eq!(rules(&t), ["H8", "H8"], "a macro");
+        // A comment and the type's name are no mention.
+        assert!(
+            h8_with(
+                "sys/hal/boot.rs",
+                "/// `kernel_start`'s\npub type KernelStartFn = ();\n"
+            )
+            .is_empty()
+        );
+        // Outside hal, the image defines it.
+        assert!(h8_with("sys/bsd/stand/bootarg.rs", "fn kernel_start() {}\n").is_empty());
+    }
+
+    /// No name above `hal` has its address stored or computed by `hal`'s assembly, the two it
+    /// may call included.
+    #[test]
+    fn h8_no_address_of_an_upper_name() {
+        for name in [SYMBOL, START_SYMBOL, "kern_foo"] {
+            for line in [
+                format!("\t.quad\t{name}\n"),
+                format!("\t.xword 0, {name}\n"),
+                format!(".Lx:\t.quad {name}\n"),
+                format!("\t.word {name} - _start\n"),
+                format!("\tldr\tx0, ={name}\n"),
+                format!("\tadrp\tx0, {name}\n"),
+                format!("\tadr\tx0, {name}\n"),
+                format!("\tadd\tx0, x0, :lo12:{name}\n"),
+                format!("\tldr\tx0, [x0, #:lo12:{name}]\n"),
+                format!("\tmovz\tx0, #:abs_g3:{name}\n"),
+                format!("\tb\t{name}\n"),
+                format!("\tbl\t_start; .quad {name}\n"),
+            ] {
+                let r = h8_with(START_FILE, &line);
+                assert!(
+                    !r.is_empty() && r.iter().all(|x| x == "H8"),
+                    "{line:?}: {r:?}"
+                );
+            }
+        }
     }
 }
 /* </TESTS> */

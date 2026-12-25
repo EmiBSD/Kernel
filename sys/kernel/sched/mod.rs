@@ -313,6 +313,10 @@
 //!   runs no device handler, and a handler it was running when it was frozen does not resume
 //!   before the debugger lets the CPU go, which the way down never does; after a panic the
 //!   system runs no handler of the device again before the reset `boot(9)` ends in.
+//! - arm64's branch predictor flush is made by the thread that was switched to
+//!   ([`switched_in`]), a few instructions after the C's, which ends `pmap_setttb` with it
+//!   inside `cpu_switchto`: the switch is `hal`'s and the choice of the flush is `cpu(4)`'s
+//!   (N9.10). One a switch, and before any instruction of a program, as in the C.
 //! - The CPU sets are kept by CPU number (`hal::cpu`'s), not by `struct cpu_info`.
 //! - `cpu_setperf` and what sets a CPU's performance (`perflevel`, `perfpolicy_*`,
 //!   `setperf_auto`, `sysctl_hwsetperf`, `sysctl_hwperfpolicy`) are not here, as in LZ:
@@ -2099,6 +2103,17 @@ pub fn preempt<G: ProcGlue>() {
     });
 }
 
+/// The last step of a switch, on the thread that now runs (one that came back from
+/// [`mi_switch`]'s switch, or a new one before anything else of its start), with the
+/// scheduler's lock still held: the machine's branch predictor flush, `ci->ci_flush_bp()` at
+/// the end of arm64's `pmap_setttb`, so that what the thread before it trained is gone.
+/// Nothing on a machine without one.
+#[inline]
+pub(crate) fn switched_in() {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::dev::arm64::cpu::flush_bp();
+}
+
 /// Whether the running CPU's scheduler asks its thread to give the CPU up
 /// (`curcpu()->ci_schedstate.spc_schedflags & SPCF_SHOULDYIELD`, `if_netisr`'s test).
 pub fn should_yield<G: ProcGlue>() -> bool {
@@ -2189,6 +2204,7 @@ pub fn mi_switch<G: ProcGlue>(p: Pin<&Thread<G>>, mut h: SchedHold) {
         UVMEXP.swtch.fetch_add(1, Ordering::Relaxed);
         // TRACEPOINT(sched, off__cpu, ...): dt(4), not configured.
         hal::cpu::thread::switch_to(&mut h, p, next);
+        switched_in();
         // TRACEPOINT(sched, on__cpu, NULL).
     }
 

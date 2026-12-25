@@ -366,7 +366,7 @@ pub(crate) const ENTRY_UNSAFE_MAX: usize = 1;
 /// (`crate::lz_flat`): `sys/bsd/<x>` is `sys/<x>` and `sys/boot/` is `boot`. The kernel
 /// binary's boot entry, `sys/bsd/stand/` (`bsd`'s `mod stand`, LZ's `sys/stand/*.rs`), is
 /// `bsd` (U5 of the removal of Limine, 2026-11-26): what is left there, boot(8)'s
-/// `bootarg_main` and `start_kernel`, is compiled into the kernel image, not into a loader,
+/// `kernel_start` and `start_kernel`, is compiled into the kernel image, not into a loader,
 /// and goes with `bsd` at N9. It was counted in `boot` until then.
 pub(crate) fn crate_of_file(rel: &str) -> Option<&'static str> {
     if rel.starts_with("init/") || rel.starts_with("sys/bsd/stand/") {

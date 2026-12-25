@@ -20,32 +20,35 @@
 //! The kernel's entry from OpenBSD's own boot loader (boot(8)/efiboot, M14), its only one
 //! since the removal of Limine (2026-11-26).
 //!
-//! The machine's entry code runs first: on amd64 `locore0.S`'s `start`, which boot(8) enters
-//! in 32-bit protected mode with its arguments (`howto`, `bootdev`, `bootapiver`, `esym`, the
-//! `bootarg` list), copies the list into the kernel, builds the bootstrap page tables, enters
-//! long mode and calls [`bootarg_main`] on the kernel's boot stack; on arm64 `locore0.S`'s
-//! `_start`, which efiboot enters with the device tree. The machine turns what boot(8)
-//! passed into a `BootInfo` (`Machine::getbootinfo`) and [`super::start_kernel`] does the
-//! rest.
+//! `hal`'s entry code runs first (arm64's `_start`, `sys/hal/arch/arm64/start.S`, which efiboot
+//! enters with the device tree) and calls [`kernel_start`], the image's first function, by name:
+//! nothing can be registered before it, so this is one of the two symbols above `hal` that its
+//! assembly names (decision 74; `cargo xtask hal-check`, H8). Its argument is what the loader
+//! left, as `hal` lends it ([`LoaderArgs`]); the machine turns it into a `BootInfo`
+//! (`Machine::getbootinfo`) and [`super::start_kernel`] does the rest. amd64's frozen
+//! `locore0.S` still calls it `bootarg_main` (N10).
 
-use bsd::machine::{Cpu, Exit, ExitStatus, Machine};
+use bsd::kern::hal_bridges::hal_bridges_first;
+use bsd::kern::subr_prf::panic;
+use bsd::machine::{Cpu, Machine};
+use hal::boot::{KernelStartFn, LoaderArgs};
 
-/// Called by the machine's entry code (amd64: `locore0.S`, after `longmode_hi`) with the
-/// argument it hands `Machine::getbootinfo`. Never returns.
-///
-/// # Safety
-///
-/// Called once, on the boot CPU, by the machine's own entry code, on the kernel's boot stack
-/// with the bootstrap page tables loaded and the frame pointer zeroed (the end of `ddb`'s
-/// frame chain).
+/// The image's first function, called once by the machine's entry code (arm64: `_start`'s last
+/// instruction) on the boot CPU and its boot stack, with the bootstrap page tables loaded and the
+/// frame pointer zeroed (the end of `ddb`'s frame chain). Nobody else can: a [`LoaderArgs`] is
+/// made by `hal`'s landing alone.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn bootarg_main(arg: usize) -> ! {
-    // SAFETY: the caller's guarantee: once, from the entry code, before anything else.
-    match unsafe { Machine::getbootinfo(arg) } {
-        // SAFETY: once, on the boot CPU; `boot` describes the image boot(8) loaded.
-        Ok(boot) => unsafe { super::start_kernel(boot) },
-        // No console yet: the failure exit status is the only trace.
-        Err(_unprintable) => Machine::exit(ExitStatus::Failure),
+pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
+    // The first group of registrations, before anything reads what the loader left.
+    hal_bridges_first();
+    match Machine::getbootinfo(&args) {
+        Ok(boot) => super::start_kernel(&args, &boot),
+        // No console yet: the text is in the message buffer, and under feature `qemu` on the
+        // emulator's error output (`hal::boot::early_write`).
+        Err(why) => panic(format_args!("{why}")),
     }
 }
+
+/// `hal`'s assembly calls it by its name alone: its type is held here.
+const _: KernelStartFn = kernel_start;
 /* </CODE> */
