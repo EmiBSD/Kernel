@@ -73,6 +73,8 @@
 //!   `db_get_value` (`db_access.c`, not ported), a visible stub that fails the command.
 //! - The arithmetic wraps, as C's does on these machines; shifts by more than the width of
 //!   the operand (undefined in C) give 0.
+//! - An expression nested deeper than [`NEST_MAX`] is a syntax error: a line of `(`, `-` or `*`
+//!   recursed once for each, past the end of the kernel stack (docs/OPENBSD_BUGS.md, 1168).
 //!
 //! ## Redesign
 //! - Each rule takes the debugger it reads from ([`Ddb`]: the line, the location, the
@@ -89,6 +91,11 @@ use super::var::Ddb;
 use super::variables::db_get_variable;
 use crate::base::prf::unported;
 
+/// How deep parentheses, `-` and `*` may nest (the C has no bound). A parenthesis takes 608 bytes
+/// of stack in the arm64 debug kernel, so the 118 that fit a line take 70 KB of a kernel stack of
+/// 24, part of it in use when the debugger is entered; these take under 5 KB.
+const NEST_MAX: u32 = 8;
+
 /// `db_symbol_by_name` (`db_sym.c`): the value of the symbol `name`. The symbol table is not
 /// ported: finds nothing.
 fn db_symbol_by_name(_name: &[u8]) -> Option<DbExpr> {
@@ -96,9 +103,17 @@ fn db_symbol_by_name(_name: &[u8]) -> Option<DbExpr> {
     None
 }
 
+/// One level more, inside a parenthesis or behind a `-` or a `*`: a syntax error past [`NEST_MAX`].
+fn deeper(ddb: &Ddb, deep: u32) -> DbResult<u32> {
+    if deep == NEST_MAX {
+        return Err(db_error(ddb, Some("Syntax error\n")));
+    }
+    Ok(deep + 1)
+}
+
 /// `db_term`: an identifier, a number, one of the address variables, `$variable` or a
 /// parenthesised expression.
-fn db_term(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
+fn db_term(ddb: &Ddb, deep: u32) -> DbResult<Option<DbExpr>> {
     let t = db_read_token(ddb)?;
     if t == tIDENT {
         let Some(value) = db_symbol_by_name(db_tok_string(ddb).as_bytes()) else {
@@ -125,7 +140,7 @@ fn db_term(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
         return db_get_variable(ddb).map(Some);
     }
     if t == tLPAREN {
-        let Some(value) = db_expression(ddb)? else {
+        let Some(value) = db_shift_expr(ddb, deeper(ddb, deep)?)? else {
             return Err(db_error(ddb, Some("Syntax error\n")));
         };
         if db_read_token(ddb)? != tRPAREN {
@@ -138,34 +153,34 @@ fn db_term(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
 }
 
 /// `db_unary`: unary minus and indirection.
-fn db_unary(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
+fn db_unary(ddb: &Ddb, deep: u32) -> DbResult<Option<DbExpr>> {
     let t = db_read_token(ddb)?;
     if t == tMINUS {
-        let Some(value) = db_unary(ddb)? else {
+        let Some(value) = db_unary(ddb, deeper(ddb, deep)?)? else {
             return Err(db_error(ddb, Some("Syntax error\n")));
         };
         return Ok(Some(value.wrapping_neg()));
     }
     if t == tSTAR {
         // indirection
-        let Some(value) = db_unary(ddb)? else {
+        let Some(value) = db_unary(ddb, deeper(ddb, deep)?)? else {
             return Err(db_error(ddb, Some("Syntax error\n")));
         };
         return db_get_value(ddb, value as usize, size_of::<usize>(), false).map(Some);
     }
     db_unread_token(ddb, t);
-    db_term(ddb)
+    db_term(ddb, deep)
 }
 
 /// `db_mult_expr`: `*`, `/`, `%` and `#` (round up to a multiple).
-fn db_mult_expr(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
-    let Some(mut lhs) = db_unary(ddb)? else {
+fn db_mult_expr(ddb: &Ddb, deep: u32) -> DbResult<Option<DbExpr>> {
+    let Some(mut lhs) = db_unary(ddb, deep)? else {
         return Ok(None);
     };
 
     let mut t = db_read_token(ddb)?;
     while t == tSTAR || t == tSLASH || t == tPCT || t == tHASH {
-        let Some(rhs) = db_term(ddb)? else {
+        let Some(rhs) = db_term(ddb, deep)? else {
             return Err(db_error(ddb, Some("Syntax error\n")));
         };
         if t == tSTAR {
@@ -193,14 +208,14 @@ fn db_mult_expr(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
 }
 
 /// `db_add_expr`: `+` and `-`.
-fn db_add_expr(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
-    let Some(mut lhs) = db_mult_expr(ddb)? else {
+fn db_add_expr(ddb: &Ddb, deep: u32) -> DbResult<Option<DbExpr>> {
+    let Some(mut lhs) = db_mult_expr(ddb, deep)? else {
         return Ok(None);
     };
 
     let mut t = db_read_token(ddb)?;
     while t == tPLUS || t == tMINUS {
-        let Some(rhs) = db_mult_expr(ddb)? else {
+        let Some(rhs) = db_mult_expr(ddb, deep)? else {
             return Err(db_error(ddb, Some("Syntax error\n")));
         };
         if t == tPLUS {
@@ -215,14 +230,14 @@ fn db_add_expr(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
 }
 
 /// `db_shift_expr`: `<<` and `>>`.
-fn db_shift_expr(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
-    let Some(mut lhs) = db_add_expr(ddb)? else {
+fn db_shift_expr(ddb: &Ddb, deep: u32) -> DbResult<Option<DbExpr>> {
+    let Some(mut lhs) = db_add_expr(ddb, deep)? else {
         return Ok(None);
     };
 
     let mut t = db_read_token(ddb)?;
     while t == tSHIFT_L || t == tSHIFT_R {
-        let Some(rhs) = db_add_expr(ddb)? else {
+        let Some(rhs) = db_add_expr(ddb, deep)? else {
             return Err(db_error(ddb, Some("Syntax error\n")));
         };
         if rhs < 0 {
@@ -243,7 +258,7 @@ fn db_shift_expr(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
 
 /// `db_expression`: reads an expression; `None` if the next token does not start one.
 pub fn db_expression(ddb: &Ddb) -> DbResult<Option<DbExpr>> {
-    db_shift_expr(ddb)
+    db_shift_expr(ddb, 0)
 }
 /* </CODE> */
 
@@ -293,6 +308,31 @@ mod tests {
         assert_eq!(eval(ddb, b"-1>>0t28\n"), Ok(Some(0xf)));
         assert_eq!(eval(ddb, b"1<<0t40\n"), Ok(Some(1 << 40)));
         assert!(eval(ddb, b"1<<-1\n").is_err());
+    }
+
+    /// A line holds 120 characters: as many levels would not fit the kernel stack.
+    #[test]
+    fn the_nesting_is_bounded() {
+        let ddb = &Ddb::new();
+        let line = |open: &[u8], n: usize, close: &[u8]| {
+            let mut l = open.repeat(n);
+            l.push(b'7');
+            l.extend(close.repeat(n));
+            l.push(b'\n');
+            l
+        };
+        let most = NEST_MAX as usize;
+        assert_eq!(eval(ddb, &line(b"(", most, b")")), Ok(Some(7)));
+        assert_eq!(eval(ddb, &line(b"-", most, b"")), Ok(Some(7)));
+        for open in [&b"("[..], b"-", b"*"] {
+            for n in [most + 1, 118] {
+                assert!(eval(ddb, &line(open, n, b"")).is_err(), "{open:?} {n}");
+            }
+        }
+        // Side by side they do not add up.
+        let mut sum = b"+(1)".repeat(20);
+        sum.push(b'\n');
+        assert_eq!(eval(ddb, &sum[1..]), Ok(Some(20)));
     }
 
     #[test]
