@@ -919,3 +919,6 @@ metadata:
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
 - A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.
+- (N9.11a) Removing a `pub mod x;` line leaves its `#[forbid(unsafe_code)]` above, which then sits on the next `mod`: 22 "usage of an `unsafe` block" errors in a file nobody touched mean that; `git diff` the parent `mod.rs` first.
+- (N9.11a) The guard hook refuses a command that reads `reference/` and has a redirection or a heredoc anywhere, even to the scratchpad: read `reference/` in a command of its own.
+- (N9.11a) A module's macro (`kprintf!`) can also be imported by the binary (`sys/bsd/stand/mod.rs`): `cargo check -p bsd --tests` on the host does not build it; check the arm64 target with `--features qemu` and without before the commit.

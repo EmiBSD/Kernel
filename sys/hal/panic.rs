@@ -97,6 +97,10 @@
 //!   `fault()`; there is one a CPU, the C's, in its [`CpuCore`].
 //! - The buffer's bytes are atomics: another CPU may read them (`show panic`) while this one
 //!   writes, and no reference to the text is held while it is printed.
+//! - The `#[panic_handler]` was in `bsd`, the last crate of the image. rustc compiles its debug
+//!   checks of raw pointers (alignment, null) only into crates that can see a handler, so a dev
+//!   image now has them here and in the kernel too (some 6,700 sites where there were 200,
+//!   95 KB of text); a release image has none, before or after.
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
