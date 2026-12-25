@@ -240,9 +240,7 @@ impl<'a> CBuf<'a> {
         let Some(room) = rest.len().checked_sub(1) else {
             return;
         };
-        let w = snprintf(rest, args).min(room);
-        rest[w] = 0;
-        self.len += w;
+        self.len += snprintf(rest, args).min(room);
     }
 }
 

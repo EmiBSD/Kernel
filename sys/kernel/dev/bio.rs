@@ -288,9 +288,7 @@ pub fn bio_status(bs: &mut BioStatus, print: bool, msg_type: i32, args: Argument
     let msg = &mut bs.bs_msgs[idx];
     msg.bm_type = msg_type;
     // vsnprintf: the bytes that fit before the last, then the NUL.
-    let n = snprintf(&mut msg.bm_msg, args);
-    let end = n.min(msg.bm_msg.len() - 1);
-    msg.bm_msg[end] = 0;
+    snprintf(&mut msg.bm_msg, args);
 
     if print {
         printf(format_args!(

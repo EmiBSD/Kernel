@@ -4183,6 +4183,17 @@ impl<G: ProcGlue> fmt::Write for TtyWriter<'_, '_, G> {
         }
         Ok(())
     }
+
+    /// `%c`: a character that is a byte is that byte, as `printf(9)`'s ([`ByteStr`], `prf::Str`).
+    fn write_char(&mut self, c: char) -> fmt::Result {
+        match u8::try_from(c) {
+            Ok(b) => {
+                let _ = tputchar_s(i32::from(b), self.s);
+                Ok(())
+            }
+            Err(_) => self.write_str(c.encode_utf8(&mut [0; 4])),
+        }
+    }
 }
 
 /// `ttyprintf(tp, fmt, ...)`: kernel output to a terminal (`uprintf`, `tprintf`), every byte
@@ -5463,6 +5474,10 @@ pub(crate) mod tests {
         // `ttyoutput`'s ONLCR pair), as the C's.
         uprintf(pr, format_args!("[{}]{}: pin\n", "sh", 9030));
         assert_eq!(drain(&tp.t_outq), b"[sh]9030: pin\r\r\n");
+        // A command name's bytes as they are, one for one; a string's too.
+        let comm = crate::base::prf::Str(b"s\xe9\x01h\0");
+        uprintf(pr, format_args!("[{comm}]\u{e9}"));
+        assert_eq!(drain(&tp.t_outq), b"[s\xe9\x01h]\xc3\xa9");
 
         // A session whose terminal has no vnode (revoked): nothing.
         tty_vnode(false);
