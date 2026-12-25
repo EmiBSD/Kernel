@@ -8,8 +8,8 @@ loadable module, decision 22) goes. A trap from userland enters `hal`'s vectors,
 the registers and call `entry` (decisions 56 and 58: one symbol, resolved at link time);
 `entry` calls `abi`'s per-arch handler directly with the trapping thread's registers as a
 `hal::syscall::UserRegs`; the ABI registers nothing, and no call goes upward for a system
-call (its return, `kernel::api::syscall_return`, still reaches the kernel's code through the
-`UserTraps` table `bsd` installs, and every call's row through `LegacySyscalls`, until N9).
+call: since N9.9 `kernel::api` runs every call through one prologue
+(`kernel::syscall::mi_syscall`) to the kernel's function, and nothing passes through `bsd`.
 The handler (`abi::arch::current::svc`) is `abi`'s one entry function: `entry`'s closed
 `match` names it and nothing else of `abi` (the user's lock of 2026-11-27,
 `cargo xtask entry-check`).
@@ -43,7 +43,8 @@ The handler (`abi::arch::current::svc`) is `abi`'s one entry function: `entry`'s
     decode of the trapped instruction and the register's write `hal`'s.
   It never names a `hal` function with side effects (`dispatch`, `hal::cpu::*`,
   `hal::user::*`, the kcopy tokens, ...).
-- No logic, no state, no loops (R1, R2, R4, R5), as before.
+- No logic, no state, no loops (R1, R2, R4, R5), as before; every translation passes each
+  register to the parameter of `kernel::api` that `syscalls.master` gives it (R7, N9.9).
 - Widening the door (another `kernel` module, or more of `hal`) is the user's decision,
   in its own commit, with the reason.
 - A `pub` item added to `kernel::api` widens the door without touching `sys/abi/`: a
