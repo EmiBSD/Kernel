@@ -95,6 +95,11 @@
 //!   size is set right before the copy, where the C sets it before it writes a dirty part that
 //!   the new one does not touch: what is put back is what the server last said, even when that
 //!   write's reply said it.
+//! - A write of the vnode pager's (`IO_PAGER`: msync(2), sync(2), the page daemon, the end of a
+//!   mapping) is made with the node's write credential, not with that of whoever flushes, which
+//!   the C makes the node's (row 1099): the server hears of the file's writes and commits, those
+//!   that were waiting too, only from who opened it to write it, or from whoever last wrote it.
+//!   A node with none, which nobody has opened to write, is `EACCES`, and nothing is sent.
 //!
 //! ## Redesign
 //! - LZ's functions took the vnode and found the node and the mount again (`VTONFS`,
@@ -133,8 +138,8 @@ use super::nfs_subs::{
 };
 use super::nfs_vfsops::nfs_fsinfo;
 use super::nfs_vnops::{
-    buf_vnode, errno_of, nfs_getattr_np, nfs_readlinkrpc, nfs_readrpc, nfs_setcred, nfs_writebp,
-    nfs_writerpc, ucred, vmount, with_thread,
+    buf_vnode, errno_of, nfs_getattr_np, nfs_readlinkrpc, nfs_readrpc, nfs_setcred, nfs_wcred,
+    nfs_writebp, nfs_writerpc, ucred, vmount, with_thread,
 };
 use super::nfsmount::{NfsMount, vfstonfs};
 use super::nfsnode::{
@@ -158,7 +163,9 @@ use crate::fs::buf::{
 use crate::fs::bufq::{BufqDiscipline, bufq_park};
 use crate::fs::subr::{vfs, vinvalbuf};
 use crate::fs::vnode::Vtype::{VLNK, VREG};
-use crate::fs::vnode::{IO_APPEND, IO_SYNC, V_SAVE, VN_KNOTE, VROOT, VTEXT, Vattr, Vnode};
+use crate::fs::vnode::{
+    IO_APPEND, IO_PAGER, IO_SYNC, V_SAVE, VN_KNOTE, VROOT, VTEXT, Vattr, Vnode,
+};
 use crate::fs::vnops::vn_fsizechk;
 use crate::fs::vops::Cred;
 use crate::proc::{ProcGlue, Thread};
@@ -458,7 +465,14 @@ pub fn nfs_write<G: ProcGlue>(
     }
     let nmp = vfstonfs(vmount(vp));
     let p = uio.uio_procp;
-    let cr = ucred(cred);
+    // A pager's credential is the flusher's, and says nothing of who wrote (`## Deviations`).
+    let held;
+    let cr = if ioflag & IO_PAGER == 0 {
+        ucred(cred)
+    } else {
+        held = nfs_wcred(&np).ok_or(Errno::EACCES)?;
+        &held
+    };
     if nmp.flag() & (NFSMNT_NFSV3 | NFSMNT_GOTFSINFO) == NFSMNT_NFSV3 {
         let _ = nfs_fsinfo(&nmp, vp, cr, p);
     }
@@ -485,7 +499,9 @@ pub fn nfs_write<G: ProcGlue>(
     let overrun = vn_fsizechk(vp, uio, ioflag)?;
 
     // update the cache write creds for this node.
-    nfs_setcred(&np, cr, true);
+    if ioflag & IO_PAGER == 0 {
+        nfs_setcred(&np, cr, true);
+    }
 
     // I use nm_rsize, not nm_wsize so that all buffer cache blocks will be the same size
     // within a filesystem. nfs_writerpc will still use nm_wsize when sizing the rpc's.

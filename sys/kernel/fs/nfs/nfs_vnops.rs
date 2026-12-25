@@ -610,17 +610,21 @@ pub fn nfs_setcred<G: ProcGlue>(np: &NfsNode<G>, cred: &Ucred, write: bool) {
     drop(old);
 }
 
+/// `VTONFS(vp)->n_wcred`, one more reference: the credential that the file's writes are sent
+/// with, of who last opened it to write it or wrote it; `None` while nobody has.
+pub(super) fn nfs_wcred<G: ProcGlue>(np: &NfsNode<G>) -> Option<CredRef> {
+    let r = klock::reader();
+    np.n_k.get(&r).n_wcred.clone()
+}
+
 /// `VTONFS(vp)->n_rcred` (`n_wcred` for `write`) for a request: one more reference, held
 /// across the RPC (`panic(9)` for none, the module's Deviations).
 fn nfs_getcred<G: ProcGlue>(np: &NfsNode<G>, write: bool) -> CredRef {
-    let c = {
+    let c = if write {
+        nfs_wcred(np)
+    } else {
         let r = klock::reader();
-        let k = np.n_k.get(&r);
-        if write {
-            k.n_wcred.clone()
-        } else {
-            k.n_rcred.clone()
-        }
+        np.n_k.get(&r).n_rcred.clone()
     };
     match c {
         Some(c) => c,
@@ -4575,6 +4579,7 @@ mod tests {
     use crate::fs::nfs::testnfs::{self as tn, Out};
     use crate::fs::subr::insmntque;
     use crate::fs::testfs::{lock_pairs, watch_locks};
+    use crate::fs::vnode::IO_PAGER;
     use crate::net::mbuf::MBUFPL;
     use sysdefs::net::socket::SOCK_DGRAM;
 
@@ -5589,6 +5594,88 @@ mod tests {
             Ok(())
         );
         assert_eq!(np.n_mtime.read().tv_sec, 1001);
+        vput(vp);
+        nt.done(p);
+    }
+
+    /// The user id of a call's `AUTH_UNIX` credential.
+    fn uid_of(c: &[u8]) -> u32 {
+        let be = |o: usize| u32::from_be_bytes(c[o..o + 4].try_into().unwrap());
+        assert_eq!(be(24), 1, "AUTH_UNIX");
+        be(40 + nfsm_rndup(be(36) as usize))
+    }
+
+    /// Row 1099: a put of the vnode pager's (`IO_PAGER`) goes out in the name of who opened the
+    /// file to write it, whoever flushes, and so do the write that was waiting and the commit;
+    /// the node's credential stays his. A write(2) of another's makes it the other's, as the C's.
+    #[test]
+    fn a_pager_s_write_is_in_the_opener_s_name() {
+        let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+        let np = file(&nt, 300);
+        let vp = nfstov(&np);
+        let p = peer(&nt, move |pr, a| match pr as usize {
+            NFSPROC_WRITE => {
+                let len = write_args(a).2.len() as u32;
+                (0, write3(len, NFSV3WRITE_UNSTABLE, [1; 8]))
+            }
+            NFSPROC_COMMIT => {
+                let mut v = wcc();
+                v.extend_from_slice(&[1; 8]);
+                (0, v)
+            }
+            _ => (0, fattr3(NFREG as u32, 0o644, 300, 3, 1000, 1000)),
+        });
+        let write = |who: &Thread<tn::G>, off: i64, ioflag| {
+            let mut iov = [Iovec::new()];
+            let mut uio = Uio::kernel_write(&mut iov, &[b'p'; 100], Some(who));
+            uio.uio_offset = off;
+            nfs_write(vp, &mut uio, ioflag, Cred::real(who.ucred()))
+        };
+        // The owner's delayed write, then the page daemon's put and another user's, and the
+        // syncer's fsync, which sends them all.
+        assert_eq!(kwrite(vp, &nt, 0, &[b'w'; 100], 0), Ok(()));
+        for (pid, uid) in [(4000, 0), (4001, 2000)] {
+            let (_, who) = tn::new_thread(pid, uid);
+            assert_eq!(write(who, 100, IO_PAGER), Ok(()));
+            assert_eq!(nfs_wcred(&np).expect("his").cr_uid.get(), 1000);
+            let cred = Cred::real(who.ucred());
+            assert_eq!(nfs_fsync(vp, cred, MNT_WAIT, nt.fx.user), Ok(()));
+        }
+        let calls = |from: usize| -> Vec<(u32, u32)> {
+            let of = |c: &[u8]| (proc_of(c), uid_of(c));
+            p.calls().iter().skip(from).map(|(_, c)| of(c)).collect()
+        };
+        let (w, c) = (NFSPROC_WRITE as u32, NFSPROC_COMMIT as u32);
+        assert_eq!(calls(0), [(w, 1000), (c, 1000), (w, 1000), (c, 1000)]);
+
+        // write(2) by another who has opened it.
+        let (_, other) = tn::new_thread(4002, 2000);
+        assert_eq!(write(other, 0, 0), Ok(()));
+        assert_eq!(nfs_wcred(&np).expect("his").cr_uid.get(), 2000);
+        assert_eq!(nfs_fsync(vp, nt.cred(), MNT_WAIT, nt.fx.user), Ok(()));
+        assert_eq!(calls(4), [(w, 2000), (c, 2000)]);
+        vput(vp);
+        nt.done(p);
+    }
+
+    /// Row 1099: a put to a file that nobody has opened to write, which has no credential to be
+    /// sent with, is refused with nothing sent and nothing in the cache.
+    #[test]
+    fn a_pager_s_write_without_an_opener_is_refused() {
+        let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
+        let np = file(&nt, 300);
+        let vp = nfstov(&np);
+        {
+            let mut w = klock::witness();
+            np.n_k.get_mut(&mut w).n_wcred = None;
+        }
+        let p = peer(&nt, |_, _| (NFSERR_IO as u32, post(None)));
+        assert_eq!(
+            kwrite(vp, &nt, 0, &[b'w'; 100], IO_PAGER),
+            Err(Errno::EACCES)
+        );
+        assert!(vp.bufs.dirty_is_empty() && nfs_wcred(&np).is_none());
+        assert!(p.calls().is_empty());
         vput(vp);
         nt.done(p);
     }

@@ -206,6 +206,9 @@
 //!   1098). It makes no file longer: a put ends where the object does, whose size is the file's
 //!   while its pages are busy ([`uvn_io`]); it may give a hole of the file its blocks. A flush
 //!   for write(2), msync(2), sync(2) or the page daemon keeps the limit, as in the C.
+//! - A put says that it is one (`IO_PAGER`): its credential is whoever flushes', and `nfs_write`
+//!   sends the pages in the name of who opened the file to write it, where the C makes the
+//!   flusher's the file's (uvm_vnode.c:1237, nfs_bio.c:296; row 1099).
 //! - The page daemon may drop a page that could not be written, when there are too many of
 //!   them (`vm::pdaemon`; row 1086); who has the file mapped is told by a `SIGBUS` or an `EIO`
 //!   ([`uvn_give_up`]). The C keeps them until the machine has no memory left. A mapping made
@@ -304,7 +307,7 @@ use super::pdaemon::uvm_wait;
 use super::types::{VmProt, Voff};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
-use crate::fs::vnode::IO_NOLIMIT;
+use crate::fs::vnode::{IO_NOLIMIT, IO_PAGER};
 
 // u_flags values
 
@@ -1300,7 +1303,7 @@ pub(super) fn cannot_write(result: i32) -> bool {
 /// that they go to: it was the writer's limit on the size of a file (`EFBIG`: a page is within
 /// its file, so no file system's own), a signal for him, or a lock that he has already; or there
 /// was no memory just then. What a server says of who may write (`EACCES`, `EPERM`) is not among
-/// them: the page daemon is refused for good, and while the memory is full nobody else writes.
+/// them: whoever flushes, it is asked in the name of who opened the file (`IO_PAGER`).
 fn is_the_writers(e: Errno) -> bool {
     use Errno::{EAGAIN, EDEADLK, EFBIG, EINTR, ENOBUFS, ENOMEM, ERESTART};
     matches!(
@@ -1743,7 +1746,7 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
             let result = if rw == UioRw::Read {
                 vn.read(file_offset, &mut kva.as_slice_mut()[..wanted], 0)
             } else {
-                let mut ioflag = 0;
+                let mut ioflag = IO_PAGER;
                 if flags & PGO_PDFREECLUST != 0 {
                     ioflag |= IO_NOCACHE;
                 }
@@ -2740,10 +2743,10 @@ mod tests {
                 vp.cut_writes(limit);
                 let past: Vec<usize> = (limit / PAGE_SIZE..4).collect();
                 assert!(!msync(&uobj, 0));
-                assert_eq!(vp.last_ioflag() & IO_NOLIMIT, 0, "msync(2)");
+                assert_eq!(vp.last_ioflag(), IO_PAGER, "msync(2)");
                 assert_eq!(dirty(&pages), past);
                 uvm_vnp_sync(None);
-                assert_eq!(vp.last_ioflag() & IO_NOLIMIT, 0, "sync(2)");
+                assert_eq!(vp.last_ioflag(), IO_PAGER, "sync(2)");
                 assert_eq!(dirty(&pages), past);
 
                 let u = uvn(&uobj);
@@ -2753,7 +2756,7 @@ mod tests {
                     assert!(!uvm_vnp_uncache(vp), "mapped");
                     uobj.detach();
                 }
-                assert_ne!(vp.last_ioflag() & IO_NOLIMIT, 0);
+                assert_eq!(vp.last_ioflag(), IO_PAGER | IO_NOLIMIT);
                 assert!((0..4).all(|i| written(vp, i)), "limit {limit}");
                 assert_eq!(vp.contents().len(), 6 * PAGE_SIZE);
                 assert_eq!(u.object().npages(), 0);
