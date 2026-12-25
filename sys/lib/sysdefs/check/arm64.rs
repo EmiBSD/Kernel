@@ -651,6 +651,1064 @@ const _: () = {
     } }
 };
 
+// net/pfvar.rs: net/pfvar.h
+const _: () = {
+    use crate::net::pfvar::*;
+
+    c_value! {
+        PF_TABLE_NAME_SIZE = 32;
+        PF_OSFP_LEN = 32;
+        PF_ANCHOR_NAME_SIZE = 64;
+        PFR_DIR_IN = 0;
+        PFR_DIR_OUT = 1;
+        PFR_DIR_MAX = 2;
+        PFR_OP_BLOCK = 0;
+        PFR_OP_MATCH = 1;
+        PFR_OP_PASS = 2;
+        PFR_OP_ADDR_MAX = 3;
+        PFR_OP_TABLE_MAX = 4;
+        PFR_OP_XPASS = 3;
+        PF_STATELIM_NAME_LEN = 16;
+        PF_STATELIM_DESCR_LEN = 64;
+        PF_STATELIM_ID_NONE = 0;
+        PF_STATELIM_ID_MIN = 1;
+        PF_STATELIM_ID_MAX = 255;
+        PF_STATELIM_LIMIT_MIN = 1;
+        PF_STATELIM_LIMIT_MAX = 0x1000000;
+        PF_SOURCELIM_NAME_LEN = 16;
+        PF_SOURCELIM_DESCR_LEN = 64;
+        PF_SOURCELIM_ID_NONE = 0;
+        PF_SOURCELIM_ID_MIN = 1;
+        PF_SOURCELIM_ID_MAX = 255;
+        PF_TCPS_PROXY_SRC = 11;
+        PF_TCPS_PROXY_DST = 12;
+        PF_MD5_DIGEST_LENGTH = 16;
+        PF_INOUT = 0;
+        PF_IN = 1;
+        PF_OUT = 2;
+        PF_FWD = 3;
+        PF_PASS = 0;
+        PF_DROP = 1;
+        PF_SCRUB = 2;
+        PF_NOSCRUB = 3;
+        PF_NAT = 4;
+        PF_NONAT = 5;
+        PF_BINAT = 6;
+        PF_NOBINAT = 7;
+        PF_RDR = 8;
+        PF_NORDR = 9;
+        PF_SYNPROXY_DROP = 10;
+        PF_DEFER = 11;
+        PF_MATCH = 12;
+        PF_DIVERT = 13;
+        PF_RT = 14;
+        PF_AFRT = 15;
+        PF_TRANS_RULESET = 0;
+        PF_TRANS_TABLE = 1;
+        PF_OP_NONE = 0;
+        PF_OP_IRG = 1;
+        PF_OP_EQ = 2;
+        PF_OP_NE = 3;
+        PF_OP_LT = 4;
+        PF_OP_LE = 5;
+        PF_OP_GT = 6;
+        PF_OP_GE = 7;
+        PF_OP_XRG = 8;
+        PF_OP_RRG = 9;
+        PF_CHANGE_NONE = 0;
+        PF_CHANGE_ADD_HEAD = 1;
+        PF_CHANGE_ADD_TAIL = 2;
+        PF_CHANGE_ADD_BEFORE = 3;
+        PF_CHANGE_ADD_AFTER = 4;
+        PF_CHANGE_REMOVE = 5;
+        PF_CHANGE_GET_TICKET = 6;
+        PF_GET_NONE = 0;
+        PF_GET_CLR_CNTR = 1;
+        PF_SK_WIRE = 0;
+        PF_SK_STACK = 1;
+        PF_SK_BOTH = 2;
+        PF_PEER_SRC = 0;
+        PF_PEER_DST = 1;
+        PF_PEER_BOTH = 2;
+        PFTM_TCP_FIRST_PACKET = 0;
+        PFTM_TCP_OPENING = 1;
+        PFTM_TCP_ESTABLISHED = 2;
+        PFTM_TCP_CLOSING = 3;
+        PFTM_TCP_FIN_WAIT = 4;
+        PFTM_TCP_CLOSED = 5;
+        PFTM_UDP_FIRST_PACKET = 6;
+        PFTM_UDP_SINGLE = 7;
+        PFTM_UDP_MULTIPLE = 8;
+        PFTM_ICMP_FIRST_PACKET = 9;
+        PFTM_ICMP_ERROR_REPLY = 10;
+        PFTM_OTHER_FIRST_PACKET = 11;
+        PFTM_OTHER_SINGLE = 12;
+        PFTM_OTHER_MULTIPLE = 13;
+        PFTM_FRAG = 14;
+        PFTM_INTERVAL = 15;
+        PFTM_ADAPTIVE_START = 16;
+        PFTM_ADAPTIVE_END = 17;
+        PFTM_SRC_NODE = 18;
+        PFTM_TS_DIFF = 19;
+        PFTM_MAX = 20;
+        PFTM_PURGE = 21;
+        PFTM_UNLINKED = 22;
+        PFTM_TCP_FIRST_PACKET_VAL = 120;
+        PFTM_TCP_OPENING_VAL = 30;
+        PFTM_TCP_ESTABLISHED_VAL = 0x15180;
+        PFTM_TCP_CLOSING_VAL = 900;
+        PFTM_TCP_FIN_WAIT_VAL = 45;
+        PFTM_TCP_CLOSED_VAL = 90;
+        PFTM_UDP_FIRST_PACKET_VAL = 60;
+        PFTM_UDP_SINGLE_VAL = 30;
+        PFTM_UDP_MULTIPLE_VAL = 60;
+        PFTM_ICMP_FIRST_PACKET_VAL = 20;
+        PFTM_ICMP_ERROR_REPLY_VAL = 10;
+        PFTM_OTHER_FIRST_PACKET_VAL = 60;
+        PFTM_OTHER_SINGLE_VAL = 30;
+        PFTM_OTHER_MULTIPLE_VAL = 60;
+        PFTM_FRAG_VAL = 60;
+        PFTM_INTERVAL_VAL = 10;
+        PFTM_SRC_NODE_VAL = 0;
+        PFTM_TS_DIFF_VAL = 30;
+        PF_FRAG_STALE = 200;
+        PF_FRAG_ENTRY_POINTS = 16;
+        PF_FRAG_ENTRY_LIMIT = 64;
+        PF_NOPFROUTE = 0;
+        PF_ROUTETO = 1;
+        PF_DUPTO = 2;
+        PF_REPLYTO = 3;
+        PF_LIMIT_STATES = 0;
+        PF_LIMIT_SRC_NODES = 1;
+        PF_LIMIT_FRAGS = 2;
+        PF_LIMIT_TABLES = 3;
+        PF_LIMIT_TABLE_ENTRIES = 4;
+        PF_LIMIT_PKTDELAY_PKTS = 5;
+        PF_LIMIT_ANCHORS = 6;
+        PF_LIMIT_MAX = 7;
+        PF_POOL_IDMASK = 15;
+        PF_POOL_NONE = 0;
+        PF_POOL_BITMASK = 1;
+        PF_POOL_RANDOM = 2;
+        PF_POOL_SRCHASH = 3;
+        PF_POOL_ROUNDROBIN = 4;
+        PF_POOL_LEASTSTATES = 5;
+        PF_ADDR_ADDRMASK = 0;
+        PF_ADDR_NOROUTE = 1;
+        PF_ADDR_DYNIFTL = 2;
+        PF_ADDR_TABLE = 3;
+        PF_ADDR_RTLABEL = 4;
+        PF_ADDR_URPFFAILED = 5;
+        PF_ADDR_RANGE = 6;
+        PF_ADDR_NONE = 7;
+        PF_POOL_TYPEMASK = 15;
+        PF_POOL_STICKYADDR = 32;
+        PF_WSCALE_FLAG = 128;
+        PF_WSCALE_MASK = 15;
+        PF_LOG = 1;
+        PF_LOG_ALL = 2;
+        PF_LOG_USER = 4;
+        PF_LOG_FORCE = 8;
+        PF_LOG_MATCHES = 16;
+        PFI_AFLAG_NETWORK = 1;
+        PFI_AFLAG_BROADCAST = 2;
+        PFI_AFLAG_PEER = 4;
+        PFI_AFLAG_MODEMASK = 7;
+        PFI_AFLAG_NOALIAS = 8;
+        PF_THRESHOLD_MULT = 1000;
+        PF_THRESHOLD_MAX = 0x418937;
+        PF_OSFP_ANY = 0;
+        PF_OSFP_UNKNOWN = 0xffffffff;
+        PF_OSFP_NOMATCH = 0xfffffffe;
+        PF_OSFP_EXPANDED = 1;
+        PF_OSFP_GENERIC = 2;
+        PF_OSFP_NODETAIL = 4;
+        FP_RESERVED_BIT = 1;
+        FP_UNUSED_BITS = 1;
+        FP_CLASS_BITS = 10;
+        FP_VERSION_BITS = 10;
+        FP_SUBTYPE_BITS = 10;
+        PF_OSFP_WSIZE_MOD = 1;
+        PF_OSFP_WSIZE_DC = 2;
+        PF_OSFP_WSIZE_MSS = 4;
+        PF_OSFP_WSIZE_MTU = 8;
+        PF_OSFP_PSIZE_MOD = 16;
+        PF_OSFP_PSIZE_DC = 32;
+        PF_OSFP_WSCALE = 64;
+        PF_OSFP_WSCALE_MOD = 128;
+        PF_OSFP_WSCALE_DC = 256;
+        PF_OSFP_MSS = 512;
+        PF_OSFP_MSS_MOD = 1024;
+        PF_OSFP_MSS_DC = 2048;
+        PF_OSFP_DF = 4096;
+        PF_OSFP_TS0 = 8192;
+        PF_OSFP_INET6 = 16384;
+        PF_OSFP_MAXTTL_OFFSET = 40;
+        PF_OSFP_TCPOPT_NOP = 0;
+        PF_OSFP_TCPOPT_WSCALE = 1;
+        PF_OSFP_TCPOPT_MSS = 2;
+        PF_OSFP_TCPOPT_SACK = 3;
+        PF_OSFP_TCPOPT_TS = 4;
+        PF_OSFP_TCPOPT_BITS = 3;
+        PF_OSFP_MAX_OPTS = 21;
+        PF_ANCHOR_STACK_MAX = 64;
+        PF_ANCHOR_MAXPATH = 959;
+        PF_ANCHOR_HIWAT = 512;
+        PF_LIMITER_NOMATCH = 0;
+        PF_LIMITER_BLOCK = 1;
+        PF_LIMITER_DEFAULT = 1;
+        PF_SKIP_IFP = 0;
+        PF_SKIP_DIR = 1;
+        PF_SKIP_RDOM = 2;
+        PF_SKIP_AF = 3;
+        PF_SKIP_PROTO = 4;
+        PF_SKIP_SRC_ADDR = 5;
+        PF_SKIP_DST_ADDR = 6;
+        PF_SKIP_SRC_PORT = 7;
+        PF_SKIP_DST_PORT = 8;
+        PF_SKIP_COUNT = 9;
+        PF_RULE_LABEL_SIZE = 64;
+        PF_QNAME_SIZE = 64;
+        PF_TAG_NAME_SIZE = 64;
+        PF_STATE_NORMAL = 1;
+        PF_STATE_MODULATE = 2;
+        PF_STATE_SYNPROXY = 3;
+        PF_FLUSH = 1;
+        PF_FLUSH_GLOBAL = 2;
+        PFRULE_DROP = 0;
+        PFRULE_RETURNRST = 1;
+        PFRULE_FRAGMENT = 2;
+        PFRULE_RETURNICMP = 4;
+        PFRULE_RETURN = 8;
+        PFRULE_NOSYNC = 16;
+        PFRULE_SRCTRACK = 32;
+        PFRULE_RULESRCTRACK = 64;
+        PFRULE_SETDELAY = 128;
+        PFRULE_IFBOUND = 0x10000;
+        PFRULE_STATESLOPPY = 0x20000;
+        PFRULE_PFLOW = 0x40000;
+        PFRULE_ONCE = 0x100000;
+        PFRULE_AFTO = 0x200000;
+        PFRULE_EXPIRED = 0x400000;
+        PFSTATE_HIWAT = 0x186a0;
+        PFSTATE_ADAPT_START = 60000;
+        PFSTATE_ADAPT_END = 0x1d4c0;
+        PF_PKTDELAY_MAXPKTS = 10000;
+        PF_SN_NONE = 0;
+        PF_SN_NAT = 1;
+        PF_SN_RDR = 2;
+        PF_SN_ROUTE = 3;
+        PF_SN_MAX = 4;
+        PFSNODE_HIWAT = 10000;
+        PFSS_TIMESTAMP = 1;
+        PFSS_PAWS = 16;
+        PFSS_PAWS_IDLED = 32;
+        PFSS_DATA_TS = 64;
+        PFSS_DATA_NOTS = 128;
+        PFSTATE_ALLOWOPTS = 1;
+        PFSTATE_SLOPPY = 2;
+        PFSTATE_PFLOW = 4;
+        PFSTATE_NOSYNC = 8;
+        PFSTATE_ACK = 16;
+        PFSTATE_NODF = 32;
+        PFSTATE_SETTOS = 64;
+        PFSTATE_RANDOMID = 128;
+        PFSTATE_SCRUB_TCP = 256;
+        PFSTATE_SETPRIO = 512;
+        PFSTATE_INP_UNLINKED = 1024;
+        PFSTATE_SCRUBMASK = 416;
+        PFSTATE_SETMASK = 576;
+        PFSYNC_SCRUB_FLAG_VALID = 1;
+        PFSYNC_FLAG_SRCNODE = 4;
+        PFSYNC_FLAG_NATSRCNODE = 8;
+        PFR_TFLAG_PERSIST = 1;
+        PFR_TFLAG_CONST = 2;
+        PFR_TFLAG_ACTIVE = 4;
+        PFR_TFLAG_INACTIVE = 8;
+        PFR_TFLAG_REFERENCED = 16;
+        PFR_TFLAG_REFDANCHOR = 32;
+        PFR_TFLAG_COUNTERS = 64;
+        PFR_TFLAG_USRMASK = 67;
+        PFR_TFLAG_SETMASK = 60;
+        PFR_TFLAG_ALLMASK = 127;
+        PFR_FB_NONE = 0;
+        PFR_FB_MATCH = 1;
+        PFR_FB_ADDED = 2;
+        PFR_FB_DELETED = 3;
+        PFR_FB_CHANGED = 4;
+        PFR_FB_CLEARED = 5;
+        PFR_FB_DUPLICATE = 6;
+        PFR_FB_NOTMATCH = 7;
+        PFR_FB_CONFLICT = 8;
+        PFR_FB_NOCOUNT = 9;
+        PFR_FB_MAX = 10;
+        PFR_REFCNT_RULE = 0;
+        PFR_REFCNT_ANCHOR = 1;
+        PFR_REFCNT_MAX = 2;
+        PFRKE_FLAG_NOT = 1;
+        PFRKE_FLAG_MARK = 2;
+        PFRKE_PLAIN = 0;
+        PFRKE_ROUTE = 1;
+        PFRKE_COST = 2;
+        PFRKE_MAX = 3;
+        PFI_KIF_REF_NONE = 0;
+        PFI_KIF_REF_STATE = 1;
+        PFI_KIF_REF_RULE = 2;
+        PFI_KIF_REF_ROUTE = 3;
+        PFI_KIF_REF_SRCNODE = 4;
+        PFI_KIF_REF_FLAG = 5;
+        PFI_IFLAG_SKIP = 256;
+        PFI_IFLAG_ANY = 512;
+        PF_DPORT_RANGE = 1;
+        PF_RPORT_RANGE = 2;
+        PFRES_MATCH = 0;
+        PFRES_BADOFF = 1;
+        PFRES_FRAG = 2;
+        PFRES_SHORT = 3;
+        PFRES_NORM = 4;
+        PFRES_MEMORY = 5;
+        PFRES_TS = 6;
+        PFRES_CONGEST = 7;
+        PFRES_IPOPTIONS = 8;
+        PFRES_PROTCKSUM = 9;
+        PFRES_BADSTATE = 10;
+        PFRES_STATEINS = 11;
+        PFRES_MAXSTATES = 12;
+        PFRES_SRCLIMIT = 13;
+        PFRES_SYNPROXY = 14;
+        PFRES_TRANSLATE = 15;
+        PFRES_NOROUTE = 16;
+        PFRES_MAX = 17;
+        LCNT_STATES = 0;
+        LCNT_SRCSTATES = 1;
+        LCNT_SRCNODES = 2;
+        LCNT_SRCCONN = 3;
+        LCNT_SRCCONNRATE = 4;
+        LCNT_OVERLOAD_TABLE = 5;
+        LCNT_OVERLOAD_FLUSH = 6;
+        LCNT_SYNFLOODS = 7;
+        LCNT_SYNCOOKIES_SENT = 8;
+        LCNT_SYNCOOKIES_VALID = 9;
+        LCNT_MAX = 10;
+        PFUDPS_NO_TRAFFIC = 0;
+        PFUDPS_SINGLE = 1;
+        PFUDPS_MULTIPLE = 2;
+        PFUDPS_NSTATES = 3;
+        PFOTHERS_NO_TRAFFIC = 0;
+        PFOTHERS_SINGLE = 1;
+        PFOTHERS_MULTIPLE = 2;
+        PFOTHERS_NSTATES = 3;
+        FCNT_STATE_SEARCH = 0;
+        FCNT_STATE_INSERT = 1;
+        FCNT_STATE_REMOVALS = 2;
+        FCNT_MAX = 3;
+        SCNT_SRC_NODE_SEARCH = 0;
+        SCNT_SRC_NODE_INSERT = 1;
+        SCNT_SRC_NODE_REMOVALS = 2;
+        SCNT_MAX = 3;
+        NCNT_FRAG_SEARCH = 0;
+        NCNT_FRAG_INSERT = 1;
+        NCNT_FRAG_REMOVALS = 2;
+        NCNT_MAX = 3;
+        PF_REASS_ENABLED = 1;
+        PF_REASS_NODF = 2;
+        PF_SYNCOOKIES_NEVER = 0;
+        PF_SYNCOOKIES_ALWAYS = 1;
+        PF_SYNCOOKIES_ADAPTIVE = 2;
+        PF_SYNCOOKIES_MODE_MAX = 2;
+        PF_SYNCOOKIES_HIWATPCT = 25;
+        PF_SYNCOOKIES_LOWATPCT = 12;
+        PF_PRIO_ZERO = 255;
+        PFQS_FLOWQUEUE = 1;
+        PFQS_ROOTCLASS = 2;
+        PFQS_DEFAULT = 4096;
+        PF_DIVERT_NONE = 0;
+        PF_DIVERT_TO = 1;
+        PF_DIVERT_REPLY = 2;
+        PF_DIVERT_PACKET = 3;
+        PFR_KTABLE_HIWAT = 1000;
+        PFR_KENTRY_HIWAT = 0x30d40;
+        PFR_KENTRY_HIWAT_SMALL = 0x186a0;
+        PFR_FLAG_DUMMY = 2;
+        PFR_FLAG_FEEDBACK = 4;
+        PFR_FLAG_CLSTATS = 8;
+        PFR_FLAG_ADDRSTOO = 16;
+        PFR_FLAG_REPLACE = 32;
+        PFR_FLAG_ALLRSETS = 64;
+        PFR_FLAG_ALLMASK = 127;
+        PFR_FLAG_USERIOCTL = 0x10000000;
+        DIOCSTART = 0x20004401;
+        DIOCSTOP = 0x20004402;
+        DIOCADDRULE = 0xcd604404;
+        DIOCGETRULES = 0xcd604406;
+        DIOCGETRULE = 0xcd604407;
+        DIOCCLRSTATES = 0xc0e04412;
+        DIOCGETSTATE = 0xc1084413;
+        DIOCSETSTATUSIF = 0xc0284414;
+        DIOCGETSTATUS = 0xc2084415;
+        DIOCCLRSTATUS = 0xc0284416;
+        DIOCNATLOOK = 0xc0504417;
+        DIOCSETDEBUG = 0xc0044418;
+        DIOCGETSTATES = 0xc0104419;
+        DIOCCHANGERULE = 0xcd60441a;
+        DIOCSETTIMEOUT = 0xc008441d;
+        DIOCGETTIMEOUT = 0xc008441e;
+        DIOCADDSTATE = 0xc1084425;
+        DIOCGETLIMIT = 0xc0084427;
+        DIOCSETLIMIT = 0xc0084428;
+        DIOCKILLSTATES = 0xc0e04429;
+        DIOCGETRULESETS = 0xc444443a;
+        DIOCGETRULESET = 0xc444443b;
+        DIOCRCLRTABLES = 0xc450443c;
+        DIOCRADDTABLES = 0xc450443d;
+        DIOCRDELTABLES = 0xc450443e;
+        DIOCRGETTABLES = 0xc450443f;
+        DIOCRGETTSTATS = 0xc4504440;
+        DIOCRCLRTSTATS = 0xc4504441;
+        DIOCRCLRADDRS = 0xc4504442;
+        DIOCRADDADDRS = 0xc4504443;
+        DIOCRDELADDRS = 0xc4504444;
+        DIOCRSETADDRS = 0xc4504445;
+        DIOCRGETADDRS = 0xc4504446;
+        DIOCRGETASTATS = 0xc4504447;
+        DIOCRCLRASTATS = 0xc4504448;
+        DIOCRTSTADDRS = 0xc4504449;
+        DIOCRSETTFLAGS = 0xc450444a;
+        DIOCRINADEFINE = 0xc450444d;
+        DIOCOSFPFLUSH = 0x2000444e;
+        DIOCOSFPADD = 0xc088444f;
+        DIOCOSFPGET = 0xc0884450;
+        DIOCXBEGIN = 0xc0104451;
+        DIOCXCOMMIT = 0xc0104452;
+        DIOCXROLLBACK = 0xc0104453;
+        DIOCGETSRCNODES = 0xc0104454;
+        DIOCCLRSRCNODES = 0x20004455;
+        DIOCSETHOSTID = 0xc0044456;
+        DIOCIGETIFACES = 0xc0284457;
+        DIOCSETIFFLAG = 0xc0284459;
+        DIOCCLRIFFLAG = 0xc028445a;
+        DIOCKILLSRCNODES = 0xc080445b;
+        DIOCSETREASS = 0xc004445c;
+        DIOCADDQUEUE = 0xc148445d;
+        DIOCGETQUEUES = 0xc148445e;
+        DIOCGETQUEUE = 0xc148445f;
+        DIOCGETQSTATS = 0xc1584460;
+        DIOCSETSYNFLWATS = 0xc0084461;
+        DIOCSETSYNCOOKIES = 0xc0014462;
+        DIOCGETSYNFLWATS = 0xc0084463;
+        DIOCXEND = 0xc0044464;
+        DIOCADDSTATELIM = 0x80804465;
+        DIOCADDSOURCELIM = 0x80d04466;
+        DIOCGETSTATELIM = 0xc0804467;
+        DIOCGETSOURCELIM = 0xc0d04468;
+        DIOCGETSOURCE = 0xc0404469;
+        DIOCGETNSTATELIM = 0xc080446a;
+        DIOCGETNSOURCELIM = 0xc0d0446b;
+        DIOCGETNSOURCE = 0xc040446c;
+        DIOCCLRSOURCE = 0xc030446d;
+    }
+    c_string! {
+        PF_DEBUGNAME.as_bytes() => b"pf: ";
+        PF_OPTIMIZER_TABLE_PFX => b"__automatic_";
+        PF_RESERVED_ANCHOR => b"_pf";
+    }
+    c_differs! {
+        align PfAddr: not 4;
+        align PfsyncStateKey: not 4;
+        align PfiocNatlook: not 4;
+    }
+    c_sign! {
+        PfOsfp: unsigned;
+        PfTcpopts: unsigned;
+    }
+    // struct pf_addr
+    c_layout! { PfAddr: 16, _ {
+        addr8: 0, 16;
+    } }
+    // pf_osfp_t
+    c_layout! { PfOsfp: 4, 4 {} }
+    // pf_tcpopts_t
+    c_layout! { PfTcpopts: 8, 8 {} }
+    // struct pf_osfp_ioctl
+    c_layout! { PfOsfpIoctl: 136, 8 {
+        fp_os: 0, 112;
+        fp_tcpopts: 112, 8;
+        fp_wsize: 120, 2;
+        fp_psize: 122, 2;
+        fp_mss: 124, 2;
+        fp_flags: 126, 2;
+        fp_optcnt: 128, 1;
+        fp_wscale: 129, 1;
+        fp_ttl: 130, 1;
+        fp_getnum: 132, 4;
+    } }
+    // struct pf_osfp_entry
+    c_layout! { PfOsfpIoctlEntry: 112, 8 {
+        fp_entry: 0, 8;
+        fp_os: 8, 4;
+        fp_enflags: 12, 4;
+        fp_class_nm: 16, 32;
+        fp_version_nm: 48, 32;
+        fp_subtype_nm: 80, 32;
+    } }
+    // struct pfsync_state_scrub
+    c_layout! { PfsyncStateScrub: 8, 1 {
+        pfss_flags: 0, 2;
+        pfss_ttl: 2, 1;
+        scrub_flag: 3, 1;
+        pfss_ts_mod: 4, 4;
+    } }
+    // struct pfsync_state_peer
+    c_layout! { PfsyncStatePeer: 32, 1 {
+        scrub: 0, 8;
+        seqlo: 8, 4;
+        seqhi: 12, 4;
+        seqdiff: 16, 4;
+        max_win: 20, 2;
+        mss: 22, 2;
+        state: 24, 1;
+        wscale: 25, 1;
+        pad: 26, 6;
+    } }
+    // struct pfsync_state_key
+    c_layout! { PfsyncStateKey: 40, _ {
+        addr: 0, 32;
+        port: 32, 4;
+        rdomain: 36, 2;
+        af: 38, 1;
+        pad: 39, 1;
+    } }
+    // struct pfsync_state
+    c_layout! { PfsyncState: 264, 1 {
+        id: 0, 8;
+        ifname: 8, 16;
+        key: 24, 80;
+        src: 104, 32;
+        dst: 136, 32;
+        rt_addr: 168, 16;
+        rule: 184, 4;
+        anchor: 188, 4;
+        nat_rule: 192, 4;
+        creation: 196, 4;
+        expire: 200, 4;
+        packets: 204, 16;
+        bytes: 220, 16;
+        creatorid: 236, 4;
+        rtableid: 240, 8;
+        max_mss: 248, 2;
+        af: 250, 1;
+        proto: 251, 1;
+        direction: 252, 1;
+        log: 253, 1;
+        rt: 254, 1;
+        timeout: 255, 1;
+        sync_flags: 256, 1;
+        updates: 257, 1;
+        min_ttl: 258, 1;
+        set_tos: 259, 1;
+        state_flags: 260, 2;
+        set_prio: 262, 2;
+    } }
+    // struct pfr_addr
+    c_layout! { PfrAddr: 52, 4 {
+        pfra_u: 0, 16;
+        pfra_ifname: 16, 16;
+        pfra_states: 32, 4;
+        pfra_weight: 36, 2;
+        pfra_af: 38, 1;
+        pfra_net: 39, 1;
+        pfra_not: 40, 1;
+        pfra_fback: 41, 1;
+        pfra_type: 42, 1;
+        pad: 43, 7;
+    } }
+    // struct pfr_astats
+    c_layout! { PfrAstats: 160, 8 {
+        pfras_a: 0, 52;
+        pfras_packets: 56, 48;
+        pfras_bytes: 104, 48;
+        pfras_tzero: 152, 8;
+    } }
+    // struct pfr_table
+    c_layout! { PfrTable: 1064, 4 {
+        pfrt_anchor: 0, 1024;
+        pfrt_name: 1024, 32;
+        pfrt_flags: 1056, 4;
+        pfrt_fback: 1060, 1;
+    } }
+    // struct pfr_tstats
+    c_layout! { PfrTstats: 1232, 8 {
+        pfrts_t: 0, 1064;
+        pfrts_packets: 1064, 64;
+        pfrts_bytes: 1128, 64;
+        pfrts_match: 1192, 8;
+        pfrts_nomatch: 1200, 8;
+        pfrts_tzero: 1208, 8;
+        pfrts_cnt: 1216, 4;
+        pfrts_refcnt: 1220, 8;
+    } }
+    // struct pfioc_natlook
+    c_layout! { PfiocNatlook: 80, _ {
+        saddr: 0, 16;
+        daddr: 16, 16;
+        rsaddr: 32, 16;
+        rdaddr: 48, 16;
+        rdomain: 64, 2;
+        rrdomain: 66, 2;
+        sport: 68, 2;
+        dport: 70, 2;
+        rsport: 72, 2;
+        rdport: 74, 2;
+        af: 76, 1;
+        proto: 77, 1;
+        direction: 78, 1;
+    } }
+    // struct pfioc_state
+    c_layout! { PfiocState: 264, 1 {
+        state: 0, 264;
+    } }
+    // struct pfioc_states
+    c_layout! { PfiocStates: 16, 8 {
+        ps_len: 0, 8;
+        ps_buf: 8, 8;
+    } }
+    // struct pfioc_src_nodes
+    c_layout! { PfiocSrcNodes: 16, 8 {
+        psn_len: 0, 8;
+        psn_buf: 8, 8;
+    } }
+    // struct pfioc_tm
+    c_layout! { PfiocTm: 8, 4 {
+        timeout: 0, 4;
+        seconds: 4, 4;
+    } }
+    // struct pfioc_limit
+    c_layout! { PfiocLimit: 8, 4 {
+        index: 0, 4;
+        limit: 4, 4;
+    } }
+    // struct pfioc_ruleset
+    c_layout! { PfiocRuleset: 1092, 4 {
+        nr: 0, 4;
+        path: 4, 1024;
+        name: 1028, 64;
+    } }
+    // struct pfioc_trans
+    c_layout! { PfiocTrans: 16, 8 {
+        size: 0, 4;
+        esize: 4, 4;
+        array: 8, 8;
+    } }
+    // struct pfioc_trans_e
+    c_layout! { PfiocTransE: 1032, 4 {
+        type_: 0, 4;
+        anchor: 4, 1024;
+        ticket: 1028, 4;
+    } }
+    // struct pfioc_iface
+    c_layout! { PfiocIface: 40, 8 {
+        pfiio_name: 0, 16;
+        pfiio_buffer: 16, 8;
+        pfiio_esize: 24, 4;
+        pfiio_size: 28, 4;
+        pfiio_nzero: 32, 4;
+        pfiio_flags: 36, 4;
+    } }
+    // struct pfioc_synflwats
+    c_layout! { PfiocSynflwats: 8, 4 {
+        hiwat: 0, 4;
+        lowat: 4, 4;
+    } }
+    // struct pfioc_statelim.rate
+    c_layout! { PfiocRate: 8, 4 {
+        limit: 0, 4;
+        seconds: 4, 4;
+    } }
+    // struct pfioc_statelim
+    c_layout! { PfiocStatelim: 128, 8 {
+        ticket: 0, 4;
+        name: 4, 16;
+        id: 20, 4;
+        limit: 24, 4;
+        rate: 28, 8;
+        description: 36, 64;
+        inuse: 100, 4;
+        admitted: 104, 8;
+        hardlimited: 112, 8;
+        ratelimited: 120, 8;
+    } }
+    // struct pfioc_sourcelim
+    c_layout! { PfiocSourcelim: 208, 8 {
+        ticket: 0, 4;
+        name: 4, 16;
+        id: 20, 4;
+        entries: 24, 4;
+        limit: 28, 4;
+        rate: 32, 8;
+        overload_tblname: 40, 32;
+        overload_hwm: 72, 4;
+        overload_lwm: 76, 4;
+        inet_prefix: 80, 4;
+        inet6_prefix: 84, 4;
+        description: 88, 64;
+        nentries: 152, 4;
+        inuse: 156, 4;
+        addrallocs: 160, 8;
+        addrnomem: 168, 8;
+        admitted: 176, 8;
+        addrlimited: 184, 8;
+        hardlimited: 192, 8;
+        ratelimited: 200, 8;
+    } }
+    // struct pfioc_source_entry
+    c_layout! { PfiocSourceEntry: 56, 8 {
+        af: 0, 1;
+        rdomain: 4, 4;
+        addr: 8, 16;
+        inuse: 24, 4;
+        admitted: 32, 8;
+        hardlimited: 40, 8;
+        ratelimited: 48, 8;
+    } }
+    // struct pfioc_source
+    c_layout! { PfiocSource: 64, 8 {
+        name: 0, 16;
+        id: 16, 4;
+        inet_prefix: 20, 4;
+        inet6_prefix: 24, 4;
+        limit: 28, 4;
+        entry_size: 32, 8;
+        key: 40, 8;
+        entries: 48, 8;
+        entrieslen: 56, 8;
+    } }
+    // struct pfioc_source_kill
+    c_layout! { PfiocSourceKill: 48, 4 {
+        name: 0, 16;
+        id: 16, 4;
+        rdomain: 20, 4;
+        af: 24, 1;
+        addr: 28, 16;
+        rmstates: 44, 4;
+    } }
+    // struct pf_addr_wrap.v
+    c_layout! { PfAddrWrapV: 32, 4 {
+        bytes: 0, 32;
+    } }
+    // struct pf_addr_wrap
+    c_layout! { PfAddrWrapWire: 48, 8 {
+        v: 0, 32;
+        p: 32, 8;
+        type_: 40, 1;
+        iflags: 41, 1;
+    } }
+    // struct pf_rule_uid
+    c_layout! { PfRuleUid: 12, 4 {
+        uid: 0, 8;
+        op: 8, 1;
+    } }
+    // struct pf_rule_gid
+    c_layout! { PfRuleGid: 12, 4 {
+        gid: 0, 8;
+        op: 8, 1;
+    } }
+    // struct pf_rule_addr
+    c_layout! { PfRuleAddrWire: 56, 8 {
+        addr: 0, 48;
+        port: 48, 4;
+        neg: 52, 1;
+        port_op: 53, 1;
+        weight: 54, 2;
+    } }
+    // struct pf_threshold
+    c_layout! { PfThreshold: 16, 4 {
+        limit: 0, 4;
+        seconds: 4, 4;
+        count: 8, 4;
+        last: 12, 4;
+    } }
+    // struct pf_poolhashkey
+    c_layout! { PfPoolhashkey: 16, 4 {
+        key8: 0, 16;
+    } }
+    // struct pf_pool
+    c_layout! { PfPoolWire: 136, 8 {
+        addr: 0, 48;
+        key: 48, 16;
+        counter: 64, 16;
+        ifname: 80, 16;
+        kif: 96, 8;
+        tblidx: 104, 4;
+        states: 112, 8;
+        curweight: 120, 4;
+        weight: 124, 2;
+        proxy_port: 126, 4;
+        port_op: 130, 1;
+        opts: 131, 1;
+    } }
+    // struct pf_rule.max_src_conn_rate
+    c_layout! { PfRuleConnRate: 8, 4 {
+        limit: 0, 4;
+        seconds: 4, 4;
+    } }
+    // struct pf_rule.statelim
+    c_layout! { PfRuleLimiter: 8, 4 {
+        id: 0, 1;
+        limiter_action: 4, 4;
+    } }
+    // struct pf_rule.divert
+    c_layout! { PfRuleDivert: 20, 4 {
+        addr: 0, 16;
+        port: 16, 2;
+        type_: 18, 1;
+    } }
+    // struct pf_rule
+    c_layout! { PfRuleWire: 1360, 8 {
+        src: 0, 56;
+        dst: 56, 56;
+        skip: 112, 72;
+        label: 184, 64;
+        ifname: 248, 16;
+        rcv_ifname: 264, 16;
+        qname: 280, 64;
+        pqname: 344, 64;
+        tagname: 408, 64;
+        match_tagname: 472, 64;
+        overload_tblname: 536, 32;
+        entries: 568, 16;
+        nat: 584, 136;
+        rdr: 720, 136;
+        route: 856, 136;
+        pktrate: 992, 16;
+        evaluations: 1008, 8;
+        packets: 1016, 16;
+        bytes: 1032, 16;
+        kif: 1048, 8;
+        rcv_kif: 1056, 8;
+        anchor: 1064, 8;
+        overload_tbl: 1072, 8;
+        os_fingerprint: 1080, 4;
+        rtableid: 1084, 4;
+        onrdomain: 1088, 4;
+        timeout: 1092, 80;
+        states_cur: 1172, 4;
+        states_tot: 1176, 4;
+        max_states: 1180, 4;
+        src_nodes: 1184, 4;
+        max_src_nodes: 1188, 4;
+        max_src_states: 1192, 4;
+        max_src_conn: 1196, 4;
+        max_src_conn_rate: 1200, 8;
+        qid: 1208, 4;
+        pqid: 1212, 4;
+        rt_listid: 1216, 4;
+        nr: 1220, 4;
+        prob: 1224, 4;
+        cuid: 1228, 4;
+        cpid: 1232, 4;
+        return_icmp: 1236, 2;
+        return_icmp6: 1238, 2;
+        max_mss: 1240, 2;
+        tag: 1242, 2;
+        match_tag: 1244, 2;
+        scrub_flags: 1246, 2;
+        delay: 1248, 2;
+        uid: 1252, 12;
+        gid: 1264, 12;
+        rule_flag: 1276, 4;
+        action: 1280, 1;
+        direction: 1281, 1;
+        log: 1282, 1;
+        logif: 1283, 1;
+        quick: 1284, 1;
+        ifnot: 1285, 1;
+        match_tag_not: 1286, 1;
+        keep_state: 1287, 1;
+        af: 1288, 1;
+        proto: 1289, 1;
+        type_: 1290, 2;
+        code: 1292, 2;
+        flags: 1294, 1;
+        flagset: 1295, 1;
+        min_ttl: 1296, 1;
+        allow_opts: 1297, 1;
+        rt: 1298, 1;
+        return_ttl: 1299, 1;
+        tos: 1300, 1;
+        set_tos: 1301, 1;
+        anchor_relative: 1302, 1;
+        anchor_wildcard: 1303, 1;
+        flush: 1304, 1;
+        prio: 1305, 1;
+        set_prio: 1306, 2;
+        naf: 1308, 1;
+        rcvifnot: 1309, 1;
+        statelim: 1312, 8;
+        sourcelim: 1320, 8;
+        divert: 1328, 20;
+        exptime: 1352, 8;
+    } }
+    // struct pf_src_node
+    c_layout! { PfSrcNodeWire: 152, 8 {
+        entry: 0, 32;
+        addr: 32, 16;
+        raddr: 48, 16;
+        rule: 64, 8;
+        kif: 72, 8;
+        bytes: 80, 16;
+        packets: 96, 16;
+        states: 112, 4;
+        conn: 116, 4;
+        conn_rate: 120, 16;
+        creation: 136, 4;
+        expire: 140, 4;
+        af: 144, 1;
+        naf: 145, 1;
+        type_: 146, 1;
+    } }
+    // struct pfi_kif
+    c_layout! { PfiKifWire: 256, 8 {
+        pfik_name: 0, 16;
+        pfik_tree: 16, 32;
+        pfik_packets: 48, 64;
+        pfik_bytes: 112, 64;
+        pfik_tzero: 176, 8;
+        pfik_flags: 184, 4;
+        pfik_flags_new: 188, 4;
+        pfik_ah_cookie: 192, 8;
+        pfik_ifp: 200, 8;
+        pfik_group: 208, 8;
+        pfik_states: 216, 4;
+        pfik_rules: 220, 4;
+        pfik_routes: 224, 4;
+        pfik_srcnodes: 228, 4;
+        pfik_flagrefs: 232, 4;
+        pfik_dynaddrs: 240, 16;
+    } }
+    // struct pf_status
+    c_layout! { PfStatusWire: 520, 8 {
+        counters: 0, 136;
+        lcounters: 136, 80;
+        fcounters: 216, 24;
+        scounters: 240, 24;
+        ncounters: 264, 24;
+        pcounters: 288, 96;
+        bcounters: 384, 32;
+        stateid: 416, 8;
+        syncookies_inflight: 424, 16;
+        since: 440, 8;
+        running: 448, 4;
+        states: 452, 4;
+        states_halfopen: 456, 4;
+        src_nodes: 460, 4;
+        fragments: 464, 4;
+        debug: 468, 4;
+        hostid: 472, 4;
+        reass: 476, 4;
+        syncookies_active: 480, 1;
+        syncookies_mode: 481, 1;
+        pad: 482, 2;
+        ifname: 484, 16;
+        pf_chksum: 500, 16;
+    } }
+    // struct pf_queue_bwspec
+    c_layout! { PfQueueBwspec: 16, 8 {
+        absolute: 0, 8;
+        percent: 8, 4;
+    } }
+    // struct pf_queue_scspec
+    c_layout! { PfQueueScspec: 40, 8 {
+        m1: 0, 16;
+        m2: 16, 16;
+        d: 32, 4;
+    } }
+    // struct pf_queue_fqspec
+    c_layout! { PfQueueFqspec: 16, 4 {
+        flows: 0, 4;
+        quantum: 4, 4;
+        target: 8, 4;
+        interval: 12, 4;
+    } }
+    // struct pf_queuespec
+    c_layout! { PfQueuespecWire: 320, 8 {
+        entries: 0, 16;
+        qname: 16, 64;
+        parent: 80, 64;
+        ifname: 144, 16;
+        realtime: 160, 40;
+        linkshare: 200, 40;
+        upperlimit: 240, 40;
+        flowqueue: 280, 16;
+        kif: 296, 8;
+        flags: 304, 4;
+        qlimit: 308, 4;
+        qid: 312, 4;
+        parent_qid: 316, 4;
+    } }
+    // struct pf_state_cmp
+    c_layout! { PfStateCmp: 16, 8 {
+        id: 0, 8;
+        creatorid: 8, 4;
+        direction: 12, 1;
+        pad: 13, 3;
+    } }
+    // struct pfioc_rule
+    c_layout! { PfiocRule: 3424, 8 {
+        action: 0, 4;
+        ticket: 4, 4;
+        nr: 8, 4;
+        anchor: 12, 1024;
+        anchor_call: 1036, 1024;
+        rule: 2064, 1360;
+    } }
+    // struct pfioc_src_node_kill
+    c_layout! { PfiocSrcNodeKill: 128, 8 {
+        psnk_af: 0, 1;
+        psnk_src: 8, 56;
+        psnk_dst: 64, 56;
+        psnk_killed: 120, 4;
+    } }
+    // struct pfioc_state_kill
+    c_layout! { PfiocStateKill: 224, 8 {
+        psk_pfcmp: 0, 16;
+        psk_af: 16, 1;
+        psk_proto: 20, 4;
+        psk_src: 24, 56;
+        psk_dst: 80, 56;
+        psk_ifname: 136, 16;
+        psk_label: 152, 64;
+        psk_killed: 216, 4;
+        psk_rdomain: 220, 2;
+    } }
+    // struct pfioc_queue
+    c_layout! { PfiocQueue: 328, 8 {
+        ticket: 0, 4;
+        nr: 4, 4;
+        queue: 8, 320;
+    } }
+    // struct pfioc_qstats
+    c_layout! { PfiocQstats: 344, 8 {
+        ticket: 0, 4;
+        nr: 4, 4;
+        queue: 8, 320;
+        buf: 328, 8;
+        nbytes: 336, 4;
+    } }
+    // struct pfioc_table
+    c_layout! { PfiocTable: 1104, 8 {
+        pfrio_table: 0, 1064;
+        pfrio_buffer: 1064, 8;
+        pfrio_esize: 1072, 4;
+        pfrio_size: 1076, 4;
+        pfrio_size2: 1080, 4;
+        pfrio_nadd: 1084, 4;
+        pfrio_ndel: 1088, 4;
+        pfrio_nchange: 1092, 4;
+        pfrio_flags: 1096, 4;
+        pfrio_ticket: 1100, 4;
+    } }
+};
+
 // net/socket.rs: sys/socket.h
 const _: () = {
     use crate::net::socket::*;

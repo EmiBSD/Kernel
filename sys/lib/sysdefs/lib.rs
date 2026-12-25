@@ -30,6 +30,8 @@
 //! `sysdefs::net::if_`. `hal-check` L1 keeps the root to `lib.rs` and the groups.
 #![no_std]
 #![forbid(unsafe_code)]
+// `c_abi!` takes its rows one by one, a recursion a row (`base/cabi.rs`): `net/pfvar.rs` has 60.
+#![recursion_limit = "512"]
 // `clippy::pedantic` is on in this crate (the user's decision of 2026-10-29, measured first:
 // docs/JOURNAL.md). What it asks and this crate declines, each with its reason; the three cast
 // lints are allowed until N11 types their sites one by one (docs/ROADMAP.md, N11).

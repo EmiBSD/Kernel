@@ -112,6 +112,11 @@
 //!   pf_state_cmp`, `pfioc_src_node_kill`, `pfioc_queue`, `pfioc_qstats`, `pfioc_table`) over the
 //!   wire images, and the 28 numbers that carry them or `struct pf_status`: the 69 `DIOC*` of
 //!   `pf(4)` are all here.
+//! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//!   That check found three parts of the wire images looser than the C's 4-byte alignment and
+//!   not named above, `PfAddrWrapV`, `PfPoolhashkey` and `PfRuleDivert`: they have the C's now.
+//!   No size and no offset moved: each sat at a multiple of 4 inside 8-byte aligned structures.
 
 use crate::base::ioccom::{_io, _iow, _iowr};
 use crate::base::syslimits::PATH_MAX;
@@ -121,6 +126,79 @@ use crate::net::route::RTLABEL_LEN;
 use crate::netinet::in_::InAddr;
 use crate::netinet::tcp_fsm::TCP_NSTATES;
 use crate::netinet6::in6::In6Addr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/tcp_fsm.h";
+    kernel after "sys/param.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/tcp_fsm.h";
+    struct pf_addr = PfAddr;
+    typedef pf_osfp_t = PfOsfp;
+    typedef pf_tcpopts_t = PfTcpopts;
+    struct pf_osfp_ioctl = PfOsfpIoctl;
+    struct pf_osfp_entry = PfOsfpIoctlEntry;
+    struct pfsync_state_scrub = PfsyncStateScrub;
+    struct pfsync_state_peer = PfsyncStatePeer;
+    struct pfsync_state_key = PfsyncStateKey;
+    struct pfsync_state = PfsyncState;
+    struct pfr_addr = PfrAddr;
+    struct pfr_astats = PfrAstats;
+    struct pfr_table = PfrTable;
+    struct pfr_tstats = PfrTstats;
+    struct pfioc_natlook = PfiocNatlook;
+    struct pfioc_state = PfiocState;
+    struct pfioc_states = PfiocStates;
+    struct pfioc_src_nodes = PfiocSrcNodes;
+    struct pfioc_tm = PfiocTm;
+    struct pfioc_limit = PfiocLimit;
+    struct pfioc_ruleset = PfiocRuleset;
+    struct pfioc_trans = PfiocTrans;
+    struct pfioc_trans_e = PfiocTransE;
+    struct pfioc_iface = PfiocIface;
+    struct pfioc_synflwats = PfiocSynflwats;
+    struct pfioc_statelim.rate = PfiocRate;
+    struct pfioc_statelim = PfiocStatelim;
+    struct pfioc_sourcelim = PfiocSourcelim;
+    struct pfioc_source_entry = PfiocSourceEntry;
+    struct pfioc_source = PfiocSource;
+    struct pfioc_source_kill = PfiocSourceKill;
+    enum pf_sn_types = PfSnTypes;
+    enum pfi_kif_refs = PfiKifRefs;
+    struct pf_addr_wrap.v = PfAddrWrapV { bytes = "tblname" };
+    struct pf_addr_wrap = PfAddrWrapWire;
+    struct pf_rule_uid = PfRuleUid;
+    struct pf_rule_gid = PfRuleGid;
+    struct pf_rule_addr = PfRuleAddrWire;
+    struct pf_threshold = PfThreshold;
+    struct pf_poolhashkey = PfPoolhashkey;
+    struct pf_pool = PfPoolWire;
+    struct pf_rule.max_src_conn_rate = PfRuleConnRate;
+    struct pf_rule.statelim = PfRuleLimiter;
+    struct pf_rule.divert = PfRuleDivert;
+    struct pf_rule = PfRuleWire;
+    struct pf_src_node = PfSrcNodeWire;
+    struct pfi_kif = PfiKifWire;
+    struct pf_status = PfStatusWire;
+    struct pf_queue_bwspec = PfQueueBwspec;
+    struct pf_queue_scspec = PfQueueScspec;
+    struct pf_queue_fqspec = PfQueueFqspec;
+    struct pf_queuespec = PfQueuespecWire;
+    struct pf_state_cmp = PfStateCmp;
+    struct pfioc_rule = PfiocRule;
+    struct pfioc_src_node_kill = PfiocSrcNodeKill;
+    struct pfioc_state_kill = PfiocStateKill;
+    struct pfioc_queue = PfiocQueue;
+    struct pfioc_qstats = PfiocQstats;
+    struct pfioc_table = PfiocTable;
+    differs align PfAddr "byte aligned, for the packed pfsync_state and for a header in an mbuf";
+    differs align PfsyncStateKey "holds a PfAddr; the copies move the same bytes";
+    differs align PfiocNatlook "holds PfAddrs; the copies move the same bytes";
+    const _FP_RESERVED_BIT = FP_RESERVED_BIT;
+    const _FP_UNUSED_BITS = FP_UNUSED_BITS;
+    const _FP_CLASS_BITS = FP_CLASS_BITS;
+    const _FP_VERSION_BITS = FP_VERSION_BITS;
+    const _FP_SUBTYPE_BITS = FP_SUBTYPE_BITS;
+    kernel PFR_FLAG_USERIOCTL;
+    unchecked PFRES_NAMES "a table of strings, the C's an initializer";
+}
 
 /// `struct pf_addr`: a 128-bit address, IPv4 in the first word. The union of `v4`, `v6`,
 /// `addr8`, `addr16` and `addr32` is its 16 bytes; the views are methods. The bytes are in
@@ -2235,7 +2313,7 @@ pub const PFR_FLAG_USERIOCTL: i32 = 0x1000_0000;
 /// `struct pf_addr_wrap`'s union `v`: an address and mask, an interface name, a table name, a
 /// route label name or a route label id, by the wrap's `type`. Its 32 bytes; the members are
 /// methods.
-#[repr(C)]
+#[repr(C, align(4))]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PfAddrWrapV {
     /// The union's bytes.
@@ -2435,7 +2513,7 @@ crate::abi_pod!(PfThreshold {
 });
 
 /// `struct pf_poolhashkey`: a 128-bit hash key; `key16` and `key32` are views of `key8`.
-#[repr(C)]
+#[repr(C, align(4))]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PfPoolhashkey {
     /// `key8`.
@@ -2539,7 +2617,7 @@ crate::abi_pod!(PfRuleLimiter {
 });
 
 /// `struct pf_rule`'s anonymous `divert`.
-#[repr(C)]
+#[repr(C, align(4))]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PfRuleDivert {
     /// `addr`.
@@ -4111,9 +4189,7 @@ const _: () = {
 };
 // The wire images of the five structures that are also kernel objects (N8.5a) and of the
 // structures inside them, complete: every size and member's offset, padding included, worked out
-// from the declarations of `<net/pfvar.h>` on LP64. The alignment is asserted where it is the
-// C's: `PfAddrWrapV`, `PfPoolhashkey` and `PfRuleDivert` are looser than the C's 4 bytes, which
-// moves no member of what holds them.
+// from the declarations of `<net/pfvar.h>` on LP64.
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
 
