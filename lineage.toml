@@ -6454,13 +6454,13 @@ adapted_by = ["sys/bsd/sys/staticcell.rs"]
 notes = "M16a: the whole file (cy82c693_init, cy82c693_read, cy82c693_write), pciide's cy693 glue (files.pci: pciide needs cy82c693); cyhc_handle/cyhc_initialized are one StaticCell<Option<Cy82c693Handle>> written once at autoconf time; cy82c693_init's panic on a second call with another tag is not made (bus space tags have no equality in the machine contract; its one caller passes its PCI bus's I/O tag)"
 
 [[module]]
-rust = "sys/bsd/dev/pci/cy82c693reg.rs"
+rust = "sys/frozen/dev/pci/cy82c693reg.rs"
 lz = ["sys/dev/pci/cy82c693reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (CYHC_CONFIG_ADDR/DATA as BusAddr, the CONFIG_* register indexes). Reference-backed test"
 
 [[module]]
-rust = "sys/bsd/dev/pci/cy82c693var.rs"
+rust = "sys/frozen/dev/pci/cy82c693var.rs"
 lz = ["sys/dev/pci/cy82c693var.rs"]
 status = "inherited"
 notes = "M16a: struct cy82c693_handle (Cy82c693Handle, Copy); the prototypes are cy82c693.rs's"
@@ -7067,7 +7067,7 @@ status = "inherited"
 notes = "M16a: the whole header (CMD_* registers, CMD_DATA_TIM as an if, the 0643-9 timing tables as u8 arrays: 0xA9 & co. are written as bytes, never sign-extended). Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciide_cy693_reg.rs"
+rust = "sys/frozen/dev/pci/pciide_cy693_reg.rs"
 lz = ["sys/dev/pci/pciide_cy693_reg.rs"]
 status = "inherited"
 notes = "M16a: the whole header (CY_* registers, cy_pio_pulse/rec; cy_dma_* under #ifdef unused not compiled), struct pciide_cy (PciideCy, Cells, the handle a &'static Cy82c693Handle). Reference-backed test of every plain define"
@@ -7145,7 +7145,7 @@ status = "inherited"
 notes = "M16a: the whole header (SVWSATA_* offsets), struct pciide_svwsata (PciideSvwsata), wdc_svwsata_vtbl over pciide.rs's svwsata_read_reg/write_reg/lba48_write_reg. Reference-backed test of every plain define"
 
 [[module]]
-rust = "sys/bsd/dev/pci/pciidereg.rs"
+rust = "sys/frozen/dev/pci/pciidereg.rs"
 lz = ["sys/dev/pci/pciidereg.rs"]
 status = "inherited"
 notes = "M16a: the whole header: PCIIDE_NUM_CHANNELS, the PCIIDE_REG_*/INTERFACE_*/CHAN_EN/COMPAT_* macros as const fns (config offsets i32, compat addresses BusAddr), PCIIDE_CHANNEL_NAME (&'static str), the IDEDMA_* bus master registers (offsets BusSize, the 8-bit register bits u8), struct idedma_table (IdedmaTable, repr(C), 8 bytes), NIDEDMA_TABLES, the Intel SCH timing registers. Host and reference-backed tests"
