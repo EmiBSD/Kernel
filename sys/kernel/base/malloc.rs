@@ -203,12 +203,10 @@ fn memall() -> &'static [u8] {
 /// `sysctl_malloc`: `kern.malloc`, whose names after `buckets` and `kmemnames` take one number.
 pub fn sysctl_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     match *name {
-        [] => Err(Errno::ENOTDIR),
         [KERN_MALLOC_BUCKETS, ..] => sysctl::rdstring(req, BUCKSTRING.as_bytes()),
         [KERN_MALLOC_KMEMNAMES, ..] if KMEMSTATS || cfg!(feature = "diagnostic") => {
             sysctl::rdstring(req, MEMALL.get().copied().unwrap_or_default())
         }
-        [KERN_MALLOC_KMEMNAMES, ..] => Err(Errno::EOPNOTSUPP),
         [KERN_MALLOC_BUCKET, size] => {
             // A negative size is a very large `size_t`, as in the C: the last bucket.
             sysctl::rdstruct(req, kmem::bucket_info(size as usize).as_bytes())
@@ -217,7 +215,7 @@ pub fn sysctl_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno>
             let ks = kmem::type_info(ty).ok_or(Errno::EINVAL)?;
             sysctl::rdstruct(req, ks.as_bytes())
         }
-        [_, _] => Err(Errno::EOPNOTSUPP),
+        [KERN_MALLOC_KMEMNAMES, ..] | [_, _] => Err(Errno::EOPNOTSUPP),
         _ => Err(Errno::ENOTDIR),
     }
 }

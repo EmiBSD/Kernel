@@ -183,6 +183,13 @@ impl Mem {
     /// `malloc(size, ty, flags)`: a block of `size` bytes at least, aligned to
     /// [`MALLOC_ALIGN`], that nothing else references until [`Mem::free`].
     #[inline]
+    #[cfg_attr(
+        target_os = "none",
+        expect(
+            clippy::unused_self,
+            reason = "a kernel image has one source and nothing to ask"
+        )
+    )]
     fn malloc(self, size: usize, ty: i32, flags: i32) -> Option<NonNull<u8>> {
         #[cfg(not(target_os = "none"))]
         if let Some(double) = self.double() {
@@ -196,6 +203,13 @@ impl Mem {
     /// `free(block, ty, size)` of a block that this very source gave for `ty` and `size`, whose
     /// last use is over.
     #[inline]
+    #[cfg_attr(
+        target_os = "none",
+        expect(
+            clippy::unused_self,
+            reason = "a kernel image has one source and nothing to ask"
+        )
+    )]
     fn free(self, block: NonNull<u8>, ty: i32, size: usize) {
         #[cfg(not(target_os = "none"))]
         if let Some(double) = self.double() {

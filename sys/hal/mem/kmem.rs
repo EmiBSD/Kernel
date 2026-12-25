@@ -777,12 +777,12 @@ impl Kmem {
     /// Sleeps while type `t` holds all it may; `None`, the mutex left, under `M_NOWAIT`.
     #[cold]
     #[inline(never)]
-    fn wait_for_limit<'a>(
-        mut st: MutexedGuard<'a, State>,
+    fn wait_for_limit(
+        mut st: MutexedGuard<'_, State>,
         ty: i32,
         t: usize,
         flags: i32,
-    ) -> Option<MutexedGuard<'a, State>> {
+    ) -> Option<MutexedGuard<'_, State>> {
         while st.types[t].ks_memuse >= st.types[t].ks_limit {
             if flags & M_NOWAIT != 0 {
                 return None;
