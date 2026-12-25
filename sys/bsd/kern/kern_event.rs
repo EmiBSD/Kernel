@@ -151,7 +151,7 @@ pub(crate) mod tests {
 
     /// A thread of a fresh process with credentials and a new descriptor table.
     pub(crate) fn thread() -> &'static Proc {
-        let p = crate::kern::proc_glue::test_proc(1, crget());
+        let p = crate::kern::testmem::test_proc(1, crget());
         p.process().set_fd(fdinit());
         p
     }

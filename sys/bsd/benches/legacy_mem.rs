@@ -325,7 +325,6 @@ fn clock_row(func: ClockintrFn) -> (f64, f64, f64) {
 
 fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let n = hal::cpu::cpu_number();
-    kernel::sched::sched_cpu_join::<BsdProcGlue>(n);
     clockqueue_init(n, false);
     STATCLOCK_IS_RANDOMIZED.store(true, Ordering::Relaxed);
     STATCLOCK_MIN.store(1996, Ordering::Relaxed);

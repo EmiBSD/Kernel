@@ -81,7 +81,6 @@
 //! - A thread's `p_wchan` is the sleep address as a number (`kernel::proc`'s word), compared,
 //!   never followed.
 
-use core::pin::Pin;
 use core::ptr;
 
 use kernel::vm::map::Vmspace;
@@ -91,12 +90,13 @@ use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::proc::Pcb;
 use crate::sys::user::User;
 
-pub use crate::kern::proc_glue::{
+pub use kernel::kern::{
     PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash, ProcessListLink as ProcessList,
     ProcessOrphanLink as ProcessOrphan, ProcessPglistLink as ProcessPglist,
     ProcessSiblingLink as ProcessSibling, ThreadHashLink as ProcHash, ThreadListLink as ProcList,
     ThreadThrLink as ProcThrLink,
 };
+pub(crate) use kernel::proc::curproc_pin;
 pub use kernel::proc::resource::{TU_ITICKS, TU_STICKS, TU_TICKS_COUNT, TU_UTICKS, Tusage};
 pub use kernel::proc::{
     _MAXCOMLEN, BOGO_PC, EXIT_NORMAL, EXIT_THREAD, EXIT_THREAD_NOCHECK, FORK_FORK, FORK_IDLE,
@@ -163,19 +163,6 @@ impl ProcExt for Proc {
         // the thread's context lives (E6: only once it switched away for good, dead); the
         // borrow is the thread's, so the thread is alive and its u-area is too.
         unsafe { &(*u).u_pcb }
-    }
-}
-
-/// The running thread `p`, pinned: what a system call's row, lent it plainly, hands to the
-/// kernel's functions that link it. `panic(9)` for any other thread, which its caller must
-/// name by the pin it has.
-#[inline]
-pub(crate) fn curproc_pin(p: &Proc) -> Pin<&Proc> {
-    match hal::cpu::thread::current_pin_of(p) {
-        Some(p) => p,
-        None => {
-            crate::kern::subr_prf::panic(format_args!("thread {} is not curproc", p.p_tid.get()))
-        }
     }
 }
 

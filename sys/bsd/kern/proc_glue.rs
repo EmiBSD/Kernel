@@ -135,16 +135,13 @@
 //!   `kernel::proc::ProcTables` (one `static`; each host test thread its own,
 //!   [`proc_test_reset`]).
 
-use core::pin::Pin;
-use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::Witness;
-use kernel::proc::{MAXPROCESS, MAXTHREAD, ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind};
+use kernel::proc::{MAXPROCESS, MAXTHREAD, ProcGlue, ProcTables, tfind as k_tfind};
 
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, curproc_pin};
+use crate::sys::proc::{Proc, Process, ProcessRef, curproc_pin};
 use crate::sys::syscallargs::{
     SysAcctArgs, SysExecveArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args,
     SysWaitidArgs,
@@ -155,131 +152,19 @@ use crate::sys::types::{Pid, Register};
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
 
-/// `bsd`'s instantiation of `kernel::proc` (a `bridges.toml` row while `bsd` implements it).
-pub struct BsdProcGlue;
+/// The kernel's glue of its processes, under the name `bsd`'s files have for it.
+pub use kernel::Kern as BsdProcGlue;
 
-kernel::proc_glue_links!(BsdProcGlue);
-
-/// The scheduler's queues and CPUs of `bsd`'s threads (`kernel::sched`).
-#[cfg(not(test))]
-static SCHED_TABLES: kernel::sched::SchedTables<BsdProcGlue> = kernel::sched::SchedTables::new();
-
-#[cfg(test)]
-std::thread_local! {
-    /// Each host test thread's own scheduler tables, made at its first use with the state of
-    /// the thread's CPU (a host thread is a CPU of its own, `hal::cpu`).
-    static TEST_SCHED: core::cell::Cell<Option<&'static kernel::sched::SchedTables<BsdProcGlue>>> =
-        const { core::cell::Cell::new(None) };
-}
-
-/// The scheduler's tables of `bsd`'s threads.
-fn sched_tables() -> &'static kernel::sched::SchedTables<BsdProcGlue> {
-    #[cfg(not(test))]
-    {
-        &SCHED_TABLES
-    }
-    #[cfg(test)]
-    {
-        if let Some(t) = TEST_SCHED.with(core::cell::Cell::get) {
-            return t;
-        }
-        let t: &'static kernel::sched::SchedTables<BsdProcGlue> =
-            std::boxed::Box::leak(std::boxed::Box::new(kernel::sched::SchedTables::new()));
-        TEST_SCHED.with(|c| c.set(Some(t)));
-        kernel::sched::sched_cpu_join::<BsdProcGlue>(hal::cpu::cpu_number());
-        t
-    }
-}
-
-/// The process lists and hash tables of `bsd`'s processes.
-#[cfg(not(test))]
-static PROC_TABLES: ProcTables<BsdProcGlue> = ProcTables::new();
-
-#[cfg(test)]
-std::thread_local! {
-    /// Each host test thread's own tables ([`proc_test_reset`] makes fresh ones).
-    static TEST_TABLES: core::cell::Cell<&'static ProcTables<BsdProcGlue>> =
-        core::cell::Cell::new(std::boxed::Box::leak(std::boxed::Box::new(ProcTables::new())));
-}
-
-/// The tables `bsd`'s processes live in.
+/// The tables the kernel's processes live in.
 pub fn proc_tables() -> &'static ProcTables<BsdProcGlue> {
-    #[cfg(not(test))]
-    {
-        &PROC_TABLES
-    }
-    #[cfg(test)]
-    {
-        TEST_TABLES.with(core::cell::Cell::get)
-    }
-}
-
-impl ProcGlue for BsdProcGlue {
-    type FileGlue = crate::kern::kern_descrip::BsdFileGlue;
-    kernel::proc_glue_link_types!();
-
-    fn tables() -> &'static ProcTables<Self> {
-        proc_tables()
-    }
-
-    fn sched() -> &'static kernel::sched::SchedTables<Self> {
-        sched_tables()
-    }
-
-    fn cold() -> bool {
-        crate::sys::systm::COLD.load(Ordering::Relaxed) || crate::kern::subr_prf::panicstr()
-    }
-
-    fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {
-        hal::cpu::thread::try_with_current::<Proc, R>(|p| f(p.map(core::pin::Pin::get_ref)))
-    }
-
-    fn process_ref(pr: &Process) -> ProcessRef {
-        process_ref(pr)
-    }
-
-    /// The thread's own slot, which the running thread alone reads.
-    #[inline]
-    fn with_user_vmspace<R>(p: &Proc, f: impl FnOnce(Option<&kernel::vm::map::Vmspace>) -> R) -> R {
-        p.with_vmspace(f)
-    }
-
-    fn log(level: i32, args: core::fmt::Arguments<'_>) {
-        crate::kern::subr_prf::log(level, args);
-    }
-
-    /// The thread of a write or of a broken promise is the running one: a `uio` names
-    /// `curproc` or nobody, and `pledge(2)`'s checks are the thread's own.
-    fn thread_pin(p: &Proc) -> Option<Pin<&Proc>> {
-        Some(curproc_pin(p))
-    }
-
-    fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
-        pgrp_ref(pg)
-    }
-
-    /// Under QEMU init's exit ends the run: the smokes' criterion. The C panics, as it has
-    /// nothing to run.
-    fn init_exited(xexit: i32, xsig: i32) -> ! {
-        #[cfg(feature = "qemu")]
-        {
-            crate::kprintf!("init exited with status {xexit} (signal {xsig})\n");
-            <crate::machine::Machine as crate::machine::Exit>::exit(if xexit == 0 && xsig == 0 {
-                crate::machine::ExitStatus::Success
-            } else {
-                crate::machine::ExitStatus::Failure
-            });
-        }
-        #[cfg(not(feature = "qemu"))]
-        crate::kern::subr_prf::panic(format_args!("init died (signal {xsig}, exit {xexit})"));
-    }
+    <BsdProcGlue as ProcGlue>::tables()
 }
 
 /// `procinit()`: the hash tables and pools (`maxthread / 4`, `maxprocess / 4` chains). A host
 /// test calls it once per test: its thread gets fresh tables first.
 pub fn procinit() {
     #[cfg(test)]
-    proc_test_reset();
+    kernel::kern::proc_test_reset();
     kernel::proc::procinit::<BsdProcGlue>(
         MAXTHREAD.load(Ordering::Relaxed),
         MAXPROCESS.load(Ordering::Relaxed),
@@ -294,31 +179,13 @@ pub fn tfind<W: Witness + ?Sized>(w: &W, tid: Pid) -> Option<&Proc> {
 /// A counted reference to `pr` (`process0`'s `static` or a `processpl` item), for a caller
 /// that keeps a process found under a witness past it.
 pub fn process_ref(pr: &Process) -> ProcessRef {
-    if ptr::eq(pr, &crate::kern::init_main::PROCESS0) {
-        return StaticOrPooled::Static(&crate::kern::init_main::PROCESS0);
-    }
-    match PoolArc::from_ref(pr) {
-        Some(a) => StaticOrPooled::Pooled(a),
-        None => crate::kern::subr_prf::panic(format_args!("process_ref: not a process")),
-    }
+    BsdProcGlue::process_ref(pr)
 }
 
 /// `pr->ps_session`, counted, for a holder of the kernel lock who keeps it past the reader.
 pub fn session_of(pr: &Process) -> Option<crate::sys::proc::SessionRef> {
     let r = hal::sync::klock::reader();
     pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone())
-}
-
-/// A counted reference to `pg` (`pgrp0`'s `static` or a `pgrppl` item), for a caller that
-/// keeps a group found under a witness past it.
-pub fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
-    if ptr::eq(pg, &crate::kern::init_main::PGRP0) {
-        return StaticOrPooled::Static(&crate::kern::init_main::PGRP0);
-    }
-    match PoolArc::from_ref(pg) {
-        Some(a) => StaticOrPooled::Pooled(a),
-        None => crate::kern::subr_prf::panic(format_args!("pgrp_ref: not a group")),
-    }
 }
 
 /// `chgproccnt(uid, diff)` in `bsd`'s uid table ([`kernel::proc::chgproccnt`]).
@@ -405,77 +272,6 @@ pub fn sys_acct(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<()
     kernel::proc::acct::sys_acct(p, hal::user::UserPtr::new(uap.path.get().addr()))
 }
 
-/// A process of the host tests with pid `pid`, leaked (never freed: the tests' processes
-/// live for the run).
-#[cfg(test)]
-pub(crate) fn test_process(pid: Pid) -> &'static Process {
-    std::boxed::Box::leak(std::boxed::Box::new(Process::new(pid)))
-}
-
-/// A thread of the host tests of `pr`, leaked, on none of the process's lists.
-#[cfg(test)]
-pub(crate) fn test_thread(pr: &'static Process) -> &'static Proc {
-    std::boxed::Box::leak(std::boxed::Box::new(Proc::new_static(pr)))
-}
-
-/// A process of the host tests with pid `pid` placed in `processpl`, as `process_new` places
-/// one, so the walks that count it (`process_ref`) take it; leaked, never freed. Needs
-/// [`procinit`].
-#[cfg(test)]
-pub(crate) fn test_pooled_process(pid: Pid) -> &'static Process {
-    match kernel::proc::process_alloc::<BsdProcGlue>(pid) {
-        StaticOrPooled::Pooled(a) => PoolArc::leak(a),
-        StaticOrPooled::Static(s) => s,
-    }
-}
-
-/// A thread of a fresh test process with pid `pid` ([`test_pooled_process`]), its main one,
-/// both holding `cr` (as `fork1` leaves them). Needs [`procinit`].
-#[cfg(test)]
-pub(crate) fn test_proc(pid: Pid, cr: kernel::proc::cred::CredRef) -> &'static Proc {
-    let pr = test_pooled_process(pid);
-    let p = test_thread(pr);
-    pr.set_main_static(hal::ds::pin::pin_static(p));
-    drop(p.set_cred(cr.clone()));
-    drop(pr.set_ucred(cr));
-    p
-}
-
-/// `setsid` for a test process: a new session `pr` leads and a new group of its own (pgid
-/// its pid), as `enternewpgrp` makes them, under the kernel lock as `setsid(2)` runs. Needs
-/// [`procinit`].
-#[cfg(test)]
-pub(crate) fn test_setsid(pr: &'static Process) -> (PgrpRef, crate::sys::proc::SessionRef) {
-    let sess = kernel::proc::session_alloc::<BsdProcGlue>();
-    let pgrp = kernel::proc::pgrp_alloc::<BsdProcGlue>();
-    crate::sys::systm::kernel_lock();
-    kernel::proc::enternewpgrp(
-        &StaticOrPooled::Static(pr),
-        pgrp.clone(),
-        Some(sess.clone()),
-    );
-    crate::sys::systm::kernel_unlock();
-    (pgrp, sess)
-}
-
-/// Fresh, empty tables for this host test thread, the uid table among them; the old ones
-/// (and the processes and uid entries on them) are forgotten, never freed (`testing.md`, the
-/// `*_test_reset` rule). The kernel's process-wide pools (`ucredpl`, `plimitpl`,
-/// `zombiepl`) are made once per test process and kept: their items come from
-/// `kernel::testutil`'s heap doubles, never from the memory `setup_real_memory` loads, which
-/// is checked here.
-#[cfg(test)]
-pub(crate) fn proc_test_reset() {
-    if kernel::testutil::memory_is_the_doubles() == Some(false) {
-        crate::kern::subr_prf::panic(format_args!(
-            "proc_test_reset: the kernel's pools are not the heap doubles"
-        ));
-    }
-    let t: &'static ProcTables<BsdProcGlue> =
-        std::boxed::Box::leak(std::boxed::Box::new(ProcTables::new()));
-    TEST_TABLES.with(|c| c.set(t));
-}
-
 /* </CODE> */
 
 /* <TESTS> */
@@ -486,12 +282,16 @@ mod tests {
     // session's lookups.
 
     use core::pin::Pin;
+    use core::ptr;
     use std::sync::MutexGuard;
     use std::{assert, assert_eq};
 
     use super::*;
-    use crate::kern::testmem::setup_real_memory;
+    use crate::kern::testmem::{
+        setup_real_memory, test_pooled_process, test_process, test_setsid, test_thread,
+    };
     use crate::sys::systm::{kernel_lock, kernel_unlock};
+    use kernel::proc::StaticOrPooled;
 
     fn setup() -> MutexGuard<'static, ()> {
         let guard = setup_real_memory();
@@ -588,14 +388,18 @@ mod tests {
             (
                 "filepl",
                 size(
-                    crate::kern::kern_descrip::file_tables().filepl.item_size(),
+                    <BsdProcGlue as kernel::file::FileGlue>::tables()
+                        .filepl
+                        .item_size(),
                     "filepl",
                 ),
             ),
             (
                 "fdescpl",
                 size(
-                    crate::kern::kern_descrip::file_tables().fdescpl.item_size(),
+                    <BsdProcGlue as kernel::file::FileGlue>::tables()
+                        .fdescpl
+                        .item_size(),
                     "fdescpl",
                 ),
             ),

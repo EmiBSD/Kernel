@@ -374,7 +374,7 @@ pub(crate) mod tests {
         crate::net::rtable::rtable_init();
         kernel::net::route::route_init();
         crate::kern::proc_glue::procinit();
-        let p = crate::kern::proc_glue::test_proc(1, crate::kern::kern_prot::crget());
+        let p = crate::kern::testmem::test_proc(1, crate::kern::kern_prot::crget());
         Machine::set_curproc(Machine::curcpu(), Some(p));
         crate::kern::uipc_socket::soinit();
         crate::kern::uipc_domain::net_tables_for_tests();

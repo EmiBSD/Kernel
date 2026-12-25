@@ -142,8 +142,8 @@
 //! Locks, as the C's annotations: `[K]` the kernel lock (the lists, the hashes, the parent,
 //! child and group links: [`hal::sync::klock`]'s witnesses), `[m]` the process's `ps_mtx` (its thread
 //! list and thread tree, its credentials, address space and limits: [`PsMtx`]), `[S]`
-//! `sched_lock` (still `bsd`'s, decision D5: the scheduler's members are atomic words written
-//! under it), `[a]` atomics, `[I]` set before the object is reachable. A thread's own `[o]`
+//! `sched_lock` (`hal::cpu::thread`'s: the scheduler's members are atomic words written under
+//! it), `[a]` atomics, `[I]` set before the object is reachable. A thread's own `[o]`
 //! members are atomic words, and its credentials an embedded copy ([`Thread::ucred`]).
 //!
 //! ## Deviations
@@ -178,8 +178,8 @@
 //!   (`hal::sync::klock::witness`); lookups borrow a witness (`prfind(&r, pid)`), and a caller that
 //!   keeps the process takes a handle (`PoolArc::from_ref`, `processpl` being recorded). A
 //!   process or thread dropped while linked stops the kernel (the C's "unlink before
-//!   `pool_put`" made a check). The adapters are `bsd`'s (`proc_glue_links!`), because the
-//!   types are generic over the glue.
+//!   `pool_put`" made a check). The adapters are each glue's (`proc_glue_links!`), because
+//!   the types are generic over it.
 //! - The hash tables of `hashinit` are `MArray<PinList<_>>`s made by [`procinit`], in the
 //!   glue's [`ProcTables`] (one per kernel; a host test thread's own), `uihashtbl` among them,
 //!   under the `uidinfo` reader-writer lock ([`with_uidinfo`]).
@@ -820,11 +820,10 @@ pub type PgrpRef<G> = StaticOrPooled<Pgrp<G>>;
 /// A counted reference to a session (`s_count`).
 pub type SessionRef<G> = StaticOrPooled<Session<G>>;
 
-/// What the processes need of the subsystems still in `bsd` (decision 9): the member types
-/// each kernel type carries for them (and dereferences to), the list adapters (which `bsd`
-/// declares with [`proc_glue_links!`], the types being generic), the tables, and the calls
-/// `kern_proc.c` makes into them. One instantiation, `bsd`'s (`sys/kern/proc_glue.rs`); a
-/// bridge of `bridges.toml` while `bsd` implements it.
+/// What the processes are generic over: the tables they live in, the list adapters (which each
+/// glue declares with [`proc_glue_links!`], the types being generic), `curproc`, and the few
+/// answers a host test gives in its own way. The kernel that boots has one,
+/// [`Kern`](crate::kern::Kern); each test and bench has its own.
 pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// `p_runq`: the scheduler's queues (`kernel::sched`).
     type ThreadRunq: PinAdapter<Elem = Thread<Self>>;
@@ -861,13 +860,12 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// `tty_link`: the ttys' list (`kernel::tty`).
     type TtyLink: PinAdapter<Elem = crate::tty::Tty<Self>>;
 
-    /// The lists, hashes and pools of this glue's processes (one `static` of `bsd`'s).
+    /// The lists, hashes and pools of this glue's processes ([`Kern`](crate::kern::Kern)'s are `static`s).
     fn tables() -> &'static ProcTables<Self>;
-    /// The scheduler's queues and CPUs of this glue's threads (one `static` of `bsd`'s).
+    /// The scheduler's queues and CPUs of this glue's threads (a `static` as well).
     fn sched() -> &'static crate::sched::SchedTables<Self>;
 
-    // The scheduler's calls into what is still `bsd`'s (`kernel::sched`). The defaults are
-    // what a glue without that subsystem does (the kernel's own tests): nothing, or the
+    // The scheduler's (`kernel::sched`). The defaults are what most tests want: nothing, or the
     // answer of a machine with nothing else running.
 
     /// `cold || panicstr`: a sleep returns at once.
@@ -892,8 +890,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// holder that keeps a process found under a witness past it (`filt_procattach`).
     fn process_ref(pr: &Process<Self>) -> ProcessRef<Self>;
 
-    // The signals' calls into what is still `bsd`'s (`kernel::sig`, N4.5b). The defaults are
-    // what a glue without user mode does (the kernel's own tests).
+    // The signals' (`kernel::sig`).
 
     /// `exit1(p, xexit, xsig, flags)` (`kern_exit.c`, N4.6): the thread (or its process)
     /// exits; never returns.
@@ -901,7 +898,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
         crate::proc::exit::exit1(p, xexit, xsig, flags)
     }
 
-    // The system call prologue's calls into what is still `bsd`'s (`kernel::syscall`, N4.8b).
+    // The system call prologue's (`kernel::syscall`).
 
     /// `p->p_vmspace` for the running thread `p`, lent to `f`: what `mi_syscall`'s `MAP_STACK`
     /// check, the faults, exec and the memory system calls work on; `None` for a thread
@@ -915,15 +912,14 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn with_user_vmspace<R>(p: &Thread<Self>, f: impl FnOnce(Option<&Vmspace>) -> R) -> R {
         f(p.process().vmspace_share().as_deref())
     }
-    // The process code's calls into what is still `bsd`'s (`kernel::proc::fork`, `kernel::proc::exit`,
-    // N4.6a). The defaults are what a glue without that subsystem does (the kernel's tests).
+    // The process code's (`kernel::proc::fork`, `kernel::proc::exit`). The defaults are the tests'.
 
     /// `log(level, fmt, ...)` (`subr_log.c`): `tablefull`'s and accounting's messages.
     fn log(_level: i32, _args: core::fmt::Arguments<'_>) {}
     /// `p` pinned, for a signal to a thread a `struct uio` holds (`uio_procp`: `vn_fsizechk`'s
     /// at the overrun, `nfs_doio`'s) and for the `SIGABRT` of a broken promise
-    /// ([`pledge::pledge_fail`]): each is the running thread, and `bsd`'s glue pins that one
-    /// (`hal::cpu::thread::current_pin_of`, docs/SCAFFOLDING.md). `None` for a glue whose
+    /// ([`pledge::pledge_fail`]): each is the running thread, and the kernel's glue pins that one
+    /// ([`curproc_pin`], docs/SCAFFOLDING.md). `None` for a glue whose
     /// threads do not run here (the tests'): whoever has a signal to send then panics, since
     /// none is lost in silence (`pledge_fail` under "error" has none and needs no pin).
     fn thread_pin(_p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
@@ -935,8 +931,8 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn session_ttydev(sess: &Session<Self>) -> Option<sysdefs::base::types::Dev> {
         crate::tty::session_tty(sess).map(|tp| tp.t_dev.get())
     }
-    /// init's `exit1` (pid 1, `EXIT_NORMAL`): the C panics ("init died"); under QEMU `bsd`
-    /// ends the run instead.
+    /// init's `exit1` (pid 1, `EXIT_NORMAL`): the C panics ("init died"); under QEMU the
+    /// kernel's glue ends the run instead.
     fn init_exited(xexit: i32, xsig: i32) -> ! {
         kpanic(format_args!("init died (signal {xsig}, exit {xexit})"))
     }
@@ -949,8 +945,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
         }
     }
 
-    // The sysctl tree's calls into what is still `bsd`'s (`kernel::base::sysctl`, N4.6b). The
-    // defaults are what a glue without that subsystem does (the kernel's tests).
+    // The sysctl tree's (`kernel::base::sysctl`).
 
     /// A session's controlling terminal as `kinfo_proc` and `KERN_PROC_TTY` read it
     /// (`s_ttyp`: its `t_dev`, `t_pgrp`'s id and `t_session`'s address), `None` without one:
@@ -976,9 +971,20 @@ pub struct SessionTty {
     pub session_addr: usize,
 }
 
+/// The running thread `p`, pinned: what a system call, lent its thread plainly, hands to the
+/// functions that link it. `panic(9)` for any other thread, which its caller must name by the
+/// pin it has.
+#[inline]
+pub fn curproc_pin<G: ProcGlue>(p: &Thread<G>) -> Pin<&Thread<G>> {
+    match hal::cpu::thread::current_pin_of(p) {
+        Some(p) => p,
+        None => kpanic(format_args!("thread {} is not curproc", p.p_tid.get())),
+    }
+}
+
 /// Declares the list adapters of the glue `$glue` (`hal::pin_adapter!` and
 /// `hal::owned_adapter!` of every list of [`ProcGlue`]), in the module that implements it:
-/// `kernel::proc_glue_links!(BsdProcGlue);` then `kernel::proc_glue_link_types!();` inside
+/// `kernel::proc_glue_links!(Kern);` then `kernel::proc_glue_link_types!();` inside
 /// the `impl ProcGlue`.
 #[macro_export]
 macro_rules! proc_glue_links {
@@ -2987,7 +2993,7 @@ mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil;
 
-    /// The kernel's own glue for its tests: no member of `bsd`'s, the signals recorded.
+    /// This module's glue for its tests, the signals recorded.
     pub struct TestGlue;
 
     crate::proc_glue_links!(TestGlue);

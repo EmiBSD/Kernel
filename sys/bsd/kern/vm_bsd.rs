@@ -1001,8 +1001,8 @@ mod tests {
         // sys_pinsyscalls builds the table in an MArray and hands it to the process (its
         // ReadMostly ps_libcpin, replaced as below): pin_check, at every system call, reads it.
         let _g = setup_real_memory();
-        let pr = crate::kern::proc_glue::test_process(1);
-        let p = crate::kern::proc_glue::test_thread(pr);
+        let pr = crate::kern::testmem::test_process(1);
+        let p = crate::kern::testmem::test_thread(pr);
         let mut pins =
             MArray::new(M_PINSYSCALL, M_WAITOK, SYS_MAXSYSCALL, |_| 0u32).expect("the table");
         // The host has no user mode: the system call instruction is at 0 (PROC_PC is 0, no

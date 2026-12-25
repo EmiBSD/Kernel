@@ -133,11 +133,10 @@ use crate::net::rtable::rtable_init;
 use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::param::{NZERO, PVM, PWAIT};
 use crate::sys::proc::{
-    FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc, Process, SONPROC, Session, SessionRef,
+    FORK_FORK, P_SYSTEM, PS_SYSTEM, PgrpRef, Proc, Process, SONPROC, SessionRef,
 };
 use crate::sys::reboot::RB_GOODRANDOM;
 use crate::sys::resourcevar::{Plimit, PlimitRef};
-use crate::sys::signalvar::Sigacts;
 use crate::sys::systm::{INFSLP, kernel_lock, kernel_lock_init, kernel_unlock};
 use crate::unported;
 use hal::ds::pin::pin_static;
@@ -166,23 +165,13 @@ pub static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::sysctl::NCPUSFOUND;
 
-/// `proc0`: process slot for swapper (process 0's `static` thread, P4).
-pub static PROC0: Proc = Proc::new_static(&PROCESS0);
+/// `proc0`, `process0`, `pgrp0`, `session0`, `sigacts0`: the kernel's.
+pub use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
 
 /// `limit0`: the resource limits of process 0 as a `static struct plimit` starts (all
 /// zero); `main` fills a copy (`lim_startup`, then `uvm_init_limits`) and places it as
 /// process 0's, which its descendants share.
 pub const LIMIT0: Plimit = Plimit::new();
-
-/// `process0`: process slot for kernel threads (a `static`, P4).
-pub static PROCESS0: Process = Process::new(0);
-
-/// `sigacts0`: process 0's signal actions.
-pub static SIGACTS0: Sigacts = Sigacts::new_static(&PROCESS0.ps_mtx);
-/// `pgrp0`.
-pub static PGRP0: Pgrp = Pgrp::new();
-/// `session0`.
-pub static SESSION0: Session = Session::new();
 
 /// `main`: the machine-independent entry point, called by each architecture's early init once
 /// the machine is set up.

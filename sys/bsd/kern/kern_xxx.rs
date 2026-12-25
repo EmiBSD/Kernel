@@ -128,7 +128,7 @@ mod tests {
 
     use super::*;
     use crate::kern::init_sysent::SYSENT;
-    use crate::kern::proc_glue::{test_process, test_thread};
+    use crate::kern::testmem::{test_process, test_thread};
     use crate::sys::pledge::{PLEDGE_ERROR, PLEDGE_PROTEXEC};
     use crate::sys::proc::PS_PLEDGE;
     use crate::sys::syscall::SYS_sysarch;

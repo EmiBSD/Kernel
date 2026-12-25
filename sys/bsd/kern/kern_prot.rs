@@ -341,8 +341,9 @@ mod tests {
 
     use super::*;
     use crate::kern::proc_glue::chgproccnt;
-    use crate::kern::proc_glue::{procinit, test_process, test_thread};
+    use crate::kern::proc_glue::procinit;
     use crate::kern::testmem::setup_real_memory;
+    use crate::kern::testmem::{test_process, test_thread};
     use crate::sys::proc::refreshcreds;
     use crate::sys::proc::{_MAXCOMLEN, PS_SUGID};
     use crate::sys::syslimits::NGROUPS_MAX;

@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn names_and_sizes() {
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let mut oldlen = 0;
         assert_eq!(
             ddb_sysctl(&[DBCTL_RADIX, 1], 0, &mut oldlen, 0, 0, &p),
@@ -236,7 +236,7 @@ mod tests {
         const OLD: usize = kernel::testutil::USER_BASE + 0x5000;
         const NEW: usize = OLD + 8;
         let _g = crate::kern::testmem::setup_real_memory();
-        let p = crate::kern::proc_glue::test_thread(crate::kern::proc_glue::test_process(1));
+        let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
         let put = |v: i32| {
             hal::user::UserPtr::<i32>::new(NEW)
                 .copyout(&v)
