@@ -89,6 +89,11 @@ impl LoaderArgs {
 
     /// Maps physical `[start, end)`, memory, in the direct map; `false` when it cannot reach all
     /// of it. Panics once the pmap has the tables (`hal::vm::pmap::bootstrap`).
+    ///
+    /// The range is mapped cached, and that it is memory is the caller's word, which is the
+    /// loader's memory map's, trusted as the C trusts it: a map that names a device's addresses
+    /// as memory would have the device's registers read through the cache. Nothing here can
+    /// tell the two apart.
     pub fn direct_map(&self, start: u64, end: u64) -> bool {
         self.0.direct_map(start, end)
     }
