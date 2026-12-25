@@ -142,23 +142,18 @@
 //!   after the open, the C's block being freed within it): the user accepted it on
 //!   2026-10-29, beside D-N5.2-2's recycled mounts and D-N5.2-3's "clonemap" row; nothing
 //!   else userland sees changes.
-//! - The device switch (`cdevsw[]`, `bdevsw[]`, `machine::conf` in `bsd`) is the bridge
-//!   [`Devsw`] (decision 45; paid at N9 with the tables, U13); a buffer passes to the
-//!   driver's strategy as it came ([`IoBuf`]). N8.8a: its rows are values of the roles
-//!   `CharDevice<G>` and `BlockDevice<G>` (`kernel::dev::conf`), and every entry
-//!   (`cdev_open` .. `bdev_psize`, `d_type`, `d_flags`) is a provided method here that calls
-//!   the row's; the switch itself answers only the tables (`cdev(maj)`, `bdev(maj)`, the
-//!   lengths, `chrtoblk`, the memory device). A row's identity is its type: `cdev_is::<G,
-//!   D>(maj)` asks pledge(2)'s `cdevsw[maj].d_open == xxopen`, and `chr_major_of::<G, D>()`
-//!   is the C's "locate the major number" loop. Cost per entry against the C's one load of
-//!   `cdevsw[maj].d_x` and one indirect call: two indirect calls for a native row (the
-//!   `dyn Devsw`'s provided method, whose `cdev(maj)` is a direct call in the implementer's
-//!   instance, and the row's method through its vtable), as before the roles (the `dyn
-//!   Devsw` method and the row's `fn` pointer); three for a row whose driver is still
-//!   `bsd`'s (its adapter then calls the old `fn` pointer) until N8.8b converts it. The hop
-//!   over the C's is the `dyn Devsw`, there because `kernel` cannot name `bsd`'s table; it
-//!   goes when the table is the kernel's own static (N9). No lock or spl transition is added:
-//!   the C takes none around a dispatch.
+//! - The device switch is data, [`DevSwitch<G>`] (N9.1), as the C's `conf.c` has it: the two
+//!   arrays, `chrtoblktbl[]`, `mem_no` and `swapdev`, handed over once by the machine
+//!   ([`register_devsw`]) and held by value in the VFS tables. Until then it was the trait
+//!   `Devsw<G>`, a bridge, because the arrays were `bsd`'s; its methods keep their names here.
+//!   A buffer passes to the driver's strategy as it came ([`IoBuf`]). A row is a value of the
+//!   roles `CharDevice<G>` and `BlockDevice<G>` (`kernel::dev::conf`, N8.8a). A row's identity
+//!   is its type: `cdev_is::<G, D>(maj)` asks pledge(2)'s `cdevsw[maj].d_open == xxopen`, and
+//!   `chr_major_of::<G, D>()` is the C's "locate the major number" loop. Cost per entry: one
+//!   indirect call, as the C's; before it the test that the switch is there, the table's
+//!   bound and the load of the row's two words, where the C loads one word at a constant
+//!   address without a check. The trait made it two indirect calls (three for a row still
+//!   `bsd`'s). No lock or spl transition is added: the C takes none around a dispatch.
 //! - `speclisth` is a leaf mutex at `IPL_NONE` the C does not have (it covers the chains
 //!   with the kernel lock, D-N5.2-13); each walk that sleeps (`checkalias`, `vcount`, the
 //!   revoke of an alias) finds under it, leaves it and restarts from the head after the
@@ -197,7 +192,7 @@ use super::vops::{
     Cred, IoBuf, Vnops, vop_access, vop_getattr, vop_islocked, vop_setattr, vop_unlock,
 };
 use crate::assert::kpanic;
-use crate::dev::conf::{BlockDevice, CharDevice};
+use crate::dev::conf::{BlockDevice, CharDevice, NotDef};
 pub use crate::dev::conf::{D_CLONE, D_DISK, D_TTY};
 use crate::file::FileGlue;
 use crate::file::event::{__EV_POLL, __EV_SELECT, Knote, seltrue_kqfilter};
@@ -334,51 +329,101 @@ impl<G: ProcGlue> hal::ds::list::ListAdapter for BySpecnext<G> {
     }
 }
 
-/// The device switch (`cdevsw[]`, `bdevsw[]`, `nchrdev`, `nblkdev`, `chrtoblk`,
-/// `iskmemdev`, `iszerodev`) as the special files call it. Its required methods are the
-/// machine's `conf.c` as data: the tables' lengths, the rows ([`Devsw::cdev`],
-/// [`Devsw::bdev`], values of the roles [`CharDevice`] and [`BlockDevice`]) and the memory
-/// device's rules; `bsd`'s `machine::conf` answers them until the tables are the kernel's
-/// (N9; bridges.toml `Devsw`). Every entry of a row is called through the provided methods
-/// here, the C's `(*cdevsw[major(dev)].d_x)(..)`.
-pub trait Devsw<G: ProcGlue>: Sync {
+/// The device switch: the machine's `conf.c` as data (`cdevsw[]`, `bdevsw[]`, `chrtoblktbl[]`,
+/// `mem_no`, `swapdev`), and the C's functions over it. A row is a value of the role
+/// [`CharDevice`] or [`BlockDevice`]; an entry of a row is called through the methods here, the
+/// C's `(*cdevsw[major(dev)].d_x)(..)`. The machine's module holds the arrays and hands the
+/// switch over once ([`register_devsw`]).
+pub struct DevSwitch<G: ProcGlue> {
+    /// `cdevsw[]`, by character major; `nchrdev` is its length.
+    pub cdevsw: &'static [&'static dyn CharDevice<G>],
+    /// `bdevsw[]`, by block major; `nblkdev` is its length.
+    pub bdevsw: &'static [&'static dyn BlockDevice<G>],
+    /// `chrtoblktbl[]`: the block major of each character major, `NODEV` for none
+    /// (`nchrtoblktbl` is its length).
+    pub chrtoblktbl: &'static [Dev],
+    /// `mem_no`: the major of the memory special file.
+    pub mem_no: u32,
+    /// The minors of `mem_no` that are the machine's memory (`iskmemdev`): `/dev/mem`,
+    /// `/dev/kmem` and what else the machine counts among them.
+    pub kmem_minors: &'static [u32],
+    /// `swapdev`: the fake device of `sw.c`, used only inside the kernel to reach
+    /// `swstrategy`.
+    pub swapdev: Dev,
+}
+
+impl<G: ProcGlue> DevSwitch<G> {
     /// `nchrdev`.
-    fn nchrdev(&self) -> u32;
+    pub fn nchrdev(&self) -> u32 {
+        self.cdevsw.len() as u32
+    }
     /// `nblkdev`.
-    fn nblkdev(&self) -> u32;
+    pub fn nblkdev(&self) -> u32 {
+        self.bdevsw.len() as u32
+    }
     /// `cdevsw[maj]`: the character row of major `maj`. A major past the table answers an
-    /// empty row ([`NotDef`](crate::dev::conf::NotDef)'s entries; the C indexes the array without a check there, which
-    /// its callers rule out beforehand), as `bsd`'s `machine::conf` answers it.
-    fn cdev(&self, maj: u32) -> &dyn CharDevice<G>;
+    /// empty row ([`NotDef`]'s entries; the C indexes the array without a check there, which
+    /// its callers rule out beforehand).
+    pub fn cdev(&self, maj: u32) -> &'static dyn CharDevice<G> {
+        match self.cdevsw.get(maj as usize) {
+            Some(row) => *row,
+            None => &NotDef,
+        }
+    }
     /// `bdevsw[maj]`: the block row of major `maj`; past the table, an empty row (see
-    /// [`Devsw::cdev`]).
-    fn bdev(&self, maj: u32) -> &dyn BlockDevice<G>;
+    /// [`DevSwitch::cdev`]).
+    pub fn bdev(&self, maj: u32) -> &'static dyn BlockDevice<G> {
+        match self.bdevsw.get(maj as usize) {
+            Some(row) => *row,
+            None => &NotDef,
+        }
+    }
     /// `chrtoblk(dev)`: the block device of a character device, `NODEV` for none.
-    fn chrtoblk(&self, dev: Dev) -> Dev;
+    pub fn chrtoblk(&self, dev: Dev) -> Dev {
+        if major(dev) >= self.nchrdev() {
+            return NODEV;
+        }
+        match self.chrtoblktbl.get(major(dev) as usize) {
+            Some(&blkmaj) if blkmaj != NODEV => makedev(blkmaj as u32, minor(dev)),
+            _ => NODEV,
+        }
+    }
     /// `iskmemdev(dev)`: `/dev/mem` or `/dev/kmem`.
-    fn iskmemdev(&self, dev: Dev) -> bool;
+    pub fn iskmemdev(&self, dev: Dev) -> bool {
+        major(dev) == self.mem_no && self.kmem_minors.contains(&minor(dev))
+    }
     /// `iszerodev(dev)`: `/dev/zero` (`mmap(2)`'s private mapping of it).
-    fn iszerodev(&self, dev: Dev) -> bool;
+    pub fn iszerodev(&self, dev: Dev) -> bool {
+        major(dev) == self.mem_no && minor(dev) == 12
+    }
     /// `getnulldev()`: `/dev/null`'s device number on this machine.
-    fn getnulldev(&self) -> Dev;
+    pub fn getnulldev(&self) -> Dev {
+        makedev(self.mem_no, 2)
+    }
     /// `cdevsw[maj].d_type`.
-    fn cdev_type(&self, maj: u32) -> u32 {
+    pub fn cdev_type(&self, maj: u32) -> u32 {
         self.cdev(maj).kind() as u32
     }
     /// `cdevsw[maj].d_flags`.
-    fn cdev_flags(&self, maj: u32) -> u32 {
+    pub fn cdev_flags(&self, maj: u32) -> u32 {
         self.cdev(maj).flags()
     }
     /// `bdevsw[maj].d_type`.
-    fn bdev_type(&self, maj: u32) -> u32 {
+    pub fn bdev_type(&self, maj: u32) -> u32 {
         self.bdev(maj).kind() as u32
     }
     /// `(*cdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
-    fn cdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+    pub fn cdev_open(
+        &self,
+        dev: Dev,
+        oflags: i32,
+        devtype: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
         self.cdev(major(dev)).open(dev, oflags, devtype, p)
     }
     /// `(*cdevsw[major(dev)].d_close)(dev, fflag, devtype, p)`.
-    fn cdev_close(
+    pub fn cdev_close(
         &self,
         dev: Dev,
         fflag: i32,
@@ -388,15 +433,15 @@ pub trait Devsw<G: ProcGlue>: Sync {
         self.cdev(major(dev)).close(dev, fflag, devtype, p)
     }
     /// `(*cdevsw[major(dev)].d_read)(dev, uio, ioflag)`.
-    fn cdev_read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+    pub fn cdev_read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
         self.cdev(major(dev)).read(dev, uio, ioflag)
     }
     /// `(*cdevsw[major(dev)].d_write)(dev, uio, ioflag)`.
-    fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+    pub fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
         self.cdev(major(dev)).write(dev, uio, ioflag)
     }
     /// `(*cdevsw[major(dev)].d_ioctl)(dev, cmd, data, fflag, p)`.
-    fn cdev_ioctl(
+    pub fn cdev_ioctl(
         &self,
         dev: Dev,
         cmd: u64,
@@ -408,15 +453,21 @@ pub trait Devsw<G: ProcGlue>: Sync {
     }
     /// `(*cdevsw[major(dev)].d_kqfilter)(dev, kn)`; a row whose C slot is NULL answers
     /// `EOPNOTSUPP` (`spec_kqfilter`'s and `cnkqfilter`'s answer for it).
-    fn cdev_kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+    pub fn cdev_kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
         self.cdev(major(dev)).kqfilter(dev, kn)
     }
     /// `(*bdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
-    fn bdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+    pub fn bdev_open(
+        &self,
+        dev: Dev,
+        oflags: i32,
+        devtype: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
         self.bdev(major(dev)).open(dev, oflags, devtype, p)
     }
     /// `(*bdevsw[major(dev)].d_close)(dev, fflag, devtype, p)`.
-    fn bdev_close(
+    pub fn bdev_close(
         &self,
         dev: Dev,
         fflag: i32,
@@ -426,7 +477,7 @@ pub trait Devsw<G: ProcGlue>: Sync {
         self.bdev(major(dev)).close(dev, fflag, devtype, p)
     }
     /// `(*bdevsw[major(dev)].d_ioctl)(dev, cmd, data, fflag, p)`.
-    fn bdev_ioctl(
+    pub fn bdev_ioctl(
         &self,
         dev: Dev,
         cmd: u64,
@@ -437,35 +488,35 @@ pub trait Devsw<G: ProcGlue>: Sync {
         self.bdev(major(dev)).ioctl(dev, cmd, data, fflag, p)
     }
     /// `(*bdevsw[major(bp->b_dev)].d_strategy)(bp)`.
-    fn bdev_strategy(&self, bp: IoBuf) {
+    pub fn bdev_strategy(&self, bp: IoBuf) {
         let maj = major(bp.buf().dev());
         self.bdev(maj).strategy(bp);
     }
     /// `(*bdevsw[major(dev)].d_psize)(dev)`: the partition's size in `DEV_BSIZE` blocks, -1
     /// when it cannot be a dump area (not swap), 0 for a slot without the function (the C
     /// calls only a disk's: `dumpconf`, `dumpsys`, N7.boot9).
-    fn bdev_psize(&self, dev: Dev) -> Daddr {
+    pub fn bdev_psize(&self, dev: Dev) -> Daddr {
         self.bdev(major(dev)).psize(dev)
     }
 }
 
 /// The device switch of `G`'s subsystem; `panic(9)` before it is registered (no device vnode
 /// exists then).
-pub(crate) fn devsw<G: ProcGlue>() -> &'static dyn Devsw<G> {
+pub(crate) fn devsw<G: ProcGlue>() -> &'static DevSwitch<G> {
     match vfs::<G>().devsw.get() {
-        Some(d) => *d,
+        Some(d) => d,
         None => kpanic(format_args!("the device switch is not registered")),
     }
 }
 
 /// The device switch of `G`'s subsystem, `None` before it is registered (a console driver's
 /// attach in the host tests, which register none).
-pub(crate) fn try_devsw<G: ProcGlue>() -> Option<&'static dyn Devsw<G>> {
-    vfs::<G>().devsw.get().copied()
+pub(crate) fn try_devsw<G: ProcGlue>() -> Option<&'static DevSwitch<G>> {
+    vfs::<G>().devsw.get()
 }
 
 /// Registers `G`'s device switch, once (`bsd`'s `hal_bridges_register`); `false` when one was.
-pub fn register_devsw<G: ProcGlue>(d: &'static dyn Devsw<G>) -> bool {
+pub fn register_devsw<G: ProcGlue>(d: DevSwitch<G>) -> bool {
     vfs::<G>().devsw.set(d).is_ok()
 }
 
@@ -494,53 +545,43 @@ pub fn chr_major_of<G: ProcGlue, D: CharDevice<G>>() -> Option<u32> {
     (0..sw.nchrdev()).find(|&maj| sw.cdev(maj).row_type() == want)
 }
 
-/// A device switch of the host tests: the given character rows by major, every other row
-/// empty. Shared by the tests that need a driver's row in the switch.
-#[cfg(test)]
-pub(crate) struct RowSwitch<G: ProcGlue> {
-    /// The rows, by major.
-    rows: std::vec::Vec<(u32, &'static dyn CharDevice<G>)>,
-}
-
-#[cfg(test)]
-impl<G: ProcGlue> RowSwitch<G> {
-    /// Registers a switch of `rows` for `G` (the first one of a test thread's glue stays).
-    pub(crate) fn register(rows: &[(u32, &'static dyn CharDevice<G>)]) {
-        let sw: &'static Self = std::boxed::Box::leak(std::boxed::Box::new(Self {
-            rows: rows.to_vec(),
-        }));
-        let _ = register_devsw::<G>(sw);
-    }
-}
-
-#[cfg(test)]
-impl<G: ProcGlue> Devsw<G> for RowSwitch<G> {
-    fn nchrdev(&self) -> u32 {
-        101
-    }
-    fn nblkdev(&self) -> u32 {
-        0
-    }
-    fn cdev(&self, maj: u32) -> &dyn CharDevice<G> {
-        match self.rows.iter().find(|(m, _)| *m == maj) {
-            Some((_, row)) => *row,
-            None => &crate::dev::conf::NotDef,
+/// The device switches of the host tests.
+#[cfg(any(test, feature = "doubles"))]
+impl<G: ProcGlue> DevSwitch<G> {
+    /// A switch of `nchrdev` character and `nblkdev` block majors: the given rows by major,
+    /// `other` and `bother` on every other one. No conversion between them and nothing that is
+    /// the machine's memory; `/dev/null` is minor 2 of major 2. Its tables are the test's, never given back.
+    pub fn of_rows(
+        nchrdev: usize,
+        rows: &[(u32, &'static dyn CharDevice<G>)],
+        other: &'static dyn CharDevice<G>,
+        nblkdev: usize,
+        brows: &[(u32, &'static dyn BlockDevice<G>)],
+        bother: &'static dyn BlockDevice<G>,
+    ) -> Self {
+        let mut c = std::vec![other; nchrdev];
+        for &(maj, row) in rows {
+            c[maj as usize] = row;
+        }
+        let mut b = std::vec![bother; nblkdev];
+        for &(maj, row) in brows {
+            b[maj as usize] = row;
+        }
+        Self {
+            cdevsw: std::vec::Vec::leak(c),
+            bdevsw: std::vec::Vec::leak(b),
+            chrtoblktbl: &[],
+            mem_no: 2,
+            kmem_minors: &[],
+            swapdev: NODEV,
         }
     }
-    fn bdev(&self, _maj: u32) -> &dyn BlockDevice<G> {
-        &crate::dev::conf::NotDef
-    }
-    fn chrtoblk(&self, _dev: Dev) -> Dev {
-        crate::fs::bio::NODEV
-    }
-    fn iskmemdev(&self, _dev: Dev) -> bool {
-        false
-    }
-    fn iszerodev(&self, _dev: Dev) -> bool {
-        false
-    }
-    fn getnulldev(&self) -> Dev {
-        crate::fs::bio::NODEV
+
+    /// Registers arm64's 101 character majors with the given rows, the others empty (the first
+    /// switch of a test thread's glue stays): the tests that need a driver's row in the switch.
+    #[cfg(test)]
+    pub(crate) fn register_rows(rows: &[(u32, &'static dyn CharDevice<G>)]) {
+        let _ = register_devsw::<G>(Self::of_rows(101, rows, &NotDef, 0, &[], &NotDef));
     }
 }
 
@@ -1549,7 +1590,10 @@ mod tests {
         use crate::fs::testfs::{TestBdev, TestCdev, test_thread};
         let (_g, _p) = test_thread();
         assert!(cdev_is::<TestGlue, TestCdev>(1));
-        assert!(cdev_is::<TestGlue, TestCdev>(200));
+        // Past the table: the empty row, never a driver's.
+        assert!(!cdev_is::<TestGlue, TestCdev>(200));
+        assert!(cdev_is::<TestGlue, NotDef>(200));
+        assert!(bdev_is::<TestGlue, NotDef>(200));
         assert!(!cdev_is::<TestGlue, NotDef>(1));
         assert!(bdev_is::<TestGlue, TestBdev>(2));
         assert!(!bdev_is::<TestGlue, NotDef>(2));

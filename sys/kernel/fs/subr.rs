@@ -301,8 +301,8 @@ pub struct VfsTables<G: ProcGlue> {
     /// `initialvnodes` (`conf/param.c`), as `vfsinit` was given it: the size the file systems'
     /// hashes start from (`ufs_ihashinit`, through `ffs_init`'s `ufs_init`).
     pub initialvnodes: AtomicI32,
-    /// The device switch ([`super::spec::Devsw`]).
-    pub(super) devsw: OnceStatic<&'static dyn super::spec::Devsw<G>>,
+    /// The device switch ([`super::spec::DevSwitch`]).
+    pub(super) devsw: OnceStatic<super::spec::DevSwitch<G>>,
     /// `vfsconflist[]`: the configured file system types.
     pub(super) vfsconf: OnceStatic<&'static [super::mount::Vfsconf<G>]>,
     /// `maxvfsconf`: the highest type number (`vfs.generic.maxtypenum`).

@@ -632,7 +632,7 @@ pub(crate) mod tests {
         // The kernel's vnode lists, mounts, device vnodes and syncer wheel of an earlier test
         // lived in the memory just reset: forgotten, not freed (testing.md).
         kernel::fs::subr::vfs_test_reset::<BsdProcGlue>();
-        let _ = kernel::fs::spec::register_devsw::<BsdProcGlue>(&crate::sys::specdev::BSD_DEVSW);
+        let _ = kernel::fs::spec::register_devsw::<BsdProcGlue>(crate::sys::specdev::bsd_devsw());
         // The file systems' pools and tables live in that memory too: let vfsinit's vfs_init
         // calls set them up again (ffs's flag is the kernel's UFS tables', which
         // vfs_test_reset cleared).

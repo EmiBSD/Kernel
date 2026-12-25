@@ -53,7 +53,7 @@
 //! (`kernel::fs::spec`); this module is their face for the `bsd` file systems: the `spec_*`
 //! operations with the `struct vop_*_args` their tables hold (`ffs_specvops`, ...), over the
 //! kernel's, and `bsd`'s device switch (`machine::conf`'s `cdevsw[]` and `bdevsw[]`) as the
-//! kernel's `Devsw` (a bridge until the device switch moves, N7.2).
+//! kernel's `DevSwitch` ([`bsd_devsw`]).
 //!
 //! Upstream: sys/sys/specdev.h @ 3ce1f3f79392
 //!
@@ -66,7 +66,7 @@ use core::any::TypeId;
 use crate::dev::cfdrivers::NAUDIO;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::{
-    bdev_role, bdevsw, cdev_role, cdevsw, getnulldev, iskmemdev, iszerodev, nblkdev, nchrdev,
+    bdevsw, cdev_role, cdevsw, chrtoblktbl, mem_no, nblkdev, nchrdev, swapdev,
 };
 use crate::sys::buf::lend;
 use crate::sys::conf::DevTypeOpen;
@@ -76,11 +76,10 @@ use crate::sys::proc::Proc;
 use crate::sys::tty::Tty;
 use crate::sys::types::{Daddr, Dev, Off, Paddr};
 use crate::sys::uio::Uio;
-use hal::sync::once::OnceStatic;
 use kernel::base::log::KlogDev;
 use kernel::dev::audio::AudioDev;
 use kernel::dev::bio::BioDev;
-use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef};
+use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef, SerialSlot};
 use kernel::dev::cons::{CONSMAJOR, CnDev};
 use kernel::dev::diskmap::DiskmapDev;
 use kernel::dev::ipmi::IpmiDev;
@@ -100,7 +99,7 @@ use kernel::dev::wscons::wsmux::WsmuxDev;
 use kernel::file::descrip::FiledescDev;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::FuseDev;
-use kernel::fs::spec::Devsw;
+use kernel::fs::spec::DevSwitch;
 use kernel::fs::vops::IoBuf;
 use kernel::net::bpf::BpfDev;
 use kernel::net::pf::pf_ioctl::PfDev;
@@ -110,10 +109,8 @@ use kernel::tty::tty_tty::CttyDev;
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
 
 /// `cdevsw[maj]` of `bsd`'s table as a row of the kernel's switch, for a row whose driver has
-/// no role yet: each entry is the old `fn` pointer, read from the machine's table at each call,
-/// with `BsdDevsw`'s
-/// conversions of before the roles (docs/SCAFFOLDING.md: N8.8b converts the shims' rows, N9 and
-/// N10 the rest).
+/// no role yet: each entry is the old `fn` pointer, read from the machine's table at each call
+/// (docs/SCAFFOLDING.md: N9 and N10 convert them).
 #[derive(Clone, Copy)]
 pub struct LegacyCdev(u32);
 
@@ -171,14 +168,13 @@ pub const AUDIO_MAJOR: u32 = 42;
 /// slot a console driver that is not com takes over (`cdevsw[maj] = pluartdev`).
 pub const SERIAL_MAJOR: u32 = 8;
 
-/// The serial slot: the row a console driver put in com's place ([`serial_row_set`]), unset
-/// while com's own row answers.
-static SERIAL_ROW: OnceStatic<&'static dyn CharDevice<BsdProcGlue>> = OnceStatic::new();
+/// The serial slot: com's row until a console driver takes it.
+static SERIAL_SLOT: SerialSlot<BsdProcGlue> = SerialSlot::new(&LEGACY_CDEV[SERIAL_MAJOR as usize]);
 
 /// `cdevsw[maj] = pluartdev` (`pluartcnattach`'s KLUDGE), `maj` com's: once, on the boot CPU
 /// in `consinit`; `false` when a driver has the slot already.
 pub fn serial_row_set(row: &'static dyn CharDevice<BsdProcGlue>) -> bool {
-    SERIAL_ROW.set(row).is_ok()
+    SERIAL_SLOT.take(row)
 }
 
 /// audio(4), `cdev_audio_init(NAUDIO,audio)`.
@@ -237,59 +233,83 @@ static UGEN_ROW: UgenDev<BsdProcGlue> = UgenDev::NEW;
 /// ucom(4), `cdev_tty_init(NUCOM,ucom)`.
 static UCOM_ROW: UcomDev<BsdProcGlue> = UcomDev::NEW;
 
-/// The role of character major `maj` on a machine whose native rows are this tree's: the
-/// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
-/// other major the legacy row. A row the C counts (`NAUDIO`) is native when its count is not
-/// 0. arm64's `Conf::cdev_role` and the host
-/// machine's call it, so the code the host tests prove is the code arm64 runs; amd64 keeps
-/// `Conf`'s default (every row legacy) until N10.
+/// The character rows of a machine whose native rows are this tree's: the row of each driver
+/// the kernel has, by the major both machines' `conf.c` give it; every other major the legacy
+/// row. A row the C counts (`NAUDIO`) is native when its count is not 0.
+static CDEV_ROWS: [&dyn CharDevice<BsdProcGlue>; 101] = {
+    let mut t: [&dyn CharDevice<BsdProcGlue>; 101] = [&NotDef; 101];
+    let mut maj = 0;
+    while maj < t.len() {
+        t[maj] = &LEGACY_CDEV[maj];
+        maj += 1;
+    }
+    t[CONSMAJOR as usize] = &CN_ROW;
+    t[1] = &CTTY_ROW;
+    t[5] = &PTS_ROW;
+    t[6] = &PTC_ROW;
+    t[7] = &KLOG_ROW;
+    t[SERIAL_MAJOR as usize] = &SERIAL_SLOT;
+    t[12] = &WSDISPLAY_ROW;
+    t[13] = &SD_ROW;
+    t[15] = &CD_ROW;
+    t[22] = &FILEDESC_ROW;
+    t[23] = &BPF_ROW;
+    t[41] = &VND_ROW;
+    if NAUDIO > 0 {
+        t[AUDIO_MAJOR as usize] = &AUDIO_ROW;
+    }
+    t[45] = &RANDOM_ROW;
+    t[47] = &RD_ROW;
+    t[61] = &USB_ROW;
+    t[62] = &UHID_ROW;
+    t[63] = &UGEN_ROW;
+    t[66] = &UCOM_ROW;
+    t[67] = &WSKBD_ROW;
+    t[68] = &WSMOUSE_ROW;
+    t[69] = &WSMUX_ROW;
+    t[73] = &PF_ROW;
+    t[79] = &BIO_ROW;
+    t[81] = &PTM_ROW;
+    t[90] = &DISKMAP_ROW;
+    #[cfg(feature = "fuse")]
+    {
+        t[92] = &FUSE_ROW;
+    }
+    t[96] = &IPMI_ROW;
+    t
+};
+
+/// The block rows (as [`CDEV_ROWS`]): the disks the kernel has, by the majors both machines'
+/// `bdevsw[]` give them.
+static BDEV_ROWS: [&dyn BlockDevice<BsdProcGlue>; 19] = {
+    let mut t: [&dyn BlockDevice<BsdProcGlue>; 19] = [&NotDef; 19];
+    let mut maj = 0;
+    while maj < t.len() {
+        t[maj] = &LEGACY_BDEV[maj];
+        maj += 1;
+    }
+    t[4] = &SD_ROW;
+    t[6] = &CD_ROW;
+    t[14] = &VND_ROW;
+    t[17] = &RD_ROW;
+    t
+};
+
+/// The role of character major `maj`: its row of [`CDEV_ROWS`], past it the empty row. arm64's
+/// `Conf::cdev_role` and the host machine's call it, so the code the host tests prove is the
+/// code arm64 runs; amd64 keeps `Conf`'s default (every row legacy) until N10.
 pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
-    match maj {
-        CONSMAJOR => &CN_ROW,
-        1 => &CTTY_ROW,
-        5 => &PTS_ROW,
-        6 => &PTC_ROW,
-        7 => &KLOG_ROW,
-        SERIAL_MAJOR => match SERIAL_ROW.get() {
-            Some(row) => *row,
-            None => legacy_cdev(maj),
-        },
-        12 => &WSDISPLAY_ROW,
-        13 => &SD_ROW,
-        15 => &CD_ROW,
-        22 => &FILEDESC_ROW,
-        23 => &BPF_ROW,
-        41 => &VND_ROW,
-        AUDIO_MAJOR if NAUDIO > 0 => &AUDIO_ROW,
-        45 => &RANDOM_ROW,
-        47 => &RD_ROW,
-        61 => &USB_ROW,
-        62 => &UHID_ROW,
-        63 => &UGEN_ROW,
-        66 => &UCOM_ROW,
-        67 => &WSKBD_ROW,
-        68 => &WSMOUSE_ROW,
-        69 => &WSMUX_ROW,
-        73 => &PF_ROW,
-        79 => &BIO_ROW,
-        81 => &PTM_ROW,
-        90 => &DISKMAP_ROW,
-        #[cfg(feature = "fuse")]
-        92 => &FUSE_ROW,
-        96 => &IPMI_ROW,
-        _ => legacy_cdev(maj),
+    match CDEV_ROWS.get(maj as usize) {
+        Some(row) => *row,
+        None => &NotDef,
     }
 }
 
-/// The role of block major `maj` (as [`cdev_role_native`]): the disks the kernel has, by
-/// the majors both machines' `bdevsw[]` give them.
+/// The role of block major `maj` (as [`cdev_role_native`]).
 pub fn bdev_role_native(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
-    match maj {
-        4 => &SD_ROW,
-        6 => &CD_ROW,
-        14 => &VND_ROW,
-        17 => &RD_ROW,
-        _ => legacy_bdev(maj),
+    match BDEV_ROWS.get(maj as usize) {
+        Some(row) => *row,
+        None => &NotDef,
     }
 }
 
@@ -297,10 +317,11 @@ pub fn bdev_role_native(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
 /// whose row is still legacy: the first major whose row in the switch is the table's and
 /// opens with `open`, `None` when no row does (a console driver took the slot, too).
 pub fn legacy_major_of(open: DevTypeOpen) -> Option<u32> {
-    (0..nchrdev()).find(|&maj| {
+    let legacy = |maj| {
         cdev_role(maj).row_type() == TypeId::of::<LegacyCdev>()
-            && core::ptr::fn_addr_eq(cdevsw(maj).d_open, open)
-    })
+            || (maj == SERIAL_MAJOR && !SERIAL_SLOT.is_taken())
+    };
+    (0..nchrdev()).find(|&maj| legacy(maj) && core::ptr::fn_addr_eq(cdevsw(maj).d_open, open))
 }
 
 impl CharDevice<BsdProcGlue> for LegacyCdev {
@@ -400,50 +421,20 @@ impl BlockDevice<BsdProcGlue> for LegacyBdev {
     }
 }
 
-/// `bsd`'s device switch, `machine::conf`'s tables, as the kernel's special files call it
-/// (bridges.toml `Devsw`; registered by `hal_bridges_register`): the machine's rows
-/// (`Conf::cdev_role`, `Conf::bdev_role`: a native row where the machine has one, else the
-/// legacy row of its table), the lengths and the memory device's rules. The entries are the
-/// kernel's provided methods.
-pub struct BsdDevsw;
-
-/// The one [`BsdDevsw`].
-pub static BSD_DEVSW: BsdDevsw = BsdDevsw;
-
-impl Devsw<BsdProcGlue> for BsdDevsw {
-    fn nchrdev(&self) -> u32 {
-        nchrdev()
-    }
-
-    fn nblkdev(&self) -> u32 {
-        nblkdev()
-    }
-
-    fn cdev(&self, maj: u32) -> &dyn CharDevice<BsdProcGlue> {
-        cdev_role(maj)
-    }
-
-    fn bdev(&self, maj: u32) -> &dyn BlockDevice<BsdProcGlue> {
-        bdev_role(maj)
-    }
-
-    fn chrtoblk(&self, dev: Dev) -> Dev {
-        crate::kern::subr_xxx::chrtoblk(dev)
-    }
-
-    fn iskmemdev(&self, dev: Dev) -> bool {
-        iskmemdev(dev)
-    }
-
-    fn iszerodev(&self, dev: Dev) -> bool {
-        iszerodev(dev)
-    }
-
-    fn getnulldev(&self) -> Dev {
-        getnulldev()
+/// `bsd`'s device switch for the kernel's special files (registered by `hal_bridges_register`):
+/// the native machines' rows, each a kernel's row where its driver has one, else the legacy row
+/// of `machine::conf`'s table, cut to the machine's lengths, and the machine's `chrtoblktbl[]`,
+/// `mem_no` and `swapdev`.
+pub fn bsd_devsw() -> DevSwitch<BsdProcGlue> {
+    DevSwitch {
+        cdevsw: CDEV_ROWS.get(..nchrdev() as usize).unwrap_or(&CDEV_ROWS),
+        bdevsw: BDEV_ROWS.get(..nblkdev() as usize).unwrap_or(&BDEV_ROWS),
+        chrtoblktbl: chrtoblktbl(),
+        mem_no: mem_no(),
+        kmem_minors: &[0, 1],
+        swapdev: swapdev(),
     }
 }
-
 /* </CODE> */
 
 /* <TESTS> */
@@ -455,7 +446,7 @@ mod tests {
     use core::ptr;
 
     use super::*;
-    use crate::machine::conf::{chrtoblktbl, mem_no};
+    use crate::machine::conf::{bdev_role, getnulldev};
     use crate::sys::types::makedev;
     use crate::sys::vnode::{VCHR, cdevvp};
     use kernel::dev::conf::D_CLONE;
@@ -463,7 +454,7 @@ mod tests {
 
     #[test]
     fn the_device_switch_is_machine_conf_s() {
-        let sw: &dyn Devsw<BsdProcGlue> = &BSD_DEVSW;
+        let sw = bsd_devsw();
         assert_eq!(sw.nchrdev(), nchrdev());
         assert_eq!(sw.nblkdev(), nblkdev());
         for maj in 0..nchrdev() {
@@ -517,7 +508,7 @@ mod tests {
     fn the_switch_s_entries_reach_the_legacy_rows() {
         let (_g, _p) = crate::kern::vfs_subr::tests::setup();
         let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
-        let sw: &dyn Devsw<BsdProcGlue> = &BSD_DEVSW;
+        let sw = bsd_devsw();
         // The host's row 3 is empty (cdev_notdef()), every bdevsw[] row too.
         assert!(ptr::fn_addr_eq(cdevsw(3).d_ioctl, cdevsw(200).d_ioctl));
         let mut data = [0u8; 4];
@@ -1129,12 +1120,16 @@ mod tests {
             assert_eq!(on, [n.maj], "{}", n.name);
             assert_eq!((n.major_of)(), Some(n.maj), "{}", n.name);
         }
-        let routed: Vec<u32> = (0..NMAJOR as u32)
+        let routed: Vec<u32> = (0..nchrdev())
             .filter(|&maj| maj != SERIAL_MAJOR)
             .filter(|&maj| cdev_role(maj).row_type() != TypeId::of::<LegacyCdev>())
             .collect();
         let named: Vec<u32> = NATIVE.iter().map(|n| n.maj).collect();
         assert_eq!(routed, named);
+        // past the table: the empty row
+        for maj in nchrdev()..NMAJOR as u32 {
+            assert_eq!(cdev_role(maj).row_type(), TypeId::of::<NotDef>(), "{maj}");
+        }
         // the legacy rows are no driver's, even the table's own row 42
         assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));
         assert_eq!(legacy_cdev(42).row_type(), TypeId::of::<LegacyCdev>());
@@ -1154,8 +1149,8 @@ mod tests {
     const DISKS: [(u32, u32); 4] = [(4, 13), (6, 15), (14, 41), (17, 47)];
 
     /// The block rows: a disk's is its driver's type, the one of its character row, and
-    /// answers as its driver does for a unit that is not there; every other major is the
-    /// legacy row.
+    /// answers as its driver does for a unit that is not there; every other major of the table
+    /// is the legacy row.
     #[test]
     fn the_disks_block_rows_are_their_character_rows_drivers() {
         let (_g, p) = crate::kern::vfs_subr::tests::setup();
@@ -1163,7 +1158,7 @@ mod tests {
         kernel::fs::bio::bio_test_reset();
         kernel::fs::bufq::bufq_test_reset();
         crate::sys::buf::bufinit();
-        for maj in 0..NMAJOR as u32 {
+        for maj in 0..nblkdev() {
             let row = bdev_role(maj);
             let Some(&(_, cmaj)) = DISKS.iter().find(|d| d.0 == maj) else {
                 assert_eq!(row.row_type(), TypeId::of::<LegacyBdev>(), "{maj}");
@@ -1220,23 +1215,15 @@ mod tests {
         use kernel::dev::ic::pluart::PluartRow;
         static ROW: PluartRow<BsdProcGlue> = PluartRow::NEW;
         let (_g, p) = crate::kern::vfs_subr::tests::setup();
-        type Pluart = PluartRow<BsdProcGlue>;
         // No other test takes the slot, and this one runs once in the process.
         assert_eq!(legacy_major_of(comopen), Some(SERIAL_MAJOR));
-        assert_eq!(spec::chr_major_of::<BsdProcGlue, Pluart>(), None);
         assert_eq!(
-            cdev_role(SERIAL_MAJOR).row_type(),
-            TypeId::of::<LegacyCdev>()
-        );
-        assert!(serial_row_set(&ROW));
-        assert!(spec::cdev_is::<BsdProcGlue, Pluart>(SERIAL_MAJOR));
-        assert_eq!(
-            spec::chr_major_of::<BsdProcGlue, Pluart>(),
+            spec::chr_major_of::<BsdProcGlue, SerialSlot<BsdProcGlue>>(),
             Some(SERIAL_MAJOR)
         );
+        assert!(serial_row_set(&ROW));
         assert_eq!(legacy_major_of(comopen), None);
         assert!(!serial_row_set(&CN_ROW));
-        assert!(spec::cdev_is::<BsdProcGlue, Pluart>(SERIAL_MAJOR));
         row_is_its_macro_s(
             cdev_role(SERIAL_MAJOR),
             SERIAL_MAJOR,

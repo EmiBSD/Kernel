@@ -229,10 +229,9 @@ mod tests {
 
     use super::*;
     use crate::kern::testmem::setup_real_memory;
-    use crate::sys::specdev::BSD_DEVSW;
+    use crate::sys::specdev::bsd_devsw;
     use crate::sys::types::makedev;
     use kernel::dev::usb::usb as kusb;
-    use kernel::fs::spec::Devsw;
     use sysdefs::dev::usb::usb::*;
 
     #[test]
@@ -276,13 +275,14 @@ mod tests {
     fn the_device_switch_reaches_the_kernel_s_bio() {
         let _g = setup_real_memory();
         let p = crate::kern::testmem::test_thread(crate::kern::testmem::test_process(1));
+        let sw = bsd_devsw();
         let dev = makedev(79, 0);
-        BSD_DEVSW.cdev_open(dev, 0, 0, p).expect("open");
+        sw.cdev_open(dev, 0, 0, p).expect("open");
         assert_eq!(
-            BSD_DEVSW.cdev_ioctl(dev, 0x2000_7401, &mut [0u8; 64], 0, p),
+            sw.cdev_ioctl(dev, 0x2000_7401, &mut [0u8; 64], 0, p),
             Err(Errno::ENOTTY)
         );
-        BSD_DEVSW.cdev_close(dev, 0, 0, Some(p)).expect("close");
+        sw.cdev_close(dev, 0, 0, Some(p)).expect("close");
     }
 
     /// The header's structures read through the kernel's checked views (`hal::mem::pod`),

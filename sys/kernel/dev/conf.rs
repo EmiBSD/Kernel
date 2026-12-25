@@ -56,8 +56,8 @@
 //! `<sys/conf.h>`'s device switches as the kernel's roles: `struct cdevsw` is
 //! [`CharDevice`], `struct bdevsw` is [`BlockDevice`], one method per member of the C's
 //! structures, and a row of either switch is a value that implements the role (decisions 45
-//! and 46). The tables themselves (`cdevsw[]`, `bdevsw[]`, `nchrdev`, `chrtoblktbl[]`) stay
-//! each machine's `conf.c`, reached through the device switch (`kernel::fs::spec::Devsw`).
+//! and 46). The tables themselves (`cdevsw[]`, `bdevsw[]`, `nchrdev`, `chrtoblktbl[]`) are
+//! each machine's `conf.c`, reached through the device switch (`kernel::fs::spec::DevSwitch`).
 //!
 //! Upstream: sys/sys/conf.h @ 3ce1f3f79392
 //! LZ: sys/sys/conf.rs@e8249449d905
@@ -93,7 +93,12 @@
 //! - `d_dump` takes the bytes as a slice where the C takes an address and a length.
 //! - `d_strategy` takes the buffer as the vnode layer passes it on ([`IoBuf`]: its owner's
 //!   token or a buffer `bsd` lent).
+//! - `pluartcnattach`'s `cdevsw[maj] = pluartdev` (a console driver that is not com(4) takes
+//!   com's slot) is [`SerialSlot`], the one row of a table that changes: a row that passes
+//!   every entry on, to com's row until a console driver gives it its own, once. The table is
+//!   constant data; the slot costs one indirect call more than a plain row.
 
+use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Off, Paddr};
 
@@ -301,6 +306,104 @@ pub trait BlockDevice<G: ProcGlue>: sealed::RowType + Sync {
 impl<G: ProcGlue> CharDevice<G> for NotDef {}
 
 impl<G: ProcGlue> BlockDevice<G> for NotDef {}
+
+/// com(4)'s slot of `cdevsw[]`, which the driver of the serial console takes over at boot when
+/// it is not com (`pluartcnattach`'s `cdevsw[maj] = pluartdev`): every entry is that driver's
+/// row's once it took the slot, and the row's of before until then.
+pub struct SerialSlot<G: ProcGlue> {
+    /// The row that answers until a console driver takes the slot.
+    before: &'static dyn CharDevice<G>,
+    /// The console driver's row.
+    taken: OnceStatic<&'static dyn CharDevice<G>>,
+}
+
+impl<G: ProcGlue> SerialSlot<G> {
+    /// A slot that `before` answers.
+    pub const fn new(before: &'static dyn CharDevice<G>) -> Self {
+        Self {
+            before,
+            taken: OnceStatic::new(),
+        }
+    }
+
+    /// `cdevsw[maj] = row`: once, while the console attaches; `false` when a driver has the
+    /// slot already.
+    pub fn take(&self, row: &'static dyn CharDevice<G>) -> bool {
+        self.taken.set(row).is_ok()
+    }
+
+    /// Whether a console driver has the slot.
+    pub fn is_taken(&self) -> bool {
+        self.taken.get().is_some()
+    }
+
+    /// The row that answers now.
+    fn row(&self) -> &'static dyn CharDevice<G> {
+        match self.taken.get() {
+            Some(row) => *row,
+            None => self.before,
+        }
+    }
+}
+
+impl<G: ProcGlue> CharDevice<G> for SerialSlot<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        self.row().open(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        self.row().close(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        self.row().read(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        self.row().write(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        self.row().ioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        self.row().stop(tp, rw)
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        self.row().tty(dev)
+    }
+
+    fn mmap(&self, dev: Dev, off: Off, prot: i32) -> Option<Paddr> {
+        self.row().mmap(dev, off, prot)
+    }
+
+    fn kind(&self) -> DevKind {
+        self.row().kind()
+    }
+
+    fn flags(&self) -> u32 {
+        self.row().flags()
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        self.row().kqfilter(dev, kn)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -393,6 +496,100 @@ mod tests {
         assert_ne!(a.row_type(), b.row_type());
         assert_ne!(b.row_type(), c.row_type());
         assert_eq!(a.kind(), DevKind::Tty);
+    }
+
+    /// The serial slot passes every entry on to com's row, and to the console driver's once
+    /// that took it; the slot is taken once.
+    #[test]
+    fn the_serial_slot_passes_on_to_the_row_that_has_it() {
+        /// A row whose every entry answers `E`, a word of its own where the entry has one.
+        struct Row(Errno, u32);
+        impl CharDevice<TestGlue> for Row {
+            fn open(&self, _: Dev, _: i32, _: i32, _: &Thread<TestGlue>) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn close(
+                &self,
+                _: Dev,
+                _: i32,
+                _: i32,
+                _: Option<&Thread<TestGlue>>,
+            ) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn read(&self, _: Dev, _: &mut Uio<'_, TestGlue>, _: i32) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn write(&self, _: Dev, _: &mut Uio<'_, TestGlue>, _: i32) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn ioctl(
+                &self,
+                _: Dev,
+                _: u64,
+                _: &mut [u8],
+                _: i32,
+                _: &Thread<TestGlue>,
+            ) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn stop(&self, _: &Tty<TestGlue>, _: i32) -> Result<(), Errno> {
+                Err(self.0)
+            }
+            fn tty(&self, _: Dev) -> Option<TtyRef<TestGlue>> {
+                Some(crate::tty::ttymalloc::<TestGlue>(self.1 as i32))
+            }
+            fn mmap(&self, _: Dev, _: Off, _: i32) -> Option<Paddr> {
+                Some(Paddr::new(self.1 as usize))
+            }
+            fn kind(&self) -> DevKind {
+                DevKind::Tty
+            }
+            fn flags(&self) -> u32 {
+                self.1
+            }
+            fn kqfilter(&self, _: Dev, _: &Knote<TestGlue>) -> Result<(), Errno> {
+                Err(self.0)
+            }
+        }
+        static COM: Row = Row(Errno::ENXIO, 4096);
+        static CONSOLE: Row = Row(Errno::EIO, 8192);
+        static SLOT: SerialSlot<TestGlue> = SerialSlot::new(&COM);
+
+        let (_g, p) = test_thread();
+        let dev = sysdefs::base::types::makedev(8, 0);
+        let _ = kqueue_init::<TestGlue>();
+        let kq = kqueue_alloc::<TestGlue>(p.process().fd_ref()).expect("kqueue");
+        let hold = test_knote(&kq, 1);
+        let ask = |want: &Row| {
+            let row: &dyn CharDevice<TestGlue> = &SLOT;
+            let no = Err(want.0);
+            assert_eq!(row.open(dev, 0, 0, p), no);
+            assert_eq!(row.close(dev, 0, 0, None), no);
+            let mut iov = [Iovec::default()];
+            assert_eq!(
+                row.read(dev, &mut Uio::kernel_read(&mut iov, &mut [], None), 0),
+                no
+            );
+            let mut iov = [Iovec::default()];
+            assert_eq!(
+                row.write(dev, &mut Uio::kernel_write(&mut iov, &[], None), 0),
+                no
+            );
+            assert_eq!(row.ioctl(dev, 0, &mut [], 0, p), no);
+            assert_eq!(row.stop(&crate::tty::ttymalloc::<TestGlue>(0), 0), no);
+            assert!(row.tty(dev).is_some());
+            assert_eq!(row.mmap(dev, 0, 0), Some(Paddr::new(want.1 as usize)));
+            assert_eq!((row.kind(), row.flags()), (DevKind::Tty, want.1));
+            assert_eq!(row.kqfilter(dev, hold.kn()), no);
+        };
+        assert!(!SLOT.is_taken());
+        ask(&COM);
+        assert!(SLOT.take(&CONSOLE) && SLOT.is_taken());
+        ask(&CONSOLE);
+        assert!(!SLOT.take(&COM));
+        ask(&CONSOLE);
+        test_knote_drop(&kq, hold);
     }
 }
 /* </TESTS> */

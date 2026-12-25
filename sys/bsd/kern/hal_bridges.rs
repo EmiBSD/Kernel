@@ -247,7 +247,7 @@ pub fn hal_bridges_register() {
     // N5.2: the device switch (machine::conf's cdevsw[] and bdevsw[]) for the kernel's
     // special files, before the first device vnode (cdevvp of the console, the root's bdevvp).
     let _ = kernel::fs::spec::register_devsw::<crate::kern::proc_glue::BsdProcGlue>(
-        &crate::sys::specdev::BSD_DEVSW,
+        crate::sys::specdev::bsd_devsw(),
     );
     // sysctl(2)'s nodes still in bsd, its bounded variables, the disk list's export and
     // physmem, for kernel::base::sysctl's dispatcher (N4.6b).

@@ -1765,7 +1765,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   A busy buffer is a [`BufRef`]: the `B_BUSY` owner's token, consumed by `brelse`, `bwrite` or
   `biodone`, holding the view of the buffer's mapped bytes while it is mapped; a buffer `bsd`
   drivers hold is lent with its token parked in it. `spec_strategy` hands a buffer to
-  `bdevsw[].d_strategy` through the `Devsw` bridge (N7).
+  `bdevsw[].d_strategy` through the device switch (`kernel::fs::spec::DevSwitch`).
 - The vnode pager (`kernel::vm::vnode`) reads pages through `VOP_READ` and writes clusters
   through `VOP_WRITE`; `exec` maps executables through it. `pledge(2)` and `unveil(2)`
   are enforced (N8.9c, N8.9a).

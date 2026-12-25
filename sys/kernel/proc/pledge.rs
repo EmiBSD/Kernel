@@ -1514,7 +1514,7 @@ pub(crate) mod tests {
     use hal::ds::pin::pin_static;
     use hal::mem::pool::PoolBox;
     use hal::sync::klock::{self, kernel_lock_held};
-    use sysdefs::base::types::{Dev, makedev};
+    use sysdefs::base::types::makedev;
     use sysdefs::dev::mtio::{MTIOCGET, MTIOCTOP};
     use sysdefs::file::filio::FIOASYNC;
     use sysdefs::file::stat::Stat;
@@ -1533,7 +1533,7 @@ pub(crate) mod tests {
     use crate::file::{FileOps, FileRef, fnew};
     use crate::fs::lookup::ndinit;
     use crate::fs::namei::{LOOKUP, NiDirp};
-    use crate::fs::spec::{CLONE_SHIFT, Devsw, register_devsw};
+    use crate::fs::spec::{CLONE_SHIFT, DevSwitch, register_devsw};
     use crate::fs::subr::{bdevvp, cdevvp};
     use crate::fs::testfs::{self, up};
     use crate::fs::vnode::Vtype;
@@ -2787,9 +2787,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// arm64's majors of the drivers that a promise knows, and of a disk.
-    struct Switch;
-
+    // arm64's majors of the drivers that a promise knows, and of a disk.
     const NULL: u32 = 2;
     const PTS: u32 = 5;
     const PTC: u32 = 6;
@@ -2801,41 +2799,25 @@ pub(crate) mod tests {
     const PTM: u32 = 81;
     const DISKMAP: u32 = 90;
 
-    impl Devsw<Pg> for Switch {
-        fn nchrdev(&self) -> u32 {
-            101
-        }
-        fn nblkdev(&self) -> u32 {
-            16
-        }
-        fn cdev(&self, maj: u32) -> &dyn CharDevice<Pg> {
-            match maj {
-                PTS => &PtsDev::<Pg>::NEW,
-                PTC => &PtcDev::<Pg>::NEW,
-                SD => &Disk,
-                BPF => &BpfDev::<Pg>::NEW,
-                AUDIO => &AudioDev::<Pg>::NEW,
-                PF => &PfDev::<Pg>::NEW,
-                PTM => &PtmDev::<Pg>::NEW,
-                DISKMAP => &DiskmapDev::<Pg>::NEW,
-                _ => &NotDef,
-            }
-        }
-        fn bdev(&self, maj: u32) -> &dyn BlockDevice<Pg> {
-            if maj == SD_BLOCK { &Disk } else { &NotDef }
-        }
-        fn chrtoblk(&self, _dev: Dev) -> Dev {
-            crate::fs::bio::NODEV
-        }
-        fn iskmemdev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn iszerodev(&self, _dev: Dev) -> bool {
-            false
-        }
-        fn getnulldev(&self) -> Dev {
-            makedev(NULL, 2)
-        }
+    /// A switch of those rows.
+    fn switch() -> DevSwitch<Pg> {
+        DevSwitch::of_rows(
+            101,
+            &[
+                (PTS, &PtsDev::<Pg>::NEW),
+                (PTC, &PtcDev::<Pg>::NEW),
+                (SD, &Disk),
+                (BPF, &BpfDev::<Pg>::NEW),
+                (AUDIO, &AudioDev::<Pg>::NEW),
+                (PF, &PfDev::<Pg>::NEW),
+                (PTM, &PtmDev::<Pg>::NEW),
+                (DISKMAP, &DiskmapDev::<Pg>::NEW),
+            ],
+            &NotDef,
+            16,
+            &[(SD_BLOCK, &Disk)],
+            &NotDef,
+        )
     }
 
     /// Operations of a vnode's file that are not `vnops`.
@@ -2926,7 +2908,7 @@ pub(crate) mod tests {
     fn open_files(w: &World) -> Vec<Open> {
         let _k = testutil::kernel_locked();
         crate::fs::init::vfsinit::<Pg>(&[], 64);
-        assert!(register_devsw::<Pg>(&Switch));
+        assert!(register_devsw::<Pg>(switch()));
         let mut files: Vec<Open> = [DTYPE_SOCKET, DTYPE_PIPE, crate::file::DTYPE_KQUEUE]
             .map(|ty| Open {
                 fp: file(w, ty),

@@ -36,7 +36,7 @@
 //! `revoke` (counted), `setattr` and `mknod` recording what they were given
 //! ([`last_setattr`], [`last_mknod`]), `getattr`'s mode and owner set by the test
 //! ([`set_attr`]); two character devices with a device number (`/dev/ttyp0`, a tty of
-//! [`TestDevsw`]'s major 1, and `/dev/sd0c`, a disk of major 2); the file system's `mount`
+//! [`test_devsw`]'s major 1, and `/dev/sd0c`, a disk of major 2); the file system's `mount`
 //! records its arguments and may be made to fail ([`last_mount`], [`set_mount_error`]),
 //! `unmount` flushes the mount's vnodes (`vflush`, `FORCECLOSE` under `MNT_FORCE`), `statfs`
 //! and `sync` are counted, and file handles name a node of a mount (`vptofh`, `fhtovp`).
@@ -63,7 +63,7 @@ use super::namei::{
     CREATE, Componentname, HASBUF, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
     RENAME, SAVENAME, SAVESTART, pathbuf_get,
 };
-use super::spec::{D_CLONE, Devsw, register_devsw};
+use super::spec::{D_CLONE, DevSwitch, register_devsw};
 use super::subr::{getnewvnode, vfs_test_reset, vget};
 use super::vnode::{
     LK_EXCLUSIVE, LK_NOWAIT, LK_RECURSEFAIL, LK_SHARED, VDIR, VREG, VROOT, VT_TMPFS, Vattr, Vnode,
@@ -142,9 +142,9 @@ pub const CONSOLE: usize = 9;
 pub const ABS: usize = 10;
 /// `/lnk -> a/c`, a relative symbolic link.
 pub const LNK: usize = 11;
-/// `/dev/ttyp0`, a character device of [`TestDevsw`]'s tty major 1 (`revoke(2)`'s).
+/// `/dev/ttyp0`, a character device of [`test_devsw`]'s tty major 1 (`revoke(2)`'s).
 pub const TTY: usize = 12;
-/// `/dev/sd0c`, a character device of [`TestDevsw`]'s disk major 2 (not a tty).
+/// `/dev/sd0c`, a character device of [`test_devsw`]'s disk major 2 (not a tty).
 pub const DISK: usize = 13;
 /// The number of nodes of the fixed tree (a test thread's tree grows past it).
 pub const N: usize = 14;
@@ -1695,12 +1695,6 @@ pub static TEST_CONF: [Vfsconf<TestGlue>; 1] = [Vfsconf::new(
 /// The test file system's `vfc_datasize`: the bytes `mount(2)` copies in.
 pub const TEST_DATASIZE: usize = 16;
 
-/// The device switch of the tests: majors 1 (a tty), 2 (a disk, character and block), 3 (a
-/// cloning device), 7 a plain row of the old shape ([`TestLegacyCdev`]), every other major
-/// a plain row (also past `nchrdev`, as before the roles: the tests name majors freely);
-/// opens and closes succeed and are counted.
-pub struct TestDevsw;
-
 /// Opens the test device switch saw.
 pub static OPENS: AtomicUsize = AtomicUsize::new(0);
 /// Closes the test device switch saw.
@@ -1905,51 +1899,36 @@ impl BlockDevice<TestGlue> for TestBdev {
     }
 }
 
-/// The test switch's `/dev/null`: a character device whose row is [`TestDevsw`]'s.
+/// The test switch's `/dev/null`: a character device whose row is [`test_devsw`]'s.
+#[cfg(test)]
 pub(crate) const TEST_NULLDEV: Dev = 0x202;
 
-impl Devsw<TestGlue> for TestDevsw {
-    fn nchrdev(&self) -> u32 {
-        8
-    }
-    fn nblkdev(&self) -> u32 {
-        8
-    }
-    fn cdev(&self, maj: u32) -> &dyn CharDevice<TestGlue> {
-        match maj {
-            1 => &TEST_TTY,
-            2 => &TEST_DISK,
-            3 => &TEST_CLONE,
-            5 => &TEST_PTS,
-            6 => &TEST_PTC,
-            7 => &TEST_LEGACY,
-            _ => &TEST_CDEV,
-        }
-    }
-    fn bdev(&self, maj: u32) -> &dyn BlockDevice<TestGlue> {
-        if maj == 2 { &TEST_BDISK } else { &TEST_BDEV }
-    }
-    fn chrtoblk(&self, _dev: Dev) -> Dev {
-        super::bio::NODEV
-    }
-    fn iskmemdev(&self, _dev: Dev) -> bool {
-        false
-    }
-    fn iszerodev(&self, _dev: Dev) -> bool {
-        false
-    }
-    fn getnulldev(&self) -> Dev {
-        TEST_NULLDEV
-    }
+/// The device switch of the tests: majors 1 (a tty), 2 (a disk, character and block), 3 (a
+/// cloning device), 5 and 6 (the pseudo-terminals), 7 a plain row of the old shape
+/// ([`TestLegacyCdev`]), every other one of the eight a plain row; opens and closes succeed
+/// and are counted.
+pub fn test_devsw() -> DevSwitch<TestGlue> {
+    DevSwitch::of_rows(
+        8,
+        &[
+            (1, &TEST_TTY),
+            (2, &TEST_DISK),
+            (3, &TEST_CLONE),
+            (5, &TEST_PTS),
+            (6, &TEST_PTC),
+            (7, &TEST_LEGACY),
+        ],
+        &TEST_CDEV,
+        8,
+        &[(2, &TEST_BDISK)],
+        &TEST_BDEV,
+    )
 }
 
 /// Major 5's row: the pseudo-terminals' slaves, the kernel's (`ptmattach` finds it by type).
 pub static TEST_PTS: crate::tty::pty::PtsDev<TestGlue> = crate::tty::pty::PtsDev::NEW;
 /// Major 6's row: their masters, the kernel's.
 pub static TEST_PTC: crate::tty::pty::PtcDev<TestGlue> = crate::tty::pty::PtcDev::NEW;
-
-/// The device switch.
-pub static TEST_DEVSW: TestDevsw = TestDevsw;
 
 /// `cnp`'s component `name` as `namei` hands it to an operation: in a pathname buffer of
 /// `namei_pool`, which goes back with `cnp`, and `HASBUF`. Namei sets that flag after the
@@ -2032,7 +2011,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     drop(lock_pairs());
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
-    let _ = register_devsw::<TestGlue>(&TEST_DEVSW);
+    let _ = register_devsw::<TestGlue>(test_devsw());
     g
 }
 

@@ -483,7 +483,7 @@ driver waits, for:
 
 | Case | What must be opened | Paid by |
 |---|---|---|
-| A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | `bsd`'s `conf.rs` switch tables | N8 (`Devsw`, the roles `CharDevice`, `BlockDevice`) |
+| A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | the switch's tables (`bsd`'s rows, `sys/bsd/sys/specdev.rs`) | N9.1 (the tables are the kernel's data) |
 | A bus not yet in the kernel (i2c, ...) | that bus's `bsd` module | the bus's N7 slice |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
