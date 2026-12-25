@@ -381,13 +381,9 @@ fn kputchar_in<G: ProcGlue>(panicking: bool, c: u8, flags: i32, tp: Option<&Tty<
     // character comes from, it goes to the console instead.
     let mut busy = false;
     let refused = if let Some(t) = cons.as_deref() {
-        match tputchar_try(i32::from(c), t) {
-            Some(r) => r < 0,
-            None => {
-                busy = true;
-                false
-            }
-        }
+        let put = tputchar_try(i32::from(c), t);
+        busy = put.is_none();
+        put.is_some_and(|r| r < 0)
     } else if flags & TOTTY != 0
         && let Some(t) = tp
     {
@@ -398,7 +394,7 @@ fn kputchar_in<G: ProcGlue>(panicking: bool, c: u8, flags: i32, tp: Option<&Tty<
     if refused
         && flags & TOCONS != 0
         && let Some(t) = cons.as_deref().or(tp)
-        && constty::<G>().is_some_and(|cons| ptr::eq(&*cons, t))
+        && constty::<G>().is_some_and(|cons| ptr::eq(&raw const *cons, t))
     {
         set_constty::<G>(None);
     }
