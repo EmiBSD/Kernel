@@ -95,8 +95,6 @@
 //!   (`ip6_flow`, `ip6_plen`, `ip6_nxt`, `ip6_hlim`); `ip6_vfc`, the first byte of the
 //!   header (`ip6_un2_vfc`), is the first byte of `ip6_flow` in memory, read and written by
 //!   [`Ip6Hdr::ip6_vfc`] and [`Ip6Hdr::set_ip6_vfc`]; `ip6_hops` is [`Ip6Hdr::ip6_hops`].
-//! - The C structures are `__packed`; here they are `#[repr(C)]` without padding (sizes
-//!   asserted below, every one an `abi_pod!` image), so their alignment may be 2 or 4.
 //! - The byte-order dependent masks (`IPV6_FLOWINFO_MASK`, `IPV6_FLOWLABEL_MASK`,
 //!   `IP6F_*_MASK`, `IP6F_MORE_FRAG`, `IP6_ALERT_*`) are defined once with `htonl`/`htons`
 //!   of the big-endian value, which is what both of the C's branches are.
@@ -108,11 +106,33 @@
 //!   the constants, `IP6OPT_TYPE`) moved here from LZ's module (N6.4a's R3: "ip6.rs's
 //!   extension headers to hal at N6.5"), each an `abi_pod!` image; `ip6_exthdr_get` stays
 //!   with the mbufs. `bsd` keeps its copy until its last reader moves (N6.5c/d).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build. It found [`Ip6Hdr`], [`Ip6HdrPseudo`],
+//!   [`Ip6Rthdr0`] and [`Ip6Frag`] 2- or 4-byte aligned where the C's are `__packed`: they
+//!   are `repr(C, packed)` now, no size or offset moved.
 
 use core::mem::size_of;
 
 use crate::base::endian::{htonl, htons};
 use crate::netinet6::in6::In6Addr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    kernel struct ip6_hdr_pseudo = Ip6HdrPseudo;
+    struct ip6_ext = Ip6Ext;
+    struct ip6_hbh = Ip6Hbh;
+    struct ip6_dest = Ip6Dest;
+    struct ip6_opt = Ip6Opt;
+    struct ip6_opt_jumbo = Ip6OptJumbo;
+    struct ip6_opt_nsap = Ip6OptNsap;
+    struct ip6_opt_tunnel = Ip6OptTunnel;
+    struct ip6_opt_router = Ip6OptRouter;
+    struct ip6_rthdr = Ip6Rthdr;
+    struct ip6_rthdr0 = Ip6Rthdr0;
+    struct ip6_frag = Ip6Frag;
+    struct ip6_hdr = Ip6Hdr { ip6_flow = "ip6_ctlun.ip6_un1.ip6_un1_flow", ip6_plen = "ip6_ctlun.ip6_un1.ip6_un1_plen", ip6_nxt = "ip6_ctlun.ip6_un1.ip6_un1_nxt", ip6_hlim = "ip6_ctlun.ip6_un1.ip6_un1_hlim" };
+kernel after "sys/param.h", "sys/systm.h", "sys/mbuf.h", "sys/socket.h", "netinet/in.h";
+}
 
 /// `IPV6_VERSION`: the version in `ip6_vfc`.
 pub const IPV6_VERSION: u8 = 0x60;
@@ -205,7 +225,7 @@ pub const IPV6_MMTU: u32 = 1280;
 pub const IPV6_MAXPACKET: usize = 65535;
 
 /// `struct ip6_hdr`: the IPv6 header (see the module's deviations for `ip6_ctlun`).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ip6Hdr {
     /// `ip6_flow`: 4 bits version, 8 bits class, 20 bits flow-ID, network order.
@@ -267,7 +287,7 @@ impl Ip6Hdr {
 }
 
 /// `struct ip6_hdr_pseudo`: for IPv6 pseudo header checksum (nonstandard).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ip6HdrPseudo {
     /// `ip6ph_src`.
@@ -447,7 +467,7 @@ crate::abi_pod!(Ip6Rthdr {
 });
 
 /// `struct ip6_rthdr0`: Type 0 Routing header.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ip6Rthdr0 {
     /// Next header.
@@ -471,7 +491,7 @@ crate::abi_pod!(Ip6Rthdr0 {
 });
 
 /// `struct ip6_frag`: Fragment header.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ip6Frag {
     /// Next header.

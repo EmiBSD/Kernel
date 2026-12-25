@@ -2956,8 +2956,8 @@ mod tests {
                 off
             );
             assert_eq!(frag.ip6f_offlg & IP6F_MORE_FRAG != 0, more);
-            assert_eq!(*ident.get_or_insert(frag.ip6f_ident), frag.ip6f_ident);
-            assert_ne!(frag.ip6f_ident, 0, "idgen32 never answers 0");
+            assert_eq!(*ident.get_or_insert(frag.ip6f_ident), { frag.ip6f_ident });
+            assert_ne!({ frag.ip6f_ident }, 0, "idgen32 never answers 0");
             assert_eq!(
                 bytes(&f, 48, len),
                 payload[off as usize..(off + len) as usize].to_vec()

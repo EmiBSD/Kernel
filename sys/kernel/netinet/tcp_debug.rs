@@ -567,7 +567,7 @@ mod tests {
             let ring = TCP_DEBUG.lock();
             ring.tcp_debug[(ring.tcp_debx + TCP_NDEBUG - 1) % TCP_NDEBUG]
         };
-        assert_eq!(td.td_ti6.ti6_i.ip6_plen, 99);
+        assert_eq!({ td.td_ti6.ti6_i.ip6_plen }, 99);
         assert_eq!(td.td_ti6.ti6_t.th_urp.to_ne_bytes()[1], 0xaa);
         assert_eq!(td.td_ti, Tcpiphdr::zeroed());
     }

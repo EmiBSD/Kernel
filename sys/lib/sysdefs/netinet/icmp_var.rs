@@ -61,10 +61,18 @@
 //! ## Redesign
 //! - LZ's image in `bsd`'s `sys/netinet/icmp_var.rs` -> `hal`, an `abi_pod!` (N6.4c2); the
 //!   `_KERNEL` part (the counters' enum and `icmpstat_inc`) is `kernel::netinet::icmp_var`'s.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::netinet::ip_icmp::ICMP_MAXTYPE;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/in_systm.h", "netinet/ip.h", "netinet/ip_icmp.h";
+    struct icmpstat = Icmpstat;
+rust ICMP_NHIST;
+}
 
 /// The histograms' length: one counter per ICMP type, `ICMP_MAXTYPE + 1`.
 pub const ICMP_NHIST: usize = ICMP_MAXTYPE as usize + 1;

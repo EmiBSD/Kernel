@@ -20943,13 +20943,13 @@ notes = "N9.0.7: c_abi! binds it to its C header. N6.3c1: LZ's net/ethertypes.h 
 rust = "sys/lib/sysdefs/netinet/in_.rs"
 lz = ["sys/netinet/in_.rs"]
 status = "redesigned"
-notes = "N6.3c2 (D-N6.3c-21): struct in_addr, struct sockaddr_in and four constants for the kernel's Ethernet layer. N6.4a: the whole userland part of netinet/in.h as abi_pod! images with const size asserts (in_addr 4, sockaddr_in 16, ip_opts 44, ip_mreq 8, ip_mreqn 12), every IPPROTO_*, IPPORT_*, IN_CLASS*, INADDR_*, IP_* option name and value, IPSEC_LEVEL_*, IPCTL_* and IPCTL_MAXID, the IN_* predicates as const fns, and LZ's two tests (the reference-backed one included); IPPROTO_* are i32 as the C's, IN_MULTICAST takes network order as the C's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c2 (D-N6.3c-21): struct in_addr, struct sockaddr_in and four constants for the kernel's Ethernet layer. N6.4a: the whole userland part of netinet/in.h as abi_pod! images with const size asserts (in_addr 4, sockaddr_in 16, ip_opts 44, ip_mreq 8, ip_mreqn 12), every IPPROTO_*, IPPORT_*, IN_CLASS*, INADDR_*, IP_* option name and value, IPSEC_LEVEL_*, IPCTL_* and IPCTL_MAXID, the IN_* predicates as const fns, and LZ's two tests (the reference-backed one included); IPPROTO_* are i32 as the C's, IN_MULTICAST takes network order as the C's"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/in_var.rs"
 lz = ["sys/netinet/in_var.rs"]
 status = "redesigned"
-notes = "N6.4a: netinet/in_var.h's userland part, struct in_aliasreq (64) as an abi_pod! whose ifra_addr is the union's address member (the union's int only aligns it), with a layout test; the _KERNEL part is kernel::netinet::in_var's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4a: netinet/in_var.h's userland part, struct in_aliasreq (64) as an abi_pod! whose ifra_addr is the union's address member (the union's int only aligns it), with a layout test; the _KERNEL part is kernel::netinet::in_var's"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet6/in6.rs"
@@ -21006,7 +21006,7 @@ notes = "N6.6b1: netinet6/raw_ip6.h's userland part: RIPV6CTL_STATS, RIPV6CTL_MA
 rust = "sys/lib/sysdefs/netinet/icmp6.rs"
 lz = ["sys/netinet/icmp6.rs"]
 status = "redesigned"
-notes = "N6.5a: netinet/icmp6.h's userland part (bsd's icmp6.rs re-exports it): the ICMP6_*, MLD*, ND_*, NI_*, RPM_*, ICMPV6CTL_* constants with ICMPV6CTL_NAMES, RTF_PROBEMTU, and the 24 structures as abi_pod! images with LZ's size asserts (icmp6_hdr 8 with icmp6_dataun as its four bytes, no union and no unsafe; mld_hdr, the five nd_* messages, the seven nd_opt_*, the node-information and router-renumbering images, icmp6_filter 32, icmp6stat 541 u64), LZ's accessor names and enum icmp6stat_counters; LZ's four tests"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.5a: netinet/icmp6.h's userland part (bsd's icmp6.rs re-exports it): the ICMP6_*, MLD*, ND_*, NI_*, RPM_*, ICMPV6CTL_* constants with ICMPV6CTL_NAMES, RTF_PROBEMTU, and the 24 structures as abi_pod! images with LZ's size asserts (icmp6_hdr 8 with icmp6_dataun as its four bytes, no union and no unsafe; mld_hdr, the five nd_* messages, the seven nd_opt_*, the node-information and router-renumbering images, icmp6_filter 32, icmp6stat 541 u64), LZ's accessor names and enum icmp6stat_counters; LZ's four tests"
 
 [[module.fn]]
 lz = "sys/netinet/icmp6.rs::icmp6stat_inc"
@@ -21033,7 +21033,7 @@ kind = "merged"
 rust = "sys/lib/sysdefs/netinet/ip6.rs"
 lz = ["sys/netinet/ip6.rs"]
 status = "redesigned"
-notes = "N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct ip6_hdr (40). N6.5a: netinet/ip6.h whole (N6.4a's R3): the twelve extension-header and option images (ip6_hdr_pseudo 40, ip6_ext, ip6_hbh, ip6_dest, ip6_opt 2, ip6_opt_jumbo 6, ip6_opt_nsap 4, ip6_opt_tunnel 3, ip6_opt_router 4, ip6_rthdr 4, ip6_rthdr0 8, ip6_frag 8) as abi_pod!s, IPV6_*, IP6TOS_*, IP6OPT_*, IP6_ALERT_*, IP6F_* and IP6OPT_TYPE; Ip6Hdr's vfc/hops accessors; LZ's four tests; ip6_exthdr_get stays with the mbufs (bsd's ip6.rs, which keeps its copy until N6.5c/d)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct ip6_hdr (40). N6.5a: netinet/ip6.h whole (N6.4a's R3): the twelve extension-header and option images (ip6_hdr_pseudo 40, ip6_ext, ip6_hbh, ip6_dest, ip6_opt 2, ip6_opt_jumbo 6, ip6_opt_nsap 4, ip6_opt_tunnel 3, ip6_opt_router 4, ip6_rthdr 4, ip6_rthdr0 8, ip6_frag 8) as abi_pod!s, IPV6_*, IP6TOS_*, IP6OPT_*, IP6_ALERT_*, IP6F_* and IP6OPT_TYPE; Ip6Hdr's vfc/hops accessors; LZ's four tests; ip6_exthdr_get stays with the mbufs (bsd's ip6.rs, which keeps its copy until N6.5c/d)"
 
 [[module.fn]]
 lz = "sys/netinet/ip6.rs::ip6_exthdr_get"
@@ -21050,7 +21050,7 @@ notes = "N6.6b1: netinet/ip_divert.h's userland part: DIVERTCTL_* and struct div
 rust = "sys/lib/sysdefs/netinet/ip_icmp.rs"
 lz = ["sys/netinet/ip_icmp.rs"]
 status = "redesigned"
-notes = "N6.4c2: netinet/ip_icmp.h as hal's: the ICMP_* types, codes and lengths, the ICMP_ADVLEN/ICMP_V6ADVLEN/ICMP_INFOTYPE macros as const fns, and struct icmp (28) with its sub-structures as abi_pod! images, the two unions as their bytes (icmp_hun four bytes, icmp_dun the returned struct ip) with LZ's accessors by name and no unsafe; LZ's reference-backed test; ICMP itself (ip_icmp.c) is kernel::netinet::ip_icmp's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4c2: netinet/ip_icmp.h as hal's: the ICMP_* types, codes and lengths, the ICMP_ADVLEN/ICMP_V6ADVLEN/ICMP_INFOTYPE macros as const fns, and struct icmp (28) with its sub-structures as abi_pod! images, the two unions as their bytes (icmp_hun four bytes, icmp_dun the returned struct ip) with LZ's accessors by name and no unsafe; LZ's reference-backed test; ICMP itself (ip_icmp.c) is kernel::netinet::ip_icmp's"
 [[module.fn]]
 lz = "sys/netinet/ip_icmp.rs::IcmpHun"
 native = ["Icmp"]
@@ -21077,43 +21077,43 @@ reason = "the address of the data past struct icmp had no reader in LZ; ICMP rea
 rust = "sys/lib/sysdefs/netinet/ip_mroute.rs"
 lz = ["sys/netinet/raw_ip.rs"]
 status = "redesigned"
-notes = "N6.6b1: the ten MRT_* socket option names of netinet/ip_mroute.h, which LZ's raw_ip.rs defined (the header was not ported); MROUTING is not configured, so the structures are not here; a reference-backed test; bsd's raw_ip.rs keeps its copies until the switch (N6.6b1's second phase)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.6b1: the ten MRT_* socket option names of netinet/ip_mroute.h, which LZ's raw_ip.rs defined (the header was not ported); MROUTING is not configured, so the structures are not here; a reference-backed test; bsd's raw_ip.rs keeps its copies until the switch (N6.6b1's second phase)"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_var.rs"
 lz = ["sys/netinet/ip_var.rs"]
 status = "redesigned"
-notes = "N6.4a: netinet/ip_var.h's userland part as abi_pod! images with const size asserts: MAX_IPOPTLEN, struct ipovly (20), struct ipstat (36 u64, net.inet.ip.stats), struct ipoption (44); LZ's overlay test and a reference-backed one; the _KERNEL part is kernel::netinet::ip_var's and bsd's until their slices"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4a: netinet/ip_var.h's userland part as abi_pod! images with const size asserts: MAX_IPOPTLEN, struct ipovly (20), struct ipstat (36 u64, net.inet.ip.stats), struct ipoption (44); LZ's overlay test and a reference-backed one; the _KERNEL part is kernel::netinet::ip_var's and bsd's until their slices"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/tcp.rs"
 lz = ["sys/netinet/tcp.rs"]
 status = "redesigned"
-notes = "N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct tcphdr (20) with th_off; bsd keeps its copy until the protocol moves; N6.6a0: tcp.h whole (the flags, the options, TCP_* user options, TCPI_OPT_*, struct tcp_info as an abi_pod! of the C's 212 bytes, Tcphdr's LZ accessors), bsd's sys/netinet/tcp.rs deleted and re-exported from here by sys/netinet/mod.rs; its tests re-expressed over bytes_of (no transmute)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct tcphdr (20) with th_off; bsd keeps its copy until the protocol moves; N6.6a0: tcp.h whole (the flags, the options, TCP_* user options, TCPI_OPT_*, struct tcp_info as an abi_pod! of the C's 212 bytes, Tcphdr's LZ accessors), bsd's sys/netinet/tcp.rs deleted and re-exported from here by sys/netinet/mod.rs; its tests re-expressed over bytes_of (no transmute)"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/tcp_fsm.rs"
 lz = ["sys/netinet/tcp_fsm.rs"]
 status = "redesigned"
-notes = "N6.6a0: tcp_fsm.h's TCP_NSTATES and TCPS_* (what tcp_info's tcpi_state, kinfo_file's t_state and pf read), for the kernel's TCP; bsd's tcp_fsm.rs re-exports them and keeps the predicates and the two tables until the kernel's tcp_fsm (N6.6a1)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.6a0: tcp_fsm.h's TCP_NSTATES and TCPS_* (what tcp_info's tcpi_state, kinfo_file's t_state and pf read), for the kernel's TCP; bsd's tcp_fsm.rs re-exports them and keeps the predicates and the two tables until the kernel's tcp_fsm (N6.6a1)"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/tcp_var.rs"
 lz = ["sys/netinet/tcp_var.rs"]
 status = "redesigned"
-notes = "N6.6a0: tcp_var.h's userland part: TCPCTL_* (net.inet.tcp's names), struct tcpstat (net.inet.tcp.stats, an abi_pod! with the C's five 4-byte holes named _pad0.._pad4, zero as the C's memset leaves them) and struct tcp_ident_mapping (ident and drop, an abi_pod! whose trailing hole is LZ's _pad; LZ's hand-written unsafe impl AbiPod goes); sizes and offsets pinned against the C (clang static asserts, aarch64-unknown-openbsd); bsd's tcp_var.rs re-exports them"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.6a0: tcp_var.h's userland part: TCPCTL_* (net.inet.tcp's names), struct tcpstat (net.inet.tcp.stats, an abi_pod! with the C's five 4-byte holes named _pad0.._pad4, zero as the C's memset leaves them) and struct tcp_ident_mapping (ident and drop, an abi_pod! whose trailing hole is LZ's _pad; LZ's hand-written unsafe impl AbiPod goes); sizes and offsets pinned against the C (clang static asserts, aarch64-unknown-openbsd); bsd's tcp_var.rs re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/udp.rs"
 lz = ["sys/netinet/udp.rs"]
 status = "redesigned"
-notes = "N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct udphdr (8); bsd keeps its copy until the protocol moves"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct udphdr (8); bsd keeps its copy until the protocol moves"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/udp_var.rs"
 lz = ["sys/netinet/udp_var.rs"]
 status = "redesigned"
-notes = "N6.6b0: udp_var.h's userland part: UDPCTL_* (net.inet.udp's names), struct udpstat (net.inet.udp.stats, 13 u_long, an abi_pod!) and struct udpiphdr (ipovly + udphdr, 28 bytes, an abi_pod!); sizes and offsets pinned against the C; enum udpstat_counters and udpstat_inc are kernel::netinet::udp_var's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.6b0: udp_var.h's userland part: UDPCTL_* (net.inet.udp's names), struct udpstat (net.inet.udp.stats, 13 u_long, an abi_pod!) and struct udpiphdr (ipovly + udphdr, 28 bytes, an abi_pod!); sizes and offsets pinned against the C; enum udpstat_counters and udpstat_inc are kernel::netinet::udp_var's"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_arp.rs"
@@ -21125,13 +21125,13 @@ notes = "N9.0.7: c_abi! binds it to its C header. N6.4b: LZ's net/if_arp.h moved
 rust = "sys/lib/sysdefs/netinet/if_ether.rs"
 lz = ["sys/netinet/if_ether.rs"]
 status = "redesigned"
-notes = "N6.3c1: netinet/if_ether.h's userland part moved into hal: the ETHER_* lengths, ETHER_ALIGN, ETHER_MAX_HARDMTU_LEN, EVL_*, ETH64_8021_RSVD_*, ETHERMTU, ETHERMIN, the CRC polynomials, the address tests (ETHER_IS_*, ETH64_IS_*, EVL_*OFTAG as fns), and the AbiPod images ether_addr (6), ether_header (14, align 2), ether_vlan_header (18); the ARP part and the _KERNEL part stay in bsd's sys/netinet/if_ether.rs (N6.3c2, N6.4), which keeps its own copies until then; N6.4b: the ARP part joins it (struct ether_arp 28 with its arp_hrd.. accessors, struct sockaddr_inarp 16, abi_pods; SIN_PROXY, RTF_USETRAILERS, RTF_PERMANENT_ARP), bsd's copies gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.3c1: netinet/if_ether.h's userland part moved into hal: the ETHER_* lengths, ETHER_ALIGN, ETHER_MAX_HARDMTU_LEN, EVL_*, ETH64_8021_RSVD_*, ETHERMTU, ETHERMIN, the CRC polynomials, the address tests (ETHER_IS_*, ETH64_IS_*, EVL_*OFTAG as fns), and the AbiPod images ether_addr (6), ether_header (14, align 2), ether_vlan_header (18); the ARP part and the _KERNEL part stay in bsd's sys/netinet/if_ether.rs (N6.3c2, N6.4), which keeps its own copies until then; N6.4b: the ARP part joins it (struct ether_arp 28 with its arp_hrd.. accessors, struct sockaddr_inarp 16, abi_pods; SIN_PROXY, RTF_USETRAILERS, RTF_PERMANENT_ARP), bsd's copies gone"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/icmp_var.rs"
 lz = ["sys/netinet/icmp_var.rs"]
 status = "redesigned"
-notes = "N6.4c2: netinet/icmp_var.h's userland part: struct icmpstat (10 + 2 x 41 u64, net.inet.icmp.stats) as an abi_pod!, ICMPCTL_* and ICMPCTL_MAXID, with LZ's reference-backed test; the _KERNEL part (the counters' enum, icmpstat_inc) is kernel::netinet::icmp_var's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4c2: netinet/icmp_var.h's userland part: struct icmpstat (10 + 2 x 41 u64, net.inet.icmp.stats) as an abi_pod!, ICMPCTL_* and ICMPCTL_MAXID, with LZ's reference-backed test; the _KERNEL part (the counters' enum, icmpstat_inc) is kernel::netinet::icmp_var's"
 
 [[module.fn]]
 lz = "sys/netinet/icmp_var.rs::Icmpstat::zeroed"
@@ -21143,13 +21143,13 @@ reason = "hal::user::zeroed::<Icmpstat>() makes the zero value of any abi_pod! i
 rust = "sys/lib/sysdefs/netinet/igmp.rs"
 lz = ["sys/netinet/igmp.rs"]
 status = "redesigned"
-notes = "N6.4a: netinet/igmp.h as hal's: IGMP_* (message types, delays, member and router states, IGMP_AGE_THRESHOLD) and struct igmp (8) as an abi_pod!, with LZ's reference-backed test; the protocol (igmp.c) is kernel::netinet::igmp's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4a: netinet/igmp.h as hal's: IGMP_* (message types, delays, member and router states, IGMP_AGE_THRESHOLD) and struct igmp (8) as an abi_pod!, with LZ's reference-backed test; the protocol (igmp.c) is kernel::netinet::igmp's"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/igmp_var.rs"
 lz = ["sys/netinet/igmp_var.rs"]
 status = "redesigned"
-notes = "N6.4a: netinet/igmp_var.h's userland part: struct igmpstat (9 u64, net.inet.igmp.stats) as an abi_pod!, IGMPCTL_STATS, IGMPCTL_MAXID, with a reference-backed test; the _KERNEL part is kernel::netinet::igmp_var's"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.4a: netinet/igmp_var.h's userland part: struct igmpstat (9 u64, net.inet.igmp.stats) as an abi_pod!, IGMPCTL_STATS, IGMPCTL_MAXID, with a reference-backed test; the _KERNEL part is kernel::netinet::igmp_var's"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_media.rs"

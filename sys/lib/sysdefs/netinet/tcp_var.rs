@@ -61,12 +61,20 @@
 //! - [`Tcpstat`] and [`TcpIdentMapping`] are `abi_pod!` images (their tiling checked at
 //!   compile time), so LZ's hand-written `unsafe impl AbiPod for TcpIdentMapping` goes; the
 //!   C's trailing padding of `struct tcp_ident_mapping` is the named member `_pad` (LZ's).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::net::socket::SockaddrStorage;
 
 // Names for TCP sysctl objects.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h", "netinet/in.h", "netinet/tcp.h", "netinet/tcp_timer.h";
+    struct tcpstat = Tcpstat;
+    struct tcp_ident_mapping = TcpIdentMapping;
+}
 
 /// Enable RFC1323 timestamps/scaling.
 pub const TCPCTL_RFC1323: i32 = 1;

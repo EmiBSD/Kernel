@@ -923,5 +923,27 @@ mod tests {
         assert_complete(&defs, "IPV6CTL_", &[&ctl[..], &["IPV6CTL_NAMES"]].concat());
         assert_eq!(defs["IPV6PROTO_MAXID"], "(IPPROTO_DIVERT + 1)");
     }
+    /// The sysctl name tables pair by pair against the header's initializers.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn name_tables_match_the_c_initializers() {
+        const HEADER: &str = "sys/netinet6/in6.h";
+        let types = crate::base::reftest::defines("sys/sys/sysctl.h");
+        let tables: [(&str, &[crate::proc::sysctl::Ctlname]); 2] = [
+            ("CTL_IPV6PROTO_NAMES", &CTL_IPV6PROTO_NAMES[..]),
+            ("IPV6CTL_NAMES", &IPV6CTL_NAMES[..]),
+        ];
+        for (table, ours) in tables {
+            let theirs = crate::base::reftest::name_table(HEADER, table, &types);
+            let ours: std::vec::Vec<_> = ours
+                .iter()
+                .map(|c| {
+                    let name = c.ctl_name.map(|n| std::string::String::from_utf8_lossy(n));
+                    (name.map(Into::into), Some(i64::from(c.ctl_type)))
+                })
+                .collect();
+            assert_eq!(ours, theirs, "{table}");
+        }
+    }
 }
 /* </TESTS> */

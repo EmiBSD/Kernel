@@ -68,6 +68,8 @@
 //!   time, so a sysctl copies their bytes out and `udp_output` writes the header with
 //!   `hal::mem::pod::put`); sizes and offsets pinned against the C (clang's static asserts,
 //!   `aarch64-unknown-openbsd`): 104 and 28 bytes, no hole.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
@@ -75,6 +77,12 @@ use crate::netinet::ip_var::Ipovly;
 use crate::netinet::udp::Udphdr;
 
 // Names for UDP sysctl objects.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/ip.h", "netinet/ip_var.h", "netinet/udp.h";
+    struct udpiphdr = Udpiphdr;
+    struct udpstat = Udpstat;
+}
 
 /// Checksum UDP packets.
 pub const UDPCTL_CHECKSUM: i32 = 1;

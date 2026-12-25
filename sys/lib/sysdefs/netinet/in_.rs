@@ -137,6 +137,8 @@
 //!   re-export, `bsd`'s importers name it; `IPPROTO_*` are the C's `int`s again (N6.3c2's
 //!   two were `u8`), and `IN_MULTICAST` takes a network-order address as the C's (N6.3c2's
 //!   took host order; it had no caller).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
@@ -144,6 +146,20 @@ use crate::base::endian::htonl;
 use crate::base::types::{InPort, SaFamily};
 
 // Protocols
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct in_addr = InAddr;
+    struct sockaddr_in = SockaddrIn;
+    struct ip_opts = IpOpts;
+    struct ip_mreq = IpMreq;
+    struct ip_mreqn = IpMreqn;
+    kernel_value IN_CLASSA_NET, IN_CLASSA_HOST, IN_CLASSB_NET, IN_CLASSB_HOST,
+        IN_CLASSC_NET, IN_CLASSC_HOST, IN_CLASSD_NET, IN_CLASSD_HOST,
+        IN_RFC3021_NET, IN_RFC3021_HOST, INADDR_LOOPBACK, INADDR_UNSPEC_GROUP,
+        INADDR_ALLHOSTS_GROUP, INADDR_ALLROUTERS_GROUP, INADDR_CARP_GROUP, INADDR_PFSYNC_GROUP,
+        INADDR_MAX_LOCAL_GROUP;
+}
 
 /// Dummy for IP.
 pub const IPPROTO_IP: i32 = 0;

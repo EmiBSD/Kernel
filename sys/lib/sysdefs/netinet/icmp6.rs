@@ -87,16 +87,16 @@
 //! LZ: sys/netinet/icmp6.rs@3c62ede68802
 //!
 //! The structures are the messages as they are on the wire, multi-byte fields in network
-//! order; packet data has no alignment guarantee, so they are copied in and out of mbufs
-//! (`hal::mem::pod::at`/`put`), or viewed in place only where `hal::mem::pod::view` finds them aligned.
+//! order; packet data has no alignment guarantee, and as the C's (`__packed`) they ask for
+//! none: they are copied in and out of mbufs (`hal::mem::pod::at`/`put`) or viewed in place.
 //!
 //! ## Deviations
 //! - The shorthands (`icmp6_data32`, `icmp6_pptr`, `icmp6_mtu`, `icmp6_id`, `icmp6_seq`,
 //!   `icmp6_maxdelay`, and the per-message `mld_*`, `nd_rs_*`, `nd_ra_*`, `nd_ns_*`,
 //!   `nd_na_*`, `nd_rd_*`, `ni_*`, `rr_*` macros that reach into the ICMPv6 header) are
 //!   accessor methods.
-//! - The C structures are `__packed`; here they are `#[repr(C)]` without padding (sizes
-//!   asserted below, every one an `abi_pod!` image).
+//! - [`Icmp6Dataun`] is byte aligned (the C's union is 4-byte aligned): the packed headers
+//!   hold it. Its bytes are the C's.
 //! - The `ICMP6_FILTER_*` macros are methods of [`Icmp6Filter`] and functions of the same
 //!   name in lower case.
 //! - `enum icmp6stat_counters` (the C's `_KERNEL` part) is [`Icmp6statCounters`] with the
@@ -108,9 +108,11 @@
 //! - LZ's `#[repr(C)] union Icmp6Dataun` read through `unsafe` accessors (5 sites) -> the
 //!   union's four bytes (`icmp6_un_data8`), the 32- and 16-bit views read from them by value
 //!   (`u32::from_ne_bytes`, the C's union reads in native order), so the header is an
-//!   `abi_pod!` image with no `unsafe` and alignment 2 (the C's `__packed` 1; the sizes and
-//!   offsets are the C's). The header moved from LZ's `bsd` `sys/netinet/icmp6.rs`, which
+//!   `abi_pod!` image with no `unsafe`; the sizes and offsets are the C's. The header moved from LZ's `bsd` `sys/netinet/icmp6.rs`, which
 //!   re-exports it (N6.5a), with the counters' enum.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build. It found the `__packed` structures 2- or 4-byte
+//!   aligned: they are `repr(C, packed)` now, no size or offset moved.
 
 use core::mem::size_of;
 
@@ -118,6 +120,39 @@ use crate::base::endian::{htonl, htons};
 use crate::net::route::RTF_PROTO1;
 use crate::netinet6::in6::In6Addr;
 use crate::proc::sysctl::{CTLTYPE_INT, Ctlname};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/route.h", "netinet/in.h";
+    struct icmp6_hdr = Icmp6Hdr;
+    struct mld_hdr = MldHdr;
+    struct nd_router_solicit = NdRouterSolicit;
+    struct nd_router_advert = NdRouterAdvert;
+    struct nd_neighbor_solicit = NdNeighborSolicit;
+    struct nd_neighbor_advert = NdNeighborAdvert;
+    struct nd_redirect = NdRedirect;
+    struct nd_opt_hdr = NdOptHdr;
+    struct nd_opt_prefix_info = NdOptPrefixInfo;
+    struct nd_opt_rd_hdr = NdOptRdHdr;
+    struct nd_opt_mtu = NdOptMtu;
+    struct nd_opt_route_info = NdOptRouteInfo;
+    struct nd_opt_rdnss = NdOptRdnss;
+    struct nd_opt_dnssl = NdOptDnssl;
+    struct icmp6_namelookup = Icmp6Namelookup;
+    struct icmp6_nodeinfo = Icmp6Nodeinfo;
+    struct ni_reply_fqdn = NiReplyFqdn;
+    struct icmp6_router_renum = Icmp6RouterRenum;
+    struct rr_pco_match = RrPcoMatch;
+    struct rr_pco_use = RrPcoUse;
+    struct rr_result = RrResult;
+    struct icmp6_filter = Icmp6Filter;
+    struct icmp6stat = Icmp6stat;
+    struct icmp6_hdr.icmp6_dataun = Icmp6Dataun;
+    differs align Icmp6Dataun "byte aligned, so the packed headers can hold it; the C's union is 4-byte aligned";
+    kernel enum icmp6stat_counters = Icmp6statCounters;
+    kernel const icp6s_ncounters = ICP6S_NCOUNTERS;
+unchecked ICMPV6CTL_NAMES "a table of names and types; a test-ref test compares it";
+kernel after "sys/param.h", "sys/mutex.h", "sys/refcnt.h", "sys/socket.h", "net/route.h", "netinet/in.h";
+}
 
 /// `IPV6_MMTU - sizeof(struct ip6_hdr) - sizeof(struct icmp6_hdr)`.
 pub const ICMPV6_PLD_MAXLEN: usize = 1232;
@@ -420,7 +455,7 @@ crate::abi_pod!(Icmp6Dataun {
 });
 
 /// `struct icmp6_hdr`: the ICMPv6 header.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Icmp6Hdr {
     /// Type field.
@@ -635,7 +670,7 @@ macro_rules! icmp6_hdr_shorthands {
 }
 
 /// `struct mld_hdr`: Multicast Listener Discovery.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MldHdr {
     /// `mld_icmp6_hdr`.
@@ -661,7 +696,7 @@ impl MldHdr {
 }
 
 /// `struct nd_router_solicit`: router solicitation (could be followed by options).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdRouterSolicit {
     /// `nd_rs_hdr`.
@@ -683,7 +718,7 @@ impl NdRouterSolicit {
 }
 
 /// `struct nd_router_advert`: router advertisement (could be followed by options).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdRouterAdvert {
     /// `nd_ra_hdr`.
@@ -713,7 +748,7 @@ impl NdRouterAdvert {
 }
 
 /// `struct nd_neighbor_solicit`: neighbor solicitation (could be followed by options).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdNeighborSolicit {
     /// `nd_ns_hdr`.
@@ -738,7 +773,7 @@ impl NdNeighborSolicit {
 }
 
 /// `struct nd_neighbor_advert`: neighbor advertisement (could be followed by options).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdNeighborAdvert {
     /// `nd_na_hdr`.
@@ -763,7 +798,7 @@ impl NdNeighborAdvert {
 }
 
 /// `struct nd_redirect`: redirect (could be followed by options).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdRedirect {
     /// `nd_rd_hdr`.
@@ -807,7 +842,7 @@ crate::abi_pod!(NdOptHdr {
 });
 
 /// `struct nd_opt_prefix_info`: prefix information.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdOptPrefixInfo {
     /// `nd_opt_pi_type`.
@@ -840,7 +875,7 @@ crate::abi_pod!(NdOptPrefixInfo {
 });
 
 /// `struct nd_opt_rd_hdr`: redirected header (followed by IP header and data).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdOptRdHdr {
     /// `nd_opt_rh_type`.
@@ -861,7 +896,7 @@ crate::abi_pod!(NdOptRdHdr {
 });
 
 /// `struct nd_opt_mtu`: MTU option.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdOptMtu {
     /// `nd_opt_mtu_type`.
@@ -882,7 +917,7 @@ crate::abi_pod!(NdOptMtu {
 });
 
 /// `struct nd_opt_route_info`: route info.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdOptRouteInfo {
     /// `nd_opt_rti_type`.
@@ -906,7 +941,7 @@ crate::abi_pod!(NdOptRouteInfo {
 });
 
 /// `struct nd_opt_rdnss`: RDNSS option (followed by list of recursive DNS servers).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdOptRdnss {
     /// `nd_opt_rdnss_type`.
@@ -927,7 +962,7 @@ crate::abi_pod!(NdOptRdnss {
 });
 
 /// `struct nd_opt_dnssl`: DNSSL option (followed by list of DNS search domains).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NdOptDnssl {
     /// `nd_opt_dnssl_type`.
@@ -948,7 +983,7 @@ crate::abi_pod!(NdOptDnssl {
 });
 
 /// `struct icmp6_namelookup`: icmp6 namelookup (could be followed by options).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Icmp6Namelookup {
     /// `icmp6_nl_hdr`.
@@ -966,7 +1001,7 @@ crate::abi_pod!(Icmp6Namelookup {
 });
 
 /// `struct icmp6_nodeinfo`: icmp6 node information (could be followed by reply data).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Icmp6Nodeinfo {
     /// `icmp6_ni_hdr`.
@@ -992,7 +1027,7 @@ impl Icmp6Nodeinfo {
 }
 
 /// `struct ni_reply_fqdn`.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NiReplyFqdn {
     /// TTL.
@@ -1010,7 +1045,7 @@ crate::abi_pod!(NiReplyFqdn {
 });
 
 /// `struct icmp6_router_renum`: router renumbering header (router-renum-08.txt).
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Icmp6RouterRenum {
     /// `rr_hdr`.
@@ -1044,7 +1079,7 @@ impl Icmp6RouterRenum {
 }
 
 /// `struct rr_pco_match`: match prefix part.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RrPcoMatch {
     /// `rpm_code`.
@@ -1077,7 +1112,7 @@ crate::abi_pod!(RrPcoMatch {
 });
 
 /// `struct rr_pco_use`: use prefix part.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RrPcoUse {
     /// `rpu_uselen`.
@@ -1110,7 +1145,7 @@ crate::abi_pod!(RrPcoUse {
 });
 
 /// `struct rr_result`: router renumbering result message.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RrResult {
     /// `rrr_flags`.
@@ -1291,7 +1326,7 @@ crate::abi_pod!(Icmp6stat {
 
 /// `enum icmp6stat_counters`: the per-CPU ICMPv6 counters, one per word of [`Icmp6stat`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
+#[repr(u32)]
 pub enum Icmp6statCounters {
     /// `icp6s_error`.
     Icp6sError,
@@ -1302,7 +1337,7 @@ pub enum Icmp6statCounters {
     /// `icp6s_outhist`: the first of 256.
     Icp6sOuthist,
     /// `icp6s_badcode`.
-    Icp6sBadcode = 3 + NHIST,
+    Icp6sBadcode = 3 + NHIST as u32,
     /// `icp6s_tooshort`.
     Icp6sTooshort,
     /// `icp6s_checksum`.
@@ -1314,7 +1349,7 @@ pub enum Icmp6statCounters {
     /// `icp6s_inhist`: the first of 256.
     Icp6sInhist,
     /// `icp6s_nd_toomanyopt`.
-    Icp6sNdToomanyopt = 3 + NHIST + 5 + NHIST,
+    Icp6sNdToomanyopt = 3 + NHIST as u32 + 5 + NHIST as u32,
     /// `icp6s_odst_unreach_noroute`.
     Icp6sOdstUnreachNoroute,
     /// `icp6s_odst_unreach_admin`.
@@ -1584,6 +1619,26 @@ mod tests {
         for (name, ours, host) in swapped32 {
             assert_eq!(defs[*name], std::format!("htonl(0x{host:08x})"), "{name}");
             assert_eq!(*ours, htonl(*host), "{name}");
+        }
+    }
+    /// The sysctl name tables pair by pair against the header's initializers.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn name_tables_match_the_c_initializers() {
+        const HEADER: &str = "sys/netinet/icmp6.h";
+        let types = crate::base::reftest::defines("sys/sys/sysctl.h");
+        let tables: [(&str, &[crate::proc::sysctl::Ctlname]); 1] =
+            [("ICMPV6CTL_NAMES", &ICMPV6CTL_NAMES[..])];
+        for (table, ours) in tables {
+            let theirs = crate::base::reftest::name_table(HEADER, table, &types);
+            let ours: std::vec::Vec<_> = ours
+                .iter()
+                .map(|c| {
+                    let name = c.ctl_name.map(|n| std::string::String::from_utf8_lossy(n));
+                    (name.map(Into::into), Some(i64::from(c.ctl_type)))
+                })
+                .collect();
+            assert_eq!(ours, theirs, "{table}");
         }
     }
 }
