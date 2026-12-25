@@ -5109,12 +5109,11 @@ const RADIX_ROWS: [&str; 7] = [
 
 fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use kernel::net::radix::RadixTree;
+    use sysdefs::base::malloc::M_RTABLE;
 
     if !RADIX_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    /// `M_RTABLE` (the chunks' `malloc(9)` type).
-    const M_RTABLE: i32 = 5;
     let mask24 = sin([255, 255, 255, 0]);
     let mut hosts: RadixTree<u32, 28> = RadixTree::new(4, M_RTABLE);
     let mut nets: RadixTree<u32, 28> = RadixTree::new(4, M_RTABLE);

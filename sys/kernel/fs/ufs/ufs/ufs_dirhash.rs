@@ -138,7 +138,7 @@ use crate::proc::ProcGlue;
 
 /// `M_DIRHASH`: the malloc type of the directory hashes (`<sys/malloc.h>`; `vmstat -m`'s
 /// "dirhash").
-pub const M_DIRHASH: i32 = 32;
+pub use sysdefs::base::malloc::M_DIRHASH;
 
 /// `DIRBLKSIZ` as an `int`.
 const DIRBLK: i32 = DIRBLKSIZ as i32;

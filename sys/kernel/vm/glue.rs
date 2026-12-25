@@ -119,6 +119,7 @@ use hal::user::UserPtr;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::vm::mman::PROT_WRITE;
 
@@ -178,9 +179,6 @@ pub fn uvm_vsunlock(map: &VmMap, addr: usize, len: usize) {
     // An unwiring takes no fault: no counters.
     let _ = uvm_map_pageable(map, start, end, true, None);
 }
-
-/// `M_TEMP` (`<sys/malloc.h>`): the malloc type of the frames of a long transfer.
-const M_TEMP: i32 = 127;
 
 /// The frames [`Pins`] keeps on the stack: those of a transfer `minphys` has bounded, `MAXPHYS`
 /// bytes that may start inside a page. An adapter that has its own `dev_minphys` may let more

@@ -1481,6 +1481,7 @@ mod tests {
     use crate::mem::malloc::{M_WAITOK, MArc};
     use crate::mem::pool::{PR_WAITOK, TypedPool};
     use crate::testutil;
+    use sysdefs::base::malloc::M_DEVBUF;
 
     /// The SMR state is the system's: its tests run one at a time, each on fresh queues.
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -2226,9 +2227,6 @@ mod tests {
     }
 
     static MCOUNTED_FREED: AtomicUsize = AtomicUsize::new(0);
-
-    /// `M_DEVBUF`, bpf's malloc type.
-    const M_DEVBUF: i32 = 2;
 
     /// A word of malloc'd objects.
     type MWord = SmrArcWord<MCounted, MArc<MCounted>>;

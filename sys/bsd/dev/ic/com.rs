@@ -464,7 +464,7 @@ fn com_wakeup_uart(sc: &ComSoftc) {
 pub fn comopen(dev: Dev, flag: i32, _mode: i32, p: &Proc) -> Result<(), Errno> {
     let unit = devunit(dev);
 
-    if unit >= COM_CD.cd_ndevs.get() {
+    if unit >= COM_CD.cd_ndevs() {
         return Err(Errno::ENXIO);
     }
     let Some(sc) = com_sc(unit) else {

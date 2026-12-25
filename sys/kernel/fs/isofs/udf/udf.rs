@@ -167,13 +167,12 @@ use crate::fs::vnode::{VT_UDF, Vnode};
 use crate::fs::word::{I32Word, I64Word, U32Word};
 use crate::proc::ProcGlue;
 
-/// `M_UDFMOUNT`: UDF mount structures (`<sys/malloc.h>`; `bsd`'s `sys/malloc.rs` until N7
-/// moves the header).
-pub const M_UDFMOUNT: i32 = 140;
 /// `M_UDFFENTRY`: UDF file entries.
-pub const M_UDFFENTRY: i32 = 141;
+pub use sysdefs::base::malloc::M_UDFFENTRY;
 /// `M_UDFFID`: UDF file IDs.
-pub const M_UDFFID: i32 = 142;
+pub use sysdefs::base::malloc::M_UDFFID;
+/// `M_UDFMOUNT`: UDF mount structures (`<sys/malloc.h>`).
+pub use sysdefs::base::malloc::M_UDFMOUNT;
 
 /// `MAXBSIZE` (`<sys/param.h>`).
 pub(crate) const MAXBSIZE: i32 = 64 * 1024;

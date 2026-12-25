@@ -152,7 +152,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64,
 use hal::cpu::intr::IPL_NONE;
 use hal::ds::link::Link;
 use hal::ds::list::{List, ListEntry};
-use hal::mem::malloc::{MArc, MBox};
+use hal::mem::malloc::{M_WAITOK, MArc, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::refcnt::Refcnt;
@@ -170,9 +170,7 @@ use crate::assert::{kassert, kpanic};
 use crate::proc::ProcGlue;
 
 /// `M_MOUNT`: the malloc type of `struct mount` (`<sys/malloc.h>`).
-pub const M_MOUNT: i32 = 20;
-/// `M_WAITOK` (`<sys/malloc.h>`).
-const M_WAITOK: i32 = 0x0001;
+pub use sysdefs::base::malloc::M_MOUNT;
 
 /// `struct vfsconf`: filesystem configuration information. One of these exists for each
 /// type of filesystem supported by the kernel (`vfsconflist[]`, `bsd`'s `vfs_init.rs`).

@@ -4678,7 +4678,7 @@ notes = "M16c: AX88190 registers"
 rust = "sys/bsd/dev/ic/com.rs"
 lz = ["sys/dev/ic/com.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs", "sys/hal/mem/kmem.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/comreg.rs"
@@ -4774,7 +4774,7 @@ notes = "M16c: CSR/BCR numbers and bits, init block mode, chip ids; function-lik
 rust = "sys/bsd/dev/ic/lpt.rs"
 lz = ["sys/dev/ic/lpt.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/uio.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/file/uio.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
 notes = "M16d: the whole file: lpt_port_test (bool), lpt_attach_common, lptopen (prime, wait for ready, the C's return of tsleep's 0 kept), lpt_not_ready (log), lptwakeup, lptclose, lptpushbytes (polled with the adaptive spin, or interrupt-driven), lptwrite, lptintr, lpt_activate; lptclose/lptwrite return ENXIO for a unit with no device where the C dereferences cd_devs; LPRINTF (DEBUG && notdef) not carried; cdevsw 16 with NLPT 1 on amd64, 0 on arm64; smoke-lpt: bytes reach QEMU's parallel chardev"
 
 [[module]]
@@ -4786,7 +4786,8 @@ notes = "M16d: every define (the register offsets keep their lower-case C names)
 [[module]]
 rust = "sys/bsd/dev/ic/lptvar.rs"
 lz = ["sys/dev/ic/lptvar.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/hal/mem/kmem.rs"]
 notes = "M16d: struct lpt_softc (Cells, valid as zero) and the LPT_* state and flag bits; the functions it declares live in lpt.rs; reference-backed test"
 
 [[module]]
@@ -4954,7 +4955,7 @@ notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: s
 rust = "sys/bsd/dev/ipmi.rs"
 lz = ["sys/dev/ipmi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/dev/acpi/ipmi_acpi.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kernel/dev/sensors.rs", "sys/lib/sysdefs/dev/ipmi.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/dev/acpi/ipmi_acpi.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
 notes = "N7.12b A: ipmi.h's constants and structures re-exported from sysdefs::dev::ipmi. N7.12b B.4: the driver is the kernel's (sys/kernel/dev/ipmi.rs); left here ipmi_cd (IPMI_CD, the name both arm64 rows print and the ACPI row's unit table), NIPMI, cdevsw[96]'s three thunks over the kernel's, the re-export, and amd64's mainbus attachment (ipmi_ca, ipmi_match, ipmi_attach, scan_sig, ipmi_smbios_probe, ipmi_probe, smbios_ipmi, dmd_ipmi) as LZ's text under cfg machine_x86, frozen (decision 44): it names LZ's core, which N10 points at the kernel's"
 
 [[module]]
@@ -11967,11 +11968,151 @@ kind = "dropped"
 reason = "no caller in the C outside kern_lock.c nor here: every producer of a pc_lock in the C (a thread's and a process's times in kern_resource.c, statclock, pf's state and source limiters in pfvar_priv.h, veb's counters in if_veb.c) enters with pc_sprod_enter"
 
 [[module]]
-rust = "sys/bsd/kern/kern_malloc.rs"
+rust = "sys/hal/mem/galloc.rs"
+crate = "hal"
+lz = ["sys/kern/rust_alloc.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.3: the kernel's #[global_allocator] over hal::mem::kmem (M_TEMP, M_NOWAIT, M_CANFAIL); LZ's project helper, no C file"
+
+[[module]]
+rust = "sys/hal/mem/kmem.rs"
+crate = "hal"
+lz = ["sys/kern/kern_malloc.rs", "sys/sys/malloc.rs"]
+status = "redesigned"
+notes = "N9.3: malloc(9) itself: bucket[], kmemstats[] and kmemusage[] inside malloc_mtx (IPL_VM), the free lists over addresses checked against kmemusage before they are read, the wait at ks_limit, the pages from MemHost's kv_intrsafe source at splvm, DIAGNOSTIC's checks over hal::mem::poison; KMEMSTATS is hal's feature kmemstats, which bsd's forwards"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KmemFreelist"
+native = ["FreeBlock"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::MALLOC_MTX"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::BUCKET"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KMEMUSAGE"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KMEMUSAGE_LEN"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KMEMBASE"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KMEMLIMIT"
+native = ["State"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::NKMEMPAGES"
+native = ["Kmem::nkmempages"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::ADDRMASK"
+native = ["check_freed"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::kmemstats_wmesg"
+native = ["memname"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::btokup"
+native = ["State::btokup"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::malloc"
+native = ["Kmem::malloc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::malloc_out"
+native = ["Kmem::malloc"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::free"
+native = ["Kmem::free"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::mallocarray"
+native = ["sys/hal/mem/malloc.rs::MArray::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::MUL_NO_OVERFLOW"
+native = ["sys/hal/mem/malloc.rs::MArray::new"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::kmemstats_test_reset"
+native = ["kmem_init"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemstats::new"
+native = ["NO_STATS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemstats::default"
+native = ["NO_STATS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmembuckets::new"
+native = ["NO_BUCKET"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmembuckets::default"
+native = ["NO_BUCKET"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemusage::ku_freecnt"
+native = ["Kmemusage::count"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemusage::ku_pagecnt"
+native = ["Kmemusage::count"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemusage::set_ku_freecnt"
+native = ["Kmemusage::set_count"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemusage::set_ku_pagecnt"
+native = ["Kmemusage::set_count"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/malloc.rs::Kmemusage::default"
+native = ["Kmemusage::new"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/base/malloc.rs"
+crate = "kernel"
 lz = ["sys/kern/kern_malloc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/time/mod.rs", "sys/lib/sysdefs/base/malloc.rs", "sys/kernel/sched/mod.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.6: kern.malloc over kernel::base::sysctl's helpers; malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; KMEMSTATS is feature kmemstats (default: GENERIC has option KMEMSTATS); btokup always range-checks; poison_* and uvm_map_checkprot reported; malloc_printit not here; M7b: kmeminit makes kmem_map with uvm_km_suballoc (VM_MAP_INTRSAFE) and kmembase/kmemlimit are its bounds; only the host double (PMAP_NOMMU) keeps the direct-map stand-in; diagnostic tools stage 2: sysctl_malloc, buckstring (KMEMSTATS) and memall (KMEMSTATS or DIAGNOSTIC) built by kmeminit; the structures go out as their image; BUCKETINDX of a negative number is the smallest bucket; M11a: malloc_mtx is the C's mutex (IPL_VM) at the C's sites in malloc, free and sysctl_malloc (dropped around km_alloc/km_free, which run at splvm), with or without MULTIPROCESSOR; the KMEMSTATS ks_limit wait msleeps on it (memname as wmesg); DIAGNOSTIC assertwaitok, the pool_debug == 2 yield and the proc0 'cannot sleep for memory during boot' panic; N3.5 S2: LZ's KMEM_MAP pointer is gone: kmem_map is sys/kernel/vm/km.rs's KMEM_MAP slot, installed by kmeminit's uvm_km_suballoc into KMEM_MAP_STORE (install_submap(KvMap::Kmem, ..)); kmem_map() forwards to kernel::vm::km::kmem_map; N8: its own body changed too: malloc_lasterr and ratecheck(9), as the C, for the allocation too large line"
+status = "redesigned"
+notes = "N9.3: what malloc(9) needs of the kernel: kmeminit (kmem_map by uvm_km_suballoc, kmemusage's pages, memall), nkmempages (kmeminit_nkmempages) and kern.malloc (sysctl_malloc)"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::KMEM_MAP"
+native = ["sys/kernel/vm/km.rs::KMEM_MAP"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::kmem_map"
+native = ["sys/kernel/vm/km.rs::kmem_map"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::kmeminit_nkmempages"
+native = ["nkmempages"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::MEMALL_LEN"
+native = ["MEMALL"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/kern_malloc.rs::NKMEMPAGES_OPTION"
+native = []
+kind = "dropped"
+reason = "option(4) NKMEMPAGES, which neither GENERIC sets: the number is always computed"
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -12300,7 +12441,7 @@ reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time
 rust = "sys/bsd/kern/kern_sysctl.rs"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/usrreq.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/usrreq.rs", "sys/hal/mem/kmem.rs"]
 notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
@@ -12321,7 +12462,7 @@ notes = "N9.8: scdebug_* went to kernel::syscall; N8.9c: sys_pledge, row 108 ove
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/fs/init.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/fs/init.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
 notes = "N7.14a: the presenter door goes (present_aux, machine::autoconf's present_aux, config_found_typed, the host's HostTypedArgs/HostLegacyArgs and the presenter's test): with_aux lends a legacy argument as it is and answers None for a typed one, so a native bus's argument probes 0 at a legacy row and panics at its attach; N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's); N7.7h: config_found_sm's scsibus turn, config_detach's door and legacy_device_ptr gone with bsd's SCSI edge (scsi/scsi_native.rs, no arm64 user left)"
 
 [[module]]
@@ -15067,7 +15208,7 @@ notes = "N9.7: seltrue_kqfilter(dev, kn) here, over kernel::file::event's, where
 rust = "sys/bsd/sys/device.rs"
 lz = ["sys/sys/device.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/device.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/dev/device.rs", "sys/kernel/dev/autoconf.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
 notes = "N7.1a: the legacy driver interface over kernel::dev::device: the constants and Devclass re-exported from the kernel, the legacy header written once from its node (dv_list and the alldevs types gone), Cfdriver::cd_units the kernel's unit table with cd_devs/cd_ndevs its mirror; N7.2b1a: a row may name a native driver (Cfdata::cf_native, the const fn Cfdata::native over a row new() wrote, CFATTACH_NATIVE: not free, ca_match 0, ca_attach panics), UKC's Clone keeps it (docs/SCAFFOLDING.md); Device::softc::<T>() panics when T is larger than the row's ca_devsize (a shadow header cast to a legacy softc); N7.4f: Cfdata::native_sized, a native row whose ca_devsize is the legacy header the edge hands the fronts (scsibus's ScsibusSoftc), Cfdata::native over it with CFATTACH_NATIVE; N7.7h: Cfdata::native_sized gone with the edge (scsibus's row is .native)"
 
 [[module]]
@@ -15210,25 +15351,18 @@ status = "redesigned"
 notes = "N9.0.6: CHAR_MAX and CHAR_MIN are each machine's (arm64's char is unsigned). M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
 
 [[module]]
-rust = "sys/bsd/sys/malloc.rs"
-lz = ["sys/sys/malloc.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/base/malloc.rs"]
-notes = "M_* flags and types with INITKMEMNAMES, MINBUCKET/MINALLOCSIZE/MAXALLOCSAVE/MALLOC_MAX, kmemstats/kmemusage/kmembuckets; CTL_KERN_MALLOC_NAMES and the poison_* prototypes (subr_poison.c) later; Kmemstats/Kmembuckets::image (the record kern.malloc copies out); Kmemstats is Sync under malloc_mtx (kern_malloc.c, M11a)"
-
-[[module]]
 rust = "sys/lib/sysdefs/base/malloc.rs"
 lz = ["sys/sys/malloc.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
+notes = "N9.3: the flags, the M_* types, INITKMEMNAMES and MINALLOCSIZE too, the one copy of the tree. N9.0.7: c_abi! binds it to its C header. N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd"
 [[module.fn]]
 lz = "sys/sys/malloc.rs::Kmemstats::to_bytes"
-native = ["sys/bsd/sys/malloc.rs::Kmemstats::image"]
-kind = "renamed"
+native = ["Kmemstats"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/sys/malloc.rs::Kmembuckets::to_bytes"
-native = ["sys/bsd/sys/malloc.rs::Kmembuckets::image"]
-kind = "renamed"
+native = ["Kmembuckets"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/sys/mbuf.rs"
@@ -17528,7 +17662,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_MTYPE"
-native = ["sys/kernel/net/pf/pfvar.rs::M_PF"]
+native = ["sys/lib/sysdefs/base/malloc.rs::M_PF"]
 kind = "merged"
 
 [[module.fn]]
@@ -26012,12 +26146,8 @@ crate = "kernel"
 reason = "N9.7: in the kernel, generic over the process glue; stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
 
 [[extra]]
-rust = "sys/bsd/kern/rust_alloc.rs"
-reason = "project helper: the Rust GlobalAlloc over malloc(9)/free(9), feature alloc"
-
-[[extra]]
 rust = "sys/bsd/kern/testmem.rs"
-reason = "test helper of bsd's host tests: setup_real_memory, the kernel's page system, maps and bsd's malloc over fresh host memory with the resets every global needs (testing.md); it was pool(9)'s test module's until N9.2 took that file out of bsd, and it goes with bsd's last test (N9.12)"
+reason = "test helper of bsd's host tests: setup_real_memory, the kernel's page system, its maps and hal's malloc(9) (kmeminit, N9.3) over fresh host memory with the resets every global needs (testing.md); it was pool(9)'s test module's until N9.2 took that file out of bsd, and it goes with bsd's last test (N9.12)"
 
 [[extra]]
 rust = "sys/bsd/kern/selftest.rs"
@@ -29150,7 +29280,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_mem.rs"
-reason = "decision 43, N9.0.2: host microbenchmarks of bsd's malloc(9) (a small block, a page, three pages) and statclock through its dispatch, the \"before\" of N9.3 and N9.5 (its rows of bsd's pool(9), N9.2's, are sys/kernel/benches/mem.rs's over the native one; uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, N9.0.2: host microbenchmark of statclock through its dispatch, the \"before\" of N9.5 (its rows of bsd's pool(9), N9.2's, and of bsd's malloc(9), N9.3's, are sys/kernel/benches/mem.rs's over the native ones; uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"
@@ -31411,7 +31541,7 @@ rust = "sys/kernel/base/sysctl.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "redesigned"
-notes = "N9.6: the dispatcher names every kern and hw node and variable that is the kernel's, one by one as the C's switch, and kern.malloc and three trees stay registered (splassert_ctl too until N9.11); ncpus here; sysctl_utc_offset; N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
+notes = "N9.6: the dispatcher names every kern and hw node and variable that is the kernel's, one by one as the C's switch, and three trees stay registered (kern.malloc until N9.3, splassert_ctl until N9.11; register_kern gone); ncpus here; sysctl_utc_offset; N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::PLEDGE_UNVEIL"

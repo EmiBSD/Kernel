@@ -219,7 +219,7 @@ use crate::proc::cred::crfromxucred;
 use crate::proc::cred::{NGROUPS_MAX, Ucred};
 
 /// `M_NETADDR`: the `malloc(9)` type of an export entry ("Export Host", `<sys/malloc.h>`).
-pub const M_NETADDR: i32 = 49;
+pub use sysdefs::base::malloc::M_NETADDR;
 /// `rn_init(sizeof(struct sockaddr_in))` (`vntblinit`): the export tree's key length.
 const SIN_LEN: usize = 16;
 /// `offsetof(struct sockaddr_in, sin_addr)`: where the export tree's keys are compared from.

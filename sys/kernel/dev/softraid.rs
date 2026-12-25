@@ -508,7 +508,7 @@ pub const DEV_BSHIFT: u32 = 9;
 pub const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
 
 /// `M_DEVBUF`.
-pub(crate) const M_DEVBUF: i32 = 2;
+pub(crate) use sysdefs::base::malloc::M_DEVBUF;
 
 /// `SR_META_NOTCLAIMED`: the boot probe found no chunk on the disk.
 pub const SR_META_NOTCLAIMED: i32 = 0;

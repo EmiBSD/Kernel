@@ -282,7 +282,7 @@ use hal::sync::slot::ReadMostly;
 use hal::sync::smr::{self, SmrArcLink, SmrArcWord, SmrCounted, SmrRef};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
@@ -335,13 +335,9 @@ use crate::time::clock::{Timeval, sec_to_nsec};
 use crate::time::tc::{microtime, nsecuptime};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
-/// `M_DEVBUF` (`<sys/malloc.h>`, `bsd`'s: docs/SCAFFOLDING.md "copies"): the descriptors',
-/// taps', programs' and buffers' malloc type.
-const M_DEVBUF: i32 = 2;
-
 /// `MALLOC_MAX` (`<sys/malloc.h>`): the largest `malloc(9)` request, `net.bpf.maxbufsize`'s
 /// upper bound.
-const MALLOC_MAX: i32 = (65535 * PAGE_SIZE) as i32;
+const MALLOC_MAX: i32 = hal::mem::kmem::MALLOC_MAX as i32;
 
 /// `MAXTSLP` (`<sys/systm.h>`): the longest sleep.
 const MAXTSLP: u64 = u64::MAX - 1;

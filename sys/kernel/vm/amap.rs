@@ -173,7 +173,7 @@ pub const UVM_AMAP_LARGE: usize = 256;
 pub const UVM_AMAP_CHUNK: usize = 16;
 
 /// `M_UVMAMAP` (`<sys/malloc.h>`): the malloc type of the bucket and `ppref` arrays.
-pub const M_UVMAMAP: i32 = 98;
+pub use sysdefs::base::malloc::M_UVMAMAP;
 
 /// `struct vm_amap_chunk`: `UVM_AMAP_CHUNK` slots of an amap.
 pub struct Chunk {

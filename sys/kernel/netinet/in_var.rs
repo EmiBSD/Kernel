@@ -119,7 +119,7 @@ const SIN_LEN: u8 = 16;
 
 /// `M_IPMADDR`: the `malloc(9)` type of the multicast records (`<sys/malloc.h>`'s
 /// `in_multi`).
-pub const M_IPMADDR: i32 = 54;
+pub use sysdefs::base::malloc::M_IPMADDR;
 
 /// A `struct sockaddr_in` the kernel owns: its bytes in atomic words (`hal::ds::link::SaWords`).
 /// Valid all zero.

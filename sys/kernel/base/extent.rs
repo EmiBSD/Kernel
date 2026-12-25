@@ -1713,6 +1713,7 @@ mod tests {
 
     use super::*;
     use crate::testutil;
+    use sysdefs::base::malloc::M_DEVBUF;
 
     fn setup() -> MutexGuard<'static, ()> {
         let g = EXTENT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1724,9 +1725,6 @@ mod tests {
     fn flags(ex: &Extent) -> i32 {
         ex.flags_of(&ex.st.lock())
     }
-
-    /// `M_DEVBUF`.
-    const M_DEVBUF: i32 = 2;
 
     /// The extent's regions, in order.
     fn regions(ex: &Extent) -> Vec<(u64, u64)> {

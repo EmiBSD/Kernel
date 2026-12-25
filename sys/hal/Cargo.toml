@@ -14,6 +14,7 @@ path = "lib.rs"
 # Forwarded by `bsd`'s feature of the same name (sys/Cargo.toml), OpenBSD's option:
 diagnostic = []     # `option DIAGNOSTIC` -> the runtime's KASSERT(9)s are active
 pool_debug = []     # `option POOL_DEBUG` -> kern.pool_debug starts at 1 (hal::mem::poolcore)
+kmemstats = []      # `option KMEMSTATS` -> malloc(9)'s types counted and limited (hal::mem::kmem)
 qemu = []           # the emulator's exit (hal::cpu::qemu::exit: arm64's semihosting SYS_EXIT); not an OpenBSD option
 # No `multiprocessor`: hal is MULTIPROCESSOR code only (decision 40, 2026-10-17); the locks
 # always spin for other CPUs.

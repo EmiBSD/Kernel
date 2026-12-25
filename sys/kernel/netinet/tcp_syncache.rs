@@ -213,6 +213,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::rwlock::WitnessPart;
 use sysdefs::base::endian::{htonl, htons, ntohl};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_SYNCACHE;
 use sysdefs::net::mbuf::MT_DATA;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, SockaddrIn};
@@ -264,9 +265,6 @@ use crate::netinet6::ip6_output::ip6_output;
 use crate::netinet6::ip6_var::IP6_DEFHLIM;
 use crate::proc::ProcGlue;
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_MPSAFE, TIMEOUT_PROC};
-
-/// `M_SYNCACHE`: the SYN cache's bucket arrays (`malloc.h`).
-const M_SYNCACHE: i32 = 139;
 
 /// The guard of `syn_cache_mtx`: the witness of the `[S]` cells and the lists.
 pub type ScGuard<'a, G> = MutexedGuard<'a, SynCaches<G>>;

@@ -110,6 +110,7 @@ use hal::dev::mmio::{DevCache, Mmio, RegBlock};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::Paddr;
 
 use crate::assert::kpanic;
@@ -122,9 +123,6 @@ use crate::dev::ofw::fdt::{
 use crate::dev::ofw::ofw_misc::{iommu_device_do_map, iommu_device_lookup};
 
 pub use crate::dev::ofw::fdt::FdtReg;
-
-/// `M_TEMP` (`<sys/malloc.h>`): the cells read before they are parsed.
-const M_TEMP: i32 = 127;
 
 /// `nitems(sc_early_nodes)`: how many early-attached nodes a bus remembers.
 pub const EARLY_NODES: usize = 64;

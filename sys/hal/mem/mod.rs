@@ -20,6 +20,11 @@
 //! Kernel memory: allocators, typed pools, owned and mapped byte views (hal's groups, 2026-11-26).
 
 pub mod kmbuf;
+// The global allocator over malloc(9): the kernel's, and for its tests.
+#[cfg(any(test, target_os = "none"))]
+mod galloc;
+// malloc(9) itself (N9.3): the buckets and the types behind the typed blocks.
+pub mod kmem;
 pub mod malloc;
 pub mod memhost;
 pub mod pool;

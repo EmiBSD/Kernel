@@ -136,9 +136,9 @@
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
 //!   (the panic buffer, ...) until N9; an
-//!   application processor's is `bsd`'s `malloc`, reached through [`CpuInfos`], the driver's
-//!   second parameter ([`CpuDriver`], scaffolding until N9.12; a method of the processes'
-//!   glue until N9.8).
+//!   application processor's is a box `bsd` allocates, reached through [`CpuInfos`], the
+//!   driver's second parameter ([`CpuDriver`], scaffolding until N9.12; a method of the
+//!   processes' glue until N9.8).
 //! - `ci_flush_bp` (a per-CPU function pointer the identification assigns, PSCI's
 //!   `psci_flush_bp` rewrites on its first call, and every trap from user mode calls) ->
 //!   [`FlushBp`], one byte of the record and a `match` ([`flush_bp`], called by the kernel's
@@ -189,6 +189,7 @@ use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::{PerCpu, PerCpuInit};
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::Paddr;
 
 use crate::assert::{kassert, kpanic};
@@ -467,8 +468,6 @@ pub const CPUF_GO: u32 = 1 << 5;
 /// `CPUF_RUNNING`.
 pub const CPUF_RUNNING: u32 = 1 << 6;
 
-/// `M_TEMP` (`<sys/malloc.h>`).
-const M_TEMP: i32 = 127;
 /// `GTIMER_CNTV_CTL_IMASK`: the virtual timer's interrupt is masked.
 const CNTV_CTL_IMASK: u32 = 1 << 1;
 

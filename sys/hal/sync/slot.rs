@@ -330,31 +330,37 @@ mod tests {
         );
     }
 
-    /// The embed idiom's proof (docs/IDIOMS.md) for a cell of an optional box or counted
-    /// handle in zeroed legacy memory (`Ifnet::if_sadl`, `ReadMostly<Option<MBox<..>>>`, and
+    /// The embed idiom's proof (docs/IDIOMS.md) for a cell of an optional box, counted handle
+    /// or array in zeroed legacy memory (`Ifnet::if_sadl`, `ReadMostly<Option<MBox<..>>>`, and
     /// `Ifnet::if_groups`, `ReadMostly<Option<MArc<..>>>`, in an `M_ZERO` softc; review 1's
-    /// S1): all zero bytes are a cell with no reader and no writer holding `None`.
+    /// S1; `Device::dv_block`, `Cell<Option<MArray<..>>>`, N9.3): all zero bytes are a cell
+    /// with no reader and no writer holding `None`.
     #[test]
     fn an_all_zero_cell_of_no_box_or_handle_holds_none() {
-        use crate::mem::malloc::{MArc, MBox};
+        use crate::mem::malloc::{MArc, MArray, MBox};
         type B = ReadMostly<Option<MBox<u64>>>;
         type A = ReadMostly<Option<MArc<u64>>>;
+        type V = ReadMostly<Option<MArray<u64>>>;
 
         // SAFETY: a `ReadMostly` is an `AtomicU32` (0: no reader, no writer) and an
-        // `UnsafeCell<T>`. An `Option` of `MBox` (a `NonNull`, an `i32`, a `&'static dyn`) or
-        // of `MArc` (a `NonNull`) is `None` when the field its niche lives in is null (the
-        // non-null pointers are its only niches), or, laid out with a tag, when the tag is 0
-        // (`None` is the first variant): zero bytes are `None` either way; `hal::mem::malloc`'s
-        // compile-time check proves the niche form (no tag), and the assertions check it
-        // here.
+        // `UnsafeCell<T>`. `MBox` is a `NonNull`, an `i32` and, off the target, a `u8` (which
+        // double it came from); `MArray` the same with a `usize`, its length; `MArc` a
+        // `NonNull`. The pointer is the only one of those fields with a value that is not
+        // valid, null, so the `Option` of each, which has no tag (`hal::mem::malloc`'s
+        // compile-time check of the three sizes), is `None` when that pointer is null: zero
+        // bytes are `None`, whatever the other fields hold. The assertions check it here.
         let b: B = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
         assert!(b.read().is_none());
         // SAFETY: as above, for `MArc`.
         let a: A = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
         assert!(a.read().is_none());
+        // SAFETY: as above, for `MArray`.
+        let v: V = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
+        assert!(v.read().is_none());
         // The writer path works on them as on cells built empty.
         assert!(b.replace(None).is_none());
         assert!(a.replace(None).is_none());
+        assert!(v.replace(None).is_none());
     }
 
     #[test]

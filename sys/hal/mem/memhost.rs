@@ -65,7 +65,7 @@ pub trait MemHost: Sync {
 pub(crate) fn mem_host() -> &'static dyn MemHost {
     match bridges::mem_host() {
         Some(h) => h,
-        None => hal_panic(format_args!("pool_init: no MemHost registered")),
+        None => hal_panic(format_args!("pool(9), malloc(9): no MemHost registered")),
     }
 }
 /* </CODE> */

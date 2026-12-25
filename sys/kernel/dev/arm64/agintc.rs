@@ -197,6 +197,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::param::PAGE_SIZE;
 
 use crate::assert::{kassert, kpanic};
@@ -218,9 +219,6 @@ use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::{
     OF_getpropint, OF_getpropint64, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_peer,
 };
-
-/// `M_TEMP` (`<sys/malloc.h>`): the `mbi-ranges` cells.
-const M_TEMP: i32 = 127;
 
 /// `ICC_SRE_EL1_EN`: `SRE`, `DFB` and `DIB`.
 pub const ICC_SRE_EL1_EN: u64 = 0x7;

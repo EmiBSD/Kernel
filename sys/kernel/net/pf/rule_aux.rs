@@ -914,8 +914,9 @@ mod tests {
     fn an_ipv6_segment_size_allows_for_the_longer_header() {
         use crate::netinet6::icmp6::tests as ip6;
         use crate::netinet6::nd6::tests::peer6;
-        let _t = testpf::setup();
+        // ND's fixture first: it takes the clock's lock, which comes before the memory's.
         let (_g, ifp) = ip6::net6();
+        let _t = testpf::setup();
         let a = PfAddr::from_v6(peer6());
         assert_eq!(calc(&a, AF_INET6, 0, 9000, 536), 1440);
         ifp.if_mtu.set(1280);

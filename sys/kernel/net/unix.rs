@@ -228,6 +228,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::rwlock::{Guarded, RawRwlock, WriteWitness};
 use hal::user::{bytes_of, pod_from_bytes};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::file::stat::{ACCESSPERMS, Stat};
 use sysdefs::net::socket::{
     AF_UNIX, Cmsghdr, MSG_CMSG_CLOEXEC, MSG_CMSG_CLOFORK, NET_UNIX_DEFERRED, NET_UNIX_INFLIGHT,
@@ -272,9 +273,6 @@ use crate::net::socket::{
 use crate::proc::pledge::{pledge_recvfd, pledge_sendfd};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::Timespec;
-
-/// `M_TEMP` (`<sys/malloc.h>`): `unp_externalize`'s array and the in-flight table.
-const M_TEMP: i32 = 127;
 
 /// Both send and receive buffers are allocated `PIPSIZ` bytes of buffering for stream
 /// sockets, although the total for sender and receiver is actually only `PIPSIZ`.

@@ -335,6 +335,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::{_ioc, IOC_IN, iocparm_len};
 use sysdefs::base::kernel::HZ;
+use sysdefs::base::malloc::M_IFGROUP;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT};
 use sysdefs::net::if_::{
@@ -409,16 +410,12 @@ use hal::ds::pinlist::PinList;
 /// `NET_TASKQ`: the softnet task queues (`MULTIPROCESSOR`'s, the only kernel built).
 pub const NET_TASKQ: usize = 8;
 
-/// `M_IFADDR`: the `malloc(9)` type of the index map's arrays (`<sys/malloc.h>`, `bsd`'s; a
-/// copy).
-pub const M_IFADDR: i32 = 9;
+/// `M_IFADDR`: the `malloc(9)` type of the index map's arrays (`<sys/malloc.h>`).
+pub use sysdefs::base::malloc::M_IFADDR;
 
 /// `M_DEVBUF`: the `malloc(9)` type of `if_attach_queues`' queues and of the loopback's
-/// interface (a copy).
-pub(crate) const M_DEVBUF: i32 = 2;
-
-/// `M_IFGROUP`: the `malloc(9)` type of the interface groups (a copy).
-const M_IFGROUP: i32 = 10;
+/// interface.
+pub(crate) use sysdefs::base::malloc::M_DEVBUF;
 
 /// `ETHER_ADDR_LEN` (`<netinet/if_ether.h>`, `bsd`'s; a copy).
 pub const ETHER_ADDR_LEN: usize = 6;

@@ -176,6 +176,7 @@ use hal::sync::percpu::Counters;
 
 use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_XDATA;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
@@ -199,9 +200,6 @@ use crate::netinet::ip_esp::{
     ipsec_strip_header, ipsec_unshare, klen,
 };
 use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_account_bytes};
-
-/// `M_XDATA`: IPsec data (`malloc.h`).
-const M_XDATA: i32 = 76;
 
 /// `AHS_NCOUNTERS`: the number of AH's counters.
 pub(crate) const AHS_NCOUNTERS: usize = AhstatCounters::AhsNcounters as usize;

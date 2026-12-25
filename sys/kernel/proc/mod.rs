@@ -281,7 +281,7 @@ pub const _MAXCOMLEN: usize = 24;
 /// `LOGIN_NAME_MAX`: a session's login name, NUL included.
 pub const LOGIN_NAME_MAX: usize = 32;
 /// `M_PROC`: the malloc type of the hash tables and the uid entries.
-pub const M_PROC: i32 = 41;
+pub use sysdefs::base::malloc::M_PROC;
 /// `MAXUSERS`: `maxusers 80` of `GENERIC` (`conf/param.c`).
 pub const MAXUSERS: i32 = 80;
 /// `NPROCESS` (`conf/param.c`): `maxprocess`' value at boot, half of `maxthread`'s.

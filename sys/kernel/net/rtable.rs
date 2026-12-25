@@ -141,9 +141,8 @@ use crate::net::proto::SockaddrView;
 use crate::net::route::{Rtentry, rt_hash};
 use crate::proc::ProcGlue;
 
-/// `M_RTABLE`: the `malloc(9)` type of the routing tables (`<sys/malloc.h>`, `bsd`'s; a
-/// copy).
-pub const M_RTABLE: i32 = 5;
+/// `M_RTABLE`: the `malloc(9)` type of the routing tables (`<sys/malloc.h>`).
+pub use sysdefs::base::malloc::M_RTABLE;
 
 /// The routing domains a kernel can have (the domains with a `dom_rtoffset`: inet, inet6,
 /// and mpls when configured).

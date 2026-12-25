@@ -94,7 +94,7 @@ use crate::fs::tmpfs::tmpfs::{
 use crate::proc::ProcGlue;
 
 /// `M_TEMP`: the malloc type of the names and the symbolic links' targets.
-pub(super) const M_TEMP: i32 = 127;
+pub(super) use sysdefs::base::malloc::M_TEMP;
 
 /// `TMPFS_NAME_QUANTUM`: quantum size to round-up the tmpfs names in order to reduce
 /// re-allocations.

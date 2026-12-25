@@ -679,6 +679,7 @@ mod tests {
         // In6Multi 112 -> 80 (block 96, the C's in6_multi 80); InIfaddr's `ia_allhosts` is a
         // `ReadMostly` of the membership's handle (16 where the Link was 8): 192 -> 200 (block
         // 216, the same 256 bucket). N8.7: enc(4)'s address has no links to storage (72 -> 24).
+        // N9.3: In6Ifaddr 312 -> 296, a box of malloc(9) without its allocator's address.
         let sizes = [
             size_of::<Ifaddr>(),
             size_of::<IfaddrRef>(),
@@ -693,11 +694,11 @@ mod tests {
         ];
         assert_eq!(sizes[..3], [16, 16, 16]);
         assert_eq!(sizes[3], 24, "IfaddrLinked");
-        assert_eq!((sizes[4], sizes[5]), (200, 312), "InIfaddr, In6Ifaddr");
+        assert_eq!((sizes[4], sizes[5]), (200, 296), "InIfaddr, In6Ifaddr");
         assert_eq!(sizes[6..9], [40, 80, 80], "Ifmaddr, InMulti, In6Multi");
         assert_eq!(
-            sizes[9], 328,
-            "Rtentry (304 before: rt_ifa was an 8-byte Link)"
+            sizes[9], 296,
+            "Rtentry (304 before rt_ifa was a counted handle, 328 before N9.3)"
         );
         assert_eq!(
             size_of::<hal::sync::rwlock::Guarded<Option<IfaddrRef>>>(),
@@ -706,7 +707,7 @@ mod tests {
         assert_eq!(size_of::<hal::mem::malloc::MArc<InIfaddr>>(), 8);
         assert_eq!(size_of::<crate::net::if_var::IfmaddrRef>(), 16);
         assert_eq!(size_of::<Option<crate::net::if_var::IfmaddrRef>>(), 16);
-        assert_eq!(size_of::<Mutexed<In6Memberships>>(), 64);
+        assert_eq!(size_of::<Mutexed<In6Memberships>>(), 48);
     }
 
     /// `In6Memberships` over the memberships' handles (N6.5e's 5e2): a join past the array's

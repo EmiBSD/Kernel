@@ -21,7 +21,7 @@
 //!
 //! Dependencies go one way, `bsd -> kernel -> hal` (docs/ZERO_UNSAFE.md section 0.1): `hal`
 //! cannot call the machine code still in `bsd` (the CPU hooks, the debugger), nor the
-//! sleep queues, `uvm_km`, `malloc(9)` or `pool(9)`. Each of those is a trait declared beside
+//! sleep queues or `uvm_km`. Each of those is a trait declared beside
 //! the primitive that uses it, and `bsd`'s `main()` registers one `&'static dyn Trait`
 //! implementation here, once, before first use. A bridge carries no logic (section 0.3.2):
 //! each method is one call into the legacy function of the same name.
@@ -40,14 +40,14 @@
 //! [`crate::mem::kmbuf::PageMemory`] and its callers pass it down as a value (N3.2), as the pmap's
 //! page provider is (D16).
 //!
-//! **The boot contract.** Every bridge is a safe trait (decision 30). The memory
-//! bridge (`Malloc`) and the pools' host (`MemHost`) are registered once by the kernel's boot
-//! path (`bsd`'s `hal_bridges_register`, called by `stand::start_kernel` before `main()`, on
-//! the boot CPU, before interrupts and before any user of the pieces) with the kernel's own
-//! `malloc(9)` and page allocators; `hal`'s soundness rests on that registration: the
-//! blocks they return are kernel memory of the size granted, exclusively the caller's until
-//! freed through the same bridge (`sys/hal/mem/trust.rs` checks every answer for alignment and
-//! size). A slot is set once, so nothing registered later can replace them.
+//! **The boot contract.** Every bridge is a safe trait (decision 30). What gives `hal`'s own
+//! allocators their pages (`MemHost`) is registered once by the kernel's boot path (`bsd`'s
+//! `hal_bridges_register`, called by `stand::start_kernel` before `main()`, on the boot CPU,
+//! before interrupts and before any user of the pieces) with the kernel's own page allocators;
+//! `hal`'s soundness rests on that registration: the pages they return are kernel memory of the
+//! size granted, exclusively the caller's until given back (`sys/hal/mem/trust.rs` checks every
+//! answer for alignment and size). A slot is set once, so nothing registered later can replace
+//! them. The two slots of the host's doubles (`PoolBackend`, `Malloc`) are in no kernel image.
 //!
 //! ## Redesign
 //! - Not a port: the C calls these functions directly. The registry is the one place where
@@ -55,6 +55,7 @@
 //!   (`register_*` refuses a second implementation), and a reader gets an `Option`.
 
 use crate::cons::Console;
+#[cfg(not(target_os = "none"))]
 use crate::mem::malloc::Malloc;
 use crate::mem::memhost::MemHost;
 #[cfg(not(target_os = "none"))]
@@ -110,11 +111,10 @@ bridge!(
     pool_backend
 );
 
+#[cfg(not(target_os = "none"))]
 bridge!(
-    /// Registers `malloc(9)` and `free(9)` (`sys/kern/kern_malloc.rs`). The boot contract
-    /// (module docs): called once by the kernel's boot path, before interrupts and before any
-    /// user, with the kernel's own `malloc(9)`; `hal`'s soundness rests on it. Paid by N9.
-
+    /// Registers what makes a host test's or a bench's `malloc(9)` blocks; not in a kernel
+    /// image, whose blocks are `hal`'s own (`hal::mem::kmem`).
     MALLOC: Malloc,
     register_malloc,
     malloc

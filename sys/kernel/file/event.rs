@@ -444,7 +444,7 @@ pub const KQ_DYING: i32 = 0x04;
 pub const KQ_TASK: i32 = 0x08;
 
 /// `M_KEVENT`: the `malloc(9)` type of kqueue's data structures.
-pub const M_KEVENT: i32 = 137;
+pub use sysdefs::base::malloc::M_KEVENT;
 
 /// `PSOCK`: the priority of a sleep for events.
 const PSOCK: i32 = 24;
@@ -5414,8 +5414,9 @@ pub(crate) mod tests {
         // 304, the hook's third kind (a vnode, D-N5.5a-14): three pointer variants need a tag
         // word, where two shared the null niche of `AnyArc`'s first word. N8h: the kqueue 336
         // -> 344, the handle of its user's counts; the knote is still 304 (the count's mark is
-        // a bit of a word it had).
-        assert_eq!(sizes, [304, 344, 88], "knotepl, kqueuepl, kqtimerpl");
+        // a bit of a word it had). N9.3 (a box of malloc(9) holds its type and no longer its
+        // allocator's address, 16 bytes less each): the kqueue 296, the timer 72.
+        assert_eq!(sizes, [304, 296, 72], "knotepl, kqueuepl, kqtimerpl");
     }
 
     #[test]

@@ -55,13 +55,12 @@
 //! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
 //! `kernel::base::sysctl_file`: `kern.file`). What is left here reaches a subsystem still in
 //! `bsd`, and goes with it:
-//! - `kern.malloc` (`kern_malloc`): N9.3;
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
 //! - `sysctl(2)`'s `sysent[]` row ([`sys_sysctl`]): N9.9;
 //! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
 //!
-//! `Node`, `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
+//! `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
@@ -69,15 +68,13 @@
 //! ## Redesign
 //! - N4.6b: the dispatch is `kernel::base::sysctl`'s. The nodes here are registered with it
 //!   ([`sysctl_register_legacy`], called from the bridges' registration) as `SysctlNode`s:
-//!   `Node`, a function over a name and a `SysctlReq`; `ProcNode`, one that wants the calling
-//!   thread.
+//!   `ProcNode`, a function that wants the calling thread.
 //! - N9.6: the nodes are written with the kernel's helpers (`kernel::base::sysctl::rdint`,
 //!   `rdstruct`, `bounded_arr`, ...) over a `SysctlReq`; their copies over `bsd`'s `copyin`
 //!   and `copyout` are gone, and so is the wrapper of `sysctl_vslock`, which `net_sysctl`
 //!   calls in the kernel.
 
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::Machine;
 use crate::machine::cpu::curproc;
@@ -108,18 +105,8 @@ pub fn sys_sysctl(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
     )
 }
 
-/// A node of a subsystem still in `bsd` (`kernel::base::sysctl::SysctlNode`): its function over
-/// the name below it and the request.
-struct Node(fn(&[i32], &mut SysctlReq<'_>) -> Result<(), Errno>);
-
-impl SysctlNode for Node {
-    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-        (self.0)(name, req)
-    }
-}
-
-/// A `sysctlfn` of a subsystem still in `bsd` that takes the calling thread (`net_sysctl`,
-/// `cpu_sysctl`): `curproc`.
+/// A `sysctlfn` of a subsystem still in `bsd` (`net_sysctl`, `cpu_sysctl`), a
+/// node (`kernel::base::sysctl::SysctlNode`): it takes the calling thread, `curproc`.
 struct ProcNode(Sysctlfn);
 
 impl SysctlNode for ProcNode {
@@ -130,14 +117,6 @@ impl SysctlNode for ProcNode {
         (self.0)(name, req.oldp, req.oldlenp, req.newp, req.newlen, p)
     }
 }
-
-/// `kern.malloc`.
-fn kern_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_malloc(name, req.oldp, req.oldlenp, req.newp, req.newlen)
-}
-
-/// The `kern` nodes of `bsd`'s subsystems, by id.
-static KERN_NODES: [(i32, &dyn SysctlNode); 1] = [(KERN_MALLOCSTATS, &Node(kern_malloc))];
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
 /// `conf/vers.rs`, and the machine's name.
@@ -161,9 +140,6 @@ static TOP_NODES: [(i32, &dyn SysctlNode); 2] = [
 pub fn sysctl_register_legacy() {
     for &(ctl, n) in &TOP_NODES {
         let _ = kernel::base::sysctl::register_top(ctl, n);
-    }
-    for &(id, n) in &KERN_NODES {
-        let _ = kernel::base::sysctl::register_kern(id, n);
     }
     let _ = kernel::base::vers::set(&VERS);
 }

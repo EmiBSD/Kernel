@@ -393,9 +393,10 @@ mod tests {
     }
 
     /// The "nfsnodepl" item's size (D-6: `vmstat -m` shows it; S11 stops above `bsd`'s item
-    /// plus 64 bytes): 632 bytes, 648 with the counted item's header, against bsd's 584
+    /// plus 64 bytes): 616 bytes, 632 with the counted item's header (16 more before N9.3, when
+    /// an owned array also held its allocator's address), against bsd's 584
     /// (LZ's shape, measured at N6.7a1's base with a compile-time probe of
-    /// `size_of::<NfsNode>()`): S11's bound exactly. The `ReadMostly` cells' claim words, the
+    /// `size_of::<NfsNode>()`): S11's bound is 648. The `ReadMostly` cells' claim words, the
     /// kernel-lock cell's key and the hash link (`n_entry`, 32 bytes: a lock identity beside
     /// the two links and the element, where the C's `RBT_ENTRY` has four words) are the
     /// growth; the three owning members share one cell for it, and the link's chain is
@@ -407,7 +408,7 @@ mod tests {
             size_of::<PinEntry<NfsNode<crate::fs::testfs::TestGlue>>>(),
             32
         );
-        assert_eq!(n, 632);
+        assert_eq!(n, 616);
         assert!(n + 16 <= 584 + 64, "S11: the \"nfsnodepl\" item");
     }
 }

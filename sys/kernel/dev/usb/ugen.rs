@@ -150,6 +150,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::sleep::PCATCH;
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::{
     UE_BULK, UE_CONTROL, UE_DIR_IN, UE_INTERRUPT, UE_ISOCHRONOUS, UF_ENDPOINT_HALT, UR_SET_ADDRESS,
@@ -230,9 +231,6 @@ pub const IN: usize = 1;
 
 /// `NUGEN`: `ugen* at uhub?` is configured (`needs-count`; GENERIC has it).
 pub const NUGEN: i32 = 1;
-
-/// `M_TEMP` (`sys/malloc.h`): the configuration descriptors' copies.
-const M_TEMP: i32 = 127;
 
 /// What the open, the close, the configuration and the callbacks of one endpoint direction
 /// share (`struct ugen_endpoint`'s pointers and buffers), under [`UgenEndpoint::st`].

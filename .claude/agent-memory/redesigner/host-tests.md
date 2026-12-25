@@ -826,6 +826,9 @@ metadata:
 - (N9.6) A test file installed with `VNOPS` and no vnode panics when it is closed: give a test's file its own `FileOps`.
 - (N9.6) Where a fixture already holds the kernel lock, assert `klock::depth()` before and after a call, not that the lock is free.
 - (N9.6) Which sysctl names are vslocked shows from outside: with a thread that has no memory, a vslocked name answers `EFAULT` for a buffer and an unlocked one copies.
+- (N9.3) A pf test that also needs ND's fixture (`net6()`) calls it before `testpf::setup()`: ND's takes the clock's lock and then the memory's; the other order hung the whole kernel run with a PF_KEY test. `sample <pid>` on the test process names both threads.
+- (N9.3) A failure under `kernel/diagnostic` with tens of "`unp_head.is_empty`" after it is one test: the first that panicked left its sockets. Run that one alone first.
+- (N9.3) Killing a script does not kill the `just cargo` it started: the child goes on writing to the log that the next run opens.
 - A hal test that attaches a fake CPU takes a number no other test has (`grep "attach(" sys/hal/cpu`): the second attach of a number is a panic, seen only when both tests run.
 - To test the slot of a running thread (`Thread::with_vmspace`) use `sched::tests::{SchedGlue, run_as}` with a `Process::new` of your own, leaked: the shared `PR` would keep limits and spaces of a memory that the next test drops.
 - (N9.8) `hal`'s current thread admits one thread type per test process: in the kernel's tests it is `SchedGlue`'s, so a test over `kernel::Kern` must not touch `with_curproc`, `curproc_pin` or `set_current_static`; test those hooks over `SchedGlue`, or from `bsd`'s tests, whose type is `Kern`'s.

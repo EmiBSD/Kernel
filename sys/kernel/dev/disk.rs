@@ -255,6 +255,7 @@ use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
 use hal::sync::sleep::tsleep_nsec;
 use hal::sync::slot::ReadMostly;
 use libz::check::crc32::crc32;
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::types::{Daddr, Dev, major, makedev, minor};
 use sysdefs::base::uuid::Uuid;
 use sysdefs::dev::disk::{DKF_CONSTRUCTED, DKF_NOLABELREAD, DKF_OPENED, DM_OPENBLCK, DM_OPENPART};
@@ -307,8 +308,6 @@ const DEV_BSIZE: usize = 512;
 const DEV_BSHIFT: u32 = 9;
 /// `NODEV` (`<sys/param.h>`).
 const NODEV: Dev = -1;
-/// `M_DEVBUF` (`<sys/malloc.h>`): the disk's block and the GPT partition array.
-const M_DEVBUF: i32 = 2;
 
 /// The in-core label's words: `sizeof(struct disklabel)` rounded up to 8 bytes.
 const LABEL_WORDS: usize = DISKLABEL_SIZE.div_ceil(8);

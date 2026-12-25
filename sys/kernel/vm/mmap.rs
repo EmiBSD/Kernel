@@ -163,7 +163,7 @@ use crate::proc::resource::Rusage;
 use crate::proc::{PSI_WXNEEDED, ProcGlue, Thread};
 
 /// `M_PINSYSCALL`: pinsyscall (`<sys/malloc.h>`).
-pub const M_PINSYSCALL: i32 = 100;
+pub use sysdefs::base::malloc::M_PINSYSCALL;
 
 /// `FREAD` (`<sys/fcntl.h>`): the file was opened for reading.
 const FREAD: u32 = 0x0001;

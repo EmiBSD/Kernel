@@ -149,7 +149,7 @@ use crate::proc::{PS_CONTROLT, PS_EXITING, Pgrp, ProcGlue, Process, pgfind, prfi
 use crate::sig::{cansigio, prsignal};
 
 /// `M_SIGIO` (`<sys/malloc.h>`): sigio structures.
-pub const M_SIGIO: i32 = 40;
+pub use sysdefs::base::malloc::M_SIGIO;
 /// `TIOCGPGRP` (`<sys/ttycom.h>`): get pgrp of tty.
 pub const TIOCGPGRP: u64 = _ior::<i32>(b't', 119);
 /// `TIOCSPGRP` (`<sys/ttycom.h>`): set pgrp of tty.

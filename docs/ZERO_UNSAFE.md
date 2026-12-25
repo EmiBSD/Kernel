@@ -1112,8 +1112,9 @@ Taken by the user on 2026-10-16, answering the question decisions 32-36 below le
     soundness rests on that registration until the bridges go (N3, N9); it is a documented
     trust boundary, not a compiler-checked one. (`sys/hal/mem/trust.rs` holds the checks;
     `sys/kern/hal_bridges.rs` the registrations, called by `stand::start_kernel` before
-    `main()`.) N9.2 closed the pools' part: `pool(9)` is `hal`'s own, so an item's validity is
-    argued in one crate and only its pages come from outside (`PageSource`).
+    `main()`.) N9.2 closed the pools' part and N9.3 `malloc(9)`'s: both are `hal`'s own, so the
+    validity of an item and of a block is argued in one crate and only their pages come from
+    outside (`PageSource`).
 
 Taken by the user on 2026-10-16, on the day's runs:
 

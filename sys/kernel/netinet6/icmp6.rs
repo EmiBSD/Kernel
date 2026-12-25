@@ -217,6 +217,7 @@ use hal::sync::rwlock::Guarded;
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
+use sysdefs::base::malloc::M_PCB;
 use sysdefs::net::if_::{IFF_UP, IFXF_AUTOCONF6, SDL_DATA_OFFSET};
 use sysdefs::net::route::{
     RTAX_DST, RTAX_GATEWAY, RTAX_LABEL, RTF_BLACKHOLE, RTF_DYNAMIC, RTF_GATEWAY, RTF_HOST,
@@ -307,8 +308,6 @@ use crate::time::{PPSRATECHECK_MTX, ppsratecheck_held, ppsratecheck_locked};
 const IP6_HDR_LEN: usize = size_of::<Ip6Hdr>();
 /// `sizeof(struct icmp6_hdr)`.
 const ICMP6_HDR_LEN: usize = size_of::<Icmp6Hdr>();
-/// `M_PCB`: the callbacks' malloc type.
-const M_PCB: i32 = 4;
 
 /// `void (*mc_func)(struct sockaddr_in6 *, u_int)`: a path MTU change callback (the
 /// destination and the routing table), with the proof of the net lock `icmp6_mtudisc_update`
