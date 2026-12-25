@@ -967,3 +967,6 @@ metadata:
 - (N9.1) `unsafe-report --check`'s forbid floor falls when `forbid` files are deleted: compare the `mod` declarations of both revisions (which are gone, which lost the attribute, which are new) and hand over that list; the floor is the user's.
 - (N9.1) The last `cfg(feature = ..)` of a cargo feature can go with a deleted file: grep the feature's name after a deletion, or it stays in `default` gating nothing.
 - (N9.1) A list of rows in `lineage.toml` edited by script: cut from the `[[module.fn]]` header, not from its `lz =` line, or an empty table is left ("missing field `lz`").
+- (N9.12) A long series written ahead of slow checks: keep a scratch copy of the tree with its own git index (`git add -A .; git write-tree` per step), and carry each step into the worktree with `git merge-file` over base, ours and theirs, all three passed through `rustfmt` first: without that, formatting alone makes half the conflicts. `lz check` cannot run in the copy, so the step's `lineage.toml` rows are written after the transfer: count on 60 errors per deleted header.
+- (N9.12) `target/debug/xtask <check>` runs beside a cargo; `just cargo xtask ..` waits for the target lock.
+- (N9.12) `unsafe-core.toml`'s patterns must name a file: delete the last file under one and its line goes in the same commit, or `unsafe-report --check` fails.
