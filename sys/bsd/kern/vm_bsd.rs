@@ -674,7 +674,7 @@ pub fn sys_mlockall(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resul
 
 /// `sysent[]`'s `munlockall(2)`.
 pub fn sys_munlockall(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    p.with_space(|vm| kernel::vm::mmap::sys_munlockall(vm))
+    p.with_space(kernel::vm::mmap::sys_munlockall)
 }
 
 /// `sysent[]`'s `kbind(2)`.
