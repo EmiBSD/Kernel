@@ -51,14 +51,23 @@
 //! POSIX system limits: `<sys/syslimits.h>`.
 //!
 //! Upstream: sys/sys/syslimits.h @ 3ce1f3f79392
+//! LZ: sys/sys/syslimits.rs@e8249449d905
 //!
 //! ## Deviations
 //! - Every value is visible: the kernel compiles with `__BSD_VISIBLE`, which enables them all.
 //! - Byte counts and object counts are `usize`. `LINK_MAX` is a [`Nlink`]; `NZERO` is an `i32`
 //!   because nice values are signed; `BC_*_MAX` and `SEM_VALUE_MAX` keep the width of the
 //!   `INT_MAX`/`UINT_MAX` they are defined from.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::sys::types::Nlink;
+
+crate::c_abi! {
+    after "sys/limits.h";
+}
 
 /// Max bytes for an exec function.
 pub const ARG_MAX: usize = 512 * 1024;

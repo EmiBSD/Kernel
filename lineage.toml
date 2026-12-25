@@ -14698,12 +14698,14 @@ notes = "N7.1d: hal::sys::disklabel re-exported; keeps struct partinfo (DIOCGPAR
 [[module]]
 rust = "sys/lib/sysdefs/base/endian.rs"
 lz = ["sys/sys/endian.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/errno.rs"
 lz = ["sys/sys/errno.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/event.rs"
@@ -14788,7 +14790,8 @@ adapted_by = ["sys/kernel/dev/intrmap.rs"]
 [[module]]
 rust = "sys/lib/sysdefs/base/ioccom.rs"
 lz = ["sys/sys/ioccom.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/ioctl.rs"
@@ -14799,8 +14802,8 @@ adapted_by = ["sys/kernel/tty/termios.rs"]
 [[module]]
 rust = "sys/lib/sysdefs/base/kernel.rs"
 lz = ["sys/sys/kernel.rs"]
-status = "inherited"
-notes = "M2: HZ only; hostname/hostnamelen/domainname/domainnamelen/hostid are defined in kern_sysctl.rs (where the C defines them), the extern ints live where they are defined (conf/param.c, kern_clock.c)"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header. M2: HZ only; hostname/hostnamelen/domainname/domainnamelen/hostid are defined in kern_sysctl.rs (where the C defines them), the extern ints live where they are defined (conf/param.c, kern_clock.c)"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/limits.rs"
@@ -14819,7 +14822,7 @@ notes = "M_* flags and types with INITKMEMNAMES, MINBUCKET/MINALLOCSIZE/MAXALLOC
 rust = "sys/lib/sysdefs/base/malloc.rs"
 lz = ["sys/sys/malloc.rs"]
 status = "redesigned"
-notes = "N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
 [[module.fn]]
 lz = "sys/sys/malloc.rs::Kmemstats::to_bytes"
 native = ["sys/bsd/sys/malloc.rs::Kmemstats::image"]
@@ -21173,7 +21176,7 @@ adapted_by = ["sys/lib/sysdefs/base/param.rs"]
 rust = "sys/lib/sysdefs/base/param.rs"
 lz = ["sys/sys/param.rs"]
 status = "redesigned"
-notes = "N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::BLKDEV_IOSIZE"
@@ -21283,7 +21286,7 @@ adapted_by = ["sys/kernel/vm/km.rs", "sys/lib/sysdefs/base/pool.rs"]
 rust = "sys/lib/sysdefs/base/pool.rs"
 lz = ["sys/sys/pool.rs"]
 status = "redesigned"
-notes = "N9.0.1: pool.h outside _KERNEL (KERN_POOL_*, struct kinfo_pool, kinfo_pool_cache and kinfo_pool_cache_cpu), moved out of bsd, whose sys/pool.rs re-exports it; the three records are abi_pod! images, their to_bytes gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: pool.h outside _KERNEL (KERN_POOL_*, struct kinfo_pool, kinfo_pool_cache and kinfo_pool_cache_cpu), moved out of bsd, whose sys/pool.rs re-exports it; the three records are abi_pod! images, their to_bytes gone"
 [[module.fn]]
 lz = "sys/sys/pool.rs::KinfoPool::to_bytes"
 native = ["KinfoPool"]
@@ -25358,7 +25361,8 @@ kind = "merged"
 [[module]]
 rust = "sys/lib/sysdefs/base/syslimits.rs"
 lz = ["sys/sys/syslimits.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/syslog.rs"
@@ -25432,9 +25436,8 @@ notes = "N4.7b: an adapter of kernel::tty::termios (0 unsafe, forbid): every ite
 [[module]]
 rust = "sys/lib/sysdefs/base/types.rs"
 lz = ["sys/sys/types.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/clock.rs"]
-notes = "N4.8a: suseconds_t is i64 (a long), the type of kernel::time::clock::Timeval's tv_usec"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.8a: suseconds_t is i64 (a long), the type of kernel::time::clock::Timeval's tv_usec"
 
 [[module]]
 rust = "sys/bsd/sys/uio.rs"
@@ -25455,7 +25458,8 @@ status = "inherited"
 [[module]]
 rust = "sys/lib/sysdefs/base/uuid.rs"
 lz = ["sys/sys/uuid.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/vmmeter.rs"

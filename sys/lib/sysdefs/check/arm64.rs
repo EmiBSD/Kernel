@@ -29,6 +29,254 @@
     reason = "generated: each block names all of one module"
 )]
 
+// base/endian.rs: sys/endian.h, sys/_endian.h
+const _: () = {
+    use crate::base::endian::*;
+
+    c_value! {
+        _LITTLE_ENDIAN = 1234;
+        _BIG_ENDIAN = 4321;
+        _PDP_ENDIAN = 3412;
+        _BYTE_ORDER = 1234;
+        _QUAD_HIGHWORD = 1;
+        _QUAD_LOWWORD = 0;
+        LITTLE_ENDIAN = 1234;
+        BIG_ENDIAN = 4321;
+        PDP_ENDIAN = 3412;
+        BYTE_ORDER = 1234;
+    }
+};
+
+// base/errno.rs: sys/errno.h
+const _: () = {
+    use crate::base::errno::*;
+
+    c_value! {
+        Errno::EWOULDBLOCK = 35;
+        Errno::ELAST = 95;
+        Errno::EPERM = 1;
+        Errno::ENOENT = 2;
+        Errno::ESRCH = 3;
+        Errno::EINTR = 4;
+        Errno::EIO = 5;
+        Errno::ENXIO = 6;
+        Errno::E2BIG = 7;
+        Errno::ENOEXEC = 8;
+        Errno::EBADF = 9;
+        Errno::ECHILD = 10;
+        Errno::EDEADLK = 11;
+        Errno::ENOMEM = 12;
+        Errno::EACCES = 13;
+        Errno::EFAULT = 14;
+        Errno::ENOTBLK = 15;
+        Errno::EBUSY = 16;
+        Errno::EEXIST = 17;
+        Errno::EXDEV = 18;
+        Errno::ENODEV = 19;
+        Errno::ENOTDIR = 20;
+        Errno::EISDIR = 21;
+        Errno::EINVAL = 22;
+        Errno::ENFILE = 23;
+        Errno::EMFILE = 24;
+        Errno::ENOTTY = 25;
+        Errno::ETXTBSY = 26;
+        Errno::EFBIG = 27;
+        Errno::ENOSPC = 28;
+        Errno::ESPIPE = 29;
+        Errno::EROFS = 30;
+        Errno::EMLINK = 31;
+        Errno::EPIPE = 32;
+        Errno::EDOM = 33;
+        Errno::ERANGE = 34;
+        Errno::EAGAIN = 35;
+        Errno::EINPROGRESS = 36;
+        Errno::EALREADY = 37;
+        Errno::ENOTSOCK = 38;
+        Errno::EDESTADDRREQ = 39;
+        Errno::EMSGSIZE = 40;
+        Errno::EPROTOTYPE = 41;
+        Errno::ENOPROTOOPT = 42;
+        Errno::EPROTONOSUPPORT = 43;
+        Errno::ESOCKTNOSUPPORT = 44;
+        Errno::EOPNOTSUPP = 45;
+        Errno::EPFNOSUPPORT = 46;
+        Errno::EAFNOSUPPORT = 47;
+        Errno::EADDRINUSE = 48;
+        Errno::EADDRNOTAVAIL = 49;
+        Errno::ENETDOWN = 50;
+        Errno::ENETUNREACH = 51;
+        Errno::ENETRESET = 52;
+        Errno::ECONNABORTED = 53;
+        Errno::ECONNRESET = 54;
+        Errno::ENOBUFS = 55;
+        Errno::EISCONN = 56;
+        Errno::ENOTCONN = 57;
+        Errno::ESHUTDOWN = 58;
+        Errno::ETOOMANYREFS = 59;
+        Errno::ETIMEDOUT = 60;
+        Errno::ECONNREFUSED = 61;
+        Errno::ELOOP = 62;
+        Errno::ENAMETOOLONG = 63;
+        Errno::EHOSTDOWN = 64;
+        Errno::EHOSTUNREACH = 65;
+        Errno::ENOTEMPTY = 66;
+        Errno::EPROCLIM = 67;
+        Errno::EUSERS = 68;
+        Errno::EDQUOT = 69;
+        Errno::ESTALE = 70;
+        Errno::EREMOTE = 71;
+        Errno::EBADRPC = 72;
+        Errno::ERPCMISMATCH = 73;
+        Errno::EPROGUNAVAIL = 74;
+        Errno::EPROGMISMATCH = 75;
+        Errno::EPROCUNAVAIL = 76;
+        Errno::ENOLCK = 77;
+        Errno::ENOSYS = 78;
+        Errno::EFTYPE = 79;
+        Errno::EAUTH = 80;
+        Errno::ENEEDAUTH = 81;
+        Errno::EIPSEC = 82;
+        Errno::ENOATTR = 83;
+        Errno::EILSEQ = 84;
+        Errno::ENOMEDIUM = 85;
+        Errno::EMEDIUMTYPE = 86;
+        Errno::EOVERFLOW = 87;
+        Errno::ECANCELED = 88;
+        Errno::EIDRM = 89;
+        Errno::ENOMSG = 90;
+        Errno::ENOTSUP = 91;
+        Errno::EBADMSG = 92;
+        Errno::ENOTRECOVERABLE = 93;
+        Errno::EOWNERDEAD = 94;
+        Errno::EPROTO = 95;
+        Errno::ERESTART = -1;
+        Errno::EJUSTRETURN = -2;
+    }
+    const _: fn(&Errno) = |v| match v {
+        Errno::EPERM
+        | Errno::ENOENT
+        | Errno::ESRCH
+        | Errno::EINTR
+        | Errno::EIO
+        | Errno::ENXIO
+        | Errno::E2BIG
+        | Errno::ENOEXEC
+        | Errno::EBADF
+        | Errno::ECHILD
+        | Errno::EDEADLK
+        | Errno::ENOMEM
+        | Errno::EACCES
+        | Errno::EFAULT
+        | Errno::ENOTBLK
+        | Errno::EBUSY
+        | Errno::EEXIST
+        | Errno::EXDEV
+        | Errno::ENODEV
+        | Errno::ENOTDIR
+        | Errno::EISDIR
+        | Errno::EINVAL
+        | Errno::ENFILE
+        | Errno::EMFILE
+        | Errno::ENOTTY
+        | Errno::ETXTBSY
+        | Errno::EFBIG
+        | Errno::ENOSPC
+        | Errno::ESPIPE
+        | Errno::EROFS
+        | Errno::EMLINK
+        | Errno::EPIPE
+        | Errno::EDOM
+        | Errno::ERANGE
+        | Errno::EAGAIN
+        | Errno::EINPROGRESS
+        | Errno::EALREADY
+        | Errno::ENOTSOCK
+        | Errno::EDESTADDRREQ
+        | Errno::EMSGSIZE
+        | Errno::EPROTOTYPE
+        | Errno::ENOPROTOOPT
+        | Errno::EPROTONOSUPPORT
+        | Errno::ESOCKTNOSUPPORT
+        | Errno::EOPNOTSUPP
+        | Errno::EPFNOSUPPORT
+        | Errno::EAFNOSUPPORT
+        | Errno::EADDRINUSE
+        | Errno::EADDRNOTAVAIL
+        | Errno::ENETDOWN
+        | Errno::ENETUNREACH
+        | Errno::ENETRESET
+        | Errno::ECONNABORTED
+        | Errno::ECONNRESET
+        | Errno::ENOBUFS
+        | Errno::EISCONN
+        | Errno::ENOTCONN
+        | Errno::ESHUTDOWN
+        | Errno::ETOOMANYREFS
+        | Errno::ETIMEDOUT
+        | Errno::ECONNREFUSED
+        | Errno::ELOOP
+        | Errno::ENAMETOOLONG
+        | Errno::EHOSTDOWN
+        | Errno::EHOSTUNREACH
+        | Errno::ENOTEMPTY
+        | Errno::EPROCLIM
+        | Errno::EUSERS
+        | Errno::EDQUOT
+        | Errno::ESTALE
+        | Errno::EREMOTE
+        | Errno::EBADRPC
+        | Errno::ERPCMISMATCH
+        | Errno::EPROGUNAVAIL
+        | Errno::EPROGMISMATCH
+        | Errno::EPROCUNAVAIL
+        | Errno::ENOLCK
+        | Errno::ENOSYS
+        | Errno::EFTYPE
+        | Errno::EAUTH
+        | Errno::ENEEDAUTH
+        | Errno::EIPSEC
+        | Errno::ENOATTR
+        | Errno::EILSEQ
+        | Errno::ENOMEDIUM
+        | Errno::EMEDIUMTYPE
+        | Errno::EOVERFLOW
+        | Errno::ECANCELED
+        | Errno::EIDRM
+        | Errno::ENOMSG
+        | Errno::ENOTSUP
+        | Errno::EBADMSG
+        | Errno::ENOTRECOVERABLE
+        | Errno::EOWNERDEAD
+        | Errno::EPROTO
+        | Errno::ERESTART
+        | Errno::EJUSTRETURN => {}
+    };
+};
+
+// base/ioccom.rs: sys/ioccom.h
+const _: () = {
+    use crate::base::ioccom::*;
+
+    c_value! {
+        IOCPARM_MASK = 8191;
+        IOCPARM_MAX = 4096;
+        IOC_VOID = 0x20000000;
+        IOC_OUT = 0x40000000;
+        IOC_IN = 0x80000000;
+        IOC_INOUT = 0xc0000000;
+        IOC_DIRMASK = 0xe0000000;
+    }
+};
+
+// base/kernel.rs: sys/kernel.h
+const _: () = {
+    use crate::base::kernel::*;
+
+    c_value! {
+        HZ = 100;
+    }
+};
+
 // base/limits.rs: sys/limits.h
 const _: () = {
     use crate::base::limits::*;
@@ -58,6 +306,283 @@ const _: () = {
         SSIZE_MAX = 0x7fffffffffffffff;
         SIZE_MAX = 0xffffffffffffffff;
     }
+};
+
+// base/malloc.rs: sys/malloc.h
+const _: () = {
+    use crate::base::malloc::*;
+
+    c_value! {
+        KERN_MALLOC_BUCKETS = 1;
+        KERN_MALLOC_BUCKET = 2;
+        KERN_MALLOC_KMEMNAMES = 3;
+        KERN_MALLOC_KMEMSTATS = 4;
+        KERN_MALLOC_MAXID = 5;
+        M_LAST = 146;
+        MINBUCKET = 4;
+    }
+    // struct kmemstats
+    c_layout! { Kmemstats: 64, 8 {
+        ks_inuse: 0, 8;
+        ks_calls: 8, 8;
+        ks_memuse: 16, 8;
+        ks_limblocks: 24, 2;
+        ks_maxused: 32, 8;
+        ks_limit: 40, 8;
+        ks_size: 48, 8;
+        ks_spare: 56, 8;
+    } }
+    // struct kmembuckets
+    c_layout! { Kmembuckets: 72, 8 {
+        kb_freelist: 0, 24;
+        kb_calls: 24, 8;
+        kb_total: 32, 8;
+        kb_totalfree: 40, 8;
+        kb_elmpercl: 48, 8;
+        kb_highwat: 56, 8;
+        kb_couldfree: 64, 8;
+    } }
+};
+
+// base/param.rs: sys/param.h
+const _: () = {
+    use crate::base::param::*;
+
+    c_value! {
+        BSD = 0x30a8a;
+        OpenBSD = 0x31772;
+        MAXCOMLEN = 23;
+        MAXLOGNAME = 32;
+        PAGE_SHIFT = 12;
+        PAGE_SIZE = 4096;
+        PAGE_MASK = 4095;
+        _DEV_BSHIFT = 9;
+    }
+};
+
+// base/pool.rs: sys/pool.h
+const _: () = {
+    use crate::base::pool::*;
+
+    c_value! {
+        KERN_POOL_NPOOLS = 1;
+        KERN_POOL_NAME = 2;
+        KERN_POOL_POOL = 3;
+        KERN_POOL_CACHE = 4;
+        KERN_POOL_CACHE_CPUS = 5;
+    }
+    // struct kinfo_pool
+    c_layout! { KinfoPool: 96, 8 {
+        pr_size: 0, 4;
+        pr_pgsize: 4, 4;
+        pr_itemsperpage: 8, 4;
+        pr_minpages: 12, 4;
+        pr_maxpages: 16, 4;
+        pr_hardlimit: 20, 4;
+        pr_npages: 24, 4;
+        pr_nout: 28, 4;
+        pr_nitems: 32, 4;
+        pr_nget: 40, 8;
+        pr_nput: 48, 8;
+        pr_nfail: 56, 8;
+        pr_npagealloc: 64, 8;
+        pr_npagefree: 72, 8;
+        pr_hiwat: 80, 4;
+        pr_nidle: 88, 8;
+    } }
+    // struct kinfo_pool_cache
+    c_layout! { KinfoPoolCache: 24, 8 {
+        pr_ngc: 0, 8;
+        pr_len: 8, 4;
+        pr_nitems: 12, 4;
+        pr_contention: 16, 4;
+    } }
+    // struct kinfo_pool_cache_cpu
+    c_layout! { KinfoPoolCacheCpu: 56, 8 {
+        pr_cpu: 0, 4;
+        pr_nget: 8, 8;
+        pr_nfail: 16, 8;
+        pr_nput: 24, 8;
+        pr_nlget: 32, 8;
+        pr_nlfail: 40, 8;
+        pr_nlput: 48, 8;
+    } }
+};
+
+// base/syslimits.rs: sys/syslimits.h
+const _: () = {
+    use crate::base::syslimits::*;
+
+    c_value! {
+        ARG_MAX = 0x80000;
+        CHILD_MAX = 80;
+        LINK_MAX = 32767;
+        MAX_CANON = 255;
+        MAX_INPUT = 255;
+        NAME_MAX = 255;
+        NGROUPS_MAX = 16;
+        OPEN_MAX = 64;
+        PATH_MAX = 1024;
+        PIPE_BUF = 512;
+        SYMLINK_MAX = 1024;
+        SYMLOOP_MAX = 32;
+        BC_BASE_MAX = 0x7fffffff;
+        BC_DIM_MAX = 65535;
+        BC_SCALE_MAX = 0x7fffffff;
+        BC_STRING_MAX = 0x7fffffff;
+        COLL_WEIGHTS_MAX = 2;
+        EXPR_NEST_MAX = 32;
+        LINE_MAX = 2048;
+        RE_DUP_MAX = 255;
+        SEM_VALUE_MAX = 0xffffffff;
+        IOV_MAX = 1024;
+        NZERO = 20;
+        TTY_NAME_MAX = 260;
+        LOGIN_NAME_MAX = 32;
+        HOST_NAME_MAX = 255;
+        GETENTROPY_MAX = 256;
+        _MAXCOMLEN = 24;
+    }
+};
+
+// base/types.rs: sys/types.h, sys/_types.h
+const _: () = {
+    use crate::base::types::*;
+
+    c_sign! {
+        Blkcnt: signed;
+        Blksize: signed;
+        Clock: signed;
+        Clockid: signed;
+        Cpuid: unsigned;
+        Dev: signed;
+        Fixpt: unsigned;
+        Fsblkcnt: unsigned;
+        Fsfilcnt: unsigned;
+        Gid: unsigned;
+        Id: unsigned;
+        InAddr: unsigned;
+        InPort: unsigned;
+        Ino: unsigned;
+        Key: signed;
+        Mode: unsigned;
+        Nlink: unsigned;
+        Off: signed;
+        Pid: signed;
+        Rlim: unsigned;
+        SaFamily: unsigned;
+        Segsz: signed;
+        Socklen: unsigned;
+        Suseconds: signed;
+        Time: signed;
+        Timer: signed;
+        Uid: unsigned;
+        Useconds: unsigned;
+        Register: signed;
+        Daddr32: signed;
+        Daddr: signed;
+    }
+    // blkcnt_t
+    c_layout! { Blkcnt: 8, 8 {} }
+    // blksize_t
+    c_layout! { Blksize: 4, 4 {} }
+    // clock_t
+    c_layout! { Clock: 8, 8 {} }
+    // clockid_t
+    c_layout! { Clockid: 4, 4 {} }
+    // cpuid_t
+    c_layout! { Cpuid: 8, 8 {} }
+    // dev_t
+    c_layout! { Dev: 4, 4 {} }
+    // fixpt_t
+    c_layout! { Fixpt: 4, 4 {} }
+    // fsblkcnt_t
+    c_layout! { Fsblkcnt: 8, 8 {} }
+    // fsfilcnt_t
+    c_layout! { Fsfilcnt: 8, 8 {} }
+    // gid_t
+    c_layout! { Gid: 4, 4 {} }
+    // id_t
+    c_layout! { Id: 4, 4 {} }
+    // in_addr_t
+    c_layout! { InAddr: 4, 4 {} }
+    // in_port_t
+    c_layout! { InPort: 2, 2 {} }
+    // ino_t
+    c_layout! { Ino: 8, 8 {} }
+    // key_t
+    c_layout! { Key: 8, 8 {} }
+    // mode_t
+    c_layout! { Mode: 4, 4 {} }
+    // nlink_t
+    c_layout! { Nlink: 4, 4 {} }
+    // off_t
+    c_layout! { Off: 8, 8 {} }
+    // pid_t
+    c_layout! { Pid: 4, 4 {} }
+    // rlim_t
+    c_layout! { Rlim: 8, 8 {} }
+    // sa_family_t
+    c_layout! { SaFamily: 1, 1 {} }
+    // segsz_t
+    c_layout! { Segsz: 4, 4 {} }
+    // socklen_t
+    c_layout! { Socklen: 4, 4 {} }
+    // suseconds_t
+    c_layout! { Suseconds: 8, 8 {} }
+    // time_t
+    c_layout! { Time: 8, 8 {} }
+    // timer_t
+    c_layout! { Timer: 4, 4 {} }
+    // uid_t
+    c_layout! { Uid: 4, 4 {} }
+    // useconds_t
+    c_layout! { Useconds: 4, 4 {} }
+    // register_t
+    c_layout! { Register: 8, 8 {} }
+    // daddr32_t
+    c_layout! { Daddr32: 4, 4 {} }
+    // daddr_t
+    c_layout! { Daddr: 8, 8 {} }
+    // paddr_t
+    c_layout! { Paddr: 8, 8 {} }
+    // psize_t
+    c_layout! { Psize: 8, 8 {} }
+    // vaddr_t
+    c_layout! { Vaddr: 8, 8 {} }
+    // vsize_t
+    c_layout! { Vsize: 8, 8 {} }
+    const _: fn(&Paddr) = |v| {
+        let Paddr(_) = v;
+    };
+    const _: fn(&Psize) = |v| {
+        let Psize(_) = v;
+    };
+    const _: fn(&Vaddr) = |v| {
+        let Vaddr(_) = v;
+    };
+    const _: fn(&Vsize) = |v| {
+        let Vsize(_) = v;
+    };
+};
+
+// base/uuid.rs: sys/uuid.h
+const _: () = {
+    use crate::base::uuid::*;
+
+    c_value! {
+        UUID_NODE_LEN = 6;
+        UUID_BUF_LEN = 38;
+    }
+    // struct uuid
+    c_layout! { Uuid: 16, 4 {
+        time_low: 0, 4;
+        time_mid: 4, 2;
+        time_hi_and_version: 6, 2;
+        clock_seq_hi_and_reserved: 8, 1;
+        clock_seq_low: 9, 1;
+        node: 10, 6;
+    } }
 };
 
 // file/stat.rs: sys/stat.h
