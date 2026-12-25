@@ -768,3 +768,4 @@ metadata:
 - A lent value in a closure (`with_user_vmspace(p, |vm| ..)`) turns a `?` inside into the closure's own: give the closure its `Result` type explicitly (`Ok::<(), E>(())`), and end the loan before the call that replaces the value.
 - A thread's own pin is not worth a member: `current_pin_of` proves it by comparing with `curproc`; a function that takes any other thread takes its pin.
 - (N9.6) A legacy `sysctlfn` over `oldp`/`oldlenp`/`newp`/`newlen` moves onto the kernel's helpers by building one `SysctlReq` at its top: the signature, its callers and the machine contract stay for the slice that owns them.
+- (N9.8) A forwarding hook goes at once from the trait, the test macros and every glue; what stays a hook is what a test doubles or what only the booting kernel has. Count the doubles (`grep` the test modules) before choosing.

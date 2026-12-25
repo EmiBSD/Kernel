@@ -939,3 +939,7 @@ metadata:
 - To learn a type's size on arm64 with no run: `const _: [(); 1] = [(); size_of::<T>()];` in a target check; the error names both sizes.
 - `lz check` names a method of `impl Trait for T` as `T::method`, never `Trait::method`, in a `[[module.fn]]` target.
 - Two queues of one agent (its own cargo, the machine lock): take your own `mkdir` lock first and give it back when the machine lock is taken, so a wait for the machine never stops your own checks.
+- (N9.8) The commit hook reads the working tree before the whole Bash command starts: a command that edits and then commits is checked without its edits; edit in one call, commit in the next.
+- (N9.8) A `pub fn sys_*` that moves to another file needs `just gen-syscalls`: it finds the file that defines each row and rewrites `init_sysent.rs`'s imports.
+- (N9.8) Deleting a redesigned file of `bsd`: its `[[module.fn]]` rows go under any module whose `lz` lists the same LZ file, every `adapted_by` that names it takes the module that has the API now, and its `## Deviations` are looked for one by one where the code is before they go.
+- (N9.8) `lz trace` takes one colon (`sys/kern/kern_prot.rs:suser`); a row takes two.

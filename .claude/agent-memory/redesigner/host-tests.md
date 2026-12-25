@@ -827,3 +827,5 @@ metadata:
 - (N9.6) Which sysctl names are vslocked shows from outside: with a thread that has no memory, a vslocked name answers `EFAULT` for a buffer and an unlocked one copies.
 - A hal test that attaches a fake CPU takes a number no other test has (`grep "attach(" sys/hal/cpu`): the second attach of a number is a panic, seen only when both tests run.
 - To test the slot of a running thread (`Thread::with_vmspace`) use `sched::tests::{SchedGlue, run_as}` with a `Process::new` of your own, leaked: the shared `PR` would keep limits and spaces of a memory that the next test drops.
+- (N9.8) `hal`'s current thread admits one thread type per test process: in the kernel's tests it is `SchedGlue`'s, so a test over `kernel::Kern` must not touch `with_curproc`, `curproc_pin` or `set_current_static`; test those hooks over `SchedGlue`, or from `bsd`'s tests, whose type is `Kern`'s.
+- (N9.8) `Kern`'s tables are each host thread's own under `doubles`: a `bsd` test calls `testmem::procinit()`, which resets them first; `main`'s `procinit` does not.
