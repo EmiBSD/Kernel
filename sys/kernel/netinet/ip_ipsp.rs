@@ -231,6 +231,7 @@ use hal::sync::rwlock::{Guarded, Witness};
 use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
 use sysdefs::base::endian::{htonl, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::{M_CREDENTIALS, M_TDB, M_XDATA};
 use sysdefs::net::pfkeyv2::{SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_SATYPE_UNSPEC};
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_IPCOMP};
@@ -260,12 +261,6 @@ use crate::netinet6::nd6::In6Ntop;
 use crate::time::tc::{gettime, getuptime};
 use crate::time::timeout::{KCLOCK_NONE, SharedFn, TIMEOUT_MPSAFE, TIMEOUT_PROC, Timeout};
 
-/// `M_TDB` (`<sys/malloc.h>`): transforms' table.
-const M_TDB: i32 = 75;
-/// `M_XDATA` (`<sys/malloc.h>`): IPsec data.
-const M_XDATA: i32 = 76;
-/// `M_CREDENTIALS` (`<sys/malloc.h>`): ipsec(4) credentials.
-const M_CREDENTIALS: i32 = 110;
 /// `ipsec_ncounters`.
 const IPSEC_NCOUNTERS: usize = IpsecCounters::IpsecNcounters as usize;
 /// `TDB_HASHSIZE_INIT`.

@@ -81,9 +81,9 @@
 //!   pfsync(4)'s, on the stack in the C, which leaves the vector unset) has none
 //!   ([`IpMoptions::output`]). `ip_defttl` ([`IP_DEFTTL`]) moved here from LZ's `bsd`
 //!   `ip_input.rs` as `ip_mtudisc` did: `ip_ctloutput` reads it (`IP_TTL` -1,
-//!   `IP_IPDEFTTL`); `bsd`'s `ip_input.rs` re-exports it. The set's `M_IPMOPTS` block is 48
-//!   bytes (a 64-byte bucket) where the C's and LZ's are 16 (the `MArray` handle carries its
-//!   length, malloc type and allocator; the D-3 class, docs/SCAFFOLDING.md's pool-size row);
+//!   `IP_IPDEFTTL`); `bsd`'s `ip_input.rs` re-exports it. The set's `M_IPMOPTS` block is 32
+//!   bytes (48 before N9.3) where the C's and LZ's are 16 (the `MArray` handle carries its
+//!   length and malloc type; the D-3 class, docs/SCAFFOLDING.md's pool-size row);
 //!   the vector's is the C's, `imo_max_memberships` pointers.
 //! - N6.5e's 5e2: each slot holds the membership's counted handle of its record
 //!   (`hal::mem::malloc::MArc`, still 8 bytes with `None` its niche), which `in_addmulti` gives
@@ -440,10 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn a_set_of_multicast_options_is_48_bytes_and_its_vector_the_cs() {
+    fn a_set_of_multicast_options_is_32_bytes_and_its_vector_the_cs() {
         // The C's and LZ's struct ip_moptions is 16 bytes (a pointer, then 8 bytes of
-        // scalars); here the vector's handle is 40 (the module's Redesign).
-        assert_eq!(core::mem::size_of::<IpMoptions>(), 48);
+        // scalars); here the vector's handle is 24 (the module's Redesign).
+        assert_eq!(core::mem::size_of::<IpMoptions>(), 32);
         assert_eq!(core::mem::size_of::<Option<MArc<InMulti>>>(), 8);
         let set = IpMoptions::output(3, 9, 0);
         assert_eq!(set.imo_max_memberships(), 0);

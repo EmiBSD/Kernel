@@ -2831,8 +2831,9 @@ mod tests {
     /// forwards is lost whole, every mbuf back (docs/OPENBSD_BUGS.md 472).
     #[test]
     fn an_ipv6_datagram_leaves_in_its_fragments() {
-        let _turn = testpf::setup();
+        // ND's fixture first: it takes the clock's lock, which comes before the memory's.
         let (_g, ifp) = net6();
+        let _turn = testpf::setup();
         pf_normalize_init(NMBCLUSTERS).unwrap();
         pf_default_rule_init(&mut pf_lock()).unwrap();
         pf_norm_test_reset();

@@ -455,8 +455,9 @@ drop). The record must be `Unpin` (`MBox`'s `DerefMut`).
 
 ## Owned memory: pools, `malloc(9)`, `km_alloc`
 
-Orders of the C's algorithms, which are `hal`'s own for `subr_pool.c` since N9.2
-(`poolcore.rs`, `poolcache.rs`) and wrapped for `kern_malloc.c` and `uvm_km.c`, not re-measured here.
+Orders of the C's algorithms, which are `hal`'s own for `subr_pool.c` since N9.2 and for
+`kern_malloc.c` since N9.3
+(`poolcore.rs`, `poolcache.rs`, `kmem.rs`) and wrapped for `uvm_km.c`, not re-measured here.
 
 | Type / method | C | Order |
 |---|---|---|

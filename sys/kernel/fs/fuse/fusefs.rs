@@ -91,9 +91,9 @@ use crate::fs::mount::Mount;
 use crate::fs::word::{I32Word, U32Word};
 use crate::proc::ProcGlue;
 
-/// `M_FUSEFS` (`<sys/malloc.h>`): FUSE FS mount structures (the type `bsd`'s malloc(9)
+/// `M_FUSEFS` (`<sys/malloc.h>`): FUSE FS mount structures (the type malloc(9)
 /// counts the hash, the nodes, the mounts and the requests' data under).
-pub(crate) const M_FUSEFS: i32 = 65;
+pub(crate) use sysdefs::base::malloc::M_FUSEFS;
 
 /// `FUSEFS_OPENDEVS`: # of fuse devices opened.
 pub const FUSEFS_OPENDEVS: i32 = 1;

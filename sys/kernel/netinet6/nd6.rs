@@ -316,7 +316,7 @@ pub const MIN_RANDOM_FACTOR: u32 = 512;
 pub const MAX_RANDOM_FACTOR: u32 = 1536;
 
 /// `M_IP6NDP` (`<sys/malloc.h>`): the `malloc(9)` type of ND's records (DAD's `struct dadq`).
-pub const M_IP6NDP: i32 = 124;
+pub use sysdefs::base::malloc::M_IP6NDP;
 
 /// The size of a `sockaddr_in6`.
 const SIN6_SIZE: usize = size_of::<SockaddrIn6>();

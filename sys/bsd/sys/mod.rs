@@ -55,7 +55,6 @@ pub use sysdefs::dev::intrmap;
 pub mod ioctl;
 pub use sysdefs::base::kernel;
 pub use sysdefs::base::limits;
-pub mod malloc;
 pub mod mbuf;
 pub use sysdefs::vm::mman;
 pub mod mount;

@@ -82,6 +82,8 @@
 use core::cell::Cell;
 use core::ffi::c_void;
 
+use hal::mem::malloc::MArray;
+
 use crate::machine::bus::{BusSpaceHandle, BusSpaceTag};
 use crate::sys::device::{Device, Softc};
 use crate::sys::timeout::Timeout;
@@ -116,6 +118,8 @@ pub struct LptSoftc {
     pub sc_count: Cell<usize>,
     /// `sc_inbuf`: the `LPT_BSIZE` bytes `lptopen` allocates.
     pub sc_inbuf: Cell<*mut u8>,
+    /// The block `sc_inbuf` points into, until `lptclose`.
+    pub sc_block: Cell<Option<MArray<u8>>>,
     /// `sc_cp`: the next byte of `sc_inbuf` to send.
     pub sc_cp: Cell<*mut u8>,
     /// `sc_spinmax`.
@@ -135,7 +139,8 @@ pub struct LptSoftc {
 }
 
 // SAFETY: `#[repr(C)]` with the device first; the other members are `Cell`s of integers,
-// pointers and `Option`s of bus handles, and the timeout, all valid as zero bits.
+// pointers and `Option`s of bus handles, `sc_block`, an optional array whose zero bytes are
+// `None` (`hal::mem::malloc`'s compile-time assertion), and the timeout, all valid as zero bits.
 unsafe impl Softc for LptSoftc {}
 /* </CODE> */
 

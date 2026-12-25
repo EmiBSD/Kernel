@@ -235,7 +235,7 @@ pub const UIO_SMALLIOV: usize = 8;
 pub const UIO_MAXIOV: usize = 1024;
 
 /// `M_IOV`: the malloc type of large iovec arrays.
-pub const M_IOV: i32 = 19;
+pub use sysdefs::base::malloc::M_IOV;
 
 /// `struct iovec`: one segment of a scatter/gather list.
 #[repr(C)]

@@ -256,10 +256,10 @@ use sysdefs::net::socket::{
 use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP, InAddr};
 use sysdefs::netinet::tcp::TCP_NODELAY;
 
-/// `M_NFSSVC`: NFS server structures (`<sys/malloc.h>`'s 50, "NFS srvsock").
-pub const M_NFSSVC: i32 = 50;
 /// `M_NFSD`: NFS server daemon structures (`<sys/malloc.h>`'s 52, "NFS daemon").
-pub const M_NFSD: i32 = 52;
+pub use sysdefs::base::malloc::M_NFSD;
+/// `M_NFSSVC`: NFS server structures (`<sys/malloc.h>`'s 50, "NFS srvsock").
+pub use sysdefs::base::malloc::M_NFSSVC;
 
 /// `SLP_VALID`: connection is usable; bits for `ns_flag`.
 pub const SLP_VALID: i32 = 0x01;

@@ -181,6 +181,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PRIBIO, wakeup};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::net::bpf::BPF_DIRECTION_OUT;
 use sysdefs::net::if_::{
     IF_MAX_VECTORS, IFCAP_CSUM_TCPv4, IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv4, IFCAP_CSUM_UDPv6,
@@ -683,9 +684,6 @@ pub const VIRTIO_NET_CTRL_TIMEOUT: u64 = 5 * 1000 * 1000 * 1000;
 /// `VIO_CTRL_MAC_INFO_SIZE`.
 pub const VIO_CTRL_MAC_INFO_SIZE: usize = 2 * size_of::<VirtioNetCtrlMacTbl>()
     + (VIRTIO_NET_CTRL_MAC_MC_ENTRIES + VIRTIO_NET_CTRL_MAC_UC_ENTRIES) * ETHER_ADDR_LEN;
-
-/// `M_TEMP` (`sys/malloc.h`).
-const M_TEMP: i32 = 127;
 
 /// `offsetof(struct tcphdr, th_sum)`.
 const TCPHDR_TH_SUM: u16 = 16;

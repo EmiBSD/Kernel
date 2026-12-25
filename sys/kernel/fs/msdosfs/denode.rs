@@ -178,7 +178,7 @@ use crate::time::clock::Timespec;
 
 /// `M_MSDOSFSNODE`: the malloc type of the denodes (`<sys/malloc.h>`; `vmstat -m`'s
 /// `MSDOSFS node`).
-pub const M_MSDOSFSNODE: i32 = 61;
+pub use sysdefs::base::malloc::M_MSDOSFSNODE;
 
 /// `MSDOSFSROOT_OFS`: internal pseudo-offset for (nonexistent) directory entry for the root
 /// dir in the root dir.

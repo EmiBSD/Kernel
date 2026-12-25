@@ -199,6 +199,7 @@ use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::_iow;
+use sysdefs::base::malloc::{M_LOG, M_TEMP};
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::sig::signal::SIGIO;
@@ -362,10 +363,6 @@ const LOG_RDWAIT: i32 = 0x08;
 
 /// `IO_NDELAY` (`<sys/vnode.h>`): a non-blocking read.
 const IO_NDELAY: i32 = 0x10;
-/// `M_LOG` (`<sys/malloc.h>`): the log stash's messages.
-const M_LOG: i32 = 24;
-/// `M_TEMP` (`<sys/malloc.h>`): `dosendsyslog`'s console copy.
-const M_TEMP: i32 = 127;
 
 /// `LOGSTASH_SIZE`: how many messages the log stash keeps while `syslogd(8)` is away.
 pub const LOGSTASH_SIZE: usize = 100;

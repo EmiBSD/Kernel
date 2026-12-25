@@ -20,16 +20,16 @@
 //! The trust boundary of the memory providers: the checks `hal` makes on every block the
 //! kernel's allocators hand it, before it trusts the block.
 //!
-//! What gives `hal` memory from outside is a safe trait (decision 30): the `Malloc` bridge,
-//! registered once by the kernel's boot path with the kernel's own `malloc(9)` (until N9.3); a
-//! pool's pages (`PageSource`: the kernel's `KmPages`, and the mbufs' own) and the kernel map's
-//! page provider (`PageMemory`), which the kernel's own `km` is and passes down as a value
-//! (N3.2). They build nothing unsafe; they return a pointer and the size they granted.
-//! `pool(9)` was a bridge too (`PoolBackend`) until N9.2: it is `hal::mem::poolcore` now, so
-//! a pool's items are argued there and only its pages cross the boundary. What is left of
-//! `RawPool` here is the static arena, and off the target the doubles tests register. That the block is the kernel's memory,
-//! exclusively the caller's until it is freed through the same implementation, is the
-//! **registration contract** (`sys/hal/bridges.rs`; for the page provider, the contract of
+//! What gives `hal` memory from outside is a safe trait (decision 30): the pages of `pool(9)`
+//! and `malloc(9)` (`PageSource`: the kernel's `KmPages`, and the mbufs' own) and the kernel
+//! map's page provider (`PageMemory`), which the kernel's own `km` is and passes down as a
+//! value (N3.2). They build nothing unsafe; they return a pointer and the size they granted.
+//! `pool(9)` and `malloc(9)` were bridges too (`PoolBackend`, `Malloc`) until N9.2 and N9.3:
+//! they are `hal::mem::poolcore` and `hal::mem::kmem` now, so an item and a block are argued
+//! there and only their pages cross the boundary. What is left of `RawPool` here is the static
+//! arena, and off the target the doubles tests register, of both. That the block is the
+//! kernel's memory, exclusively the caller's until it is freed through the same implementation,
+//! is the **registration contract** (`sys/hal/bridges.rs`; for the page provider, the contract of
 //! `crate::mem::kmbuf::PageMemory`), on which the `// SAFETY:` of every site that makes a
 //! reference or a slice of such a block rests. It is a documented trust boundary, not a
 //! compile-time proof, and it goes with the bridges (N9) and, for the pages, when the kernel

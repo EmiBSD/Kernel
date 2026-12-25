@@ -71,10 +71,10 @@
 //! ## Redesign
 //! - N4.6b: the sysctl helpers are `kernel::base::sysctl`'s (`rdint`, `int`, `rdstruct`,
 //!   `string`), `averunnable` `kernel::sched`'s, the thread list the glue's tables
-//!   (`allproc`), `nkmempages` the `Malloc` bridge's member; the request's user addresses
-//!   travel as a [`SysctlReq`] (`kernel::base::sysctl`'s since N4.7b, re-exported here); the
-//!   dispatch is `kernel::base::sysctl::sys_sysctl`'s (`CTL_VM`, vslocked). LZ's `VmSysctl` bridge
-//!   (N3.5 to N4.6b) is gone. The dispatch of this tree, every value and every check (the
+//!   (`allproc`), `nkmempages` `hal::mem::malloc`'s; the request's user addresses travel as a
+//!   [`SysctlReq`] (`kernel::base::sysctl`'s since N4.7b, re-exported here); the dispatch is
+//!   `kernel::base::sysctl::sys_sysctl`'s (`CTL_VM`, vslocked). LZ's `VmSysctl` bridge (N3.5
+//!   to N4.6b) is gone. The dispatch of this tree, every value and every check (the
 //!   three minimum percentages' sum) are here; `vm.uvmexp` is copied out as the bytes of
 //!   `struct uvmexp` (`UvmexpCopy::to_ne_bytes`).
 //! - `uvm_total` classifies the threads of `allproc` ([`ProcState`]: `p_stat` and whether the

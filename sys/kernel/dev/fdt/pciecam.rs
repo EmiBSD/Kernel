@@ -121,6 +121,7 @@ use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::Paddr;
 
 use crate::assert::{kassert, kpanic};
@@ -147,9 +148,6 @@ use crate::dev::pci::pcivar::{
     PCI_FLAGS_MSI_ENABLED, PciArgs, PciBusArgs, PciChipset, PciEstablished, PciIntr, PciIntrKind,
     PciIntrStr, PciSpace, Pcireg, Pcitag,
 };
-
-/// `M_TEMP` (`<sys/malloc.h>`): the `ranges` cells and the parsed ranges, as the C.
-const M_TEMP: i32 = 127;
 
 // Assembling ECAM Configuration Address
 

@@ -119,7 +119,7 @@ use crate::assert::kassert;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdint, rdquad, rdstring};
 
 /// `M_COUNTERS`: per-CPU counters via counters_alloc(9) (`<sys/malloc.h>`).
-pub const M_COUNTERS: i32 = 12;
+pub use sysdefs::base::malloc::M_COUNTERS;
 
 /// One CPU's count, padded to a cache line (the C's `cpumem` gives each CPU its own
 /// allocation); `malloc(9)` aligns a block of 64 bytes or more to its bucket, at least 64,

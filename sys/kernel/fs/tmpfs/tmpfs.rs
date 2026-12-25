@@ -810,10 +810,11 @@ mod tests {
     }
 
     /// D-t2-1: the entry's two counted members share one cell (112 bytes; t1's two cells
-    /// made it 120), the name's length apart.
+    /// made it 120), the name's length apart. 96 since N9.3 (the name's array no longer holds
+    /// its allocator's address).
     #[test]
     fn the_entry_is_one_cell_leaner() {
-        assert_eq!(size_of::<TmpfsDirent<TestGlue>>(), 112);
+        assert_eq!(size_of::<TmpfsDirent<TestGlue>>(), 96);
     }
 }
 /* </TESTS> */

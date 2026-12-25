@@ -261,6 +261,7 @@ use hal::sync::rwlock::RawRwlock;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_SYSCTL;
 use sysdefs::base::types::{Dev, Pid, major};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
@@ -618,9 +619,6 @@ pub const CHAR_TYPE: [u8; 256] = {
 
 /// `nlinesw`: the line discipline slots.
 pub const NLINESW: usize = 10;
-
-/// `M_SYSCTL`: sysctl persistent buffers (`kern.tty.ttyinfo`'s array).
-const M_SYSCTL: i32 = 11;
 
 /// `struct ptmget`, for `/dev/ptm`'s pty getting ioctl `PTMGET`.
 #[repr(C)]
@@ -5786,7 +5784,8 @@ pub(crate) mod tests {
         let _tp = test_tty();
         // vmstat -m's new ttypl row (decision 2 of N4.7), the user's rule: sizes pinned.
         let size = Kg::tables().tty.ttypl.item_size().unwrap();
-        assert_eq!(size, 912);
+        // 912 before N9.3: six arrays of 40 bytes are of 24.
+        assert_eq!(size, 816);
     }
 
     #[test]

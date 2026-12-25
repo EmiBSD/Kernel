@@ -140,6 +140,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use hal::dev::dma::{DmaMemory, DmaSeg, DmaSync};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -315,9 +316,6 @@ pub struct MbufMap {
     /// The loaded packet.
     held: Held,
 }
-
-/// `M_TEMP` (`sys/malloc.h`): the caller's copy of the segments ([`MbufMap`], [`XsMap`]).
-const M_TEMP: i32 = 127;
 
 /// The first drop of a loaded map has said so (once for the kernel's life).
 static DROPPED_LOADED: AtomicBool = AtomicBool::new(false);

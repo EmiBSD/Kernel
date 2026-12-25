@@ -173,6 +173,7 @@ use hal::sync::rwlock::Rwlocked;
 use hal::sync::sleep::{INFSLP, cold, sleep_finish, sleep_setup, wakeup};
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 pub use sysdefs::dev::sensors::*;
 
 use crate::assert::kpanic;
@@ -183,9 +184,6 @@ use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::sched::PZERO;
 use crate::time::clock::Timeval;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-
-/// `M_DEVBUF`: device driver memory (`<sys/malloc.h>`).
-const M_DEVBUF: i32 = 2;
 
 /// An `enum sensor_type` member: a relaxed atomic word with `Cell`'s `get` and `set`, valid
 /// all zero (`SENSOR_TEMP`).

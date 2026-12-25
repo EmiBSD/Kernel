@@ -623,7 +623,7 @@ pub const VM_MAP_KSIZE_ALLOCMUL: usize = 4;
 pub const VMMAP_MIN_ADDR: usize = PAGE_SIZE;
 
 /// `M_VMMAP`: the malloc type of the maps `uvm_map_create` makes (`vmstat -m`'s "VM map").
-pub const M_VMMAP: i32 = 30;
+pub use sysdefs::base::malloc::M_VMMAP;
 
 // vm_map_entry etype bits (`<uvm/uvm.h>`):
 

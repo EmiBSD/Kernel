@@ -189,14 +189,12 @@ use kernel::dev::wscons::wsevent::Wseventvar;
 use kernel::file::uio::UioMove;
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::dev::wscons::io::WsconsEvent;
 use sysdefs::file::stat::Timespec;
 
 /// The calls of a primitive per timed call.
 const PRIM: usize = 1000;
-
-/// `M_DEVBUF`.
-const M_DEVBUF: i32 = 2;
 
 /// ns per op of `reps` repetitions of about `target` of wall time each: min, median, max.
 fn measure(mut f: impl FnMut(), reps: usize, target: Duration) -> (f64, f64, f64) {

@@ -1151,6 +1151,7 @@ pub(crate) mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use sysdefs::base::malloc::M_PFKEY;
     use sysdefs::net::pfkeyv2::{
         SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC,
         SADB_EXT_KEY_AUTH, SADB_EXT_SA, SADB_SATYPE_AH, SADB_SATYPE_ESP, SADB_X_EXT_RDOMAIN,
@@ -1178,9 +1179,6 @@ pub(crate) mod tests {
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
     use crate::time::timeout;
-
-    /// `M_PFKEY`.
-    const M_PFKEY: i32 = 74;
 
     /// What a test must give back.
     #[derive(Debug, PartialEq, Eq)]

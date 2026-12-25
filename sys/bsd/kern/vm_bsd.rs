@@ -448,7 +448,7 @@
 //!   N5.3, `pledge_protexec` the kernel's since N8.9c).
 //!   N4.6b: `BsdVmSysctl`
 //!   (`kernel::vm::meter::VmSysctl`) is gone: the sysctl helpers, `averunnable` and `allproc`
-//!   are the kernel's, `nkmempages` the `Malloc` bridge's, and `CTL_VM` is dispatched by
+//!   are the kernel's, `nkmempages` `hal`'s, and `CTL_VM` is dispatched by
 //!   `kernel::base::sysctl`.
 //! - The fifteen `sysent[]` entries of the vm system calls (`sys_mmap`, ..., `sys_obreak`) are
 //!   gone since N9.9: `kernel::api::vm`'s functions call `kernel::vm::mmap`/`unix`.
@@ -577,7 +577,7 @@ pub fn uvm_init() {
 
     // Make kernel memory allocators ready for use. After this call the malloc memory allocator
     // can be used.
-    crate::kern::kern_malloc::kmeminit();
+    kernel::base::malloc::kmeminit();
 
     // step 7.5: init the dma allocator, which is backed by pools.
     kernel::base::dma_alloc::dma_alloc_init();
@@ -806,11 +806,11 @@ mod tests {
 
     use super::*;
     use crate::kern::testmem::setup_real_memory;
-    use crate::sys::malloc::{M_PINSYSCALL, M_WAITOK};
     use crate::sys::param::PAGE_SIZE;
     use crate::sys::syscall::{SYS_MAXSYSCALL, SYS_getpid, SYS_getppid};
     use kernel::syscall::pin_check;
     use kernel::vm::km::{KD_NOWAIT, KP_ZERO, KV_ANY, uvm_km_pgremove_intrsafe};
+    use sysdefs::base::malloc::{M_PINSYSCALL, M_WAITOK};
 
     fn free_pages() -> i32 {
         UVMEXP.free.load(Ordering::Relaxed)

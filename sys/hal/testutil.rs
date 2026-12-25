@@ -554,6 +554,80 @@ impl PageSource for HostPages {
     }
 }
 
+/// `kmem_map` for a test's own `malloc(9)`: `n` pages in a row, the first free run given.
+/// Leaked with the allocator that hands them out.
+pub(crate) struct Arena {
+    /// The first page's address.
+    pub(crate) base: usize,
+    /// Which pages are out.
+    out: Mutex<std::vec::Vec<bool>>,
+    /// The last `alloc`'s `wait`.
+    pub(crate) waited: std::sync::atomic::AtomicBool,
+}
+
+impl Arena {
+    /// The pages out.
+    pub(crate) fn pages_out(&self) -> usize {
+        self.map().iter().filter(|&&o| o).count()
+    }
+
+    fn map(&self) -> MutexGuard<'_, std::vec::Vec<bool>> {
+        self.out.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl PageSource for Arena {
+    fn alloc(&self, len: usize, _aligned: bool, wait: bool) -> Option<NonNull<u8>> {
+        assert_eq!(len % TEST_PAGE, 0);
+        self.waited.store(wait, Ordering::Relaxed);
+        let mut map = self.map();
+        let at = map
+            .windows(len / TEST_PAGE)
+            .position(|w| !w.contains(&true))?;
+        map[at..at + len / TEST_PAGE].fill(true);
+        // Not zeroed, as `KP_DIRTY`'s are not: what the last holder left.
+        NonNull::new(core::ptr::with_exposed_provenance_mut(
+            self.base + at * TEST_PAGE,
+        ))
+    }
+
+    fn free(&self, page: NonNull<u8>, len: usize, _aligned: bool) {
+        let at = (page.as_ptr().addr() - self.base) / TEST_PAGE;
+        let mut map = self.map();
+        assert!(!map[at..at + len / TEST_PAGE].contains(&false));
+        map[at..at + len / TEST_PAGE].fill(false);
+    }
+
+    fn sizes(&self) -> usize {
+        ((1 << 21) - 1) & !(TEST_PAGE - 1) | 1
+    }
+}
+
+/// A test's own `malloc(9)` over an [`Arena`] of `n` pages, not initialised.
+pub(crate) fn kmem_uninit(n: usize) -> (&'static crate::mem::kmem::Kmem, &'static Arena) {
+    install();
+    let block: &'static mut [u8] = std::vec![0xa5u8; (n + 1) * TEST_PAGE].leak();
+    let arena: &'static Arena = Box::leak(Box::new(Arena {
+        base: block
+            .as_mut_ptr()
+            .expose_provenance()
+            .next_multiple_of(TEST_PAGE),
+        out: Mutex::new(std::vec![false; n]),
+        waited: false.into(),
+    }));
+    let kmem = Box::leak(Box::new(crate::mem::kmem::Kmem::new(Some(arena))));
+    (kmem, arena)
+}
+
+/// A test's own `malloc(9)` over an [`Arena`] of `n` pages.
+pub(crate) fn kmem(n: usize) -> (&'static crate::mem::kmem::Kmem, &'static Arena) {
+    let (kmem, arena) = kmem_uninit(n);
+    let usage: std::vec::Vec<crate::mem::kmem::Kmemusage> =
+        (0..n).map(|_| Default::default()).collect();
+    kmem.init(arena.base, arena.base + n * TEST_PAGE, n, usage.leak());
+    (kmem, arena)
+}
+
 /// `MemHost`'s double.
 struct TestHost;
 

@@ -135,6 +135,7 @@ use hal::sync::rwlock::Guarded;
 use crate::assert::kpanic;
 use crate::dev::autoconf::TREE;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::MINALLOCSIZE;
 
 /// `DVACT_DEACTIVATE`: deactivate the device.
 pub const DVACT_DEACTIVATE: i32 = 1;
@@ -188,11 +189,7 @@ pub const FIRMWARE_MAX: usize = 24 * 1024 * 1024;
 
 /// `M_DEVBUF` (`<sys/malloc.h>`): device driver memory, where the C allocates a softc and
 /// `cd_devs`.
-pub(crate) const M_DEVBUF: i32 = 2;
-
-/// `MINALLOCSIZE` (`<sys/malloc.h>`, `1 << MINBUCKET`): the smallest `malloc(9)` block, which
-/// sizes a driver's first `cd_devs`.
-const MINALLOCSIZE: usize = 16;
+pub(crate) use sysdefs::base::malloc::M_DEVBUF;
 
 /// `enum devclass`: minimal device classes. Note that all "system" device types are listed
 /// here.

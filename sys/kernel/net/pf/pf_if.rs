@@ -1128,6 +1128,7 @@ mod tests {
     use hal::mem::malloc::MArc;
     use hal::sync::netlock;
     use hal::sync::slot::ReadMostly;
+    use sysdefs::base::malloc::M_IFGROUP;
     use sysdefs::net::pfvar::{
         PF_ADDR_ADDRMASK, PF_ADDR_NOROUTE, PF_ADDR_RANGE, PF_ADDR_TABLE, PfrTable,
     };
@@ -1152,9 +1153,6 @@ mod tests {
     use crate::netinet::in_var::test_in_ifaddr;
     use crate::netinet6::in6_var::in6_ifaddr_alloc;
     use crate::testutil::{fail_pool, fail_pool_after, malloc_out, printf_count_here};
-
-    /// `M_IFGROUP`: the `malloc(9)` type of the interface groups (a copy).
-    const M_IFGROUP: i32 = 10;
 
     /// The five kinds of user.
     const KINDS: [(PfiKifRefs, &str); 5] = [

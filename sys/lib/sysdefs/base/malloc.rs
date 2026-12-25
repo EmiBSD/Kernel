@@ -48,22 +48,25 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/malloc.h>`'s part userland sees and the kernel serves: the `kern.malloc` names
-//! (`KERN_MALLOC_*`), the records they give, `struct kmemstats` and `struct kmembuckets`, and
-//! the two bounds a reader walks them with, `M_LAST` and `MINBUCKET`.
+//! `<sys/malloc.h>` but for the allocator's own structures: the flags of a request, the memory
+//! types with their names, the `kern.malloc` names (`KERN_MALLOC_*`), the records they give,
+//! `struct kmemstats` and `struct kmembuckets`, and the two bounds a reader walks them with,
+//! `M_LAST` and `MINBUCKET`.
 //!
 //! Upstream: sys/sys/malloc.h @ 3ce1f3f79392
 //! LZ: sys/sys/malloc.rs@e8249449d905
 //!
-//! The flags, the types' numbers and names, `struct kmemusage` and the allocator's own
-//! counters stay in `bsd`'s `sys/malloc.rs` until N9.3; it re-exports the constants of this
-//! module. `INITKMEMNAMES` and `CTL_KERN_MALLOC_NAMES` are C initialisers, the header's text.
+//! `struct kmemusage` and the bounds in pages (`MAXALLOCSAVE`, `MALLOC_MAX`) are the
+//! allocator's, `hal::mem::kmem`. `CTL_KERN_MALLOC_NAMES` is a C initialiser, the header's
+//! text; `INITKMEMNAMES`, one too, is here because the kernel serves its strings
+//! (`kern.malloc.kmemnames`) and sleeps under them.
 //!
 //! ## Redesign
 //! - N9.0.1: the records `kern.malloc` copies out, moved out of `bsd` before it is deleted. LZ
 //!   had one type for the allocator's live counters (`Cell`s, a list head) and for the record,
 //!   written by a `to_bytes`; here is the record alone, a `#[repr(C)]` image that the
-//!   allocator's `Kmemstats::image` and `Kmembuckets::image` fill under `malloc_mtx`.
+//!   allocator counts in and copies under `malloc_mtx`.
+//! - N9.3: the flags, the types and their names, once `bsd`'s, are the one copy of the tree.
 //! - The holes the C compiler leaves are members (`_pad0`, ...), so a record is `AbiPod`: its
 //!   bytes are the record's image, and a zeroed hole leaks nothing, as the C's `memset` before
 //!   it fills one.
@@ -74,6 +77,8 @@ crate::c_abi! {
     after "sys/types.h";
     struct kmemstats = Kmemstats;
     struct kmembuckets = Kmembuckets;
+    kernel MINALLOCSIZE;
+    unchecked INITKMEMNAMES "an array of names; a test-ref test compares it";
 }
 
 /// `KERN_MALLOC_BUCKETS`.
@@ -92,6 +97,337 @@ pub const M_LAST: i32 = 146;
 
 /// `MINBUCKET`: 4 => min allocation of 16 bytes.
 pub const MINBUCKET: u32 = 4;
+
+/// `MINALLOCSIZE`: the smallest block.
+pub const MINALLOCSIZE: usize = 1 << MINBUCKET;
+
+// flags to malloc
+
+/// `M_WAITOK`: may sleep.
+pub const M_WAITOK: i32 = 0x0001;
+/// `M_NOWAIT`: must not sleep.
+pub const M_NOWAIT: i32 = 0x0002;
+/// `M_CANFAIL`: fail instead of panicking when the request cannot be met.
+pub const M_CANFAIL: i32 = 0x0004;
+/// `M_ZERO`: zero the memory.
+pub const M_ZERO: i32 = 0x0008;
+
+// Types of memory to be allocated
+
+/// `M_FREE`: should be on free list.
+pub const M_FREE: i32 = 0;
+/// `M_DEVBUF`: device driver memory.
+pub const M_DEVBUF: i32 = 2;
+/// `M_PCB`: protocol control blocks.
+pub const M_PCB: i32 = 4;
+/// `M_RTABLE`: routing tables.
+pub const M_RTABLE: i32 = 5;
+/// `M_PF`: packet filter structures.
+pub const M_PF: i32 = 6;
+/// `M_IFADDR`: interface addresses.
+pub const M_IFADDR: i32 = 9;
+/// `M_IFGROUP`: interface groups.
+pub const M_IFGROUP: i32 = 10;
+/// `M_SYSCTL`: sysctl persistent buffers.
+pub const M_SYSCTL: i32 = 11;
+/// `M_COUNTERS`: per-CPU counters via counters_alloc(9).
+pub const M_COUNTERS: i32 = 12;
+/// `M_IOCTLOPS`: ioctl data buffers.
+pub const M_IOCTLOPS: i32 = 14;
+/// `M_IOV`: large IOVs.
+pub const M_IOV: i32 = 19;
+/// `M_MOUNT`: VFS mount structs.
+pub const M_MOUNT: i32 = 20;
+/// `M_NFSREQ`: NFS request headers.
+pub const M_NFSREQ: i32 = 22;
+/// `M_NFSMNT`: NFS mount structures.
+pub const M_NFSMNT: i32 = 23;
+/// `M_LOG`: messages in kernel log stash.
+pub const M_LOG: i32 = 24;
+/// `M_VNODE`: Dynamically allocated vnodes.
+pub const M_VNODE: i32 = 25;
+/// `M_DQUOT`: UFS quota entries.
+pub const M_DQUOT: i32 = 27;
+/// `M_UFSMNT`: UFS mount structures.
+pub const M_UFSMNT: i32 = 28;
+/// `M_SHM`: SVID compatible shared memory segments.
+pub const M_SHM: i32 = 29;
+/// `M_VMMAP`: VM map structures.
+pub const M_VMMAP: i32 = 30;
+/// `M_SEM`: SVID compatible semaphores.
+pub const M_SEM: i32 = 31;
+/// `M_DIRHASH`: UFS directory hash structures.
+pub const M_DIRHASH: i32 = 32;
+/// `M_ACPI`: ACPI structures.
+pub const M_ACPI: i32 = 33;
+/// `M_VMPMAP`: VM pmap data.
+pub const M_VMPMAP: i32 = 34;
+/// `M_FILEDESC`: open file descriptor tables.
+pub const M_FILEDESC: i32 = 39;
+/// `M_SIGIO`: sigio structures.
+pub const M_SIGIO: i32 = 40;
+/// `M_PROC`: proc structures.
+pub const M_PROC: i32 = 41;
+/// `M_SUBPROC`: proc sub-structures.
+pub const M_SUBPROC: i32 = 42;
+/// `M_MFSNODE`: MFS vnode private part.
+pub const M_MFSNODE: i32 = 46;
+/// `M_NETADDR`: export host address structures.
+pub const M_NETADDR: i32 = 49;
+/// `M_NFSSVC`: NFS server structures.
+pub const M_NFSSVC: i32 = 50;
+/// `M_NFSD`: NFS server daemon structures.
+pub const M_NFSD: i32 = 52;
+/// `M_IPMOPTS`: internet multicast options.
+pub const M_IPMOPTS: i32 = 53;
+/// `M_IPMADDR`: internet multicast addresses.
+pub const M_IPMADDR: i32 = 54;
+/// `M_IFMADDR`: link-level multicast addresses.
+pub const M_IFMADDR: i32 = 55;
+/// `M_MRTABLE`: multicast routing tables.
+pub const M_MRTABLE: i32 = 56;
+/// `M_ISOFSMNT`: ISOFS mount structures.
+pub const M_ISOFSMNT: i32 = 57;
+/// `M_ISOFSNODE`: ISOFS vnode private part.
+pub const M_ISOFSNODE: i32 = 58;
+/// `M_MSDOSFSMNT`: MSDOS FS mount structures.
+pub const M_MSDOSFSMNT: i32 = 59;
+/// `M_MSDOSFSFAT`: MSDOS FS FAT tables.
+pub const M_MSDOSFSFAT: i32 = 60;
+/// `M_MSDOSFSNODE`: MSDOS FS vnode private part.
+pub const M_MSDOSFSNODE: i32 = 61;
+/// `M_TTYS`: allocated tty structures.
+pub const M_TTYS: i32 = 62;
+/// `M_EXEC`: argument lists & other mem used by exec.
+pub const M_EXEC: i32 = 63;
+/// `M_MISCFSMNT`: miscellaneous FS mount structures.
+pub const M_MISCFSMNT: i32 = 64;
+/// `M_FUSEFS`: FUSE FS mount structures.
+pub const M_FUSEFS: i32 = 65;
+/// `M_PFKEY`: pfkey data.
+pub const M_PFKEY: i32 = 74;
+/// `M_TDB`: transforms database.
+pub const M_TDB: i32 = 75;
+/// `M_XDATA`: IPsec data.
+pub const M_XDATA: i32 = 76;
+/// `M_PAGEDEP`: file page dependencies.
+pub const M_PAGEDEP: i32 = 78;
+/// `M_INODEDEP`: inode dependencies.
+pub const M_INODEDEP: i32 = 79;
+/// `M_NEWBLK`: new block allocation.
+pub const M_NEWBLK: i32 = 80;
+/// `M_INDIRDEP`: indirect block dependencies.
+pub const M_INDIRDEP: i32 = 83;
+/// `M_VMSWAP`: VM swap structures.
+pub const M_VMSWAP: i32 = 92;
+/// `M_UVMAMAP`: UVM amap and related.
+pub const M_UVMAMAP: i32 = 98;
+/// `M_UVMAOBJ`: UVM aobj and related.
+pub const M_UVMAOBJ: i32 = 99;
+/// `M_PINSYSCALL`: pinsyscall.
+pub const M_PINSYSCALL: i32 = 100;
+/// `M_USB`: USB general.
+pub const M_USB: i32 = 101;
+/// `M_USBDEV`: USB device driver.
+pub const M_USBDEV: i32 = 102;
+/// `M_USBHC`: USB host controller.
+pub const M_USBHC: i32 = 103;
+/// `M_WITNESS`: witness(4) memory.
+pub const M_WITNESS: i32 = 104;
+/// `M_MEMDESC`: memory range.
+pub const M_MEMDESC: i32 = 105;
+/// `M_CRYPTO_DATA`: crypto(9) data buffers.
+pub const M_CRYPTO_DATA: i32 = 108;
+/// `M_CREDENTIALS`: ipsec(4) related credentials.
+pub const M_CREDENTIALS: i32 = 110;
+/// `M_IP6OPT`: IPv6 options.
+pub const M_IP6OPT: i32 = 123;
+/// `M_IP6NDP`: IPv6 Neighbor Discovery structures.
+pub const M_IP6NDP: i32 = 124;
+/// `M_TEMP`: miscellaneous temporary data buffers.
+pub const M_TEMP: i32 = 127;
+/// `M_NTFSMNT`: NTFS mount structures.
+pub const M_NTFSMNT: i32 = 128;
+/// `M_NTFSNTNODE`: NTFS ntnode information.
+pub const M_NTFSNTNODE: i32 = 129;
+/// `M_NTFSFNODE`: NTFS fnode information.
+pub const M_NTFSFNODE: i32 = 130;
+/// `M_NTFSDIR`: NTFS directory buffers.
+pub const M_NTFSDIR: i32 = 131;
+/// `M_NTFSNTHASH`: NTFS ntnode hash tables.
+pub const M_NTFSNTHASH: i32 = 132;
+/// `M_NTFSNTVATTR`: NTFS file attribute information.
+pub const M_NTFSNTVATTR: i32 = 133;
+/// `M_NTFSRDATA`: NTFS resident data.
+pub const M_NTFSRDATA: i32 = 134;
+/// `M_NTFSDECOMP`: NTFS decompression temporary storage.
+pub const M_NTFSDECOMP: i32 = 135;
+/// `M_NTFSRUN`: NTFS vrun storage.
+pub const M_NTFSRUN: i32 = 136;
+/// `M_KEVENT`: kqueue(2) data structures.
+pub const M_KEVENT: i32 = 137;
+/// `M_SYNCACHE`: SYN cache hash array.
+pub const M_SYNCACHE: i32 = 139;
+/// `M_UDFMOUNT`: UDF mount structures.
+pub const M_UDFMOUNT: i32 = 140;
+/// `M_UDFFENTRY`: UDF file entries.
+pub const M_UDFFENTRY: i32 = 141;
+/// `M_UDFFID`: UDF file IDs.
+pub const M_UDFFID: i32 = 142;
+/// `M_AGP`: AGP memory.
+pub const M_AGP: i32 = 144;
+/// `M_DRM`: Direct Rendering Manager.
+pub const M_DRM: i32 = 145;
+
+/// `INITKMEMNAMES`: the name of each memory type, `None` for the unused numbers.
+pub const INITKMEMNAMES: [Option<&str>; M_LAST as usize] = [
+    Some("free"),           // 0
+    None,                   // 1
+    Some("devbuf"),         // 2
+    None,                   // 3
+    Some("pcb"),            // 4
+    Some("rtable"),         // 5
+    Some("pf"),             // 6
+    None,                   // 7
+    None,                   // 8
+    Some("ifaddr"),         // 9
+    Some("ifgroup"),        // 10
+    Some("sysctl"),         // 11
+    Some("counters"),       // 12
+    None,                   // 13
+    Some("ioctlops"),       // 14
+    None,                   // 15
+    None,                   // 16
+    None,                   // 17
+    None,                   // 18
+    Some("iov"),            // 19
+    Some("mount"),          // 20
+    None,                   // 21
+    Some("NFS req"),        // 22
+    Some("NFS mount"),      // 23
+    Some("log"),            // 24
+    Some("vnodes"),         // 25
+    None,                   // 26
+    Some("UFS quota"),      // 27
+    Some("UFS mount"),      // 28
+    Some("shm"),            // 29
+    Some("VM map"),         // 30
+    Some("sem"),            // 31
+    Some("dirhash"),        // 32
+    Some("ACPI"),           // 33
+    Some("VM pmap"),        // 34
+    None,                   // 35
+    None,                   // 36
+    None,                   // 37
+    None,                   // 38
+    Some("file desc"),      // 39
+    Some("sigio"),          // 40
+    Some("proc"),           // 41
+    Some("subproc"),        // 42
+    None,                   // 43
+    None,                   // 44
+    None,                   // 45
+    Some("MFS node"),       // 46
+    None,                   // 47
+    None,                   // 48
+    Some("Export Host"),    // 49
+    Some("NFS srvsock"),    // 50
+    None,                   // 51
+    Some("NFS daemon"),     // 52
+    Some("ip_moptions"),    // 53
+    Some("in_multi"),       // 54
+    Some("ether_multi"),    // 55
+    Some("mrt"),            // 56
+    Some("ISOFS mount"),    // 57
+    Some("ISOFS node"),     // 58
+    Some("MSDOSFS mount"),  // 59
+    Some("MSDOSFS fat"),    // 60
+    Some("MSDOSFS node"),   // 61
+    Some("ttys"),           // 62
+    Some("exec"),           // 63
+    Some("miscfs mount"),   // 64
+    Some("fusefs mount"),   // 65
+    None,                   // 66
+    None,                   // 67
+    None,                   // 68
+    None,                   // 69
+    None,                   // 70
+    None,                   // 71
+    None,                   // 72
+    None,                   // 73
+    Some("pfkey data"),     // 74
+    Some("tdb"),            // 75
+    Some("xform_data"),     // 76
+    None,                   // 77
+    Some("pagedep"),        // 78
+    Some("inodedep"),       // 79
+    Some("newblk"),         // 80
+    None,                   // 81
+    None,                   // 82
+    Some("indirdep"),       // 83
+    None,                   // 84
+    None,                   // 85
+    None,                   // 86
+    None,                   // 87
+    None,                   // 88
+    None,                   // 89
+    None,                   // 90
+    None,                   // 91
+    Some("VM swap"),        // 92
+    None,                   // 93
+    None,                   // 94
+    None,                   // 95
+    None,                   // 96
+    None,                   // 97
+    Some("UVM amap"),       // 98
+    Some("UVM aobj"),       // 99
+    Some("pinsyscall"),     // 100
+    Some("USB"),            // 101
+    Some("USB device"),     // 102
+    Some("USB HC"),         // 103
+    Some("witness"),        // 104
+    Some("memdesc"),        // 105
+    None,                   // 106
+    None,                   // 107
+    Some("crypto data"),    // 108
+    None,                   // 109
+    Some("IPsec creds"),    // 110
+    None,                   // 111
+    None,                   // 112
+    None,                   // 113
+    None,                   // 114
+    None,                   // 115
+    None,                   // 116
+    None,                   // 117
+    None,                   // 118
+    None,                   // 119
+    None,                   // 120
+    None,                   // 121
+    None,                   // 122
+    Some("ip6_options"),    // 123
+    Some("NDP"),            // 124
+    None,                   // 125
+    None,                   // 126
+    Some("temp"),           // 127
+    Some("NTFS mount"),     // 128
+    Some("NTFS node"),      // 129
+    Some("NTFS fnode"),     // 130
+    Some("NTFS dir"),       // 131
+    Some("NTFS hash"),      // 132
+    Some("NTFS attr"),      // 133
+    Some("NTFS data"),      // 134
+    Some("NTFS decomp"),    // 135
+    Some("NTFS vrun"),      // 136
+    Some("kqueue"),         // 137
+    None,                   // 138
+    Some("SYN cache"),      // 139
+    Some("UDF mount"),      // 140
+    Some("UDF file entry"), // 141
+    Some("UDF file id"),    // 142
+    None,                   // 143
+    Some("AGP Memory"),     // 144
+    Some("DRM"),            // 145
+];
 
 /// `struct kmemstats`: the statistics of one memory type (`kern.malloc.kmemstat.<type>`).
 #[repr(C)]
@@ -198,6 +534,16 @@ mod tests {
     }
 
     #[test]
+    fn names_follow_the_numbers() {
+        assert_eq!(INITKMEMNAMES[M_FREE as usize], Some("free"));
+        assert_eq!(INITKMEMNAMES[M_TEMP as usize], Some("temp"));
+        assert_eq!(INITKMEMNAMES[M_DRM as usize], Some("DRM"));
+        assert_eq!(INITKMEMNAMES[1], None);
+        assert_eq!(INITKMEMNAMES[143], None);
+        assert_eq!(INITKMEMNAMES.len(), M_LAST as usize);
+    }
+
+    #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_header() {
         use crate::base::reftest::{assert_complete, assert_defines, defines};
@@ -206,7 +552,44 @@ mod tests {
             KERN_MALLOC_BUCKETS, KERN_MALLOC_BUCKET, KERN_MALLOC_KMEMNAMES,
             KERN_MALLOC_KMEMSTATS, KERN_MALLOC_MAXID);
         assert_complete(&defs, "KERN_MALLOC_", &ours);
-        assert_defines!(defs; M_LAST, MINBUCKET);
+        assert_defines!(defs; MINBUCKET);
+        let ours = assert_defines!(defs;
+            M_LAST, M_WAITOK, M_NOWAIT, M_CANFAIL, M_ZERO, M_FREE, M_DEVBUF, M_PCB,
+            M_RTABLE, M_PF, M_IFADDR, M_IFGROUP, M_SYSCTL, M_COUNTERS, M_IOCTLOPS,
+            M_IOV, M_MOUNT, M_NFSREQ, M_NFSMNT, M_LOG, M_VNODE, M_DQUOT, M_UFSMNT,
+            M_SHM, M_VMMAP, M_SEM, M_DIRHASH, M_ACPI, M_VMPMAP, M_FILEDESC, M_SIGIO,
+            M_PROC, M_SUBPROC, M_MFSNODE, M_NETADDR, M_NFSSVC, M_NFSD, M_IPMOPTS,
+            M_IPMADDR, M_IFMADDR, M_MRTABLE, M_ISOFSMNT, M_ISOFSNODE, M_MSDOSFSMNT,
+            M_MSDOSFSFAT, M_MSDOSFSNODE, M_TTYS, M_EXEC, M_MISCFSMNT, M_FUSEFS, M_PFKEY,
+            M_TDB, M_XDATA, M_PAGEDEP, M_INODEDEP, M_NEWBLK, M_INDIRDEP, M_VMSWAP,
+            M_UVMAMAP, M_UVMAOBJ, M_PINSYSCALL, M_USB, M_USBDEV, M_USBHC, M_WITNESS,
+            M_MEMDESC, M_CRYPTO_DATA, M_CREDENTIALS, M_IP6OPT, M_IP6NDP, M_TEMP,
+            M_NTFSMNT, M_NTFSNTNODE, M_NTFSFNODE, M_NTFSDIR, M_NTFSNTHASH,
+            M_NTFSNTVATTR, M_NTFSRDATA, M_NTFSDECOMP, M_NTFSRUN, M_KEVENT, M_SYNCACHE,
+            M_UDFMOUNT, M_UDFFENTRY, M_UDFFID, M_AGP, M_DRM);
+        assert_complete(&defs, "M_", &ours);
+    }
+
+    /// `INITKMEMNAMES`, string by string.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn names_match_the_c_header() {
+        let path = crate::base::reftest::openbsd_src().join("sys/sys/malloc.h");
+        let text = std::fs::read_to_string(path).expect("the header");
+        let (_, rest) = text.split_once("INITKMEMNAMES {").expect("the names");
+        let (body, _) = rest.split_once("\n}").expect("their end");
+        let names: std::vec::Vec<Option<&str>> = body
+            .lines()
+            .filter_map(|l| l.split("/*").next())
+            .flat_map(|l| l.split(','))
+            .map(|w| w.trim_matches([' ', '\t', '\\']))
+            .filter(|w| !w.is_empty())
+            .map(|w| match w {
+                "NULL" => None,
+                _ => Some(w.trim_matches('"')),
+            })
+            .collect();
+        assert_eq!(names, INITKMEMNAMES);
     }
 }
 /* </TESTS> */

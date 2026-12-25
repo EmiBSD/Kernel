@@ -150,11 +150,11 @@ use crate::fs::word::U32Word;
 use crate::proc::ProcGlue;
 use crate::vm::io::MAXBSIZE;
 
+/// `M_MSDOSFSFAT`: the malloc type of the in-use bitmaps (`vmstat -m`'s `MSDOSFS fat`).
+pub use sysdefs::base::malloc::M_MSDOSFSFAT;
 /// `M_MSDOSFSMNT`: the malloc type of the msdos mount structures (`<sys/malloc.h>`;
 /// `vmstat -m`'s `MSDOSFS mount`).
-pub const M_MSDOSFSMNT: i32 = 59;
-/// `M_MSDOSFSFAT`: the malloc type of the in-use bitmaps (`vmstat -m`'s `MSDOSFS fat`).
-pub const M_MSDOSFSFAT: i32 = 60;
+pub use sysdefs::base::malloc::M_MSDOSFSMNT;
 
 /// `MSDOSFSMNT_MNTOPT`: all the `<sys/mount.h>` flags.
 pub const MSDOSFSMNT_MNTOPT: u32 =

@@ -76,7 +76,6 @@
 //!   `sys_sigreturn`'s the machine's trait for it (`machine::MachineSignal`).
 //! - N8.9d: `coredump`, a stub that stopped before the file, is `kernel::proc::coredump`, whole.
 
-use crate::sys::malloc::M_SIGIO;
 use crate::sys::proc::curproc_pin;
 use crate::sys::proc::{Proc, Process};
 use crate::sys::signalvar::SignalType;
@@ -106,7 +105,7 @@ pub fn ptsignal(p: &Proc, signum: i32, type_: SignalType) {
 const _: () = {
     assert!(kernel::sig::sigio::TIOCSPGRP == TIOCSPGRP);
     assert!(kernel::sig::sigio::TIOCGPGRP == TIOCGPGRP);
-    assert!(kernel::sig::sigio::M_SIGIO == M_SIGIO);
+    assert!(kernel::sig::sigio::M_SIGIO == sysdefs::base::malloc::M_SIGIO);
 };
 
 /* </CODE> */

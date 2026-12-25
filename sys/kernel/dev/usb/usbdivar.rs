@@ -140,11 +140,11 @@ use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::time::timeout::Timeout;
 
 /// `M_USB`: USB general (`<sys/malloc.h>`).
-pub const M_USB: i32 = 101;
+pub use sysdefs::base::malloc::M_USB;
 /// `M_USBDEV`: USB device driver.
-pub const M_USBDEV: i32 = 102;
+pub use sysdefs::base::malloc::M_USBDEV;
 /// `M_USBHC`: USB host controller.
-pub const M_USBHC: i32 = 103;
+pub use sysdefs::base::malloc::M_USBHC;
 
 /// `USB_DMA_COHERENT`: `usb_allocmem`'s flag for coherent memory.
 pub const USB_DMA_COHERENT: i32 = 1 << 0;

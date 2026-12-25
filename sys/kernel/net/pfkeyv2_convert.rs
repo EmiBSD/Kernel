@@ -226,6 +226,7 @@ use hal::sync::netlock::NetWriter;
 use hal::sync::rwlock::Witness;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_PFKEY;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::pfkeyv2::{
     SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_EALG_3DESCBC, SADB_EALG_NULL, SADB_EXT_MAX,
@@ -275,9 +276,6 @@ use crate::netinet::ip_ipsp::{
     IdsRef, IpsecId, IpsecIds, IpsecIdsNew, IpsecInit, Tdb, ipsp_ids_insert, tdb_set_tag,
 };
 use crate::netinet6::in6_src::in6_embedscope;
-
-/// `M_PFKEY`: the malloc type of `PF_KEY`'s buffers (`sys/malloc.h`).
-const M_PFKEY: i32 = 74;
 
 /// The flags of a `struct sadb_sa` and the SA's own for each: [`import_sa`]'s and
 /// [`export_sa`]'s one table.

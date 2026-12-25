@@ -154,6 +154,7 @@ use hal::sync::sleep::{INFSLP, PCATCH, PWAIT, wakeup, wakeup_one};
 use hal::sync::slot::ReadMostly;
 use hal::user::bytes_of_mut;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::file::fcntl::O_EXCL;
 
@@ -178,9 +179,6 @@ use crate::proc::{ProcGlue, Thread};
 
 /// `NFUSE`: the number of fuse pseudo-devices (`pseudo-device fuse` in GENERIC: 1).
 pub const NFUSE: i32 = 1;
-
-/// `M_DEVBUF` (`<sys/malloc.h>`): device driver memory (the device's block).
-const M_DEVBUF: i32 = 2;
 
 /// `struct fuse_d`: an open fuse(4) device.
 pub struct FuseD<G: ProcGlue> {

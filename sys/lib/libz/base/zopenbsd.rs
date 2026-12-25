@@ -40,7 +40,7 @@
 //!
 //! The C's `zcalloc` is `mallocarray(items, size, M_DEVBUF, M_NOWAIT)`: it may fail, and zlib
 //! turns the failure into `Z_MEM_ERROR`. The Rust functions keep that: they allocate through
-//! the global allocator (malloc(9) in the kernel, `sys/kern/rust_alloc.rs`) and return `None`
+//! the global allocator (malloc(9) in the kernel, `hal::mem::galloc`) and return `None`
 //! instead of aborting when it has no memory. They also stand for zutil.h's `ZALLOC`, `ZFREE`
 //! and `TRY_FREE`, which call `zcalloc`/`zcfree` through the stream.
 //!

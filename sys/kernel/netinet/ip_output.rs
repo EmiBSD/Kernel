@@ -171,6 +171,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_IPMOPTS;
 use sysdefs::net::if_::{
     IFCAP_CSUM_IPv4, IFCAP_CSUM_TCPv4, IFCAP_CSUM_UDPv4, IFCAP_TSOv4, IFF_BROADCAST, IFF_LOOPBACK,
     IFF_MULTICAST, IFF_SIMPLEX,
@@ -253,8 +254,6 @@ const SIN_LEN: usize = 16;
 const SIN_ADDR: usize = 4;
 /// `sizeof(struct in_addr)`.
 const IN_ADDR_LEN: usize = size_of::<InAddr>();
-/// `M_IPMOPTS`: internet multicast options (`malloc.h`).
-const M_IPMOPTS: i32 = 53;
 
 /// `mtod(m, struct ip *)`, read: the IP header at the start of `m`'s data, in place when it
 /// is aligned for one, copied otherwise. `panic(9)` when the first mbuf holds less than a
