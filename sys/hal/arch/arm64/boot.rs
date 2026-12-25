@@ -192,6 +192,12 @@ pub struct BootRecord {
     block: Range<u64>,
     /// The device tree.
     fdt: Range<u64>,
+    /// `esym`: the end of the symbols.
+    symbols_end: Vaddr,
+    /// Where physical address 0 is in the direct map.
+    direct_base: Vaddr,
+    /// The direct map's level-1 table, until the pmap adopts it.
+    direct: &'static [AtomicU64; VP_IDX1_CNT],
 }
 
 /// The one record, made by [`boot_landing`].
@@ -223,6 +229,9 @@ pub(super) extern "C" fn boot_landing(abp: &Arm64Bootparams) -> LoaderArgs {
         phys_off,
         block,
         fdt,
+        symbols_end: Vaddr::new(esym.load(Ordering::Relaxed) as usize),
+        direct_base: Vaddr::new(DIRECT_BASE),
+        direct: &pagetable_l1_direct,
     });
     match BOOT.get() {
         Some(r) => LoaderArgs::new(r),
@@ -233,20 +242,26 @@ pub(super) extern "C" fn boot_landing(abp: &Arm64Bootparams) -> LoaderArgs {
 /// The device tree at physical `config`: its header mapped, then all of it, and named to
 /// `hal::mem::fdtblob`. `None` without one (address 0, a wrong magic, out of the direct map).
 fn tree(config: u64) -> Option<Range<u64>> {
-    if config == 0 || !extend(config, config.checked_add(FDT_HEAD_LEN)?) {
+    if config == 0
+        || !extend(
+            &pagetable_l1_direct,
+            config,
+            config.checked_add(FDT_HEAD_LEN)?,
+        )
+    {
         return None;
     }
     // The direct map has no other name in the program: the pointer takes the provenance every
     // view of loader memory shares.
     let size = fdtblob::probe(ptr::with_exposed_provenance(DIRECT_BASE + config as usize));
     let end = config.checked_add(size as u64)?;
-    (size != 0 && extend(config, end)).then_some(config..end)
+    (size != 0 && extend(&pagetable_l1_direct, config, end)).then_some(config..end)
 }
 
-/// Maps the gigabytes of physical `[start, end)` that the direct map does not have yet; `false`
-/// past the 512 GB of its table.
-fn extend(start: u64, end: u64) -> bool {
-    match direct_extend(&pagetable_l1_direct, start, end) {
+/// Maps in `table`, the direct map's, the gigabytes of physical `[start, end)` it does not have
+/// yet; `false` past the 512 GB it covers.
+fn extend(table: &[AtomicU64; VP_IDX1_CNT], start: u64, end: u64) -> bool {
+    match direct_extend(table, start, end) {
         Some(0) => true,
         // The walker sees the new entries before the next access through them.
         Some(_) => {
@@ -273,7 +288,7 @@ impl BootRecord {
 
     /// [`LoaderArgs::symbols_end`].
     pub(crate) fn symbols_end(&self) -> Vaddr {
-        Vaddr::new(esym.load(Ordering::Relaxed) as usize)
+        self.symbols_end
     }
 
     /// [`LoaderArgs::load_block`].
@@ -286,7 +301,7 @@ impl BootRecord {
 
     /// [`LoaderArgs::direct_base`].
     pub(crate) fn direct_base(&self) -> Vaddr {
-        Vaddr::new(DIRECT_BASE)
+        self.direct_base
     }
 
     /// [`LoaderArgs::direct_map`].
@@ -296,13 +311,13 @@ impl BootRecord {
                 "direct_map: {start:#x}-{end:#x} after pmap_bootstrap"
             ));
         }
-        extend(start, end)
+        extend(self.direct, start, end)
     }
 
     /// [`LoaderArgs::read_phys`].
     pub(crate) fn read_phys(&self, pa: u64, dst: &mut [u8]) -> Result<(), OutOfReach> {
         let refused = [self.block.clone(), self.fdt.clone()];
-        if bootstrapped() || !loader_bytes_ok(&pagetable_l1_direct, pa, dst.len(), &refused) {
+        if bootstrapped() || !loader_bytes_ok(self.direct, pa, dst.len(), &refused) {
             return Err(OutOfReach);
         }
         let src = ptr::with_exposed_provenance::<u8>(DIRECT_BASE + pa as usize);
