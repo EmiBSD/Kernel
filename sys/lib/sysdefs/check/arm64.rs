@@ -13693,6 +13693,808 @@ const _: () = {
     }
 };
 
+// netinet6/in6.rs: netinet6/in6.h
+const _: () = {
+    use crate::netinet6::in6::*;
+
+    c_value! {
+        INET6_ADDRSTRLEN = 46;
+        __IPV6_ADDR_INT32_ONE = 0x1000000;
+        __IPV6_ADDR_INT32_TWO = 0x2000000;
+        __IPV6_ADDR_INT32_MNL = 511;
+        __IPV6_ADDR_INT32_MLL = 767;
+        __IPV6_ADDR_INT32_SMP = 0xffff0000;
+        __IPV6_ADDR_INT16_ULL = 33022;
+        __IPV6_ADDR_INT16_USL = 49406;
+        __IPV6_ADDR_INT16_MLL = 767;
+        __IPV6_ADDR_SCOPE_NODELOCAL = 1;
+        __IPV6_ADDR_SCOPE_INTFACELOCAL = 1;
+        __IPV6_ADDR_SCOPE_LINKLOCAL = 2;
+        __IPV6_ADDR_SCOPE_SITELOCAL = 5;
+        __IPV6_ADDR_SCOPE_ORGLOCAL = 8;
+        __IPV6_ADDR_SCOPE_GLOBAL = 14;
+        IPV6_UNICAST_HOPS = 4;
+        IPV6_MULTICAST_IF = 9;
+        IPV6_MULTICAST_HOPS = 10;
+        IPV6_MULTICAST_LOOP = 11;
+        IPV6_JOIN_GROUP = 12;
+        IPV6_LEAVE_GROUP = 13;
+        IPV6_PORTRANGE = 14;
+        ICMP6_FILTER = 18;
+        IPV6_CHECKSUM = 26;
+        IPV6_V6ONLY = 27;
+        IPV6_RTHDRDSTOPTS = 35;
+        IPV6_RECVPKTINFO = 36;
+        IPV6_RECVHOPLIMIT = 37;
+        IPV6_RECVRTHDR = 38;
+        IPV6_RECVHOPOPTS = 39;
+        IPV6_RECVDSTOPTS = 40;
+        IPV6_USE_MIN_MTU = 42;
+        IPV6_RECVPATHMTU = 43;
+        IPV6_PATHMTU = 44;
+        IPV6_PKTINFO = 46;
+        IPV6_HOPLIMIT = 47;
+        IPV6_NEXTHOP = 48;
+        IPV6_HOPOPTS = 49;
+        IPV6_DSTOPTS = 50;
+        IPV6_RTHDR = 51;
+        IPV6_AUTH_LEVEL = 53;
+        IPV6_ESP_TRANS_LEVEL = 54;
+        IPV6_ESP_NETWORK_LEVEL = 55;
+        IPSEC6_OUTSA = 56;
+        IPV6_RECVTCLASS = 57;
+        IPV6_AUTOFLOWLABEL = 59;
+        IPV6_IPCOMP_LEVEL = 60;
+        IPV6_TCLASS = 61;
+        IPV6_DONTFRAG = 62;
+        IPV6_PIPEX = 63;
+        IPV6_RECVDSTPORT = 64;
+        IPV6_MINHOPCOUNT = 65;
+        IPV6_RTABLE = 4129;
+        IPV6_RTHDR_LOOSE = 0;
+        IPV6_RTHDR_TYPE_0 = 0;
+        IPV6_DEFAULT_MULTICAST_HOPS = 1;
+        IPV6_DEFAULT_MULTICAST_LOOP = 1;
+        IPV6_PORTRANGE_DEFAULT = 0;
+        IPV6_PORTRANGE_HIGH = 1;
+        IPV6_PORTRANGE_LOW = 2;
+        IPV6PROTO_MAXID = 259;
+        IPV6CTL_FORWARDING = 1;
+        IPV6CTL_SENDREDIRECTS = 2;
+        IPV6CTL_DEFHLIM = 3;
+        IPV6CTL_FORWSRCRT = 5;
+        IPV6CTL_STATS = 6;
+        IPV6CTL_MRTSTATS = 7;
+        IPV6CTL_MRTPROTO = 8;
+        IPV6CTL_MAXFRAGPACKETS = 9;
+        IPV6CTL_SOURCECHECK = 10;
+        IPV6CTL_SOURCECHECK_LOGINT = 11;
+        IPV6CTL_ACCEPT_RTADV = 12;
+        IPV6CTL_LOG_INTERVAL = 14;
+        IPV6CTL_HDRNESTLIMIT = 15;
+        IPV6CTL_DAD_COUNT = 16;
+        IPV6CTL_AUTO_FLOWLABEL = 17;
+        IPV6CTL_DEFMCASTHLIM = 18;
+        IPV6CTL_MAXFRAGS = 41;
+        IPV6CTL_MFORWARDING = 42;
+        IPV6CTL_MULTIPATH = 43;
+        IPV6CTL_MCAST_PMTU = 44;
+        IPV6CTL_NEIGHBORGCTHRESH = 45;
+        IPV6CTL_MAXDYNROUTES = 48;
+        IPV6CTL_DAD_PENDING = 49;
+        IPV6CTL_MTUDISCTIMEOUT = 50;
+        IPV6CTL_IFQUEUE = 51;
+        IPV6CTL_MRTMIF = 52;
+        IPV6CTL_MRTMFC = 53;
+        IPV6CTL_MAXID = 54;
+    }
+    c_member! {
+        IN6ADDR_ANY_INIT.s6_addr.len() => 16;
+        IN6ADDR_ANY_INIT.s6_addr[0] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[1] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[2] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[3] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[4] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[5] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[6] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[7] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[8] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[9] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[10] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[11] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[12] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[13] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[14] => 0;
+        IN6ADDR_ANY_INIT.s6_addr[15] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr.len() => 16;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[0] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[1] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[2] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[3] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[4] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[5] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[6] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[7] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[8] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[9] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[10] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[11] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[12] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[13] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[14] => 0;
+        IN6ADDR_LOOPBACK_INIT.s6_addr[15] => 1;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr.len() => 16;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[0] => 255;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[1] => 1;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[2] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[3] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[4] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[5] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[6] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[7] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[8] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[9] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[10] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[11] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[12] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[13] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[14] => 0;
+        IN6ADDR_NODELOCAL_ALLNODES_INIT.s6_addr[15] => 1;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr.len() => 16;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[0] => 255;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[1] => 1;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[2] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[3] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[4] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[5] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[6] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[7] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[8] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[9] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[10] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[11] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[12] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[13] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[14] => 0;
+        IN6ADDR_INTFACELOCAL_ALLNODES_INIT.s6_addr[15] => 1;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr.len() => 16;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[0] => 255;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[1] => 2;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[2] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[3] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[4] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[5] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[6] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[7] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[8] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[9] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[10] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[11] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[12] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[13] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[14] => 0;
+        IN6ADDR_LINKLOCAL_ALLNODES_INIT.s6_addr[15] => 1;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr.len() => 16;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[0] => 255;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[1] => 2;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[2] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[3] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[4] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[5] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[6] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[7] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[8] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[9] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[10] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[11] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[12] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[13] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[14] => 0;
+        IN6ADDR_LINKLOCAL_ALLROUTERS_INIT.s6_addr[15] => 2;
+        IN6MASK0.s6_addr.len() => 16;
+        IN6MASK0.s6_addr[0] => 0;
+        IN6MASK0.s6_addr[1] => 0;
+        IN6MASK0.s6_addr[2] => 0;
+        IN6MASK0.s6_addr[3] => 0;
+        IN6MASK0.s6_addr[4] => 0;
+        IN6MASK0.s6_addr[5] => 0;
+        IN6MASK0.s6_addr[6] => 0;
+        IN6MASK0.s6_addr[7] => 0;
+        IN6MASK0.s6_addr[8] => 0;
+        IN6MASK0.s6_addr[9] => 0;
+        IN6MASK0.s6_addr[10] => 0;
+        IN6MASK0.s6_addr[11] => 0;
+        IN6MASK0.s6_addr[12] => 0;
+        IN6MASK0.s6_addr[13] => 0;
+        IN6MASK0.s6_addr[14] => 0;
+        IN6MASK0.s6_addr[15] => 0;
+        IN6MASK32.s6_addr.len() => 16;
+        IN6MASK32.s6_addr[0] => 255;
+        IN6MASK32.s6_addr[1] => 255;
+        IN6MASK32.s6_addr[2] => 255;
+        IN6MASK32.s6_addr[3] => 255;
+        IN6MASK32.s6_addr[4] => 0;
+        IN6MASK32.s6_addr[5] => 0;
+        IN6MASK32.s6_addr[6] => 0;
+        IN6MASK32.s6_addr[7] => 0;
+        IN6MASK32.s6_addr[8] => 0;
+        IN6MASK32.s6_addr[9] => 0;
+        IN6MASK32.s6_addr[10] => 0;
+        IN6MASK32.s6_addr[11] => 0;
+        IN6MASK32.s6_addr[12] => 0;
+        IN6MASK32.s6_addr[13] => 0;
+        IN6MASK32.s6_addr[14] => 0;
+        IN6MASK32.s6_addr[15] => 0;
+        IN6MASK64.s6_addr.len() => 16;
+        IN6MASK64.s6_addr[0] => 255;
+        IN6MASK64.s6_addr[1] => 255;
+        IN6MASK64.s6_addr[2] => 255;
+        IN6MASK64.s6_addr[3] => 255;
+        IN6MASK64.s6_addr[4] => 255;
+        IN6MASK64.s6_addr[5] => 255;
+        IN6MASK64.s6_addr[6] => 255;
+        IN6MASK64.s6_addr[7] => 255;
+        IN6MASK64.s6_addr[8] => 0;
+        IN6MASK64.s6_addr[9] => 0;
+        IN6MASK64.s6_addr[10] => 0;
+        IN6MASK64.s6_addr[11] => 0;
+        IN6MASK64.s6_addr[12] => 0;
+        IN6MASK64.s6_addr[13] => 0;
+        IN6MASK64.s6_addr[14] => 0;
+        IN6MASK64.s6_addr[15] => 0;
+        IN6MASK96.s6_addr.len() => 16;
+        IN6MASK96.s6_addr[0] => 255;
+        IN6MASK96.s6_addr[1] => 255;
+        IN6MASK96.s6_addr[2] => 255;
+        IN6MASK96.s6_addr[3] => 255;
+        IN6MASK96.s6_addr[4] => 255;
+        IN6MASK96.s6_addr[5] => 255;
+        IN6MASK96.s6_addr[6] => 255;
+        IN6MASK96.s6_addr[7] => 255;
+        IN6MASK96.s6_addr[8] => 255;
+        IN6MASK96.s6_addr[9] => 255;
+        IN6MASK96.s6_addr[10] => 255;
+        IN6MASK96.s6_addr[11] => 255;
+        IN6MASK96.s6_addr[12] => 0;
+        IN6MASK96.s6_addr[13] => 0;
+        IN6MASK96.s6_addr[14] => 0;
+        IN6MASK96.s6_addr[15] => 0;
+        IN6MASK128.s6_addr.len() => 16;
+        IN6MASK128.s6_addr[0] => 255;
+        IN6MASK128.s6_addr[1] => 255;
+        IN6MASK128.s6_addr[2] => 255;
+        IN6MASK128.s6_addr[3] => 255;
+        IN6MASK128.s6_addr[4] => 255;
+        IN6MASK128.s6_addr[5] => 255;
+        IN6MASK128.s6_addr[6] => 255;
+        IN6MASK128.s6_addr[7] => 255;
+        IN6MASK128.s6_addr[8] => 255;
+        IN6MASK128.s6_addr[9] => 255;
+        IN6MASK128.s6_addr[10] => 255;
+        IN6MASK128.s6_addr[11] => 255;
+        IN6MASK128.s6_addr[12] => 255;
+        IN6MASK128.s6_addr[13] => 255;
+        IN6MASK128.s6_addr[14] => 255;
+        IN6MASK128.s6_addr[15] => 255;
+    }
+    c_differs! {
+        align In6Addr: not 4;
+    }
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&In6Addr) = |v| {
+        let In6Addr { s6_addr: _ } = v;
+    };
+    // struct in6_addr
+    c_layout! { In6Addr: 16, _ {
+        s6_addr: 0, 16;
+    } }
+    // struct sockaddr_in6
+    c_layout! { SockaddrIn6: 28, 4 {
+        sin6_len: 0, 1;
+        sin6_family: 1, 1;
+        sin6_port: 2, 2;
+        sin6_flowinfo: 4, 4;
+        sin6_addr: 8, 16;
+        sin6_scope_id: 24, 4;
+    } }
+    // struct ipv6_mreq
+    c_layout! { Ipv6Mreq: 20, 4 {
+        ipv6mr_multiaddr: 0, 16;
+        ipv6mr_interface: 16, 4;
+    } }
+    // struct in6_pktinfo
+    c_layout! { In6Pktinfo: 20, 4 {
+        ipi6_addr: 0, 16;
+        ipi6_ifindex: 16, 4;
+    } }
+    // struct ip6_mtuinfo
+    c_layout! { Ip6Mtuinfo: 32, 4 {
+        ip6m_addr: 0, 28;
+        ip6m_mtu: 28, 4;
+    } }
+    c_field_sign! {
+        SockaddrIn6.sin6_len: unsigned;
+        SockaddrIn6.sin6_family: unsigned;
+        SockaddrIn6.sin6_port: unsigned;
+        SockaddrIn6.sin6_flowinfo: unsigned;
+        SockaddrIn6.sin6_scope_id: unsigned;
+        Ipv6Mreq.ipv6mr_interface: unsigned;
+        In6Pktinfo.ipi6_ifindex: unsigned;
+        Ip6Mtuinfo.ip6m_mtu: unsigned;
+    }
+};
+
+// netinet6/in6_var.rs: netinet6/in6_var.h
+const _: () = {
+    use crate::netinet6::in6_var::*;
+
+    c_value! {
+        SIOCDIFADDR_IN6 = 0x81206919;
+        SIOCAIFADDR_IN6 = 0x8080691a;
+        SIOCGIFDSTADDR_IN6 = 0xc1206922;
+        SIOCGIFNETMASK_IN6 = 0xc1206925;
+        SIOCGIFAFLAG_IN6 = 0xc1206949;
+        SIOCGIFINFO_IN6 = 0xc018696c;
+        SIOCGNBRINFO_IN6 = 0xc038694e;
+        SIOCGIFALIFETIME_IN6 = 0xc1206951;
+        SIOCGETSGCNT_IN6 = 0xc050756a;
+        SIOCGETMIFCNT_IN6 = 0xc028756b;
+        IN6_IFF_ANYCAST = 1;
+        IN6_IFF_TENTATIVE = 2;
+        IN6_IFF_DUPLICATED = 4;
+        IN6_IFF_DETACHED = 8;
+        IN6_IFF_DEPRECATED = 16;
+        IN6_IFF_AUTOCONF = 64;
+        IN6_IFF_TEMPORARY = 128;
+    }
+    // struct in6_addrlifetime
+    c_layout! { In6Addrlifetime: 24, 8 {
+        ia6t_expire: 0, 8;
+        ia6t_preferred: 8, 8;
+        ia6t_vltime: 16, 4;
+        ia6t_pltime: 20, 4;
+    } }
+    // struct in6_ifstat
+    c_layout! { In6Ifstat: 160, 8 {
+        ifs6_in_receive: 0, 8;
+        ifs6_in_hdrerr: 8, 8;
+        ifs6_in_toobig: 16, 8;
+        ifs6_in_noroute: 24, 8;
+        ifs6_in_addrerr: 32, 8;
+        ifs6_in_protounknown: 40, 8;
+        ifs6_in_truncated: 48, 8;
+        ifs6_in_discard: 56, 8;
+        ifs6_in_deliver: 64, 8;
+        ifs6_out_forward: 72, 8;
+        ifs6_out_request: 80, 8;
+        ifs6_out_discard: 88, 8;
+        ifs6_out_fragok: 96, 8;
+        ifs6_out_fragfail: 104, 8;
+        ifs6_out_fragcreat: 112, 8;
+        ifs6_reass_reqd: 120, 8;
+        ifs6_reass_ok: 128, 8;
+        ifs6_reass_fail: 136, 8;
+        ifs6_in_mcast: 144, 8;
+        ifs6_out_mcast: 152, 8;
+    } }
+    // struct icmp6_ifstat
+    c_layout! { Icmp6Ifstat: 272, 8 {
+        ifs6_in_msg: 0, 8;
+        ifs6_in_error: 8, 8;
+        ifs6_in_dstunreach: 16, 8;
+        ifs6_in_adminprohib: 24, 8;
+        ifs6_in_timeexceed: 32, 8;
+        ifs6_in_paramprob: 40, 8;
+        ifs6_in_pkttoobig: 48, 8;
+        ifs6_in_echo: 56, 8;
+        ifs6_in_echoreply: 64, 8;
+        ifs6_in_routersolicit: 72, 8;
+        ifs6_in_routeradvert: 80, 8;
+        ifs6_in_neighborsolicit: 88, 8;
+        ifs6_in_neighboradvert: 96, 8;
+        ifs6_in_redirect: 104, 8;
+        ifs6_in_mldquery: 112, 8;
+        ifs6_in_mldreport: 120, 8;
+        ifs6_in_mlddone: 128, 8;
+        ifs6_out_msg: 136, 8;
+        ifs6_out_error: 144, 8;
+        ifs6_out_dstunreach: 152, 8;
+        ifs6_out_adminprohib: 160, 8;
+        ifs6_out_timeexceed: 168, 8;
+        ifs6_out_paramprob: 176, 8;
+        ifs6_out_pkttoobig: 184, 8;
+        ifs6_out_echo: 192, 8;
+        ifs6_out_echoreply: 200, 8;
+        ifs6_out_routersolicit: 208, 8;
+        ifs6_out_routeradvert: 216, 8;
+        ifs6_out_neighborsolicit: 224, 8;
+        ifs6_out_neighboradvert: 232, 8;
+        ifs6_out_redirect: 240, 8;
+        ifs6_out_mldquery: 248, 8;
+        ifs6_out_mldreport: 256, 8;
+        ifs6_out_mlddone: 264, 8;
+    } }
+    // struct in6_ifreq
+    c_layout! { In6Ifreq: 288, 8 {
+        ifr_name: 0, 16;
+        ifr_ifru: 16, 272;
+    } }
+    // struct in6_aliasreq
+    c_layout! { In6Aliasreq: 128, 8 {
+        ifra_name: 0, 16;
+        ifra_addr: 16, 28;
+        ifra_dstaddr: 44, 28;
+        ifra_prefixmask: 72, 28;
+        ifra_flags: 100, 4;
+        ifra_lifetime: 104, 24;
+    } }
+    c_field_sign! {
+        In6Addrlifetime.ia6t_expire: signed;
+        In6Addrlifetime.ia6t_preferred: signed;
+        In6Addrlifetime.ia6t_vltime: unsigned;
+        In6Addrlifetime.ia6t_pltime: unsigned;
+        In6Ifstat.ifs6_in_receive: unsigned;
+        In6Ifstat.ifs6_in_hdrerr: unsigned;
+        In6Ifstat.ifs6_in_toobig: unsigned;
+        In6Ifstat.ifs6_in_noroute: unsigned;
+        In6Ifstat.ifs6_in_addrerr: unsigned;
+        In6Ifstat.ifs6_in_protounknown: unsigned;
+        In6Ifstat.ifs6_in_truncated: unsigned;
+        In6Ifstat.ifs6_in_discard: unsigned;
+        In6Ifstat.ifs6_in_deliver: unsigned;
+        In6Ifstat.ifs6_out_forward: unsigned;
+        In6Ifstat.ifs6_out_request: unsigned;
+        In6Ifstat.ifs6_out_discard: unsigned;
+        In6Ifstat.ifs6_out_fragok: unsigned;
+        In6Ifstat.ifs6_out_fragfail: unsigned;
+        In6Ifstat.ifs6_out_fragcreat: unsigned;
+        In6Ifstat.ifs6_reass_reqd: unsigned;
+        In6Ifstat.ifs6_reass_ok: unsigned;
+        In6Ifstat.ifs6_reass_fail: unsigned;
+        In6Ifstat.ifs6_in_mcast: unsigned;
+        In6Ifstat.ifs6_out_mcast: unsigned;
+        Icmp6Ifstat.ifs6_in_msg: unsigned;
+        Icmp6Ifstat.ifs6_in_error: unsigned;
+        Icmp6Ifstat.ifs6_in_dstunreach: unsigned;
+        Icmp6Ifstat.ifs6_in_adminprohib: unsigned;
+        Icmp6Ifstat.ifs6_in_timeexceed: unsigned;
+        Icmp6Ifstat.ifs6_in_paramprob: unsigned;
+        Icmp6Ifstat.ifs6_in_pkttoobig: unsigned;
+        Icmp6Ifstat.ifs6_in_echo: unsigned;
+        Icmp6Ifstat.ifs6_in_echoreply: unsigned;
+        Icmp6Ifstat.ifs6_in_routersolicit: unsigned;
+        Icmp6Ifstat.ifs6_in_routeradvert: unsigned;
+        Icmp6Ifstat.ifs6_in_neighborsolicit: unsigned;
+        Icmp6Ifstat.ifs6_in_neighboradvert: unsigned;
+        Icmp6Ifstat.ifs6_in_redirect: unsigned;
+        Icmp6Ifstat.ifs6_in_mldquery: unsigned;
+        Icmp6Ifstat.ifs6_in_mldreport: unsigned;
+        Icmp6Ifstat.ifs6_in_mlddone: unsigned;
+        Icmp6Ifstat.ifs6_out_msg: unsigned;
+        Icmp6Ifstat.ifs6_out_error: unsigned;
+        Icmp6Ifstat.ifs6_out_dstunreach: unsigned;
+        Icmp6Ifstat.ifs6_out_adminprohib: unsigned;
+        Icmp6Ifstat.ifs6_out_timeexceed: unsigned;
+        Icmp6Ifstat.ifs6_out_paramprob: unsigned;
+        Icmp6Ifstat.ifs6_out_pkttoobig: unsigned;
+        Icmp6Ifstat.ifs6_out_echo: unsigned;
+        Icmp6Ifstat.ifs6_out_echoreply: unsigned;
+        Icmp6Ifstat.ifs6_out_routersolicit: unsigned;
+        Icmp6Ifstat.ifs6_out_routeradvert: unsigned;
+        Icmp6Ifstat.ifs6_out_neighborsolicit: unsigned;
+        Icmp6Ifstat.ifs6_out_neighboradvert: unsigned;
+        Icmp6Ifstat.ifs6_out_redirect: unsigned;
+        Icmp6Ifstat.ifs6_out_mldquery: unsigned;
+        Icmp6Ifstat.ifs6_out_mldreport: unsigned;
+        Icmp6Ifstat.ifs6_out_mlddone: unsigned;
+        In6Ifreq.ifr_name: unsigned;
+        In6Aliasreq.ifra_name: unsigned;
+        In6Aliasreq.ifra_flags: signed;
+    }
+};
+
+// netinet6/ip6_var.rs: netinet6/ip6_var.h
+const _: () = {
+    use crate::netinet6::ip6_var::*;
+
+    c_value! {
+        IP6S_NCOUNTERS = 401;
+        Ip6statCounters::Ip6sTotal = 0;
+        Ip6statCounters::Ip6sTooshort = 1;
+        Ip6statCounters::Ip6sToosmall = 2;
+        Ip6statCounters::Ip6sFragments = 3;
+        Ip6statCounters::Ip6sFragdropped = 4;
+        Ip6statCounters::Ip6sFragtimeout = 5;
+        Ip6statCounters::Ip6sFragoverflow = 6;
+        Ip6statCounters::Ip6sForward = 7;
+        Ip6statCounters::Ip6sCantforward = 8;
+        Ip6statCounters::Ip6sRedirectsent = 9;
+        Ip6statCounters::Ip6sDelivered = 10;
+        Ip6statCounters::Ip6sLocalout = 11;
+        Ip6statCounters::Ip6sOdropped = 12;
+        Ip6statCounters::Ip6sReassembled = 13;
+        Ip6statCounters::Ip6sFragmented = 14;
+        Ip6statCounters::Ip6sOfragments = 15;
+        Ip6statCounters::Ip6sCantfrag = 16;
+        Ip6statCounters::Ip6sBadoptions = 17;
+        Ip6statCounters::Ip6sNoroute = 18;
+        Ip6statCounters::Ip6sBadvers = 19;
+        Ip6statCounters::Ip6sRawout = 20;
+        Ip6statCounters::Ip6sBadscope = 21;
+        Ip6statCounters::Ip6sNotmember = 22;
+        Ip6statCounters::Ip6sNxthist = 23;
+        Ip6statCounters::Ip6sM1 = 279;
+        Ip6statCounters::Ip6sM2m = 280;
+        Ip6statCounters::Ip6sMext1 = 312;
+        Ip6statCounters::Ip6sMext2m = 313;
+        Ip6statCounters::Ip6sNogif = 314;
+        Ip6statCounters::Ip6sToomanyhdr = 315;
+        Ip6statCounters::Ip6sSourcesNone = 316;
+        Ip6statCounters::Ip6sSourcesSameif = 317;
+        Ip6statCounters::Ip6sSourcesOtherif = 333;
+        Ip6statCounters::Ip6sSourcesSamescope = 349;
+        Ip6statCounters::Ip6sSourcesOtherscope = 365;
+        Ip6statCounters::Ip6sSourcesDeprecated = 381;
+        Ip6statCounters::Ip6sRtcachehit = 397;
+        Ip6statCounters::Ip6sRtcachemiss = 398;
+        Ip6statCounters::Ip6sWrongif = 399;
+        Ip6statCounters::Ip6sIdropped = 400;
+        Ip6statCounters::Ip6sNcounters = 401;
+    }
+    // struct ip6stat
+    c_layout! { Ip6stat: 3208, 8 {
+        ip6s_total: 0, 8;
+        ip6s_tooshort: 8, 8;
+        ip6s_toosmall: 16, 8;
+        ip6s_fragments: 24, 8;
+        ip6s_fragdropped: 32, 8;
+        ip6s_fragtimeout: 40, 8;
+        ip6s_fragoverflow: 48, 8;
+        ip6s_forward: 56, 8;
+        ip6s_cantforward: 64, 8;
+        ip6s_redirectsent: 72, 8;
+        ip6s_delivered: 80, 8;
+        ip6s_localout: 88, 8;
+        ip6s_odropped: 96, 8;
+        ip6s_reassembled: 104, 8;
+        ip6s_fragmented: 112, 8;
+        ip6s_ofragments: 120, 8;
+        ip6s_cantfrag: 128, 8;
+        ip6s_badoptions: 136, 8;
+        ip6s_noroute: 144, 8;
+        ip6s_badvers: 152, 8;
+        ip6s_rawout: 160, 8;
+        ip6s_badscope: 168, 8;
+        ip6s_notmember: 176, 8;
+        ip6s_nxthist: 184, 2048;
+        ip6s_m1: 2232, 8;
+        ip6s_m2m: 2240, 256;
+        ip6s_mext1: 2496, 8;
+        ip6s_mext2m: 2504, 8;
+        ip6s_nogif: 2512, 8;
+        ip6s_toomanyhdr: 2520, 8;
+        ip6s_sources_none: 2528, 8;
+        ip6s_sources_sameif: 2536, 128;
+        ip6s_sources_otherif: 2664, 128;
+        ip6s_sources_samescope: 2792, 128;
+        ip6s_sources_otherscope: 2920, 128;
+        ip6s_sources_deprecated: 3048, 128;
+        ip6s_rtcachehit: 3176, 8;
+        ip6s_rtcachemiss: 3184, 8;
+        ip6s_wrongif: 3192, 8;
+        ip6s_idropped: 3200, 8;
+    } }
+    // enum ip6stat_counters
+    c_layout! { Ip6statCounters: 4, _ {} }
+    c_field_sign! {
+        Ip6stat.ip6s_total: unsigned;
+        Ip6stat.ip6s_tooshort: unsigned;
+        Ip6stat.ip6s_toosmall: unsigned;
+        Ip6stat.ip6s_fragments: unsigned;
+        Ip6stat.ip6s_fragdropped: unsigned;
+        Ip6stat.ip6s_fragtimeout: unsigned;
+        Ip6stat.ip6s_fragoverflow: unsigned;
+        Ip6stat.ip6s_forward: unsigned;
+        Ip6stat.ip6s_cantforward: unsigned;
+        Ip6stat.ip6s_redirectsent: unsigned;
+        Ip6stat.ip6s_delivered: unsigned;
+        Ip6stat.ip6s_localout: unsigned;
+        Ip6stat.ip6s_odropped: unsigned;
+        Ip6stat.ip6s_reassembled: unsigned;
+        Ip6stat.ip6s_fragmented: unsigned;
+        Ip6stat.ip6s_ofragments: unsigned;
+        Ip6stat.ip6s_cantfrag: unsigned;
+        Ip6stat.ip6s_badoptions: unsigned;
+        Ip6stat.ip6s_noroute: unsigned;
+        Ip6stat.ip6s_badvers: unsigned;
+        Ip6stat.ip6s_rawout: unsigned;
+        Ip6stat.ip6s_badscope: unsigned;
+        Ip6stat.ip6s_notmember: unsigned;
+        Ip6stat.ip6s_nxthist: unsigned;
+        Ip6stat.ip6s_m1: unsigned;
+        Ip6stat.ip6s_m2m: unsigned;
+        Ip6stat.ip6s_mext1: unsigned;
+        Ip6stat.ip6s_mext2m: unsigned;
+        Ip6stat.ip6s_nogif: unsigned;
+        Ip6stat.ip6s_toomanyhdr: unsigned;
+        Ip6stat.ip6s_sources_none: unsigned;
+        Ip6stat.ip6s_sources_sameif: unsigned;
+        Ip6stat.ip6s_sources_otherif: unsigned;
+        Ip6stat.ip6s_sources_samescope: unsigned;
+        Ip6stat.ip6s_sources_otherscope: unsigned;
+        Ip6stat.ip6s_sources_deprecated: unsigned;
+        Ip6stat.ip6s_rtcachehit: unsigned;
+        Ip6stat.ip6s_rtcachemiss: unsigned;
+        Ip6stat.ip6s_wrongif: unsigned;
+        Ip6stat.ip6s_idropped: unsigned;
+    }
+};
+
+// netinet6/mld6.rs: netinet6/mld6.h
+const _: () = {
+    use crate::netinet6::mld6::*;
+
+    c_value! {
+        MLD_MINLEN = 8;
+        MLD_V2_REPORT_MAXRECS = 65535;
+        MLD_DO_NOTHING = 0;
+        MLD_MODE_IS_INCLUDE = 1;
+        MLD_MODE_IS_EXCLUDE = 2;
+        MLD_CHANGE_TO_INCLUDE_MODE = 3;
+        MLD_CHANGE_TO_EXCLUDE_MODE = 4;
+        MLD_ALLOW_NEW_SOURCES = 5;
+        MLD_BLOCK_OLD_SOURCES = 6;
+        MLD_V2_GENERAL_QUERY = 1;
+        MLD_V2_GROUP_QUERY = 2;
+        MLD_V2_GROUP_SOURCE_QUERY = 3;
+        MLD_V1_MAX_RI = 10;
+        MLD_TIMER_SCALE = 1000;
+        MLD_V2_QUERY_MINLEN = 28;
+    }
+    // struct mldv2_query
+    c_layout! { Mldv2Query: 28, 1 {
+        mld_icmp6_hdr: 0, 8;
+        mld_addr: 8, 16;
+        mld_misc: 24, 1;
+        mld_qqi: 25, 1;
+        mld_numsrc: 26, 2;
+    } }
+    // struct mldv2_report
+    c_layout! { Mldv2Report: 8, 1 {
+        mld_icmp6_hdr: 0, 8;
+    } }
+    // struct mldv2_record
+    c_layout! { Mldv2Record: 20, 1 {
+        mr_type: 0, 1;
+        mr_datalen: 1, 1;
+        mr_numsrc: 2, 2;
+        mr_addr: 4, 16;
+    } }
+    c_field_sign! {
+        Mldv2Query.mld_misc: unsigned;
+        Mldv2Query.mld_qqi: unsigned;
+        Mldv2Query.mld_numsrc: unsigned;
+        Mldv2Record.mr_type: unsigned;
+        Mldv2Record.mr_datalen: unsigned;
+        Mldv2Record.mr_numsrc: unsigned;
+    }
+};
+
+// netinet6/nd6.rs: netinet6/nd6.h
+const _: () = {
+    use crate::netinet6::nd6::*;
+
+    c_value! {
+        ND6_LLINFO_PURGE = -3;
+        ND6_LLINFO_NOSTATE = -2;
+        ND6_LLINFO_INCOMPLETE = 0;
+        ND6_LLINFO_REACHABLE = 1;
+        ND6_LLINFO_STALE = 2;
+        ND6_LLINFO_DELAY = 3;
+        ND6_LLINFO_PROBE = 4;
+        ND6_INFINITE_LIFETIME = 0xffffffff;
+    }
+    // struct nd_ifinfo
+    c_layout! { NdIfinfo: 8, 4 {
+        reachable: 0, 4;
+        recalctm: 4, 4;
+    } }
+    // struct in6_nbrinfo
+    c_layout! { In6Nbrinfo: 56, 8 {
+        ifname: 0, 16;
+        addr: 16, 16;
+        expire: 32, 8;
+        asked: 40, 8;
+        isrouter: 48, 4;
+        state: 52, 4;
+    } }
+    // struct in6_ndireq
+    c_layout! { In6Ndireq: 24, 4 {
+        ifname: 0, 16;
+        ndi: 16, 8;
+    } }
+    c_field_sign! {
+        NdIfinfo.reachable: unsigned;
+        NdIfinfo.recalctm: signed;
+        In6Nbrinfo.ifname: unsigned;
+        In6Nbrinfo.expire: signed;
+        In6Nbrinfo.asked: signed;
+        In6Nbrinfo.isrouter: signed;
+        In6Nbrinfo.state: signed;
+        In6Ndireq.ifname: unsigned;
+    }
+};
+
+// netinet6/raw_ip6.rs: netinet6/raw_ip6.h
+const _: () = {
+    use crate::netinet6::raw_ip6::*;
+
+    c_value! {
+        RIPV6CTL_STATS = 1;
+        RIPV6CTL_MAXID = 2;
+        RIP6S_NCOUNTERS = 7;
+    }
+    // struct rip6stat
+    c_layout! { Rip6stat: 56, 8 {
+        rip6s_ipackets: 0, 8;
+        rip6s_isum: 8, 8;
+        rip6s_badsum: 16, 8;
+        rip6s_nosock: 24, 8;
+        rip6s_nosockmcast: 32, 8;
+        rip6s_fullsock: 40, 8;
+        rip6s_opackets: 48, 8;
+    } }
+    c_field_sign! {
+        Rip6stat.rip6s_ipackets: unsigned;
+        Rip6stat.rip6s_isum: unsigned;
+        Rip6stat.rip6s_badsum: unsigned;
+        Rip6stat.rip6s_nosock: unsigned;
+        Rip6stat.rip6s_nosockmcast: unsigned;
+        Rip6stat.rip6s_fullsock: unsigned;
+        Rip6stat.rip6s_opackets: unsigned;
+    }
+};
+
 // proc/exec.rs: sys/exec.h
 const _: () = {
     use crate::proc::exec::*;

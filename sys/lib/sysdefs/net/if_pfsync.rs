@@ -120,6 +120,8 @@
 //!   the C's, and they are only copied in and out of mbuf data.
 //! - `struct pfsync_tdb`'s `dst`, a `union sockaddr_union` (4-byte aligned, which a packed
 //!   structure cannot hold), is its 28 bytes, the size of its largest member.
+//! - `PFSYNC_ACTIONS` is an array of strings, which `c_abi!` cannot compare with the C's
+//!   initializer (`unchecked`); a test-ref test does.
 //!
 //! ## Redesign
 //! - N8.0d: the frame header, subheader, action numbers and names, the action records, the

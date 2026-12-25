@@ -94,8 +94,19 @@
 //! - N6.5a: LZ's image and enum in `bsd`'s `sys/netinet6/ip6_var.rs` -> here, an `abi_pod!`
 //!   image whose words the kernel's per-CPU counters fill (`Counters::read`), the enum shared
 //!   by the kernel and `bsd`'s re-export.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: [`Ip6statCounters`] is `repr(u32)`, the size of the C's `enum`.
 
 use core::mem::size_of;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    kernel after "sys/types.h", "sys/queue.h", "sys/socket.h", "netinet/in.h";
+    struct ip6stat = Ip6stat;
+    kernel enum ip6stat_counters = Ip6statCounters;
+    kernel const ip6s_ncounters = IP6S_NCOUNTERS;
+}
 
 /// `struct ip6stat`: IPv6 statistics, as `sysctl(2)` returns them.
 #[repr(C)]
@@ -239,7 +250,7 @@ const SOURCES: usize = 16;
 
 /// `enum ip6stat_counters`: the per-CPU IPv6 counters, one per word of [`Ip6stat`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
+#[repr(u32)]
 pub enum Ip6statCounters {
     /// `ip6s_total`.
     Ip6sTotal,
@@ -290,11 +301,11 @@ pub enum Ip6statCounters {
     /// `ip6s_nxthist`: the first of 256.
     Ip6sNxthist,
     /// `ip6s_m1`.
-    Ip6sM1 = 23 + NXTHIST,
+    Ip6sM1 = (23 + NXTHIST) as u32,
     /// `ip6s_m2m`: the first of 32.
     Ip6sM2m,
     /// `ip6s_mext1`.
-    Ip6sMext1 = 23 + NXTHIST + 1 + M2M,
+    Ip6sMext1 = (23 + NXTHIST + 1 + M2M) as u32,
     /// `ip6s_mext2m`.
     Ip6sMext2m,
     /// `ip6s_nogif`.
@@ -306,15 +317,15 @@ pub enum Ip6statCounters {
     /// `ip6s_sources_sameif`: the first of 16.
     Ip6sSourcesSameif,
     /// `ip6s_sources_otherif`: the first of 16.
-    Ip6sSourcesOtherif = 23 + NXTHIST + 1 + M2M + 5 + SOURCES,
+    Ip6sSourcesOtherif = (23 + NXTHIST + 1 + M2M + 5 + SOURCES) as u32,
     /// `ip6s_sources_samescope`: the first of 16.
-    Ip6sSourcesSamescope = 23 + NXTHIST + 1 + M2M + 5 + 2 * SOURCES,
+    Ip6sSourcesSamescope = (23 + NXTHIST + 1 + M2M + 5 + 2 * SOURCES) as u32,
     /// `ip6s_sources_otherscope`: the first of 16.
-    Ip6sSourcesOtherscope = 23 + NXTHIST + 1 + M2M + 5 + 3 * SOURCES,
+    Ip6sSourcesOtherscope = (23 + NXTHIST + 1 + M2M + 5 + 3 * SOURCES) as u32,
     /// `ip6s_sources_deprecated`: the first of 16.
-    Ip6sSourcesDeprecated = 23 + NXTHIST + 1 + M2M + 5 + 4 * SOURCES,
+    Ip6sSourcesDeprecated = (23 + NXTHIST + 1 + M2M + 5 + 4 * SOURCES) as u32,
     /// `ip6s_rtcachehit`.
-    Ip6sRtcachehit = 23 + NXTHIST + 1 + M2M + 5 + 5 * SOURCES,
+    Ip6sRtcachehit = (23 + NXTHIST + 1 + M2M + 5 + 5 * SOURCES) as u32,
     /// `ip6s_rtcachemiss`.
     Ip6sRtcachemiss,
     /// `ip6s_wrongif`.

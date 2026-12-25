@@ -86,12 +86,21 @@
 //! ## Redesign
 //! - N6.5a: LZ's images in `bsd`'s `sys/netinet6/nd6.rs` -> here, each an `abi_pod!` image
 //!   with its `const` size; `bsd` keeps its copies until ND moves (N6.5b).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::base::types::Time;
 use crate::net::if_::IFNAMSIZ;
 use crate::netinet6::in6::In6Addr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/if.h", "netinet/in.h";
+    struct nd_ifinfo = NdIfinfo;
+    struct in6_nbrinfo = In6Nbrinfo;
+    struct in6_ndireq = In6Ndireq;
+}
 
 /// `ND6_LLINFO_PURGE`.
 pub const ND6_LLINFO_PURGE: i16 = -3;

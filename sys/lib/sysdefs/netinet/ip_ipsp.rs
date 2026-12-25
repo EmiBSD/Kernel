@@ -112,6 +112,11 @@
 //! - `struct sockaddr_encap` is [`SockaddrEncap`], the 48 bytes of the C structure (the radix
 //!   tree key of a policy) with getters and setters named after the `sen_*` macros at the C
 //!   offsets, so the padding the C `bzero`s is part of the image and `bcmp` is `==`.
+//! - `c_abi!` cannot compare [`SockaddrEncap`] as a whole with `struct sockaddr_encap`
+//!   (`unchecked`): [`SockaddrEncapLayout`], [`SockaddrEncapSip4`] and [`SockaddrEncapSip6`]
+//!   give its offsets, and its size and alignment are asserted theirs.
+//! - `TDBF_BITS` differs from the C's string in two names (`docs/OPENBSD_BUGS.md`, 580), so it
+//!   is `unchecked`; a test-ref test compares the rest.
 //!
 //! ## Redesign
 //! - N8.0d: `struct ipsecstat` and the indices of its per-CPU counters (`enum ipsec_counters`)

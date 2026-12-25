@@ -102,7 +102,8 @@
 //! - `enum icmp6stat_counters` (the C's `_KERNEL` part) is [`Icmp6statCounters`] with the
 //!   C's values, beside the image it indexes; the C indexes the histograms with arithmetic
 //!   (`icp6s_outhist + type`).
-//! - `ICMPV6CTL_NAMES` is a `Ctlname` table.
+//! - `ICMPV6CTL_NAMES` is a `Ctlname` table, which `c_abi!` cannot compare with the C's
+//!   initializer (`unchecked`); a test-ref test does.
 //!
 //! ## Redesign
 //! - LZ's `#[repr(C)] union Icmp6Dataun` read through `unsafe` accessors (5 sites) -> the

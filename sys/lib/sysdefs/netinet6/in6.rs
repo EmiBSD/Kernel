@@ -165,7 +165,8 @@
 //!   are `pub const` values: `IN6ADDR_ANY_INIT` and `IN6ADDR_ANY` are the same address. The
 //!   kernel masks `IN6MASK0`..`IN6MASK128` stand for both the C macros and the `in6mask*`
 //!   objects, and `sa6_any` is [`SA6_ANY`].
-//! - `CTL_IPV6PROTO_NAMES` and `IPV6CTL_NAMES` are `Ctlname` tables.
+//! - `CTL_IPV6PROTO_NAMES` and `IPV6CTL_NAMES` are `Ctlname` tables, which `c_abi!` cannot
+//!   compare with the C's initializers (`unchecked`); a test-ref test does.
 //! - The userland part (`SIN6_LEN`, `socklen_t`, the `inet6_opt_*` and `inet6_rth_*`
 //!   prototypes of libc) is not kernel material. `__KAME__` is not mirrored.
 //!
@@ -178,6 +179,8 @@
 //!   `struct ip6_mtuinfo` are `abi_pod!` images (copied in and out of option buffers by
 //!   `hal::mem::pod`); the address tests and the views are `#[inline]` (read per packet across the
 //!   crates, N6.4a's R12).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
@@ -186,6 +189,32 @@ use crate::base::types::{InPort, SaFamily};
 use crate::net::socket::AF_INET6;
 use crate::netinet::in_::IPPROTO_DIVERT;
 use crate::proc::sysctl::{CTLTYPE_INT, CTLTYPE_NODE, CTLTYPE_STRUCT, Ctlname};
+
+crate::c_abi! {
+    through "netinet6/in6.h";
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    compound IN6ADDR_ANY_INIT = "struct in6_addr" "s6_addr[16]";
+    compound IN6ADDR_LOOPBACK_INIT = "struct in6_addr" "s6_addr[16]";
+    compound IN6ADDR_NODELOCAL_ALLNODES_INIT = "struct in6_addr" "s6_addr[16]";
+    compound IN6ADDR_INTFACELOCAL_ALLNODES_INIT = "struct in6_addr" "s6_addr[16]";
+    compound IN6ADDR_LINKLOCAL_ALLNODES_INIT = "struct in6_addr" "s6_addr[16]";
+    compound IN6ADDR_LINKLOCAL_ALLROUTERS_INIT = "struct in6_addr" "s6_addr[16]";
+    kernel compound IN6MASK0 = "struct in6_addr" "s6_addr[16]";
+    kernel compound IN6MASK32 = "struct in6_addr" "s6_addr[16]";
+    kernel compound IN6MASK64 = "struct in6_addr" "s6_addr[16]";
+    kernel compound IN6MASK96 = "struct in6_addr" "s6_addr[16]";
+    kernel compound IN6MASK128 = "struct in6_addr" "s6_addr[16]";
+    rust SA6_ANY, IN6ADDR_ANY, IN6ADDR_LOOPBACK, IN6ADDR_INTFACELOCAL_ALLNODES,
+        IN6ADDR_LINKLOCAL_ALLNODES, IN6ADDR_LINKLOCAL_ALLROUTERS;
+    struct in6_addr = In6Addr { s6_addr = "__u6_addr" };
+    differs align In6Addr "byte aligned, so the packed ip6_hdr and ICMPv6 headers can hold it; the C's union is 4-byte aligned";
+    struct sockaddr_in6 = SockaddrIn6;
+    struct ipv6_mreq = Ipv6Mreq;
+    struct in6_pktinfo = In6Pktinfo;
+    struct ip6_mtuinfo = Ip6Mtuinfo;
+unchecked CTL_IPV6PROTO_NAMES "a table of names and types; a test-ref test compares it";
+unchecked IPV6CTL_NAMES "a table of names and types; a test-ref test compares it";
+}
 
 /// Buffer length for strings containing printable IPv6 addresses.
 pub const INET6_ADDRSTRLEN: usize = 46;
