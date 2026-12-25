@@ -115,6 +115,9 @@
 //!   reserve to fall behind. The get yields only for `pool_debug == 2`.
 //! - `PR_ZERO` is not here: a typed pool writes the whole value itself.
 //! - `pool_set_constraints` is not here: the constraint is the page source's.
+//! - A pool of items aligned to more than a page, or over a source of pages smaller than
+//!   `PAGE_SIZE`, is refused when it is made; the C makes it, and its items may not be aligned
+//!   or its page header not fit. No pool asks for either.
 //! - Under `diagnostic` a word of a free item that was written is reported with its place from
 //!   the start of the item everywhere; the C's `pool_p_free` counts it from the end of the
 //!   item's header (`docs/OPENBSD_BUGS.md`, 1111).
@@ -220,6 +223,14 @@ crate::tree_adapter!(
     |a, b| b.page.cmp(&a.page)
 );
 
+/// A page that has left its pool, its free items checked: the addresses of its memory and of
+/// its header, for [`PoolCore::p_free`] alone.
+#[must_use]
+struct Retired {
+    page: usize,
+    hdr: usize,
+}
+
 impl PageHdr {
     /// Writes a page's header at `at`.
     fn mint(at: NonNull<PageHdr>, hdr: PageHdr) -> &'static PageHdr {
@@ -230,8 +241,8 @@ impl PageHdr {
         // names it, so the write races with nothing and drops nothing. The reference lives as
         // long as the page: the header is only reached through the pool's lists, its tree and
         // its items' addresses, `p_remove` takes it off all of them under the pool's lock when
-        // no item of the page is out, and `p_free`, the last holder of the reference, does not
-        // use it once the memory has gone back. After this write it is only shared.
+        // no item of the page is out, and `p_retire`, the last to use the reference, turns it
+        // into the addresses that `p_free` gives back. After this write it is only shared.
         unsafe {
             at.write(hdr);
             at.as_ref()
@@ -253,7 +264,7 @@ impl PageHdr {
             // SAFETY: `slot` checked that a `FreeSlot` at `addr` is aligned and inside the
             // items of this page, whose provenance `p_alloc` exposed. The page is the pool's:
             // the caller holds its lock with the page on a list, or is the only one who names
-            // the page (`p_free`, after `p_remove`). `addr` came from the page's own free list,
+            // the page (`p_retire`, after `p_remove`). `addr` came from the page's own free list,
             // so its two words are a free item's, written by `write` and owned by the pool
             // until a get takes the item off the list. Any bytes are a valid `FreeSlot`, so a
             // holder that wrote after its put changes a value here and nothing else.
@@ -320,7 +331,7 @@ impl PageHdr {
         // the `len` words after the slot are in it, and `slot`'s alignment is more than theirs.
         // The bytes are the pool's: the item is free, or on its way in or out with its one
         // handle consumed or not made yet, and the caller has the pool's lock, or is the only
-        // one who names the page (`p_alloc`, `p_free`), for as long as it looks at them. Any
+        // one who names the page (`p_alloc`, `p_retire`), for as long as it looks at them. Any
         // bytes are a valid `AtomicU32`, and what is written here is written through it.
         unsafe { core::slice::from_raw_parts(slot.add(1).cast(), len) }
     }
@@ -816,6 +827,11 @@ impl PoolCore {
     ) -> Self {
         kassert!(flags & PR_RWLOCK == 0 || flags & PR_WAITOK != 0);
         let align = align.max(ALIGN1);
+        if align > PAGE_SIZE {
+            hal_panic(format_args!(
+                "pool_init: pool {wchan}: items aligned to {align:#x}, more than a page is"
+            ));
+        }
         let size = size.max(size_of::<FreeSlot>()).next_multiple_of(align);
         let mut pgsize = PAGE_SIZE;
         while size * 8 > pgsize {
@@ -839,16 +855,16 @@ impl PoolCore {
                     ));
                 }
                 // Shrink the page until it is one of the source's.
-                while pgsize != 0 && sizes & pgsize == 0 {
+                while pgsize >= PAGE_SIZE && sizes & pgsize == 0 {
                     pgsize >>= 1;
                 }
                 source
             }
         };
         let sizes = source.sizes();
-        if sizes & pgsize == 0 {
+        if pgsize < PAGE_SIZE || sizes & pgsize == 0 {
             hal_panic(format_args!(
-                "pool_init: pool {wchan}: no page of {pgsize:#x} bytes in {sizes:#x}"
+                "pool_init: pool {wchan}: no page for items of {size:#x} bytes in {sizes:#x}"
             ));
         }
 
@@ -1164,7 +1180,7 @@ impl PoolCore {
         }
         drop(held);
         if let Some(ph) = free {
-            self.p_free(ph);
+            self.p_free(self.p_retire(ph));
         }
         self.wakeup();
     }
@@ -1199,8 +1215,16 @@ impl PoolCore {
     #[inline(never)]
     fn p_alloc(&self, flags: i32) -> Option<&'static PageHdr> {
         let cfg = &self.cfg;
-        // pool_allocator_alloc, its check of the page's alignment included.
-        let page = source_page(cfg.source, cfg.pgsize, cfg.inpage(), flags & PR_WAITOK != 0)?;
+        // pool_allocator_alloc, its check of the page's alignment included: to its size when the
+        // header is in it, else to the items', which start at multiples of theirs in the page.
+        let align = if cfg.inpage() { cfg.pgsize } else { cfg.align };
+        let page = source_page(
+            cfg.source,
+            cfg.pgsize,
+            cfg.inpage(),
+            align,
+            flags & PR_WAITOK != 0,
+        )?;
         let at = if cfg.inpage() {
             NonNull::new(page.as_ptr().wrapping_add(cfg.phoffset))
         } else {
@@ -1246,11 +1270,12 @@ impl PoolCore {
         Some(ph)
     }
 
-    /// `pool_p_free`: gives back a page that has left the pool ([`PoolState::p_remove`]), its
-    /// free items checked. Called without the pool's lock.
+    /// The first half of `pool_p_free`: the free items of a page that has left the pool
+    /// ([`PoolState::p_remove`]) are checked. Nobody uses the header after it, this function's
+    /// caller included. Called without the pool's lock.
     #[cold]
     #[inline(never)]
-    fn p_free(&self, ph: &'static PageHdr) {
+    fn p_retire(&self, ph: &PageHdr) -> Retired {
         let cfg = &self.cfg;
         kassert!(ph.nmissing.load(Ordering::Relaxed) == 0);
         for (addr, pi) in ph.free_items(cfg) {
@@ -1260,11 +1285,20 @@ impl PoolCore {
             #[cfg(feature = "diagnostic")]
             ph.check(cfg, "pool_p_free", addr);
         }
-        let page = NonNull::new(ptr::with_exposed_provenance_mut::<u8>(ph.page));
-        let hdr = NonNull::new(ptr::with_exposed_provenance_mut::<u8>(
-            ptr::from_ref(ph).addr(),
-        ));
-        // Neither the header nor an item of the page is looked at from here on.
+        Retired {
+            page: ph.page,
+            hdr: ptr::from_ref(ph).addr(),
+        }
+    }
+
+    /// The second: the page's memory goes back, and its header's. No reference to the header is
+    /// an argument here: one would have to stay good until the return.
+    #[cold]
+    #[inline(never)]
+    fn p_free(&self, gone: Retired) {
+        let cfg = &self.cfg;
+        let [page, hdr] = [gone.page, gone.hdr]
+            .map(|at| NonNull::new(ptr::with_exposed_provenance_mut::<u8>(at)));
         if let Some(page) = page {
             cfg.source.free(page, cfg.pgsize, cfg.inpage());
         }
@@ -1324,7 +1358,7 @@ impl PoolCore {
         drop(held);
         let any = !old.is_empty();
         while let Some(ph) = old.pop_head() {
-            self.p_free(ph);
+            self.p_free(self.p_retire(ph));
         }
         any
     }
@@ -1399,7 +1433,7 @@ impl PoolCore {
         }
         drop(held);
         if let Some(ph) = free {
-            self.p_free(ph);
+            self.p_free(self.p_retire(ph));
         }
     }
 
@@ -1408,21 +1442,22 @@ impl PoolCore {
     /// stays, since it is a `static`, with a limit of 0: a later get finds the pool at its
     /// limit.
     pub(crate) fn destroy(&'static self) {
-        self.close();
-
+        // First off the list, which the GC's sweep holds locked: a sweep in the middle of the
+        // pool has items of its caches in hand, and they count as out until it is done.
         let mut pools = POOLS.write();
         pools.list.remove(self);
         pools.count -= 1;
         drop(pools);
 
+        self.close();
         self.reclaim();
         let held = self.state.enter();
         kassert!(held.full.is_empty());
         kassert!(held.part.is_empty());
     }
 
-    /// The first half of [`PoolCore::destroy`]: `panic(9)` while the pool is in use, then no
-    /// more gets.
+    /// The part of [`PoolCore::destroy`] once no sweep can reach the pool: `panic(9)` while it is
+    /// in use, then no more gets.
     fn close(&self) {
         self.cache_flush();
         let mut held = self.state.enter();
@@ -1692,6 +1727,90 @@ pub(crate) mod tests {
         install();
         static SRC: HostPages = HostPages::new(0);
         let _ = PoolCore::new((1 << 21) + 1, 0, 0, 0, "big", Some(&SRC));
+    }
+
+    #[test]
+    #[should_panic(expected = "pool_init: pool tiny: no page for items of 0x40 bytes in 0x401")]
+    fn a_source_of_less_than_pages_is_refused() {
+        struct Tiny;
+        impl PageSource for Tiny {
+            fn alloc(&self, _: usize, _: bool, _: bool) -> Option<NonNull<u8>> {
+                None
+            }
+            fn free(&self, _: NonNull<u8>, _: usize, _: bool) {}
+            fn sizes(&self) -> usize {
+                1024 | POOL_ALLOC_ALIGNED
+            }
+        }
+        install();
+        let _ = PoolCore::new(64, 0, 0, 0, "tiny", Some(&Tiny));
+    }
+
+    #[test]
+    #[should_panic(expected = "pool_init: pool far: items aligned to 0x2000, more than a page is")]
+    fn an_alignment_over_a_page_is_refused() {
+        install();
+        let _ = PoolCore::new(8192, 8192, 0, 0, "far", None);
+    }
+
+    /// The GC's sweep holds the list of pools, and a `destroy` waits for it: the items of the
+    /// caches that the sweep has in hand still count as out.
+    #[test]
+    fn a_destroy_waits_for_the_sweep_that_is_at_the_pool() {
+        let (p, src) = pool(72, 0, 100);
+        crate::mem::poolcache::percpu_init();
+        p.cache_init();
+        p.register();
+        for v in take(p, 24) {
+            p.put(v);
+        }
+        let cache = p.cache().expect("its caches");
+        clock_advance(9 * SEC);
+        let sweep = POOLS.read();
+        // `PoolCore::gc`, stopped between its two steps.
+        let list = cache.gc().expect("an idle list");
+        // Whoever destroys a pool has its CPUs give their lists back.
+        p.cache_flush();
+        std::thread::scope(|s| {
+            let gone = s.spawn(|| p.destroy());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let waits = !gone.is_finished();
+            p.cache_list_put(cache, list);
+            drop(sweep);
+            assert!(gone.join().is_ok(), "a pool with an item out");
+            assert!(waits, "a pool destroyed in the middle of a sweep");
+        });
+        assert_eq!((p.npages(), src.out.load(Ordering::Relaxed)), (0, 0));
+    }
+
+    /// Pages that start so many bytes into aligned ones.
+    struct Shifted(usize);
+    impl PageSource for Shifted {
+        fn alloc(&self, len: usize, _: bool, _: bool) -> Option<NonNull<u8>> {
+            let block = Box::leak(vec![0u64; (len + 4096) / 4].into_boxed_slice());
+            let at = block.as_mut_ptr().cast::<u8>();
+            let to = at.addr().next_multiple_of(4096) + self.0 - at.addr();
+            NonNull::new(at.wrapping_add(to))
+        }
+        fn free(&self, _: NonNull<u8>, _: usize, _: bool) {}
+        fn sizes(&self) -> usize {
+            PAGE_SIZE
+        }
+    }
+
+    /// A page with its header elsewhere has to be aligned as the items are, no more.
+    #[test]
+    fn an_off_page_header_s_page_is_aligned_to_its_items() {
+        install();
+        static SRC: Shifted = Shifted(64);
+        let p = PoolCore::new(64, 64, 0, 0, "shifted", Some(&SRC));
+        assert!(!p.cfg.inpage());
+        for v in take(&p, 200) {
+            assert!(v.as_ptr().addr().is_multiple_of(64));
+        }
+        let p = PoolCore::new(128, 128, 0, 0, "shifted", Some(&SRC));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.get(PR_NOWAIT)));
+        assert!(r.is_err(), "a page not aligned to the pool's items");
     }
 
     #[test]

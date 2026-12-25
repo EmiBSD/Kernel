@@ -111,10 +111,10 @@
 //! A pool's page source (`hal::mem::pool::PageSource`, N6.0) is a value the kernel passes when it
 //! makes the pool (`BoxPool::init_with_source`, `TypedPool::init_with_source`): its pages
 //! are kernel memory the pool may write its items into, nothing else's until `free` takes them
-//! back. `bsd`'s pool backend asks for them through `hal::mem::pool::source_page`, which runs
-//! every page through [`check_block`] (the length asked for, aligned to it when the pool
-//! wants it aligned) before `pool(9)` writes a header into it. The one production source is
-//! the kernel's (N6.1's mbuf pages over `km_alloc`).
+//! back. `pool(9)` (`hal::mem::poolcore`) asks for them through `hal::mem::pool::source_page`,
+//! which runs every page through [`check_block`] (the length asked for, aligned to it when the
+//! page's header goes in it, else to the pool's items) before it writes into the page. The
+//! production sources are the kernel's: the default ones (`kernel::base::pool`) and the mbufs'.
 //!
 //! The SMR CPU walk (`hal::sync::smr::CpuWalk`, N6.0) is a value the SMR thread passes to
 //! `hal::sync::smr::Batch::run`: the kernel's scheduler (`kernel::base::smr::SchedCpus`), the one

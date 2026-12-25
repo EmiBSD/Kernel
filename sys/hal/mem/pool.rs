@@ -369,17 +369,17 @@ pub trait PoolBackend: Sync {
     }
 }
 
-/// `pa_alloc` of a pool's page source, for the backend that makes the pool: the page checked
-/// at the trust boundary (`sys/hal/mem/trust.rs`: not null, `len` bytes, aligned to `len` when
-/// `aligned`, to a word otherwise) before `pool(9)` writes into it.
-pub fn source_page(
+/// `pa_alloc` of a pool's page source, for `pool(9)`: the page checked at the trust boundary
+/// (`sys/hal/mem/trust.rs`: not null, `len` bytes, aligned to `align`, which is `len` when
+/// `aligned`) before the pool writes into it.
+pub(crate) fn source_page(
     source: &dyn PageSource,
     len: usize,
     aligned: bool,
+    align: usize,
     wait: bool,
 ) -> Option<NonNull<u8>> {
     let page = source.alloc(len, aligned, wait)?;
-    let align = if aligned { len } else { align_of::<usize>() };
     check_block("PageSource", page, len, len, align);
     Some(page)
 }
@@ -443,7 +443,10 @@ impl RawMade {
     }
 
     /// `pool_get(pp, flags)`: an item of at least `size` bytes aligned to `align`, which are
-    /// the pool's: `pool(9)` cut its pages so, another allocator's answer is checked.
+    /// what the pool was made with. `pool(9)` rounds the items' size up to a multiple of their
+    /// alignment, starts the first at a multiple of it and checked each page against it when it
+    /// got it (`PoolCore::p_alloc`), so every item is as asked; another allocator's answer is
+    /// checked here.
     #[inline]
     pub(crate) fn get(&self, flags: i32, size: usize, align: usize) -> Option<NonNull<u8>> {
         match self {
@@ -3996,11 +3999,11 @@ mod tests {
             out: AtomicU32::new(0),
             asked: std::sync::Mutex::new(Vec::new()),
         };
-        let p = source_page(&good, 4096, true, true).expect("a page");
+        let p = source_page(&good, 4096, true, 4096, true).expect("a page");
         assert!(p.as_ptr().addr().is_multiple_of(4096));
         good.free(p, 4096, true);
         assert!(
-            std::panic::catch_unwind(|| source_page(&Misaligned, 4096, true, false)).is_err(),
+            std::panic::catch_unwind(|| source_page(&Misaligned, 4096, true, 4096, false)).is_err(),
             "a page not aligned to its length"
         );
     }

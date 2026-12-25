@@ -450,8 +450,6 @@ static POOL_KNOBS: Mutex<BTreeMap<&'static str, (u32, bool)>> = Mutex::new(BTree
 /// The names of the pools made, in the order of their first making ([`pools_made`]).
 static POOLS_MADE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-// The registration contract: a fresh block of the pool's size, page-aligned (which covers any
-// item alignment up to a page; `create` refuses more), the caller's alone.
 /// What `hal`'s own pools ask (those it makes for itself, and a test's that wants the real
 /// `pool(9)`): the kernel's page sources and clock, a thread that may not wait, and the yields
 /// counted with the double's ([`pool_yields`]).
@@ -475,6 +473,8 @@ impl hal::mem::memhost::MemHost for TestMemHost {
     }
 }
 
+// The registration contract: a fresh block of the pool's size, page-aligned (which covers any
+// item alignment up to a page; `create` refuses more), the caller's alone.
 impl RawPool for TestPool {
     /// At the hard limit `None`, whatever the flags (the double cannot sleep for an item):
     /// the item is counted out before it is carved, so parallel tests cannot pass the limit.
