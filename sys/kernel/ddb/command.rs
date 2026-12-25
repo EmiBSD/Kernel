@@ -1126,7 +1126,7 @@ fn db_dmesg_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
     let mut chunk = [0u8; 64];
     for (from, to) in [(off, bufs), (0, off)] {
         let mut p = from;
-        while p < to {
+        while p < to && !ddb.out.quit.load(Ordering::Relaxed) {
             let want = (to - p).min(chunk.len());
             let n = msgbuf_read(Buf::Msgbuf, p, &mut chunk[..want]);
             if n == 0 {

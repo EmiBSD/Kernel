@@ -64,7 +64,9 @@
 //! - `db_more`'s `q` calls `db_error(0)`, which cannot unwind out of `db_printf` here
 //!   (`docs/C_TO_RUST.md`, the `db_error` row): it sets [`DbOutput::quit`] instead, which
 //!   drops every character `db_putchar` is given until `db_command_loop` clears it before its
-//!   next prompt. The command runs to its end, silently.
+//!   next prompt. Every walk that prints ends there too: it writes through a `core::fmt::Write`
+//!   that fails (`command.rs`'s `DbOut`) or asks `quit`; what goes on in silence is a list with
+//!   its own end.
 //! - `db_format` returns the formatted bytes as a slice of `buf`; its `#` alternate form is
 //!   Rust's (`0x`, `0o`), which differs from C's `%#lo` (`0`) for octal.
 //! - `set $tabstops` takes any value: a width below 1 is a width of 1, and one that no column
