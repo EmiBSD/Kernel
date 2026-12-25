@@ -123,7 +123,7 @@ struct Const {
 }
 
 /// What a `c_abi!` row binds a type to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Tag {
     Struct,
     Union,
@@ -751,6 +751,15 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
     if m.headers.is_empty() {
         errors.push("no `//! Upstream: sys/...h` line names a header".to_string());
     }
+    // The text goes into the probe as it is: a name alone, and never the one that turns the
+    // question to userland into the kernel's.
+    for d in &m.defines {
+        if d.is_empty() || ident(d).len() != d.len() || d == "_KERNEL" {
+            errors.push(format!(
+                "`defines \"{d}\"`: one identifier, and never _KERNEL"
+            ));
+        }
+    }
     // A `cfg`-split constant is defined once per architecture under one name.
     let mut seen = BTreeSet::new();
     for (name, ty) in &src.consts {
@@ -987,6 +996,29 @@ fn absent(id: &str, name: &str) -> String {
     )
 }
 
+/// Asks that userland's headers have no complete `t`, one of a `kernel` row: clang refuses a
+/// second definition by its name. Of the anonymous type of a member it is the outer type that
+/// is asked about.
+fn absent_type(t: &Type) -> String {
+    let r = &t.rust;
+    let name = t.c.split('.').next().unwrap_or(&t.c);
+    match t.tag {
+        Tag::Struct => format!("struct {name} {{ char emi_absent_{r}; }};\n"),
+        Tag::Union => format!("union {name} {{ char emi_absent_{r}; }};\n"),
+        Tag::Typedef => format!("typedef struct emi_absent_{r} {name};\n"),
+        // `enum _` has its enumerators alone.
+        Tag::Enum if name == "_" => t
+            .fields
+            .iter()
+            .filter_map(|(f, b)| match b {
+                Bound::To(e) => Some(absent(&format!("{r}__{f}"), e)),
+                _ => None,
+            })
+            .collect(),
+        Tag::Enum => format!("enum {name} {{ emi_absent_{r} }};\n"),
+    }
+}
+
 /// The C file that asks the headers of `m` for what is bound: a `const` object per question.
 /// `kernel` picks the questions, those of the `kernel` rows or all the others.
 fn probe(m: &Module, kernel: bool) -> String {
@@ -1038,6 +1070,15 @@ fn probe(m: &Module, kernel: bool) -> String {
     }
     for t in &m.our_types {
         c.push_str(&absent(t, t));
+    }
+    if !kernel {
+        // Two rows may name one C type (an alias of ours): a second question would answer itself.
+        let mut asked = BTreeSet::new();
+        for t in m.types.iter().filter(|t| t.kernel) {
+            if asked.insert((&t.c, t.tag)) {
+                c.push_str(&absent_type(t));
+            }
+        }
     }
     for t in m.types.iter().filter(|t| t.kernel == kernel) {
         let r = &t.rust;
@@ -1653,12 +1694,7 @@ fn expectations(modules: &[(&Module, BTreeMap<String, Value>)]) -> Result<String
 /// Refuses a reference tree that is not its pin's: the release's headers are copied from it.
 fn reference_is_the_pins(root: &Path) -> Result<()> {
     let repo = root.join(crate::REFERENCE_DIR);
-    let pinned = fs::read_to_string(root.join("reference/PINNED.md"))?;
-    let pin = pinned
-        .lines()
-        .find_map(|l| l.strip_prefix("Commit:"))
-        .ok_or("reference/PINNED.md: no `Commit:` line")?
-        .trim();
+    let pin = crate::lz::commit_line(root, "reference/PINNED.md")?;
     let head = crate::git(&repo, &["rev-parse", "HEAD"])?;
     if head != pin {
         return Err(format!("{}: at {head}, not at the pin {pin}", crate::REFERENCE_DIR).into());
@@ -2556,6 +2592,77 @@ struct fix_head { u_int tag; u_int _pad; };
     }
 
     #[test]
+    fn a_samebits_row_of_the_very_number_does_not_build() {
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub const FIX_SAME: i32 = 5;\n/* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    samebits FIX_SAME \"an int\";\n",
+        );
+        let header = with(
+            HEADER,
+            "#define FIX_LIMIT 12\n",
+            "#define FIX_LIMIT 12\n#define FIX_SAME 5\n",
+        );
+        let check = ask("samenumber", &f, &header).unwrap();
+        let said = build("samenumber", &f, &check).unwrap_err();
+        assert!(said.contains("the C header has FIX_SAME = 5"), "{said}");
+    }
+
+    #[test]
+    fn a_defines_row_is_one_name_and_never_the_kernels() {
+        for text in ["_KERNEL", "A B", "X 1\\n#define _KERNEL", "-D"] {
+            let f = with(
+                &fixture(),
+                "    rust FIX_OURS, FixOurs;\n",
+                &format!("    rust FIX_OURS, FixOurs;\n    defines \"{text}\";\n"),
+            );
+            let said = module(&f).unwrap_err().join("\n");
+            assert!(said.contains("one identifier, and never _KERNEL"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_kernel_type_userland_sees_is_not_the_kernels() {
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixSecret {\n    pub a: u32,\n}\n\
+             pub type FixHandle = u32;\n/* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    kernel struct fix_secret = FixSecret;\n    \
+             kernel typedef fix_handle_t = FixHandle;\n",
+        );
+        let secret = "struct fix_secret { u_int a; };\n";
+        let handle = "typedef u_int fix_handle_t;\n";
+        let kernel = format!("{HEADER}\n#ifdef _KERNEL\n{secret}{handle}#endif\n");
+        let check = ask("secret", &f, &kernel).unwrap();
+        build("secret", &f, &check).unwrap();
+        for (name, header, says) in [
+            (
+                "seen-struct",
+                format!("{HEADER}\n{secret}#ifdef _KERNEL\n{handle}#endif\n"),
+                "redefinition of 'fix_secret'",
+            ),
+            (
+                "seen-typedef",
+                format!("{HEADER}\n{handle}#ifdef _KERNEL\n{secret}#endif\n"),
+                "typedef redefinition with different types",
+            ),
+        ] {
+            let said = ask(name, &f, &header).unwrap_err();
+            assert!(said.contains(says), "{name}: {said}");
+        }
+    }
+
+    #[test]
     fn a_macros_type_with_a_field_or_variant_left_out_of_its_row_does_not_build() {
         let f = with(
             &fixture(),
@@ -2678,11 +2785,11 @@ struct fix_head { u_int tag; u_int _pad; };
 
     #[test]
     fn a_bit_field_with_no_name_is_no_member() {
-        let header = format!("{HEADER}\nstruct fix_bits {{ u_int :7; u_int set:1; u_char n; }};\n");
+        let header = format!("{HEADER}\nstruct fix_bits {{ u_int :8; u_int set:1; u_char n; }};\n");
         let f = with(
             &fixture(),
             "/* </CODE> */",
-            "#[repr(C, align(4))]\npub struct FixBits {\n    pub flags: u8,\n    pub n: u8,\n}\n\
+            "#[repr(C, align(4))]\npub struct FixBits {\n    pub _pad: u8,\n    pub flags: u8,\n    pub n: u8,\n}\n\
              /* </CODE> */",
         );
         let f = with(
@@ -2692,18 +2799,13 @@ struct fix_head { u_int tag; u_int _pad; };
         );
         let check = ask("unnamed", &f, &header).unwrap();
         build("unnamed", &f, &check).unwrap();
-        // A named one still has to be somewhere.
-        let named = with(&header, "u_int :7;", "u_int other:7;");
-        let said = ask(
-            "named",
-            &f,
-            &with(
-                &named,
-                "u_int set:1; u_char n;",
-                "u_int set:1; u_char n; u_char m;",
-            ),
+        // A named one, alone in its byte, still has to be somewhere.
+        let named = with(&header, "u_int :8;", "u_int other:8;");
+        let said = ask("named", &f, &named).unwrap_err();
+        assert!(
+            said.contains("`FixBits`: no field covers byte 0, of the C member `other`"),
+            "{said}"
         );
-        assert!(said.is_err(), "{said:?}");
     }
 
     #[test]
