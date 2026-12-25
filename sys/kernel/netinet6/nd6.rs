@@ -3675,5 +3675,30 @@ pub(crate) mod tests {
         assert!(size_of::<CDadq>().next_power_of_two() == 128);
         assert!(size_of::<Dadq>().next_power_of_two() == 256);
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_timing_constants_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/netinet6/nd6.h");
+        for (name, value) in [
+            (
+                "MAX_RTR_SOLICITATION_DELAY",
+                i64::from(MAX_RTR_SOLICITATION_DELAY),
+            ),
+            (
+                "RTR_SOLICITATION_INTERVAL",
+                i64::from(RTR_SOLICITATION_INTERVAL),
+            ),
+            ("MAX_RTR_SOLICITATIONS", i64::from(MAX_RTR_SOLICITATIONS)),
+            ("LN_HOLD_QUEUE", i64::from(LN_HOLD_QUEUE)),
+            ("LN_HOLD_TOTAL", i64::from(LN_HOLD_TOTAL)),
+            ("REACHABLE_TIME", i64::from(REACHABLE_TIME)),
+            ("RETRANS_TIMER", i64::from(RETRANS_TIMER)),
+            ("MIN_RANDOM_FACTOR", i64::from(MIN_RANDOM_FACTOR)),
+            ("MAX_RANDOM_FACTOR", i64::from(MAX_RANDOM_FACTOR)),
+        ] {
+            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
+        }
+    }
 }
 /* </TESTS> */

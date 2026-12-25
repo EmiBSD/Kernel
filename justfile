@@ -5340,12 +5340,10 @@ test-ref:
     OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p efiboot-arm64 -- --ignored
 
 # bare targets with `--features qemu`: a superset of the plain build, which `just build` covers;
-# amd64 also with `viocon` (M16d), whose ioconf and cdevsw entries only that feature compiles.
 # Every build is the MULTIPROCESSOR kernel (a default feature since decision 40).
 clippy:
     {{ if has_amd64 == "true" { "" } else { "echo 'clippy: amd64 SKIPPED (decision 44)' # " } }}cargo clippy -p bsd --target {{amd64}} --features qemu -- -D warnings
     cargo clippy -p bsd --target {{arm64}} --features qemu -- -D warnings
-    {{no_amd64}}cargo clippy -p bsd --target {{amd64}} --features qemu,viocon -- -D warnings
     {{no_amd64}}cargo clippy -p init --target {{amd64}} -- -D warnings
     cargo clippy -p init --target {{arm64}} -- -D warnings
     cargo clippy -p libkern -p libz -p crypto -p hal -p bsd -p xtask -- -D warnings

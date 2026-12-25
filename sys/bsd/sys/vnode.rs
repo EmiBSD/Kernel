@@ -81,7 +81,6 @@
 //! - `struct buf *` (`a_bp`) is a `&'static Buf` (`sys/buf.rs`): a busy buffer lent with its
 //!   token parked in it.
 
-use core::ffi::c_void;
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use kernel::file::LockOwner;
 
@@ -94,7 +93,7 @@ use crate::sys::fcntl::Flock;
 use crate::sys::file::Fileops;
 use crate::sys::mount::Mount;
 use crate::sys::namei::Componentname;
-use crate::sys::proc::{Proc, ProcExt};
+use crate::sys::proc::Proc;
 use crate::sys::types::{Daddr, Dev, Register};
 use crate::sys::uio::Uio;
 use kernel::fs::subr;
@@ -115,8 +114,6 @@ pub use kernel::fs::vnode::{
 /// `struct vnode`: the kernel's (`v_socket` its `v_un`'s since N6.2a).
 pub type Vnode = kernel::fs::vnode::Vnode<BsdProcGlue>;
 
-/// `prtactive`: 1 => print out reclaim of active vnodes (the kernel's word).
-pub static PRTACTIVE: &AtomicI32 = &crate::kern::kern_descrip::VFS_TABLES.prtactive;
 /// `numvnodes`: the vnodes allocated so far (the kernel's word, `kern.numvnodes`).
 pub static NUMVNODES: &AtomicI64 = &crate::kern::kern_descrip::VFS_TABLES.numvnodes;
 /// `maxvnodes` (the kernel's word, `kern.maxvnodes`).
@@ -140,15 +137,6 @@ pub use kernel::fs::vnops::{
     RdwrBuf, vn_close, vn_isunder, vn_marktext, vn_open, vn_rdwr, vn_stat, vn_writechk,
 };
 
-/// `vn_fsizechk(vp, uio, ioflag, &overrun)`: the kernel's, its thread the uio's
-/// (`uio_procp`), pinned for `SIGXFSZ` as `bsd` pins its threads (`ProcExt::as_static`).
-pub fn vn_fsizechk(vp: &'static Vnode, uio: &mut Uio<'_>, ioflag: i32) -> Result<usize, Errno> {
-    let p = uio
-        .uio_procp
-        .map(|p| hal::ds::pin::pin_static(p.as_static()));
-    kernel::fs::vnops::vn_fsizechk(vp, uio, ioflag, p)
-}
-
 /// `vnops`: the vnode files' operations, the kernel's (`kernel::fs::vnops::VnodeFileOps`,
 /// N5.3) as `bsd`'s table holds them.
 pub static VNOPS: Fileops = Fileops {
@@ -160,11 +148,6 @@ pub static VNOPS: Fileops = Fileops {
     fo_close: kernel::fs::vnops::vn_closefile::<BsdFileGlue>,
     fo_seek: Some(kernel::fs::vnops::vn_seek::<BsdFileGlue>),
 };
-
-/// `vp->v_op = ops`: a file system's table (registered with the kernel on its first use).
-pub fn set_vops(vp: &Vnode, ops: &'static Vops) {
-    vp.set_ops_id(subr::vops_id::<BsdProcGlue>(ops));
-}
 
 /// Return the next vnode from the free list (`kernel::fs::subr::getnewvnode`).
 pub fn getnewvnode(
@@ -185,42 +168,14 @@ pub fn cdevvp(dev: Dev) -> Result<Option<&'static Vnode>, Errno> {
     subr::cdevvp::<BsdProcGlue>(dev)
 }
 
-/// The device vnode of `dev` and `type_` (`kernel::fs::subr::vfinddev`).
-pub fn vfinddev(dev: Dev, type_: Vtype) -> Option<&'static Vnode> {
-    subr::vfinddev::<BsdProcGlue>(dev, type_)
-}
-
 /// Revoke the vnodes of a minor range of a major (`kernel::fs::subr::vdevgone`).
 pub fn vdevgone(maj: u32, minl: u32, minh: u32, type_: Vtype) {
     subr::vdevgone::<BsdProcGlue>(maj, minl, minh, type_);
 }
 
-/// A mount for the root file system of type `fstypename` (`kernel::fs::subr`).
-pub fn vfs_rootmountalloc(fstypename: &[u8], devname: &[u8]) -> Result<&'static Mount, Errno> {
-    subr::vfs_rootmountalloc::<BsdProcGlue>(fstypename, devname)
-}
-
 /// The mount of the file system `fsid` (`kernel::fs::subr::vfs_getvfs`).
 pub fn vfs_getvfs(fsid: &crate::sys::mount::Fsid) -> Option<&'static Mount> {
     subr::vfs_getvfs::<BsdProcGlue>(fsid)
-}
-
-/// Flush out and invalidate all buffers associated with a vnode (`kernel::fs::subr`).
-pub fn vinvalbuf(
-    vp: &'static Vnode,
-    flags: i32,
-    cred: Cred<'_>,
-    p: Option<&Proc>,
-    slpflag: i32,
-    slptimeo: u64,
-) -> Result<(), Errno> {
-    subr::vinvalbuf(vp, flags, cred, p, slpflag, slptimeo)
-}
-
-/// `struct vop_generic_args`.
-pub struct VopGenericArgs {
-    /// `a_garbage`: other data probably follows.
-    pub a_garbage: *mut c_void,
 }
 
 /// `struct vop_islocked_args`.
@@ -764,6 +719,7 @@ impl Vops {
         vop_kqfilter: None,
     };
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -793,116 +749,6 @@ mod tests {
         ] {
             assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
         }
-    }
-
-    /// Every slot of `VNOPS` (bsd's table over the kernel's vnode file operations) and the
-    /// adapters of this header called once on a tmpfs file, as a file opened by `open(2)`
-    /// holds it (N5.1's lesson: an adapter no host test calls is one a boot finds broken):
-    /// `fo_read` and `fo_write` of an empty file, `fo_ioctl`'s `FIONREAD`, `fo_stat`,
-    /// `fo_seek`, `fo_kqfilter` (an unknown filter), `vn_fsizechk`, a record lock through
-    /// `VOP_ADVLOCK` (`sys::lockf::lf_advlock`), and `fo_close` from the last reference.
-    #[test]
-    fn every_vnops_slot_reaches_the_kernel_s_vnode_file_operations() {
-        use crate::kern::kern_descrip::{BsdFileData, closef, fnew};
-        use crate::kern::vfs_init::set_rootvnode;
-        use crate::kern::vfs_init::vfs_byname;
-        use crate::kern::vfs_vops::{VOP_ADVLOCK, VOP_UNLOCK};
-        use crate::machine::Machine;
-        use crate::machine::cpu::Cpu;
-        use crate::sys::fcntl::{F_FLOCK, F_SETLK, F_UNLCK, F_WRLCK, FREAD, FWRITE, O_CREAT};
-        use crate::sys::file::DTYPE_VNODE;
-        use crate::sys::filio::FIONREAD;
-        use crate::sys::namei::{LOOKUP, NiDirp, ndinit};
-        use crate::sys::stat::Stat;
-        use crate::sys::uio::Iovec;
-        use kernel::fs::tmpfs::testtmpfs::args;
-        use kernel::fs::tmpfs::tmpfs_vfsops::{tmpfs_mount, tmpfs_root};
-
-        // A tmpfs as "/", the thread's current directory: the kernel's tmpfs over bsd's glue
-        // (N5.9t2), through vfsconflist[]'s entry (vfsinit ran its tmpfs_init).
-        let (_g, p) = crate::kern::vfs_subr::tests::setup();
-        Machine::set_curproc(Machine::curcpu(), Some(p));
-        let _ = hal::sync::rwlock::init_shared();
-        let _ = kernel::vm::aobj::uao_init();
-        kernel::fs::subr::vfs::<crate::kern::proc_glue::BsdProcGlue>()
-            .tmpfs
-            .bytes_used
-            .store(0, core::sync::atomic::Ordering::Relaxed);
-        let tmpfs_conf = || vfs_byname(b"tmpfs").expect("tmpfs in vfsconflist[]");
-        // Unlimited resources (vn_fsizechk reads RLIMIT_FSIZE).
-        let mut limits = kernel::proc::resource::Plimit::new();
-        for l in &mut limits.pl_rlimit {
-            l.rlim_cur = kernel::proc::resource::RLIM_INFINITY;
-            l.rlim_max = kernel::proc::resource::RLIM_INFINITY;
-        }
-        drop(
-            p.process()
-                .set_limit(kernel::proc::resource::PlimitRef::new(limits)),
-        );
-        // The record locks' pools (init_main's lf_init).
-        crate::sys::lockf::lf_init();
-        let mp = vfs_mount_alloc(None, tmpfs_conf());
-        let mut data = args(1 << 20, 0, 0, 0o755);
-        let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(b"/"), p);
-        tmpfs_mount(mp, b"/", &mut data, &mut nd, p).expect("mount");
-        vfs_unbusy(mp);
-        let root = tmpfs_root(mp).expect("root");
-        set_rootvnode(Some(root));
-        p.fd().set_cdir(Some(root));
-        vref(root);
-        let _ = VOP_UNLOCK(root);
-
-        // open("/f", O_RDWR | O_CREAT, 0644): the vnode on a file of VNOPS.
-        let mut nd = ndinit(0, 0, NiDirp::Sys(b"/f"), p);
-        vn_open(&mut nd, FREAD | FWRITE | O_CREAT, 0o644).expect("open");
-        let vp = nd.ni_vp.expect("a vnode");
-        let _ = VOP_UNLOCK(vp);
-        let fp = fnew(p).expect("a file");
-        fp.f_flag.store(
-            (FREAD | FWRITE) as u32,
-            core::sync::atomic::Ordering::SeqCst,
-        );
-        fp.install(DTYPE_VNODE, &VNOPS, BsdFileData::vnode(vp));
-        assert_eq!(vp.writecount(), 1);
-
-        let mut byte = [0u8; 1];
-        let mut iov = [Iovec::new()];
-        let mut uio = Uio::kernel_read(&mut iov, &mut byte, Some(p));
-        assert_eq!((VNOPS.fo_read)(&fp, &mut uio, 0), Ok(()));
-        assert_eq!(uio.uio_resid, 1, "an empty file reads nothing");
-        let mut iov = [Iovec::new()];
-        let mut uio = Uio::kernel_write(&mut iov, &byte[..0], Some(p));
-        assert_eq!((VNOPS.fo_write)(&fp, &mut uio, 0), Ok(()));
-        let mut n = [0xffu8; 4];
-        assert_eq!((VNOPS.fo_ioctl)(&fp, FIONREAD, &mut n, p), Ok(()));
-        assert_eq!(i32::from_ne_bytes(n), 0);
-        let mut st = Stat::default();
-        assert_eq!((VNOPS.fo_stat)(&fp, &mut st, p), Ok(()));
-        assert_eq!(st.st_mode & 0o7777, 0o644);
-        let mut off = 5;
-        let seek = VNOPS.fo_seek.expect("a vnode seeks");
-        assert_eq!(seek(&fp, &mut off, 0, p), Ok(()));
-        assert_eq!(off, 5);
-        let kn: &'static Knote = std::boxed::Box::leak(std::boxed::Box::new(Knote::detached()));
-        kn.kn_filter().set(-100);
-        assert_eq!((VNOPS.fo_kqfilter)(&fp, kn), Err(Errno::EINVAL));
-        let mut iov = [Iovec::new()];
-        let mut uio = Uio::kernel_write(&mut iov, &byte, Some(p));
-        assert_eq!(vn_fsizechk(vp, &mut uio, 0), Ok(0));
-        let mut fl = Flock {
-            l_type: F_WRLCK,
-            ..Flock::default()
-        };
-        let id = LockOwner::File(fp.addr());
-        assert_eq!(VOP_ADVLOCK(vp, id, F_SETLK, &mut fl, F_FLOCK), Ok(()));
-        fl.l_type = F_UNLCK;
-        assert_eq!(
-            VOP_ADVLOCK(vp, id, i32::from(F_UNLCK), &mut fl, F_FLOCK),
-            Ok(())
-        );
-        // The last reference: fdrop's fo_close (vn_closefile, vn_close's FWRITE count).
-        assert_eq!(closef(fp, p), Ok(()));
-        assert_eq!(vp.writecount(), 0);
     }
 }
 /* </TESTS> */

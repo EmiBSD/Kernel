@@ -169,7 +169,6 @@
 //!   lists' own check (an element dropped while linked is `panic(9)`).
 //! - The `DIAGNOSTIC` `in_pcbnotifymiss` printfs are not made.
 
-use core::mem::size_of;
 use core::pin::Pin;
 use core::ptr;
 
@@ -179,18 +178,12 @@ use kernel::netinet::in_pcb as k;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::net::if_::net_held;
-use crate::net::route::{Rtentry, as_static};
-use crate::netinet::in_::{InAddr, SockaddrIn};
 #[cfg(feature = "inet6")]
-use crate::netinet6::in6_pcb::{in6_pcbset_addr, in6_setpeeraddr, in6_setsockaddr};
 use crate::sys::errno::Errno;
-use crate::sys::mbuf::{Mbuf, mtod};
-use crate::sys::proc::Proc;
 use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
 use crate::sys::socket::AF_INET6;
 use crate::sys::socketvar::Socket;
-use sysdefs::netinet::ip_ipsp::SockaddrUnion;
 
 pub use kernel::netinet::in_pcb::{
     Addr6, BADDYNAMICPORTS, Baddynamicports, DEFBADDYNAMICPORTS_TCP, DEFBADDYNAMICPORTS_UDP,
@@ -213,10 +206,6 @@ pub type Inpcb = k::Inpcb<BsdProcGlue>;
 pub type Inpcbtable = k::Inpcbtable<BsdProcGlue>;
 /// The table mutex held.
 pub type InpGuard<'a> = k::InpGuard<'a, BsdProcGlue>;
-
-/// The per-pcb hook of `in_pcbnotifyall` and the protocols' `ctlinput`s: the control block
-/// and the errno of the event (`None` for 0).
-pub type InpNotifyFn = fn(&'static Inpcb, Option<Errno>);
 
 /// The [`LegacyKey`] `in_init` took at boot.
 static LEGACY_KEY: OnceStatic<&'static LegacyKey> = OnceStatic::new();
@@ -303,42 +292,6 @@ pub fn in_pcballoc(
     k::in_pcballoc(so, table, wait).map(drop)
 }
 
-/// `in_pcbbind_locked`: binds `inp` to the address in `nam` (or `laddr` and a port picked
-/// here when `nam` is `None`), with the table mutex held (`g`); the kernel's, for both
-/// families.
-pub fn in_pcbbind_locked(
-    g: &mut InpGuard<'_>,
-    inp: &'static Inpcb,
-    nam: Option<&Mbuf>,
-    laddr: &Inpaddru,
-    p: &Proc,
-) -> Result<(), Errno> {
-    k::in_pcbbind_locked(g, inp, nam, laddr, p, net_held("in_pcbbind").net())
-}
-
-/// `in_pcbbind`: binds `inp` to `nam`, or to a port picked here.
-pub fn in_pcbbind(inp: &'static Inpcb, nam: Option<&Mbuf>, p: &Proc) -> Result<(), Errno> {
-    // keep lookup, modification, and rehash in sync
-    let mut g = inp.table().lock();
-    in_pcbbind_locked(&mut g, inp, nam, &ZEROIN46_ADDR, p)
-}
-
-/// `in_pcbconnect`: connects `inp` to the address in `nam`; both address and port must be
-/// specified. If the socket has no local address yet, one is picked. The kernel's, for both
-/// families (it sets the flow id, `NSTOEPLITZ`).
-pub fn in_pcbconnect(inp: &'static Inpcb, nam: &Mbuf) -> Result<(), Errno> {
-    let p = curproc_or_panic("in_pcbconnect");
-    k::in_pcbconnect(inp, nam, p, net_held("in_pcbconnect").net())
-}
-
-/// `curproc`, which the socket requests run as.
-fn curproc_or_panic(func: &str) -> &'static Proc {
-    match crate::machine::cpu::curproc() {
-        Some(p) => p,
-        None => panic(format_args!("{}: no curproc", func)),
-    }
-}
-
 /// `in_pcbdetach`: unlinks `inp` from its socket and its table and drops the socket's
 /// reference.
 pub fn in_pcbdetach(inp: &'static Inpcb) {
@@ -383,174 +336,35 @@ pub fn in_pcb_iterator_abort(
     in_pcbunref(inp);
 }
 
-/// Writes `sin` as the address in `nam`.
-fn set_nam(nam: &Mbuf, sin: SockaddrIn) {
-    nam.m_len().set(size_of::<SockaddrIn>() as u32);
-    // SAFETY: `nam` is an `MT_SONAME` mbuf of `MLEN` bytes, more than a `sockaddr_in`;
-    // written unaligned (mbuf data need not be aligned).
-    unsafe { mtod::<SockaddrIn>(nam).write_unaligned(sin) };
-}
-
-/// `in_setsockaddr`: the local address of `inp` into `nam`.
-pub fn in_setsockaddr(inp: &Inpcb, nam: &Mbuf) {
-    #[cfg(feature = "inet6")]
-    if inp.has_flags(INP_IPV6) {
-        in6_setsockaddr(inp, nam);
-        return;
-    }
-    set_nam(nam, k::in_setsockaddr(inp));
-}
-
-/// `in_setpeeraddr`: the foreign address of `inp` into `nam`.
-pub fn in_setpeeraddr(inp: &Inpcb, nam: &Mbuf) {
-    #[cfg(feature = "inet6")]
-    if inp.has_flags(INP_IPV6) {
-        in6_setpeeraddr(inp, nam);
-        return;
-    }
-    set_nam(nam, k::in_setpeeraddr(inp));
-}
-
-/// `in_pcblookup_local_lock`: the control block of `table` bound to local port `lport` and
-/// address `laddrp` with the fewest wildcards, referenced; `IN_PCBLOCK_GRAB` only (a caller
-/// holding the table mutex calls the kernel's `in_pcblookup_local` with its guard).
-pub fn in_pcblookup_local_lock(
-    table: &Inpcbtable,
-    laddrp: &Inpaddru,
-    lport: u16,
-    flags: i32,
-    rtable: u32,
-    lock: i32,
-) -> Option<&'static Inpcb> {
-    if lock != IN_PCBLOCK_GRAB {
-        panic(format_args!(
-            "in_pcblookup_local_lock: lock {lock} without a guard"
-        ));
-    }
-    // The answer's count taken before the mutex is let go (in_pcb.c's order).
-    let mut g = table.lock();
-    let inp = k::in_pcblookup_local(&mut g, table, laddrp, lport, flags, rtable);
-    let inp = inp.map(|h| legacy_hold(h, &g));
-    drop(g);
-    inp
-}
-
-/// `in_pcbrtentry`: the route to the foreign address of `inp`, from its cache (the kernel's,
-/// for both families).
-pub fn in_pcbrtentry(inp: &Inpcb) -> Option<&'static Rtentry> {
-    crate::kern::uipc_socket2::soassertlocked(inp.socket());
-    // The cache keeps its own handle while `bsd`'s caller uses the route (`as_static`).
-    k::in_pcbrtentry(inp, net_held("in_pcbrtentry").net()).map(|rt| as_static(&rt))
-}
-
-/// `in_pcblookup`: the connected control block for `faddr.fport <-> laddr.lport`,
-/// referenced.
-pub fn in_pcblookup(
-    table: &Inpcbtable,
-    faddr: InAddr,
-    fport: u16,
-    laddr: InAddr,
-    lport: u16,
-    rtable: u32,
-) -> Option<&'static Inpcb> {
-    // The answer's count taken before the mutex is let go (in_pcb.c:1220-1221): a pcb a
-    // concurrent detach and last in_pcbunref would free is still held then.
-    // The hash before the mutex (in_pcb.c:1208-1212).
-    let rdomain = kernel::net::rtable::rtable_l2(rtable);
-    let hash = k::in_pcbhash(table, rdomain, &faddr, fport, &laddr, lport);
-    let mut g = table.lock();
-    let inp = k::in_pcbhash_lookup(&mut g, hash, rdomain, &faddr, fport, &laddr, lport);
-    let inp = inp.map(|h| legacy_hold(h, &g));
-    drop(g);
-    inp
-}
-
-/// `in_pcblookup_listen`: the listening control block for `laddr.lport`, referenced.
-pub fn in_pcblookup_listen(
-    table: &Inpcbtable,
-    laddr: InAddr,
-    lport_arg: u16,
-    m: Option<&Mbuf>,
-    rtable: u32,
-) -> Option<&'static Inpcb> {
-    // pf's divert key before the mutex, the count before it is let go (in_pcb.c:1304-1305).
-    // pf's divert key and the first hash before the mutex (in_pcb.c:1292-1294).
-    let l = k::in_pcblookup_listen_keys(table, laddr, lport_arg, m, rtable)?;
-    let mut g = table.lock();
-    let inp = k::in_pcblookup_listen_held(&mut g, table, &l);
-    let inp = inp.map(|h| legacy_hold(h, &g));
-    drop(g);
-    inp
-}
-
-/// `in_pcbset_addr`: gives `inp` both addresses at once (a connection accepted from a
-/// listener), unless another control block has them.
-pub fn in_pcbset_addr(
-    inp: &'static Inpcb,
-    fsa: &SockaddrUnion,
-    lsa: &SockaddrUnion,
-    rtableid: u32,
-) -> Result<(), Errno> {
-    #[cfg(feature = "inet6")]
-    if inp.has_flags(INP_IPV6) {
-        crate::kassert!(fsa.sa_family() == AF_INET6);
-        crate::kassert!(lsa.sa_family() == AF_INET6);
-        return in6_pcbset_addr(inp, &su_sin6(fsa), &su_sin6(lsa), rtableid);
-    }
-    crate::kassert!(fsa.sa_family() == AF_INET);
-    crate::kassert!(lsa.sa_family() == AF_INET);
-    k::in_pcbset_addr(inp, &fsa.sin(), &lsa.sin(), rtableid)
-}
-
-/// `satosin6_const(sa)` of a generic socket address image, read out of it (`hal::mem::pod`'s copy
-/// of its first `sizeof(struct sockaddr_in6)` bytes).
-#[cfg(feature = "inet6")]
-fn su_sin6(su: &SockaddrUnion) -> crate::netinet6::in6::SockaddrIn6 {
-    match hal::mem::pod::at::<crate::netinet6::in6::SockaddrIn6>(su.as_bytes(), 0) {
-        Some(sin6) => sin6,
-        None => panic(format_args!(
-            "su_sin6: a socket address union shorter than sockaddr_in6"
-        )),
-    }
-}
-
-/// `in_pcbunset_laddr`: forgets both addresses (the local port stays).
-pub fn in_pcbunset_laddr(inp: &'static Inpcb) {
-    k::in_pcbunset_laddr(inp);
-}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 pub(crate) mod tests {
-    // Host tests for the Internet control blocks: the port bitmaps, binding (explicit ports,
-    // picked ports, `EADDRINUSE` and `SO_REUSEPORT`), the local port, connection and listen
-    // lookups, a table that grows past its load factor, the iterator and detaching.
-    //
-    // [`setup`] is the network setup of `ip_input`'s tests plus a thread with credentials made
-    // `curproc` (sockets read it), the socket pool and `in_init`; the UDP and raw IP tests use it
-    // too. [`teardown`] clears `curproc`.
+    // `kern.file`'s Internet fields over the kernel's control blocks (`fill_file`, which is
+    // `bsd`'s until N9.6), and the fixture they share with `net::if_`'s test: a network with
+    // no interface, a thread with credentials made `curproc` (sockets read it), the socket
+    // pool and the protocols' tables. [`teardown`] clears `curproc`. The control blocks' own
+    // tests are the kernel's.
 
     use std::boxed::Box;
     use std::sync::MutexGuard;
-    use std::vec::Vec;
-    use std::{assert, assert_eq};
-
-    use core::sync::atomic::AtomicU32;
+    use std::{assert_eq, ptr};
 
     use super::*;
     use crate::kern::kern_prot::crget;
-    use crate::kern::uipc_mbuf::m_get;
+    use crate::kern::kern_sysctl::fill_file;
     use crate::kern::uipc_socket::{soalloc, soinit, sorele};
     use crate::kern::uipc_socket2::{solock, sounlock};
     use crate::machine::Machine;
     use crate::machine::cpu::Cpu;
-    use crate::netinet::in_::{IPPORT_RESERVED, IPPORT_USERRESERVED, IPPROTO_TCP, IPPROTO_UDP};
+    use crate::netinet::in_::{IPPROTO_UDP, InAddr};
     use crate::sys::endian::htons;
     use crate::sys::mbuf::M_WAIT;
-    use crate::sys::mbuf::{M_DONTWAIT, MT_SONAME};
-    use crate::sys::socket::{SO_REUSEPORT, SOCK_DGRAM};
+    use crate::sys::proc::Proc;
+    use crate::sys::socket::{AF_INET, SOCK_DGRAM};
     use crate::sys::socketvar::{SS_NOFDREF, soref};
+    use crate::sys::sysctl::KinfoFile;
     use kernel::netinet::in_proto::UdpProtocol;
 
     /// The network setup, a `curproc` with credentials, sockets and control blocks.
@@ -559,7 +373,18 @@ pub(crate) mod tests {
         MutexGuard<'static, ()>,
         &'static Proc,
     ) {
-        let (g, t) = crate::netinet::ip_input::tests::setup();
+        let g = crate::net::if_::tests::setup_net();
+        let t = crate::kern::kern_timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::kern::kern_timeout::timeout_startup();
+        // The interface queues name their softnet task queue (no thread runs it here).
+        crate::net::if_::softnet_init();
+        // The kernel's tables and labels of an earlier test live in the memory just reset.
+        kernel::net::rtable::rtable_test_reset();
+        kernel::net::route::rtlabel_test_reset();
+        crate::net::rtable::rtable_init();
+        kernel::net::route::route_init();
         crate::kern::proc_glue::procinit();
         let p = crate::kern::proc_glue::test_proc(1, crget());
         Machine::set_curproc(Machine::curcpu(), Some(p));
@@ -574,32 +399,12 @@ pub(crate) mod tests {
         Machine::set_curproc(Machine::curcpu(), None);
     }
 
-    /// An address mbuf holding `sin`.
-    pub(crate) fn nam(sin: SockaddrIn) -> &'static Mbuf {
-        let m = m_get(M_DONTWAIT, MT_SONAME).expect("mbuf");
-        m.m_len().set(size_of::<SockaddrIn>() as u32);
-        // SAFETY: a fresh mbuf of `MLEN` bytes.
-        unsafe { mtod::<SockaddrIn>(m).write_unaligned(sin) };
-        m
-    }
-
-    /// `addr:port` as a `sockaddr_in`.
-    fn sin(addr: [u8; 4], port: u16) -> SockaddrIn {
-        SockaddrIn {
-            sin_len: size_of::<SockaddrIn>() as u8,
-            sin_family: AF_INET,
-            sin_port: htons(port),
-            sin_addr: InAddr {
-                s_addr: u32::from_ne_bytes(addr),
-            },
-            ..SockaddrIn::default()
-        }
-    }
-
-    /// A UDP socket with a control block in `table`.
-    fn pcb(table: &'static Inpcbtable) -> &'static Inpcb {
+    /// A UDP socket with a control block in a table of its own.
+    fn pcb() -> &'static Inpcb {
+        let t: &'static Inpcbtable = Box::leak(Box::new(Inpcbtable::new()));
+        in_pcbinit(t, 16);
         let so = soalloc(&UdpProtocol::<BsdProcGlue>::NEW, SOCK_DGRAM, M_WAIT).expect("socket");
-        in_pcballoc(so, table, M_WAIT).expect("in_pcballoc");
+        in_pcballoc(so, t, M_WAIT).expect("in_pcballoc");
         sotoinpcb(so).expect("attached")
     }
 
@@ -615,172 +420,23 @@ pub(crate) mod tests {
         sorele(so);
     }
 
-    /// A table of `hashsize` buckets.
-    fn table(hashsize: i32) -> &'static Inpcbtable {
-        let t: &'static Inpcbtable = Box::leak(Box::new(Inpcbtable::new()));
-        in_pcbinit(t, hashsize);
-        t
-    }
-
-    #[test]
-    fn the_port_bitmaps_and_their_defaults() {
-        let (_g, _t, _p) = setup();
-        let m: Box<[AtomicU32; DP_MAPSIZE]> = Box::new([const { AtomicU32::new(0) }; DP_MAPSIZE]);
-        assert_eq!(DP_MAPSIZE, 2048);
-        dp_set(&m, 65535);
-        dp_set(&m, 33);
-        assert!(dp_isset(&m, 65535) && dp_isset(&m, 33) && !dp_isset(&m, 32));
-        dp_clr(&m, 33);
-        assert!(!dp_isset(&m, 33));
-
-        // ip_init filled the defaults.
-        assert!(in_baddynamic(2049, IPPROTO_TCP as u16));
-        assert!(in_baddynamic(7784, IPPROTO_UDP as u16));
-        assert!(!in_baddynamic(7784, IPPROTO_TCP as u16));
-        assert!(!in_baddynamic(2049, 1));
-        assert!(in_rootonly(80, IPPROTO_UDP as u16));
-        assert!(in_rootonly(2049, IPPROTO_UDP as u16));
-        assert!(!in_rootonly(5353, IPPROTO_UDP as u16));
-        teardown();
-    }
-
-    /// `f` with the net lock held, as the socket layer's `solock` calls `in_pcbbind` (its
-    /// address check reads the interfaces' addresses under it).
-    fn locked<R>(f: impl FnOnce() -> R) -> R {
-        crate::sys::systm::net_lock();
-        let r = f();
-        crate::sys::systm::net_unlock();
-        r
-    }
-
-    #[test]
-    fn bind_lookups_and_the_iterator() {
-        let (_g, _t, p) = setup();
-        let t = table(1);
-
-        // An explicit port on the wildcard address.
-        let a = pcb(t);
-        let n = nam(sin([0; 4], 5000));
-        locked(|| in_pcbbind(a, Some(n), p)).expect("bind");
-        assert_eq!(a.inp_lport.get(), htons(5000));
-        let found = in_pcblookup_local_lock(t, &ZEROIN46_ADDR, htons(5000), 0, 0, IN_PCBLOCK_GRAB);
-        assert!(found.is_some_and(|f| ptr::eq(f, a)));
-        in_pcbunref(found);
-        let any = Inpaddru::from_addr(sin([10, 0, 2, 15], 0).sin_addr);
-        assert!(in_pcblookup_local_lock(t, &any, htons(5000), 0, 0, IN_PCBLOCK_GRAB).is_none());
-        let wild =
-            in_pcblookup_local_lock(t, &any, htons(5000), INPLOOKUP_WILDCARD, 0, IN_PCBLOCK_GRAB);
-        assert!(wild.is_some_and(|f| ptr::eq(f, a)));
-        in_pcbunref(wild);
-        // Bound already.
-        assert_eq!(locked(|| in_pcbbind(a, Some(n), p)), Err(Errno::EINVAL));
-
-        // The same port again (a second socket grows the table past its load factor).
-        let b = pcb(t);
-        assert!(t.size() > 1, "resized");
-        assert_eq!(locked(|| in_pcbbind(b, Some(n), p)), Err(Errno::EADDRINUSE));
-        // ... unless both sockets allow it.
-        a.socket().set_options_legacy(SO_REUSEPORT, true);
-        b.socket().set_options_legacy(SO_REUSEPORT, true);
-        locked(|| in_pcbbind(b, Some(n), p)).expect("SO_REUSEPORT bind");
-        // An address that is not ours.
-        let c = pcb(t);
-        let other = nam(sin([192, 0, 2, 1], 5001));
-        assert_eq!(
-            locked(|| in_pcbbind(c, Some(other), p)),
-            Err(Errno::EADDRNOTAVAIL)
-        );
-        // A picked port, from the default range.
-        locked(|| in_pcbbind(c, None, p)).expect("anonymous bind");
-        let port = i32::from(u16::from_be(c.inp_lport.get()));
-        assert!(
-            (IPPORT_RESERVED..=IPPORT_USERRESERVED).contains(&port),
-            "port {port}"
-        );
-
-        // A connection's quadruple, then the exact and the listen lookups.
-        let fsin = sin([10, 0, 2, 2], 53);
-        let lsin = sin([10, 0, 2, 15], 6000);
-        let d = pcb(t);
-        let (fsu, lsu) = (
-            SockaddrUnion::from_sin(&fsin),
-            SockaddrUnion::from_sin(&lsin),
-        );
-        in_pcbset_addr(d, &fsu, &lsu, 0).expect("set_addr");
-        assert_eq!(
-            in_pcbset_addr(pcb(t), &fsu, &lsu, 0),
-            Err(Errno::EADDRINUSE)
-        );
-        let hit = in_pcblookup(
-            t,
-            fsin.sin_addr,
-            fsin.sin_port,
-            lsin.sin_addr,
-            lsin.sin_port,
-            0,
-        );
-        assert!(hit.is_some_and(|h| ptr::eq(h, d)));
-        in_pcbunref(hit);
-        let listen = in_pcblookup_listen(t, lsin.sin_addr, htons(5000), None, 0);
-        assert!(listen.is_some_and(|l| ptr::eq(l, a) || ptr::eq(l, b)));
-        in_pcbunref(listen);
-        assert!(in_pcblookup_listen(t, lsin.sin_addr, htons(5002), None, 0).is_none());
-
-        // in_pcbunset_laddr forgets the quadruple; the exact lookup misses then.
-        in_pcbunset_laddr(d);
-        assert!(
-            in_pcblookup(
-                t,
-                fsin.sin_addr,
-                fsin.sin_port,
-                lsin.sin_addr,
-                lsin.sin_port,
-                0
-            )
-            .is_none()
-        );
-
-        // The iterator sees every control block once, with an aborted walk in between.
-        let iter = core::pin::pin!(Inpcb::marker());
-        let mut seen = Vec::new();
-        let mut inp = None;
-        let mut g = t.lock();
-        while let Some(i) = in_pcb_iterator(t, &mut g, inp, iter.as_ref()) {
-            inp = Some(i);
-            seen.push(ptr::from_ref(i));
-        }
-        let abort = core::pin::pin!(Inpcb::marker());
-        let first = in_pcb_iterator(t, &mut g, None, abort.as_ref());
-        in_pcb_iterator_abort(t, &mut g, first, abort.as_ref());
-        let count = g.inpt_count;
-        drop(g);
-        assert_eq!(seen.len() as i32, count);
-
-        for i in [a, b, c, d] {
-            release(i);
-        }
-        assert_eq!(t.count(), 1, "the refused one is left");
-        teardown();
-    }
-
     #[test]
     fn kern_file_reports_an_inet_socket() {
         // kern.file's Internet fields of a socket over the kernel's pcb (`fill_file_socket`
         // through the accessors): the addresses, ports and table always, the pcb's address
         // (`so_pcb`) and the per-protocol pcb's (`inp_ppcb`) only under show_pointers, and no
         // count of the pcb anywhere.
-        use crate::kern::kern_sysctl::fill_file;
-        use crate::sys::sysctl::KinfoFile;
-
         let (_g, _t, p) = setup();
-        let t = table(16);
-        let inp = pcb(t);
+        let addr = |a: [u8; 4]| InAddr {
+            s_addr: u32::from_ne_bytes(a),
+        };
+        let inp = pcb();
         let so = inp.socket();
         {
-            let g = t.lock();
-            inp.set_laddr(&g, sin([10, 0, 2, 15], 0).sin_addr);
+            let g = inp.table().lock();
+            inp.set_laddr(&g, addr([10, 0, 2, 15]));
             inp.set_lport(&g, htons(5353));
-            inp.set_faddr(&g, sin([10, 0, 2, 2], 0).sin_addr);
+            inp.set_faddr(&g, addr([10, 0, 2, 2]));
             inp.set_fport(&g, htons(53));
         }
         solock(so);
@@ -839,299 +495,55 @@ pub(crate) mod tests {
         teardown();
     }
 
-    /// IPv6 helpers shared by the UDP and TCP tests (a test interface with `fd00:77::1/64` whose
-    /// output the tests read, address mbufs, packets from `fd00:77::2`), and the `INP_IPV6`
-    /// branches of binding, port picking, connecting and the lookups.
+    #[test]
     #[cfg(feature = "inet6")]
-    pub(crate) mod inet6 {
-        use std::sync::Mutex as StdMutex;
-        use std::{assert, assert_eq, assert_ne, vec::Vec};
-
-        use core::mem::size_of;
-        use core::ptr;
-        use core::sync::atomic::Ordering;
-
-        use super::{locked, setup, teardown};
-        use crate::kern::uipc_mbuf::{m_freem, m_get};
+    fn kern_file_reports_an_inet6_socket() {
         use crate::kern::uipc_socket::{soclose, socreate};
-        use crate::kern::uipc_socket2::{solock, sounlock};
-        use crate::net::if_::tests::test_ifnet;
-        use crate::net::if_var::Ifnet;
-        use crate::net::route::Rtentry;
-        use crate::netinet::in_pcb::*;
-        use crate::netinet6::in6::tests::a6;
-        use crate::netinet6::in6::{IN6ADDR_ANY, In6Addr, SockaddrIn6, in6_prefixlen2mask};
-        use crate::netinet6::in6_pcb::in6_pcblookup;
-        use crate::netinet6::in6_var::{IN6_IFF_TENTATIVE, In6Aliasreq, SIOCAIFADDR_IN6};
-        use crate::netinet6::nd6::ND6_INFINITE_LIFETIME;
-        use crate::sys::endian::htons;
-        use crate::sys::errno::Errno;
-        use crate::sys::mbuf::{M_DONTWAIT, MT_SONAME, Mbuf, mtod};
-        use crate::sys::socket::{AF_INET6, SOCK_DGRAM, Sockaddr};
+        use crate::sys::socket::AF_INET6;
+        use sysdefs::netinet6::in6::In6Addr;
 
-        /// What the IPv6 test interface was asked to send, as bytes from the IPv6 header on.
-        pub(crate) static SENT6: StdMutex<Vec<Vec<u8>>> = StdMutex::new(Vec::new());
-
-        /// Takes what the test interface sent so far.
-        pub(crate) fn take_sent6() -> Vec<Vec<u8>> {
-            core::mem::take(&mut *SENT6.lock().unwrap_or_else(|e| e.into_inner()))
+        let (_g, _t, p) = setup();
+        kernel::netinet::udp_usrreq::udp_init::<crate::kern::proc_glue::BsdProcGlue>();
+        let so = socreate(i32::from(AF_INET6), SOCK_DGRAM, 0).expect("socket");
+        let inp = sotoinpcb(so).expect("attached");
+        // fd00:77::1, as a bind sets it.
+        let mut ours = In6Addr::default();
+        ours.s6_addr[..4].copy_from_slice(&[0xfd, 0, 0, 0x77]);
+        ours.s6_addr[15] = 1;
+        {
+            let g = inp.table().lock();
+            inp.set_laddr6(&g, ours);
+            inp.set_lport(&g, htons(5353));
         }
-
-        /// A driver `ioctl` that accepts the address and multicast requests (and brings the
-        /// interface up on the first address).
-        ///
-        /// # Safety
-        ///
-        /// `IfIoctlFn`'s contract.
-        unsafe fn accepting_ioctl(
-            ifp: &'static Ifnet,
-            cmd: u64,
-            _data: *mut u8,
-        ) -> Result<(), Errno> {
-            use crate::net::if_::{IFF_RUNNING, IFF_UP};
-            use crate::sys::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR};
-            match cmd {
-                SIOCSIFADDR => {
-                    ifp.if_flags.set(ifp.if_flags.get() | IFF_UP | IFF_RUNNING);
-                    Ok(())
-                }
-                SIOCADDMULTI | SIOCDELMULTI => Ok(()),
-                _ => Err(Errno::ENOTTY),
-            }
-        }
-
-        /// A driver output that keeps the bytes of what it is handed.
-        ///
-        /// # Safety
-        ///
-        /// `IfOutputFn`'s contract.
-        unsafe fn capturing_output(
-            _ifp: &'static Ifnet,
-            m: &'static Mbuf,
-            _dst: *const Sockaddr,
-            _rt: Option<&'static Rtentry>,
-        ) -> Result<(), Errno> {
-            let b = crate::netinet::ip_input::tests::bytes(m);
-            SENT6.lock().unwrap_or_else(|e| e.into_inner()).push(b);
-            m_freem(m);
-            Ok(())
-        }
-
-        /// An attached Ethernet-like interface `name` with `fd00:77::1/64`, usable at once (its
-        /// duplicate address detection skipped), whose output lands in [`SENT6`].
-        pub(crate) fn test_if6(name: &[u8]) -> &'static Ifnet {
-            let ifp = test_ifnet(name);
-            crate::net::if_var::IfnetLegacy::if_ioctl(ifp).set(Some(accepting_ioctl));
-            crate::net::if_var::IfnetLegacy::if_output(ifp).set(Some(capturing_output));
-            ifp.if_type.set(crate::net::if_types::IFT_ETHER);
-            ifp.if_flags.set(crate::net::if_::IFF_MULTICAST);
-            ifp.if_mtu.set(1500);
-            let mut sdl = crate::net::if_dl::SockaddrDl {
-                sdl_alen: 6,
-                ..Default::default()
-            };
-            sdl.sdl_data[..6].copy_from_slice(&crate::netinet::ip_input::tests::OURS);
-            crate::net::if_var::if_sadl_test_set(ifp, sdl);
-            crate::net::if_::if_attach(ifp);
-            address6(ifp);
-            let _ = take_sent6();
-            ifp
-        }
-
-        /// `fd00:77::1/64` on `ifp`, usable at once (its duplicate address detection skipped).
-        pub(crate) fn address6(ifp: &'static Ifnet) {
-            let mut ifra = In6Aliasreq::zeroed();
-            ifra.ifra_name = ifp.if_xname.get();
-            *ifra.ifra_addr_mut() = SockaddrIn6::with_addr(a6("fd00:77::1"));
-            ifra.ifra_prefixmask = SockaddrIn6::with_addr(IN6ADDR_ANY);
-            in6_prefixlen2mask(&mut ifra.ifra_prefixmask.sin6_addr, 64);
-            ifra.ifra_lifetime.ia6t_vltime = ND6_INFINITE_LIFETIME;
-            ifra.ifra_lifetime.ia6t_pltime = ND6_INFINITE_LIFETIME;
-            // ifconfig's SIOCAIFADDR_IN6 through the kernel's in6_ioctl, over the request's
-            // bytes as in6_control hands them.
-            let mut req = [0u8; size_of::<In6Aliasreq>()];
-            assert!(hal::mem::pod::put(&mut req, 0, &ifra));
-            kernel::netinet6::in6::in6_ioctl(SIOCAIFADDR_IN6, &mut req, Some(ifp), true)
-                .expect("SIOCAIFADDR_IN6");
-            let ifa =
-                crate::netinet6::in6::tests::withaddr(ifp, &a6("fd00:77::1")).expect("the address");
-            let ia = kernel::netinet6::in6_var::ifatoia6(&ifa);
-            ia.ia6_flags.set(ia.ia6_flags.get() & !IN6_IFF_TENTATIVE);
-        }
-
-        /// `[addr]:port` (host order port).
-        pub(crate) fn sin6(addr: In6Addr, port: u16) -> SockaddrIn6 {
-            SockaddrIn6 {
-                sin6_port: htons(port),
-                ..SockaddrIn6::with_addr(addr)
-            }
-        }
-
-        /// An address mbuf holding `sin6`.
-        pub(crate) fn nam6(sin6: SockaddrIn6) -> &'static Mbuf {
-            let m = m_get(M_DONTWAIT, MT_SONAME).expect("mbuf");
-            m.m_len().set(size_of::<SockaddrIn6>() as u32);
-            // SAFETY: a fresh mbuf of `MLEN` bytes.
-            unsafe { mtod::<SockaddrIn6>(m).write_unaligned(sin6) };
-            m
-        }
-
-        #[test]
-        fn inet6_bind_pick_connect_and_lookups() {
-            let (_g, _t, p) = setup();
-            kernel::netinet::udp_usrreq::udp_init::<crate::kern::proc_glue::BsdProcGlue>();
-            let _ifp = test_if6(b"tpcb6");
-            let ours = a6("fd00:77::1");
-
-            let so = socreate(i32::from(AF_INET6), SOCK_DGRAM, 0).expect("socket");
-            let inp = sotoinpcb(so).expect("attached");
-            assert!(inp.has_flags(INP_IPV6), "in_pcballoc marks a PF_INET6 pcb");
-            assert_eq!(inp.inp_cksum6.get(), -1);
-            let t = inp.table();
-
-            // An explicit port on our address, then the local port lookups.
-            locked(|| in_pcbbind(inp, Some(nam6(sin6(ours, 5000))), p)).expect("bind");
-            assert_eq!(inp.inp_laddr6.get::<In6Addr>(), ours);
-            assert_eq!(inp.inp_lport.get(), htons(5000));
-            let found = in_pcblookup_local_lock(
-                t,
-                &Inpaddru::from_addr6(ours),
-                htons(5000),
-                INPLOOKUP_IPV6,
+        solock(so);
+        let mut kf = hal::user::zeroed::<KinfoFile>();
+        {
+            let lend = crate::net::if_::net_held("kern.file");
+            let mut w = kernel::net::socket::solocked_legacy(so, Some(lend.net()));
+            fill_file(
+                &mut kf,
+                None,
+                None,
                 0,
-                IN_PCBLOCK_GRAB,
+                None,
+                None,
+                p,
+                Some((so, &mut w)),
+                false,
             );
-            assert!(found.is_some_and(|f| ptr::eq(f, inp)));
-            in_pcbunref(found);
-            let any = Inpaddru::from_addr6(IN6ADDR_ANY);
-            let lookup = |flags| {
-                let f = in_pcblookup_local_lock(t, &any, htons(5000), flags, 0, IN_PCBLOCK_GRAB);
-                let hit = f.is_some_and(|f| ptr::eq(f, inp));
-                in_pcbunref(f);
-                hit
-            };
-            assert!(!lookup(INPLOOKUP_IPV6), "an exact match only");
-            assert!(lookup(INPLOOKUP_IPV6 | INPLOOKUP_WILDCARD));
-            assert_eq!(
-                locked(|| in_pcbbind(inp, Some(nam6(sin6(ours, 5001))), p)),
-                Err(Errno::EINVAL),
-                "bound already"
-            );
-
-            // The same address and port again; an address that is not ours.
-            let so2 = socreate(i32::from(AF_INET6), SOCK_DGRAM, 0).expect("socket");
-            let inp2 = sotoinpcb(so2).expect("attached");
-            assert_eq!(
-                locked(|| in_pcbbind(inp2, Some(nam6(sin6(ours, 5000))), p)),
-                Err(Errno::EADDRINUSE)
-            );
-            assert_eq!(
-                locked(|| in_pcbbind(inp2, Some(nam6(sin6(a6("fd00:77::9"), 5000))), p)),
-                Err(Errno::EADDRNOTAVAIL)
-            );
-            // A picked port from the default range, on the unspecified address.
-            locked(|| in_pcbbind(inp2, None, p)).expect("anonymous bind");
-            let port = i32::from(u16::from_be(inp2.inp_lport.get()));
-            assert!(
-                (IPPORT_FIRSTAUTO.load(Ordering::Relaxed)
-                    ..=IPPORT_LASTAUTO.load(Ordering::Relaxed))
-                    .contains(&port),
-                "port {port}"
-            );
-            assert_eq!(inp2.inp_laddr6.get::<In6Addr>(), IN6ADDR_ANY);
-
-            // connect(2) of an unbound socket: in6_pcbconnect binds it to the selected source
-            // and a picked port (in_pcbbind_locked with an IPv6 local address).
-            let so3 = socreate(i32::from(AF_INET6), SOCK_DGRAM, 0).expect("socket");
-            let inp3 = sotoinpcb(so3).expect("attached");
-            let peer = a6("fd00:77::2");
-            solock(so3);
-            in_pcbconnect(inp3, nam6(sin6(peer, 53))).expect("connect");
-            assert!(
-                in_pcbrtentry(inp3).is_some(),
-                "in6_pcbrtentry: the route to the peer"
-            );
-            sounlock(so3);
-            assert_eq!(
-                inp3.inp_laddr6.get::<In6Addr>(),
-                ours,
-                "the source in6_pcbselsrc picked"
-            );
-            assert_ne!(inp3.inp_lport.get(), 0);
-            assert_eq!(inp3.inp_faddr6.get::<In6Addr>(), peer);
-            let hit = in6_pcblookup(t, &peer, htons(53), &ours, inp3.inp_lport.get(), 0);
-            assert!(hit.is_some_and(|h| ptr::eq(h, inp3)));
-            in_pcbunref(hit);
-
-            // getpeername(2) and getsockname(2) of an INP_IPV6 pcb.
-            let m = m_get(M_DONTWAIT, MT_SONAME).expect("mbuf");
-            in_setpeeraddr(inp3, m);
-            // SAFETY: `in6_setpeeraddr` wrote a `sockaddr_in6`.
-            let got = unsafe { mtod::<SockaddrIn6>(m).read_unaligned() };
-            assert_eq!((got.sin6_family, got.sin6_port), (AF_INET6, htons(53)));
-            assert_eq!(got.sin6_addr, peer);
-            in_setsockaddr(inp3, m);
-            // SAFETY: as above, `in6_setsockaddr`'s.
-            let got = unsafe { mtod::<SockaddrIn6>(m).read_unaligned() };
-            assert_eq!(got.sin6_addr, ours);
-            m_freem(Some(m));
-
-            // in_pcbunset_laddr forgets both IPv6 addresses.
-            in_pcbunset_laddr(inp3);
-            assert_eq!(
-                (inp3.inp_laddr6.get::<In6Addr>(), inp3.inp_faddr6.get()),
-                (IN6ADDR_ANY, IN6ADDR_ANY)
-            );
-
-            for so in [so, so2, so3] {
-                soclose(so, 0).expect("close");
-            }
-            let _ = take_sent6();
-            teardown();
         }
+        sounlock(so);
 
-        #[test]
-        fn kern_file_reports_an_inet6_socket() {
-            use crate::kern::kern_sysctl::fill_file;
-            use crate::sys::sysctl::KinfoFile;
-
-            let (_g, _t, p) = setup();
-            kernel::netinet::udp_usrreq::udp_init::<crate::kern::proc_glue::BsdProcGlue>();
-            let _ifp = test_if6(b"tkf6");
-            let so = socreate(i32::from(AF_INET6), SOCK_DGRAM, 0).expect("socket");
-            let inp = sotoinpcb(so).expect("attached");
-            locked(|| in_pcbbind(inp, Some(nam6(sin6(a6("fd00:77::1"), 5353))), p)).expect("bind");
-            solock(so);
-            let mut kf = hal::user::zeroed::<KinfoFile>();
-            {
-                let lend = crate::net::if_::net_held("kern.file");
-                let mut w = kernel::net::socket::solocked_legacy(so, Some(lend.net()));
-                fill_file(
-                    &mut kf,
-                    None,
-                    None,
-                    0,
-                    None,
-                    None,
-                    p,
-                    Some((so, &mut w)),
-                    false,
-                );
-            }
-            sounlock(so);
-
-            assert_eq!(kf.so_family, u32::from(AF_INET6));
-            assert_eq!(kf.inp_lport, u32::from(htons(5353)));
-            let ours = a6("fd00:77::1");
-            for (i, w) in kf.inp_laddru.iter().enumerate() {
-                assert_eq!(*w, ours.s6_addr32(i), "inp_laddru[{i}]");
-            }
-            assert_eq!(kf.inp_faddru, [0; 4]);
-            assert_eq!(kf.inp_ppcb, 0, "no pointers without show_pointers");
-
-            soclose(so, 0).expect("close");
-            teardown();
+        assert_eq!(kf.so_family, u32::from(AF_INET6));
+        assert_eq!(kf.inp_lport, u32::from(htons(5353)));
+        for (i, w) in kf.inp_laddru.iter().enumerate() {
+            assert_eq!(*w, ours.s6_addr32(i), "inp_laddru[{i}]");
         }
+        assert_eq!(kf.inp_faddru, [0; 4]);
+        assert_eq!(kf.inp_ppcb, 0, "no pointers without show_pointers");
+
+        soclose(so, 0).expect("close");
+        teardown();
     }
 }
 /* </TESTS> */

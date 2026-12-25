@@ -70,7 +70,8 @@ console the serial line cannot show), `--sendkey-after LINE --sendkeys KEYS` (re
   (`lineage.toml`'s, `extra`, or `null`), `subsystem`, `group` (`core`, else `forbid`, else
   `legacy`), `module`, `test` (a test-only file), `unsafe` (kernel code), `static_cell`,
   `send_sync`, `raw_cell`, `unsafe_cell`}].
-- LZ's layout (2026-11-26): the legacy tree is `sys/bsd/` and the loaders `sys/boot/`, LZ's
+- LZ's layout (2026-11-26): the legacy tree is `sys/bsd/`, the frozen one `sys/frozen/` (N9.0.4: in no crate
+  until N10; `unsafe-report`'s row `frozen` and its `crates.frozen`, which gate nothing) and the loaders `sys/boot/`, LZ's
   `sys/<x>`, `sys/lib/libsa/`, `sys/stand/{efi,boot}/`, `sys/arch/<arch>/stand/efiboot/` (`sys/boot/<arch>/`) and amd64's `sys/arch/amd64/stand/libsa/` (`sys/boot/amd64/{disk,libsa,mdrandom}.rs`).
   `lz_flat` (`main.rs`) reads a native path as LZ lays it out; `lz` (an inherited module's LZ
   file, structure, the `lz-sync.toml` records' `modules`, `trace --rust`), `unsafe-report`

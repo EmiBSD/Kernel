@@ -108,7 +108,6 @@ use crate::kern::kern_synch::{
 };
 use crate::kern::kern_sysctl::{sysctl_rdint, sysctl_rdstring, sysctl_rdstruct};
 use crate::kern::kern_task::{SYSTQMP, task_add};
-use crate::kern::kern_tc::getnsecuptime;
 use crate::kern::kern_timeout::timeout_add_sec;
 use crate::kern::subr_xxx::assertwaitok;
 use crate::kern::vm_bsd::{km_alloc, km_free};
@@ -141,6 +140,7 @@ use crate::{
     sys::percpu::{CACHELINESIZE, CpumemPtr, cpumem_enter, cpumem_foreach, cpumem_leave},
     sys::pool::{KinfoPoolCache, KinfoPoolCacheCpu},
 };
+use kernel::time::tc::getnsecuptime;
 use kernel::vm::km::{KMEM_DYN_INITIALIZER, KmemPaMode, KmemVaMode};
 use kernel::vm::km::{KP_DIRTY, KV_ANY, KV_INTRSAFE, KV_PAGE};
 

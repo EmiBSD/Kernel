@@ -811,3 +811,4 @@ metadata:
 - `kernel::time::clockintr::tests::interrupt(n, slot, func, &frame)` runs a clock callback as the interrupt it is; pick a queue number from 200 that no other test has. A busy host can be more than a period late: retry the first pass, never assert its count. (N9.5)
 - `statclock` with its period still 0 hangs or divides by zero: a test that fires it calls `time::clock::tests::statclock_periods()` first (it writes what `initclocks` would). (N9.5)
 - A commit body lists only tests that `git show --stat` of that commit shows, and counts taken from the script that made them, not from memory: db63be6a7 named tests that were never written, and bodies cannot be amended. (N9.5)
+- (N9.0.5) Before a test file dies, diff the `#[test]` names of the two trees (`git ls-tree` and a regex) instead of trusting the list you meant to delete; reference tests (`#[ignore]`) are the ones that lose their twin silently (socket.h, mld6.h, nd6.h's timing constants).

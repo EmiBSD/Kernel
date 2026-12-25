@@ -150,14 +150,11 @@ use core::sync::atomic::Ordering;
 use hal::ds::link::Link;
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::Witness;
-use kernel::proc::{
-    Placed, ProcGlue, ProcTables, StaticOrPooled, pgfind as k_pgfind, prfind as k_prfind,
-    tfind as k_tfind, tfind_user as k_tfind_user, zombiefind as k_zombiefind,
-};
+use kernel::proc::{Placed, ProcGlue, ProcTables, StaticOrPooled, tfind as k_tfind};
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
+use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef};
 use crate::sys::syscallargs::{
     SysAcctArgs, SysExecveArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args,
     SysWaitidArgs,
@@ -416,26 +413,6 @@ pub fn tfind<W: Witness + ?Sized>(w: &W, tid: Pid) -> Option<&Proc> {
     k_tfind::<BsdProcGlue, W>(w, tid)
 }
 
-/// `tfind_user(tid, pr)`.
-pub fn tfind_user<'a, W: Witness + ?Sized>(w: &'a W, tid: Pid, pr: &Process) -> Option<&'a Proc> {
-    k_tfind_user::<BsdProcGlue, W>(w, tid, pr)
-}
-
-/// `prfind(pid)`.
-pub fn prfind<W: Witness + ?Sized>(w: &W, pid: Pid) -> Option<&Process> {
-    k_prfind::<BsdProcGlue, W>(w, pid)
-}
-
-/// `pgfind(pgid)`.
-pub fn pgfind<W: Witness + ?Sized>(w: &W, pgid: Pid) -> Option<&Pgrp> {
-    k_pgfind::<BsdProcGlue, W>(w, pgid)
-}
-
-/// `zombiefind(pid)`.
-pub fn zombiefind<W: Witness + ?Sized>(w: &W, pid: Pid) -> Option<&Process> {
-    k_zombiefind::<BsdProcGlue, W>(w, pid)
-}
-
 /// A counted reference to `pr` (`process0`'s `static` or a `processpl` item), for a caller
 /// that keeps a process found under a witness past it.
 pub fn process_ref(pr: &Process) -> ProcessRef {
@@ -448,30 +425,10 @@ pub fn process_ref(pr: &Process) -> ProcessRef {
     }
 }
 
-/// `prfind(pid)`, counted, for a holder of the kernel lock who keeps the process past the
-/// lookup (a sleep, a copy, a signal).
-pub fn prfind_ref(pid: Pid) -> Option<ProcessRef> {
-    let r = hal::sync::klock::reader();
-    prfind(&r, pid).map(process_ref)
-}
-
-/// `pr->ps_pgrp`, counted, for a holder of the kernel lock who keeps it past the reader
-/// (a sleep, a signal); `None` for a process in no group yet.
-pub fn pgrp_of(pr: &Process) -> Option<PgrpRef> {
-    let r = hal::sync::klock::reader();
-    pr.pgrp(&r).cloned()
-}
-
 /// `pr->ps_session`, counted, for a holder of the kernel lock who keeps it past the reader.
 pub fn session_of(pr: &Process) -> Option<crate::sys::proc::SessionRef> {
     let r = hal::sync::klock::reader();
     pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone())
-}
-
-/// `sess->s_leader`, the process the session's leader pid names (`None` once the leader is
-/// gone: `killjobc` cleared it before the process left the pid hash).
-pub fn session_leader<'a, W: Witness + ?Sized>(w: &'a W, sess: &Session) -> Option<&'a Process> {
-    prfind(w, sess.leader_pid()?)
 }
 
 /// A counted reference to `pg` (`pgrp0`'s `static` or a `pgrppl` item), for a caller that
@@ -489,15 +446,6 @@ pub fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
 /// `chgproccnt(uid, diff)` in `bsd`'s uid table ([`kernel::proc::chgproccnt`]).
 pub fn chgproccnt(uid: crate::sys::types::Uid, diff: i64) -> i64 {
     kernel::proc::chgproccnt::<BsdProcGlue>(uid, diff)
-}
-
-/// `uid_find(uid)` ... `uid_release(uip)` in `bsd`'s uid table
-/// ([`kernel::proc::with_uidinfo`]).
-pub fn with_uidinfo<R>(
-    uid: crate::sys::types::Uid,
-    f: impl FnOnce(&kernel::proc::Uidinfo) -> R,
-) -> R {
-    kernel::proc::with_uidinfo::<BsdProcGlue, R>(uid, f)
 }
 
 /// The thread `p` of a system call, pinned (`bsd`'s threads are placed, `ProcExt::as_static`).
@@ -624,29 +572,6 @@ pub(crate) fn test_proc(pid: Pid, cr: kernel::proc::cred::CredRef) -> &'static P
     p
 }
 
-/// The limits of the tests' processes: none but `RLIMIT_NOFILE`, `nofile` (what `fdalloc`
-/// reads), for `p`'s process, and `p`'s copy forgotten so its next read takes them.
-#[cfg(test)]
-pub(crate) fn test_set_limits(p: &Proc, nofile: sysdefs::base::types::Rlim) {
-    use crate::sys::resource::{RLIM_INFINITY, RLIMIT_NOFILE, Rlimit};
-    let mut limit = crate::sys::resourcevar::Plimit::new();
-    for l in &mut limit.pl_rlimit {
-        *l = Rlimit {
-            rlim_cur: RLIM_INFINITY,
-            rlim_max: RLIM_INFINITY,
-        };
-    }
-    limit.pl_rlimit[RLIMIT_NOFILE] = Rlimit {
-        rlim_cur: nofile,
-        rlim_max: nofile,
-    };
-    drop(
-        p.process()
-            .set_limit(kernel::proc::resource::PlimitRef::new(limit)),
-    );
-    p.p_limit.clear();
-}
-
 /// `setsid` for a test process: a new session `pr` leads and a new group of its own (pgid
 /// its pid), as `enternewpgrp` makes them, under the kernel lock as `setsid(2)` runs. Needs
 /// [`procinit`].
@@ -687,6 +612,7 @@ const _: () = {
     send_sync::<BsdThreadG>();
     send_sync::<BsdPgrpG>();
 };
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -708,23 +634,6 @@ mod tests {
         let guard = setup_real_memory();
         procinit();
         guard
-    }
-
-    /// `pr` on `allprocess` and its pid chain (what `fork1` does), under the kernel lock.
-    fn link(pr: &'static Process) {
-        let mut w = hal::sync::klock::witness();
-        let t = proc_tables();
-        t.allprocess.insert_head(&mut w, Pin::static_ref(pr));
-        t.pidhash(pr.ps_pid)
-            .insert_head(&mut w, Pin::static_ref(pr));
-    }
-
-    /// `pr` off them again.
-    fn unlink(pr: &'static Process) {
-        let mut w = hal::sync::klock::witness();
-        let t = proc_tables();
-        t.allprocess.remove(&mut w, pr);
-        t.pidhash(pr.ps_pid).remove(&mut w, pr);
     }
 
     #[test]
@@ -839,50 +748,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pooled_process_is_found_counted_and_walked() {
-        let _g = setup();
-        let pr = test_pooled_process(77);
-        kernel_lock();
-        link(pr);
-        let found = prfind_ref(77).expect("on the pid hash");
-        assert!(ptr::eq(&*found, pr));
-        assert!(prfind_ref(78).is_none());
-        assert!(StaticOrPooled::ptr_eq(&process_ref(pr), &found));
-        drop(found);
-        unlink(pr);
-        kernel_unlock();
-    }
-
-    #[test]
-    fn a_session_is_reached_from_its_members() {
-        let _g = setup();
-        let pr = test_pooled_process(90);
-        kernel_lock();
-        link(pr);
-        kernel_unlock();
-        let (pg, sess) = test_setsid(pr);
-        kernel_lock();
-        assert!(StaticOrPooled::ptr_eq(&pgrp_of(pr).expect("a group"), &pg));
-        assert!(StaticOrPooled::ptr_eq(
-            &session_of(pr).expect("a session"),
-            &sess
-        ));
-        {
-            let r = hal::sync::klock::reader();
-            assert!(ptr::eq(session_leader(&r, &sess).expect("its leader"), pr));
-            assert!(ptr::eq(pgfind(&r, 90).expect("the group"), &*pg));
-            assert!(StaticOrPooled::ptr_eq(&pgrp_ref(&pg), &pg));
-        }
-        sess.set_leader(None);
-        {
-            let r = hal::sync::klock::reader();
-            assert!(session_leader(&r, &sess).is_none());
-        }
-        unlink(pr);
-        kernel_unlock();
-    }
-
-    #[test]
     fn waitid_reports_who_and_as_whom_under_the_child_s_mutex() {
         // dowait6 fills the siginfo_t under the child's ps_mtx (the C's PR_LOCK section):
         // a zombie, a stopped and a continued child, each reported with its pid, its
@@ -900,7 +765,7 @@ mod tests {
         let q = test_thread(parent);
         let child = |pid: Pid, uid: u32, flags: u32| {
             let pr = test_pooled_process(pid);
-            let mut cr = crate::sys::ucred::Ucred::new();
+            let mut cr = kernel::proc::cred::Ucred::new();
             cr.cr_uid.set(uid);
             cr.cr_ruid.set(uid);
             drop(pr.set_ucred(CredRef::new(cr)));
@@ -990,19 +855,6 @@ mod tests {
         }
         // The group stays linked with its members, all leaked, as the tests' processes.
         kernel_unlock();
-    }
-
-    #[test]
-    fn procinit_gives_each_test_fresh_user_counts() {
-        // The uid table lives in the tables proc_test_reset replaces: a count an earlier
-        // test left is not seen after the next procinit. The kernel's process-wide pools are
-        // kept, which is sound because they are the heap doubles (checked by the reset).
-        let _g = setup();
-        assert_eq!(chgproccnt(64_010, 2), 2);
-        assert_eq!(with_uidinfo(64_010, |u| u.ui_proccnt.get()), 2);
-        procinit();
-        assert_eq!(chgproccnt(64_010, 1), 1);
-        assert_eq!(kernel::testutil::memory_is_the_doubles(), Some(true));
     }
 }
 /* </TESTS> */

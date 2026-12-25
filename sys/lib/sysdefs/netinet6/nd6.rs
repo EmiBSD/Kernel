@@ -195,9 +195,10 @@ mod tests {
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_header() {
         let defs = crate::base::reftest::defines("sys/netinet6/nd6.h");
-        crate::base::reftest::assert_defines!(defs;
+        let ll = crate::base::reftest::assert_defines!(defs;
             ND6_LLINFO_PURGE, ND6_LLINFO_NOSTATE, ND6_LLINFO_INCOMPLETE, ND6_LLINFO_REACHABLE,
             ND6_LLINFO_STALE, ND6_LLINFO_DELAY, ND6_LLINFO_PROBE, ND6_INFINITE_LIFETIME);
+        crate::base::reftest::assert_complete(&defs, "ND6_", &ll);
     }
 }
 /* </TESTS> */

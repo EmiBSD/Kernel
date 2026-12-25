@@ -19,7 +19,7 @@ libz.workspace = true
 workspace = true
 
 # The host tests check that the kernel headers libsa declares again (hdr/) keep the
-# kernel's layouts.
+# kernel's layouts: `sysdefs`'s, and FFS's on the disk (`kernel::fs::ufs`).
 [dev-dependencies]
-bsd = { path = "../../bsd" }
+kernel = { path = "../../kernel" }
 sysdefs.workspace = true

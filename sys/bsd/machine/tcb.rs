@@ -27,7 +27,6 @@
 //! kernel code. The TCB is a user address the kernel never dereferences, so it travels as a
 //! `usize`.
 
-use crate::machine::Machine;
 use crate::sys::proc::Proc;
 
 /// The thread control block pointer of the selected architecture.
@@ -44,18 +43,4 @@ pub trait Tcb {
     fn tcb_invalid(addr: usize) -> bool;
 }
 
-/// `TCB_GET(p)` on the selected machine.
-pub fn tcb_get(p: &Proc) -> usize {
-    Machine::tcb_get(p)
-}
-
-/// `TCB_SET(p, addr)` on the selected machine.
-pub fn tcb_set(p: &Proc, addr: usize) {
-    Machine::tcb_set(p, addr)
-}
-
-/// `TCB_INVALID(addr)` on the selected machine (`false` where the C has no such macro).
-pub fn tcb_invalid(addr: usize) -> bool {
-    Machine::tcb_invalid(addr)
-}
 /* </CODE> */

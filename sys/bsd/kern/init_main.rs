@@ -132,11 +132,11 @@ use crate::machine::copy::copyout;
 use crate::machine::cpu::{Cpu, cpu_configure, cpu_startup, curcpu};
 use crate::machine::param::MachineParam;
 use crate::sys::buf::buf_daemon;
-use crate::sys::lockf::lf_init;
 use crate::sys::namei::{namei, ndinit};
 use crate::sys::vnode::{vref, vrele};
 use kernel::dev::device::Aux;
 use kernel::dev::disk::disk_init;
+use kernel::fs::lockf::lf_init;
 
 use crate::kern::vm_bsd::uvm_init;
 use crate::kern::vm_bsd::uvm_init_limits;
@@ -157,11 +157,11 @@ use crate::sys::resourcevar::{Plimit, PlimitRef};
 use crate::sys::signalvar::Sigacts;
 use crate::sys::systm::{INFSLP, SysArgs, kernel_lock, kernel_lock_init, kernel_unlock};
 use crate::sys::types::Register;
-use crate::sys::ucred::{CredRef, Ucred};
 use crate::unported;
 use hal::ds::pin::pin_static;
 use hal::sync::klock;
 use hal::vm::param::{round_page, trunc_page};
+use kernel::proc::cred::{CredRef, Ucred};
 use kernel::proc::fork::Start;
 use kernel::sig::SigactsRef;
 use kernel::vm::map::{uvm_map, uvmspace_alloc_kernel};
@@ -480,8 +480,8 @@ pub fn main() -> ! {
     crate::kern::selftest::rd_check();
 
     // CRYPTO (option CRYPTO in GENERIC)
-    crate::crypto::crypto::crypto_init();
-    crate::crypto::cryptosoft::swcr_init();
+    kernel::crypto::crypto::crypto_init();
+    kernel::crypto::cryptosoft::swcr_init();
 
     // Initialize protocols.
     domaininit();

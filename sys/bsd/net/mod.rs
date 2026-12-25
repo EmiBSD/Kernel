@@ -34,16 +34,10 @@ pub mod bpf;
 #[forbid(unsafe_code)]
 pub mod ethertypes;
 pub mod if_;
-#[forbid(unsafe_code)]
-pub mod if_arp;
-pub mod if_dl;
-pub mod if_ethersubr;
 pub mod if_loop;
-pub mod if_media;
 #[forbid(unsafe_code)]
 pub mod if_types;
 pub mod if_var;
 pub mod route;
 pub mod rtable;
-pub mod rtsock;
 /* </CODE> */

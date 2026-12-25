@@ -60,7 +60,7 @@ lz/PINNED.md                 the LZ commit this tree is synced to (machine-read 
 lineage.toml                 native module -> LZ files and items, the source of truth for provenance
 lz-sync.toml                 one triage record per LZ commit after the pin
 unsafe-budget.toml           per-subsystem unsafe totals that `just ci` enforces
-sys/                         seven purpose directories (the user's layout of 2026-11-26, and entry)
+sys/                         eight purpose directories (the user's layout of 2026-11-26, entry, and frozen)
   hal/                       crate `hal`: the hardware (arch/amd64, arch/arm64, machine, moved here at N2) and the runtime; the ONLY unsafe
                              groups: sync/ mem/ ds/ cpu/ vm/ dev/ (docs/ARCHITECTURE.md)
   kernel/                    crate `kernel`: every decision of the OS, #![forbid(unsafe_code)] at the root
@@ -73,6 +73,7 @@ sys/                         seven purpose directories (the user's layout of 202
                              the three leaf crates are grouped by purpose, root = lib.rs only (hal-check L1): sysdefs base/proc/sig/time/vm/file/fs/dev/net/netinet/netinet6, libkern string/mem/hash/rand, libz base/deflate/inflate/check
   bsd/                       package `bsd`: the LZ tree, legacy, replaced subsystem by subsystem, deleted at N9; LZ's sys/<x> is sys/bsd/<x>
     kern/ uvm/ dev/ net/ ... LZ's subsystems, still the kernel that boots while they move out; stand/ is the kernel binary's boot entry (boot(8)'s bootarg)
+  frozen/                    LZ's amd64 tree, ntfs(4) and the drivers arm64 does not configure: in no crate, not compiled, unchanged until N10 redesigns them (N9.0.4, decision 74); LZ's sys/<x> is sys/frozen/<x>
   boot/                      the boot loaders, separate binaries outside the zero-unsafe plan: libsa/ efi/ loader/ (boot(8)) arm64/ amd64/ (efiboot, with amd64's libsa files)
                              (LZ's sys/lib/libsa, sys/stand/{efi,boot}, sys/arch/<arch>/stand/*; libsa is the exception to decision 55)
 tools/xtask/                 host tooling: `cargo xtask {image,qemu,smoke,lz,unsafe-report,diff-openbsd,...}`
@@ -165,7 +166,7 @@ the session.
   `hal`'s EL0 handlers; a path added to `hal`'s
   ceiling or a new bridge without a `bridges.toml` row.
 - Raise a subsystem's unsafe budget, bump `lz/PINNED.md` or drop an LZ file without the user.
-- Touch amd64 before N10 (decision 44): build, boot, fix or redesign `sys/bsd/arch/amd64/`, `sys/boot/amd64/`,
+- Touch amd64 before N10 (decision 44): build, boot, fix or redesign `sys/frozen/`, `sys/boot/amd64/`,
   `sys/hal/arch/amd64/` or the amd64 half of a `hal` boundary; an LZ commit that touches only
   those files is cherry-picked without compiling or recorded `deferred-to-N10`.
 - Mix a redesign with an `lz-sync:` or a `lineage:` commit.

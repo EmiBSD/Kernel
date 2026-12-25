@@ -77,7 +77,7 @@
 //!   device switch's `d_tty`; `sysctl_tty` turns `kern_sysctl`'s arguments into a
 //!   `SysctlReq`; a driver's `struct uio` reaches the kernel's read and write as a
 //!   [`TtyUio`] (`uiomove(9)`).
-//! - `TTY_COUNT` is [`tty_count`] (the count is the kernel's, in the glue's tables).
+//! - N9.0.5: the names no driver here calls any more went; each was one call of the kernel's.
 
 use core::ffi::c_void;
 
@@ -89,7 +89,7 @@ use crate::machine::conf::cdevsw;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
-use crate::sys::tty::{Speedtab, Tty};
+use crate::sys::tty::Tty;
 use crate::sys::types::{Dev, major};
 use crate::sys::uio::{Uio, UioRw};
 
@@ -126,24 +126,9 @@ impl UioMove for TtyUio<'_, '_> {
     }
 }
 
-/// `ttyopen`: initial open of tty, or (re)entry to standard tty line discipline.
-pub fn ttyopen(device: Dev, tp: &Tty, p: &Proc) -> Result<(), Errno> {
-    kernel::tty::ttyopen(device, tp, p)
-}
-
 /// `ttyclose`: handle close() on a tty line.
 pub fn ttyclose(tp: &Tty) -> Result<(), Errno> {
     kernel::tty::ttyclose(tp)
-}
-
-/// `ttyinput`: process input of a single character received on a tty.
-pub fn ttyinput(c: i32, tp: &Tty) -> i32 {
-    kernel::tty::ttyinput(c, tp)
-}
-
-/// `ttyoutput`: output a single character on a tty.
-pub fn ttyoutput(c: i32, tp: &Tty) -> i32 {
-    kernel::tty::ttyoutput(c, tp)
 }
 
 /// `ttioctl`: ioctls for all tty devices; `Ok(false)` where the C returns `-1`.
@@ -159,84 +144,9 @@ pub fn ttkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
     kernel::tty::ttkqfilter(tp, kn)
 }
 
-/// `ttywait_nsec`: wait for output to drain, or if this times out, flush it.
-pub fn ttywait_nsec(tp: &Tty, nsecs: u64) -> Result<(), Errno> {
-    kernel::tty::ttywait_nsec(tp, nsecs)
-}
-
-/// `ttywait`: wait for output to drain.
-pub fn ttywait(tp: &Tty) -> Result<(), Errno> {
-    kernel::tty::ttywait(tp)
-}
-
-/// `ttywflush`: flush if successfully wait.
-pub fn ttywflush(tp: &Tty) -> Result<(), Errno> {
-    kernel::tty::ttywflush(tp)
-}
-
-/// `ttyflush`: flush tty read and/or write queues, notifying anyone waiting.
-pub fn ttyflush(tp: &Tty, rw: i32) {
-    kernel::tty::ttyflush(tp, rw);
-}
-
 /// `ttychars`: copy in the default termios characters.
 pub fn ttychars(tp: &Tty) {
     kernel::tty::ttychars(tp);
-}
-
-/// `ttstart`: start output through the driver's `t_oproc`.
-pub fn ttstart(tp: &Tty) -> i32 {
-    kernel::tty::ttstart(tp)
-}
-
-/// `ttylclose`: "close" a line discipline.
-pub fn ttylclose(tp: &Tty, flag: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::tty::ttylclose(tp, flag, p)
-}
-
-/// `ttymodem`: handle modem control transition on a tty.
-pub fn ttymodem(tp: &Tty, flag: i32) -> i32 {
-    kernel::tty::ttymodem(tp, flag)
-}
-
-/// `nullmodem`: default modem control routine (for other line disciplines).
-pub fn nullmodem(tp: &Tty, flag: i32) -> i32 {
-    kernel::tty::nullmodem(tp, flag)
-}
-
-/// `ttypend`: reinput pending characters after state switch.
-pub fn ttypend(tp: &Tty) {
-    kernel::tty::ttypend(tp);
-}
-
-/// `ttread`: process a read call on a tty device.
-pub fn ttread(tp: &Tty, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::tty::ttread(tp, &mut TtyUio { uio }, flag)
-}
-
-/// `ttyunblock`.
-pub fn ttyunblock(tp: &Tty) {
-    kernel::tty::ttyunblock(tp);
-}
-
-/// `ttycheckoutq`: check the output queue on `tp` for space for a kernel message.
-pub fn ttycheckoutq(tp: &Tty, wait: bool) -> bool {
-    kernel::tty::ttycheckoutq(tp, wait)
-}
-
-/// `ttwrite`: process a write call on a tty device.
-pub fn ttwrite(tp: &Tty, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::tty::ttwrite(tp, &mut TtyUio { uio }, flag)
-}
-
-/// `ttyrub`: rubout one character from the rawq of tp as cleanly as possible.
-pub fn ttyrub(c: i32, tp: &Tty) -> i32 {
-    kernel::tty::ttyrub(c, tp)
-}
-
-/// `ttyretype`: reprint the rawq line.
-pub fn ttyretype(tp: &Tty) -> i32 {
-    kernel::tty::ttyretype(tp)
 }
 
 /// `ttwakeupwr`: wakeup any writers if necessary.
@@ -244,24 +154,9 @@ pub fn ttwakeupwr(tp: &Tty) {
     kernel::tty::ttwakeupwr(tp);
 }
 
-/// `ttwakeup`: wake up any readers on a tty.
-pub fn ttwakeup(tp: &Tty) {
-    kernel::tty::ttwakeup(tp);
-}
-
-/// `ttspeedtab`: look up a code for a specified speed in a conversion table.
-pub fn ttspeedtab(speed: i32, table: &[Speedtab]) -> i32 {
-    kernel::tty::ttspeedtab(speed, table)
-}
-
 /// `ttsetwater`: set tty hi and low water marks.
 pub fn ttsetwater(tp: &Tty) {
     kernel::tty::ttsetwater(tp);
-}
-
-/// `ttyinfo`: report on state of foreground process group.
-pub fn ttyinfo(tp: &Tty) {
-    kernel::tty::ttyinfo(tp);
 }
 
 /// `tputchar`: output char to tty; console putchar style.
@@ -272,17 +167,6 @@ pub fn tputchar(c: i32, tp: &Tty) -> i32 {
 /// `ttysleep`: sleep on `chan`, `ERESTART` if the tty changed while we napped.
 pub fn ttysleep(tp: &Tty, chan: *const c_void, pri: i32, wmesg: &'static str) -> Result<(), Errno> {
     kernel::tty::ttysleep(tp, chan.cast(), pri, wmesg)
-}
-
-/// `ttysleep_nsec`: [`ttysleep`] with a timeout.
-pub fn ttysleep_nsec(
-    tp: &Tty,
-    chan: *const c_void,
-    pri: i32,
-    wmesg: &'static str,
-    nsecs: u64,
-) -> Result<(), Errno> {
-    kernel::tty::ttysleep_nsec(tp, chan.cast(), pri, wmesg, nsecs)
 }
 
 /// `tty_init`: initialise the global tty list.
@@ -301,30 +185,9 @@ pub fn ttyfree(tp: &Tty) {
     kernel::tty::ttyfree(tp);
 }
 
-/// `tty_count`: number of ttys in global ttylist.
-pub fn tty_count() -> i32 {
-    kernel::tty::tty_count::<BsdProcGlue>()
-}
-
-/// `sysctl_tty`: return tty-related information (`kern.tty`).
-pub fn sysctl_tty(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let mut req = kernel::base::sysctl::SysctlReq {
-        oldp,
-        oldlenp,
-        newp,
-        newlen,
-    };
-    kernel::tty::sysctl_tty::<BsdProcGlue>(name, &mut req)
-}
-
 /// `ttytstamp`: record the time of a modem line transition the user asked for.
 pub fn ttytstamp(tp: &Tty, octs: i32, ncts: i32, odcd: i32, ndcd: i32) {
     kernel::tty::ttytstamp(tp, octs, ncts, odcd, ndcd);
 }
+
 /* </CODE> */

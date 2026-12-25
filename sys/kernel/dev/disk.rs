@@ -147,9 +147,8 @@
 //! LZ: sys/sys/disk.rs@e8249449d905
 //! LZ: sys/conf/swapgeneric.rs@e8249449d905
 //!
-//! The disk drivers still in `bsd` (sd, cd: N7.4b; rd, vnd, softraid: N7.7; wd, fd: N10)
-//! reach this module through one shim, `bsd`'s `sys/sys/disk.rs`: a `DiskSlot` in each
-//! softc holds the driver's [`DiskRef`].
+//! Each disk driver's softc holds its [`DiskRef`]; amd64's wd and fd (`sys/frozen/`) will at
+//! N10. `bsd`'s shim over it (a `DiskSlot` in each legacy softc) went at N9.0.5.
 //!
 //! ## Deviations
 //! - `gpt_get_hdr` returns the header (zeroed when invalid) and `gpt_get_parts` the

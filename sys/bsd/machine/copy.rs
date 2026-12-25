@@ -22,11 +22,7 @@
 //! (`copystr.S` on arm64) with `pcb_onfault` catching the faults.
 //!
 //! Milestone M6 (part a) adds them to the contract; the host double copies within its one
-//! address space. With `kern_sig.c`, [`copyin_obj`] and [`copyout_obj`] copy a whole ABI
-//! structure (`copyin(uaddr, &sa, sizeof(sa))`) for the types marked [`AbiPod`].
-
-use core::mem::MaybeUninit;
-use core::slice;
+//! address space. The wrappers the kernel's `hal::user` replaced went at N9.0.5.
 
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
@@ -83,26 +79,6 @@ pub unsafe trait AbiPod: Copy + 'static {}
 // copies too (N4.8a).
 unsafe impl<T: sysdefs::base::pod::AbiPod> AbiPod for T {}
 
-/// `copyin(uaddr, &obj, sizeof(obj))`: copies a `T` in from the user address `uaddr`.
-pub fn copyin_obj<T: AbiPod>(uaddr: usize) -> Result<T, Errno> {
-    let mut obj = MaybeUninit::<T>::zeroed();
-    // SAFETY: `T: AbiPod`, so the all-zero bytes are a valid `T` and every byte of it may be
-    // viewed and overwritten as a `u8`; the slice covers exactly the object.
-    let buf = unsafe { slice::from_raw_parts_mut(obj.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
-    copyin(uaddr, buf)?;
-    // SAFETY: every bit pattern is a valid `T` (`AbiPod`), whatever `copyin` wrote.
-    Ok(unsafe { obj.assume_init() })
-}
-
-/// `copyout(&obj, uaddr, sizeof(obj))`: copies `obj` out to the user address `uaddr`.
-pub fn copyout_obj<T: AbiPod>(obj: &T, uaddr: usize) -> Result<(), Errno> {
-    // SAFETY: `T: AbiPod` has no padding, so all `size_of::<T>()` bytes behind the reference
-    // are initialised and may be read as `u8`s while `obj` is borrowed.
-    let buf =
-        unsafe { slice::from_raw_parts(core::ptr::from_ref(obj).cast::<u8>(), size_of::<T>()) };
-    copyout(buf, uaddr)
-}
-
 /// `copyin` on the selected machine.
 pub fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
     Machine::copyin(uaddr, kbuf)
@@ -113,28 +89,4 @@ pub fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
     Machine::copyout(kbuf, uaddr)
 }
 
-/// `copyinstr` on the selected machine.
-pub fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
-    Machine::copyinstr(uaddr, kbuf)
-}
-
-/// `copyin32` on the selected machine.
-pub fn copyin32(uaddr: usize) -> Result<u32, Errno> {
-    Machine::copyin32(uaddr)
-}
-
-/// `copyoutstr` on the selected machine.
-pub fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
-    Machine::copyoutstr(kbuf, uaddr)
-}
-
-/// `kcopy` on the selected machine.
-///
-/// # Safety
-///
-/// As [`UserCopy::kcopy`].
-pub unsafe fn kcopy(src: *const u8, dst: *mut u8, len: usize) -> Result<(), Errno> {
-    // SAFETY: forwarded.
-    unsafe { Machine::kcopy(src, dst, len) }
-}
 /* </CODE> */

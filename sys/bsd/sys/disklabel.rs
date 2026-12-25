@@ -48,73 +48,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/disklabel.h>` as `bsd` names it: `sysdefs::dev::disklabel` (N7.1d) re-exported, and
-//! `struct partinfo`, which stays here until N7.3c.
+//! `<sys/disklabel.h>` as `bsd` names it: `sysdefs::dev::disklabel` (N7.1d) re-exported.
+//! (`struct partinfo` is `sysdefs::dev::dkio`'s; `bsd`'s went at N9.0.5.)
 //!
 //! Upstream: sys/sys/disklabel.h @ 3ce1f3f79392
 //!
 //! The header is `hal`'s since N7.1d (`sysdefs::dev::disklabel`, with its machine constants);
 //! the functions it declares are the kernel's (`kernel::dev::disk`, `kernel::dev::disksubr`),
 //! which `bsd`'s drivers reach through `sys/sys/disk.rs`.
-//!
-//! ## Deviations
-//! - `struct partinfo` holds raw pointers, as in C: `DIOCGPART` hands the in-core label and
-//!   partition to a file system (`ffs_mountfs`); [`Partinfo::store`] and [`Partinfo::load`]
-//!   move it through an `ioctl` data buffer. N7.3c's block device replaces it.
 
 pub use sysdefs::dev::disklabel::*;
 
-/// `struct partinfo`: structure used internally to retrieve information about a partition
-/// on a disk (`DIOCGPART`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Partinfo {
-    /// `disklab`: the disk's in-core label.
-    pub disklab: *mut Disklabel,
-    /// `part`: the partition's entry in it.
-    pub part: *mut Partition,
-}
-
-impl Partinfo {
-    /// Writes the structure into an `ioctl` data buffer, as the driver's
-    /// `((struct partinfo *)data)->disklab = ...` does. A buffer too short is left alone.
-    pub fn store(&self, data: &mut [u8]) {
-        if data.len() >= core::mem::size_of::<Self>() {
-            // SAFETY: the buffer holds at least `size_of::<Partinfo>()` bytes; the write is
-            // unaligned because an ioctl buffer has no alignment guarantee.
-            unsafe { data.as_mut_ptr().cast::<Self>().write_unaligned(*self) };
-        }
-    }
-
-    /// Reads the structure back out of an `ioctl` data buffer; `None` if it is too short.
-    pub fn load(data: &[u8]) -> Option<Self> {
-        if data.len() < core::mem::size_of::<Self>() {
-            return None;
-        }
-        // SAFETY: as for `store`; any bit pattern is a pair of raw pointers.
-        Some(unsafe { data.as_ptr().cast::<Self>().read_unaligned() })
-    }
-}
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partinfo_travels_through_an_ioctl_buffer() {
-        let mut d = Disklabel::zeroed();
-        let pi = Partinfo {
-            disklab: &mut d,
-            part: core::ptr::null_mut(),
-        };
-        let mut buf = [0u8; 16];
-        pi.store(&mut buf);
-        let back = Partinfo::load(&buf).expect("long enough");
-        assert_eq!(back.disklab, pi.disklab);
-        assert!(back.part.is_null());
-        assert!(Partinfo::load(&buf[..8]).is_none());
-    }
-}
-/* </TESTS> */
