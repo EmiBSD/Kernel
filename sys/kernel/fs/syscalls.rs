@@ -81,6 +81,10 @@
 //! ## Deviations
 //! - `checkdirs` leaves the directories where they are when the new file system's root cannot
 //!   be read, where the C panics ("mount: lost mount"; docs/OPENBSD_BUGS.md, row 1074).
+//! - A file system found damaged ([`Mount::found_damage`], docs/OPENBSD_BUGS.md, row 1070) is
+//!   read-only, and `sync(2)`, the syncer and the unmount go on writing what was changed before
+//!   ([`Mount::takes_updates`]); `mount -u` with `MNT_RELOAD` alone refuses it, and a failed
+//!   update leaves it read-only. The C has no such state: it panics.
 //! - N4.2 (`kernel::proc::cred`): `access(2)`/`faccessat(2)` give the thread a placed copy of its
 //!   credentials with the real ids as effective ones (`CredRef::new`) for the check and put
 //!   the old ones back after, where the C `crdup`s and edits in place.
@@ -338,7 +342,8 @@ pub fn sys_mount<G: ProcGlue>(
 
         mntflag = mp.flag();
         // We only allow the filesystem to be reloaded if it is currently mounted read-only.
-        if flags & MNT_RELOAD != 0 && mp.flag() & MNT_RDONLY == 0 {
+        // One found damaged first is, by a `mount -ur`: it has changes in core.
+        if flags & MNT_RELOAD != 0 && mp.takes_updates() {
             vput(vp);
             return Err(Errno::EOPNOTSUPP); // Needs translation
         }
@@ -399,7 +404,7 @@ pub fn sys_mount<G: ProcGlue>(
     // Ensure that the parent mountpoint does not get unmounted.
     if let Err(e) = vfs_busy(vmount, VB_READ | VB_NOWAIT | VB_DUPOK) {
         if mp.flag() & MNT_UPDATE != 0 {
-            mp.set_flag(mntflag);
+            mp.restore_flag(mntflag);
             vfs_unbusy(mp);
         } else {
             vfs_unbusy(mp);
@@ -435,15 +440,18 @@ pub fn sys_mount<G: ProcGlue>(
     if mp.flag() & MNT_UPDATE != 0 {
         vfs_unbusy(vmount);
         vput(vp);
+        if error.is_ok() && (flags & MNT_RDONLY != 0 || mp.flag() & MNT_WANTRDWR != 0) {
+            mp.damage_settled();
+        }
         if mp.flag() & MNT_WANTRDWR != 0 {
             mp.flag_clr(MNT_RDONLY);
         }
         mp.flag_clr(MNT_OP_FLAGS);
         if error.is_err() {
-            mp.set_flag(mntflag);
+            mp.restore_flag(mntflag);
         }
 
-        if mp.flag() & MNT_RDONLY == 0 {
+        if mp.takes_updates() {
             if mp.syncer().is_none() {
                 error = vfs_allocate_syncvnode(mp);
             }
@@ -664,17 +672,17 @@ pub fn dounmount_leaf<G: ProcGlue>(
         unveil_removevnode(vp);
     }
 
-    let mut error = if mp.flag() & MNT_RDONLY != 0 {
-        Ok(())
-    } else {
+    let mut error = if mp.takes_updates() {
         VFS_SYNC(mp, MNT_WAIT, 0, Cred::real(p.ucred()), p)
+    } else {
+        Ok(())
     };
     if error.is_ok() || flags & MNT_FORCE != 0 {
         error = VFS_UNMOUNT(mp, flags, p);
     }
 
     if error.is_err() && flags & MNT_DOOMED == 0 {
-        if mp.flag() & MNT_RDONLY == 0 && hadsyncer {
+        if mp.takes_updates() && hadsyncer {
             let _ = vfs_allocate_syncvnode(mp);
         }
         vfs_unbusy(mp);
@@ -703,7 +711,7 @@ pub fn sys_sync<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
         if vfs_busy(mp, VB_READ | VB_NOWAIT).is_err() {
             continue;
         }
-        if mp.flag() & MNT_RDONLY == 0 {
+        if mp.takes_updates() {
             let asyncflag = mp.flag() & MNT_ASYNC;
             mp.flag_clr(MNT_ASYNC);
             uvm_vnp_sync(Some(mp.addr()));
@@ -3709,6 +3717,42 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    /// A mount found damaged (docs/OPENBSD_BUGS.md, row 1070): read-only, its syncer still
+    /// there, no reload, no failed update that makes it writable; a `mount -ur` ends its
+    /// updates, a `mount -uw` that the file system takes makes it writable.
+    #[test]
+    fn a_damaged_mount_is_read_only_until_an_update_settles_it() {
+        let (_g, p) = test_thread();
+        let mp = mount(p, b"/a", 0);
+        let ty = up(2, b"testfs");
+        let data = ubuf(0x900).addr();
+        let update = |flags| sys_mount(p, ty, path(b"/a"), MNT_UPDATE | flags, data);
+        let state = || {
+            (
+                mp.flag() & (MNT_RDONLY | MNT_WANTRDWR),
+                mp.is_damaged(),
+                mp.syncer().is_some(),
+            )
+        };
+        assert!(mp.found_damage());
+        assert_eq!(state(), (MNT_RDONLY, true, true));
+        assert!(!mp.found_damage(), "told once");
+        assert_eq!(update(MNT_RELOAD | MNT_RDONLY), Err(Errno::EOPNOTSUPP));
+        testfs::set_mount_error(Some(Errno::EROFS));
+        assert_eq!(update(0), Err(Errno::EROFS));
+        assert_eq!(state(), (MNT_RDONLY, true, true));
+        testfs::set_mount_error(None);
+
+        assert_eq!(update(MNT_RDONLY), Ok(()));
+        assert_eq!(state(), (MNT_RDONLY, false, false));
+        assert_eq!(update(MNT_RELOAD | MNT_RDONLY), Ok(()));
+        assert_eq!(update(0), Ok(()));
+        assert_eq!(state(), (0, false, true));
+        assert!(mp.found_damage(), "told again");
+        assert_eq!(update(0), Ok(()));
+        assert_eq!(state(), (0, false, true));
     }
 
     /// A mount that fails (vfs_syscalls.c:293-299): the covered directory's `v_mountedhere`
