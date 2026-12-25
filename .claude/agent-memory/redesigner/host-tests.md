@@ -810,3 +810,5 @@ metadata:
 - `testinet::iface(name, addr)` makes an IPv4 address ours: bind(2) to one that no interface has is EADDRNOTAVAIL before any port rule is asked. (N9.0.3)
 - A test that captures a value holding a `Guarded` cell in `catch_unwind` needs `AssertUnwindSafe`: `Guarded` is not `UnwindSafe`.
 - A test of the boot's registrations calls `kernel::testutil::install()` first: it fills the printf slot and takes the kernel's three tokens under a `Once`, so the registrations under test cannot race another test's take.
+- A word added to `hal`'s `MachineSlot` or to `kernel::proc`'s records moves a pool's item size, which `vmstat -m` shows: `bsd`'s `the_pool_items_are_the_measured_sizes` pins them, so run it with the slice that adds the word and say the size in its commit (N9.10 found it two commits late).
+- A smoke that types a new `difftest` section fails with `no section <name>` when the worktree's userland is older than the tree: `just userland` first.

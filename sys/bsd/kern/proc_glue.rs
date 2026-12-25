@@ -993,6 +993,9 @@ mod tests {
         // in a set-once cell of kernel::proc's Process (48: its address, length, malloc type
         // and allocator, the cell's state) where the glue's word was (8); the counts and flags
         // beside it shrank to two u32s and two bytes (from two words and an int).
+        // N9.10 (the switch loads the thread's pmap from its machine slot): procpl 1176 -> 1216,
+        // the pmap's word (8) and the counted handle that keeps it alive, keyed to the
+        // scheduler's lock (32), in hal's MachineSlot, on every machine.
         let _g = setup();
         crate::kern::kern_descrip::filedesc_init();
         let t = proc_tables();
@@ -1031,7 +1034,7 @@ mod tests {
             ),
         ];
         std::println!("procpl {proc}, {sizes:?}");
-        assert!(proc <= 1176, "procpl {proc}");
+        assert!(proc <= 1216, "procpl {proc}");
         assert_eq!(
             sizes,
             [
