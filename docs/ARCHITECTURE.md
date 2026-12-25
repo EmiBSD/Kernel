@@ -210,18 +210,14 @@ stay in CODE, since they are code for other files' tests. `init/` (a stand-in) i
 `sys/machine/<header>.rs` holds the traits standing in for `<machine/*.h>` and `cpufunc.h`, one
 module per OpenBSD header (`param.rs`, `cpu.rs` with `boot(9)`, `delay(9)` and, since M5, `curcpu()` with the
 `cpu_info` accessors the clock code needs, `cons.rs` for
-`consinit()`, `bus.rs` for `bus_space(9)`; later `pmap.rs`,
-`intr.rs`, ...; `autoconf.rs` is the machine's `diskconf`), all re-exported from
-`sys/machine/mod.rs`, which also re-exports
-`consinit()`, `bus.rs` for `bus_space(9)` and (M7b) `bus_dma(9)`; later `pmap.rs`, `intr.rs`, ...; `autoconf.rs` is what `ioconf.c` and the machine's
-`autoconf.c` give `subr_autoconf.c`; `pci_machdep.rs` (M7b) is `<machine/pci_machdep.h>`;
-`conf.rs` (M8) is the device switch each arch's `conf.c` fills; `isa_machdep.rs` (M8) is
-`<machine/isa_machdep.h>`; `disklabel.rs` (M8) is `<machine/disklabel.h>` plus the machine's
-`disksubr.c`, `readdisklabel` and `writedisklabel`; `acpi_machdep.rs` (M13) is the machine half of
-`<dev/acpi/acpivar.h>`, each arch's `acpi_machdep.c`: `acpi_map`, the register maps, the SCI, the
-global lock, `pwr_action`, `ci_acpi_proc_id`, `cpu_suspended`, and the `ACPI_PRT`/`ACPI_SECTWO`
-constants that stand for acpi.c's `#ifdef __amd64__`/`__arm64__` walks; arm64 answers as a
-machine without ACPI until M14), all re-exported from `sys/machine/mod.rs`, which also re-exports
+`consinit()`, `bus.rs` for `bus_space(9)`, `pmap.rs`, `intr.rs`, `copy.rs`, `proc.rs`, `tcb.rs`;
+`autoconf.rs` is the machine's `diskconf`). The rest of the machine's half of the devices is the
+kernel's, in `sys/kernel/dev/arm64/`: `conf.rs` holds the device switch of `conf.c`, `ioconf.rs`
+the tables of config(8), `autoconf.rs` what `autoconf.c` gives `subr_autoconf.c`,
+`pci_machdep.rs`, `acpi_machdep.rs` and `bus_dma.rs` their files' (`readdisklabel` and
+`writedisklabel` are `kernel::dev::disksubr`'s); amd64's `isa_machdep.rs`, `pci_machdep.rs`,
+`acpi_machdep.rs` and `x86.rs` are frozen in `sys/frozen/machine/` until N10. The modules are
+re-exported from `sys/machine/mod.rs`, which also re-exports
 `crate::arch::current::Machine` and asserts at compile time that it implements every trait. Generic
 code names only `crate::machine`. `bus.rs` also carries the C names as free functions
 (`bus_space_read_1(t, h, o)`, `bus_dmamap_load(t, map, ...)`), so a driver reads like its

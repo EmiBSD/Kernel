@@ -288,14 +288,10 @@ frozen = true
 # sys/kern/subr_autoconf.rs (the shim: ca_match/ca_attach/ca_detach/ca_activate over the
 # legacy header, the zeroed softc of ca_devsize, the dv_flags and cd_devs mirrors). The trait
 # is API and stays; the row goes when the last legacy driver implements it natively.
-# N7.2b1b: the first native implementers, the kernel's
-# mainbus and simplebus (kernel::dev::arm64), named by cfdata[] rows 0 and 12 (Cfdata::native).
-# N7.2b2a: psci(4) (kernel::dev::fdt::psci, row 29), efi(4) (kernel::dev::arm64::efi_machdep,
-# row 8). N7.3a: viornd(4) (kernel::dev::pv::viornd, row 71), the first child of a legacy bus,
-# and viomb(4) (kernel::dev::pv::viomb, row 70). N7.3b: vio(4) (kernel::dev::pv::if_vio,
-# row 4).
+# Its native implementers are kernel::dev::device::Typed's: every row of arm64's cfdata[]
+# (kernel::dev::arm64::ioconf) names one.
 # Paid by N10: the last users are amd64's 106 legacy rows, frozen; bsd's half, the shim, went
-# at N9.1 with subr_autoconf.rs (every row of kernel::dev::arm64::ioconf names a kernel driver).
+# at N9.1 with subr_autoconf.rs.
 # kernel::dev::device::DriverOps
 [[bridge]]
 trait = "DriverOps"

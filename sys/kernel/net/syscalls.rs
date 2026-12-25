@@ -81,8 +81,8 @@
 //!   arm answers as the C's whether the option is on or not.
 //! - The few `<netinet/in.h>` and `<netinet6/in6.h>` items these calls read (the size of
 //!   `struct sockaddr_in` and `struct sockaddr_in6`, where their port is, `IPPORT_RESERVED`,
-//!   `IPPROTO_IP`, `IP_PORTRANGE`, `IP_PORTRANGE_LOW`) are constants here until N6.4 moves the
-//!   headers into `sysdefs` (`bsd`'s glue tests check them against `bsd`'s copies).
+//!   `IPPROTO_IP`, `IP_PORTRANGE`, `IP_PORTRANGE_LOW`) are constants here, from before the headers were
+//!   in `sysdefs` (N6.4).
 //! - `ypconnect(2)` can fail where the C cannot, both times closed: the low port of a root
 //!   caller is set through the protocol's option (`ypconnect_lowport`, below), whose mbuf can
 //!   be refused (`ENOBUFS`, `mbuf_args`) and whose protocol answers an error of its own, where
