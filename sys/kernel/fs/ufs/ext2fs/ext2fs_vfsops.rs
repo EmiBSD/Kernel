@@ -2296,6 +2296,30 @@ mod tests {
     }
 
     #[test]
+    fn a_block_of_pointers_to_itself_is_walked_once() {
+        // docs/OPENBSD_BUGS.md, 1070: in the file system, and past its end on a longer device.
+        let d = crafted::prepare(KIND, newfs::mkfs(128));
+        let old = crafted::entry_ino(&d[block_at(&d, 128, 2, 0)..], b"old");
+        let mut disks = Vec::new();
+        for levels in 1..=3 {
+            for block in [block_at(&d, 128, old, 12), d.len()] {
+                let mut d = d.clone();
+                d.resize(d.len().max(block + B), 0);
+                let bn = ((block / B) as u32).to_ne_bytes();
+                for at in (block..block + B).step_by(4) {
+                    d[at..at + 4].copy_from_slice(&bn);
+                }
+                let at = ITABLE * B + (old - 1) * 128 + 40 + 4 * 12;
+                d[at..at + 12].fill(0);
+                let at = at + 4 * (levels - 1);
+                d[at..at + 4].copy_from_slice(&bn);
+                disks.push((std::format!("{levels} levels at {block:#x}"), d));
+            }
+        }
+        crafted::cut_a_loop(KIND, disks);
+    }
+
+    #[test]
     fn a_directory_with_any_number_changed_is_used() {
         // docs/OPENBSD_BUGS.md, 1070: the entries of the root and of `/dir`.
         let d = crafted::prepare(KIND, newfs::mkfs(128));

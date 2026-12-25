@@ -586,14 +586,15 @@ fn ext2fs_nodealloccg<G: ProcGlue>(
 /// `ext2fs_blkfree`: free a block.
 ///
 /// The specified block is placed back in the free map; an error, and nothing changed, for one
-/// that is there already. One that cannot be there is only reported, as in the C.
-pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) -> Result<(), Errno> {
+/// that is there already. One that cannot be there is only reported, as in the C, and the
+/// answer is `false`.
+pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) -> Result<bool, Errno> {
     let fs = ip.i_e2fs();
     // Or before the first group's, which the C puts in a group past the last (row 1046).
     if !(fs.e2fs_first_dblock()..fs.e2fs_bcount()).contains(&bno) {
         printf(format_args!("bad block {}, ino {}\n", bno, ip.i_number));
         ext2fs_fserr(fs, ip.i_e2din().i_e2fs_uid.get(), "bad block");
-        return Ok(());
+        return Ok(false);
     }
     let cg = dtog(fs, bno) as usize;
     let (mut t, error) = bread_whole(
@@ -603,7 +604,7 @@ pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) -> Result<(), Errno>
     );
     if error.is_err() {
         brelse(t);
-        return Ok(());
+        return Ok(false);
     }
     let bbp = t.data();
     let bit = dtogd(fs, bno) as usize;
@@ -621,7 +622,7 @@ pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) -> Result<(), Errno>
 
     fs.e2fs_fmod.set(1);
     bdwrite(t);
-    Ok(())
+    Ok(true)
 }
 
 /// `ext2fs_inode_free`: free an inode.

@@ -1373,8 +1373,8 @@ fn map_range(map: &[u8], start: usize, len: usize) -> &[u8] {
 /// The specified block or fragment is placed back in the free map. If a fragment is
 /// deallocated, a possible block reassembly is checked. An error, and nothing changed, for one
 /// that is free already, or that no block pointer can name; the other blocks that cannot be
-/// freed are only reported, as in the C.
-pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) -> Result<(), Errno> {
+/// freed are only reported, as in the C, and the answer is `false`.
+pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) -> Result<bool, Errno> {
     let fs = ip.i_fs();
     if size as u32 > fs.fs_bsize() as u32 || fragoff(fs, size) != 0 {
         printf(format_args!(
@@ -1401,10 +1401,10 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) -> Res
     if !(0..fs.fs_size()).contains(&bno) {
         printf(format_args!("bad block {}, ino {}\n", bno, ip.i_number));
         ffs_fserr(fs, ip.dip_uid(), "bad block");
-        return Ok(());
+        return Ok(false);
     }
     let Some(mut t) = ffs_cgread(fs, ip, cg) else {
-        return Ok(());
+        return Ok(false);
     };
 
     // None of it may be free: looked at whole before anything is changed.
@@ -1480,7 +1480,7 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) -> Res
         fs.set_fs_fmod(1);
     }
     bdwrite(t);
-    Ok(())
+    Ok(true)
 }
 
 /// `ffs_inode_free` (`iv_inode_free`).

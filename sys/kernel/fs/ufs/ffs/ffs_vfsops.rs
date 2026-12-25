@@ -2442,6 +2442,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_block_of_pointers_to_itself_is_walked_once() {
+        // docs/OPENBSD_BUGS.md, 1070: at three levels, a step for each block of a file of
+        // terabytes. In the file system, and past its end on a longer device.
+        for &params in FORMATS {
+            let mut disks = Vec::new();
+            let d = full(params);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let old = crafted::entry_ino(&d[root..], b"old");
+            let (base, w) = if params.ufs2 { (112, 8) } else { (40, 4) };
+            let bsize = params.bsize as usize;
+            for levels in 1..=3 {
+                for block in [inode_at(&d, params.ufs2, old, 12).1, d.len()] {
+                    let ino = inode_at(&d, params.ufs2, old, 0).0;
+                    let mut d = d.clone();
+                    d.resize(d.len().max(block + bsize), 0);
+                    let frag = (block / params.fsize as usize).to_ne_bytes();
+                    for at in (block..block + bsize).step_by(w) {
+                        d[at..at + w].copy_from_slice(&frag[..w]);
+                    }
+                    let at = ino + base + w * 12;
+                    d[at..at + 3 * w].fill(0);
+                    let at = at + w * (levels - 1);
+                    d[at..at + w].copy_from_slice(&frag[..w]);
+                    disks.push((std::format!("{levels} levels at {block:#x}"), d));
+                }
+            }
+            crafted::cut_a_loop(KIND, disks);
+        }
+    }
+
     /// [`KIND`] with every check of a directory's entries (`dirchk`).
     const CHECKED: crafted::Kind = crafted::Kind {
         attach,
