@@ -419,10 +419,8 @@ impl Pmap for Machine {
             {
                 // The kernel's doubles, once per process inside every test's
                 // `setup_real_memory` (`uvm_page_init`), before any other caller of
-                // `kernel::testutil::install` in this binary (`pipe_glue`'s tests reach it
-                // through `kern_event::tests::setup`, which sets up the memory first). The
-                // kernel lock and the net lock are `hal`'s own (N4.2, N6.0): no bridge of
-                // bsd's to register before them.
+                // `kernel::testutil::install` in this binary. The kernel lock and the net lock
+                // are `hal`'s own (N4.2, N6.0): no bridge of bsd's to register before them.
                 kernel::testutil::install();
                 hal::vm::pmap::init();
             }

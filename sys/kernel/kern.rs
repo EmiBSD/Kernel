@@ -487,3 +487,118 @@ pub fn file_test_reset() {
     TEST_FILE.with(|c| c.set(leaked(FileTables::new(0, &NUMFILES))));
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pool_items_are_the_measured_sizes() {
+        // vmstat -m's item sizes, which userland reads, as each pool reports them (`pr_size`,
+        // the size it was made with: a counted pool's item holds the count and the pool's
+        // address beside the value, 16 bytes more than the value): pinned at the sizes this
+        // shape has (64-bit), so a change that moves one is seen and said in its commit. The
+        // thread may move (its machine part and the kernel's words), below a bound. N4.2 moved
+        // them from LZ's shape (smoke-diag's table of 2026-10-10, arm64): procpl 632 -> 1072
+        // on arm64, 1064 here (the thread's own credential copy and limit cache, the machine
+        // part), processpl 1048 -> 1288, pgrppl 48 -> 152 (the pinned lists and the
+        // kernel-lock key), sessionpl 144 -> 144, filepl 120 -> 176, ucredpl 104 -> 120,
+        // plimitpl 152 -> 160, zombiepl 144 -> 144; on arm64 (the kernel target, measured by
+        // a compile-time probe of the values' sizes) the others are as pinned here. N4.3 moved
+        // the descriptors into the kernel: filepl 176 -> 184 (kernel::file's File, its object
+        // and stats inside, a counted item), fdescpl (LZ's struct filedesc0) -> 520 (the
+        // kernel's table, its slots and maps inline), processpl 1288 -> 1296 (ps_fd a set-once
+        // counted handle), procpl 1064 -> 1056 (p_fd gone: a thread reads its process's).
+        // The user accepted these sizes (N4.2's and N4.3's decision 1, 2026-10-22). N4.5a
+        // moved the run queues and the sleep timeout into the kernel: procpl 1056 -> 1128
+        // (p_runq a PinEntry and p_sleep_to the kernel's Timeout in kernel::proc's Thread,
+        // where bsd's list entry and timeout were), then 1136 (p_cpuno +8, the CPU number
+        // beside the slot), pending the user's word as N4.2's were. N4.4 (kqueue into
+        // kernel::file::event) gave processpl 1296 -> 1360 (ps_klist and its kqueue pools in
+        // kernel::proc's Process) and fdescpl 520 -> 560; at the merge of N4.4 and N4.5a
+        // procpl 1136 -> 1168: p_kq +8 (a set-once counted kqueue in the kernel's Thread where
+        // bsd's word was) and p_sleep_to's ToState +24 (N4.4's kernel Timeout state). N4.5b (signals into kernel::sig): processpl 1360 -> 1376 (ps_sigacts a
+        // set-once handle of process 0's static or a sigapl box in kernel::proc's Process,
+        // where the glue's link was); procpl unchanged (p_sigstk and p_sigval moved from the
+        // glue into the thread); sigapl 424 -> 448 (kernel::sig's test pins it). Then the
+        // sigio registrations moved into kernel::sig::sigio's registry: processpl 1376 -> 1360 and
+        // pgrppl 152 -> 136 (ps_sigiolst and pg_sigiolst gone from the glue's members).
+        // N4.7b (the terminal into kernel::tty): sessionpl 144 -> 160, s_ttyp a counted tty
+        // handle under the kernel lock in kernel::proc's Session where the glue's link was.
+        // N4.6a (the process core into kernel::{fork, exit}): processpl 1360 -> 1536 (+176,
+        // the size pinned below; the parts are the fields' layouts): the pin tables are owned
+        // tables in ReadMostly cells (2 x 64 where the glue's two `struct pinsyscall`s of
+        // words were 2 x 32: +64), ps_rucheck_to is the kernel's Timeout (120 where bsd's was
+        // 32: +88), PsMtx gains the main thread's slot (a tag and a pointer, 16) and
+        // ps_opptr's counted handle (16): +32, and the glue's ps_mainproc word goes (-8);
+        // procpl unchanged (p_exited moved from the glue into the kernel's Thread as
+        // `exited`). Accepted under the user's rule for N4's sizes (reported, pinned here).
+        // N4.8b (5cfef26e): procpl 1168 -> 1176 here only, the host double's Mdproc now
+        // holding the thread's TCB word (a machine keeps it in its pcb); arm64's is unchanged.
+        // N5.0 (dopipe into kernel::file::pipe): filepl 184 -> 176, bsd's BsdFileData::Pipe holds the
+        // PipeEnd alone (the opener's uid and gid copies gone: pipe_stat reads f_cred), so the
+        // object enum is 8 bytes smaller.
+        // N9.7: filepl 176 -> 184, f_ops a `&'static dyn FileOps` (a table and a vtable word)
+        // where it was the address of bsd's `struct fileops` of function pointers.
+        // N8.8c (/dev/tty into the kernel): sessionpl 160 -> 248, s_verauthto the kernel's
+        // Timeout itself in kernel::proc's Session (120: its queue entry, its lock's key and a
+        // counted argument) where bsd's was a 32-byte name of one, kept in timeoutpl. No order
+        // of the fields saves any of it: every member is a multiple of 8 but three words.
+        // N8.9a (unveil(2) into the kernel): processpl 1536 -> 1560, ps_uvpaths an owned array
+        // in a set-once cell of kernel::proc's Process (48: its address, length, malloc type
+        // and allocator, the cell's state) where the glue's word was (8); the counts and flags
+        // beside it shrank to two u32s and two bytes (from two words and an int).
+        // N9.10 (the switch loads the pmap whose handle the thread's machine slot keeps): procpl
+        // 1176 -> 1192, the counted handle (a tag and a pointer, 16) in hal's MachineSlot, on
+        // arm64 too (`sys::proc` asserts it there); its cell is keyed to the scheduler's lock by its type, no word.
+        // N9.8a (p_vmspace is the thread's own slot): procpl 1192 -> 1176, no lock's cell around
+        // the handle and no word beside it for the readers without the lock; then 1168, p_self
+        // gone.
+        // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
+        // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
+        // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
+        crate::testutil::install();
+        proc_test_reset();
+        file_test_reset();
+        crate::proc::procinit::<Kern>(64, 64);
+        crate::file::descrip::filedesc_init::<Kern>().expect("the descriptors' pools");
+        let (t, f) = (<Kern as ProcGlue>::tables(), <Kern as FileGlue>::tables());
+        let size = |s: Option<usize>, name: &str| s.unwrap_or_else(|| panic!("{name} is not made"));
+        let proc = size(t.procpl.item_size(), "procpl");
+        assert!(proc <= 1168, "procpl {proc}");
+        for (name, got, want) in [
+            ("processpl", t.processpl.item_size(), 1664),
+            ("pgrppl", t.pgrppl.item_size(), 136),
+            ("sessionpl", t.sessionpl.item_size(), 248),
+            ("filepl", f.filepl.item_size(), 184),
+            ("fdescpl", f.fdescpl.item_size(), 560),
+            ("ucredpl", crate::proc::cred::ucred_item_size(), 120),
+            ("plimitpl", crate::proc::resource::plimit_item_size(), 160),
+            ("zombiepl", crate::proc::rusage_item_size(), 144),
+        ] {
+            assert_eq!(size(got, name), want, "{name}");
+        }
+    }
+
+    /// Process 0 and its group are `static`s, which no pool counts: the glue answers with
+    /// them, and with a counted reference to any other's item.
+    #[test]
+    fn process_0_and_its_group_are_static_and_the_others_counted() {
+        crate::testutil::install();
+        proc_test_reset();
+        crate::proc::procinit::<Kern>(64, 64);
+        assert!(
+            matches!(Kern::process_ref(&PROCESS0), StaticOrPooled::Static(p) if ptr::eq(p, &raw const PROCESS0))
+        );
+        assert!(
+            matches!(Kern::pgrp_ref(&PGRP0), StaticOrPooled::Static(p) if ptr::eq(p, &raw const PGRP0))
+        );
+        let pr = crate::proc::process_alloc::<Kern>(7);
+        let again = Kern::process_ref(&pr);
+        assert!(StaticOrPooled::ptr_eq(&pr, &again));
+        let pg = crate::proc::pgrp_alloc::<Kern>();
+        assert!(StaticOrPooled::ptr_eq(&pg, &Kern::pgrp_ref(&pg)));
+    }
+}
+/* </TESTS> */

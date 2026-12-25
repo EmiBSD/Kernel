@@ -11539,7 +11539,7 @@ kind = "moved"
 rust = "sys/bsd/kern/kern_event.rs"
 lz = ["sys/kern/kern_event.rs"]
 status = "redesigned"
-notes = "N4.4: kern_event.c's body is sys/kernel/file/event.rs, and since N9.7 kqueueops, the klist_* calls and kqueue_kinfo too; this path keeps the three sysent[] rows, the pools' boot calls, the re-exports and the host tests' helpers, 0 unsafe (LZ 70), forbid on its mod line"
+notes = "N9.8: the tests' process and memory helpers without a user gone; N4.4: kern_event.c's body is sys/kernel/file/event.rs, and since N9.7 kqueueops, the klist_* calls and kqueue_kinfo too; this path keeps the three sysent[] rows, the pools' boot calls, the re-exports and the host tests' helpers, 0 unsafe (LZ 70), forbid on its mod line"
 
 [[module]]
 rust = "sys/bsd/kern/kern_kthread.rs"

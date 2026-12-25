@@ -1375,6 +1375,42 @@ mod tests {
         (pr, t)
     }
 
+    /// `fork1`'s `LIST_INSERT_AFTER(curpr, pr, ps_pglist)`: after two forks of `parent` in a
+    /// group where `other` joined later (`enterpgrp` inserts at the head) the members are
+    /// other, parent, the second child, the first child: `setpriority(PRIO_PGRP)` answers from
+    /// the last one, and `ttyinfo` breaks its ties in that order.
+    #[test]
+    fn a_forked_child_follows_its_parent_among_the_group_s_members() {
+        let [parent, other, first, second] =
+            [900, 901, 902, 903].map(|pid| thread_as(pid, 0, 64).0);
+        klock::kernel_lock();
+        let pg = crate::proc::pgrp_alloc::<Procs>();
+        let sess = crate::proc::session_alloc::<Procs>();
+        crate::proc::enternewpgrp(&parent, pg.clone(), Some(sess));
+        {
+            let mut w = klock::witness();
+            pg.pg_members.insert_head(&mut w, other.as_pin());
+            drop(other.set_pgrp(&mut w, Some(pg.clone())));
+            fork_join_pgrp(&mut w, &parent, &first);
+            fork_join_pgrp(&mut w, &parent, &second);
+        }
+        {
+            let r = klock::reader();
+            let pids: std::vec::Vec<Pid> = pg.pg_members.iter(&r).map(|p| p.ps_pid).collect();
+            assert_eq!(pids, [901, 900, 903, 902]);
+            for c in [&first, &second] {
+                assert!(crate::proc::StaticOrPooled::ptr_eq(
+                    c.pgrp(&r).expect("a group"),
+                    &pg
+                ));
+            }
+        }
+        for pr in [parent, other, first, second] {
+            crate::proc::leavepgrp(&pr);
+        }
+        klock::kernel_unlock();
+    }
+
     /// The user's decision 12 of N4.6 (kern_fork.c:386-393): a user other than root over
     /// `RLIMIT_NPROC` gets `EAGAIN` from `fork1`, and every count it took is given back (the
     /// uid's processes, `nprocesses`, `nthreads`), whatever the flags.

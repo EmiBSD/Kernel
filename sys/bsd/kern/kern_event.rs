@@ -127,34 +127,11 @@ const _: () = {
 /* </CODE> */
 
 /* <TESTS> */
-/// The host tests' helpers of the modules whose objects deliver events: a thread with a table,
-/// a kqueue and a knote that it owns.
+/// The host tests' helpers of the modules whose objects deliver events: a
+/// kqueue and a knote that it owns.
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::MutexGuard;
-
     use super::*;
-    use crate::kern::kern_descrip::{fdinit, filedesc_init};
-    use crate::kern::kern_prot::crget;
-    use crate::kern::proc_glue::procinit;
-    use crate::kern::testmem::setup_real_memory;
-
-    /// Real memory, the process, file and kqueue pools.
-    pub(crate) fn setup() -> MutexGuard<'static, ()> {
-        let guard = setup_real_memory();
-        crate::machine::cons::consinit();
-        procinit();
-        filedesc_init();
-        kqueue_init();
-        guard
-    }
-
-    /// A thread of a fresh process with credentials and a new descriptor table.
-    pub(crate) fn thread() -> &'static Proc {
-        let p = crate::kern::testmem::test_proc(1, crget());
-        p.process().set_fd(fdinit());
-        p
-    }
 
     /// `dokqueue` without the descriptor: a kqueue on the thread's table.
     pub(crate) fn new_kqueue(p: &Proc) -> KqRef {

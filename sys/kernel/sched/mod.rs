@@ -3067,6 +3067,20 @@ pub(crate) mod tests {
         assert!(!curproc_is_set());
     }
 
+    /// `curproc_pin`: the running thread, pinned at its own address. (Any other is
+    /// `panic(9)`; that `hal` refuses it is tested there.)
+    #[test]
+    fn curproc_pin_is_the_running_thread() {
+        let _g = setup();
+        let me = thread(731, 50);
+        run_as(VCPUS[0], me);
+        assert!(core::ptr::eq(
+            crate::proc::curproc_pin(me.get_ref()).get_ref(),
+            me.get_ref()
+        ));
+        hal::cpu::thread::set_current_static::<T>(None);
+    }
+
     #[test]
     fn the_cpu_sets_count_and_pick_the_lowest() {
         let s = Cpuset::new();
