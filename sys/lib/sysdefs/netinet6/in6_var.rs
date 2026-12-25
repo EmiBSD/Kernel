@@ -98,6 +98,8 @@
 //!   `struct in6_aliasreq`'s `ifra_addr` is the union's address member itself (the other
 //!   member is an `int` that only aligns it, and a `sockaddr_in6` is already 4-aligned and
 //!   28 bytes long: `sysdefs::netinet::in_var::InAliasreq`'s shape). No `unsafe`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
@@ -106,6 +108,20 @@ use crate::base::types::Time;
 use crate::net::if_::IFNAMSIZ;
 use crate::netinet6::in6::SockaddrIn6;
 use crate::netinet6::nd6::{In6Nbrinfo, In6Ndireq};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioctl.h", "sys/socket.h", "net/if.h", "netinet/in.h",
+        "netinet6/nd6.h", "netinet/ip_mroute.h", "netinet6/ip6_mroute.h";
+    kernel after "sys/param.h", "sys/mbuf.h", "sys/ioctl.h", "sys/socket.h", "sys/queue.h",
+        "net/if.h", "net/if_var.h", "netinet/in.h", "netinet6/nd6.h", "netinet/ip_mroute.h",
+        "netinet6/ip6_mroute.h";
+    rust IN6_IFREQ_IFRU_LEN;
+    struct in6_addrlifetime = In6Addrlifetime;
+    struct in6_ifstat = In6Ifstat;
+    struct icmp6_ifstat = Icmp6Ifstat;
+    struct in6_ifreq = In6Ifreq;
+    struct in6_aliasreq = In6Aliasreq;
+}
 
 /// `struct in6_addrlifetime`: the lifetimes of an address. pltime/vltime are just for future
 /// reference (required to implement the 2 hour rule for hosts); they are never modified by

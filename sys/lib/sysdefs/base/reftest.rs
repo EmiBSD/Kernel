@@ -88,8 +88,9 @@ pub(crate) fn name_table(
     });
     let mut body = String::new();
     for line in lines.by_ref() {
-        let part = strip_comment(line).trim_end();
-        body.push_str(part.trim_end_matches('\\'));
+        // A table may number its rows with a comment in front of them (`/*110*/ { 0, 0 }`).
+        let part = without_comments(line);
+        body.push_str(part.trim_end().trim_end_matches('\\'));
         if !line.trim_end().ends_with('\\') {
             break;
         }
@@ -120,6 +121,20 @@ fn strip_comment(s: &str) -> &str {
         Some(i) => &s[..i],
         None => s,
     }
+}
+
+/// `line` with each `/* */` comment of it taken out; one left open ends the line.
+fn without_comments(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once("/*") {
+        out.push_str(before);
+        let Some((_, after)) = after.split_once("*/") else {
+            return out;
+        };
+        rest = after;
+    }
+    out + rest
 }
 
 fn eval(defs: &BTreeMap<String, String>, expr: &str, depth: u32) -> Option<i64> {

@@ -57,8 +57,15 @@
 //! ## Redesign
 //! - LZ's image in `bsd`'s `sys/netinet/udp.rs` -> `hal`, where `kernel::net` names it; `bsd`
 //!   keeps its copy until N6.6.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct udphdr = Udphdr;
+}
 
 /// `struct udphdr`: the UDP header; every member in network order.
 #[repr(C)]

@@ -151,6 +151,35 @@
 //!   them with `unsafe` unaligned reads and writes): the compile-time proof that the fields
 //!   tile each one, and compile-time checks of every size, alignment and field offset, the
 //!   literals the C header gives on LP64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct sadb_msg = SadbMsg;
+    struct sadb_ext = SadbExt;
+    struct sadb_sa = SadbSa;
+    struct sadb_lifetime = SadbLifetime;
+    struct sadb_address = SadbAddress;
+    struct sadb_key = SadbKey;
+    struct sadb_ident = SadbIdent;
+    struct sadb_sens = SadbSens;
+    struct sadb_prop = SadbProp;
+    struct sadb_comb = SadbComb;
+    struct sadb_supported = SadbSupported;
+    struct sadb_alg = SadbAlg;
+    struct sadb_spirange = SadbSpirange;
+    struct sadb_protocol = SadbProtocol;
+    struct sadb_x_policy = SadbXPolicy;
+    struct sadb_x_udpencap = SadbXUdpencap;
+    struct sadb_x_tag = SadbXTag;
+    struct sadb_x_replay = SadbXReplay;
+    struct sadb_x_rdomain = SadbXRdomain;
+    struct sadb_x_tap = SadbXTap;
+    struct sadb_x_counter = SadbXCounter;
+    struct sadb_x_mtu = SadbXMtu;
+    struct sadb_x_iface = SadbXIface;
+}
 
 /// `PF_KEY_V2`.
 pub const PF_KEY_V2: u8 = 2;

@@ -61,11 +61,18 @@
 //!   `sockaddr_in` is already of alignment 4 and 16 bytes long, so the layout is the C's to
 //!   the byte (the size assert) and no accessor needs `unsafe`. The `_KERNEL` part (`struct
 //!   in_ifaddr`, `struct in_multi`) is `kernel::netinet::in_var`'s.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::net::if_::IFNAMSIZ;
 use crate::netinet::in_::SockaddrIn;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/if.h", "netinet/in.h";
+    struct in_aliasreq = InAliasreq;
+}
 
 /// `struct in_aliasreq`: the argument of `SIOCAIFADDR` and `SIOCDIFADDR`.
 #[repr(C)]

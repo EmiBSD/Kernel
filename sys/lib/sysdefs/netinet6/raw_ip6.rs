@@ -119,8 +119,16 @@
 //!   kernel's raw IPv6 (`kernel::netinet6::raw_ip6`) names them; [`Rip6stat`] is an `abi_pod!`
 //!   image, its size pinned by a test and by a compile-time check. `RIPM6CTL_NAMES` (LZ's
 //!   `Ctlname` table) is sysctl(8)'s, userland's.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct rip6stat = Rip6stat;
+    kernel const rip6s_ncounters = RIP6S_NCOUNTERS;
+}
 
 /// RIP6 stats.
 pub const RIPV6CTL_STATS: i32 = 1;

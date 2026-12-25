@@ -44,6 +44,7 @@
 //! | `after "sys/types.h", ...` | included before the module's headers |
 //! | `libc` | the headers are libc's own (`#error` without `_LIBC`): ask as libc does |
 //! | `defines "DKTYPENAMES"` | defined before the headers: they show some names only then |
+//! | `through "netinet6/in6.h"` | that header of the module's refuses a direct include: `after` names the one that brings it |
 //! | `struct ifreq = Ifreq` | size, alignment, and every member's offset and size |
 //! | `struct pf_rule.divert = PfRuleDivert` | the same, for the anonymous type of a member |
 //! | `struct audio_mixer_set.member[] = AudioMixerSetMember` | the same, for the elements of a member that is an array |
@@ -54,12 +55,14 @@
 //! | `... { e: flex "m" }` | `m` is the C's flexible array member: `e` is `[T; 0]`, at its offset, `T` of its element's size |
 //! | `const _FP_CLASS_BITS = FP_CLASS_BITS` | the C name of a constant that is spelled otherwise here |
 //! | `kernel A, B`, `kernel const ...`, `kernel struct ...`, `kernel unchecked ...` | the header has it under `_KERNEL` |
+//! | `kernel_value A, B` | the header has two values: ours is the one under `_KERNEL`; userland's must be another |
 //! | `kernel after "sys/param.h", ...` | `after`, for those (default: `after`'s) |
 //! | `rust A, B` | ours: the headers define no such name |
 //! | `unchecked A "reason"`, `unchecked struct a = A "reason"` | the C has it, but not as a value or a layout that can be compared |
 //! | `differs A "reason"` | deliberately not the header's value: asserted to differ |
 //! | `pointer A, B` | the C's is a pointer, ours that address as an integer: compared |
 //! | `compound A = "T" "m n[8]"` | the C's is the initializer of a `T`: its members are compared, all of ours |
+//! | `kernel compound A = "T" "m n[8]"` | the same, of an initializer the header has under `_KERNEL` |
 //! | `samebits A "reason"` | the header's bits in a type of the other sign (a flag at bit 31 of an `int`): asserted |
 //! | `differs sign T.f "reason"` | the member `f` is deliberately not of the C member's sign |
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
@@ -69,6 +72,9 @@
 //! = Y` of a `Y` bound in the module to the C type of `Y`'s row; every `[]` member of a C type
 //! by a `flex` row; a `kernel` type's absence from userland; and a `defines` text, one
 //! identifier, never `_KERNEL`.
+//! In a module with `_KERNEL` questions, or one of a network header, a plain constant must have
+//! the same value under `_KERNEL` (else it wants a `kernel_value` row); what those headers
+//! cannot be asked is printed as not compared.
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
 //! its fields or variants, every one: rustc refuses the generated file when
@@ -92,12 +98,16 @@ macro_rules! c_abi {
     (defines $($d:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
+    (through $($h:literal),+ $(,)?; $($rest:tt)*) => {
+        $crate::c_abi! { $($rest)* }
+    };
     (after $($h:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
     (kernel after $($h:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
+    (kernel compound $($rest:tt)*) => { $crate::c_abi! { compound $($rest)* } };
     (kernel unchecked $($rest:tt)*) => { $crate::c_abi! { unchecked $($rest)* } };
     (kernel struct $($rest:tt)*) => { $crate::c_abi! { struct $($rest)* } };
     (kernel union $($rest:tt)*) => { $crate::c_abi! { union $($rest)* } };
@@ -122,6 +132,10 @@ macro_rules! c_abi {
     };
     (unchecked $n:ident $(:: $m:ident)* $why:literal; $($rest:tt)*) => {
         $crate::c_abi! { @name $n $(:: $m)* }
+        $crate::c_abi! { $($rest)* }
+    };
+    (kernel_value $($n:ident $(:: $m:ident)*),+ $(,)?; $($rest:tt)*) => {
+        $($crate::c_abi! { @name $n $(:: $m)* })+
         $crate::c_abi! { $($rest)* }
     };
     (pointer $($n:ident $(:: $m:ident)*),+ $(,)?; $($rest:tt)*) => {

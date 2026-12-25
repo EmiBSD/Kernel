@@ -100,6 +100,12 @@
 //! - N6.6b1: the ten names LZ's `sys/netinet/raw_ip.rs` defined (`<netinet/ip_mroute.h>`
 //!   was not ported) move into `hal::sys` under their header's name, where the kernel's raw
 //!   IP (`kernel::netinet::raw_ip`) names them.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+}
 
 /// `MRT_INIT`: initialize forwarder.
 pub const MRT_INIT: i32 = 100;
