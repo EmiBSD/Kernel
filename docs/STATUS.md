@@ -12,10 +12,10 @@ with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
 a shim (`dev/rnd.rs`).
 C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
-N9.0.1 to N9.0.5 are in: the preparation, amd64's tree and ntfs moved to `sys/frozen/` (in no crate; N10
-redesigns them), the dead code gone; N9.5, the clock's work and each CPU's data; N9.10, the boot entry in `hal`; N9.7, open files and `uiomove`; and
-N9.0.6, a C compiler's check of `sysdefs` against the headers; N9.2, pool(9) in `hal`; N9.6, the sysctl values; N9.8, the glue of processes; and N9.11a, printf and panic.
-Next: N9's slices (decision 74, ROADMAP): N9.3, N9.9, N9.11b and N9.0.7 under way, then N9.0.8; N9.1 needs N9.11. At most four agents at once (the user, 2026-12-24).
+In: N9.0.1 to N9.0.7 (amd64's tree and ntfs in `sys/frozen/`, in no crate until N10; dead code gone; a C compiler
+holds every module of `sysdefs` to the headers), N9.2 pool(9), N9.5 the clock, N9.6 sysctl, N9.7 open files, N9.8 the
+glue of processes, N9.10 the boot entry, N9.11a printf and panic.
+Next: N9's slices (decision 74, ROADMAP): N9.3, N9.9, N9.11b and N9.0.8 under way; N9.1 needs N9.11. At most four agents at once (the user, 2026-12-24).
 Owed from N8: `tcpbench` through pf and the rows about +7 % with no reason found (N12); `main` is not pushed
 and N8 has no tag or pre-release: the user's.
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load;
