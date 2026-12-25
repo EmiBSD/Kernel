@@ -50,10 +50,11 @@
 //!   or layout to the header's in every build.
 
 crate::c_abi! {
-    after "sys/types.h";
-    // The C's table is `pledgenames[]`, compiled only when `PLEDGENAMES` is defined: the
-    // headers define no such name. The reference test below compares the two.
-    rust PLEDGENAMES;
+    after "sys/types.h", "sys/_null.h";
+    // The C's table is `pledgenames[]`, compiled only when `PLEDGENAMES` is defined.
+    defines "PLEDGENAMES";
+    const pledgenames = PLEDGENAMES;
+    unchecked PLEDGENAMES "a table of bits and names; a test-ref test compares it";
 }
 
 /// `PLEDGE_ALWAYS`.

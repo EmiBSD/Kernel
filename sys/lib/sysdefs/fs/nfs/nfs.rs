@@ -86,7 +86,7 @@ crate::c_abi! {
     struct nfsd_args = NfsdArgs;
     struct nfsd_srvargs = NfsdSrvargs;
     struct nfsstats = Nfsstats;
-    unchecked FS_NFS_NAMES "a table of names and types, the C's an initializer";
+    unchecked FS_NFS_NAMES "a table of names and types; a test-ref test compares it";
     rust Nfsstats::NWORDS;
 }
 
@@ -436,6 +436,21 @@ mod tests {
         );
         assert_eq!(FS_NFS_NAMES[NFS_NIOTHREADS as usize].ctl_type, CTLTYPE_INT);
         assert_eq!(FS_NFS_NAMES[0], Ctlname::NONE);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_name_table_matches_the_c_initializer() {
+        let types = crate::base::reftest::defines("sys/sys/sysctl.h");
+        let theirs = crate::base::reftest::name_table("sys/nfs/nfs.h", "FS_NFS_NAMES", &types);
+        let ours: std::vec::Vec<_> = FS_NFS_NAMES
+            .iter()
+            .map(|c| {
+                let name = c.ctl_name.map(|n| std::string::String::from_utf8_lossy(n));
+                (name.map(Into::into), Some(i64::from(c.ctl_type)))
+            })
+            .collect();
+        assert_eq!(ours, theirs);
     }
 
     #[test]

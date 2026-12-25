@@ -1679,12 +1679,94 @@ const _: () = {
         EFI_NOT_FOUND = 0x800000000000000e;
         EFI_SECURITY_VIOLATION = 0x800000000000001a;
     }
+    c_member! {
+        EFI_ACPI_20_TABLE_GUID.Data1 => 0x8868e871;
+        EFI_ACPI_20_TABLE_GUID.Data2 => 58609;
+        EFI_ACPI_20_TABLE_GUID.Data3 => 4563;
+        EFI_ACPI_20_TABLE_GUID.Data4.len() => 8;
+        EFI_ACPI_20_TABLE_GUID.Data4[0] => 188;
+        EFI_ACPI_20_TABLE_GUID.Data4[1] => 34;
+        EFI_ACPI_20_TABLE_GUID.Data4[2] => 0;
+        EFI_ACPI_20_TABLE_GUID.Data4[3] => 128;
+        EFI_ACPI_20_TABLE_GUID.Data4[4] => 199;
+        EFI_ACPI_20_TABLE_GUID.Data4[5] => 60;
+        EFI_ACPI_20_TABLE_GUID.Data4[6] => 136;
+        EFI_ACPI_20_TABLE_GUID.Data4[7] => 129;
+        SMBIOS_TABLE_GUID.Data1 => 0xeb9d2d31;
+        SMBIOS_TABLE_GUID.Data2 => 11656;
+        SMBIOS_TABLE_GUID.Data3 => 4563;
+        SMBIOS_TABLE_GUID.Data4.len() => 8;
+        SMBIOS_TABLE_GUID.Data4[0] => 154;
+        SMBIOS_TABLE_GUID.Data4[1] => 22;
+        SMBIOS_TABLE_GUID.Data4[2] => 0;
+        SMBIOS_TABLE_GUID.Data4[3] => 144;
+        SMBIOS_TABLE_GUID.Data4[4] => 39;
+        SMBIOS_TABLE_GUID.Data4[5] => 63;
+        SMBIOS_TABLE_GUID.Data4[6] => 193;
+        SMBIOS_TABLE_GUID.Data4[7] => 77;
+        SMBIOS3_TABLE_GUID.Data1 => 0xf2fd1544;
+        SMBIOS3_TABLE_GUID.Data2 => 38804;
+        SMBIOS3_TABLE_GUID.Data3 => 18988;
+        SMBIOS3_TABLE_GUID.Data4.len() => 8;
+        SMBIOS3_TABLE_GUID.Data4[0] => 153;
+        SMBIOS3_TABLE_GUID.Data4[1] => 46;
+        SMBIOS3_TABLE_GUID.Data4[2] => 229;
+        SMBIOS3_TABLE_GUID.Data4[3] => 187;
+        SMBIOS3_TABLE_GUID.Data4[4] => 207;
+        SMBIOS3_TABLE_GUID.Data4[5] => 32;
+        SMBIOS3_TABLE_GUID.Data4[6] => 227;
+        SMBIOS3_TABLE_GUID.Data4[7] => 148;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data1 => 0xb122a263;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data2 => 13921;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data3 => 20328;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4.len() => 8;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[0] => 153;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[1] => 41;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[2] => 120;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[3] => 248;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[4] => 176;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[5] => 214;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[6] => 33;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[7] => 128;
+        EFI_GLOBAL_VARIABLE.Data1 => 0x8be4df61;
+        EFI_GLOBAL_VARIABLE.Data2 => 37834;
+        EFI_GLOBAL_VARIABLE.Data3 => 4562;
+        EFI_GLOBAL_VARIABLE.Data4.len() => 8;
+        EFI_GLOBAL_VARIABLE.Data4[0] => 170;
+        EFI_GLOBAL_VARIABLE.Data4[1] => 13;
+        EFI_GLOBAL_VARIABLE.Data4[2] => 0;
+        EFI_GLOBAL_VARIABLE.Data4[3] => 224;
+        EFI_GLOBAL_VARIABLE.Data4[4] => 152;
+        EFI_GLOBAL_VARIABLE.Data4[5] => 3;
+        EFI_GLOBAL_VARIABLE.Data4[6] => 43;
+        EFI_GLOBAL_VARIABLE.Data4[7] => 140;
+    }
     c_sign! {
         Uintn: unsigned;
         EfiPhysicalAddress: unsigned;
         EfiVirtualAddress: unsigned;
         EfiStatus: unsigned;
     }
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
     // UINTN
     c_layout! { Uintn: 8, 8 {} }
     // EFI_PHYSICAL_ADDRESS
@@ -8374,6 +8456,9 @@ const _: () = {
         SIGUSR1 = 30;
         SIGUSR2 = 31;
         SIGTHR = 32;
+        SIG_DFL = 0;
+        SIG_IGN = 1;
+        SIG_ERR = 0xffffffffffffffff;
         SA_ONSTACK = 1;
         SA_RESTART = 2;
         SA_RESETHAND = 4;
@@ -8387,6 +8472,7 @@ const _: () = {
         SV_ONSTACK = 1;
         SV_INTERRUPT = 2;
         SV_RESETHAND = 4;
+        BADSIG = 0xffffffffffffffff;
         SS_ONSTACK = 1;
         SS_DISABLE = 4;
         MINSIGSTKSZ = 12288;

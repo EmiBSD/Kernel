@@ -69,11 +69,11 @@ crate::c_abi! {
     typedef EFI_SYSTEM_TABLE = EfiSystemTable;
     typedef EFI_SYSTEM_RESOURCE_ENTRY = EfiSystemResourceEntry;
     typedef EFI_SYSTEM_RESOURCE_TABLE = EfiSystemResourceTable { Entries: flex "Entries" };
-    unchecked EFI_ACPI_20_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
-    unchecked SMBIOS_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
-    unchecked SMBIOS3_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
-    unchecked EFI_SYSTEM_RESOURCE_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
-    unchecked EFI_GLOBAL_VARIABLE "a struct initializer, no integer; the layout of EFI_GUID is compared";
+    compound EFI_ACPI_20_TABLE_GUID = "EFI_GUID" "Data1 Data2 Data3 Data4[8]";
+    compound SMBIOS_TABLE_GUID = "EFI_GUID" "Data1 Data2 Data3 Data4[8]";
+    compound SMBIOS3_TABLE_GUID = "EFI_GUID" "Data1 Data2 Data3 Data4[8]";
+    compound EFI_SYSTEM_RESOURCE_TABLE_GUID = "EFI_GUID" "Data1 Data2 Data3 Data4[8]";
+    compound EFI_GLOBAL_VARIABLE = "EFI_GUID" "Data1 Data2 Data3 Data4[8]";
 }
 
 /// `UINTN`: the native unsigned integer, 64 bits on amd64 and arm64.

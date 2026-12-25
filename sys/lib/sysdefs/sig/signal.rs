@@ -86,10 +86,7 @@
 //!   or layout to the header's in every build.
 
 crate::c_abi! {
-    unchecked BADSIG "the C's is SIG_ERR, a function pointer, no integer";
-    unchecked SIG_ERR "the C's is a function pointer (-1 cast to one), no integer";
-    unchecked SIG_IGN "the C's is a function pointer (1 cast to one), no integer";
-    unchecked SIG_DFL "the C's is a function pointer (0 cast to one), no integer";
+    pointer SIG_DFL, SIG_IGN, SIG_ERR, BADSIG;
     const _MAX_PAGE_SHIFT = MAX_PAGE_SHIFT;
     typedef sig_t = Sig;
     typedef sigset_t = Sigset;
