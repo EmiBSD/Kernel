@@ -624,6 +624,181 @@ const _: () = {
     } }
 };
 
+// dev/audioio.rs: sys/audioio.h
+const _: () = {
+    use crate::dev::audioio::*;
+
+    c_value! {
+        AUMODE_PLAY = 1;
+        AUMODE_RECORD = 2;
+        MAX_AUDIO_DEV_LEN = 16;
+        AUDIO_GETDEV = 0x4030411b;
+        AUDIO_GETPOS = 0x40104123;
+        AUDIO_GETPAR = 0x40404124;
+        AUDIO_SETPAR = 0xc0404125;
+        AUDIO_START = 0x20004126;
+        AUDIO_STOP = 0x20004127;
+        AUDIO_GETSTATUS = 0x40204128;
+        AUDIO_MIN_GAIN = 0;
+        AUDIO_MAX_GAIN = 255;
+        AUDIO_MIXER_LEVEL_MONO = 0;
+        AUDIO_MIXER_LEVEL_LEFT = 0;
+        AUDIO_MIXER_LEVEL_RIGHT = 1;
+        AUDIO_MIXER_CLASS = 0;
+        AUDIO_MIXER_ENUM = 1;
+        AUDIO_MIXER_SET = 2;
+        AUDIO_MIXER_VALUE = 3;
+        AUDIO_MIXER_LAST = -1;
+        AUDIO_MIXER_READ = 0xc0144d00;
+        AUDIO_MIXER_WRITE = 0xc0144d01;
+        AUDIO_MIXER_DEVINFO = 0xc32c4d02;
+    }
+    c_string! {
+        AudioNmicrophone => b"mic";
+        AudioNline => b"line";
+        AudioNcd => b"cd";
+        AudioNdac => b"dac";
+        AudioNaux => b"aux";
+        AudioNrecord => b"record";
+        AudioNvolume => b"volume";
+        AudioNmonitor => b"monitor";
+        AudioNtreble => b"treble";
+        AudioNmid => b"mid";
+        AudioNbass => b"bass";
+        AudioNbassboost => b"bassboost";
+        AudioNspeaker => b"spkr";
+        AudioNheadphone => b"hp";
+        AudioNoutput => b"output";
+        AudioNinput => b"input";
+        AudioNmaster => b"master";
+        AudioNstereo => b"stereo";
+        AudioNmono => b"mono";
+        AudioNloudness => b"loudness";
+        AudioNspatial => b"spatial";
+        AudioNsurround => b"surround";
+        AudioNpseudo => b"pseudo";
+        AudioNmute => b"mute";
+        AudioNenhanced => b"enhanced";
+        AudioNpreamp => b"preamp";
+        AudioNon => b"on";
+        AudioNoff => b"off";
+        AudioNmode => b"mode";
+        AudioNsource => b"source";
+        AudioNfmsynth => b"fmsynth";
+        AudioNwave => b"wave";
+        AudioNmidi => b"midi";
+        AudioNmixerout => b"mixerout";
+        AudioNswap => b"swap";
+        AudioNagc => b"agc";
+        AudioNdelay => b"delay";
+        AudioNselect => b"select";
+        AudioNvideo => b"video";
+        AudioNcenter => b"center";
+        AudioNdepth => b"depth";
+        AudioNlfe => b"lfe";
+        AudioNextamp => b"extamp";
+        AudioCinputs => b"inputs";
+        AudioCoutputs => b"outputs";
+        AudioCrecord => b"record";
+        AudioCmonitor => b"monitor";
+        AudioCequalization => b"equalization";
+    }
+    // struct audio_swpar
+    c_layout! { AudioSwpar: 64, 4 {
+        sig: 0, 4;
+        le: 4, 4;
+        bits: 8, 4;
+        bps: 12, 4;
+        msb: 16, 4;
+        rate: 20, 4;
+        pchan: 24, 4;
+        rchan: 28, 4;
+        nblks: 32, 4;
+        round: 36, 4;
+        _spare: 40, 24;
+    } }
+    // struct audio_status
+    c_layout! { AudioStatus: 32, 4 {
+        mode: 0, 4;
+        pause: 4, 4;
+        active: 8, 4;
+        _spare: 12, 20;
+    } }
+    // struct audio_device
+    c_layout! { AudioDevice: 48, 1 {
+        name: 0, 16;
+        version: 16, 16;
+        config: 32, 16;
+    } }
+    // struct audio_pos
+    c_layout! { AudioPos: 16, 4 {
+        play_pos: 0, 4;
+        play_xrun: 4, 4;
+        rec_pos: 8, 4;
+        rec_xrun: 12, 4;
+    } }
+    // struct mixer_level
+    c_layout! { MixerLevel: 12, 4 {
+        num_channels: 0, 4;
+        level: 4, 8;
+    } }
+    // struct audio_mixer_name
+    c_layout! { AudioMixerName: 20, 4 {
+        name: 0, 16;
+        msg_id: 16, 4;
+    } }
+    // struct audio_mixer_enum.member[]
+    c_layout! { AudioMixerEnumMember: 24, 4 {
+        label: 0, 20;
+        ord: 20, 4;
+    } }
+    // struct audio_mixer_enum
+    c_layout! { AudioMixerEnum: 772, 4 {
+        num_mem: 0, 4;
+        member: 4, 768;
+    } }
+    // struct audio_mixer_set.member[]
+    c_layout! { AudioMixerSetMember: 24, 4 {
+        label: 0, 20;
+        mask: 20, 4;
+    } }
+    // struct audio_mixer_set
+    c_layout! { AudioMixerSet: 772, 4 {
+        num_mem: 0, 4;
+        member: 4, 768;
+    } }
+    // struct audio_mixer_value
+    c_layout! { AudioMixerValue: 28, 4 {
+        units: 0, 20;
+        num_channels: 20, 4;
+        delta: 24, 4;
+    } }
+    // struct mixer_devinfo.un
+    c_layout! { MixerDevinfoUn: 772, 4 {
+        bytes: 0, 772;
+    } }
+    // struct mixer_devinfo
+    c_layout! { MixerDevinfo: 812, 4 {
+        index: 0, 4;
+        label: 4, 20;
+        type_: 24, 4;
+        mixer_class: 28, 4;
+        next: 32, 4;
+        prev: 36, 4;
+        un: 40, 772;
+    } }
+    // struct mixer_ctrl.un
+    c_layout! { MixerCtrlUn: 12, 4 {
+        bytes: 0, 12;
+    } }
+    // struct mixer_ctrl
+    c_layout! { MixerCtrl: 20, 4 {
+        dev: 0, 4;
+        type_: 4, 4;
+        un: 8, 12;
+    } }
+};
+
 // dev/biovar.rs: dev/biovar.h
 const _: () = {
     use crate::dev::biovar::*;
@@ -871,6 +1046,317 @@ const _: () = {
         bp_autoival: 708, 4;
         bp_autonext: 712, 4;
         bp_autonow: 716, 4;
+    } }
+};
+
+// dev/cdio.rs: sys/cdio.h
+const _: () = {
+    use crate::dev::cdio::*;
+
+    c_value! {
+        CD_AS_AUDIO_INVALID = 0;
+        CD_AS_PLAY_IN_PROGRESS = 17;
+        CD_AS_PLAY_PAUSED = 18;
+        CD_AS_PLAY_COMPLETED = 19;
+        CD_AS_PLAY_ERROR = 20;
+        CD_AS_NO_STATUS = 21;
+        CDIOCPLAYTRACKS = 0x80046301;
+        CDIOCPLAYBLOCKS = 0x80086302;
+        CD_LBA_FORMAT = 1;
+        CD_MSF_FORMAT = 2;
+        CD_SUBQ_DATA = 0;
+        CD_CURRENT_POSITION = 1;
+        CD_MEDIA_CATALOG = 2;
+        CD_TRACK_INFO = 3;
+        CDIOCREADSUBCHANNEL = 0xc0106303;
+        CDIOREADTOCHEADER = 0x40046304;
+        CD_TRACK_LEADOUT = 170;
+        CDIOREADTOCENTRIES = 0xc0106305;
+        CDIOREADTOCENTRYS = 0xc0106305;
+        CDIOREADMSADDR = 0xc0046306;
+        CDIOCSETPATCH = 0x80046309;
+        CDIOCGETVOL = 0x4004630a;
+        CDIOCSETVOL = 0x8004630b;
+        CDIOCSETMONO = 0x2000630c;
+        CDIOCSETSTEREO = 0x2000630d;
+        CDIOCSETMUTE = 0x2000630e;
+        CDIOCSETLEFT = 0x2000630f;
+        CDIOCSETRIGHT = 0x20006310;
+        CDIOCSETDEBUG = 0x20006311;
+        CDIOCCLRDEBUG = 0x20006312;
+        CDIOCPAUSE = 0x20006313;
+        CDIOCRESUME = 0x20006314;
+        CDIOCRESET = 0x20006315;
+        CDIOCSTART = 0x20006316;
+        CDIOCSTOP = 0x20006317;
+        CDIOCEJECT = 0x20006318;
+        CDIOCALLOW = 0x20006319;
+        CDIOCPREVENT = 0x2000631a;
+        CDIOCCLOSE = 0x2000631b;
+        CDIOCPLAYMSF = 0x80066319;
+        CD_LU_ABORT = 1;
+        CD_LU_UNLOAD = 2;
+        CD_LU_LOAD = 3;
+        CDIOCLOADUNLOAD = 0x8002631a;
+        DVD_READ_STRUCT = 0xc8086400;
+        DVD_WRITE_STRUCT = 0xc8086401;
+        DVD_AUTH = 0xc0106402;
+        GPCMD_READ_DVD_STRUCTURE = 173;
+        GPCMD_SEND_DVD_STRUCTURE = 173;
+        GPCMD_REPORT_KEY = 164;
+        GPCMD_SEND_KEY = 163;
+        DVD_STRUCT_PHYSICAL = 0;
+        DVD_STRUCT_COPYRIGHT = 1;
+        DVD_STRUCT_DISCKEY = 2;
+        DVD_STRUCT_BCA = 3;
+        DVD_STRUCT_MANUFACT = 4;
+        DVD_LU_SEND_AGID = 0;
+        DVD_HOST_SEND_CHALLENGE = 1;
+        DVD_LU_SEND_KEY1 = 2;
+        DVD_LU_SEND_CHALLENGE = 3;
+        DVD_HOST_SEND_KEY2 = 4;
+        DVD_AUTH_ESTABLISHED = 5;
+        DVD_AUTH_FAILURE = 6;
+        DVD_LU_SEND_TITLE_KEY = 7;
+        DVD_LU_SEND_ASF = 8;
+        DVD_INVALIDATE_AGID = 9;
+        DVD_LU_SEND_RPC_STATE = 10;
+        DVD_HOST_SEND_RPC_STATE = 11;
+        DVD_KEY_SIZE = 5;
+        DVD_CHALLENGE_SIZE = 10;
+        DVD_CPM_NO_COPYRIGHT = 0;
+        DVD_CPM_COPYRIGHTED = 1;
+        DVD_CP_SEC_NONE = 0;
+        DVD_CP_SEC_EXIST = 1;
+        DVD_CGMS_UNRESTRICTED = 0;
+        DVD_CGMS_SINGLE = 2;
+        DVD_CGMS_RESTRICTED = 3;
+    }
+    // union msf_lba
+    c_layout! { MsfLba: 4, 4 {
+        addr: 0, 4;
+    } }
+    // struct cd_toc_entry
+    c_layout! { CdTocEntry: 8, 4 {
+        nothing1: 0, 1;
+        ac: 1, 1;
+        track: 2, 1;
+        nothing2: 3, 1;
+        addr: 4, 4;
+    } }
+    // struct cd_sub_channel_header
+    c_layout! { CdSubChannelHeader: 4, 1 {
+        nothing1: 0, 1;
+        audio_status: 1, 1;
+        data_len: 2, 2;
+    } }
+    // struct cd_sub_channel_q_data
+    c_layout! { CdSubChannelQData: 44, 4 {
+        data_format: 0, 1;
+        ac: 1, 1;
+        track_number: 2, 1;
+        index_number: 3, 1;
+        absaddr: 4, 4;
+        reladdr: 8, 4;
+        mc_flags: 12, 1;
+        mc_number: 13, 15;
+        ti_flags: 28, 1;
+        ti_number: 29, 15;
+    } }
+    // struct cd_sub_channel_position_data
+    c_layout! { CdSubChannelPositionData: 12, 4 {
+        data_format: 0, 1;
+        ac: 1, 1;
+        track_number: 2, 1;
+        index_number: 3, 1;
+        absaddr: 4, 4;
+        reladdr: 8, 4;
+    } }
+    // struct cd_sub_channel_media_catalog
+    c_layout! { CdSubChannelMediaCatalog: 20, 4 {
+        data_format: 0, 1;
+        nothing1: 1, 1;
+        nothing2: 2, 1;
+        nothing3: 3, 1;
+        mc_flags: 4, 1;
+        mc_number: 5, 15;
+    } }
+    // struct cd_sub_channel_track_info
+    c_layout! { CdSubChannelTrackInfo: 20, 4 {
+        data_format: 0, 1;
+        nothing1: 1, 1;
+        track_number: 2, 1;
+        nothing2: 3, 1;
+        ti_flags: 4, 1;
+        ti_number: 5, 15;
+    } }
+    // struct cd_sub_channel_info
+    c_layout! { CdSubChannelInfo: 48, 4 {
+        header: 0, 4;
+        what: 4, 44;
+    } }
+    // struct ioc_play_track
+    c_layout! { IocPlayTrack: 4, 1 {
+        start_track: 0, 1;
+        start_index: 1, 1;
+        end_track: 2, 1;
+        end_index: 3, 1;
+    } }
+    // struct ioc_play_blocks
+    c_layout! { IocPlayBlocks: 8, 4 {
+        blk: 0, 4;
+        len: 4, 4;
+    } }
+    // struct ioc_read_subchannel
+    c_layout! { IocReadSubchannel: 16, 8 {
+        address_format: 0, 1;
+        data_format: 1, 1;
+        track: 2, 1;
+        data_len: 4, 4;
+        data: 8, 8;
+    } }
+    // struct ioc_toc_header
+    c_layout! { IocTocHeader: 4, 2 {
+        len: 0, 2;
+        starting_track: 2, 1;
+        ending_track: 3, 1;
+    } }
+    // struct ioc_read_toc_entry
+    c_layout! { IocReadTocEntry: 16, 8 {
+        address_format: 0, 1;
+        starting_track: 1, 1;
+        data_len: 2, 2;
+        data: 8, 8;
+    } }
+    // struct ioc_patch
+    c_layout! { IocPatch: 4, 1 {
+        patch: 0, 4;
+    } }
+    // struct ioc_vol
+    c_layout! { IocVol: 4, 1 {
+        vol: 0, 4;
+    } }
+    // struct ioc_play_msf
+    c_layout! { IocPlayMsf: 6, 1 {
+        start_m: 0, 1;
+        start_s: 1, 1;
+        start_f: 2, 1;
+        end_m: 3, 1;
+        end_s: 4, 1;
+        end_f: 5, 1;
+    } }
+    // struct ioc_load_unload
+    c_layout! { IocLoadUnload: 2, 1 {
+        options: 0, 1;
+        slot: 1, 1;
+    } }
+    // struct dvd_layer
+    c_layout! { DvdLayer: 24, 4 {
+        book_version: 0, 1;
+        book_type: 1, 1;
+        min_rate: 2, 1;
+        disc_size: 3, 1;
+        layer_type: 4, 1;
+        track_path: 5, 1;
+        nlayers: 6, 1;
+        track_density: 7, 1;
+        linear_density: 8, 1;
+        bca: 9, 1;
+        start_sector: 12, 4;
+        end_sector: 16, 4;
+        end_sector_l0: 20, 4;
+    } }
+    // struct dvd_physical
+    c_layout! { DvdPhysical: 100, 4 {
+        r#type: 0, 1;
+        layer_num: 1, 1;
+        layer: 4, 96;
+    } }
+    // struct dvd_copyright
+    c_layout! { DvdCopyright: 4, 1 {
+        r#type: 0, 1;
+        layer_num: 1, 1;
+        cpst: 2, 1;
+        rmi: 3, 1;
+    } }
+    // struct dvd_disckey
+    c_layout! { DvdDisckey: 2050, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        value: 2, 2048;
+    } }
+    // struct dvd_bca
+    c_layout! { DvdBca: 196, 4 {
+        r#type: 0, 1;
+        len: 4, 4;
+        value: 8, 188;
+    } }
+    // struct dvd_manufact
+    c_layout! { DvdManufact: 2056, 4 {
+        r#type: 0, 1;
+        layer_num: 1, 1;
+        len: 4, 4;
+        value: 8, 2048;
+    } }
+    // union dvd_struct
+    c_layout! { DvdStruct: 2056, 4 {
+        bytes: 0, 2056;
+    } }
+    // struct dvd_lu_send_agid
+    c_layout! { DvdLuSendAgid: 2, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+    } }
+    // struct dvd_host_send_challenge
+    c_layout! { DvdHostSendChallenge: 12, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        chal: 2, 10;
+    } }
+    // struct dvd_send_key
+    c_layout! { DvdSendKey: 7, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        key: 2, 5;
+    } }
+    // struct dvd_lu_send_challenge
+    c_layout! { DvdLuSendChallenge: 12, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        chal: 2, 10;
+    } }
+    // struct dvd_lu_send_title_key
+    c_layout! { DvdLuSendTitleKey: 16, 4 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        title_key: 2, 5;
+        lba: 8, 4;
+        cpm: 12, 1;
+        cp_sec: 13, 1;
+        cgms: 14, 1;
+    } }
+    // struct dvd_lu_send_asf
+    c_layout! { DvdLuSendAsf: 3, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        asf: 2, 1;
+    } }
+    // struct dvd_host_send_rpcstate
+    c_layout! { DvdHostSendRpcstate: 2, 1 {
+        r#type: 0, 1;
+        pdrc: 1, 1;
+    } }
+    // struct dvd_lu_send_rpcstate
+    c_layout! { DvdLuSendRpcstate: 5, 1 {
+        r#type: 0, 1;
+        vra: 1, 1;
+        ucca: 2, 1;
+        region_mask: 3, 1;
+        rpc_scheme: 4, 1;
+    } }
+    // union dvd_authinfo
+    c_layout! { DvdAuthinfo: 16, 4 {
+        bytes: 0, 16;
     } }
 };
 
@@ -2744,13 +3230,22 @@ const _: () = {
         nfsv3_nsec: 4, 4;
     } }
     const _: fn(&Nfsv2Time) = |v| {
-        let Nfsv2Time { nfsv2_sec: _, nfsv2_usec: _ } = v;
+        let Nfsv2Time {
+            nfsv2_sec: _,
+            nfsv2_usec: _,
+        } = v;
     };
     const _: fn(&Nfsv3Spec) = |v| {
-        let Nfsv3Spec { specdata1: _, specdata2: _ } = v;
+        let Nfsv3Spec {
+            specdata1: _,
+            specdata2: _,
+        } = v;
     };
     const _: fn(&Nfsv3Time) = |v| {
-        let Nfsv3Time { nfsv3_sec: _, nfsv3_nsec: _ } = v;
+        let Nfsv3Time {
+            nfsv3_sec: _,
+            nfsv3_nsec: _,
+        } = v;
     };
 };
 

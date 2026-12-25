@@ -21776,7 +21776,7 @@ rust = "sys/lib/sysdefs/dev/cdio.rs"
 lz = ["sys/sys/cdio.rs"]
 status = "redesigned"
 license = "none"
-notes = "N7.4d: <sys/cdio.h> in sysdefs beside bsd's copy (bsd's cd keeps it until N7.4f); every structure AbiPod through abi_pod! with the C's alignment; the three unions (cd_sub_channel_info.what, dvd_struct, dvd_authinfo) are align(4) byte images with one accessor pair per member"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/cdio.h> in sysdefs beside bsd's copy (bsd's cd keeps it until N7.4f); every structure AbiPod through abi_pod! with the C's alignment; the three unions (cd_sub_channel_info.what, dvd_struct, dvd_authinfo) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/cdio.rs::CdSubChannelWhat"
 native = ["CdSubChannelInfo"]
@@ -21837,7 +21837,7 @@ reason = "LZ's compile-time size assertions are the module's layout test, layout
 rust = "sys/lib/sysdefs/dev/audioio.rs"
 lz = ["sys/sys/audioio.rs"]
 status = "redesigned"
-notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/audioio.rs::MixerDevinfoUn::e_mut"
 native = ["MixerDevinfoUn::set_e"]

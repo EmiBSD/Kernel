@@ -84,10 +84,32 @@
 //!   allows.
 //! - Sizes, member offsets and every ioctl number are pinned by table tests; LZ's tests are
 //!   kept.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::base::ioccom::{_io, _ior, _iowr};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    rust MIXER_DEVINFO_UN_SIZE, MIXER_CTRL_UN_SIZE;
+    struct audio_swpar = AudioSwpar;
+    struct audio_status = AudioStatus;
+    struct audio_device = AudioDevice;
+    struct audio_pos = AudioPos;
+    struct mixer_level = MixerLevel;
+    struct audio_mixer_name = AudioMixerName;
+    struct audio_mixer_enum.member[] = AudioMixerEnumMember;
+    struct audio_mixer_enum = AudioMixerEnum;
+    struct audio_mixer_set.member[] = AudioMixerSetMember;
+    struct audio_mixer_set = AudioMixerSet;
+    struct audio_mixer_value = AudioMixerValue;
+    struct mixer_devinfo.un = MixerDevinfoUn { bytes = "e" };
+    struct mixer_devinfo = MixerDevinfo;
+    struct mixer_ctrl.un = MixerCtrlUn { bytes = "value" };
+    struct mixer_ctrl = MixerCtrl;
+}
 
 /// Implements [`Image`] for a union member: each listed field read from and written to its
 /// offset in the structure (the fields as `abi_pod!` lists them, so the image is the whole
