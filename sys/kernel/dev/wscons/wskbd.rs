@@ -271,8 +271,8 @@
 //!   `wskbd_pickfree` takes the unit table's lock once per unit where the C reads
 //!   `cd_devs` bare (an ioctl's path, not a key's).
 //! - N7.14b (U92, U493): `wskbd_ca` is a [`Driver`] on the `wskbddev` attribute's bus,
-//!   [`WsKbdDev`], whose arguments are [`WsKbdArgs`]; its `Typed` static is the glue's (`bsd`'s
-//!   shim). The softc's own `M_NOWAIT` blocks are made in `softc()`, which panics with
+//!   [`WsKbdDev`], whose arguments are [`WsKbdArgs`]; its `Typed` static is the machine's
+//!   (`kernel::dev::arm64::ioconf`). The softc's own `M_NOWAIT` blocks are made in `softc()`, which panics with
 //!   `config_make_softc`'s text when one fails, then `Typed`'s block, as the hand-written
 //!   `make_softc` did. The `log(9)` it calls is `crate::base::prf::log`, the kernel's re-export
 //!   of `hal::prf::log`.

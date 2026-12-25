@@ -44,14 +44,12 @@ pub use sysdefs::proc::exec_elf;
 pub mod file;
 #[forbid(unsafe_code)]
 pub mod filedesc;
-pub use sysdefs::file::filio;
-pub use sysdefs::proc::futex;
-pub mod gpio;
 pub use sysdefs::base::ioccom;
-pub use sysdefs::dev::intrmap;
-pub mod ioctl;
 pub use sysdefs::base::kernel;
 pub use sysdefs::base::limits;
+pub use sysdefs::dev::intrmap;
+pub use sysdefs::file::filio;
+pub use sysdefs::proc::futex;
 pub mod mbuf;
 pub use sysdefs::vm::mman;
 pub mod mount;
@@ -86,12 +84,8 @@ pub use sysdefs::proc::syscall;
 #[forbid(unsafe_code)]
 pub mod sysctl;
 pub use sysdefs::base::syslimits;
-#[forbid(unsafe_code)]
-pub mod syslog;
 pub mod systm;
 pub mod task;
-#[forbid(unsafe_code)]
-pub mod termios;
 #[forbid(unsafe_code)]
 pub mod time;
 #[forbid(unsafe_code)]
@@ -99,8 +93,6 @@ pub mod timeout;
 pub mod tree;
 #[forbid(unsafe_code)]
 pub mod ttycom;
-#[forbid(unsafe_code)]
-pub mod ttydefaults;
 pub use sysdefs::base::types;
 
 #[forbid(unsafe_code)]

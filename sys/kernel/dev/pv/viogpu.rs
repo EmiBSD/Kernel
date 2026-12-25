@@ -148,9 +148,9 @@
 //!   `WsDisplay`; `viogpu_wsmmap` is arm64's `_dmamem_mmap` of the one segment (its address
 //!   plus the offset, no `PMAP_NOCACHE`: `BUS_DMA_WAITOK` asks for none).
 //! - N7.14b (U92): `viogpu_ca` is a [`Driver`] on the `Virtio` bus, generic over the glue as
-//!   before, its `Typed` static the glue's (`bsd`'s `ioconf.rs`); its softc [`Viogpu`] is
-//!   allocated by `Typed` with the C's `M_NOWAIT` and `config_make_softc`'s panic, where the
-//!   hand-written one slept (`M_WAITOK`).
+//!   before, its `Typed` static the machine's (`kernel::dev::arm64::ioconf`); its softc
+//!   [`Viogpu`] is allocated by `Typed` with the C's `M_NOWAIT` and `config_make_softc`'s
+//!   panic, where the hand-written one slept (`M_WAITOK`).
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;

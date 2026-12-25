@@ -303,7 +303,6 @@ const fn switch<G: ProcGlue>(
         chrtoblktbl: &CHRTOBLKTBL,
         mem_no: MEM_NO,
         kmem_minors: &KMEM_MINORS,
-        swapdev: SWAPDEV,
     }
 }
 
@@ -390,7 +389,7 @@ mod tests {
         }
         assert!(!sw.iskmemdev(makedev(3, 0)) && !sw.iszerodev(makedev(3, 12)));
         assert_eq!(sw.getnulldev(), makedev(2, 2));
-        assert_eq!(sw.swapdev, makedev(1, 0));
+        assert_eq!(SWAPDEV, makedev(1, 0));
     }
 
     /// `chrtoblk` and `blktochr` (`subr_xxx.c`) over `chrtoblktbl[]`: the five disks, each way

@@ -99,8 +99,9 @@
 //! - `simplefb_init` returns the layout ([`RasopsCfg`]) or the unknown format; the C fills
 //!   the `rasops_info` and returns the format string, NULL on success.
 //! - N7.14b (U92): `simplefb_ca` is a [`Driver`] on the `Fdt` bus, its `Typed` static the
-//!   glue's (`bsd`'s `ioconf.rs`); its softc [`Simplefb`] is allocated by `Typed` with the C's
-//!   `M_NOWAIT` and `config_make_softc`'s panic, where the hand-written one slept (`M_WAITOK`).
+//!   machine's (`kernel::dev::arm64::ioconf`); its softc [`Simplefb`] is allocated by `Typed`
+//!   with the C's `M_NOWAIT` and `config_make_softc`'s panic, where the hand-written one slept
+//!   (`M_WAITOK`).
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;

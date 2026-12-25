@@ -68,8 +68,8 @@
 //!   recognises by the function, not the value): both mean "no mapping" (LZ's, kept).
 //!
 //! ## Redesign
-//! - LZ's `struct Cdevsw` and `struct Bdevsw` (`sys/sys/conf.rs`, still `bsd`'s for its
-//!   tables) are records of `fn` pointers filled by the `cdev_*_init` constructors, a slot the
+//! - LZ's `struct Cdevsw` and `struct Bdevsw` (`sys/frozen/sys/conf.rs`, for amd64's tables
+//!   until N10) are records of `fn` pointers filled by the `cdev_*_init` constructors, a slot the
 //!   macro leaves empty being `enodev`, `nullop` or NULL cast to the slot's type. Here a row
 //!   is a type that implements [`CharDevice`] (or [`BlockDevice`]); the trait's default for
 //!   each member is what `cdev_notdef()` (`bdev_notdef()`) puts there (`enodev`, `d_tty` 0,
@@ -97,7 +97,7 @@
 //!   kernel's tty is counted, and a borrowed pointer would have to leak a count per call.
 //! - `d_dump` takes the bytes as a slice where the C takes an address and a length.
 //! - `d_strategy` takes the buffer as the vnode layer passes it on ([`IoBuf`]: its owner's
-//!   token or a buffer `bsd` lent).
+//!   token or a lent buffer, which only `bsd`'s boot self-test still passes).
 //! - `pluartcnattach`'s `cdevsw[maj] = pluartdev` (a console driver that is not com(4) takes
 //!   com's slot) is [`SerialSlot`], the one row of a table that changes: a row that passes
 //!   every entry on, to com's row until a console driver gives it its own, once. The table is
