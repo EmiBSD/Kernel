@@ -1184,6 +1184,21 @@ fn sign_of(name: &str, at: &str) -> String {
     )
 }
 
+/// The headers of `through` that no line marker of the preprocessed text `read` names: those
+/// were never read, and what is asked about them would be answered by their absence.
+fn unread<'a>(through: &'a [String], read: &str) -> Vec<&'a str> {
+    through
+        .iter()
+        .filter(|h| {
+            let end = format!("/{h}\"");
+            !read
+                .lines()
+                .any(|l| l.starts_with("# ") && l.contains(&end))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
 /// The C file that asks the headers of `m` for what is bound: a `const` object per question.
 /// `kernel` picks the questions, those of the `kernel` rows or all the others.
 fn probe(m: &Module, kernel: bool) -> String {
@@ -1594,6 +1609,8 @@ struct Clang {
 /// clang's arguments for its LLVM text and for the records' layouts.
 const IR: &[&str] = &["-S", "-emit-llvm", "-O0", "-o", "-"];
 const LAYOUTS: &[&str] = &["-fsyntax-only", "-Xclang", "-fdump-record-layouts"];
+/// The preprocessed text: its line markers name every header that was read.
+const PREPROCESSED: &[&str] = &["-E"];
 
 impl Clang {
     /// What clang writes for the C file `c`: `what` is `IR` or `LAYOUTS`.
@@ -1668,6 +1685,19 @@ impl Clang {
                     )
                 })
             };
+            if !m.through.is_empty() {
+                let read = ask(&c, PREPROCESSED)?;
+                let unread = unread(&m.through, &read);
+                if !unread.is_empty() {
+                    return Err(format!(
+                        "{}{}: `through \"{}\"`: what is included does not bring it",
+                        m.path,
+                        if kernel { " (-D_KERNEL)" } else { "" },
+                        unread.join("\", \"")
+                    )
+                    .into());
+                }
+            }
             let found = read_members(&ask(&c, LAYOUTS)?)?;
             values.extend(read_ir(&ask(&(c + &member_sizes(&found)), IR)?)?);
             members.extend(found);
@@ -2460,6 +2490,7 @@ struct fix_head { u_int tag; u_int _pad; };
             libc: dir.clone(),
             sys: dir.clone(),
         };
+        fs::write(dir.join("sys/other.h"), "#define FIX_X 1\n").unwrap();
         let answer = clang.ask(&m);
         fs::remove_dir_all(&dir).unwrap();
         let answer = answer.map_err(|e| e.to_string())?;
@@ -2836,6 +2867,42 @@ struct fix_head { u_int tag; u_int _pad; };
         );
         let unnamed = module(&text).unwrap_err().join("\n");
         assert!(unnamed.contains("names it"), "{unnamed}");
+    }
+
+    #[test]
+    fn a_through_header_that_nothing_brings_is_refused_by_name() {
+        let header = HEADER.to_string();
+        let base = with(
+            &fixture(),
+            "/* </CODE> */",
+            "pub const FIX_X: u32 = 1;\n/* </CODE> */",
+        );
+        // `sys/other.h` defines the `rust` name; nothing includes it.
+        let up = "//! Upstream: sys/sys/fix.h @ 3ce1f3f79392";
+        let text = with(
+            &base,
+            up,
+            &format!("{up}\n//! Upstream: sys/sys/other.h @ 3ce1f3f79392"),
+        );
+        let text = with(
+            &text,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs, FIX_X;\n    through \"sys/other.h\";\n",
+        );
+        let said = ask("unread", &text, &header).unwrap_err();
+        assert!(said.contains("`through \"sys/other.h\"`"), "{said}");
+        // Brought for the `_KERNEL` questions only: userland's probe still has not read it.
+        let under = "kernel after \"sys/param.h\";";
+        let text = with(
+            &text,
+            under,
+            "kernel after \"sys/param.h\", \"sys/other.h\";",
+        );
+        let said = ask("unread-user", &text, &header).unwrap_err();
+        assert!(
+            said.contains("`through \"sys/other.h\"`") && !said.contains("-D_KERNEL"),
+            "{said}"
+        );
     }
 
     #[test]
