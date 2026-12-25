@@ -51,7 +51,7 @@
 //! | `enum ahstat_counters = AhstatCounters` | the value of each enumerator, and the size; of a Rust `type`, the size and the sign |
 //! | `enum _ = Errno` | the enumerators alone, of an unnamed `enum` or of macros |
 //! | `... { a = "u.b", c: bits "x y", d: rust "reason" }` | after the type: `a` is the member `u.b`; `c` holds the bit-fields `x` and `y`; `d` is no member of the C's |
-//! | `... { e: flex "m" }` | `m` is the C's flexible array member: `e` is `[T; 0]`, at its offset |
+//! | `... { e: flex "m" }` | `m` is the C's flexible array member: `e` is `[T; 0]`, at its offset, `T` of its element's size |
 //! | `const _FP_CLASS_BITS = FP_CLASS_BITS` | the C name of a constant that is spelled otherwise here |
 //! | `kernel A, B`, `kernel const ...`, `kernel struct ...`, `kernel unchecked ...` | the header has it under `_KERNEL` |
 //! | `kernel after "sys/param.h", ...` | `after`, for those (default: `after`'s) |
@@ -63,6 +63,12 @@
 //! | `samebits A "reason"` | the header's bits in a type of the other sign (a flag at bit 31 of an `int`): asserted |
 //! | `differs sign T.f "reason"` | the member `f` is deliberately not of the C member's sign |
 //! | `differs size T "reason"`, `differs align ...`, `differs sign ...` | deliberately not the C type's, likewise |
+//!
+//! Held beyond the rows: the sign of every integer member (of an array's elements, of a
+//! pointer's target; a C pointer may be an address in an unsigned integer here); a `pub type X
+//! = Y` of a `Y` bound in the module to the C type of `Y`'s row; every `[]` member of a C type
+//! by a `flex` row; a `kernel` type's absence from userland; and a `defines` text, one
+//! identifier, never `_KERNEL`.
 //!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
 //! its fields or variants, every one: rustc refuses the generated file when
