@@ -4817,7 +4817,7 @@ pub(crate) mod tests {
     pub(crate) fn setsid(p: T) {
         enternewpgrp(
             p.process_ref(),
-            pgrp_alloc::<Kg>(()),
+            pgrp_alloc::<Kg>(),
             Some(session_alloc::<Kg>()),
         );
     }
@@ -5500,7 +5500,7 @@ pub(crate) mod tests {
         assert_eq!(ioctl_int(&tp, TIOCSCTTY, 0, p).0, Ok(true));
         let pg = pgrp_of(p);
         // Another group of no session's terminal changes nothing.
-        let lone: crate::proc::PgrpRef<Kg> = pgrp_alloc::<Kg>(());
+        let lone: crate::proc::PgrpRef<Kg> = pgrp_alloc::<Kg>();
         pgrp_gone::<Kg>(&lone);
         assert!(tp.pgrp().is_some());
         pgrp_gone::<Kg>(&pg);
@@ -5516,7 +5516,7 @@ pub(crate) mod tests {
         // Another group of the session (orphaned: no parent outside it) in the foreground.
         let q = thread_of(9018);
         enterthispgrp(q.process_ref(), pgrp_of(p));
-        enternewpgrp(q.process_ref(), pgrp_alloc::<Kg>(()), None);
+        enternewpgrp(q.process_ref(), pgrp_alloc::<Kg>(), None);
         let qpg = pgrp_of(q);
         assert_eq!(ioctl_int(&tp, TIOCSPGRP, 9018, p).0, Ok(true));
         assert!(isbackground(p.process(), &tp));

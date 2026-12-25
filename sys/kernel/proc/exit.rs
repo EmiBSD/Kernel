@@ -455,7 +455,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
     // Deactivate the exiting address space before the vmspace is freed. We continue to run
     // on this vmspace's context until the switch to idle in sched_exit(); the reaper frees
     // the rest once we are off it.
-    G::pmap_deactivate(p);
+    crate::vm::pmap::pmap_deactivate(p);
     drop(pr);
     hal::cpu::thread::with_current::<Thread<G>, _>(|cur| {
         kassert!(ptr::eq::<Thread<G>>(cur.get_ref(), p));
@@ -468,7 +468,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
 /// machine's pmap first (`pmap_purge`, `__HAVE_PMAP_PURGE`), then the map's entries.
 fn uvm_purge<G: ProcGlue>(p: &Thread<G>) {
     kassert!(!klock::kernel_lock_held());
-    G::pmap_purge(p);
+    crate::vm::pmap::pmap_purge(p);
     G::with_user_vmspace(p, |vm| {
         if let Some(vm) = vm {
             crate::vm::map::uvmspace_purge(vm);
@@ -1076,7 +1076,7 @@ mod tests {
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(
             crate::proc::cred::Ucred::new(),
         )));
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }
@@ -1168,6 +1168,55 @@ mod tests {
         {
             let mut w = klock::witness();
             pr.ps_children.remove(&mut w, &child);
+        }
+    }
+
+    /// `dowait6` fills the `siginfo_t` under the child's `ps_mtx` (the C's `PR_LOCK` section):
+    /// a zombie, a stopped and a continued child, each reported with its pid, its effective uid
+    /// and its `CLD_*` code, without taking the mutex a second time (`hal`'s mutex panics
+    /// "locking against myself").
+    #[test]
+    fn waitid_reports_who_and_as_whom_under_the_child_s_mutex() {
+        use sysdefs::sig::signal::{SIGCHLD, SIGCONT, SIGSTOP};
+        let (pr, q) = thread(730);
+        let child = |pid: Pid, uid: u32, flags: u32| {
+            let (c, _t) = thread(pid);
+            let mut ids = crate::proc::cred::Ucred::new();
+            ids.cr_uid.set(uid);
+            ids.cr_ruid.set(uid);
+            drop(c.set_ucred(crate::proc::cred::CredRef::new(ids)));
+            c.ps_flags.fetch_or(flags, Ordering::Relaxed);
+            c
+        };
+        let zombie = child(731, 1001, PS_ZOMBIE);
+        zombie.ps_xexit.set(7);
+        let stopped = child(732, 1002, PS_STOPPED);
+        stopped.ps_xsig.set(SIGSTOP);
+        let continued = child(733, 1003, PS_CONTINUED);
+        {
+            let mut w = klock::witness();
+            for c in [&zombie, &stopped, &continued] {
+                pr.ps_children.insert_head(&mut w, c.as_pin());
+            }
+        }
+        for (pid, uid, opt, code, status) in [
+            (731, 1001, WEXITED, CLD_EXITED, 7),
+            (732, 1002, WUNTRACED, CLD_STOPPED, SIGSTOP),
+            (733, 1003, WCONTINUED, CLD_CONTINUED, SIGCONT),
+        ] {
+            let mut si = Siginfo::zeroed();
+            let opt = opt | WNOHANG | WNOWAIT;
+            assert_eq!(
+                dowait6(&q, P_PID, i64::from(pid), None, opt, None, Some(&mut si)),
+                Ok(pid)
+            );
+            assert_eq!((si.si_signo, si.si_code), (SIGCHLD, code), "pid {pid}");
+            assert_eq!((si.si_pid(), si.si_uid()), (pid, uid));
+            assert_eq!(si.si_status(), status, "pid {pid}");
+        }
+        let mut w = klock::witness();
+        for c in [&zombie, &stopped, &continued] {
+            pr.ps_children.remove(&mut w, c);
         }
     }
 }

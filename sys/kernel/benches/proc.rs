@@ -325,8 +325,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -439,7 +437,7 @@ fn main() {
     let mut lim = resource::lim_startup(7030, 1 << 30, 4096);
     lim.pl_rlimit[RLIMIT_STACK].rlim_cur = kernel::vm::glue::default_limits().stack.0;
     drop(pr.set_limit(PlimitRef::new(lim)));
-    let t = proc::thread_alloc::<BenchGlue>(&pr, ());
+    let t = proc::thread_alloc::<BenchGlue>(&pr);
     drop(t.set_cred(pr.ucred()));
     // N4.3: a table of 19 open files (descriptors 0..18).
     let _ = filedesc_init::<BenchFiles>();
@@ -463,18 +461,18 @@ fn main() {
     {
         let mut g = joined.ps_mtx.lock();
         for i in 0..8 {
-            let b = proc::thread_alloc::<BenchGlue>(&joined, ());
+            let b = proc::thread_alloc::<BenchGlue>(&joined);
             b.p_tid.set(100_000 + i);
             joined.join_locked(&mut g, b.as_pin());
             joined.insert_box_locked(&mut g, b);
         }
     }
-    let leaver = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&joined, ())));
+    let leaver = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&joined)));
     // The joining thread's order number, as `exit1` reads it from the thread (`p_seq`).
     let next_seq = std::cell::Cell::new(8u64);
 
     let mainpr = proc::process_alloc::<BenchGlue>(44);
-    let main = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&mainpr, ())));
+    let main = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&mainpr)));
 
     // N8.9b: the kernel buffer of exec.args-64, 80 strings of 8 bytes and their NULs, its
     // stack in the double's user memory.
@@ -649,7 +647,7 @@ fn main() {
     // N4.5b: the signals' paths over a process with its actions and a thread not running.
     kernel::sig::test_sigacts(&pr);
     let st: &'static proc::Thread<BenchGlue> =
-        Box::leak(Box::new(proc::thread_alloc::<BenchGlue>(&pr, ())));
+        Box::leak(Box::new(proc::thread_alloc::<BenchGlue>(&pr)));
     let sp = hal::ds::pin::pin_static(st);
     let pr4 = &pr;
     benches.push(Bench {
@@ -683,7 +681,7 @@ fn main() {
     drop(listed.set_ucred(ids(1000)));
     proc::enternewpgrp(
         &listed,
-        proc::pgrp_alloc::<BenchGlue>(()),
+        proc::pgrp_alloc::<BenchGlue>(),
         Some(proc::session_alloc::<BenchGlue>()),
     );
     {
@@ -693,7 +691,7 @@ fn main() {
         tb.pidhash(4545).insert_head(&mut w, listed.as_pin());
     }
     {
-        let lt = proc::thread_alloc::<BenchGlue>(&listed, ());
+        let lt = proc::thread_alloc::<BenchGlue>(&listed);
         drop(lt.set_cred(listed.ucred()));
         let mut g = listed.ps_mtx.lock();
         listed.join_locked(&mut g, lt.as_pin());

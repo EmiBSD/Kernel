@@ -979,11 +979,11 @@ fn fresh_vmspace<P: ProcGlue>(p: &Thread<P>) {
     });
     if let Some(nvm) = nvm {
         // install new vmspace and drop our ref to the old one.
-        P::pmap_deactivate(p);
+        crate::vm::pmap::pmap_deactivate(p);
         let oldp = p.set_vmspace(Some(nvm.clone()));
         let ovm = p.process().set_vmspace(Some(nvm));
         drop(oldp);
-        P::with_user_vmspace(p, |vm| P::pmap_activate(p, vm));
+        P::with_user_vmspace(p, |vm| crate::vm::pmap::pmap_activate(p, vm));
         if let Some(ovm) = ovm {
             uvmspace_free(ovm);
         }
@@ -2323,7 +2323,7 @@ mod tests {
         assert_eq!(pr.ucred_word(), word);
 
         // The exec has begun, with the thread's copy of before.
-        let sibling = crate::proc::thread_alloc::<TestGlue>(p.process_ref(), ());
+        let sibling = crate::proc::thread_alloc::<TestGlue>(p.process_ref());
         drop(sibling.set_cred(pr.ucred()));
         assert_eq!(sys_setresuid(&sibling, NOBODY, NOBODY, NOBODY), Ok(()));
         assert!(p.cred_stale() && p.ucred().cr_uid.get() == root);
@@ -2408,7 +2408,6 @@ mod tests {
             // exec's, finds stopped and the end of the exec puts back to sleep.
             let sibling = pin_static(PoolBox::leak(crate::proc::thread_alloc::<TestGlue>(
                 p.process_ref(),
-                (),
             )));
             sibling.p_wchan.set(1);
             sibling.set_stat(SSTOP);

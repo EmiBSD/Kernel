@@ -558,7 +558,7 @@ mod tests {
     /// A thread of a process of its own.
     fn stranger() -> &'static T {
         let other: &'static Process<G> = Box::leak(Box::new(Process::new(3)));
-        Box::leak(Box::new(Thread::new_static(other, ())))
+        Box::leak(Box::new(Thread::new_static(other)))
     }
 
     /// Whether `t` is asleep in `__thrsleep`: queued on its channel and out of

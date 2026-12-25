@@ -66,8 +66,7 @@
 //!
 //! Status: an adapter (N4.2). The structures are the kernel crate's (`kernel::proc`:
 //! `Thread`, `Process`, `Pgrp`, `Session`, `Uidinfo`, the `S*`, `P_*`, `PS_*`, `FORK_*`,
-//! `EXIT_*`, `SINGLE_*` constants) instantiated with `bsd`'s glue (`kern/proc_glue.rs`,
-//! whose members a thread or process dereferences to); this header keeps their LZ names
+//! `EXIT_*`, `SINGLE_*` constants) instantiated with the kernel's glue (`kernel::Kern`); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
 //! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the one read of a thread's
 //! words that `bsd` still turns into a reference (`pcb()`), LZ's `unsafe` deref, and the
@@ -81,7 +80,6 @@
 //! - A thread's `p_wchan` is the sleep address as a number (`kernel::proc`'s word), compared,
 //!   never followed.
 
-use core::pin::Pin;
 use core::ptr;
 
 use kernel::vm::map::Vmspace;
@@ -91,12 +89,13 @@ use crate::machine::proc::Pcb;
 use crate::sys::user::User;
 use kernel::kassert;
 
-pub use crate::kern::proc_glue::{
-    BsdPgrpG, BsdThreadG, PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash,
-    ProcessListLink as ProcessList, ProcessOrphanLink as ProcessOrphan,
-    ProcessPglistLink as ProcessPglist, ProcessSiblingLink as ProcessSibling,
-    ThreadHashLink as ProcHash, ThreadListLink as ProcList, ThreadThrLink as ProcThrLink,
+pub use kernel::kern::{
+    PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash, ProcessListLink as ProcessList,
+    ProcessOrphanLink as ProcessOrphan, ProcessPglistLink as ProcessPglist,
+    ProcessSiblingLink as ProcessSibling, ThreadHashLink as ProcHash, ThreadListLink as ProcList,
+    ThreadThrLink as ProcThrLink,
 };
+pub(crate) use kernel::proc::curproc_pin;
 pub use kernel::proc::resource::{TU_ITICKS, TU_STICKS, TU_TICKS_COUNT, TU_UTICKS, Tusage};
 pub use kernel::proc::{
     _MAXCOMLEN, BOGO_PC, EXIT_NORMAL, EXIT_THREAD, EXIT_THREAD_NOCHECK, FORK_FORK, FORK_IDLE,
@@ -166,17 +165,6 @@ impl ProcExt for Proc {
     }
 }
 
-/// The running thread `p`, pinned: what a system call's row, lent it plainly, hands to the
-/// kernel's functions that link it. `panic(9)` for any other thread, which its caller must
-/// name by the pin it has.
-#[inline]
-pub(crate) fn curproc_pin(p: &Proc) -> Pin<&Proc> {
-    match hal::cpu::thread::current_pin_of(p) {
-        Some(p) => p,
-        None => kernel::assert::kpanic(format_args!("thread {} is not curproc", p.p_tid.get())),
-    }
-}
-
 /*
  * functions to handle sets of cpus.
  *
@@ -201,7 +189,7 @@ pub fn tu_leave(tu: &Tusage, generation: u32) {
 #[inline]
 pub fn refreshcreds(p: &Proc) {
     if p.cred_stale() {
-        crate::kern::kern_prot::dorefreshcreds(p.process(), p);
+        kernel::proc::prot::dorefreshcreds::<BsdProcGlue>(p);
     }
 }
 
@@ -210,7 +198,7 @@ const _: () = assert!(
     "the machine's slot is the thread's first member: ci_curproc names both (hal::cpu::thread)"
 );
 /// `procpl`'s item is a [`Proc`] and nothing else: its size on the machine (the host's, which
-/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 ->
+/// `kernel::kern`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 ->
 /// 1168.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 const _: () = assert!(size_of::<Proc>() == 1168, "procpl's item changed size");

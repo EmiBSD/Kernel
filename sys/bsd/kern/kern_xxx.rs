@@ -53,8 +53,8 @@
 //! Upstream: sys/kern/kern_xxx.c @ 3ce1f3f79392
 //!
 //! Status: `wip`. Milestone M2 ports `reboot()` and `rebooting`, the tail of `panic(9)`;
-//! M8 `sys_reboot` (root only, then `reboot`) and `scdebug_call`/`scdebug_ret` (option
-//! `SYSCALL_DEBUG`, feature `syscall_debug`). `__stack_smash_handler` arrives with its
+//! M8 `sys_reboot` (root only, then `reboot`); `scdebug_call` and `scdebug_ret` are
+//! `kernel::syscall`'s (N9.8). `__stack_smash_handler` arrives with its
 //! subsystem. M11a: `sys_reboot` stops the secondary CPUs (`MULTIPROCESSOR`). M13:
 //! `do_powerdown`, `powerdown_task` and `powerbutton_event`, the power button's path from
 //! acpi(4) to init. `sys_sysarch`, the `sysent[]` row of `sysarch(2)` (the C's
@@ -70,9 +70,6 @@
 //!   (`kernel::base::reboot`, N7.12b, with the `SUSPEND` deviation); `powerbutton_event`
 //!   here is acpi(4)'s call to it.
 
-#[cfg(feature = "syscall_debug")]
-use core::sync::atomic::{AtomicI32, Ordering};
-
 use hal::user::UserPtr;
 
 use crate::sys::errno::Errno;
@@ -80,8 +77,6 @@ use crate::sys::proc::Proc;
 use crate::sys::syscallargs::{SysPledgeArgs, SysRebootArgs, SysSendsyslogArgs, SysSysarchArgs};
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
-#[cfg(feature = "syscall_debug")]
-use kernel::base::prf::printf;
 
 /// `rebooting`: the kernel's (`kernel::base::reboot`, N4.8a).
 pub use kernel::base::reboot::REBOOTING;
@@ -119,102 +114,6 @@ pub fn sys_pledge(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
     )
 }
 
-/// `SCDEBUG_CALLS`: show calls.
-#[cfg(feature = "syscall_debug")]
-pub const SCDEBUG_CALLS: i32 = 0x0001;
-/// `SCDEBUG_RETURNS`: show returns.
-#[cfg(feature = "syscall_debug")]
-pub const SCDEBUG_RETURNS: i32 = 0x0002;
-/// `SCDEBUG_ALL`: even syscalls that are implemented.
-#[cfg(feature = "syscall_debug")]
-pub const SCDEBUG_ALL: i32 = 0x0004;
-/// `SCDEBUG_SHOWARGS`: show arguments to calls.
-#[cfg(feature = "syscall_debug")]
-pub const SCDEBUG_SHOWARGS: i32 = 0x0008;
-
-/// `scdebug`: what `scdebug_call`/`scdebug_ret` show (`ddb` or a debugger may change it).
-#[cfg(feature = "syscall_debug")]
-pub static SCDEBUG: AtomicI32 = AtomicI32::new(SCDEBUG_CALLS | SCDEBUG_RETURNS | SCDEBUG_SHOWARGS);
-
-/// Whether `scdebug` asks about system call `code`: every call with `SCDEBUG_ALL`, else only
-/// the out-of-range and unimplemented (`sys_nosys`) ones.
-#[cfg(feature = "syscall_debug")]
-fn scdebug_wanted(code: Register) -> bool {
-    use crate::kern::init_sysent::SYSENT;
-    SCDEBUG.load(Ordering::Relaxed) & SCDEBUG_ALL != 0
-        || usize::try_from(code).map_or(true, |c| {
-            SYSENT.get(c).is_none_or(|e| {
-                e.sy_call as *const () == crate::kern::kern_sig::sys_nosys as *const ()
-            })
-        })
-}
-
-/// `scdebug_call`: prints a system call (`SYSCALL_DEBUG`).
-#[cfg(feature = "syscall_debug")]
-pub fn scdebug_call(p: &Proc, code: Register, args: &crate::sys::systm::SysArgs) {
-    use crate::kern::init_sysent::SYSENT;
-    use crate::kern::syscalls::SYSCALLNAMES;
-    use kernel::base::prf::Str;
-
-    let scdebug = SCDEBUG.load(Ordering::Relaxed);
-    if scdebug & SCDEBUG_CALLS == 0 || !scdebug_wanted(code) {
-        return;
-    }
-    let pr = p.process();
-    printf(format_args!(
-        "proc {} ({}): num ",
-        pr.ps_pid,
-        Str(&pr.comm())
-    ));
-    match usize::try_from(code).ok().filter(|&c| c < SYSENT.len()) {
-        None => {
-            printf(format_args!("OUT OF RANGE ({})", code as i64));
-        }
-        Some(c) => {
-            printf(format_args!("{c} call: {}", SYSCALLNAMES[c]));
-            if scdebug & SCDEBUG_SHOWARGS != 0 {
-                printf(format_args!("("));
-                let n = SYSENT[c].sy_argsize as usize / size_of::<Register>();
-                for (i, a) in args.iter().take(n).enumerate() {
-                    let sep = if i == 0 { "" } else { ", " };
-                    printf(format_args!("{sep}{a:#x}"));
-                }
-                printf(format_args!(")"));
-            }
-        }
-    }
-    printf(format_args!("\n"));
-}
-
-/// `scdebug_ret`: prints a system call's return (`SYSCALL_DEBUG`).
-#[cfg(feature = "syscall_debug")]
-pub fn scdebug_ret(p: &Proc, code: Register, error: i32, retval: &[Register; 2]) {
-    use crate::kern::init_sysent::SYSENT;
-
-    if SCDEBUG.load(Ordering::Relaxed) & SCDEBUG_RETURNS == 0 || !scdebug_wanted(code) {
-        return;
-    }
-    let pr = p.process();
-    printf(format_args!(
-        "proc {} ({}): num ",
-        pr.ps_pid,
-        kernel::base::prf::Str(&pr.comm())
-    ));
-    match usize::try_from(code).ok().filter(|&c| c < SYSENT.len()) {
-        None => {
-            printf(format_args!("OUT OF RANGE ({})", code as i64));
-        }
-        // An off_t fits the one 64-bit register on both architectures.
-        Some(c) => {
-            printf(format_args!(
-                "{c} ret: err = {error}, rv = {:#x}",
-                retval[0]
-            ));
-        }
-    }
-    printf(format_args!("\n"));
-}
-
 /* </CODE> */
 
 /* <TESTS> */
@@ -230,7 +129,7 @@ mod tests {
 
     use super::*;
     use crate::kern::init_sysent::SYSENT;
-    use crate::kern::proc_glue::{test_process, test_thread};
+    use crate::kern::testmem::{test_process, test_thread};
     use crate::sys::pledge::{PLEDGE_ERROR, PLEDGE_PROTEXEC};
     use crate::sys::proc::PS_PLEDGE;
     use crate::sys::syscall::SYS_sysarch;

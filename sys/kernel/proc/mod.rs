@@ -134,16 +134,16 @@
 //! and its thread, group and session are `static`s (`process0`, `proc0`, `pgrp0`, `session0`
 //! of `init_main.c`), so a reference to one of these is a [`StaticOrPooled`].
 //!
-//! A process has every member of its own since N9.5. What a thread and a group still keep for
-//! `bsd` is the glue's: one value per object of a type `bsd` chooses ([`ProcGlue`]: `ThreadG`,
-//! `PgrpG`), which the kernel type dereferences to. The run-queue link `p_runq` is a member of the thread itself (a `PinEntry` of the
-//! scheduler's queues, `kernel::sched`, N4.5a).
+//! Every member of the four is their own: a process's since N9.5, a thread's and a group's
+//! since N9.8 (what `bsd` kept beside them went with its subsystems). The run-queue link
+//! `p_runq` is a member of the thread itself (a `PinEntry` of the scheduler's queues,
+//! `kernel::sched`, N4.5a).
 //!
 //! Locks, as the C's annotations: `[K]` the kernel lock (the lists, the hashes, the parent,
 //! child and group links: [`hal::sync::klock`]'s witnesses), `[m]` the process's `ps_mtx` (its thread
 //! list and thread tree, its credentials, address space and limits: [`PsMtx`]), `[S]`
-//! `sched_lock` (still `bsd`'s, decision D5: the scheduler's members are atomic words written
-//! under it), `[a]` atomics, `[I]` set before the object is reachable. A thread's own `[o]`
+//! `sched_lock` (`hal::cpu::thread`'s: the scheduler's members are atomic words written under
+//! it), `[a]` atomics, `[I]` set before the object is reachable. A thread's own `[o]`
 //! members are atomic words, and its credentials an embedded copy ([`Thread::ucred`]).
 //!
 //! ## Deviations
@@ -178,8 +178,8 @@
 //!   (`hal::sync::klock::witness`); lookups borrow a witness (`prfind(&r, pid)`), and a caller that
 //!   keeps the process takes a handle (`PoolArc::from_ref`, `processpl` being recorded). A
 //!   process or thread dropped while linked stops the kernel (the C's "unlink before
-//!   `pool_put`" made a check). The adapters are `bsd`'s (`proc_glue_links!`), because the
-//!   types are generic over the glue.
+//!   `pool_put`" made a check). The adapters are each glue's (`proc_glue_links!`), because
+//!   the types are generic over it.
 //! - The hash tables of `hashinit` are `MArray<PinList<_>>`s made by [`procinit`], in the
 //!   glue's [`ProcTables`] (one per kernel; a host test thread's own), `uihashtbl` among them,
 //!   under the `uidinfo` reader-writer lock ([`with_uidinfo`]).
@@ -820,17 +820,11 @@ pub type PgrpRef<G> = StaticOrPooled<Pgrp<G>>;
 /// A counted reference to a session (`s_count`).
 pub type SessionRef<G> = StaticOrPooled<Session<G>>;
 
-/// What the processes need of the subsystems still in `bsd` (decision 9): the member types
-/// each kernel type carries for them (and dereferences to), the list adapters (which `bsd`
-/// declares with [`proc_glue_links!`], the types being generic), the tables, and the calls
-/// `kern_proc.c` makes into them. One instantiation, `bsd`'s (`sys/kern/proc_glue.rs`); a
-/// bridge of `bridges.toml` while `bsd` implements it.
+/// What the processes are generic over: the tables they live in, the list adapters (which each
+/// glue declares with [`proc_glue_links!`], the types being generic), `curproc`, and the few
+/// answers a host test gives in its own way. The kernel that boots has one,
+/// [`Kern`](crate::kern::Kern); each test and bench has its own.
 pub trait ProcGlue: Sized + Send + Sync + 'static {
-    /// The members of `struct proc` of `bsd`'s subsystems; `Default` is a new thread's.
-    type ThreadG: Send + Sync + Default;
-    /// The members of `struct pgrp` of `bsd`'s (none since N4.5b: `pg_sigiolst` is
-    /// `kernel::sig::sigio`'s registry); `Default` is a new group's (`setpgid(2)`, `setsid(2)`).
-    type PgrpG: Send + Sync + Default;
     /// `p_runq`: the scheduler's queues (`kernel::sched`).
     type ThreadRunq: PinAdapter<Elem = Thread<Self>>;
     /// `ps_list`: `allprocess`, `zombprocess`.
@@ -866,25 +860,18 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// `tty_link`: the ttys' list (`kernel::tty`).
     type TtyLink: PinAdapter<Elem = crate::tty::Tty<Self>>;
 
-    /// The lists, hashes and pools of this glue's processes (one `static` of `bsd`'s).
+    /// The lists, hashes and pools of this glue's processes ([`Kern`](crate::kern::Kern)'s are `static`s).
     fn tables() -> &'static ProcTables<Self>;
-    /// The scheduler's queues and CPUs of this glue's threads (one `static` of `bsd`'s).
+    /// The scheduler's queues and CPUs of this glue's threads (a `static` as well).
     fn sched() -> &'static crate::sched::SchedTables<Self>;
 
-    // The scheduler's calls into what is still `bsd`'s (`kernel::sched`). The defaults are
-    // what a glue without that subsystem does (the kernel's own tests): nothing, or the
+    // The scheduler's (`kernel::sched`). The defaults are what most tests want: nothing, or the
     // answer of a machine with nothing else running.
 
     /// `cold || panicstr`: a sleep returns at once.
     fn cold() -> bool {
         false
     }
-    /// That early return's work: `splhigh`, `splx(safepri)`, the kernel lock bounced.
-    fn cold_yield() {}
-    /// `assertwaitok()` (`subr_xxx.c`).
-    fn assertwaitok() {}
-    /// `spl0()`.
-    fn spl0() {}
     /// `cpu_idle_cycle()`: waits for an interrupt, and lets it in. The machine's; a test glue may
     /// give the host's CPU back instead.
     fn idle_cycle() {
@@ -903,8 +890,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// holder that keeps a process found under a witness past it (`filt_procattach`).
     fn process_ref(pr: &Process<Self>) -> ProcessRef<Self>;
 
-    // The signals' calls into what is still `bsd`'s (`kernel::sig`, N4.5b). The defaults are
-    // what a glue without user mode does (the kernel's own tests).
+    // The signals' (`kernel::sig`).
 
     /// `exit1(p, xexit, xsig, flags)` (`kern_exit.c`, N4.6): the thread (or its process)
     /// exits; never returns.
@@ -912,7 +898,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
         crate::proc::exit::exit1(p, xexit, xsig, flags)
     }
 
-    // The system call prologue's calls into what is still `bsd`'s (`kernel::syscall`, N4.8b).
+    // The system call prologue's (`kernel::syscall`).
 
     /// `p->p_vmspace` for the running thread `p`, lent to `f`: what `mi_syscall`'s `MAP_STACK`
     /// check, the faults, exec and the memory system calls work on; `None` for a thread
@@ -926,30 +912,14 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn with_user_vmspace<R>(p: &Thread<Self>, f: impl FnOnce(Option<&Vmspace>) -> R) -> R {
         f(p.process().vmspace_share().as_deref())
     }
-    /// `scdebug_call(p, code, args)` (`SYSCALL_DEBUG`, `bsd`'s feature `syscall_debug`).
-    fn scdebug_call(
-        _p: &Thread<Self>,
-        _code: hal::syscall::Register,
-        _args: &hal::syscall::SysArgs,
-    ) {
-    }
-    /// `scdebug_ret(p, code, error, retval)` (`SYSCALL_DEBUG`).
-    fn scdebug_ret(
-        _p: &Thread<Self>,
-        _code: hal::syscall::Register,
-        _error: Result<(), Errno>,
-        _retval: &hal::syscall::Rval,
-    ) {
-    }
-    // The process code's calls into what is still `bsd`'s (`kernel::proc::fork`, `kernel::proc::exit`,
-    // N4.6a). The defaults are what a glue without that subsystem does (the kernel's tests).
+    // The process code's (`kernel::proc::fork`, `kernel::proc::exit`). The defaults are the tests'.
 
     /// `log(level, fmt, ...)` (`subr_log.c`): `tablefull`'s and accounting's messages.
     fn log(_level: i32, _args: core::fmt::Arguments<'_>) {}
     /// `p` pinned, for a signal to a thread a `struct uio` holds (`uio_procp`: `vn_fsizechk`'s
     /// at the overrun, `nfs_doio`'s) and for the `SIGABRT` of a broken promise
-    /// ([`pledge::pledge_fail`]): each is the running thread, and `bsd`'s glue pins that one
-    /// (`hal::cpu::thread::current_pin_of`, docs/SCAFFOLDING.md). `None` for a glue whose
+    /// ([`pledge::pledge_fail`]): each is the running thread, and the kernel's glue pins that one
+    /// ([`curproc_pin`], docs/SCAFFOLDING.md). `None` for a glue whose
     /// threads do not run here (the tests'): whoever has a signal to send then panics, since
     /// none is lost in silence (`pledge_fail` under "error" has none and needs no pin).
     fn thread_pin(_p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
@@ -961,18 +931,8 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn session_ttydev(sess: &Session<Self>) -> Option<sysdefs::base::types::Dev> {
         crate::tty::session_tty(sess).map(|tp| tp.t_dev.get())
     }
-    /// `pmap_activate(p)` of the machine (`cpu_fork`'s, for the child; exec's, for the running
-    /// thread), whose `p_vmspace` is `vm`: the caller has just set it, and nobody but the
-    /// child may read a child's.
-    fn pmap_activate(_p: &Thread<Self>, _vm: Option<&Vmspace>) {}
-    /// `pmap_deactivate(p)` of the machine (`exit1`'s, on the running thread).
-    fn pmap_deactivate(_p: &Thread<Self>) {}
-    /// `pmap_purge(p)` of the machine (`uvm_purge`'s, `__HAVE_PMAP_PURGE`).
-    fn pmap_purge(_p: &Thread<Self>) {}
-    /// `start_init(p)` (`init_main.c`, N9.1): process 1 execs init.
-    fn start_init(_p: &Thread<Self>) {}
-    /// init's `exit1` (pid 1, `EXIT_NORMAL`): the C panics ("init died"); under QEMU `bsd`
-    /// ends the run instead.
+    /// init's `exit1` (pid 1, `EXIT_NORMAL`): the C panics ("init died"); under QEMU the
+    /// kernel's glue ends the run instead.
     fn init_exited(xexit: i32, xsig: i32) -> ! {
         kpanic(format_args!("init died (signal {xsig}, exit {xexit})"))
     }
@@ -985,8 +945,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
         }
     }
 
-    // The sysctl tree's calls into what is still `bsd`'s (`kernel::base::sysctl`, N4.6b). The
-    // defaults are what a glue without that subsystem does (the kernel's tests).
+    // The sysctl tree's (`kernel::base::sysctl`).
 
     /// A session's controlling terminal as `kinfo_proc` and `KERN_PROC_TTY` read it
     /// (`s_ttyp`: its `t_dev`, `t_pgrp`'s id and `t_session`'s address), `None` without one:
@@ -998,23 +957,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
             pgid: tp.pgrp().map(|pg| pg.pg_id.get()),
             session_addr: tp.session_addr(),
         })
-    }
-    /// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, `cpu_info[unit] =
-    /// ci`, and its link at `cpu_info_list`'s tail (`cpu.c:1645-1651`): the
-    /// `struct cpu_info` of the application processor `unit`, which lives for ever, as its
-    /// core (`hal::cpu::CpuCore`, the head the runtime reaches). The machine's `cpu_info` is
-    /// `bsd`'s until N9 (scaffolding, docs/SCAFFOLDING.md); the default, for the kernel's test
-    /// glues, is a core of its own, leaked.
-    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        let _ = unit;
-        match hal::mem::malloc::MBox::new(
-            crate::dev::device::M_DEVBUF,
-            hal::mem::malloc::M_WAITOK,
-            hal::cpu::CpuCore::new(),
-        ) {
-            Some(b) => hal::mem::malloc::MBox::leak(b),
-            None => crate::assert::kpanic(format_args!("cpu_attach: no memory for cpu_info")),
-        }
     }
 }
 
@@ -1029,9 +971,20 @@ pub struct SessionTty {
     pub session_addr: usize,
 }
 
+/// The running thread `p`, pinned: what a system call, lent its thread plainly, hands to the
+/// functions that link it. `panic(9)` for any other thread, which its caller must name by the
+/// pin it has.
+#[inline]
+pub fn curproc_pin<G: ProcGlue>(p: &Thread<G>) -> Pin<&Thread<G>> {
+    match hal::cpu::thread::current_pin_of(p) {
+        Some(p) => p,
+        None => kpanic(format_args!("thread {} is not curproc", p.p_tid.get())),
+    }
+}
+
 /// Declares the list adapters of the glue `$glue` (`hal::pin_adapter!` and
 /// `hal::owned_adapter!` of every list of [`ProcGlue`]), in the module that implements it:
-/// `kernel::proc_glue_links!(BsdProcGlue);` then `kernel::proc_glue_link_types!();` inside
+/// `kernel::proc_glue_links!(Kern);` then `kernel::proc_glue_link_types!();` inside
 /// the `impl ProcGlue`.
 #[macro_export]
 macro_rules! proc_glue_links {
@@ -1532,15 +1485,13 @@ pub struct Pgrp<G: ProcGlue> {
     pub pg_id: I32Word,
     /// `pg_jobc`: # procs qualifying pgrp for job control.
     pub pg_jobc: I32Word,
-    /// The members of `bsd`'s subsystems (none since N4.5b).
-    pub g: G::PgrpG,
 }
 
 hal::pool_home!(impl[G: ProcGlue] Pgrp<G>, home);
 
 impl<G: ProcGlue> Pgrp<G> {
     /// An empty group (`pgrp0`, or a new one).
-    pub const fn new(g: G::PgrpG) -> Self {
+    pub const fn new() -> Self {
         Self {
             pg_hash: PinEntry::new(),
             pg_members: PinList::new(),
@@ -1548,7 +1499,6 @@ impl<G: ProcGlue> Pgrp<G> {
             pg_session: Guarded::new_kernel(None),
             pg_id: I32Word::new(0),
             pg_jobc: I32Word::new(0),
-            g,
         }
     }
 
@@ -1566,17 +1516,15 @@ impl<G: ProcGlue> Pgrp<G> {
     }
 }
 
-impl<G: ProcGlue> Deref for Pgrp<G> {
-    type Target = G::PgrpG;
-
-    fn deref(&self) -> &G::PgrpG {
-        &self.g
+impl<G: ProcGlue> Default for Pgrp<G> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 /// `pool_get(&pgrp_pool, PR_WAITOK)` of a new group, filled by [`enternewpgrp`].
-pub fn pgrp_alloc<G: ProcGlue>(g: G::PgrpG) -> PgrpRef<G> {
-    match G::tables().pgrppl.get_homed(PR_WAITOK, || Pgrp::new(g)) {
+pub fn pgrp_alloc<G: ProcGlue>() -> PgrpRef<G> {
+    match G::tables().pgrppl.get_homed(PR_WAITOK, Pgrp::new) {
         Some(p) => StaticOrPooled::Pooled(p),
         None => kpanic(format_args!("setpgid: pgrp_pool is empty")),
     }
@@ -2342,22 +2290,19 @@ pub struct Thread<G: ProcGlue> {
     /// until the reaper takes it (`proc_free`): the C's pool item, alive until `pool_put`.
     /// Not the C's.
     pub exited: Mutexed<Option<PoolBox<Thread<G>>>>,
-    /// The members of `bsd`'s subsystems.
-    pub g: G::ThreadG,
 }
 
 impl<G: ProcGlue> Thread<G> {
     /// Process 0's `static` thread (`proc0`), of `pr` (`process0`).
-    pub const fn new_static(pr: &'static Process<G>, g: G::ThreadG) -> Self {
+    pub const fn new_static(pr: &'static Process<G>) -> Self {
         Self::make(
             StaticOrPooled::Static(pr),
             Guarded::new_static_mutexed(&pr.ps_mtx, None),
-            g,
         )
     }
 
     /// The members, keyed to `pr`'s `ps_mtx` by the caller.
-    const fn make(p_p: ProcessRef<G>, cred_ref: Guarded<Option<CredRef>>, g: G::ThreadG) -> Self {
+    const fn make(p_p: ProcessRef<G>, cred_ref: Guarded<Option<CredRef>>) -> Self {
         Self {
             machine: MachineSlot::new(),
             p_cpuno: I32Word::new(-1),
@@ -2411,7 +2356,6 @@ impl<G: ProcGlue> Thread<G> {
             cred_ref,
             vmspace: OwnSlot::empty(),
             exited: Mutexed::new(IPL_NONE, None),
-            g,
         }
     }
 
@@ -2587,14 +2531,6 @@ impl<G: ProcGlue> Thread<G> {
     }
 }
 
-impl<G: ProcGlue> Deref for Thread<G> {
-    type Target = G::ThreadG;
-
-    fn deref(&self) -> &G::ThreadG {
-        &self.g
-    }
-}
-
 /// What `hal::cpu::thread`'s switch reaches of a thread: its slot, first in the `#[repr(C)]`
 /// thread (decision P1), so the thread's address, `ci_curproc`, is the slot's for the
 /// assembly that reads the slot by `ci_curproc` plus an offset (arm64's `exception.S`).
@@ -2607,8 +2543,8 @@ impl<G: ProcGlue> hal::cpu::thread::ThreadLayout for Thread<G> {
 
 /// `thread_new`'s `pool_get(&proc_pool, PR_WAITOK)`: a thread of `pr`, its box (the caller
 /// gives it to the process: [`Process::set_main_locked`] or [`Process::insert_box_locked`]).
-pub fn thread_alloc<G: ProcGlue>(pr: &ProcessRef<G>, g: G::ThreadG) -> PoolBox<Thread<G>> {
-    let make = || Thread::make(pr.clone(), Guarded::new_mutexed(&pr.ps_mtx, None), g);
+pub fn thread_alloc<G: ProcGlue>(pr: &ProcessRef<G>) -> PoolBox<Thread<G>> {
+    let make = || Thread::make(pr.clone(), Guarded::new_mutexed(&pr.ps_mtx, None));
     match G::tables().procpl.get(PR_WAITOK, make) {
         Some(t) => t,
         None => kpanic(format_args!("thread_new: proc_pool is empty")),
@@ -3057,7 +2993,7 @@ mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil;
 
-    /// The kernel's own glue for its tests: no member of `bsd`'s, the signals recorded.
+    /// This module's glue for its tests, the signals recorded.
     pub struct TestGlue;
 
     crate::proc_glue_links!(TestGlue);
@@ -3071,9 +3007,6 @@ mod tests {
     }
 
     impl ProcGlue for TestGlue {
-        type ThreadG = ();
-        type PgrpG = ();
-
         type FileGlue = TestFiles;
         crate::proc_glue_link_types!();
 
@@ -3168,7 +3101,7 @@ mod tests {
     fn a_thread_joins_its_process_and_leaves_it() {
         setup();
         let pr = process(20);
-        let t = thread_alloc::<TestGlue>(&pr, ());
+        let t = thread_alloc::<TestGlue>(&pr);
         t.p_tid.set(5000);
         {
             let mut w = klock::witness();
@@ -3226,7 +3159,7 @@ mod tests {
         ids.cr_uid.set(1000);
         let first = CredRef::new(ids);
         drop(pr.set_ucred(first.clone()));
-        let t = thread_alloc::<TestGlue>(&pr, ());
+        let t = thread_alloc::<TestGlue>(&pr);
         drop(t.set_cred(pr.ucred()));
         assert_eq!(t.ucred().cr_uid.get(), 1000);
         assert!(!t.cred_stale());
@@ -3252,7 +3185,7 @@ mod tests {
     fn a_thread_s_sleep_message_and_names() {
         setup();
         let pr = process(31);
-        let t = thread_alloc::<TestGlue>(&pr, ());
+        let t = thread_alloc::<TestGlue>(&pr);
         assert_eq!(t.p_wmesg.get(), None);
         t.p_wmesg.set(Some("nanoslp"));
         assert_eq!(t.p_wmesg.get(), Some("nanoslp"));
@@ -3275,7 +3208,7 @@ mod tests {
         let a = process(40);
         enternewpgrp(
             &a,
-            pgrp_alloc::<TestGlue>(()),
+            pgrp_alloc::<TestGlue>(),
             Some(session_alloc::<TestGlue>()),
         );
         let b = process(41);
@@ -3296,7 +3229,7 @@ mod tests {
         assert_eq!(g1.pg_jobc.get(), 0);
         // B moves to a group of its own in the same session: A, its parent, is in another
         // group of the session, so B qualifies it.
-        enternewpgrp(&b, pgrp_alloc::<TestGlue>(()), None);
+        enternewpgrp(&b, pgrp_alloc::<TestGlue>(), None);
         let g2 = {
             let r = klock::reader();
             assert_eq!(b.pgid(&r), 41);
@@ -3311,7 +3244,7 @@ mod tests {
         // both to B, whose one thread is not running: both stay pending on the process).
         crate::sig::test_sigacts(&b);
         {
-            let t = thread_alloc::<TestGlue>(&b, ());
+            let t = thread_alloc::<TestGlue>(&b);
             let mut g = b.ps_mtx.lock();
             b.join_locked(&mut g, t.as_pin());
             b.insert_box_locked(&mut g, t);
@@ -3425,7 +3358,7 @@ mod tests {
     fn verified(pid: Pid, secs: i32) -> (P, PoolArc<Session<TestGlue>>) {
         let a = process(pid);
         let sess = session_alloc::<TestGlue>();
-        enternewpgrp(&a, pgrp_alloc::<TestGlue>(()), Some(sess.clone()));
+        enternewpgrp(&a, pgrp_alloc::<TestGlue>(), Some(sess.clone()));
         assert_eq!(verauth_set(&sess, 1000, 77, secs), Ok(()));
         let StaticOrPooled::Pooled(item) = sess else {
             panic!("a pool item");
@@ -3570,7 +3503,7 @@ mod tests {
         setup();
         let a = process(50);
         let sess = session_alloc::<TestGlue>();
-        enternewpgrp(&a, pgrp_alloc::<TestGlue>(()), Some(sess.clone()));
+        enternewpgrp(&a, pgrp_alloc::<TestGlue>(), Some(sess.clone()));
         assert_eq!(sess.leader_pid(), Some(50));
         assert!(sess.led_by(&a));
         assert_eq!(
@@ -3593,7 +3526,7 @@ mod tests {
         let b = process(61);
         enternewpgrp(
             &a,
-            pgrp_alloc::<TestGlue>(()),
+            pgrp_alloc::<TestGlue>(),
             Some(session_alloc::<TestGlue>()),
         );
         {
@@ -3634,7 +3567,7 @@ mod tests {
     fn a_thread_joins_and_leaves_under_the_caller_s_guard() {
         setup();
         let pr = process(80);
-        let t = thread_alloc::<TestGlue>(&pr, ());
+        let t = thread_alloc::<TestGlue>(&pr);
         t.p_tid.set(6000);
         let mut g = pr.ps_mtx.lock();
         let at = PoolBox::as_ptr(&t);
@@ -3659,8 +3592,8 @@ mod tests {
     fn the_main_thread_is_the_slot_s_and_a_secondary_one_the_tree_s() {
         setup();
         let pr = process(30);
-        let main = thread_alloc::<TestGlue>(&pr, ());
-        let second = thread_alloc::<TestGlue>(&pr, ());
+        let main = thread_alloc::<TestGlue>(&pr);
+        let second = thread_alloc::<TestGlue>(&pr);
         let (main_at, second_at) = (
             ptr::from_ref::<Thread<TestGlue>>(&main).addr(),
             ptr::from_ref::<Thread<TestGlue>>(&second).addr(),

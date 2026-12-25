@@ -179,7 +179,6 @@ use crate::ddb::db_run::{
 use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::proc_glue::tfind;
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
@@ -201,6 +200,7 @@ use kernel::base::log::{msgbuf_header, msgbuf_read};
 use kernel::base::prf::{Str, db_printf};
 use kernel::base::reboot::reboot;
 use kernel::netinet::ip_ipsp::db_show_tdb;
+use kernel::proc::tfind;
 use kernel::vm::meter::uvmexp_print;
 
 /// `CS_OWN`: non-standard syntax.
@@ -693,7 +693,8 @@ fn db_proc_print_cmd(addr: DbExpr, have_addr: bool, _count: DbExpr, modif: &[u8]
             return Ok(());
         }
         let r = hal::sync::klock::reader();
-        addr = tfind(&r, addr as i32).map_or(0, |p| core::ptr::from_ref(p) as DbExpr);
+        addr = tfind::<BsdProcGlue, _>(&r, addr as i32)
+            .map_or(0, |p| core::ptr::from_ref(p) as DbExpr);
         if addr == 0 {
             db_printf(format_args!("not found\n"));
             return Ok(());

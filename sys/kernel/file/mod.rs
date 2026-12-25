@@ -722,16 +722,16 @@ pub(crate) fn set_int_arg(data: &mut [u8], v: i32) {
     }
 }
 
-/// What the descriptors need of the one instantiation of the kernel's types (decision 9): the
-/// tables of the open files, the vnodes and the network, the object that a file holds with the
+/// What the descriptors are generic over: the tables of the open files, the vnodes and the network, the object that a file holds with the
 /// operations of each kind ([`FileData`] and its constructors but in the tests, whose doubles
-/// hold more), the list links, and the calls that a test replaces. `bsd`'s instantiation
-/// (`sys/kern/kern_descrip.rs`) is a bridge of `bridges.toml`.
+/// hold more), the list links, and the calls that a test replaces. The kernel that boots has
+/// one, [`Kern`](crate::kern::Kern).
 pub trait FileGlue: Send + Sync + Sized + 'static {
     /// The threads whose tables these are.
     type Proc: ProcGlue<FileGlue = Self>;
-    /// `f_data`: the object of a file (a vnode, a socket, a pipe, a kqueue).
-    type Data: Send + Sync + 'static;
+    /// `f_data`: the object of a file (a vnode, a socket, a pipe, a kqueue); `Default` is a
+    /// file's with none (`kernel::dev::consfile`'s).
+    type Data: Default + Send + Sync + 'static;
     /// `f_list`: `filehead`'s adapter ([`file_glue_links!`](crate::file_glue_links)).
     type FileList: PinAdapter<Elem = File<Self>>;
     /// `i_hash`: the inode hash's adapter ([`ufs_glue_links!`](crate::ufs_glue_links)).
@@ -742,7 +742,7 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     /// ([`ufs_glue_links!`](crate::ufs_glue_links)).
     type DqFree: hal::ds::list::ListAdapter<Elem = crate::fs::ufs::ufs::ufs_quota::Dquot<Self::Proc>>;
 
-    /// The open files, `fhdlk` and the pools (one `static` of `bsd`'s).
+    /// The open files, `fhdlk` and the pools ([`Kern`](crate::kern::Kern)'s are `static`s).
     fn tables() -> &'static FileTables<Self>;
     /// [`MAXFILES`]; a hook so that a test has a limit of its own.
     fn maxfiles() -> i32 {
@@ -750,8 +750,6 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     }
     /// `tablefull(tab)`: the "table is full" message.
     fn tablefull(tab: &str);
-    /// Whether a socket file's socket is a DNS one (`SS_DNS`: `ioctl(2)` refuses it).
-    fn dns_socket(d: &Self::Data) -> bool;
     /// `kqueueops` and the object of a new kqueue file (`dokqueue`'s `f_ops`, `f_data`).
     fn kqueue_file(kq: KqRef<Self::Proc>) -> (&'static dyn FileOps<Self>, Self::Data);
     /// The kqueue a kqueue file's object is (`fp->f_data` of a `DTYPE_KQUEUE` file); `None`
@@ -797,7 +795,7 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
         uio::uiomove_out(buf, uio)
     }
     /// The network's tables of this glue's processes: the domains, the socket pools, the
-    /// protocol timeouts (one `static` of `bsd`'s; D-N6.2-7).
+    /// protocol timeouts (D-N6.2-7).
     fn net() -> &'static crate::net::domain::NetTables<Self::Proc>;
     /// The socket a `DTYPE_SOCKET` file's object holds (`fp->f_data`); `None` for another
     /// object.
@@ -808,12 +806,12 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     fn socket_file(
         so: crate::net::socket::SocketRef<Self::Proc>,
     ) -> (&'static dyn FileOps<Self>, Self::Data);
-    /// The vnode and mount tables of this glue's processes (one `static` of `bsd`'s).
+    /// The vnode and mount tables of this glue's processes.
     fn vfs() -> &'static crate::fs::subr::VfsTables<Self::Proc>;
 }
 
 /// Declares the `filehead` adapter of the glue `$glue` (`hal::pin_adapter!` of `f_list`), in
-/// the module that implements it: `kernel::file_glue_links!(BsdFileGlue);` then
+/// the module that implements it: `kernel::file_glue_links!(Kern);` then
 /// `type FileList = FileListLink;` inside the `impl FileGlue`.
 #[macro_export]
 macro_rules! file_glue_links {
@@ -967,7 +965,7 @@ mod tests {
         let pr = process_alloc::<Procs>(pid);
         drop(pr.set_ucred(crget()));
         pr.set_fd(fdinit());
-        let t = thread_alloc::<Procs>(&pr, ());
+        let t = thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }

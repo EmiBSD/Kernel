@@ -35,5 +35,4 @@ pub mod fpu;
 pub mod intr;
 pub mod machdep;
 pub mod mem;
-pub mod vm_machdep;
 /* </CODE> */

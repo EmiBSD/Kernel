@@ -3038,7 +3038,7 @@ mod tests {
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);
         drop(pr.set_ucred(CredRef::new(ids)));
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }
@@ -3049,7 +3049,7 @@ mod tests {
         let (pr, t) = caller(pid, uid);
         crate::proc::enternewpgrp(
             &pr,
-            crate::proc::pgrp_alloc::<Procs>(()),
+            crate::proc::pgrp_alloc::<Procs>(),
             Some(crate::proc::session_alloc::<Procs>()),
         );
         pr.set_comm(b"test");

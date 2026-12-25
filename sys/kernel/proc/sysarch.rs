@@ -138,7 +138,7 @@ mod tests {
             procinit::<Procs>(64, 64);
         }
         let pr = process_alloc::<Procs>(pid);
-        let t = thread_alloc::<Procs>(&pr, ());
+        let t = thread_alloc::<Procs>(&pr);
         (pr, t)
     }
 

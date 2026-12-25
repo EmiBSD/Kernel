@@ -164,21 +164,6 @@ impl Cpu for Machine {
         arm64::machdep::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
     }
 
-    fn cpu_exit(p: &Proc) {
-        arm64::vm_machdep::cpu_exit(p)
-    }
-
-    fn cpu_fork(
-        p1: core::pin::Pin<&Proc>,
-        p2: core::pin::Pin<&Proc>,
-        stack: *mut u8,
-        tcb: *mut u8,
-        func: fn(*mut c_void),
-        arg: *mut c_void,
-    ) {
-        arm64::vm_machdep::cpu_fork(p1, p2, stack, tcb, func, arg)
-    }
-
     fn proc_pc(p: &Proc) -> usize {
         // SAFETY: `pcb_tf` is the thread's trap frame at the top of its u-area (`cpu_fork`),
         // set before the thread first runs in user mode; read without a reference kept.
@@ -224,10 +209,6 @@ impl Cpu for Machine {
 
     fn ci_smt_id(ci: &include::cpu::CpuInfo) -> u32 {
         ci.ci_smt_id.get()
-    }
-
-    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        &arm64::machdep::cpu_info_alloc(unit).core
     }
 
     fn intr_disable() -> u64 {
@@ -306,31 +287,6 @@ impl Pmap for Machine {
     /// effect (once it ran, the vp tables are no longer stolen).
     fn pmap_steal_bounds() -> (Vaddr, Vaddr) {
         hal::arch::arm64::pmap::stolen_bounds()
-    }
-
-    /// `pmap_activate`: one more thread uses the pmap (`pm_active`); switched in now when `p`
-    /// is the running thread and the CPU is not on it already.
-    fn pmap_activate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) -> bool {
-        pm.activate();
-        core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()) && !pm.is_current()
-    }
-
-    /// `pmap_setttb`'s last line: the branch predictor flush (the CPU's record is `hal`'s).
-    fn pmap_switched_md(_pm: &hal::vm::pmap::Pmap) {
-        kernel::dev::arm64::cpu::flush_bp();
-    }
-
-    /// `pmap_deactivate`, on the running thread.
-    fn pmap_deactivate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) {
-        kernel::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
-        pm.deactivate();
-    }
-
-    /// `pmap_purge`: the last thread of the exiting process, on its CPU.
-    fn pmap_purge_md(p: &Proc, pm: &hal::vm::pmap::Pmap) {
-        kernel::kassert!(p.process().ps_threadcnt.get() == 0);
-        kernel::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
-        pm.purge();
     }
 
     /// `initarm` bootstraps the pmap (`machdep.rs`).

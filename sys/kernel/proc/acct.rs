@@ -840,7 +840,7 @@ mod tests {
     /// A process `pid` of glue `G`, in a session of its own when `session`, with
     /// `PS_CONTROLT` when `controlt`; leaked by the caller (a member of its group, which the
     /// tests do not take apart).
-    fn process_of<G: ProcGlue<PgrpG = ()>>(
+    fn process_of<G: ProcGlue>(
         pid: Pid,
         session: bool,
         controlt: bool,
@@ -850,7 +850,7 @@ mod tests {
         if session {
             crate::proc::enternewpgrp(
                 &pr,
-                crate::proc::pgrp_alloc::<G>(()),
+                crate::proc::pgrp_alloc::<G>(),
                 Some(crate::proc::session_alloc::<G>()),
             );
         }

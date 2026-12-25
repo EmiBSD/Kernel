@@ -224,7 +224,7 @@ pub fn new_thread(pid: i32, uid: u32) -> (&'static crate::proc::Process<G>, &'st
         l.rlim_max = RLIM_INFINITY;
     }
     drop(pr.set_limit(PlimitRef::new(limits)));
-    let t = thread_alloc::<G>(&pr, ());
+    let t = thread_alloc::<G>(&pr);
     drop(t.set_cred(pr.ucred()));
     let p: &'static Thread<G> = hal::mem::pool::PoolBox::leak(t);
     let pr: &'static crate::proc::Process<G> = match pr {

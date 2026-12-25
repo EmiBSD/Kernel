@@ -4211,7 +4211,7 @@ pub(crate) mod tests {
             t.allprocess.insert_head(&mut w, pr.as_pin());
             t.pidhash(pid).insert_head(&mut w, pr.as_pin());
         }
-        let t = thread_alloc::<Kg>(&pr, ());
+        let t = thread_alloc::<Kg>(&pr);
         drop(t.set_cred(pr.ucred()));
         core::mem::forget(pr);
         let t: &'static PoolBox<Thread<Kg>> = Box::leak(Box::new(t));
