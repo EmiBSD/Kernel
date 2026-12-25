@@ -2279,8 +2279,9 @@ status = "inherited"
 [[module]]
 rust = "sys/bsd/arch/arm64/include/armreg.rs"
 lz = ["sys/arch/arm64/include/armreg.rs"]
-status = "inherited"
-notes = "M4: INSN_SIZE, READ_SPECIALREG/WRITE_SPECIALREG (macros taking the register name as a literal), the ESR_ELx exception classes and the ISS bits the trap handler reads, ISS_BRK_COMMENT_MASK, DBG_MDSCR_*, PSR_*; the ID registers, SCTLR/TCR/CPACR/MAIR fields, the cache, timer and GIC system registers come with CPU identification (M4-b) and their subsystems; M5: CNTKCTL_EL0VCTEN, CNTV_CTL_*, CURRENTEL_EL_*; M5-b2: the CPACR_EL1 fields; M6-b: PSR_M_EL0t, PSR_DIT; M7b: MPIDR_AFF0..3 and MPIDR_AFF (mainbus_match_primary); kern_sig.c: PSR_BTYPE; efi(4): TCR_T0SZ_SHIFT, TCR_T0SZ (tcr_t0sz); M11a: CCSIDR (both formats), CLIDR, CSSELR, CTR_IL1P, every ID_AA64* field constant (the NAME(x) accessors are NAME_MASK masks at the use), ISS_MSR_* (iss_msr_field for the accessors), SCTLR_*, TCR_A1, DBG_MDSCR_TDCC; CNTKCTL_EVNTEN/EVNTDIR/EVNTI_SHIFT/EVNTI_MASK are not in the C header (CNTKCTL_EL1's event stream fields, for agtimer_evtstrm_enable).; M14 (A3): TCR_AS, TCR_IPS_SHIFT, TCR_TG1_4K, TCR_SH1_IS, TCR_ORGN1_WBWA, TCR_IRGN1_WBWA, TCR_TG0_4K, TCR_SH0_IS, TCR_ORGN0_WBWA, TCR_IRGN0_WBWA, TCR_CACHE_ATTRS, TCR_SMP_ATTRS, TCR_T1SZ (tcr_t1sz), CNTHCTL_EL1PCEN/EL1PCTEN, ICC_SRE_EL2_SRE/EN (locore.S)"
+status = "adapted"
+adapted_by = ["sys/hal/arch/arm64/trap.rs"]
+notes = "N9.11b: WRITE_SPECIALREG goes with its last user, ddb's MDSCR_EL1 write, which hal's trap return makes; M4: INSN_SIZE, READ_SPECIALREG/WRITE_SPECIALREG (macros taking the register name as a literal), the ESR_ELx exception classes and the ISS bits the trap handler reads, ISS_BRK_COMMENT_MASK, DBG_MDSCR_*, PSR_*; the ID registers, SCTLR/TCR/CPACR/MAIR fields, the cache, timer and GIC system registers come with CPU identification (M4-b) and their subsystems; M5: CNTKCTL_EL0VCTEN, CNTV_CTL_*, CURRENTEL_EL_*; M5-b2: the CPACR_EL1 fields; M6-b: PSR_M_EL0t, PSR_DIT; M7b: MPIDR_AFF0..3 and MPIDR_AFF (mainbus_match_primary); kern_sig.c: PSR_BTYPE; efi(4): TCR_T0SZ_SHIFT, TCR_T0SZ (tcr_t0sz); M11a: CCSIDR (both formats), CLIDR, CSSELR, CTR_IL1P, every ID_AA64* field constant (the NAME(x) accessors are NAME_MASK masks at the use), ISS_MSR_* (iss_msr_field for the accessors), SCTLR_*, TCR_A1, DBG_MDSCR_TDCC; CNTKCTL_EVNTEN/EVNTDIR/EVNTI_SHIFT/EVNTI_MASK are not in the C header (CNTKCTL_EL1's event stream fields, for agtimer_evtstrm_enable).; M14 (A3): TCR_AS, TCR_IPS_SHIFT, TCR_TG1_4K, TCR_SH1_IS, TCR_ORGN1_WBWA, TCR_IRGN1_WBWA, TCR_TG0_4K, TCR_SH0_IS, TCR_ORGN0_WBWA, TCR_IRGN0_WBWA, TCR_CACHE_ATTRS, TCR_SMP_ATTRS, TCR_T1SZ (tcr_t1sz), CNTHCTL_EL1PCEN/EL1PCTEN, ICC_SRE_EL2_SRE/EN (locore.S)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/bus.rs"
@@ -2339,6 +2340,12 @@ crate = "hal"
 lz = ["sys/arch/arm64/include/armreg.rs", "sys/arch/arm64/include/hypervisor.rs"]
 status = "redesigned"
 notes = "N4.8b: the part of <machine/armreg.h> the trap code reads (INSN_SIZE, ESR_ELx and the exception classes, the data, brk and msr syndrome bits, DBG_MDSCR_SS, the PSR bits), with trap.c's accesstype beside the bits it decodes (host-tested through sys/hal/arch/host/mod.rs); bsd's include/armreg.rs keeps the whole header and its register macros for the CPU, timer and GIC code (N7); N7.2c c1: the SCTLR, TCR, CNTHCTL, ICC_SRE_EL2, CPACR, MPIDR_AFF and ID_AA64PFR0_GIC bits and hypervisor.h's CPTR_RES1 and HCR words start_mmu and drop_to_el1 need; N7.2c c2: the SCTLR PAN/EPAN, pointer authentication and BTI bits, TCR_A1, the CPACR trap values, CSSELR_EL1's fields, DBG_MDSCR_TDCC and the ID_AA64* fields hal::cpu::ident checks itself (RNDR, APA/API/APA3, PAN, SVE, DIT, BT); N7.2c c2 (review): the identification fields the kernel's cpu(4) reads (272 more constants and the CCSIDR decoders from LZ's header; the kernel's own copy goes), re-exported as hal::cpu::ident::armreg and compiled on the host too (arch/host's armreg, which arm64_headers re-exports)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::write_specialreg"
+native = []
+kind = "dropped"
+reason = "WRITE_SPECIALREG: each register's write is its own msr in hal, with its proof; the last user, ddb's of MDSCR_EL1, is single_step (sys/hal/arch/arm64/trap.rs)"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/include/hypervisor.rs"

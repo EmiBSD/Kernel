@@ -182,6 +182,10 @@
 //!   P5: the frame is always at one place) the kernel's loop's; `hal` keeps the frame, the
 //!   mechanics and the kernel-mode handlers. `do_el0_sync`'s `KERNEL_UNLOCK` after `sigexit`,
 //!   a deviation here, went with it (`kernel::trap::kill` never returns either).
+//! - N9.11: the end of `db_ktrap` that arms the software step is [`single_step`], done where the
+//!   debugger returns, so `MDSCR_EL1` and the frame that is resumed change in one place; `db_enter`'s
+//!   `brk #0xf000` is [`breakpoint`] and `db_stack_dump`'s frame address [`frame_address`]:
+//!   the three instructions `bsd`'s ddb held.
 //! - N4.8d: `do_el0_sync` read the frame's `elr` or `sp` in the arm that used it, not once
 //!   for every exception, and `udata_abort` handed `PROC_STACK(p)`, read from the frame it
 //!   held, to the kernel's `MAP_STACK` check: a user fault borrows the frame once instead of
@@ -857,6 +861,60 @@ pub(crate) fn peek_recoverable(addr: usize) -> Result<u64, Faulted> {
     let mut args = [0u64; 10];
     args[0] = addr as u64;
     call_recoverable(hal_db_peek as *const () as usize, &args)
+}
+
+/// The end of `db_ktrap` (`arch/arm64/arm64/db_interface.c`): "Enable debug exceptions in the
+/// kernel when needed", for the step the debugger asked for in `frame`, which this CPU is about
+/// to resume. `MDSCR_EL1` and the frame's `PSR_D` change together, here alone
+/// (`crate::cpu::trap::step_state`, the rule); the register's other bits (`TDCC`) stay.
+pub(crate) fn single_step(frame: &mut Trapframe) {
+    // SAFETY: an `mrs` and an `msr` of `MDSCR_EL1`, this CPU's own register, which every ARMv8-A
+    // CPU has: no memory, no stack, no flags. Of what is written, `step_state` changes the two
+    // software-step bits alone and keeps the rest as `cpu_init` left it. Those two bits make the
+    // CPU raise `EXCP_SOFTSTP_EL1` after one instruction of a context whose saved status has
+    // `PSR_SS` set and `PSR_D` clear, which only this function leaves a frame with, and which the
+    // `eret` that ends this trap restores; until then `PSTATE.D` is set, as at every exception
+    // entry, so no step happens in between. That exception saves and restores what it uses like
+    // any other and `do_el1h_sync` hands it to the registered debugger (which has just returned:
+    // there is one), so the code stepped sees nothing of it. An interrupt between the two
+    // instructions whose own trap enters ddb writes the same two bits for its frame, and this
+    // write then gives them this frame's values; a step lost or taken early is the worst a race
+    // of the two bits does, never an access to memory.
+    unsafe {
+        let mut mdscr: u64;
+        asm!("mrs {}, mdscr_el1", out(reg) mdscr, options(nomem, nostack, preserves_flags));
+        let spsr;
+        (spsr, mdscr) = crate::cpu::trap::step_state(frame.tf_spsr as u64, mdscr);
+        frame.tf_spsr = spsr as Register;
+        asm!("msr mdscr_el1, {}", in(reg) mdscr, options(nomem, nostack, preserves_flags));
+    }
+}
+
+/// `brk #0xf000`: the breakpoint `hal::cpu::trap::breakpoint` enters the debugger with; the
+/// immediate is the one `do_el1h_sync` steps over.
+#[inline(always)]
+pub(crate) fn breakpoint() {
+    // SAFETY: the instruction raises `EXCP_BRK`, which `do_el1h_sync` takes on this stack below
+    // the caller's frame (the kernel is built without a red zone) and which saves and restores
+    // every register it uses. With a debugger registered, `db_ktrap` runs, and the trap resumes
+    // after the instruction (its immediate is 0xf000), with memory and registers as the debugger
+    // leaves them: what the operator changes at the prompt is the operator's, as with any
+    // breakpoint. With none (early in the boot), the trap never returns: `panic(9)`, "No debugger
+    // in kernel". Any code may do that, so any safe code may call this. Not `nomem`: the
+    // debugger reads the kernel's memory, so the writes made before it are in place.
+    unsafe { asm!("brk #0xf000", options(nostack, preserves_flags)) };
+}
+
+/// `__builtin_frame_address(0)`: `x29` of the function this is inlined in, a number: where a
+/// trace starts, whose words are read through ddb's checked loads.
+#[inline(always)]
+pub(crate) fn frame_address() -> usize {
+    let fp;
+    // SAFETY: copies a register: no memory, no stack, no flags. `force-frame-pointers=yes` makes
+    // it the frame's address in every function, and what it holds is not relied on: it leaves
+    // here as an integer.
+    unsafe { asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+    fp
 }
 
 /// ddb's `call` (`hal::cpu::trap::DbCallToken::call`) and its read ([`peek_recoverable`]):

@@ -460,11 +460,7 @@ impl DbMachdep for Machine {
 
     #[inline(always)]
     fn frame_address() -> usize {
-        let fp: usize;
-        // SAFETY: reads the frame pointer register; `force-frame-pointers=yes` keeps it a
-        // real frame pointer in every function.
-        unsafe { asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags)) };
-        fp
+        hal::cpu::trap::frame_address()
     }
 
     fn db_enter() {

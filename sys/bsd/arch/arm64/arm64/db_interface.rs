@@ -153,10 +153,7 @@ use crate::sys::staticcell::StaticCell;
 use crate::arch::arm64::arm64::intr::arm_send_ipi;
 #[cfg(feature = "multiprocessor")]
 use crate::arch::arm64::arm64::machdep::CPU_INFO;
-use crate::arch::arm64::include::armreg::{
-    DBG_MDSCR_KDE, DBG_MDSCR_SS, EXCP_BRK, EXCP_SOFTSTP_EL1, EXCP_WATCHPT_EL1, PSR_D, PSR_SS,
-    read_specialreg, write_specialreg,
-};
+use crate::arch::arm64::include::armreg::{EXCP_BRK, EXCP_SOFTSTP_EL1, EXCP_WATCHPT_EL1};
 #[cfg(feature = "multiprocessor")]
 use crate::arch::arm64::include::cpu::{
     CI_DDB_ENTERDDB, CI_DDB_INDDB, CI_DDB_RUNNING, CI_DDB_SHOULDSTOP, CI_DDB_STOPPED, CpuInfo,
@@ -265,8 +262,8 @@ fn cpu_infos() -> impl Iterator<Item = (u32, &'static CpuInfo)> {
     (0..MAXCPUS).filter_map(|i| cpu_info(i).map(|ci| (i, ci)))
 }
 
-/// `db_ktrap`: the debugger's entry from an exception of class `type_`; always returns
-/// `true` (the kernel continues with `regs`).
+/// `db_ktrap`: the debugger's entry from an exception of class `type_`: `true` when the kernel
+/// continues with `regs`, `false` for a fault inside ddb.
 pub fn db_ktrap(type_: i32, regs: &mut DbRegs) -> bool {
     // An exception before `getbootinfo` gave this CPU its `curcpu()`, which every lock below
     // asks for: without one it would fault again, for ever.
@@ -279,7 +276,7 @@ pub fn db_ktrap(type_: i32, regs: &mut DbRegs) -> bool {
         // db_error("Faulted in DDB; continuing...\n") longjmps back into the command loop in
         // C; without a longjmp the fault cannot be unwound (see the module's deviations).
         db_printf(format_args!("Faulted in DDB\n"));
-        return true;
+        return false;
     }
 
     #[cfg(feature = "multiprocessor")]
@@ -335,19 +332,8 @@ pub fn db_ktrap(type_: i32, regs: &mut DbRegs) -> bool {
     #[cfg(not(feature = "multiprocessor"))]
     db_ktrap_inddb(type_, regs, false);
 
-    // Enable debug exceptions in the kernel when needed.
-    let mut mdscr = read_specialreg!("mdscr_el1");
-    if regs.tf_spsr as u64 & PSR_SS != 0 {
-        mdscr |= DBG_MDSCR_KDE | DBG_MDSCR_SS;
-        regs.tf_spsr &= !(PSR_D as isize);
-    } else {
-        mdscr &= !(DBG_MDSCR_KDE | DBG_MDSCR_SS);
-        regs.tf_spsr |= PSR_D as isize;
-    }
-    // SAFETY: MDSCR_EL1 only arms or disarms software-step debug events for the kernel,
-    // matching the frame about to be restored.
-    unsafe { write_specialreg!("mdscr_el1", mdscr) };
-
+    // The software step the frame asks for is armed by `hal` on the way out
+    // (`hal::cpu::trap`, `ktrap_counted`).
     true
 }
 
@@ -440,8 +426,7 @@ const fn db_nested_exit(asked: bool, pending_switch: bool, pending_done: bool) -
 /// `db_enter`: enters the debugger with `brk #0xf000`, which `do_el1h_sync` hands to
 /// `db_ktrap` and then steps over.
 pub fn db_enter() {
-    // SAFETY: a breakpoint instruction; the exception handler returns past it.
-    unsafe { core::arch::asm!("brk #0xf000", options(nomem, nostack, preserves_flags)) };
+    hal::cpu::trap::breakpoint();
 }
 
 /// `cpu_info[addr]` for a ddb command's CPU argument: a valid, attached CPU other than this one.

@@ -59,11 +59,18 @@
 //!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call.
 //! - N9.11: `db_active` is on while a [`DbSession`] lives, which only the token's holder opens
 //!   ([`DbCallToken::session`]); LZ's ddb wrote a public flag.
+//! - N9.11: `db_ktrap`'s last step, which arms or disarms the software step, runs here when the
+//!   debugger returns (`step_state` is its rule), not in ddb; ddb's other two instructions are
+//!   [`breakpoint`] and [`frame_address`].
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use crate::arch::current::trap::single_step;
 use crate::bridges::AlreadyRegistered;
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+use crate::cpu::ident::armreg::{DBG_MDSCR_KDE, DBG_MDSCR_SS, PSR_D, PSR_SS};
 use crate::panic::DbSession;
 use crate::sync::once::OnceStatic;
 use crate::sync::percpu::PerCpu;
@@ -461,8 +468,45 @@ fn ktrap_counted(
     let depth = core.panic_depth();
     core.set_panic_depth(depth + more);
     let handled = d.ktrap(kind, frame);
+    if handled {
+        single_step(frame);
+    }
     core.set_panic_depth(depth);
     handled
+}
+
+/// The host's `single_step` (`arch/arm64/trap.rs`): no register arms a step there.
+#[cfg(not(target_os = "none"))]
+fn single_step(_frame: &mut Trapframe) {}
+
+/// The rule of the end of `db_ktrap`: the frame's saved status and `MDSCR_EL1` once the debugger
+/// has returned, from what they were. A step (`PSR_SS`, `db_set_single_step`) needs the kernel's
+/// debug exceptions enabled in both; without one they are off in both.
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+pub(crate) const fn step_state(spsr: u64, mdscr: u64) -> (u64, u64) {
+    if spsr & PSR_SS != 0 {
+        (spsr & !PSR_D, mdscr | DBG_MDSCR_KDE | DBG_MDSCR_SS)
+    } else {
+        (spsr | PSR_D, mdscr & !(DBG_MDSCR_KDE | DBG_MDSCR_SS))
+    }
+}
+
+/// `db_enter()`'s breakpoint: enters the registered debugger on this CPU, and goes on once the
+/// operator lets it; without a debugger, `panic(9)` ("No debugger in kernel"), so its callers ask
+/// first whether the console or an IPI may (`ddb.console`, `ARM_IPI_DDB`). Inlined, so the frame the
+/// debugger shows first is its caller's.
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+#[inline(always)]
+pub fn breakpoint() {
+    debug::breakpoint();
+}
+
+/// The caller's frame address (`__builtin_frame_address(0)`), a number: where `db_stack_dump`'s
+/// trace starts, its words read through [`DbCallToken::peek`].
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+#[inline(always)]
+pub fn frame_address() -> usize {
+    debug::frame_address()
 }
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
@@ -567,6 +611,17 @@ pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool, seed: &Exe
     user_regs::set_exec_regs(pm, sp, entry, btcfi, seed);
 }
 
+/// The machine's breakpoint and frame address.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use crate::arch::arm64::trap as debug;
+/// The host's double: the breakpoints are counted, a frame's address is 0.
+#[cfg(not(target_os = "none"))]
+use crate::arch::host::cpu as debug;
+
+/// How many breakpoints the calling thread took, for the host tests of what enters ddb.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::host::cpu::breakpoints;
+
 /// The machine's user frame (arm64's `UserFrame`).
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use crate::arch::arm64::trap as user_regs;
@@ -591,6 +646,28 @@ mod tests {
         console_break();
         assert!(!take_ipi_entry());
         assert!(!db_console(), "no debugger, no ddb.console");
+    }
+
+    /// A step asked for (`PSR_SS`) unmasks the kernel's debug exceptions in the frame and turns
+    /// them on in `MDSCR_EL1`; no step undoes both; nothing else of either changes.
+    #[test]
+    fn a_step_changes_the_frame_and_the_register_together() {
+        use crate::cpu::ident::armreg::DBG_MDSCR_TDCC;
+
+        let other = 0x6000_00c5;
+        let on = DBG_MDSCR_KDE | DBG_MDSCR_SS;
+        for psr_d in [0, PSR_D] {
+            for mdscr in [0, on, DBG_MDSCR_TDCC, DBG_MDSCR_TDCC | DBG_MDSCR_SS] {
+                assert_eq!(
+                    step_state(other | PSR_SS | psr_d, mdscr),
+                    (other | PSR_SS, mdscr | on)
+                );
+                assert_eq!(
+                    step_state(other | psr_d, mdscr),
+                    (other | PSR_D, mdscr & !on)
+                );
+            }
+        }
     }
 
     /// The IPI's mark is seen by its trap, once, and by no other trap (U17: the debugger tells
