@@ -61,11 +61,11 @@
 //! `uiomove`, so no other code that holds a window can name a kernel address to it.
 //!
 //! A [`KcopyToken`] is the one holder of `kcopy` onto kernel addresses it names itself:
-//! `bsd`'s `uiomove`, whose `UIO_SYSSPACE` iovecs are kernel buffers their builders vouch
-//! for (`struct uio`'s contract), takes it once ([`KcopyToken::take`]). It is decision 30's
-//! documented trust, as the memory bridges' (`sys/hal/mem/trust.rs`): nothing here can check
-//! the addresses, and the token goes with `UioMove` when the last `UIO_SYSSPACE` builder is
-//! typed (N7).
+//! `uiomove(9)` (`kernel::file::uio`), whose `UIO_SYSSPACE` iovecs are kernel buffers their
+//! builders vouch for (`struct uio`'s contract), takes it once ([`KcopyToken::take`]). It is
+//! decision 30's documented trust, as the memory bridges' (`sys/hal/mem/trust.rs`): nothing
+//! here can check the addresses, and the token goes when such an iovec is a type that lends
+//! its buffer.
 //!
 //! A user copy may fault on a page of a file, which the pager reads in without the net lock: so
 //! none is made while the running process holds that lock for writing through a witness, or lent to
@@ -121,6 +121,10 @@
 //!   with the CPU (rd(4), vnd(4): the C's `memcpy` to and from `bp->b_data`) reaches through
 //!   `kernel::fs::buf`'s `BufRef::data_read`/`data_write`, never the token; its copies go
 //!   through the same two private functions, so it adds no `unsafe` either.
+//! - N9.7: a fifth, [`PhysKcopyToken`], for `/dev/mem` (mm(4)), which names physical addresses
+//!   and borrowed `uiomove`'s [`KcopyToken`] until then: each token has one holder and one kind
+//!   of address again. It takes the physical address and maps it itself, so its holder can
+//!   name nothing outside the direct map; its copies go through the same two functions.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -130,6 +134,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::assert::{hal_panic, kassert};
 use crate::sync::netlock::held_fast;
+use crate::vm::pmap;
 #[cfg(any(
     not(target_os = "none"),
     target_arch = "x86_64",
@@ -137,7 +142,7 @@ use crate::sync::netlock::held_fast;
 ))]
 use crate::vm::pmap::KernelMapper;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Vaddr;
+use sysdefs::base::types::{Paddr, Vaddr};
 
 /// The machine's copies (`copy.S`, `copystr.S`; the host's double).
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
@@ -359,7 +364,7 @@ impl ForeignWindow<'_> {
             // one holder, `kernel::file::uio` (taken once at boot, never lent), passes only a
             // `UIO_SYSSPACE` iovec's address, whose builder vouches for it (`struct uio`'s
             // contract, the trust `KcopyToken` documents; `Uio`'s public fields let kernel code
-            // build such an iovec, the same trust `bsd`'s `uiomove` rests on, not new in kind).
+            // build such an iovec, the same trust `uiomove` rests on, not new in kind).
             unsafe { machine::copy_raw(kind, src, dst, n) }
         };
         #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
@@ -533,11 +538,14 @@ impl UserPtr<u32> {
     }
 }
 
-/// The right to `kcopy` onto kernel addresses its holder names itself (`bsd`'s `uiomove`'s
-/// `UIO_SYSSPACE` leg, the user's decision 13 of N4.8): one per kernel, taken once, by
-/// `bsd`'s boot (`hal_bridges_first`, its first act, before any user process runs; an
-/// earlier take by anyone panics the boot there), so no `forbid` crate can hold it: their
-/// later takes get `None`. The ABI, linked into the image (decision 47), cannot name it
+/// The right to `kcopy` onto kernel addresses its holder names itself (`uiomove`'s
+/// `UIO_SYSSPACE` leg, the user's decision 13 of N4.8): one per kernel, taken once, at boot
+/// (`hal_bridges_first`, its first act, before any user process runs; an earlier take by
+/// anyone panics the boot there). The holder is `kernel::file::uio` (decision 74's D3; `bsd`'s
+/// `uiomove` until N9.7): it keeps the token in a private static with no accessor and uses it in
+/// the one leg of its walk that copies an iovec's bytes, so the rest of the kernel crate, whose
+/// later takes get `None`, can reach a kernel address only through a `Uio` it builds. The
+/// ABI, linked into the image (decision 47), cannot name it
 /// (`abi-check` R6 keeps `abi` to `kernel::api`, `sysdefs` and `hal::syscall`'s types), runs
 /// no function before the first system call (`entry` calls it; decision 56), and R5 refuses
 /// it a static that could keep a token.
@@ -547,7 +555,8 @@ impl UserPtr<u32> {
 /// copy (a `UIO_SYSSPACE` iovec's, `struct uio`'s contract), holding no Rust object that
 /// something else references during the copy; nothing here can check it. A page that is
 /// not mapped is `EFAULT` (`pcb_onfault`), as the C's `kcopy`, and so is any copy with no
-/// thread running on the CPU. Gone with `UioMove` at N7.
+/// thread running on the CPU. Gone when a `UIO_SYSSPACE` iovec is a type that lends its
+/// buffer instead of an address.
 pub struct KcopyToken {
     _private: (),
 }
@@ -581,12 +590,13 @@ impl KcopyToken {
 }
 
 /// The machine's `kcopy(kva, buf, buf.len())` for the holder of a token of this module
-/// ([`KcopyToken`], [`XsKcopyToken`], [`BufKcopyToken`]): private, so no path reaches it but
-/// a token's method, whose holder vouches for `kva` (the tokens' contract).
+/// ([`KcopyToken`], [`XsKcopyToken`], [`BufKcopyToken`], [`PhysKcopyToken`]): private, so no
+/// path reaches it but a token's method, whose holder vouches for `kva` (the tokens' contract).
 fn vouched_kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
     #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
     // SAFETY: this function is private to the module and its only callers are
-    // `KcopyToken::kcopy_in`, `XsKcopyToken::kcopy_in` and `BufKcopyToken::kcopy_in`, so it
+    // `KcopyToken::kcopy_in`, `XsKcopyToken::kcopy_in`, `BufKcopyToken::kcopy_in` and
+    // `PhysKcopyToken::phys_in`, so it
     // runs only for the one holder of a token, taken once per kernel (their `take`). Each
     // token's contract (its type's docs, decision 30's documented trust) makes that holder
     // vouch that `kva` names a kernel buffer of at least `buf.len()` bytes that no Rust
@@ -594,7 +604,11 @@ fn vouched_kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
     // which its issuer keeps mapped and unreferenced until `scsi_done`; a busy buffer's
     // `b_data` range, which `kernel::fs::buf` stays inside and whose memory the code that
     // stored `b_data` (`Buf::set_data_addr`'s callers, listed in `BufKcopyToken`'s docs)
-    // keeps mapped and unreferenced until `biodone`); the copy makes no reference of that
+    // keeps mapped and unreferenced until `biodone`). `/dev/mem`'s is the exception: its range
+    // is the direct map's (`direct_range`), any physical memory, which other CPUs may be
+    // writing; the bytes are only read, by the machine's copy routine and not by a Rust load,
+    // into `buf`, for which every value is valid, so a torn read is a wrong byte for the
+    // superuser who asked and nothing else. The copy makes no reference of the
     // range, and a page that is not mapped is
     // `EFAULT` (`pcb_onfault`). `buf` is the caller's slice, borrowed exclusively for the
     // copy.
@@ -612,13 +626,18 @@ fn vouched_kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
 fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
     #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
     // SAFETY: private to the module, called only by `KcopyToken::kcopy_out`,
-    // `XsKcopyToken::kcopy_out` and `BufKcopyToken::kcopy_out`, so only for a token's one
+    // `XsKcopyToken::kcopy_out`, `BufKcopyToken::kcopy_out` and
+    // `PhysKcopyToken::phys_out`, so only for a token's one
     // holder, who vouches (the tokens' contract) that `kva` names a kernel buffer of at least
     // `buf.len()` bytes which no Rust reference covers during the copy (nothing reads or
     // writes it through Rust meanwhile: a `UIO_SYSSPACE` iovec's buffer, a SCSI transfer's
     // data until `scsi_done`, a busy buffer's `b_data` range, kept so until `biodone` by the
     // code that stored `b_data`, `BufKcopyToken`'s docs); the copy writes
-    // through no reference, and a page that is not mapped is `EFAULT`.
+    // through no reference, and a page that is not mapped is `EFAULT`. A write to `/dev/mem`
+    // is outside that promise, as it is outside the kernel's: the superuser, below securelevel 1
+    // or with `kern.allowkmem`, chose the physical address (`mmopen`), as somebody at ddb or a
+    // device with bus mastership does, and what the memory held is theirs to have spoilt
+    // (`sys/hal/mem/trust.rs`, `PhysKcopyToken`).
     let r = unsafe { machine::kcopy_out(buf, kva) };
     #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
     let r = {
@@ -631,8 +650,8 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
 /// The right to a [`ForeignWindow`]'s kernel-address legs ([`ForeignWindow::kcopy_to`],
 /// [`ForeignWindow::kcopy_from`]), the [`KcopyToken`]'s shape for the kernel's window leg
 /// of `uiomove` (`kernel::file::uio::uiomove_window`, N5.9t1, the main session's decision on
-/// review 1): one per kernel, taken once, by `kernel::file::uio` at `bsd`'s boot right after the
-/// `KcopyToken` (`hal_bridges_first`, before any user process runs, the
+/// review 1): one per kernel, taken once, by `kernel::file::uio` at `bsd`'s boot with the other tokens, the
+/// `KcopyToken` first (`hal_bridges_first`, before any user process runs, the
 /// [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, so no other module of any crate can hold it, and `kernel::file::uio` keeps it private
 /// (never `Clone`, never lent).
@@ -641,7 +660,7 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
 /// `sys/hal/mem/trust.rs`): every kernel address it passes is a `UIO_SYSSPACE` iovec's buffer
 /// of at least the length copied that its builder owns for the copy (`struct uio`'s
 /// contract), holding no Rust object that something else references during the copy;
-/// nothing here can check it. Gone with `UioMove` at N7, when a sysspace iovec is typed.
+/// nothing here can check it. It goes when a sysspace iovec is typed.
 pub struct WindowKcopyToken {
     _private: (),
 }
@@ -769,6 +788,66 @@ impl BufKcopyToken {
     /// (inside a busy buffer's data); `EFAULT` when a page faults (or where `hal` has no copy).
     pub fn kcopy_out(&self, buf: &[u8], kva: usize) -> Result<(), Errno> {
         vouched_kcopy_out(buf, kva)
+    }
+}
+
+/// The right to `kcopy` between a slice and physical memory, for `/dev/mem` (mm(4)'s minor 0:
+/// the C maps the page at `vmmap` and calls `uiomove` on it). The holder names a physical
+/// address and nothing else: the token maps it through the direct map ([`direct_range`]), so an
+/// address that is not physical memory the direct map reaches is `EFAULT` and no other kernel
+/// address can be named (an offset that wrapped the sum, which the C's `pmap_enter` would have
+/// cut to a frame number, included). One per kernel, the [`KcopyToken`]'s shape: taken once, by
+/// mm(4) at boot (`hal_bridges_first`, before any user process runs), later takes get `None`,
+/// and its holder keeps it in a private static (never `Clone`, never lent).
+///
+/// The contract (`sys/hal/mem/trust.rs`): the holder copies only for an open `/dev/mem`, whose
+/// `open` made the C's check (`securelevel <= 0` or `kern.allowkmem`, on a node only root may
+/// open). What the memory holds is nobody's to vouch for: physical memory includes the kernel's
+/// own, Rust objects too, and the superuser may read and write it, as in the C.
+pub struct PhysKcopyToken {
+    _private: (),
+}
+
+/// The one physical memory token.
+static PHYS_KCOPY_TOKEN: PhysKcopyToken = PhysKcopyToken { _private: () };
+/// Whether [`PHYS_KCOPY_TOKEN`] was taken.
+static PHYS_KCOPY_TAKEN: AtomicBool = AtomicBool::new(false);
+
+impl PhysKcopyToken {
+    /// The token, to its first taker only; `None` afterwards.
+    pub fn take() -> Option<&'static PhysKcopyToken> {
+        if PHYS_KCOPY_TAKEN.swap(true, Ordering::AcqRel) {
+            None
+        } else {
+            Some(&PHYS_KCOPY_TOKEN)
+        }
+    }
+
+    /// The bytes of physical memory at `pa` into `buf`; `EFAULT` when the range is not all in
+    /// the direct map, or when a page of it faults.
+    pub fn phys_in(&self, pa: Paddr, buf: &mut [u8]) -> Result<(), Errno> {
+        vouched_kcopy_in(direct_range(pa, buf.len())?, buf)
+    }
+
+    /// `buf` to physical memory at `pa`; `EFAULT` as [`PhysKcopyToken::phys_in`].
+    pub fn phys_out(&self, buf: &[u8], pa: Paddr) -> Result<(), Errno> {
+        vouched_kcopy_out(buf, direct_range(pa, buf.len())?)
+    }
+}
+
+/// The direct map's address of the `len` bytes of physical memory at `pa`; `EFAULT` when the
+/// first or the last of them is not in the direct map (one range with no hole in its
+/// addresses), or the sum wraps.
+fn direct_range(pa: Paddr, len: usize) -> Result<usize, Errno> {
+    let last = pa
+        .as_usize()
+        .checked_add(len.saturating_sub(1))
+        .ok_or(Errno::EFAULT)?;
+    let direct = |pa: Paddr| pmap::direct_unmap(pmap::direct_map(pa)) == Some(pa);
+    if direct(pa) && direct(Paddr::new(last)) {
+        Ok(pmap::direct_map(pa).as_usize())
+    } else {
+        Err(Errno::EFAULT)
     }
 }
 
@@ -1195,6 +1274,31 @@ mod tests {
         let mut buf = [0u8; 4];
         assert_eq!(t.kcopy_in(0x10, &mut buf), Err(Errno::EFAULT));
         assert_eq!(t.kcopy_out(&buf, 0x10), Err(Errno::EFAULT));
+    }
+
+    #[test]
+    fn the_physical_memory_token_is_taken_once_and_copies() {
+        // The doubles' direct map is the identity, so a frame of theirs is the test's buffer.
+        let t = PhysKcopyToken::take().expect("the first take");
+        assert!(PhysKcopyToken::take().is_none(), "a second take");
+        let src = [2u8, 4, 6, 8, 10, 12, 14, 16];
+        let mut dst = [0u8; 3];
+        let at = core::ptr::from_ref(&src).expose_provenance() + 2;
+        t.phys_in(Paddr::new(at), &mut dst).unwrap();
+        assert_eq!(dst, [6, 8, 10]);
+        let mut out = [0u8; 8];
+        let at = core::ptr::from_mut(&mut out).expose_provenance() + 1;
+        t.phys_out(&src[..2], Paddr::new(at)).unwrap();
+        assert_eq!(out, [0, 2, 4, 0, 0, 0, 0, 0]);
+        // Nothing there, and a range that wraps past the last address: EFAULT, the buffer
+        // as it was.
+        let mut buf = [7u8; 4];
+        assert_eq!(t.phys_in(Paddr::new(0x10), &mut buf), Err(Errno::EFAULT));
+        assert_eq!(t.phys_out(&buf, Paddr::new(0x10)), Err(Errno::EFAULT));
+        let end = Paddr::new(usize::MAX - 2);
+        assert_eq!(t.phys_in(end, &mut buf), Err(Errno::EFAULT));
+        assert_eq!(t.phys_out(&buf, end), Err(Errno::EFAULT));
+        assert_eq!(buf, [7; 4]);
     }
 }
 /* </TESTS> */

@@ -67,8 +67,8 @@
 //!   promises of a pledged thread, or nothing to check.
 //! - The C's `d_open == xxopen` and `d_ioctl == diskmapioctl` tests ask the type of the
 //!   device's row (`fs::spec::cdev_is`), and `d_type == D_DISK` its kind; the test that the
-//!   vnode is a character device stays beside each. "bpf" also compares the file's operations
-//!   with the table its glue gives a vnode's file (`is_vnops`; the C's `fo_ioctl == vn_ioctl`).
+//!   vnode is a character device stays beside each. "bpf" also asks the type of the file's
+//!   operations (`is_vnops`; the C's `fo_ioctl == vn_ioctl`).
 //! - [`pledge_ioctl`] is one dispatch over the request and [`pledge_sysctl`] one over the
 //!   name, each class with the promises that open it, where the C has a sequence of tests by
 //!   promise: the classes share no request and no name (`each_request_is_in_one_class`,
@@ -186,6 +186,7 @@ use crate::fs::spec::{cdev_is, try_devsw};
 use crate::fs::unveil::unveil_destroy;
 use crate::fs::vnode::Vtype::{VBAD, VBLK, VCHR, VDIR};
 use crate::fs::vnode::{VISTTY, Vnode};
+use crate::fs::vnops::VnodeFileOps;
 use crate::net::bpf::BpfDev;
 use crate::net::pf::pf_ioctl::PfDev;
 use crate::net::proto::Protocol;
@@ -1193,11 +1194,10 @@ fn is_node_of<G: ProcGlue, D: CharDevice<G>>(vp: Option<&Vnode<G>>) -> bool {
     vp.is_some_and(|vp| vp.vtype() == VCHR && cdev_is::<G, D>(major(vp.rdev())))
 }
 
-/// Whether the operations of `fp`, a file on `vp`, are `vnops`: the C's `fp->f_ops->fo_ioctl ==
-/// vn_ioctl`, since no other table has that function.
-fn is_vnops<F: FileGlue>(fp: &File<F>, vp: &'static Vnode<F::Proc>) -> bool {
-    let (vnops, _) = F::vnode_file(vp);
-    core::ptr::addr_eq(fp.ops(), vnops)
+/// Whether the operations of `fp` are `vnops`: the C's `fp->f_ops->fo_ioctl == vn_ioctl`, since
+/// no other table has that function. By their type ([`File::has_ops`]).
+fn is_vnops<F: FileGlue>(fp: &File<F>) -> bool {
+    fp.has_ops::<VnodeFileOps>()
 }
 
 /// Whether `vp` is a disk, by its character or its block device (`d_type == D_DISK`).
@@ -1243,11 +1243,7 @@ pub fn pledge_ioctl<G: ProcGlue>(
         SIOCATMARK | SIOCGIFGROUP => has(PLEDGE_INET) && is_socket,
 
         // tcpdump(8)'s child, on ^C.
-        BIOCGSTATS => {
-            has(PLEDGE_BPF)
-                && is_node_of::<G, BpfDev<G>>(vp)
-                && vp.is_some_and(|vp| is_vnops(fp, vp))
-        }
+        BIOCGSTATS => has(PLEDGE_BPF) && is_node_of::<G, BpfDev<G>>(vp) && is_vnops(fp),
 
         // pax(1) and others ask whether a file is a tape.
         MTIOCGET | MTIOCTOP if has(PLEDGE_TAPE) && vp.is_some_and(|vp| vp.vtype() == VCHR) => {
@@ -2692,12 +2688,21 @@ pub(crate) mod tests {
 
     // The files.
 
-    /// A file of `w`'s thread that is no vnode.
+    /// A file of `w`'s thread that is no vnode, with the operations of its type.
     fn file(w: &World, ty: i32) -> &'static FileRef<Pf> {
         let fp = fresh_file(w);
-        let (ops, _) = <Pf as FileGlue>::vnode_file(test_vnode::<Pg>(VREG, 0));
-        fp.install(ty, ops, TestFileData::default());
+        fp.install(ty, ops_of(ty), TestFileData::default());
         fp
+    }
+
+    /// `socketops`, `pipeops`, `kqueueops`, or for another type operations of no file.
+    fn ops_of(ty: i32) -> &'static dyn FileOps<Pf> {
+        match ty {
+            DTYPE_SOCKET => &crate::net::file::SOCKETOPS,
+            DTYPE_PIPE => &crate::file::pipe::PIPEOPS,
+            crate::file::DTYPE_KQUEUE => &crate::file::event::KQUEUEOPS,
+            _ => &NOT_VNOPS,
+        }
     }
 
     /// A file of `w`'s thread open on `vp`.
@@ -2836,9 +2841,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// Operations of a vnode's file that are not `vnops`. Of a size, so that a table of them
-    /// has an address of its own.
-    struct NotVnops(#[allow(dead_code, reason = "its size")] u8);
+    /// Operations of a vnode's file that are not `vnops`.
+    struct NotVnops;
+
+    static NOT_VNOPS: NotVnops = NotVnops;
 
     impl FileOps<Pf> for NotVnops {
         fn read(&self, _: &File<Pf>, _: &mut Uio<'_, Pg>, _: i32) -> Result<(), Errno> {
@@ -2859,6 +2865,20 @@ pub(crate) mod tests {
         fn close(&self, _: &File<Pf>, _: Option<&Thread<Pg>>) -> Result<(), Errno> {
             Ok(())
         }
+    }
+
+    /// `is_vnops` is true of a vnode's file and of no other: a socket's, a pipe's, a kqueue's,
+    /// a file of other operations on the same vnode, a file with none yet.
+    #[test]
+    fn vnops_are_told_by_their_type() {
+        let w = World::new();
+        let vp = test_vnode::<Pg>(VREG, 0);
+        assert!(is_vnops(&**vnode_file(&w, vp)));
+        for ty in [DTYPE_SOCKET, DTYPE_PIPE, crate::file::DTYPE_KQUEUE, 0] {
+            assert!(!is_vnops(&**file(&w, ty)), "{ty}");
+            assert!(!is_vnops(&**Open::on_others(&w, vp, 0, ty).fp), "{ty}");
+        }
+        assert!(!is_vnops(&**fresh_file(&w)));
     }
 
     /// An open file, and what the C's tests see of it.
@@ -2884,11 +2904,11 @@ pub(crate) mod tests {
                 tty: vp.flag() & VISTTY != 0,
             }
         }
-        /// As [`Open::on`], with operations that are not `vnops`.
-        fn on_others(w: &World, vp: &'static Vnode<Pg>, major: u32) -> Self {
+        /// As [`Open::on`], with the operations of a file of the type `ty`, not `vnops`.
+        fn on_others(w: &World, vp: &'static Vnode<Pg>, major: u32, ty: i32) -> Self {
             let fp = fresh_file(w);
             let (_, data) = <Pf as FileGlue>::vnode_file(vp);
-            fp.install(DTYPE_VNODE, Box::leak(Box::new(NotVnops(0))), data);
+            fp.install(DTYPE_VNODE, ops_of(ty), data);
             Self {
                 fp,
                 vnops: false,
@@ -2914,7 +2934,7 @@ pub(crate) mod tests {
             .map(|ty| Open {
                 fp: file(w, ty),
                 ty,
-                vnops: true,
+                vnops: false,
                 vnode: None,
                 tty: false,
             })
@@ -2933,7 +2953,10 @@ pub(crate) mod tests {
             let vp = cdevvp::<Pg>(dev).unwrap().unwrap();
             files.push(Open::on(w, vp, major(dev)));
             if major(dev) == BPF {
-                files.push(Open::on_others(w, vp, BPF));
+                // Another table's operations on the very device: never taken for `vnops`.
+                for ty in [0, DTYPE_SOCKET, DTYPE_PIPE, crate::file::DTYPE_KQUEUE] {
+                    files.push(Open::on_others(w, vp, BPF, ty));
+                }
             }
         }
         for maj in [SD_BLOCK, SD, PTS, 9] {

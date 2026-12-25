@@ -63,10 +63,6 @@ use kernel::dev::audio_if::AUDIODEV_TYPE_MIDI;
 
 use crate::dev::midi_if::{MIDI_PROP_OUT_INTR, MidiHwIf, MidiInfo};
 use crate::dev::midivar::{MIDIBUF_SIZE, MidiBuffer, MidiSoftc};
-use crate::kern::kern_event::{
-    klist_free, klist_insert, klist_invalidate, klist_remove, knote_locked,
-};
-use crate::kern::kern_subr::uiomove;
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add, timeout_set};
 use crate::kern::subr_autoconf::{config_found, device_lookup, device_unref};
@@ -88,6 +84,7 @@ use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::vdevgone;
 use crate::sys::vnode::{IO_NDELAY, VCHR};
+use kernel::file::uio::uiomove;
 
 /// `NMIDI`: `midi* at ...` is configured (`needs-flag`).
 pub const NMIDI: i32 = 1;
@@ -209,7 +206,7 @@ pub fn midi_buf_wakeup(buf: &MidiBuffer) {
         wakeup(ptr::from_ref(&buf.blocking));
         buf.blocking.set(0);
     }
-    knote_locked(&buf.klist, 0);
+    buf.klist.knote_legacy(0);
 }
 
 /// `MUTEX_ASSERT_LOCKED(&audio_lock)` (`DIAGNOSTIC`): the kernel's `AUDIO_LOCK` held here.
@@ -438,7 +435,7 @@ pub fn midikqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
     };
     kn.kn_hook.set(sc.as_arg());
 
-    klist_insert(klist, kn);
+    klist.insert(kn);
     Ok(())
 }
 
@@ -453,7 +450,7 @@ fn kn_midi(kn: &Knote) -> &MidiSoftc {
 pub fn filt_midirdetach(kn: &Knote) {
     let sc = kn_midi(kn);
 
-    klist_remove(&sc.inbuf.klist, kn);
+    sc.inbuf.klist.remove(kn);
 }
 
 /// `filt_midiread`: readable when input is buffered.
@@ -467,7 +464,7 @@ pub fn filt_midiread(kn: &Knote, _hint: i64) -> bool {
 pub fn filt_midiwdetach(kn: &Knote) {
     let sc = kn_midi(kn);
 
-    klist_remove(&sc.outbuf.klist, kn);
+    sc.outbuf.klist.remove(kn);
 }
 
 /// `filt_midiwrite`: writable while the output buffer has room.
@@ -649,10 +646,10 @@ pub fn mididetach(self_: &Device, _flags: i32) -> Result<(), Errno> {
         sc.flags.set(0);
     }
 
-    klist_invalidate(&sc.inbuf.klist);
-    klist_invalidate(&sc.outbuf.klist);
-    klist_free(&sc.inbuf.klist);
-    klist_free(&sc.outbuf.klist);
+    sc.inbuf.klist.invalidate();
+    sc.outbuf.klist.invalidate();
+    sc.inbuf.klist.free();
+    sc.outbuf.klist.free();
 
     Ok(())
 }

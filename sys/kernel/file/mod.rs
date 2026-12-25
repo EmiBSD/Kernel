@@ -62,15 +62,17 @@
 //! file's first `fdinsert` ([`File::install`]); a file that was never installed (an open that
 //! failed) is freed without a close, as the C's `if (fp->f_ops)`.
 //!
-//! The kernel holds the file; what it points at (a vnode, a socket, a pipe, a kqueue) and the
-//! operations on it are `bsd`'s until their subsystems move, reached through [`FileGlue`] (a
-//! bridge of `bridges.toml`): one instantiation, `bsd`'s (`sys/kern/descrip_glue.rs`).
+//! A file points at one of four objects ([`FileData`]: a vnode, a socket, a pipe, a kqueue)
+//! and holds the operations on it as `&'static dyn` [`FileOps`]: `vnops`, `socketops`,
+//! `pipeops` and `kqueueops` are statics of the modules whose files they are
+//! (`fs::vnops`, `net::file`, [`pipe`], [`event`]).
 //!
 //! ## Deviations
-//! - `f_data` is the glue's value ([`FileGlue::Data`], `bsd`'s enum of the four objects) and
-//!   `f_ops` a reference to the glue's operations ([`FileGlue::Ops`]), both written once
+//! - `f_data` is the glue's value ([`FileGlue::Data`], which is [`FileData`] but in the tests)
+//!   and `f_ops` a `&'static dyn FileOps`, two words where the C has one, both written once
 //!   ([`File::install`]); the C writes them as plain members. `kinfo_file` prints the
-//!   object's address ([`FileGlue::data_addr`]) and the operations' address as before.
+//!   object's address ([`FileData::addr`]) and the operations' address as before: each table
+//!   is a `static` of a size, so that no two share an address.
 //! - `f_count` is the handle count ([`FileRef::count`]): the slots, the holders, the knotes
 //!   and the messages in flight (parked references, [`FileRef::forget`]).
 //! - `f_mtx` holds the counters it guards ([`FileStats`]); `f_offset` is an atomic beside
@@ -102,6 +104,12 @@
 //!   (`fo_close(fp, p)`), which drops with the item after `numfiles` falls.
 //! - `filehead` is a `hal::ds::pinlist::PinList` under `fhdlk` ([`FileTables`]), the file's
 //!   `f_list` a `PinEntry`: a file is unlinked by its close before its memory goes, checked.
+//! - N9.7: `f_ops` was a reference to a type of the glue's, `bsd`'s `struct fileops` of
+//!   function pointers with the glue's bodies; now a file holds the trait object itself, the
+//!   four tables are the kernel's, and which table a file has is asked by its type
+//!   ([`File::has_ops`]), where the C compares a function's address (pledge(2)'s
+//!   `fo_ioctl == vn_ioctl`). `f_data`'s enum came here from `bsd` as [`FileData`], whose
+//!   constructors pair each object with its operations.
 //! - The descriptor in flight in a unix-domain message (a raw `struct file *` in an mbuf) is a
 //!   parked reference ([`FileRef::forget`]/[`FileRef::adopt`]), counted by `f_count` as the
 //!   C counts it, adopted once.
@@ -112,6 +120,7 @@ pub mod pipe;
 pub mod select;
 pub mod uio;
 
+use core::any::Any;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
 
@@ -126,7 +135,10 @@ use sysdefs::file::stat::Stat;
 use crate::assert::kpanic;
 use crate::file::descrip::Filedesc;
 use crate::file::event::{Knote, KqRef};
+use crate::file::pipe::PipeEnd;
 use crate::file::uio::Uio;
+use crate::fs::vnode::Vnode;
+use crate::net::socket::SocketRef;
 use crate::proc::cred::CredRef;
 use crate::proc::{ProcGlue, Thread};
 
@@ -180,10 +192,111 @@ pub enum LockOwner {
     File(usize),
 }
 
+/// `maxusers 80` of `GENERIC`, and `NPROCESS` of it (`conf/param.c`).
+const MAXUSERS: i32 = 80;
+const NPROCESS: i32 = 30 + 16 * MAXUSERS;
+/// `maxfiles`' value at boot (`conf/param.c`).
+pub const MAXFILES_DEFAULT: i32 = 5 * (NPROCESS + MAXUSERS) + 80;
+/// \[a\] `maxfiles`: the most files the system may have open (`kern.maxfiles`).
+pub static MAXFILES: AtomicI32 = AtomicI32::new(MAXFILES_DEFAULT);
+/// `numfiles`: actual number of open files (`kern.nfiles`).
+pub static NUMFILES: AtomicI32 = AtomicI32::new(0);
+
+/// `f_data`: the object a file is open on. Its constructors give the operations of such a file
+/// with it, so that no file has another kind's.
+pub enum FileData<P: ProcGlue> {
+    /// `DTYPE_VNODE`: the vnode the file holds a use count on.
+    Vnode(&'static Vnode<P>),
+    /// `DTYPE_SOCKET`: the socket, counted (its last reference goes with the file's).
+    Socket(SocketRef<P>),
+    /// `DTYPE_PIPE`: the pipe this file reads (and whose peer it writes).
+    Pipe(PipeEnd<P>),
+    /// `DTYPE_KQUEUE`: the kqueue, a counted reference that the file drops with its last
+    /// reference (`kqueue_close` terminates the queue first).
+    Kqueue(KqRef<P>),
+    /// A file with no object (the console file of init, `kernel::dev::consfile`).
+    None,
+}
+
+/// A file with no object.
+impl<P: ProcGlue> Default for FileData<P> {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+/// `f_ops` and `f_data` of a file of `P`'s processes.
+type OpsAndData<P> = (&'static dyn FileOps<<P as ProcGlue>::FileGlue>, FileData<P>);
+
+impl<P: ProcGlue> FileData<P> {
+    /// `vnops` and `vp`: the use count that the open took is the file's.
+    pub fn vnode_file(vp: &'static Vnode<P>) -> OpsAndData<P> {
+        (&crate::fs::vnops::VNOPS, Self::Vnode(vp))
+    }
+
+    /// `socketops` and `so`: the reference is the file's.
+    pub fn socket_file(so: SocketRef<P>) -> OpsAndData<P> {
+        (&crate::net::file::SOCKETOPS, Self::Socket(so))
+    }
+
+    /// `pipeops` and the pipe `end`.
+    pub fn pipe_file(end: PipeEnd<P>) -> OpsAndData<P> {
+        (&pipe::PIPEOPS, Self::Pipe(end))
+    }
+
+    /// `kqueueops` and `kq`.
+    pub fn kqueue_file(kq: KqRef<P>) -> OpsAndData<P> {
+        (&event::KQUEUEOPS, Self::Kqueue(kq))
+    }
+
+    /// `(struct vnode *)fp->f_data` of a vnode's file.
+    pub fn vnode(&self) -> Option<&'static Vnode<P>> {
+        match self {
+            Self::Vnode(vp) => Some(vp),
+            _ => None,
+        }
+    }
+
+    /// `(struct socket *)fp->f_data` of a socket's file.
+    pub fn socket(&self) -> Option<&SocketRef<P>> {
+        match self {
+            Self::Socket(so) => Some(so),
+            _ => None,
+        }
+    }
+
+    /// `(struct pipe *)fp->f_data` of a pipe's file.
+    pub fn pipe(&self) -> Option<&PipeEnd<P>> {
+        match self {
+            Self::Pipe(end) => Some(end),
+            _ => None,
+        }
+    }
+
+    /// `(struct kqueue *)fp->f_data` of a kqueue's file.
+    pub fn kqueue(&self) -> Option<&KqRef<P>> {
+        match self {
+            Self::Kqueue(kq) => Some(kq),
+            _ => None,
+        }
+    }
+
+    /// The object's address, as `kinfo_file.f_data` prints it; 0 without one.
+    pub fn addr(&self) -> usize {
+        match self {
+            Self::Vnode(vp) => core::ptr::from_ref::<Vnode<P>>(vp).addr(),
+            Self::Socket(so) => PoolArc::as_ptr(so).addr(),
+            Self::Pipe(end) => end.pair().kinfo(end.dir()).addr,
+            Self::Kqueue(kq) => kq.addr(),
+            Self::None => 0,
+        }
+    }
+}
+
 /// What a file is, written once by [`File::install`]: its operations and its object.
 pub struct Installed<G: FileGlue> {
     /// `f_ops`.
-    pub ops: &'static G::Ops,
+    pub ops: &'static dyn FileOps<G>,
     /// `f_data`.
     pub data: G::Data,
 }
@@ -270,7 +383,7 @@ impl<G: FileGlue> File<G> {
 
     /// Installs what the file is: `f_type`, `f_ops` and `f_data`, once, before the file is
     /// inserted in a table. A second installation is `panic(9)`.
-    pub fn install(&self, ty: i32, ops: &'static G::Ops, data: G::Data) {
+    pub fn install(&self, ty: i32, ops: &'static dyn FileOps<G>, data: G::Data) {
         if self.installed.set(Installed { ops, data }).is_err() {
             kpanic(format_args!("file {:#x}: installed twice", self.addr()));
         }
@@ -283,11 +396,21 @@ impl<G: FileGlue> File<G> {
     }
 
     /// `fp->f_ops`, which every installed file has.
-    pub fn ops(&self) -> &'static G::Ops {
+    pub fn ops(&self) -> &'static dyn FileOps<G> {
         match self.installed.get() {
             Some(i) => i.ops,
             None => kpanic(format_args!("file {:#x}: no f_ops", self.addr())),
         }
+    }
+
+    /// Whether the file's operations are `O`'s (the C's `fp->f_ops == &xxops`, and
+    /// `fp->f_ops->fo_x == xx` of a function that is in one table alone): by their type, so an
+    /// address shared or copied never answers for another. `false` before [`File::install`].
+    pub fn has_ops<O: FileOps<G>>(&self) -> bool {
+        self.installed.get().is_some_and(|i| {
+            let ops: &dyn Any = i.ops;
+            ops.is::<O>()
+        })
     }
 
     /// `fp->f_data`, `None` before [`File::install`].
@@ -537,7 +660,7 @@ pub struct FileTables<G: FileGlue> {
     pub filepl: TypedPool<File<G>>,
     /// `fdesc_pool`, `fdescpl`.
     pub fdescpl: TypedPool<Filedesc<G>>,
-    /// `numfiles`: actual number of open files (the glue's static: `kern.nfiles` reads it).
+    /// `numfiles` ([`NUMFILES`]; a test's tables count in their own).
     pub numfiles: &'static AtomicI32,
 }
 
@@ -556,8 +679,8 @@ impl<G: FileGlue> FileTables<G> {
 }
 
 /// `struct fileops`: the operations on a file of one kind. `read`, `write` and `close` may be
-/// called without the kernel lock held.
-pub trait FileOps<G: FileGlue>: Sync {
+/// called without the kernel lock held. `Any`, so that [`File::has_ops`] can ask which kind.
+pub trait FileOps<G: FileGlue>: Any + Sync {
     /// `fo_read(fp, uio, fflags)`.
     fn read(&self, fp: &File<G>, uio: &mut Uio<'_, G::Proc>, fflags: i32) -> Result<(), Errno>;
     /// `fo_write(fp, uio, fflags)`.
@@ -589,17 +712,27 @@ pub trait FileOps<G: FileGlue>: Sync {
     }
 }
 
-/// What the descriptors need of the subsystems still in `bsd` (decision 9): the object a
-/// file holds and the operations on it, the vnodes of `fd_cdir`/`fd_rdir`, the tables
-/// themselves, the kqueue file's operations and object (N4.4: kqueue is the kernel's, the
-/// `struct fileops` table the glue's), and the calls `kern_descrip.c` and `sys_generic.c`
-/// make into the vnode layer, the sockets and signals. One instantiation, `bsd`'s
-/// (`sys/kern/kern_descrip.rs`); a bridge of `bridges.toml` while `bsd` implements it.
+/// The `int` an `ioctl` argument holds, 0 for one shorter than an `int`.
+pub(crate) fn int_arg(data: &[u8]) -> i32 {
+    data.first_chunk::<4>()
+        .map_or(0, |b| i32::from_ne_bytes(*b))
+}
+
+/// Stores an `int` into an `ioctl` argument.
+pub(crate) fn set_int_arg(data: &mut [u8], v: i32) {
+    if let Some(b) = data.first_chunk_mut::<4>() {
+        *b = v.to_ne_bytes();
+    }
+}
+
+/// What the descriptors need of the one instantiation of the kernel's types (decision 9): the
+/// tables of the open files, the vnodes and the network, the object that a file holds with the
+/// operations of each kind ([`FileData`] and its constructors but in the tests, whose doubles
+/// hold more), the list links, and the calls that a test replaces. `bsd`'s instantiation
+/// (`sys/kern/kern_descrip.rs`) is a bridge of `bridges.toml`.
 pub trait FileGlue: Send + Sync + Sized + 'static {
     /// The threads whose tables these are.
     type Proc: ProcGlue<FileGlue = Self>;
-    /// `struct fileops`: the operations a file is installed with.
-    type Ops: ?Sized + FileOps<Self> + 'static;
     /// `f_data`: the object of a file (a vnode, a socket, a pipe, a kqueue).
     type Data: Send + Sync + 'static;
     /// `f_list`: `filehead`'s adapter ([`file_glue_links!`](crate::file_glue_links)).
@@ -614,14 +747,16 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
 
     /// The open files, `fhdlk` and the pools (one `static` of `bsd`'s).
     fn tables() -> &'static FileTables<Self>;
-    /// `maxfiles` (`kern.maxfiles`).
-    fn maxfiles() -> i32;
+    /// [`MAXFILES`]; a hook so that a test has a limit of its own.
+    fn maxfiles() -> i32 {
+        MAXFILES.load(Ordering::Relaxed)
+    }
     /// `tablefull(tab)`: the "table is full" message.
     fn tablefull(tab: &str);
     /// Whether a socket file's socket is a DNS one (`SS_DNS`: `ioctl(2)` refuses it).
     fn dns_socket(d: &Self::Data) -> bool;
     /// `kqueueops` and the object of a new kqueue file (`dokqueue`'s `f_ops`, `f_data`).
-    fn kqueue_file(kq: KqRef<Self::Proc>) -> (&'static Self::Ops, Self::Data);
+    fn kqueue_file(kq: KqRef<Self::Proc>) -> (&'static dyn FileOps<Self>, Self::Data);
     /// The kqueue a kqueue file's object is (`fp->f_data` of a `DTYPE_KQUEUE` file); `None`
     /// for another object.
     fn kqueue_of(d: &Self::Data) -> Option<&KqRef<Self::Proc>>;
@@ -644,23 +779,25 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     /// and the file's last close gives back (`vn_closefile`).
     fn vnode_file(
         vp: &'static crate::fs::vnode::Vnode<Self::Proc>,
-    ) -> (&'static Self::Ops, Self::Data);
+    ) -> (&'static dyn FileOps<Self>, Self::Data);
     /// `pipeops` and the object of a new pipe file (`dopipe`'s `f_ops` and `f_data`): the
     /// object holds `end`, the file's pipe, which goes with the file's last reference
     /// (`pipe_close`'s `pipe_destroy`).
-    fn pipe_file(end: crate::file::pipe::PipeEnd<Self::Proc>) -> (&'static Self::Ops, Self::Data);
+    fn pipe_file(
+        end: crate::file::pipe::PipeEnd<Self::Proc>,
+    ) -> (&'static dyn FileOps<Self>, Self::Data);
     /// `ptsignal(p, SIGPIPE, STHREAD)`.
     fn sigpipe(p: &Thread<Self::Proc>);
-    /// `uiomove(buf, len, uio)` (`kern_subr.c`, `bsd`'s until the device switch moves, N7):
-    /// moves `buf` (at most `uio_resid` bytes of it) in the uio's direction, a special file's
-    /// block-device read or write through the buffer cache.
-    fn uiomove(buf: &mut [u8], uio: &mut Uio<'_, Self::Proc>) -> Result<(), Errno>;
+    /// `uiomove(buf, len, uio)` ([`uio::uiomove`]), as the kernel's objects call it: a hook only
+    /// so that a test's glue can make a copy fail or wait where it chooses.
+    fn uiomove(buf: &mut [u8], uio: &mut Uio<'_, Self::Proc>) -> Result<(), Errno> {
+        uio::uiomove(buf, uio)
+    }
     /// `uiomove(buf, len, uio)` of a read out of bytes no one writes meanwhile (a socket's
-    /// receive buffer, whose clusters may be shared, so no `&mut` to them exists): a user
-    /// uio through `hal`'s checked `copyout` (`kernel::file::uio::uiomove_user_out`), a kernel one
-    /// (`UIO_SYSSPACE`, nfs's) through `bsd`'s copy until N7, which overrides this.
+    /// receive buffer, whose clusters may be shared, so no `&mut` to them exists;
+    /// [`uio::uiomove_out`]): a hook as [`FileGlue::uiomove`].
     fn uiomove_out(buf: &[u8], uio: &mut Uio<'_, Self::Proc>) -> Result<(), Errno> {
-        crate::file::uio::uiomove_user_out(buf, uio)
+        uio::uiomove_out(buf, uio)
     }
     /// The network's tables of this glue's processes: the domains, the socket pools, the
     /// protocol timeouts (one `static` of `bsd`'s; D-N6.2-7).
@@ -673,20 +810,9 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     /// whose last reference goes with the file's (after `soo_close`'s `soclose`).
     fn socket_file(
         so: crate::net::socket::SocketRef<Self::Proc>,
-    ) -> (&'static Self::Ops, Self::Data);
+    ) -> (&'static dyn FileOps<Self>, Self::Data);
     /// The vnode and mount tables of this glue's processes (one `static` of `bsd`'s).
     fn vfs() -> &'static crate::fs::subr::VfsTables<Self::Proc>;
-
-    /// `rootvp` (`init_main.c`'s global, `bsd`'s until N7, docs/SCAFFOLDING.md): the vnode of
-    /// the root device, which `ffs_mountfs` lets share its device with the swap partition (a
-    /// miniroot's); `None` before a root mount, and for a glue without one.
-    fn rootvp() -> Option<&'static crate::fs::vnode::Vnode<Self::Proc>> {
-        None
-    }
-    /// `rootvp = vp` (`ffs_mountroot`'s `bdevvp(rootdev, &rootvp)`).
-    fn set_rootvp(_vp: Option<&'static crate::fs::vnode::Vnode<Self::Proc>>) {}
-    /// `swapdev_vp = vp` (`ffs_mountroot`'s `bdevvp(swapdev, &swapdev_vp)`).
-    fn set_swapdev_vp(_vp: Option<&'static crate::fs::vnode::Vnode<Self::Proc>>) {}
 }
 
 /// Declares the `filehead` adapter of the glue `$glue` (`hal::pin_adapter!` of `f_list`), in
@@ -777,6 +903,21 @@ mod tests {
 
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);
+
+    /// An `ioctl` argument's `int`: what was stored reads back, in the first four bytes alone;
+    /// a buffer too short for one reads 0 and keeps what it holds.
+    #[test]
+    fn an_ioctl_s_int_argument_reads_back() {
+        let mut data = [0x5au8; 6];
+        set_int_arg(&mut data, -5);
+        assert_eq!(int_arg(&data), -5);
+        assert_eq!(data[4..], [0x5a; 2]);
+        let mut short = [1u8, 2, 3];
+        assert_eq!(int_arg(&short), 0);
+        set_int_arg(&mut short, -5);
+        assert_eq!(short, [1, 2, 3]);
+        assert_eq!(int_arg(&[]), 0);
+    }
 
     /// The operations of the tests' files: the close is recorded, and fails for object 99.
     struct TOps;
@@ -882,6 +1023,70 @@ mod tests {
         drop(fp);
         assert_eq!(file_log(), vec![String::from("close 5 false")]);
         assert_eq!(numfiles(), 0);
+    }
+
+    /// The C's `fp->f_ops == &vnops` and its kin, by type: a file has the operations of its
+    /// kind and no other's, each table at an address of its own (`kinfo_file.f_ops`), and its
+    /// object answers as what it is and as nothing else.
+    #[test]
+    fn a_file_has_the_operations_and_the_object_of_its_kind_alone() {
+        use crate::fs::vnode::VREG;
+        use crate::fs::vnops::VnodeFileOps;
+        use crate::net::file::SocketFileOps;
+        use crate::net::unix::tests::{G, pair, setup, teardown};
+        use crate::{file::event::KqueueFileOps, file::pipe::PipeFileOps, file::pipe::Pipes};
+        static PIPES: Pipes<G> = Pipes::new(testutil::page_memory());
+
+        let (_g, p) = setup();
+        let _ = crate::file::event::kqueue_init::<G>();
+        let _ = PIPES.init(9);
+        let vp = testutil::test_vnode::<G>(VREG, 0);
+        let ((so, a), (_so2, b)) = pair(p, sysdefs::net::socket::SOCK_STREAM);
+        let (r, w) = PIPES.create().unwrap();
+        let kq = crate::file::event::kqueue_alloc::<G>(p.process().fd_ref()).unwrap();
+        let addrs = [
+            core::ptr::from_ref(vp).addr(),
+            PoolArc::as_ptr(&so).addr(),
+            r.pair().kinfo(r.dir()).addr,
+            kq.addr(),
+        ];
+        let kinds = [
+            FileData::vnode_file(vp),
+            FileData::socket_file(so.clone()),
+            FileData::pipe_file(r),
+            FileData::kqueue_file(kq.clone()),
+        ];
+        let mut tables = vec![];
+        for (i, (ops, data)) in kinds.iter().enumerate() {
+            let is = |k: usize| i == k;
+            assert_eq!(data.vnode().is_some(), is(0), "{i}");
+            assert_eq!(data.socket().is_some(), is(1), "{i}");
+            assert_eq!(data.pipe().is_some(), is(2), "{i}");
+            assert_eq!(data.kqueue().is_some(), is(3), "{i}");
+            assert_eq!(data.addr(), addrs[i], "{i}");
+
+            let fp = fnew(p).unwrap();
+            assert!(!fp.has_ops::<VnodeFileOps>(), "not installed");
+            fp.install(DTYPE_VNODE, *ops, TestFileData::default());
+            assert_eq!(fp.has_ops::<VnodeFileOps>(), is(0), "{i}");
+            assert_eq!(fp.has_ops::<SocketFileOps>(), is(1), "{i}");
+            assert_eq!(fp.has_ops::<PipeFileOps>(), is(2), "{i}");
+            assert_eq!(fp.has_ops::<KqueueFileOps>(), is(3), "{i}");
+            tables.push(core::ptr::from_ref(fp.ops()).addr());
+            // Never closed: it holds no object of its kind to close.
+            core::mem::forget(fp);
+        }
+        tables.sort_unstable();
+        tables.dedup();
+        assert_eq!(tables.len(), 4, "an address each");
+        assert_eq!(FileData::<G>::None.addr(), 0);
+
+        drop((kinds, so, _so2, w));
+        crate::file::event::kqueue_terminate(Some(p), &kq);
+        for fd in [a, b] {
+            crate::file::descrip::sys_close(p, fd).unwrap();
+        }
+        teardown();
     }
 
     /// `f_count` through the file (unp_gc's read): the references, never one more, and the

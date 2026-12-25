@@ -18,11 +18,12 @@
 
 /* <CODE> */
 //! The `copyin(9)` family: the `<sys/systm.h>` prototypes `copyin`, `copyout`,
-//! `copyinstr`, `copyoutstr` and `kcopy`, implemented by each architecture's `copy.S`
+//! `copyinstr` and `copyoutstr`, implemented by each architecture's `copy.S`
 //! (`copystr.S` on arm64) with `pcb_onfault` catching the faults.
 //!
 //! Milestone M6 (part a) adds them to the contract; the host double copies within its one
-//! address space. The wrappers the kernel's `hal::user` replaced went at N9.0.5.
+//! address space. The wrappers the kernel's `hal::user` replaced went at N9.0.5, and
+//! `kcopy` with the last `uiomove` here at N9.7 (`hal::user`'s tokens are its holders).
 
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
@@ -48,15 +49,6 @@ pub trait UserCopy {
     /// `copyoutstr(kaddr, uaddr, len, done)`: copies the NUL-terminated string at the start
     /// of `kbuf` to user space (at most `kbuf.len()` bytes); returns the bytes copied.
     fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno>;
-
-    /// `kcopy(src, dst, len)`: a kernel-to-kernel copy that survives a page fault on either
-    /// side (`EFAULT`) instead of panicking.
-    ///
-    /// # Safety
-    ///
-    /// `src` and `dst` are kernel addresses that are mapped for `len` bytes, or whose fault
-    /// is the `EFAULT` the caller expects; the ranges may overlap.
-    unsafe fn kcopy(src: *const u8, dst: *mut u8, len: usize) -> Result<(), Errno>;
 }
 
 /// A structure the kernel copies to or from user space as it is in memory (`struct

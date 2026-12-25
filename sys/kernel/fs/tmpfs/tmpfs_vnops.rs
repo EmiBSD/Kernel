@@ -109,10 +109,6 @@
 //!   `tmpfs_setattr`) go through `ucred`, which panics on `NOCRED`/`FSCRED`, where the C
 //!   would follow a bad pointer. `KASSERT`s on pointers the C then dereferences (an entry's
 //!   node, a node's vnode, the source entry `tmpfs_rename_lock` found) are panics too (LZ's).
-//! - `tmpfs_readlink` of a kernel uio (`UIO_SYSSPACE`: `namei`'s symbolic link, the NFS
-//!   server's) copies the target to a `MAXPATHLEN` buffer on its stack for `bsd`'s `uiomove`,
-//!   which takes a mutable slice (LZ's; D-N5.9-17); a user uio (`readlink(2)`) takes it
-//!   straight from the link's block, as the C's `uiomove` does.
 //! - The rename helpers return what the C stores through out-parameters
 //!   (`RenameEntered`, `RenameLocked`, the intermediate node); their `goto fail<n>`
 //!   ladders are nested labelled blocks (LZ's).
@@ -183,7 +179,7 @@ use crate::file::event::{
     FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_EOF, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME,
     NOTE_REVOKE, NOTE_WRITE,
 };
-use crate::file::uio::{Uio, UioRw, UioSeg, uiomove_user_out};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::cache::{cache_enter, cache_lookup, cache_purge};
 use crate::fs::default;
@@ -191,8 +187,7 @@ use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::lookup_dotdot;
 use crate::fs::mount::{Mount, RenameGuard, vfs_rename_enter};
 use crate::fs::namei::{
-    CREATE, DELETE, HASBUF, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, MAXPATHLEN, PDIRUNLOCK,
-    RENAME, SAVENAME,
+    CREATE, DELETE, HASBUF, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, PDIRUNLOCK, RENAME, SAVENAME,
 };
 use crate::fs::subr::{vaccess, vattr_null, vput, vrecycle, vref, vrele};
 use crate::fs::tmpfs::tmpfs::{
@@ -1030,15 +1025,8 @@ pub fn tmpfs_readlink<G: ProcGlue>(
     let node = vptonode(vp);
     let link = node.link();
     let len = link.len().min(uio.uio_resid);
-    let error = if uio.uio_segflg == UioSeg::UIO_USERSPACE && uio.uio_rw == UioRw::UIO_READ {
-        // Straight from the link's block (immutable for the node's life).
-        uiomove_user_out(&link[..len], uio)
-    } else {
-        // A kernel uio: through bsd's uiomove, from a copy (the module's deviations).
-        let mut buf = [0u8; MAXPATHLEN];
-        buf[..len].copy_from_slice(&link[..len]);
-        <G::FileGlue as FileGlue>::uiomove(&mut buf[..len], uio)
-    };
+    // Straight from the link's block (immutable for the node's life).
+    let error = <G::FileGlue as FileGlue>::uiomove_out(&link[..len], uio);
 
     if vmount(vp).flag() & MNT_NOATIME == 0 {
         tmpfs_update(&node, TMPFS_NODE_ACCESSED);

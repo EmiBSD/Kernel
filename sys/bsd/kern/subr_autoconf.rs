@@ -122,10 +122,12 @@ pub use kernel::dev::autoconf::{AUTOCONF_SERIAL, AUTOCONF_VERBOSE, CONFIG_PENDIN
 use kernel::dev::device::{
     Aux, ConfigRow, DevRef, Device as Node, DriverOps, Ident, Match, UnitTable,
 };
+use kernel::fs::init::rootvp;
 
 use crate::kassert;
-use crate::kern::init_main::{BOOTHOWTO, rootvp};
+use crate::kern::init_main::BOOTHOWTO;
 use crate::kern::kern_malloc::{free, malloc, mallocarray};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic};
 use crate::machine::autoconf::{cfdata, cfroots, device_register, mainbus_cd};
 use crate::sys::device::{
@@ -809,7 +811,7 @@ impl ConfigGlue for BsdConfigGlue {
         BOOTHOWTO.load(Ordering::Relaxed)
     }
     fn root_mounted(&self) -> bool {
-        rootvp().is_some()
+        rootvp::<BsdProcGlue>().is_some()
     }
     fn nam2blk(&self) -> &'static [kernel::dev::disk::Nam2blk] {
         crate::machine::autoconf::nam2blk()

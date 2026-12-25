@@ -36,7 +36,7 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmarks of bsd's malloc(9), statclock and uiomove, N9's "before"
+# Host microbenchmarks of bsd's malloc(9) and statclock, N9's "before"
 # (decision 43; benches/legacy_mem.rs), over host memory loaded as the physical memory, never
 # a kernel image: `cargo bench -p bsd --bench legacy_mem [--profile dev]`.
 [[bench]]

@@ -70,8 +70,8 @@ use sysdefs::base::errno::Errno;
 use sysdefs::proc::pledge::PLEDGE_RPATH;
 
 use crate::dev::device::{FIRMWARE_MAX, M_DEVBUF};
-use crate::file::FileGlue;
 use crate::file::uio::{Iovec, Uio};
+use crate::fs::init::rootvp;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, MAXPATHLEN, NOFOLLOW, NiDirp};
 use crate::fs::subr::{vcount, vput};
@@ -94,7 +94,7 @@ const FIRMWARE_DIR: &[u8] = b"/etc/firmware/";
 /// `ENAMETOOLONG`, `namei`'s and the vnode operations' errors, `EINVAL` for a file that is
 /// not regular or is empty, `E2BIG` for one over [`FIRMWARE_MAX`].
 pub fn loadfirmware<G: ProcGlue>(name: &[u8]) -> Result<MArray<u8>, Errno> {
-    if <G::FileGlue as FileGlue>::rootvp().is_none_or(|rv| vcount(rv) == 0) {
+    if rootvp::<G>().is_none_or(|rv| vcount(rv) == 0) {
         return Err(Errno::EIO);
     }
 
@@ -186,8 +186,11 @@ mod tests {
     // table-driven.
 
     use super::*;
+    use crate::fs::init::set_rootvp;
+    use crate::fs::subr::{bdevvp, vrele};
     use crate::fs::testfs::{self, TestGlue};
     use crate::fs::vnode::{VDIR, VLNK};
+    use sysdefs::base::types::makedev;
 
     #[test]
     fn the_path_fits_with_its_nul_or_is_too_long() {
@@ -242,8 +245,15 @@ mod tests {
         assert_eq!(loadfirmware_at(p, b"/", b"zz").err(), Some(Errno::ENOENT));
         // Nothing left locked or held.
         assert!(!testfs::any_locked());
-        // The test glue has no root device: EIO before any lookup.
+        // No root device yet: EIO before any lookup. With one in use, the lookup of
+        // `/etc/firmware/f`, which testfs's tree has not; released, EIO again.
         assert_eq!(loadfirmware::<TestGlue>(b"f").err(), Some(Errno::EIO));
+        let rv = bdevvp::<TestGlue>(makedev(2, 24)).unwrap().unwrap();
+        set_rootvp(Some(rv));
+        assert_eq!(loadfirmware::<TestGlue>(b"f").err(), Some(Errno::ENOENT));
+        vrele(rv);
+        assert_eq!(loadfirmware::<TestGlue>(b"f").err(), Some(Errno::EIO));
+        set_rootvp::<TestGlue>(None);
     }
 }
 /* </TESTS> */

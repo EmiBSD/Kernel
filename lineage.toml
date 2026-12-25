@@ -2078,8 +2078,8 @@ kind = "moved"
 rust = "sys/bsd/arch/arm64/arm64/mem.rs"
 lz = ["sys/arch/arm64/arm64/mem.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs"]
-notes = "mmopen, mmclose, mmrw (/dev/mem a page at a time under physlock through the direct map instead of a pmap_enter at vmmap, copied with kcopy; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; wip until uvm_kernacc"
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs"]
+notes = "mmopen, mmclose, mmrw (/dev/mem a page at a time under physlock through the direct map instead of a pmap_enter at vmmap, copied with kcopy; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; wip until uvm_kernacc; N9.7: the physical copy goes through its own hal::user::PhysKcopyToken, taken at boot"
 
 [[module]]
 rust = "sys/bsd/arch/arm64/arm64/vm_machdep.rs"
@@ -2583,7 +2583,7 @@ status = "inherited"
 rust = "sys/bsd/conf/param.rs"
 lz = ["sys/conf/param.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/bio.rs"]
+adapted_by = ["sys/kernel/fs/bio.rs", "sys/kernel/file/mod.rs"]
 notes = "M2: hz, tick, tick_nsec, utc_offset as atomics; maxprocess/maxthread/maxfiles/nmbclust/bufcachepercent/bufpages/fscale, SysV IPC limits and utsname come with their subsystems; M5: MAXUSERS (80, GENERIC), NPROCESS/NTEXT/NVNODE, maxprocess, maxthread, maxfiles; M7b: nmbclust (AtomicI64, NMBCLUSTERS); kern_sysctl.c: fscale; vfs stage 1: initialvnodes (INITIALVNODES = NVNODE); vfs stage 2: bufcachepercent (BUFCACHEPERCENT 20) and bufpages (BUFPAGES 0), lowercase atomics beside the constants"
 
 [[module]]
@@ -3591,7 +3591,7 @@ unsafe_left = [
     { item = "db_addr_as", paid_by = "N9" },
     { item = "DB_LAST_COMMAND", paid_by = "N9" },
 ]
-notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_first, through kern_subr's take_token; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
+notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_first; its take_token and held_token, kern_subr's until N9.7, live here; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
 license = "Mach notice"
 [[module.fn]]
 lz = "sys/ddb/db_command.rs::DbFncallFn"
@@ -4092,7 +4092,7 @@ notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that 
 rust = "sys/bsd/dev/cons.rs"
 lz = ["sys/dev/cons.rs"]
 status = "redesigned"
-notes = "N7.9b1: the shim of kernel::dev::cons for bsd's device switch: row 0's entry points (cnopen..cnkqfilter, CONSMAJOR) with bsd's signatures, each one call into the kernel's over BsdProcGlue, and constty()/set_constty() on the glue (subr_prf); the table, cn_tab, cn_devvp, the CN_* priorities and the polled routines are the kernel's (bsd's readers call them directly; a cfg(machine_x86) re-export of cn_tab, cngetc and cnpollc for the frozen amd64 machine code, N10); LZ's three unsafe gone; paid by the device switch (N8)"
+notes = "N9.7: only constty()/set_constty() on the glue stay (subr_prf): the entry points went with consfile.rs, their last user; N7.9b1: the shim of kernel::dev::cons for bsd's device switch: row 0's entry points (cnopen..cnkqfilter, CONSMAJOR) with bsd's signatures, each one call into the kernel's over BsdProcGlue, and constty()/set_constty() on the glue (subr_prf); the table, cn_tab, cn_devvp, the CN_* priorities and the polled routines are the kernel's (bsd's readers call them directly; a cfg(machine_x86) re-export of cn_tab, cngetc and cnpollc for the frozen amd64 machine code, N10); LZ's three unsafe gone; paid by the device switch (N8)"
 
 [[module]]
 rust = "sys/bsd/dev/gpio/gpio.rs"
@@ -4348,7 +4348,8 @@ notes = "M16c: CSR/BCR numbers and bits, init block mode, chip ids; function-lik
 [[module]]
 rust = "sys/bsd/dev/ic/lpt.rs"
 lz = ["sys/dev/ic/lpt.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/file/uio.rs"]
 notes = "M16d: the whole file: lpt_port_test (bool), lpt_attach_common, lptopen (prime, wait for ready, the C's return of tsleep's 0 kept), lpt_not_ready (log), lptwakeup, lptclose, lptpushbytes (polled with the adaptive spin, or interrupt-driven), lptwrite, lptintr, lpt_activate; lptclose/lptwrite return ENXIO for a unit with no device where the C dereferences cd_devs; LPRINTF (DEBUG && notdef) not carried; cdevsw 16 with NLPT 1 on amd64, 0 on arm64; smoke-lpt: bytes reach QEMU's parallel chardev"
 
 [[module]]
@@ -4665,7 +4666,7 @@ status = "inherited"
 rust = "sys/bsd/dev/midi.rs"
 lz = ["sys/dev/midi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs"]
+adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs", "sys/kernel/file/uio.rs"]
 notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI; N7.12c: it also defines struct audio_attach_args (AudioAttachArgs, moved here from bsd's audio edge dev/audio_if.rs when the edge went; LZ's item is covered by the kernel audio_if.rs row's AudioAttachArgs fn row) and takes AUDIODEV_TYPE_MIDI from kernel::dev::audio_if; paid with eap at N10 (docs/SCAFFOLDING.md)"
 
 [[module]]
@@ -11462,7 +11463,7 @@ kind = "merged"
 rust = "sys/bsd/kern/init_main.rs"
 lz = ["sys/kern/init_main.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/kernel/proc/exec.rs", "sys/hal/mem/poolcore.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/kernel/proc/exec.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/fs/init.rs"]
 notes = "N8.9b: start_init execs through proc_glue's sys_execve, the kernel's; M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
 
 [[module]]
@@ -11482,13 +11483,18 @@ notes = "M5: clockintr_cpu_init, clockintr_trigger, clockintr_dispatch, clockint
 rust = "sys/bsd/kern/kern_descrip.rs"
 lz = ["sys/kern/kern_descrip.rs", "sys/sys/file.rs"]
 status = "redesigned"
-notes = "N8.9c: BsdFileGlue's three pledge legs gone (kernel::proc::pledge); N4.3: the glue of bsd's descriptors over kernel::file and kernel::file::descrip (BsdFileGlue, BsdFileData, BsdFdKq, the open files' tables and NUMFILES, the sysent[] rows of dup..getdtablecount, filedescopen, the bsd-signature wrappers falloc/fnew/closef/fd_getfile_mode/file_count); LZ's path kept (the frozen amd64 conf.rs imports filedescopen from it), so no [[dropped]]; N5.3: BsdFileGlue's namei members (LZ's Componentname and Nameidata, UnveilMatch, vnode_of) until the switch; its Stat and Vnode types and vref, vrele and stat legs gone; then the namei, cache, lockf, abortop and session_ttyvp_take legs with the switch, and the vnode file legs (stall_wait, advlock, pathconf, isatty, position_check, vnode_revoked, vnode_ops, getcwd: the kernel's descriptors, kqueue and sysctl read the kernel vnode through vnode_of)"
+notes = "N9.7: BsdFileData is the alias of kernel::file::FileData over BsdProcGlue, FileGlue::Ops, NUMFILES and maxfiles left the glue; N8.9c: BsdFileGlue's three pledge legs gone (kernel::proc::pledge); N4.3: the glue of bsd's descriptors over kernel::file and kernel::file::descrip (BsdFileGlue, BsdFileData, BsdFdKq, the open files' tables and NUMFILES, the sysent[] rows of dup..getdtablecount, filedescopen, the bsd-signature wrappers falloc/fnew/closef/fd_getfile_mode/file_count); LZ's path kept (the frozen amd64 conf.rs imports filedescopen from it), so no [[dropped]]; N5.3: BsdFileGlue's namei members (LZ's Componentname and Nameidata, UnveilMatch, vnode_of) until the switch; its Stat and Vnode types and vref, vrele and stat legs gone; then the namei, cache, lockf, abortop and session_ttyvp_take legs with the switch, and the vnode file legs (stall_wait, advlock, pathconf, isatty, position_check, vnode_revoked, vnode_ops, getcwd: the kernel's descriptors, kqueue and sysctl read the kernel vnode through vnode_of)"
+
+[[module.fn]]
+lz = "sys/kern/kern_descrip.rs::NUMFILES"
+native = ["sys/kernel/file/mod.rs::NUMFILES"]
+kind = "moved"
 
 [[module]]
 rust = "sys/bsd/kern/kern_event.rs"
 lz = ["sys/kern/kern_event.rs"]
 status = "redesigned"
-notes = "N4.4: kern_event.c's body is sys/kernel/file/event.rs; this path keeps bsd's glue (KQUEUEOPS, dead_filtops, the klist_*/knote names over kernel::file::event::Klist, the sysent[] rows, kqueue_kinfo) with 0 unsafe (LZ 70), forbid on its mod line"
+notes = "N4.4: kern_event.c's body is sys/kernel/file/event.rs, and since N9.7 kqueueops, the klist_* calls and kqueue_kinfo too; this path keeps the three sysent[] rows, the pools' boot calls, the re-exports and the host tests' helpers, 0 unsafe (LZ 70), forbid on its mod line"
 
 [[module]]
 rust = "sys/bsd/kern/kern_kthread.rs"
@@ -11544,7 +11550,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/socket_glue.rs"
 lz = ["sys/kern/uipc_syscalls.rs", "sys/kern/sys_socket.rs"]
 status = "redesigned"
-notes = "N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and sys/kernel/net/file.rs (the pipe_glue precedent), bsd's uipc_syscalls.rs and sys_socket.rs gone: the sysent[] rows of the nineteen socket calls (struct sys_*_args unpacked into the kernel's typed arguments, retval[0] set) and of setrtable/getrtable over kernel::proc::prot, SOCKET_ENTRIES (KernelApi::socket, mi_syscall on the same rows through kern_descrip::native), socketops over SocketFileOps with fp_install and fp_socket for kern_descrip, kern_sysctl and nfs; forbid (0 unsafe): BsdIfLegacy, sys_socket.rs's other item, is sys/net/if_.rs's (the interface layer's legs, beside ifioctl and net_tq)"
+notes = "N9.7: socketops, fp_install and fp_socket gone (kernel::net::file::SOCKETOPS, kernel::file::FileData::socket): the sysent[] rows alone; N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and sys/kernel/net/file.rs (the pipe_glue precedent), bsd's uipc_syscalls.rs and sys_socket.rs gone: the sysent[] rows of the nineteen socket calls (struct sys_*_args unpacked into the kernel's typed arguments, retval[0] set) and of setrtable/getrtable over kernel::proc::prot, SOCKET_ENTRIES (KernelApi::socket, mi_syscall on the same rows through kern_descrip::native), socketops over SocketFileOps with fp_install and fp_socket for kern_descrip, kern_sysctl and nfs; forbid (0 unsafe): BsdIfLegacy, sys_socket.rs's other item, is sys/net/if_.rs's (the interface layer's legs, beside ifioctl and net_tq)"
 
 [[module]]
 rust = "sys/bsd/kern/proc_glue.rs"
@@ -11820,13 +11826,6 @@ status = "redesigned"
 notes = "N4.5c: bsd's names over hal::cpu::softintr (softintr_init checks the queues, softintr_dispatch, softintr_establish, softintr_disestablish with its sched_barrier between hal's two steps, softintr_schedule); 0 unsafe (LZ 10), forbid on its mod line"
 
 [[module]]
-rust = "sys/bsd/kern/kern_subr.rs"
-adapted_by = ["sys/hal/arch/arm64/copy.rs", "sys/kernel/file/mod.rs", "sys/kernel/sched/mod.rs"]
-lz = ["sys/kern/kern_subr.rs"]
-status = "adapted"
-notes = "M5: hashinit (returns the table as a slice) and hashfree; the hooks (hook_establish/disestablish, dohooks) wait for their first user; M7b (kern_descrip.c): uiomove (the kernel buffer as a slice; UIO_SYSSPACE through kcopy) and ureadc; PMAP_CHECK_COPYIN not configured; host tests; N4.8b review: kcopy_take, called first by hal_bridges_register before any kernel or ABI code runs, holds hal's one KcopyToken in KCOPY (panic when another took it); kcopy_token reads it; N8: its own body changed too: uiomove's and ureadc's sums of uio_offset wrap, as the C's off_t"
-
-[[module]]
 rust = "sys/bsd/kern/kern_synch.rs"
 lz = ["sys/kern/kern_synch.rs"]
 status = "redesigned"
@@ -11884,7 +11883,7 @@ notes = "N8.9c: sys_pledge, row 108 over kernel::proc::pledge::sys_pledge; M2: r
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/arm64/fdt.rs"]
+adapted_by = ["sys/kernel/dev/autoconf.rs", "sys/kernel/dev/device.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/pv/virtio.rs", "sys/kernel/dev/bus_dma.rs", "sys/kernel/dev/arm64/fdt.rs", "sys/kernel/fs/init.rs"]
 notes = "N7.14a: the presenter door goes (present_aux, machine::autoconf's present_aux, config_found_typed, the host's HostTypedArgs/HostLegacyArgs and the presenter's test): with_aux lends a legacy argument as it is and answers None for a typed one, so a native bus's argument probes 0 at a legacy row and panics at its attach; N7.3d: present_aux no longer asks virtio's presenter (gone with bsd's transports), and the two shim tests of the virtio edge went with it; N7.10a: present_aux asks usb(4)'s presenter (dev/usb/usb_native.rs's present) after pci's; N7.5d: present_aux asks pci(4)'s presenter (dev/pci/pci_native.rs's present) after virtio's; N7.1a: the shim over kernel::dev::autoconf, every LZ name and signature kept for bsd's drivers (U4) and no logic of its own: impl ConfigRow and DriverOps for Cfdata (the DriverOps bridge), BsdConfigGlue (the ConfigGlue bridge, cfdata[] lent once per walk), LegacySoftc holding the node's dv_ref, node_of (a shadow node for a device made by hand), the cd_devs/cd_ndevs mirror kept by the kernel's hooks, device_hold for parsedisk, and the re-exports of AUTOCONF_SERIAL/CONFIG_PENDING/AUTOCONF_VERBOSE; docs/SCAFFOLDING.md; goes with the last legacy driver (N7.14); N7.2b1a: a native row's ConfigRow::driver is its cf_native, ConfigRow::loc is cf_loc; legacy_device lends a native node a shadow header (a legacy header of the header alone, written from the node by new_header, the allocation make_softc uses, held in Device::legacy_shadow as an owning LegacySoftc), node_of names it back through ConfigRow::driver(cf).units(), with_aux replaces aux_ptr (Aux::Typed through the shim's one door present_aux, which tries the machine's presenter first and gets the machine-independent buses' presenters as they arrive: none lent = no match, at attach a panic), view and release_softc refuse a native node's softc (legacy_softc, claimed_softc), BsdConfigGlue::device_register skips native nodes and ::mainbus follows mainbus_cd's row; N7.3a: config_found_typed (a legacy bus's Aux::Typed offer, a legacy virtio transport's kernel VirtioArgs), and the door tries virtio's presenter (dev/pv/virtio_native.rs) after the machine's; N7.4f: config_found_sm hands a scsibus row (print = scsiprint) to the SCSI edge's scsibus_config_found, and config_detach lets the edge free a bus's legacy header after the kernel's detach (scsi/scsi_native.rs); N7.10e part Z: present_aux no longer asks usb(4)'s presenter (gone with the legacy edge dev/usb/usb_native.rs, whose class drivers are all the kernel's); N7.7h: config_found_sm's scsibus turn, config_detach's door and legacy_device_ptr gone with bsd's SCSI edge (scsi/scsi_native.rs, no arm64 user left)"
 
 [[module]]
@@ -11943,11 +11942,11 @@ notes = "N4.3: read/write/ioctl/utrace bodies moved into sys/kernel/file/descrip
 rust = "sys/bsd/kern/pipe_glue.rs"
 lz = ["sys/kern/sys_pipe.rs"]
 status = "redesigned"
-notes = "N2.6: the 0-unsafe call-site adapter of sys/kernel/file/pipe.rs (listed as such, docs/ROADMAP.md N2): PIPEOPS and the three filterops over the kernel pair, dopipe's descriptor work (PipeFiles), the per-pipe klist and sigio (PipeGlue, recycled PipeKlists), the sysent entries and pipe_init; goes at N4 with descriptors and kqueue (N4.4: the klist, N4.5b: the sigio left; N5.0: the clock, the filterops and their filt_pipe* functions are the kernel's, BsdPipeGlue gone, BsdFileGlue::pipe_of answers a pipe file's end; dopipe is kernel::file::pipe::Pipes::dopipe over the kernel's descriptors, BsdFiles/PipeFile go, BsdFileGlue::pipe_file gives PIPEOPS and BsdFileData::Pipe(end), pipe_stat reads f_cred)"
+notes = "N9.7: what is left of the 0-unsafe adapter of sys/kernel/file/pipe.rs: PIPES, the one Pipes over BsdProcGlue, the two sysent[] rows and pipe_init; pipeops and its functions are kernel::file::pipe's (N2.6: the pair; N4.4: the klist; N4.5b: the sigio; N5.0: the clock, the filters and dopipe)"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::fp_pipe"
-native = ["pipe_of"]
+native = ["sys/kernel/file/pipe.rs::pipe_of"]
 kind = "renamed"
 
 [[module.fn]]
@@ -11973,32 +11972,32 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_read"
-native = ["pipe_read", "sys/kernel/file/pipe.rs::PipePair::read"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::read", "sys/kernel/file/pipe.rs::PipePair::read"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_write"
-native = ["pipe_write", "sys/kernel/file/pipe.rs::PipePair::write"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::write", "sys/kernel/file/pipe.rs::PipePair::write"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_ioctl"
-native = ["pipe_ioctl", "sys/kernel/file/pipe.rs::PipePair::ioctl"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::ioctl", "sys/kernel/file/pipe.rs::PipePair::ioctl"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_stat"
-native = ["pipe_stat", "sys/kernel/file/pipe.rs::PipePair::stat"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::stat", "sys/kernel/file/pipe.rs::PipePair::stat"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_close"
-native = ["pipe_close", "sys/kernel/file/pipe.rs::PipeEnd::drop"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::close", "sys/kernel/file/pipe.rs::PipeEnd::drop"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::pipe_kqfilter"
-native = ["pipe_kqfilter", "sys/kernel/file/pipe.rs::PipePair::kqfilter"]
+native = ["sys/kernel/file/pipe.rs::PipeFileOps::kqfilter", "sys/kernel/file/pipe.rs::PipePair::kqfilter"]
 kind = "split"
 
 [[module.fn]]
@@ -12022,7 +12021,7 @@ license = "none"
 rust = "sys/bsd/kern/tty.rs"
 lz = ["sys/kern/tty.rs"]
 status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq, TtyUio (uiomove for the kernel's tty), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
+notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq (its TtyUio is gone since N9.7: a kernel Uio is the UioMove the kernel's tty takes), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
 
 [[module]]
 rust = "sys/bsd/kern/tty_conf.rs"
@@ -14647,7 +14646,9 @@ notes = "N4.8a: the structures and constants are kernel::time::clockintr's (re-e
 [[module]]
 rust = "sys/bsd/sys/conf.rs"
 lz = ["sys/sys/conf.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/file/event.rs"]
+notes = "N9.7: seltrue_kqfilter(dev, kn) here, over kernel::file::event's, where kern_event.rs had it for this file alone"
 
 [[module]]
 rust = "sys/bsd/sys/device.rs"
@@ -14728,7 +14729,7 @@ status = "inherited"
 rust = "sys/bsd/sys/file.rs"
 lz = ["sys/sys/file.rs"]
 status = "redesigned"
-notes = "N4.3: the adapter of kernel::file: File/FileRef over BsdFileGlue, the DTYPE/FIF/FO constants, struct fileops as bsd's vectors are written (FileOps implemented over its fn pointers), FileExt (vnode, f_cred_ptr), fref/frele/foffset"
+notes = "N4.3: the adapter of kernel::file: File/FileRef over BsdFileGlue, the DTYPE/FIF/FO constants, frele; N9.7: struct fileops and FileExt gone (kernel::file::FileOps as a dyn, kernel::file::FileData)"
 
 [[module]]
 rust = "sys/bsd/sys/filedesc.rs"
@@ -21431,7 +21432,7 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/tty/tty_tty.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/kernel/proc/pledge.rs"]
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/tty/tty_tty.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/kernel/proc/pledge.rs", "sys/kernel/file/mod.rs"]
 notes = "N8.9c: the six tests of pledge(2)'s device ioctls over this switch's rows (ptc, bpf, pf, disklabel, ptm, audio), from bsd's kern_pledge.rs; N8.9b: getnulldev, the machine's, through the switch; N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs; N8.8b: cn(4)'s row (0) native, the serial slot (SERIAL_ROW, set once by pluart_init_cons in place of cdevsw[maj] = pluartdev, answered for major 8), legacy_major_of (the C's open-address loop over the rows still legacy: com_major, chr_major), chr_major's pluart arm gone; the literal table of the native rows (macro, members, type, flags) and its tests against the rows, the old table and conf.c; the ptys, ptm and the disks (bdev_role_native, bdevsw[]'s native rows) are native too, chr_major's sd and cd arms gone; klog, filedesc, bpf, random, bio, fuse and ipmi native; wsdisplay, wskbd, wsmouse and wsmux native, their chr_major arms gone; usb, uhid, ugen and ucom native, chr_major knows no name left"
 
 [[module]]
@@ -22032,9 +22033,17 @@ notes = "N5.2: vfs_default.c's generic operations taking the C's arguments (the 
 [[module]]
 rust = "sys/kernel/fs/init.rs"
 crate = "kernel"
-lz = ["sys/kern/vfs_init.rs"]
+lz = ["sys/kern/vfs_init.rs", "sys/kern/init_main.rs"]
 status = "redesigned"
-notes = "N5.2: vfsinit over the table bsd hands it (vfsconflist stays bsd's: the cfgs, order and type numbers), vfs_byname, vfs_bytypenum, rootvnode a Link of the tables (LZ's AtomicPtr and its unsafe deref go); namei_pool and nchinit are bsd's (N5.3)"
+notes = "N9.7: rootvp and swapdev_vp (init_main.c's) with their setters, two Links of the tables where they were bsd's AtomicPtrs behind three hooks of FileGlue; N5.2: vfsinit over the table bsd hands it (vfsconflist stays bsd's: the cfgs, order and type numbers), vfs_byname, vfs_bytypenum, rootvnode a Link of the tables (LZ's AtomicPtr and its unsafe deref go); namei_pool and nchinit are bsd's (N5.3)"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::ROOTVP"
+native = ["sys/kernel/fs/subr.rs::VfsTables"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/init_main.rs::SWAPDEV_VP"
+native = ["sys/kernel/fs/subr.rs::VfsTables"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/kern/vfs_init.rs::ROOTVNODE"
 native = ["sys/kernel/fs/subr.rs::VfsTables"]
@@ -22150,7 +22159,7 @@ rust = "sys/kernel/fs/subr.rs"
 crate = "kernel"
 lz = ["sys/kern/vfs_subr.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N5.2: vfs_subr.c's vnode table and helpers over VfsTables<G> (one per glue: the vnode BoxPool, items leaked; the free and hold lists under one Mutexed at IPL_BIO; the mount lists, speclisth and the syncer wheel; the Vnops registry by address, VopsId; rootvnode; the device switch); getnewvnode, insmntque, bdevvp, cdevvp, getdevvp, checkalias, vget, vref, vputonfreelist, vput, vrele, vhold, vdrop, vfs_mount_foreach_vnode, vflush, vclean, vrecycle, vgone, vgonel, vfinddev, vdevgone, vcount, vprint, printlockedvnodes, vfs_sysctl as the SysctlNode VfsSysctl, vfs_mountedon, vaccess, vnoperm, vfs_stall, vfs_stall_barrier, vwaitforio, vinvalbuf, vflushbuf, copy_statfs_info; the vnode's BufVnode and VnodeOps impls (from vfs_subr.rs and vm_bsd.rs); the shutdown trio and the NFS export list stay bsd's (D-N5.2-7); N5.3: VfsTables gains namei_pool, nch_pool, the name cache (part 0 of NCLOCK) and nchstats; vfs_test_reset forgets the cache; N5.7c2: hashinit (kern_subr.c's hashinit(9), LZ's kern_subr.rs one, over PinList chains in an MArray; kern_subr.rs listed for it, its other items bsd's) and siphash_key, shared by the UFS inode hash and msdosfs's denode hash; VfsTables gains msdosfs's MsdosfsTables (feature msdosfs), appended last; vfs_test_reset forgets the denode hash; N5.8c1: cd9660's IsofsTables (feature cd9660) after it; N5.8u1: udf's UdfTables (feature udf), appended last (the three pools, nothing for vfs_test_reset to forget: a second udf_init keeps them); N5.9t1: tmpfs's TmpfsTables (feature tmpfs), appended last, vfs_test_reset zeroes its byte counters; N5.9f1: fuse's FuseTables (feature fuse), appended last, vfs_test_reset forgets its inode hash and zeroes its counters (fuse_test_reset); N7.boot9: the shutdown trio from bsd's vfs_subr.rs (vfs_unmountall(p) over mountlist_safe(true) and dounmount with one retry, vfs_shutdown (acct_shutdown, the sync and unmount unless hal::cpu::panicking, the registered sr_quiesce, vfs_syncwait's verdict), vfs_syncwait (bufhead_busy and the dirty queue's head, the kernel lock released around delay; the C's post-decrement of dcount)), for the kernel's boot(9); N7.7f part D: vfs_shutdown calls softraid::sr_quiesce by name (softraid(4) is the kernel's); N8.8c: vcount_less_ctty, vcount without /dev/tty's calls in flight, both over one walk (vcount_of)"
+notes = "N9.7: VfsTables holds rootvp and swapdev_vp; N5.2: vfs_subr.c's vnode table and helpers over VfsTables<G> (one per glue: the vnode BoxPool, items leaked; the free and hold lists under one Mutexed at IPL_BIO; the mount lists, speclisth and the syncer wheel; the Vnops registry by address, VopsId; rootvnode; the device switch); getnewvnode, insmntque, bdevvp, cdevvp, getdevvp, checkalias, vget, vref, vputonfreelist, vput, vrele, vhold, vdrop, vfs_mount_foreach_vnode, vflush, vclean, vrecycle, vgone, vgonel, vfinddev, vdevgone, vcount, vprint, printlockedvnodes, vfs_sysctl as the SysctlNode VfsSysctl, vfs_mountedon, vaccess, vnoperm, vfs_stall, vfs_stall_barrier, vwaitforio, vinvalbuf, vflushbuf, copy_statfs_info; the vnode's BufVnode and VnodeOps impls (from vfs_subr.rs and vm_bsd.rs); the shutdown trio and the NFS export list stay bsd's (D-N5.2-7); N5.3: VfsTables gains namei_pool, nch_pool, the name cache (part 0 of NCLOCK) and nchstats; vfs_test_reset forgets the cache; N5.7c2: hashinit (kern_subr.c's hashinit(9), LZ's kern_subr.rs one, over PinList chains in an MArray; kern_subr.rs listed for it, its other items bsd's) and siphash_key, shared by the UFS inode hash and msdosfs's denode hash; VfsTables gains msdosfs's MsdosfsTables (feature msdosfs), appended last; vfs_test_reset forgets the denode hash; N5.8c1: cd9660's IsofsTables (feature cd9660) after it; N5.8u1: udf's UdfTables (feature udf), appended last (the three pools, nothing for vfs_test_reset to forget: a second udf_init keeps them); N5.9t1: tmpfs's TmpfsTables (feature tmpfs), appended last, vfs_test_reset zeroes its byte counters; N5.9f1: fuse's FuseTables (feature fuse), appended last, vfs_test_reset forgets its inode hash and zeroes its counters (fuse_test_reset); N7.boot9: the shutdown trio from bsd's vfs_subr.rs (vfs_unmountall(p) over mountlist_safe(true) and dounmount with one retry, vfs_shutdown (acct_shutdown, the sync and unmount unless hal::cpu::panicking, the registered sr_quiesce, vfs_syncwait's verdict), vfs_syncwait (bufhead_busy and the dirty queue's head, the kernel lock released around delay; the C's post-decrement of dcount)), for the kernel's boot(9); N7.7f part D: vfs_shutdown calls softraid::sr_quiesce by name (softraid(4) is the kernel's); N8.8c: vcount_less_ctty, vcount without /dev/tty's calls in flight, both over one walk (vcount_of)"
 [[module.fn]]
 lz = "sys/kern/vfs_subr.rs::IFTOVT_TAB"
 native = ["sys/kernel/fs/vnode.rs::IFTOVT_TAB"]
@@ -24771,7 +24780,7 @@ rust = "sys/kernel/fs/isofs/cd9660/cd9660_vfsops.rs"
 crate = "kernel"
 lz = ["sys/isofs/cd9660/cd9660_vfsops.rs"]
 status = "redesigned"
-notes = "N5.8c2 (unwired until the switch): cd9660_mountroot over FileGlue's rootvp/swapdev_vp, cd9660_mount (the device by namei, the export update through FileGlue::vfs_export, mount_info the caller's bytes with iso_mountfs's flags), iso_mountfs (the descriptors' members read at their offset_of! in the buffer tokens, the C's checks in the C's order and errnos, the struct iso_mnt built whole and published counted in the mount's typed slot, the supplementary descriptor released before the Rock Ridge check with its root record copied, D-N5.8-R1, the root block named to the Rock Ridge walk as held, D-N5.8-U1, D-N5.7-U5's malloc shim on the error path after the C's malloc), iso_volume_label (the label spoof's parser over a reader of a descriptor's first ISO_LABEL_HEAD bytes; the shell is bsd's subr_disk.rs at the switch), unmount (take_node after vflush), root, quotactl, statfs, sync, fhtovp (ifid_ino zero-extended, D-N5.8-U2), vget (the alien check kept), vget_internal (the node published counted into the vnode's slot, hashed, the record the caller's view or a device token whose block the Rock Ridge analysis is told, the attributes' one writer, the node moved to a device alias as ext2fs_vinit), vptofh; Cd9660Vfs<G>::VFS, one impl Vfs<G>; sysctl the trait's default; 0 unsafe (LZ: 11)"
+notes = "N5.8c2 (unwired until the switch): cd9660_mountroot over FileGlue's rootvp/swapdev_vp (N9.7: kernel::fs::init's), cd9660_mount (the device by namei, the export update through FileGlue::vfs_export, mount_info the caller's bytes with iso_mountfs's flags), iso_mountfs (the descriptors' members read at their offset_of! in the buffer tokens, the C's checks in the C's order and errnos, the struct iso_mnt built whole and published counted in the mount's typed slot, the supplementary descriptor released before the Rock Ridge check with its root record copied, D-N5.8-R1, the root block named to the Rock Ridge walk as held, D-N5.8-U1, D-N5.7-U5's malloc shim on the error path after the C's malloc), iso_volume_label (the label spoof's parser over a reader of a descriptor's first ISO_LABEL_HEAD bytes; the shell is bsd's subr_disk.rs at the switch), unmount (take_node after vflush), root, quotactl, statfs, sync, fhtovp (ifid_ino zero-extended, D-N5.8-U2), vget (the alien check kept), vget_internal (the node published counted into the vnode's slot, hashed, the record the caller's view or a device token whose block the Rock Ridge analysis is told, the attributes' one writer, the node moved to a device alias as ext2fs_vinit), vptofh; Cd9660Vfs<G>::VFS, one impl Vfs<G>; sysctl the trait's default; 0 unsafe (LZ: 11)"
 
 [[module.fn]]
 lz = "sys/isofs/cd9660/cd9660_vfsops.rs::CD9660_VFSOPS"
@@ -24864,7 +24873,7 @@ native = ["sys/kernel/fs/bio.rs::VnodeBufs"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/kern/vfs_vnops.rs::File::vnode"
-native = ["sys/bsd/sys/file.rs::File::vnode"]
+native = ["sys/kernel/file/mod.rs::FileData::vnode"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/sys/vnode.rs::Vnode::op"
@@ -25567,8 +25576,9 @@ rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
 reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD; N7.12b: row 56 (ipmi* at fdt?) is the kernel's ipmi(4) (Cfdata::native of the kernel's IPMI_FDT); N7.11a part C: ACPI_FDT, the kernel's acpi(4) attachment (a Typed<AcpiFdtDriver<BsdProcGlue>>), named by no row until N7.11a part D flips row 41 (acpi0 at mainbus?) from bsd's ACPI_FDT_CA; N7.14b: the last hand-written DriverOps go typed (Typed statics, same rows and order): rows 6 and 45 (pluart) name PLUART_FDT and PLUART_ACPI, the typed PluartFdt and PluartAcpi over BsdProcGlue; N8.4b: pdevinit[]'s wg names the kernel's wgattach::<BsdProcGlue> (kernel::net::if_wg)"
 
 [[extra]]
-rust = "sys/bsd/dev/consfile.rs"
-reason = "stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
+rust = "sys/kernel/dev/consfile.rs"
+crate = "kernel"
+reason = "N9.7: in the kernel, generic over the process glue; stand-in until /dev/console can be opened (a root file system with /dev): the console as a struct file (DTYPE_CONSFILE) that start_init installs at descriptors 0, 1 and 2 of init through falloc/fdinsert; since M8 its fileops are what vn_read/vn_write/vn_ioctl/vn_close would do for the console's vnode: cnopen at attach, cnread/cnwrite (IO_NDELAY for FNONBLOCK), cnioctl (FIONBIO/FIOASYNC are the file's), cnkqfilter, cnclose; the polled cnputc/cngetc path is kept for a console that is not a tty; M11e: every operation runs under the kernel lock, as the vn_* operations it replaces do (read(2) and write(2) are SY_NOLOCK)"
 
 [[extra]]
 rust = "sys/bsd/kern/rust_alloc.rs"
@@ -27710,7 +27720,7 @@ reason = "hal runtime, written new (N7.9a/c, 9ac1): FrameBuf, a frame buffer as 
 [[extra]]
 rust = "sys/hal/user.rs"
 crate = "hal"
-reason = "hal runtime, written new: UserPtr<T>, the safe AbiPod trait and abi_pod!, the UserCopy bridge; N3.5 S0: ForeignWindow, a window onto foreign pages minted by KernelMapper::foreign_window, copied through the bridge's kcopy_in/kcopy_out and bounded, never referenced (uvm_io, sys_kbind); N4.7a: pod_from_bytes/pod_to_bytes, an ioctl argument read or written as its AbiPod structure over the byte views (no unsafe of their own); docs/ZERO_UNSAFE.md 0.1, decision 17; N4.8b: the UserCopy bridge is gone: the copies are the machine's, hal's own (arch/arm64/copy.rs, the host's arch/host/copy.rs), an EFAULT stub where hal has none (amd64 until N10, and the ABI module's runtime until the N5 close: decision 47 dropped hal's module-rt feature); KcopyToken, the one holder of kcopy onto kernel addresses it names (bsd's uiomove UIO_SYSSPACE leg, decision 13 of N4.8), taken once; ForeignWindow and the token each one unsafe per direction over the machine's kcopy_in/kcopy_out"
+reason = "hal runtime, written new: UserPtr<T>, the safe AbiPod trait and abi_pod!, the UserCopy bridge; N3.5 S0: ForeignWindow, a window onto foreign pages minted by KernelMapper::foreign_window, copied through the bridge's kcopy_in/kcopy_out and bounded, never referenced (uvm_io, sys_kbind); N4.7a: pod_from_bytes/pod_to_bytes, an ioctl argument read or written as its AbiPod structure over the byte views (no unsafe of their own); docs/ZERO_UNSAFE.md 0.1, decision 17; N4.8b: the UserCopy bridge is gone: the copies are the machine's, hal's own (arch/arm64/copy.rs, the host's arch/host/copy.rs), an EFAULT stub where hal has none (amd64 until N10, and the ABI module's runtime until the N5 close: decision 47 dropped hal's module-rt feature); KcopyToken, the one holder of kcopy onto kernel addresses it names (bsd's uiomove UIO_SYSSPACE leg, decision 13 of N4.8), taken once; ForeignWindow and the token each one unsafe per direction over the machine's kcopy_in/kcopy_out; N9.7: PhysKcopyToken, /dev/mem's, which takes a physical address and maps it itself (0 unsafe of its own)"
 
 [[extra]]
 rust = "sys/hal/cons.rs"
@@ -27720,11 +27730,11 @@ reason = "hal runtime, written new: the console primitive (cnputc, cngetc, cnpol
 [[extra]]
 rust = "sys/hal/mem/trust.rs"
 crate = "hal"
-reason = "hal runtime, written new: the trust boundary of the memory bridges (alignment and size checks, the diagnostic probe); docs/ZERO_UNSAFE.md decision 30; N6.3a: the premise of hal::ds::link::SaLink (a socket address lent by an interface address: the SaToken holder's contract and the readers' shared holding, review 1's B2); N6.5e: the token holder's proofs are lent (SaToken::lend_net, N6.5e review 1), exact, so the contract's proof-by-check clause is gone; N6.5e (5e1): the internet records read their own words (counted handles), so the SaLink boundary is enc(4)'s address alone; N7.0: the device mappings (hal::dev::mmio::Mmio): what map_device checks (no managed frame, never executable) and what stays the token holder's word (the virtual range its own, the physical range a device's registers, not RAM outside the managed pages); N7.0: the DMA memory provider's contract (hal::dev::dma::DmaMemory: mapped kernel memory holding no Rust object, the segment's frames, the caller's alone until free) and what DmaBuf::alloc checks; N7.2b0: the bootloader's device tree (hal::mem::fdtblob): the machine's boot names it first, mapped and never written for the run, its frames outside every usable region (arm64's initarm checks), one mutable view (with_boot_mut) before adopt for boot(8)'s softraid wipe, the seal set first by hal_bridges_register, stand's FDT_COPY static; N8.7: the SaLink boundary is gone"
+reason = "hal runtime, written new: the trust boundary of the memory bridges (alignment and size checks, the diagnostic probe); docs/ZERO_UNSAFE.md decision 30; N6.3a: the premise of hal::ds::link::SaLink (a socket address lent by an interface address: the SaToken holder's contract and the readers' shared holding, review 1's B2); N6.5e: the token holder's proofs are lent (SaToken::lend_net, N6.5e review 1), exact, so the contract's proof-by-check clause is gone; N6.5e (5e1): the internet records read their own words (counted handles), so the SaLink boundary is enc(4)'s address alone; N7.0: the device mappings (hal::dev::mmio::Mmio): what map_device checks (no managed frame, never executable) and what stays the token holder's word (the virtual range its own, the physical range a device's registers, not RAM outside the managed pages); N7.0: the DMA memory provider's contract (hal::dev::dma::DmaMemory: mapped kernel memory holding no Rust object, the segment's frames, the caller's alone until free) and what DmaBuf::alloc checks; N7.2b0: the bootloader's device tree (hal::mem::fdtblob): the machine's boot names it first, mapped and never written for the run, its frames outside every usable region (arm64's initarm checks), one mutable view (with_boot_mut) before adopt for boot(8)'s softraid wipe, the seal set first by hal_bridges_register, stand's FDT_COPY static; N8.7: the SaLink boundary is gone; N9.7: who holds which kcopy token (kernel::file::uio uiomove's, mm(4) the physical one)"
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered in two groups around the machine's early init (N9.10: hal_bridges_first from kernel_start, the tokens, the console, printf and the debugger; hal_bridges_register from stand::start_kernel before main(), the rest); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1); N9.2: the pool half gone (BsdPools, STATIC_POOLS, their tests), kernel::base::pool::install::<BsdProcGlue> in its place"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered in two groups around the machine's early init (N9.10: hal_bridges_first from kernel_start, the tokens, the console, printf and the debugger; hal_bridges_register from stand::start_kernel before main(), the rest); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1); N9.7: kernel::file::uio takes hal::user::KcopyToken here itself (kcopy_take), and arm64's mem.rs hal::user::PhysKcopyToken through Conf::mem_kcopy_take; N9.2: the pool half gone (BsdPools, STATIC_POOLS, their tests), kernel::base::pool::install::<BsdProcGlue> in its place"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -28631,7 +28641,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_mem.rs"
-reason = "decision 43, N9.0.2: host microbenchmarks of bsd's malloc(9) (a small block, a page, three pages), statclock through its dispatch and uiomove of 4 KiB, the \"before\" of N9.3, N9.5 and N9.7 (its rows of bsd's pool(9), N9.2's, are sys/kernel/benches/mem.rs's over the native one), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, N9.0.2: host microbenchmarks of bsd's malloc(9) (a small block, a page, three pages) and statclock through its dispatch, the \"before\" of N9.3 and N9.5 (its rows of bsd's pool(9), N9.2's, are sys/kernel/benches/mem.rs's over the native one; uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"
@@ -29838,7 +29848,12 @@ rust = "sys/kernel/file/uio.rs"
 crate = "kernel"
 lz = ["sys/sys/uio.rs", "sys/kern/sys_generic.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there). uiomove and ureadc stay bsd's (kern_subr.rs) while UIO_SYSSPACE iovecs are raw kernel addresses; N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove"
+notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there); N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove; N9.7: kern_subr.c's uiomove and ureadc, with uiomove_out (a read out of shared bytes), three legs and ureadc over one walk; hal's KcopyToken taken here at boot (kcopy_take), private, no accessor (decision 74, D3)"
+
+[[module.fn]]
+lz = "sys/kern/kern_subr.rs::uio_next_iov"
+native = ["Uio::next_iov"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/sys_generic.rs::iovec_free"
@@ -29851,7 +29866,17 @@ rust = "sys/kernel/file/mod.rs"
 crate = "kernel"
 lz = ["sys/sys/file.rs"]
 status = "redesigned"
-notes = "N8.9c: FileGlue's three pledge legs gone (kernel::proc::pledge); N8.9a: FileGlue::UnveilMatch is gone; N4.3: struct file as a TypedPool item (filepl, recorded) behind FileRef (a PoolArc: f_count is the handle count; FREF a clone, FRELE PoolArc::try_last -> fdrop with the close's error, a plain last drop closes with no thread); f_ops/f_data/f_type installed once (Installed, OnceStatic), f_mtx a Mutexed<FileStats>, filehead a PinList under fhdlk (FileTables); a message's descriptor a parked reference (forget/adopt). FileGlue: the bsd hooks (vnode, socket, kqueue, pledge, signals), a bridge row; N5.3: FileGlue's namei members (the Componentname and Nameidata GATs, UnveilMatch, vnode_of) for kernel::fs's names until the switch; FileGlue's Stat and Vnode types and its vref, vrele and stat legs gone (hal's Stat, kernel::fs's vnodes)"
+notes = "N9.7: the three rootvp/swapdev_vp hooks of FileGlue gone (kernel::fs::init); f_ops a &'static dyn FileOps<G> (FileGlue::Ops gone), FileData<P> the enum of the four objects with the constructors that pair each with its operations, File::has_ops the typed form of a compare of f_ops, MAXFILES and NUMFILES; N8.9c: FileGlue's three pledge legs gone (kernel::proc::pledge); N8.9a: FileGlue::UnveilMatch is gone; N4.3: struct file as a TypedPool item (filepl, recorded) behind FileRef (a PoolArc: f_count is the handle count; FREF a clone, FRELE PoolArc::try_last -> fdrop with the close's error, a plain last drop closes with no thread); f_ops/f_data/f_type installed once (Installed, OnceStatic), f_mtx a Mutexed<FileStats>, filehead a PinList under fhdlk (FileTables); a message's descriptor a parked reference (forget/adopt). FileGlue: the bsd hooks (vnode, socket, kqueue, pledge, signals), a bridge row; N5.3: FileGlue's namei members (the Componentname and Nameidata GATs, UnveilMatch, vnode_of) for kernel::fs's names until the switch; FileGlue's Stat and Vnode types and its vref, vrele and stat legs gone (hal's Stat, kernel::fs's vnodes)"
+
+[[module.fn]]
+lz = "sys/sys/file.rs::Fileops"
+native = ["FileOps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/file.rs::FoSeek"
+native = ["FileOps"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/file.rs::File::default"
@@ -30000,7 +30025,52 @@ rust = "sys/kernel/file/event.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_event.rs", "sys/sys/event.rs", "sys/sys/eventvar.rs"]
 status = "redesigned"
-notes = "N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
+notes = "N9.7: KqueueFileOps and KQUEUEOPS, from bsd's kern_event.rs; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_read"
+native = ["KqueueFileOps::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_write"
+native = ["KqueueFileOps::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_ioctl"
+native = ["KqueueFileOps::ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::kqueue_stat"
+native = ["KqueueFileOps::stat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::knote_locked"
+native = ["Klist::knote_locked", "Klist::knote_legacy"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_free"
+native = ["Klist::free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_insert"
+native = ["Klist::insert"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_remove"
+native = ["Klist::remove"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_event.rs::klist_invalidate"
+native = ["Klist::invalidate"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/sys/eventvar.rs::Proc::kq"
@@ -31751,22 +31821,62 @@ rust = "sys/kernel/net/file.rs"
 crate = "kernel"
 lz = ["sys/kern/sys_socket.rs", "sys/kern/uipc_socket.rs"]
 status = "redesigned"
-notes = "N6.2a: socketops as SocketFileOps<G> (FileOps over the glue's counted socket of the file, FileGlue::socket_of/socket_file): soo_read, soo_write, soo_ioctl (FIOASYNC, FIONREAD, the owner, SIOCATMARK; the 'i' group through the glue's IfLegacy until N6.3a2, the kernel's ifioctl since, 'r' EOPNOTSUPP, else pru_control unlocked), soo_kqfilter, soo_stat, soo_close; the three socket filters (soread/sowrite/soexcept_filtops) as the Filter impls SoRead, SoWrite, SoExcept over Filterops::of, the knote holding a counted handle of its socket in its hook (the tty's shape) and the buffers' klists under sb_mtx"
+notes = "N9.7: SocketFileOps one type for every glue, SOCKETOPS its static, the filters' tables SoRead::filtops and its two kin; N6.2a: socketops as SocketFileOps<G> (FileOps over the glue's counted socket of the file, FileGlue::socket_of/socket_file): soo_read, soo_write, soo_ioctl (FIOASYNC, FIONREAD, the owner, SIOCATMARK; the 'i' group through the glue's IfLegacy until N6.3a2, the kernel's ifioctl since, 'r' EOPNOTSUPP, else pru_control unlocked), soo_kqfilter, soo_stat, soo_close; the three socket filters (soread/sowrite/soexcept_filtops) as the Filter impls SoRead, SoWrite, SoExcept over Filterops::of, the knote holding a counted handle of its socket in its hook (the tty's shape) and the buffers' klists under sb_mtx"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::fp_socket"
+native = ["socket_of", "sys/kernel/file/mod.rs::FileData::socket"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::int_arg"
+native = ["sys/kernel/file/mod.rs::int_arg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::set_int_arg"
+native = ["sys/kernel/file/mod.rs::set_int_arg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_read"
+native = ["SocketFileOps::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_write"
+native = ["SocketFileOps::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_ioctl"
+native = ["SocketFileOps::ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_stat"
+native = ["SocketFileOps::stat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_socket.rs::soo_close"
+native = ["SocketFileOps::close"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::SOREAD_FILTOPS"
-native = ["SocketFileOps::SOREAD_FILTOPS"]
-kind = "moved"
+native = ["SoRead::filtops"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::SOWRITE_FILTOPS"
-native = ["SocketFileOps::SOWRITE_FILTOPS"]
-kind = "moved"
+native = ["SoWrite::filtops"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::SOEXCEPT_FILTOPS"
-native = ["SocketFileOps::SOEXCEPT_FILTOPS"]
-kind = "moved"
+native = ["SoExcept::filtops"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::soo_kqfilter"
@@ -34272,7 +34382,17 @@ rust = "sys/kernel/file/pipe.rs"
 crate = "kernel"
 lz = ["sys/kern/sys_pipe.rs", "sys/sys/pipe.rs"]
 status = "redesigned"
-notes = "N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
+notes = "N9.7: PipeFileOps and PIPEOPS, pipeops over FileData's end, from bsd's pipe_glue.rs; PipePair::read and write generic over the UioMove; N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::int_arg"
+native = ["sys/kernel/file/mod.rs::int_arg"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::set_int_arg"
+native = ["sys/kernel/file/mod.rs::set_int_arg"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::PipePair::default"

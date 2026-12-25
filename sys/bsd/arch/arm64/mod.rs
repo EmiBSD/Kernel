@@ -680,6 +680,10 @@ impl crate::machine::conf::Conf for Machine {
         arm64::conf::MEM_NO
     }
 
+    fn mem_kcopy_take() {
+        arm64::mem::mem_kcopy_take();
+    }
+
     fn iskmemdev(dev: crate::sys::types::Dev) -> bool {
         arm64::conf::iskmemdev(dev)
     }
@@ -751,30 +755,6 @@ impl UserCopy for Machine {
 
     fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
         hal::user::UserPtr::<u8>::new(uaddr).copyoutstr(kbuf)
-    }
-
-    /// `kcopy` through `uiomove`'s `hal::user::KcopyToken` (the caller vouches for both
-    /// ranges, the token's contract), a stack buffer at a time; a range that wraps the
-    /// address space is `EFAULT`, never a copy at a wrapped address.
-    unsafe fn kcopy(src: *const u8, dst: *mut u8, len: usize) -> Result<(), Errno> {
-        let token = crate::kern::kern_subr::kcopy_token();
-        let mut chunk = [0u8; 256];
-        let mut off = 0;
-        while off < len {
-            let n = (len - off).min(chunk.len());
-            let from = src
-                .expose_provenance()
-                .checked_add(off)
-                .ok_or(Errno::EFAULT)?;
-            let to = dst
-                .expose_provenance()
-                .checked_add(off)
-                .ok_or(Errno::EFAULT)?;
-            token.kcopy_in(from, &mut chunk[..n])?;
-            token.kcopy_out(&chunk[..n], to)?;
-            off += n;
-        }
-        Ok(())
     }
 }
 

@@ -43,6 +43,7 @@ pub mod bus_dma;
 pub mod clock_subr;
 pub mod conf;
 pub mod cons;
+pub mod consfile;
 pub mod device;
 pub mod disk;
 pub mod diskmap;

@@ -55,7 +55,6 @@ pub mod kern_rwlock;
 pub mod kern_sig;
 #[forbid(unsafe_code)]
 pub mod kern_softintr;
-pub mod kern_subr;
 #[forbid(unsafe_code)]
 pub mod kern_synch;
 pub mod kern_sysctl;

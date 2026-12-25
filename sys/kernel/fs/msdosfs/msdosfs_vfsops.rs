@@ -77,8 +77,8 @@
 //!   one around the kernel copy of the name) instead of reinitialising the caller's `ndp`,
 //!   whose lifetime cannot hold a local name, as `ffs_mount` does. A mount that is not an
 //!   update and has no arguments (the C would dereference NULL) answers `EINVAL`.
-//! - `nblkdev`'s device switch and `rootvp` are `bsd`'s until N7, reached through the glue
-//!   (`fs::spec::devsw`, `FileGlue::rootvp`; `disk_map` is the kernel's since N7.1d), as ffs's and
+//! - `nblkdev`'s device switch is reached through `fs::spec::devsw` and `rootvp` is
+//!   `kernel::fs::init`'s (N9.7; `disk_map` is the kernel's since N7.1d), as ffs's and
 //!   ext2fs's. The export list (`pm_export`) is the mount's (`Mount::export`, N6.7b0), which
 //!   [`msdosfs_mount`] updates with `vfs_export` and [`msdosfs_mountfs`] empties where the C's
 //!   `malloc(M_ZERO)` of the `msdosfsmount` starts `pm_export` empty; `msdosfs_check_export`
@@ -171,10 +171,10 @@ use sysdefs::fs::mount::{
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::file::FileGlue;
 use crate::fs::bio::{bread_at_least, bread_whole, brelse};
 use crate::fs::buf::{B_INVAL, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
+use crate::fs::init::rootvp;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::mount::{Mount, Vfsconf};
 use crate::fs::msdosfs::bootsect::BSBPB_OFF;
@@ -397,8 +397,7 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
     // currently in use (except for root, which might share swap device for miniroot). Flush
     // out any old buffers remaining from a previous use.
     vfs_mountedon(devvp)?;
-    if vcount(devvp) > 1 && !<G::FileGlue as FileGlue>::rootvp().is_some_and(|r| ptr::eq(r, devvp))
-    {
+    if vcount(devvp) > 1 && !rootvp::<G>().is_some_and(|r| ptr::eq(r, devvp)) {
         return Err(Errno::EBUSY);
     }
     let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);

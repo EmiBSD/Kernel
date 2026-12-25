@@ -2902,11 +2902,8 @@ pub(crate) mod tests {
         std::panic!("unp_gc: {} rights in flight, {want} wanted", t.rights());
     }
 
-    /// The socket file's operations, for a stand-in file of another type.
-    static SOCKET_OPS: crate::net::file::SocketFileOps<G> = crate::net::file::SocketFileOps::NEW;
-
     /// A file at a new descriptor of `p`: a socket file of `so` (the glue's `socket_file`),
-    /// or, without one, a file of type `ty` holding nothing.
+    /// or, without one, a file of type `ty` holding nothing, with a socket's operations.
     pub(crate) fn file(p: &Thread<G>, ty: i32, so: Option<So>) -> i32 {
         let mut g = crate::file::descrip::fdplock(p.fd());
         let (fp, fd) = falloc(p, &mut g).expect("falloc");
@@ -2915,7 +2912,7 @@ pub(crate) mod tests {
                 let (ops, data) = TestFiles::socket_file(so);
                 fp.install(ty, ops, data);
             }
-            None => fp.install(ty, &SOCKET_OPS, TestFileData::default()),
+            None => fp.install(ty, &crate::net::file::SOCKETOPS, TestFileData::default()),
         }
         fp.f_flag.store(
             (sysdefs::file::fcntl::FREAD | sysdefs::file::fcntl::FWRITE) as u32,

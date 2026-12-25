@@ -114,8 +114,6 @@
 //!   ([`crate::net::if_::ifioctl`], N6.3a2; through the `IfLegacy` bridge to `bsd`'s before);
 //!   a protocol's `pru_control` is called without the socket's lock, as the C's.
 
-use core::marker::PhantomData;
-
 use hal::mem::pool::PoolArc;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocgroup;
@@ -132,7 +130,7 @@ use crate::file::event::{
     knote_modify, knote_process,
 };
 use crate::file::uio::Uio;
-use crate::file::{File, FileGlue, FileOps};
+use crate::file::{File, FileGlue, FileOps, int_arg, set_int_arg};
 use crate::net::proto::PR_WANTRCVD;
 use crate::net::sockbuf::{
     SB_ASYNC, SS_CANTRCVMORE, SS_CANTSENDMORE, SS_ISCONNECTED, SS_ISDISCONNECTED, SS_RCVATMARK,
@@ -144,8 +142,14 @@ use crate::net::socket::{
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
 
-/// `socketops`: the operations of a socket file (one value per glue).
-pub struct SocketFileOps<G>(PhantomData<fn() -> G>);
+/// The operations of a socket file ([`SOCKETOPS`]).
+pub struct SocketFileOps {
+    /// Never read: it gives the table a size, so an address of its own (`kinfo_file.f_ops`).
+    _id: u8,
+}
+
+/// `socketops`.
+pub static SOCKETOPS: SocketFileOps = SocketFileOps { _id: 2 };
 
 /// `filt_soread` and its companions (`soread_filtops`): `EVFILT_READ` on a socket.
 pub struct SoRead;
@@ -154,15 +158,25 @@ pub struct SoWrite;
 /// `filt_soexcept` and its companions (`soexcept_filtops`): `EVFILT_EXCEPT` on a socket.
 pub struct SoExcept;
 
-impl<G: ProcGlue> SocketFileOps<G> {
-    /// `socketops`.
-    pub const NEW: Self = Self(PhantomData);
+impl SoRead {
     /// `soread_filtops`.
-    pub const SOREAD_FILTOPS: Filterops<G> = Filterops::of::<SoRead>();
+    const fn filtops<G: ProcGlue>() -> &'static Filterops<G> {
+        &const { Filterops::of::<Self>() }
+    }
+}
+
+impl SoWrite {
     /// `sowrite_filtops`.
-    pub const SOWRITE_FILTOPS: Filterops<G> = Filterops::of::<SoWrite>();
+    const fn filtops<G: ProcGlue>() -> &'static Filterops<G> {
+        &const { Filterops::of::<Self>() }
+    }
+}
+
+impl SoExcept {
     /// `soexcept_filtops`.
-    pub const SOEXCEPT_FILTOPS: Filterops<G> = Filterops::of::<SoExcept>();
+    const fn filtops<G: ProcGlue>() -> &'static Filterops<G> {
+        &const { Filterops::of::<Self>() }
+    }
 }
 
 /// The socket of a socket file (`fp->f_data`): `panic(9)` for another file, which a
@@ -171,19 +185,6 @@ fn socket_of<G: ProcGlue>(fp: &File<G::FileGlue>) -> &SocketRef<G> {
     match fp.data().and_then(<G::FileGlue as FileGlue>::socket_of) {
         Some(so) => so,
         None => kpanic(format_args!("file {:#x}: not a socket", fp.addr())),
-    }
-}
-
-/// The `int` an `ioctl` argument holds.
-fn int_arg(data: &[u8]) -> i32 {
-    data.first_chunk::<4>()
-        .map_or(0, |b| i32::from_ne_bytes(*b))
-}
-
-/// Stores an `int` into an `ioctl` argument.
-fn set_int_arg(data: &mut [u8], v: i32) {
-    if let Some(b) = data.first_chunk_mut::<4>() {
-        *b = v.to_ne_bytes();
     }
 }
 
@@ -196,39 +197,29 @@ fn dontwait<G: FileGlue>(fp: &File<G>) -> i32 {
     }
 }
 
-impl<G: ProcGlue> FileOps<G::FileGlue> for SocketFileOps<G> {
+impl<F: FileGlue> FileOps<F> for SocketFileOps {
     /// `soo_read(fp, uio, fflags)`.
-    fn read(
-        &self,
-        fp: &File<G::FileGlue>,
-        uio: &mut Uio<'_, G>,
-        _fflags: i32,
-    ) -> Result<(), Errno> {
-        let so = socket_of::<G>(fp);
+    fn read(&self, fp: &File<F>, uio: &mut Uio<'_, F::Proc>, _fflags: i32) -> Result<(), Errno> {
+        let so = socket_of::<F::Proc>(fp);
         let mut flags = dontwait(fp);
         soreceive(so, None, uio, None, None, Some(&mut flags), 0)
     }
 
     /// `soo_write(fp, uio, fflags)`.
-    fn write(
-        &self,
-        fp: &File<G::FileGlue>,
-        uio: &mut Uio<'_, G>,
-        _fflags: i32,
-    ) -> Result<(), Errno> {
-        let so = socket_of::<G>(fp);
+    fn write(&self, fp: &File<F>, uio: &mut Uio<'_, F::Proc>, _fflags: i32) -> Result<(), Errno> {
+        let so = socket_of::<F::Proc>(fp);
         sosend(so, None, Some(uio), None, None, dontwait(fp))
     }
 
     /// `soo_ioctl(fp, cmd, data, p)`.
     fn ioctl(
         &self,
-        fp: &File<G::FileGlue>,
+        fp: &File<F>,
         cmd: u64,
         data: &mut [u8],
-        p: &Thread<G>,
+        p: &Thread<F::Proc>,
     ) -> Result<(), Errno> {
-        let so = socket_of::<G>(fp);
+        let so = socket_of::<F::Proc>(fp);
 
         match cmd {
             FIOASYNC => {
@@ -246,7 +237,7 @@ impl<G: ProcGlue> FileOps<G::FileGlue> for SocketFileOps<G> {
             }
             FIONREAD => set_int_arg(data, so.so_rcv.datacc() as i32),
             FIOSETOWN | SIOCSPGRP | TIOCSPGRP => {
-                return sigio_setown::<G>(so.sigio(), cmd, int_arg(data));
+                return sigio_setown::<F::Proc>(so.sigio(), cmd, int_arg(data));
             }
             FIOGETOWN | SIOCGPGRP | TIOCGPGRP => {
                 set_int_arg(data, sigio_getown(so.sigio(), cmd));
@@ -256,7 +247,7 @@ impl<G: ProcGlue> FileOps<G::FileGlue> for SocketFileOps<G> {
                 // Interface/routing/protocol specific ioctls: interface and routing ioctls
                 // should have a different entry since a socket's unnecessary
                 if iocgroup(cmd) == u64::from(b'i') {
-                    return crate::net::if_::ifioctl::<G>(Some(so), cmd, data, p);
+                    return crate::net::if_::ifioctl::<F::Proc>(Some(so), cmd, data, p);
                 }
                 if iocgroup(cmd) == u64::from(b'r') {
                     return Err(Errno::EOPNOTSUPP);
@@ -269,12 +260,13 @@ impl<G: ProcGlue> FileOps<G::FileGlue> for SocketFileOps<G> {
 
     /// `soo_kqfilter(fp, kn)`: the knote on the receive buffer's list (`EVFILT_READ`,
     /// `EVFILT_EXCEPT`) or the send buffer's (`EVFILT_WRITE`); `EINVAL` for another filter.
-    fn kqfilter(&self, fp: &File<G::FileGlue>, kn: &Knote<G>) -> Result<(), Errno> {
-        let so = socket_of::<G>(fp);
-        let (fop, sb): (&'static Filterops<G>, &Sockbuf<G>) = match kn.kn_filter().get() {
-            EVFILT_READ => (&Self::SOREAD_FILTOPS, &so.so_rcv),
-            EVFILT_WRITE => (&Self::SOWRITE_FILTOPS, &so.so_snd),
-            EVFILT_EXCEPT => (&Self::SOEXCEPT_FILTOPS, &so.so_rcv),
+    fn kqfilter(&self, fp: &File<F>, kn: &Knote<F::Proc>) -> Result<(), Errno> {
+        let so = socket_of::<F::Proc>(fp);
+        let (fop, sb): (&'static Filterops<F::Proc>, &Sockbuf<F::Proc>) = match kn.kn_filter().get()
+        {
+            EVFILT_READ => (SoRead::filtops(), &so.so_rcv),
+            EVFILT_WRITE => (SoWrite::filtops(), &so.so_snd),
+            EVFILT_EXCEPT => (SoExcept::filtops(), &so.so_rcv),
             _ => return Err(Errno::EINVAL),
         };
         kn.kn_fop.set(Some(fop));
@@ -289,8 +281,8 @@ impl<G: ProcGlue> FileOps<G::FileGlue> for SocketFileOps<G> {
     }
 
     /// `soo_stat(fp, ub, p)`.
-    fn stat(&self, fp: &File<G::FileGlue>, ub: &mut Stat, _p: &Thread<G>) -> Result<(), Errno> {
-        let so = socket_of::<G>(fp);
+    fn stat(&self, fp: &File<F>, ub: &mut Stat, _p: &Thread<F::Proc>) -> Result<(), Errno> {
+        let so = socket_of::<F::Proc>(fp);
 
         *ub = Stat::default();
         ub.st_mode = S_IFSOCK;
@@ -315,8 +307,8 @@ impl<G: ProcGlue> FileOps<G::FileGlue> for SocketFileOps<G> {
 
     /// `soo_close(fp, p)`: the file's last reference is gone: `soclose`; the socket goes
     /// with the file's object.
-    fn close(&self, fp: &File<G::FileGlue>, _p: Option<&Thread<G>>) -> Result<(), Errno> {
-        match fp.data().and_then(<G::FileGlue as FileGlue>::socket_of) {
+    fn close(&self, fp: &File<F>, _p: Option<&Thread<F::Proc>>) -> Result<(), Errno> {
+        match fp.data().and_then(F::socket_of) {
             Some(so) => soclose(so, dontwait(fp)),
             None => Ok(()),
         }

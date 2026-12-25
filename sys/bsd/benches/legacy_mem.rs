@@ -18,11 +18,10 @@
 
 /* <CODE> */
 //! Host microbenchmarks of what N9 replaces in `bsd` (decision 43; slice N9.0.2, G5 of N9's
-//! plan): malloc(9) (`sys/kern/kern_malloc.rs`), the
-//! statistics clock (`kernel::time::clock` since N9.5) and `uiomove` (`sys/kern/kern_subr.rs`), the
-//! "before" of N9.3, N9.5 and N9.7. Its rows of pool(9) went with `bsd`'s at N9.2; the native
-//! pool's are `sys/kernel/benches/mem.rs`. Never part of a kernel image; it measures and changes
-//! nothing.
+//! plan): malloc(9) (`sys/kern/kern_malloc.rs`) and the statistics clock
+//! (`kernel::time::clock` since N9.5), the "before" of N9.3 and N9.5. Its rows of pool(9) went
+//! with `bsd`'s at N9.2; the native pool's are `sys/kernel/benches/mem.rs`. Never part of a
+//! kernel image; it measures and changes nothing.
 //!
 //! `cargo bench -p bsd --bench legacy_mem` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
@@ -53,9 +52,6 @@
 //!   dispatch: its request is the queue's own, and its count comes from the dispatch's time.
 //! - `clock.dispatch`: the control: the same dispatch of a callback that only advances its
 //!   request as `statclock` does. `clock.statclock` less this is `statclock`'s own work.
-//! - `uio.move-4k`: `uiomove` of 4 KiB to one user iovec (`UIO_READ`), the `Uio` built each
-//!   time; the copy is `hal`'s host double of `copyout` (a lock and a memcpy).
-//! - `uio.move-4k.kernel`: the same to a kernel iovec (`UIO_SYSSPACE`, the kcopy token).
 //!
 //! `alloc.box` is not here: `GlobalAlloc`'s methods are `unsafe fn`, the bench targets hold no
 //! `unsafe`, and `KernelAllocator` cannot be this program's global allocator (std allocates
@@ -68,8 +64,8 @@
 //! The rows that exist already and are N9's baseline too, in `sys/kernel/benches/`: `syscall`
 //! (the entry and return, N9.9), `proc` (fork, exit and the switch, N9.8 and N9.10), `vm`
 //! (fork's and exec's map work, the fault), `pipe`, `event` and `tty` (the calls through
-//! `Fileops` and `uiomove`, N9.7; over their benches' own glues and pools, so without `bsd`'s
-//! hop); and here `legacy_sched` (the run queues, N9.5).
+//! a file's operations, N9.7; over their benches' own glues and pools, so without `bsd`'s
+//! hop, and `uiomove`'s rows `uio.move-4k` and `uio.move-4k.kernel` with `pipe`'s); and here `legacy_sched` (the run queues, N9.5).
 
 #![forbid(unsafe_code)]
 // The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
@@ -77,13 +73,12 @@
 
 use std::boxed::Box;
 use std::hint::black_box;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
-use bsd::kern::kern_subr::uiomove;
 use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
@@ -97,7 +92,6 @@ use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
-use bsd::sys::uio::{Iovec, Uio, UioRw, UioSeg};
 use hal::arch::host::copy::{USER_BASE, user_bytes};
 use hal::cpu::clock::ClockFrame;
 use hal::vm::param::atop;
@@ -124,9 +118,6 @@ const BLOCK_BYTES: usize = 32 << 20;
 
 /// What `malloc.small` asks for.
 const SMALL: usize = 64;
-
-/// The bytes a `uio.move-4k` moves.
-const MOVE: usize = 4096;
 
 /// Stops the run with `why`.
 fn fail(why: &str) -> ! {
@@ -369,35 +360,6 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     Machine::set_curproc(curcpu(), None);
 }
 
-/// `uiomove` of `buf` to the `MOVE` bytes at `to` of `seg`, `OPS` times a repetition.
-fn uio_row(to: *mut core::ffi::c_void, seg: UioSeg, buf: &mut [u8; MOVE]) -> (f64, f64, f64) {
-    measure(OPS, || {
-        let mut moved = 0;
-        let t = Instant::now();
-        for _ in 0..OPS {
-            let mut iov = [Iovec {
-                iov_base: black_box(to),
-                iov_len: MOVE,
-            }];
-            let mut uio = Uio {
-                uio_iov: &mut iov,
-                uio_offset: 0,
-                uio_resid: MOVE,
-                uio_segflg: seg,
-                uio_rw: UioRw::UIO_READ,
-                uio_procp: None,
-            };
-            if uiomove(black_box(&mut buf[..]), &mut uio).is_err() || uio.uio_resid != 0 {
-                fail("uiomove");
-            }
-            moved += uio.uio_offset;
-        }
-        let e = t.elapsed();
-        check("bytes moved", moved as u64, (OPS * MOVE) as u64);
-        e
-    })
-}
-
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
@@ -409,8 +371,6 @@ fn main() {
         "malloc.large",
         "clock.statclock",
         "clock.dispatch",
-        "uio.move-4k",
-        "uio.move-4k.kernel",
     ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
@@ -437,27 +397,6 @@ fn main() {
     }
     if wanted(names[3]) || wanted(names[4]) {
         clock_rows([names[3], names[4]], wanted);
-    }
-
-    let mut buf = [0u8; MOVE];
-    for (i, b) in buf.iter_mut().enumerate() {
-        *b = i as u8 ^ (i >> 8) as u8;
-    }
-    if wanted(names[5]) {
-        let to = ptr::without_provenance_mut(USER_BASE);
-        let r = uio_row(to, UioSeg::UIO_USERSPACE, &mut buf);
-        if user_bytes(USER_BASE, MOVE).as_deref() != Some(&buf[..]) {
-            fail("uio.move-4k: other bytes");
-        }
-        report(names[5], r);
-    }
-    if wanted(names[6]) {
-        let mut dst = Box::new([0u8; MOVE]);
-        let r = uio_row(dst.as_mut_ptr().cast(), UioSeg::UIO_SYSSPACE, &mut buf);
-        if black_box(&*dst) != &buf {
-            fail("uio.move-4k.kernel: other bytes");
-        }
-        report(names[6], r);
     }
 }
 /* </CODE> */
