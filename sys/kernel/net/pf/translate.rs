@@ -1761,8 +1761,9 @@ mod tests {
     fn a_refused_ipv6_packet_is_answered_with_an_icmpv6_error() {
         use crate::netinet6::icmp6::{seen, tests as ip6};
         use crate::netinet6::nd6::tests::{ours6, peer6};
-        let _t = testpf::setup();
+        // ND's fixture first: it takes the clock's lock, which comes before the memory's.
         let (_g, ifp) = ip6::net6();
+        let _t = testpf::setup();
         drop(ip6_send_test_take());
         let b = ip6::packet(
             peer6(),
