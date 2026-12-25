@@ -31,7 +31,7 @@ total = 131
 
 [[subsystem]]
 name = "arch/arm64"
-total = 238
+total = 237
 
 [[subsystem]]
 name = "arch/host"
@@ -83,7 +83,7 @@ total = 11
 
 [[subsystem]]
 name = "kern"
-total = 77
+total = 74
 
 [[subsystem]]
 name = "lib/libkern"
