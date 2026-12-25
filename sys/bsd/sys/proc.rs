@@ -69,7 +69,7 @@
 //! `EXIT_*`, `SINGLE_*` constants) instantiated with the kernel's glue (`kernel::Kern`); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
 //! `tu_enter`/`tu_leave`, and `refreshcreds`. A thread is named by its pin (N9.8a): the running
-//! one's is [`curproc_pin`]'s, any other's its caller's.
+//! one's is `kernel::proc::curproc_pin`'s, any other's its caller's.
 //!
 //! ## Deviations
 //! - `SESSHOLD`/`SESSRELE` are the kernel's counted `SessionRef`s (a clone, a drop); a
@@ -85,7 +85,6 @@ pub use kernel::kern::{
     ProcessSiblingLink as ProcessSibling, ThreadHashLink as ProcHash, ThreadListLink as ProcList,
     ThreadThrLink as ProcThrLink,
 };
-pub(crate) use kernel::proc::curproc_pin;
 pub use kernel::proc::resource::{TU_ITICKS, TU_STICKS, TU_TICKS_COUNT, TU_UTICKS, Tusage};
 pub use kernel::proc::{
     _MAXCOMLEN, BOGO_PC, EXIT_NORMAL, EXIT_THREAD, EXIT_THREAD_NOCHECK, FORK_FORK, FORK_IDLE,

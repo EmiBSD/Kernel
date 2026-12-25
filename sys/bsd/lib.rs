@@ -17,19 +17,17 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `bsd`: the OpenBSD kernel, re-implemented in Rust.
-//!
-//! The module tree mirrors `reference/openbsd-src/sys/` one directory at a time:
-//! `sys` (headers -> types), `kern`, `dev`, `net`. The machine is `hal`'s and
-//! `kernel::{base, dev}::arm64`'s; `arch` is the host tests'. See
-//! `docs/ARCHITECTURE.md`.
+//! `bsd`: what is left of the LZ tree, the boot of the image: `main()` and what it starts the
+//! kernel with (`kern`, `net`), the configuration and the version (`conf`); the kernel binary's
+//! entry is `stand/`. The kernel is `kernel`, the machine `hal`'s and
+//! `kernel::{base, dev}::arm64`'s. It goes at N9 (`docs/ROADMAP.md`).
 
 #![no_std]
 // Whether an mbuf may cross CPUs is proved through the state key its header names, so through all
 // of pf's objects; behind a socket or a process that proof is deeper than the default, 128.
 #![recursion_limit = "256"]
 
-// The host build (tests and the `arch/host` double) links std; bare-metal never does.
+// The host build (the tests) links std; bare-metal never does.
 #[cfg(not(target_os = "none"))]
 extern crate std;
 
@@ -45,14 +43,8 @@ compile_error!(
     "the uniprocessor kernel is not maintained (decision 40): keep `multiprocessor`, a default feature of bsd"
 );
 
-pub mod arch;
 pub mod conf;
-pub mod dev;
 pub mod kern;
 pub mod net;
 pub mod sys;
-
-#[cfg(test)]
-#[forbid(unsafe_code)]
-pub(crate) mod reftest;
 /* </CODE> */

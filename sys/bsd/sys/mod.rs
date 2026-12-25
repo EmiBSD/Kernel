@@ -23,82 +23,18 @@
 //! that the corresponding `.c` file implements live in that file's module (`kern/`), as `impl`
 //! blocks on the types defined here.
 
-pub use ::kernel::proc::acct;
-pub use ::sysdefs::dev::ataio;
-pub mod buf;
-pub use ::sysdefs::dev::cdio;
-#[forbid(unsafe_code)]
-pub mod clockintr;
-pub use sysdefs::file::dirent;
-pub mod disk;
-pub mod disklabel;
-pub use sysdefs::base::endian;
 pub use sysdefs::base::errno;
 #[forbid(unsafe_code)]
-pub mod event;
-#[forbid(unsafe_code)]
-pub mod eventvar;
-pub use sysdefs::file::fcntl;
-pub use sysdefs::proc::exec_elf;
-#[forbid(unsafe_code)]
-pub mod file;
-#[forbid(unsafe_code)]
-pub mod filedesc;
-pub use sysdefs::base::ioccom;
-pub use sysdefs::base::kernel;
-pub use sysdefs::base::limits;
-pub use sysdefs::dev::intrmap;
-pub use sysdefs::file::filio;
-pub use sysdefs::proc::futex;
-pub use sysdefs::vm::mman;
-pub mod mount;
-pub use ::sysdefs::dev::mtio;
-#[forbid(unsafe_code)]
 pub mod mutex;
-pub mod namei;
 #[forbid(unsafe_code)]
 pub mod param;
-pub use sysdefs::proc::pledge;
-pub use sysdefs::time::pclock;
 pub mod proc;
 pub mod queue;
-pub use sysdefs::proc::reboot;
 pub mod refcnt;
-pub mod resourcevar;
 pub mod rwlock;
-pub use ::sysdefs::dev::scsiio;
-pub use sysdefs::file::select;
-pub use sysdefs::sig::siginfo;
-pub use sysdefs::sig::signal;
-#[forbid(unsafe_code)]
-pub mod signalvar;
-pub mod socket;
-pub mod socketvar;
-pub use sysdefs::dev::softintr;
-pub use sysdefs::file::stat;
 pub mod staticcell;
-pub use sysdefs::proc::syscall;
-#[forbid(unsafe_code)]
-pub mod sysctl;
 pub use sysdefs::base::syslimits;
 pub mod systm;
-pub mod task;
-#[forbid(unsafe_code)]
-pub mod time;
-#[forbid(unsafe_code)]
-pub mod timeout;
 pub mod tree;
-#[forbid(unsafe_code)]
-pub mod ttycom;
 pub use sysdefs::base::types;
-
-#[forbid(unsafe_code)]
-pub mod uio;
-pub use sysdefs::base::uuid;
-pub use sysdefs::net::un;
-pub use sysdefs::proc::unistd;
-pub use sysdefs::vm::vmmeter;
-pub mod vnode;
-pub use sysdefs::proc::wait;
-
 /* </CODE> */

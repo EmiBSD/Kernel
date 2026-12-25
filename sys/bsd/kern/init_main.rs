@@ -110,6 +110,7 @@ use kernel::Kern;
 use kernel::assert::kpanic;
 use kernel::base::arm64::machdep::{consinit, cpu_startup};
 use kernel::base::prf::printf;
+use kernel::base::reboot::BOOTHOWTO;
 use kernel::base::task::taskq_init;
 use kernel::dev::arm64::autoconf::{KERN_CONFIG, cpu_configure, diskconf, ioconf};
 use kernel::dev::autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
@@ -123,6 +124,7 @@ use kernel::fs::lockf::lf_init;
 use kernel::fs::mount::mountlist_first;
 use kernel::fs::subr::vref;
 use kernel::fs::vops::{VFS_ROOT, vop_unlock};
+use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
 use kernel::net::domain::soinit;
 use kernel::net::if_::{softnet_init, softnet_percpu};
 use kernel::net::mbuf::{mbcpuinit, mbinit};
@@ -151,17 +153,6 @@ use hal::cpu::qemu::{ExitStatus, exit};
 pub const COPYRIGHT: &str = "Copyright (c) 1982, 1986, 1989, 1991, 1993\n\
 \tThe Regents of the University of California.  All rights reserved.\n\
 Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n";
-
-/// `boothowto`: the `RB_*` flags the bootloader passed (`sys/sys/reboot.rs`): the kernel's
-/// since N7.boot9 (its `boot(9)` stores the flags of the way down), under its `bsd` path for
-/// `bsd`'s readers (scaffolding until N9).
-pub use kernel::base::reboot::BOOTHOWTO;
-/// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since
-/// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
-pub use kernel::base::sysctl::NCPUSFOUND;
-
-/// `proc0`, `process0`, `pgrp0`, `session0`, `sigacts0`: the kernel's.
-pub use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
 
 /// `main`: the machine-independent entry point, called by each architecture's early init once
 /// the machine is set up.

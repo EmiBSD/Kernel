@@ -35,8 +35,6 @@ paths = [
     # binary's boot entry (bsd's `mod stand`).
     "sys/boot/**",
     "sys/bsd/stand/**",
-    # Test harness: the host test double; host only.
-    "sys/bsd/arch/host/**",
     # Runtime: the primitives every subsystem builds on.
     # Statics.
     "sys/bsd/sys/staticcell.rs",

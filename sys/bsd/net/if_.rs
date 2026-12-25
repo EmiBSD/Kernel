@@ -108,11 +108,10 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Network interfaces for `bsd`: `net/if.c` is the kernel's since N6.3a (`kernel::net::if_`,
-//! with `<net/if.h>` in `sysdefs::net::if_`), re-exported here under LZ's paths; what stays is
-//! what `main` starts, with the `Inet` leg that lends the proof of the net lock. The wrappers
-//! that only `bsd`'s pf, IPsec and pseudo-interfaces called went with them (N8.7), and the raw
-//! `ifioctl`, `ifaof_ifpforaddr` and `if_enqueue` with the self-tests (N9.13).
+//! What `main` starts of the network interfaces: `net/if.c` and `<net/if.h>` are the kernel's
+//! (`kernel::net::if_`, `sysdefs::net::if_`); what stays is [`ifinit`], with the `Inet` leg that
+//! lends the proof of the net lock. LZ's names of the kernel's functions went at N9.4, with the
+//! last of `bsd`'s adapters.
 //!
 //! Upstream: sys/net/if.h @ 3ce1f3f79392
 //! Upstream: sys/net/if.c @ 3ce1f3f79392
@@ -122,27 +121,7 @@
 //! ## Deviations
 //! - The kernel's deviations (`kernel::net::if_`) are this module's for what it forwards.
 
-use crate::net::if_var::IfnetHead;
 use kernel::assert::kpanic;
-
-pub use kernel::net::if_::{
-    ETHER_ADDR_LEN as IF_ETHER_ADDR_LEN, IFQ_CONGESTION, NET_TASKQ, Softnet, if_addgroup,
-    if_alloc_sadl, if_attach_iqueues, if_attach_queues, if_clone_create, if_clone_destroy,
-    if_congested, if_congestion, if_counters_alloc, if_counters_free, if_creategroup,
-    if_createrdomain, if_deactivate, if_delgroup, if_detach, if_downall, if_free_sadl, if_get,
-    if_getdata, if_group_egress_build, if_isconnected, if_link_state_change, if_ref,
-    if_rxhprio_l2_check, if_rxhprio_l3_check, if_rxr_get, if_rxr_info_ioctl, if_rxr_init,
-    if_rxr_ioctl, if_rxr_livelocked, if_setlladdr, if_setrdomain, if_txhprio_l2_check,
-    if_txhprio_l3_check, if_unit, ifa_add, ifa_del, ifg_head, ifnewlladdr, ifpromisc, ifsetlro,
-    net_sn, net_tq, net_tq_barriers, softnet_count, softnet_init, softnet_percpu, unhandled_af,
-};
-pub use kernel::net::if_var::{counters_inc, counters_pkt};
-pub use sysdefs::net::if_::*;
-
-/// `ifnetlist`: all attached interfaces (the kernel's list), in LZ's tuple shape.
-pub static IFNETLIST: IfnetHead = IfnetHead(&kernel::net::if_::IFNETLIST);
-
-pub use kernel::net::if_::IF_TMPLIST_LOCK;
 
 /// The legs of the subsystems `if.c` and `if_ethersubr.c` call that are still `bsd`'s: the
 /// internet protocols (`Inet`), registered by [`ifinit`] (the link layers are the kernel's
@@ -176,7 +155,4 @@ pub(crate) fn net_held(what: &str) -> hal::sync::netlock::NetLend {
         None => kpanic(format_args!("{what}: the net lock is not held")),
     }
 }
-
-pub use crate::net::if_var::{Ifaddr, IfaddrRef, Ifnet, Netstack};
-pub use kernel::net::ifq::{Ifqueue, ifq_is_oactive};
 /* </CODE> */

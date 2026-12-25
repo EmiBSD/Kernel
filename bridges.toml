@@ -34,8 +34,7 @@
 
 # frozen: a console driver as an entry of the kernel's console table (kernel::dev::cons,
 # `struct consdev`'s routines, N7.9b1): sys/frozen/dev/ic/com.rs's comcons since N9.1 (arm64
-# configures no com), and the host tests' double (sys/bsd/arch/host's HOSTCONS), which goes with
-# bsd's tests; each registered with cn_register and selected by its cnattach. The kernel's
+# configures no com), registered with cn_register and selected by its cnattach. The kernel's
 # pluart(4) and, since N7.9b5, its wsdisplay(4) (wsdisplay_cons, selected by the kernel's
 # wsdisplay_cnattach) are entries with no bsd code behind them. hal::cons::Console, the row this
 # one replaces, is the kernel's own console since N7.9b1 (KernelCons; bsd only registers it,

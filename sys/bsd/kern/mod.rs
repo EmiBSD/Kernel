@@ -23,55 +23,21 @@
 //! `unported` is the project's visible-stub helper (`[[extra]]`); the boot-time checks under
 //! feature `qemu` are `kernel::selftest`'s.
 
-// `kern/clock_subr.c` is `kernel::dev::clock_subr` since N7.1b; the time-of-day chips still in
-// `bsd` (amd64's `isa/clock.rs`, frozen until N10) keep LZ's path through this alias
-// (docs/SCAFFOLDING.md).
-pub use kernel::dev::clock_subr;
 #[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
 #[forbid(unsafe_code)]
-pub mod kern_clockintr;
-#[forbid(unsafe_code)]
-pub mod kern_descrip;
-#[forbid(unsafe_code)]
-pub mod kern_event;
-#[forbid(unsafe_code)]
-pub mod kern_kthread;
-#[forbid(unsafe_code)]
 pub mod kern_lock;
 pub mod kern_rwlock;
 #[forbid(unsafe_code)]
-pub mod kern_sig;
-#[forbid(unsafe_code)]
 pub mod kern_synch;
 pub mod kern_sysctl;
-// task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still
-// reached at this path by its callers.
-pub use crate::sys::task as kern_task;
-// timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
-// still reached at this path by its callers.
-pub use crate::sys::timeout as kern_timeout;
-/// The kernel's glue of its processes and files, under the path and the name `bsd`'s files have
-/// for it (docs/SCAFFOLDING.md; it goes with the last of them, N9.15).
+/// The kernel's glue of its processes and files, under the path and the name `hal_bridges` has
+/// for it (docs/SCAFFOLDING.md; it goes with that file, N9.14).
 pub mod proc_glue {
     pub use kernel::Kern as BsdProcGlue;
 }
-// extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
-// reached at this path by its callers.
 pub mod subr_tree;
-#[cfg(test)]
-pub(crate) mod testmem;
-#[forbid(unsafe_code)]
-pub mod uipc_mbuf;
-#[forbid(unsafe_code)]
-pub mod uipc_socket;
 #[forbid(unsafe_code)]
 pub mod unported;
-pub mod vfs_init;
-pub mod vfs_subr;
-#[forbid(unsafe_code)]
-pub mod vfs_vops;
-#[forbid(unsafe_code)]
-pub mod vm_bsd;
 /* </CODE> */

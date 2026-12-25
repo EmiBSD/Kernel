@@ -24,6 +24,15 @@
 //! the binary operators `|`, `<<`, `+`, `-` and `*` between such operands (with C's precedence
 //! and associativity); anything richer is parsing C, which is not the point. A test that needs
 //! more compares the raw text.
+//!
+//! Not an OpenBSD file.
+//!
+//! LZ: sys/reftest.rs@e8249449d905
+//!
+//! ## Redesign
+//! - LZ's helper as it was, for the kernel's modules: `bsd`'s copy went at N9.4 with the last
+//!   reference test there. Its tests now also hold `<sys/param.h>`'s constants, and the host
+//!   machine's, to the C.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
