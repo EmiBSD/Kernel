@@ -18,56 +18,34 @@
 
 /* <CODE> */
 //! The ABI's system call table: one entry per system call number of
-//! `<sys/syscall.h>` (`sysdefs::proc::syscall`, the ABI edge), each `Native` (translated into a
-//! `kernel` entry point) or `Legacy` (handed to the LZ path `bsd` registered, through
-//! `kernel::api::syscall_legacy`), and the dispatcher the machine's handler
-//! ([`crate::arch`], which the crate `entry` calls on a system call's trap) runs.
-//!
-//! N2.4: every entry was `Legacy`, so every system call behaves exactly as LZ's: the number
-//! is not even read here but to pick the entry, and an out-of-range number goes to the
-//! fallback too, which answers `ENOSYS` as the traps did. A subsystem that moves into
-//! `kernel` flips its entries to `Native` and raises [`NATIVE`]: N2.6, pipe(2) and pipe2(2)
-//! (`kernel::api::file::pipe2`, `sys/kernel/file/pipe.rs`). N3.5: the virtual memory system's fifteen
-//! (`kernel::api::vm`, `sys/kernel/vm/mmap.rs` and `unix.rs`): written in S1, `Native` since
-//! the flip (S2). N4.3: the descriptor tables' twenty (`kernel::api::file`,
-//! `sys/kernel/file/descrip.rs`: `read(2)`, `write(2)`, `close(2)`, `dup(2)`, `fcntl(2)`,
-//! `ioctl(2)`, ...), which write the return registers themselves. N4.4: the event system
-//! calls' seven (`kernel::api::event`, `sys/kernel/file/event.rs` and `select.rs`: `kqueue(2)`,
-//! `kqueue1(2)`, `kevent(2)`, `select(2)`, `pselect(2)`, `poll(2)`, `ppoll(2)`). N4.7a:
-//! `sendsyslog(2)` (`kernel::api::base::sendsyslog`, `sys/kernel/base/log.rs`). N4.6c: futex(2)
-//! (`kernel::api::proc::futex`, `sys/kernel/sched/futex.rs`). N4.6a: the process system calls'
-//! forty-six (`kernel::api::proc`, `sys/kernel/proc/fork.rs`, `exit.rs`, `resource.rs`, `prot.rs`,
-//! `acct.rs`). N4.6b: sysctl(2) (`kernel::api::base::sysctl`, `sys/kernel/base/sysctl.rs`). N4.8: the
-//! ten time system calls and reboot(2) (`kernel::api::time` and `kernel::api::base::reboot`, `sys/kernel/time/mod.rs` and
-//! `reboot.rs`). N4.8b: sigreturn(2) (`kernel::api::proc::sigreturn`, `sys/kernel/sig/mod.rs` over
-//! `hal::cpu::sig`'s frame). N5.4: the VFS system calls' sixty-five (`kernel::api::fs`,
-//! `sys/kernel/fs/syscalls.rs` and `getcwd.rs`: the sixty-four of `vfs_syscalls.c`, `open(2)`,
-//! `stat(2)`, `mount(2)`, `unveil(2)`, ..., and `__getcwd(2)`), which write the return
-//! registers themselves. N6.2b: the socket system calls' nineteen (`kernel::api::net`,
-//! `sys/kernel/net/syscalls.rs`: `socket(2)`, `bind(2)`, `accept(2)`, `sendmsg(2)`,
-//! `recvmmsg(2)`, ..., `ypconnect(2)`; `setrtable(2)` and `getrtable(2)` are `kernel::api::proc`'s).
-//! N6.7b4: the NFS server's `nfssvc(2)` (`kernel::api::fs::nfssvc`, `sys/kernel/fs/nfs/nfssvc.rs`).
-//! N8.8b: `getentropy(2)` (`kernel::api::base::getentropy`, `sys/kernel/dev/rnd.rs`).
-//! N8.9b: `execve(2)` (`kernel::api::proc::execve`, `sys/kernel/proc/exec.rs`).
-//! N8.9c: `pledge(2)` (`kernel::api::proc::pledge`, `sys/kernel/proc/pledge.rs`).
+//! `<sys/syscall.h>` (`sysdefs::proc::syscall`, the ABI edge), each `Native` (translated into
+//! its `kernel::api` function) or `Nosys` (a number no system call has,
+//! `kernel::api::nosys`'s), and the dispatcher the machine's handler ([`crate::arch`], which
+//! the crate `entry` calls on a system call's trap) runs.
 //!
 //! Translation only (decision 21; `cargo xtask abi-check`, decision 25): no loop, a
 //! `match` only on the number's conversion and on `Some`/`None`, one kernel call per
 //! function, no state. Every argument is read out of its register as the C's `SCARG` reads
 //! `syscalls.master`'s type, through the function of [`crate::scarg`] named after its family
-//! (`int`, `u_int`, `ptr`, `size_t`, `off_t`, `u_long`; N5 close, the abi casts).
+//! (`int`, `u_int`, `ptr`, `size_t`, `off_t`, `u_long`; N5 close, the abi casts); `abi-check`
+//! compares each translation's reads with `syscalls.master`'s line (R7).
 //!
-//! Decision 52 (N7): the `kernel::api` functions named above were the members of
-//! `hal::api::KernelApi`, a table the boot glue filled and handed to the ABI's
-//! registration; `abi` now depends on `kernel` and calls them directly, and since decision 56
-//! registers nothing (`entry` calls its handler).
+//! The translations are in one file per group of the kernel they reach, as `kernel::api`'s
+//! functions are: [`crate::proc`] (the processes and the scheduler's calls), [`crate::sig`],
+//! [`crate::vm`], [`crate::file`] (pipe(2) and the descriptors), [`crate::event`],
+//! [`crate::time`], [`crate::base`] (sysctl(2), sendsyslog(2), reboot(2), getentropy(2)),
+//! [`crate::fs`] (the VFS and nfssvc(2)) and [`crate::net`] (the sockets).
 //!
-//! N7 (decision 52's slice): the translations left this file for one file per group of the
-//! kernel they reach, so each file mirrors the kernel's modules: [`crate::proc`] (the
-//! processes, futex(2), sigreturn(2)), [`crate::vm`], [`crate::file`] (pipe(2) and the
-//! descriptors), [`crate::event`], [`crate::time`], [`crate::base`] (sysctl(2),
-//! sendsyslog(2), reboot(2)), [`crate::fs`] (the VFS and nfssvc(2)) and [`crate::net`] (the
-//! sockets). This file keeps the table and the dispatcher.
+//! ## Redesign
+//! - N2.4 to N9.9: every entry was `Legacy` first, answered by the row of LZ's `sysent[]` that
+//!   `bsd` held; a subsystem that moved into `kernel` flipped its entries to `Native`. With
+//!   the last thirteen (the signals', `__thrsleep(2)` and `__thrwakeup(2)`, `sched_yield(2)`,
+//!   `sysarch(2)`, `profil(2)`) N9.9 ends it: what is not `Native` is `Nosys`, which the
+//!   kernel answers through the same prologue as every call (`SIGSYS`, `ENOSYS`), as the C's
+//!   `sys_nosys` entries.
+//! - Decision 52 (N7): `abi` calls `kernel::api` directly, where a table of function pointers
+//!   the boot glue filled (`hal::api::KernelApi`) stood between; since decision 56 it registers
+//!   nothing (`entry` calls its handler).
 
 use crate::base::{sys_getentropy, sys_reboot, sys_sendsyslog, sys_sysctl};
 use crate::event::{
@@ -99,15 +77,20 @@ use crate::proc::{
     sys_acct, sys_execve, sys_exit, sys_fork, sys_futex, sys_get_tcb, sys_getegid, sys_geteuid,
     sys_getgid, sys_getgroups, sys_getlogin_r, sys_getpgid, sys_getpgrp, sys_getpid, sys_getppid,
     sys_getpriority, sys_getresgid, sys_getresuid, sys_getrlimit, sys_getrtable, sys_getrusage,
-    sys_getsid, sys_getthrid, sys_getthrname, sys_getuid, sys_issetugid, sys_pledge, sys_set_tcb,
-    sys_setegid, sys_seteuid, sys_setgid, sys_setgroups, sys_setlogin, sys_setpgid,
-    sys_setpriority, sys_setregid, sys_setresgid, sys_setresuid, sys_setreuid, sys_setrlimit,
-    sys_setrtable, sys_setsid, sys_setthrname, sys_setuid, sys_sigreturn, sys_tfork, sys_threxit,
-    sys_vfork, sys_wait4, sys_waitid,
+    sys_getsid, sys_getthrid, sys_getthrname, sys_getuid, sys_issetugid, sys_pledge,
+    sys_sched_yield, sys_set_tcb, sys_setegid, sys_seteuid, sys_setgid, sys_setgroups,
+    sys_setlogin, sys_setpgid, sys_setpriority, sys_setregid, sys_setresgid, sys_setresuid,
+    sys_setreuid, sys_setrlimit, sys_setrtable, sys_setsid, sys_setthrname, sys_setuid,
+    sys_sysarch, sys_tfork, sys_threxit, sys_thrsleep, sys_thrwakeup, sys_vfork, sys_wait4,
+    sys_waitid,
+};
+use crate::sig::{
+    sys_kill, sys_sigaction, sys_sigaltstack, sys_sigpending, sys_sigprocmask, sys_sigreturn,
+    sys_sigsuspend, sys_thrkill, sys_thrsigdivert,
 };
 use crate::time::{
     sys_adjfreq, sys_adjtime, sys_clock_getres, sys_clock_gettime, sys_clock_settime,
-    sys_getitimer, sys_gettimeofday, sys_nanosleep, sys_setitimer, sys_settimeofday,
+    sys_getitimer, sys_gettimeofday, sys_nanosleep, sys_profil, sys_setitimer, sys_settimeofday,
 };
 use crate::vm::{
     sys_kbind, sys_madvise, sys_mimmutable, sys_minherit, sys_mlock, sys_mlockall, sys_mmap,
@@ -155,6 +138,12 @@ use sysdefs::proc::syscall::{
     SYS_getitimer, SYS_gettimeofday, SYS_nanosleep, SYS_reboot, SYS_setitimer, SYS_settimeofday,
 };
 
+use sysdefs::proc::syscall::{
+    SYS___thrsigdivert, SYS___thrsleep, SYS___thrwakeup, SYS_kill, SYS_profil, SYS_sched_yield,
+    SYS_sigaction, SYS_sigaltstack, SYS_sigpending, SYS_sigprocmask, SYS_sigsuspend, SYS_sysarch,
+    SYS_thrkill,
+};
+
 /// A `Native` entry: the translation of one system call into its `kernel` entry point.
 pub type NativeFn = fn(&SysArgs, &mut Rval) -> SysResult;
 
@@ -163,12 +152,12 @@ pub type NativeFn = fn(&SysArgs, &mut Rval) -> SysResult;
 pub enum Sysent {
     /// Translated here into the kernel crate.
     Native(NativeFn),
-    /// Answered by the LZ path `bsd` registered.
-    Legacy,
+    /// No system call has the number (`sys_nosys`): obsolete, unimplemented or not ported.
+    Nosys,
 }
 
 /// How many entries of [`SYSENT`] are `Native` (a test counts them).
-pub const NATIVE: u32 = 193;
+pub const NATIVE: u32 = 206;
 
 /// What the ABI's table holds, for the boot line the image's boot glue prints
 /// (`abi: N syscalls, M native`).
@@ -176,7 +165,7 @@ pub const NATIVE: u32 = 193;
 pub struct Info {
     /// Entries in the system call table (`SYS_MAXSYSCALL`).
     pub syscalls: u32,
-    /// How many of them answer in the kernel crate (`Native`); the others go to `Legacy`.
+    /// How many of them are system calls (`Native`); no system call has the others.
     pub native: u32,
 }
 
@@ -192,7 +181,7 @@ pub const INFO: Info = Info {
 
 /// `sysent[]`: the entry of every system call number below `SYS_MAXSYSCALL`.
 pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = {
-    let mut table = [Sysent::Legacy; SYS_MAXSYSCALL];
+    let mut table = [Sysent::Nosys; SYS_MAXSYSCALL];
     table[SYS_pipe2 as usize] = Sysent::Native(sys_pipe2);
     table[SYS_pipe as usize] = Sysent::Native(sys_pipe);
     table[SYS_break as usize] = Sysent::Native(sys_obreak);
@@ -386,17 +375,30 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = {
     table[SYS_socketpair as usize] = Sysent::Native(sys_socketpair);
     table[SYS_ypconnect as usize] = Sysent::Native(sys_ypconnect);
     table[SYS_nfssvc as usize] = Sysent::Native(sys_nfssvc);
+    table[SYS_sigaction as usize] = Sysent::Native(sys_sigaction);
+    table[SYS_sigprocmask as usize] = Sysent::Native(sys_sigprocmask);
+    table[SYS_sigpending as usize] = Sysent::Native(sys_sigpending);
+    table[SYS___thrsleep as usize] = Sysent::Native(sys_thrsleep);
+    table[SYS_sigsuspend as usize] = Sysent::Native(sys_sigsuspend);
+    table[SYS_thrkill as usize] = Sysent::Native(sys_thrkill);
+    table[SYS_kill as usize] = Sysent::Native(sys_kill);
+    table[SYS_sysarch as usize] = Sysent::Native(sys_sysarch);
+    table[SYS_profil as usize] = Sysent::Native(sys_profil);
+    table[SYS_sigaltstack as usize] = Sysent::Native(sys_sigaltstack);
+    table[SYS_sched_yield as usize] = Sysent::Native(sys_sched_yield);
+    table[SYS___thrwakeup as usize] = Sysent::Native(sys_thrwakeup);
+    table[SYS___thrsigdivert as usize] = Sysent::Native(sys_thrsigdivert);
     table
 };
 
-/// The dispatcher over a table: a `Native` entry is called, a `Legacy` one or a number with
-/// no entry goes to the kernel's `Legacy` path with the number unchanged. The machine's
+/// The dispatcher over a table: a `Native` entry is called, a `Nosys` one or a number with no
+/// entry goes to `kernel::api::nosys` unchanged, which tells the two apart. The machine's
 /// handler ([`crate::arch`]) runs it over [`SYSENT`] with the number and arguments it read
 /// from the trap's registers.
 pub fn dispatch(table: &[Sysent], nr: Register, args: &SysArgs, rval: &mut Rval) -> SysResult {
     match entry(table, nr) {
         Some(Sysent::Native(f)) => f(args, rval),
-        Some(Sysent::Legacy) | None => kernel::api::syscall_legacy(nr, args, rval),
+        Some(Sysent::Nosys) | None => kernel::api::nosys(nr, rval),
     }
 }
 
@@ -418,302 +420,34 @@ const _: () = assert!(SYS_MAXSYSCALL <= u32::MAX as usize);
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
-    reason = "the test rows fold the number and the arguments into one i32"
+    reason = "the tests count system call numbers in an i32"
 )]
 mod tests {
     use super::*;
-    use crate::scarg::u_int;
-    use kernel::syscall::{LegacySyscalls, install_legacy_syscalls};
+    use hal::arch::current::param::PAGE_SIZE;
+    use kernel::kern::Kern;
+    use kernel::testutil::{OnStack, on_stack, pc_of};
+    use sysdefs::base::errno::Errno;
+    use sysdefs::proc::syscall::SYS_getpid;
 
-    /// `ENOSYS`, the answer of a number outside the table.
-    const ENOSYS: i32 = sysdefs::base::errno::Errno::ENOSYS.as_i32();
+    /// `ENOSYS`, the answer of a number no system call has.
+    const ENOSYS: SysResult = Err(Errno::ENOSYS.as_i32());
 
-    /// The `sysent[]` rows of this test process (the kernel's `LegacySyscalls` bridge, which
-    /// `bsd` registers in the image): every call, `Native` through `kernel::api` or `Legacy`,
-    /// ends here. They write the number into `rval[0]` and the first argument into
-    /// `rval[1]`, and answer `ENOSYS` outside the table, else the number times a million
-    /// plus the six arguments as decimal digits (9 for an argument outside 0..=9).
-    struct Rows;
-
-    impl LegacySyscalls for Rows {
-        fn syscall(&self, code: Register, args: &SysArgs, rval: &mut Rval) -> SysResult {
-            rval[0] = code;
-            rval[1] = args[0];
-            if code <= 0 || code as usize >= SYS_MAXSYSCALL {
-                return Err(ENOSYS);
-            }
-            let digits = args.iter().fold(0, |acc, &a| {
-                acc * 10 + if (0..=9).contains(&a) { a as i32 } else { 9 }
-            });
-            Err(code as i32 * 1_000_000 + digits)
-        }
+    /// [`dispatch`] over [`SYSENT`], what the machine's handler runs: the result and the
+    /// return registers, which start as `-7`.
+    fn syscall(nr: i32) -> (SysResult, Rval) {
+        let mut rval = [-7; 2];
+        let args = [1, 2, 3, 4, 5, 6];
+        (dispatch(&SYSENT, nr as Register, &args, &mut rval), rval)
     }
 
-    static ROWS: Rows = Rows;
-
-    /// [`dispatch`] over [`SYSENT`], what the machine's handler runs.
-    fn syscall(nr: Register, args: &SysArgs, rval: &mut Rval) -> SysResult {
-        dispatch(&SYSENT, nr, args, rval)
-    }
-
-    /// Registers [`ROWS`] once per process, every test waiting until it is visible: a second
-    /// `OnceStatic::set` racing the first fails at once and its `get` may still see `None`
-    /// (the N7 close's `ci-full` saw `ENOSYS` from both tests that ran beside the first).
-    fn rows() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let _ = install_legacy_syscalls(&ROWS);
-        });
-    }
-
-    /// What [`Rows`] answers for number `nr` given `1, 2, 3, 4, 5, 6` of which the call
-    /// passes the first `k`.
-    fn answer(nr: i32, k: u32) -> SysResult {
-        let digits = 123_456 / 10i32.pow(6 - k) * 10i32.pow(6 - k);
-        Err(nr * 1_000_000 + digits)
-    }
-
-    /// The process system calls N4.6a made `Native` (`kernel::api::proc`).
-    const PROC_CALLS: [i32; 48] = [
-        SYS_fork,
-        SYS_vfork,
-        SYS___tfork,
-        SYS_execve,
-        SYS_exit,
-        SYS___threxit,
-        SYS_wait4,
-        SYS_waitid,
-        SYS_getrusage,
-        SYS_getrlimit,
-        SYS_setrlimit,
-        SYS_getpriority,
-        SYS_setpriority,
-        SYS_acct,
-        SYS_getpid,
-        SYS_getppid,
-        SYS_getuid,
-        SYS_geteuid,
-        SYS_getgid,
-        SYS_getegid,
-        SYS_getgroups,
-        SYS_setgroups,
-        SYS_getpgrp,
-        SYS_getpgid,
-        SYS_getsid,
-        SYS_setpgid,
-        SYS_setsid,
-        SYS_setuid,
-        SYS_seteuid,
-        SYS_setgid,
-        SYS_setegid,
-        SYS_setreuid,
-        SYS_setregid,
-        SYS_setresuid,
-        SYS_setresgid,
-        SYS_getresuid,
-        SYS_getresgid,
-        SYS_issetugid,
-        SYS_getlogin_r,
-        SYS_setlogin,
-        SYS___set_tcb,
-        SYS___get_tcb,
-        SYS_getthrid,
-        SYS_getthrname,
-        SYS_setthrname,
-        SYS_getrtable,
-        SYS_setrtable,
-        SYS_pledge,
-    ];
-
-    /// The time system calls and reboot(2) N4.8 made `Native` (`kernel::api::time`, reboot(2) `kernel::api::base`).
-    const TIME_CALLS: [i32; 11] = [
-        SYS_clock_gettime,
-        SYS_clock_settime,
-        SYS_clock_getres,
-        SYS_nanosleep,
-        SYS_gettimeofday,
-        SYS_settimeofday,
-        SYS_adjfreq,
-        SYS_adjtime,
-        SYS_getitimer,
-        SYS_setitimer,
-        SYS_reboot,
-    ];
-
-    /// The event system calls N4.4 made `Native` (`kernel::api::event`).
-    const EVENT_CALLS: [i32; 7] = [
-        SYS_select,
-        SYS_kevent,
-        SYS_ppoll,
-        SYS_pselect,
-        SYS_poll,
-        SYS_kqueue,
-        SYS_kqueue1,
-    ];
-
-    /// The vm system calls N3.5's flip made `Native` (`kernel::api::vm`).
-    const VM_CALLS: [i32; 15] = [
-        SYS_break,
-        SYS_mmap,
-        SYS_munmap,
-        SYS_mprotect,
-        SYS_madvise,
-        SYS_mquery,
-        SYS_kbind,
-        SYS_pinsyscalls,
-        SYS_mimmutable,
-        SYS_mlock,
-        SYS_munlock,
-        SYS_minherit,
-        SYS_msync,
-        SYS_mlockall,
-        SYS_munlockall,
-    ];
-
-    /// The descriptor system calls N4.3 made `Native` (`kernel::api::file`).
-    const FD_CALLS: [i32; 20] = [
-        SYS_read,
-        SYS_write,
-        SYS_close,
-        SYS_getdtablecount,
-        SYS_dup,
-        SYS_fstat,
-        SYS_ioctl,
-        SYS_dup2,
-        SYS_fcntl,
-        SYS_dup3,
-        SYS_readv,
-        SYS_writev,
-        SYS_flock,
-        SYS_pread,
-        SYS_pwrite,
-        SYS_preadv,
-        SYS_pwritev,
-        SYS_fpathconf,
-        SYS_utrace,
-        SYS_closefrom,
-    ];
-
-    /// The VFS system calls (N5.4), in `syscalls.master`'s order.
-    const VFS_CALLS: [i32; 65] = [
-        SYS_open,
-        SYS_link,
-        SYS_unlink,
-        SYS_chdir,
-        SYS_fchdir,
-        SYS_mknod,
-        SYS_chmod,
-        SYS_chown,
-        SYS_mount,
-        SYS_unmount,
-        SYS_access,
-        SYS_chflags,
-        SYS_fchflags,
-        SYS_sync,
-        SYS_stat,
-        SYS_lstat,
-        SYS_fstatat,
-        SYS_revoke,
-        SYS_symlink,
-        SYS_readlink,
-        SYS_umask,
-        SYS_chroot,
-        SYS_getfsstat,
-        SYS_statfs,
-        SYS_fstatfs,
-        SYS_fhstatfs,
-        SYS_utimes,
-        SYS_futimes,
-        SYS_utimensat,
-        SYS_futimens,
-        SYS_fsync,
-        SYS_getdents,
-        SYS_chflagsat,
-        SYS_unveil,
-        SYS___realpath,
-        SYS_fchown,
-        SYS_fchmod,
-        SYS___pledge_open,
-        SYS_rename,
-        SYS_mkfifo,
-        SYS_mkdir,
-        SYS_rmdir,
-        SYS_quotactl,
-        SYS_getfh,
-        SYS_lseek,
-        SYS_truncate,
-        SYS_ftruncate,
-        SYS_pathconfat,
-        SYS_pathconf,
-        SYS_lchown,
-        SYS_fhopen,
-        SYS_fhstat,
-        SYS___getcwd,
-        SYS_faccessat,
-        SYS_fchmodat,
-        SYS_fchownat,
-        SYS_linkat,
-        SYS_mkdirat,
-        SYS_mkfifoat,
-        SYS_mknodat,
-        SYS_openat,
-        SYS_readlinkat,
-        SYS_renameat,
-        SYS_symlinkat,
-        SYS_unlinkat,
-    ];
-
-    /// The socket system calls (N6.2b), in `syscalls.master`'s order.
-    const SOCKET_CALLS: [i32; 19] = [
-        SYS_recvmsg,
-        SYS_sendmsg,
-        SYS_recvfrom,
-        SYS_accept,
-        SYS_getpeername,
-        SYS_getsockname,
-        SYS_accept4,
-        SYS_socket,
-        SYS_connect,
-        SYS_bind,
-        SYS_setsockopt,
-        SYS_listen,
-        SYS_recvmmsg,
-        SYS_sendmmsg,
-        SYS_getsockopt,
-        SYS_sendto,
-        SYS_shutdown,
-        SYS_socketpair,
-        SYS_ypconnect,
-    ];
-
-    /// The calls that run their row over return registers of their own (`kernel::api`'s
-    /// vm functions and pipe(2)): the trap's are left alone.
-    fn own_rval(nr: i32) -> bool {
-        nr == SYS_pipe || nr == SYS_pipe2 || VM_CALLS.contains(&nr)
-    }
-
-    /// The other `Native` calls, one each.
-    const OTHER_CALLS: [i32; 8] = [
-        SYS_pipe,
-        SYS_pipe2,
-        SYS_getentropy,
-        SYS_sendsyslog,
-        SYS_futex,
-        SYS_sysctl,
-        SYS_sigreturn,
-        SYS_nfssvc,
-    ];
-
-    /// Whether `nr` is one of the `Native` calls the lists above name.
-    fn listed(nr: i32) -> bool {
-        OTHER_CALLS.contains(&nr)
-            || VM_CALLS.contains(&nr)
-            || FD_CALLS.contains(&nr)
-            || EVENT_CALLS.contains(&nr)
-            || PROC_CALLS.contains(&nr)
-            || TIME_CALLS.contains(&nr)
-            || VFS_CALLS.contains(&nr)
-            || SOCKET_CALLS.contains(&nr)
+    /// The running thread: one of the kernel's own, in process `pid`, whose libc makes the
+    /// calls `calls` ([`on_stack`]).
+    fn thread(pid: i32, calls: &[i32]) -> OnStack<Kern> {
+        on_stack::<Kern>(pid, calls, |p, vm| {
+            hal::cpu::thread::set_current_static(Some(p));
+            p.set_vmspace(Some(vm));
+        })
     }
 
     /// A `Native` entry of a test table.
@@ -739,8 +473,8 @@ mod tests {
         assert_eq!(INFO.native, NATIVE);
     }
 
-    /// Every `SYS_*` number of `<sys/syscall.h>` (the generated file, read as text) is an
-    /// entry of the table, and no two names share a number.
+    /// Every `SYS_*` number of `<sys/syscall.h>` (the generated file, read as text) is a
+    /// `Native` entry of the table, no two names share a number, and no other entry is one.
     #[test]
     fn the_numbers_are_sys_syscall_h() {
         let src = include_str!("../lib/sysdefs/proc/syscall.rs");
@@ -757,136 +491,70 @@ mod tests {
             assert!(n > 0, "SYS_{name} = {n}: the traps refuse 0");
             assert_eq!(seen.insert(n, name), None, "SYS_{name} reuses {n}");
         }
-        assert!(seen.len() > 200, "parsed {} names", seen.len());
         assert_eq!(seen.get(&4), Some(&"write"));
         assert_eq!(seen.get(&1), Some(&"exit"));
-    }
-
-    /// The `Native` entries are exactly the listed calls (193), and every other number goes
-    /// to the kernel's `Legacy` path with its number and arguments unchanged.
-    #[test]
-    fn the_native_entries_are_the_listed_calls_and_the_rest_is_legacy() {
-        rows();
-        let mut native = 0;
-        for nr in 1..SYS_MAXSYSCALL as i32 {
-            let is_native = matches!(SYSENT[nr as usize], Sysent::Native(_));
-            assert_eq!(is_native, listed(nr), "SYS {nr}");
-            if is_native {
-                native += 1;
-                continue;
-            }
-            let mut rval = [-7; 2];
-            let args: SysArgs = [1, 2, 3, 4, 5, 6];
-            assert_eq!(syscall(nr as Register, &args, &mut rval), answer(nr, 6));
-            assert_eq!(
-                rval,
-                [nr as Register, 1],
-                "SYS {nr} reached the rows unchanged"
-            );
-        }
-        assert_eq!(native, NATIVE);
-    }
-
-    /// Every `Native` translation reaches its `kernel::api` function, which runs its own
-    /// number's row with the arguments in `<sys/syscallargs.h>`'s order: the first `k` as
-    /// given, zeros after (`bsd`'s tests check `k` against `sysent[]`'s `sy_narg`). The trap's
-    /// return registers are the row's, but for the calls that keep their own.
-    #[test]
-    fn every_native_entry_runs_its_own_row_with_its_arguments_in_order() {
-        rows();
-        let args: SysArgs = [1, 2, 3, 4, 5, 6];
-        for nr in 1..SYS_MAXSYSCALL as i32 {
-            if !matches!(SYSENT[nr as usize], Sysent::Native(_)) {
-                continue;
-            }
-            let mut rval = [-7; 2];
-            let r = syscall(nr as Register, &args, &mut rval);
-            let Some(k) = (0..=6).find(|&k| r == answer(nr, k)) else {
-                panic!("SYS {nr}: {r:?} is not its own row with a prefix of the arguments");
-            };
-            if own_rval(nr) {
-                assert_eq!(rval, [-7, -7], "SYS {nr} left the trap's registers alone");
-            } else {
-                let first = if k == 0 { 0 } else { 1 };
-                assert_eq!(
-                    rval,
-                    [nr as Register, first],
-                    "SYS {nr} ran over the trap's registers"
-                );
-            }
-        }
-    }
-
-    /// pipe(2) reaches `kernel::api::file::pipe2` with its own number and no flags.
-    #[test]
-    fn pipe_passes_no_flags() {
-        rows();
-        let mut rval = [-7; 2];
-        let args: SysArgs = [1, 2, 3, 4, 5, 6];
-        assert_eq!(
-            syscall(SYS_pipe as Register, &args, &mut rval),
-            answer(SYS_pipe, 1)
-        );
-        assert_eq!(
-            syscall(SYS_pipe2 as Register, &args, &mut rval),
-            answer(SYS_pipe2, 2)
-        );
-        assert_eq!(rval, [-7, -7]);
-    }
-
-    #[test]
-    fn a_number_without_an_entry_goes_to_the_fallback() {
-        rows();
-        for nr in [-1, Register::MIN, SYS_MAXSYSCALL as Register, 100_000] {
-            let mut rval = [-7; 2];
-            assert_eq!(syscall(nr, &[0; 6], &mut rval), Err(ENOSYS));
-            assert_eq!(rval[0], nr);
+        // swapctl(2) is in the header and not ported.
+        assert_eq!(seen.remove(&193), Some("swapctl"));
+        for (n, e) in SYSENT.iter().enumerate() {
+            let is_native = matches!(e, Sysent::Native(_));
+            assert_eq!(is_native, seen.contains_key(&n), "SYS {n}");
         }
     }
 
     #[test]
     fn a_native_entry_reaches_its_function() {
-        rows();
-        let table = [Sysent::Legacy, Sysent::Native(native), Sysent::Legacy];
+        let table = [Sysent::Nosys, Sysent::Native(native), Sysent::Nosys];
         let mut rval = [0; 2];
         assert_eq!(dispatch(&table, 1, &[2, 3, 0, 0, 0, 0], &mut rval), Ok(()));
         assert_eq!(rval, [5, -1]);
-        assert_eq!(
-            dispatch(&table, 2, &[2, 3, 0, 0, 0, 0], &mut rval),
-            Err(2_230_000),
-            "a Legacy entry: the rows get the number and the arguments unchanged"
-        );
-        assert_eq!(rval[0], 2);
-        assert_eq!(
-            dispatch(&table, 3, &[0; 6], &mut rval),
-            Err(3_000_000),
-            "past this table: the Legacy path with the number unchanged"
-        );
-        assert_eq!(rval[0], 3);
     }
 
-    /// The `int` and `u_int` families read the low 32 bits of their register, the first
-    /// with its sign, the second unsigned, and the kernel's function receives that value:
-    /// close(2)'s `int fd` and umask(2)'s `mode_t`, seen as the row's first argument.
+    /// A number outside the table is `ENOSYS` and nothing else: no thread runs here, so the
+    /// prologue would `panic(9)`.
     #[test]
-    fn the_arguments_are_read_as_scarg_reads_their_c_type() {
-        rows();
-        let cases: [(i32, Register, Register); 4] = [
-            (SYS_close, 0x1_0000_0003, 3),
-            (SYS_close, -1, -1),
-            (SYS_umask, 0x1_0000_0005, 5),
-            (SYS_umask, -1, 0xffff_ffff),
-        ];
-        for (nr, reg, want) in cases {
-            let mut rval = [-7; 2];
-            let _ = syscall(nr as Register, &[reg, 9, 9, 9, 9, 9], &mut rval);
-            assert_eq!(rval, [nr as Register, want], "SYS {nr} with {reg:#x}");
+    fn a_number_outside_the_table_is_enosys() {
+        for nr in [0, -1, i32::MIN, SYS_MAXSYSCALL as i32, 100_000] {
+            assert_eq!(syscall(nr), (ENOSYS, [-7; 2]), "{nr}");
         }
-        assert_eq!(
-            u_int(-1),
-            0xffff_ffff,
-            "umask(2)'s -1 is the C's (mode_t)-1"
-        );
+    }
+
+    /// Every entry reaches the prologue of the call of its own number: from a stack that is
+    /// not `MAP_STACK` each answers `EPERM` before its body, where a translation that passed
+    /// another number, or a `kernel::api` function of another call, would be `ENOSYS`.
+    #[test]
+    fn every_entry_enters_the_kernel_under_its_own_number() {
+        let w = thread(4401, &[]);
+        for nr in 1..SYS_MAXSYSCALL as i32 {
+            hal::cpu::trap::set_user_regs(pc_of(nr), w.plain + 2 * PAGE_SIZE);
+            assert_eq!(syscall(nr).0, Err(Errno::EPERM.as_i32()), "SYS {nr}");
+            // The SIGSEGV that comes with it was caught: the handler's return unblocks it.
+            w.p.p_sigmask.set(0);
+        }
+    }
+
+    /// A system call from the program to its return registers, over the kernel's own thread:
+    /// `getpid(2)`; and the pin check before it, `ENOSYS` from another place.
+    #[test]
+    fn a_call_answers_in_its_return_registers() {
+        let w = thread(4402, &[SYS_getpid]);
+        w.enters(SYS_getpid);
+        assert_eq!(syscall(SYS_getpid), (Ok(()), [4402, -7]));
+        hal::cpu::trap::set_user_regs(pc_of(SYS_getpid) + 4, w.stk + 2 * PAGE_SIZE);
+        assert_eq!(syscall(SYS_getpid), (ENOSYS, [-7; 2]));
+    }
+
+    /// A number no system call has, called from where libc says it is: `SIGSYS` pending and
+    /// `ENOSYS`, the kernel lock given back.
+    #[test]
+    fn an_absent_number_signals_the_thread() {
+        const PTRACE: i32 = 26;
+        let w = thread(4403, &[PTRACE]);
+        w.enters(PTRACE);
+        assert_eq!(syscall(PTRACE), (ENOSYS, [-7; 2]));
+        let sigsys = 1 << (sysdefs::sig::signal::SIGSYS - 1);
+        let pending = w.p.p_siglist.load(core::sync::atomic::Ordering::Relaxed);
+        assert_eq!(pending & sigsys, sigsys);
+        assert!(!hal::sync::klock::kernel_lock_held());
     }
 }
 /* </TESTS> */

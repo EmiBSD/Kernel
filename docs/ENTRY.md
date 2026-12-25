@@ -42,8 +42,8 @@ there it called upward:
 
 E1 removed two of the plan's fifteen upward entry points (the child's `ChildFn` and
 `TrapHandler::child_return`); E2 removed the registrations that reach `abi` and the kernel's
-seven trap methods (Gap 6). `bsd` is in the path in one more way until N9: every system
-call, translated or not, ends in a row of `bsd`'s table (`sys/kernel/api.rs:77-81`).
+seven trap methods (Gap 6). `bsd` was in the path in one more way until N9.9: every system
+call, translated or not, ended in a row of `bsd`'s table.
 
 What was wrong was the registered pointers and the dispatch going up. Which crate held the
 first instruction was not.
@@ -234,9 +234,9 @@ sequenceDiagram
     H->>P: the program continues after svc
 ```
 
-Until N9, `kernel::api::write` still runs the call's row in `bsd`'s table (the
-`LegacySyscalls` bridge), and `kernel::trap` reaches the kernel's own functions through a
-table `bsd` installs, because the kernel is generic over `bsd`'s glue (section 9, Gap 6).
+`kernel::api::write` runs `mi_syscall` around the kernel's own `write` (since N9.9; the
+call's row in `bsd`'s table before). `kernel::trap` calls the kernel's own functions
+directly (since N9.9; section 9, Gap 6).
 
 ### The other arrivals
 
@@ -397,8 +397,8 @@ still finds it.
 | One AST | 3 direct calls | 1 indirect | 1 indirect |
 | A child's first exit | 2 direct calls | 0 indirect | 0 indirect |
 
-  The gain per system call is one indirect call (`abi`'s handler); the five or four left go
-  at N9, with the glue and the table (a line for `docs/ROADMAP.md`'s N12 row). No lock and no
+  The gain per system call is one indirect call (`abi`'s handler); the five or four left
+  went at N9.9, with `bsd`'s rows and the door's table. No lock and no
   interrupt-level transition is added or removed against the C: the interrupts are enabled in
   the prologue and for the system call as in `trap.c` and `syscall.c`, and the kernel lock is
   taken only before `sigexit` in the default arm
@@ -646,13 +646,14 @@ are refused, against OpenBSD. As built, `diff-openbsd` is equal on both CPU mode
 
 `entry` cannot name `bsd`'s glue, and the kernel's functions are generic over it. So the
 kernel has a door that is not generic, `kernel::trap`, as `kernel::api` is for `abi`: plain
-functions over a table the kernel owns and `bsd` fills until N9 (`UserTraps`, a row of
-`bridges.toml` paid at N9, with `KernelFault`). What becomes of each upward entry point:
+functions, which since N9.9 call the kernel's code over its own glue directly (a table the
+kernel owned and `bsd` filled before, `UserTraps`; `KernelFault` stays, a row of
+`bridges.toml` paid at N9). What becomes of each upward entry point:
 
 | Registration | With decision 58 | Until |
 |---|---|---|
 | `SyscallFn` (to `abi`) | deleted: `entry` calls `abi` | gone at once |
-| `TrapHandler`: the user page fault, the signal, the exit, the credentials, the return work, the AST, the system call return | `kernel::trap`, called down by `entry` or by the kernel's own loop | the table `bsd` fills goes at N9 |
+| `TrapHandler`: the user page fault, the signal, the exit, the credentials, the return work, the AST, the system call return | `kernel::trap`, called down by `entry` or by the kernel's own loop | done: the table `bsd` filled went at N9.9 |
 | `TrapHandler`: the kernel-mode page fault | stays in `hal`, as `KernelFault` (a kernel-mode trap) | permanent |
 | `CpuHooks` (branch predictor flush, SError) | gone (N7.2c c2): the flush is the kernel `cpu(4)`'s direct call, `entry -> kernel` | N7 (paid) |
 | The interrupt dispatch | stays: `entry -> hal -> bsd` on an interrupt from userland | N7.2a2/a3; the drivers' handlers are permanent |
@@ -713,7 +714,7 @@ What became of the ten points:
 | U3 | A separate `asm` number per crate; `entry` `unsafe 0, asm 1` | The `asm` column stands. `entry` is `unsafe 1, asm 0` (the user, 2026-11-27) |
 | U4 | Coverage before the move | Stands, built (E0); the register round trip joins it |
 | U5 | The forked child's return value is `abi`'s constant | Stands, built (E1) |
-| U6 | `bridges.toml` rows for the two tables `bsd` fills | Stands (`UserTraps`, `KernelFault`, paid at N9) |
+| U6 | `bridges.toml` rows for the two tables `bsd` fills | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9) |
 | U7 | The identification registers: the list in `abi` | Amended by the lock: the list is the kernel's |
 | U8 | `bsd`'s raw write of `exec`'s registers fixed | Stands, built (E1) |
 | U9 | The benches run at this work's own close | Stands |

@@ -57,8 +57,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! rnd(4)'s `bsd` side, `dev/rnd.c`: the names `bsd`'s callers and the system call table
-//! (`getentropy`) know, bound to the kernel's generator (`kernel::dev::rnd`, N7.13). The
+//! rnd(4)'s `bsd` side, `dev/rnd.c`: the names `bsd`'s callers know, bound to the kernel's generator (`kernel::dev::rnd`, N7.13). The
 //! device's row of the switch (`cdevsw[45]`, `cdev_random_init`) is the kernel's (N8.8b).
 //!
 //! Upstream: sys/dev/rnd.c @ 3ce1f3f79392
@@ -73,29 +72,12 @@
 //!   the shape); the boot seed, `__guard_local` and the text sample are
 //!   `hal::mem::randomdata`'s. LZ's `bsd` copy and its `unsafe` are gone. What stays is what
 //!   `bsd` still names until its callers move: the generator's functions re-exported for
-//!   `bsd`'s callers (N9) and `getentropy`'s row function, which decodes its arguments for
-//!   the kernel's (N9, `LegacySyscalls`). The switch's entry points went with N8.8b.
-
-use kernel::dev::rnd as krnd;
-
-use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
-use crate::sys::syscallargs::SysGetentropyArgs;
-use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::Register;
+//!   `bsd`'s callers (N9). The switch's entry points went with N8.8b, `getentropy(2)`'s row
+//!   with N9.9 (`kernel::api::base::getentropy`).
 
 pub use kernel::dev::rnd::{
     Arc4randomCtx, arc4random, arc4random_buf, arc4random_ctx_buf, arc4random_ctx_free,
     arc4random_ctx_new, arc4random_uniform, enqueue_randomness, random_start, resume_randomness,
     suspend_randomness,
 };
-
-/// `getentropy(2)`'s row (`sys_getentropy(p, v, retval)`): the arguments decoded for the
-/// kernel's [`krnd::sys_getentropy`].
-pub fn sys_getentropy(_p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysGetentropyArgs = sysargs(v);
-    krnd::sys_getentropy(uap.buf.get() as usize, uap.nbyte.get())?;
-    retval[0] = 0;
-    Ok(())
-}
 /* </CODE> */

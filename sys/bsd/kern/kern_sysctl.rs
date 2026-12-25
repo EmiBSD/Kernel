@@ -58,7 +58,6 @@
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
 //! - the `ddb` tree: N9.11;
-//! - `sysctl(2)`'s `sysent[]` row ([`sys_sysctl`]): N9.9;
 //! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
 //!
 //! `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
@@ -76,35 +75,14 @@
 //!   calls in the kernel.
 
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::Machine;
 use crate::machine::cpu::curproc;
 use crate::machine::param::MachineInfo;
 use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
-use crate::sys::syscallargs::SysSysctlArgs;
 use crate::sys::sysctl::*;
-use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::Register;
-use hal::user::UserPtr;
 use kernel::assert::kpanic;
 use kernel::base::sysctl::{SysctlNode, SysctlReq};
 use kernel::base::vers::Vers;
-
-/// `sysctl(2)`'s `sysent[]` row: the kernel's [`kernel::base::sysctl::sys_sysctl`] with the
-/// system call's arguments.
-pub fn sys_sysctl(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysSysctlArgs = sysargs(v);
-    kernel::base::sysctl::sys_sysctl::<BsdProcGlue>(
-        p,
-        UserPtr::new(uap.name.get() as usize),
-        uap.namelen.get(),
-        uap.old.get() as usize,
-        UserPtr::new(uap.oldlenp.get() as usize),
-        uap.new.get() as usize,
-        uap.newlen.get(),
-    )
-}
 
 /// A `sysctlfn` of a subsystem still in `bsd` (`net_sysctl`, `cpu_sysctl`, `ddb_sysctl`), a
 /// node (`kernel::base::sysctl::SysctlNode`): it takes the calling thread, `curproc`.
@@ -152,8 +130,8 @@ pub fn sysctl_register_legacy() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `kern_sysctl.rs`: the image's identity, and `sysctl(2)` itself through its
-    // argument registers. The helpers' tests are `kernel::base::sysctl`'s.
+    // Host tests for `kern_sysctl.rs`: the image's identity, and `sysctl(2)` itself over
+    // `bsd`'s nodes. The helpers' tests are `kernel::base::sysctl`'s.
 
     use std::assert_eq;
     use std::sync::MutexGuard;
@@ -162,6 +140,8 @@ mod tests {
     use crate::kern::testmem::procinit;
     use crate::kern::testmem::setup_real_memory;
     use crate::kern::testmem::{test_process, test_setsid, test_thread};
+    use crate::sys::proc::Proc;
+    use hal::user::UserPtr;
     use kernel::proc::cred::CredRef;
     use kernel::proc::cred::Ucred;
 
@@ -209,7 +189,7 @@ mod tests {
         assert_eq!(v.machine, "host");
     }
 
-    /// `sysctl(2)` through its `sysent[]` row, the kernel's dispatcher behind it.
+    /// `sysctl(2)` over the nodes registered here, the kernel's dispatcher behind it.
     #[test]
     fn sysctl_2_reads_kern_ostype() {
         let _g = setup();
@@ -220,34 +200,26 @@ mod tests {
         let out = UB + 0x140;
         let oldlenp = UB + 0x180;
         let put = |at: usize, b: &[u8]| UserPtr::<u8>::new(at).copyout_slice(b).unwrap();
+        let sysctl = |namelen: u32, old: usize, oldlenp: usize, new: usize, newlen: usize| {
+            let (name, oldlenp) = (UserPtr::new(name), UserPtr::new(oldlenp));
+            kernel::base::sysctl::sys_sysctl(p, name, namelen, old, oldlenp, new, newlen)
+        };
         let mut ids = [0u8; 8];
         ids[..4].copy_from_slice(&CTL_KERN.to_ne_bytes());
         ids[4..].copy_from_slice(&KERN_OSTYPE.to_ne_bytes());
         put(name, &ids);
         put(oldlenp, &16usize.to_ne_bytes());
-        let mut retval = [0; 2];
-        let args = [
-            name as Register,
-            2,
-            out as Register,
-            oldlenp as Register,
-            0,
-            0,
-        ];
-        assert_eq!(sys_sysctl(p, &args, &mut retval), Ok(()));
+        assert_eq!(sysctl(2, out, oldlenp, 0, 0), Ok(()));
         assert_eq!(user(oldlenp, 8), 7usize.to_ne_bytes().to_vec());
         assert_eq!(user(out, 7), b"EmiBSD\0".to_vec());
 
         // One component is not enough; a new value needs root.
-        let args = [name as Register, 1, 0, 0, 0, 0];
-        assert_eq!(sys_sysctl(p, &args, &mut retval), Err(Errno::EINVAL));
-        let args = [name as Register, 2, 0, 0, out as Register, 4];
-        assert_eq!(sys_sysctl(p, &args, &mut retval), Err(Errno::EPERM));
+        assert_eq!(sysctl(1, 0, 0, 0, 0), Err(Errno::EINVAL));
+        assert_eq!(sysctl(2, 0, 0, out, 4), Err(Errno::EPERM));
         let mut ids = [0u8; 8];
         ids[..4].copy_from_slice(&CTL_DEBUG.to_ne_bytes());
         put(name, &ids);
-        let args = [name as Register, 2, 0, 0, 0, 0];
-        assert_eq!(sys_sysctl(p, &args, &mut retval), Err(Errno::EOPNOTSUPP));
+        assert_eq!(sysctl(2, 0, 0, 0, 0), Err(Errno::EOPNOTSUPP));
     }
 }
 /* </TESTS> */

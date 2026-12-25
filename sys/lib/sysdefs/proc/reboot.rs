@@ -53,7 +53,7 @@
 //! Upstream: sys/sys/reboot.h @ 3ce1f3f79392
 //! LZ: sys/sys/reboot.rs@e8249449d905
 //!
-//! `reboot()` lives in `kern/kern_xxx.rs`, `boot()` in each architecture's `machdep.rs`.
+//! `reboot()` lives in `kernel::base::reboot`, `boot()` in `kernel::base::boot`.
 //!
 //! ## Deviations
 //! - The `B_*` and `MAKEBOOTDEV` macros are `const fn`s.

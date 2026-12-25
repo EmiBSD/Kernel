@@ -64,8 +64,7 @@
 //! `EINVAL` and `parms` is never read. A pledged process is refused first, before `op` is
 //! looked at, through `pledge_fail(p, EINVAL, 0)`: no promise allows `sysarch` past that
 //! point, and the "prot_exec" promise that lets the call reach this function at all is
-//! `mi_syscall`'s test, before the row. `bsd`'s `sysent[]` row 165 (`kern_xxx.rs`) is a
-//! forward here, `Legacy` in the ABI.
+//! `mi_syscall`'s test, before the call (`kernel::api::proc::sysarch`).
 //!
 //! ## Deviations
 //! - None. `KTRACE` (not configured) is `pledge_fail`'s.

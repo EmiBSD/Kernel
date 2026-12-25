@@ -11506,13 +11506,6 @@ adapted_by = ["sys/kernel/time/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/i
 notes = "N9.8: start_init, check_console and initpaths[] are kernel::base::init's, proc0, process0, pgrp0, session0 and sigacts0 kernel::kern's; LIMIT0 gone (kernel::proc::resource::lim_startup returns the limits); procinit, chgproccnt and the tables named as the kernel's; M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
 
 [[module]]
-rust = "sys/bsd/kern/init_sysent.rs"
-lz = ["sys/kern/init_sysent.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/kern/kern_prot.rs", "sys/kernel/file/pipe.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/fs/getcwd.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/fs/nfs/nfssvc.rs", "sys/kernel/proc/exec.rs", "sys/kernel/proc/pledge.rs", "sys/kernel/base/prf.rs"]
-license = "none"
-
-[[module]]
 rust = "sys/bsd/kern/kern_clockintr.rs"
 lz = ["sys/kern/kern_clockintr.rs"]
 status = "redesigned"
@@ -11522,7 +11515,7 @@ notes = "M5: clockintr_cpu_init, clockintr_trigger, clockintr_dispatch, clockint
 rust = "sys/bsd/kern/kern_descrip.rs"
 lz = ["sys/kern/kern_descrip.rs", "sys/sys/file.rs"]
 status = "redesigned"
-notes = "N9.8: BsdFileGlue is the alias of kernel::Kern; the tables, the adapters and the impl went to sys/kernel/kern.rs; N9.8: the dns_socket hook gone; N9.7: BsdFileData is the alias of kernel::file::FileData over BsdProcGlue, FileGlue::Ops, NUMFILES and maxfiles left the glue; N8.9c: BsdFileGlue's three pledge legs gone (kernel::proc::pledge); N4.3: the glue of bsd's descriptors over kernel::file and kernel::file::descrip (BsdFileGlue, BsdFileData, BsdFdKq, the open files' tables and NUMFILES, the sysent[] rows of dup..getdtablecount, filedescopen, the bsd-signature wrappers falloc/fnew/closef/fd_getfile_mode/file_count); LZ's path kept (the frozen amd64 conf.rs imports filedescopen from it), so no [[dropped]]; N5.3: BsdFileGlue's namei members (LZ's Componentname and Nameidata, UnveilMatch, vnode_of) until the switch; its Stat and Vnode types and vref, vrele and stat legs gone; then the namei, cache, lockf, abortop and session_ttyvp_take legs with the switch, and the vnode file legs (stall_wait, advlock, pathconf, isatty, position_check, vnode_revoked, vnode_ops, getcwd: the kernel's descriptors, kqueue and sysctl read the kernel vnode through vnode_of)"
+notes = "N9.9: the sysent[] rows gone (kernel::api::file); N9.8: BsdFileGlue is the alias of kernel::Kern; the tables, the adapters and the impl went to sys/kernel/kern.rs; N9.8: the dns_socket hook gone; N9.7: BsdFileData is the alias of kernel::file::FileData over BsdProcGlue, FileGlue::Ops, NUMFILES and maxfiles left the glue; N8.9c: BsdFileGlue's three pledge legs gone (kernel::proc::pledge); N4.3: the glue of bsd's descriptors over kernel::file and kernel::file::descrip (BsdFileGlue, BsdFileData, BsdFdKq, the open files' tables and NUMFILES, the sysent[] rows of dup..getdtablecount, filedescopen, the bsd-signature wrappers falloc/fnew/closef/fd_getfile_mode/file_count); LZ's path kept (the frozen amd64 conf.rs imports filedescopen from it), so no [[dropped]]; N5.3: BsdFileGlue's namei members (LZ's Componentname and Nameidata, UnveilMatch, vnode_of) until the switch; its Stat and Vnode types and vref, vrele and stat legs gone; then the namei, cache, lockf, abortop and session_ttyvp_take legs with the switch, and the vnode file legs (stall_wait, advlock, pathconf, isatty, position_check, vnode_revoked, vnode_ops, getcwd: the kernel's descriptors, kqueue and sysctl read the kernel vnode through vnode_of)"
 
 [[module.fn]]
 lz = "sys/kern/kern_descrip.rs::NUMFILES"
@@ -11533,7 +11526,7 @@ kind = "moved"
 rust = "sys/bsd/kern/kern_event.rs"
 lz = ["sys/kern/kern_event.rs"]
 status = "redesigned"
-notes = "N9.8: the tests' process and memory helpers without a user gone; N4.4: kern_event.c's body is sys/kernel/file/event.rs, and since N9.7 kqueueops, the klist_* calls and kqueue_kinfo too; this path keeps the three sysent[] rows, the pools' boot calls, the re-exports and the host tests' helpers, 0 unsafe (LZ 70), forbid on its mod line"
+notes = "N9.9: the sysent[] rows gone (kernel::api::event); N9.8: the tests' process and memory helpers without a user gone; N4.4: kern_event.c's body is sys/kernel/file/event.rs, and since N9.7 kqueueops, the klist_* calls and kqueue_kinfo too; this path keeps the three sysent[] rows, the pools' boot calls, the re-exports and the host tests' helpers, 0 unsafe (LZ 70), forbid on its mod line"
 
 [[module]]
 rust = "sys/bsd/kern/kern_kthread.rs"
@@ -11724,12 +11717,6 @@ lz = "sys/kern/kern_malloc.rs::NKMEMPAGES_OPTION"
 native = []
 kind = "dropped"
 reason = "option(4) NKMEMPAGES, which neither GENERIC sets: the number is always computed"
-
-[[module]]
-rust = "sys/bsd/kern/socket_glue.rs"
-lz = ["sys/kern/uipc_syscalls.rs", "sys/kern/sys_socket.rs"]
-status = "redesigned"
-notes = "N9.7: socketops, fp_install and fp_socket gone (kernel::net::file::SOCKETOPS, kernel::file::FileData::socket): the sysent[] rows alone; N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and sys/kernel/net/file.rs (the pipe_glue precedent), bsd's uipc_syscalls.rs and sys_socket.rs gone: the sysent[] rows of the nineteen socket calls (struct sys_*_args unpacked into the kernel's typed arguments, retval[0] set) and of setrtable/getrtable over kernel::proc::prot, SOCKET_ENTRIES (KernelApi::socket, mi_syscall on the same rows through kern_descrip::native), socketops over SocketFileOps with fp_install and fp_socket for kern_descrip, kern_sysctl and nfs; forbid (0 unsafe): BsdIfLegacy, sys_socket.rs's other item, is sys/net/if_.rs's (the interface layer's legs, beside ifioctl and net_tq)"
 
 [[module]]
 rust = "sys/kernel/kern.rs"
@@ -11986,17 +11973,6 @@ native = ["sys/kernel/proc/mod.rs::Process::sess_leader"]
 kind = "moved"
 
 [[module]]
-rust = "sys/bsd/kern/kern_prot.rs"
-lz = ["sys/kern/kern_prot.rs"]
-status = "redesigned"
-notes = "N9.8: the sysent[] rows of kern_fork.c, kern_exit.c, kern_exec.c, kern_acct.c and kern_resource.c came here from proc_glue.rs and kern_resource.rs, deleted (kern_resource.rs's limits are sys/kernel/proc/resource.rs's since N4.6a); the names that only forwarded to kernel::proc went"
-
-[[module.fn]]
-lz = "sys/kern/kern_prot.rs::suser"
-native = ["sys/kernel/proc/mod.rs::suser"]
-kind = "moved"
-
-[[module]]
 rust = "sys/bsd/kern/kern_rwlock.rs"
 lz = ["sys/kern/kern_rwlock.rs"]
 status = "adapted"
@@ -12007,7 +11983,7 @@ notes = "N9.2: the rw_obj_* went with bsd's pool(9), whose item they were: every
 rust = "sys/bsd/kern/kern_sig.rs"
 lz = ["sys/kern/kern_sig.rs"]
 status = "redesigned"
-notes = "N8.9c: sys_kill calls the kernel's pledge_kill; N4.5b: bsd's edge of kernel::sig and kernel::sig::sigio: the sysent rows (sys_sigaction .. sys___thrsigdivert, sys_nosys, sys_sigreturn), coredump (the file systems; N8.9d: gone, kernel::proc::coredump is the whole of it), and the LZ signatures over bsd's Proc (psignal, ptsignal, trapsignal, userret, sigabort pin the thread; pgsigio and sigio_setown/getown over kernel::sig::sigio), 0 unsafe (LZ 17), forbid on its mod line; N4.8b: native_sigreturn, KernelApi::sigreturn's entry through the prologue and the sysent row, whose arm64 body is the kernel's"
+notes = "N9.9: the ten sysent[] rows gone (kernel::api::sig); N8.9c: sys_kill calls the kernel's pledge_kill; N4.5b: bsd's edge of kernel::sig and kernel::sig::sigio: the sysent rows (sys_sigaction .. sys___thrsigdivert, sys_nosys, sys_sigreturn), coredump (the file systems; N8.9d: gone, kernel::proc::coredump is the whole of it), and the LZ signatures over bsd's Proc (psignal, ptsignal, trapsignal, userret, sigabort pin the thread; pgsigio and sigio_setown/getown over kernel::sig::sigio), 0 unsafe (LZ 17), forbid on its mod line; N4.8b: native_sigreturn, KernelApi::sigreturn's entry through the prologue and the sysent row, whose arm64 body is the kernel's"
 
 [[module]]
 rust = "sys/bsd/kern/kern_softintr.rs"
@@ -12019,7 +11995,7 @@ notes = "N4.5c: bsd's names over hal::cpu::softintr (softintr_init checks the qu
 rust = "sys/bsd/kern/kern_synch.rs"
 lz = ["sys/kern/kern_synch.rs"]
 status = "redesigned"
-notes = "N4.5a: the 0-unsafe adapter of kernel::sched's sleep half: tsleep/msleep/rwsleep with their interlocks and LZ's signatures (a channel as any pointer), sleep_setup/sleep_finish/wakeup_n/wakeup/wakeup_one/unsleep/wakeup_proc forwarding (the last two take the caller's scheduler hold), sys_sched_yield, refcnt_*, cond_init/cond_wait, sleep_signal_check (kern_sig.c's until N4.5b, the glue's hook); lz-sync of LZ 9fd12af2c575: the __thrsleep/__thrwakeup sysent rows, forwards to kernel::sched::thrsleep (Legacy in the ABI); cond_signal_handler moved to sys/sys/proc.rs (its unsafe deref) and re-exported. Before: wakeup(9) and wakeup_one(9) report themselves unported: nothing sleeps before the scheduler (M5); tsleep/msleep/wakeup_n/yield/mi_switch arrive then; M5-b1: refcnt_init[_trace], refcnt_take, refcnt_rele[_wake], refcnt_read, refcnt_shared, cond_init, cond_signal_handler; M5-b2: the sleep queues (sleep_queue_init, slpque), tsleep[_nsec], msleep[_nsec], sleep_setup, sleep_finish (sleep_signal_check reports the signals, M6), wakeup_proc, endtsleep, unsleep, wakeup_n/wakeup/wakeup_one, refcnt_finalize, cond_wait; M7a: rwsleep_nsec and rwsleep; sys_sched_yield and __thrsleep/__thrwakeup M6; kern_sig.c: sleep_signal_check (proc_suspend_check deep, the stop dance before sleeping, cursig deep: EINTR/ERESTART); M8: sys_sched_yield; M11a: the MULTIPROCESSOR KASSERT and kernel lock release/reacquire of the cold||panicstr paths of tsleep_nsec and msleep_nsec (one helper, kernel_lock_bounce)"
+notes = "N9.9: the sched_yield, __thrsleep and __thrwakeup rows gone (kernel::api::proc); N4.5a: the 0-unsafe adapter of kernel::sched's sleep half: tsleep/msleep/rwsleep with their interlocks and LZ's signatures (a channel as any pointer), sleep_setup/sleep_finish/wakeup_n/wakeup/wakeup_one/unsleep/wakeup_proc forwarding (the last two take the caller's scheduler hold), sys_sched_yield, refcnt_*, cond_init/cond_wait, sleep_signal_check (kern_sig.c's until N4.5b, the glue's hook); lz-sync of LZ 9fd12af2c575: the __thrsleep/__thrwakeup sysent rows, forwards to kernel::sched::thrsleep (Legacy in the ABI); cond_signal_handler moved to sys/sys/proc.rs (its unsafe deref) and re-exported. Before: wakeup(9) and wakeup_one(9) report themselves unported: nothing sleeps before the scheduler (M5); tsleep/msleep/wakeup_n/yield/mi_switch arrive then; M5-b1: refcnt_init[_trace], refcnt_take, refcnt_rele[_wake], refcnt_read, refcnt_shared, cond_init, cond_signal_handler; M5-b2: the sleep queues (sleep_queue_init, slpque), tsleep[_nsec], msleep[_nsec], sleep_setup, sleep_finish (sleep_signal_check reports the signals, M6), wakeup_proc, endtsleep, unsleep, wakeup_n/wakeup/wakeup_one, refcnt_finalize, cond_wait; M7a: rwsleep_nsec and rwsleep; sys_sched_yield and __thrsleep/__thrwakeup M6; kern_sig.c: sleep_signal_check (proc_suspend_check deep, the stop dance before sleeping, cursig deep: EINTR/ERESTART); M8: sys_sched_yield; M11a: the MULTIPROCESSOR KASSERT and kernel lock release/reacquire of the cold||panicstr paths of tsleep_nsec and msleep_nsec (one helper, kernel_lock_bounce)"
 
 [[module.fn]]
 lz = "sys/kern/kern_synch.rs::Slpque"
@@ -12056,20 +12032,6 @@ adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sy
 notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
-rust = "sys/bsd/kern/kern_time.rs"
-lz = ["sys/kern/kern_time.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/proc/resource.rs", "sys/kernel/time/mod.rs", "sys/kernel/time/tc.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/time/itimer.rs"]
-notes = "N9.8: start_periodic_resettodr gone: main calls the kernel's; N9.5: the timers and the wrappers without a caller gone (kernel::time, kernel::time::itimer): the ten sysent[] rows and start_periodic_resettodr stay; N4.8a: settime, ratecheck, ppsratecheck (ppsratecheck_shared under kernel::time::ppsratecheck_locked), itimerfix, itimerdecr, the time-of-day chip and the periodic resettodr are kernel::time's, wrapped; clock_getres's timecounter resolution kernel::time::tc_resolution; adjfreq/adjtime over tc_lock's witnesses; itimer_update a kernel::time::clockintr callback; N4.8 a6: the ten sys_* are sysent[] rows over kernel::time's, settime/clock_gettime/itimerfix gone into kernel::time"
-
-[[module]]
-rust = "sys/bsd/kern/kern_xxx.rs"
-lz = ["sys/kern/kern_xxx.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/syscall.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/reboot.rs", "sys/kernel/proc/sysarch.rs", "sys/kernel/proc/pledge.rs", "sys/kernel/base/prf.rs"]
-notes = "N9.8: scdebug_* went to kernel::syscall; N8.9c: sys_pledge, row 108 over kernel::proc::pledge::sys_pledge; M2: reboot() and rebooting; the curproc KASSERT returns with M5, stop_periodic_resettodr reported unported; sys_reboot, __stack_smash_handler, scdebug_*, sys_sysctl come with their subsystems; M8: sys_reboot (suser, then reboot); M8: reboot calls stop_periodic_resettodr; M8: scdebug_call/scdebug_ret and scdebug (option SYSCALL_DEBUG, feature syscall_debug), called from mi_syscall/mi_syscall_return; M11a: sys_reboot calls sched_stop_secondary_cpus with MULTIPROCESSOR; M13: do_powerdown, powerdown_task and powerbutton_event (acpi(4)'s power button; SUSPEND's resuming() is false while subr_suspend.c is not ported); N4.8a: rebooting and reboot() are kernel::base::reboot's; N7.12b: M13's do_powerdown, powerdown_task and powerbutton_event are kernel::base::reboot's, and powerbutton_event here is a one-line call of the kernel's over BsdProcGlue for acpi(4); lz-sync 0925b8a94390: sys_sysarch, sysarch(2)'s sysent row, a forward to kernel::proc::sysarch (with its two tests: the row's shape and answer, the real pledge_fail under \"error\")"
-
-[[module]]
 rust = "sys/bsd/kern/subr_autoconf.rs"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "adapted"
@@ -12104,95 +12066,10 @@ adapted_by = ["sys/kernel/dev/conf.rs", "sys/hal/sync/smr.rs", "sys/hal/panic.rs
 notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
 
 [[module]]
-rust = "sys/bsd/kern/sys_futex.rs"
-lz = ["sys/kern/sys_futex.rs"]
-status = "redesigned"
-notes = "N4.6c: futex(2) itself (the buckets, the waiters, futex_wait/wake/requeue, the keys) moved into sys/kernel/sched/futex.rs; this path keeps the sysent[] row over kernel::sched::futex::sys_futex (the arguments as addresses, the count in retval[0]) and futex_init delegating, 0 unsafe (LZ 9), forbid on its mod line"
-
-[[module]]
-rust = "sys/bsd/kern/sys_generic.rs"
-lz = ["sys/kern/sys_generic.rs"]
-status = "redesigned"
-notes = "N4.3: read/write/ioctl/utrace bodies moved into sys/kernel/file/descrip.rs and sys/kernel/file/uio.rs; N4.4: select/pselect/poll/ppoll, the register/collect helpers, pollout and selwakeup into sys/kernel/file/select.rs; this path keeps the sysent[] rows over the kernel's typed entries (the pselect/ppoll mask copied in, the timeout checked first), 0 unsafe (LZ 3), forbid on its mod line"
-
-[[module]]
-rust = "sys/bsd/kern/pipe_glue.rs"
-lz = ["sys/kern/sys_pipe.rs"]
-status = "redesigned"
-notes = "N9.7: what is left of the 0-unsafe adapter of sys/kernel/file/pipe.rs: PIPES, the one Pipes over BsdProcGlue, the two sysent[] rows and pipe_init; pipeops and its functions are kernel::file::pipe's (N2.6: the pair; N4.4: the klist; N4.5b: the sigio; N5.0: the clock, the filters and dopipe)"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::fp_pipe"
-native = ["sys/kernel/file/pipe.rs::pipe_of"]
-kind = "renamed"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::kn_pipe"
-native = []
-kind = "dropped"
-reason = "kn_hook holds the index of the pipe whose klist the knote is on (filt_pipedetach reads it with Dir::from_index); there is no pointer to cast back"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::sys_pipe"
-native = ["sys_pipe", "sys/kernel/file/pipe.rs::Pipes::sys_pipe"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::sys_pipe2"
-native = ["sys_pipe2", "sys/kernel/file/pipe.rs::Pipes::sys_pipe2"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::dopipe"
-native = ["sys/kernel/file/pipe.rs::Pipes::dopipe"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_read"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::read", "sys/kernel/file/pipe.rs::PipePair::read"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_write"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::write", "sys/kernel/file/pipe.rs::PipePair::write"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_ioctl"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::ioctl", "sys/kernel/file/pipe.rs::PipePair::ioctl"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_stat"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::stat", "sys/kernel/file/pipe.rs::PipePair::stat"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_close"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::close", "sys/kernel/file/pipe.rs::PipeEnd::drop"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_kqfilter"
-native = ["sys/kernel/file/pipe.rs::PipeFileOps::kqfilter", "sys/kernel/file/pipe.rs::PipePair::kqfilter"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/kern/sys_pipe.rs::pipe_init"
-native = ["pipe_init", "sys/kernel/file/pipe.rs::Pipes::init"]
-kind = "split"
-
-[[module]]
 rust = "sys/bsd/kern/vm_bsd.rs"
 lz = ["sys/uvm/uvm_mmap.rs", "sys/uvm/uvm_unix.rs", "sys/uvm/uvm_glue.rs", "sys/uvm/uvm_meter.rs", "sys/uvm/uvm_init.rs", "sys/uvm/uvm_page.rs", "sys/uvm/uvm_vnode.rs", "sys/uvm/uvm_km.rs"]
 status = "redesigned"
-notes = "N9.8a: the memory system calls borrow the running thread's space from its slot (ProcExt::with_space); N8.9b: uvmspace_exec gone, exec installs the new vmspace itself (kernel::proc::exec); N3.5 S1 wrote it dead; N3.5 S2 (the flip, sys/uvm/ deleted) made it bsd's only file of the subsystem (forbid, 0 unsafe): BsdVmProc (VmProc over curproc) and BsdVmSysctl (VmSysctl: sysctl_rdint/int/rdstruct/string, struct uvmexp as UvmexpCopy::to_ne_bytes, nkmempages, averunnable, allproc), registered by uvm_init; the fifteen sysent adapters (sysargs -> kernel::vm::mmap/unix) and their Native entries (VM_ENTRIES = KernelApi::vm, mi_syscall on the same row); uvm_init in the C's order around kernel::vm::init's two steps; uvm_purge, uvm_exit, uvm_init_limits, uvmspace_exec's install of a new vmspace, fork1's share-or-copy, the u-area with the legacy pointer, uvm_sysctl with sysctl(2)'s arguments, VmUio (a uio as UioMove for uvm_io); from sys/uvm/uvm_page.rs: the segment policy and uvm_page_physload's lines, uvm_page_init with BsdBufCacheStats, uvm_pagealloc with (obj, anon), uvm_pagealloc_multi, uvm_shutdown, paddr_is_dma_reachable, uvm_page_physdump, uvm_pmr_print; from sys/uvm/uvm_vnode.rs: impl VnodeOps for Vnode, BsdSysInfo (gone at N5.0: the pager reads kernel::time::tc and kernel::base::reboot), uvn_attach and the uvm_vnp_* wrappers; from sys/uvm/uvm_km.rs: kp_dma*, km_alloc/km_free with the legacy pointer, vm_min_kernel_address; host tests: the km wrappers, a pinsyscalls table honoured by pin_check, CTL_VM through the kernel; N5.0: BsdVmProc gone (the adapters pass the thread to kernel::vm), the three bsd calls on BsdProcGlue (pledge_protexec, textvp_wxallowed) and BsdFileGlue (vnode_ops); N5.3: textvp_wxallowed went (uvm_wxcheck reads the kernel's Process::textvp); N7.boot9: uvm_shutdown went to kernel::vm::page (over hal::sync::smr::barrier(true)), for the kernel's boot(9)"
-
-[[module]]
-rust = "sys/bsd/kern/syscalls.rs"
-lz = ["sys/kern/syscalls.rs"]
-status = "inherited"
-license = "none"
+notes = "N9.9: the sysent[] rows gone (kernel::api::vm); N9.8a: the memory system calls borrow the running thread's space from its slot (ProcExt::with_space); N8.9b: uvmspace_exec gone, exec installs the new vmspace itself (kernel::proc::exec); N3.5 S1 wrote it dead; N3.5 S2 (the flip, sys/uvm/ deleted) made it bsd's only file of the subsystem (forbid, 0 unsafe): BsdVmProc (VmProc over curproc) and BsdVmSysctl (VmSysctl: sysctl_rdint/int/rdstruct/string, struct uvmexp as UvmexpCopy::to_ne_bytes, nkmempages, averunnable, allproc), registered by uvm_init; the fifteen sysent adapters (sysargs -> kernel::vm::mmap/unix) and their Native entries (VM_ENTRIES = KernelApi::vm, mi_syscall on the same row); uvm_init in the C's order around kernel::vm::init's two steps; uvm_purge, uvm_exit, uvm_init_limits, uvmspace_exec's install of a new vmspace, fork1's share-or-copy, the u-area with the legacy pointer, uvm_sysctl with sysctl(2)'s arguments, VmUio (a uio as UioMove for uvm_io); from sys/uvm/uvm_page.rs: the segment policy and uvm_page_physload's lines, uvm_page_init with BsdBufCacheStats, uvm_pagealloc with (obj, anon), uvm_pagealloc_multi, uvm_shutdown, paddr_is_dma_reachable, uvm_page_physdump, uvm_pmr_print; from sys/uvm/uvm_vnode.rs: impl VnodeOps for Vnode, BsdSysInfo (gone at N5.0: the pager reads kernel::time::tc and kernel::base::reboot), uvn_attach and the uvm_vnp_* wrappers; from sys/uvm/uvm_km.rs: kp_dma*, km_alloc/km_free with the legacy pointer, vm_min_kernel_address; host tests: the km wrappers, a pinsyscalls table honoured by pin_check, CTL_VM through the kernel; N5.0: BsdVmProc gone (the adapters pass the thread to kernel::vm), the three bsd calls on BsdProcGlue (pledge_protexec, textvp_wxallowed) and BsdFileGlue (vnode_ops); N5.3: textvp_wxallowed went (uvm_wxcheck reads the kernel's Process::textvp); N7.boot9: uvm_shutdown went to kernel::vm::page (over hal::sync::smr::barrier(true)), for the kernel's boot(9)"
 
 [[module]]
 rust = "sys/bsd/kern/tty.rs"
@@ -12248,13 +12125,6 @@ lz = ["sys/kern/vfs_subr.rs"]
 status = "adapted"
 adapted_by = ["sys/bsd/kern/vm_bsd.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/proc/cred.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/bsd/sys/sysctl.rs", "sys/kernel/fs/buf.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs", "sys/lib/sysdefs/fs/mount.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/fs/ufs/ufs/ufs_vfsops.rs", "sys/kernel/fs/ufs/ffs/ffs_vfsops.rs", "sys/kernel/fs/export.rs"]
 notes = "N5.2: what stays bsd's of vfs_subr.c: the NFS server's export lists (vfs_hang_addrlist, vfs_free_netcred, vfs_free_addrlist, vfs_export, vfs_export_lookup, export_lookup: 12 unsafe, N6) and the shutdown trio (vfs_unmountall, vfs_shutdown, vfs_syncwait: sys_sync, dounmount and sr_quiesce are bsd's until N5.4/N7); its tests: setup, testfs, the vnode table's tests over the kernel with bsd's glue, the export list's; N6.7b0: the export lists are kernel::fs::export's (the 12 unsafe gone), the tests keep exports' helpers (sin, args over the user memory double, check_export over the table's checkexp) for the ffs, msdosfs, cd9660, udf and nfs tests; N7.boot9: the trio went to kernel::fs::subr (with sr_quiesce a registered function of kernel::dev::disk): only the shared VFS test fixture is left; sys/vnode.rs's glob re-export of this module went with it"
-
-[[module]]
-rust = "sys/bsd/kern/vfs_syscalls.rs"
-lz = ["sys/kern/vfs_syscalls.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/kern/vm_bsd.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/proc/cred.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/time/clock.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/getcwd.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/fs/nfs/nfssvc.rs", "sys/kernel/base/prf.rs"]
-notes = "N5.4: an adapter of no logic over kernel::fs::syscalls: bsd's sysent[] rows of the 64 calls of vfs_syscalls.c and __getcwd (struct sys_*_args unpacked, retval[0] set), the positioned I/O rows over kernel::file::descrip, VFS_ENTRIES (the Native entries over kern_descrip::native), and LZ's names for the other bsd modules and their tests (dounmount and getvnode re-exported; domknodat, dolinkat, dosymlinkat, dounlinkat, doreadlinkat, dorenameat and domkdirat over a pathname's address)"
 
 [[module]]
 rust = "sys/bsd/kern/vfs_vops.rs"
@@ -21512,7 +21382,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N4.5b: moved into hal so kerne
 lz = "sys/sys/signal.rs::Ucontext"
 native = []
 kind = "dropped"
-reason = "ucontext_t is the machine's struct sigcontext (bsd's machine::signal::MachineSignal::Sigcontext), which hal cannot name; nothing used the alias, and userland's ucontext_t is libc's"
+reason = "ucontext_t is the machine's struct sigcontext (hal's per-arch Sigcontext), which hal cannot name; nothing used the alias, and userland's ucontext_t is libc's"
 
 [[module]]
 rust = "sys/bsd/sys/signalvar.rs"
@@ -21622,18 +21492,6 @@ rust = "sys/lib/sysdefs/proc/syscall.rs"
 lz = ["sys/sys/syscall.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header (the block comes from gen-syscalls)"
-license = "none"
-
-[[module]]
-rust = "sys/bsd/sys/syscall_mi.rs"
-lz = ["sys/sys/syscall_mi.rs"]
-status = "redesigned"
-notes = "pin_check (SIGABRT through sigabort, the message by printf: no uprintf without a tty; KTRACE not configured), mi_syscall (refreshcreds, pin_check, pledge_syscall/pledge_fail, the MAP_STACK check uvm_map_inentry reported; SYSCALL_DEBUG as feature syscall_debug; KTRACE and dt(4) not configured), mi_syscall_return, mi_child_return, mi_ast (ADDUPROF reported, subr_prof.c); M11a: the kernel lock at the C's sites; M11e: SY_NOLOCK honoured as in C for the audited bodies (kern_prot.c ids, kern_sig.c sigprocmask/sigsuspend/__thrsigdivert, kern_time.c, getrlimit, futex, sched_yield, getentropy, utrace, __set_tcb/__get_tcb; the files audit: open, openat, __pledge_open, stat, lstat, fstatat, __realpath, dup, flock, lseek, kqueue, kqueue1, pipe, pipe2, getrtable, getdtablecount; the uvm audit: munmap, mprotect, minherit, kbind, and setrlimit); MULTIPROCESSOR deviation: SY_NOLOCK_DEFERRED lists the NOLOCK system calls still run under the kernel lock: after the whole M11e audit only the unported __thrsleep/__thrwakeup; host tests check the table against sysent (syscall_mi/tests.rs); N4.8b: an adapter over kernel::syscall (forbid, 0 unsafe): pin_check, mi_syscall (the row's lock and function as the body), mi_syscall_return, mi_child_return and mi_ast forward on the thread pinned; SY_NOLOCK_DEFERRED re-exported; the MAP_STACK check is made there"
-
-[[module]]
-rust = "sys/bsd/sys/syscallargs.rs"
-lz = ["sys/sys/syscallargs.rs"]
-status = "inherited"
 license = "none"
 
 [[module]]
@@ -25497,6 +25355,26 @@ lz = "sys/kern/vfs_syscalls.rs::copyin_timespecs"
 native = ["utimens_times"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/kern/vfs_syscalls.rs::sys_pread"
+native = ["sys/kernel/api/file.rs::pread"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/vfs_syscalls.rs::sys_preadv"
+native = ["sys/kernel/api/file.rs::preadv"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/vfs_syscalls.rs::sys_pwrite"
+native = ["sys/kernel/api/file.rs::pwrite"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/vfs_syscalls.rs::sys_pwritev"
+native = ["sys/kernel/api/file.rs::pwritev"]
+kind = "moved"
+
 [[module]]
 rust = "sys/lib/sysdefs/base/syslimits.rs"
 lz = ["sys/sys/syslimits.rs"]
@@ -25514,7 +25392,7 @@ rust = "sys/bsd/sys/systm.rs"
 lz = ["sys/sys/systm.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/vm/page.rs", "sys/kernel/base/prf.rs"]
-notes = "physmem only (defined here, filled by the machdeps; the C defines it per arch); the hostname/boottime globals, copyin/copyout, tsleep/wakeup and the other prototypes come with their files; M5-b2: cold and safepri (defined here like physmem), INFSLP, MAXTSLP; M6-a: struct sysent (Sysent::new for the generated table), sy_call_t (Result plus the retval registers), SY_NOLOCK, SCARG as sysargs; M6-b: sy_call_t takes &SysArgs (the six registers) and sysargs::<T> is safe; M7b: NET_LOCK/NET_UNLOCK/NET_LOCK_SHARED/NET_UNLOCK_SHARED and the NET_ASSERT_* (DIAGNOSTIC, splassert_ctl) as functions over netlock (defined in net/if_.rs), the assertions taking the caller's name for __func__; vfs stage 1: mountroot (MOUNTROOT, a StaticCell<Option<MountrootFn>> defined here like cold; NULL until setroot exists); ffs: rootdev as the ROOTDEV atomic (NODEV until setroot sets it); swapdev comes from the arch conf.c (machine::conf::swapdev); M11a: KERNEL_LOCK_INIT/KERNEL_LOCK/KERNEL_UNLOCK/KERNEL_ASSERT_LOCKED/KERNEL_ASSERT_UNLOCKED as kernel_lock_init()..kernel_assert_unlocked(), nothing without MULTIPROCESSOR; M11a: cond_signal; N7.boot9: cold is the kernel's (kernel::base::reboot::COLD, whose boot(9) sets it again on the way down), re-exported here under its path for bsd's readers"
+notes = "N9.9: struct sysent, sy_call_t, SY_NOLOCK and SCARG gone with the table (one unsafe less); physmem only (defined here, filled by the machdeps; the C defines it per arch); the hostname/boottime globals, copyin/copyout, tsleep/wakeup and the other prototypes come with their files; M5-b2: cold and safepri (defined here like physmem), INFSLP, MAXTSLP; M6-a: struct sysent (Sysent::new for the generated table), sy_call_t (Result plus the retval registers), SY_NOLOCK, SCARG as sysargs; M6-b: sy_call_t takes &SysArgs (the six registers) and sysargs::<T> is safe; M7b: NET_LOCK/NET_UNLOCK/NET_LOCK_SHARED/NET_UNLOCK_SHARED and the NET_ASSERT_* (DIAGNOSTIC, splassert_ctl) as functions over netlock (defined in net/if_.rs), the assertions taking the caller's name for __func__; vfs stage 1: mountroot (MOUNTROOT, a StaticCell<Option<MountrootFn>> defined here like cold; NULL until setroot exists); ffs: rootdev as the ROOTDEV atomic (NODEV until setroot sets it); swapdev comes from the arch conf.c (machine::conf::swapdev); M11a: KERNEL_LOCK_INIT/KERNEL_LOCK/KERNEL_UNLOCK/KERNEL_ASSERT_LOCKED/KERNEL_ASSERT_UNLOCKED as kernel_lock_init()..kernel_assert_unlocked(), nothing without MULTIPROCESSOR; M11a: cond_signal; N7.boot9: cold is the kernel's (kernel::base::reboot::COLD, whose boot(9) sets it again on the way down), re-exported here under its path for bsd's readers"
 
 [[module]]
 rust = "sys/bsd/sys/task.rs"
@@ -25729,13 +25607,13 @@ notes = "N2.4a: the system call dispatch point both traps call (the sysent[] cho
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/trap.rs::syscall"
-native = ["sys/frozen/arch/amd64/amd64/trap.rs::syscall", "sys/abi/sysent.rs::dispatch", "sys/bsd/kern/abi_module.rs::legacy_syscall"]
+native = ["sys/frozen/arch/amd64/amd64/trap.rs::syscall", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
 lines = "L352-L357"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/syscall.rs::svc_handler"
-native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/bsd/kern/abi_module.rs::legacy_syscall"]
+native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
 lines = "L77-L107"
 
@@ -27975,55 +27853,1010 @@ rust = "sys/kernel/dev/rasops/fbtest.rs"
 crate = "kernel"
 reason = "the frame buffer self-test of sys/bsd/kern/selftest.rs, moved at N7.9a/c (U80): project helper under feature qemu (and the host tests), no LZ source; fb_attached records the first kernel display's device and its &'static RasopsInfo (simplefb, viogpu), fb_check draws EmiBSD M13 on a new screen of it through rasops_alloc_screen, rasops_show_screen and the screen's mapchar, pack_attr and putchar and prints selftest: fb text at ... and selftest: fb drew ... (bsd's lines, byte for byte) for xtask's --screenshot-after, wscons_grid prints selftest: wscons grid ... for --screen-text; the drawing (fb_draw) is split from its printing so a host test checks the box and the ink count against the pixels"
 
-[[extra]]
+[[module]]
 rust = "sys/kernel/api.rs"
 crate = "kernel"
-reason = "N2.4a (decision 22): the kernel side of KernelApi (the type is hal::api): table() builds it with the kernel registration that keeps the ABI's handler and registers its trampoline in hal; no LZ source: OpenBSD has no table between its system calls and the kernel; N4.8b: table() takes the sigreturn entry; N5.4: table() takes the VFS entries; N5 close (decision 47): the ABI is linked into the image, table() loses copyin and copyout (no caller: abi copies through hal::UserPtr), the registration is Registered in ABI and its trampoline abi_syscall answers ENOSYS before it, as hal does; N5 close (the abi casts): table()'s pipe2 takes the flags as the C's int (i32); N6.7b4: table() takes nfssvc(2)'s entry; N7 (decision 52, the user, 2026-11-26): the table goes with hal::api: kernel::api becomes abi's direct door, one plain function per Native system call in eight group modules (sys/kernel/api/*.rs, moved from bsd's native_* glue) and syscall_legacy, over the LegacySyscalls bridge of kernel::syscall; the registration and its trampoline abi_syscall are gone (abi registers its handler in hal::syscall itself); N7.abi2 (decision 53): syscall_return, mi_syscall_return for the ABI once it wrote the registers, through the registered TrapHandler (docs/SCAFFOLDING.md)"
+lz = ["sys/sys/syscallargs.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.9: every system call's function runs the kernel's own through one prologue (run), and a number no system call has is nosys: the rows bsd held and the LegacySyscalls bridge are gone; struct sys_*_args (syscallargs.h) are the parameters of the functions of kernel::api's groups, which cargo xtask gen-syscalls --check compares with syscalls.master; before, an [[extra]]: N2.4a (decision 22): the kernel side of KernelApi (the type is hal::api): table() builds it with the kernel registration that keeps the ABI's handler and registers its trampoline in hal; no LZ source: OpenBSD has no table between its system calls and the kernel; N4.8b: table() takes the sigreturn entry; N5.4: table() takes the VFS entries; N5 close (decision 47): the ABI is linked into the image, table() loses copyin and copyout (no caller: abi copies through hal::UserPtr), the registration is Registered in ABI and its trampoline abi_syscall answers ENOSYS before it, as hal does; N5 close (the abi casts): table()'s pipe2 takes the flags as the C's int (i32); N6.7b4: table() takes nfssvc(2)'s entry; N7 (decision 52, the user, 2026-11-26): the table goes with hal::api: kernel::api becomes abi's direct door, one plain function per Native system call in eight group modules (sys/kernel/api/*.rs, moved from bsd's native_* glue) and syscall_legacy, over the LegacySyscalls bridge of kernel::syscall; the registration and its trampoline abi_syscall are gone (abi registers its handler in hal::syscall itself); N7.abi2 (decision 53): syscall_return, mi_syscall_return for the ABI once it wrote the registers, through the registered TrapHandler (docs/SCAFFOLDING.md)"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysExitArgs"
+native = ["sys/kernel/api/proc.rs::exit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysReadArgs"
+native = ["sys/kernel/api/file.rs::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysWriteArgs"
+native = ["sys/kernel/api/file.rs::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysOpenArgs"
+native = ["sys/kernel/api/fs.rs::open"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysCloseArgs"
+native = ["sys/kernel/api/file.rs::close"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetentropyArgs"
+native = ["sys/kernel/api/base.rs::getentropy"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysTforkArgs"
+native = ["sys/kernel/api/proc.rs::tfork"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysLinkArgs"
+native = ["sys/kernel/api/fs.rs::link"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUnlinkArgs"
+native = ["sys/kernel/api/fs.rs::unlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysWait4Args"
+native = ["sys/kernel/api/proc.rs::wait4"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysChdirArgs"
+native = ["sys/kernel/api/fs.rs::chdir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFchdirArgs"
+native = ["sys/kernel/api/fs.rs::fchdir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMknodArgs"
+native = ["sys/kernel/api/fs.rs::mknod"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysChmodArgs"
+native = ["sys/kernel/api/fs.rs::chmod"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysChownArgs"
+native = ["sys/kernel/api/fs.rs::chown"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysObreakArgs"
+native = ["sys/kernel/api/vm.rs::obreak"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetrusageArgs"
+native = ["sys/kernel/api/proc.rs::getrusage"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMountArgs"
+native = ["sys/kernel/api/fs.rs::mount"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUnmountArgs"
+native = ["sys/kernel/api/fs.rs::unmount"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetuidArgs"
+native = ["sys/kernel/api/proc.rs::setuid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRecvmsgArgs"
+native = ["sys/kernel/api/net.rs::recvmsg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSendmsgArgs"
+native = ["sys/kernel/api/net.rs::sendmsg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRecvfromArgs"
+native = ["sys/kernel/api/net.rs::recvfrom"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysAcceptArgs"
+native = ["sys/kernel/api/net.rs::accept"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetpeernameArgs"
+native = ["sys/kernel/api/net.rs::getpeername"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetsocknameArgs"
+native = ["sys/kernel/api/net.rs::getsockname"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysAccessArgs"
+native = ["sys/kernel/api/fs.rs::access"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysChflagsArgs"
+native = ["sys/kernel/api/fs.rs::chflags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFchflagsArgs"
+native = ["sys/kernel/api/fs.rs::fchflags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysStatArgs"
+native = ["sys/kernel/api/fs.rs::stat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysLstatArgs"
+native = ["sys/kernel/api/fs.rs::lstat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysDupArgs"
+native = ["sys/kernel/api/file.rs::dup"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFstatatArgs"
+native = ["sys/kernel/api/fs.rs::fstatat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSigactionArgs"
+native = ["sys/kernel/api/sig.rs::sigaction"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSigprocmaskArgs"
+native = ["sys/kernel/api/sig.rs::sigprocmask"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMmapArgs"
+native = ["sys/kernel/api/vm.rs::mmap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetloginArgs"
+native = ["sys/kernel/api/proc.rs::setlogin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysAcctArgs"
+native = ["sys/kernel/api/proc.rs::acct"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFstatArgs"
+native = ["sys/kernel/api/file.rs::fstat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysIoctlArgs"
+native = ["sys/kernel/api/file.rs::ioctl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRebootArgs"
+native = ["sys/kernel/api/base.rs::reboot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRevokeArgs"
+native = ["sys/kernel/api/fs.rs::revoke"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSymlinkArgs"
+native = ["sys/kernel/api/fs.rs::symlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysReadlinkArgs"
+native = ["sys/kernel/api/fs.rs::readlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysExecveArgs"
+native = ["sys/kernel/api/proc.rs::execve"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUmaskArgs"
+native = ["sys/kernel/api/fs.rs::umask"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysChrootArgs"
+native = ["sys/kernel/api/fs.rs::chroot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetfsstatArgs"
+native = ["sys/kernel/api/fs.rs::getfsstat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysStatfsArgs"
+native = ["sys/kernel/api/fs.rs::statfs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFstatfsArgs"
+native = ["sys/kernel/api/fs.rs::fstatfs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFhstatfsArgs"
+native = ["sys/kernel/api/fs.rs::fhstatfs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGettimeofdayArgs"
+native = ["sys/kernel/api/time.rs::gettimeofday"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSettimeofdayArgs"
+native = ["sys/kernel/api/time.rs::settimeofday"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetitimerArgs"
+native = ["sys/kernel/api/time.rs::setitimer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetitimerArgs"
+native = ["sys/kernel/api/time.rs::getitimer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSelectArgs"
+native = ["sys/kernel/api/event.rs::select"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysKeventArgs"
+native = ["sys/kernel/api/event.rs::kevent"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMunmapArgs"
+native = ["sys/kernel/api/vm.rs::munmap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMprotectArgs"
+native = ["sys/kernel/api/vm.rs::mprotect"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMadviseArgs"
+native = ["sys/kernel/api/vm.rs::madvise"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUtimesArgs"
+native = ["sys/kernel/api/fs.rs::utimes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFutimesArgs"
+native = ["sys/kernel/api/fs.rs::futimes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMqueryArgs"
+native = ["sys/kernel/api/vm.rs::mquery"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetgroupsArgs"
+native = ["sys/kernel/api/proc.rs::getgroups"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetgroupsArgs"
+native = ["sys/kernel/api/proc.rs::setgroups"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetpgidArgs"
+native = ["sys/kernel/api/proc.rs::setpgid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFutexArgs"
+native = ["sys/kernel/api/proc.rs::futex"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUtimensatArgs"
+native = ["sys/kernel/api/fs.rs::utimensat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFutimensArgs"
+native = ["sys/kernel/api/fs.rs::futimens"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysKbindArgs"
+native = ["sys/kernel/api/vm.rs::kbind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysClockGettimeArgs"
+native = ["sys/kernel/api/time.rs::clock_gettime"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysClockSettimeArgs"
+native = ["sys/kernel/api/time.rs::clock_settime"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysClockGetresArgs"
+native = ["sys/kernel/api/time.rs::clock_getres"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysDup2Args"
+native = ["sys/kernel/api/file.rs::dup2"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysNanosleepArgs"
+native = ["sys/kernel/api/time.rs::nanosleep"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFcntlArgs"
+native = ["sys/kernel/api/file.rs::fcntl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysAccept4Args"
+native = ["sys/kernel/api/net.rs::accept4"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysThrsleepArgs"
+native = ["sys/kernel/api/proc.rs::thrsleep"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFsyncArgs"
+native = ["sys/kernel/api/fs.rs::fsync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetpriorityArgs"
+native = ["sys/kernel/api/proc.rs::setpriority"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSocketArgs"
+native = ["sys/kernel/api/net.rs::socket"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysConnectArgs"
+native = ["sys/kernel/api/net.rs::connect"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetdentsArgs"
+native = ["sys/kernel/api/fs.rs::getdents"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetpriorityArgs"
+native = ["sys/kernel/api/proc.rs::getpriority"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPipe2Args"
+native = ["sys/kernel/api/file.rs::pipe2"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysDup3Args"
+native = ["sys/kernel/api/file.rs::dup3"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSigreturnArgs"
+native = ["sys/kernel/api/sig.rs::sigreturn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysBindArgs"
+native = ["sys/kernel/api/net.rs::bind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetsockoptArgs"
+native = ["sys/kernel/api/net.rs::setsockopt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysListenArgs"
+native = ["sys/kernel/api/net.rs::listen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysChflagsatArgs"
+native = ["sys/kernel/api/fs.rs::chflagsat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPledgeArgs"
+native = ["sys/kernel/api/proc.rs::pledge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPpollArgs"
+native = ["sys/kernel/api/event.rs::ppoll"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPselectArgs"
+native = ["sys/kernel/api/event.rs::pselect"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSigsuspendArgs"
+native = ["sys/kernel/api/sig.rs::sigsuspend"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSendsyslogArgs"
+native = ["sys/kernel/api/base.rs::sendsyslog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUnveilArgs"
+native = ["sys/kernel/api/fs.rs::unveil"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRealpathArgs"
+native = ["sys/kernel/api/fs.rs::realpath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRecvmmsgArgs"
+native = ["sys/kernel/api/net.rs::recvmmsg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSendmmsgArgs"
+native = ["sys/kernel/api/net.rs::sendmmsg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetsockoptArgs"
+native = ["sys/kernel/api/net.rs::getsockopt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysThrkillArgs"
+native = ["sys/kernel/api/sig.rs::thrkill"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysReadvArgs"
+native = ["sys/kernel/api/file.rs::readv"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysWritevArgs"
+native = ["sys/kernel/api/file.rs::writev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysKillArgs"
+native = ["sys/kernel/api/sig.rs::kill"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFchownArgs"
+native = ["sys/kernel/api/fs.rs::fchown"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFchmodArgs"
+native = ["sys/kernel/api/fs.rs::fchmod"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPledgeOpenArgs"
+native = ["sys/kernel/api/fs.rs::pledge_open"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetreuidArgs"
+native = ["sys/kernel/api/proc.rs::setreuid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetregidArgs"
+native = ["sys/kernel/api/proc.rs::setregid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRenameArgs"
+native = ["sys/kernel/api/fs.rs::rename"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFlockArgs"
+native = ["sys/kernel/api/file.rs::flock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMkfifoArgs"
+native = ["sys/kernel/api/fs.rs::mkfifo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSendtoArgs"
+native = ["sys/kernel/api/net.rs::sendto"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysShutdownArgs"
+native = ["sys/kernel/api/net.rs::shutdown"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSocketpairArgs"
+native = ["sys/kernel/api/net.rs::socketpair"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMkdirArgs"
+native = ["sys/kernel/api/fs.rs::mkdir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRmdirArgs"
+native = ["sys/kernel/api/fs.rs::rmdir"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysAdjtimeArgs"
+native = ["sys/kernel/api/time.rs::adjtime"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetloginRArgs"
+native = ["sys/kernel/api/proc.rs::getlogin_r"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetthrnameArgs"
+native = ["sys/kernel/api/proc.rs::getthrname"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetthrnameArgs"
+native = ["sys/kernel/api/proc.rs::setthrname"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysQuotactlArgs"
+native = ["sys/kernel/api/fs.rs::quotactl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysYpconnectArgs"
+native = ["sys/kernel/api/net.rs::ypconnect"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysNfssvcArgs"
+native = ["sys/kernel/api/fs.rs::nfssvc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPinsyscallsArgs"
+native = ["sys/kernel/api/vm.rs::pinsyscalls"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMimmutableArgs"
+native = ["sys/kernel/api/vm.rs::mimmutable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysWaitidArgs"
+native = ["sys/kernel/api/proc.rs::waitid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetfhArgs"
+native = ["sys/kernel/api/fs.rs::getfh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSysarchArgs"
+native = ["sys/kernel/api/proc.rs::sysarch"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysLseekArgs"
+native = ["sys/kernel/api/fs.rs::lseek"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysTruncateArgs"
+native = ["sys/kernel/api/fs.rs::truncate"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFtruncateArgs"
+native = ["sys/kernel/api/fs.rs::ftruncate"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPreadArgs"
+native = ["sys/kernel/api/file.rs::pread"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPwriteArgs"
+native = ["sys/kernel/api/file.rs::pwrite"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPreadvArgs"
+native = ["sys/kernel/api/file.rs::preadv"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPwritevArgs"
+native = ["sys/kernel/api/file.rs::pwritev"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysProfilArgs"
+native = ["sys/kernel/api/time.rs::profil"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetgidArgs"
+native = ["sys/kernel/api/proc.rs::setgid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetegidArgs"
+native = ["sys/kernel/api/proc.rs::setegid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSeteuidArgs"
+native = ["sys/kernel/api/proc.rs::seteuid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPathconfatArgs"
+native = ["sys/kernel/api/fs.rs::pathconfat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPathconfArgs"
+native = ["sys/kernel/api/fs.rs::pathconf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFpathconfArgs"
+native = ["sys/kernel/api/file.rs::fpathconf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetrlimitArgs"
+native = ["sys/kernel/api/proc.rs::getrlimit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetrlimitArgs"
+native = ["sys/kernel/api/proc.rs::setrlimit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSysctlArgs"
+native = ["sys/kernel/api/base.rs::sysctl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMlockArgs"
+native = ["sys/kernel/api/vm.rs::mlock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMunlockArgs"
+native = ["sys/kernel/api/vm.rs::munlock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetpgidArgs"
+native = ["sys/kernel/api/proc.rs::getpgid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUtraceArgs"
+native = ["sys/kernel/api/file.rs::utrace"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMinheritArgs"
+native = ["sys/kernel/api/vm.rs::minherit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPollArgs"
+native = ["sys/kernel/api/event.rs::poll"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysLchownArgs"
+native = ["sys/kernel/api/fs.rs::lchown"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetsidArgs"
+native = ["sys/kernel/api/proc.rs::getsid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMsyncArgs"
+native = ["sys/kernel/api/vm.rs::msync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFhopenArgs"
+native = ["sys/kernel/api/fs.rs::fhopen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysKqueue1Args"
+native = ["sys/kernel/api/event.rs::kqueue1"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMlockallArgs"
+native = ["sys/kernel/api/vm.rs::mlockall"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetresuidArgs"
+native = ["sys/kernel/api/proc.rs::getresuid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetresuidArgs"
+native = ["sys/kernel/api/proc.rs::setresuid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetresgidArgs"
+native = ["sys/kernel/api/proc.rs::getresgid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetresgidArgs"
+native = ["sys/kernel/api/proc.rs::setresgid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysClosefromArgs"
+native = ["sys/kernel/api/file.rs::closefrom"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSigaltstackArgs"
+native = ["sys/kernel/api/sig.rs::sigaltstack"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFhstatArgs"
+native = ["sys/kernel/api/fs.rs::fhstat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysThrwakeupArgs"
+native = ["sys/kernel/api/proc.rs::thrwakeup"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysThrexitArgs"
+native = ["sys/kernel/api/proc.rs::threxit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysThrsigdivertArgs"
+native = ["sys/kernel/api/sig.rs::thrsigdivert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysGetcwdArgs"
+native = ["sys/kernel/api/fs.rs::getcwd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysAdjfreqArgs"
+native = ["sys/kernel/api/time.rs::adjfreq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetrtableArgs"
+native = ["sys/kernel/api/proc.rs::setrtable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFaccessatArgs"
+native = ["sys/kernel/api/fs.rs::faccessat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFchmodatArgs"
+native = ["sys/kernel/api/fs.rs::fchmodat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysFchownatArgs"
+native = ["sys/kernel/api/fs.rs::fchownat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysLinkatArgs"
+native = ["sys/kernel/api/fs.rs::linkat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMkdiratArgs"
+native = ["sys/kernel/api/fs.rs::mkdirat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMkfifoatArgs"
+native = ["sys/kernel/api/fs.rs::mkfifoat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysMknodatArgs"
+native = ["sys/kernel/api/fs.rs::mknodat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysOpenatArgs"
+native = ["sys/kernel/api/fs.rs::openat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysReadlinkatArgs"
+native = ["sys/kernel/api/fs.rs::readlinkat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysRenameatArgs"
+native = ["sys/kernel/api/fs.rs::renameat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSymlinkatArgs"
+native = ["sys/kernel/api/fs.rs::symlinkat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysUnlinkatArgs"
+native = ["sys/kernel/api/fs.rs::unlinkat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSetTcbArgs"
+native = ["sys/kernel/api/proc.rs::set_tcb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysPipeArgs"
+native = ["sys/kernel/api/file.rs::pipe2"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::SysSwapctlArgs"
+native = []
+kind = "dropped"
+reason = "swapctl(2) is not ported (kernel::syscall::flags, Deviations): its number answers as one no system call has (kernel::api::nosys)"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::Syscallarg"
+native = ["sys/abi/scarg.rs::int"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/syscallargs.rs::Syscallarg::get"
+native = ["sys/abi/scarg.rs::int"]
+kind = "merged"
 
 [[extra]]
 rust = "sys/kernel/api/base.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::base, abi's direct door for sysctl(2), sendsyslog(2) and reboot(2) (from kern_sysctl.rs, subr_log.rs and kern_xxx.rs) and, since N8.8b, getentropy(2) (rnd.rs; the user's approval of 2026-12-21): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::base, abi's direct door for sysctl(2), sendsyslog(2) and reboot(2) (from kern_sysctl.rs, subr_log.rs and kern_xxx.rs) and, since N8.8b, getentropy(2) (rnd.rs; the user's approval of 2026-12-21): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/event.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::event, abi's direct door for the seven event system calls (from kern_event.rs and sys_generic.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::event, abi's direct door for the seven event system calls (from kern_event.rs and sys_generic.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/file.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::file, abi's direct door for pipe(2), pipe2(2) and the twenty descriptor system calls (from pipe_glue.rs and kern_descrip.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::file, abi's direct door for pipe(2), pipe2(2) and the twenty descriptor system calls (from pipe_glue.rs and kern_descrip.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/fs.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::fs, abi's direct door for the sixty-five VFS system calls and nfssvc(2) (from vfs_syscalls.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::fs, abi's direct door for the sixty-five VFS system calls and nfssvc(2) (from vfs_syscalls.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/net.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::net, abi's direct door for the nineteen socket system calls (from socket_glue.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::net, abi's direct door for the nineteen socket system calls (from socket_glue.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/proc.rs"
 crate = "kernel"
-reason = "N8.9c: pledge(2); N8.9b: execve(2); N7 (decision 52): kernel::api::proc, abi's direct door for the forty-six process system calls, futex(2) and sigreturn(2) (from proc_glue.rs, sys_futex.rs and kern_sig.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N8.9c: pledge(2); N8.9b: execve(2); N7 (decision 52): kernel::api::proc, abi's direct door for the forty-six process system calls, futex(2) and sigreturn(2) (from proc_glue.rs, sys_futex.rs and kern_sig.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+
+[[extra]]
+rust = "sys/kernel/api/sig.rs"
+crate = "kernel"
+reason = "N9.9: kernel::api::sig, abi's direct door for the nine signal system calls (sigreturn(2) from kernel::api::proc, the others from the rows of bsd's kern_sig.rs): one plain function per system call through kernel::api::run; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+
 
 [[extra]]
 rust = "sys/kernel/api/time.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::time, abi's direct door for the ten time system calls (from kern_time.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::time, abi's direct door for the ten time system calls (from kern_time.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/vm.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::vm, abi's direct door for the fifteen virtual memory system calls (from vm_bsd.rs, with its range helpers): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N9.9: each function runs its call through kernel::api::run over typed arguments, the body of the row bsd held; N7 (decision 52): kernel::api::vm, abi's direct door for the fifteen virtual memory system calls (from vm_bsd.rs, with its range helpers): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, then each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/abi/sysent.rs"
 crate = "abi"
-reason = "N8.9c: pledge(2) Native (193); N2.4a (decisions 21, 22): the ABI's system call table, one Native | Legacy entry per number of sys/sys/syscall.rs (every entry Legacy at N2.4; pipe and pipe2 Native at N2.6, through KernelApi::pipe2), and the dispatcher KernelApi's registration hands to hal; bsd's sys/kern/init_sysent.rs stays the Legacy path until every entry is Native; N3.5 S1: the translations of the fifteen vm system calls (sys_obreak, sys_mmap, ... sys_munlockall over KernelApi::vm, mmap/mquery's address in rval[0]), out of the table until the flip (S2) makes them Native; N4.8b: sigreturn(2) Native through KernelApi::sigreturn (NATIVE 94); N5.4: the VFS system calls' sixty-five (the sixty-four of vfs_syscalls.c and __getcwd) Native through KernelApi::vfs, each translation one call with the arguments as the entries type them (NATIVE 170); N5 close (decision 47): linked into the image, its handler registered by abi_init, which bsd's boot glue calls before main(); N5 close (the abi casts): pipe2's flags read as the C's int and handed to KernelApi::pipe2 as i32, no argument reaches the kernel untyped; N5 close (the abi casts): every argument read through scarg, the C's SCARG per type family, the crate-wide allow of the cast lints gone; N6.2b: the nineteen socket system calls Native through KernelApi::socket (NATIVE 170 -> 189); N6.7b4: nfssvc(2) Native (KernelApi::nfssvc), NATIVE 190; N7 (decision 52's slice): the 190 translations moved to one file per kernel group (base.rs, event.rs, file.rs, fs.rs, net.rs, proc.rs, time.rs, vm.rs), this file keeps the table and the dispatcher; N7 (decision 52): abi depends on kernel and calls kernel::api directly, NativeFn and the handler lose the &KernelApi argument, the Legacy path is kernel::api::syscall_legacy; the tests run the kernel::api path over a test LegacySyscalls; N7.abi2 (decision 53): the handler syscall is gone, sys/abi/arch/<arch>.rs reads the number and arguments from the trap's UserRegs and runs dispatch over SYSENT; decision 56 E2: INFO is abi::sysent::Info (was hal's HandlerInfo), read by the boot glue; nothing registers the table's handler"
+reason = "N9.9: every system call Native (206), Sysent::Legacy is Nosys (kernel::api::nosys): the numbers no system call has; N8.9c: pledge(2) Native (193); N2.4a (decisions 21, 22): the ABI's system call table, one Native | Legacy entry per number of sys/sys/syscall.rs (every entry Legacy at N2.4; pipe and pipe2 Native at N2.6, through KernelApi::pipe2), and the dispatcher KernelApi's registration hands to hal; bsd's sys/kern/init_sysent.rs stays the Legacy path until every entry is Native; N3.5 S1: the translations of the fifteen vm system calls (sys_obreak, sys_mmap, ... sys_munlockall over KernelApi::vm, mmap/mquery's address in rval[0]), out of the table until the flip (S2) makes them Native; N4.8b: sigreturn(2) Native through KernelApi::sigreturn (NATIVE 94); N5.4: the VFS system calls' sixty-five (the sixty-four of vfs_syscalls.c and __getcwd) Native through KernelApi::vfs, each translation one call with the arguments as the entries type them (NATIVE 170); N5 close (decision 47): linked into the image, its handler registered by abi_init, which bsd's boot glue calls before main(); N5 close (the abi casts): pipe2's flags read as the C's int and handed to KernelApi::pipe2 as i32, no argument reaches the kernel untyped; N5 close (the abi casts): every argument read through scarg, the C's SCARG per type family, the crate-wide allow of the cast lints gone; N6.2b: the nineteen socket system calls Native through KernelApi::socket (NATIVE 170 -> 189); N6.7b4: nfssvc(2) Native (KernelApi::nfssvc), NATIVE 190; N7 (decision 52's slice): the 190 translations moved to one file per kernel group (base.rs, event.rs, file.rs, fs.rs, net.rs, proc.rs, time.rs, vm.rs), this file keeps the table and the dispatcher; N7 (decision 52): abi depends on kernel and calls kernel::api directly, NativeFn and the handler lose the &KernelApi argument, the Legacy path is kernel::api::syscall_legacy; the tests run the kernel::api path over a test LegacySyscalls; N7.abi2 (decision 53): the handler syscall is gone, sys/abi/arch/<arch>.rs reads the number and arguments from the trap's UserRegs and runs dispatch over SYSENT; decision 56 E2: INFO is abi::sysent::Info (was hal's HandlerInfo), read by the boot glue; nothing registers the table's handler"
 
 [[extra]]
 rust = "sys/abi/base.rs"
@@ -28053,12 +28886,18 @@ reason = "N7 (decision 52's slice): the translations of the nineteen socket syst
 [[extra]]
 rust = "sys/abi/proc.rs"
 crate = "abi"
-reason = "N8.9c: pledge(2); N8.9b: execve(2); N7 (decision 52's slice): the translations of the forty-six process system calls, futex(2) and sigreturn(2), kernel::proc, sched and sig, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
+reason = "N9.9: sched_yield, sysarch, __thrsleep and __thrwakeup translated; sigreturn to sys/abi/sig.rs; N8.9c: pledge(2); N8.9b: execve(2); N7 (decision 52's slice): the translations of the forty-six process system calls, futex(2) and sigreturn(2), kernel::proc, sched and sig, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
+
+[[extra]]
+rust = "sys/abi/sig.rs"
+crate = "abi"
+reason = "N9.9: the translations of the nine signal system calls, kernel::sig (sigreturn(2) from sys/abi/proc.rs), so that abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
+
 
 [[extra]]
 rust = "sys/abi/time.rs"
 crate = "abi"
-reason = "N7 (decision 52's slice): the translations of the ten time system calls, kernel::time, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
+reason = "N9.9: profil(2) translated; N7 (decision 52's slice): the translations of the ten time system calls, kernel::time, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
 
 [[extra]]
 rust = "sys/abi/vm.rs"
@@ -28069,10 +28908,6 @@ reason = "N7 (decision 52's slice): the translations of the fifteen virtual memo
 rust = "sys/abi/scarg.rs"
 crate = "abi"
 reason = "N5 close (the abi casts, the user's decision of 2026-10-29): SCARG, syscalls.master's argument types read out of the registers, one function per C type family; two of the crate's three #[expect]s of the cast lints (int and u_int; the third is INFO's in sysent.rs); no LZ source: LZ reads the arguments through bsd's Syscallarg<T> union"
-
-[[extra]]
-rust = "sys/bsd/kern/abi_module.rs"
-reason = "N9.8: LegacySyscalls::row under syscall_debug; N2.4a: bsd's side of the ABI until its subsystems move (deleted at N9): the Legacy system call path the traps' sysent[] choice became (ENOSYS outside the table, else mi_syscall) and the KernelApi table bsd fills; N4.8b: KernelApi::sigreturn is kern_sig.rs's native_sigreturn; N5.4: KernelApi::vfs is kern/vfs_syscalls.rs's VFS_ENTRIES (the 65 VFS system calls' native_* over kern_descrip::native); N5 close (decision 47): the ABI is linked into the image, one boot step (abi_boot, from stand::start_kernel after hal_bridges_register) hands KERNEL_API to abi::abi_init before main() and prints the handler's line (abi: N syscalls, M native); the ModulePlatform bridge, the boot hand-over, the Legacy fallback's registration and the load from main are gone; no unsafe; N6.7b4: KernelApi::nfssvc (vfs_syscalls::native_nfssvc); N7 (decision 52): the KernelApi table is gone; bsd's sysent[] rows are registered as the kernel's LegacySyscalls bridge (BsdLegacySyscalls) before abi::abi_init(), which takes no argument; the end-to-end test checks every Native call hands its row exactly sy_narg arguments; N7.abi2 (decision 53): syscall (amd64's path to hal::syscall::dispatch) and errno_of gone with dispatch, frozen amd64's trap names it until N10; decision 56 E2: abi_boot no longer calls the ABI (it registers nothing): it installs the rows and prints abi::sysent::INFO"
 
 [[module]]
 rust = "sys/kernel/time/clock.rs"
@@ -28447,6 +29282,11 @@ crate = "kernel"
 lz = ["sys/kern/kern_prot.rs"]
 status = "redesigned"
 notes = "N4.6a: the kern_prot.c system calls with typed arguments (getpid .. setthrname, __set_tcb/__get_tcb through the glue's TCB hooks), sugid_change, proc_cansugid, dorefreshcreds, and getrtable/setrtable (uipc_syscalls.c, rtable_exists through the glue); the credentials are kernel::proc::cred's; N4.8b: __set_tcb and __get_tcb over hal::cpu::thread's tcb_invalid, tcb_set and tcb_get"
+
+[[module.fn]]
+lz = "sys/kern/kern_prot.rs::suser"
+native = ["sys/kernel/proc/mod.rs::suser"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/tty/pty.rs"
@@ -29493,6 +30333,51 @@ native = []
 kind = "dropped"
 reason = "a Sigacts is made under its process's ps_mtx (new_static for sigacts0, sigactsinit's pool item): there is no lock-less default"
 
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_sigaction"
+native = ["sys/kernel/api/sig.rs::sigaction", "sys/kernel/sig/mod.rs::sigaction"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_sigprocmask"
+native = ["sys/kernel/api/sig.rs::sigprocmask", "sys/kernel/sig/mod.rs::sigprocmask"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_sigpending"
+native = ["sys/kernel/api/sig.rs::sigpending", "sys/kernel/sig/mod.rs::sigpending_all"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_sigsuspend"
+native = ["sys/kernel/api/sig.rs::sigsuspend", "sys/kernel/sig/mod.rs::sigsuspend"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_sigaltstack"
+native = ["sys/kernel/api/sig.rs::sigaltstack", "sys/kernel/sig/mod.rs::sigaltstack"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_kill"
+native = ["sys/kernel/api/sig.rs::kill", "sys/kernel/sig/mod.rs::kill"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_thrkill"
+native = ["sys/kernel/api/sig.rs::thrkill", "sys/kernel/sig/mod.rs::thrkill"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys___thrsigdivert"
+native = ["sys/kernel/api/sig.rs::thrsigdivert", "sys/kernel/sig/mod.rs::thrsigdivert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_sig.rs::sys_nosys"
+native = ["sys/kernel/api.rs::nosys", "sys/kernel/sig/mod.rs::nosys"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/tty/termios.rs"
 crate = "kernel"
@@ -29754,6 +30639,11 @@ lz = "sys/kern/kern_synch.rs::cond_wait"
 native = []
 kind = "dropped"
 reason = "cond(9): each barrier that waited on a cond waits on its own run mark (hal::sync::smr's barrier, kernel::time::timeout's, kernel::sched's sched_barrier, kernel::net::ifq's ifq_barrier); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
+
+[[module.fn]]
+lz = "sys/kern/kern_synch.rs::sys_sched_yield"
+native = ["sys/kernel/api/proc.rs::sched_yield", "sys/kernel/sched/mod.rs::sched_yield"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/sched/futex.rs"
@@ -31296,7 +32186,7 @@ rust = "sys/kernel/trap.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/trap.rs", "sys/arch/arm64/arm64/ast.rs"]
 status = "redesigned"
-notes = "Decision 56, E2 (the crate, the user's lock of 2026-11-27): each class of a trap from user mode has one function here, called by entry's closed match with the trap's token (hal's SyncTrap) and its Syndrome: begin (hal's prologue on the Arrival, then refreshcreds), undefined, sve, fpu, bti, msr (emulate_msr: hal decodes and answers on the token, the kernel's id_value is one match on (CRm, op2) giving the value of each of the sixteen reads answered and None for any other, MIDR read live through the closure it is given; U7 amended: the list is not abi's), fpac, svc (svc_handler's machine half, handing out the ABI's UserRegs), udata_abort (the decode, then fault), pc_align, sp_align, breakpoint, single_step, unknown (the C's default: dump, flush_bp, KERNEL_LOCK, sigexit(SIGILL)); arm64 only (cfg), over hal::arch::current; the cpu_id_aa64* statics moved here from hal (bsd's cpu.rs fills them). Decision 56, E2 (the door): the kernel's door for a trap from user mode, as kernel::api is the ABI's: enter (refreshcreds), fault (udata_abort's kernel half: MAP_STACK, pmap_fault_fixup, uvm_fault, uvm_grow; the errno's signal, udata_abort_signal), signal (trapsignal), kill (KERNEL_LOCK, sigexit), leave (userret, then user_exit), exit (an interrupt's AST loop, through the table only for a pending AST), syscall_return (mi_syscall_return, kernel::api's, the kernel's own static now, not hal's registry); plain functions over the kernel's OnceStatic<&dyn UserTraps> (bridges.toml UserTraps, N9), filled by bsd with KernelTrap<BsdProcGlue> (KernelTrap moved here from kernel::syscall). Decision 56, E1 (the way out): ast.c's ast() as the kernel's, generic over ProcGlue (refreshcreds, uvmexp.softs, mi_ast with ci_want_resched, userret; the pcb_tf store dropped, P5: the frame is always at one place), and do_ast's loop (user_exit) over hal::cpu::usertrap::ExitGate, which hands out the UserExit token; a new thread's first return runs it from kernel::proc::fork's thread_start, a trap's return still through exception.S's do_ast and TrapHandler::ast (one call) until E2. LZ's ast.rs is also listed by sys/hal/arch/arm64/trap.rs, which keeps the frame's half (ast's curproc check and pcb_tf) until E2; N7.2c c2: ID_VIEWS_TEST, the tests' turn on the views (this module's and the CPU driver's); N7.2c c2: the seven t.flush_bp() are the kernel cpu(4)'s flush_bp()"
+notes = "N9.9: the door calls the kernel's code over kernel::kern::Kern directly: UserTraps, its registration (install, TRAPS) and the bridge gone; KernelTrap<G> is hal's KernelFault alone; Decision 56, E2 (the crate, the user's lock of 2026-11-27): each class of a trap from user mode has one function here, called by entry's closed match with the trap's token (hal's SyncTrap) and its Syndrome: begin (hal's prologue on the Arrival, then refreshcreds), undefined, sve, fpu, bti, msr (emulate_msr: hal decodes and answers on the token, the kernel's id_value is one match on (CRm, op2) giving the value of each of the sixteen reads answered and None for any other, MIDR read live through the closure it is given; U7 amended: the list is not abi's), fpac, svc (svc_handler's machine half, handing out the ABI's UserRegs), udata_abort (the decode, then fault), pc_align, sp_align, breakpoint, single_step, unknown (the C's default: dump, flush_bp, KERNEL_LOCK, sigexit(SIGILL)); arm64 only (cfg), over hal::arch::current; the cpu_id_aa64* statics moved here from hal (bsd's cpu.rs fills them). Decision 56, E2 (the door): the kernel's door for a trap from user mode, as kernel::api is the ABI's: enter (refreshcreds), fault (udata_abort's kernel half: MAP_STACK, pmap_fault_fixup, uvm_fault, uvm_grow; the errno's signal, udata_abort_signal), signal (trapsignal), kill (KERNEL_LOCK, sigexit), leave (userret, then user_exit), exit (an interrupt's AST loop, through the table only for a pending AST), syscall_return (mi_syscall_return, kernel::api's, the kernel's own static now, not hal's registry); plain functions over the kernel's OnceStatic<&dyn UserTraps> (bridges.toml UserTraps, N9), filled by bsd with KernelTrap<BsdProcGlue> (KernelTrap moved here from kernel::syscall). Decision 56, E1 (the way out): ast.c's ast() as the kernel's, generic over ProcGlue (refreshcreds, uvmexp.softs, mi_ast with ci_want_resched, userret; the pcb_tf store dropped, P5: the frame is always at one place), and do_ast's loop (user_exit) over hal::cpu::usertrap::ExitGate, which hands out the UserExit token; a new thread's first return runs it from kernel::proc::fork's thread_start, a trap's return still through exception.S's do_ast and TrapHandler::ast (one call) until E2. LZ's ast.rs is also listed by sys/hal/arch/arm64/trap.rs, which keeps the frame's half (ast's curproc check and pcb_tf) until E2; N7.2c c2: ID_VIEWS_TEST, the tests' turn on the views (this module's and the CPU driver's); N7.2c c2: the seven t.flush_bp() are the kernel cpu(4)'s flush_bp()"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/trap.rs::emulate_msr"
@@ -31323,14 +32213,62 @@ kind = "split"
 [[module]]
 rust = "sys/kernel/syscall.rs"
 crate = "kernel"
-lz = ["sys/sys/syscall_mi.rs", "sys/kern/kern_xxx.rs"]
+lz = ["sys/sys/syscall_mi.rs", "sys/kern/kern_xxx.rs", "sys/sys/systm.rs"]
 status = "redesigned"
-notes = "N9.8: scdebug_call and scdebug_ret (kern_xxx.c, SYSCALL_DEBUG) beside the prologue, the row asked of LegacySyscalls::row; ProcGlue::scdebug_call and scdebug_ret gone; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9b: pin_check steps back by SVC_LEN, a constant of hal::cpu::sig's trampoline offsets, not through the glue; N4.8b: syscall_mi.h generic over ProcGlue: pin_check (a pure pin_verdict and the die path), mi_syscall (refreshcreds, SYSCALL_DEBUG through the glue, the MAP_STACK check made: gap 1, the user's decision 5, EPERM after uvm_map_inentry's SIGSEGV, a glue naming no address space fails it; pledge through ProcGlue::pledge_syscall/pledge_fail; the kernel lock around the body unless lock is false), syscall_lock over a row's sy_flags, SY_NOLOCK_DEFERRED, mi_syscall_return, mi_child_return, mi_ast (ADDUPROF unported!), and KernelTrap<G>: hal::cpu::trap::TrapHandler (the fault on the chosen map with pmap_fault_fixup, uvm_fault, uvm_grow; trapsignal, sigexit, refreshcreds, userret and the three above); N4.8b b3: PROC_PC and PROC_STACK from hal::cpu::trap (the glue's proc_pc and proc_stack are gone)"
+notes = "N9.9: LegacySyscalls and legacy_syscall gone, no row is left; of systm.h, struct sysent, sy_call_t, SY_NOLOCK and SCARG; N9.8: scdebug_call and scdebug_ret (kern_xxx.c, SYSCALL_DEBUG) beside the prologue, the row asked of LegacySyscalls::row; ProcGlue::scdebug_call and scdebug_ret gone; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9b: pin_check steps back by SVC_LEN, a constant of hal::cpu::sig's trampoline offsets, not through the glue; N4.8b: syscall_mi.h generic over ProcGlue: pin_check (a pure pin_verdict and the die path), mi_syscall (refreshcreds, SYSCALL_DEBUG through the glue, the MAP_STACK check made: gap 1, the user's decision 5, EPERM after uvm_map_inentry's SIGSEGV, a glue naming no address space fails it; pledge through ProcGlue::pledge_syscall/pledge_fail; the kernel lock around the body unless lock is false), syscall_lock over a row's sy_flags, SY_NOLOCK_DEFERRED, mi_syscall_return, mi_child_return, mi_ast (ADDUPROF unported!), and KernelTrap<G>: hal::cpu::trap::TrapHandler (the fault on the chosen map with pmap_fault_fixup, uvm_fault, uvm_grow; trapsignal, sigexit, refreshcreds, userret and the three above); N4.8b b3: PROC_PC and PROC_STACK from hal::cpu::trap (the glue's proc_pc and proc_stack are gone)"
 
 [[module.fn]]
-lz = "sys/kern/kern_xxx.rs::scdebug_wanted"
-native = ["scdebug_row"]
-kind = "renamed"
+lz = "sys/sys/systm.rs::SysArgs"
+native = ["sys/hal/syscall.rs::SysArgs"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::SyCall"
+native = ["sys/kernel/api.rs::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::Sysent"
+native = ["sys/abi/sysent.rs::Sysent", "sys/kernel/syscall/flags.rs::FLAGS", "sys/kernel/syscall/names.rs::NARGS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::Sysent::new"
+native = []
+kind = "dropped"
+reason = "the generated table's constructor: the table by number is abi::sysent::SYSENT and the flags are the plain array kernel::syscall::flags::FLAGS"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::SY_NOLOCK"
+native = ["sys/kernel/syscall.rs::SY_NOLOCK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/systm.rs::sysargs"
+native = []
+kind = "dropped"
+reason = "SCARG's view of the registers as a struct: abi::scarg reads each argument from its register by its C type and the kernel's functions take typed arguments (cargo xtask gen-syscalls --check compares them with syscalls.master)"
+
+[[module]]
+rust = "sys/kernel/syscall/flags.rs"
+crate = "kernel"
+lz = ["sys/kern/init_sysent.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.9: generated by cargo xtask gen-syscalls from syscalls.master: sysent[]'s flags by number (SY_NOLOCK), and SY_NOSYS on the numbers whose entry was sys_nosys (125: the OBSOL and UNIMPL lines and swapctl(2); nfssvc(2) too without nfsclient and nfsserver)"
+
+[[module.fn]]
+lz = "sys/kern/init_sysent.rs::SYSENT"
+native = ["sys/kernel/syscall/flags.rs::FLAGS", "sys/abi/sysent.rs::SYSENT"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/syscall/names.rs"
+crate = "kernel"
+lz = ["sys/kern/syscalls.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.9: generated by cargo xtask gen-syscalls from syscalls.master: syscallnames[], moved from bsd as it was, and sy_narg by number, for SYSCALL_DEBUG"
 
 [[module]]
 rust = "sys/kernel/net/domain.rs"
@@ -32388,6 +33326,16 @@ lz = "sys/kern/uipc_syscalls.rs::panic_accept"
 native = []
 kind = "dropped"
 reason = "doaccept's panic(\"accept\") when soqremque finds the connection gone: the queue is under its own mutex since N6.2a (D-N6.2-1), so kernel::net::socket::soaccept_take looks again for a connection another accepter or a close took meanwhile"
+
+[[module.fn]]
+lz = "sys/kern/uipc_syscalls.rs::sys_setrtable"
+native = ["sys/kernel/api/proc.rs::setrtable", "sys/kernel/proc/prot.rs::sys_setrtable"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/uipc_syscalls.rs::sys_getrtable"
+native = ["sys/kernel/api/proc.rs::getrtable", "sys/kernel/proc/prot.rs::sys_getrtable"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/mbuf.rs"
@@ -34764,7 +35712,7 @@ rust = "sys/kernel/file/pipe.rs"
 crate = "kernel"
 lz = ["sys/kern/sys_pipe.rs", "sys/sys/pipe.rs"]
 status = "redesigned"
-notes = "N9.7: PipeFileOps and PIPEOPS, pipeops over FileData's end, from bsd's pipe_glue.rs; PipePair::read and write generic over the UioMove; N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
+notes = "N9.9: PIPES, the kernel's one Pipes, and pipe_init are here; bsd's pipe_glue.rs is gone; N9.7: PipeFileOps and PIPEOPS, pipeops over FileData's end, from bsd's pipe_glue.rs; PipePair::read and write generic over the UioMove; N2.6: pipe(2) in the kernel crate, generic over bsd's glue (PipeGlue, UioMove, PipeFiles; bridges.toml): the pair a PoolArc of a TypedPool, each pipe owned by a PipeEnd whose drop is pipe_destroy, the [p] state inside Rwlocked<PairState>, the buffer a KmBuf moved out of the lock for the copy; N5.0: PipeGlue gone, the types generic over ProcGlue, the clock kernel::time::tc's getnanotime, the three filterops the Filter impls PipeRead/PipeWrite/PipeExcept erased as PipePair::PIPE_*FILTOPS with the C's filt_pipe* functions, finding the pair through FileGlue::pipe_of; PipeFiles gone, sys_pipe/sys_pipe2/dopipe take the thread and run the C's dopipe over kernel::file::descrip with FileGlue::pipe_file"
 
 [[module.fn]]
 lz = "sys/kern/sys_pipe.rs::int_arg"
@@ -34909,6 +35857,62 @@ lz = "sys/sys/pipe.rs::Pipe::default"
 native = []
 kind = "dropped"
 reason = "a Pipe is built only by Pipe::new with its glue, inside PipePair::new"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::fp_pipe"
+native = ["pipe_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::kn_pipe"
+native = []
+kind = "dropped"
+reason = "kn_hook holds the index of the pipe whose klist the knote is on (filt_pipedetach reads it with Dir::from_index); there is no pointer to cast back"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::sys_pipe"
+native = ["Pipes::sys_pipe", "sys/kernel/api/file.rs::pipe2"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::sys_pipe2"
+native = ["Pipes::sys_pipe2", "sys/kernel/api/file.rs::pipe2"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::dopipe"
+native = ["Pipes::dopipe"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_read"
+native = ["PipeFileOps::read", "PipePair::read"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_write"
+native = ["PipeFileOps::write", "PipePair::write"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_ioctl"
+native = ["PipeFileOps::ioctl", "PipePair::ioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_stat"
+native = ["PipeFileOps::stat", "PipePair::stat"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_close"
+native = ["PipeFileOps::close", "PipeEnd::drop"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/sys_pipe.rs::pipe_kqfilter"
+native = ["PipeFileOps::kqfilter", "PipePair::kqfilter"]
+kind = "split"
 
 [[extra]]
 rust = "sys/kernel/fs/ufs/ufs/testufs.rs"

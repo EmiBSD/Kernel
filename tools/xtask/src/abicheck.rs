@@ -35,7 +35,7 @@
 //! * **R5** no `static` whose type names `Cell`, `RefCell`, `Atomic*`, `OnceStatic`,
 //!   `Mutexed`, `Rwlocked` or `UnsafeCell`: no state in `abi`; plain tables are fine.
 //! * **R6** (decision 52, the user, 2026-11-26) `kernel` named only through `kernel::api`
-//!   (whole: its group modules and their functions, `kernel::api::syscall_legacy`), the
+//!   (whole: its group modules and their functions, `kernel::api::nosys`), the
 //!   door of one function per system call; `hal` named only through, of `hal::syscall`, its types (`Register`, `Rval`, `SysArgs`,
 //!   `SysResult`, `ENOSYS`; the registration of the ABI's handler went with decision 56's
 //!   E2: `entry` calls it); decision 53 (the user, 2026-11-26, N7.abi2) adds `UserRegs` (the view of the
@@ -62,10 +62,22 @@
 //!   Before decision 52 the door was `hal::api`'s `KernelApi` table and R3 also counted the
 //!   calls through a `&KernelApi` parameter.
 //!
+//! * **R7** (N9.9) every `Native` entry of `sys/abi/sysent.rs`'s table reads its call's arguments as
+//!   `syscalls.master` declares them: its translation makes one call into `kernel::api`, whose
+//!   first argument is the entry's own `SYS_` number and whose others are `args[0]` to
+//!   `args[n - 1]`, once each and in order, `n` the call's arguments, each through the
+//!   `scarg` function of its C type ([`family`]); besides them it may pass `rval` and a literal
+//!   (pipe(2) is pipe2(2) with no flags). The C types are those of the number's comment in
+//!   `sys/lib/sysdefs/proc/syscall.rs`, which `gen-syscalls --check` keeps equal to the master
+//!   file. What the check cannot read is a finding. It is the test that the argument registers
+//!   had while they were packed again for a switch table (`sy_narg` of `sysent[]`): a
+//!   translation that drops, swaps, adds or misreads an argument fails here. The other half,
+//!   that the kernel's function takes them in the same order, is `gen-syscalls --check`'s.
+//!
 //! A nested `fn` is judged on its own and its tokens are not the outer function's. Each
 //! finding prints as `path:line: message`; the command exits non-zero when there is one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -74,6 +86,8 @@ use crate::halcheck::Finding;
 use crate::unsafereport::{Tok, lex_pos, matching, scan};
 
 const ABI_DIR: &str = "sys/abi";
+/// The system call numbers, generated from `syscalls.master` with each call's C types.
+const NUMBERS: &str = "sys/lib/sysdefs/proc/syscall.rs";
 // No module of `hal` is named whole since decision 54: the constant headers of the ABI edge are
 // `sysdefs`, a leaf crate of data that `abi` names freely (R6 has nothing to say of it).
 /// The items of `hal::syscall` that `abi` may name (R6): the system call's types, the
@@ -168,6 +182,7 @@ pub(crate) fn abi_check(root: &Path) -> Result<()> {
     }
     files.sort();
     let mut findings = Vec::new();
+    let mut sources = Vec::new();
     for f in &files {
         if crate::unsafereport::is_test_path(f) {
             continue;
@@ -179,7 +194,13 @@ pub(crate) fn abi_check(root: &Path) -> Result<()> {
             .to_string_lossy()
             .replace('\\', "/");
         findings.extend(check_source(&rel, &src));
+        sources.push((rel, src));
     }
+    let numbers = root.join(NUMBERS);
+    let numbers =
+        fs::read_to_string(&numbers).map_err(|e| format!("{}: {e}", numbers.display()))?;
+    let (native, found) = check_arguments(&numbers, &sources);
+    findings.extend(found);
     for f in &findings {
         println!("error: {f}");
     }
@@ -187,10 +208,186 @@ pub(crate) fn abi_check(root: &Path) -> Result<()> {
         return Err(format!("abi-check: {} finding(s)", findings.len()).into());
     }
     println!(
-        "abi-check: {} files; no loop, branches only on nr or Ok/Err/Some/None, at most one kernel call and {MAX_BODY_LINES} lines per fn, no state, kernel only through kernel::api, hal only through hal::syscall's types (sysdefs freely)",
+        "abi-check: {} files; no loop, branches only on nr or Ok/Err/Some/None, at most one kernel call and {MAX_BODY_LINES} lines per fn, no state, kernel only through kernel::api, hal only through hal::syscall's types (sysdefs freely); {native} calls read their arguments as syscalls.master declares them",
         files.len()
     );
     Ok(())
+}
+
+/// The `scarg` function that reads an argument of C type `ctype` (R7), as `sys/abi/scarg.rs`
+/// says which types each is for; `None` for a type it does not name.
+fn family(ctype: &str) -> Option<&'static str> {
+    Some(match ctype {
+        "int" | "pid_t" | "dev_t" | "clockid_t" => "int",
+        "u_int" | "unsigned int" | "mode_t" | "uid_t" | "gid_t" | "id_t" | "socklen_t"
+        | "sigset_t" => "u_int",
+        "size_t" => "size_t",
+        "off_t" => "off_t",
+        // kbind(2)'s cookie is int64_t in the master file and uint64_t in sys_kbind.
+        "u_long" | "int64_t" => "u_long",
+        t if t.ends_with('*') => "ptr",
+        _ => return None,
+    })
+}
+
+/// The C types of every system call's arguments by name: the comments of the generated numbers
+/// (`/// syscall: "dup2" ret: "int" args: "int" "int"` above `pub const SYS_dup2`).
+fn declared(numbers: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let mut types = None;
+    for line in numbers.lines() {
+        if let Some((_, args)) = line
+            .strip_prefix("/// syscall: ")
+            .and_then(|l| l.split_once(" args:"))
+        {
+            types = Some(
+                args.split('"')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty() && *t != "...")
+                    .map(str::to_string)
+                    .collect(),
+            );
+        } else if let Some((name, _)) = line
+            .strip_prefix("pub const SYS_")
+            .and_then(|l| l.split_once(':'))
+        {
+            out.extend(types.take().map(|t| (name.to_string(), t)));
+        }
+    }
+    out
+}
+
+/// The index just past the bracket that closes the one at `open` in `text`.
+fn past_bracket(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The items of a comma-separated list (no blanks in it), a tuple's or an array's own items in
+/// its place.
+fn leaves(list: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i <= list.len() {
+        match list.as_bytes().get(i) {
+            Some(b'(' | b'[') => i = past_bracket(list, i).unwrap_or(list.len()),
+            Some(b',') | None => {
+                let item = &list[start..i];
+                if item.starts_with(['(', '[']) && item.len() >= 2 {
+                    out.extend(leaves(&item[1..item.len() - 1]));
+                } else if !item.is_empty() {
+                    out.push(item);
+                }
+                i += 1;
+                start = i;
+            }
+            Some(_) => i += 1,
+        }
+    }
+    out
+}
+
+/// R7 for one translation: `body` is the function's text with no blanks, `name` its entry's
+/// `SYS_` name, `types` its arguments' C types.
+fn argument_finding(name: &str, types: &[String], body: &str) -> Option<String> {
+    let Some(call) = body.find("kernel::api::") else {
+        return Some("no call into kernel::api".to_string());
+    };
+    let open = call + body[call..].find('(')?;
+    let list = &body[open + 1..past_bracket(body, open)? - 1];
+    let mut given = leaves(list).into_iter();
+    if given.next() != Some(&format!("SYS_{name}asRegister")) {
+        return Some(format!("its first argument is not SYS_{name} as Register"));
+    }
+    let given: Vec<&str> = given
+        .filter(|a| *a != "rval" && !a.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
+    let mut want = Vec::new();
+    for (i, t) in types.iter().enumerate() {
+        let Some(f) = family(t) else {
+            return Some(format!("no scarg function is known for the C type `{t}`"));
+        };
+        want.push(format!("{f}(args[{i}])"));
+    }
+    // The body reads no argument but in the call.
+    let reads = body.matches("args[").count();
+    (given != want || reads != want.len()).then(|| {
+        format!(
+            "it passes ({}) where syscalls.master's types ask for ({})",
+            given.join(", "),
+            want.join(", ")
+        )
+    })
+}
+
+/// R7 over the crate: `numbers` is the text of [`NUMBERS`], `sources` the crate's files. How many
+/// `Native` entries there are, and the findings.
+fn check_arguments(numbers: &str, sources: &[(String, String)]) -> (usize, Vec<Finding>) {
+    let declared = declared(numbers);
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut native = 0;
+    let Some((table, text)) = sources.iter().find(|(p, _)| p.ends_with("/sysent.rs")) else {
+        return (0, out);
+    };
+    for (at, line) in text.lines().enumerate() {
+        let entry = line
+            .trim()
+            .strip_prefix("table[SYS_")
+            .and_then(|l| l.split_once(" as usize] = Sysent::Native("))
+            .and_then(|(name, f)| Some((name, f.strip_suffix(");")?)));
+        let Some((name, f)) = entry else {
+            if line.contains("= Sysent::Native(") {
+                out.push(Finding {
+                    path: table.clone(),
+                    line: at + 1,
+                    message: "R7: an entry the check cannot read".to_string(),
+                });
+            }
+            continue;
+        };
+        native += 1;
+        let head = format!("fn {f}(");
+        let place = sources.iter().find_map(|(p, s)| {
+            let i = s.find(&head)?;
+            let open = i + s[i..].find('{')?;
+            Some((p, s, i, open))
+        });
+        let message = match (place, declared.get(name)) {
+            (None, _) => Some(format!("{f} is not in sys/abi")),
+            (_, None) => Some(format!("SYS_{name} is no system call of syscalls.master")),
+            _ if !seen.insert(f.to_string()) => Some(format!("{f} serves two entries")),
+            (Some((_, s, _, open)), Some(types)) => {
+                let end = past_bracket(s, open).unwrap_or(s.len());
+                let body: String = s[open..end].split_whitespace().collect();
+                argument_finding(name, types, &body)
+            }
+        };
+        if let Some(m) = message {
+            let (path, line) = match place {
+                Some((p, s, i, _)) => (p.clone(), s[..i].matches('\n').count() + 1),
+                None => (table.clone(), at + 1),
+            };
+            out.push(Finding {
+                path,
+                line,
+                message: format!("R7: SYS_{name}: {m}"),
+            });
+        }
+    }
+    (native, out)
 }
 
 fn id(t: &Tok, s: &str) -> bool {
@@ -944,18 +1141,15 @@ mod tests {
         // Decision 52: the door, its groups and functions, by their whole path.
         clean("fn f() -> R { kernel::api::file::read(1, 2) }\n");
         clean("fn f() { let g = kernel::api::fs::open; }\n");
-        clean("fn f() { ::kernel::api::syscall_legacy(1, &A, &mut R); }\n");
+        clean("fn f() { ::kernel::api::nosys(1, &mut R); }\n");
         clean("fn f() { r#kernel::api::vm::mmap(1); }\n");
         // Another crate's module, a field, a comment and test code are not the crate.
         clean("use other::kernel::proc;\nuse crate::kernel::x;\nfn f(s: S) { s.kernel.proc(); }\n");
         clean("//! `kernel::proc::fork`.\nfn f() {}\n");
-        clean("#[cfg(test)]\nmod tests {\n    use kernel::syscall::install_legacy_syscalls;\n}\n");
+        clean("#[cfg(test)]\nmod tests {\n    use kernel::syscall::mi_syscall_return;\n}\n");
         // Any other module of the kernel, a glob, the crate alone (in a `use`, R3 refuses it
         // first, whatever it names).
-        one(
-            "fn f() { kernel::syscall::install_legacy_syscalls(&R); }\n",
-            "R6",
-        );
+        one("fn f() { kernel::syscall::mi_syscall_return(&R); }\n", "R6");
         one("fn f() { ::kernel::file::descrip::fdalloc(); }\n", "R6");
         one("fn f() { let x = kernel::proc::P; }\n", "R6");
         one("fn f() { kernel; }\n", "R6");
@@ -1031,6 +1225,84 @@ mod tests {
     fn declarations_without_a_body_and_the_real_crate_pass() {
         clean("trait T { fn f(&self, nr: u32) -> u32; }\nfn g(p: fn(u8) -> u8) {}\n");
         clean("#![no_std]\n#![forbid(unsafe_code)]\n");
+    }
+
+    #[test]
+    fn r7_a_translation_passes_its_calls_arguments_in_order() {
+        let numbers = "/// syscall: \"dup2\" ret: \"int\" args: \"int\" \"int\"\npub const SYS_dup2: i32 = 90;\n\n\
+                       /// syscall: \"open\" ret: \"int\" args: \"const char *\" \"int\" \"...\" \"mode_t\"\npub const SYS_open: i32 = 5;\n\n\
+                       /// syscall: \"kevent\" ret: \"int\" args: \"int\" \"const struct kevent *\" \"int\"\npub const SYS_kevent: i32 = 72;\n\n\
+                       /// syscall: \"pipe\" ret: \"int\" args: \"int *\"\npub const SYS_pipe: i32 = 263;\n\n\
+                       /// syscall: \"sync\" ret: \"void\" args:\npub const SYS_sync: i32 = 36;\n";
+        assert_eq!(
+            declared(numbers)["open"],
+            ["const char *", "int", "mode_t"].map(String::from)
+        );
+        let check = |name: &str, call: &str| {
+            let sources = [
+                (
+                    "sys/abi/sysent.rs".to_string(),
+                    format!("    table[SYS_{name} as usize] = Sysent::Native(sys_f);\n"),
+                ),
+                (
+                    "sys/abi/x.rs".to_string(),
+                    format!(
+                        "\npub(crate) fn sys_f(args: &SysArgs, rval: &mut Rval) -> SysResult {{\n{call}\n}}\n"
+                    ),
+                ),
+            ];
+            let (native, found) = check_arguments(numbers, &sources);
+            assert_eq!(native, 1);
+            found
+        };
+        for (name, call) in [
+            (
+                "dup2",
+                "kernel::api::file::dup2(\n    SYS_dup2 as Register,\n    int(args[0]),\n    int(args[1]),\n    rval,\n)",
+            ),
+            (
+                "open",
+                "kernel::api::fs::open(SYS_open as Register, ptr(args[0]), int(args[1]), u_int(args[2]), rval)",
+            ),
+            (
+                "kevent",
+                "kernel::api::event::kevent(SYS_kevent as Register, int(args[0]), (ptr(args[1]), int(args[2])), rval)",
+            ),
+            (
+                "pipe",
+                "kernel::api::file::pipe2(SYS_pipe as Register, ptr(args[0]), 0)",
+            ),
+            ("sync", "kernel::api::fs::sync(SYS_sync as Register, rval)"),
+        ] {
+            let found = check(name, call);
+            assert!(found.is_empty(), "{found:?}");
+        }
+        for call in [
+            // Swapped, dropped, twice, one too many, another family, another number, none.
+            "kernel::api::f(SYS_dup2 as Register, int(args[1]), int(args[0]), rval)",
+            "kernel::api::f(SYS_dup2 as Register, int(args[0]), rval)",
+            "kernel::api::f(SYS_dup2 as Register, int(args[0]), int(args[0]), rval)",
+            "kernel::api::f(SYS_dup2 as Register, int(args[0]), int(args[1]), int(args[2]), rval)",
+            "kernel::api::f(SYS_dup2 as Register, int(args[0]), u_int(args[1]), rval)",
+            "kernel::api::f(SYS_open as Register, int(args[0]), int(args[1]), rval)",
+            "kernel::api::f(int(args[0]), int(args[1]), rval)",
+            // What it cannot read, and an argument read outside the call.
+            "kernel::api::f(SYS_dup2 as Register, args[0] as i32, int(args[1]), rval)",
+            "let _ = args[2]; kernel::api::f(SYS_dup2 as Register, int(args[0]), int(args[1]), rval)",
+            "Ok(())",
+        ] {
+            let found = check("dup2", call);
+            assert_eq!(found.len(), 1, "{call}: {found:?}");
+            assert!(found[0].message.starts_with("R7"), "{found:?}");
+            assert_eq!((found[0].path.as_str(), found[0].line), ("sys/abi/x.rs", 2));
+        }
+        // A number of no call, and an entry the check cannot read.
+        assert_eq!(check("nosuch", "kernel::api::f(rval)").len(), 1);
+        let odd = [(
+            "sys/abi/sysent.rs".to_string(),
+            "    table[5] = Sysent::Native(sys_f);\n".to_string(),
+        )];
+        assert_eq!(check_arguments(numbers, &odd).1.len(), 1);
     }
 }
 /* </TESTS> */

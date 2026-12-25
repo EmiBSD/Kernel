@@ -450,12 +450,8 @@
 //!   (`kernel::vm::meter::VmSysctl`) is gone: the sysctl helpers, `averunnable` and `allproc`
 //!   are the kernel's, `nkmempages` `hal`'s, and `CTL_VM` is dispatched by
 //!   `kernel::base::sysctl`.
-//! - The fifteen `sysent[]` entries of the vm system calls (`sys_mmap`, ..., `sys_obreak`):
-//!   the `sysargs` unpacked and handed to `kernel::vm::mmap`/`unix` with the process's
-//!   address space; their `Native` entries for the ABI (`native_mmap`, ..., `VM_ENTRIES`
-//!   until decision 52) are `kernel::api::vm`'s, which run `mi_syscall` on the same row, so
-//!   the prologue (`refreshcreds`, the pinned syscalls, pledge, the kernel lock rule) is the
-//!   `Legacy` path's.
+//! - The fifteen `sysent[]` entries of the vm system calls (`sys_mmap`, ..., `sys_obreak`) are
+//!   gone since N9.9: `kernel::api::vm`'s functions call `kernel::vm::mmap`/`unix`.
 //! - `uvm_init` in the C's order around the kernel's two steps, `uvm_purge`, `uvm_exit`,
 //!   `uvm_init_limits` and `fork1`'s share-or-copy (operations on `struct proc`, `struct process` and `struct plimit`), the
 //!   u-area with the legacy pointer.
@@ -508,14 +504,12 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use hal::user::UserPtr;
 use hal::vm::param::{round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use kernel::vm::anon::Anon;
 use kernel::vm::init::VmMachine;
 use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode, pa_mode};
 use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
-use kernel::vm::mmap::MmapArgs;
 use kernel::vm::object::Object;
 use kernel::vm::page::{
     MAX_SEGS, Owner, PhysloadError, SegPolicy, SegStrat, VmPage, VmPhysseg, boot_segments,
@@ -527,19 +521,10 @@ use kernel::vm::types::Voff;
 use crate::machine::exec::MachineExec;
 use crate::machine::param::MachineParam;
 use crate::machine::{Machine, Pmap, VmParam};
-use crate::sys::errno::Errno;
 use crate::sys::param::{USPACE, USPACE_ALIGN};
-use crate::sys::proc::Proc;
-use crate::sys::proc::ProcExt;
 use crate::sys::resourcevar::Plimit;
-use crate::sys::syscallargs::{
-    SysKbindArgs, SysMadviseArgs, SysMimmutableArgs, SysMinheritArgs, SysMlockArgs,
-    SysMlockallArgs, SysMmapArgs, SysMprotectArgs, SysMqueryArgs, SysMsyncArgs, SysMunlockArgs,
-    SysMunmapArgs, SysObreakArgs, SysPinsyscallsArgs,
-};
-use crate::sys::systm::{SysArgs, sysargs};
+use crate::sys::types::Rlim;
 use crate::sys::types::Vaddr;
-use crate::sys::types::{Register, Rlim};
 use kernel::assert::kpanic;
 use kernel::base::prf::printf;
 use kernel::kassert;
@@ -554,149 +539,6 @@ pub static VM_MACHINE: VmMachine = VmMachine {
     have_uspace_guard: <Machine as MachineParam>::HAVE_USPACE_GUARD,
     dma_constraint: <Machine as Pmap>::DMA_CONSTRAINT,
 };
-
-/// `sysent[]`'s `mquery(2)`.
-pub fn sys_mquery(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMqueryArgs = sysargs(v);
-    let a = MmapArgs {
-        addr: uap.addr.get() as usize,
-        len: uap.len.get(),
-        prot: uap.prot.get(),
-        flags: uap.flags.get(),
-        fd: uap.fd.get(),
-        pos: uap.pos.get(),
-    };
-    retval[0] = p.with_space(|vm| kernel::vm::mmap::sys_mquery(p, vm, a))? as Register;
-    Ok(())
-}
-
-/// `sysent[]`'s `mmap(2)`.
-pub fn sys_mmap(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMmapArgs = sysargs(v);
-    let a = MmapArgs {
-        addr: uap.addr.get() as usize,
-        len: uap.len.get(),
-        prot: uap.prot.get(),
-        flags: uap.flags.get(),
-        fd: uap.fd.get(),
-        pos: uap.pos.get(),
-    };
-    retval[0] = p.with_space(|vm| kernel::vm::mmap::sys_mmap(p, vm, a))? as Register;
-    Ok(())
-}
-
-/// `sysent[]`'s `msync(2)`.
-pub fn sys_msync(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMsyncArgs = sysargs(v);
-    p.with_space(|vm| {
-        kernel::vm::mmap::sys_msync(vm, uap.addr.get() as usize, uap.len.get(), uap.flags.get())
-    })
-}
-
-/// `sysent[]`'s `munmap(2)`.
-pub fn sys_munmap(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMunmapArgs = sysargs(v);
-    p.with_space(|vm| kernel::vm::mmap::sys_munmap(vm, uap.addr.get() as usize, uap.len.get()))
-}
-
-/// `sysent[]`'s `mprotect(2)`.
-pub fn sys_mprotect(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMprotectArgs = sysargs(v);
-    p.with_space(|vm| {
-        kernel::vm::mmap::sys_mprotect(
-            p,
-            vm,
-            uap.addr.get() as usize,
-            uap.len.get(),
-            uap.prot.get(),
-        )
-    })
-}
-
-/// `sysent[]`'s `pinsyscalls(2)`.
-pub fn sys_pinsyscalls(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysPinsyscallsArgs = sysargs(v);
-    p.with_space(|vm| {
-        kernel::vm::mmap::sys_pinsyscalls(
-            p,
-            vm,
-            uap.base.get() as usize,
-            uap.len.get(),
-            UserPtr::new(uap.pins.get() as usize),
-            uap.npins.get(),
-        )
-    })
-}
-
-/// `sysent[]`'s `mimmutable(2)`.
-pub fn sys_mimmutable(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMimmutableArgs = sysargs(v);
-    p.with_space(|vm| kernel::vm::mmap::sys_mimmutable(vm, uap.addr.get() as usize, uap.len.get()))
-}
-
-/// `sysent[]`'s `minherit(2)`.
-pub fn sys_minherit(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMinheritArgs = sysargs(v);
-    p.with_space(|vm| {
-        kernel::vm::mmap::sys_minherit(
-            vm,
-            uap.addr.get() as usize,
-            uap.len.get(),
-            uap.inherit.get(),
-        )
-    })
-}
-
-/// `sysent[]`'s `madvise(2)`.
-pub fn sys_madvise(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMadviseArgs = sysargs(v);
-    p.with_space(|vm| {
-        kernel::vm::mmap::sys_madvise(vm, uap.addr.get() as usize, uap.len.get(), uap.behav.get())
-    })
-}
-
-/// `sysent[]`'s `mlock(2)`.
-pub fn sys_mlock(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMlockArgs = sysargs(v);
-    p.with_space(|vm| kernel::vm::mmap::sys_mlock(p, vm, uap.addr.get() as usize, uap.len.get()))
-}
-
-/// `sysent[]`'s `munlock(2)`.
-pub fn sys_munlock(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMunlockArgs = sysargs(v);
-    p.with_space(|vm| kernel::vm::mmap::sys_munlock(vm, uap.addr.get() as usize, uap.len.get()))
-}
-
-/// `sysent[]`'s `mlockall(2)`.
-pub fn sys_mlockall(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysMlockallArgs = sysargs(v);
-    p.with_space(|vm| kernel::vm::mmap::sys_mlockall(p, vm, uap.flags.get()))
-}
-
-/// `sysent[]`'s `munlockall(2)`.
-pub fn sys_munlockall(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    p.with_space(kernel::vm::mmap::sys_munlockall)
-}
-
-/// `sysent[]`'s `kbind(2)`.
-pub fn sys_kbind(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysKbindArgs = sysargs(v);
-    p.with_space(|vm| {
-        kernel::vm::mmap::sys_kbind(
-            p,
-            vm,
-            UserPtr::new(uap.param.get() as usize),
-            uap.psize.get(),
-            uap.proc_cookie.get() as u64,
-        )
-    })
-}
-
-/// `sysent[]`'s `break` (`sys_obreak`).
-pub fn sys_obreak(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysObreakArgs = sysargs(v);
-    p.with_space(|vm| kernel::vm::unix::sys_obreak(p, vm, uap.nsize.get() as usize))
-}
 
 /// `uvm_init`: init the VM system. Called from `kern/init_main.c`: the bridges and the
 /// machine's constants first, the page system over the machine's constraints, the kernel's
@@ -966,7 +808,7 @@ mod tests {
     use crate::kern::testmem::setup_real_memory;
     use crate::sys::param::PAGE_SIZE;
     use crate::sys::syscall::{SYS_MAXSYSCALL, SYS_getpid, SYS_getppid};
-    use crate::sys::syscall_mi::pin_check;
+    use kernel::syscall::pin_check;
     use kernel::vm::km::{KD_NOWAIT, KP_ZERO, KV_ANY, uvm_km_pgremove_intrsafe};
     use sysdefs::base::malloc::{M_PINSYSCALL, M_WAITOK};
 
@@ -1020,7 +862,10 @@ mod tests {
             assert_eq!(t.npins(), SYS_MAXSYSCALL);
         }
         let p = hal::ds::pin::pin_static(p);
-        assert_eq!(pin_check(p, SYS_getpid as Register), Ok(()));
+        assert_eq!(
+            pin_check(p, SYS_getpid as crate::sys::types::Register),
+            Ok(())
+        );
         // The table goes with its owner (the kernel test double's malloc).
         drop(pr.ps_libcpin.replace(kernel::proc::PinTable::NONE));
     }

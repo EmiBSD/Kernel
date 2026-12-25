@@ -69,9 +69,8 @@
 //!   register with the error flag, a restart whose pc arithmetic is `hal`'s, so this crate
 //!   never writes a pc, the stack pointer or a bit of `tf_spsr` but the carry.
 //! - The C's `goto bad` for a number out of range is [`crate::sysent::dispatch`]'s: a number
-//!   without an entry goes to `kernel::api::syscall_legacy`, which answers `ENOSYS` for
-//!   `code <= 0` or past `SYS_MAXSYSCALL`, and the error is written as the switch's
-//!   `default:` writes it.
+//!   without an entry goes to `kernel::api::nosys`, which answers `ENOSYS` for `code <= 0` or
+//!   past `SYS_MAXSYSCALL`, and the error is written as the switch's `default:` writes it.
 //! - `mi_syscall_return` is a call to `kernel::api::syscall_return` after the writes, where
 //!   LZ's handler called it by name (and `hal` through its trap handler, N4.8b..N7.abi2).
 //! - Decision 56 (E1, U5): `child_return`'s writes were a registered function (`child`) that

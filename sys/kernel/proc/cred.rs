@@ -87,7 +87,7 @@
 //! Credentials: `struct ucred` (`<sys/ucred.h>`) and the functions of `kern/kern_prot.c` that
 //! make, share and test them (`crget`, `crhold`, `crfree`, `crset`, `crcopy`, `crdup`,
 //! `crfromxucred`, `groupmember`, `suser_ucred`). `suser(p)` reads a thread's credentials and
-//! is `kernel::proc`'s; the set*id system calls stay in `bsd`'s `kern_prot.rs` until N4.6.
+//! is `kernel::proc`'s; the set*id system calls are `kernel::proc::prot`'s.
 //!
 //! Upstream: sys/kern/kern_prot.c @ 3ce1f3f79392
 //! Upstream: sys/sys/ucred.h @ 3ce1f3f79392

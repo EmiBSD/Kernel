@@ -833,3 +833,5 @@ metadata:
 - To test the slot of a running thread (`Thread::with_vmspace`) use `sched::tests::{SchedGlue, run_as}` with a `Process::new` of your own, leaked: the shared `PR` would keep limits and spaces of a memory that the next test drops.
 - (N9.8) `hal`'s current thread admits one thread type per test process: in the kernel's tests it is `SchedGlue`'s, so a test over `kernel::Kern` must not touch `with_curproc`, `curproc_pin` or `set_current_static`; test those hooks over `SchedGlue`, or from `bsd`'s tests, whose type is `Kern`'s.
 - (N9.8) `Kern`'s tables are each host thread's own under `doubles`: a `bsd` test calls `testmem::procinit()`, which resets them first; `main`'s `procinit` does not.
+- (N9.9) End-to-end tests over `kernel::Kern`'s own threads live in `abi`'s test process (its dev-dependency on `kernel` with `doubles`), with `kernel::testutil::on_stack`; a crate whose tests name `Thread<Kern>` needs `#![cfg_attr(test, recursion_limit = "256")]`.
+- (N9.9) A thread that `on_stack` made and that takes SIGSEGV twice dies in `exit1` ("no ps_fd"): the handler's mask blocks the signal, as no handler returns; `p_sigmask.set(0)` between the two.

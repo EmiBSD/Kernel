@@ -89,9 +89,8 @@
 //! server receives on, `struct nfssvc_sock`; an nfsd, `struct nfsd`; a request,
 //! `struct nfsrv_descript`) and their flags, and `nfs_syscalls.c`'s server half: the
 //! `nfssvc(2)` system call, the sockets it adds, the nfsds' loop and the tables they share.
-//! Built beside `bsd`'s server (N6.7b2) and the server since N6.7b4 (D-9): `sysent[155]`'s
-//! row (`bsd`'s `vfs_syscalls`, the system call prologue's) calls [`sys_nfssvc`], `abi`'s
-//! entry is `Native`, `nfs_init` makes the tables, and `bsd`'s `sys/nfs/` is gone.
+//! Built beside `bsd`'s server (N6.7b2) and the server since N6.7b4 (D-9): the entry of
+//! system call 155 (`kernel::api::fs::nfssvc`) calls [`sys_nfssvc`], `nfs_init` makes the tables, and `bsd`'s `sys/nfs/` is gone.
 //!
 //! Upstream: sys/nfs/nfs_syscalls.c @ 3ce1f3f79392
 //! Upstream: sys/nfs/nfs.h @ 3ce1f3f79392

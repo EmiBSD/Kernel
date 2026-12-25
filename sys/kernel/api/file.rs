@@ -22,14 +22,12 @@
 //! C's `retval`.
 //!
 //! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
-//! system call's number and its arguments as `<sys/syscallargs.h>` types them, and runs
-//! the call's `sysent[]` row, still `bsd`'s, through `mi_syscall` (pledge, the pinned
-//! syscalls, the kernel lock; [`super`]'s `LegacySyscalls` bridge), the row calling the
-//! kernel's own function; a number that is not the function's own is `ENOSYS`. Moved from
-//! `bsd`'s glue, which filled `hal::api::KernelApi` with them until decision 52.
+//! system call's number and its arguments, typed as `syscalls.master` declares them and in its
+//! order, and runs the kernel's own function through the prologue of every system call
+//! ([`super`]'s `run`).
 
-use hal::syscall::ENOSYS;
 use hal::syscall::{Register, Rval, SysResult};
+use hal::user::UserPtr;
 
 use sysdefs::proc::syscall::{
     SYS_close, SYS_closefrom, SYS_dup, SYS_dup2, SYS_dup3, SYS_fcntl, SYS_flock, SYS_fpathconf,
@@ -37,123 +35,122 @@ use sysdefs::proc::syscall::{
     SYS_pwrite, SYS_pwritev, SYS_read, SYS_readv, SYS_utrace, SYS_write, SYS_writev,
 };
 
-use super::{native, syscall_legacy};
+use super::run;
+use crate::file::pipe::PIPES;
 
-/// pipe(2) and pipe2(2): `(nr, fdp, flags)`, the system call's number (`SYS_pipe` or
-/// `SYS_pipe2`), the user address of the two descriptors and `pipe2`'s flags (0 for `pipe`).
-/// Either row runs through the system call prologue over return registers of its own, as
-/// before decision 52; another number is `ENOSYS`.
+/// `pipe(2)` and `pipe2(2)`, by the number: the user address of the two descriptors and
+/// `pipe2`'s flags (0 for `pipe`). The trap's return registers are left alone; another number
+/// is `ENOSYS`.
 pub fn pipe2(nr: Register, fdp: usize, flags: i32) -> SysResult {
-    if nr != SYS_pipe as Register && nr != SYS_pipe2 as Register {
-        return Err(ENOSYS);
+    let rval = &mut [0, 0];
+    if nr == SYS_pipe as Register {
+        return run(nr, SYS_pipe, rval, |p, _| {
+            PIPES.sys_pipe(&p, UserPtr::new(fdp))
+        });
     }
-    let mut rval: Rval = [0, 0];
-    syscall_legacy(
-        nr,
-        &[fdp as Register, flags as Register, 0, 0, 0, 0],
-        &mut rval,
-    )
+    run(nr, SYS_pipe2, rval, |p, _| {
+        PIPES.sys_pipe2(&p, UserPtr::new(fdp), flags)
+    })
 }
 
 /// `read(2)`.
 pub fn read(nr: Register, fd: i32, buf: usize, nbyte: usize, rval: &mut Rval) -> SysResult {
-    let args = [fd as Register, buf as Register, nbyte as Register, 0, 0, 0];
-    native(nr, SYS_read, args, rval)
+    run(nr, SYS_read, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_read(&p, fd, buf, nbyte)? as Register;
+        Ok(())
+    })
 }
 
 /// `write(2)`.
 pub fn write(nr: Register, fd: i32, buf: usize, nbyte: usize, rval: &mut Rval) -> SysResult {
-    let args = [fd as Register, buf as Register, nbyte as Register, 0, 0, 0];
-    native(nr, SYS_write, args, rval)
+    run(nr, SYS_write, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_write(&p, fd, buf, nbyte)? as Register;
+        Ok(())
+    })
 }
 
 /// `close(2)`.
 pub fn close(nr: Register, fd: i32, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_close, [fd as Register, 0, 0, 0, 0, 0], rval)
+    run(nr, SYS_close, rval, |p, _| {
+        crate::file::descrip::sys_close(&p, fd)
+    })
 }
 
 /// `getdtablecount(2)`.
 pub fn getdtablecount(nr: Register, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_getdtablecount, [0; 6], rval)
+    run(nr, SYS_getdtablecount, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_getdtablecount(&p) as Register;
+        Ok(())
+    })
 }
 
 /// `dup(2)`.
 pub fn dup(nr: Register, fd: i32, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_dup, [fd as Register, 0, 0, 0, 0, 0], rval)
+    run(nr, SYS_dup, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_dup(&p, fd)? as Register;
+        Ok(())
+    })
 }
 
 /// `fstat(2)`.
 pub fn fstat(nr: Register, fd: i32, sb: usize, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_fstat,
-        [fd as Register, sb as Register, 0, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_fstat, rval, |p, _| {
+        crate::file::descrip::sys_fstat(&p, fd, sb)
+    })
 }
 
 /// `ioctl(2)`.
 pub fn ioctl(nr: Register, fd: i32, com: u64, data: usize, rval: &mut Rval) -> SysResult {
-    let args = [fd as Register, com as Register, data as Register, 0, 0, 0];
-    native(nr, SYS_ioctl, args, rval)
+    run(nr, SYS_ioctl, rval, |p, _| {
+        crate::file::descrip::sys_ioctl(&p, fd, com, data)
+    })
 }
 
 /// `dup2(2)`.
 pub fn dup2(nr: Register, from: i32, to: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_dup2,
-        [from as Register, to as Register, 0, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_dup2, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_dup2(&p, from, to)? as Register;
+        Ok(())
+    })
 }
 
 /// `fcntl(2)`.
 pub fn fcntl(nr: Register, fd: i32, cmd: i32, arg: usize, rval: &mut Rval) -> SysResult {
-    let args = [fd as Register, cmd as Register, arg as Register, 0, 0, 0];
-    native(nr, SYS_fcntl, args, rval)
+    run(nr, SYS_fcntl, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_fcntl(&p, fd, cmd, arg)?;
+        Ok(())
+    })
 }
 
 /// `dup3(2)`.
 pub fn dup3(nr: Register, from: i32, to: i32, flags: i32, rval: &mut Rval) -> SysResult {
-    let args = [from as Register, to as Register, flags as Register, 0, 0, 0];
-    native(nr, SYS_dup3, args, rval)
+    run(nr, SYS_dup3, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_dup3(&p, from, to, flags)? as Register;
+        Ok(())
+    })
 }
 
 /// `readv(2)`.
 pub fn readv(nr: Register, fd: i32, iovp: usize, iovcnt: i32, rval: &mut Rval) -> SysResult {
-    let args = [
-        fd as Register,
-        iovp as Register,
-        iovcnt as Register,
-        0,
-        0,
-        0,
-    ];
-    native(nr, SYS_readv, args, rval)
+    run(nr, SYS_readv, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_readv(&p, fd, UserPtr::new(iovp), iovcnt)? as Register;
+        Ok(())
+    })
 }
 
 /// `writev(2)`.
 pub fn writev(nr: Register, fd: i32, iovp: usize, iovcnt: i32, rval: &mut Rval) -> SysResult {
-    let args = [
-        fd as Register,
-        iovp as Register,
-        iovcnt as Register,
-        0,
-        0,
-        0,
-    ];
-    native(nr, SYS_writev, args, rval)
+    run(nr, SYS_writev, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_writev(&p, fd, UserPtr::new(iovp), iovcnt)? as Register;
+        Ok(())
+    })
 }
 
 /// `flock(2)`.
 pub fn flock(nr: Register, fd: i32, how: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_flock,
-        [fd as Register, how as Register, 0, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_flock, rval, |p, _| {
+        crate::file::descrip::sys_flock(&p, fd, how)
+    })
 }
 
 /// `pread(2)`.
@@ -165,15 +162,10 @@ pub fn pread(
     offset: i64,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        fd as Register,
-        buf as Register,
-        nbyte as Register,
-        offset as Register,
-        0,
-        0,
-    ];
-    native(nr, SYS_pread, args, rval)
+    run(nr, SYS_pread, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_pread(&p, fd, buf, nbyte, offset)? as Register;
+        Ok(())
+    })
 }
 
 /// `pwrite(2)`.
@@ -185,15 +177,10 @@ pub fn pwrite(
     offset: i64,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        fd as Register,
-        buf as Register,
-        nbyte as Register,
-        offset as Register,
-        0,
-        0,
-    ];
-    native(nr, SYS_pwrite, args, rval)
+    run(nr, SYS_pwrite, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_pwrite(&p, fd, buf, nbyte, offset)? as Register;
+        Ok(())
+    })
 }
 
 /// `preadv(2)`.
@@ -205,15 +192,11 @@ pub fn preadv(
     offset: i64,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        fd as Register,
-        iovp as Register,
-        iovcnt as Register,
-        offset as Register,
-        0,
-        0,
-    ];
-    native(nr, SYS_preadv, args, rval)
+    run(nr, SYS_preadv, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_preadv(&p, fd, UserPtr::new(iovp), iovcnt, offset)?
+            as Register;
+        Ok(())
+    })
 }
 
 /// `pwritev(2)`.
@@ -225,42 +208,34 @@ pub fn pwritev(
     offset: i64,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        fd as Register,
-        iovp as Register,
-        iovcnt as Register,
-        offset as Register,
-        0,
-        0,
-    ];
-    native(nr, SYS_pwritev, args, rval)
+    run(nr, SYS_pwritev, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_pwritev(&p, fd, UserPtr::new(iovp), iovcnt, offset)?
+            as Register;
+        Ok(())
+    })
 }
 
 /// `fpathconf(2)`.
 pub fn fpathconf(nr: Register, fd: i32, name: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_fpathconf,
-        [fd as Register, name as Register, 0, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_fpathconf, rval, |p, rv| {
+        rv[0] = crate::file::descrip::sys_fpathconf(&p, fd, name)?;
+        Ok(())
+    })
 }
 
 /// `utrace(2)`.
 pub fn utrace(nr: Register, label: usize, addr: usize, len: usize, rval: &mut Rval) -> SysResult {
-    let args = [
-        label as Register,
-        addr as Register,
-        len as Register,
-        0,
-        0,
-        0,
-    ];
-    native(nr, SYS_utrace, args, rval)
+    run(nr, SYS_utrace, rval, |p, _| {
+        // KTRACE: ktruser(curp, label, addr, len).
+        let _ = (label, addr, len);
+        crate::file::descrip::sys_utrace(&p)
+    })
 }
 
 /// `closefrom(2)`.
 pub fn closefrom(nr: Register, fd: i32, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_closefrom, [fd as Register, 0, 0, 0, 0, 0], rval)
+    run(nr, SYS_closefrom, rval, |p, _| {
+        crate::file::descrip::sys_closefrom(&p, fd)
+    })
 }
 /* </CODE> */

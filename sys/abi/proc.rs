@@ -18,8 +18,9 @@
 
 /* <CODE> */
 //! The process system calls' translations: `kernel::proc` (fork, exec, exit, wait, the limits,
-//! the ids and credentials, accounting, the TCB, the thread names, the routing table),
-//! `kernel::sched` (futex(2)) and `kernel::sig` (sigreturn(2)).
+//! the ids and credentials, accounting, the TCB, the thread names, sysarch(2), the
+//! routing table) and `kernel::sched` (futex(2), `__thrsleep(2)`, `__thrwakeup(2)`,
+//! sched_yield(2)).
 //!
 //! Translation only, as [`crate::sysent`] says: each function reads its system call's
 //! arguments through [`crate::scarg`] and makes one kernel call; the table that names it
@@ -29,20 +30,16 @@ use crate::scarg::{int, ptr, size_t, u_int};
 use hal::syscall::{Register, Rval, SysArgs, SysResult};
 
 use sysdefs::proc::syscall::{
-    SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS_acct, SYS_execve, SYS_exit,
-    SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r,
-    SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid,
-    SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid,
-    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_pledge, SYS_setegid, SYS_seteuid, SYS_setgid,
-    SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid,
-    SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname,
-    SYS_setuid, SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
+    SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS___thrsleep, SYS___thrwakeup,
+    SYS_acct, SYS_execve, SYS_exit, SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid,
+    SYS_getgroups, SYS_getlogin_r, SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid,
+    SYS_getpriority, SYS_getresgid, SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage,
+    SYS_getsid, SYS_getthrid, SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_pledge,
+    SYS_sched_yield, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups, SYS_setlogin,
+    SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid, SYS_setreuid,
+    SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid, SYS_sysarch, SYS_vfork,
+    SYS_wait4, SYS_waitid,
 };
-
-/// 103 = `sigreturn(struct sigcontext *sigcntxp)`: `EJUSTRETURN` once the context is restored.
-pub(crate) fn sys_sigreturn(args: &SysArgs, rval: &mut Rval) -> SysResult {
-    kernel::api::proc::sigreturn(SYS_sigreturn as Register, ptr(args[0]), rval)
-}
 
 /// 83 = `futex(uint32_t *f, int op, int val, const struct timespec *timeout, uint32_t *g)`:
 /// the number woken in `rval[0]`.
@@ -373,5 +370,39 @@ pub(crate) fn sys_getrtable(_args: &SysArgs, rval: &mut Rval) -> SysResult {
 /// `setrtable(int rtableid)`.
 pub(crate) fn sys_setrtable(args: &SysArgs, rval: &mut Rval) -> SysResult {
     kernel::api::proc::setrtable(SYS_setrtable as Register, int(args[0]), rval)
+}
+
+/// 94 = `__thrsleep(const volatile void *ident, clockid_t clock_id, const struct timespec *tp,
+/// void *lock, const int *abort)`: its error in `rval[0]`.
+pub(crate) fn sys_thrsleep(args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::proc::thrsleep(
+        SYS___thrsleep as Register,
+        ptr(args[0]),
+        int(args[1]),
+        ptr(args[2]),
+        ptr(args[3]),
+        ptr(args[4]),
+        rval,
+    )
+}
+
+/// 301 = `__thrwakeup(const volatile void *ident, int n)`: its error in `rval[0]`.
+pub(crate) fn sys_thrwakeup(args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::proc::thrwakeup(
+        SYS___thrwakeup as Register,
+        ptr(args[0]),
+        int(args[1]),
+        rval,
+    )
+}
+
+/// 298 = `sched_yield(void)`.
+pub(crate) fn sys_sched_yield(_args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::proc::sched_yield(SYS_sched_yield as Register, rval)
+}
+
+/// 165 = `sysarch(int op, void *parms)`.
+pub(crate) fn sys_sysarch(args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::proc::sysarch(SYS_sysarch as Register, int(args[0]), ptr(args[1]), rval)
 }
 /* </CODE> */
