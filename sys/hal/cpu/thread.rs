@@ -71,10 +71,11 @@
 //!   (`kernel::trap::user_exit`, a thread's first exit) is generic. `cpu_fork`'s `stack`, `tcb` and the
 //!   child's return travel as a [`UserStart`]; the host's slot keeps an `md_astpending` (in
 //!   its padding) so the kernel's loop runs in its tests.
-//! - N9.10: the slot has the thread's pmap ([`set_pmap`]), where the C's switch follows
-//!   `p->p_vmspace->vm_map.pmap` and the thread's handle of its address space is under its
-//!   process's lock, which a switch cannot take. One load and no call out of `hal`; a fork,
-//!   an exec and an exit pay for it one uncontended lock and one reference more.
+//! - N9.10: the slot has a handle of the thread's pmap ([`set_pmap`]), where the C's switch
+//!   follows `p->p_vmspace->vm_map.pmap` and the thread's own handle of its address space is
+//!   under its process's lock, which a switch cannot take. [`Next::of`] reads it and the switch
+//!   is given the address, with no call out of `hal`; a fork, an exec and an exit pay for it
+//!   one uncontended lock and one reference more. 16 bytes a thread: the cell's key is a type.
 //! - N8.9d: [`read_regs`], `process_read_regs` and `process_read_fpregs` of
 //!   `process_machdep.c` in one answer, and [`PACMASK`], for the core dumps' register notes.
 //!   The C's comment ("the process is stopped at the time read_regs is called") is a check:
@@ -137,10 +138,11 @@
 //!   one. Premise: `sched_exit`'s caller leaves nothing pinned and linked on its stack (it
 //!   never returns; the C's `exit1` holds nothing either), as the C frees the u-area only in
 //!   the reaper after `exit2` (kern_exit.c:494) and runs `cpu_fork` on an `SIDL` child alone.
-//! - E7: a slot's `pmap` is null or the address of the pmap whose counted handle the same slot
-//!   keeps (`pmap_hold`): both are written together by [`set_pmap`] alone, under
-//!   [`SCHED_LOCK`], and a slot is dropped only with its thread (E2, E3). The switch reads the
-//!   pointer under the lock, so the handle beside it cannot be replaced meanwhile. While the
+//! - E7: a slot's `pmap` is the thread's counted handle, reached only through a hold of
+//!   [`SCHED_LOCK`] and written by [`set_pmap`] alone, and a slot is dropped only with its
+//!   thread (E2, E3). A [`Next`]'s address comes from that handle under the hold the switch is
+//!   made under (the generation, compared), so the handle is still there when the switch
+//!   loads the pmap: whoever replaces it needs the lock. While the
 //!   thread runs on the pmap nobody else takes the handle away (`set_pmap` refuses a thread
 //!   that is queued, asleep or running elsewhere); and when the thread itself changes it, the
 //!   old pmap is still the CPU's until the new one is loaded: its last handle's drop before
@@ -151,7 +153,7 @@ use core::any::TypeId;
 use core::num::NonZeroUsize;
 use core::pin::Pin;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering as AtomicOrdering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering as AtomicOrdering};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::assert::hal_panic;
@@ -159,7 +161,7 @@ use crate::cpu::intr::IPL_SCHED;
 use crate::cpu::usertrap::UserExit;
 use crate::sync::mutex::{Mutexed, MutexedGuard, SharedMutex};
 use crate::sync::once::OnceStatic;
-use crate::sync::rwlock::Guarded;
+use crate::sync::rwlock::{Guarded, SchedKey};
 use crate::vm::pmap::{Pmap, PmapRef};
 
 /// `struct mdproc`: the machine's per-thread state (arm64: `md_astpending`).
@@ -220,12 +222,10 @@ pub struct MachineSlot {
     pub(crate) addr: AtomicUsize,
     /// `p_md`.
     pub md: Mdproc,
-    /// The pmap the switch to the thread loads (`p_vmspace->vm_map.pmap`): null, or the one
-    /// `pmap_hold` keeps alive (E7). Written with it, under the scheduler's lock, by
-    /// [`set_pmap`] alone. After `p_md`, so the offsets the assembly reads are the C's order's.
-    pub(crate) pmap: AtomicPtr<Pmap>,
-    /// The slot's own handle of that pmap.
-    pmap_hold: Guarded<Option<PmapRef>>,
+    /// The slot's handle of the pmap the switch to the thread loads (`p_vmspace->vm_map.pmap`),
+    /// under the scheduler's lock, written by [`set_pmap`] alone (E7). After `p_md`, so the
+    /// offsets the assembly reads are the C's order's.
+    pmap: Guarded<Option<PmapRef>, SchedKey>,
 }
 
 impl Default for MachineSlot {
@@ -246,9 +246,18 @@ impl MachineSlot {
             cpu: AtomicUsize::new(0),
             addr: AtomicUsize::new(0),
             md: Mdproc::new(),
-            pmap: AtomicPtr::new(core::ptr::null_mut()),
-            pmap_hold: Guarded::new_static_mutexed(&SCHED_LOCK, None),
+            pmap: Guarded::new_sched(None),
         }
+    }
+
+    /// The address of the pmap whose handle the slot keeps, null when it has none, for the
+    /// switch made under `h` (E7). Not generic, so it is compiled here, where the cell's check
+    /// folds away.
+    fn pmap_of(&self, h: &SchedHold) -> *const Pmap {
+        self.pmap
+            .get(h)
+            .as_ref()
+            .map_or(core::ptr::null(), PmapRef::as_ptr)
     }
 
     /// `p_stat`.
@@ -515,14 +524,19 @@ static THREAD_TYPE: OnceStatic<TypeId> = OnceStatic::new();
 /// witness; its drop releases the lock and restores the level its taking raised. Not `Send`:
 /// it stays with the thread that holds it, across the switch (the module's notes, E1).
 #[must_use = "dropping the hold at once releases the scheduler lock"]
-pub struct SchedHold(pub(crate) MutexedGuard<'static, ()>);
+pub struct SchedHold {
+    /// Released by its drop; of [`SCHED_LOCK`] always ([`sched_lock`], `SchedHold::adopt`).
+    _guard: MutexedGuard<'static, ()>,
+}
 
 impl SchedHold {
     /// The hold of a thread that did not take the lock: a new thread's first instructions,
     /// with the lock the switch to it kept (`proc_trampoline_mi`'s `mtx_leave`). Restores no
     /// level. Panics unless this CPU holds the lock.
     pub(crate) fn adopt() -> SchedHold {
-        SchedHold(SCHED_LOCK.adopt())
+        SchedHold {
+            _guard: SCHED_LOCK.adopt(),
+        }
     }
 
     /// The generation this hold was taken in.
@@ -541,7 +555,7 @@ impl SchedHold {
 pub fn sched_lock() -> SchedHold {
     let g = SCHED_LOCK.lock();
     GENERATION.fetch_add(1, Ordering::Relaxed);
-    SchedHold(g)
+    SchedHold { _guard: g }
 }
 
 /// `SCHED_LOCK_ASSERT_LOCKED()`'s test: this CPU holds the scheduler's lock (or the kernel is
@@ -584,6 +598,8 @@ pub struct Next {
     thread: NonNull<()>,
     /// Its slot.
     slot: NonNull<MachineSlot>,
+    /// The pmap its slot keeps (E7), null when it has none.
+    pmap: *const Pmap,
     /// The hold's generation.
     generation: u32,
 }
@@ -613,6 +629,7 @@ impl Next {
         Next {
             thread: NonNull::from(t).cast(),
             slot: NonNull::from(slot),
+            pmap: slot.pmap_of(h),
             generation: h.generation(),
         }
     }
@@ -691,7 +708,7 @@ pub fn switch_to<T: ThreadLayout>(h: &mut SchedHold, old: Pin<&T>, next: Next) {
     if crate::cpu::curcpu().curpcb().addr() != slot.addr_word() {
         hal_panic(format_args!("cpu_switchto: curpcb is not old's pcb"));
     }
-    crate::arch::current::switch::switch(Some(slot), next.slot, next.thread);
+    crate::arch::current::switch::switch(Some(slot), next.slot, next.thread, next.pmap);
 }
 
 /// `sched_toidle`'s switch: the running context is not saved (the thread `old` is dead, or
@@ -718,7 +735,7 @@ pub fn exit_to_idle<T: ThreadLayout>(h: SchedHold, old: Option<Pin<&T>>, next: N
     }
     // The lock passes to `next`, whose dormant hold (or adopted one) releases it.
     core::mem::forget(h);
-    crate::arch::current::switch::switch(None, next.slot, next.thread);
+    crate::arch::current::switch::switch(None, next.slot, next.thread, next.pmap);
     hal_panic(format_args!("cpu_switchto returned"))
 }
 
@@ -944,17 +961,13 @@ pub fn child_return_of<T: ThreadLayout>(t: &T) -> Option<crate::syscall::ChildRe
 pub fn set_pmap<T: ThreadLayout>(t: &T, pm: Option<PmapRef>) -> Option<PmapRef> {
     let slot = slot_of(t);
     let runs = crate::cpu::curcpu().curproc() == core::ptr::from_ref(t).cast();
-    let word = pm
-        .as_ref()
-        .map_or(core::ptr::null_mut(), |p| p.as_ptr().cast_mut());
     let mut h = sched_lock();
     if !runs && !matches!(slot.ctx(), CTX_NONE | CTX_DEAD) {
         hal_panic(format_args!(
             "p_vmspace: the thread neither runs here nor is new or dead"
         ));
     }
-    slot.pmap.store(word, AtomicOrdering::Relaxed);
-    let old = core::mem::replace(slot.pmap_hold.get_mut(&mut h), pm);
+    let old = core::mem::replace(slot.pmap.get_mut(&mut h), pm);
     drop(h);
     old
 }
@@ -1144,8 +1157,8 @@ pub(crate) mod tests {
         next.check(&h);
     }
 
-    /// A slot names no pmap until one is set, then the one whose handle it keeps, and gives the
-    /// old handle back: a thread being made, and a dead one (the reaper's).
+    /// A thread's `Next` names no pmap until one is set, then the one whose handle the slot
+    /// keeps, and the old handle comes back: a thread being made, and a dead one (the reaper's).
     #[test]
     fn a_new_and_a_dead_thread_take_a_pmap() {
         crate::testutil::install();
@@ -1153,7 +1166,12 @@ pub(crate) mod tests {
             machine: MachineSlot::new(),
             n: 0,
         };
-        let named = || t.machine.pmap.load(Ordering::Relaxed).cast_const();
+        let named = || {
+            let ctx = t.machine.ctx.swap(CTX_NONE, AtomicOrdering::Relaxed);
+            let next = Next::of(&sched_lock(), Pin::new(&t));
+            t.machine.ctx.store(ctx, AtomicOrdering::Relaxed);
+            next.pmap
+        };
         assert!(named().is_null());
         assert!(set_pmap(&t, Some(PmapRef::Kernel)).is_none());
         assert_eq!(named(), PmapRef::Kernel.as_ptr());

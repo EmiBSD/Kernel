@@ -18,15 +18,15 @@
 
 /*
  * hal_cpu_switchto(struct machine_slot *oldslot, struct machine_slot *newslot,
- *     struct proc *newproc)
+ *     struct proc *newproc, struct pmap *newpmap)
  * 	x0	the old thread's slot (its p_stat, p_cpu, p_addr), 0 when the
  *		old context is not saved (the thread is dead, or none ran)
  * 	x1	the new thread's slot
  *	x2	the new thread itself, what ci_curproc holds
- *      x3	- may contain switchframe pointer (new or old)
+ *      x3	the new thread's pmap, for {SWITCH_PMAP}; then the new switchframe
  *      x4	- may contain curcpu
  *	x5	- may contain PCB pointer (new or old)
- *	x6	- may contain user thread pointer (TCB)
+ *	x6	- may contain the old switchframe, or user thread pointer (TCB)
  *
  * The C's cpu_switchto(oldproc, newproc) with the slot and the thread apart:
  * the slot's members are where the thread's struct proc had them (the thread
@@ -45,17 +45,17 @@ hal_cpu_switchto:
 
 	// create switchframe
 	sub	sp, sp, #({SWITCHFRAME_SZ})
-	mov	x3, sp
-	stp	x19, x20,  [x3, #({SF_X19})]
-	stp	x21, x22,  [x3, #({SF_X21})]
-	stp	x23, x24,  [x3, #({SF_X23})]
-	stp	x25, x26,  [x3, #({SF_X25})]
-	stp	x27, x28,  [x3, #({SF_X27})]
-	stp	x29, x30,  [x3, #({SF_X29})]
+	mov	x6, sp
+	stp	x19, x20,  [x6, #({SF_X19})]
+	stp	x21, x22,  [x6, #({SF_X21})]
+	stp	x23, x24,  [x6, #({SF_X23})]
+	stp	x25, x26,  [x6, #({SF_X25})]
+	stp	x27, x28,  [x6, #({SF_X27})]
+	stp	x29, x30,  [x6, #({SF_X29})]
 
 	mrs	x4, tpidr_el1			// load curcpu
 	ldr	x5, [x4, #({CI_CURPCB})]
-	str	x3, [x5, #({PCB_SP})]		// save to old pcb
+	str	x6, [x5, #({PCB_SP})]		// save to old pcb
 
 1:
 	mrs	x4, tpidr_el1			// load curcpu
@@ -70,7 +70,7 @@ hal_cpu_switchto:
 	msr	tpidr_el0, x6			// load user tls
 
 	ldr	x19, [x5, #({PCB_SP})]		// load new stack pointer
-	mov	x0, x1
+	mov	x0, x3
 	bl	{SWITCH_PMAP}
 	mov	x3, x19
 
