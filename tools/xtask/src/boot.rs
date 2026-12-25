@@ -822,6 +822,9 @@ pub struct SmokeOptions<'a> {
     pub rejects: &'a [&'a str],
     /// The QEMU exit status expected.
     pub status: i32,
+    /// `--expect-marks`: the zones the boot reached, in order, no more and no fewer
+    /// ([`zone_marks`]).
+    pub marks: Option<&'a str>,
     /// `(after this line, send this text)` on the serial console, in order: each pair waits
     /// for its trigger line after the previous text was sent.
     pub sends: &'a [(&'a str, &'a str)],
@@ -898,6 +901,7 @@ fn smoke_once(
         expects,
         rejects,
         status,
+        marks,
         sends,
         until_seen,
         disks,
@@ -1046,8 +1050,11 @@ fn smoke_once(
         .collect();
     let seen_rejects = rejected(&serial, rejects);
     let code = exit.and_then(|s| s.code());
+    let reached = zone_marks(&diagnostics);
+    let marks_ok = marks.is_none_or(|m| m == reached);
     let ok = missing.is_empty()
         && seen_rejects.is_empty()
+        && marks_ok
         && (stopped_when_seen || code == Some(expected_status));
     let elapsed = started.elapsed().as_secs_f32();
     if ok {
@@ -1061,6 +1068,9 @@ fn smoke_once(
             } else if kernel_output {
                 println!("  {}", line.trim_end());
             }
+        }
+        if marks.is_some() {
+            println!("smoke {}: zones reached: {reached}", arch.name());
         }
         println!(
             "smoke {}: ok in {elapsed:.1}s ({} expected line(s) seen, {})",
@@ -1095,7 +1105,7 @@ fn smoke_once(
         format!("qemu exited with status {code:?}")
     };
     Err(format!(
-        "smoke {}: {} (expected {expected_status}); {}{}",
+        "smoke {}: {} (expected {expected_status}); {}{}{}",
         arch.name(),
         why,
         if missing.is_empty() {
@@ -1107,9 +1117,26 @@ fn smoke_once(
             String::new()
         } else {
             format!("; REJECTED line(s) seen: {}", seen_rejects.join(" | "))
+        },
+        match marks {
+            Some(m) if !marks_ok => format!("; zones reached {reached:?}, expected {m:?}"),
+            _ => String::new(),
         }
     )
     .into())
+}
+
+/// The marks of the zones a boot reached (`sys/hal/boot.rs`, feature `qemu`): what the kernel
+/// wrote first on QEMU's error output, before the text of a panic there. QEMU's own warnings,
+/// whole lines, may come before them.
+fn zone_marks(stderr: &str) -> String {
+    let own = stderr
+        .lines()
+        .find(|l| !l.is_empty() && !l.starts_with("qemu-system-"))
+        .unwrap_or("");
+    own.chars()
+        .take_while(|&c| crate::efiboot::DIE_MARKS.contains(c))
+        .collect()
 }
 
 /// The lines of `rejects` that appear in `serial` (`--reject`).
@@ -1171,6 +1198,24 @@ pub(crate) fn slurp_into(mut r: impl Read, into: &Mutex<Vec<u8>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_zones_a_boot_reached_are_read_off_qemus_stderr() {
+        for (stderr, want) in [
+            ("", ""),
+            ("123", "123"),
+            ("12345678abcde", "12345678abcde"),
+            ("123456panic: boot-die 6: hal's landing\n", "123456"),
+            // `early_write`'s text has letters that are marks too: only the leading run counts.
+            ("1234567panic: abcde 12\n", "1234567"),
+            ("qemu-system-aarch64: warning: 1\n12", "12"),
+            ("12qemu-system-aarch64: terminating on signal 9\n", "12"),
+            ("qemu-system-aarch64: 123\n", ""),
+            ("\n1\n2\n", "1"),
+        ] {
+            assert_eq!(zone_marks(stderr), want, "{stderr:?}");
+        }
+    }
 
     #[test]
     fn an_efiboot_image_boots_from_nvme() {

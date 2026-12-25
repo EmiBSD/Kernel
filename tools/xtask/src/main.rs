@@ -56,10 +56,13 @@
 //!                                          the stick on a usb-ehci (alone) or a
 //!                                          piix3-usb-uhci instead
 //! cargo xtask smoke --arch A (--image tree|init | --kernel K --root ...) [--status N]
-//!                   [--send-after L --send T]... [--until-seen] [--timeout SECS] --expect L...
+//!                   [--send-after L --send T]... [--until-seen] [--timeout SECS]
+//!                   [--expect-marks M] --expect L...
 //!                                          boot an efiboot image headless; pass if every L
 //!                                          appears and QEMU exits with status N (default:
-//!                                          the kernel's success status)
+//!                                          the kernel's success status); with M, the zones of
+//!                                          the boot whose marks came on QEMU's stderr are
+//!                                          exactly M (sys/hal/boot.rs, `--boot-die`)
 //!                   [--https-server DIR:PORT:trusted|untrusted|echo]...
 //!                                          (smoke and smoke2) TLS test servers on this
 //!                                          machine during the run, the guest's
@@ -271,7 +274,7 @@ const REFERENCE_DIR: &str = "reference/openbsd-src";
 const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz drift [--fetch] [--security] [--functions] [--strict] | \
                      lz trace <lz path>:<item> | lz trace --rust <path>:<item> | lz trace --c <c path>:<item> | lz patch <commit> | \
                      qemu --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--fb] | gen-syscalls [--check] | \
-                     smoke --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... --expect L... | \
+                     smoke --arch A (--image tree|init | --kernel K --root bare|init|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... [--expect-marks M] --expect L... | \
                      smoke2 --arch A (--image tree|init | --kernel K --root bare|init|tree) [--timeout S] [--show-transcripts] [--b-openbsd] [--disk-fresh] [--disks N] [--both-|--a-|--b-send-after L --send T]... [--both-|--a-|--b-expect L]... [--reject L]... [--https-server DIR:PORT:MODE]... | \
                      smoke-all [-j N] [--just PATH] RECIPE... | \
                      unsafe-report [--write] [--check] [--shapes] | unsafe-report --json | \
@@ -379,6 +382,7 @@ fn run(args: &[String]) -> Result<()> {
                     expects: &expects,
                     rejects: &flags(rest, "--reject"),
                     status,
+                    marks: optional_flag(rest, "--expect-marks"),
                     sends: &sends
                         .iter()
                         .map(|(a, t)| (*a, t.as_str()))

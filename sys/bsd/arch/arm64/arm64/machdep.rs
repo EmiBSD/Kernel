@@ -435,7 +435,7 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     // `pmap_growkernel`, so nothing is printed before here but into the message buffer.
     consinit();
     if hal::boot::zone(hal::boot::Zone::Console) {
-        crate::kern::subr_prf::panic(format_args!("boot-die z4"));
+        crate::kern::subr_prf::panic(format_args!("boot-die 8: the console"));
     }
 
     let len = MMAP_UNRELOCATED.load(Ordering::Relaxed);

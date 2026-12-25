@@ -210,7 +210,7 @@ static BOOT: OnceStatic<BootRecord> = OnceStatic::new();
 pub(super) extern "C" fn boot_landing(abp: &Arm64Bootparams) -> LoaderArgs {
     super::exception::install_vectors();
     if zone(Zone::Landing) {
-        hal_panic(format_args!("boot-die z3"));
+        hal_panic(format_args!("boot-die 6: hal's landing"));
     }
 
     let phys_off = abp.kern_delta as usize;

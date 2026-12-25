@@ -94,7 +94,7 @@ const PRESET_SLOT: usize = 48;
 const DIE_MAGIC: [u8; 16] = *b"EMIBSD-BOOTDIE\0\0";
 /// The zones an image can be made to die in (`--boot-die`), by their marks: `start.S`'s, then
 /// those of `sys/hal/boot.rs`'s `Zone`.
-const DIE_MARKS: &str = "12345abc678de";
+pub(crate) const DIE_MARKS: &str = "12345abc678de";
 
 /// `boot.conf` on the disk: efiboot runs it before its prompt. It sets no `boot` command,
 /// so the prompt comes, and turns the prompt's timeout off so that the smoke types at it.

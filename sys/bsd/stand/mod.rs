@@ -44,7 +44,7 @@ use hal::boot::{LoaderArgs, Zone, zone};
 /// entry.
 fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
     if zone(Zone::KernelStart) {
-        panic(format_args!("boot-die z3"));
+        panic(format_args!("boot-die 7: kernel_start"));
     }
     if let Err(why) = boot_init(args, boot) {
         // The machine's earliest setup failed, as `initarm`'s `panic(9)`s: maybe with no
