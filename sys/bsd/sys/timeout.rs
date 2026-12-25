@@ -518,6 +518,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_legacy_api_runs_a_timeout_through_the_kernel_wheel() {
+        let _g = setup();
+        static TO: Timeout = Timeout::zeroed();
+        timeout_set(&TO, fire, ptr::null_mut());
+        assert!(timeout_add(&TO, 2));
+        assert!(timeout_pending(&TO));
+        assert!(!timeout_add(&TO, 2), "already scheduled");
+        kernel::time::timeout::tick_once();
+        assert_eq!(FIRED.load(Ordering::Relaxed), 0);
+        kernel::time::timeout::tick_once();
+        assert_eq!(FIRED.load(Ordering::Relaxed), 1);
+        assert!(!timeout_pending(&TO));
+        assert!(!timeout_del(&TO));
+    }
+
+    #[test]
     fn startup_in_the_tests_empties_the_wheel() {
         if !alone("startup_in_the_tests_empties_the_wheel") {
             return;

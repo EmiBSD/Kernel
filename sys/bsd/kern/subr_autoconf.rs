@@ -105,8 +105,9 @@
 //! - `parsedisk` returns the device it names as `&'static Device` (the C's pointer kept as
 //!   `bootdv`): it takes one `dv_ref` it never gives back (the C's `device_ref`), so the block is
 //!   never freed (docs/SCAFFOLDING.md).
-//! - `NMPATH` is 0: `mpath(4)` is not in the machines' `ioconf.rs` (`scsi/mpath.c` is not
-//!   ported), and nothing asks for its root (`device_mpath` went at N9.0.5).
+//! - `NMPATH` is 0: `mpath(4)` is not configured on arm64; amd64's GENERIC has it
+//!   (`mpath0 at root`), and `scsi/mpath.c` is not ported. `device_mpath` went at
+//!   N9.0.5: on arm64 it could only answer that there is none; N10 needs amd64's.
 //! - The `hotplug(4)` gap and `autoconf_verbose` are the kernel's (`kernel::dev::autoconf`).
 
 use core::any::Any;
@@ -833,15 +834,21 @@ mod tests {
     use core::sync::atomic::{AtomicI32, AtomicUsize};
     use std::boxed::Box;
     use std::sync::MutexGuard;
+    use std::vec::Vec;
     use std::{assert, assert_eq};
 
     use super::*;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::machine::Machine;
     use crate::sys::device::{
-        CFATTACH_NATIVE, Cfattach, DV_DULL, DVACT_RESUME, DVACT_SUSPEND, FSTATE_NOTFOUND,
-        FSTATE_STAR,
+        CFATTACH_NATIVE, Cfattach, DETACH_QUIET, DV_DULL, DVACT_RESUME, DVACT_SUSPEND,
+        FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR,
     };
+
+    /// A C string up to its first NUL.
+    fn cstr(s: &[u8]) -> &[u8] {
+        &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
+    }
 
     static ROOT_ATTACHED: AtomicUsize = AtomicUsize::new(0);
     static CHILD_ATTACHED: AtomicUsize = AtomicUsize::new(0);
@@ -921,6 +928,19 @@ mod tests {
         (table, root_cd, child_cd)
     }
 
+    /// Real memory for malloc(9), a fresh `ioconf` installed, the counters reset.
+    fn setup(
+        root_mode: i32,
+    ) -> (
+        MutexGuard<'static, ()>,
+        &'static [Cfdata],
+        &'static Cfdriver,
+        &'static Cfdriver,
+    ) {
+        let (table, root_cd, child_cd) = ioconf(root_mode);
+        (setup_with(table), table, root_cd, child_cd)
+    }
+
     /// Real memory for malloc(9), `table` installed as `cfdata[]` (row 0 the root), the
     /// counters reset.
     fn setup_with(table: &'static [Cfdata]) -> MutexGuard<'static, ()> {
@@ -968,11 +988,39 @@ mod tests {
         (table, drv, child_cd)
     }
 
+    fn name(dev: NonNull<Device>) -> Vec<u8> {
+        // SAFETY: the tests only name attached devices.
+        let n = unsafe { dev.as_ref() }.dv_xname.get();
+        cstr(&n).to_vec()
+    }
+
     /// What the child's attach arguments say: whether to match, and at which level.
     #[repr(C)]
     struct ChildArgs {
         /// The match level the child's probe answers.
         pri: i32,
+    }
+
+    fn aux(args: &mut ChildArgs) -> *mut c_void {
+        ptr::from_mut(args).cast()
+    }
+
+    /// `alldevs`, by the legacy headers' names.
+    fn alldevs() -> Vec<Vec<u8>> {
+        let mut v = Vec::new();
+        let mut d = kac::alldevs_next(None);
+        while let Some(n) = d {
+            v.push(cstr(&legacy_device(&n).dv_xname.get()).to_vec());
+            d = kac::alldevs_next(Some(&n));
+        }
+        v
+    }
+
+    /// The root device `rootname`, attached by the kernel as mainbus is (`cpu_configure`),
+    /// by its legacy header: a legacy root's own, a native one's shadow.
+    fn rootfound(rootname: &[u8]) -> Option<NonNull<Device>> {
+        let d = kac::config_rootfound(rootname, &aux_of(ptr::null_mut()))?;
+        Some(NonNull::from(legacy_device(&d)))
     }
 
     /// A native driver (a kernel `DriverOps`, as `Cfdata::native` names one) with its own
@@ -1106,6 +1154,140 @@ mod tests {
         );
     }
 
+    /// The block goes only when the node's last handle and the last legacy `device_ref` are
+    /// both gone.
+    #[test]
+    fn a_legacy_block_outlives_both_counts() {
+        let (_g, _, _, child_cd) = setup(0);
+        let root = rootfound(b"troot").expect("troot0");
+        // SAFETY: attached above.
+        let r = unsafe { root.as_ref() };
+        let mut yes = ChildArgs { pri: 1 };
+        let a = config_found(r, aux(&mut yes), None).expect("tchild0");
+        let looked = device_lookup(child_cd, 0).expect("active");
+        let node = child_cd.cd_units.get(0).expect("tchild0's node");
+        // SAFETY: attached; on success the lookup's reference and `node` keep it.
+        assert_eq!(unsafe { config_detach(a, DETACH_QUIET) }, Ok(()));
+        assert!(child_cd.cd_dev(0).is_none(), "the mirror's slot is cleared");
+        // SAFETY: the lookup's reference keeps the block.
+        let d = unsafe { looked.as_ref() };
+        assert_eq!(
+            d.dv_ref.load(Ordering::Relaxed),
+            2,
+            "the node's and the lookup's"
+        );
+        drop(node);
+        assert_eq!(d.dv_ref.load(Ordering::Relaxed), 1, "the lookup's");
+        // SAFETY: the last reference; the block is freed and not used again.
+        unsafe { device_unref(looked) };
+    }
+
+    #[test]
+    fn a_native_root_lends_its_legacy_children_a_shadow_header() {
+        let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
+        let (table, drv, child_cd) = native_ioconf(root_cd);
+        let _g = setup_with(table);
+
+        // The native root is attached; legacy code names it by its shadow header.
+        let root = rootfound(b"troot").expect("troot0");
+        assert_eq!(NATIVE_ATTACHED.load(Ordering::Relaxed), 1);
+        assert_eq!(table[0].cf_fstate.get(), FSTATE_FOUND);
+        let node = drv.units.get(0).expect("troot0's node");
+        assert!(
+            node.softc().downcast_ref::<LegacySoftc>().is_none(),
+            "the node's softc is the native driver's"
+        );
+        // SAFETY: the node holds its shadow header.
+        let r = unsafe { root.as_ref() };
+        assert!(ptr::eq(legacy_device(&node), r));
+        assert!(
+            ptr::eq(legacy_device(&node), legacy_device(&node)),
+            "one shadow header per node"
+        );
+        // The header is the node's identity.
+        assert_eq!(cstr(&r.dv_xname.get()), b"troot0");
+        assert_eq!(r.dv_unit.get(), node.unit());
+        assert_eq!(r.dv_class.get(), node.class());
+        assert!(ptr::eq(r.cfdata(), &table[0]));
+        assert!(r.parent().is_none());
+        assert_eq!(r.dv_ref.load(Ordering::Relaxed), 1, "the node's");
+        assert!(r.dv_flags.get() & DVF_ACTIVE != 0);
+        // ... named back to its node, through the native driver's unit table.
+        assert!(MArc::ptr_eq(&node_of(r), &node));
+        assert!(
+            root_cd.cd_dev(0).is_none(),
+            "a native driver keeps no mirror"
+        );
+
+        // A legacy child below it, through the legacy names.
+        let mut yes = ChildArgs { pri: 1 };
+        let child = config_found(r, aux(&mut yes), None).expect("tchild0");
+        assert_eq!(name(child), b"tchild0");
+        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 1);
+        // SAFETY: attached above.
+        let c = unsafe { child.as_ref() };
+        assert!(ptr::eq(c.parent().expect("a parent"), r));
+        let cnode = child_cd.cd_units.get(0).expect("tchild0's node");
+        assert!(cnode.is_child_of(&node));
+        assert_eq!(alldevs(), [b"troot0".to_vec(), b"tchild0".to_vec()]);
+
+        // The header's flags follow the node's.
+        assert_eq!(kac::config_deactivate(&node), Ok(()));
+        assert!(legacy_device(&node).dv_flags.get() & DVF_ACTIVE == 0);
+    }
+
+    #[test]
+    fn a_native_bus_s_typed_argument_matches_no_legacy_row() {
+        /// A native bus's argument.
+        struct Unknown;
+
+        let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
+        let (table, drv, _) = native_ioconf(root_cd);
+        let _g = setup_with(table);
+        rootfound(b"troot").expect("troot0");
+        let node = drv.units.get(0).expect("troot0's node");
+
+        assert!(kac::config_found(&node, &Aux::Typed(&Unknown), None).is_none());
+        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 0);
+        assert!(with_aux(&Aux::Typed(&Unknown), |_| ()).is_none());
+        // A legacy argument is lent as it is.
+        let mut yes = ChildArgs { pri: 5 };
+        let raw = aux(&mut yes);
+        let lent = with_aux(&aux_of(raw), |a| a);
+        assert_eq!(lent, Some(raw));
+    }
+
+    #[test]
+    fn the_glue_s_mainbus_follows_the_row_of_mainbus_cd() {
+        let cd = mainbus_cd();
+        let (table, drv, _) = native_ioconf(cd);
+        let _g = setup_with(table);
+        rootfound(b"mainbus").expect("mainbus0");
+        let units = BSD_GLUE.mainbus();
+        assert!(ptr::eq(units, drv.units), "a native root's units");
+        assert_eq!(units.get(0).expect("mainbus0").xname(), "mainbus0");
+
+        // A legacy mainbus row's are its cd_units, as without any row.
+        let (legacy, _, _) = ioconf(0);
+        let rows: &'static [Cfdata] = Box::leak(Box::new([Cfdata::new(
+            legacy[0].cf_attach,
+            cd,
+            0,
+            FSTATE_NOTFOUND,
+            &[],
+            0,
+            &[],
+            0,
+            0,
+        )]));
+        // SAFETY: `setup_real_memory`'s lock (held in `_g`) serialises the tests.
+        unsafe { Machine::set_ioconf(rows, &[0]) };
+        assert!(ptr::eq(BSD_GLUE.mainbus(), &cd.cd_units));
+        // SAFETY: as above.
+        unsafe { Machine::set_ioconf(&[], &[]) };
+        assert!(ptr::eq(BSD_GLUE.mainbus(), &cd.cd_units));
+    }
+
     #[test]
     fn a_shadow_header_goes_with_its_node() {
         let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
@@ -1141,6 +1323,64 @@ mod tests {
         let (legacy, _, _) = ioconf(0);
         let l = kac::config_make_softc(None, &legacy[0]);
         assert!(legacy_softc(&l).is_some_and(|dv| ptr::eq(dv, legacy_device(&l))));
+    }
+
+    #[test]
+    fn a_native_child_of_a_native_parent_chains_the_shadow_headers() {
+        /// A native bus's argument no presenter knows: the legacy row answers 0 for it.
+        struct Unknown;
+
+        let root_cd: &'static Cfdriver = Box::leak(Box::new(Cfdriver::new(b"troot", DV_DULL, 0)));
+        let nchild_cd: &'static Cfdriver =
+            Box::leak(Box::new(Cfdriver::new(b"tnchild", DV_DULL, 0)));
+        let (legacy, _, _) = ioconf(0);
+        let root = native_driver(b"troot");
+        let nchild = native_kind(b"tnchild", true);
+        let table: &'static [Cfdata] = Box::leak(Box::new([
+            Cfdata::new(
+                &CFATTACH_NATIVE,
+                root_cd,
+                0,
+                FSTATE_NOTFOUND,
+                &[],
+                0,
+                &[],
+                0,
+                0,
+            )
+            .native(root),
+            Cfdata::new(
+                &CFATTACH_NATIVE,
+                nchild_cd,
+                0,
+                FSTATE_STAR,
+                &[],
+                0,
+                &[0],
+                0,
+                0,
+            )
+            .native(nchild),
+            legacy[1].clone(),
+        ]));
+        let _g = setup_with(table);
+        rootfound(b"troot").expect("troot0");
+        let node = root.units.get(0).expect("troot0's node");
+
+        let c = kac::config_found(&node, &Aux::Typed(&Unknown), None).expect("tnchild0");
+        assert_eq!(c.xname(), "tnchild0");
+        assert_eq!(NATIVE_ATTACHED.load(Ordering::Relaxed), 2);
+        assert_eq!(CHILD_ATTACHED.load(Ordering::Relaxed), 0);
+        assert!(c.is_child_of(&node));
+
+        // The child's header names the parent's header, whose own parent is none.
+        let ch = legacy_device(&c);
+        let rh = legacy_device(&node);
+        assert!(ptr::eq(ch.parent().expect("a parent"), rh));
+        assert!(rh.parent().is_none());
+        assert_eq!(cstr(&ch.dv_xname.get()), b"tnchild0");
+        assert!(MArc::ptr_eq(&node_of(ch), &c));
+        assert!(MArc::ptr_eq(&node_of(rh), &node));
     }
 }
 /* </TESTS> */
