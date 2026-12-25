@@ -265,18 +265,6 @@ impl Cpu for Machine {
         0
     }
 
-    /// The host double has no `machdep` tree: `cpu_sysctl` names nothing.
-    fn cpu_sysctl(
-        _name: &[i32],
-        _oldp: usize,
-        _oldlenp: &mut usize,
-        _newp: usize,
-        _newlen: usize,
-        _p: &crate::sys::proc::Proc,
-    ) -> Result<(), crate::sys::errno::Errno> {
-        Err(crate::sys::errno::Errno::EOPNOTSUPP)
-    }
-
     /// The host double has no user mode: no program counter to report.
     fn proc_pc(_p: &Proc) -> usize {
         0

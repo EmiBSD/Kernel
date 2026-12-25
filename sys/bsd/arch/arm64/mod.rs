@@ -140,17 +140,6 @@ impl Cpu for Machine {
         ci.core.idepth()
     }
 
-    fn cpu_sysctl(
-        name: &[i32],
-        oldp: usize,
-        oldlenp: &mut usize,
-        newp: usize,
-        newlen: usize,
-        p: &crate::sys::proc::Proc,
-    ) -> Result<(), crate::sys::errno::Errno> {
-        arm64::machdep::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
-    }
-
     fn proc_pc(p: &Proc) -> usize {
         // SAFETY: `pcb_tf` is the thread's trap frame at the top of its u-area (`cpu_fork`),
         // set before the thread first runs in user mode; read without a reference kept.

@@ -243,8 +243,7 @@ pub fn hal_bridges_register() {
     // The device switch (the machine's cdevsw[] and bdevsw[]) for the special files, before the
     // first device vnode (cdevvp of the console, the root's bdevvp).
     let _ = kernel::dev::arm64::conf::conf_init();
-    // sysctl(2)'s nodes still in bsd, its bounded variables, the disk list's export and
-    // physmem, for kernel::base::sysctl's dispatcher (N4.6b).
+    // The system's identity, for kernel::base::sysctl's `kern.*` and `hw.*` strings.
     crate::kern::kern_sysctl::sysctl_register_legacy();
     // amd64's shootdowns; a machine that broadcasts its TLB invalidations (arm64) has none.
     #[cfg(all(machine_x86, feature = "multiprocessor"))]

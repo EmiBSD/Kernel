@@ -51,11 +51,6 @@
 //! `cpu(4)`'s, `signotify` `kernel::sig`'s.
 //!
 //! ## Deviations
-//! - `cpu_sysctl` (M13, `machine::cpu::cpu_sysctl`) is ported whole. `CPU_LED_BLINK` does not
-//!   call `blink_led_timeout` when it turns on: with no `blink_led` registered (the LED
-//!   drivers and `blink_led_register` are not ported) the C returns from it at once.
-//!   `lid_action` is the kernel's (`kernel::base::sysctl::LID_ACTION`, N7.12b), read by
-//!   gpiokeys(4); aplsmc(4), its other reader in the C, is not ported.
 //! - `start.S` (boot(8)'s entry; Limine did it until its removal, 2026-11-26) has set up
 //!   EL1, the MMU and the direct map before `initarm` runs, so the C's page-table work is done
 //!   there (`docs/ARCHITECTURE.md`). What it does not map is device memory, which nothing
@@ -164,8 +159,7 @@
 //!   with the kernel map's token there (`pmap_bootstrap_bs_map`'s place) and nothing
 //!   remaps it at `pmap_init` (LZ's `pluartcn_remap` is gone). A `panic` before it reaches
 //!   the message buffer only, as in the C.
-//! - N7.12b: `lid_action` ([`LID_ACTION`]) is the kernel's (`kernel::base::sysctl`),
-//!   re-exported for this file's `machdep.lidaction` row: its reader, gpiokeys(4), moved.
+//! - N9.12: `cpu_sysctl` is `kernel::dev::arm64::machdep`'s.
 //! - N7.14a: the device tree is read through the kernel's reader directly
 //!   (`kernel::dev::ofw::fdt`): a node is `Option<FdtNode>`, `fdt_get_reg` answers the
 //!   `FdtReg`, and `fdt_find_cons` returns the kernel's node (`None` for the C's NULL).
@@ -187,16 +181,12 @@
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
-use crate::arch::arm64::include::cpu::{
-    CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
-    CPU_ID_AA64MMFR1, CPU_ID_AA64MMFR2, CPU_ID_AA64PFR0, CPU_ID_AA64PFR1, CPU_ID_AA64SMFR0,
-    CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION, CiPtr, CpuInfo, MAXCPUS,
-};
+use crate::arch::arm64::include::cpu::{CiPtr, CpuInfo, MAXCPUS};
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::PAGE_SIZE;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
@@ -206,12 +196,9 @@ use crate::kern::vm_bsd::uvm_page_physload;
 use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::sys::buf::bufinit;
-use crate::sys::errno::Errno;
 use crate::sys::param::{NCARGS, roundup};
-use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
 use crate::sys::reboot::RB_KDB;
-use crate::sys::sysctl::SysctlBoundedArgs;
 use crate::sys::systm::PHYSMEM;
 use crate::sys::types::{Paddr, Psize, Vaddr};
 use crate::unported;
@@ -225,14 +212,12 @@ use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::base::log::initmsgbuf;
 use kernel::base::prf::printf;
-use kernel::base::sysctl::{SysctlReq, bounded_arr, int, rdquad, rdstring};
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::pluart_fdt::pluart_init_cons;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{
-    FdtNode, FdtReg, OF_finddevice, OF_getprop, OF_getproplen, fdt_child_node, fdt_find_node,
-    fdt_get_reg, fdt_init, fdt_is_compatible, fdt_next_node, fdt_node_property,
-    fdt_node_property_int, fdt_take_property,
+    FdtNode, FdtReg, OF_finddevice, fdt_child_node, fdt_find_node, fdt_get_reg, fdt_init,
+    fdt_is_compatible, fdt_next_node, fdt_node_property, fdt_node_property_int, fdt_take_property,
 };
 use kernel::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use kernel::vm::km::{KvMap, install_submap};
@@ -301,11 +286,6 @@ static PROC0TF: StaticCell<Trapframe> = StaticCell::new(Trapframe::new());
 
 /// `cold`: if set, still working on cold-start.
 pub use crate::sys::systm::COLD;
-/// `lid_action`: what closing the lid does (`machdep.lidaction`): the kernel's, for
-/// gpiokeys(4) (N7.12b).
-pub use kernel::base::sysctl::LID_ACTION;
-/// `led_blink`: blink the LEDs (`machdep.led_blink`).
-pub static LED_BLINK: AtomicI32 = AtomicI32::new(1);
 /// Room for the relocated UEFI memory map (QEMU's has about 60 descriptors of 48 bytes).
 const MMAP_MAX: usize = 16 * 1024;
 /// `mmap`: the UEFI memory map, relocated by `getbootinfo` (see the module's deviations).
@@ -1159,62 +1139,4 @@ fn atoi(s: &[u8]) -> i32 {
     n
 }
 
-/// `cpuctl_vars[]`: the `machdep` integers `sysctl_bounded_arr` serves.
-static CPUCTL_VARS: [SysctlBoundedArgs; 1] =
-    [SysctlBoundedArgs::new(CPU_LIDACTION, &LID_ACTION, 0, 2)];
-
-/// `cpu_sysctl`: machine dependent system variables.
-pub fn cpu_sysctl(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    _p: &Proc,
-) -> Result<(), Errno> {
-    // all sysctl names at this level are terminal
-    let [first] = *name else {
-        return Err(Errno::ENOTDIR); // overloaded
-    };
-    let req = &mut SysctlReq {
-        oldp,
-        oldlenp,
-        newp,
-        newlen,
-    };
-
-    let quad =
-        |req: &mut SysctlReq<'_>, v: &AtomicU64| rdquad(req, v.load(Ordering::Relaxed) as i64);
-    match first {
-        CPU_COMPATIBLE => {
-            let node = OF_finddevice(b"/");
-            let len = OF_getproplen(node, b"compatible");
-            if len <= 0 {
-                return Err(Errno::EOPNOTSUPP);
-            }
-            let mut compatible = alloc::vec![0u8; len as usize];
-            OF_getprop(node, b"compatible", &mut compatible);
-            compatible[len as usize - 1] = 0;
-            rdstring(req, &compatible)
-        }
-        CPU_ID_AA64ISAR0 => quad(req, &cpu::CPU_ID_AA64ISAR0),
-        CPU_ID_AA64ISAR1 => quad(req, &cpu::CPU_ID_AA64ISAR1),
-        CPU_ID_AA64ISAR2 => quad(req, &cpu::CPU_ID_AA64ISAR2),
-        CPU_ID_AA64PFR0 => quad(req, &cpu::CPU_ID_AA64PFR0),
-        CPU_ID_AA64PFR1 => quad(req, &cpu::CPU_ID_AA64PFR1),
-        CPU_ID_AA64MMFR0 => quad(req, &cpu::CPU_ID_AA64MMFR0),
-        CPU_ID_AA64MMFR1 => quad(req, &cpu::CPU_ID_AA64MMFR1),
-        CPU_ID_AA64MMFR2 => quad(req, &cpu::CPU_ID_AA64MMFR2),
-        CPU_ID_AA64SMFR0 => rdquad(req, 0),
-        CPU_ID_AA64ZFR0 => quad(req, &cpu::CPU_ID_AA64ZFR0),
-        CPU_LED_BLINK => {
-            let error = int(req, &LED_BLINK);
-            // If we were false and are now true, the C starts the timer
-            // (blink_led_timeout); with no blink_led registered (blink_led_register and
-            // the LED drivers are not ported) that function returns at once.
-            error
-        }
-        _ => bounded_arr(&CPUCTL_VARS, name, req),
-    }
-}
 /* </CODE> */

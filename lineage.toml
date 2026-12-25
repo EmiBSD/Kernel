@@ -40624,6 +40624,24 @@ native = ["sys/kernel/dev/arm64/ioconf.rs::NAM2BLK"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/arm64/machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs"]
+status = "redesigned"
+notes = "N9.12: cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CTL_MACHDEP_NAMES"
+native = []
+kind = "dropped"
+reason = "the names of <machine/cpu.h> for sysctl(8), which has the header's own copy; no kernel code read them"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_MAXID"
+native = []
+kind = "dropped"
+reason = "the size of that table of names; cpu_sysctl refuses an id past the last by its match"
+
+[[module]]
 rust = "sys/kernel/dev/arm64/ioconf.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/conf/ioconf.rs"]

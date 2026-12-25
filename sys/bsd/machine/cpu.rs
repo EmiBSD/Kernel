@@ -48,7 +48,6 @@ use core::sync::atomic::AtomicI32;
 use crate::machine::Machine;
 use crate::machine::bootinfo::BootInfo;
 
-use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use hal::boot::LoaderArgs;
 
@@ -137,18 +136,6 @@ pub trait Cpu {
 
     /// `ci->ci_idepth`: the interrupt nesting depth.
     fn ci_idepth(ci: &Self::CpuInfo) -> u32;
-
-    /// `cpu_sysctl(name, namelen, oldp, oldlenp, newp, newlen, p)` (`machdep.c`): the
-    /// `CTL_MACHDEP` tree. `name` is the rest of the name after `CTL_MACHDEP` (the C's `name`
-    /// and `namelen`); `oldp` and `newp` are user addresses, 0 for the C's NULL.
-    fn cpu_sysctl(
-        name: &[i32],
-        oldp: usize,
-        oldlenp: &mut usize,
-        newp: usize,
-        newlen: usize,
-        p: &Proc,
-    ) -> Result<(), Errno>;
 
     /// `PROC_PC(p)`: the user program counter of `p` (its trap frame's).
     fn proc_pc(p: &Proc) -> usize;
@@ -254,18 +241,6 @@ pub fn curproc() -> Option<&'static Proc> {
 /// `cpu_startup` on the selected machine.
 pub fn cpu_startup() {
     Machine::cpu_startup()
-}
-
-/// `cpu_sysctl` on the selected machine: the `CTL_MACHDEP` tree.
-pub fn cpu_sysctl(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    p: &Proc,
-) -> Result<(), Errno> {
-    Machine::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
 }
 
 /// `CPU_INFO_FOREACH` on the selected machine.

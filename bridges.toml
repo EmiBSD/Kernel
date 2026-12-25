@@ -162,17 +162,6 @@ for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/init.rs
 paid_by = "N10"
 frozen = true
 
-# bsd: the machine's sysctl(2) tree, machdep, registered with kernel::base::sysctl's dispatcher
-# (register_machdep) by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
-# hal_bridges_register, N4.6b); it goes with machdep (N9.12). Every other name is the
-# dispatcher's own since N9.6, net since N9.1: it names the kernel's functions and variables, as
-# the C's switch does. Decision 46: the C's sysctlfn dispatch as one trait.
-# kernel::base::sysctl::SysctlNode
-[[bridge]]
-trait = "SysctlNode"
-for = ["sys/kernel/base/sysctl.rs"]
-paid_by = "N9"
-
 # bsd: an interface's driver (if_var.h's procedure handles: if_input, if_enqueue, if_start,
 # if_qstart, if_ioctl, if_watchdog, if_wol, if_bpf_mtap; if_output and if_ll_output stay in bsd's
 # table with their callers, if_output_ml/_tso/_mq, until routing moves, N6.3b), N6.3a: the

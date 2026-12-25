@@ -60,7 +60,7 @@
 //! `kern.proc_cwd`, `kern.securelevel`, `kern.hostname`, `kern.forkstat`, `hw.disknames`,
 //! `hw.diskstats`, `hw.cpuspeed`, `hw.battery`, `hw.vendor`, ...) are served here, `kern.file`
 //! by [`sysctl_file`](super::sysctl_file), those of the kernel's other modules by theirs, and
-//! the few of `bsd` by the [`SysctlNode`]s it registers.
+//! `machdep` by the machine's `cpu_sysctl` (`kernel::dev::arm64::machdep`).
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
@@ -75,11 +75,9 @@
 //! - The copy-out is `hal::user::UserPtr`'s (the `UserCopy` bridge), not `bsd`'s `copyout`.
 //! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
 //!   `switch`es, which name the functions and variables of the kernel's modules, as the C
-//!   does. `machdep` alone is `bsd`'s still, a [`SysctlNode`] it registers
-//!   ([`register_machdep`]; one `bridges.toml` row, `SysctlNode`, until N9.12). A tree or a
-//!   leaf the configuration left out, and `machdep` before it is registered, answer as the C
-//!   does for a case it compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a
-//!   `kern` directory), never a panic.
+//!   does, and the machine's `cpu_sysctl` (N9.12). A tree or a leaf the configuration left out
+//!   answers as the C does for a case it compiled out (`EOPNOTSUPP` at the top and for a leaf,
+//!   `ENOTDIR` for a `kern` directory), never a panic.
 //! - N9.6: the variables of `conf/param.c` are where they are used: `maxprocess` and
 //!   `maxthread` in `kernel::proc`, `utc_offset` in `kernel::time`, `physmem` in
 //!   `kernel::vm::page`; `ncpus` is here, with `ncpusfound`, and cpu(4) counts it. The
@@ -793,21 +791,12 @@ static HW_VARS: [SysctlBoundedArgs; 6] = [
     SysctlBoundedArgs::readonly(HW_POWER, &hw_power),
 ];
 
-/// `cpu_sysctl`: the machine's tree, `bsd`'s until N9.12.
-static MACHDEP: OnceStatic<&'static dyn SysctlNode> = OnceStatic::new();
 /// `cpu_cpuspeed`: the machine's CPU frequency reader, if it has one.
 static CPU_CPUSPEED: OnceStatic<CpuSpeedFn> = OnceStatic::new();
 /// `int (*)(int *)`: the type of `cpu_cpuspeed`, which stores the CPU's frequency in MHz.
 pub type CpuSpeedFn = fn(&mut i32) -> Result<(), Errno>;
 /// The battery driver's setters (`hw_battery_set*`).
 static BATTERY: OnceStatic<&'static dyn BatteryCharge> = OnceStatic::new();
-
-/// Registers the machine's tree (`CTL_MACHDEP`), once.
-pub fn register_machdep(n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
-    MACHDEP
-        .set(n)
-        .map_err(|_| AlreadyRegistered("SysctlNode (machdep)"))
-}
 
 /// `cpu_cpuspeed = f`: the machine's CPU frequency reader, once.
 pub fn register_cpuspeed(f: CpuSpeedFn) -> Result<(), AlreadyRegistered> {
@@ -961,8 +950,7 @@ enum Top {
 
 impl Top {
     /// The tree of `ctl`; `None` for an id the C's `switch` has no case for (`CTL_DEBUG`
-    /// without `DEBUG_SYSCTL`, the gaps), or whose subsystem registered no node (a tree
-    /// compiled out).
+    /// without `DEBUG_SYSCTL`, the gaps).
     fn of(ctl: i32) -> Option<Self> {
         Some(match ctl {
             CTL_KERN => Self::Kern,
@@ -971,7 +959,7 @@ impl Top {
             CTL_VFS => Self::Vfs,
             CTL_DDB => Self::Ddb,
             CTL_NET => Self::Net,
-            CTL_MACHDEP if MACHDEP.get().is_some() => Self::Machdep,
+            CTL_MACHDEP => Self::Machdep,
             _ => return None,
         })
     }
@@ -1017,12 +1005,7 @@ pub fn sys_sysctl<G: ProcGlue>(
         oldlen = oldlenp.copyin()?;
     }
 
-    let error = {
-        let _vs = if top.dolock() {
-            Some(sysctl_vslock(p, old, oldlen)?)
-        } else {
-            None
-        };
+    with_dolock(p, top, old, oldlen, || {
         let mut req = SysctlReq {
             oldp: old,
             oldlenp: &mut oldlen,
@@ -1030,14 +1013,28 @@ pub fn sys_sysctl<G: ProcGlue>(
             newlen,
         };
         top_sysctl(p, top, &mib[1..], &mut req)
-        // `_vs` drops here: sysctl_vsunlock(old, savelen), on the error path too.
-    };
-
-    error?;
+    })?;
     if !oldlenp.is_null() {
         oldlenp.copyout(&oldlen)?;
     }
     Ok(())
+}
+
+/// `if (dolock) sysctl_vslock(old, oldlen)`, `f`, and `sysctl_vsunlock`, on its error path too:
+/// `f` as the tree `top` runs, with the `oldlen` bytes at `old` wired when it is a locked one.
+fn with_dolock<G: ProcGlue>(
+    p: &Thread<G>,
+    top: Top,
+    old: usize,
+    oldlen: usize,
+    f: impl FnOnce() -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    let _vs = if top.dolock() {
+        Some(sysctl_vslock(p, old, oldlen)?)
+    } else {
+        None
+    };
+    f()
 }
 
 /// The `(*fn)(&name[1], namelen - 1, ...)` call of `sys_sysctl`: the tree `top` for the
@@ -1055,10 +1052,7 @@ fn top_sysctl<G: ProcGlue>(
         Top::Vfs => crate::fs::subr::VfsSysctl::<G>::NODE.sysctl(name, req),
         Top::Ddb => ddb_sysctl(ddb(), p, name, req),
         Top::Net => crate::net::domain::net_sysctl(p, name, req),
-        Top::Machdep => match MACHDEP.get() {
-            Some(n) => n.sysctl(name, req),
-            None => Err(Errno::EOPNOTSUPP),
-        },
+        Top::Machdep => crate::dev::arm64::machdep::cpu_sysctl(name, req),
     }
 }
 
@@ -2596,7 +2590,6 @@ pub(crate) fn names_test_lock() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::AtomicI64;
-    use std::sync::{Mutex as StdMutex, Once};
     use std::vec::Vec;
 
     use crate::ddb::var::DBCTL_RADIX;
@@ -3363,36 +3356,10 @@ mod tests {
         );
     }
 
-    /// A top-level node that records whether `sysctl_vslock`'s locks are held when it runs.
-    struct LockProbe {
-        /// `(sysctl_lock held, kernel lock held)` at the last call.
-        seen: StdMutex<Option<(bool, bool)>>,
-    }
-
-    impl SysctlNode for LockProbe {
-        fn sysctl(&self, _name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-            let held = (SYSCTL_LOCK.status() != 0, klock::kernel_lock_held());
-            *self.seen.lock().unwrap() = Some(held);
-            rdint(req, 1)
-        }
-    }
-
-    static PROBE: LockProbe = LockProbe {
-        seen: StdMutex::new(None),
-    };
-    /// A node that the registry refuses.
-    static REFUSED: LockProbe = LockProbe {
-        seen: StdMutex::new(None),
-    };
-
-    /// The registrations of these tests, once per process.
-    fn registered() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            register_machdep(&PROBE).unwrap();
-            // vers's own test may have said it already, the same one.
-            let _ = vers::set(&vers::tests::TEST);
-        });
+    /// The system these tests are, said once per process.
+    fn named() {
+        // vers's own test may have said it already, the same one.
+        let _ = vers::set(&vers::tests::TEST);
     }
 
     /// `sysctl(2)` with the name `mib` (put at `at`), the old buffer `old` (room `len`, put
@@ -3429,7 +3396,7 @@ mod tests {
     fn the_socket_and_mbuf_leaves_are_the_kernels() {
         // The page system's guard, as the registry's test: its range of the user memory.
         let _mem = testutil::pages_reset();
-        registered();
+        named();
         let (_pr, p) = caller(4802, 0);
         let at = testutil::USER_BASE + 0x5800;
         let old = at + 0x100;
@@ -3461,7 +3428,7 @@ mod tests {
         // uvmpd_tune never runs), so a concurrent test's wired pages made its EFAULT below an
         // ENOMEM.
         let _mem = testutil::pages_reset();
-        registered();
+        named();
         let (_pr, p) = caller(4800, 0);
         let at = testutil::USER_BASE + 0x5800;
         let old = at + 0x100;
@@ -3608,16 +3575,29 @@ mod tests {
 
     #[test]
     fn machdep_and_ddb_are_locked() {
-        registered();
+        named();
         let (_pr, p) = caller(4900, 0);
         let at = testutil::USER_BASE + 0x5c00;
-        // machdep: vslocked (the C's dolock; LZ passed it unlocked).
+        // machdep: the machine's own tree (12 is arm64's `machdep.lidaction`, an `int`, whose
+        // size is asked: the caller here has no memory to wire; no machine has the other).
         assert_eq!(
-            sysctl(&p, at, &[CTL_MACHDEP, 1], 0, Some(0), 0, 0),
+            sysctl(&p, at, &[CTL_MACHDEP, 12], 0, Some(0), 0, 0),
             (Ok(()), Some(4))
         );
-        assert_eq!(*PROBE.seen.lock().unwrap(), Some((true, true)));
-        assert_eq!(SYSCTL_LOCK.status(), 0, "released after");
+        assert_eq!(
+            sysctl(&p, at, &[CTL_MACHDEP, 9999], 0, Some(0), 0, 0).0,
+            Err(Errno::EOPNOTSUPP)
+        );
+        // It runs vslocked (the C's dolock; LZ passed it unlocked), as ddb, vm and vfs do.
+        for top in [Top::Machdep, Top::Ddb, Top::Vm, Top::Vfs] {
+            let mut held = None;
+            let r = with_dolock(&p, top, 0, 0, || {
+                held = Some((SYSCTL_LOCK.status() != 0, klock::kernel_lock_held()));
+                Err(Errno::EIO)
+            });
+            assert_eq!((r, held), (Err(Errno::EIO), Some((true, true))), "{top:?}");
+            assert_eq!(SYSCTL_LOCK.status(), 0, "{top:?}: released after");
+        }
         // net: `net_sysctl`, not vslocked by the dispatcher (`net_sysctl` locks for the
         // protocols that ask it: its own test). `PF_UNSPEC` answers nothing, no error.
         assert_eq!(
@@ -3628,7 +3608,6 @@ mod tests {
             sysctl(&p, at, &[CTL_NET, 0], 0, Some(0), 0, 0).0,
             Err(Errno::EISDIR)
         );
-        assert!(Top::Ddb.dolock() && Top::Vm.dolock() && Top::Vfs.dolock());
         assert!(!Top::Kern.dolock() && !Top::Hw.dolock() && !Top::Net.dolock());
     }
 
@@ -3663,10 +3642,7 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_s_tree_is_registered_once() {
-        registered();
-        assert!(register_machdep(&REFUSED).is_err());
-        // An id the C's `switch` has no case for.
+    fn an_id_the_c_s_switch_has_no_case_for_has_no_tree() {
         assert!(Top::of(99).is_none() && Top::of(0).is_none());
     }
 
@@ -3711,7 +3687,7 @@ mod tests {
 
         let _g = testutil::bufcache_install(1 << 20, 64);
         crate::dev::disk::disk_test_reset();
-        registered();
+        named();
         setup();
         let out = testutil::USER_BASE + 0x5e00;
         let sd0 = Disk::new(b"sd0", 0);
@@ -3868,7 +3844,7 @@ mod tests {
 
     #[test]
     fn hw_nodes_without_hardware() {
-        registered();
+        named();
         let (_pr, p) = caller(5100, 0);
         let out = testutil::USER_BASE + 0x5f00;
         let mut len = 4;
@@ -3923,7 +3899,7 @@ mod tests {
     /// The identity: EmiBSD 8.0, whose revision is the `OpenBSD` date that programs test.
     #[test]
     fn the_system_reports_emibsd_8_0() {
-        registered();
+        named();
         let (_pr, p) = caller(5200, 1000);
         let ask = |name: &[i32], room: usize| {
             let mut len = room;
@@ -4092,7 +4068,7 @@ mod tests {
             KERN_TIMECOUNTER,
         ];
         let _mem = testutil::pages_reset();
-        registered();
+        named();
         let (_pr, p) = caller(5202, 0);
         // One byte of room: too little for every value.
         let kern = |name: &[i32]| kern_sysctl(&p, name, &mut req(V + 0x40, &mut 1, 0, 0));
@@ -4336,7 +4312,7 @@ mod tests {
     fn hw_model_answers_cpu_model() {
         // `sysctl_rdstring(.., cpu_model)`: the string the CPU driver set, its NUL counted;
         // cut to 63 bytes; the last write wins.
-        registered();
+        named();
         let (_pr, p) = caller(5101, 0);
         // Not 0x5f00: hw_nodes_without_hardware runs beside this and writes there.
         let out = testutil::USER_BASE + 0x5f40;
