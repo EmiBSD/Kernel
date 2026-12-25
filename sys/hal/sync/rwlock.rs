@@ -1690,6 +1690,9 @@ impl<T> Guarded<T, SchedKey> {
 }
 
 impl<T, K: CellKey> Guarded<T, K> {
+    /// Where the value is in the cell, for a debugger's read by address (`hal::mem::peek`).
+    pub const VALUE_AT: usize = core::mem::offset_of!(Self, data);
+
     /// The value, for the holder of `w`, a witness that opens the cell (of its lock, in
     /// either mode; a part of its part); any other witness is `panic(9)`. The reference
     /// borrows the cell and the witness, so it ends before the witness sleeps, upgrades or

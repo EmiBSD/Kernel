@@ -49,8 +49,7 @@
 
 /* <CODE> */
 //! Socket operations: `kern/uipc_socket.c`, the kernel's (`kernel::net::socket`) under LZ's
-//! names and signatures for `bsd`'s host tests, with `soinit` for the boot and `so_print` for
-//! ddb.
+//! names and signatures for `bsd`'s host tests, with `soinit` for the boot.
 //!
 //! Upstream: sys/kern/uipc_socket.c @ 3ce1f3f79392
 //!
@@ -59,7 +58,6 @@ pub use kernel::net::socket::{
 };
 
 use crate::kern::proc_glue::BsdProcGlue as G;
-use crate::sys::socketvar::Socket;
 #[cfg(test)]
 use crate::sys::socketvar::SocketRef;
 
@@ -92,18 +90,6 @@ pub(crate) fn soalloc(
             cpid: 0,
         },
     )
-}
-
-/// `so_print(so, pr)` of ddb.
-pub fn so_print(so: &Socket, pr: crate::machine::db_machdep::PrFn) {
-    struct Out(crate::machine::db_machdep::PrFn);
-    impl core::fmt::Write for Out {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            (self.0)(format_args!("{s}"));
-            Ok(())
-        }
-    }
-    let _ = kernel::net::socket::so_print(so, &mut Out(pr));
 }
 
 /* </CODE> */

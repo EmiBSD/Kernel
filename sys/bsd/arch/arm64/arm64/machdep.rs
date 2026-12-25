@@ -182,8 +182,8 @@
 //!   and its descriptors are read one at a time, so a map too long for `MMAP` still gives its
 //!   memory. The tree is parsed once (`initarm` did it again). The message buffer is set up
 //!   right after `curcpu()`, before anything can print, and the debugger is registered before
-//!   both (`kern::hal_bridges::hal_bridges_first`): an exception between the two gives the CPU
-//!   its `curcpu()` first (`db_ktrap`, and ddb's stack trace: `Cpu::panic_early`).
+//!   both (`kern::hal_bridges::hal_bridges_first`): it finds its state by the CPU's number, which
+//!   `hal` answers before `curcpu()` too.
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
@@ -207,7 +207,6 @@ use crate::kern::init_main::{BOOTHOWTO, PROC0};
 use crate::kern::vm_bsd::uvm_page_physload;
 use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
-use crate::machine::db_machdep::{db_enter, db_machine_init};
 use crate::sys::buf::bufinit;
 use crate::sys::errno::Errno;
 use crate::sys::param::{NCARGS, roundup};
@@ -471,12 +470,10 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
             + ptoa(nkmempages),
     ));
 
-    db_machine_init();
-
     // Firmware doesn't load symbols: ddb_init() (db_sym.c, db_elf.c) is not ported.
 
     if BOOTHOWTO.load(Ordering::Relaxed) & RB_KDB != 0 {
-        db_enter();
+        kernel::ddb::machine::db_enter();
     }
     Ok(())
 }

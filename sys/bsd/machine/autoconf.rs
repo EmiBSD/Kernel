@@ -334,7 +334,7 @@ pub fn user_config() {
     // is dropped when this function returns, before any of those readers runs.
     let t = unsafe { Machine::ioconf_mut() };
     let mut t = UkcIoconf::new(t);
-    kernel::dev::userconf::user_config(&mut t, crate::machine::db_machdep::db_enter);
+    kernel::dev::userconf::user_config(&mut t);
 }
 /* </CODE> */
 

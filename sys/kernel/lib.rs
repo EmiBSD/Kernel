@@ -82,6 +82,7 @@ pub mod api;
 pub mod assert;
 pub mod base;
 pub mod crypto;
+pub mod ddb;
 pub mod dev;
 pub mod file;
 pub mod fs;

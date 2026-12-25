@@ -118,7 +118,7 @@
 //!   the editor's, leaked when kept).
 //! - The console and the debugger are [`UkcCons`]'s (`cnpollc`, `db_enter`), so `run` no
 //!   longer takes `pollc`; the kernel's console is `hal::cons` and `printf(9)`, and ddb's
-//!   entry is the function `user_config` is given (`bsd`'s until N9).
+//!   entry is `kernel::ddb`'s `db_enter`.
 //! - `cnpollc`, `printf` and `kassert!` are the kernel's; `pdev_count`'s sign flip wraps (a
 //!   count of `INT_MIN`, which `change` can set, flips to itself instead of overflowing).
 
@@ -132,6 +132,7 @@ use libkern::string::getsn::getsn;
 use libkern::string::strncasecmp::strncasecmp;
 
 use crate::base::prf::{Str, printf, snprintf};
+use crate::ddb::machine::db_enter;
 use crate::dev::autoconf::AUTOCONF_VERBOSE;
 use crate::dev::device::{
     FSTATE_DNOTFOUND, FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR,
@@ -213,10 +214,7 @@ pub struct Userconf<'a, C: UkcCons> {
 }
 
 /// The kernel's console, for [`user_config`]: `hal::cons` and `printf(9)`, and ddb's entry.
-struct Cons {
-    /// `db_enter()`.
-    db_enter: fn(),
-}
+struct Cons;
 
 /// `ioconf.c`'s tables as UKC reads and edits them: `cfdata[]` with its free slots (by
 /// index, `dev`), `cfroots[]`, `pdevinit[]` and the names `config(8)` writes beside them.
@@ -1361,14 +1359,14 @@ impl UkcCons for Cons {
     }
 
     fn db_enter(&mut self) {
-        (self.db_enter)();
+        db_enter();
     }
 }
 
 /// `user_config()`: the `UKC>` prompt on the console, from `cpu_startup` when the kernel was
-/// booted with `-c`, over the tables `t`; `db_enter` is ddb's entry, for the `ddb` command.
-pub fn user_config(t: &mut dyn UkcTables, db_enter: fn()) {
-    Userconf::new(t, Cons { db_enter }).run();
+/// booted with `-c`, over the tables `t`.
+pub fn user_config(t: &mut dyn UkcTables) {
+    Userconf::new(t, Cons).run();
 }
 /* </CODE> */
 

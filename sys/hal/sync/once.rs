@@ -47,8 +47,11 @@
 //!   (N7 close; `hal::sync::mutex`'s note).
 
 use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
+use core::mem::{MaybeUninit, offset_of};
 use core::sync::atomic::{AtomicU8, Ordering};
+
+use crate::cpu::trap::Faulted;
+use crate::mem::peek::Peek;
 
 /// No value, and no `set` under way.
 const EMPTY: u8 = 0;
@@ -68,6 +71,16 @@ pub struct OnceStatic<T> {
 }
 
 impl<T> OnceStatic<T> {
+    /// The address of the value of the cell at `at + off`, 0 while it has none: a debugger's read
+    /// by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        let cell = at.wrapping_add(off);
+        Ok(match p.u8(cell, offset_of!(Self, state))? {
+            READY => cell.wrapping_add(offset_of!(Self, value)),
+            _ => 0,
+        })
+    }
+
     /// An empty cell; `get` answers `None` until `set`.
     pub const fn new() -> Self {
         Self {

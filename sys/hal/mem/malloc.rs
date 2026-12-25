@@ -105,7 +105,9 @@ use core::sync::atomic::{AtomicUsize, Ordering, fence};
 use crate::assert::hal_panic;
 #[cfg(not(target_os = "none"))]
 use crate::bridges;
+use crate::cpu::trap::Faulted;
 use crate::mem::kmem::KMEM;
+use crate::mem::peek::Peek;
 use crate::mem::pool::{AnyArc, ErasedKind, ErasedVt, MAX_REFS, REFS_MASK};
 #[cfg(not(target_os = "none"))]
 use crate::mem::trust::check_block;
@@ -232,6 +234,13 @@ pub struct MBox<T> {
 }
 
 impl<T> MBox<T> {
+    /// The address of the value that the handle at `at + off` (or an `Option` of one) names, 0 for
+    /// none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        // `None` is the null `ptr` (the end of this module).
+        p.usize(at.wrapping_add(off), offset_of!(Self, ptr))
+    }
+
     /// `malloc(sizeof(T), ty, flags)` holding `value`: `None` when `malloc` returns `NULL`
     /// (`M_NOWAIT`, `M_CANFAIL`); with `M_WAITOK` alone it sleeps for the memory, as the C
     /// does.
@@ -410,6 +419,23 @@ pub struct MArc<T: Send + Sync + 'static> {
 }
 
 impl<T: Send + Sync + 'static> MArc<T> {
+    /// The address of the value that the handle at `at + off` (or an `Option` of one) names, 0 for
+    /// none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        Ok(
+            match p.usize(at.wrapping_add(off), offset_of!(Self, inner))? {
+                0 => 0,
+                block => block.wrapping_add(offset_of!(MInner<T>, value)),
+            },
+        )
+    }
+
+    /// [`MArc::count`] of the block whose value is at `value`: a debugger's read by address.
+    pub fn peek_count(p: &Peek<'_>, value: usize) -> Result<usize, Faulted> {
+        let block = value.wrapping_sub(offset_of!(MInner<T>, value));
+        Ok(p.usize(block, offset_of!(MInner<T>, refs))? & REFS_MASK)
+    }
+
     /// `malloc(sizeof(T), ty, flags)` holding `value`, one handle: `None` when `malloc`
     /// returns `NULL` (`M_NOWAIT`, `M_CANFAIL`); with `M_WAITOK` alone it sleeps for the
     /// memory, as the C does. The block holds the count and the type beside the value (the
@@ -643,6 +669,17 @@ pub struct MArray<T> {
 }
 
 impl<T> MArray<T> {
+    /// The address and the length of the array that the handle at `at + off` (or an `Option` of
+    /// one) names, address 0 for none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<(usize, usize), Faulted> {
+        let handle = at.wrapping_add(off);
+        let ptr = p.usize(handle, offset_of!(Self, ptr))?;
+        if ptr == 0 {
+            return Ok((0, 0));
+        }
+        Ok((ptr, p.usize(handle, offset_of!(Self, len))?))
+    }
+
     /// `mallocarray(n, sizeof(T), ty, flags)`, element `i` set to `init(i)`: `None` when
     /// `malloc` returns `NULL` (`M_NOWAIT`, `M_CANFAIL`), and when `n * size_of::<T>()`
     /// overflows under `M_CANFAIL`; the overflow without it is `panic(9)`, as the C's. With

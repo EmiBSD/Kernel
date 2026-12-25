@@ -228,8 +228,11 @@
 //!   layer's is the default, one slot as in the C; a call costs one `OnceStatic` load and one
 //!   `&dyn` call more than the C's pointer call. `if_ll_output` is dropped (D-N6.3c-6: only
 //!   `#ifdef MPLS` writes it, nothing reads it).
+//! - N9.11: `PeekIfa`, what ddb's `show route` reads of a route's interface address, by address:
+//!   for it [`IfaddrRef`] has its tag in a byte of its own (its size is the same).
 
 use core::any::Any;
+use core::mem::offset_of;
 use core::ops::Deref;
 use core::sync::atomic::{
     AtomicBool, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64,
@@ -237,10 +240,12 @@ use core::sync::atomic::{
 };
 
 use hal::cpu::intr::IPL_NET;
+use hal::cpu::trap::Faulted;
 use hal::ds::link::{Link, PtrWord, SaBytes, SaWords};
 use hal::ds::list::ListEntry;
 use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{MArc, MArray, MBox};
+use hal::mem::peek::Peek;
 use hal::mem::pool::ArcSlot;
 use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::{NetHeld, NetReader};
@@ -250,6 +255,8 @@ use hal::sync::rwlock::{Exclusive, Guarded, RawRwlock, Witness};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFDESCRSIZE, IFNAMSIZ, IfRxring, SockaddrDl};
+use sysdefs::netinet::in_::SockaddrIn;
+use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::assert::kpanic;
 use crate::base::prf::Str;
@@ -1270,6 +1277,7 @@ impl Default for IfaddrLinked {
 /// by its drop (`ifafree`'s `refcnt_rele`). The last reference is the owner's, released by
 /// the owner before it frees the record (`enc_clone_destroy`); a handle that sees the count
 /// reach zero is `panic(9)` (the C would `free` a part of the softc).
+#[repr(transparent)]
 pub struct LinkedIfa(&'static IfaddrLinked);
 
 impl LinkedIfa {
@@ -1303,15 +1311,112 @@ impl Drop for LinkedIfa {
 /// 0)`); enc(4)'s is linked ([`LinkedIfa`]). It derefs to the generic part ([`Ifaddr`]).
 /// `Clone` is `ifaref`, the drop `ifafree` ([`crate::net::route::ifaref`],
 /// [`crate::net::route::ifafree`]): the handles' count is the C's `ifa_refcnt`
-/// ([`IfaddrRef::count`]).
+/// ([`IfaddrRef::count`]). `#[repr(u8)]`: ddb's `show route` tells the arm and reads its handle
+/// by address ([`IfaddrRef::peek`]).
 #[derive(Clone)]
+#[repr(u8)]
 pub enum IfaddrRef {
     /// An Internet address (`AF_INET`, `struct in_ifaddr`).
-    In(MArc<InIfaddr>),
+    In(MArc<InIfaddr>) = IFA_IN,
     /// An IPv6 address (`AF_INET6`, `struct in6_ifaddr`).
-    In6(MArc<In6Ifaddr>),
+    In6(MArc<In6Ifaddr>) = IFA_IN6,
     /// An address its owner embeds (enc(4)'s).
-    Linked(LinkedIfa),
+    Linked(LinkedIfa) = IFA_LINKED,
+}
+
+/// The tag of [`IfaddrRef::In`].
+const IFA_IN: u8 = 0;
+/// The tag of [`IfaddrRef::In6`].
+const IFA_IN6: u8 = 1;
+/// The tag of [`IfaddrRef::Linked`].
+const IFA_LINKED: u8 = 2;
+
+/// Where the handle of an [`IfaddrRef`] is: a `#[repr(u8)]` enum is its tag's byte, then the arm's
+/// one field at its alignment.
+const IFA_HANDLE_AT: usize = align_of::<IfaddrRef>();
+
+/// The interface address that a handle in memory names, for ddb: its record's address, by its
+/// family. What it answers for an address of it is where the address is and the size of its
+/// storage, (0, 0) where the C's pointer is NULL.
+pub(crate) enum PeekIfa {
+    /// A `struct in_ifaddr`.
+    In(usize),
+    /// A `struct in6_ifaddr`.
+    In6(usize),
+    /// An [`IfaddrLinked`].
+    Linked(usize),
+}
+
+impl PeekIfa {
+    /// The address of the generic part ([`Ifaddr`]), the C's `struct ifaddr *`.
+    pub(crate) fn at(&self) -> usize {
+        match *self {
+            Self::In(ia) => ia.wrapping_add(offset_of!(InIfaddr, ia_ifa)),
+            Self::In6(ia6) => ia6.wrapping_add(offset_of!(In6Ifaddr, ia_ifa)),
+            Self::Linked(l) => l.wrapping_add(offset_of!(IfaddrLinked, ifa)),
+        }
+    }
+
+    /// `ifa_refcnt` ([`IfaddrRef::count`]).
+    pub(crate) fn count(&self, p: &Peek<'_>) -> Result<usize, Faulted> {
+        match *self {
+            Self::In(ia) => MArc::<InIfaddr>::peek_count(p, ia),
+            Self::In6(ia6) => MArc::<In6Ifaddr>::peek_count(p, ia6),
+            Self::Linked(l) => {
+                Refcnt::peek(p, l, offset_of!(IfaddrLinked, ifa_refcnt)).map(|n| n as usize)
+            }
+        }
+    }
+
+    /// `ifa_addr` ([`IfaddrRef::ifa_addr`]).
+    pub(crate) fn addr(&self, p: &Peek<'_>) -> Result<(usize, usize), Faulted> {
+        Ok(match *self {
+            Self::In(ia) => sin_at(ia, offset_of!(InIfaddr, ia_addr)),
+            Self::In6(ia6) => sin6_at(ia6, offset_of!(In6Ifaddr, ia_addr)),
+            Self::Linked(l) => {
+                let ifp = Link::<Ifnet>::peek(p, l, offset_of!(IfaddrLinked, ifa.ifa_ifp))?;
+                if ifp == 0 {
+                    return Ok((0, 0));
+                }
+                let sadl =
+                    offset_of!(Ifnet, if_sadl) + ReadMostly::<Option<MBox<SockaddrDl>>>::VALUE_AT;
+                match MBox::<SockaddrDl>::peek(p, ifp, sadl)? {
+                    0 => (0, 0),
+                    sadl => (sadl, size_of::<SockaddrDl>()),
+                }
+            }
+        })
+    }
+
+    /// `ifa_dstaddr` ([`IfaddrRef::ifa_dstaddr`]).
+    pub(crate) fn dstaddr(&self, p: &Peek<'_>) -> Result<(usize, usize), Faulted> {
+        Ok(match *self {
+            Self::In(ia) => sin_at(ia, offset_of!(InIfaddr, ia_dstaddr)),
+            Self::In6(ia6) if p.u8(ia6, offset_of!(In6Ifaddr, ia_dstaddr_linked))? != 0 => {
+                sin6_at(ia6, offset_of!(In6Ifaddr, ia_dstaddr))
+            }
+            Self::In6(_) | Self::Linked(_) => (0, 0),
+        })
+    }
+
+    /// `ifa_netmask` ([`IfaddrRef::ifa_netmask`]).
+    pub(crate) fn netmask(&self) -> (usize, usize) {
+        match *self {
+            Self::In(ia) => sin_at(ia, offset_of!(InIfaddr, ia_sockmask)),
+            Self::In6(ia6) => sin6_at(ia6, offset_of!(In6Ifaddr, ia_prefixmask)),
+            Self::Linked(_) => (0, 0),
+        }
+    }
+}
+
+/// The `sockaddr_in` at `off` in the record at `ia`, and its size.
+fn sin_at(ia: usize, off: usize) -> (usize, usize) {
+    (ia.wrapping_add(off), size_of::<SockaddrIn>())
+}
+
+/// The `sockaddr_in6` at `off` in the record at `ia6`, and its size.
+fn sin6_at(ia6: usize, off: usize) -> (usize, usize) {
+    (ia6.wrapping_add(off), size_of::<SockaddrIn6>())
 }
 
 impl Deref for IfaddrRef {
@@ -1335,8 +1440,27 @@ impl IfaddrRef {
         core::ptr::eq(me, ifa)
     }
 
-    /// The references of the address alive now (`ifa_refcnt`, a snapshot), for ddb and the
-    /// tests.
+    /// The address that the `Option<IfaddrRef>` at `at + off` names, for ddb
+    /// (`hal::mem::peek`): `None` for the tag of no arm, which is how the compiler marks a `None`.
+    pub(crate) fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<Option<PeekIfa>, Faulted> {
+        let handle = at.wrapping_add(off);
+        Ok(match p.u8(handle, 0)? {
+            IFA_IN => Some(PeekIfa::In(MArc::<InIfaddr>::peek(
+                p,
+                handle,
+                IFA_HANDLE_AT,
+            )?)),
+            IFA_IN6 => Some(PeekIfa::In6(MArc::<In6Ifaddr>::peek(
+                p,
+                handle,
+                IFA_HANDLE_AT,
+            )?)),
+            IFA_LINKED => Some(PeekIfa::Linked(p.usize(handle, IFA_HANDLE_AT)?)),
+            _ => None,
+        })
+    }
+
+    /// The references of the address alive now (`ifa_refcnt`, a snapshot), for the tests.
     pub fn count(&self) -> usize {
         match self {
             IfaddrRef::In(ia) => MArc::count(ia),

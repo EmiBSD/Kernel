@@ -179,9 +179,11 @@ use crate::assert::hal_panic;
 #[cfg(not(target_os = "none"))]
 use crate::bridges;
 use crate::cpu::intr::IPL_VM;
+use crate::cpu::trap::Faulted;
 use crate::ds::link::Link;
 use crate::mem::kmbuf::{KmBuf, PageKind};
 use crate::mem::memhost::mem_host;
+use crate::mem::peek::Peek;
 use crate::mem::poolcore::PoolCore;
 use crate::mem::trust::check_block;
 use crate::sync::mutex::Mutexed;
@@ -229,8 +231,8 @@ const _: () = assert!(
 );
 
 /// How many types of value one system's [`ThinArc`]s erase. The kernel's image has one, the
-/// protocol control block of its process glue; `kernel`'s host tests link two (the network
-/// tests' glue and the nfs tests' one, `sys/kernel/fs/nfs/testnfs.rs`).
+/// protocol control block of its process glue; `kernel`'s host tests link three (the network
+/// tests' glue, the nfs tests' one, `sys/kernel/fs/nfs/testnfs.rs`, and the mbuf printers' test).
 const THIN_TYPES: usize = 4;
 
 /// Where a [`ThinArc`]'s word keeps its type's entry of [`THIN_VTS`]: bits 0 and 1, which the
@@ -941,6 +943,23 @@ pub struct PoolArc<T: Send + Sync + 'static> {
 }
 
 impl<T: Send + Sync + 'static> PoolArc<T> {
+    /// The address of the value that the handle at `at + off` (or an `Option` of one) names, 0 for
+    /// none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        Ok(
+            match p.usize(at.wrapping_add(off), offset_of!(Self, inner))? {
+                0 => 0,
+                item => item.wrapping_add(offset_of!(Inner<T>, value)),
+            },
+        )
+    }
+
+    /// [`PoolArc::count`] of the item whose value is at `value`: a debugger's read by address.
+    pub fn peek_count(p: &Peek<'_>, value: usize) -> Result<usize, Faulted> {
+        let item = value.wrapping_sub(offset_of!(Inner<T>, value));
+        Ok(p.usize(item, offset_of!(Inner<T>, refs))? & REFS_MASK)
+    }
+
     fn inner(&self) -> &Inner<T> {
         // SAFETY: the item is initialised and outlives every handle, this one included (the
         // invariant; that no one else touches it until it is put back is the registration
@@ -1586,6 +1605,18 @@ pub struct ThinArc {
 }
 
 impl ThinArc {
+    /// The address of the erased value that the handle at `at + off` (or an `Option` of one) names, 0 for
+    /// none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        Ok(
+            match p.usize(at.wrapping_add(off), offset_of!(Self, word))? {
+                0 => 0,
+                word => (word & !THIN_MASK)
+                    .wrapping_add(THIN_VTS[word & THIN_MASK].get().map_or(0, |vt| vt.value)),
+            },
+        )
+    }
+
     /// `h` with its type erased, the same reference.
     pub fn new<T: Send + Sync + 'static>(h: PoolArc<T>) -> Self {
         const {
@@ -1778,6 +1809,18 @@ impl<T: Send + Sync + 'static> Erased<T> {
 }
 
 impl AnyArc {
+    /// The address of the erased value that the handle at `at + off` (or an `Option` of one) names, 0 for
+    /// none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        let handle = at.wrapping_add(off);
+        let item = p.usize(handle, offset_of!(Self, item))?;
+        let vt = p.usize(handle, offset_of!(Self, vt))?;
+        if item == 0 || vt == 0 {
+            return Ok(0);
+        }
+        Ok(item.wrapping_add(p.usize(vt, offset_of!(ErasedVt, value))?))
+    }
+
     /// An erased handle over `item`, whose reference the caller gives over ([`crate::mem::malloc::
     /// MArc::erase`]).
     ///
@@ -2359,6 +2402,15 @@ pub struct PoolBox<T: 'static> {
 }
 
 impl<T: 'static> PoolBox<T> {
+    /// The address of the value that the handle at `at + off` (or an `Option` of one) names, 0 for
+    /// none: a debugger's read by address (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        let handle = at.wrapping_add(off);
+        let item = p.usize(handle, offset_of!(Self, item))?;
+        let pool = p.usize(handle, offset_of!(Self, pool))?;
+        Ok(if pool == 0 { 0 } else { item })
+    }
+
     /// The value's address, for what compares items by identity (a pv chain's entry, a table
     /// slot's descriptor); never to be dereferenced outside the handle.
     pub fn as_ptr(this: &Self) -> *const T {

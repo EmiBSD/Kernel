@@ -219,7 +219,7 @@
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::marker::PhantomData;
-use core::mem::{self, ManuallyDrop};
+use core::mem::{self, ManuallyDrop, offset_of};
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
@@ -227,6 +227,8 @@ use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use crate::assert::{hal_panic, kassert};
 use crate::cpu;
 use crate::cpu::intr::{IPL_HIGH, splhigh};
+use crate::cpu::trap::Faulted;
+use crate::mem::peek::Peek;
 use crate::mem::pool::{BoxPool, PoolArc, PoolBox};
 use crate::sync::mutex::Mutexed;
 use crate::sync::percpu::{PerCpu, PerCpuInit};
@@ -581,6 +583,13 @@ pub struct SmrArcLink {
 }
 
 impl SmrArcLink {
+    /// [`retired_count`] of the item whose link is at `at + off`: a debugger's read by address
+    /// (`hal::mem::peek`).
+    pub fn peek_retired(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        p.u64(at.wrapping_add(off), offset_of!(Self, state))
+            .map(retired_in)
+    }
+
     /// An idle link: nothing parked, no release queued.
     pub const fn new() -> Self {
         Self {
@@ -841,8 +850,12 @@ impl<T: SmrCounted, H: CountedArc<T>> Drop for SmrRetiredArc<T, H> {
 /// The release lowers it just before it drops the references, so a snapshot taken between
 /// the two counts them twice for that moment.
 pub fn retired_count<T: SmrCounted>(x: &T) -> usize {
-    let s = x.smr_link().state.load(Ordering::Acquire);
-    (((s & ARC_PENDING_MASK) >> 1) + (s >> ARC_FLIGHT_SHIFT)) as usize
+    retired_in(x.smr_link().state.load(Ordering::Acquire))
+}
+
+/// The references a link's `state` word counts: those that wait and those a release drops.
+const fn retired_in(state: u64) -> usize {
+    (((state & ARC_PENDING_MASK) >> 1) + (state >> ARC_FLIGHT_SHIFT)) as usize
 }
 
 /// One of the two kinds an [`SmrTaggedWord`] publishes.

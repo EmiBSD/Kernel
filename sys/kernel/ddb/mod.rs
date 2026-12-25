@@ -17,25 +17,26 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The in-kernel debugger: OpenBSD `sys/ddb/`.
+//! ddb(4), the kernel debugger: `sys/ddb/`, and arm64's half of it.
 //!
-//! Started life as "ddb-lite" at M2 (panic backtrace through `db_output`); M11c brings the
-//! command loop (`db_command`, `db_lex`, `db_input`, `db_expr`, `db_variables`, `db_run`).
-//! Most of its sources carry the Mach license (Carnegie Mellon).
+//! [`var::Ddb`] holds what the debugger keeps, [`machine`] is how a CPU enters and leaves it,
+//! [`trap`] what a trap does, [`command`] the commands. `hal` calls [`machine::KernDebugger`]
+//! from its trap code; nothing else of the kernel is called from there.
 
-pub mod db_command;
-#[forbid(unsafe_code)]
-pub mod db_expr;
-pub mod db_input;
-pub mod db_lex;
-#[forbid(unsafe_code)]
-pub mod db_output;
-#[forbid(unsafe_code)]
-pub mod db_run;
-#[forbid(unsafe_code)]
-pub mod db_trap;
-pub mod db_usrreq;
-#[forbid(unsafe_code)]
-pub mod db_var;
-pub mod db_variables;
+#[cfg(target_arch = "aarch64")]
+pub mod arm64;
+pub mod command;
+pub mod expr;
+pub mod input;
+pub mod lex;
+pub mod output;
+pub mod peek;
+pub mod run;
+pub mod trap;
+pub mod usrreq;
+pub mod var;
+pub mod variables;
+
+#[cfg(target_arch = "aarch64")]
+pub use self::arm64 as machine;
 /* </CODE> */

@@ -32,21 +32,6 @@
 #             its implementations are in sys/frozen/, and the trait stays as API of hal or kernel
 # The comment above each row says what implements it today.
 
-# bsd: ddb's db_ktrap (sys/arch/arm64/arm64/db_interface.rs, DdbDebugger), the kernel
-# debugger's entry from a trap (N4.8b), registered by arm64's initarm; absent, a kernel
-# breakpoint panics as the C without DDB. Paid with ddb (N9). N7.2a2: enter (db_enter, the
-# ARM_IPI_DDB of the kernel's ampintc, and since N7.2a3 of its agintc), default nothing (the
-# C without DDB). N7.3c: console_break, a console driver's BREAK (`if (db_console)
-# db_enter()`, the kernel's pluart(4)), default nothing.
-# N7.9b3: resize (db_resize, the kernel's wsdisplay_cnattach), default nothing.
-# N7.9b4a: console_enabled (db_console, the gate of the kernel's wskbd_debugger before a
-# driver's routine or console_break), default false (the C without DDB).
-# hal::cpu::trap::Debugger
-[[bridge]]
-trait = "Debugger"
-for = ["sys/hal/cpu/trap.rs", "sys/hal/arch/arm64/trap.rs", "sys/kernel/dev/arm64/ampintc.rs", "sys/kernel/dev/arm64/agintc.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs"]
-paid_by = "N9"
-
 # bsd: the console drivers still in bsd, as entries of the kernel's console table
 # (kernel::dev::cons, `struct consdev`'s routines, N7.9b1): sys/dev/ic/com.rs's comcons,
 # and the host double of sys/arch/host (HOSTCONS), each registered with cn_register and
@@ -211,10 +196,10 @@ paid_by = "N9"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
 # kernel::base::sysctl's dispatcher by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
-# hal_bridges_register, N4.6b): the net tree (N9.1), machdep's (N9.12) and ddb's (N9.11).
-# Each registration leaves with its subsystem. Every other name is the dispatcher's own since
-# N9.6: it names the kernel's nodes and variables, as the C's switch does. Decision 46: the C's
-# sysctlfn dispatch as one trait.
+# hal_bridges_register, N4.6b): the net tree (N9.1) and machdep's (N9.12). Each registration
+# leaves with its subsystem. Every other name is the dispatcher's own since N9.6: it names the
+# kernel's nodes and variables, as the C's switch does. Decision 46: the C's sysctlfn dispatch as
+# one trait.
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"

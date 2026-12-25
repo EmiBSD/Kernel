@@ -259,8 +259,8 @@
 //!   [`wsdisplay_cnattach`] fills (it runs before the allocator and allocates nothing), the
 //!   console emulation's state a `&'static` of the emulation's own; `wsdisplay_cons` ->
 //!   [`WsdisplayCons`], registered in the console table; `wsdisplay_console_device` and its
-//!   screen 0 -> [`OnceStatic`]s set by the console display's attach. `db_resize` is the
-//!   `hal` debugger's [`hal::cpu::trap::Debugger::resize`].
+//!   screen 0 -> [`OnceStatic`]s set by the console display's attach. `db_resize` is
+//!   ddb's.
 //! - [`wsdisplay_cnputc`]'s cost against the C's: a relaxed load of `wsdisplay_console_initted`,
 //!   one `OnceStatic` load and a `TypeId` comparison for the console screen, its flags'
 //!   load, the configuration slot's index load and slot read, then the emulation's output
@@ -332,6 +332,8 @@ use sysdefs::file::fcntl::FWRITE;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::base::task::{Task, TaskqRef, task_add, taskq_create, taskq_del_barrier, taskq_destroy};
+use crate::ddb::output::db_resize;
+use crate::ddb::var::ddb;
 use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_is, cn_register, cn_select, cn_tab};
 use crate::dev::device::{
@@ -1969,7 +1971,7 @@ pub fn wsdisplay_cnattach<G: ProcGlue>(
 
     CONSOLE_INITTED.store(true, Ordering::Release);
 
-    hal::cpu::trap::db_resize(type_.ncols, type_.nrows);
+    db_resize(ddb(), type_.ncols, type_.nrows);
 }
 
 impl<G: ProcGlue> Driver for WsdisplayDriver<G> {

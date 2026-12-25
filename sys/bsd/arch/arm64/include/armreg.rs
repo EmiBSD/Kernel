@@ -88,24 +88,6 @@ macro_rules! read_specialreg {
 }
 pub(crate) use read_specialreg;
 
-/// `WRITE_SPECIALREG(reg, val)`: `msr` of the named system register.
-///
-/// # Safety
-///
-/// The expansion is an `unsafe` block the caller must wrap: writing a system register changes
-/// the machine's state; the caller guarantees that is sound here.
-macro_rules! write_specialreg {
-    ($reg:literal, $val:expr) => {{
-        let val: u64 = $val;
-        ::core::arch::asm!(
-            concat!("msr ", $reg, ", {}"),
-            in(reg) val,
-            options(nomem, nostack, preserves_flags)
-        )
-    }};
-}
-pub(crate) use write_specialreg;
-
 /* CCSIDR_EL1 - Current Cache Size ID Register */
 
 /// `CCSIDR_SETS_MASK`.

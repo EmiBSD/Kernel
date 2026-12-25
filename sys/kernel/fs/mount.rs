@@ -818,6 +818,12 @@ pub fn mountlist_is_empty<G: ProcGlue>() -> bool {
     mounts::<G>().lock().all.is_empty()
 }
 
+/// Whether some CPU holds `mountlist`'s mutex, which every step to a first mount takes: a
+/// debugger, whose CPUs are stopped, would wait for it for ever.
+pub fn mountlist_is_locked<G: ProcGlue>() -> bool {
+    mounts::<G>().is_locked()
+}
+
 /// The first mount of `mountlist` (`TAILQ_FIRST`), the last with `rev` (`TAILQ_LAST`).
 pub fn mountlist_first<G: ProcGlue>(rev: bool) -> Option<&'static Mount<G>> {
     let g = mounts::<G>().lock();

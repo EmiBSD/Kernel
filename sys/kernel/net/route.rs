@@ -269,14 +269,21 @@
 //!
 //! - Costs against the C: `rtisvalid` of a gateway route reads `rt_gwroute`'s cell (one
 //!   compare-and-swap, the `ReadMostly` row of N12); `Route::cache4`'s hit is the C's loads.
+//! - N9.11: ddb's [`db_show_rtentry`] takes the route's address, which the operator typed or
+//!   [`db_show_rtable`]'s walk found, and reads each member it prints through
+//!   `hal::mem::peek::Peek`, by its offset; LZ's took a `&Rtentry` that ddb made of the address
+//!   with `unsafe`. An address that faults ends the command.
 
 use core::fmt;
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::{IPL_MPFLOOR, IPL_NET, IPL_SOFTNET};
+use hal::cpu::trap::Faulted;
 use hal::ds::link::TaggedLink;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
+use hal::mem::peek::Peek;
 use hal::mem::pool::{AnyArc, PR_NOWAIT, PoolArc, PoolHome, TypedPool};
 use hal::sync::klock;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
@@ -300,13 +307,14 @@ use sysdefs::net::route::{
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_LINK, AF_MAX, AF_UNSPEC};
 
 use crate::assert::{kassert, kpanic};
+use crate::ddb::peek::Stopped;
 use crate::net::if_::{self, if_get, if_group_routechange, if_put};
-use crate::net::if_var::{AtomicCell, Ifaddr, IfaddrRef, Ifnet};
+use crate::net::if_var::{AtomicCell, Ifaddr, IfaddrRef, Ifnet, PeekIfa};
 use crate::net::proto::SockaddrView;
 use crate::net::rtable::{
     M_RTABLE, RTMAP_LIMIT, SA_COPY_MAX, SaCopy, rt_dom, rtable_delete, rtable_exists,
     rtable_insert, rtable_iterate, rtable_l2, rtable_lookup, rtable_match, rtable_mpath_capable,
-    rtable_mpath_reprio, rtable_satoplen, rtable_walk,
+    rtable_mpath_reprio, rtable_satoplen, rtable_walk, rtable_walk_stopped,
 };
 use crate::net::rtsock;
 use crate::netinet::if_ether::LlinfoArp;
@@ -358,6 +366,7 @@ const fn roundup_sa(a: usize) -> usize {
 /// locks (\[X\]; `RTF_CACHED` under `rt_mtx`), each change an atomic read-modify-write so two
 /// writers under different locks lose no bit.
 #[derive(Default)]
+#[repr(transparent)]
 pub struct RtFlags(AtomicU32);
 
 impl RtFlags {
@@ -2933,100 +2942,122 @@ pub fn rt_refcnt(rt: &Rtentry) -> usize {
         .saturating_sub(usize::from(rt.rt_llinfo.is_typed()))
 }
 
-/// `db_print_sa(sa)`: a socket address's bytes, `[NULL]` for none.
-pub fn db_print_sa(w: &mut dyn fmt::Write, sa: Option<&[u8]>) -> fmt::Result {
-    let Some(sa) = sa else {
-        return write!(w, "[NULL]");
+/// [`rt_refcnt`] of the route at `rt`.
+fn peek_refcnt(p: &Peek<'_>, rt: usize) -> Result<usize, Faulted> {
+    let word = |off: usize| p.u32(rt, off).map(|n| n as usize);
+    let llinfo = TaggedLink::<LlinfoArp, LlinfoNd6>::peek(p, rt, offset_of!(Rtentry, rt_llinfo))?;
+    Ok(PoolArc::<Rtentry>::peek_count(p, rt)?
+        .saturating_sub(word(offset_of!(Rtentry, rt_ntimers))?)
+        .saturating_sub(word(offset_of!(Rtentry, rt_backrefs))?)
+        .saturating_sub(SmrArcLink::peek_retired(p, rt, offset_of!(Rtentry, link))?)
+        .saturating_sub(usize::from(llinfo != 0)))
+}
+
+/// `db_print_sa(sa)`: the bytes of the socket address at `sa`, in a storage of `cap` bytes,
+/// `[NULL]` for none (0).
+pub fn db_print_sa(
+    w: &mut dyn fmt::Write,
+    p: &Peek<'_>,
+    sa: usize,
+    cap: usize,
+) -> Result<(), Stopped> {
+    if sa == 0 {
+        write!(w, "[NULL]")?;
+        return Ok(());
+    }
+    let len = match cap {
+        0 => 0,
+        _ => usize::from(p.u8(sa, 0)?).min(cap),
     };
-    let len = usize::from(sa.first().copied().unwrap_or(0)).min(sa.len());
     write!(w, "[")?;
-    for (i, b) in sa[..len].iter().enumerate() {
-        write!(w, "{b}")?;
+    for i in 0..len {
+        write!(w, "{}", p.u8(sa, i)?)?;
         if i + 1 < len {
             write!(w, ",")?;
         }
     }
-    writeln!(w, "]")
+    writeln!(w, "]")?;
+    Ok(())
 }
 
 /// `db_print_ifa(ifa)`: an interface address's addresses, flags, references and metric.
-pub fn db_print_ifa(
-    w: &mut dyn fmt::Write,
-    ifa: Option<&IfaddrRef>,
-    net: &NetHeld<'_>,
-) -> fmt::Result {
-    let Some(ifa) = ifa else {
-        return Ok(());
+fn db_print_ifa(w: &mut dyn fmt::Write, p: &Peek<'_>, ifa: &PeekIfa) -> Result<(), Stopped> {
+    let mut sa = |name: &str, (sa, cap): (usize, usize)| {
+        write!(w, "  {name}=")?;
+        db_print_sa(w, p, sa, cap)
     };
-    write!(w, "  ifa_addr=")?;
-    db_print_sa(w, ifa.ifa_addr(net).as_deref())?;
-    write!(w, "  ifa_dsta=")?;
-    db_print_sa(w, ifa.ifa_dstaddr(net).as_deref())?;
-    write!(w, "  ifa_mask=")?;
-    db_print_sa(w, ifa.ifa_netmask(net).as_deref())?;
+    sa("ifa_addr", ifa.addr(p)?)?;
+    sa("ifa_dsta", ifa.dstaddr(p)?)?;
+    sa("ifa_mask", ifa.netmask())?;
     writeln!(
         w,
         "  flags=0x{:x}, refcnt={}, metric={}",
-        ifa.ifa_flags.get(),
-        ifa.count(),
-        ifa.ifa_metric.get()
-    )
+        p.u32(ifa.at(), offset_of!(Ifaddr, ifa_flags))?,
+        ifa.count(p)?,
+        p.i32(ifa.at(), offset_of!(Ifaddr, ifa_metric))?
+    )?;
+    Ok(())
 }
 
-/// `db_show_rtentry(rt, w, id)`: one route, for `rtable_walk`.
-pub fn db_show_rtentry(w: &mut dyn fmt::Write, rt: &Rtentry, net: &NetHeld<'_>) -> fmt::Result {
-    write!(w, "rtentry={rt:p}")?;
+/// `db_show_rtentry(rt, w, id)`: the route at `rt`, which the operator typed or `rtable_walk`
+/// found. The caller holds, or finds held, the net lock (ddb's commands say so when nobody does).
+pub fn db_show_rtentry(w: &mut dyn fmt::Write, p: &Peek<'_>, rt: usize) -> Result<(), Stopped> {
+    write!(w, "rtentry={rt:#x}")?;
 
     writeln!(
         w,
         " flags=0x{:x} refcnt={} use={} expire={}",
-        rt.rt_flags.get(),
-        rt_refcnt(rt),
-        rt.rt_use().load(Ordering::Relaxed),
-        rt.rt_expire().get()
+        p.u32(rt, offset_of!(Rtentry, rt_flags))?,
+        peek_refcnt(p, rt)?,
+        p.u64(rt, offset_of!(Rtentry, rt_rmx.rmx_pksent))?,
+        p.i64(rt, offset_of!(Rtentry, rt_rmx.rmx_expire))?
     )?;
 
     write!(w, " key=")?;
-    db_print_sa(w, Some(rt.dest()))?;
-    write!(w, " plen={}", rt.rt_plen())?;
+    let (dest, len) = MArray::<u8>::peek(p, rt, offset_of!(Rtentry, rt_dest))?;
+    db_print_sa(w, p, dest, len)?;
+    write!(w, " plen={}", p.u32(rt, offset_of!(Rtentry, rt_plen))?)?;
     write!(w, " gw=")?;
-    rt.with_gateway(|g| db_print_sa(w, g))?;
-    write!(w, " ifidx={} ", rt.rt_ifidx.get())?;
-    let r = net.reader();
-    let ifa = rt.ifa(&r);
-    writeln!(
-        w,
-        " ifa={:p}",
-        ifa.map_or(core::ptr::null(), |a| core::ptr::from_ref::<Ifaddr>(a))
-    )?;
-    db_print_ifa(w, ifa, net)?;
+    let gateway = offset_of!(Rtentry, rt_gateway) + ReadMostly::<Option<MArray<u8>>>::VALUE_AT;
+    let (gw, len) = MArray::<u8>::peek(p, rt, gateway)?;
+    db_print_sa(w, p, gw, len)?;
+    write!(w, " ifidx={} ", p.u32(rt, offset_of!(Rtentry, rt_ifidx))?)?;
+    let ifa = offset_of!(Rtentry, rt_ifa) + <Guarded<Option<IfaddrRef>>>::VALUE_AT;
+    let ifa = IfaddrRef::peek(p, rt, ifa)?;
+    writeln!(w, " ifa={:#x}", ifa.as_ref().map_or(0, PeekIfa::at))?;
+    if let Some(ifa) = &ifa {
+        db_print_ifa(w, p, ifa)?;
+    }
 
-    let gwroute = rt.gwroute();
+    let gwroute =
+        offset_of!(Rtentry, rt_gwroute) + ReadMostly::<Option<PoolArc<Rtentry>>>::VALUE_AT;
     writeln!(
         w,
-        " gwroute={:p} llinfo={:p} priority={}",
-        gwroute
-            .as_deref()
-            .map_or(core::ptr::null(), core::ptr::from_ref),
-        core::ptr::without_provenance::<u8>(rt.rt_llinfo.addr()),
-        rt.rt_priority.get()
-    )
+        " gwroute={:#x} llinfo={:#x} priority={}",
+        PoolArc::<Rtentry>::peek(p, rt, gwroute)?,
+        TaggedLink::<LlinfoArp, LlinfoNd6>::peek(p, rt, offset_of!(Rtentry, rt_llinfo))?,
+        p.u8(rt, offset_of!(Rtentry, rt_priority))?
+    )?;
+    Ok(())
 }
 
-/// `db_show_rtable(af, rtableid)`: every route of a table.
+/// `db_show_rtable(af, rtableid)`: every route of a table, the net lock held. With the table's
+/// lock held or waited for it says so: the C waits for it, asleep, in ddb
+/// (docs/OPENBSD_BUGS.md, row 1169).
 pub fn db_show_rtable(
     w: &mut dyn fmt::Write,
+    p: &Peek<'_>,
     af: SaFamily,
     rtableid: u32,
-    net: &NetHeld<'_>,
-) -> fmt::Result {
+) -> Result<(), Stopped> {
     writeln!(w, "Route tree for af {af}, rtableid {rtableid}")?;
-    let mut out = Ok(());
-    let _ = rtable_walk(rtableid, af, None, |rt, _| {
-        out = out.and_then(|()| db_show_rtentry(w, rt, net));
-        Ok(())
+    let walked = rtable_walk_stopped(rtableid, af, |rt| {
+        db_show_rtentry(w, p, core::ptr::from_ref(rt).expose_provenance())
     });
-    out
+    match walked {
+        Some(done) => done,
+        None => Ok(writeln!(w, "rtable {rtableid}: locked")?),
+    }
 }
 
 const _: () = {
@@ -3053,8 +3084,11 @@ pub(crate) mod tests {
     use sysdefs::net::route::{RTM_ADD, RTP_ANY};
 
     use super::*;
+    use crate::ddb::peek::tests::peek_host;
     use crate::net::if_var::NetDriver;
-    use crate::net::rtable::{RtDom, rtable_get, rtable_init_doms, rtable_test_reset};
+    use crate::net::if_var::{IfaddrLinked, LinkedIfa};
+    use crate::net::rtable::{RtDom, rtable_get, rtable_init_doms, rtable_read, rtable_test_reset};
+    use crate::netinet6::in6_var::in6_ifaddr_alloc;
 
     /// The routing domains of the tests: inet and inet6, as `domains[]` gives them.
     pub(crate) const ROUTE_DOMS: [RtDom; 2] = [
@@ -3843,6 +3877,99 @@ pub(crate) mod tests {
         other.rt_flags.clear(RTF_UP);
     }
 
+    /// [`db_print_sa`] over a live address, as it was before ddb read it by address; so the two
+    /// below: what the tests hold the raw ones to.
+    fn typed_sa(w: &mut dyn fmt::Write, sa: Option<&[u8]>) -> fmt::Result {
+        let Some(sa) = sa else {
+            return write!(w, "[NULL]");
+        };
+        let len = usize::from(sa.first().copied().unwrap_or(0)).min(sa.len());
+        write!(w, "[")?;
+        for (i, b) in sa[..len].iter().enumerate() {
+            write!(w, "{b}")?;
+            if i + 1 < len {
+                write!(w, ",")?;
+            }
+        }
+        writeln!(w, "]")
+    }
+
+    /// [`db_print_ifa`] of a live address.
+    fn typed_ifa(
+        w: &mut dyn fmt::Write,
+        ifa: Option<&IfaddrRef>,
+        net: &NetHeld<'_>,
+    ) -> fmt::Result {
+        let Some(ifa) = ifa else {
+            return Ok(());
+        };
+        write!(w, "  ifa_addr=")?;
+        typed_sa(w, ifa.ifa_addr(net).as_deref())?;
+        write!(w, "  ifa_dsta=")?;
+        typed_sa(w, ifa.ifa_dstaddr(net).as_deref())?;
+        write!(w, "  ifa_mask=")?;
+        typed_sa(w, ifa.ifa_netmask(net).as_deref())?;
+        writeln!(
+            w,
+            "  flags=0x{:x}, refcnt={}, metric={}",
+            ifa.ifa_flags.get(),
+            ifa.count(),
+            ifa.ifa_metric.get()
+        )
+    }
+
+    /// [`db_show_rtentry`] of a live route.
+    fn typed_rtentry(w: &mut dyn fmt::Write, rt: &Rtentry, net: &NetHeld<'_>) -> fmt::Result {
+        write!(w, "rtentry={rt:p}")?;
+
+        writeln!(
+            w,
+            " flags=0x{:x} refcnt={} use={} expire={}",
+            rt.rt_flags.get(),
+            rt_refcnt(rt),
+            rt.rt_use().load(Ordering::Relaxed),
+            rt.rt_expire().get()
+        )?;
+
+        write!(w, " key=")?;
+        typed_sa(w, Some(rt.dest()))?;
+        write!(w, " plen={}", rt.rt_plen())?;
+        write!(w, " gw=")?;
+        rt.with_gateway(|g| typed_sa(w, g))?;
+        write!(w, " ifidx={} ", rt.rt_ifidx.get())?;
+        let r = net.reader();
+        let ifa = rt.ifa(&r);
+        writeln!(
+            w,
+            " ifa={:p}",
+            ifa.map_or(core::ptr::null(), |a| core::ptr::from_ref::<Ifaddr>(a))
+        )?;
+        typed_ifa(w, ifa, net)?;
+
+        let gwroute = rt.gwroute();
+        writeln!(
+            w,
+            " gwroute={:p} llinfo={:p} priority={}",
+            gwroute
+                .as_deref()
+                .map_or(core::ptr::null(), core::ptr::from_ref),
+            core::ptr::without_provenance::<u8>(rt.rt_llinfo.addr()),
+            rt.rt_priority.get()
+        )
+    }
+
+    /// What ddb prints of the route `rt` by its address, which is what its members say.
+    fn shown(rt: &Rtentry, net: &NetHeld<'_>) -> std::string::String {
+        let (mut raw, mut typed) = (std::string::String::new(), std::string::String::new());
+        let at = core::ptr::from_ref(rt).expose_provenance();
+        peek_host(|p| db_show_rtentry(&mut raw, p, at)).expect("printed");
+        typed_rtentry(&mut typed, rt, net).expect("printed");
+        assert_eq!(raw, typed);
+        raw
+    }
+
+    /// `show route`: a route with a gateway, and one with an interface address, whose timer's
+    /// and cell's references `refcnt=` leaves out.
     #[test]
     fn ddb_prints_a_route() {
         let _g = testroutes_setup();
@@ -3855,19 +3982,82 @@ pub(crate) mod tests {
         );
         let w = NETLOCK.write();
         let net = NetHeld::of(&w).expect("the net lock");
-        let mut s = std::string::String::new();
-        db_show_rtentry(&mut s, &rt, &net).expect("printed");
+        let s = shown(&rt, &net);
         assert!(
             s.contains(" key=[16,2,0,0,10,0,2,0,0,0,0,0,0,0,0,0]\n"),
             "{s}"
         );
         assert!(s.contains(" plen=24"), "{s}");
         let mut n = std::string::String::new();
-        db_print_sa(&mut n, None).expect("printed");
+        peek_host(|p| db_print_sa(&mut n, p, 0, 0)).expect("printed");
         assert_eq!(n, "[NULL]");
         drop(net);
         drop(w);
         rt.rt_flags.clear(RTF_UP);
+    }
+
+    /// `show all routes`: a table's routes, or that its lock is held, which ddb never waits for.
+    #[test]
+    fn ddb_prints_a_table() {
+        let _g = testroutes_setup();
+        let view = |b| SockaddrView::new(b).expect("a view");
+        let (dst, mask) = (sin([10, 0, 2, 0]), sin([255, 255, 255, 0]));
+        let rt = entry(&dst, 24, Some(&sin([10, 0, 2, 1])), RTF_UP, 8);
+        rtable_insert(0, view(&dst), Some(view(&mask)), None, 8, &rt).expect("inserted");
+        let table = |af| {
+            let mut s = std::string::String::new();
+            peek_host(|p| db_show_rtable(&mut s, p, af, 0)).expect("printed");
+            s
+        };
+        let s = table(AF_INET);
+        let at = std::format!("Route tree for af 2, rtableid 0\nrtentry={:p} flags=", &*rt);
+        assert!(s.starts_with(&at), "{s}");
+        assert_eq!(s.matches("rtentry=").count(), 1);
+        assert_eq!(table(AF_INET6), "Route tree for af 24, rtableid 0\n");
+        // The walk that ddb stopped holds the lock.
+        rtable_read(0, AF_INET, |_, _| {
+            let said = "Route tree for af 2, rtableid 0\nrtable 0: locked\n";
+            assert_eq!(table(AF_INET), said);
+            Ok(())
+        })
+        .expect("read");
+        rtable_delete(0, view(&dst), Some(view(&mask)), &rt).expect("deleted");
+        rt.rt_flags.clear(RTF_UP);
+    }
+
+    /// The interface address of a route, of each family a record has.
+    #[test]
+    fn ddb_prints_a_route_s_interface_address() {
+        let _g = testroutes_setup();
+        let (ifp, _d, ifa) = iface([10, 9, 9, 1], [255, 255, 255, 0]);
+        let ia6 = in6_ifaddr_alloc(ifp, 0);
+        let linked = |ifp: Option<&'static Ifnet>| {
+            let l: &'static IfaddrLinked = Box::leak(Box::new(IfaddrLinked::new()));
+            l.ifa.ifa_ifp.set(ifp);
+            IfaddrRef::Linked(LinkedIfa::new(l))
+        };
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        for (ifa, addr) in [
+            (ifaref(&ifa), "  ifa_addr=[16,2,0,0,10,9,9,1,"),
+            (IfaddrRef::In6(ia6), "  ifa_dsta=[NULL]  ifa_mask=["),
+            (
+                linked(Some(ifp)),
+                "[NULL]  ifa_mask=[NULL]  flags=0x0, refcnt=2,",
+            ),
+            (linked(None), "  ifa_addr=[NULL]  ifa_dsta=[NULL]"),
+        ] {
+            ifa.ifa_metric.set(-3);
+            let rt = entry_ifa(&sin([10, 9, 9, 9]), 32, None, RTF_UP, 8, Some(ifa));
+            rt.rt_expire().set(-1);
+            let held = rt.clone();
+            let s = shown(&rt, &net);
+            assert!(s.contains(addr), "{s}");
+            assert!(s.contains(" refcnt=2 use=0 expire=-1\n"), "{s}");
+            assert!(s.contains(", metric=-3\n"), "{s}");
+            drop(held);
+            rt.rt_flags.clear(RTF_UP);
+        }
     }
 }
 /* </TESTS> */

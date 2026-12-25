@@ -106,7 +106,6 @@
 
 use core::sync::atomic::Ordering;
 
-use crate::ddb::db_command::take_token;
 use crate::kern::kern_rwlock::{rw_enter, rw_exit};
 use kernel::assert::kpanic;
 use kernel::base::sysctl::{ALLOWKMEM, SECURELEVEL};
@@ -135,9 +134,18 @@ static PHYSLOCK: Rwlock = Rwlock::new("mmrw");
 /// The one token for physical memory, `/dev/mem`'s alone.
 static PHYS_KCOPY: OnceStatic<&'static PhysKcopyToken> = OnceStatic::new();
 
-/// Takes [`PHYS_KCOPY`] at boot, before any user process runs.
+/// Takes [`PHYS_KCOPY`] at boot, before any user process runs; another call keeps it. `panic(9)` if
+/// somebody else took it.
 pub fn mem_kcopy_take() {
-    take_token(&PHYS_KCOPY, PhysKcopyToken::take, "/dev/mem");
+    if PHYS_KCOPY.get().is_some() {
+        return;
+    }
+    match PhysKcopyToken::take() {
+        Some(t) => {
+            let _ = PHYS_KCOPY.set(t);
+        }
+        None => kpanic(format_args!("/dev/mem: its token was taken")),
+    }
 }
 
 /// `mmopen`.

@@ -172,8 +172,6 @@
 //! - `m_freem` of a chain and `m_purge` free mbuf by mbuf as the C does; `m_free` on a chain's
 //!   head frees what its `m_nextpkt` link owns as well (the C forgets it): every packet has
 //!   one owner here, and the owner of a list unlinks a packet before freeing it.
-//! - `m_print` prints 0 for pf's two words of a header, which hold counted handles, where the C
-//!   prints the pointers.
 //!
 //! ## Redesign
 //! - LZ's `&'static Mbuf` from `pool_get` to `pool_put` (every field a `Cell`, the data area
@@ -283,19 +281,28 @@
 //!   freed after the mutex, as the C's `m_freem` calls are. First users: ARP's input queue
 //!   (`arpinq`, through `kernel::net::if_var::Niqueue`) and `net.inet.ip.arpq`'s
 //!   `sysctl_mq`. One mutex pair per operation, as the C.
+//! - N9.11: ddb's [`m_print`], [`m_print_chain`] and [`m_print_packet`] take the mbuf's address,
+//!   which the operator typed, and read each member they print through `hal::mem::peek::Peek`, by
+//!   its offset; LZ's took a `&Mbuf` that ddb made of the address with `unsafe`. An address that
+//!   faults ends the command. They count no reference of pf's two words any more. For them
+//!   [`ExtKind`] keeps its index in a byte of its own, which makes [`Ext`] 48 bytes, not 40, in
+//!   the 144 that the header leaves of an mbuf's storage.
 
 use core::cell::Cell;
 use core::cmp::min;
 use core::fmt;
+use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::{IPL_NET, splraise};
+use hal::cpu::trap::Faulted;
 use hal::ds::owned::{OwnedSlist, SlistLink};
 use hal::mem::explicit_bzero;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK};
 use hal::mem::memhost::PoolPages;
 use hal::mem::overlay::{Body, Bytes};
+use hal::mem::peek::Peek;
 use hal::mem::pool::{
     BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox, Pooled,
     ThinArc, TypedPool,
@@ -315,6 +322,7 @@ use crate::base::dma_alloc::kp_dma_contig;
 use crate::base::pool::KmPages;
 use crate::base::prf::Bitmask;
 use crate::base::sysctl::{SysctlReq, int as sysctl_int, rdint as sysctl_rdint};
+use crate::ddb::peek::Stopped;
 use crate::net::mbuf2::m_tag_copy_chain;
 use crate::net::pf::pfvar_priv::PfStateKeyRef;
 use crate::time::clock::Timeval;
@@ -707,17 +715,6 @@ impl PkthdrPf {
         self.inp.take()
     }
 
-    /// The address of the state key the header names, 0 without one: for ddb's print.
-    fn statekey_addr(&self) -> usize {
-        let sk = named(&self.statekey);
-        sk.map_or(0, |sk| core::ptr::from_ref(&*sk).addr())
-    }
-
-    /// The address of the pcb the header names, as [`PkthdrPf::statekey_addr`].
-    fn inp_addr(&self) -> usize {
-        named(&self.inp).map_or(0, |inp| inp.widen().addr())
-    }
-
     /// `m_dup_pkthdr`'s `NPF > 0` block: this header, a copy whose two words are empty, takes
     /// a reference of its own to the state key and to the pcb `from` names.
     fn link_copy_of(&self, from: &PkthdrPf) {
@@ -980,12 +977,14 @@ impl Drop for ExtRefs {
 }
 
 /// How an mbuf holds its cluster: alone, or shared (the C's `ext_free_fn` index
-/// `MEXTFREE_POOL` and `m_extfree_refs_fn`).
+/// `MEXTFREE_POOL` and `m_extfree_refs_fn`). `#[repr(u8)]`: ddb's `show mbuf` reads the index and
+/// the handle after it by address ([`m_print`]).
+#[repr(u8)]
 pub enum ExtKind {
     /// A cluster of this mbuf's alone (`m_extfree_pool`).
-    Pool(ClusterBox),
+    Pool(ClusterBox) = 0,
     /// A cluster shared since a `m_copym` or `m_split` (`m_extfree_refs`).
-    Shared(PoolArc<ExtRefs>),
+    Shared(PoolArc<ExtRefs>) = 1,
 }
 
 /// `struct mbuf_ext`: the external storage of an mbuf, live while `M_EXT` is set; its drop
@@ -2937,188 +2936,317 @@ pub fn m_pool_used() -> u32 {
     ((MBUF_MEM_ALLOC.load(Ordering::Relaxed) * 100) / limit) as u32
 }
 
-/// The address of an optional mbuf, for `%p`.
-fn mptr(m: Option<&Mbuf>) -> *const Mbuf {
-    m.map_or(core::ptr::null(), core::ptr::from_ref)
+/// An mbuf at an address the operator typed, or one that such an mbuf links: its members, each
+/// read by the printers through ddb's token.
+struct PeekMbuf<'a, 'p> {
+    p: &'a Peek<'p>,
+    /// The address.
+    at: usize,
+    flags: u16,
+    len: u32,
+    off: u32,
 }
 
-/// `m_print` (`DDB`): prints one mbuf.
-pub fn m_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
-    writeln!(pr, "mbuf {m:p}")?;
+/// The overlay's type ([`Mbuf`]'s `body`).
+type MbufBody = Body<Pkthdr, Ext, MbufMeta, M_PKTHDR, M_EXT, MLEN>;
+
+/// Where the data storage's first byte is in an mbuf (`m_dat`).
+const M_DAT_AT: usize = offset_of!(Mbuf, body) + MbufBody::STORAGE_AT;
+
+/// Where the cluster's description is, while `M_EXT` is set.
+const M_EXT_AT: usize = M_DAT_AT + MbufBody::OFF_E;
+
+/// Where the payload of an [`ExtKind`] is: a `#[repr(u8)]` enum is its tag's byte, then the
+/// variant's one field at its alignment.
+const EXT_KIND_PAYLOAD: usize = align_of::<ExtKind>();
+
+impl<'a, 'p> PeekMbuf<'a, 'p> {
+    /// The mbuf at `at`.
+    fn new(p: &'a Peek<'p>, at: usize) -> Result<Self, Faulted> {
+        Ok(Self {
+            p,
+            at,
+            flags: p.u16(at, offset_of!(Mbuf, body) + MbufBody::FLAGS_AT)?,
+            len: p.u32(at, offset_of!(Mbuf, m_len))?,
+            off: p.u32(at, offset_of!(Mbuf, m_off))?,
+        })
+    }
+
+    /// The mbuf the link at `link` (an offset in this one) names.
+    fn linked(&self, link: usize) -> Result<Option<Self>, Faulted> {
+        match SlistLink::<Mbuf>::peek(self.p, self.at, link)? {
+            0 => Ok(None),
+            at => Self::new(self.p, at).map(Some),
+        }
+    }
+
+    /// `m_next`.
+    fn next(&self) -> Result<Option<Self>, Faulted> {
+        self.linked(offset_of!(Mbuf, m_next))
+    }
+
+    /// `m_nextpkt`.
+    fn nextpkt(&self) -> Result<Option<Self>, Faulted> {
+        self.linked(offset_of!(Mbuf, m_nextpkt))
+    }
+
+    /// `m_type`.
+    fn type_(&self) -> Result<i16, Faulted> {
+        self.p.i16(
+            self.at,
+            offset_of!(Mbuf, body) + MbufBody::X_AT + offset_of!(MbufMeta, m_type),
+        )
+    }
+
+    /// `m_pkthdr.len`, with a packet header.
+    fn pktlen(&self) -> Result<Option<i32>, Faulted> {
+        if self.flags & M_PKTHDR == 0 {
+            return Ok(None);
+        }
+        let len = self.p.i32(self.at, M_DAT_AT + offset_of!(Pkthdr, len))?;
+        Ok(Some(len))
+    }
+
+    /// `m_ext.ext_size`, with a cluster.
+    fn clsize(&self) -> Result<Option<u32>, Faulted> {
+        if self.flags & M_EXT == 0 {
+            return Ok(None);
+        }
+        let size = self.p.u32(self.at, M_EXT_AT + offset_of!(Ext, size))?;
+        Ok(Some(size))
+    }
+
+    /// `M_SIZE(m)`.
+    fn size(&self) -> Result<usize, Faulted> {
+        Ok(match self.clsize()? {
+            Some(size) => size as usize,
+            None if self.flags & M_PKTHDR != 0 => MHLEN,
+            None => MLEN,
+        })
+    }
+
+    /// `m_data`: the offset in the storage, from the storage's address.
+    fn data(&self) -> Result<usize, Faulted> {
+        let storage = if self.flags & M_EXT != 0 {
+            self.p.usize(self.at, M_EXT_AT + offset_of!(Ext, buf))?
+        } else if self.flags & M_PKTHDR != 0 {
+            self.at.wrapping_add(M_DAT_AT + MbufBody::INLINE_P)
+        } else {
+            self.at.wrapping_add(M_DAT_AT)
+        };
+        Ok(storage.wrapping_add(self.off as usize))
+    }
+}
+
+/// `m_print` (`DDB`): prints the mbuf at `v`.
+pub fn m_print(p: &Peek<'_>, v: usize, pr: &mut dyn fmt::Write) -> Result<(), Stopped> {
+    let m = PeekMbuf::new(p, v)?;
+    writeln!(pr, "mbuf {v:#x}")?;
     writeln!(
         pr,
         "m_type: {}\tm_flags: {}",
-        m.m_type().get(),
-        Bitmask(u64::from(m.flags()), M_BITS)
+        m.type_()?,
+        Bitmask(u64::from(m.flags), M_BITS)
     )?;
     writeln!(
         pr,
-        "m_next: {:p}\tm_nextpkt: {:p}",
-        mptr(m.m_next.get()),
-        mptr(m.m_nextpkt.get())
+        "m_next: {:#x}\tm_nextpkt: {:#x}",
+        SlistLink::<Mbuf>::peek(p, v, offset_of!(Mbuf, m_next))?,
+        SlistLink::<Mbuf>::peek(p, v, offset_of!(Mbuf, m_nextpkt))?
     )?;
-    writeln!(pr, "m_data: {:p}\tm_len: {}", m.data_raw(), m.m_len.get())?;
+    writeln!(pr, "m_data: {:#x}\tm_len: {}", m.data()?, m.len)?;
+    let dat = v.wrapping_add(M_DAT_AT);
     writeln!(
         pr,
-        "m_dat: {:p}\tm_pktdat: {:p}",
-        m.body.as_raw(),
-        m.body.as_raw().wrapping_add(size_of::<Pkthdr>())
+        "m_dat: {dat:#x}\tm_pktdat: {:#x}",
+        dat.wrapping_add(size_of::<Pkthdr>())
     )?;
-    if let Some(ph) = m.pkthdr() {
-        writeln!(
-            pr,
-            "m_ptkhdr.ph_ifidx: {}\tm_pkthdr.len: {}",
-            ph.ph_ifidx.get(),
-            ph.len.get()
-        )?;
-        writeln!(
-            pr,
-            "m_ptkhdr.ph_tags: {:p}\tm_pkthdr.ph_tagsset: {}",
-            ph.ph_tags
-                .get()
-                .map_or(core::ptr::null(), core::ptr::from_ref),
-            Bitmask(u64::from(ph.ph_tagsset.get()), MTAG_BITS)
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.ph_flowid: {}\tm_pkthdr.ph_loopcnt: {}",
-            ph.ph_flowid.get(),
-            ph.ph_loopcnt.get()
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.csum_flags: {}",
-            Bitmask(u64::from(ph.csum_flags.get()), MCS_BITS)
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.ether_vtag: {}\tm_ptkhdr.ph_rtableid: {}",
-            ph.ether_vtag.get(),
-            ph.ph_rtableid.get()
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.pf.statekey: {:p}\tm_pkthdr.pf.inp {:p}",
-            core::ptr::without_provenance::<u8>(ph.pf.statekey_addr()),
-            core::ptr::without_provenance::<u8>(ph.pf.inp_addr())
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.pf.qid: {}\tm_pkthdr.pf.tag: {}",
-            ph.pf.qid.get(),
-            ph.pf.tag.get()
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.pf.flags: {}",
-            Bitmask(u64::from(ph.pf.flags.get()), MPF_BITS)
-        )?;
-        writeln!(
-            pr,
-            "m_pkthdr.pf.routed: {}\tm_pkthdr.pf.prio: {}",
-            ph.pf.routed.get(),
-            ph.pf.prio.get()
-        )?;
+    if m.flags & M_PKTHDR != 0 {
+        m_print_pkthdr(p, dat, pr)?;
     }
-    if let Some(e) = m.ext() {
+    if m.flags & M_EXT != 0 {
+        let ext = v.wrapping_add(M_EXT_AT);
         writeln!(
             pr,
-            "m_ext.ext_buf: {:p}\tm_ext.ext_size: {}",
-            e.ext_buf(),
-            e.size
+            "m_ext.ext_buf: {:#x}\tm_ext.ext_size: {}",
+            p.usize(ext, offset_of!(Ext, buf))?,
+            p.u32(ext, offset_of!(Ext, size))?
         )?;
         // ext_free_fn: the C's index (MEXTFREE_POOL 0 or m_extfree_refs_fn 1); ext_arg the
         // pool or the shared count's address.
-        let (fnidx, arg) = match &e.kind {
-            ExtKind::Pool(_) => (0, core::ptr::null::<u8>()),
-            ExtKind::Shared(r) => (1, PoolArc::as_ptr(r).cast::<u8>()),
+        let kind = offset_of!(Ext, kind);
+        let fnidx = p.u8(ext, kind)?;
+        let arg = match fnidx {
+            0 => 0,
+            _ => PoolArc::<ExtRefs>::peek(p, ext, kind + EXT_KIND_PAYLOAD)?,
         };
-        writeln!(pr, "m_ext.ext_free_fn: {fnidx}\tm_ext.ext_arg: {arg:p}")?;
+        writeln!(pr, "m_ext.ext_free_fn: {fnidx}\tm_ext.ext_arg: {arg:#x}")?;
         // if m_ext.ext_free_fn == m_extfree_refs_fn ?
     }
     Ok(())
 }
 
-/// `m_print_chain` (`DDB`): one line per mbuf of a chain and a total.
-pub fn m_print_chain(v: Option<&Mbuf>, deep: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+/// [`m_print`]'s lines of the packet header at `ph`.
+fn m_print_pkthdr(p: &Peek<'_>, ph: usize, pr: &mut dyn fmt::Write) -> Result<(), Stopped> {
+    let pf = ph.wrapping_add(offset_of!(Pkthdr, pf));
+    let bits = |at: usize, off: usize| p.u16(at, off).map(u64::from);
+    writeln!(
+        pr,
+        "m_ptkhdr.ph_ifidx: {}\tm_pkthdr.len: {}",
+        p.u32(ph, offset_of!(Pkthdr, ph_ifidx))?,
+        p.i32(ph, offset_of!(Pkthdr, len))?
+    )?;
+    writeln!(
+        pr,
+        "m_ptkhdr.ph_tags: {:#x}\tm_pkthdr.ph_tagsset: {}",
+        SlistLink::<MTag>::peek(p, ph, offset_of!(Pkthdr, ph_tags))?,
+        Bitmask(bits(ph, offset_of!(Pkthdr, ph_tagsset))?, MTAG_BITS)
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.ph_flowid: {}\tm_pkthdr.ph_loopcnt: {}",
+        p.u16(ph, offset_of!(Pkthdr, ph_flowid))?,
+        p.u8(ph, offset_of!(Pkthdr, ph_loopcnt))?
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.csum_flags: {}",
+        Bitmask(bits(ph, offset_of!(Pkthdr, csum_flags))?, MCS_BITS)
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.ether_vtag: {}\tm_ptkhdr.ph_rtableid: {}",
+        p.u16(ph, offset_of!(Pkthdr, ether_vtag))?,
+        p.u32(ph, offset_of!(Pkthdr, ph_rtableid))?
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.pf.statekey: {:#x}\tm_pkthdr.pf.inp {:#x}",
+        PfStateKeyRef::peek(p, pf, offset_of!(PkthdrPf, statekey))?,
+        ThinArc::peek(p, pf, offset_of!(PkthdrPf, inp))?
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.pf.qid: {}\tm_pkthdr.pf.tag: {}",
+        p.u32(pf, offset_of!(PkthdrPf, qid))?,
+        p.u16(pf, offset_of!(PkthdrPf, tag))?
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.pf.flags: {}",
+        Bitmask(u64::from(p.u8(pf, offset_of!(PkthdrPf, flags))?), MPF_BITS)
+    )?;
+    writeln!(
+        pr,
+        "m_pkthdr.pf.routed: {}\tm_pkthdr.pf.prio: {}",
+        p.u8(pf, offset_of!(PkthdrPf, routed))?,
+        p.u8(pf, offset_of!(PkthdrPf, prio))?
+    )?;
+    Ok(())
+}
+
+/// `m_print_chain` (`DDB`): one line per mbuf of the chain at `v` and a total.
+pub fn m_print_chain(
+    p: &Peek<'_>,
+    v: usize,
+    deep: bool,
+    pr: &mut dyn fmt::Write,
+) -> Result<(), Stopped> {
     let mut indent = if deep { "++-" } else { "-+-" };
     let (mut chain, mut len, mut size) = (0usize, 0usize, 0usize);
 
-    let mut m = v;
-    while let Some(mm) = m {
+    let mut next = Some(PeekMbuf::new(p, v)?);
+    while let Some(m) = next {
         chain += 1;
-        len += mm.m_len.get() as usize;
-        size += mm.storage_len();
-        let t = mm.m_type().get();
-        let type_ = usize::try_from(t)
+        len = len.wrapping_add(m.len as usize);
+        size = size.wrapping_add(m.size()?);
+        let type_ = usize::try_from(m.type_()?)
             .ok()
             .and_then(|t| M_TYPES.get(t))
             .copied()
             .unwrap_or("???");
         write!(
             pr,
-            "{} mbuf {:p}, {}, off {}, len {}",
-            indent,
-            mm,
-            type_,
-            mm.data_off(),
-            mm.m_len.get()
+            "{} mbuf {:#x}, {}, off {}, len {}",
+            indent, m.at, type_, m.off, m.len
         )?;
-        if let Some(h) = mm.pkthdr() {
-            write!(pr, ", pktlen {}", h.len.get())?;
+        if let Some(n) = m.pktlen()? {
+            write!(pr, ", pktlen {n}")?;
         }
-        match mm.ext() {
-            Some(e) => write!(pr, ", clsize {}", e.size)?,
-            None => write!(
-                pr,
-                ", size {}",
-                if mm.pkthdr().is_some() { MHLEN } else { MLEN }
-            )?,
+        match m.clsize()? {
+            Some(n) => write!(pr, ", clsize {n}")?,
+            None => write!(pr, ", size {}", m.size()?)?,
         }
         writeln!(pr)?;
         indent = if deep { "|+-" } else { " +-" };
-        m = mm.m_next.get();
+        next = m.next()?;
     }
     indent = if deep { "|\\-" } else { " \\-" };
-    if v.is_some() {
-        writeln!(pr, "{indent} total chain {chain}, len {len}, size {size}")?;
-    }
+    writeln!(pr, "{indent} total chain {chain}, len {len}, size {size}")?;
     Ok(())
 }
 
-/// `m_print_packet` (`DDB`): one line per packet of a list (or every chain, when `deep`).
-pub fn m_print_packet(v: Option<&Mbuf>, deep: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+/// `m_print_packet` (`DDB`): one line per packet of the list at `v` (or every chain, when
+/// `deep`). A chain that links back to itself says `chain loops`, where the C never ends
+/// (docs/OPENBSD_BUGS.md, row 1182).
+pub fn m_print_packet(
+    p: &Peek<'_>,
+    v: usize,
+    deep: bool,
+    pr: &mut dyn fmt::Write,
+) -> Result<(), Stopped> {
     let mut indent = "+--";
     let mut pkts = 0usize;
 
-    let mut m = v;
-    while let Some(mm) = m {
+    let mut next = Some(PeekMbuf::new(p, v)?);
+    while let Some(m) = next {
         let (mut chain, mut len, mut size) = (0usize, 0usize, 0usize);
 
         pkts += 1;
         if deep {
-            m_print_chain(Some(mm), deep, pr)?;
-            m = mm.m_nextpkt.get();
+            m_print_chain(p, m.at, deep, pr)?;
+            next = m.nextpkt()?;
             continue;
         }
-        let mut n = Some(mm);
+        // Nothing is printed in here, so the operator's `q` cannot end a chain that links back
+        // to itself: it goes on until it meets an mbuf it passed (Brent's search: `passed` is
+        // the one seen last at a power of two, `steps` how far behind).
+        let (mut passed, mut steps, mut power) = (m.at, 0usize, 1usize);
+        let mut loops = false;
+        let mut n = Some(PeekMbuf::new(p, m.at)?);
         while let Some(nn) = n {
             chain += 1;
-            len += nn.m_len.get() as usize;
-            size += nn.storage_len();
-            n = nn.m_next.get();
+            len = len.wrapping_add(nn.len as usize);
+            size = size.wrapping_add(nn.size()?);
+            n = nn.next()?;
+            loops = n.as_ref().is_some_and(|n| n.at == passed);
+            if loops {
+                break;
+            }
+            steps += 1;
+            if steps == power {
+                passed = n.as_ref().map_or(0, |n| n.at);
+                power = power.wrapping_mul(2);
+                steps = 0;
+            }
         }
-        write!(pr, "{indent} mbuf {mm:p}, chain {chain}")?;
-        if let Some(h) = mm.pkthdr() {
-            write!(pr, ", pktlen {}", h.len.get())?;
+        write!(pr, "{indent} mbuf {:#x}, chain ", m.at)?;
+        if loops {
+            write!(pr, "loops")?;
+        } else {
+            write!(pr, "{chain}")?;
         }
-        writeln!(pr, ", len {len}, size {size}")?;
-        m = mm.m_nextpkt.get();
+        if let Some(n) = m.pktlen()? {
+            write!(pr, ", pktlen {n}")?;
+        }
+        if !loops {
+            write!(pr, ", len {len}, size {size}")?;
+        }
+        writeln!(pr)?;
+        next = m.nextpkt()?;
     }
     indent = "\\--";
-    if v.is_some() {
-        writeln!(pr, "{indent} total packets {pkts}")?;
-    }
+    writeln!(pr, "{indent} total packets {pkts}")?;
     Ok(())
 }
 
@@ -3402,6 +3530,7 @@ pub(crate) mod tests {
     use std::{assert, assert_eq, vec};
 
     use super::*;
+    use crate::ddb::peek::tests::peek_host;
     use crate::net::mbuf2::{
         m_pulldown, m_tag_delete, m_tag_find, m_tag_first, m_tag_get, m_tag_next, m_tag_prepend,
     };
@@ -3557,7 +3686,8 @@ pub(crate) mod tests {
         assert_eq!(size_of::<Pkthdr>(), 80);
         assert_eq!(MINCLSIZE, 369);
         assert_eq!(size_of::<MTag>(), 96);
-        assert_eq!(size_of::<Ext>(), 40);
+        // 8 more than the fields need: `ExtKind` has its index in a byte of its own for ddb.
+        assert_eq!(size_of::<Ext>(), 48);
         assert_eq!(size_of::<ExtRefs>(), 48);
         assert_eq!(core::mem::offset_of!(Mbuf, m_nextpkt), 8);
         assert_eq!(core::mem::offset_of!(Mbuf, m_len), 20);
@@ -4349,15 +4479,255 @@ pub(crate) mod tests {
         all_back();
     }
 
+    // The printers over a live mbuf's members, as they were before ddb read them by address: what
+    // the test below holds the raw ones to.
+
+    /// The address of an optional mbuf, for `%p`.
+    fn mptr(m: Option<&Mbuf>) -> *const Mbuf {
+        m.map_or(core::ptr::null(), core::ptr::from_ref)
+    }
+
+    /// [`m_print`] of a live mbuf.
+    fn typed_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
+        writeln!(pr, "mbuf {m:p}")?;
+        writeln!(
+            pr,
+            "m_type: {}\tm_flags: {}",
+            m.m_type().get(),
+            Bitmask(u64::from(m.flags()), M_BITS)
+        )?;
+        writeln!(
+            pr,
+            "m_next: {:p}\tm_nextpkt: {:p}",
+            mptr(m.m_next.get()),
+            mptr(m.m_nextpkt.get())
+        )?;
+        writeln!(pr, "m_data: {:p}\tm_len: {}", m.data_raw(), m.m_len.get())?;
+        writeln!(
+            pr,
+            "m_dat: {:p}\tm_pktdat: {:p}",
+            m.body.as_raw(),
+            m.body.as_raw().wrapping_add(size_of::<Pkthdr>())
+        )?;
+        if let Some(ph) = m.pkthdr() {
+            writeln!(
+                pr,
+                "m_ptkhdr.ph_ifidx: {}\tm_pkthdr.len: {}",
+                ph.ph_ifidx.get(),
+                ph.len.get()
+            )?;
+            writeln!(
+                pr,
+                "m_ptkhdr.ph_tags: {:p}\tm_pkthdr.ph_tagsset: {}",
+                ph.ph_tags
+                    .get()
+                    .map_or(core::ptr::null(), core::ptr::from_ref),
+                Bitmask(u64::from(ph.ph_tagsset.get()), MTAG_BITS)
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.ph_flowid: {}\tm_pkthdr.ph_loopcnt: {}",
+                ph.ph_flowid.get(),
+                ph.ph_loopcnt.get()
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.csum_flags: {}",
+                Bitmask(u64::from(ph.csum_flags.get()), MCS_BITS)
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.ether_vtag: {}\tm_ptkhdr.ph_rtableid: {}",
+                ph.ether_vtag.get(),
+                ph.ph_rtableid.get()
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.pf.statekey: {:p}\tm_pkthdr.pf.inp {:p}",
+                core::ptr::without_provenance::<u8>(
+                    named(&ph.pf.statekey).map_or(0, |sk| core::ptr::from_ref(&*sk).addr())
+                ),
+                core::ptr::without_provenance::<u8>(
+                    named(&ph.pf.inp).map_or(0, |inp| inp.widen().addr())
+                )
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.pf.qid: {}\tm_pkthdr.pf.tag: {}",
+                ph.pf.qid.get(),
+                ph.pf.tag.get()
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.pf.flags: {}",
+                Bitmask(u64::from(ph.pf.flags.get()), MPF_BITS)
+            )?;
+            writeln!(
+                pr,
+                "m_pkthdr.pf.routed: {}\tm_pkthdr.pf.prio: {}",
+                ph.pf.routed.get(),
+                ph.pf.prio.get()
+            )?;
+        }
+        if let Some(e) = m.ext() {
+            writeln!(
+                pr,
+                "m_ext.ext_buf: {:p}\tm_ext.ext_size: {}",
+                e.ext_buf(),
+                e.size
+            )?;
+            // ext_free_fn: the C's index (MEXTFREE_POOL 0 or m_extfree_refs_fn 1); ext_arg the
+            // pool or the shared count's address.
+            let (fnidx, arg) = match &e.kind {
+                ExtKind::Pool(_) => (0, core::ptr::null::<u8>()),
+                ExtKind::Shared(r) => (1, PoolArc::as_ptr(r).cast::<u8>()),
+            };
+            writeln!(pr, "m_ext.ext_free_fn: {fnidx}\tm_ext.ext_arg: {arg:p}")?;
+            // if m_ext.ext_free_fn == m_extfree_refs_fn ?
+        }
+        Ok(())
+    }
+
+    /// [`m_print_chain`] of a live chain.
+    fn typed_chain(v: Option<&Mbuf>, deep: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+        let mut indent = if deep { "++-" } else { "-+-" };
+        let (mut chain, mut len, mut size) = (0usize, 0usize, 0usize);
+
+        let mut m = v;
+        while let Some(mm) = m {
+            chain += 1;
+            len += mm.m_len.get() as usize;
+            size += mm.storage_len();
+            let t = mm.m_type().get();
+            let type_ = usize::try_from(t)
+                .ok()
+                .and_then(|t| M_TYPES.get(t))
+                .copied()
+                .unwrap_or("???");
+            write!(
+                pr,
+                "{} mbuf {:p}, {}, off {}, len {}",
+                indent,
+                mm,
+                type_,
+                mm.data_off(),
+                mm.m_len.get()
+            )?;
+            if let Some(h) = mm.pkthdr() {
+                write!(pr, ", pktlen {}", h.len.get())?;
+            }
+            match mm.ext() {
+                Some(e) => write!(pr, ", clsize {}", e.size)?,
+                None => write!(
+                    pr,
+                    ", size {}",
+                    if mm.pkthdr().is_some() { MHLEN } else { MLEN }
+                )?,
+            }
+            writeln!(pr)?;
+            indent = if deep { "|+-" } else { " +-" };
+            m = mm.m_next.get();
+        }
+        indent = if deep { "|\\-" } else { " \\-" };
+        if v.is_some() {
+            writeln!(pr, "{indent} total chain {chain}, len {len}, size {size}")?;
+        }
+        Ok(())
+    }
+
+    /// [`m_print_packet`] of a live list.
+    fn typed_packet(v: Option<&Mbuf>, deep: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+        let mut indent = "+--";
+        let mut pkts = 0usize;
+
+        let mut m = v;
+        while let Some(mm) = m {
+            let (mut chain, mut len, mut size) = (0usize, 0usize, 0usize);
+
+            pkts += 1;
+            if deep {
+                typed_chain(Some(mm), deep, pr)?;
+                m = mm.m_nextpkt.get();
+                continue;
+            }
+            let mut n = Some(mm);
+            while let Some(nn) = n {
+                chain += 1;
+                len += nn.m_len.get() as usize;
+                size += nn.storage_len();
+                n = nn.m_next.get();
+            }
+            write!(pr, "{indent} mbuf {mm:p}, chain {chain}")?;
+            if let Some(h) = mm.pkthdr() {
+                write!(pr, ", pktlen {}", h.len.get())?;
+            }
+            writeln!(pr, ", len {len}, size {size}")?;
+            m = mm.m_nextpkt.get();
+        }
+        indent = "\\--";
+        if v.is_some() {
+            writeln!(pr, "{indent} total packets {pkts}")?;
+        }
+        Ok(())
+    }
+
+    /// ddb's three commands print by address what the members say, for every kind of mbuf: with
+    /// and without a header, with no cluster, one of its own and a shared one, with a tag and with
+    /// pf's two words set.
+    #[test]
+    fn ddb_prints_an_mbuf_by_its_address() {
+        static PCBS: TypedPool<u64> = TypedPool::new();
+        let _g = setup();
+
+        let mut m = packet(&[100, 2000]);
+        let copy = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+        assert!(m.m_nextpkt.set(packet(&[7])).is_none());
+        let h = m.pkthdr().expect("a header");
+        h.ph_flowid.set(77);
+        assert!(matches!(
+            PCBS.init(0, PR_WAITOK, "testpcb"),
+            Ok(()) | Err(Errno::EBUSY)
+        ));
+        let pcb = PCBS.get_shared(PR_WAITOK, || 5).expect("an item");
+        h.pf.put_inp(ThinArc::new(pcb));
+        for m in [&m, &copy] {
+            let at = core::ptr::from_ref(&**m).expose_provenance();
+            peek_host(|p| {
+                let mut each = Some(&**m);
+                while let Some(mm) = each {
+                    let (mut raw, mut typed) = (String::new(), String::new());
+                    let at = core::ptr::from_ref(mm).expose_provenance();
+                    m_print(p, at, &mut raw).expect("printed");
+                    typed_print(mm, &mut typed).expect("printed");
+                    assert_eq!(raw, typed);
+                    each = mm.m_next.get();
+                }
+                for deep in [false, true] {
+                    let (mut raw, mut typed) = (String::new(), String::new());
+                    m_print_chain(p, at, deep, &mut raw).expect("printed");
+                    m_print_packet(p, at, deep, &mut raw).expect("printed");
+                    typed_chain(Some(m), deep, &mut typed).expect("printed");
+                    typed_packet(Some(m), deep, &mut typed).expect("printed");
+                    assert_eq!(raw, typed);
+                }
+            });
+        }
+        drop((m, copy));
+        all_back();
+    }
+
     #[test]
     fn ddb_printers() {
         let _g = setup();
 
         let m = packet(&[100, 2000]);
         let mut out = String::new();
-        m_print(&m, &mut out).expect("printed");
-        m_print_chain(Some(&m), false, &mut out).expect("printed");
-        m_print_packet(Some(&m), false, &mut out).expect("printed");
+        peek_host(|p| {
+            let at = core::ptr::from_ref(&*m).expose_provenance();
+            m_print(p, at, &mut out).expect("printed");
+            m_print_chain(p, at, false, &mut out).expect("printed");
+            m_print_packet(p, at, false, &mut out).expect("printed");
+        });
         assert!(out.contains("m_type: 1\tm_flags: 2<M_PKTHDR>\n"), "{out}");
         assert!(out.contains("m_pkthdr.len: 2100\n"), "{out}");
         assert!(
@@ -4376,6 +4746,34 @@ pub(crate) mod tests {
         assert!(out.contains("\\-- total packets 1\n"), "{out}");
         drop(m);
         all_back();
+    }
+
+    /// `show mbuf/p` of a chain that links back to itself, which only an overwritten mbuf's
+    /// does: its count writes nothing, so nothing but its own end can end it.
+    #[test]
+    fn ddb_ends_a_chain_that_loops() {
+        /// Bytes laid out as `mbufs` of `Mbuf`'s size, whose `m_next` are theirs to name.
+        fn looped(mbufs: usize, back_to: usize) -> String {
+            const WORDS: usize = size_of::<Mbuf>().div_ceil(8);
+            let next = offset_of!(Mbuf, m_next) / 8;
+            let mut ram = vec![0u64; mbufs * WORDS];
+            let base = ram.as_ptr().expose_provenance();
+            let at = |i: usize| base + i * WORDS * 8;
+            for i in 0..mbufs {
+                let to = if i + 1 < mbufs { i + 1 } else { back_to };
+                ram[i * WORDS + next] = at(to) as u64;
+            }
+            let mut out = String::new();
+            peek_host(|p| m_print_packet(p, at(0), false, &mut out)).expect("printed");
+            drop(ram);
+            out.replace(&std::format!("{base:#x}"), "FIRST")
+        }
+        let said = "+-- mbuf FIRST, chain loops\n\\-- total packets 1\n";
+        for mbufs in 1..12 {
+            for back_to in 0..mbufs {
+                assert_eq!(looped(mbufs, back_to), said, "{mbufs} back to {back_to}");
+            }
+        }
     }
 
     #[test]

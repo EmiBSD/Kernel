@@ -102,13 +102,13 @@ const DRIVEROPS_CEILING: usize = 0;
 /// byte views of an `AbiPod` value, the C's casts of a structure to its bytes; never the rest
 /// of `hal::user`), the root's three adapter macros (`hal::ds`'s, exported at the crate root
 /// by `#[macro_export]`; hal-check D2 allows them too) and the soft interrupt a driver
-/// establishes as the C's `softintr_establish` (usb(4)); and, by the user's decision of
-/// 2026-12-17 (N7.10b, F1), `hal::cpu::trap::console_break`, ukbd(4)'s debugger key; and, by the user's F1 of 2026-12-17
+/// establishes as the C's `softintr_establish` (usb(4)); and, by the user's F1 of 2026-12-17
 /// (N7.10c), `hal::user::XsKcopyToken`, the copy of a SCSI transfer's data the kernel has
 /// only as an address, which the midlayer (`sys/kernel/dev/scsi/scsiconf.rs`) holds; and, by
-/// the user's F2 of 2026-12-19 (N7.14b), four names each one driver's C needs: `hal`'s frame
-/// buffer type, the console's `ncpus` and the two debugger entries of the wscons layer.
-const HAL_ALLOWED: [&str; 25] = [
+/// the user's F2 of 2026-12-19 (N7.14b), two names each one driver's C needs: `hal`'s frame
+/// buffer type and `ncpus`. The three entries of the debugger allowed with them went at N9.11,
+/// with ddb in the kernel (`kernel::ddb`), whose functions a driver calls by name.
+const HAL_ALLOWED: [&str; 22] = [
     "dev::mmio",
     "dev::dma",
     "sync",
@@ -128,16 +128,11 @@ const HAL_ALLOWED: [&str; 25] = [
     "pin_adapter",
     "cpu::softintr::SoftHandle",
     "cpu::softintr::establish_shared",
-    "cpu::trap::console_break",
     "user::XsKcopyToken",
     // simplefb(4) and viogpu(4): the frame buffer `hal` maps for the console (`FrameBuf`).
     "dev::fb",
     // vio(4): the C's `ncpus > 1` before it asks for a queue per CPU (`if_vio.c:666`).
     "cpu::ncpus",
-    // wskbd(4): the debugger key's `db_console` check (`wskbd.c`'s `#ifdef DDB`).
-    "cpu::trap::db_console",
-    // wsdisplay(4): ddb's screen size on a console resize (`wsdisplay.c`'s `db_resize`).
-    "cpu::trap::db_resize",
 ];
 
 /// What of `hal` the machine's own drivers may name besides [`HAL_ALLOWED`] (rule 4), per
@@ -1671,21 +1666,21 @@ hal::pin_adapter_unsealed!(X);\n";
     }
 
     #[test]
-    fn rule_4_the_four_names_the_user_allowed_on_2026_12_19() {
+    fn rule_4_the_two_names_left_of_those_of_2026_12_19() {
         let rel = "sys/kernel/dev/pv/x.rs";
         let ok = "use hal::dev::fb::FrameBuf;\n\
-fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::trap::db_resize(80, 25); }\n";
+fn f() { if hal::cpu::ncpus() > 1 {} }\n";
         assert!(
             check_paths(rel, ok).is_empty(),
             "{:?}",
             check_paths(rel, ok)
         );
         // Their neighbours stay refused for every driver.
-        let bad = "fn f() { hal::cpu::ncpus_found(); hal::cpu::trap::db_enter(); hal::dev::fbx::X; hal::cpu::cpu_number(); }\n";
+        let bad = "fn f() { hal::cpu::ncpus_found(); hal::cpu::trap::breakpoint(); hal::dev::fbx::X; hal::cpu::cpu_number(); }\n";
         let f = check_paths(rel, bad);
         for name in [
             "hal::cpu::ncpus_found",
-            "hal::cpu::trap::db_enter",
+            "hal::cpu::trap::breakpoint",
             "hal::dev::fbx::X",
             "hal::cpu::cpu_number",
         ] {
@@ -1700,26 +1695,26 @@ fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::tra
     #[test]
     fn rule_4_a_self_import_names_its_prefix() {
         // `{self}` imports the module itself: the prefix is what the file names, so a
-        // plain driver's `trap::db_enter()` after `use hal::cpu::trap::{self}` is refused.
+        // plain driver's `trap::breakpoint()` after `use hal::cpu::trap::{self}` is refused.
         let plain = "sys/kernel/dev/pv/x.rs";
         for src in [
-            "use hal::cpu::trap::{self};\nfn f() { trap::db_enter(); }\n",
-            "use hal::cpu::trap::{self, db_console};\nfn f() { trap::db_enter(); }\n",
-            "use hal::cpu::trap::{self as t};\nfn f() { t::db_enter(); }\n",
+            "use hal::cpu::trap::{self};\nfn f() { trap::breakpoint(); }\n",
+            "use hal::cpu::softintr::{self, SoftHandle};\nfn f() { softintr::run(); }\n",
+            "use hal::cpu::trap::{self as t};\nfn f() { t::breakpoint(); }\n",
             "use hal::cpu::{self};\nfn f() { cpu::smccc::Conduit; }\n",
         ] {
             let f = check_paths(plain, src);
             assert!(
-                f.iter()
-                    .any(|m| m.contains("names `hal::cpu::trap`;")
-                        || m.contains("names `hal::cpu`;")),
+                f.iter().any(|m| m.contains("names `hal::cpu::trap`;")
+                    || m.contains("names `hal::cpu::softintr`;")
+                    || m.contains("names `hal::cpu`;")),
                 "{src}: {f:?}"
             );
             assert!(f.iter().all(|m| !m.contains("self")), "{src}: {f:?}");
         }
-        // The F2 name beside it is still allowed alone.
+        // The allowed name beside it is still allowed alone.
         assert_eq!(
-            check_paths(plain, "use hal::cpu::trap::{self, db_console};\n").len(),
+            check_paths(plain, "use hal::cpu::softintr::{self, SoftHandle};\n").len(),
             1
         );
         // agintc.rs's table entry is `cpu`: the module itself is allowed there.
@@ -1731,9 +1726,9 @@ fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::tra
             check_paths(agintc, src)
         );
         // And the map names the module under its own name.
-        let uses = use_map("use hal::cpu::trap::{self, db_console};\nuse a::b::{self as c};\n");
+        let uses = use_map("use hal::cpu::trap::{self, breakpoint};\nuse a::b::{self as c};\n");
         assert_eq!(uses["trap"], "hal::cpu::trap");
-        assert_eq!(uses["db_console"], "hal::cpu::trap::db_console");
+        assert_eq!(uses["breakpoint"], "hal::cpu::trap::breakpoint");
         assert_eq!(uses["c"], "a::b");
     }
 
@@ -1749,7 +1744,7 @@ fn f() { if hal::cpu::ncpus() > 1 {} hal::cpu::trap::db_console(); hal::cpu::tra
             ),
             (
                 "sys/kernel/dev/arm64/ampintc.rs",
-                "hal::cpu::trap::db_enter()",
+                "hal::cpu::trap::breakpoint()",
                 "hal::user::copyin()",
             ),
             (

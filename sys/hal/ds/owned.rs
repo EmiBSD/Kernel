@@ -256,6 +256,7 @@
 
 use core::cmp::Ordering;
 use core::marker::PhantomData;
+use core::mem::offset_of;
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{
@@ -263,7 +264,9 @@ use core::sync::atomic::{
 };
 
 use crate::assert::hal_panic;
+use crate::cpu::trap::Faulted;
 use crate::ds::link::Link;
+use crate::mem::peek::Peek;
 use crate::mem::pool::{BoxPool, PoolBox, Pooled};
 
 /// `RB_BLACK`.
@@ -2797,6 +2800,12 @@ pub struct SlistLink<T: Pooled> {
 }
 
 impl<T: Pooled> SlistLink<T> {
+    /// The address the link at `at + off` names, 0 for none: a debugger's read by address
+    /// (`hal::mem::peek`).
+    pub fn peek(p: &Peek<'_>, at: usize, off: usize) -> Result<usize, Faulted> {
+        p.usize(at.wrapping_add(off), offset_of!(Self, word))
+    }
+
     /// An empty link.
     pub const fn new() -> Self {
         Self {

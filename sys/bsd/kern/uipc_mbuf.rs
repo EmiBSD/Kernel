@@ -108,11 +108,8 @@
 //!   the C does not make (only the inherited `netinet/ip6.rs` names it).
 //! - `mbuf_dma_64bit_enable` stays here (amd64's `autoconf` calls it; it walks `ifnetlist`).
 
-use core::fmt;
-
 use kernel::net::mbuf as k;
 
-use crate::machine::db_machdep::PrFn;
 use crate::sys::errno::Errno;
 use crate::sys::mbuf::{Mbuf, mut_of, park, unpark};
 use kernel::base::prf::printf;
@@ -218,31 +215,6 @@ pub fn mbuf_dma_64bit_enable() {
 
     printf(format_args!("enable mbufs in high memory\n"));
     m_pool_noconstraints();
-}
-
-/// A `fmt::Write` over ddb's `pr` (the printers' output).
-struct Pr(PrFn);
-
-impl fmt::Write for Pr {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        (self.0)(format_args!("{s}"));
-        Ok(())
-    }
-}
-
-/// `m_print` (`DDB`): prints one mbuf.
-pub fn m_print(m: &Mbuf, pr: PrFn) {
-    let _ = k::m_print(m, &mut Pr(pr));
-}
-
-/// `m_print_chain` (`DDB`): one line per mbuf of a chain and a total.
-pub fn m_print_chain(v: Option<&Mbuf>, deep: bool, pr: PrFn) {
-    let _ = k::m_print_chain(v, deep, &mut Pr(pr));
-}
-
-/// `m_print_packet` (`DDB`): one line per packet of a list (or every chain, when `deep`).
-pub fn m_print_packet(v: Option<&Mbuf>, deep: bool, pr: PrFn) {
-    let _ = k::m_print_packet(v, deep, &mut Pr(pr));
 }
 
 // mbuf queues

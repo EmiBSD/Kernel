@@ -52,8 +52,8 @@
 //! `arm_intr_parent_establish_fdt`/`_disestablish_fdt`, `arm_intr_route`,
 //! `arm_intr_cpu_enable`, `intr_barrier`, `intr_set_wakeup`). M12 adds, with PCI, the
 //! `imap` and `msi` variants (`arm_intr_establish_fdt_imap`/`_imap_cpu`/`_msi`/`_msi_cpu`)
-//! and `arm_intr_map_msi`; M11a adds the `MULTIPROCESSOR` IPIs
-//! (`intr_send_ipi_func`, `arm_send_ipi`, `arm_no_send_ipi`); the generic
+//! and `arm_intr_map_msi`; M11a adds the `MULTIPROCESSOR` IPIs, the
+//! kernel's since N9.11 (`kernel::dev::arm64::cpu`'s `arm_send_ipi`); the generic
 //! timer (`agtimer.c`, the kernel's `kernel::dev::arm64::agtimer` since N7.2b2b), which
 //! replaces `arm_dflt_delay`, attaches from `mainbus` (M5).
 //!
@@ -83,12 +83,12 @@
 //! `arm_intr_get_parent`, `arm_intr_map_msi`, `arm_intr_init_fdt`, `arm_intr_cpu_enable`,
 //! the wakeup functions and `MAX_INTERRUPT_CELLS` (every driver that establishes an
 //! interrupt is the kernel's and calls `kernel::dev::arm64::intr` itself). What stays is the
-//! `spl(9)` half `machine::intr` forwards to and `arm_send_ipi`, until N9.
+//! `spl(9)` half `machine::intr` forwards to, until N9.
 //!
 //! ## Deviations
 //! - `arm_intr_func` is `hal::cpu::intr::IntrHardware`, implemented by the controller in the
 //!   kernel and installed by its attach (N7.2a3); `intr_send_ipi_func` is the kernel's slot
-//!   (`kernel::dev::arm64::intr::intr_send_ipi_func`), which [`arm_send_ipi`] reads; `arm_smask`,
+//!   (`kernel::dev::arm64::intr::intr_send_ipi_func`); `arm_smask`,
 //!   `ci_cpl`, `ci_ipending` and the `arm_dflt_*` bodies are `hal::cpu::intr`'s.
 //! - `interrupt_controllers` is the kernel's registry (`controllers()`, every registered
 //!   controller and the pre-registrations, in the C's order) since N7.2a2:
@@ -103,11 +103,9 @@
 //!   (`hal::cpu::intr::splassert_check`, the report through `bsd`'s `splassert_fail` by the
 //!   `Printf` bridge): main's behaviour kept, not a gap.
 
-use crate::arch::arm64::include::cpu::{CpuInfo, curcpu};
+use crate::arch::arm64::include::cpu::curcpu;
 use crate::arch::arm64::include::intr::IPL_NONE;
 use hal::prf::splassert_fail;
-use kernel::assert::kpanic;
-use kernel::dev::arm64::intr as core_intr;
 
 /// `arm_smask[level]` (`hal::cpu::intr::smask`, the table's owner since N4.5c).
 #[inline]
@@ -184,21 +182,4 @@ pub fn arm_splassert_check(wantipl: i32, func: &str) {
     }
 }
 
-// IPI implementation (MULTIPROCESSOR)
-
-/// `arm_send_ipi`: sends IPI `id` (`ARM_IPI_*`) to `ci` through `intr_send_ipi_func`, the
-/// kernel's slot that the attaching controller sets (`arm_no_send_ipi` before it).
-#[cfg(feature = "multiprocessor")]
-pub fn arm_send_ipi(ci: &CpuInfo, id: i32) {
-    match core_intr::intr_send_ipi_func() {
-        Some(f) => f(ci.ci_cpuid.get() as usize, id),
-        None => arm_no_send_ipi(ci, id),
-    }
-}
-
-/// `arm_no_send_ipi`: the controller sends no IPIs.
-#[cfg(feature = "multiprocessor")]
-pub fn arm_no_send_ipi(_ci: &CpuInfo, _id: i32) {
-    kpanic(format_args!("arm_send_ipi() called: no ipi function"));
-}
 /* </CODE> */

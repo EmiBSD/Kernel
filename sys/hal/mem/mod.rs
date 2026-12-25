@@ -51,6 +51,9 @@ pub mod explicit_bzero;
 // The bootloader's device tree as bytes (N7.2b0): machine-independent, unused on amd64.
 pub mod fdtblob;
 pub mod overlay;
+// A debugger's reads of the types above by address (N9.11).
+#[forbid(unsafe_code)]
+pub mod peek;
 pub mod pod;
 // Translation tables a device walks, as pool items (N7.11b, smmu(4)).
 pub mod ptpool;

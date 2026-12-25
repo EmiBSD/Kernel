@@ -25,7 +25,6 @@ pub use hal::arch::arm64::include::_types;
 pub mod armreg;
 pub mod bus;
 pub mod cpu;
-pub mod db_machdep;
 pub use hal::arch::arm64::include::disklabel;
 pub use hal::arch::arm64::include::elf;
 pub mod exec;

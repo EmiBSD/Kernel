@@ -49,6 +49,7 @@
 //! Character input and editing for the debugger: `ddb/db_input.c`.
 //!
 //! Upstream: sys/ddb/db_input.c @ 3ce1f3f79392
+//! LZ: sys/ddb/db_input.rs@e8249449d905
 //!
 //! `db_readline` reads a line from the console with `cngetc`, echoing with `cnputc`, and
 //! edits it emacs style: `^B`/`^F` move back and forward, `^A`/`^E` to the start and the end,
@@ -59,19 +60,22 @@
 //!
 //! ## Deviations
 //! - The line buffer is a slice and `db_lbuf_start`, `db_lbuf_end`, `db_lc`, `db_le` are
-//!   indices into it ([`DbLine`]); the history ring and its three cursors are one
-//!   [`StaticCell`] (`DB_HISTORY`), `db_history_prev` an `Option` for the C's NULL.
+//!   indices into it ([`DbLine`]); `db_history_prev` is an `Option` for the C's NULL.
 //! - `db_readline` NUL-terminates the line only when the NUL fits: a full line plus its
 //!   newline fill the buffer, and C writes the NUL one byte past it. `^P`/`^N` stop copying
 //!   a history line at the end of the buffer (they never reach it: history lines come from
 //!   buffers of the same size).
 //! - `db_check_interrupt`, which older ddb had here, is not in the pinned file.
+//!
+//! ## Redesign
+//! - The history ring and its cursors are a [`DbHistory`], a member of the debugger's state,
+//!   with the three things a key asks of it: the line before ([`DbHistory::back`]), the one
+//!   after ([`DbHistory::forward`]) and a new one ([`DbHistory::save`]). Each works on the
+//!   ring and the line alone: the echo and the wait for a key are outside the state's lock.
 
-use crate::sys::staticcell::StaticCell;
-
-use crate::ddb::db_output::{db_force_whitespace, db_putchar};
-use crate::ddb::db_var::DB_HISTORY_SIZE;
-use kernel::dev::cons::{cngetc, cnputc};
+use super::output::{db_force_whitespace, db_putchar};
+use super::var::{DB_HISTORY_SIZE, Ddb};
+use crate::dev::cons::{cngetc, cnputc};
 
 /// `CTRL(c)`: the control character of `c`.
 const fn ctrl(c: u8) -> i32 {
@@ -88,6 +92,9 @@ const DEL_FWD: bool = false;
 /// `DEL_BWD`: delete backwards.
 const DEL_BWD: bool = true;
 
+/// The longest line `^P` and `^N` bring back: `db_line`'s size.
+const MAX_LINE: usize = 120;
+
 /// The line being edited: `db_lbuf_start` (index 0), `db_lbuf_end`, `db_lc` and `db_le`.
 struct DbLine<'a> {
     /// The input line buffer.
@@ -101,7 +108,7 @@ struct DbLine<'a> {
 }
 
 /// The history ring: `db_history`, `db_history_curr`, `db_history_last`, `db_history_prev`.
-struct DbHistory {
+pub struct DbHistory {
     /// `db_history`: lines, each ended by a NUL, wrapping around.
     buf: [u8; DB_HISTORY_SIZE],
     /// `db_history_curr`: start of current line.
@@ -113,32 +120,106 @@ struct DbHistory {
 }
 
 impl DbHistory {
+    /// No line.
+    pub(super) const fn new() -> Self {
+        Self {
+            buf: [0; DB_HISTORY_SIZE],
+            curr: 0,
+            last: 0,
+            prev: None,
+        }
+    }
+
     /// `INC_DB_CURR()`.
     fn inc_curr(&mut self) {
-        self.curr += 1;
-        if self.curr > DB_HISTORY_SIZE - 1 {
-            self.curr = 0;
-        }
+        self.curr = after(self.curr);
     }
 
     /// `DEC_DB_CURR()`.
     fn dec_curr(&mut self) {
-        if self.curr == 0 {
-            self.curr = DB_HISTORY_SIZE - 1;
-        } else {
-            self.curr -= 1;
+        self.curr = self.curr.checked_sub(1).unwrap_or(DB_HISTORY_SIZE - 1);
+    }
+
+    /// `^P`: moves to the line before the current one and copies it into `line`; its length, 0
+    /// before the oldest.
+    fn back(&mut self, line: &mut [u8]) -> usize {
+        self.dec_curr();
+        while self.curr != self.last {
+            self.dec_curr();
+            if self.buf[self.curr] == 0 {
+                break;
+            }
         }
+        let oldest = self.curr == self.last;
+        self.inc_curr();
+        if oldest { 0 } else { self.copy(line) }
+    }
+
+    /// `^N`: moves to the line after the current one and copies it into `line`; its length, 0
+    /// after the newest, `None` if the current line is that already.
+    fn forward(&mut self, line: &mut [u8]) -> Option<usize> {
+        while self.curr != self.last {
+            if self.buf[self.curr] == 0 {
+                break;
+            }
+            self.inc_curr();
+        }
+        if self.curr == self.last {
+            return None;
+        }
+        self.inc_curr();
+        Some(if self.curr == self.last {
+            0
+        } else {
+            self.copy(line)
+        })
+    }
+
+    /// Copies the line at `db_history_curr` into `line`; its length.
+    fn copy(&self, line: &mut [u8]) -> usize {
+        let mut p = self.curr;
+        let mut len = 0;
+        while self.buf[p] != 0 && len < line.len() {
+            line[len] = self.buf[p];
+            len += 1;
+            p = after(p);
+        }
+        len
+    }
+
+    /// A line was entered: saves it, unless it is empty or repeats the previous one unchanged.
+    fn save(&mut self, line: &[u8]) {
+        if Some(self.curr) == self.prev && self.repeats(line) {
+            self.curr = self.last;
+            return;
+        }
+        if !line.is_empty() {
+            self.prev = Some(self.last);
+            for &c in line.iter().chain(&[0]) {
+                self.buf[self.last] = c;
+                self.last = after(self.last);
+            }
+        }
+        self.curr = self.last;
+    }
+
+    /// Whether the line at `db_history_curr` is `line`.
+    fn repeats(&self, line: &[u8]) -> bool {
+        let mut p = self.curr;
+        for &c in line {
+            if self.buf[p] == 0 || self.buf[p] != c {
+                return false;
+            }
+            p = after(p);
+        }
+        self.buf[p] == 0
     }
 }
 
-/// The history. Only the CPU in the debugger edits a line (`db_active`), and `db_readline`
-/// is not re-entered while it runs.
-static DB_HISTORY: StaticCell<DbHistory> = StaticCell::new(DbHistory {
-    buf: [0; DB_HISTORY_SIZE],
-    curr: 0,
-    last: 0,
-    prev: None,
-});
+/// The place of the ring after `p`.
+fn after(p: usize) -> usize {
+    if p + 1 == DB_HISTORY_SIZE { 0 } else { p + 1 }
+}
 
 /// `db_putstring`: echoes `s`.
 fn db_putstring(s: &[u8]) {
@@ -178,23 +259,18 @@ impl DbLine<'_> {
         self.lc = 0;
     }
 
-    /// Copies the history line at `h.curr` into the buffer (the body of `^P` and `^N`).
-    fn copy_history(&mut self, h: &DbHistory) {
-        let mut p = h.curr;
-        self.le = 0;
-        while h.buf[p] != 0 && self.le < self.buf.len() {
-            self.buf[self.le] = h.buf[p];
-            self.le += 1;
-            p += 1;
-            if p == DB_HISTORY_SIZE {
-                p = 0;
-            }
-        }
-        self.lc = self.le;
+    /// Puts the line of the history that `^P` or `^N` moved to in the place of this one:
+    /// `with` is its buffer, `len` its length.
+    fn replace(&mut self, with: &[u8], len: usize) {
+        self.db_delete_line();
+        self.buf[..len].copy_from_slice(&with[..len]);
+        self.le = len;
+        self.lc = len;
+        db_putstring(&self.buf[..len]);
     }
 
     /// `db_inputchar`: handles one input character. Returns `true` at end-of-line.
-    fn db_inputchar(&mut self, h: &mut DbHistory, c: i32) -> bool {
+    fn db_inputchar(&mut self, ddb: &Ddb, c: i32) -> bool {
         match c {
             c if c == ctrl(b'b') => {
                 // back up one character
@@ -267,38 +343,16 @@ impl DbLine<'_> {
                 }
             }
             c if c == ctrl(b'p') => {
-                h.dec_curr();
-                while h.curr != h.last {
-                    h.dec_curr();
-                    if h.buf[h.curr] == 0 {
-                        break;
-                    }
-                }
-                self.db_delete_line();
-                if h.curr == h.last {
-                    h.inc_curr();
-                    self.le = 0;
-                    self.lc = 0;
-                } else {
-                    h.inc_curr();
-                    self.copy_history(h);
-                }
-                db_putstring(&self.buf[..self.le]);
+                let mut line = [0; MAX_LINE];
+                let line = &mut line[..self.buf.len().min(MAX_LINE)];
+                let len = ddb.with(|s| s.history.back(line));
+                self.replace(line, len);
             }
             c if c == ctrl(b'n') => {
-                while h.curr != h.last {
-                    if h.buf[h.curr] == 0 {
-                        break;
-                    }
-                    h.inc_curr();
-                }
-                if h.curr != h.last {
-                    h.inc_curr();
-                    self.db_delete_line();
-                    if h.curr != h.last {
-                        self.copy_history(h);
-                    }
-                    db_putstring(&self.buf[..self.le]);
+                let mut line = [0; MAX_LINE];
+                let line = &mut line[..self.buf.len().min(MAX_LINE)];
+                if let Some(len) = ddb.with(|s| s.history.forward(line)) {
+                    self.replace(line, len);
                 }
             }
             c if c == ctrl(b'r') => {
@@ -309,46 +363,7 @@ impl DbLine<'_> {
                 }
             }
             c if c == i32::from(b'\n') || c == i32::from(b'\r') => {
-                // Check whether current line is the same as previous saved line. If it is,
-                // don't save it.
-                if Some(h.curr) == h.prev {
-                    let mut pp = h.curr;
-                    let mut pc = 0;
-                    // Is it the same?
-                    while pc != self.le && h.buf[pp] != 0 {
-                        if h.buf[pp] != self.buf[pc] {
-                            break;
-                        }
-                        pp += 1;
-                        if pp == DB_HISTORY_SIZE {
-                            pp = 0;
-                        }
-                        pc += 1;
-                    }
-                    if h.buf[pp] == 0 && pc == self.le {
-                        // Repeated previous line. Don't save.
-                        h.curr = h.last;
-                        self.buf[self.le] = c as u8;
-                        self.le += 1;
-                        return true;
-                    }
-                }
-                if self.le != 0 {
-                    h.prev = Some(h.last);
-                    for p in 0..self.le {
-                        h.buf[h.last] = self.buf[p];
-                        h.last += 1;
-                        if h.last == DB_HISTORY_SIZE {
-                            h.last = 0;
-                        }
-                    }
-                    h.buf[h.last] = 0;
-                    h.last += 1;
-                    if h.last == DB_HISTORY_SIZE {
-                        h.last = 0;
-                    }
-                }
-                h.curr = h.last;
+                ddb.with(|s| s.history.save(&self.buf[..self.le]));
                 self.buf[self.le] = c as u8;
                 self.le += 1;
                 return true;
@@ -373,13 +388,13 @@ impl DbLine<'_> {
 
 /// `db_readline`: reads and edits a line from the console into `lstart`. Returns its length,
 /// the newline included.
-pub fn db_readline(lstart: &mut [u8]) -> usize {
-    db_readline_from(lstart, cngetc)
+pub fn db_readline(ddb: &Ddb, lstart: &mut [u8]) -> usize {
+    db_readline_from(ddb, lstart, cngetc)
 }
 
 /// The body of `db_readline`, reading characters from `getc`.
-fn db_readline_from(lstart: &mut [u8], mut getc: impl FnMut() -> i32) -> usize {
-    db_force_whitespace(); // synch output position
+fn db_readline_from(ddb: &Ddb, lstart: &mut [u8], mut getc: impl FnMut() -> i32) -> usize {
+    db_force_whitespace(ddb); // synch output position
 
     let end = lstart.len() - 1;
     let mut line = DbLine {
@@ -389,17 +404,9 @@ fn db_readline_from(lstart: &mut [u8], mut getc: impl FnMut() -> i32) -> usize {
         le: 0,
     };
 
-    loop {
-        let c = getc();
-        // SAFETY: only the CPU in the debugger reads a line, and nothing below re-enters
-        // db_readline, so this is the only reference to the history while it lives.
-        let h = unsafe { DB_HISTORY.get_mut() };
-        if line.db_inputchar(h, c) {
-            break;
-        }
-    }
+    while !line.db_inputchar(ddb, getc()) {}
 
-    db_putchar(i32::from(b'\n')); // synch output position
+    db_putchar(ddb, i32::from(b'\n')); // synch output position
 
     if line.le < line.buf.len() {
         line.buf[line.le] = 0;
@@ -414,13 +421,14 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::ddb::db_lex::db_test_lock;
+    use crate::ddb::var::tests::shown;
+    use crate::dev::cons::tests::recording_console;
 
     /// Runs `db_readline_from` on the keys `keys` with a buffer of `size` bytes; returns the line.
-    fn read(keys: &[u8], size: usize) -> Vec<u8> {
+    fn read(ddb: &Ddb, keys: &[u8], size: usize) -> Vec<u8> {
         let mut buf = [0u8; 120];
         let mut it = keys.iter();
-        let n = db_readline_from(&mut buf[..size], || {
+        let n = db_readline_from(ddb, &mut buf[..size], || {
             it.next().map_or(i32::from(b'\n'), |&c| c.into())
         });
         buf[..n].to_vec()
@@ -428,35 +436,61 @@ mod tests {
 
     #[test]
     fn editing_keys() {
-        let _g = db_test_lock();
-        assert_eq!(read(b"trace\n", 120), b"trace\n");
+        let ddb = &Ddb::new();
+        assert_eq!(read(ddb, b"trace\n", 120), b"trace\n");
         // ^H and DEL erase backwards
-        assert_eq!(read(b"trax\x08ce\x7f\x7fce\r", 120), b"trace\r");
+        assert_eq!(read(ddb, b"trax\x08ce\x7f\x7fce\r", 120), b"trace\r");
         // ^A, then insert at the start; ^E back at the end
-        assert_eq!(read(b"ace\x01tr\x05!\n", 120), b"trace!\n");
+        assert_eq!(read(ddb, b"ace\x01tr\x05!\n", 120), b"trace!\n");
         // ^B twice, ^D erases forwards, ^K to the end
-        assert_eq!(read(b"abcd\x02\x02\x04\n", 120), b"abd\n");
-        assert_eq!(read(b"abcd\x01\x06\x0b\n", 120), b"a\n");
+        assert_eq!(read(ddb, b"abcd\x02\x02\x04\n", 120), b"abd\n");
+        assert_eq!(read(ddb, b"abcd\x01\x06\x0b\n", 120), b"a\n");
         // ^W erases a word and the blanks after it, ^U the line, ^T twiddles
-        assert_eq!(read(b"show all  \x17regs\n", 120), b"show regs\n");
-        assert_eq!(read(b"junk\x15ok\n", 120), b"ok\n");
-        assert_eq!(read(b"tarce\x02\x02\x14\n", 120), b"trace\n");
+        assert_eq!(read(ddb, b"show all  \x17regs\n", 120), b"show regs\n");
+        assert_eq!(read(ddb, b"junk\x15ok\n", 120), b"ok\n");
+        assert_eq!(read(ddb, b"tarce\x02\x02\x14\n", 120), b"trace\n");
         // a full buffer rings the bell and keeps the room for the newline
-        assert_eq!(read(b"abcdef\n", 4), b"abc\n");
+        assert_eq!(read(ddb, b"abcdef\n", 4), b"abc\n");
     }
 
     #[test]
     fn history() {
-        let _g = db_test_lock();
-        assert_eq!(read(b"first\n", 120), b"first\n");
-        assert_eq!(read(b"second\n", 120), b"second\n");
+        let ddb = &Ddb::new();
+        assert_eq!(read(ddb, b"first\n", 120), b"first\n");
+        assert_eq!(read(ddb, b"second\n", 120), b"second\n");
         // ^P walks back (a repeated line is not saved again), ^N forward again
-        assert_eq!(read(b"\x10\n", 120), b"second\n");
-        assert_eq!(read(b"\x10\x10\n", 120), b"first\n");
+        assert_eq!(read(ddb, b"\x10\n", 120), b"second\n");
+        assert_eq!(read(ddb, b"\x10\x10\n", 120), b"first\n");
         // the history is now first, second, first
-        assert_eq!(read(b"\x10\x10\n", 120), b"second\n");
+        assert_eq!(read(ddb, b"\x10\x10\n", 120), b"second\n");
         // now first, second, first, second: back three, forward one
-        assert_eq!(read(b"\x10\x10\x10\x0e\n", 120), b"first\n");
+        assert_eq!(read(ddb, b"\x10\x10\x10\x0e\n", 120), b"first\n");
+    }
+
+    /// The ring wraps: what is kept is the newest lines, whole, and `^P` stops at the oldest:
+    /// 40 lines of 100 bytes fill it, and one of them is where the next goes.
+    #[test]
+    fn the_history_wraps_around() {
+        let ddb = &Ddb::new();
+        let line = |i: usize| std::format!("line {i:094}\n").into_bytes();
+        for i in 0..100 {
+            assert_eq!(read(ddb, &line(i), 120), line(i));
+        }
+        assert_eq!(read(ddb, &[&[0x10; 39][..], b"\n"].concat(), 120), line(61));
+        assert_eq!(read(ddb, &[&[0x10; 200][..], b"\n"].concat(), 120), b"\n");
+    }
+
+    /// What the operator sees: the echo, the erased line and the one in its place.
+    #[test]
+    fn the_echo() {
+        let ddb = &Ddb::new();
+        let _console = recording_console();
+        read(ddb, b"ab\x08c\n", 120);
+        assert_eq!(shown(), b"ab\x08 \x08c\n");
+        read(ddb, b"x\x10\n", 120);
+        assert_eq!(shown(), b"x\x08 \x08ac\n");
+        read(ddb, b"x\x0e\n", 120);
+        assert_eq!(shown(), b"x\n");
     }
 }
 /* </TESTS> */
