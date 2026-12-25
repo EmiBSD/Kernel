@@ -60,8 +60,16 @@
 //! - N6.2a: moved from `bsd`'s `sys/sys/un.rs` with the UNIX domain's redesign
 //!   (`kernel::net::unix`); `struct sockaddr_un` is [`AbiPod`](crate::base::pod::AbiPod) through
 //!   [`crate::abi_pod!`], so the kernel reads it in an address mbuf's bytes with no `unsafe`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::SaFamily;
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct sockaddr_un = SockaddrUn;
+    rust SUN_PATH_LEN, SockaddrUn::PATH_OFFSET;
+}
 
 /// The size of `sun_path`.
 pub const SUN_PATH_LEN: usize = 104;

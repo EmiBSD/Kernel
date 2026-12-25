@@ -61,10 +61,19 @@
 //! - LZ's images in `bsd`'s `sys/netinet/ip_var.rs` -> `hal`, `abi_pod!` images; the
 //!   `_KERNEL` part (the counters, `struct ip_moptions`, the reassembly queues) is
 //!   `kernel::netinet::ip_var`'s and `bsd`'s until their slices.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::netinet::in_::InAddr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h";
+    struct ipovly = Ipovly;
+    struct ipstat = Ipstat;
+    struct ipoption = Ipoption;
+}
 
 /// Structure stored in mbuf in `inpcb.ip_options` and passed to `ip_output` when ip options
 /// are in use: the most option bytes. The actual length of the options (including

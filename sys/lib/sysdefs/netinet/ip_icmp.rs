@@ -144,11 +144,28 @@
 //!   readers (pf's header union, TCP's path MTU) compile unchanged; the image is an
 //!   `abi_pod!`, no `unsafe`. LZ's `icmp_data()` (the address of the data that runs past the
 //!   structure) has no reader and is not kept.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::size_of;
 
 use crate::netinet::in_::InAddr;
 use crate::netinet::ip::Ip;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "netinet/in.h", "netinet/in_systm.h", "netinet/ip.h";
+    struct icmp_ra_addr = IcmpRaAddr;
+    struct ih_exthdr = IhExthdr;
+    struct ih_idseq = IhIdseq;
+    struct ih_pmtu = IhPmtu;
+    struct ih_rtradv = IhRtradv;
+    struct id_ts = IdTs;
+    struct id_ip = IdIp;
+    struct icmp = Icmp;
+    struct icmp_ext_hdr = IcmpExtHdr;
+    struct icmp_ext_obj_hdr = IcmpExtObjHdr;
+    rust ICMP_CKSUM_OFFSET, ICMP_HUN_OFFSET, ICMP_IP_OFFSET;
+}
 
 /// `ICMP_EXT_HDR_VERSION`: the RFC 4884 extension header's version (high nibble).
 pub const ICMP_EXT_HDR_VERSION: u8 = 0x20;

@@ -72,12 +72,18 @@
 //! - N6.3a: the interface commands followed, sized by `hal`'s images of `<net/if.h>`'s
 //!   structures (the same LP64 sizes as LZ's, asserted there); `bsd`'s file re-exports this
 //!   module.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_ior, _iow, _iowr};
 use crate::net::if_::{
     IfAfreq, IfClonereq, IfLaddrreq, IfParent, IfSffpage, Ifaliasreq, Ifconf, Ifgroupreq,
     Ifkalivereq, Ifmediareq, Ifreq,
 };
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioctl.h", "sys/socket.h", "net/if.h";
+}
 
 /// At oob mark?.
 pub const SIOCATMARK: u64 = _ior::<i32>(b's', 7);

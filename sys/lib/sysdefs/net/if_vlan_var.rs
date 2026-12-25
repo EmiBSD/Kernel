@@ -64,10 +64,17 @@
 //! - `struct vlanreq` is an `abi_pod!` image ([`Vlanreq`]) with its size and its member's
 //!   offset asserted at compile time: the kernel copies it in and out of the request's
 //!   `ifr_data` pointer as bytes, never through a cast.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::{offset_of, size_of};
 
 use crate::net::if_::IFNAMSIZ;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/socket.h", "net/if.h";
+    struct vlanreq = Vlanreq;
+}
 
 /// `VLANCTL_PROTO`: sysctl(3) tag, for compatibility purposes.
 pub const VLANCTL_PROTO: i32 = 1;

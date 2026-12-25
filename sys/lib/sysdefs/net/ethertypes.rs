@@ -69,6 +69,12 @@
 //! - LZ's `sys/net/ethertypes.rs` moved whole into `hal` (N6.3c), so `kernel::net`'s
 //!   Ethernet layer and bpf name the types; `bsd`'s `sys/net/ethertypes.rs` re-exports them
 //!   for its importers. The constants and the reference-backed test are LZ's.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+}
 
 /// IEEE 802.3 packet.
 pub const ETHERTYPE_8023: u16 = 0x0004;
