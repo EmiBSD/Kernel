@@ -373,21 +373,29 @@ impl State {
     #[inline]
     fn block(&self, indx: usize, addr: usize) -> &FreeBlock {
         kassert!(indx >= FIRST && self.block_of(indx, addr).is_some());
-        // SAFETY: every caller has `addr` from one of two places, both checked. A page the
-        // source has just given, or a block given back whose page `free` looked up: then
-        // `kmemusage` says the page is bucket `indx`'s, and the address is the start of one of
-        // the blocks `fill` cut it into: the records are this arena's own, since `init` clears
-        // the table it is given and nothing else writes one but `malloc` and `free`, under the
-        // mutex. Or the bucket's list: then `block_of` has just answered that the page is bucket
-        // `indx`'s and that a block can start there. So `addr` is aligned to 16 at least, and
-        // the 16 bytes are inside a page that `source_page` checked, whose provenance `pages`
-        // exposed and which is never given back (`free` returns only blocks past
-        // `MAXALLOCSAVE`, whose pages are on no list). The bytes are the allocator's
-        // to name: the block is free, or its last holder has just given it up (`free` consumes
-        // the one handle to it), or nobody has seen it yet; and `&self` is the state inside the
-        // mutex, so no other CPU has a block of the list. What is read is any bytes, which are
-        // valid integers, and what is written goes through atomics, so even a holder that
-        // still writes after its `free` changes a value and nothing else.
+        // SAFETY: every caller has `addr` from one of three places. A page the source has just
+        // given, or a block given back whose page `free` looked up: then `kmemusage` says the
+        // page is bucket `indx`'s, and the address is the start of one of the blocks `fill` cut
+        // it into: the records are this arena's own, since `init` clears the table it is given
+        // and nothing else writes one but `malloc` and `free`, under the mutex. Or a link of the
+        // bucket's list, or its first: then `block_of` has just answered that the page is bucket
+        // `indx`'s and that a block can start there. Or `last`, which `push_tail` names without
+        // looking it up again while the list has a block: it is an address that a push of this
+        // bucket named here, as one of the first two, and the page of a block of a bucket stays
+        // that bucket's for good. It is still on the list, since blocks leave it from its start
+        // and the last one's leaving empties it (through links that only a holder's write after
+        // its `free` can change, which is not safe code's to do); both words are the state's
+        // own, in no block's bytes, and `init` empties every list with the records.
+        //
+        // So `addr` is aligned to 16 at least, and the 16 bytes are inside a page that
+        // `source_page` checked, whose provenance `pages` exposed and which is never given back
+        // (`free` returns only blocks past `MAXALLOCSAVE`, whose pages are on no list). The
+        // bytes are the allocator's to name: the block is free, or its last holder has just
+        // given it up (`free` consumes the one handle to it), or nobody has seen it yet; and
+        // `&self` is the state inside the mutex, so no other CPU has a block of the list. What
+        // is read is any bytes, which are valid integers, and what is written goes through
+        // atomics, so even a holder that still writes after its `free` changes a value and
+        // nothing else.
         unsafe { &*ptr::with_exposed_provenance::<FreeBlock>(addr) }
     }
 
