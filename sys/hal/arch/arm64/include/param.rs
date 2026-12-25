@@ -55,14 +55,20 @@
 //! LZ: sys/arch/arm64/include/param.rs@3c62ede68802
 //!
 //! ## Redesign
-//! - LZ's `include/param.rs` holds every constant of the header and the `MachineParam`
-//!   implementation for `bsd`'s `Machine`. The page geometry and `KERNBASE` moved here at N3.1
-//!   (decision 27's pattern), since `hal`'s page arithmetic (`sys/hal/vm/param.rs`), its pmap
-//!   and `pte.rs` (`PTE_RPGN` reads `PAGE_MASK`) need them and `hal` names nothing of `bsd`;
-//!   `bsd`'s file keeps the rest and the trait implementation (the orphan rule pins it to
-//!   `bsd`) and re-exports these. `sys/machine/mod.rs` asserts at compile time that the two
-//!   agree.
-//! - N4.7a: `MSGBUFSIZE`, the size of `kernel::base::log`'s message buffer (a static there).
+//! - LZ gives the header's constants to generic code through a trait (`MachineParam`) that each
+//!   machine implements. Here they are plain constants of the machine's module, which `hal`
+//!   and the kernel read as `hal::arch::current::param` (N3.1 to N9.12): the machine is
+//!   selected once, by which `arch` is `current`.
+//!
+//! ## Deviations
+//! - `_MACHINE` and `_MACHINE_ARCH` (unquoted tokens for the preprocessor), `MID_MACHINE`
+//!   (a.out) and `USPACE_ALIGN`'s macro have no counterpart; `STACKALIGN` is
+//!   `hal::arch::arm64::sig`'s and `switch`'s.
+
+/// `MACHINE`: the machine's name (`hw.machine`).
+pub const MACHINE: &str = "arm64";
+/// `MACHINE_ARCH`: the processor architecture's name.
+pub const MACHINE_ARCH: &str = "aarch64";
 
 /// log2 of the page size.
 pub const PAGE_SHIFT: usize = 12;
@@ -73,6 +79,14 @@ pub const PAGE_MASK: usize = PAGE_SIZE - 1;
 
 /// Start of kernel virtual space.
 pub const KERNBASE: usize = 0xffff_ff80_0000_0000;
+
+/// Pages of a thread's u-area: the `struct user` at its bottom and the kernel stack above.
+pub const UPAGES: usize = 6;
+/// Bytes of a thread's u-area.
+pub const USPACE: usize = UPAGES * PAGE_SIZE;
+
+/// Mbuf clusters at most, before `kern.maxclusters` changes it.
+pub const NMBCLUSTERS: usize = 64 * 1024;
 
 /// Default message buffer size.
 pub const MSGBUFSIZE: usize = 16 * PAGE_SIZE;
@@ -91,6 +105,10 @@ mod tests {
             ("PAGE_SHIFT", PAGE_SHIFT as i64),
             ("PAGE_SIZE", PAGE_SIZE as i64),
             ("KERNBASE", KERNBASE as i64),
+            ("UPAGES", UPAGES as i64),
+            ("USPACE", USPACE as i64),
+            ("NMBCLUSTERS", NMBCLUSTERS as i64),
+            ("MSGBUFSIZE", MSGBUFSIZE as i64),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

@@ -118,10 +118,9 @@
 //!   which the boot glue calls after the pools; until then `TTBR0_EL1` holds `locore0.S`'s
 //!   identity table, as the C's. Every device is mapped in the kernel half from
 //!   `pmap_bootstrap` on, by the kernel map's token, as the C's `pmap_bootstrap_bs_map`: the
-//!   serial console since N7.3c and `bsd`'s `generic_space_map`
-//!   (`sys/bsd/arch/arm64/arm64/bus_space.rs`, the early frame buffer console's) since
-//!   N7.9ac0, when the boot glue's lower-half device map (LZ's) went. It also resizes `T0SZ`
-//!   to `USER_SPACE_BITS`, as the C's.
+//!   serial console since N7.3c and the early frame buffer console since N7.9ac0, when the
+//!   boot glue's lower-half device map (LZ's) went. It also resizes `T0SZ` to
+//!   `USER_SPACE_BITS`, as the C's.
 //! - `vmmap` is the kernel virtual window below `virtual_avail` that `bus_space`'s
 //!   `generic_space_map` takes device mappings from ([`VMMAP`], [`VMMAP_SIZE`]), 1024 pages
 //!   where the C keeps one page (`pmap_bootstrap_bs_map`). Since N7.0 only the kernel map's

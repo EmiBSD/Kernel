@@ -58,13 +58,11 @@ use std::vec::Vec;
 use bsd::kern::kern_lock::{mtx_enter, mtx_leave};
 use bsd::kern::kern_synch::{sleep_finish, sleep_setup, unsleep, wakeup};
 use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::machine::cpu::curcpu;
-use bsd::machine::intr::{IPL_NONE, IPL_SCHED};
-use bsd::machine::{Cpu, Machine};
 use bsd::sys::mutex::Mutex;
 use bsd::sys::param::PWAIT;
 use bsd::sys::proc::{P_INSCHED, Proc, Process, SONPROC};
 use bsd::sys::systm::INFSLP;
+use hal::cpu::intr::{IPL_NONE, IPL_SCHED};
 use hal::cpu::thread::sched_lock;
 use kernel::sched::{remrunqueue, setrunqueue};
 
@@ -131,7 +129,6 @@ fn main() {
     }
     let wanted = |n: &str| args.is_empty() || args.iter().any(|a| a == n);
 
-    let ci = curcpu();
     let threads: Vec<&'static Proc> = (0..N).map(|_| thread()).collect();
     let prio = 50u8;
 
@@ -189,7 +186,7 @@ fn main() {
     if wanted(names[2]) {
         let p = threads[0];
         p.set_stat(SONPROC);
-        Machine::set_curproc(ci, Some(p));
+        hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
         let ident = ptr::from_ref(&threads).cast::<core::ffi::c_void>();
         let r = measure(N * ROUNDS, || {
             let t = Instant::now();
@@ -203,14 +200,14 @@ fn main() {
             }
             t.elapsed()
         });
-        Machine::set_curproc(ci, None);
+        hal::cpu::thread::set_current_static::<Proc>(None);
         report(names[2], r);
     }
 
     if wanted(names[3]) {
         let p = threads[0];
         p.set_stat(SONPROC);
-        Machine::set_curproc(ci, Some(p));
+        hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
         let ident = ptr::from_ref(&threads).cast::<core::ffi::c_void>();
         let r = measure(N * ROUNDS, || {
             let t = Instant::now();
@@ -221,7 +218,7 @@ fn main() {
             }
             t.elapsed()
         });
-        Machine::set_curproc(ci, None);
+        hal::cpu::thread::set_current_static::<Proc>(None);
         report(names[3], r);
     }
 

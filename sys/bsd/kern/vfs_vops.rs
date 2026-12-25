@@ -1288,7 +1288,7 @@ mod tests {
         // The buffer passes as it came: lent, its token left parked for its owner.
         kernel::fs::bio::bio_test_reset();
         kernel::fs::bufq::bufq_test_reset();
-        crate::sys::buf::bufinit();
+        kernel::fs::bio::bufinit(kernel::vm::page::PHYSMEM.load(Ordering::Relaxed));
         let bp = geteblk(DEV_BSIZE);
         assert_eq!(VOP_STRATEGY(vp, bp), Ok(()));
         bp.set_vp_unheld(Some(&vp.bufs));

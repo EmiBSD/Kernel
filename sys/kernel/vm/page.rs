@@ -730,7 +730,7 @@ impl VmPhysseg {
     };
 }
 
-/// Why [`uvm_page_physload`] ignored a segment (the caller prints the C's lines).
+/// Why [`uvm_page_physload`] ignored a segment ([`physload`] prints the C's lines).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PhysloadError {
     /// `vm_nphysseg == VM_PHYSSEG_MAX`: "unable to load physical memory segment".
@@ -1425,6 +1425,31 @@ pub fn boot_segments(out: &mut [VmPhysseg; MAX_SEGS]) -> usize {
     let b = BOOT.lock();
     out[..b.n].copy_from_slice(&b.segs[..b.n]);
     b.n
+}
+
+/// `uvm_page_physload` as the machine's boot code calls it: the pages `[start, end)`, all of
+/// them free, under the machine's segment policy. A segment that is refused is ignored, with
+/// the C's lines.
+pub fn physload(start: usize, end: usize) {
+    let policy = super::init::machine().segs;
+    match uvm_page_physload(start, end, start, end, 0, policy) {
+        Ok(()) => {}
+        Err(PhysloadError::Full { max }) => {
+            printf(format_args!(
+                "uvm_page_physload: unable to load physical memory segment\n"
+            ));
+            printf(format_args!(
+                "\t{max} segments allocated, ignoring {start:#x} -> {end:#x}\n"
+            ));
+            printf(format_args!("\tincrease VM_PHYSSEG_MAX\n"));
+        }
+        Err(PhysloadError::AfterInit) => {
+            printf(format_args!(
+                "uvm_page_physload: can not malloc vm_page structs for segment\n"
+            ));
+            printf(format_args!("\tignoring {start:#x} -> {end:#x}\n"));
+        }
+    }
 }
 
 /// `uvm_page_physdump`: prints the physical memory config (XXXCDC: TMP TMP TMP DEBUG DEBUG

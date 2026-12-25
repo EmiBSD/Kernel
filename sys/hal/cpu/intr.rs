@@ -172,9 +172,10 @@ mod levels {
     pub const IPL_FLAGMASK: i32 = 0xf00;
 }
 
-/// The levels of arm64 (`<machine/intr.h>`).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-mod levels {
+/// The levels of arm64 (`<machine/intr.h>`), and in the host tests, which hold them to the
+/// header.
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+mod arm64_levels {
     /// `IPL_SOFTCLOCK`.
     pub const IPL_SOFTCLOCK: i32 = 2;
     /// `IPL_SOFTNET`.
@@ -206,6 +207,9 @@ mod levels {
     /// `IPL_FLAGMASK`: the flags part.
     pub const IPL_FLAGMASK: i32 = 0xf00;
 }
+
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use arm64_levels as levels;
 
 /// The levels of amd64 (`<machine/intrdefs.h>`): its `spl(9)` is N10's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
@@ -922,6 +926,40 @@ mod tests {
             assert_eq!(said, ctl > 0);
         }
         setipl(IPL_NONE);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn arm64_s_levels_match_the_c_header() {
+        use super::arm64_levels as l;
+        let defs = crate::reftest::defines("sys/arch/arm64/include/intr.h");
+        let ours: &[(&str, i32)] = &[
+            ("IPL_NONE", super::IPL_NONE),
+            ("IPL_SOFTCLOCK", l::IPL_SOFTCLOCK),
+            ("IPL_SOFTNET", l::IPL_SOFTNET),
+            ("IPL_SOFTTTY", l::IPL_SOFTTTY),
+            ("IPL_BIO", l::IPL_BIO),
+            ("IPL_NET", l::IPL_NET),
+            ("IPL_TTY", l::IPL_TTY),
+            ("IPL_VM", l::IPL_VM),
+            ("IPL_AUDIO", l::IPL_AUDIO),
+            ("IPL_CLOCK", l::IPL_SCHED),
+            ("IPL_HIGH", l::IPL_HIGH),
+            ("IPL_IPI", l::IPL_IPI),
+            ("IPL_IRQMASK", l::IPL_IRQMASK),
+            ("IPL_FLAGMASK", l::IPL_FLAGMASK),
+            ("IPL_MPSAFE", super::IPL_MPSAFE),
+            ("IPL_WAKEUP", super::IPL_WAKEUP),
+        ];
+        for (name, value) in ours {
+            assert_eq!(
+                crate::reftest::int(&defs, name),
+                Some(i64::from(*value)),
+                "{name}"
+            );
+        }
+        assert_eq!(l::IPL_MPFLOOR, l::IPL_TTY);
+        assert_eq!(l::NIPL as i32, l::IPL_IPI + 1);
     }
 }
 /* </TESTS> */

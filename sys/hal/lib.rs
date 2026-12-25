@@ -69,7 +69,6 @@
 )]
 
 pub mod arch;
-pub mod machine;
 #[forbid(unsafe_code)]
 pub mod syscall;
 

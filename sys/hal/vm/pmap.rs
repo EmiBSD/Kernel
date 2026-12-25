@@ -118,7 +118,7 @@
 //!   Rust). Loads and stores stay separate, so the counts are as approximate as the C's.
 //!
 //! ## Redesign
-//! - LZ's `machine::Pmap` trait (`sys/machine/pmap.rs`) is implemented in `bsd` by each
+//! - LZ's `machine::Pmap` trait (`sys/machine/pmap.rs`) was implemented by each
 //!   machine over its `struct pmap`, handed out as `&'static Pmap` from a pool
 //!   (`pmap_create`), freed by `pmap_destroy(&'static Pmap)`. Here a user pmap is a
 //!   [`PmapRef`], a counted handle with a static arm for the kernel pmap

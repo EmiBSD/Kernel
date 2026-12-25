@@ -41,8 +41,9 @@
 //! Upstream: sys/arch/arm64/include/cpu.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/cpu.rs@3c62ede68802
 //!
-//! A machine's `struct cpu_info` (`bsd`'s until its hardware moves, N4.8 and N7) holds a
-//! [`CpuCore`] as its first member (`#[repr(C)]`, checked at compile time there), so the
+//! A [`CpuCore`] is what is left of `struct cpu_info` here: arm64's cpu(4) (the kernel's) makes
+//! one per CPU and keeps the members only it names beside, by CPU number. A machine that keeps
+//! a record around it (amd64's, until N10) holds it first (`#[repr(C)]`), so in both the
 //! CPU's address is its core's: `TPIDR_EL1` (arm64) keeps naming the `cpu_info`, as
 //! `curcpu()` reads it in the C, and the assembly reaches `ci_curproc` and `ci_curpcb` at
 //! `offset_of!(CpuCore, ..)`, the same whether the code naming them is `bsd`'s or `hal`'s.

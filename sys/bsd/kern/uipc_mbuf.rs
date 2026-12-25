@@ -235,7 +235,7 @@ pub(crate) mod tests {
     /// Real memory, the console (so that a kernel panic in a test says why) and `mbinit`.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {
         let guard = setup_real_memory();
-        crate::machine::cons::consinit();
+        crate::arch::host::consinit();
         mbinit_again();
         guard
     }

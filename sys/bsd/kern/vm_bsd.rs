@@ -417,10 +417,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `bsd`'s side of the kernel's virtual memory system (`kernel::vm`, N3.5): the system call
-//! table's adapters (which pass the thread and its address space), `struct process`'s
-//! address space hand-overs and the boot order, each a thin call into the kernel or one call
-//! of `bsd`'s (since N5.0 nothing of `struct proc` is answered through a bridge here).
+//! `bsd`'s side of the kernel's virtual memory system (`kernel::vm`, N3.5): the limits of
+//! process 0, and the page and kernel memory allocators with LZ's signatures for the
+//! self-test, each a thin call into the kernel.
 //!
 //! Upstream: sys/uvm/uvm_mmap.c @ 3ce1f3f79392
 //! Upstream: sys/uvm/uvm_unix.c @ 3ce1f3f79392
@@ -452,26 +451,18 @@
 //!   `kernel::base::sysctl`.
 //! - The fifteen `sysent[]` entries of the vm system calls (`sys_mmap`, ..., `sys_obreak`) are
 //!   gone since N9.9: `kernel::api::vm`'s functions call `kernel::vm::mmap`/`unix`.
-//! - `uvm_init` in the C's order around the kernel's two steps, `uvm_purge`, `uvm_exit`,
-//!   `uvm_init_limits` and `fork1`'s share-or-copy (operations on `struct proc`, `struct process` and `struct plimit`), the
-//!   u-area with the legacy pointer.
-//! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here: the page system's
-//!   machine inputs (`uvm_page.c`: the segment policy and `uvm_page_physload`'s lines,
-//!   `uvm_page_init` over the machine's constraints, `uvm_pagealloc`
+//! - `uvm_init_limits`, over `struct plimit`. `uvm_init` is the kernel's since N9.12
+//!   (`kernel::vm::init`), with the machine's numbers.
+//! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here: `uvm_pagealloc`
 //!   with the `(obj, anon)` pair (N5.1: `uvm_pagealloc_multi` is the kernel's `vm::page`'s,
 //!   with the buffer cache; N7.boot9: `uvm_shutdown` too, for the kernel's `boot(9)`),
 //!   `paddr_is_dma_reachable`, `uvm_pmr_print`); the vnode as the
 //!   kernel's pager reaches it (`uvm_vnode.c`: `impl VnodeOps for Vnode`; N5.0: `BsdSysInfo` is
 //!   gone, the pager reads `kernel::time::tc` and `kernel::base::reboot` itself) and the
 //!   file systems' `uvn_attach`/`uvm_vnp_*` with `bsd`'s signatures; and `uvm_km.c`'s `bsd`
-//!   shapes (`kp_dma*` over the machine's `dma_constraint`, `km_alloc`/`km_free` with the
-//!   legacy pointer, `vm_min_kernel_address`).
+//!   shapes (`km_alloc`/`km_free` with the legacy pointer).
 //!
 //! ## Deviations
-//! - `uvm_page_physload` after `uvm_init` needs `km_alloc` for the segment's pages: the
-//!   segment is ignored, with the C's lines, as the C does when that allocation fails (LZ's
-//!   deviation, kept).
-
 //! - `uvn_attach` of a block device needs the device switch (`bdevsw[].d_type`, `DIOCGPART`
 //!   through `d_ioctl`, `conf.c`): reported by the kernel's pager, and the attach fails (NULL)
 //!   as for a device that is not a disk (LZ's). `uvm_vnp_sync(NULL)` is `uvm_vnp_sync(None)`;
@@ -502,86 +493,18 @@
 //!   so `bsd`'s `unsafe impl SysctlPlain for UvmexpCopy` is gone.
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
-use hal::vm::param::{round_page, trunc_page};
-use hal::vm::uvmexp::UVMEXP;
-use kernel::vm::anon::Anon;
-use kernel::vm::init::VmMachine;
-use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode, pa_mode};
-use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
-use kernel::vm::object::Object;
-use kernel::vm::page::{MAX_SEGS, Owner, PhysloadError, SegPolicy, SegStrat, VmPage};
-
-use kernel::vm::types::Voff;
-
-use crate::machine::exec::MachineExec;
-use crate::machine::param::MachineParam;
-use crate::machine::{Machine, Pmap, VmParam};
-use crate::sys::param::{USPACE, USPACE_ALIGN};
-use crate::sys::resourcevar::Plimit;
-use crate::sys::types::Rlim;
-use crate::sys::types::Vaddr;
-use kernel::assert::kpanic;
-use kernel::base::prf::printf;
 use kernel::kassert;
 use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
+use kernel::vm::anon::Anon;
+use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode};
+use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
+use kernel::vm::object::Object;
+use kernel::vm::page::{Owner, VmPage};
+use kernel::vm::types::Voff;
 
-/// The machine's constants `kernel::vm` reads (`kernel::vm::init::VmMachine`), handed down
-/// by [`uvm_init`].
-pub static VM_MACHINE: VmMachine = VmMachine {
-    ldpgsz: <Machine as MachineExec>::LDPGSZ,
-    uspace: USPACE,
-    uspace_align: USPACE_ALIGN,
-    have_uspace_guard: <Machine as MachineParam>::HAVE_USPACE_GUARD,
-    dma_constraint: <Machine as Pmap>::DMA_CONSTRAINT,
-};
-
-/// `uvm_init`: init the VM system. Called from `kern/init_main.c`: the bridges and the
-/// machine's constants first, the page system over the machine's constraints, the kernel's
-/// first step, `pmap_init`, the kernel memory allocators, the kernel's last step (the C's
-/// order).
-pub fn uvm_init() {
-    // Ensure that the hardware set the page size.
-    if UVMEXP.pagesize.load(Ordering::Relaxed) == 0 {
-        kpanic(format_args!("uvm_init: page size not set"));
-    }
-
-    // averunnable.fscale = FSCALE: M5.
-
-    // The u-areas `fork1` gives its threads (hal::cpu::thread's E4 provider).
-    let _ = hal::cpu::thread::register_uarea_memory(&kernel::vm::glue::UAREAS);
-    kernel::vm::init::uvm_machine_init(&VM_MACHINE);
-
-    // Init the page sub-system. This includes allocating the vm_page structures, and setting
-    // up all the page queues (and locks). Available memory will be put in the "free" queue,
-    // kvm_start and kvm_end will be set to the area of kernel virtual memory which is
-    // available for general use.
-    let mut kvm_start = Vaddr::new(0);
-    let mut kvm_end = Vaddr::new(0);
-    uvm_page_init(&mut kvm_start, &mut kvm_end);
-
-    // The map sub-system, kernel_map and the kernel object, the fault's tuning.
-    let base = VM_MIN_KERNEL_ADDRESS.load(Ordering::Relaxed);
-    kernel::vm::init::uvm_init_early(Vaddr::new(base), (kvm_start, kvm_end));
-
-    // Init the pmap module. The pmap module is free to allocate memory for its private use
-    // (e.g. pvlists).
-    crate::machine::pmap::pmap_init();
-
-    // step 6: init uvm_km_page allocator memory.
-    let _ = crate::unported!("uvm_km_page_init");
-
-    // Make kernel memory allocators ready for use. After this call the malloc memory allocator
-    // can be used.
-    kernel::base::malloc::kmeminit();
-
-    // step 7.5: init the dma allocator, which is backed by pools.
-    kernel::base::dma_alloc::dma_alloc_init();
-
-    // The pagers, the amaps, the kernel's swap object, the anons, the best-fit switches.
-    kernel::vm::init::uvm_init_late(crate::machine::intr::IPL_MPFLOOR);
-}
+use crate::sys::resourcevar::Plimit;
+use crate::sys::types::{Rlim, Vaddr};
 
 /// `uvm_init_limits`: init per-process VM limits, the kernel's numbers
 /// (`kernel::vm::glue::default_limits`) on `limit0`.
@@ -599,37 +522,6 @@ pub fn uvm_init_limits(limit0: &mut Plimit) {
     set(RLIMIT_RSS, l.rss_cur as Rlim, None);
 }
 
-/*
- * The page system's machine inputs (uvm_page.c, uvm_page.h): the kernel's page system
- * (kernel::vm::page) over the machine's segment policy and DMA constraints, and bsd's buffer
- * cache statistics.
- */
-
-// Physical memory segment strategies: how vm_physmem[] is kept.
-
-/// Random: put it at the end (if this is "1" then we revert to a "contig" case).
-pub const VM_PSTRAT_RANDOM: i32 = 1;
-/// Binary search (sorted by address).
-pub const VM_PSTRAT_BSEARCH: i32 = 2;
-/// Linear search (sorted by largest segment first).
-pub const VM_PSTRAT_BIGFIRST: i32 = 3;
-
-/// `VM_PHYSSEG_MAX` of the selected machine.
-pub const VM_PHYSSEG_MAX: usize = <Machine as VmParam>::VM_PHYSSEG_MAX;
-/// `VM_PHYSSEG_STRAT` of the selected machine.
-pub const VM_PHYSSEG_STRAT: i32 = <Machine as VmParam>::VM_PHYSSEG_STRAT;
-
-/// The machine's segment policy, as the kernel's page system takes it (an unknown strategy,
-/// the C's "unknown physseg strategy selected!" panic, fails the build: see the end).
-const SEG_POLICY: SegPolicy = SegPolicy {
-    max: VM_PHYSSEG_MAX,
-    strat: match VM_PHYSSEG_STRAT {
-        VM_PSTRAT_BSEARCH => SegStrat::Bsearch,
-        VM_PSTRAT_BIGFIRST => SegStrat::Bigfirst,
-        _ => SegStrat::Random,
-    },
-};
-
 /// The C's `(obj, anon)` pair (at most one of them) as the kernel's [`Owner`].
 pub fn owner<'a>(obj: Option<&'a Object>, anon: Option<&'a Anon>) -> Owner<'a> {
     kassert!(obj.is_none() || anon.is_none());
@@ -637,54 +529,6 @@ pub fn owner<'a>(obj: Option<&'a Object>, anon: Option<&'a Anon>) -> Owner<'a> {
         (Some(o), _) => Owner::Object(o),
         (None, Some(a)) => Owner::Anon(a),
         (None, None) => Owner::None,
-    }
-}
-
-/// `uvm_page_init`: init the page system (the kernel's, with the machine's DMA constraints
-/// and the buffer cache's statistics). Called from `uvm_init()`. Returns the range of kernel
-/// virtual memory left after the boot allocations in `kvm_startp`/`kvm_endp`.
-pub fn uvm_page_init(kvm_startp: &mut Vaddr, kvm_endp: &mut Vaddr) {
-    // The page system steals its boot memory through the pmap (the host double bootstraps it
-    // here, as no boot path does).
-    <Machine as Pmap>::pmap_bootstrap_lazy();
-    kernel::vm::page::uvm_page_init(<Machine as Pmap>::UVM_MD_CONSTRAINTS);
-
-    // pass up the values of virtual_space_start and virtual_space_end (what the last
-    // pmap_steal_memory left) to the upper layers of the VM.
-    let (start, end) = <Machine as Pmap>::pmap_steal_bounds();
-    *kvm_startp = Vaddr::new(round_page(start.as_usize()));
-    *kvm_endp = Vaddr::new(trunc_page(end.as_usize()));
-}
-
-/// `uvm_page_physload`: load physical memory into VM system. All args are PFs; all pages in
-/// start/end get vm_page structures; areas marked by avail_start/avail_end get added to the
-/// free page pool; we are limited to `VM_PHYSSEG_MAX` physical memory segments.
-pub fn uvm_page_physload(
-    start: usize,
-    end: usize,
-    avail_start: usize,
-    avail_end: usize,
-    flags: i32,
-) {
-    match kernel::vm::page::uvm_page_physload(start, end, avail_start, avail_end, flags, SEG_POLICY)
-    {
-        Ok(()) => {}
-        Err(PhysloadError::Full { max }) => {
-            printf(format_args!(
-                "uvm_page_physload: unable to load physical memory segment\n"
-            ));
-            printf(format_args!(
-                "\t{} segments allocated, ignoring {:#x} -> {:#x}\n",
-                max, start, end
-            ));
-            printf(format_args!("\tincrease VM_PHYSSEG_MAX\n"));
-        }
-        Err(PhysloadError::AfterInit) => {
-            printf(format_args!(
-                "uvm_page_physload: can not malloc vm_page structs for segment\n"
-            ));
-            printf(format_args!("\tignoring {:#x} -> {:#x}\n", start, end));
-        }
     }
 }
 
@@ -707,34 +551,6 @@ const _: () = {
         core::mem::size_of::<core::cell::Cell<Option<VmspaceRef>>>()
             == core::mem::size_of::<*const KVmspace>()
     );
-    // The kernel's segment table holds the machine's.
-    assert!(VM_PHYSSEG_MAX <= MAX_SEGS);
-    // uvm_page_physload: unknown physseg strategy selected!
-    assert!(matches!(
-        VM_PHYSSEG_STRAT,
-        VM_PSTRAT_RANDOM | VM_PSTRAT_BSEARCH | VM_PSTRAT_BIGFIRST
-    ));
-};
-
-/*
- * The file systems' calls into the vnode pager with bsd's signatures (the vnode as the pager
- * reaches it, `VnodeOps`, is the kernel's own since N5.2: `kernel::fs::subr`).
- */
-
-/*
- * Kernel memory with bsd's shapes (uvm_km.c): the DMA modes over the machine's constraint,
- * km_alloc/km_free with the legacy pointer, and the kernel's first virtual address.
- */
-
-/// `vm_min_kernel_address`: base of kernel virtual memory (a runtime value: amd64 shifts the
-/// kernel map above its direct map, `init_x86_64`), read by [`uvm_init`].
-pub static VM_MIN_KERNEL_ADDRESS: AtomicUsize =
-    AtomicUsize::new(<Machine as VmParam>::VM_MIN_KERNEL_ADDRESS);
-
-/// `kp_dma_contig`: one physically contiguous DMA-reachable segment.
-pub static KP_DMA_CONTIG: KmemPaMode = KmemPaMode {
-    kp_maxseg: 1,
-    ..pa_mode(<Machine as Pmap>::DMA_CONSTRAINT)
 };
 
 /// `km_alloc`: allocate `sz` bytes of kernel memory with the given virtual, physical and
@@ -754,22 +570,17 @@ pub fn km_free(v: NonNull<u8>, sz: usize, kv: &KmemVaMode, kp: &KmemPaMode) {
     kernel::vm::km::km_free(Vaddr::new(v.as_ptr().addr()), sz, kv, kp);
 }
 
-/// The host tests' stand-in for the boot glue's `pmap_bootstrap`, which they never run:
-/// bootstraps the host pmap, so the kernel map's token is adopted before any path of the
-/// kernel's allocator that maps can run (a machine's boot glue does it before `uvm_init`).
-#[cfg(test)]
-pub(crate) fn uvm_km_test_init() {
-    <Machine as Pmap>::pmap_bootstrap_lazy();
-}
-
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Over the host's memory (`setup_real_memory`, which runs uvm_km_test_init).
+    // Over the host's memory (`setup_real_memory`).
+
+    use core::sync::atomic::Ordering;
 
     use hal::mem::malloc::MArray;
+    use hal::vm::uvmexp::UVMEXP;
 
     use super::*;
     use crate::kern::testmem::setup_real_memory;
@@ -799,7 +610,7 @@ mod tests {
     #[test]
     fn pgremove_intrsafe_runs_after_the_test_set_up() {
         let _g = setup_real_memory();
-        // The kernel's token is reachable once uvm_km_test_init ran: an empty range is a
+        // The kernel's token is reachable once the set-up ran: an empty range is a
         // kremove of nothing, not a panic.
         let va = Vaddr::new(0xffff_9800_0000_0000);
         uvm_km_pgremove_intrsafe(va, va);

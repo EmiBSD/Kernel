@@ -74,13 +74,11 @@ fn date_string(epoch: i64) -> String {
     )
 }
 
-/// The cfgs that said "amd64's" (`machine_x86`: the x86 machine interfaces; `bsd_machine_clock` and
-/// `bsd_machine_boot`: a machine whose clock and `boot(9)` are `bsd`'s, amd64's and the host
-/// double's). amd64's tree is in no crate since N9.0.4 (`sys/frozen/`), so nothing sets them;
-/// what is still written under them is dead text that goes with its file (`kern/hal_bridges.rs`
-/// and `kern/init_main.rs` at N9.14, `kern/selftest.rs` at N9.13), and they are declared for
-/// `unexpected_cfgs` until then.
-const NEVER_SET: [&str; 3] = ["machine_x86", "bsd_machine_clock", "bsd_machine_boot"];
+/// The cfg that said "amd64's" (`machine_x86`: the x86 machine interfaces). amd64's tree is in no
+/// crate since N9.0.4 (`sys/frozen/`), so nothing sets it; what is still written under it is dead
+/// text that goes with its file (`kern/init_main.rs` at N9.14, `kern/selftest.rs` at N9.13), and
+/// it is declared for `unexpected_cfgs` until then.
+const NEVER_SET: [&str; 1] = ["machine_x86"];
 
 /// An environment variable the build depends on, `default` when unset or empty.
 fn input(name: &str, default: &str) -> String {

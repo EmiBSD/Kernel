@@ -53,47 +53,18 @@
 /* <CODE> */
 //! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` is the kernel crate's
 //! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
-//! `kernel::base::sysctl_file`: `kern.file`). What is left here reaches a subsystem still in
-//! `bsd`, and goes with it:
-//! - the `machdep` tree: N9.12;
-//! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
-//!
-//! `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
+//! `kernel::base::sysctl_file`: `kern.file`). What is left here is the image's identity
+//! (`VERS`), handed to `kernel::base::vers`, until the image is a crate of its own (N9.14).
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
 //!
 //! ## Redesign
-//! - N4.6b: the dispatch is `kernel::base::sysctl`'s. The nodes here are registered with it
-//!   ([`sysctl_register_legacy`], called from the bridges' registration) as `SysctlNode`s:
-//!   `ProcNode`, a function that wants the calling thread.
-//! - N9.6: the nodes are written with the kernel's helpers (`kernel::base::sysctl::rdint`,
-//!   `rdstruct`, `bounded_arr`, ...) over a `SysctlReq`; their copies over `bsd`'s `copyin`
-//!   and `copyout` are gone, and so is the wrapper of `sysctl_vslock`, which `net_sysctl`
-//!   calls in the kernel.
+//! - N4.6b: the dispatch is `kernel::base::sysctl`'s, and since N9.12 it names every tree
+//!   itself, the machine's too: nothing is registered with it any more.
 
-use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::machine::Machine;
-use crate::machine::cpu::curproc;
-use crate::machine::param::MachineInfo;
-use crate::sys::errno::Errno;
-use crate::sys::sysctl::*;
-use kernel::assert::kpanic;
-use kernel::base::sysctl::{SysctlNode, SysctlReq};
+use crate::conf::vers::{CODENAME, OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use kernel::base::vers::Vers;
-
-/// A `sysctlfn` of a subsystem still in `bsd` (`cpu_sysctl`), a node
-/// (`kernel::base::sysctl::SysctlNode`): it takes the calling thread, `curproc`.
-struct ProcNode(Sysctlfn);
-
-impl SysctlNode for ProcNode {
-    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-        let Some(p) = curproc() else {
-            kpanic(format_args!("sysctl: no curproc"));
-        };
-        (self.0)(name, req.oldp, req.oldlenp, req.newp, req.newlen, p)
-    }
-}
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
 /// `conf/vers.rs`, and the machine's name.
@@ -102,14 +73,13 @@ static VERS: Vers = Vers {
     osrelease: OSRELEASE,
     osversion: OSVERSION,
     version: VERSION,
-    machine: <Machine as MachineInfo>::MACHINE,
+    codename: CODENAME,
+    machine: hal::arch::current::param::MACHINE,
 };
 
-/// Registers the machine's sysctl node with the kernel's dispatcher (`kernel::base::sysctl`)
-/// and tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with
-/// the other bridges); a second call changes nothing.
+/// Tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with the
+/// bridges); a second call changes nothing.
 pub fn sysctl_register_legacy() {
-    let _ = kernel::base::sysctl::register_machdep(&ProcNode(crate::machine::cpu::cpu_sysctl));
     let _ = kernel::base::vers::set(&VERS);
 }
 
@@ -118,8 +88,8 @@ pub fn sysctl_register_legacy() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `kern_sysctl.rs`: the image's identity, and `sysctl(2)` itself over
-    // `bsd`'s nodes. The helpers' tests are `kernel::base::sysctl`'s.
+    // Host tests for `kern_sysctl.rs`: the image's identity, and `sysctl(2)` itself over it.
+    // The dispatcher's and the helpers' tests are `kernel::base::sysctl`'s.
 
     use std::assert_eq;
     use std::sync::MutexGuard;
@@ -128,7 +98,9 @@ mod tests {
     use crate::kern::testmem::procinit;
     use crate::kern::testmem::setup_real_memory;
     use crate::kern::testmem::{test_process, test_setsid, test_thread};
+    use crate::sys::errno::Errno;
     use crate::sys::proc::Proc;
+    use crate::sys::sysctl::*;
     use hal::user::UserPtr;
     use kernel::proc::cred::CredRef;
     use kernel::proc::cred::Ucred;
@@ -154,7 +126,7 @@ mod tests {
 
     fn setup() -> MutexGuard<'static, ()> {
         let guard = setup_real_memory();
-        crate::machine::cons::consinit();
+        crate::arch::host::consinit();
         procinit();
         guard
     }
@@ -177,7 +149,7 @@ mod tests {
         assert_eq!(v.machine, "host");
     }
 
-    /// `sysctl(2)` over the nodes registered here, the kernel's dispatcher behind it.
+    /// `sysctl(2)` with the image's identity, the kernel's dispatcher behind it.
     #[test]
     fn sysctl_2_reads_kern_ostype() {
         let _g = setup();

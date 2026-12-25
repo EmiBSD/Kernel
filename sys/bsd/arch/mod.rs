@@ -17,20 +17,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Machine-dependent code, one directory per architecture: OpenBSD `sys/arch/<arch>/`.
+//! What is left of LZ's `sys/arch/` here: the machine of `bsd`'s host tests ([`host`]).
 //!
-//! amd64's tree is frozen until N10 in `sys/frozen/arch/amd64/`, in no crate (N9.0.4).
-//!
-//! Exactly one implementation is compiled in and re-exported as `current`. Nothing outside
-//! `sys/arch/` and `sys/machine/` may name these modules directly.
+//! arm64's is `hal`'s (`sys/hal/arch/arm64/`) and the kernel's (`kernel::dev::arm64`), whose
+//! functions the callers name, since N9.12. amd64's tree is frozen until N10 in
+//! `sys/frozen/arch/amd64/`, in no crate (N9.0.4).
 
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub mod arm64;
 #[cfg(not(target_os = "none"))]
 pub mod host;
-
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub use self::arm64 as current;
-#[cfg(not(target_os = "none"))]
-pub use self::host as current;
 /* </CODE> */

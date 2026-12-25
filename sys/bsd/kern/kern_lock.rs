@@ -172,8 +172,8 @@ pub fn db_mtx_leave(mtx: &DbMutex) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::intr::IPL_HIGH;
     use crate::sys::mutex::{mtx_curcpu, mtx_owner};
+    use hal::cpu::intr::IPL_HIGH;
 
     #[test]
     fn enter_and_leave_track_the_owner() {
@@ -204,8 +204,8 @@ mod tests {
         mtx_init(&m, 5);
         assert_eq!(mtx_owner(&m), 0);
         // `__MUTEX_IPL`: a level below `IPL_MPFLOOR` is raised to it.
-        assert!(5 < crate::machine::intr::IPL_MPFLOOR);
-        assert_eq!(m.wantipl(), crate::machine::intr::IPL_MPFLOOR);
+        assert!(5 < hal::cpu::intr::IPL_MPFLOOR);
+        assert_eq!(m.wantipl(), hal::cpu::intr::IPL_MPFLOOR);
     }
 
     /// The last `KERNEL_UNLOCK` with a witness out panics before the lock is released; the

@@ -119,9 +119,7 @@
 //!   in `bsd`; the mapping loop is [`KernelMapper::map_device`] here (with the managed-frame
 //!   check the C does not make), its virtual range chosen by the token's holder
 //!   (`kernel::vm::km::map_device`, the C's `km_alloc(kv_any, kp_none)` and LZ's `vmmap`
-//!   window). `bsd`'s `generic_space_map` keeps its name and signature over it and takes the
-//!   address out ([`Mmio::into_legacy_va`]); its reads and writes stay its own (163 modules name
-//!   `machine::bus`) until the drivers move.
+//!   window).
 //! - Not here, each with its first kernel user: `bus_space_subregion` (`generic_space_region`),
 //!   the region and multi accessors, `bus_space_mmap` and amd64's port space (a `PortIo<R>`
 //!   with the same four methods at N10). `bus_space_vaddr`'s one user, a frame buffer drawn
@@ -328,14 +326,6 @@ impl<R: RegBlock> Mmio<R> {
     /// Whether the block has no byte (an `Untyped` mapping of size 0).
     pub fn is_empty(&self) -> bool {
         self.len == 0
-    }
-
-    /// The block's address, for `bsd`'s `BusSpaceHandle`, whose readers dereference it in
-    /// their own `unsafe` blocks: the mapping stays, never unmapped through this value again
-    /// (`bsd`'s `generic_space_unmap` removes it). Scaffolding (docs/SCAFFOLDING.md): goes with
-    /// `bsd`'s last `bus_space` reader (N7.14).
-    pub fn into_legacy_va(self) -> usize {
-        self.base
     }
 
     /// The block's first byte, for [`crate::dev::fb::FrameBuf`], which holds this value (and so

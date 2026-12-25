@@ -73,7 +73,7 @@
 //!   `kern_sig.c`, 17 `unsafe`: the `sigacts` pool item written in place, `initprocess`'s
 //!   pointer, the sigio links); what it keeps is listed above, with 0 `unsafe`.
 //! - N9.9: the `sysent[]` rows are gone: each call's body is `kernel::api::sig`'s, and with
-//!   `sys_sigreturn`'s the machine's trait for it (`machine::MachineSignal`).
+//!   `sys_sigreturn`'s the machine's trait for it.
 //! - N8.9d: `coredump`, a stub that stopped before the file, is `kernel::proc::coredump`, whole.
 
 use crate::sys::proc::curproc_pin;
