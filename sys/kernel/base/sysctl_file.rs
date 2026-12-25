@@ -93,21 +93,21 @@
 //!
 //! ## Deviations
 //! - A copy out that fails ends the walk, and its error is the answer. The C's `break` leaves
-//!   only the macro, so its walk goes on, and the next element's copy replaces the error
+//!   only the macro, so its walk goes on, each copy to the same address, which fails again:
+//!   the answer is the same `EFAULT`, unless another thread maps that address meanwhile
 //!   (docs/OPENBSD_BUGS.md, row 1180).
 //! - `ps_tracevp` does not exist (`KTRACE` is not configured), so no `KERN_FILE_TRACE` row is
 //!   made.
 //! - The TCP members of a TCP socket without a control block stay zero (the C would follow
 //!   NULL).
 //! - `kf` is on the stack, not an `M_TEMP` allocation.
-//! - `so_pcb` is 0 for a socket whose protocol is neither an internet one nor a UNIX one (the
-//!   routing socket, PF_KEY): the C reports its pcb's address, to root only.
 
 use core::ops::ControlFlow;
 use core::pin::pin;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
+use hal::mem::pool::AnyArc;
 use hal::sync::klock;
 use hal::sync::netlock::NETLOCK;
 use hal::user::{AbiBytes, UserPtr, bytes_of};
@@ -628,7 +628,11 @@ fn fill_file_socket<G: ProcGlue>(
     kf.so_type = so.so_type() as u32;
     kf.so_state = so.state() | so.so_snd.state() | so.so_rcv.state();
     kf.so_pcb = if show_pointers {
-        so.legacy_pcb() as u64
+        match so.legacy_pcb() {
+            // Not an internet socket: the control block counted in the socket's slot.
+            0 => so.pcb_read().as_ref().map_or(0, AnyArc::addr) as u64,
+            inp => inp as u64,
+        }
     } else {
         -1i64 as u64
     };
@@ -841,7 +845,7 @@ mod tests {
     use hal::mem::pool::PoolArc;
     use sysdefs::base::endian::htons;
     use sysdefs::file::stat::Stat;
-    use sysdefs::net::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
+    use sysdefs::net::socket::{AF_INET, PF_ROUTE, SOCK_DGRAM, SOCK_STREAM};
     use sysdefs::netinet::in_::{IPPROTO_UDP, InAddr};
 
     use super::*;
@@ -1318,15 +1322,14 @@ mod tests {
         teardown();
     }
 
-    /// docs/OPENBSD_BUGS.md, row 1180: a copy out that fails is the answer, whatever the next
-    /// one would do; and the walk gives back what it holds.
+    /// A copy out that fails ends the walk (docs/OPENBSD_BUGS.md, row 1180): its error is the
+    /// answer, the length stays as it came, and the walk gives back what it holds.
     #[test]
     fn a_copy_that_fails_ends_the_walk_with_its_error() {
         let (_g, root) = setup();
         let p = process(81, 1000);
         let files: Vec<Fp> = (0..3).map(|_| plain(p).0).collect();
-        // The first element is before the user's memory, the others in it: the bytes there are
-        // `testutil`'s first ones, which nobody reads under the memory lock.
+        // The buffer's first element is before the user's memory, which starts at its second.
         let before = USER_BASE - SIZE;
         for name in [
             [KERN_FILE_BYFILE, DTYPE_DMABUF, SIZE as i32, 2],
@@ -1510,6 +1513,40 @@ mod tests {
         drop(inp);
         testudp::close(so);
         gone(user);
+        teardown();
+    }
+
+    /// A socket that is neither an internet one nor a UNIX one, the routing socket: root sees
+    /// its control block's address, as in the C, and nobody else does.
+    #[test]
+    fn a_routing_socket_s_pcb_is_root_s_to_see() {
+        let (_g, root) = setup();
+        let open = || {
+            crate::net::socket::socreate::<G>(root, i32::from(PF_ROUTE), SOCK_RAW, 0)
+                .expect("socket(AF_ROUTE)")
+        };
+        let socks = [open(), open()];
+        let fill = |so: &Socket<G>, show_pointers| {
+            let mut kf = hal::user::zeroed::<KinfoFile>();
+            let mut w = crate::net::socket::solock(so);
+            let what = Subject::Socket { so, w: &mut w };
+            fill_file::<G>(&mut kf, what, None, root, show_pointers);
+            kf
+        };
+        for so in &socks {
+            let pcb = so.pcb().expect("attached").addr() as u64;
+            let kf = fill(so, true);
+            assert_eq!(kf.so_family, u32::from(PF_ROUTE));
+            assert_eq!(kf.so_pcb, pcb);
+            assert_eq!(fill(so, false).so_pcb, u64::MAX);
+        }
+        let seen = socks.each_ref().map(|so| fill(so, true).so_pcb);
+        assert!(seen[0] != 0 && seen[0] != seen[1], "each its own");
+        for so in &socks {
+            assert_eq!(crate::net::socket::soclose(so, 0), Ok(()));
+            assert_eq!(fill(so, true).so_pcb, 0, "none after the detach");
+        }
+        drop(socks);
         teardown();
     }
 

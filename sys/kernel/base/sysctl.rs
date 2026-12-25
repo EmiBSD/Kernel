@@ -141,9 +141,7 @@
 //! ## Deviations
 //! - Every node whose subsystem is not ported reports itself with `unported!` and fails with
 //!   `ENOSYS`: `kern.proc_vmmap` after its checks (`fill_vmmap`),
-//!   `hw.setperf`/`hw.perfpolicy` (`sched_bsd.c`). `resettodr` after a new `kern.utc_offset`
-//!   is reported and skipped (inherited): the clock is stepped, the chip keeps its time until
-//!   the next periodic `resettodr`. `kern.proc_cwd` of a process without a
+//!   `hw.setperf`/`hw.perfpolicy` (`sched_bsd.c`). `kern.proc_cwd` of a process without a
 //!   current directory (none has one before a root file system is mounted) is `ENOENT`.
 //! - Options this kernel does not configure are compiled out as in C: `DEBUG_SYSCTL`
 //!   (`CTL_DEBUG` is `EOPNOTSUPP`), `SYSVMSG`/`SYSVSEM`/`SYSVSHM` (0), `NDT` (`kern.allowdt`),
@@ -226,7 +224,7 @@ use crate::proc::{
     THREAD_PID_OFFSET, Thread, prfind, suser,
 };
 use crate::sched::SchedCpu;
-use crate::time::UTC_OFFSET;
+use crate::time::{UTC_OFFSET, resettodr};
 use crate::vm::map::{VmMap, VmspaceRef};
 
 /// The user side of a sysctl request (`oldp`, `oldlenp`, `newp`, `newlen`).
@@ -1341,7 +1339,8 @@ fn mbstat(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 }
 
 /// `sysctl_utc_offset`: `kern.utc_offset`, in minutes; a change steps the real-time clock by
-/// the difference.
+/// the difference and writes the new time to the chip. The caller holds the vslock, whose
+/// kernel lock is `resettodr`'s.
 fn sysctl_utc_offset(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let old_offset_minutes = UTC_OFFSET.load(Ordering::Relaxed) / 60; // seconds -> minutes
     let new_offset_minutes = AtomicI32::new(old_offset_minutes);
@@ -1360,7 +1359,7 @@ fn sysctl_utc_offset(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let mut adjusted = crate::time::tc::nanotime();
     adjusted.tv_sec -= i64::from(adjustment_seconds);
     crate::time::tc::tc_setrealtimeclock(&adjusted);
-    let _ = crate::base::prf::unported!("kern.utc_offset: resettodr (kern_time.c)");
+    resettodr();
 
     Ok(())
 }
@@ -2654,9 +2653,11 @@ pub(crate) fn names_test_lock() -> std::sync::MutexGuard<'static, ()> {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::AtomicI64;
     use std::sync::{Mutex as StdMutex, Once};
     use std::vec::Vec;
 
+    use crate::time::clock::Timeval;
     use hal::mem::pool::PoolBox;
     use sysdefs::base::types::Uid;
     use sysdefs::proc::sysctl::{
@@ -2667,6 +2668,7 @@ mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcessRef, SessionTty};
     use crate::testutil;
+    use crate::time::Todr;
     use hal::user::AbiBytes;
 
     /// A user buffer of the double's memory (its own range).
@@ -4145,11 +4147,40 @@ mod tests {
         assert_eq!(hw(&[HW_UCOMNAMES]), Err(Errno::EFAULT));
     }
 
+    /// A time-of-day chip that counts what is written to it.
+    struct CountingChip {
+        secs: AtomicI64,
+        writes: AtomicI32,
+    }
+
+    impl Todr for CountingChip {
+        fn quality(&self) -> i32 {
+            0
+        }
+        fn gettime(&self) -> Result<Timeval, Errno> {
+            Ok(Timeval::new(self.secs.load(Ordering::Relaxed), 0))
+        }
+        fn settime(&self, tv: &Timeval) -> Result<(), Errno> {
+            self.secs.store(tv.tv_sec, Ordering::Relaxed);
+            self.writes.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
     /// `kern.utc_offset`: minutes, within a day of UTC; a change moves the clock by the
-    /// difference and none is allowed above securelevel 0.
+    /// difference and writes the chip once, after the step; what is refused or changes nothing
+    /// writes nothing; and none is allowed above securelevel 0.
     #[test]
     fn kern_utc_offset_is_bounded_and_steps_the_clock() {
-        // The clock, the wheel, then the memory, under which other tests raise securelevel.
+        static CHIP: CountingChip = CountingChip {
+            secs: AtomicI64::new(0),
+            writes: AtomicI32::new(0),
+        };
+        // The chip, the clock, the wheel, then the memory, under which other tests raise
+        // securelevel.
+        let _t = crate::time::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _c = crate::time::tc::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -4167,26 +4198,44 @@ mod tests {
         };
         let offset = || UTC_OFFSET.load(Ordering::Relaxed);
         let boot = || crate::time::tc::microboottime().tv_sec;
+        // The writes to the chip since the last look, and how far its time is from the clock's.
+        let chip = || {
+            let now = crate::time::tc::nanotime().tv_sec;
+            let off = (CHIP.secs.load(Ordering::Relaxed) - now).abs();
+            (CHIP.writes.swap(0, Ordering::Relaxed), off <= 1)
+        };
 
         assert_eq!(offset(), 0);
+        // A chip that agrees with the clock, read once at the root's mount.
+        let now = crate::time::tc::nanotime().tv_sec.max(1_800_000_000);
+        CHIP.secs.store(now, Ordering::Relaxed);
+        crate::time::todr_test_reset();
+        crate::time::todr_attach(&CHIP);
+        crate::time::inittodr(now);
+        assert_eq!(chip(), (0, true));
         let start = boot();
         for minutes in [-1441, 1441, i32::MIN, i32::MAX] {
             assert_eq!(set(minutes), (Err(Errno::EINVAL), 0), "{minutes}");
         }
         assert_eq!((offset(), boot()), (0, start));
+        assert_eq!(chip().0, 0, "a refused value writes no chip");
         // Both ends are inside; a step is the difference with the last one.
         assert_eq!(set(1440), (Ok(()), 0));
         assert_eq!(offset(), 86400);
         assert!((boot() - (start - 86400)).abs() <= 1);
+        assert_eq!(chip(), (1, true), "one write, of the time after the step");
         assert_eq!(set(-1440), (Ok(()), 1440));
         assert_eq!(offset(), -86400);
         assert!((boot() - (start + 86400)).abs() <= 1);
+        assert_eq!(chip(), (1, true));
         // The same value again changes nothing.
         let here = boot();
         assert_eq!(set(-1440), (Ok(()), -1440));
         assert_eq!(boot(), here);
+        assert_eq!(chip().0, 0, "nor does the same one");
         assert_eq!(set(0), (Ok(()), -1440));
         assert!((boot() - start).abs() <= 1);
+        assert_eq!(chip(), (1, true));
 
         // Read-only at securelevel 1.
         let level = SECURELEVEL.swap(1, Ordering::Relaxed);
@@ -4196,6 +4245,8 @@ mod tests {
         SECURELEVEL.store(level, Ordering::Relaxed);
         assert_eq!((refused, read), (Err(Errno::EPERM), Ok(())));
         assert_eq!((offset(), get_int(old)), (0, 0));
+        assert_eq!(chip().0, 0, "nor a read, nor a refusal by securelevel");
+        crate::time::todr_test_reset();
     }
 
     /// `kern.stackgap_random` gives the old value back and keeps a new one that exec takes;

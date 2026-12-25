@@ -1048,7 +1048,7 @@ pub(crate) fn todr_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicI64;
 
@@ -1056,8 +1056,9 @@ mod tests {
     use crate::testutil;
     use crate::time::clock::TimespecExt;
 
-    /// The chip handle and the clock are global: the todr tests serialise.
-    static LOCK: StdMutex<()> = StdMutex::new(());
+    /// The chip handle and the clock are global: the tests that attach a chip serialise. It is
+    /// taken before the clock's lock.
+    pub(crate) static LOCK: StdMutex<()> = StdMutex::new(());
 
     struct Chip {
         quality: i32,
