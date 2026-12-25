@@ -1416,7 +1416,7 @@ pub fn clockintr_percpu() {
     let mut ticking = 0;
     let mut behind_total = 0;
     for &(id, base) in &cpus {
-        let (checks, behind) = uptime_check_counts(id as usize);
+        let (checks, behind) = uptime_check_counts(id);
         printf(format_args!(
             "selftest: cpu{} clockintr: {} uptime checks, {} behind\n",
             id,

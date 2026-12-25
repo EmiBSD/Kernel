@@ -743,6 +743,10 @@ fn processors() -> usize {
 /// -d`. The image's first function calls it once, on the boot CPU, before anything else of the
 /// kernel's runs; only the boot has a [`LoaderArgs`], which this consumes. The error is what the
 /// C's `panic(9)` says, whose caller this is: before the console there is nowhere to print it.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "LoaderArgs is the boot's token: taken by value, the machine is set up once"
+)]
 pub fn initarm(args: LoaderArgs) -> Result<(), &'static str> {
     // The per-CPU pointer: this CPU's record is the kernel's from here on, for everything below,
     // a panic(9) too; the exception vectors are the landing's (`hal`'s `boot.rs`).

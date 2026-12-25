@@ -185,6 +185,7 @@ pub fn diskconf() {
     #[cfg(feature = "nfsclient")]
     let bootdv = BOOTMAC
         .get()
+        .copied()
         .and_then(boot_interface)
         .and_then(|ifp| ifp.if_xname.with_str(|n| crate::dev::disk::parsedisk(n, 0)))
         .map(|(dv, _)| dv);
@@ -197,10 +198,10 @@ pub fn diskconf() {
 
 /// The Ethernet interface whose address is `mac`.
 #[cfg(feature = "nfsclient")]
-fn boot_interface(mac: &[u8; ETHER_ADDR_LEN]) -> Option<&'static Ifnet> {
+fn boot_interface(mac: [u8; ETHER_ADDR_LEN]) -> Option<&'static Ifnet> {
     IFNETLIST
         .iter()
-        .find(|ifp| ifp.if_type.get() == IFT_ETHER && arpcom_of(ifp).ac_enaddr.get() == *mac)
+        .find(|ifp| ifp.if_type.get() == IFT_ETHER && arpcom_of(ifp).ac_enaddr.get() == mac)
 }
 /* </CODE> */
 
@@ -254,9 +255,9 @@ mod tests {
         let _g = testroutes_setup();
         let ac = test_arpcom(b"tbt0");
         let mac = ac.ac_enaddr.get();
-        let found = boot_interface(&mac).expect("the interface");
+        let found = boot_interface(mac).expect("the interface");
         assert!(core::ptr::eq(found, &ac.ac_if));
-        assert!(boot_interface(&[2, 0, 0, 0, 0, 1]).is_none());
+        assert!(boot_interface([2, 0, 0, 0, 0, 1]).is_none());
     }
 }
 /* </TESTS> */
