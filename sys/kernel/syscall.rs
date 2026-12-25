@@ -53,7 +53,9 @@
 //! the trap code serves.
 //!
 //! Upstream: sys/sys/syscall_mi.h @ 3ce1f3f79392
+//! Upstream: sys/kern/kern_xxx.c @ 3ce1f3f79392
 //! LZ: sys/sys/syscall_mi.rs@3c62ede68802
+//! LZ: sys/kern/kern_xxx.rs@3c62ede68802
 //!
 //! [`mi_syscall`] is the C's prologue around a system call's body: the thread's credentials
 //! refreshed, the stack pointer checked to lie in a `MAP_STACK` mapping (`uvm_map_inentry`),
@@ -65,8 +67,7 @@
 //! `kernel::trap` serves a trap from user mode and a kernel access to a user address with.
 //!
 //! ## Deviations
-//! - `KTRACE` and dt(4) are not configured; `SYSCALL_DEBUG` is `bsd`'s feature
-//!   `syscall_debug`, reached through the glue (`ProcGlue::scdebug_call`, `scdebug_ret`).
+//! - `KTRACE` and dt(4) are not configured; `SYSCALL_DEBUG` is the feature `syscall_debug`.
 //! - `SY_NOLOCK` is honoured as in C for the system calls whose bodies are audited for
 //!   `MULTIPROCESSOR`; one not audited yet would be listed in [`SY_NOLOCK_DEFERRED`] and run
 //!   under the kernel lock (LZ's; the list is empty since `__thrsleep(2)` and
@@ -113,7 +114,14 @@
 //!   as both machines' traps did in the C. It replaces the `KernelApi` table's
 //!   `syscall_legacy` member and the `native_*` glue `bsd` filled that table with.
 
+//! - N9.8: `kern_xxx.c`'s `scdebug_call` and `scdebug_ret` (`SYSCALL_DEBUG`) are here, beside
+//!   the prologue that calls them, where they were `bsd`'s behind two hooks of the processes'
+//!   glue; what they print of a call's row (its name, its arguments' size, whether it is
+//!   `sys_nosys`) is asked of the rows' own bridge ([`LegacySyscalls::row`]).
+
 use core::pin::Pin;
+#[cfg(feature = "syscall_debug")]
+use core::sync::atomic::AtomicI32;
 use core::sync::atomic::Ordering;
 
 use hal::bridges::AlreadyRegistered;
@@ -123,6 +131,8 @@ use sysdefs::base::errno::Errno;
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_sigreturn};
 
 use crate::assert::kpanic;
+#[cfg(feature = "syscall_debug")]
+use crate::base::prf::{Str, printf};
 use crate::proc::acct::APINSYS;
 use crate::proc::pledge::{pledge_fail_pinned, pledge_syscall};
 use crate::proc::{
@@ -190,6 +200,113 @@ pub trait LegacySyscalls: Sync {
     /// the trap's return registers; `ENOSYS` for a number outside the table (the C's traps'
     /// `sys_nosys` choice).
     fn syscall(&self, code: Register, args: &SysArgs, rval: &mut Rval) -> SysResult;
+
+    /// What `SYSCALL_DEBUG` prints of row `code`, `None` for a number outside the table
+    /// (and for the rows of a test, which have none to tell).
+    #[cfg(feature = "syscall_debug")]
+    fn row(&self, _code: Register) -> Option<SyscallRow> {
+        None
+    }
+}
+
+/// Row `code` of `sysent[]` as `scdebug_call` and `scdebug_ret` ask for it.
+#[cfg(feature = "syscall_debug")]
+pub struct SyscallRow {
+    /// `syscallnames[code]`.
+    pub name: &'static str,
+    /// `sy_argsize`, in bytes.
+    pub argsize: usize,
+    /// `sy_call == sys_nosys`: the call is not implemented.
+    pub nosys: bool,
+}
+
+/// `SCDEBUG_CALLS`: show calls.
+#[cfg(feature = "syscall_debug")]
+pub const SCDEBUG_CALLS: i32 = 0x0001;
+/// `SCDEBUG_RETURNS`: show returns.
+#[cfg(feature = "syscall_debug")]
+pub const SCDEBUG_RETURNS: i32 = 0x0002;
+/// `SCDEBUG_ALL`: even syscalls that are implemented.
+#[cfg(feature = "syscall_debug")]
+pub const SCDEBUG_ALL: i32 = 0x0004;
+/// `SCDEBUG_SHOWARGS`: show arguments to calls.
+#[cfg(feature = "syscall_debug")]
+pub const SCDEBUG_SHOWARGS: i32 = 0x0008;
+
+/// `scdebug`: what `scdebug_call`/`scdebug_ret` show (`ddb` or a debugger may change it).
+#[cfg(feature = "syscall_debug")]
+pub static SCDEBUG: AtomicI32 = AtomicI32::new(SCDEBUG_CALLS | SCDEBUG_RETURNS | SCDEBUG_SHOWARGS);
+
+/// Row `code` when `scdebug` has every bit of `what` and asks about the call: every call with
+/// `SCDEBUG_ALL`, else only the out-of-range (`Some(None)`) and unimplemented ones.
+#[cfg(feature = "syscall_debug")]
+fn scdebug_row(what: i32, code: Register) -> Option<Option<SyscallRow>> {
+    let scdebug = SCDEBUG.load(Ordering::Relaxed);
+    let row = LEGACY_SYSCALLS.get().and_then(|rows| rows.row(code));
+    let wanted = scdebug & SCDEBUG_ALL != 0 || row.as_ref().is_none_or(|r| r.nosys);
+    (scdebug & what != 0 && wanted).then_some(row)
+}
+
+/// `scdebug_call`: prints a system call (`SYSCALL_DEBUG`), under the kernel lock as its caller
+/// in the C holds it.
+#[cfg(feature = "syscall_debug")]
+fn scdebug_call<G: ProcGlue>(p: &Thread<G>, code: Register, args: &SysArgs) {
+    hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
+    if let Some(row) = scdebug_row(SCDEBUG_CALLS, code) {
+        let pr = p.process();
+        printf(format_args!(
+            "proc {} ({}): num ",
+            pr.ps_pid,
+            Str(&pr.comm())
+        ));
+        if let Some(row) = row {
+            printf(format_args!("{code} call: {}", row.name));
+            if SCDEBUG.load(Ordering::Relaxed) & SCDEBUG_SHOWARGS != 0 {
+                printf(format_args!("("));
+                let n = row.argsize / size_of::<Register>();
+                for (i, a) in args.iter().take(n).enumerate() {
+                    let sep = if i == 0 { "" } else { ", " };
+                    printf(format_args!("{sep}{a:#x}"));
+                }
+                printf(format_args!(")"));
+            }
+        } else {
+            printf(format_args!("OUT OF RANGE ({code})"));
+        }
+        printf(format_args!("\n"));
+    }
+    hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
+}
+
+/// `scdebug_ret`: prints a system call's return (`SYSCALL_DEBUG`), as [`scdebug_call`].
+#[cfg(feature = "syscall_debug")]
+fn scdebug_ret<G: ProcGlue>(
+    p: &Thread<G>,
+    code: Register,
+    error: Result<(), Errno>,
+    retval: &Rval,
+) {
+    hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
+    if let Some(row) = scdebug_row(SCDEBUG_RETURNS, code) {
+        let pr = p.process();
+        printf(format_args!(
+            "proc {} ({}): num ",
+            pr.ps_pid,
+            Str(&pr.comm())
+        ));
+        if row.is_some() {
+            // An off_t fits the one 64-bit register on both architectures.
+            let error = error.err().map_or(0, |e| e as i32);
+            printf(format_args!(
+                "{code} ret: err = {error}, rv = {:#x}",
+                retval[0]
+            ));
+        } else {
+            printf(format_args!("OUT OF RANGE ({code})"));
+        }
+        printf(format_args!("\n"));
+    }
+    hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
 }
 
 /// Registers the `sysent[]` rows, once; a second call keeps the first and names it.
@@ -471,8 +588,8 @@ pub fn mi_syscall<G: ProcGlue>(
     // refresh the thread's cache of the process's creds
     refreshcreds(&p);
 
-    // SYSCALL_DEBUG: bsd's feature, through the glue.
-    G::scdebug_call(&p, code, argp);
+    #[cfg(feature = "syscall_debug")]
+    scdebug_call(&p, code, argp);
     // dt(4), KTRACE: not configured.
 
     // PROC_PC and PROC_STACK, in one access to the frame.
@@ -511,7 +628,10 @@ pub fn mi_syscall_return<G: ProcGlue>(
     error: Result<(), Errno>,
     retval: &Rval,
 ) {
-    G::scdebug_ret(&p, code, error, retval);
+    #[cfg(feature = "syscall_debug")]
+    scdebug_ret(&p, code, error, retval);
+    #[cfg(not(feature = "syscall_debug"))]
+    let _ = (code, error, retval);
     // dt(4), KTRACE: not configured.
     crate::sig::userret(p);
 }
@@ -679,7 +799,7 @@ mod tests {
         procinit::<Yg>(64, 64);
         let pr = process_alloc::<Yg>(4242);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
-        let t = thread_alloc::<Yg>(&pr, ());
+        let t = thread_alloc::<Yg>(&pr);
         drop(t.set_cred(pr.ucred()));
         hal::sync::klock::kernel_unlock();
         let t: &'static PoolBox<Thread<Yg>> = std::boxed::Box::leak(std::boxed::Box::new(t));
@@ -784,7 +904,7 @@ mod tests {
         let pr = process_alloc::<Vg>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         crate::sig::test_sigacts(&pr);
-        let t = thread_alloc::<Vg>(&pr, ());
+        let t = thread_alloc::<Vg>(&pr);
         drop(t.set_cred(pr.ucred()));
         hal::sync::klock::kernel_unlock();
         // libc's pins.
@@ -1293,7 +1413,7 @@ mod tests {
         hal::sync::klock::kernel_lock();
         procinit::<Yg>(64, 64);
         let pr = process_alloc::<Yg>(4244);
-        let t = thread_alloc::<Yg>(&pr, ());
+        let t = thread_alloc::<Yg>(&pr);
         hal::sync::klock::kernel_unlock();
         core::mem::forget(pr);
         let t: &'static PoolBox<Thread<Yg>> = std::boxed::Box::leak(std::boxed::Box::new(t));

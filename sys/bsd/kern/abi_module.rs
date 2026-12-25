@@ -58,6 +58,17 @@ impl LegacySyscalls for BsdLegacySyscalls {
     fn syscall(&self, code: Register, args: &SysArgs, rval: &mut [Register; 2]) -> Result<(), i32> {
         legacy_syscall(code, args, rval)
     }
+
+    #[cfg(feature = "syscall_debug")]
+    fn row(&self, code: Register) -> Option<kernel::syscall::SyscallRow> {
+        let c = usize::try_from(code).ok()?;
+        let e = SYSENT.get(c)?;
+        Some(kernel::syscall::SyscallRow {
+            name: crate::kern::syscalls::SYSCALLNAMES[c],
+            argsize: e.sy_argsize as usize,
+            nosys: e.sy_call as *const () == crate::kern::kern_sig::sys_nosys as *const (),
+        })
+    }
 }
 
 /// The one implementation the boot step registers.

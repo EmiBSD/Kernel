@@ -93,11 +93,8 @@
 //! LZ: sys/sys/proc.rs@3c62ede68802
 //! LZ: sys/kern/kern_proc.rs@3c62ede68802
 //!
-//! Every list, hash, group and session decision is the kernel crate's; this file holds what
-//! N4 owns: the members of `struct proc` and `struct pgrp` that belong to subsystems still in
-//! `bsd` (the glue's values [`BsdThreadG`] and [`BsdPgrpG`], which the kernel's types
-//! dereference to; a process has none since N9.5), the tables `bsd`'s processes live in ([`proc_tables`]), and
-//! the calls `kern_proc.c` makes into `bsd` (`pgsignal`, `prsignal`, `pgdelete`'s sigio and
+//! Every list, hash, group and session decision is the kernel crate's; this file holds the
+//! tables `bsd`'s processes live in ([`proc_tables`]) and the calls `kern_proc.c` makes into `bsd` (`pgsignal`, `prsignal`, `pgdelete`'s sigio and
 //! terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`, `procinit`, ...)
 //! are here, over the kernel's, with the kernel lock's witness the C's `[K]` annotation asks
 //! for.
@@ -157,40 +154,6 @@ use crate::sys::types::{Pid, Register};
 
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
-
-/// The members of `struct proc` of `bsd`'s subsystems: none since N9.8a (`p_self`, the
-/// thread's own `&'static`: a thread is named by its pin).
-pub struct BsdThreadG;
-
-impl BsdThreadG {
-    /// The members of a new thread.
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for BsdThreadG {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The members of `struct pgrp` of `bsd`'s subsystems: none since N4.5b (`pg_sigiolst` is
-/// `kernel::sig::sigio`'s registry).
-pub struct BsdPgrpG;
-
-impl BsdPgrpG {
-    /// The members of a new group.
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for BsdPgrpG {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// `bsd`'s instantiation of `kernel::proc` (a `bridges.toml` row while `bsd` implements it).
 pub struct BsdProcGlue;
@@ -252,9 +215,6 @@ pub fn proc_tables() -> &'static ProcTables<BsdProcGlue> {
 }
 
 impl ProcGlue for BsdProcGlue {
-    type ThreadG = BsdThreadG;
-    type PgrpG = BsdPgrpG;
-
     type FileGlue = crate::kern::kern_descrip::BsdFileGlue;
     kernel::proc_glue_link_types!();
 
@@ -268,22 +228,6 @@ impl ProcGlue for BsdProcGlue {
 
     fn cold() -> bool {
         crate::sys::systm::COLD.load(Ordering::Relaxed) || crate::kern::subr_prf::panicstr()
-    }
-
-    /// `splhigh`, `splx(safepri)`, the kernel lock's bounce, `splx` back.
-    fn cold_yield() {
-        let s = crate::machine::intr::splhigh();
-        crate::machine::intr::splx(crate::sys::systm::SAFEPRI.load(Ordering::Relaxed));
-        crate::kern::kern_synch::kernel_lock_bounce();
-        crate::machine::intr::splx(s);
-    }
-
-    fn assertwaitok() {
-        crate::kern::subr_xxx::assertwaitok();
-    }
-
-    fn spl0() {
-        crate::machine::intr::spl0();
     }
 
     fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {
@@ -300,23 +244,6 @@ impl ProcGlue for BsdProcGlue {
         p.with_vmspace(f)
     }
 
-    /// `scdebug_call` under the feature `syscall_debug` (`SYSCALL_DEBUG`), the kernel lock
-    /// around it as the C's.
-    #[cfg(feature = "syscall_debug")]
-    fn scdebug_call(p: &Proc, code: Register, args: &SysArgs) {
-        hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
-        crate::kern::kern_xxx::scdebug_call(p, code, args);
-        hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
-    }
-
-    /// `scdebug_ret` under the feature `syscall_debug`.
-    #[cfg(feature = "syscall_debug")]
-    fn scdebug_ret(p: &Proc, code: Register, error: Result<(), Errno>, retval: &[Register; 2]) {
-        hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
-        crate::kern::kern_xxx::scdebug_ret(p, code, error.err().map_or(0, |e| e as i32), retval);
-        hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
-    }
-
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
         crate::kern::subr_prf::log(level, args);
     }
@@ -325,28 +252,6 @@ impl ProcGlue for BsdProcGlue {
     /// `curproc` or nobody, and `pledge(2)`'s checks are the thread's own.
     fn thread_pin(p: &Proc) -> Option<Pin<&Proc>> {
         Some(curproc_pin(p))
-    }
-
-    fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
-    }
-
-    fn pmap_activate(p: &Proc, vm: Option<&kernel::vm::map::Vmspace>) {
-        match vm {
-            Some(vm) => crate::machine::pmap::pmap_activate(p, vm.vm_map.pmap()),
-            None => crate::kern::subr_prf::panic(format_args!(
-                "pmap_activate: thread {} has no address space",
-                p.p_tid.get()
-            )),
-        }
-    }
-
-    fn pmap_deactivate(p: &Proc) {
-        crate::machine::pmap::pmap_deactivate(p);
-    }
-
-    fn pmap_purge(p: &Proc) {
-        crate::machine::pmap::pmap_purge(p);
     }
 
     fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
@@ -510,10 +415,7 @@ pub(crate) fn test_process(pid: Pid) -> &'static Process {
 /// A thread of the host tests of `pr`, leaked, on none of the process's lists.
 #[cfg(test)]
 pub(crate) fn test_thread(pr: &'static Process) -> &'static Proc {
-    std::boxed::Box::leak(std::boxed::Box::new(Proc::new_static(
-        pr,
-        BsdThreadG::new(),
-    )))
+    std::boxed::Box::leak(std::boxed::Box::new(Proc::new_static(pr)))
 }
 
 /// A process of the host tests with pid `pid` placed in `processpl`, as `process_new` places
@@ -545,7 +447,7 @@ pub(crate) fn test_proc(pid: Pid, cr: kernel::proc::cred::CredRef) -> &'static P
 #[cfg(test)]
 pub(crate) fn test_setsid(pr: &'static Process) -> (PgrpRef, crate::sys::proc::SessionRef) {
     let sess = kernel::proc::session_alloc::<BsdProcGlue>();
-    let pgrp = kernel::proc::pgrp_alloc::<BsdProcGlue>(BsdPgrpG::new());
+    let pgrp = kernel::proc::pgrp_alloc::<BsdProcGlue>();
     crate::sys::systm::kernel_lock();
     kernel::proc::enternewpgrp(
         &StaticOrPooled::Static(pr),
@@ -573,12 +475,6 @@ pub(crate) fn proc_test_reset() {
         std::boxed::Box::leak(std::boxed::Box::new(ProcTables::new()));
     TEST_TABLES.with(|c| c.set(t));
 }
-
-const _: () = {
-    const fn send_sync<T: Send + Sync>() {}
-    send_sync::<BsdThreadG>();
-    send_sync::<BsdPgrpG>();
-};
 
 /* </CODE> */
 

@@ -2510,7 +2510,7 @@ mod tests {
             t.pidhash(pid).insert_head(&mut w, pr.as_pin());
         }
         test_sigacts(&pr);
-        let t = thread_alloc::<Sg>(&pr, ());
+        let t = thread_alloc::<Sg>(&pr);
         drop(t.set_cred(pr.ucred()));
         let t: &'static PoolBox<Thread<Sg>> = Box::leak(Box::new(t));
         let p = pin_static::<Thread<Sg>>(t);

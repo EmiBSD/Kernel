@@ -130,7 +130,7 @@ mod tests {
     fn profil_checks_the_binary_then_the_scale() {
         crate::testutil::install();
         let pr: &'static Process<Pg> = Box::leak(Box::new(Process::new(1)));
-        let p: &'static Thread<Pg> = Box::leak(Box::new(Thread::new_static(pr, ())));
+        let p: &'static Thread<Pg> = Box::leak(Box::new(Thread::new_static(pr)));
         let cpu = hal::cpu::curcpu();
         cpu.set_want_resched(0);
 

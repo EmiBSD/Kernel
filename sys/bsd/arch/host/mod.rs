@@ -398,17 +398,6 @@ impl Pmap for Machine {
         hal::vm::pmap::virtual_space()
     }
 
-    /// The host switches nothing.
-    fn pmap_activate_md(_p: &Proc, _pm: &hal::vm::pmap::Pmap) -> bool {
-        false
-    }
-
-    fn pmap_switched_md(_pm: &hal::vm::pmap::Pmap) {}
-
-    fn pmap_deactivate_md(_p: &Proc, _pm: &hal::vm::pmap::Pmap) {}
-
-    fn pmap_purge_md(_p: &Proc, _pm: &hal::vm::pmap::Pmap) {}
-
     /// The host has no boot path: the pmap is bootstrapped on first use, once per process,
     /// over `hal`'s host backend. Its page provider reads `uvm`'s globals on each call, so the
     /// fresh memory every test loads (`setup_real_memory`) needs no reset here. A test process

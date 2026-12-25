@@ -188,6 +188,7 @@ use crate::proc::{
 };
 use crate::time::clock::{self, Timespec};
 use crate::vm::map::Vmspace;
+use crate::vm::pmap::pmap_activate;
 
 /// `SIGSEGV`.
 const SIGSEGV: i32 = 11;
@@ -497,7 +498,7 @@ fn tfork_from_bytes(raw: &[u8; size_of::<Tfork>()]) -> Tfork {
 /// `thread_new`: a thread of `pr` copying `parent`'s inheritable members, with the u-area `u`;
 /// its box, which the caller keeps until the thread joins its process.
 fn thread_new<G: ProcGlue>(parent: &Thread<G>, pr: &ProcessRef<G>, u: UArea) -> PoolBox<Thread<G>> {
-    let p = crate::proc::thread_alloc::<G>(pr, G::ThreadG::default());
+    let p = crate::proc::thread_alloc::<G>(pr);
 
     p.set_stat(SIDL); // protect against others
     p.p_runpri.set(0);
@@ -995,7 +996,7 @@ pub fn fork1_with<G: ProcGlue>(
 }
 
 /// `cpu_fork(parent, child, stack, tcb, func, arg)`: the child's address space `vm` activated
-/// (the machine's `pmap_activate`; the caller gave it to the child and lends it here, since
+/// ([`pmap_activate`]; the caller gave it to the child and lends it here, since
 /// only the child may read its `p_vmspace`) and its frames built by `hal` (the parent's pcb
 /// and trap frame copied, the user stack and TCB when not 0, the return registers of a child
 /// that returns from `fork`, the trampoline with the start's words). `cpu_exit` is empty on
@@ -1009,7 +1010,7 @@ fn cpu_fork<G: ProcGlue>(
 ) {
     let me = ptr::from_ref::<Thread<G>>(&child).expose_provenance();
     let (start, arg) = s.words(me);
-    G::pmap_activate(&child, vm);
+    pmap_activate(&child, vm);
     let h = hal::cpu::thread::sched_lock();
     let user = hal::cpu::thread::UserStart {
         stack,
@@ -1369,7 +1370,7 @@ mod tests {
         limits.pl_rlimit[RLIMIT_NPROC].rlim_cur = nproc;
         limits.pl_rlimit[RLIMIT_NPROC].rlim_max = nproc;
         drop(pr.set_limit(crate::proc::resource::PlimitRef::new(limits)));
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }
@@ -1857,7 +1858,7 @@ mod tests {
         let controlt = |t: T| t.process().ps_flags.load(Ordering::Relaxed) & PS_CONTROLT != 0;
         crate::proc::enternewpgrp(
             p.process_ref(),
-            crate::proc::pgrp_alloc::<Kg>(()),
+            crate::proc::pgrp_alloc::<Kg>(),
             Some(crate::proc::session_alloc::<Kg>()),
         );
         for (i, flags) in FORKS.into_iter().enumerate() {
@@ -1943,7 +1944,7 @@ mod tests {
             t.p_sigval.set(Sigval::from_int(5));
         };
         dirty(&parent);
-        let old = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let old = crate::proc::thread_alloc::<Procs>(&pr);
         dirty(&old);
         drop(old);
         let child = thread_new::<Procs>(&parent, &pr, UArea::alloc().expect("a u-area"));

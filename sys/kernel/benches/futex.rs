@@ -120,8 +120,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -176,7 +174,7 @@ fn main() {
     kernel::vm::map::uvm_map_init();
     kernel::sched::futex::futex_init();
 
-    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR, ())));
+    let t: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PR)));
     let vm = kernel::vm::map::uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, false);
     drop(t.set_vmspace(Some(vm)));
     hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(t)));

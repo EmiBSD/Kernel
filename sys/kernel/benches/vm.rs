@@ -304,8 +304,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -344,7 +342,7 @@ fn thread() -> &'static Thread<BenchGlue> {
     THREAD.get_or_init(|| {
         let lim = kernel::proc::resource::lim_startup(7030, 1 << 30, PAGE);
         drop(PR.set_limit(kernel::proc::resource::PlimitRef::new(lim)));
-        Box::leak(Box::new(Thread::new_static(&PR, ())))
+        Box::leak(Box::new(Thread::new_static(&PR)))
     })
 }
 

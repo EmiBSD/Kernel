@@ -1480,10 +1480,7 @@ mod tests {
         let _g = crate::vm::map::tests::setup();
         let vm = crate::vm::map::tests::user_vmspace();
         let pr = std::boxed::Box::leak(std::boxed::Box::new(crate::proc::Process::new(214)));
-        let p = std::boxed::Box::leak(std::boxed::Box::new(Thread::<SchedGlue>::new_static(
-            pr,
-            (),
-        )));
+        let p = std::boxed::Box::leak(std::boxed::Box::new(Thread::<SchedGlue>::new_static(pr)));
         let p = hal::ds::pin::pin_static(&*p);
         run_as(VCPUS[0], p);
         let rw = PROT_READ | PROT_WRITE;

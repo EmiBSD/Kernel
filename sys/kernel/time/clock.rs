@@ -953,7 +953,7 @@ pub(crate) mod tests {
         let spc = Sg::sched().curcpu();
         let new_thread = |tid: i32| -> &'static Thread<Sg> {
             let pr: &'static Process<Sg> = Box::leak(Box::new(Process::new(tid)));
-            let p: &'static Thread<Sg> = Box::leak(Box::new(Thread::new_static(pr, ())));
+            let p: &'static Thread<Sg> = Box::leak(Box::new(Thread::new_static(pr)));
             pr.ps_threads
                 .insert_tail(&mut pr.ps_mtx.lock(), hal::ds::pin::pin_static(p));
             p

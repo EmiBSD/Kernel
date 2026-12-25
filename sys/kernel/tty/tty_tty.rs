@@ -322,7 +322,7 @@ mod tests {
     fn setsid(p: T) {
         enternewpgrp(
             p.process_ref(),
-            pgrp_alloc::<G>(()),
+            pgrp_alloc::<G>(),
             Some(session_alloc::<G>()),
         );
     }
@@ -331,7 +331,7 @@ mod tests {
     fn process(pid: i32, ppid: i32) -> T {
         let pr = process_alloc::<G>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
-        let t = thread_alloc::<G>(&pr, ());
+        let t = thread_alloc::<G>(&pr);
         drop(t.set_cred(pr.ucred()));
         core::mem::forget(pr);
         ready(hal::mem::pool::PoolBox::leak(t), ppid)
@@ -634,7 +634,7 @@ mod tests {
         let mut ids = Ucred::new();
         ids.cr_ruid.set(1000);
         drop(q.set_cred(CredRef::new(ids)));
-        enternewpgrp(q.process_ref(), pgrp_alloc::<G>(()), Some(sess));
+        enternewpgrp(q.process_ref(), pgrp_alloc::<G>(), Some(sess));
         let _vp = terminal(q);
         assert_eq!(row_ioctl(q, TIOCCHKVERAUTH, 0), Err(Errno::EPERM));
         // The words are what the ioctl reads.

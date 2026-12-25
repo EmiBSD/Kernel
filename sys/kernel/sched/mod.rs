@@ -286,8 +286,8 @@
 //! ([`exit2`]) once the switch away is over; both queues are kept by `DEAD_LOCK`
 //! (`deadproc_mutex`), which the reaper sleeps on ([`reaper_next`]).
 //!
-//! What is still `bsd`'s reaches the scheduler through the process glue (`ProcGlue`'s `cold`,
-//! `cold_yield`, `assertwaitok`, `spl0`); a CPU is asked by its number, and the machine's part
+//! `cold || panicstr` is the process glue's answer (`ProcGlue::cold`), which a test chooses;
+//! a CPU is asked by its number, and the machine's part
 //! (the kick, the idle loop's masking, the topology) is `kernel::dev::arm64::cpu`'s, called
 //! by name. `smr_idle` is `hal::sync::smr::idle` since N6.0, called directly (the glue's
 //! `smr_idle` hook is gone), and the idle thread each CPU gets is named to `hal::sync::smr` for
@@ -371,7 +371,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use hal::cpu::clock::ClockFrame;
-use hal::cpu::intr::IPL_NONE;
+use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
 use hal::cpu::thread::{Next, SchedHold, sched_lock};
 use hal::cpu::{CpuCore, MAXCPUS};
 use hal::ds::pinlist::PinList;
@@ -2217,7 +2217,7 @@ pub fn mi_switch<G: ProcGlue>(p: Pin<&Thread<G>>, mut h: SchedHold) {
 
     sched_assert_unlocked();
 
-    G::assertwaitok();
+    hal::sync::sleep::assertwaitok();
     hal::sync::smr::idle();
 
     // We're running again; record our new start time. We might be running on a new CPU
@@ -2243,11 +2243,11 @@ pub fn trampoline_mi<G: ProcGlue>(h: SchedHold) {
     sched_assert_locked();
     hal::cpu::curcpu().set_want_resched(0); // clear_resched(curcpu())
     drop(h);
-    G::spl0();
+    hal::cpu::intr::spllower(IPL_NONE); // spl0()
 
     sched_assert_unlocked();
     kassert!(!hal::sync::klock::kernel_lock_held()); // KERNEL_ASSERT_UNLOCKED()
-    G::assertwaitok();
+    hal::sync::sleep::assertwaitok();
     hal::sync::smr::idle();
 
     // Start any optional clock interrupts needed by the thread.
@@ -2384,6 +2384,20 @@ pub fn sleep_timeout_init<G: ProcGlue>(p: &Thread<G>) {
     );
 }
 
+/// The work of a sleep that returns at once (`cold || panicstr`, in `tsleep_nsec` and
+/// `msleep_nsec`): `splhigh`, `splx(safepri)` (`safepri` is 0, `IPL_NONE`, on every machine),
+/// so what is pending runs; every hold of the kernel lock dropped and taken back, so another
+/// CPU waiting for it gets a turn; the level put back.
+fn cold_yield() {
+    let s = hal::cpu::intr::splraise_raw(IPL_HIGH);
+    hal::cpu::intr::splx(IPL_NONE);
+    if hal::sync::klock::kernel_lock_held() {
+        let hold_count = hal::sync::klock::release_all();
+        hal::sync::klock::acquire_count(hold_count);
+    }
+    hal::cpu::intr::splx(s);
+}
+
 /// `tsleep_nsec(ident, priority, wmesg, nsecs)`: general sleep call. Suspends the current
 /// process until a wakeup is performed on the specified identifier. The process will then be
 /// made runnable with the specified priority. Sleeps at most `nsecs` (`INFSLP` means no
@@ -2407,7 +2421,7 @@ pub fn tsleep_nsec<G: ProcGlue>(
         // After a panic, or during autoconfiguration, just give interrupts a chance, then just
         // return; don't run any other procs or panic below, in case this is the idle process
         // and already asleep.
-        G::cold_yield();
+        cold_yield();
         return Ok(());
     }
 
@@ -2847,7 +2861,7 @@ impl<G: ProcGlue> hal::sync::sleep::Sleep for KernelSleep<G> {
     }
 
     fn cold_yield(&self) {
-        G::cold_yield();
+        cold_yield();
     }
 
     fn sched_pause(&self) {
@@ -2889,8 +2903,6 @@ pub(crate) mod tests {
     static SCHED: SchedTables<SchedGlue> = SchedTables::new();
 
     impl ProcGlue for SchedGlue {
-        type ThreadG = ();
-        type PgrpG = ();
         type FileGlue = SchedFiles;
         crate::proc_glue_link_types!();
 
@@ -2989,7 +3001,7 @@ pub(crate) mod tests {
 
     /// A thread of the tests' process, leaked (it lives for the process), tid `tid`.
     pub(crate) fn thread(tid: i32, prio: u8) -> Pin<&'static T> {
-        let t: &'static T = Box::leak(Box::new(Thread::new_static(&PR, ())));
+        let t: &'static T = Box::leak(Box::new(Thread::new_static(&PR)));
         t.p_tid.set(tid);
         t.p_usrpri.set(prio);
         t.p_slppri.set(prio);

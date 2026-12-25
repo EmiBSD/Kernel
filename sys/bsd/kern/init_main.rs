@@ -133,8 +133,7 @@ use crate::net::rtable::rtable_init;
 use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::param::{NZERO, PVM, PWAIT};
 use crate::sys::proc::{
-    BsdPgrpG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc, Process, SONPROC,
-    Session, SessionRef,
+    FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc, Process, SONPROC, Session, SessionRef,
 };
 use crate::sys::reboot::RB_GOODRANDOM;
 use crate::sys::resourcevar::{Plimit, PlimitRef};
@@ -168,7 +167,7 @@ pub static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub use kernel::base::sysctl::NCPUSFOUND;
 
 /// `proc0`: process slot for swapper (process 0's `static` thread, P4).
-pub static PROC0: Proc = Proc::new_static(&PROCESS0, BsdThreadG::new());
+pub static PROC0: Proc = Proc::new_static(&PROCESS0);
 
 /// `limit0`: the resource limits of process 0 as a `static struct plimit` starts (all
 /// zero); `main` fills a copy (`lim_startup`, then `uvm_init_limits`) and places it as
@@ -181,7 +180,7 @@ pub static PROCESS0: Process = Process::new(0);
 /// `sigacts0`: process 0's signal actions.
 pub static SIGACTS0: Sigacts = Sigacts::new_static(&PROCESS0.ps_mtx);
 /// `pgrp0`.
-pub static PGRP0: Pgrp = Pgrp::new(BsdPgrpG::new());
+pub static PGRP0: Pgrp = Pgrp::new();
 /// `session0`.
 pub static SESSION0: Session = Session::new();
 

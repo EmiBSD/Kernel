@@ -347,6 +347,9 @@ paid_by = "N9"
 # pledge_socket, pledge_sendit and pledge_sockopt (N8.9c: gone). N8.9b: unveil_clear_done, gone with
 # N8.9a: every unveil leg is a call of kernel::fs::unveil. N8.9c: every pledge leg is a call of
 # kernel::proc::pledge, which asks thread_pin for the violation's SIGABRT.
+# N9.8: the hooks that only forwarded are calls: cold_yield, assertwaitok and spl0
+# (kernel::sched, hal::sync::sleep, hal::cpu::intr), the three pmap switches (kernel::vm::pmap),
+# scdebug_call and scdebug_ret (kernel::syscall under syscall_debug), and FileGlue's dns_socket.
 # kernel::proc::ProcGlue
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.

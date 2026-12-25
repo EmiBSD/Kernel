@@ -23,7 +23,7 @@
 //! `uvm_page` and `uvm_pmemrange` with the per-CPU page caches (N3.3); the anons and the
 //! amaps, `uvm_anon` and `uvm_amap` (N3.4b); the memory objects and their pagers,
 //! `uvm_object`, `uvm_aobj`, `uvm_pager` and `uvm_vnode` (N3.4c); the fault handler,
-//! `uvm_fault` (N3.4d).
+//! `uvm_fault` (N3.4d); a thread's half of the pmap switch, [`pmap`] (N9.8).
 
 pub mod addr;
 pub mod amap;
@@ -41,6 +41,7 @@ pub mod object;
 pub mod page;
 pub mod pager;
 pub mod pdaemon;
+pub mod pmap;
 pub mod pmemrange;
 pub mod proc;
 pub mod swap;

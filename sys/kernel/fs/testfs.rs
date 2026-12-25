@@ -2129,7 +2129,7 @@ pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlu
     limits.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
     drop(pr.set_limit(crate::proc::resource::PlimitRef::new(limits)));
     pr.set_fd(crate::file::descrip::fdinit());
-    let t = crate::proc::thread_alloc::<TestGlue>(&pr, ());
+    let t = crate::proc::thread_alloc::<TestGlue>(&pr);
     drop(t.set_cred(pr.ucred()));
     let p: &'static Thread<TestGlue> = hal::mem::pool::PoolBox::leak(t);
     core::mem::forget(pr);

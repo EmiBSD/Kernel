@@ -23,7 +23,7 @@
 //! The pmaps themselves are `hal`'s (`sys/hal/vm/pmap.rs`, the backends under
 //! `sys/hal/arch/<machine>/pmap/`); this module is `bsd`'s adapter to them, so that the
 //! callers of the contract keep its free functions by name: `pmap_kernel`, `pmap_enter`,
-//! `pmap_page_protect(pg, ..)`, `pmap_activate(p)` and the rest. What changed shape:
+//! `pmap_page_protect(pg, ..)` and the rest. What changed shape:
 //!
 //! - A user pmap is a [`PmapRef`], `hal`'s counted handle: `PmapRef::create` makes one,
 //!   a clone is the C's `pmap_reference`, a drop its `pmap_destroy` (the last drop frees the page
@@ -38,16 +38,16 @@
 //!   callers keep their `unsafe` blocks until their owners move (N3.5 `uvm_glue`, N4, N7).
 //!   Their bodies hold no `unsafe` block. `pmap_steal_memory`'s wrapper went with its caller,
 //!   `uvm_page` (N3.3): the kernel's boot allocations are `hal::mem::bootmem`'s.
-//! - Loading a pmap's root takes `hal::vm::pmap::Switcher`, the other token: private here too,
-//!   used only by [`pmap_activate`], which makes the machine's record of the switch
-//!   (`ci_proc_pmap`) through the hooks of [`Pmap`]. The context switch loads the new thread's
-//!   pmap inside `hal` (N9.10: `hal::cpu::thread::set_space`).
+//! - Loading a pmap's root takes `hal::vm::pmap::Switcher`, the other token: the kernel's
+//!   (`kernel::vm::pmap::adopt_switcher`), whose `pmap_activate`, `pmap_deactivate` and
+//!   `pmap_purge` are the threads' half of the switch (N9.8). The context switch loads the new
+//!   thread's pmap inside `hal` (N9.10: `hal::cpu::thread::set_space`).
 //! - The page allocator the pmap needs (`uvm_pagealloc`, `uvm_pagefree`, `PHYS_TO_VM_PAGE`,
 //!   `uvm_page_physsteal`, `uvm.page_init_done`) is the kernel's page system's
 //!   `hal::vm::pmap::PhysPages`, `kernel::vm::page::PHYS_PAGES` (N3.3), given to
 //!   `hal::vm::pmap::bootstrap` as a value (D16).
 //! - [`Pmap`] is what stays machine-dependent in `bsd`: the constants and the machine's own
-//!   steps around `hal` (arm64's console remap in `pmap_init`, the switch records).
+//!   steps around `hal` (arm64's console remap in `pmap_init`).
 //!
 //! The host double (`sys/arch/host`) runs the same adapter over `hal`'s host backend; having
 //! no boot path, it bootstraps the pmap on first use, once per process
@@ -56,15 +56,13 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::sync::once::OnceStatic;
-use hal::vm::pmap::{BootstrapParams, KernelMapper, Switcher};
+use hal::vm::pmap::{BootstrapParams, KernelMapper};
 pub use hal::vm::pmap::{KernelImage, PmapRef};
 use kernel::vm::km::LegacyLend;
 
 use crate::kern::subr_prf::panic;
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
-use crate::sys::proc::Proc;
-use crate::sys::proc::ProcExt;
 use crate::sys::types::{Paddr, Vaddr, Vsize};
 use kernel::vm::page::{VmPage, vm_page_to_phys};
 use kernel::vm::types::{UvmConstraintRange, VmProt};
@@ -103,22 +101,6 @@ pub trait Pmap {
     /// side effect, which would stop the vp tables being stolen).
     fn pmap_steal_bounds() -> (Vaddr, Vaddr);
 
-    /// `pmap_activate(p)`'s records before any switch (amd64: `pcb_pmap`, `pcb_cr3` and, for
-    /// the running thread of a user process, `ci_proc_pmap`; arm64: `pm_active`); whether
-    /// `pm` is to be loaded on this CPU now.
-    fn pmap_activate_md(p: &Proc, pm: &MachinePmap) -> bool;
-
-    /// The record of a switch, right after `pm`'s root was loaded on this CPU (arm64:
-    /// the branch-predictor flush; nothing on amd64).
-    fn pmap_switched_md(pm: &MachinePmap);
-
-    /// `pmap_deactivate(p)` on the running CPU (amd64: `ci_proc_pmap` cleared; arm64:
-    /// `TTBR0_EL1` back to the kernel's empty table, `pm_active` one less).
-    fn pmap_deactivate_md(p: &Proc, pm: &MachinePmap);
-
-    /// `pmap_purge(p)` (`__HAVE_PMAP_PURGE`, arm64; nothing elsewhere).
-    fn pmap_purge_md(p: &Proc, pm: &MachinePmap);
-
     /// Bootstraps the pmap on first use where no boot path does (the host double, once per
     /// process); nothing on a machine, whose boot glue calls [`pmap_bootstrap`].
     fn pmap_bootstrap_lazy();
@@ -127,9 +109,6 @@ pub trait Pmap {
 /// The lend of the kernel map's token, from `kernel::vm::km::adopt_mapper`: only this module
 /// can borrow the token.
 static LEND: OnceStatic<LegacyLend> = OnceStatic::new();
-
-/// The context switch's token, from `pmap_bootstrap`.
-static SWITCHER: OnceStatic<Switcher> = OnceStatic::new();
 
 /// Whether [`pmap_bootstrap`] ran (the lazy path's quick test).
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
@@ -153,24 +132,16 @@ fn mapper() -> &'static KernelMapper {
     }
 }
 
-/// The context switch's token; panics before [`pmap_bootstrap`].
-fn switcher() -> &'static Switcher {
-    booted();
-    match SWITCHER.get() {
-        Some(s) => s,
-        None => panic(format_args!("pmap: a pmap loaded before pmap_bootstrap")),
-    }
-}
-
 /// `pmap_bootstrap`, the boot glue's call (once, on the boot CPU, before anything maps):
 /// `hal::vm::pmap::bootstrap` with the boot glue's facts and the kernel's page provider; the
 /// kernel map's token goes to the kernel's allocator (`kernel::vm::km::adopt_mapper`), the
-/// context switch's is kept here. The first free physical page and the first free kernel
+/// context switch's to the kernel's half of the switch
+/// (`kernel::vm::pmap::adopt_switcher`). The first free physical page and the first free kernel
 /// virtual address (amd64's and arm64's answers).
 pub fn pmap_bootstrap(params: &BootstrapParams) -> (Paddr, Vaddr) {
     let b = hal::vm::pmap::bootstrap(params, &kernel::vm::page::PHYS_PAGES);
     let lent = kernel::vm::km::adopt_mapper(b.mapper).is_ok_and(|lend| LEND.set(lend).is_ok());
-    if !lent || SWITCHER.set(b.switcher).is_err() {
+    if !lent || kernel::vm::pmap::adopt_switcher(b.switcher).is_err() {
         panic(format_args!("pmap_bootstrap: the tokens were kept already"));
     }
     BOOTSTRAPPED.store(true, Ordering::Release);
@@ -241,33 +212,6 @@ pub fn pmap_extract(pmap: &MachinePmap, va: Vaddr) -> Option<Paddr> {
 /// `pmap_update`: makes pending mapping changes visible (nothing: every call does its own
 /// TLB work, on amd64 and arm64 alike).
 pub fn pmap_update(_pmap: &MachinePmap) {}
-
-/// Loads `pm`'s root on this CPU and records the switch (the context switch's token).
-fn switch_to(pm: &MachinePmap) {
-    pm.load(switcher());
-    Machine::pmap_switched_md(pm);
-}
-
-/// `pmap_activate(p)`: `pm`, the pmap of the address space `p` was just given, is in use by
-/// one more thread; switched in now when `p` is the running thread. The caller names the pmap:
-/// `p` may be a child being made, whose `p_vmspace` nobody but the child reads.
-pub fn pmap_activate(p: &Proc, pm: &MachinePmap) {
-    if Machine::pmap_activate_md(p, pm) {
-        switch_to(pm);
-    }
-}
-
-/// `pmap_deactivate(p)`: the inverse, at exit.
-pub fn pmap_deactivate(p: &Proc) {
-    p.with_space(|vm| Machine::pmap_deactivate_md(p, vm.vm_map.pmap()));
-}
-
-/// `pmap_purge(p)` (`__HAVE_PMAP_PURGE`): the last thread of a dying process is about to
-/// tear its address space down (`uvm_purge`). arm64 drops the process's ASID first; a
-/// machine without `__HAVE_PMAP_PURGE` (amd64, host) does nothing.
-pub fn pmap_purge(p: &Proc) {
-    p.with_space(|vm| Machine::pmap_purge_md(p, vm.vm_map.pmap()));
-}
 
 /// `pmap_growkernel`: grows the kernel page tables to cover `maxkvaddr`; returns how far
 /// they now reach.

@@ -79,7 +79,7 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
-use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
+use bsd::kern::proc_glue::BsdProcGlue;
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
 use bsd::machine::cpu::curcpu;
@@ -272,7 +272,7 @@ fn running_thread() -> &'static Proc {
     hal::vm::pmap::init();
     kernel::vm::map::uvm_map_init();
     let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
-    let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
+    let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr)));
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(
         PAGE_SIZE,
         1 << 30,

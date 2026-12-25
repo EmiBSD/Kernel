@@ -455,7 +455,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
     // Deactivate the exiting address space before the vmspace is freed. We continue to run
     // on this vmspace's context until the switch to idle in sched_exit(); the reaper frees
     // the rest once we are off it.
-    G::pmap_deactivate(p);
+    crate::vm::pmap::pmap_deactivate(p);
     drop(pr);
     hal::cpu::thread::with_current::<Thread<G>, _>(|cur| {
         kassert!(ptr::eq::<Thread<G>>(cur.get_ref(), p));
@@ -468,7 +468,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
 /// machine's pmap first (`pmap_purge`, `__HAVE_PMAP_PURGE`), then the map's entries.
 fn uvm_purge<G: ProcGlue>(p: &Thread<G>) {
     kassert!(!klock::kernel_lock_held());
-    G::pmap_purge(p);
+    crate::vm::pmap::pmap_purge(p);
     G::with_user_vmspace(p, |vm| {
         if let Some(vm) = vm {
             crate::vm::map::uvmspace_purge(vm);
@@ -1076,7 +1076,7 @@ mod tests {
         drop(pr.set_ucred(crate::proc::cred::CredRef::new(
             crate::proc::cred::Ucred::new(),
         )));
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }

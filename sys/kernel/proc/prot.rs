@@ -234,7 +234,7 @@ pub fn sys_setsid<G: ProcGlue>(p: &Thread<G>) -> Result<Pid, Errno> {
     let pid = pr.ps_pid;
 
     let newsess = crate::proc::session_alloc::<G>();
-    let newpgrp = crate::proc::pgrp_alloc::<G>(G::PgrpG::default());
+    let newpgrp = crate::proc::pgrp_alloc::<G>();
 
     let taken = {
         let r = klock::reader();
@@ -281,7 +281,7 @@ pub fn sys_setpgid<G: ProcGlue>(curp: &Thread<G>, pid: Pid, pgid: Pid) -> Result
         return Err(Errno::EINVAL);
     }
 
-    let newpgrp = crate::proc::pgrp_alloc::<G>(G::PgrpG::default());
+    let newpgrp = crate::proc::pgrp_alloc::<G>();
 
     let decided: Result<Move<G>, Errno> = 'out: {
         let r = klock::reader();
@@ -996,7 +996,7 @@ mod tests {
         ids.cr_svgid.set(sg);
         drop(pr.set_ucred(CredRef::new(ids)));
         crate::proc::chgproccnt::<Procs>(r, 1);
-        let t = crate::proc::thread_alloc::<Procs>(&pr, ());
+        let t = crate::proc::thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }

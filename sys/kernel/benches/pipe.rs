@@ -301,8 +301,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ThreadG = ();
-    type PgrpG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -370,9 +368,6 @@ impl FileGlue for BenchFiles {
         4096
     }
     fn tablefull(_tab: &str) {}
-    fn dns_socket(_d: &Self::Data) -> bool {
-        false
-    }
     fn kqueue_file(kq: KqRef<BenchGlue>) -> (&'static dyn FileOps<Self>, Self::Data) {
         (&kernel::file::event::KQUEUEOPS, BenchData::Kqueue(kq))
     }
@@ -572,7 +567,7 @@ fn main() {
     let lim = resource::lim_startup(7030, 1 << 30, 4096);
     drop(pr.set_limit(PlimitRef::new(lim)));
     pr.set_fd(fdinit());
-    let t = proc::thread_alloc::<BenchGlue>(&pr, ());
+    let t = proc::thread_alloc::<BenchGlue>(&pr);
     drop(t.set_cred(pr.ucred()));
     let p: &Thread<BenchGlue> = &t;
 

@@ -751,8 +751,6 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     }
     /// `tablefull(tab)`: the "table is full" message.
     fn tablefull(tab: &str);
-    /// Whether a socket file's socket is a DNS one (`SS_DNS`: `ioctl(2)` refuses it).
-    fn dns_socket(d: &Self::Data) -> bool;
     /// `kqueueops` and the object of a new kqueue file (`dokqueue`'s `f_ops`, `f_data`).
     fn kqueue_file(kq: KqRef<Self::Proc>) -> (&'static dyn FileOps<Self>, Self::Data);
     /// The kqueue a kqueue file's object is (`fp->f_data` of a `DTYPE_KQUEUE` file); `None`
@@ -968,7 +966,7 @@ mod tests {
         let pr = process_alloc::<Procs>(pid);
         drop(pr.set_ucred(crget()));
         pr.set_fd(fdinit());
-        let t = thread_alloc::<Procs>(&pr, ());
+        let t = thread_alloc::<Procs>(&pr);
         drop(t.set_cred(pr.ucred()));
         (pr, t)
     }

@@ -78,8 +78,8 @@ use crate::machine::cpu::CpuInfo;
 use crate::machine::cpu::{cpu_number, curproc};
 use crate::machine::intr::{IPL_NONE, IPL_VM};
 use crate::machine::pmap::{
-    MachinePmap, pmap_activate, pmap_deactivate, pmap_enter, pmap_extract, pmap_kenter_pa,
-    pmap_kernel, pmap_kremove, pmap_map_direct, pmap_remove, pmap_update,
+    MachinePmap, pmap_enter, pmap_extract, pmap_kenter_pa, pmap_kernel, pmap_kremove,
+    pmap_map_direct, pmap_remove, pmap_update,
 };
 use crate::machine::{Machine, VmParam};
 use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
@@ -96,7 +96,7 @@ use crate::sys::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA, PACKET_TAG_GRE};
 use crate::sys::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{NODEV, PAGE_SIZE, PWAIT};
-use crate::sys::proc::{Proc, ProcExt};
+use crate::sys::proc::Proc;
 use crate::sys::sockio::SIOCSIFFLAGS;
 use crate::sys::stat::S_IFCHR;
 use crate::sys::systm::INFSLP;
@@ -125,6 +125,7 @@ use kernel::vm::map::{uvm_mapanon, uvm_unmap, uvmspace_alloc, uvmspace_free};
 use kernel::vm::page::{
     Owner, PHYS_TO_VM_PAGE, Pglist, uvm_pagefree, uvm_pglistalloc, uvm_pglistfree, vm_page_to_phys,
 };
+use kernel::vm::pmap::{pmap_activate, pmap_deactivate};
 use kernel::vm::types::{
     PROT_MASK, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_PGA_ZERO, UVM_PLA_NOWAIT, UVM_PLA_WAITOK,
     UVM_PLA_ZERO, uvm_mapflag,
@@ -460,13 +461,13 @@ pub fn pmap_reuse() {
     );
     pmap_deactivate(p);
     let ovm = p.set_vmspace(Some(vm.clone()));
-    pmap_activate(p, vm.vm_map.pmap());
+    pmap_activate(p, Some(&vm));
 
     let result = pmap_reuse_kernel().and_then(|()| pmap_reuse_user(vm.vm_map.pmap()));
 
     pmap_deactivate(p);
     drop(p.set_vmspace(ovm));
-    p.with_space(|vm| pmap_activate(p, vm.vm_map.pmap()));
+    p.with_vmspace(|vm| pmap_activate(p, vm));
     uvmspace_free(vm);
 
     match result {

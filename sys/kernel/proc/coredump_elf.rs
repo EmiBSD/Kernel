@@ -1030,7 +1030,7 @@ mod tests {
         let pr = p.process();
         enternewpgrp(
             p.process_ref(),
-            pgrp_alloc::<TestGlue>(()),
+            pgrp_alloc::<TestGlue>(),
             Some(session_alloc()),
         );
         pr.ps_ppid.set(77);
@@ -1176,7 +1176,7 @@ mod tests {
     fn sibling(core: &Core, tid: i32, head: bool) -> &'static Thread<TestGlue> {
         let pr = core.p().process();
         let t: &'static Thread<TestGlue> =
-            PoolBox::leak(thread_alloc::<TestGlue>(core.p().process_ref(), ()));
+            PoolBox::leak(thread_alloc::<TestGlue>(core.p().process_ref()));
         t.p_tid.set(tid);
         let mut g = pr.ps_mtx.lock();
         if head {

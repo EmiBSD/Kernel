@@ -127,7 +127,6 @@ use crate::sys::filedesc::FdGuard;
 use crate::sys::proc::Proc;
 use crate::sys::signal::SIGPIPE;
 use crate::sys::signalvar::SignalType;
-use crate::sys::socketvar::SS_DNS;
 use crate::sys::syscallargs::{
     SysCloseArgs, SysClosefromArgs, SysDup2Args, SysDup3Args, SysDupArgs, SysFcntlArgs,
     SysFlockArgs, SysFpathconfArgs, SysFstatArgs,
@@ -187,10 +186,6 @@ impl FileGlue for BsdFileGlue {
 
     fn tablefull(tab: &str) {
         tablefull(tab);
-    }
-
-    fn dns_socket(d: &BsdFileData) -> bool {
-        d.socket().is_some_and(|so| so.has_state(SS_DNS))
     }
 
     fn kqueue_file(kq: KqRef) -> (&'static dyn FileOps<Self>, BsdFileData) {
@@ -380,7 +375,6 @@ mod tests {
         let s = BsdFileGlue::socket_of(data).unwrap();
         assert_eq!(hal::mem::pool::PoolArc::as_ptr(s), addr);
         assert!(fp.has_ops::<kernel::net::file::SocketFileOps>());
-        assert!(!BsdFileGlue::dns_socket(data));
         assert_eq!(fp.f_type(), crate::sys::file::DTYPE_SOCKET);
         // The last reference closes the socket (no protocol attached: soclose's discard).
         let _ = closef(fp, Some(p));
